@@ -1815,3 +1815,100 @@ body:has(#provider-action-dialog[open]) #settings-dialog::backdrop { background:
 #provider-detail .provider-auth[data-input="secret"] { display: flex; flex-direction: column; align-items: stretch; }
 #provider-detail .provider-auth[data-input="secret"] #provider-manual { order: 1; margin-top: 0; }
 #provider-detail .provider-auth[data-input="secret"] .provider-actions { order: 2; }
+
+/* B layout: compact project rail + current workspace sessions + active content. */
+@media (min-width: 621px) {
+  body { height: 100vh; overflow: hidden; }
+  .sidebar { position:fixed; inset:0 auto 0 0; width:60px!important; padding:17px 6px 10px!important; align-items:center; gap:9px; background:#23352c; }
+  .sidebar .brand { margin:0 0 16px; }
+  .sidebar .brand>span:last-child,.sidebar .sidebar-label,.sidebar .project-button strong,.sidebar .add-project {font-size:0;}
+  .sidebar .brand-icon {width:38px;height:38px;font-size:30px;}
+  .sidebar .project-list { width:100%; max-height:calc(100vh - 178px);overflow:auto; }
+  .sidebar .project-button {position:relative;justify-content:center;margin:0 0 8px;padding:5px 1px;width:100%;min-height:46px;border-radius:8px;}
+  .sidebar .project-button>span {width:39px;height:38px;font-size:10px;border-radius:7px;background:#3b5141;}
+  .sidebar .project-button.selected:after {content:none;}
+  .sidebar .add-project {margin:0;width:47px;height:43px;display:flex;align-items:center;justify-content:center;border:1px dashed #647c65;}
+  .sidebar .add-project span {font-size:22px;}
+  .sidebar .sidebar-bottom {margin-top:auto;position:static!important;width:100%;}
+  .sidebar .settings-button {justify-content:center;gap:0;padding:10px 3px;width:47px;}
+  .sidebar .settings-button>span {display:none;}
+  #session-sidebar {position:fixed;inset:0 auto 0 60px;width:252px;display:flex;flex-direction:column;background:#fbfcf8;border-right:1px solid var(--line);min-height:0;z-index:7;}
+  main {margin-left:312px!important;width:calc(100% - 312px);height:100vh;overflow:auto;}
+}
+#session-sidebar .session-sidebar-head {padding:20px 14px 12px;border-bottom:1px solid #eaede6;display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:10px;}
+#session-project-title {display:block;font-size:14px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;}
+.workspace-anchor {position:relative;min-width:0;}
+#workspace-trigger {width:100%;padding:10px 10px;border:1px solid #dde4da;border-radius:8px;background:#f0f3ec;color:#344b3c;display:flex;align-items:center;justify-content:space-between;text-align:left;min-height:40px;}
+#workspace-label {min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+#workspace-menu {position:absolute;z-index:60;top:calc(100% + 5px);left:0;right:0;background:#fff;border:1px solid #d9e1d7;box-shadow:0 12px 24px #20302014;border-radius:8px;padding:5px;max-height:260px;overflow:auto;}
+#workspace-menu button {display:block;width:100%;padding:10px 9px;border:0;border-radius:6px;background:transparent;text-align:left;font-size:12px;color:var(--ink);}
+#workspace-menu button small {display:block;margin-top:4px;font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+#workspace-menu button[aria-current=true],#workspace-menu button:hover {background:#edf1e9;}
+#session-add {display:block;width:100%;min-height:39px;border:1px solid #dbe3d7;border-radius:8px;background:#edf2ea;text-align:left;padding:8px 12px;color:#3d5b42;font-weight:600;}
+#session-search {width:100%;border:1px solid #e3e7de;background:#fff;border-radius:7px;padding:10px;min-width:0;}
+#session-archive-toggle {border:0;background:none;color:#718074;text-align:left;font-size:11px;padding:1px 2px;}
+#session-archive-toggle[aria-pressed=true]{color:#3b6847;font-weight:600;}
+#session-unsaved {padding:8px;border-radius:6px;border:1px solid #e5d5b2;background:#fffaf0;color:#664e28;font-size:12px;text-align:left;}
+#session-list {flex:1;overflow:auto;padding:9px;min-height:0;}
+.session-row {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px;align-items:center;margin-bottom:3px;border-radius:7px;}
+.session-row.active {background:#eaf0e6;}
+.session-row:hover {background:#f0f3ed;}
+.session-row-main {border:0;background:transparent;color:var(--ink);text-align:left;min-width:0;padding:11px 6px 11px 8px;font-size:12px;}
+.session-row-main strong {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:550;}
+.session-row-main small {display:block;max-width:100%;color:var(--muted);font-size:12px;margin-top:4px;}
+.session-row-menu {border:0;background:transparent;border-radius:5px;padding:6px;color:#738174;}
+.session-row-menu:hover,.session-row-menu[aria-expanded=true] {background:#dfe6db;}
+.session-row-actions {grid-column:1/-1;display:flex;gap:4px;padding:0 6px 8px;}
+.session-row-actions button {font-size:11px;border:1px solid #dce2d9;border-radius:5px;background:#fff;padding:7px;color:var(--ink);}
+.session-row input {width:100%;min-width:0;font-size:12px;padding:8px;border:1px solid #adbea9;border-radius:6px;}
+.session-empty {padding:20px 10px;text-align:center;color:var(--muted);font-size:12px;line-height:1.8;}
+.session-sidebar-foot {margin-top:auto;padding:12px;border-top:1px solid #eaede6;}
+#workspace-info {display:block;width:100%;text-align:left;border:1px solid #e3e8de;border-radius:8px;background:#f5f7f2;padding:10px;}
+#workspace-info strong {display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--ink);}
+#workspace-info small {display:block;margin-top:6px;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.topbar {gap:16px;}
+.breadcrumb {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+#session-name {max-width:240px;overflow:hidden;text-overflow:ellipsis;}
+#workspace-git-meta {margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:11px;max-width:48%;}
+.main-tabs {display:flex;gap:10px;padding:0 32px 14px;border-bottom:1px solid var(--line);margin-bottom:18px;}
+.main-tabs .nav-item {width:auto;color:var(--muted);border-radius:6px;padding:8px 14px;display:inline-flex;gap:8px;}
+.main-tabs .nav-item.active {background:#e9efe5;color:#2d4c34;}
+.workspace-info-content {padding:17px 22px 22px;display:grid;gap:10px;font-size:12px;}
+.workspace-info-content div {overflow-wrap:anywhere;}
+.workspace-info-content strong {display:block;margin-bottom:4px;color:var(--muted);}
+@media (min-width:621px) and (max-width:1180px) {
+  #session-sidebar {width:230px;}
+  main {margin-left:290px!important;width:calc(100% - 290px);}
+  .workspace-layout {grid-template-columns:minmax(0,1fr);padding:0 18px;}
+  .context-panel {display:grid;grid-template-columns:1fr 1fr;}
+  .main-tabs {padding:0 18px 10px;}
+}
+/* B conversation consumes the remaining window height; only messages scroll. */
+@media (min-width:621px) {
+  main:has(#workspace-view:not([hidden])) {
+    display:flex;
+    flex-direction:column;
+    overflow:hidden;
+  }
+  main:has(#workspace-view:not([hidden])) > .topbar,
+  main:has(#workspace-view:not([hidden])) > .page-heading,
+  main:has(#workspace-view:not([hidden])) > .project-strip,
+  main:has(#workspace-view:not([hidden])) > .main-tabs { flex-shrink:0; }
+  main:has(#workspace-view:not([hidden])) > #workspace-view {
+    display:grid;
+    grid-template-columns:minmax(0,1fr)!important;
+    flex:1;
+    min-height:0;
+    padding-bottom:12px;
+  }
+  #workspace-view .conversation-panel {min-height:0!important;height:100%;min-width:0;overflow:hidden;}
+  #workspace-view .conversation {flex:1;min-height:0!important;max-height:none!important;overflow-y:auto;}
+  #workspace-view #plan-preview {display:none;}
+}
+.knowledge-documents {margin-bottom:20px;}
+.knowledge-documents #documents {padding:12px 18px;}
+#project-strip {display:none!important;}
+@media (min-width:621px) {
+  main:has(#workspace-view:not([hidden])) > .page-heading {display:none;}
+}
+.other-session-running {margin:6px 20px 0;color:var(--muted);font-size:12px;line-height:1.5;}

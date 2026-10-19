@@ -5,12 +5,12 @@ import { copyFile, lstat, mkdir, readFile, readdir, stat } from 'node:fs/promise
 import { join, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { extractDocument } from '../documents.ts';
-import { projectId, taskId, UserError } from '../domain.ts';
-import { source } from '../repository.ts';
+import { projectId, taskId, runId, UserError } from '../domain.ts';
 import { Store } from '../store.ts';
 import { Workbench } from '../workbench.ts';
 import { PiHost } from '../pi-host.ts';
 import { piSettingsSchema } from '../pi-contract.ts';
+import { modelPreferenceSchema } from '../workspace-domain.ts';
 import type { BridgeResult } from './contract.ts';
 
 const scheme = 'codelead';
@@ -32,6 +32,25 @@ let agentRuntime: PiHost | null = null;
 let ready = false;
 let closing: Promise<void> | null = null;
 let closed = false;
+let allowWindowClose = false;
+let flushing: Promise<boolean> | null = null;
+let flushReply: { token: string; resolve: (saved: boolean) => void } | null = null;
+
+function flushWindowDrafts(): Promise<boolean> {
+  if (!window || window.isDestroyed()) return Promise.resolve(true);
+  if (flushing) return flushing;
+  const target = window;
+  flushing = new Promise<boolean>(resolve => {
+    const token = randomUUID();
+    const timeout = setTimeout(() => {
+      flushReply = null;
+      resolve(false);
+    }, 10000);
+    flushReply = { token, resolve: saved => { clearTimeout(timeout); flushReply = null; resolve(saved); } };
+    target.webContents.send('window:flush', token);
+  }).finally(() => { flushing = null; });
+  return flushing;
+}
 
 function trusted(event: IpcMainInvokeEvent) {
   const frame = event.senderFrame;
@@ -58,6 +77,10 @@ function register<T>(channel: string, schema: z.ZodType<T>, operation: (input: T
 async function registerHandlers() {
   if (!lead || !store || !agentRuntime) throw new Error('应用服务尚未创建。');
   register(channels.status, empty, () => ({ projects: lead!.list() }));
+  register('window:flush-result', z.object({token:z.uuid(),saved:z.boolean()}).strict(), input => {
+    if (!flushReply || flushReply.token !== input.token) throw new UserError('关闭请求已失效。',409);
+    flushReply.resolve(input.saved);
+  });
   const runtimeIdle = () => { if (agentRuntime!.snapshot().locked) throw new UserError('任务、设置或认证进行中，请完成后重试。', 409); };
   register('agent:get', empty, () => agentRuntime!.snapshot());
   register('agent:model', piSettingsSchema, input => { runtimeIdle(); return agentRuntime!.configure(input); });
@@ -75,6 +98,57 @@ async function registerHandlers() {
     if (url.protocol !== 'https:' || url.username || url.password) throw new UserError('验证链接无效。');
     await shell.openExternal(url.href);
   });
+  const projectScope=z.object({id:z.uuid(),sessionId:z.uuid().optional()}).strict();
+  const related=z.object({id:z.uuid(),sessionId:z.uuid()}).strict();
+  register('workspace:list',idInput,input=>lead!.workspaces(projectId.parse(input.id)));
+  register('workspace:get',z.object({id:z.uuid(),workspaceId:z.uuid()}).strict(),
+    input=>store!.workspaceView(projectId.parse(input.id),input.workspaceId));
+  register('workspace:rename',z.object({id:z.uuid(),workspaceId:z.uuid(),name:z.string().trim().min(1).max(120)}).strict(),
+    input=>store!.renameWorkspace(projectId.parse(input.id),input.workspaceId,input.name));
+  register('workspace:status',z.object({id:z.uuid(),workspaceId:z.uuid()}).strict(),
+    input=>lead!.status(projectId.parse(input.id),input.workspaceId));
+  register('workspace:choose',empty,async()=>{
+    const result=await dialog.showOpenDialog(window!,{title:'选择已有 Git worktree',properties:['openDirectory']});
+    if(result.canceled||!result.filePaths[0])return null;
+    const selectionId=randomUUID();
+    choices.set(selectionId,{path:result.filePaths[0],expiresAt:Date.now()+300000});
+    return {selectionId,path:result.filePaths[0]};
+  });
+  register('workspace:add',z.object({id:z.uuid(),selectionId:z.uuid(),name:z.string().trim().max(120)}).strict(),input=>{
+    const selection=choices.get(input.selectionId);choices.delete(input.selectionId);
+    if(!selection||selection.expiresAt<Date.now())throw new UserError('目录选择已失效，请重新选择。',409);
+    return lead!.addExistingWorkspace(projectId.parse(input.id),selection.path,input.name);
+  });
+  register('session:list',z.object({id:z.uuid(),workspaceId:z.uuid()}).strict(),input=>
+    lead!.sessions(projectId.parse(input.id),input.workspaceId));
+  register('session:new',z.object({id:z.uuid(),workspaceId:z.uuid(),title:z.string().trim().min(1).max(120).optional(),intent:z.enum(['plan','ask']).optional()}).strict(),input=>{
+    const settings=agentRuntime!.snapshot().settings;
+    return lead!.newSession(projectId.parse(input.id),input.workspaceId,input.title,
+      {provider:settings.provider,model:settings.model,thinkingLevel:settings.thinkingLevel},input.intent);
+  });
+  register('session:rename',z.object({id:z.uuid(),sessionId:z.uuid(),title:z.string().trim().min(1).max(120)}).strict(),input=>
+    lead!.renameSession(projectId.parse(input.id),input.sessionId,input.title));
+  register('session:draft',z.object({id:z.uuid(),sessionId:z.uuid(),draft:z.string().max(20000),intent:z.enum(['plan','ask'])}).strict(),input=>
+    lead!.saveDraft(projectId.parse(input.id),input.sessionId,input.draft,input.intent));
+  register('session:model',z.object({id:z.uuid(),sessionId:z.uuid(),model:modelPreferenceSchema}).strict(),input=>{
+    const current=agentRuntime!.snapshot();
+    if(current.locked)throw new UserError('任务正在运行，暂不能更改会话模型。',409);
+    const provider=current.catalog.find(p=>p.id===input.model.provider);
+    const model=provider?.models.find(m=>m.id===input.model.model);
+    if(!provider?.configured||!model)throw new UserError('所选供应商或模型尚不可用。',409);
+    if(!model.thinkingLevels.includes(input.model.thinkingLevel))throw new UserError('所选模型不支持这个思考等级。',409);
+    return lead!.setSessionModel(projectId.parse(input.id),input.sessionId,input.model);
+  });
+  register('session:visit',related,input=>lead!.visitSession(projectId.parse(input.id),input.sessionId));
+  register('session:archive',z.object({id:z.uuid(),sessionId:z.uuid(),archived:z.boolean()}).strict(),input=>
+    lead!.archiveSession(projectId.parse(input.id),input.sessionId,input.archived));
+  function assertSessionModel(id:string,sessionId?:string){
+    const view=lead!.inspect(projectId.parse(id),sessionId),state=agentRuntime!.snapshot();
+    if(state.locked)throw new UserError('其他任务正在执行或认证进行中。',409);
+    const selected=state.catalog.find(p=>p.id===view.session.model.provider);
+    if(!selected?.configured||!selected.models.some(model=>model.id===view.session.model.model))
+      throw new UserError('本会话选定的模型不可用，请在当前会话重新选择。',409);
+  }
   register(channels.choose, empty, async () => {
     const result = await dialog.showOpenDialog(window!, { title: '选择本地 Git 仓库', properties: ['openDirectory'] });
     if (result.canceled || !result.filePaths[0]) return null;
@@ -82,23 +156,25 @@ async function registerHandlers() {
     choices.set(selectionId, { path: result.filePaths[0], expiresAt: Date.now() + 5 * 60_000 });
     return { selectionId, path: result.filePaths[0] };
   });
-  register(channels.add, z.object({ selectionId: z.uuid(), name: z.string().trim().max(120).optional() }).strict(), async input => {
+  register(channels.add, z.object({ selectionId: z.uuid(), name: z.string().trim().max(120).optional(),intent:z.enum(['plan','ask']).optional() }).strict(), async input => {
     const selected = choices.get(input.selectionId);
     choices.delete(input.selectionId);
     if (!selected || selected.expiresAt < Date.now()) throw new UserError('目录选择已过期，请重新选择。', 409);
-    return lead!.addProject({ path: selected.path, name: input.name });
+    const settings=agentRuntime!.snapshot().settings;
+    return lead!.addProject({path:selected.path,name:input.name,intent:input.intent,
+      model:{provider:settings.provider,model:settings.model,thinkingLevel:settings.thinkingLevel}});
   });
-  register(channels.project, idInput, input => lead!.inspectFresh(projectId.parse(input.id)));
-  register(channels.events, z.object({ id: z.uuid(), after: z.number().int().min(0) }).strict(), input => lead!.events(projectId.parse(input.id), input.after));
-  register(channels.source, z.object({ id: z.uuid(), path: z.string().min(1).max(4000), start: z.number().int().min(1), end: z.number().int().min(1) }).strict(), async input => source(lead!.inspect(projectId.parse(input.id)), input.path, input.start, input.end));
-  register(channels.analyze, z.object({ id: z.uuid(), text: z.string().trim().min(1).max(20000), intent: z.enum(['plan', 'ask']) }).strict(), input => {
-    agentRuntime!.assertRunnable(); return lead!.analyze({ id: projectId.parse(input.id), text: input.text, intent: input.intent });
+  register(channels.project,z.object({id:z.uuid(),sessionId:z.uuid().optional()}).strict(), input => lead!.inspectFresh(projectId.parse(input.id),input.sessionId));
+  register(channels.events, z.object({ id:z.uuid(),sessionId:z.uuid().optional(), after:z.number().int().min(0) }).strict(), input => lead!.events(projectId.parse(input.id), input.after,input.sessionId));
+  register(channels.source, z.object({ id:z.uuid(),sessionId:z.uuid().optional(),path:z.string().min(1).max(4000),start:z.number().int().min(1),end:z.number().int().min(1) }).strict(), async input => lead!.readSource(projectId.parse(input.id),input.sessionId,input.path,input.start,input.end));
+  register(channels.analyze,z.object({id:z.uuid(),sessionId:z.uuid().optional(),text:z.string().trim().min(1).max(20000),intent:z.enum(['plan','ask'])}).strict(),input=>{
+    assertSessionModel(input.id,input.sessionId);return lead!.analyze({id:projectId.parse(input.id),sessionId:input.sessionId,text:input.text,intent:input.intent});
   });
-  register(channels.execute, z.object({ id: z.uuid(), task: z.uuid(), version: z.uuid() }).strict(), input => {
-    agentRuntime!.assertRunnable(); return lead!.execute({ id: projectId.parse(input.id), task: taskId.parse(input.task), version: input.version });
+  register(channels.execute,z.object({id:z.uuid(),sessionId:z.uuid().optional(),task:z.uuid(),version:z.uuid()}).strict(),input=>{
+    assertSessionModel(input.id,input.sessionId);return lead!.execute({id:projectId.parse(input.id),sessionId:input.sessionId,task:taskId.parse(input.task),version:input.version});
   });
-  register(channels.accept, z.object({ id: z.uuid(), task: z.uuid() }).strict(), input => lead!.accept(projectId.parse(input.id), taskId.parse(input.task)));
-  register(channels.memory, z.object({ id: z.uuid(), memoryId: z.uuid() }).strict(), input => lead!.confirmMemory(projectId.parse(input.id), input.memoryId));
+  register(channels.accept,z.object({id:z.uuid(),sessionId:z.uuid().optional(),task:z.uuid()}).strict(),input=>lead!.accept(projectId.parse(input.id),taskId.parse(input.task),input.sessionId));
+  register(channels.memory,z.object({id:z.uuid(),sessionId:z.uuid().optional(),memoryId:z.uuid()}).strict(),input=>lead!.confirmMemory(projectId.parse(input.id),input.memoryId,input.sessionId));
   register(channels.document, idInput, async input => {
     const result = await dialog.showOpenDialog(window!, { title: '导入项目文档', properties: ['openFile'], filters: [{ name: '支持的文档', extensions: ['md', 'markdown', 'txt', 'docx', 'pdf'] }] });
     if (result.canceled || !result.filePaths[0]) return null;
@@ -108,7 +184,9 @@ async function registerHandlers() {
     const content = await readFile(file);
     return lead!.addDocument(projectId.parse(input.id), await extractDocument(file.split(/[\\/]/).at(-1)!, content, join(app.getPath('userData'), 'imports')));
   });
-  register(channels.cancel, idInput, input => { lead!.cancel(projectId.parse(input.id)); return { stopping: true }; });
+  register(channels.cancel,z.object({id:z.uuid(),sessionId:z.uuid().optional(),runId:z.uuid().optional()}).strict(),input=>{
+    lead!.cancel(projectId.parse(input.id),input.runId?runId.parse(input.runId):undefined,input.sessionId);return {stopping:true};
+  });
 }
 
 async function loadAppResource(request: Request): Promise<Response> {
@@ -135,6 +213,7 @@ async function loadAppResource(request: Request): Promise<Response> {
 }
 
 async function openWindow() {
+  allowWindowClose = false;
   window = new BrowserWindow({
     width: 1500, height: 960, minWidth: 1024, minHeight: 720,
     title: 'CodeLead',
@@ -147,6 +226,14 @@ async function openWindow() {
   window.webContents.on('will-navigate', (event, destination) => {
     const url = new URL(destination);
     if (url.protocol !== `${scheme}:` || url.host !== 'app') event.preventDefault();
+  });
+  window.on('close', event => {
+    if (allowWindowClose || closed) return;
+    event.preventDefault();
+    void flushWindowDrafts().then(saved => {
+      if (saved && window) { allowWindowClose = true; window.close(); }
+      else dialog.showErrorBox('草稿尚未保存', '窗口已保留。请检查草稿未保存提示并重试，保存后再关闭。');
+    });
   });
   window.on('closed', () => { window = null; });
   await window.loadURL(`${scheme}://app/index.html`);
@@ -208,7 +295,6 @@ async function start() {
       }
     }
   }
-  store = new Store(join(dataDirectory, 'codelead.sqlite'));
   agentRuntime = new PiHost({ directory: join(dataDirectory, 'pi'), busy: () => lead?.isBusy() ?? false,
     approveCommand: async (command, cwd, signal) => {
       if (!window || signal.aborted) return false;
@@ -229,6 +315,9 @@ async function start() {
     },
   });
   await agentRuntime.load();
+  const defaults=agentRuntime.snapshot().settings;
+  store=await Store.open(join(dataDirectory,'codelead.sqlite'),{directory:dataDirectory,
+    defaultModel:{provider:defaults.provider,model:defaults.model,thinkingLevel:defaults.thinkingLevel}});
   lead = new Workbench({ store, agent: agentRuntime, directory: dataDirectory });
   await lead.recover();
   ready = true;
@@ -239,8 +328,13 @@ async function start() {
   app.on('before-quit', event => {
     if (closed) return;
     event.preventDefault();
-    ready = false;
     closing ??= (async () => {
+      if (!await flushWindowDrafts()) {
+        closing = null;
+        dialog.showErrorBox('草稿尚未保存', '退出已取消。请保存未完成的草稿后重试。');
+        return;
+      }
+      ready = false;
       await lead?.shutdown();
       await agentRuntime?.shutdown();
       for (const channel of handlers) ipcMain.removeHandler(channel);

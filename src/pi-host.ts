@@ -150,12 +150,19 @@ export class PiHost implements Agent {
     } finally { this.#mutating = false; }
   }
   async run(request: AgentRequest) {
-    this.assertRunnable();
+    if (this.#mutating || this.#authDone) throw new UserError('请先完成模型设置或供应商认证。', 409);
+    // 会话模型在 Run 开始时冻结，不能再由全局默认值覆盖。
+    const requested=request.model;
+    const selectedSettings=piSettingsSchema.parse({...this.#settings,...(requested?{provider:requested.provider,model:requested.model,thinkingLevel:requested.thinkingLevel}:{})});
+    const supplier=this.#catalog.find(item=>item.id===selectedSettings.provider);
+    const model=supplier?.models.find(item=>item.id===selectedSettings.model);
+    if(!supplier?.configured||!model)throw new UserError('会话选择的模型不可用，请明确重新选择。',409);
+    if(!model.thinkingLevels.includes(selectedSettings.thinkingLevel))throw new UserError('会话选择的模型不支持这个思考等级，请明确重新选择。',409);
     let result: AgentResult | null = null;
     const runRequest = request.kind === 'coding' ? {
       kind: 'coding' as const, cwd: request.cwd, prompt: request.prompt, runDirectory: request.runDirectory, authorization: request.authorization,
     } : { kind: request.kind, cwd: request.cwd, prompt: request.prompt, runDirectory: request.runDirectory };
-    await this.#perform({ kind: 'run', directory: this.#directory, settings: this.#settings,
+    await this.#perform({ kind: 'run', directory: this.#directory, settings: selectedSettings,
       request: runRequest,
     }, request.runDirectory, message => {
       if (message.kind === 'event') request.onEvent(message.event);

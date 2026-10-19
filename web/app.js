@@ -27,6 +27,7 @@ let refreshing = false;
 let submitting = false;
 let graphCounter = 0;
 let projectChoice = null;
+let projectListSignature='';
 const statuses = { proposed: '待批准', coding: '编码中', reviewing: '审查中', needs_review: '待人工验收', accepted: '已验收', failed: '执行失败', interrupted: '执行中断', cancelled: '已停止' };
 
 function toast(text) { $('#toast').textContent = text; $('#toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => { $('#toast').hidden = true; }, 6500); }
@@ -71,7 +72,11 @@ function graph(diagram, full = false) {
   return full ? visual + relations : `<details><summary>查看业务与影响图 · ${nodes.length} 个节点</summary><button class="text-button graph-expand" data-graph="${escape(JSON.stringify(diagram))}">放大查看 ↗</button>${visual}</details>`;
 }
 function renderSidebar() {
-  $('#projects').innerHTML = projects.map(p => `<button class="project-button ${p.id === selected ? 'selected' : ''}" data-project="${p.id}"><span>${escape(p.name.slice(0, 1).toUpperCase())}</span><strong>${escape(p.name)}</strong></button>`).join('');
+  const token=JSON.stringify([projects.map(({id,name})=>({id,name})),selected]);
+  if(projectListSignature!==token){
+  projectListSignature=token;
+  $('#projects').innerHTML = projects.map(p => `<button class="project-button ${p.id === selected ? 'selected' : ''}" data-project="${p.id}" title="${escape(p.name)}" aria-label="${escape(p.name)}"><span>${escape(p.name.slice(0,1).toUpperCase()+p.id.slice(-2))}</span><strong>${escape(p.name)}</strong></button>`).join('');
+  }
   $('#task-count').textContent = project?.tasks.length ?? 0;
   $('#memory-count').textContent = project?.memory.length ?? 0;
 }
@@ -79,7 +84,7 @@ function renderConversation() {
   const container = $('#conversation');
   const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
   if (!project?.messages.length) {
-    container.innerHTML = `<div class="welcome"><div class="welcome-icon">✳</div><h2>${project ? '开始讨论' : '添加项目'}</h2><p>${project ? '描述需求，或询问项目问题。' : '选择一个本地 Git 仓库。'}</p><div class="welcome-options"><button class="suggestion" data-prompt="我想实现一项新需求，请先帮我理解当前项目，并询问你需要明确的问题。" data-mode="plan"><span>✧</span> 我有一个需求，想先讨论清楚 <b>↗</b></button><button class="suggestion" data-prompt="请阅读代码库，解释项目的核心架构与业务流程，并列出代码证据。" data-mode="ask"><span>⌘</span> 帮我理解这个项目的架构与业务 <b>↗</b></button><button class="suggestion" data-upload="true"><span>↥</span> 我有一份 PRD，帮我拆解计划 <b>↗</b></button></div></div>`;
+    container.innerHTML = `<div class="welcome"><h2>${project ? (project.session ? '暂无对话' : '暂无会话') : '请先添加项目'}</h2><p>${project ? (project.session ? '在下方输入框描述需求或提问。' : '点击左侧「＋ 新会话」开始。') : '通过左侧＋添加本地 Git 仓库。'}</p></div>`;
     return;
   }
   container.innerHTML = project.messages.map(message => `<article class="message ${message.role}"><span class="avatar">${message.role === 'assistant' ? '✳' : message.role === 'user' ? '你' : '!'}</span><div class="message-content"><div class="message-meta">${message.role === 'assistant' ? 'CodeLead' : message.role === 'user' ? '你' : '执行提示'}<time>${time(message.at)}</time></div><div class="text-block">${format(message.text)}</div>${message.result?.questions.length ? `<div class="questions">${message.result.questions.map((q, i) => `<div class="question"><p>${i + 1}. ${escape(q.question)}</p><small>建议：${escape(q.recommendation)}</small></div>`).join('')}</div>` : ''}${sourceLinks(message.evidence)}${graph(message.result?.diagram)}</div></article>`).join('');
@@ -102,28 +107,43 @@ function renderMemory() {
 function renderEvents() {
   $('#events').innerHTML = events.length ? events.slice(-180).reverse().map(event => `<div class="event ${event.kind}"><span>${time(event.at)}<br>${{ status: '会话', message: '回复', command: '命令', change: '改动', error: '错误' }[event.kind]}${event.exitCode !== null ? ` · ${event.exitCode}` : ''}</span><code>${escape(event.text.slice(0, 7000))}</code></div>`).join('') : '<div class="event-empty">尚未运行任务。执行命令、退出结果和改动记录会保存在这里。</div>';
 }
+function sessionModelAvailable(){
+  if(!project?.session||!modelState)return false;
+  const {provider,model}=project.session.model;
+  const supplier=modelState.catalog.find(p=>p.id===provider&&p.configured);
+  return !!supplier?.models.some(m=>m.id===model);
+}
+function workspaceUnavailable(){
+  return !project || workspaceInfoId!==project.workspace.id || !workspaceInfo?.ok;
+}
 function render() {
-  renderSidebar();
+  renderSidebar();renderSessions();restoreSessionEditor();
+  if(modelState)renderModelSelector(modelState);
+  $('#session-name').textContent=project?.session?.title??'会话';
+  $('#session-name').title=project?.session?.title??'';
   $('#project-name').textContent = project?.name ?? '尚未选择项目';
   $('#project-strip').hidden = !project;
   $('#project-strip').innerHTML = project ? `<code title="${escape(project.path)}">${escape(project.path)}</code>` : '';
   $('#document-count').textContent = project?.documents.length ?? 0;
   $('#documents').innerHTML = project?.documents.length ? project.documents.map(doc => `<div class="document"><span>▤</span><div>${escape(doc.name)}<small>${doc.text.length.toLocaleString()} 字符 · 已提取文字</small></div><button class="text-button" data-source="document:${doc.id}" data-start="1" data-end="100">查看</button></div>`).join('') : '<div class="context-empty">暂无资料</div>';
   $('#running').hidden = !busy();
+  const anotherRun=!busy()&&projects.some(item=>item.busy);
+  $('#other-session-running').hidden=!anotherRun;
+  $('#other-session-running').textContent=anotherRun?'其他会话正在执行。可以继续编辑草稿，执行结束后即可发送。':'';
   const run = project?.runs.findLast(r => r.status === 'running');
   $('#running-label').textContent = run ? { analysis: '正在阅读项目并分析…', coding: 'Agent 正在执行已批准计划…', review: '正在审查实际改动与验收结果…' }[run.phase] : '';
-  $('#send').disabled = !project || busy() || submitting || !modelState?.available || modelState?.auth.state === 'running';
+  $('#send').disabled = !project?.session || !!project.session.archivedAt || workspaceUnavailable() || busy() || submitting || !sessionModelAvailable() || projects.some(p=>p.busy) || modelState?.auth.state === 'running';
   $('#upload').disabled = !project || busy();
-  $('#message').disabled = busy();
+  $('#message').disabled = !project?.session || !!project?.session?.archivedAt;
   renderConversation(); renderPlan(); renderTasks(); renderMemory();
 }
 function changeView(next) {
   view = next;
   for (const name of ['workspace', 'delivery', 'knowledge']) $(`#${name}-view`).hidden = name !== view;
   document.querySelectorAll('[data-view]').forEach(button => button.classList.toggle('active', button.dataset.view === view));
-  const labels = { workspace: '需求工作台', delivery: '交付与审查', knowledge: '项目知识' };
+  const labels = { workspace: '对话', delivery: '交付与审查', knowledge: '项目知识' };
   $('#view-title').textContent = labels[view];
-  $('#upload').hidden = view !== 'workspace';
+  $('#upload').hidden = view !== 'knowledge';
 }
 function syncIntent() {
   document.querySelectorAll('[data-intent]').forEach(button => button.classList.toggle('selected', button.dataset.intent === intent));
@@ -214,17 +234,22 @@ document.addEventListener('keydown', event => {
 });
 function modelKey(provider, model) { return `${provider}/${model}`; }
 function renderModelSelector(state) {
+  $('#default-model-name').textContent=state.settings.model?`${state.settings.model} · ${thinkingLabels[state.settings.thinkingLevel]}`:'尚未选择';
+  $('#use-session-model-default').disabled=state.locked||!project?.session||!sessionModelAvailable();
   const query = $('#model-search').value.trim().toLocaleLowerCase();
-  const selectedProvider = state.catalog.find(provider => provider.id === state.settings.provider && provider.configured);
-  const selectedModel = selectedProvider?.models.find(model => model.id === state.settings.model);
-  $('#model-trigger-label').textContent = selectedModel ? selectedModel.name : '选择模型';
-  $('#model-trigger').title = selectedModel ? `${selectedProvider.name} · ${selectedModel.id}` : '选择一个已连接的模型';
-  $('#model-trigger').disabled = state.locked;
+  const preference=project?.session?.model??state.settings;
+  const provider=state.catalog.find(item=>item.id===preference.provider);
+  const selectedModel=provider?.models.find(model=>model.id===preference.model);
+  const usable=!!provider?.configured&&!!selectedModel;
+  const original=selectedModel?.name??preference.model;
+  $('#model-trigger-label').textContent=usable?original:preference.model?`不可用 · ${original}`:'选择模型';
+  $('#model-trigger').title=usable?`${provider.name} · ${selectedModel.id}`:preference.model?`${preference.provider}/${preference.model} 当前不可用，请重新选择`:'选择一个已连接的模型';
+  $('#model-trigger').disabled=state.locked||!project?.session;
   const groups = state.catalog.filter(provider => provider.configured).map(provider => ({
     provider,
     models: provider.models.filter(model => `${provider.name} ${model.name} ${model.id}`.toLocaleLowerCase().includes(query)),
   })).filter(group => group.models.length);
-  const current = modelKey(state.settings.provider, state.settings.model);
+  const current = modelKey(preference.provider,preference.model);
   const nextListSignature = JSON.stringify([groups, current, state.locked, query]);
   if (modelListSignature !== nextListSignature) {
     modelListSignature = nextListSignature;
@@ -238,9 +263,10 @@ function renderModelSelector(state) {
 const thinkingLabels = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
 function renderThinkingSelector(state, model) {
   const levels = model?.thinkingLevels ?? [];
-  const current = levels.includes(state.settings.thinkingLevel) ? state.settings.thinkingLevel : levels.includes('medium') ? 'medium' : levels[0] ?? 'off';
+  const requested=project?.session?.model.thinkingLevel??state.settings.thinkingLevel;
+  const current = levels.includes(requested) ? requested : levels.includes('medium') ? 'medium' : levels[0] ?? 'off';
   $('#thinking-trigger-value').textContent = thinkingLabels[current];
-  $('#thinking-trigger').disabled = state.locked || !model || levels.length <= 1;
+  $('#thinking-trigger').disabled = state.locked || !project?.session || !model || levels.length <= 1;
   $('#thinking-trigger').title = !model ? '先选择模型' : levels.length <= 1 ? '当前模型不支持调整思考等级' : `思考等级：${thinkingLabels[current]}`;
   const nextThinkingSignature = JSON.stringify([levels, current, state.locked]);
   if (thinkingListSignature !== nextThinkingSignature) {
@@ -348,29 +374,398 @@ $('#provider-methods').addEventListener('click', async event => {
   finally { providerConnecting = false; renderProviders(modelState); }
 });
 $('#provider-search').addEventListener('input', () => { if (modelState) renderProviders(modelState); });
-async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
-  try {
-    const [status, agentState] = await Promise.all([window.codelead.getStatus(), window.codelead.getAgentState()]); projects = status.projects; modelState = agentState; renderProviders(agentState);
-    $('#app-error').hidden = true;
-    if (!selected || !projects.some(p => p.id === selected)) selected = projects[0]?.id ?? null;
-    if (selected) {
-      const requested = selected;
-      const next = await window.codelead.getProject(requested);
-      if (requested !== selected) return;
-      project = next;
-      const added = await window.codelead.getEvents(requested, eventCursor);
-      if (requested !== selected) return;
-      if (added.length) { events.push(...added); eventCursor = added.at(-1).id; renderEvents(); }
-      if (uiSettings.restoreLastProject) localStorage.setItem('codelead-project', selected);
-    } else project = null;
-    const nextSignature = JSON.stringify([project, projects, agentState.available, agentState.settings, agentState.auth.state, agentState.authProvider]);
-    if (signature !== nextSignature) { signature = nextSignature; render(); }
-  } catch (error) { $('#app-error').textContent = `连接失败：${error.message}`; $('#app-error').hidden = false; }
-  finally { refreshing = false; }
-}
 
+/* Product Session navigation is separate from each Pi SDK Run. */
+let selectedWorkspace=null;
+let navigationRequest=0;
+let selectedSession=null;
+let renderedSessionId=null;
+let workspaceInfo=null;
+let workspaceInfoId=null;
+let archivedView=false;
+let openSessionMenu=null;
+let renamingSession=null;
+const draftCache=new Map();
+const sessionEventCache=new Map();
+let draftTimer=null;
+let sessionListSignature='';
+let workspaceMenuOpen=false;
+let workspaceMenuSignature='';
+const workspaceGitStates=new Map();
+let refreshAgain=false;
+const lastSessionByProject=new Map();
+let restoringNavigation=true;
+if(uiSettings.restoreLastProject){
+  try{
+    const saved=JSON.parse(localStorage.getItem('codelead-last-sessions')||'{}');
+    if(saved&&typeof saved==='object'&&!Array.isArray(saved)){
+      for(const [pid,sid] of Object.entries(saved)){
+        if(/^[0-9a-f-]{36}$/i.test(pid)&&typeof sid==='string'&&/^[0-9a-f-]{36}$/i.test(sid))
+          lastSessionByProject.set(pid,sid);
+      }
+    }
+    const nav=JSON.parse(localStorage.getItem('codelead-last-navigation')||'null');
+    if(nav&&nav.project===selected&&typeof nav.session==='string'){
+      selectedSession=nav.session;lastSessionByProject.set(selected,nav.session);
+    }
+  }catch{ /* corrupt navigation hints must never block database-backed history */ }
+}
+function saveNavigation(){
+  if(project?.session&&!project.session.archivedAt)lastSessionByProject.set(project.id,project.session.id);
+  if(!uiSettings.restoreLastProject||!project?.session||project.session.archivedAt)return;
+  // Navigation hints are best-effort and must not turn a successful business read into an error.
+  try{
+    localStorage.setItem('codelead-last-navigation',JSON.stringify({
+      project:selected,workspace:project.workspace.id,session:project.session.id,
+    }));
+    localStorage.setItem('codelead-last-sessions',JSON.stringify(Object.fromEntries(lastSessionByProject)));
+  }catch{ /* full browser storage does not change session data */ }
+}
+function draftFor(session){
+  const cached=draftCache.get(session.id);
+  return cached??{draft:session.draft,intent:session.intent,unsaved:false,revision:0};
+}
+function showDraftState(){
+  const current=selectedSession?draftCache.get(selectedSession):null;
+  $('#session-unsaved').hidden=!current?.unsaved;
+  $('#session-unsaved').textContent=current?.error?'草稿未保存，点击重试：'+current.error:'草稿未保存 · 点击重试';
+  renderSessions();
+}
+async function saveDraftFor(pid,sid){
+  if(!pid||!sid)return;
+  const cache=draftCache.get(sid);
+  if(!cache?.unsaved)return;
+  const value={draft:cache.draft,intent:cache.intent,revision:cache.revision};
+  try{
+    await window.codelead.saveSessionDraft({id:pid,sessionId:sid,draft:value.draft,intent:value.intent});
+    const latest=draftCache.get(sid);
+    if(latest && latest.revision===value.revision){latest.unsaved=false;latest.error=null;}
+  }catch(error){
+    const latest=draftCache.get(sid);
+    if(latest){latest.unsaved=true;latest.error=error.message;}
+    if(selectedSession===sid)$('#session-unsaved').textContent='草稿未保存，点击重试：'+error.message;
+  }
+  if(selectedSession===sid)showDraftState();
+}
+async function flushDraft(){
+  if(draftTimer){clearTimeout(draftTimer);draftTimer=null;}
+  if(selected&&selectedSession)await saveDraftFor(selected,selectedSession);
+}
+function queueDraft(){
+  if(!project||!selectedSession)return;
+  const cache=draftCache.get(selectedSession)??{revision:0};
+  const updated={...cache,projectId:selected,draft:$('#message').value,intent,unsaved:true,revision:(cache.revision??0)+1};
+  draftCache.set(selectedSession,updated);
+  showDraftState();
+  if(draftTimer)clearTimeout(draftTimer);
+  const pid=selected,sid=selectedSession;
+  draftTimer=setTimeout(()=>{draftTimer=null;void saveDraftFor(pid,sid);},480);
+}
+window.codelead.onBeforeClose(async () => {
+  if(draftTimer){clearTimeout(draftTimer);draftTimer=null;}
+  // Save every dirty owner, including a draft retained after a failed navigation save.
+  await Promise.all([...draftCache].filter(([,draft])=>draft.unsaved)
+    .map(([sid,draft])=>saveDraftFor(draft.projectId,sid)));
+  return ![...draftCache.values()].some(draft=>draft.unsaved);
+});
+function restoreSessionEditor(){
+  const session=project?.session;
+  if(!session){$('#message').value='';return;}
+  if(renderedSessionId===session.id)return;
+  const restored=draftFor(session);
+  renderedSessionId=session.id;
+  $('#message').value=restored.draft;
+  intent=restored.intent;
+  document.querySelectorAll('[data-intent]').forEach(b=>b.classList.toggle('selected',b.dataset.intent===intent));
+  showDraftState();
+}
+function gitLabel(){
+  if(!project)return '';
+  if(!workspaceInfo || workspaceInfoId!==project.workspace.id)return 'Git 状态待检测';
+  if(!workspaceInfo.ok)return '不可访问 · '+workspaceInfo.error;
+  const state=workspaceInfo;
+  return (state.detached?'detached HEAD':state.branch)+' · '+state.head.slice(0,8)+' · '+state.changedFiles+' 个改动文件';
+}
+async function refreshGitStatus(force=false){
+  if(!project)return;
+  const id=project.id,workspaceId=project.workspace.id;
+  try{
+    const next=await window.codelead.workspaceStatus(id,workspaceId);
+    if(selected===id && project?.workspace.id===workspaceId){
+      workspaceInfo=next;workspaceInfoId=workspaceId;workspaceGitStates.set(workspaceId,next);
+      renderGit();
+    }
+  }catch(error){
+    if(selected===id && project?.workspace.id===workspaceId){
+      workspaceInfo={ok:false,error:error.message};workspaceInfoId=workspaceId;renderGit();
+    }
+  }
+}
+function renderGit(){
+  const label=gitLabel();
+  $('#workspace-git-meta').textContent=label;
+  $('#workspace-git-meta').title=project?.workspace.path??'';
+  $('#workspace-footer-name').textContent=project?.workspace.name??'暂无工作区';
+  $('#workspace-footer-name').title=project?.workspace.path??'';
+  $('#workspace-footer-git').textContent=label||'选择项目后查看状态';
+  $('#workspace-footer-git').title=project?.workspace.path??'';
+  $('#workspace-info').disabled=!project;
+  $('#send').disabled=!project?.session || !!project.session.archivedAt || workspaceUnavailable() || busy() || submitting || !sessionModelAvailable() || projects.some(p=>p.busy) || modelState?.locked;
+}
+function renderWorkspaceMenu(){
+  const menu=$('#workspace-menu');
+  menu.hidden=!workspaceMenuOpen || !project;
+  $('#workspace-trigger').setAttribute('aria-expanded',String(!menu.hidden));
+  if(menu.hidden)return;
+  const token=JSON.stringify([project.workspace.id,project.workspaces,[...workspaceGitStates]]);
+  if(token===workspaceMenuSignature)return;
+  workspaceMenuSignature=token;
+  menu.innerHTML=project.workspaces.map(ws=>{
+    const state=workspaceGitStates.get(ws.id),branch=state?.ok?(state.detached?'detached HEAD':state.branch):'状态未知';
+    return `<button role="menuitemradio" aria-checked="${ws.id===project.workspace.id}" type="button" data-select-workspace="${ws.id}">${escape(ws.name)}${ws.id===project.workspace.id?' ✓':''}<small title="${escape(ws.path)}">${escape(branch)} · ${escape(ws.path)}</small></button>`;
+  }).join('')
+    +'<button id="workspace-add-existing" type="button" role="menuitem">＋ 添加已有工作区</button>';
+}
+function renderSessions(){
+  $('#session-project-title').textContent=project?.name??'选择项目';
+  $('#session-project-title').title=project?.name??'';
+  $('#workspace-label').textContent=project?.workspace.name??'选择工作区';
+  $('#workspace-trigger').disabled=!project;
+  $('#session-add').disabled=!project;
+  $('#session-search').disabled=!project;
+  const query=$('#session-search').value.trim().toLocaleLowerCase();
+  const rows=(project?.sessions??[]).filter(s=>!!s.archivedAt===archivedView && s.title.toLocaleLowerCase().includes(query));
+  const token=JSON.stringify({project:project?.id,ws:project?.workspace.id,rows:rows.map(({id,title,busy,lastRunStatus,lastVisitedAt})=>({id,title,busy,lastRunStatus,lastVisitedAt,unsaved:!!draftCache.get(id)?.unsaved})),query,archivedView,selectedSession,openSessionMenu,renamingSession});
+  if(sessionListSignature!==token){
+    // Preserve an in-progress rename while polling updates run metadata.
+    if(renamingSession && $('#session-list [data-session-rename-input]'))return;
+    const focused=document.activeElement;
+    const focusKey=$('#session-list').contains(focused)?Object.entries(focused.dataset).find(([key])=>['sessionSelect','sessionMenu','sessionRename','sessionArchive','renameConfirm'].includes(key)):null;
+    sessionListSignature=token;
+    $('#session-list').innerHTML=rows.length?rows.map(row=>{
+      const active=row.id===selectedSession;
+      return `<div class="session-row ${active?'active':''}" role="listitem" data-session-row="${row.id}">
+        ${renamingSession===row.id?`<input data-session-rename-input="${row.id}" aria-label="会话新名称" maxlength="120" value="${escape(row.title)}"><button type="button" data-rename-confirm="${row.id}">保存</button>`:
+          `<button class="session-row-main" type="button" aria-current="${active?'page':'false'}" title="${escape(row.title)}" data-session-select="${row.id}"><strong>${escape(row.title)}</strong><small>${[row.busy?'正在运行':row.lastRunStatus==='failed'?'执行失败':row.lastRunStatus==='interrupted'?'执行中断':'',draftCache.get(row.id)?.unsaved?'草稿未保存':''].filter(Boolean).join(' · ')||'最近访问 '+new Date(row.lastVisitedAt).toLocaleDateString('zh-CN')}</small></button>
+           <button class="session-row-menu" type="button" title="会话操作" aria-label="${escape(row.title)}的操作" aria-expanded="${openSessionMenu===row.id}" data-session-menu="${row.id}">⋯</button>`}
+        ${openSessionMenu===row.id?`<div class="session-row-actions"><button data-session-rename="${row.id}">重命名</button><button data-session-archive="${row.id}" data-archive-value="${!archivedView}">${archivedView?'恢复会话':'归档会话'}</button></div>`:''}
+      </div>`;
+    }).join(''):`<div class="session-empty">${query?'没有匹配会话':archivedView?'暂无归档会话':'当前工作区没有会话'}${!archivedView?'<br>点击「＋ 新会话」开始':''}</div>`;
+    if(focusKey){
+      const [key,value]=focusKey;
+      [...$('#session-list').querySelectorAll('button')].find(button=>button.dataset[key]===value)?.focus({preventScroll:true});
+    }
+  }
+  renderWorkspaceMenu();renderGit();
+  $('#session-archive-toggle').setAttribute('aria-pressed',String(archivedView));
+  $('#session-archive-toggle').textContent=archivedView?'返回当前会话':'查看归档会话';
+}
+async function navigateToSession(sid){
+  if(!selected || selectedSession===sid)return;
+  const pid=selected,request=++navigationRequest;
+  await flushDraft();
+  if(request!==navigationRequest||selected!==pid)return;
+  selectedSession=sid;selectedWorkspace=null;renderedSessionId=null;
+  events=sessionEventCache.get(sid)?.events??[];
+  eventCursor=sessionEventCache.get(sid)?.cursor??0;
+  project=null;signature='';sessionListSignature='';
+  await refresh();
+  if(selected===pid&&selectedSession===sid){
+    try{await window.codelead.visitSession({id:pid,sessionId:sid});}catch(error){toast(error.message);}
+    $(`#session-list [data-session-select="${sid}"]`)?.focus({preventScroll:true});
+    void refreshGitStatus();
+  }
+}
+async function navigateToWorkspace(workspaceId){
+  if(!selected)return;
+  const pid=selected,request=++navigationRequest;
+  await flushDraft();
+  if(request!==navigationRequest||selected!==pid)return;
+  const rows=await window.codelead.listSessions(pid,workspaceId);
+  if(request!==navigationRequest||selected!==pid)return;
+  const active=rows.find(row=>!row.archivedAt)??null;
+  archivedView=false;
+  if(active){await navigateToSession(active.id);return;}
+  selectedWorkspace=workspaceId;selectedSession=null;renderedSessionId=null;
+  project=null;events=[];eventCursor=0;signature='';sessionListSignature='';
+  await refresh();
+}
+function closeWorkspaceMenu(){
+  workspaceMenuOpen=false;$('#workspace-menu').hidden=true;
+  $('#workspace-trigger').setAttribute('aria-expanded','false');
+}
+$('#workspace-trigger').addEventListener('click',async()=>{
+  if(workspaceMenuOpen){closeWorkspaceMenu();return;}
+  if(!project)return;
+  const pid=project.id,workspaces=project.workspaces;
+  $('#workspace-trigger').disabled=true;
+  try{
+    const entries=await Promise.all(workspaces.map(async ws=>[ws.id,await window.codelead.workspaceStatus(pid,ws.id)]));
+    if(!project||project.id!==pid)return;
+    for(const [id,state] of entries)workspaceGitStates.set(id,state);
+    workspaceMenuOpen=true;renderWorkspaceMenu();
+    $('#workspace-menu [data-select-workspace]')?.focus();
+  }catch(error){toast(error.message);}finally{$('#workspace-trigger').disabled=!project;}
+});
+$('#workspace-menu').addEventListener('click',async event=>{
+  const button=event.target.closest('button');
+  if(!button)return;
+  closeWorkspaceMenu();
+  if(button.id==='workspace-add-existing'){
+    try{
+      const choice=await window.codelead.chooseWorkspace();
+      if(!choice)return;
+      const ws=await window.codelead.addWorkspace({id:selected,selectionId:choice.selectionId,name:''});
+      await navigateToWorkspace(ws.id);
+    }catch(error){toast(error.message);}
+    return;
+  }
+  if(button.dataset.selectWorkspace){
+    try{await navigateToWorkspace(button.dataset.selectWorkspace);}catch(error){toast(error.message);}
+  }
+});
+$('#workspace-menu').addEventListener('keydown',event=>{
+  const items=[...$('#workspace-menu').querySelectorAll('button')],idx=items.indexOf(document.activeElement);
+  if(event.key==='Escape'){event.preventDefault();closeWorkspaceMenu();$('#workspace-trigger').focus();}
+  else if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();items[(idx+(event.key==='ArrowDown'?1:-1)+items.length)%items.length]?.focus();}
+});
+document.addEventListener('click',event=>{if(workspaceMenuOpen&&!event.target.closest('.workspace-anchor'))closeWorkspaceMenu();});
+document.addEventListener('keydown',event=>{if(workspaceMenuOpen&&event.key==='Escape'){closeWorkspaceMenu();$('#workspace-trigger').focus();}});
+$('#session-add').addEventListener('click',async()=>{
+  if(!selected||!project)return;
+  const pid=selected,wid=project.workspace.id,request=++navigationRequest;
+  archivedView=false;
+  try{
+    await flushDraft();
+    if(request!==navigationRequest||selected!==pid)return;
+    const next=await window.codelead.newSession({id:pid,workspaceId:wid,intent:uiSettings.defaultIntent});
+    if(request===navigationRequest&&selected===pid)await navigateToSession(next.id);
+  }catch(error){toast(error.message);}
+});
+$('#session-search').addEventListener('input',()=>{sessionListSignature='';renderSessions();});
+$('#session-archive-toggle').addEventListener('click',()=>{
+  archivedView=!archivedView;openSessionMenu=null;sessionListSignature='';renderSessions();
+});
+$('#session-unsaved').addEventListener('click',()=>{void saveDraftFor(selected,selectedSession);});
+$('#session-list').addEventListener('click',async event=>{
+  const button=event.target.closest('button');if(!button)return;
+  const sid=button.dataset.sessionSelect;
+  if(sid){try{await navigateToSession(sid);}catch(error){toast(error.message);}return;}
+  if(button.dataset.sessionMenu){openSessionMenu=openSessionMenu===button.dataset.sessionMenu?null:button.dataset.sessionMenu;sessionListSignature='';renderSessions();
+    (openSessionMenu?$('#session-list [data-session-rename]'):$(`#session-list [data-session-menu="${button.dataset.sessionMenu}"]`))?.focus();return;}
+  if(button.dataset.sessionRename){renamingSession=button.dataset.sessionRename;openSessionMenu=null;sessionListSignature='';renderSessions();$('#session-list [data-session-rename-input]')?.focus();return;}
+  if(button.dataset.renameConfirm){
+    const input=$('#session-list [data-session-rename-input]'),name=input?.value.trim();
+    if(!name){toast('会话名称不能为空。');input?.focus();return;}
+    try{await window.codelead.renameSession({id:selected,sessionId:button.dataset.renameConfirm,title:name});renamingSession=null;await refresh();$(`#session-list [data-session-menu="${button.dataset.renameConfirm}"]`)?.focus();}
+    catch(error){toast(error.message);}
+  }
+  if(button.dataset.sessionArchive){
+    try{
+      await flushDraft();
+      if(draftCache.get(button.dataset.sessionArchive)?.unsaved)throw new Error('草稿尚未保存，暂不能归档。');
+      const id=button.dataset.sessionArchive,archived=button.dataset.archiveValue==='true';
+      await window.codelead.archiveSession({id:selected,sessionId:id,archived});openSessionMenu=null;
+      if(id===selectedSession&&archived){
+        const rows=await window.codelead.listSessions(selected,project.workspace.id);
+        const active=rows.find(row=>!row.archivedAt);
+        if(active)await navigateToSession(active.id);
+        else {selectedWorkspace=project.workspace.id;selectedSession=null;renderedSessionId=null;events=[];eventCursor=0;}
+      }
+      sessionListSignature='';await refresh();
+    }catch(error){toast(error.message);}
+  }
+});
+$('#session-list').addEventListener('keydown',event=>{
+  if(event.key==='Escape'){const owner=openSessionMenu??renamingSession;openSessionMenu=null;renamingSession=null;sessionListSignature='';renderSessions();if(owner)$(`#session-list [data-session-menu="${owner}"]`)?.focus();return;}
+  if(event.key==='Enter'&&event.target.dataset.sessionRenameInput){event.preventDefault();const btn=$('#session-list [data-rename-confirm]');btn?.click();return;}
+  if(!['ArrowUp','ArrowDown'].includes(event.key))return;
+  const buttons=[...$('#session-list').querySelectorAll('[data-session-select]')];
+  const index=buttons.indexOf(document.activeElement);
+  if(index<0)return;
+  event.preventDefault();buttons[(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();
+});
+$('#workspace-info').addEventListener('click',()=>{
+  if(!project)return;
+  $('#workspace-name-input').value=project.workspace.name;
+  $('#workspace-name-error').hidden=true;
+  const s=workspaceInfo;
+  $('#workspace-info-content').innerHTML=
+    [ ['工作区',project.workspace.name],['仓库路径',project.workspace.path],['分支',s?.ok?(s.detached?'detached HEAD':s.branch):'不可用'],
+      ['HEAD',s?.ok?s.head:'—'],['改动文件',s?.ok?String(s.changedFiles):'—'],['修改 / 删除 / 重命名 / 未跟踪',s?.ok?`${s.modified} / ${s.deleted} / ${s.renamed} / ${s.untracked}`:'—'],
+      ['检查时间',s?.ok?s.checkedAt:'—'],['状态',s?.ok?'已读取':s?.error??'尚未读取'] ]
+    .map(([label,value])=>`<div><strong>${escape(label)}</strong>${escape(value)}</div>`).join('');
+  $('#workspace-info-dialog').showModal();
+});
+$('#workspace-info-close').addEventListener('click',()=>$('#workspace-info-dialog').close());
+$('#workspace-name-form').addEventListener('submit',async event=>{
+  event.preventDefault();if(!project)return;
+  const pid=selected,wid=project.workspace.id,button=event.submitter;
+  if(button)button.disabled=true;
+  try{
+    await window.codelead.renameWorkspace({id:pid,workspaceId:wid,name:$('#workspace-name-input').value.trim()});
+    $('#workspace-info-dialog').close();signature='';await refresh();
+  }catch(error){$('#workspace-name-error').textContent=error.message;$('#workspace-name-error').hidden=false;}
+  finally{if(button)button.disabled=false;}
+});
+$('#use-session-model-default').addEventListener('click',async()=>{
+  if(!project?.session||!modelState)return;
+  const model={...project.session.model};$('#use-session-model-default').disabled=true;
+  try{modelState=await window.codelead.selectModel({...modelState.settings,...model});settingsError();signature='';await refresh();}
+  catch(error){settingsError(error.message);}
+  finally{if(modelState)renderModelSelector(modelState);}
+});
+$('#message').addEventListener('input',queueDraft);
+$('#session-list').addEventListener('focusout',()=>{});
+
+async function refresh() {
+  if(refreshing){refreshAgain=true;return;}
+  refreshing=true;
+  try{
+    const [status,agentState]=await Promise.all([window.codelead.getStatus(),window.codelead.getAgentState()]);
+    projects=status.projects;modelState=agentState;renderProviders(agentState);
+    $('#app-error').hidden=true;
+    if(!selected||!projects.some(p=>p.id===selected)){selected=projects[0]?.id??null;selectedSession=lastSessionByProject.get(selected)??null;}
+    if(selected){
+      const requested=selected,requestedSession=selectedSession,requestedWorkspace=selectedWorkspace;
+      let next;
+      try{next=!requestedSession&&requestedWorkspace
+        ?await window.codelead.getWorkspace(requested,requestedWorkspace)
+        :await window.codelead.getProject(requested,requestedSession??undefined);}
+      catch(error){if(!requestedSession)throw error;next=await window.codelead.getProject(requested);}
+      if(restoringNavigation && next.session?.archivedAt){
+        const workspaces=await window.codelead.listWorkspaces(requested);
+        let active=null;
+        for(const ws of workspaces){active=(await window.codelead.listSessions(requested,ws.id)).find(row=>!row.archivedAt);if(active)break;}
+        next=active?await window.codelead.getProject(requested,active.id)
+          :await window.codelead.getWorkspace(requested,next.workspace.id);
+      }
+      if(requested!==selected||selectedSession!==requestedSession||selectedWorkspace!==requestedWorkspace)return;
+      restoringNavigation=false;
+      if(!requestedSession&&!requestedWorkspace&&next.session?.archivedAt)
+        next=await window.codelead.getWorkspace(requested,next.workspace.id);
+      selectedSession=next.session?.id??null;selectedWorkspace=next.workspace.id;project=next;
+      const sid=selectedSession;
+      const cached=sessionEventCache.get(sid)??{cursor:0,events:[]};
+      const added=sid?await window.codelead.getEvents(requested,cached.cursor,sid):[];
+      const current=sessionEventCache.get(sid)??cached;
+      if(added.length){
+        const latest=added.filter(e=>e.id>current.cursor);
+        current.events.push(...latest);
+        current.cursor=Math.max(current.cursor,...latest.map(e=>e.id));
+      }
+      sessionEventCache.set(sid,current);
+      if(requested!==selected||sid!==selectedSession)return;
+      events=current.events;eventCursor=current.cursor;renderEvents();
+      if(uiSettings.restoreLastProject)localStorage.setItem('codelead-project',selected);
+      saveNavigation();
+      if(workspaceInfoId!==next.workspace.id)void refreshGitStatus();
+    }else{project=null;selectedSession=null;selectedWorkspace=null;}
+    const fingerprint=JSON.stringify([project,projects,agentState.catalog,agentState.auth.state,agentState.authProvider,archivedView]);
+    if(signature!==fingerprint){signature=fingerprint;render();}
+  }catch(error){$('#app-error').textContent='加载失败：'+error.message;$('#app-error').hidden=false;}
+  finally{refreshing=false;if(refreshAgain){refreshAgain=false;queueMicrotask(()=>void refresh());}}
+}
 $('#add-project').addEventListener('click', () => { projectChoice = null; $('#repo-choice').textContent = '尚未选择目录'; $('#project-form').querySelector('[type="submit"]').disabled = true; $('#project-dialog').showModal(); });
 $('#close-project').addEventListener('click', () => $('#project-dialog').close());
 $('#close-source').addEventListener('click', () => $('#source-dialog').close());
@@ -390,16 +785,16 @@ $('#project-form').addEventListener('submit', async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true;
   try {
     if (!projectChoice) throw new Error('请先选择仓库目录。');
-    const result = await window.codelead.addProject({ selectionId: projectChoice.selectionId, name: $('#repo-name').value.trim() });
-    projectChoice = null; selected = result.id; eventCursor = 0; events = []; signature = ''; $('#project-dialog').close(); $('#project-form').reset(); renderEvents(); await refresh(); toast('项目已添加。');
+    const result = await window.codelead.addProject({ selectionId: projectChoice.selectionId, name: $('#repo-name').value.trim(),intent:uiSettings.defaultIntent });
+    projectChoice = null; selected = result.id; selectedSession=null;renderedSessionId=null;workspaceInfoId=null;sessionListSignature='';eventCursor = 0; events = []; signature = ''; $('#project-dialog').close(); $('#project-form').reset(); renderEvents(); await refresh(); toast('项目已添加。');
   } catch (error) { toast(error.message); }
   finally { button.disabled = !projectChoice; }
 });
 document.addEventListener('click', async event => {
   const button = event.target.closest('button'); if (!button) return;
   if (button.dataset.view) changeView(button.dataset.view);
-  if (button.dataset.project) { selected = button.dataset.project; project = null; eventCursor = 0; events = []; signature = ''; renderEvents(); await refresh(); }
-  if (button.dataset.intent) { intent = button.dataset.intent; document.querySelectorAll('[data-intent]').forEach(b => b.classList.toggle('selected', b.dataset.intent === intent)); }
+  if(button.dataset.project){const request=++navigationRequest;await flushDraft();if(request!==navigationRequest)return;selected=button.dataset.project;selectedSession=lastSessionByProject.get(selected)??null;selectedWorkspace=null;restoringNavigation=true;project=null;renderedSessionId=null;workspaceInfo=null;workspaceInfoId=null;signature='';sessionListSignature='';events=[];eventCursor=0;renderEvents();await refresh();}
+  if (button.dataset.intent) { intent = button.dataset.intent; document.querySelectorAll('[data-intent]').forEach(b => b.classList.toggle('selected', b.dataset.intent === intent));queueDraft(); }
   if (button.dataset.goDelivery) changeView('delivery');
   if (button.dataset.graph) {
     $('#graph-content').innerHTML = graph(JSON.parse(button.dataset.graph), true);
@@ -408,7 +803,7 @@ document.addEventListener('click', async event => {
   if (button.dataset.prompt) {
     if (!project) { $('#project-dialog').showModal(); return; }
     $('#message').value = button.dataset.prompt; intent = button.dataset.mode;
-    document.querySelectorAll('[data-intent]').forEach(b => b.classList.toggle('selected', b.dataset.intent === intent)); $('#message').focus();
+    document.querySelectorAll('[data-intent]').forEach(b => b.classList.toggle('selected', b.dataset.intent === intent));queueDraft(); $('#message').focus();
   }
   if (button.dataset.upload) {
     if (!project) { $('#project-dialog').showModal(); return; }
@@ -420,37 +815,38 @@ document.addEventListener('click', async event => {
     finally { button.disabled = false; }
   }
   if (button.dataset.source) {
-    try { const lines = await window.codelead.getSource({ id: selected, path: button.dataset.source, start: Number(button.dataset.start), end: Number(button.dataset.end) });
+    try { const lines = await window.codelead.getSource({ id: selected, sessionId:selectedSession??undefined,path: button.dataset.source, start: Number(button.dataset.start), end: Number(button.dataset.end) });
       $('#source-title').textContent = button.dataset.source; $('#source-content').textContent = lines.map(line => `${String(line.number).padStart(4)}  ${line.text}`).join('\n'); $('#source-dialog').showModal();
     } catch (error) { toast(error.message); }
   }
   if (button.dataset.execute) {
     if (!confirm('批准该计划并允许 Agent 修改所选仓库？文件操作限制在仓库内；终端命令以当前用户权限运行，每条命令会单独询问授权。计划内最多自动修复两轮。')) return;
     button.disabled = true;
-    try { await window.codelead.executeTask({ id: selected, task: button.dataset.execute, version: button.dataset.version }); await refresh(); }
+    try { await window.codelead.executeTask({ id: selected,sessionId:selectedSession,task: button.dataset.execute, version: button.dataset.version }); await refresh(); }
     catch (error) { toast(error.message); button.disabled = false; }
   }
   if (button.dataset.accept) {
     if (!confirm('确认你已检查实际改动和待验证项，并人工验收本次交付？')) return;
-    try { await window.codelead.acceptTask({ id: selected, task: button.dataset.accept }); await refresh(); }
+    try { await window.codelead.acceptTask({ id: selected,sessionId:selectedSession,task: button.dataset.accept }); await refresh(); }
     catch (error) { toast(error.message); }
   }
   if (button.dataset.confirmMemory) {
-    try { await window.codelead.confirmMemory({ id: selected, memoryId: button.dataset.confirmMemory }); await refresh(); }
+    try { await window.codelead.confirmMemory({ id: selected,sessionId:selectedSession,memoryId: button.dataset.confirmMemory }); await refresh(); }
     catch (error) { toast(error.message); }
   }
 });
 $('#chat-form').addEventListener('submit', async event => {
-  event.preventDefault(); const text = $('#message').value.trim(); if (!text || !project || submitting || busy()) return;
+  event.preventDefault(); const text = $('#message').value.trim();
+  if(!text||!project?.session||submitting||busy()||project.session.archivedAt||projects.some(p=>p.busy))return;
   submitting = true; $('#send').disabled = true;
-  try { await window.codelead.analyze({ id: selected, text, intent }); $('#message').value = ''; await refresh(); }
+  try {const pid=selected,sid=selectedSession,revision=draftCache.get(selectedSession)?.revision;await window.codelead.analyze({id:pid,sessionId:sid,text,intent});if(selected===pid&&selectedSession===sid&&revision===draftCache.get(sid)?.revision){$('#message').value='';queueDraft();}await refresh();}
   catch (error) { toast(error.message); }
-  finally { submitting = false; $('#send').disabled = !project || busy() || !modelState?.available || modelState?.auth.state === 'running'; }
+  finally { submitting = false; $('#send').disabled = !project || busy() || projects.some(p=>p.busy) || !sessionModelAvailable(); }
 });
 $('#message').addEventListener('keydown', event => { if (shouldSendOnKeydown(event, uiSettings.sendShortcut)) { event.preventDefault(); $('#chat-form').requestSubmit(); } });
 $('#cancel').addEventListener('click', async () => {
   $('#cancel').disabled = true;
-  try { await window.codelead.cancelRun(selected); toast('正在停止执行，已有改动会保留。'); await refresh(); }
+  try {const run=project?.runs.findLast(r=>r.status==='running');await window.codelead.cancelRun(selected,selectedSession,run?.id);toast('正在停止当前会话的执行。');await refresh();}
   catch (error) { toast(error.message); } finally { $('#cancel').disabled = false; }
 });
 $('#provider-refresh').addEventListener('click', async () => {
@@ -555,11 +951,13 @@ $('#model-list').addEventListener('click', async event => {
   const model = option.dataset.model;
   $('#model-trigger').disabled = true;
   try {
-    const selected = modelState.catalog.find(item => item.id === provider)?.models.find(item => item.id === model);
-    const supported = selected?.thinkingLevels ?? [];
-    const thinkingLevel = supported.includes(modelState.settings.thinkingLevel) ? modelState.settings.thinkingLevel : supported.includes('medium') ? 'medium' : supported[0] ?? 'off';
-    modelState = await window.codelead.selectModel({ ...modelState.settings, provider: provider || '', model: model || '', thinkingLevel });
-    setModelPickerOpen(false); signature = ''; await refresh();
+    const chosenModel = modelState.catalog.find(item => item.id === provider)?.models.find(item => item.id === model);
+    const supported = chosenModel?.thinkingLevels ?? [];
+    const preference=project?.session?.model??modelState.settings;
+    const thinkingLevel=supported.includes(preference.thinkingLevel)?preference.thinkingLevel:supported.includes('medium')?'medium':supported[0]??'off';
+    if(!project || !selectedSession)throw new Error('请先打开会话。');
+    await window.codelead.setSessionModel({id:selected,sessionId:selectedSession,model:{provider,model,thinkingLevel}});
+    setModelPickerOpen(false);signature='';await refresh();
   } catch (error) { toast(error.message); if (modelState) renderProviders(modelState); }
   finally { $('#model-trigger').disabled = !!modelState?.locked; }
 });
@@ -573,7 +971,9 @@ $('#thinking-list').addEventListener('click', async event => {
   if (!option || !modelState) return;
   $('#thinking-trigger').disabled = true;
   try {
-    modelState = await window.codelead.selectModel({ ...modelState.settings, thinkingLevel: option.dataset.thinkingLevel });
+    if(!project||!selectedSession)throw new Error('请先打开会话。');
+    await window.codelead.setSessionModel({id:selected,sessionId:selectedSession,model:{...project.session.model,thinkingLevel:option.dataset.thinkingLevel}});
+    await refresh();
     $('#thinking-popover').hidden = true; $('#thinking-trigger').setAttribute('aria-expanded', 'false');
     await refresh();
     $('#thinking-trigger').focus();
@@ -624,6 +1024,7 @@ $('#provider-cancel-auth').addEventListener('click', async () => {
   $('#provider-auth-value').value = '';
   try { modelState = await window.codelead.cancelProviderAuth(); renderProviders(modelState); } catch (error) { settingsError(error.message); }
 });
-applyUiSettings(); syncIntent(); render(); renderEvents(); await refresh();
+applyUiSettings(); syncIntent(); changeView(view); render(); renderEvents(); await refresh();
 setInterval(() => { if (!document.hidden || busy()) void refresh(); }, 1400);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) {void refresh();void refreshGitStatus();} });
+window.addEventListener('focus',()=>{void refresh();void refreshGitStatus();});

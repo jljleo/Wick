@@ -48,11 +48,13 @@ export const verifiedEvidenceSchema = evidenceSchema.extend({
 export type Evidence = z.infer<typeof verifiedEvidenceSchema>;
 
 const messageSchema = z.object({
-  id: z.string(), role: z.enum(['user', 'assistant', 'system']), text: z.string(),
+  id: z.string(), sessionId: z.uuid().optional(), role: z.enum(['user', 'assistant', 'system']), text: z.string(),
   at: z.string(), result: resultSchema.nullable(), evidence: z.array(verifiedEvidenceSchema),
 });
 export const taskSchema = z.object({
-  id: taskId, version: z.uuid(), title: z.string(), plan: planSchema,
+  id: taskId, sessionId: z.uuid().optional(), workspaceId: z.uuid().optional(),
+  binding: z.object({workspaceId:z.uuid(),repositoryId:z.uuid(),path:z.string(),branch:z.string(),head:z.string(),snapshot:z.string()}).nullable().optional(),
+  version: z.uuid(), title: z.string(), plan: planSchema,
   snapshot: z.string(), createdAt: z.string(),
   status: z.enum(['proposed', 'coding', 'reviewing', 'needs_review', 'accepted', 'failed', 'interrupted', 'cancelled']),
   approvedAt: z.string().nullable(), repairs: z.number().int().min(0),
@@ -60,7 +62,11 @@ export const taskSchema = z.object({
 });
 export type Task = z.infer<typeof taskSchema>;
 export const runSchema = z.object({
-  id: runId, phase: z.enum(['analysis', 'coding', 'review']), taskId: taskId.nullable(),
+  id: runId, sessionId: z.uuid().optional(), workspaceId: z.uuid().optional(),
+  model: z.object({provider:z.string(),model:z.string(),thinkingLevel:z.string()}).optional(),
+  intent: z.enum(['plan','ask']).optional(),
+  binding: taskSchema.shape.binding,
+  phase: z.enum(['analysis', 'coding', 'review']), taskId: taskId.nullable(),
   status: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'interrupted']),
   startedAt: z.string(), finishedAt: z.string().nullable(), pid: z.number().nullable(),
   error: z.string().nullable(),
@@ -70,7 +76,7 @@ export const projectSchema = z.object({
   id: projectId, name: z.string(), path: z.string(), createdAt: z.string(),
   messages: z.array(messageSchema), tasks: z.array(taskSchema), runs: z.array(runSchema),
   memory: z.array(z.object({
-    id: z.string(), claim: z.string(), evidence: z.array(verifiedEvidenceSchema),
+    id: z.string(), originSessionId:z.uuid().optional(), claim: z.string(), evidence: z.array(verifiedEvidenceSchema),
     status: z.enum(['candidate', 'confirmed', 'stale']), snapshot: z.string(), createdAt: z.string(),
   })),
   documents: z.array(z.object({
@@ -85,7 +91,8 @@ export const eventSchema = z.object({
 export type AgentEvent = z.infer<typeof eventSchema>;
 export type StoredEvent = AgentEvent & { id: number; projectId: string; runId: string; at: string };
 export type AgentRequest = {
-  cwd: string; prompt: string; runDirectory: string; onEvent: (event: AgentEvent) => void;
+  cwd: string; prompt: string; runDirectory: string;
+  model?: {provider:string;model:string;thinkingLevel:string}; onEvent: (event: AgentEvent) => void;
   onSpawn: (pid: number) => void; signal: AbortSignal;
 } & ({ kind: 'analysis' | 'review' } | { kind: 'coding'; authorization: { taskId: TaskId; version: string } });
 export interface Agent {

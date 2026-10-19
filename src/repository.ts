@@ -18,6 +18,40 @@ export async function repository(path: string) {
   if (await realpath(top) !== canonical) throw new UserError('请选择 Git 仓库的根目录。');
   return canonical;
 }
+export type GitWorkingState = {
+  path:string;commonDir:string;branch:string|null;head:string;detached:boolean;
+  changedFiles:number;modified:number;deleted:number;renamed:number;untracked:number;
+  snapshot:string;checkedAt:string;
+};
+export async function gitCommonDir(path:string) {
+  const canonical=await repository(path);
+  const raw=(await git(canonical,['rev-parse','--path-format=absolute','--git-common-dir'])).trim();
+  return realpath(raw);
+}
+export async function gitState(path:string):Promise<GitWorkingState> {
+  const canonical=await repository(path);
+  const [commonDir,branch,head,porcelain,digest]=await Promise.all([
+    gitCommonDir(canonical),
+    git(canonical,['symbolic-ref','--quiet','--short','HEAD']).then(x=>x.trim(),()=>null),
+    git(canonical,['rev-parse','HEAD']).then(x=>x.trim(),()=> 'unborn'),
+    git(canonical,['status','--porcelain=v1','-z','--untracked-files=all']),
+    snapshot(canonical),
+  ]);
+  let changedFiles=0,modified=0,deleted=0,renamed=0,untracked=0;
+  const entries=porcelain.split('\0');
+  for(let i=0;i<entries.length;){
+    const entry=entries[i++];
+    if(!entry)continue;
+    const status=entry.slice(0,2);
+    changedFiles++;
+    if(status==='??')untracked++;
+    else if(status.includes('R')||status.includes('C')){renamed++;i++;} // -z includes the original path as an extra NUL field
+    else if(status.includes('D'))deleted++;
+    else modified++;
+  }
+  return {path:canonical,commonDir,branch,head,detached:branch===null,changedFiles,modified,deleted,renamed,untracked,snapshot:digest,checkedAt:new Date().toISOString()};
+}
+
 export async function snapshot(path: string) {
   const head = await git(path, ['rev-parse', 'HEAD']).catch(() => 'unborn');
   const status = await git(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);

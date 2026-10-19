@@ -52,7 +52,7 @@ export function renderProviderDisconnectDialog(provider, locked = false) {
       <button class="provider-modal-close" type="button" data-provider-cancel aria-label="关闭弹窗">×</button>
     </div>
     <div class="provider-modal-body">
-      <div class="provider-disconnect-note">将删除 CodeLead 保存的凭证，并清除当前选择的相关模型。供应商账号和外部环境变量不受影响。</div>
+      <div class="provider-disconnect-note">将删除 CodeLead 保存的凭证。相关会话保留原模型选择，并标记为不可用；供应商账号和外部环境变量不受影响。</div>
       <div class="provider-modal-actions">
         <button class="provider-modal-secondary" type="button" data-provider-cancel>保留连接</button>
         <button class="provider-modal-confirm" type="button" data-provider-confirm="${id}" ${locked ? 'disabled' : ''}>确认断开</button>

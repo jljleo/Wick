@@ -136,3 +136,38 @@ test('snapshot detects tracked and untracked content changes and attachment extr
     assert.match(await readFile(join(f.repo, 'rule.js'), 'utf8'), /changed/);
   } finally { await f.close(); }
 });
+
+test('BUG-0017: external edits before automatic repair block the next coding call and review records its actual snapshot',async()=>{
+  const {writeFileSync}=await import('node:fs');
+  let codingCalls=0,reviewSnapshot='',injected=false;
+  const f=await fixture({async run(request){
+    if(request.kind==='analysis')return plan;
+    if(request.kind==='coding'){
+      codingCalls++;
+      await writeFile(join(request.cwd,'rule.js'),'export const eligible = age => age >= 21;\n');
+      reviewSnapshot=await snapshot(request.cwd);return null;
+    }
+    return resultSchema.parse({...review,checks:[{criterion:'年龄规则',status:'fail',evidence:'需要修复'}]});
+  }});
+  const update=f.store.updateScoped.bind(f.store);
+  f.store.updateScoped=(id,sid,change)=>{
+    const view=update(id,sid,change);
+    if(!injected&&view.runs.at(-1)?.phase==='review'&&view.runs.at(-1)?.status==='succeeded'){
+      injected=true;writeFileSync(join(f.repo,'rule.js'),'external edit before repair\n');
+    }
+    return view;
+  };
+  try{
+    await f.lead.analyze({id:f.project.id,text:'计划',intent:'plan'});await f.lead.wait(f.project.id);
+    const task=f.lead.inspect(f.project.id).tasks[0];assert.ok(task);
+    await f.lead.execute({id:f.project.id,task:task.id,version:task.version});await f.lead.wait(f.project.id);
+    const current=f.lead.inspect(f.project.id);
+    assert.equal(injected,true);assert.equal(codingCalls,1);
+    assert.equal(current.tasks[0]?.status,'failed');
+    assert.match(current.tasks[0]?.error??'',/内容已经变化/);
+    assert.equal(await readFile(join(f.repo,'rule.js'),'utf8'),'external edit before repair\n');
+    assert.equal(current.runs.find(r=>r.phase==='review')?.binding?.snapshot,reviewSnapshot);
+    assert.equal(current.runs[0]?.intent,'plan');
+    assert.equal(current.runs[0]?.binding?.workspaceId,current.workspace.id);
+  }finally{await f.close();}
+});

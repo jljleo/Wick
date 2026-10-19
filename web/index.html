@@ -11,31 +11,51 @@
     <div class="sidebar-label">项目</div>
     <div id="projects" class="project-list"></div>
     <button id="add-project" class="add-project"><span>＋</span> 添加本地项目</button>
-    <div class="side-divider"></div>
-    <nav id="navigation" aria-label="工作台导航">
-      <button class="nav-item active" data-view="workspace"><span>◈</span> 需求工作台</button>
-      <button class="nav-item" data-view="delivery"><span>☷</span> 交付与审查 <b id="task-count">0</b></button>
-      <button class="nav-item" data-view="knowledge"><span>◇</span> 项目知识 <b id="memory-count">0</b></button>
-    </nav>
     <div class="sidebar-bottom"><button id="open-settings" class="settings-button" type="button" aria-haspopup="dialog" aria-controls="settings-dialog"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 4 1-2h4l1 2 2 1 2-.2 2 3.4-1.2 1.8v3.8L21 16l-2 3.4-2-.2-2 1-1 1.8h-4l-1-1.8-2-1-2 .2L3 16l1.2-2.2V10L3 8.2l2-3.4L7 5l2-1Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5"/></svg><span>设置</span></button></div>
   </aside>
+  <aside id="session-sidebar" aria-label="当前工作区会话">
+    <div class="session-sidebar-head">
+      <strong id="session-project-title" title="当前项目">尚未选择项目</strong>
+      <div class="workspace-anchor">
+        <button id="workspace-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="workspace-menu" disabled><span id="workspace-label">选择工作区</span><span aria-hidden="true">⌄</span></button>
+        <div id="workspace-menu" role="menu" hidden></div>
+      </div>
+      <button id="session-add" type="button" disabled>＋ 新会话</button>
+      <input id="session-search" type="search" placeholder="搜索当前工作区会话" aria-label="搜索当前工作区的会话" autocomplete="off">
+      <button id="session-archive-toggle" type="button" aria-pressed="false">查看归档会话</button>
+      <button id="session-unsaved" type="button" aria-live="polite" aria-atomic="true" hidden>草稿未保存 · 点击重试</button>
+    </div>
+    <div id="session-list" role="list" aria-label="会话列表"></div>
+    <div class="session-sidebar-foot"><button id="workspace-info" type="button" disabled aria-label="查看当前工作区 Git 详情"><strong id="workspace-footer-name">暂无工作区</strong><small id="workspace-footer-git">选择项目后显示 Git 状态</small></button></div>
+  </aside>
   <main>
-    <header class="topbar"><div class="breadcrumb">项目 <span>/</span> <strong id="project-name">尚未选择项目</strong></div></header>
+    <header class="topbar"><div class="breadcrumb">项目 <span>/</span> <strong id="project-name">尚未选择项目</strong><span>/</span><strong id="session-name">会话</strong></div><div id="workspace-git-meta" title="工作区 Git 状态"></div></header>
     <div id="app-error" class="app-error" role="alert" hidden></div>
-    <section class="page-heading"><h1 id="view-title">需求工作台</h1><button id="upload" class="button secondary">↥ 导入 PRD</button></section>
+    <section class="page-heading"><h1 id="view-title">对话</h1><button id="upload" class="button secondary" hidden>↥ 导入 PRD</button></section>
     <div id="project-strip" class="project-strip"></div>
+    <nav id="navigation" class="main-tabs" aria-label="会话与项目内容">
+      <button class="nav-item active" data-view="workspace">对话</button>
+      <button class="nav-item" data-view="delivery">交付与审查 <b id="task-count">0</b></button>
+      <button class="nav-item" data-view="knowledge">项目知识 <b id="memory-count">0</b></button>
+    </nav>
     <section id="workspace-view" class="workspace-layout">
       <div class="conversation-panel panel">
         <div class="panel-heading">对话</div>
         <div id="conversation" class="conversation" aria-live="polite"></div>
         <div id="running" class="running" hidden><span class="spinner"></span><span id="running-label">正在理解项目…</span><button id="cancel" class="text-button">停止执行</button></div>
+        <p id="other-session-running" class="other-session-running" role="status" hidden></p>
         <form id="chat-form" class="composer"><div class="intent-switch" role="group" aria-label="对话意图"><button type="button" class="selected" data-intent="plan">✧ 讨论需求</button><button type="button" data-intent="ask">⌕ 了解项目</button></div><textarea id="message" rows="3" maxlength="20000" placeholder="描述你想做的改动，或者需要理清的问题…" aria-label="需求或问题"></textarea><div class="composer-footer"><div class="agent-controls"><div class="model-picker" id="model-picker"><button id="model-trigger" class="model-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><strong id="model-trigger-label">选择模型</strong><svg class="model-caret" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div id="model-popover" class="model-popover" role="dialog" aria-label="选择模型" hidden><label class="model-search"><span>⌕</span><input id="model-search" type="search" placeholder="搜索模型" autocomplete="off"></label><div id="model-list" class="model-list"></div><button id="manage-providers" class="model-manage" type="button">模型设置 <span>↗</span></button></div></div><div class="thinking-picker" id="thinking-picker"><button id="thinking-trigger" class="thinking-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="thinking-label">思考</span><span id="thinking-trigger-value">Medium</span><svg class="model-caret" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div id="thinking-popover" class="thinking-popover" role="dialog" aria-label="选择思考等级" hidden><div class="thinking-heading">思考等级</div><div id="thinking-list" class="thinking-list"></div></div></div></div><button id="send" class="button primary" type="submit">发送 <span>↗</span></button></div></form>
       </div>
-      <aside class="context-panel"><div class="panel context-card"><div class="panel-heading">当前计划</div><div id="plan-preview"></div></div><div class="panel context-card"><div class="panel-heading">项目资料 <span id="document-count">0</span></div><div id="documents"></div></div></aside>
+      <div id="plan-preview" hidden></div>
     </section>
     <section id="delivery-view" hidden><div id="tasks"></div><div class="panel event-panel"><div class="panel-heading">执行记录</div><div id="events"></div></div></section>
-    <section id="knowledge-view" hidden><div id="memories" class="memory-grid"></div></section>
+    <section id="knowledge-view" hidden><div class="panel knowledge-documents"><div class="panel-heading">项目资料 <span id="document-count">0</span></div><div id="documents"></div></div><div id="memories" class="memory-grid"></div></section>
   </main>
+  <dialog id="workspace-info-dialog" aria-labelledby="workspace-info-title">
+    <div class="source-heading"><h2 id="workspace-info-title">工作区 Git 状态</h2><button id="workspace-info-close" class="icon-button" type="button" aria-label="关闭 Git 状态">×</button></div>
+    <div id="workspace-info-content" class="workspace-info-content"></div>
+    <form id="workspace-name-form" class="workspace-info-content"><label for="workspace-name-input">工作区名称</label><input id="workspace-name-input" required maxlength="120"><button class="button secondary" type="submit">保存名称</button><span id="workspace-name-error" role="alert" hidden></span></form>
+  </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <header class="settings-header"><h2 id="settings-title">设置</h2><button id="close-settings" class="icon-button" type="button" aria-label="关闭设置">×</button></header>
     <div class="settings-layout">
@@ -67,6 +87,7 @@
           <div class="settings-options">
             <div class="settings-option"><div><label for="setting-restore-project">恢复上次项目</label><small>重新启动时回到上一次选择的项目；关闭后默认使用列表中的第一个项目。</small></div><input id="setting-restore-project" data-ui-setting="restoreLastProject" type="checkbox"></div>
             <div class="settings-option"><div><span class="settings-option-title" id="setting-default-intent-label">默认对话模式</span><small>启动工作台时默认选择的对话类型。</small></div><div class="settings-choice"><select id="setting-default-intent" data-ui-setting="defaultIntent" hidden><option value="plan">讨论需求</option><option value="ask">了解项目</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-default-intent-label setting-default-intent-value"><span id="setting-default-intent-value" class="settings-choice-value">讨论需求</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
+            <div class="settings-option"><div><span class="settings-option-title">新会话默认模型</span><small id="default-model-name">尚未选择</small></div><button id="use-session-model-default" class="button secondary" type="button">使用当前会话模型</button></div>
             <div class="settings-option"><div><span class="settings-option-title" id="setting-send-shortcut-label">消息发送快捷键</span><small>选择 Enter 发送时，可用 Shift+Enter 换行；始终支持 ⌘/Ctrl+Enter。</small></div><div class="settings-choice"><select id="setting-send-shortcut" data-ui-setting="sendShortcut" hidden><option value="mod-enter">⌘/Ctrl + Enter</option><option value="enter">Enter</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-send-shortcut-label setting-send-shortcut-value"><span id="setting-send-shortcut-value" class="settings-choice-value">⌘/Ctrl + Enter</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
           </div>
           <button id="settings-reset" class="button secondary settings-reset" type="button">恢复界面默认设置</button>

@@ -43,3 +43,9 @@ npm run start
 ## 缺陷管理
 
 已知问题与修复状态统一维护在 [缺陷台账](docs/bugs.md)，登记和关闭条件见 [维护规范](docs/bug-management.md)。修复代码后先进入待验证，复核通过再关闭；未提交、未发布和未覆盖的验证范围分别注明。原始调试材料和调研草稿保留在本地 `work/` 目录。
+
+## 项目、工作区与会话
+
+工作台按 B「工作区优先」组织：项目共享资料和已确认知识，工作区绑定已有 Git 检出目录，会话独立保存草稿、消息、模型、计划与运行。同一项目可添加同仓库已有 worktree，切换工作区不切 Git 分支。新会话默认模型可在「设置 → 通用」使用当前会话模型设定。
+
+范围见 [B 版实施规格](docs/project-workspace-session-proposal.md)，实际覆盖与限制见 [验收记录](docs/workspace-session-validation.md)，[验收清单](docs/workspace-session-acceptance.md) 用于后续回归。
