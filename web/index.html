@@ -17,7 +17,7 @@
       <button class="nav-item" data-view="delivery"><span>☷</span> 交付与审查 <b id="task-count">0</b></button>
       <button class="nav-item" data-view="knowledge"><span>◇</span> 项目知识 <b id="memory-count">0</b></button>
     </nav>
-    <div class="sidebar-bottom"><button id="open-settings" class="settings-button" type="button" aria-haspopup="dialog" aria-controls="settings-dialog"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 4 1-2h4l1 2 2 1 2-.2 2 3.4-1.2 1.8v3.8L21 16l-2 3.4-2-.2-2 1-1 1.8h-4l-1-1.8-2-1-2 .2L3 16l1.2-2.2V10L3 8.2l2-3.4L7 5l2-1Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5"/></svg><span>设置</span><kbd>⌘,</kbd></button></div>
+    <div class="sidebar-bottom"><button id="open-settings" class="settings-button" type="button" aria-haspopup="dialog" aria-controls="settings-dialog"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 4 1-2h4l1 2 2 1 2-.2 2 3.4-1.2 1.8v3.8L21 16l-2 3.4-2-.2-2 1-1 1.8h-4l-1-1.8-2-1-2 .2L3 16l1.2-2.2V10L3 8.2l2-3.4L7 5l2-1Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5"/></svg><span>设置</span></button></div>
   </aside>
   <main>
     <header class="topbar"><div class="breadcrumb">项目 <span>/</span> <strong id="project-name">尚未选择项目</strong></div></header>
@@ -38,18 +38,80 @@
   </main>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <header class="settings-header"><h2 id="settings-title">设置</h2><button id="close-settings" class="icon-button" type="button" aria-label="关闭设置">×</button></header>
-    <div class="settings-body">
-      <div class="settings-section-heading"><h3>模型供应商</h3><button id="provider-refresh" class="button secondary" type="button">刷新状态</button></div>
-      <input id="provider-search" class="settings-search" type="search" placeholder="搜索供应商" aria-label="搜索供应商" autocomplete="off">
-      <div id="settings-error" class="settings-error" role="alert" hidden></div>
-      <section class="provider-auth" id="provider-auth-panel" aria-labelledby="provider-auth-title" hidden>
-        <h3 id="provider-auth-title">供应商认证</h3><p id="provider-auth-status" aria-live="polite"></p>
-        <div class="provider-actions"><button id="provider-open-auth" class="button secondary" type="button" hidden>打开验证页面 ↗</button><button id="provider-cancel-auth" class="text-button" type="button" hidden>取消连接</button></div>
-        <form id="provider-auth-form" class="provider-form" hidden><label id="provider-prompt-label" for="provider-auth-value"></label><input id="provider-auth-value" type="password" maxlength="16000" autocomplete="off"><select id="provider-auth-select" aria-label="认证选项" hidden></select><div><button class="button primary" type="submit">继续</button></div></form>
-      </section>
-      <div id="provider-cards"></div>
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="设置分类">
+        <button type="button" data-settings-page="overview" aria-controls="settings-overview">概览</button>
+        <div class="settings-nav-label">应用设置</div>
+        <button type="button" data-settings-page="general" aria-controls="settings-general">通用</button>
+        <button type="button" data-settings-page="appearance" aria-controls="settings-appearance">外观与动效</button>
+        <div class="settings-nav-label">模型与账号</div>
+        <button type="button" data-settings-page="providers" aria-controls="settings-providers">模型供应商</button>
+        <div class="settings-nav-label">其他</div>
+        <button type="button" data-settings-page="about" aria-controls="settings-about">关于 CodeLead</button>
+      </nav>
+      <div class="settings-body">
+        <div id="settings-pref-error" class="settings-error" role="alert" hidden></div>
+        <section id="settings-overview" class="settings-page" data-settings-panel="overview" aria-labelledby="settings-overview-title">
+          <h3 id="settings-overview-title" tabindex="-1">设置概览</h3>
+          <p class="settings-intro">管理本机应用设置，与当前选择的项目无关。</p>
+          <div class="settings-entry-list">
+            <button class="settings-entry" type="button" data-settings-page="general" aria-controls="settings-general"><span><strong>通用</strong><small>项目恢复、对话模式与发送快捷键</small></span><span aria-hidden="true">→</span></button>
+            <button class="settings-entry" type="button" data-settings-page="appearance" aria-controls="settings-appearance"><span><strong>外观与动效</strong><small>布局密度与减少动画</small></span><span aria-hidden="true">→</span></button>
+            <button class="settings-entry" type="button" data-settings-page="providers" aria-controls="settings-providers"><span><strong>模型供应商</strong><small id="connected-provider-count">管理账号连接与 API Key</small></span><span aria-hidden="true">→</span></button>
+            <button class="settings-entry" type="button" data-settings-page="about" aria-controls="settings-about"><span><strong>关于 CodeLead</strong><small>了解应用、数据位置与执行权限</small></span><span aria-hidden="true">→</span></button>
+          </div>
+        </section>
+        <section id="settings-general" class="settings-page" data-settings-panel="general" aria-labelledby="settings-general-title" hidden>
+          <h3 id="settings-general-title" tabindex="-1">通用</h3>
+          <p class="settings-intro">设置保存在本机，下次启动仍然生效。</p>
+          <div class="settings-options">
+            <div class="settings-option"><div><label for="setting-restore-project">恢复上次项目</label><small>重新启动时回到上一次选择的项目；关闭后默认使用列表中的第一个项目。</small></div><input id="setting-restore-project" data-ui-setting="restoreLastProject" type="checkbox"></div>
+            <div class="settings-option"><div><span class="settings-option-title" id="setting-default-intent-label">默认对话模式</span><small>启动工作台时默认选择的对话类型。</small></div><div class="settings-choice"><select id="setting-default-intent" data-ui-setting="defaultIntent" hidden><option value="plan">讨论需求</option><option value="ask">了解项目</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-default-intent-label setting-default-intent-value"><span id="setting-default-intent-value" class="settings-choice-value">讨论需求</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
+            <div class="settings-option"><div><span class="settings-option-title" id="setting-send-shortcut-label">消息发送快捷键</span><small>选择 Enter 发送时，可用 Shift+Enter 换行；始终支持 ⌘/Ctrl+Enter。</small></div><div class="settings-choice"><select id="setting-send-shortcut" data-ui-setting="sendShortcut" hidden><option value="mod-enter">⌘/Ctrl + Enter</option><option value="enter">Enter</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-send-shortcut-label setting-send-shortcut-value"><span id="setting-send-shortcut-value" class="settings-choice-value">⌘/Ctrl + Enter</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
+          </div>
+          <button id="settings-reset" class="button secondary settings-reset" type="button">恢复界面默认设置</button>
+          <p class="settings-footnote">仅恢复通用与外观偏好，不会修改供应商账号、密钥或项目数据。</p>
+        </section>
+        <section id="settings-appearance" class="settings-page" data-settings-panel="appearance" aria-labelledby="settings-appearance-title" hidden>
+          <h3 id="settings-appearance-title" tabindex="-1">外观与动效</h3>
+          <p class="settings-intro">调整界面信息密度及动画偏好。</p>
+          <div class="settings-options">
+            <div class="settings-option"><div><span class="settings-option-title" id="setting-density-label">界面密度</span><small>调整项目列表、对话与设置列表的间距。</small></div><div class="settings-choice"><select id="setting-density" data-ui-setting="density" hidden><option value="comfortable">标准</option><option value="compact">紧凑</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-density-label setting-density-value"><span id="setting-density-value" class="settings-choice-value">标准</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
+            <div class="settings-option"><div><label for="setting-reduce-motion">减少界面动画</label><small>始终减少过渡与弹出动画；关闭时仍遵循系统的减少动态效果设置。</small></div><input id="setting-reduce-motion" data-ui-setting="reduceMotion" type="checkbox"></div>
+          </div>
+        </section>
+        <section id="settings-providers" class="settings-page" data-settings-panel="providers" aria-labelledby="settings-providers-title" hidden>
+          <div id="settings-error" class="settings-error" role="alert" hidden></div>
+          <div id="provider-directory">
+          <div class="settings-section-heading"><h3 id="settings-providers-title" tabindex="-1">模型供应商</h3><button id="provider-refresh" class="button secondary" type="button">刷新状态</button></div>
+          <input id="provider-search" class="settings-search" type="search" placeholder="搜索供应商" aria-label="搜索供应商" autocomplete="off">
+          <button id="provider-resume" class="provider-resume" type="button" hidden></button>
+          <div id="provider-cards"></div>
+          </div>
+          <div id="provider-detail" hidden>
+            <button id="provider-back" class="text-button" type="button">← 供应商列表</button>
+            <h3 id="provider-detail-title" tabindex="-1"></h3>
+            <div id="provider-methods"></div>
+          <section class="provider-auth" id="provider-auth-panel" aria-labelledby="provider-auth-title" hidden>
+            <div class="provider-auth-summary"><strong id="provider-auth-title">认证状态</strong><span id="provider-auth-status" role="status" aria-live="polite"></span></div>
+            <div class="provider-actions"><button id="provider-open-auth" class="button secondary" type="button" hidden>打开验证页面 ↗</button><button id="provider-cancel-auth" class="text-button" type="button" hidden>取消认证</button><button id="provider-dismiss-auth" class="text-button" type="button" hidden>重新选择连接方式</button></div>
+            <details id="provider-manual"><summary>无法自动完成？手动继续</summary><form id="provider-auth-form" class="provider-form" novalidate hidden><label id="provider-prompt-label" for="provider-auth-value"></label><input id="provider-auth-value" type="password" maxlength="16000" autocomplete="off" aria-describedby="provider-auth-inline-error"><select id="provider-auth-select" aria-label="认证选项" hidden></select><p id="provider-auth-inline-error" class="provider-input-error" role="alert" hidden></p><div><button class="button primary" type="submit">连接</button></div></form></details>
+          </section>
+          </div>
+        </section>
+        <section id="settings-about" class="settings-page" data-settings-panel="about" aria-labelledby="settings-about-title" hidden>
+          <h3 id="settings-about-title" tabindex="-1">关于 CodeLead</h3>
+          <p class="settings-intro">用于需求分析、Agent 编码与交付审查的本地桌面工作台。</p>
+          <dl class="settings-facts">
+            <div><dt>项目与数据</dt><dd>仓库保留在原目录，项目记录与认证配置保存在本机应用数据目录。</dd></div>
+            <div><dt>模型连接</dt><dd>模型服务需要网络连接。仅已连接的供应商会出现在模型选择器中。</dd></div>
+            <div><dt>执行权限</dt><dd>编码前须批准计划；终端命令逐条授权，并以当前用户权限运行。</dd></div>
+          </dl>
+        </section>
+      </div>
     </div>
   </dialog>
+  <dialog id="provider-action-dialog" class="provider-action-dialog" aria-labelledby="provider-action-title" aria-describedby="provider-action-description"><div id="provider-action-content"></div></dialog>
   <dialog id="project-dialog"><form id="project-form"><h2>添加项目</h2><label>项目目录</label><button type="button" id="choose-repo" class="button secondary">选择仓库目录…</button><div id="repo-choice" class="context-empty">尚未选择目录</div><label for="repo-name">项目名称 <span>可选</span></label><input id="repo-name" placeholder="默认使用目录名称" maxlength="120"><div class="dialog-actions"><button type="button" id="close-project" class="button secondary">取消</button><button type="submit" class="button primary" disabled>连接项目 ↗</button></div></form></dialog>
   <dialog id="source-dialog"><div class="source-heading"><h2 id="source-title">来源</h2><button id="close-source" class="icon-button" aria-label="关闭来源">×</button></div><pre id="source-content"></pre></dialog>
   <dialog id="graph-dialog"><div class="source-heading"><h2>业务与影响图</h2><button id="close-graph" class="icon-button" aria-label="关闭流程图">×</button></div><div id="graph-content"></div></dialog>

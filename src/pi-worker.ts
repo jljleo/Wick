@@ -2,6 +2,7 @@ import { createPiRuntime, piCatalog, runPi, piInstallationId } from './pi-agent.
 import { piWorkerInputSchema } from './pi-contract.ts';
 import type { PiWorkerOutput, PiPrompt } from './pi-contract.ts';
 import { UserError } from './domain.ts';
+import { authenticationFailure } from './pi-auth.ts';
 import { randomUUID } from 'node:crypto';
 
 // Electron utilityProcess and the Node integration-test host use the same validated messages.
@@ -28,7 +29,7 @@ async function receive(raw: unknown) {
       await runtime.login(message.provider, message.authType, {
         signal: controller.signal,
         notify: event => {
-          if (event.type === 'auth_url') post({ kind: 'auth', message: '请在浏览器完成官方授权。', url: event.url, code: null });
+          if (event.type === 'auth_url') post({ kind: 'auth', message: '请在浏览器完成授权，然后等待应用保存凭证。', url: event.url, code: null });
           else if (event.type === 'device_code') post({ kind: 'auth', message: '请打开官方验证页面并输入设备码。', url: event.verificationUri, code: event.userCode });
           // Raw provider diagnostics and credentials are not forwarded to the renderer or project log.
         },
@@ -43,6 +44,9 @@ async function receive(raw: unknown) {
           post({ kind: 'prompt', prompt: normalized });
         }),
       }, { agentName: 'CodeLead', ...(deviceId ? { getDeviceId: () => deviceId } : {}) });
+    }
+    if (message.kind === 'logout') {
+      await runtime.logout(message.provider);
     }
     if (message.kind === 'run') {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(message.settings.timeoutMinutes * 60_000)]);
@@ -64,6 +68,7 @@ async function receive(raw: unknown) {
     post({ kind: 'done' });
   } catch (error) {
     post({ kind: 'error', message: controller.signal.aborted ? '模型操作已取消。'
+      : message.kind === 'login' ? authenticationFailure(error)
       : error instanceof UserError ? error.message : '模型请求失败，请检查配置、认证与模型可用性。' });
   } finally { finish(); }
 }

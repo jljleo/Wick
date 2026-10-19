@@ -1,16 +1,24 @@
+import { DEFAULT_UI_SETTINGS, initSettingsChoices, loadUiSettings, saveUiSettings, shouldSendOnKeydown, showSettingsPage } from '/settings.js';
+import { renderProviderDisconnectDialog, renderProviderList, renderProviderMethods } from '/provider-list.js';
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const format = text => escape(text).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
 let modelState = null;
 let providerPromptSignature = '';
 let providerCardsSignature = '';
+let providerAction = null;
+let providerDetailId = null;
+let providerAuthObserved = false;
+let providerConnecting = false;
+let providerMethodsSignature = '';
 let modelListSignature = '';
 let thinkingListSignature = '';
 let settingsReturnFocus = null;
 let projects = [];
 let project = null;
-let selected = localStorage.getItem('codelead-project');
-let intent = 'plan';
+let uiSettings = loadUiSettings(localStorage);
+let selected = uiSettings.restoreLastProject ? localStorage.getItem('codelead-project') : null;
+let intent = uiSettings.defaultIntent;
 let view = 'workspace';
 let eventCursor = 0;
 let events = [];
@@ -117,23 +125,84 @@ function changeView(next) {
   $('#view-title').textContent = labels[view];
   $('#upload').hidden = view !== 'workspace';
 }
+function syncIntent() {
+  document.querySelectorAll('[data-intent]').forEach(button => button.classList.toggle('selected', button.dataset.intent === intent));
+}
+function applyUiSettings() {
+  document.documentElement.dataset.uiDensity = uiSettings.density;
+  document.documentElement.dataset.reduceMotion = uiSettings.reduceMotion ? 'always' : 'system';
+  const hint = uiSettings.sendShortcut === 'enter' ? 'Enter 发送 · Shift+Enter 换行' : '⌘/Ctrl+Enter 发送';
+  $('#message').title = hint;
+  $('#send').title = hint;
+}
+const settingsChoices = initSettingsChoices($('#settings-dialog'));
+function syncUiSettingsControls() {
+  document.querySelectorAll('[data-ui-setting]').forEach(control => {
+    const value = uiSettings[control.dataset.uiSetting];
+    if (control.type === 'checkbox') control.checked = value;
+    else control.value = value;
+  });
+  settingsChoices.sync();
+}
+function uiSettingsError(message = '') {
+  $('#settings-pref-error').textContent = message;
+  $('#settings-pref-error').hidden = !message;
+}
+function updateUiSettings(next) {
+  let saved;
+  try {
+    // 偏好修改只提交一个存储键；最近项目由项目刷新逻辑单独保存。
+    saved = saveUiSettings(localStorage, next);
+  } catch (error) {
+    uiSettingsError(`保存界面设置失败：${error.message}`);
+    syncUiSettingsControls();
+    return;
+  }
+  // 仅写入成功后才更新内存与界面。默认对话意图只在启动时读取。
+  uiSettings = saved;
+  applyUiSettings();
+  uiSettingsError();
+  syncUiSettingsControls();
+}
+$('#settings-dialog').addEventListener('change', event => {
+  const control = event.target.closest('[data-ui-setting]');
+  if (!control) return;
+  updateUiSettings({ ...uiSettings, [control.dataset.uiSetting]: control.type === 'checkbox' ? control.checked : control.value });
+});
+$('#settings-reset').addEventListener('click', () => updateUiSettings(DEFAULT_UI_SETTINGS));
 function settingsError(message = '') {
   $('#settings-error').textContent = message;
   $('#settings-error').hidden = !message;
 }
-function openSettings() {
-  if ($('#settings-dialog').open) return;
+function openSettings(page = 'overview') {
+  const dialog = $('#settings-dialog');
+  if (dialog.open) {
+    if (page !== 'overview') showSettingsPage(dialog, page, { focus: true });
+    return;
+  }
   settingsReturnFocus = document.activeElement;
   setModelPickerOpen(false);
   $('#thinking-popover').hidden = true;
   $('#thinking-trigger').setAttribute('aria-expanded', 'false');
-  $('#settings-dialog').showModal();
-  $('#provider-search').focus();
+  syncUiSettingsControls();
+  showSettingsPage(dialog, page);
+  dialog.showModal();
+  (page === 'providers' ? (providerDetailId ? $('#provider-detail-title') : $('#provider-search')) : $(`#settings-${page}-title`)).focus();
 }
-$('#open-settings').addEventListener('click', openSettings);
+$('#open-settings').addEventListener('click', () => openSettings());
+$('#settings-dialog').addEventListener('click', event => {
+  const button = event.target.closest('[data-settings-page]');
+  if (!button) return;
+  showSettingsPage($('#settings-dialog'), button.dataset.settingsPage, { focus: !button.closest('.settings-nav') });
+});
 $('#close-settings').addEventListener('click', () => $('#settings-dialog').close());
+$('#settings-dialog').addEventListener('cancel', event => {
+  if ($('#provider-action-dialog').open) event.preventDefault();
+});
 $('#settings-dialog').addEventListener('close', () => {
   $('#provider-auth-value').value = '';
+  providerAction = null;
+  if (modelState) renderProviders(modelState);
   const target = settingsReturnFocus?.getClientRects().length ? settingsReturnFocus : $('#open-settings');
   target.focus();
 });
@@ -181,44 +250,103 @@ function renderThinkingSelector(state, model) {
 }
 function renderProviderAuth(state) {
   const auth = state.auth;
-  $('#provider-auth-panel').hidden = auth.state === 'idle';
+  // 完成/取消只更新供应商行的最终状态，不为一次性结果常驻面板。
+  // 保留认证中的输入、网页授权，以及确实需要处理的失败信息。
+  $('#provider-auth-panel').hidden = state.authProvider !== providerDetailId || !['running', 'failed'].includes(auth.state);
   $('#provider-auth-panel').dataset.state = auth.state;
   const provider = state.catalog.find(item => item.id === state.authProvider);
-  $('#provider-auth-title').textContent = provider ? `${provider.name} 连接` : '供应商认证';
+  $('#provider-auth-title').textContent = provider ? `${provider.name} · ${auth.state === 'running' ? '认证中' : '需要处理'}` : '认证状态';
   $('#provider-auth-status').textContent = auth.state === 'idle' ? '选择供应商并开始连接。' : `${auth.message}${auth.state === 'running' && auth.code ? `\n设备码：${auth.code}` : ''}`;
   $('#provider-open-auth').hidden = auth.state !== 'running' || !auth.url;
   $('#provider-open-auth').dataset.provider = state.authProvider || '';
   $('#provider-cancel-auth').hidden = auth.state !== 'running';
+  $('#provider-dismiss-auth').hidden = auth.state !== 'failed';
   const prompt = auth.state === 'running' ? auth.prompt : null;
   $('#provider-auth-form').hidden = !prompt;
+  $('#provider-manual').hidden = !prompt;
+  $('#provider-auth-panel').dataset.input = prompt?.type ?? '';
+  $('#provider-auth-panel .provider-auth-summary').hidden = prompt?.type === 'secret';
   const nextPrompt = JSON.stringify(prompt);
   if (providerPromptSignature !== nextPrompt) {
     providerPromptSignature = nextPrompt; $('#provider-auth-value').value = ''; $('#provider-auth-select').innerHTML = '';
+    $('#provider-auth-inline-error').hidden = true; $('#provider-auth-inline-error').textContent = '';
     if (prompt) {
-      $('#provider-prompt-label').textContent = prompt.message;
+      $('#provider-prompt-label').htmlFor = prompt.type === 'select' ? 'provider-auth-select' : 'provider-auth-value';
+      $('#provider-prompt-label').textContent = prompt.type === 'secret' ? 'API Key' : prompt.type === 'manual_code' ? '授权码或回调地址' : prompt.message;
+      $('#provider-manual').open = prompt.type !== 'manual_code';
+      $('#provider-manual summary').hidden = prompt.type !== 'manual_code';
       $('#provider-auth-value').type = prompt.type === 'secret' || prompt.type === 'manual_code' ? 'password' : 'text';
       $('#provider-auth-value').hidden = prompt.type === 'select'; $('#provider-auth-select').hidden = prompt.type !== 'select';
       $('#provider-auth-select').innerHTML = prompt.options.map(option => `<option value="${escape(option.id)}">${escape(option.label)}</option>`).join('');
-      if ($('#settings-dialog').open) (prompt.type === 'select' ? $('#provider-auth-select') : $('#provider-auth-value')).focus();
+      if (prompt.type !== 'manual_code' && providerDetailId === state.authProvider && $('#settings-dialog').open && !$('#settings-providers').hidden) (prompt.type === 'select' ? $('#provider-auth-select') : $('#provider-auth-value')).focus();
     }
   }
 }
 function renderProviders(state) {
+  $('#connected-provider-count').textContent = `已配置 ${state.catalog.filter(provider => provider.configured).length} 家 · 实际可用性以请求为准`;
   const query = $('#provider-search').value.trim().toLocaleLowerCase();
   const nextCardsSignature = JSON.stringify([state.catalog, state.locked, query]);
   if (providerCardsSignature !== nextCardsSignature) {
     providerCardsSignature = nextCardsSignature;
-    const providers = state.catalog.filter(provider => `${provider.name} ${provider.id}`.toLocaleLowerCase().includes(query));
-    $('#provider-cards').innerHTML = [true, false].map(connected => {
-      const group = providers.filter(provider => provider.configured === connected).sort((a, b) => a.name.localeCompare(b.name));
-      return `<section class="provider-section"><h4>${connected ? '已连接' : '未连接'} <span>${group.length}</span></h4><div class="provider-list">${group.map(provider => `<article class="provider-row ${connected ? 'connected' : 'disconnected'}"><div class="provider-name"><strong>${escape(provider.name)}</strong><span class="provider-connection" title="${connected ? '认证已配置，模型访问与额度以实际请求为准' : '尚未配置认证'}"><span aria-hidden="true">${connected ? '✓' : '○'}</span> ${connected ? '已连接' : '未连接'}</span></div><div class="provider-actions">${provider.authTypes.map(type => `<button class="button secondary" type="button" data-provider="${escape(provider.id)}" data-auth-type="${type}" ${state.locked ? 'disabled' : ''}>${type === 'oauth' ? (connected ? '重新登录' : '账号登录') : (connected ? '更新密钥' : 'API Key')}</button>`).join('')}</div></article>`).join('') || `<div class="provider-group-empty">${query ? '无匹配供应商' : connected ? '尚未连接供应商' : '所有供应商均已连接'}</div>`}</div></section>`;
-    }).join('');
-    if (!state.catalog.length) $('#provider-cards').innerHTML = `<div class="empty-state">${escape(state.detail)}</div>`;
+    $('#provider-cards').innerHTML = renderProviderList(state.catalog, { query, locked: state.locked });
+    if (!state.catalog.length) $('#provider-cards').innerHTML = `<div class="empty-state"><strong>模型供应商暂不可用</strong>${escape(state.detail || '请刷新状态重试。')}</div>`;
   }
   $('#provider-refresh').disabled = state.locked;
+  renderProviderDetail(state);
   renderProviderAuth(state);
   renderModelSelector(state);
 }
+function renderProviderDetail(state) {
+  const active = ['running', 'failed'].includes(state.auth.state);
+  const provider = state.catalog.find(item => item.id === providerDetailId);
+  if (providerDetailId === state.authProvider && state.auth.state === 'running') providerAuthObserved = true;
+  if (providerAuthObserved && providerDetailId && providerDetailId === state.authProvider && ['succeeded', 'cancelled'].includes(state.auth.state) && !providerConnecting) {
+    returnProviderDirectory();
+    return;
+  }
+  $('#settings-providers').setAttribute('aria-labelledby', provider ? 'provider-detail-title' : 'settings-providers-title');
+  $('#provider-directory').hidden = !!provider;
+  $('#provider-detail').hidden = !provider;
+  $('#provider-resume').hidden = !active;
+  $('#provider-resume').textContent = `${state.catalog.find(item => item.id === state.authProvider)?.name ?? '供应商'} · ${state.auth.state === 'running' ? '认证进行中，继续 →' : '认证未完成，查看 →'}`;
+  if (!provider) return;
+  $('#provider-detail-title').textContent = `连接 ${provider.name}`;
+  const authenticating = active && state.authProvider === provider.id;
+  $('#provider-methods').hidden = authenticating;
+  const key = JSON.stringify([provider.id, provider.authTypes, state.locked, providerConnecting]);
+  if (key !== providerMethodsSignature) {
+    providerMethodsSignature = key;
+    $('#provider-methods').innerHTML = renderProviderMethods(provider, state.locked || providerConnecting);
+  }
+}
+function returnProviderDirectory() {
+  const id = providerDetailId;
+  providerDetailId = null;
+  providerAuthObserved = false;
+  $('#provider-auth-value').value = '';
+  if (modelState) renderProviders(modelState);
+  const target = [...$('#provider-cards').querySelectorAll('[data-provider-id]')].find(item => item.dataset.providerId === id);
+  if ($('#settings-dialog').open && !$('#settings-providers').hidden) (target && !target.disabled ? target : $('#provider-search')).focus();
+}
+$('#provider-back').addEventListener('click', returnProviderDirectory);
+$('#provider-resume').addEventListener('click', () => {
+  providerDetailId = modelState?.authProvider;
+  renderProviders(modelState);
+  $('#provider-detail-title').focus();
+});
+$('#provider-methods').addEventListener('click', async event => {
+  const method = event.target.closest('[data-auth-type]');
+  if (!method || providerConnecting || modelState?.locked) return;
+  const provider = modelState.catalog.find(item => item.id === providerDetailId);
+  if (!provider || !provider.authTypes.includes(method.dataset.authType)) return;
+  providerConnecting = true;
+  settingsError();
+  renderProviders(modelState);
+  try {
+    modelState = await window.codelead.connectProvider(provider.id, method.dataset.authType);
+  } catch (error) { settingsError(error.message); }
+  finally { providerConnecting = false; renderProviders(modelState); }
+});
 $('#provider-search').addEventListener('input', () => { if (modelState) renderProviders(modelState); });
 async function refresh() {
   if (refreshing) return;
@@ -235,7 +363,7 @@ async function refresh() {
       const added = await window.codelead.getEvents(requested, eventCursor);
       if (requested !== selected) return;
       if (added.length) { events.push(...added); eventCursor = added.at(-1).id; renderEvents(); }
-      localStorage.setItem('codelead-project', selected);
+      if (uiSettings.restoreLastProject) localStorage.setItem('codelead-project', selected);
     } else project = null;
     const nextSignature = JSON.stringify([project, projects, agentState.available, agentState.settings, agentState.auth.state, agentState.authProvider]);
     if (signature !== nextSignature) { signature = nextSignature; render(); }
@@ -319,7 +447,7 @@ $('#chat-form').addEventListener('submit', async event => {
   catch (error) { toast(error.message); }
   finally { submitting = false; $('#send').disabled = !project || busy() || !modelState?.available || modelState?.auth.state === 'running'; }
 });
-$('#message').addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); $('#chat-form').requestSubmit(); } });
+$('#message').addEventListener('keydown', event => { if (shouldSendOnKeydown(event, uiSettings.sendShortcut)) { event.preventDefault(); $('#chat-form').requestSubmit(); } });
 $('#cancel').addEventListener('click', async () => {
   $('#cancel').disabled = true;
   try { await window.codelead.cancelRun(selected); toast('正在停止执行，已有改动会保留。'); await refresh(); }
@@ -330,17 +458,87 @@ $('#provider-refresh').addEventListener('click', async () => {
   try { modelState = await window.codelead.refreshProviders(); signature = ''; await refresh(); }
   catch (error) { settingsError(error.message); } finally { button.disabled = !!modelState?.locked; }
 });
-$('#provider-cards').addEventListener('click', async event => {
-  const button = event.target.closest('[data-provider][data-auth-type]'); if (!button) return;
-  button.disabled = true; settingsError();
-  try {
-    modelState = await window.codelead.connectProvider(button.dataset.provider, button.dataset.authType); renderProviders(modelState);
-    if (!$('#provider-auth-panel').hidden) $('#provider-auth-panel').scrollIntoView({ block: 'nearest' });
-  }
-  catch (error) { settingsError(error.message); }
-  finally { await refresh(); button.disabled = !!modelState?.locked; }
+const providerDialog = $('#provider-action-dialog');
+let providerDialogReturnId = '';
+let providerDialogRestoreFocus = true;
+function openProviderAction(provider, mode) {
+  if (providerDialog.open || modelState?.locked) return;
+  providerAction = { provider: provider.id, mode };
+  providerDialogReturnId = provider.id;
+  providerDialogRestoreFocus = true;
+  $('#provider-action-content').innerHTML = renderProviderDisconnectDialog(provider);
+  providerDialog.showModal();
+  providerDialog.querySelector('.provider-modal-secondary')?.focus();
+}
+function closeProviderAction(restoreFocus = true) {
+  providerDialogRestoreFocus = restoreFocus;
+  if (providerDialog.open) providerDialog.close();
+}
+providerDialog.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeProviderAction();
 });
-function setModelPickerOpen(open) {
+providerDialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  event.stopPropagation();
+  closeProviderAction();
+});
+providerDialog.addEventListener('close', () => {
+  const restore = providerDialogRestoreFocus;
+  const id = providerDialogReturnId;
+  providerAction = null;
+  providerDialogReturnId = '';
+  providerDialogRestoreFocus = true;
+  $('#provider-action-content').replaceChildren();
+  if (restore && $('#settings-dialog').open) {
+    const button = [...$('#provider-cards').querySelectorAll('[data-provider-action]')]
+      .find(item => item.dataset.providerId === id);
+    (button ?? $('#provider-search')).focus();
+  }
+});
+providerDialog.addEventListener('click', event => {
+  if (event.target === providerDialog) {
+    const rect = providerDialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right ||
+      event.clientY < rect.top || event.clientY > rect.bottom) closeProviderAction();
+  }
+});
+$('#provider-cards').addEventListener('click', event => {
+  const button = event.target.closest('[data-provider-action]');
+  if (!button) return;
+  const provider = modelState?.catalog.find(item => item.id === button.dataset.providerId);
+  const mode = button.dataset.providerAction;
+  if (!provider || modelState.locked || provider.configured !== (mode === 'disconnect')) return;
+  if (mode === 'connect') {
+    providerDetailId = provider.id;
+    providerAuthObserved = false;
+    renderProviders(modelState);
+    $('#provider-detail-title').focus();
+  } else openProviderAction(provider, mode);
+});
+providerDialog.addEventListener('click', async event => {
+  if (event.target.closest('[data-provider-cancel]')) {
+    closeProviderAction();
+    return;
+  }
+  const confirm = event.target.closest('[data-provider-confirm]');
+  if (!confirm) return;
+  const providerId = confirm.dataset.providerConfirm;
+  const provider = modelState?.catalog.find(item => item.id === providerId);
+  if (!provider?.configured || providerAction?.provider !== providerId
+    || providerAction.mode !== 'disconnect' || modelState.locked) return;
+  confirm.disabled = true;
+  closeProviderAction(false);
+  settingsError();
+  try {
+    modelState = await window.codelead.disconnectProvider(providerId);
+    renderProviders(modelState);
+    signature = '';
+    await refresh();
+  } catch (error) { settingsError(error.message); }
+});function setModelPickerOpen(open) {
   $('#model-popover').hidden = !open;
   $('#model-trigger').setAttribute('aria-expanded', String(open));
   if (open) { $('#model-search').value = ''; if (modelState) renderModelSelector(modelState); $('#model-search').focus(); }
@@ -350,7 +548,7 @@ $('#model-search').addEventListener('input', () => { if (modelState) renderModel
 $('#model-list').addEventListener('click', async event => {
   const option = event.target.closest('[data-provider][data-model]');
   if (!option) {
-    if (event.target.closest('#connect-first-provider')) openSettings();
+    if (event.target.closest('#connect-first-provider')) openSettings('providers');
     return;
   }
   const provider = option.dataset.provider;
@@ -382,7 +580,7 @@ $('#thinking-list').addEventListener('click', async event => {
   } catch (error) { toast(error.message); }
   finally { if (modelState) renderModelSelector(modelState); }
 });
-$('#manage-providers').addEventListener('click', openSettings);
+$('#manage-providers').addEventListener('click', () => openSettings('providers'));
 document.addEventListener('click', event => {
   if (!$('#model-picker').contains(event.target)) setModelPickerOpen(false);
   if (!$('#thinking-picker').contains(event.target)) { $('#thinking-popover').hidden = true; $('#thinking-trigger').setAttribute('aria-expanded', 'false'); }
@@ -392,13 +590,32 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !$('#thinking-popover').hidden) { $('#thinking-popover').hidden = true; $('#thinking-trigger').setAttribute('aria-expanded', 'false'); }
 });
 $('#provider-auth-form').addEventListener('submit', async event => {
-  event.preventDefault(); event.submitter.disabled = true; settingsError();
+  event.preventDefault();
   const prompt = modelState?.auth.state === 'running' ? modelState.auth.prompt : null;
-  const value = prompt?.type === 'select' ? $('#provider-auth-select').value : $('#provider-auth-value').value;
-  $('#provider-auth-value').value = '';
-  try { modelState = await window.codelead.replyProviderAuth(value); renderProviders(modelState); }
+  if (!prompt) return;
+  const field = prompt.type === 'select' ? $('#provider-auth-select') : $('#provider-auth-value');
+  const value = field.value;
+  const error = $('#provider-auth-inline-error');
+  if (prompt.type !== 'select' && !value.trim()) {
+    error.textContent = prompt.type === 'secret' ? '请先填写 API Key，不能为空或只有空格。' : '请先填写认证信息。';
+    error.hidden = false; field.focus();
+    return;
+  }
+  error.hidden = true; error.textContent = ''; settingsError();
+  const button = event.submitter ?? $('#provider-auth-form [type="submit"]'); button.disabled = true;
+  try {
+    modelState = await window.codelead.replyProviderAuth(value);
+    $('#provider-auth-value').value = '';
+    renderProviders(modelState);
+  } catch (failure) { error.textContent = failure.message; error.hidden = false; field.focus(); }
+  finally { button.disabled = false; }
+});
+$('#provider-auth-value').addEventListener('input', () => {
+  $('#provider-auth-inline-error').hidden = true; $('#provider-auth-inline-error').textContent = '';
+});
+$('#provider-dismiss-auth').addEventListener('click', async () => {
+  try { modelState = await window.codelead.dismissProviderAuth(); renderProviders(modelState); }
   catch (error) { settingsError(error.message); }
-  finally { event.submitter.disabled = false; }
 });
 $('#provider-open-auth').addEventListener('click', async event => {
   try { await window.codelead.openProviderAuth(event.currentTarget.dataset.provider); } catch (error) { settingsError(error.message); }
@@ -407,6 +624,6 @@ $('#provider-cancel-auth').addEventListener('click', async () => {
   $('#provider-auth-value').value = '';
   try { modelState = await window.codelead.cancelProviderAuth(); renderProviders(modelState); } catch (error) { settingsError(error.message); }
 });
-render(); renderEvents(); await refresh();
+applyUiSettings(); syncIntent(); render(); renderEvents(); await refresh();
 setInterval(() => { if (!document.hidden || busy()) void refresh(); }, 1400);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });

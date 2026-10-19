@@ -96,9 +96,14 @@ export class PiHost implements Agent {
       if (message.kind === 'auth') this.#auth = { ...this.#auth, message: message.message, url: message.url, code: message.code };
       if (message.kind === 'prompt') this.#auth = { ...this.#auth, prompt: message.prompt };
     }, controller.signal, channel => { this.#authChannel = channel; })
-      .then(() => { this.#auth = { state: 'succeeded', message: '供应商认证完成。模型额度将在首次任务中验证。' }; })
-      .catch(() => { this.#auth = { state: controller.signal.aborted ? 'cancelled' : 'failed', message: '认证已取消或未完成，请重试。' }; })
-      .finally(() => { this.#authDone = null; this.#authChannel = null; this.#cancelAuth = null; this.#authProvider = null; });
+      .then(() => {
+        const configured = this.#catalog.some(item => item.id === provider.id && item.configured);
+        this.#auth = configured
+          ? { state: 'succeeded', message: '凭证已保存。实际可用性将在首次模型请求时验证。' }
+          : { state: 'failed', message: '没有发现已保存的认证配置，请重新填写有效的 API Key 或完成账号授权。' };
+      })
+      .catch(error => { this.#auth = { state: controller.signal.aborted ? 'cancelled' : 'failed', message: controller.signal.aborted ? '已取消认证，账号配置未变更。' : error instanceof UserError ? error.message : '认证未完成，请重新连接。' }; })
+      .finally(() => { this.#authDone = null; this.#authChannel = null; this.#cancelAuth = null; });
     const timeout = setTimeout(() => controller.abort(), 10 * 60_000); timeout.unref();
     this.#authDone = done.finally(() => clearTimeout(timeout));
     this.#cancelAuth = () => controller.abort();
@@ -109,7 +114,40 @@ export class PiHost implements Agent {
   replyLogin(value: string) {
     if (this.#auth.state !== 'running' || !this.#auth.prompt || !this.#authChannel) throw new UserError('当前没有待填写的供应商认证信息。');
     if (this.#auth.prompt.type === 'select' && !this.#auth.prompt.options.some(option => option.id === value)) throw new UserError('请选择有效认证选项。');
+    if (this.#auth.prompt.type !== 'select' && !value.trim()) throw new UserError('请输入非空的认证信息，不能直接跳过 API Key。');
     this.#authChannel.send({ kind: 'auth_reply', value }); this.#auth = { ...this.#auth, prompt: null }; return this.snapshot();
+  }
+  dismissAuth() {
+    if (this.#auth.state === 'running') throw new UserError('请先完成或取消认证。', 409);
+    this.#auth = { state: 'idle' };
+    this.#authProvider = null;
+    return this.snapshot();
+  }
+  async disconnect(providerId: string) {
+    this.#idle();
+    const provider = this.#catalog.find(item => item.id === providerId);
+    if (!provider?.configured) throw new UserError('该供应商未配置认证，无需断开。');
+    this.#mutating = true;
+    try {
+      let nextCatalog: PiCatalog | null = null;
+      await this.#perform({ kind: 'logout', directory: this.#directory, provider: providerId }, this.#directory, message => {
+        if (message.kind === 'catalog') nextCatalog = message.catalog;
+      });
+      if (!nextCatalog) throw new UserError('未能确认断开后的认证状态，请刷新重试。');
+      this.#catalog = nextCatalog;
+      const stillConfigured = this.#catalog.some(item => item.id === providerId && item.configured);
+      if (!stillConfigured && this.#settings.provider === providerId) {
+        const next = { ...this.#settings, provider: '', model: '' };
+        await writeFile(`${this.#file}.tmp`, JSON.stringify(next, null, 2), { mode: 0o600 });
+        await rename(`${this.#file}.tmp`, this.#file);
+        this.#settings = next;
+      }
+      this.#authProvider = providerId;
+      this.#auth = stillConfigured
+        ? { state: 'failed', message: '本机凭证已删除，但该供应商仍通过环境变量等外部来源配置，请检查外部配置。' }
+        : { state: 'succeeded', message: '已删除本机认证配置，供应商已断开。' };
+      return this.snapshot();
+    } finally { this.#mutating = false; }
   }
   async run(request: AgentRequest) {
     this.assertRunnable();

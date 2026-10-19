@@ -39,7 +39,7 @@ export function selectChatGPTModels(raw: unknown, sdkModels: PiCatalog[number]['
   return catalog.models.filter(model => model.visibility === 'list' && supported.has(model.slug))
     .map(model => ({ ...supported.get(model.slug)!, name: model.display_name }));
 }
-export async function piCatalog(runtime: ModelRuntime, signal = AbortSignal.timeout(15000)): Promise<PiCatalog> {
+export async function piCatalog(runtime: ModelRuntime, signal = AbortSignal.timeout(15000), request: typeof fetch = fetch): Promise<PiCatalog> {
   const catalog = runtime.getProviders().map((provider): PiCatalog[number] => {
     const authTypes: PiCatalog[number]['authTypes'] = [];
     if (provider.auth.apiKey) authTypes.push('api_key'); if (provider.auth.oauth) authTypes.push('oauth');
@@ -53,13 +53,18 @@ export async function piCatalog(runtime: ModelRuntime, signal = AbortSignal.time
     try {
       const auth = await runtime.getAuth('openai');
       if (!auth?.auth.apiKey) throw new Error('Missing subscription authentication');
-      const response = await fetch('https://api.openai.com/v1/models', {
+      const response = await request('https://api.openai.com/v1/models', {
         headers: { Authorization: `Bearer ${auth.auth.apiKey}` }, signal,
       });
       if (!response.ok) throw new Error('Account model discovery failed');
       openai.models = selectChatGPTModels(await response.json(), openai.models);
       if (!openai.models.length) throw new Error('No supported account models');
-    } catch { throw new UserError('无法读取 ChatGPT 订阅的可用模型，请检查网络、认证和 SDK 版本后重新检测。'); }
+    } catch {
+      // 账号专属的模型查询失败不应阻断其他供应商认证与模型发现；
+      // 也不能退回可能不属于此 ChatGPT 订阅账号的 API Key 默认模型列表。
+      openai.models = [];
+      openai.warning = 'OpenAI 账号订阅的模型列表暂不可用。可尝试刷新；其他供应商不受影响。';
+    }
   }
   return catalog;
 }

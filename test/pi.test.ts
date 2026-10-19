@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { createPiRuntime, runPi, validatePiSubmission, piInstallationId, selectChatGPTModels } from '../src/pi-agent.ts';
+import { createPiRuntime, runPi, validatePiSubmission, piInstallationId, selectChatGPTModels, piCatalog } from '../src/pi-agent.ts';
 import { PiHost } from '../src/pi-host.ts';
 import type { SpawnPi } from '../src/pi-host.ts';
 import { defaultPiSettings } from '../src/pi-contract.ts';
@@ -36,6 +36,59 @@ test('ChatGPT model picker uses account availability and ordering instead of the
     { id: 'gpt-6-luna', name: '账号次选', thinkingLevels: ['off', 'low', 'medium'] },
   ]);
   assert.throws(() => selectChatGPTModels({ data: [{ id: 'gpt-5.4-mini' }] }, []));
+});
+
+test('OpenAI OAuth 模型发现失败只影响 OpenAI，不清空其他供应商', async () => {
+  const fakeRuntime = {
+    getProviders: () => [
+      { id: 'openai', name: 'OpenAI', auth: { apiKey: true, oauth: true } },
+      { id: 'anthropic', name: 'Anthropic', auth: { apiKey: true, oauth: false } },
+    ],
+    getModels: (provider: string) => provider === 'openai'
+      ? [{ id: 'gpt-6-sol', name: 'GPT', api: 'openai-responses' }]
+      : [{ id: 'claude-sonnet', name: 'Claude', api: 'anthropic-messages' }],
+    hasConfiguredAuth: (provider: string) => provider === 'openai',
+    isUsingOAuth: (provider: string) => provider === 'openai',
+    getAuth: async () => ({ auth: { apiKey: 'fixture-token-not-real' } }),
+  } as unknown as Parameters<typeof piCatalog>[0];
+  const denied = async () => { throw new Error('Simulated subscription discovery failure'); };
+  const catalog = await piCatalog(fakeRuntime, AbortSignal.timeout(500), denied as typeof fetch);
+  assert.equal(catalog.length, 2);
+  assert.deepEqual(catalog.find(item => item.id === 'openai')?.models, []);
+  assert.match(catalog.find(item => item.id === 'openai')?.warning ?? '', /OpenAI 账号订阅/);
+  assert.equal(catalog.find(item => item.id === 'openai')?.configured, true);
+  assert.equal(catalog.find(item => item.id === 'anthropic')?.models[0]?.id, 'claude-sonnet');
+  assert.equal(catalog.find(item => item.id === 'anthropic')?.warning, undefined);
+  assert.ok(!JSON.stringify(catalog).includes('fixture-token-not-real'));
+
+  const invalid = await piCatalog(fakeRuntime, AbortSignal.timeout(500),
+    async () => new Response(JSON.stringify({ data: [] }), { status: 200 }));
+  assert.equal(invalid.length, 2);
+  assert.equal(invalid.find(item => item.id === 'anthropic')?.models.length, 1);
+  assert.match(invalid.find(item => item.id === 'openai')?.warning ?? '', /暂不可用/);
+
+  const filtered = await piCatalog(fakeRuntime, AbortSignal.timeout(500),
+    async () => new Response(JSON.stringify({ models: [
+      { slug: 'gpt-6-sol', display_name: '订阅模型', visibility: 'list' },
+    ] }), { status: 200 }));
+  assert.equal(filtered.find(item => item.id === 'openai')?.models[0]?.name, '订阅模型');
+  assert.equal(filtered.find(item => item.id === 'openai')?.warning, undefined);
+  assert.equal(filtered.find(item => item.id === 'anthropic')?.models.length, 1);
+});
+
+test('OpenAI API Key 配置不强制检查 ChatGPT 订阅模型列表', async () => {
+  const runtime = {
+    getProviders: () => [{ id: 'openai', name: 'OpenAI', auth: { apiKey: true, oauth: true } }],
+    getModels: () => [{ id: 'gpt-6-sol', name: 'SDK 模型' }],
+    hasConfiguredAuth: () => true,
+    isUsingOAuth: () => false,
+  } as unknown as Parameters<typeof piCatalog>[0];
+  let requests = 0;
+  const catalog = await piCatalog(runtime, AbortSignal.timeout(500),
+    (async () => { requests++; throw new Error('Should not call ChatGPT models'); }) as typeof fetch);
+  assert.equal(requests, 0);
+  assert.equal(catalog[0]?.models[0]?.id, 'gpt-6-sol');
+  assert.equal(catalog[0]?.warning, undefined);
 });
 
 async function fixture() {
@@ -154,6 +207,11 @@ test('Pi SDK process detects without inference, saves model settings, and keeps 
     host.startLogin('openai', 'api_key');
     await until(() => { const auth = host.snapshot().auth; return auth.state === 'running' && auth.prompt?.type === 'secret'; });
     assert.equal(host.snapshot().locked, true);
+    assert.throws(() => host.replyLogin(''), /非空|API Key/);
+    assert.throws(() => host.replyLogin(' \t '), /非空|API Key/);
+    const pendingAuth = host.snapshot().auth;
+    assert.equal(pendingAuth.state, 'running');
+    if (pendingAuth.state === 'running') assert.equal(pendingAuth.prompt?.type, 'secret');
     host.replyLogin('sk-fixture-not-a-real-key');
     await until(() => host.snapshot().auth.state !== 'running');
     assert.equal(host.snapshot().auth.state, 'succeeded'); assert.equal(host.snapshot().available, true);
@@ -161,9 +219,58 @@ test('Pi SDK process detects without inference, saves model settings, and keeps 
     const reopened = new PiHost({ directory: root, spawn: spawnNode, busy: () => false }); await reopened.load();
     assert.equal(reopened.snapshot().settings.provider, 'openai'); assert.equal(reopened.snapshot().available, true);
     assert.ok(!JSON.stringify(reopened.snapshot()).includes('sk-fixture-not-a-real-key'));
+    const disconnected = await reopened.disconnect('openai');
+    assert.equal(disconnected.catalog.find(item => item.id === 'openai')?.configured, false);
+    assert.equal(disconnected.available, false);
+    assert.equal(disconnected.settings.provider, '');
+    assert.equal(disconnected.settings.model, '');
+    assert.equal(disconnected.auth.state, 'succeeded');
+    assert.match(disconnected.auth.message, /断开/);
+    assert.equal(reopened.dismissAuth().auth.state, 'idle');
+    await assert.rejects(reopened.disconnect('openai'), /未配置/);
+    const disconnectedReopen = new PiHost({ directory: root, spawn: spawnNode, busy: () => false });
+    await disconnectedReopen.load();
+    assert.equal(disconnectedReopen.snapshot().available, false);
+    assert.equal(disconnectedReopen.snapshot().settings.provider, '');
+    await disconnectedReopen.shutdown();
     await reopened.shutdown();
     host.startLogin('openai', 'api_key'); await until(() => { const auth = host.snapshot().auth; return auth.state === 'running' && !!auth.prompt; });
     host.cancelLogin(); await host.shutdown(); assert.equal(host.snapshot().auth.state, 'cancelled');
+  } finally { await host.shutdown(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('认证进程结束但目录仍未配置时不得报告认证成功', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-pi-unconfigured-'));
+  const catalog = [{ id: 'mock', name: 'Mock', authTypes: ['api_key'] as ('api_key' | 'oauth')[],
+    models: [{ id: 'model', name: 'Mock model', thinkingLevels: ['off'] as const }], configured: false }];
+  const fakeSpawn: SpawnPi = () => {
+    let receive: (raw: unknown) => void = () => {};
+    let exited: (code: number | null) => void = () => {};
+    return {
+      send: message => {
+        if (message.kind !== 'inspect' && message.kind !== 'login') return;
+        queueMicrotask(() => {
+          receive({ kind: 'catalog', catalog });
+          receive({ kind: 'done' });
+          exited(0);
+        });
+      },
+      onMessage: callback => { receive = callback; },
+      onExit: callback => { exited = callback; },
+      onSpawn: () => {},
+      kill: () => {},
+    };
+  };
+  const host = new PiHost({ directory: root, spawn: fakeSpawn, busy: () => false });
+  try {
+    await host.load();
+    host.startLogin('mock', 'api_key');
+    await until(() => host.snapshot().auth.state !== 'running');
+    const auth = host.snapshot().auth;
+    assert.equal(auth.state, 'failed');
+    if (auth.state === 'failed') assert.match(auth.message, /没有发现已保存/);
+    assert.equal(host.snapshot().catalog[0]?.configured, false);
+    assert.equal(host.snapshot().available, false);
   } finally { await host.shutdown(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -198,5 +305,31 @@ test('ChatGPT OAuth identifies the CodeLead installation and cancels before exte
     await writeFile(join(root, 'device-id'), 'broken');
     await assert.rejects(piInstallationId(root), /原文件已保留/);
     assert.equal(await readFile(join(root, 'device-id'), 'utf8'), 'broken');
+  } finally { await host.shutdown(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('认证失败保留 worker 的安全错误原因，不替换成泛化提示', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-auth-error-'));
+  const catalog = [{ id: 'openai-codex', name: 'OpenAI Codex (legacy)', authTypes: ['oauth'], models: [], configured: false }];
+  const message = '授权码换取令牌失败（HTTP 400）。请重新发起登录；网页成功不代表凭证已保存。';
+  const spawn: SpawnPi = () => {
+    let receive: (raw: unknown) => void = () => {};
+    let exited: (code: number | null) => void = () => {};
+    return {
+      send: input => queueMicrotask(() => {
+        if (input.kind === 'inspect') { receive({ kind: 'catalog', catalog }); receive({ kind: 'done' }); }
+        else if (input.kind === 'login') receive({ kind: 'error', message });
+        exited(0);
+      }),
+      onMessage: callback => { receive = callback; }, onExit: callback => { exited = callback; },
+      onSpawn: () => {}, kill: () => {},
+    };
+  };
+  const host = new PiHost({ directory: root, spawn, busy: () => false });
+  try {
+    await host.load(); host.startLogin('openai-codex', 'oauth');
+    await until(() => host.snapshot().auth.state !== 'running');
+    assert.deepEqual(host.snapshot().auth, { state: 'failed', message });
+    assert.equal(host.snapshot().catalog[0]?.configured, false);
   } finally { await host.shutdown(); await rm(root, { recursive: true, force: true }); }
 });

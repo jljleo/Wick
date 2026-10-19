@@ -65,6 +65,8 @@ async function registerHandlers() {
   register('providers:connect', z.object({ provider: z.string().min(1).max(160), authType: z.enum(['api_key', 'oauth']) }).strict(), input => { runtimeIdle(); return agentRuntime!.startLogin(input.provider, input.authType); });
   register('providers:reply', z.object({ value: z.string().max(16000) }).strict(), input => agentRuntime!.replyLogin(input.value));
   register('providers:cancel', empty, () => agentRuntime!.cancelLogin());
+  register('providers:dismiss', empty, () => agentRuntime!.dismissAuth());
+  register('providers:disconnect', z.object({ provider: z.string().min(1).max(160) }).strict(), input => { runtimeIdle(); return agentRuntime!.disconnect(input.provider); });
   register('providers:open', z.object({ provider: z.string().min(1).max(160) }).strict(), async input => {
     const state = agentRuntime!.snapshot();
     const auth = state.auth;
@@ -116,6 +118,8 @@ async function loadAppResource(request: Request): Promise<Response> {
     '/': { name: 'index.html', type: 'text/html; charset=utf-8' },
     '/index.html': { name: 'index.html', type: 'text/html; charset=utf-8' },
     '/app.js': { name: 'app.js', type: 'text/javascript; charset=utf-8' },
+    '/settings.js': { name: 'settings.js', type: 'text/javascript; charset=utf-8' },
+    '/provider-list.js': { name: 'provider-list.js', type: 'text/javascript; charset=utf-8' },
     '/style.css': { name: 'style.css', type: 'text/css; charset=utf-8' },
     '/favicon.svg': { name: 'favicon.svg', type: 'image/svg+xml' },
   };

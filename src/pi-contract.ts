@@ -12,6 +12,7 @@ export const defaultPiSettings = (): PiSettings => ({ version: 1, provider: '', 
 export const piCatalogSchema = z.array(z.object({ id: z.string(), name: z.string(),
   authTypes: z.array(z.enum(['api_key', 'oauth'])),
   models: z.array(z.object({ id: z.string(), name: z.string(), thinkingLevels: z.array(z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])) })), configured: z.boolean(),
+  warning: z.string().max(500).optional(),
 }));
 export type PiCatalog = z.infer<typeof piCatalogSchema>;
 export const piPromptSchema = z.object({
@@ -31,6 +32,7 @@ export const piRunSchema = z.discriminatedUnion('kind', [
 export const piWorkerInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('inspect'), directory: z.string() }).strict(),
   z.object({ kind: z.literal('login'), directory: z.string(), provider: z.string(), authType: z.enum(['api_key', 'oauth']) }).strict(),
+  z.object({ kind: z.literal('logout'), directory: z.string(), provider: z.string().min(1).max(160) }).strict(),
   z.object({ kind: z.literal('auth_reply'), value: z.string().max(16000) }).strict(),
   z.object({ kind: z.literal('permission_reply'), requestId: z.uuid(), approved: z.boolean() }).strict(),
   z.object({ kind: z.literal('run'), directory: z.string(), settings: piSettingsSchema, request: piRunSchema }).strict(),

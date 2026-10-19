@@ -14,6 +14,8 @@ export interface CodeLeadApi {
   connectProvider(provider: string, authType: 'api_key' | 'oauth'): Promise<AgentState>;
   replyProviderAuth(value: string): Promise<AgentState>;
   cancelProviderAuth(): Promise<AgentState>;
+  dismissProviderAuth(): Promise<AgentState>;
+  disconnectProvider(provider: string): Promise<AgentState>;
   openProviderAuth(provider: string): Promise<void>;
   chooseProject(): Promise<{ selectionId: string; path: string } | null>;
   addProject(input: { selectionId: string; name?: string }): Promise<Project>;

@@ -13,7 +13,7 @@
     "start": "npm run build && electron .",
     "dev": "npm start",
     "check": "tsc --noEmit",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test test/*.test.ts test/*.test.js",
     "smoke": "node scripts/agent-smoke.ts"
   },
   "dependencies": {
