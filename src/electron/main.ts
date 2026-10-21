@@ -140,10 +140,10 @@ async function registerHandlers() {
   });
   register('session:list',z.object({id:z.uuid(),workspaceId:z.uuid()}).strict(),input=>
     lead!.sessions(projectId.parse(input.id),input.workspaceId));
-  register('session:new',z.object({id:z.uuid(),workspaceId:z.uuid(),title:z.string().trim().min(1).max(120).optional(),intent:z.enum(['plan','ask']).optional()}).strict(),input=>{
+  register('session:new',z.object({id:z.uuid(),workspaceId:z.uuid(),title:z.string().trim().min(1).max(120).optional(),intent:z.enum(['plan','ask']).optional(),model:modelPreferenceSchema.optional()}).strict(),input=>{
     const settings=agentRuntime!.snapshot().settings;
     return lead!.newSession(projectId.parse(input.id),input.workspaceId,input.title,
-      {provider:settings.provider,model:settings.model,thinkingLevel:settings.thinkingLevel},input.intent);
+      input.model??{provider:settings.provider,model:settings.model,thinkingLevel:settings.thinkingLevel},input.intent);
   });
   register('session:rename',z.object({id:z.uuid(),sessionId:z.uuid(),title:z.string().trim().min(1).max(120)}).strict(),input=>
     lead!.renameSession(projectId.parse(input.id),input.sessionId,input.title));

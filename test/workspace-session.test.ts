@@ -591,3 +591,18 @@ test('BUG-0022: deleting a session atomically removes dependent knowledge while 
   assert.deepEqual((await lead.inspectFresh(p.id,other.id)).memory.map(m=>m.id),['file','other']);
  }finally{store.close();await f.close();}
 });
+
+test('first analysis names the session from the model result and later analyses keep it',async()=>{
+  const f=await tempRepo();
+  let reply=result;
+  const store=new Store(f.db),lead=new Workbench({store,directory:f.root,agent:{async run(){return reply;}}});
+  try{
+    const p=await lead.addProject({path:f.repo}),session=store.defaultSession(p.id);
+    assert.equal(store.session(p.id,session.id).title,'新任务');
+    await lead.analyze({id:p.id,sessionId:session.id,text:'完善年龄校验逻辑',intent:'ask'});await lead.wait(p.id);
+    assert.equal(store.session(p.id,session.id).title,'测试');
+    reply={...result,title:'第二次分析'};
+    await lead.analyze({id:p.id,sessionId:session.id,text:'再看看',intent:'ask'});await lead.wait(p.id);
+    assert.equal(store.session(p.id,session.id).title,'测试');
+  }finally{await lead.shutdown();store.close();await f.close();}
+});

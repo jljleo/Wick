@@ -37,13 +37,13 @@ test('BUG-0025: importing a second project never requests the previous project w
  await vm.runInContext(handler('#project-form','submit'),ctx)({preventDefault(){},submitter:{disabled:false}});
  assert.deepEqual(requests,[['B']]);assert.equal(ctx.selectedWorkspace,null);assert.equal(ctx.project,null);
 });
-for(const action of ['archiveRestore','archiveDelete'])test(`BUG-0026: ${action} refreshes settings while preserving a pending tree rename`,async()=>{
+for(const action of ['archiveRestore','archiveDelete'])test(`BUG-0026: ${action} refreshes settings and re-renders the tree`,async()=>{
  const $=elements();let writes=0,archivesRendered=0;
- const ctx={$ ,navigationProjects:[{id:'p',name:'p',workspaces:[{id:'w',name:'w',sessions:[{id:'s',title:'editing',archivedAt:null}]}]}],expandedTree:new Set(['p:p','w:w']),renamingSession:'s',openSessionMenu:null,selectedSession:'s',sessionListSignature:'old',draftCache:new Map(),treeRows,renderProjectTree,icon:()=>'',document:{activeElement:null},renderArchives(){archivesRendered++;},renderGit(){},archiveSignature:'old',confirm:()=>true,toast:msg=>{throw Error(msg);},window:{codelead:{archiveSession:async()=>{writes++;},deleteSession:async()=>{writes++;}}}};
+ const ctx={$ ,navigationProjects:[{id:'p',name:'p',workspaces:[{id:'w',name:'w',sessions:[{id:'s',title:'editing',archivedAt:null}]}]}],expandedTree:new Set(['p:p','w:w']),pendingNew:null,openSessionMenu:null,selectedSession:'s',sessionListSignature:'old',draftCache:new Map(),treeRows,renderProjectTree,icon:()=>'',document:{activeElement:null},renderArchives(){archivesRendered++;},renderGit(){},archiveSignature:'old',confirm:()=>true,toast:msg=>{throw Error(msg);},window:{codelead:{archiveSession:async()=>{writes++;},deleteSession:async()=>{writes++;}}}};
  vm.createContext(ctx);vm.runInContext(section('function renderSessions(){','\nasync function selectTreeContext'),ctx);ctx.refresh=async()=>vm.runInContext('renderSessions()',ctx);
  const button={dataset:{[action]:'archived',ownerProject:'p'},disabled:false,isConnected:true,blur(){}};
  await vm.runInContext(handler('#archived-tasks','click'),ctx)({target:{closest:()=>button}});
- assert.equal(writes,1);assert.equal(archivesRendered,1);assert.equal($('#session-list').innerHTML,'editing title');assert.equal(ctx.renamingSession,'s');
+ assert.equal(writes,1);assert.equal(archivesRendered,1);assert.match($('#session-list').innerHTML,/editing/);
 });
 test('BUG-0027: an archived task late empty fallback cannot clear the newly selected task',async()=>{
  let release;const pending=new Promise(r=>{release=r;});const button={dataset:{sessionArchive:'As',archiveValue:'true'}};
@@ -53,4 +53,68 @@ test('BUG-0027: an archived task late empty fallback cannot clear the newly sele
 for(const outcome of ['success','failure'])test(`BUG-0030: old workspace ${outcome} does not change a later creation form`,async()=>{
  let resolve,reject;const pending=new Promise((a,b)=>{resolve=a;reject=b;});const $=elements();let closed=0;$('#worktree-dialog').close=()=>{closed++;};$('#worktree-error').textContent='new error';const oldButton={disabled:false};
  const ctx={$ ,selected:'A',worktreeScope:{pid:'A',wid:'Aw'},worktreeChoice:{selectionId:'choice'},window:{codelead:{createWorkspace:async()=>pending}}};vm.createContext(ctx);const action=vm.runInContext(handler('#worktree-form','submit'),ctx)({preventDefault(){},submitter:oldButton});await new Promise(r=>setImmediate(r));ctx.selected='B';ctx.worktreeScope={pid:'B',wid:'Bw'};oldButton.disabled=true;if(outcome==='success')resolve({id:'new'});else reject(Error('old error'));await action;assert.equal(closed,0);assert.equal($('#worktree-error').textContent,'new error');assert.equal(oldButton.disabled,true);
+});
+
+test('the new-task button only opens a draft conversation and never creates a record upfront',async()=>{
+ const $=elements();let created=0,focused=false;const message={value:'',disabled:true,focus(){focused=true;}};
+ const ctx={$:(sel)=>sel==='#message'?message:$(sel),pendingNew:null,pendingDrafts:new Map(),selected:'p',selectedWorkspace:'w',project:{id:'p',workspace:{id:'w'}},
+  selectTreeContext:async()=>{ctx.pendingNew=null;return true;},refreshGitStatus:async()=>{},render(){},toast:msg=>{throw Error(msg);},
+  window:{codelead:{newSession:async()=>{created++;}}}};
+ vm.createContext(ctx);
+ vm.runInContext(section('async function newTreeTask(',"\n$('#tree-expand-all')"),ctx);
+ await vm.runInContext('newTreeTask("p","w")',ctx);
+ assert.equal(created,0);assert.equal(ctx.pendingNew?.pid,'p');assert.equal(ctx.pendingNew?.wid,'w');assert.equal(focused,true);
+});
+test('sending the first message creates the session with a message-derived title and analyzes it',async()=>{
+ const $=elements();const message={value:'  第一行标题说明需求\n第二行补充  ',disabled:false};let created,analyzed;
+ const ctx={$:(sel)=>sel==='#message'?message:$(sel),pendingNew:{pid:'p',wid:'w'},pendingDrafts:new Map(),selected:'p',selectedWorkspace:'w',project:{id:'p',workspace:{id:'w'}},
+  submitting:false,busy:()=>false,intent:'plan',uiSettings:{defaultIntent:'plan'},modelState:null,draftCache:new Map(),queueDraft(){},sessionModelAvailable:()=>true,
+  selectTreeContext:async()=>{ctx.pendingNew=null;ctx.selectedSession='created-s';ctx.project={id:'p',session:{id:'created-s'}};return true;},
+  refresh:async()=>{},toast:msg=>{throw Error(msg);},
+  window:{codelead:{newSession:async input=>{created=input;return {id:'created-s'};},analyze:async input=>{analyzed=input;}}}};
+ vm.createContext(ctx);
+ vm.runInContext(section('function composingNew(){','\nfunction workspaceUnavailable'),ctx);
+ const submit=vm.runInContext(handler('#chat-form','submit'),ctx);
+ await submit({preventDefault(){}});
+ assert.equal(created.id,'p');assert.equal(created.workspaceId,'w');assert.equal(created.title,'第一行标题说明需求');
+ assert.equal(analyzed.sessionId,'created-s');assert.equal(analyzed.text,'第一行标题说明需求\n第二行补充');
+ assert.equal(ctx.pendingNew,null);assert.equal(message.value,'');
+});
+test('selecting another task discards the pending conversation without creating a record',async()=>{
+ let created=0;const ctx={navigationRequest:0,flushDraft:async()=>{},selected:'p',selectedSession:null,selectedWorkspace:'w',project:{},restoringNavigation:false,renderedSessionId:null,
+  pendingNew:{pid:'p',wid:'w'},openSessionMenu:null,workspaceInfoId:null,signature:'',sessionListSignature:'',events:[],eventCursor:0,revealTree(){},render(){},refresh:async()=>{},
+  window:{codelead:{visitSession:async()=>{},getProject:async(pid,sid)=>({id:pid,session:{id:sid}}),newSession:async()=>{created++;}}}};
+ vm.createContext(ctx);vm.runInContext(section('async function selectTreeContext(','\nasync function navigateToSession'),ctx);
+ await vm.runInContext('selectTreeContext("p","w","other-s")',ctx);
+ assert.equal(ctx.pendingNew,null);assert.equal(created,0);assert.equal(ctx.selectedSession,'other-s');
+});
+test('a failed first send keeps the typed text for retry',async()=>{
+ const $=elements();const message={value:'需求内容',disabled:false};let toasted;
+ const ctx={$:(sel)=>sel==='#message'?message:$(sel),pendingNew:{pid:'p',wid:'w'},pendingDrafts:new Map(),selected:'p',selectedWorkspace:'w',project:{id:'p',workspace:{id:'w'}},
+  submitting:false,busy:()=>false,intent:'plan',uiSettings:{defaultIntent:'plan'},modelState:null,draftCache:new Map(),queueDraft(){},sessionModelAvailable:()=>true,
+  selectTreeContext:async()=>{ctx.pendingNew=null;ctx.selectedSession='created-s';ctx.project={id:'p',session:{id:'created-s'}};message.value='';return true;},
+  refresh:async()=>{},toast:msg=>{toasted=msg;},
+  window:{codelead:{newSession:async()=>({id:'created-s'}),analyze:async()=>{throw Error('模型不可用');}}}};
+ vm.createContext(ctx);
+ vm.runInContext(section('function composingNew(){','\nfunction workspaceUnavailable'),ctx);
+ const submit=vm.runInContext(handler('#chat-form','submit'),ctx);
+ await submit({preventDefault(){}});
+ assert.equal(toasted,'模型不可用');assert.equal(message.value,'需求内容');
+});
+test('model picker stores the choice in memory for a pending conversation and passes it at creation',async()=>{
+ const $=elements();const message={value:'需求',disabled:false};let created,setModel=0;
+ const ctx={$:(sel)=>sel==='#message'?message:$(sel),pendingNew:{pid:'p',wid:'w',model:null},pendingDrafts:new Map(),selected:'p',selectedWorkspace:'w',project:{id:'p',workspace:{id:'w'}},
+  submitting:false,busy:()=>false,intent:'plan',uiSettings:{defaultIntent:'plan'},draftCache:new Map(),queueDraft(){},sessionModelAvailable:()=>true,
+  modelState:{locked:false,configurationLocked:false,settings:{provider:'mock',model:'test',thinkingLevel:'medium'},catalog:[{id:'mock',name:'Mock',configured:true,models:[{id:'test',name:'Test',thinkingLevels:['medium','high']}]}]},
+  selectTreeContext:async()=>{ctx.pendingNew=null;ctx.selectedSession='created-s';ctx.project={id:'p',session:{id:'created-s'}};return true;},
+  setModelPickerOpen(){},renderModelSelector(){},refresh:async()=>{},toast:msg=>{throw Error(msg);},
+  window:{codelead:{setSessionModel:async()=>{setModel++;},newSession:async input=>{created=input;return {id:'created-s'};},analyze:async()=>{}}}};
+ vm.createContext(ctx);
+ vm.runInContext(section('function composingNew(){','\nfunction workspaceUnavailable'),ctx);
+ const pick=vm.runInContext(handler('#model-list','click'),ctx);
+ await pick({target:{closest:(sel)=>sel==='[data-provider][data-model]'?{dataset:{provider:'mock',model:'test'}}:null}});
+ assert.equal(setModel,0);
+ const submit=vm.runInContext(handler('#chat-form','submit'),ctx);
+ await submit({preventDefault(){}});
+ assert.deepEqual(JSON.parse(JSON.stringify(created.model)),{provider:'mock',model:'test',thinkingLevel:'medium'});
 });

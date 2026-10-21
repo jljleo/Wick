@@ -75,6 +75,7 @@ test('production main IPC enforces ownership, empty workspace context and close-
           constructor(options){this.busy=options.busy;}
           async load(){} async shutdown(){}
           snapshot(){return {settings,catalog:[{id:'mock',name:'Mock',configured:true,authTypes:['api_key'],models:[{id:'test',name:'Test',thinkingLevels:['medium','high']}]}],locked:this.busy(),available:true,detail:'',auth:{state:'idle'},authProvider:null};}
+          async configure(input){Object.assign(settings,input);return this.snapshot();}
           async run(request){
             request.onEvent({kind:'status',text:'isolated transport',exitCode:null});
             if(harness.hold)await new Promise((resolve,reject)=>request.signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true}));
@@ -115,6 +116,9 @@ test('production main IPC enforces ownership, empty workspace context and close-
     const first = await createProject('first'), second = await createProject('second');
     const sid = first.session.id;
     const sibling = await value('session:new', { id: first.id, workspaceId: first.workspace.id }) as { id: string };
+    const customModel = { provider: 'mock', model: 'test', thinkingLevel: 'high' };
+    const withModel = await value('session:new', { id: first.id, workspaceId: first.workspace.id, model: customModel }) as { id: string };
+    assert.deepEqual((await value('project:get', { id: first.id, sessionId: withModel.id }) as { session: { model: unknown } }).session.model, customModel);
     const foreignScope = { id: second.id, sessionId: sid };
     for (const [channel, extra] of [
       ['project:get', {}], ['events:get', { after: 0 }],
@@ -227,6 +231,10 @@ test('production main IPC enforces ownership, empty workspace context and close-
     assert.equal(emptyAfterDelete.session,null);
     await value('project:delete',{id:second.id});
     await rejected('project:get',{id:second.id},'CODELEAD_404');
+    await value('agent:model', { version: 1, provider: 'mock', model: 'test', thinkingLevel: 'high', timeoutMinutes: 5, maxTurns: 16 });
+    const third = await createProject('third');
+    assert.equal(third.session.model.thinkingLevel, 'high');
+    await value('project:delete', { id: third.id });
 
     // Quitting also waits for a save result, and a failed save leaves services usable.
     app.emit('before-quit', { preventDefault() {} });

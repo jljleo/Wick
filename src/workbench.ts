@@ -233,6 +233,7 @@ export class Workbench {
       if (await this.#revision(project) !== revision) throw new UserError('分析期间仓库发生变化，请重新分析以获得一致证据。');
       const evidence = await verifyEvidence(project, result, revision);
       this.#update(id,sid, current => {
+        if (result.title.trim() && !current.messages.some(m => m.role === 'assistant')) current.session.title = result.title.trim().slice(0, 120);
         current.messages.push({ id: randomUUID(),sessionId:sid, role: 'assistant', text: result.message, at: now(), result, evidence });
         if (intent === 'plan' && result.kind === 'plan' && result.plan && result.questions.length === 0) {
           current.tasks.push({ id: taskId.parse(randomUUID()),sessionId:sid,workspaceId:project.workspace.id,

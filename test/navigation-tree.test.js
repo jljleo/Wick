@@ -20,3 +20,11 @@ test('task status distinguishes discussion from completed delivery',()=>{
  assert.equal(taskStatus({busy:true}),'执行中');assert.equal(taskStatus({lastTaskStatus:'accepted'}),'已验收');
  assert.equal(taskStatus({lastRunStatus:'succeeded',hasMessages:true}),'讨论中');assert.equal(taskStatus({}),'未开始');
 });
+test('task menu only offers archive, more-buttons carry no floating hint, and new session starts from +',()=>{
+ const html=renderProjectTree(rows,{expanded:new Set(['p:p','w:w']),openSessionMenu:'s'});
+ assert.match(html,/归档任务/);assert.doesNotMatch(html,/重命名|删除任务/);
+ assert.match(html,/class="tree-action" data-no-hint/);assert.doesNotMatch(html,/class="tree-action" title=/);
+ assert.match(html,/title="发起新会话"/);
+ const empty=renderProjectTree([{id:'p',name:'P',workspaces:[{id:'w',name:'W',path:'/r',sessions:[]}]}],{expanded:new Set(['p:p','w:w'])});
+ assert.match(empty,/点击 \+ 发起会话/);
+});

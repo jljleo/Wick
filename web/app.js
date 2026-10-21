@@ -15,6 +15,7 @@ let providerConnecting = false;
 let providerMethodsSignature = '';
 let modelListSignature = '';
 let thinkingListSignature = '';
+let defaultModelSignature = '';
 let settingsReturnFocus = null;
 let projects = [];
 let project = null;
@@ -86,7 +87,7 @@ function renderConversation() {
   const container = $('#conversation');
   const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
   if (!project?.messages.length) {
-    container.innerHTML = `<div class="welcome"><h2>${project ? (project.session ? '暂无对话' : '暂无任务') : '请先添加项目'}</h2><p>${project ? (project.session ? '在下方输入框描述需求或提问。' : '在左侧工作区旁点击「新建」创建任务。') : '通过左侧项目标题旁的「＋」添加本地 Git 仓库。'}</p></div>`;
+    container.innerHTML = `<div class="welcome"><h2>${project ? (project.session ? '暂无对话' : '发起新会话') : '请先添加项目'}</h2><p>${project ? (project.session ? '在下方输入框描述需求或提问。' : '在下方输入需求或提问，发送后开始新任务。') : '通过左侧项目标题旁的「＋」添加本地 Git 仓库。'}</p></div>`;
     return;
   }
   container.innerHTML = project.messages.map(message => `<article class="message ${message.role}"><span class="avatar">${message.role === 'assistant' ? icon('spark') : message.role === 'user' ? '你' : '!'}</span><div class="message-content"><div class="message-meta">${message.role === 'assistant' ? 'CodeLead' : message.role === 'user' ? '你' : '执行提示'}<time>${time(message.at)}</time></div><div class="text-block">${format(message.text)}</div>${message.result?.questions.length ? `<div class="questions">${message.result.questions.map((q, i) => `<div class="question"><p>${i + 1}. ${escape(q.question)}</p><small>建议：${escape(q.recommendation)}</small></div>`).join('')}</div>` : ''}${sourceLinks(message.evidence)}${graph(message.result?.diagram)}</div></article>`).join('');
@@ -115,6 +116,13 @@ function sessionModelAvailable(){
   const supplier=modelState.catalog.find(p=>p.id===provider&&p.configured);
   return !!supplier?.models.some(m=>m.id===model);
 }
+function composingNew(){return !!pendingNew&&pendingNew.pid===selected&&pendingNew.wid===selectedWorkspace;}
+function defaultModelAvailable(){
+  const preference=composingNew()&&pendingNew?.model?pendingNew.model:modelState?.settings;
+  if(!preference?.model)return false;
+  const supplier=modelState?.catalog.find(p=>p.id===preference.provider&&p.configured);
+  return !!supplier?.models.some(m=>m.id===preference.model);
+}
 function workspaceUnavailable(){
   return !project || workspaceInfoId!==project.workspace.id || !workspaceInfo?.ok;
 }
@@ -137,9 +145,9 @@ function render() {
   $('#other-session-running').textContent=anotherRun?'其他任务正在共享目录中执行；仍可发送新任务。':'';
   const run = project?.runs.findLast(r => r.status === 'running');
   $('#running-label').textContent = run ? { analysis: '正在阅读项目并分析…', coding: 'Agent 正在执行已批准计划…', review: '正在审查实际改动与验收结果…' }[run.phase] : '';
-  $('#send').disabled = !project?.session || !!project.session.archivedAt || workspaceUnavailable() || busy() || submitting || !sessionModelAvailable() || modelState?.auth.state === 'running';
+  $('#send').disabled = (!project?.session && !composingNew()) || !!project?.session?.archivedAt || workspaceUnavailable() || busy() || submitting || !(composingNew() ? defaultModelAvailable() : sessionModelAvailable()) || modelState?.auth.state === 'running';
   $('#upload').disabled = !project || busy();
-  $('#message').disabled = !project?.session || !!project?.session?.archivedAt;
+  $('#message').disabled = (!project?.session && !composingNew()) || !!project?.session?.archivedAt;
   renderConversation(); renderPlan(); renderTasks(); renderMemory();
 }
 function changeView(next) {
@@ -237,17 +245,27 @@ document.addEventListener('keydown', event => {
 });
 function modelKey(provider, model) { return `${provider}/${model}`; }
 function renderModelSelector(state) {
-  $('#default-model-name').textContent=state.settings.model?`${state.settings.model} · ${thinkingLabels[state.settings.thinkingLevel]}`:'尚未选择';
-  $('#use-session-model-default').disabled=state.locked||!project?.session||!sessionModelAvailable();
+  const defaults=state.catalog.filter(p=>p.configured).flatMap(p=>p.models.map(m=>({value:modelKey(p.id,m.id),label:`${p.name} · ${m.name}`})));
+  const defaultSignature=JSON.stringify([defaults,state.settings.provider,state.settings.model,state.settings.thinkingLevel,state.locked]);
+  if(defaultModelSignature!==defaultSignature){
+    defaultModelSignature=defaultSignature;
+    $('#default-model-select').innerHTML=defaults.length?defaults.map(o=>`<option value="${escape(o.value)}">${escape(o.label)}</option>`).join(''):'<option value="">尚未连接模型</option>';
+    $('#default-model-select').value=modelKey(state.settings.provider,state.settings.model);
+    const levels=state.catalog.find(p=>p.id===state.settings.provider)?.models.find(m=>m.id===state.settings.model)?.thinkingLevels??[];
+    $('#default-thinking-select').innerHTML=levels.map(l=>`<option value="${l}">${thinkingLabels[l]}</option>`).join('')||'<option value="off">Off</option>';
+    $('#default-thinking-select').value=levels.includes(state.settings.thinkingLevel)?state.settings.thinkingLevel:levels.includes('medium')?'medium':levels[0]??'off';
+    $('#default-thinking-select').disabled=!levels.length;
+  }
+  $('#default-model-select').disabled=state.locked||!defaults.length;
   const query = $('#model-search').value.trim().toLocaleLowerCase();
-  const preference=project?.session?.model??state.settings;
+  const preference=project?.session?.model??(composingNew()?pendingNew?.model:null)??state.settings;
   const provider=state.catalog.find(item=>item.id===preference.provider);
   const selectedModel=provider?.models.find(model=>model.id===preference.model);
   const usable=!!provider?.configured&&!!selectedModel;
   const original=selectedModel?.name??preference.model;
   $('#model-trigger-label').textContent=usable?original:preference.model?`不可用 · ${original}`:'选择模型';
   $('#model-trigger').title=usable?`${provider.name} · ${selectedModel.id}`:preference.model?`${preference.provider}/${preference.model} 当前不可用，请重新选择`:'选择一个已连接的模型';
-  $('#model-trigger').disabled=(state.configurationLocked||busy())||!project?.session;
+  $('#model-trigger').disabled=(state.configurationLocked||busy())||(!project?.session&&!composingNew());
   const groups = state.catalog.filter(provider => provider.configured).map(provider => ({
     provider,
     models: provider.models.filter(model => `${provider.name} ${model.name} ${model.id}`.toLocaleLowerCase().includes(query)),
@@ -266,10 +284,10 @@ function renderModelSelector(state) {
 const thinkingLabels = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
 function renderThinkingSelector(state, model) {
   const levels = model?.thinkingLevels ?? [];
-  const requested=project?.session?.model.thinkingLevel??state.settings.thinkingLevel;
+  const requested=project?.session?.model.thinkingLevel??(composingNew()?pendingNew?.model?.thinkingLevel:null)??state.settings.thinkingLevel;
   const current = levels.includes(requested) ? requested : levels.includes('medium') ? 'medium' : levels[0] ?? 'off';
   $('#thinking-trigger-value').textContent = thinkingLabels[current];
-  $('#thinking-trigger').disabled = state.configurationLocked||busy() || !project?.session || !model || levels.length <= 1;
+  $('#thinking-trigger').disabled = state.configurationLocked||busy() || (!project?.session&&!composingNew()) || !model || levels.length <= 1;
   $('#thinking-trigger').title = !model ? '先选择模型' : levels.length <= 1 ? '当前模型不支持调整思考等级' : `思考等级：${thinkingLabels[current]}`;
   const nextThinkingSignature = JSON.stringify([levels, current, state.configurationLocked,busy()]);
   if (thinkingListSignature !== nextThinkingSignature) {
@@ -387,7 +405,8 @@ let workspaceInfo=null;
 let workspaceInfoId=null;
 let archivedView=false;
 let openSessionMenu=null;
-let renamingSession=null;
+let pendingNew=null;
+const pendingDrafts=new Map();
 const draftCache=new Map();
 const sessionEventCache=new Map();
 let draftTimer=null;
@@ -453,6 +472,7 @@ async function flushDraft(){
   if(selected&&selectedSession)await saveDraftFor(selected,selectedSession);
 }
 function queueDraft(){
+  if(composingNew()){pendingDrafts.set(pendingNew.wid,$('#message').value);return;}
   if(!project||!selectedSession)return;
   const cache=draftCache.get(selectedSession)??{revision:0};
   const updated={...cache,projectId:selected,draft:$('#message').value,intent,unsaved:true,revision:(cache.revision??0)+1};
@@ -471,7 +491,11 @@ window.codelead.onBeforeClose(async () => {
 });
 function restoreSessionEditor(){
   const session=project?.session;
-  if(!session){$('#message').value='';return;}
+  if(!session){
+    const key=composingNew()?'new:'+pendingNew.wid:null;
+    if(renderedSessionId!==key){renderedSessionId=key;$('#message').value=key?(pendingDrafts.get(pendingNew.wid)??''):'';}
+    return;
+  }
   if(renderedSessionId===session.id)return;
   const restored=draftFor(session);
   renderedSessionId=session.id;
@@ -510,7 +534,7 @@ function renderGit(){
   $('#workspace-footer-git').textContent=label||'选择项目后查看状态';
   $('#workspace-footer-git').title=project?.workspace.path??'';
   $('#workspace-info').disabled=!project;
-  $('#send').disabled=!project?.session || !!project.session.archivedAt || workspaceUnavailable() || busy() || submitting || !sessionModelAvailable() || modelState?.configurationLocked;
+  $('#send').disabled=(!project?.session && !composingNew()) || !!project?.session?.archivedAt || workspaceUnavailable() || busy() || submitting || !(composingNew() ? defaultModelAvailable() : sessionModelAvailable()) || modelState?.configurationLocked;
 }
 function rememberTree(){try{localStorage.setItem('codelead-tree-expanded',JSON.stringify([...expandedTree]));}catch{}}
 function revealTree(pid,wid){expandedTree.add('p:'+pid);expandedTree.add('w:'+wid);rememberTree();}
@@ -529,13 +553,12 @@ function renderArchives(){
 function renderSessions(){
   const query=$('#session-search').value.trim();
   const rows=treeRows(navigationProjects,{expanded:expandedTree,query});
-  if(renamingSession&&!rows.some(row=>row.item.id===renamingSession))renamingSession=null;
   if(openSessionMenu&&!rows.some(row=>row.item.id===openSessionMenu))openSessionMenu=null;
-  const token=JSON.stringify([navigationProjects,[...expandedTree],query,selectedSession,openSessionMenu,renamingSession,[...draftCache].filter(([,d])=>d.unsaved).map(([id])=>id)]);
-  if(sessionListSignature!==token&&!(renamingSession&&$('#session-list [data-session-rename-input]'))){
-    const focused=document.activeElement,focusKey=$('#session-list').contains(focused)?Object.entries(focused.dataset).find(([key])=>['treeKey','sessionMenu','sessionRename','sessionArchive','renameConfirm','projectMenu','workspaceMenu','workspaceNew'].includes(key)):null;
+  const token=JSON.stringify([navigationProjects,[...expandedTree],query,selectedSession,openSessionMenu,pendingNew,[...draftCache].filter(([,d])=>d.unsaved).map(([id])=>id)]);
+  if(sessionListSignature!==token){
+    const focused=document.activeElement,focusKey=$('#session-list').contains(focused)?Object.entries(focused.dataset).find(([key])=>['treeKey','sessionMenu','sessionArchive','projectMenu','workspaceMenu','workspaceNew'].includes(key)):null;
     sessionListSignature=token;
-    $('#session-list').innerHTML=renderProjectTree(navigationProjects,{expanded:expandedTree,query,selectedSession,renamingSession,openSessionMenu,icon,dirty:new Set([...draftCache].filter(([,d])=>d.unsaved).map(([id])=>id))});
+    $('#session-list').innerHTML=renderProjectTree(navigationProjects,{expanded:expandedTree,query,selectedSession,openSessionMenu,icon,dirty:new Set([...draftCache].filter(([,d])=>d.unsaved).map(([id])=>id))});
     if(focusKey){const [key,value]=focusKey;[...$('#session-list').querySelectorAll('button')].find(b=>b.dataset[key]===value)?.focus({preventScroll:true});}
   }
   renderArchives();renderGit();
@@ -547,7 +570,7 @@ async function selectTreeContext(pid,wid,sid=null){
   if(request!==navigationRequest)return false;
   if(sid)await window.codelead.visitSession({id:pid,sessionId:sid});
   if(request!==navigationRequest)return false;
-  selected=pid;selectedSession=sid;selectedWorkspace=wid;restoringNavigation=false;renderedSessionId=null;renamingSession=null;openSessionMenu=null;
+  selected=pid;selectedSession=sid;selectedWorkspace=wid;restoringNavigation=false;renderedSessionId=null;pendingNew=null;openSessionMenu=null;
   project=next;workspaceInfoId=null;signature='';sessionListSignature='';events=[];eventCursor=0;
   revealTree(pid,wid);render();await refresh();
   return request===navigationRequest&&selected===pid&&selectedWorkspace===wid;
@@ -584,9 +607,13 @@ async function navigateToWorkspace(workspaceId){
 }
 function closeWorkspaceMenu(){$('#tree-actions').hidePopover();}
 async function newTreeTask(pid,wid){
-  const request=++navigationRequest;
-  try{await flushDraft();if(request!==navigationRequest)return;const next=await window.codelead.newSession({id:pid,workspaceId:wid,title:'新任务',intent:uiSettings.defaultIntent});if(request===navigationRequest)await selectTreeContext(pid,wid,next.id);}
-  catch(error){toast(error.message);}
+  try{
+    if(!await selectTreeContext(pid,wid))return;
+    pendingNew={pid,wid,model:null};
+    void refreshGitStatus();
+    render();
+    $('#message').focus();
+  }catch(error){toast(error.message);}
 }
 $('#tree-expand-all').addEventListener('click',()=>{for(const p of navigationProjects){expandedTree.add('p:'+p.id);for(const w of p.workspaces)expandedTree.add('w:'+w.id);}rememberTree();renderSessions();});
 $('#tree-collapse-all').addEventListener('click',()=>{expandedTree.clear();rememberTree();renderSessions();});
@@ -634,26 +661,7 @@ $('#session-list').addEventListener('click',async event=>{
       const anchor=$(`#session-list [data-session-menu="${openSessionMenu}"]`).getBoundingClientRect();
       menu.style.left=Math.min(anchor.right,window.innerWidth-180)+'px';menu.style.top=Math.min(anchor.top,window.innerHeight-120)+'px';menu.showPopover();
     }
-    (openSessionMenu?$('#session-list [data-session-rename]'):$(`#session-list [data-session-menu="${button.dataset.sessionMenu}"]`))?.focus();return;}
-  if(button.dataset.sessionRename){renamingSession=button.dataset.sessionRename;openSessionMenu=null;sessionListSignature='';renderSessions();$('#session-list [data-session-rename-input]')?.focus();return;}
-  if(button.dataset.renameConfirm){
-    const input=$('#session-list [data-session-rename-input]'),name=input?.value.trim();
-    if(!name){toast('任务名称不能为空。');input?.focus();return;}
-    try{await window.codelead.renameSession({id:sessionScope(button.dataset.renameConfirm).pid,sessionId:button.dataset.renameConfirm,title:name});renamingSession=null;await refresh();$(`#session-list [data-session-menu="${button.dataset.renameConfirm}"]`)?.focus();}
-    catch(error){toast(error.message);}
-  }
-  if(button.dataset.sessionDelete){
-    const sid=button.dataset.sessionDelete,{pid,wid}=sessionScope(sid);
-    if(!confirm('永久删除此任务、执行记录、私有候选知识及引用本任务对话的项目知识？此操作无法撤销，磁盘文件保留。'))return;
-    try{
-      await flushDraft();if(draftCache.get(sid)?.unsaved)throw new Error('草稿未保存，暂不能删除。');
-      await window.codelead.deleteSession({id:pid,sessionId:sid});
-      draftCache.delete(sid);sessionEventCache.delete(sid);lastSessionByProject.delete(pid);
-      openSessionMenu=null;sessionListSignature='';
-      if(selected===pid&&selectedSession===sid){selectedSession=null;selectedWorkspace=wid;renderedSessionId=null;events=[];eventCursor=0;await navigateToWorkspace(wid);}
-      await refresh();
-    }catch(error){toast(error.message);}return;
-  }
+    (openSessionMenu?$('#session-list [data-session-archive]'):$(`#session-list [data-session-menu="${button.dataset.sessionMenu}"]`))?.focus();return;}
   if(button.dataset.sessionArchive){
     const request=navigationRequest,{pid,wid}=sessionScope(button.dataset.sessionArchive);
     try{
@@ -680,8 +688,7 @@ document.addEventListener('toggle',event=>{
   }
 },true);
 $('#session-list').addEventListener('keydown',event=>{
-  if(event.key==='Escape'){const owner=openSessionMenu??renamingSession;openSessionMenu=null;renamingSession=null;sessionListSignature='';renderSessions();if(owner)$(`#session-list [data-session-menu="${owner}"]`)?.focus();return;}
-  if(event.key==='Enter'&&event.target.dataset.sessionRenameInput){event.preventDefault();const btn=$('#session-list [data-rename-confirm]');btn?.click();return;}
+  if(event.key==='Escape'){const owner=openSessionMenu;openSessionMenu=null;sessionListSignature='';renderSessions();if(owner)$(`#session-list [data-session-menu="${owner}"]`)?.focus();return;}
   const menu=event.target.closest('.session-row-actions');
   if(menu){if(!['ArrowUp','ArrowDown'].includes(event.key))return;event.preventDefault();const items=[...menu.querySelectorAll('button')],i=items.indexOf(document.activeElement);items[(i+(event.key==='ArrowDown'?1:-1)+items.length)%items.length]?.focus();return;}
   const buttons=[...$('#session-list').querySelectorAll('[data-tree-key]')],i=buttons.indexOf(document.activeElement),current=buttons[i];if(!current)return;
@@ -716,10 +723,21 @@ $('#workspace-name-form').addEventListener('submit',async event=>{
   }catch(error){$('#workspace-name-error').textContent=error.message;$('#workspace-name-error').hidden=false;}
   finally{if(button)button.disabled=false;}
 });
-$('#use-session-model-default').addEventListener('click',async()=>{
-  if(!project?.session||!modelState)return;
-  const model={...project.session.model};$('#use-session-model-default').disabled=true;
-  try{modelState=await window.codelead.selectModel({...modelState.settings,...model});settingsError();signature='';await refresh();}
+$('#default-model-select').addEventListener('change',async()=>{
+  if(!modelState)return;
+  const value=$('#default-model-select').value,found=modelState.catalog.flatMap(p=>p.configured?p.models.map(m=>({provider:p.id,model:m.id,levels:m.thinkingLevels})):[]).find(o=>modelKey(o.provider,o.model)===value);
+  if(!found)return;
+  const levels=found.levels,current=modelState.settings.thinkingLevel;
+  const thinkingLevel=levels.includes(current)?current:levels.includes('medium')?'medium':levels[0]??'off';
+  $('#default-model-select').disabled=true;
+  try{modelState=await window.codelead.selectModel({...modelState.settings,provider:found.provider,model:found.model,thinkingLevel});settingsError();signature='';await refresh();}
+  catch(error){settingsError(error.message);}
+  finally{if(modelState)renderModelSelector(modelState);}
+});
+$('#default-thinking-select').addEventListener('change',async()=>{
+  if(!modelState?.settings.model)return;
+  $('#default-thinking-select').disabled=true;
+  try{modelState=await window.codelead.selectModel({...modelState.settings,thinkingLevel:$('#default-thinking-select').value});settingsError();signature='';await refresh();}
   catch(error){settingsError(error.message);}
   finally{if(modelState)renderModelSelector(modelState);}
 });
@@ -785,8 +803,9 @@ async function deleteTreeProject(pid){
     await window.codelead.deleteProject(pid);++navigationRequest;
     for(const [sid,d] of draftCache)if(d.projectId===pid){draftCache.delete(sid);sessionEventCache.delete(sid);}
     lastSessionByProject.delete(pid);
+    for(const w of navigationProjects.find(p=>p.id===pid)?.workspaces??[])pendingDrafts.delete(w.id);
     if(selected===pid){selected=null;selectedSession=null;selectedWorkspace=null;project=null;renderedSessionId=null;workspaceInfoId=null;events=[];eventCursor=0;}
-    renamingSession=null;openSessionMenu=null;signature='';await refresh();
+    pendingNew=null;openSessionMenu=null;signature='';await refresh();
   }catch(error){toast(error.message);}
 }
 $('#archived-tasks').addEventListener('click',async event=>{
@@ -839,7 +858,7 @@ $('#project-form').addEventListener('submit', async event => {
   try {
     if (!projectChoice) throw new Error('请先选择仓库目录。');
     const result = await window.codelead.addProject({ selectionId: projectChoice.selectionId, name: $('#repo-name').value.trim(),intent:uiSettings.defaultIntent });
-    projectChoice = null; ++navigationRequest; selected = result.id; selectedSession=null;selectedWorkspace=null;project=null;restoringNavigation=false;renamingSession=null;openSessionMenu=null;renderedSessionId=null;workspaceInfoId=null;sessionListSignature='';eventCursor = 0; events = []; signature = ''; $('#project-dialog').close(); $('#project-form').reset(); renderEvents(); await refresh();const added=navigationProjects.find(p=>p.id===result.id);if(added?.workspaces[0])revealTree(result.id,added.workspaces[0].id);sessionListSignature='';renderSessions();toast('项目已添加。');
+    projectChoice = null; ++navigationRequest; selected = result.id; selectedSession=null;selectedWorkspace=null;project=null;restoringNavigation=false;pendingNew=null;openSessionMenu=null;renderedSessionId=null;workspaceInfoId=null;sessionListSignature='';eventCursor = 0; events = []; signature = ''; $('#project-dialog').close(); $('#project-form').reset(); renderEvents(); await refresh();const added=navigationProjects.find(p=>p.id===result.id);if(added?.workspaces[0])revealTree(result.id,added.workspaces[0].id);sessionListSignature='';renderSessions();toast('项目已添加。');
   } catch (error) { toast(error.message); }
   finally { button.disabled = !projectChoice; }
 });
@@ -890,10 +909,19 @@ document.addEventListener('click', async event => {
 });
 $('#chat-form').addEventListener('submit', async event => {
   event.preventDefault(); const text = $('#message').value.trim();
-  if(!text||!project?.session||submitting||busy()||project.session.archivedAt)return;
+  if(!text||submitting||busy()||project?.session?.archivedAt)return;
+  if(!project?.session&&!composingNew())return;
   submitting = true; $('#send').disabled = true;
-  try {const pid=selected,sid=selectedSession,revision=draftCache.get(selectedSession)?.revision;await window.codelead.analyze({id:pid,sessionId:sid,text,intent});if(selected===pid&&selectedSession===sid&&revision===draftCache.get(sid)?.revision){$('#message').value='';queueDraft();}await refresh();}
-  catch (error) { toast(error.message); }
+  try {
+    if(composingNew()){
+      const {pid,wid}=pendingNew,title=text.split('\n',1)[0].trim().slice(0,30)||'新任务';
+      const created=await window.codelead.newSession({id:pid,workspaceId:wid,title,intent:uiSettings.defaultIntent,model:pendingNew.model??undefined});
+      pendingNew=null;pendingDrafts.delete(wid);
+      if(!await selectTreeContext(pid,wid,created.id))return;
+    }
+    const pid=selected,sid=selectedSession,revision=draftCache.get(selectedSession)?.revision;await window.codelead.analyze({id:pid,sessionId:sid,text,intent});if(selected===pid&&selectedSession===sid&&revision===draftCache.get(sid)?.revision){$('#message').value='';queueDraft();}await refresh();
+  }
+  catch (error) { if(!$('#message').value)$('#message').value=text; queueDraft(); toast(error.message); }
   finally { submitting = false; $('#send').disabled = !project || busy() || !sessionModelAvailable(); }
 });
 $('#message').addEventListener('keydown', event => { if (shouldSendOnKeydown(event, uiSettings.sendShortcut)) { event.preventDefault(); $('#chat-form').requestSubmit(); } });
@@ -1006,8 +1034,14 @@ $('#model-list').addEventListener('click', async event => {
   try {
     const chosenModel = modelState.catalog.find(item => item.id === provider)?.models.find(item => item.id === model);
     const supported = chosenModel?.thinkingLevels ?? [];
-    const preference=project?.session?.model??modelState.settings;
+    const preference=project?.session?.model??(composingNew()?pendingNew?.model:null)??modelState.settings;
     const thinkingLevel=supported.includes(preference.thinkingLevel)?preference.thinkingLevel:supported.includes('medium')?'medium':supported[0]??'off';
+    if(composingNew()){
+      pendingNew.model={provider,model,thinkingLevel};
+      setModelPickerOpen(false);
+      renderModelSelector(modelState);
+      return;
+    }
     if(!project || !selectedSession)throw new Error('请先打开会话。');
     await window.codelead.setSessionModel({id:selected,sessionId:selectedSession,model:{provider,model,thinkingLevel}});
     setModelPickerOpen(false);signature='';await refresh();
@@ -1024,6 +1058,13 @@ $('#thinking-list').addEventListener('click', async event => {
   if (!option || !modelState) return;
   $('#thinking-trigger').disabled = true;
   try {
+    if(composingNew()){
+      const base=pendingNew.model??{provider:modelState.settings.provider,model:modelState.settings.model,thinkingLevel:modelState.settings.thinkingLevel};
+      pendingNew.model={provider:base.provider,model:base.model,thinkingLevel:option.dataset.thinkingLevel};
+      $('#thinking-popover').hidden=true;$('#thinking-trigger').setAttribute('aria-expanded','false');
+      renderModelSelector(modelState);
+      return;
+    }
     if(!project||!selectedSession)throw new Error('请先打开会话。');
     await window.codelead.setSessionModel({id:selected,sessionId:selectedSession,model:{...project.session.model,thinkingLevel:option.dataset.thinkingLevel}});
     await refresh();
@@ -1097,7 +1138,7 @@ function hideActionHint() { clearTimeout(actionHintTimer); actionHint.hidePopove
 function showActionHint(event) {
   const target = event.target.closest?.('.icon-button,.tree-action,.settings-button,.rail-entry');
   hideActionHint();
-  if (!target) return;
+  if (!target || target.hasAttribute('data-no-hint')) return;
   const text = target.getAttribute('aria-label') || target.title;
   target.removeAttribute('title');
   if (!text) return;

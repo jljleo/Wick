@@ -64,7 +64,7 @@ function attachTreeContext(context:any){
  Object.defineProperty(context,'navigationProjects',{get(){return context.project?.workspace?[{id:context.project.id,name:'Project',workspaces:[{...context.project.workspace,sessions:context.project.sessions??[]}]}]:[];}});
  return context;
 }
-test('BUG-0023: stale rename state cannot prevent rendering the next project or empty context',()=>{
+test('BUG-0023: stale menu state cannot prevent rendering the next project or empty context',()=>{
  const start=source.indexOf('function renderSessions(){'),end=source.indexOf('\nasync function navigateToSession',start);
  for(const project of [null,{id:'next-p',workspace:{id:'next-w',name:'next'},sessions:[]}]){
   const elements=new Map<string,any>();
@@ -72,28 +72,30 @@ test('BUG-0023: stale rename state cannot prevent rendering the next project or 
    if(!elements.has(sel))elements.set(sel,{value:'',innerHTML:'old project rows',textContent:'',title:'',disabled:false,setAttribute(){},contains(){return false;},querySelectorAll(){return [];}});
    return elements.get(sel);
   };
-  const context={project,renamingSession:'deleted-session',openSessionMenu:'deleted-session',sessionListSignature:'old',selectedSession:null,
+  const context={project,pendingNew:null,openSessionMenu:'deleted-session',sessionListSignature:'old',selectedSession:null,
    archivedView:false,draftCache:new Map(),$,
    document:{activeElement:{dataset:{}}},renderWorkspaceMenu(){},renderGit(){}};
   attachTreeContext(context);
  vm.runInNewContext(source.slice(start,end)+'\nrenderSessions();',context);
-  assert.match($('#session-list').innerHTML,/暂无任务|暂无项目/);
-  assert.equal(context.renamingSession,null);
+  assert.match($('#session-list').innerHTML,/发起会话|暂无项目/);
   assert.equal(context.openSessionMenu,null);
  }
 });
-test('BUG-0023: polling preserves a rename that still belongs to the current visible list',()=>{
+test('polling does not re-render the task list when nothing changed',()=>{
  const start=source.indexOf('function renderSessions(){'),end=source.indexOf('\nasync function navigateToSession',start);
- const list={innerHTML:'editing title'};
- const context={project:{id:'p',workspace:{id:'w',name:'w'},sessions:[{id:'s',title:'name',archivedAt:null}]},renamingSession:'s',openSessionMenu:null,
+ const list={innerHTML:'old',contains(){return false;}};
+ const context={project:{id:'p',workspace:{id:'w',name:'w'},sessions:[{id:'s',title:'name',archivedAt:null}]},pendingNew:null,openSessionMenu:null,
   selectedSession:'s',sessionListSignature:'old',archivedView:false,draftCache:new Map(),
   $:(sel:string)=>sel==='#session-list'?list:{value:'',setAttribute(){}},document:{activeElement:null},renderWorkspaceMenu(){},renderGit(){}};
  attachTreeContext(context);
  vm.runInNewContext(source.slice(start,end)+'\nrenderSessions();',context);
- assert.equal(list.innerHTML,'editing title');assert.equal(context.renamingSession,'s');
+ const rendered=list.innerHTML;
+ assert.notEqual(rendered,'old');
+ vm.runInNewContext(source.slice(start,end)+'\nrenderSessions();',context);
+ assert.equal(list.innerHTML,rendered);
 });
 
-test('BUG-0023: production project deletion refreshes the sidebar even during an unfinished rename',async()=>{
+test('BUG-0023: production project deletion refreshes the sidebar and clears a pending conversation',async()=>{
  const elements=new Map<string,any>();
  const $=(sel:string)=>{
   if(!elements.has(sel))elements.set(sel,{value:'',innerHTML:'deleted project rows',hidePopover(){},contains(){return false;},setAttribute(){}});
@@ -101,7 +103,7 @@ test('BUG-0023: production project deletion refreshes the sidebar even during an
  };
  let removed=false;
  const context:any={selected:'old-p',selectedSession:'old-s',selectedWorkspace:'old-w',project:{id:'old-p'},
-  renamingSession:'old-s',openSessionMenu:null,sessionListSignature:'old',navigationRequest:0,renderedSessionId:'old-s',workspaceInfoId:'old-w',events:[],eventCursor:0,signature:'',
+  pendingNew:{pid:'old-p',wid:'old-w'},pendingDrafts:new Map(),openSessionMenu:null,sessionListSignature:'old',navigationRequest:0,renderedSessionId:'old-s',workspaceInfoId:'old-w',events:[],eventCursor:0,signature:'',
   draftCache:new Map(),sessionEventCache:new Map(),lastSessionByProject:new Map(),archivedView:false,document:{activeElement:null},$,
   confirm:()=>true,flushDraft:async()=>{},window:{codelead:{deleteProject:async(id:string)=>{assert.equal(id,'old-p');removed=true;}}},
   toast:(msg:string)=>{throw Error(msg);},renderWorkspaceMenu(){},renderGit(){}};
@@ -111,8 +113,8 @@ test('BUG-0023: production project deletion refreshes the sidebar even during an
  context.refresh=async()=>{context.selected='next-p';context.project={id:'next-p',workspace:{id:'next-w',name:'next'},sessions:[]};vm.runInContext('renderSessions()',context);};
  vm.runInContext(section('async function deleteTreeProject(',"\n$('#archived-tasks')"),context);
  await vm.runInContext('deleteTreeProject("old-p")',context);
- assert.equal(removed,true);assert.equal(context.renamingSession,null);
- assert.match($('#session-list').innerHTML,/暂无任务|暂无项目/);
+ assert.equal(removed,true);assert.equal(context.pendingNew,null);
+ assert.match($('#session-list').innerHTML,/发起会话|暂无项目/);
 });
 
 test('tree selection binds project, workspace and task together and rejects a late navigation response',async()=>{

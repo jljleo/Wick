@@ -16,7 +16,7 @@ test('WSS-11 / BUG-0009: model selection sends the active Project ID, never the 
  const errors:string[]=[];
  const context={
    selected:id,selectedSession:sid,project:{session:{model:{provider:'',model:'',thinkingLevel:'medium'}}},
-   busy:()=>false,modelState:{catalog:[{id:'demo',models:[{id:'example',thinkingLevels:['medium']}]}],
+   busy:()=>false,composingNew:()=>false,modelState:{catalog:[{id:'demo',models:[{id:'example',thinkingLevels:['medium']}]}],
      settings:{thinkingLevel:'medium'},locked:false},
    $:()=>({disabled:false}),window:{codelead:{setSessionModel:async(arg:unknown)=>{captured=arg;}}},
    refresh:async()=>{updated=true;},setModelPickerOpen:()=>{},renderProviders:()=>{},
