@@ -2,8 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { CodeLeadApi, BridgeResult } from './contract.ts';
 
 type Channel =
+  | 'project:delete' | 'session:delete' | 'workspace:destination' | 'workspace:create'
   | 'window:flush-result'
-  | 'workspace:rename'
+  | 'workspace:rename' | 'workspace:capability'
   | 'status:get' | 'project:choose' | 'project:add' | 'project:get'
   | 'workspace:choose' | 'workspace:add' | 'workspace:list' | 'workspace:status' | 'workspace:get'
   | 'session:list' | 'session:new' | 'session:rename' | 'session:draft' | 'session:model' | 'session:visit' | 'session:archive'
@@ -37,6 +38,11 @@ const api: CodeLeadApi = {
   dismissProviderAuth: () => call('providers:dismiss'),
   disconnectProvider: provider => call('providers:disconnect', { provider }),
   openProviderAuth: provider => call('providers:open', { provider }),
+  deleteProject:id=>call('project:delete',{id}),
+  deleteSession:input=>call('session:delete',input),
+  chooseWorktreePath:()=>call('workspace:destination'),
+  workspaceCapability:(id,workspaceId)=>call('workspace:capability',{id,workspaceId}),
+  createWorkspace:input=>call('workspace:create',input),
   chooseProject: () => call('project:choose'),
   addProject: input => call('project:add', input),
   getProject: (id,sessionId) => call('project:get', { id,sessionId }),

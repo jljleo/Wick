@@ -32,7 +32,7 @@ BrowserWindow 使用 `nodeIntegration: false`、`contextIsolation: true`、`sand
 
 ## 取舍
 
-- 单用户、本地运行；当前一次执行一个项目任务。
+- 单用户、本地运行；按 Session ID 管理并行运行，同一任务禁止重复启动，不同任务可共享 Workspace 目录。取消和事件按所属 Run 路由。
 - 直接在用户选择的 checkout 中执行，批准、编码和审查阶段检查仓库快照。
 - 用户批准计划后才开放写入能力，终端操作仍逐条授权。
 - 验收结论与实际运行证据分别展示，最终由用户确认。
@@ -47,3 +47,5 @@ BrowserWindow 使用 `nodeIntegration: false`、`contextIsolation: true`、`sand
 - [Electron dialog](https://www.electronjs.org/docs/latest/api/dialog)
 - [Electron IPC main](https://www.electronjs.org/docs/latest/api/ipc-main)
 - [Node SQLite](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html)
+
+共享工作区的默认目录不要求 Git；副本以 Git worktree 创建。RepositoryRecord.commonDir 可为空；本地只读分析与知识校验使用一致内容基线，编码与 diff 审查仍要求 Git。创建操作记录在应用数据目录 workspace-operations 中，先校验路径/分支，再创建并直接登记；数据库失败保留副本供相同操作重试，不依赖全局运行空闲。工作模型的配置锁与供应商认证的全局锁分别处理。详见 local-shared-workspace-spec.md。

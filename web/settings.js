@@ -4,7 +4,7 @@ export const DEFAULT_UI_SETTINGS = Object.freeze({
   restoreLastProject: true, defaultIntent: 'plan', sendShortcut: 'mod-enter',
   density: 'comfortable', reduceMotion: false,
 });
-const pages = new Set(['overview', 'general', 'appearance', 'providers', 'about']);
+const pages = new Set(['overview', 'general', 'appearance', 'providers', 'archives', 'about']);
 
 export function normalizeUiSettings(value) {
   const input = value && typeof value === 'object' && !Array.isArray(value) ? value : {};

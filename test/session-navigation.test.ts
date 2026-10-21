@@ -1,3 +1,4 @@
+import {treeRows,renderProjectTree} from '../web/navigation-tree.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -49,11 +50,100 @@ test('BUG-0013: project switching revalidates archived navigation hints before r
  const start="  if(button.dataset.project){",end="\n});\ndocument.addEventListener('click'";
  const i=source.indexOf(start),j=source.indexOf('\n});',i);assert.ok(i>=0&&j>i);
  let restored=false;
- const context={button:{dataset:{project:'p'}},navigationRequest:0,flushDraft:async()=>{},
+ const context={$:()=>({hidePopover:()=>{}}),button:{dataset:{project:'p'}},navigationRequest:0,flushDraft:async()=>{},
    selected:'q',selectedSession:'old',selectedWorkspace:null,restoringNavigation:false,
    lastSessionByProject:new Map([['p','archived-session']]),project:{},renderedSessionId:'old',
    workspaceInfo:{},workspaceInfoId:'w',signature:'',sessionListSignature:'',events:[],eventCursor:1,
    renderEvents:()=>{},refresh:async()=>{restored=context.restoringNavigation;}};
  await vm.runInNewContext('(async()=>{'+source.slice(i,j)+'})()',context);
  assert.equal(restored,true);assert.equal(context.selected,'p');
+});
+
+function attachTreeContext(context:any){
+ Object.assign(context,{treeRows,renderProjectTree,expandedTree:new Set(['p:next-p','w:next-w','p:next','w:next-w','p:p','w:w']),icon:()=>'',renderArchives:()=>{}});
+ Object.defineProperty(context,'navigationProjects',{get(){return context.project?.workspace?[{id:context.project.id,name:'Project',workspaces:[{...context.project.workspace,sessions:context.project.sessions??[]}]}]:[];}});
+ return context;
+}
+test('BUG-0023: stale rename state cannot prevent rendering the next project or empty context',()=>{
+ const start=source.indexOf('function renderSessions(){'),end=source.indexOf('\nasync function navigateToSession',start);
+ for(const project of [null,{id:'next-p',workspace:{id:'next-w',name:'next'},sessions:[]}]){
+  const elements=new Map<string,any>();
+  const $=(sel:string)=>{
+   if(!elements.has(sel))elements.set(sel,{value:'',innerHTML:'old project rows',textContent:'',title:'',disabled:false,setAttribute(){},contains(){return false;},querySelectorAll(){return [];}});
+   return elements.get(sel);
+  };
+  const context={project,renamingSession:'deleted-session',openSessionMenu:'deleted-session',sessionListSignature:'old',selectedSession:null,
+   archivedView:false,draftCache:new Map(),$,
+   document:{activeElement:{dataset:{}}},renderWorkspaceMenu(){},renderGit(){}};
+  attachTreeContext(context);
+ vm.runInNewContext(source.slice(start,end)+'\nrenderSessions();',context);
+  assert.match($('#session-list').innerHTML,/暂无任务|暂无项目/);
+  assert.equal(context.renamingSession,null);
+  assert.equal(context.openSessionMenu,null);
+ }
+});
+test('BUG-0023: polling preserves a rename that still belongs to the current visible list',()=>{
+ const start=source.indexOf('function renderSessions(){'),end=source.indexOf('\nasync function navigateToSession',start);
+ const list={innerHTML:'editing title'};
+ const context={project:{id:'p',workspace:{id:'w',name:'w'},sessions:[{id:'s',title:'name',archivedAt:null}]},renamingSession:'s',openSessionMenu:null,
+  selectedSession:'s',sessionListSignature:'old',archivedView:false,draftCache:new Map(),
+  $:(sel:string)=>sel==='#session-list'?list:{value:'',setAttribute(){}},document:{activeElement:null},renderWorkspaceMenu(){},renderGit(){}};
+ attachTreeContext(context);
+ vm.runInNewContext(source.slice(start,end)+'\nrenderSessions();',context);
+ assert.equal(list.innerHTML,'editing title');assert.equal(context.renamingSession,'s');
+});
+
+test('BUG-0023: production project deletion refreshes the sidebar even during an unfinished rename',async()=>{
+ const elements=new Map<string,any>();
+ const $=(sel:string)=>{
+  if(!elements.has(sel))elements.set(sel,{value:'',innerHTML:'deleted project rows',hidePopover(){},contains(){return false;},setAttribute(){}});
+  return elements.get(sel);
+ };
+ let removed=false;
+ const context:any={selected:'old-p',selectedSession:'old-s',selectedWorkspace:'old-w',project:{id:'old-p'},
+  renamingSession:'old-s',openSessionMenu:null,sessionListSignature:'old',navigationRequest:0,renderedSessionId:'old-s',workspaceInfoId:'old-w',events:[],eventCursor:0,signature:'',
+  draftCache:new Map(),sessionEventCache:new Map(),lastSessionByProject:new Map(),archivedView:false,document:{activeElement:null},$,
+  confirm:()=>true,flushDraft:async()=>{},window:{codelead:{deleteProject:async(id:string)=>{assert.equal(id,'old-p');removed=true;}}},
+  toast:(msg:string)=>{throw Error(msg);},renderWorkspaceMenu(){},renderGit(){}};
+ attachTreeContext(context);
+ vm.createContext(context);
+ vm.runInContext(section('function renderSessions(){','\nasync function navigateToSession'),context);
+ context.refresh=async()=>{context.selected='next-p';context.project={id:'next-p',workspace:{id:'next-w',name:'next'},sessions:[]};vm.runInContext('renderSessions()',context);};
+ vm.runInContext(section('async function deleteTreeProject(',"\n$('#archived-tasks')"),context);
+ await vm.runInContext('deleteTreeProject("old-p")',context);
+ assert.equal(removed,true);assert.equal(context.renamingSession,null);
+ assert.match($('#session-list').innerHTML,/暂无任务|暂无项目/);
+});
+
+test('tree selection binds project, workspace and task together and rejects a late navigation response',async()=>{
+ let release:(value:any)=>void=()=>{};const delayed=new Promise(resolve=>{release=resolve;});
+ const writes:any[]=[];
+ const context:any={navigationRequest:0,flushDraft:async()=>{},selected:'old',selectedSession:'old-s',selectedWorkspace:'old-w',project:{},restoringNavigation:false,renderedSessionId:null,
+  workspaceInfoId:null,signature:'',sessionListSignature:'',events:[],eventCursor:0,revealTree:(...args:any[])=>writes.push(args),render(){},refresh:async()=>{},
+  window:{codelead:{visitSession:async()=>{},getProject:async(pid:string,sid:string)=>pid==='slow'?delayed:{id:pid,session:{id:sid}},getWorkspace:async(pid:string,wid:string)=>({id:pid,workspace:{id:wid}})}}};
+ vm.createContext(context);vm.runInContext(section('async function selectTreeContext(', '\nasync function navigateToSession'),context);
+ const slow=vm.runInContext('selectTreeContext("slow","slow-w","slow-s")',context);
+ await new Promise(r=>setImmediate(r));await vm.runInContext('selectTreeContext("next","next-w","next-s")',context);
+ release({id:'slow'});await slow;
+ assert.equal(context.selected,'next');assert.equal(context.selectedWorkspace,'next-w');assert.equal(context.selectedSession,'next-s');
+ assert.deepEqual(writes,[['next','next-w']]);
+});
+test('settings restores an archived task using its owner without navigating the current task',async()=>{
+ const start="$('#archived-tasks').addEventListener('click',async event=>{",a=source.indexOf(start)+start.length,b=source.indexOf('\n});',a);
+ let restored:any;let refreshed=0;
+ const button:any={dataset:{archiveRestore:'archived-s',ownerProject:'other-p'},disabled:false,isConnected:true,blur(){}};
+ const context={event:{target:{closest:()=>button}},selected:'current-p',selectedSession:'current-s',archiveSignature:'old',
+  window:{codelead:{archiveSession:async(input:any)=>{restored=input;}}},refresh:async()=>{refreshed++;},toast:(msg:string)=>{throw Error(msg);}};
+ await vm.runInNewContext('(async()=>{'+source.slice(a,b)+'})()',context);
+ assert.equal(restored.id,'other-p');assert.equal(restored.sessionId,'archived-s');assert.equal(restored.archived,false);
+ assert.equal(context.selected,'current-p');assert.equal(context.selectedSession,'current-s');assert.equal(button.disabled,false);assert.equal(refreshed,1);
+});
+
+test('archived task deletion cancellation does not invoke the bridge',async()=>{
+ const start="$('#archived-tasks').addEventListener('click',async event=>{",a=source.indexOf(start)+start.length,b=source.indexOf('\n});',a);
+ let deleted=false;
+ const button={dataset:{archiveDelete:'s',ownerProject:'p'},disabled:false};
+ await vm.runInNewContext('(async()=>{'+source.slice(a,b)+'})()',{
+  event:{target:{closest:()=>button}},confirm:()=>false,window:{codelead:{deleteSession:async()=>{deleted=true;}}}});
+ assert.equal(deleted,false);assert.equal(button.disabled,false);
 });

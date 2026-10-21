@@ -10,7 +10,7 @@ import { createLocalBashOperations } from '@earendil-works/pi-coding-agent';
 import type { ResourceLoader, AgentToolResult } from '@earendil-works/pi-coding-agent';
 import { resultSchema, UserError } from './domain.ts';
 import type { AgentResult, AgentEvent } from './domain.ts';
-import { git, safeFile, safeRepositoryPath } from './repository.ts';
+import { git, localFiles, repository, safeFile, safeRepositoryDir, safeRepositoryPath } from './repository.ts';
 import type { PiCatalog, PiSettings } from './pi-contract.ts';
 import { piRunSchema } from './pi-contract.ts';
 
@@ -74,7 +74,9 @@ export function createRepositoryTools(cwd: string) {
   const textResult = (text: string): AgentToolResult<Record<string, never>> => ({ content: [{ type: 'text', text }], details: {} });
   const files = async (prefix: string, signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    const names = [...new Set((await git(cwd, ['ls-files', '-c', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean))];
+    let names: string[];
+    try { await repository(cwd); names = [...new Set((await git(cwd, ['ls-files', '-c', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean))]; }
+    catch { names = await localFiles(cwd,signal); }
     const result: string[] = [];
     for (const name of names.filter(name => name.startsWith(prefix)).slice(0, 3000)) {
       signal?.throwIfAborted();
@@ -139,7 +141,7 @@ export async function runPi(input: {
   directory: string; runtime: ModelRuntime; settings: PiSettings; request: z.infer<typeof piRunSchema>;
   signal: AbortSignal; onEvent: (event: AgentEvent) => void;
   askPermission?: (command: string, cwd: string, signal: AbortSignal) => Promise<boolean>;
-}) {
+}): Promise<AgentResult|null> {
   const { request, runtime, settings, signal, onEvent } = input;
   signal.throwIfAborted();
   const model = runtime.getModel(settings.provider, settings.model);
@@ -177,7 +179,7 @@ export async function runPi(input: {
     readFile: async (path: string) => readFile(await safeRepositoryPath(request.cwd, path)),
     access: async (path: string) => { await access(await safeRepositoryPath(request.cwd, path)); },
     writeFile: async (path: string, content: string) => writeFile(await safeRepositoryPath(request.cwd, path, true), content),
-    mkdir: async (path: string) => { const safe = await safeRepositoryPath(request.cwd, path, true); await mkdir(safe); },
+    mkdir: async (path: string) => { await mkdir(await safeRepositoryDir(request.cwd, path), { recursive: true }); },
   };
   const localBash = createLocalBashOperations();
   const codingTools = coding ? createCodingTools(request.cwd, {

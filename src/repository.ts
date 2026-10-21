@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstat, readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat, readdir } from 'node:fs/promises';
 import { resolve, relative, isAbsolute, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { UserError } from './domain.ts';
@@ -11,9 +11,13 @@ export function hash(text: string | Buffer) { return createHash('sha256').update
 export async function git(path: string, args: string[]) {
   return (await exec('git', ['-C', path, ...args], { maxBuffer: 8 * 1024 * 1024, timeout: 15000 })).stdout;
 }
-export async function repository(path: string) {
+export async function localDirectory(path: string) {
   const canonical = await realpath(path).catch(() => { throw new UserError('目录不存在。'); });
   if (!(await stat(canonical)).isDirectory()) throw new UserError('请选择仓库目录。');
+  return canonical;
+}
+export async function repository(path: string) {
+  const canonical=await localDirectory(path);
   const top = (await git(canonical, ['rev-parse', '--show-toplevel']).catch(() => { throw new UserError('请选择已初始化的 Git 仓库。'); })).trim();
   if (await realpath(top) !== canonical) throw new UserError('请选择 Git 仓库的根目录。');
   return canonical;
@@ -54,7 +58,11 @@ export async function gitState(path:string):Promise<GitWorkingState> {
 
 export async function snapshot(path: string) {
   const head = await git(path, ['rev-parse', 'HEAD']).catch(() => 'unborn');
-  const status = await git(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  const status = await git(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).catch(async error=>{
+    if(await lstat(resolve(path,'.git')).then(()=>true,()=>false))throw error;
+    return null;
+  });
+  if(status===null)return localSnapshot(path);
   const diff = await git(path, ['diff', '--no-ext-diff', '--no-textconv', '--binary', 'HEAD']).catch(() => git(path, ['diff', '--no-ext-diff', '--no-textconv', '--binary']));
   const staged = await git(path, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--binary']);
   const untracked = await git(path, ['ls-files', '--others', '--exclude-standard', '-z']);
@@ -114,6 +122,22 @@ export async function safeRepositoryPath(root: string, requested: string, allowM
   }
   return target;
 }
+export async function safeRepositoryDir(root: string, requested: string) {
+  const canonicalRoot = await realpath(root);
+  const target = resolve(canonicalRoot, requested);
+  const rel = relative(canonicalRoot, target);
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) || sensitive(rel)) throw new UserError('路径必须是仓库内的目录。');
+  if (!rel) return canonicalRoot;
+  let cursor = canonicalRoot;
+  for (const part of rel.split(sep)) {
+    cursor = resolve(cursor, part);
+    const info = await lstat(cursor).catch(() => null);
+    if (!info) continue;
+    if (info.isSymbolicLink()) throw new UserError('不能通过符号链接操作仓库目录。');
+    if (!info.isDirectory()) throw new UserError('路径上级必须是仓库目录。');
+  }
+  return target;
+}
 export async function source(project: Project, path: string, startLine: number, endLine: number) {
   const doc = project.documents.find(d => path === `document:${d.id}`);
   const conversation = project.messages.find(m => m.role === 'user' && path === `conversation:${m.id}`);
@@ -140,4 +164,29 @@ export async function verifyEvidence(project: Project, result: AgentResult, revi
       return { ...item, snapshot: revision, verification: 'unverified', reason: '来源不存在、不可读取或行号无效' } satisfies Evidence;
     }
   }));
+}
+
+// Non-Git workspaces use this bounded content baseline for analysis, coding approval, and diff; Git workspaces keep their Git checks.
+export async function localFiles(path:string,signal?:AbortSignal){
+  const root=await localDirectory(path),files:string[]=[];
+  async function walk(dir:string){
+    signal?.throwIfAborted();
+    for(const item of (await readdir(resolve(root,dir),{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
+      const name=dir?dir+'/'+item.name:item.name;
+      if(sensitive(name)||['node_modules','dist','build','.cache'].includes(item.name))continue;
+      if(item.isSymbolicLink())throw new UserError('本地目录包含符号链接，请在 Git 仓库中分析或先移除链接。');
+      if(item.isDirectory()){await walk(name);continue;}
+      if(!item.isFile())continue;
+      if(files.length>=3000)throw new UserError('本地分析文件超过 3000 个，请缩小项目范围。');
+      const file=await safeFile(root,name);
+      if(file.size>4*1024*1024)throw new UserError('本地分析文件过大：'+name);
+      files.push(name);
+    }
+  }
+  await walk('');return files;
+}
+export async function localSnapshot(path:string){
+  const files=await localFiles(path),contents:string[]=[];
+  for(const name of files){const file=await safeFile(path,name);contents.push(name+':'+hash(await readFile(file.path)));}
+  return hash(contents.join('\n'));
 }

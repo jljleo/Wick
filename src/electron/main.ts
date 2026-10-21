@@ -76,7 +76,7 @@ function register<T>(channel: string, schema: z.ZodType<T>, operation: (input: T
 
 async function registerHandlers() {
   if (!lead || !store || !agentRuntime) throw new Error('应用服务尚未创建。');
-  register(channels.status, empty, () => ({ projects: lead!.list() }));
+  register(channels.status, empty, () => ({ projects: lead!.list(), navigation:lead!.navigation() }));
   register('window:flush-result', z.object({token:z.uuid(),saved:z.boolean()}).strict(), input => {
     if (!flushReply || flushReply.token !== input.token) throw new UserError('关闭请求已失效。',409);
     flushReply.resolve(input.saved);
@@ -100,6 +100,25 @@ async function registerHandlers() {
   });
   const projectScope=z.object({id:z.uuid(),sessionId:z.uuid().optional()}).strict();
   const related=z.object({id:z.uuid(),sessionId:z.uuid()}).strict();
+  register('project:delete',idInput,input=>lead!.deleteProject(projectId.parse(input.id)));
+  register('session:delete',related,input=>lead!.deleteSession(projectId.parse(input.id),input.sessionId));
+  register('workspace:destination',empty,async()=>{
+    const result=await dialog.showSaveDialog(window!,{title:'新 worktree 目录',buttonLabel:'使用此路径'});
+    if(result.canceled||!result.filePath)return null;
+    const selectionId=randomUUID();
+    choices.set(selectionId,{path:result.filePath,expiresAt:Date.now()+300000});
+    return {selectionId,path:result.filePath};
+  });
+  register('workspace:capability',z.object({id:z.uuid(),workspaceId:z.uuid()}).strict(),input=>lead!.workspaceCapability(projectId.parse(input.id),input.workspaceId));
+  register('workspace:create',z.object({id:z.uuid(),selectionId:z.uuid().optional(),operationId:z.uuid().optional(),workspaceId:z.uuid(),branch:z.string().trim().min(1).max(200).refine(x=>!x.startsWith('-'))}).strict(),async input=>{
+    const selection=input.selectionId?choices.get(input.selectionId):null;
+    if(input.selectionId&&(!selection||selection.expiresAt<Date.now()))throw new UserError('目录选择已失效，请重新选择。',409);
+    if(!selection&&!input.operationId)throw new UserError('缺少工作区创建操作标识。');
+    const target=selection?.path??join(app.getPath('userData'),'workspaces',input.id,input.operationId!);
+    const ws=await lead!.createWorkspace(projectId.parse(input.id),target,input.branch,input.workspaceId);
+    if(input.selectionId)choices.delete(input.selectionId);
+    return ws;
+  });
   register('workspace:list',idInput,input=>lead!.workspaces(projectId.parse(input.id)));
   register('workspace:get',z.object({id:z.uuid(),workspaceId:z.uuid()}).strict(),
     input=>store!.workspaceView(projectId.parse(input.id),input.workspaceId));
@@ -132,7 +151,7 @@ async function registerHandlers() {
     lead!.saveDraft(projectId.parse(input.id),input.sessionId,input.draft,input.intent));
   register('session:model',z.object({id:z.uuid(),sessionId:z.uuid(),model:modelPreferenceSchema}).strict(),input=>{
     const current=agentRuntime!.snapshot();
-    if(current.locked)throw new UserError('任务正在运行，暂不能更改会话模型。',409);
+    if(current.configurationLocked)throw new UserError('模型设置或认证正在进行，暂不能更改会话模型。',409);
     const provider=current.catalog.find(p=>p.id===input.model.provider);
     const model=provider?.models.find(m=>m.id===input.model.model);
     if(!provider?.configured||!model)throw new UserError('所选供应商或模型尚不可用。',409);
@@ -144,7 +163,7 @@ async function registerHandlers() {
     lead!.archiveSession(projectId.parse(input.id),input.sessionId,input.archived));
   function assertSessionModel(id:string,sessionId?:string){
     const view=lead!.inspect(projectId.parse(id),sessionId),state=agentRuntime!.snapshot();
-    if(state.locked)throw new UserError('其他任务正在执行或认证进行中。',409);
+    if(state.configurationLocked||state.auth.state==='running')throw new UserError('模型设置或认证进行中。',409);
     const selected=state.catalog.find(p=>p.id===view.session.model.provider);
     if(!selected?.configured||!selected.models.some(model=>model.id===view.session.model.model))
       throw new UserError('本会话选定的模型不可用，请在当前会话重新选择。',409);
@@ -196,6 +215,7 @@ async function loadAppResource(request: Request): Promise<Response> {
     '/': { name: 'index.html', type: 'text/html; charset=utf-8' },
     '/index.html': { name: 'index.html', type: 'text/html; charset=utf-8' },
     '/app.js': { name: 'app.js', type: 'text/javascript; charset=utf-8' },
+    '/navigation-tree.js': { name:'navigation-tree.js',type:'text/javascript; charset=utf-8' },
     '/settings.js': { name: 'settings.js', type: 'text/javascript; charset=utf-8' },
     '/provider-list.js': { name: 'provider-list.js', type: 'text/javascript; charset=utf-8' },
     '/project-mark.js': { name: 'project-mark.js', type: 'text/javascript; charset=utf-8' },

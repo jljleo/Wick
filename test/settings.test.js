@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_UI_SETTINGS, UI_SETTINGS_KEY, nextChoiceIndex, normalizeUiSettings, loadUiSettings, saveUiSettings, shouldSendOnKeydown, showSettingsPage } from '../web/settings.js';
 
-const pageNames = ['overview', 'general', 'appearance', 'providers', 'about'];
+const pageNames = ['overview', 'general', 'appearance', 'providers', 'archives', 'about'];
 function fakeDialog() {
   const buttons = pageNames.map(page => ({
     dataset: { settingsPage: page },
@@ -15,7 +15,7 @@ function fakeDialog() {
   for (const button of buttons) button.classList.owner = button;
   const panels = pageNames.map(page => ({ dataset: { settingsPanel: page }, hidden: true }));
   const body = { scrollTop: 100 };
-  const targets = Object.fromEntries(['#settings-overview-title', '#settings-general-title', '#settings-appearance-title', '#provider-search', '#settings-about-title'].map(name => [name, { focused: false, focus() { this.focused = true; } }]));
+  const targets = Object.fromEntries(['#settings-overview-title', '#settings-general-title', '#settings-appearance-title', '#provider-search', '#settings-archives-title', '#settings-about-title'].map(name => [name, { focused: false, focus() { this.focused = true; } }]));
   return {
     buttons, panels, body, targets,
     querySelectorAll(selector) { return selector === '.settings-nav [data-settings-page]' ? buttons : panels; },

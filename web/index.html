@@ -8,31 +8,23 @@
 <body>
   <aside class="sidebar">
     <a class="brand" href="/" aria-label="CodeLead 首页"><span class="brand-icon">c<span>l</span></span><span>CodeLead</span></a>
-    <div class="sidebar-label">项目</div>
-    <div id="projects" class="project-list"></div>
-    <button id="add-project" class="add-project"><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg> 添加本地项目</button>
-    <div class="sidebar-bottom"><button id="open-settings" class="settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settings-dialog"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 4 1-2h4l1 2 2 1 2-.2 2 3.4-1.2 1.8v3.8L21 16l-2 3.4-2-.2-2 1-1 1.8h-4l-1-1.8-2-1-2 .2L3 16l1.2-2.2V10L3 8.2l2-3.4L7 5l2-1Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5"/></svg><span>设置</span></button></div>
+    <button id="project-home" class="rail-entry" type="button" aria-label="Project" title="Project" aria-current="page"><span data-icon="folder" aria-hidden="true"></span></button>
+    <div class="sidebar-bottom"><button id="open-settings" class="settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settings-dialog"><span data-icon="settings" aria-hidden="true"></span></button></div>
   </aside>
-  <aside id="session-sidebar" aria-label="当前工作区会话">
-    <div class="session-sidebar-head">
-      <strong id="session-project-title" title="当前项目">尚未选择项目</strong>
-      <div class="workspace-anchor">
-        <button id="workspace-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="workspace-menu" disabled><span id="workspace-label">选择工作区</span><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6.5 4 4 4-4"/></svg></button>
-        <div id="workspace-menu" role="menu" hidden></div>
-      </div>
-      <button id="session-add" type="button" disabled><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg> 新会话</button>
-      <input id="session-search" type="search" placeholder="搜索当前工作区会话" aria-label="搜索当前工作区的会话" autocomplete="off">
-      <button id="session-archive-toggle" type="button" aria-pressed="false">查看归档会话</button>
+  <aside id="session-sidebar" aria-label="项目工作区任务树">
+    <div class="session-sidebar-head"><div class="tree-heading"><strong>项目</strong><div><button id="tree-expand-all" class="icon-button" type="button" aria-label="全部展开" title="全部展开"><span data-icon="unfoldVertical" aria-hidden="true"></span></button><button id="tree-collapse-all" class="icon-button" type="button" aria-label="全部折叠" title="全部折叠"><span data-icon="foldVertical" aria-hidden="true"></span></button><button id="add-project" class="icon-button" type="button" aria-label="添加本地项目" title="添加本地项目"><span data-icon="plus" aria-hidden="true"></span></button></div></div>
+      <input id="session-search" type="search" placeholder="搜索所有项目的任务" aria-label="搜索所有项目的任务" autocomplete="off">
       <button id="session-unsaved" type="button" aria-live="polite" aria-atomic="true" hidden>草稿未保存 · 点击重试</button>
     </div>
-    <div id="session-list" role="list" aria-label="会话列表"></div>
-    <div class="session-sidebar-foot"><button id="workspace-info" type="button" disabled aria-label="查看当前工作区 Git 详情"><strong id="workspace-footer-name">暂无工作区</strong><small id="workspace-footer-git">选择项目后显示 Git 状态</small></button></div>
+    <div id="session-list" role="tree" aria-label="项目工作区任务"></div>
+    <div class="session-sidebar-foot"><button id="workspace-info" type="button" disabled aria-label="查看当前工作区 Git 详情"><strong id="workspace-footer-name">暂无工作区</strong><small id="workspace-footer-git">选择任务后显示 Git 状态</small></button></div>
   </aside>
+  <div id="tree-actions" class="session-row-actions" popover="auto" aria-label="导航操作"></div>
   <main>
-    <header class="topbar"><div class="breadcrumb">项目 <span>/</span> <strong id="project-name">尚未选择项目</strong><span>/</span><strong id="session-name">会话</strong></div><button id="upload" class="button secondary" hidden>导入 PRD</button></header>
+    <header class="topbar"><div class="breadcrumb"><strong id="project-name">尚未选择项目</strong><span>/</span><span id="breadcrumb-workspace">工作区</span><span>/</span><strong id="session-name">任务</strong></div><button id="upload" class="text-button" hidden><span data-icon="upload" aria-hidden="true"></span> 导入 PRD</button></header>
     <div id="app-error" class="app-error" role="alert" hidden></div>
     <div id="project-strip" class="project-strip"></div>
-    <nav id="navigation" class="main-tabs" aria-label="会话与项目内容">
+    <nav id="navigation" class="main-tabs" aria-label="任务与项目内容">
       <button class="nav-item active" data-view="workspace">对话</button>
       <button class="nav-item" data-view="delivery">交付与审查 <b id="task-count">0</b></button>
       <button class="nav-item" data-view="knowledge">项目知识 <b id="memory-count">0</b></button>
@@ -42,20 +34,24 @@
         <div id="conversation" class="conversation" aria-live="polite"></div>
         <div id="running" class="running" hidden><span class="spinner"></span><span id="running-label">正在理解项目…</span><button id="cancel" class="text-button">停止执行</button></div>
         <p id="other-session-running" class="other-session-running" role="status" hidden></p>
-        <form id="chat-form" class="composer"><div class="intent-switch" role="group" aria-label="对话意图"><button type="button" class="selected" data-intent="plan"><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5a1.5 1.5 0 0 1-1.5 1.5H7l-3 2.8v-2.8H4A1.5 1.5 0 0 1 2.5 9z"/></svg> 讨论需求</button><button type="button" data-intent="ask"><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="m13 13-2.6-2.6"/></svg> 了解项目</button></div><textarea id="message" rows="3" maxlength="20000" placeholder="描述你想做的改动，或者需要理清的问题…" aria-label="需求或问题"></textarea><div class="composer-footer"><div class="agent-controls"><div class="model-picker" id="model-picker"><button id="model-trigger" class="model-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><strong id="model-trigger-label">选择模型</strong><svg class="model-caret" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div id="model-popover" class="model-popover" role="dialog" aria-label="选择模型" hidden><label class="model-search"><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="m13 13-2.6-2.6"/></svg><input id="model-search" type="search" placeholder="搜索模型" autocomplete="off"></label><div id="model-list" class="model-list"></div><button id="manage-providers" class="model-manage" type="button">模型设置 <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 11.5 11.5 4.5M5.5 4.5h6v6"/></svg></button></div></div><div class="thinking-picker" id="thinking-picker"><button id="thinking-trigger" class="thinking-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="thinking-label">思考</span><span id="thinking-trigger-value">Medium</span><svg class="model-caret" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div id="thinking-popover" class="thinking-popover" role="dialog" aria-label="选择思考等级" hidden><div class="thinking-heading">思考等级</div><div id="thinking-list" class="thinking-list"></div></div></div></div><button id="send" class="button primary" type="submit">发送 <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 11.5 11.5 4.5M5.5 4.5h6v6"/></svg></button></div></form>
+        <form id="chat-form" class="composer"><div class="intent-switch" role="group" aria-label="对话意图"><button type="button" class="selected" data-intent="plan"><span data-icon="chat" aria-hidden="true"></span> 讨论需求</button><button type="button" data-intent="ask"><span data-icon="search" aria-hidden="true"></span> 了解项目</button></div><textarea id="message" rows="3" maxlength="20000" placeholder="描述你想做的改动，或者需要理清的问题…" aria-label="需求或问题"></textarea><div class="composer-footer"><div class="agent-controls"><div class="model-picker" id="model-picker"><button id="model-trigger" class="model-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><strong id="model-trigger-label">选择模型</strong><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="model-popover" class="model-popover" role="dialog" aria-label="选择模型" hidden><label class="model-search"><span data-icon="search" aria-hidden="true"></span><input id="model-search" type="search" placeholder="搜索模型" autocomplete="off"></label><div id="model-list" class="model-list"></div><button id="manage-providers" class="model-manage" type="button">模型设置 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></div><div class="thinking-picker" id="thinking-picker"><button id="thinking-trigger" class="thinking-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="thinking-label">思考</span><span id="thinking-trigger-value">Medium</span><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="thinking-popover" class="thinking-popover" role="dialog" aria-label="选择思考等级" hidden><div class="thinking-heading">思考等级</div><div id="thinking-list" class="thinking-list"></div></div></div></div><button id="send" class="button primary" type="submit">发送 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></form>
       </div>
       <div id="plan-preview" hidden></div>
     </section>
     <section id="delivery-view" hidden><div id="tasks"></div><div class="panel event-panel"><div class="panel-heading">执行记录</div><div id="events"></div></div></section>
     <section id="knowledge-view" hidden><div class="panel knowledge-documents"><div class="panel-heading">项目资料 <span id="document-count">0</span></div><div id="documents"></div></div><div id="memories" class="memory-grid"></div></section>
   </main>
+  <dialog id="worktree-dialog" aria-labelledby="worktree-title">
+    <div class="source-heading"><h2 id="worktree-title">新建副本工作区</h2><button id="worktree-close" class="icon-button" type="button" aria-label="关闭"><span data-icon="close" aria-hidden="true"></span></button></div>
+    <form id="worktree-form" class="worktree-form"><label for="worktree-branch">新分支名称</label><input id="worktree-branch" required maxlength="200" placeholder="codex/my-feature"><button id="worktree-path" class="text-button" type="button"><span data-icon="folder" aria-hidden="true"></span> 更改保存目录…</button><code id="worktree-destination">自动创建到应用工作区目录</code><p>从当前工作区 HEAD 创建新分支和独立目录。已有未提交改动保留在原目录。</p><div id="worktree-error" role="alert" hidden></div><button class="button primary" type="submit">创建工作区</button></form>
+  </dialog>
   <dialog id="workspace-info-dialog" aria-labelledby="workspace-info-title">
-    <div class="source-heading"><h2 id="workspace-info-title">工作区 Git 状态</h2><button id="workspace-info-close" class="icon-button" type="button" aria-label="关闭 Git 状态">×</button></div>
+    <div class="source-heading"><h2 id="workspace-info-title">工作区 Git 状态</h2><button id="workspace-info-close" class="icon-button" type="button" aria-label="关闭 Git 状态"><span data-icon="close" aria-hidden="true"></span></button></div>
     <div id="workspace-info-content" class="workspace-info-content"></div>
-    <form id="workspace-name-form" class="workspace-info-content"><label for="workspace-name-input">工作区名称</label><input id="workspace-name-input" required maxlength="120"><button class="button secondary" type="submit">保存名称</button><span id="workspace-name-error" role="alert" hidden></span></form>
+    <form id="workspace-name-form" class="workspace-info-content"><label for="workspace-name-input">工作区名称</label><input id="workspace-name-input" required maxlength="120"><button class="text-button" type="submit"><span data-icon="check" aria-hidden="true"></span> 保存名称</button><span id="workspace-name-error" role="alert" hidden></span></form>
   </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
-    <header class="settings-header"><h2 id="settings-title">设置</h2><button id="close-settings" class="icon-button" type="button" aria-label="关闭设置">×</button></header>
+    <header class="settings-header"><h2 id="settings-title">设置</h2><button id="close-settings" class="icon-button" type="button" aria-label="关闭设置"><span data-icon="close" aria-hidden="true"></span></button></header>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="设置分类">
         <button type="button" data-settings-page="overview" aria-controls="settings-overview">概览</button>
@@ -65,6 +61,7 @@
         <div class="settings-nav-label">模型与账号</div>
         <button type="button" data-settings-page="providers" aria-controls="settings-providers">模型供应商</button>
         <div class="settings-nav-label">其他</div>
+        <button type="button" data-settings-page="archives" aria-controls="settings-archives">归档任务</button>
         <button type="button" data-settings-page="about" aria-controls="settings-about">关于 CodeLead</button>
       </nav>
       <div class="settings-body">
@@ -73,22 +70,23 @@
           <h3 id="settings-overview-title" tabindex="-1">设置概览</h3>
           <p class="settings-intro">管理本机应用设置，与当前选择的项目无关。</p>
           <div class="settings-entry-list">
-            <button class="settings-entry" type="button" data-settings-page="general" aria-controls="settings-general"><span><strong>通用</strong><small>项目恢复、对话模式与发送快捷键</small></span><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h9.5M8.5 4l4 4-4 4"/></svg></button>
-            <button class="settings-entry" type="button" data-settings-page="appearance" aria-controls="settings-appearance"><span><strong>外观与动效</strong><small>布局密度与减少动画</small></span><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h9.5M8.5 4l4 4-4 4"/></svg></button>
-            <button class="settings-entry" type="button" data-settings-page="providers" aria-controls="settings-providers"><span><strong>模型供应商</strong><small id="connected-provider-count">管理账号连接与 API Key</small></span><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h9.5M8.5 4l4 4-4 4"/></svg></button>
-            <button class="settings-entry" type="button" data-settings-page="about" aria-controls="settings-about"><span><strong>关于 CodeLead</strong><small>了解应用、数据位置与执行权限</small></span><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h9.5M8.5 4l4 4-4 4"/></svg></button>
+            <button class="settings-entry" type="button" data-settings-page="general" aria-controls="settings-general"><span><strong>通用</strong><small>项目恢复、对话模式与发送快捷键</small></span><span data-icon="arrowRight" aria-hidden="true"></span></button>
+            <button class="settings-entry" type="button" data-settings-page="appearance" aria-controls="settings-appearance"><span><strong>外观与动效</strong><small>布局密度与减少动画</small></span><span data-icon="arrowRight" aria-hidden="true"></span></button>
+            <button class="settings-entry" type="button" data-settings-page="providers" aria-controls="settings-providers"><span><strong>模型供应商</strong><small id="connected-provider-count">管理账号连接与 API Key</small></span><span data-icon="arrowRight" aria-hidden="true"></span></button>
+            <button class="settings-entry" type="button" data-settings-page="about" aria-controls="settings-about"><span><strong>关于 CodeLead</strong><small>了解应用、数据位置与执行权限</small></span><span data-icon="arrowRight" aria-hidden="true"></span></button>
           </div>
         </section>
+        <section id="settings-archives" class="settings-page" data-settings-panel="archives" aria-labelledby="settings-archives-title" hidden><h3 id="settings-archives-title" tabindex="-1">归档任务</h3><p class="settings-intro">按项目与工作区查看、恢复或删除归档任务。</p><div id="archived-tasks"></div></section>
         <section id="settings-general" class="settings-page" data-settings-panel="general" aria-labelledby="settings-general-title" hidden>
           <h3 id="settings-general-title" tabindex="-1">通用</h3>
           <p class="settings-intro">设置保存在本机，下次启动仍然生效。</p>
           <div class="settings-options">
             <div class="settings-option"><div><label for="setting-restore-project">恢复上次项目</label><small>重新启动时回到上一次选择的项目；关闭后默认使用列表中的第一个项目。</small></div><input id="setting-restore-project" data-ui-setting="restoreLastProject" type="checkbox"></div>
             <div class="settings-option"><div><span class="settings-option-title" id="setting-default-intent-label">默认对话模式</span><small>启动工作台时默认选择的对话类型。</small></div><div class="settings-choice"><select id="setting-default-intent" data-ui-setting="defaultIntent" hidden><option value="plan">讨论需求</option><option value="ask">了解项目</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-default-intent-label setting-default-intent-value"><span id="setting-default-intent-value" class="settings-choice-value">讨论需求</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
-            <div class="settings-option"><div><span class="settings-option-title">新会话默认模型</span><small id="default-model-name">尚未选择</small></div><button id="use-session-model-default" class="button secondary" type="button">使用当前会话模型</button></div>
+            <div class="settings-option"><div><span class="settings-option-title">新任务默认模型</span><small id="default-model-name">尚未选择</small></div><button id="use-session-model-default" class="text-button" type="button"><span data-icon="check" aria-hidden="true"></span> 使用当前任务模型</button></div>
             <div class="settings-option"><div><span class="settings-option-title" id="setting-send-shortcut-label">消息发送快捷键</span><small>选择 Enter 发送时，可用 Shift+Enter 换行；始终支持 ⌘/Ctrl+Enter。</small></div><div class="settings-choice"><select id="setting-send-shortcut" data-ui-setting="sendShortcut" hidden><option value="mod-enter">⌘/Ctrl + Enter</option><option value="enter">Enter</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-send-shortcut-label setting-send-shortcut-value"><span id="setting-send-shortcut-value" class="settings-choice-value">⌘/Ctrl + Enter</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
           </div>
-          <button id="settings-reset" class="button secondary settings-reset" type="button">恢复界面默认设置</button>
+          <button id="settings-reset" class="text-button settings-reset" type="button"><span data-icon="reset" aria-hidden="true"></span> 恢复界面默认设置</button>
           <p class="settings-footnote">仅恢复通用与外观偏好，不会修改供应商账号、密钥或项目数据。</p>
         </section>
         <section id="settings-appearance" class="settings-page" data-settings-panel="appearance" aria-labelledby="settings-appearance-title" hidden>
@@ -102,18 +100,18 @@
         <section id="settings-providers" class="settings-page" data-settings-panel="providers" aria-labelledby="settings-providers-title" hidden>
           <div id="settings-error" class="settings-error" role="alert" hidden></div>
           <div id="provider-directory">
-          <div class="settings-section-heading"><h3 id="settings-providers-title" tabindex="-1">模型供应商</h3><button id="provider-refresh" class="button secondary" type="button">刷新状态</button></div>
+          <div class="settings-section-heading"><h3 id="settings-providers-title" tabindex="-1">模型供应商</h3><button id="provider-refresh" class="text-button" type="button"><span data-icon="refresh" aria-hidden="true"></span> 刷新状态</button></div>
           <input id="provider-search" class="settings-search" type="search" placeholder="搜索供应商" aria-label="搜索供应商" autocomplete="off">
           <button id="provider-resume" class="provider-resume" type="button" hidden></button>
           <div id="provider-cards"></div>
           </div>
           <div id="provider-detail" hidden>
-            <button id="provider-back" class="text-button" type="button"><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3.5M7.5 4l-4 4 4 4"/></svg> 供应商列表</button>
+            <button id="provider-back" class="text-button" type="button"><span data-icon="arrowLeft" aria-hidden="true"></span> 供应商列表</button>
             <h3 id="provider-detail-title" tabindex="-1"></h3>
             <div id="provider-methods"></div>
           <section class="provider-auth" id="provider-auth-panel" aria-labelledby="provider-auth-title" hidden>
             <div class="provider-auth-summary"><strong id="provider-auth-title">认证状态</strong><span id="provider-auth-status" role="status" aria-live="polite"></span></div>
-            <div class="provider-actions"><button id="provider-open-auth" class="button secondary" type="button" hidden>打开验证页面 <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 11.5 11.5 4.5M5.5 4.5h6v6"/></svg></button><button id="provider-cancel-auth" class="text-button" type="button" hidden>取消认证</button><button id="provider-dismiss-auth" class="text-button" type="button" hidden>重新选择连接方式</button></div>
+            <div class="provider-actions"><button id="provider-open-auth" class="text-button" type="button" hidden>打开验证页面 <span data-icon="arrowUpRight" aria-hidden="true"></span></button><button id="provider-cancel-auth" class="text-button" type="button" hidden>取消认证</button><button id="provider-dismiss-auth" class="text-button" type="button" hidden>重新选择连接方式</button></div>
             <details id="provider-manual"><summary>无法自动完成？手动继续</summary><form id="provider-auth-form" class="provider-form" novalidate hidden><label id="provider-prompt-label" for="provider-auth-value"></label><input id="provider-auth-value" type="password" maxlength="16000" autocomplete="off" aria-describedby="provider-auth-inline-error"><select id="provider-auth-select" aria-label="认证选项" hidden></select><p id="provider-auth-inline-error" class="provider-input-error" role="alert" hidden></p><div><button class="button primary" type="submit">连接</button></div></form></details>
           </section>
           </div>
@@ -131,9 +129,10 @@
     </div>
   </dialog>
   <dialog id="provider-action-dialog" class="provider-action-dialog" aria-labelledby="provider-action-title" aria-describedby="provider-action-description"><div id="provider-action-content"></div></dialog>
-  <dialog id="project-dialog"><form id="project-form"><h2>添加项目</h2><label>项目目录</label><button type="button" id="choose-repo" class="button secondary">选择仓库目录…</button><div id="repo-choice" class="context-empty">尚未选择目录</div><label for="repo-name">项目名称 <span>可选</span></label><input id="repo-name" placeholder="默认使用目录名称" maxlength="120"><div class="dialog-actions"><button type="button" id="close-project" class="button secondary">取消</button><button type="submit" class="button primary" disabled>连接项目 <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 11.5 11.5 4.5M5.5 4.5h6v6"/></svg></button></div></form></dialog>
-  <dialog id="source-dialog"><div class="source-heading"><h2 id="source-title">来源</h2><button id="close-source" class="icon-button" aria-label="关闭来源">×</button></div><pre id="source-content"></pre></dialog>
-  <dialog id="graph-dialog"><div class="source-heading"><h2>业务与影响图</h2><button id="close-graph" class="icon-button" aria-label="关闭流程图">×</button></div><div id="graph-content"></div></dialog>
+  <dialog id="project-dialog"><form id="project-form"><h2>添加项目</h2><label>项目目录</label><button type="button" id="choose-repo" class="text-button"><span data-icon="folder" aria-hidden="true"></span> 选择项目目录…</button><div id="repo-choice" class="context-empty">尚未选择目录</div><label for="repo-name">项目名称 <span>可选</span></label><input id="repo-name" placeholder="默认使用目录名称" maxlength="120"><div class="dialog-actions"><button type="button" id="close-project" class="text-button">取消</button><button type="submit" class="button primary" disabled>连接项目 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></form></dialog>
+  <dialog id="source-dialog"><div class="source-heading"><h2 id="source-title">来源</h2><button id="close-source" class="icon-button" aria-label="关闭来源"><span data-icon="close" aria-hidden="true"></span></button></div><pre id="source-content"></pre></dialog>
+  <dialog id="graph-dialog"><div class="source-heading"><h2>业务与影响图</h2><button id="close-graph" class="icon-button" aria-label="关闭流程图"><span data-icon="close" aria-hidden="true"></span></button></div><div id="graph-content"></div></dialog>
+  <div id="action-tooltip" role="tooltip" popover="manual"></div>
   <div id="toast" role="alert" hidden></div>
   <script type="module" src="/app.js"></script>
 </body>

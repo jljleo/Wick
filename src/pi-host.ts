@@ -44,7 +44,7 @@ export class PiHost implements Agent {
   snapshot(): PiSnapshot {
     const provider = this.#catalog.find(provider => provider.id === this.#settings.provider);
     const selected = provider?.models.some(model => model.id === this.#settings.model) ?? false;
-    return structuredClone({ settings: this.#settings, catalog: this.#catalog, locked: this.#busy() || this.#mutating || this.#authDone !== null,
+    return structuredClone({ settings: this.#settings, catalog: this.#catalog, locked: this.#busy() || this.#mutating || this.#authDone !== null,configurationLocked:this.#mutating || this.#authDone!==null,
       available: selected && !!provider?.configured,
       detail: !this.#catalog.length ? this.#detail : !selected ? '请先连接供应商并选择模型。' : !provider?.configured ? '该模型尚未连接账号。' : this.#detail,
       auth: this.#auth, authProvider: this.#authProvider });

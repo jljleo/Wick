@@ -55,7 +55,7 @@ test('production main IPC enforces ownership, empty workspace context and close-
       removeHandler: (channel: string) => handlers.delete(channel) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     shell: { async openExternal() {} }, utilityProcess: {},
-    dialog: { async showOpenDialog() { return { canceled: false, filePaths: [harness.chosen] }; },
+    dialog: { async showSaveDialog() { return { canceled: false, filePath: harness.chosen }; }, async showOpenDialog() { return { canceled: false, filePaths: [harness.chosen] }; },
       async showMessageBox() { return { response: 0 }; },
       showErrorBox: (title: string, message: string) => harness.errors.push(title + ': ' + message) },
   };
@@ -122,11 +122,11 @@ test('production main IPC enforces ownership, empty workspace context and close-
       ['analysis:start', { text: 'hello', intent: 'ask' }],
       ['session:rename', { title: 'bad' }], ['session:draft', { draft: 'bad', intent: 'ask' }],
       ['session:model', { model: first.session.model }], ['session:visit', {}],
-      ['session:archive', { archived: true }], ['run:cancel', {}],
+      ['session:archive', { archived: true }], ['session:delete', {}], ['run:cancel', {}],
       ['task:execute', { task: randomUUID(), version: randomUUID() }],
       ['task:accept', { task: randomUUID() }], ['memory:confirm', { memoryId: randomUUID() }],
     ] satisfies [string, object][]) await rejected(channel, { ...foreignScope, ...extra }, 'CODELEAD_403');
-    for (const channel of ['workspace:get', 'workspace:status', 'session:list', 'session:new']) {
+    for (const channel of ['workspace:get', 'workspace:status', 'workspace:capability', 'session:list', 'session:new']) {
       await rejected(channel, { id: second.id, workspaceId: first.workspace.id }, 'CODELEAD_403');
     }
     await rejected('workspace:rename', { id: second.id, workspaceId: first.workspace.id, name: 'bad' }, 'CODELEAD_403');
@@ -143,6 +143,9 @@ test('production main IPC enforces ownership, empty workspace context and close-
     await rejected('session:model', { id: first.id, sessionId: sid, model: { ...first.session.model, thinkingLevel: 'max' } }, 'CODELEAD_409');
     await value('session:visit', { id: first.id, sessionId: sid });
     await value('session:archive', { id: first.id, sessionId: sibling.id, archived: true });
+    const navigation=(await value('status:get') as {navigation:import('../src/workspace-domain.ts').NavigationProject[]}).navigation;
+    assert.equal(navigation.length,2);
+    assert.ok(navigation.find(p=>p.id===first.id)?.workspaces.find(w=>w.id===first.workspace.id)?.sessions.find(s=>s.id===sibling.id)?.archivedAt);
     await value('session:archive', { id: first.id, sessionId: sibling.id, archived: false });
     assert.deepEqual(await value('source:get', { id: first.id, sessionId: sid, path: 'file.txt', start: 1, end: 1 }), [{ number: 1, text: 'source' }]);
     await value('analysis:start', { id: first.id, sessionId: sid, text: 'make plan', intent: 'plan' });
@@ -171,6 +174,10 @@ test('production main IPC enforces ownership, empty workspace context and close-
       claim: 'candidate', evidence: [], snapshot: revision, createdAt: new Date().toISOString(), status: 'candidate' }));
     await rejected('memory:confirm', { id: first.id, sessionId: sibling.id, memoryId }, 'CODELEAD_403');
     await value('memory:confirm', { id: first.id, sessionId: sid, memoryId });
+    const dependentMemoryId=randomUUID();
+    fixtureStore.updateScoped(first.id,sid,project=>project.memory.push({id:dependentMemoryId,originSessionId:sid,
+      claim:'dependent conversation knowledge',status:'confirmed',snapshot:revision,createdAt:new Date().toISOString(),
+      evidence:[{path:'conversation:'+conversation.id,startLine:1,endLine:1,quote:conversation.text,claim:'dependent conversation knowledge',verification:'verified',reason:'matches',snapshot:revision}]}));
     // Binding an existing worktree must produce a usable context before it has any session.
     const worktree = join(root, 'worktree'); await git(first.path, ['worktree', 'add', '-q', '-b', 'extra', worktree]);
     harness.chosen = worktree;
@@ -179,16 +186,48 @@ test('production main IPC enforces ownership, empty workspace context and close-
     const empty = await value('workspace:get', { id: first.id, workspaceId: workspace.id }) as import('../src/workspace-domain.ts').WorkspaceView;
     assert.equal(empty.session, null); assert.deepEqual(empty.messages, []); assert.deepEqual(empty.sessions, []);
     await value('session:new', { id: first.id, workspaceId: workspace.id });
+    harness.chosen=join(root,'created-worktree');
+    const destination=await value('workspace:destination') as {selectionId:string};
+    const created=await value('workspace:create',{id:first.id,workspaceId:workspace.id,selectionId:destination.selectionId,branch:'codex/new'}) as {id:string};
+    assert.ok(created.id);
+    await rejected('workspace:create',{id:first.id,workspaceId:workspace.id,selectionId:destination.selectionId,branch:'codex/replay'},'CODELEAD_409');
+    const localPath=join(root,'local-project');await mkdir(localPath);harness.chosen=localPath;
+    const localChoice=await value('project:choose') as {selectionId:string};
+    const localProject=await value('project:add',{selectionId:localChoice.selectionId}) as {id:string};
+    const localView=await value('project:get',{id:localProject.id}) as typeof first;
+    assert.equal((await value('workspace:capability',{id:localProject.id,workspaceId:localView.workspace.id}) as {available:boolean}).available,false);
+    await rejected('workspace:create',{id:localProject.id,workspaceId:localView.workspace.id,operationId:randomUUID(),branch:'codex/local'},'CODELEAD_409');
+    const operationId=randomUUID();
+    const automatic=await value('workspace:create',{id:first.id,workspaceId:first.workspace.id,operationId,branch:'codex/automatic'}) as {id:string};
+    assert.equal((await value('workspace:create',{id:first.id,workspaceId:first.workspace.id,operationId,branch:'codex/automatic'}) as {id:string}).id,automatic.id);
     harness.hold = true;
     const run = await value('analysis:start', { id: first.id, sessionId: sid, text: 'wait for stop', intent: 'ask' }) as { id: string };
+    await rejected('project:delete',{id:first.id},'CODELEAD_409');
+    await rejected('session:delete',{id:first.id,sessionId:sid},'CODELEAD_409');
     await rejected('run:cancel', { id: first.id, sessionId: sibling.id, runId: run.id }, 'CODELEAD_409');
     await rejected('run:cancel', { id: first.id, sessionId: sid, runId: randomUUID() }, 'CODELEAD_409');
+    const siblingRun=await value('analysis:start',{id:first.id,sessionId:sibling.id,text:'parallel sibling',intent:'ask'}) as {id:string};
+    await value('session:model',{id:second.id,sessionId:second.session.id,model:second.session.model});
     await value('run:cancel', { id: first.id, sessionId: sid, runId: run.id });
     await until(async () => {
       const latest = await value('project:get', { id: first.id, sessionId: sid }) as typeof first;
       return latest.runs.every(item => item.status !== 'running');
     });
+    assert.equal((await value('project:get',{id:first.id,sessionId:sibling.id}) as typeof first).runs.at(-1)?.status,'running');
+    await value('run:cancel',{id:first.id,sessionId:sibling.id,runId:siblingRun.id});
+    await until(async()=>((await value('project:get',{id:first.id,sessionId:sibling.id}) as typeof first).runs.at(-1)?.status!=='running'));
     harness.hold = false;
+    await value('session:archive',{id:first.id,sessionId:sid,archived:true});
+    await value('session:delete',{id:first.id,sessionId:sid});
+    await rejected('project:get',{id:first.id,sessionId:sid},'CODELEAD_403');
+    assert.equal(fixtureStore.events(first.id,0).some(event=>event.runId===run.id),false);
+    assert.equal(fixtureStore.view(first.id,sibling.id).memory.some(memory=>memory.id===dependentMemoryId),false);
+    await value('session:delete',{id:second.id,sessionId:second.session.id});
+    const emptyAfterDelete=await value('project:get',{id:second.id}) as import('../src/workspace-domain.ts').WorkspaceView;
+    assert.equal(emptyAfterDelete.session,null);
+    await value('project:delete',{id:second.id});
+    await rejected('project:get',{id:second.id},'CODELEAD_404');
+
     // Quitting also waits for a save result, and a failed save leaves services usable.
     app.emit('before-quit', { preventDefault() {} });
     const quitToken = window.sends.at(-1)?.token; assert.ok(quitToken);

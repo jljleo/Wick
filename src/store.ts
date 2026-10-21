@@ -43,7 +43,7 @@ export class Store {
     try{
       for(const project of store.list()){
         const repository=store.repository(project.id);
-        if(!repository.commonDir || repository.commonDir===project.path){
+        if(repository.commonDir!==null&&(!repository.commonDir || repository.commonDir===project.path)){
           let commonDir:string;
           try{commonDir=await gitCommonDir(project.path);}
           catch{continue;} // A missing checkout retains history and is never replaced with another directory.
@@ -166,11 +166,11 @@ export class Store {
     this.workspace(id,workspaceId);
     return this.#db.prepare('SELECT data FROM sessions WHERE workspace_id=?').all(workspaceId)
       .map(row=>read(sessionRecordSchema,row))
-      .map(({id,workspaceId,title,archivedAt,createdAt,updatedAt,lastVisitedAt,runs})=>({
+      .map(({id,workspaceId,title,archivedAt,createdAt,updatedAt,lastVisitedAt,runs,tasks,messages})=>({
         id,workspaceId,title,archivedAt,createdAt,updatedAt,lastVisitedAt,
         busy:runs.some(r=>r.status==='running'||(r.status==='interrupted'&&r.pid!==null)),
-        lastRunStatus:runs.at(-1)?.status??null
-      })).sort((a,b)=>b.lastVisitedAt.localeCompare(a.lastVisitedAt));
+        lastRunStatus:runs.at(-1)?.status??null,lastTaskStatus:tasks.at(-1)?.status??null,hasMessages:messages.length>0
+      })).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id));
   }
   session(id:ProjectId,sessionId:string):SessionRecord{
     const row=this.#db.prepare('SELECT s.data AS data,w.project_id AS projectId FROM sessions s JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?').get(sessionId) as {data:string;projectId:string}|undefined;
@@ -191,18 +191,49 @@ export class Store {
     return {...record,path:workspace.path,messages:session.messages,tasks:session.tasks,runs:session.runs,
       repository,workspace,session,workspaces,sessions:this.sessions(id,workspace.id)};
   }
-  get(id:ProjectId):Project{return this.view(id);}
+  get(id:ProjectId):Project{
+    const ws=this.workspaces(id);
+    return ws.some(w=>this.sessions(id,w.id).length)?this.view(id):this.workspaceView(id,this.#record(id).defaultWorkspaceId);
+  }
+  deleteProject(id:ProjectId){
+    this.#record(id);
+    this.#db.exec('BEGIN IMMEDIATE');
+    try{
+      this.#db.prepare('DELETE FROM events WHERE project_id=?').run(id);
+      this.#db.prepare('DELETE FROM sessions WHERE workspace_id IN (SELECT id FROM workspaces WHERE project_id=?)').run(id);
+      this.#db.prepare('DELETE FROM workspaces WHERE project_id=?').run(id);
+      this.#db.prepare('DELETE FROM repositories WHERE project_id=?').run(id);
+      this.#db.prepare('DELETE FROM projects WHERE id=?').run(id);
+      this.#db.exec('COMMIT');
+    }catch(error){this.#db.exec('ROLLBACK');throw error;}
+  }
+  deleteSession(id:ProjectId,sid:string){
+    this.#db.exec('BEGIN IMMEDIATE');
+    try{
+      const session=this.session(id,sid),record=this.#record(id);
+      const sources=new Set(session.messages.map(message=>'conversation:'+message.id));
+      // A retained claim must not outlive the conversation evidence needed to verify it.
+      record.memory=record.memory.filter(memory=>
+        !(memory.status==='candidate'&&memory.originSessionId===sid)
+        &&!memory.evidence.some(item=>sources.has(item.path)));
+      for(const memory of record.memory)if(memory.originSessionId===sid)delete memory.originSessionId;
+      this.#db.prepare('UPDATE projects SET data=? WHERE id=?').run(json(projectRecordSchema.parse(record)),id);
+      this.#db.prepare('DELETE FROM events WHERE project_id=? AND session_id=?').run(id,sid);
+      this.#db.prepare('DELETE FROM sessions WHERE id=?').run(sid);
+      this.#db.exec('COMMIT');
+    }catch(error){this.#db.exec('ROLLBACK');throw error;}
+  }
   workspaceView(id:ProjectId,workspaceId:string):WorkspaceView {
     const record=this.#record(id),workspace=this.workspace(id,workspaceId);
     return {...record,path:workspace.path,repository:this.repository(id),workspace,
       workspaces:this.workspaces(id),sessions:this.sessions(id,workspaceId),session:null,
       messages:[],tasks:[],runs:[],memory:record.memory.filter(item=>item.status!=='candidate')};
   }
-  add(project:Project,defaultModel:ModelPreference=this.#defaultModel,commonDir=project.path,defaultIntent:'plan'|'ask'='plan'):Project {
+  add(project:Project,defaultModel:ModelPreference=this.#defaultModel,commonDir:string|null=project.path,defaultIntent:'plan'|'ask'='plan'):Project {
     const id=project.id,repositoryId=randomUUID(),workspaceId=randomUUID();
     const repo:RepositoryRecord={id:repositoryId,projectId:id,commonDir,createdAt:project.createdAt};
     const workspace:WorkspaceRecord={id:workspaceId,projectId:id,repositoryId,path:project.path,name:'默认工作区',createdAt:project.createdAt};
-    const session=makeSession(workspaceId,'新会话',defaultModel,project.createdAt);
+    const session=makeSession(workspaceId,'新任务',defaultModel,project.createdAt);
     session.intent=defaultIntent;
     session.messages=project.messages;session.tasks=project.tasks;session.runs=project.runs;
     const record=projectRecordSchema.parse({id,name:project.name,createdAt:project.createdAt,
@@ -240,7 +271,7 @@ export class Store {
     this.#db.prepare('UPDATE workspaces SET data=? WHERE id=?').run(json(workspace),workspaceId);
     return workspace;
   }
-  newSession(id:ProjectId,workspaceId:string,title='新会话',model:ModelPreference=this.#defaultModel,intent:'plan'|'ask'='plan'):SessionRecord {
+  newSession(id:ProjectId,workspaceId:string,title='新任务',model:ModelPreference=this.#defaultModel,intent:'plan'|'ask'='plan'):SessionRecord {
     this.workspace(id,workspaceId);
     const session=makeSession(workspaceId,title,model);
     session.intent=intent;

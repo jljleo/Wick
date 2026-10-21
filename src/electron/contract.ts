@@ -10,7 +10,7 @@ export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { cod
 
 export interface CodeLeadApi {
   onBeforeClose(save: () => Promise<boolean>): void;
-  getStatus(): Promise<{ projects: ProjectRow[] }>;
+  getStatus(): Promise<{ projects: ProjectRow[];navigation:import('../workspace-domain.ts').NavigationProject[] }>;
   getAgentState(): Promise<AgentState>;
   selectModel(input: AgentModelSettings): Promise<AgentState>;
   refreshProviders(): Promise<AgentState>;
@@ -22,11 +22,16 @@ export interface CodeLeadApi {
   openProviderAuth(provider: string): Promise<void>;
   chooseProject(): Promise<{ selectionId: string; path: string } | null>;
   addProject(input: { selectionId: string; name?: string;intent?:'plan'|'ask' }): Promise<Project>;
-  getProject(id: ProjectId, sessionId?: string): Promise<ProjectView>;
+  getProject(id: ProjectId, sessionId?: string): Promise<WorkspaceView>;
+  deleteProject(id:ProjectId):Promise<void>;
+  deleteSession(input:{id:ProjectId;sessionId:string}):Promise<void>;
+  chooseWorktreePath():Promise<{selectionId:string;path:string}|null>;
+  createWorkspace(input:{id:ProjectId;selectionId?:string;operationId?:string;branch:string;workspaceId:string}):Promise<WorkspaceRecord>;
   getWorkspace(id:ProjectId,workspaceId:string):Promise<WorkspaceView>;
   renameWorkspace(input:{id:ProjectId;workspaceId:string;name:string}):Promise<WorkspaceRecord>;
   listWorkspaces(id:ProjectId):Promise<WorkspaceRecord[]>;
-  workspaceStatus(id:ProjectId,workspaceId:string):Promise<({ok:true}&GitWorkingState)|{ok:false;error:string}>;
+  workspaceCapability(id:ProjectId,workspaceId:string):Promise<{available:boolean;reason:string}>;
+  workspaceStatus(id:ProjectId,workspaceId:string):Promise<({ok:true}&GitWorkingState)|{ok:true;local:true;path:string}|{ok:false;error:string}>;
   chooseWorkspace():Promise<{selectionId:string;path:string}|null>;
   addWorkspace(input:{id:ProjectId;selectionId:string;name:string}):Promise<WorkspaceRecord>;
   listSessions(id:ProjectId,workspaceId:string):Promise<SessionRow[]>;

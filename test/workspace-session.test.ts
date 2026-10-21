@@ -213,7 +213,7 @@ test('WSS-21/22: permission is bound to the specific worktree, branch, HEAD and 
     assert.equal(calls.length,before);
   }finally{await lead.shutdown();store.close();await f.close();}
 });
-test('WSS-23/24/25: delayed events are session-owned; another session can draft but cannot send or cancel',async()=>{
+test('WSS-23/24/25: delayed events are session-owned; parallel sessions retain independent drafts, events and cancellation ownership',async()=>{
   const f=await tempRepo();
   const store=new Store(f.db);
   let release!:()=>void;
@@ -230,20 +230,20 @@ test('WSS-23/24/25: delayed events are session-owned; another session can draft 
     const s1=store.defaultSession(p.id),s2=lead.newSession(p.id,s1.workspaceId,'second');
     const run=await lead.analyze({id:p.id,sessionId:s1.id,text:'第一会话',intent:'ask'});
     lead.saveDraft(p.id,s2.id,'第二会话草稿','ask');
-    await assert.rejects(lead.analyze({id:p.id,sessionId:s2.id,text:'不允许并发',intent:'ask'}),/正在执行/);
+    await lead.analyze({id:p.id,sessionId:s2.id,text:'允许共享目录并发',intent:'ask'});
     assert.throws(()=>lead.cancel(p.id,run.id,s2.id),/没有可停止/);
     release();await lead.wait(p.id);
-    assert.equal(requests.length,1);
+    assert.equal(requests.length,2);
     assert.equal(store.session(p.id,s1.id).messages.length,2);
-    assert.equal(store.session(p.id,s2.id).messages.length,0);
+    assert.equal(store.session(p.id,s2.id).messages.length,2);
     assert.equal(store.session(p.id,s2.id).draft,'第二会话草稿');
     assert.deepEqual(store.eventsFor(p.id,s1.id).map(e=>e.text),['late event']);
-    assert.deepEqual(store.eventsFor(p.id,s2.id),[]);
+    assert.deepEqual(store.eventsFor(p.id,s2.id).map(e=>e.text),['late event']);
     assert.deepEqual(store.eventsFor(p.id,s1.id,store.eventsFor(p.id,s1.id)[0]!.id),[]);
     store.close();
     const restored=new Store(f.db);
     assert.equal(restored.eventsFor(p.id,s1.id).length,1);
-    assert.equal(restored.eventsFor(p.id,s2.id).length,0);
+    assert.equal(restored.eventsFor(p.id,s2.id).length,1);
     restored.close();
   }finally{release();await lead.shutdown();await f.close();}
 });
@@ -509,4 +509,85 @@ test('WSS-21: HEAD-only changes invalidate execution and acceptance on the same 
     await assert.rejects(lead.accept(p.id,second.id,sid),/变化/);
     assert.equal(lead.inspect(p.id,sid).tasks[1]?.status,'needs_review');
   }finally{await lead.shutdown();store.close();await f.close();}
+});
+
+test('BUG-0021: visiting an older session never changes session order',async()=>{
+ const f=await tempRepo();const store=new Store(f.db);const lead=new Workbench({store,agent:{run:async()=>result} as Agent,directory:f.root});
+ try{
+  const p=await lead.addProject({path:f.repo}),v=store.view(p.id),old=v.session.id;
+  store.updateSession(p.id,old,s=>{s.createdAt='2026-01-01T00:00:00Z';});
+  const newer=lead.newSession(p.id,v.workspace.id);
+  const before=lead.sessions(p.id,v.workspace.id).map(s=>s.id);
+  lead.visitSession(p.id,old);
+  assert.deepEqual(lead.sessions(p.id,v.workspace.id).map(s=>s.id),before);
+  assert.equal(before[0],newer.id);
+ }finally{store.close();await f.close();}
+});
+test('BUG-0020: delete archived and last sessions, reopen empty project, remove project and reimport without touching checkout',async()=>{
+ const f=await tempRepo();let store=new Store(f.db);let lead=new Workbench({store,agent:{} as Agent,directory:f.root});
+ try{
+  const p=await lead.addProject({path:f.repo}),v=store.view(p.id),sid=v.session.id;
+  lead.archiveSession(p.id,sid,true);lead.deleteSession(p.id,sid);
+  assert.equal(lead.sessions(p.id,v.workspace.id).length,0);
+  assert.equal((await lead.inspectFresh(p.id)).session,null);
+  assert.equal(lead.list().length,1);
+  store.close();store=new Store(f.db);lead=new Workbench({store,agent:{} as Agent,directory:f.root});
+  assert.equal((await lead.inspectFresh(p.id)).session,null);
+  lead.deleteProject(p.id);assert.equal(lead.list().length,0);
+  assert.equal(await readFile(join(f.repo,'test.txt'),'utf8'),'initial\n');
+  await lead.addProject({path:f.repo});assert.equal(lead.list().length,1);
+ }finally{store.close();await f.close();}
+});
+test('created Git worktree has independent branch, accepts local worktree, rejects foreign repo and existing path',async()=>{
+ const f=await tempRepo(),other=await tempRepo();const store=new Store(f.db);const lead=new Workbench({store,agent:{} as Agent,directory:f.root});
+ try{
+  const p=await lead.addProject({path:f.repo}),target=join(f.root,'feature');
+  const ws=await lead.createWorkspace(p.id,target,'codex/feature');
+  assert.equal((await gitState(target)).branch,'codex/feature');
+  assert.equal((await gitState(f.repo)).branch,(await git(f.repo,['branch','--show-current'])).trim());
+  assert.equal((await lead.addExistingWorkspace(p.id,target,'local')).id,ws.id);
+  await writeFile(join(target,'feature.txt'),'feature only\n');await git(target,['add','.']);
+  await git(target,['-c','user.name=Test','-c','user.email=test@example.com','commit','-qm','feature']);
+  const child=await lead.createWorkspace(p.id,join(f.root,'child'),'codex/child',ws.id);
+  assert.equal((await gitState(child.path)).head,(await gitState(target)).head);
+  assert.notEqual((await gitState(child.path)).head,(await gitState(f.repo)).head);
+  await assert.rejects(lead.addExistingWorkspace(p.id,other.repo,'foreign'),/其他仓库/);
+  await assert.rejects(lead.createWorkspace(p.id,target,'codex/duplicate'));
+  assert.equal(store.workspaces(p.id).length,3);
+  lead.deleteProject(p.id);assert.equal(await readFile(join(target,'test.txt'),'utf8'),'initial\n');
+ }finally{store.close();await f.close();await other.close();}
+});
+
+test('BUG-0022: deleting a session atomically removes dependent knowledge while preserving independent sources',async()=>{
+ const f=await tempRepo();let store=new Store(f.db);let lead=new Workbench({store,agent:{} as Agent,directory:f.root});
+ try{
+  const p=await lead.addProject({path:f.repo}),v=store.view(p.id),sid=v.session.id,other=lead.newSession(p.id,v.workspace.id);
+  const mid=randomUUID(),at=new Date().toISOString(),revision=await snapshot(f.repo);
+  const evidence=(path:string)=>({path,startLine:1,endLine:1,quote:'initial',claim:'claim',verification:'verified' as const,reason:'matches',snapshot:revision});
+  store.updateScoped(p.id,sid,current=>{
+   current.messages.push({id:mid,role:'user',text:'initial',at,result:null,evidence:[]});
+   current.memory.push(
+    {id:'dependent',originSessionId:sid,claim:'conversation claim',evidence:[evidence('conversation:'+mid)],status:'confirmed',snapshot:revision,createdAt:at},
+    {id:'cross-session',originSessionId:other.id,claim:'mixed claim',evidence:[evidence('test.txt'),evidence('conversation:'+mid)],status:'stale',snapshot:revision,createdAt:at},
+    {id:'private',originSessionId:sid,claim:'private candidate',evidence:[evidence('test.txt')],status:'candidate',snapshot:revision,createdAt:at},
+    {id:'file',originSessionId:sid,claim:'file claim',evidence:[evidence('test.txt')],status:'confirmed',snapshot:revision,createdAt:at},
+    {id:'other',originSessionId:other.id,claim:'other candidate',evidence:[evidence('test.txt')],status:'candidate',snapshot:revision,createdAt:at});
+  });
+  assert.equal((await lead.readSource(p.id,other.id,'conversation:'+mid,1,1))[0]?.text,'initial');
+  const failing=new DatabaseSync(f.db);
+  try{
+   failing.exec("CREATE TRIGGER reject_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT,'delete failed'); END");
+   assert.throws(()=>lead.deleteSession(p.id,sid),/delete failed/);
+   assert.equal(store.session(p.id,sid).id,sid);
+   assert.equal(store.view(p.id,other.id).memory.length,5);
+   assert.equal((await lead.readSource(p.id,other.id,'conversation:'+mid,1,1))[0]?.text,'initial');
+   failing.exec('DROP TRIGGER reject_delete');
+  }finally{failing.close();}
+  lead.deleteSession(p.id,sid);
+  assert.deepEqual(store.view(p.id,other.id).memory.map(m=>m.id),['file','other']);
+  assert.equal(store.view(p.id,other.id).memory[0]?.originSessionId,undefined);
+  assert.equal((await lead.readSource(p.id,other.id,'test.txt',1,1))[0]?.text,'initial');
+  store.close();store=new Store(f.db);lead=new Workbench({store,agent:{} as Agent,directory:f.root});
+  assert.deepEqual((await lead.inspectFresh(p.id,other.id)).memory.map(m=>m.id),['file','other']);
+ }finally{store.close();await f.close();}
 });

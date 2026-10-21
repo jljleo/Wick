@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, access, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, access, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
@@ -332,4 +332,48 @@ test('认证失败保留 worker 的安全错误原因，不替换成泛化提示
     assert.deepEqual(host.snapshot().auth, { state: 'failed', message });
     assert.equal(host.snapshot().catalog[0]?.configured, false);
   } finally { await host.shutdown(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('BUG-0034: actual SDK list/search/read tools work without Git and omit secrets',async()=>{
+ const f=await fixture(),local=join(f.root,'local');await mkdir(local);await writeFile(join(local,'rule.js'),'export const eligible = age => age >= 18;\n');await writeFile(join(local,'.env'),'SECRET_SHOULD_NOT_APPEAR');const oldPath=process.env.PATH;
+ try{
+  f.faux.setResponses([
+   tool('list_repo',{prefix:''}),
+   context=>{const text=JSON.stringify(context.messages.at(-1));assert.ok(text.includes('rule.js'));assert.ok(!JSON.stringify(context.messages.at(-1)).includes('.env'));assert.ok(!text.includes('SECRET_SHOULD_NOT_APPEAR'));return tool('search_repo',{prefix:'',query:'age >= 18'});},
+   context=>{const text=JSON.stringify(context.messages.at(-1));assert.ok(text.includes('rule.js'));assert.ok(text.includes('export const eligible = age => age >= 18;'));return tool('read_repo',{path:'rule.js',startLine:1,endLine:1});},
+   context=>{assert.ok(JSON.stringify(context.messages.at(-1)).includes('1: export const eligible = age => age >= 18;'));return tool('submit_plan',plan);},fauxAssistantMessage('done'),
+  ]);
+  process.env.PATH='/nonexistent-codelead-git';
+  const result=await runPi({directory:f.directory,runtime:f.runtime,settings,request:{cwd:local,prompt:'inspect local source',runDirectory:join(f.root,'run'),kind:'analysis'},signal:AbortSignal.timeout(10000),onEvent:()=>{}});
+  assert.ok(result);assert.equal(result.kind,'plan');
+ }finally{if(oldPath===undefined)delete process.env.PATH;else process.env.PATH=oldPath;await rm(f.root,{recursive:true,force:true});}
+});
+
+test('BUG-0035: actual SDK codes and runs approved shell checks without Git before read-only review',async()=>{
+ const f=await fixture(),local=join(f.root,'local-coding');await mkdir(local);await writeFile(join(local,'rule.js'),'export const eligible = age => age >= 18;\n');const store=new Store(join(f.root,'local.sqlite'));const prior=process.env.PATH;let permissions=0;
+ const checked=resultSchema.parse({...plan,kind:'review',plan:null,evidence:[],checks:[{criterion:'shell check',status:'pass',evidence:'actual command exit 0'}]});
+ const lead=new Workbench({store,directory:join(f.root,'data'),agent:{async run(r){
+  if(r.kind==='analysis')f.faux.setResponses([tool('submit_plan',plan),fauxAssistantMessage('plan submitted')]);
+  else if(r.kind==='coding')f.faux.setResponses([tool('write',{path:'rule.js',content:'export const eligible = age => age >= 21;\n'}),tool('bash',{command:"printf 'checked\\n' > command-output.txt; test -s command-output.txt"}),fauxAssistantMessage('implemented')]);
+  else{assert.match(r.prompt,/\+export const eligible = age => age >= 21/);assert.match(r.prompt,/"exitCode":0/);f.faux.setResponses([tool('submit_review',checked),fauxAssistantMessage('review submitted')]);}
+  return runPi({directory:f.directory,runtime:f.runtime,settings,request:r,signal:r.signal,onEvent:r.onEvent,askPermission:async(_command,cwd)=>{permissions++;assert.equal(cwd,await realpath(local));return true;}});
+ }}});
+ try{process.env.PATH='/nonexistent-codelead-git';const p=await lead.addProject({path:local});await lead.analyze({id:p.id,text:'update',intent:'plan'});await lead.wait(p.id);const t=lead.inspect(p.id).tasks[0]!;assert.ok(t);await lead.execute({id:p.id,task:t.id,version:t.version});await lead.wait(p.id);const actual=lead.inspect(p.id).tasks[0]!;assert.equal(actual.status,'needs_review',actual.error??'');assert.match(await readFile(join(local,'rule.js'),'utf8'),/age >= 21/);assert.equal(await readFile(join(local,'command-output.txt'),'utf8'),'checked\n');assert.equal(permissions,1);assert.ok(store.eventsFor(p.id,lead.inspect(p.id).session.id).some(e=>e.kind==='command'&&e.exitCode===0));await lead.accept(p.id,t.id);assert.equal(lead.inspect(p.id).tasks[0]?.status,'accepted');}
+ finally{if(prior===undefined)delete process.env.PATH;else process.env.PATH=prior;await lead.shutdown();store.close();await f.close();}
+});
+
+test('BUG-0035: coding write tool rejects traversal, symlinked and sensitive directories without Git',async()=>{
+ const f=await fixture(),local=join(f.root,'local-write');await mkdir(local);const canonical=await realpath(local);const outside=join(f.root,'outside');await mkdir(outside);await symlink(outside,join(local,'link'));
+ f.faux.setResponses([
+  tool('write',{path:'../outside-new/escape.txt',content:'bad'}),
+  context=>{assert.ok(JSON.stringify(context.messages.at(-1)).includes('isError":true'));return tool('write',{path:'link/evil.txt',content:'bad'});},
+  context=>{const text=JSON.stringify(context.messages.at(-1));assert.ok(text.includes('isError":true'));assert.ok(text.includes('符号链接'));return tool('write',{path:'.git/hooks/evil',content:'bad'});},
+  context=>{assert.ok(JSON.stringify(context.messages.at(-1)).includes('isError":true'));return fauxAssistantMessage('denied');},
+ ]);
+ try{
+  await runPi({directory:f.directory,runtime:f.runtime,settings,request:{cwd:canonical,prompt:'write files',runDirectory:join(f.root,'run'),kind:'coding',authorization:{taskId:crypto.randomUUID(),version:crypto.randomUUID()}},signal:AbortSignal.timeout(10000),onEvent:()=>{},askPermission:async()=>true});
+  await access(join(f.root,'outside-new')).then(()=>assert.fail('outside-new directory must not be created'),()=>{});
+  await access(join(outside,'evil.txt')).then(()=>assert.fail('evil.txt must not exist'),()=>{});
+  await access(join(local,'.git')).then(()=>assert.fail('.git must not be created'),()=>{});
+ }finally{await rm(f.root,{recursive:true,force:true});}
 });
