@@ -2,9 +2,11 @@ const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[char]);
 
+import { icon } from './icons.js';
+
 const authMethods = {
-  api_key: { label: 'API Key', description: '输入服务商提供的 API Key', icon: '⌁' },
-  oauth: { label: '账号授权', description: '通过浏览器完成账号授权', icon: '↗' },
+  api_key: { label: 'API Key', description: '输入服务商提供的 API Key', icon: 'key' },
+  oauth: { label: '账号授权', description: '通过浏览器完成账号授权', icon: 'arrowUpRight' },
 };
 
 export function renderProviderList(catalog, { query = '', locked = false } = {}) {
@@ -30,7 +32,7 @@ export function renderProviderList(catalog, { query = '', locked = false } = {})
             data-provider-action="${mode}" data-provider-id="${id}"
             ${configured ? 'aria-haspopup="dialog"' : ''} ${locked ? 'disabled' : ''}>
             ${configured ? '断开连接' : '连接模型'}
-            ${configured ? '' : '<span aria-hidden="true">→</span>'}
+            ${configured ? '' : icon('arrowRight')}
           </button>
         </div>
       </article>`;
@@ -65,9 +67,9 @@ export function renderProviderMethods(provider, locked = false) {
   return `<div class="provider-method-list">${methods.map(type => {
     const method = authMethods[type];
     return `<button class="provider-method" type="button" data-provider-auth="${escapeHtml(provider.id)}" data-auth-type="${type}" ${locked ? 'disabled' : ''}>
-      <span class="provider-method-icon" aria-hidden="true">${method.icon}</span>
+      <span class="provider-method-icon" aria-hidden="true">${icon(method.icon)}</span>
       <span class="provider-method-content"><strong>${method.label}</strong><small>${method.description}</small></span>
-      <span class="provider-method-arrow" aria-hidden="true">→</span>
+      <span class="provider-method-arrow" aria-hidden="true">${icon('arrowRight')}</span>
     </button>`;
   }).join('') || '<p>这个供应商暂未提供可用的连接方式。</p>'}</div>`;
 }

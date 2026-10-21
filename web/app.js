@@ -1,5 +1,7 @@
 import { DEFAULT_UI_SETTINGS, initSettingsChoices, loadUiSettings, saveUiSettings, shouldSendOnKeydown, showSettingsPage } from '/settings.js';
 import { renderProviderDisconnectDialog, renderProviderList, renderProviderMethods } from '/provider-list.js';
+import { projectMarks } from '/project-mark.js';
+import { icon } from '/icons.js';
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const format = text => escape(text).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -34,7 +36,7 @@ function toast(text) { $('#toast').textContent = text; $('#toast').hidden = fals
 function busy() { return !!project?.runs.some(run => run.status === 'running'); }
 function time(at) { return new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }); }
 function sourceLinks(evidence) {
-  return `<div class="evidence-list">${evidence.map(item => `<button class="source-link ${item.verification === 'verified' ? '' : 'unverified'}" data-source="${escape(item.path)}" data-start="${item.startLine}" data-end="${item.endLine}" title="${escape(item.reason + ' · ' + item.claim)}">${item.verification === 'verified' ? '↗' : '?'} ${escape(item.path.startsWith('document:') ? project?.documents.find(d => `document:${d.id}` === item.path)?.name || '文档' : item.path.startsWith('conversation:') ? '用户对话' : item.path)}:${item.startLine}${item.endLine !== item.startLine ? `–${item.endLine}` : ''}</button>`).join('')}</div>`;
+  return `<div class="evidence-list">${evidence.map(item => `<button class="source-link ${item.verification === 'verified' ? '' : 'unverified'}" data-source="${escape(item.path)}" data-start="${item.startLine}" data-end="${item.endLine}" title="${escape(item.reason + ' · ' + item.claim)}">${item.verification === 'verified' ? icon('arrowUpRight') : '?'} ${escape(item.path.startsWith('document:') ? project?.documents.find(d => `document:${d.id}` === item.path)?.name || '文档' : item.path.startsWith('conversation:') ? '用户对话' : item.path)}:${item.startLine}${item.endLine !== item.startLine ? `–${item.endLine}` : ''}</button>`).join('')}</div>`;
 }
 function graph(diagram, full = false) {
   if (!diagram?.nodes.length) return '';
@@ -69,13 +71,14 @@ function graph(diagram, full = false) {
   }).join('')}</svg>`;
   const labels = new Map(nodes.map(node => [node.id, node.label]));
   const relations = `<ol class="graph-relations">${diagram.edges.filter(edge => labels.has(edge.from) && labels.has(edge.to)).map(edge => `<li><div><strong>${escape(labels.get(edge.from))}</strong><b>→</b><strong>${escape(labels.get(edge.to))}</strong></div><small>${escape(edge.label || '关联')}</small></li>`).join('')}</ol>`;
-  return full ? visual + relations : `<details><summary>查看业务与影响图 · ${nodes.length} 个节点</summary><button class="text-button graph-expand" data-graph="${escape(JSON.stringify(diagram))}">放大查看 ↗</button>${visual}</details>`;
+  return full ? visual + relations : `<details><summary>查看业务与影响图 · ${nodes.length} 个节点</summary><button class="text-button graph-expand" data-graph="${escape(JSON.stringify(diagram))}">放大查看 ${icon('arrowUpRight')}</button>${visual}</details>`;
 }
 function renderSidebar() {
   const token=JSON.stringify([projects.map(({id,name})=>({id,name})),selected]);
   if(projectListSignature!==token){
   projectListSignature=token;
-  $('#projects').innerHTML = projects.map(p => `<button class="project-button ${p.id === selected ? 'selected' : ''}" data-project="${p.id}" title="${escape(p.name)}" aria-label="${escape(p.name)}"><span>${escape(p.name.slice(0,1).toUpperCase()+p.id.slice(-2))}</span><strong>${escape(p.name)}</strong></button>`).join('');
+  const marks=projectMarks(projects.map(p=>p.name));
+  $('#projects').innerHTML = projects.map((p,i) => `<button class="project-button ${p.id === selected ? 'selected' : ''}" data-project="${p.id}" title="${escape(p.name)}" aria-label="${escape(p.name)}"><span class="project-mark ${[...marks[i]].length > 2 ? 'project-mark-long' : ''}" aria-hidden="true">${escape(marks[i])}</span><strong>${escape(p.name)}</strong></button>`).join('');
   }
   $('#task-count').textContent = project?.tasks.length ?? 0;
   $('#memory-count').textContent = project?.memory.length ?? 0;
@@ -87,7 +90,7 @@ function renderConversation() {
     container.innerHTML = `<div class="welcome"><h2>${project ? (project.session ? '暂无对话' : '暂无会话') : '请先添加项目'}</h2><p>${project ? (project.session ? '在下方输入框描述需求或提问。' : '点击左侧「＋ 新会话」开始。') : '通过左侧＋添加本地 Git 仓库。'}</p></div>`;
     return;
   }
-  container.innerHTML = project.messages.map(message => `<article class="message ${message.role}"><span class="avatar">${message.role === 'assistant' ? '✳' : message.role === 'user' ? '你' : '!'}</span><div class="message-content"><div class="message-meta">${message.role === 'assistant' ? 'CodeLead' : message.role === 'user' ? '你' : '执行提示'}<time>${time(message.at)}</time></div><div class="text-block">${format(message.text)}</div>${message.result?.questions.length ? `<div class="questions">${message.result.questions.map((q, i) => `<div class="question"><p>${i + 1}. ${escape(q.question)}</p><small>建议：${escape(q.recommendation)}</small></div>`).join('')}</div>` : ''}${sourceLinks(message.evidence)}${graph(message.result?.diagram)}</div></article>`).join('');
+  container.innerHTML = project.messages.map(message => `<article class="message ${message.role}"><span class="avatar">${message.role === 'assistant' ? icon('spark') : message.role === 'user' ? '你' : '!'}</span><div class="message-content"><div class="message-meta">${message.role === 'assistant' ? 'CodeLead' : message.role === 'user' ? '你' : '执行提示'}<time>${time(message.at)}</time></div><div class="text-block">${format(message.text)}</div>${message.result?.questions.length ? `<div class="questions">${message.result.questions.map((q, i) => `<div class="question"><p>${i + 1}. ${escape(q.question)}</p><small>建议：${escape(q.recommendation)}</small></div>`).join('')}</div>` : ''}${sourceLinks(message.evidence)}${graph(message.result?.diagram)}</div></article>`).join('');
   if (nearBottom || submitting) container.scrollTop = container.scrollHeight;
 }
 function renderPlan() {
@@ -96,13 +99,13 @@ function renderPlan() {
     $('#plan-preview').innerHTML = '<div class="context-empty">暂无计划</div>';
     return;
   }
-  $('#plan-preview').innerHTML = `<div class="plan-mini"><span class="status-tag ${task.status}">${statuses[task.status]}</span><h3>${escape(task.title)}</h3>${task.plan.steps.slice(0, 5).map((step, i) => `<div class="step"><span>${i + 1}</span><strong>${escape(step.title)}</strong></div>`).join('')}<button class="button secondary" data-go-delivery="true">查看计划与验收 ↗</button></div>`;
+  $('#plan-preview').innerHTML = `<div class="plan-mini"><span class="status-tag ${task.status}">${statuses[task.status]}</span><h3>${escape(task.title)}</h3>${task.plan.steps.slice(0, 5).map((step, i) => `<div class="step"><span>${i + 1}</span><strong>${escape(step.title)}</strong></div>`).join('')}<button class="button secondary" data-go-delivery="true">查看计划与验收 ${icon('arrowUpRight')}</button></div>`;
 }
 function renderTasks() {
-  $('#tasks').innerHTML = project?.tasks.length ? [...project.tasks].reverse().map(task => `<article class="panel task-card"><div class="task-heading"><div><h2>${escape(task.title)}</h2><small>${new Date(task.createdAt).toLocaleString('zh-CN')} · 计划 ${task.version.slice(0, 6)}${task.repairs ? ` · 已修复 ${task.repairs} 轮` : ''}</small></div><span class="status-tag ${task.status}">${statuses[task.status]}</span></div><div class="task-columns"><div><h3>执行范围与步骤</h3><div class="text-block">${escape(task.plan.goal)}</div><ul>${task.plan.scope.map(item => `<li>${escape(item)}</li>`).join('')}</ul>${task.plan.steps.map((step, i) => `<div class="step"><span>${i + 1}</span><div><strong>${escape(step.title)}</strong><div class="text-block">${escape(step.detail)}</div></div></div>`).join('')}</div><div><h3>验收条件</h3>${task.plan.acceptance.map(item => `<div class="review-check pending">○ ${escape(item)}</div>`).join('')}${task.plan.risks.length ? `<h3>待关注事项</h3><ul>${task.plan.risks.map(item => `<li>${escape(item)}</li>`).join('')}</ul>` : ''}</div></div>${task.review ? `<div class="review-result"><h3>只读审查结果</h3><div class="text-block">${format(task.review.message)}</div>${task.review.checks.map(check => `<div class="review-check ${check.status}">${check.status === 'pass' ? '✓' : check.status === 'fail' ? '×' : '○'} ${escape(check.criterion)}<small>${escape(check.evidence || '尚无验证证据')}</small></div>`).join('')}${task.review.findings.map(f => `<div class="finding"><strong>${escape(f.title)}</strong><br>${escape(f.detail)}<br>${escape(f.path)}:${f.line}</div>`).join('')}${graph(task.review.diagram)}</div>` : ''}${task.diff ? `<details><summary>查看当前仓库 diff（含未跟踪文件）</summary><pre class="diff">${escape(task.diff)}</pre></details>` : ''}${task.error ? `<div class="finding">${escape(task.error)}</div>` : ''}<div class="task-actions"><p>${task.status === 'proposed' ? '批准后 Agent 将按计划修改仓库；终端命令以当前用户权限运行，并逐条询问授权。<br>仓库有变化时需要重新生成计划。' : task.status === 'needs_review' ? '审查结果为模型判断。请结合执行记录与实际运行，确认待验证项。' : task.status === 'accepted' ? '你已人工确认本次交付。' : '执行与检查过程可在下方记录中核对。'}</p>${task.status === 'proposed' ? `<button class="button primary" data-execute="${task.id}" data-version="${task.version}" ${busy() ? 'disabled' : ''}>批准并执行 ↗</button>` : task.status === 'needs_review' ? `<button class="button primary" data-accept="${task.id}" ${busy() ? 'disabled' : ''}>人工确认验收 ✓</button>` : ''}</div></article>`).join('') : '<div class="empty-state"><strong>还没有执行计划</strong>在需求工作台讨论目标与边界，形成计划后会出现在这里。</div>';
+  $('#tasks').innerHTML = project?.tasks.length ? [...project.tasks].reverse().map(task => `<article class="panel task-card"><div class="task-heading"><div><h2>${escape(task.title)}</h2><small>${new Date(task.createdAt).toLocaleString('zh-CN')} · 计划 ${task.version.slice(0, 6)}${task.repairs ? ` · 已修复 ${task.repairs} 轮` : ''}</small></div><span class="status-tag ${task.status}">${statuses[task.status]}</span></div><div class="task-columns"><div><h3>执行范围与步骤</h3><div class="text-block">${escape(task.plan.goal)}</div><ul>${task.plan.scope.map(item => `<li>${escape(item)}</li>`).join('')}</ul>${task.plan.steps.map((step, i) => `<div class="step"><span>${i + 1}</span><div><strong>${escape(step.title)}</strong><div class="text-block">${escape(step.detail)}</div></div></div>`).join('')}</div><div><h3>验收条件</h3>${task.plan.acceptance.map(item => `<div class="review-check pending">○ ${escape(item)}</div>`).join('')}${task.plan.risks.length ? `<h3>待关注事项</h3><ul>${task.plan.risks.map(item => `<li>${escape(item)}</li>`).join('')}</ul>` : ''}</div></div>${task.review ? `<div class="review-result"><h3>只读审查结果</h3><div class="text-block">${format(task.review.message)}</div>${task.review.checks.map(check => `<div class="review-check ${check.status}">${check.status === 'pass' ? '✓' : check.status === 'fail' ? '×' : '○'} ${escape(check.criterion)}<small>${escape(check.evidence || '尚无验证证据')}</small></div>`).join('')}${task.review.findings.map(f => `<div class="finding"><strong>${escape(f.title)}</strong><br>${escape(f.detail)}<br>${escape(f.path)}:${f.line}</div>`).join('')}${graph(task.review.diagram)}</div>` : ''}${task.diff ? `<details><summary>查看当前仓库 diff（含未跟踪文件）</summary><pre class="diff">${escape(task.diff)}</pre></details>` : ''}${task.error ? `<div class="finding">${escape(task.error)}</div>` : ''}<div class="task-actions"><p>${task.status === 'proposed' ? '批准后 Agent 将按计划修改仓库；终端命令以当前用户权限运行，并逐条询问授权。<br>仓库有变化时需要重新生成计划。' : task.status === 'needs_review' ? '审查结果为模型判断。请结合执行记录与实际运行，确认待验证项。' : task.status === 'accepted' ? '你已人工确认本次交付。' : '执行与检查过程可在下方记录中核对。'}</p>${task.status === 'proposed' ? `<button class="button primary" data-execute="${task.id}" data-version="${task.version}" ${busy() ? 'disabled' : ''}>批准并执行 ${icon('arrowUpRight')}</button>` : task.status === 'needs_review' ? `<button class="button primary" data-accept="${task.id}" ${busy() ? 'disabled' : ''}>人工确认验收 ${icon('check')}</button>` : ''}</div></article>`).join('') : '<div class="empty-state"><strong>还没有执行计划</strong>在需求工作台讨论目标与边界，形成计划后会出现在这里。</div>';
 }
 function renderMemory() {
-  $('#memories').innerHTML = project?.memory.length ? [...project.memory].reverse().map(memory => `<article class="panel memory-card"><span class="status-tag ${memory.status === 'stale' ? 'interrupted' : ''}">${{ candidate: '待确认', confirmed: '已确认', stale: '来源版本待核验' }[memory.status]}</span><p>${escape(memory.claim)}</p>${sourceLinks(memory.evidence)}<div class="memory-footer"><small>来源快照 ${memory.snapshot.slice(0, 8)}</small>${memory.status === 'candidate' ? `<button class="button secondary" data-confirm-memory="${memory.id}" ${busy() ? 'disabled' : ''}>确认记忆</button>` : ''}</div></article>`).join('') : '<div class="empty-state"><strong>理解项目，从证据开始</strong>确认后的业务结论保存在这里。</div>';
+  $('#memories').innerHTML = project?.memory.length ? [...project.memory].reverse().map(memory => `<article class="panel memory-card"><span class="status-tag ${memory.status}">${{ candidate: '待确认', confirmed: '已确认', stale: '来源版本待核验' }[memory.status]}</span><p>${escape(memory.claim)}</p>${sourceLinks(memory.evidence)}<div class="memory-footer"><small>来源快照 ${memory.snapshot.slice(0, 8)}</small>${memory.status === 'candidate' ? `<button class="button secondary" data-confirm-memory="${memory.id}" ${busy() ? 'disabled' : ''}>确认记忆</button>` : ''}</div></article>`).join('') : '<div class="empty-state"><strong>理解项目，从证据开始</strong>确认后的业务结论保存在这里。</div>';
 }
 function renderEvents() {
   $('#events').innerHTML = events.length ? events.slice(-180).reverse().map(event => `<div class="event ${event.kind}"><span>${time(event.at)}<br>${{ status: '会话', message: '回复', command: '命令', change: '改动', error: '错误' }[event.kind]}${event.exitCode !== null ? ` · ${event.exitCode}` : ''}</span><code>${escape(event.text.slice(0, 7000))}</code></div>`).join('') : '<div class="event-empty">尚未运行任务。执行命令、退出结果和改动记录会保存在这里。</div>';
@@ -125,7 +128,7 @@ function render() {
   $('#project-strip').hidden = !project;
   $('#project-strip').innerHTML = project ? `<code title="${escape(project.path)}">${escape(project.path)}</code>` : '';
   $('#document-count').textContent = project?.documents.length ?? 0;
-  $('#documents').innerHTML = project?.documents.length ? project.documents.map(doc => `<div class="document"><span>▤</span><div>${escape(doc.name)}<small>${doc.text.length.toLocaleString()} 字符 · 已提取文字</small></div><button class="text-button" data-source="document:${doc.id}" data-start="1" data-end="100">查看</button></div>`).join('') : '<div class="context-empty">暂无资料</div>';
+  $('#documents').innerHTML = project?.documents.length ? project.documents.map(doc => `<div class="document"><span>${icon('doc')}</span><div>${escape(doc.name)}<small>${doc.text.length.toLocaleString()} 字符 · 已提取文字</small></div><button class="text-button" data-source="document:${doc.id}" data-start="1" data-end="100">查看</button></div>`).join('') : '<div class="context-empty">暂无资料</div>';
   $('#running').hidden = !busy();
   const anotherRun=!busy()&&projects.some(item=>item.busy);
   $('#other-session-running').hidden=!anotherRun;
@@ -141,8 +144,6 @@ function changeView(next) {
   view = next;
   for (const name of ['workspace', 'delivery', 'knowledge']) $(`#${name}-view`).hidden = name !== view;
   document.querySelectorAll('[data-view]').forEach(button => button.classList.toggle('active', button.dataset.view === view));
-  const labels = { workspace: '对话', delivery: '交付与审查', knowledge: '项目知识' };
-  $('#view-title').textContent = labels[view];
   $('#upload').hidden = view !== 'knowledge';
 }
 function syncIntent() {
@@ -256,7 +257,7 @@ function renderModelSelector(state) {
     $('#model-list').innerHTML = groups.length ? groups.map(({ provider, models }) => `<section class="model-group"><h3>${escape(provider.name)}</h3>${models.map(model => {
       const selected = modelKey(provider.id, model.id) === current;
       return `<button class="model-option ${selected ? 'selected' : ''}" type="button" role="option" aria-selected="${selected}" title="${escape(model.id)}" data-provider="${escape(provider.id)}" data-model="${escape(model.id)}" ${state.locked ? 'disabled' : ''}><span class="model-option-name">${escape(model.name)}</span><span class="model-check">${selected ? '✓' : ''}</span></button>`;
-    }).join('')}</section>`).join('') : `<div class="model-empty">${query ? '没有匹配的模型' : '还没有已连接的模型'}${!query ? '<button type="button" id="connect-first-provider">连接供应商 ↗</button>' : ''}</div>`;
+    }).join('')}</section>`).join('') : `<div class="model-empty">${query ? '没有匹配的模型' : '还没有已连接的模型'}${!query ? '<button type="button" id="connect-first-provider">连接供应商 ' + icon('arrowUpRight') + '</button>' : ''}</div>`;
   }
   renderThinkingSelector(state, selectedModel);
 }
@@ -503,8 +504,6 @@ async function refreshGitStatus(force=false){
 }
 function renderGit(){
   const label=gitLabel();
-  $('#workspace-git-meta').textContent=label;
-  $('#workspace-git-meta').title=project?.workspace.path??'';
   $('#workspace-footer-name').textContent=project?.workspace.name??'暂无工作区';
   $('#workspace-footer-name').title=project?.workspace.path??'';
   $('#workspace-footer-git').textContent=label||'选择项目后查看状态';
@@ -524,7 +523,7 @@ function renderWorkspaceMenu(){
     const state=workspaceGitStates.get(ws.id),branch=state?.ok?(state.detached?'detached HEAD':state.branch):'状态未知';
     return `<button role="menuitemradio" aria-checked="${ws.id===project.workspace.id}" type="button" data-select-workspace="${ws.id}">${escape(ws.name)}${ws.id===project.workspace.id?' ✓':''}<small title="${escape(ws.path)}">${escape(branch)} · ${escape(ws.path)}</small></button>`;
   }).join('')
-    +'<button id="workspace-add-existing" type="button" role="menuitem">＋ 添加已有工作区</button>';
+    +'<button id="workspace-add-existing" type="button" role="menuitem">'+icon('plus')+' 添加已有工作区</button>';
 }
 function renderSessions(){
   $('#session-project-title').textContent=project?.name??'选择项目';
@@ -547,7 +546,7 @@ function renderSessions(){
       return `<div class="session-row ${active?'active':''}" role="listitem" data-session-row="${row.id}">
         ${renamingSession===row.id?`<input data-session-rename-input="${row.id}" aria-label="会话新名称" maxlength="120" value="${escape(row.title)}"><button type="button" data-rename-confirm="${row.id}">保存</button>`:
           `<button class="session-row-main" type="button" aria-current="${active?'page':'false'}" title="${escape(row.title)}" data-session-select="${row.id}"><strong>${escape(row.title)}</strong><small>${[row.busy?'正在运行':row.lastRunStatus==='failed'?'执行失败':row.lastRunStatus==='interrupted'?'执行中断':'',draftCache.get(row.id)?.unsaved?'草稿未保存':''].filter(Boolean).join(' · ')||'最近访问 '+new Date(row.lastVisitedAt).toLocaleDateString('zh-CN')}</small></button>
-           <button class="session-row-menu" type="button" title="会话操作" aria-label="${escape(row.title)}的操作" aria-expanded="${openSessionMenu===row.id}" data-session-menu="${row.id}">⋯</button>`}
+           <button class="session-row-menu" type="button" title="会话操作" aria-label="${escape(row.title)}的操作" aria-expanded="${openSessionMenu===row.id}" data-session-menu="${row.id}">${icon('dots')}</button>`}
         ${openSessionMenu===row.id?`<div class="session-row-actions"><button data-session-rename="${row.id}">重命名</button><button data-session-archive="${row.id}" data-archive-value="${!archivedView}">${archivedView?'恢复会话':'归档会话'}</button></div>`:''}
       </div>`;
     }).join(''):`<div class="session-empty">${query?'没有匹配会话':archivedView?'暂无归档会话':'当前工作区没有会话'}${!archivedView?'<br>点击「＋ 新会话」开始':''}</div>`;

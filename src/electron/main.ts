@@ -198,6 +198,8 @@ async function loadAppResource(request: Request): Promise<Response> {
     '/app.js': { name: 'app.js', type: 'text/javascript; charset=utf-8' },
     '/settings.js': { name: 'settings.js', type: 'text/javascript; charset=utf-8' },
     '/provider-list.js': { name: 'provider-list.js', type: 'text/javascript; charset=utf-8' },
+    '/project-mark.js': { name: 'project-mark.js', type: 'text/javascript; charset=utf-8' },
+    '/icons.js': { name: 'icons.js', type: 'text/javascript; charset=utf-8' },
     '/style.css': { name: 'style.css', type: 'text/css; charset=utf-8' },
     '/favicon.svg': { name: 'favicon.svg', type: 'image/svg+xml' },
   };
