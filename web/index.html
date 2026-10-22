@@ -7,7 +7,6 @@
 </head>
 <body>
   <aside class="sidebar">
-    <a class="brand" href="/" aria-label="CodeLead 首页"><span class="brand-icon">c<span>l</span></span><span>CodeLead</span></a>
     <button id="project-home" class="rail-entry" type="button" aria-label="项目" title="项目" aria-current="page"><span data-icon="folder" aria-hidden="true"></span></button>
     <div class="sidebar-bottom"><button id="open-settings" class="settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settings-dialog"><span data-icon="settings" aria-hidden="true"></span></button></div>
   </aside>
@@ -20,21 +19,17 @@
     </header>
     <div class="app-body">
       <main id="agent-area" aria-label="agent 任务面板">
-        <div class="agent-empty" id="agent-empty">
-          <strong>agent 工作区</strong>
-          <p>在底部对话框向 manager 描述需求；拆解出的任务会以方块形式出现在这里。</p>
-        </div>
+        <div class="agent-empty" id="agent-empty"></div>
         <div id="agent-grid" class="agent-grid" hidden></div>
       </main>
-      <aside id="manager-panel" aria-label="manager 对话">
-        <div class="manager-heading"><strong>manager</strong><span id="manager-state" class="manager-state"></span></div>
+      <aside id="manager-panel" aria-label="对话">
         <div id="manager-messages" class="manager-messages" aria-live="polite"></div>
       </aside>
     </div>
     <footer class="composer-bar">
-      <div id="running" class="running" hidden><span class="spinner"></span><span id="running-label">manager 正在处理…</span><button id="cancel" class="text-button">停止</button></div>
+      <div id="running" class="running" hidden><span class="spinner"></span><span id="running-label">正在处理…</span><button id="cancel" class="text-button">停止</button></div>
       <form id="chat-form" class="composer">
-        <textarea id="message" rows="3" maxlength="20000" placeholder="向 manager 描述需求或提问…" aria-label="需求或问题"></textarea>
+        <textarea id="message" rows="2" maxlength="20000" placeholder="描述需求或提问…" aria-label="需求或问题"></textarea>
         <div class="composer-footer">
           <div class="agent-controls">
             <div class="model-picker" id="model-picker"><button id="model-trigger" class="model-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><strong id="model-trigger-label">选择模型</strong><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="model-popover" class="model-popover" role="dialog" aria-label="选择模型" hidden><label class="model-search"><span data-icon="search" aria-hidden="true"></span><input id="model-search" type="search" placeholder="搜索模型" autocomplete="off"></label><div id="model-list" class="model-list"></div><button id="manage-providers" class="model-manage" type="button">模型设置 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></div>
@@ -111,7 +106,7 @@
         </section>
         <section id="settings-about" class="settings-page" data-settings-panel="about" aria-labelledby="settings-about-title" hidden>
           <h3 id="settings-about-title" tabindex="-1">关于 CodeLead</h3>
-          <p class="settings-intro">本机 AI agent 集群面板：你只对 manager 说话，由它拆解需求并调度并行 worker agent 完成工作。</p>
+          <p class="settings-intro">本机 AI agent 集群面板：描述需求，由 agent 拆解并执行。</p>
           <dl class="settings-facts">
             <div><dt>项目与数据</dt><dd>项目绑定本机目录，对话与任务记录保存在本机应用数据目录。</dd></div>
             <div><dt>模型连接</dt><dd>模型服务需要网络连接。仅已连接的供应商会出现在模型选择器中。</dd></div>

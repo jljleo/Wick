@@ -62,6 +62,8 @@ $('#project-switcher').addEventListener('click', () => {
   const menu = $('#project-menu');
   if (menu.matches(':popover-open')) { menu.hidePopover(); return; }
   renderProjectMenu();
+  const anchor = $('#project-switcher').getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(anchor.left + anchor.width / 2 - 150, innerWidth - 316)) + 'px';
   menu.showPopover();
   menuJustOpened = true;
   setTimeout(() => { menuJustOpened = false; }, 0);
@@ -131,12 +133,11 @@ function renderMessages() {
   const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
   const messages = current?.messages ?? [];
   const items = messages.map(message =>
-    `<article class="message ${message.role}"><div class="message-meta">${message.role === 'assistant' ? 'manager' : message.role === 'user' ? '你' : '执行提示'}<time>${time(message.at)}</time></div><div class="text-block">${format(message.text)}</div></article>`
+    `<article class="message ${message.role}"><div class="message-meta"><time>${time(message.at)}</time></div><div class="text-block">${format(message.text)}</div></article>`
   );
-  if (busy() && streamingText) items.push(`<article class="message assistant streaming"><div class="message-meta">manager</div><div class="text-block">${format(streamingText)}</div></article>`);
-  container.innerHTML = items.join('') || '<div class="manager-empty">还没有对话。在下方输入需求或问题，manager 会在这里回复。</div>';
+  if (busy() && streamingText) items.push(`<article class="message assistant streaming"><div class="text-block">${format(streamingText)}</div></article>`);
+  container.innerHTML = items.join('') || '<div class="manager-empty">暂无对话</div>';
   if (nearBottom || submitting || busy()) container.scrollTop = container.scrollHeight;
-  $('#manager-state').textContent = busy() ? '处理中…' : '';
 }
 
 /* ---------- 渲染 ---------- */
