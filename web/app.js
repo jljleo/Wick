@@ -515,7 +515,7 @@ function renderSessions(){
   if(openSessionMenu&&!rows.some(row=>row.item.id===openSessionMenu))openSessionMenu=null;
   const token=JSON.stringify([navigationProjects,[...expandedTree],query,selectedSession,openSessionMenu,pendingNew]);
   if(sessionListSignature!==token){
-    const focused=document.activeElement,focusKey=$('#session-list').contains(focused)?Object.entries(focused.dataset).find(([key])=>['treeKey','sessionMenu','sessionArchive','projectMenu','workspaceMenu','workspaceNew'].includes(key)):null;
+    const focused=document.activeElement,focusKey=$('#session-list').contains(focused)?Object.entries(focused.dataset).find(([key])=>['treeKey','sessionMenu','sessionArchive','projectMenu','workspaceNew'].includes(key)):null;
     sessionListSignature=token;
     $('#session-list').innerHTML=renderProjectTree(navigationProjects,{expanded:expandedTree,query,selectedSession,openSessionMenu,icon});
     if(focusKey){const [key,value]=focusKey;[...$('#session-list').querySelectorAll('button')].find(b=>b.dataset[key]===value)?.focus({preventScroll:true});}
@@ -577,9 +577,8 @@ $('#tree-collapse-all').addEventListener('click',()=>{expandedTree.clear();remem
 function showTreeActions(button,scope){
   treeActionScope=scope;
   const menu=$('#tree-actions');
-  menu.innerHTML=scope.wid?'<button data-tree-operation="details">工作区详情与重命名</button>':'<button data-tree-operation="create" disabled>新建副本工作区</button><p class="menu-hint" role="status">正在检查 Git 条件…</p><button data-tree-operation="delete" class="danger-text">删除项目…</button>';
+  menu.innerHTML='<button data-tree-operation="create" disabled>新建副本工作区</button><p class="menu-hint" role="status">正在检查 Git 条件…</p><button data-tree-operation="delete" class="danger-text">删除项目…</button>';
   const rect=button.getBoundingClientRect();menu.style.left=Math.min(rect.right,innerWidth-260)+'px';menu.style.top=Math.min(rect.top,innerHeight-180)+'px';menu.showPopover();menu.querySelector('button:not(:disabled)')?.focus();
-  if(scope.wid)return;
   const wid=navigationProjects.find(p=>p.id===scope.pid)?.workspaces[0]?.id;
   if(!wid)return;
   void window.codelead.workspaceCapability(scope.pid,wid).then(capability=>{
@@ -593,9 +592,8 @@ $('#tree-actions').addEventListener('click',async event=>{
  const scope=treeActionScope;closeWorkspaceMenu();if(!scope)return;
  try{
   if(button.dataset.treeOperation==='delete'){await deleteTreeProject(scope.pid);return;}
-  const p=navigationProjects.find(p=>p.id===scope.pid),wid=scope.wid??p?.workspaces[0]?.id;if(!wid)return;
+  const p=navigationProjects.find(p=>p.id===scope.pid),wid=p?.workspaces[0]?.id;if(!wid)return;
   if(!await selectTreeContext(scope.pid,wid))return;
-  if(button.dataset.treeOperation==='details'){$('#workspace-info').click();return;}
   if(button.dataset.treeOperation==='create'){worktreeScope={pid:scope.pid,wid,operationId:crypto.randomUUID()};worktreeChoice=null;$('#worktree-form').reset();$('#worktree-form button[type="submit"]').disabled=false;$('#worktree-destination').textContent='自动创建到应用工作区目录';$('#worktree-error').hidden=true;$('#worktree-dialog').showModal();return;}
  }catch(error){toast(error.message);}
 });
@@ -606,7 +604,6 @@ $('#session-list').addEventListener('click',async event=>{
   if(button.dataset.treeToggle){const key=button.dataset.treeToggle;if(expandedTree.has(key))expandedTree.delete(key);else expandedTree.add(key);rememberTree();renderSessions();return;}
   if(button.dataset.workspaceNew){await newTreeTask(button.dataset.ownerProject,button.dataset.workspaceNew);return;}
   if(button.dataset.projectMenu){showTreeActions(button,{pid:button.dataset.projectMenu});return;}
-  if(button.dataset.workspaceMenu){showTreeActions(button,{pid:button.dataset.ownerProject,wid:button.dataset.workspaceMenu});return;}
   const sid=button.dataset.sessionSelect;
   if(sid){try{const {pid,wid}=sessionScope(sid);await selectTreeContext(pid,wid,sid);}catch(error){toast(error.message);}return;}
   if(button.dataset.sessionMenu){

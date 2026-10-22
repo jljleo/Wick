@@ -198,85 +198,6 @@ h1 { font-size: 22px; font-weight: 600; letter-spacing: -.3px; margin: 0; }
   padding: 16px 12px 12px;
   border-bottom: 1px solid var(--line);
 }
-#session-project-title {
-  display: block;
-  max-width: 100%;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.workspace-anchor { position: relative; min-width: 0; }
-#workspace-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-md);
-  background: var(--white);
-  color: var(--ink);
-  font-size: 13px;
-  text-align: left;
-}
-#workspace-trigger:hover:not(:disabled) { background: var(--hover-bg); }
-#workspace-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#workspace-menu {
-  position: absolute;
-  z-index: 60;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  max-height: 260px;
-  overflow: auto;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--white);
-  box-shadow: var(--shadow-pop);
-}
-#workspace-menu button {
-  display: block;
-  width: 100%;
-  padding: 8px 9px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--ink);
-  font-size: 13px;
-  text-align: left;
-}
-#workspace-menu button small {
-  display: block;
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#workspace-menu button[aria-current="true"], #workspace-menu button:hover { background: var(--green-soft); }
-#workspace-add-existing { display: flex; align-items: center; gap: 6px; }
-#session-add {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 12px;
-  border: 1px solid #d3dfca;
-  border-radius: var(--r-md);
-  background: var(--green-soft);
-  color: var(--green);
-  font-size: 13px;
-  font-weight: 600;
-  text-align: left;
-}
-#session-add:hover:not(:disabled) { background: #dde8d2; }
 #session-search {
   width: 100%;
   min-width: 0;
@@ -289,16 +210,6 @@ h1 { font-size: 22px; font-weight: 600; letter-spacing: -.3px; margin: 0; }
   font-size: 13px;
 }
 #session-search::placeholder { color: var(--muted); }
-#session-archive-toggle {
-  border: 0;
-  background: none;
-  padding: 2px;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: left;
-}
-#session-archive-toggle:hover { color: var(--ink); }
-#session-archive-toggle[aria-pressed="true"] { color: var(--green); font-weight: 600; }
 #session-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
 .session-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px; align-items: center; margin-bottom: 2px; border-radius: var(--r-md); }
 .session-row:hover { background: var(--hover-bg); }
