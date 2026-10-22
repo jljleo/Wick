@@ -1,16 +1,15 @@
 // 界面偏好与模型供应商凭证分离，使用本机版本化存储。
 export const UI_SETTINGS_KEY = 'codelead-ui-settings-v1';
 export const DEFAULT_UI_SETTINGS = Object.freeze({
-  restoreLastProject: true, defaultIntent: 'plan', sendShortcut: 'mod-enter',
+  restoreLastProject: true, sendShortcut: 'mod-enter',
   density: 'comfortable', reduceMotion: false,
 });
-const pages = new Set(['overview', 'general', 'appearance', 'providers', 'archives', 'about']);
+const pages = new Set(['overview', 'general', 'appearance', 'providers', 'about']);
 
 export function normalizeUiSettings(value) {
   const input = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   return {
     restoreLastProject: typeof input.restoreLastProject === 'boolean' ? input.restoreLastProject : DEFAULT_UI_SETTINGS.restoreLastProject,
-    defaultIntent: ['plan', 'ask'].includes(input.defaultIntent) ? input.defaultIntent : DEFAULT_UI_SETTINGS.defaultIntent,
     sendShortcut: ['mod-enter', 'enter'].includes(input.sendShortcut) ? input.sendShortcut : DEFAULT_UI_SETTINGS.sendShortcut,
     density: ['comfortable', 'compact'].includes(input.density) ? input.density : DEFAULT_UI_SETTINGS.density,
     reduceMotion: typeof input.reduceMotion === 'boolean' ? input.reduceMotion : DEFAULT_UI_SETTINGS.reduceMotion,

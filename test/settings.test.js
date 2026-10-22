@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_UI_SETTINGS, UI_SETTINGS_KEY, nextChoiceIndex, normalizeUiSettings, loadUiSettings, saveUiSettings, shouldSendOnKeydown, showSettingsPage } from '../web/settings.js';
 
-const pageNames = ['overview', 'general', 'appearance', 'providers', 'archives', 'about'];
+const pageNames = ['overview', 'general', 'appearance', 'providers', 'about'];
 function fakeDialog() {
   const buttons = pageNames.map(page => ({
     dataset: { settingsPage: page },
@@ -15,7 +15,7 @@ function fakeDialog() {
   for (const button of buttons) button.classList.owner = button;
   const panels = pageNames.map(page => ({ dataset: { settingsPanel: page }, hidden: true }));
   const body = { scrollTop: 100 };
-  const targets = Object.fromEntries(['#settings-overview-title', '#settings-general-title', '#settings-appearance-title', '#provider-search', '#settings-archives-title', '#settings-about-title'].map(name => [name, { focused: false, focus() { this.focused = true; } }]));
+  const targets = Object.fromEntries(['#settings-overview-title', '#settings-general-title', '#settings-appearance-title', '#provider-search', '#settings-about-title'].map(name => [name, { focused: false, focus() { this.focused = true; } }]));
   return {
     buttons, panels, body, targets,
     querySelectorAll(selector) { return selector === '.settings-nav [data-settings-page]' ? buttons : panels; },
@@ -63,7 +63,7 @@ test('拒绝未知设置页面且保持原状态', () => {
 test('界面偏好默认值、保存、重启读取与恢复默认', () => {
   const storage = memoryStorage();
   assert.deepEqual(loadUiSettings(storage), DEFAULT_UI_SETTINGS);
-  const chosen = { ...DEFAULT_UI_SETTINGS, restoreLastProject: false, defaultIntent: 'ask', sendShortcut: 'enter', density: 'compact', reduceMotion: true };
+  const chosen = { ...DEFAULT_UI_SETTINGS, restoreLastProject: false, sendShortcut: 'enter', density: 'compact', reduceMotion: true };
   assert.deepEqual(saveUiSettings(storage, chosen), chosen);
   assert.deepEqual(loadUiSettings(storage), chosen);
   assert.deepEqual(JSON.parse(storage.getItem(UI_SETTINGS_KEY)), chosen);
@@ -74,9 +74,9 @@ test('损坏的本机设置或未知配置安全回退，不透传额外键', ()
   const storage = memoryStorage();
   storage.setItem(UI_SETTINGS_KEY, '{broken');
   assert.deepEqual(loadUiSettings(storage), DEFAULT_UI_SETTINGS);
-  storage.setItem(UI_SETTINGS_KEY, JSON.stringify({ restoreLastProject:'yes', defaultIntent:'invalid', sendShortcut:'bad', density:'weird', reduceMotion:1, secret:'do-not-preserve' }));
+  storage.setItem(UI_SETTINGS_KEY, JSON.stringify({ restoreLastProject:'yes', sendShortcut:'bad', density:'weird', reduceMotion:1, secret:'do-not-preserve' }));
   assert.deepEqual(loadUiSettings(storage), DEFAULT_UI_SETTINGS);
-  assert.deepEqual(normalizeUiSettings({ defaultIntent:'ask', density:'compact', extra:'test' }), { ...DEFAULT_UI_SETTINGS, defaultIntent:'ask', density:'compact' });
+  assert.deepEqual(normalizeUiSettings({ density:'compact', extra:'test' }), { ...DEFAULT_UI_SETTINGS, density:'compact' });
   const readonly = { setItem() { throw new Error('No storage'); } };
   assert.throws(() => saveUiSettings(readonly, { density:'compact' }), /No storage/);
 });

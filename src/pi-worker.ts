@@ -3,7 +3,6 @@ import { piWorkerInputSchema } from './pi-contract.ts';
 import type { PiWorkerOutput, PiPrompt } from './pi-contract.ts';
 import { UserError } from './domain.ts';
 import { authenticationFailure } from './pi-auth.ts';
-import { randomUUID } from 'node:crypto';
 
 // Electron utilityProcess and the Node integration-test host use the same validated messages.
 const port = process.parentPort;
@@ -11,7 +10,6 @@ const post = (message: PiWorkerOutput) => { if (port) port.postMessage(message);
 const controller = new AbortController();
 let started = false;
 let reply: ((value: string) => void) | null = null;
-const permissions = new Map<string, (approved: boolean) => void>();
 const finish = () => { setTimeout(() => process.exit(0), 20); };
 async function receive(raw: unknown) {
   const parsed = piWorkerInputSchema.safeParse(raw);
@@ -19,7 +17,6 @@ async function receive(raw: unknown) {
   const message = parsed.data;
   if (message.kind === 'stop') { controller.abort(); return; }
   if (message.kind === 'auth_reply') { const resolve = reply; reply = null; resolve?.(message.value); return; }
-  if (message.kind === 'permission_reply') { const resolve = permissions.get(message.requestId); permissions.delete(message.requestId); resolve?.(message.approved); return; }
   if (started) { post({ kind: 'error', message: '模型服务已经在运行任务。' }); return; }
   started = true;
   try {
@@ -54,14 +51,6 @@ async function receive(raw: unknown) {
         signal, onEvent: event => {
           post({ kind: 'event', event: { ...event, kind: event.kind } });
         },
-        askPermission: (command, cwd, permissionSignal) => new Promise<boolean>((resolve, reject) => {
-          const requestId = randomUUID();
-          const abort = () => { permissions.delete(requestId); reject(new UserError('命令审批已取消。')); };
-          if (permissionSignal.aborted) { abort(); return; }
-          permissions.set(requestId, approved => { permissionSignal.removeEventListener('abort', abort); resolve(approved); });
-          permissionSignal.addEventListener('abort', abort, { once: true });
-          post({ kind: 'permission', requestId, command, cwd });
-        }),
       });
       post({ kind: 'result', result });
     } else post({ kind: 'catalog', catalog: await piCatalog(runtime, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])) });

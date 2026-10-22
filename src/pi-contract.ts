@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { resultSchema } from './domain.ts';
+import { managerResultSchema } from './domain.ts';
 
 export const piSettingsSchema = z.object({
   version: z.literal(1), provider: z.string().trim().max(160), model: z.string().trim().max(200),
@@ -26,15 +26,13 @@ export type PiSnapshot = { settings: PiSettings; catalog: PiCatalog; locked: boo
 export type AgentState = PiSnapshot;
 const piRunBase = { cwd: z.string().min(1), prompt: z.string().max(1_000_000), runDirectory: z.string().min(1) };
 export const piRunSchema = z.discriminatedUnion('kind', [
-  z.object({ ...piRunBase, kind: z.enum(['analysis', 'review']) }).strict(),
-  z.object({ ...piRunBase, kind: z.literal('coding'), authorization: z.object({ taskId: z.uuid(), version: z.uuid() }).strict() }).strict(),
+  z.object({ ...piRunBase, kind: z.literal('manager') }).strict(),
 ]);
 export const piWorkerInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('inspect'), directory: z.string() }).strict(),
   z.object({ kind: z.literal('login'), directory: z.string(), provider: z.string(), authType: z.enum(['api_key', 'oauth']) }).strict(),
   z.object({ kind: z.literal('logout'), directory: z.string(), provider: z.string().min(1).max(160) }).strict(),
   z.object({ kind: z.literal('auth_reply'), value: z.string().max(16000) }).strict(),
-  z.object({ kind: z.literal('permission_reply'), requestId: z.uuid(), approved: z.boolean() }).strict(),
   z.object({ kind: z.literal('run'), directory: z.string(), settings: piSettingsSchema, request: piRunSchema }).strict(),
   z.object({ kind: z.literal('stop') }).strict(),
 ]);
@@ -43,9 +41,8 @@ export const piWorkerOutputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('catalog'), catalog: piCatalogSchema }),
   z.object({ kind: z.literal('auth'), message: z.string(), url: z.string().nullable(), code: z.string().nullable() }),
   z.object({ kind: z.literal('prompt'), prompt: piPromptSchema.nullable() }),
-  z.object({ kind: z.literal('permission'), requestId: z.uuid(), command: z.string().max(16000), cwd: z.string().max(4000) }),
   z.object({ kind: z.literal('event'), event: z.object({ kind: z.enum(['status', 'message', 'command', 'change', 'error']), text: z.string(), exitCode: z.number().nullable() }) }),
-  z.object({ kind: z.literal('result'), result: resultSchema.nullable() }),
+  z.object({ kind: z.literal('result'), result: managerResultSchema.nullable() }),
   z.object({ kind: z.literal('done') }),
   z.object({ kind: z.literal('error'), message: z.string() }),
 ]);

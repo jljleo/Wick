@@ -1,29 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.ts';
 import { Workbench } from '../src/workbench.ts';
-import { resultSchema } from '../src/domain.ts';
-import type { Agent, AgentRequest } from '../src/domain.ts';
-import { git, snapshot, safeFile, verifyEvidence } from '../src/repository.ts';
-import { extractDocument } from '../src/documents.ts';
-
-const answer = resultSchema.parse({ kind: 'answer', title: '规则', message: '成年人可用', questions: [], plan: null,
-  evidence: [{ path: 'rule.js', startLine: 1, endLine: 1, quote: 'age >= 18', claim: '成年人可用' }],
-  findings: [], checks: [], diagram: { nodes: [], edges: [] } });
-const plan = resultSchema.parse({ ...answer, kind: 'plan', plan: { goal: '添加校验', scope: ['年龄校验'],
-  steps: [{ title: '实现', detail: '验证年龄' }], acceptance: ['拒绝无效年龄'], risks: [] } });
-const review = resultSchema.parse({ ...answer, kind: 'review', message: '需人工确认', checks: [{ criterion: '拒绝无效年龄', status: 'pending', evidence: '未验证' }] });
+import { projectId } from '../src/domain.ts';
+import type { Agent } from '../src/domain.ts';
 
 async function fixture(agent: Agent) {
   const root = await mkdtemp(join(tmpdir(), 'codelead-test-'));
   const repo = join(root, 'repo');
-  const { mkdir } = await import('node:fs/promises');
   await mkdir(repo);
-  await git(repo, ['init', '-q']);
-  await writeFile(join(repo, 'rule.js'), 'export const eligible = age => age >= 18;\n');
   const db = join(root, 'data', 'state.sqlite');
   const store = new Store(db);
   const lead = new Workbench({ store, agent, directory: join(root, 'data') });
@@ -31,143 +19,110 @@ async function fixture(agent: Agent) {
   return { root, repo, db, store, lead, project, async close() { await lead.shutdown(); store.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
-test('business answer is source-checked, persists after reopening, and memory needs confirmation', async () => {
-  const f = await fixture({ async run() { return answer; } });
+test('manager 对话：发送后落库用户消息，完成后落库回复，重开仍在', async () => {
+  let seenPrompt = '';
+  const f = await fixture({ async run(request) {
+    seenPrompt = request.prompt;
+    request.onEvent({ kind: 'message', text: '部分', exitCode: null });
+    return { text: '这是 manager 的回复。' };
+  } });
   try {
-    await f.lead.analyze({ id: f.project.id, text: '规则是什么', intent: 'ask' }); await f.lead.wait(f.project.id);
-    const p = f.lead.inspect(f.project.id);
-    assert.equal(p.messages.at(-1)?.evidence[0]?.verification, 'verified');
-    assert.equal(p.memory[0]?.status, 'candidate');
-    assert.ok(p.memory[0]); await f.lead.confirmMemory(p.id, p.memory[0].id);
-    const reopened = new Store(f.db);
-    assert.equal(reopened.get(p.id).memory[0]?.status, 'confirmed'); reopened.close();
-    await writeFile(join(f.repo, 'rule.js'), 'export const eligible = age => age >= 21;\n');
-    await f.lead.analyze({ id: p.id, text: '再检查', intent: 'ask' }); await f.lead.wait(p.id);
-    assert.equal(f.lead.inspect(p.id).memory[0]?.status, 'stale');
-    assert.equal(f.lead.inspect(p.id).messages.at(-1)?.evidence[0]?.verification, 'unverified');
-  } finally { await f.close(); }
-});
-test('stale plan cannot authorize coding; repeated execution cannot start another run', async () => {
-  let calls = 0;
-  const f = await fixture({ async run(request) { calls++; return request.kind === 'analysis' ? plan : request.kind === 'review' ? review : null; } });
-  try {
-    await f.lead.analyze({ id: f.project.id, text: '添加校验', intent: 'plan' }); await f.lead.wait(f.project.id);
-    const task = f.lead.inspect(f.project.id).tasks[0]; assert.ok(task);
-    await writeFile(join(f.repo, 'extra.txt'), 'new untracked content');
-    await assert.rejects(f.lead.execute({ id: f.project.id, task: task.id, version: task.version }), /仓库.*变化/);
-    assert.equal(calls, 1);
-    await rm(join(f.repo, 'extra.txt'));
-    const results = await Promise.allSettled([f.lead.execute({ id: f.project.id, task: task.id, version: task.version }), f.lead.execute({ id: f.project.id, task: task.id, version: task.version })]);
-    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    const run = f.lead.sendMessage({ id: f.project.id, text: '介绍一下这个项目' });
+    assert.equal(f.lead.projectBusy(f.project.id), true);
+    assert.ok(f.lead.isBusy());
     await f.lead.wait(f.project.id);
-    assert.equal(calls, 3);
-    assert.equal(f.lead.inspect(f.project.id).tasks[0]?.status, 'needs_review');
-    await assert.rejects(f.lead.execute({ id: f.project.id, task: task.id, version: task.version }), /已执行/);
-    await f.lead.accept(f.project.id, task.id);
-    assert.equal(f.lead.inspect(f.project.id).tasks[0]?.status, 'accepted');
-  } finally { await f.close(); }
-});
-test('one running task blocks new analysis; cancellation waits for runner exit', async () => {
-  let calls = 0;
-  const f = await fixture({ async run(request) {
-    calls++;
-    await new Promise<void>(resolve => request.signal.addEventListener('abort', () => resolve(), { once: true }));
-    throw new Error('cancelled');
-  } });
-  try {
-    await f.lead.analyze({ id: f.project.id, text: '分析', intent: 'ask' });
-    await assert.rejects(f.lead.analyze({ id: f.project.id, text: '再次分析', intent: 'ask' }), /正在执行/);
-    f.lead.cancel(f.project.id); await f.lead.wait(f.project.id);
-    assert.equal(calls, 1);
-    assert.equal(f.lead.inspect(f.project.id).runs.at(-1)?.status, 'cancelled');
-  } finally { await f.close(); }
-});
-test('approved delivery bounds automatic fixes and never converts failed review to acceptance', async () => {
-  let coding = 0;
-  let reviews = 0;
-  const f = await fixture({ async run(request) {
-    if (request.kind === 'analysis') return plan;
-    if (request.kind === 'coding') { coding++; return null; }
-    reviews++;
-    return { ...review, checks: [{ criterion: '拒绝无效年龄', status: 'fail', evidence: '仍未实现' }] };
-  } });
-  try {
-    await f.lead.analyze({ id: f.project.id, text: '计划', intent: 'plan' }); await f.lead.wait(f.project.id);
-    const task = f.lead.inspect(f.project.id).tasks[0]; assert.ok(task);
-    await f.lead.execute({ id: f.project.id, task: task.id, version: task.version }); await f.lead.wait(f.project.id);
-    assert.equal(coding, 3); assert.equal(reviews, 3);
-    assert.equal(f.lead.inspect(f.project.id).tasks[0]?.repairs, 2);
-    assert.equal(f.lead.inspect(f.project.id).tasks[0]?.status, 'needs_review');
-    assert.equal(f.lead.inspect(f.project.id).tasks[0]?.review?.checks[0]?.status, 'fail');
-  } finally { await f.close(); }
-});
-test('startup marks unfinished execution interrupted and never starts another coding run', async () => {
-  let calls = 0;
-  const f = await fixture({ async run() { calls++; return plan; } });
-  try {
-    await f.lead.analyze({ id: f.project.id, text: '计划', intent: 'plan' }); await f.lead.wait(f.project.id);
-    f.store.update(f.project.id, project => { const run = project.runs[0]; assert.ok(run); run.status = 'running'; run.pid = null; });
-    await f.lead.recover();
-    assert.equal(f.lead.inspect(f.project.id).runs[0]?.status, 'interrupted');
-    assert.equal(calls, 1);
-  } finally { await f.close(); }
-});
-test('source reader rejects traversal, secret files, and symlinks outside repository', async () => {
-  const f = await fixture({ async run() { return answer; } });
-  try {
-    await writeFile(join(f.root, 'outside'), 'private'); await symlink(join(f.root, 'outside'), join(f.repo, 'link'));
-    await writeFile(join(f.repo, '.env'), 'secret');
-    await assert.rejects(safeFile(f.repo, '../outside'));
-    await assert.rejects(safeFile(f.repo, 'link'));
-    await assert.rejects(safeFile(f.repo, '.env'));
-    const evidence = await verifyEvidence(f.project, { ...answer, evidence: [{ ...answer.evidence[0]!, quote: 'invented quote' }] }, 'version');
-    assert.equal(evidence[0]?.verification, 'unverified');
-  } finally { await f.close(); }
-});
-test('snapshot detects tracked and untracked content changes and attachment extraction is explicit', async () => {
-  const f = await fixture({ async run() { return answer; } });
-  try {
-    const before = await snapshot(f.repo);
-    await writeFile(join(f.repo, 'rule.js'), 'changed'); assert.notEqual(await snapshot(f.repo), before);
-    const doc = await extractDocument('prd.md', Buffer.from('# 需求\n只允许成年人'), join(f.root, 'imports'));
-    assert.match(doc.text, /成年人/);
-    await assert.rejects(extractDocument('scan.exe', Buffer.from('bad'), f.root), /支持/);
-    await assert.rejects(extractDocument('empty.md', Buffer.alloc(0), f.root), /不能为空/);
-    assert.match(await readFile(join(f.repo, 'rule.js'), 'utf8'), /changed/);
+    assert.equal(f.lead.projectBusy(f.project.id), false);
+    const detail = f.lead.inspect(f.project.id);
+    assert.deepEqual(detail.messages.map(m => m.role), ['user', 'assistant']);
+    assert.equal(detail.messages[1]?.text, '这是 manager 的回复。');
+    assert.ok(seenPrompt.includes('介绍一下这个项目'));
+    assert.ok(seenPrompt.includes('manager'));
+    const events = f.lead.events(f.project.id, 0);
+    assert.ok(events.some(e => e.kind === 'message' && e.runId === run.id));
+    const reopened = new Store(f.db);
+    assert.equal(reopened.messages(f.project.id).length, 2);
+    reopened.close();
   } finally { await f.close(); }
 });
 
-test('BUG-0017: external edits before automatic repair block the next coding call and review records its actual snapshot',async()=>{
-  const {writeFileSync}=await import('node:fs');
-  let codingCalls=0,reviewSnapshot='',injected=false;
-  const f=await fixture({async run(request){
-    if(request.kind==='analysis')return plan;
-    if(request.kind==='coding'){
-      codingCalls++;
-      await writeFile(join(request.cwd,'rule.js'),'export const eligible = age => age >= 21;\n');
-      reviewSnapshot=await snapshot(request.cwd);return null;
-    }
-    return resultSchema.parse({...review,checks:[{criterion:'年龄规则',status:'fail',evidence:'需要修复'}]});
-  }});
-  const update=f.store.updateScoped.bind(f.store);
-  f.store.updateScoped=(id,sid,change)=>{
-    const view=update(id,sid,change);
-    if(!injected&&view.runs.at(-1)?.phase==='review'&&view.runs.at(-1)?.status==='succeeded'){
-      injected=true;writeFileSync(join(f.repo,'rule.js'),'external edit before repair\n');
-    }
-    return view;
-  };
-  try{
-    await f.lead.analyze({id:f.project.id,text:'计划',intent:'plan'});await f.lead.wait(f.project.id);
-    const task=f.lead.inspect(f.project.id).tasks[0];assert.ok(task);
-    await f.lead.execute({id:f.project.id,task:task.id,version:task.version});await f.lead.wait(f.project.id);
-    const current=f.lead.inspect(f.project.id);
-    assert.equal(injected,true);assert.equal(codingCalls,1);
-    assert.equal(current.tasks[0]?.status,'failed');
-    assert.match(current.tasks[0]?.error??'',/内容已经变化/);
-    assert.equal(await readFile(join(f.repo,'rule.js'),'utf8'),'external edit before repair\n');
-    assert.equal(current.runs.find(r=>r.phase==='review')?.binding?.snapshot,reviewSnapshot);
-    assert.equal(current.runs[0]?.intent,'plan');
-    assert.equal(current.runs[0]?.binding?.workspaceId,current.workspace.id);
-  }finally{await f.close();}
+test('manager 忙时拒绝并发发送，项目之间互不影响', async () => {
+  let release: (value: { text: string }) => void;
+  const f = await fixture({ async run(request) {
+    request.signal.throwIfAborted();
+    return new Promise(resolve => { release = resolve; });
+  } });
+  try {
+    f.lead.sendMessage({ id: f.project.id, text: '第一条' });
+    assert.throws(() => f.lead.sendMessage({ id: f.project.id, text: '第二条' }), /正在处理/);
+    const other = await f.lead.addProject({ path: f.root });
+    assert.equal(f.lead.projectBusy(other.id), false);
+    release!({ text: '完成' });
+    await f.lead.wait(f.project.id);
+    f.lead.sendMessage({ id: f.project.id, text: '第二条' });
+    await new Promise(r => setImmediate(r)); // 等待新一轮 agent.run 同步登记 release
+    release!({ text: '又完成' });
+    await f.lead.wait(f.project.id);
+    assert.equal(f.lead.inspect(f.project.id).messages.filter(m => m.role === 'assistant').length, 2);
+  } finally { await f.close(); }
+});
+
+test('停止运行：记录中断并允许再次发送', async () => {
+  const f = await fixture({ async run(request) {
+    request.signal.throwIfAborted();
+    await new Promise((resolve, reject) => request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+    return null;
+  } });
+  try {
+    f.lead.sendMessage({ id: f.project.id, text: '长任务' });
+    f.lead.cancel(f.project.id);
+    await f.lead.wait(f.project.id);
+    const detail = f.lead.inspect(f.project.id);
+    assert.equal(detail.busy, false);
+    assert.ok(detail.messages.some(m => m.role === 'system'));
+    assert.throws(() => f.lead.cancel(f.project.id), /没有可停止的运行/);
+  } finally { await f.close(); }
+});
+
+test('agent 失败产生系统消息，运行标记失败', async () => {
+  const f = await fixture({ async run() { throw new Error('模型额度不足'); } });
+  try {
+    f.lead.sendMessage({ id: f.project.id, text: '你好' });
+    await f.lead.wait(f.project.id);
+    const detail = f.lead.inspect(f.project.id);
+    assert.equal(detail.messages.at(-1)?.role, 'system');
+    assert.match(detail.messages.at(-1)?.text ?? '', /模型额度不足/);
+  } finally { await f.close(); }
+});
+
+test('重复目录与忙时删除被拒绝；删除移除消息与事件', async () => {
+  const f = await fixture({ async run() { return { text: 'ok' }; } });
+  try {
+    await assert.rejects(f.lead.addProject({ path: f.repo }), /已经添加/);
+    f.lead.sendMessage({ id: f.project.id, text: 'hi' });
+    await f.lead.wait(f.project.id);
+    f.lead.deleteProject(f.project.id);
+    assert.equal(f.lead.list().length, 0);
+    const reopened = new Store(f.db);
+    assert.equal(reopened.list().length, 0);
+    reopened.close();
+  } finally { await f.close(); }
+});
+
+test('旧版数据库整库重建为新架构，不迁移旧数据', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-wipe-'));
+  const db = join(root, 'state.sqlite');
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    const legacy = new DatabaseSync(db);
+    legacy.exec(`CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,data TEXT NOT NULL);
+      CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,project_id TEXT NOT NULL,run_id TEXT NOT NULL,at TEXT NOT NULL,data TEXT NOT NULL);
+      PRAGMA user_version=2;`);
+    legacy.prepare('INSERT INTO projects VALUES(?,?,?)').run('9b1d9f24-6d2f-4f8e-9c3a-2f5b8a1c0d11', '/tmp/legacy', '{}');
+    legacy.close();
+    const store = new Store(db);
+    assert.equal(store.list().length, 0);
+    store.add({ id: projectId.parse('9b1d9f24-6d2f-4f8e-9c3a-2f5b8a1c0d22'), path: root, name: 'new', createdAt: new Date().toISOString() });
+    assert.equal(store.list().length, 1);
+    store.close();
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

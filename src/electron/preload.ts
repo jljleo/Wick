@@ -2,13 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { CodeLeadApi, BridgeResult } from './contract.ts';
 
 type Channel =
-  | 'project:delete' | 'session:delete' | 'workspace:destination' | 'workspace:create'
-  | 'workspace:rename' | 'workspace:capability'
-  | 'status:get' | 'project:choose' | 'project:add' | 'project:get'
-  | 'workspace:choose' | 'workspace:add' | 'workspace:list' | 'workspace:status' | 'workspace:get'
-  | 'session:list' | 'session:new' | 'session:rename' | 'session:model' | 'session:visit' | 'session:archive'
-  | 'events:get' | 'source:get' | 'analysis:start' | 'task:execute' | 'task:accept'
-  | 'memory:confirm' | 'document:import' | 'run:cancel'
+  | 'projects:list' | 'project:get' | 'project:choose' | 'project:add' | 'project:delete'
+  | 'manager:send' | 'manager:cancel' | 'events:get'
   | 'agent:get' | 'agent:model' | 'providers:refresh' | 'providers:connect' | 'providers:reply' | 'providers:cancel' | 'providers:open' | 'providers:dismiss' | 'providers:disconnect';
 
 async function call<T>(channel: Channel, input?: unknown): Promise<T> {
@@ -19,7 +14,14 @@ async function call<T>(channel: Channel, input?: unknown): Promise<T> {
 }
 
 const api: CodeLeadApi = {
-  getStatus: () => call('status:get'),
+  getProjects: () => call('projects:list'),
+  getProject: id => call('project:get', { id }),
+  chooseProjectDirectory: () => call('project:choose'),
+  addProject: input => call('project:add', input),
+  deleteProject: input => call('project:delete', input),
+  sendManagerMessage: input => call('manager:send', input),
+  cancelManagerRun: input => call('manager:cancel', input),
+  getEvents: input => call('events:get', input),
   getAgentState: () => call('agent:get'),
   selectModel: input => call('agent:model', input),
   refreshProviders: () => call('providers:refresh'),
@@ -29,34 +31,6 @@ const api: CodeLeadApi = {
   dismissProviderAuth: () => call('providers:dismiss'),
   disconnectProvider: provider => call('providers:disconnect', { provider }),
   openProviderAuth: provider => call('providers:open', { provider }),
-  deleteProject:id=>call('project:delete',{id}),
-  deleteSession:input=>call('session:delete',input),
-  chooseWorktreePath:()=>call('workspace:destination'),
-  workspaceCapability:(id,workspaceId)=>call('workspace:capability',{id,workspaceId}),
-  createWorkspace:input=>call('workspace:create',input),
-  chooseProject: () => call('project:choose'),
-  addProject: input => call('project:add', input),
-  getProject: (id,sessionId) => call('project:get', { id,sessionId }),
-  listWorkspaces:id=>call('workspace:list',{id}),
-  getWorkspace:(id,workspaceId)=>call('workspace:get',{id,workspaceId}),
-  renameWorkspace:input=>call('workspace:rename',input),
-  workspaceStatus:(id,workspaceId)=>call('workspace:status',{id,workspaceId}),
-  chooseWorkspace:()=>call('workspace:choose'),
-  addWorkspace:input=>call('workspace:add',input),
-  listSessions:(id,workspaceId)=>call('session:list',{id,workspaceId}),
-  newSession:input=>call('session:new',input),
-  renameSession:input=>call('session:rename',input),
-  setSessionModel:input=>call('session:model',input),
-  visitSession:input=>call('session:visit',input),
-  archiveSession:input=>call('session:archive',input),
-  getEvents: (id,after,sessionId) => call('events:get',{id,after,sessionId}),
-  getSource: input => call('source:get', input),
-  analyze: input => call('analysis:start', input),
-  executeTask: input => call('task:execute', input),
-  acceptTask: input => call('task:accept', input),
-  confirmMemory: input => call('memory:confirm', input),
-  importDocument: id => call('document:import', { id }),
-  cancelRun: (id,sessionId,runId) => call('run:cancel', { id,sessionId,runId }),
 };
 
 contextBridge.exposeInMainWorld('codelead', api);

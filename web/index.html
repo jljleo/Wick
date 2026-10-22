@@ -2,8 +2,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#182826"><meta name="description" content="CodeLead 本地软件交付工作台">
-  <title>CodeLead · 从需求到交付</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css">
+  <meta name="theme-color" content="#182826"><meta name="description" content="CodeLead 本机 AI agent 集群面板">
+  <title>CodeLead · AI agent 集群</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <aside class="sidebar">
@@ -11,44 +11,40 @@
     <button id="project-home" class="rail-entry" type="button" aria-label="项目" title="项目" aria-current="page"><span data-icon="folder" aria-hidden="true"></span></button>
     <div class="sidebar-bottom"><button id="open-settings" class="settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settings-dialog"><span data-icon="settings" aria-hidden="true"></span></button></div>
   </aside>
-  <aside id="session-sidebar" aria-label="项目工作区任务树">
-    <div class="session-sidebar-head"><div class="tree-heading"><strong>项目</strong><div><button id="tree-expand-all" class="icon-button" type="button" aria-label="全部展开" title="全部展开"><span data-icon="unfoldVertical" aria-hidden="true"></span></button><button id="tree-collapse-all" class="icon-button" type="button" aria-label="全部折叠" title="全部折叠"><span data-icon="foldVertical" aria-hidden="true"></span></button><button id="add-project" class="icon-button" type="button" aria-label="添加本地项目" title="添加本地项目"><span data-icon="plus" aria-hidden="true"></span></button></div></div>
-      <input id="session-search" type="search" placeholder="搜索所有项目的任务" aria-label="搜索所有项目的任务" autocomplete="off">
+  <div class="app-main">
+    <header class="topbar">
+      <button id="project-switcher" class="project-switcher" type="button" aria-haspopup="true" aria-expanded="false" aria-label="切换或添加项目">
+        <strong id="project-switcher-name">尚未选择项目</strong><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span>
+      </button>
+      <div id="project-menu" class="project-menu" popover="auto" role="menu" aria-label="项目列表"></div>
+    </header>
+    <div class="app-body">
+      <main id="agent-area" aria-label="agent 任务面板">
+        <div class="agent-empty" id="agent-empty">
+          <strong>agent 工作区</strong>
+          <p>在底部对话框向 manager 描述需求；拆解出的任务会以方块形式出现在这里。</p>
+        </div>
+        <div id="agent-grid" class="agent-grid" hidden></div>
+      </main>
+      <aside id="manager-panel" aria-label="manager 对话">
+        <div class="manager-heading"><strong>manager</strong><span id="manager-state" class="manager-state"></span></div>
+        <div id="manager-messages" class="manager-messages" aria-live="polite"></div>
+      </aside>
     </div>
-    <div id="session-list" role="tree" aria-label="项目工作区任务"></div>
-    <div class="session-sidebar-foot"><button id="workspace-info" type="button" disabled aria-label="查看当前工作区 Git 详情"><strong id="workspace-footer-name">暂无工作区</strong><small id="workspace-footer-git">选择任务后显示 Git 状态</small></button></div>
-  </aside>
-  <div id="tree-actions" class="session-row-actions" popover="auto" aria-label="导航操作"></div>
-  <main>
-    <header class="topbar"><div class="breadcrumb"><strong id="project-name">尚未选择项目</strong><span>/</span><span id="breadcrumb-workspace">工作区</span><span>/</span><strong id="session-name">任务</strong></div><button id="upload" class="text-button" hidden><span data-icon="upload" aria-hidden="true"></span> 导入 PRD</button></header>
-    <div id="app-error" class="app-error" role="alert" hidden></div>
-    <div id="project-strip" class="project-strip"></div>
-    <nav id="navigation" class="main-tabs" aria-label="任务与项目内容">
-      <button class="nav-item active" data-view="workspace">对话</button>
-      <button class="nav-item" data-view="delivery">交付与审查 <b id="task-count">0</b></button>
-      <button class="nav-item" data-view="knowledge">项目知识 <b id="memory-count">0</b></button>
-    </nav>
-    <section id="workspace-view" class="workspace-layout">
-      <div class="conversation-panel panel">
-        <div id="conversation" class="conversation" aria-live="polite"></div>
-        <div id="running" class="running" hidden><span class="spinner"></span><span id="running-label">正在理解项目…</span><button id="cancel" class="text-button">停止执行</button></div>
-        <p id="other-session-running" class="other-session-running" role="status" hidden></p>
-        <form id="chat-form" class="composer"><div class="intent-switch" role="group" aria-label="对话意图"><button type="button" class="selected" data-intent="plan"><span data-icon="chat" aria-hidden="true"></span> 讨论需求</button><button type="button" data-intent="ask"><span data-icon="search" aria-hidden="true"></span> 了解项目</button></div><textarea id="message" rows="3" maxlength="20000" placeholder="描述你想做的改动，或者需要理清的问题…" aria-label="需求或问题"></textarea><div class="composer-footer"><div class="agent-controls"><div class="model-picker" id="model-picker"><button id="model-trigger" class="model-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><strong id="model-trigger-label">选择模型</strong><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="model-popover" class="model-popover" role="dialog" aria-label="选择模型" hidden><label class="model-search"><span data-icon="search" aria-hidden="true"></span><input id="model-search" type="search" placeholder="搜索模型" autocomplete="off"></label><div id="model-list" class="model-list"></div><button id="manage-providers" class="model-manage" type="button">模型设置 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></div><div class="thinking-picker" id="thinking-picker"><button id="thinking-trigger" class="thinking-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="thinking-label">思考</span><span id="thinking-trigger-value">Medium</span><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="thinking-popover" class="thinking-popover" role="dialog" aria-label="选择思考等级" hidden><div class="thinking-heading">思考等级</div><div id="thinking-list" class="thinking-list"></div></div></div></div><button id="send" class="button primary" type="submit">发送 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></form>
-      </div>
-      <div id="plan-preview" hidden></div>
-    </section>
-    <section id="delivery-view" hidden><div id="tasks"></div><div class="panel event-panel"><div class="panel-heading">执行记录</div><div id="events"></div></div></section>
-    <section id="knowledge-view" hidden><div class="panel knowledge-documents"><div class="panel-heading">项目资料 <span id="document-count">0</span></div><div id="documents"></div></div><div id="memories" class="memory-grid"></div></section>
-  </main>
-  <dialog id="worktree-dialog" aria-labelledby="worktree-title">
-    <div class="source-heading"><h2 id="worktree-title">新建副本工作区</h2><button id="worktree-close" class="icon-button" type="button" aria-label="关闭"><span data-icon="close" aria-hidden="true"></span></button></div>
-    <form id="worktree-form" class="worktree-form"><label for="worktree-branch">新分支名称</label><input id="worktree-branch" required maxlength="200" placeholder="codex/my-feature"><button id="worktree-path" class="text-button" type="button"><span data-icon="folder" aria-hidden="true"></span> 更改保存目录…</button><code id="worktree-destination">自动创建到应用工作区目录</code><p>从当前工作区 HEAD 创建新分支和独立目录。已有未提交改动保留在原目录。</p><div id="worktree-error" role="alert" hidden></div><button class="button primary" type="submit">创建工作区</button></form>
-  </dialog>
-  <dialog id="workspace-info-dialog" aria-labelledby="workspace-info-title">
-    <div class="source-heading"><h2 id="workspace-info-title">工作区 Git 状态</h2><button id="workspace-info-close" class="icon-button" type="button" aria-label="关闭 Git 状态"><span data-icon="close" aria-hidden="true"></span></button></div>
-    <div id="workspace-info-content" class="workspace-info-content"></div>
-    <form id="workspace-name-form" class="workspace-info-content"><label for="workspace-name-input">工作区名称</label><input id="workspace-name-input" required maxlength="120"><button class="text-button" type="submit"><span data-icon="check" aria-hidden="true"></span> 保存名称</button><span id="workspace-name-error" role="alert" hidden></span></form>
-  </dialog>
+    <footer class="composer-bar">
+      <div id="running" class="running" hidden><span class="spinner"></span><span id="running-label">manager 正在处理…</span><button id="cancel" class="text-button">停止</button></div>
+      <form id="chat-form" class="composer">
+        <textarea id="message" rows="3" maxlength="20000" placeholder="向 manager 描述需求或提问…" aria-label="需求或问题"></textarea>
+        <div class="composer-footer">
+          <div class="agent-controls">
+            <div class="model-picker" id="model-picker"><button id="model-trigger" class="model-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><strong id="model-trigger-label">选择模型</strong><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="model-popover" class="model-popover" role="dialog" aria-label="选择模型" hidden><label class="model-search"><span data-icon="search" aria-hidden="true"></span><input id="model-search" type="search" placeholder="搜索模型" autocomplete="off"></label><div id="model-list" class="model-list"></div><button id="manage-providers" class="model-manage" type="button">模型设置 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></div>
+            <div class="thinking-picker" id="thinking-picker"><button id="thinking-trigger" class="thinking-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="thinking-label">思考</span><span id="thinking-trigger-value">Medium</span><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="thinking-popover" class="thinking-popover" role="dialog" aria-label="选择思考等级" hidden><div class="thinking-heading">思考等级</div><div id="thinking-list" class="thinking-list"></div></div></div>
+          </div>
+          <button id="send" class="button primary" type="submit">发送 <span data-icon="arrowUpRight" aria-hidden="true"></span></button>
+        </div>
+      </form>
+    </footer>
+  </div>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <header class="settings-header"><h2 id="settings-title">设置</h2><button id="close-settings" class="icon-button" type="button" aria-label="关闭设置"><span data-icon="close" aria-hidden="true"></span></button></header>
     <div class="settings-layout">
@@ -60,7 +56,6 @@
         <div class="settings-nav-label">模型与账号</div>
         <button type="button" data-settings-page="providers" aria-controls="settings-providers">模型供应商</button>
         <div class="settings-nav-label">其他</div>
-        <button type="button" data-settings-page="archives" aria-controls="settings-archives">归档任务</button>
         <button type="button" data-settings-page="about" aria-controls="settings-about">关于 CodeLead</button>
       </nav>
       <div class="settings-body">
@@ -69,20 +64,18 @@
           <h3 id="settings-overview-title" tabindex="-1">设置概览</h3>
           <p class="settings-intro">管理本机应用设置，与当前选择的项目无关。</p>
           <div class="settings-entry-list">
-            <button class="settings-entry" type="button" data-settings-page="general" aria-controls="settings-general"><span><strong>通用</strong><small>项目恢复、对话模式与发送快捷键</small></span><span data-icon="arrowRight" aria-hidden="true"></span></button>
+            <button class="settings-entry" type="button" data-settings-page="general" aria-controls="settings-general"><span><strong>通用</strong><small>项目恢复与发送快捷键</small></span><span data-icon="arrowRight" aria-hidden="true"></span></button>
             <button class="settings-entry" type="button" data-settings-page="appearance" aria-controls="settings-appearance"><span><strong>外观与动效</strong><small>布局密度与减少动画</small></span><span data-icon="arrowRight" aria-hidden="true"></span></button>
             <button class="settings-entry" type="button" data-settings-page="providers" aria-controls="settings-providers"><span><strong>模型供应商</strong><small id="connected-provider-count">管理账号连接与 API Key</small></span><span data-icon="arrowRight" aria-hidden="true"></span></button>
             <button class="settings-entry" type="button" data-settings-page="about" aria-controls="settings-about"><span><strong>关于 CodeLead</strong><small>了解应用、数据位置与执行权限</small></span><span data-icon="arrowRight" aria-hidden="true"></span></button>
           </div>
         </section>
-        <section id="settings-archives" class="settings-page" data-settings-panel="archives" aria-labelledby="settings-archives-title" hidden><h3 id="settings-archives-title" tabindex="-1">归档任务</h3><p class="settings-intro">按项目与工作区查看、恢复或删除归档任务。</p><div id="archived-tasks"></div></section>
         <section id="settings-general" class="settings-page" data-settings-panel="general" aria-labelledby="settings-general-title" hidden>
           <h3 id="settings-general-title" tabindex="-1">通用</h3>
           <p class="settings-intro">设置保存在本机，下次启动仍然生效。</p>
           <div class="settings-options">
             <div class="settings-option"><div><label for="setting-restore-project">恢复上次项目</label><small>重新启动时回到上一次选择的项目；关闭后默认使用列表中的第一个项目。</small></div><input id="setting-restore-project" data-ui-setting="restoreLastProject" type="checkbox"></div>
-            <div class="settings-option"><div><span class="settings-option-title" id="setting-default-intent-label">默认对话模式</span><small>启动工作台时默认选择的对话类型。</small></div><div class="settings-choice"><select id="setting-default-intent" data-ui-setting="defaultIntent" hidden><option value="plan">讨论需求</option><option value="ask">了解项目</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-default-intent-label setting-default-intent-value"><span id="setting-default-intent-value" class="settings-choice-value">讨论需求</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
-            <div class="settings-option"><div><label for="default-model-select">新任务默认模型</label><small>发起新会话时使用的模型，发起前仍可在输入区临时调整。</small></div><select id="default-model-select"></select></div>
+            <div class="settings-option"><div><label for="default-model-select">默认模型</label><small>manager 与后续 worker agent 使用的模型。</small></div><select id="default-model-select"></select></div>
             <div class="settings-option"><div><label for="default-thinking-select">默认思考等级</label><small>按模型支持情况提供可选项。</small></div><select id="default-thinking-select"></select></div>
             <div class="settings-option"><div><span class="settings-option-title" id="setting-send-shortcut-label">消息发送快捷键</span><small>选择 Enter 发送时，可用 Shift+Enter 换行；始终支持 ⌘/Ctrl+Enter。</small></div><div class="settings-choice"><select id="setting-send-shortcut" data-ui-setting="sendShortcut" hidden><option value="mod-enter">⌘/Ctrl + Enter</option><option value="enter">Enter</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-send-shortcut-label setting-send-shortcut-value"><span id="setting-send-shortcut-value" class="settings-choice-value">⌘/Ctrl + Enter</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
           </div>
@@ -93,7 +86,7 @@
           <h3 id="settings-appearance-title" tabindex="-1">外观与动效</h3>
           <p class="settings-intro">调整界面信息密度及动画偏好。</p>
           <div class="settings-options">
-            <div class="settings-option"><div><span class="settings-option-title" id="setting-density-label">界面密度</span><small>调整项目列表、对话与设置列表的间距。</small></div><div class="settings-choice"><select id="setting-density" data-ui-setting="density" hidden><option value="comfortable">标准</option><option value="compact">紧凑</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-density-label setting-density-value"><span id="setting-density-value" class="settings-choice-value">标准</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
+            <div class="settings-option"><div><span class="settings-option-title" id="setting-density-label">界面密度</span><small>调整对话与设置列表的间距。</small></div><div class="settings-choice"><select id="setting-density" data-ui-setting="density" hidden><option value="comfortable">标准</option><option value="compact">紧凑</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-density-label setting-density-value"><span id="setting-density-value" class="settings-choice-value">标准</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
             <div class="settings-option"><div><label for="setting-reduce-motion">减少界面动画</label><small>始终减少过渡与弹出动画；关闭时仍遵循系统的减少动态效果设置。</small></div><input id="setting-reduce-motion" data-ui-setting="reduceMotion" type="checkbox"></div>
           </div>
         </section>
@@ -118,20 +111,18 @@
         </section>
         <section id="settings-about" class="settings-page" data-settings-panel="about" aria-labelledby="settings-about-title" hidden>
           <h3 id="settings-about-title" tabindex="-1">关于 CodeLead</h3>
-          <p class="settings-intro">用于需求分析、Agent 编码与交付审查的本地桌面工作台。</p>
+          <p class="settings-intro">本机 AI agent 集群面板：你只对 manager 说话，由它拆解需求并调度并行 worker agent 完成工作。</p>
           <dl class="settings-facts">
-            <div><dt>项目与数据</dt><dd>仓库保留在原目录，项目记录与认证配置保存在本机应用数据目录。</dd></div>
+            <div><dt>项目与数据</dt><dd>项目绑定本机目录，对话与任务记录保存在本机应用数据目录。</dd></div>
             <div><dt>模型连接</dt><dd>模型服务需要网络连接。仅已连接的供应商会出现在模型选择器中。</dd></div>
-            <div><dt>执行权限</dt><dd>编码前须批准计划；终端命令逐条授权，并以当前用户权限运行。</dd></div>
+            <div><dt>执行权限</dt><dd>worker 改代码与运行命令前会逐项请求授权；命令以当前用户权限运行。</dd></div>
           </dl>
         </section>
       </div>
     </div>
   </dialog>
   <dialog id="provider-action-dialog" class="provider-action-dialog" aria-labelledby="provider-action-title" aria-describedby="provider-action-description"><div id="provider-action-content"></div></dialog>
-  <dialog id="project-dialog"><form id="project-form"><h2>添加项目</h2><label>项目目录</label><button type="button" id="choose-repo" class="text-button"><span data-icon="folder" aria-hidden="true"></span> 选择项目目录…</button><div id="repo-choice" class="context-empty">尚未选择目录</div><label for="repo-name">项目名称 <span>可选</span></label><input id="repo-name" placeholder="默认使用目录名称" maxlength="120"><div class="dialog-actions"><button type="button" id="close-project" class="text-button">取消</button><button type="submit" class="button primary" disabled>连接项目 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></form></dialog>
-  <dialog id="source-dialog"><div class="source-heading"><h2 id="source-title">来源</h2><button id="close-source" class="icon-button" aria-label="关闭来源"><span data-icon="close" aria-hidden="true"></span></button></div><pre id="source-content"></pre></dialog>
-  <dialog id="graph-dialog"><div class="source-heading"><h2>业务与影响图</h2><button id="close-graph" class="icon-button" aria-label="关闭流程图"><span data-icon="close" aria-hidden="true"></span></button></div><div id="graph-content"></div></dialog>
+  <div id="app-error" class="app-error" role="alert" hidden></div>
   <div id="action-tooltip" role="tooltip" popover="manual"></div>
   <div id="toast" role="alert" hidden></div>
   <script type="module" src="/app.js"></script>

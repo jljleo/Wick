@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { piSettingsSchema, defaultPiSettings, piWorkerOutputSchema } from './pi-contract.ts';
 import type { PiSettings, PiSnapshot, PiWorkerInput, PiWorkerOutput, PiAuthState, PiCatalog } from './pi-contract.ts';
 import { UserError } from './domain.ts';
-import type { Agent, AgentRequest, AgentResult } from './domain.ts';
+import type { Agent, AgentRequest, ManagerResult } from './domain.ts';
 
 export interface PiChannel {
   send(message: PiWorkerInput): void;
@@ -19,7 +19,6 @@ export class PiHost implements Agent {
   #file: string;
   #spawn: SpawnPi;
   #busy: () => boolean;
-  #approveCommand: (command: string, cwd: string, signal: AbortSignal) => Promise<boolean>;
   #settings = defaultPiSettings();
   #catalog: PiCatalog = [];
   #detail = '正在加载模型运行时…';
@@ -29,9 +28,8 @@ export class PiHost implements Agent {
   #authDone: Promise<void> | null = null;
   #mutating = false;
   #children = new Set<PiChannel>();
-  constructor(input: { directory: string; spawn: SpawnPi; busy: () => boolean; approveCommand?: (command: string, cwd: string, signal: AbortSignal) => Promise<boolean> }) {
+  constructor(input: { directory: string; spawn: SpawnPi; busy: () => boolean }) {
     this.#directory = input.directory; this.#file = join(input.directory, 'settings.json'); this.#spawn = input.spawn; this.#busy = input.busy;
-    this.#approveCommand = input.approveCommand ?? (async () => false);
   }
   async load() {
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
@@ -151,24 +149,19 @@ export class PiHost implements Agent {
   }
   async run(request: AgentRequest) {
     if (this.#mutating || this.#authDone) throw new UserError('请先完成模型设置或供应商认证。', 409);
-    // 会话模型在 Run 开始时冻结，不能再由全局默认值覆盖。
-    const requested=request.model;
-    const selectedSettings=piSettingsSchema.parse({...this.#settings,...(requested?{provider:requested.provider,model:requested.model,thinkingLevel:requested.thinkingLevel}:{})});
+    const selectedSettings=piSettingsSchema.parse(this.#settings);
     const supplier=this.#catalog.find(item=>item.id===selectedSettings.provider);
     const model=supplier?.models.find(item=>item.id===selectedSettings.model);
-    if(!supplier?.configured||!model)throw new UserError('会话选择的模型不可用，请明确重新选择。',409);
-    if(!model.thinkingLevels.includes(selectedSettings.thinkingLevel))throw new UserError('会话选择的模型不支持这个思考等级，请明确重新选择。',409);
-    let result: AgentResult | null = null;
-    const runRequest = request.kind === 'coding' ? {
-      kind: 'coding' as const, cwd: request.cwd, prompt: request.prompt, runDirectory: request.runDirectory, authorization: request.authorization,
-    } : { kind: request.kind, cwd: request.cwd, prompt: request.prompt, runDirectory: request.runDirectory };
+    if(!supplier?.configured||!model)throw new UserError('所选模型不可用，请在设置中重新选择。',409);
+    if(!model.thinkingLevels.includes(selectedSettings.thinkingLevel))throw new UserError('所选模型不支持这个思考等级，请在设置中重新选择。',409);
+    let result: ManagerResult | null = null;
     await this.#perform({ kind: 'run', directory: this.#directory, settings: selectedSettings,
-      request: runRequest,
+      request,
     }, request.runDirectory, message => {
       if (message.kind === 'event') request.onEvent(message.event);
       if (message.kind === 'result') result = message.result;
     }, AbortSignal.any([request.signal, AbortSignal.timeout(this.#settings.timeoutMinutes * 60_000 + 5000)]), channel => channel.onSpawn(request.onSpawn));
-    if (request.kind !== 'coding' && !result) throw new UserError('Agent 子进程没有返回有效结果。');
+    if (!result) throw new UserError('Agent 子进程没有返回有效结果。');
     return result;
   }
   #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
@@ -197,11 +190,6 @@ export class PiHost implements Agent {
         const message = parsed.data;
         if (message.kind === 'done') done = true;
         if (message.kind === 'error') error = new UserError(message.message);
-        if (message.kind === 'permission') {
-          void this.#approveCommand(message.command, message.cwd, signal).then(approved => {
-            if (!settled) channel.send({ kind: 'permission_reply', requestId: message.requestId, approved });
-          }).catch(() => { if (!settled) channel.send({ kind: 'permission_reply', requestId: message.requestId, approved: false }); });
-        }
         receive(message);
       });
       channel.onExit(finish);
