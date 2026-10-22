@@ -39,13 +39,16 @@ export class Store {
       this.#db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
       const version = (this.#db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
       if (version !== 3) {
+        // 旧库整库重建：先关外键再按任意顺序DROP，避免旧子表残留行阻断父表删除（BUG-0037）。
+        this.#db.exec('PRAGMA foreign_keys=OFF');
         this.#db.exec(`
-          DROP TABLE IF EXISTS projects; DROP TABLE IF EXISTS events;
-          DROP TABLE IF EXISTS repositories; DROP TABLE IF EXISTS workspaces; DROP TABLE IF EXISTS sessions;
+          DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS workspaces; DROP TABLE IF EXISTS repositories;
+          DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS projects;
           DROP TABLE IF EXISTS manager_messages; DROP TABLE IF EXISTS runs;
         `);
         this.#db.exec(SCHEMA);
         this.#db.exec('PRAGMA user_version=3');
+        this.#db.exec('PRAGMA foreign_keys=ON');
       } else {
         this.#db.exec(SCHEMA);
       }

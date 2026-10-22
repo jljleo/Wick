@@ -114,10 +114,19 @@ test('旧版数据库整库重建为新架构，不迁移旧数据', async () =>
   try {
     const { DatabaseSync } = await import('node:sqlite');
     const legacy = new DatabaseSync(db);
-    legacy.exec(`CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,data TEXT NOT NULL);
-      CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,project_id TEXT NOT NULL,run_id TEXT NOT NULL,at TEXT NOT NULL,data TEXT NOT NULL);
+    // 与生产旧库一致：子表带外键且有残留行（BUG-0037：父表先删会在 foreign_keys=ON 下失败）。
+    legacy.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,data TEXT NOT NULL);
+      CREATE TABLE repositories(id TEXT PRIMARY KEY,project_id TEXT NOT NULL UNIQUE,data TEXT NOT NULL,FOREIGN KEY(project_id) REFERENCES projects(id));
+      CREATE TABLE workspaces(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,repository_id TEXT NOT NULL,path TEXT NOT NULL UNIQUE,data TEXT NOT NULL,FOREIGN KEY(project_id) REFERENCES projects(id),FOREIGN KEY(repository_id) REFERENCES repositories(id));
+      CREATE TABLE sessions(id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,data TEXT NOT NULL,FOREIGN KEY(workspace_id) REFERENCES workspaces(id));
+      CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,project_id TEXT NOT NULL,run_id TEXT NOT NULL,at TEXT NOT NULL,data TEXT NOT NULL,session_id TEXT,FOREIGN KEY(project_id) REFERENCES projects(id));
       PRAGMA user_version=2;`);
     legacy.prepare('INSERT INTO projects VALUES(?,?,?)').run('9b1d9f24-6d2f-4f8e-9c3a-2f5b8a1c0d11', '/tmp/legacy', '{}');
+    legacy.prepare('INSERT INTO repositories VALUES(?,?,?)').run('r1', '9b1d9f24-6d2f-4f8e-9c3a-2f5b8a1c0d11', '{}');
+    legacy.prepare('INSERT INTO workspaces VALUES(?,?,?,?,?)').run('w1', '9b1d9f24-6d2f-4f8e-9c3a-2f5b8a1c0d11', 'r1', '/tmp/legacy', '{}');
+    legacy.prepare('INSERT INTO sessions VALUES(?,?,?)').run('s1', 'w1', '{}');
+    legacy.prepare('INSERT INTO events(project_id,run_id,at,data,session_id) VALUES(?,?,?,?,?)').run('9b1d9f24-6d2f-4f8e-9c3a-2f5b8a1c0d11', 'run1', 'now', '{}', 's1');
     legacy.close();
     const store = new Store(db);
     assert.equal(store.list().length, 0);
