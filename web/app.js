@@ -53,9 +53,9 @@ function renderProjectMenu() {
   const menu = $('#project-menu');
   menu.innerHTML = projects.map(p =>
     `<button type="button" role="menuitemradio" aria-checked="${p.id === selected}" data-project-select="${p.id}">${escape(p.name)}${p.busy ? ' <small>处理中</small>' : ''}<small>${escape(p.path)}</small></button>`
-  ).join('') + '<div class="project-menu-divider" role="separator"></div>' +
+  ).join('') + (projects.length ? '<div class="project-menu-divider" role="separator"></div>' : '') +
     '<button type="button" role="menuitem" data-project-add="true">' + icon('plus') + ' 添加本机项目…</button>' +
-    (current ? '<button type="button" role="menuitem" data-project-delete="true" class="danger-text">删除当前项目…</button>' : '');
+    (current ? '<button type="button" role="menuitem" data-project-delete="true" class="danger-text">' + icon('trash') + ' 删除当前项目…</button>' : '');
 }
 let menuJustOpened = false;
 $('#project-switcher').addEventListener('click', () => {

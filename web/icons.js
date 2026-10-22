@@ -50,6 +50,7 @@ const icons = {
   foldVertical: '<path d="M12 22v-6" /> <path d="M12 8V2" /> <path d="M4 12H2" /> <path d="M10 12H8" /> <path d="M16 12h-2" /> <path d="M22 12h-2" /> <path d="m15 19-3-3-3 3" /> <path d="m15 5-3 3-3-3" />', // fold-vertical
   unfoldVertical: '<path d="M12 22v-6" /> <path d="M12 8V2" /> <path d="M4 12H2" /> <path d="M10 12H8" /> <path d="M16 12h-2" /> <path d="M22 12h-2" /> <path d="m15 19-3 3-3-3" /> <path d="m15 5-3-3-3 3" />', // unfold-vertical
   plus: '<path d="M5 12h14" /> <path d="M12 5v14" />', // plus
+  trash: '<path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />', // trash-2
   chevronDown: '<path d="m6 9 6 6 6-6" />', // chevron-down
   arrowUpRight: '<path d="M7 7h10v10" /> <path d="M7 17 17 7" />', // arrow-up-right
   arrowRight: '<path d="M5 12h14" /> <path d="m12 5 7 7-7 7" />', // arrow-right
