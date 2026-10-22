@@ -26,9 +26,6 @@
     </div>
     <aside id="manager-panel" aria-label="对话记录">
       <div id="manager-messages" class="manager-messages" aria-live="polite"></div>
-    </aside>
-    <footer class="composer-bar">
-      <div id="running" class="running" hidden><span class="spinner"></span><span id="running-label">正在处理…</span><button id="cancel" class="text-button">停止</button></div>
       <form id="chat-form" class="composer">
         <textarea id="message" rows="1" maxlength="20000" placeholder="输入消息…" aria-label="需求或问题"></textarea>
         <div class="composer-footer">
@@ -39,7 +36,7 @@
           <button id="send" class="button primary" type="submit">发送 <span data-icon="arrowUpRight" aria-hidden="true"></span></button>
         </div>
       </form>
-    </footer>
+    </aside>
   </div>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <header class="settings-header"><h2 id="settings-title">设置</h2><button id="close-settings" class="icon-button" type="button" aria-label="关闭设置"><span data-icon="close" aria-hidden="true"></span></button></header>

@@ -133,7 +133,7 @@ function setMessagesOpen(open) {
   messagesOpen = open;
   $('#manager-panel').classList.toggle('open', open);
   $('#toggle-messages').setAttribute('aria-expanded', String(open));
-  if (open) requestAnimationFrame(() => { const box = $('#manager-messages'); box.scrollTop = box.scrollHeight; });
+  if (open) requestAnimationFrame(() => { const box = $('#manager-messages'); box.scrollTop = box.scrollHeight; $('#message').focus(); });
 }
 $('#toggle-messages').addEventListener('click', () => setMessagesOpen(!messagesOpen));
 document.addEventListener('keydown', event => {
@@ -148,7 +148,11 @@ function renderMessages() {
   const items = messages.map(message =>
     `<article class="message ${message.role}"><div class="text-block">${format(message.text)}</div><div class="message-meta"><time>${time(message.at)}</time></div></article>`
   );
-  if (busy() && streamingText) items.push(`<article class="message assistant streaming"><div class="text-block">${format(streamingText)}</div></article>`);
+  if (busy()) {
+    items.push(streamingText
+      ? `<article class="message assistant streaming"><div class="text-block">${format(streamingText)}</div></article>`
+      : '<article class="message assistant typing"><div class="text-block"><span class="typing-dots"><i></i><i></i><i></i></span></div></article>');
+  }
   container.innerHTML = items.join('') || '<div class="manager-empty">暂无对话</div>';
   if (nearBottom || submitting || busy()) container.scrollTop = container.scrollHeight;
 }
@@ -159,8 +163,14 @@ function render() {
   renderMessages();
   const ready = !!current && modelReady() && !modelState?.configurationLocked && modelState?.auth.state !== 'running';
   $('#message').disabled = !current;
-  $('#send').disabled = !ready || busy() || submitting;
-  $('#running').hidden = !busy();
+  const sendBusy = busy();
+  if (sendBusy !== render.lastBusy) {
+    render.lastBusy = sendBusy;
+    $('#send').classList.toggle('stopping', sendBusy);
+    $('#send').innerHTML = sendBusy ? '停止' : '发送 ' + icon('arrowUpRight');
+  }
+  $('#send').disabled = sendBusy ? false : !ready || submitting;
+  $('#toggle-messages').classList.toggle('has-activity', sendBusy);
   $('#model-trigger').disabled = !!modelState?.configurationLocked;
   if (modelState) renderModelSelector(modelState);
 }
@@ -173,7 +183,12 @@ function restoreDraft() { $('#message').value = (selected && drafts.get(selected
 $('#chat-form').addEventListener('submit', async event => {
   event.preventDefault();
   const text = $('#message').value.trim();
-  if (!text || !current || $('#send').disabled) return;
+  if (!current) return;
+  if (busy()) {
+    try { await window.codelead.cancelManagerRun({ id: current.id }); } catch (error) { toast(error.message); }
+    return;
+  }
+  if (!text || $('#send').disabled) return;
   submitting = true; render();
   try {
     streamingText = ''; streamingRun = null;
@@ -183,10 +198,6 @@ $('#chat-form').addEventListener('submit', async event => {
     await refresh();
   } catch (error) { toast(error.message); }
   finally { submitting = false; render(); $('#message').focus(); }
-});
-$('#cancel').addEventListener('click', async () => {
-  if (!current) return;
-  try { await window.codelead.cancelManagerRun({ id: current.id }); } catch (error) { toast(error.message); }
 });
 $('#message').addEventListener('keydown', event => {
   if (shouldSendOnKeydown(event, uiSettings.sendShortcut)) { event.preventDefault(); $('#chat-form').requestSubmit(); }
