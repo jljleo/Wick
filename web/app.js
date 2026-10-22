@@ -127,13 +127,26 @@ function rememberSelected() {
   try { selected ? localStorage.setItem('codelead-project', selected) : localStorage.removeItem('codelead-project'); } catch { /* 导航提示是尽力而为 */ }
 }
 
+/* ---------- 消息抽屉（非常驻） ---------- */
+let messagesOpen = false;
+function setMessagesOpen(open) {
+  messagesOpen = open;
+  $('#manager-panel').classList.toggle('open', open);
+  $('#toggle-messages').setAttribute('aria-expanded', String(open));
+  if (open) requestAnimationFrame(() => { const box = $('#manager-messages'); box.scrollTop = box.scrollHeight; });
+}
+$('#toggle-messages').addEventListener('click', () => setMessagesOpen(!messagesOpen));
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && messagesOpen && !document.querySelector('dialog[open]')) setMessagesOpen(false);
+});
+
 /* ---------- manager 消息列表 ---------- */
 function renderMessages() {
   const container = $('#manager-messages');
   const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
   const messages = current?.messages ?? [];
   const items = messages.map(message =>
-    `<article class="message ${message.role}"><div class="message-meta"><time>${time(message.at)}</time></div><div class="text-block">${format(message.text)}</div></article>`
+    `<article class="message ${message.role}"><div class="text-block">${format(message.text)}</div><div class="message-meta"><time>${time(message.at)}</time></div></article>`
   );
   if (busy() && streamingText) items.push(`<article class="message assistant streaming"><div class="text-block">${format(streamingText)}</div></article>`);
   container.innerHTML = items.join('') || '<div class="manager-empty">暂无对话</div>';
@@ -166,6 +179,7 @@ $('#chat-form').addEventListener('submit', async event => {
     streamingText = ''; streamingRun = null;
     await window.codelead.sendManagerMessage({ id: current.id, text });
     $('#message').value = ''; queueDraft();
+    setMessagesOpen(true);
     await refresh();
   } catch (error) { toast(error.message); }
   finally { submitting = false; render(); $('#message').focus(); }

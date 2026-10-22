@@ -16,16 +16,17 @@
         <strong id="project-switcher-name">尚未选择项目</strong><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span>
       </button>
       <div id="project-menu" class="project-menu" popover="auto" role="menu" aria-label="项目列表"></div>
+      <button id="toggle-messages" class="icon-button topbar-messages" type="button" aria-label="对话记录" aria-expanded="false"><span data-icon="chat" aria-hidden="true"></span></button>
     </header>
     <div class="app-body">
       <main id="agent-area" aria-label="agent 任务面板">
         <div class="agent-empty" id="agent-empty"></div>
         <div id="agent-grid" class="agent-grid" hidden></div>
       </main>
-      <aside id="manager-panel" aria-label="对话">
-        <div id="manager-messages" class="manager-messages" aria-live="polite"></div>
-      </aside>
     </div>
+    <aside id="manager-panel" aria-label="对话记录">
+      <div id="manager-messages" class="manager-messages" aria-live="polite"></div>
+    </aside>
     <footer class="composer-bar">
       <div id="running" class="running" hidden><span class="spinner"></span><span id="running-label">正在处理…</span><button id="cancel" class="text-button">停止</button></div>
       <form id="chat-form" class="composer">

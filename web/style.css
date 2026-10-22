@@ -186,14 +186,15 @@ h1 { font-size: 22px; font-weight: 600; letter-spacing: -.3px; margin: 0; }
 }
 
 /* ---------- manager 对话（右栏） ---------- */
-.message { display: flex; gap: 12px; margin-bottom: 22px; font-size: 13px; }
-.message-content { flex: 1; min-width: 0; }
-.message-meta { display: flex; align-items: center; gap: 10px; margin: 0 0 5px; color: var(--ink-soft); font-size: 12px; font-weight: 550; }
-.message-meta time { color: var(--faint); font-size: 12px; font-weight: 400; }
-.text-block { color: var(--ink); font-size: 13px; line-height: 1.75; white-space: pre-wrap; word-break: break-word; }
+.message { display: block; margin-bottom: 14px; font-size: 13px; }
+.message-meta { display: flex; justify-content: flex-end; margin-top: 3px; padding: 0 4px; }
+.message-meta time { color: var(--faint); font-size: 11px; }
+.message.assistant .message-meta, .message.system .message-meta { justify-content: flex-start; }
+.text-block { color: var(--ink); font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
 .text-block code { padding: 1px 5px; border-radius: 4px; background: var(--neutral-bg); font-size: 12px; }
-.message.user .text-block { padding: 10px 13px; border: 1px solid var(--line); border-radius: 2px var(--r-md) var(--r-md) var(--r-md); background: var(--neutral-bg); }
-.message.system .text-block { padding: 10px 12px; border-radius: var(--r-sm); background: var(--warning-bg); color: var(--warning); }
+.message.user .text-block { margin-left: 36px; padding: 8px 12px; border-radius: 14px 14px 4px 14px; background: var(--accent); color: #fff; }
+.message.assistant .text-block { margin-right: 36px; padding: 8px 12px; border-radius: 14px 14px 14px 4px; background: var(--neutral-bg); }
+.message.system .text-block { padding: 8px 12px; border-radius: var(--r-sm); background: var(--warning-bg); color: var(--warning); }
 .running { display: flex; align-items: center; gap: 9px; margin: 0 20px 10px; color: var(--accent); font-size: 12px; }
 .running button { margin-left: auto; color: var(--muted); }
 .composer {
@@ -638,7 +639,6 @@ html[data-ui-density="compact"] .settings-entry { min-height: 56px; padding: 10p
 html[data-ui-density="compact"] .settings-option { min-height: 64px; padding: 10px 14px; }
 html[data-ui-density="compact"] .message { margin-bottom: 12px; }
 html[data-ui-density="compact"] .message-meta { margin-bottom: 3px; }
-html[data-ui-density="compact"] .message.user .text-block { padding: 8px 11px; }
 html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before, html[data-reduce-motion="always"] *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
@@ -660,6 +660,7 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 /* ---------- 布局骨架：图标栏 + 主列（顶栏 / 内容 / 输入） ---------- */
 .app-main { display: flex; flex-direction: column; flex: 1; min-width: 0; height: 100vh; }
 .topbar {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -717,6 +718,8 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 .project-menu button[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .project-menu button small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-menu button .icon { vertical-align: -2px; margin-right: 6px; }
+.topbar-messages { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); }
+.topbar-messages[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
 .project-menu-divider { height: 1px; margin: 4px 6px; background: var(--line); }
 .app-body { display: flex; flex: 1; min-height: 0; }
 
@@ -725,16 +728,26 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 .agent-empty { height: 100%; }
 .agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
 
-/* 右栏：manager 消息列表 */
+/* 对话抽屉：默认隐藏，发送或点顶栏按钮时滑出 */
 #manager-panel {
+  position: fixed;
+  z-index: 30;
+  top: 62px;
+  right: 14px;
+  bottom: 108px;
   display: flex;
   flex-direction: column;
-  flex-shrink: 0;
-  width: 340px;
-  min-height: 0;
-  border-left: 1px solid var(--line);
+  width: 360px;
+  max-width: calc(100vw - 120px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
   background: var(--white);
+  box-shadow: var(--shadow-pop);
+  transform: translateX(calc(100% + 20px));
+  visibility: hidden;
+  transition: transform .22s ease, visibility .22s;
 }
+#manager-panel.open { transform: none; visibility: visible; }
 .manager-heading {
   display: flex;
   align-items: baseline;
@@ -745,9 +758,9 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 }
 .manager-heading strong { font-size: 13px; font-weight: 600; }
 .manager-state { color: var(--accent); font-size: 12px; }
-.manager-messages { flex: 1; min-height: 0; padding: 18px 16px; overflow-y: auto; }
+.manager-messages { flex: 1; min-height: 0; padding: 16px; overflow-y: auto; overscroll-behavior: contain; }
 .manager-messages .message { margin-bottom: 18px; }
-.manager-empty { padding: 28px 8px; color: var(--muted); font-size: 12px; line-height: 1.8; text-align: center; }
+.manager-empty { padding: 32px 8px; color: var(--faint); font-size: 12px; text-align: center; }
 .message.streaming .text-block { color: var(--muted); }
 
 /* 底部：对话框 */
@@ -766,7 +779,7 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 
 /* ---------- 响应式（窗口最小 1024×720） ---------- */
 @media (max-width: 1180px) {
-  #manager-panel { width: 280px; }
+  #manager-panel { width: 320px; }
   #agent-area { padding: 18px 20px; }
   .composer-bar .composer { max-width: calc(100vw - 40px); margin: 0 auto 12px; }
   .topbar { padding: 0 14px; }
