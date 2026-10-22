@@ -1,51 +1,74 @@
 # CodeLead Electron 架构
 
-本文描述当前 Electron 应用的实现。产品工作流和未来动态计划方向见 [工作流方案](workflow-proposal.md)。
+本文描述当前实现；任务派工、worker 并行与方块内授权是 [后续产品切片](product.md)，不属于现有执行能力。
 
-## 进程与模块责任
+## 进程与模块
 
-CodeLead 以本地桌面应用启动。用户通过系统目录选择器连接仓库，通过系统文件选择器导入 PRD。没有本地 HTTP 监听服务。Renderer 只渲染界面并调用窄范围 IPC，不直接读取仓库、启动进程或操作 SQLite。
+```text
+web/ renderer
+  → preload 固定桥接方法
+  → Electron main：输入与来源校验、目录选择、服务生命周期
+    → Workbench → Store（SQLite）
+    → PiHost → utility process（pi-worker → pi-agent → SDK）
+```
 
-`src/electron/main.ts` 创建唯一 Store、统一 Agent 运行时和 Workbench，启动时恢复中断任务，处理系统对话框并校验 IPC。SQLite 位于 `app.getPath('userData')/data`。Electron 单实例锁保证同一数据库只有一个应用写入者。
+| 模块 | 当前责任 |
+| --- | --- |
+| `src/electron/main.ts` | 单实例、窗口、资源协议、目录选择令牌、IPC、启动恢复和退出收尾 |
+| `src/electron/preload.ts` / `contract.ts` | 固定的 renderer 桥接方法与返回类型，不暴露原始 IPC |
+| `src/workbench.ts` | 项目管理、总管提示词、按项目运行门禁、消息与事件归属、取消与恢复 |
+| `src/store.ts` | SQLite 项目、消息、运行和事件持久化、项目删除事务、旧库重建 |
+| `src/repository.ts` | 本地目录规范化、安全路径与文件枚举等底层仓库工具；保留的 Git/快照辅助函数不代表当前有编码流程 |
+| `src/pi-host.ts` | 模型配置与认证生命周期、运行配置复制、子进程管理 |
+| `src/pi-worker.ts` / `pi-contract.ts` | 子进程请求、结果、认证与事件协议及校验 |
+| `src/pi-agent.ts` | SDK 会话、供应商目录与只读工具；详见 [运行时](agent-runtime.md) |
+| `web/` | 原生 HTML/CSS/JavaScript 界面、项目选择、聊天栏和全局设置 |
+| `scripts/build.mjs` | esbuild 打包 main、worker、preload，并复制 renderer 资源至 `dist/` |
 
-`src/electron/preload.ts` 通过 `contextBridge` 暴露固定命名方法，不暴露原始 IPC、Node、文件系统或 shell。Main 对每个调用验证发送窗口、主 frame、本地应用 URL 和严格 Schema。Renderer 的工作模型选择与供应商认证分别使用独立 API。
+不启动本地 HTTP 应用服务。`codelead://app/` 只提供白名单静态资源，renderer 的业务请求经 IPC。主进程只允许自身窗口主 frame 和本地应用 URL 调用，参数使用严格 Schema 校验。添加项目必须使用系统目录选择器产生的短期、一次性令牌，不能由 renderer 任意指定路径。
 
-`src/workbench.ts` 是项目状态和任务生命周期的唯一所有者。它协调只读分析、批准与编码、只读审查、有限修复和记忆确认。`src/store.ts` 隐藏 SQLite 持久化格式。`src/repository.ts` 负责 Git 快照、diff、路径限制和证据读取。`src/documents.ts` 提取所选文档文字。
+## 数据与归属
 
-`src/pi-host.ts`、`src/pi-worker.ts` 和 `src/pi-agent.ts` 是运行时实现模块，分别负责进程生命周期、消息交互和 SDK 会话/工具调用。该 SDK 依赖被封装在这些模块内；Workbench 只使用通用 `Agent` 接口。分析、问答、编码和审查均由同一接口执行。运行时会话不取代 SQLite 的项目状态。
+数据库位于 `app.getPath('userData')/data/codelead.sqlite`，WAL 模式、外键开启，当前 `user_version=3`：
 
-`web/` 保存桌面窗口内的 HTML/CSS/JavaScript renderer 资源；不会作为网站运行。`scripts/build.mjs` 用 esbuild 打包 Electron main、Agent worker 与 preload，并复制界面资源到 `dist/`。
+| 表 | 内容 |
+| --- | --- |
+| `projects` | 项目 ID、唯一规范目录、名称和创建时间 |
+| `manager_messages` | 按项目保存的用户、回复和系统消息 |
+| `runs` | 运行所属项目、类型、状态、PID、起止时间和错误 |
+| `events` | 带项目/运行归属及递增游标的事件 |
 
-## 安全与权限
+当前没有 workspace、session、task group 或 agent task 领域表。`task_groups` 与 `agent_tasks`（含 `group_id`、`depends_on`）是切片 b 的计划，不是现行 Schema。
 
-BrowserWindow 使用 `nodeIntegration: false`、`contextIsolation: true`、`sandbox: true` 和 `webSecurity: true`。自定义 `codelead:` 安全协议只返回白名单静态资源。CSP 禁止页面网络连接；导航、新窗口和非主 frame IPC 被拒绝。
+删除项目在一个事务内移除其消息、运行与事件，不删除源码目录；所属项目忙或旧进程未确认停止时拒绝删除。SDK 会话及结果位于 `data/runs/<run-id>/`，项目删除当前不负责清理这些磁盘产物。
 
-分析和审查只注册受控仓库读取工具。编码需先批准计划；文件工具验证真实仓库根目录，拒绝路径逃逸和符号链接。终端命令每次经主进程原生对话框询问后才会执行。获批命令以当前用户权限运行，所以可能访问仓库外的本机文件；应用不把工具约束宣称为操作系统沙箱。
+模型/思考配置、认证为应用全局数据，保存于 `data/pi/`；每次运行复制当时配置，不沿用旧版会话私有模型设计。界面偏好与最近项目位于 renderer localStorage，草稿仅按项目保留于内存。
 
-供应商认证由主进程及运行时管理。Renderer 仅可填写当前认证流程要求的信息，不可读取认证文件或令牌。工作模型配置与供应商账号连接分离。账号连接成功不等于模型额度可用，真实访问由模型调用验证。
+## 兼容策略：不迁移旧应用库
 
-## 状态恢复与选择
+2026-10-22 产品转向后，不再迁移旧会话、工作区、计划或知识数据。**当前实现对所有非 v3 库走重建分支**：关闭外键约束，删除已知旧表，创建 v3 表，再恢复外键。不会自动备份、弹出迁移确认或从旧 `.codelead/` 目录导入。需要历史记录时须在启动新版前自行备份应用数据目录。
 
-项目、需求对话、计划、运行事件、验收与记忆由 SQLite 持有。各 Agent 运行的会话和回执保存在应用数据目录下。启动时先恢复项目记录并核实中断运行；不会自动重放 Agent 操作。窗口重载不会重复派发任务，事件可通过 SQLite 游标补读。
+这是舍弃旧产品状态、减少兼容负担的明确取舍，不是无损升级。源码目录和独立供应商配置不因数据库重建而被删除。重建外键问题的修复和验证见 BUG-0037，状态以 [台账](bugs.md#bug-0037) 为准。
 
-应用选择在 Electron 主进程持有 Store/Workbench，模型运行在独立 utility process。这样将 SDK 会话和推理生命周期隔离于主进程，同时避免为首版再增加本地 HTTP 服务或第二套应用状态恢复协议。
+## 运行与恢复
 
-## 取舍
+- 当前仅有总管对话运行；同一项目一次只能处理一条消息，不同项目可以分别运行。这不等于已经实现总管调度并行 worker。
+- 发送后先持久化用户消息与运行，完成后保存回复；失败或取消保存系统消息和终态。流式增量以事件记录，renderer 按游标读取。
+- 每次对话新建 SDK 会话，以最近 16 条持久消息组成提示上下文；数据库保存的对话不等于全量历史都会发给模型。
+- 启动将遗留运行标为 interrupted，不自动重放。仅处理可验证身份的旧进程；停止状态未确认时禁止新运行及项目删除，不杀无关进程。
+- 正常退出停止当前运行并等待收尾、关闭服务和数据库。未发送草稿不参加退出保存。
 
-- 单用户、本地运行；按 Session ID 管理并行运行，同一任务禁止重复启动，不同任务可共享 Workspace 目录。取消和事件按所属 Run 路由。
-- 直接在用户选择的 checkout 中执行，批准、编码和审查阶段检查仓库快照。
-- 用户批准计划后才开放写入能力，终端操作仍逐条授权。
-- 验收结论与实际运行证据分别展示，最终由用户确认。
-- 项目记忆需要用户确认；来源变化后标记待核验。
-- 旧原型 `.codelead/` 数据只在首次启动提示用户后迁移；不会静默覆盖或删除原目录。
+## 安全与取舍
 
-## 官方接口
+BrowserWindow 启用 `contextIsolation`、`sandbox`、`webSecurity`，关闭 `nodeIntegration`；禁止新窗口和外部导航。CSP 禁止 renderer 网络连接，模型及认证网络访问由运行时处理。
+
+采用内置 SDK 而不是外部编码 CLI，以统一模型目录、认证和运行生命周期。SDK 置于 utility process，主进程保有应用状态；这隔离了生命周期，不提供操作系统级文件权限沙箱。
+
+当前工具只有受控读取，不注册 shell、edit、write，也没有授权请求协议。后续 worker 写入与命令执行必须新增明确的权限边界，不能从旧工作台批准流程推断其已存在。
+
+## 官方接口参考
 
 - [Electron Security](https://www.electronjs.org/docs/latest/tutorial/security)
-- [Electron Context Isolation](https://www.electronjs.org/docs/latest/tutorial/context-isolation)
-- [Electron protocol](https://www.electronjs.org/docs/latest/api/protocol)
-- [Electron dialog](https://www.electronjs.org/docs/latest/api/dialog)
-- [Electron IPC main](https://www.electronjs.org/docs/latest/api/ipc-main)
+- [Context Isolation](https://www.electronjs.org/docs/latest/tutorial/context-isolation)
+- [protocol](https://www.electronjs.org/docs/latest/api/protocol)、[dialog](https://www.electronjs.org/docs/latest/api/dialog)、[IPC main](https://www.electronjs.org/docs/latest/api/ipc-main)
 - [Node SQLite](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html)
-
-共享工作区的默认目录不要求 Git；副本以 Git worktree 创建。RepositoryRecord.commonDir 可为空；本地只读分析与知识校验使用一致内容基线，编码与 diff 审查仍要求 Git。创建操作记录在应用数据目录 workspace-operations 中，先校验路径/分支，再创建并直接登记；数据库失败保留副本供相同操作重试，不依赖全局运行空闲。工作模型的配置锁与供应商认证的全局锁分别处理。详见 local-shared-workspace-spec.md。
