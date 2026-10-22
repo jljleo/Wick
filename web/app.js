@@ -409,7 +409,6 @@ let pendingNew=null;
 const pendingDrafts=new Map();
 const draftCache=new Map();
 const sessionEventCache=new Map();
-let draftTimer=null;
 let sessionListSignature='';
 const workspaceGitStates=new Map();
 let refreshAgain=false;
@@ -442,53 +441,14 @@ function saveNavigation(){
   }catch{ /* full browser storage does not change session data */ }
 }
 function draftFor(session){
-  const cached=draftCache.get(session.id);
-  return cached??{draft:session.draft,intent:session.intent,unsaved:false,revision:0};
-}
-function showDraftState(){
-  const current=selectedSession?draftCache.get(selectedSession):null;
-  $('#session-unsaved').hidden=!current?.unsaved;
-  $('#session-unsaved').textContent=current?.error?'草稿未保存，点击重试：'+current.error:'草稿未保存 · 点击重试';
-  renderSessions();
-}
-async function saveDraftFor(pid,sid){
-  if(!pid||!sid)return;
-  const cache=draftCache.get(sid);
-  if(!cache?.unsaved)return;
-  const value={draft:cache.draft,intent:cache.intent,revision:cache.revision};
-  try{
-    await window.codelead.saveSessionDraft({id:pid,sessionId:sid,draft:value.draft,intent:value.intent});
-    const latest=draftCache.get(sid);
-    if(latest && latest.revision===value.revision){latest.unsaved=false;latest.error=null;}
-  }catch(error){
-    const latest=draftCache.get(sid);
-    if(latest){latest.unsaved=true;latest.error=error.message;}
-    if(selectedSession===sid)$('#session-unsaved').textContent='草稿未保存，点击重试：'+error.message;
-  }
-  if(selectedSession===sid)showDraftState();
-}
-async function flushDraft(){
-  if(draftTimer){clearTimeout(draftTimer);draftTimer=null;}
-  if(selected&&selectedSession)await saveDraftFor(selected,selectedSession);
+  return draftCache.get(session.id)??{draft:'',intent:session.intent,revision:0};
 }
 function queueDraft(){
   if(composingNew()){pendingDrafts.set(pendingNew.wid,$('#message').value);return;}
   if(!project||!selectedSession)return;
-  const cache=draftCache.get(selectedSession)??{revision:0};
-  const updated={...cache,projectId:selected,draft:$('#message').value,intent,unsaved:true,revision:(cache.revision??0)+1};
-  draftCache.set(selectedSession,updated);
-  showDraftState();
-  if(draftTimer)clearTimeout(draftTimer);
-  const pid=selected,sid=selectedSession;
-  draftTimer=setTimeout(()=>{draftTimer=null;void saveDraftFor(pid,sid);},480);
+  const cache=draftCache.get(selectedSession);
+  draftCache.set(selectedSession,{projectId:selected,draft:$('#message').value,intent,revision:(cache?.revision??0)+1});
 }
-window.codelead.onBeforeClose(async () => {
-  if(draftTimer){clearTimeout(draftTimer);draftTimer=null;}
-  // Save every dirty owner, including a draft retained after a failed navigation save.
-  await Promise.all([...draftCache].filter(([,draft])=>draft.unsaved)
-    .map(([sid,draft])=>saveDraftFor(draft.projectId,sid)));
-  return ![...draftCache.values()].some(draft=>draft.unsaved);
-});
 function restoreSessionEditor(){
   const session=project?.session;
   if(!session){
@@ -502,7 +462,6 @@ function restoreSessionEditor(){
   $('#message').value=restored.draft;
   intent=restored.intent;
   document.querySelectorAll('[data-intent]').forEach(b=>b.classList.toggle('selected',b.dataset.intent===intent));
-  showDraftState();
 }
 function gitLabel(){
   if(!project)return '';
@@ -554,17 +513,17 @@ function renderSessions(){
   const query=$('#session-search').value.trim();
   const rows=treeRows(navigationProjects,{expanded:expandedTree,query});
   if(openSessionMenu&&!rows.some(row=>row.item.id===openSessionMenu))openSessionMenu=null;
-  const token=JSON.stringify([navigationProjects,[...expandedTree],query,selectedSession,openSessionMenu,pendingNew,[...draftCache].filter(([,d])=>d.unsaved).map(([id])=>id)]);
+  const token=JSON.stringify([navigationProjects,[...expandedTree],query,selectedSession,openSessionMenu,pendingNew]);
   if(sessionListSignature!==token){
     const focused=document.activeElement,focusKey=$('#session-list').contains(focused)?Object.entries(focused.dataset).find(([key])=>['treeKey','sessionMenu','sessionArchive','projectMenu','workspaceMenu','workspaceNew'].includes(key)):null;
     sessionListSignature=token;
-    $('#session-list').innerHTML=renderProjectTree(navigationProjects,{expanded:expandedTree,query,selectedSession,openSessionMenu,icon,dirty:new Set([...draftCache].filter(([,d])=>d.unsaved).map(([id])=>id))});
+    $('#session-list').innerHTML=renderProjectTree(navigationProjects,{expanded:expandedTree,query,selectedSession,openSessionMenu,icon});
     if(focusKey){const [key,value]=focusKey;[...$('#session-list').querySelectorAll('button')].find(b=>b.dataset[key]===value)?.focus({preventScroll:true});}
   }
   renderArchives();renderGit();
 }
 async function selectTreeContext(pid,wid,sid=null){
-  const request=++navigationRequest;await flushDraft();
+  const request=++navigationRequest;
   if(request!==navigationRequest)return false;
   const next=sid?await window.codelead.getProject(pid,sid):await window.codelead.getWorkspace(pid,wid);
   if(request!==navigationRequest)return false;
@@ -578,7 +537,6 @@ async function selectTreeContext(pid,wid,sid=null){
 async function navigateToSession(sid){
   if(!selected || selectedSession===sid)return;
   const pid=selected,request=++navigationRequest;
-  await flushDraft();
   if(request!==navigationRequest||selected!==pid)return;
   selectedSession=sid;selectedWorkspace=null;renderedSessionId=null;
   events=sessionEventCache.get(sid)?.events??[];
@@ -594,7 +552,6 @@ async function navigateToSession(sid){
 async function navigateToWorkspace(workspaceId){
   if(!selected)return;
   const pid=selected,request=++navigationRequest;
-  await flushDraft();
   if(request!==navigationRequest||selected!==pid)return;
   const rows=await window.codelead.listSessions(pid,workspaceId);
   if(request!==navigationRequest||selected!==pid)return;
@@ -644,7 +601,6 @@ $('#tree-actions').addEventListener('click',async event=>{
 });
 $('#tree-actions').addEventListener('keydown',event=>{if(!['ArrowDown','ArrowUp'].includes(event.key))return;const items=[...$('#tree-actions').querySelectorAll('button')],i=items.indexOf(document.activeElement);event.preventDefault();items[(i+(event.key==='ArrowDown'?1:-1)+items.length)%items.length]?.focus();});
 $('#session-search').addEventListener('input',()=>{sessionListSignature='';renderSessions();});
-$('#session-unsaved').addEventListener('click',()=>{void saveDraftFor(selected,selectedSession);});
 $('#session-list').addEventListener('click',async event=>{
   const button=event.target.closest('button');if(!button)return;
   if(button.dataset.treeToggle){const key=button.dataset.treeToggle;if(expandedTree.has(key))expandedTree.delete(key);else expandedTree.add(key);rememberTree();renderSessions();return;}
@@ -665,8 +621,6 @@ $('#session-list').addEventListener('click',async event=>{
   if(button.dataset.sessionArchive){
     const request=navigationRequest,{pid,wid}=sessionScope(button.dataset.sessionArchive);
     try{
-      await flushDraft();
-      if(draftCache.get(button.dataset.sessionArchive)?.unsaved)throw new Error('草稿尚未保存，暂不能归档。');
       const id=button.dataset.sessionArchive,archived=button.dataset.archiveValue==='true';
       await window.codelead.archiveSession({id:pid,sessionId:id,archived});openSessionMenu=null;
       if(id===selectedSession&&archived){
@@ -799,7 +753,6 @@ $('#project-home').addEventListener('click',()=>{changeView('workspace');$('#ses
 async function deleteTreeProject(pid){
   if(!confirm('删除此项目及全部任务、归档和执行记录？磁盘源码和 worktree 目录保留，此操作无法撤销。'))return;
   try{
-    await flushDraft();if([...draftCache.values()].some(d=>d.projectId===pid&&d.unsaved))throw new Error('草稿未保存，暂不能删除。');
     await window.codelead.deleteProject(pid);++navigationRequest;
     for(const [sid,d] of draftCache)if(d.projectId===pid){draftCache.delete(sid);sessionEventCache.delete(sid);}
     lastSessionByProject.delete(pid);
@@ -865,7 +818,7 @@ $('#project-form').addEventListener('submit', async event => {
 document.addEventListener('click', async event => {
   const button = event.target.closest('button'); if (!button) return;
   if (button.dataset.view) changeView(button.dataset.view);
-  if(button.dataset.project){const request=++navigationRequest;await flushDraft();if(request!==navigationRequest)return;selected=button.dataset.project;selectedSession=lastSessionByProject.get(selected)??null;selectedWorkspace=null;restoringNavigation=true;project=null;renderedSessionId=null;workspaceInfo=null;workspaceInfoId=null;signature='';sessionListSignature='';events=[];eventCursor=0;renderEvents();await refresh();}
+  if(button.dataset.project){const request=++navigationRequest;if(request!==navigationRequest)return;selected=button.dataset.project;selectedSession=lastSessionByProject.get(selected)??null;selectedWorkspace=null;restoringNavigation=true;project=null;renderedSessionId=null;workspaceInfo=null;workspaceInfoId=null;signature='';sessionListSignature='';events=[];eventCursor=0;renderEvents();await refresh();}
   if (button.dataset.intent) { intent = button.dataset.intent; document.querySelectorAll('[data-intent]').forEach(b => b.classList.toggle('selected', b.dataset.intent === intent));queueDraft(); }
   if (button.dataset.goDelivery) changeView('delivery');
   if (button.dataset.graph) {

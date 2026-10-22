@@ -9,7 +9,6 @@ export type SourceLine = { number: number; text: string };
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 
 export interface CodeLeadApi {
-  onBeforeClose(save: () => Promise<boolean>): void;
   getStatus(): Promise<{ projects: ProjectRow[];navigation:import('../workspace-domain.ts').NavigationProject[] }>;
   getAgentState(): Promise<AgentState>;
   selectModel(input: AgentModelSettings): Promise<AgentState>;
@@ -37,7 +36,6 @@ export interface CodeLeadApi {
   listSessions(id:ProjectId,workspaceId:string):Promise<SessionRow[]>;
   newSession(input:{id:ProjectId;workspaceId:string;title?:string;intent?:'plan'|'ask'}):Promise<SessionRecord>;
   renameSession(input:{id:ProjectId;sessionId:string;title:string}):Promise<SessionRecord>;
-  saveSessionDraft(input:{id:ProjectId;sessionId:string;draft:string;intent:'plan'|'ask'}):Promise<SessionRecord>;
   setSessionModel(input:{id:ProjectId;sessionId:string;model:ModelPreference}):Promise<SessionRecord>;
   visitSession(input:{id:ProjectId;sessionId:string}):Promise<SessionRecord>;
   archiveSession(input:{id:ProjectId;sessionId:string;archived:boolean}):Promise<SessionRecord>;

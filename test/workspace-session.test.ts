@@ -107,25 +107,19 @@ test('WSS-03: migration errors rollback schema and rows; retry restores exactly 
     }finally{await f.close();}
   }
 });
-test('WSS-05/06/09/10/12: distinct session records, durable draft and model, and parent-id enforcement',async()=>{
+test('WSS-05/06/09/12: distinct session records, durable model, and parent-id enforcement',async()=>{
   const f=await tempRepo(),f2=await tempRepo();
   const store=new Store(f.db),agent:Agent={async run(){return result;}};
   const lead=new Workbench({store,agent,directory:f.root});
   try{
     const p=await lead.addProject({path:f.repo}),other=await lead.addProject({path:f2.repo});
     const a=store.defaultSession(p.id),b=lead.newSession(p.id,a.workspaceId,'S2',model);
-    lead.saveDraft(p.id,a.id,'S1 草稿','plan');
-    lead.saveDraft(p.id,b.id,'S2 草稿','ask');
     lead.setSessionModel(p.id,b.id,{provider:'p2',model:'m2',thinkingLevel:'high'});
-    const before=store.session(p.id,a.id);
-    assert.throws(()=>lead.saveDraft(p.id,a.id,'x'.repeat(20001),'ask'));
-    assert.deepEqual(store.session(p.id,a.id),before);
     await lead.analyze({id:p.id,sessionId:b.id,text:'第二个会话',intent:'ask'});
     await lead.wait(p.id);
     assert.equal(store.session(p.id,a.id).messages.length,0);
     assert.equal(store.session(p.id,b.id).messages.length,2);
     assert.equal(lead.inspect(p.id,a.id).messages.length,0);
-    assert.equal(lead.inspect(p.id,b.id).session.draft,'S2 草稿');
     assert.deepEqual(lead.inspect(p.id,b.id).session.model,{provider:'p2',model:'m2',thinkingLevel:'high'});
     assert.throws(()=>store.session(other.id,b.id),/不属于/);
     assert.throws(()=>store.workspace(other.id,lead.inspect(p.id,b.id).workspace.id),/不属于/);
@@ -142,9 +136,7 @@ test('WSS-05/06/09/10/12: distinct session records, durable draft and model, and
     assert.equal(store.session(p.id,b.id).archivedAt,null);
     store.close();
     const reopened=new Store(f.db);
-    assert.equal(reopened.session(p.id,a.id).draft,'S1 草稿');
-    assert.equal(reopened.session(p.id,b.id).draft,'S2 草稿');
-    assert.equal(reopened.session(p.id,b.id).intent,'ask');
+    assert.deepEqual(reopened.session(p.id,b.id).model,{provider:'p2',model:'m2',thinkingLevel:'high'});
     reopened.close();
   }finally{await f.close();await f2.close();}
 });
@@ -213,7 +205,7 @@ test('WSS-21/22: permission is bound to the specific worktree, branch, HEAD and 
     assert.equal(calls.length,before);
   }finally{await lead.shutdown();store.close();await f.close();}
 });
-test('WSS-23/24/25: delayed events are session-owned; parallel sessions retain independent drafts, events and cancellation ownership',async()=>{
+test('WSS-23/24/25: delayed events are session-owned; parallel sessions retain independent events and cancellation ownership',async()=>{
   const f=await tempRepo();
   const store=new Store(f.db);
   let release!:()=>void;
@@ -229,14 +221,12 @@ test('WSS-23/24/25: delayed events are session-owned; parallel sessions retain i
     const p=await lead.addProject({path:f.repo});
     const s1=store.defaultSession(p.id),s2=lead.newSession(p.id,s1.workspaceId,'second');
     const run=await lead.analyze({id:p.id,sessionId:s1.id,text:'第一会话',intent:'ask'});
-    lead.saveDraft(p.id,s2.id,'第二会话草稿','ask');
     await lead.analyze({id:p.id,sessionId:s2.id,text:'允许共享目录并发',intent:'ask'});
     assert.throws(()=>lead.cancel(p.id,run.id,s2.id),/没有可停止/);
     release();await lead.wait(p.id);
     assert.equal(requests.length,2);
     assert.equal(store.session(p.id,s1.id).messages.length,2);
     assert.equal(store.session(p.id,s2.id).messages.length,2);
-    assert.equal(store.session(p.id,s2.id).draft,'第二会话草稿');
     assert.deepEqual(store.eventsFor(p.id,s1.id).map(e=>e.text),['late event']);
     assert.deepEqual(store.eventsFor(p.id,s2.id).map(e=>e.text),['late event']);
     assert.deepEqual(store.eventsFor(p.id,s1.id,store.eventsFor(p.id,s1.id)[0]!.id),[]);
@@ -343,31 +333,6 @@ test('WSS-09/11: creating sessions freezes current default mode and model withou
     assert.deepEqual(store.session(p.id,a.id).model,model);
   }finally{store.close();await f.close();}
 });
-test('WSS-10: database write failure rolls back original session draft; retry updates only its owner',async()=>{
- const f=await tempRepo();const store=new Store(f.db);
- const lead=new Workbench({store,agent:{async run(){return result;}},directory:f.root});
- const fault=new DatabaseSync(f.db);
- try{
-   const p=await lead.addProject({path:f.repo}),a=store.defaultSession(p.id);
-   const b=lead.newSession(p.id,a.workspaceId,'S2');
-   lead.saveDraft(p.id,a.id,'old','plan');
-   lead.saveDraft(p.id,b.id,'independent','ask');
-   fault.exec("CREATE TRIGGER deny_session_update BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT,'simulated storage failure'); END;");
-   assert.throws(()=>lead.saveDraft(p.id,a.id,'new','ask'),/simulated storage failure/);
-   assert.equal(store.session(p.id,a.id).draft,'old');
-   assert.equal(store.session(p.id,a.id).intent,'plan');
-   assert.equal(store.session(p.id,b.id).draft,'independent');
-   fault.exec('DROP TRIGGER deny_session_update');
-   lead.saveDraft(p.id,a.id,'retry','ask');
-   assert.equal(store.session(p.id,a.id).draft,'retry');
-   assert.equal(store.session(p.id,b.id).draft,'independent');
- }finally{fault.close();store.close();await f.close();}
-});
-
-
-
-
-
 test('WSS-01/17: migrated real repository can analyze and attach an existing worktree after application startup',async()=>{
   const f=await tempRepo();
   try{

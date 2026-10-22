@@ -17,7 +17,7 @@ async function until(predicate: () => boolean | Promise<boolean>) {
 }
 
 // Production main/Store/Workbench/Git run unchanged. Only Electron OS surfaces and remote Agent transport are replaced.
-test('production main IPC enforces ownership, empty workspace context and close-save tokens', async () => {
+test('production main IPC enforces ownership and empty workspace context', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-main-ipc-'));
   const profile = join(root, 'profile');
   const previousProfile = process.env.CODELEAD_USER_DATA_DIR;
@@ -124,7 +124,7 @@ test('production main IPC enforces ownership, empty workspace context and close-
       ['project:get', {}], ['events:get', { after: 0 }],
       ['source:get', { path: 'file.txt', start: 1, end: 1 }],
       ['analysis:start', { text: 'hello', intent: 'ask' }],
-      ['session:rename', { title: 'bad' }], ['session:draft', { draft: 'bad', intent: 'ask' }],
+      ['session:rename', { title: 'bad' }],
       ['session:model', { model: first.session.model }], ['session:visit', {}],
       ['session:archive', { archived: true }], ['session:delete', {}], ['run:cancel', {}],
       ['task:execute', { task: randomUUID(), version: randomUUID() }],
@@ -141,7 +141,6 @@ test('production main IPC enforces ownership, empty workspace context and close-
     window.webContents.mainFrame.url = 'https://example.com';
     assert.equal((await call('status:get')).ok, false); window.webContents.mainFrame.url = foreignUrl;
     await rejected('project:get', { id: 'invalid-id' }, 'INVALID_INPUT');
-    await value('session:draft', { id: first.id, sessionId: sid, draft: 'saved draft', intent: 'ask' });
     await value('session:rename', { id: first.id, sessionId: sid, title: 'renamed' });
     await value('session:model', { id: first.id, sessionId: sid, model: { ...first.session.model, thinkingLevel: 'high' } });
     await rejected('session:model', { id: first.id, sessionId: sid, model: { ...first.session.model, thinkingLevel: 'max' } }, 'CODELEAD_409');
@@ -236,25 +235,8 @@ test('production main IPC enforces ownership, empty workspace context and close-
     assert.equal(third.session.model.thinkingLevel, 'high');
     await value('project:delete', { id: third.id });
 
-    // Quitting also waits for a save result, and a failed save leaves services usable.
-    app.emit('before-quit', { preventDefault() {} });
-    const quitToken = window.sends.at(-1)?.token; assert.ok(quitToken);
-    await value('window:flush-result', { token: quitToken, saved: false });
-    await until(() => harness.errors.length === 1);
-    assert.equal(harness.quit, false);
-    assert.ok(await value('status:get'));
-    // Wrong tokens cannot close a window. An explicit save failure preserves the window; retry succeeds.
+    // Drafts are in-memory only: closing and quitting never wait on renderer state.
     window.close();
-    assert.equal(window.destroyed, false);
-    const firstToken = window.sends.at(-1)?.token; assert.ok(firstToken);
-    await rejected('window:flush-result', { token: randomUUID(), saved: true }, 'CODELEAD_409');
-    await value('window:flush-result', { token: firstToken, saved: false });
-    await until(() => harness.errors.length === 2);
-    assert.equal(window.destroyed, false);
-    window.close();
-    const secondToken = window.sends.at(-1)?.token; assert.ok(secondToken); assert.notEqual(secondToken, firstToken);
-    await rejected('window:flush-result', { token: firstToken, saved: true }, 'CODELEAD_409');
-    await value('window:flush-result', { token: secondToken, saved: true });
     await until(() => window.destroyed);
     app.emit('before-quit', { preventDefault() {} });
     await until(() => harness.quit);

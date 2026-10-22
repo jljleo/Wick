@@ -26,7 +26,7 @@ export function renderProjectTree(projects,options={}){
  const task=row=>{
   const s=row.item,active=s.id===options.selectedSession,opened=s.id===options.openSessionMenu;
   return `<div class="session-row tree-task ${active?'active':''}" role="none" data-session-row="${s.id}">
-   <button role="treeitem" aria-level="3" aria-selected="${active}" data-tree-key="${row.key}" data-tree-parent="${row.parent}" class="session-row-main" type="button" title="${escape(s.title)}" data-session-select="${s.id}">${icon('chat')}<strong>${escape(s.title)}</strong><small>${options.dirty?.has(s.id)?'草稿未保存':taskStatus(s)}</small></button>${action(s.title+'的操作',`data-session-menu="${s.id}" aria-haspopup="true" aria-expanded="${opened}"`)}
+   <button role="treeitem" aria-level="3" aria-selected="${active}" data-tree-key="${row.key}" data-tree-parent="${row.parent}" class="session-row-main" type="button" title="${escape(s.title)}" data-session-select="${s.id}">${icon('chat')}<strong>${escape(s.title)}</strong><small>${taskStatus(s)}</small></button>${action(s.title+'的操作',`data-session-menu="${s.id}" aria-haspopup="true" aria-expanded="${opened}"`)}
    ${opened?`<div class="session-row-actions" popover="auto"><button data-session-archive="${s.id}" data-archive-value="true">归档任务</button></div>`:''}
   </div>`;
  };

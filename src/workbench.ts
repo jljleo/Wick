@@ -146,7 +146,6 @@ export class Workbench {
   sessions(id:ProjectId,workspaceId:string){return this.#store.sessions(id,workspaceId);}
   newSession(id:ProjectId,workspaceId:string,title='新任务',model?:ModelPreference,intent:'plan'|'ask'='plan'){return this.#store.newSession(id,workspaceId,title,model,intent);}
   renameSession(id:ProjectId,sid:string,title:string){return this.#store.updateSession(id,sid,x=>{x.title=title.trim();});}
-  saveDraft(id:ProjectId,sid:string,draft:string,intent:'plan'|'ask'){return this.#store.updateSession(id,sid,x=>{if(x.archivedAt)throw new UserError('归档会话不能编辑。',409);x.draft=draft;x.intent=intent;});}
   setSessionModel(id:ProjectId,sid:string,model:ModelPreference){if(this.#active.has(sid))throw new UserError('当前任务正在执行，不能更改模型。',409);return this.#store.updateSession(id,sid,x=>{x.model=model;});}
   visitSession(id:ProjectId,sid:string){return this.#store.updateSession(id,sid,x=>{x.lastVisitedAt=now();});}
   archiveSession(id:ProjectId,sid:string,archived:boolean){

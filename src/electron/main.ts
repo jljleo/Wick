@@ -32,25 +32,6 @@ let agentRuntime: PiHost | null = null;
 let ready = false;
 let closing: Promise<void> | null = null;
 let closed = false;
-let allowWindowClose = false;
-let flushing: Promise<boolean> | null = null;
-let flushReply: { token: string; resolve: (saved: boolean) => void } | null = null;
-
-function flushWindowDrafts(): Promise<boolean> {
-  if (!window || window.isDestroyed()) return Promise.resolve(true);
-  if (flushing) return flushing;
-  const target = window;
-  flushing = new Promise<boolean>(resolve => {
-    const token = randomUUID();
-    const timeout = setTimeout(() => {
-      flushReply = null;
-      resolve(false);
-    }, 10000);
-    flushReply = { token, resolve: saved => { clearTimeout(timeout); flushReply = null; resolve(saved); } };
-    target.webContents.send('window:flush', token);
-  }).finally(() => { flushing = null; });
-  return flushing;
-}
 
 function trusted(event: IpcMainInvokeEvent) {
   const frame = event.senderFrame;
@@ -77,10 +58,6 @@ function register<T>(channel: string, schema: z.ZodType<T>, operation: (input: T
 async function registerHandlers() {
   if (!lead || !store || !agentRuntime) throw new Error('应用服务尚未创建。');
   register(channels.status, empty, () => ({ projects: lead!.list(), navigation:lead!.navigation() }));
-  register('window:flush-result', z.object({token:z.uuid(),saved:z.boolean()}).strict(), input => {
-    if (!flushReply || flushReply.token !== input.token) throw new UserError('关闭请求已失效。',409);
-    flushReply.resolve(input.saved);
-  });
   const runtimeIdle = () => { if (agentRuntime!.snapshot().locked) throw new UserError('任务、设置或认证进行中，请完成后重试。', 409); };
   register('agent:get', empty, () => agentRuntime!.snapshot());
   register('agent:model', piSettingsSchema, input => { runtimeIdle(); return agentRuntime!.configure(input); });
@@ -147,8 +124,6 @@ async function registerHandlers() {
   });
   register('session:rename',z.object({id:z.uuid(),sessionId:z.uuid(),title:z.string().trim().min(1).max(120)}).strict(),input=>
     lead!.renameSession(projectId.parse(input.id),input.sessionId,input.title));
-  register('session:draft',z.object({id:z.uuid(),sessionId:z.uuid(),draft:z.string().max(20000),intent:z.enum(['plan','ask'])}).strict(),input=>
-    lead!.saveDraft(projectId.parse(input.id),input.sessionId,input.draft,input.intent));
   register('session:model',z.object({id:z.uuid(),sessionId:z.uuid(),model:modelPreferenceSchema}).strict(),input=>{
     const current=agentRuntime!.snapshot();
     if(current.configurationLocked)throw new UserError('模型设置或认证正在进行，暂不能更改会话模型。',409);
@@ -235,7 +210,6 @@ async function loadAppResource(request: Request): Promise<Response> {
 }
 
 async function openWindow() {
-  allowWindowClose = false;
   window = new BrowserWindow({
     width: 1500, height: 960, minWidth: 1024, minHeight: 720,
     title: 'CodeLead',
@@ -248,14 +222,6 @@ async function openWindow() {
   window.webContents.on('will-navigate', (event, destination) => {
     const url = new URL(destination);
     if (url.protocol !== `${scheme}:` || url.host !== 'app') event.preventDefault();
-  });
-  window.on('close', event => {
-    if (allowWindowClose || closed) return;
-    event.preventDefault();
-    void flushWindowDrafts().then(saved => {
-      if (saved && window) { allowWindowClose = true; window.close(); }
-      else dialog.showErrorBox('草稿尚未保存', '窗口已保留。请检查草稿未保存提示并重试，保存后再关闭。');
-    });
   });
   window.on('closed', () => { window = null; });
   await window.loadURL(`${scheme}://app/index.html`);
@@ -351,11 +317,6 @@ async function start() {
     if (closed) return;
     event.preventDefault();
     closing ??= (async () => {
-      if (!await flushWindowDrafts()) {
-        closing = null;
-        dialog.showErrorBox('草稿尚未保存', '退出已取消。请保存未完成的草稿后重试。');
-        return;
-      }
       ready = false;
       await lead?.shutdown();
       await agentRuntime?.shutdown();

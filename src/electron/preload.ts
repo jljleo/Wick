@@ -3,11 +3,10 @@ import type { CodeLeadApi, BridgeResult } from './contract.ts';
 
 type Channel =
   | 'project:delete' | 'session:delete' | 'workspace:destination' | 'workspace:create'
-  | 'window:flush-result'
   | 'workspace:rename' | 'workspace:capability'
   | 'status:get' | 'project:choose' | 'project:add' | 'project:get'
   | 'workspace:choose' | 'workspace:add' | 'workspace:list' | 'workspace:status' | 'workspace:get'
-  | 'session:list' | 'session:new' | 'session:rename' | 'session:draft' | 'session:model' | 'session:visit' | 'session:archive'
+  | 'session:list' | 'session:new' | 'session:rename' | 'session:model' | 'session:visit' | 'session:archive'
   | 'events:get' | 'source:get' | 'analysis:start' | 'task:execute' | 'task:accept'
   | 'memory:confirm' | 'document:import' | 'run:cancel'
   | 'agent:get' | 'agent:model' | 'providers:refresh' | 'providers:connect' | 'providers:reply' | 'providers:cancel' | 'providers:open' | 'providers:dismiss' | 'providers:disconnect';
@@ -20,14 +19,6 @@ async function call<T>(channel: Channel, input?: unknown): Promise<T> {
 }
 
 const api: CodeLeadApi = {
-  onBeforeClose: save => {
-    ipcRenderer.on('window:flush', async (_event, token: string) => {
-      let saved = false;
-      try { saved = await save(); } catch { /* The window must remain open on storage failure. */ }
-      try { await call('window:flush-result', { token, saved }); }
-      catch { /* An expired close token keeps the window open; it is not a renderer failure. */ }
-    });
-  },
   getStatus: () => call('status:get'),
   getAgentState: () => call('agent:get'),
   selectModel: input => call('agent:model', input),
@@ -55,7 +46,6 @@ const api: CodeLeadApi = {
   listSessions:(id,workspaceId)=>call('session:list',{id,workspaceId}),
   newSession:input=>call('session:new',input),
   renameSession:input=>call('session:rename',input),
-  saveSessionDraft:input=>call('session:draft',input),
   setSessionModel:input=>call('session:model',input),
   visitSession:input=>call('session:visit',input),
   archiveSession:input=>call('session:archive',input),

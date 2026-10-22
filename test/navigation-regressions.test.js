@@ -8,7 +8,7 @@ function section(start,end){const a=source.indexOf(start),b=source.indexOf(end,a
 function handler(selector,event){const start=`$('${selector}').addEventListener('${event}',`;const fragment=section(start,'\n});');return '('+fragment.slice(start.length)+'\n})';}
 function elements(){const all=new Map();return sel=>{if(!all.has(sel))all.set(sel,{value:'',innerHTML:'editing title',disabled:false,hidden:true,contains:()=>false,close(){this.open=false;},showModal(){this.open=true;},reset(){},querySelector:()=>({disabled:false}),blur(){}});return all.get(sel);};}
 function menuContext(){const $=elements();return {$,crypto:{randomUUID:()=>"00000000-0000-4000-8000-000000000001"},navigationRequest:0,selected:'A',selectedWorkspace:'Aw',selectedSession:null,project:{id:'A',workspace:{id:'Aw'}},treeActionScope:{pid:'A'},navigationProjects:[{id:'A',workspaces:[{id:'Aw'}]}],
- flushDraft:async()=>{},closeWorkspaceMenu(){},worktreeScope:null,worktreeChoice:null,restoringNavigation:false,renderedSessionId:null,workspaceInfoId:null,signature:'',sessionListSignature:'',events:[],eventCursor:0,
+ closeWorkspaceMenu(){},worktreeScope:null,worktreeChoice:null,restoringNavigation:false,renderedSessionId:null,workspaceInfoId:null,signature:'',sessionListSignature:'',events:[],eventCursor:0,
  revealTree(){},render(){},refresh:async()=>{},toast:msg=>{throw Error(msg);},window:{codelead:{}}};}
 test('BUG-0024: cancelled tree navigation cannot open a worktree action on the newly selected project',async()=>{
  const ctx=menuContext();let release;const pending=new Promise(resolve=>{release=resolve;});ctx.window.codelead.getWorkspace=async()=>pending;
@@ -47,7 +47,7 @@ for(const action of ['archiveRestore','archiveDelete'])test(`BUG-0026: ${action}
 });
 test('BUG-0027: an archived task late empty fallback cannot clear the newly selected task',async()=>{
  let release;const pending=new Promise(r=>{release=r;});const button={dataset:{sessionArchive:'As',archiveValue:'true'}};
- const ctx={event:{target:{closest:()=>button}},selected:'A',selectedSession:'As',selectedWorkspace:'Aw',project:{id:'A',workspace:{id:'Aw'}},navigationRequest:1,renderedSessionId:'As',events:[],eventCursor:0,sessionListSignature:'old',openSessionMenu:'As',draftCache:new Map(),sessionScope:()=>({pid:'A',wid:'Aw'}),flushDraft:async()=>{},refresh:async()=>{},toast:msg=>{throw Error(msg);},window:{codelead:{archiveSession:async()=>{},listSessions:async()=>pending}}};
+ const ctx={event:{target:{closest:()=>button}},selected:'A',selectedSession:'As',selectedWorkspace:'Aw',project:{id:'A',workspace:{id:'Aw'}},navigationRequest:1,renderedSessionId:'As',events:[],eventCursor:0,sessionListSignature:'old',openSessionMenu:'As',draftCache:new Map(),sessionScope:()=>({pid:'A',wid:'Aw'}),refresh:async()=>{},toast:msg=>{throw Error(msg);},window:{codelead:{archiveSession:async()=>{},listSessions:async()=>pending}}};
  vm.createContext(ctx);const action=vm.runInContext(handler('#session-list','click'),ctx)(ctx.event);await new Promise(r=>setImmediate(r));ctx.navigationRequest++;ctx.selected='B';ctx.selectedSession='Bs';ctx.project={id:'B',workspace:{id:'Bw'}};release([]);await action;assert.equal(ctx.selectedSession,'Bs');
 });
 for(const outcome of ['success','failure'])test(`BUG-0030: old workspace ${outcome} does not change a later creation form`,async()=>{
@@ -81,7 +81,7 @@ test('sending the first message creates the session with a message-derived title
  assert.equal(ctx.pendingNew,null);assert.equal(message.value,'');
 });
 test('selecting another task discards the pending conversation without creating a record',async()=>{
- let created=0;const ctx={navigationRequest:0,flushDraft:async()=>{},selected:'p',selectedSession:null,selectedWorkspace:'w',project:{},restoringNavigation:false,renderedSessionId:null,
+ let created=0;const ctx={navigationRequest:0,selected:'p',selectedSession:null,selectedWorkspace:'w',project:{},restoringNavigation:false,renderedSessionId:null,
   pendingNew:{pid:'p',wid:'w'},openSessionMenu:null,workspaceInfoId:null,signature:'',sessionListSignature:'',events:[],eventCursor:0,revealTree(){},render(){},refresh:async()=>{},
   window:{codelead:{visitSession:async()=>{},getProject:async(pid,sid)=>({id:pid,session:{id:sid}}),newSession:async()=>{created++;}}}};
  vm.createContext(ctx);vm.runInContext(section('async function selectTreeContext(','\nasync function navigateToSession'),ctx);
@@ -100,6 +100,25 @@ test('a failed first send keeps the typed text for retry',async()=>{
  const submit=vm.runInContext(handler('#chat-form','submit'),ctx);
  await submit({preventDefault(){}});
  assert.equal(toasted,'模型不可用');assert.equal(message.value,'需求内容');
+});
+test('typing while a send is in flight is not clobbered when the send completes',async()=>{
+ const $=elements();const message={value:'原始需求',disabled:false};let release;const pending=new Promise(r=>{release=r;});
+ const ctx={$:(sel)=>sel==='#message'?message:$(sel),pendingNew:null,pendingDrafts:new Map(),selected:'p',selectedWorkspace:'w',selectedSession:'s',
+  project:{id:'p',workspace:{id:'w'},session:{id:'s'}},submitting:false,busy:()=>false,intent:'plan',draftCache:new Map(),sessionModelAvailable:()=>true,
+  refresh:async()=>{},toast:msg=>{throw Error(msg);},
+  window:{codelead:{analyze:async()=>pending}}};
+ vm.createContext(ctx);
+ vm.runInContext(section('function composingNew(){','\nfunction workspaceUnavailable'),ctx);
+ vm.runInContext(section('function queueDraft(){','\nfunction restoreSessionEditor'),ctx);
+ const submit=vm.runInContext(handler('#chat-form','submit'),ctx);
+ await vm.runInContext('queueDraft()',ctx);
+ const flight=submit({preventDefault(){}});
+ await new Promise(r=>setImmediate(r));
+ message.value='补充内容';
+ await vm.runInContext('queueDraft()',ctx);
+ release({});
+ await flight;
+ assert.equal(message.value,'补充内容');
 });
 test('model picker stores the choice in memory for a pending conversation and passes it at creation',async()=>{
  const $=elements();const message={value:'需求',disabled:false};let created,setModel=0;
