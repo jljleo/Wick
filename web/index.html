@@ -97,18 +97,18 @@
             <div id="provider-methods"></div>
           <section class="provider-auth" id="provider-auth-panel" aria-labelledby="provider-auth-title" hidden>
             <div class="provider-auth-summary"><strong id="provider-auth-title">认证状态</strong><span id="provider-auth-status" role="status" aria-live="polite"></span></div>
-            <div class="provider-actions"><button id="provider-open-auth" class="text-button" type="button" hidden>打开验证页面 <span data-icon="arrowUpRight" aria-hidden="true"></span></button><button id="provider-cancel-auth" class="text-button" type="button" hidden>取消认证</button><button id="provider-dismiss-auth" class="text-button" type="button" hidden>重新选择连接方式</button></div>
-            <details id="provider-manual"><summary>无法自动完成？手动继续</summary><form id="provider-auth-form" class="provider-form" novalidate hidden><label id="provider-prompt-label" for="provider-auth-value"></label><input id="provider-auth-value" type="password" maxlength="16000" autocomplete="off" aria-describedby="provider-auth-inline-error"><select id="provider-auth-select" aria-label="认证选项" hidden></select><p id="provider-auth-inline-error" class="provider-input-error" role="alert" hidden></p><div><button class="button primary" type="submit">连接</button></div></form></details>
+            <div class="provider-actions"><button id="provider-open-auth" class="text-button" type="button" hidden>重新打开授权页面 <span data-icon="arrowUpRight" aria-hidden="true"></span></button><button id="provider-cancel-auth" class="text-button" type="button" hidden>取消认证</button><button id="provider-dismiss-auth" class="text-button" type="button" hidden>重新选择连接方式</button></div>
+            <details id="provider-manual"><summary>浏览器未自动返回？手动完成</summary><form id="provider-auth-form" class="provider-form" novalidate hidden><label id="provider-prompt-label" for="provider-auth-value"></label><input id="provider-auth-value" type="password" maxlength="16000" autocomplete="off" aria-describedby="provider-auth-inline-error"><select id="provider-auth-select" aria-label="认证选项" hidden></select><p id="provider-auth-inline-error" class="provider-input-error" role="alert" hidden></p><div><button class="button primary" type="submit">连接</button></div></form></details>
           </section>
           </div>
         </section>
         <section id="settings-about" class="settings-page" data-settings-panel="about" aria-labelledby="settings-about-title" hidden>
           <h3 id="settings-about-title" tabindex="-1">关于 CodeLead</h3>
-          <p class="settings-intro">本机 AI agent 集群面板：描述需求，由 agent 拆解并执行。</p>
+          <p class="settings-intro">本机 AI agent 集群面板：当前支持只读项目对话，以及由总管记录任务组和待执行任务。</p>
           <dl class="settings-facts">
             <div><dt>项目与数据</dt><dd>项目绑定本机目录，对话与任务记录保存在本机应用数据目录。</dd></div>
             <div><dt>模型连接</dt><dd>模型服务需要网络连接。仅已连接的供应商会出现在模型选择器中。</dd></div>
-            <div><dt>执行权限</dt><dd>worker 改代码与运行命令前会逐项请求授权；命令以当前用户权限运行。</dd></div>
+            <div><dt>能力边界</dt><dd>当前不会启动 worker，不会修改项目文件或运行终端命令，也没有命令授权流程；这些属于后续能力。</dd></div>
           </dl>
         </section>
       </div>

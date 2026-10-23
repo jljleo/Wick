@@ -147,7 +147,7 @@ export class PiHost implements Agent {
       return this.snapshot();
     } finally { this.#mutating = false; }
   }
-  async run(request: AgentRequest) {
+  async run(request: AgentRequest): Promise<ManagerResult> {
     if (this.#mutating || this.#authDone) throw new UserError('请先完成模型设置或供应商认证。', 409);
     const selectedSettings=piSettingsSchema.parse(this.#settings);
     const supplier=this.#catalog.find(item=>item.id===selectedSettings.provider);
@@ -156,15 +156,23 @@ export class PiHost implements Agent {
     if(!model.thinkingLevels.includes(selectedSettings.thinkingLevel))throw new UserError('所选模型不支持这个思考等级，请在设置中重新选择。',409);
     let result: ManagerResult | null = null;
     await this.#perform({ kind: 'run', directory: this.#directory, settings: selectedSettings,
-      request,
-    }, request.runDirectory, message => {
+      request: { kind: request.kind, cwd: request.cwd, prompt: request.prompt, runDirectory: request.runDirectory },
+    }, request.runDirectory, (message, channel) => {
       if (message.kind === 'event') request.onEvent(message.event);
       if (message.kind === 'result') result = message.result;
+      if (message.kind === 'task_request') {
+        void Promise.resolve().then(() => request.onTaskMutation(message.mutation)).then(value => {
+          try { channel.send({ kind: 'task_result', requestId: message.requestId, result: { ok: true, value } }); } catch { /* Worker may already be stopping. */ }
+        }).catch(error => {
+          const detail = error instanceof UserError ? error.message : '任务更新失败。';
+          try { channel.send({ kind: 'task_result', requestId: message.requestId, result: { ok: false, error: detail } }); } catch { /* Worker may already be stopping. */ }
+        });
+      }
     }, AbortSignal.any([request.signal, AbortSignal.timeout(this.#settings.timeoutMinutes * 60_000 + 5000)]), channel => channel.onSpawn(request.onSpawn));
     if (!result) throw new UserError('Agent 子进程没有返回有效结果。');
     return result;
   }
-  #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
+  #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput, channel: PiChannel) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
     if (signal.aborted) return Promise.reject(new UserError('模型操作已停止。'));
     let channel: PiChannel;
     try { channel = this.#spawn(marker); } catch { return Promise.reject(new UserError('无法启动模型服务。')); }
@@ -190,7 +198,7 @@ export class PiHost implements Agent {
         const message = parsed.data;
         if (message.kind === 'done') done = true;
         if (message.kind === 'error') error = new UserError(message.message);
-        receive(message);
+        receive(message, channel);
       });
       channel.onExit(finish);
       signal.addEventListener('abort', abort, { once: true });

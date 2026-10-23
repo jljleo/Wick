@@ -7,6 +7,8 @@ import { Store } from '../src/store.ts';
 import { Workbench } from '../src/workbench.ts';
 import { projectId } from '../src/domain.ts';
 import type { Agent } from '../src/domain.ts';
+import { randomUUID } from 'node:crypto';
+import { runId } from '../src/domain.ts';
 
 async function fixture(agent: Agent) {
   const root = await mkdtemp(join(tmpdir(), 'codelead-test-'));
@@ -114,7 +116,7 @@ test('旧版数据库整库重建为新架构，不迁移旧数据', async () =>
   try {
     const { DatabaseSync } = await import('node:sqlite');
     const legacy = new DatabaseSync(db);
-    // 与生产旧库一致：子表带外键且有残留行（BUG-0037：父表先删会在 foreign_keys=ON 下失败）。
+    // 与生产旧库一致：子表带外键且有残留行；父表先删会在 foreign_keys=ON 下失败。
     legacy.exec(`PRAGMA foreign_keys=ON;
       CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,data TEXT NOT NULL);
       CREATE TABLE repositories(id TEXT PRIMARY KEY,project_id TEXT NOT NULL UNIQUE,data TEXT NOT NULL,FOREIGN KEY(project_id) REFERENCES projects(id));
@@ -134,4 +136,42 @@ test('旧版数据库整库重建为新架构，不迁移旧数据', async () =>
     assert.equal(store.list().length, 1);
     store.close();
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('BUG-0041：两个项目实际并发发送，正常活动不阻止删除空闲项目', async () => {
+  const releases: (() => void)[] = [];
+  const f = await fixture({ async run(request) {
+    request.signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      releases.push(() => resolve({ text: '完成' }));
+      request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+  } });
+  try {
+    const other = await f.lead.addProject({ path: f.root });
+    const spare = join(f.root, 'spare'); await mkdir(spare);
+    const idle = await f.lead.addProject({ path: spare });
+    f.lead.sendMessage({ id: f.project.id, text: 'A' });
+    f.lead.sendMessage({ id: other.id, text: 'B' });
+    assert.throws(() => f.lead.sendMessage({ id: other.id, text: 'B 并发' }), /正在处理/);
+    assert.throws(() => f.lead.deleteProject(other.id), /不能删除/);
+    f.lead.deleteProject(idle.id);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(releases.length, 2);
+    releases.forEach(release => release());
+    await Promise.all([f.lead.wait(f.project.id), f.lead.wait(other.id)]);
+    assert.equal(f.lead.inspect(f.project.id).messages.at(-1)?.text, '完成');
+    assert.equal(f.lead.inspect(other.id).messages.at(-1)?.text, '完成');
+  } finally { await f.close(); }
+});
+
+test('BUG-0041：未确认遗留运行仍阻止所有项目发送与删除', async () => {
+  const f = await fixture({ async run() { return { text: '不应运行' }; } });
+  try {
+    f.store.pushRun({ id: runId.parse(randomUUID()), projectId: f.project.id, kind: 'manager',
+      status: 'interrupted', pid: process.pid, startedAt: new Date().toISOString(), finishedAt: null, error: null });
+    const other = await f.lead.addProject({ path: f.root });
+    assert.throws(() => f.lead.sendMessage({ id: other.id, text: '拒绝' }), /旧执行进程/);
+    assert.throws(() => f.lead.deleteProject(other.id), /旧执行进程/);
+  } finally { await f.close(); }
 });

@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { createPiRuntime, runPi, selectChatGPTModels, piCatalog, piInstallationId } from '../src/pi-agent.ts';
 import { defaultPiSettings } from '../src/pi-contract.ts';
+import { agentTaskId, taskGroupId } from '../src/domain.ts';
 
 const settings = { ...defaultPiSettings(), provider: 'faux', model: 'faux-1' };
 const tool = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
@@ -96,19 +98,65 @@ test('manager 运行：只读工具可用，最终文本作为结果返回', asy
     ]);
     const events: string[] = [];
     const result = await runPi({ directory: f.directory, runtime: f.runtime, settings, request: f.request,
-      signal: new AbortController().signal, onEvent: event => events.push(event.kind) });
-    assert.deepEqual(toolsSeen, ['list_repo', 'read_repo', 'search_repo']);
+      signal: new AbortController().signal, onEvent: event => events.push(event.kind),
+      onTaskMutation: () => { throw new Error('read-only test must not mutate tasks'); } });
+    assert.deepEqual(toolsSeen, ['create_task', 'create_task_group', 'list_repo', 'read_repo', 'search_repo', 'update_task', 'update_task_group']);
     assert.equal(result?.text, '这是一个年龄校验规则模块。');
     assert.ok(events.includes('status'));
   } finally { await f.close(); }
 });
 
+test('切片 b：manager 通过四个正式工具创建、更新任务组和任务，工具参数不包含项目身份', async () => {
+  const f = await fixture();
+  try {
+    const groupId = taskGroupId.parse(randomUUID());
+    const taskId = agentTaskId.parse(randomUUID());
+    const mutations: unknown[] = [];
+    f.faux.setResponses([
+      tool('create_task_group', { title: '实现认证' }),
+      tool('update_task_group', { groupId, title: '实现认证与登录' }),
+      tool('create_task', { groupId, title: '补测试', description: '覆盖工具入口', dependsOn: [] }),
+      tool('update_task', { taskId, title: '补正式工具测试', description: '覆盖创建和更新入口', dependsOn: [] }),
+      fauxAssistantMessage('任务已记录并更新，尚未执行。'),
+    ]);
+    const result = await runPi({
+      directory: f.directory, runtime: f.runtime, settings, request: { ...f.request, prompt: '请拆成任务并调整标题' },
+      signal: new AbortController().signal, onEvent: () => {},
+      onTaskMutation: mutation => {
+        mutations.push(mutation);
+        if (mutation.kind === 'create_group') return {
+          entity: 'group', value: { id: groupId, title: mutation.title, createdAt: 'now', updatedAt: 'now' },
+        };
+        if (mutation.kind === 'update_group') return {
+          entity: 'group', value: { id: groupId, title: mutation.title, createdAt: 'now', updatedAt: 'later' },
+        };
+        if (mutation.kind === 'create_task') return {
+          entity: 'task', value: { id: taskId, groupId, title: mutation.title, description: mutation.description,
+            status: 'pending', dependsOn: mutation.dependsOn, createdAt: 'now', updatedAt: 'now' },
+        };
+        if (mutation.kind === 'update_task') return {
+          entity: 'task', value: { id: taskId, groupId, title: mutation.title ?? '补测试', description: mutation.description ?? '',
+            status: 'pending', dependsOn: mutation.dependsOn ?? [], createdAt: 'now', updatedAt: 'later' },
+        };
+        throw new Error('unexpected mutation');
+      },
+    });
+    assert.equal(result?.text, '任务已记录并更新，尚未执行。');
+    assert.deepEqual(mutations, [
+      { kind: 'create_group', title: '实现认证' },
+      { kind: 'update_group', groupId, title: '实现认证与登录' },
+      { kind: 'create_task', groupId, title: '补测试', description: '覆盖工具入口', dependsOn: [] },
+      { kind: 'update_task', taskId, title: '补正式工具测试', description: '覆盖创建和更新入口', dependsOn: [] },
+    ]);
+    assert.equal(JSON.stringify(mutations).includes('projectId'), false);
+  } finally { await f.close(); }
+});
 test('manager 运行：纯文本工具结果也能结束；安装标识稳定且不外泄', async () => {
   const f = await fixture();
   try {
     f.faux.setResponses([fauxAssistantMessage('直接回答。')]);
     const result = await runPi({ directory: f.directory, runtime: f.runtime, settings, request: f.request,
-      signal: new AbortController().signal, onEvent: () => {} });
+      signal: new AbortController().signal, onEvent: () => {}, onTaskMutation: () => { throw new Error('unexpected task mutation'); } });
     assert.equal(result?.text, '直接回答。');
     const first = await piInstallationId(f.directory);
     const second = await piInstallationId(f.directory);
@@ -123,7 +171,7 @@ test('manager 运行：空回复被拒绝', async () => {
     f.faux.setResponses([fauxAssistantMessage('')]);
     await assert.rejects(
       runPi({ directory: f.directory, runtime: f.runtime, settings, request: f.request,
-        signal: new AbortController().signal, onEvent: () => {} }),
+        signal: new AbortController().signal, onEvent: () => {}, onTaskMutation: () => { throw new Error('unexpected task mutation'); } }),
       /没有返回有效回复/);
   } finally { await f.close(); }
 });

@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
 import { renderProviderList, renderProviderDisconnectDialog, renderProviderMethods } from '../web/provider-list.js';
 
 const providers = [
@@ -7,6 +9,9 @@ const providers = [
   { id:'anthropic', name:'Anthropic', configured:true, authTypes:['api_key', 'oauth'], models:[] },
   { id:'single', name:'单一方式', configured:false, authTypes:['oauth'], models:[] },
 ];
+
+const appSource = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+const indexSource = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
 
 test('列表仅显示连接模型或断开连接，认证方式由详情页选择', () => {
   const html = renderProviderList(providers);
@@ -18,6 +23,59 @@ test('列表仅显示连接模型或断开连接，认证方式由详情页选�
   assert.ok(!html.includes('data-provider-auth=') && !html.includes('data-provider-confirm='));
   assert.ok(!html.includes('provider-flow'));
   assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 1);
+});
+
+test('BUG-0045：生产点击处理将断开按钮识别为断开动作，不进入连接详情页', async () => {
+  const handlerSource = appSource.slice(
+    appSource.indexOf("$('#provider-cards').addEventListener"),
+    appSource.indexOf("$('#provider-action-dialog').addEventListener"),
+  );
+  const listeners = {};
+  const content = { innerHTML: '' };
+  const dialog = { shown: false, showModal() { this.shown = true; } };
+  const cards = { addEventListener(type, listener) { listeners[type] = listener; } };
+  const context = vm.createContext({
+    listeners,
+    renderCount: 0,
+    renderProviderDisconnectDialog: provider => `断开 ${provider.name}`,
+    renderProviders: () => { context.renderCount++; },
+    $: selector => ({ '#provider-cards': cards, '#provider-action-content': content, '#provider-action-dialog': dialog }[selector]),
+  });
+  vm.runInContext(`var providerDetailId = null; var modelState = { locked:false, catalog:[{ id:'anthropic', name:'Anthropic', configured:true }] };\n${handlerSource}`, context);
+  const button = {
+    dataset: { providerAction: 'disconnect', providerId: 'anthropic' },
+    disabled: false,
+  };
+  await listeners.click({ target: { closest: selector => selector === '[data-provider-action="disconnect"]' || selector === '[data-provider-id]' ? button : null } });
+  assert.equal(dialog.shown, true);
+  assert.equal(content.innerHTML, '断开 Anthropic');
+  assert.equal(context.providerDetailId, null);
+  assert.equal(context.renderCount, 0);
+});
+
+test('BUG-0048：OAuth URL 出现后自动打开一次，轮询不重复弹浏览器', async () => {
+  const start = appSource.indexOf('function maybeAutoOpenProviderAuth');
+  const end = appSource.indexOf('function renderProviderAuth');
+  const source = appSource.slice(start, end);
+  const calls = [];
+  const errors = [];
+  const context = vm.createContext({
+    window: { codelead: { openProviderAuth: async provider => { calls.push(provider); } } },
+    settingsError: message => { errors.push(message); },
+  });
+  vm.runInContext(`let providerAutoOpenedAuthUrl = '';\n${source}\nglobalThis.autoOpen = maybeAutoOpenProviderAuth; globalThis.resetAutoOpen = () => { providerAutoOpenedAuthUrl = ''; };`, context);
+  const state = { authProvider: 'openai', auth: { state: 'running', url: 'https://auth.example/one' } };
+  context.autoOpen(state);
+  context.autoOpen(state);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['openai']);
+  assert.deepEqual(errors, []);
+
+  context.resetAutoOpen();
+  context.autoOpen(state);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['openai', 'openai']);
+  assert.ok(appSource.includes('maybeAutoOpenProviderAuth(state);'));
 });
 
 test('详情页连接方式按供应商能力展示，列表本身不展开', () => {
@@ -35,8 +93,9 @@ test('详情页连接方式按供应商能力展示，列表本身不展开', ()
 test('断联弹窗保留二次确认且不混入其他认证操作', () => {
   const html = renderProviderDisconnectDialog(providers[1]);
   assert.ok(html.includes('data-provider-confirm="anthropic"'));
-  assert.ok(html.includes('保留连接'));
-  assert.ok(html.includes('供应商账号和外部环境变量不受影响'));
+  assert.ok(html.includes('>取消<'));
+  assert.ok(html.includes('不会删除供应商账号或外部凭证'));
+  assert.ok(!html.includes('供应商管理') && !html.includes('相关会话'));
   assert.ok(!html.includes('data-provider-auth='));
   assert.ok(!html.includes('更新密钥'));
 });
@@ -67,6 +126,13 @@ test('搜索、禁用态、空认证方式与 HTML 安全转义', () => {
   assert.ok(escaped.includes('x&quot; onfocus=&quot;alert(1)'));
   assert.ok(!escaped.includes('<script>') && !escaped.includes(' onfocus="alert(1)"'));
   assert.ok(renderProviderMethods({ ...invalid, authTypes: [] }).includes('暂未提供可用的连接方式'));
+});
+
+test('BUG-0048：认证正常态只保留必要操作和折叠兜底', () => {
+  assert.ok(indexSource.includes('重新打开授权页面'));
+  assert.ok(indexSource.includes('浏览器未自动返回？手动完成'));
+  assert.ok(!indexSource.includes('打开验证页面'));
+  assert.ok(!appSource.includes('浏览器成功仅表示回调完成'));
 });
 
 test('连接详情仅展示该供应商支持的方式，不包含模态框或其他供应商', () => {

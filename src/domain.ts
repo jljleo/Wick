@@ -5,6 +5,60 @@ export const runId = z.uuid().brand<'RunId'>();
 export type ProjectId = z.infer<typeof projectId>;
 export type RunId = z.infer<typeof runId>;
 
+export const taskGroupId = z.uuid().brand<'TaskGroupId'>();
+export const agentTaskId = z.uuid().brand<'AgentTaskId'>();
+export type TaskGroupId = z.infer<typeof taskGroupId>;
+export type AgentTaskId = z.infer<typeof agentTaskId>;
+
+const taskTitle = z.string().trim().min(1).max(160);
+const taskDescription = z.string().trim().max(4000);
+const taskDependencies = z.array(agentTaskId).max(50);
+
+export const taskGroupSchema = z.object({
+  id: taskGroupId,
+  projectId,
+  title: taskTitle,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type TaskGroup = z.infer<typeof taskGroupSchema>;
+
+export const agentTaskSchema = z.object({
+  id: agentTaskId,
+  projectId,
+  groupId: taskGroupId,
+  title: taskTitle,
+  description: taskDescription,
+  status: z.literal('pending'),
+  dependsOn: taskDependencies,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AgentTask = z.infer<typeof agentTaskSchema>;
+export type TaskGroupView = TaskGroup & { tasks: AgentTask[] };
+
+export const taskMutationSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('create_group'), title: taskTitle }).strict(),
+  z.object({ kind: z.literal('update_group'), groupId: taskGroupId, title: taskTitle }).strict(),
+  z.object({
+    kind: z.literal('create_task'), groupId: taskGroupId, title: taskTitle,
+    description: taskDescription.default(''), dependsOn: taskDependencies.default([]),
+  }).strict(),
+  z.object({
+    kind: z.literal('update_task'), taskId: agentTaskId,
+    title: taskTitle.optional(), description: taskDescription.optional(), dependsOn: taskDependencies.optional(),
+  }).strict(),
+]);
+export type TaskMutation = z.infer<typeof taskMutationSchema>;
+
+const taskGroupToolValueSchema = taskGroupSchema.omit({ projectId: true });
+const agentTaskToolValueSchema = agentTaskSchema.omit({ projectId: true });
+export const taskMutationResultSchema = z.discriminatedUnion('entity', [
+  z.object({ entity: z.literal('group'), value: taskGroupToolValueSchema }).strict(),
+  z.object({ entity: z.literal('task'), value: agentTaskToolValueSchema }).strict(),
+]);
+export type TaskMutationResult = z.infer<typeof taskMutationResultSchema>;
+
 export const messageSchema = z.object({
   id: z.uuid(),
   role: z.enum(['user', 'assistant', 'system']),
@@ -43,6 +97,7 @@ export type AgentRequest = {
   runDirectory: string;
   onEvent: (event: AgentEvent) => void;
   onSpawn: (pid: number) => void;
+  onTaskMutation: (mutation: TaskMutation) => Promise<TaskMutationResult> | TaskMutationResult;
   signal: AbortSignal;
 };
 export interface Agent {

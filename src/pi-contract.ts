@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { managerResultSchema } from './domain.ts';
+import { managerResultSchema, taskMutationResultSchema, taskMutationSchema } from './domain.ts';
 
 export const piSettingsSchema = z.object({
   version: z.literal(1), provider: z.string().trim().max(160), model: z.string().trim().max(200),
@@ -28,11 +28,16 @@ const piRunBase = { cwd: z.string().min(1), prompt: z.string().max(1_000_000), r
 export const piRunSchema = z.discriminatedUnion('kind', [
   z.object({ ...piRunBase, kind: z.literal('manager') }).strict(),
 ]);
+const taskHostResultSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), value: taskMutationResultSchema }).strict(),
+  z.object({ ok: z.literal(false), error: z.string().min(1).max(1000) }).strict(),
+]);
 export const piWorkerInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('inspect'), directory: z.string() }).strict(),
   z.object({ kind: z.literal('login'), directory: z.string(), provider: z.string(), authType: z.enum(['api_key', 'oauth']) }).strict(),
   z.object({ kind: z.literal('logout'), directory: z.string(), provider: z.string().min(1).max(160) }).strict(),
   z.object({ kind: z.literal('auth_reply'), value: z.string().max(16000) }).strict(),
+  z.object({ kind: z.literal('task_result'), requestId: z.uuid(), result: taskHostResultSchema }).strict(),
   z.object({ kind: z.literal('run'), directory: z.string(), settings: piSettingsSchema, request: piRunSchema }).strict(),
   z.object({ kind: z.literal('stop') }).strict(),
 ]);
@@ -42,6 +47,7 @@ export const piWorkerOutputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('auth'), message: z.string(), url: z.string().nullable(), code: z.string().nullable() }),
   z.object({ kind: z.literal('prompt'), prompt: piPromptSchema.nullable() }),
   z.object({ kind: z.literal('event'), event: z.object({ kind: z.enum(['status', 'message', 'command', 'change', 'error']), text: z.string(), exitCode: z.number().nullable() }) }),
+  z.object({ kind: z.literal('task_request'), requestId: z.uuid(), mutation: taskMutationSchema }),
   z.object({ kind: z.literal('result'), result: managerResultSchema.nullable() }),
   z.object({ kind: z.literal('done') }),
   z.object({ kind: z.literal('error'), message: z.string() }),

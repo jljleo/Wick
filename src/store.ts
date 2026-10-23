@@ -1,18 +1,42 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
-import { eventSchema, messageSchema, projectId, runId, runSchema, UserError } from './domain.ts';
-import type { Message, ProjectId, Run, RunId, AgentEvent, StoredEvent } from './domain.ts';
+import { agentTaskId, agentTaskSchema, eventSchema, messageSchema, projectId, runId, runSchema, taskGroupId, taskGroupSchema, taskMutationSchema, UserError } from './domain.ts';
+import type { AgentEvent, AgentTask, Message, ProjectId, Run, RunId, StoredEvent, TaskGroup, TaskGroupView, TaskMutation, TaskMutationResult } from './domain.ts';
 import { z } from 'zod';
 
 const now = () => new Date().toISOString();
 
 export type ProjectRow = { id: ProjectId; path: string; name: string; createdAt: string };
 const projectRowSchema = z.object({ id: projectId, path: z.string(), name: z.string(), createdAt: z.string() });
+const legacyRunsSchema = z.object({ runs: z.array(z.object({
+  status: z.string(), pid: z.number().int().positive().nullish(),
+})).default([]) });
 
-// 2026-10-22 起产品改为 AI agent 集群面板：项目、manager 对话、运行与事件。
-// 旧会话/任务/知识数据不再迁移；检测到旧版库时整库重建。
-const SCHEMA = `
+function assertLegacyProcessesStopped(db: DatabaseSync) {
+  for (const table of ['projects', 'sessions']) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!columns.some(column => column.name === 'data')) continue;
+    for (const row of db.prepare(`SELECT data FROM ${table}`).all()) {
+      let runs: z.infer<typeof legacyRunsSchema>['runs'];
+      try { runs = legacyRunsSchema.parse(JSON.parse(z.string().parse(row.data))).runs; }
+      catch { throw new UserError('旧执行记录无法校验，原库已保留，请先在旧版本检查运行状态。', 409); }
+      for (const run of runs) {
+        if (!run.pid || !['running', 'interrupted'].includes(run.status)) continue;
+        try { process.kill(run.pid, 0); }
+        catch (error) {
+          if (error && typeof error === 'object' && 'code' in error && error.code === 'ESRCH') continue;
+        }
+        throw new UserError('仍有未确认停止的旧执行进程，原库已保留，请先在旧版本确认进程停止后重新启动。', 409);
+      }
+    }
+  }
+}
+
+// 2026-10-22 起产品改为 AI agent 集群面板。v3 是项目/对话基线，v4 原位增加任务组与任务。
+const CURRENT_SCHEMA_VERSION = 4;
+const BASE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS manager_messages(id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
     role TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL,
@@ -27,6 +51,18 @@ const SCHEMA = `
     FOREIGN KEY(project_id) REFERENCES projects(id));
   CREATE INDEX IF NOT EXISTS events_project ON events(project_id, id);
 `;
+const TASK_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS task_groups(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    FOREIGN KEY(project_id) REFERENCES projects(id));
+  CREATE INDEX IF NOT EXISTS task_groups_project ON task_groups(project_id, created_at, id);
+  CREATE TABLE IF NOT EXISTS agent_tasks(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, group_id TEXT NOT NULL,
+    title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, depends_on TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    FOREIGN KEY(project_id) REFERENCES projects(id), FOREIGN KEY(group_id) REFERENCES task_groups(id));
+  CREATE INDEX IF NOT EXISTS agent_tasks_group ON agent_tasks(project_id, group_id, created_at, id);
+`;
+const SCHEMA = `${BASE_SCHEMA}\n${TASK_SCHEMA}`;
 
 export class Store {
   #db: DatabaseSync;
@@ -38,16 +74,27 @@ export class Store {
     try {
       this.#db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
       const version = (this.#db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-      if (version !== 3) {
-        // 旧库整库重建：先关外键再按任意顺序DROP，避免旧子表残留行阻断父表删除（BUG-0037）。
+      if (version > CURRENT_SCHEMA_VERSION) throw new UserError('应用数据来自更新版本的 CodeLead，当前版本不会覆盖该数据库。', 409);
+      if (version === 3) {
+        // 切片 b 必须保留 v3 的项目、对话、运行与事件，仅原位增加任务表。
+        this.#db.exec('BEGIN IMMEDIATE');
+        try {
+          this.#db.exec(TASK_SCHEMA);
+          this.#db.exec(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`);
+          this.#db.exec('COMMIT');
+        } catch (error) { this.#db.exec('ROLLBACK'); throw error; }
+      } else if (version !== CURRENT_SCHEMA_VERSION) {
+        assertLegacyProcessesStopped(this.#db);
+        // v0-v2 属于已下线产品数据：按现行策略整库重建。先关外键，避免旧子表残留阻断父表删除。
         this.#db.exec('PRAGMA foreign_keys=OFF');
         this.#db.exec(`
+          DROP TABLE IF EXISTS agent_tasks; DROP TABLE IF EXISTS task_groups;
           DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS workspaces; DROP TABLE IF EXISTS repositories;
           DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS projects;
           DROP TABLE IF EXISTS manager_messages; DROP TABLE IF EXISTS runs;
         `);
         this.#db.exec(SCHEMA);
-        this.#db.exec('PRAGMA user_version=3');
+        this.#db.exec(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`);
         this.#db.exec('PRAGMA foreign_keys=ON');
       } else {
         this.#db.exec(SCHEMA);
@@ -80,6 +127,8 @@ export class Store {
       this.#db.prepare('DELETE FROM events WHERE project_id=?').run(id);
       this.#db.prepare('DELETE FROM runs WHERE project_id=?').run(id);
       this.#db.prepare('DELETE FROM manager_messages WHERE project_id=?').run(id);
+      this.#db.prepare('DELETE FROM agent_tasks WHERE project_id=?').run(id);
+      this.#db.prepare('DELETE FROM task_groups WHERE project_id=?').run(id);
       this.#db.prepare('DELETE FROM projects WHERE id=?').run(id);
       this.#db.exec('COMMIT');
     } catch (error) { this.#db.exec('ROLLBACK'); throw error; }
@@ -127,7 +176,125 @@ export class Store {
       });
   }
 
+  taskGroups(projectIdValue: ProjectId): TaskGroupView[] {
+    this.get(projectIdValue);
+    const groups = this.#db.prepare('SELECT id, project_id AS projectId, title, created_at AS createdAt, updated_at AS updatedAt FROM task_groups WHERE project_id=? ORDER BY created_at, id')
+      .all(projectIdValue).map(taskGroupFromRow);
+    const tasks = this.#db.prepare('SELECT id, project_id AS projectId, group_id AS groupId, title, description, status, depends_on AS dependsOn, created_at AS createdAt, updated_at AS updatedAt FROM agent_tasks WHERE project_id=? ORDER BY created_at, id')
+      .all(projectIdValue).map(agentTaskFromRow);
+    return groups.map(group => ({ ...group, tasks: tasks.filter(task => task.groupId === group.id) }));
+  }
+
+  mutateTasks(projectIdValue: ProjectId, raw: TaskMutation): TaskMutationResult {
+    this.get(projectIdValue);
+    const mutation = taskMutationSchema.parse(raw);
+    const changedAt = now();
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      let result: TaskMutationResult;
+      if (mutation.kind === 'create_group') {
+        const group = taskGroupSchema.parse({
+          id: taskGroupId.parse(randomUUID()), projectId: projectIdValue, title: mutation.title,
+          createdAt: changedAt, updatedAt: changedAt,
+        });
+        this.#db.prepare('INSERT INTO task_groups VALUES(?,?,?,?,?)')
+          .run(group.id, group.projectId, group.title, group.createdAt, group.updatedAt);
+        result = { entity: 'group', value: withoutGroupProject(group) };
+      } else if (mutation.kind === 'update_group') {
+        const group = this.#taskGroup(mutation.groupId);
+        if (group.projectId !== projectIdValue) throw new UserError('任务组不属于当前项目。', 409);
+        const next = taskGroupSchema.parse({ ...group, title: mutation.title, updatedAt: changedAt });
+        this.#db.prepare('UPDATE task_groups SET title=?, updated_at=? WHERE id=? AND project_id=?')
+          .run(next.title, next.updatedAt, next.id, projectIdValue);
+        result = { entity: 'group', value: withoutGroupProject(next) };
+      } else if (mutation.kind === 'create_task') {
+        const group = this.#taskGroup(mutation.groupId);
+        if (group.projectId !== projectIdValue) throw new UserError('任务组不属于当前项目。', 409);
+        const id = agentTaskId.parse(randomUUID());
+        this.#validateDependencies(projectIdValue, group.id, id, mutation.dependsOn);
+        const task = agentTaskSchema.parse({
+          id, projectId: projectIdValue, groupId: group.id, title: mutation.title,
+          description: mutation.description, status: 'pending', dependsOn: mutation.dependsOn,
+          createdAt: changedAt, updatedAt: changedAt,
+        });
+        this.#assertAcyclic(group.id, task.id, task.dependsOn);
+        this.#db.prepare('INSERT INTO agent_tasks VALUES(?,?,?,?,?,?,?,?,?)')
+          .run(task.id, task.projectId, task.groupId, task.title, task.description, task.status, JSON.stringify(task.dependsOn), task.createdAt, task.updatedAt);
+        result = { entity: 'task', value: withoutTaskProject(task) };
+      } else {
+        const task = this.#agentTask(mutation.taskId);
+        if (task.projectId !== projectIdValue) throw new UserError('任务不属于当前项目。', 409);
+        if (mutation.title === undefined && mutation.description === undefined && mutation.dependsOn === undefined)
+          throw new UserError('更新任务时至少提供一个需要修改的字段。');
+        const dependsOn = mutation.dependsOn ?? task.dependsOn;
+        this.#validateDependencies(projectIdValue, task.groupId, task.id, dependsOn);
+        this.#assertAcyclic(task.groupId, task.id, dependsOn);
+        const next = agentTaskSchema.parse({
+          ...task, title: mutation.title ?? task.title, description: mutation.description ?? task.description,
+          dependsOn, updatedAt: changedAt,
+        });
+        this.#db.prepare('UPDATE agent_tasks SET title=?, description=?, depends_on=?, updated_at=? WHERE id=? AND project_id=?')
+          .run(next.title, next.description, JSON.stringify(next.dependsOn), next.updatedAt, next.id, projectIdValue);
+        result = { entity: 'task', value: withoutTaskProject(next) };
+      }
+      this.#db.exec('COMMIT');
+      return result;
+    } catch (error) { this.#db.exec('ROLLBACK'); throw error; }
+  }
+
+  #taskGroup(id: string): TaskGroup {
+    const row = this.#db.prepare('SELECT id, project_id AS projectId, title, created_at AS createdAt, updated_at AS updatedAt FROM task_groups WHERE id=?').get(id);
+    if (!row) throw new UserError('找不到该任务组。', 404);
+    return taskGroupFromRow(row);
+  }
+
+  #agentTask(id: string): AgentTask {
+    const row = this.#db.prepare('SELECT id, project_id AS projectId, group_id AS groupId, title, description, status, depends_on AS dependsOn, created_at AS createdAt, updated_at AS updatedAt FROM agent_tasks WHERE id=?').get(id);
+    if (!row) throw new UserError('找不到该任务。', 404);
+    return agentTaskFromRow(row);
+  }
+
+  #validateDependencies(projectIdValue: ProjectId, groupIdValue: string, taskIdValue: string, dependsOn: readonly string[]) {
+    if (new Set(dependsOn).size !== dependsOn.length) throw new UserError('同一个前置任务不能重复引用。');
+    for (const dependencyId of dependsOn) {
+      if (dependencyId === taskIdValue) throw new UserError('任务不能依赖自身。');
+      const dependency = this.#agentTask(dependencyId);
+      if (dependency.projectId !== projectIdValue) throw new UserError('不能引用其他项目的任务。', 409);
+      if (dependency.groupId !== groupIdValue) throw new UserError('依赖任务必须位于同一任务组。', 409);
+    }
+  }
+
+  #assertAcyclic(groupIdValue: string, candidateId: string, candidateDependencies: readonly string[]) {
+    const tasks = this.#db.prepare('SELECT id, project_id AS projectId, group_id AS groupId, title, description, status, depends_on AS dependsOn, created_at AS createdAt, updated_at AS updatedAt FROM agent_tasks WHERE group_id=?').all(groupIdValue)
+      .map(agentTaskFromRow);
+    const graph = new Map(tasks.map(task => [task.id as string, task.dependsOn as readonly string[]]));
+    graph.set(candidateId, candidateDependencies);
+    const visiting = new Set<string>(); const visited = new Set<string>();
+    const visit = (id: string) => {
+      if (visiting.has(id)) throw new UserError('任务依赖不能形成循环。', 409);
+      if (visited.has(id)) return;
+      visiting.add(id);
+      for (const dependency of graph.get(id) ?? []) if (graph.has(dependency)) visit(dependency);
+      visiting.delete(id); visited.add(id);
+    };
+    for (const id of graph.keys()) visit(id);
+  }
+
   close() { this.#db.close(); }
+}
+
+function taskGroupFromRow(row: unknown): TaskGroup {
+  return taskGroupSchema.parse(row);
+}
+function agentTaskFromRow(row: unknown): AgentTask {
+  const raw = row as { dependsOn?: unknown };
+  return agentTaskSchema.parse({ ...(row as object), dependsOn: JSON.parse(z.string().parse(raw.dependsOn)) });
+}
+function withoutGroupProject(group: TaskGroup) {
+  const { projectId: _projectId, ...value } = group; return value;
+}
+function withoutTaskProject(task: AgentTask) {
+  const { projectId: _projectId, ...value } = task; return value;
 }
 
 function runFromRow(row: unknown): Run {

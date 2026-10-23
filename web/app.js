@@ -15,11 +15,13 @@ let defaultModelSignature = '';
 let providerDetailId = null;
 let providerAuthObserved = false;
 let providerConnecting = false;
+let providerAutoOpenedAuthUrl = '';
 let settingsReturnFocus = null;
 
 let projects = [];
 let current = null; // ProjectDetail | null
 let selected = null;
+let selectionVersion = 0;
 let eventCursor = 0;
 let streamingText = '';
 let streamingRun = null;
@@ -84,9 +86,7 @@ $('#project-menu').addEventListener('click', async event => {
       const choice = await window.codelead.chooseProjectDirectory();
       if (!choice) return;
       const added = await window.codelead.addProject({ selectionId: choice.selectionId });
-      selected = added.id;
-      rememberSelected();
-      eventCursor = 0; streamingText = ''; streamingRun = null; signature = '';
+      selectProject(added.id);
       await refresh();
     } catch (error) { toast(error.message); }
     return;
@@ -95,11 +95,11 @@ $('#project-menu').addEventListener('click', async event => {
     menu.hidePopover();
     if (!current) return;
     if (!confirm(`删除项目「${current.name}」及全部对话记录？磁盘源码保留，此操作无法撤销。`)) return;
+    const deletedId = current.id;
     try {
-      await window.codelead.deleteProject({ id: current.id });
-      selected = projects.find(p => p.id !== current.id)?.id ?? null;
-      rememberSelected();
-      current = null; eventCursor = 0; streamingText = ''; streamingRun = null; signature = '';
+      await window.codelead.deleteProject({ id: deletedId });
+      if (selected === deletedId) selectProject(projects.find(p => p.id !== deletedId)?.id ?? null);
+      drafts.delete(deletedId);
       await refresh();
     } catch (error) { toast(error.message); }
     return;
@@ -107,11 +107,7 @@ $('#project-menu').addEventListener('click', async event => {
   if (button.dataset.projectSelect) {
     menu.hidePopover();
     if (button.dataset.projectSelect === selected) return;
-    queueDraft();
-    selected = button.dataset.projectSelect;
-    rememberSelected();
-    current = null; eventCursor = 0; streamingText = ''; streamingRun = null; signature = '';
-    render();
+    selectProject(button.dataset.projectSelect);
     await refresh();
   }
 });
@@ -125,6 +121,16 @@ $('#project-menu').addEventListener('keydown', event => {
 function rememberSelected() {
   if (!uiSettings.restoreLastProject) return;
   try { selected ? localStorage.setItem('codelead-project', selected) : localStorage.removeItem('codelead-project'); } catch { /* 导航提示是尽力而为 */ }
+}
+function selectProject(id) {
+  if (id === selected) return;
+  queueDraft();
+  selected = id;
+  selectionVersion++;
+  current = null; eventCursor = 0; streamingText = ''; streamingRun = null; signature = '';
+  rememberSelected();
+  restoreDraft();
+  render();
 }
 
 /* ---------- 消息抽屉（非常驻） ---------- */
@@ -157,10 +163,75 @@ function renderMessages() {
   if (nearBottom || submitting || busy()) container.scrollTop = container.scrollHeight;
 }
 
+/* ---------- 任务组与任务方块 ---------- */
+function taskOrder(group) {
+  const tasks = group.tasks ?? [];
+  const byId = new Map(tasks.map(task => [task.id, task]));
+  const memo = new Map();
+  const depth = (task, visiting = new Set()) => {
+    if (memo.has(task.id)) return memo.get(task.id);
+    if (visiting.has(task.id)) return 0;
+    const next = new Set(visiting); next.add(task.id);
+    const value = Math.max(0, ...((task.dependsOn ?? []).map(id => byId.has(id) ? depth(byId.get(id), next) + 1 : 0)));
+    memo.set(task.id, value); return value;
+  };
+  return [...tasks].sort((a, b) => depth(a) - depth(b) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+function renderTasks() {
+  const empty = $('#agent-empty'), grid = $('#agent-grid');
+  const groups = current?.taskGroups ?? [];
+  const nextSignature = JSON.stringify([current?.id ?? null, groups]);
+  if (renderTasks.signature === nextSignature) return;
+  const sameProject = !!current && grid.dataset.projectId === current.id;
+  const openTasks = new Set(sameProject
+    ? [...grid.querySelectorAll('.task-details[open]')].map(detail => detail.closest('.task-card').dataset.taskId) : []);
+  const focusedTask = sameProject && document.activeElement?.matches('.task-details > summary')
+    ? document.activeElement.closest('.task-card').dataset.taskId : null;
+  const area = $('#agent-area'), scrollTop = sameProject ? area.scrollTop : 0;
+  grid.dataset.projectId = current?.id ?? '';
+  if (!current || !groups.length) {
+    grid.hidden = true; grid.innerHTML = '';
+    empty.hidden = false;
+    empty.innerHTML = current
+      ? '<div><strong>暂无任务</strong><span>总管通过任务工具记录的任务组会显示在这里。</span></div>'
+      : '<div><strong>选择项目</strong><span>选择本机项目后查看任务规划。</span></div>';
+    renderTasks.signature = nextSignature;
+    return;
+  }
+  empty.hidden = true; grid.hidden = false;
+  grid.innerHTML = groups.map(group => {
+    const tasks = taskOrder(group), byId = new Map(tasks.map(task => [task.id, task]));
+    const cards = tasks.map(task => {
+      const dependencies = (task.dependsOn ?? []).map(id => byId.get(id)?.title ?? '未知任务');
+      const waiting = dependencies.length > 0;
+      const state = waiting ? 'waiting' : 'pending';
+      const status = waiting ? '等待前置' : '待执行';
+      const action = waiting ? `等待前置：${dependencies.join('、')}` : '待执行';
+      const description = task.description?.trim() || '暂无补充说明。';
+      return `<article class="task-card" data-task-id="${escape(task.id)}">
+        <header class="task-card-header"><h3 title="${escape(task.title)}">${escape(task.title)}</h3><span class="task-status" data-state="${state}">${status}</span></header>
+        <div class="task-action"><span>当前动作</span><strong>${escape(action)}</strong></div>
+        <details class="task-details"><summary>详情</summary><div class="task-detail-body"><p>${escape(description)}</p><dl><div><dt>状态</dt><dd>${status}</dd></div><div><dt>依赖</dt><dd>${dependencies.length ? escape(dependencies.join('、')) : '无'}</dd></div></dl></div></details>
+      </article>`;
+    }).join('');
+    return `<section class="task-group" data-group-id="${escape(group.id)}" aria-labelledby="task-group-${escape(group.id)}">
+      <header class="task-group-header"><div><span>任务组</span><h2 id="task-group-${escape(group.id)}" title="${escape(group.title)}">${escape(group.title)}</h2></div><small>${tasks.length} 个任务</small></header>
+      <div class="task-list">${cards || '<div class="task-group-empty">暂无任务</div>'}</div>
+    </section>`;
+  }).join('');
+  for (const card of grid.querySelectorAll('.task-card')) {
+    if (openTasks.has(card.dataset.taskId)) card.querySelector('.task-details').open = true;
+    if (card.dataset.taskId === focusedTask) card.querySelector('.task-details > summary').focus({ preventScroll: true });
+  }
+  area.scrollTop = scrollTop;
+  renderTasks.signature = nextSignature;
+}
+
 /* ---------- 渲染 ---------- */
 function render() {
   renderSwitcher();
   renderMessages();
+  renderTasks();
   const ready = !!current && modelReady() && !modelState?.configurationLocked && modelState?.auth.state !== 'running';
   $('#message').disabled = !current;
   const sendBusy = busy();
@@ -176,9 +247,14 @@ function render() {
 }
 
 /* ---------- 对话发送 ---------- */
-function queueDraft() { if (selected) drafts.set(selected, $('#message').value); }
+function queueDraft() {
+  if (!selected) return;
+  const text = $('#message').value;
+  // 对象身份就是草稿版本；切换但未编辑时保留，编辑后让旧发送应答失效。
+  if (drafts.get(selected)?.text !== text) drafts.set(selected, { text });
+}
 $('#message').addEventListener('input', queueDraft);
-function restoreDraft() { $('#message').value = (selected && drafts.get(selected)) || ''; }
+function restoreDraft() { $('#message').value = drafts.get(selected)?.text ?? ''; }
 
 $('#chat-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -189,15 +265,24 @@ $('#chat-form').addEventListener('submit', async event => {
     return;
   }
   if (!text || $('#send').disabled) return;
+  const submittedProject = current.id;
+  queueDraft();
+  const submittedDraft = drafts.get(submittedProject);
   submitting = true; render();
   try {
     streamingText = ''; streamingRun = null;
-    await window.codelead.sendManagerMessage({ id: current.id, text });
-    $('#message').value = ''; queueDraft();
-    setMessagesOpen(true);
+    await window.codelead.sendManagerMessage({ id: submittedProject, text });
+    if (drafts.get(submittedProject) === submittedDraft) {
+      drafts.delete(submittedProject);
+      if (selected === submittedProject) restoreDraft();
+    }
+    if (selected === submittedProject) setMessagesOpen(true);
     await refresh();
   } catch (error) { toast(error.message); }
-  finally { submitting = false; render(); $('#message').focus(); }
+  finally {
+    submitting = false; render();
+    if (selected === submittedProject && messagesOpen) $('#message').focus();
+  }
 });
 $('#message').addEventListener('keydown', event => {
   if (shouldSendOnKeydown(event, uiSettings.sendShortcut)) { event.preventDefault(); $('#chat-form').requestSubmit(); }
@@ -330,6 +415,14 @@ function renderThinkingSelector(state, model) {
     $('#thinking-list').innerHTML = levels.map(level => `<button class="thinking-option ${level === current ? 'selected' : ''}" type="button" role="option" aria-selected="${level === current}" data-thinking-level="${level}" ${state.configurationLocked || busy() ? 'disabled' : ''}><span>${thinkingLabels[level]}</span><span>${level === current ? '✓' : ''}</span></button>`).join('');
   }
 }
+function maybeAutoOpenProviderAuth(state) {
+  const auth = state.auth;
+  if (auth.state !== 'running' || !auth.url || !state.authProvider || auth.url === providerAutoOpenedAuthUrl) return;
+  providerAutoOpenedAuthUrl = auth.url;
+  void window.codelead.openProviderAuth(state.authProvider).catch(() => {
+    settingsError('未能自动打开浏览器，请使用“重新打开授权页面”。');
+  });
+}
 function renderProviderAuth(state) {
   const auth = state.auth;
   $('#provider-auth-panel').hidden = state.authProvider !== providerDetailId || !['running', 'failed'].includes(auth.state);
@@ -363,6 +456,7 @@ function renderProviderAuth(state) {
   }
 }
 function renderProviders(state) {
+  maybeAutoOpenProviderAuth(state);
   $('#connected-provider-count').textContent = `已配置 ${state.catalog.filter(provider => provider.configured).length} 家 · 实际可用性以请求为准`;
   const query = $('#provider-search').value.trim().toLocaleLowerCase();
   const nextCardsSignature = JSON.stringify([state.catalog, state.locked, query]);
@@ -420,6 +514,7 @@ $('#provider-methods').addEventListener('click', async event => {
   const provider = modelState.catalog.find(item => item.id === providerDetailId);
   if (!provider || !provider.authTypes.includes(method.dataset.authType)) return;
   providerConnecting = true;
+  providerAutoOpenedAuthUrl = '';
   settingsError();
   renderProviders(modelState);
   try {
@@ -433,9 +528,9 @@ $('#provider-refresh').addEventListener('click', async () => {
   catch (error) { settingsError(error.message); }
 });
 $('#provider-cards').addEventListener('click', async event => {
-  const disconnectButton = event.target.closest('[data-provider-disconnect]');
+  const disconnectButton = event.target.closest('[data-provider-action="disconnect"]');
   if (disconnectButton) {
-    const provider = modelState.catalog.find(item => item.id === disconnectButton.dataset.providerDisconnect);
+    const provider = modelState.catalog.find(item => item.id === disconnectButton.dataset.providerId);
     if (!provider || modelState?.locked) return;
     const dialog = $('#provider-action-dialog');
     $('#provider-action-content').innerHTML = renderProviderDisconnectDialog(provider);
@@ -474,7 +569,7 @@ $('#provider-dismiss-auth').addEventListener('click', async () => {
   catch (error) { settingsError(error.message); }
 });
 $('#provider-open-auth').addEventListener('click', async event => {
-  try { await window.codelead.openProviderAuth(event.currentTarget.dataset.provider); } catch (error) { settingsError(error.message); }
+  try { await window.codelead.openProviderAuth(event.currentTarget.dataset.provider); } catch { settingsError('未能打开浏览器，请检查系统默认浏览器设置。'); }
 });
 $('#provider-cancel-auth').addEventListener('click', async () => {
   $('#provider-auth-value').value = '';
@@ -543,12 +638,20 @@ async function refresh() {
     const [projectList, agentState] = await Promise.all([window.codelead.getProjects(), window.codelead.getAgentState()]);
     projects = projectList;
     modelState = agentState;
-    if (selected && !projects.some(p => p.id === selected)) selected = null;
-    if (!selected && projects.length) selected = projects[0].id;
+    if (selected && !projects.some(p => p.id === selected)) {
+      const removed = selected;
+      selectProject(null);
+      drafts.delete(removed);
+    }
+    if (!selected && projects.length) selectProject(projects[0].id);
     if (selected) {
-      const detail = await window.codelead.getProject(selected);
+      const requestedProject = selected;
+      const requestedVersion = selectionVersion;
+      const detail = await window.codelead.getProject(requestedProject);
+      if (selected !== requestedProject || selectionVersion !== requestedVersion) { refreshAgain = true; return; }
       const nextSignature = JSON.stringify([projects, detail, modelState.settings, modelState.locked, modelState.catalog.length]);
-      const events = await window.codelead.getEvents({ id: selected, after: eventCursor });
+      const events = await window.codelead.getEvents({ id: requestedProject, after: eventCursor });
+      if (selected !== requestedProject || selectionVersion !== requestedVersion) { refreshAgain = true; return; }
       for (const event of events) {
         eventCursor = event.id;
         if (event.kind === 'message' && event.runId) {
@@ -558,12 +661,14 @@ async function refresh() {
       }
       if (current?.busy && !detail.busy) { streamingText = ''; streamingRun = null; }
       current = detail;
-      if (signature !== nextSignature) { signature = nextSignature; renderProviders(agentState); }
+      if (signature !== nextSignature) signature = nextSignature;
+      renderProviders(agentState);
       render();
-      if (!document.activeElement || document.activeElement === document.body) restoreDraft();
     } else {
       current = null;
-      if (signature !== JSON.stringify([projects, modelState.settings])) { signature = JSON.stringify([projects, modelState.settings]); renderProviders(agentState); }
+      const nextSignature = JSON.stringify([projects, modelState.settings]);
+      if (signature !== nextSignature) signature = nextSignature;
+      renderProviders(agentState);
       render();
     }
     $('#app-error').hidden = true;

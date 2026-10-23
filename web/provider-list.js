@@ -48,20 +48,15 @@ export function renderProviderDisconnectDialog(provider, locked = false) {
   const id = escapeHtml(provider.id);
   const name = escapeHtml(provider.name);
   return `<div class="provider-modal-header">
-      <div class="provider-modal-eyebrow">供应商管理</div>
       <h2 id="provider-action-title">断开 ${name}</h2>
-      <p id="provider-action-description">断开后，这个供应商将不再用于模型选择。</p>
+      <p id="provider-action-description">将删除 CodeLead 保存的本机凭证，不会删除供应商账号或外部凭证。</p>
       <button class="provider-modal-close" type="button" data-provider-cancel aria-label="关闭弹窗">×</button>
     </div>
-    <div class="provider-modal-body">
-      <div class="provider-disconnect-note">将删除 CodeLead 保存的凭证。相关会话保留原模型选择，并标记为不可用；供应商账号和外部环境变量不受影响。</div>
-      <div class="provider-modal-actions">
-        <button class="provider-modal-secondary" type="button" data-provider-cancel>保留连接</button>
-        <button class="provider-modal-confirm" type="button" data-provider-confirm="${id}" ${locked ? 'disabled' : ''}>确认断开</button>
-      </div>
+    <div class="provider-modal-actions">
+      <button class="provider-modal-secondary" type="button" data-provider-cancel>取消</button>
+      <button class="provider-modal-confirm" type="button" data-provider-confirm="${id}" ${locked ? 'disabled' : ''}>确认断开</button>
     </div>`;
 }
-
 export function renderProviderMethods(provider, locked = false) {
   const methods = provider.authTypes.filter(type => authMethods[type]);
   return `<div class="provider-method-list">${methods.map(type => {

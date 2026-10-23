@@ -1,10 +1,10 @@
 import type { AgentState, AgentModelSettings } from '../pi-contract.ts';
-import type { StoredEvent, Message } from '../domain.ts';
+import type { StoredEvent, Message, TaskGroupView } from '../domain.ts';
 
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 
 export type ProjectSummary = { id: string; name: string; path: string; createdAt: string; busy: boolean };
-export type ProjectDetail = ProjectSummary & { messages: Message[] };
+export type ProjectDetail = ProjectSummary & { messages: Message[]; taskGroups: TaskGroupView[] };
 
 export interface CodeLeadApi {
   getProjects(): Promise<ProjectSummary[]>;

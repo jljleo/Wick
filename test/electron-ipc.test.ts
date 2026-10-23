@@ -23,7 +23,7 @@ test('production main IPC：项目增删、manager 对话与输入校验', async
   type BridgeResultLike = { ok: boolean; value?: unknown; error?: { code: string; message: string } };
   const app = new EventEmitter();
   const harness = {
-    app, handlers, windows: [] as MockWindow[], errors: [] as string[], chosen: '', hold: false, ready: false, quit: false,
+    app, handlers, windows: [] as MockWindow[], errors: [] as string[], opened: [] as string[], chosen: '', hold: false, authRunning: false, ready: false, quit: false,
   };
   class MockWindow extends EventEmitter {
     destroyed = false;
@@ -42,7 +42,7 @@ test('production main IPC：项目增删、manager 对话与输入校验', async
       quit: () => { harness.quit = true; } }),
     ipcMain: { handle: (channel: string, fn: (event: unknown, input: unknown) => Promise<BridgeResultLike>) => handlers.set(channel, fn), removeHandler: (channel: string) => handlers.delete(channel) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
-    shell: { openExternal: async () => {} },
+    shell: { openExternal: async (url: string) => { harness.opened.push(url); } },
     utilityProcess: { fork: () => { throw new Error('测试中不应启动真实 Agent 子进程'); } },
     dialog: {
       showOpenDialog: async () => ({ canceled: false, filePaths: [harness.chosen] }),
@@ -66,8 +66,10 @@ test('production main IPC：项目增删、manager 对话与输入校验', async
         export class PiHost {
           constructor(options){this.busy=options.busy;}
           async load(){} async shutdown(){}
-          snapshot(){return {settings,catalog:[{id:'mock',name:'Mock',configured:true,authTypes:['api_key'],models:[{id:'test',name:'Test',thinkingLevels:['medium','high']}]}],locked:this.busy(),configurationLocked:false,available:true,detail:'',auth:{state:'idle'},authProvider:null};}
+          snapshot(){return {settings,catalog:[{id:'mock',name:'Mock',configured:true,authTypes:['api_key','oauth'],models:[{id:'test',name:'Test',thinkingLevels:['medium','high']}]}],locked:this.busy()||harness.authRunning,configurationLocked:harness.authRunning,available:true,detail:'',auth:harness.authRunning?{state:'running',message:'请在浏览器完成授权。',url:'https://auth.example/authorize',code:null,prompt:null}:{state:'idle'},authProvider:harness.authRunning?'mock':null};}
           async configure(input){Object.assign(settings,input);return this.snapshot();}
+          startLogin(){harness.authRunning=true;return this.snapshot();}
+          cancelLogin(){harness.authRunning=false;return this.snapshot();}
           async run(request){
             request.onEvent({kind:'status',text:'isolated transport',exitCode:null});
             request.onEvent({kind:'message',text:'流式片段',exitCode:null});
@@ -106,6 +108,12 @@ test('production main IPC：项目增删、manager 对话与输入校验', async
     assert.equal((await value('projects:list') as unknown[]).length, 1);
     // 过期与伪造的 selectionId 被拒绝
     await rejected('project:add', { selectionId: randomUUID() }, 'CODELEAD_409');
+    // OAuth：显式连接后，生产 providers:open 通过 URL 校验调用系统浏览器入口。
+    const authState = await value('providers:connect', { provider: 'mock', authType: 'oauth' }) as { auth: { state: string } };
+    assert.equal(authState.auth.state, 'running');
+    await value('providers:open', { provider: 'mock' });
+    assert.deepEqual(harness.opened, ['https://auth.example/authorize']);
+    await value('providers:cancel');
     // manager 对话：发送 → 回复落库；事件可轮询
     await value('manager:send', { id: added.id, text: '这个项目是什么' });
     await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
