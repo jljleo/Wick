@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 await rm('dist', { recursive: true, force: true });
 await mkdir('dist/renderer', { recursive: true });
 await mkdir('dist/electron', { recursive: true });
-await Promise.all(['index.html', 'app.js', 'settings.js', 'provider-list.js', 'icons.js', 'lucide-LICENSE.txt', 'style.css', 'favicon.svg'].map(file => cp(`web/${file}`, `dist/renderer/${file}`)));
+await Promise.all(['index.html', 'app.js', 'agent-conversations.js', 'settings.js', 'provider-list.js', 'icons.js', 'lucide-LICENSE.txt', 'style.css', 'favicon.svg'].map(file => cp(`web/${file}`, `dist/renderer/${file}`)));
 await build({
   entryPoints: ['src/electron/main.ts'],
   outfile: 'dist/electron/main.mjs',
@@ -34,4 +34,4 @@ await build({
   target: 'node24',
   external: ['electron'],
 });
-console.log('Built CodeLead Electron app into dist/.');
+console.log('Built GoalLead Electron app into dist/.');

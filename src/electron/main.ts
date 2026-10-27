@@ -11,7 +11,7 @@ import { PiHost } from '../pi-host.ts';
 import { piSettingsSchema } from '../pi-contract.ts';
 import type { BridgeResult } from './contract.ts';
 
-const scheme = 'codelead';
+const scheme = 'goallead';
 protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, secure: true } }]);
 
 const empty = z.undefined().optional();
@@ -37,11 +37,11 @@ function register<T>(channel: string, schema: z.ZodType<T>, operation: (input: T
   ipcMain.handle(channel, async (event, raw): Promise<BridgeResult<unknown>> => {
     try {
       trusted(event);
-      if (!ready) throw new UserError(closed ? 'CodeLead 正在退出。' : 'CodeLead 正在恢复，请稍候。', 503);
+      if (!ready) throw new UserError(closed ? 'GoalLead 正在退出。' : 'GoalLead 正在恢复，请稍候。', 503);
       return { ok: true, value: await operation(schema.parse(raw)) };
     } catch (error) {
       const message = error instanceof z.ZodError ? '输入格式无效，请检查后重试。' : error instanceof Error ? error.message : '请求失败。';
-      const code = error instanceof UserError ? `CODELEAD_${error.status}` : error instanceof z.ZodError ? 'INVALID_INPUT' : 'INTERNAL_ERROR';
+      const code = error instanceof UserError ? `GOALLEAD_${error.status}` : error instanceof z.ZodError ? 'INVALID_INPUT' : 'INTERNAL_ERROR';
       return { ok: false, error: { code, message } };
     }
   });
@@ -83,15 +83,16 @@ async function registerHandlers() {
     return lead!.addProject({ path: selected.path, name: input.name });
   });
   register('project:delete', idInput, input => lead!.deleteProject(projectId.parse(input.id)));
-  register('manager:send', z.object({ id: z.uuid(), text: z.string().trim().min(1).max(20000) }).strict(), input => {
-    const state = agentRuntime!.snapshot();
-    if (state.configurationLocked || state.auth.state === 'running') throw new UserError('模型设置或认证进行中。', 409);
-    const provider = state.catalog.find(p => p.id === state.settings.provider);
-    if (!provider?.configured || !provider.models.some(model => model.id === state.settings.model))
-      throw new UserError('尚未连接可用模型，请先在设置中连接供应商。', 409);
-    return lead!.sendMessage({ id: projectId.parse(input.id), text: input.text });
+  const agentInput=z.object({id:z.uuid(),agentId:z.uuid()}).strict();
+  register('agents:create',z.object({id:z.uuid(),title:z.string().trim().min(1).max(160),instructions:z.string().max(4000).optional()}).strict(),input=>
+    lead!.createAgent({...input,id:projectId.parse(input.id)}));
+  register('agents:detail',agentInput,input=>lead!.detail(projectId.parse(input.id),input.agentId));
+  register('agents:start',agentInput,input=>lead!.startAgent(projectId.parse(input.id),input.agentId));
+  register('agents:exit',agentInput,input=>lead!.exitAgent(projectId.parse(input.id),input.agentId));
+  register('agents:send',agentInput.extend({text:z.string().trim().min(1).max(20000)}),input=>{
+    const run=lead!.sendMessage({...input,id:projectId.parse(input.id)});return {runId:run.id};
   });
-  register('manager:cancel', idInput, input => { lead!.cancel(projectId.parse(input.id)); return { stopping: true }; });
+  register('agents:cancel',agentInput,input=>{lead!.cancel(projectId.parse(input.id),input.agentId);return {stopping:true};});
   register('events:get', z.object({ id: z.uuid(), after: z.number().int().min(0) }).strict(), input =>
     lead!.events(projectId.parse(input.id), input.after));
 }
@@ -103,6 +104,7 @@ async function loadAppResource(request: Request): Promise<Response> {
     '/': { name: 'index.html', type: 'text/html; charset=utf-8' },
     '/index.html': { name: 'index.html', type: 'text/html; charset=utf-8' },
     '/app.js': { name: 'app.js', type: 'text/javascript; charset=utf-8' },
+    '/agent-conversations.js': { name: 'agent-conversations.js', type: 'text/javascript; charset=utf-8' },
     '/settings.js': { name: 'settings.js', type: 'text/javascript; charset=utf-8' },
     '/provider-list.js': { name: 'provider-list.js', type: 'text/javascript; charset=utf-8' },
     '/icons.js': { name: 'icons.js', type: 'text/javascript; charset=utf-8' },
@@ -123,7 +125,7 @@ async function loadAppResource(request: Request): Promise<Response> {
 async function openWindow() {
   window = new BrowserWindow({
     width: 1500, height: 960, minWidth: 1024, minHeight: 720,
-    title: 'CodeLead',
+    title: 'GoalLead',
     webPreferences: {
       preload: join(app.getAppPath(), 'dist', 'electron', 'preload.cjs'),
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
@@ -139,10 +141,10 @@ async function openWindow() {
 }
 
 async function start() {
-  app.setName('CodeLead');
-  const isolatedProfile = process.env.CODELEAD_USER_DATA_DIR;
+  app.setName('GoalLead');
+  const isolatedProfile = process.env.GOALLEAD_USER_DATA_DIR;
   if (isolatedProfile) {
-    if (!isAbsolute(isolatedProfile)) throw new UserError('CODELEAD_USER_DATA_DIR 必须是绝对路径。');
+    if (!isAbsolute(isolatedProfile)) throw new UserError('GOALLEAD_USER_DATA_DIR 必须是绝对路径。');
     await mkdir(isolatedProfile, { recursive: true, mode: 0o700 });
     app.setPath('userData', isolatedProfile);
   }
@@ -154,7 +156,7 @@ async function start() {
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
   agentRuntime = new PiHost({ directory: join(dataDirectory, 'pi'), busy: () => lead?.isBusy() ?? false,
     spawn: marker => {
-      const child = utilityProcess.fork(join(app.getAppPath(), 'dist', 'electron', 'pi-worker.mjs'), ['--codelead-agent', marker], { stdio: 'pipe', serviceName: 'CodeLead Agent Runtime' });
+      const child = utilityProcess.fork(join(app.getAppPath(), 'dist', 'electron', 'pi-worker.mjs'), ['--goallead-agent', marker], { stdio: 'pipe', serviceName: 'GoalLead Agent Runtime' });
       child.stdout?.resume(); child.stderr?.resume();
       return { send: message => child.postMessage(message), onMessage: listener => { child.on('message', listener); },
         onSpawn: listener => { child.once('spawn', () => { if (child.pid) listener(child.pid); }); },
@@ -163,8 +165,8 @@ async function start() {
     },
   });
   await agentRuntime.load();
-  store = new Store(join(dataDirectory, 'codelead.sqlite'));
-  lead = new Workbench({ store, agent: agentRuntime, directory: dataDirectory });
+  store = new Store(join(dataDirectory, 'goallead.sqlite'));
+  lead = new Workbench({ store, agent: agentRuntime, directory: dataDirectory, settings: () => agentRuntime!.snapshot().settings });
   await lead.recover();
   ready = true;
   await registerHandlers();
@@ -183,12 +185,15 @@ async function start() {
       store?.close();
       closed = true;
       app.quit();
-    })();
+    })().catch(error => {
+      closing = null; ready = true;
+      dialog.showErrorBox('Agent 退出尚未确认', error instanceof Error ? error.message : '退出失败，请重试。');
+    });
     void closing;
   });
 }
 
 void start().catch(error => {
-  dialog.showErrorBox('CodeLead 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
+  dialog.showErrorBox('GoalLead 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
   app.quit();
 });

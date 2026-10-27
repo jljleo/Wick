@@ -49,7 +49,7 @@ export function renderProviderDisconnectDialog(provider, locked = false) {
   const name = escapeHtml(provider.name);
   return `<div class="provider-modal-header">
       <h2 id="provider-action-title">断开 ${name}</h2>
-      <p id="provider-action-description">将删除 CodeLead 保存的本机凭证，不会删除供应商账号或外部凭证。</p>
+      <p id="provider-action-description">将删除 GoalLead 保存的本机凭证，不会删除供应商账号或外部凭证。</p>
       <button class="provider-modal-close" type="button" data-provider-cancel aria-label="关闭弹窗">×</button>
     </div>
     <div class="provider-modal-actions">

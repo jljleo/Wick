@@ -87,23 +87,6 @@ export const eventSchema = z.object({
 export type AgentEvent = z.infer<typeof eventSchema>;
 export type StoredEvent = AgentEvent & { id: number; projectId: string; runId: string | null; at: string };
 
-export const managerResultSchema = z.object({ text: z.string().min(1).max(100000) });
-export type ManagerResult = z.infer<typeof managerResultSchema>;
-
-export type AgentRequest = {
-  kind: 'manager';
-  cwd: string;
-  prompt: string;
-  runDirectory: string;
-  onEvent: (event: AgentEvent) => void;
-  onSpawn: (pid: number) => void;
-  onTaskMutation: (mutation: TaskMutation) => Promise<TaskMutationResult> | TaskMutationResult;
-  signal: AbortSignal;
-};
-export interface Agent {
-  run(request: AgentRequest): Promise<ManagerResult | null>;
-}
-
 export class UserError extends Error {
   status: number;
   constructor(message: string, status = 400) { super(message); this.status = status; }

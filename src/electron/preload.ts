@@ -1,9 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { CodeLeadApi, BridgeResult } from './contract.ts';
+import type { GoalLeadApi, BridgeResult } from './contract.ts';
 
 type Channel =
   | 'projects:list' | 'project:get' | 'project:choose' | 'project:add' | 'project:delete'
-  | 'manager:send' | 'manager:cancel' | 'events:get'
+  | 'agents:create' | 'agents:start' | 'agents:exit' | 'agents:detail' | 'agents:send' | 'agents:cancel' | 'events:get'
   | 'agent:get' | 'agent:model' | 'providers:refresh' | 'providers:connect' | 'providers:reply' | 'providers:cancel' | 'providers:open' | 'providers:dismiss' | 'providers:disconnect';
 
 async function call<T>(channel: Channel, input?: unknown): Promise<T> {
@@ -13,14 +13,18 @@ async function call<T>(channel: Channel, input?: unknown): Promise<T> {
   return result.value;
 }
 
-const api: CodeLeadApi = {
+const api: GoalLeadApi = {
   getProjects: () => call('projects:list'),
   getProject: id => call('project:get', { id }),
   chooseProjectDirectory: () => call('project:choose'),
   addProject: input => call('project:add', input),
   deleteProject: input => call('project:delete', input),
-  sendManagerMessage: input => call('manager:send', input),
-  cancelManagerRun: input => call('manager:cancel', input),
+  createAgent: input => call('agents:create', input),
+  startAgent: input => call('agents:start', input),
+  exitAgent: input => call('agents:exit', input),
+  getAgentDetail: input => call('agents:detail', input),
+  sendAgentMessage: input => call('agents:send', input),
+  cancelAgentRun: input => call('agents:cancel', input),
   getEvents: input => call('events:get', input),
   getAgentState: () => call('agent:get'),
   selectModel: input => call('agent:model', input),
@@ -33,4 +37,4 @@ const api: CodeLeadApi = {
   openProviderAuth: provider => call('providers:open', { provider }),
 };
 
-contextBridge.exposeInMainWorld('codelead', api);
+contextBridge.exposeInMainWorld('goallead', api);

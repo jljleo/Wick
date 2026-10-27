@@ -1,10 +1,10 @@
 // 界面偏好与模型供应商凭证分离，使用本机版本化存储。
-export const UI_SETTINGS_KEY = 'codelead-ui-settings-v1';
+export const UI_SETTINGS_KEY = 'goallead-ui-settings-v1';
 export const DEFAULT_UI_SETTINGS = Object.freeze({
   restoreLastProject: true, sendShortcut: 'mod-enter',
   density: 'comfortable', reduceMotion: false,
 });
-const pages = new Set(['overview', 'general', 'appearance', 'providers', 'about']);
+const pages = new Set(['general', 'appearance', 'providers']);
 
 export function normalizeUiSettings(value) {
   const input = value && typeof value === 'object' && !Array.isArray(value) ? value : {};

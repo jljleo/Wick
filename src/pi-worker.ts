@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { residentWorker } from './resident-worker.ts';
+import type { ResidentOutput } from './agent-protocol.ts';
 import { net } from 'electron';
-import { createPiRuntime, piCatalog, runPi, piInstallationId } from './pi-agent.ts';
+import { createPiRuntime, piCatalog, piInstallationId } from './pi-agent.ts';
 import { piWorkerInputSchema } from './pi-contract.ts';
 import type { PiWorkerOutput, PiPrompt } from './pi-contract.ts';
 import { UserError } from './domain.ts';
-import type { TaskMutation, TaskMutationResult } from './domain.ts';
 import { authenticationFailure } from './pi-auth.ts';
 import { installPiFetch } from './pi-network.ts';
 
@@ -13,32 +13,19 @@ installPiFetch(((input, init) => net.fetch(input instanceof URL ? input.toString
 
 // Electron utilityProcess and the Node integration-test host use the same validated messages.
 const port = process.parentPort;
-const post = (message: PiWorkerOutput) => { if (port) port.postMessage(message); else if (process.connected) process.send?.(message); };
+const post = (message: PiWorkerOutput | ResidentOutput) => { if (port) port.postMessage(message); else if (process.connected) process.send?.(message); };
 const controller = new AbortController();
 let started = false;
 let reply: ((value: string) => void) | null = null;
-const taskReplies = new Map<string, { resolve: (value: TaskMutationResult) => void; reject: (error: Error) => void }>();
-function requestTaskMutation(mutation: TaskMutation, signal: AbortSignal): Promise<TaskMutationResult> {
-  signal.throwIfAborted();
-  const requestId = randomUUID();
-  return new Promise((resolve, reject) => {
-    const abort = () => { taskReplies.delete(requestId); reject(new UserError('任务更新已停止。')); };
-    taskReplies.set(requestId, {
-      resolve: value => { signal.removeEventListener('abort', abort); taskReplies.delete(requestId); resolve(value); },
-      reject: error => { signal.removeEventListener('abort', abort); taskReplies.delete(requestId); reject(error); },
-    });
-    signal.addEventListener('abort', abort, { once: true });
-    post({ kind: 'task_request', requestId, mutation });
-  });
-}
 const finish = () => { setTimeout(() => process.exit(0), 20); };
+const resident = residentWorker(post, finish);
 async function receive(raw: unknown) {
+  if (await resident.receive(raw)) return;
   const parsed = piWorkerInputSchema.safeParse(raw);
   if (!parsed.success) { post({ kind: 'error', message: '模型请求格式无效。' }); finish(); return; }
   const message = parsed.data;
   if (message.kind === 'stop') { controller.abort(); return; }
   if (message.kind === 'auth_reply') { const resolve = reply; reply = null; resolve?.(message.value); return; }
-  if (message.kind === 'task_result') { const pending = taskReplies.get(message.requestId); if (!pending) return; message.result.ok ? pending.resolve(message.result.value) : pending.reject(new UserError(message.result.error)); return; }
   if (started) { post({ kind: 'error', message: '模型服务已经在运行任务。' }); return; }
   started = true;
   try {
@@ -63,20 +50,12 @@ async function receive(raw: unknown) {
           signal.addEventListener('abort', abort, { once: true });
           post({ kind: 'prompt', prompt: normalized });
         }),
-      }, { agentName: 'CodeLead', ...(deviceId ? { getDeviceId: () => deviceId } : {}) });
+      }, { agentName: 'GoalLead', ...(deviceId ? { getDeviceId: () => deviceId } : {}) });
     }
     if (message.kind === 'logout') {
       await runtime.logout(message.provider);
     }
-    if (message.kind === 'run') {
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(message.settings.timeoutMinutes * 60_000)]);
-      const result = await runPi({ directory: message.directory, runtime, settings: message.settings, request: message.request,
-        signal, onEvent: event => {
-          post({ kind: 'event', event: { ...event, kind: event.kind } });
-        }, onTaskMutation: mutation => requestTaskMutation(mutation, signal),
-      });
-      post({ kind: 'result', result });
-    } else post({ kind: 'catalog', catalog: await piCatalog(runtime, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])) });
+    post({ kind: 'catalog', catalog: await piCatalog(runtime, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])) });
     post({ kind: 'done' });
   } catch (error) {
     post({ kind: 'error', message: controller.signal.aborted ? '模型操作已取消。'
@@ -85,4 +64,4 @@ async function receive(raw: unknown) {
   } finally { finish(); }
 }
 if (port) { port.on('message', event => { void receive(event.data); }); }
-else { process.on('message', message => { void receive(message); }); process.on('disconnect', () => { controller.abort(); finish(); }); }
+else { process.on('message', message => { void receive(message); }); process.on('disconnect', () => { controller.abort(); resident.disconnect(); finish(); }); }

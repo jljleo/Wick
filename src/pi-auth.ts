@@ -25,10 +25,10 @@ export function authenticationFailure(error: unknown): string {
     return '授权回调与当前登录不匹配或信息不完整。请关闭旧授权页面，重新发起登录。';
   }
   if (/Credential login committed for .*local synchronization failed/i.test(message)) {
-    return '凭证已保存，但本地模型状态同步失败。请刷新供应商状态；若仍异常，重启 CodeLead 后再验证模型可用性。';
+    return '凭证已保存，但本地模型状态同步失败。请刷新供应商状态；若仍异常，重启 GoalLead 后再验证模型可用性。';
   }
   if (/Credential store modify failed/i.test(message) || /EACCES|EPERM|ENOSPC|EROFS|ELOCKED/.test(message) || codes.some(code => /^(EACCES|EPERM|ENOSPC|EROFS|ELOCKED)$/.test(code))) {
-    return 'OAuth 已完成，但无法保存本机认证配置。请检查应用数据目录权限、磁盘空间，并关闭其他正在修改认证文件的 CodeLead/Pi 进程后重试。';
+    return 'OAuth 已完成，但无法保存本机认证配置。请检查应用数据目录权限、磁盘空间，并关闭其他正在修改认证文件的 GoalLead/Pi 进程后重试。';
   }
   if (/fetch failed|network|connect timeout/i.test(message) || codes.some(code => /^(ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT)$/.test(code))) {
     return '应用无法连接授权服务，令牌交换未完成。浏览器与应用的网络或代理配置可能不同，请检查后重新登录。';

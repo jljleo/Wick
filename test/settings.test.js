@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_UI_SETTINGS, UI_SETTINGS_KEY, nextChoiceIndex, normalizeUiSettings, loadUiSettings, saveUiSettings, shouldSendOnKeydown, showSettingsPage } from '../web/settings.js';
 
-const pageNames = ['overview', 'general', 'appearance', 'providers', 'about'];
+const pageNames = ['general', 'appearance', 'providers'];
 function fakeDialog() {
   const buttons = pageNames.map(page => ({
     dataset: { settingsPage: page },
@@ -15,7 +15,7 @@ function fakeDialog() {
   for (const button of buttons) button.classList.owner = button;
   const panels = pageNames.map(page => ({ dataset: { settingsPanel: page }, hidden: true }));
   const body = { scrollTop: 100 };
-  const targets = Object.fromEntries(['#settings-overview-title', '#settings-general-title', '#settings-appearance-title', '#provider-search', '#settings-about-title'].map(name => [name, { focused: false, focus() { this.focused = true; } }]));
+  const targets = Object.fromEntries(['#settings-general-title', '#settings-appearance-title', '#provider-search'].map(name => [name, { focused: false, focus() { this.focused = true; } }]));
   return {
     buttons, panels, body, targets,
     querySelectorAll(selector) { return selector === '.settings-nav [data-settings-page]' ? buttons : panels; },
@@ -58,6 +58,8 @@ test('拒绝未知设置页面且保持原状态', () => {
   const dialog = fakeDialog();
   showSettingsPage(dialog, 'providers');
   assert.throws(() => showSettingsPage(dialog, 'unknown'), /未知设置分类/);
+  assert.throws(() => showSettingsPage(dialog, 'overview'), /未知设置分类/);
+  assert.throws(() => showSettingsPage(dialog, 'about'), /未知设置分类/);
   assert.equal(dialog.panels.find(p => p.dataset.settingsPanel === 'providers').hidden, false);
 });
 test('界面偏好默认值、保存、重启读取与恢复默认', () => {
@@ -101,11 +103,11 @@ test('偏好保存不触碰项目恢复键，独立存储失败不会产生部�
   const rejectsProjectKey = {
     getItem: storage.getItem,
     setItem(key, value) {
-      if (key === 'codelead-project') { projectTouched = true; throw new Error('Project key quota'); }
+      if (key === 'goallead-project') { projectTouched = true; throw new Error('Project key quota'); }
       storage.setItem(key, value);
     },
     removeItem(key) {
-      if (key === 'codelead-project') { projectTouched = true; throw new Error('Project key quota'); }
+      if (key === 'goallead-project') { projectTouched = true; throw new Error('Project key quota'); }
       storage.removeItem(key);
     },
   };

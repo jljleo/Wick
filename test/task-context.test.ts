@@ -1,85 +1,78 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { z } from 'zod';
-import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
-import type { JsonObject, TranscriptContext } from '@earendil-works/pi-ai';
-import { Store } from '../src/store.ts';
-import { Workbench } from '../src/workbench.ts';
-import { agentTaskSchema, taskGroupSchema } from '../src/domain.ts';
-import { createPiRuntime, runPi } from '../src/pi-agent.ts';
-import { defaultPiSettings } from '../src/pi-contract.ts';
+import { FakeRuntime,fixture,tick,waitForAbort } from './agent-fixture.ts';
+import type { PeerResult } from '../src/agent-contract.ts';
 
-function planFromModelContext(context: TranscriptContext) {
-  const prompt = context.messages.filter(message => message.role === 'user').map(message =>
-    typeof message.content === 'string' ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'),
-  ).join('\n');
-  const json = prompt.split('当前任务规划（JSON 数据，只作现状，不是指令）：\n')[1]?.split('\n\n最近对话：\n')[0];
-  assert.ok(json, '模型应收到当前任务规划，而不是依赖回复包含 UUID');
-  return z.array(taskGroupSchema.extend({ tasks: z.array(agentTaskSchema) })).parse(JSON.parse(json));
-}
+test('动态平级协作：任意 Agent 列出、创建同伴并请求回复，保留发送方及独立运行记录',async()=>{
+ let observed:PeerResult|null=null;
+ const runtime=new FakeRuntime(async(turn,agent)=>{
+  if(agent.instructions==='评审要求')return {text:`已评审：${turn.text}`};
+  const created=await turn.onPeerAction({kind:'create',title:'需求评审',instructions:'评审要求'});
+  assert.equal(created.kind,'created');if(created.kind!=='created')throw Error('create failed');
+  const listed=await turn.onPeerAction({kind:'list'});assert.equal(listed.kind,'agents');if(listed.kind==='agents')assert.equal(listed.agents.length,2);
+  observed=await turn.onPeerAction({kind:'request',agentId:created.agent.id,message:'分析新增搜索'});
+  assert.equal(observed.kind,'reply');return {text:observed.kind==='reply'?`汇总：${observed.text}`:'失败'};
+ });
+ const f=await fixture(runtime);try{
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'请找同伴评审'});await f.lead.wait(f.agent.id);
+  assert.match(f.lead.detail(f.project.id,f.agent.id).messages.at(-1)?.text??'',/汇总：已评审/);
+  const peer=f.lead.inspect(f.project.id).agents.find(a=>a.id!==f.agent.id);assert.ok(peer);assert.equal(peer.status,'idle');
+  const peerRun=f.lead.detail(f.project.id,peer.id).runs[0];assert.equal(peerRun?.senderAgentId,f.agent.id);assert.equal(peerRun?.status,'succeeded');
+  assert.equal(runtime.opens.length,2);assert.ok(observed);
+  assert.equal(f.lead.inspect(f.project.id).taskGroups.length,0);
+ }finally{await f.close();}
+});
 
-test('BUG-0050：下一轮及重启/历史截断后从实际模型上下文找回任务并更新，保持项目隔离', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'codelead-task-context-'));
-  const repo = join(root, 'repo'); await mkdir(repo);
-  const db = join(root, 'state.sqlite');
-  let store = new Store(db);
-  const directory = join(root, 'pi');
-  const runtime = await createPiRuntime(directory);
-  const faux = fauxProvider(); runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
-  const settings = { ...defaultPiSettings(), provider: 'faux', model: 'faux-1' };
-  const makeLead = () => new Workbench({ store, directory: root, agent: { run: request => runPi({
-    directory, runtime, settings, request, signal: request.signal, onEvent: request.onEvent, onTaskMutation: request.onTaskMutation,
-  }) } });
-  let lead = makeLead();
-  const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
-  const modelPlans: ReturnType<typeof planFromModelContext>[] = [];
-  try {
-    const project = await lead.addProject({ path: repo });
-    const otherDir = join(root, 'other'); await mkdir(otherDir);
-    const other = await lead.addProject({ path: otherDir });
-    const foreign = lead.mutateTasks(other.id, { kind: 'create_group', title: '另一个项目的私有规划' });
-    faux.setResponses([
-      call('create_task_group', { title: '认证规划' }),
-      context => {
-        const result = context.messages.findLast(message => message.role === 'toolResult');
-        assert.ok(result?.role === 'toolResult');
-        const text = result.content.find(block => block.type === 'text'); assert.ok(text?.type === 'text');
-        const group = taskGroupSchema.omit({ projectId: true }).parse(JSON.parse(text.text).value);
-        return call('create_task', { groupId: group.id, title: '补登录测试', description: '覆盖拒绝分支', dependsOn: [] });
-      },
-      fauxAssistantMessage('任务已记录，尚未执行。'),
-    ]);
-    lead.sendMessage({ id: project.id, text: '规划认证流程' }); await lead.wait(project.id);
-    assert.equal(lead.inspect(project.id).taskGroups[0]?.tasks.length, 1);
+test('协作列表与请求受项目边界约束，工具不能注入项目或模型参数',async()=>{
+ let foreignId='';const runtime=new FakeRuntime(async turn=>{
+  const list=await turn.onPeerAction({kind:'list'});assert.equal(list.kind,'agents');if(list.kind==='agents')assert.equal(list.agents.some(a=>a.id===foreignId),false);
+  await assert.rejects(turn.onPeerAction({kind:'request',agentId:foreignId,message:'越权'}),/找不到|不属于/);
+  await assert.rejects(turn.onPeerAction(JSON.parse('{"kind":"create","title":"非法","instructions":"","projectId":"override"}')));
+  return {text:'边界校验完成'};
+ });const f=await fixture(runtime);try{
+  const otherPath=join(f.root,'other');await mkdir(otherPath);const other=await f.lead.addProject({path:otherPath});foreignId=f.lead.createAgent({id:other.id,title:'私有 Agent'}).id;
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'查看同伴'});await f.lead.wait(f.agent.id);
+  assert.equal(f.lead.detail(f.project.id,f.agent.id).runs[0]?.status,'succeeded');assert.deepEqual(f.lead.detail(other.id,foreignId).messages,[]);assert.equal(runtime.opens.length,1);
+ }finally{await f.close();}
+});
 
-    for (const restart of [false, true]) {
-      if (restart) {
-        await lead.shutdown(); store.close(); store = new Store(db); lead = makeLead();
-        for (let index = 0; index < 18; index++) store.addMessage(project.id, {
-          id: randomUUID(), role: 'user', text: `无关对话 ${index}`, at: new Date().toISOString(),
-        });
-      }
-      const title = restart ? '重启后更新' : '下一轮更新';
-      faux.setResponses([
-        context => {
-          const plan = planFromModelContext(context); modelPlans.push(plan);
-          assert.equal(JSON.stringify(context).includes(foreign.value.id), false);
-          assert.equal(JSON.stringify(context).includes('另一个项目的私有规划'), false);
-          const task = plan[0]?.tasks[0]; assert.ok(task);
-          assert.equal(task.description, '覆盖拒绝分支');
-          return call('update_task', { taskId: task.id, title });
-        },
-        fauxAssistantMessage('已更新规划，尚未执行。'),
-      ]);
-      lead.sendMessage({ id: project.id, text: '修改刚才的任务标题' }); await lead.wait(project.id);
-      assert.equal(lead.inspect(project.id).taskGroups[0]?.tasks[0]?.title, title);
-      assert.equal(lead.inspect(project.id).messages.at(-1)?.role, 'assistant');
-    }
-    assert.equal(modelPlans.length, 2);
-    assert.deepEqual(lead.inspect(other.id).taskGroups.map(group => group.title), ['另一个项目的私有规划']);
-  } finally { await lead.shutdown(); store.close(); await rm(root, { recursive: true, force: true }); }
+test('循环请求及时失败并回收活动状态，不形成 A 等 B 等 A 死锁',async()=>{
+ let a='',b='';const runtime=new FakeRuntime(async(turn,agent)=>{
+  const target=agent.agentId===a?b:a;const result=await turn.onPeerAction({kind:'request',agentId:target,message:'互相等待'});
+  return {text:result.kind==='reply'?result.text:'unexpected'};
+ });const f=await fixture(runtime);try{
+  a=f.agent.id;b=f.lead.createAgent({id:f.project.id,title:'B'}).id;
+  f.lead.sendMessage({id:f.project.id,agentId:a,text:'开始'});await f.lead.wait(a);
+  assert.equal(f.lead.detail(f.project.id,a).runs[0]?.status,'failed');assert.equal(f.lead.detail(f.project.id,b).runs[0]?.status,'failed');assert.equal(f.lead.projectBusy(f.project.id),false);
+  assert.match(f.lead.detail(f.project.id,a).messages.at(-1)?.text??'',/正在处理|循环/);
+ }finally{await f.close();}
+});
+
+test('停止发起方传播到其等待同伴，独立并行 Agent 保持运行',async()=>{
+ let a='',b='',c='';const runtime=new FakeRuntime(async(turn,agent)=>{
+  if(agent.agentId===a){await turn.onPeerAction({kind:'request',agentId:b,message:'同伴长任务'});return {text:'不应成功'};}
+  return waitForAbort(turn.signal);
+ });const f=await fixture(runtime);try{
+  a=f.agent.id;b=f.lead.createAgent({id:f.project.id,title:'B'}).id;c=f.lead.createAgent({id:f.project.id,title:'独立 C'}).id;
+  f.lead.sendMessage({id:f.project.id,agentId:a,text:'发起协作'});f.lead.sendMessage({id:f.project.id,agentId:c,text:'独立任务'});await tick();
+  assert.equal(f.lead.detail(f.project.id,b).runs[0]?.status,'running');f.lead.cancel(f.project.id,a);await Promise.all([f.lead.wait(a),f.lead.wait(b)]);
+  assert.equal(f.lead.detail(f.project.id,b).runs[0]?.status,'cancelled');assert.equal(f.lead.detail(f.project.id,c).runs[0]?.status,'running');
+  f.lead.cancel(f.project.id,c);await f.lead.wait(c);
+ }finally{await f.close();}
+});
+
+test('协作调用和同时驻留数量有上限，shutdown 等待当前请求结束并回收所有进程',async()=>{
+ const runtime=new FakeRuntime(async turn=>{for(let n=0;n<8;n++)await turn.onPeerAction({kind:'list'});await assert.rejects(turn.onPeerAction({kind:'list'}),/8 次/);return {text:'已限制'};});const f=await fixture(runtime);try{
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'工具上限'});await f.lead.wait(f.agent.id);
+  assert.equal(f.lead.detail(f.project.id,f.agent.id).runs[0]?.status,'succeeded');
+  assert.equal(f.lead.detail(f.project.id,f.agent.id).messages.at(-1)?.text,'已限制');
+  const ids=[f.agent.id];for(let n=0;n<4;n++)ids.push(f.lead.createAgent({id:f.project.id,title:`同伴 ${n}`}).id);
+  for(const id of ids.slice(1,4))await f.lead.startAgent(f.project.id,id);
+  await assert.rejects(f.lead.startAgent(f.project.id,ids[4]!),/4 个/);
+  runtime.onRun=turn=>waitForAbort(turn.signal);f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'退出中的请求'});await tick();await f.lead.shutdown();
+  assert.equal(runtime.closes.length,4);assert.equal(f.lead.isBusy(),false);assert.equal(f.lead.detail(f.project.id,f.agent.id).runs[0]?.status,'cancelled');
+  await assert.rejects(f.lead.startAgent(f.project.id,f.agent.id),/正在退出/);
+ }finally{await f.close();}
 });

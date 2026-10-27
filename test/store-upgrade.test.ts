@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../src/store.ts';
 
 async function legacy(table: 'projects' | 'sessions', data: unknown) {
-  const directory = await mkdtemp(join(tmpdir(), 'codelead-upgrade-'));
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-upgrade-'));
   const path = join(directory, 'state.sqlite');
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA user_version=${table === 'projects' ? 1 : 2}; CREATE TABLE ${table}(id TEXT PRIMARY KEY,data TEXT NOT NULL);`);

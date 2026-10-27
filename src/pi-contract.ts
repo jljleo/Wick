@@ -1,17 +1,43 @@
 import { z } from 'zod';
-import { managerResultSchema, taskMutationResultSchema, taskMutationSchema } from './domain.ts';
 
-export const piSettingsSchema = z.object({
-  version: z.literal(1), provider: z.string().trim().max(160), model: z.string().trim().max(200),
-  thinkingLevel: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).default('medium'),
-  timeoutMinutes: z.number().int().min(1).max(30), maxTurns: z.number().int().min(2).max(40),
+export const thinkingLevelSchema = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+export const piModelSelectionSchema = z.object({
+  provider: z.string().trim().max(160),
+  model: z.string().trim().max(200),
+  thinkingLevel: thinkingLevelSchema.default('medium'),
 }).strict();
+export type PiModelSelection = z.infer<typeof piModelSelectionSchema>;
+
+const runLimits = {
+  timeoutMinutes: z.number().int().min(1).max(30),
+  maxTurns: z.number().int().min(2).max(40),
+};
+export const piSettingsSchema = z.object({
+  version: z.literal(3), agent: piModelSelectionSchema, ...runLimits,
+}).strict();
+const dualSettingsSchema = z.object({ version: z.literal(2), manager: piModelSelectionSchema,
+  worker: piModelSelectionSchema, ...runLimits }).strict();
+const legacyPiSettingsSchema = z.object({ version: z.literal(1), ...piModelSelectionSchema.shape, ...runLimits }).strict();
 export type PiSettings = z.infer<typeof piSettingsSchema>;
 export type AgentModelSettings = PiSettings;
-export const defaultPiSettings = (): PiSettings => ({ version: 1, provider: '', model: '', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 });
+export const piExecutionSettingsSchema = piModelSelectionSchema.extend(runLimits);
+export type PiExecutionSettings = z.infer<typeof piExecutionSettingsSchema>;
+export const defaultPiSettings = (): PiSettings => ({ version: 3,
+  agent: { provider: '', model: '', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 });
+export function parseStoredPiSettings(raw: unknown): PiSettings {
+  const current = piSettingsSchema.safeParse(raw);
+  if (current.success) return current.data;
+  const dual = dualSettingsSchema.safeParse(raw);
+  if (dual.success) return { version: 3, agent: dual.data.manager,
+    timeoutMinutes: dual.data.timeoutMinutes, maxTurns: dual.data.maxTurns };
+  const legacy = legacyPiSettingsSchema.parse(raw);
+  return { version: 3, agent: { provider: legacy.provider, model: legacy.model, thinkingLevel: legacy.thinkingLevel },
+    timeoutMinutes: legacy.timeoutMinutes, maxTurns: legacy.maxTurns };
+}
+
 export const piCatalogSchema = z.array(z.object({ id: z.string(), name: z.string(),
   authTypes: z.array(z.enum(['api_key', 'oauth'])),
-  models: z.array(z.object({ id: z.string(), name: z.string(), thinkingLevels: z.array(z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])) })), configured: z.boolean(),
+  models: z.array(z.object({ id: z.string(), name: z.string(), thinkingLevels: z.array(thinkingLevelSchema) })), configured: z.boolean(),
   warning: z.string().max(500).optional(),
 }));
 export type PiCatalog = z.infer<typeof piCatalogSchema>;
@@ -24,21 +50,11 @@ export type PiAuthState = { state: 'idle' } | { state: 'running'; message: strin
   | { state: 'succeeded' | 'failed' | 'cancelled'; message: string };
 export type PiSnapshot = { settings: PiSettings; catalog: PiCatalog; locked: boolean; configurationLocked?:boolean; available: boolean; detail: string; auth: PiAuthState; authProvider: string | null };
 export type AgentState = PiSnapshot;
-const piRunBase = { cwd: z.string().min(1), prompt: z.string().max(1_000_000), runDirectory: z.string().min(1) };
-export const piRunSchema = z.discriminatedUnion('kind', [
-  z.object({ ...piRunBase, kind: z.literal('manager') }).strict(),
-]);
-const taskHostResultSchema = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(true), value: taskMutationResultSchema }).strict(),
-  z.object({ ok: z.literal(false), error: z.string().min(1).max(1000) }).strict(),
-]);
 export const piWorkerInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('inspect'), directory: z.string() }).strict(),
   z.object({ kind: z.literal('login'), directory: z.string(), provider: z.string(), authType: z.enum(['api_key', 'oauth']) }).strict(),
   z.object({ kind: z.literal('logout'), directory: z.string(), provider: z.string().min(1).max(160) }).strict(),
   z.object({ kind: z.literal('auth_reply'), value: z.string().max(16000) }).strict(),
-  z.object({ kind: z.literal('task_result'), requestId: z.uuid(), result: taskHostResultSchema }).strict(),
-  z.object({ kind: z.literal('run'), directory: z.string(), settings: piSettingsSchema, request: piRunSchema }).strict(),
   z.object({ kind: z.literal('stop') }).strict(),
 ]);
 export type PiWorkerInput = z.infer<typeof piWorkerInputSchema>;
@@ -46,9 +62,6 @@ export const piWorkerOutputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('catalog'), catalog: piCatalogSchema }),
   z.object({ kind: z.literal('auth'), message: z.string(), url: z.string().nullable(), code: z.string().nullable() }),
   z.object({ kind: z.literal('prompt'), prompt: piPromptSchema.nullable() }),
-  z.object({ kind: z.literal('event'), event: z.object({ kind: z.enum(['status', 'message', 'command', 'change', 'error']), text: z.string(), exitCode: z.number().nullable() }) }),
-  z.object({ kind: z.literal('task_request'), requestId: z.uuid(), mutation: taskMutationSchema }),
-  z.object({ kind: z.literal('result'), result: managerResultSchema.nullable() }),
   z.object({ kind: z.literal('done') }),
   z.object({ kind: z.literal('error'), message: z.string() }),
 ]);

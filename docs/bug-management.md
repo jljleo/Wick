@@ -1,6 +1,6 @@
 # 缺陷记录与维护规范
 
-CodeLead 使用 [缺陷台账](bugs.md) 跟踪可验证的问题。它是当前唯一的缺陷状态来源，适用于人工反馈、代码审查、Agent 执行和实际运行中发现的问题。
+GoalLead 使用 [缺陷台账](bugs.md) 跟踪可验证的问题。它是当前唯一的缺陷状态来源，适用于人工反馈、代码审查、Agent 执行和实际运行中发现的问题。
 
 ## 记录范围
 
@@ -108,4 +108,4 @@ CodeLead 使用 [缺陷台账](bugs.md) 跟踪可验证的问题。它是当前�
 - [Mozilla 缺陷报告指南](https://bugzilla.mozilla.org/page.cgi?id=bug-writing.html)：按问题分别记录，提供复现条件、实际结果和预期结果。
 - [GitHub 关联 Issue 与 PR](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)：保留问题与修复关联。自动关闭属于平台工作流，不代替本项目的验证要求。
 
-编号、状态和维护分工是 CodeLead 的项目约定。
+编号、状态和维护分工是 GoalLead 的项目约定。

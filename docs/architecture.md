@@ -1,78 +1,115 @@
-# CodeLead Electron 架构
+# GoalLead 目标架构
 
-本文描述当前实现；总管已能通过正式工具持久化任务组与待执行任务，worker 并行、文件写入、命令执行与方块内授权仍是 [后续产品切片](product.md)，不属于现有执行能力。
+本文描述目标架构，不表示所有模块已经实现。当前代码与迁移边界见 [README](../README.md)。更新于 2026-10-26。
 
-## 进程与模块
+## 总体结构
 
 ```text
 web/ renderer
-  → preload 固定桥接方法
-  → Electron main：输入与来源校验、目录选择、服务生命周期
-    → Workbench → Store（SQLite）
-    → PiHost → utility process（pi-worker → pi-agent → SDK）
+  → preload 固定桥接
+  → Electron main：来源校验、目录选择、生命周期与 IPC
+    → Goal Workbench
+      → Goal / Candidate / Evaluation / Run Store（SQLite）
+      → Search Controller
+        → Pi Generator（候选生成、修复与对抗搜索）
+        → Verifier Host（内置插件、隔离、超时与证据）
 ```
 
-| 模块 | 当前责任 |
+Agent 是候选生成与攻击资源，不是用户需要管理的长期身份。Goal 与 Run 持久存在，进程与 PID 只是执行资源。
+
+## 模块职责
+
+| 模块 | 责任 |
 | --- | --- |
-| `src/electron/main.ts` | 单实例、窗口、资源协议、目录选择令牌、IPC、启动恢复和退出收尾 |
-| `src/electron/preload.ts` / `contract.ts` | 固定的 renderer 桥接方法与返回类型，不暴露原始 IPC |
-| `src/workbench.ts` | 项目管理、总管提示词、按项目运行门禁、消息/事件/任务变更归属、取消与恢复 |
-| `src/store.ts` | SQLite 项目、消息、运行、事件、任务组和任务持久化，任务依赖校验、项目删除事务及数据库升级 |
-| `src/repository.ts` | 本地目录规范化、安全路径与文件枚举等底层仓库工具；保留的 Git/快照辅助函数不代表当前有编码流程 |
-| `src/pi-host.ts` | 模型配置与认证生命周期、运行配置复制、子进程管理 |
-| `src/pi-worker.ts` / `pi-contract.ts` | 子进程请求、结果、认证、事件及任务工具请求/结果协议与校验 |
-| `src/pi-agent.ts` | SDK 会话、供应商目录、仓库只读工具与任务规划工具；详见 [运行时](agent-runtime.md) |
-| `web/` | 原生 HTML/CSS/JavaScript 界面、项目选择、两层任务面板、聊天栏和全局设置 |
-| `scripts/build.mjs` | esbuild 打包 main、worker、preload，并复制 renderer 资源至 `dist/` |
+| `goal-contract` | Goal、GoalSpec、Run、Candidate、Evaluation、Artifact 与预算契约 |
+| `verifier-contract` | 插件 manifest、输入、评估结果、指标与版本规范 |
+| `verifier-host` | 插件注册、版本选择、worker 隔离、取消、超时与异常分类 |
+| `candidate-store` | 候选谱系、评估、最佳结果、事件与检查点持久化 |
+| `search-controller` | 生成、修复、去重、接受、优化、停止与恢复 |
+| `pi-generator` | 将 GoalSpec 和结构化失败转化为新候选或对抗输入 |
+| `workbench-ipc` | 目标创建、运行控制、状态与证据查询 |
+| `workspace-ui` | 任务卡片、GoalSpec、当前最佳结果、证据与产物 |
 
-不启动本地 HTTP 应用服务。`codelead://app/` 只提供白名单静态资源，renderer 的业务请求经 IPC。主进程只允许自身窗口主 frame 和本地应用 URL 调用，参数使用严格 Schema 校验。添加项目必须使用系统目录选择器产生的短期、一次性令牌，不能由 renderer 任意指定路径。
+依赖方向：
 
-## 数据与归属
+```text
+goal-contract / verifier-contract
+  → verifier-host / candidate-store
+  → search-controller / pi-generator
+  → workbench-ipc
+  → workspace-ui
+```
 
-数据库位于 `app.getPath('userData')/data/codelead.sqlite`，WAL 模式、外键开启，当前 `user_version=4`：
+## 数据模型
 
-| 表 | 内容 |
-| --- | --- |
-| `projects` | 项目 ID、唯一规范目录、名称和创建时间 |
-| `manager_messages` | 按项目保存的用户、回复和系统消息 |
-| `runs` | 运行所属项目、类型、状态、PID、起止时间和错误 |
-| `events` | 带项目/运行归属及递增游标的事件 |
-| `task_groups` | 按项目保存任务组标题及创建/更新时间 |
-| `agent_tasks` | 按项目与任务组保存待执行任务、说明、依赖及创建/更新时间 |
+### Goal 与 Run
 
-当前没有 workspace 或旧 session 领域表。`task_groups` 与 `agent_tasks` 是切片 b 的现行 Schema；任务只持久化 `pending` 状态，`depends_on` 只允许引用同项目、同任务组的既有任务，自依赖、跨项目/跨组引用和循环依赖均在写入事务内拒绝。
+Goal 是用户持续拥有的任务。Run 是一次执行、重试或继续优化，不复制 Goal 卡片。
 
-删除项目在一个事务内移除其消息、运行、事件、任务与任务组，不删除源码目录；所属项目忙或旧进程未确认停止时拒绝删除。SDK 会话及结果位于 `data/runs/<run-id>/`，项目删除当前不负责清理这些磁盘产物。
+GoalSpec 在运行开始时锁定，包含插件特定输入、附件哈希、预算和验证配置。用户修改验收条件会产生新的 Goal 版本；旧评估不被覆盖。
 
-模型/思考配置、认证为应用全局数据，保存于 `data/pi/`；每次运行复制当时配置，不沿用旧版会话私有模型设计。界面偏好与最近项目位于 renderer localStorage，草稿仅按项目保留于内存。
+### Candidate 与 Evaluation
 
-## 兼容策略：v3 原位升级；更旧产品库不迁移
+Candidate 保存父代、代数、内容和状态。Evaluation 不可变，关联：
 
-切片 b 将现行 v3 项目/对话库**原位升级到 v4**：只新增任务表并更新 `user_version`，保留 `projects`、`manager_messages`、`runs` 与 `events`，不会因任务结构升级整体重建 v3 数据。高于当前版本的数据库拒绝覆盖。
+```text
+goalHash + candidateHash + apiVersion + pluginVersion + environmentFingerprint
+```
 
-2026-10-22 产品转向前的 v0-v2 库仍不迁移旧会话、工作区、计划或知识数据。重建前先检查旧 projects/sessions 中的运行记录：running/interrupted 的 PID 仍存活或无法确认、记录无法校验时保留旧库并阻止启动，须先在旧版本确认停止；不自动终止旧进程。确认无未停止进程后关闭外键约束，删除已知旧表并创建当前 v4 表，再恢复外键（BUG-0040）。不会自动备份、弹出迁移确认或从旧 `.codelead/` 目录导入。
+正确性是通过门禁，不与性能加权抵消。只有全部必需检查通过的候选，才能参与性能或其他指标比较。
 
-这是对旧产品状态的明确舍弃，不影响 v3→v4 的无损结构升级。源码目录和独立供应商配置不因数据库重建而被删除。更早版本的缺陷记录已退出当前台账，不再作为现行兼容策略依据。
+### Artifact 与 Evidence
 
-## 运行与恢复
+大型模型、预览和数据文件保存为带内容哈希的产物，数据库保存引用与元数据。评估保存支持结论的证据，以及明确未覆盖的范围。
 
-- 当前运行仍只有总管对话；总管可在这次运行中调用任务工具持久化规划。同一项目一次只能处理一条消息，不同项目可以分别运行；这不等于已经实现并行 worker。
-- 发送后先持久化用户消息与运行，完成后保存回复；失败或取消保存系统消息和终态。流式增量以事件记录，renderer 按游标读取。
-- 每次对话新建 SDK 会话，以当前项目的持久任务规划 JSON 及最近 16 条持久消息组成提示上下文；任务 ID 不依赖聊天历史保留，数据库保存的对话不等于全量历史都会发给模型。
-- 启动将遗留运行标为 interrupted，不自动重放。仅处理可验证身份的旧进程；停止状态未确认时禁止新运行及项目删除，不杀无关进程。
-- 正常退出停止当前运行并等待收尾、关闭服务和数据库。未发送草稿不参加退出保存。
+## 搜索控制器
 
-## 安全与取舍
+基本循环：
 
-BrowserWindow 启用 `contextIsolation`、`sandbox`、`webSecurity`，关闭 `nodeIntegration`；禁止新窗口和外部导航。CSP 禁止 renderer 网络连接，模型及认证网络访问由运行时处理。
+```text
+generate → evaluate → repair → evaluate → accept
+                                  └→ optionally optimize
+```
 
-采用内置 SDK 而不是外部编码 CLI，以统一模型目录、认证和运行生命周期。SDK 置于 utility process，主进程保有应用状态；这隔离了生命周期，不提供操作系统级文件权限沙箱。
+控制器负责去重、候选谱系、最佳结果、预算、停滞、取消和恢复。首次通过即可停止，不预设多轮或固定 Agent 数量。
 
-当前工具包括受控仓库读取与只写应用任务数据的规划工具；不注册 shell、edit、项目文件 write，也没有命令授权请求协议。任务工具参数不接受项目身份，主进程以当前 manager run 的可信项目上下文绑定归属并校验依赖。后续 worker 写入与命令执行必须新增明确的权限边界，不能从旧工作台批准流程推断其已存在。
+同一 Goal 同时最多一个活动 Run；不同 Goal 可以并行。创建草稿不占用进程，运行结束可以释放执行资源。
 
-## 官方接口参考
+## 验证器插件
 
-- [Electron Security](https://www.electronjs.org/docs/latest/tutorial/security)
-- [Context Isolation](https://www.electronjs.org/docs/latest/tutorial/context-isolation)
-- [protocol](https://www.electronjs.org/docs/latest/api/protocol)、[dialog](https://www.electronjs.org/docs/latest/api/dialog)、[IPC main](https://www.electronjs.org/docs/latest/api/ipc-main)
-- [Node SQLite](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html)
+插件只负责解析 GoalSpec 并评估 Candidate，返回 `pass / fail / invalid / error`、问题、指标、证据和产物。
+
+宿主负责版本选择、超时、取消、worker 回收、持久化和搜索。插件不能调用模型、修改 Goal、访问搜索控制器或自行决定交付成功。
+
+首版只有显式注册的内置插件。第三方插件代码的信任与隔离是独立问题，不在首版范围。
+
+## 对抗搜索
+
+对抗搜索是另一种候选生成任务：生成使当前候选失败的输入或条件，再由确定性验证器确认。
+
+它不能修改验收标准，也不能用文字质疑代替实际反例。目标缺口与候选失败分别记录。
+
+## 安全与隔离
+
+- 候选、附件和插件返回数据默认不可信。
+- 首版优先使用数据或声明式候选，不直接执行任意生成代码。
+- 验证任务使用独立 worker、墙钟超时、结果大小限制和临时目录。
+- SQL 使用临时只读数据库与 authorizer。
+- CAD 使用独立构建目录、外部导入限制和网格预算。
+- utility process 不是完整 OS 沙箱；更高风险能力需要独立隔离设计。
+
+## 持久化与恢复
+
+候选完成评估后立即保存检查点。恢复只继续明确的未完成工作，不重复接受候选，不把迟到结果写入新 Run。
+
+历史评估不可变。验证器或环境变化后需要新的评估，不能改写旧结论。
+
+## 对现有资产的复用
+
+继续复用 Electron、preload、严格 IPC、PiHost、模型认证、runId、取消与退出确认、SQLite 事务和受控测试方法。
+
+当前仓库读取、同行 Agent 工具与 Agent 卡片不直接构成目标运行时。Goal、Candidate、Evaluation 和 Verifier 是新的领域对象，不能通过重命名旧 Agent 记录伪造迁移。
+
+## 数据与本地资源
+
+当前 SQLite 位于 Electron `userData/data/goallead.sqlite`，隔离环境通过 `GOALLEAD_USER_DATA_DIR` 指定。本地资源使用 `goallead://` 协议，renderer 通过固定 IPC 桥接访问主进程。目标 schema 采用显式版本和原位升级，旧数据保留，不转换成虚假的目标任务。

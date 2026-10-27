@@ -14,21 +14,22 @@ async function until(predicate: () => boolean | Promise<boolean>) {
 }
 
 // Production main/Store/Workbench run unchanged. Only Electron OS surfaces and the remote Agent transport are replaced.
-test('production main IPC：项目增删、manager 对话与输入校验', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'codelead-main-ipc-'));
+test('production main IPC：项目增删、平级 Agent 对话与输入校验', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-main-ipc-'));
   const profile = join(root, 'profile');
-  const previousProfile = process.env.CODELEAD_USER_DATA_DIR;
-  process.env.CODELEAD_USER_DATA_DIR = profile;
+  const previousProfile = process.env.GOALLEAD_USER_DATA_DIR;
+  delete process.env.GOALLEAD_USER_DATA_DIR;
   const handlers = new Map<string, (event: unknown, input: unknown) => Promise<BridgeResultLike>>();
   type BridgeResultLike = { ok: boolean; value?: unknown; error?: { code: string; message: string } };
   const app = new EventEmitter();
   const harness = {
-    app, handlers, windows: [] as MockWindow[], errors: [] as string[], opened: [] as string[], chosen: '', hold: false, authRunning: false, ready: false, quit: false,
+    app, handlers, windows: [] as MockWindow[], errors: [] as string[], opened: [] as string[], chosen: '', hold: false, authRunning: false, ready: false, quit: false, failClose: false,
+    names: [] as string[], paths: {} as Record<string, string>,
   };
   class MockWindow extends EventEmitter {
     destroyed = false;
     webContents = Object.assign(new EventEmitter(), {
-      mainFrame: { url: 'codelead://app/index.html' }, setWindowOpenHandler() {},
+      mainFrame: { url: 'goallead://app/index.html' }, setWindowOpenHandler() {},
     });
     constructor() { super(); harness.windows.push(this); }
     async loadURL() { harness.ready = true; }
@@ -37,7 +38,9 @@ test('production main IPC：项目增删、manager 对话与输入校验', async
   }
   const electron = {
     BrowserWindow: MockWindow,
-    app: Object.assign(app, { setName() {}, setPath() {}, getPath: () => profile,
+    app: Object.assign(app, { setName(name: string) { harness.names.push(name); },
+      setPath(name: string, value: string) { harness.paths[name] = value; },
+      getPath: (name: string) => name === 'appData' ? root : harness.paths[name] ?? profile,
       getAppPath: () => root, requestSingleInstanceLock: () => true, whenReady: async () => {},
       quit: () => { harness.quit = true; } }),
     ipcMain: { handle: (channel: string, fn: (event: unknown, input: unknown) => Promise<BridgeResultLike>) => handlers.set(channel, fn), removeHandler: (channel: string) => handlers.delete(channel) },
@@ -51,7 +54,7 @@ test('production main IPC：项目增删、manager 对话与输入校验', async
       showErrorBox: (title: string, message: string) => harness.errors.push(title + ': ' + message),
     },
   };
-  const harnessKey = '__codeleadMainIpcHarness';
+  const harnessKey = '__goalleadMainIpcHarness';
   Reflect.set(globalThis, harnessKey, { electron, harness });
   const bundle = join(root, 'main.mjs');
   await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true,
@@ -62,7 +65,7 @@ test('production main IPC：项目增删、manager 对话与输入校验', async
       plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
       plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({ contents: `
         const {harness}=globalThis.${harnessKey};
-        const settings={version:1,provider:'mock',model:'test',thinkingLevel:'medium',timeoutMinutes:5,maxTurns:16};
+        const settings={version:3,agent:{provider:'mock',model:'test',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16};
         export class PiHost {
           constructor(options){this.busy=options.busy;}
           async load(){} async shutdown(){}
@@ -70,18 +73,22 @@ test('production main IPC：项目增删、manager 对话与输入校验', async
           async configure(input){Object.assign(settings,input);return this.snapshot();}
           startLogin(){harness.authRunning=true;return this.snapshot();}
           cancelLogin(){harness.authRunning=false;return this.snapshot();}
-          async run(request){
+          openAgent(input,onExit,onSpawn){
+            const pid=43210;queueMicrotask(()=>onSpawn?.(pid));
+            return {ready:Promise.resolve({pid,sessionFile:input.sessionFile||input.sessionDirectory+'/session.jsonl'}),close:async()=>{if(harness.failClose)throw Error('退出尚未确认');onExit(null)},run:async request=>{
             request.onEvent({kind:'status',text:'isolated transport',exitCode:null});
             request.onEvent({kind:'message',text:'流式片段',exitCode:null});
             if(harness.hold)await new Promise((resolve,reject)=>request.signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true}));
-            return {text:'manager 回复：'+request.prompt.slice(-20)};
-          }
+            return {text:'Agent 回复：'+request.text};
+          }};}
         }` }));
     } }] });
   try {
     await import(pathToFileURL(bundle).href);
     await until(() => harness.ready || harness.errors.length > 0);
     assert.deepEqual(harness.errors, []);
+    assert.deepEqual(harness.names, ['GoalLead']);
+    assert.equal(harness.paths.userData, undefined);
     const window = harness.windows[0]; assert.ok(window);
     const trusted = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
     const call = async (channel: string, input?: unknown, event: unknown = trusted) => {
@@ -107,42 +114,58 @@ test('production main IPC：项目增删、manager 对话与输入校验', async
     assert.equal(added.name, 'repo');
     assert.equal((await value('projects:list') as unknown[]).length, 1);
     // 过期与伪造的 selectionId 被拒绝
-    await rejected('project:add', { selectionId: randomUUID() }, 'CODELEAD_409');
+    await rejected('project:add', { selectionId: randomUUID() }, 'GOALLEAD_409');
     // OAuth：显式连接后，生产 providers:open 通过 URL 校验调用系统浏览器入口。
     const authState = await value('providers:connect', { provider: 'mock', authType: 'oauth' }) as { auth: { state: string } };
     assert.equal(authState.auth.state, 'running');
     await value('providers:open', { provider: 'mock' });
     assert.deepEqual(harness.opened, ['https://auth.example/authorize']);
     await value('providers:cancel');
-    // manager 对话：发送 → 回复落库；事件可轮询
-    await value('manager:send', { id: added.id, text: '这个项目是什么' });
+    // 平级 Agent 对话：创建后发送，消息落在所选 Agent，不混入历史记录
+    const agent=await value('agents:create',{id:added.id,title:'分析'}) as {id:string};
+    await value('agents:send', { id: added.id, agentId:agent.id, text: '这个项目是什么' });
     await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
-    const detail = await value('project:get', { id: added.id }) as { messages: { role: string; text: string }[]; busy: boolean };
+    const detail = await value('agents:detail', { id: added.id,agentId:agent.id }) as { messages: { role: string; text: string }[]; busy: boolean };
     assert.deepEqual(detail.messages.map(m => m.role), ['user', 'assistant']);
-    assert.match(detail.messages[1]!.text, /manager 回复/);
+    assert.match(detail.messages[1]!.text, /Agent 回复/);
     const events = await value('events:get', { id: added.id, after: 0 }) as { kind: string }[];
     assert.ok(events.some(e => e.kind === 'message'));
     // 发送期间再次发送被拒绝
     harness.hold = true;
-    await value('manager:send', { id: added.id, text: '第二条' });
-    await rejected('manager:send', { id: added.id, text: '第三条' }, 'CODELEAD_409');
-    await value('manager:cancel', { id: added.id });
+    await value('agents:send', { id: added.id, agentId:agent.id, text: '第二条' });
+    await rejected('agents:send', { id: added.id, agentId:agent.id, text: '第三条' }, 'GOALLEAD_409');
+    await value('agents:cancel', { id: added.id,agentId:agent.id });
     await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
     harness.hold = false;
     // 输入校验与越权
     await rejected('project:get', { id: 'not-a-uuid' }, 'INVALID_INPUT');
-    await rejected('manager:send', { id: added.id, text: '   ' }, 'INVALID_INPUT');
+    await rejected('agents:send', { id: added.id, agentId:agent.id, text: '   ' }, 'INVALID_INPUT');
+    await rejected('agents:create',{id:added.id,title:' ',instructions:''},'INVALID_INPUT');
+    await rejected('agents:send',{id:added.id,agentId:agent.id,text:'ok',cwd:'/tmp'},'INVALID_INPUT');
+    await rejected('agents:detail',{id:randomUUID(),agentId:agent.id},'GOALLEAD_404');
     const untrusted = await call('projects:list', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
     assert.equal(untrusted.ok, false);
+    const wrongSender=await call('projects:list',undefined,{sender:{},senderFrame:window.webContents.mainFrame});assert.equal(wrongSender.ok,false);
+    const childFrame=await call('projects:list',undefined,{sender:window.webContents,senderFrame:{url:'goallead://app/index.html'}});assert.equal(childFrame.ok,false);
+    // 常驻 Agent 尚未退出时不能删除项目
+    await rejected('project:delete',{id:added.id},'GOALLEAD_409');
+    // BUG-0056：失败退出恢复服务，保留数据库与 IPC，允许再次确认退出。
+    harness.failClose=true;
+    harness.app.emit('before-quit',{preventDefault(){}});
+    await until(()=>harness.errors.some(error=>error.includes('退出尚未确认')));
+    assert.equal(harness.quit,false);
+    assert.equal((await call('projects:list')).ok,true);
+    harness.failClose=false;
+    await value('agents:exit',{id:added.id,agentId:agent.id});
     // 删除项目
     await value('project:delete', { id: added.id });
     assert.deepEqual(await value('projects:list'), []);
-    await rejected('project:get', { id: added.id }, 'CODELEAD_404');
+    await rejected('project:get', { id: added.id }, 'GOALLEAD_404');
   } finally {
     harness.app.emit('before-quit', { preventDefault() {} });
     await until(() => harness.quit);
-    if (previousProfile === undefined) delete process.env.CODELEAD_USER_DATA_DIR;
-    else process.env.CODELEAD_USER_DATA_DIR = previousProfile;
+    if (previousProfile === undefined) delete process.env.GOALLEAD_USER_DATA_DIR;
+    else process.env.GOALLEAD_USER_DATA_DIR = previousProfile;
     await rm(root, { recursive: true, force: true });
   }
 });

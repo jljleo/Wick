@@ -1,10 +1,10 @@
 {
-  "name": "codelead",
+  "name": "goallead",
   "version": "0.1.0",
   "private": true,
   "main": "dist/electron/main.mjs",
   "type": "module",
-  "description": "A local Electron workbench for planning, implementing, reviewing, and understanding software projects.",
+  "description": "A local-first goal-driven, verifiable agent runtime.",
   "engines": {
     "node": ">=24.0.0"
   },

@@ -3,115 +3,115 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store } from '../src/store.ts';
-import { Workbench } from '../src/workbench.ts';
-import { projectId } from '../src/domain.ts';
-import type { Agent } from '../src/domain.ts';
 import { randomUUID } from 'node:crypto';
-import { runId } from '../src/domain.ts';
+import { Store } from '../src/store.ts';
+import { projectId,runId } from '../src/domain.ts';
+import { FakeRuntime,fixture,tick,waitForAbort } from './agent-fixture.ts';
 
-async function fixture(agent: Agent) {
-  const root = await mkdtemp(join(tmpdir(), 'codelead-test-'));
-  const repo = join(root, 'repo');
-  await mkdir(repo);
-  const db = join(root, 'data', 'state.sqlite');
-  const store = new Store(db);
-  const lead = new Workbench({ store, agent, directory: join(root, 'data') });
-  const project = await lead.addProject({ path: repo });
-  return { root, repo, db, store, lead, project, async close() { await lead.shutdown(); store.close(); await rm(root, { recursive: true, force: true }); } };
-}
-
-test('manager 对话：发送后落库用户消息，完成后落库回复，重开仍在', async () => {
-  let seenPrompt = '';
-  const f = await fixture({ async run(request) {
-    seenPrompt = request.prompt;
-    request.onEvent({ kind: 'message', text: '部分', exitCode: null });
-    return { text: '这是 manager 的回复。' };
-  } });
-  try {
-    const run = f.lead.sendMessage({ id: f.project.id, text: '介绍一下这个项目' });
-    assert.equal(f.lead.projectBusy(f.project.id), true);
-    assert.ok(f.lead.isBusy());
-    await f.lead.wait(f.project.id);
-    assert.equal(f.lead.projectBusy(f.project.id), false);
-    const detail = f.lead.inspect(f.project.id);
-    assert.deepEqual(detail.messages.map(m => m.role), ['user', 'assistant']);
-    assert.equal(detail.messages[1]?.text, '这是 manager 的回复。');
-    assert.ok(seenPrompt.includes('介绍一下这个项目'));
-    assert.ok(seenPrompt.includes('manager'));
-    const events = f.lead.events(f.project.id, 0);
-    assert.ok(events.some(e => e.kind === 'message' && e.runId === run.id));
-    const reopened = new Store(f.db);
-    assert.equal(reopened.messages(f.project.id).length, 2);
-    reopened.close();
-  } finally { await f.close(); }
+test('同一 Agent 多轮复用进程、落库独立会话及事件，重开仍保留',async()=>{
+ const f=await fixture(new FakeRuntime(async turn=>{turn.onEvent({kind:'message',text:'片段',exitCode:null});return {text:`回复：${turn.text}`};}));
+ try{
+  const first=f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'第一条'});assert.equal(f.lead.projectBusy(f.project.id),true);await f.lead.wait(f.agent.id);
+  const pid=f.lead.detail(f.project.id,f.agent.id).agent.pid;
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'第二条'});await f.lead.wait(f.agent.id);
+  assert.equal(f.runtime.opens.length,1);assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.pid,pid);
+  assert.equal(f.lead.projectBusy(f.project.id),false);assert.equal(f.lead.isBusy(),true);
+  assert.deepEqual(f.lead.detail(f.project.id,f.agent.id).messages.map(m=>m.role),['user','assistant','user','assistant']);
+  assert.ok(f.lead.events(f.project.id,0).some(e=>e.runId===first.id&&e.agentId===f.agent.id&&e.text==='片段'));
+  const other=f.lead.createAgent({id:f.project.id,title:'独立会话'});assert.deepEqual(f.lead.detail(f.project.id,other.id).messages,[]);
+  const reopened=new Store(f.db);try{assert.equal(reopened.agents.messages(f.project.id,f.agent.id).at(-1)?.text,'回复：第二条');}finally{reopened.close();}
+ }finally{await f.close();}
 });
 
-test('manager 忙时拒绝并发发送，项目之间互不影响', async () => {
-  let release: (value: { text: string }) => void;
-  const f = await fixture({ async run(request) {
-    request.signal.throwIfAborted();
-    return new Promise(resolve => { release = resolve; });
-  } });
-  try {
-    f.lead.sendMessage({ id: f.project.id, text: '第一条' });
-    assert.throws(() => f.lead.sendMessage({ id: f.project.id, text: '第二条' }), /正在处理/);
-    const other = await f.lead.addProject({ path: f.root });
-    assert.equal(f.lead.projectBusy(other.id), false);
-    release!({ text: '完成' });
-    await f.lead.wait(f.project.id);
-    f.lead.sendMessage({ id: f.project.id, text: '第二条' });
-    await new Promise(r => setImmediate(r)); // 等待新一轮 agent.run 同步登记 release
-    release!({ text: '又完成' });
-    await f.lead.wait(f.project.id);
-    assert.equal(f.lead.inspect(f.project.id).messages.filter(m => m.role === 'assistant').length, 2);
-  } finally { await f.close(); }
+test('同项目平级 Agent 并行、同 Agent 忙时拒绝、正常运行不阻止删除其他空闲项目',async()=>{
+ const releases=new Map<string,()=>void>();const f=await fixture(new FakeRuntime(async(turn,agent)=>new Promise((resolve,reject)=>{releases.set(agent.agentId,()=>resolve({text:'完成'}));turn.signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true});})));
+ try{
+  const b=f.lead.createAgent({id:f.project.id,title:'B'});const spare=join(f.root,'spare');await mkdir(spare);const idle=await f.lead.addProject({path:spare});
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'A'});f.lead.sendMessage({id:f.project.id,agentId:b.id,text:'B'});
+  assert.throws(()=>f.lead.sendMessage({id:f.project.id,agentId:b.id,text:'重复'}),/正在处理/);
+  assert.throws(()=>f.lead.deleteProject(f.project.id),/先退出/);f.lead.deleteProject(idle.id);await tick();assert.equal(releases.size,2);
+  assert.notEqual(f.lead.detail(f.project.id,f.agent.id).agent.pid,f.lead.detail(f.project.id,b.id).agent.pid);
+  for(const release of releases.values())release();await Promise.all([f.lead.wait(f.agent.id),f.lead.wait(b.id)]);
+ }finally{await f.close();}
 });
 
-test('停止运行：记录中断并允许再次发送', async () => {
-  const f = await fixture({ async run(request) {
-    request.signal.throwIfAborted();
-    await new Promise((resolve, reject) => request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
-    return null;
-  } });
-  try {
-    f.lead.sendMessage({ id: f.project.id, text: '长任务' });
-    f.lead.cancel(f.project.id);
-    await f.lead.wait(f.project.id);
-    const detail = f.lead.inspect(f.project.id);
-    assert.equal(detail.busy, false);
-    assert.ok(detail.messages.some(m => m.role === 'system'));
-    assert.throws(() => f.lead.cancel(f.project.id), /没有可停止的运行/);
-  } finally { await f.close(); }
+test('停止当前请求后保留进程，同一 Agent 可继续发送',async()=>{
+ let calls=0;const f=await fixture(new FakeRuntime(async turn=>{if(++calls===1)return waitForAbort(turn.signal);return {text:'继续成功'};}));
+ try{
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'长任务'});await tick();const pid=f.lead.detail(f.project.id,f.agent.id).agent.pid;
+  f.lead.cancel(f.project.id,f.agent.id);await f.lead.wait(f.agent.id);assert.equal(f.lead.detail(f.project.id,f.agent.id).runs[0]?.status,'cancelled');
+  assert.throws(()=>f.lead.cancel(f.project.id,f.agent.id),/没有可停止/);
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'下一条'});await f.lead.wait(f.agent.id);
+  assert.equal(f.lead.detail(f.project.id,f.agent.id).messages.at(-1)?.text,'继续成功');assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.pid,pid);assert.equal(f.runtime.opens.length,1);
+ }finally{await f.close();}
 });
 
-test('agent 失败产生系统消息，运行标记失败', async () => {
-  const f = await fixture({ async run() { throw new Error('模型额度不足'); } });
-  try {
-    f.lead.sendMessage({ id: f.project.id, text: '你好' });
-    await f.lead.wait(f.project.id);
-    const detail = f.lead.inspect(f.project.id);
-    assert.equal(detail.messages.at(-1)?.role, 'system');
-    assert.match(detail.messages.at(-1)?.text ?? '', /模型额度不足/);
-  } finally { await f.close(); }
+test('退出后重启保持 Agent ID 和 sessionFile，同时获得新进程',async()=>{
+ const f=await fixture();try{
+  await f.lead.startAgent(f.project.id,f.agent.id);const before=f.store.agents.get(f.project.id,f.agent.id);
+  await f.lead.exitAgent(f.project.id,f.agent.id);assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.status,'exited');assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.exitReason,'manual');
+  await f.lead.startAgent(f.project.id,f.agent.id);const after=f.store.agents.get(f.project.id,f.agent.id);
+  assert.equal(after.id,before.id);assert.equal(after.sessionFile,before.sessionFile);assert.notEqual(after.pid,before.pid);assert.equal(after.generation,2);assert.equal(f.runtime.opens[1]?.sessionFile,before.sessionFile);
+ }finally{await f.close();}
 });
 
-test('重复目录与忙时删除被拒绝；删除移除消息与事件', async () => {
-  const f = await fixture({ async run() { return { text: 'ok' }; } });
-  try {
-    await assert.rejects(f.lead.addProject({ path: f.repo }), /已经添加/);
-    f.lead.sendMessage({ id: f.project.id, text: 'hi' });
-    await f.lead.wait(f.project.id);
-    f.lead.deleteProject(f.project.id);
-    assert.equal(f.lead.list().length, 0);
-    const reopened = new Store(f.db);
-    assert.equal(reopened.list().length, 0);
-    reopened.close();
-  } finally { await f.close(); }
+test('空闲自动退出，活动请求不被空闲计时器结束',async()=>{
+ const f=await fixture(new FakeRuntime(turn=>waitForAbort(turn.signal)),30);try{
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'长请求'});await new Promise(r=>setTimeout(r,70));assert.equal(f.runtime.closes.length,0);
+  f.lead.cancel(f.project.id,f.agent.id);await f.lead.wait(f.agent.id);await new Promise(r=>setTimeout(r,70));
+  assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.status,'exited');assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.exitReason,'idle');
+ }finally{await f.close();}
+});
+
+test('启动异常和 ready 拒绝均可观察，失败不伪造进程可用',async()=>{
+ for(const mode of ['open','ready']){const runtime=new FakeRuntime();if(mode==='open')runtime.failOpen=Error('创建失败');else runtime.failReady=Error('恢复文件损坏');const f=await fixture(runtime);try{
+  await assert.rejects(f.lead.startAgent(f.project.id,f.agent.id),mode==='open'?/创建失败/:/恢复文件损坏/);
+  const agent=f.lead.detail(f.project.id,f.agent.id).agent;assert.equal(agent.pid,null);assert.equal(agent.status,'failed');assert.match(agent.error??'',mode==='open'?/创建失败/:/恢复文件损坏/);
+ }finally{await f.close();}}
+});
+
+test('请求失败保存系统消息，退出前禁止删除，退出后原子删除 Agent 消息和事件',async()=>{
+ const f=await fixture(new FakeRuntime(async()=>{throw Error('模型额度不足');}));try{
+  await assert.rejects(f.lead.addProject({path:f.repo}),/已经添加/);f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'你好'});await f.lead.wait(f.agent.id);
+  const detail=f.lead.detail(f.project.id,f.agent.id);assert.equal(detail.runs[0]?.status,'failed');assert.equal(detail.messages.at(-1)?.role,'system');assert.match(detail.messages.at(-1)?.text??'',/模型额度不足/);
+  assert.throws(()=>f.lead.deleteProject(f.project.id),/先退出/);await f.lead.exitAgent(f.project.id,f.agent.id);f.lead.deleteProject(f.project.id);assert.deepEqual(f.lead.list(),[]);
+  const reopened=new Store(f.db);try{assert.deepEqual(reopened.agents.all(),[]);}finally{reopened.close();}
+ }finally{await f.close();}
+});
+
+test('BUG-0058：恢复无法确认身份的 PID 时保留记录、运行门禁且不终止无关进程',async()=>{
+ const f=await fixture();try{
+  const pending=f.store.agents.startTurn(f.project.id,f.agent.id,'中断请求',null);
+  f.store.agents.save({...f.store.agents.get(f.project.id,f.agent.id),pid:process.pid});await f.lead.recover();
+  assert.equal(f.store.agents.get(f.project.id,f.agent.id).pid,process.pid);assert.equal(f.store.agents.runs(f.project.id,f.agent.id).find(r=>r.id===pending.id)?.status,'interrupted');
+    assert.equal(f.lead.isBusy(),true);
+  await assert.rejects(f.lead.startAgent(f.project.id,f.agent.id),/旧执行进程/);
+  assert.throws(()=>f.lead.createAgent({id:f.project.id,title:'不能启动'}),/旧执行进程/);assert.throws(()=>f.lead.deleteProject(f.project.id),/先退出/);
+  process.kill(process.pid,0);
+ }finally{f.store.agents.save({...f.store.agents.get(f.project.id,f.agent.id),pid:null});await f.close();}
+});
+
+test('BUG-0058：恢复未确认的遗留 Run 后仍保留 PID 和全局运行门禁',async()=>{
+ const f=await fixture();try{
+  const id=runId.parse(randomUUID());
+  f.store.pushRun({id,projectId:f.project.id,kind:'manager',status:'running',pid:process.pid,startedAt:new Date().toISOString(),finishedAt:null,error:null});
+  await f.lead.recover();
+  const recovered=f.store.activeRuns().find(run=>run.id===id);
+  assert.equal(recovered?.status,'interrupted');assert.equal(recovered?.pid,process.pid);assert.equal(f.lead.isBusy(),true);
+  assert.throws(()=>f.lead.createAgent({id:f.project.id,title:'未确认 Run 不得放行'}),/旧执行进程/);
+  process.kill(process.pid,0);
+ }finally{await f.close();}
+});
+
+test('BUG-0041：未确认历史运行仍阻止所有项目新运行与删除',async()=>{
+ const f=await fixture();try{
+  f.store.pushRun({id:runId.parse(randomUUID()),projectId:f.project.id,kind:'manager',status:'interrupted',pid:process.pid,startedAt:new Date().toISOString(),finishedAt:null,error:null});
+  const other=await f.lead.addProject({path:f.root});assert.throws(()=>f.lead.createAgent({id:other.id,title:'拒绝'}),/旧执行进程/);assert.throws(()=>f.lead.deleteProject(other.id),/旧执行进程/);
+ }finally{await f.close();}
 });
 
 test('旧版数据库整库重建为新架构，不迁移旧数据', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'codelead-wipe-'));
+  const root = await mkdtemp(join(tmpdir(), 'goallead-wipe-'));
   const db = join(root, 'state.sqlite');
   try {
     const { DatabaseSync } = await import('node:sqlite');
@@ -138,40 +138,57 @@ test('旧版数据库整库重建为新架构，不迁移旧数据', async () =>
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('BUG-0041：两个项目实际并发发送，正常活动不阻止删除空闲项目', async () => {
-  const releases: (() => void)[] = [];
-  const f = await fixture({ async run(request) {
-    request.signal.throwIfAborted();
-    return new Promise((resolve, reject) => {
-      releases.push(() => resolve({ text: '完成' }));
-      request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-    });
-  } });
-  try {
-    const other = await f.lead.addProject({ path: f.root });
-    const spare = join(f.root, 'spare'); await mkdir(spare);
-    const idle = await f.lead.addProject({ path: spare });
-    f.lead.sendMessage({ id: f.project.id, text: 'A' });
-    f.lead.sendMessage({ id: other.id, text: 'B' });
-    assert.throws(() => f.lead.sendMessage({ id: other.id, text: 'B 并发' }), /正在处理/);
-    assert.throws(() => f.lead.deleteProject(other.id), /不能删除/);
-    f.lead.deleteProject(idle.id);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(releases.length, 2);
-    releases.forEach(release => release());
-    await Promise.all([f.lead.wait(f.project.id), f.lead.wait(other.id)]);
-    assert.equal(f.lead.inspect(f.project.id).messages.at(-1)?.text, '完成');
-    assert.equal(f.lead.inspect(other.id).messages.at(-1)?.text, '完成');
-  } finally { await f.close(); }
+
+test('未启动和手动退出的 Agent 在恢复时保留状态与退出原因',async()=>{
+ const f=await fixture();try{
+  await f.lead.recover();assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.status,'exited');assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.exitReason,null);
+  await f.lead.startAgent(f.project.id,f.agent.id);await f.lead.exitAgent(f.project.id,f.agent.id);await f.lead.recover();
+  const agent=f.lead.detail(f.project.id,f.agent.id).agent;assert.equal(agent.status,'exited');assert.equal(agent.exitReason,'manual');
+ }finally{await f.close();}
 });
 
-test('BUG-0041：未确认遗留运行仍阻止所有项目发送与删除', async () => {
-  const f = await fixture({ async run() { return { text: '不应运行' }; } });
-  try {
-    f.store.pushRun({ id: runId.parse(randomUUID()), projectId: f.project.id, kind: 'manager',
-      status: 'interrupted', pid: process.pid, startedAt: new Date().toISOString(), finishedAt: null, error: null });
-    const other = await f.lead.addProject({ path: f.root });
-    assert.throws(() => f.lead.sendMessage({ id: other.id, text: '拒绝' }), /旧执行进程/);
-    assert.throws(() => f.lead.deleteProject(other.id), /旧执行进程/);
-  } finally { await f.close(); }
+test('进程崩溃使当前轮失败并保留错误，不被请求结束覆盖成正常退出',async()=>{
+ const runtime=new FakeRuntime();let crash:(error:string|null)=>void=()=>{};let failTurn:(error:Error)=>void=()=>{};
+ const open=runtime.openAgent.bind(runtime);runtime.openAgent=(input,onExit,onSpawn)=>{crash=onExit;return open(input,onExit,onSpawn);};
+ runtime.onRun=()=>new Promise((_,reject)=>{failTurn=reject;});const f=await fixture(runtime);try{
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'执行中进程退出'});await tick();crash('进程异常退出');failTurn(Error('通道关闭'));await f.lead.wait(f.agent.id);
+  const detail=f.lead.detail(f.project.id,f.agent.id);assert.equal(detail.agent.status,'failed');assert.equal(detail.agent.pid,null);assert.match(detail.agent.error??'',/异常退出|通道关闭/);assert.equal(detail.runs[0]?.status,'failed');
+ }finally{await f.close();}
+});
+
+test('退出未获确认时保留 PID 并禁止发送，重试确认后允许重新启动',async()=>{
+ const runtime=new FakeRuntime();const open=runtime.openAgent.bind(runtime);let failClose=true;
+ runtime.openAgent=(input,onExit,onSpawn)=>{const process=open(input,onExit,onSpawn);return {...process,close:async()=>{if(failClose){failClose=false;throw Error('退出尚未确认');}await process.close();}};};
+ const f=await fixture(runtime);try{
+  const ready=await f.lead.startAgent(f.project.id,f.agent.id);await assert.rejects(f.lead.exitAgent(f.project.id,f.agent.id),/退出尚未确认/);
+  assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.pid,ready.pid);assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.status,'stopping');
+  assert.throws(()=>f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'不能发送'}),/正在退出/);
+  await f.lead.exitAgent(f.project.id,f.agent.id);assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.pid,null);await f.lead.startAgent(f.project.id,f.agent.id);
+ }finally{await f.close();}
+});
+
+test('ready 前登记实际 PID，shutdown 能结束尚在启动的进程并等待启动拒绝',async()=>{
+ const runtime=new FakeRuntime();const open=runtime.openAgent.bind(runtime);let rejectReady:(error:Error)=>void=()=>{};
+ runtime.openAgent=(input,onExit,onSpawn)=>{const process=open(input,onExit,onSpawn);return {...process,ready:new Promise((_,reject)=>{rejectReady=reject;}),close:async()=>{rejectReady(Error('启动被停止'));await process.close();}};};
+ const f=await fixture(runtime);try{
+  const starting=f.lead.startAgent(f.project.id,f.agent.id);const rejected=assert.rejects(starting,/启动被停止/);await tick();
+  const agent=f.lead.detail(f.project.id,f.agent.id).agent;assert.equal(agent.status,'starting');assert.ok(agent.pid);
+  await f.lead.shutdown();await rejected;assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.pid,null);assert.equal(runtime.closes.length,1);
+ }finally{await f.close();}
+});
+
+test('BUG-0056：退出失败及时返回并保留 PID，重试关闭可完成而非等待失联请求',async()=>{
+ const runtime=new FakeRuntime();const open=runtime.openAgent.bind(runtime);let failClose=true;let finish:(value:{text:string})=>void=()=>{};
+ runtime.onRun=()=>new Promise(resolve=>{finish=resolve;});
+ runtime.openAgent=(input,onExit,onSpawn)=>{const process=open(input,onExit,onSpawn);return {...process,close:async()=>{
+  if(failClose)throw Error('退出尚未确认');finish({text:'停止后不能接受的结果'});await process.close();
+ }};};
+ const f=await fixture(runtime);try{
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'挂起请求'});await tick();const pid=f.lead.detail(f.project.id,f.agent.id).agent.pid;
+  const result=await Promise.race([f.lead.shutdown().then(()=>false,()=>true),new Promise<boolean>(resolve=>setTimeout(()=>resolve(false),100))]);
+  assert.equal(result,true,'close 已失败时必须及时返回，不能等待无响应请求');assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.pid,pid);
+  assert.throws(()=>f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'重试仍在退出的 Agent'}),/正在退出|正在处理/);
+  failClose=false;await f.lead.shutdown();assert.equal(f.lead.detail(f.project.id,f.agent.id).agent.pid,null);
+  assert.equal(f.lead.detail(f.project.id,f.agent.id).runs[0]?.status,'cancelled');
+ }finally{failClose=false;finish({text:'cleanup'});await f.close();}
 });

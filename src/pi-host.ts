@@ -1,12 +1,14 @@
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { piSettingsSchema, defaultPiSettings, piWorkerOutputSchema } from './pi-contract.ts';
-import type { PiSettings, PiSnapshot, PiWorkerInput, PiWorkerOutput, PiAuthState, PiCatalog } from './pi-contract.ts';
+import { piSettingsSchema, defaultPiSettings, parseStoredPiSettings, piWorkerOutputSchema } from './pi-contract.ts';
+import type { PiSettings, PiSnapshot, PiWorkerInput, PiWorkerOutput, PiAuthState, PiCatalog, PiModelSelection } from './pi-contract.ts';
+import { residentProcess } from './resident-process.ts';
+import type { ResidentInput } from './agent-protocol.ts';
+import type { AgentOpen, AgentRuntime } from './agent-contract.ts';
 import { UserError } from './domain.ts';
-import type { Agent, AgentRequest, ManagerResult } from './domain.ts';
 
 export interface PiChannel {
-  send(message: PiWorkerInput): void;
+  send(message: PiWorkerInput | ResidentInput): void;
   onMessage(listener: (message: unknown) => void): void;
   onExit(listener: (code: number | null) => void): void;
   onSpawn(listener: (pid: number) => void): void;
@@ -14,7 +16,7 @@ export interface PiChannel {
 }
 export type SpawnPi = (marker: string) => PiChannel;
 
-export class PiHost implements Agent {
+export class PiHost implements AgentRuntime {
   #directory: string;
   #file: string;
   #spawn: SpawnPi;
@@ -33,39 +35,49 @@ export class PiHost implements Agent {
   }
   async load() {
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
-    try { this.#settings = piSettingsSchema.parse(JSON.parse(await readFile(this.#file, 'utf8'))); }
-    catch (error) {
+    try {
+      const raw = JSON.parse(await readFile(this.#file, 'utf8')) as unknown;
+      this.#settings = parseStoredPiSettings(raw);
+      if (!(raw && typeof raw === 'object' && 'version' in raw && raw.version === 3)) await this.#saveSettings(this.#settings);
+    } catch (error) {
       if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw new UserError('模型配置无效，原文件已保留。');
     }
     await this.refresh();
   }
   snapshot(): PiSnapshot {
-    const provider = this.#catalog.find(provider => provider.id === this.#settings.provider);
-    const selected = provider?.models.some(model => model.id === this.#settings.model) ?? false;
-    return structuredClone({ settings: this.#settings, catalog: this.#catalog, locked: this.#busy() || this.#mutating || this.#authDone !== null,configurationLocked:this.#mutating || this.#authDone!==null,
-      available: selected && !!provider?.configured,
-      detail: !this.#catalog.length ? this.#detail : !selected ? '请先连接供应商并选择模型。' : !provider?.configured ? '该模型尚未连接账号。' : this.#detail,
+    const selected = this.#settings.agent;
+    const provider = this.#catalog.find(item => item.id === selected.provider);
+    const modelExists = provider?.models.some(model => model.id === selected.model) ?? false;
+    return structuredClone({ settings: this.#settings, catalog: this.#catalog, locked: this.#busy() || this.#mutating || this.#authDone !== null, configurationLocked: this.#mutating || this.#authDone !== null,
+      available: modelExists && !!provider?.configured,
+      detail: !this.#catalog.length ? this.#detail : !modelExists ? '请先连接供应商并选择默认 Agent 模型。' : !provider?.configured ? '默认 Agent 模型尚未连接账号。' : this.#detail,
       auth: this.#auth, authProvider: this.#authProvider });
   }
   #idle() { if (this.#busy() || this.#mutating || this.#authDone) throw new UserError('任务或设置操作进行中，请完成后重试。', 409); }
-  assertRunnable() {
-    if (this.#mutating || this.#authDone) throw new UserError('请先完成模型设置或供应商认证。', 409);
-    if (!this.snapshot().available) throw new UserError(this.snapshot().detail, 503);
+  #normalizeSelection(selection: PiModelSelection): PiModelSelection {
+    if (!selection.provider && !selection.model) return selection;
+    if (!selection.provider || !selection.model) throw new UserError('模型供应商和模型必须同时选择。');
+    const model = this.#catalog.find(provider => provider.id === selection.provider)?.models.find(item => item.id === selection.model);
+    if (!model) throw new UserError('请选择 SDK 目录中的提供商和模型。');
+    if (model.thinkingLevels.includes(selection.thinkingLevel)) return selection;
+    return { ...selection, thinkingLevel: model.thinkingLevels.includes('medium') ? 'medium' : model.thinkingLevels[0] ?? 'off' };
+  }
+  async #saveSettings(settings: PiSettings) {
+    await mkdir(dirname(this.#file), { recursive: true, mode: 0o700 });
+    await writeFile(`${this.#file}.tmp`, JSON.stringify(settings, null, 2), { mode: 0o600 });
+    await rename(`${this.#file}.tmp`, this.#file);
+    this.#settings = settings;
   }
   async configure(raw: PiSettings) {
     this.#idle();
     let settings = piSettingsSchema.parse(raw);
-    if ((settings.provider || settings.model) && !this.#catalog.find(provider => provider.id === settings.provider)?.models.some(model => model.id === settings.model))
-      throw new UserError('请选择 SDK 目录中的提供商和模型。');
-    const model = this.#catalog.find(provider => provider.id === settings.provider)?.models.find(item => item.id === settings.model);
-    if (model && !model.thinkingLevels.includes(settings.thinkingLevel)) {
-      settings = { ...settings, thinkingLevel: model.thinkingLevels.includes('medium') ? 'medium' : model.thinkingLevels[0] ?? 'off' };
-    }
+    settings = {
+      ...settings,
+      agent: this.#normalizeSelection(settings.agent),
+    };
     this.#mutating = true;
     try {
-      await mkdir(dirname(this.#file), { recursive: true, mode: 0o700 });
-      await writeFile(`${this.#file}.tmp`, JSON.stringify(settings, null, 2), { mode: 0o600 });
-      await rename(`${this.#file}.tmp`, this.#file); this.#settings = settings;
+      await this.#saveSettings(settings);
       this.#auth = { state: 'idle' };
     } finally { this.#mutating = false; }
     return this.snapshot();
@@ -134,11 +146,11 @@ export class PiHost implements Agent {
       if (!nextCatalog) throw new UserError('未能确认断开后的认证状态，请刷新重试。');
       this.#catalog = nextCatalog;
       const stillConfigured = this.#catalog.some(item => item.id === providerId && item.configured);
-      if (!stillConfigured && this.#settings.provider === providerId) {
-        const next = { ...this.#settings, provider: '', model: '' };
-        await writeFile(`${this.#file}.tmp`, JSON.stringify(next, null, 2), { mode: 0o600 });
-        await rename(`${this.#file}.tmp`, this.#file);
-        this.#settings = next;
+      if (!stillConfigured) {
+        const clear = (selection: PiModelSelection): PiModelSelection =>
+          selection.provider === providerId ? { ...selection, provider: '', model: '' } : selection;
+        const next = { ...this.#settings, agent: clear(this.#settings.agent) };
+        if (JSON.stringify(next) !== JSON.stringify(this.#settings)) await this.#saveSettings(next);
       }
       this.#authProvider = providerId;
       this.#auth = stillConfigured
@@ -147,30 +159,19 @@ export class PiHost implements Agent {
       return this.snapshot();
     } finally { this.#mutating = false; }
   }
-  async run(request: AgentRequest): Promise<ManagerResult> {
-    if (this.#mutating || this.#authDone) throw new UserError('请先完成模型设置或供应商认证。', 409);
-    const selectedSettings=piSettingsSchema.parse(this.#settings);
-    const supplier=this.#catalog.find(item=>item.id===selectedSettings.provider);
-    const model=supplier?.models.find(item=>item.id===selectedSettings.model);
-    if(!supplier?.configured||!model)throw new UserError('所选模型不可用，请在设置中重新选择。',409);
-    if(!model.thinkingLevels.includes(selectedSettings.thinkingLevel))throw new UserError('所选模型不支持这个思考等级，请在设置中重新选择。',409);
-    let result: ManagerResult | null = null;
-    await this.#perform({ kind: 'run', directory: this.#directory, settings: selectedSettings,
-      request: { kind: request.kind, cwd: request.cwd, prompt: request.prompt, runDirectory: request.runDirectory },
-    }, request.runDirectory, (message, channel) => {
-      if (message.kind === 'event') request.onEvent(message.event);
-      if (message.kind === 'result') result = message.result;
-      if (message.kind === 'task_request') {
-        void Promise.resolve().then(() => request.onTaskMutation(message.mutation)).then(value => {
-          try { channel.send({ kind: 'task_result', requestId: message.requestId, result: { ok: true, value } }); } catch { /* Worker may already be stopping. */ }
-        }).catch(error => {
-          const detail = error instanceof UserError ? error.message : '任务更新失败。';
-          try { channel.send({ kind: 'task_result', requestId: message.requestId, result: { ok: false, error: detail } }); } catch { /* Worker may already be stopping. */ }
-        });
-      }
-    }, AbortSignal.any([request.signal, AbortSignal.timeout(this.#settings.timeoutMinutes * 60_000 + 5000)]), channel => channel.onSpawn(request.onSpawn));
-    if (!result) throw new UserError('Agent 子进程没有返回有效结果。');
-    return result;
+  executionSettings(selection = this.#settings.agent) {
+    if (this.#mutating || this.#authDone) throw new UserError('请先完成设置或认证。', 409);
+    const supplier = this.#catalog.find(item => item.id === selection.provider);
+    const model = supplier?.models.find(item => item.id === selection.model);
+    if (!supplier?.configured || !model || !model.thinkingLevels.includes(selection.thinkingLevel))
+      throw new UserError('Agent 模型或认证不可用，请检查设置。', 409);
+    return { ...selection, timeoutMinutes: this.#settings.timeoutMinutes, maxTurns: this.#settings.maxTurns };
+  }
+  openAgent(input: AgentOpen, onExit: (error: string | null) => void, onSpawn?: (pid:number)=>void) {
+    this.executionSettings(input.settings);
+    const channel = this.#spawn(join(input.sessionDirectory, `process-${input.agentId}`));
+    this.#children.add(channel);
+    return residentProcess(channel, input, error => { this.#children.delete(channel); onExit(error); }, onSpawn);
   }
   #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput, channel: PiChannel) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
     if (signal.aborted) return Promise.reject(new UserError('模型操作已停止。'));

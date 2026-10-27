@@ -60,7 +60,7 @@ test('BUG-0048：OAuth URL 出现后自动打开一次，轮询不重复弹浏�
   const calls = [];
   const errors = [];
   const context = vm.createContext({
-    window: { codelead: { openProviderAuth: async provider => { calls.push(provider); } } },
+    window: { goallead: { openProviderAuth: async provider => { calls.push(provider); } } },
     settingsError: message => { errors.push(message); },
   });
   vm.runInContext(`let providerAutoOpenedAuthUrl = '';\n${source}\nglobalThis.autoOpen = maybeAutoOpenProviderAuth; globalThis.resetAutoOpen = () => { providerAutoOpenedAuthUrl = ''; };`, context);

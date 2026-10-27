@@ -1,0 +1,63 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+
+const source = await readFile(new URL('../src/process.ts', import.meta.url), 'utf8');
+const helper = source.replace(/^import \{ exec \} from .*;\s*/m, '')
+  .replace('function isProcessMissing(error: unknown): boolean', 'function isProcessMissing(error)')
+  .replace('let command: string;', 'let command;')
+  .replace('export async function recoverAgentProcess(pid: number, marker: string): Promise<boolean>', 'async function recoverAgentProcess(pid, marker)');
+const marker = 'controlled-agent-marker';
+
+type Signal = number | NodeJS.Signals | undefined;
+type Outcome = 'ok' | 'ESRCH' | 'EPERM' | 'UNKNOWN';
+
+async function recover(outcomes: Outcome[]) {
+  let call = 0;
+  const context = vm.createContext({
+    process: {
+      kill(pid: number, signal?: Signal) {
+        assert.equal(pid, 987654321, '只操作受控的虚拟 PID');
+        const expectedSignals = outcomes[0] === 'ESRCH' ? [0, 0] : [0, 'SIGTERM', 0, 'SIGKILL', 0];
+        assert.equal(signal, expectedSignals[call], '系统调用阶段');
+        const outcome = outcomes[call++];
+        if (outcome !== 'ok') throw Object.assign(new Error(outcome), { code: outcome === 'UNKNOWN' ? 'EIO' : outcome });
+        return true;
+      },
+    },
+    exec: async () => ({ stdout: `node pi-worker.mjs --goallead-pi ${marker}` }),
+    setTimeout(callback: () => void) { callback(); return 0; },
+  });
+  vm.runInContext(`${helper}\nglobalThis.recoverAgentProcess = recoverAgentProcess;`, context);
+  const result = await (context as { recoverAgentProcess(pid: number, marker: string): Promise<boolean> }).recoverAgentProcess(987654321, marker);
+  return { result, calls: call };
+}
+
+test('BUG-0058：只有 ESRCH 能确认恢复进程结束', async () => {
+  const cases: { name: string; outcomes: Outcome[]; expected: boolean }[] = [
+    { name: '初始探测 EPERM', outcomes: ['EPERM'], expected: false },
+    { name: '初始探测未知错误', outcomes: ['UNKNOWN'], expected: false },
+    { name: 'SIGTERM EPERM', outcomes: ['ok', 'EPERM'], expected: false },
+    { name: 'SIGTERM 未知错误', outcomes: ['ok', 'UNKNOWN'], expected: false },
+    { name: 'SIGTERM 返回 ESRCH', outcomes: ['ok', 'ESRCH'], expected: true },
+    { name: 'SIGTERM 后探测 EPERM', outcomes: ['ok', 'ok', 'EPERM'], expected: false },
+    { name: 'SIGTERM 后探测未知错误', outcomes: ['ok', 'ok', 'UNKNOWN'], expected: false },
+    { name: 'SIGKILL EPERM', outcomes: ['ok', 'ok', 'ok', 'EPERM'], expected: false },
+    { name: 'SIGKILL 未知错误', outcomes: ['ok', 'ok', 'ok', 'UNKNOWN'], expected: false },
+    { name: '最终探测 EPERM', outcomes: ['ok', 'ok', 'ok', 'ok', 'EPERM'], expected: false },
+    { name: '最终探测未知错误', outcomes: ['ok', 'ok', 'ok', 'ok', 'UNKNOWN'], expected: false },
+    { name: '进程仍可探测', outcomes: ['ok', 'ok', 'ok', 'ok', 'ok'], expected: false },
+    { name: '初始探测 ESRCH 且二次确认仍不存在', outcomes: ['ESRCH', 'ESRCH'], expected: true },
+    { name: '初始探测 ESRCH 但二次确认存活', outcomes: ['ESRCH', 'ok'], expected: false },
+    { name: 'SIGTERM 后探测 ESRCH', outcomes: ['ok', 'ok', 'ESRCH'], expected: true },
+    { name: 'SIGKILL 返回 ESRCH', outcomes: ['ok', 'ok', 'ok', 'ESRCH'], expected: true },
+    { name: '最终探测 ESRCH', outcomes: ['ok', 'ok', 'ok', 'ok', 'ESRCH'], expected: true },
+  ];
+
+  for (const scenario of cases) {
+    const actual = await recover(scenario.outcomes);
+    assert.equal(actual.result, scenario.expected, scenario.name);
+    assert.equal(actual.calls, scenario.outcomes.length, `${scenario.name}: 调用数`);
+  }
+});

@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { agentTaskId, agentTaskSchema, eventSchema, messageSchema, projectId, runId, runSchema, taskGroupId, taskGroupSchema, taskMutationSchema, UserError } from './domain.ts';
 import type { AgentEvent, AgentTask, Message, ProjectId, Run, RunId, StoredEvent, TaskGroup, TaskGroupView, TaskMutation, TaskMutationResult } from './domain.ts';
 import { z } from 'zod';
+import { AGENT_SCHEMA, AgentRecords } from './agent-store.ts';
 
 const now = () => new Date().toISOString();
 
@@ -34,8 +35,8 @@ function assertLegacyProcessesStopped(db: DatabaseSync) {
   }
 }
 
-// 2026-10-22 起产品改为 AI agent 集群面板。v3 是项目/对话基线，v4 原位增加任务组与任务。
-const CURRENT_SCHEMA_VERSION = 4;
+// v3 项目对话基线、v4 历史任务规划、v5 平级 Agent；v3/v4 原位升级。
+const CURRENT_SCHEMA_VERSION = 5;
 const BASE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS manager_messages(id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
@@ -62,11 +63,12 @@ const TASK_SCHEMA = `
     FOREIGN KEY(project_id) REFERENCES projects(id), FOREIGN KEY(group_id) REFERENCES task_groups(id));
   CREATE INDEX IF NOT EXISTS agent_tasks_group ON agent_tasks(project_id, group_id, created_at, id);
 `;
-const SCHEMA = `${BASE_SCHEMA}\n${TASK_SCHEMA}`;
+const SCHEMA = `${BASE_SCHEMA}\n${TASK_SCHEMA}\n${AGENT_SCHEMA}`;
 
 export class Store {
   #db: DatabaseSync;
   readonly path: string;
+  readonly agents: AgentRecords;
   constructor(path: string) {
     this.path = path;
     mkdirSync(dirname(path), { recursive: true });
@@ -74,12 +76,12 @@ export class Store {
     try {
       this.#db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
       const version = (this.#db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-      if (version > CURRENT_SCHEMA_VERSION) throw new UserError('应用数据来自更新版本的 CodeLead，当前版本不会覆盖该数据库。', 409);
-      if (version === 3) {
-        // 切片 b 必须保留 v3 的项目、对话、运行与事件，仅原位增加任务表。
+      if (version > CURRENT_SCHEMA_VERSION) throw new UserError('应用数据来自更新版本的 GoalLead，当前版本不会覆盖该数据库。', 409);
+      if (version === 3 || version === 4) {
+        // 保留已有项目、对话、规划与运行，仅增加本版本表。
         this.#db.exec('BEGIN IMMEDIATE');
         try {
-          this.#db.exec(TASK_SCHEMA);
+          this.#db.exec(`${TASK_SCHEMA}\n${AGENT_SCHEMA}`);
           this.#db.exec(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`);
           this.#db.exec('COMMIT');
         } catch (error) { this.#db.exec('ROLLBACK'); throw error; }
@@ -100,6 +102,7 @@ export class Store {
         this.#db.exec(SCHEMA);
       }
     } catch (error) { this.#db.close(); throw error; }
+    this.agents = new AgentRecords(this.#db);
   }
 
   list(): ProjectRow[] {
@@ -124,6 +127,7 @@ export class Store {
     this.get(id);
     this.#db.exec('BEGIN IMMEDIATE');
     try {
+      this.agents.deleteProject(id);
       this.#db.prepare('DELETE FROM events WHERE project_id=?').run(id);
       this.#db.prepare('DELETE FROM runs WHERE project_id=?').run(id);
       this.#db.prepare('DELETE FROM manager_messages WHERE project_id=?').run(id);
