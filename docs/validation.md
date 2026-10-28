@@ -4,7 +4,7 @@
 
 ## 当前自动检查
 
-- `npm test`：288/288 通过，0 失败、0 跳过。
+- `npm test`：306/306 通过，0 失败、0 跳过。
 - `npm run check`：通过。
 - `npm run build`：通过。
 - `node --check web/app.js`、`node --check web/settings.js`、`node --check web/agent-conversations.js`、`node --check web/provider-list.js`、`node --check test/dropdown-runtime.test.js` 与 `node --check test/fixtures/dropdown-runtime.mjs`：通过。
@@ -56,6 +56,14 @@ BUG-0017 本轮修复新增 6 条正式回归，修复前全部失败、修复�
 2026-10-28，BUG-0035、BUG-0036 完成修复：通过 SDK 公开工厂配置启用指定文件缓存，设置与执行端共用目录；启动先恢复缓存，窗口打开后常规检查已配置供应商，首次连接后刷新当前供应商，手动刷新强制执行。刷新失败保留现有目录并显示供应商警告。刷新状态旁的问号在悬浮或聚焦时说明自动检查、四小时缓存和手动强制行为。
 
 正式 `test/pi-catalog-lifecycle.test.ts`、`test/pi-host.test.ts` 与真实 Electron `test/pi-worker-runtime.test.js` 覆盖四小时窗口、首次登录、缓存恢复、过期自动请求、窗口内复用、手动强制、失败与超时警告、原 openPiSession、损坏缓存及并发写入。自动模式变异为强制刷新时，四小时窗口断言按预期失败。`test/provider-refresh-ui.test.js` 在 1500×960、1024×720 验证问号悬浮和聚焦提示，截图由主 Agent 自行查看，无越界或 renderer 错误。最终完整测试 288/288、类型检查、构建和差异检查通过；验收使用合成认证与目录回放，未请求真实模型。
+
+## goal-contract 草稿确认与版本锁定
+
+2026-10-28，按已批准规格交付 `src/goal-contract.ts` 与 `test/goal-contract.test.ts`。生产入口只接收显式 `confirm_goal` 命令和调用方领域校验器；严格校验结构、JSON 边界和具体输入上限，区分 invalid、missing、conflict、unsupported 与 validator_error。合法确认形成版本 1，重复内容返回未改变版本，实质内容变化产生 n+1，过期基准、不同 Goal 或 Project 拒绝。固定规范化文本与独立 SHA-256 摘要一致，GoalId、Project、版本和确认时间不进入内容哈希。
+
+快照使用结构化克隆与嵌套运行时冻结，原草稿、领域输出、附件和预算的后续修改不影响锁定内容，直接修改输出失败。结果不包含候选通过或已挑战状态。缺少领域校验器的拒绝条件经隔离变异后对应回归按预期失败，生产文件恢复一致。聚焦测试 18/18、完整测试 306/306、类型检查、构建和差异检查通过。
+
+本片为纯领域契约，不调用模型、网络、文件或进程，不包含数据库事务、重启恢复、IPC 授权、真实附件核验、插件执行或界面。后续集成仍需分别审阅，不能由纯函数测试推断这些保证。
 
 ## 目标工作区窗口验收
 
