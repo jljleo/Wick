@@ -23,6 +23,8 @@
 | [BUG-0015](#bug-0015) | 卡片对话展开后唯一的新目标气泡被隐藏 | P2 | 已关闭 | 工作区，未提交 |
 | [BUG-0016](#bug-0016) | 首发成功后编辑的新目标仍复用旧执行身份 | P2 | 已关闭 | 工作区，未提交 |
 | [BUG-0017](#bug-0017) | 新目标首发等待时卡片仍可重复提交相同任务 | P2 | 已关闭 | 工作区，未提交 |
+| [BUG-0035](#bug-0035) | 刷新供应商仍使用随包目录，无法发现 Kimi K3.1 | P2 | 已关闭 | 工作区，未提交 |
+| [BUG-0036](#bug-0036) | 动态模型目录未写入指定缓存，重建 Runtime 后回退 | P2 | 已关闭 | 工作区，未提交 |
 
 ## BUG-0001
 
@@ -241,3 +243,38 @@
 - 修复引用：工作区，未提交。
 - 修复前验证：2026-10-28，主 Agent 运行隔离生产源码回归，修复前工作区断言发送次数 2 而非 1；HEAD 对照通过。临时复现位于忽略目录 work/review-scope1/pending-repro.test.js，不作为正式回归提交。当时完整测试 131/131 与两份 renderer 测试 54/54 仍通过，缺少该组合。后端 Workbench.sendMessage 对活动任务有拒绝保护，本轮未证明重复落库、重复模型执行或真实供应商影响；随后主 Agent 在隔离真实 Electron 延迟首发 IPC，1500×960 下卡片发送按钮应禁用的断言失败，确认原界面问题。
 - 修复验证：2026-10-28，子 Agent 先补 6 条正式回归，修复前 0/6、修复后 6/6；主 Agent 在隔离副本以修复前源码重演同样 6 条失败，删除身份登记或删除释放的变异均被捕获。完整测试 137/137、类型检查、构建、前端语法和差异检查通过。主 Agent 真实 Electron 使用合成 IPC 在 1500×960、1024×720 检查首发等待、失败后重试等待、快捷键防绕过、释放后继续发送与身份复用，四种场景通过且 pageerror 为空。双向提交与无关任务/跨项目隔离由受控回归覆盖。独立子 Agent 增量复核未发现新的 P1/P2，相关受控测试 10/10 通过；窗口与截图由主 Agent 自行复核。未验证真实供应商和 Agent 进程。
+
+## BUG-0035
+
+### 刷新供应商仍使用随包目录，无法发现 Kimi K3.1
+
+- 发现：2026-10-28，用户反馈 Kimi 已有 3.1，但应用仍只能选择 K3；源码、npm 发布包与官方在线目录核查。
+- 优先级：P2。状态：已关闭。
+- 影响：SDK 随包目录之后发布的模型；当前两个 Pi 包均为 1.3.0，Kimi 目录只有 k3、k3-256k、kimi-for-coding、kimi-for-coding-highspeed。
+- 复现：刷新供应商后仍从新建 Runtime 的随包目录读取模型。预期显式刷新可发现官方目录新增的 k3.1-pro、k3.1-pro-highspeed；实际没有任何模型目录联网刷新调用，新模型不出现。
+- 位置：`src/pi-agent.ts` 的 createPiRuntime、piCatalog；`src/pi-worker.ts` 的 inspect 路径；`src/pi-host.ts` 的 refresh。
+- 原因与修复：createPiRuntime 固定 allowModelNetwork=false，worker inspect 只创建 Runtime 并读取目录。Kimi 没有应用层名称过滤。现启动 inspect 只恢复缓存，窗口打开后以 auto 模式常规检查已配置供应商，手动 inspect 通过 force 模式绕过 SDK 四小时窗口；登录成功后只强制刷新当前供应商。统一 refreshPiCatalog 使用可取消的 15 秒信号并消费 refresh.errors/aborted，失败保留现有目录和缓存、写入供应商 warning；PiHost 不再把警告或 worker 异常显示为刷新成功，也不清空最后可用目录。
+- 修复引用：工作区，未提交。
+- 验证：2026-10-28，主 Agent 自行排查。npm 官方 registry 确认两包 latest 均为 1.4.0，直接读取 pi-ai 1.4.0 发布包确认随包四项。已从 pi.dev 公开接口获取当前六项目录；隔离 SDK 1.3.0 回放该官方响应，刷新后能消费 K3.1 两项及 low/high/max，证明现有 SDK 可表示它们。该 SDK 回放使用合成认证标记，未请求真实模型。Node 直连探测曾超时，不能冒充应用 Electron 网络验收。
+- 继续排查：2026-10-28，主 Agent 用真实 Electron net.fetch、隔离 profile、临时空认证目录及不出进程的合成认证标记，仅访问 pi.dev 公开目录；显式刷新后取得 K3.1 两项，SDK refresh.errors 为空。该探针沿用生产 createPiRuntime，额外显式调用刷新，应用正式入口尚未修改，不能表述为应用已修复。
+- 生命周期复核：独立只读审阅在隔离变体中仅开启联网并指定文件仓库，先取得旧四项、再切换到六项响应并重建，目录请求数仍为 1；force=true 后请求数变 2、K3.1 出现，确认手动刷新还需绕过 SDK 四小时窗口。另以 503 响应证明 SDK 工厂正常返回、piCatalog 无目录警告，PiHost 仍输出成功说明；后者采用真实 catalog 的受控协议回放，不是实际窗口结果。主 Agent 另测首次 API Key 连接：登录前和登录后目录请求均为 0，登录后显式刷新才取得六项；全程合成 Key、公开目录回放，没有供应商请求。
+- 修复验收：区分缓存恢复、手动强制刷新及登录后刷新；只刷新需要的供应商；为联网设置可取消的时间上限；处理 refresh.errors，失败时保留可用缓存并提示目录未更新，不把失败显示成刷新成功；覆盖首次连接和四小时窗口内再次刷新。刷新结果须与 BUG-0036 的执行端共用持久目录。
+- 修复验证：2026-10-28，主 Agent 自行复核。新增回归在旧实现失败后通过，覆盖四小时窗口、首次认证、指定供应商、503、超时取消、Host 警告与异常保留。真实 Electron utilityProcess 运行生产 pi-worker，以启动前替换 net.fetch 的文件回放验证首次连接自动刷新、跨 worker 缓存、手动强制刷新及失败警告；真实 Electron 主进程另验证 K3.1 缓存与 openPiSession。1500×960、1024×720 供应商警告截图已查看，文字可见、无横向溢出或 renderer 错误。完整测试 286/286、类型检查、构建和差异检查通过。最终验收无外部网络、真实认证或模型请求；未验证真实推理。
+- 后续增强：2026-10-28，按用户要求加入启动后的后台自动检查；自动模式遵循四小时窗口，遇任务或认证锁跳过，启动不等待网络。刷新状态旁新增问号，悬浮或聚焦时说明自动检查、缓存和手动强制刷新。实际 worker 的登录、缓存、过期自动请求、窗口内复用、手动与失败路径已纳入正式 Electron 回归；1500×960、1024×720 提示截图已查看。完整测试 288/288、类型检查、构建和差异检查通过，未请求真实模型。
+- 来源：[Pi 模型目录](https://pi.dev/models)、[Pi 1.4.0](https://github.com/earendil-works/pi/releases/tag/v1.4.0)、[Kimi 模型配置](https://www.kimi.com/code/docs/en/kimi-code/models)。
+
+## BUG-0036
+
+### 动态模型目录未写入指定缓存，重建 Runtime 后回退
+
+- 发现：2026-10-28，排查 BUG-0035 时核对 SDK 缓存选择并隔离复现。
+- 优先级：P2。状态：已关闭。
+- 影响：使用当前 createPiRuntime 创建的模型目录存储；目前联网被 BUG-0035 阻断，直接打开联网后仍会遇到本项，重建 worker/Runtime 会丢失更新。
+- 复现：在临时空配置目录创建生产 Runtime，使用合成认证标记，仅对 Kimi 开启一次目录刷新并回放当日官方响应；本实例出现 K3.1。检查指定 models-cache.json 不存在，同目录新建 Runtime 后又只剩旧四项。预期目录被持久化并可离线恢复。
+- 位置：`src/pi-agent.ts` 的 createPiRuntime；SDK 1.3.0 ModelRuntime.create 的 modelsStore 选择分支。
+- 原因与修复：应用同时传 modelsPath=null 和 modelsStorePath；SDK 在 modelsPath 为 null 时默认选择内存模型仓库，modelsStorePath 未生效。现通过公开工厂配置传入应用自有的 models.json 路径，使 SDK 选择其带锁文件仓库并实际使用 models-cache.json，未导入私有 FileModelsStore。设置 worker 与 openPiSession 继续调用同一 createPiRuntime；执行认证改读当前 checkAuth，避免异步展示快照竞态。
+- 修复引用：工作区，未提交。
+- 验证：2026-10-28，主 Agent 自行复核。当前生产 createPiRuntime、临时目录、SDK 1.3.0、公开官方目录的受控回放：本实例六项、cacheExists=false、重建后四项；无真实凭证、全程无供应商或模型请求。该结果验证缓存生命周期，尚未验证 Electron 真实联网或修复。
+- 继续排查：2026-10-28，真实 Electron 公开目录联网补验取得相同结果：刷新后六项、指定缓存不存在、重建后四项。独立只读审阅准备有效的新目录文件缓存后，调用原生产 openPiSession（不注入 Runtime、不发送 prompt），仍报“所选模型不在当前模型目录中，请重新选择。”，新增 fetch=0；同一隔离变体显式提供文件仓库后可从缓存打开 K3.1 会话，新增 fetch 仍为 0。证明本项同时阻断设置与执行端，不仅是列表显示问题；未验证真实推理。
+- 修复验收：配置检查与实际 openPiSession 使用同一持久目录；跨 Runtime/worker、应用重启及离线时均可读取已缓存的新模型；覆盖目录刷新失败、损坏缓存和并发写入，旧数据不被覆盖为半文件。实验使用的 SDK 内部 FileModelsStore 未由包根公开导出，不能把私有深路径导入直接作为生产修复。
+- 修复验证：2026-10-28，主 Agent 自行复核。正式回归先确认旧实现无缓存文件且原 openPiSession 拒绝 K3.1；修复后指定缓存存在，新 Runtime 离线恢复，原 openPiSession 无注入、无 prompt 打开 K3.1 且不新增目录请求。损坏缓存保留原字节并暴露同步失败，并发刷新后 JSON 完整；失败刷新保留新模型。真实 Electron 主进程与生产 utilityProcess worker 均复验通过。完整测试 286/286、类型检查、构建和差异检查通过；未请求真实模型。

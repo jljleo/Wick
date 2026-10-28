@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { PiHost } from '../src/pi-host.ts';
 import type { PiChannel } from '../src/pi-host.ts';
 import { defaultPiSettings, piWorkerInputSchema } from '../src/pi-contract.ts';
+import type { PiWorkerInput } from '../src/pi-contract.ts';
 import { residentInputSchema } from '../src/agent-protocol.ts';
 import type { ResidentInput,ResidentOutput } from '../src/agent-protocol.ts';
 import type { AgentOpen,AgentProcess } from '../src/agent-contract.ts';
@@ -14,11 +15,11 @@ import { UserError } from '../src/domain.ts';
 
 const settings=()=>({...defaultPiSettings(),agent:{provider:'fixture',model:'model',thinkingLevel:'medium' as const}});
 async function harness(onResident:(input:ResidentInput,emit:(value:ResidentOutput)=>void)=>void){
- const directory=await mkdtemp(join(tmpdir(),'goallead-host-'));const received:ResidentInput[]=[];const markers:string[]=[];const channels:PiChannel[]=[];const escaped:unknown[]=[];let residentExited=false;
+ const directory=await mkdtemp(join(tmpdir(),'goallead-host-'));const received:ResidentInput[]=[];const workerInputs:PiWorkerInput[]=[];const markers:string[]=[];const channels:PiChannel[]=[];const escaped:unknown[]=[];let residentExited=false;
  const host=new PiHost({directory,busy:()=>false,spawn:marker=>{
   markers.push(marker);let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};let closed=false;
   const channel:PiChannel={send(raw){const cloned=structuredClone(raw);
-   if(cloned.kind==='inspect'){piWorkerInputSchema.parse(cloned);queueMicrotask(()=>{message({kind:'catalog',catalog:[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key'],models:[{id:'model',name:'Model',thinkingLevels:['medium']}]}]});message({kind:'done'});closed=true;exit(0);});return;}
+   if(cloned.kind==='inspect'){piWorkerInputSchema.parse(cloned);workerInputs.push(cloned);queueMicrotask(()=>{message({kind:'catalog',catalog:[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key'],models:[{id:'model',name:'Model',thinkingLevels:['medium']}]}]});message({kind:'done'});closed=true;exit(0);});return;}
    const input=residentInputSchema.parse(cloned);received.push(input);queueMicrotask(()=>{
     if(input.kind==='agent_open'){message({kind:'agent_ready',sessionFile:input.input.sessionFile??join(input.input.sessionDirectory,'session.jsonl')});return;}
     if(input.kind==='agent_close'){closed=true;residentExited=true;exit(0);return;}
@@ -28,9 +29,62 @@ async function harness(onResident:(input:ResidentInput,emit:(value:ResidentOutpu
  }});
  await host.load();await host.configure(settings());
  const input:AgentOpen={agentId:randomUUID(),cwd:directory,directory,sessionDirectory:join(directory,'sessions'),sessionFile:null,instructions:'只读分析',settings:{...settings().agent,timeoutMinutes:5,maxTurns:16}};
- return {directory,host,input,received,markers,escaped,exited:()=>residentExited,async close(){await host.shutdown();await rm(directory,{recursive:true,force:true});}};
+ return {directory,host,input,received,workerInputs,markers,escaped,exited:()=>residentExited,async close(){await host.shutdown();await rm(directory,{recursive:true,force:true});}};
 }
 const turn=(text:string,onPeerAction:Parameters<AgentProcess['run']>[0]['onPeerAction']=async()=>({kind:'agents',agents:[]}))=>({id:randomUUID(),text,signal:new AbortController().signal,onEvent:()=>{},onPeerAction});
+
+test('BUG-0035：启动恢复、自动检查和手动刷新使用不同 inspect 模式',async()=>{
+ const h=await harness(()=>{});
+ try{
+  assert.deepEqual(h.workerInputs.map(input=>input.kind==='inspect'?input.mode:null),['cache']);
+  await h.host.refresh({force:false});
+  await h.host.refresh();
+  assert.deepEqual(h.workerInputs.map(input=>input.kind==='inspect'?input.mode:null),['cache','auto','force']);
+ }finally{await h.close();}
+});
+
+test('BUG-0035：目录警告不能显示为刷新成功',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'goallead-host-warning-'));
+ let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
+ const warningCatalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}],warning:'模型目录刷新失败，仍显示当前可用模型。'}];
+ const host=new PiHost({directory,busy:()=>false,spawn:()=>({
+  send(){queueMicrotask(()=>{message({kind:'catalog',catalog:warningCatalog});message({kind:'done'});exit(0);});},
+  onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
+ })});
+ try{
+  await host.load();await host.configure({...defaultPiSettings(),agent:{provider:'fixture',model:'model',thinkingLevel:'medium'}});const snapshot=await host.refresh();
+  assert.equal(snapshot.catalog[0]?.warning,warningCatalog[0]!.warning);
+  assert.match(snapshot.detail,/未更新|警告|失败/);assert.doesNotMatch(snapshot.detail,/目录和认证配置可用/);
+ }finally{await host.shutdown();await rm(directory,{recursive:true,force:true});}
+});
+
+test('BUG-0035：登录已保存但目录警告必须保留在认证结果中',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'goallead-host-login-warning-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
+ const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}],warning:'模型目录刷新失败，仍显示当前可用模型。'}];
+ const host=new PiHost({directory,busy:()=>false,spawn:()=>({
+  send(){queueMicrotask(()=>{message({kind:'catalog',catalog});message({kind:'done'});exit(0);});},
+  onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
+ })});
+ try{
+  await host.load();await host.configure(settings());host.startLogin('fixture','api_key');
+  const end=Date.now()+1000;while(host.snapshot().auth.state==='running'&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,1));
+  const auth=host.snapshot().auth;assert.equal(auth.state,'succeeded');
+  assert.match(auth.state==='succeeded'?auth.message:'',/目录未更新/);assert.doesNotMatch(auth.state==='succeeded'?auth.message:'',/^凭证已保存。实际可用性/);
+ }finally{await host.shutdown();await rm(directory,{recursive:true,force:true});}
+});
+
+test('BUG-0035：worker 刷新异常保留最后可用目录',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'goallead-host-refresh-error-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};let calls=0;
+ const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
+ const host=new PiHost({directory,busy:()=>false,spawn:()=>({
+  send(){calls++;queueMicrotask(()=>{if(calls===1){message({kind:'catalog',catalog});message({kind:'done'});exit(0);}else exit(1);});},
+  onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
+ })});
+ try{
+  await host.load();await host.configure(settings());const snapshot=await host.refresh();
+  assert.deepEqual(snapshot.catalog,catalog);assert.match(snapshot.detail,/未更新/);assert.equal(snapshot.available,true);
+ }finally{await host.shutdown();await rm(directory,{recursive:true,force:true});}
+});
 
 test('BUG-0039：真实 PiHost resident 通道仅传可克隆 DTO，同一通道承载多轮且结果不退出进程',async()=>{
  const h=await harness((input,emit)=>{if(input.kind==='agent_turn'){emit({kind:'agent_event',runId:input.runId,event:{kind:'message',text:'增量',exitCode:null}});emit({kind:'agent_result',runId:input.runId,text:`回复：${input.text}`});}});

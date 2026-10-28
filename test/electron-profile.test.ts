@@ -55,7 +55,7 @@ async function startMain(profile: string) {
       plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
       plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({ contents: `
         export class PiHost {
-          async load(){} async shutdown(){}
+          async load(){} async shutdown(){} async refresh(){return this.snapshot();}
           snapshot(){return {settings:{version:3,agent:{provider:'',model:'',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16},catalog:[],locked:false,configurationLocked:false,available:false,detail:'',auth:{state:'idle'},authProvider:null};}
         }` }));
     } }] });

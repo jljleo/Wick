@@ -42,7 +42,7 @@ export class PiHost implements AgentRuntime {
     } catch (error) {
       if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw new UserError('模型配置无效，原文件已保留。');
     }
-    await this.refresh();
+    await this.#inspect('cache');
   }
   snapshot(): PiSnapshot {
     const selected = this.#settings.agent;
@@ -82,17 +82,24 @@ export class PiHost implements AgentRuntime {
     } finally { this.#mutating = false; }
     return this.snapshot();
   }
-  async refresh() {
+  async #inspect(mode: 'cache' | 'auto' | 'force') {
+    if (mode === 'auto' && this.snapshot().locked) return this.snapshot();
     this.#idle(); this.#mutating = true;
     try {
-      await this.#perform({ kind: 'inspect', directory: this.#directory }, this.#directory, message => {
+      await this.#perform({ kind: 'inspect', directory: this.#directory, mode }, this.#directory, message => {
         if (message.kind === 'catalog') this.#catalog = message.catalog;
       });
-      this.#detail = '模型目录和认证配置可用。模型访问及额度将在任务中验证。';
-    } catch (error) { this.#catalog = []; this.#detail = error instanceof UserError ? error.message : '模型服务无法加载，请检查应用安装后重新检测。'; }
-    finally { this.#mutating = false; }
+      this.#detail = this.#catalog.some(provider => provider.warning)
+        ? '部分模型目录不可用或未更新，请查看供应商提示。'
+        : '模型目录和认证配置可用。模型访问及额度将在任务中验证。';
+    } catch (error) {
+      // A failed manual refresh must not discard the last usable catalog.
+      this.#detail = mode !== 'cache' ? '模型目录未更新，已保留当前可用模型；请检查网络后重试。'
+        : error instanceof UserError ? error.message : '模型服务无法加载，请检查应用安装后重新检测。';
+    } finally { this.#mutating = false; }
     return this.snapshot();
   }
+  async refresh(options: { force?: boolean } = {}) { return this.#inspect(options.force === false ? 'auto' : 'force'); }
   startLogin(providerId: string, authType: 'api_key' | 'oauth') {
     this.#idle();
     const provider = this.#catalog.find(provider => provider.id === providerId);
@@ -108,8 +115,11 @@ export class PiHost implements AgentRuntime {
     }, controller.signal, channel => { this.#authChannel = channel; })
       .then(() => {
         const configured = this.#catalog.some(item => item.id === provider.id && item.configured);
+        const warning = this.#catalog.find(item => item.id === provider.id)?.warning;
         this.#auth = configured
-          ? { state: 'succeeded', message: '凭证已保存。实际可用性将在首次模型请求时验证。' }
+          ? { state: 'succeeded', message: warning
+            ? '凭证已保存，但模型目录未更新；请查看供应商提示并刷新重试。'
+            : '凭证已保存。实际可用性将在首次模型请求时验证。' }
           : { state: 'failed', message: '没有发现已保存的认证配置，请重新填写有效的 API Key 或完成账号授权。' };
       })
       .catch(error => { this.#auth = { state: controller.signal.aborted ? 'cancelled' : 'failed', message: controller.signal.aborted ? '已取消认证，账号配置未变更。' : error instanceof UserError ? error.message : '认证未完成，请重新连接。' }; })

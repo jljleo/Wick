@@ -1,0 +1,44 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import electron from 'electron';
+
+const fixture = fileURLToPath(new URL('./fixtures/pi-worker-runtime.mjs', import.meta.url));
+
+test('模型目录 worker：登录、缓存、自动检查、手动刷新与失败警告', { timeout: 45000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-worker-runtime-'));
+  const env = { ...process.env, GOALLEAD_USER_DATA_DIR: join(directory, 'profile') };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(electron, [fixture, directory], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const deadline = setTimeout(() => child.kill('SIGKILL'), 40000);
+  try {
+    const exit = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code, signal) => resolve({ code, signal }));
+    });
+    assert.equal(exit.code, 0, `Electron worker fixture 失败 (${JSON.stringify(exit)})\n${stdout}\n${stderr}`);
+    const line = stdout.split('\n').find(value => value.startsWith('PI_WORKER_RESULT '));
+    assert.ok(line, `worker fixture 没有返回结果\n${stdout}\n${stderr}`);
+    const result = JSON.parse(line.slice('PI_WORKER_RESULT '.length));
+    assert.deepEqual(result, {
+      loginAutomaticRefresh: true, crossWorkerCache: true, staleAutomaticRefresh: true,
+      freshWindowReused: true, manualForce: true,
+      failureWarning: '模型目录刷新失败，仍显示当前可用模型；请检查网络后重试。',
+      retainedAfterFailure: true, requests: 6,
+    });
+  } finally {
+    clearTimeout(deadline);
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise(resolve => child.once('close', resolve));
+      child.kill('SIGKILL'); await exited;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});

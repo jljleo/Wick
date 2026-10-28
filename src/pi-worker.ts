@@ -1,7 +1,7 @@
 import { residentWorker } from './resident-worker.ts';
 import type { ResidentOutput } from './agent-protocol.ts';
 import { net } from 'electron';
-import { createPiRuntime, piCatalog, piInstallationId } from './pi-agent.ts';
+import { createPiRuntime, piCatalog, refreshPiCatalog, piInstallationId } from './pi-agent.ts';
 import { piWorkerInputSchema } from './pi-contract.ts';
 import type { PiWorkerOutput, PiPrompt } from './pi-contract.ts';
 import { UserError } from './domain.ts';
@@ -55,7 +55,13 @@ async function receive(raw: unknown) {
     if (message.kind === 'logout') {
       await runtime.logout(message.provider);
     }
-    post({ kind: 'catalog', catalog: await piCatalog(runtime, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])) });
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+    const catalog = message.kind === 'login'
+      ? await refreshPiCatalog(runtime, { providers: [message.provider], force: true, signal })
+      : message.kind === 'inspect' && message.mode && message.mode !== 'cache'
+        ? await refreshPiCatalog(runtime, { force: message.mode === 'force', signal })
+        : await piCatalog(runtime, signal);
+    post({ kind: 'catalog', catalog });
     post({ kind: 'done' });
   } catch (error) {
     post({ kind: 'error', message: controller.signal.aborted ? '模型操作已取消。'

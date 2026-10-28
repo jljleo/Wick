@@ -101,7 +101,8 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
   const input = agentOpenSchema.parse(raw); const runtime = suppliedRuntime ?? await createPiRuntime(input.directory);
   const model = runtime.getModel(input.settings.provider, input.settings.model);
   if (!model) throw new UserError('所选模型不在当前模型目录中，请重新选择。');
-  if (!runtime.hasConfiguredAuth(input.settings.provider)) throw new UserError('请先连接所选模型对应的供应商账号。');
+  // Do not rely on the asynchronously rebuilt display snapshot for execution authorization.
+  if (!(await runtime.checkAuth(input.settings.provider))) throw new UserError('请先连接所选模型对应的供应商账号。');
   const modelLabel = `${model.provider}/${model.id}`;
   const manager = await sessionManager(input);
   const tools = [...createRepositoryTools(input.cwd), ...peerTools(async (action, signal) => {

@@ -25,7 +25,9 @@ export async function piInstallationId(directory: string): Promise<string> {
 
 export async function createPiRuntime(directory: string) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  return ModelRuntime.create({ authPath: join(directory, 'auth.json'), modelsPath: null,
+  // A null modelsPath selects the SDK's in-memory store and ignores modelsStorePath.
+  // Use an app-owned optional models.json so the public SDK factory selects its locked file store.
+  return ModelRuntime.create({ authPath: join(directory, 'auth.json'), modelsPath: join(directory, 'models.json'),
     modelsStorePath: join(directory, 'models-cache.json'), allowModelNetwork: false });
 }
 const chatGPTCatalogSchema = z.object({ models: z.array(z.object({ slug: z.string().min(1), display_name: z.string(), visibility: z.string() })) });
@@ -61,6 +63,24 @@ export async function piCatalog(runtime: ModelRuntime, signal = AbortSignal.time
       openai.models = [];
       openai.warning = 'OpenAI 账号订阅的模型列表暂不可用。可尝试刷新；其他供应商不受影响。';
     }
+  }
+  return catalog;
+}
+
+const catalogRefreshWarning = '模型目录刷新失败，仍显示当前可用模型；请检查网络后重试。';
+export async function refreshPiCatalog(runtime: ModelRuntime, options: { providers?: readonly string[]; force?: boolean; signal?: AbortSignal } = {}): Promise<PiCatalog> {
+  const signal = options.signal ?? AbortSignal.timeout(15000);
+  const result = await runtime.refresh({ allowNetwork: true, providers: options.providers, force: options.force ?? true, signal });
+  const catalog = await piCatalog(runtime, signal);
+  const failed = new Set(result.errors.keys());
+  if (result.aborted) {
+    for (const provider of catalog) {
+      if (provider.configured && (!options.providers || options.providers.includes(provider.id))) failed.add(provider.id);
+    }
+  }
+  for (const provider of catalog) {
+    if (!failed.has(provider.id)) continue;
+    provider.warning = [provider.warning, catalogRefreshWarning].filter(Boolean).join(' ');
   }
   return catalog;
 }

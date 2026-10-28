@@ -24,7 +24,7 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
   const app = new EventEmitter();
   const harness = {
     app, handlers, windows: [] as MockWindow[], errors: [] as string[], opened: [] as string[], chosen: '', hold: false, authRunning: false, ready: false, quit: false, failClose: false,
-    names: [] as string[], paths: {} as Record<string, string>,
+    names: [] as string[], paths: {} as Record<string, string>, refreshes: [] as unknown[],
   };
   class MockWindow extends EventEmitter {
     destroyed = false;
@@ -68,7 +68,7 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
         const settings={version:3,agent:{provider:'mock',model:'test',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16};
         export class PiHost {
           constructor(options){this.busy=options.busy;}
-          async load(){} async shutdown(){}
+          async load(){} async shutdown(){} async refresh(options){harness.refreshes.push(options);return this.snapshot();}
           snapshot(){return {settings,catalog:[{id:'mock',name:'Mock',configured:true,authTypes:['api_key','oauth'],models:[{id:'test',name:'Test',thinkingLevels:['medium','high']}]}],locked:this.busy()||harness.authRunning,configurationLocked:harness.authRunning,available:true,detail:'',auth:harness.authRunning?{state:'running',message:'请在浏览器完成授权。',url:'https://auth.example/authorize',code:null,prompt:null}:{state:'idle'},authProvider:harness.authRunning?'mock':null};}
           async configure(input){Object.assign(settings,input);return this.snapshot();}
           startLogin(){harness.authRunning=true;return this.snapshot();}
@@ -90,6 +90,7 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
     assert.deepEqual(harness.names, ['GoalLead']);
     assert.equal(harness.paths.userData, undefined);
     const window = harness.windows[0]; assert.ok(window);
+    assert.deepEqual(harness.refreshes, [{ force: false }], '窗口打开后应后台执行常规自动检查');
     const trusted = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
     const call = async (channel: string, input?: unknown, event: unknown = trusted) => {
       const handler = handlers.get(channel); assert.ok(handler, channel);

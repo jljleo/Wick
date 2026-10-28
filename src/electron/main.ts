@@ -171,6 +171,8 @@ async function start() {
   ready = true;
   await registerHandlers();
   await openWindow();
+  // Restore the UI from cache first, then check configured providers in the background.
+  void agentRuntime!.refresh({ force: false });
   app.on('activate', () => { if (!window && !closed) void openWindow(); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('before-quit', event => {

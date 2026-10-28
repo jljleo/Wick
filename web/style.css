@@ -380,6 +380,9 @@ dialog input {
 #settings-pref-error { margin: 0 0 16px; }
 .settings-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .settings-section-heading h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.provider-refresh-actions { display: flex; align-items: center; gap: 6px; }
+.provider-refresh-help { width: 24px; height: 24px; cursor: help; }
+.provider-refresh-help:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #settings-dialog .button { min-height: 32px; padding: 6px 12px; font-size: 13px; }
 #settings-dialog input, #settings-dialog select {
   padding: 8px 10px;
