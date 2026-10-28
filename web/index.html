@@ -2,8 +2,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#182826"><meta name="description" content="GoalLead 本机 AI agent 集群面板">
-  <title>GoalLead · AI agent 集群</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css">
+  <meta name="theme-color" content="#182826"><meta name="description" content="GoalLead 本机 Agent 工作台">
+  <title>GoalLead · Agent 工作台</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <aside class="sidebar">
@@ -18,21 +18,21 @@
       <div id="project-menu" class="project-menu" popover="auto" role="menu" aria-label="项目列表"></div>
     </header>
     <div class="app-body">
-      <main id="agent-area" aria-label="Agent 面板">
-        <div class="agent-toolbar"><h1>Agent</h1><button id="new-agent" class="text-button" type="button"><span data-icon="plus" aria-hidden="true"></span> 新建 Agent</button></div>
+      <main id="agent-area" aria-label="Agent 工作台">
+        <div class="agent-toolbar"><h1>Agent 工作台</h1><button id="new-agent" class="text-button" type="button"><span data-icon="plus" aria-hidden="true"></span> 新建</button></div>
         <div class="agent-empty" id="agent-empty"></div>
         <div id="agent-grid" class="agent-grid" hidden></div>
       </main>
     </div>
     <section id="message-dock" class="message-dock" aria-label="消息入口">
-      <button id="toggle-messages" class="message-orb" type="button" aria-label="发送消息" aria-expanded="false" aria-controls="chat-form"><span data-icon="chat" aria-hidden="true"></span></button>
+      <button id="toggle-messages" class="message-orb" type="button" aria-label="打开消息框" aria-expanded="false" aria-controls="chat-form"><span data-icon="chat" aria-hidden="true"></span></button>
       <form id="chat-form" class="composer" inert aria-hidden="true" aria-label="发送消息">
-        <div class="composer-heading"><label class="agent-target-label" for="agent-target">发送给</label><select id="agent-target" aria-label="消息发送目标"><option value="">新建 Agent</option></select><button id="open-message-history" class="text-button" type="button" aria-haspopup="dialog" aria-controls="message-history">消息记录</button><button id="close-composer" class="icon-button" type="button" aria-label="收起消息框"><span data-icon="close" aria-hidden="true"></span></button></div>
+        <div class="composer-heading"><span id="agent-target-label" class="agent-target-label">发送给</span><div id="agent-target-picker" class="agent-target-picker"><button id="agent-target-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="agent-target-menu" aria-labelledby="agent-target-label agent-target-name"><span id="agent-target-name">新建 Agent</span><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="agent-target-menu" class="agent-target-menu" popover="auto" role="listbox" aria-label="消息接收 Agent"></div></div><button id="open-message-history" class="text-button" type="button" aria-haspopup="dialog" aria-controls="message-history">消息记录</button><button id="close-composer" class="icon-button" type="button" aria-label="收起消息框"><span data-icon="close" aria-hidden="true"></span></button></div>
         <textarea id="message" rows="2" maxlength="20000" placeholder="输入消息…" aria-label="需求或问题"></textarea>
         <div class="composer-footer">
           <div class="agent-controls">
-            <div class="model-picker" id="model-picker"><button id="model-trigger" class="model-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><strong id="model-trigger-label">选择模型</strong><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="model-popover" class="model-popover" role="dialog" aria-label="选择模型" hidden><label class="model-search"><span data-icon="search" aria-hidden="true"></span><input id="model-search" type="search" placeholder="搜索模型" autocomplete="off"></label><div id="model-list" class="model-list"></div><button id="manage-providers" class="model-manage" type="button">模型设置 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></div>
-            <div class="thinking-picker" id="thinking-picker"><button id="thinking-trigger" class="thinking-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="thinking-label">思考</span><span id="thinking-trigger-value">Medium</span><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="thinking-popover" class="thinking-popover" role="dialog" aria-label="选择思考等级" hidden><div class="thinking-heading">思考等级</div><div id="thinking-list" class="thinking-list"></div></div></div>
+            <div class="model-picker" id="model-picker"><button id="model-trigger" class="model-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><strong id="model-trigger-label">选择模型</strong><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="model-popover" class="model-popover" role="dialog" aria-label="选择模型" hidden><label class="model-search"><span data-icon="search" aria-hidden="true"></span><input id="model-search" type="search" placeholder="搜索模型" autocomplete="off" aria-label="搜索模型"></label><div id="model-list" class="model-list" role="listbox" aria-label="可用模型"></div><button id="manage-providers" class="model-manage" type="button">模型设置 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></div>
+            <div class="thinking-picker" id="thinking-picker"><button id="thinking-trigger" class="thinking-trigger" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="thinking-label">思考</span><span id="thinking-trigger-value">中</span><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="thinking-popover" class="thinking-popover" role="dialog" aria-label="选择思考等级" hidden><div class="thinking-heading">思考等级</div><div id="thinking-list" class="thinking-list" role="listbox" aria-label="思考等级"></div></div></div>
           </div>
           <button id="send" class="button primary" type="submit">发送 <span data-icon="arrowUpRight" aria-hidden="true"></span></button>
         </div>
@@ -57,22 +57,20 @@
         <div id="settings-pref-error" class="settings-error" role="alert" hidden></div>
         <section id="settings-general" class="settings-page" data-settings-panel="general" aria-labelledby="settings-general-title">
           <h3 id="settings-general-title" tabindex="-1">通用</h3>
-          <p class="settings-intro">设置保存在本机，下次启动仍然生效。</p>
           <div class="settings-options">
-            <div class="settings-option"><div><label for="setting-restore-project">恢复上次项目</label><small>重新启动时回到上一次选择的项目；关闭后默认使用列表中的第一个项目。</small></div><input id="setting-restore-project" data-ui-setting="restoreLastProject" type="checkbox"></div>
-            <div class="settings-option"><div><label for="agent-model-select">默认 Agent 模型</label><small>新建 Agent 使用此配置，已有 Agent 保留自己的模型。</small></div><select id="agent-model-select"></select></div>
-            <div class="settings-option"><div><label for="agent-thinking-select">默认思考等级</label><small>用于新建 Agent。</small></div><select id="agent-thinking-select"></select></div>
-            <div class="settings-option"><div><span class="settings-option-title" id="setting-send-shortcut-label">消息发送快捷键</span><small>选择 Enter 发送时，可用 Shift+Enter 换行；始终支持 ⌘/Ctrl+Enter。</small></div><div class="settings-choice"><select id="setting-send-shortcut" data-ui-setting="sendShortcut" hidden><option value="mod-enter">⌘/Ctrl + Enter</option><option value="enter">Enter</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-send-shortcut-label setting-send-shortcut-value"><span id="setting-send-shortcut-value" class="settings-choice-value">⌘/Ctrl + Enter</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
+            <div class="settings-option"><div><label for="setting-restore-project">恢复上次项目</label><small>启动时打开上次项目；关闭后使用列表中的第一项。</small></div><input id="setting-restore-project" data-ui-setting="restoreLastProject" type="checkbox"></div>
+            <div class="settings-option"><div><label for="agent-model-select">新 Agent 的模型</label><small>已有 Agent 保留创建时的模型。</small></div><select id="agent-model-select"></select></div>
+            <div class="settings-option"><div><label for="agent-thinking-select">新 Agent 的思考等级</label></div><select id="agent-thinking-select"></select></div>
+            <div class="settings-option"><div><span class="settings-option-title" id="setting-send-shortcut-label">发送快捷键</span><small>Enter 发送时用 Shift+Enter 换行；始终支持 ⌘/Ctrl+Enter。</small></div><div class="settings-choice"><select id="setting-send-shortcut" data-ui-setting="sendShortcut" hidden><option value="mod-enter">⌘/Ctrl + Enter</option><option value="enter">Enter</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-send-shortcut-label setting-send-shortcut-value"><span id="setting-send-shortcut-value" class="settings-choice-value">⌘/Ctrl + Enter</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
           </div>
           <button id="settings-reset" class="text-button settings-reset" type="button"><span data-icon="reset" aria-hidden="true"></span> 恢复界面默认设置</button>
-          <p class="settings-footnote">仅恢复通用与外观偏好，不会修改 Agent 模型、供应商账号、密钥或项目数据。</p>
+          <p class="settings-footnote">不会修改模型、供应商或项目数据。</p>
         </section>
         <section id="settings-appearance" class="settings-page" data-settings-panel="appearance" aria-labelledby="settings-appearance-title" hidden>
           <h3 id="settings-appearance-title" tabindex="-1">外观与动效</h3>
-          <p class="settings-intro">调整界面信息密度及动画偏好。</p>
           <div class="settings-options">
             <div class="settings-option"><div><span class="settings-option-title" id="setting-density-label">界面密度</span><small>调整对话与设置列表的间距。</small></div><div class="settings-choice"><select id="setting-density" data-ui-setting="density" hidden><option value="comfortable">标准</option><option value="compact">紧凑</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-density-label setting-density-value"><span id="setting-density-value" class="settings-choice-value">标准</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
-            <div class="settings-option"><div><label for="setting-reduce-motion">减少界面动画</label><small>始终减少过渡与弹出动画；关闭时仍遵循系统的减少动态效果设置。</small></div><input id="setting-reduce-motion" data-ui-setting="reduceMotion" type="checkbox"></div>
+            <div class="settings-option"><div><label for="setting-reduce-motion">减少动画</label><small>开启后始终减少动画；关闭时跟随系统设置。</small></div><input id="setting-reduce-motion" data-ui-setting="reduceMotion" type="checkbox"></div>
           </div>
         </section>
         <section id="settings-providers" class="settings-page" data-settings-panel="providers" aria-labelledby="settings-providers-title" hidden>

@@ -52,8 +52,10 @@ async function renderer() {
     sendAgentMessage: async input => { calls.push(['send', input]); return { runId: 'run' }; },
     cancelAgentRun: async input => { calls.push(['cancel', input]); },
   };
-  const context = vm.createContext({ document, window: { goallead: api }, localStorage: {}, loadUiSettings: () => ({ restoreLastProject: false }),
-    icon: () => '', requestAnimationFrame: callback => callback(), setTimeout: () => 0, clearTimeout() {},
+  const frameControl = { defer: false };
+  const animationFrames = [];
+  const context = vm.createContext({ document, animationFrames, frameControl, window: { goallead: api, addEventListener() {} }, localStorage: {}, loadUiSettings: () => ({ restoreLastProject: false }),
+    icon: () => '', requestAnimationFrame: callback => { if (frameControl.defer) animationFrames.push(callback); else callback(); }, setTimeout: () => 0, clearTimeout() {},
     renderProviders() {}, renderModelSelector() {}, thinkingLabels: { medium: 'Medium' },
   });
   vm.runInContext(`${handlers}\n${refreshSource}\nglobalThis.ui = {
@@ -69,10 +71,13 @@ async function renderer() {
     openChat(id) { return openAgentConversation(selected, id); },
     chatMessages(id) { return agentChatDetails.get(agentConversationKey(selected, id))?.messages ?? []; },
     chatDraft(id) { return drafts.get(agentConversationKey(selected, id))?.text ?? ''; },
+    conversation(id) { return agentConversation(current.agents.find(agent => agent.id === id)); },
     typeChat(id, text) { setAgentConversationDraft(selected, id, text); },
     sendChat(id, input = null) { return submitAgentConversation(selected, id, input?.value ?? drafts.get(agentConversationKey(selected, id))?.text ?? '', input); },
     toggleChat(id, open) { return handleAgentConversationToggle(selected + '/' + id + '/conversation', open, selected, id); },
     clearSubmittedDraft(project, agent, submitted) { return clearSubmittedAgentDraft(project, agent, submitted); },
+    deferAnimationFrames() { frameControl.defer = true; },
+    pendingAnimationFrames() { return animationFrames.length; },
     attachChatInput(id, input) {
       const card = { dataset: { agentId: id }, querySelector: selector => selector === '[data-agent-chat-input]' ? input : null };
       $('#agent-grid').children.unshift(card);
@@ -318,6 +323,17 @@ test('每张 Agent 卡片呈现自己的可展开对话区和独立发送入口'
   }
 });
 
+test('卡片发送按钮只在有实际内容时可用，运行中仍允许停止', async () => {
+  const ui = await renderer();
+  assert.match(ui.conversation(a), /<button class="button primary" type="submit" disabled>发送<\/button>/);
+  ui.typeChat(a, '   ');
+  assert.match(ui.conversation(a), /<button class="button primary" type="submit" disabled>发送<\/button>/);
+  ui.typeChat(a, '有内容');
+  assert.match(ui.conversation(a), /<button class="button primary" type="submit" >发送<\/button>/);
+  ui.typeChat(a, ''); ui.agents[0].status = 'running'; await ui.refresh();
+  assert.match(ui.conversation(a), /<button class="button primary" type="submit" >停止<\/button>/);
+});
+
 test('Agent 对话按卡片隔离消息和草稿，失败后可编辑并重试同一身份', async () => {
   const ui = await renderer();
   await ui.openChat(a);
@@ -393,6 +409,17 @@ test('BUG-0060：已展开卡片收到被动 toggle 时保留共享消息框、�
   ui.toggleChat(a, false);
   assert.equal(ui.node('body').classes.has('agent-chat-open'), false);
   assert.equal(ui.chatDraft(a), '');
+});
+
+test('BUG-0006：动画帧延迟时展开卡片对话仍立即聚焦输入框', async () => {
+  const ui = await renderer();
+  const card = ui.node('#agent-grid').children.find(item => item.dataset.agentId === a);
+  const input = ui.node('#card-focus-input');
+  card.querySelector = selector => selector === '[data-agent-chat-input]' ? input : null;
+  ui.deferAnimationFrames();
+  ui.toggleChat(a, true);
+  assert.equal(ui.activeElement(), input);
+  assert.equal(ui.pendingAnimationFrames(), 0);
 });
 
 test('BUG-0063：已有 Agent 发送成功前离开并返回，只清理未编辑的已发送草稿', async () => {

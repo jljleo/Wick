@@ -31,8 +31,8 @@ export function createAgentConversations(context) {
     const busy = agentBusy(agent);
     const pending = agentSendPending(projectId, agent.id);
     const label = busy ? agent.status === 'stopping' ? '停止中…' : '停止' : pending ? '发送中…' : '发送';
-    const disabled = pending || (!busy && !agentCanSend(agent));
     const draft = drafts.get(key)?.text ?? '';
+    const disabled = pending || (!busy && (!agentCanSend(agent) || !draft.trim()));
     const error = agentChatErrors.get(key) ?? '';
     return `<details class="agent-conversation" data-agent-chat="${escape(agent.id)}" ${openAgentChats.has(key) ? 'open' : ''}>
         <summary>对话</summary>
@@ -69,7 +69,7 @@ export function createAgentConversations(context) {
     if (document.activeElement !== input && input.value !== draft) input.value = draft;
     const busy = agentBusy(agent), pending = agentSendPending(projectId, agent.id);
     submit.textContent = busy ? agent.status === 'stopping' ? '停止中…' : '停止' : pending ? '发送中…' : '发送';
-    submit.disabled = pending || (!busy && !agentCanSend(agent));
+    submit.disabled = pending || (!busy && (!agentCanSend(agent) || !draft.trim()));
     error.textContent = agentChatErrors.get(key) ?? '';
     error.hidden = !error.textContent;
   }
@@ -85,7 +85,7 @@ export function createAgentConversations(context) {
     if (open) {
       if (openAgentChats.has(key)) return;
       void openAgentConversation(projectId, agentId);
-      requestAnimationFrame(() => [...$('#agent-grid').children].find(card => card.dataset.agentId === agentId)?.querySelector('[data-agent-chat-input]')?.focus({ preventScroll: true }));
+      [...$('#agent-grid').children].find(card => card.dataset.agentId === agentId)?.querySelector('[data-agent-chat-input]')?.focus({ preventScroll: true });
       return;
     }
     if (!openAgentChats.has(key)) return;

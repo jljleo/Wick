@@ -12,6 +12,7 @@ const authMethods = {
 export function renderProviderList(catalog, { query = '', locked = false } = {}) {
   const search = query.trim().toLocaleLowerCase();
   const providers = catalog.filter(provider => `${provider.name} ${provider.id}`.toLocaleLowerCase().includes(search));
+  if (search && !providers.length) return '<div class="provider-group-empty">没有匹配的供应商</div>';
   return [true, false].map(configured => {
     const group = providers.filter(provider => provider.configured === configured)
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -31,7 +32,7 @@ export function renderProviderList(catalog, { query = '', locked = false } = {})
           <button type="button" class="${configured ? 'provider-disconnect-trigger' : 'provider-connect-trigger'}"
             data-provider-action="${mode}" data-provider-id="${id}"
             ${configured ? 'aria-haspopup="dialog"' : ''} ${locked ? 'disabled' : ''}>
-            ${configured ? '断开连接' : '连接模型'}
+            ${configured ? '断开连接' : '连接'}
             ${configured ? '' : icon('arrowRight')}
           </button>
         </div>

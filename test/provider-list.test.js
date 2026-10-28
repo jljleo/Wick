@@ -13,16 +13,22 @@ const providers = [
 const appSource = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
 const indexSource = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
 
-test('列表仅显示连接模型或断开连接，认证方式由详情页选择', () => {
+test('列表仅显示连接或断开连接，认证方式由详情页选择', () => {
   const html = renderProviderList(providers);
   assert.equal((html.match(/data-provider-action="connect"/g) ?? []).length, 2);
   assert.equal((html.match(/data-provider-action="disconnect"/g) ?? []).length, 1);
-  assert.equal((html.match(/连接模型/g) ?? []).length, 2);
+  assert.equal((html.match(/连接\s*<svg/g) ?? []).length, 2);
   assert.ok(html.includes('断开连接'));
   assert.ok(!html.includes('重新登录') && !html.includes('更新密钥'));
   assert.ok(!html.includes('data-provider-auth=') && !html.includes('data-provider-confirm='));
   assert.ok(!html.includes('provider-flow'));
   assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 1);
+});
+
+test('供应商搜索无匹配时只显示一个结果提示', () => {
+  const html = renderProviderList(providers, { query: '不存在' });
+  assert.equal((html.match(/没有匹配的供应商/g) ?? []).length, 1);
+  assert.ok(!html.includes('provider-section'));
 });
 
 test('BUG-0045：生产点击处理将断开按钮识别为断开动作，不进入连接详情页', async () => {

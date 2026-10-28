@@ -8,6 +8,7 @@ const source = await readWebSource(new URL('../web/app.js', import.meta.url));
 // controlled here; the same interactions are also checked in real Electron.
 const handlers = source.slice(0, source.indexOf('/* ---------- 设置 ---------- */')).replace(/^import .*;\n/gm, '');
 const refresh = source.slice(source.indexOf('async function refresh()'), source.indexOf("$('#project-home').addEventListener"));
+const projectHome = source.slice(source.indexOf("$('#project-home').addEventListener"), source.indexOf('// 静态控件'));
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 
@@ -16,6 +17,7 @@ async function renderer(send = async () => ({ runId: 'run' })) {
   const projectNames = [];
   const providerStates = [];
   const documentEvents = {};
+  const windowEvents = {};
   let agentState = { settings: { version: 3, agent: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 }, catalog: [{ id: 'fixture', configured: true, models: [{ id: 'model' }] }], auth: { state: 'idle' } };
   const document = { body: null, activeElement: null,
     querySelector(selector) { if (selector === 'dialog[open]') return null; if (!nodes.has(selector)) nodes.set(selector, makeNode(selector)); return nodes.get(selector); },
@@ -70,12 +72,12 @@ async function renderer(send = async () => ({ runId: 'run' })) {
   };
   const switcher = document.querySelector('#project-switcher-name');
   Object.defineProperty(switcher, 'textContent', { set(value) { projectNames.push(value); } });
-  const context = vm.createContext({ document, documentEvents, window: { goallead: api },
+  const context = vm.createContext({ document, documentEvents, windowEvents, window: { goallead: api, addEventListener(type, handler) { windowEvents[type] = handler; } },
     localStorage: {}, loadUiSettings: () => ({ restoreLastProject: false }),
     icon: () => '', requestAnimationFrame: fn => fn(), setTimeout: () => 0, clearTimeout() {},
     renderProviders(state) { providerStates.push(state); }, renderModelSelector() {}, thinkingLabels: { medium: 'Medium' }, confirm: () => true,
   });
-  vm.runInContext(`${handlers}\n${refresh}\nglobalThis.controls = {
+  vm.runInContext(`${handlers}\n${refresh}\n${projectHome}\nglobalThis.controls = {
     refresh, selected: () => selected,
     type(text) { const box = $('#message'); box.focus(); box.value = text; box.events.input(); },
     async select(id) { document.activeElement = $('#project-switcher');
@@ -89,6 +91,8 @@ async function renderer(send = async () => ({ runId: 'run' })) {
     selectAgentTarget(id) { selectAgent(id, false); },
     openComposer() { $('#toggle-messages').events.click(); },
     closeComposer() { $('#close-composer').events.click(); },
+    home() { $('#project-home').events.click(); },
+    resize() { windowEvents.resize?.(); },
     escape() { documentEvents.keydown({ key: 'Escape', preventDefault() {} }); },
     node: selector => $(selector),
     focused: () => document.activeElement?.id,
@@ -121,6 +125,14 @@ test('消息入口原位变形：打开后只显示消息框，关闭恢复圆�
   assert.equal(ui.focused(), 'toggle-messages');
 });
 
+test('空消息与纯空白消息禁用发送，输入实际内容后立即可用', async () => {
+  const ui = await renderer();
+  assert.equal(ui.node('#send').disabled, true);
+  ui.type('   \n  '); assert.equal(ui.node('#send').disabled, true);
+  ui.type('实际内容'); assert.equal(ui.node('#send').disabled, false);
+  ui.type(''); assert.equal(ui.node('#send').disabled, true);
+});
+
 test('Escape 先收起模型菜单，再将消息框缩回圆形', async () => {
   const ui = await renderer(); ui.openComposer();
   ui.node('#model-popover').hidden = false;
@@ -134,6 +146,45 @@ test('Escape 先收起模型菜单，再将消息框缩回圆形', async () => {
   ui.escape();
   assert.equal(ui.node('#toggle-messages').hidden, false);
   assert.equal(ui.node('#message-dock').classes.has('open'), false);
+});
+
+test('BUG-0003：目标菜单的 Escape 只关闭菜单，不继续收起消息框', async () => {
+  const ui = await renderer(); ui.openComposer();
+  const menu = ui.node('#agent-target-menu');
+  menu.matches = selector => selector === ':popover-open';
+  let stopped = false;
+  menu.events.keydown({ key: 'Escape', preventDefault() {}, stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.equal(ui.node('#agent-target-trigger').attributes['aria-expanded'], 'false');
+  assert.equal(ui.node('#message-dock').classes.has('open'), true);
+  assert.equal(ui.focused(), 'agent-target-trigger');
+});
+
+test('BUG-0004：项目图标打开项目菜单而不是消息框', async () => {
+  const ui = await renderer();
+  let projectMenuClicks = 0;
+  ui.node('#project-switcher').click = () => { projectMenuClicks++; };
+  ui.home();
+  assert.equal(projectMenuClicks, 1);
+  assert.equal(ui.node('#message-dock').classes.has('open'), false);
+});
+
+test('BUG-0007：窗口尺寸变化时关闭目标菜单', async () => {
+  const ui = await renderer(); ui.openComposer();
+  const menu = ui.node('#agent-target-menu');
+  menu.matches = selector => selector === ':popover-open';
+  let hidden = false;
+  menu.hidePopover = () => { hidden = true; };
+  ui.resize();
+  assert.equal(hidden, true);
+  assert.equal(ui.node('#agent-target-trigger').attributes['aria-expanded'], 'false');
+});
+
+test('BUG-0008：外部点击关闭目标菜单后不夺回输入焦点', async () => {
+  const ui = await renderer(); ui.openComposer();
+  const input = ui.node('#message'); input.focus();
+  ui.node('#agent-target-menu').events.toggle({ newState: 'closed' });
+  assert.equal(ui.focused(), 'message');
 });
 
 test('没有项目时打开消息框，焦点落在可用的收起按钮', async () => {
@@ -278,7 +329,7 @@ test('已有 Agent 的模型快照与默认设置分开显示，菜单保持不�
   context.show(state);
   assert.equal($('#agent-model-select').value, 'fixture/default');
   assert.equal($('#model-trigger-label').textContent, '已有 Agent 固定模型');
-  assert.equal($('#thinking-trigger-value').textContent, 'Medium');
+  assert.equal($('#thinking-trigger-value').textContent, '中');
   assert.equal($('#thinking-trigger').disabled, true);
   assert.match($('#model-list').innerHTML, /data-model="snapshot" disabled/);
 });

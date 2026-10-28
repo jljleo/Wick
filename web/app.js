@@ -195,6 +195,7 @@ function setMessagesOpen(open) {
     if (messagesOpen) ($('#message').disabled ? $('#close-composer') : $('#message')).focus();
   });
   else {
+    setAgentTargetOpen(false);
     $('#model-popover').hidden = true;
     $('#model-trigger').setAttribute('aria-expanded', 'false');
     $('#thinking-popover').hidden = true;
@@ -278,8 +279,8 @@ function agentCard(agent) {
     <div class="agent-model" title="${escape(model.provider)} / ${escape(model.model)}">${escape(model.model)} <span>· ${escape(thinkingLabels[model.thinkingLevel] ?? model.thinkingLevel)}</span></div>
     <p class="agent-action">${escape(agent.action || '尚未启动')}</p>
     ${agent.error ? `<p class="agent-error" role="status">${escape(agent.error)}</p>` : ''}
-    <div class="agent-process"><span>${agent.pid ? `PID ${agent.pid}` : '无活动进程'}</span>${!agent.pid && agent.exitReason ? `<span>${exitLabels[agent.exitReason]}</span>` : ''}</div>
-    <footer class="agent-card-footer"><button type="button" class="text-button" data-agent-action="history">消息记录</button><div>${agent.status === 'running' ? '<button type="button" class="text-button" data-agent-action="cancel">停止本次请求</button>' : ''}<button type="button" class="text-button" data-agent-action="${active ? 'exit' : 'start'}" ${changing ? 'disabled' : ''}>${active ? '退出进程' : '启动'}</button></div></footer>
+    ${agent.pid || agent.exitReason ? `<div class="agent-process">${agent.pid ? `<span>PID ${agent.pid}</span>` : `<span>${exitLabels[agent.exitReason]}</span>`}</div>` : ''}
+    <footer class="agent-card-footer"><button type="button" class="text-button" data-agent-action="history">消息记录</button><div>${agent.status === 'running' ? '<button type="button" class="text-button" data-agent-action="cancel">停止本次请求</button>' : ''}<button type="button" class="text-button" data-agent-action="${active ? 'exit' : 'start'}" ${changing ? 'disabled' : ''}>${active ? '退出进程' : '启动进程'}</button></div></footer>
     ${agentConversation(agent)}`;
 }
 function agentBusy(agent) { return agent?.status === 'running' || agent?.status === 'stopping'; }
@@ -296,7 +297,7 @@ function renderAgents() {
   grid.hidden = !agents.length;
   $('#new-agent').disabled = !current;
   if (!agents.length) {
-    const html = current ? '<div><strong>暂无 Agent</strong><span>新建一个 Agent，开始对话。</span></div>' : '<div><strong>选择项目</strong><span>选择或添加本机项目。</span></div>';
+    const html = current ? '<div><strong>还没有 Agent</strong><span>选择“新建”开始。</span></div>' : '<div><strong>尚未选择项目</strong><span>从上方选择或添加本机项目。</span></div>';
     if (empty.innerHTML !== html) empty.innerHTML = html;
   }
   const known = new Map([...grid.children].map(card => [card.dataset.agentId, card]));
@@ -338,16 +339,60 @@ function renderAgents() {
     }
   }
   for (const card of known.values()) card.remove();
-  const choices = JSON.stringify([agents.map(agent => [agent.id, agent.title]), targetId()]);
+  const selectedTarget = targetId();
+  const choices = JSON.stringify([agents.map(agent => [agent.id, agent.title]), selectedTarget]);
   if (renderAgents.choices !== choices) {
     renderAgents.choices = choices;
-    $('#agent-target').innerHTML = '<option value="">新建 Agent</option>' + agents.map(agent => `<option value="${escape(agent.id)}">${escape(agent.title)}</option>`).join('');
-    $('#agent-target').value = targetId() ?? '';
+    $('#agent-target-menu').innerHTML = '<button type="button" role="option" aria-selected="' + !selectedTarget + '" data-agent-target="">新建 Agent</button>' + agents.map(agent =>
+      `<button type="button" role="option" aria-selected="${agent.id === selectedTarget}" data-agent-target="${escape(agent.id)}">${escape(agent.title)}</button>`
+    ).join('');
+    $('#agent-target-name').textContent = targetAgent()?.title ?? '新建 Agent';
   }
-  $('#agent-target').disabled = !current;
+  $('#agent-target-trigger').disabled = !current;
   syncAgentChatDock();
 }
-$('#agent-target').addEventListener('change', event => selectAgent(event.target.value || null, false));
+function setAgentTargetOpen(open) {
+  const menu = $('#agent-target-menu');
+  if (!open) {
+    if (menu.matches(':popover-open')) menu.hidePopover();
+    $('#agent-target-trigger').setAttribute('aria-expanded', 'false');
+    return;
+  }
+  if (!current) return;
+  const anchor = $('#agent-target-trigger').getBoundingClientRect();
+  menu.showPopover();
+  const top = anchor.bottom + 6 + menu.offsetHeight <= innerHeight - 8 ? anchor.bottom + 6 : anchor.top - menu.offsetHeight - 6;
+  menu.style.left = Math.max(8, Math.min(anchor.left, innerWidth - 288)) + 'px';
+  menu.style.top = Math.max(8, top) + 'px';
+  $('#agent-target-trigger').setAttribute('aria-expanded', 'true');
+  (menu.querySelector('[aria-selected="true"]') ?? menu.querySelector('button'))?.focus();
+}
+$('#agent-target-trigger').addEventListener('click', () => setAgentTargetOpen(!$('#agent-target-menu').matches(':popover-open')));
+$('#agent-target-trigger').addEventListener('keydown', event => {
+  if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+  event.preventDefault(); setAgentTargetOpen(true);
+});
+$('#agent-target-menu').addEventListener('toggle', event => {
+  $('#agent-target-trigger').setAttribute('aria-expanded', String(event.newState === 'open'));
+});
+window.addEventListener('resize', () => setAgentTargetOpen(false));
+$('#agent-target-menu').addEventListener('click', event => {
+  const option = event.target.closest('[data-agent-target]');
+  if (!option) return;
+  setAgentTargetOpen(false);
+  selectAgent(option.dataset.agentTarget || null, false);
+  $('#agent-target-trigger').focus();
+});
+$('#agent-target-menu').addEventListener('keydown', event => {
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setAgentTargetOpen(false); $('#agent-target-trigger').focus(); return; }
+  if (event.key === 'Tab') { setAgentTargetOpen(false); $('#agent-target-trigger').focus(); return; }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const options = [...$('#agent-target-menu').querySelectorAll('button')];
+  const index = options.indexOf(document.activeElement);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length;
+  options[next]?.focus();
+});
 $('#new-agent').addEventListener('click', () => { selectAgent(null, false); setMessagesOpen(true); });
 $('#agent-grid').addEventListener('toggle', event => {
   const conversation = event.target.closest('[data-agent-chat]');
@@ -359,7 +404,10 @@ $('#agent-grid').addEventListener('toggle', event => {
 $('#agent-grid').addEventListener('input', event => {
   const input = event.target.closest('[data-agent-chat-input]');
   const card = input?.closest('[data-agent-id]');
-  if (input && card) setAgentConversationDraft(card.dataset.projectId, card.dataset.agentId, input.value);
+  if (!input || !card) return;
+  setAgentConversationDraft(card.dataset.projectId, card.dataset.agentId, input.value);
+  const agent = current?.agents.find(item => item.id === card.dataset.agentId);
+  if (agent) renderAgentConversation(card, agent);
 });
 $('#agent-grid').addEventListener('keydown', event => {
   const input = event.target.closest('[data-agent-chat-input]');
@@ -395,12 +443,15 @@ $('#agent-grid').addEventListener('click', async event => {
 });
 
 /* ---------- 渲染 ---------- */
+function syncSendButton() {
+  const ready = !!current && modelReady() && !modelState?.configurationLocked && modelState?.auth.state !== 'running';
+  $('#send').disabled = busy() ? false : !ready || submitting || !$('#message').value.trim();
+}
 function render() {
   renderSwitcher();
   renderMessages();
   renderAgents();
   submitting = pendingSends.has(draftKey()) || pendingAgentSends.has(draftKey());
-  const ready = !!current && modelReady() && !modelState?.configurationLocked && modelState?.auth.state !== 'running';
   $('#message').disabled = !current;
   const sendBusy = busy();
   if (sendBusy !== render.lastBusy) {
@@ -408,7 +459,7 @@ function render() {
     $('#send').classList.toggle('stopping', sendBusy);
     $('#send').innerHTML = sendBusy ? '停止' : '发送 ' + icon('arrowUpRight');
   }
-  $('#send').disabled = sendBusy ? false : !ready || submitting;
+  syncSendButton();
   $('#toggle-messages').classList.toggle('has-activity', sendBusy);
   $('#model-trigger').disabled = !!targetId() || !!modelState?.configurationLocked;
   $('#open-message-history').disabled = !targetId();
@@ -424,7 +475,7 @@ function queueDraft() {
   const previous = drafts.get(key);
   if (previous?.text !== text) drafts.set(key, { text, ...(previous?.agentId ? { agentId: previous.agentId } : {}) });
 }
-$('#message').addEventListener('input', queueDraft);
+$('#message').addEventListener('input', () => { queueDraft(); syncSendButton(); });
 function restoreDraft() { $('#message').value = drafts.get(draftKey())?.text ?? ''; }
 
 $('#chat-form').addEventListener('submit', async event => {
@@ -562,7 +613,7 @@ document.addEventListener('keydown', event => {
 
 /* ---------- 模型与供应商 ---------- */
 function modelKey(provider, model) { return `${provider}/${model}`; }
-const thinkingLabels = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
+const thinkingLabels = { off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' };
 function availableModels(state) {
   return state.catalog.filter(p => p.configured).flatMap(p => p.models.map(m => ({ provider: p.id, model: m.id, levels: m.thinkingLevels, value: modelKey(p.id, m.id), label: `${p.name} · ${m.name}` })));
 }
@@ -886,8 +937,8 @@ async function refresh() {
   finally { refreshing = false; if (refreshAgain) { refreshAgain = false; void refresh(); } }
 }
 $('#project-home').addEventListener('click', () => {
-  if (!selected && projects.length) { selected = projects[0].id; rememberSelected(); void refresh(); }
-  setMessagesOpen(true);
+  if (!selected && projects.length) { selectProject(projects[0].id); void refresh(); }
+  $('#project-switcher').click();
 });
 
 // 静态控件与动态内容共用 Lucide 图标入口；保留模型菜单的尺寸类。
