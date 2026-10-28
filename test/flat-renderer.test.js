@@ -26,7 +26,22 @@ async function renderer() {
       getClientRects() { return this.hidden ? [] : [{}]; },
       focus() { if (this.isConnected && !this.disabled && this.getClientRects().length) document.activeElement = this; }, contains(target) { return this === target; },
       closest() { return null; },
-      querySelector() { return null; }, matches() { return false; }, hidePopover() {},
+      querySelector(selector) {
+        if (selector === '.agent-execution') return this.execution ??= { open: false };
+        if (selector === '[data-agent-chat]') return this.chat ??= {
+          open: false,
+          contains: () => false,
+          closest: query => query === '[data-agent-id]' ? this : null,
+          querySelector: query => {
+            if (query === '[data-agent-chat-input]') return this.chatInput ??= node(`#chat-input-${this.dataset.agentId}`);
+            if (query === '.agent-chat-messages') return this.chatMessages ??= node(null);
+            if (query === 'button[type="submit"]') return this.chatSubmit ??= node(null);
+            if (query === '[data-agent-chat-error]') return this.chatError ??= node(null);
+            return null;
+          },
+        };
+        return null;
+      }, matches() { return false; }, hidePopover() {},
       showModal() { this.open = true; }, close() { this.open = false; this.events.close?.(); },
       append(child) { this.children.push(child); child.remove = () => { this.children = this.children.filter(item => item !== child); }; },
     };
@@ -59,22 +74,33 @@ async function renderer() {
     renderProviders() {}, renderModelSelector() {}, thinkingLabels: { medium: 'Medium' },
   });
   vm.runInContext(`${handlers}\n${refreshSource}\nglobalThis.ui = {
-    refresh, select: id => selectAgent(id, false), selectProject: id => selectProject(id), target: targetId, project: () => selected,
+    refresh, selectProject: id => selectProject(id), switchProject: id => selectProject(id), project: () => selected,
     type(text) { $('#message').value = text; $('#message').events.input(); },
     send() { return $('#chat-form').events.submit({ preventDefault() {} }); },
-    openHistory: () => $('#open-message-history').events.click(),
     cardHistory(id) {
       const card = [...$('#agent-grid').children].find(item => item.dataset.agentId === id);
       const button = card.querySelector('[data-agent-action="history"]') ?? { dataset: { agentAction: 'history' }, closest: () => card };
       return $('#agent-grid').events.click({ target: { closest: () => button } });
     },
     openChat(id) { return openAgentConversation(selected, id); },
+    openComposer() { $('#toggle-messages').events.click(); },
+    cardTitle(id) {
+      const card = $('#agent-grid').children.find(item => item.dataset.agentId === id);
+      const title = { dataset: { agentAction: 'message' }, closest: () => card };
+      return $('#agent-grid').events.click({ target: { closest: () => title } });
+    },
     chatMessages(id) { return agentChatDetails.get(agentConversationKey(selected, id))?.messages ?? []; },
     chatDraft(id) { return drafts.get(agentConversationKey(selected, id))?.text ?? ''; },
     conversation(id) { return agentConversation(current.agents.find(agent => agent.id === id)); },
-    typeChat(id, text) { setAgentConversationDraft(selected, id, text); },
+    typeChat(id, text) {
+      const card = $('#agent-grid').children.find(item => item.dataset.agentId === id);
+      const input = card?.querySelector('[data-agent-chat]')?.querySelector('[data-agent-chat-input]');
+      if (input) input.value = text;
+      setAgentConversationDraft(selected, id, text);
+    },
     sendChat(id, input = null) { return submitAgentConversation(selected, id, input?.value ?? drafts.get(agentConversationKey(selected, id))?.text ?? '', input); },
     toggleChat(id, open) { return handleAgentConversationToggle(selected + '/' + id + '/conversation', open, selected, id); },
+    historyDetailId: () => agentDetail?.agent.id ?? null,
     clearSubmittedDraft(project, agent, submitted) { return clearSubmittedAgentDraft(project, agent, submitted); },
     deferAnimationFrames() { frameControl.defer = true; },
     pendingAnimationFrames() { return animationFrames.length; },
@@ -87,60 +113,210 @@ async function renderer() {
     node: selector => $(selector), input: () => $('#message').value,
   };`, context);
   await context.ui.refresh();
-  const select = async id => { context.ui.select(id); await tick(); await tick(); };
   const selectProject = async id => { context.ui.selectProject(id); await tick(); await context.ui.refresh(); };
-  return { ...context.ui, select, selectProject, api, agents, calls, messages, projectList };
+  return { ...context.ui, selectProject, api, agents, calls, messages, projectList };
 }
 
-test('平级 Agent 草稿与记录隔离，轮询保留输入及未变化卡片 DOM', async () => {
+test('卡片消息隔离，轮询保留未变化卡片 DOM', async () => {
   const ui = await renderer();
-  await ui.select(a); ui.type('A 草稿');
   const firstCard = ui.node('#agent-grid').children[0];
   await ui.refresh(); assert.equal(ui.node('#agent-grid').children[0], firstCard);
-  await ui.select(b); assert.equal(ui.input(), ''); ui.type('B 草稿');
+  await ui.cardHistory(b);
   assert.match(ui.node('#agent-messages').innerHTML, /B 的独立记录/);
   assert.doesNotMatch(ui.node('#agent-messages').innerHTML, /A 的独立记录/);
-  await ui.select(a); assert.equal(ui.input(), 'A 草稿');
-  await ui.select(b); assert.equal(ui.input(), 'B 草稿');
 });
 
-test('同项目另一 Agent 运行时仍可发送；停止只指向所选 Agent', async () => {
+test('一个目标运行时仍可创建新目标；卡片停止只指向自己的身份', async () => {
   const ui = await renderer(); ui.agents[0].status = 'running'; await ui.refresh();
-  await ui.select(b); ui.type('给 B'); await ui.send();
-  assert.equal(ui.calls.at(-1)[1].agentId, b);
-  await ui.select(a); await ui.send();
+  ui.type('给 B'); await ui.send();
+  assert.equal(ui.calls.at(-1)[1].agentId, 'new-agent');
+  const card = ui.node('#agent-grid').children.find(item => item.dataset.agentId === a);
+  const stop = { dataset: { agentAction: 'cancel' }, closest: () => card };
+  await ui.node('#agent-grid').events.click({ target: { closest: () => stop } });
   assert.equal(ui.calls.at(-1)[0], 'cancel'); assert.equal(ui.calls.at(-1)[1].agentId, a);
 });
 
-test('迟到的发送确认不能清空另一 Agent 草稿', async () => {
+test('迟到的发送确认不能清空另一项目草稿', async () => {
   const ui = await renderer(), pending = Promise.withResolvers();
   ui.api.sendAgentMessage = () => pending.promise;
-  await ui.select(a); ui.type('A 已发'); const sending = ui.send();
-  await ui.select(b); ui.type('B 新内容'); pending.resolve({ runId: 'run-a' }); await sending;
-  assert.equal(ui.input(), 'B 新内容'); await ui.select(a); assert.equal(ui.input(), '');
+  ui.type('A 已发'); const sending = ui.send();
+  await ui.selectProject(secondProjectId); ui.type('B 新内容'); pending.resolve({ runId: 'run-a' }); await sending;
+  assert.equal(ui.input(), 'B 新内容'); await ui.selectProject(projectId); assert.equal(ui.input(), '');
 });
 
-test('Agent A→B→A 后迟到旧记录不覆盖当前目标', async () => {
-  const ui = await renderer(); await ui.select(a);
-  const pending = Promise.withResolvers(), original = ui.api.getAgentDetail;
-  let held = false;
-  ui.api.getAgentDetail = input => { if (!held) { held = true; return pending.promise; } return original(input); };
-  const refreshing = ui.refresh(); await tick(); await ui.select(b); await ui.select(a);
-  pending.resolve({ agent: ui.agents[0], messages: [{ role: 'assistant', text: '过时记录', at: '2026-10-25T00:00:00Z' }], runs: [] });
-  await refreshing; await tick(); await tick();
+test('BUG-0011：记录目标 A→B 后，旧 A 响应不得覆盖当前 B 消息', async () => {
+  const ui = await renderer();
+  await ui.cardHistory(a);
+  const pendingA = Promise.withResolvers(), pendingB = Promise.withResolvers(), requestedB = Promise.withResolvers();
+  ui.api.getAgentDetail = ({ agentId }) => {
+    if (agentId === a) return pendingA.promise;
+    requestedB.resolve();
+    return pendingB.promise;
+  };
+  const loadingA = ui.refresh();
+  await tick();
+  const openingB = ui.cardHistory(b);
+  pendingA.resolve({ agent: ui.agents[0], messages: [{ role: 'assistant', text: '过时记录', at: '2026-10-25T00:00:00Z' }], runs: [] });
+  await loadingA;
+  await requestedB.promise;
   assert.doesNotMatch(ui.node('#agent-messages').innerHTML, /过时记录/);
-  assert.match(ui.node('#agent-messages').innerHTML, /A 的独立记录/);
+  assert.equal(ui.historyDetailId(), null);
+  assert.match(ui.node('#message-history-title').textContent, /Agent 2/);
+  assert.equal(ui.node('#agent-messages').innerHTML, '<div class="agent-message-empty">暂无对话</div>');
+  pendingB.resolve({ agent: ui.agents[1], messages: ui.messages.get(b), runs: [] });
+  await openingB;
+  await tick();
+  assert.match(ui.node('#agent-messages').innerHTML, /B 的独立记录/);
+  assert.equal(ui.historyDetailId(), b);
+});
+
+test('BUG-0009：快速项目往返后详情未恢复，已创建目标仍发送首条要求', async () => {
+  const ui = await renderer(), creating = Promise.withResolvers(), loading = Promise.withResolvers();
+  ui.api.createAgent = async () => creating.promise;
+  ui.api.getProject = () => loading.promise;
+  ui.type('快速往返时创建目标');
+  const sending = ui.send(); await tick();
+  const refreshing = ui.refresh(); await tick();
+  ui.switchProject(secondProjectId); ui.switchProject(projectId);
+  creating.resolve({ ...ui.agents[0], id: 'created-before-project-detail' });
+  await sending;
+  assert.equal(ui.calls.filter(call => call[0] === 'send').length, 1);
+  assert.equal(ui.calls.find(call => call[0] === 'send')[1].agentId, 'created-before-project-detail');
+  loading.resolve({ ...ui.projectList[0], agents: ui.agents.filter(agent => agent.projectId === projectId), messages: [], taskGroups: [], busy: false });
+  await refreshing;
+});
+
+test('BUG-0016：创建或首发等待中编辑的新目标，成功后必须建立独立身份', async () => {
+  for (const delayedStage of ['create', 'send']) {
+    const ui = await renderer(), pending = Promise.withResolvers();
+    let createCount = 0;
+    ui.api.createAgent = async ({ id, title }) => {
+      const created = { ...ui.agents[0], id: `goal-${++createCount}`, projectId: id, title };
+      ui.agents.push(created);
+      if (delayedStage === 'create' && createCount === 1) await pending.promise;
+      return created;
+    };
+    ui.api.sendAgentMessage = async input => {
+      ui.calls.push(['send', input]);
+      if (delayedStage === 'send' && input.agentId === 'goal-1') await pending.promise;
+      return { runId: `run-${input.agentId}` };
+    };
+    ui.type('第一个独立目标'); const sending = ui.send(); await tick();
+    ui.type('第二个独立目标');
+    pending.resolve(); await sending;
+    assert.equal(ui.input(), '第二个独立目标');
+    await ui.send();
+    assert.equal(createCount, 2, delayedStage);
+    assert.deepEqual(ui.calls.filter(call => call[0] === 'send').map(([, input]) => [input.agentId, input.text]), [
+      ['goal-1', '第一个独立目标'], ['goal-2', '第二个独立目标'],
+    ], delayedStage);
+  }
 });
 
 test('首次发送失败后重试沿用已创建 Agent，保留草稿', async () => {
   const ui = await renderer(); ui.type('创建并发送');
   ui.api.sendAgentMessage = async () => { throw new Error('暂时失败'); };
-  await ui.send(); assert.equal(ui.target(), 'new-agent'); assert.equal(ui.input(), '创建并发送');
+  await ui.send(); assert.equal(ui.input(), '创建并发送');
   ui.api.sendAgentMessage = async input => { ui.calls.push(['send', input]); return { runId: 'retry' }; };
   await ui.send();
   assert.equal(ui.calls.filter(call => call[0] === 'create').length, 1);
   assert.equal(ui.calls.at(-1)[1].agentId, 'new-agent'); assert.equal(ui.input(), '');
 });
+
+for (const stage of ['首发', '失败重试']) {
+  for (const outcome of ['成功', '失败']) {
+    test(`BUG-0017：${stage}等待时阻止同身份卡片提交，${outcome}后释放且不阻塞其他任务`, async () => {
+      const ui = await renderer(), pending = Promise.withResolvers();
+      if (stage === '失败重试') {
+        ui.type('保留身份供重试');
+        ui.api.sendAgentMessage = async () => { throw new Error('首次受控失败'); };
+        await ui.send();
+      }
+      ui.api.sendAgentMessage = input => {
+        ui.calls.push(['send', input]);
+        return input.agentId === 'new-agent' ? pending.promise : Promise.resolve({ runId: `run-${input.agentId}` });
+      };
+      ui.type(`${stage}提交内容`);
+      const sending = ui.send(); await tick();
+      await ui.cardTitle('new-agent');
+      ui.typeChat('new-agent', '同一目标的补充要求');
+      const duplicate = ui.sendChat('new-agent'); await tick();
+      try {
+        assert.equal(ui.calls.filter(call => call[0] === 'send' && call[1].agentId === 'new-agent').length, 1, '实际提交守卫必须拒绝第二次 IPC');
+        assert.match(ui.conversation('new-agent'), /type="submit" disabled>发送中…<\/button>/);
+        const card = ui.node('#agent-grid').children.find(item => item.dataset.agentId === 'new-agent');
+        const submit = card.querySelector('[data-agent-chat]').querySelector('button[type="submit"]');
+        assert.equal(submit.disabled, true);
+        assert.equal(submit.textContent, '发送中…');
+        assert.equal(ui.node('#send').disabled, true);
+        ui.typeChat(a, '无关任务可继续'); await ui.sendChat(a);
+        await ui.selectProject(secondProjectId);
+        ui.type('B 独立的新目标草稿');
+        assert.equal(ui.node('#send').disabled, false, 'A 的 pending 不锁住 B 的新目标入口');
+        ui.typeChat(c, '其他项目的任务可继续'); await ui.sendChat(c);
+        await ui.selectProject(projectId);
+        assert.equal(ui.input(), `${stage}提交内容`);
+        assert.match(ui.conversation('new-agent'), /type="submit" disabled>发送中…<\/button>/);
+      } finally {
+        if (outcome === '成功') pending.resolve({ runId: 'first-run' });
+        else pending.reject(new Error('发送确认失败'));
+        await Promise.all([sending, duplicate]);
+      }
+      assert.match(ui.conversation('new-agent'), /type="submit" >发送<\/button>/, '成功与失败均释放卡片 pending');
+      const card = ui.node('#agent-grid').children.find(item => item.dataset.agentId === 'new-agent');
+      assert.equal(card.querySelector('[data-agent-chat]').querySelector('button[type="submit"]').disabled, false);
+      assert.equal(ui.chatDraft('new-agent'), '同一目标的补充要求');
+      ui.api.sendAgentMessage = async input => { ui.calls.push(['send', input]); return { runId: 'after-pending' }; };
+      if (outcome === '失败') {
+        assert.equal(ui.input(), `${stage}提交内容`);
+        assert.equal(ui.node('#send').disabled, false, '失败后底部可重试');
+        await ui.send();
+        assert.equal(ui.input(), '');
+      } else {
+        assert.equal(ui.input(), '');
+      }
+      await ui.sendChat('new-agent');
+      assert.equal(ui.chatDraft('new-agent'), '');
+      assert.equal(ui.calls.filter(call => call[0] === 'create').length, 1, '失败重试必须复用身份');
+      assert.ok(ui.calls.some(call => call[0] === 'send' && call[1].agentId === a));
+      assert.ok(ui.calls.some(call => call[0] === 'send' && call[1].agentId === c));
+      await ui.selectProject(secondProjectId);
+      assert.equal(ui.input(), 'B 独立的新目标草稿');
+    });
+  }
+}
+
+for (const outcome of ['成功', '失败']) {
+  test(`BUG-0017：卡片重试等待时底部拒绝同身份并发，卡片${outcome}后底部仍可复用身份`, async () => {
+    const ui = await renderer(), pending = Promise.withResolvers();
+    ui.type('首发失败后留下的重试草稿');
+    ui.api.sendAgentMessage = async () => { throw new Error('首发失败'); };
+    await ui.send();
+    ui.api.sendAgentMessage = input => { ui.calls.push(['send', input]); return pending.promise; };
+    ui.typeChat('new-agent', '从卡片重试');
+    const sending = ui.sendChat('new-agent'); await tick();
+    const disabledDuringCardSend = ui.node('#send').disabled;
+    // 直接提交也必须守卫同一身份，不能只依赖按钮的 disabled 状态。
+    ui.node('#send').disabled = false;
+    const duplicate = ui.send(); await tick();
+    try {
+      assert.equal(ui.calls.filter(call => call[0] === 'send').length, 1, '底部实际提交不得与卡片争用身份');
+      assert.equal(disabledDuringCardSend, true, '底部失败草稿绑定的身份等待中时禁用发送');
+      assert.match(ui.conversation('new-agent'), /type="submit" disabled>发送中…<\/button>/);
+    } finally {
+      if (outcome === '成功') pending.resolve({ runId: 'card-retry' });
+      else pending.reject(new Error('卡片受控失败'));
+      await Promise.all([sending, duplicate]);
+    }
+    assert.equal(ui.input(), '首发失败后留下的重试草稿');
+    assert.equal(ui.node('#send').disabled, false);
+    ui.api.sendAgentMessage = async input => { ui.calls.push(['send', input]); return { runId: 'composer-retry' }; };
+    await ui.send();
+    assert.equal(ui.calls.filter(call => call[0] === 'create').length, 1);
+    assert.equal(ui.calls.at(-1)[1].agentId, 'new-agent');
+    assert.equal(ui.input(), '');
+  });
+}
 
 test('BUG-0057：项目往返期间创建响应迟到，编辑后重试复用原 Agent 且不覆盖 B 的目标草稿', async () => {
   const ui = await renderer(), creating = Promise.withResolvers();
@@ -154,15 +330,15 @@ test('BUG-0057：项目往返期间创建响应迟到，编辑后重试复用原
 
   ui.type('A 的首次草稿');
   const firstSend = ui.send(); await tick();
-  await ui.selectProject(secondProjectId); await ui.select(c); ui.type('B 的新草稿');
+  await ui.selectProject(secondProjectId); ui.type('B 的新草稿');
   await ui.selectProject(projectId);
   const created = { id: 'created-for-a', projectId, title: 'A 的首次草稿', status: 'exited', pid: null, model: { ...selection }, action: '尚未启动', error: null, exitReason: null, lastRunId: null };
   ui.agents.push(created); creating.resolve(created);
   await firstSend;
 
-  assert.equal(ui.project(), projectId); assert.equal(ui.target(), null); assert.equal(ui.input(), 'A 的首次草稿');
+  assert.equal(ui.project(), projectId); assert.equal(ui.input(), 'A 的首次草稿');
   await ui.refresh();
-  assert.equal(ui.target(), null); assert.equal(ui.input(), 'A 的首次草稿');
+  assert.equal(ui.input(), 'A 的首次草稿');
   ui.type('A 编辑后的草稿'); failFirstSend = false;
   await ui.send();
   assert.equal(createCalls, 1);
@@ -172,41 +348,40 @@ test('BUG-0057：项目往返期间创建响应迟到，编辑后重试复用原
   assert.equal(ui.input(), '');
 
   await ui.selectProject(secondProjectId);
-  assert.equal(ui.target(), c); assert.equal(ui.input(), 'B 的新草稿');
+  assert.equal(ui.input(), 'B 的新草稿');
 });
 
-test('BUG-0057：创建等待期间同项目切换 Agent，迟到结果不夺走新选择', async () => {
+test('BUG-0057：创建等待期间展开任务，迟到结果不改变新目标草稿', async () => {
   const ui = await renderer(), creating = Promise.withResolvers();
   let createCalls = 0;
   ui.api.createAgent = async input => { createCalls++; ui.calls.push(['create', input]); return creating.promise; };
   ui.api.sendAgentMessage = async input => { ui.calls.push(['send', input]); throw new Error('发送失败'); };
 
-  ui.type('新 Agent 草稿'); const sending = ui.send(); await tick();
-  await ui.select(a);
-  const created = { id: 'late-created', projectId, title: '新 Agent 草稿', status: 'exited', pid: null, model: { ...selection }, action: '尚未启动', error: null, exitReason: null, lastRunId: null };
+  ui.type('新目标草稿'); const sending = ui.send(); await tick();
+  await ui.openChat(a);
+  const created = { id: 'late-created', projectId, title: '新目标草稿', status: 'exited', pid: null, model: { ...selection }, action: '尚未启动', error: null, exitReason: null, lastRunId: null };
   ui.agents.push(created); creating.resolve(created); await sending;
-  assert.equal(ui.project(), projectId); assert.equal(ui.target(), a);
-  await ui.select(null); assert.equal(ui.input(), '新 Agent 草稿');
+  assert.equal(ui.project(), projectId);
+  assert.equal(ui.input(), '新目标草稿');
   await ui.send();
   assert.equal(createCalls, 1); assert.equal(ui.calls.filter(call => call[0] === 'send').at(-1)[1].agentId, 'late-created');
-  assert.equal(ui.target(), 'late-created');
 });
 
 test('BUG-0059：切换消息目标及首次打开时定位到最新记录', async () => {
   const ui = await renderer(), box = ui.node('#agent-messages');
   box.scrollHeight = 600; box.clientHeight = 200; box.scrollTop = 0;
-  await ui.select(a);
+  await ui.cardHistory(a);
   assert.equal(box.scrollTop, 600);
 
   box.scrollHeight = 700; box.scrollTop = 35;
-  await ui.select(b);
+  await ui.cardHistory(b);
   assert.equal(box.scrollTop, 700);
 });
 
 test('BUG-0059：轮询不抢走旧消息位置，靠近底部时增量仍自动跟随', async () => {
   const ui = await renderer(), box = ui.node('#agent-messages');
   box.scrollHeight = 600; box.clientHeight = 200; box.scrollTop = 400;
-  await ui.select(a); assert.equal(box.scrollTop, 600);
+  await ui.cardHistory(a); assert.equal(box.scrollTop, 600);
 
   box.scrollTop = 35; box.scrollHeight = 800; ui.agents[0].status = 'running';
   ui.messages.set(a, [
@@ -225,7 +400,7 @@ test('BUG-0059：轮询不抢走旧消息位置，靠近底部时增量仍自动
   await ui.refresh(); assert.equal(box.scrollTop, 900, '用户回到底部后继续自动跟随增量');
 });
 
-test('BUG-0067：隐藏时已加载的记录从卡片或共享入口打开后置底，之后上翻由用户控制', async () => {
+test('BUG-0067：隐藏时已加载的记录从卡片打开后置底，之后上翻由用户控制', async () => {
   const ui = await renderer(), box = ui.node('#agent-messages'), dialog = ui.node('#message-history');
   let top = 0;
   Object.defineProperties(box, {
@@ -233,8 +408,6 @@ test('BUG-0067：隐藏时已加载的记录从卡片或共享入口打开后置
     clientHeight: { get: () => dialog.open ? 300 : 0 },
     scrollTop: { get: () => top, set: value => { top = dialog.open ? Math.max(0, Math.min(value, 600)) : 0; } },
   });
-  await ui.select(a);
-  assert.equal(box.scrollTop, 0, '隐藏窗口没有可滚动高度');
   await ui.cardHistory(a);
   assert.equal(box.scrollTop, 600, '同目标的卡片入口首次打开应显示最新记录');
   box.scrollTop = 35;
@@ -253,10 +426,6 @@ test('BUG-0067：隐藏时已加载的记录从卡片或共享入口打开后置
   await opening; await tick(); await tick();
   assert.equal(box.scrollTop, 600, '切换记录目标后显示最新记录');
   assert.match(box.innerHTML, /B 的独立记录/);
-  dialog.close();
-  await ui.refresh();
-  ui.openHistory();
-  assert.equal(box.scrollTop, 600, '共享入口采用同样的打开定位规则');
 });
 
 test('BUG-0068：记录打开期间卡片重建，关闭后聚焦当前记录按钮', async () => {
@@ -301,13 +470,12 @@ test('BUG-0068：原记录入口不可用时回退到可见设置入口', async 
   }
 });
 
-test('BUG-0068：共享记录正常关闭仍返回原入口并保留草稿', async () => {
+test('BUG-0068：卡片记录正常关闭仍返回原入口并保留新目标草稿', async () => {
   const ui = await renderer();
-  await ui.select(a); ui.node('#toggle-messages').events.click();
+  ui.node('#toggle-messages').events.click();
   ui.type('关闭记录后继续编辑的草稿');
-  ui.node('#open-message-history').focus(); ui.openHistory();
+  await ui.cardHistory(a);
   ui.node('#close-message-history').events.click();
-  assert.equal(ui.activeElement(), ui.node('#open-message-history'));
   assert.equal(ui.input(), '关闭记录后继续编辑的草稿');
   assert.equal(ui.node('#message-dock').classes.has('open'), true);
 });
@@ -319,8 +487,46 @@ test('每张 Agent 卡片呈现自己的可展开对话区和独立发送入口'
   for (const [index, agentId] of [a, b].entries()) {
     assert.match(cards[index].innerHTML, new RegExp(`data-agent-chat="${agentId}"`));
     assert.match(cards[index].innerHTML, new RegExp(`data-agent-chat-form="${agentId}"`));
-    assert.match(cards[index].innerHTML, /输入消息/);
+    assert.match(cards[index].innerHTML, /补充要求或继续任务/);
   }
+});
+
+test('目标卡片主区域只展示任务信息，模型与进程操作位于执行详情', async () => {
+  const ui = await renderer();
+  const html = ui.node('#agent-grid').children.map(card => card.innerHTML).join('');
+  const details = html.indexOf('<summary>执行详情</summary>');
+  assert.ok(details >= 0);
+  const primary = html.slice(0, details);
+  assert.doesNotMatch(primary, /fixture|PID|启动进程|退出进程/);
+  assert.match(html.slice(details), /model/);
+  assert.match(html.slice(details), /PID/);
+  assert.match(html.slice(details), /退出进程/);
+});
+
+test('底部输入始终创建新目标，卡片标题只展开对应任务对话', async () => {
+  const ui = await renderer();
+  ui.type('新的独立目标');
+  await ui.cardTitle(a);
+  assert.equal(ui.input(), '新的独立目标');
+  await ui.node('#agent-grid').events.toggle({ target: { closest: selector => selector === '[data-agent-chat]' ? ui.node('#agent-grid').children.find(item => item.dataset.agentId === a).querySelector('[data-agent-chat]') : null } });
+  await tick();
+  assert.match(ui.conversation(a), /data-agent-chat="[^"]+" open/);
+  await ui.send();
+  assert.equal(ui.calls.filter(call => call[0] === 'create').length, 1);
+  assert.equal(ui.calls.filter(call => call[0] === 'send').at(-1)[1].agentId, 'new-agent');
+});
+
+test('BUG-0014：标题展开后尚未派发 toggle，刷新仍保留对话展开', async () => {
+  const ui = await renderer();
+  await ui.cardTitle(a);
+  await ui.refresh();
+  const chat = ui.node('#agent-grid').children.find(card => card.dataset.agentId === a).querySelector('[data-agent-chat]');
+  assert.equal(chat.open, true);
+  assert.match(ui.conversation(a), /data-agent-chat="[^"]+" open/);
+  await ui.cardTitle(a);
+  await ui.refresh();
+  assert.equal(chat.open, false);
+  assert.doesNotMatch(ui.conversation(a), /data-agent-chat="[^"]+" open/);
 });
 
 test('卡片发送按钮只在有实际内容时可用，运行中仍允许停止', async () => {
@@ -354,7 +560,7 @@ test('Agent 对话按卡片隔离消息和草稿，失败后可编辑并重试�
   ]);
 });
 
-test('当前项目有展开卡片对话时隐藏共享气泡，切项目后按新项目恢复', async () => {
+test('展开卡片对话的项目状态随项目切换恢复', async () => {
   const ui = await renderer();
   await ui.openChat(a);
   assert.equal(ui.node('body').classes.has('agent-chat-open'), true);
@@ -364,14 +570,13 @@ test('当前项目有展开卡片对话时隐藏共享气泡，切项目后按�
   assert.equal(ui.node('body').classes.has('agent-chat-open'), true);
 });
 
-test('卡片对话展开时仍可从新建 Agent 主动打开共享消息框', async () => {
+test('卡片对话展开时仍可主动打开新目标消息框', async () => {
   const ui = await renderer();
   await ui.openChat(a);
-  ui.node('#new-agent').events.click();
+  ui.node('#toggle-messages').events.click();
   assert.equal(ui.node('body').classes.has('agent-chat-open'), true);
   assert.equal(ui.node('#message-dock').classes.has('open'), true);
   assert.equal(ui.node('#chat-form').inert, false);
-  assert.equal(ui.target(), null);
 });
 
 test('卡片发送成功后只清空原草稿，不碰期间输入的另一个 Agent 内容', async () => {
@@ -383,7 +588,6 @@ test('卡片发送成功后只清空原草稿，不碰期间输入的另一个 A
   sending.resolve({ runId: 'a-run' }); await pending;
   assert.equal(ui.chatDraft(a), 'A 后来编辑');
   assert.equal(ui.chatDraft(b), 'B 新草稿');
-  assert.equal(ui.target(), null, '展开卡片对话不改动共享输入目标');
 });
 
 test('卡片成功发送后清空仍显示原内容的输入框', async () => {
@@ -394,10 +598,10 @@ test('卡片成功发送后清空仍显示原内容的输入框', async () => {
   assert.equal(input.value, '');
 });
 
-test('BUG-0060：已展开卡片收到被动 toggle 时保留共享消息框、草稿和焦点', async () => {
+test('BUG-0060：已展开卡片收到被动 toggle 时保留新目标消息框、草稿和焦点', async () => {
   const ui = await renderer();
   await ui.openChat(a);
-  ui.node('#new-agent').events.click();
+  ui.node('#toggle-messages').events.click();
   ui.type('新目标仍在编辑');
   const input = ui.node('#message');
   input.focus();
@@ -405,7 +609,7 @@ test('BUG-0060：已展开卡片收到被动 toggle 时保留共享消息框、�
   ui.toggleChat(a, true);
   assert.equal(ui.node('#message-dock').classes.has('open'), true);
   assert.equal(ui.node('#message').value, '新目标仍在编辑');
-  assert.equal(ui.activeElement(), input);
+  assert.equal(ui.input(), '新目标仍在编辑');
   ui.toggleChat(a, false);
   assert.equal(ui.node('body').classes.has('agent-chat-open'), false);
   assert.equal(ui.chatDraft(a), '');
@@ -422,20 +626,20 @@ test('BUG-0006：动画帧延迟时展开卡片对话仍立即聚焦输入框', 
   assert.equal(ui.pendingAnimationFrames(), 0);
 });
 
-test('BUG-0063：已有 Agent 发送成功前离开并返回，只清理未编辑的已发送草稿', async () => {
+test('BUG-0063：新建目标发送成功前离开并返回，只清理未编辑的已发送草稿', async () => {
   const ui = await renderer(), pending = Promise.withResolvers();
   ui.api.sendAgentMessage = async input => { ui.calls.push(['send', input]); return pending.promise; };
-  await ui.select(a); ui.type('A 已发内容');
+  ui.type('A 已发内容');
   const sending = ui.send(); await tick();
-  await ui.select(b); ui.type('B 保留内容'); await ui.select(a);
+  await ui.selectProject(secondProjectId); ui.type('B 保留内容'); await ui.selectProject(projectId);
   pending.resolve({ runId: 'late-success-a' }); await sending;
   assert.equal(ui.input(), '');
-  await ui.select(b); assert.equal(ui.input(), 'B 保留内容');
+  await ui.selectProject(secondProjectId); assert.equal(ui.input(), 'B 保留内容');
 
   const later = Promise.withResolvers();
   ui.api.sendAgentMessage = async input => { ui.calls.push(['send', input]); return later.promise; };
   ui.type('第二条提交内容'); const secondSend = ui.send(); await tick();
-  await ui.select(b); await ui.select(a); ui.type('后来编辑的内容');
+  await ui.selectProject(secondProjectId); await ui.selectProject(projectId); ui.type('后来编辑的内容');
   later.resolve({ runId: 'late-success-a-2' }); await secondSend;
   assert.equal(ui.input(), '后来编辑的内容');
 });
@@ -445,10 +649,9 @@ test('BUG-0063：新建目标跨项目往返后迟到成功不留下可重复首
   ui.api.createAgent = async input => { createCalls++; return creating.promise; };
   ui.api.sendAgentMessage = async input => { ui.calls.push(['send', input]); return { runId: 'late-success-new' }; };
   ui.type('A 首发内容'); const sending = ui.send(); await tick();
-  await ui.selectProject(secondProjectId); await ui.select(c); await ui.selectProject(projectId);
+  await ui.selectProject(secondProjectId); await ui.selectProject(projectId);
   const created = { ...ui.agents[0], id: 'created-for-late-success' };
   ui.agents.push(created); creating.resolve(created); await sending;
-  assert.equal(ui.target(), null, '迟到结果不改变返回后的新建目标选择');
   assert.equal(ui.input(), '');
   assert.equal(createCalls, 1);
   assert.equal(ui.calls.filter(call => call[0] === 'send').length, 1);

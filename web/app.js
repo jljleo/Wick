@@ -19,6 +19,8 @@ let providerConnecting = false;
 let providerAutoOpenedAuthUrl = '';
 let settingsReturnFocus = null;
 let historyReturnFocus = null;
+let historyTarget = null;
+let historyVersion = 0;
 
 let projects = [];
 let current = null; // ProjectDetail | null
@@ -26,7 +28,6 @@ let selected = null;
 let selectionVersion = 0;
 let eventCursor = 0;
 let agentDetail = null;
-const targets = new Map();
 const streams = new Map();
 const pendingSends = new Set();
 const pendingAgentSends = new Set();
@@ -65,29 +66,17 @@ if (uiSettings.restoreLastProject) {
 
 function toast(text) { $('#toast').textContent = text; $('#toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => { $('#toast').hidden = true; }, 6500); }
 function time(at) { return new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }); }
-function targetId() { return targets.get(selected) ?? null; }
-function targetAgent() { return current?.agents?.find(agent => agent.id === targetId()) ?? null; }
-function draftKey(project = selected, agent = targetId()) { return `${project ?? ''}/${agent ?? 'new'}`; }
+function draftKey(project = selected, agent = null) { return `${project ?? ''}/${agent ?? 'new'}`; }
 function agentConversationKey(project, agent) { return `${draftKey(project, agent)}/conversation`; }
 function projectHasOpenAgentChat(project = selected) { return !!project && [...openAgentChats].some(key => key.startsWith(`${project}/`)); }
 function syncAgentChatDock() { document.body.classList.toggle('agent-chat-open', projectHasOpenAgentChat()); }
 function agentSendPending(project, agent) { const key = draftKey(project, agent); return pendingSends.has(key) || pendingAgentSends.has(key); }
-function busy() { return targetAgent()?.status === 'running' || targetAgent()?.status === 'stopping'; }
-function activeModel() { return targetAgent()?.model ?? modelState?.settings.agent; }
+function activeModel() { return modelState?.settings.agent; }
 function forgetProjectDrafts(id) {
   const prefix = `${id}/`;
   for (const key of drafts.keys()) if (key.startsWith(prefix)) drafts.delete(key);
   for (const map of [agentChatDetails, agentChatErrors, agentChatLoadVersions]) for (const key of map.keys()) if (key.startsWith(prefix)) map.delete(key);
   for (const set of [openAgentChats, loadingAgentChats, forceAgentChatLatest, pendingAgentSends]) for (const key of set) if (key.startsWith(prefix)) set.delete(key);
-}
-function selectAgent(id, open = true) {
-  if (id !== targetId()) {
-    queueDraft(); targets.set(selected, id); selectionVersion++; agentDetail = null; restoreDraft();
-    $('#model-popover').hidden = true; $('#thinking-popover').hidden = true;
-    $('#model-trigger').setAttribute('aria-expanded', 'false'); $('#thinking-trigger').setAttribute('aria-expanded', 'false');
-    render(); void refresh();
-  }
-  if (open && !projectHasOpenAgentChat()) setMessagesOpen(true);
 }
 function modelReady() {
   if (!modelState) return false;
@@ -148,7 +137,7 @@ $('#project-menu').addEventListener('click', async event => {
     try {
       await window.goallead.deleteProject({ id: deletedId });
       if (selected === deletedId) selectProject(projects.find(p => p.id !== deletedId)?.id ?? null);
-      forgetProjectDrafts(deletedId); targets.delete(deletedId);
+      forgetProjectDrafts(deletedId);
       await refresh();
     } catch (error) { toast(error.message); }
     return;
@@ -177,6 +166,8 @@ function selectProject(id) {
   selected = id;
   selectionVersion++;
   current = null; agentDetail = null; eventCursor = 0; streams.clear(); signature = '';
+  historyTarget = null;
+  if ($('#message-history').open) $('#message-history').close();
   rememberSelected();
   restoreDraft();
   render();
@@ -189,13 +180,12 @@ function setMessagesOpen(open) {
   $('#message-dock').classList.toggle('open', open);
   $('#chat-form').inert = !open;
   $('#chat-form').setAttribute('aria-hidden', String(!open));
-  $('#toggle-messages').hidden = open;
+  $('#toggle-messages').setAttribute('aria-label', open ? '收起消息框' : '创建目标');
   $('#toggle-messages').setAttribute('aria-expanded', String(open));
   if (open) requestAnimationFrame(() => {
-    if (messagesOpen) ($('#message').disabled ? $('#close-composer') : $('#message')).focus();
+    if (messagesOpen) ($('#message').disabled ? $('#model-trigger') : $('#message')).focus();
   });
   else {
-    setAgentTargetOpen(false);
     $('#model-popover').hidden = true;
     $('#model-trigger').setAttribute('aria-expanded', 'false');
     $('#thinking-popover').hidden = true;
@@ -204,7 +194,10 @@ function setMessagesOpen(open) {
   }
 }
 $('#toggle-messages').addEventListener('click', () => setMessagesOpen(!messagesOpen));
-$('#close-composer').addEventListener('click', () => setMessagesOpen(false));
+document.addEventListener('pointerdown', event => {
+  if (!messagesOpen || event.target.closest('#message-dock, #model-popover, #thinking-popover, dialog[open]')) return;
+  setMessagesOpen(false);
+});
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || !messagesOpen || document.querySelector('dialog[open]')) return;
   event.preventDefault();
@@ -218,15 +211,16 @@ document.addEventListener('keydown', event => {
     $('#thinking-trigger').focus();
   } else setMessagesOpen(false);
 });
-function openMessageHistory(returnFocus) {
+function openMessageHistory(projectId, agentId, returnFocus) {
   const history = $('#message-history');
-  const card = returnFocus.closest('[data-agent-id]');
-  historyReturnFocus = { element: returnFocus, projectId: card?.dataset.projectId, agentId: card?.dataset.agentId };
+  historyReturnFocus = { element: returnFocus, projectId, agentId };
+  historyTarget = { projectId, agentId };
+  historyVersion++;
+  agentDetail = null;
   history.showModal();
-  forceLatestForTarget = draftKey();
+  forceLatestForTarget = draftKey(projectId, agentId);
   renderMessages();
 }
-$('#open-message-history').addEventListener('click', () => openMessageHistory($('#open-message-history')));
 $('#close-message-history').addEventListener('click', () => $('#message-history').close());
 $('#message-history').addEventListener('close', () => {
   const origin = historyReturnFocus;
@@ -234,28 +228,30 @@ $('#message-history').addEventListener('close', () => {
   const trigger = origin?.agentId
     ? [...$('#agent-grid').children].find(card => card.dataset.projectId === origin.projectId && card.dataset.agentId === origin.agentId)?.querySelector('[data-agent-action="history"]')
     : origin?.element;
-  const target = [trigger, messagesOpen ? $('#open-message-history') : $('#toggle-messages'), $('#open-settings')]
+  const target = [trigger, $('#toggle-messages'), $('#open-settings')]
     .find(element => element?.isConnected && !element.disabled && element.getClientRects().length);
   target?.focus();
 });
 
-/* ---------- 当前 Agent 的消息记录 ---------- */
+/* ---------- 卡片消息记录 ---------- */
 function renderMessages() {
   const container = $('#agent-messages');
   const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
-  const selectedTargetKey = draftKey();
+  const agent = historyTarget && current?.id === historyTarget.projectId
+    ? current.agents.find(item => item.id === historyTarget.agentId) : null;
+  const selectedTargetKey = historyTarget ? draftKey(historyTarget.projectId, historyTarget.agentId) : null;
   if (messagesTargetKey !== selectedTargetKey) {
     messagesTargetKey = selectedTargetKey;
-    forceLatestForTarget = targetId() ? selectedTargetKey : null;
+    forceLatestForTarget = selectedTargetKey;
   }
-  const messages = agentDetail?.agent.id === targetId() ? agentDetail.messages : [];
-  $('#message-history-title').textContent = targetAgent() ? `${targetAgent().title} · 消息记录` : '消息记录';
-  const stream = streams.get(targetId());
-  const streamingText = stream && stream.runId === targetAgent()?.lastRunId ? stream.text : '';
+  const messages = agent && agentDetail?.agent.id === agent.id ? agentDetail.messages : [];
+  $('#message-history-title').textContent = agent ? `${agent.title} · 消息记录` : '消息记录';
+  const stream = streams.get(historyTarget?.agentId);
+  const streamingText = stream && stream.runId === agent?.lastRunId ? stream.text : '';
   const items = messages.map(message =>
     `<article class="message ${message.role}"><div class="text-block">${format(message.text)}</div><div class="message-meta"><time>${time(message.at)}</time></div></article>`
   );
-  if (busy()) {
+  if (agentBusy(agent)) {
     items.push(streamingText
       ? `<article class="message assistant streaming"><div class="text-block">${format(streamingText)}</div></article>`
       : '<article class="message assistant typing"><div class="text-block"><span class="typing-dots"><i></i><i></i><i></i></span></div></article>');
@@ -264,11 +260,11 @@ function renderMessages() {
   if (container.innerHTML !== html) container.innerHTML = html;
   if (nearBottom || forceLatestForTarget === selectedTargetKey) {
     container.scrollTop = container.scrollHeight;
-    if (forceLatestForTarget === selectedTargetKey && (!targetId() || agentDetail?.agent.id === targetId())) forceLatestForTarget = null;
+    if (forceLatestForTarget === selectedTargetKey && agentDetail?.agent.id === agent?.id) forceLatestForTarget = null;
   }
 }
 
-/* ---------- 平级 Agent：状态来自进程运行时 ---------- */
+/* ---------- 目标卡片：状态来自后台执行身份 ---------- */
 const statusLabels = { exited: '已退出', starting: '启动中', idle: '空闲', running: '运行中', stopping: '停止中', failed: '失败', interrupted: '已中断' };
 const exitLabels = { manual: '手动退出', idle: '空闲自动退出', shutdown: '应用关闭', crash: '进程异常退出' };
 function agentCard(agent) {
@@ -276,11 +272,10 @@ function agentCard(agent) {
   const changing = pendingActions.has(agent.id) || ['starting', 'stopping'].includes(agent.status);
   const model = agent.model;
   return `<header class="agent-card-header"><button type="button" class="agent-name" data-agent-action="message" title="${escape(agent.title)}">${escape(agent.title)}</button><span class="agent-status" data-state="${escape(agent.status)}">${statusLabels[agent.status] ?? escape(agent.status)}</span></header>
-    <div class="agent-model" title="${escape(model.provider)} / ${escape(model.model)}">${escape(model.model)} <span>· ${escape(thinkingLabels[model.thinkingLevel] ?? model.thinkingLevel)}</span></div>
     <p class="agent-action">${escape(agent.action || '尚未启动')}</p>
     ${agent.error ? `<p class="agent-error" role="status">${escape(agent.error)}</p>` : ''}
-    ${agent.pid || agent.exitReason ? `<div class="agent-process">${agent.pid ? `<span>PID ${agent.pid}</span>` : `<span>${exitLabels[agent.exitReason]}</span>`}</div>` : ''}
-    <footer class="agent-card-footer"><button type="button" class="text-button" data-agent-action="history">消息记录</button><div>${agent.status === 'running' ? '<button type="button" class="text-button" data-agent-action="cancel">停止本次请求</button>' : ''}<button type="button" class="text-button" data-agent-action="${active ? 'exit' : 'start'}" ${changing ? 'disabled' : ''}>${active ? '退出进程' : '启动进程'}</button></div></footer>
+    <footer class="agent-card-footer"><button type="button" class="text-button" data-agent-action="history">消息记录</button>${agent.status === 'running' ? '<button type="button" class="text-button" data-agent-action="cancel">停止本次请求</button>' : ''}</footer>
+    <details class="agent-execution"><summary>执行详情</summary><div class="agent-execution-content"><div class="agent-model" title="${escape(model.provider)} / ${escape(model.model)}">模型：${escape(model.model)} <span>· ${escape(thinkingLabels[model.thinkingLevel] ?? model.thinkingLevel)}</span></div>${agent.pid || agent.exitReason ? `<div class="agent-process">${agent.pid ? `<span>PID ${agent.pid}</span>` : `<span>${exitLabels[agent.exitReason]}</span>`}</div>` : ''}<button type="button" class="text-button" data-agent-action="${active ? 'exit' : 'start'}" ${changing ? 'disabled' : ''}>${active ? '退出进程' : '启动进程'}</button></div></details>
     ${agentConversation(agent)}`;
 }
 function agentBusy(agent) { return agent?.status === 'running' || agent?.status === 'stopping'; }
@@ -295,9 +290,8 @@ function renderAgents() {
   if (grid.dataset.projectId !== (current?.id ?? '')) { grid.innerHTML = ''; grid.dataset.projectId = current?.id ?? ''; }
   empty.hidden = !!agents.length;
   grid.hidden = !agents.length;
-  $('#new-agent').disabled = !current;
   if (!agents.length) {
-    const html = current ? '<div><strong>还没有 Agent</strong><span>选择“新建”开始。</span></div>' : '<div><strong>尚未选择项目</strong><span>从上方选择或添加本机项目。</span></div>';
+    const html = current ? '<div><strong>你想完成什么？</strong><span>从下方输入一个目标开始。</span></div>' : '<div><strong>尚未选择项目</strong><span>从上方选择或添加本机项目。</span></div>';
     if (empty.innerHTML !== html) empty.innerHTML = html;
   }
   const known = new Map([...grid.children].map(card => [card.dataset.agentId, card]));
@@ -306,7 +300,7 @@ function renderAgents() {
     if (!card) { card = document.createElement('article'); card.className = 'agent-card'; card.dataset.agentId = agent.id; grid.append(card); }
     known.delete(agent.id);
     card.dataset.projectId = current.id;
-    card.classList.toggle('selected', agent.id === targetId());
+    card.classList.toggle('selected', openAgentChats.has(agentConversationKey(current.id, agent.id)));
     const cardSignature = JSON.stringify([agent, pendingActions.has(agent.id)]);
     if (card.dataset.signature === cardSignature) { renderAgentConversation(card, agent); continue; }
     const oldConversation = card.querySelector('[data-agent-chat]');
@@ -326,8 +320,12 @@ function renderAgents() {
     } : null;
     if (oldInput && drafts.get(agentConversationKey(current.id, agent.id))?.text !== oldInput.value) setAgentConversationDraft(current.id, agent.id, oldInput.value);
     const focusedAction = card.contains(document.activeElement) ? document.activeElement.dataset.agentAction : null;
+    const executionFocused = card.querySelector('.agent-execution > summary') === document.activeElement;
+    const executionOpen = card.querySelector('.agent-execution')?.open ?? false;
     card.innerHTML = agentCard(agent); card.dataset.signature = cardSignature;
+    if (executionOpen) card.querySelector('.agent-execution').open = true;
     if (focusedAction) (card.querySelector(`[data-agent-action="${focusedAction}"]:not(:disabled)`) ?? card.querySelector('.agent-name'))?.focus({ preventScroll: true });
+    else if (executionFocused) card.querySelector('.agent-execution > summary')?.focus({ preventScroll: true });
     renderAgentConversation(card, agent, chatSnapshot);
     if (chatSnapshot?.focus) {
       const selector = chatSnapshot.focus === 'input' ? '[data-agent-chat-input]' : chatSnapshot.focus === 'summary' ? '[data-agent-chat] > summary' : 'button[type="submit"]';
@@ -339,61 +337,8 @@ function renderAgents() {
     }
   }
   for (const card of known.values()) card.remove();
-  const selectedTarget = targetId();
-  const choices = JSON.stringify([agents.map(agent => [agent.id, agent.title]), selectedTarget]);
-  if (renderAgents.choices !== choices) {
-    renderAgents.choices = choices;
-    $('#agent-target-menu').innerHTML = '<button type="button" role="option" aria-selected="' + !selectedTarget + '" data-agent-target="">新建 Agent</button>' + agents.map(agent =>
-      `<button type="button" role="option" aria-selected="${agent.id === selectedTarget}" data-agent-target="${escape(agent.id)}">${escape(agent.title)}</button>`
-    ).join('');
-    $('#agent-target-name').textContent = targetAgent()?.title ?? '新建 Agent';
-  }
-  $('#agent-target-trigger').disabled = !current;
   syncAgentChatDock();
 }
-function setAgentTargetOpen(open) {
-  const menu = $('#agent-target-menu');
-  if (!open) {
-    if (menu.matches(':popover-open')) menu.hidePopover();
-    $('#agent-target-trigger').setAttribute('aria-expanded', 'false');
-    return;
-  }
-  if (!current) return;
-  const anchor = $('#agent-target-trigger').getBoundingClientRect();
-  menu.showPopover();
-  const top = anchor.bottom + 6 + menu.offsetHeight <= innerHeight - 8 ? anchor.bottom + 6 : anchor.top - menu.offsetHeight - 6;
-  menu.style.left = Math.max(8, Math.min(anchor.left, innerWidth - 288)) + 'px';
-  menu.style.top = Math.max(8, top) + 'px';
-  $('#agent-target-trigger').setAttribute('aria-expanded', 'true');
-  (menu.querySelector('[aria-selected="true"]') ?? menu.querySelector('button'))?.focus();
-}
-$('#agent-target-trigger').addEventListener('click', () => setAgentTargetOpen(!$('#agent-target-menu').matches(':popover-open')));
-$('#agent-target-trigger').addEventListener('keydown', event => {
-  if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
-  event.preventDefault(); setAgentTargetOpen(true);
-});
-$('#agent-target-menu').addEventListener('toggle', event => {
-  $('#agent-target-trigger').setAttribute('aria-expanded', String(event.newState === 'open'));
-});
-window.addEventListener('resize', () => setAgentTargetOpen(false));
-$('#agent-target-menu').addEventListener('click', event => {
-  const option = event.target.closest('[data-agent-target]');
-  if (!option) return;
-  setAgentTargetOpen(false);
-  selectAgent(option.dataset.agentTarget || null, false);
-  $('#agent-target-trigger').focus();
-});
-$('#agent-target-menu').addEventListener('keydown', event => {
-  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setAgentTargetOpen(false); $('#agent-target-trigger').focus(); return; }
-  if (event.key === 'Tab') { setAgentTargetOpen(false); $('#agent-target-trigger').focus(); return; }
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-  event.preventDefault();
-  const options = [...$('#agent-target-menu').querySelectorAll('button')];
-  const index = options.indexOf(document.activeElement);
-  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length;
-  options[next]?.focus();
-});
-$('#new-agent').addEventListener('click', () => { selectAgent(null, false); setMessagesOpen(true); });
 $('#agent-grid').addEventListener('toggle', event => {
   const conversation = event.target.closest('[data-agent-chat]');
   if (!conversation) return;
@@ -426,9 +371,15 @@ $('#agent-grid').addEventListener('click', async event => {
   if (!button || button.disabled || !current) return;
   const id = button.closest('[data-agent-id]').dataset.agentId;
   const action = button.dataset.agentAction;
-  if (action === 'message' || action === 'history') {
-    selectAgent(id, action === 'message');
-    if (action === 'history') { openMessageHistory(button); await refresh(); }
+  if (action === 'message') {
+    const conversation = button.closest('[data-agent-id]').querySelector('[data-agent-chat]');
+    conversation.open = !conversation.open;
+    handleAgentConversationToggle(agentConversationKey(current.id, id), conversation.open, current.id, id);
+    if (conversation.open) conversation.querySelector('[data-agent-chat-input]')?.focus({ preventScroll: true });
+    return;
+  }
+  if (action === 'history') {
+    openMessageHistory(current.id, id, button); await refresh();
     return;
   }
   const project = current.id;
@@ -445,24 +396,17 @@ $('#agent-grid').addEventListener('click', async event => {
 /* ---------- 渲染 ---------- */
 function syncSendButton() {
   const ready = !!current && modelReady() && !modelState?.configurationLocked && modelState?.auth.state !== 'running';
-  $('#send').disabled = busy() ? false : !ready || submitting || !$('#message').value.trim();
+  $('#send').disabled = !ready || submitting || !$('#message').value.trim();
 }
 function render() {
   renderSwitcher();
   renderMessages();
   renderAgents();
-  submitting = pendingSends.has(draftKey()) || pendingAgentSends.has(draftKey());
+  const retryAgentId = drafts.get(draftKey())?.agentId;
+  submitting = agentSendPending(selected, null) || !!retryAgentId && agentSendPending(selected, retryAgentId);
   $('#message').disabled = !current;
-  const sendBusy = busy();
-  if (sendBusy !== render.lastBusy) {
-    render.lastBusy = sendBusy;
-    $('#send').classList.toggle('stopping', sendBusy);
-    $('#send').innerHTML = sendBusy ? '停止' : '发送 ' + icon('arrowUpRight');
-  }
   syncSendButton();
-  $('#toggle-messages').classList.toggle('has-activity', sendBusy);
-  $('#model-trigger').disabled = !!targetId() || !!modelState?.configurationLocked;
-  $('#open-message-history').disabled = !targetId();
+  $('#model-trigger').disabled = !!modelState?.configurationLocked;
   if (modelState) renderModelSelector(modelState);
 }
 
@@ -482,21 +426,17 @@ $('#chat-form').addEventListener('submit', async event => {
   event.preventDefault();
   const text = $('#message').value.trim();
   if (!current) return;
-  if (busy()) {
-    try { await window.goallead.cancelAgentRun({ id: current.id, agentId: targetId() }); } catch (error) { toast(error.message); }
-    return;
-  }
   if (!text || $('#send').disabled) return;
   const submittedProject = current.id;
-  let submittedTarget = targetId(), submittedVersion = selectionVersion;
   const submittedKey = draftKey();
   let key = submittedKey;
+  let pendingAgentKey = null;
   queueDraft();
   const submittedDraft = drafts.get(key);
   pendingSends.add(key); render();
   try {
     let created = null;
-    let agentId = submittedTarget ?? submittedDraft?.agentId ?? null;
+    let agentId = submittedDraft?.agentId ?? null;
     if (!agentId) {
       created = await window.goallead.createAgent({ id: submittedProject, title: text.split('\n')[0].slice(0, 80) });
       agentId = created.id;
@@ -505,29 +445,27 @@ $('#chat-form').addEventListener('submit', async event => {
       const latestDraft = drafts.get(submittedKey);
       if (latestDraft) latestDraft.agentId = agentId;
     }
-    // Only update foreground selection when this send still owns that selection.
-    if (!submittedTarget && agentId && selected === submittedProject && targetId() === submittedTarget && selectionVersion === submittedVersion) {
-      const nextKey = draftKey(submittedProject, agentId);
-      const currentDraft = drafts.get(submittedKey) ?? submittedDraft;
-      if (currentDraft) drafts.set(nextKey, currentDraft);
-      drafts.delete(submittedKey); pendingSends.delete(key); key = nextKey; pendingSends.add(key);
-      targets.set(selected, agentId); submittedTarget = agentId; selectionVersion++; submittedVersion = selectionVersion;
-      const createdAgent = created ?? current?.agents?.find(agent => agent.id === agentId);
-      if (createdAgent && !current?.agents?.some(agent => agent.id === agentId)) current.agents = [...(current.agents ?? []), createdAgent];
-      agentDetail = null; render();
+    if (agentSendPending(submittedProject, agentId)) return;
+    // Keep the new-goal draft locked while sharing the identity lock with its card.
+    pendingAgentKey = draftKey(submittedProject, agentId);
+    pendingSends.add(pendingAgentKey);
+    if (created && current?.id === submittedProject && !current.agents.some(agent => agent.id === agentId)) {
+      current.agents = [...(current.agents ?? []), created];
     }
+    render();
     const result = await window.goallead.sendAgentMessage({ id: submittedProject, agentId, text });
     if (streams.get(agentId)?.runId !== result.runId) streams.set(agentId, { runId: result.runId, text: '' });
     if (drafts.get(key) === submittedDraft) {
       drafts.delete(key);
       if (selected === submittedProject && draftKey() === key && $('#message').value === submittedDraft.text) $('#message').value = '';
-      if (selected === submittedProject && targetId() === submittedTarget && selectionVersion === submittedVersion) {
-        restoreDraft(); setMessagesOpen(false);
-      }
+      if (selected === submittedProject && draftKey() === key && messagesOpen) setMessagesOpen(false);
+    } else {
+      const latestDraft = drafts.get(key);
+      if (latestDraft?.agentId === agentId) delete latestDraft.agentId;
     }
     await refresh();
   } catch (error) { toast(error.message); }
-  finally { pendingSends.delete(key); render(); }
+  finally { pendingSends.delete(key); if (pendingAgentKey) pendingSends.delete(pendingAgentKey); render(); }
 });
 $('#message').addEventListener('keydown', event => {
   if (shouldSendOnKeydown(event, uiSettings.sendShortcut)) { event.preventDefault(); $('#chat-form').requestSubmit(); }
@@ -642,18 +580,18 @@ function renderModelSelector(state) {
   const provider = state.catalog.find(item => item.id === selection.provider);
   const selectedModel = provider?.models.find(model => model.id === selection.model);
   $('#model-trigger-label').textContent = usable && selectedModel ? selectedModel.name : selection.model ? `不可用 · ${selectedModel?.name ?? selection.model}` : '选择模型';
-  $('#model-trigger').title = targetId() ? '此 Agent 使用创建时的模型配置' : usable && selectedModel ? `${provider.name} · ${selectedModel.id}` : '新建 Agent 使用的默认模型';
+  $('#model-trigger').title = usable && selectedModel ? `${provider.name} · ${selectedModel.id}` : '新目标使用的默认模型';
   const groups = state.catalog.filter(p => p.configured).map(p => ({
     provider: p,
     models: p.models.filter(model => `${p.name} ${model.name} ${model.id}`.toLocaleLowerCase().includes(query)),
   })).filter(group => group.models.length);
   const currentKey = modelKey(selection.provider, selection.model);
-  const nextListSignature = JSON.stringify([groups, currentKey, state.configurationLocked, targetId(), busy(), query]);
+  const nextListSignature = JSON.stringify([groups, currentKey, state.configurationLocked, query]);
   if (modelListSignature !== nextListSignature) {
     modelListSignature = nextListSignature;
     $('#model-list').innerHTML = groups.length ? groups.map(({ provider, models }) => `<section class="model-group"><h3>${escape(provider.name)}</h3>${models.map(model => {
       const selected = modelKey(provider.id, model.id) === currentKey;
-      return `<button class="model-option ${selected ? 'selected' : ''}" type="button" role="option" aria-selected="${selected}" title="${escape(model.id)}" data-provider="${escape(provider.id)}" data-model="${escape(model.id)}" ${state.configurationLocked || !!targetId() || busy() ? 'disabled' : ''}><span class="model-option-name">${escape(model.name)}</span><span class="model-check">${selected ? '✓' : ''}</span></button>`;
+      return `<button class="model-option ${selected ? 'selected' : ''}" type="button" role="option" aria-selected="${selected}" title="${escape(model.id)}" data-provider="${escape(provider.id)}" data-model="${escape(model.id)}" ${state.configurationLocked ? 'disabled' : ''}><span class="model-option-name">${escape(model.name)}</span><span class="model-check">${selected ? '✓' : ''}</span></button>`;
     }).join('')}</section>`).join('') : `<div class="model-empty">${query ? '没有匹配的模型' : '还没有已连接的模型'}${!query ? '<button type="button" id="connect-first-provider">连接供应商 ' + icon('arrowUpRight') + '</button>' : ''}</div>`;
   }
   renderThinkingSelector(state, selectedModel, selection.thinkingLevel);
@@ -662,12 +600,12 @@ function renderThinkingSelector(state, model, selectedLevel) {
   const levels = model?.thinkingLevels ?? [];
   const current = levels.includes(selectedLevel) ? selectedLevel : levels.includes('medium') ? 'medium' : levels[0] ?? 'off';
   $('#thinking-trigger-value').textContent = thinkingLabels[current];
-  $('#thinking-trigger').disabled = state.configurationLocked || !!targetId() || busy() || !model || levels.length <= 1;
-  $('#thinking-trigger').title = targetId() ? '此 Agent 使用创建时的思考等级' : !model ? '先选择默认模型' : levels.length <= 1 ? '当前模型不支持调整思考等级' : `思考等级：${thinkingLabels[current]}`;
-  const nextThinkingSignature = JSON.stringify([levels, current, state.configurationLocked, targetId(), busy()]);
+  $('#thinking-trigger').disabled = state.configurationLocked || !model || levels.length <= 1;
+  $('#thinking-trigger').title = !model ? '先选择默认模型' : levels.length <= 1 ? '当前模型不支持调整思考等级' : `思考等级：${thinkingLabels[current]}`;
+  const nextThinkingSignature = JSON.stringify([levels, current, state.configurationLocked]);
   if (thinkingListSignature !== nextThinkingSignature) {
     thinkingListSignature = nextThinkingSignature;
-    $('#thinking-list').innerHTML = levels.map(level => `<button class="thinking-option ${level === current ? 'selected' : ''}" type="button" role="option" aria-selected="${level === current}" data-thinking-level="${level}" ${state.configurationLocked || !!targetId() || busy() ? 'disabled' : ''}><span>${thinkingLabels[level]}</span><span>${level === current ? '✓' : ''}</span></button>`).join('');
+    $('#thinking-list').innerHTML = levels.map(level => `<button class="thinking-option ${level === current ? 'selected' : ''}" type="button" role="option" aria-selected="${level === current}" data-thinking-level="${level}" ${state.configurationLocked ? 'disabled' : ''}><span>${thinkingLabels[level]}</span><span>${level === current ? '✓' : ''}</span></button>`).join('');
   }
 }
 function maybeAutoOpenProviderAuth(state) {
@@ -861,7 +799,7 @@ for (const role of ['agent']) {
 $('#model-list').addEventListener('click', async event => {
   if (event.target.closest('#connect-first-provider')) { setModelPickerOpen(false); openSettings('providers'); return; }
   const option = event.target.closest('[data-provider]');
-  if (!option || !modelState || targetId() || modelState.configurationLocked) return;
+  if (!option || !modelState || modelState.configurationLocked) return;
   const provider = modelState.catalog.find(p => p.id === option.dataset.provider);
   const model = provider?.models.find(m => m.id === option.dataset.model);
   if (!provider?.configured || !model) return;
@@ -873,7 +811,7 @@ $('#model-list').addEventListener('click', async event => {
 });
 $('#thinking-list').addEventListener('click', async event => {
   const option = event.target.closest('[data-thinking-level]');
-  if (!option || !modelState || targetId() || modelState.configurationLocked) return;
+  if (!option || !modelState || modelState.configurationLocked) return;
   try { modelState = await window.goallead.selectModel({ ...modelState.settings, agent: { ...modelState.settings.agent, thinkingLevel: option.dataset.thinkingLevel } }); $('#thinking-popover').hidden = true; $('#thinking-trigger').setAttribute('aria-expanded', 'false'); render(); }
   catch (error) { toast(error.message); }
 });
@@ -904,15 +842,15 @@ async function refresh() {
     const [projectList, agentState] = await Promise.all([window.goallead.getProjects(), window.goallead.getAgentState()]);
     projects = projectList; modelState = agentState;
     if (selected && !projects.some(p => p.id === selected)) {
-      const removed = selected; selectProject(null); forgetProjectDrafts(removed); targets.delete(removed);
+      const removed = selected; selectProject(null); forgetProjectDrafts(removed);
     }
     if (!selected && projects.length) selectProject(projects[0].id);
     if (selected) {
-      const project = selected, version = selectionVersion, agentId = targetId();
+      const project = selected, version = selectionVersion, historyAtStart = historyTarget ? { ...historyTarget, version: historyVersion } : null;
       const detail = await window.goallead.getProject(project);
       if (selected !== project || selectionVersion !== version) { refreshAgain = true; return; }
       const [records, events] = await Promise.all([
-        agentId && detail.agents?.some(agent => agent.id === agentId) ? window.goallead.getAgentDetail({ id: project, agentId }) : null,
+        historyAtStart?.projectId === project && detail.agents?.some(agent => agent.id === historyAtStart.agentId) ? window.goallead.getAgentDetail({ id: project, agentId: historyAtStart.agentId }) : null,
         window.goallead.getEvents({ id: project, after: eventCursor }),
       ]);
       if (selected !== project || selectionVersion !== version) { refreshAgain = true; return; }
@@ -924,8 +862,8 @@ async function refresh() {
           stream.text += event.text;
         }
       }
-      current = detail; agentDetail = records;
-      if (agentId && !detail.agents?.some(agent => agent.id === agentId)) { targets.set(project, null); restoreDraft(); }
+      current = detail;
+      if (historyAtStart && historyVersion === historyAtStart.version && historyTarget?.projectId === historyAtStart.projectId && historyTarget?.agentId === historyAtStart.agentId) agentDetail = records;
     } else { current = null; agentDetail = null; }
     renderProviders(agentState); render();
     if (current) for (const key of openAgentChats) {
@@ -950,7 +888,7 @@ for (const placeholder of document.querySelectorAll('[data-icon]')) {
   placeholder.replaceWith(svg);
 }
 applyUiSettings(); render(); await refresh();
-setInterval(() => { if (!document.hidden || busy()) void refresh(); }, 1400);
+setInterval(() => { if (!document.hidden) void refresh(); }, 1400);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
 window.addEventListener('focus', () => { void refresh(); });
 

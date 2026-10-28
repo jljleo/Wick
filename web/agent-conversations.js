@@ -40,7 +40,7 @@ export function createAgentConversations(context) {
           <div class="agent-chat-messages" data-agent-chat-messages="${escape(agent.id)}" role="log" aria-live="polite" aria-label="${escape(agent.title)} 对话消息">${agentConversationMessages(projectId, agent)}</div>
           <p class="agent-chat-error" data-agent-chat-error role="alert" ${error ? '' : 'hidden'}>${escape(error)}</p>
           <form class="agent-chat-form" data-agent-chat-form="${escape(agent.id)}">
-            <textarea name="message" data-agent-chat-input="${escape(agent.id)}" rows="2" maxlength="20000" placeholder="输入消息…" aria-label="发送给 ${escape(agent.title)}"></textarea>
+            <textarea name="message" data-agent-chat-input="${escape(agent.id)}" rows="2" maxlength="20000" placeholder="补充要求或继续任务…" aria-label="继续任务：${escape(agent.title)}"></textarea>
             <button class="button primary" type="submit" ${disabled ? 'disabled' : ''}>${escape(label)}</button>
           </form>
         </div>

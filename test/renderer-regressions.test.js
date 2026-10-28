@@ -2,6 +2,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readWebSource } from './web-source.ts';
+import { readFile } from 'node:fs/promises';
+
+test('目标工作区只保留新目标入口，执行信息收进卡片详情', async () => {
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
+  for (const obsolete of ['Agent 工作台', '还没有 Agent', '发送给', '新建 Agent', 'id="new-agent"', 'id="agent-target-picker"', 'id="open-message-history"', 'id="close-composer"']) {
+    assert.ok(!html.includes(obsolete), `主界面仍包含 ${obsolete}`);
+  }
+  assert.match(html, /<h1>目标<\/h1>/);
+  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.match(app, /你想完成什么/);
+});
+
+test('BUG-0015：卡片对话展开状态不能隐藏唯一的新目标入口', async () => {
+  const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8');
+  assert.equal(/body\.agent-chat-open[^{}]*#message-dock[^{}]*\{[^}]*display:\s*none/.test(css), false);
+});
 
 const source = await readWebSource(new URL('../web/app.js', import.meta.url));
 // Execute the production project/chat handlers and refresh loop. DOM and IPC are
@@ -20,7 +36,7 @@ async function renderer(send = async () => ({ runId: 'run' })) {
   const windowEvents = {};
   let agentState = { settings: { version: 3, agent: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 }, catalog: [{ id: 'fixture', configured: true, models: [{ id: 'model' }] }], auth: { state: 'idle' } };
   const document = { body: null, activeElement: null,
-    querySelector(selector) { if (selector === 'dialog[open]') return null; if (!nodes.has(selector)) nodes.set(selector, makeNode(selector)); return nodes.get(selector); },
+    querySelector(selector) { if (selector === 'dialog[open]') return [...nodes.values()].find(node => node.open) ?? null; if (!nodes.has(selector)) nodes.set(selector, makeNode(selector)); return nodes.get(selector); },
     createElement: () => makeNode(null), addEventListener(type, handler) { documentEvents[type] = handler; },
   };
   function makeNode(selector) {
@@ -31,9 +47,12 @@ async function renderer(send = async () => ({ runId: 'run' })) {
       classList: { toggle(name, enabled) { enabled ? value.classes.add(name) : value.classes.delete(name); } },
       setAttribute(name, text) { this.attributes[name] = text; }, hidePopover() {}, matches: () => false, querySelectorAll: () => [],
       focus() { document.activeElement = this; }, addEventListener(type, handler) { this.events[type] = handler; },
-      contains(item) { return item === this || this.buttons.includes(item) || this.children.some(child => child.contains(item)); },
+      showModal() { this.open = true; }, close() { this.open = false; this.events.close?.(); },
+      contains(item) { return item === this || item === this.executionSummary || this.buttons.includes(item) || this.children.some(child => child.contains(item)); },
       querySelector(query) {
         if (query === '.agent-name') return this.buttons.find(button => button.dataset.agentAction === 'message');
+        if (query === '.agent-execution') return this.execution ?? null;
+        if (query === '.agent-execution > summary') return this.executionSummary ?? null;
         const action = query.match(/data-agent-action="([^"]+)"/)?.[1];
         return this.buttons.find(button => button.dataset.agentAction === action && (!query.includes(':not(:disabled)') || !button.disabled)) ?? null;
       },
@@ -42,8 +61,11 @@ async function renderer(send = async () => ({ runId: 'run' })) {
     Object.defineProperty(value, 'innerHTML', { get: () => html, set(text) {
       if (value.contains(document.activeElement)) document.activeElement = document.body;
       for (const button of value.buttons) button.isConnected = false;
+      if (value.executionSummary) value.executionSummary.isConnected = false;
       for (const child of value.children) child.isConnected = false;
       html = text; value.children = [];
+      value.execution = text.includes('<details class="agent-execution"') ? { open: false } : null;
+      value.executionSummary = value.execution ? makeNode(null) : null;
       value.buttons = [...text.matchAll(/<button\b([^>]*data-agent-action="([^"]+)"[^>]*)>/g)].map(match => ({
         dataset: { agentAction: match[2] }, disabled: /\bdisabled\b/.test(match[1]), isConnected: true, focus() { document.activeElement = this; },
       }));
@@ -88,9 +110,16 @@ async function renderer(send = async () => ({ runId: 'run' })) {
     input: () => $('#message').value,
     cardHtml: () => [...$('#agent-grid').children].map(card => card.innerHTML).join(''),
     cards: () => [...$('#agent-grid').children],
-    selectAgentTarget(id) { selectAgent(id, false); },
     openComposer() { $('#toggle-messages').events.click(); },
-    closeComposer() { $('#close-composer').events.click(); },
+    closeComposer() { controls.outsidePointer(); },
+    outsidePointer(target = { closest: selector => selector === '#agent-area' ? {} : null }) { documentEvents.pointerdown({ target }); },
+    clickCardTitle(id) {
+      const card = $('#agent-grid').children.find(item => item.dataset.agentId === id);
+      const button = card.querySelector('[data-agent-action="message"]');
+      button.closest = () => card;
+      return $('#agent-grid').events.click({ target: { closest: () => button } });
+    },
+    chatOpen(id) { return openAgentChats.has(selected + '/' + id + '/conversation'); },
     home() { $('#project-home').events.click(); },
     resize() { windowEvents.resize?.(); },
     escape() { documentEvents.keydown({ key: 'Escape', preventDefault() {} }); },
@@ -110,13 +139,14 @@ test('BUG-0042：菜单焦点下切换恢复各项目草稿，轮询不覆盖正
   await ui.select(B); assert.equal(ui.input(), 'B 的草稿');
 });
 
-test('消息入口原位变形：打开后只显示消息框，关闭恢复圆形并保留草稿与焦点', async () => {
+test('BUG-0013：消息框展开后气泡仍可点击收起，保留草稿与焦点', async () => {
   const ui = await renderer();
   ui.type('尚未发送的草稿'); ui.openComposer();
   assert.equal(ui.node('#message-dock').classes.has('open'), true);
-  assert.equal(ui.node('#toggle-messages').hidden, true);
+  assert.equal(ui.node('#toggle-messages').hidden, false);
+  assert.equal(ui.node('#toggle-messages').attributes['aria-label'], '收起消息框');
   assert.equal(ui.node('#chat-form').inert, false);
-  ui.closeComposer();
+  ui.openComposer();
   assert.equal(ui.node('#message-dock').classes.has('open'), false);
   assert.equal(ui.node('#toggle-messages').hidden, false);
   assert.equal(ui.node('#chat-form').inert, true);
@@ -148,18 +178,6 @@ test('Escape 先收起模型菜单，再将消息框缩回圆形', async () => {
   assert.equal(ui.node('#message-dock').classes.has('open'), false);
 });
 
-test('BUG-0003：目标菜单的 Escape 只关闭菜单，不继续收起消息框', async () => {
-  const ui = await renderer(); ui.openComposer();
-  const menu = ui.node('#agent-target-menu');
-  menu.matches = selector => selector === ':popover-open';
-  let stopped = false;
-  menu.events.keydown({ key: 'Escape', preventDefault() {}, stopPropagation() { stopped = true; } });
-  assert.equal(stopped, true);
-  assert.equal(ui.node('#agent-target-trigger').attributes['aria-expanded'], 'false');
-  assert.equal(ui.node('#message-dock').classes.has('open'), true);
-  assert.equal(ui.focused(), 'agent-target-trigger');
-});
-
 test('BUG-0004：项目图标打开项目菜单而不是消息框', async () => {
   const ui = await renderer();
   let projectMenuClicks = 0;
@@ -169,30 +187,25 @@ test('BUG-0004：项目图标打开项目菜单而不是消息框', async () => 
   assert.equal(ui.node('#message-dock').classes.has('open'), false);
 });
 
-test('BUG-0007：窗口尺寸变化时关闭目标菜单', async () => {
-  const ui = await renderer(); ui.openComposer();
-  const menu = ui.node('#agent-target-menu');
-  menu.matches = selector => selector === ':popover-open';
-  let hidden = false;
-  menu.hidePopover = () => { hidden = true; };
-  ui.resize();
-  assert.equal(hidden, true);
-  assert.equal(ui.node('#agent-target-trigger').attributes['aria-expanded'], 'false');
-});
-
-test('BUG-0008：外部点击关闭目标菜单后不夺回输入焦点', async () => {
-  const ui = await renderer(); ui.openComposer();
-  const input = ui.node('#message'); input.focus();
-  ui.node('#agent-target-menu').events.toggle({ newState: 'closed' });
-  assert.equal(ui.focused(), 'message');
-});
-
-test('没有项目时打开消息框，焦点落在可用的收起按钮', async () => {
+test('没有项目时打开消息框，焦点落在模型设置，外部点击可收起', async () => {
   const ui = await renderer(); ui.bridge.getProjects = async () => [];
   await ui.refresh(); ui.openComposer();
   assert.equal(ui.node('#message').disabled, true);
-  assert.equal(ui.focused(), 'close-composer');
+  assert.equal(ui.focused(), 'model-trigger');
   ui.closeComposer(); assert.equal(ui.focused(), 'toggle-messages');
+});
+
+test('外部空白收起消息框，但消息框、模型弹层和模态框内部点击不会误收起', async () => {
+  const ui = await renderer(); ui.openComposer(); ui.type('保留这份新目标草稿');
+  for (const selector of ['#message-dock', '#model-popover', '#thinking-popover', 'dialog[open]']) {
+    const inside = {};
+    ui.outsidePointer({ closest: query => query.split(', ').includes(selector) ? inside : null });
+    assert.equal(ui.node('#message-dock').classes.has('open'), true, selector);
+    assert.equal(ui.input(), '保留这份新目标草稿');
+  }
+  ui.outsidePointer();
+  assert.equal(ui.node('#message-dock').classes.has('open'), false);
+  assert.equal(ui.input(), '保留这份新目标草稿');
 });
 
 test('消息发送确认后缩回圆形，迟到应答不收起另一项目的新消息框', async () => {
@@ -306,6 +319,29 @@ test('BUG-0051：Agent 更新保持相应操作焦点，其他卡片保持原 DO
   assert.notEqual(ui.document.activeElement, first.querySelector('[data-agent-action="exit"]'));
 });
 
+test('BUG-0010：执行详情摘要聚焦时，卡片更新保留展开状态和焦点', async () => {
+  const ui = await renderer();
+  const card = ui.cards()[0], summary = card.querySelector('.agent-execution > summary');
+  card.querySelector('.agent-execution').open = true;
+  summary.focus();
+  ui.agents(A)[0].action = '执行详情打开时更新动作';
+  await ui.refresh();
+  assert.equal(ui.node('#app-error').hidden, true, ui.node('#app-error').textContent);
+  assert.match(card.innerHTML, /执行详情打开时更新动作/);
+  assert.equal(card.querySelector('.agent-execution').open, true);
+  assert.equal(summary.isConnected, false);
+  assert.equal(ui.document.activeElement, card.querySelector('.agent-execution > summary'));
+});
+
+test('BUG-0012：发送等待期间已收起消息框，迟到成功不夺走当前焦点', async () => {
+  const pending = Promise.withResolvers(); const ui = await renderer(() => pending.promise);
+  ui.openComposer(); ui.type('收起后等待发送确认'); const sending = ui.send();
+  ui.escape(); ui.node('#open-settings').focus();
+  pending.resolve({ runId: 'late-after-close' }); await sending;
+  assert.equal(ui.node('#message-dock').classes.has('open'), false);
+  assert.equal(ui.focused(), 'open-settings');
+});
+
 test('认证配置锁禁止发送，解锁后恢复；消息草稿保持', async () => {
   const ui = await renderer(); ui.type('等待认证完成后发送');
   const base = { settings: { version: 3, agent: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 }, catalog: [{ id: 'fixture', configured: true, models: [{ id: 'model' }] }] };
@@ -315,39 +351,35 @@ test('认证配置锁禁止发送，解锁后恢复；消息草稿保持', async
   assert.equal(ui.node('#send').disabled, false); assert.equal(ui.input(), '等待认证完成后发送');
 });
 
-test('已有 Agent 的模型快照与默认设置分开显示，菜单保持不可修改', () => {
+test('底部模型与思考等级只配置新目标，认证锁仍可禁用', () => {
   const nodes = new Map();
   const $ = selector => { if (!nodes.has(selector)) nodes.set(selector, { value: '', textContent: '', innerHTML: '', disabled: false, title: '' }); return nodes.get(selector); };
   const state = { settings: { version: 3, agent: { provider: 'fixture', model: 'default', thinkingLevel: 'low' } }, catalog: [{ id: 'fixture', name: 'Fixture', configured: true, models: [
-    { id: 'default', name: '新 Agent 默认模型', thinkingLevels: ['low', 'medium'] },
-    { id: 'snapshot', name: '已有 Agent 固定模型', thinkingLevels: ['low', 'medium'] },
+    { id: 'default', name: '新目标默认模型', thinkingLevels: ['low', 'medium'] },
   ] }], locked: false, configurationLocked: false };
-  const context = vm.createContext({ $, escape: value => String(value), modelReady: () => true, busy: () => false, targetId: () => 'existing-agent', activeModel: () => ({ provider: 'fixture', model: 'snapshot', thinkingLevel: 'medium' }) });
+  const context = vm.createContext({ $, escape: value => String(value), modelReady: () => true, activeModel: () => ({ provider: 'fixture', model: 'default', thinkingLevel: 'medium' }) });
   vm.runInContext(`let defaultModelSignature = '', modelListSignature = '', thinkingListSignature = '';
     ${source.slice(source.indexOf('function modelKey('), source.indexOf('function maybeAutoOpenProviderAuth('))}
     globalThis.show = renderModelSelector;`, context);
   context.show(state);
   assert.equal($('#agent-model-select').value, 'fixture/default');
-  assert.equal($('#model-trigger-label').textContent, '已有 Agent 固定模型');
+  assert.equal($('#model-trigger-label').textContent, '新目标默认模型');
   assert.equal($('#thinking-trigger-value').textContent, '中');
-  assert.equal($('#thinking-trigger').disabled, true);
-  assert.match($('#model-list').innerHTML, /data-model="snapshot" disabled/);
+  assert.equal($('#thinking-trigger').disabled, false);
+  assert.match($('#model-list').innerHTML, /data-model="default" >/);
 });
 
-test('模型和思考菜单的迟到点击不得改写已有 Agent 或认证锁下的默认配置', async () => {
+test('模型和思考菜单的迟到点击不得改写认证锁下的默认配置', async () => {
   const nodes = new Map(), calls = [];
   const $ = selector => { if (!nodes.has(selector)) nodes.set(selector, { events: {}, addEventListener(name, handler) { this.events[name] = handler; } }); return nodes.get(selector); };
   const state = { settings: { version: 3, agent: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' } }, catalog: [{ id: 'fixture', configured: true, models: [{ id: 'model', thinkingLevels: ['low', 'medium'] }] }], configurationLocked: false };
-  let target = 'existing-agent';
-  const context = vm.createContext({ $, window: { goallead: { selectModel: async value => { calls.push(value); return state; } } }, targetId: () => target, setModelPickerOpen() {}, render() {}, toast() {}, openSettings() {} });
+  const context = vm.createContext({ $, window: { goallead: { selectModel: async value => { calls.push(value); return state; } } }, setModelPickerOpen() {}, render() {}, toast() {}, openSettings() {} });
   vm.runInContext(`let modelState = ${JSON.stringify(state)};
     ${source.slice(source.indexOf("$('#model-list').addEventListener"), source.indexOf("$('#manage-providers').addEventListener"))}
     globalThis.lock = value => { modelState.configurationLocked = value; };`, context);
   const option = { dataset: { provider: 'fixture', model: 'model', thinkingLevel: 'low' } };
   const event = { target: { closest: selector => selector === '#connect-first-provider' ? null : option } };
-  await $('#model-list').events.click(event); await $('#thinking-list').events.click(event);
-  assert.equal(calls.length, 0);
-  target = null; context.lock(true);
+  context.lock(true);
   await $('#model-list').events.click(event); await $('#thinking-list').events.click(event);
   assert.equal(calls.length, 0);
 });
