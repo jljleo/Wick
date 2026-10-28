@@ -4,7 +4,7 @@
 
 ## 当前自动检查
 
-- `npm test`：306/306 通过，0 失败、0 跳过。
+- `npm test`：309/309 通过，0 失败、0 跳过。
 - `npm run check`：通过。
 - `npm run build`：通过。
 - `node --check web/app.js`、`node --check web/settings.js`、`node --check web/agent-conversations.js`、`node --check web/provider-list.js`、`node --check test/dropdown-runtime.test.js` 与 `node --check test/fixtures/dropdown-runtime.mjs`：通过。
@@ -61,7 +61,7 @@ BUG-0017 本轮修复新增 6 条正式回归，修复前全部失败、修复�
 
 2026-10-28，按已批准规格交付 `src/goal-contract.ts` 与 `test/goal-contract.test.ts`。生产入口只接收显式 `confirm_goal` 命令和调用方领域校验器；严格校验结构、JSON 边界和具体输入上限，区分 invalid、missing、conflict、unsupported 与 validator_error。合法确认形成版本 1，重复内容返回未改变版本，实质内容变化产生 n+1，过期基准、不同 Goal 或 Project 拒绝。固定规范化文本与独立 SHA-256 摘要一致，GoalId、Project、版本和确认时间不进入内容哈希。
 
-快照使用结构化克隆与嵌套运行时冻结，原草稿、领域输出、附件和预算的后续修改不影响锁定内容，直接修改输出失败。结果不包含候选通过或已挑战状态。缺少领域校验器的拒绝条件经隔离变异后对应回归按预期失败，生产文件恢复一致。聚焦测试 18/18、完整测试 306/306、类型检查、构建和差异检查通过。
+快照使用结构化克隆与嵌套运行时冻结，原草稿、领域输出、附件和预算的后续修改不影响锁定内容，直接修改输出失败。结果不包含候选通过或已挑战状态。缺少领域校验器的拒绝条件经隔离变异后对应回归按预期失败，生产文件恢复一致。后续审查登记并修复 BUG-0069：草稿和领域校验器输出的循环 JSON 均返回 invalid，共享非循环引用仍可确认。聚焦测试 21/21、完整测试 309/309、类型检查、构建和差异检查通过。
 
 本片为纯领域契约，不调用模型、网络、文件或进程，不包含数据库事务、重启恢复、IPC 授权、真实附件核验、插件执行或界面。后续集成仍需分别审阅，不能由纯函数测试推断这些保证。
 

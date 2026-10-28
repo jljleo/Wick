@@ -249,6 +249,29 @@ test('边界：具体大小、嵌套和 JSON 运行时对象上限均执行', ()
   }
 });
 
+test('边界：草稿循环 JSON 返回 invalid 而不是抛出异常', () => {
+  const cyclic: Record<string, unknown> = { expression: '1 + 1' };
+  cyclic.self = cyclic;
+  const result = confirmGoal(command({ ...draft(), domainInput: cyclic }), domainValidator);
+  assert.equal(result.kind, 'rejected');
+  if (result.kind === 'rejected') assert.ok(result.issues.some(issue => issue.kind === 'invalid'));
+});
+
+test('边界：领域校验器循环输出返回 invalid 而不是抛出异常', () => {
+  const cyclic: Record<string, unknown> = { expression: '1 + 1' };
+  cyclic.self = cyclic;
+  const result = confirmGoal(command(), () => ({ valid: true, domainInput: cyclic, acceptanceConfig: { expected: 2 } }));
+  assert.equal(result.kind, 'rejected');
+  if (result.kind === 'rejected') assert.ok(result.issues.some(issue => issue.kind === 'invalid'));
+});
+
+test('边界：共享但非循环的对象引用仍可作为 JSON 内容确认', () => {
+  const shared = { score: 1 };
+  const domainInput = { expression: '1 + 1', first: shared, second: shared };
+  const result = confirmGoal(command(), () => ({ valid: true, domainInput, acceptanceConfig: { expected: 2 } }));
+  assert.equal(result.kind, 'confirmed');
+});
+
 test('结论：确认只锁定标准，不附带候选评估状态', () => {
   const result = confirmGoal(command(), domainValidator);
   assert.equal(result.kind, 'confirmed');

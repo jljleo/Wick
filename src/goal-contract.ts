@@ -10,31 +10,39 @@ export type GoalIssue = {
   message: string;
 };
 
-function inspectJson(value: unknown, path: (string | number)[], depth: number, issues: GoalIssue[]) {
-  if (depth > 16) { issues.push({ kind: 'invalid', path, message: '领域 JSON 嵌套深度不能超过 16。' }); return; }
+function inspectJson(value: unknown, path: (string | number)[], depth: number, issues: GoalIssue[], ancestors: WeakSet<object>): boolean {
+  if (typeof value === 'object' && value !== null && ancestors.has(value)) {
+    issues.push({ kind: 'invalid', path, message: '领域 JSON 不能包含循环引用。' }); return true;
+  }
+  if (depth > 16) { issues.push({ kind: 'invalid', path, message: '领域 JSON 嵌套深度不能超过 16。' }); return false; }
   if (typeof value === 'string') {
     if (value.length > 10_000) issues.push({ kind: 'invalid', path, message: '领域 JSON 字符串不能超过 10000 字符。' });
-    return;
+    return false;
   }
-  if (value === null || typeof value !== 'object') return;
+  if (value === null || typeof value !== 'object') return false;
+  ancestors.add(value);
+  let cyclic = false;
   if (Array.isArray(value)) {
     if (value.length > 1000) issues.push({ kind: 'invalid', path, message: '领域 JSON 数组不能超过 1000 项。' });
-    value.forEach((item, index) => inspectJson(item, [...path, index], depth + 1, issues));
-    return;
+    for (const [index, item] of value.entries()) cyclic = inspectJson(item, [...path, index], depth + 1, issues, ancestors) || cyclic;
+  } else {
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) {
+      issues.push({ kind: 'invalid', path, message: '领域输入只能包含普通 JSON 对象。' });
+    } else {
+      const entries = Object.entries(value);
+      if (entries.length > 256) issues.push({ kind: 'invalid', path, message: '领域 JSON 对象不能超过 256 个属性。' });
+      for (const [key, item] of entries) cyclic = inspectJson(item, [...path, key], depth + 1, issues, ancestors) || cyclic;
+    }
   }
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) {
-    issues.push({ kind: 'invalid', path, message: '领域输入只能包含普通 JSON 对象。' }); return;
-  }
-  const entries = Object.entries(value);
-  if (entries.length > 256) issues.push({ kind: 'invalid', path, message: '领域 JSON 对象不能超过 256 个属性。' });
-  for (const [key, item] of entries) inspectJson(item, [...path, key], depth + 1, issues);
+  ancestors.delete(value);
+  return cyclic;
 }
 const jsonValueSchema = z.json().superRefine((value, context) => {
   const issues: GoalIssue[] = [];
-  inspectJson(value, [], 0, issues);
-  const serialized = JSON.stringify(value);
-  if (serialized.length > 100_000) issues.push({ kind: 'invalid', path: [], message: '领域 JSON 序列化后不能超过 100000 字符。' });
+  const cyclic = inspectJson(value, [], 0, issues, new WeakSet());
+  const serialized = cyclic ? null : JSON.stringify(value);
+  if (serialized !== null && serialized.length > 100_000) issues.push({ kind: 'invalid', path: [], message: '领域 JSON 序列化后不能超过 100000 字符。' });
   for (const issue of issues) context.addIssue({ code: 'custom', message: issue.message, path: issue.path });
 });
 const requiredText = (max: number) => z.string().max(max).refine(value => value.trim().length > 0, '内容不能为空。');
