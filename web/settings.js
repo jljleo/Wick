@@ -37,30 +37,61 @@ export function nextChoiceIndex(current, key, count) {
   return (current + (key === 'ArrowUp' ? -1 : 1) + count) % count;
 }
 
-// 菜单作为 dialog 的直接子节点，避免被 settings-body 的滚动容器裁剪。
+// 所有设置选择项共享同一套动态菜单；菜单作为 dialog 直接子节点，避免滚动容器裁剪。
 export function initSettingsChoices(dialog) {
   const doc = dialog.ownerDocument;
+  const win = doc.defaultView;
   let opened = null;
   const choices = [];
 
-  function close() {
+  function close({ restoreFocus = false } = {}) {
     if (!opened) return;
-    opened.menu.hidden = true;
-    opened.trigger.setAttribute('aria-expanded', 'false');
-    opened.trigger.removeAttribute('aria-activedescendant');
+    const current = opened;
+    current.menu.hidden = true;
+    current.trigger.setAttribute('aria-expanded', 'false');
+    current.trigger.removeAttribute('aria-activedescendant');
+    current.search?.removeAttribute('aria-activedescendant');
     opened = null;
+    if (restoreFocus && !current.trigger.disabled) current.trigger.focus();
   }
 
-  function highlight(choice, index) {
-    choice.highlighted = index;
-    choice.items.forEach((item, i) => { item.dataset.active = String(i === index); });
-    choice.trigger.setAttribute('aria-activedescendant', choice.items[index].id);
+  function visibleItems(choice) {
+    return choice.items.filter(item => !item.hidden && !item.disabled);
+  }
+
+  function highlight(choice, item, { focus = false } = {}) {
+    choice.highlighted = item ?? null;
+    choice.items.forEach(candidate => { candidate.dataset.active = String(candidate === item); });
+    if (choice.empty) choice.empty.hidden = visibleItems(choice).length > 0;
+    if (!item) {
+      choice.trigger.removeAttribute('aria-activedescendant');
+      choice.search?.removeAttribute('aria-activedescendant');
+      return;
+    }
+    choice.trigger.setAttribute('aria-activedescendant', item.id);
+    if (choice.search) choice.search.setAttribute('aria-activedescendant', item.id);
+    item.scrollIntoView({ block: 'nearest' });
+    if (focus) item.focus();
+  }
+
+  function preferredItem(choice) {
+    const items = visibleItems(choice);
+    return items.find(item => item.getAttribute('aria-selected') === 'true') ?? items[0] ?? null;
+  }
+
+  function move(choice, key) {
+    const items = visibleItems(choice);
+    if (!items.length) return;
+    const current = items.indexOf(choice.highlighted);
+    const index = nextChoiceIndex(current, key, items.length);
+    highlight(choice, items[index], { focus: true });
   }
 
   function position(choice) {
     const anchor = choice.trigger.getBoundingClientRect();
     const bounds = dialog.getBoundingClientRect();
-    const width = Math.min(anchor.width, bounds.width - 16);
+    const preferredWidth = choice.select.dataset.choiceKind === 'model' ? Math.max(anchor.width, 320) : anchor.width;
+    const width = Math.min(preferredWidth, bounds.width - 16);
     choice.menu.style.width = `${width}px`;
     choice.menu.style.maxHeight = `${bounds.height - 16}px`;
     const height = choice.menu.offsetHeight;
@@ -72,100 +103,170 @@ export function initSettingsChoices(dialog) {
     choice.menu.style.left = `${Math.max(8, Math.min(anchor.left - bounds.left, bounds.width - width - 8))}px`;
   }
 
-  function open(choice) {
+  function open(choice, { focusOption = false } = {}) {
     if (choice.trigger.disabled || choice.select.disabled) return;
     close();
     opened = choice;
     choice.menu.hidden = false;
     choice.trigger.setAttribute('aria-expanded', 'true');
-    highlight(choice, Math.max(0, choice.select.selectedIndex));
+    highlight(choice, preferredItem(choice));
     position(choice);
-    choice.trigger.focus();
+    if (focusOption) preferredItem(choice)?.focus();
+    else if (choice.search) choice.search.focus();
+    else choice.trigger.focus();
   }
 
-  function commit(choice, index) {
-    if (index < 0) return;
-    const value = choice.select.options[index].value;
+  function commit(choice, item) {
+    if (!item || item.disabled || choice.select.disabled) return;
+    const option = choice.select.options[item.dataset.index];
+    if (!option || option.disabled) return;
+    const value = option.value;
     close();
     if (choice.select.value !== value) {
       choice.select.value = value;
-      choice.select.dispatchEvent(new doc.defaultView.Event('change', { bubbles: true }));
+      choice.select.dispatchEvent(new win.Event('change', { bubbles: true }));
     }
-    choice.trigger.focus();
+    if (!choice.trigger.disabled) choice.trigger.focus();
+  }
+
+  function handleKeydown(choice, event) {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && opened === choice) {
+      event.preventDefault();
+      event.stopPropagation();
+      close({ restoreFocus: true });
+      return;
+    }
+    if (event.key === 'Tab' && opened === choice) {
+      const fromMenu = choice.menu.contains(doc.activeElement);
+      close();
+      if (fromMenu) choice.trigger.focus();
+      return;
+    }
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      if (opened !== choice) {
+        open(choice, { focusOption: true });
+        if (event.key === 'Home' || event.key === 'End') move(choice, event.key);
+      } else move(choice, event.key);
+      return;
+    }
+    if (event.key === 'Enter' || (event.key === ' ' && event.target !== choice.search)) {
+      event.preventDefault();
+      if (opened === choice) commit(choice, choice.highlighted);
+      else open(choice, { focusOption: true });
+    }
   }
 
   for (const wrapper of dialog.querySelectorAll('.settings-choice')) {
-    const select = wrapper.querySelector('select[data-ui-setting]');
+    const select = wrapper.querySelector('select');
     const trigger = wrapper.querySelector('.settings-choice-trigger');
+    if (!select || !trigger) continue;
     const menu = doc.createElement('div');
     menu.id = `${select.id}-options`;
     menu.className = 'settings-choice-menu';
-    menu.dataset.settingsChoiceMenu = select.dataset.uiSetting;
+    menu.dataset.settingsChoiceMenu = select.dataset.uiSetting || select.id;
     menu.setAttribute('role', 'listbox');
     menu.setAttribute('aria-labelledby', trigger.getAttribute('aria-labelledby').split(' ')[0]);
     menu.hidden = true;
     trigger.setAttribute('aria-controls', menu.id);
 
-    const choice = { select, trigger, menu, items: [], highlighted: 0 };
-    for (const [index, option] of [...select.options].entries()) {
-      const item = doc.createElement('button');
-      item.type = 'button';
-      item.className = 'settings-choice-option';
-      item.id = `${select.id}-option-${index}`;
-      item.tabIndex = -1;
-      item.setAttribute('role', 'option');
-      item.textContent = option.textContent;
-      item.addEventListener('click', () => commit(choice, index));
-      menu.append(item);
-      choice.items.push(item);
+    const choice = { select, trigger, menu, items: [], highlighted: null, search: null };
+    if (select.dataset.choiceSearch === 'true') {
+      const search = doc.createElement('input');
+      search.type = 'search';
+      search.className = 'settings-choice-search';
+      search.placeholder = '搜索模型或供应商';
+      search.autocomplete = 'off';
+      search.setAttribute('aria-label', '搜索模型或供应商');
+      search.setAttribute('aria-controls', menu.id);
+      search.addEventListener('input', () => {
+        const query = search.value.trim().toLocaleLowerCase();
+        for (const item of choice.items) {
+          item.hidden = !!query && !`${item.dataset.group} ${item.textContent}`.toLocaleLowerCase().includes(query);
+        }
+        for (const heading of menu.querySelectorAll('.settings-choice-group')) {
+          heading.hidden = ![...choice.items].some(item => !item.hidden && item.dataset.group === heading.textContent);
+        }
+        highlight(choice, preferredItem(choice));
+      });
+      choice.search = search;
+      choice.empty = doc.createElement('div');
+      choice.empty.className = 'settings-choice-empty';
+      choice.empty.textContent = '没有匹配的模型';
+      choice.empty.hidden = true;
     }
     dialog.append(menu);
     choices.push(choice);
 
     trigger.addEventListener('click', () => opened === choice ? close() : open(choice));
-    trigger.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && opened === choice) {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
-        return;
-      }
-      if (event.key === 'Tab' && opened === choice) { close(); return; }
-      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-        event.preventDefault();
-        const wasOpen = opened === choice;
-        if (!wasOpen) open(choice);
-        const index = wasOpen ? nextChoiceIndex(choice.highlighted, event.key, choice.items.length)
-          : ['Home', 'End'].includes(event.key) ? nextChoiceIndex(0, event.key, choice.items.length)
-          : choice.highlighted;
-        highlight(choice, index);
-        return;
-      }
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        if (opened === choice) commit(choice, choice.highlighted);
-        else open(choice);
-      }
+    trigger.addEventListener('keydown', event => handleKeydown(choice, event));
+    menu.addEventListener('keydown', event => handleKeydown(choice, event));
+    menu.addEventListener('click', event => {
+      const item = event.target.closest('.settings-choice-option');
+      if (item) commit(choice, item);
     });
   }
 
   dialog.addEventListener('pointerdown', event => {
     if (opened && !opened.menu.contains(event.target) && !opened.trigger.contains(event.target)) close();
   });
-  dialog.querySelector('.settings-body').addEventListener('scroll', close, { passive: true });
-  dialog.addEventListener('close', close);
-  doc.defaultView.addEventListener('resize', close);
+  dialog.querySelector('.settings-body').addEventListener('scroll', () => close(), { passive: true });
+  dialog.addEventListener('close', () => close());
+  win.addEventListener('resize', () => close());
 
   return {
     close,
     sync() {
+      const focusedChoice = choices.find(choice => choice.trigger === doc.activeElement || choice.menu.contains(doc.activeElement));
       close();
       for (const choice of choices) {
-        choice.trigger.querySelector('.settings-choice-value').textContent =
-          choice.select.selectedOptions[0]?.textContent ?? '';
-        choice.items.forEach((item, i) => {
-          item.setAttribute('aria-selected', String(choice.select.options[i].value === choice.select.value));
-        });
+        const { select, trigger, menu } = choice;
+        menu.replaceChildren();
+        if (choice.search) {
+          choice.search.value = '';
+          menu.append(choice.search);
+          menu.append(choice.empty);
+        }
+        choice.items = [];
+        choice.highlighted = null;
+        let group = null;
+        for (const [index, option] of [...select.options].entries()) {
+          const nextGroup = option.parentElement?.tagName === 'OPTGROUP' ? option.parentElement.label : '';
+          if (nextGroup && nextGroup !== group) {
+            const heading = doc.createElement('div');
+            heading.className = 'settings-choice-group';
+            heading.textContent = nextGroup;
+            menu.append(heading);
+            group = nextGroup;
+          }
+          const item = doc.createElement('button');
+          item.type = 'button';
+          item.className = 'settings-choice-option';
+          item.id = `${select.id}-option-${index}`;
+          item.tabIndex = -1;
+          item.dataset.index = index;
+          item.dataset.group = nextGroup;
+          item.setAttribute('role', 'option');
+          item.setAttribute('aria-selected', String(option.selected));
+          item.disabled = option.disabled || select.disabled;
+          item.textContent = option.textContent;
+          item.title = option.textContent;
+          menu.append(item);
+          choice.items.push(item);
+        }
+        const selected = select.selectedOptions[0];
+        const selectedGroup = selected?.parentElement?.tagName === 'OPTGROUP' ? selected.parentElement.label : '';
+        const selectedText = selected ? `${selectedGroup ? `${selectedGroup} · ` : ''}${selected.textContent}` : '尚未选择';
+        trigger.querySelector('.settings-choice-value').textContent = selectedText;
+        trigger.disabled = select.disabled;
+        trigger.title = select.dataset.disabledReason || selectedText;
+        if (select.dataset.busy === 'true') trigger.setAttribute('aria-busy', 'true');
+        else trigger.removeAttribute('aria-busy');
+      }
+      if (focusedChoice) {
+        const target = focusedChoice.trigger.disabled ? dialog.querySelector('#close-settings') : focusedChoice.trigger;
+        target?.focus();
       }
     },
   };

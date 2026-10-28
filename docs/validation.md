@@ -4,10 +4,10 @@
 
 ## 当前自动检查
 
-- `npm test`：137/137 通过，0 失败、0 跳过。
+- `npm test`：288/288 通过，0 失败、0 跳过。
 - `npm run check`：通过。
 - `npm run build`：通过。
-- `node --check web/app.js`、`node --check web/agent-conversations.js` 与 `node --check web/provider-list.js`：通过。
+- `node --check web/app.js`、`node --check web/settings.js`、`node --check web/agent-conversations.js`、`node --check web/provider-list.js`、`node --check test/dropdown-runtime.test.js` 与 `node --check test/fixtures/dropdown-runtime.mjs`：通过。
 - `git diff --check`：通过。
 - Electron 启动回归确认应用名为 GoalLead；`GOALLEAD_USER_DATA_DIR` 绝对隔离路径实际创建 SQLite，相对路径被拒绝。旧环境变量名变异会使隔离用例失败，恢复后通过。
 - `dist/renderer/agent-conversations.js` 存在，且 `goallead://` 资源白名单允许加载。
@@ -22,6 +22,40 @@
 BUG-0017 本轮修复新增 6 条正式回归，修复前全部失败、修复后全部通过。主 Agent 在隔离副本复验红绿，并确认删除身份 pending 登记或释放都会被测试捕获；完整检查 137/137、类型、构建与前端语法通过。真实 Electron 在 1500×960 和 1024×720 以受控延迟/失败 IPC 检查首发和失败重试的按钮禁用、快捷键拒绝重复提交、请求结束后恢复及复用身份，四种场景通过，pageerror 为空。独立子 Agent 对修复增量复核未发现新的 P1/P2，相关受控测试 10/10 通过；窗口与截图由主 Agent 自行复核。反向跨入口、无关任务及跨项目组合由自动回归覆盖。临时材料为 work/goal-workspace-2026-10-28/check-pending.cjs、pending-result.json 和 pending-*.png；未访问真实供应商或 Agent 进程。
 
 这些结果覆盖当前基础设施与既有回归，不覆盖 Goal、Candidate、Verifier 或搜索控制器的目标实现。
+
+## 下拉菜单修复与异步状态回归
+
+2026-10-28，BUG-0018～BUG-0027 的下拉统一与布局修复之后，继续修复审查中发现的 BUG-0028～BUG-0034。正式测试为 `test/dropdown-regressions.test.js`、`test/dropdown-runtime.test.js`，后者通过 `test/fixtures/dropdown-runtime.mjs` 加载完整生产 HTML、CSS 和 renderer，只在 IPC 边界使用合成数据。
+
+七组真实 Electron 回归最终共 129 项检查。首版 99 项保留修复前源码快照，在隔离副本执行同一测试：66 项通过、33 项失败（含七组父测试），对应七个缺陷均有失败断言；最小修复后 99 项通过。场景覆盖等待期间离开底部菜单后的迟到成功和失败、设置保存期间四个入口同步禁用及实际保存值、锁状态双向改变后的合法焦点、组合态 Enter、关闭菜单的 Home/End、底部菜单运行锁及旧轮询覆盖新保存的竞争。模拟 DOM 回归补全真实祖先包含关系，未削弱断言。
+
+独立代码复核发现 BUG-0030 首版仍遗漏触发器持焦的禁用路径，并证实 BUG-0031 缺少普通 Enter 正例。主 Agent 补八种触发器路径，八个焦点断言修复前全部失败、修复后通过；补组合态之后的普通 Enter 保存正例。独立增量复核两组 56/56 通过，将 guard 变异为拦截全部 Enter 时六个正例全部失败。独立补查还覆盖设置/底部两个入口失败后重试，以及 getProject/getEvents 等待期间成功保存的交错，未发现新的可确认问题。
+
+最终完整 `npm test` 274/274、类型检查、构建、前端和新增测试语法、差异检查通过。各 Electron 子进程使用临时独立 profile、隐藏窗口并阻断网络，退出后清理。运行回归使用真实键盘输入；自动回归中的移出菜单点击使用合成指针事件和 DOM 聚焦，输入法使用合成组合态事件，不能据此宣称物理鼠标与物理输入法都已验收。
+
+主 Agent 另以真实 Electron 鼠标和键盘输入在 1500×960、1024×720 复核：保存等待期间点击消息框，成功返回后焦点仍在输入框；四个配置入口等待时同步禁用；搜索筛选、普通 Enter 保存与 End 首尾导航正常。等待动画结束后查看完整空态、展开消息框与设置菜单截图，布局和弹层无新增异常，renderer 错误记录为空。窗口与截图为自行复核，不代表独立视觉评审或用户认可。BUG-0031 的物理输入法交互随后提供手工验收步骤；2026-10-28 用户反馈“bug0031没有问题”，验收记录见缺陷台账。该反馈仅针对 BUG-0031，不扩展为整体界面认可。
+
+原始日志、修复前快照和截图保存在已忽略的 `work/tdd-dropdown-fix-2026-10-28/`。本轮没有读取真实用户配置或凭证、连接供应商、发起模型请求、运行真实目标任务或验证签名安装包。
+
+## Pi SDK 与 Kimi K3.1 目录核查
+
+2026-10-28，针对用户反馈核对当前依赖与官方发布信息：仓库安装的 pi-ai、pi-coding-agent 均为 1.3.0，npm latest 均为 1.4.0；1.4.0 随包 Kimi 目录仍是旧四项。Kimi 官方文档和 Pi 在线目录均已列出 k3.1-pro、k3.1-pro-highspeed。应用创建 Runtime 时关闭目录联网更新，且 modelsPath=null 使指定 modelsStorePath 未生效，分别登记 BUG-0035、BUG-0036。
+
+实际获取了 pi.dev 的公开六项目录。用临时空配置目录和合成认证标记，在 SDK 1.3.0 中受控回放该响应：同实例可出现两项 K3.1，思考等级为 low/high/max；未创建指定缓存，重建 Runtime 回到旧四项。SDK Node 直连曾超时；该回放不等于 Electron 联网、账号权限、真实推理或模型质量验收。原始公开数据与脚本保存在已忽略的 `work/pi-sdk-kimi-2026-10-28/`。
+
+本轮只排查并记录，未升级依赖或修改生产行为；没有读取真实凭证或发起供应商请求。没有因本次纯文档更新重跑此前完整测试，当前自动检查结果仍指上轮修复后的记录。
+
+继续排查补验（2026-10-28）：主 Agent 在真实 Electron 的独立临时 profile 中，用生产 createPiRuntime 和与 worker 相同的 net.fetch 适配方式，仅允许 pi.dev 公开 Kimi 目录请求。显式调用 SDK 刷新后取得六项（含两项 K3.1），SDK refresh.errors 为空；重建 Runtime 后回到旧四项，指定缓存不存在。该结果补齐公开目录的 Electron 网络证据，未操作正式应用窗口或调用供应商；正式应用的刷新入口尚未修改。第一次探针因自身 ESM 顶层等待 ready 而超时，修正探针入口后完成检查，不将该超时归因于产品。
+
+独立只读生命周期复核直接调用生产 openPiSession，证明有效新目录文件仍被当前工厂忽略，报模型不在目录且无新增网络请求；仅在隔离变体指定文件仓库后，可离线打开 K3.1 会话，未发送 prompt。隔离回放还确认四小时缓存窗口会阻止重复手动刷新，HTTP 503 的 refresh.errors 未被工厂及当前 catalog/Host 说明传达。主 Agent 另以合成 Key 执行 SDK API Key 登录，登录后仍只有四项、目录请求为 0，显式刷新才变六项。这些结果补充 BUG-0035、BUG-0036 的验收条件，不新增已修复或真实模型可用的声明。
+
+补验脚本与结果为 `work/pi-sdk-kimi-2026-10-28/electron-probe.mjs`、`electron-result.json`、`audit-lifecycle.mjs`、`audit-lifecycle-result.json`、`auth-lifecycle.mjs` 和 `auth-lifecycle-result.json`。源码、依赖和真实配置未变；本轮未重跑全量测试。
+
+## 模型目录持久化与自动检查
+
+2026-10-28，BUG-0035、BUG-0036 完成修复：通过 SDK 公开工厂配置启用指定文件缓存，设置与执行端共用目录；启动先恢复缓存，窗口打开后常规检查已配置供应商，首次连接后刷新当前供应商，手动刷新强制执行。刷新失败保留现有目录并显示供应商警告。刷新状态旁的问号在悬浮或聚焦时说明自动检查、四小时缓存和手动强制行为。
+
+正式 `test/pi-catalog-lifecycle.test.ts`、`test/pi-host.test.ts` 与真实 Electron `test/pi-worker-runtime.test.js` 覆盖四小时窗口、首次登录、缓存恢复、过期自动请求、窗口内复用、手动强制、失败与超时警告、原 openPiSession、损坏缓存及并发写入。自动模式变异为强制刷新时，四小时窗口断言按预期失败。`test/provider-refresh-ui.test.js` 在 1500×960、1024×720 验证问号悬浮和聚焦提示，截图由主 Agent 自行查看，无越界或 renderer 错误。最终完整测试 288/288、类型检查、构建和差异检查通过；验收使用合成认证与目录回放，未请求真实模型。
 
 ## 目标工作区窗口验收
 

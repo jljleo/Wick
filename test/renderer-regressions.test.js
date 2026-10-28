@@ -353,11 +353,11 @@ test('认证配置锁禁止发送，解锁后恢复；消息草稿保持', async
 
 test('底部模型与思考等级只配置新目标，认证锁仍可禁用', () => {
   const nodes = new Map();
-  const $ = selector => { if (!nodes.has(selector)) nodes.set(selector, { value: '', textContent: '', innerHTML: '', disabled: false, title: '' }); return nodes.get(selector); };
+  const $ = selector => { if (!nodes.has(selector)) nodes.set(selector, { value: '', textContent: '', innerHTML: '', disabled: false, title: '', dataset: {}, setAttribute() {} }); return nodes.get(selector); };
   const state = { settings: { version: 3, agent: { provider: 'fixture', model: 'default', thinkingLevel: 'low' } }, catalog: [{ id: 'fixture', name: 'Fixture', configured: true, models: [
     { id: 'default', name: '新目标默认模型', thinkingLevels: ['low', 'medium'] },
   ] }], locked: false, configurationLocked: false };
-  const context = vm.createContext({ $, escape: value => String(value), modelReady: () => true, activeModel: () => ({ provider: 'fixture', model: 'default', thinkingLevel: 'medium' }) });
+  const context = vm.createContext({ $, escape: value => String(value), modelSavePending: false, settingsChoices: { sync() {} }, modelReady: () => true, activeModel: () => ({ provider: 'fixture', model: 'default', thinkingLevel: 'medium' }) });
   vm.runInContext(`let defaultModelSignature = '', modelListSignature = '', thinkingListSignature = '';
     ${source.slice(source.indexOf('function modelKey('), source.indexOf('function maybeAutoOpenProviderAuth('))}
     globalThis.show = renderModelSelector;`, context);
@@ -373,7 +373,7 @@ test('模型和思考菜单的迟到点击不得改写认证锁下的默认配�
   const nodes = new Map(), calls = [];
   const $ = selector => { if (!nodes.has(selector)) nodes.set(selector, { events: {}, addEventListener(name, handler) { this.events[name] = handler; } }); return nodes.get(selector); };
   const state = { settings: { version: 3, agent: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' } }, catalog: [{ id: 'fixture', configured: true, models: [{ id: 'model', thinkingLevels: ['low', 'medium'] }] }], configurationLocked: false };
-  const context = vm.createContext({ $, window: { goallead: { selectModel: async value => { calls.push(value); return state; } } }, setModelPickerOpen() {}, render() {}, toast() {}, openSettings() {} });
+  const context = vm.createContext({ $, window: { goallead: { selectModel: async value => { calls.push(value); return state; } } }, configurationBlockReason: state => state.locked || state.configurationLocked ? '配置锁定' : '', modelSavePending: false, setModelPickerOpen() {}, render() {}, toast() {}, openSettings() {} });
   vm.runInContext(`let modelState = ${JSON.stringify(state)};
     ${source.slice(source.indexOf("$('#model-list').addEventListener"), source.indexOf("$('#manage-providers').addEventListener"))}
     globalThis.lock = value => { modelState.configurationLocked = value; };`, context);

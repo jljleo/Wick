@@ -13,6 +13,7 @@ let providerMethodsSignature = '';
 let modelListSignature = '';
 let thinkingListSignature = '';
 let defaultModelSignature = '';
+let modelSavePending = false;
 let providerDetailId = null;
 let providerAuthObserved = false;
 let providerConnecting = false;
@@ -92,7 +93,7 @@ function renderSwitcher() {
 function renderProjectMenu() {
   const menu = $('#project-menu');
   menu.innerHTML = projects.map(p =>
-    `<button type="button" role="menuitemradio" aria-checked="${p.id === selected}" data-project-select="${p.id}">${escape(p.name)}${p.busy ? ' <small>处理中</small>' : ''}<small>${escape(p.path)}</small></button>`
+    `<button type="button" role="menuitemradio" aria-checked="${p.id === selected}" data-project-select="${p.id}" title="${escape(p.name)}\n${escape(p.path)}"><span class="project-menu-name">${escape(p.name)}</span>${p.busy ? ' <small>处理中</small>' : ''}<small>${escape(p.path)}</small></button>`
   ).join('') + (projects.length ? '<div class="project-menu-divider" role="separator"></div>' : '') +
     '<button type="button" role="menuitem" data-project-add="true">' + icon('plus') + ' 添加本机项目…</button>' +
     (current ? '<button type="button" role="menuitem" data-project-delete="true" class="danger-text">' + icon('trash') + ' 删除当前项目…</button>' : '');
@@ -406,7 +407,7 @@ function render() {
   submitting = agentSendPending(selected, null) || !!retryAgentId && agentSendPending(selected, retryAgentId);
   $('#message').disabled = !current;
   syncSendButton();
-  $('#model-trigger').disabled = !!modelState?.configurationLocked;
+  $('#model-trigger').disabled = !modelState || modelState.locked || modelState.configurationLocked;
   if (modelState) renderModelSelector(modelState);
 }
 
@@ -511,6 +512,10 @@ function settingsError(message = '') {
   $('#settings-error').textContent = message;
   $('#settings-error').hidden = !message;
 }
+function settingsModelError(message = '') {
+  $('#settings-model-error').textContent = message;
+  $('#settings-model-error').hidden = !message;
+}
 function openSettings(page = 'general') {
   const dialog = $('#settings-dialog');
   if (dialog.open) {
@@ -519,8 +524,7 @@ function openSettings(page = 'general') {
   }
   settingsReturnFocus = document.activeElement;
   setModelPickerOpen(false);
-  $('#thinking-popover').hidden = true;
-  $('#thinking-trigger').setAttribute('aria-expanded', 'false');
+  setThinkingPickerOpen(false);
   syncUiSettingsControls();
   showSettingsPage(dialog, page);
   dialog.showModal();
@@ -555,21 +559,45 @@ const thinkingLabels = { off: '关闭', minimal: '最低', low: '低', medium: '
 function availableModels(state) {
   return state.catalog.filter(p => p.configured).flatMap(p => p.models.map(m => ({ provider: p.id, model: m.id, levels: m.thinkingLevels, value: modelKey(p.id, m.id), label: `${p.name} · ${m.name}` })));
 }
+function configurationBlockReason(state) {
+  if (!state) return '模型状态加载中…';
+  if (modelSavePending) return '正在保存模型配置…';
+  if (state.locked) return '任务、设置或认证进行中，请完成后重试';
+  if (state.configurationLocked) return '设置操作进行中，请完成后重试';
+  return '';
+}
+function syncChoiceState(select, disabled, reason) {
+  select.disabled = disabled;
+  select.dataset.busy = String(modelSavePending);
+  if (reason) select.dataset.disabledReason = reason;
+  else delete select.dataset.disabledReason;
+}
 function renderSettingsModelSelection(state, role, options) {
   const selection = state.settings[role];
   const modelSelect = $(`#${role}-model-select`);
   const thinkingSelect = $(`#${role}-thinking-select`);
-  modelSelect.innerHTML = options.length ? options.map(o => `<option value="${escape(o.value)}">${escape(o.label)}</option>`).join('') : '<option value="">尚未连接模型</option>';
-  modelSelect.value = modelKey(selection.provider, selection.model);
+  const selectedValue = modelKey(selection.provider, selection.model);
+  const valid = options.some(option => option.value === selectedValue);
+  const status = !options.length ? '无可用模型'
+    : !selection.provider && !selection.model ? '尚未选择模型'
+      : !valid ? `原选择不可用：${selectedValue}` : '';
+  const groups = state.catalog.filter(provider => provider.configured).map(provider =>
+    `<optgroup label="${escape(provider.name)}">${provider.models.map(model => `<option value="${escape(modelKey(provider.id, model.id))}">${escape(model.name)}</option>`).join('')}</optgroup>`
+  ).join('');
+  modelSelect.innerHTML = (status ? `<option value="">${escape(status)}</option>` : '') + groups;
+  modelSelect.value = valid ? selectedValue : '';
   const levels = state.catalog.find(p => p.id === selection.provider)?.models.find(m => m.id === selection.model)?.thinkingLevels ?? [];
-  thinkingSelect.innerHTML = levels.map(level => `<option value="${level}">${thinkingLabels[level]}</option>`).join('') || '<option value="off">Off</option>';
-  thinkingSelect.value = levels.includes(selection.thinkingLevel) ? selection.thinkingLevel : levels.includes('medium') ? 'medium' : levels[0] ?? 'off';
-  modelSelect.disabled = state.locked || !options.length;
-  thinkingSelect.disabled = state.locked || !levels.length;
+  const thinkingStatus = !levels.length ? (!options.length ? '无可用思考等级' : status || '尚未选择模型') : '';
+  thinkingSelect.innerHTML = levels.length ? levels.map(level => `<option value="${level}">${thinkingLabels[level]}</option>`).join('') : `<option value="">${escape(thinkingStatus)}</option>`;
+  thinkingSelect.value = levels.includes(selection.thinkingLevel) ? selection.thinkingLevel : levels.includes('medium') ? 'medium' : levels[0] ?? '';
+  const blocked = configurationBlockReason(state);
+  syncChoiceState(modelSelect, !!blocked || !options.length, blocked || (!options.length ? '请先连接提供模型的供应商' : ''));
+  syncChoiceState(thinkingSelect, !!blocked || levels.length <= 1, blocked || (levels.length <= 1 ? '当前模型没有可调整的思考等级' : ''));
+  settingsChoices.sync();
 }
 function renderModelSelector(state) {
   const options = availableModels(state);
-  const defaultSignature = JSON.stringify([options, state.settings.agent, state.locked]);
+  const defaultSignature = JSON.stringify([options, state.settings.agent, configurationBlockReason(state)]);
   if (defaultModelSignature !== defaultSignature) {
     defaultModelSignature = defaultSignature;
     renderSettingsModelSelection(state, 'agent', options);
@@ -579,19 +607,28 @@ function renderModelSelector(state) {
   const usable = modelReady();
   const provider = state.catalog.find(item => item.id === selection.provider);
   const selectedModel = provider?.models.find(model => model.id === selection.model);
-  $('#model-trigger-label').textContent = usable && selectedModel ? selectedModel.name : selection.model ? `不可用 · ${selectedModel?.name ?? selection.model}` : '选择模型';
-  $('#model-trigger').title = usable && selectedModel ? `${provider.name} · ${selectedModel.id}` : '新目标使用的默认模型';
+  const blocked = configurationBlockReason(state);
+  if (blocked && !modelSavePending) {
+    const ownsFocus = pickerOwnsFocus($('#model-popover')) || pickerOwnsFocus($('#thinking-popover'));
+    setModelPickerOpen(false);
+    setThinkingPickerOpen(false);
+    if (ownsFocus) focusComposerControl();
+  }
+  $('#model-trigger').disabled = !!blocked;
+  $('#model-trigger').setAttribute('aria-busy', String(modelSavePending));
+  $('#model-trigger-label').textContent = !options.length ? '无可用模型' : usable && selectedModel ? selectedModel.name : selection.model ? `不可用 · ${selectedModel?.name ?? selection.model}` : '尚未选择模型';
+  $('#model-trigger').title = blocked || (usable && selectedModel ? `${provider.name} · ${selectedModel.id}` : '新目标使用的默认模型');
   const groups = state.catalog.filter(p => p.configured).map(p => ({
     provider: p,
     models: p.models.filter(model => `${p.name} ${model.name} ${model.id}`.toLocaleLowerCase().includes(query)),
   })).filter(group => group.models.length);
   const currentKey = modelKey(selection.provider, selection.model);
-  const nextListSignature = JSON.stringify([groups, currentKey, state.configurationLocked, query]);
+  const nextListSignature = JSON.stringify([groups, currentKey, blocked, query]);
   if (modelListSignature !== nextListSignature) {
     modelListSignature = nextListSignature;
     $('#model-list').innerHTML = groups.length ? groups.map(({ provider, models }) => `<section class="model-group"><h3>${escape(provider.name)}</h3>${models.map(model => {
       const selected = modelKey(provider.id, model.id) === currentKey;
-      return `<button class="model-option ${selected ? 'selected' : ''}" type="button" role="option" aria-selected="${selected}" title="${escape(model.id)}" data-provider="${escape(provider.id)}" data-model="${escape(model.id)}" ${state.configurationLocked ? 'disabled' : ''}><span class="model-option-name">${escape(model.name)}</span><span class="model-check">${selected ? '✓' : ''}</span></button>`;
+      return `<button class="model-option ${selected ? 'selected' : ''}" type="button" role="option" aria-selected="${selected}" title="${escape(`${provider.name} · ${model.name} (${model.id})`)}" data-provider="${escape(provider.id)}" data-model="${escape(model.id)}" ${blocked ? 'disabled' : ''}><span class="model-option-name">${escape(model.name)}</span><span class="model-check">${selected ? '✓' : ''}</span></button>`;
     }).join('')}</section>`).join('') : `<div class="model-empty">${query ? '没有匹配的模型' : '还没有已连接的模型'}${!query ? '<button type="button" id="connect-first-provider">连接供应商 ' + icon('arrowUpRight') + '</button>' : ''}</div>`;
   }
   renderThinkingSelector(state, selectedModel, selection.thinkingLevel);
@@ -599,13 +636,15 @@ function renderModelSelector(state) {
 function renderThinkingSelector(state, model, selectedLevel) {
   const levels = model?.thinkingLevels ?? [];
   const current = levels.includes(selectedLevel) ? selectedLevel : levels.includes('medium') ? 'medium' : levels[0] ?? 'off';
+  const blocked = configurationBlockReason(state);
   $('#thinking-trigger-value').textContent = thinkingLabels[current];
-  $('#thinking-trigger').disabled = state.configurationLocked || !model || levels.length <= 1;
-  $('#thinking-trigger').title = !model ? '先选择默认模型' : levels.length <= 1 ? '当前模型不支持调整思考等级' : `思考等级：${thinkingLabels[current]}`;
-  const nextThinkingSignature = JSON.stringify([levels, current, state.configurationLocked]);
+  $('#thinking-trigger').disabled = !!blocked || !model || levels.length <= 1;
+  $('#thinking-trigger').setAttribute('aria-busy', String(modelSavePending));
+  $('#thinking-trigger').title = blocked || (!model ? '先选择默认模型' : levels.length <= 1 ? '当前模型不支持调整思考等级' : `思考等级：${thinkingLabels[current]}`);
+  const nextThinkingSignature = JSON.stringify([levels, current, blocked]);
   if (thinkingListSignature !== nextThinkingSignature) {
     thinkingListSignature = nextThinkingSignature;
-    $('#thinking-list').innerHTML = levels.map(level => `<button class="thinking-option ${level === current ? 'selected' : ''}" type="button" role="option" aria-selected="${level === current}" data-thinking-level="${level}" ${state.configurationLocked ? 'disabled' : ''}><span>${thinkingLabels[level]}</span><span>${level === current ? '✓' : ''}</span></button>`).join('');
+    $('#thinking-list').innerHTML = levels.map(level => `<button class="thinking-option ${level === current ? 'selected' : ''}" type="button" role="option" aria-selected="${level === current}" data-thinking-level="${level}" ${blocked ? 'disabled' : ''}><span>${thinkingLabels[level]}</span><span>${level === current ? '✓' : ''}</span></button>`).join('');
   }
 }
 function maybeAutoOpenProviderAuth(state) {
@@ -642,10 +681,12 @@ function renderProviderAuth(state) {
       $('#provider-manual').open = prompt.type !== 'manual_code';
       $('#provider-manual summary').hidden = prompt.type !== 'manual_code';
       $('#provider-auth-value').type = prompt.type === 'secret' || prompt.type === 'manual_code' ? 'password' : 'text';
-      $('#provider-auth-value').hidden = prompt.type === 'select'; $('#provider-auth-select').hidden = prompt.type !== 'select';
+      $('#provider-auth-value').hidden = prompt.type === 'select';
+      $('#provider-auth-select').closest('.settings-choice').hidden = prompt.type !== 'select';
       $('#provider-auth-select').innerHTML = prompt.options.map(option => `<option value="${escape(option.id)}">${escape(option.label)}</option>`).join('');
-      if (prompt.type !== 'manual_code' && providerDetailId === state.authProvider && $('#settings-dialog').open && !$('#settings-providers').hidden) (prompt.type === 'select' ? $('#provider-auth-select') : $('#provider-auth-value')).focus();
+      if (prompt.type !== 'manual_code' && providerDetailId === state.authProvider && $('#settings-dialog').open && !$('#settings-providers').hidden) (prompt.type === 'select' ? $('#provider-auth-select').closest('.settings-choice').querySelector('button') : $('#provider-auth-value')).focus();
     }
+    settingsChoices.sync();
   }
 }
 function renderProviders(state) {
@@ -769,78 +810,224 @@ $('#provider-cancel-auth').addEventListener('click', async () => {
 });
 function findConfiguredModel(value) { return availableModels(modelState).find(option => option.value === value); }
 async function updateSettingsModel(role) {
-  if (!modelState) return;
+  if (!modelState || configurationBlockReason(modelState)) return;
   const select = $(`#${role}-model-select`);
   const found = findConfiguredModel(select.value);
   if (!found) return;
   const current = modelState.settings[role];
   const thinkingLevel = found.levels.includes(current.thinkingLevel) ? current.thinkingLevel : found.levels.includes('medium') ? 'medium' : found.levels[0] ?? 'off';
-  select.disabled = true;
+  modelSavePending = true;
+  renderModelSelector(modelState);
   try {
     modelState = await window.goallead.selectModel({ ...modelState.settings, [role]: { provider: found.provider, model: found.model, thinkingLevel } });
-    settingsError(); signature = ''; await refresh();
-  } catch (error) { settingsError(error.message); }
-  finally { defaultModelSignature = ''; if (modelState) renderModelSelector(modelState); }
+    settingsModelError(); signature = ''; await refresh();
+  } catch (error) { settingsModelError(error.message); }
+  finally {
+    modelSavePending = false; defaultModelSignature = '';
+    if (modelState) renderModelSelector(modelState);
+    if (document.activeElement === document.body || !document.activeElement?.getClientRects().length) select.closest('.settings-choice').querySelector('button').focus();
+  }
 }
 async function updateSettingsThinking(role) {
-  if (!modelState?.settings[role].model) return;
+  if (!modelState?.settings[role].model || configurationBlockReason(modelState)) return;
   const select = $(`#${role}-thinking-select`);
-  select.disabled = true;
+  const selection = modelState.settings[role];
+  const levels = modelState.catalog.find(provider => provider.id === selection.provider)?.models.find(model => model.id === selection.model)?.thinkingLevels ?? [];
+  const level = select.value;
+  if (!levels.includes(level)) return;
+  modelSavePending = true;
+  renderModelSelector(modelState);
   try {
-    modelState = await window.goallead.selectModel({ ...modelState.settings, [role]: { ...modelState.settings[role], thinkingLevel: select.value } });
-    settingsError(); signature = ''; await refresh();
-  } catch (error) { settingsError(error.message); }
-  finally { defaultModelSignature = ''; if (modelState) renderModelSelector(modelState); }
+    modelState = await window.goallead.selectModel({ ...modelState.settings, [role]: { ...selection, thinkingLevel: level } });
+    settingsModelError(); signature = ''; await refresh();
+  } catch (error) { settingsModelError(error.message); }
+  finally {
+    modelSavePending = false; defaultModelSignature = '';
+    if (modelState) renderModelSelector(modelState);
+    if (document.activeElement === document.body || !document.activeElement?.getClientRects().length) select.closest('.settings-choice').querySelector('button').focus();
+  }
 }
 for (const role of ['agent']) {
   $(`#${role}-model-select`).addEventListener('change', () => { void updateSettingsModel(role); });
   $(`#${role}-thinking-select`).addEventListener('change', () => { void updateSettingsThinking(role); });
 }
+function enabledMenuOptions(list) { return [...list.querySelectorAll('button:not(:disabled)')]; }
+function preferredMenuOption(list) { return list.querySelector('button.selected') ?? enabledMenuOptions(list)[0]; }
+function moveMenuOption(list, key) {
+  const options = enabledMenuOptions(list);
+  if (!options.length) return;
+  const current = options.indexOf(document.activeElement);
+  const index = key === 'Home' ? 0 : key === 'End' ? options.length - 1
+    : current < 0 ? (key === 'ArrowUp' ? options.length - 1 : 0)
+      : (current + (key === 'ArrowUp' ? -1 : 1) + options.length) % options.length;
+  options[index].focus();
+}
+function positionComposerPopover(popover, trigger) {
+  const anchor = trigger.getBoundingClientRect();
+  const showBelow = anchor.top < 160 && innerHeight - anchor.bottom > anchor.top;
+  popover.style.top = showBelow ? 'calc(100% + 8px)' : 'auto';
+  popover.style.bottom = showBelow ? 'auto' : 'calc(100% + 8px)';
+  popover.style.maxHeight = `${Math.max(0, showBelow ? innerHeight - anchor.bottom - 16 : anchor.top - 16)}px`;
+  popover.style.left = '0px';
+  popover.style.right = 'auto';
+  const rect = popover.getBoundingClientRect();
+  let offset = 0;
+  if (rect.right > innerWidth - 8) offset = innerWidth - 8 - rect.right;
+  if (rect.left + offset < 8) offset = 8 - rect.left;
+  popover.style.left = `${offset}px`;
+  popover.style.maxWidth = `${Math.max(0, innerWidth - 16)}px`;
+}
+function positionComposerPopovers() {
+  if (!$('#model-popover').hidden) positionComposerPopover($('#model-popover'), $('#model-trigger'));
+  if (!$('#thinking-popover').hidden) positionComposerPopover($('#thinking-popover'), $('#thinking-trigger'));
+}
+function pickerOwnsFocus(popover) {
+  return !popover.hidden && (popover.contains(document.activeElement) || document.activeElement === document.body);
+}
+function focusComposerControl(preferred) {
+  const target = preferred && !preferred.disabled ? preferred : $('#message').disabled ? $('#toggle-messages') : $('#message');
+  target.focus();
+}
+function setModelPickerOpen(open, { restoreFocus = false } = {}) {
+  if (open && configurationBlockReason(modelState)) return;
+  if (open) setThinkingPickerOpen(false);
+  $('#model-popover').hidden = !open;
+  $('#model-trigger').setAttribute('aria-expanded', String(open));
+  if (open) {
+    positionComposerPopover($('#model-popover'), $('#model-trigger'));
+    $('#model-search').focus();
+  } else if (restoreFocus && !$('#model-trigger').disabled) $('#model-trigger').focus();
+}
+function setThinkingPickerOpen(open, { restoreFocus = false } = {}) {
+  if (open && configurationBlockReason(modelState)) return;
+  if (open) setModelPickerOpen(false);
+  $('#thinking-popover').hidden = !open;
+  $('#thinking-trigger').setAttribute('aria-expanded', String(open));
+  if (open) {
+    positionComposerPopover($('#thinking-popover'), $('#thinking-trigger'));
+    preferredMenuOption($('#thinking-list'))?.focus();
+  } else if (restoreFocus && !$('#thinking-trigger').disabled) $('#thinking-trigger').focus();
+}
+function handleComposerMenuKeydown(kind, event) {
+  const model = kind === 'model';
+  const list = $(model ? '#model-list' : '#thinking-list');
+  const close = model ? setModelPickerOpen : setThinkingPickerOpen;
+  const trigger = $(model ? '#model-trigger' : '#thinking-trigger');
+  if (event.key === 'Escape') {
+    event.preventDefault(); event.stopPropagation(); close(false, { restoreFocus: true }); return;
+  }
+  if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+    event.preventDefault(); moveMenuOption(list, event.key); return;
+  }
+  if ((event.key === 'Enter' || event.key === ' ') && enabledMenuOptions(list).includes(document.activeElement)) {
+    event.preventDefault(); document.activeElement.click(); return;
+  }
+  if (event.key === 'Tab') {
+    event.preventDefault(); close(false);
+    if (event.shiftKey) { trigger.focus(); return; }
+    const candidates = model ? [$('#thinking-trigger'), $('#send'), $('#message'), $('#toggle-messages')] : [$('#send'), $('#message'), $('#toggle-messages')];
+    candidates.find(control => !control.disabled)?.focus();
+  }
+}
 $('#model-list').addEventListener('click', async event => {
   if (event.target.closest('#connect-first-provider')) { setModelPickerOpen(false); openSettings('providers'); return; }
   const option = event.target.closest('[data-provider]');
-  if (!option || !modelState || modelState.configurationLocked) return;
+  if (!option || !modelState || configurationBlockReason(modelState)) return;
   const provider = modelState.catalog.find(p => p.id === option.dataset.provider);
   const model = provider?.models.find(m => m.id === option.dataset.model);
   if (!provider?.configured || !model) return;
   const current = modelState.settings.agent;
   const levels = model.thinkingLevels;
   const thinkingLevel = levels.includes(current.thinkingLevel) ? current.thinkingLevel : levels.includes('medium') ? 'medium' : levels[0] ?? 'off';
-  try { modelState = await window.goallead.selectModel({ ...modelState.settings, agent: { provider: provider.id, model: model.id, thinkingLevel } }); setModelPickerOpen(false); render(); }
-  catch (error) { toast(error.message); }
+  modelSavePending = true;
+  renderModelSelector(modelState);
+  let succeeded = false;
+  try {
+    modelState = await window.goallead.selectModel({ ...modelState.settings, agent: { provider: provider.id, model: model.id, thinkingLevel } });
+    succeeded = true;
+  } catch (error) { toast(error.message); }
+  finally {
+    const restoreFocus = pickerOwnsFocus($('#model-popover'));
+    modelSavePending = false;
+    if (succeeded) {
+      setModelPickerOpen(false); render();
+      if (restoreFocus) focusComposerControl($('#model-trigger'));
+    }
+    else {
+      renderModelSelector(modelState);
+      if (restoreFocus) [...$('#model-list').querySelectorAll('[data-provider]')].find(item => item.dataset.provider === provider.id && item.dataset.model === model.id)?.focus();
+    }
+  }
 });
 $('#thinking-list').addEventListener('click', async event => {
   const option = event.target.closest('[data-thinking-level]');
-  if (!option || !modelState || modelState.configurationLocked) return;
-  try { modelState = await window.goallead.selectModel({ ...modelState.settings, agent: { ...modelState.settings.agent, thinkingLevel: option.dataset.thinkingLevel } }); $('#thinking-popover').hidden = true; $('#thinking-trigger').setAttribute('aria-expanded', 'false'); render(); }
-  catch (error) { toast(error.message); }
+  if (!option || !modelState || configurationBlockReason(modelState)) return;
+  const level = option.dataset.thinkingLevel;
+  modelSavePending = true;
+  renderModelSelector(modelState);
+  let succeeded = false;
+  try {
+    modelState = await window.goallead.selectModel({ ...modelState.settings, agent: { ...modelState.settings.agent, thinkingLevel: level } });
+    succeeded = true;
+  } catch (error) { toast(error.message); }
+  finally {
+    const restoreFocus = pickerOwnsFocus($('#thinking-popover'));
+    modelSavePending = false;
+    if (succeeded) {
+      setThinkingPickerOpen(false); render();
+      if (restoreFocus) focusComposerControl($('#thinking-trigger'));
+    }
+    else {
+      renderModelSelector(modelState);
+      if (restoreFocus) [...$('#thinking-list').querySelectorAll('[data-thinking-level]')].find(item => item.dataset.thinkingLevel === level)?.focus();
+    }
+  }
 });
 $('#manage-providers').addEventListener('click', () => { setModelPickerOpen(false); openSettings('providers'); });
-function setModelPickerOpen(open) {
-  $('#model-popover').hidden = !open;
-  $('#model-trigger').setAttribute('aria-expanded', String(open));
-  if (open) $('#model-search').focus();
-}
 $('#model-trigger').addEventListener('click', () => setModelPickerOpen($('#model-popover').hidden));
+$('#thinking-trigger').addEventListener('click', () => setThinkingPickerOpen($('#thinking-popover').hidden));
+for (const [trigger, kind] of [[$('#model-trigger'), 'model'], [$('#thinking-trigger'), 'thinking']]) {
+  trigger.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault(); trigger.click(); return;
+    }
+    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    event.preventDefault();
+    const open = kind === 'model' ? setModelPickerOpen : setThinkingPickerOpen;
+    open(true);
+    preferredMenuOption($(kind === 'model' ? '#model-list' : '#thinking-list'))?.focus();
+  });
+}
+$('#model-search').setAttribute('aria-controls', 'model-list');
 $('#model-search').addEventListener('input', () => { if (modelState) renderModelSelector(modelState); });
-$('#thinking-trigger').addEventListener('click', () => {
-  const open = $('#thinking-popover').hidden;
-  $('#thinking-popover').hidden = !open;
-  $('#thinking-trigger').setAttribute('aria-expanded', String(open));
-  if (open) $('#thinking-list button.selected')?.focus();
+$('#model-search').addEventListener('keydown', event => {
+  if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+    event.preventDefault(); moveMenuOption($('#model-list'), event.key); return;
+  }
+  handleComposerMenuKeydown('model', event);
 });
+$('#model-list').addEventListener('keydown', event => handleComposerMenuKeydown('model', event));
+$('#thinking-list').addEventListener('keydown', event => handleComposerMenuKeydown('thinking', event));
 document.addEventListener('pointerdown', event => {
   if (!$('#model-popover').hidden && !event.target.closest('#model-picker')) setModelPickerOpen(false);
-  if (!$('#thinking-popover').hidden && !event.target.closest('#thinking-picker')) { $('#thinking-popover').hidden = true; $('#thinking-trigger').setAttribute('aria-expanded', 'false'); }
+  if (!$('#thinking-popover').hidden && !event.target.closest('#thinking-picker')) setThinkingPickerOpen(false);
 });
+window.addEventListener('resize', positionComposerPopovers);
+document.addEventListener('scroll', event => {
+  if (event.target !== $('#model-list') && event.target !== $('#thinking-list')) positionComposerPopovers();
+}, true);
 
 /* ---------- 轮询刷新 ---------- */
 async function refresh() {
   if (refreshing) { refreshAgain = true; return; }
   refreshing = true;
+  const modelStateAtStart = modelState;
   try {
     const [projectList, agentState] = await Promise.all([window.goallead.getProjects(), window.goallead.getAgentState()]);
-    projects = projectList; modelState = agentState;
+    projects = projectList;
+    // IPC 快照按对象替换；保留等待期间已确认的更新，再补一次新读取。
+    if (modelState === modelStateAtStart) modelState = agentState;
+    else refreshAgain = true;
     if (selected && !projects.some(p => p.id === selected)) {
       const removed = selected; selectProject(null); forgetProjectDrafts(removed);
     }
@@ -865,7 +1052,7 @@ async function refresh() {
       current = detail;
       if (historyAtStart && historyVersion === historyAtStart.version && historyTarget?.projectId === historyAtStart.projectId && historyTarget?.agentId === historyAtStart.agentId) agentDetail = records;
     } else { current = null; agentDetail = null; }
-    renderProviders(agentState); render();
+    renderProviders(modelState); render();
     if (current) for (const key of openAgentChats) {
       const [projectId, agentId] = key.split('/');
       if (projectId === current.id && current.agents.some(agent => agent.id === agentId)) void loadAgentConversation(projectId, agentId);
