@@ -19,7 +19,7 @@ export type BrowserExecutionResult = {
   message: string | null;
 };
 export type WorkerExecutionResult = BrowserExecutionResult & { executionId: BrowserExecution['executionId'] };
-export type BrowserExecutor = (request: BrowserExecution, signal: AbortSignal) => Promise<BrowserExecutionResult>;
+export type BrowserExecutor = ((request: BrowserExecution, signal: AbortSignal) => Promise<BrowserExecutionResult>) & { close?: () => Promise<void> };
 type ActiveExecution = { executionId: string; controller: AbortController; done?: Promise<WorkerExecutionResult> };
 
 export function createBrowserWorker(input: { id: string; executor: BrowserExecutor }) {
@@ -63,9 +63,11 @@ export function createBrowserWorker(input: { id: string; executor: BrowserExecut
     },
     async close() {
       closed = true;
-      if (!active) return;
-      active.controller.abort();
-      await active.done;
+      if (active) {
+        active.controller.abort();
+        await active.done;
+      }
+      await input.executor.close?.();
     },
   };
 }

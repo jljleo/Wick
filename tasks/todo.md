@@ -33,10 +33,10 @@
 **Description:** 固定 uv/Python/Browser Use 依赖，实现隔离 Chromium launcher，通过真实 CLI 在合成网页执行完整 Python 并返回截图。
 
 **Acceptance criteria:**
-- [ ] 真实本地模式完成读取、点击、输入和截图；session 保留浏览器状态但 Python 变量不保留。
-- [ ] 不连接真实 Chrome/Profile，不访问外部网站，依赖缺失时只给出可操作错误。
+- [x] 真实本地模式完成读取、点击、输入和截图；session 保留浏览器状态但 Python 变量不保留。
+- [x] 不连接真实 Chrome/Profile，不访问外部网站，依赖缺失时只给出可操作错误。
 
-**Verification:** `node --test test/worker-runtime-integration.test.ts && npm run check && npm run build`
+**Verification:** `node --test test/worker-runtime-integration.test.ts`：真实本地集成通过；`npm run check` 通过。
 
 **Dependencies:** Task 2
 
@@ -44,8 +44,8 @@
 
 ## Checkpoint: 本地闭环
 
-- [ ] `node --test test/worker-runtime.test.ts test/worker-runtime-integration.test.ts && npm run check && npm run build` 通过。
-- [ ] 真实本地执行和清理已验证，未执行项明确记录。
+- [x] `node --test test/worker-runtime.test.ts test/worker-runtime-integration.test.ts && npm run check && npm run build` 通过。
+- [x] 真实本地执行和清理已验证，未执行项明确记录。
 
 ## Task 4: 删除旧 Goal 契约与暂停的验证器草案
 
