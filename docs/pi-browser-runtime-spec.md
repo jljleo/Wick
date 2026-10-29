@@ -1,6 +1,6 @@
 # Spec: pi-browser-runtime
 
-状态：Draft，等待用户审阅批准。日期：2026-10-29。模块：`pi-browser-runtime`，依据已批准的 [Browser Use 能力地图](browser-use-capability-map.md) 和 [worker-runtime 规格](worker-runtime-spec.md)。
+状态：Approved，用户已审阅并批准。日期：2026-10-29。模块：`pi-browser-runtime`，依据已批准的 [Browser Use 能力地图](browser-use-capability-map.md) 和 [worker-runtime 规格](worker-runtime-spec.md)。
 
 ## Objective
 

@@ -1,109 +1,85 @@
-# 本地 worker-runtime 实施任务
+# pi-browser-runtime 实施任务
 
-## Task 1: 建立 worker 契约与生命周期
+## Task 1: 工具与事件失败回归
 
-**Description:** 定义 WorkerId/ExecutionId、执行输入与统一结果，使用注入的 fake 执行器验证单 worker 串行、取消、关闭和迟到结果。
+**Description:** 用受控 worker 定义 `browser_exec` 参数、宿主 ExecutionId、结构化结果、取消和 started/finished 事件。
 
 **Acceptance criteria:**
-- [x] 非法输入、busy、关闭后执行和执行器异常均返回明确结果。
-- [x] 取消与关闭语义分离，重复操作安全，旧 ExecutionId 不污染后续执行。
+- [ ] 额外身份/路径字段被拒绝，合法调用保留有界结果与截图引用。
+- [ ] 取消只指向当前 ExecutionId，事件使用相同身份。
 
-**Verification:** `node --test test/worker-runtime.test.ts`：5/5 通过；`npm run check` 通过。
+**Verification:** `node --test test/pi-browser-runtime.test.ts`
 
 **Dependencies:** None
 
-**Files:** `src/worker-runtime.ts`、`test/worker-runtime.test.ts`
+**Files:** `test/pi-browser-runtime.test.ts`
 
-## Task 2: 实现本地受控进程适配
+## Task 2: 工具与事件适配
 
-**Description:** 用 fake CLI 实现本地进程组执行、stdin 代码传递、输出上限、超时清理、session 和工作目录隔离。
+**Description:** 实现 `src/pi-browser.ts`，向后兼容扩展现有 `AgentEvent`。
 
 **Acceptance criteria:**
-- [x] 非零退出、超时、取消和输出截断映射为统一结果，代码不经过 shell 拼接。
-- [x] 超时清理整个测试进程组，不终止无关进程，截图引用不能逃逸工作目录。
+- [ ] 工具 JSON 与五类 outcome 映射正确，事件不包含完整 stdout/stderr。
+- [ ] resident 和 stored event schema 保留合法 browser 元数据并拒绝非法值。
 
-**Verification:** `node --test test/worker-runtime.test.ts`：8/8 通过；`npm run check` 通过。
+**Verification:** Task 1 测试转绿；`npm run check`
 
 **Dependencies:** Task 1
 
-**Files:** `src/worker-local.ts`、`test/worker-runtime.test.ts`、`test/fixtures/fake-browser-cli.mjs`
+**Files:** `src/pi-browser.ts`、`src/domain.ts`、`src/worker-runtime.ts`
 
-## Task 3: 打通真实本地 Browser Use CLI 与 Chromium
+## Task 3: 驻留 Pi 生命周期接线
 
-**Description:** 固定 uv/Python/Browser Use 依赖，实现隔离 Chromium launcher，通过真实 CLI 在合成网页执行完整 Python 并返回截图。
+**Description:** 注册工具、绑定当前 turn 事件、创建并关闭 Agent 专属 worker。
 
 **Acceptance criteria:**
-- [x] 真实本地模式完成读取、点击、输入和截图；session 保留浏览器状态但 Python 变量不保留。
-- [x] 不连接真实 Chrome/Profile，不访问外部网站，依赖缺失时只给出可操作错误。
+- [ ] `fauxProvider` 工具回放后上下文包含真实结果，无重复通用开始事件。
+- [ ] 取消和 close 清理当前执行，旧 turn 不能发事件，后续 turn 可使用相同 session。
 
-**Verification:** `node --test test/worker-runtime-integration.test.ts`：真实本地集成通过；`npm run check` 通过。
+**Verification:** `node --test test/pi-browser-runtime.test.ts test/pi-session.test.ts`
 
 **Dependencies:** Task 2
 
-**Files:** `workers/browser/pyproject.toml`、`workers/browser/uv.lock`、`workers/browser/launcher.py`、`src/worker-local.ts`、`test/worker-runtime-integration.test.ts`
+**Files:** `src/pi-session.ts`、`test/pi-browser-runtime.test.ts`
 
-## Checkpoint: 本地闭环
+## Task 4: 宿主配置与 IPC 验证
 
-- [x] `node --test test/worker-runtime.test.ts test/worker-runtime-integration.test.ts && npm run check && npm run build` 通过。
-- [x] 真实本地执行和清理已验证，未执行项明确记录。
-
-## Task 4: 删除旧 Goal 契约与暂停的验证器草案
-
-**Description:** 删除已无生产调用的 GoalSpec 契约、测试及不再实施的 Goal/Verifier/旧任务切片规格。
+**Description:** 从 Electron 组合根提供固定 Browser Use 安装位置，验证现有 resident/SQLite/IPC 通道。
 
 **Acceptance criteria:**
-- [x] 旧 goal-contract 及其专属测试、GoalSpec/Verifier 草案不再作为项目文件保留。
-- [x] 剩余源码无引用断裂，现有 Pi 与持久化行为不变。
+- [ ] 工作目录按 Agent 隔离，renderer 和模型不能配置安装位置。
+- [ ] browser 事件经现有事件读取返回，旧 IPC 行为不回归。
 
-**Verification:** `npm test`：329/329 通过；`npm run check` 通过。
+**Verification:** `node --test test/electron-ipc.test.ts test/pi-host.test.ts`；`npm run check`；`npm run build`
 
 **Dependencies:** Task 3
 
-**Files:** `src/goal-contract.ts`、`test/goal-contract.test.ts`、`docs/goal-contract-spec.md`、`docs/verifier-contract-spec.md`、`docs/slice-b-spec.md`
+**Files:** `src/agent-contract.ts`、`src/pi-host.ts`、`src/electron/main.ts`、`test/electron-ipc.test.ts`
 
-## Task 5: 重写产品、架构与词汇入口
+## Task 5: 真实本地 Pi 集成
 
-**Description:** 将 README、产品范围、目标架构和词汇改为个人 Browser Use 控制台、群聊与 worker 模型，明确 MVP 与未来边界。
+**Description:** 受控 Pi 工具回放驱动真实 Browser Use CLI，在合成网页执行并返回截图。
 
 **Acceptance criteria:**
-- [x] 不再出现把 Goal-Driven/Verifier 当作当前方向的入口叙述。
-- [x] 文档只声明 worker-runtime 已实际完成的能力，后续 Pi 与群聊仍标为待实施。
+- [ ] 工具结果和 started/finished 事件来自同一 ExecutionId，截图在工作区内。
+- [ ] close 清理测试资源，不使用真实模型、账号、Chrome Profile 或外部网站。
 
-**Verification:** 产品入口无旧方向术语；`git diff --check` 通过，已人工核对实现状态。
+**Verification:** `node --test test/pi-browser-runtime-integration.test.ts`
 
 **Dependencies:** Task 4
 
-**Files:** `README.md`、`docs/product.md`、`docs/architecture.md`、`GLOSSARY.md`
+**Files:** `test/pi-browser-runtime-integration.test.ts`
 
-## Task 6: 重置设计、缺陷与验证记录
+## Task 6: 文档与完整验收
 
-**Description:** 用群聊 IM + 卡片工作展示更新设计入口和前端规范，重置旧缺陷台账及验证记录但保留缺陷维护规范。
+**Description:** 更新实际完成状态和验证记录，审查 diff 并完成全量检查。
 
 **Acceptance criteria:**
-- [x] 设计文档不再要求 GoalSpec、候选谱系或验证搜索界面，保留可复用的交互与可访问性规则。
-- [x] 验证记录只包含本次实际检查，旧 Bug 不冒充新 worker 的已知问题或验证证据。
+- [ ] 文档不宣称群聊、卡片、Docker 或并行 worker 已完成。
+- [ ] 全量测试、类型检查、构建、差异和文档链接检查通过，新发现缺陷按规范登记。
 
-**Verification:** 已人工核对四份文档与真实本地集成及完整测试 329/329 的结果。
+**Verification:** `npm test && npm run check && npm run build && git diff --check`
 
 **Dependencies:** Task 5
 
-**Files:** `DESIGN.md`、`docs/frontend-guidelines.md`、`docs/bugs.md`、`docs/validation.md`
-
-## Task 7: 删除剩余旧规划与评审文档
-
-**Description:** 删除旧目标工作区、Agent 搜索运行时、供应商修复计划和旧方向 ADR，核对全仓链接。
-
-**Acceptance criteria:**
-- [x] 旧规划与评审文件不再残留，现存文档无指向这些文件的死链接。
-- [x] 最终完整检查通过，工作区只包含新方向实施与必要基础设施。
-
-**Verification:** `npm test` 329/329、`npm run check`、`npm run build`、`git diff --check` 通过；文档无死链接，busy/关闭门禁变异被测试捕获。
-
-**Dependencies:** Task 6
-
-**Files:** `docs/goal-workspace-spec.md`、`docs/agent-runtime.md`、`docs/provider-page-repair-plan.md`、`docs/decisions/0001-goal-driven-verifiable-runtime.md`
-
-## Checkpoint: 完成
-
-- [x] 所有任务与检查点完成，真实验证范围和本地执行风险已记录。
-- [x] 审查最终 diff 后提交；不提交临时浏览器 Profile、工作目录、截图或本机凭证。
+**Files:** `README.md`、`docs/architecture.md`、`docs/validation.md`、`tasks/plan.md`、`tasks/todo.md`
