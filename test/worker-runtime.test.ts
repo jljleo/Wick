@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createBrowserWorker } from '../src/worker-runtime.ts';
+import { createLocalBrowserExecutor } from '../src/worker-local.ts';
 import type { BrowserExecutionResult } from '../src/worker-runtime.ts';
 
 const workerId = '11111111-1111-4111-8111-111111111111';
@@ -81,4 +86,59 @@ test('生命周期：执行器异常是 unavailable，不冒充代码失败', as
   assert.equal(executed.outcome, 'unavailable');
   assert.match(executed.message ?? '', /合成执行环境故障/);
   await worker.close();
+});
+
+const fakeCli = fileURLToPath(new URL('./fixtures/fake-browser-cli.mjs', import.meta.url));
+async function localFixture() {
+  const workspace = await mkdtemp(join(tmpdir(), 'goallead-worker-'));
+  const worker = createBrowserWorker({ id: workerId, executor: createLocalBrowserExecutor({ workspace, command: [process.execPath, fakeCli] }) });
+  return { workspace, worker, async close() { await worker.close(); await rm(workspace, { recursive: true, force: true }); } };
+}
+
+test('本地执行：成功、非零失败和最小环境使用统一结果', async () => {
+  const f = await localFixture();
+  try {
+    process.env.GOALLEAD_TEST_SECRET = 'synthetic-secret';
+    assert.deepEqual((await f.worker.execute({ ...input(), code: 'ok' })).outcome, 'completed');
+    const failed = await f.worker.execute({ ...input(), code: 'fail' });
+    assert.equal(failed.outcome, 'failed'); assert.equal(failed.exitCode, 7); assert.match(failed.stderr, /synthetic failure/);
+    const env = await f.worker.execute({ ...input(), code: 'env' });
+    const value = JSON.parse(env.stdout);
+    assert.equal(value.secret, null); assert.equal(value.telemetry, 'false'); assert.equal(value.session, 'task-a');
+  } finally { delete process.env.GOALLEAD_TEST_SECRET; await f.close(); }
+});
+
+test('本地执行：输出有界且只接受工作区内截图', async () => {
+  const f = await localFixture();
+  try {
+    const big = await f.worker.execute({ ...input(), code: 'big' });
+    assert.equal(big.stdout.length, 64_000); assert.equal(big.stderr.length, 16_000); assert.equal(big.truncated, true);
+    const screenshot = await f.worker.execute({ ...input(), code: 'screenshot' });
+    assert.deepEqual(screenshot.screenshots, ['shot.png']);
+    assert.equal(await readFile(join(f.workspace, 'shot.png'), 'utf8'), 'synthetic image');
+    await writeFile('/tmp/outside.png', 'outside');
+    const outside = await f.worker.execute({ ...input(), code: 'outside' });
+    assert.deepEqual(outside.screenshots, []);
+  } finally { await f.close(); await rm('/tmp/outside.png', { force: true }); }
+});
+
+test('本地执行：取消和超时分类不同且清理进程组', async () => {
+  const f = await localFixture();
+  try {
+    const active = f.worker.execute({ ...input(), code: 'sleep' });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await f.worker.cancel(executionId);
+    assert.equal((await active).outcome, 'cancelled');
+
+    const childPidFile = join(f.workspace, 'child.pid');
+    const timed = await f.worker.execute({ ...input(), code: `spawn:${childPidFile}`, timeoutMs: 1000 });
+    assert.equal(timed.outcome, 'timed_out');
+    const childPid = Number(await readFile(childPidFile, 'utf8'));
+    let stopped = false;
+    for (let index = 0; index < 20 && !stopped; index++) {
+      try { process.kill(childPid, 0); await new Promise(resolve => setTimeout(resolve, 25)); }
+      catch { stopped = true; }
+    }
+    assert.equal(stopped, true, `子进程 ${childPid} 仍在运行`);
+  } finally { await f.close(); }
 });

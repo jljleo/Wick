@@ -19,10 +19,10 @@
 **Description:** 用 fake CLI 实现本地进程组执行、stdin 代码传递、输出上限、超时清理、session 和工作目录隔离。
 
 **Acceptance criteria:**
-- [ ] 非零退出、超时、取消和输出截断映射为统一结果，代码不经过 shell 拼接。
-- [ ] 超时清理整个测试进程组，不终止无关进程，截图引用不能逃逸工作目录。
+- [x] 非零退出、超时、取消和输出截断映射为统一结果，代码不经过 shell 拼接。
+- [x] 超时清理整个测试进程组，不终止无关进程，截图引用不能逃逸工作目录。
 
-**Verification:** `node --test test/worker-runtime.test.ts`
+**Verification:** `node --test test/worker-runtime.test.ts`：8/8 通过；`npm run check` 通过。
 
 **Dependencies:** Task 1
 
