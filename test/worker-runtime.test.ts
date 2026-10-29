@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,13 +47,16 @@ test('契约：非法代码、session、ExecutionId 和超界超时在执行前�
 });
 
 test('生命周期：单 worker 不并发，取消后可继续执行', async () => {
+  let aborted = false;
   const worker = createBrowserWorker({
     id: workerId,
     executor: async (_request, signal) => new Promise<BrowserExecutionResult>(resolve => {
-      signal.addEventListener('abort', () => resolve(result('cancelled')), { once: true });
+      signal.addEventListener('abort', () => { aborted = true; resolve(result('cancelled')); }, { once: true });
     }),
   });
   const first = worker.execute(input());
+  await worker.cancel(otherExecutionId);
+  assert.equal(aborted, false);
   const busy = await worker.execute(input(otherExecutionId));
   assert.equal(busy.outcome, 'unavailable');
   assert.match(busy.message ?? '', /正在执行/);
@@ -89,10 +93,11 @@ test('生命周期：执行器异常是 unavailable，不冒充代码失败', as
 });
 
 const fakeCli = fileURLToPath(new URL('./fixtures/fake-browser-cli.mjs', import.meta.url));
-async function localFixture() {
-  const workspace = await mkdtemp(join(tmpdir(), 'goallead-worker-'));
+async function localFixture(withSpace = false) {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-worker-'));
+  const workspace = withSpace ? join(root, 'space in path') : root;
   const worker = createBrowserWorker({ id: workerId, executor: createLocalBrowserExecutor({ workspace, command: [process.execPath, fakeCli] }) });
-  return { workspace, worker, async close() { await worker.close(); await rm(workspace, { recursive: true, force: true }); } };
+  return { workspace, worker, async close() { await worker.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
 test('本地执行：成功、非零失败和最小环境使用统一结果', async () => {
@@ -140,5 +145,52 @@ test('本地执行：取消和超时分类不同且清理进程组', async () =>
       catch { stopped = true; }
     }
     assert.equal(stopped, true, `子进程 ${childPid} 仍在运行`);
+  } finally { await f.close(); }
+});
+
+test('BUG-0001：CLI 提前关闭 stdin 不崩溃宿主', async () => {
+  const host = fileURLToPath(new URL('./fixtures/worker-epipe-host.mjs', import.meta.url));
+  const child = spawn(process.execPath, [host], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const exitCode = await new Promise(resolve => child.once('close', resolve));
+  assert.equal(exitCode, 0, stderr);
+  const result = JSON.parse(stdout);
+  assert.equal(result.outcome, 'failed');
+  assert.equal(result.exitCode, 0);
+});
+
+test('BUG-0002：准备期间取消后不再执行代码', async () => {
+  const f = await localFixture();
+  try {
+    const active = f.worker.execute({ ...input(), code: 'screenshot' });
+    await f.worker.cancel(executionId);
+    assert.equal((await active).outcome, 'cancelled');
+    await assert.rejects(access(join(f.workspace, 'shot.png')));
+  } finally { await f.close(); }
+});
+
+test('BUG-0004：请求超时包含 launcher 启动时间', async () => {
+  const f = await localFixture();
+  const slowLauncher = fileURLToPath(new URL('./fixtures/fake-browser-launcher.mjs', import.meta.url));
+  const worker = createBrowserWorker({ id: workerId, executor: createLocalBrowserExecutor({
+    workspace: f.workspace, command: [process.execPath, fakeCli], launcherCommand: [process.execPath, slowLauncher],
+  }) });
+  try {
+    const started = Date.now();
+    const result = await worker.execute({ ...input(), code: 'ok', timeoutMs: 1000 });
+    assert.equal(result.outcome, 'timed_out');
+    assert.ok(Date.now() - started < 1800);
+    assert.doesNotMatch(result.stdout, /page ready/);
+  } finally { await worker.close(); await f.close(); }
+});
+
+test('BUG-0005：含空格的工作目录仍返回截图引用', async () => {
+  const f = await localFixture(true);
+  try {
+    const result = await f.worker.execute({ ...input(), code: 'screenshot' });
+    assert.equal(result.outcome, 'completed');
+    assert.deepEqual(result.screenshots, ['shot.png']);
   } finally { await f.close(); }
 });

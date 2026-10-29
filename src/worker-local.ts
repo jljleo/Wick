@@ -6,7 +6,6 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import type { BrowserExecutionResult, BrowserExecutor } from './worker-runtime.ts';
 
-const IMAGE_PATH = /((?:[A-Za-z]:[\\/]|\/)[^\s"']+?\.(?:png|jpe?g|webp))/gi;
 const CDP_MARKER = /GOALLEAD_CDP_URL=(\S+)/;
 type Launched = { child: ChildProcessWithoutNullStreams; cdpUrl: string };
 
@@ -41,6 +40,7 @@ export function createLocalBrowserExecutor(input: { workspace: string; command: 
   if (!command) throw new Error('缺少 Browser Use CLI 命令。');
   const args = input.command.slice(1);
   const launchers = new Map<string, Promise<Launched>>();
+  let canonicalWorkspace: string | undefined;
 
   async function launcher(session: string, workspace: string, signal: AbortSignal): Promise<Launched> {
     const existing = launchers.get(session);
@@ -54,7 +54,7 @@ export function createLocalBrowserExecutor(input: { workspace: string; command: 
 
   async function close() {
     const sessions = [...launchers.keys()];
-    await Promise.allSettled(sessions.map(session => stopDaemon(command, args, environment(input.workspace, session))));
+    await Promise.allSettled(sessions.map(session => stopDaemon(command, args, environment(canonicalWorkspace ?? input.workspace, session))));
     const running = await Promise.allSettled([...launchers.values()]);
     for (const item of running) {
       if (item.status !== 'fulfilled') continue;
@@ -69,35 +69,50 @@ export function createLocalBrowserExecutor(input: { workspace: string; command: 
 
   const executor: BrowserExecutor = async (request, signal) => {
     if (signal.aborted) return result('cancelled', null, '', '', false);
-    const workspace = await realpath(await mkdir(input.workspace, { recursive: true, mode: 0o700 }).then(() => input.workspace));
-    const env = environment(workspace, request.session);
-    if (input.launcherCommand) env.BU_CDP_WS = (await launcher(request.session, workspace, signal)).cdpUrl;
-    const child = spawn(command, args, { cwd: workspace, env, shell: false, detached: process.platform !== 'win32', stdio: 'pipe' });
-    let stdout = '', stderr = '', truncated = false, timedOut = false, cancelled = false;
-    const timer = setTimeout(() => { timedOut = true; kill(child); }, request.timeoutMs);
-    const onAbort = () => { cancelled = true; kill(child); };
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, request.timeoutMs);
+    const onAbort = () => controller.abort();
     signal.addEventListener('abort', onAbort, { once: true });
-    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-    child.stdout.on('data', chunk => { const next = capped(stdout, chunk, 64_000); stdout = next.value; truncated ||= next.truncated; });
-    child.stderr.on('data', chunk => { const next = capped(stderr, chunk, 16_000); stderr = next.value; truncated ||= next.truncated; });
-    child.stdin.end(request.code);
+    try {
+      const workspace = canonicalWorkspace ??= await realpath(await mkdir(input.workspace, { recursive: true, mode: 0o700 }).then(() => input.workspace));
+      if (controller.signal.aborted) return result(timedOut ? 'timed_out' : 'cancelled', null, '', '', false);
+      const env = environment(workspace, request.session);
+      if (input.launcherCommand) env.BU_CDP_WS = (await launcher(request.session, workspace, controller.signal)).cdpUrl;
+      if (controller.signal.aborted) return result(timedOut ? 'timed_out' : 'cancelled', null, '', '', false);
+      const child = spawn(command, args, { cwd: workspace, env, shell: false, detached: process.platform !== 'win32', stdio: 'pipe' });
+      let stdout = '', stderr = '', truncated = false, stdinFailed = false;
+      const onChildAbort = () => kill(child);
+      controller.signal.addEventListener('abort', onChildAbort, { once: true });
+      child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+      child.stdout.on('data', chunk => { const next = capped(stdout, chunk, 64_000); stdout = next.value; truncated ||= next.truncated; });
+      child.stderr.on('data', chunk => { const next = capped(stderr, chunk, 16_000); stderr = next.value; truncated ||= next.truncated; });
+      child.stdin.on('error', error => { stdinFailed = true; if (!stderr) stderr = error.message; });
+      child.stdin.end(request.code);
 
-    return new Promise<BrowserExecutionResult>(resolveResult => {
-      let settled = false;
-      const finish = (value: BrowserExecutionResult) => {
-        if (settled) return;
-        settled = true; clearTimeout(timer); signal.removeEventListener('abort', onAbort); resolveResult(value);
-      };
-      child.once('error', error => finish(result('unavailable', null, stdout, stderr, truncated, error.message)));
-      child.once('close', exitCode => {
-        const outcome = timedOut ? 'timed_out' : cancelled || signal.aborted ? 'cancelled' : exitCode === 0 ? 'completed' : 'failed';
-        const code = outcome === 'completed' || outcome === 'failed' ? exitCode : null;
-        void screenshots(workspace, stdout).then(paths => {
-          if (paths.length > 4) truncated = true;
-          finish({ ...result(outcome, code, stdout, stderr, truncated), screenshots: paths.slice(0, 4) });
-        }).catch(error => finish(result('unavailable', null, stdout, stderr, truncated, error instanceof Error ? error.message : '截图读取失败。')));
+      return await new Promise<BrowserExecutionResult>(resolveResult => {
+        let settled = false;
+        const finish = (value: BrowserExecutionResult) => {
+          if (settled) return;
+          settled = true; controller.signal.removeEventListener('abort', onChildAbort); resolveResult(value);
+        };
+        child.once('error', error => finish(result('unavailable', null, stdout, stderr, truncated, error.message)));
+        child.once('close', exitCode => {
+          const outcome = timedOut ? 'timed_out' : controller.signal.aborted ? 'cancelled' : stdinFailed || exitCode !== 0 ? 'failed' : 'completed';
+          const code = outcome === 'completed' || outcome === 'failed' ? exitCode : null;
+          void screenshots(workspace, stdout).then(paths => {
+            if (paths.length > 4) truncated = true;
+            finish({ ...result(outcome, code, stdout, stderr, truncated), screenshots: paths.slice(0, 4) });
+          }).catch(error => finish(result('unavailable', null, stdout, stderr, truncated, error instanceof Error ? error.message : '截图读取失败。')));
+        });
       });
-    });
+    } catch (error) {
+      if (controller.signal.aborted) return result(timedOut ? 'timed_out' : 'cancelled', null, '', '', false);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+    }
   };
   executor.close = close;
   return executor;
@@ -133,6 +148,7 @@ async function startLauncher(command: string[], workspace: string, session: stri
 
 async function stopDaemon(command: string, args: string[], env: NodeJS.ProcessEnv) {
   const child = spawn(command, [...args, '--reload'], { env, shell: false, detached: process.platform !== 'win32', stdio: 'pipe' });
+  child.stdin.end();
   const timer = setTimeout(() => kill(child), 10_000);
   await new Promise<void>(resolve => { child.once('error', () => resolve()); child.once('close', () => resolve()); });
   clearTimeout(timer);
@@ -140,9 +156,9 @@ async function stopDaemon(command: string, args: string[], env: NodeJS.ProcessEn
 
 async function screenshots(workspace: string, stdout: string) {
   const paths: string[] = [];
-  for (const match of stdout.matchAll(IMAGE_PATH)) {
-    const source = match[1];
-    if (!source) continue;
+  for (const line of stdout.split(/\r?\n/)) {
+    const source = line.trim();
+    if (!/^(?:[A-Za-z]:[\\/]|\/).+\.(?:png|jpe?g|webp)$/i.test(source)) continue;
     try {
       const canonical = await realpath(source);
       if (!(await stat(canonical)).isFile()) continue;
