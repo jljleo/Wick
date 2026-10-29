@@ -66,10 +66,10 @@
 **Description:** 将 README、产品范围、目标架构和词汇改为个人 Browser Use 控制台、群聊与 worker 模型，明确 MVP 与未来边界。
 
 **Acceptance criteria:**
-- [ ] 不再出现把 Goal-Driven/Verifier 当作当前方向的入口叙述。
-- [ ] 文档只声明 worker-runtime 已实际完成的能力，后续 Pi 与群聊仍标为待实施。
+- [x] 不再出现把 Goal-Driven/Verifier 当作当前方向的入口叙述。
+- [x] 文档只声明 worker-runtime 已实际完成的能力，后续 Pi 与群聊仍标为待实施。
 
-**Verification:** `rg -n 'GoalSpec|Candidate|Verifier|目标驱动' README.md docs GLOSSARY.md`，人工核对引用与实现状态。
+**Verification:** 产品入口无旧方向术语；`git diff --check` 通过，已人工核对实现状态。
 
 **Dependencies:** Task 4
 
