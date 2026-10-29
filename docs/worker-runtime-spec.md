@@ -16,7 +16,7 @@ MVP 只实现本地 browser-worker。通用部分只抽象身份、生命周期�
 - 首版一个活动 browser-worker 即可，但接口按 WorkerId 路由。未来并行通过多个 worker 实现，不在单个 worker 内建立队列或并发执行。
 - 每个 worker 有独立工作目录和浏览器 Profile。后续任务复用同一 worker 与浏览器状态，Python 解释器和变量不跨调用保留。
 - 首版不接入 Electron IPC、Pi、群聊或卡片，不处理应用重启后的 worker 恢复；应用关闭时必须停止自己启动的执行与浏览器资源。
-- 用户已批准清理旧 Goal-Driven/Verifier 方向。实施完成后删除不再使用的契约、测试、草案与旧规划文档，并重写产品、架构、词汇、设计和验证入口；保留仍被现有应用使用的 Pi、SQLite、认证和进程管理能力。
+- 用户已批准清理此前暂停的产品方向。实施完成后删除不再使用的契约、测试、草案与旧规划文档，并重写产品、架构、词汇、设计和验证入口；保留仍被现有应用使用的 Pi、SQLite、认证和进程管理能力。
 
 ## Contract and Behavior
 
@@ -133,7 +133,7 @@ return worker.execute(request);
 4. 本地依赖、独立 Profile、最小环境和进程组清理经过真实检查，完整权限风险被明确记录。
 5. 聚焦测试、真实本地集成、完整测试、类型检查、构建和差异检查通过。
 6. 不改变 Pi、IPC、数据库或界面行为，不提前实现 Docker 或通用 worker 类型，也不声称已经完成整个 Browser Use 产品闭环。
-7. 旧 GoalSpec/Candidate/Verifier 实现及过期文档不再留作活跃项目入口；README、产品、架构、词汇、设计与验证记录只描述新的 Browser Use 方向及真实完成状态。
+7. 旧方向实现及过期文档不再留作活跃项目入口；README、产品、架构、词汇、设计与验证记录只描述新的 Browser Use 方向及真实完成状态。
 
 ## Open Questions
 

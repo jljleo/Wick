@@ -19,27 +19,27 @@
 
 ### Phase 1: 契约与本地执行
 
-- [ ] Task 1: 建立 worker 契约与生命周期
-- [ ] Task 2: 实现本地受控进程适配
-- [ ] Task 3: 打通真实本地 Browser Use CLI 与 Chromium
+- [x] Task 1: 建立 worker 契约与生命周期
+- [x] Task 2: 实现本地受控进程适配
+- [x] Task 3: 打通真实本地 Browser Use CLI 与 Chromium
 
 ### Checkpoint: 本地闭环
 
-- [ ] 聚焦测试、真实合成网页集成、类型检查和构建通过。
-- [ ] 本地模式完成读取、点击、输入、截图、取消和超时，未访问外部网站。
+- [x] 聚焦测试、真实合成网页集成、类型检查和构建通过。
+- [x] 本地模式完成读取、点击、输入、截图、取消和超时，未访问外部网站。
 
 ### Phase 2: 清理旧方向
 
-- [ ] Task 4: 删除旧 Goal 契约与暂停的验证器草案
-- [ ] Task 5: 重写产品、架构与词汇入口
-- [ ] Task 6: 重置设计、缺陷与验证记录
-- [ ] Task 7: 删除剩余旧规划与评审文档
+- [x] Task 4: 删除旧 Goal 契约与暂停的验证器草案
+- [x] Task 5: 重写产品、架构与词汇入口
+- [x] Task 6: 重置设计、缺陷与验证记录
+- [x] Task 7: 删除剩余旧规划与评审文档
 
 ### Checkpoint: 完成
 
-- [ ] 全量测试、类型检查、构建和 `git diff --check` 通过。
-- [ ] 项目文档不再把旧 Goal-Driven/Verifier 方向描述为当前产品。
-- [ ] 验证记录区分 fake、真实本地和未覆盖风险。
+- [x] 全量测试、类型检查、构建和 `git diff --check` 通过。
+- [x] 项目文档不再把旧 Goal-Driven/Verifier 方向描述为当前产品。
+- [x] 验证记录区分 fake、真实本地和未覆盖风险。
 
 ## Risks and Mitigations
 

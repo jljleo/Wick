@@ -37,7 +37,7 @@ Build order: `worker-runtime`（仅 browser-worker）→ `pi-browser-runtime` �
 - Computer Use、手机或其他桌面应用控制；通用 worker 只保留演进空间，不在 MVP 实现。
 - Docker 适配、镜像、容器配置与容器验收，后续版本单独审阅。
 - 多人团队、远程 worker、云端任务队列和定时调度。
-- 通用插件市场、GoalSpec/Candidate/Verifier 搜索运行时。
+- 通用插件市场与候选搜索运行时。
 - 默认读取用户真实 Chrome、Cookie、凭证或文件。
 - 把 Docker 描述为绝对安全边界，或把 Agent 自报成功描述为独立验证。
 

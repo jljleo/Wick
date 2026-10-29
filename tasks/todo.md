@@ -94,10 +94,10 @@
 **Description:** 删除旧目标工作区、Agent 搜索运行时、供应商修复计划和旧方向 ADR，核对全仓链接。
 
 **Acceptance criteria:**
-- [ ] 旧规划与评审文件不再残留，现存文档无指向这些文件的死链接。
-- [ ] 最终完整检查通过，工作区只包含新方向实施与必要基础设施。
+- [x] 旧规划与评审文件不再残留，现存文档无指向这些文件的死链接。
+- [x] 最终完整检查通过，工作区只包含新方向实施与必要基础设施。
 
-**Verification:** `npm test && npm run check && npm run build && git diff --check`，并执行文档链接与差异核对。
+**Verification:** `npm test` 329/329、`npm run check`、`npm run build`、`git diff --check` 通过；文档无死链接，busy/关闭门禁变异被测试捕获。
 
 **Dependencies:** Task 6
 
@@ -105,5 +105,5 @@
 
 ## Checkpoint: 完成
 
-- [ ] 所有任务与检查点完成，真实验证范围和本地执行风险已记录。
-- [ ] 审查最终 diff 后提交；不提交临时浏览器 Profile、工作目录、截图或本机凭证。
+- [x] 所有任务与检查点完成，真实验证范围和本地执行风险已记录。
+- [x] 审查最终 diff 后提交；不提交临时浏览器 Profile、工作目录、截图或本机凭证。
