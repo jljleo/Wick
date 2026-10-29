@@ -22,6 +22,8 @@ export type WorkerExecutionResult = BrowserExecutionResult & { executionId: Brow
 export type BrowserExecutor = ((request: BrowserExecution, signal: AbortSignal) => Promise<BrowserExecutionResult>) & { close?: () => Promise<void> };
 type ActiveExecution = { executionId: string; controller: AbortController; done?: Promise<WorkerExecutionResult> };
 
+export type BrowserWorker = ReturnType<typeof createBrowserWorker>;
+
 export function createBrowserWorker(input: { id: string; executor: BrowserExecutor }) {
   const id = workerId.parse(input.id);
   let closed = false;

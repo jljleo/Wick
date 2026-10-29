@@ -24,7 +24,7 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
   const app = new EventEmitter();
   const harness = {
     app, handlers, windows: [] as MockWindow[], errors: [] as string[], opened: [] as string[], chosen: '', hold: false, authRunning: false, ready: false, quit: false, failClose: false,
-    names: [] as string[], paths: {} as Record<string, string>, refreshes: [] as unknown[],
+    names: [] as string[], paths: {} as Record<string, string>, refreshes: [] as unknown[], browserProject: '',
   };
   class MockWindow extends EventEmitter {
     destroyed = false;
@@ -67,7 +67,7 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
         const {harness}=globalThis.${harnessKey};
         const settings={version:3,agent:{provider:'mock',model:'test',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16};
         export class PiHost {
-          constructor(options){this.busy=options.busy;}
+          constructor(options){this.busy=options.busy;harness.browserProject=options.browserProject;}
           async load(){} async shutdown(){} async refresh(options){harness.refreshes.push(options);return this.snapshot();}
           snapshot(){return {settings,catalog:[{id:'mock',name:'Mock',configured:true,authTypes:['api_key','oauth'],models:[{id:'test',name:'Test',thinkingLevels:['medium','high']}]}],locked:this.busy()||harness.authRunning,configurationLocked:harness.authRunning,available:true,detail:'',auth:harness.authRunning?{state:'running',message:'请在浏览器完成授权。',url:'https://auth.example/authorize',code:null,prompt:null}:{state:'idle'},authProvider:harness.authRunning?'mock':null};}
           async configure(input){Object.assign(settings,input);return this.snapshot();}
@@ -77,6 +77,7 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
             const pid=43210;queueMicrotask(()=>onSpawn?.(pid));
             return {ready:Promise.resolve({pid,sessionFile:input.sessionFile||input.sessionDirectory+'/session.jsonl'}),close:async()=>{if(harness.failClose)throw Error('退出尚未确认');onExit(null)},run:async request=>{
             request.onEvent({kind:'status',text:'isolated transport',exitCode:null});
+            request.onEvent({kind:'change',text:'浏览器执行完成 · research',exitCode:0,browser:{executionId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',workerId:input.agentId,session:'research',phase:'finished',outcome:'completed',screenshots:['shot.png'],truncated:false}});
             request.onEvent({kind:'message',text:'流式片段',exitCode:null});
             if(harness.hold)await new Promise((resolve,reject)=>request.signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true}));
             return {text:'Agent 回复：'+request.text};
@@ -88,6 +89,7 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
     await until(() => harness.ready || harness.errors.length > 0);
     assert.deepEqual(harness.errors, []);
     assert.deepEqual(harness.names, ['GoalLead']);
+    assert.equal(harness.browserProject, root);
     assert.equal(harness.paths.userData, undefined);
     const window = harness.windows[0]; assert.ok(window);
     assert.deepEqual(harness.refreshes, [{ force: false }], '窗口打开后应后台执行常规自动检查');
@@ -129,8 +131,9 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
     const detail = await value('agents:detail', { id: added.id,agentId:agent.id }) as { messages: { role: string; text: string }[]; busy: boolean };
     assert.deepEqual(detail.messages.map(m => m.role), ['user', 'assistant']);
     assert.match(detail.messages[1]!.text, /Agent 回复/);
-    const events = await value('events:get', { id: added.id, after: 0 }) as { kind: string }[];
+    const events = await value('events:get', { id: added.id, after: 0 }) as { kind: string; browser?: { workerId: string; screenshots: string[] } }[];
     assert.ok(events.some(e => e.kind === 'message'));
+    assert.ok(events.some(e => e.browser?.workerId === agent.id && e.browser.screenshots[0] === 'shot.png'));
     // 发送期间再次发送被拒绝
     harness.hold = true;
     await value('agents:send', { id: added.id, agentId:agent.id, text: '第二条' });

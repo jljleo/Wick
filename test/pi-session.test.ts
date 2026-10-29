@@ -84,7 +84,7 @@ test('equal peer tools expose only bounded project-free actions and retain tool 
     f.faux.setResponses([
       context => {
         const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
-        assert.deepEqual(names.sort(), ['create_agent', 'list_agents', 'list_repo', 'read_repo', 'request_agent', 'search_repo']);
+        assert.deepEqual(names.sort(), ['browser_exec', 'create_agent', 'list_agents', 'list_repo', 'read_repo', 'request_agent', 'search_repo']);
         return call('list_agents', {});
       },
       call('create_agent', { title: '需求评审', instructions: '指出遗漏' }),

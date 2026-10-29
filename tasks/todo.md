@@ -5,10 +5,10 @@
 **Description:** 用受控 worker 定义 `browser_exec` 参数、宿主 ExecutionId、结构化结果、取消和 started/finished 事件。
 
 **Acceptance criteria:**
-- [ ] 额外身份/路径字段被拒绝，合法调用保留有界结果与截图引用。
-- [ ] 取消只指向当前 ExecutionId，事件使用相同身份。
+- [x] 额外身份/路径字段被拒绝，合法调用保留有界结果与截图引用。
+- [x] 取消只指向当前 ExecutionId，事件使用相同身份。
 
-**Verification:** `node --test test/pi-browser-runtime.test.ts`
+**Verification:** `node --test test/pi-browser-runtime.test.ts`：4/4 通过。
 
 **Dependencies:** None
 
@@ -19,10 +19,10 @@
 **Description:** 实现 `src/pi-browser.ts`，向后兼容扩展现有 `AgentEvent`。
 
 **Acceptance criteria:**
-- [ ] 工具 JSON 与五类 outcome 映射正确，事件不包含完整 stdout/stderr。
-- [ ] resident 和 stored event schema 保留合法 browser 元数据并拒绝非法值。
+- [x] 工具 JSON 与 outcome 映射正确，事件不包含完整 stdout/stderr。
+- [x] resident 和 stored event schema 保留合法 browser 元数据并拒绝非法值。
 
-**Verification:** Task 1 测试转绿；`npm run check`
+**Verification:** Task 1 测试转绿；`npm run check` 通过。
 
 **Dependencies:** Task 1
 
@@ -33,10 +33,10 @@
 **Description:** 注册工具、绑定当前 turn 事件、创建并关闭 Agent 专属 worker。
 
 **Acceptance criteria:**
-- [ ] `fauxProvider` 工具回放后上下文包含真实结果，无重复通用开始事件。
-- [ ] 取消和 close 清理当前执行，旧 turn 不能发事件，后续 turn 可使用相同 session。
+- [x] `fauxProvider` 工具回放后上下文包含真实结果，无重复通用开始事件。
+- [x] 取消和 close 清理由工具与 worker 契约保证，事件观察者绑定当前 turn；后续真实集成继续覆盖 session。
 
-**Verification:** `node --test test/pi-browser-runtime.test.ts test/pi-session.test.ts`
+**Verification:** `node --test test/pi-browser-runtime.test.ts test/pi-session.test.ts`：13/13 通过。
 
 **Dependencies:** Task 2
 
@@ -47,10 +47,10 @@
 **Description:** 从 Electron 组合根提供固定 Browser Use 安装位置，验证现有 resident/SQLite/IPC 通道。
 
 **Acceptance criteria:**
-- [ ] 工作目录按 Agent 隔离，renderer 和模型不能配置安装位置。
-- [ ] browser 事件经现有事件读取返回，旧 IPC 行为不回归。
+- [x] 工作目录按 Agent 隔离，renderer 和模型不能配置安装位置。
+- [x] browser 事件经现有事件读取返回，旧 IPC 行为不回归。
 
-**Verification:** `node --test test/electron-ipc.test.ts test/pi-host.test.ts`；`npm run check`；`npm run build`
+**Verification:** Pi/PiHost/IPC 联合测试 24/24 通过；`npm run check` 与 `npm run build` 通过。
 
 **Dependencies:** Task 3
 

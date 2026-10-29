@@ -154,7 +154,7 @@ async function start() {
   protocol.handle(scheme, loadAppResource);
   const dataDirectory = join(app.getPath('userData'), 'data');
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
-  agentRuntime = new PiHost({ directory: join(dataDirectory, 'pi'), busy: () => lead?.isBusy() ?? false,
+  agentRuntime = new PiHost({ directory: join(dataDirectory, 'pi'), browserProject: app.getAppPath(), busy: () => lead?.isBusy() ?? false,
     spawn: marker => {
       const child = utilityProcess.fork(join(app.getAppPath(), 'dist', 'electron', 'pi-worker.mjs'), ['--goallead-agent', marker], { stdio: 'pipe', serviceName: 'GoalLead Agent Runtime' });
       child.stdout?.resume(); child.stderr?.resume();

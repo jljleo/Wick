@@ -99,7 +99,10 @@ export class AgentRecords {
   }
   events(project: ProjectId, after = 0): AgentStoredEvent[] {
     return this.#db.prepare('SELECT id,project_id AS projectId,agent_id AS agentId,run_id AS runId,at,data FROM agent_events WHERE project_id=? AND id>? ORDER BY id LIMIT 500')
-      .all(project, after).map(row => agentStoredEventSchema.parse({ ...row, ...JSON.parse(z.string().parse(row.data)), data: undefined }));
+      .all(project, after).map(row => {
+        const { data, ...identity } = row;
+        return agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) });
+      });
   }
   deleteProject(project: ProjectId) {
     this.#db.prepare('DELETE FROM agent_events WHERE project_id=?').run(project);

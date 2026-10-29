@@ -57,6 +57,7 @@ export type PeerResult = z.infer<typeof peerResultSchema>;
 export const agentOpenSchema = z.object({
   agentId: z.uuid(), cwd: z.string().min(1), directory: z.string().min(1),
   sessionDirectory: z.string().min(1), sessionFile: z.string().nullable(), instructions: z.string().max(4000),
+  browserProject: z.string().min(1).optional(),
   settings: piExecutionSettingsSchema,
 }).strict();
 export type AgentOpen = z.infer<typeof agentOpenSchema>;

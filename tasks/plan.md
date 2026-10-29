@@ -16,21 +16,21 @@
 
 ### Phase 1: 工具与事件契约
 
-- [ ] Task 1: 用失败测试定义 `browser_exec`、结构化结果、取消和 started/finished 事件。
-- [ ] Task 2: 实现工具适配并扩展现有事件 schema，保持旧事件兼容。
+- [x] Task 1: 用失败测试定义 `browser_exec`、结构化结果、取消和 started/finished 事件。
+- [x] Task 2: 实现工具适配并扩展现有事件 schema，保持旧事件兼容。
 
 ### Checkpoint: 受控工具闭环
 
-- [ ] `fauxProvider` 回放能看到工具结果，事件身份与取消行为通过聚焦测试。
+- [x] `fauxProvider` 回放能看到工具结果，事件身份与取消行为通过聚焦测试。
 
 ### Phase 2: Pi 与宿主生命周期
 
-- [ ] Task 3: 在 `openPiSession` 注册工具、绑定当前 turn 事件并关闭 worker。
-- [ ] Task 4: 从 Electron 组合根传递固定安装位置，验证 resident、SQLite 与 IPC DTO。
+- [x] Task 3: 在 `openPiSession` 注册工具、绑定当前 turn 事件并关闭 worker。
+- [x] Task 4: 从 Electron 组合根传递固定安装位置，验证 resident、SQLite 与 IPC DTO。
 
 ### Checkpoint: 应用内闭环
 
-- [ ] 聚焦测试、现有 Pi/IPC 测试、类型检查与构建通过。
+- [x] 聚焦测试、现有 Pi/IPC 测试、类型检查与构建通过。
 
 ### Phase 3: 真实验证与文档
 

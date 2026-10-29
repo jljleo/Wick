@@ -57,11 +57,21 @@ export const runSchema = z.object({
 });
 export type Run = z.infer<typeof runSchema>;
 
+export const browserEventSchema = z.object({
+  executionId: z.uuid(), workerId: z.uuid(), session: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/),
+  phase: z.enum(['started', 'finished']),
+  outcome: z.enum(['completed', 'failed', 'timed_out', 'cancelled', 'unavailable']).nullable(),
+  screenshots: z.array(z.string().min(1).max(1000).refine(value =>
+    !value.startsWith('/') && !value.startsWith('\\') && !/^[A-Za-z]:[\\/]/.test(value) && !value.split(/[\\/]/).includes('..'))).max(4),
+  truncated: z.boolean(),
+}).strict();
+
 export const eventSchema = z.object({
   kind: z.enum(['status', 'message', 'command', 'change', 'error']),
   text: z.string(),
   exitCode: z.number().nullable(),
-});
+  browser: browserEventSchema.optional(),
+}).strict();
 export type AgentEvent = z.infer<typeof eventSchema>;
 export type StoredEvent = AgentEvent & { id: number; projectId: string; runId: string | null; at: string };
 
