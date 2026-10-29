@@ -52,10 +52,10 @@
 **Description:** 删除已无生产调用的 GoalSpec 契约、测试及不再实施的 Goal/Verifier/旧任务切片规格。
 
 **Acceptance criteria:**
-- [ ] 旧 goal-contract 及其专属测试、GoalSpec/Verifier 草案不再作为项目文件保留。
-- [ ] 剩余源码无引用断裂，现有 Pi 与持久化行为不变。
+- [x] 旧 goal-contract 及其专属测试、GoalSpec/Verifier 草案不再作为项目文件保留。
+- [x] 剩余源码无引用断裂，现有 Pi 与持久化行为不变。
 
-**Verification:** `npm test && npm run check`
+**Verification:** `npm test`：329/329 通过；`npm run check` 通过。
 
 **Dependencies:** Task 3
 
