@@ -107,8 +107,13 @@ export class PiHost implements AgentRuntime {
     const controller = new AbortController();
     this.#authProvider = provider.id;
     this.#auth = { state: 'running', message: '正在启动供应商认证…', url: null, code: null, prompt: null };
+    let cancelledConfigured: boolean | null = null;
     const done = this.#perform({ kind: 'login', directory: this.#directory, provider: provider.id, authType }, this.#directory, message => {
       if (message.kind === 'catalog') this.#catalog = message.catalog;
+      if (message.kind === 'auth_state' && message.provider === provider.id) {
+        cancelledConfigured = message.configured;
+        this.#catalog = this.#catalog.map(item => item.id === provider.id ? { ...item, configured: message.configured } : item);
+      }
       if (this.#auth.state !== 'running') return;
       if (message.kind === 'auth') this.#auth = { ...this.#auth, message: message.message, url: message.url, code: message.code };
       if (message.kind === 'prompt') this.#auth = { ...this.#auth, prompt: message.prompt };
@@ -122,7 +127,13 @@ export class PiHost implements AgentRuntime {
             : '凭证已保存。实际可用性将在首次模型请求时验证。' }
           : { state: 'failed', message: '没有发现已保存的认证配置，请重新填写有效的 API Key 或完成账号授权。' };
       })
-      .catch(error => { this.#auth = { state: controller.signal.aborted ? 'cancelled' : 'failed', message: controller.signal.aborted ? '已取消认证，账号配置未变更。' : error instanceof UserError ? error.message : '认证未完成，请重新连接。' }; })
+      .catch(error => {
+        const message = !controller.signal.aborted ? error instanceof UserError ? error.message : '认证未完成，请重新连接。'
+          : cancelledConfigured === true ? '已取消认证，但凭证已保存，账号仍处于已配置状态。'
+            : cancelledConfigured === false ? '已取消认证，账号配置未变更。'
+              : '已取消认证，未能确认账号配置状态，请刷新供应商后检查。';
+        this.#auth = { state: controller.signal.aborted ? 'cancelled' : 'failed', message };
+      })
       .finally(() => { this.#authDone = null; this.#authChannel = null; this.#cancelAuth = null; });
     const timeout = setTimeout(() => controller.abort(), 10 * 60_000); timeout.unref();
     this.#authDone = done.finally(() => clearTimeout(timeout));

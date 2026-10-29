@@ -74,10 +74,12 @@
           </div>
         </section>
         <section id="settings-providers" class="settings-page" data-settings-panel="providers" aria-labelledby="settings-providers-title" hidden>
-          <div id="settings-error" class="settings-error" role="alert" hidden></div>
           <div id="provider-directory">
+          <div class="provider-directory-toolbar">
           <div class="settings-section-heading"><h3 id="settings-providers-title" tabindex="-1">模型供应商</h3><div class="provider-refresh-actions"><button id="provider-refresh" class="text-button" type="button"><span data-icon="refresh" aria-hidden="true"></span> 刷新状态</button><span id="provider-refresh-help" class="icon-button provider-refresh-help" role="img" tabindex="0" aria-label="启动后自动检查已配置供应商，四小时内使用缓存。首次连接后也会刷新；点击“刷新状态”可立即强制检查。" title="启动后自动检查已配置供应商，四小时内使用缓存。首次连接后也会刷新；点击“刷新状态”可立即强制检查。"><span data-icon="help" aria-hidden="true"></span></span></div></div>
           <input id="provider-search" class="settings-search" type="search" placeholder="搜索供应商" aria-label="搜索供应商" autocomplete="off">
+          <div id="settings-error" class="settings-error" role="alert" hidden></div>
+          </div>
           <button id="provider-resume" class="provider-resume" type="button" hidden></button>
           <div id="provider-cards"></div>
           </div>

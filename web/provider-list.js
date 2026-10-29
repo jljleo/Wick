@@ -23,14 +23,11 @@ export function renderProviderList(catalog, { query = '', locked = false } = {})
         <div class="provider-row">
           <div class="provider-name">
             <strong>${escapeHtml(provider.name)}</strong>
-            <span class="provider-connection ${configured ? 'configured' : ''}"
-              title="${configured ? '已保存认证配置，实际可用性需模型请求验证' : '尚未配置认证'}">
-              <span aria-hidden="true">${configured ? '✓' : '○'}</span> ${configured ? '已配置' : '未配置'}
-            </span>
             ${provider.warning ? `<span class="provider-model-warning" role="note">${escapeHtml(provider.warning)}</span>` : ''}
           </div>
           <button type="button" class="${configured ? 'provider-disconnect-trigger' : 'provider-connect-trigger'}"
             data-provider-action="${mode}" data-provider-id="${id}"
+            aria-label="${configured ? '断开连接' : '连接'} ${escapeHtml(provider.name)}"
             ${configured ? 'aria-haspopup="dialog"' : ''} ${locked ? 'disabled' : ''}>
             ${configured ? '断开连接' : '连接'}
             ${configured ? '' : icon('arrowRight')}
@@ -38,8 +35,12 @@ export function renderProviderList(catalog, { query = '', locked = false } = {})
         </div>
       </article>`;
     }).join('');
-    return `<section class="provider-section">
-      <h4>${configured ? '已配置' : '未配置'} <span>${group.length}</span></h4>
+    const groupKey = configured ? 'configured' : 'unconfigured';
+    return `<section class="provider-section" aria-labelledby="provider-group-${groupKey}-title" aria-describedby="provider-group-${groupKey}-description">
+      <div class="provider-group-heading">
+        <h4 id="provider-group-${groupKey}-title">${configured ? '已配置' : '未配置'} <span>${group.length}</span></h4>
+        <p class="provider-group-description" id="provider-group-${groupKey}-description">${configured ? '已保存认证配置，不代表模型请求已验证' : '尚未保存认证配置'}</p>
+      </div>
       <div class="provider-list">${rows || `<div class="provider-group-empty">${search ? '无匹配供应商' : configured ? '尚未配置供应商' : '所有供应商均已配置'}</div>`}</div>
     </section>`;
   }).join('');

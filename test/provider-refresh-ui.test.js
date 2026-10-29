@@ -9,7 +9,7 @@ import electron from 'electron';
 
 const fixture = fileURLToPath(new URL('./fixtures/provider-refresh-ui.mjs', import.meta.url));
 
-test('供应商刷新问号在两种窗口支持聚焦和悬浮提示', { timeout: 45000 }, async () => {
+test('供应商目录在两种窗口保持检索、分组、焦点和错误状态可用', { timeout: 45000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-provider-refresh-ui-'));
   const env = { ...process.env, GOALLEAD_USER_DATA_DIR: join(directory, 'profile') };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -31,6 +31,7 @@ test('供应商刷新问号在两种窗口支持聚焦和悬浮提示', { timeou
     for (const result of results) {
       assert.equal(result.focusTooltip, true); assert.equal(result.hoverTooltip, true);
       assert.equal(result.within, true); assert.equal(result.overflow, false); assert.deepEqual(result.errors, []);
+      assert.equal(result.scrollStates.length, 3); assert.ok(result.keyboardChecks > 0);
     }
   } finally {
     clearTimeout(deadline);

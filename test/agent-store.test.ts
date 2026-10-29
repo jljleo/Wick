@@ -39,9 +39,10 @@ test('v4 原位升级保留项目、旧消息和任务，旧规划不自动变�
   try {
     const initial = new Store(file);
     const p = initial.add({ id: projectId.parse(randomUUID()), path: root, name: '旧项目', createdAt: 'now' });
-    initial.addMessage(p.id, { id: randomUUID(), role: 'user', text: '保留历史', at: 'now' });
-    initial.mutateTasks(p.id, { kind: 'create_group', title: '旧任务组' }); initial.close();
-    const db = new DatabaseSync(file); db.exec('DROP TABLE agent_events; DROP TABLE agent_turns; DROP TABLE agent_messages; DROP TABLE agents; PRAGMA user_version=4;'); db.close();
+    initial.addMessage(p.id, { id: randomUUID(), role: 'user', text: '保留历史', at: 'now' }); initial.close();
+    const db = new DatabaseSync(file);
+    db.prepare('INSERT INTO task_groups VALUES(?,?,?,?,?)').run(randomUUID(), p.id, '旧任务组', 'now', 'now');
+    db.exec('DROP TABLE agent_events; DROP TABLE agent_turns; DROP TABLE agent_messages; DROP TABLE agents; PRAGMA user_version=4;'); db.close();
     const upgraded = new Store(file);
     try {
       assert.equal(upgraded.get(p.id).name, '旧项目');

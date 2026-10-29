@@ -1,9 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
-import { agentTaskId, agentTaskSchema, eventSchema, messageSchema, projectId, runId, runSchema, taskGroupId, taskGroupSchema, taskMutationSchema, UserError } from './domain.ts';
-import type { AgentEvent, AgentTask, Message, ProjectId, Run, RunId, StoredEvent, TaskGroup, TaskGroupView, TaskMutation, TaskMutationResult } from './domain.ts';
+import { agentTaskSchema, eventSchema, messageSchema, projectId, runId, runSchema, taskGroupSchema, UserError } from './domain.ts';
+import type { AgentEvent, AgentTask, Message, ProjectId, Run, RunId, StoredEvent, TaskGroup, TaskGroupView } from './domain.ts';
 import { z } from 'zod';
 import { AGENT_SCHEMA, AgentRecords } from './agent-store.ts';
 
@@ -155,11 +154,8 @@ export class Store {
       .run(parsed.id, parsed.projectId, parsed.kind, parsed.status, parsed.startedAt, parsed.finishedAt, parsed.pid, parsed.error);
     return parsed;
   }
-  finishRun(id: RunId, status: Run['status'], error: string | null) {
-    this.#db.prepare('UPDATE runs SET status=?, finished_at=?, pid=NULL, error=? WHERE id=?').run(status, now(), error, id);
-  }
-  setRunPid(id: RunId, pid: number | null) {
-    this.#db.prepare('UPDATE runs SET pid=? WHERE id=?').run(pid, id);
+  finishRun(id: RunId, status: Run['status'], error: string | null, pid: number | null = null) {
+    this.#db.prepare('UPDATE runs SET status=?, finished_at=?, pid=?, error=? WHERE id=?').run(status, now(), pid, error, id);
   }
   activeRuns(): Run[] {
     return this.#db.prepare("SELECT * FROM runs WHERE status='running' OR (status='interrupted' AND pid IS NOT NULL)").all()
@@ -189,101 +185,6 @@ export class Store {
     return groups.map(group => ({ ...group, tasks: tasks.filter(task => task.groupId === group.id) }));
   }
 
-  mutateTasks(projectIdValue: ProjectId, raw: TaskMutation): TaskMutationResult {
-    this.get(projectIdValue);
-    const mutation = taskMutationSchema.parse(raw);
-    const changedAt = now();
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      let result: TaskMutationResult;
-      if (mutation.kind === 'create_group') {
-        const group = taskGroupSchema.parse({
-          id: taskGroupId.parse(randomUUID()), projectId: projectIdValue, title: mutation.title,
-          createdAt: changedAt, updatedAt: changedAt,
-        });
-        this.#db.prepare('INSERT INTO task_groups VALUES(?,?,?,?,?)')
-          .run(group.id, group.projectId, group.title, group.createdAt, group.updatedAt);
-        result = { entity: 'group', value: withoutGroupProject(group) };
-      } else if (mutation.kind === 'update_group') {
-        const group = this.#taskGroup(mutation.groupId);
-        if (group.projectId !== projectIdValue) throw new UserError('任务组不属于当前项目。', 409);
-        const next = taskGroupSchema.parse({ ...group, title: mutation.title, updatedAt: changedAt });
-        this.#db.prepare('UPDATE task_groups SET title=?, updated_at=? WHERE id=? AND project_id=?')
-          .run(next.title, next.updatedAt, next.id, projectIdValue);
-        result = { entity: 'group', value: withoutGroupProject(next) };
-      } else if (mutation.kind === 'create_task') {
-        const group = this.#taskGroup(mutation.groupId);
-        if (group.projectId !== projectIdValue) throw new UserError('任务组不属于当前项目。', 409);
-        const id = agentTaskId.parse(randomUUID());
-        this.#validateDependencies(projectIdValue, group.id, id, mutation.dependsOn);
-        const task = agentTaskSchema.parse({
-          id, projectId: projectIdValue, groupId: group.id, title: mutation.title,
-          description: mutation.description, status: 'pending', dependsOn: mutation.dependsOn,
-          createdAt: changedAt, updatedAt: changedAt,
-        });
-        this.#assertAcyclic(group.id, task.id, task.dependsOn);
-        this.#db.prepare('INSERT INTO agent_tasks VALUES(?,?,?,?,?,?,?,?,?)')
-          .run(task.id, task.projectId, task.groupId, task.title, task.description, task.status, JSON.stringify(task.dependsOn), task.createdAt, task.updatedAt);
-        result = { entity: 'task', value: withoutTaskProject(task) };
-      } else {
-        const task = this.#agentTask(mutation.taskId);
-        if (task.projectId !== projectIdValue) throw new UserError('任务不属于当前项目。', 409);
-        if (mutation.title === undefined && mutation.description === undefined && mutation.dependsOn === undefined)
-          throw new UserError('更新任务时至少提供一个需要修改的字段。');
-        const dependsOn = mutation.dependsOn ?? task.dependsOn;
-        this.#validateDependencies(projectIdValue, task.groupId, task.id, dependsOn);
-        this.#assertAcyclic(task.groupId, task.id, dependsOn);
-        const next = agentTaskSchema.parse({
-          ...task, title: mutation.title ?? task.title, description: mutation.description ?? task.description,
-          dependsOn, updatedAt: changedAt,
-        });
-        this.#db.prepare('UPDATE agent_tasks SET title=?, description=?, depends_on=?, updated_at=? WHERE id=? AND project_id=?')
-          .run(next.title, next.description, JSON.stringify(next.dependsOn), next.updatedAt, next.id, projectIdValue);
-        result = { entity: 'task', value: withoutTaskProject(next) };
-      }
-      this.#db.exec('COMMIT');
-      return result;
-    } catch (error) { this.#db.exec('ROLLBACK'); throw error; }
-  }
-
-  #taskGroup(id: string): TaskGroup {
-    const row = this.#db.prepare('SELECT id, project_id AS projectId, title, created_at AS createdAt, updated_at AS updatedAt FROM task_groups WHERE id=?').get(id);
-    if (!row) throw new UserError('找不到该任务组。', 404);
-    return taskGroupFromRow(row);
-  }
-
-  #agentTask(id: string): AgentTask {
-    const row = this.#db.prepare('SELECT id, project_id AS projectId, group_id AS groupId, title, description, status, depends_on AS dependsOn, created_at AS createdAt, updated_at AS updatedAt FROM agent_tasks WHERE id=?').get(id);
-    if (!row) throw new UserError('找不到该任务。', 404);
-    return agentTaskFromRow(row);
-  }
-
-  #validateDependencies(projectIdValue: ProjectId, groupIdValue: string, taskIdValue: string, dependsOn: readonly string[]) {
-    if (new Set(dependsOn).size !== dependsOn.length) throw new UserError('同一个前置任务不能重复引用。');
-    for (const dependencyId of dependsOn) {
-      if (dependencyId === taskIdValue) throw new UserError('任务不能依赖自身。');
-      const dependency = this.#agentTask(dependencyId);
-      if (dependency.projectId !== projectIdValue) throw new UserError('不能引用其他项目的任务。', 409);
-      if (dependency.groupId !== groupIdValue) throw new UserError('依赖任务必须位于同一任务组。', 409);
-    }
-  }
-
-  #assertAcyclic(groupIdValue: string, candidateId: string, candidateDependencies: readonly string[]) {
-    const tasks = this.#db.prepare('SELECT id, project_id AS projectId, group_id AS groupId, title, description, status, depends_on AS dependsOn, created_at AS createdAt, updated_at AS updatedAt FROM agent_tasks WHERE group_id=?').all(groupIdValue)
-      .map(agentTaskFromRow);
-    const graph = new Map(tasks.map(task => [task.id as string, task.dependsOn as readonly string[]]));
-    graph.set(candidateId, candidateDependencies);
-    const visiting = new Set<string>(); const visited = new Set<string>();
-    const visit = (id: string) => {
-      if (visiting.has(id)) throw new UserError('任务依赖不能形成循环。', 409);
-      if (visited.has(id)) return;
-      visiting.add(id);
-      for (const dependency of graph.get(id) ?? []) if (graph.has(dependency)) visit(dependency);
-      visiting.delete(id); visited.add(id);
-    };
-    for (const id of graph.keys()) visit(id);
-  }
-
   close() { this.#db.close(); }
 }
 
@@ -294,13 +195,6 @@ function agentTaskFromRow(row: unknown): AgentTask {
   const raw = row as { dependsOn?: unknown };
   return agentTaskSchema.parse({ ...(row as object), dependsOn: JSON.parse(z.string().parse(raw.dependsOn)) });
 }
-function withoutGroupProject(group: TaskGroup) {
-  const { projectId: _projectId, ...value } = group; return value;
-}
-function withoutTaskProject(task: AgentTask) {
-  const { projectId: _projectId, ...value } = task; return value;
-}
-
 function runFromRow(row: unknown): Run {
   const r = row as { id: string; project_id: string; kind: string; status: string; started_at: string; finished_at: string | null; pid: number | null; error: string | null };
   return { id: runId.parse(r.id), projectId: projectId.parse(r.project_id), kind: r.kind as Run['kind'],

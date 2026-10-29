@@ -73,6 +73,28 @@ test('BUG-0035：登录已保存但目录警告必须保留在认证结果中',a
  }finally{await host.shutdown();await rm(directory,{recursive:true,force:true});}
 });
 
+test('BUG-0072：取消登录后依据 worker 复核结果报告凭证是否已保存',async()=>{
+ for(const saved of [true,false,null]){
+  const directory=await mkdtemp(join(tmpdir(),'goallead-host-login-cancel-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
+  const catalog=(configured:boolean)=>[{id:'fixture',name:'Fixture',configured,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
+  const host=new PiHost({directory,busy:()=>false,spawn:()=>({
+   send(raw){const input=piWorkerInputSchema.parse(raw);if(input.kind==='inspect')queueMicrotask(()=>{message({kind:'catalog',catalog:catalog(false)});message({kind:'done'});exit(0);});
+    if(input.kind==='stop')queueMicrotask(()=>{if(saved!==null)message({kind:'auth_state',provider:'fixture',configured:saved});message({kind:'error',message:'模型操作已取消。'});exit(1);});},
+   onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
+  })});
+  try{
+   await host.load();await host.configure(settings());host.startLogin('fixture','api_key');host.cancelLogin();
+   const end=Date.now()+1000;while(host.snapshot().auth.state==='running'&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,1));
+   const auth=host.snapshot().auth;assert.equal(auth.state,'cancelled');
+   if(auth.state==='cancelled'){
+    if(saved===true){assert.match(auth.message,/凭证已保存/);assert.doesNotMatch(auth.message,/未变更/);assert.equal(host.snapshot().catalog[0]?.configured,true);}
+    if(saved===false)assert.match(auth.message,/账号配置未变更/);
+    if(saved===null)assert.match(auth.message,/未能确认账号配置状态/);
+   }
+  }finally{await host.shutdown();await rm(directory,{recursive:true,force:true});}
+ }
+});
+
 test('BUG-0035：worker 刷新异常保留最后可用目录',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-refresh-error-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};let calls=0;
  const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];

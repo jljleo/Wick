@@ -63,6 +63,7 @@ export const piWorkerOutputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('auth'), message: z.string(), url: z.string().nullable(), code: z.string().nullable() }),
   z.object({ kind: z.literal('prompt'), prompt: piPromptSchema.nullable() }),
   z.object({ kind: z.literal('done') }),
+  z.object({ kind: z.literal('auth_state'), provider: z.string(), configured: z.boolean() }),
   z.object({ kind: z.literal('error'), message: z.string() }),
 ]);
 export type PiWorkerOutput = z.infer<typeof piWorkerOutputSchema>;

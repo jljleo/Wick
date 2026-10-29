@@ -18,7 +18,7 @@ if (process.platform === 'darwin') app.setActivationPolicy('prohibited');
 const fixturePath = join(directory, 'catalog-response.json');
 const logPath = join(directory, 'requests.log');
 const cachePath = join(directory, 'pi', 'models-cache.json');
-const setFixture = (status, models) => writeFile(fixturePath, JSON.stringify({ status, models }));
+const setFixture = (status, models, delayMs = 0) => writeFile(fixturePath, JSON.stringify({ status, models, delayMs }));
 const requestCount = async () => {
   try { return (await readFile(logPath, 'utf8')).trim().split('\n').filter(Boolean).length; }
   catch { return 0; }
@@ -30,7 +30,7 @@ async function main() {
   const workerPath = join(root, 'work', `pi-worker-runtime-${process.pid}.mjs`);
   await build({ entryPoints: [join(root, 'src/pi-worker.ts')], outfile: workerPath, bundle: true,
     packages: 'external', platform: 'node', format: 'esm', target: 'node24' });
-  async function operation(input) {
+  async function operation(input, options = {}) {
     const child = utilityProcess.fork(workerPath, ['--goallead-catalog-test'], {
       stdio: 'pipe', serviceName: 'GoalLead Catalog Test',
       env: { ...process.env, NODE_OPTIONS: `--import=${join(root, 'test/fixtures/pi-worker-fetch-stub.mjs')}`,
@@ -38,17 +38,22 @@ async function main() {
     });
     child.stdout?.resume(); child.stderr?.on('data', chunk => console.error(String(chunk)));
     return new Promise((resolve, reject) => {
-      let catalog; const messages = [];
+      let catalog, authState; const messages = [];
+      const poll = options.cancelAfterRequest ? setInterval(() => { void requestCount().then(count => {
+        if (count < options.cancelAfterRequest) return;
+        clearInterval(poll); child.postMessage({ kind: 'stop' });
+      }); }, 10) : null;
       const timer = setTimeout(() => { child.kill(); reject(new Error('worker timeout')); }, 10000);
       child.on('message', message => {
         messages.push(message);
         if (message.kind === 'prompt' && message.prompt) child.postMessage({ kind: 'auth_reply', value: 'synthetic-worker-test-not-real' });
         if (message.kind === 'catalog') catalog = message.catalog;
-        if (message.kind === 'error') { clearTimeout(timer); child.kill(); reject(new Error(message.message)); }
+        if (message.kind === 'auth_state') authState = message;
+        if (message.kind === 'error' && !options.allowError) { clearTimeout(timer); child.kill(); reject(new Error(message.message)); }
       });
       child.once('exit', code => {
-        clearTimeout(timer);
-        if (code === 0 && catalog) resolve({ catalog, messages });
+        clearTimeout(timer); if (poll) clearInterval(poll);
+        if (code === 0 && (catalog || authState)) resolve({ catalog, authState, messages });
         else reject(new Error(`worker exit ${code}: ${JSON.stringify(messages)}`));
       });
       child.postMessage(input);
@@ -79,9 +84,15 @@ async function main() {
     const failed = await operation({ kind: 'inspect', directory: join(directory, 'pi'), mode: 'force' });
     const warning = failed.catalog.find(item => item.id === provider)?.warning;
     assert.match(warning ?? '', /目录刷新失败/); assert.equal(hasK31(failed), true);
+
+    const nextRequest = await requestCount() + 1;
+    await setFixture(200, [k31], 30000);
+    const cancelled = await operation({ kind: 'login', directory: join(directory, 'pi'), provider, authType: 'api_key' },
+      { cancelAfterRequest: nextRequest, allowError: true });
+    assert.deepEqual(cancelled.authState, { kind: 'auth_state', provider, configured: true });
     console.log(`PI_WORKER_RESULT ${JSON.stringify({ loginAutomaticRefresh: true, crossWorkerCache: true,
       staleAutomaticRefresh: true, freshWindowReused: true, manualForce: true, failureWarning: warning,
-      retainedAfterFailure: true, requests: await requestCount() })}`);
+      retainedAfterFailure: true, cancellationRechecked: true, cancellationReported: true, requests: await requestCount() })}`);
   } finally { await rm(workerPath, { force: true }); app.quit(); }
 }
 void main().catch(error => { console.error(error); app.exit(1); });

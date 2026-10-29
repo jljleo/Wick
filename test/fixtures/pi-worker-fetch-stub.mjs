@@ -10,6 +10,10 @@ Object.defineProperty(net, 'fetch', { configurable: true, writable: true, value:
   assert.equal(new Headers(init?.headers).has('authorization'), false);
   appendFileSync(process.env.GOALLEAD_CATALOG_LOG, `${url.pathname}${url.search}\n`);
   const fixture = JSON.parse(readFileSync(process.env.GOALLEAD_CATALOG_FIXTURE, 'utf8'));
+  if (fixture.delayMs) await new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, fixture.delayMs);
+    init?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('synthetic catalog refresh cancelled')); }, { once: true });
+  });
   return new Response(fixture.status === 200 ? JSON.stringify(fixture.models) : 'synthetic unavailable', {
     status: fixture.status,
     headers: { 'content-type': 'application/json', 'last-modified': 'Tue, 27 Oct 2026 13:51:00 GMT' },

@@ -25,6 +25,25 @@ test('列表仅显示连接或断开连接，认证方式由详情页选择', ()
   assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 1);
 });
 
+test('BUG-0070：连接与断开入口的可访问名称包含供应商身份并安全转义', () => {
+  const special = { id:'special" onclick="alert(1)', name:'Deep & <Seek> "Pro"', configured:false, authTypes:['api_key'], models:[] };
+  const html = renderProviderList([...providers, special], { locked:true });
+  assert.match(html, /data-provider-action="connect" data-provider-id="openai"\s+aria-label="连接 OpenAI"[^>]*disabled/);
+  assert.match(html, /data-provider-action="disconnect" data-provider-id="anthropic"\s+aria-label="断开连接 Anthropic"[^>]*disabled/);
+  assert.ok(html.includes('aria-label="连接 Deep &amp; &lt;Seek&gt; &quot;Pro&quot;"'));
+  assert.ok(!html.includes('aria-label="连接 Deep & <Seek>'));
+});
+
+test('供应商分组提供持续状态语义，行内不重复普通状态徽标', () => {
+  const html = renderProviderList(providers);
+  assert.ok(!html.includes('provider-connection'));
+  assert.match(html, /<section class="provider-section" aria-labelledby="provider-group-configured-title" aria-describedby="provider-group-configured-description">/);
+  assert.match(html, /<section class="provider-section" aria-labelledby="provider-group-unconfigured-title" aria-describedby="provider-group-unconfigured-description">/);
+  assert.ok(html.includes('<h4 id="provider-group-configured-title">已配置 <span>1</span></h4>'));
+  assert.ok(html.includes('<p class="provider-group-description" id="provider-group-configured-description">已保存认证配置，不代表模型请求已验证</p>'));
+  assert.ok(html.includes('<p class="provider-group-description" id="provider-group-unconfigured-description">尚未保存认证配置</p>'));
+});
+
 test('供应商搜索无匹配时只显示一个结果提示', () => {
   const html = renderProviderList(providers, { query: '不存在' });
   assert.equal((html.match(/没有匹配的供应商/g) ?? []).length, 1);

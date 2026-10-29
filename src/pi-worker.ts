@@ -28,8 +28,10 @@ async function receive(raw: unknown) {
   if (message.kind === 'auth_reply') { const resolve = reply; reply = null; resolve?.(message.value); return; }
   if (started) { post({ kind: 'error', message: '模型服务已经在运行任务。' }); return; }
   started = true;
+  let loginRuntime: Awaited<ReturnType<typeof createPiRuntime>> | null = null;
   try {
     const runtime = await createPiRuntime(message.directory);
+    if (message.kind === 'login') loginRuntime = runtime;
     if (message.kind === 'login') {
       const deviceId = message.authType === 'oauth' ? await piInstallationId(message.directory) : null;
       await runtime.login(message.provider, message.authType, {
@@ -61,9 +63,16 @@ async function receive(raw: unknown) {
       : message.kind === 'inspect' && message.mode && message.mode !== 'cache'
         ? await refreshPiCatalog(runtime, { force: message.mode === 'force', signal })
         : await piCatalog(runtime, signal);
+    if (message.kind === 'login' && controller.signal.aborted) {
+      post({ kind: 'auth_state', provider: message.provider, configured: runtime.hasConfiguredAuth(message.provider) });
+    }
     post({ kind: 'catalog', catalog });
     post({ kind: 'done' });
   } catch (error) {
+    if (message.kind === 'login' && controller.signal.aborted && loginRuntime) {
+      try { post({ kind: 'auth_state', provider: message.provider, configured: loginRuntime.hasConfiguredAuth(message.provider) }); }
+      catch { /* If the state cannot be read, the host reports an unknown configuration instead of claiming it is unchanged. */ }
+    }
     post({ kind: 'error', message: controller.signal.aborted ? '模型操作已取消。'
       : message.kind === 'login' ? authenticationFailure(error)
       : error instanceof UserError ? error.message : '模型请求失败，请检查配置、认证与模型可用性。' });

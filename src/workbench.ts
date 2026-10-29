@@ -134,7 +134,7 @@ export class Workbench {
   async recover(){
     for(const run of this.#store.activeRuns()){
       const confirmedStopped=run.pid===null||await recoverAgentProcess(run.pid,join(this.#directory,'runs',run.id)).catch(()=>false);
-      this.#store.finishRun(run.id,'interrupted','服务中断，未自动重试。');if(!confirmedStopped)this.#store.setRunPid(run.id,run.pid);
+      this.#store.finishRun(run.id,'interrupted','服务中断，未自动重试。',confirmedStopped?null:run.pid);
     }
     for(const agent of this.#store.agents.all()){
       if(this.#residents.has(agent.id))continue;

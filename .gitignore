@@ -2,6 +2,7 @@ node_modules/
 dist/
 .codelead/
 work/
+.impeccable/
 .DS_Store
 *.log
 .env

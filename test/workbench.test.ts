@@ -103,6 +103,20 @@ test('BUG-0058：恢复未确认的遗留 Run 后仍保留 PID 和全局运行�
  }finally{await f.close();}
 });
 
+test('BUG-0073：恢复状态与保留 PID 在同一更新中落库，中途崩溃不解禁',async()=>{
+ const f=await fixture();try{
+  const id=runId.parse(randomUUID());
+  f.store.pushRun({id,projectId:f.project.id,kind:'manager',status:'running',pid:process.pid,startedAt:new Date().toISOString(),finishedAt:null,error:null});
+  const finish=f.store.finishRun.bind(f.store);
+  f.store.finishRun=(run,status,error,...rest)=>{Reflect.apply(finish,null,[run,status,error,...rest]);throw Error('合成恢复崩溃');};
+  await assert.rejects(f.lead.recover(),/合成恢复崩溃/);
+  const recovered=f.store.activeRuns().find(run=>run.id===id);
+  assert.equal(recovered?.status,'interrupted');assert.equal(recovered?.pid,process.pid);
+  assert.throws(()=>f.lead.createAgent({id:f.project.id,title:'恢复崩溃后仍不得放行'}),/旧执行进程/);
+  process.kill(process.pid,0);
+ }finally{await f.close();}
+});
+
 test('BUG-0041：未确认历史运行仍阻止所有项目新运行与删除',async()=>{
  const f=await fixture();try{
   f.store.pushRun({id:runId.parse(randomUUID()),projectId:f.project.id,kind:'manager',status:'interrupted',pid:process.pid,startedAt:new Date().toISOString(),finishedAt:null,error:null});

@@ -35,6 +35,7 @@ const pendingAgentSends = new Set();
 const pendingActions = new Set();
 const agentChatDetails = new Map();
 const agentChatErrors = new Map();
+const agentChatLoadErrors = new Set();
 const openAgentChats = new Set();
 const agentChatLoadVersions = new Map();
 const loadingAgentChats = new Set();
@@ -55,7 +56,7 @@ const {
   $, escape, format, time, draftKey, agentConversationKey,
   agentSendPending, agentBusy, agentCanSend, syncAgentChatDock, setMessagesOpen, refresh, render,
   drafts, streams, pendingSends, pendingAgentSends,
-  agentChatDetails, agentChatErrors, agentChatLoadVersions, loadingAgentChats, forceAgentChatLatest, openAgentChats,
+  agentChatDetails, agentChatErrors, agentChatLoadErrors, agentChatLoadVersions, loadingAgentChats, forceAgentChatLatest, openAgentChats,
   current: () => current, selected: () => selected, messagesOpen: () => messagesOpen,
 });
 
@@ -77,7 +78,7 @@ function forgetProjectDrafts(id) {
   const prefix = `${id}/`;
   for (const key of drafts.keys()) if (key.startsWith(prefix)) drafts.delete(key);
   for (const map of [agentChatDetails, agentChatErrors, agentChatLoadVersions]) for (const key of map.keys()) if (key.startsWith(prefix)) map.delete(key);
-  for (const set of [openAgentChats, loadingAgentChats, forceAgentChatLatest, pendingAgentSends]) for (const key of set) if (key.startsWith(prefix)) set.delete(key);
+  for (const set of [agentChatLoadErrors, openAgentChats, loadingAgentChats, forceAgentChatLatest, pendingAgentSends]) for (const key of set) if (key.startsWith(prefix)) set.delete(key);
 }
 function modelReady() {
   if (!modelState) return false;
@@ -511,6 +512,7 @@ $('#settings-reset').addEventListener('click', () => updateUiSettings(DEFAULT_UI
 function settingsError(message = '') {
   $('#settings-error').textContent = message;
   $('#settings-error').hidden = !message;
+  syncProviderStickyOffset();
 }
 function settingsModelError(message = '') {
   $('#settings-model-error').textContent = message;
@@ -520,6 +522,7 @@ function openSettings(page = 'general') {
   const dialog = $('#settings-dialog');
   if (dialog.open) {
     if (page !== 'general') showSettingsPage(dialog, page, { focus: true });
+    syncProviderStickyOffset();
     return;
   }
   settingsReturnFocus = document.activeElement;
@@ -528,6 +531,7 @@ function openSettings(page = 'general') {
   syncUiSettingsControls();
   showSettingsPage(dialog, page);
   dialog.showModal();
+  syncProviderStickyOffset();
   (page === 'providers' ? (providerDetailId ? $('#provider-detail-title') : $('#provider-search')) : $(`#settings-${page}-title`)).focus();
 }
 $('#open-settings').addEventListener('click', () => openSettings());
@@ -535,6 +539,7 @@ $('#settings-dialog').addEventListener('click', event => {
   const button = event.target.closest('[data-settings-page]');
   if (!button) return;
   showSettingsPage($('#settings-dialog'), button.dataset.settingsPage, { focus: !button.closest('.settings-nav') });
+  syncProviderStickyOffset();
 });
 $('#close-settings').addEventListener('click', () => $('#settings-dialog').close());
 $('#settings-dialog').addEventListener('cancel', event => {
@@ -689,17 +694,32 @@ function renderProviderAuth(state) {
     settingsChoices.sync();
   }
 }
+function syncProviderStickyOffset() {
+  const toolbar = $('.provider-directory-toolbar');
+  const height = toolbar.getBoundingClientRect().height;
+  const stickyTop = Number.parseFloat(getComputedStyle(toolbar).top) || 0;
+  if (height > 0) $('#provider-directory').style.setProperty('--provider-group-top', `${Math.max(0, height + stickyTop)}px`);
+}
+window.addEventListener('resize', syncProviderStickyOffset);
 function renderProviders(state) {
   maybeAutoOpenProviderAuth(state);
   const query = $('#provider-search').value.trim().toLocaleLowerCase();
   const nextCardsSignature = JSON.stringify([state.catalog, state.locked, query]);
   if (providerCardsSignature !== nextCardsSignature) {
+    const cards = $('#provider-cards');
+    const focusedProviderId = cards.contains(document.activeElement)
+      ? document.activeElement.closest('[data-provider-id]')?.dataset.providerId : null;
     providerCardsSignature = nextCardsSignature;
-    $('#provider-cards').innerHTML = renderProviderList(state.catalog, { query, locked: state.locked });
-    if (!state.catalog.length) $('#provider-cards').innerHTML = `<div class="empty-state"><strong>模型供应商暂不可用</strong>${escape(state.detail || '请刷新状态重试。')}</div>`;
+    cards.innerHTML = renderProviderList(state.catalog, { query, locked: state.locked });
+    if (!state.catalog.length) cards.innerHTML = `<div class="empty-state"><strong>模型供应商暂不可用</strong>${escape(state.detail || '请刷新状态重试。')}</div>`;
+    if (focusedProviderId) {
+      const target = [...cards.querySelectorAll('[data-provider-id]')].find(item => item.dataset.providerId === focusedProviderId);
+      (target && !target.disabled ? target : $('#provider-search')).focus();
+    }
   }
   $('#provider-refresh').disabled = state.locked;
   renderProviderDetail(state);
+  syncProviderStickyOffset();
   renderProviderAuth(state);
   renderModelSelector(state);
 }
@@ -712,6 +732,12 @@ function renderProviderDetail(state) {
     return;
   }
   $('#settings-providers').setAttribute('aria-labelledby', provider ? 'provider-detail-title' : 'settings-providers-title');
+  const error = $('#settings-error');
+  const errorParent = provider ? $('#provider-detail') : $('.provider-directory-toolbar');
+  if (error.parentElement !== errorParent) {
+    if (provider) errorParent.prepend(error);
+    else errorParent.append(error);
+  }
   $('#provider-directory').hidden = !!provider;
   $('#provider-detail').hidden = !provider;
   $('#provider-resume').hidden = !active;
@@ -755,7 +781,11 @@ $('#provider-methods').addEventListener('click', async event => {
   } catch (error) { settingsError(error.message); }
   finally { providerConnecting = false; renderProviders(modelState); }
 });
-$('#provider-search').addEventListener('input', () => { if (modelState) renderProviders(modelState); });
+$('#provider-search').addEventListener('input', () => {
+  if (!modelState) return;
+  renderProviders(modelState);
+  $('.settings-body').scrollTop = 0;
+});
 $('#provider-refresh').addEventListener('click', async () => {
   try { modelState = await window.goallead.refreshProviders(); settingsError(); renderProviders(modelState); }
   catch (error) { settingsError(error.message); }
@@ -909,6 +939,7 @@ function setThinkingPickerOpen(open, { restoreFocus = false } = {}) {
   } else if (restoreFocus && !$('#thinking-trigger').disabled) $('#thinking-trigger').focus();
 }
 function handleComposerMenuKeydown(kind, event) {
+  if (event.isComposing || event.keyCode === 229) return;
   const model = kind === 'model';
   const list = $(model ? '#model-list' : '#thinking-list');
   const close = model ? setModelPickerOpen : setThinkingPickerOpen;
@@ -1001,6 +1032,7 @@ for (const [trigger, kind] of [[$('#model-trigger'), 'model'], [$('#thinking-tri
 $('#model-search').setAttribute('aria-controls', 'model-list');
 $('#model-search').addEventListener('input', () => { if (modelState) renderModelSelector(modelState); });
 $('#model-search').addEventListener('keydown', event => {
+  if (event.isComposing || event.keyCode === 229) return;
   if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
     event.preventDefault(); moveMenuOption($('#model-list'), event.key); return;
   }

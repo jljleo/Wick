@@ -3,7 +3,7 @@ export function createAgentConversations(context) {
     $, escape, format, time, draftKey, agentConversationKey,
     agentSendPending, agentBusy, agentCanSend, syncAgentChatDock, setMessagesOpen, refresh, render,
     drafts, streams, pendingSends, pendingAgentSends,
-    agentChatDetails, agentChatErrors, agentChatLoadVersions, loadingAgentChats, forceAgentChatLatest, openAgentChats,
+    agentChatDetails, agentChatErrors, agentChatLoadErrors, agentChatLoadVersions, loadingAgentChats, forceAgentChatLatest, openAgentChats,
     current: getCurrent, selected: getSelected, messagesOpen: getMessagesOpen,
   } = context;
 
@@ -79,6 +79,7 @@ export function createAgentConversations(context) {
     const previous = drafts.get(key);
     if (previous?.text !== text) drafts.set(key, { text, ...(previous?.agentId ? { agentId: previous.agentId } : {}) });
     agentChatErrors.delete(key);
+    agentChatLoadErrors.delete(key);
   }
 
   function handleAgentConversationToggle(key, open, projectId, agentId) {
@@ -116,6 +117,7 @@ export function createAgentConversations(context) {
       const current = getCurrent();
       if (agentChatLoadVersions.get(key) !== version || !openAgentChats.has(key) || getSelected() !== projectId || current?.id !== projectId) return;
       loadingAgentChats.delete(key);
+      if (agentChatLoadErrors.delete(key)) agentChatErrors.delete(key);
       agentChatDetails.set(key, detail);
       const agent = current.agents.find(item => item.id === agentId);
       const card = [...$('#agent-grid').children].find(item => item.dataset.agentId === agentId);
@@ -124,6 +126,7 @@ export function createAgentConversations(context) {
       if (agentChatLoadVersions.get(key) !== version || !openAgentChats.has(key)) return;
       loadingAgentChats.delete(key);
       agentChatErrors.set(key, error.message);
+      agentChatLoadErrors.add(key);
       const current = getCurrent();
       const agent = current?.id === projectId ? current.agents.find(item => item.id === agentId) : null;
       const card = [...$('#agent-grid').children].find(item => item.dataset.agentId === agentId);
@@ -150,7 +153,7 @@ export function createAgentConversations(context) {
     if (agentBusy(agent)) {
       if (agent.status === 'running') {
         try { await window.goallead.cancelAgentRun({ id: projectId, agentId }); }
-        catch (error) { agentChatErrors.set(agentConversationKey(projectId, agentId), error.message); render(); }
+        catch (error) { const key = agentConversationKey(projectId, agentId); agentChatLoadErrors.delete(key); agentChatErrors.set(key, error.message); render(); }
       }
       return;
     }
@@ -167,6 +170,7 @@ export function createAgentConversations(context) {
       agentChatErrors.delete(key);
       await refresh();
     } catch (error) {
+      agentChatLoadErrors.delete(key);
       agentChatErrors.set(key, error.message);
     } finally {
       pendingAgentSends.delete(sendKey);

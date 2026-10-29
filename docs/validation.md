@@ -1,10 +1,20 @@
 # GoalLead 验证范围
 
-更新于 2026-10-28。本文只记录当前实际检查，不把基础设施验证表述为目标运行时已经完成。
+更新于 2026-10-29。本文只记录当前实际检查，不把基础设施验证表述为目标运行时已经完成。
+
+## 模型供应商目录修复
+
+2026-10-29，用户选择方案 A 后，三个任务均已实施：按钮可访问名称包含供应商身份；标题、搜索、刷新、帮助及目录错误使用粘性工具栏；分组标题和说明持续可见，普通行内状态徽标移除。搜索变化回到首结果，无变化刷新保留焦点与滚动，入口更新后按供应商身份恢复焦点，不可用或消失时回到搜索框；详情错误随详情展示，返回保留查询。
+
+BUG-0070 回归先在旧实现失败，修复后通过，覆盖已配置、未配置、锁定和特殊字符。目录状态更新焦点回归也在旧实现失败、修复后通过。最终 `node --test test/provider-list.test.js test/settings.test.js test/renderer-regressions.test.js` 42/42、`node --test test/provider-refresh-ui.test.js` 1/1、完整 `npm test` 346/346、`npm run check`、`npm run build`、三份前端语法检查和 `git diff --check` 通过。
+
+双尺寸 Electron 回归使用生产 HTML/CSS/renderer 和 18 家合成供应商，覆盖顶部/中段/末尾、名称/id 搜索、无匹配与清除、空目录和单空组、目录警告、刷新失败、认证进行中/失败、锁定、长名称/长警告/特殊字符、详情往返、无变化与状态变化刷新，以及真实 Tab/Shift+Tab。DOM 与 CDP AX 均返回完整按钮身份，未发生横向溢出或 renderer 错误。
+
+Kimi 已查看 1500×960、1024×720 的正式实现顶部、中段、末尾、刷新错误及认证失败画面，并另以可见、非激活的隔离窗口复核两种尺寸的顶部和中段。以上为自行复核；用户只确认了候选 A，不表示全部状态已获用户认可。截图位于已忽略的 `work/provider-directory-ui/` 和 `work/provider-page-2026-10-29/visible/`。未读取真实凭证、发起真实认证或模型请求；VoiceOver 未执行，BUG-0070 保持待验证。
 
 ## 当前自动检查
 
-- `npm test`：309/309 通过，0 失败、0 跳过。
+- `npm test`：346/346 通过，0 失败、0 跳过。
 - `npm run check`：通过。
 - `npm run build`：通过。
 - `node --check web/app.js`、`node --check web/settings.js`、`node --check web/agent-conversations.js`、`node --check web/provider-list.js`、`node --check test/dropdown-runtime.test.js` 与 `node --check test/fixtures/dropdown-runtime.mjs`：通过。

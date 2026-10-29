@@ -31,7 +31,7 @@ test('模型目录 worker：登录、缓存、自动检查、手动刷新与失�
       loginAutomaticRefresh: true, crossWorkerCache: true, staleAutomaticRefresh: true,
       freshWindowReused: true, manualForce: true,
       failureWarning: '模型目录刷新失败，仍显示当前可用模型；请检查网络后重试。',
-      retainedAfterFailure: true, requests: 6,
+      retainedAfterFailure: true, cancellationRechecked: true, cancellationReported: true, requests: 7,
     });
   } finally {
     clearTimeout(deadline);

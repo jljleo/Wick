@@ -274,6 +274,24 @@ test('BUG-0023：模型搜索与两个列表支持方向键、Home、End、Enter
   assert.equal(ui.document.activeElement, ui.$('#message'), 'Tab 跳过禁用发送按钮');
 });
 
+test('BUG-0075：composer 搜索和菜单忽略输入法组合态方向键', () => {
+  const ui = composerFixture();
+  ui.$('#model-trigger').events.click();
+  for (const event of [{ isComposing: true, keyCode: 40 }, { isComposing: false, keyCode: 229 }]) {
+    ui.$('#model-search').focus();
+    const composed = key(ui.$('#model-search'), 'ArrowDown', event);
+    assert.equal(composed.defaultPrevented, false);
+    assert.equal(ui.document.activeElement, ui.$('#model-search'));
+    assert.equal(ui.$('#model-popover').hidden, false);
+  }
+
+  key(ui.$('#model-search'), 'ArrowDown');
+  assert.equal(ui.document.activeElement, ui.modelOptions[0]);
+  const composedMenu = key(ui.$('#model-list'), 'ArrowDown', { isComposing: true, keyCode: 40 });
+  assert.equal(composedMenu.defaultPrevented, false);
+  assert.equal(ui.document.activeElement, ui.modelOptions[0]);
+});
+
 test('BUG-0022：保存失败保留菜单位置，外部点击关闭不抢新焦点', async () => {
   const pending = Promise.withResolvers();
   const ui = composerFixture(async () => pending.promise);

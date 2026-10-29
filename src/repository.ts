@@ -20,8 +20,11 @@ export async function repository(path: string) {
   return canonical;
 }
 function sensitive(path: string) {
-  return path.split(/[\\/]/).some(part => /^(\.env($|\.)|\.git$|\.ssh$|\.aws$|auth\.json$|credentials($|\.)|secrets?($|\.))/i.test(part))
-    || /\.(pem|key|p12|pfx)$/i.test(path);
+  const normalized = path.replaceAll('\\', '/');
+  return normalized.split('/').some(part => /^(\.env($|\.)|\.git$|\.ssh$|\.aws$|auth\.json$|credentials($|\.)|secrets?($|\.)|\.npmrc$|\.pypirc$|\.netrc$|_netrc$|\.git-credentials$|\.yarnrc(\.yml)?$|\.dockercfg$|\.terraformrc$|terraform\.rc$)/i.test(part))
+    || /(^|\/)\.docker\/config\.json$/i.test(normalized)
+    || /(^|\/)\.config\/gh\/hosts\.yml$/i.test(normalized)
+    || /\.(pem|key|p12|pfx)$/i.test(normalized);
 }
 export async function safeFile(root: string, path: string) {
   if (isAbsolute(path) || sensitive(path)) throw new UserError('该来源路径不可读取。');

@@ -560,6 +560,25 @@ test('Agent 对话按卡片隔离消息和草稿，失败后可编辑并重试�
   ]);
 });
 
+test('BUG-0078：成功重读清除旧加载错误但保留发送错误', async () => {
+  const ui = await renderer(), original = ui.api.getAgentDetail;
+  ui.api.getAgentDetail = async () => { throw new Error('合成读取失败'); };
+  await ui.openChat(a);
+  assert.match(ui.conversation(a), /合成读取失败/);
+
+  ui.api.getAgentDetail = original;
+  await ui.openChat(a);
+  assert.match(ui.chatMessages(a).map(message => message.text).join(' '), /A 的独立记录/);
+  assert.doesNotMatch(ui.conversation(a), /合成读取失败/);
+
+  ui.api.sendAgentMessage = async () => { throw new Error('合成发送失败'); };
+  ui.typeChat(a, '发送后保留错误');
+  await ui.sendChat(a);
+  assert.match(ui.conversation(a), /合成发送失败/);
+  await ui.openChat(a);
+  assert.match(ui.conversation(a), /合成发送失败/);
+});
+
 test('展开卡片对话的项目状态随项目切换恢复', async () => {
   const ui = await renderer();
   await ui.openChat(a);

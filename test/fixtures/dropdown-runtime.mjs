@@ -24,7 +24,8 @@ const boundary = `
       auth:{state:'idle'},authProvider:null,locked:false,configurationLocked:false,available:true
     },
     project:{id:'11111111-1111-4111-8111-111111111111',name:'合成项目',path:'/synthetic',busy:false},
-    calls:[], save:null, holdSave:false, holdProjects:false, projectsWaiting:[], stateReads:0
+    calls:[], save:null, holdSave:false, holdProjects:false, projectsWaiting:[], stateReads:0,
+    agent:null, failLoad:false, detailReads:0
   };
   window.goallead = {
     getProjects:async()=>{
@@ -33,7 +34,9 @@ const boundary = `
       return rows;
     },
     getAgentState:async()=>{fixture.stateReads++;return structuredClone(fixture.state)},
-    getProject:async()=>({...fixture.project,agents:[],messages:[],taskGroups:[]}),
+    getProject:async()=>({...fixture.project,agents:fixture.agent?[structuredClone(fixture.agent)]:[],messages:[],taskGroups:[]}),
+    getAgentDetail:async()=>{fixture.detailReads++;if(fixture.failLoad)throw new Error('合成读取失败');return {agent:structuredClone(fixture.agent),messages:[{role:'assistant',text:'合成恢复消息',at:'2026-10-29T00:00:00.000Z'}],runs:[]}},
+    sendAgentMessage:async()=>{throw new Error('合成发送失败')},
     getEvents:async()=>[],
     refreshProviders:async()=>structuredClone(fixture.state),
     selectModel:async settings=>{
@@ -188,6 +191,34 @@ async function main() {
       await run('fixture.state.locked=true;fixture.state.configurationLocked=false;dropdownRuntime.refresh()');
       record('锁到达后', await run(`(()=>{const element=document.activeElement;return {menuClosed:document.querySelector('#thinking-popover').hidden,triggerDisabled:document.querySelector('#thinking-trigger').disabled,focusUsable:element!==document.body&&element.isConnected&&!element.disabled&&element.getClientRects().length>0}})()`), { menuClosed: true, triggerDisabled: true, focusUsable: true });
     });
+    if (bug === '0078') await scenario(size, '对话错误恢复', async ({ run, wait, click, record }) => {
+      await run(`fixture.agent={id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',projectId:fixture.project.id,title:'合成目标',status:'idle',pid:null,model:{provider:'fixture',model:'one',thinkingLevel:'medium'},action:'等待消息',error:null,exitReason:null,lastRunId:null};fixture.failLoad=true;dropdownRuntime.refresh()`);
+      await wait(`!!document.querySelector('[data-agent-chat]')`);
+      await click('[data-agent-chat] summary');
+      await wait(`document.querySelector('[data-agent-chat-error]').textContent==='合成读取失败'`);
+      record('读取失败可见', await run(`({hidden:document.querySelector('[data-agent-chat-error]').hidden,text:document.querySelector('[data-agent-chat-error]').textContent})`), { hidden: false, text: '合成读取失败' });
+      await run(`fixture.failLoad=false;dropdownRuntime.refresh()`);
+      await wait(`document.querySelector('[data-agent-chat-messages]').textContent.includes('合成恢复消息')`);
+      record('成功后清除读取错误', await run(`({hidden:document.querySelector('[data-agent-chat-error]').hidden,text:document.querySelector('[data-agent-chat-error]').textContent})`), { hidden: true, text: '' });
+      await run(`(()=>{const input=document.querySelector('[data-agent-chat-input]');input.value='合成补充要求';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-agent-chat-form]').requestSubmit()})()`);
+      await wait(`document.querySelector('[data-agent-chat-error]').textContent==='合成发送失败'`);
+      await run('dropdownRuntime.refresh()');
+      await wait('fixture.detailReads>=3');
+      record('重读保留发送错误', await run(`({hidden:document.querySelector('[data-agent-chat-error]').hidden,text:document.querySelector('[data-agent-chat-error]').textContent})`), { hidden: false, text: '合成发送失败' });
+    });
+    if (bug === '0075') for (const event of [{ isComposing: true, keyCode: 40 }, { isComposing: false, keyCode: 229 }]) {
+      await scenario(size, `composer IME ${JSON.stringify(event)}`, async ({ run, click, record }) => {
+        await click('#toggle-messages');
+        await click('#model-trigger');
+        const search = await run(`(()=>{const search=document.querySelector('#model-search');search.focus();const event=new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true,...${JSON.stringify(event)}});search.dispatchEvent(event);return {focus:document.activeElement.id,prevented:event.defaultPrevented,calls:fixture.calls.length}})()`);
+        record('搜索组合态', search, { focus: 'model-search', prevented: false, calls: 0 });
+        const menu = await run(`(()=>{const option=document.querySelector('[data-model="one"]');option.focus();const event=new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true,...${JSON.stringify(event)}});option.dispatchEvent(event);return {focus:document.activeElement.dataset.model,prevented:event.defaultPrevented,calls:fixture.calls.length}})()`);
+        record('菜单组合态', menu, { focus: 'one', prevented: false, calls: 0 });
+        await run(`document.querySelector('#model-search').focus()`);
+        const normal = await run(`(()=>{const event=new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true});document.querySelector('#model-search').dispatchEvent(event);return {model:document.activeElement.dataset.model??null,prevented:event.defaultPrevented,keyCode:event.keyCode}})()`);
+        record('普通方向键', normal, { model: 'one', prevented: true, keyCode: 0 });
+      });
+    }
     if (bug === '0034') await scenario(size, '保存与旧轮询交错', async ({ run, wait, click, record }) => {
       await click('#open-settings');
       await run('fixture.holdProjects=true;void dropdownRuntime.refresh();');

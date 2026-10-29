@@ -128,6 +128,18 @@ test('版本：每类实质内容改变都产生 n+1 和不同哈希', () => {
   }
 });
 
+test('BUG-0074：前一 Goal 内容必须匹配其哈希，不能按旧哈希返回 unchanged', () => {
+  const first = confirmed();
+  const altered = structuredClone(first);
+  altered.content.intent = '被篡改的验收意图';
+  const result = confirmGoal({ ...command({ ...draft(), baseVersion: 1 }), previous: altered }, domainValidator);
+  assert.equal(result.kind, 'rejected');
+  if (result.kind === 'rejected') {
+    assert.equal(result.issues[0]?.kind, 'conflict');
+    assert.deepEqual(result.issues[0]?.path, ['previous', 'goalHash']);
+  }
+});
+
 test('基准：过期版本、不同 Goal 或不同 Project 均拒绝', () => {
   const first = confirmed();
   for (const value of [
@@ -226,6 +238,45 @@ test('边界：缺失字段和浮动插件版本使用不同问题类别', () =>
   if (latestResult.kind === 'rejected') assert.equal(latestResult.issues[0]?.kind, 'unsupported');
 });
 
+test('BUG-0076：插件版本只接受精确 semver，拒绝范围、通配符和移动别名', () => {
+  for (const version of ['^1.0.0', '~1.0.0', '1.x', '*', 'next', 'latest', 'v1.0.0', '=1.0.0', '1.0', '1.0.0 || 2.0.0']) {
+    const result = confirmGoal(command({ ...draft(), plugin: { id: 'p', version } }), domainValidator);
+    assert.equal(result.kind, 'rejected', version);
+    if (result.kind === 'rejected') {
+      assert.equal(result.issues[0]?.kind, 'unsupported', version);
+      assert.deepEqual(result.issues[0]?.path, ['draft', 'plugin', 'version'], version);
+    }
+  }
+  for (const version of ['0.0.0', '1.2.3', '1.2.3-beta.1', '1.2.3+build.7']) {
+    assert.equal(confirmGoal(command({ ...draft(), plugin: { id: 'p', version } }), domainValidator).kind, 'confirmed', version);
+  }
+});
+
+test('BUG-0079：问题类别依据原始输入路径区分缺失与非法值', () => {
+  const wrongIntent = confirmGoal(command({ ...draft(), intent: 42 }), domainValidator);
+  assert.equal(wrongIntent.kind, 'rejected');
+  if (wrongIntent.kind === 'rejected') {
+    assert.equal(wrongIntent.issues[0]?.kind, 'invalid');
+    assert.deepEqual(wrongIntent.issues[0]?.path, ['draft', 'intent']);
+  }
+
+  const missingInput: Record<string, unknown> = { ...draft() };
+  delete missingInput.domainInput;
+  const missing = confirmGoal(command(missingInput), domainValidator);
+  assert.equal(missing.kind, 'rejected');
+  if (missing.kind === 'rejected') {
+    assert.equal(missing.issues[0]?.kind, 'missing');
+    assert.deepEqual(missing.issues[0]?.path, ['draft', 'domainInput']);
+  }
+
+  const nested = confirmGoal(command({ ...draft(), budget: { maxCandidates: '10', maxDurationMs: 1000 } }), domainValidator);
+  assert.equal(nested.kind, 'rejected');
+  if (nested.kind === 'rejected') {
+    assert.equal(nested.issues[0]?.kind, 'invalid');
+    assert.deepEqual(nested.issues[0]?.path, ['draft', 'budget', 'maxCandidates']);
+  }
+});
+
 test('边界：具体大小、嵌套和 JSON 运行时对象上限均执行', () => {
   const deep: Record<string, unknown> = {}; let cursor = deep;
   for (let index = 0; index < 17; index++) { const next: Record<string, unknown> = {}; cursor.next = next; cursor = next; }
@@ -263,6 +314,33 @@ test('边界：领域校验器循环输出返回 invalid 而不是抛出异常',
   const result = confirmGoal(command(), () => ({ valid: true, domainInput: cyclic, acceptanceConfig: { expected: 2 } }));
   assert.equal(result.kind, 'rejected');
   if (result.kind === 'rejected') assert.ok(result.issues.some(issue => issue.kind === 'invalid'));
+});
+
+test('BUG-0069：超深原始 JSON 与浅层循环都在递归解析前结构化拒绝', () => {
+  const deep = JSON.parse(`${'{"next":'.repeat(3000)}0${'}'.repeat(3000)}`);
+  const deepResult = confirmGoal(command({ ...draft(), domainInput: deep }), domainValidator);
+  assert.equal(deepResult.kind, 'rejected');
+  if (deepResult.kind === 'rejected') assert.ok(deepResult.issues.some(issue => issue.kind === 'invalid'));
+
+  const cyclic: Record<string, unknown> = { expression: '1 + 1' };
+  let cursor = cyclic;
+  for (let index = 0; index < 10; index++) { const next: Record<string, unknown> = {}; cursor.next = next; cursor = next; }
+  cursor.self = cyclic;
+  const cyclicResult = confirmGoal(command({ ...draft(), domainInput: cyclic }), domainValidator);
+  assert.equal(cyclicResult.kind, 'rejected');
+  if (cyclicResult.kind === 'rejected') assert.ok(cyclicResult.issues.some(issue => issue.kind === 'invalid'));
+
+  const outputResult = confirmGoal(command(), () => ({ valid: true, domainInput: deep, acceptanceConfig: { expected: 2 } }));
+  assert.equal(outputResult.kind, 'rejected');
+});
+
+test('BUG-0077：JSON 自带的 __proto__ 键在解析前拒绝，不会静默消失', () => {
+  const domainInput = JSON.parse('{"expression":"1 + 1","__proto__":{"required":true}}');
+  const result = confirmGoal(command({ ...draft(), domainInput }), domainValidator);
+  assert.equal(result.kind, 'rejected');
+  if (result.kind === 'rejected') {
+    assert.ok(result.issues.some(issue => issue.kind === 'invalid' && issue.path.includes('__proto__')));
+  }
 });
 
 test('边界：共享但非循环的对象引用仍可作为 JSON 内容确认', () => {
