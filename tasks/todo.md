@@ -61,10 +61,10 @@
 **Description:** 受控 Pi 工具回放驱动真实 Browser Use CLI，在合成网页执行并返回截图。
 
 **Acceptance criteria:**
-- [ ] 工具结果和 started/finished 事件来自同一 ExecutionId，截图在工作区内。
-- [ ] close 清理测试资源，不使用真实模型、账号、Chrome Profile 或外部网站。
+- [x] 工具结果和 started/finished 事件来自同一 ExecutionId，截图在工作区内。
+- [x] close 清理测试资源，不使用真实模型、账号、Chrome Profile 或外部网站。
 
-**Verification:** `node --test test/pi-browser-runtime-integration.test.ts`
+**Verification:** `node --test test/pi-browser-runtime-integration.test.ts`：真实本地集成通过，daemon PID 退出断言通过。
 
 **Dependencies:** Task 4
 
@@ -75,10 +75,10 @@
 **Description:** 更新实际完成状态和验证记录，审查 diff 并完成全量检查。
 
 **Acceptance criteria:**
-- [ ] 文档不宣称群聊、卡片、Docker 或并行 worker 已完成。
-- [ ] 全量测试、类型检查、构建、差异和文档链接检查通过，新发现缺陷按规范登记。
+- [x] 文档不宣称群聊、卡片、Docker 或并行 worker 已完成。
+- [x] 全量测试、类型检查、构建、差异和文档链接检查通过，新发现缺陷按规范登记。
 
-**Verification:** `npm test && npm run check && npm run build && git diff --check`
+**Verification:** `npm test` 338/338、`npm run check`、`npm run build`、`git diff --check` 通过；取消身份变异被回归捕获。
 
 **Dependencies:** Task 5
 

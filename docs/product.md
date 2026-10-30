@@ -27,7 +27,7 @@ GoalLead 帮助个人用户把重复网页操作交给 Agent，同时保留看�
 - 一个本地 browser-worker，完整 Python 执行和 Browser Use CLI。
 - 独立 Chromium、浏览器会话保持、截图和任务工作目录。
 - 单 worker 串行执行、取消、超时、关闭与有界输出。
-- 后续模块将接入现有 Pi Agent，再实现群聊 IM 与任务卡片。
+- 已接入现有 Pi Agent 的 `browser_exec` 工具、取消和浏览器事件；群聊 IM 与任务卡片仍是后续模块。
 
 MVP 先验证浏览器执行闭环，不提前建设通用插件系统、搜索控制器或团队调度平台。
 

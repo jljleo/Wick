@@ -7,7 +7,7 @@
 ```text
 群聊 IM + 任务卡片（后续）
   → 固定 Electron IPC（后续）
-    → Pi Agent 与 browser_exec 工具（后续）
+    → Pi Agent 与 browser_exec 工具（已实现）
       → worker-runtime（已实现）
         → 本地受控进程与隔离 Chromium launcher
           → Browser Use CLI / browser-harness
@@ -23,7 +23,7 @@ Pi 负责理解任务和决定下一步，worker-runtime 只负责执行与生�
 | `worker-runtime` | WorkerId、ExecutionId、串行执行、取消、关闭和统一结果 | 已实现 |
 | `worker-local` | 最小环境、stdin 代码、进程组、输出上限、截图与工作目录 | 已实现 |
 | Chromium launcher | 启动独立 Profile 的 Chromium并提供 CDP | 已实现 |
-| `pi-browser-runtime` | 向 Pi 提供 `browser_exec`，映射工具调用、取消和截图事件 | 后续 |
+| `pi-browser-runtime` | 向 Pi 提供 `browser_exec`，映射工具调用、取消和截图事件 | 已实现 |
 | `group-workspace` | 群聊 IM、任务卡片、截图和结果展示 | 后续 |
 
 ## worker 边界
@@ -45,6 +45,12 @@ Pi 负责理解任务和决定下一步，worker-runtime 只负责执行与生�
 
 不读取真实 Chrome Profile，不转发 Pi 供应商凭证，关闭可关闭的遥测。网络出口和完整本机权限仍是明确风险，未来 Docker 需要独立规格，不在当前接口保留无效配置。
 
+## Pi 工具与事件
+
+每个驻留 Agent 使用 AgentId 作为 WorkerId，工具只能传 session、Python code 和 timeout。宿主生成 ExecutionId，Pi 的取消信号只取消对应执行。完整有界结果返回当前工具调用；started/finished 事件只保存有界摘要、身份、outcome 和截图相对引用。
+
+浏览器元数据扩展现有 `AgentEvent`，经 resident 协议、SQLite 和 `events:get` 传递，不使用另一套 IPC。截图内容读取和展示留给群聊工作区。
+
 ## 群聊与卡片
 
 群聊是用户和各任务 Agent 的统一沟通视图。直接发送创建新任务，回复或定向引用只继续对应任务，不默认广播。
@@ -53,7 +59,7 @@ Pi 负责理解任务和决定下一步，worker-runtime 只负责执行与生�
 
 ## 现有资产
 
-继续复用 Electron、固定 preload/IPC、PiHost、模型认证、SQLite 事务、运行身份和进程恢复经验。现有基础设施的保留不表示 Pi 浏览器工具或群聊工作区已经完成。
+继续复用 Electron、固定 preload/IPC、PiHost、模型认证、SQLite 事务、运行身份和进程恢复经验。Pi 浏览器工具已接入这些资产；群聊工作区仍未完成。
 
 ## 后续边界
 

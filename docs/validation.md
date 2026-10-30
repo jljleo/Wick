@@ -25,9 +25,26 @@
 - `npm run check`：通过。
 - `npm run build`：通过。
 
+## pi-browser-runtime
+
+已通过受控 `fauxProvider` 工具回放和真实本地 Browser Use 集成验证：
+
+- `browser_exec` 只接受 session、code、timeoutMs，宿主生成 ExecutionId，额外身份和路径字段被拒绝。
+- 完整有界工具结果进入下一轮 Pi 上下文；取消只作用于当前 ExecutionId，变异错误 ID 后回归按预期失败。
+- started/finished 事件共享 ExecutionId，包含 outcome、exitCode 和截图相对引用，不复制完整 stdout/stderr。
+- 浏览器事件经 resident 协议、SQLite 和生产主进程 `events:get` IPC 保持完整；旧事件与现有 Pi 工具行为继续通过。
+- 受控 Pi 驱动真实 CLI 在合成页面执行并生成截图，`session.close()` 后 daemon PID 退出；未使用真实模型或账号。
+
+实际结果：
+
+- `node --test test/pi-browser-runtime.test.ts test/pi-session.test.ts test/pi-host.test.ts test/electron-ipc.test.ts`：24/24 通过。
+- `node --test test/pi-browser-runtime-integration.test.ts`：真实本地集成通过。
+- `npm test`：338/338 通过（一次既有 Home/End 用例时序失败后，未修改代码的 155 项聚焦 UI 回归全部通过）。
+- `npm run check`、`npm run build`、`git diff --check`：通过。
+
 ## 当前边界与未覆盖
 
-- Pi 的 `browser_exec` 工具、群聊 IM 和任务卡片尚未接入，未进行产品界面验收。
+- 群聊 IM、任务卡片和截图查看尚未接入，未进行新产品界面验收。
 - 未调用真实模型、真实供应商、真实账号或外部任务网站。
 - 本地完整 Python 拥有当前 OS 用户权限，不是沙箱；文件和网络访问未被系统级隔离。
 - 未验证 Windows 进程行为、并行 worker、应用重启恢复或远程 worker。

@@ -2,7 +2,7 @@
 
 GoalLead 是一个面向个人用户的本地 Browser Use 控制台。用户通过类似群聊的 IM 创建和继续网页任务，通过卡片查看浏览器状态、动作、截图与结果。
 
-现有 Pi Agent 负责推理，Browser Use CLI 负责浏览器控制。MVP 先实现本地 browser-worker；后续接入 Pi 和群聊工作区，并可扩展少量并行 worker。Docker 和其他 worker 类型留待后续版本。
+现有 Pi Agent 负责推理，Browser Use CLI 负责浏览器控制。本地 browser-worker 与 Pi 工具/事件链已完成；下一步实现群聊工作区，未来可扩展少量并行 worker。Docker 和其他 worker 类型留待后续版本。
 
 ## 当前实现
 
@@ -11,10 +11,10 @@ GoalLead 是一个面向个人用户的本地 Browser Use 控制台。用户通�
 - 本地 worker 的执行、取消、超时、关闭和统一结果契约。
 - 独立 Chromium Profile、Browser Use CLI、会话保持、截图和独立工作目录。
 - 输出上限、最小环境变量、进程组清理以及真实合成网页集成测试。
+- Pi 的 `browser_exec` 工具、宿主 ExecutionId、取消映射和结构化工具结果。
+- 浏览器 started/finished 事件经现有 SQLite 与严格 IPC 传递，包含截图相对引用。
 
 尚未接入：
-
-- Pi Agent 的 `browser_exec` 工具。
 - 群聊 IM、任务卡片和浏览器工作展示。
 - 并行 worker、Docker、Computer Use、团队或云端调度。
 
@@ -52,6 +52,8 @@ npm start
 | `npm test` | 自动测试，包括真实本地 browser-worker 合成网页集成 |
 | `node --test test/worker-runtime.test.ts` | worker 契约与受控进程测试 |
 | `node --test test/worker-runtime-integration.test.ts` | 真实 Chromium 与 Browser Use CLI 集成 |
+| `node --test test/pi-browser-runtime.test.ts` | Pi 工具、取消与事件契约 |
+| `node --test test/pi-browser-runtime-integration.test.ts` | 受控 Pi 回放驱动真实本地浏览器 |
 
 隔离 Electron 数据使用 `GOALLEAD_USER_DATA_DIR` 指定独立目录。测试不得连接真实账号、真实浏览器 Profile 或外部网站。
 
@@ -61,6 +63,7 @@ npm start
 - [目标架构](docs/architecture.md)
 - [能力地图](docs/browser-use-capability-map.md)
 - [worker-runtime 规格](docs/worker-runtime-spec.md)
+- [pi-browser-runtime 规格](docs/pi-browser-runtime-spec.md)
 - [界面设计](DESIGN.md)
 - [前端规范](docs/frontend-guidelines.md)
 - [领域词汇](GLOSSARY.md)
