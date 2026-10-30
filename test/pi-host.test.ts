@@ -9,6 +9,7 @@ import type { PiChannel } from '../src/pi-host.ts';
 import { defaultPiSettings, piWorkerInputSchema } from '../src/pi-contract.ts';
 import type { PiWorkerInput } from '../src/pi-contract.ts';
 import { residentInputSchema } from '../src/agent-protocol.ts';
+import { residentProcess } from '../src/resident-process.ts';
 import type { ResidentInput,ResidentOutput } from '../src/agent-protocol.ts';
 import type { AgentOpen,AgentProcess } from '../src/agent-contract.ts';
 import { UserError } from '../src/domain.ts';
@@ -120,6 +121,19 @@ test('BUG-0039：真实 PiHost resident 通道仅传可克隆 DTO，同一通道
   const opened=h.received.find(m=>m.kind==='agent_open');assert.ok(opened?.kind==='agent_open');assert.equal(opened.input.browserProject,join(h.directory,'app'));
   await process.close();assert.equal(h.exited(),true);assert.deepEqual(exits,[null]);
  }finally{await h.close();}
+});
+
+test('BUG-0006：驻留关闭等待慢速浏览器清理完成，不提前强杀',async()=>{
+ let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};let cleaned=false;let killed=false;let exited=false;let cleanup:ReturnType<typeof setTimeout>|null=null;
+ const channel:PiChannel={
+  send(raw){const input=residentInputSchema.parse(raw);if(input.kind==='agent_open')queueMicrotask(()=>message({kind:'agent_ready',sessionFile:'/tmp/synthetic-session.jsonl'}));
+   if(input.kind==='agent_close')cleanup=setTimeout(()=>{cleaned=true;exited=true;exit(0);},2500);},
+  onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(fn){queueMicrotask(()=>fn(4567));},
+  kill(){if(exited)return;killed=true;if(cleanup)clearTimeout(cleanup);exited=true;queueMicrotask(()=>exit(1));},
+ };
+ const process=residentProcess(channel,{agentId:randomUUID(),cwd:'/tmp',directory:'/tmp',sessionDirectory:'/tmp',sessionFile:null,instructions:'',
+  settings:{provider:'fixture',model:'model',thinkingLevel:'medium',timeoutMinutes:5,maxTurns:16}},()=>{});
+ await process.ready;await process.close();assert.equal(killed,false);assert.equal(cleaned,true);
 });
 
 test('平级工具请求携带当前 runId，可信回调结果回传并继续当前消息',async()=>{

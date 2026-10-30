@@ -73,11 +73,12 @@ export function residentProcess(channel: PiChannel, input: AgentOpen, onExit: (e
     async close() {
       if (!closed) {
         closing = true; if(forceTimer)clearTimeout(forceTimer); safeSend({kind:'agent_close'});
-        forceTimer = setTimeout(()=>channel.kill(),1500); forceTimer.unref();
+        // Worker cleanup allows 10s for daemons and 3s for launchers before its own SIGKILL fallback.
+        forceTimer = setTimeout(()=>channel.kill(),15000); forceTimer.unref();
       }
       // Never claim an exit until the OS channel confirms it. A failed kill leaves identity intact.
       await Promise.race([exited, new Promise<never>((_,reject)=> {
-        const timer = setTimeout(()=>reject(new UserError('Agent 进程退出尚未确认，请重试。',409)),5000); timer.unref();
+        const timer = setTimeout(()=>reject(new UserError('Agent 进程退出尚未确认，请重试。',409)),20000); timer.unref();
         void exited.then(()=>clearTimeout(timer));
       })]);
     },

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
@@ -95,6 +95,49 @@ test('驻留 Pi 回放调用 browser_exec 并保留结构化事件', async () =>
     assert.ok(!events.some(event => event.text === 'Agent 工具：browser_exec'));
     await session.close(); assert.equal(closeCalls, 1);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('BUG-0007：重复关闭等待同一次浏览器清理完成', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-pi-close-'));
+  const cwd = join(root, 'repo'); const directory = join(root, 'pi'); await mkdir(cwd);
+  const runtime = await createPiRuntime(directory); const faux = fauxProvider();
+  runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
+  let closeCalls = 0; let cleaned = false;
+  const executor = Object.assign(async (): Promise<BrowserExecutionResult> => completed, { close: async () => {
+    closeCalls++; await new Promise(resolve => setTimeout(resolve, 75)); cleaned = true;
+  } });
+  const worker = createBrowserWorker({ id: workerId, executor });
+  const input: AgentOpen = { agentId: workerId, cwd, directory, sessionDirectory: join(root, 'sessions'),
+    sessionFile: null, instructions: '', settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
+  const session = await openPiSession(input, async () => ({ kind: 'agents', agents: [] }), runtime, worker);
+  try {
+    const first = session.close(); const second = session.close();
+    await second; assert.equal(cleaned, true);
+    await first; assert.equal(closeCalls, 1);
+  } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('BUG-0008：缺失固定环境返回 unavailable，不同步环境或写锁文件', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-pi-environment-'));
+  const cwd = join(root, 'repo'); const directory = join(root, 'pi'); const project = join(root, 'workers', 'browser');
+  await mkdir(cwd); await mkdir(project, { recursive: true });
+  await writeFile(join(project, 'pyproject.toml'), '[project]\nname = "missing-environment"\nversion = "0.1.0"\nrequires-python = ">=3.12,<3.13"\ndependencies = []\n[tool.uv]\npackage = false\n');
+  const runtime = await createPiRuntime(directory); const faux = fauxProvider();
+  runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
+  const input: AgentOpen = { agentId: workerId, cwd, directory, browserProject: root, sessionDirectory: join(root, 'sessions'),
+    sessionFile: null, instructions: '', settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
+  let toolContext = '';
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('browser_exec', { session: 'missing', code: 'print(1)' }), { stopReason: 'toolUse' }),
+    context => { toolContext = JSON.stringify(context); return fauxAssistantMessage('环境检查完成。'); },
+  ]);
+  const session = await openPiSession(input, async () => ({ kind: 'agents', agents: [] }), runtime);
+  try {
+    await session.run({ text: '检查浏览器环境', signal: new AbortController().signal, onEvent: () => {} });
+    assert.match(toolContext, /\\"outcome\\":\\"unavailable\\"/);
+    await assert.rejects(access(join(project, '.venv')));
+    await assert.rejects(access(join(project, 'uv.lock')));
+  } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 test('browser 事件严格校验身份、截图和阶段', async () => {

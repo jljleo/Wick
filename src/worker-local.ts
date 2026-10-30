@@ -56,14 +56,14 @@ export function createLocalBrowserExecutor(input: { workspace: string; command: 
     const sessions = [...launchers.keys()];
     await Promise.allSettled(sessions.map(session => stopDaemon(command, args, environment(canonicalWorkspace ?? input.workspace, session))));
     const running = await Promise.allSettled([...launchers.values()]);
-    for (const item of running) {
-      if (item.status !== 'fulfilled') continue;
+    await Promise.all(running.map(async item => {
+      if (item.status !== 'fulfilled') return;
       const { child } = item.value;
-      if (child.exitCode !== null) continue;
+      if (child.exitCode !== null) return;
       const closed = new Promise(resolve => child.once('close', resolve));
       kill(child, 'SIGTERM', false);
       await Promise.race([closed, new Promise(resolve => setTimeout(() => { kill(child); resolve(undefined); }, 3000))]);
-    }
+    }));
     launchers.clear();
   }
 

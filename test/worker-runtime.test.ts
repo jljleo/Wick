@@ -100,6 +100,17 @@ async function localFixture(withSpace = false) {
   return { workspace, worker, async close() { await worker.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
+async function launcherPreflightFixture(mode: 'missing-browser' | 'missing-harness') {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-launcher-preflight-'));
+  const project = fileURLToPath(new URL('../workers/browser', import.meta.url));
+  const python = join(project, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin', process.platform === 'win32' ? 'python.exe' : 'python');
+  const probe = fileURLToPath(new URL('./fixtures/launcher-preflight.py', import.meta.url));
+  const worker = createBrowserWorker({ id: workerId, executor: createLocalBrowserExecutor({
+    workspace: root, command: [process.execPath, fakeCli], launcherCommand: [python, probe, mode, join(project, 'launcher.py')],
+  }) });
+  return { root, worker, async close() { await worker.close(); await rm(root, { recursive: true, force: true }); } };
+}
+
 test('本地执行：成功、非零失败和最小环境使用统一结果', async () => {
   const f = await localFixture();
   try {
@@ -184,6 +195,41 @@ test('BUG-0004：请求超时包含 launcher 启动时间', async () => {
     assert.ok(Date.now() - started < 1800);
     assert.doesNotMatch(result.stdout, /page ready/);
   } finally { await worker.close(); await f.close(); }
+});
+
+test('BUG-0006：多个 session 的 launcher 并行关闭，总等待不随数量累加', async () => {
+  const f = await localFixture();
+  const slowLauncher = fileURLToPath(new URL('./fixtures/fake-browser-slow-close.mjs', import.meta.url));
+  const worker = createBrowserWorker({ id: workerId, executor: createLocalBrowserExecutor({
+    workspace: f.workspace, command: [process.execPath, fakeCli], launcherCommand: [process.execPath, slowLauncher],
+  }) });
+  try {
+    await worker.execute({ ...input(), code: 'ok' });
+    await worker.execute({ ...input(otherExecutionId), session: 'task-b', code: 'ok' });
+    const started = Date.now(); await worker.close(); const elapsed = Date.now() - started;
+    assert.ok(elapsed < 2100, `两个 1200ms launcher 串行关闭，耗时 ${elapsed}ms`);
+  } finally { await worker.close(); await f.close(); }
+});
+
+test('BUG-0009：缺少 Chromium 时预检返回 unavailable，不构造 Browser 或调用安装回退', async () => {
+  const f = await launcherPreflightFixture('missing-browser');
+  try {
+    const result = await f.worker.execute({ ...input(), code: 'ok' });
+    assert.equal(result.outcome, 'unavailable');
+    assert.match(result.message ?? '', /browser-use install/);
+    assert.doesNotMatch(result.message ?? '', /FORBIDDEN_BROWSER_CONSTRUCTED/);
+  } finally { await f.close(); }
+});
+
+test('BUG-0010：CLI 必需模块缺失在 launcher 预检返回 unavailable，用户代码不执行', async () => {
+  const f = await launcherPreflightFixture('missing-harness');
+  try {
+    const result = await f.worker.execute({ ...input(), code: 'ok' });
+    assert.equal(result.outcome, 'unavailable');
+    assert.match(result.message ?? '', /browser_harness/);
+    assert.doesNotMatch(result.message ?? '', /FORBIDDEN_BROWSER_CONSTRUCTED/);
+    assert.doesNotMatch(result.stdout, /page ready/);
+  } finally { await f.close(); }
 });
 
 test('BUG-0005：含空格的工作目录仍返回截图引用', async () => {

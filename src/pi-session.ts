@@ -110,10 +110,13 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
   const modelLabel = `${model.provider}/${model.id}`;
   const manager = await sessionManager(input);
   const browserProject = join(input.browserProject ?? process.cwd(), 'workers/browser');
+  const browserBin = join(browserProject, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin');
+  // Runtime execution must use the explicitly installed environment, never uv's implicit sync/install.
+  const browserPython = join(browserBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  const browserCli = join(browserBin, process.platform === 'win32' ? 'browser-use.exe' : 'browser-use');
   const browserWorker = suppliedWorker ?? createBrowserWorker({ id: input.agentId, executor: createLocalBrowserExecutor({
     workspace: join(dirname(input.sessionDirectory), 'browser'),
-    command: ['uv', 'run', '--project', browserProject, 'browser-use'],
-    launcherCommand: ['uv', 'run', '--project', browserProject, 'python', join(browserProject, 'launcher.py')],
+    command: [browserCli], launcherCommand: [browserPython, join(browserProject, 'launcher.py')],
   }) });
   let emitBrowser: ((event: AgentEvent) => void) | null = null;
   const tools = [...createRepositoryTools(input.cwd), ...peerTools(async (action, signal) => {
@@ -152,7 +155,8 @@ browser_exec 的本地 Python 拥有当前 OS 用户权限，不是沙箱；不�
     }));
   } catch (error) { await browserWorker.close(); throw error; }
   session.agent.toolExecution = 'sequential';
-  const closing = new AbortController(); let closed = false; let active: Promise<{ text: string }> | null = null;
+  const closing = new AbortController(); let closed = false; let closePromise: Promise<void> | null = null;
+  let active: Promise<{ text: string }> | null = null;
   const sessionFile = manager.getSessionFile()!;
   async function runTurn(request: { text: string; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
     const signal = AbortSignal.any([request.signal, closing.signal, AbortSignal.timeout(input.settings.timeoutMinutes * 60000)]);
@@ -194,11 +198,15 @@ browser_exec 的本地 Python 拥有当前 OS 用户权限，不是沙箱；不�
       const operation = runTurn(request); active = operation;
       try { return await operation; } finally { if (active === operation) active = null; }
     },
-    async close() {
-      if (closed) return; closed = true; closing.abort();
-      await session.abort();
-      if (active) await active.catch(() => {});
-      try { await browserWorker.close(); } finally { session.dispose(); }
+    close() {
+      if (closePromise) return closePromise;
+      closed = true; closing.abort();
+      closePromise = (async () => {
+        await session.abort();
+        if (active) await active.catch(() => {});
+        try { await browserWorker.close(); } finally { session.dispose(); }
+      })();
+      return closePromise;
     },
   };
 }
