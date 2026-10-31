@@ -9,7 +9,8 @@ test('目标工作区只保留新目标入口，执行信息收进卡片详情',
   for (const obsolete of ['Agent 工作台', '还没有 Agent', '发送给', '新建 Agent', 'id="new-agent"', 'id="agent-target-picker"', 'id="open-message-history"', 'id="close-composer"']) {
     assert.ok(!html.includes(obsolete), `主界面仍包含 ${obsolete}`);
   }
-  assert.match(html, /<h1>目标<\/h1>/);
+  assert.match(html, /<h1>群聊<\/h1>/);
+  assert.match(html, /<h1>任务卡片<\/h1>/);
   const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
   assert.match(app, /你想完成什么/);
 });

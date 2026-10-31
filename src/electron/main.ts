@@ -116,6 +116,7 @@ async function loadAppResource(request: Request): Promise<Response> {
     '/': { name: 'index.html', type: 'text/html; charset=utf-8' },
     '/index.html': { name: 'index.html', type: 'text/html; charset=utf-8' },
     '/app.js': { name: 'app.js', type: 'text/javascript; charset=utf-8' },
+    '/workspace.js': { name: 'workspace.js', type: 'text/javascript; charset=utf-8' },
     '/agent-conversations.js': { name: 'agent-conversations.js', type: 'text/javascript; charset=utf-8' },
     '/settings.js': { name: 'settings.js', type: 'text/javascript; charset=utf-8' },
     '/provider-list.js': { name: 'provider-list.js', type: 'text/javascript; charset=utf-8' },

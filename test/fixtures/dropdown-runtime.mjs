@@ -201,6 +201,10 @@ async function main() {
       await wait(`document.querySelector('[data-agent-chat-messages]').textContent.includes('合成恢复消息')`);
       record('成功后清除读取错误', await run(`({hidden:document.querySelector('[data-agent-chat-error]').hidden,text:document.querySelector('[data-agent-chat-error]').textContent})`), { hidden: true, text: '' });
       await run(`(()=>{const input=document.querySelector('[data-agent-chat-input]');input.value='合成补充要求';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-agent-chat-form]').requestSubmit()})()`);
+      if (await run("localStorage.getItem('goallead-local-execution-v1')!=='accepted'")) {
+        await wait("document.querySelector('#local-execution-dialog').open");
+        await run("document.querySelector('#accept-local-execution').click()");
+      }
       await wait(`document.querySelector('[data-agent-chat-error]').textContent==='合成发送失败'`);
       await run('dropdownRuntime.refresh()');
       await wait('fixture.detailReads>=3');

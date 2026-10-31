@@ -1,6 +1,7 @@
 import { DEFAULT_UI_SETTINGS, initSettingsChoices, loadUiSettings, saveUiSettings, shouldSendOnKeydown, showSettingsPage } from '/settings.js';
 import { renderProviderDisconnectDialog, renderProviderList, renderProviderMethods } from '/provider-list.js';
 import { createAgentConversations } from '/agent-conversations.js';
+import { createGroupWorkspace } from '/workspace.js';
 import { icon } from '/icons.js';
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -55,6 +56,7 @@ const {
 } = createAgentConversations({
   $, escape, format, time, draftKey, agentConversationKey,
   agentSendPending, agentBusy, agentCanSend, syncAgentChatDock, setMessagesOpen, refresh, render,
+  confirmExecution: () => groupWorkspace?.confirmExecution() ?? Promise.resolve(true),
   drafts, streams, pendingSends, pendingAgentSends,
   agentChatDetails, agentChatErrors, agentChatLoadErrors, agentChatLoadVersions, loadingAgentChats, forceAgentChatLatest, openAgentChats,
   current: () => current, selected: () => selected, messagesOpen: () => messagesOpen,
@@ -65,6 +67,14 @@ if (uiSettings.restoreLastProject) {
   const saved = localStorage.getItem('goallead-project');
   if (saved && /^[0-9a-f-]{36}$/i.test(saved)) selected = saved;
 }
+
+const groupWorkspace = createGroupWorkspace({ $, escape, format, time, current: () => current, selected: () => selected, refresh,
+  openCard: id => {
+    const card = [...$('#agent-grid').children].find(item => item.dataset.agentId === id);
+    card?.scrollIntoView({ block: 'nearest' });
+    card?.querySelector('.agent-name')?.focus({ preventScroll: true });
+  },
+});
 
 function toast(text) { $('#toast').textContent = text; $('#toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => { $('#toast').hidden = true; }, 6500); }
 function time(at) { return new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }); }
@@ -178,6 +188,7 @@ function selectProject(id) {
 /* ---------- 底部消息入口：圆形按钮原位变成消息框 ---------- */
 let messagesOpen = false;
 function setMessagesOpen(open) {
+  if (groupWorkspace?.isChat()) open = true;
   messagesOpen = open;
   $('#message-dock').classList.toggle('open', open);
   $('#chat-form').inert = !open;
@@ -256,7 +267,7 @@ function renderMessages() {
   if (agentBusy(agent)) {
     items.push(streamingText
       ? `<article class="message assistant streaming"><div class="text-block">${format(streamingText)}</div></article>`
-      : '<article class="message assistant typing"><div class="text-block"><span class="typing-dots"><i></i><i></i><i></i></span></div></article>');
+      : '<article class="message assistant typing"><div class="text-block">等待任务回复</div></article>');
   }
   const html = items.join('') || '<div class="agent-message-empty">暂无对话</div>';
   if (container.innerHTML !== html) container.innerHTML = html;
@@ -288,7 +299,8 @@ function agentCanSend(agent) {
 }
 function renderAgents() {
   const empty = $('#agent-empty'), grid = $('#agent-grid');
-  const agents = current?.agents ?? [];
+  const tasks = new Map((current?.tasks ?? []).map(task => [task.id, task]));
+  const agents = [...(current?.agents ?? [])].sort((a, b) => Number(!!(tasks.get(b.id)?.pendingRequest || tasks.get(b.id)?.pendingPlan)) - Number(!!(tasks.get(a.id)?.pendingRequest || tasks.get(a.id)?.pendingPlan)));
   if (grid.dataset.projectId !== (current?.id ?? '')) { grid.innerHTML = ''; grid.dataset.projectId = current?.id ?? ''; }
   empty.hidden = !!agents.length;
   grid.hidden = !agents.length;
@@ -297,9 +309,10 @@ function renderAgents() {
     if (empty.innerHTML !== html) empty.innerHTML = html;
   }
   const known = new Map([...grid.children].map(card => [card.dataset.agentId, card]));
-  for (const agent of agents) {
+  for (const [index, agent] of agents.entries()) {
     let card = known.get(agent.id);
     if (!card) { card = document.createElement('article'); card.className = 'agent-card'; card.dataset.agentId = agent.id; grid.append(card); }
+    if (groupWorkspace && grid.children[index] !== card) grid.moveBefore(card, grid.children[index] ?? null);
     known.delete(agent.id);
     card.dataset.projectId = current.id;
     card.classList.toggle('selected', openAgentChats.has(agentConversationKey(current.id, agent.id)));
@@ -387,7 +400,7 @@ $('#agent-grid').addEventListener('click', async event => {
   const project = current.id;
   pendingActions.add(id); render();
   try {
-    if (action === 'start') await window.goallead.startAgent({ id: project, agentId: id });
+    if (action === 'start') { if (!await (groupWorkspace?.confirmExecution() ?? true)) return; await window.goallead.startAgent({ id: project, agentId: id }); }
     else if (action === 'exit') await window.goallead.exitAgent({ id: project, agentId: id });
     else if (action === 'cancel') await window.goallead.cancelAgentRun({ id: project, agentId: id });
     await refresh();
@@ -404,6 +417,7 @@ function render() {
   renderSwitcher();
   renderMessages();
   renderAgents();
+  groupWorkspace?.render();
   const retryAgentId = drafts.get(draftKey())?.agentId;
   submitting = agentSendPending(selected, null) || !!retryAgentId && agentSendPending(selected, retryAgentId);
   $('#message').disabled = !current;
@@ -437,6 +451,7 @@ $('#chat-form').addEventListener('submit', async event => {
   const submittedDraft = drafts.get(key);
   pendingSends.add(key); render();
   try {
+    if (!await (groupWorkspace?.confirmExecution() ?? true)) return;
     let created = null;
     let agentId = submittedDraft?.agentId ?? null;
     if (!agentId) {

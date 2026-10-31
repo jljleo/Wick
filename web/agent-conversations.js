@@ -2,7 +2,7 @@ export function createAgentConversations(context) {
   const {
     $, escape, format, time, draftKey, agentConversationKey,
     agentSendPending, agentBusy, agentCanSend, syncAgentChatDock, setMessagesOpen, refresh, render,
-    drafts, streams, pendingSends, pendingAgentSends,
+    drafts, streams, pendingSends, pendingAgentSends, confirmExecution,
     agentChatDetails, agentChatErrors, agentChatLoadErrors, agentChatLoadVersions, loadingAgentChats, forceAgentChatLatest, openAgentChats,
     current: getCurrent, selected: getSelected, messagesOpen: getMessagesOpen,
   } = context;
@@ -19,7 +19,7 @@ export function createAgentConversations(context) {
     if (agentBusy(agent)) {
       items.push(streamingText
         ? `<article class="message assistant streaming"><div class="text-block">${format(streamingText)}</div></article>`
-        : '<article class="message assistant typing"><div class="text-block"><span class="typing-dots"><i></i><i></i><i></i></span></div></article>');
+        : '<article class="message assistant typing"><div class="text-block">等待任务回复</div></article>');
     }
     return items.join('') || '<div class="agent-message-empty">暂无对话</div>';
   }
@@ -164,6 +164,7 @@ export function createAgentConversations(context) {
     const submittedDraft = drafts.get(key);
     pendingAgentSends.add(sendKey); render();
     try {
+      if (!await confirmExecution()) return;
       const result = await window.goallead.sendAgentMessage({ id: projectId, agentId, text: text.trim() });
       if (streams.get(agentId)?.runId !== result.runId) streams.set(agentId, { runId: result.runId, text: '' });
       clearSubmittedAgentDraft(projectId, agentId, submittedDraft);

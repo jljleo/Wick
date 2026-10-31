@@ -115,16 +115,16 @@
 **Files:** `src/electron/main.ts`、`src/electron/preload.ts`、`src/electron/contract.ts`、`test/electron-ipc.test.ts`
 **Scope:** M
 
-## Task 9: 群聊与人工待办界面
+## Task 9: 群聊与人工待办界面（已完成）
 
 **Description:** 按候选 A 替换主界面，完成群聊新建、右侧待办/任务清单、草稿和首次执行披露。
 
 **Acceptance criteria:**
-- [ ] 待办显示请求摘要并直达处理，等待任务优先，群聊只创建新任务。
-- [ ] 草稿按目标隔离，轮询不抢焦点/清空输入/强制滚动，失败保留输入。
-- [ ] 首次确认前不执行，披露完整 Python 权限和独立 Profile。
+- [x] 待办显示请求摘要并直达处理，等待任务优先，群聊只创建新任务。
+- [x] 草稿按目标隔离，轮询不抢焦点/清空输入/强制滚动，失败保留输入。
+- [x] 首次确认前不执行，披露完整 Python 权限和独立 Profile。
 
-**Verification:** `node --test test/group-workspace-ui.test.js test/renderer-regressions.test.js test/flat-renderer.test.js && npm run build`
+**Verification:** 新界面真实 Electron 两档场景 11/11、既有 renderer 61/61、完整回归 371/371。类型检查、构建和差异检查通过；独立 Agent 审阅通过，用户人工验收待完成。人工响应先用最小原生对话框接通，完整任务详情按 Task 10 推进。
 
 **Dependencies:** Tasks 1、3、6
 **Files:** `web/index.html`、`web/app.js`、`web/style.css`、`scripts/build.mjs`、`test/group-workspace-ui.test.js`

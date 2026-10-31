@@ -2,7 +2,7 @@
 
 GoalLead 是一个面向个人用户的本地 Browser Use 控制台。用户通过类似群聊的 IM 创建和继续网页任务，通过卡片查看浏览器状态、动作、截图与结果。
 
-现有 Pi Agent 负责推理，Browser Use CLI 负责浏览器控制。本地 browser-worker 与 Pi 工具/事件链已完成；下一步实现群聊工作区，未来可扩展少量并行 worker。Docker 和其他 worker 类型留待后续版本。
+现有 Pi Agent 负责推理，Browser Use CLI 负责浏览器控制。本地执行链与群聊、人工待办已接入；下一步完成卡片详情与浏览器工作展示，未来可扩展少量并行 worker。Docker 和其他 worker 类型留待后续版本。
 
 ## 当前实现
 
@@ -13,9 +13,11 @@ GoalLead 是一个面向个人用户的本地 Browser Use 控制台。用户通�
 - 输出上限、最小环境变量、进程组清理以及真实合成网页集成测试。
 - Pi 的 `browser_exec` 工具、宿主 ExecutionId、取消映射和结构化工具结果。
 - 浏览器 started/finished 事件经现有 SQLite 与严格 IPC 传递，包含截图相对引用。
+- 群聊创建新任务、人工确认/选择/输入与方案响应，以及首次本地执行权限披露。
+- 草稿按项目和请求隔离，失败首发重试同一身份，小窗口可切换群聊与任务清单。
 
 尚未接入：
-- 群聊 IM、任务卡片和浏览器工作展示。
+- 完整卡片详情、行动痕迹、截图查看与实时浏览器预览。
 - 并行 worker、Docker、Computer Use、团队或云端调度。
 
 ## 安全边界
@@ -42,7 +44,7 @@ uv run --project workers/browser browser-use install
 npm start
 ```
 
-这会启动当前 Electron 基础设施；新的群聊工作区尚未接入，不代表 Browser Use 产品闭环已经完成。
+这会启动当前 Electron 工作区。群聊与基础人工响应已接入；完整卡片详情、截图查看与实时预览仍待后续任务，不代表产品闭环已经完成。
 
 | 命令 | 用途 |
 | --- | --- |

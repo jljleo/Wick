@@ -3,11 +3,12 @@
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#182826"><meta name="description" content="GoalLead 目标工作区">
-  <title>GoalLead · 目标</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css">
+  <title>GoalLead · 工作区</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <aside class="sidebar">
-    <button id="project-home" class="rail-entry" type="button" aria-label="项目" title="项目" aria-current="page"><span data-icon="folder" aria-hidden="true"></span></button>
+    <button id="project-home" class="rail-entry" type="button" aria-label="项目" title="项目"><span data-icon="folder" aria-hidden="true"></span></button>
+    <button id="nav-chat" class="rail-entry workspace-nav" type="button" aria-current="page">群聊</button><button id="nav-cards" class="rail-entry workspace-nav" type="button">卡片</button>
     <div class="sidebar-bottom"><button id="open-settings" class="settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settings-dialog"><span data-icon="settings" aria-hidden="true"></span></button></div>
   </aside>
   <div class="app-main">
@@ -17,27 +18,46 @@
       </button>
       <div id="project-menu" class="project-menu" popover="auto" role="menu" aria-label="项目列表"></div>
     </header>
+    <div id="app-error" class="app-error" role="alert" hidden></div>
     <div class="app-body">
-      <main id="agent-area" aria-label="目标">
-        <div class="agent-toolbar"><h1>目标</h1></div>
-        <div class="agent-empty" id="agent-empty"></div>
-        <div id="agent-grid" class="agent-grid" hidden></div>
-      </main>
-    </div>
-    <section id="message-dock" class="message-dock" aria-label="消息入口">
+      <section id="workspace-chat" data-workspace="group" aria-label="群聊工作区">
+        <section class="workspace-chat-panel"><header class="workspace-heading"><h1>群聊</h1><button id="toggle-workspace-tasks" class="text-button" type="button" aria-expanded="false" aria-controls="workspace-tasks">待办与任务</button></header>
+          <div id="workspace-messages" role="log" aria-label="项目群聊消息" aria-live="polite"></div>
+    <section id="message-dock" class="message-dock open" aria-label="消息入口">
       <button id="toggle-messages" class="message-orb" type="button" aria-label="创建目标" aria-expanded="false" aria-controls="chat-form"><span data-icon="chat" aria-hidden="true"></span></button>
-      <form id="chat-form" class="composer" inert aria-hidden="true" aria-label="创建目标">
-        <textarea id="message" rows="2" maxlength="20000" placeholder="你想完成什么？" aria-label="目标或要完成的任务"></textarea>
+      <form id="chat-form" class="composer" aria-label="创建新任务">
+        <label for="message" class="workspace-composer-label">新任务</label><textarea id="message" rows="2" maxlength="20000" placeholder="你想完成什么？" aria-label="新任务内容"></textarea>
         <div class="composer-footer">
           <div class="agent-controls">
             <div class="model-picker" id="model-picker"><button id="model-trigger" class="model-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-popover" aria-busy="true" disabled><strong id="model-trigger-label">选择模型</strong><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="model-popover" class="model-popover" role="dialog" aria-label="选择模型" hidden><label class="model-search"><span data-icon="search" aria-hidden="true"></span><input id="model-search" type="search" placeholder="搜索模型" autocomplete="off" aria-label="搜索模型"></label><div id="model-list" class="model-list" role="listbox" aria-label="可用模型"></div><button id="manage-providers" class="model-manage" type="button">模型设置 <span data-icon="arrowUpRight" aria-hidden="true"></span></button></div></div>
             <div class="thinking-picker" id="thinking-picker"><button id="thinking-trigger" class="thinking-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="thinking-popover" aria-busy="true" disabled><span class="thinking-label">思考</span><span id="thinking-trigger-value">中</span><span class="model-caret" data-icon="chevronDown" aria-hidden="true"></span></button><div id="thinking-popover" class="thinking-popover" role="dialog" aria-label="选择思考等级" hidden><div class="thinking-heading">思考等级</div><div id="thinking-list" class="thinking-list" role="listbox" aria-label="思考等级"></div></div></div>
           </div>
-          <button id="send" class="button primary" type="submit">发送 <span data-icon="arrowUpRight" aria-hidden="true"></span></button>
+          <button id="send" class="button primary" type="submit">创建任务 <span data-icon="arrowUpRight" aria-hidden="true"></span></button>
         </div>
       </form>
     </section>
+        </section>
+        <aside id="workspace-tasks" aria-label="待办与任务"><header class="workspace-heading"><h2>待办与任务</h2><button id="close-workspace-tasks" class="text-button" type="button">返回群聊</button></header>
+          <section class="workspace-task-section"><h3>需要你处理 <span id="workspace-pending-count">0</span></h3><div id="workspace-pending"></div></section>
+          <section class="workspace-task-section"><h3>正在运行</h3><div id="workspace-running"></div></section>
+          <section class="workspace-task-section"><h3>最近任务</h3><div id="workspace-recent"></div></section>
+        </aside>
+      </section>
+      <main id="agent-area" aria-label="任务卡片" hidden>
+        <div class="agent-toolbar"><h1>任务卡片</h1></div>
+        <div class="agent-empty" id="agent-empty"></div>
+        <div id="agent-grid" class="agent-grid" hidden></div>
+      </main>
+    </div>
+
   </div>
+  <dialog id="local-execution-dialog" aria-labelledby="local-execution-title" aria-describedby="local-execution-description">
+    <div class="workspace-permission"><h2 id="local-execution-title">允许本地任务执行？</h2><p id="local-execution-description">任务可运行完整 Python，拥有当前系统用户的文件、网络与进程权限。这不是沙箱。</p><p>浏览器使用独立 Chromium Profile，不连接你正在使用的 Chrome。请只处理可信任务。</p><div class="request-actions"><button id="decline-local-execution" class="button" type="button" autofocus>暂不执行</button><button id="accept-local-execution" class="button primary" type="button">了解并允许执行</button></div></div>
+  </dialog>
+  <dialog id="task-request-dialog" aria-labelledby="request-title">
+    <header class="settings-header"><h2 id="request-title"></h2><button id="close-task-request" class="icon-button" type="button" aria-label="关闭人工待办"><span data-icon="close" aria-hidden="true"></span></button></header>
+    <form id="request-form"><div id="request-content"></div><p id="request-error" role="alert" hidden></p></form>
+  </dialog>
   <dialog id="message-history" aria-labelledby="message-history-title">
     <header class="settings-header"><h2 id="message-history-title">消息记录</h2><button id="close-message-history" class="icon-button" type="button" aria-label="关闭消息记录"><span data-icon="close" aria-hidden="true"></span></button></header>
     <div id="agent-messages" class="agent-messages" aria-live="polite"></div>
@@ -59,7 +79,7 @@
           <div id="settings-model-error" class="settings-error" role="alert" hidden></div>
           <div class="settings-options">
             <div class="settings-option"><div><label for="setting-restore-project">恢复上次项目</label><small>启动时打开上次项目；关闭后使用列表中的第一项。</small></div><input id="setting-restore-project" data-ui-setting="restoreLastProject" type="checkbox"></div>
-            <div class="settings-option"><div><label id="agent-model-select-label" for="agent-model-select">新目标的模型</label><small>已有目标保留创建时的模型。</small></div><div class="settings-choice settings-choice-model"><select id="agent-model-select" data-choice-kind="model" data-choice-search="true" hidden disabled><option value="">加载模型…</option></select><button id="agent-model-trigger" class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="agent-model-select-label agent-model-select-value" disabled><span id="agent-model-select-value" class="settings-choice-value">加载模型…</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
+            <div class="settings-option"><div><label id="agent-model-select-label" for="agent-model-select">新任务的模型</label><small>已有任务保留创建时的模型。</small></div><div class="settings-choice settings-choice-model"><select id="agent-model-select" data-choice-kind="model" data-choice-search="true" hidden disabled><option value="">加载模型…</option></select><button id="agent-model-trigger" class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="agent-model-select-label agent-model-select-value" disabled><span id="agent-model-select-value" class="settings-choice-value">加载模型…</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
             <div class="settings-option"><div><label id="agent-thinking-select-label" for="agent-thinking-select">新目标的思考等级</label></div><div class="settings-choice"><select id="agent-thinking-select" hidden disabled><option value="">加载思考等级…</option></select><button id="agent-thinking-trigger" class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="agent-thinking-select-label agent-thinking-select-value" disabled><span id="agent-thinking-select-value" class="settings-choice-value">加载思考等级…</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
             <div class="settings-option"><div><span class="settings-option-title" id="setting-send-shortcut-label">发送快捷键</span><small>Enter 发送时用 Shift+Enter 换行；始终支持 ⌘/Ctrl+Enter。</small></div><div class="settings-choice"><select id="setting-send-shortcut" data-ui-setting="sendShortcut" hidden><option value="mod-enter">⌘/Ctrl + Enter</option><option value="enter">Enter</option></select><button class="settings-choice-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="setting-send-shortcut-label setting-send-shortcut-value"><span id="setting-send-shortcut-value" class="settings-choice-value">⌘/Ctrl + Enter</span><span class="settings-choice-chevron" aria-hidden="true"></span></button></div></div>
           </div>
@@ -98,7 +118,6 @@
     </div>
   </dialog>
   <dialog id="provider-action-dialog" class="provider-action-dialog" aria-labelledby="provider-action-title" aria-describedby="provider-action-description"><div id="provider-action-content"></div></dialog>
-  <div id="app-error" class="app-error" role="alert" hidden></div>
   <div id="action-tooltip" role="tooltip" popover="manual"></div>
   <div id="toast" role="alert" hidden></div>
   <script type="module" src="/app.js"></script>
