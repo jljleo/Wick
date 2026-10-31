@@ -27,6 +27,13 @@ function task(id, title, pendingRequest = null) {
     exitReason: null, createdAt: at, updatedAt: at, latestRun: null, pendingPlan: null, pendingRequest };
 }
 const inputRequest = { requestId: requestA, kind: 'input', prompt: '请补充公开资料范围 <范围>', options: [] };
+const questionsRequest = { requestId: requestA, kind: 'questions', prompt: '需要确认资料范围与交付方式', options: [], questions: [
+  { id: 'scope', prompt: '哪些公开来源可以纳入比较？', description: '你已说明只使用公开资料，这里只确认具体范围。', required: true, placeholder: '补充来源或排除范围', options: [
+    { id: 'official', label: '仅官方网站', description: '来源清楚，便于逐项核对。', recommended: true },
+    { id: 'public', label: '全部公开来源', description: '包括公开报道与第三方资料。' }] },
+  { id: 'delivery', prompt: '结果需要怎样呈现？', required: true, placeholder: '例如：列出价格、日期和来源链接', options: [] },
+  { id: 'extra', prompt: '还有需要注意的吗？', required: false, options: [] },
+] };
 const seed = {
   projects: [{ id: projectA, name: '合成项目 A', path: '/synthetic/a', createdAt: at, busy: false },
     { id: projectB, name: '合成项目 B', path: '/synthetic/b', createdAt: at, busy: false }],
@@ -39,7 +46,7 @@ const seed = {
 };
 
 const boundary = `
-window.fixture={...${JSON.stringify(seed)},calls:[],reads:0,failSend:false,failRequest:false,failRead:false,holdRead:false,releaseRead:null,
+window.fixture={...${JSON.stringify(seed)},calls:[],reads:0,failSend:false,failRequest:false,holdRequest:false,releaseRequest:null,failRead:false,holdRead:false,releaseRead:null,
 state:{settings:{version:3,agent:{provider:'fixture',model:'one',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16},catalog:[{id:'fixture',name:'合成供应商',configured:true,authTypes:[],models:[{id:'one',name:'合成模型',thinkingLevels:['medium']}]}],auth:{state:'idle'},authProvider:null,locked:false,configurationLocked:false,available:true}};
 window.goallead={
 getProjects:async()=>structuredClone(fixture.projects),
@@ -49,7 +56,7 @@ getEvents:async()=>[],
 getAgentDetail:async({agentId})=>({agent:structuredClone(fixture.tasks.find(t=>t.id===agentId)),messages:[],runs:[]}),
 createAgent:async input=>{fixture.calls.push({method:'create',input:structuredClone(input)});const n=fixture.calls.filter(c=>c.method==='create').length;const id='99999999-9999-4999-8999-'+String(n).padStart(12,'0');const t={...structuredClone(fixture.tasks[0]||${JSON.stringify(task(taskA, 'new'))}),id,projectId:input.id,title:input.title,pendingRequest:null,pendingPlan:null};fixture.tasks.push(t);return structuredClone(t)},
 sendAgentMessage:async input=>{fixture.calls.push({method:'send',input:structuredClone(input)});if(fixture.failSend)throw new Error('合成首次发送失败');return {runId:'77777777-7777-4777-8777-777777777777'}},
-respondToRequest:async input=>{fixture.calls.push({method:'request',input:structuredClone(input)});if(fixture.failRequest)throw new Error('合成人工响应失败');fixture.tasks.find(t=>t.id===input.agentId).pendingRequest=null},
+respondToRequest:async input=>{fixture.calls.push({method:'request',input:structuredClone(input)});if(fixture.holdRequest)await new Promise(resolve=>fixture.releaseRequest=resolve);if(fixture.failRequest)throw new Error('合成人工响应失败');const task=fixture.tasks.find(t=>t.id===input.agentId);if(task.pendingRequest?.requestId===input.requestId)task.pendingRequest=null},
 respondToPlan:async input=>{fixture.calls.push({method:'plan',input:structuredClone(input)});fixture.tasks.find(t=>t.id===input.agentId).pendingPlan=null},
 refreshProviders:async()=>structuredClone(fixture.state),
 };
@@ -111,6 +118,7 @@ async function main() {
       await run('localStorage.clear()');
       await run(boundary);
       if (empty) await run('fixture.tasks=[];fixture.conversation=[]');
+      if (name.startsWith('dynamic-')) await run(`fixture.tasks[0].title='比较三款降噪耳机的公开价格';fixture.conversation[0].text='比较三款降噪耳机的价格与续航，只使用公开资料，结果请保留来源链接。';fixture.conversation[2].role='assistant';fixture.conversation[2].text='已明确比较目标。我会先核对资料范围与交付方式，再开始查找。';`);
       await run("import('goallead://app/app.js').then(()=>undefined)");
       assert.equal(await run("!!document.querySelector('#workspace-chat')"), true, '缺少群聊工作区');
       await wait("document.querySelector('#project-switcher-name').textContent==='合成项目 A'");
@@ -123,6 +131,81 @@ async function main() {
   }
 
   for (const size of [[1500, 960], [1024, 720]]) {
+    await scenario(size, 'dynamic-questions', async ({ run, wait, click, type, poll, capture, showTasks }) => {
+      const open = async id => { await showTasks(); await click(`#workspace-pending [data-task-id="${id}"]`); await wait("document.querySelector('#task-request-dialog').open"); };
+      await run(`fixture.tasks[0].pendingRequest=${JSON.stringify(questionsRequest)};fixture.tasks[1].pendingRequest=${JSON.stringify({ ...questionsRequest, requestId: requestB, prompt: '确认汇总内容', questions: [{ id: 'audience', prompt: '这份汇总给谁阅读？', required: true, placeholder: '读者与用途', options: [{ id: 'team', label: '项目成员' }, { id: 'client', label: '客户' }] }] })}`); await poll();
+      await open(taskA);
+      assert.equal(await run("document.querySelector('#request-title').textContent"), '需要你处理');
+      assert.match(await run("document.querySelector('#request-context').textContent"), /比较三款降噪耳机/);
+      assert.doesNotMatch(await run("document.querySelector('#request-context').textContent"), /Assistant & 实际回复/);
+      assert.equal(await run("document.querySelectorAll('[data-question-id]').length"), 3);
+      assert.equal(await run("document.querySelectorAll('[data-request-option]:checked').length"), 0, '推荐项不得预选');
+      assert.match(await run("document.querySelector('#request-content').textContent"), /推荐[\s\S]*来源清楚/);
+      assert.equal(await run("document.querySelector('#request-submit').disabled"), true);
+      assert.equal(await run("(()=>{const r=document.querySelector('#request-submit').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()"), true, '长问答仍须能看见提交操作');
+      await click('[data-question-id="scope"] [data-request-option][value="official"]');
+      assert.equal(await run("document.querySelector('#request-submit').disabled"), true, '所有必答项都需要回答');
+      await type('[data-question-id="scope"] textarea', ' 排除登录后内容 ');
+      await type('[data-question-id="delivery"] textarea', '  \n ');
+      assert.equal(await run("document.querySelector('#request-submit').disabled"), true, '空白文本不满足必答');
+      await type('[data-question-id="delivery"] textarea', ' 表格并附来源链接 ');
+      await run("document.querySelector('[data-question-id=delivery] textarea').setSelectionRange(3,6)");
+      await poll();
+      assert.deepEqual(await run("(()=>{const e=document.activeElement;return [e.dataset.questionText,e.selectionStart,e.selectionEnd,e.value]})()"), ['delivery', 3, 6, ' 表格并附来源链接 ']);
+      await run("document.querySelector('.request-fields').scrollTop=0");
+      await capture('answered');
+      await run("document.querySelector('.request-fields').scrollTop=document.querySelector('.request-fields').scrollHeight");
+      await capture('remaining-question');
+      await click('[data-request-later]');
+      assert.equal(await run("document.querySelector('#task-request-dialog').open"), false);
+      assert.equal(await run('fixture.calls.length'), 0, '稍后处理不发送响应');
+      assert.equal(await run('fixture.tasks.filter(t=>t.pendingRequest).length'), 2, '稍后处理保留待办');
+      await open(taskB);
+      assert.match(await run("document.querySelector('#request-content').textContent"), /这份汇总给谁阅读/);
+      await type('[data-question-id="audience"] textarea', '管理层');
+      await click('[data-question-id="audience"] [data-request-option][value="team"]');
+      await click('[data-question-id="audience"] [data-request-clear]');
+      assert.equal(await run("document.querySelectorAll('[data-request-option]:checked').length"), 0);
+      assert.equal(await run("document.querySelector('[data-question-id=audience] textarea').value"), '管理层', '清除选择保留文字');
+      await click('#close-task-request'); await open(taskA);
+      assert.equal(await run("document.querySelector('[data-question-id=delivery] textarea').value"), ' 表格并附来源链接 ');
+      await run("localStorage.setItem('goallead-local-execution-v1','accepted');fixture.failRequest=true");
+      await click('#request-submit'); await wait("!document.querySelector('#request-error').hidden");
+      await capture('failed');
+      assert.equal(await run("document.querySelector('[data-question-id=delivery] textarea').value"), ' 表格并附来源链接 ');
+      await run('fixture.failRequest=false'); await click('#request-submit'); await wait("!document.querySelector('#task-request-dialog').open");
+      assert.deepEqual(await run("fixture.calls.at(-1).input"), { id: projectA, agentId: taskA, requestId: requestA, answer: { answers: [{ questionId: 'scope', optionId: 'official', text: '排除登录后内容' }, { questionId: 'delivery', text: '表格并附来源链接' }] } });
+      await open(taskB); assert.equal(await run("document.querySelector('[data-question-id=audience] textarea').value"), '管理层');
+      await click('#request-submit'); await wait("!document.querySelector('#task-request-dialog').open");
+      assert.deepEqual(await run("fixture.calls.at(-1).input.answer"), { answers: [{ questionId: 'audience', text: '管理层' }] });
+    });
+
+    await scenario(size, 'dynamic-identity', async ({ run, wait, click, type, poll, capture, showTasks }) => {
+      await run(`fixture.tasks[0].pendingRequest=${JSON.stringify(questionsRequest)}`); await poll(); await showTasks();
+      await click(`#workspace-pending [data-task-id="${taskA}"]`);
+      await type('[data-question-id="scope"] textarea', '自定义公开来源');
+      await type('[data-question-id="delivery"] textarea', '清单');
+      await click('#request-submit'); await wait("document.querySelector('#local-execution-dialog').open");
+      await run(`fixture.tasks[0].pendingRequest.requestId='ffffffff-ffff-4fff-8fff-ffffffffffff'`); await poll();
+      await click('#accept-local-execution');
+      await wait("!document.querySelector('#local-execution-dialog').open");
+      assert.equal(await run("fixture.calls.filter(c=>c.method==='request').length"), 0, '授权期间更换身份不得提交旧草稿');
+      assert.equal(await run("document.querySelector('[data-question-id=scope] textarea').value"), '');
+      assert.equal(await run("document.querySelector('#request-submit').disabled"), true);
+      await capture('new-request');
+      await run(`fixture.tasks[0].pendingRequest.requestId='${requestA}'`); await poll();
+      assert.equal(await run("document.querySelector('[data-question-id=scope] textarea').value"), '自定义公开来源');
+      await run('fixture.holdRequest=true'); await click('#request-submit'); await wait('!!fixture.releaseRequest');
+      await run(`fixture.tasks[0].pendingRequest.requestId='${requestB}'`); await poll();
+      await type('[data-question-id="scope"] textarea', '下一轮草稿');
+      await run('fixture.holdRequest=false;fixture.releaseRequest()'); await poll();
+      assert.equal(await run("document.querySelector('#task-request-dialog').open"), true, '迟到响应不能关闭新身份的请求');
+      assert.equal(await run("document.querySelector('[data-question-id=scope] textarea').value"), '下一轮草稿');
+      await capture('late-response');
+      await run(`fixture.tasks[0].pendingRequest=null`); await poll();
+      assert.equal(await run("document.querySelector('#task-request-dialog').open"), false);
+    });
+
     await scenario(size, 'authorization-retry', async ({ run, wait, click, type, capture }) => {
       assert.equal(await run("document.querySelector('#send').disabled"), true);
       await type('#message', '在公开合成页面核对价格');
@@ -254,7 +337,7 @@ async function main() {
       assert.equal(await run("document.activeElement.id"), 'request-submit', '响应失败后应回到仍可用的待办操作');
     });
 
-    await scenario(size, 'request-identities', async ({ run, wait, click, poll, capture, showTasks }) => {
+    await scenario(size, 'request-identities', async ({ run, wait, click, type, poll, capture, showTasks }) => {
       const open = async () => { await showTasks(); await click(`#workspace-pending [data-task-id="${taskA}"]`); await wait("document.querySelector('#task-request-dialog').open"); };
       await run(`fixture.tasks[0].pendingRequest=${JSON.stringify({ requestId: requestA, kind: 'confirmation', prompt: '是否允许本次提交？', options: [] })}`); await poll();
       await open(); await capture('confirmation');
@@ -269,6 +352,17 @@ async function main() {
       await click('[data-request-option][value="archive"]'); await click('#request-submit');
       await wait("fixture.calls.filter(c=>c.method==='request').length===2");
       assert.deepEqual(await run("fixture.calls.at(-1).input"), { id: projectA, agentId: taskA, requestId: requestB, answer: { optionId: 'archive' } });
+      await run(`fixture.tasks[0].pendingRequest=${JSON.stringify({ requestId: requestA, kind: 'choice', prompt: '选择公开来源或说明其他来源', options: [{ id: 'public', label: '公开资料' }, { id: 'archive', label: '历史档案' }] })}`); await poll();
+      await open(); await type('#request-input', '其他公开数据库'); await click('[data-request-option][value="archive"]'); await click('[data-request-clear]');
+      assert.equal(await run("document.querySelector('#request-input').value"), '其他公开数据库');
+      assert.equal(await run("document.querySelectorAll('[data-request-option]:checked').length"), 0);
+      await click('#request-submit');
+      await wait("fixture.calls.filter(c=>c.method==='request').length===3");
+      assert.deepEqual(await run("fixture.calls.at(-1).input.answer"), { text: '其他公开数据库' });
+      await run(`fixture.tasks[0].pendingRequest=${JSON.stringify({ requestId: requestB, kind: 'choice', prompt: '确认公开资料的补充范围', options: [{ id: 'public', label: '公开资料' }, { id: 'archive', label: '历史档案' }] })}`); await poll();
+      await open(); await type('#request-input', '只看最近一年'); await click('[data-request-option][value="public"]'); await click('#request-submit');
+      await wait("fixture.calls.filter(c=>c.method==='request').length===4");
+      assert.deepEqual(await run("fixture.calls.at(-1).input.answer"), { text: '只看最近一年', optionId: 'public' });
       await run(`fixture.tasks[0].pendingRequest=null;fixture.tasks[0].pendingPlan=${JSON.stringify({ planId, revision: 3, change: 'material', summary: '核对后提交', details: '先确认资料范围，再提交。', reason: '页面信息变化', basis: '最新页面', phase: 'proposed' })}`); await poll();
       await open(); await capture('plan'); await click('[data-plan-confirm="true"]');
       await wait("fixture.calls.some(c=>c.method==='plan')");

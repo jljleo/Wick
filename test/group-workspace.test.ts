@@ -5,6 +5,101 @@ import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Workbench } from '../src/workbench.ts';
 import { FakeRuntime, fixture, settings, tick } from './agent-fixture.ts';
+import { userRequestSchema } from '../src/domain.ts';
+
+test('动态问答只接受当前问题的有效答案，校验失败不消费待办', async () => {
+  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'questions', prompt: '补充耳机对比要求', options: [], questions: [
+    { id: 'use', prompt: '主要用于什么场景？', required: true, options: [
+      { id: 'commute', label: '通勤', recommended: true, description: '按你提到的通勤场景推荐' }, { id: 'office', label: '办公' } ] },
+    { id: 'extra', prompt: '还有什么要求？', required: false, placeholder: '例如佩戴舒适度', options: [] },
+  ] });
+  let received: unknown;
+  const runtime = new FakeRuntime(async turn => {
+    const result = await turn.onPeerAction({ kind: 'user_input', request });
+    if (result.kind === 'user_input') received = result.answer;
+    return { text: '收到对比要求' };
+  });
+  const f = await fixture(runtime);
+  try {
+    f.lead.sendMessage({ id: f.project.id, agentId: f.agent.id, text: '比较适合我的耳机，先让我选择用途' }); await tick();
+    assert.equal(f.lead.inspect(f.project.id).tasks[0]?.pendingRequest?.requestId, request.requestId);
+    const base = { id: f.project.id, agentId: f.agent.id, requestId: request.requestId };
+    for (const answer of [
+      { answers: [] },
+      { answers: [{ questionId: 'foreign', text: '未知问题' }] },
+      { answers: [{ questionId: 'use', optionId: 'missing' }] },
+      { answers: [{ questionId: 'use', text: '   ' }] },
+      { answers: [{ questionId: 'use', optionId: 'office' }, { questionId: 'use', text: '重复' }] },
+      { confirmed: true, answers: [{ questionId: 'use', optionId: 'office' }] },
+    ]) {
+      assert.throws(() => f.lead.respondToRequest({ ...base, answer }));
+      assert.ok(f.lead.inspect(f.project.id).tasks[0]?.pendingRequest);
+      assert.equal(f.lead.events(f.project.id, 0).filter(event => event.interaction?.phase === 'answered').length, 0);
+    }
+    const answer = { answers: [{ questionId: 'use', optionId: 'commute', text: '每天地铁两小时' }, { questionId: 'extra', text: '希望佩戴舒适' }] };
+    f.lead.respondToRequest({ ...base, answer }); await f.lead.wait(f.agent.id);
+    assert.deepEqual(received, answer);
+    assert.equal(f.lead.inspect(f.project.id).tasks[0]?.pendingRequest, null);
+    assert.equal(f.lead.inspect(f.project.id).tasks.length, 1);
+    assert.throws(() => f.lead.respondToRequest({ ...base, answer }), /请求/);
+  } finally { await f.close(); }
+});
+
+test('动态问题定义有界且身份唯一，推荐必须有理由', () => {
+  const question = { id: 'purpose', prompt: '选择用途', required: true, options: [{ id: 'a', label: '通勤' }, { id: 'b', label: '办公' }] };
+  const request = { requestId: randomUUID(), kind: 'questions', prompt: '请选择', options: [], questions: [question] };
+  assert.equal(userRequestSchema.safeParse(request).success, true);
+  for (const questions of [[], [question, question], Array.from({ length: 4 }, (_, id) => ({ ...question, id: String(id) })),
+    [{ ...question, options: [question.options[0]] }],
+    [{ ...question, options: [question.options[0], question.options[0]] }],
+    [{ ...question, options: [{ ...question.options[0], recommended: true }, question.options[1]] }],
+  ]) assert.equal(userRequestSchema.safeParse({ ...request, questions }).success, false);
+});
+
+test('BUG-0030：重启后接受三题完整多行答案，恢复消息不因JSON转义超限', async () => {
+  const f = await fixture(new FakeRuntime());
+  const questions = Array.from({ length: 3 }, (_, index) => ({ id: String(index).repeat(80), prompt: '题'.repeat(500), required: true,
+    options: [{ id: 'a'.repeat(80), label: '甲'.repeat(200) }, { id: 'b'.repeat(80), label: '乙'.repeat(200) }] }));
+  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'questions', prompt: '范围'.repeat(2000), questions });
+  const text = 'x\n\n\n'.repeat(1000);
+  const answer = { answers: questions.map(question => ({ questionId: question.id, optionId: question.options[0]!.id, text })) };
+  const run = f.store.agents.startTurn(f.project.id, f.agent.id, '原任务', null);
+  f.store.agents.event(f.project.id, f.agent.id, run.id, { kind: 'status', text: '等待人工', exitCode: null,
+    interaction: { requestId: request.requestId, phase: 'requested', request, answer: null, reason: null } });
+  const seen: string[] = [];
+  const recovered = new Workbench({ store: f.store, agent: new FakeRuntime(async turn => { seen.push(turn.text); return { text: '已恢复' }; }),
+    directory: join(f.root, 'data'), settings });
+  try {
+    await recovered.recover();
+    assert.deepEqual(recovered.inspect(f.project.id).tasks[0]?.pendingRequest, request);
+    recovered.respondToRequest({ id: f.project.id, agentId: f.agent.id, requestId: request.requestId, answer });
+    await recovered.wait(f.agent.id);
+    assert.ok(seen[0]!.length <= 20000);
+    assert.equal(seen[0]!.split(text).length, 4, '三份答案必须完整保留');
+    for (const question of questions) assert.ok(seen[0]!.includes(question.id));
+    assert.deepEqual(recovered.events(f.project.id, 0).find(event => event.interaction?.phase === 'answered')?.interaction?.answer, answer);
+    assert.equal(recovered.inspect(f.project.id).tasks[0]?.pendingRequest, null);
+  } finally { await recovered.shutdown(); await f.close(); }
+});
+
+test('旧单项选择也允许用户自由描述，并保留选项归属校验', async () => {
+  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'choice', prompt: '选择用途', options: [
+    { id: 'commute', label: '通勤' }, { id: 'office', label: '办公' },
+  ] });
+  let received: unknown;
+  const f = await fixture(new FakeRuntime(async turn => {
+    const result = await turn.onPeerAction({ kind: 'user_input', request });
+    if (result.kind === 'user_input') received = result.answer;
+    return { text: '已记录自由回答' };
+  }));
+  try {
+    f.lead.sendMessage({ id: f.project.id, agentId: f.agent.id, text: '先选择使用场景' }); await tick();
+    const base = { id: f.project.id, agentId: f.agent.id, requestId: request.requestId };
+    assert.throws(() => f.lead.respondToRequest({ ...base, answer: { optionId: 'foreign', text: '跑步' } }));
+    f.lead.respondToRequest({ ...base, answer: { text: '主要跑步使用' } }); await f.lead.wait(f.agent.id);
+    assert.deepEqual(received, { text: '主要跑步使用' });
+  } finally { await f.close(); }
+});
 
 test('工作区只合并当前项目任务消息，保留来源和最新真实 turn', async () => {
   const f = await fixture(new FakeRuntime());

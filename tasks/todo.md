@@ -135,11 +135,15 @@
 **Description:** 实现紧凑卡片、左右分栏详情、行动痕迹、方案讨论和单一暂停介入弹窗。
 
 **Acceptance criteria:**
+- [x] 动态问答协议与呈现：根据当前任务由 Agent 提供问题及选项定义，支持推荐、自由补充、清除选择、稍后处理及当前请求校验；受控 SDK/宿主/两档 Electron 验证通过。
+- [ ] 真实模型生成动态问题及用户对新版问答界面的人工验收。
 - [ ] 正常状态只有暂停按钮，实际暂停后弹出小对话框；简单/复杂路径按真实状态呈现。
 - [ ] 方案及修订可见，关键变化需确认，重试/介入不换卡。
 - [ ] 弹窗焦点进入/返回和背景 inert 正确，关闭详情不取消任务。
 
 **Verification:** `node --test test/group-workspace-ui.test.js test/group-workspace.test.ts && npm run check && npm run build`
+
+**本轮问答片：** 聚焦45/45、两档 Electron15/15、完整382/382；类型、构建和差异检查通过，独立审阅通过。BUG-0030 长多行答案重启恢复已 RED→GREEN 并独立复核。其余 Task 10 项保持未完成。
 
 **Dependencies:** Task 9
 **Files:** `web/index.html`、`web/app.js`、`web/style.css`、`test/group-workspace-ui.test.js`

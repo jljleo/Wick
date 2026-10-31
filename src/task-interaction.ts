@@ -6,16 +6,15 @@ import { peerResultSchema, peerActionSchema } from './agent-contract.ts';
 import type { PeerAction, PeerResult } from './agent-contract.ts';
 import { UserError } from './domain.ts';
 import type { AgentEvent } from './domain.ts';
+import { userRequestInputSchema } from './domain.ts';
 
 const planInput = z.object({
   change: z.enum(['initial', 'minor', 'material']), summary: z.string().trim().min(1).max(200),
   details: z.string().trim().min(1).max(12000), reason: z.string().trim().min(1).max(1000),
   basis: z.string().trim().min(1).max(1000),
 }).strict();
-const requestInput = z.object({ kind: z.enum(['confirmation', 'choice', 'input']),
-  prompt: z.string().trim().min(1).max(4000), options: z.array(z.object({
-    id: z.string().trim().min(1).max(80), label: z.string().trim().min(1).max(200), description: z.string().max(500).optional(),
-  }).strict()).max(8).default([]) }).strict();
+const optionParameters = Type.Object({ id: Type.String({ minLength: 1, maxLength: 80 }), label: Type.String({ minLength: 1, maxLength: 200 }),
+  description: Type.Optional(Type.String({ maxLength: 500 })), recommended: Type.Optional(Type.Boolean()) }, { additionalProperties: false });
 
 export function createTaskInteractionTools(emit: (event: AgentEvent) => void,
   invoke: (action: PeerAction, signal?: AbortSignal) => Promise<PeerResult>,
@@ -53,16 +52,19 @@ export function createTaskInteractionTools(emit: (event: AgentEvent) => void,
     }),
     defineTool({
       name: 'request_user_input', label: '请求用户处理',
-      description: '需要用户确认、选择或补充信息时暂停推进并生成结构化待办。等待期间不得继续模型或浏览器操作。',
+      description: '需要用户确认、选择或补充信息时必须调用，普通聊天提问不能代替待办。优先用 kind="questions" 按任务生成1–3个缺失的关键问题，每题提供相关选项且允许自由补充，不重复询问已知信息；推荐项必须说明理由，不预先替用户作答。单项自由文本可用 kind="input"，单项选择可用 choice；授权必须用 confirmation 明确请求同意或拒绝。工具等待用户回答后继续当前任务。',
       parameters: Type.Object({
-        kind: Type.Union([Type.Literal('confirmation'), Type.Literal('choice'), Type.Literal('input')]),
+        kind: Type.Union([Type.Literal('confirmation'), Type.Literal('choice'), Type.Literal('input'), Type.Literal('questions')]),
         prompt: Type.String({ minLength: 1, maxLength: 4000 }),
-        options: Type.Optional(Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 80 }),
-          label: Type.String({ minLength: 1, maxLength: 200 }), description: Type.Optional(Type.String({ maxLength: 500 })) },
-        { additionalProperties: false }), { maxItems: 8 })),
+        options: Type.Optional(Type.Array(optionParameters, { maxItems: 8 })),
+        questions: Type.Optional(Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 80 }),
+          prompt: Type.String({ minLength: 1, maxLength: 500 }), description: Type.Optional(Type.String({ maxLength: 1000 })),
+          required: Type.Boolean(), placeholder: Type.Optional(Type.String({ maxLength: 300 })),
+          options: Type.Optional(Type.Array(optionParameters, { maxItems: 5 })),
+        }, { additionalProperties: false }), { minItems: 1, maxItems: 3 })),
       }, { additionalProperties: false }),
       execute: async (_id, raw, signal) => {
-        const input = requestInput.parse(raw);
+        const input = userRequestInputSchema.parse(raw);
         if (input.kind === 'choice' && input.options.length < 2) throw new UserError('选择请求至少需要两个选项。');
         const request = { ...input, requestId: randomUUID() };
         emit({ kind: 'status', text: `Agent 请求人工处理：${input.prompt}`, exitCode: null,

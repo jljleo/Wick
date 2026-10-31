@@ -202,11 +202,36 @@ export class Workbench {
     if(!live&&!persisted?.interaction)throw new UserError('找不到等待处理的人工请求或请求已失效。',409);
     if(this.#hasExecuting())throw new UserError('已有另一项任务正在执行，请等待或先暂停。',409);
     const answer=userAnswerSchema.parse(input.answer);const request=live?.kind==='user_input'?live.request:persisted!.interaction!.request;
-    if(request.kind==='confirmation'&&typeof answer.confirmed!=='boolean')throw new UserError('请选择确认或拒绝。');
-    if(request.kind==='choice'&&(!answer.optionId||!request.options.some(option=>option.id===answer.optionId)))throw new UserError('请选择有效选项。');
-    if(request.kind==='input'&&!answer.text?.trim())throw new UserError('请输入回答内容。');
+    if(request.kind==='questions'){
+      if(!answer.answers||answer.confirmed!==undefined||answer.optionId!==undefined||answer.text!==undefined)
+        throw new UserError('请逐题回答当前请求。');
+      const replies=new Map<string,NonNullable<UserAnswer['answers']>[number]>();
+      for(const reply of answer.answers){
+        const question=request.questions.find(question=>question.id===reply.questionId);
+        if(!question||replies.has(reply.questionId))throw new UserError('回答包含未知或重复的问题。');
+        if(reply.optionId!==undefined&&!question.options.some(option=>option.id===reply.optionId))throw new UserError('请选择当前问题的有效选项。');
+        replies.set(reply.questionId,reply);
+      }
+      for(const question of request.questions){
+        const reply=replies.get(question.id);
+        if(question.required&&!reply?.optionId&&!reply?.text?.trim())throw new UserError(`请回答：${question.prompt}`);
+      }
+    }else{
+      if(answer.answers!==undefined)throw new UserError('回答格式与当前请求不符。');
+      if(request.kind==='confirmation'&&typeof answer.confirmed!=='boolean')throw new UserError('请选择确认或拒绝。');
+      if(request.kind==='choice'&&((answer.optionId!==undefined&&!request.options.some(option=>option.id===answer.optionId))||(!answer.optionId&&!answer.text?.trim())))throw new UserError('请选择有效选项或填写回答。');
+      if(request.kind==='input'&&!answer.text?.trim())throw new UserError('请输入回答内容。');
+    }
     const runId=live?.kind==='user_input'?live.runId:persisted!.runId;
-    if(!live)this.sendMessage({id:input.id,agentId:input.agentId,text:`应用恢复后继续此前中断的人工请求。原请求：${request.prompt}\n用户已明确回答：${JSON.stringify(answer)}\n请在同一任务中基于保存的会话和当前页面状态继续，不要假定中断前未确认的浏览器动作已成功。如仍需人工，请生成新的结构化请求。`});
+    if(!live){
+      // Preserve bounded multiline answers without JSON escaping expanding the recovery turn beyond its limit.
+      const response=request.kind==='questions'?request.questions.flatMap(question=>{
+        const reply=answer.answers?.find(reply=>reply.questionId===question.id);if(!reply)return [];
+        const option=question.options.find(option=>option.id===reply.optionId);
+        return [`问题：${question.prompt}\n问题ID：${question.id}\n选项：${option?`${option.label} (${option.id})`:'未选择'}\n回答：${reply.text??''}`];
+      }).join('\n\n'):JSON.stringify(answer);
+      this.sendMessage({id:input.id,agentId:input.agentId,text:`应用恢复后继续此前中断的人工请求。原请求：${request.prompt}\n用户已明确回答：${response}\n请在同一任务中基于保存的会话和当前页面状态继续，不要假定中断前未确认的浏览器动作已成功。如仍需人工，请生成新的结构化请求。`});
+    }
     this.#store.agents.event(input.id,input.agentId,runId,{kind:'status',text:'用户已处理人工请求',exitCode:null,
       interaction:{requestId:request.requestId,phase:'answered',request,answer,reason:null}});
     if(live?.kind==='user_input'){

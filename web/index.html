@@ -55,8 +55,8 @@
     <div class="workspace-permission"><h2 id="local-execution-title">允许本地任务执行？</h2><p id="local-execution-description">任务可运行完整 Python，拥有当前系统用户的文件、网络与进程权限。这不是沙箱。</p><p>浏览器使用独立 Chromium Profile，不连接你正在使用的 Chrome。请只处理可信任务。</p><div class="request-actions"><button id="decline-local-execution" class="button" type="button" autofocus>暂不执行</button><button id="accept-local-execution" class="button primary" type="button">了解并允许执行</button></div></div>
   </dialog>
   <dialog id="task-request-dialog" aria-labelledby="request-title">
-    <header class="settings-header"><h2 id="request-title"></h2><button id="close-task-request" class="icon-button" type="button" aria-label="关闭人工待办"><span data-icon="close" aria-hidden="true"></span></button></header>
-    <form id="request-form"><div id="request-content"></div><p id="request-error" role="alert" hidden></p></form>
+    <header class="settings-header"><h2 id="request-title">需要你处理</h2><button id="close-task-request" class="icon-button" type="button" aria-label="关闭人工待办"><span data-icon="close" aria-hidden="true"></span></button></header>
+    <div class="request-layout"><aside id="request-context" aria-label="任务上下文"></aside><form id="request-form"><div id="request-content"></div><p id="request-error" role="alert" hidden></p></form></div>
   </dialog>
   <dialog id="message-history" aria-labelledby="message-history-title">
     <header class="settings-header"><h2 id="message-history-title">消息记录</h2><button id="close-message-history" class="icon-button" type="button" aria-label="关闭消息记录"><span data-icon="close" aria-hidden="true"></span></button></header>

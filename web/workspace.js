@@ -80,6 +80,18 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
   }
   $('#workspace-tasks').addEventListener('click', visit);
   $('#workspace-messages').addEventListener('click', visit);
+  function questionFields(question, index) {
+    const inputId = `request-question-${index}`;
+    return `<fieldset data-question-id="${escape(question.id)}"><legend>${escape(question.prompt)} <span class="request-required">${question.required ? '必答' : '可选'}</span></legend>${question.description ? `<p class="request-description">${escape(question.description)}</p>` : ''}${question.options.map(option => `<label class="request-option"><input type="radio" name="question-${index}" data-request-option value="${escape(option.id)}"><span>${escape(option.label)}${option.recommended ? ' <span class="request-recommended">推荐</span>' : ''}${option.description ? `<small>${escape(option.description)}</small>` : ''}</span></label>`).join('')}${question.options.length ? '<button class="request-clear" type="button" data-request-clear>清除选择</button>' : ''}<label class="request-answer-label" for="${inputId}">${question.options.length ? '自由填写或补充' : '你的回答'}</label><textarea id="${inputId}" data-question-text="${escape(question.id)}" maxlength="4000" rows="2" placeholder="${escape(question.placeholder ?? '')}"></textarea></fieldset>`;
+  }
+  function requestAnswer(request, saved) {
+    if (request.kind !== 'questions') return saved;
+    return { answers: request.questions.flatMap(question => {
+      const answer = saved?.answers?.find(item => item.questionId === question.id);
+      if (!answer?.optionId && !answer?.text?.trim()) return [];
+      return [{ questionId: question.id, ...(answer.optionId ? { optionId: answer.optionId } : {}), ...(answer.text?.trim() ? { text: answer.text.trim() } : {}) }];
+    }) };
+  }
   function renderRequest() {
     if (!target) return;
     const detail = current();
@@ -87,34 +99,59 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
     if (!task || !waiting(task)) { if (dialog.open) closeRequest(); return; }
     const key = keyFor(detail.id, task);
     const signature = JSON.stringify([key, task.pendingRequest, task.pendingPlan]);
-    $('#request-title').textContent = task.title;
+    const messages = (detail.conversation ?? []).filter(message => message.taskId === task.id);
+    const requirement = messages.find(message => message.role === 'user');
+    const recent = messages.filter(message => message !== requirement).slice(-3);
+    updateList($('#request-context'), `<p class="request-task-source">${escape(task.title)}</p>${requirement ? `<section><h3>你的要求</h3><div class="text-block">${format(requirement.text)}</div></section>` : '<p class="workspace-none">暂无任务对话记录</p>'}${recent.length ? `<section><h3>最近消息</h3>${recent.map(message => `<article><span class="request-message-role">${({ user: '你', assistant: 'Agent', system: '系统' })[message.role]}</span><div class="text-block">${format(message.text)}</div></article>`).join('')}</section>` : ''}`);
     if (signature !== requestSignature) {
       const request = task.pendingRequest, plan = task.pendingPlan;
-      let content;
+      let content, controls;
       if (request) {
-        content = `<h3>${escape(request.prompt)}</h3>`;
-        if (request.kind === 'input') content += '<label for="request-input">你的回答</label><textarea id="request-input" maxlength="4000" rows="4"></textarea><button id="request-submit" class="button primary" type="submit">提交回答</button>';
-        else if (request.kind === 'choice') content += `<fieldset><legend>请选择一项</legend>${request.options.map(option => `<label class="request-option"><input type="radio" name="answer" data-request-option value="${escape(option.id)}"><span>${escape(option.label)}${option.description ? `<small>${escape(option.description)}</small>` : ''}</span></label>`).join('')}</fieldset><button id="request-submit" class="button primary" type="submit">提交选择</button>`;
-        else content += '<div class="request-actions"><button class="button" type="button" data-request-confirm="false">拒绝</button><button class="button primary" type="button" data-request-confirm="true">确认</button></div>';
-      } else content = `<h3>${escape(plan.summary)}</h3><p class="text-block">${format(plan.details)}</p><p class="workspace-summary">调整原因：${escape(plan.reason)}</p><div class="request-actions"><button class="button" type="button" data-plan-confirm="false">拒绝方案</button><button class="button primary" type="button" data-plan-confirm="true">确认方案</button></div>`;
-      $('#request-content').innerHTML = content;
+        content = `<p class="request-prompt text-block">${escape(request.prompt)}</p>`;
+        if (request.kind === 'input') content += '<label for="request-input">你的回答</label><textarea id="request-input" maxlength="4000" rows="4"></textarea>';
+        else if (request.kind === 'questions') content += request.questions.map(questionFields).join('');
+        else if (request.kind === 'choice') content += `<fieldset><legend>请选择一项，或自由填写</legend>${request.options.map(option => `<label class="request-option"><input type="radio" name="answer" data-request-option value="${escape(option.id)}"><span>${escape(option.label)}${option.description ? `<small>${escape(option.description)}</small>` : ''}</span></label>`).join('')}<button class="request-clear" type="button" data-request-clear>清除选择</button></fieldset><label for="request-input">自由填写或补充</label><textarea id="request-input" maxlength="4000" rows="3"></textarea>`;
+        controls = request.kind === 'confirmation' ? '<button class="button" type="button" data-request-confirm="false">拒绝</button><button class="button primary" type="button" data-request-confirm="true">确认</button>' : '<button id="request-submit" class="button primary" type="submit">提交回答</button>';
+      } else {
+        content = `<h3>${escape(plan.summary)}</h3><p class="text-block">${format(plan.details)}</p><p class="workspace-summary">调整原因：${escape(plan.reason)}</p>`;
+        controls = '<button class="button" type="button" data-plan-confirm="false">拒绝方案</button><button class="button primary" type="button" data-plan-confirm="true">确认方案</button>';
+      }
+      $('#request-content').innerHTML = `<div class="request-fields">${content}</div><div class="request-footer"><button class="button" type="button" data-request-later>稍后处理</button>${controls}</div>`;
       const saved = answers.get(key);
       const input = $('#request-content').querySelector('#request-input');
       if (input) input.value = saved?.text ?? '';
       for (const option of $('#request-content').querySelectorAll('[data-request-option]')) option.checked = saved?.optionId === option.value;
+      for (const field of $('#request-content').querySelectorAll('[data-question-id]')) {
+        const answer = saved?.answers?.find(item => item.questionId === field.dataset.questionId);
+        field.querySelector('textarea').value = answer?.text ?? '';
+        for (const option of field.querySelectorAll('[data-request-option]')) option.checked = answer?.optionId === option.value;
+      }
       $('#request-error').textContent = ''; $('#request-error').hidden = true;
       requestSignature = signature;
     }
     const busy = sending.has(key);
-    for (const control of $('#request-content').querySelectorAll('button, input, textarea')) control.disabled = busy;
+    for (const control of $('#request-content').querySelectorAll('button, input, textarea')) control.disabled = busy && !control.hasAttribute('data-request-later');
     const submit = $('#request-content').querySelector('#request-submit');
-    const answer = answers.get(key);
-    if (submit) submit.disabled = busy || (task.pendingRequest.kind === 'input' ? !answer?.text?.trim() : !answer?.optionId);
+    const request = task.pendingRequest, answer = answers.get(key);
+    for (const clear of $('#request-content').querySelectorAll('[data-request-clear]')) {
+      const field = clear.closest('[data-question-id]');
+      clear.disabled = busy || !(field ? answer?.answers?.find(item => item.questionId === field.dataset.questionId)?.optionId : answer?.optionId);
+    }
+    if (submit) submit.disabled = busy || (request.kind === 'questions'
+      ? request.questions.some(question => question.required && !answer?.answers?.some(item => item.questionId === question.id && (item.optionId || item.text?.trim())))
+      : !answer?.text?.trim() && !answer?.optionId);
   }
   $('#request-content').addEventListener('input', event => {
     const task = current()?.tasks?.find(item => item.id === target?.taskId);
     if (!task || !waiting(task)) return;
-    answers.set(keyFor(current().id, task), event.target.id === 'request-input' ? { text: event.target.value } : { optionId: event.target.value });
+    const key = keyFor(current().id, task), saved = answers.get(key) ?? {};
+    const field = event.target.closest('[data-question-id]');
+    if (field) {
+      const previous = saved.answers ?? [], questionId = field.dataset.questionId;
+      const answer = { ...previous.find(item => item.questionId === questionId), questionId,
+        ...(event.target.matches('textarea') ? { text: event.target.value } : { optionId: event.target.value }) };
+      answers.set(key, { answers: [...previous.filter(item => item.questionId !== questionId), answer] });
+    } else answers.set(key, { ...saved, ...(event.target.id === 'request-input' ? { text: event.target.value } : { optionId: event.target.value }) });
     renderRequest();
   });
   async function respond(answer, accepted) {
@@ -126,13 +163,17 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
     sending.add(key); renderRequest();
     try {
       if (!await confirmExecution()) return;
+      const latest = current(), latestTask = latest?.id === detail.id ? latest.tasks?.find(item => item.id === task.id) : null;
+      if (!latestTask || !waiting(latestTask) || keyFor(detail.id, latestTask) !== key) return;
       if (task.pendingRequest) await window.goallead.respondToRequest({ id: detail.id, agentId: task.id, requestId: task.pendingRequest.requestId, answer });
       else await window.goallead.respondToPlan({ id: detail.id, agentId: task.id, planId: task.pendingPlan.planId, revision: task.pendingPlan.revision, accepted });
       answers.delete(key);
-      if (target?.projectId === detail.id && target.taskId === task.id && dialog.open) closeRequest();
+      const activeTask = current()?.id === detail.id ? current().tasks?.find(item => item.id === task.id) : null;
+      if (target?.projectId === detail.id && target.taskId === task.id && activeTask && keyFor(detail.id, activeTask) === key && dialog.open) closeRequest();
       await refresh();
     } catch (error) {
-      if (target?.projectId === detail.id && target.taskId === task.id) { $('#request-error').textContent = error.message; $('#request-error').hidden = false; }
+      const activeTask = current()?.id === detail.id ? current().tasks?.find(item => item.id === task.id) : null;
+      if (target?.projectId === detail.id && target.taskId === task.id && activeTask && keyFor(detail.id, activeTask) === key) { $('#request-error').textContent = error.message; $('#request-error').hidden = false; }
     } finally {
       sending.delete(key); renderRequest();
       const latest = current(), latestTask = latest?.id === detail.id ? latest.tasks?.find(item => item.id === task.id) : null;
@@ -141,6 +182,21 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
     }
   }
   $('#request-content').addEventListener('click', event => {
+    const later = event.target.closest('[data-request-later]');
+    if (later && !later.disabled) { closeRequest(); return; }
+    const clear = event.target.closest('[data-request-clear]');
+    if (clear && !clear.disabled) {
+      const task = current()?.tasks?.find(item => item.id === target?.taskId);
+      if (!task?.pendingRequest) return;
+      const saved = answers.get(keyFor(current().id, task)), field = clear.closest('[data-question-id]');
+      const answer = field ? saved?.answers?.find(item => item.questionId === field.dataset.questionId) : saved;
+      if (!answer) return;
+      delete answer.optionId;
+      const group = field ?? $('#request-content');
+      for (const option of group.querySelectorAll('[data-request-option]')) option.checked = false;
+      renderRequest(); group.querySelector('textarea')?.focus({ preventScroll: true });
+      return;
+    }
     const button = event.target.closest('[data-request-confirm], [data-plan-confirm]');
     if (!button || button.disabled) return;
     if (button.dataset.requestConfirm !== undefined) void respond({ confirmed: button.dataset.requestConfirm === 'true' });
@@ -149,7 +205,7 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
   $('#request-form').addEventListener('submit', event => {
     event.preventDefault();
     const task = current()?.tasks?.find(item => item.id === target?.taskId);
-    const answer = task && answers.get(keyFor(current().id, task));
+    const answer = task?.pendingRequest && requestAnswer(task.pendingRequest, answers.get(keyFor(current().id, task)));
     if (answer && !$('#request-submit')?.disabled) void respond(answer);
   });
   function updateList(node, html) {

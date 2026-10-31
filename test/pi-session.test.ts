@@ -95,6 +95,43 @@ test('product session exposes repository and browser tools without peer worker c
   } finally { await f.clean(); }
 });
 
+test('BUG-0029：输入请求策略到达模型上下文，提问通过有身份的待办等待并继续', async () => {
+  const f = await fixture();
+  let answer!: (result: PeerResult) => void;
+  let requested: Extract<import('../src/agent-contract.ts').PeerAction, { kind: 'user_input' }> | undefined;
+  let calls = 0, settled = false;
+  const session = await openPiSession(f.input, async action => {
+    assert.equal(action.kind, 'user_input');
+    if (action.kind !== 'user_input') throw new Error('unexpected plan');
+    requested = action;
+    return new Promise(resolve => { answer = resolve; });
+  }, f.runtime);
+  try {
+    f.faux.setResponses([context => {
+      calls++;
+      const system = context.messages.filter(message => message.role === 'system');
+      const prompt = JSON.stringify(system.map(message => message.sections));
+      assert.match(prompt, /普通聊天提问不能代替/);
+      assert.doesNotMatch(prompt, /直接用纯文本回复；/);
+      const tool = system.flatMap(message => message.toolsAdded ?? []).find(tool => tool.name === 'request_user_input');
+      assert.match(tool?.description ?? '', /kind="input"/);
+      return call('request_user_input', { kind: 'input', prompt: '请填写需要收集的资料范围' });
+    }, context => {
+      calls++;
+      assert.ok(JSON.stringify(context).includes('只收集公开价格'));
+      return fauxAssistantMessage('已收到范围。');
+    }]);
+    const result = session.run(f.runInput('先让我填写需要收集的资料范围，收到回答前不要执行任何操作。'));
+    void result.then(() => { settled = true; }, () => { settled = true; });
+    for (let attempt = 0; attempt < 100 && !requested && !settled; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(requested, '应生成结构化输入请求');
+    assert.equal(calls, 1); assert.equal(settled, false);
+    answer({ kind: 'user_input', requestId: requested.request.requestId, answer: { text: '只收集公开价格' } });
+    assert.equal((await result).text, '已收到范围。');
+    assert.equal(calls, 2);
+  } finally { await session.close(); await f.clean(); }
+});
+
 test('plan and human request tools generate stable identities, revisions and structured events', async () => {
   const f = await fixture(); const actions: Array<Record<string, unknown>> = [];
   try {
@@ -123,6 +160,40 @@ test('plan and human request tools generate stable identities, revisions and str
     assert.ok(events.some(event => event.interaction));
     await session.close();
   } finally { await f.clean(); }
+});
+
+test('动态问题由真实SDK工具校验并传递，答案按问题身份返回且非法定义不产生待办', async () => {
+  const f = await fixture();
+  const questions = [{ id: 'purpose', prompt: '主要用于什么场景？', required: true, placeholder: '也可自由补充用途', options: [
+    { id: 'commute', label: '通勤', description: '与你提到的地铁场景一致', recommended: true },
+    { id: 'office', label: '办公', description: '以办公会议为主', recommended: false },
+  ] }];
+  let requests = 0;
+  const events: import('../src/domain.ts').AgentEvent[] = [];
+  const session = await openPiSession(f.input, async action => {
+    assert.equal(action.kind, 'user_input');
+    if (action.kind !== 'user_input') throw new Error('unexpected plan');
+    assert.equal(action.request.kind, 'questions');
+    if (action.request.kind !== 'questions') throw new Error('unexpected request');
+    assert.deepEqual(action.request.questions, questions); requests++;
+    return { kind: 'user_input', requestId: action.request.requestId,
+      answer: { answers: [{ questionId: 'purpose', optionId: 'commute', text: '每天地铁两小时' }] } };
+  }, f.runtime);
+  try {
+    f.faux.setResponses([call('request_user_input', { kind: 'questions', prompt: '补充耳机要求', questions }), context => {
+      const transcript = JSON.stringify(context);
+      assert.ok(transcript.includes('每天地铁两小时')); assert.ok(transcript.includes('questionId'));
+      return fauxAssistantMessage('已按当前任务记录用途。');
+    }]);
+    await session.run({ ...f.runInput('帮我对比适合通勤的耳机，先给我一些选择'), onEvent: event => events.push(event) });
+    assert.equal(requests, 1);
+    assert.equal(events.filter(event => event.interaction?.phase === 'requested').length, 1);
+    f.faux.setResponses([call('request_user_input', { kind: 'questions', prompt: '重复身份应拒绝', questions: [questions[0]!, questions[0]!] }),
+      fauxAssistantMessage('问题定义无效，未创建待办。')]);
+    await session.run({ ...f.runInput('测试非法定义'), onEvent: event => events.push(event) });
+    assert.equal(requests, 1);
+    assert.equal(events.filter(event => event.interaction?.phase === 'requested').length, 1);
+  } finally { await session.close(); await f.clean(); }
 });
 
 test('BUG-0012: reopening the same session restores plan identity and revision', async () => {
