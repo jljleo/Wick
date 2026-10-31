@@ -9,7 +9,9 @@ import type { JsonObject } from '@earendil-works/pi-ai';
 import { createPiRuntime } from '../src/pi-agent.ts';
 import { openPiSession } from '../src/pi-session.ts';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import type { AgentOpen, PeerAction, PeerResult } from '../src/agent-contract.ts';
+import type { AgentOpen, PeerResult } from '../src/agent-contract.ts';
+import { browserExecutionSchema, workerId } from '../src/worker-runtime.ts';
+import type { BrowserWorker } from '../src/worker-runtime.ts';
 
 const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
 async function fixture() {
@@ -72,37 +74,74 @@ test('SDK cache warming usage entries remain valid across Agent restart', async 
   } finally { await f.clean(); }
 });
 
-test('equal peer tools expose only bounded project-free actions and retain tool results in context', async () => {
-  const f = await fixture(); const peerId = randomUUID(); const runId = randomUUID(); const actions: PeerAction[] = [];
+test('product session exposes repository and browser tools without peer worker capabilities', async () => {
+  const f = await fixture(); let peerCalls = 0;
   try {
-    const session = await openPiSession(f.input, async action => {
-      actions.push(action);
-      if (action.kind === 'list') return { kind: 'agents', agents: [] };
-      if (action.kind === 'create') return { kind: 'created', agent: { id: peerId, title: action.title, status: 'idle' } };
-      return { kind: 'reply', agentId: peerId, runId, text: '同行评审意见：补充边界。' };
-    }, f.runtime);
+    const session = await openPiSession(f.input, async () => { peerCalls++; throw new Error('不应调用同行'); }, f.runtime);
     f.faux.setResponses([
       context => {
         const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
-        assert.deepEqual(names.sort(), ['browser_exec', 'create_agent', 'list_agents', 'list_repo', 'read_repo', 'request_agent', 'search_repo']);
-        return call('list_agents', {});
+        assert.deepEqual(names.sort(), ['browser_exec', 'list_repo', 'read_repo', 'request_user_input', 'search_repo', 'submit_plan']);
+        return call('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 });
       },
-      call('create_agent', { title: '需求评审', instructions: '指出遗漏' }),
-      call('request_agent', { agentId: peerId, message: '请评审需求' }),
       context => {
-        assert.ok(JSON.stringify(context).includes('同行评审意见：补充边界'));
-        return fauxAssistantMessage('已收到评审意见。');
+        assert.ok(JSON.stringify(context).includes('export const valid = true'));
+        return fauxAssistantMessage('仓库工具仍可使用。');
       },
     ]);
-    await session.run(f.runInput('请找同行评审'));
-    assert.deepEqual(actions, [{ kind: 'list' }, { kind: 'create', title: '需求评审', instructions: '指出遗漏' },
-      { kind: 'request', agentId: peerId, message: '请评审需求' }]);
-    f.faux.setResponses([context => {
-      assert.ok(JSON.stringify(context).includes(peerId));
-      assert.ok(JSON.stringify(context).includes('同行评审意见：补充边界'));
-      return fauxAssistantMessage('可以继续联系同一位同行。');
-    }]);
-    await session.run(f.runInput('继续')); await session.close();
+    assert.equal((await session.run(f.runInput('读取仓库'))).text, '仓库工具仍可使用。');
+    assert.equal(peerCalls, 0);
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('plan and human request tools generate stable identities, revisions and structured events', async () => {
+  const f = await fixture(); const actions: Array<Record<string, unknown>> = [];
+  try {
+    const session = await openPiSession(f.input, async raw => {
+      const action = raw as Record<string, unknown>; actions.push(action);
+      if (action.kind === 'plan') {
+        const plan = action.plan as { planId: string; revision: number };
+        return { kind: 'plan', planId: plan.planId, revision: plan.revision, accepted: true };
+      }
+      const request = action.request as { requestId: string };
+      return { kind: 'user_input', requestId: request.requestId, answer: { confirmed: true } };
+    }, f.runtime);
+    const events: Array<Record<string, unknown>> = [];
+    f.faux.setResponses([
+      call('submit_plan', { change: 'initial', summary: '先读取公开价格', details: '读取三个套餐，整理结果后再确认。', reason: '任务需要先核对范围', basis: '用户目标与当前公开页面' }),
+      call('request_user_input', { kind: 'confirmation', prompt: '是否提交整理结果？', options: [] }),
+      call('submit_plan', { change: 'minor', summary: '补充核对专业版', details: '增加专业版价格复核。', reason: '页面出现多个价格区域', basis: '最新页面内容' }),
+      context => { assert.ok(JSON.stringify(context).includes('requestId')); return fauxAssistantMessage('已按最新情况继续。'); },
+    ]);
+    await session.run({ ...f.runInput('开始任务'), onEvent: event => events.push(event as unknown as Record<string, unknown>) });
+    assert.equal(actions.length, 3);
+    const firstPlan = actions[0]?.plan as { planId: string; revision: number };
+    const secondPlan = actions[2]?.plan as { planId: string; revision: number };
+    assert.equal(secondPlan.planId, firstPlan.planId); assert.equal(firstPlan.revision, 1); assert.equal(secondPlan.revision, 2);
+    assert.ok(events.some(event => event.plan));
+    assert.ok(events.some(event => event.interaction));
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('BUG-0012: reopening the same session restores plan identity and revision', async () => {
+  const f = await fixture(); const plans: Array<{ planId: string; revision: number; change: string }> = [];
+  const host = async (action: Parameters<Parameters<typeof openPiSession>[1]>[0]) => {
+    if (action.kind !== 'plan') throw new Error('本回归只处理方案');
+    plans.push(action.plan);
+    return { kind: 'plan' as const, planId: action.plan.planId, revision: action.plan.revision, accepted: true };
+  };
+  try {
+    let session = await openPiSession(f.input, host, f.runtime);
+    f.faux.setResponses([call('submit_plan', { change: 'initial', summary: '初始方案', details: '先读取页面。', reason: '开始任务', basis: '用户目标' }), fauxAssistantMessage('方案已确认。')]);
+    await session.run(f.runInput('开始')); const sessionFile = session.sessionFile; await session.close();
+
+    session = await openPiSession({ ...f.input, sessionFile }, host, f.runtime);
+    f.faux.setResponses([call('submit_plan', { change: 'minor', summary: '小调整', details: '增加价格复核。', reason: '页面变化', basis: '最新页面' }), fauxAssistantMessage('已按原方案修订。')]);
+    assert.equal((await session.run(f.runInput('继续'))).text, '已按原方案修订。');
+    assert.equal(plans.length, 2); assert.equal(plans[1]?.planId, plans[0]?.planId); assert.deepEqual(plans.map(plan => [plan.change, plan.revision]), [['initial', 1], ['minor', 2]]);
+    await session.close();
   } finally { await f.clean(); }
 });
 
@@ -137,7 +176,7 @@ test('restore rejects malformed SDK message content without rewriting the origin
   const f = await fixture();
   try {
     let session = await openPiSession(f.input, async () => ({ kind: 'agents', agents: [] }), f.runtime);
-    f.faux.setResponses([call('list_agents', {}), fauxAssistantMessage('保留的上下文。')]);
+    f.faux.setResponses([call('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 }), fauxAssistantMessage('保留的上下文。')]);
     await session.run(f.runInput('请保留这段上下文。'));
     const path = session.sessionFile;
     await session.close();
@@ -185,13 +224,13 @@ test('BUG-0065: an empty final answer cannot reuse text from an earlier tool cal
   try {
     for (const final of ['', '   \n']) {
       f.faux.setResponses([
-        fauxAssistantMessage([{ type: 'text', text: '准备查看同行。' }, fauxToolCall('list_agents', {})], { stopReason: 'toolUse' }),
+        fauxAssistantMessage([{ type: 'text', text: '准备读取仓库。' }, fauxToolCall('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 })], { stopReason: 'toolUse' }),
         fauxAssistantMessage(final),
       ]);
       await assert.rejects(session.run(f.runInput('查看同行并给出最终答案')), /没有返回有效回复/);
     }
     f.faux.setResponses([
-      fauxAssistantMessage([{ type: 'text', text: '准备再次查看。' }, fauxToolCall('list_agents', {})], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([{ type: 'text', text: '准备再次读取。' }, fauxToolCall('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('当前没有其他同行。'),
     ]);
     assert.equal((await session.run(f.runInput('重试查看同行'))).text, '当前没有其他同行。');
@@ -203,7 +242,7 @@ test('per-turn limit resets after a rejected tool loop and event subscribers do 
   try {
     const session = await openPiSession({ ...f.input, settings: { ...f.input.settings, maxTurns: 2 } },
       async () => ({ kind: 'agents', agents: [] }), f.runtime);
-    f.faux.setResponses([call('list_agents', {}), call('list_agents', {}), fauxAssistantMessage('不得接受越界结果')]);
+    f.faux.setResponses([call('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 }), call('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 }), fauxAssistantMessage('不得接受越界结果')]);
     const firstEvents: string[] = [];
     await assert.rejects(session.run({ ...f.runInput('循环请求'), onEvent: event => firstEvents.push(event.text) }), /轮数上限/);
     const count = firstEvents.length;
@@ -214,15 +253,20 @@ test('per-turn limit resets after a rejected tool loop and event subscribers do 
   } finally { await f.clean(); }
 });
 
-test('cancel releases a pending peer tool without closing the resident session or accepting concurrent turns', async () => {
-  const f = await fixture(); let notifyPeer!: () => void;
-  const peerStarted = new Promise<void>(resolve => { notifyPeer = resolve; });
+test('cancel releases a pending browser tool without closing the resident session or accepting concurrent turns', async () => {
+  const f = await fixture(); let notifyTool!: () => void;
+  const toolStarted = new Promise<void>(resolve => { notifyTool = resolve; });
+  let finish!: () => void;
+  const worker: BrowserWorker = { id: workerId.parse(f.input.agentId),
+    execute: async raw => { const { executionId } = browserExecutionSchema.parse(raw); notifyTool(); return new Promise(resolve => { finish = () => resolve({ executionId,
+      outcome: 'cancelled', exitCode: null, stdout: '', stderr: '', screenshots: [], truncated: false, message: null }); }); },
+    cancel: async () => finish(), close: async () => {} };
   try {
-    const session = await openPiSession(f.input, async () => { notifyPeer(); return new Promise<PeerResult>(() => {}); }, f.runtime);
-    f.faux.setResponses([call('list_agents', {})]);
+    const session = await openPiSession(f.input, f.noPeers, f.runtime, worker);
+    f.faux.setResponses([call('browser_exec', { session: 'acceptance', code: 'print(1)' })]);
     const controller = new AbortController();
-    const pending = session.run({ ...f.runInput('等待同行'), signal: controller.signal });
-    await peerStarted;
+    const pending = session.run({ ...f.runInput('等待浏览器'), signal: controller.signal });
+    await toolStarted;
     await assert.rejects(session.run(f.runInput('同时再发一条')), /正在处理/);
     controller.abort(); await assert.rejects(pending, /停止/);
     f.faux.setResponses([fauxAssistantMessage('取消后还可以继续')]);
@@ -232,16 +276,18 @@ test('cancel releases a pending peer tool without closing the resident session o
   } finally { await f.clean(); }
 });
 
-test('peer argument injection never reaches the host callback and repository reads remain available', async () => {
+test('browser identity injection never reaches the worker and repository reads remain available', async () => {
   const f = await fixture(); let invoked = 0;
+  const worker: BrowserWorker = { id: workerId.parse(f.input.agentId),
+    execute: async () => { invoked++; throw new Error('不应执行注入调用'); }, cancel: async () => {}, close: async () => {} };
   try {
-    const session = await openPiSession(f.input, async () => { invoked++; return { kind: 'agents', agents: [] }; }, f.runtime);
+    const session = await openPiSession(f.input, f.noPeers, f.runtime, worker);
     f.faux.setResponses([
-      call('request_agent', { agentId: randomUUID(), message: '请求', projectId: randomUUID() }),
+      call('browser_exec', { session: 'acceptance', code: 'print(1)', workerId: randomUUID() }),
       call('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 }),
       context => { assert.ok(JSON.stringify(context).includes('export const valid = true')); return fauxAssistantMessage('只读来源可用。'); },
     ]);
-    assert.equal((await session.run(f.runInput('读取并协作'))).text, '只读来源可用。');
+    assert.equal((await session.run(f.runInput('读取并检查身份'))).text, '只读来源可用。');
     assert.equal(invoked, 0); await session.close();
   } finally { await f.clean(); }
 });

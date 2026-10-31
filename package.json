@@ -12,6 +12,7 @@
     "build": "node scripts/build.mjs",
     "start": "npm run build && electron .",
     "dev": "npm start",
+    "accept:browser": "node scripts/browser-acceptance.ts",
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts test/*.test.js"
   },

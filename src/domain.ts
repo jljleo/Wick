@@ -66,11 +66,32 @@ export const browserEventSchema = z.object({
   truncated: z.boolean(),
 }).strict();
 
+export const planSchema = z.object({
+  planId: z.uuid(), revision: z.number().int().min(1), change: z.enum(['initial', 'minor', 'material']),
+  summary: z.string().trim().min(1).max(200), details: z.string().trim().min(1).max(12000),
+  reason: z.string().trim().min(1).max(1000), basis: z.string().trim().min(1).max(1000),
+  phase: z.enum(['proposed', 'accepted', 'rejected']),
+}).strict();
+export type PlanEvent = z.infer<typeof planSchema>;
+export const userRequestOptionSchema = z.object({ id: z.string().trim().min(1).max(80),
+  label: z.string().trim().min(1).max(200), description: z.string().max(500).optional() }).strict();
+export const userRequestSchema = z.object({ requestId: z.uuid(), kind: z.enum(['confirmation', 'choice', 'input']),
+  prompt: z.string().trim().min(1).max(4000), options: z.array(userRequestOptionSchema).max(8) }).strict();
+export type UserRequest = z.infer<typeof userRequestSchema>;
+export const userAnswerSchema = z.object({ confirmed: z.boolean().optional(), optionId: z.string().max(80).optional(),
+  text: z.string().max(4000).optional() }).strict();
+export type UserAnswer = z.infer<typeof userAnswerSchema>;
+export const interactionEventSchema = z.object({ requestId: z.uuid(), phase: z.enum(['requested', 'answered', 'cancelled']),
+  request: userRequestSchema, answer: userAnswerSchema.nullable(), reason: z.string().max(1000).nullable() }).strict();
+export type InteractionEvent = z.infer<typeof interactionEventSchema>;
+
 export const eventSchema = z.object({
   kind: z.enum(['status', 'message', 'command', 'change', 'error']),
   text: z.string(),
   exitCode: z.number().nullable(),
   browser: browserEventSchema.optional(),
+  plan: planSchema.optional(),
+  interaction: interactionEventSchema.optional(),
 }).strict();
 export type AgentEvent = z.infer<typeof eventSchema>;
 export type StoredEvent = AgentEvent & { id: number; projectId: string; runId: string | null; at: string };

@@ -23,15 +23,17 @@ test('同一 Agent 多轮复用进程、落库独立会话及事件，重开仍�
  }finally{await f.close();}
 });
 
-test('同项目平级 Agent 并行、同 Agent 忙时拒绝、正常运行不阻止删除其他空闲项目',async()=>{
+test('单实际执行时拒绝并行和同 Agent 重复，正常运行不阻止删除其他空闲项目',async()=>{
  const releases=new Map<string,()=>void>();const f=await fixture(new FakeRuntime(async(turn,agent)=>new Promise((resolve,reject)=>{releases.set(agent.agentId,()=>resolve({text:'完成'}));turn.signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true});})));
  try{
   const b=f.lead.createAgent({id:f.project.id,title:'B'});const spare=join(f.root,'spare');await mkdir(spare);const idle=await f.lead.addProject({path:spare});
-  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'A'});f.lead.sendMessage({id:f.project.id,agentId:b.id,text:'B'});
-  assert.throws(()=>f.lead.sendMessage({id:f.project.id,agentId:b.id,text:'重复'}),/正在处理/);
-  assert.throws(()=>f.lead.deleteProject(f.project.id),/先退出/);f.lead.deleteProject(idle.id);await tick();assert.equal(releases.size,2);
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'A'});
+  assert.throws(()=>f.lead.sendMessage({id:f.project.id,agentId:b.id,text:'B'}),/另一项任务/);
+  assert.throws(()=>f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'重复'}),/正在处理/);
+  assert.throws(()=>f.lead.deleteProject(f.project.id),/先退出/);f.lead.deleteProject(idle.id);await tick();assert.equal(releases.size,1);
+  releases.get(f.agent.id)!();await f.lead.wait(f.agent.id);
+  f.lead.sendMessage({id:f.project.id,agentId:b.id,text:'B'});await tick();releases.get(b.id)!();await f.lead.wait(b.id);
   assert.notEqual(f.lead.detail(f.project.id,f.agent.id).agent.pid,f.lead.detail(f.project.id,b.id).agent.pid);
-  for(const release of releases.values())release();await Promise.all([f.lead.wait(f.agent.id),f.lead.wait(b.id)]);
  }finally{await f.close();}
 });
 

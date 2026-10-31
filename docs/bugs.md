@@ -1,10 +1,13 @@
 # 缺陷台账
 
-更新于 2026-10-30。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
+更新于 2026-10-31。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
 
 ## 未关闭条目
 
-当前无。
+| 编号 | 优先级 | 状态 | 问题 |
+| --- | --- | --- | --- |
+| [BUG-0011](#bug-0011) | P3 | 待确认 | 供应商目录 UI 回归偶发丢失悬停提示状态 |
+| [BUG-0015](#bug-0015) | P3 | 待确认 | IME 模型搜索回归中普通 Enter 偶发未保存 |
 
 ## 已关闭条目
 
@@ -20,6 +23,13 @@
 | [BUG-0008](#bug-0008) | P2 | 已关闭 | 浏览器任务运行时会自动同步依赖和修改锁文件 |
 | [BUG-0009](#bug-0009) | P2 | 已关闭 | Chromium 缺失时底层库自动调用安装器 |
 | [BUG-0010](#bug-0010) | P2 | 已关闭 | CLI 必需模块缺失被归为用户代码执行失败 |
+| [BUG-0012](#bug-0012) | P2 | 已关闭 | 恢复同一任务 session 后无法修订原方案 |
+| [BUG-0013](#bug-0013) | P2 | 已关闭 | 单执行约束变更后旧协作回归仍要求并行，完整测试失败 |
+| [BUG-0014](#bug-0014) | P2 | 已关闭 | 工作区概览为最新状态反复读取每项任务的百轮历史 |
+| [BUG-0016](#bug-0016) | P2 | 已关闭 | 人工响应可在另一任务执行中恢复任务，绕过单执行限制 |
+| [BUG-0017](#bug-0017) | P2 | 已关闭 | 超过 500 条事件后人工待办丢失或显示陈旧状态 |
+| [BUG-0018](#bug-0018) | P2 | 已关闭 | 应用恢复丢失尚未处理的人工请求和方案等待状态 |
+| [BUG-0019](#bug-0019) | P2 | 已关闭 | 后续执行覆盖同名文件后历史截图显示新画面 |
 
 ## BUG-0001
 
@@ -139,3 +149,138 @@
 - 修复引用：工作区，未提交。
 - 验证：2026-10-30，修复者用真实固定 Python、生产 launcher 和导入拦截器模拟缺包；修复前进入 Browser 构造，修复后结果为带 `browser_harness` 诊断的 `unavailable`，伪 Browser 和用户代码均未执行。完整测试 344/344、类型检查、构建与差异检查通过；真实 Browser Use 集成通过。未覆盖 Windows 和发布包。
 - 独立复核：2026-10-30，两个审查 Agent 的缺模块回归通过；主 Agent 重跑原 Pi 入口损坏环境复现，工具结果与结束事件均为 `unavailable`，message 指出缺少 `browser_harness`，用户代码未执行。全量 344/344 通过，保持关闭。
+
+## BUG-0011
+
+### 供应商目录 UI 回归偶发丢失悬停提示状态
+
+- 发现：2026-10-30，人工验收演示交付时的完整回归。
+- 优先级：P3。状态：待确认。
+- 影响：`test/provider-refresh-ui.test.js` 的 Electron 悬停提示回归结果不稳定；真实用户界面是否受影响尚未确认。
+- 观察与复现：在 `bb2ba0d` 加入浏览器人工验收脚本后执行 `npm test`，345 项中 344 通过，供应商目录用例失败。fixture 等待提示打开后，下一次读取的 `hover.hoverTooltip` 为 false，预期 true。完整测试同时运行隔离浏览器集成；当时另有一份本地交互演示在等待用户推进。单独运行 `node --test test/provider-refresh-ui.test.js` 则通过，尚无稳定复现步骤。
+- 位置：`test/fixtures/provider-refresh-ui.mjs` 第 94–98 行、`test/provider-refresh-ui.test.js` 第 26 行。
+- 原因与修复：待定位。本次未改动 `web/` 或既有 UI fixture，不能据此确认是产品缺陷或演示引入的回归。
+- 修复引用：无。
+- 验证：主 Agent 保留失败断言与运行条件；隔离复核 1/1 通过。新增浏览器演示回归在该次全量中通过。待办：对比并行及独立运行时提示的关闭事件，区分测试事件时序与真实交互问题；不降低断言或跳过测试。
+
+
+- 2026-10-31 Task 5–8 复核：正常本机全量回归 354/355，provider-refresh-ui fixture 第 98 行再次出现 false !== true，与本条既有悬停提示断言一致；保留待确认状态，本轮没有修改 web 或该 fixture。
+
+## BUG-0012
+
+### 恢复同一任务 session 后无法修订原方案
+
+- 发现：2026-10-31，ponytail-review 代码审查及实际 SDK session 合成复核。
+- 优先级：P2。状态：已关闭。
+- 影响：当前未提交的动态方案工具；手动退出、空闲回收或应用重启后继续同一任务。
+- 复现：受控 Pi 调用 submit_plan(initial)，宿主返回接受；关闭 session，再用原 sessionFile 打开并调用 submit_plan(minor)。预期沿用 PlanId 并进入 revision 2；实际工具报“请先提交 initial 方案，再提交修订”，请求未到达宿主。再次 initial 会生成新身份，不能延续原方案。
+- 位置：`src/task-interaction.ts`，`createTaskInteractionTools` 的 planId/revision 闭包；`src/pi-session.ts` 每次打开重新创建工具。
+- 原因与修复：状态仅存在内存，恢复 SDK 对话不会恢复方案状态。现从同一 SDK session 最近的 `submit_plan` 工具结果恢复 PlanId 和 revision，再创建任务交互工具；无合法结果时保持未规划状态。
+- 修复引用：工作区，未提交。
+- 验证：2026-10-31，修复者以实际 `openPiSession`、`fauxProvider` 和原 sessionFile 复核。新增 BUG-0012 回归在修复前第二次 minor 不到达宿主，修复后沿用 PlanId 并进入 revision 2。完整测试 350/350、类型检查、构建与 `git diff --check` 通过；未做独立复核。宿主人工响应仍属 Task 5 范围。
+
+- 独立复核：2026-10-31，原审查 Agent 复核修复者工作区。实际 session 重开回归通过，minor 沿用 PlanId 进入 revision 2；相关聚焦回归共 21/21 通过。 类型检查、构建、差异检查通过。完整回归 348/350，唯一失败场景为既有 IME 回归及其父用例，隔离重跑 155/155 通过，另记 BUG-0015；不影响本条原触发条件的关闭证据。
+
+## BUG-0013
+
+### 单执行约束变更后旧协作回归仍要求并行，完整测试失败
+
+- 发现：2026-10-31，ponytail-review 完整回归。
+- 优先级：P2。状态：已关闭。
+- 影响：当前未提交的单执行任务变更，项目 `npm test` 验证入口。
+- 复现：运行 `node --test test/task-context.test.ts`，5 项中 3 项失败；第 8、41、53 行用例仍要求创建同行、跨 Agent 执行或并行。新门禁返回“已有另一项任务正在执行”，不再产生用例期望的同行 turn。预期测试与已批准的单执行、无产品同行协作范围一致。
+- 位置：`src/workbench.ts` 的 createAgent/sendMessage 门禁；`test/task-context.test.ts`。
+- 原因与修复：调整了 workbench 聚焦测试，但遗漏旧协作回归。现将成功同行用例改为拒绝 create/request 与不产生额外 turn 的契约，保留项目隔离、调用上限和关闭检查；宿主旧 create/request 回调也明确拒绝，避免绕过限制。
+- 修复引用：工作区，未提交。
+- 验证：2026-10-31，修复者运行 `node --test test/task-context.test.ts`，5/5 通过；完整测试 350/350、类型检查、构建与 `git diff --check` 通过。未恢复并行或跳过测试，未做独立复核。
+
+- 独立复核：2026-10-31，原审查 Agent 复核修复者工作区。task-context 5/5 通过，宿主 create/request 明确拒绝，不产生额外任务或 turn。 类型检查、构建、差异检查通过。完整回归 348/350，唯一失败场景为既有 IME 回归及其父用例，隔离重跑 155/155 通过，另记 BUG-0015；不影响本条原触发条件的关闭证据。
+
+## BUG-0014
+
+### 工作区概览为最新状态反复读取每项任务的百轮历史
+
+- 发现：2026-10-31，ponytail-review 代码审查及隔离 SQLite 数据复核。
+- 优先级：P2。状态：已关闭。
+- 影响：当前未提交的 Workbench.inspect；前端每 1400ms 读取概览，在任务历史积累后重复阻塞 Electron 主进程。
+- 复现：20 项任务各 100 轮、每次回复 10000 字符，调用 inspect。最新状态只需每任务 1 条 turn，实际 runs(...)[0] 先读取、JSON 解析并校验全部最多 100 条。实测一次 inspect 解析约 23.2 MB JSON，耗时约 39ms；同一历史每次轮询重复处理，任务数量和回复长度增加后成本线性增长。
+- 位置：`src/workbench.ts` 的 inspect/tasks 映射；`src/agent-store.ts` 的 runs；`web/app.js` 的 1400ms refresh。
+- 原因与修复：复用历史列表接口读取单条最新记录。现新增 `latestRun`，SQLite `ORDER BY rowid DESC LIMIT 1` 只读取并解析最新一条；完整百轮历史仍仅在详情需要时读取。
+- 修复引用：工作区，未提交。
+- 验证：2026-10-31，修复者用 Store 回归验证最新结果与无历史 null，并以工作区 500 条消息/最新 turn 回归确认概览行为。完整测试 350/350、类型检查、构建与 `git diff --check` 通过。未重新进行真实 Electron 长历史性能测量，未做独立复核。
+
+- 独立复核：2026-10-31，原审查 Agent 复核修复者工作区。相同 20 任务×100 轮×10000 字符数据集，概览解析量由约 23.2 MB 降至 2.8 MB，单次约 14.8ms；latestRun 查询确认 LIMIT 1。 类型检查、构建、差异检查通过。完整回归 348/350，唯一失败场景为既有 IME 回归及其父用例，隔离重跑 155/155 通过，另记 BUG-0015；不影响本条原触发条件的关闭证据。
+
+
+## BUG-0015
+
+### IME 模型搜索回归中普通 Enter 偶发未保存
+
+- 发现：2026-10-31，BUG-0012–0014 修复独立复核时完整回归。
+- 优先级：P3。状态：待确认。
+- 影响：`test/dropdown-runtime.test.js` 的 BUG-0031 回归；真实交互是否受影响尚未确认。本轮没有修改 web 或该 fixture。
+- 观察：正常本机环境 `npm test` 为 348/350。1500×960、isComposing=false/keyCode=229 组合事件后普通 Enter 保存用例期望 calls=1/model=two/expanded=false，实际为 calls=0/model=one/expanded=true；该子用例及父用例均计失败。单独重跑整个 dropdown-runtime 文件 155/155 通过，没有稳定复现步骤。
+- 位置：`test/fixtures/dropdown-runtime.mjs` 第 164–174 行；`test/dropdown-runtime.test.js` 第 42 行。
+- 原因与修复：待定位。不能据此认定此次方案、单执行或概览修复引入产品回归；与 BUG-0011 的悬停场景不同，分别登记。
+- 修复引用：无。
+- 验证：原审查 Agent 保留原断言，完整失败、隔离通过。待办：核对并行负载下组合事件后的菜单过滤与普通 Enter 时序，并验证真实交互；不得通过删除或跳过断言掩盖问题。
+
+
+## BUG-0016
+
+### 人工响应可在另一任务执行中恢复任务，绕过单执行限制
+
+- 发现：2026-10-31，Task 5–8 ponytail-review。
+- 优先级：P2。状态：已关闭。
+- 影响：当前未提交 Task 5–6 的 respondToPlan/respondToRequest；全应用单实际执行限制。
+- 复现：A 请求人工输入并等待，启动 B 且保持执行，再回答 A。旧行为会让 A 的 onPeerAction 立即返回，使 A 与 B 同时运行；方案确认同样可绕过门禁。
+- 位置：`src/workbench.ts` 的 respondToPlan/respondToRequest 与 `test/group-workspace.test.ts`。
+- 原因与修复：响应入口原先在没有检查实际执行名额时直接写响应事件并 resolve。现两个入口都在记录或消费响应前检查 #hasExecuting；冲突返回 409，原请求/方案继续保持待处理，B 停止后才允许响应。
+- 修复引用：工作区，未提交。
+- 验证：新增 A 等待/B 执行回归，同时覆盖人工回答与方案确认；忙碌时均返回 409 且待办仍在，释放 B 后可继续。聚焦工作区与 worker 回归 28/28、完整测试 360/360 通过。修复者复核，未另做独立复核。
+- 独立复核：2026-10-31，原审查 Agent 复核工作区。检查两个响应入口均在记录和消费前执行全局执行槽检查；人工回答和方案确认冲突回归通过。 正常本机完整测试 360/360、类型检查、构建及差异检查通过，维持关闭。BUG-0011 本次未复现，不据此关闭；人工产品验收仍未进行。
+
+
+## BUG-0017
+
+### 超过 500 条事件后人工待办丢失或显示陈旧状态
+
+- 发现：2026-10-31，Task 5–8 ponytail-review。
+- 优先级：P2。状态：已关闭。
+- 影响：当前未提交 Task 5 的工作区 pendingPlan/pendingRequest，普通单用户长期任务历史即可触发。
+- 复现：先写入 500 条历史事件，再产生新的人工请求，旧实现的 inspect 只重放 events(id, 0) 的首 500 条，可能漏掉新待办或保留已处理的旧待办。
+- 位置：`src/agent-store.ts` 的 pending、`src/workbench.ts` 的 inspect/#pending 与 `test/group-workspace.test.ts`。
+- 原因与修复：有界事件增量接口被误用为完整状态源。现新增独立持久化 pending 查询，只折叠 plan/interaction 事件的最新状态；概览和重复登记检查不再依赖首 500 条普通事件。
+- 修复引用：工作区，未提交。
+- 验证：回归跨越 500 条边界，同时放置旧 requested、其后的 answered、再后的当前 requested/plan，概览只返回当前待办。聚焦回归 28/28、完整测试 360/360 通过。修复者复核，未另做独立复核。
+- 独立复核：2026-10-31，原审查 Agent 复核工作区。确认概览使用独立持久化状态查询；跨 500 条边界且含旧 answered 状态的回归通过。 正常本机完整测试 360/360、类型检查、构建及差异检查通过，维持关闭。BUG-0011 本次未复现，不据此关闭；人工产品验收仍未进行。
+
+
+## BUG-0018
+
+### 应用恢复丢失尚未处理的人工请求和方案等待状态
+
+- 发现：2026-10-31，Task 5–8 ponytail-review。
+- 优先级：P2。状态：已关闭。
+- 影响：当前未提交 Task 5 的应用恢复；违反 group-workspace 规格“应用恢复后未完成请求或未确认方案保持待处理”。
+- 复现：持久化 running turn 与 requested/proposed 事件，使用新 Workbench recover。旧实现把 turn 标为 interrupted 后隐藏待办，且 #waiting 已丢失，响应入口无法找到请求或方案。
+- 位置：`src/agent-store.ts` 的 pending、`src/workbench.ts` 的 inspect/respondToPlan/respondToRequest/recover 与 `test/group-workspace.test.ts`。
+- 原因与修复：待办可见性和响应能力原先依赖内存 #waiting 与 running turn。现从持久化事件恢复当前待办，interrupted turn 仍可展示；用户显式响应后在同一 Agent 上创建新的恢复 turn，并把原请求/方案及回答带入保存的 session。恢复不会自动回答或自动执行。持久化恢复 turn 若同步无法建立，先不结算响应，待办继续保留。
+- 修复引用：工作区，未提交。
+- 验证：新 Workbench/recover 回归同时覆盖请求和方案；另新增“恢复 turn 启动失败不消费请求”的 RED→GREEN 回归。聚焦回归 28/28、完整测试 360/360 通过。未以真实应用崩溃、真实模型或真实账号代替确定性复核；修复者复核，未另做独立复核。
+- 独立复核：2026-10-31，原审查 Agent 复核工作区。新 Workbench/recover 的请求、方案显式恢复及同步启动失败不消费待办回归通过；未验证真实应用进程崩溃后的人工操作。 正常本机完整测试 360/360、类型检查、构建及差异检查通过，维持关闭。BUG-0011 本次未复现，不据此关闭；人工产品验收仍未进行。
+
+
+## BUG-0019
+
+### 后续执行覆盖同名文件后历史截图显示新画面
+
+- 发现：2026-10-31，Task 5–8 ponytail-review。
+- 优先级：P2。状态：已关闭。
+- 影响：当前未提交 Task 7–8 的事件截图读取和历史证据；同任务后续执行复用常见截图文件名。
+- 复现：连续两次执行都写同一个 shot.png，旧实现的两个事件都引用该可变文件名，因此 E2 覆盖后 E1 也显示 E2 的内容。
+- 位置：`src/worker-local.ts` 的 screenshots、Browser finished 事件链及 worker/真实 Browser Use 验收回归。
+- 原因与修复：执行结果原先直接登记工作区可变文件名。现 worker 在返回 BrowserExecutionResult 前，把每张截图复制到 `evidence/<ExecutionId>/...`，finished 事件只登记执行唯一副本；后续同名文件覆盖不再改变历史证据。
+- 修复引用：工作区，未提交。
+- 验证：新增两次执行写同名 shot.png、内容分别为 first/second 的回归，确认两个 evidence 路径不同且第一次内容保持不变；真实 Browser Use Pi 集成与人工验收自动演示同步验证新引用。聚焦回归 28/28、完整测试 360/360 通过。修复者复核，未另做独立复核。
+- 独立复核：2026-10-31，原审查 Agent 复核工作区。确认结果返回及 finished 事件前复制到 ExecutionId 唯一路径；同名覆盖回归、真实 Browser Use Pi 集成及验收自动演示通过。 正常本机完整测试 360/360、类型检查、构建及差异检查通过，维持关闭。BUG-0011 本次未复现，不据此关闭；人工产品验收仍未进行。

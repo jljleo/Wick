@@ -53,6 +53,16 @@ export class AgentRecords {
     return this.#db.prepare('SELECT data FROM agent_messages WHERE agent_id=? ORDER BY rowid DESC LIMIT 500').all(id)
       .map(row => parse(agentMessageSchema, row)).reverse();
   }
+  conversation(project: ProjectId): Array<AgentMessage & { agentId: string }> {
+    return this.#db.prepare(`SELECT agent_id AS agentId,data FROM agent_messages
+      WHERE agent_id IN (SELECT id FROM agents WHERE project_id=?) ORDER BY rowid DESC LIMIT 500`).all(project)
+      .map(row => ({ ...parse(agentMessageSchema, row), agentId: z.string().parse(row.agentId) })).reverse();
+  }
+  latestRun(project: ProjectId, id: string): AgentTurn | null {
+    this.get(project, id);
+    const row = this.#db.prepare('SELECT data FROM agent_turns WHERE agent_id=? ORDER BY rowid DESC LIMIT 1').get(id);
+    return row ? parse(agentTurnSchema, row) : null;
+  }
   runs(project: ProjectId, id: string): AgentTurn[] {
     this.get(project, id);
     return this.#db.prepare('SELECT data FROM agent_turns WHERE agent_id=? ORDER BY rowid DESC LIMIT 100').all(id)
@@ -96,6 +106,30 @@ export class AgentRecords {
     this.get(project, id);
     const value = eventSchema.parse({ ...event, text: event.text.slice(0, 16000) });
     this.#db.prepare('INSERT INTO agent_events(project_id,agent_id,run_id,at,data) VALUES(?,?,?,?,?)').run(project, id, runId, now(), JSON.stringify(value));
+  }
+  pending(project: ProjectId): AgentStoredEvent[] {
+    const rows = this.#db.prepare(`SELECT id,project_id AS projectId,agent_id AS agentId,run_id AS runId,at,data
+      FROM agent_events WHERE project_id=?
+      AND (json_type(data,'$.interaction') IS NOT NULL OR json_type(data,'$.plan') IS NOT NULL)
+      ORDER BY id DESC`).all(project);
+    const seen = new Set<string>(); const pending: AgentStoredEvent[] = [];
+    for (const row of rows) {
+      const { data, ...identity } = row;
+      const event = agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) });
+      const key = event.interaction ? `request:${event.agentId}:${event.interaction.requestId}`
+        : event.plan ? `plan:${event.agentId}:${event.plan.planId}:${event.plan.revision}` : null;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (event.interaction?.phase === 'requested' || event.plan?.phase === 'proposed') pending.push(event);
+    }
+    return pending.reverse();
+  }
+  storedEvent(project: ProjectId, agentId: string, eventId: number): AgentStoredEvent {
+    const row = this.#db.prepare(`SELECT id,project_id AS projectId,agent_id AS agentId,run_id AS runId,at,data
+      FROM agent_events WHERE project_id=? AND agent_id=? AND id=?`).get(project, agentId, eventId);
+    if (!row) throw new UserError('找不到该任务的浏览器事件。', 404);
+    const { data, ...identity } = row;
+    return agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) });
   }
   events(project: ProjectId, after = 0): AgentStoredEvent[] {
     return this.#db.prepare('SELECT id,project_id AS projectId,agent_id AS agentId,run_id AS runId,at,data FROM agent_events WHERE project_id=? AND id>? ORDER BY id LIMIT 500')

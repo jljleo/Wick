@@ -1,52 +1,94 @@
-# Implementation Plan: pi-browser-runtime
+# Implementation Plan: group-workspace
 
 ## Overview
 
-依据已批准的 `docs/pi-browser-runtime-spec.md`，将现有驻留 Pi Agent 接入本地 browser-worker。复用现有工具、运行事件、SQLite 与 `events:get`，只增加 `browser_exec` 和可选浏览器事件元数据，不实现群聊、卡片、Docker 或通用调度。
+依据已批准并持续修订的 [group-workspace 规格](../docs/group-workspace-spec.md)，把现有 Electron 主界面替换为“群聊 + 卡片”工作区。群聊创建新任务、汇总消息并提供人工待办；卡片展示行动痕迹、截图和同一后台 Chromium 的只读实时预览。正常详情只有“暂停”按钮，暂停后弹出单一文本介入对话框，AI 按复杂度直接调整或生成方案讨论。新任务可直接开始或先规划，方案根据最新情况修订，关键变化让用户知悉并确认。
 
 ## Architecture Decisions
 
-- 每个 Agent 使用 AgentId 作为 WorkerId，browser-worker 随驻留 session 创建和关闭，首次工具执行才启动本地资源。
-- 宿主生成 ExecutionId；工具只接受 session、code、timeoutMs，AbortSignal 只取消当前执行。
-- 工具结果以有界 JSON 返回 Pi；开始/结束事件只带有界摘要、身份、outcome 和截图相对引用。
-- 现有 `AgentEvent` 增加可选 `browser` 字段，沿用 resident 协议、持久化和 IPC，不增加第二套通道。
-- Browser Use 安装位置由 Electron 组合根传入；测试可注入受控 worker，不经过 renderer 或模型。
+- TaskId 复用 AgentId，一项任务一张卡；不新增任务表或平行事件协议。
+- 宿主提供有界工作区 DTO，状态来自 Agent/turn/event、结构化 RequestId 与 PlanId，不从自然语言猜测。
+- 全应用只允许一个实际执行中的用户任务；多个等待人工/方案的任务不运行模型或浏览器，也不占执行名额。
+- 人工请求、方案及修订复用现有持久化事件和驻留协议；请求/方案确认有独立身份，过期响应不能放行执行。
+- 介入先停止当前 turn/ExecutionId，再打开小型对话框。简单可逆调整可直接恢复，复杂或敏感路线先讨论；敏感动作不能按“简单”跳过确认。
+- 方案是动态指导而非固定脚本。小调整记录原因可直接进行，目标、范围、风险或关键做法变化先产生人工待办。
+- 卡片详情采用候选 A 左右分栏弹窗：左侧预览，右侧行动痕迹/人工请求/方案讨论；不在列表向下展开。
+- 静态截图按已登记事件引用经严格 IPC 读取；实时帧通过 CDP screencast 经 resident/宿主/preload 瞬态传输，不写 SQLite，不开放 CDP 或输入。
+- 独立 headless Chromium 不弹系统窗口、不抢鼠标键盘；单预览订阅在切换、隐藏、关闭时停止。
+
+## Dependency Graph
+
+```text
+视觉方向（已完成）
+  → 工作区 DTO → 单执行任务路由 → 方案/人工请求协议 → resident 响应 → 暂停介入 IPC
+  → 群聊与待办 → 卡片行动痕迹/方案/介入弹窗
+  → 静态截图闭环 → CDP 适配 → resident 预览流 → 主进程订阅 → 卡片预览
+  → 两档 Electron、完整回归与人工验收
+```
 
 ## Task List
 
-### Phase 1: 工具与事件契约
+### Phase 1: 已确认视觉与任务契约
 
-- [x] Task 1: 用失败测试定义 `browser_exec`、结构化结果、取消和 started/finished 事件。
-- [x] Task 2: 实现工具适配并扩展现有事件 schema，保持旧事件兼容。
+- [x] Task 1: 候选 A 及规划、行动痕迹、人工待办、暂停介入和方案讨论获得用户确认。
+- [x] Task 2: 有界群聊、任务清单与卡片状态 DTO。
+- [x] Task 3: 新任务路由、单实际执行任务和无同行协作。
+- [x] Task 4: 动态方案与结构化人工请求的 Pi/事件契约。
+- [x] Task 5: resident 与宿主请求响应、等待、恢复和过期身份控制。
+- [x] Task 6: 暂停介入、复杂度分流和人工响应 IPC。
 
-### Checkpoint: 受控工具闭环
+### Checkpoint: 控制协议
 
-- [x] `fauxProvider` 回放能看到工具结果，事件身份与取消行为通过聚焦测试。
+- [x] 方案修订有版本和原因，关键变化需确认；简单介入与复杂介入行为可区分。
+- [x] 等待人工不执行、不占执行名额，旧请求/旧方案不能续跑。
 
-### Phase 2: Pi 与宿主生命周期
+### Phase 2: 静态截图与主界面
 
-- [x] Task 3: 在 `openPiSession` 注册工具、绑定当前 turn 事件并关闭 worker。
-- [x] Task 4: 从 Electron 组合根传递固定安装位置，验证 resident、SQLite 与 IPC DTO。
+- [x] Task 7: 宿主截图归属、realpath、PNG 和大小校验。
+- [x] Task 8: 严格截图 IPC。
+- [ ] Task 9: 群聊、人工待办、任务清单、草稿和首次执行披露。
+- [ ] Task 10: 紧凑卡片、详情弹窗、行动痕迹、方案讨论和暂停介入对话框。
+- [ ] Task 11: 卡片静态截图与真实合成网页基础闭环。
 
-### Checkpoint: 应用内闭环
+### Checkpoint: 可用产品闭环
 
-- [x] 聚焦测试、现有 Pi/IPC 测试、类型检查与构建通过。
+- [ ] 直接开始/先规划、人工请求、简单/复杂介入、行动痕迹和静态截图端到端通过。
+- [ ] 弹窗焦点、草稿、取消/继续、单执行任务和相关旧回归通过。
 
-### Phase 3: 真实验证与文档
+### Phase 3: 只读实时预览
 
-- [x] Task 5: 用受控 Pi 工具回放驱动真实本地 worker 和合成网页。
-- [x] Task 6: 更新验证与架构状态，完成全量检查、缺陷复核和原子提交。
+- [ ] Task 12: browser-worker CDP 有界只读预览技术关卡。
+- [ ] Task 13: resident 瞬态预览协议。
+- [ ] Task 14: Workbench、Electron main 与 preload 单预览订阅。
+- [ ] Task 15: 卡片实时预览和页面生命周期。
+
+### Checkpoint: 预览闭环
+
+- [ ] 同一 Chromium 页面变化进入正确卡片，无假 webview、跨任务帧或输入通道。
+- [ ] 隐藏、切换、异常和关闭均停止推流，预览失败不影响任务。
+
+### Phase 4: 复核与交付
+
+- [ ] Task 16: 端到端、两档界面、可访问性、后台无感和异常路径复核。
+- [ ] Task 17: 文档、全量检查、独立审阅与人工验收交付。
 
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |
-|------|--------|------------|
-| 工具迟到事件写入下一 turn | 身份与卡片状态错配 | 当前 turn 观察者绑定、结束后清理、变异回归 |
-| 取消 Pi 未取消浏览器 | 后台继续写文件或访问网页 | AbortSignal 映射 ExecutionId，取消与后续执行测试 |
-| utility process 路径与打包路径不同 | 生产找不到锁定 Browser Use | Electron 组合根显式传安装位置，构建检查 |
-| 完整输出复制到事件 | 历史膨胀、IM 噪声与敏感信息扩散 | 完整输出只回工具，事件只保存有界摘要和元数据 |
-| 关闭顺序遗留浏览器 | daemon/Chromium 泄漏 | session close 等待活动 turn 后关闭 worker，真实 PID 检查 |
+| --- | --- | --- |
+| 等待人工或方案被超时/恢复逻辑误执行 | 高 | 显式请求/方案身份与等待状态，暂停执行超时，恢复不自动回答；Task 4–6 先验证。 |
+| AI 把复杂/敏感介入误判为简单 | 高 | 结构化复杂度与敏感边界，敏感动作强制确认；直接执行与讨论路径分别回归。 |
+| 动态方案被当成固定脚本或静默改变目标 | 高 | PlanId/revision/原因持久化，最新工具结果重新判断，关键变化独立确认。 |
+| CDP 无法稳定定位当前页面或帧串任务 | 高 | Task 12 技术关卡；单订阅、有界帧、过期丢弃、任务过滤，失败不降级为假画面。 |
+| 截图成为任意文件入口 | 高 | 已登记引用、realpath、PNG、10 MiB、跨任务/符号链接测试。 |
+| 主界面替换与嵌套弹窗焦点回归 | 中 | 原生 dialog、焦点进入/返回、背景 inert；两档真实 Electron 检查。 |
+| 既有 BUG-0011 影响全量回归 | 低 | 保留断言和台账，不隐藏失败，按缺陷规范独立处理。 |
+
+## Parallelization Opportunities
+
+- Task 7–8 截图链与 Task 12 CDP 技术验证可独立进行；共享文件时串行。
+- 控制协议、resident、UI 和预览 IPC 默认串行，避免身份契约冲突。
 
 ## Open Questions
 
-无阻塞问题。截图查看与群聊消费留给 `group-workspace`。
+无阻塞问题。Task 12 若不能可靠提供同一当前页面，暂停预览接入并重新提交方案，不静默缩减范围。

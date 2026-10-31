@@ -1,6 +1,6 @@
 # GoalLead 验证范围
 
-更新于 2026-10-29。本文只记录个人 Browser Use 方向的实际检查，不把基础设施验证表述为完整产品已经完成。
+更新于 2026-10-30。本文只记录个人 Browser Use 方向的实际检查，不把基础设施验证表述为完整产品已经完成。
 
 ## 本地 worker-runtime
 
@@ -41,6 +41,39 @@
 - `node --test test/pi-browser-runtime-integration.test.ts`：真实本地集成通过。
 - `npm test`：338/338 通过（一次既有 Home/End 用例时序失败后，未修改代码的 155 项聚焦 UI 回归全部通过）。
 - `npm run check`、`npm run build`、`git diff --check`：通过。
+
+## 浏览器能力人工验收准备
+
+2026-10-30，基于 `bb2ba0d` 准备 [分步演示](human-acceptance.md)，命令为 `npm run accept:browser`。产物进入已忽略的独立 `work/browser-acceptance/run-*`，保留截图、实际浏览器事件和报告，临时 Profile 与会话在清理后删除。
+
+- Agent 自检：真实生产 Pi session、固定 `.venv` 与 Chromium 完成输入、提交、同 session 继续、实际执行取消后继续、隔离缺环境诊断和活动执行中重复关闭。模型响应使用 `fauxProvider`，未调用真实模型。自动模式与逐步回车模式均通过，三张截图已目视核对，记录的测试进程均已退出。
+- 回归有效性：演示脚本不存在时新增测试失败；加入页面演示后通过；新增取消、缺环境和退出断言时再次失败，补齐演示后通过。
+- 检查：新增演示回归通过；类型检查、构建和差异检查通过。首次完整回归为 344/345，失败为供应商目录悬停提示断言，隔离复核通过；按 BUG-0011 保留待确认状态。
+- 独立 Agent 审阅：本轮未执行。
+- 人工验收：待验收。Agent 运行演示和目视截图不代表用户已认可；后续按实际版本与用户反馈补充。
+- 未覆盖：真实模型、账号、外部任务网站、Windows、发布包和真实 Electron 应用退出。群聊、任务卡片及产品内截图查看仍未接入；演示的 session 关闭不能替代应用退出验收。
+
+## 工作区控制契约与审查修复
+
+2026-10-31，完成工作区读取、单实际执行任务、动态方案与人工请求协议的阶段性实现及审查修复。
+
+- BUG-0012：真实 SDK session 重开恢复 PlanId/revision，新增原入口回归通过。
+- BUG-0013：旧协作回归改为已批准的单任务与拒绝绕过行为，`task-context` 5/5 通过。
+- BUG-0014：概览改为 SQLite 只取最新一条 turn，保留完整历史详情读取。
+- 自动检查：完整测试 350/350、`npm run check`、`npm run build`、`git diff --check` 通过，包含真实 Browser Use/Chromium 和 Electron 回归。
+- 审查与边界：审查发现的 3 项问题已修复并关闭；修复者复核，未另做独立复核。宿主人工响应仍属 Task 5，产品界面、实时预览与人工验收未完成。
+
+## BUG-0016–0019 审查修复
+
+2026-10-31，完成单执行门禁、持久化人工待办恢复和不可变截图证据的 must-fix 修复。
+
+- BUG-0016：人工回答与方案确认在写响应事件、释放等待前检查全局实际执行名额；另一任务执行时返回 409 并保留待办。
+- BUG-0017：pendingPlan/pendingRequest 改为独立读取并折叠持久化 plan/interaction 状态，不再依赖 500 条事件增量窗口。
+- BUG-0018：应用恢复后 interrupted turn 的未处理请求/方案仍可见；显式响应后在同一 Agent 创建恢复 turn。恢复 turn 同步启动失败时不消费原待办。
+- BUG-0019：截图在 Browser finished 事件登记前复制到 `evidence/<ExecutionId>/...`；同名源文件后续覆盖不会改写历史证据。
+- 自动检查：聚焦 `group-workspace + worker-runtime` 28/28；真实 Browser Use Pi 集成与人工验收自动演示 2/2；完整测试 360/360。类型检查、构建和差异检查在源码修复后通过，最终文档更新后再次执行差异检查。
+- 审查：修复者按 code-review-and-quality 复核并补出“恢复 turn 启动失败不消费待办”的额外 RED→GREEN 用例；未另做独立 Agent 审阅。
+- 未覆盖：真实模型、真实供应商账号、Windows、真实应用进程崩溃/重启的人工验收，以及用户对最终产品界面的明确验收。
 
 ## 当前边界与未覆盖
 

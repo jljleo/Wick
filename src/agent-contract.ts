@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { eventSchema, messageSchema, projectId } from './domain.ts';
+import { eventSchema, messageSchema, planSchema, projectId, userAnswerSchema, userRequestSchema } from './domain.ts';
 import { piModelSelectionSchema, piExecutionSettingsSchema } from './pi-contract.ts';
 import type { AgentEvent, ProjectId } from './domain.ts';
 import type { PiModelSelection } from './pi-contract.ts';
@@ -44,6 +44,8 @@ export const peerActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('list') }).strict(),
   z.object({ kind: z.literal('create'), title: z.string().trim().min(1).max(160), instructions: z.string().max(4000) }).strict(),
   z.object({ kind: z.literal('request'), agentId: z.uuid(), message: z.string().trim().min(1).max(20000) }).strict(),
+  z.object({ kind: z.literal('plan'), plan: planSchema }).strict(),
+  z.object({ kind: z.literal('user_input'), request: userRequestSchema }).strict(),
 ]);
 export type PeerAction = z.infer<typeof peerActionSchema>;
 const peerViewSchema = agentRecordSchema.pick({ id: true, title: true, status: true });
@@ -51,6 +53,8 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agents'), agents: z.array(peerViewSchema) }).strict(),
   z.object({ kind: z.literal('created'), agent: peerViewSchema }).strict(),
   z.object({ kind: z.literal('reply'), agentId: z.uuid(), runId: z.uuid(), text: z.string().max(100000) }).strict(),
+  z.object({ kind: z.literal('plan'), planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }).strict(),
+  z.object({ kind: z.literal('user_input'), requestId: z.uuid(), answer: userAnswerSchema }).strict(),
 ]);
 export type PeerResult = z.infer<typeof peerResultSchema>;
 

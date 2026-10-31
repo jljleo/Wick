@@ -130,12 +130,27 @@ test('本地执行：输出有界且只接受工作区内截图', async () => {
     const big = await f.worker.execute({ ...input(), code: 'big' });
     assert.equal(big.stdout.length, 64_000); assert.equal(big.stderr.length, 16_000); assert.equal(big.truncated, true);
     const screenshot = await f.worker.execute({ ...input(), code: 'screenshot' });
-    assert.deepEqual(screenshot.screenshots, ['shot.png']);
-    assert.equal(await readFile(join(f.workspace, 'shot.png'), 'utf8'), 'synthetic image');
+    assert.deepEqual(screenshot.screenshots, [`evidence/${executionId}/shot.png`]);
+    assert.equal(await readFile(join(f.workspace, screenshot.screenshots[0]!), 'utf8'), 'synthetic image');
     await writeFile('/tmp/outside.png', 'outside');
     const outside = await f.worker.execute({ ...input(), code: 'outside' });
     assert.deepEqual(outside.screenshots, []);
   } finally { await f.close(); await rm('/tmp/outside.png', { force: true }); }
+});
+
+test('BUG-0019：每次执行返回不可变截图副本，后续同名截图不会改写旧证据', async () => {
+  const f = await localFixture();
+  try {
+    const first = await f.worker.execute({ ...input(executionId), code: 'screenshot:first' });
+    const firstPath = first.screenshots[0]!;
+    assert.equal(await readFile(join(f.workspace, firstPath), 'utf8'), 'first');
+
+    const second = await f.worker.execute({ ...input(otherExecutionId), code: 'screenshot:second' });
+    const secondPath = second.screenshots[0]!;
+    assert.notEqual(firstPath, secondPath);
+    assert.equal(await readFile(join(f.workspace, secondPath), 'utf8'), 'second');
+    assert.equal(await readFile(join(f.workspace, firstPath), 'utf8'), 'first');
+  } finally { await f.close(); }
 });
 
 test('本地执行：取消和超时分类不同且清理进程组', async () => {
@@ -237,6 +252,6 @@ test('BUG-0005：含空格的工作目录仍返回截图引用', async () => {
   try {
     const result = await f.worker.execute({ ...input(), code: 'screenshot' });
     assert.equal(result.outcome, 'completed');
-    assert.deepEqual(result.screenshots, ['shot.png']);
+    assert.deepEqual(result.screenshots, [`evidence/${executionId}/shot.png`]);
   } finally { await f.close(); }
 });

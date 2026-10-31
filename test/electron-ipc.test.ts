@@ -79,6 +79,14 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
             request.onEvent({kind:'status',text:'isolated transport',exitCode:null});
             request.onEvent({kind:'change',text:'浏览器执行完成 · research',exitCode:0,browser:{executionId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',workerId:input.agentId,session:'research',phase:'finished',outcome:'completed',screenshots:['shot.png'],truncated:false}});
             request.onEvent({kind:'message',text:'流式片段',exitCode:null});
+            if(request.text==='触发人工请求'){
+              const result=await request.onPeerAction({kind:'user_input',request:{requestId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',kind:'input',prompt:'补充范围',options:[]}});
+              return {text:'人工结果：'+result.answer.text};
+            }
+            if(request.text==='触发方案'){
+              const plan={planId:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',revision:1,change:'initial',summary:'先核对',details:'读取后提交',reason:'开始',basis:'目标',phase:'proposed'};
+              const result=await request.onPeerAction({kind:'plan',plan});return {text:result.accepted?'方案已确认':'方案未接受'};
+            }
             if(harness.hold)await new Promise((resolve,reject)=>request.signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true}));
             return {text:'Agent 回复：'+request.text};
           }};}
@@ -131,16 +139,35 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
     const detail = await value('agents:detail', { id: added.id,agentId:agent.id }) as { messages: { role: string; text: string }[]; busy: boolean };
     assert.deepEqual(detail.messages.map(m => m.role), ['user', 'assistant']);
     assert.match(detail.messages[1]!.text, /Agent 回复/);
-    const events = await value('events:get', { id: added.id, after: 0 }) as { kind: string; browser?: { workerId: string; screenshots: string[] } }[];
+    const events = await value('events:get', { id: added.id, after: 0 }) as { id:number; kind: string; browser?: { workerId: string; screenshots: string[] } }[];
     assert.ok(events.some(e => e.kind === 'message'));
     assert.ok(events.some(e => e.browser?.workerId === agent.id && e.browser.screenshots[0] === 'shot.png'));
+    const screenshotEvent = events.find(event => event.browser);assert.ok(screenshotEvent);
+    const workspace = join(root, 'profile', 'data', 'agents', agent.id, 'browser');
+    await mkdir(workspace, {recursive:true});
+    await writeFile(join(workspace, 'shot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    const image = await value('screenshots:get', {id:added.id,agentId:agent.id,eventId:screenshotEvent.id,path:'shot.png'});
+    assert.match(image as string, /^data:image\/png;base64,/);
+    await rejected('screenshots:get', {id:added.id,agentId:agent.id,eventId:screenshotEvent.id,path:'../outside.png'}, 'GOALLEAD_403');
     // 发送期间再次发送被拒绝
     harness.hold = true;
     await value('agents:send', { id: added.id, agentId:agent.id, text: '第二条' });
     await rejected('agents:send', { id: added.id, agentId:agent.id, text: '第三条' }, 'GOALLEAD_409');
-    await value('agents:cancel', { id: added.id,agentId:agent.id });
-    await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
+    await value('agents:pause', { id: added.id,agentId:agent.id });
+    assert.equal(((await value('agents:detail',{id:added.id,agentId:agent.id})) as {runs:{status:string}[]}).runs[0]!.status,'cancelled');
     harness.hold = false;
+    await value('agents:intervene', { id: added.id,agentId:agent.id,text:'简单修正后再继续' });
+    await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
+    assert.match(((await value('agents:detail',{id:added.id,agentId:agent.id})) as {messages:{text:string}[]}).messages.at(-1)!.text,/简单修正/);
+    await value('agents:send',{id:added.id,agentId:agent.id,text:'触发人工请求'});
+    await rejected('requests:respond',{id:added.id,agentId:agent.id,requestId:randomUUID(),answer:{text:'错误身份'}},'GOALLEAD_409');
+    await value('requests:respond',{id:added.id,agentId:agent.id,requestId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',answer:{text:'公开价格'}});
+    await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
+    assert.equal(((await value('agents:detail',{id:added.id,agentId:agent.id})) as {messages:{text:string}[]}).messages.at(-1)!.text,'人工结果：公开价格');
+    await value('agents:send',{id:added.id,agentId:agent.id,text:'触发方案'});
+    await value('plans:respond',{id:added.id,agentId:agent.id,planId:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',revision:1,accepted:true});
+    await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
+    assert.equal(((await value('agents:detail',{id:added.id,agentId:agent.id})) as {messages:{text:string}[]}).messages.at(-1)!.text,'方案已确认');
     // 输入校验与越权
     await rejected('project:get', { id: 'not-a-uuid' }, 'INVALID_INPUT');
     await rejected('agents:send', { id: added.id, agentId:agent.id, text: '   ' }, 'INVALID_INPUT');

@@ -3,24 +3,19 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FakeRuntime,fixture,tick,waitForAbort } from './agent-fixture.ts';
-import type { PeerResult } from '../src/agent-contract.ts';
 
-test('动态平级协作：任意 Agent 列出、创建同伴并请求回复，保留发送方及独立运行记录',async()=>{
- let observed:PeerResult|null=null;
- const runtime=new FakeRuntime(async(turn,agent)=>{
-  if(agent.instructions==='评审要求')return {text:`已评审：${turn.text}`};
-  const created=await turn.onPeerAction({kind:'create',title:'需求评审',instructions:'评审要求'});
-  assert.equal(created.kind,'created');if(created.kind!=='created')throw Error('create failed');
-  const listed=await turn.onPeerAction({kind:'list'});assert.equal(listed.kind,'agents');if(listed.kind==='agents')assert.equal(listed.agents.length,2);
-  observed=await turn.onPeerAction({kind:'request',agentId:created.agent.id,message:'分析新增搜索'});
-  assert.equal(observed.kind,'reply');return {text:observed.kind==='reply'?`汇总：${observed.text}`:'失败'};
+test('单任务范围：创建或请求同行会被拒绝，不产生额外 Agent 或 turn',async()=>{
+ const runtime=new FakeRuntime(async turn=>{
+  const listed=await turn.onPeerAction({kind:'list'});assert.equal(listed.kind,'agents');
+  if(listed.kind==='agents')assert.equal(listed.agents.length,1);
+  await assert.rejects(turn.onPeerAction({kind:'create',title:'需求评审',instructions:'评审要求'}),/同行协作/);
+  await assert.rejects(turn.onPeerAction({kind:'request',agentId:f.agent.id,message:'绕过限制'}),/同行协作/);
+  return {text:'未启动同行'};
  });
  const f=await fixture(runtime);try{
-  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'请找同伴评审'});await f.lead.wait(f.agent.id);
-  assert.match(f.lead.detail(f.project.id,f.agent.id).messages.at(-1)?.text??'',/汇总：已评审/);
-  const peer=f.lead.inspect(f.project.id).agents.find(a=>a.id!==f.agent.id);assert.ok(peer);assert.equal(peer.status,'idle');
-  const peerRun=f.lead.detail(f.project.id,peer.id).runs[0];assert.equal(peerRun?.senderAgentId,f.agent.id);assert.equal(peerRun?.status,'succeeded');
-  assert.equal(runtime.opens.length,2);assert.ok(observed);
+  f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'尝试同行协作'});await f.lead.wait(f.agent.id);
+  assert.equal(f.lead.detail(f.project.id,f.agent.id).messages.at(-1)?.text,'未启动同行');
+  assert.equal(f.lead.inspect(f.project.id).agents.length,1);assert.equal(runtime.opens.length,1);
   assert.equal(f.lead.inspect(f.project.id).taskGroups.length,0);
  }finally{await f.close();}
 });
@@ -28,7 +23,7 @@ test('动态平级协作：任意 Agent 列出、创建同伴并请求回复，�
 test('协作列表与请求受项目边界约束，工具不能注入项目或模型参数',async()=>{
  let foreignId='';const runtime=new FakeRuntime(async turn=>{
   const list=await turn.onPeerAction({kind:'list'});assert.equal(list.kind,'agents');if(list.kind==='agents')assert.equal(list.agents.some(a=>a.id===foreignId),false);
-  await assert.rejects(turn.onPeerAction({kind:'request',agentId:foreignId,message:'越权'}),/找不到|不属于/);
+  await assert.rejects(turn.onPeerAction({kind:'request',agentId:foreignId,message:'越权'}),/同行协作/);
   await assert.rejects(turn.onPeerAction(JSON.parse('{"kind":"create","title":"非法","instructions":"","projectId":"override"}')));
   return {text:'边界校验完成'};
  });const f=await fixture(runtime);try{
@@ -38,28 +33,30 @@ test('协作列表与请求受项目边界约束，工具不能注入项目或�
  }finally{await f.close();}
 });
 
-test('循环请求及时失败并回收活动状态，不形成 A 等 B 等 A 死锁',async()=>{
- let a='',b='';const runtime=new FakeRuntime(async(turn,agent)=>{
-  const target=agent.agentId===a?b:a;const result=await turn.onPeerAction({kind:'request',agentId:target,message:'互相等待'});
-  return {text:result.kind==='reply'?result.text:'unexpected'};
+test('同行请求在首个入口即被拒绝，不启动目标任务或形成等待',async()=>{
+ let a='',b='';const runtime=new FakeRuntime(async turn=>{
+  await assert.rejects(turn.onPeerAction({kind:'request',agentId:b,message:'不得启动'}),/同行协作/);
+  return {text:'已拒绝'};
  });const f=await fixture(runtime);try{
   a=f.agent.id;b=f.lead.createAgent({id:f.project.id,title:'B'}).id;
   f.lead.sendMessage({id:f.project.id,agentId:a,text:'开始'});await f.lead.wait(a);
-  assert.equal(f.lead.detail(f.project.id,a).runs[0]?.status,'failed');assert.equal(f.lead.detail(f.project.id,b).runs[0]?.status,'failed');assert.equal(f.lead.projectBusy(f.project.id),false);
-  assert.match(f.lead.detail(f.project.id,a).messages.at(-1)?.text??'',/正在处理|循环/);
+  assert.equal(f.lead.detail(f.project.id,a).runs[0]?.status,'succeeded');assert.deepEqual(f.lead.detail(f.project.id,b).runs,[]);
+  assert.equal(f.lead.projectBusy(f.project.id),false);assert.equal(runtime.opens.length,1);
  }finally{await f.close();}
 });
 
-test('停止发起方传播到其等待同伴，独立并行 Agent 保持运行',async()=>{
+test('同行请求不启动 B，独立任务在 A 停止前不被放行',async()=>{
  let a='',b='',c='';const runtime=new FakeRuntime(async(turn,agent)=>{
-  if(agent.agentId===a){await turn.onPeerAction({kind:'request',agentId:b,message:'同伴长任务'});return {text:'不应成功'};}
+  if(agent.agentId===a){await assert.rejects(turn.onPeerAction({kind:'request',agentId:b,message:'不得启动'}),/同行协作/);}
   return waitForAbort(turn.signal);
  });const f=await fixture(runtime);try{
   a=f.agent.id;b=f.lead.createAgent({id:f.project.id,title:'B'}).id;c=f.lead.createAgent({id:f.project.id,title:'独立 C'}).id;
-  f.lead.sendMessage({id:f.project.id,agentId:a,text:'发起协作'});f.lead.sendMessage({id:f.project.id,agentId:c,text:'独立任务'});await tick();
-  assert.equal(f.lead.detail(f.project.id,b).runs[0]?.status,'running');f.lead.cancel(f.project.id,a);await Promise.all([f.lead.wait(a),f.lead.wait(b)]);
-  assert.equal(f.lead.detail(f.project.id,b).runs[0]?.status,'cancelled');assert.equal(f.lead.detail(f.project.id,c).runs[0]?.status,'running');
-  f.lead.cancel(f.project.id,c);await f.lead.wait(c);
+  f.lead.sendMessage({id:f.project.id,agentId:a,text:'发起协作'});
+  assert.throws(()=>f.lead.sendMessage({id:f.project.id,agentId:c,text:'独立任务'}),/另一项任务/);await tick();
+  assert.deepEqual(f.lead.detail(f.project.id,b).runs,[]);assert.deepEqual(f.lead.detail(f.project.id,c).runs,[]);
+  f.lead.cancel(f.project.id,a);await f.lead.wait(a);
+  f.lead.sendMessage({id:f.project.id,agentId:c,text:'现在可以执行'});await tick();f.lead.cancel(f.project.id,c);await f.lead.wait(c);
+  assert.equal(f.lead.detail(f.project.id,c).runs[0]?.status,'cancelled');assert.deepEqual(f.lead.detail(f.project.id,b).runs,[]);
  }finally{await f.close();}
 });
 

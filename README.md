@@ -50,6 +50,7 @@ npm start
 | `npm run build` | 构建到 `dist/` |
 | `npm run check` | TypeScript 静态检查 |
 | `npm test` | 自动测试，包括真实本地 browser-worker 合成网页集成 |
+| `npm run accept:browser` | 分步浏览器人工验收演示，保留截图与报告，详见人工验收步骤 |
 | `node --test test/worker-runtime.test.ts` | worker 契约与受控进程测试 |
 | `node --test test/worker-runtime-integration.test.ts` | 真实 Chromium 与 Browser Use CLI 集成 |
 | `node --test test/pi-browser-runtime.test.ts` | Pi 工具、取消与事件契约 |
@@ -68,6 +69,7 @@ npm start
 - [前端规范](docs/frontend-guidelines.md)
 - [领域词汇](GLOSSARY.md)
 - [验证范围](docs/validation.md)
+- [人工参与与验收步骤](docs/human-acceptance.md)
 - [缺陷台账](docs/bugs.md)与[维护规范](docs/bug-management.md)
 
 原始日志、临时截图、浏览器 Profile 和调研材料保留在已忽略的 `work/`；正式文档不依赖这些文件存在。

@@ -8,20 +8,24 @@ import { UserError } from './domain.ts';
 export function residentWorker(post: (message: ResidentOutput) => void, exit: () => void) {
   let session: Awaited<ReturnType<typeof openPiSession>> | null = null;
   let opening = false; let closing = false;
-  let active: { id:string; controller:AbortController; done:Promise<void> } | null = null;
-  const replies = new Map<string, {runId:string;resolve:(value:PeerResult)=>void;reject:(error:Error)=>void}>();
+  let active: { id:string; controller:AbortController; done:Promise<void>; timer:ReturnType<typeof setTimeout>|null } | null = null;
+  const replies = new Map<string, {runId:string;waiting:boolean;resolve:(value:PeerResult)=>void;reject:(error:Error)=>void}>();
   let timeoutMinutes = 5;
+  const pause = () => { if(active?.timer){clearTimeout(active.timer);active.timer=null;} };
+  const resume = () => { const turn=active;if(!turn)return;pause();turn.timer=setTimeout(()=>{if(active===turn)turn.controller.abort();},timeoutMinutes*60000);turn.timer.unref(); };
   const close = async () => {
-    closing = true; active?.controller.abort(); await active?.done;
+    closing = true; pause(); active?.controller.abort(); await active?.done;
     await session?.close(); exit();
   };
   const requestPeer = (action:PeerAction) => {
     const turn = active;
     if(!turn || turn.controller.signal.aborted) return Promise.reject(new UserError('协作请求已停止。'));
     const requestId = randomUUID();
+    const waiting = action.kind==='user_input'||(action.kind==='plan'&&action.plan.change!=='minor');
+    if(waiting)pause();
     return new Promise<PeerResult>((resolve,reject)=> {
       const abort = () => { replies.delete(requestId); reject(new UserError('协作请求已停止。')); };
-      replies.set(requestId,{runId:turn.id,
+      replies.set(requestId,{runId:turn.id,waiting,
         resolve:value=>{turn.controller.signal.removeEventListener('abort',abort);replies.delete(requestId);resolve(value);},
         reject:error=>{turn.controller.signal.removeEventListener('abort',abort);replies.delete(requestId);reject(error);}});
       turn.controller.signal.addEventListener('abort',abort,{once:true});
@@ -40,7 +44,7 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
       if(message.kind==='agent_cancel'){if(active?.id===message.runId)active.controller.abort();return true;}
       if(message.kind==='peer_result'){
         const reply=replies.get(message.requestId);
-        if(reply?.runId===message.runId)message.result.ok?reply.resolve(message.result.value):reply.reject(new UserError(message.result.error));return true;
+        if(reply?.runId===message.runId){if(reply.waiting)resume();message.result.ok?reply.resolve(message.result.value):reply.reject(new UserError(message.result.error));}return true;
       }
       if(message.kind==='agent_open'){
         if(opening || session || closing){post({kind:'agent_error',runId:null,error:'Agent 已绑定。'});return true;}
@@ -52,15 +56,15 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
       }
       if(!session || active || closing){post({kind:'agent_error',runId:message.runId,error:'Agent 尚未就绪或正在处理消息。'});return true;}
       const controller=new AbortController();
-      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(timeoutMinutes*60000)]);
+      const signal=controller.signal;
       // Defer execution until active is installed: tools always bind to this exact turn.
       const done=Promise.resolve().then(async()=>{
         try { const result=await session!.run({text:message.text,signal,onEvent:event=>post({kind:'agent_event',runId:message.runId,event})});
           post({kind:'agent_result',runId:message.runId,text:result.text});
         } catch(error){post({kind:'agent_error',runId:message.runId,error:signal.aborted?'请求已停止或超时。':error instanceof UserError?error.message:'模型请求失败，请检查认证、额度与模型可用性。'});}
-        finally { for(const [id,reply]of replies)if(reply.runId===message.runId){reply.reject(new UserError('本次请求已结束。'));replies.delete(id);}active=null; }
+        finally { pause(); for(const [id,reply]of replies)if(reply.runId===message.runId){reply.reject(new UserError('本次请求已结束。'));replies.delete(id);}active=null; }
       });
-      active={id:message.runId,controller,done};
+      active={id:message.runId,controller,done,timer:null};resume();
       return true;
     },
   };

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 import { z } from 'zod';
-import { projectId, UserError } from '../domain.ts';
+import { projectId, UserError, userAnswerSchema } from '../domain.ts';
 import { Store } from '../store.ts';
 import { Workbench } from '../workbench.ts';
 import { PiHost } from '../pi-host.ts';
@@ -93,8 +93,20 @@ async function registerHandlers() {
     const run=lead!.sendMessage({...input,id:projectId.parse(input.id)});return {runId:run.id};
   });
   register('agents:cancel',agentInput,input=>{lead!.cancel(projectId.parse(input.id),input.agentId);return {stopping:true};});
+  register('agents:pause',agentInput,input=>lead!.pauseAgent(projectId.parse(input.id),input.agentId));
+  register('agents:intervene',agentInput.extend({text:z.string().trim().min(1).max(4000)}),input=>{
+    const run=lead!.intervene({...input,id:projectId.parse(input.id)});return {runId:run.id};
+  });
+  register('plans:respond',agentInput.extend({planId:z.uuid(),revision:z.number().int().min(1),accepted:z.boolean()}),input=>{
+    lead!.respondToPlan({...input,id:projectId.parse(input.id)});
+  });
+  register('requests:respond',agentInput.extend({requestId:z.uuid(),answer:userAnswerSchema}),input=>{
+    lead!.respondToRequest({...input,id:projectId.parse(input.id)});
+  });
   register('events:get', z.object({ id: z.uuid(), after: z.number().int().min(0) }).strict(), input =>
     lead!.events(projectId.parse(input.id), input.after));
+  register('screenshots:get',agentInput.extend({eventId:z.number().int().positive(),path:z.string().min(1).max(1000)}),input=>
+    lead!.readScreenshot({...input,id:projectId.parse(input.id)}));
 }
 
 async function loadAppResource(request: Request): Promise<Response> {

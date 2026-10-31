@@ -29,6 +29,8 @@ test('平级 Agent 保存独立消息/请求，跨项目拒绝，重开保留身
     assert.equal(store.agents.list(project.id).length, 2);
     assert.equal(store.agents.messages(project.id, a.id)[1]?.text, '回复');
     assert.equal(store.agents.runs(project.id, a.id)[0]?.status, 'succeeded');
+    assert.equal(store.agents.latestRun(project.id, a.id)?.result, '回复');
+    assert.equal(store.agents.latestRun(project.id, b.id), null);
     assert.equal(store.agents.get(project.id, a.id).status, 'exited');
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
 });

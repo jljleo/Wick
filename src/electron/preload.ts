@@ -3,7 +3,8 @@ import type { GoalLeadApi, BridgeResult } from './contract.ts';
 
 type Channel =
   | 'projects:list' | 'project:get' | 'project:choose' | 'project:add' | 'project:delete'
-  | 'agents:create' | 'agents:start' | 'agents:exit' | 'agents:detail' | 'agents:send' | 'agents:cancel' | 'events:get'
+  | 'agents:create' | 'agents:start' | 'agents:exit' | 'agents:detail' | 'agents:send' | 'agents:cancel' | 'agents:pause' | 'agents:intervene'
+  | 'plans:respond' | 'requests:respond' | 'events:get' | 'screenshots:get'
   | 'agent:get' | 'agent:model' | 'providers:refresh' | 'providers:connect' | 'providers:reply' | 'providers:cancel' | 'providers:open' | 'providers:dismiss' | 'providers:disconnect';
 
 async function call<T>(channel: Channel, input?: unknown): Promise<T> {
@@ -25,7 +26,12 @@ const api: GoalLeadApi = {
   getAgentDetail: input => call('agents:detail', input),
   sendAgentMessage: input => call('agents:send', input),
   cancelAgentRun: input => call('agents:cancel', input),
+  pauseAgent: input => call('agents:pause', input),
+  interveneAgent: input => call('agents:intervene', input),
+  respondToPlan: input => call('plans:respond', input),
+  respondToRequest: input => call('requests:respond', input),
   getEvents: input => call('events:get', input),
+  getScreenshot: input => call('screenshots:get', input),
   getAgentState: () => call('agent:get'),
   selectModel: input => call('agent:model', input),
   refreshProviders: () => call('providers:refresh'),

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdir, realpath, stat } from 'node:fs/promises';
+import { copyFile, mkdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrowserExecutionResult, BrowserExecutor } from './worker-runtime.ts';
 
 const CDP_MARKER = /GOALLEAD_CDP_URL=(\S+)/;
@@ -100,7 +100,7 @@ export function createLocalBrowserExecutor(input: { workspace: string; command: 
         child.once('close', exitCode => {
           const outcome = timedOut ? 'timed_out' : controller.signal.aborted ? 'cancelled' : stdinFailed || exitCode !== 0 ? 'failed' : 'completed';
           const code = outcome === 'completed' || outcome === 'failed' ? exitCode : null;
-          void screenshots(workspace, stdout).then(paths => {
+          void screenshots(workspace, stdout, request.executionId).then(paths => {
             if (paths.length > 4) truncated = true;
             finish({ ...result(outcome, code, stdout, stderr, truncated), screenshots: paths.slice(0, 4) });
           }).catch(error => finish(result('unavailable', null, stdout, stderr, truncated, error instanceof Error ? error.message : '截图读取失败。')));
@@ -154,7 +154,7 @@ async function stopDaemon(command: string, args: string[], env: NodeJS.ProcessEn
   clearTimeout(timer);
 }
 
-async function screenshots(workspace: string, stdout: string) {
+async function screenshots(workspace: string, stdout: string, executionId: string) {
   const paths: string[] = [];
   for (const line of stdout.split(/\r?\n/)) {
     const source = line.trim();
@@ -164,7 +164,11 @@ async function screenshots(workspace: string, stdout: string) {
       if (!(await stat(canonical)).isFile()) continue;
       const path = relative(workspace, canonical);
       if (!path || path === '..' || path.startsWith('../') || path.startsWith('..\\') || isAbsolute(path)) continue;
-      paths.push(path.replaceAll('\\', '/'));
+      const evidence = join('evidence', executionId, path).replaceAll('\\', '/');
+      const destination = join(workspace, evidence);
+      await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+      await copyFile(canonical, destination);
+      paths.push(evidence);
     } catch { /* Nonexistent or inaccessible output paths are not worker artifacts. */ }
   }
   return [...new Set(paths)];

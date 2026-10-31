@@ -43,8 +43,9 @@ test('受控 Pi 工具回放驱动真实本地 Browser Use 并返回截图事件
     assert.deepEqual(browserEvents.map(event => event.browser?.phase), ['started', 'finished']);
     assert.equal(browserEvents[0]!.browser?.executionId, browserEvents[1]!.browser?.executionId);
     assert.equal(browserEvents[1]!.browser?.outcome, 'completed', toolContext);
-    assert.deepEqual(browserEvents[1]!.browser?.screenshots, ['shot.png']);
-    assert.ok((await stat(join(workspace, 'shot.png'))).size > 0);
+    const screenshot = browserEvents[1]!.browser!.screenshots[0]!;
+    assert.equal(screenshot, `evidence/${browserEvents[1]!.browser!.executionId}/shot.png`);
+    assert.ok((await stat(join(workspace, screenshot))).size > 0);
     const digest = createHash('sha256').update(`${await realpath(workspace)}\0integration`).digest('hex').slice(0, 20);
     runtimeDirectory = join('/tmp', `gw-${digest}`);
     daemonPid = Number(await readFile(join(runtimeDirectory, 'bu.pid'), 'utf8'));

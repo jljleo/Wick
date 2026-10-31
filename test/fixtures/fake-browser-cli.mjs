@@ -16,6 +16,10 @@ else if (code === 'screenshot') {
   const file = join(workspace, 'shot.png');
   writeFileSync(file, 'synthetic image');
   console.log(file);
+} else if (code.startsWith('screenshot:')) {
+  const file = join(workspace, 'shot.png');
+  writeFileSync(file, code.slice('screenshot:'.length));
+  console.log(file);
 }
 else if (code === 'outside') console.log('/tmp/outside.png');
 else if (code === 'env') console.log(JSON.stringify({ secret: process.env.GOALLEAD_TEST_SECRET ?? null, telemetry: process.env.ANONYMIZED_TELEMETRY, session: process.env.BU_NAME }));
