@@ -86,7 +86,7 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
   }
   function questionFields(question, index) {
     const options = question.options;
-    return `<fieldset data-question-id="${escape(question.id)}"><legend>${escape(question.prompt)} <span class="request-required">${question.required ? '必答' : '可选'}${options.length ? ' · 单选' : ''}</span></legend>${question.description ? `<p class="request-description">${escape(question.description)}</p>` : ''}${answerEditor(question, `request-question-${index}`)}</fieldset>`;
+    return `<fieldset data-question-id="${escape(question.id)}"><legend>${escape(question.prompt)} <span class="request-required">${question.required ? '待明确' : '可补充'}${options.length ? ' · 单选' : ''}</span></legend>${question.description ? `<p class="request-description">${escape(question.description)}</p>` : ''}${answerEditor(question, `request-question-${index}`)}</fieldset>`;
   }
   function requestAnswer(request, saved) {
     if (request.kind !== 'questions') return saved;
@@ -114,7 +114,7 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
       if (request) {
         content = `<p class="request-prompt text-block">${escape(request.prompt)}</p>`;
         if (request.kind === 'input') content += '<label for="request-input">你的回答</label><textarea id="request-input" maxlength="4000" rows="4"></textarea>';
-        else if (request.kind === 'questions') content += request.questions.toSorted((a, b) => Number(b.options.length > 0) - Number(a.options.length > 0)).map(questionFields).join('');
+        else if (request.kind === 'questions') content += '<p class="request-description">可先回答一部分，也可以说明还没想好。</p>' + request.questions.map(questionFields).join('');
         else if (request.kind === 'choice') content += answerEditor(request, 'request-input');
         controls = request.kind === 'confirmation' ? '<button class="button" type="button" data-request-confirm="false">拒绝</button><button class="button primary" type="button" data-request-confirm="true">确认</button>' : '<button id="request-submit" class="button primary" type="submit">提交回答</button>';
       } else {
@@ -139,7 +139,7 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
     const submit = $('#request-content').querySelector('#request-submit');
     const request = task.pendingRequest, answer = answers.get(key);
     if (submit) submit.disabled = busy || (request.kind === 'questions'
-      ? request.questions.some(question => question.required && !answer?.answers?.some(item => item.questionId === question.id && (item.optionId || item.text?.trim())))
+      ? !answer?.answers?.some(item => item.optionId || item.text?.trim())
       : !answer?.optionId && !answer?.text?.trim());
   }
   $('#request-content').addEventListener('input', event => {

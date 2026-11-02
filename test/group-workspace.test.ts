@@ -7,13 +7,82 @@ import { Workbench } from '../src/workbench.ts';
 import { FakeRuntime, fixture, settings, tick } from './agent-fixture.ts';
 import { userRequestSchema, userRequestInputSchema } from '../src/domain.ts';
 
-test('BUG-0031：新开放题须解释不能枚举的原因，旧持久化请求仍可读取', () => {
+test('开放题无需选择理由，旧持久化请求和可选 inputReason 仍可读取', () => {
   const question = { id: 'topic', prompt: '资料主题？', required: true, options: [] };
   const request = { kind: 'questions', prompt: '确认资料范围', questions: [question] };
-  assert.equal(userRequestInputSchema.safeParse(request).success, false);
+  assert.equal(userRequestInputSchema.safeParse(request).success, true);
   assert.equal(userRequestInputSchema.safeParse({ ...request, questions: [{ ...question, inputReason: '   ' }] }).success, false);
   assert.equal(userRequestInputSchema.safeParse({ ...request, questions: [{ ...question, inputReason: '具体主题只能由用户提供' }] }).success, true);
   assert.equal(userRequestSchema.safeParse({ ...request, requestId: randomUUID() }).success, true, '不能使原有零选项待办失效');
+});
+
+test('多轮澄清保持同一任务，部分回答后生成新待办，过期回答不消费下一轮', async () => {
+  const requests = [
+    userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '先说说你要比较什么？' }),
+    userRequestSchema.parse({ requestId: randomUUID(), kind: 'questions', prompt: '已知比较耳机，继续明确用途与预算', questions: [
+      { id: 'use', prompt: '主要场景？', required: true, options: [{ id: 'commute', label: '通勤' }, { id: 'office', label: '办公' }] },
+      { id: 'budget', prompt: '预算？没想好也可以说明', required: true },
+    ] }),
+  ];
+  const received: unknown[] = [];
+  const plan = { planId: randomUUID(), revision: 1, change: 'initial' as const, phase: 'proposed' as const,
+    summary: '按已确认用途制定耳机对比方案', details: '通勤耳机，预算尚未确定，先比较不同价位供选择，不访问网页。', reason: '先澄清再给方案', basis: '两轮人工回答' };
+  const runtime = new FakeRuntime(async turn => {
+    if (turn.text === '另一任务') return { text: '另一任务已完成' };
+    for (const request of requests) received.push(await turn.onPeerAction({ kind: 'user_input', request }));
+    const result = await turn.onPeerAction({ kind: 'plan', plan });
+    assert.equal(result.kind === 'plan' && result.accepted, false);
+    return { text: '方案未确认，继续讨论' };
+  });
+  const f = await fixture(runtime);
+  const pending = () => f.lead.inspect(f.project.id).tasks.find(task => task.id === f.agent.id);
+  try {
+    f.lead.sendMessage({ id: f.project.id, agentId: f.agent.id, text: '帮我理清楚对比需求' }); await tick();
+    const other = f.lead.createAgent({ id: f.project.id, title: '独立任务' });
+    f.lead.sendMessage({ id: f.project.id, agentId: other.id, text: '另一任务' }); await tick();
+    assert.equal(pending()?.pendingRequest?.requestId, requests[0]!.requestId);
+    const base = { id: f.project.id, agentId: f.agent.id };
+    f.lead.respondToRequest({ ...base, requestId: requests[0]!.requestId, answer: { text: '比较耳机，其他还没想好' } }); await tick();
+    assert.equal(pending()?.pendingRequest?.requestId, requests[1]!.requestId);
+    assert.throws(() => f.lead.respondToRequest({ ...base, requestId: requests[0]!.requestId, answer: { text: '迟到' } }), /失效|不存在|过期|等待/);
+    assert.equal(pending()?.pendingRequest?.requestId, requests[1]!.requestId);
+    f.lead.respondToRequest({ ...base, requestId: requests[1]!.requestId, answer: { answers: [{ questionId: 'use', optionId: 'commute' }] } }); await tick();
+    assert.equal(pending()?.pendingPlan?.planId, plan.planId); assert.equal(pending()?.pendingRequest, null);
+    f.lead.respondToPlan({ ...base, planId: plan.planId, revision: 1, accepted: false }); await tick();
+    assert.equal(received.length, 2);
+    assert.equal(runtime.opens.filter(input => input.agentId === f.agent.id).length, 1, '澄清不能另开 Agent');
+    const events = f.lead.events(f.project.id, 0).filter(event => event.agentId === f.agent.id);
+    assert.equal(events.filter(event => event.interaction?.phase === 'answered').length, 2);
+  } finally { await f.close(); }
+});
+
+test('BUG-0038：超过八轮人工澄清后仍可提交方案，后续自动调用仍有八次上限', async () => {
+  const runtime = new FakeRuntime(async turn => {
+    for (let index = 1; index <= 9; index++) {
+      await turn.onPeerAction({ kind: 'user_input', request: { requestId: randomUUID(), kind: 'input', options: [], prompt: `第${index}轮澄清` } });
+    }
+    await turn.onPeerAction({ kind: 'plan', plan: { planId: randomUUID(), revision: 1, change: 'initial', phase: 'proposed',
+      summary: '九轮后方案', details: '按最新确认目标执行', reason: '已明确', basis: '九轮回答' } });
+    for (let index = 0; index < 8; index++) await turn.onPeerAction({ kind: 'list' });
+    await assert.rejects(turn.onPeerAction({ kind: 'list' }), /8 次工具调用上限/);
+    return { text: '多轮完成且自动额度有效' };
+  });
+  const f = await fixture(runtime);
+  const task = () => f.lead.inspect(f.project.id).tasks[0]!;
+  try {
+    f.lead.sendMessage({ id: f.project.id, agentId: f.agent.id, text: '逐步明确需求' });
+    for (let index = 1; index <= 9; index++) {
+      await tick();
+      assert.equal(task().pendingRequest?.prompt, `第${index}轮澄清`);
+      f.lead.respondToRequest({ id: f.project.id, agentId: f.agent.id, requestId: task().pendingRequest!.requestId, answer: { text: `回答${index}` } });
+    }
+    await tick(); assert.equal(task().pendingPlan?.summary, '九轮后方案');
+    const plan = task().pendingPlan!;
+    f.lead.respondToPlan({ id: f.project.id, agentId: f.agent.id, planId: plan.planId, revision: plan.revision, accepted: false });
+    await f.lead.wait(f.agent.id);
+    assert.equal(task().latestRun?.status, 'succeeded');
+    assert.equal(f.lead.events(f.project.id, 0).filter(event => event.interaction?.phase === 'answered').length, 9);
+  } finally { await f.close(); }
 });
 
 test('动态问答只接受当前问题的有效答案，校验失败不消费待办', async () => {

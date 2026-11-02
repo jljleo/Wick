@@ -161,6 +161,7 @@ export class Workbench {
       this.#store.agents.event(waiting.projectId,waiting.agentId,runId,{kind:'status',text:'Agent 请求人工处理',exitCode:null,
         interaction:{requestId:waiting.request.requestId,phase:'requested',request:waiting.request,answer:null,reason:null}});
     return new Promise<PeerResult>((resolve,reject)=>{this.#waiting.set(key,{...waiting,runId,resolve,reject});trail.pause?.();})
+      .then(result=>{trail.budget.count=0;return result;})
       .finally(()=>{this.#waiting.delete(key);trail.resume?.();});
   }
   async #peer(id:ProjectId,agentId:string,raw:PeerAction,trail:Trail):Promise<PeerResult>{
@@ -212,10 +213,7 @@ export class Workbench {
         if(reply.optionId!==undefined&&!question.options.some(option=>option.id===reply.optionId))throw new UserError('请选择当前问题的有效选项。');
         replies.set(reply.questionId,reply);
       }
-      for(const question of request.questions){
-        const reply=replies.get(question.id);
-        if(question.required&&!reply?.optionId&&!reply?.text?.trim())throw new UserError(`请回答：${question.prompt}`);
-      }
+      if(!answer.answers.some(reply=>reply.optionId||reply.text?.trim()))throw new UserError('请至少选择或填写一项回答，也可以说明尚未确定。');
     }else{
       if(answer.answers!==undefined)throw new UserError('回答格式与当前请求不符。');
       if(request.kind==='confirmation'&&typeof answer.confirmed!=='boolean')throw new UserError('请选择确认或拒绝。');

@@ -155,7 +155,7 @@ async function main() {
     await scenario(size, 'dynamic-answer-list', async ({ run, wait, click, type, poll, capture, showTasks, win }) => {
       await run(`fixture.tasks[0].pendingRequest=${JSON.stringify({ ...questionsRequest, questions: [{ id: 'topic', prompt: '需要收集哪些资料？', required: true, options: [], placeholder: '填写具体主题、关键词或字段范围', inputReason: '具体主题只能由用户提供' }, { ...questionsRequest.questions[0], options: [...questionsRequest.questions[0].options, { id: 'archive', label: '其他公开资料', description: '公开行业报告与第三方研究。' }, { id: 'other', label: '其他', description: '请在最后补充具体范围' }] }, { id: 'format', prompt: '希望以什么形式交付？', required: true, options: [{ id: 'summary', label: '结构化摘要' }, { id: 'table', label: '表格清单' }, { id: 'raw', label: '原始资料与链接' }, { id: 'other', label: '其他' }] }] })}`); await poll(); await showTasks();
       await click(`#workspace-pending [data-task-id="${taskA}"]`);
-      assert.deepEqual(await run("[...document.querySelectorAll('[data-question-id]')].map(e=>e.dataset.questionId)"), ['scope','format','topic']);
+      assert.deepEqual(await run("[...document.querySelectorAll('[data-question-id]')].map(e=>e.dataset.questionId)"), ['topic','scope','format']);
       await type('[data-question-id="topic"] textarea', '降噪耳机公开价格');
       await click('[data-question-id="format"] [data-request-option][value="table"]');
       const textarea = '[data-question-id="scope"] textarea';
@@ -217,7 +217,7 @@ async function main() {
       assert.equal(await run("document.querySelector('#request-context .request-task-source').textContent"), '耳机价格对比', '不同标题须保留');
       await run('fixture.tasks[0].title=fixture.conversation[0].text'); await poll();
       assert.equal(await run("document.querySelectorAll('[data-question-id]').length"), 3);
-      assert.deepEqual(await run("[...document.querySelectorAll('[data-question-id]')].map(e=>e.dataset.questionId)"), ['scope','delivery','extra'], '选择题优先，开放题仍按身份回答');
+      assert.deepEqual(await run("[...document.querySelectorAll('[data-question-id]')].map(e=>e.dataset.questionId)"), ['delivery','scope','extra'], '按 Agent 给出的顺序呈现混合问题，答案按身份关联');
       assert.equal(await run("document.querySelectorAll('[data-question-id=scope] .request-other textarea').length"), 1);
       assert.equal(await run("document.querySelectorAll('[data-question-id=scope] input[type=radio]').length"), 2);
       assert.equal(await run("document.querySelectorAll('[data-request-option]:checked').length"), 0, '推荐项不得预选');
@@ -225,10 +225,10 @@ async function main() {
       assert.equal(await run("document.querySelector('#request-submit').disabled"), true);
       assert.equal(await run("(()=>{const r=document.querySelector('#request-submit').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()"), true, '长问答仍须能看见提交操作');
       await click('[data-question-id="scope"] [data-request-option][value="official"]');
-      assert.equal(await run("document.querySelector('#request-submit').disabled"), true, '所有必答项都需要回答');
+      assert.equal(await run("document.querySelector('#request-submit').disabled"), false, '只回答一题也可以继续澄清');
       await type('[data-question-id="scope"] textarea', '仅官方网站\n排除登录后内容');
       await type('[data-question-id="delivery"] textarea', '  \n ');
-      assert.equal(await run("document.querySelector('#request-submit').disabled"), true, '空白文本不满足必答');
+      assert.equal(await run("document.querySelector('#request-submit').disabled"), false, '其他题空白不阻塞已有有效回答');
       await type('[data-question-id="delivery"] textarea', ' 表格并附来源链接 ');
       await run("document.querySelector('[data-question-id=delivery] textarea').setSelectionRange(3,6)");
       await poll();
@@ -260,6 +260,21 @@ async function main() {
       await open(taskB); assert.equal(await run("document.querySelector('[data-question-id=audience] textarea').value"), '管理层');
       await click('#request-submit'); await wait("!document.querySelector('#task-request-dialog').open");
       assert.deepEqual(await run("fixture.calls.at(-1).input.answer"), { answers: [{ questionId: 'audience', text: '管理层' }] });
+    });
+
+    await scenario(size, 'partial-clarification', async ({ run, wait, click, type, poll, capture, showTasks }) => {
+      await run(`fixture.tasks[0].pendingRequest=${JSON.stringify({ ...questionsRequest, questions: questionsRequest.questions.map(q => ({ ...q, required: true })) })}`); await poll(); await showTasks();
+      await click(`#workspace-pending [data-task-id="${taskA}"]`);
+      assert.equal(await run("document.querySelector('#request-submit').disabled"), true, '全空不可提交');
+      await type('[data-question-id="scope"] textarea', '   ');
+      assert.equal(await run("document.querySelector('#request-submit').disabled"), true, '全空白不可提交');
+      await type('[data-question-id="scope"] textarea', '只看公开网页，其他还没想好，请继续帮我明确');
+      assert.equal(await run("document.querySelector('#request-submit').disabled"), false, '三题都标记关键时仍可只答一题');
+      assert.doesNotMatch(await run("document.querySelector('#request-content').textContent"), /必答/);
+      await capture('one-answer');
+      await run("localStorage.setItem('goallead-local-execution-v1','accepted')");
+      await click('#request-submit'); await wait("!document.querySelector('#task-request-dialog').open");
+      assert.deepEqual(await run("fixture.calls.at(-1).input.answer"), { answers: [{ questionId: 'scope', text: '只看公开网页，其他还没想好，请继续帮我明确' }] });
     });
 
     await scenario(size, 'dynamic-identity', async ({ run, wait, click, type, poll, capture, showTasks }) => {
