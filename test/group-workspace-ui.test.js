@@ -27,7 +27,7 @@ test('Task 9/10：真实 Electron 群聊、动态问答与执行授权在两档�
     const line = stdout.split('\n').find(value => value.startsWith('GROUP_WORKSPACE_UI_RESULT '));
     assert.ok(line, `UI fixture 未返回结果\n${stdout}\n${stderr}`);
     const results = JSON.parse(line.slice('GROUP_WORKSPACE_UI_RESULT '.length));
-    assert.equal(results.length, 16);
+    assert.equal(results.length, 18);
     assert.deepEqual([...new Set(results.map(item => [item.width, item.height].join('×')))], ['1500×960', '1024×720']);
     for (const result of results) await t.test(`${result.width}×${result.height} ${result.name}`, () => {
       assert.equal(result.error, undefined, result.error);

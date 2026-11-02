@@ -52,7 +52,7 @@ export function createTaskInteractionTools(emit: (event: AgentEvent) => void,
     }),
     defineTool({
       name: 'request_user_input', label: '请求用户处理',
-      description: '需要用户确认、选择或补充信息时必须调用，普通聊天提问不能代替待办。用 kind="questions" 按任务生成1–3个缺失问题。来源范围、交付方式等可选择的决策必须给2–5个相关预设答案；每题一份答案，用户选一项或在最后的其他中自行填写。预设答案为单选，不得声称可多选；多个要求可写在其他答案中。仅用户特有的主题、路径等无法合理枚举的值可无选项，必须填写 inputReason；不能把所有问题默认做成文本框，不能虚构业务选项。不重复询问已知信息；推荐须说明理由、不预选。单一确需自由输入的问题也可用 kind="input"，单项选择可用 choice，不用 input 规避选择要求。授权必须用 confirmation 明确请求同意或拒绝。工具等待实际回答后继续当前任务。',
+      description: '需要用户确认、选择或补充信息时必须调用，普通聊天提问不能代替待办。用 kind="questions" 按任务生成1–3个缺失问题，以选择为主；选项只给实质答案，不生成通用“其他/自定义”兜底项，界面统一提供末项填写入口。来源范围、交付方式等可选择的决策必须给2–5个相关预设答案；每题一份答案，用户选一项或在最后的其他中自行填写。预设答案为单选，不得声称可多选；多个要求可写在其他答案中。仅用户特有的主题、路径等无法合理枚举的值可无选项，必须填写 inputReason；不能把所有问题默认做成文本框，不能虚构业务选项。不重复询问已知信息；推荐须说明理由、不预选。单一确需自由输入的问题也可用 kind="input"，单项选择可用 choice，不用 input 规避选择要求。授权必须用 confirmation 明确请求同意或拒绝。工具等待实际回答后继续当前任务。',
       parameters: Type.Object({
         kind: Type.Union([Type.Literal('confirmation'), Type.Literal('choice'), Type.Literal('input'), Type.Literal('questions')]),
         prompt: Type.String({ minLength: 1, maxLength: 4000 }),

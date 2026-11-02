@@ -81,10 +81,12 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
   $('#workspace-tasks').addEventListener('click', visit);
   $('#workspace-messages').addEventListener('click', visit);
   function answerEditor(question, inputId) {
-    return `<div class="request-answer">${question.options.map((option, index) => `<label class="request-option-row"><input type="radio" name="${inputId}-answer" data-request-option value="${escape(option.id)}"><span class="request-option-number" aria-hidden="true">${index + 1}</span><span>${escape(option.label)}${option.recommended ? ' <span class="request-recommended">推荐</span>' : ''}${option.description ? `<small>${escape(option.description)}</small>` : ''}</span></label>`).join('')}<div class="request-other">${question.options.length ? `<span class="request-option-number" aria-hidden="true">${question.options.length + 1}</span>` : ''}<textarea id="${inputId}" aria-label="${question.options.length ? '其他答案' : '你的回答'}" data-question-text="${escape(question.id ?? '')}" maxlength="4000" rows="1" placeholder="${escape(question.options.length ? '其他答案，可自行填写' : question.placeholder ?? '填写你的答案')}"></textarea></div></div>`;
+    const options = question.options;
+    return `<div class="request-answer">${options.map((option, index) => `<label class="request-option-row"><input type="radio" name="${inputId}-answer" data-request-option value="${escape(option.id)}"><span class="request-option-number" aria-hidden="true">${index + 1}</span><span>${escape(option.label)}${option.recommended ? ' <span class="request-recommended">推荐</span>' : ''}${option.description ? `<small>${escape(option.description)}</small>` : ''}</span></label>`).join('')}<div class="request-other"><textarea id="${inputId}" aria-label="${options.length ? '自行填写答案' : '你的回答'}" data-question-text="${escape(question.id ?? '')}" maxlength="4000" rows="1" placeholder="${escape(options.length ? '或自行填写答案' : question.placeholder ?? '填写你的答案')}"></textarea></div></div>`;
   }
   function questionFields(question, index) {
-    return `<fieldset data-question-id="${escape(question.id)}"><legend>${escape(question.prompt)} <span class="request-required">${question.required ? '必答' : '可选'}${question.options.length ? ' · 单选' : ''}</span></legend>${question.description ? `<p class="request-description">${escape(question.description)}</p>` : ''}${answerEditor(question, `request-question-${index}`)}</fieldset>`;
+    const options = question.options;
+    return `<fieldset data-question-id="${escape(question.id)}"><legend>${escape(question.prompt)} <span class="request-required">${question.required ? '必答' : '可选'}${options.length ? ' · 单选' : ''}</span></legend>${question.description ? `<p class="request-description">${escape(question.description)}</p>` : ''}${answerEditor(question, `request-question-${index}`)}</fieldset>`;
   }
   function requestAnswer(request, saved) {
     if (request.kind !== 'questions') return saved;
@@ -112,7 +114,7 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
       if (request) {
         content = `<p class="request-prompt text-block">${escape(request.prompt)}</p>`;
         if (request.kind === 'input') content += '<label for="request-input">你的回答</label><textarea id="request-input" maxlength="4000" rows="4"></textarea>';
-        else if (request.kind === 'questions') content += request.questions.map(questionFields).join('');
+        else if (request.kind === 'questions') content += request.questions.toSorted((a, b) => Number(b.options.length > 0) - Number(a.options.length > 0)).map(questionFields).join('');
         else if (request.kind === 'choice') content += answerEditor(request, 'request-input');
         controls = request.kind === 'confirmation' ? '<button class="button" type="button" data-request-confirm="false">拒绝</button><button class="button primary" type="button" data-request-confirm="true">确认</button>' : '<button id="request-submit" class="button primary" type="submit">提交回答</button>';
       } else {

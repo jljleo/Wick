@@ -48,6 +48,7 @@ body {
   line-height: 1.6;
 }
 button, input, textarea, select { font: inherit; }
+textarea { resize: none; field-sizing: content; }
 button, a { -webkit-tap-highlight-color: transparent; }
 button { cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
 button:disabled { cursor: not-allowed; opacity: .5; }
@@ -751,7 +752,7 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 .agent-chat-messages .message { margin-bottom: 10px; }
 .agent-chat-error { margin: 0; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
 .agent-chat-form { display: flex; align-items: flex-end; gap: 8px; }
-.agent-chat-form textarea { flex: 1; min-width: 0; min-height: 64px; max-height: 160px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--white); color: var(--ink); font-size: 14px; line-height: 1.6; resize: vertical; }
+.agent-chat-form textarea { flex: 1; min-width: 0; min-height: 64px; max-height: 160px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--white); color: var(--ink); font-size: 14px; line-height: 1.6; }
 .agent-chat-form .button { flex-shrink: 0; min-width: 56px; }
 
 /* 底部消息入口：同一个容器由圆形变为消息框。菜单可以越出容器。 */
@@ -907,7 +908,7 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 .workspace-permission p { font-size: 14px; line-height: 1.8; }
 #request-form h3 { margin: 0 0 16px; font-size: 16px; overflow-wrap: anywhere; }
 #request-form label { display: block; margin-bottom: 8px; }
-#request-form textarea { display: block; width: 100%; padding: 12px; margin-bottom: 16px; resize: vertical; border: 1px solid var(--line-strong); border-radius: var(--r-sm); font: inherit; line-height: 1.6; }
+#request-form textarea { display: block; width: 100%; max-height: 160px; overflow-y: auto; padding: 12px; margin-bottom: 16px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); font: inherit; line-height: 1.6; }
 #request-form fieldset { margin: 0 0 28px; padding: 0; border: 0; min-width: 0; }
 #request-form legend { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
 #request-form [data-question-id] legend { color: var(--ink); font-size: 14px; font-weight: 600; line-height: 1.6; overflow-wrap: anywhere; }
@@ -921,8 +922,9 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 .request-option-row:has(input:checked) .request-option-number { color: var(--white); border-color: var(--accent); background: var(--accent); }
 .request-option-row:has(input:focus-visible), .request-other:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
 .request-option-row small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.6; }
-.request-other { display: flex; align-items: flex-start; gap: 12px; padding: 12px; margin-top: 8px; border-top: 1px solid var(--line); border-radius: var(--r-sm); }
-#request-form .request-other textarea { min-width: 0; min-height: 44px; border: 0; border-radius: 0; padding: 0; margin: 0; background: transparent; }
+.request-answer:has(.request-option-row) .request-other { padding-left: 48px; }
+.request-other { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; border-radius: var(--r-sm); }
+#request-form .request-other textarea { min-width: 0; min-height: 24px; border: 0; border-radius: 0; padding: 0; margin: 0; background: transparent; }
 #request-form .request-other textarea:focus { outline: none; box-shadow: none; }
 .request-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 #request-error { color: var(--danger); margin: 0; padding: 0 28px 16px; }
