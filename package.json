@@ -9,6 +9,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
+    "postinstall": "node scripts/install-oauth-page.mjs",
     "build": "node scripts/build.mjs",
     "start": "npm run build && electron .",
     "dev": "npm start",
