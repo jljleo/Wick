@@ -3,7 +3,7 @@ import type { GoalLeadApi, BridgeResult } from './contract.ts';
 
 type Channel =
   | 'projects:list' | 'project:get' | 'project:choose' | 'project:add' | 'project:delete'
-  | 'agents:create' | 'agents:start' | 'agents:exit' | 'agents:detail' | 'agents:send' | 'agents:cancel' | 'agents:pause' | 'agents:intervene'
+  | 'agents:create' | 'agents:start' | 'agents:exit' | 'agents:delete' | 'agents:detail' | 'agents:send' | 'agents:cancel' | 'agents:pause' | 'agents:intervene'
   | 'plans:respond' | 'requests:respond' | 'events:get' | 'screenshots:get'
   | 'agent:get' | 'agent:model' | 'providers:refresh' | 'providers:connect' | 'providers:reply' | 'providers:cancel' | 'providers:open' | 'providers:dismiss' | 'providers:disconnect';
 
@@ -23,6 +23,7 @@ const api: GoalLeadApi = {
   createAgent: input => call('agents:create', input),
   startAgent: input => call('agents:start', input),
   exitAgent: input => call('agents:exit', input),
+  deleteAgent: input => call('agents:delete', input),
   getAgentDetail: input => call('agents:detail', input),
   sendAgentMessage: input => call('agents:send', input),
   cancelAgentRun: input => call('agents:cancel', input),

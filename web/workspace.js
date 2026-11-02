@@ -3,13 +3,39 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
   if (root?.dataset.workspace !== 'group') return null;
   let page = 'chat', target = null, returnFocus = null, requestSignature = '', project = null;
   let permission = null;
-  const answers = new Map(), sending = new Set();
+  const answers = new Map(), sending = new Set(), submitted = new Map();
   const dialog = $('#task-request-dialog');
   const consent = $('#local-execution-dialog');
   const consentKey = 'goallead-local-execution-v1';
   const keyFor = (id, task) => `${id}/${task.id}/${task.pendingRequest?.requestId ?? `${task.pendingPlan?.planId}:${task.pendingPlan?.revision}`}`;
   const waiting = task => !!(task.pendingRequest || task.pendingPlan);
   const executing = task => !waiting(task) && ['starting', 'running', 'stopping'].includes(task.status);
+  const taskKey = (id, task) => `${id}/${task.id}`;
+  function rememberResponse(id, task, answer, accepted) {
+    const entries = [];
+    if (task.pendingRequest?.kind === 'questions') {
+      for (const question of task.pendingRequest.questions) {
+        const reply = answer?.answers?.find(item => item.questionId === question.id);
+        if (!reply) continue;
+        const option = question.options.find(item => item.id === reply.optionId);
+        const value = option?.label ?? reply.text?.trim();
+        if (value) entries.push({ prompt: question.prompt, answer: value });
+      }
+    } else if (task.pendingRequest) {
+      const request = task.pendingRequest;
+      const option = request.options?.find?.(item => item.id === answer?.optionId);
+      const value = request.kind === 'confirmation'
+        ? (answer?.confirmed ? '确认' : '拒绝')
+        : option?.label ?? answer?.text?.trim();
+      if (value) entries.push({ prompt: request.prompt, answer: value });
+    } else if (task.pendingPlan) {
+      entries.push({ prompt: task.pendingPlan.summary, answer: accepted ? '已确认方案' : '已拒绝方案' });
+    }
+    if (!entries.length) return;
+    const key = taskKey(id, task);
+    submitted.set(key, [...(submitted.get(key) ?? []), ...entries].slice(-10));
+  }
+
   function state(task) {
     if (waiting(task)) return '等待你';
     if (executing(task)) return task.status === 'stopping' ? '停止中' : '运行中';
@@ -96,18 +122,41 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
       return answer?.text?.trim() ? [{ questionId: question.id, text: answer.text.trim() }] : [];
     }) };
   }
+  function renderContext(detail, task) {
+    const messages = (detail.conversation ?? []).filter(message => message.taskId === task.id);
+    const requirement = messages.find(message => message.role === 'user');
+    const recent = messages.filter(message => message !== requirement).slice(-3);
+    const history = submitted.get(taskKey(detail.id, task)) ?? [];
+    const title = task.title.trim() === requirement?.text.trim() ? '' : `<p class="request-task-source">${escape(task.title)}</p>`;
+    const requirementHtml = requirement
+      ? `<section><h3>你的要求</h3><div class="text-block">${format(requirement.text)}</div></section>`
+      : '<p class="workspace-none">暂无任务对话记录</p>';
+    const progressHtml = `<section><h3>当前进度</h3><div class="request-progress"><strong>${escape(state(task))}</strong><span>${escape(task.action || '等待状态更新')}</span></div></section>`;
+    const historyHtml = history.length ? `<section><h3>本轮澄清</h3><div class="request-history">${history.map(item => `<article class="request-history-item"><span class="request-message-role">Agent 问</span><div class="request-history-question">${escape(item.prompt)}</div><span class="request-message-role">你的回答</span><div class="text-block request-history-answer">${format(item.answer)}</div></article>`).join('')}</div></section>` : '';
+    const recentHtml = recent.length ? `<section><h3>最近消息</h3>${recent.map(message => `<article><span class="request-message-role">${({ user: '你', assistant: 'Agent', system: '系统' })[message.role]}</span><div class="text-block">${format(message.text)}</div></article>`).join('')}</section>` : '';
+    const context = $('#request-context');
+    const scrollTop = context.scrollTop;
+    updateList(context, `${title}${requirementHtml}${progressHtml}${historyHtml}${recentHtml}`);
+    context.scrollTop = scrollTop;
+  }
   function renderRequest() {
     if (!target) return;
     const detail = current();
     const task = detail?.id === target.projectId ? detail.tasks?.find(item => item.id === target.taskId) : null;
-    if (!task || !waiting(task)) { if (dialog.open) closeRequest(); return; }
+    if (!task) { if (dialog.open) closeRequest(); return; }
+    renderContext(detail, task);
+    if (!waiting(task)) {
+      if (!executing(task)) { if (dialog.open) closeRequest(); return; }
+      const signature = JSON.stringify(['continuing', detail.id, task.id, task.status, task.action]);
+      if (signature !== requestSignature) {
+        $('#request-content').innerHTML = '<div class="request-fields request-continuing" data-request-continuing><div class="request-continuing-status"><span class="request-continuing-dot" aria-hidden="true"></span><div><h3>Agent 正在继续处理</h3><p>已收到你的回答。后续如果还需要确认，会直接在这个窗口继续提问。</p></div></div></div><div class="request-footer"><button class="button" type="button" data-request-later>稍后查看</button></div>';
+        $('#request-error').textContent = ''; $('#request-error').hidden = true;
+        requestSignature = signature;
+      }
+      return;
+    }
     const key = keyFor(detail.id, task);
     const signature = JSON.stringify([key, task.pendingRequest, task.pendingPlan]);
-    const messages = (detail.conversation ?? []).filter(message => message.taskId === task.id);
-    const requirement = messages.find(message => message.role === 'user');
-    const recent = messages.filter(message => message !== requirement).slice(-3);
-    const title = task.title.trim() === requirement?.text.trim() ? '' : `<p class="request-task-source">${escape(task.title)}</p>`;
-    updateList($('#request-context'), `${title}${requirement ? `<section><h3>你的要求</h3><div class="text-block">${format(requirement.text)}</div></section>` : '<p class="workspace-none">暂无任务对话记录</p>'}${recent.length ? `<section><h3>最近消息</h3>${recent.map(message => `<article><span class="request-message-role">${({ user: '你', assistant: 'Agent', system: '系统' })[message.role]}</span><div class="text-block">${format(message.text)}</div></article>`).join('')}</section>` : ''}`);
     if (signature !== requestSignature) {
       const request = task.pendingRequest, plan = task.pendingPlan;
       let content, controls;
@@ -173,9 +222,8 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
       if (!latestTask || !waiting(latestTask) || keyFor(detail.id, latestTask) !== key) return;
       if (task.pendingRequest) await window.goallead.respondToRequest({ id: detail.id, agentId: task.id, requestId: task.pendingRequest.requestId, answer });
       else await window.goallead.respondToPlan({ id: detail.id, agentId: task.id, planId: task.pendingPlan.planId, revision: task.pendingPlan.revision, accepted });
+      rememberResponse(detail.id, task, answer, accepted);
       answers.delete(key);
-      const activeTask = current()?.id === detail.id ? current().tasks?.find(item => item.id === task.id) : null;
-      if (target?.projectId === detail.id && target.taskId === task.id && activeTask && keyFor(detail.id, activeTask) === key && dialog.open) closeRequest();
       await refresh();
     } catch (error) {
       const activeTask = current()?.id === detail.id ? current().tasks?.find(item => item.id === task.id) : null;

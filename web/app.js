@@ -287,7 +287,7 @@ function agentCard(agent) {
   return `<header class="agent-card-header"><button type="button" class="agent-name" data-agent-action="message" title="${escape(agent.title)}">${escape(agent.title)}</button><span class="agent-status" data-state="${escape(agent.status)}">${statusLabels[agent.status] ?? escape(agent.status)}</span></header>
     <p class="agent-action">${escape(agent.action || '尚未启动')}</p>
     ${agent.error ? `<p class="agent-error" role="status">${escape(agent.error)}</p>` : ''}
-    <footer class="agent-card-footer"><button type="button" class="text-button" data-agent-action="history">消息记录</button>${agent.status === 'running' ? '<button type="button" class="text-button" data-agent-action="cancel">停止本次请求</button>' : ''}</footer>
+    <footer class="agent-card-footer"><button type="button" class="text-button" data-agent-action="history">消息记录</button>${agent.status === 'running' ? '<button type="button" class="text-button" data-agent-action="cancel">停止本次请求</button>' : ''}<button type="button" class="text-button danger-text" data-agent-action="delete" ${active || changing ? 'disabled title="请先停止请求并退出 Agent 进程"' : ''}>删除任务</button></footer>
     <details class="agent-execution"><summary>执行详情</summary><div class="agent-execution-content"><div class="agent-model" title="${escape(model.provider)} / ${escape(model.model)}">模型：${escape(model.model)} <span>· ${escape(thinkingLabels[model.thinkingLevel] ?? model.thinkingLevel)}</span></div>${agent.pid || agent.exitReason ? `<div class="agent-process">${agent.pid ? `<span>PID ${agent.pid}</span>` : `<span>${exitLabels[agent.exitReason]}</span>`}</div>` : ''}<button type="button" class="text-button" data-agent-action="${active ? 'exit' : 'start'}" ${changing ? 'disabled' : ''}>${active ? '退出进程' : '启动进程'}</button></div></details>
     ${agentConversation(agent)}`;
 }
@@ -395,6 +395,36 @@ $('#agent-grid').addEventListener('click', async event => {
   }
   if (action === 'history') {
     openMessageHistory(current.id, id, button); await refresh();
+    return;
+  }
+  if (action === 'delete') {
+    const agent = current.agents.find(item => item.id === id);
+    if (!agent || !confirm(`删除任务「${agent.title}」及其聊天、执行轮次和事件记录？项目源码不会删除，操作无法撤销。`)) return;
+    const projectId = current.id;
+    const cardIndex = [...$('#agent-grid').children].findIndex(card => card.dataset.agentId === id);
+    let deleted = false;
+    pendingActions.add(id); render();
+    try {
+      await window.goallead.deleteAgent({ id: projectId, agentId: id });
+      const newGoalDraft = drafts.get(draftKey(projectId));
+      if (newGoalDraft?.agentId === id) delete newGoalDraft.agentId;
+      const key = agentConversationKey(projectId, id);
+      agentChatLoadVersions.set(key, (agentChatLoadVersions.get(key) ?? 0) + 1);
+      for (const map of [drafts, agentChatDetails, agentChatErrors]) map.delete(key);
+      for (const set of [openAgentChats, loadingAgentChats, agentChatLoadErrors, forceAgentChatLatest, pendingAgentSends]) set.delete(key);
+      streams.delete(id);
+      if (historyTarget?.projectId === projectId && historyTarget.agentId === id) {
+        historyTarget = null; historyVersion++; agentDetail = null;
+        if ($('#message-history').open) $('#message-history').close();
+      }
+      await refresh();
+      deleted = true;
+    } catch (error) { toast(error.message); }
+    finally { pendingActions.delete(id); render(); }
+    if (deleted && selected === projectId && !$('#agent-area').hidden && document.activeElement === document.body) {
+      const cards = [...$('#agent-grid').children];
+      (cards[Math.min(cardIndex, cards.length - 1)]?.querySelector('.agent-name') ?? $('#nav-cards')).focus({ preventScroll: true });
+    }
     return;
   }
   const project = current.id;

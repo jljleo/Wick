@@ -899,11 +899,25 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 #request-context section + section { margin-top: 32px; }
 #request-context article + article { margin-top: 20px; }
 .request-message-role { display: block; margin-bottom: 6px; color: var(--muted); font-size: 12px; }
+.request-progress { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--white); }
+.request-progress strong { font-size: 13px; font-weight: 600; }
+.request-progress span { color: var(--muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.request-history { display: grid; gap: 16px; }
+.request-history-item { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--white); }
+.request-history-question { margin-bottom: 10px; line-height: 1.6; overflow-wrap: anywhere; }
+.request-history-answer { margin-bottom: 0; }
+
 #request-form { display: flex; flex-direction: column; min-width: 0; min-height: 0; font-size: 14px; }
 #request-content { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .request-fields { flex: 1; min-height: 0; padding: 24px 28px 0; overflow: auto; }
 .request-footer { display: flex; justify-content: flex-end; gap: 8px; flex: 0 0 auto; padding: 16px 28px; border-top: 1px solid var(--line); }
 .request-prompt { margin: 0 0 28px; font-size: 14px; }
+.request-continuing { display: grid; place-items: center; padding-bottom: 24px; }
+.request-continuing-status { display: flex; align-items: flex-start; gap: 12px; width: min(520px, 100%); padding: 20px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--paper); }
+.request-continuing-status h3 { margin: 0 0 6px; font-size: 15px; }
+.request-continuing-status p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.request-continuing-dot { flex: 0 0 8px; width: 8px; height: 8px; margin-top: 7px; border-radius: 999px; background: var(--accent); }
+
 .workspace-permission h2 { margin: 0 0 16px; font-size: 18px; }
 .workspace-permission p { font-size: 14px; line-height: 1.8; }
 #request-form h3 { margin: 0 0 16px; font-size: 16px; overflow-wrap: anywhere; }

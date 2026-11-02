@@ -19,6 +19,7 @@ export interface GoalLeadApi {
   createAgent(input:{id:string;title:string;instructions?:string}):Promise<AgentView>;
   startAgent(input:{id:string;agentId:string}):Promise<AgentView>;
   exitAgent(input:{id:string;agentId:string}):Promise<void>;
+  deleteAgent(input:{id:string;agentId:string}):Promise<void>;
   getAgentDetail(input:{id:string;agentId:string}):Promise<{agent:AgentView;messages:AgentMessage[];runs:AgentTurn[]}>;
   sendAgentMessage(input:{id:string;agentId:string;text:string}):Promise<{runId:string}>;
   cancelAgentRun(input:{id:string;agentId:string}):Promise<{stopping:boolean}>;

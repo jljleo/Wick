@@ -8,6 +8,45 @@ import { Store } from '../src/store.ts';
 import { projectId,runId } from '../src/domain.ts';
 import { FakeRuntime,fixture,tick,waitForAbort } from './agent-fixture.ts';
 
+
+test('删除已退出任务会原子清理本任务记录，保留项目及其他任务', async () => {
+  const f=await fixture(new FakeRuntime(async turn=>{turn.onEvent({kind:'message',text:'可追溯事件',exitCode:null});return {text:'已完成'};}));
+  try {
+    const spare=f.lead.createAgent({id:f.project.id,title:'保留的任务'});
+    f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'待清理消息'});
+    await f.lead.wait(f.agent.id);
+    assert.throws(()=>f.lead.deleteAgent(f.project.id,f.agent.id),/退出|进程|正在/);
+    await f.lead.exitAgent(f.project.id,f.agent.id);
+    assert.ok(f.lead.events(f.project.id,0).some(e=>e.agentId===f.agent.id));
+    assert.ok(f.lead.inspect(f.project.id).conversation.some(m=>m.taskId===f.agent.id));
+    assert.throws(()=>f.lead.deleteAgent(projectId.parse(randomUUID()),spare.id),/找不到/);
+    f.lead.deleteAgent(f.project.id,f.agent.id);
+    assert.equal(f.lead.inspect(f.project.id).tasks.some(t=>t.id===f.agent.id),false);
+    assert.equal(f.lead.inspect(f.project.id).tasks.some(t=>t.id===spare.id),true);
+    assert.equal(f.lead.inspect(f.project.id).conversation.some(m=>m.taskId===f.agent.id),false);
+    assert.equal(f.lead.events(f.project.id,0).some(e=>e.agentId===f.agent.id),false);
+    assert.throws(()=>f.lead.detail(f.project.id,f.agent.id),/找不到/);
+    const reopened=new Store(f.db);
+    try {
+      assert.equal(reopened.agents.list(f.project.id).length,1);
+      assert.equal(reopened.agents.get(f.project.id,spare.id).id,spare.id);
+    } finally { reopened.close(); }
+  } finally { await f.close(); }
+});
+
+test('执行中与未确认的任务进程禁止删除，不能绕过执行门禁',async()=>{
+  const f=await fixture(new FakeRuntime(turn=>waitForAbort(turn.signal)));
+  try{
+    f.lead.sendMessage({id:f.project.id,agentId:f.agent.id,text:'执行中'});await tick();
+    assert.throws(()=>f.lead.deleteAgent(f.project.id,f.agent.id),/退出|停止|进程|运行/);
+    assert.ok(f.lead.inspect(f.project.id).tasks.some(t=>t.id===f.agent.id));
+    f.lead.cancel(f.project.id,f.agent.id);await f.lead.wait(f.agent.id);
+    assert.throws(()=>f.lead.deleteAgent(f.project.id,f.agent.id),/退出|进程/);
+    await f.lead.exitAgent(f.project.id,f.agent.id);
+    f.lead.deleteAgent(f.project.id,f.agent.id);
+    assert.equal(f.lead.inspect(f.project.id).tasks.length,0);
+  }finally{await f.close();}
+});
 test('同一 Agent 多轮复用进程、落库独立会话及事件，重开仍保留',async()=>{
  const f=await fixture(new FakeRuntime(async turn=>{turn.onEvent({kind:'message',text:'片段',exitCode:null});return {text:`回复：${turn.text}`};}));
  try{

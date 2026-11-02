@@ -73,6 +73,14 @@ export class Workbench {
     if(this.#store.agents.list(id).some(a=>this.#residents.has(a.id)||a.pid!==null))throw new UserError('请先退出项目中的 Agent，才能删除项目。',409);
     this.#unconfirmed();this.#store.deleteProject(id);
   }
+  deleteAgent(id: ProjectId, agentId: string) {
+    const agent = this.#store.agents.get(id, agentId);
+    if (this.#active.has(agentId) || [...this.#waiting.values()].some(request => request.agentId === agentId)
+      || this.#residents.has(agentId) || agent.pid !== null || ['starting','running','stopping','idle'].includes(agent.status)) {
+      throw new UserError('请先停止任务并退出 Agent 进程，才能删除任务。', 409);
+    }
+    this.#store.agents.delete(id, agentId);
+  }
   createAgent(input:{id:ProjectId;title:string;instructions?:string}){
     this.#unconfirmed();this.#store.get(input.id);
     if(this.#hasExecuting())throw new UserError('已有另一项任务正在执行，请等待或先暂停。',409);

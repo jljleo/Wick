@@ -89,6 +89,7 @@ async function registerHandlers() {
   register('agents:detail',agentInput,input=>lead!.detail(projectId.parse(input.id),input.agentId));
   register('agents:start',agentInput,input=>lead!.startAgent(projectId.parse(input.id),input.agentId));
   register('agents:exit',agentInput,input=>lead!.exitAgent(projectId.parse(input.id),input.agentId));
+  register('agents:delete',agentInput,input=>lead!.deleteAgent(projectId.parse(input.id),input.agentId));
   register('agents:send',agentInput.extend({text:z.string().trim().min(1).max(20000)}),input=>{
     const run=lead!.sendMessage({...input,id:projectId.parse(input.id)});return {runId:run.id};
   });

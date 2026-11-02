@@ -48,6 +48,17 @@ export class AgentRecords {
     if (updated.changes !== 1) throw new UserError('Agent 归属不符或已经删除。', 409);
     return value;
   }
+  delete(project: ProjectId, id: string) {
+    return this.#transaction(() => {
+      this.get(project, id);
+      const running = this.#db.prepare("SELECT 1 FROM agent_turns WHERE agent_id=? AND json_extract(data,'$.status')='running' LIMIT 1").get(id);
+      if (running) throw new UserError('任务仍有未结束的执行，无法删除。', 409);
+      this.#db.prepare('DELETE FROM agent_events WHERE project_id=? AND agent_id=?').run(project, id);
+      this.#db.prepare('DELETE FROM agent_messages WHERE agent_id=?').run(id);
+      this.#db.prepare('DELETE FROM agent_turns WHERE agent_id=?').run(id);
+      this.#db.prepare('DELETE FROM agents WHERE id=? AND project_id=?').run(id, project);
+    });
+  }
   messages(project: ProjectId, id: string): AgentMessage[] {
     this.get(project, id);
     return this.#db.prepare('SELECT data FROM agent_messages WHERE agent_id=? ORDER BY rowid DESC LIMIT 500').all(id)

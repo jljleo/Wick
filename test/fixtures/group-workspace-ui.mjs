@@ -56,6 +56,7 @@ getEvents:async()=>[],
 getAgentDetail:async({agentId})=>({agent:structuredClone(fixture.tasks.find(t=>t.id===agentId)),messages:[],runs:[]}),
 createAgent:async input=>{fixture.calls.push({method:'create',input:structuredClone(input)});const n=fixture.calls.filter(c=>c.method==='create').length;const id='99999999-9999-4999-8999-'+String(n).padStart(12,'0');const t={...structuredClone(fixture.tasks[0]||${JSON.stringify(task(taskA, 'new'))}),id,projectId:input.id,title:input.title,pendingRequest:null,pendingPlan:null};fixture.tasks.push(t);return structuredClone(t)},
 sendAgentMessage:async input=>{fixture.calls.push({method:'send',input:structuredClone(input)});if(fixture.failSend)throw new Error('合成首次发送失败');return {runId:'77777777-7777-4777-8777-777777777777'}},
+deleteAgent:async input=>{fixture.calls.push({method:'delete-agent',input:structuredClone(input)});const idx=fixture.tasks.findIndex(task=>task.id===input.agentId&&task.projectId===input.id);if(idx<0)throw new Error('找不到该任务');if(fixture.tasks[idx].pid!==null)throw new Error('请先退出 Agent 进程');fixture.tasks.splice(idx,1);fixture.conversation=fixture.conversation.filter(message=>message.taskId!==input.agentId);},
 respondToRequest:async input=>{fixture.calls.push({method:'request',input:structuredClone(input)});if(fixture.holdRequest)await new Promise(resolve=>fixture.releaseRequest=resolve);if(fixture.failRequest)throw new Error('合成人工响应失败');const task=fixture.tasks.find(t=>t.id===input.agentId);if(task.pendingRequest?.requestId===input.requestId)task.pendingRequest=null},
 respondToPlan:async input=>{fixture.calls.push({method:'plan',input:structuredClone(input)});fixture.tasks.find(t=>t.id===input.agentId).pendingPlan=null},
 refreshProviders:async()=>structuredClone(fixture.state),
@@ -255,11 +256,131 @@ async function main() {
       await click('#request-submit'); await wait("!document.querySelector('#request-error').hidden");
       await capture('failed');
       assert.equal(await run("document.querySelector('[data-question-id=delivery] textarea').value"), ' 表格并附来源链接 ');
-      await run('fixture.failRequest=false'); await click('#request-submit'); await wait("!document.querySelector('#task-request-dialog').open");
+      await run("fixture.failRequest=false;fixture.tasks[0].status='running';fixture.holdRequest=true"); await click('#request-submit');
+      await wait('!!fixture.releaseRequest');
+      await run(`fixture.tasks[0].pendingRequest=${JSON.stringify({ requestId: '12121212-1212-4121-8121-121212121212', kind: 'questions', prompt: '继续确认最后一个细节', options: [], questions: [{ id: 'deadline', prompt: '什么时候需要结果？', required: false, placeholder: '例如今天下午', options: [{ id: 'today', label: '今天' }, { id: 'week', label: '本周内' }] }] })}`); await poll();
+      await run('fixture.holdRequest=false;fixture.releaseRequest()'); await poll();
+      await wait("document.querySelector('#task-request-dialog').open && document.querySelector('[data-question-id=deadline]')");
       assert.deepEqual(await run("fixture.calls.at(-1).input"), { id: projectA, agentId: taskA, requestId: requestA, answer: { answers: [{ questionId: 'delivery', text: '表格并附来源链接' }, { questionId: 'scope', text: '仅官方网站\n排除登录后内容' }] } });
+      assert.match(await run("document.querySelector('#request-content').textContent"), /什么时候需要结果/);
+      assert.match(await run("document.querySelector('#request-context').textContent"), /本轮澄清[\s\S]*表格并附来源链接[\s\S]*仅官方网站/);
+      await capture('continuing');
+      await run("document.querySelector('#request-context').scrollTop=160");
+      const previousScroll = await run("document.querySelector('#request-context').scrollTop");
+      assert.ok(previousScroll > 0, '上下文需要具有可滚动内容');
+      await run("fixture.tasks[0].action='Agent 更新当前步骤'"); await poll();
+      assert.equal(await run("document.querySelector('#request-context').scrollTop"), previousScroll, '轮询更新左侧状态时保留阅读位置');
+      assert.equal(await run("document.querySelector('#task-request-dialog').open"), true, '下一轮问题沿用同一个人工处理窗口');
+      assert.match(await run("document.querySelector('#request-content').textContent"), /什么时候需要结果/);
+      assert.match(await run("document.querySelector('#request-context').textContent"), /表格并附来源链接/);
+      await capture('follow-up');
+      await click('#close-task-request'); await run("fixture.tasks[0].status='idle';fixture.tasks[0].pendingRequest=null");
       await open(taskB); assert.equal(await run("document.querySelector('[data-question-id=audience] textarea').value"), '管理层');
       await click('#request-submit'); await wait("!document.querySelector('#task-request-dialog').open");
       assert.deepEqual(await run("fixture.calls.at(-1).input.answer"), { answers: [{ questionId: 'audience', text: '管理层' }] });
+    });
+
+
+    await scenario(size, 'submitted-while-closed', async ({ run, wait, click, type, poll, capture, showTasks }) => {
+      await run("fixture.tasks[0].status='running';fixture.holdRequest=true;localStorage.setItem('goallead-local-execution-v1','accepted')");
+      await showTasks(); await click('#workspace-pending [data-task-id="' + taskA + '"]');
+      await type('#request-input', '先收集公开资料，之后再确认细节');
+      await click('#request-submit'); await wait('!!fixture.releaseRequest');
+      await click('[data-request-later]');
+      await wait("!document.querySelector('#task-request-dialog').open");
+      await run('new Promise(resolve=>setTimeout(resolve,40))');
+      await run("fixture.holdRequest=false;fixture.releaseRequest()"); await poll();
+      assert.deepEqual(await run("fixture.calls.at(-1).input.answer"), { text: '先收集公开资料，之后再确认细节' });
+      assert.equal(await run("document.querySelector('#task-request-dialog').open"), false, '主动关闭仍应保持关闭');
+      await run('fixture.tasks[0].pendingRequest=' + JSON.stringify({ requestId: requestB, kind: 'input', prompt: '下一轮需要确认什么？', options: [] })); await poll();
+      await showTasks(); await click('#workspace-pending [data-task-id="' + taskA + '"]');
+      assert.match(await run("document.querySelector('#request-content').textContent"), /下一轮需要确认什么/);
+      assert.match(await run("document.querySelector('#request-context').textContent"), /本轮澄清[\s\S]*先收集公开资料，之后再确认细节/, '后端成功但提交期间关闭窗口，已答内容仍应记录');
+      await capture('reopened-with-answer');
+    });
+
+    await scenario(size, 'continuing-before-next-question', async ({ run, wait, click, type, poll, capture, showTasks }) => {
+      await run("fixture.tasks[0].status='running';localStorage.setItem('goallead-local-execution-v1','accepted')");
+      await showTasks(); await click('#workspace-pending [data-task-id="' + taskA + '"]');
+      await type('#request-input', '先明确公开来源');
+      await click('#request-submit');
+      await wait("document.querySelector('#task-request-dialog').open && !!document.querySelector('[data-request-continuing]')");
+      assert.match(await run("document.querySelector('#request-content').textContent"), /Agent 正在继续处理/);
+      assert.match(await run("document.querySelector('#request-context').textContent"), /先明确公开来源/);
+      await capture('processing');
+      await poll();
+      assert.equal(await run("document.querySelector('#task-request-dialog').open"), true, '没有下一轮问题时也不可自动关窗');
+      assert.ok(await run("!!document.querySelector('[data-request-continuing]')"));
+      await run('fixture.tasks[0].pendingRequest=' + JSON.stringify({ requestId: requestB, kind: 'input', prompt: '继续明确时间范围', options: [] })); await poll();
+      assert.equal(await run("document.querySelector('#task-request-dialog').open"), true);
+      assert.match(await run("document.querySelector('#request-content').textContent"), /继续明确时间范围/);
+      await capture('next-question');
+      await run("fixture.tasks[0].status='idle';fixture.tasks[0].pendingRequest=null"); await poll();
+      assert.equal(await run("document.querySelector('#task-request-dialog').open"), false, '任务完成后窗口应自动结束');
+    });
+
+
+    await scenario(size, 'delete-task-card', async ({ run, wait, click, poll, capture }) => {
+      await run("fixture.tasks[0].pid=null;fixture.tasks[0].status='exited';fixture.tasks[1].status='running';fixture.confirmDeletes=false;window.confirm=text=>{fixture.confirmPrompt=text;return fixture.confirmDeletes};undefined");
+      await poll(); await click('#nav-cards');
+      const deleteA = '[data-agent-id="' + taskA + '"] [data-agent-action="delete"]';
+      const deleteB = '[data-agent-id="' + taskB + '"] [data-agent-action="delete"]';
+      assert.equal(await run('!!document.querySelector(' + JSON.stringify(deleteA) + ')'), true, '结束的任务卡片应提供删除入口');
+      assert.equal(await run('document.querySelector(' + JSON.stringify(deleteA) + ').disabled'), false);
+      assert.equal(await run('document.querySelector(' + JSON.stringify(deleteB) + ').disabled'), true, '活动任务不能删除');
+      await click(deleteA);
+      assert.equal(await run('fixture.tasks.length'), 2, '取消确认不得删除');
+      assert.equal(await run("fixture.calls.filter(c=>c.method==='delete-agent').length"), 0);
+      await run('fixture.confirmDeletes=true'); await click(deleteA);
+      await wait('fixture.tasks.length===1'); await poll();
+      assert.match(await run('fixture.confirmPrompt'), /消息|记录/);
+      assert.equal(await run("fixture.calls.filter(c=>c.method==='delete-agent').length"), 1);
+      assert.equal(await run('!!document.querySelector(' + JSON.stringify('[data-agent-id="' + taskA + '"]') + ')'), false);
+      assert.equal(await run('!!document.querySelector(' + JSON.stringify('[data-agent-id="' + taskB + '"]') + ')'), true);
+      assert.equal(await run('fixture.conversation.some(m=>m.taskId===' + JSON.stringify(taskA) + ')'), false);
+      await capture('deleted');
+    });
+
+
+    await scenario(size, 'delete-failed-new-task-then-recreate', async ({ run, wait, click, type, poll, capture }) => {
+      await run("localStorage.setItem('goallead-local-execution-v1','accepted');fixture.failSend=true");
+      await type('#message', '失败任务删除后仍保留的新目标');
+      await click('#send');
+      await wait("fixture.calls.filter(c=>c.method==='send').length===1 && !document.querySelector('#send').disabled");
+      assert.equal(await run("fixture.calls.filter(c=>c.method==='create').length"), 1);
+      const deletedId = await run("fixture.calls.find(c=>c.method==='send').input.agentId");
+      await run("fixture.tasks.find(t=>t.id===" + JSON.stringify(deletedId) + ").pid=null;fixture.tasks.find(t=>t.id===" + JSON.stringify(deletedId) + ").status='exited';window.confirm=()=>true;undefined");
+      await poll(); await click('#nav-cards');
+      await click('[data-agent-id="' + deletedId + '"] [data-agent-action="delete"]');
+      await wait("!fixture.tasks.some(t=>t.id===" + JSON.stringify(deletedId) + ")");
+      await poll();
+      await click('#nav-chat');
+      assert.equal(await run("document.querySelector('#message').value"), '失败任务删除后仍保留的新目标');
+      await run('fixture.failSend=false');
+      await click('#send');
+      await wait("fixture.calls.filter(c=>c.method==='create').length===2 && fixture.calls.filter(c=>c.method==='send').length===2");
+      const recreatedId = await run("fixture.calls.filter(c=>c.method==='send')[1].input.agentId");
+      assert.notEqual(recreatedId, deletedId, '不能继续把消息发往已删除的 Agent ID');
+      assert.equal(await run("fixture.calls.filter(c=>c.method==='send')[1].input.text"), '失败任务删除后仍保留的新目标');
+      await wait("document.querySelector('#message').value===''");
+      await capture('new-task-success');
+    });
+
+    await scenario(size, 'delete-card-keyboard-focus', async ({ run, wait, click, poll, capture }) => {
+      await run("fixture.tasks.forEach(task=>{task.pid=null;task.status='exited'});window.confirm=()=>true;undefined");
+      await poll(); await click('#nav-cards');
+      const deleteA = '[data-agent-id="' + taskA + '"] [data-agent-action="delete"]';
+      await run('document.querySelector(' + JSON.stringify(deleteA) + ').focus();undefined');
+      assert.equal(await run("document.activeElement.dataset.agentAction"), 'delete');
+      await click(deleteA);
+      await wait('fixture.tasks.length===1'); await poll();
+      assert.equal(await run("document.activeElement.closest('[data-agent-id]')?.dataset.agentId"), taskB, '删除后焦点应移到剩余卡片');
+      assert.equal(await run("document.activeElement.dataset.agentAction"), 'message', '剩余卡片标题可继续用键盘操作');
+      await capture('next-card-focused');
+      await click('[data-agent-id="' + taskB + '"] [data-agent-action="delete"]');
+      await wait('fixture.tasks.length===0'); await poll();
+      assert.equal(await run("document.activeElement.id"), 'nav-cards', '删除最后一张卡片后焦点应回到可用的卡片导航');
+      await capture('empty-focused');
     });
 
     await scenario(size, 'partial-clarification', async ({ run, wait, click, type, poll, capture, showTasks }) => {

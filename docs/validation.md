@@ -244,3 +244,38 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 第三个全新session最终独立审阅：Ship，无代码must-fix/should-fix。独立SDK/宿主/IPC35/35及关联PiHost/AgentStore/Workbench30/30，类型/语法/差异检查通过；隔离移除SDK额度重置、宿主额度重置、恢复全量必答三项变异均被正式回归捕获。两档原版20场景及额外原生键盘2场景通过，覆盖Space选择、Tab自填、输入、Space提交部分回答和新RequestId空草稿；查看两档完整partial/mixed画面及其他状态。额外探针最初隐藏窗口Return注入未触发默认click，原失败保留，最终使用原生Space按钮激活通过，不归因源码回归。spec残留“必答内容”已改为“至少一项有效回答”，审阅者复核一致。原始报告位于忽略的work/adaptive-clarification/ship-review/，不提交临时材料。
 
 本轮技术审阅完成；用户人工验收仍待反馈。提交只纳入本轮16个源码、测试及正式文档，排除混合文档中的OAuth章节和原有OAuth脚本/配置，源码与全量392/392快照逐字节一致。
+
+## 2026-11-02 人工处理窗口连续交互与左侧上下文
+
+用户实际截图反馈两点：提交一轮回答后窗口立即关闭，连续澄清需要反复重新打开；左侧只有原始要求时大量空间没有承担决策上下文。本轮只调整 renderer 与对应真实 Electron 回归，不修改请求协议、数据库、执行权限或 Agent 推理逻辑。
+
+- 行为：成功提交后，只要同一任务仍是实际执行状态，原人工处理窗口保持打开并显示“Agent 正在继续处理”；下一 RequestId 在同一窗口原位接续。任务真实结束后仍自动关闭；右上角关闭与“稍后查看/稍后处理”仍可主动退出。迟到旧响应不得关闭或污染新请求。
+- 左侧：显示原始要求、真实当前状态/action、本轮成功提交的问答记录及最近消息；不显示百分比、估算剩余时间或推测步骤。本轮问答记录为当前 renderer 会话上下文，不宣称持久化审计。
+- TDD：先把两档 Electron `dynamic-questions` 改为要求提交后仍存在 `[data-request-continuing]`，旧实现 1500×960 与 1024×720 均 RED；修复后同一用例验证继续处理态、左侧已答内容、下一轮问题原窗接续，聚焦真实 Electron 21/21 GREEN。
+- 实际界面：主 Agent 查看 `1500-dynamic-questions-continuing.png` 与 `1024-dynamic-questions-follow-up.png`；1500 下左右区信息密度平衡，1024 下左侧历史与右侧下一问均可读，固定底部操作可见。
+- 检查：`npm run check`、`npm run build`、相关 `git diff --check` 通过。默认并行 `npm test` 为 392/393，唯一失败是既有 BUG-0028 的 `browser-acceptance` 退出 PID 清理断言；随后单独运行该用例仍复现同一 BUG-0028，报告显示实际值比期望多两个短暂存活 PID，因此不归因于本轮 UI，也未修改/放宽该断言。
+- 复核：按 `code-review-and-quality` 对 `web/workspace.js`、`web/style.css` 与 Electron fixture 的完整工作区差异复核，未发现本轮新增 must-fix/should-fix。用户对这版持续窗口与左侧信息架构的最终人工认可仍待反馈。
+## 2026-11-02 Ponytail Review 后续 TDD 修复（BUG-0079）
+
+- 修复范围：`web/workspace.js` 成功响应后记录已答内容的条件。IPC 成功后按提交时确定的项目、任务和问题身份写入 renderer 内本轮问答，主动关闭或切到其他页面不取消这一记录；失败、取消授权不写入。任务关闭与新请求原地接续逻辑未更改。
+- RED：先新增真实 Electron `submitted-while-closed` 场景，依次暂停回答 IPC、点击提交、点“稍后处理”、放行后端成功、下一轮重开同一任务；1500×960 与 1024×720 均因左侧缺少成功回答而失败。新增独立 `continuing-before-next-question` 场景，在无下一问时断言窗口仍打开并显示处理中，然后验证新问题原窗接续及任务结束关闭；该用例在修复前即通过，属于填补原有回归覆盖缺口。
+- GREEN：删除 `target` 仍指向该任务的非必要条件后，真实 Electron 聚焦回归 25/25，包含 24 个两档窗口场景与顶层测试；两档生成状态截图检查了正在处理、关闭后重新打开并显示旧回答，未见横向溢出或控件遮挡。
+- 静态检查：`npm run check`、`npm run build` 成功；无新依赖、数据库或 IPC 协议变更。
+- 全量检查：默认 `npm test` 396/397，唯一失败为未修改的供应商目录 Electron 悬停提示用例（现有 BUG-0011），该用例随后隔离重跑 1/1 通过。再次采用 `node --test --test-concurrency=1 test/*.test.ts test/*.test.js` 串行复核仍为 396/397，唯一失败为已登记的 BUG-0028 Browser Use 退出 PID 清理演示。失败及已知局限如实保留，未删除断言或将本轮算作全量全绿。
+- 验收范围：本轮使用合成 IPC 和真实 Electron renderer 验证交互，不代表真实模型长轮次人工验收；左侧已答历史仍为 renderer 会话级，重启持久化不在设计承诺中。
+
+## 2026-11-02 单任务卡片删除
+
+用户报告任务卡片不能删除。定位为历史功能缺失：旧系统只有 `deleteProject`，没有针对 Agent 任务的 UI/IPC/Workbench/存储删除链。本次补单任务删除入口，退出 Agent 后允许确认删除；停止中、运行中、空闲进程仍存在等状态禁止删除。SQLite 在单事务内删除目标的事件、消息、轮次和 Agent 记录，不影响其他任务与项目，磁盘项目文件不删除。
+
+- TDD RED：新增两个 Workbench 用例，旧代码缺少 `deleteAgent` 均失败；新增两档真实 Electron `delete-task-card`，旧 UI 无删除按钮而失败。
+- GREEN：Workbench 定向 19/19，真实 Electron 27/27；覆盖取消确认、已退出任务删除、运行任务禁用、跨项目错误身份、删除后聊天与事件不可见及其他任务保留。界面在 1024×720 的 `delete-task-card-deleted.png` 检查过删除后卡片布局。
+- 本轮未删除用户的任何真实任务，实际用户项目的数据删除必须由用户自己在 UI 明确确认；用户侧最终验收仍未完成。
+
+## 2026-11-02 删除任务后的草稿身份与键盘焦点回归（BUG-0080、BUG-0081）
+
+- 范围：仅 `web/app.js` 成功删除分支及两档 Electron fixture，不修改 IPC、Workbench、SQLite 删除事务。
+- RED：先补 `delete-failed-new-task-then-recreate` 与 `delete-card-keyboard-focus`。两档窗口都复现：再次提交误发至已删除 Agent ID；删除后剩余卡片无法获得键盘焦点。
+- GREEN：删除后只解除底部新目标草稿绑定的旧 `agentId`，保留输入文本；删除后在仍停留卡片页且焦点已丢失时，按原位置选择邻近卡片标题或卡片导航。真实 Electron 31/31。
+- 完整验证：`npm test` 405/405，`npm run check`、`npm run build`、`git diff --check` 通过。使用合成 IPC 的真实 Electron renderer，尺寸 1500×960 与 1024×720；查看重新创建后的群聊和删除焦点截图，未发现布局回退。自动焦点归属由 `document.activeElement` 精确断言，而非仅由截图推断。
+- 范围限制：没有操作真实用户的任务数据，也没有执行真实模型长链或跨平台检查。当前工作区修改未提交 Git，用户侧人工认可仍待反馈。
