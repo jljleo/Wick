@@ -44,6 +44,7 @@ export const peerActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('list') }).strict(),
   z.object({ kind: z.literal('create'), title: z.string().trim().min(1).max(160), instructions: z.string().max(4000) }).strict(),
   z.object({ kind: z.literal('request'), agentId: z.uuid(), message: z.string().trim().min(1).max(20000) }).strict(),
+  z.object({ kind: z.literal('delegate'), definitionId: z.uuid(), message: z.string().trim().min(1).max(20000) }).strict(),
   z.object({ kind: z.literal('plan'), plan: planSchema }).strict(),
   z.object({ kind: z.literal('user_input'), request: userRequestSchema }).strict(),
 ]);
@@ -62,8 +63,19 @@ export const agentOpenSchema = z.object({
   agentId: z.uuid(), cwd: z.string().min(1), directory: z.string().min(1),
   sessionDirectory: z.string().min(1), sessionFile: z.string().nullable(), instructions: z.string().max(4000),
   browserProject: z.string().min(1).optional(),
+  definitionId: z.uuid().optional(),
+  role: z.enum(['general', 'manager', 'specialist']).optional(),
+  toolIds: z.array(z.enum(['repository', 'browser', 'delegate'])).max(3)
+    .refine(ids => new Set(ids).size === ids.length).optional(),
+  skillIds: z.array(z.enum(['browser-use', 'research', 'review', 'planning'])).max(4)
+    .refine(ids => new Set(ids).size === ids.length).optional(),
   settings: piExecutionSettingsSchema,
-}).strict();
+}).strict().superRefine((input, context) => {
+  if (input.role === 'manager' && input.toolIds?.includes('browser'))
+    context.addIssue({ code: 'custom', path: ['toolIds'], message: 'Manager 不授予浏览器执行权限。' });
+  if (input.role === 'specialist' && input.toolIds?.includes('delegate'))
+    context.addIssue({ code: 'custom', path: ['toolIds'], message: '领域 Agent 不授予委派权限。' });
+});
 export type AgentOpen = z.infer<typeof agentOpenSchema>;
 export interface AgentProcess {
   ready: Promise<{ pid: number; sessionFile: string }>;

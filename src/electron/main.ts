@@ -10,6 +10,7 @@ import { Workbench } from '../workbench.ts';
 import { PiHost } from '../pi-host.ts';
 import { piSettingsSchema } from '../pi-contract.ts';
 import type { BridgeResult } from './contract.ts';
+import { agentDefinitionInputSchema, usageFilterSchema } from '../workspace-contract.ts';
 
 const scheme = 'goallead';
 protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, secure: true } }]);
@@ -68,7 +69,7 @@ async function registerHandlers() {
     await shell.openExternal(url.href);
   });
   register('projects:list', empty, () => lead!.list());
-  register('project:get', idInput, input => lead!.inspect(projectId.parse(input.id)));
+  register('workspace:get', empty, () => lead!.workspace());
   register('project:choose', empty, async () => {
     const result = await dialog.showOpenDialog(window!, { title: '选择本机项目目录', properties: ['openDirectory'] });
     if (result.canceled || !result.filePaths[0]) return null;
@@ -83,31 +84,24 @@ async function registerHandlers() {
     return lead!.addProject({ path: selected.path, name: input.name });
   });
   register('project:delete', idInput, input => lead!.deleteProject(projectId.parse(input.id)));
-  const agentInput=z.object({id:z.uuid(),agentId:z.uuid()}).strict();
-  register('agents:create',z.object({id:z.uuid(),title:z.string().trim().min(1).max(160),instructions:z.string().max(4000).optional()}).strict(),input=>
-    lead!.createAgent({...input,id:projectId.parse(input.id)}));
-  register('agents:detail',agentInput,input=>lead!.detail(projectId.parse(input.id),input.agentId));
-  register('agents:start',agentInput,input=>lead!.startAgent(projectId.parse(input.id),input.agentId));
-  register('agents:exit',agentInput,input=>lead!.exitAgent(projectId.parse(input.id),input.agentId));
-  register('agents:delete',agentInput,input=>lead!.deleteAgent(projectId.parse(input.id),input.agentId));
-  register('agents:send',agentInput.extend({text:z.string().trim().min(1).max(20000)}),input=>{
-    const run=lead!.sendMessage({...input,id:projectId.parse(input.id)});return {runId:run.id};
-  });
-  register('agents:cancel',agentInput,input=>{lead!.cancel(projectId.parse(input.id),input.agentId);return {stopping:true};});
-  register('agents:pause',agentInput,input=>lead!.pauseAgent(projectId.parse(input.id),input.agentId));
-  register('agents:intervene',agentInput.extend({text:z.string().trim().min(1).max(4000)}),input=>{
-    const run=lead!.intervene({...input,id:projectId.parse(input.id)});return {runId:run.id};
-  });
-  register('plans:respond',agentInput.extend({planId:z.uuid(),revision:z.number().int().min(1),accepted:z.boolean()}),input=>{
-    lead!.respondToPlan({...input,id:projectId.parse(input.id)});
-  });
-  register('requests:respond',agentInput.extend({requestId:z.uuid(),answer:userAnswerSchema}),input=>{
-    lead!.respondToRequest({...input,id:projectId.parse(input.id)});
-  });
-  register('events:get', z.object({ id: z.uuid(), after: z.number().int().min(0) }).strict(), input =>
-    lead!.events(projectId.parse(input.id), input.after));
-  register('screenshots:get',agentInput.extend({eventId:z.number().int().positive(),path:z.string().min(1).max(1000)}),input=>
-    lead!.readScreenshot({...input,id:projectId.parse(input.id)}));
+  const taskInput = z.object({ taskId: z.uuid() }).strict();
+  const participantInput = taskInput.extend({ sessionId: z.uuid() });
+  register('tasks:create', z.object({ projectId: z.uuid(), title: z.string().trim().min(1).max(160) }).strict(),
+    input => lead!.createTask({ ...input, projectId: projectId.parse(input.projectId) }));
+  register('tasks:get', taskInput, input => lead!.getTask(input.taskId));
+  register('tasks:join', taskInput.extend({ definitionId: z.uuid() }), input => lead!.addTaskAgent(input));
+  register('tasks:send', taskInput.extend({ sessionId: z.uuid().optional(), text: z.string().trim().min(1).max(20000) }), input => lead!.sendTaskMessage(input));
+  register('tasks:pause', taskInput, input => lead!.pauseTask(input.taskId));
+  register('tasks:cancel', taskInput, input => lead!.cancelTask(input.taskId));
+  register('tasks:exit', taskInput, input => lead!.exitTask(input.taskId));
+  register('tasks:delete', taskInput, input => lead!.deleteTask(input.taskId));
+  register('tasks:intervene', taskInput.extend({ sessionId: z.uuid().optional(), text: z.string().trim().min(1).max(4000) }), input => lead!.interveneTask(input));
+  register('tasks:plan', participantInput.extend({ planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }), input => lead!.answerTaskPlan(input));
+  register('tasks:answer', participantInput.extend({ requestId: z.uuid(), answer: userAnswerSchema }), input => lead!.answerTaskRequest(input));
+  register('tasks:screenshot', participantInput.extend({ eventId: z.number().int().positive(), path: z.string().min(1).max(1000) }), input => lead!.taskScreenshot(input));
+  register('usage:get', usageFilterSchema, input => store!.workspace.usage(input));
+  register('definitions:save', agentDefinitionInputSchema.extend({ id: z.uuid().optional() }), input => lead!.saveAgentDefinition(input));
+  register('definitions:archive', z.object({ id: z.uuid(), archived: z.boolean() }).strict(), input => lead!.archiveAgentDefinition(input.id, input.archived));
 }
 
 async function loadAppResource(request: Request): Promise<Response> {
@@ -116,9 +110,9 @@ async function loadAppResource(request: Request): Promise<Response> {
   const files: Record<string, { name: string; type: string }> = {
     '/': { name: 'index.html', type: 'text/html; charset=utf-8' },
     '/index.html': { name: 'index.html', type: 'text/html; charset=utf-8' },
-    '/app.js': { name: 'app.js', type: 'text/javascript; charset=utf-8' },
-    '/workspace.js': { name: 'workspace.js', type: 'text/javascript; charset=utf-8' },
-    '/agent-conversations.js': { name: 'agent-conversations.js', type: 'text/javascript; charset=utf-8' },
+    '/task-workspace.js': { name: 'task-workspace.js', type: 'text/javascript; charset=utf-8' },
+    '/task-detail.js': { name: 'task-detail.js', type: 'text/javascript; charset=utf-8' },
+    '/model-settings.js': { name: 'model-settings.js', type: 'text/javascript; charset=utf-8' },
     '/settings.js': { name: 'settings.js', type: 'text/javascript; charset=utf-8' },
     '/provider-list.js': { name: 'provider-list.js', type: 'text/javascript; charset=utf-8' },
     '/icons.js': { name: 'icons.js', type: 'text/javascript; charset=utf-8' },

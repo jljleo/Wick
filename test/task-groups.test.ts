@@ -43,7 +43,7 @@ test('历史任务规划只读保留，依赖顺序和升级前数据可在重�
   } finally { await f.close(); }
 });
 
-test('v3 原位升级到 v5 保留项目和对话，历史规划表继续只读可用', async () => {
+test('v3 原位升级到 v6 保留项目和对话，历史规划表继续只读可用', async () => {
   const root = await mkdtemp(join(tmpdir(), 'goallead-v3-upgrade-'));
   const dbPath = join(root, 'state.sqlite');
   const project = projectId.parse(randomUUID());
@@ -74,7 +74,7 @@ test('v3 原位升级到 v5 保留项目和对话，历史规划表继续只读�
     store.close();
 
     const check = new DatabaseSync(dbPath);
-    assert.equal((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 5);
+    assert.equal((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 6);
     assert.equal((check.prepare('SELECT count(*) AS n FROM projects').get() as { n: number }).n, 1);
     assert.equal((check.prepare('SELECT count(*) AS n FROM manager_messages').get() as { n: number }).n, 1);
     check.close();

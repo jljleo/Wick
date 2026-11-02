@@ -47,6 +47,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 const icons = {
+  // Primary task-first navigation icons (the old workspace used different names).
+  home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z" />',
+  layout: '<rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M9 9v12" />',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />',
+  chart: '<path d="M3 3v18h18" /><rect x="7" y="11" width="3" height="6" rx=".5" /><rect x="12" y="7" width="3" height="10" rx=".5" /><rect x="17" y="4" width="3" height="13" rx=".5" />',
+
   foldVertical: '<path d="M12 22v-6" /> <path d="M12 8V2" /> <path d="M4 12H2" /> <path d="M10 12H8" /> <path d="M16 12h-2" /> <path d="M22 12h-2" /> <path d="m15 19-3-3-3 3" /> <path d="m15 5-3 3-3-3" />', // fold-vertical
   unfoldVertical: '<path d="M12 22v-6" /> <path d="M12 8V2" /> <path d="M4 12H2" /> <path d="M10 12H8" /> <path d="M16 12h-2" /> <path d="M22 12h-2" /> <path d="m15 19-3 3-3-3" /> <path d="m15 5-3-3-3 3" />', // unfold-vertical
   plus: '<path d="M5 12h14" /> <path d="M12 5v14" />', // plus

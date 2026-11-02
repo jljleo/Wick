@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { usageEntrySchema } from './usage-contract.ts';
 
 export const projectId = z.uuid().brand<'ProjectId'>();
 export const runId = z.uuid().brand<'RunId'>();
@@ -112,6 +113,8 @@ export const eventSchema = z.object({
   browser: browserEventSchema.optional(),
   plan: planSchema.optional(),
   interaction: interactionEventSchema.optional(),
+  usage: usageEntrySchema.optional(),
+  usageHistorical: z.literal(true).optional(),
 }).strict();
 export type AgentEvent = z.infer<typeof eventSchema>;
 export type StoredEvent = AgentEvent & { id: number; projectId: string; runId: string | null; at: string };

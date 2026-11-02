@@ -1,8 +1,10 @@
 # Spec: worker-runtime 与首个 browser-worker
 
-状态：Approved，用户已审阅并批准；Docker 调整为后续版本。日期：2026-10-29。模块：`worker-runtime`，对应已批准的 [Browser Use 能力地图](browser-use-capability-map.md)。具体函数签名、依赖版本和数值上限见 [实施计划](../tasks/plan.md)。
+状态：Approved，用户已审阅并批准；Docker 调整为后续版本。日期：2026-10-29。模块：`worker-runtime`，对应已批准的 [Browser Use 能力地图](browser-use-capability-map.md)。实际函数、参数上限和安装依赖以 `src/worker-runtime.ts`、`src/worker-local.ts`、`workers/browser/` 与对应测试为准；当前实施排期见 [R1–R8 计划](../tasks/plan.md)。
 
 ## Objective
+
+> **阶段范围说明（2026-11-02）**：本文保存 2026-10-29 首片 worker 的批准边界。文中“本片不接入 Pi / IPC / UI / 数据库”和“不提前建立”等描述只限制该首片当时的交付，并非今天整个产品仍未接入。后续 Pi/IPC 与任务工作区已有独立实现，现行身份、权限与交付状态以 [任务工作区规格](group-workspace-spec.md)、[架构](architecture.md) 和 [唯一任务状态](../tasks/todo.md) 为准。worker 仍属于本地完整 Python 执行器，**不构成 OS 沙箱**。
 
 建立一个可停止、可取消、结果明确的本地 worker 执行模块，首版用它运行 Browser Use CLI 和 Chromium，使后续 Pi Agent 能委托浏览器工作，而不直接拼接进程命令或管理浏览器生命周期。
 
@@ -74,7 +76,7 @@ npm run build
 git diff --check
 ```
 
-聚焦与集成测试文件属于后续实施交付，当前尚不存在。集成测试使用合成网页和合成 Python，不访问真实账号或外部网站。
+上述聚焦与集成测试现已存在；使用合成网页与合成 Python，不访问真实账号或外部任务网站。测试的最新执行结果见 [验证记录](validation.md)，不能用历史通过代替当前工作区验证。
 
 ## Project Structure
 
@@ -137,4 +139,4 @@ return worker.execute(request);
 
 ## Open Questions
 
-本片无阻塞问题。具体 Browser Use 锁定版本、依赖安装方式和数值上限在实施计划中确定。Docker、应用重启恢复、并行 worker 数量、远程 worker 和其他 worker 类型留待后续分别审阅。
+首片无尚待选择的实现方案；实际依赖锁定在 `workers/browser/uv.lock`，安装步骤见 [README](../README.md)，数值上限由 worker 契约与测试核对。Docker、远程 worker 和其他 worker 类型仍属后续独立决策；现行任务/参与会话的崩溃恢复和执行门禁还须按 R4/R8 补完真实进程验证，不能据本首片规格宣称通过。

@@ -2,9 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { GoalLeadApi, BridgeResult } from './contract.ts';
 
 type Channel =
-  | 'projects:list' | 'project:get' | 'project:choose' | 'project:add' | 'project:delete'
-  | 'agents:create' | 'agents:start' | 'agents:exit' | 'agents:delete' | 'agents:detail' | 'agents:send' | 'agents:cancel' | 'agents:pause' | 'agents:intervene'
-  | 'plans:respond' | 'requests:respond' | 'events:get' | 'screenshots:get'
+  | 'projects:list' | 'project:choose' | 'project:add' | 'project:delete' | 'workspace:get'
+  | 'tasks:create' | 'tasks:get' | 'tasks:join' | 'tasks:send' | 'tasks:pause' | 'tasks:cancel' | 'tasks:exit' | 'tasks:delete' | 'tasks:intervene'
+  | 'tasks:plan' | 'tasks:answer' | 'tasks:screenshot' | 'usage:get' | 'definitions:save' | 'definitions:archive'
   | 'agent:get' | 'agent:model' | 'providers:refresh' | 'providers:connect' | 'providers:reply' | 'providers:cancel' | 'providers:open' | 'providers:dismiss' | 'providers:disconnect';
 
 async function call<T>(channel: Channel, input?: unknown): Promise<T> {
@@ -16,23 +16,25 @@ async function call<T>(channel: Channel, input?: unknown): Promise<T> {
 
 const api: GoalLeadApi = {
   getProjects: () => call('projects:list'),
-  getProject: id => call('project:get', { id }),
+  getWorkspace: () => call('workspace:get'),
+  getTask: input => call('tasks:get', input),
+  createTask: input => call('tasks:create', input),
+  addTaskAgent: input => call('tasks:join', input),
+  sendTaskMessage: input => call('tasks:send', input),
+  pauseTask: input => call('tasks:pause', input),
+  cancelTask: input => call('tasks:cancel', input),
+  exitTask: input => call('tasks:exit', input),
+  deleteTask: input => call('tasks:delete', input),
+  interveneTask: input => call('tasks:intervene', input),
+  respondToTaskPlan: input => call('tasks:plan', input),
+  respondToTaskRequest: input => call('tasks:answer', input),
+  getTaskScreenshot: input => call('tasks:screenshot', input),
+  getUsage: input => call('usage:get', input ?? {}),
+  saveAgentDefinition: input => call('definitions:save', input),
+  archiveAgentDefinition: input => call('definitions:archive', input),
   chooseProjectDirectory: () => call('project:choose'),
   addProject: input => call('project:add', input),
   deleteProject: input => call('project:delete', input),
-  createAgent: input => call('agents:create', input),
-  startAgent: input => call('agents:start', input),
-  exitAgent: input => call('agents:exit', input),
-  deleteAgent: input => call('agents:delete', input),
-  getAgentDetail: input => call('agents:detail', input),
-  sendAgentMessage: input => call('agents:send', input),
-  cancelAgentRun: input => call('agents:cancel', input),
-  pauseAgent: input => call('agents:pause', input),
-  interveneAgent: input => call('agents:intervene', input),
-  respondToPlan: input => call('plans:respond', input),
-  respondToRequest: input => call('requests:respond', input),
-  getEvents: input => call('events:get', input),
-  getScreenshot: input => call('screenshots:get', input),
   getAgentState: () => call('agent:get'),
   selectModel: input => call('agent:model', input),
   refreshProviders: () => call('providers:refresh'),

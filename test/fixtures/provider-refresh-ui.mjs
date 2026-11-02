@@ -29,6 +29,7 @@ const boundary = `
 window.fixture={calls:0,failRefresh:false,failConnect:false,originalCatalog:${JSON.stringify(catalog)},state:{settings:{version:3,agent:{provider:'kimi-coding',model:'k3.1-pro',thinkingLevel:'high'},timeoutMinutes:5,maxTurns:16},catalog:structuredClone(${JSON.stringify(catalog)}),locked:false,configurationLocked:false,available:true,detail:'',auth:{state:'idle'},authProvider:null}};
 window.goallead={
   getProjects:async()=>[],
+  getWorkspace:async()=>({projects:[],tasks:[],agents:[],skills:[],busy:false}),
   getAgentState:async()=>{fixture.calls++;return structuredClone(fixture.state)},
   getEvents:async()=>[],
   refreshProviders:async()=>{if(fixture.failRefresh)throw new Error('合成刷新失败');return structuredClone(fixture.state)},
@@ -47,7 +48,7 @@ async function main() {
     .replace('</head>', `<style>${css}</style></head>`);
   const page = join(directory, 'fixture.html');
   await writeFile(page, html);
-  const bundle = await build({ entryPoints: [join(root, 'web/app.js')], bundle: true, write: false, format: 'esm',
+  const bundle = await build({ entryPoints: [join(root, 'web/task-workspace.js')], bundle: true, write: false, format: 'esm',
     plugins: [{ name: 'web-root', setup(builder) {
       builder.onResolve({ filter: /^\// }, args => args.path.startsWith(root) ? undefined : { path: join(root, 'web', args.path) });
     } }] });

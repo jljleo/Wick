@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { readWebSource } from './web-source.ts';
 
-const source = await readWebSource(new URL('../web/app.js', import.meta.url));
+const source = await readWebSource(new URL('../web/model-settings.js', import.meta.url));
 const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
 const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 
@@ -174,7 +174,7 @@ function composerFixture(save = async value => value) {
     settingsChoices: { sync() {} }, renderProviderList: () => '', renderProviderMethods: () => '',
     renderProviderDisconnectDialog: () => '',
   });
-  const modelRegion = source.slice(source.indexOf('function modelKey('), source.indexOf('/* ---------- 轮询刷新 ---------- */'));
+  const modelRegion = source.slice(source.indexOf('function modelKey('), source.indexOf('\n\napplyUiSettings();'));
   vm.runInContext(`let modelState = ${JSON.stringify(state)};
     let providerPromptSignature = '', providerCardsSignature = '', providerMethodsSignature = '';
     let modelListSignature = '', thinkingListSignature = '', defaultModelSignature = '', signature = '';
@@ -327,16 +327,13 @@ test('BUG-0026：任务运行、认证配置锁和保存等待统一禁用底部
   assert.equal(ui.$('#agent-thinking-select').disabled, true);
 });
 
-test('BUG-0027：项目菜单保留完整可访问名称并提供完整名称提示', () => {
-  const menu = { innerHTML: '' };
-  const name = 'X'.repeat(200);
-  const context = vm.createContext({ menu, icon: () => '' });
-  const render = source.slice(source.indexOf('function renderProjectMenu()'), source.indexOf('let menuJustOpened'));
-  vm.runInContext(`const projects = [{ id: 'a', name: '${name}', path: '/fixture/long', busy: false }];
-    const selected = 'a', current = null;
-    function $(selector) { if (selector !== '#project-menu') throw new Error(selector); return menu; }
-    ${render}; renderProjectMenu();`, context);
-  assert.match(menu.innerHTML, /class="project-menu-name"/);
-  assert.match(menu.innerHTML, /title="[^"]*X{200}/);
-  assert.match(menu.innerHTML, new RegExp(`>${name}</span>`));
+test('BUG-0027：项目选择器提供完整可访问名称，动态项目名不进行硬截断', () => {
+  assert.match(html, /<label for="project-filter">项目<\/label>/);
+  assert.match(html, /<select id="project-filter" aria-label="筛选项目"/);
+  const renderer = readFile(new URL('../web/task-workspace.js', import.meta.url), 'utf8');
+  return renderer.then(source => {
+    assert.match(source, /data\.projects\.map\(project => /);
+    assert.match(source, /escape\(project\.name\)/);
+    assert.doesNotMatch(source, /project\.name\.slice\(/);
+  });
 });

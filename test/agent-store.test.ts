@@ -51,7 +51,7 @@ test('v4 原位升级保留项目、旧消息和任务，旧规划不自动变�
       assert.equal(upgraded.messages(p.id)[0]?.text, '保留历史');
       assert.equal(upgraded.taskGroups(p.id)[0]?.title, '旧任务组');
       assert.deepEqual(upgraded.agents.list(p.id), []);
-      const check = new DatabaseSync(file); assert.equal(check.prepare('PRAGMA user_version').get()?.user_version, 5); check.close();
+      const check = new DatabaseSync(file); assert.equal(check.prepare('PRAGMA user_version').get()?.user_version, 6); check.close();
     } finally { upgraded.close(); }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

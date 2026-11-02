@@ -4,6 +4,8 @@
 
 ## Objective
 
+> **阶段范围说明（2026-11-02）**：本文是 2026-10-29 `pi-browser-runtime` 首片批准规格。“本片不实现群聊/卡片/截图”和“不新增数据库/IPC”等是原交付范围，不是今天的功能状态。后续 v6 Task/AgentDefinition/TaskParticipant、任务内群聊和静态截图已单独实施；最新契约见 [任务工作区规格](group-workspace-spec.md)、[架构](architecture.md) 与 [R1–R8 状态](../tasks/todo.md)。实时 CDP 预览仍为后续 Task 12–15，不得混同静态截图。
+
 把现有 Pi Agent 与本地 browser-worker 连成一条可取消、可观察的执行链：Pi 通过唯一的 `browser_exec` 工具提交 Python，宿主生成执行身份并调用 worker，再把结构化结果交还 Pi，同时通过现有运行事件和 IPC 暴露开始、结束、截图引用与失败分类。
 
 本片不实现群聊、卡片或截图查看界面，不引入第二套 Agent，也不改变 Browser Use CLI 作为浏览器执行器的定位。
@@ -11,7 +13,7 @@
 ## Assumptions and Scope
 
 - 沿用现有驻留 Pi session、`fauxProvider` 工具回放、SQLite 事件记录、`residentOutputSchema` 和 `events:get`，不增加另一套事件总线或 IPC 通道。
-- 每个驻留 Agent 对应一个 browser-worker，WorkerId 使用宿主已有的 AgentId；单 worker 串行规则保持不变。不同 Agent 不共享 WorkerId、工作目录或浏览器 Profile。
+- 运行身份仍使用驻留会话的 AgentId（在 v6 中对应 TaskParticipant 的 sessionId），而不是可复用 AgentDefinition ID。只有获授 `browser` 工具的参与会话才创建 browser-worker，WorkerId 取该会话 AgentId；同 worker 串行，不同参与会话隔离工作目录和浏览器 Profile。
 - worker 在 Agent 的 utility process 内创建，首次执行时才启动本地资源；Agent session 关闭时关闭 worker。模型不能直接创建、选择或关闭 worker。
 - 本地执行仍允许完整 Python，拥有当前 OS 用户文件、网络和进程权限；本片不增加沙箱、Docker、远程执行或真实账号接管。
 - 工具结果供当前 Pi 使用；运行事件供现有持久化与后续工作区使用。事件不复制完整 stdout/stderr，避免把大段浏览器输出写入消息历史。
@@ -36,7 +38,7 @@
 
 1. `AgentOpen` 的内部宿主配置增加 browser-worker 所需的工作目录和固定 Browser Use 安装位置；这些字段由应用组合根提供，不来自 renderer、模型或项目文本。
 2. 工作目录位于应用已有的 Agent 专属数据目录下。Browser Use 命令和 launcher 参数仍由固定实现构造，沿用锁定的 `workers/browser` 环境。
-3. `openPiSession` 注册 `browser_exec`，保留现有仓库只读和同行协作工具。系统提示只补充真实能力和限制，不扩大仓库、凭证或命令权限。
+3. `openPiSession` 依据参与会话的 `toolIds` 快照显式装配：授权 `repository` 才有仓库只读工具，授权 `browser` 才有 `browser_exec`，授权 `delegate` 才有受控 `list_agents`/`request_agent`；未绑定工具不加载。系统提示、技能内容均不得扩大宿主工具或凭证权限。
 4. session 正常关闭、打开失败后的清理和应用退出都必须关闭已创建的 worker；关闭等待活动执行清理，不终止其他 Agent 的资源。
 5. 测试可通过宿主依赖注入提供受控 worker/executor；该注入口不进入 IPC、AgentOpen 的模型可见数据或生产配置界面。
 
@@ -83,7 +85,7 @@ npm run build
 git diff --check
 ```
 
-聚焦与集成测试文件属于本模块实施交付，目前尚不存在。测试使用 `fauxProvider`、受控 executor 和合成网页，不要求真实模型供应商、账号或外部网站。
+以上聚焦与集成测试现已存在。使用 `fauxProvider`、受控 executor 和合成网页，不要求真实模型供应商、账号或外部网站；当前执行结果另见 [验证记录](validation.md)。
 
 ## Project Structure
 
@@ -95,7 +97,7 @@ git diff --check
 - `test/pi-browser-runtime.test.ts`：工具、身份、取消、事件和序列化回归。
 - `test/pi-browser-runtime-integration.test.ts`：受控 Pi 工具回放驱动真实本地 worker 与合成网页。
 - `docs/validation.md`：记录实际验证和未覆盖范围。
-- `tasks/plan.md`、`tasks/todo.md`：批准规格后再编写本模块实施计划与任务。
+- `tasks/plan.md`、`tasks/todo.md`：当前 R1–R8 依赖安排与唯一逐项完成状态；此文件保留首片历史范围。
 
 不修改群聊界面，不创建 Docker、通用 worker 注册表或新的数据库结构。
 
@@ -134,4 +136,4 @@ git diff --check
 
 ## Open Questions
 
-本片无阻塞问题。截图内容如何安全展示、任务卡片如何消费事件、IM 回复如何绑定任务，统一留待 `group-workspace` 规格审阅。
+首片设计不再有待审阅问题。原截图读取、任务卡片和任务消息归属已由后续 [任务工作区规格](group-workspace-spec.md) 定义并阶段性实施；真实合成网页截图到新任务 UI 的一条完整轨迹仍待 R5/R8 集成验证。同一 Chromium 实时只读预览单列 Task 12–15，未实施。

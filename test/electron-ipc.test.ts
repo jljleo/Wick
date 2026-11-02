@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
+import type { AgentDefinition, TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/workspace-contract.ts';
 
 async function until(predicate: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 200; i++) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
@@ -14,7 +15,7 @@ async function until(predicate: () => boolean | Promise<boolean>) {
 }
 
 // Production main/Store/Workbench run unchanged. Only Electron OS surfaces and the remote Agent transport are replaced.
-test('production main IPC：项目增删、平级 Agent 对话与输入校验', async () => {
+test('production main IPC：工作区任务、配置与用量，保留执行安全边界', async () => {
   const root = await mkdtemp(join(tmpdir(), 'goallead-main-ipc-'));
   const profile = join(root, 'profile');
   const previousProfile = process.env.GOALLEAD_USER_DATA_DIR;
@@ -23,7 +24,7 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
   type BridgeResultLike = { ok: boolean; value?: unknown; error?: { code: string; message: string } };
   const app = new EventEmitter();
   const harness = {
-    app, handlers, windows: [] as MockWindow[], errors: [] as string[], opened: [] as string[], chosen: '', hold: false, authRunning: false, ready: false, quit: false, failClose: false,
+    app, handlers, windows: [] as MockWindow[], errors: [] as string[], opened: [] as string[], chosen: '', hold: false, holding: false, authRunning: false, ready: false, quit: false, failClose: false,
     names: [] as string[], paths: {} as Record<string, string>, refreshes: [] as unknown[], browserProject: '',
   };
   class MockWindow extends EventEmitter {
@@ -77,6 +78,9 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
             const pid=43210;queueMicrotask(()=>onSpawn?.(pid));
             return {ready:Promise.resolve({pid,sessionFile:input.sessionFile||input.sessionDirectory+'/session.jsonl'}),close:async()=>{if(harness.failClose)throw Error('退出尚未确认');onExit(null)},run:async request=>{
             request.onEvent({kind:'status',text:'isolated transport',exitCode:null});
+            const usage={entryId:'sdk-entry-'+input.agentId,timestamp:'2026-11-02T00:00:00.000Z',provider:'mock',model:'test',input:10,output:5,cacheRead:3,cacheWrite:2,totalTokens:20};
+            request.onEvent({kind:'status',text:'usage',exitCode:null,usage});
+            request.onEvent({kind:'status',text:'usage duplicate',exitCode:null,usage});
             request.onEvent({kind:'change',text:'浏览器执行完成 · research',exitCode:0,browser:{executionId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',workerId:input.agentId,session:'research',phase:'finished',outcome:'completed',screenshots:['shot.png'],truncated:false}});
             request.onEvent({kind:'message',text:'流式片段',exitCode:null});
             if(request.text==='触发人工请求'){
@@ -87,7 +91,7 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
               const plan={planId:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',revision:1,change:'initial',summary:'先核对',details:'读取后提交',reason:'开始',basis:'目标',phase:'proposed'};
               const result=await request.onPeerAction({kind:'plan',plan});return {text:result.accepted?'方案已确认':'方案未接受'};
             }
-            if(harness.hold)await new Promise((resolve,reject)=>request.signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true}));
+            if(harness.hold){harness.holding=true;try{await new Promise((resolve,reject)=>{if(request.signal.aborted)reject(Error('cancelled'));else request.signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true});});}finally{harness.holding=false;}}
             return {text:'Agent 回复：'+request.text};
           }};}
         }` }));
@@ -132,52 +136,133 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
     await value('providers:open', { provider: 'mock' });
     assert.deepEqual(harness.opened, ['https://auth.example/authorize']);
     await value('providers:cancel');
-    // 平级 Agent 对话：创建后发送，消息落在所选 Agent，不混入历史记录
-    const agent=await value('agents:create',{id:added.id,title:'分析'}) as {id:string};
-    await value('agents:send', { id: added.id, agentId:agent.id, text: '这个项目是什么' });
-    await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
-    const detail = await value('agents:detail', { id: added.id,agentId:agent.id }) as { messages: { role: string; text: string }[]; busy: boolean };
-    assert.deepEqual(detail.messages.map(m => m.role), ['user', 'assistant']);
-    assert.match(detail.messages[1]!.text, /Agent 回复/);
-    const events = await value('events:get', { id: added.id, after: 0 }) as { id:number; kind: string; browser?: { workerId: string; screenshots: string[] } }[];
-    assert.ok(events.some(e => e.kind === 'message'));
-    assert.ok(events.some(e => e.browser?.workerId === agent.id && e.browser.screenshots[0] === 'shot.png'));
-    const screenshotEvent = events.find(event => event.browser);assert.ok(screenshotEvent);
-    const workspace = join(root, 'profile', 'data', 'agents', agent.id, 'browser');
-    await mkdir(workspace, {recursive:true});
-    await writeFile(join(workspace, 'shot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
-    const image = await value('screenshots:get', {id:added.id,agentId:agent.id,eventId:screenshotEvent.id,path:'shot.png'});
-    assert.match(image as string, /^data:image\/png;base64,/);
-    await rejected('screenshots:get', {id:added.id,agentId:agent.id,eventId:screenshotEvent.id,path:'../outside.png'}, 'GOALLEAD_403');
-    // 发送期间再次发送被拒绝
+    const snapshot = () => value('workspace:get') as Promise<WorkspaceSnapshot>;
+    const detail = (taskId: string) => value('tasks:get', { taskId }) as Promise<TaskDetail>;
+    const settled = (taskId: string) => until(async () => (await detail(taskId)).task.status === 'succeeded');
+    const initial = await snapshot();
+    assert.equal(initial.projects[0]?.id, added.id);
+    assert.deepEqual(initial.tasks, []);
+    assert.equal(initial.agents.length, 4);
+    const general = initial.agents.find(agent => agent.role === 'general')!;
+    const definitionInput = { name: '审阅配置', role: 'specialist', instructions: '只读审阅', model: null, toolIds: ['repository'], skillIds: ['review'] };
+    const definition = await value('definitions:save', definitionInput) as AgentDefinition;
+    const updated = await value('definitions:save', { ...definitionInput, id: definition.id, name: '新审阅名' }) as AgentDefinition;
+    assert.equal(updated.name, '新审阅名');
+    await value('definitions:archive', { id: definition.id, archived: true });
+    assert.ok(!(await snapshot()).agents.some(agent => agent.id === definition.id));
+    await rejected('definitions:archive', { id: general.id, archived: true }, 'GOALLEAD_409');
+    await value('definitions:archive', { id: definition.id, archived: false });
+
+    // Task 与参与会话拥有不同身份；对话和事件只属于当前任务。
+    const task = await value('tasks:create', { projectId: added.id, title: '分析' }) as TaskSummary;
+    const other = await value('tasks:create', { projectId: added.id, title: '隔离任务' }) as TaskSummary;
+    assert.notEqual(task.id, task.primarySessionId);
+    assert.equal(task.participants[0]?.definitionId, general.id);
+    const joined = await value('tasks:join', { taskId: task.id, definitionId: definition.id }) as TaskSummary;
+    assert.equal(joined.participants.length, 2);
+    assert.equal((await value('tasks:join', { taskId: task.id, definitionId: definition.id }) as TaskSummary).participants.length, 2);
+    await rejected('tasks:send', { taskId: task.id, sessionId: other.primarySessionId, text: '串任务' }, 'GOALLEAD_404');
+    await value('tasks:send', { taskId: task.id, text: '这个项目是什么' });
+    await settled(task.id);
+    const first = await detail(task.id);
+    assert.deepEqual(first.messages.map(message => message.role), ['user', 'assistant']);
+    assert.match(first.messages[1]!.text, /Agent 回复/);
+    assert.ok(first.messages.every(message => message.sessionId === task.primarySessionId));
+    assert.deepEqual((await detail(other.id)).messages, []);
+    assert.ok(first.events.some(event => event.kind === 'message'));
+    const screenshotEvent = first.events.find(event => event.browser); assert.ok(screenshotEvent);
+    assert.equal(screenshotEvent.browser?.workerId, task.primarySessionId);
+    const browserDirectory = join(root, 'profile', 'data', 'agents', task.primarySessionId, 'browser');
+    await mkdir(browserDirectory, { recursive: true });
+    await writeFile(join(browserDirectory, 'shot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    const screenshot = { taskId: task.id, sessionId: task.primarySessionId, eventId: screenshotEvent.id, path: 'shot.png' };
+    assert.match(await value('tasks:screenshot', screenshot) as string, /^data:image\/png;base64,/);
+    await rejected('tasks:screenshot', { ...screenshot, path: '../outside.png' }, 'GOALLEAD_403');
+    await rejected('tasks:screenshot', { ...screenshot, path: 'unregistered.png' }, 'GOALLEAD_403');
+    await rejected('tasks:screenshot', { ...screenshot, taskId: other.id }, 'GOALLEAD_404');
+    await rejected('tasks:screenshot', { ...screenshot, sessionId: other.primarySessionId }, 'GOALLEAD_404');
+
+    // 去重在真实宿主账本完成，筛选仍经正式 usage IPC。
+    const usage = await value('usage:get', {}) as UsageSummary;
+    assert.equal(usage.entries, 1);
+    assert.equal(usage.totals.totalTokens, 20);
+    assert.equal(usage.byTask[0]?.taskId, task.id);
+    assert.equal(usage.byAgent[0]?.definitionId, general.id);
+    for (const filter of [{ projectId: added.id }, { taskId: task.id }, { definitionId: general.id }, { provider: 'mock', model: 'test' },
+      { from: '2026-11-02T00:00:00Z', to: '2026-11-03T00:00:00Z' }]) {
+      assert.equal((await value('usage:get', filter) as UsageSummary).totals.totalTokens, 20);
+    }
+    assert.equal((await value('usage:get', { taskId: other.id }) as UsageSummary).entries, 0);
+    assert.equal((await value('usage:get', { to: '2026-11-02T00:00:00.000Z' }) as UsageSummary).entries, 0);
+    assert.equal((await value('usage:get', { model: 'unknown' }) as UsageSummary).entries, 0);
+
+    // 发送期间拒绝重入；暂停实际停止，介入后沿用当前任务。
     harness.hold = true;
-    await value('agents:send', { id: added.id, agentId:agent.id, text: '第二条' });
-    await rejected('agents:send', { id: added.id, agentId:agent.id, text: '第三条' }, 'GOALLEAD_409');
-    await value('agents:pause', { id: added.id,agentId:agent.id });
-    assert.equal(((await value('agents:detail',{id:added.id,agentId:agent.id})) as {runs:{status:string}[]}).runs[0]!.status,'cancelled');
+    await value('tasks:send', { taskId: task.id, text: '第二条' });
+    await until(() => harness.holding);
+    await rejected('tasks:send', { taskId: task.id, text: '第三条' }, 'GOALLEAD_409');
+    await value('tasks:pause', { taskId: task.id });
+    const paused = await detail(task.id);
+    assert.equal(paused.task.status, 'paused');
+    assert.equal(paused.runs[0]?.status, 'cancelled');
     harness.hold = false;
-    await value('agents:intervene', { id: added.id,agentId:agent.id,text:'简单修正后再继续' });
-    await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
-    assert.match(((await value('agents:detail',{id:added.id,agentId:agent.id})) as {messages:{text:string}[]}).messages.at(-1)!.text,/简单修正/);
-    await value('agents:send',{id:added.id,agentId:agent.id,text:'触发人工请求'});
-    await rejected('requests:respond',{id:added.id,agentId:agent.id,requestId:randomUUID(),answer:{text:'错误身份'}},'GOALLEAD_409');
-    await value('requests:respond',{id:added.id,agentId:agent.id,requestId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',answer:{text:'公开价格'}});
-    await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
-    assert.equal(((await value('agents:detail',{id:added.id,agentId:agent.id})) as {messages:{text:string}[]}).messages.at(-1)!.text,'人工结果：公开价格');
-    await value('agents:send',{id:added.id,agentId:agent.id,text:'触发方案'});
-    await value('plans:respond',{id:added.id,agentId:agent.id,planId:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',revision:1,accepted:true});
-    await until(async () => (await value('project:get', { id: added.id }) as { busy: boolean }).busy === false);
-    assert.equal(((await value('agents:detail',{id:added.id,agentId:agent.id})) as {messages:{text:string}[]}).messages.at(-1)!.text,'方案已确认');
-    // 输入校验与越权
-    await rejected('project:get', { id: 'not-a-uuid' }, 'INVALID_INPUT');
-    await rejected('agents:send', { id: added.id, agentId:agent.id, text: '   ' }, 'INVALID_INPUT');
-    await rejected('agents:create',{id:added.id,title:' ',instructions:''},'INVALID_INPUT');
-    await rejected('agents:send',{id:added.id,agentId:agent.id,text:'ok',cwd:'/tmp'},'INVALID_INPUT');
-    await rejected('agents:detail',{id:randomUUID(),agentId:agent.id},'GOALLEAD_404');
-    const untrusted = await call('projects:list', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
-    assert.equal(untrusted.ok, false);
-    const wrongSender=await call('projects:list',undefined,{sender:{},senderFrame:window.webContents.mainFrame});assert.equal(wrongSender.ok,false);
-    const childFrame=await call('projects:list',undefined,{sender:window.webContents,senderFrame:{url:'goallead://app/index.html'}});assert.equal(childFrame.ok,false);
+    await value('tasks:intervene', { taskId: task.id, text: '简单修正后再继续' });
+    await settled(task.id);
+    assert.match((await detail(task.id)).messages.at(-1)!.text, /简单修正/);
+    harness.hold = true;
+    await value('tasks:send', { taskId: task.id, text: '取消当前执行' });
+    await until(() => harness.holding);
+    await value('tasks:cancel', { taskId: task.id });
+    assert.equal((await detail(task.id)).task.status, 'cancelled');
+    harness.hold = false;
+
+    await value('tasks:send', { taskId: task.id, text: '触发人工请求' });
+    await until(async () => (await detail(task.id)).task.pending.some(item => item.request?.requestId === 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'));
+    assert.equal((await detail(task.id)).task.status, 'waiting');
+    const answer = { taskId: task.id, sessionId: task.primarySessionId, requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', answer: { text: '公开价格' } };
+    await rejected('tasks:answer', { ...answer, requestId: randomUUID() }, 'GOALLEAD_409');
+    await rejected('tasks:answer', { ...answer, taskId: other.id }, 'GOALLEAD_404');
+    await value('tasks:answer', answer);
+    await settled(task.id);
+    assert.equal((await detail(task.id)).messages.at(-1)!.text, '人工结果：公开价格');
+    await rejected('tasks:answer', answer, 'GOALLEAD_409');
+
+    await value('tasks:send', { taskId: task.id, text: '触发方案' });
+    await until(async () => (await detail(task.id)).task.pending.some(item => item.plan?.planId === 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'));
+    const plan = { taskId: task.id, sessionId: task.primarySessionId, planId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', revision: 1, accepted: true };
+    await rejected('tasks:plan', { ...plan, planId: randomUUID() }, 'GOALLEAD_409');
+    await rejected('tasks:plan', { ...plan, revision: 2 }, 'GOALLEAD_409');
+    await rejected('tasks:plan', { ...plan, taskId: other.id }, 'GOALLEAD_404');
+    await value('tasks:plan', plan);
+    await settled(task.id);
+    assert.equal((await detail(task.id)).messages.at(-1)!.text, '方案已确认');
+    assert.equal((await value('usage:get', {}) as UsageSummary).entries, 1, '重送相同 SDK entry 不随轮次累计');
+
+    // 正式任务API校验 UUID、空白、未知字段和任务/会话归属。
+    await rejected('tasks:get', { taskId: 'not-a-uuid' }, 'INVALID_INPUT');
+    await rejected('tasks:send', { taskId: task.id, text: '   ' }, 'INVALID_INPUT');
+    await rejected('tasks:create', { projectId: added.id, title: ' ' }, 'INVALID_INPUT');
+    await rejected('tasks:create', { projectId: randomUUID(), title: '不存在项目' }, 'GOALLEAD_404');
+    await rejected('tasks:send', { taskId: task.id, text: 'ok', cwd: '/tmp' }, 'INVALID_INPUT');
+    await rejected('tasks:get', { taskId: task.id, projectId: added.id }, 'INVALID_INPUT');
+    await rejected('tasks:get', { taskId: randomUUID() }, 'GOALLEAD_404');
+    await rejected('tasks:send', { taskId: task.id, sessionId: 'not-a-uuid', text: 'ok' }, 'INVALID_INPUT');
+    await rejected('definitions:save', { ...definitionInput, name: ' ' }, 'INVALID_INPUT');
+    await rejected('definitions:save', { ...definitionInput, cwd: '/tmp' }, 'INVALID_INPUT');
+    await rejected('usage:get', { taskId: 'bad' }, 'INVALID_INPUT');
+    await rejected('usage:get', { from: '2026-11-03T00:00:00Z', to: '2026-11-02T00:00:00Z' }, 'INVALID_INPUT');
+    await rejected('usage:get', { extra: true }, 'INVALID_INPUT');
+    await rejected('workspace:get', { extra: true }, 'INVALID_INPUT');
+    const untrusted = await call('workspace:get', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
+    assert.equal(untrusted.error?.code, 'GOALLEAD_403');
+    const wrongSender = await call('workspace:get', undefined, { sender: {}, senderFrame: window.webContents.mainFrame });
+    assert.equal(wrongSender.error?.code, 'GOALLEAD_403');
+    const childFrame = await call('workspace:get', undefined, { sender: window.webContents, senderFrame: { url: 'goallead://app/index.html' } });
+    assert.equal(childFrame.error?.code, 'GOALLEAD_403');
+    const originalUrl = window.webContents.mainFrame.url;
+    window.webContents.mainFrame.url = 'https://evil.example/';
+    assert.equal((await call('workspace:get')).error?.code, 'GOALLEAD_403');
+    window.webContents.mainFrame.url = originalUrl;
     // 常驻 Agent 尚未退出时不能删除项目
     await rejected('project:delete',{id:added.id},'GOALLEAD_409');
     // BUG-0056：失败退出恢复服务，保留数据库与 IPC，允许再次确认退出。
@@ -187,12 +272,19 @@ test('production main IPC：项目增删、平级 Agent 对话与输入校验', 
     assert.equal(harness.quit,false);
     assert.equal((await call('projects:list')).ok,true);
     harness.failClose=false;
-    await value('agents:exit',{id:added.id,agentId:agent.id});
+    await value('tasks:exit', { taskId: task.id });
+    await value('tasks:delete', { taskId: task.id });
+    await rejected('tasks:get', { taskId: task.id }, 'GOALLEAD_404');
+    assert.equal((await value('usage:get', {}) as UsageSummary).byTask[0]?.available, false);
     // 删除项目
     await value('project:delete', { id: added.id });
     assert.deepEqual(await value('projects:list'), []);
-    await rejected('project:get', { id: added.id }, 'GOALLEAD_404');
+    await rejected('tasks:create', { projectId: added.id, title: '已删除项目' }, 'GOALLEAD_404');
+  } catch (error) {
+    console.error('IPC primary failure', error, harness.errors);
+    throw error;
   } finally {
+    harness.failClose = false; harness.hold = false;
     harness.app.emit('before-quit', { preventDefault() {} });
     await until(() => harness.quit);
     if (previousProfile === undefined) delete process.env.GOALLEAD_USER_DATA_DIR;

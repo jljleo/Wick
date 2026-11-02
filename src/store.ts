@@ -5,6 +5,7 @@ import { agentTaskSchema, eventSchema, messageSchema, projectId, runId, runSchem
 import type { AgentEvent, AgentTask, Message, ProjectId, Run, RunId, StoredEvent, TaskGroup, TaskGroupView } from './domain.ts';
 import { z } from 'zod';
 import { AGENT_SCHEMA, AgentRecords } from './agent-store.ts';
+import { WorkspaceRecords } from './workspace-store.ts';
 
 const now = () => new Date().toISOString();
 
@@ -34,8 +35,8 @@ function assertLegacyProcessesStopped(db: DatabaseSync) {
   }
 }
 
-// v3 项目对话基线、v4 历史任务规划、v5 平级 Agent；v3/v4 原位升级。
-const CURRENT_SCHEMA_VERSION = 5;
+// v3 项目对话、v4 历史规划、v5 会话身份均原位保留；v6 分离任务与可复用配置。
+const CURRENT_SCHEMA_VERSION = 6;
 const BASE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS manager_messages(id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
@@ -68,23 +69,27 @@ export class Store {
   #db: DatabaseSync;
   readonly path: string;
   readonly agents: AgentRecords;
+  readonly workspace: WorkspaceRecords;
   constructor(path: string) {
     this.path = path;
     mkdirSync(dirname(path), { recursive: true });
     this.#db = new DatabaseSync(path);
+    this.agents = new AgentRecords(this.#db);
+    this.workspace = new WorkspaceRecords(this.#db, this.agents);
     try {
       this.#db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
       const version = (this.#db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
       if (version > CURRENT_SCHEMA_VERSION) throw new UserError('应用数据来自更新版本的 GoalLead，当前版本不会覆盖该数据库。', 409);
-      if (version === 3 || version === 4) {
-        // 保留已有项目、对话、规划与运行，仅增加本版本表。
+      if (version >= 3) {
+        // 所有新增结构、配置和旧会话映射随版本号一起提交；失败保留完整旧库。
         this.#db.exec('BEGIN IMMEDIATE');
         try {
-          this.#db.exec(`${TASK_SCHEMA}\n${AGENT_SCHEMA}`);
+          this.#db.exec(SCHEMA);
+          this.workspace.initialize(version < CURRENT_SCHEMA_VERSION);
           this.#db.exec(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`);
           this.#db.exec('COMMIT');
         } catch (error) { this.#db.exec('ROLLBACK'); throw error; }
-      } else if (version !== CURRENT_SCHEMA_VERSION) {
+      } else {
         assertLegacyProcessesStopped(this.#db);
         // v0-v2 属于已下线产品数据：按现行策略整库重建。先关外键，避免旧子表残留阻断父表删除。
         this.#db.exec('PRAGMA foreign_keys=OFF');
@@ -95,13 +100,11 @@ export class Store {
           DROP TABLE IF EXISTS manager_messages; DROP TABLE IF EXISTS runs;
         `);
         this.#db.exec(SCHEMA);
+        this.workspace.initialize(false);
         this.#db.exec(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`);
         this.#db.exec('PRAGMA foreign_keys=ON');
-      } else {
-        this.#db.exec(SCHEMA);
       }
     } catch (error) { this.#db.close(); throw error; }
-    this.agents = new AgentRecords(this.#db);
   }
 
   list(): ProjectRow[] {
@@ -126,6 +129,7 @@ export class Store {
     this.get(id);
     this.#db.exec('BEGIN IMMEDIATE');
     try {
+      this.workspace.deleteProject(id);
       this.agents.deleteProject(id);
       this.#db.prepare('DELETE FROM events WHERE project_id=?').run(id);
       this.#db.prepare('DELETE FROM runs WHERE project_id=?').run(id);

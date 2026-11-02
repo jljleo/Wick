@@ -1,249 +1,147 @@
-# group-workspace 实施任务
+# 首页A与任务工作区实施任务
 
-依据最终确认的 [规格](../docs/group-workspace-spec.md) 与 [计划](plan.md)。每个任务先写失败测试，完成聚焦验证后再进入下一片。
+唯一当前勾选状态源。依据[整体方案](../docs/workspace-refactor.md)、[规格](../docs/group-workspace-spec.md)与[依赖计划](plan.md)。2026-11-02 已完成阶段性实现与回归：**[x] 仅表示该条已有对应代码与测试证据；[ ] 表示尚需满足完整验收范围**。自动测试通过不能替代独立审阅或用户实际验收；明细见 [验证记录](../docs/validation.md)。
 
-## Task 1: 视觉与交互候选
+## R1：身份契约与v6原位迁移
 
-**Acceptance criteria:**
-- [x] 两候选同内容、同窗口比较，用户选择候选 A 左右分栏。
-- [x] 用户确认行动痕迹、人工待办、暂停弹窗、复杂度分流和动态方案。
+依赖：R7文档先行部分。范围：workspace契约/存储、数据库升级及迁移测试。
 
-**Verification:** 隔离 Electron 已检查两档窗口与最终 14 种状态；无横向溢出和 renderer console 错误。产物在 `work/group-workspace-design/`。
+- [x] 配置、任务、参与会话和用量身份分离；新建任务与首通用会话事务创建，配置快照不被后续编辑覆盖。
+- [x] v5原位升级；旧Task同旧Agent ID、旧会话/JSONL/消息/轮次/请求/方案/事件/浏览器目录不变，幂等、失败回滚、不启动执行。
+- [x] 迁移测试覆盖旧数据、待办、进程恢复门禁与失败路径，类型检查通过。
 
-**Dependencies:** None
-**Files:** `DESIGN.md`、已忽略的 `work/group-workspace-design/`
+验证：运行新增真实SQLite迁移测试与`node --test test/agent-store.test.ts test/workbench.test.ts`；以迁移前后原始记录与路径比较为证，不在测试重写迁移逻辑。
 
-## Task 2: 工作区读取契约（已完成）
+## R2：任务创建、继续与定向路由
 
-**Description:** 由宿主提供有界群聊消息、任务清单与卡片状态，复用现有记录，不增加数据库表。
+依赖：R1。范围：Workbench、Electron contract/main/preload及严格IPC测试。
 
-**Acceptance criteria:**
-- [x] 消息按时间合并并带 TaskId/来源，旧 manager/taskGroups 不混入，历史有界。
-- [x] 卡片状态来自 Agent/turn/event，Agent 汇报不等于独立验证，迟到事件不覆盖新执行。
+- [x] 通用Agent为默认执行者；同任务继续原会话，不同任务复用配置而不共享上下文。
+- [x] taskId/sessionId/definitionId显式区分，目标属于当前任务；多个请求保留独立发起者、RequestId或PlanId/revision。
+- [ ] 新建/发送未知结果不自动重试、不重复建任务；严格归属、旧身份和单实际任务冲突测试通过。
 
-**Verification:** `node --test test/group-workspace.test.ts test/workbench.test.ts test/agent-store.test.ts`
+验证：Workbench、group-workspace、Electron IPC聚焦测试与`npm run check`；增加跨任务/跨项目和重复发送失败情形。
 
-**Dependencies:** Task 1
-**Files:** `src/agent-store.ts`、`src/workbench.ts`、`src/electron/contract.ts`、`test/group-workspace.test.ts`
-**Scope:** M
+## R3：工具、skills与真实用量采集
 
-## Task 3: 新任务路由与单实际执行任务（已完成）
+依赖：R1；运行接入验证依赖R2。范围：Pi装配、skills catalog、resident协议与用量持久化。
 
-**Description:** 实现新任务和后续执行路由，宿主限制一个实际执行任务，禁止同行协作绕过。
+- [x] 只装配配置允许的工具；有限宿主管理skills按ID读取，模型不能提供路径、安装或扩大权限。
+- [ ] 在SDK持久化entry后提取真实usage，以sessionId+entryId去重；失败、取消及启动/恢复历史补齐不漏算或重复累计。
+- [x] 用量不受普通文本截断影响，不累加累计sessionStats；缺失记录明确未采集，费用不冒充账单。
 
-**Acceptance criteria:**
-- [x] 新任务只创建一个 Agent/卡片，后续只进入当前 TaskId，不广播。
-- [x] 实际执行中启动另一任务返回 409 且不建空卡；等待人工不占用执行名额。
-- [x] 产品 Agent 不能创建或请求同行来增加 worker。
+验证：受控SDK装配/真实JSONL entry回归，覆盖未绑定技能、禁止工具、失败/取消与重复通知；`npm run check`。
 
-**Verification:** `node --test test/group-workspace.test.ts test/pi-session.test.ts`；对跨任务路由做一次变异。
+## R4：受控串行协作与生命周期
 
-**Dependencies:** Task 2
-**Files:** `src/workbench.ts`、`src/pi-session.ts`、`src/electron/main.ts`、`test/group-workspace.test.ts`、`test/pi-session.test.ts`
-**Scope:** M
+依赖：R2、R3。范围：request_agent、Workbench/resident协作生命周期及聚焦测试。
 
-## Task 4: 动态方案与人工请求契约（已完成）
+- [ ] 只请求宿主提供的当前任务配置；父会话waiting_child暂停推理计时，子完成后受控恢复；循环、深度与调用次数有界。
+- [x] 全局一个实际执行任务、任务内串行；全部等待人工可让槽，人工回答与父恢复重新取得执行资格。
+- [ ] 暂停/取消/退出等待活动链停止，父取消不转成普通子错误继续；崩溃/恢复不自动续跑中断委派。
 
-**Description:** 用结构化 PlanId/revision 和 RequestId 定义初始方案、修订、人工请求及真实等待状态。
+验证：实际Workbench/驻留链覆盖委派成功、人工等待、竞争恢复、循环、取消、关闭和崩溃；保留过期身份与不广播回归。
 
-**Acceptance criteria:**
-- [x] 直接开始与先规划均可表达；方案修订含版本、原因、变化与依据。
-- [x] 确认、选择、输入请求均有严格身份，关键方案变化产生待确认状态。
-- [x] 状态不从自然语言推断，旧方案不能放行新增关键动作。
+## R5：首页A与独立任务工作区
 
-**Verification:** `node --test test/group-workspace.test.ts test/pi-session.test.ts`
+依赖：R2；协作与最终状态验收依赖R4。范围：web工作区与真实Electron界面回归，保留设置/认证模块。
 
-**Dependencies:** Task 3
-**Files:** `src/domain.ts`、`src/agent-contract.ts`、`src/pi-session.ts`、`src/agent-protocol.ts`、`test/group-workspace.test.ts`
-**Scope:** M
+- [x] 首页跨项目/筛选，左待办/进行/成果、右用量/Agent；独立任务卡片页，每任务一个群聊，默认通用Agent、来源与定向目标清楚。
+- [ ] 保留动态问答、部分回答、多轮持续窗口、原始要求/已答上下文、方案确认、真实暂停介入、取消继续与安全删除；草稿/焦点按任务及请求隔离。
+- [ ] 静态截图只读合法登记事件并显示时间，缓存/空/错态真实；真实合成网页闭环及1500×960/1024×720关键状态通过，无实时预览假象。
 
-## Task 5: resident 与宿主请求响应（已完成）
+验证：`node --test test/group-workspace-ui.test.js test/group-workspace.test.ts test/electron-ipc.test.ts`及新增集成fixture；`npm run check`、`npm run build`；实际查看两档完整页面、长文本、失败/禁用与键盘焦点。
 
-**Description:** 打通 Agent 等待、用户响应、方案讨论、恢复与关闭，等待时不执行模型/浏览器。
+## R6：Agent配置与真实用量页面
 
-**Acceptance criteria:**
-- [x] 等待不占实际执行名额，响应只结算当前 RequestId/PlanId，重复或过期响应无效。
-- [x] 关闭、取消、恢复不自动回答；再次求助复用原卡片。
-- [x] 等待期间没有模型或浏览器推进，其他任务可执行。
+依赖：R1、R3、R5。范围：配置/用量查询与web页面。
 
-**Verification:** `node --test test/group-workspace.test.ts test/pi-worker-runtime.test.js`
+- [ ] 配置职责、模型、固定工具及skills可保存/停用；配置编辑不改变已有参与会话快照或抹去历史。
+- [ ] 日期、项目、任务、配置与模型筛选使用真实记录，汇总与明细一致，输入/输出/缓存读取/缓存写入分开。
+- [x] 删除任务仍保留已发生用量并清楚标注，不提供已删任务详情链接；缺失数据和查询失败状态真实。
 
-**Dependencies:** Task 4
-**Files:** `src/resident-worker.ts`、`src/resident-process.ts`、`src/workbench.ts`、`src/agent-store.ts`、`test/group-workspace.test.ts`
-**Scope:** M
+验证：真实存储查询、去重/归因/删除后统计回归；两档Electron配置保存、筛选、追溯来源、空与错误状态。
 
-## Task 6: 暂停介入与复杂度分流 IPC（已完成）
+## R7：文档先行与旧入口清理
 
-**Description:** 实现“暂停→小型对话框→单段输入”，由 Agent 判断简单直接调整或复杂方案讨论。
+依赖：文档先行可立即执行；最终代码清理依赖R2–R6。
 
-**Acceptance criteria:**
-- [x] 实际停止后才允许发送介入；简单可逆调整直接恢复，复杂/敏感路线先讨论。
-- [x] 敏感动作不能按简单跳过确认，旧方案/请求在状态变化后无效。
-- [x] IPC 严格校验 TaskId/RequestId/PlanId，响应不广播、不自动重试。
+- [x] PRODUCT为唯一产品方向入口，正式规格/架构/设计/术语和旧任务迁移关系同步，删除重复产品文档并清理全部引用。
+- [x] 调用者迁移且等价回归覆盖后删除旧全局群聊/旧任务API无效入口；不删除历史数据库表或用户文件来伪装迁移。
+- [ ] 文档声明与最终实际能力一致，worker/Pi规格陈旧状态和归属同步；既有OAuth改动与历史验收保留。
 
-**Verification:** `node --test test/group-workspace.test.ts test/electron-ipc.test.ts`
+验证：全仓旧路径/接口引用检索、文档相对链接核验、实际diff检查；源码清理后运行相关旧测试及构建。
 
-**Dependencies:** Task 5
-**Files:** `src/workbench.ts`、`src/electron/main.ts`、`src/electron/preload.ts`、`src/electron/contract.ts`、`test/electron-ipc.test.ts`
-**Scope:** M
+## R8：集成、独立审阅与人工交付
 
-## Checkpoint: 控制协议
+依赖：R1–R7。后续实时预览不属于本轮完成条件。
 
-- [x] 直接/规划开始、方案修订、人工等待、简单/复杂介入和过期身份测试通过。
+- [ ] 真实存储→宿主/驻留→受控SDK/worker→严格IPC→真实Electron闭环覆盖迁移、协作、问答、截图、skills、用量与恢复/清理。
+- [ ] `npm test`、`npm run check`、`npm run build`、`git diff --check`完成；失败保留并按台账处理，独立源码/安全及两档页面审阅完成。
+- [ ] 按human-acceptance提供具体版本、操作与预期，自动检查/Agent审阅/人工结果分开；用户明确反馈前仍待验收。
 
-## Task 7: 宿主截图归属与文件校验（已完成）
+验证：项目全量命令、独立审阅及[人工验收步骤](../docs/human-acceptance.md)。不以串行偶发全绿关闭BUG-0011/0015/0028/0034，BUG-0033真实模型文案复验单独保留。
 
-**Acceptance criteria:**
-- [x] 仅读取当前项目/TaskId/事件已登记 PNG，跨任务和未登记引用被拒绝。
-- [x] 绝对路径、`..`、符号链接逃逸、非 PNG、非文件和超过 10 MiB 被拒绝。
+## 收口剩余项与记录口径
 
-**Verification:** `node --test test/group-workspace.test.ts`；做一项路径变异。
+- **R2**：新建/发送遇到未知 IPC 结果的真实故障注入尚需验证；不能凭正常成功或静态校验自动重试。
+- **R3**：用量的 SDK entry/恢复去重已通过，但所有取消、崩溃、关闭边界的全链路补录和不重计仍需完整专项用例。
+- **R4**：受控工具、宿主让槽与取消有 FakeRuntime 回归；父子链在真实驻留进程下的关闭、异常和恢复尚未逐项完整集成。
+- **R5**：两档真实 Electron 已验证主入口、群聊/问答、草稿、截图读取、用量页及空闲任务删除；持续澄清、方案/暂停、实际浏览器截图与任务群聊同一闭环仍待补测，不用静态图片冒充实时。
+- **R6**：配置存储、停用限制和用量查询已验证；完整配置保存/停用与日期/项目/任务/Agent/模型筛选的两档实际交互、查询失败和空态仍待补测。
+- **R7**：旧入口清理已由当前构建和替代测试覆盖；正式规格、遗留 worker/Pi 文字与最终代码逐节比对尚待完成。历史 Bug 定位仍允许保留旧文件名。
+- **R8**：虽然已有完整回归和两档 Electron 场景结果，跨存储→受控 SDK→浏览器→IPC→新 UI 的单一端到端轨迹、独立安全/界面审阅以及用户逐项反馈仍待确认。
+- **后续**：Task 12–15 的同一 Chromium 只读实时预览继续不勾选；它与本次真实静态截图验收是两条任务线。
 
-**Dependencies:** Task 2
-**Files:** `src/agent-store.ts`、`src/workbench.ts`、`test/group-workspace.test.ts`
-**Scope:** M
+## 原Task迁移记录
 
-## Task 8: 严格截图 IPC（已完成）
+历史状态表示旧范围，不计为R1–R8已完成。验证详情保留在[验证历史](../docs/validation.md)，不抹掉失败或待验收事实。
 
-**Acceptance criteria:**
-- [x] 非受信 frame、非法输入和未登记截图被拒绝。
-- [x] renderer 只获得有界 PNG 数据，不获得绝对路径或任意文件能力。
+| 原Task | 原范围与实际状态 | 当前处置 |
+| --- | --- | --- |
+| 1 | 2026-10-31任务详情A左右分栏、行动痕迹/人工待办/暂停与方案获用户确认；不代表功能实施。 | 保留历史；2026-11-02首页A为另一次选择。 |
+| 2 | 有界工作区DTO已完成，旧TaskId复用AgentId。 | 完成历史保留；身份/读取迁移为R1/R2。 |
+| 3 | 单执行任务/不广播/禁止同行协作已完成。 | 单执行/隔离保留；绝对禁止协作由R4受控串行委派替代。 |
+| 4 | 动态方案、RequestId、PlanId/revision契约已完成。 | R2/R4补任务内发起会话归属并回归。 |
+| 5 | 等待、响应、恢复与过期身份控制已完成。 | R4迁入父子链生命周期，不弱化真实等待。 |
+| 6 | 暂停介入和敏感确认IPC已完成；完整UI未完成。 | 后端成果保留，R5接完整交互。 |
+| 7 | 已登记PNG、realpath、10MiB与跨任务校验已完成。 | R2/R5补参与会话归属并继续使用。 |
+| 8 | 严格受信截图IPC已完成。 | R2/R5保留，不能扩大任意文件能力。 |
+| 9 | 群聊/待办/草稿/首次披露实施完成；当时完整371/371及两档11/11，整体人工验收未完。 | 旧全局群聊布局被替代；有效能力迁入R5，保留实现历史。 |
+| 10 | 动态问答和持续澄清实施完成，用户最终人工验收未完；完整行动痕迹/方案/暂停详情仍未完成。问答片当时聚焦45/45、Electron15/15、完整382/382；后续记录另见validation。 | 已完成能力保留并回归；其余详情并入R5，人工验收纳入R8。 |
+| 11 | 静态截图展示与真实合成网页完整闭环未完成。 | 并入R5/R8，保留真实证据要求。 |
+| 12–15 | 同一Chromium只读实时预览未完成。 | 保留下列独立未完成任务，本轮不实施。 |
+| 16 | 整体端到端/两档/后台无感复核未完成。 | 静态截图及新能力扩展为R8；实时部分随Task12–15。 |
+| 17 | 最终文档、全量检查、独立审阅与人工交付未完成。 | 文档先行转R7，最终交付转R8，不能因写文档标整体完成。 |
 
-**Verification:** `node --test test/electron-ipc.test.ts test/group-workspace.test.ts && npm run check`
+## Task 12：CDP只读实时预览技术关卡（后续）
 
-**Dependencies:** Task 7
-**Files:** `src/electron/main.ts`、`src/electron/preload.ts`、`src/electron/contract.ts`、`test/electron-ipc.test.ts`
-**Scope:** M
+依赖：可独立技术验证；正式接入依赖R1/R2/R5及真实静态截图闭环。
 
-## Task 9: 群聊与人工待办界面（已完成）
+- [ ] 同一headless Chromium当前页面可读取screencast，不新建网页冒充；帧率/尺寸/单帧/ack/队列有界，无Input.dispatch、DOM执行或renderer任意CDP参数。
 
-**Description:** 按候选 A 替换主界面，完成群聊新建、右侧待办/任务清单、草稿和首次执行披露。
+验证：后续`test/browser-preview.test.ts`与真实合成Chromium技术关卡，成功后才解锁13–15。
 
-**Acceptance criteria:**
-- [x] 待办显示请求摘要并直达处理，等待任务优先，群聊只创建新任务。
-- [x] 草稿按目标隔离，轮询不抢焦点/清空输入/强制滚动，失败保留输入。
-- [x] 首次确认前不执行，披露完整 Python 权限和独立 Profile。
+## Task 13：resident瞬态预览协议（后续）
 
-**Verification:** 新界面真实 Electron 两档场景 11/11、既有 renderer 61/61、完整回归 371/371。类型检查、构建和差异检查通过；独立 Agent 审阅通过，用户人工验收待完成。人工响应先用最小原生对话框接通，完整任务详情按 Task 10 推进。
+依赖：Task12、R1/R2。
 
-**Dependencies:** Tasks 1、3、6
-**Files:** `web/index.html`、`web/app.js`、`web/style.css`、`scripts/build.mjs`、`test/group-workspace-ui.test.js`
-**Scope:** M
+- [ ] 任务、参与会话、执行资源与订阅身份严格关联；不写SQLite、不泄露CDP/路径；重复订阅/退订/异常/关闭释放资源，旧帧不串任务。
 
-## Task 10: 卡片详情、方案与暂停对话框
+验证：预览协议与驻留生命周期聚焦测试，覆盖任务复用同一配置时的隔离。
 
-**Description:** 实现紧凑卡片、左右分栏详情、行动痕迹、方案讨论和单一暂停介入弹窗。
+## Task 14：主进程单预览订阅（后续）
 
-**Acceptance criteria:**
-- [x] 动态问答协议与呈现：根据当前任务由 Agent 提供问题及选项定义，支持推荐、竖排预设答案与末项其他输入、稍后处理及当前请求校验；受控 SDK/宿主/两档 Electron 验证通过。
-- [ ] 用户对新版问答界面和持续澄清流程的人工验收。
-- [x] 持续澄清：开放问答、选项、举例和核对可多轮混用，按最新回答收敛后给方案；不固定选择优先或总轮数。真实模型验证见 docs/validation.md。
-- [ ] 正常状态只有暂停按钮，实际暂停后弹出小对话框；简单/复杂路径按真实状态呈现。
-- [ ] 方案及修订可见，关键变化需确认，重试/介入不换卡。
-- [ ] 弹窗焦点进入/返回和背景 inert 正确，关闭详情不取消任务。
+依赖：Task13、R2。
 
-**Verification:** `node --test test/group-workspace-ui.test.js test/group-workspace.test.ts && npm run check && npm run build`
+- [ ] 全应用仅当前任务一条订阅，新订阅先停旧；拒绝非受信frame/跨项目任务/非法帧，preload不提供CDP或输入能力。
 
-**本轮问答片：** 聚焦45/45、两档 Electron15/15、完整382/382；类型、构建和差异检查通过，独立审阅通过。BUG-0030 长多行答案重启恢复已 RED→GREEN 并独立复核。其余 Task 10 项保持未完成。
+验证：预览与Electron IPC拒绝路径、单订阅生命周期及类型检查。
 
-**Dependencies:** Task 9
-**Files:** `web/index.html`、`web/app.js`、`web/style.css`、`test/group-workspace-ui.test.js`
-**Scope:** M
+## Task 15：任务详情实时预览与生命周期（后续）
 
-## Task 11: 静态截图与基础端到端闭环
+依赖：Task14、R5。
 
-**Acceptance criteria:**
-- [ ] 截图来自对应事件且有缓存/错误空态，不影响请求、介入或取消。
-- [ ] 受控 Pi 与真实合成网页完成规划/执行/人工处理/介入闭环，同任务保留浏览器状态。
+- [ ] 打开详情才订阅，任务/项目/页面切换、隐藏、关闭/退出停流；失败不破坏任务/截图/请求，不用静态图冒充实时，不弹浏览器或抢焦点。
 
-**Verification:** `node --test test/group-workspace-integration.test.ts test/group-workspace-ui.test.js test/electron-ipc.test.ts`
-
-**Dependencies:** Tasks 8、10
-**Files:** `web/app.js`、`web/style.css`、`test/group-workspace-ui.test.js`、`test/group-workspace-integration.test.ts`
-**Scope:** M
-
-## Checkpoint: 产品基础闭环
-
-- [ ] 规划、执行、待办、介入、行动痕迹和静态截图通过；类型、构建与相关旧回归通过。
-
-## Task 12: CDP 只读预览技术关卡
-
-**Acceptance criteria:**
-- [ ] 同一 headless Chromium 页面变化可由 screencast 读取，不新开页面或导航。
-- [ ] 帧率、尺寸、单帧、ack 和队列有界，目标切换与关闭明确。
-- [ ] 无 `Input.dispatch*`、DOM 执行或 renderer 可控 CDP 参数。
-
-**Verification:** `node --test test/browser-preview.test.ts`；真实 Chromium 通过后解锁 Tasks 13–15。
-
-**Dependencies:** None（接入依赖 Task 11）
-**Files:** `src/browser-preview.ts`、`src/worker-local.ts`、`src/worker-runtime.ts`、`src/pi-session.ts`、`test/browser-preview.test.ts`
-**Scope:** M
-
-## Task 13: resident 瞬态预览协议
-
-**Acceptance criteria:**
-- [ ] 订阅/帧严格绑定 Agent 与订阅身份，旧 turn 不吞掉合法预览，也不串 Agent。
-- [ ] 重复订阅、退订、关闭与异常清理对应资源，不写 SQLite。
-- [ ] 不传 CDP URL、目标 ID、路径或浏览器输入。
-
-**Verification:** `node --test test/browser-preview.test.ts test/pi-worker-runtime.test.js && npm run check`
-
-**Dependencies:** Task 12
-**Files:** `src/agent-protocol.ts`、`src/resident-worker.ts`、`src/resident-process.ts`、`src/agent-contract.ts`、`test/browser-preview.test.ts`
-**Scope:** M
-
-## Task 14: 主进程单预览订阅
-
-**Acceptance criteria:**
-- [ ] 全应用只有当前任务一条订阅，新订阅先停旧订阅。
-- [ ] 非受信 frame、跨任务、非法订阅和跨任务帧被拒绝。
-- [ ] preload 只暴露画面/状态与订阅，不暴露 CDP 或输入。
-
-**Verification:** `node --test test/browser-preview.test.ts test/electron-ipc.test.ts && npm run check`
-
-**Dependencies:** Task 13
-**Files:** `src/workbench.ts`、`src/electron/main.ts`、`src/electron/preload.ts`、`src/electron/contract.ts`、`test/browser-preview.test.ts`
-**Scope:** M
-
-## Task 15: 卡片实时预览与生命周期
-
-**Acceptance criteria:**
-- [ ] 打开详情才订阅，切换/离开/隐藏/关闭停止推流。
-- [ ] 预览失败不影响任务、截图、人工请求或介入，不用静态图冒充实时。
-- [ ] 后台不弹系统浏览器、不抢焦点，无输入入口。
-
-**Verification:** `node --test test/group-workspace-ui.test.js test/browser-preview.test.ts test/group-workspace-integration.test.ts`
-
-**Dependencies:** Tasks 10、14
-**Files:** `web/index.html`、`web/app.js`、`web/style.css`、`test/group-workspace-ui.test.js`、`test/group-workspace-integration.test.ts`
-**Scope:** M
-
-## Checkpoint: 预览闭环
-
-- [ ] 真实页面变化进入正确卡片，跨任务/过期帧和全部清理路径通过。
-
-## Task 16: 端到端与界面质量复核
-
-**Acceptance criteria:**
-- [ ] 两档窗口覆盖规划、运行、等待、简单/复杂介入、方案修订、截图、预览、失败和长文本。
-- [ ] 弹窗焦点、草稿、隐藏停流、应用退出清理和后台无感经过真实 Electron 检查。
-- [ ] 预览/截图失败、忙碌、过期身份不破坏其他任务。
-
-**Verification:** 聚焦测试 + 隔离 `GOALLEAD_USER_DATA_DIR` 真实 Electron 两档检查；未覆盖项明确记录。
-
-**Dependencies:** Tasks 11、15
-**Files:** 规格内缺陷与相关测试，单次不超过 5 个文件
-**Scope:** M
-
-## Task 17: 文档、全量检查与人工验收交付
-
-**Acceptance criteria:**
-- [ ] 文档只声明实际能力，明确动态方案、只读预览、资源消耗和未覆盖范围。
-- [ ] 全量测试、类型、构建和差异检查通过，缺陷按台账处理，独立审阅如实记录。
-- [ ] 提供人工验收步骤，分别报告自动检查、Agent 审阅和人工验收。
-
-**Verification:** `npm test && npm run check && npm run build && git diff --check`；用户明确反馈前保持待验收。
-
-**Dependencies:** Task 16
-**Files:** `README.md`、`docs/architecture.md`、`DESIGN.md`、`docs/validation.md`、`docs/human-acceptance.md`
-**Scope:** M
+验证：两档真实Electron及受控Pi→真实合成网页集成，页面变化进入正确任务，全部停止/清理路径通过；实时预览另行人工验收。

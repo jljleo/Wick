@@ -10,7 +10,7 @@ const providers = [
   { id:'single', name:'单一方式', configured:false, authTypes:['oauth'], models:[] },
 ];
 
-const appSource = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+const appSource = await readFile(new URL('../web/model-settings.js', import.meta.url), 'utf8');
 const indexSource = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
 
 test('列表仅显示连接或断开连接，认证方式由详情页选择', () => {

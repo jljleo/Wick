@@ -1,0 +1,68 @@
+// Read persisted SDK session metering without loading the Pi runtime into Electron's
+// ESM main process. SDK-backed validation still occurs when a session is actually opened.
+import { readFile, realpath, lstat } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { z } from 'zod';
+import { usageEntrySchema } from './usage-contract.ts';
+import type { UsageEntry } from './usage-contract.ts';
+
+const text = z.object({ type: z.literal('text'), text: z.string() });
+const image = z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() });
+const thinking = z.object({ type: z.literal('thinking'), thinking: z.string() });
+const tool = z.object({ type: z.literal('toolCall'), id: z.string(), name: z.string(), arguments: z.record(z.string(), z.unknown()) });
+const usage = z.object({
+  input: z.number().finite(), output: z.number().finite(),
+  cacheRead: z.number().finite(), cacheWrite: z.number().finite(),
+  cacheWrite1h: z.number().finite().optional(), reasoning: z.number().finite().optional(),
+  totalTokens: z.number().finite(),
+  cost: z.object({ input:z.number().finite(), output:z.number().finite(), cacheRead:z.number().finite(),
+    cacheWrite:z.number().finite(), total:z.number().finite() }),
+});
+const message = z.discriminatedUnion('role', [
+  z.object({ role: z.literal('system'), content: z.union([z.string(), z.array(text)]), timestamp: z.number().finite() }),
+  z.object({ role: z.literal('user'), content: z.union([z.string(), z.array(z.discriminatedUnion('type',[text,image]))]), timestamp: z.number().finite() }),
+  z.object({ role: z.literal('assistant'), content: z.array(z.discriminatedUnion('type',[text,thinking,tool])),
+    api:z.string(), provider:z.string(), model:z.string(), usage,
+    stopReason: z.enum(['pending','stop','length','toolUse','error','aborted','deferred']), timestamp:z.number().finite() }),
+  z.object({ role:z.literal('toolResult'), toolCallId:z.string(), toolName:z.string(),
+    content:z.array(z.discriminatedUnion('type',[text,image])), isError:z.boolean(), timestamp:z.number().finite() }),
+]);
+const entryBase = z.object({id:z.string().min(1),parentId:z.string().min(1).nullable(),timestamp:z.iso.datetime()});
+const entry = z.discriminatedUnion('type', [
+  entryBase.extend({type:z.literal('message'),message}),
+  entryBase.extend({type:z.literal('usage'),kind:z.string().min(1),provider:z.string().min(1),model:z.string().min(1),usage,note:z.string().optional()}),
+  entryBase.extend({type:z.literal('model_change'),provider:z.string().min(1),modelId:z.string().min(1)}),
+  entryBase.extend({type:z.literal('thinking_level_change'),thinkingLevel:z.enum(['off','minimal','low','medium','high','xhigh','max'])}),
+  entryBase.extend({type:z.literal('session_info'),name:z.string().optional()}),
+  entryBase.extend({type:z.literal('custom'),customType:z.string().min(1)}),
+]);
+const header = z.object({type:z.literal('session'),version:z.literal(3),id:z.uuid(),timestamp:z.iso.datetime(),cwd:z.string().min(1)});
+
+export async function readSavedSessionUsage(input: {
+  agentId:string;cwd:string;sessionDirectory:string;sessionFile:string;
+}): Promise<UsageEntry[]> {
+  // File identity must remain unchanged; malformed data is never silently migrated.
+  const directory=resolve(input.sessionDirectory), file=resolve(input.sessionFile);
+  const folderInfo=await lstat(directory);
+  if (!folderInfo.isDirectory() || folderInfo.isSymbolicLink() || dirname(file)!==directory) throw Error('invalid session directory');
+  const info=await lstat(file);
+  if (!info.isFile() || info.isSymbolicLink() || info.nlink!==1 || info.size>32*1024*1024) throw Error('invalid session file');
+  if (dirname(await realpath(file))!==await realpath(directory)) throw Error('foreign session file');
+  const raw=await readFile(file,'utf8');
+  const lines=raw.split('\n');
+  if(lines.at(-1)==='')lines.pop();
+  const current=header.parse(JSON.parse(lines.shift()??''));
+  if (current.id!==input.agentId || await realpath(current.cwd)!==await realpath(input.cwd)) throw Error('foreign session');
+  const ids=new Set<string>(), result:UsageEntry[]=[];
+  for (const line of lines) {
+    const next=entry.parse(JSON.parse(line));
+    if (ids.has(next.id) || next.parentId!==null && !ids.has(next.parentId)) throw Error('invalid session tree');
+    ids.add(next.id);
+    const source=next.type==='usage'?next:next.type==='message' && next.message.role==='assistant'?next.message:null;
+    if(!source)continue;
+    const {input,output,cacheRead,cacheWrite,totalTokens}=source.usage;
+    result.push(usageEntrySchema.parse({entryId:next.id,timestamp:next.timestamp,provider:source.provider,model:source.model,
+      input,output,cacheRead,cacheWrite,totalTokens}));
+  }
+  return result;
+}

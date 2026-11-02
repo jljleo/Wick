@@ -1,6 +1,6 @@
 # GoalLead 验证范围
 
-更新于 2026-10-31。本文只记录个人 Browser Use 方向的实际检查，不把基础设施验证表述为完整产品已经完成。
+更新于 2026-11-02。本文按时间保留个人 Browser Use 执行链、旧任务界面及首页 A 重构的实际验证事实；历史检查不自动变成当前工作区或完整产品已验收。
 
 ## 本地 worker-runtime
 
@@ -279,3 +279,37 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - GREEN：删除后只解除底部新目标草稿绑定的旧 `agentId`，保留输入文本；删除后在仍停留卡片页且焦点已丢失时，按原位置选择邻近卡片标题或卡片导航。真实 Electron 31/31。
 - 完整验证：`npm test` 405/405，`npm run check`、`npm run build`、`git diff --check` 通过。使用合成 IPC 的真实 Electron renderer，尺寸 1500×960 与 1024×720；查看重新创建后的群聊和删除焦点截图，未发现布局回退。自动焦点归属由 `document.activeElement` 精确断言，而非仅由截图推断。
 - 范围限制：没有操作真实用户的任务数据，也没有执行真实模型长链或跨平台检查。当前工作区修改未提交 Git，用户侧人工认可仍待反馈。
+
+## 2026-11-02 首页 A / v6 重构实施复核（本次工作区）
+
+**基线与范围**：Git HEAD `73d18829ccdb28e8898950448f30af0f8a5d9f48`（`main`）。本次检查针对含首页 A/v6/Agent/skills/用量重构以及已有 OAuth 等改动的**未提交混合工作区**；未建立发布提交，也未对真实用户 SQLite 数据执行升级或删除。下述测试只证明当前文件状态，不应归因到基线提交或未生成的交付包。
+
+**本轮实际执行**：
+
+- `npm run check`：通过（`tsc --noEmit`）。
+- `npm run build`：通过，生成本地 `dist/` Electron 构建。
+- `npm test`：232 项通过，失败 0、跳过 0、取消 0（约 17.6 秒）。其中 `test/group-workspace-ui.test.js` 通过真实 Electron 运行合成 IPC fixture，断言 1500×960 与 1024×720 两档共 46 个子场景；该事实不等于已接通真实模型/worker，也不等于用户逐张视觉验收。
+- `node --test test/workspace-shell.test.js test/workspace.test.ts test/workspace-store.test.ts`：独立聚焦复跑 10/10，通过配置复用、原子任务、用量、宿主协作与 UI 入口的已定义断言；仍非真实进程链全场景。
+- `git diff --check`：通过；文档修改后重新核对工作区差异，无空行/空白错误。
+- 本地检查根目录、`docs/`、`tasks/` 的 Markdown 相对链接：未发现不存在的目标。旧 worker/Pi 规格已按原批准范围与当前 R1–R8 边界加注阶段说明，不将过期“测试不存在”沿用为现状。
+
+**已有证据与剩余缺口**：R1 原位迁移、R2 任务/IPC、R3 受控装配和去重、R4 FakeRuntime 串行委派、R5 两档 Electron 合成交互、R6 存储与页面查询已具分层测试；覆盖范围以当次实际测试断言为准。R2 未知结果的真实故障注入、R3 取消/崩溃补录、R4 真实驻留父子生命周期、R5 同一任务的真实浏览器截图/持续澄清/暂停链、R6 完整管理和筛选操作，以及 R8 跨层单轨迹与独立安全/视觉审阅，尚无足够证据宣布全部完成。具体未完成任务只由 [todo](../tasks/todo.md) 维护；后续静态截图不能代替 Task 12–15 实时预览。
+
+**验收状态**：自动检查为上述范围通过；尚未开展本轮独立 Agent 安全/界面结论，不写 Ship；新首页 A 与整套重构的**用户人工验收待确认**，历史 Browser Use 验收仍仅对原版本有效。未覆盖 Windows、VoiceOver、实际账号网页动作、供应商账单一致性、已提交发布包。失败历史与未关闭 Bug 继续保留在台账，不能凭本次全绿顺带关闭。
+
+## 2026-11-02 Ponytail Review 三项 P2 修复（BUG-0085～0087）
+
+本节是对上一轮首页 A / v6 阶段快照的后续修复，不覆盖前述 232/232 历史结果。修改集中在 `src/workbench.ts`、`web/task-workspace.js` 及对应 Store/Workbench 与真实 Electron 回归；未修改执行权限、任务迁移、OAuth 或用户实际数据。
+
+- **RED 证据**：新增通用 Agent 独立模型测试时 `test/workspace.test.ts` 为 5/6，实际模型仍是全局 `fixture/model` 而不是配置的 `faux/agent-specific`；两档 Electron 的春季夏令时截止 UTC 断言先失败（实际 `2026-03-09T08:00:00.000Z`，应 `07:00:00.000Z`）。前两项修复后，再触发用量查询错误，旧 100 tokens 汇总仍显示，第三项 Electron 场景 RED。三个失败均在修源码前单独复现，并非只检查字符串。
+- **GREEN 证据**：`test/workspace.test.ts` 6/6，验证保存模型优先、缺省回退、旧会话快照与 FakeRuntime 启动参数；真实 Electron `test/group-workspace-ui.test.js` 在 `TZ=America/Los_Angeles`、1500×960 与 1024×720 各 27 个场景（合计 54）覆盖春秋日期、失败查询不显示旧汇总、重试恢复，55/55（含顶层用例）通过。差异与用户窗口一致性由 DOM 断言、真实窗口截图分层检查。
+- **完整自动检查**：`npm test` 241/241，失败 0、跳过 0；`npm run check`、`npm run build` 与 `git diff --check` 通过。新场景没有削弱原断言或静默略过失败；所有改动仍是未提交混合工作区，不能描述为已发布。
+- **范围边界**：使用合成供应商与本地测试项目，没有实际供应商账单、真实账号、用户库迁移或 Windows/VoiceOver 检查。三项具体缺陷技术回归已完成，但 R2–R8 跨模块验收、独立最终审阅与首页 A 的用户人工验收仍以 todo 与人工验收步骤为准。
+
+## 2026-11-02 第二轮 Ponytail Review 四项 P2 修复（BUG-0088～0091）
+
+- **审查范围**：延续未提交混合工作区，在 `web/task-workspace.js`、`web/model-settings.js`、`src/workspace-contract.ts` 与 `src/workspace-store.ts` 维护最小逻辑；未改外部供应商认证、真实 Agent 运行、用户数据库或 Git HEAD。
+- **严格 RED**：独立 Agent 模型可用而全局默认不可用时，真实 Electron 创建调用数仍为 1（无新增），测试等待失败；Research 既有 `disconnected/keep-me` 模型编辑器读出空值；慢用量模拟轮询时同条件查询计数为 2（预期 1）；真实 SQLite 本地时区汇总请求初始被 Zod `Unrecognized key: timeZone` 拒绝。均在相关代码修复前出现。
+- **GREEN（聚焦）**：新增两档 Electron 模型可用/不可用入口、未连接配置保存、超过 1.5 秒的查询保留旧统计与单飞刷新；真实 Store 覆盖本地日与 UTC 日归属和非法 IANA 时区。`node --test test/workspace-store.test.ts` 5/5；`node --test test/group-workspace-ui.test.js` 63/63（1500×960、1024×720 各 31 场景，加顶层测试）。
+- **完整验证**：第一次 `npm test` 249/250，唯一失败是独立 VM 测试夹具缺少新引入的 `usageError` 上下文（测试报 `ReferenceError`）；补齐测试夹具后，`node --test test/renderer-regressions.test.js` 8/8，最终 `npm test` **250/250**（失败 0、跳过 0）。`npm run check`、`npm run build`、`git diff --check` 通过。此轮已知 BUG-0011 悬停偶发问题未出现，不能据此关闭该历史条目。实际检查了 1500×960 Agent 页与 1024×720 慢用量统计截图，两档布局无新的横向溢出。
+- **验证边界**：Electron 测试使用隔离 Profile、合成 IPC，真实窗口截图属于自动证据，不代表用户已人工认可。未验证真实模型供应商、跨平台多时区真实桌面、长期大量用量压力；历史 R2–R8 整体验收缺口仍见 `tasks/todo.md`。

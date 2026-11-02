@@ -84,6 +84,7 @@ export class AgentRecords {
     this.#db.prepare('INSERT INTO agent_messages VALUES(?,?,?)').run(message.id, agent.id, JSON.stringify(message));
   }
   #transaction<T>(action: () => T): T {
+    if (this.#db.isTransaction) return action();
     this.#db.exec('BEGIN IMMEDIATE');
     try { const value = action(); this.#db.exec('COMMIT'); return value; }
     catch (error) { this.#db.exec('ROLLBACK'); throw error; }
@@ -148,6 +149,18 @@ export class AgentRecords {
         const { data, ...identity } = row;
         return agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) });
       });
+  }
+  participantHistory(sessionIds: string[]) {
+    if (!sessionIds.length) return { messages: [], events: [], runs: [] };
+    const ids = sessionIds.map(() => '?').join(',');
+    const messages = this.#db.prepare(`SELECT agent_id AS sessionId,data FROM agent_messages WHERE agent_id IN (${ids}) ORDER BY rowid DESC LIMIT 500`)
+      .all(...sessionIds).map(row => ({ ...parse(agentMessageSchema, row), sessionId: z.string().parse(row.sessionId) })).reverse();
+    const events = this.#db.prepare(`SELECT id,project_id AS projectId,agent_id AS agentId,run_id AS runId,at,data FROM agent_events WHERE agent_id IN (${ids}) ORDER BY id DESC LIMIT 500`)
+      .all(...sessionIds).map(row => { const { data, ...identity } = row;
+        return agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) }); }).reverse();
+    const runs = this.#db.prepare(`SELECT data FROM agent_turns WHERE agent_id IN (${ids}) ORDER BY rowid DESC LIMIT 100`)
+      .all(...sessionIds).map(row => parse(agentTurnSchema, row));
+    return { messages, events, runs };
   }
   deleteProject(project: ProjectId) {
     this.#db.prepare('DELETE FROM agent_events WHERE project_id=?').run(project);

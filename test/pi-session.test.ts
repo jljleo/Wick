@@ -12,13 +12,15 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { AgentOpen, PeerResult } from '../src/agent-contract.ts';
 import { browserExecutionSchema, workerId } from '../src/worker-runtime.ts';
 import type { BrowserWorker } from '../src/worker-runtime.ts';
+import type { AgentEvent } from '../src/domain.ts';
+import { residentOutputSchema } from '../src/agent-protocol.ts';
 
 const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
-async function fixture() {
+async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-session-'));
   const cwd = join(root, 'repo'); const directory = join(root, 'pi');
   await mkdir(cwd); await writeFile(join(cwd, 'rule.js'), 'export const valid = true;\n');
-  const runtime = await createPiRuntime(directory); const faux = fauxProvider();
+  const runtime = await createPiRuntime(directory); const faux = fauxProvider(providerOptions);
   runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
   const input: AgentOpen = { agentId: randomUUID(), cwd, directory, sessionDirectory: join(root, 'sessions'),
     sessionFile: null, instructions: '分析需求', settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
@@ -26,6 +28,86 @@ async function fixture() {
   const runInput = (text: string) => ({ text, signal: new AbortController().signal, onEvent: () => {} });
   return { root, input, runtime, faux, noPeers, runInput, clean: () => rm(root, { recursive: true, force: true }) };
 }
+
+test('显式配置限制工具、按需加载已绑定技能并允许受控委派', async () => {
+  const f = await fixture(), definitionId = randomUUID(), child = randomUUID();
+  const requested: unknown[] = [];
+  try {
+    const session = await openPiSession({ ...f.input, definitionId, role: 'manager', toolIds: ['delegate'], skillIds: ['planning'] }, async action => {
+      requested.push(action);
+      return { kind: 'reply', agentId: child, runId: randomUUID(), text: '领域结论' };
+    }, f.runtime);
+    f.faux.setResponses([
+      context => {
+        const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
+        assert.deepEqual(names.sort(), ['list_agents', 'load_skill', 'request_agent', 'request_user_input', 'submit_plan']);
+        assert.match(JSON.stringify(context), /Manager|协调/);
+        return call('load_skill', { skillId: 'planning' });
+      },
+      context => { assert.match(JSON.stringify(context), /关键|方案/); return call('request_agent', { definitionId, message: '独立核对' }); },
+      context => { assert.match(JSON.stringify(context), /领域结论/); return fauxAssistantMessage('协调完成'); },
+    ]);
+    assert.equal((await session.run(f.runInput('需要独立核对'))).text, '协调完成');
+    assert.deepEqual(requested, [{ kind: 'delegate', definitionId, message: '独立核对' }]);
+    await session.close();
+    await assert.rejects(openPiSession({ ...f.input, role: 'manager', toolIds: ['browser'] }, f.noPeers, f.runtime));
+    await assert.rejects(openPiSession({ ...f.input, role: 'specialist', toolIds: ['delegate'] }, f.noPeers, f.runtime));
+  } finally { await f.clean(); }
+});
+
+test('实际SDK用量按entry发送一次，重开补历史，失败仍结算且不累计重复', async () => {
+  const f = await fixture();
+  const message = (text: string, failed = false) => ({ ...fauxAssistantMessage(text, failed ? { stopReason: 'error', errorMessage: 'controlled failure' } : {}),
+    usage: { input: 10, output: 3, cacheRead: 2, cacheWrite: 1, totalTokens: 16,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  try {
+    let session = await openPiSession(f.input, f.noPeers, f.runtime);
+    const events: AgentEvent[] = [];
+    f.faux.setResponses([message('完成')]);
+    await session.run({ ...f.runInput('第一轮'), onEvent: event => events.push(event) });
+    const usage = events.filter(event => event.usage);
+    assert.equal(usage.length, 1);
+    const firstRecorded = SessionManager.open(session.sessionFile, f.input.sessionDirectory).getEntries()
+      .find(entry => entry.type === 'message' && entry.message.role === 'assistant');
+    assert.ok(firstRecorded?.type === 'message' && firstRecorded.message.role === 'assistant');
+    assert.equal(usage[0]!.usage!.entryId, firstRecorded.id);
+    assert.equal(usage[0]!.usage!.totalTokens, firstRecorded.message.usage.totalTokens);
+    assert.equal(usage[0]!.usageHistorical, undefined);
+    residentOutputSchema.parse({ kind: 'agent_event', runId: randomUUID(), event: usage[0] });
+    f.faux.setResponses([message('失败', true)]);
+    await assert.rejects(session.run({ ...f.runInput('第二轮失败'), onEvent: event => events.push(event) }), /失败/);
+    assert.equal(events.filter(event => event.usage).length, 2);
+    const file = session.sessionFile; await session.close();
+    const manager = SessionManager.open(file, f.input.sessionDirectory);
+    const warm = manager.appendUsage('cache_warm', 'faux', 'faux-1', {
+      input: 4, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 4,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    });
+    session = await openPiSession({ ...f.input, sessionFile: file }, f.noPeers, f.runtime);
+    const restored: AgentEvent[] = [];
+    f.faux.setResponses([message('继续完成')]);
+    await session.run({ ...f.runInput('继续'), onEvent: event => restored.push(event) });
+    assert.equal(restored.filter(event => event.usageHistorical).length, 3);
+    assert.ok(restored.some(event => event.usage?.entryId === warm.id && event.usageHistorical));
+    assert.equal(new Set(restored.filter(event => event.usage).map(event => event.usage!.entryId)).size, 4);
+    assert.equal(restored.filter(event => event.usage && !event.usageHistorical).length, 1);
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('文本事件达到上限后仍结算实际SDK用量', async () => {
+  const f = await fixture({ tokenSize: { min: 1, max: 1 } });
+  try {
+    const session = await openPiSession(f.input, f.noPeers, f.runtime);
+    const events: AgentEvent[] = [], text = '测试'.repeat(10000);
+    f.faux.setResponses([fauxAssistantMessage(text)]);
+    assert.equal((await session.run({ ...f.runInput('长回复'), onEvent: event => events.push(event) })).text, text);
+    assert.ok(events.filter(event => event.kind === 'message').length < 3000);
+    assert.ok(events.filter(event => event.kind === 'message').length > 2900);
+    assert.equal(events.filter(event => event.usage).length, 1);
+    await session.close();
+  } finally { await f.clean(); }
+});
 
 test('resident SDK session retains actual context between turns and explicit file restart', async () => {
   const f = await fixture();
@@ -410,10 +492,15 @@ test('cancel releases a pending browser tool without closing the resident sessio
     const session = await openPiSession(f.input, f.noPeers, f.runtime, worker);
     f.faux.setResponses([call('browser_exec', { session: 'acceptance', code: 'print(1)' })]);
     const controller = new AbortController();
-    const pending = session.run({ ...f.runInput('等待浏览器'), signal: controller.signal });
+    const events: AgentEvent[] = [];
+    const pending = session.run({ ...f.runInput('等待浏览器'), signal: controller.signal, onEvent: event => events.push(event) });
     await toolStarted;
     await assert.rejects(session.run(f.runInput('同时再发一条')), /正在处理/);
     controller.abort(); await assert.rejects(pending, /停止/);
+    const recorded = SessionManager.open(session.sessionFile, f.input.sessionDirectory).getEntries()
+      .filter(entry => entry.type === 'message' && entry.message.role === 'assistant').map(entry => entry.id);
+    assert.ok(recorded.length > 0);
+    assert.deepEqual(events.flatMap(event => event.usage ? [event.usage.entryId] : []).sort(), recorded.sort(), '取消前已落盘的模型调用逐条结算');
     f.faux.setResponses([fauxAssistantMessage('取消后还可以继续')]);
     assert.equal((await session.run(f.runInput('继续'))).text, '取消后还可以继续');
     await session.close();

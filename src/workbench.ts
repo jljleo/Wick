@@ -9,6 +9,11 @@ import type { AgentProcess, AgentRecord, AgentRuntime, PeerAction, PeerResult } 
 import type { PiSettings } from './pi-contract.ts';
 import { localDirectory } from './repository.ts';
 import { recoverAgentProcess } from './process.ts';
+import { BUILTIN_AGENTS } from './workspace-contract.ts';
+import type { AgentDefinitionInput, WorkspaceSnapshot } from './workspace-contract.ts';
+import { taskSummary, taskDetail } from './workspace-view.ts';
+import { listAgentSkills } from './agent-skill-catalog.ts';
+import { readSavedSessionUsage } from './saved-session-usage.ts';
 
 type Resident = { process:AgentProcess; ready:Promise<void>; generation:number; timer:ReturnType<typeof setTimeout>|null; closing:boolean };
 type Request = { controller:AbortController; result:Promise<{text:string}>; done:Promise<void>; runId:string };
@@ -20,7 +25,8 @@ const failure = (error:unknown) => error instanceof Error ? error.message.slice(
 export class Workbench {
   #store:Store; #runtime:AgentRuntime; #directory:string; #settings:()=>PiSettings; #idleMs:number;
   #residents=new Map<string,Resident>(); #active=new Map<string,Request>(); #waiting=new Map<string,Waiting>(); #shuttingDown=false;
-  #hasExecuting(){return [...this.#active.keys()].some(agentId=>![...this.#waiting.values()].some(waiting=>waiting.agentId===agentId));}
+  #suspended = new Set<string>();
+  #hasExecuting(){return [...this.#active.keys()].some(agentId=>!this.#suspended.has(agentId)&&![...this.#waiting.values()].some(waiting=>waiting.agentId===agentId));}
   constructor(input:{store:Store;agent:AgentRuntime;directory:string;settings:()=>PiSettings;idleMs?:number}) {
     this.#store=input.store;this.#runtime=input.agent;this.#directory=input.directory;this.#settings=input.settings;this.#idleMs=input.idleMs??10*60000;
   }
@@ -32,6 +38,86 @@ export class Workbench {
       throw new UserError('旧执行进程的停止状态尚未确认，暂时禁止启动新请求。',409);
   }
   list(){return this.#store.list().map(project=>({...project,busy:this.projectBusy(project.id)}));}
+  workspace(): WorkspaceSnapshot {
+    return { projects: this.list(), tasks: this.#store.workspace.tasks().map(task => taskSummary(this.#store, task.id)),
+      agents: this.#store.workspace.definitions(), skills: listAgentSkills(), busy: this.#hasExecuting() };
+  }
+  getTask(taskId: string) { return taskDetail(this.#store, taskId); }
+  createTask(input: { projectId: ProjectId; title: string }) {
+    this.#unconfirmed();
+    if (this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先暂停。', 409);
+    this.#store.get(input.projectId); // Return a domain 404 before any FK-constrained workspace insert.
+    const definition = this.#store.workspace.definition(BUILTIN_AGENTS.general);
+    const model = definition.model ?? this.#settings().agent;
+    if (!model.provider || !model.model) throw new UserError('请先选择默认 Agent 模型。', 409);
+    if (this.#store.workspace.tasks(input.projectId).length >= 100) throw new UserError('每个项目最多保留 100 项任务。', 409);
+    const created = this.#store.workspace.createTask({ ...input, model, definition });
+    return taskSummary(this.#store, created.task.id);
+  }
+  addTaskAgent(input: { taskId: string; definitionId: string }) {
+    const definition = this.#store.workspace.definition(input.definitionId);
+    this.#store.workspace.joinTask(input.taskId, definition, definition.model ?? this.#settings().agent);
+    return taskSummary(this.#store, input.taskId);
+  }
+  #taskTarget(taskId: string, sessionId?: string) {
+    const task = this.#store.workspace.task(taskId);
+    const member = this.#store.workspace.participant(taskId, sessionId ?? task.primarySessionId);
+    return { task, member };
+  }
+  sendTaskMessage(input: { taskId: string; sessionId?: string; text: string }) {
+    const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
+    const run = this.sendMessage({ id: task.projectId, agentId: member.sessionId, text: input.text });
+    this.#store.workspace.setPaused(task.id, false);
+    return { runId: run.id };
+  }
+  async cancelTask(taskId: string) {
+    const task = this.#store.workspace.task(taskId);
+    const members = this.#store.workspace.participants(taskId);
+    for (const member of members) {
+      if (this.#active.has(member.sessionId)) this.cancel(task.projectId, member.sessionId);
+      else this.#rejectWaiting(member.sessionId, new UserError('任务已停止。'));
+    }
+    await Promise.all(members.map(member => this.wait(member.sessionId)));
+    this.#store.workspace.setPaused(taskId, false);
+    return taskSummary(this.#store, taskId);
+  }
+  async pauseTask(taskId: string) {
+    await this.cancelTask(taskId);
+    this.#store.workspace.setPaused(taskId, true);
+    return taskSummary(this.#store, taskId);
+  }
+  async exitTask(taskId: string) {
+    const task = this.#store.workspace.task(taskId);
+    await this.cancelTask(taskId);
+    await Promise.all(this.#store.workspace.participants(taskId).map(member => this.exitAgent(task.projectId, member.sessionId)));
+  }
+  async deleteTask(taskId: string) {
+    const task = this.#store.workspace.task(taskId);
+    const members = this.#store.workspace.participants(taskId);
+    if (members.some(member => this.#active.has(member.sessionId))) throw new UserError('请先暂停或取消任务，再删除记录。', 409);
+    for (const member of members) await this.exitAgent(task.projectId, member.sessionId);
+    this.#store.workspace.deleteTask(taskId);
+  }
+  interveneTask(input: { taskId: string; sessionId?: string; text: string }) {
+    const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
+    const run = this.intervene({ id: task.projectId, agentId: member.sessionId, text: input.text });
+    this.#store.workspace.setPaused(task.id, false);
+    return { runId: run.id };
+  }
+  answerTaskRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }) {
+    const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
+    this.respondToRequest({ id: task.projectId, agentId: member.sessionId, requestId: input.requestId, answer: input.answer });
+  }
+  answerTaskPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }) {
+    const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
+    this.respondToPlan({ id: task.projectId, agentId: member.sessionId, planId: input.planId, revision: input.revision, accepted: input.accepted });
+  }
+  taskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }) {
+    const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
+    return this.readScreenshot({ id: task.projectId, agentId: member.sessionId, eventId: input.eventId, path: input.path });
+  }
+  saveAgentDefinition(input: AgentDefinitionInput & { id?: string }) { return this.#store.workspace.saveDefinition(input); }
+  archiveAgentDefinition(id: string, archived: boolean) { this.#store.workspace.archiveDefinition(id, archived); }
   inspect(id:ProjectId){
     const agents=this.#store.agents.list(id);const titles=new Map(agents.map(agent=>[agent.id,agent.title]));
     const conversation=this.#store.agents.conversation(id).map(message=>({...message,taskId:message.agentId,
@@ -95,11 +181,14 @@ export class Workbench {
     if(existing){if(existing.closing)throw new UserError('Agent 正在退出，请稍后重启。',409);return existing;}
     if(this.#residents.size>=4)throw new UserError('最多同时运行 4 个 Agent，请先退出空闲 Agent。',409);
     const settings=this.#settings();const project=this.#store.get(id);const generation=record.generation+1;
+    const definition = this.#store.workspace.forSession(agentId)?.definition;
     const sessionDirectory=join(this.#directory,'agents',agentId,'sessions');
     this.#record(id,agentId,{status:'starting',generation,action:'正在启动',error:null,exitReason:null});
     let handle:AgentProcess;
     try {handle=this.#runtime.openAgent({agentId,cwd:project.path,directory:join(this.#directory,'pi'),sessionDirectory,
-      sessionFile:record.sessionFile,instructions:record.instructions,settings:{...record.model,timeoutMinutes:settings.timeoutMinutes,maxTurns:settings.maxTurns}},error=>{
+      sessionFile:record.sessionFile,instructions:record.instructions,
+      ...(definition ? { definitionId: definition.id, role: definition.role, toolIds: definition.toolIds, skillIds: definition.skillIds } : {}),
+      settings:{...record.model,timeoutMinutes:settings.timeoutMinutes,maxTurns:settings.maxTurns}},error=>{
       const entry=this.#residents.get(agentId);if(entry?.generation!==generation)return;
       if(entry.timer)clearTimeout(entry.timer);this.#residents.delete(agentId);
       const current=this.#store.agents.get(id,agentId);
@@ -143,6 +232,8 @@ export class Workbench {
       await entry.ready;signal.throwIfAborted();
       return entry.process.run({id:turn.id,text:turn.text,signal,onEvent:event=>{
         if(this.#active.get(input.agentId)?.runId!==turn.id)return;
+        if (event.usage && this.#store.workspace.forSession(input.agentId))
+          this.#store.workspace.recordUsage(input.agentId, event.usageHistorical ? null : turn.id, event.usage);
         this.#store.agents.event(input.id,input.agentId,turn.id,event);
         if(event.kind==='status')this.#record(input.id,input.agentId,{action:event.text.slice(0,500)});
       },onPeerAction:action=>this.#peer(input.id,input.agentId,action,next)});
@@ -151,7 +242,7 @@ export class Workbench {
     }).catch(error=>{
       this.#store.agents.finishTurn(input.id,input.agentId,turn.id,signal.aborted?'cancelled':'failed',null,signal.aborted?'本次请求已停止或超时。':failure(error));throw error;
     }).finally(()=>{
-      pause();trail.signal?.removeEventListener('abort',abort);controller.abort();this.#active.delete(input.agentId);
+      pause();trail.signal?.removeEventListener('abort',abort);controller.abort();this.#active.delete(input.agentId);this.#suspended.delete(input.agentId);
       if(this.#residents.get(input.agentId)===entry&&!entry.closing)this.#idle(input.id,input.agentId,entry);
     });
     const done=result.then(()=>{},()=>{});this.#active.set(input.agentId,{controller,result,done,runId:turn.id});return turn;
@@ -175,7 +266,32 @@ export class Workbench {
   async #peer(id:ProjectId,agentId:string,raw:PeerAction,trail:Trail):Promise<PeerResult>{
     trail.signal?.throwIfAborted();if(++trail.budget.count>8)throw new UserError('本次协作已达到 8 次工具调用上限。',409);
     const action=peerActionSchema.parse(raw);
-    if(action.kind==='list')return peerResultSchema.parse({kind:'agents',agents:this.#store.agents.list(id).map(a=>({id:a.id,title:a.title,status:a.status}))});
+    const member = this.#store.workspace.forSession(agentId);
+    if(action.kind==='list')return peerResultSchema.parse({kind:'agents',agents:member
+      ? this.#store.workspace.definitions().filter(definition => !definition.archived).map(definition => ({id:definition.id,title:definition.name,status:'exited' as const}))
+      : this.#store.agents.list(id).map(a=>({id:a.id,title:a.title,status:a.status}))});
+    if (action.kind === 'delegate') {
+      if (!member || !member.definition.toolIds.includes('delegate') || member.definition.role === 'specialist')
+        throw new UserError('当前参与者没有委派权限。', 403);
+      const definition = this.#store.workspace.definition(action.definitionId);
+      if (definition.id === member.definitionId) throw new UserError('不能委派给自己或形成循环。', 409);
+      const target = this.#store.workspace.joinTask(member.taskId, definition, definition.model ?? this.#settings().agent);
+      if (trail.agents.includes(target.session.id)) throw new UserError('协作请求形成循环等待。', 409);
+      this.#suspended.add(agentId); trail.pause?.();
+      this.#record(id, agentId, { action: '正在等待 ' + definition.name });
+      this.#store.agents.event(id, agentId, this.#active.get(agentId)?.runId ?? null,
+        { kind: 'status', text: member.definition.name + ' → ' + definition.name + '：' + action.message.slice(0, 400), exitCode: null });
+      try {
+        const turn = this.sendMessage({ id, agentId: target.session.id, text: action.message }, trail);
+        const active = this.#active.get(target.session.id)!;
+        const reply = await active.result;
+        trail.signal?.throwIfAborted();
+        return { kind: 'reply', agentId: target.session.id, runId: turn.id, text: reply.text };
+      } finally {
+        if (this.#hasExecuting()) this.#active.get(agentId)?.controller.abort();
+        this.#suspended.delete(agentId); trail.resume?.();
+      }
+    }
     if(action.kind==='create'||action.kind==='request')throw new UserError('首版不支持同行协作。',409);
     if(action.kind==='plan'){
       const key=`${agentId}:${action.plan.planId}:${action.plan.revision}`;
@@ -287,6 +403,17 @@ export class Workbench {
       if(agent.lastRunId){const run=this.#store.agents.runs(agent.projectId,agent.id).find(r=>r.id===agent.lastRunId);
         if(run?.status==='running')this.#store.agents.finishTurn(agent.projectId,agent.id,run.id,'interrupted',null,'服务中断，未自动重试。');}
       this.#record(agent.projectId,agent.id,{pid:confirmedStopped?null:pid,status:'interrupted',action:confirmedStopped?'已中断，可重新启动':'旧进程退出尚未确认',error:confirmedStopped?null:'旧进程退出尚未确认',exitReason:'crash'});
+    }
+    for (const agent of this.#store.agents.all()) {
+      if (!agent.sessionFile || agent.pid !== null || !this.#store.workspace.forSession(agent.id)) continue;
+      try {
+        const entries = await readSavedSessionUsage({ agentId: agent.id, sessionFile: agent.sessionFile,
+          sessionDirectory: join(this.#directory, 'agents', agent.id, 'sessions'), cwd: this.#store.get(agent.projectId).path });
+        for (const entry of entries) this.#store.workspace.recordUsage(agent.id, null, entry);
+      } catch {
+        this.#store.agents.event(agent.projectId, agent.id, null,
+          { kind: 'error', text: '历史会话用量暂未采集：文件缺失、损坏或归属不符，原文件已保留。', exitCode: null });
+      }
     }
   }
   async wait(agentId:string){await this.#active.get(agentId)?.done;}

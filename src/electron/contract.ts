@@ -1,34 +1,31 @@
 import type { AgentState, AgentModelSettings } from '../pi-contract.ts';
-import type { AgentView, AgentMessage, AgentTurn, AgentStoredEvent } from '../agent-contract.ts';
-import type { Message, PlanEvent, TaskGroupView, UserAnswer, UserRequest } from '../domain.ts';
+import type { UserAnswer } from '../domain.ts';
+import type { AgentDefinition, AgentDefinitionInput, TaskDetail, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot } from '../workspace-contract.ts';
 
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 
 export type ProjectSummary = { id: string; name: string; path: string; createdAt: string; busy: boolean };
-export type WorkspaceMessage = AgentMessage & { taskId: string; taskTitle: string };
-export type TaskView = AgentView & { latestRun: AgentTurn | null; pendingPlan: PlanEvent | null; pendingRequest: UserRequest | null };
-export type ProjectDetail = ProjectSummary & { messages: Message[]; taskGroups: TaskGroupView[]; agents: AgentView[];
-  tasks: TaskView[]; conversation: WorkspaceMessage[] };
-
 export interface GoalLeadApi {
   getProjects(): Promise<ProjectSummary[]>;
-  getProject(id: string): Promise<ProjectDetail>;
+  getWorkspace(): Promise<WorkspaceSnapshot>;
+  getTask(input: { taskId: string }): Promise<TaskDetail>;
+  createTask(input: { projectId: string; title: string }): Promise<TaskSummary>;
+  addTaskAgent(input: { taskId: string; definitionId: string }): Promise<TaskSummary>;
+  sendTaskMessage(input: { taskId: string; sessionId?: string; text: string }): Promise<{ runId: string }>;
+  pauseTask(input: { taskId: string }): Promise<TaskSummary>;
+  cancelTask(input: { taskId: string }): Promise<TaskSummary>;
+  exitTask(input: { taskId: string }): Promise<void>;
+  deleteTask(input: { taskId: string }): Promise<void>;
+  interveneTask(input: { taskId: string; sessionId?: string; text: string }): Promise<{ runId: string }>;
+  respondToTaskRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }): Promise<void>;
+  respondToTaskPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }): Promise<void>;
+  getTaskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }): Promise<string>;
+  getUsage(input?: UsageFilter): Promise<UsageSummary>;
+  saveAgentDefinition(input: AgentDefinitionInput & { id?: string }): Promise<AgentDefinition>;
+  archiveAgentDefinition(input: { id: string; archived: boolean }): Promise<void>;
   chooseProjectDirectory(): Promise<{ selectionId: string; path: string } | null>;
   addProject(input: { selectionId: string; name?: string }): Promise<ProjectSummary>;
   deleteProject(input: { id: string }): Promise<void>;
-  createAgent(input:{id:string;title:string;instructions?:string}):Promise<AgentView>;
-  startAgent(input:{id:string;agentId:string}):Promise<AgentView>;
-  exitAgent(input:{id:string;agentId:string}):Promise<void>;
-  deleteAgent(input:{id:string;agentId:string}):Promise<void>;
-  getAgentDetail(input:{id:string;agentId:string}):Promise<{agent:AgentView;messages:AgentMessage[];runs:AgentTurn[]}>;
-  sendAgentMessage(input:{id:string;agentId:string;text:string}):Promise<{runId:string}>;
-  cancelAgentRun(input:{id:string;agentId:string}):Promise<{stopping:boolean}>;
-  pauseAgent(input:{id:string;agentId:string}):Promise<AgentView>;
-  interveneAgent(input:{id:string;agentId:string;text:string}):Promise<{runId:string}>;
-  respondToPlan(input:{id:string;agentId:string;planId:string;revision:number;accepted:boolean}):Promise<void>;
-  respondToRequest(input:{id:string;agentId:string;requestId:string;answer:UserAnswer}):Promise<void>;
-  getEvents(input: { id: string; after: number }): Promise<AgentStoredEvent[]>;
-  getScreenshot(input:{id:string;agentId:string;eventId:number;path:string}):Promise<string>;
   getAgentState(): Promise<AgentState>;
   selectModel(input: AgentModelSettings): Promise<AgentState>;
   refreshProviders(): Promise<AgentState>;

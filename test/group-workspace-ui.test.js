@@ -7,11 +7,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import electron from 'electron';
 
-const fixture = fileURLToPath(new URL('./fixtures/group-workspace-ui.mjs', import.meta.url));
+const fixture = fileURLToPath(new URL('./fixtures/task-workspace-ui.mjs', import.meta.url));
 
-test('Task 9/10：真实 Electron 群聊、动态问答与执行授权在两档窗口可用', { timeout: 100000 }, async t => {
+test('首页A：真实 Electron 任务群聊、问答、用量与 Agent 在两档窗口可用', { timeout: 100000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-group-workspace-ui-'));
-  const env = { ...process.env, GOALLEAD_USER_DATA_DIR: join(directory, 'profile') };
+  const env = { ...process.env, TZ: 'America/Los_Angeles', GOALLEAD_USER_DATA_DIR: join(directory, 'profile') };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(electron, [fixture, directory], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
@@ -27,7 +27,7 @@ test('Task 9/10：真实 Electron 群聊、动态问答与执行授权在两档�
     const line = stdout.split('\n').find(value => value.startsWith('GROUP_WORKSPACE_UI_RESULT '));
     assert.ok(line, `UI fixture 未返回结果\n${stdout}\n${stderr}`);
     const results = JSON.parse(line.slice('GROUP_WORKSPACE_UI_RESULT '.length));
-    assert.equal(results.length, 30);
+    assert.equal(results.length, 62);
     assert.deepEqual([...new Set(results.map(item => [item.width, item.height].join('×')))], ['1500×960', '1024×720']);
     for (const result of results) await t.test(`${result.width}×${result.height} ${result.name}`, () => {
       assert.equal(result.error, undefined, result.error);
