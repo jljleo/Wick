@@ -913,13 +913,17 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 #request-form [data-question-id] legend { color: var(--ink); font-size: 14px; font-weight: 600; line-height: 1.6; overflow-wrap: anywhere; }
 .request-required { margin-left: 6px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; }
 .request-description { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.7; }
-#request-form .request-answer-label { margin-top: 16px; color: var(--muted); font-size: 12px; }
 .request-recommended { color: var(--muted); font-size: 12px; margin-left: 6px; }
-#request-form .request-option { display: flex; align-items: flex-start; gap: 8px; padding: 12px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); }
-.request-option input { margin-top: 4px; accent-color: var(--accent); }
-.request-option small { display: block; color: var(--muted); }
-.request-option:has(input:checked) { border-color: var(--accent); background: var(--hover-bg); }
-.request-clear { padding: 4px 0; color: var(--muted); background: none; border: 0; font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
+#request-form .request-option-row { position: relative; display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; margin: 0; border-radius: var(--r-sm); cursor: pointer; }
+.request-option-row input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.request-option-number { flex: 0 0 24px; height: 24px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); color: var(--muted); background: var(--hover-bg); text-align: center; font-size: 12px; line-height: 22px; }
+.request-option-row:hover, .request-option-row:has(input:checked) { background: var(--hover-bg); }
+.request-option-row:has(input:checked) .request-option-number { color: var(--white); border-color: var(--accent); background: var(--accent); }
+.request-option-row:has(input:focus-visible), .request-other:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+.request-option-row small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.request-other { display: flex; align-items: flex-start; gap: 12px; padding: 12px; margin-top: 8px; border-top: 1px solid var(--line); border-radius: var(--r-sm); }
+#request-form .request-other textarea { min-width: 0; min-height: 44px; border: 0; border-radius: 0; padding: 0; margin: 0; background: transparent; }
+#request-form .request-other textarea:focus { outline: none; box-shadow: none; }
 .request-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 #request-error { color: var(--danger); margin: 0; padding: 0 28px 16px; }
 @media (max-width: 1100px) {

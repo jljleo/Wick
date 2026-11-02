@@ -80,16 +80,18 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
   }
   $('#workspace-tasks').addEventListener('click', visit);
   $('#workspace-messages').addEventListener('click', visit);
+  function answerEditor(question, inputId) {
+    return `<div class="request-answer">${question.options.map((option, index) => `<label class="request-option-row"><input type="radio" name="${inputId}-answer" data-request-option value="${escape(option.id)}"><span class="request-option-number" aria-hidden="true">${index + 1}</span><span>${escape(option.label)}${option.recommended ? ' <span class="request-recommended">推荐</span>' : ''}${option.description ? `<small>${escape(option.description)}</small>` : ''}</span></label>`).join('')}<div class="request-other">${question.options.length ? `<span class="request-option-number" aria-hidden="true">${question.options.length + 1}</span>` : ''}<textarea id="${inputId}" aria-label="${question.options.length ? '其他答案' : '你的回答'}" data-question-text="${escape(question.id ?? '')}" maxlength="4000" rows="1" placeholder="${escape(question.options.length ? '其他答案，可自行填写' : question.placeholder ?? '填写你的答案')}"></textarea></div></div>`;
+  }
   function questionFields(question, index) {
-    const inputId = `request-question-${index}`;
-    return `<fieldset data-question-id="${escape(question.id)}"><legend>${escape(question.prompt)} <span class="request-required">${question.required ? '必答' : '可选'}</span></legend>${question.description ? `<p class="request-description">${escape(question.description)}</p>` : ''}${question.options.map(option => `<label class="request-option"><input type="radio" name="question-${index}" data-request-option value="${escape(option.id)}"><span>${escape(option.label)}${option.recommended ? ' <span class="request-recommended">推荐</span>' : ''}${option.description ? `<small>${escape(option.description)}</small>` : ''}</span></label>`).join('')}${question.options.length ? '<button class="request-clear" type="button" data-request-clear>清除选择</button>' : ''}<label class="request-answer-label" for="${inputId}">${question.options.length ? '自由填写或补充' : '你的回答'}</label><textarea id="${inputId}" data-question-text="${escape(question.id)}" maxlength="4000" rows="2" placeholder="${escape(question.placeholder ?? '')}"></textarea></fieldset>`;
+    return `<fieldset data-question-id="${escape(question.id)}"><legend>${escape(question.prompt)} <span class="request-required">${question.required ? '必答' : '可选'}${question.options.length ? ' · 单选' : ''}</span></legend>${question.description ? `<p class="request-description">${escape(question.description)}</p>` : ''}${answerEditor(question, `request-question-${index}`)}</fieldset>`;
   }
   function requestAnswer(request, saved) {
     if (request.kind !== 'questions') return saved;
     return { answers: request.questions.flatMap(question => {
       const answer = saved?.answers?.find(item => item.questionId === question.id);
-      if (!answer?.optionId && !answer?.text?.trim()) return [];
-      return [{ questionId: question.id, ...(answer.optionId ? { optionId: answer.optionId } : {}), ...(answer.text?.trim() ? { text: answer.text.trim() } : {}) }];
+      if (answer?.optionId) return [{ questionId: question.id, optionId: answer.optionId }];
+      return answer?.text?.trim() ? [{ questionId: question.id, text: answer.text.trim() }] : [];
     }) };
   }
   function renderRequest() {
@@ -102,7 +104,8 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
     const messages = (detail.conversation ?? []).filter(message => message.taskId === task.id);
     const requirement = messages.find(message => message.role === 'user');
     const recent = messages.filter(message => message !== requirement).slice(-3);
-    updateList($('#request-context'), `<p class="request-task-source">${escape(task.title)}</p>${requirement ? `<section><h3>你的要求</h3><div class="text-block">${format(requirement.text)}</div></section>` : '<p class="workspace-none">暂无任务对话记录</p>'}${recent.length ? `<section><h3>最近消息</h3>${recent.map(message => `<article><span class="request-message-role">${({ user: '你', assistant: 'Agent', system: '系统' })[message.role]}</span><div class="text-block">${format(message.text)}</div></article>`).join('')}</section>` : ''}`);
+    const title = task.title.trim() === requirement?.text.trim() ? '' : `<p class="request-task-source">${escape(task.title)}</p>`;
+    updateList($('#request-context'), `${title}${requirement ? `<section><h3>你的要求</h3><div class="text-block">${format(requirement.text)}</div></section>` : '<p class="workspace-none">暂无任务对话记录</p>'}${recent.length ? `<section><h3>最近消息</h3>${recent.map(message => `<article><span class="request-message-role">${({ user: '你', assistant: 'Agent', system: '系统' })[message.role]}</span><div class="text-block">${format(message.text)}</div></article>`).join('')}</section>` : ''}`);
     if (signature !== requestSignature) {
       const request = task.pendingRequest, plan = task.pendingPlan;
       let content, controls;
@@ -110,7 +113,7 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
         content = `<p class="request-prompt text-block">${escape(request.prompt)}</p>`;
         if (request.kind === 'input') content += '<label for="request-input">你的回答</label><textarea id="request-input" maxlength="4000" rows="4"></textarea>';
         else if (request.kind === 'questions') content += request.questions.map(questionFields).join('');
-        else if (request.kind === 'choice') content += `<fieldset><legend>请选择一项，或自由填写</legend>${request.options.map(option => `<label class="request-option"><input type="radio" name="answer" data-request-option value="${escape(option.id)}"><span>${escape(option.label)}${option.description ? `<small>${escape(option.description)}</small>` : ''}</span></label>`).join('')}<button class="request-clear" type="button" data-request-clear>清除选择</button></fieldset><label for="request-input">自由填写或补充</label><textarea id="request-input" maxlength="4000" rows="3"></textarea>`;
+        else if (request.kind === 'choice') content += answerEditor(request, 'request-input');
         controls = request.kind === 'confirmation' ? '<button class="button" type="button" data-request-confirm="false">拒绝</button><button class="button primary" type="button" data-request-confirm="true">确认</button>' : '<button id="request-submit" class="button primary" type="submit">提交回答</button>';
       } else {
         content = `<h3>${escape(plan.summary)}</h3><p class="text-block">${format(plan.details)}</p><p class="workspace-summary">调整原因：${escape(plan.reason)}</p>`;
@@ -133,25 +136,26 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
     for (const control of $('#request-content').querySelectorAll('button, input, textarea')) control.disabled = busy && !control.hasAttribute('data-request-later');
     const submit = $('#request-content').querySelector('#request-submit');
     const request = task.pendingRequest, answer = answers.get(key);
-    for (const clear of $('#request-content').querySelectorAll('[data-request-clear]')) {
-      const field = clear.closest('[data-question-id]');
-      clear.disabled = busy || !(field ? answer?.answers?.find(item => item.questionId === field.dataset.questionId)?.optionId : answer?.optionId);
-    }
     if (submit) submit.disabled = busy || (request.kind === 'questions'
       ? request.questions.some(question => question.required && !answer?.answers?.some(item => item.questionId === question.id && (item.optionId || item.text?.trim())))
-      : !answer?.text?.trim() && !answer?.optionId);
+      : !answer?.optionId && !answer?.text?.trim());
   }
   $('#request-content').addEventListener('input', event => {
     const task = current()?.tasks?.find(item => item.id === target?.taskId);
-    if (!task || !waiting(task)) return;
+    if (!task || !waiting(task) || !event.target.matches('textarea, [data-request-option]')) return;
+    $('#request-error').hidden = true; $('#request-error').textContent = '';
     const key = keyFor(current().id, task), saved = answers.get(key) ?? {};
     const field = event.target.closest('[data-question-id]');
+    const value = event.target.matches('textarea') ? { text: event.target.value } : { optionId: event.target.value };
+    const group = field ?? $('#request-content');
+    if (event.target.matches('textarea')) {
+      for (const option of group.querySelectorAll('[data-request-option]')) option.checked = false;
+    } else group.querySelector('textarea').value = '';
     if (field) {
       const previous = saved.answers ?? [], questionId = field.dataset.questionId;
-      const answer = { ...previous.find(item => item.questionId === questionId), questionId,
-        ...(event.target.matches('textarea') ? { text: event.target.value } : { optionId: event.target.value }) };
+      const answer = { questionId, ...value };
       answers.set(key, { answers: [...previous.filter(item => item.questionId !== questionId), answer] });
-    } else answers.set(key, { ...saved, ...(event.target.id === 'request-input' ? { text: event.target.value } : { optionId: event.target.value }) });
+    } else answers.set(key, value);
     renderRequest();
   });
   async function respond(answer, accepted) {
@@ -184,19 +188,6 @@ export function createGroupWorkspace({ $, escape, format, time, current, selecte
   $('#request-content').addEventListener('click', event => {
     const later = event.target.closest('[data-request-later]');
     if (later && !later.disabled) { closeRequest(); return; }
-    const clear = event.target.closest('[data-request-clear]');
-    if (clear && !clear.disabled) {
-      const task = current()?.tasks?.find(item => item.id === target?.taskId);
-      if (!task?.pendingRequest) return;
-      const saved = answers.get(keyFor(current().id, task)), field = clear.closest('[data-question-id]');
-      const answer = field ? saved?.answers?.find(item => item.questionId === field.dataset.questionId) : saved;
-      if (!answer) return;
-      delete answer.optionId;
-      const group = field ?? $('#request-content');
-      for (const option of group.querySelectorAll('[data-request-option]')) option.checked = false;
-      renderRequest(); group.querySelector('textarea')?.focus({ preventScroll: true });
-      return;
-    }
     const button = event.target.closest('[data-request-confirm], [data-plan-confirm]');
     if (!button || button.disabled) return;
     if (button.dataset.requestConfirm !== undefined) void respond({ confirmed: button.dataset.requestConfirm === 'true' });

@@ -196,6 +196,56 @@ test('动态问题由真实SDK工具校验并传递，答案按问题身份返�
   } finally { await session.close(); await f.clean(); }
 });
 
+test('BUG-0031：全空选项须修正后才生成待办，确需自由输入须说明理由', async () => {
+  const f = await fixture();
+  const original: JsonObject = { kind: 'questions', prompt: '请先填写本次需要收集的资料范围', questions: [
+    { id: 'topic', prompt: '需要收集哪些资料？', required: true, options: [] },
+    { id: 'source', prompt: '资料来源范围是什么？', required: true, options: [] },
+    { id: 'extra', prompt: '其他限制？', required: false, options: [] },
+  ] };
+  const corrected: JsonObject = { kind: 'questions', prompt: '请确认缺失的资料范围', questions: [
+    { id: 'topic', prompt: '资料主题是什么？', required: true, options: [], inputReason: '具体主题尚未提供，无法替用户枚举其目标' },
+    { id: 'source', prompt: '从哪里收集？', required: true, options: [
+      { id: 'public', label: '仅公开网页' }, { id: 'provided', label: '我提供的资料' },
+    ] },
+  ] };
+  let requests = 0, firstAttemptRequests = -1, firstAttemptEvents = -1, repairHint = false, answerPolicy = false;
+  const events: import('../src/domain.ts').AgentEvent[] = [];
+  const session = await openPiSession(f.input, async action => {
+    assert.equal(action.kind, 'user_input');
+    if (action.kind !== 'user_input') throw new Error('unexpected plan');
+    requests++;
+    const answers = action.request.kind === 'questions' && action.request.questions[0]?.id === 'file'
+      ? [{ questionId: 'file', text: '/user-provided/report.pdf' }]
+      : [{ questionId: 'topic', text: '降噪耳机' }, { questionId: 'source', optionId: 'public' }];
+    return { kind: 'user_input', requestId: action.request.requestId, answer: { answers } };
+  }, f.runtime);
+  try {
+    f.faux.setResponses([call('request_user_input', original), context => {
+      firstAttemptRequests = requests;
+      firstAttemptEvents = events.filter(event => event.interaction).length;
+      repairHint = JSON.stringify(context).includes('inputReason');
+      answerPolicy = context.messages.some(message => message.role === 'system' && message.toolsAdded?.some(tool => tool.name === 'request_user_input' && /每题一份答案/.test(tool.description)));
+      return call('request_user_input', corrected);
+    }, context => {
+      assert.ok(JSON.stringify(context).includes('降噪耳机'));
+      return fauxAssistantMessage('已收到主题和来源选择。');
+    }]);
+    await session.run({ ...f.runInput('先让我填写需要收集的资料范围，收到回答前不要执行任何操作。'), onEvent: event => events.push(event) });
+    assert.equal(firstAttemptRequests, 0, '原始三题全空选项不能直接成为待办');
+    assert.equal(firstAttemptEvents, 0);
+    assert.equal(repairHint, true, '工具错误应告知如何修正');
+    assert.equal(answerPolicy, true, '实际工具声明须说明每题选一项或填写其他');
+    assert.equal(requests, 1);
+    assert.equal(events.filter(event => event.interaction?.phase === 'requested').length, 1);
+    f.faux.setResponses([call('request_user_input', { kind: 'questions', prompt: '请提供文件地址', questions: [
+      { id: 'file', prompt: '文件完整路径？', required: true, options: [], inputReason: '具体文件路径只能由用户提供，无法合理枚举' },
+    ] }), fauxAssistantMessage('收到。')]);
+    await session.run(f.runInput('只问我文件路径'));
+    assert.equal(requests, 2, '真正的开放题仍可全部使用自由输入');
+  } finally { await session.close(); await f.clean(); }
+});
+
 test('BUG-0012: reopening the same session restores plan identity and revision', async () => {
   const f = await fixture(); const plans: Array<{ planId: string; revision: number; change: string }> = [];
   const host = async (action: Parameters<Parameters<typeof openPiSession>[1]>[0]) => {

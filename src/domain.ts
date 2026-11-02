@@ -77,6 +77,7 @@ export const userRequestOptionSchema = z.object({ id: z.string().trim().min(1).m
   label: z.string().trim().min(1).max(200), description: z.string().max(500).optional(), recommended: z.boolean().optional() }).strict();
 const questionSchema = z.object({ id: z.string().trim().min(1).max(80), prompt: z.string().trim().min(1).max(500),
   description: z.string().max(1000).optional(), required: z.boolean(), placeholder: z.string().max(300).optional(),
+  inputReason: z.string().trim().min(1).max(300).optional(),
   options: z.array(userRequestOptionSchema).max(5).default([]),
 }).strict().superRefine((question, context) => {
   if (question.options.length === 1 || new Set(question.options.map(option => option.id)).size !== question.options.length)
@@ -92,7 +93,13 @@ const questionsRequestSchema = requestBase.extend({ kind: z.literal('questions')
       context.addIssue({ code: 'custom', message: '问题身份不能重复。', path: ['questions'] });
     if (request.options.length) context.addIssue({ code: 'custom', message: '动态问题的选项应放在对应问题中。', path: ['options'] });
   });
-export const userRequestInputSchema = z.discriminatedUnion('kind', [singleRequestSchema, questionsRequestSchema]);
+export const userRequestInputSchema = z.discriminatedUnion('kind', [singleRequestSchema, questionsRequestSchema]).superRefine((request, context) => {
+  if (request.kind !== 'questions') return;
+  for (const [index, question] of request.questions.entries()) {
+    if (!question.options.length && !question.inputReason)
+      context.addIssue({ code: 'custom', message: '可选择的决策请提供2–5个相关选项；只有确需用户提供、无法合理枚举的内容才可无选项，并在 inputReason 说明原因。', path: ['questions', index, 'inputReason'] });
+  }
+});
 export const userRequestSchema = z.discriminatedUnion('kind', [singleRequestSchema.extend({ requestId: z.uuid() }),
   questionsRequestSchema.safeExtend({ requestId: z.uuid() })]);
 export type UserRequest = z.infer<typeof userRequestSchema>;

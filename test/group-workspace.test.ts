@@ -5,7 +5,16 @@ import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Workbench } from '../src/workbench.ts';
 import { FakeRuntime, fixture, settings, tick } from './agent-fixture.ts';
-import { userRequestSchema } from '../src/domain.ts';
+import { userRequestSchema, userRequestInputSchema } from '../src/domain.ts';
+
+test('BUG-0031：新开放题须解释不能枚举的原因，旧持久化请求仍可读取', () => {
+  const question = { id: 'topic', prompt: '资料主题？', required: true, options: [] };
+  const request = { kind: 'questions', prompt: '确认资料范围', questions: [question] };
+  assert.equal(userRequestInputSchema.safeParse(request).success, false);
+  assert.equal(userRequestInputSchema.safeParse({ ...request, questions: [{ ...question, inputReason: '   ' }] }).success, false);
+  assert.equal(userRequestInputSchema.safeParse({ ...request, questions: [{ ...question, inputReason: '具体主题只能由用户提供' }] }).success, true);
+  assert.equal(userRequestSchema.safeParse({ ...request, requestId: randomUUID() }).success, true, '不能使原有零选项待办失效');
+});
 
 test('动态问答只接受当前问题的有效答案，校验失败不消费待办', async () => {
   const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'questions', prompt: '补充耳机对比要求', options: [], questions: [

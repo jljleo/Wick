@@ -52,7 +52,7 @@ export function createTaskInteractionTools(emit: (event: AgentEvent) => void,
     }),
     defineTool({
       name: 'request_user_input', label: '请求用户处理',
-      description: '需要用户确认、选择或补充信息时必须调用，普通聊天提问不能代替待办。优先用 kind="questions" 按任务生成1–3个缺失的关键问题，每题提供相关选项且允许自由补充，不重复询问已知信息；推荐项必须说明理由，不预先替用户作答。单项自由文本可用 kind="input"，单项选择可用 choice；授权必须用 confirmation 明确请求同意或拒绝。工具等待用户回答后继续当前任务。',
+      description: '需要用户确认、选择或补充信息时必须调用，普通聊天提问不能代替待办。用 kind="questions" 按任务生成1–3个缺失问题。来源范围、交付方式等可选择的决策必须给2–5个相关预设答案；每题一份答案，用户选一项或在最后的其他中自行填写。预设答案为单选，不得声称可多选；多个要求可写在其他答案中。仅用户特有的主题、路径等无法合理枚举的值可无选项，必须填写 inputReason；不能把所有问题默认做成文本框，不能虚构业务选项。不重复询问已知信息；推荐须说明理由、不预选。单一确需自由输入的问题也可用 kind="input"，单项选择可用 choice，不用 input 规避选择要求。授权必须用 confirmation 明确请求同意或拒绝。工具等待实际回答后继续当前任务。',
       parameters: Type.Object({
         kind: Type.Union([Type.Literal('confirmation'), Type.Literal('choice'), Type.Literal('input'), Type.Literal('questions')]),
         prompt: Type.String({ minLength: 1, maxLength: 4000 }),
@@ -60,7 +60,8 @@ export function createTaskInteractionTools(emit: (event: AgentEvent) => void,
         questions: Type.Optional(Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 80 }),
           prompt: Type.String({ minLength: 1, maxLength: 500 }), description: Type.Optional(Type.String({ maxLength: 1000 })),
           required: Type.Boolean(), placeholder: Type.Optional(Type.String({ maxLength: 300 })),
-          options: Type.Optional(Type.Array(optionParameters, { maxItems: 5 })),
+          inputReason: Type.Optional(Type.String({ minLength: 1, maxLength: 300, description: '无选项时必填：为什么此题只能由用户自由填写，无法合理枚举？可供选择的决策应提供相关选项。' })),
+          options: Type.Optional(Type.Array(optionParameters, { maxItems: 5, description: '预设答案逐行呈现且为单选；用户也可在最后一行自行填写其他答案。' })),
         }, { additionalProperties: false }), { minItems: 1, maxItems: 3 })),
       }, { additionalProperties: false }),
       execute: async (_id, raw, signal) => {
