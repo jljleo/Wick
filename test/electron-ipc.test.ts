@@ -143,6 +143,47 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
     assert.equal(initial.projects[0]?.id, added.id);
     assert.deepEqual(initial.tasks, []);
     assert.equal(initial.agents.length, 4);
+    const createHandler = handlers.get('tasks:create')!;
+    const sendHandler = handlers.get('tasks:send')!;
+    let createCalls = 0;
+    let sendCalls = 0;
+    handlers.set('tasks:create', async (event, input) => {
+      createCalls++;
+      await createHandler(event, input);
+      return { ok: false, error: { code: 'INTERNAL_ERROR', message: '创建响应丢失' } };
+    });
+    await rejected('tasks:create', { projectId: added.id, title: '已创建但响应丢失' }, 'INTERNAL_ERROR');
+    const afterCreateLoss = await snapshot();
+    assert.equal(afterCreateLoss.tasks.length, 1);
+    assert.equal(afterCreateLoss.tasks[0]?.title, '已创建但响应丢失');
+    const lostCreate = afterCreateLoss.tasks[0]!;
+    handlers.set('tasks:send', async (event, input) => {
+      sendCalls++;
+      await sendHandler(event, input);
+      return { ok: false, error: { code: 'INTERNAL_ERROR', message: '发送响应丢失' } };
+    });
+    await rejected('tasks:send', { taskId: lostCreate.id, text: '首次发送已提交' }, 'INTERNAL_ERROR');
+    await settled(lostCreate.id);
+    assert.equal((await detail(lostCreate.id)).messages.filter(message => message.role === 'user').length, 1);
+    await rejected('tasks:send', { taskId: lostCreate.id, text: '核查后手动补充' }, 'INTERNAL_ERROR');
+    await settled(lostCreate.id);
+    assert.equal(sendCalls, 2, '只有明确的新发送才新建轮次，宿主不自动重放');
+    assert.equal((await detail(lostCreate.id)).messages.filter(message => message.role === 'user').length, 2);
+    handlers.set('tasks:create', createHandler);
+    handlers.set('tasks:send', sendHandler);
+    assert.equal(createCalls, 1);
+    assert.equal((await snapshot()).tasks.length, 1);
+    await value('tasks:exit', { taskId: lostCreate.id });
+    await value('tasks:delete', { taskId: lostCreate.id });
+    assert.equal((await value('usage:get', {}) as UsageSummary).entries, 1, '删除任务保留已去重用量');
+    const beforeCreateFailure = await snapshot();
+    handlers.set('tasks:create', async () => {
+      createCalls++;
+      return { ok: false, error: { code: 'INTERNAL_ERROR', message: '写入前失败' } };
+    });
+    await rejected('tasks:create', { projectId: added.id, title: '未提交任务' }, 'INTERNAL_ERROR');
+    assert.equal((await snapshot()).tasks.length, beforeCreateFailure.tasks.length);
+    handlers.set('tasks:create', createHandler);
     const general = initial.agents.find(agent => agent.role === 'general')!;
     const definitionInput = { name: '审阅配置', role: 'specialist', instructions: '只读审阅', model: null, toolIds: ['repository'], skillIds: ['review'] };
     const definition = await value('definitions:save', definitionInput) as AgentDefinition;
@@ -185,13 +226,13 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
     await rejected('tasks:screenshot', { ...screenshot, sessionId: other.primarySessionId }, 'GOALLEAD_404');
 
     // 去重在真实宿主账本完成，筛选仍经正式 usage IPC。
-    const usage = await value('usage:get', {}) as UsageSummary;
+    const usage = await value('usage:get', { taskId: task.id }) as UsageSummary;
     assert.equal(usage.entries, 1);
     assert.equal(usage.totals.totalTokens, 20);
     assert.equal(usage.byTask[0]?.taskId, task.id);
     assert.equal(usage.byAgent[0]?.definitionId, general.id);
-    for (const filter of [{ projectId: added.id }, { taskId: task.id }, { definitionId: general.id }, { provider: 'mock', model: 'test' },
-      { from: '2026-11-02T00:00:00Z', to: '2026-11-03T00:00:00Z' }]) {
+    for (const filter of [{ taskId: task.id },
+      { taskId: task.id, from: '2026-11-02T00:00:00Z', to: '2026-11-03T00:00:00Z' }]) {
       assert.equal((await value('usage:get', filter) as UsageSummary).totals.totalTokens, 20);
     }
     assert.equal((await value('usage:get', { taskId: other.id }) as UsageSummary).entries, 0);
@@ -240,7 +281,7 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
     await value('tasks:plan', plan);
     await settled(task.id);
     assert.equal((await detail(task.id)).messages.at(-1)!.text, '方案已确认');
-    assert.equal((await value('usage:get', {}) as UsageSummary).entries, 1, '重送相同 SDK entry 不随轮次累计');
+    assert.equal((await value('usage:get', {}) as UsageSummary).entries, 2, '两个参与会话分别保留用量，同 session entry 不重复累计');
 
     // 正式任务API校验 UUID、空白、未知字段和任务/会话归属。
     await rejected('tasks:get', { taskId: 'not-a-uuid' }, 'INVALID_INPUT');

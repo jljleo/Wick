@@ -9,7 +9,7 @@ const format = value => escape(value);
 const time = at => at ? new Date(at).toLocaleString('zh-CN', { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' }) : '';
 const short = number => new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 }).format(number ?? 0);
 const statusName = { idle:'尚未开始', running:'运行中', waiting:'等待你', paused:'已暂停', succeeded:'已完成', failed:'失败', cancelled:'已取消', interrupted:'已中断' };
-let data = null, selected = '', page = 'home', refreshing = false, again = false, usageFilter = {}, usageVersion = 0;
+let data = null, selected = '', page = 'home', refreshing = null, again = false, workspaceVersion = 0, usageFilter = {}, usageVersion = 0;
 let definitionId = null, pendingNew = false, currentUsage = null, usagePending = false, usageError = '', createUncertain = false;
 const notice = value => {
   const node = $('#toast'); node.textContent = value; node.hidden = false;
@@ -239,16 +239,19 @@ async function loadUsage({ replace = false } = {}) {
   } finally { if (sequence === usageVersion) usagePending = false; }
 }
 async function refresh() {
-  if (refreshing) { again = true; return; }
-  refreshing = true;
+  if (refreshing) { again = true; return refreshing; }
+  const sequence = ++workspaceVersion;
   const token = detail.readToken();
-  try {
+  refreshing = (async () => { try {
     const next = await window.goallead.getWorkspace();
+    if (sequence !== workspaceVersion) return;
     data = next;
     if (selected && !data.projects.some(project => project.id === selected)) selected = '';
     showError(''); render(); await detail.refresh();
-  } catch (e) { showError(e.message); detail.workspaceReadFailed(token); }
-  finally { refreshing = false; if (again) { again = false; void refresh(); } }
+  } catch (e) { if (sequence === workspaceVersion) { showError(e.message); detail.workspaceReadFailed(token); } }
+  finally { if (sequence === workspaceVersion) refreshing = null; } })();
+  await refreshing;
+  if (again) { again = false; await refresh(); }
 }
 async function addProject() {
   try {
@@ -342,12 +345,13 @@ $('#message').addEventListener('keydown', event => {
 $('#chat-form').addEventListener('submit', async event => {
   event.preventDefault();
   if (pendingNew || createUncertain || data?.busy) return;
+  pendingNew = true; syncNewTaskAvailability();
   const input = { projectId: $('#new-project').value, title: $('#message').value.trim() };
-  if (!input.projectId || !input.title) { $('#new-task-error').textContent = '请选择项目并填写任务'; $('#new-task-error').hidden = false; return; }
-  if (!model.ready(model.selection())) { $('#new-task-error').textContent = '请先连接任务实际使用的 Agent 模型'; $('#new-task-error').hidden = false; return; }
-  if (!await confirmExecution()) return;
-  if (pendingNew || createUncertain || data?.busy || !$('#new-task-dialog').open) return;
-  pendingNew = true; $('#send').disabled = true;
+  if (!input.projectId || !input.title) { pendingNew = false; $('#new-task-error').textContent = '请选择项目并填写任务'; $('#new-task-error').hidden = false; render(); return; }
+  if (!model.ready(model.selection())) { pendingNew = false; $('#new-task-error').textContent = '请先连接任务实际使用的 Agent 模型'; $('#new-task-error').hidden = false; render(); return; }
+  if (!await confirmExecution()) { pendingNew = false; render(); return; }
+  if (refreshing) await refreshing;
+  if (createUncertain || data?.busy || !$('#new-task-dialog').open) { pendingNew = false; render(); return; }
   let created = null;
   try {
     created = await window.goallead.createTask({ ...input, model: model.selection() });

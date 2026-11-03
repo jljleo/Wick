@@ -2,6 +2,12 @@
 
 更新时间：2026-11-03（首页B重设计交付快照；每次接手仍须核对Git）。本文件保存接续入口，不是第二份任务状态。维护要求见[协作规范C-005/006](../docs/standards/collaboration.md#c-005-接手记录字段)。
 
+## 首版收口暂停点（2026-11-03）
+
+- 本次 R2 收口基于 `main@4d0cbe8`；修复、测试和对应 bugs/todo/validation/handoff 记录作为同一提交交付。每次接手仍以实际 HEAD/status 为准。
+- BUG-0096 与 R2 已按该版本技术收口；正常本机环境全量 285/285，check/build/diff-check 通过，证据见 validation 同名记录。不是用户人工验收。
+- 用户要求节省 token，本轮在 R4 开始前暂停。Godel 的 R4 只读分析已中断且无交付结论；下次先沿 `src/pi-host.ts`、`src/resident-process.ts`、`src/resident-worker.ts` 和现有 faux provider 测试补真实驻留父子委派成功、取消/关闭、崩溃恢复验证。真实模型/账号、VoiceOver、Windows、发布包及首版人工验收仍未完成。
+
 ## 最新用户范围与授权
 
 当前用户授权继续界面评审改进，最新小需求为 [任务详情待办与截图信息精简](todo.md#chg-20261103-detail-distill任务详情待办与截图信息精简)。沿用方向 B，只改 `web/task-detail.js`、`web/style.css` 和对应 fixture；首次授权偶发问题登记 BUG-0096，不在本轮修复。

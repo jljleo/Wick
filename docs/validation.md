@@ -403,3 +403,10 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 自动检查：聚焦 renderer 22/22、`npm run check`、`npm run build`、`git diff --check` 通过。审阅者沙箱内全量 185 通过、8 项初始化失败；主代理在获授权的正常环境中运行，前两次均因 BUG-0097 为 192/193，修复 fixture 焦点握手后同入口 279/279。
 - 实际渲染：全量包含 1500×960 与 1024×720 的生产 renderer + 合成 IPC，以及隔离 Chromium/受控 Pi 场景。主代理实际查看本次首页和项目菜单截图，未见死 CSS 清理造成的布局变化；这不是用户人工验收。
 - 未覆盖：真实模型/账号、完整键盘遍历、VoiceOver、Windows 和发布包。BUG-0096 保持待确认；其他既有未关闭缺陷不因本轮全量通过而关闭。
+
+## 2026-11-03 BUG-0096 与 R2 未知结果收口
+
+- **范围/版本**：`main@4d0cbe8` 加四个未提交文件：`web/task-workspace.js`、`test/fixtures/task-workspace-ui.mjs`、`test/group-workspace-ui.test.js`、`test/electron-ipc.test.ts`。修复首次授权等待期间的重复提交及旧刷新快照竞态；覆盖创建/首次发送已写入但响应丢失与写入前失败。
+- **自动检查**：沙箱内首轮全量为 185/193，Electron SIGABRT、Chromium 与 uv cache 初始化失败，属于环境限制，不计为业务回归。获准在正常本机环境重跑后 `npm test` **285/285**，无失败、跳过或取消；`npm run check`、`npm run build`、`git diff --check` 通过。两档 Electron 新任务场景共新增 6 个子场景，生产主进程 IPC 故障注入通过。
+- **独立审阅**：Boole 使用 ponytail-review 对授权、锁释放、刷新及草稿路径只读审阅，未发现 must-fix/should-fix。该项已技术关闭 BUG-0096；本记录随对应修复提交。
+- **未覆盖**：真实模型/账号、真实驻留父子委派生命周期、VoiceOver、Windows、发布包和用户人工验收。Godel 的 R4 只读覆盖矩阵在暂停时中断，未形成可交付结论；后续从 R4 继续。

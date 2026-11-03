@@ -38,7 +38,7 @@ latestRun:status==='succeeded'?{id:'ffffffff-ffff-4fff-8fff-ffffffffffff',status
 participants:[{sessionId,definitionId:ids.general,name:'通用 Agent',role:'general',toolIds:['repository','browser','delegate'],skillIds:['planning'],status:status==='running'?'running':status==='idle'?'idle':'exited',action:'执行信息',error:null,model}],
 pending,usage:null};}
 window.fixture={
-  ids, calls:[], reads:0, failRead:false, failUsage:false, holdUsage:false, usageRelease:null, holdSend:false,sendRelease:null,failSend:false,holdTaskId:'',resolveHeldTask:null,
+  ids, calls:[], reads:0, failRead:false, failCreate:false, holdWorkspace:false, workspaceHeld:false, workspaceRelease:null, heldWorkspace:[], failUsage:false, holdUsage:false, usageRelease:null, holdSend:false,sendRelease:null,failSend:false,holdTaskId:'',resolveHeldTask:null,
   state: {projects:[{id:ids.project,name:'市场调研',path:'/synthetic/market',createdAt:at,busy:false},
     {id:ids.project2,name:'CodeLead',path:'/synthetic/code',createdAt:at,busy:false}],
     agents:[agent(ids.general,'通用 Agent','general',['repository','browser','delegate']),agent(ids.manager,'Manager','manager',['delegate']),agent(ids.research,'Research','specialist',['repository'])],
@@ -54,11 +54,11 @@ window.fixture={
     runs:task.latestRun?[task.latestRun]:[]};}
 };
 window.goallead={
-  getWorkspace:async()=>{fixture.reads++;if(fixture.failRead)throw new Error('读取工作区失败');return structuredClone(fixture.state)},
+  getWorkspace:async()=>{fixture.reads++;if(fixture.failRead)throw new Error('读取工作区失败');if(fixture.holdWorkspace){fixture.workspaceHeld=true;await new Promise(resolve=>fixture.heldWorkspace.push(resolve));}return structuredClone(fixture.state)},
   getTask:async({taskId})=>{if(fixture.failDetail)throw new Error('读取任务失败');if(taskId===fixture.holdTaskId)await new Promise(resolve=>fixture.resolveHeldTask=resolve);return fixture.detail(taskId)},
   getUsage:async input=>{if(fixture.failUsage)throw new Error('读取用量失败');fixture.calls.push({method:'usage',input});if(fixture.holdUsage && input.timeZone)await new Promise(resolve=>fixture.usageRelease=resolve);return {entries:2,totals:{input:50,output:30,cacheRead:20,cacheWrite:0,totalTokens:100},byDay:[{date:'2026-11-02',totals:{input:50,output:30,cacheRead:20,cacheWrite:0,totalTokens:100}}],byTask:[{taskId:ids.task,projectId:ids.project,title:'价格调研',available:true,totals:{input:50,output:30,cacheRead:20,cacheWrite:0,totalTokens:100}}],byAgent:[{definitionId:ids.general,name:'通用 Agent',totals:{input:50,output:30,cacheRead:20,cacheWrite:0,totalTokens:100}}],byModel:[{provider:'fixture',model:'one',totals:{input:50,output:30,cacheRead:20,cacheWrite:0,totalTokens:100}}]};},
   getAgentState:async()=>structuredClone(fixture.model),
-  createTask:async input=>{fixture.calls.push({method:'create',input});const id='99999999-9999-4999-8999-999999999999';fixture.state.tasks.push(task(id,input.projectId,'99999999-9999-4999-8999-888888888888',input.title,'idle'));return structuredClone(fixture.state.tasks.at(-1));},
+  createTask:async input=>{fixture.calls.push({method:'create',input});const id='99999999-9999-4999-8999-999999999999';fixture.state.tasks.push(task(id,input.projectId,'99999999-9999-4999-8999-888888888888',input.title,'idle'));if(fixture.failCreate)throw Error('创建响应丢失');return structuredClone(fixture.state.tasks.at(-1));},
   sendTaskMessage:async input=>{fixture.calls.push({method:'send',input});if(fixture.holdSend)await new Promise(resolve=>fixture.sendRelease=resolve);if(fixture.failSend)throw Error('合成发送失败');return {runId:'11111111-2222-4333-8444-555555555555'};},
   respondToTaskRequest:async input=>{fixture.calls.push({method:'answer',input});fixture.state.tasks.find(t=>t.id===input.taskId).pending=[];},
   respondToTaskPlan:async input=>{fixture.calls.push({method:'plan',input});fixture.state.tasks.find(t=>t.id===input.taskId).pending=[];},
@@ -168,19 +168,77 @@ async function main() {
         await fill('#message', '等待授权的草稿');
         await click('#send');
         await wait("document.querySelector('#local-execution-dialog').open");
+        assert.equal(await run("document.querySelector('#send').disabled"), true);
+        await run("document.querySelector('#chat-form').requestSubmit()");
         await run("fixture.state.busy=true; window.dispatchEvent(new Event('focus'))");
         await wait("!document.querySelector('#new-task-busy').hidden");
         await click('#accept-local-execution');
         await wait("!document.querySelector('#local-execution-dialog').open");
-        await run("fixture.state.busy=false; window.dispatchEvent(new Event('focus'))");
-        await wait("!document.querySelector('#send').disabled");
         assert.equal(await run("fixture.calls.filter(c=>c.method==='create').length"), 0);
         assert.equal(await run("document.querySelector('#message').value"), '等待授权的草稿');
+        await run("fixture.state.busy=false; window.dispatchEvent(new Event('focus'))");
+        await wait("!document.querySelector('#send').disabled");
+        await fill('#message', '');
+        await click('#new-task-dialog [data-close]');
+        await wait("!document.querySelector('#new-task-dialog').open");
+      });
+      await run("if(document.querySelector('#task-dialog').open)document.querySelector('#task-dialog').close()");
+      await run("document.querySelector('#message').value=''");
+      await wait("!document.querySelector('#task-dialog').open");
+      await scenario('busy-refresh-pending-at-authorization', async () => {
+        const before = await run("fixture.calls.filter(c=>c.method==='create').length");
+        await run("fixture.holdWorkspace=true; window.dispatchEvent(new Event('focus'))");
+        await wait('fixture.workspaceHeld');
+        await click('#toggle-messages');
+        await fill('#message', '刷新尚未返回时的草稿');
+        await click('#send');
+        await run("fixture.state.busy=true; window.dispatchEvent(new Event('focus')); fixture.heldWorkspace[0](); fixture.holdWorkspace=false");
+        await wait("!document.querySelector('#new-task-busy').hidden");
+        assert.equal(await run("fixture.calls.filter(c=>c.method==='create').length"), before);
+        assert.equal(await run("document.querySelector('#message').value"), '刷新尚未返回时的草稿');
+        await run("fixture.state.busy=false; fixture.workspaceHeld=false; window.dispatchEvent(new Event('focus'))");
+        await wait("!document.querySelector('#send').disabled");
         await fill('#message', '');
         await click('#new-task-dialog [data-close]');
       });
+      await scenario('create-result-unknown', async () => {
+        const before = await run("fixture.calls.filter(c=>c.method==='create').length");
+        const sendsBefore = await run("fixture.calls.filter(c=>c.method==='send').length");
+        await run('fixture.failCreate=true');
+        await click('#toggle-messages');
+        await fill('#message', '创建结果未知的草稿');
+        await click('#send');
+        await wait("document.querySelector('#new-task-error').textContent.includes('无法确认任务是否创建')");
+        assert.equal(await run("document.querySelector('#message').value"), '创建结果未知的草稿');
+        assert.equal(await run("document.querySelector('#send').disabled"), true);
+        assert.equal(await run("fixture.calls.filter(c=>c.method==='create').length"), before + 1);
+        assert.equal(await run("fixture.calls.filter(c=>c.method==='send').length"), sendsBefore);
+        await run("document.querySelector('#message').focus(); document.querySelector('#chat-form').requestSubmit()");
+        assert.equal(await run("fixture.calls.filter(c=>c.method==='create').length"), before + 1);
+        await run("fixture.failCreate=false; fixture.state.tasks=fixture.state.tasks.filter(t=>t.title!=='创建结果未知的草稿'); window.dispatchEvent(new Event('focus'))");
+        await wait("!document.querySelector('#new-task-error').hidden");
+        await click('#new-task-dialog [data-close]');
+      });
+      await scenario('first-send-result-unknown', async () => {
+        const before = await run("fixture.calls.filter(c=>c.method==='create').length");
+        const sendsBefore = await run("fixture.calls.filter(c=>c.method==='send').length");
+        await run('fixture.failSend=true');
+        await click('#toggle-messages');
+        await fill('#message', '首次发送结果未知的草稿');
+        await click('#send');
+        await wait("document.querySelector('#task-dialog').open");
+        await wait("document.querySelector('#toast').textContent.includes('首次发送状态未确认')");
+        assert.equal(await run("document.querySelector('#new-task-dialog').open"), false);
+        assert.equal(await run("fixture.calls.filter(c=>c.method==='create').length"), before + 1);
+        assert.equal(await run("fixture.calls.filter(c=>c.method==='send').length"), sendsBefore + 1);
+        await run('fixture.failSend=false');
+        await click('#task-dialog [data-close="task-dialog"]');
+        await wait("!document.querySelector('#task-dialog').open");
+      });
       await scenario('escaped',async()=>{assert.equal(await run("document.querySelectorAll('#home-alerts img,#home-alerts script').length"),0);});
       await scenario('project-filter',async()=>{await run("document.querySelector('#project-filter').value=ids.project2;document.querySelector('#project-filter').dispatchEvent(new Event('change'))");await wait("!document.querySelector('#home-alerts').textContent.includes('价格调研')");});
+      await run("if(document.querySelector('#task-dialog').open)document.querySelector('#task-dialog').close()");
+      await wait("!document.querySelector('#task-dialog').open");
       await scenario('project-picker',async()=>{
         await run("document.querySelector('#project-trigger').focus()");
         await wait("document.activeElement.id==='project-trigger'");
