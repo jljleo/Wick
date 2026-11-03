@@ -8,7 +8,7 @@ import { projectId, UserError, userAnswerSchema } from '../domain.ts';
 import { Store } from '../store.ts';
 import { Workbench } from '../workbench.ts';
 import { PiHost } from '../pi-host.ts';
-import { piSettingsSchema } from '../pi-contract.ts';
+import { piModelSelectionSchema, piSettingsSchema } from '../pi-contract.ts';
 import type { BridgeResult } from './contract.ts';
 import { agentDefinitionInputSchema, usageFilterSchema } from '../workspace-contract.ts';
 
@@ -86,7 +86,7 @@ async function registerHandlers() {
   register('project:delete', idInput, input => lead!.deleteProject(projectId.parse(input.id)));
   const taskInput = z.object({ taskId: z.uuid() }).strict();
   const participantInput = taskInput.extend({ sessionId: z.uuid() });
-  register('tasks:create', z.object({ projectId: z.uuid(), title: z.string().trim().min(1).max(160) }).strict(),
+  register('tasks:create', z.object({ projectId: z.uuid(), title: z.string().trim().min(1).max(160), model: piModelSelectionSchema.optional() }).strict(),
     input => lead!.createTask({ ...input, projectId: projectId.parse(input.projectId) }));
   register('tasks:get', taskInput, input => lead!.getTask(input.taskId));
   register('tasks:join', taskInput.extend({ definitionId: z.uuid() }), input => lead!.addTaskAgent(input));

@@ -17,8 +17,12 @@ const ids = {
   project2: '22222222-2222-4222-8222-222222222222',
   task: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   task2: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  task3: 'abababab-abab-4aba-8aba-abababababab',
+  task4: 'bcbcbcbc-bcbc-4cbc-8cbc-bcbcbcbcbcbc',
   session: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
   session2: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+  session3: 'efefefef-efef-4fef-8fef-efefefefefef',
+  session4: 'a0a0a0a0-a0a0-40a0-80a0-a0a0a0a0a0a0',
   request: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
   general: '10000000-0000-4000-8000-000000000001',
   manager: '10000000-0000-4000-8000-000000000002',
@@ -30,7 +34,7 @@ const ids = ${JSON.stringify(ids)}, at = '${at}';
 const model = {provider:'fixture', model:'one', thinkingLevel:'medium'};
 function agent(id,name,role,tools) { return {id,name,role,toolIds:tools,skillIds:['planning'],model:null,instructions:'根据目标完成工作',builtin:true,archived:false,createdAt:at,updatedAt:at}; }
 function task(id,projectId,sessionId,title,status,pending=[]) { return {id,projectId,title,primarySessionId:sessionId,paused:false,createdAt:at,updatedAt:at,status,action:status==='running'?'正在整理资料':'核对执行过程',error:null,
-latestRun:status==='succeeded'?{id:'ffffffff-ffff-4fff-8fff-ffffffffffff',status:'succeeded',result:'工作已完成'}:null,
+latestRun:status==='succeeded'?{id:'ffffffff-ffff-4fff-8fff-ffffffffffff',status:'succeeded',result:'工作已完成',agentId:sessionId,senderAgentId:null,startedAt:at,finishedAt:at}:null,
 participants:[{sessionId,definitionId:ids.general,name:'通用 Agent',role:'general',toolIds:['repository','browser','delegate'],skillIds:['planning'],status:status==='running'?'running':status==='idle'?'idle':'exited',action:'执行信息',error:null,model}],
 pending,usage:null};}
 window.fixture={
@@ -40,16 +44,18 @@ window.fixture={
     agents:[agent(ids.general,'通用 Agent','general',['repository','browser','delegate']),agent(ids.manager,'Manager','manager',['delegate']),agent(ids.research,'Research','specialist',['repository'])],
     skills:[{id:'planning',name:'任务规划',description:'根据目标整理方案'}],
     busy:false,tasks:[task(ids.task,ids.project,ids.session,'价格调研 <img src=x onerror=alert(1)>','waiting',[{sessionId:ids.session,agentName:'通用 Agent',request:{requestId:ids.request,kind:'input',prompt:'公开资料范围？',options:[]},plan:null}]),
-      task(ids.task2,ids.project2,ids.session2,'代码审阅','succeeded')]},
+      task(ids.task2,ids.project2,ids.session2,'代码审阅','succeeded'),
+      task(ids.task3,ids.project,ids.session3,'移动端导航检查','running'),
+      task(ids.task4,ids.project2,ids.session4,'客户访谈摘要','running')]},
   sessions:{}, model:{settings:{version:3,agent:model,timeoutMinutes:5,maxTurns:16},catalog:[{id:'fixture',name:'合成供应商',configured:true,authTypes:['api_key'],models:[{id:'one',name:'合成模型',thinkingLevels:['medium','high']},{id:'two',name:'候选模型',thinkingLevels:['low','medium']}]}],locked:false,configurationLocked:false,available:true,auth:{state:'idle'},authProvider:null},
   detail(id) { const task=this.state.tasks.find(t=>t.id===id); if(!task)throw new Error('找不到任务');
     return { task:structuredClone(task),messages:[{id:'msg-1',sessionId:task.primarySessionId,agentName:'通用 Agent',senderName:null,role:'assistant',text:'已核对页面信息 <script>alert(1)</script>',at,runId:null}],
     events:[{id:1,projectId:task.projectId,agentId:task.primarySessionId,runId:null,at,kind:'browser',text:'网页截图已记录',exitCode:null,browser:{screenshots:['shot.png']}}],
-    runs:[]};}
+    runs:task.latestRun?[task.latestRun]:[]};}
 };
 window.goallead={
   getWorkspace:async()=>{fixture.reads++;if(fixture.failRead)throw new Error('读取工作区失败');return structuredClone(fixture.state)},
-  getTask:async({taskId})=>{if(taskId===fixture.holdTaskId)await new Promise(resolve=>fixture.resolveHeldTask=resolve);return fixture.detail(taskId)},
+  getTask:async({taskId})=>{if(fixture.failDetail)throw new Error('读取任务失败');if(taskId===fixture.holdTaskId)await new Promise(resolve=>fixture.resolveHeldTask=resolve);return fixture.detail(taskId)},
   getUsage:async input=>{if(fixture.failUsage)throw new Error('读取用量失败');fixture.calls.push({method:'usage',input});if(fixture.holdUsage && input.timeZone)await new Promise(resolve=>fixture.usageRelease=resolve);return {entries:2,totals:{input:50,output:30,cacheRead:20,cacheWrite:0,totalTokens:100},byDay:[{date:'2026-11-02',totals:{input:50,output:30,cacheRead:20,cacheWrite:0,totalTokens:100}}],byTask:[{taskId:ids.task,projectId:ids.project,title:'价格调研',available:true,totals:{input:50,output:30,cacheRead:20,cacheWrite:0,totalTokens:100}}],byAgent:[{definitionId:ids.general,name:'通用 Agent',totals:{input:50,output:30,cacheRead:20,cacheWrite:0,totalTokens:100}}],byModel:[{provider:'fixture',model:'one',totals:{input:50,output:30,cacheRead:20,cacheWrite:0,totalTokens:100}}]};},
   getAgentState:async()=>structuredClone(fixture.model),
   createTask:async input=>{fixture.calls.push({method:'create',input});const id='99999999-9999-4999-8999-999999999999';fixture.state.tasks.push(task(id,input.projectId,'99999999-9999-4999-8999-888888888888',input.title,'idle'));return structuredClone(fixture.state.tasks.at(-1));},
@@ -57,10 +63,10 @@ window.goallead={
   respondToTaskRequest:async input=>{fixture.calls.push({method:'answer',input});fixture.state.tasks.find(t=>t.id===input.taskId).pending=[];},
   respondToTaskPlan:async input=>{fixture.calls.push({method:'plan',input});fixture.state.tasks.find(t=>t.id===input.taskId).pending=[];},
   addTaskAgent:async input=>{fixture.calls.push({method:'join',input});const selected=fixture.state.agents.find(a=>a.id===input.definitionId),target=fixture.state.tasks.find(t=>t.id===input.taskId);target.participants.push({sessionId:'abababab-abab-4bab-8bab-abababababab',definitionId:selected.id,name:selected.name,role:selected.role,toolIds:selected.toolIds,skillIds:selected.skillIds,status:'exited',action:'待命',error:null,model});return structuredClone(target);},
-  pauseTask:async input=>{fixture.calls.push({method:'pause',input});const t=fixture.state.tasks.find(t=>t.id===input.taskId);t.status='paused';return t;},
+  pauseTask:async input=>{fixture.calls.push({method:'pause',input});if(fixture.holdPause)await new Promise(resolve=>fixture.releasePause=resolve);const t=fixture.state.tasks.find(t=>t.id===input.taskId);t.status='paused';t.paused=true;t.participants[0].status='idle';return t;},
   exitTask:async()=>{},
   deleteTask:async({taskId})=>{fixture.state.tasks=fixture.state.tasks.filter(t=>t.id!==taskId);},
-  interveneTask:async()=>({runId:'11111111-2222-4333-8444-555555555555'}),
+  interveneTask:async input=>{fixture.calls.push({method:'intervene',input});return {runId:'11111111-2222-4333-8444-555555555555'};},
   getTaskScreenshot:async()=> 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/v3QAAAAASUVORK5CYII=',
   saveAgentDefinition:async input=>{fixture.calls.push({method:'definition',input});return {};},
   archiveAgentDefinition:async()=>{},
@@ -89,7 +95,17 @@ async function main() {
     win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_details,callback)=>callback({cancel:true}));
     try {
       await win.loadFile(htmlPath);
+      // 截图只审查静态结果；关闭过渡，避免按钮换色未完成就截到上一页高亮。
+      await win.webContents.insertCSS('*,*::before,*::after{transition:none!important;animation:none!important}');
       const run = code=>win.webContents.executeJavaScript(code);
+      const keyboard = win.webContents.debugger;
+      keyboard.attach('1.3');
+      await keyboard.sendCommand('Emulation.setFocusEmulationEnabled', { enabled:true });
+      const press = async key => {
+        const code = {ArrowDown:40, Escape:27, Enter:13, Tab:9}[key];
+        await keyboard.sendCommand('Input.dispatchKeyEvent',{type:key==='Enter'?'keyDown':'rawKeyDown',key,code:key,windowsVirtualKeyCode:code,...(key==='Enter'?{text:'\r'}:{})});
+        await keyboard.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:code});
+      };
       const wait = async expression => {const end=Date.now()+4500;while(Date.now()<end){if(await run(expression))return;await new Promise(resolve=>setTimeout(resolve,35));}throw new Error('未达到预期：'+expression+' '+JSON.stringify(await run('({error:document.querySelector("#app-error")?.textContent,rendererErrors})')));};
       const click = async selector => {await run(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el)throw new Error('控件不存在: '+${JSON.stringify(selector)});el.click()})()`);};
       const fill = async (selector,value) => {await run(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
@@ -101,47 +117,157 @@ async function main() {
         assert.ok(geometry.x<=geometry.w+1, `${name} window overflow ${JSON.stringify(geometry)}`);
         for(const d of geometry.dialog)assert.ok(d.left>=0&&d.right<=geometry.w+1,`${name} dialog overflow`);
         const path=join(output,`${width}x${height}-${name}.png`);
+        // 等待两帧再截图，避免刚 showModal 的弹窗留在上一帧。
+        await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         await writeFile(path,(await win.webContents.capturePage()).toPNG());
         results.push({width,height,name,screenshots:[path],rendererErrors:errors});
       };
+      await run("localStorage.removeItem('goallead-local-execution-v1')");
       await run(mock);
       await run(`(async()=>{${bundle.outputFiles[0].text}})()`);
-      await wait("document.querySelector('#home-summary').textContent.includes('需要你处理')");
+      await wait("document.querySelector('#home-summary').textContent.includes('待处理')");
       await scenario('home',async()=>{
-        assert.match(await run("document.querySelector('#home-pending').textContent"),/价格调研/);
+        assert.match(await run("document.querySelector('#home-alerts').textContent"),/回答问题/);
+        assert.match(await run("document.querySelector('#home-summary').textContent"),/1 项待处理 · 0 项异常/);
+        assert.match(await run("document.querySelector('#home-running').textContent"),/最近更新/);
+        assert.equal(await run("document.querySelectorAll('#home-running .monitor-card').length"),2);
+        assert.equal(await run("document.querySelector('#home-results')"),null);
         assert.equal(await run("document.querySelectorAll('.rail nav svg path,.rail nav svg rect,.rail nav svg circle').length >= 4"),true,
           'navigation must mount actual SVG path elements');
         assert.equal(await run("document.querySelector('.rail .brand').getBoundingClientRect().width <= document.querySelector('.rail').getBoundingClientRect().width"),true);
       });
-      await scenario('escaped',async()=>{assert.equal(await run("document.querySelectorAll('#home-pending img,#home-pending script').length"),0);});
-      await scenario('project-filter',async()=>{await run("document.querySelector('#project-filter').value=ids.project2;document.querySelector('#project-filter').dispatchEvent(new Event('change'))");await wait("!document.querySelector('#home-pending').textContent.includes('价格调研')");});
-      await scenario('task-list',async()=>{await click('[data-page="tasks"]');await wait("document.querySelector('#page-tasks').hidden===false");});
-      await scenario('task-detail',async()=>{await run("document.querySelector('#project-filter').value='';document.querySelector('#project-filter').dispatchEvent(new Event('change'))");await click('[data-task-id="'+ids.task+'"]');await wait("document.querySelector('#task-dialog').open");assert.match(await run("document.querySelector('#task-messages').textContent"),/已核对/);});
-      await scenario('task-pending',async()=>{assert.match(await run("document.querySelector('#task-pending').textContent"),/公开资料范围/);});
+      await scenario('home-triage', async () => {
+        await run(`window.triageTask = fixture.state.tasks.find(t => t.id === ids.task);
+          window.triagePending = triageTask.pending;
+          triageTask.pending = [{...triagePending[0], request:null, plan:{summary:'核对公开来源'}}];
+          window.triageFailure = fixture.state.tasks.find(t => t.id === ids.task2);
+          triageFailure.status = 'failed';
+          triageFailure.error = '页面暂时不可用';
+          window.dispatchEvent(new Event('focus'))`);
+        await wait("document.querySelector('#home-summary').textContent.includes('1 项异常')");
+        assert.match(await run("document.querySelector('#home-alerts').textContent"), /确认方案/);
+        assert.match(await run("document.querySelector('#home-alerts').textContent"), /查看异常/);
+      });
+      await run("triageTask.pending=triagePending;triageFailure.status='succeeded';triageFailure.error=null;window.dispatchEvent(new Event('focus'))");
+      await wait("document.querySelector('#home-summary').textContent.includes('0 项异常')");
+      await scenario('monitor-focus', async () => {
+        await run("window.focusedCard = document.querySelector('#home-running .monitor-card'); focusedCard.focus(); window.readsBeforeFocus = fixture.reads; window.dispatchEvent(new Event('focus'))");
+        await wait('fixture.reads > readsBeforeFocus');
+        assert.ok(await run('document.activeElement === focusedCard'), 'unchanged poll preserves the card node');
+        await run("fixture.state.tasks.find(t=>t.id===ids.task4).action='另一任务已更新'; window.dispatchEvent(new Event('focus'))");
+        await wait("document.querySelector('#home-running').textContent.includes('另一任务已更新')");
+        assert.equal(await run('document.activeElement.dataset.taskId'), ids.task3);
+        await run("fixture.state.tasks.find(t=>t.id===ids.task3).status='succeeded'; window.dispatchEvent(new Event('focus'))");
+        await wait("![...document.querySelectorAll('#home-running .monitor-card')].some(card=>card.dataset.taskId===ids.task3)");
+        assert.equal(await run('document.activeElement.id'), 'main');
+        await run("fixture.state.tasks.find(t=>t.id===ids.task3).status='running'; window.dispatchEvent(new Event('focus'))");
+        await wait("document.querySelectorAll('#home-running .monitor-card').length===2");
+      });
+      await scenario('busy-during-first-authorization', async () => {
+        await click('#toggle-messages');
+        await fill('#message', '等待授权的草稿');
+        await click('#send');
+        await wait("document.querySelector('#local-execution-dialog').open");
+        await run("fixture.state.busy=true; window.dispatchEvent(new Event('focus'))");
+        await wait("!document.querySelector('#new-task-busy').hidden");
+        await click('#accept-local-execution');
+        await wait("!document.querySelector('#local-execution-dialog').open");
+        await run("fixture.state.busy=false; window.dispatchEvent(new Event('focus'))");
+        await wait("!document.querySelector('#send').disabled");
+        assert.equal(await run("fixture.calls.filter(c=>c.method==='create').length"), 0);
+        assert.equal(await run("document.querySelector('#message').value"), '等待授权的草稿');
+        await fill('#message', '');
+        await click('#new-task-dialog [data-close]');
+      });
+      await scenario('escaped',async()=>{assert.equal(await run("document.querySelectorAll('#home-alerts img,#home-alerts script').length"),0);});
+      await scenario('project-filter',async()=>{await run("document.querySelector('#project-filter').value=ids.project2;document.querySelector('#project-filter').dispatchEvent(new Event('change'))");await wait("!document.querySelector('#home-alerts').textContent.includes('价格调研')");});
+      await scenario('project-picker',async()=>{
+        await run("document.querySelector('#project-trigger').focus()");
+        await wait("document.activeElement.id==='project-trigger'");
+        await press('ArrowDown');await wait("!document.querySelector('#project-menu').hidden");
+        assert.equal(await run("document.querySelectorAll('#project-menu [role=option]').length"),3);
+        await click('[data-project-option="'+ids.project2+'"]');
+        await wait("document.querySelector('#project-filter').value===ids.project2 && document.querySelector('#project-menu').hidden");
+        assert.equal(await run("document.querySelector('#project-trigger-value').textContent"),'CodeLead');
+        await click('#project-trigger');
+        await press('Escape');
+        await wait("document.querySelector('#project-menu').hidden && document.activeElement.id==='project-trigger'");
+        await click('#project-trigger');await wait("!document.querySelector('#project-menu').hidden");
+      });
+      await scenario('task-list',async()=>{
+        await click('[data-page="tasks"]');await wait("document.querySelector('#page-tasks').hidden===false");
+        assert.match(await run("document.querySelector('#task-active').textContent"),/客户访谈摘要/);
+        assert.match(await run("document.querySelector('#task-history').textContent"),/代码审阅/);
+        assert.equal(await run("document.querySelector('#project-menu').hidden"),true,'页面切换必须关闭项目菜单');
+      });
+      await scenario('task-detail',async()=>{
+        await run("document.querySelector('#project-filter').value='';document.querySelector('#project-filter').dispatchEvent(new Event('change'))");
+        await click('[data-task-id="'+ids.task+'"]');await wait("document.querySelector('#task-dialog').open");
+        assert.match(await run("document.querySelector('#task-messages').textContent"),/已核对/);
+        assert.equal(await run("document.querySelector('#task-current .current-next')"),null,'问题只在回答表单显示');
+        assert.doesNotMatch(await run("document.querySelector('#task-current').textContent"),/等待你处理待办/);
+        const panes=await run("(()=>{const visible=s=>getComputedStyle(document.querySelector(s)).display!=='none';return {tabs:visible('#task-detail-tabs'),e:visible('.task-evidence'),c:visible('.task-conversation'),a:visible('.task-action-rail'),p:visible('.task-participants')}})()");
+        if(width<=1024){
+          assert.deepEqual(panes,{tabs:true,e:true,c:false,a:true,p:false},'1024 窗口默认显示状态与待办，参与者折叠');
+          assert.equal(await run("getComputedStyle(document.querySelector('.compact-participants')).display"),'block');
+          assert.match(await run("document.querySelector('#task-participant-summary').innerText"),/通用 Agent.*执行信息/);
+          await run("document.querySelector('.execution-details').open=true");
+          assert.match(await run("document.querySelector('#task-execution').textContent"),/执行信息/,'折叠执行详情仍须保留各 Session 当前动作');
+          await click('#task-detail-tabs [data-task-pane="conversation"]');
+          assert.deepEqual(await run("(()=>({e:getComputedStyle(document.querySelector('.task-evidence')).display!=='none',c:getComputedStyle(document.querySelector('.task-conversation')).display!=='none'}))()"),{e:false,c:true});
+          await click('#task-detail-tabs [data-task-pane="evidence"]');
+          assert.deepEqual(await run("(()=>({e:getComputedStyle(document.querySelector('.task-evidence')).display!=='none',c:getComputedStyle(document.querySelector('.task-conversation')).display!=='none',pressed:document.querySelector('[data-task-pane=\"evidence\"]').getAttribute('aria-pressed')}))()"),{e:true,c:false,pressed:'true'});
+        }else assert.deepEqual(panes,{tabs:true,e:true,c:false,a:true,p:true},'宽窗口保留参与者、当前状态和待办三区');
+      });
+      await scenario('task-pending',async()=>{await click('#task-detail-tabs [data-task-pane="overview"]');assert.match(await run("document.querySelector('#task-pending').textContent"),/公开资料范围/);});
       await scenario('pending-poll-draft',async()=>{await fill('#task-pending textarea','仅公开来源');await run('window.dispatchEvent(new Event("focus"))');await wait("document.querySelector('#task-pending textarea').value==='仅公开来源'");});
 
-      await scenario('task-screenshot',async()=>{await click('#task-screenshots [data-shot-event]');await wait("document.querySelector('#task-screenshots img')!==null");});
+      await scenario('task-screenshot',async()=>{
+        assert.equal(await run("(document.querySelector('#task-screenshots').textContent.match(/11\\/02 03:30/g)||[]).length"),1,'截图来源与操作共用一次时间');
+        await click('#task-screenshots [data-shot-event]');await wait("document.querySelector('#task-screenshots img')!==null");
+      });
+      await scenario('keyboard-reopen-keeps-pending-draft',async()=>{
+        await press('Escape');await wait("!document.querySelector('#task-dialog').open");
+        await wait("document.activeElement.dataset.taskId===ids.task");
+        await press('Enter');await wait("document.querySelector('#task-dialog').open");
+        await wait("document.querySelector('#task-pending textarea')?.value==='仅公开来源'");
+      });
+      await scenario('pending-from-chat', async () => {
+        await click('[data-task-pane="conversation"]');
+        assert.ok(await run("document.querySelector('#task-send').disabled"));
+        await run("document.querySelector('#task-message').focus()");
+        await press('Tab');
+        assert.equal(await run('document.activeElement.id'), 'task-view-pending');
+        await press('Enter');
+        assert.equal(await run("document.querySelector('#task-dialog').dataset.pane"), 'overview');
+        assert.ok(await run("document.activeElement === document.querySelector('#task-pending form')"));
+      });
       await scenario('task-answer',async()=>{await fill('#task-pending textarea','仅官方网站');await click('#task-pending [data-answer-submit]');await wait("document.querySelector('#local-execution-dialog').open || fixture.calls.some(c=>c.method==='answer')");if(await run("document.querySelector('#local-execution-dialog').open")) await click('#accept-local-execution');await wait("fixture.calls.some(c=>c.method==='answer')");});
-      await scenario('task-message',async()=>{await fill('#task-message','补充说明');await click('#task-send');await wait("fixture.calls.some(c=>c.method==='send')");});
+      await scenario('task-message',async()=>{await click('#task-detail-tabs [data-task-pane="conversation"]');await fill('#task-message','补充说明');await click('#task-send');await wait("fixture.calls.some(c=>c.method==='send')");});
       await scenario('draft-per-task',async()=>{
         await fill('#task-message','A 任务草稿');
         await click('#task-dialog [data-close="task-dialog"]');
         await click('[data-task-id="'+ids.task2+'"]');await wait("document.querySelector('#task-title').textContent==='代码审阅'");
+        await click('#task-detail-tabs [data-task-pane="conversation"]');
         await fill('#task-message','B 任务草稿');
         await click('#task-dialog [data-close="task-dialog"]');
         await click('[data-task-id="'+ids.task+'"]');await wait("document.querySelector('#task-title').textContent.includes('价格调研')");
+        await click('#task-detail-tabs [data-task-pane="conversation"]');
         assert.equal(await run("document.querySelector('#task-message').value"),'A 任务草稿');
         await click('#task-dialog [data-close="task-dialog"]');
         await click('[data-task-id="'+ids.task2+'"]');await wait("document.querySelector('#task-title').textContent==='代码审阅'");
+        await click('#task-detail-tabs [data-task-pane="conversation"]');
         assert.equal(await run("document.querySelector('#task-message').value"),'B 任务草稿');
       });
       await scenario('late-send-isolated',async()=>{
         await click('#task-dialog [data-close="task-dialog"]');
         await click('[data-task-id="'+ids.task+'"]');await wait("document.querySelector('#task-title').textContent.includes('价格调研')");
+        await click('#task-detail-tabs [data-task-pane="conversation"]');
         await run('fixture.holdSend=true');
         await fill('#task-message','等待发送结果');await click('#task-send');await wait('!!fixture.sendRelease');
         await click('#task-dialog [data-close="task-dialog"]');
         await click('[data-task-id="'+ids.task2+'"]');await wait("document.querySelector('#task-title').textContent==='代码审阅'");
+        await click('#task-detail-tabs [data-task-pane="conversation"]');
         assert.equal(await run("document.querySelector('#task-message').value"),'B 任务草稿');
         await run('fixture.sendRelease();fixture.holdSend=false');
         await run('new Promise(resolve=>setTimeout(resolve,80))');
@@ -150,9 +276,11 @@ async function main() {
       await scenario('join-agent',async()=>{
         await click('#task-dialog [data-close="task-dialog"]');
         await click('[data-task-id="'+ids.task+'"]');await wait("document.querySelector('#task-title').textContent.includes('价格调研')");
+        await click('#task-detail-tabs [data-task-pane="conversation"]');
         await run('document.querySelector("#task-add-agent").value=ids.research;document.querySelector("#task-add-agent").dispatchEvent(new Event("change"))');
         await click('#task-join');await wait('fixture.calls.some(c=>c.method==="join")');
         await wait("document.querySelector('#task-target').options.length===2");
+        await click('#task-detail-tabs [data-task-pane="conversation"]');
         await run('document.querySelector("#task-target").selectedIndex=1;document.querySelector("#task-target").dispatchEvent(new Event("change"))');
         await fill('#task-message','Research 草稿');
         await run('document.querySelector("#task-target").selectedIndex=0;document.querySelector("#task-target").dispatchEvent(new Event("change"))');
@@ -161,7 +289,7 @@ async function main() {
         assert.equal(await run("document.querySelector('#task-message').value"),'Research 草稿');
       });
 
-      await scenario('agent-list',async()=>{await click('#task-dialog [data-close="task-dialog"]');await click('[data-page="agents"]');assert.match(await run("document.querySelector('#definition-list').textContent"),/Research/);});
+      await scenario('agent-list',async()=>{await click('#task-dialog [data-close="task-dialog"]');await click('[data-page="agents"]');assert.match(await run("document.querySelector('#definition-list').textContent"),/Research/);assert.equal(await run("document.querySelector('.rail nav [data-page=\"agents\"]').getAttribute('aria-current')"),'page');});
       await scenario('agent-config',async()=>{await click('[data-definition-edit="'+ids.research+'"]');await wait("document.querySelector('#definition-dialog').open");});
       await scenario('agent-disconnected-model-preserved',async()=>{
         await click('#definition-dialog [data-close="definition-dialog"]');
@@ -200,7 +328,7 @@ async function main() {
         assert.equal(await run("fixture.calls.filter(c=>c.method==='model').length"),before);
       });
 
-      await scenario('usage',async()=>{await click('#close-settings');await click('[data-page="usage"]');await wait("document.querySelector('#usage-content').textContent.includes('100')");});
+      await scenario('usage',async()=>{await click('#close-settings');await click('[data-page="usage"]');await wait("document.querySelector('#usage-content').textContent.includes('100')");assert.equal(await run("document.querySelector('.rail nav [data-page=\"usage\"]').getAttribute('aria-current')"),'page');});
       await scenario('usage-filter',async()=>{await fill('#usage-provider','fixture');await click('#usage-filter button[type="submit"]');await wait("fixture.calls.filter(c=>c.method==='usage').at(-1)?.input.provider==='fixture'");});
       await scenario('usage-dst-spring',async()=>{
         await fill('#usage-from','2026-03-08');await fill('#usage-to','2026-03-08');
@@ -243,13 +371,36 @@ async function main() {
         await run('fixture.holdUsage=false;fixture.usageRelease()');
         await wait("document.querySelector('#usage-content').textContent.includes('100')");
       });
-      await scenario('new-task',async()=>{await click('#toggle-messages');await fill('#message','新任务验证');await click('#send');await wait("fixture.calls.some(c=>c.method==='create')");});
+      await scenario('new-task-busy', async () => {
+        await run("fixture.state.busy = true; window.dispatchEvent(new Event('focus'))");
+        await wait("!document.querySelector('#new-task-busy').hidden");
+        await click('#toggle-messages');
+        await fill('#message', '先保留任务草稿');
+        assert.ok(await run("document.querySelector('#send').disabled"));
+        const calls = await run("fixture.calls.filter(c=>c.method==='create').length");
+        await run("document.querySelector('#chat-form').requestSubmit()");
+        assert.equal(await run("fixture.calls.filter(c=>c.method==='create').length"), calls);
+      });
+      await run("fixture.state.busy = false; window.dispatchEvent(new Event('focus'))");
+      await wait("!document.querySelector('#send').disabled");
+      assert.equal(await run("document.querySelector('#message').value"), '先保留任务草稿');
+      await fill('#message', '');
+      await click('#new-task-dialog [data-close="new-task-dialog"]');
+      await scenario('new-task',async()=>{
+        const before=await run("fixture.calls.filter(c=>c.method==='model').length");
+        await click('#toggle-messages');await click('#model-trigger');await click('#model-list [data-model="one"]');
+        await fill('#message','新任务验证');await click('#send');await wait("fixture.calls.some(c=>c.method==='create')");
+        assert.equal(await run("fixture.calls.filter(c=>c.method==='model').length"),before,'新建任务不得回写全局默认模型');
+        assert.equal(await run("fixture.calls.find(c=>c.method==='create').input.model.model"),'one');
+        assert.equal(await run("fixture.model.settings.agent.model"),'two','全局默认仍保留设置页选择');
+      });
       await scenario('delete-never-run',async()=>{
         await click('#new-task-dialog [data-close="new-task-dialog"]');
         await click('[data-page="tasks"]');
         await click('[data-task-id="99999999-9999-4999-8999-999999999999"]');
         await wait("document.querySelector('#task-dialog').open");
         assert.equal(await run("document.querySelector('#task-delete').disabled"),false,'从未运行的任务应允许删除');
+        await click('details:has(#task-delete) summary');
         await click('#task-delete');
         await wait("!fixture.state.tasks.some(t=>t.id==='99999999-9999-4999-8999-999999999999')");
       });
@@ -271,7 +422,113 @@ async function main() {
         await click('#new-task-dialog [data-close="new-task-dialog"]');
         await run("fixture.state.agents.find(a=>a.id===ids.general).model=null;window.dispatchEvent(new Event('focus'))");
       });
-      await scenario('refresh-error',async()=>{await run("fixture.failRead=true;window.dispatchEvent(new Event('focus'))");await new Promise(resolve=>setTimeout(resolve,1700));assert.match(await run("document.querySelector('#app-error').textContent"),/读取工作区失败/);});
+      await scenario('refresh-error',async()=>{
+        await run("fixture.failRead=true;window.dispatchEvent(new Event('focus'))");
+        await wait("!document.querySelector('#task-read-error').hidden");
+        assert.match(await run("document.querySelector('#app-error').textContent"),/读取工作区失败/);
+        assert.match(await run("document.querySelector('#task-read-status').innerText"),/上次成功读取/);
+        assert.equal(await run("document.querySelector('#task-export').closest('.task-conversation') !== null"),true);
+      });
+      await scenario('refresh-recovery',async()=>{
+        await run("fixture.failRead=false;fixture.failDetail=true");
+        await click('#task-read-retry');
+        await wait("document.querySelector('#task-read-status').textContent.includes('暂时无法读取任务')");
+        await run("fixture.failDetail=false");
+        await click('#task-read-retry');
+        await wait("document.querySelector('#task-read-error').hidden");
+      });
+      await scenario('reopen-details-after-failed-first-read',async()=>{
+        await press('Escape');await wait("!document.querySelector('#task-dialog').open");
+        await click('[data-page="tasks"]');
+        await run("document.querySelector('#project-filter').value='';document.querySelector('#project-filter').dispatchEvent(new Event('change'))");
+        const trigger = '[data-task-id="'+ids.task+'"]';
+        await run("fixture.failDetail=true");
+        await click(trigger);
+        await wait("document.querySelector('#task-read-status').textContent==='暂时无法读取任务' && !document.querySelector('#task-read-error').hidden");
+        assert.equal(await run("document.querySelector('#task-delete').disabled && !document.querySelector('#task-project').textContent"),true);
+        await run("fixture.failDetail=false");
+        await click('#task-read-retry');
+        await wait("document.querySelector('[data-shot-event]')");
+        await press('Escape');await wait("!document.querySelector('#task-dialog').open");
+        await wait("document.activeElement.dataset.taskId===ids.task");
+        await click(trigger);
+        await wait("document.querySelector('[data-shot-event]')");
+      });
+      await scenario('reply-is-not-a-confirmed-result',async()=>{
+        await press('Escape');
+        await wait("!document.querySelector('#task-dialog').open");
+        await click('[data-page="tasks"]');
+        await run("document.querySelector('#project-filter').value='';document.querySelector('#project-filter').dispatchEvent(new Event('change'))");
+        await click('[data-task-id="'+ids.task2+'"]');
+        await wait("!document.querySelector('#task-export').disabled");
+        assert.match(await run("document.querySelector('#task-result').textContent"),/暂无可确认的成果汇报/);
+        assert.doesNotMatch(await run("document.querySelector('#task-result').textContent"),/已核对页面信息/);
+        await click('#task-result [data-result-pane="evidence"]');
+        assert.equal(await run("document.querySelector('#task-dialog').dataset.pane"), 'evidence');
+        await click('[data-task-pane="overview"]');
+        await click('#task-result [data-result-pane="conversation"]');
+        assert.equal(await run("document.querySelector('#task-dialog').dataset.pane"), 'conversation');
+        assert.ok(await run("document.activeElement.matches('[data-latest-reply]')"));
+        assert.match(await run("document.querySelector('#task-export').innerText"),/导出最新 Agent 回复/);
+        const exported = await run(`(async()=>{
+          let content, filename;
+          const create = URL.createObjectURL, activate = HTMLAnchorElement.prototype.click;
+          URL.createObjectURL = blob => { content = blob.text(); return 'blob:fixture'; };
+          HTMLAnchorElement.prototype.click = function() { filename = this.download; };
+          try { document.querySelector('#task-export').click(); return {text:await content,filename}; }
+          finally { URL.createObjectURL = create; HTMLAnchorElement.prototype.click = activate; }
+        })()`);
+        assert.match(exported.filename,/^Agent回复-/);
+        assert.match(exported.text,/已核对页面信息/);
+      });
+      await scenario('resume-paused-task', async () => {
+        await press('Escape');
+        await wait("!document.querySelector('#task-dialog').open");
+        await click('[data-page="home"]');
+        await click('#home-running [data-task-id="'+ids.task3+'"]');
+        await wait("!document.querySelector('#task-pause').hidden");
+        await click('#task-pause');
+        await wait("document.querySelector('#intervention-dialog').open");
+        await fill('#intervention-text', '保留调整草稿');
+        await click('#intervention-dialog .dialog-actions [data-close]');
+        await press('Escape');
+        await wait("!document.querySelector('#task-dialog').open");
+        await click('[data-page="tasks"]');
+        await click('#task-active [data-task-id="'+ids.task3+'"]');
+        await wait("document.querySelector('#task-state').textContent==='已暂停'");
+        assert.match(await run("document.querySelector('#task-current strong').textContent"), /已暂停/);
+        assert.match(await run("document.querySelector('#task-current').textContent"), /最近动作：正在整理资料/);
+        if (width === 1024) {
+          assert.ok(await run("document.querySelector('.task-evidence').getBoundingClientRect().width > 900"));
+          assert.ok(await run("document.querySelector('.task-action-rail').getBoundingClientRect().top >= document.querySelector('.task-evidence').getBoundingClientRect().bottom"));
+        }
+        await click('[data-task-pane="conversation"]');
+        await fill('#task-message', '暂不通过群聊继续');
+        assert.ok(await run("document.querySelector('#task-send').disabled"));
+        await click('#task-pause');
+        await wait("document.querySelector('#intervention-dialog').open");
+        assert.equal(await run("document.querySelector('#intervention-text').value"), '保留调整草稿');
+        await click('#intervention-submit');
+        await wait("fixture.calls.some(c=>c.method==='intervene' && c.input.text==='保留调整草稿')");
+        assert.equal(await run("fixture.calls.filter(c=>c.method==='pause').length"), 1);
+      });
+      await scenario('late-pause-after-reopen', async () => {
+        await press('Escape');
+        await wait("!document.querySelector('#task-dialog').open");
+        const trigger = '#task-active [data-task-id="'+ids.task4+'"]';
+        await click(trigger);
+        await wait("!document.querySelector('#task-pause').hidden");
+        await run("fixture.holdPause=true");
+        await click('#task-pause');
+        await wait('typeof fixture.releasePause==="function"');
+        await press('Escape');
+        await wait("!document.querySelector('#task-dialog').open");
+        await click(trigger);
+        await wait("document.querySelector('#task-state').textContent==='运行中'");
+        await run('fixture.releasePause()');
+        await wait("document.querySelector('#task-pause').textContent==='调整并继续' && !document.querySelector('#task-pause').disabled");
+        assert.ok(await run("!document.querySelector('#intervention-dialog').open"));
+      });
     } finally {win.destroy();}
   }
   console.log('GROUP_WORKSPACE_UI_RESULT '+JSON.stringify(results));app.quit();

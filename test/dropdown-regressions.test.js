@@ -157,10 +157,12 @@ function composerFixture(save = async value => value) {
     option.click = () => (option.dataset.provider ? $('#model-list') : $('#thinking-list')).events.click({ target: option });
   }
   let state = stateWith();
+  const modelCalls = [];
   const context = vm.createContext({
     document,
     window: {
       goallead: { selectModel: async value => {
+        modelCalls.push(value);
         const next = await save(value);
         state = next?.catalog ? next : { ...state, settings: value };
         return state;
@@ -169,7 +171,10 @@ function composerFixture(save = async value => value) {
     },
     $, escape, innerWidth: 1024, innerHeight: 720, icon: () => '', toast() {}, openSettings() {}, confirm: () => true,
     activeModel: () => state.settings.agent,
-    modelReady: () => true,
+    modelReady: selection => {
+      const provider = state.catalog.find(item => item.id === selection?.provider);
+      return !!provider?.configured && provider.models.some(model => model.id === selection?.model);
+    },
     render() {}, refresh: async () => {}, settingsError() {}, settingsModelError() {},
     settingsChoices: { sync() {} }, renderProviderList: () => '', renderProviderMethods: () => '',
     renderProviderDisconnectDialog: () => '',
@@ -180,15 +185,17 @@ function composerFixture(save = async value => value) {
     let modelListSignature = '', thinkingListSignature = '', defaultModelSignature = '', signature = '';
     let providerDetailId = null, providerAuthObserved = false, providerConnecting = false, providerAutoOpenedAuthUrl = '';
     let modelSavePending = false;
+    let composerSelection = modelState.settings.agent;
     ${modelRegion}
     render = () => renderModelSelector(modelState);
     globalThis.controls = {
       render() { renderModelSelector(modelState); },
       setModelPickerOpen, updateSettingsModel, updateSettingsThinking,
       state: () => modelState,
+      selection: () => composerSelection,
     };`, context);
   context.controls.render();
-  return { $, document, documentEvents, windowEvents, modelOptions, thinkingOptions, controls: context.controls };
+  return { $, document, documentEvents, windowEvents, modelOptions, thinkingOptions, modelCalls, controls: context.controls };
 }
 
 function key(target, key, more = {}) {
@@ -198,6 +205,26 @@ function key(target, key, more = {}) {
   handler(event);
   return event;
 }
+
+test('新建任务模型选择只更新本次草稿，不保存全局默认', async () => {
+  const ui = composerFixture();
+  const before = structuredClone(ui.controls.state().settings.agent);
+  ui.modelOptions[1].focus();
+  await ui.$('#model-list').events.click({ target: ui.modelOptions[1] });
+  assert.equal(ui.controls.selection().model, 'two');
+  assert.equal(ui.controls.state().settings.agent.provider, before.provider);
+  assert.equal(ui.controls.state().settings.agent.model, before.model);
+  assert.equal(ui.controls.state().settings.agent.thinkingLevel, before.thinkingLevel);
+  assert.equal(ui.modelCalls.length, 0);
+});
+
+test('本次模型可用性决定新建按钮文案，不受失效全局默认干扰', () => {
+  const ui = composerFixture();
+  ui.controls.state().settings.agent = { provider: 'missing', model: 'gone', thinkingLevel: 'medium' };
+  ui.controls.render();
+  assert.doesNotMatch(ui.$('#model-trigger-label').textContent, /不可用/);
+  assert.match(ui.$('#model-trigger-label').textContent, /模型一/);
+});
 
 test('BUG-0022/BUG-0025：成功提交恢复对应焦点，任一打开路径关闭另一个菜单', async () => {
   const ui = composerFixture();
@@ -292,18 +319,17 @@ test('BUG-0075：composer 搜索和菜单忽略输入法组合态方向键', () 
   assert.equal(ui.document.activeElement, ui.modelOptions[0]);
 });
 
-test('BUG-0022：保存失败保留菜单位置，外部点击关闭不抢新焦点', async () => {
-  const pending = Promise.withResolvers();
-  const ui = composerFixture(async () => pending.promise);
+test('BUG-0022：本次模型选择无需保存，外部点击关闭不抢新焦点', async () => {
+  const ui = composerFixture();
   ui.$('#model-trigger').events.click();
   ui.modelOptions[1].focus();
-  const saving = ui.$('#model-list').events.click({ target: ui.modelOptions[1] });
-  assert.equal(ui.$('#model-trigger').disabled, true, '保存等待时禁用配置');
-  pending.reject(new Error('合成保存失败'));
-  await saving;
-  assert.equal(ui.$('#model-popover').hidden, false);
-  assert.equal(ui.document.activeElement, ui.modelOptions[1]);
+  await ui.$('#model-list').events.click({ target: ui.modelOptions[1] });
+  assert.equal(ui.$('#model-trigger').disabled, false, '本地选择不进入全局保存等待');
+  assert.equal(ui.$('#model-popover').hidden, true);
+  assert.equal(ui.document.activeElement, ui.$('#model-trigger'));
+  assert.equal(ui.modelCalls.length, 0);
 
+  ui.$('#model-trigger').events.click();
   const other = ui.$('#message');
   other.focus();
   ui.documentEvents.pointerdown({ target: { closest: () => null } });
@@ -328,8 +354,9 @@ test('BUG-0026：任务运行、认证配置锁和保存等待统一禁用底部
 });
 
 test('BUG-0027：项目选择器提供完整可访问名称，动态项目名不进行硬截断', () => {
-  assert.match(html, /<label for="project-filter">项目<\/label>/);
-  assert.match(html, /<select id="project-filter" aria-label="筛选项目"/);
+  assert.match(html, /id="project-trigger"[^>]*aria-haspopup="listbox"/);
+  assert.match(html, /id="project-menu"[^>]*role="listbox"[^>]*aria-label="选择项目"/);
+  assert.match(html, /<select id="project-filter" aria-label="筛选项目" hidden/);
   const renderer = readFile(new URL('../web/task-workspace.js', import.meta.url), 'utf8');
   return renderer.then(source => {
     assert.match(source, /data\.projects\.map\(project => /);

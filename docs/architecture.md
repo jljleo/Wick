@@ -1,10 +1,10 @@
 # GoalLead架构
 
-2026-11-02，首页A与任务工作区重构执行中。产品方向由[PRODUCT](../PRODUCT.md)定义，具体迁移与运行设计由[整体方案](workspace-refactor.md)定义；本页描述模块边界，不维护任务勾选或另一份验收状态。
+本页描述模块边界，不维护任务状态。方向见[PRODUCT](../PRODUCT.md)，需求见[requirements](requirements.md)，具体技术取舍见[整体方案](workspace-refactor.md)，当前指纹与授权见[handoff](../tasks/handoff.md)。
 
-## 当前基线与目标
+## 源码结构与目标执行链
 
-基线`73d18829ccdb28e8898950448f30af0f8a5d9f48`已有Pi、SQLite、受信Electron IPC、本地browser-worker、群聊/待办、动态问答和持续澄清。旧界面仍把任务映射到Agent记录；新Task/AgentDefinition/TaskParticipant、协作、skills与用量工作区按R1–R8实施，不能当作全部已接入。
+2026-11-03只读核对当前源码入口：workspace-contract/store/view与Workbench已承载独立任务/配置/参与关系；web/task-workspace.js与task-detail.js承载新界面，旧全局群聊入口已下线。下图同时表达现行设计契约，不能由模块存在推定所有异常路径已验证；逐项缺口只见[todo](../tasks/todo.md)。
 
 ```text
 首页A / 独立任务页与任务群聊 / Agent配置 / 用量
@@ -16,13 +16,13 @@
         → browser_exec：宿主WorkerId/ExecutionId → 本地browser-worker → 独立Chromium
 ```
 
-| 模块 | 责任 | 状态边界 |
+| 模块 | 责任 | 边界 |
 | --- | --- | --- |
 | worker-runtime / worker-local | 执行、取消、超时、关闭、有界结果、最小环境与Profile/进程隔离 | 既有能力保留；不是Python沙箱。 |
 | pi-browser-runtime | browser_exec、AbortSignal、结构化browser事件与截图引用 | 既有能力保留，归属改为当前参与会话。 |
-| workspace契约/存储 | Task、可复用配置、参与关系、迁移与用量查询 | R1/R3；新表与v6事务升级见整体方案。 |
-| Workbench / 驻留协议 | 路由、真实等待、方案、暂停、串行协作与全局名额 | R2/R4扩展，复用请求/方案/执行身份。 |
-| 前端工作区 | 跨项目首页、独立任务群聊、真实截图、配置和用量 | R5/R6；设置/认证模块保留。 |
+| workspace契约/存储 | Task、可复用配置、参与关系、迁移与用量查询 | workspace-contract/store/view；v6事务升级见整体方案。 |
+| Workbench / 驻留协议 | 路由、真实等待、方案、暂停、串行协作与全局名额 | 复用请求/方案/执行身份，业务编排与权限归宿主。 |
+| 前端工作区 | 跨项目首页、独立任务群聊、真实截图、配置和用量 | task-workspace/task-detail；设置/认证模块保留。 |
 | 只读实时预览 | 同一Chromium帧、单订阅与生命周期 | 已批准但未实现，后续Task12–15，本轮不接入。 |
 
 ## 身份与迁移
@@ -36,6 +36,10 @@ v5→v6显式事务升级、重复打开幂等、失败回滚；不移动JSONL�
 全局最多一个实际执行任务，同任务内串行委派。父会话waiting_child停止推理计时；全部参与者等待人工时让出资格，人工回答和子完成恢复父循环都须重新取得资格。宿主绑定task/project/caller与允许配置，限制循环/深度/次数；不广播、不创建模型指定的任意配置。
 
 暂停、取消和退出覆盖活动委派链并等待实际停止；父取消不能当普通子错误后继续执行，进程崩溃恢复不自动重试。未决请求分别绑定发起会话和RequestId或方案版本，不挤进单一pending字段。
+
+## 依赖与纯模块
+
+`src/electron/main.ts`与preload分别拥有宿主入口/窄接口，renderer不直接加载执行侧SDK。`agent-skill-catalog.ts`和`saved-session-usage.ts`提供目录/持久化entry解析，`agent-skills.ts`与`pi-session.ts`负责SDK工具/会话装配；保持纯解析和运行依赖分离，避免主进程因便利import加载执行侧SDK。资源和正式构建加载仍需对应测试，不能以类型检查替代。
 
 ## 工具、skills与用量
 

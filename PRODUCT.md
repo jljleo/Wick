@@ -18,9 +18,9 @@ Electron 桌面应用，沿用原生 HTML、CSS、JavaScript、TypeScript、SQLi
 
 ## Operating Context
 
-2026-11-02，用户选择本轮首页 **A·行动优先**，授权先同步正式文档，再执行整体重构并调整受影响待办，无需重新询问已确认选择。它不同于2026-10-31的任务详情左右分栏候选A。方向已确认；新实现主体进入收口验证，整体人工验收尚未完成。
+2026-11-03，用户最终确认 **B·运行监视台**。方向见 [ADR-0004](docs/adr/0004-direction-b-live-operations.md)，当前实施与验收状态见[接手记录](tasks/handoff.md)和[todo](tasks/todo.md)。
 
-- 首页跨项目汇总，可按项目筛选；左侧优先展示“需要你处理／正在进行／最近成果”，右侧展示用量与Agent摘要。
+- 首页跨项目展示人工待办、未解决异常和运行中的工作，可按项目筛选。任务页保留全部任务和历史成果；Agent 与用量各有独立入口。
 - 任务卡片保留独立页面，每项任务只有一个群聊入口，默认由通用Agent沟通。
 - 通用Agent直接执行简单任务；需要协调时才引入Manager，不强制经过管理中转。
 - Research、Review等领域Agent配置可跨任务复用，含职责、模型、固定工具权限和skills；任务参与会话与配置分离。
@@ -29,9 +29,7 @@ Electron 桌面应用，沿用原生 HTML、CSS、JavaScript、TypeScript、SQLi
 
 ## Capabilities and Constraints
 
-实施方案见[整体重构方案](docs/workspace-refactor.md)，可验收行为见[工作区规格](docs/group-workspace-spec.md)，唯一任务勾选源为[tasks/todo.md](tasks/todo.md)。
-
-重构基线将旧任务身份与 Agent 运行身份关联，已有本地 Browser Use、取消/超时/关闭、结构化人工请求、动态问答、持续澄清与单任务删除。当前源码已阶段性接入独立 Task、可复用 AgentDefinition、任务参与会话、串行协作、skills 装配及真实用量页面；**代码接入并不等于所有故障路径、跨模块执行链及用户实际验收完成**。最新逐项状态见 [todo](tasks/todo.md)，验证与限制见 [validation](docs/validation.md)。
+可验收需求见[稳定需求基线](docs/requirements.md)，协议细节见[工作区规格](docs/group-workspace-spec.md)，技术取舍见[整体重构方案](docs/workspace-refactor.md)。当前完成/缺口只维护[todo](tasks/todo.md)，运行证据按版本保留于[validation](docs/validation.md)。本页不维护实现进度。
 
 本轮保持全局一个实际执行任务，任务内受控串行委派；全部参与者等待人工时允许另一任务执行，响应与父会话恢复仍须取得执行资格。提供真实静态截图；此前批准的同一Chromium只读实时预览保留为未完成的Task 12–15，本轮不实施。
 

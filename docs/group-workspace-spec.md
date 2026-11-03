@@ -1,6 +1,24 @@
 # Spec：任务工作区
 
-状态：执行中。2026-11-02用户选择首页A并授权文档先行、整体实施。依据[PRODUCT](../PRODUCT.md)、[整体方案](workspace-refactor.md)、[能力地图](browser-use-capability-map.md)和[设计](../DESIGN.md)。本修订替代2026-10-30规格的全局混合群聊、TaskId永久等同AgentId及绝对禁止同行协作条款；旧实施成果与未完成范围见[todo迁移表](../tasks/todo.md)。选择设计和授权实施不等于新功能已完成或人工验收。
+现行协议与行为规格。2026-11-02用户选择首页A并授权整体实施，方向见[PRODUCT](../PRODUCT.md)，逐条需求/验收见[requirements](requirements.md)，技术方案见[workspace-refactor](workspace-refactor.md)，呈现见[DESIGN](../DESIGN.md)。本修订替代旧全局混合群聊、TaskId永久等于AgentId和绝对禁止同行协作；旧任务迁移关系见[todo](../tasks/todo.md)。本页不维护完成状态，用户最新范围和实际工作区先看[handoff](../tasks/handoff.md)。
+
+视觉表达见[DESIGN](../DESIGN.md)与[带图参考](design/ui-reference.md)；通用设计方法见[UI规范](standards/ui.md)，本页继续拥有协议和具体限值。
+
+## 需求到协议入口
+
+| 稳定需求 | 本文细则 |
+| --- | --- |
+| REQ-001～005 | 页面与消息 |
+| REQ-006～010、019 | 任务、配置与协作；迁移细节在整体方案 |
+| REQ-011 | 人工请求、动态问答与持续澄清 |
+| REQ-012、013、021 | 方案、暂停与状态；具体呈现在DESIGN |
+| REQ-014、018 | 静态截图、成果与删除 |
+| REQ-015～017 | Agent管理、skills与用量 |
+| REQ-020 | 保留设置/认证；OAuth具体呈现与保护在DESIGN |
+| REQ-022、024 | 安全、技术栈与验证 |
+| REQ-023 | 只读实时预览（独立后续范围） |
+
+需求基线拥有目标/通过条件，本规格拥有协议与具体限值；改变任一行为需同时核对关联需求，不能把现有实现偏差写成新要求。
 
 ## Objective
 

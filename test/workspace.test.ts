@@ -27,6 +27,19 @@ test('工作区任务与配置分离，默认通用执行；定向目标不得�
   } finally { await f.close(); }
 });
 
+test('创建任务显式模型只应用于本次任务，后续任务仍继承原默认', async () => {
+  const f = await fixture();
+  try {
+    const original = f.lead.createTask({ projectId: f.project.id, title: '原默认任务' });
+    const originalModel = f.store.agents.get(f.project.id, original.primarySessionId).model;
+    const selected = { provider: 'faux', model: 'task-only', thinkingLevel: 'high' } as const;
+    const custom = f.lead.createTask({ projectId: f.project.id, title: '本次选择任务', model: selected });
+    assert.deepEqual(f.store.agents.get(f.project.id, custom.primarySessionId).model, selected);
+    const fallback = f.lead.createTask({ projectId: f.project.id, title: '后续默认任务' });
+    assert.deepEqual(f.store.agents.get(f.project.id, fallback.primarySessionId).model, originalModel);
+  } finally { await f.close(); }
+});
+
 test('新任务优先使用通用 Agent 的独立模型设置，null 回退默认且旧任务快照不变', async () => {
   const f = await fixture();
   try {

@@ -123,6 +123,8 @@ return worker.execute(request);
 
 ## Boundaries
 
+以下 Always/Never 中仍有效的权限、数据与生命周期规则继续适用；Ask first 和 Success Criteria 的“不接入UI/IPC/数据库”等是2026-10-29首片边界。后续已有授权以[现行需求](requirements.md)和[工作区规格](group-workspace-spec.md)为准，不重复申请已批准的集成。真正新增的关键架构/权限或依赖取舍按根AGENTS与人工参与规范处理。
+
 - Always：披露完整 Python 权限；固定进程参数；限制输入输出；先写失败测试；取消与关闭分别验证；只清理自己启动的资源；锁定第三方依赖并核对官方文档。
 - Ask first：新增 npm/Python 系统依赖或更改锁定版本；接 Pi、IPC、UI 或数据库；增加 Docker 或其他 worker 类型；允许真实账号/Profile、宿主机路径或内网访问；开放远程执行。
 - Never：拼接 shell 命令；向任务环境转发无关凭证；把本地执行或输出脱敏宣称为安全隔离；执行未授权安装器；连接真实账号或外部网站做自动测试；把 CLI 退出成功描述为网页任务已独立验证。

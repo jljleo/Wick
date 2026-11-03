@@ -155,7 +155,9 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
 
     // Task 与参与会话拥有不同身份；对话和事件只属于当前任务。
     const task = await value('tasks:create', { projectId: added.id, title: '分析' }) as TaskSummary;
-    const other = await value('tasks:create', { projectId: added.id, title: '隔离任务' }) as TaskSummary;
+    const other = await value('tasks:create', { projectId: added.id, title: '隔离任务', model: { provider: 'mock', model: 'task-only', thinkingLevel: 'high' } }) as TaskSummary;
+    assert.equal(other.participants[0]?.model.model, 'task-only');
+    assert.equal(other.participants[0]?.model.thinkingLevel, 'high');
     assert.notEqual(task.id, task.primarySessionId);
     assert.equal(task.participants[0]?.definitionId, general.id);
     const joined = await value('tasks:join', { taskId: task.id, definitionId: definition.id }) as TaskSummary;
@@ -205,6 +207,8 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
     const paused = await detail(task.id);
     assert.equal(paused.task.status, 'paused');
     assert.equal(paused.runs[0]?.status, 'cancelled');
+    await rejected('tasks:send', { taskId: task.id, text: '试图通过群聊绕过暂停' }, 'GOALLEAD_409');
+    assert.equal((await detail(task.id)).task.status, 'paused');
     harness.hold = false;
     await value('tasks:intervene', { taskId: task.id, text: '简单修正后再继续' });
     await settled(task.id);
@@ -242,6 +246,7 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
     await rejected('tasks:get', { taskId: 'not-a-uuid' }, 'INVALID_INPUT');
     await rejected('tasks:send', { taskId: task.id, text: '   ' }, 'INVALID_INPUT');
     await rejected('tasks:create', { projectId: added.id, title: ' ' }, 'INVALID_INPUT');
+    await rejected('tasks:create', { projectId: added.id, title: '非法模型', model: { provider: 'mock', model: 'bad', thinkingLevel: 'invalid' } }, 'INVALID_INPUT');
     await rejected('tasks:create', { projectId: randomUUID(), title: '不存在项目' }, 'GOALLEAD_404');
     await rejected('tasks:send', { taskId: task.id, text: 'ok', cwd: '/tmp' }, 'INVALID_INPUT');
     await rejected('tasks:get', { taskId: task.id, projectId: added.id }, 'INVALID_INPUT');

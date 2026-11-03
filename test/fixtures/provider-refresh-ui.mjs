@@ -87,19 +87,32 @@ async function main() {
       await wait(`document.querySelectorAll('#provider-cards [data-provider-action]').length === ${catalog.length}`);
 
       // Existing refresh-help behavior remains available inside the sticky toolbar.
-      await run(`document.querySelector('#provider-refresh-help').focus();document.querySelector('#provider-refresh-help').dispatchEvent(new FocusEvent('focusin',{bubbles:true}))`);
-      await wait(`document.querySelector('#action-tooltip').matches(':popover-open')`);
+      // The fixture runs in a hidden window alongside other Electron suites.
+      const debuggerClient = win.webContents.debugger;
+      debuggerClient.attach('1.3');
+      await debuggerClient.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+      const helpOpen = `document.querySelector('#action-tooltip').matches(':popover-open') && document.querySelector('#action-tooltip').textContent.includes('四小时')`;
+      await run(`document.querySelector('#provider-refresh-help').focus()`);
+      await wait(helpOpen);
       const focusTooltipState = await run(`(()=>({open:document.querySelector('#action-tooltip').matches(':popover-open'),active:document.activeElement.id}))()`);
       const focusTooltip = focusTooltipState.open;
-      await run(`document.querySelector('#provider-search').focus()`);
+      await run(`document.querySelector('#provider-refresh-help').blur()`);
+      await wait(`!document.querySelector('#action-tooltip').matches(':popover-open')`);
       const point = await run(`(()=>{const r=document.querySelector('#provider-refresh-help').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
-      win.webContents.sendInputEvent({ type: 'mouseMove', x: Math.round(point.x), y: Math.round(point.y) });
-      await wait(`document.querySelector('#action-tooltip').matches(':popover-open')`);
+      const outside = { x: 1, y: 1 };
+      const moveMouse = point => debuggerClient.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      await moveMouse(outside);
+      await moveMouse(point);
+      await wait(helpOpen);
       const hover = await run(`(()=>{const tip=document.querySelector('#action-tooltip');const rect=tip.getBoundingClientRect();return {hoverTooltip:tip.matches(':popover-open'),text:tip.textContent,within:rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight}})()`);
       assert.equal(focusTooltip, true, JSON.stringify(focusTooltipState)); assert.equal(hover.hoverTooltip, true);
       assert.match(hover.text, /自动检查/); assert.match(hover.text, /四小时/); assert.match(hover.text, /强制/);
       assert.equal(hover.within, true, JSON.stringify({ hover, point }));
-      await run(`document.querySelector('#provider-search').focus()`);
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      await capture('refresh-help-hover');
+      await moveMouse(outside);
+      assert.equal(await run(`document.querySelector('#action-tooltip').matches(':popover-open')`), false);
+      debuggerClient.detach();
 
       // Same long directory at top, middle and bottom: search and current group remain visible.
       const scrollStates = [];

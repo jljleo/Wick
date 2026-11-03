@@ -4,6 +4,7 @@ import { icon } from '/icons.js';
 
 export function createModelSettings({ $, escape, toast, refresh, changed = () => {} }) {
 let modelState = null;
+let composerSelection = null;
 let providerPromptSignature = '';
 let providerCardsSignature = '';
 let providerMethodsSignature = '';
@@ -159,9 +160,9 @@ function renderModelSelector(state) {
     defaultModelSignature = defaultSignature;
     renderSettingsModelSelection(state, 'agent', options);
   }
-  const selection = activeModel();
+  const selection = composerSelection ?? activeModel();
   const query = $('#model-search').value.trim().toLocaleLowerCase();
-  const usable = modelReady();
+  const usable = modelReady(selection);
   const provider = state.catalog.find(item => item.id === selection.provider);
   const selectedModel = provider?.models.find(model => model.id === selection.model);
   const blocked = configurationBlockReason(state);
@@ -174,7 +175,7 @@ function renderModelSelector(state) {
   $('#model-trigger').disabled = !!blocked;
   $('#model-trigger').setAttribute('aria-busy', String(modelSavePending));
   $('#model-trigger-label').textContent = !options.length ? '无可用模型' : usable && selectedModel ? selectedModel.name : selection.model ? `不可用 · ${selectedModel?.name ?? selection.model}` : '尚未选择模型';
-  $('#model-trigger').title = blocked || (usable && selectedModel ? `${provider.name} · ${selectedModel.id}` : '新目标使用的默认模型');
+  $('#model-trigger').title = blocked || (usable && selectedModel ? `${provider.name} · ${selectedModel.id}` : '新任务使用的默认模型');
   const groups = state.catalog.filter(p => p.configured).map(p => ({
     provider: p,
     models: p.models.filter(model => `${p.name} ${model.name} ${model.id}`.toLocaleLowerCase().includes(query)),
@@ -512,59 +513,28 @@ function handleComposerMenuKeydown(kind, event) {
     candidates.find(control => !control.disabled)?.focus();
   }
 }
-$('#model-list').addEventListener('click', async event => {
+$('#model-list').addEventListener('click', event => {
   if (event.target.closest('#connect-first-provider')) { setModelPickerOpen(false); openSettings('providers'); return; }
   const option = event.target.closest('[data-provider]');
   if (!option || !modelState || configurationBlockReason(modelState)) return;
   const provider = modelState.catalog.find(p => p.id === option.dataset.provider);
   const model = provider?.models.find(m => m.id === option.dataset.model);
   if (!provider?.configured || !model) return;
-  const current = modelState.settings.agent;
+  const current = composerSelection ?? activeModel();
   const levels = model.thinkingLevels;
   const thinkingLevel = levels.includes(current.thinkingLevel) ? current.thinkingLevel : levels.includes('medium') ? 'medium' : levels[0] ?? 'off';
-  modelSavePending = true;
-  renderModelSelector(modelState);
-  let succeeded = false;
-  try {
-    modelState = await window.goallead.selectModel({ ...modelState.settings, agent: { provider: provider.id, model: model.id, thinkingLevel } });
-    succeeded = true;
-  } catch (error) { toast(error.message); }
-  finally {
-    const restoreFocus = pickerOwnsFocus($('#model-popover'));
-    modelSavePending = false;
-    if (succeeded) {
-      setModelPickerOpen(false); render();
-      if (restoreFocus) focusComposerControl($('#model-trigger'));
-    }
-    else {
-      renderModelSelector(modelState);
-      if (restoreFocus) [...$('#model-list').querySelectorAll('[data-provider]')].find(item => item.dataset.provider === provider.id && item.dataset.model === model.id)?.focus();
-    }
-  }
+  composerSelection = { provider: provider.id, model: model.id, thinkingLevel };
+  const restoreFocus = pickerOwnsFocus($('#model-popover'));
+  setModelPickerOpen(false); render();
+  if (restoreFocus) focusComposerControl($('#model-trigger'));
 });
-$('#thinking-list').addEventListener('click', async event => {
+$('#thinking-list').addEventListener('click', event => {
   const option = event.target.closest('[data-thinking-level]');
   if (!option || !modelState || configurationBlockReason(modelState)) return;
-  const level = option.dataset.thinkingLevel;
-  modelSavePending = true;
-  renderModelSelector(modelState);
-  let succeeded = false;
-  try {
-    modelState = await window.goallead.selectModel({ ...modelState.settings, agent: { ...modelState.settings.agent, thinkingLevel: level } });
-    succeeded = true;
-  } catch (error) { toast(error.message); }
-  finally {
-    const restoreFocus = pickerOwnsFocus($('#thinking-popover'));
-    modelSavePending = false;
-    if (succeeded) {
-      setThinkingPickerOpen(false); render();
-      if (restoreFocus) focusComposerControl($('#thinking-trigger'));
-    }
-    else {
-      renderModelSelector(modelState);
-      if (restoreFocus) [...$('#thinking-list').querySelectorAll('[data-thinking-level]')].find(item => item.dataset.thinkingLevel === level)?.focus();
-    }
-  }
+  composerSelection = { ...(composerSelection ?? activeModel()), thinkingLevel: option.dataset.thinkingLevel };
+  const restoreFocus = pickerOwnsFocus($('#thinking-popover'));
+  setThinkingPickerOpen(false); render();
+  if (restoreFocus) focusComposerControl($('#thinking-trigger'));
 });
 $('#manage-providers').addEventListener('click', () => { setModelPickerOpen(false); openSettings('providers'); });
 $('#model-trigger').addEventListener('click', () => setModelPickerOpen($('#model-popover').hidden));
@@ -608,6 +578,8 @@ return {
   state: () => modelState,
   preferences: () => uiSettings,
   ready: modelReady,
+  selection: () => composerSelection ?? activeModel(),
+  beginTask(selection = activeModel()) { composerSelection = selection ? { ...selection } : null; render(); },
   async refresh() {
     const before = modelState;
     const next = await window.goallead.getAgentState();

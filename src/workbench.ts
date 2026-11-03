@@ -6,7 +6,7 @@ import { projectId, UserError, userAnswerSchema } from './domain.ts';
 import type { PlanEvent, ProjectId, UserAnswer, UserRequest } from './domain.ts';
 import { agentView, newAgent, peerActionSchema, peerResultSchema } from './agent-contract.ts';
 import type { AgentProcess, AgentRecord, AgentRuntime, PeerAction, PeerResult } from './agent-contract.ts';
-import type { PiSettings } from './pi-contract.ts';
+import type { PiModelSelection, PiSettings } from './pi-contract.ts';
 import { localDirectory } from './repository.ts';
 import { recoverAgentProcess } from './process.ts';
 import { BUILTIN_AGENTS } from './workspace-contract.ts';
@@ -43,12 +43,12 @@ export class Workbench {
       agents: this.#store.workspace.definitions(), skills: listAgentSkills(), busy: this.#hasExecuting() };
   }
   getTask(taskId: string) { return taskDetail(this.#store, taskId); }
-  createTask(input: { projectId: ProjectId; title: string }) {
+  createTask(input: { projectId: ProjectId; title: string; model?: PiModelSelection }) {
     this.#unconfirmed();
     if (this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先暂停。', 409);
     this.#store.get(input.projectId); // Return a domain 404 before any FK-constrained workspace insert.
     const definition = this.#store.workspace.definition(BUILTIN_AGENTS.general);
-    const model = definition.model ?? this.#settings().agent;
+    const model = input.model ?? definition.model ?? this.#settings().agent;
     if (!model.provider || !model.model) throw new UserError('请先选择默认 Agent 模型。', 409);
     if (this.#store.workspace.tasks(input.projectId).length >= 100) throw new UserError('每个项目最多保留 100 项任务。', 409);
     const created = this.#store.workspace.createTask({ ...input, model, definition });
@@ -66,8 +66,8 @@ export class Workbench {
   }
   sendTaskMessage(input: { taskId: string; sessionId?: string; text: string }) {
     const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
+    if (task.paused) throw new UserError('任务已暂停，请使用「调整并继续」。', 409);
     const run = this.sendMessage({ id: task.projectId, agentId: member.sessionId, text: input.text });
-    this.#store.workspace.setPaused(task.id, false);
     return { runId: run.id };
   }
   async cancelTask(taskId: string) {

@@ -2,6 +2,8 @@
 
 状态：Approved，用户已审阅并批准。日期：2026-10-29。模块：`pi-browser-runtime`，依据已批准的 [Browser Use 能力地图](browser-use-capability-map.md) 和 [worker-runtime 规格](worker-runtime-spec.md)。
 
+本文下文的 `events:get` 是首片时的历史读取通道名，不是要求恢复旧接口。新任务详情读取通过现行 Electron contract/preload 与 Workbench 的任务详情查询（`getTask`）归属校验后返回；事件持久化、安全身份与有界输出契约继续有效，具体接口以当前源码为准。
+
 ## Objective
 
 > **阶段范围说明（2026-11-02）**：本文是 2026-10-29 `pi-browser-runtime` 首片批准规格。“本片不实现群聊/卡片/截图”和“不新增数据库/IPC”等是原交付范围，不是今天的功能状态。后续 v6 Task/AgentDefinition/TaskParticipant、任务内群聊和静态截图已单独实施；最新契约见 [任务工作区规格](group-workspace-spec.md)、[架构](architecture.md) 与 [R1–R8 状态](../tasks/todo.md)。实时 CDP 预览仍为后续 Task 12–15，不得混同静态截图。
@@ -121,6 +123,8 @@ git diff --check
 - 至少对“取消只作用于当前 ExecutionId”或“旧 turn 不得发事件”做一次变异，证明回归能失败。
 
 ## Boundaries
+
+以下 Always/Never 中仍有效的权限、数据与生命周期规则继续适用；Ask first 和 Success Criteria 的“不接入UI/IPC/数据库”等是2026-10-29首片边界。后续已有授权以[现行需求](requirements.md)和[工作区规格](group-workspace-spec.md)为准，不重复申请已批准的集成。真正新增的关键架构/权限或依赖取舍按根AGENTS与人工参与规范处理。
 
 - Always：复用现有 Pi 和 worker；宿主生成路由身份；保持有界输出；先写失败测试；取消、关闭和迟到结果分别验证；只使用隔离测试 Profile。
 - Ask first：新增依赖或 IPC 通道；改变数据库结构；接入真实模型/账号；增加截图文件传输或 UI；允许多 worker 并行；引入 Docker 或远程执行。

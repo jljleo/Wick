@@ -1,4 +1,4 @@
-import type { AgentState, AgentModelSettings } from '../pi-contract.ts';
+import type { AgentState, AgentModelSettings, PiModelSelection } from '../pi-contract.ts';
 import type { UserAnswer } from '../domain.ts';
 import type { AgentDefinition, AgentDefinitionInput, TaskDetail, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot } from '../workspace-contract.ts';
 
@@ -9,7 +9,7 @@ export interface GoalLeadApi {
   getProjects(): Promise<ProjectSummary[]>;
   getWorkspace(): Promise<WorkspaceSnapshot>;
   getTask(input: { taskId: string }): Promise<TaskDetail>;
-  createTask(input: { projectId: string; title: string }): Promise<TaskSummary>;
+  createTask(input: { projectId: string; title: string; model?: PiModelSelection }): Promise<TaskSummary>;
   addTaskAgent(input: { taskId: string; definitionId: string }): Promise<TaskSummary>;
   sendTaskMessage(input: { taskId: string; sessionId?: string; text: string }): Promise<{ runId: string }>;
   pauseTask(input: { taskId: string }): Promise<TaskSummary>;

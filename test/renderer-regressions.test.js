@@ -24,27 +24,47 @@ test('主导航和设置图标包含实际 SVG 路径，不是空壳', () => {
   }
 });
 
-test('首页 A 是正式入口：任务、Agent、用量独立，群聊仅属于具体任务', () => {
+test('首页 B 是活跃监视台，任务页保留完整档案，群聊仅属于具体任务', () => {
   assert.match(html, /src="\/task-workspace\.js"/);
   for (const id of ['page-home', 'page-tasks', 'page-agents', 'page-usage', 'task-dialog',
-    'task-messages', 'task-pending', 'task-events', 'task-screenshots', 'new-task-dialog'])
+    'home-alerts', 'home-running', 'task-grid', 'task-messages', 'task-pending', 'task-events', 'task-screenshots', 'new-task-dialog'])
     assert.ok(html.includes('id="' + id + '"'), id);
-  for (const obsolete of ['id="workspace-chat"', 'id="agent-grid"', 'id="project-menu"'])
+  for (const obsolete of ['id="workspace-chat"', 'id="agent-grid"',
+    'id="home-results"', 'id="home-usage"', 'id="home-agents"'])
     assert.ok(!html.includes(obsolete), obsolete);
   assert.match(workspace, /getWorkspace\(\)/);
   assert.match(workspace, /sendTaskMessage\(/);
   assert.doesNotMatch(workspace, /sendAgentMessage\(|createAgent\(/);
 });
 
+test('首页监视卡与任务档案卡使用不同信息层级', () => {
+  assert.match(workspace, /function monitorCard\(/);
+  assert.match(workspace, /function taskCard\(/);
+  const monitor = region(workspace, 'function monitorCard(', '\nfunction taskCard(');
+  const archive = region(workspace, 'function taskCard(', '\nfunction empty(');
+  assert.match(monitor, /participants/);
+  assert.doesNotMatch(archive, /session-line/);
+});
+
 test('任务卡片对模型及项目文本编码，不插入 HTML 元素', () => {
-  const runtime = vm.createContext({ escape, projectName: () => 'Project <img src=x>', statusName: {waiting:'等待你'} });
+  const runtime = vm.createContext({ escape, icon, projectName: () => 'Project <img src=x>', statusName: {waiting:'等待你'} });
   vm.runInContext(region(workspace, 'function taskCard(', '\nfunction empty(') + '\nglobalThis.taskCard=taskCard;', runtime);
   const card = runtime.taskCard({id:'safe-id',projectId:'project',title:'<script>alert(1)</script>',
     status:'waiting', participants:[{name:'Agent'}],
     pending:[{agentName:'Agent <svg onload=bad()>',request:{prompt:'<img src=x onerror=bad()>'}}]});
   for (const escaped of ['&lt;script&gt;alert(1)&lt;/script&gt;', 'Project &lt;img src=x&gt;',
     '&lt;img src=x onerror=bad()&gt;']) assert.ok(card.includes(escaped), escaped);
-  assert.doesNotMatch(card, /<script|<svg|onerror="|onload="/);
+  // 卡片里的箭头来自受信 icons 模块，其余标签必须仍是转义文本。
+  assert.doesNotMatch(card.replace(/<svg[\s\S]*?<\/svg>/g, ''), /<script|<svg|onerror="|onload="/);
+});
+
+test('首页监视卡只列出当前活跃 Session，不混入已退出历史参与者', () => {
+  const runtime = vm.createContext({ escape, icon, time: () => '刚刚', projectName: () => '项目', statusName: {running:'运行中'} });
+  vm.runInContext(region(workspace, 'const sessionStatusName =', '\nfunction taskCard(') + '\nglobalThis.monitorCard=monitorCard;', runtime);
+  const card = runtime.monitorCard({id:'task',projectId:'project',title:'任务',status:'running',action:'当前动作',updatedAt:'now',pending:[],
+    participants:[{name:'活跃 Agent',status:'running',action:'正在执行'},{name:'历史 Agent',status:'exited',action:'旧动作'}]});
+  assert.match(card, /活跃 Agent/);
+  assert.doesNotMatch(card, /历史 Agent|旧动作/);
 });
 
 test('动态问答选项安全转义，不执行模型提供的 HTML', () => {
@@ -85,7 +105,7 @@ test('空闲任务可删除，但正在运行、启动及停止的进程仍必�
 
 test('任务身份约束迟到应答、草稿、定向发送与截图', () => {
   for (const expression of ['const key = () =>', 'const pendingKey = item =>', 'taskId !== id',
-    'current !== version', 'detail?.task.pending.some', 'sendTaskMessage({ taskId: id, sessionId',
+    'attempt !== readAttempt', 'detail?.task.pending.some', 'sendTaskMessage({ taskId: id, sessionId',
     'getTaskScreenshot({ taskId: id, sessionId', 'drafts.get(draftKey) === submitted',
     'id !== taskId || !button.isConnected'])
     assert.ok(detail.includes(expression),expression);
