@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { copyFile, mkdir, realpath, stat } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrowserExecutionResult, BrowserExecutor } from './worker-runtime.ts';
@@ -23,7 +23,7 @@ function kill(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals = 'S
     else child.kill(signal);
   } catch { /* The process may already have exited. */ }
 }
-function environment(workspace: string, session: string): NodeJS.ProcessEnv {
+function environment(workspace: string, session: string, executionId?: string, logFile?: string): NodeJS.ProcessEnv {
   const harness = join(workspace, 'harness', session);
   const digest = createHash('sha256').update(`${workspace}\0${session}`).digest('hex').slice(0, 20);
   const runtime = process.platform === 'win32' ? join(harness, 'runtime') : join('/tmp', `gw-${digest}`);
@@ -32,21 +32,31 @@ function environment(workspace: string, session: string): NodeJS.ProcessEnv {
     ANONYMIZED_TELEMETRY: 'false', BH_TELEMETRY: '0', BROWSER_HARNESS_TELEMETRY: '0', BH_RECORD: '0',
     BU_NAME: session, BH_AGENT_WORKSPACE: workspace, BROWSER_WORKER_WORKSPACE: workspace,
     BH_HOME: join(workspace, 'harness-home'), BH_RUNTIME_DIR: runtime, BH_TMP_DIR: join(harness, 'tmp'),
+    GOALLEAD_WORKER_SESSION: session,
+    ...(logFile ? { GOALLEAD_LOG_FILE: logFile } : {}),
+    ...(executionId ? { GOALLEAD_WORKER_EXECUTION_ID: executionId } : {}),
   };
 }
 
-export function createLocalBrowserExecutor(input: { workspace: string; command: string[]; launcherCommand?: string[] }): BrowserExecutor {
+export function createLocalBrowserExecutor(input: {
+  workspace: string;
+  command: string[];
+  launcherCommand?: string[];
+  logFile?: string;
+  readDaemonEnvironment?: (pid: number) => Promise<string[] | null>;
+}): BrowserExecutor {
   const command = input.command[0] ?? '';
   if (!command) throw new Error('缺少 Browser Use CLI 命令。');
   const args = input.command.slice(1);
+  const logFile = input.logFile ?? process.env.GOALLEAD_LOG_FILE;
   const launchers = new Map<string, Promise<Launched>>();
   let canonicalWorkspace: string | undefined;
 
-  async function launcher(session: string, workspace: string, signal: AbortSignal): Promise<Launched> {
+  async function launcher(session: string, workspace: string, executionId: string, signal: AbortSignal): Promise<Launched> {
     const existing = launchers.get(session);
     if (existing) return existing;
     if (!input.launcherCommand?.length) throw new Error('缺少隔离 Chromium launcher。');
-    const promise = startLauncher(input.launcherCommand, workspace, session, signal);
+    const promise = startLauncher(input.launcherCommand, workspace, session, executionId, logFile, signal);
     launchers.set(session, promise);
     try { return await promise; }
     catch (error) { launchers.delete(session); throw error; }
@@ -54,7 +64,12 @@ export function createLocalBrowserExecutor(input: { workspace: string; command: 
 
   async function close() {
     const sessions = [...launchers.keys()];
-    await Promise.allSettled(sessions.map(session => stopDaemon(command, args, environment(canonicalWorkspace ?? input.workspace, session))));
+    await Promise.allSettled(sessions.map(session => stopDaemon(
+      command,
+      args,
+      environment(canonicalWorkspace ?? input.workspace, session, undefined, logFile),
+      input.readDaemonEnvironment ?? daemonEnvironment,
+    )));
     const running = await Promise.allSettled([...launchers.values()]);
     await Promise.all(running.map(async item => {
       if (item.status !== 'fulfilled') return;
@@ -77,8 +92,8 @@ export function createLocalBrowserExecutor(input: { workspace: string; command: 
     try {
       const workspace = canonicalWorkspace ??= await realpath(await mkdir(input.workspace, { recursive: true, mode: 0o700 }).then(() => input.workspace));
       if (controller.signal.aborted) return result(timedOut ? 'timed_out' : 'cancelled', null, '', '', false);
-      const env = environment(workspace, request.session);
-      if (input.launcherCommand) env.BU_CDP_WS = (await launcher(request.session, workspace, controller.signal)).cdpUrl;
+      const env = environment(workspace, request.session, request.executionId, logFile);
+      if (input.launcherCommand) env.BU_CDP_WS = (await launcher(request.session, workspace, request.executionId, controller.signal)).cdpUrl;
       if (controller.signal.aborted) return result(timedOut ? 'timed_out' : 'cancelled', null, '', '', false);
       const child = spawn(command, args, { cwd: workspace, env, shell: false, detached: process.platform !== 'win32', stdio: 'pipe' });
       let stdout = '', stderr = '', truncated = false, stdinFailed = false;
@@ -118,11 +133,11 @@ export function createLocalBrowserExecutor(input: { workspace: string; command: 
   return executor;
 }
 
-async function startLauncher(command: string[], workspace: string, session: string, signal: AbortSignal): Promise<Launched> {
+async function startLauncher(command: string[], workspace: string, session: string, executionId: string, logFile: string | undefined, signal: AbortSignal): Promise<Launched> {
   const [executable, ...args] = command;
   if (!executable) throw new Error('缺少隔离 Chromium launcher。');
   const child = spawn(executable, [...args, join(workspace, 'profiles', session)], {
-    cwd: workspace, env: environment(workspace, session), shell: false, detached: process.platform !== 'win32', stdio: 'pipe',
+    cwd: workspace, env: environment(workspace, session, executionId, logFile), shell: false, detached: process.platform !== 'win32', stdio: 'pipe',
   });
   child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
   return new Promise<Launched>((resolve, reject) => {
@@ -146,12 +161,117 @@ async function startLauncher(command: string[], workspace: string, session: stri
   });
 }
 
-async function stopDaemon(command: string, args: string[], env: NodeJS.ProcessEnv) {
+async function stopDaemon(command: string, args: string[], env: NodeJS.ProcessEnv, readEnvironment: (pid: number) => Promise<string[] | null>) {
+  const runtime = env.BH_RUNTIME_DIR;
+  const daemon = runtime ? await readDaemonRecord(runtime) : null;
+  const identity = daemon ? await daemonIdentity(daemon.pid) : null;
   const child = spawn(command, [...args, '--reload'], { env, shell: false, detached: process.platform !== 'win32', stdio: 'pipe' });
   child.stdin.end();
-  const timer = setTimeout(() => kill(child), 10_000);
-  await new Promise<void>(resolve => { child.once('error', () => resolve()); child.once('close', () => resolve()); });
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; kill(child); }, 10_000);
+  const exitCode = await new Promise<number | null>(resolve => {
+    child.once('error', () => resolve(null));
+    child.once('close', code => resolve(code));
+  });
   clearTimeout(timer);
+  // A remote daemon may still be finishing billable cleanup; daemonIsLocalOnly() keeps it alive.
+  if (daemon && identity && runtime && await sameDaemon(daemon, identity, runtime, readEnvironment)) {
+    // reload 0 可能只表示 shutdown 已发出；给 PID 一个退出窗口再复核同一身份。
+    if (!timedOut && exitCode === 0) await waitForExit(daemon.pid, 2000);
+    const current = await daemonIdentity(daemon.pid);
+    // remote stop can take 3×15s plus backoff; leave it alive rather than interrupt billing cleanup.
+    if (current?.started === identity.started && current.command === identity.command
+      && await daemonIsLocalOnly(daemon.pid, readEnvironment) && await sameDaemon(daemon, current, runtime, readEnvironment)) {
+      try { process.kill(daemon.pid, 'SIGKILL'); } catch { /* 已退出。 */ }
+    }
+  }
+}
+
+export async function readDaemonRecord(runtime: string): Promise<{ pid: number; started: string | null } | null> {
+  const raw = await readFile(join(runtime, 'bu.pid'), 'utf8').catch(() => '');
+  try {
+    const record = JSON.parse(raw) as { pid?: unknown; started?: unknown };
+    const pid = Number(record.pid);
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      return { pid, started: typeof record.started === 'string' && record.started ? record.started : null };
+    }
+  } catch { /* Legacy records contain only a PID. */ }
+  const pid = Number(raw.trim().split(/\s+/)[0]);
+  return Number.isSafeInteger(pid) && pid > 0 ? { pid, started: null } : null;
+}
+
+async function daemonIdentity(pid: number): Promise<{ started: string; command: string } | null> {
+  const started = await daemonStarted(pid);
+  const command = daemonCommand(pid);
+  return started && command ? { started, command } : null;
+}
+
+function sameDaemon(
+  daemon: { pid: number; started: string | null },
+  identity: { started: string; command: string },
+  runtime: string,
+  readEnvironment: (pid: number) => Promise<string[] | null>,
+) {
+  return identity.command.includes('browser_harness.daemon')
+    && (daemon.started ? identity.started === daemon.started : daemonOwnsRuntime(daemon.pid, runtime, readEnvironment));
+}
+
+async function waitForExit(pid: number, timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+async function daemonOwnsRuntime(pid: number, runtime: string, readEnvironment: (pid: number) => Promise<string[] | null>) {
+  const owned = `BH_RUNTIME_DIR=${runtime}`;
+  return (await readEnvironment(pid))?.includes(owned) ?? false;
+}
+
+async function daemonIsLocalOnly(pid: number, readEnvironment: (pid: number) => Promise<string[] | null>) {
+  return daemonEnvironmentIsLocalOnly(await readEnvironment(pid));
+}
+
+export function daemonEnvironmentIsLocalOnly(environment: string[] | null) {
+  // Unknown environment is unsafe to kill: it may hide a billable remote daemon.
+  return environment !== null && !environment.some(value => value.startsWith('BU_BROWSER_ID='));
+}
+
+async function daemonEnvironment(pid: number): Promise<string[] | null> {
+  if (process.platform === 'linux') {
+    try { return (await readFile(`/proc/${pid}/environ`, 'utf8')).split('\0'); }
+    catch { return null; }
+  }
+  if (process.platform !== 'darwin') return null;
+  const raw = ps(['-wwE', '-p', String(pid), '-o', 'command=']);
+  return raw ? raw.split(/\s+/) : null;
+}
+
+async function daemonStarted(pid: number) {
+  if (process.platform === 'linux') {
+    try {
+      const raw = await readFile(`/proc/${pid}/stat`, 'utf8');
+      const tail = raw.slice(raw.lastIndexOf(')') + 2).trim().split(/\s+/);
+      return tail[19] ?? '';
+    } catch { return ''; }
+  }
+  return process.platform === 'darwin' ? ps(['-ww', '-p', String(pid), '-o', 'lstart=']) : '';
+}
+
+function daemonCommand(pid: number) {
+  return ps(['-ww', '-p', String(pid), '-o', 'command=']);
+}
+
+function ps(args: string[]) {
+  try {
+    return execFileSync('ps', args, {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
+      timeout: 2000,
+    }).trim();
+  }
+  catch { return ''; }
 }
 
 async function screenshots(workspace: string, stdout: string, executionId: string) {

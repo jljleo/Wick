@@ -1,0 +1,24 @@
+appId: com.goallead.app
+productName: GoalLead
+artifactName: ${productName}-${version}-${arch}.${ext}
+directories:
+  output: release
+electronDist: node_modules/electron/dist
+files:
+  - dist/**/*
+  - "!**/*.map"
+  - "!**/*.d.ts"
+  - "!**/*.d.mts"
+  - "!**/*.d.cts"
+asar: true
+asarUnpack:
+  - node_modules/**/*.node
+extraResources:
+  - from: work/package-runtime/python
+    to: python
+  - from: work/package-runtime/workers/browser
+    to: workers/browser
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - dmg

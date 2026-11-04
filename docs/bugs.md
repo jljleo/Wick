@@ -1,6 +1,6 @@
 # 缺陷台账
 
-更新于 2026-11-03。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
+更新于 2026-11-04。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
 
 ## 未关闭条目
 
@@ -16,6 +16,9 @@
 
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
+| [BUG-0098](#bug-0098) | P1 | 已关闭（自动技术验证） | CLI main 返回非零整数但 worker 被标记为成功 |
+| [BUG-0099](#bug-0099) | P1 | 已关闭（自动技术验证） | 打包遗漏 worker_logging 导致 Python 入口无法启动 |
+| [BUG-0100](#bug-0100) | P2 | 已关闭（自动技术验证） | 开发窗口忽略 Vite 地址并加载旧生产资源 |
 | [BUG-0096](#bug-0096) | P2 | 已关闭（自动技术验证） | 首次授权与执行槽变忙竞态偶发创建任务或清空草稿 |
 | [BUG-0001](#bug-0001) | P1 | 已关闭 | CLI 提前关闭 stdin 时，未处理的 EPIPE 导致 Node 宿主退出 |
 | [BUG-0002](#bug-0002) | P2 | 已关闭 | 准备阶段的取消丢失，已取消的代码仍可执行 |
@@ -824,3 +827,33 @@
 - 原因与修复：fixture 调用 DOM `focus()` 后立即通过 CDP 发键，焦点尚未成为实际活动元素时输入丢失。现先等待 `#project-trigger` 成为 `document.activeElement`，保留原菜单打开断言；未修改产品输入处理。
 - 修复引用：工作区，未提交。
 - 验证：修复者在相同全量并发入口复验 `npm test` 279/279，含两档真实 Electron renderer、合成 IPC 和隔离 Chromium。BUG-0096 等其他未关闭项不受影响；未做真实模型、VoiceOver、Windows 或人工验收。
+
+## BUG-0098
+
+### CLI main 返回非零整数但 worker 被标记为成功
+
+- 发现：2026-11-04，用户提供的 `2f77e8d` 至全部未提交变更审查；P1。状态：已关闭（自动技术验证）。
+- 影响/复现：`workers/browser/browser_use_cli.py` 只记录 `main()` 的返回值；真实执行不存在的 Python 函数，stderr 为 NameError，但进程退出 0、worker 为 completed。违反 B-013。
+- 原因与修复：`run()` 返回计算后的整数，正式入口用 `SystemExit(run())` 传播；保留异常、SystemExit 和 finally 日志。
+- 修复引用：工作区，未提交。
+- 验证：主代理先补外部 CLI 替身返回 7 的子进程回归，修复前实际 0、修复后 7；成功、抛异常及日志仍覆盖。最终重建 `.app` 的真实 Browser Use 对不存在函数返回 failed/非零退出和 NameError，随后正常执行成功。详见 [三项入口修复验证](validation.md#2026-11-04-三项入口修复bug-00980100)。未验证真实账号或 Windows。
+
+## BUG-0099
+
+### 打包遗漏 worker_logging 导致 Python 入口无法启动
+
+- 发现：2026-11-04，同轮审查；P1。状态：已关闭（自动技术验证）。
+- 影响/复现：按打包清单复制 Python 资源后，launcher 和 CLI 导入 `worker_logging` 报 ModuleNotFoundError；旧 smoke 只检查第三方模块导入，未覆盖正式入口。
+- 原因与修复：`scripts/prepare-package-runtime.mjs` 的复制清单补齐 `worker_logging.py`；`scripts/package-smoke.mjs` 通过真实 worker 接口执行产物内 launcher/CLI，验证错误结果、正常浏览器操作及应用启动，并清理本次资源。
+- 修复引用：工作区，未提交。
+- 验证：增强 smoke 在旧 `.app` 中实际复现缺少模块；重新准备 runtime、构建目录包后，在正常桌面权限下通过随包 Python/Chromium 及正式入口检查。默认沙箱曾因本机端口 bind EPERM 失败，另存日志，不作为产品失败或跳过用例。详见 [验证记录](validation.md#2026-11-04-三项入口修复bug-00980100)。本轮未重建 DMG、签名或公证，旧 DMG 不代表修复后的版本。
+
+## BUG-0100
+
+### 开发窗口忽略 Vite 地址并加载旧生产资源
+
+- 发现：2026-11-04，同轮审查；P2。状态：已关闭（自动技术验证）。
+- 影响/复现：设置 `ELECTRON_RENDERER_URL` 启动未打包 Main，窗口仍加载 `goallead://app/index.html`，开发服务器收到 0 个请求，开发源及 HMR 不生效。
+- 原因与修复：`src/electron/main.ts` 仅在未打包时接受无凭据的本机 HTTP 开发地址；加载该地址，IPC 与导航共用当前来源校验，保留窗口/mainFrame 身份检查。生产仍使用 goallead 资源并忽略开发环境变量。
+- 修复引用：工作区，未提交。
+- 验证：新增窗口加载回归先实际复现错误 URL，修复后通过；覆盖 localhost/IPv4/IPv6、错误主机/端口、外部来源、子 frame/发送者、配置凭据拒绝及打包隔离。真实 Electron + Vite 收到 47 个请求，生产 IPC 查询成功，内存变换 React 组件后热更新生效且 performance.timeOrigin 和页面哨兵保持，未修改 Renderer 文件。最终 `.app` 注入无服务开发地址仍通过生产加载 smoke。详见 [验证记录](validation.md#2026-11-04-三项入口修复bug-00980100)。未执行用户人工验收。

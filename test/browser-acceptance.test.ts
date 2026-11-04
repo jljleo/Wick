@@ -4,6 +4,20 @@ import { execFile } from 'node:child_process';
 import { readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { sessionProcessIds } from '../scripts/browser-processes.ts';
+
+test('进程归属排除外部共享进程，保留本次 runtime 内的崩溃报告器', () => {
+  const rows = [
+    { pid: 10, parent: 1, command: '/tmp/run/.runtime/agents/demo/browser/profiles/acceptance' },
+    { pid: 20, parent: 10, command: '/tmp/run/.runtime/agents/demo/browser/browser' },
+    { pid: 30, parent: 20, command: '/Users/x/Library/Application Support/Microsoft/EdgeUpdater/EdgeUpdater --wake-all' },
+    { pid: 40, parent: 20, command: '/tmp/run/.runtime/agents/demo/browser/crashpad_handler --database=/tmp' },
+    { pid: 45, parent: 20, command: '/Users/x/Library/Application Support/BraveSoftware/crashpad_handler --database=/tmp' },
+    { pid: 50, parent: 1, command: '/usr/bin/unrelated' },
+    { pid: 60, parent: 50, command: '/usr/bin/also-unrelated' },
+  ];
+  assert.deepEqual(sessionProcessIds(rows, '/tmp/run/.runtime', 99).sort((a, b) => a - b), [10, 20, 40, 99]);
+});
 
 test('人工验收演示保留真实截图、会话继续证据和待人工验收状态', { timeout: 120_000 }, async () => {
   const { stdout } = await promisify(execFile)(process.execPath, ['scripts/browser-acceptance.ts', '--auto'], {

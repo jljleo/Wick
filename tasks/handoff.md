@@ -1,6 +1,48 @@
 # 当前接手记录
 
-更新时间：2026-11-03（首页B重设计交付快照；每次接手仍须核对Git）。本文件保存接续入口，不是第二份任务状态。维护要求见[协作规范C-005/006](../docs/standards/collaboration.md#c-005-接手记录字段)。
+更新时间：2026-11-04（Renderer/工程栈迁移交付快照；每次接手仍须核对Git）。本文件保存接续入口，不是第二份任务状态。维护要求见[协作规范C-005/006](../docs/standards/collaboration.md#c-005-接手记录字段)。
+
+## 本次提交范围（2026-11-04）
+
+- 用户在三项入口修复后明确要求 commit。本提交一并保存相互依赖的 React/electron-vite 迁移、宿主/浏览器清理与日志、回归/fixture、打包配置、正式文档和 BUG-0098～0100 修复；基准为 `2f77e8d`。实际提交号以 `git log -1` 为准，下方“当前 HEAD / 未提交”保留为提交前验证快照。
+- 提交前逐文件用途核对、凭据模式筛查、已验证入口内容指纹与差异检查；`work/`、`dist/`、`release/`、venv、日志/Profile 未纳入。没有新增业务改动，因此沿用本聊天刚完成的 38/38 组件、277/277 Node/Electron、生产构建、真实开发 HMR 与 `.app` smoke 证据，未重复全量测试。
+- 本次只提交本地 Git，不推送或发布；独立审阅未完成、用户验收与旧 DMG 限制继续沿下方验证记录。接手先核对 `git status` 与实际 HEAD，不把本提交视作发布或人工认可。
+
+## 当前授权与三项入口修复（2026-11-04）
+
+- 用户本轮仅要求修复审查确认的 CLI 非零返回、打包 Python 模块遗漏和开发服务未加载三项问题。当前 HEAD 仍为 `2f77e8d`，原迁移及本轮修复都未提交；开始时的大量已改/新增/删除文件保留，不按旧记录重置工作区。
+- 本轮范围与下一动作见 [CHG-20261104-review-entry-fixes](todo.md#chg-20261104-review-entry-fixes三项入口缺陷修复)，缺陷唯一状态见 [BUG-0098～0100](../docs/bugs.md#bug-0098)，实际命令、红→绿、真实运行与审阅范围见 [验证记录](../docs/validation.md#2026-11-04-三项入口修复bug-00980100)。
+- 本轮修改入口：`workers/browser/browser_use_cli.py`、`scripts/prepare-package-runtime.mjs`、`scripts/package-smoke.mjs`、`src/electron/main.ts`、worker/profile 回归及 fake-browser-use CLI；未修改 Renderer 页面/CSS。原文件备份及本轮差异在忽略目录 `work/fix-review-20261104/`。
+- 最新自动与真实运行基于本轮未提交快照：38 个组件和 277 个 Node/Electron 测试通过；真实开发 IPC/HMR 与最终重建 `.app` 的正式 Python/Chromium/生产页面 smoke 通过。独立审阅结果和人工边界沿本轮验证记录，不沿用下方历史通过声明。
+- `release/mac-arm64/GoalLead.app` 已重建；现有 DMG 本轮未重建，不能作为含修复的产物。未签名/公证、未提交/推送。Vite/Electron/browser-worker 与临时 Profile 均为本轮创建并已关闭清理，无需后续接手者按旧 PID 杀进程。
+- 不自动执行其他重构片、真实账号、发布或安装器验收；用户人工认可仍待明确反馈。
+
+## 追加复审与验收收口（2026-11-04）
+
+- 四技能追加复审已处理上一轮发现；Anscombe 8 发现 1 项 P1、3 项 P2、2 项 P3；Anscombe 9 又发现 1 项 P1、4 项 P2、2 项 P3；Anscombe 10 发现 2 项 P2、2 项 P3；Anscombe 11 发现 3 项 P2、1 项 P3，均已修复并补回归。Anscombe 12 主代理范围复核未发现新的可操作问题；四次独立子代理尝试均未返回报告并关闭，不计为独立通过，详见 [验证记录](../docs/validation.md#2026-11-04-四技能复审收口)。
+- 浏览器验收清理竞态已修复：`run-SiZ3Mu` 曾剩 87844/87848；后续全量复现抓到真实身份是 `EdgeUpdater --wake-all/--wake`（存活 >95 秒的系统级共享更新器），被父子链误计入会话进程。归属计算已抽到 `scripts/browser-processes.ts`，只排除路径不在本次 runtime 的外部共享进程；第 6 步改为 30 秒有界轮询并在失败时附 `ps` 命令，runtime 内 `crashpad_handler` 仍会被检出。
+- Anscombe 追加复审的 1 项 P1、2 项 P2 已修复：验收第 6 步复用 JSON/裸 PID 读取；`stopDaemon` 在 `--reload` 超时或非零退出后，按 Linux `/proc/<pid>/stat` 或 macOS `ps -ww lstart` 的启动指纹复核同一 daemon 再 SIGKILL；旧版裸 PID 再以 `BH_RUNTIME_DIR` 环境归属和 reload 前后指纹确认后清理。第七轮修复 `daemonReady` 对端无换行关闭时挂起，并读取 daemon 的 `BU_BROWSER_ID`；第八轮补齐 reload 返回 0 且 IPC 不可用时的本地清理：等待 2 秒后复核同一 PID/指纹，只有确认本地 daemon 才强杀，remote stop 保持存活。测试 fixture 按平台生成真实指纹，并覆盖旧记录、IPC 可用/消失/无响应关闭、零退出和 remote 超时场景。正常路径仍优先优雅关闭，Windows 跳过无法归属的强杀。
+- 中断运行遗留的 launcher 孤儿（2:15PM 起、profile 指向 `work/browser-acceptance/run-xL433Z`）已按实际命令行确认为本仓库 launcher.py 后 SIGTERM 清理。
+- Anscombe 9 修复：新增项目先乐观合并 workspace 再选中，陈旧/失败刷新不会立即清空选择；补齐方案显式操作、后续 AgentState 刷新保持任务内模型、旧项目 ID 迁移、未知 daemon 环境与无响应 IPC 清理回归；移除未使用的 `daemonReady` 探测；无模型 Agent 新建时的思考等级不再显示空白。
+- Anscombe 10 修复：待确认项目独立保存在 `pendingProjects`，合并进各页面使用的有效工作区，陈旧成功刷新或失败刷新都不会让新项目从选择器和新建任务表单消失；删除项目使用当前有效工作区，不再被原始查询缓存阻挡。含 `/` 的模型 ID 统一用 `slice(1).join('/')` 查询和保存；未选模型时思考控件禁用并显示继承默认模型。daemon 清理测试注入环境读取器，覆盖完整调用点的未知环境拒绝。
+- Anscombe 11 修复：新建任务用例改为在项目只存在于 `pendingProjects` 时打开并提交，直接覆盖有效工作区合并；删除项目后立即断言 `selectedProjectId` 清空；`sameDaemon`/`daemonOwnsRuntime` 完整使用注入的环境读取器，新增裸 PID 外部 runtime、本 runtime 和未知环境三种回归。移除仅供测试的隐藏 `#project-filter`，Vitest 与 Electron fixture 改走真实项目选择器。模型选择后等待焦点回到触发器再输入任务标题，消除输入被 `requestAnimationFrame` 抢焦点的偶发失败。三组 `/tmp` 变异分别使新增项目、删除选择和注入环境用例失败。
+- 最新证据：`npm run check`、`npm run build`、`git diff --check` 通过；`npm run test:ui` 38/38；`npm test` 在正常桌面权限下为 Vitest 38/38、Node/Electron 270/270，无失败、跳过或取消；`node --test test/worker-runtime.test.ts` 为 34/34。Anscombe 第三轮发现的 1 项 P1、2 项 P2 已修复，第四轮确认 resolved；第五至十一轮追加发现均已处置。报告见 `work/anscombe-review-3-2026-11-04.md` 至 `work/anscombe-review-11-2026-11-04.md`。
+- 探针脚本 `work/probe-teardown.mjs` 为临时诊断，留在 `work/`（已忽略），可删除。
+
+## Renderer/工程栈迁移交付快照（2026-11-03）
+
+- 当前 HEAD 为 `2f77e8d`，迁移改动仍在工作区，尚未提交。生产入口已唯一切换到 `src/renderer` 的 React 19 + TypeScript；`electron.vite.config.ts` 接管 Main/Preload/Pi Worker/Renderer，旧 `web/`、`scripts/build.mjs` 和旧 fixture 已删除。
+- 样式采用 Tailwind 4 + `src/renderer/styles/base.css` 语义 CSS；旧 `web/style.css` 已移动，无跨目录 import；追加复审已合并两组 `:root`，保留 B 的实际生效 token。
+- 追加复审实际验证：`npm run check`、`npm run build`、`git diff --check` 通过；`npm run test:ui` 为 24/24（4 个文件）；`npm test` 在正常桌面权限下为 Vitest 24/24、Node/Electron 253/253；1500×960 与 1024×720 真实 Electron 各 47 个场景，共 94 个通过。默认沙箱的 SIGABRT/Chromium/uv 权限失败已保留并重跑区分。
+- 自动证据覆盖首页、任务、详情、待办/问答、暂停/介入、草稿隔离、迟到发送/暂停、设置/供应商、新任务、用量和读取失败恢复。真实 Electron 回归实际暴露并修复了受控输入、焦点返还、授权闭包、Query 旧缓存、迟到响应、Dialog 关闭和筛选重置等问题；独立审阅后又修复了空回答、菜单 Escape 误关宿主弹窗、设置滚动/快捷键、供应商错误分区、认证输入清理、陈旧 ARIA 引用、Dialog 跨周期焦点恢复、OAuth 重试新 URL 自动打开和模型菜单 `Shift+Tab`。
+- 三份独立审阅已完成：Renderer 行为/状态、旧测试到 React/Vitest/Electron 的覆盖映射、发布链与 Python/Chromium/安全。P0/P1 已处置；剩余测试缺口、JSdom 无法证明的真实焦点时序、VoiceOver 和 Windows 见迁移方案 11.4/14.2。
+- 发布链已落地：`electron-builder.yml`、Python/Chromium runtime 准备脚本、未签名 `.app`/DMG 已完成；最新源码重建后的 `npm run package:smoke` 通过，验证 Renderer、Preload、Pi Worker、随包 Python import 和 headless Chromium；最新 DMG 的 `hdiutil verify` 校验和有效。venv 控制台脚本已改为包内相对解释器，扫描旧构建机绝对路径为 0；`package:dir`/`package:mac` 均关闭签名自动发现，Windows 准备脚本明确拒绝。产物位于 `release/mac-arm64/GoalLead.app` 与 `release/GoalLead-0.1.0-arm64.dmg`。
+- 结构化日志已接入 Main/Pi Worker/Python browser worker，Renderer 错误事件经 `diagnostics:renderer` 窄 IPC 上报：Main/Pi Worker 用 Pino JSONL，Python 用 `worker_logging.py` 输出 `entryPoint`、`session`、`executionId`、耗时和结果；IPC 记录 requestId、频道、耗时、结果和错误码，凭证/文本/URL/路径等字段脱敏。最新 `package:dir` 与 `package:smoke` 均通过。
+- 迁移记录、逐项差距、收益分数和发布剩余项见 [技术栈迁移方案](../docs/technology-stack-migration.md)；采用的栈与拒绝的备选见 [ADR-0005](../docs/adr/0005-renderer-stack-migration.md)。
+- 尚未验证：用户人工验收、真实模型/账号/完整执行链、VoiceOver、Windows、签名/公证/自动更新、发布 CI、完整 Playwright Electron E2E。当前只有未签名 macOS arm64 产物。
+- 历史章节中出现的 `web/*`、`test/fixtures/task-workspace-ui.mjs` 等是迁移前记录，不再是当前入口；不要按这些路径恢复旧实现或把它当回退基线。
+
+下一动作优先级：先确认是否接受当前迁移基线和未签名产物；再补签名/公证/自动更新/发布 CI，随后做真实账号、Windows、VoiceOver 和人工验收。
 
 ## 首版收口暂停点（2026-11-03）
 

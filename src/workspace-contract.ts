@@ -11,6 +11,7 @@ export type { UsageTotals, UsageEntry } from './usage-contract.ts';
 export const skillIdSchema = z.enum(['browser-use', 'research', 'review', 'planning']);
 export type SkillId = z.infer<typeof skillIdSchema>;
 export const toolIdSchema = z.enum(['repository', 'browser', 'delegate']);
+export type ToolId = z.infer<typeof toolIdSchema>;
 export const agentDefinitionInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   role: z.enum(['general', 'manager', 'specialist']),

@@ -5,6 +5,7 @@ type Channel =
   | 'projects:list' | 'project:choose' | 'project:add' | 'project:delete' | 'workspace:get'
   | 'tasks:create' | 'tasks:get' | 'tasks:join' | 'tasks:send' | 'tasks:pause' | 'tasks:cancel' | 'tasks:exit' | 'tasks:delete' | 'tasks:intervene'
   | 'tasks:plan' | 'tasks:answer' | 'tasks:screenshot' | 'usage:get' | 'definitions:save' | 'definitions:archive'
+  | 'diagnostics:renderer'
   | 'agent:get' | 'agent:model' | 'providers:refresh' | 'providers:connect' | 'providers:reply' | 'providers:cancel' | 'providers:open' | 'providers:dismiss' | 'providers:disconnect';
 
 async function call<T>(channel: Channel, input?: unknown): Promise<T> {
@@ -30,6 +31,7 @@ const api: GoalLeadApi = {
   respondToTaskRequest: input => call('tasks:answer', input),
   getTaskScreenshot: input => call('tasks:screenshot', input),
   getUsage: input => call('usage:get', input ?? {}),
+  reportRendererEvent: input => call('diagnostics:renderer', input),
   saveAgentDefinition: input => call('definitions:save', input),
   archiveAgentDefinition: input => call('definitions:archive', input),
   chooseProjectDirectory: () => call('project:choose'),

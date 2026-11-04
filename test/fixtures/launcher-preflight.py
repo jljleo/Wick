@@ -1,9 +1,9 @@
 import importlib.abc
 import runpy
 import sys
+import types
 
 import browser_use
-from browser_use.browser.watchdogs.local_browser_watchdog import LocalBrowserWatchdog
 
 mode, launcher = sys.argv[1:3]
 
@@ -12,8 +12,20 @@ class ForbiddenBrowser:
         raise RuntimeError('FORBIDDEN_BROWSER_CONSTRUCTED')
 
 browser_use.Browser = ForbiddenBrowser
+
+
+class LocalBrowserWatchdog:
+    @staticmethod
+    def _find_installed_browser_path(channel=None):
+        return None
+
+
+watchdog = types.ModuleType('browser_use.browser.watchdogs.local_browser_watchdog')
+watchdog.LocalBrowserWatchdog = LocalBrowserWatchdog
+sys.modules[watchdog.__name__] = watchdog
+
 if mode == 'missing-browser':
-    LocalBrowserWatchdog._find_installed_browser_path = staticmethod(lambda channel=None: None)
+    pass
 elif mode == 'missing-harness':
     class BlockHarness(importlib.abc.MetaPathFinder):
         def find_spec(self, fullname, path=None, target=None):
@@ -26,5 +38,5 @@ elif mode == 'missing-harness':
 else:
     raise SystemExit(f'unknown mode: {mode}')
 
-sys.argv = [launcher, *sys.argv[3:]]
+sys.argv = [launcher, 'synthetic-profile']
 runpy.run_path(launcher, run_name='__main__')

@@ -2,12 +2,14 @@
 
 本页描述模块边界，不维护任务状态。方向见[PRODUCT](../PRODUCT.md)，需求见[requirements](requirements.md)，具体技术取舍见[整体方案](workspace-refactor.md)，当前指纹与授权见[handoff](../tasks/handoff.md)。
 
+主流 Renderer、构建、测试与交付工具链的迁移记录见[技术栈迁移方案](technology-stack-migration.md)，决策与备选见 [ADR-0005](adr/0005-renderer-stack-migration.md)。React/electron-vite 已接管生产入口，旧 `web/` 与 `scripts/build.mjs` 已删除；Main/Pi Worker 使用 Pino JSONL，Python browser worker 使用同一日志文件输出结构化事件，IPC requestId 与 Renderer 窄错误事件已接通。当前已通过类型检查、生产构建、Vitest 21/21（4 个文件）、Node/Electron 253/253 和两档真实 Electron 94 个场景；最新未签名 `.app`/DMG 打包链与 `package:smoke` 已通过。三份独立审阅已完成并处置 P0/P1；真实模型/账号、Windows、VoiceOver、签名/公证/自动更新、发布 CI 和用户人工验收仍未完成。
+
 ## 源码结构与目标执行链
 
-2026-11-03只读核对当前源码入口：workspace-contract/store/view与Workbench已承载独立任务/配置/参与关系；web/task-workspace.js与task-detail.js承载新界面，旧全局群聊入口已下线。下图同时表达现行设计契约，不能由模块存在推定所有异常路径已验证；逐项缺口只见[todo](../tasks/todo.md)。
+2026-11-03核对当前源码入口：workspace-contract/store/view与Workbench已承载独立任务/配置/参与关系；生产构建只使用 `src/renderer` 的 React 入口，旧 `web/task-workspace.js`、`web/task-detail.js`、旧样式和旧 fixture 已删除。下图同时表达现行设计契约，不能由模块存在推定所有异常路径已验证；逐项缺口只见[todo](../tasks/todo.md)。
 
 ```text
-首页A / 独立任务页与任务群聊 / Agent配置 / 用量
+首页B运行监视台 / 独立任务页与任务群聊 / Agent配置 / 用量
   → 受信preload与严格Electron IPC
     → Workbench：任务、参与会话、请求/方案、全局执行资格与协作生命周期
       → SQLite：配置、任务、参与关系、消息/轮次/事件、按entry去重的用量
@@ -22,7 +24,8 @@
 | pi-browser-runtime | browser_exec、AbortSignal、结构化browser事件与截图引用 | 既有能力保留，归属改为当前参与会话。 |
 | workspace契约/存储 | Task、可复用配置、参与关系、迁移与用量查询 | workspace-contract/store/view；v6事务升级见整体方案。 |
 | Workbench / 驻留协议 | 路由、真实等待、方案、暂停、串行协作与全局名额 | 复用请求/方案/执行身份，业务编排与权限归宿主。 |
-| 前端工作区 | 跨项目首页、独立任务群聊、真实截图、配置和用量 | task-workspace/task-detail；设置/认证模块保留。 |
+| 前端工作区 | 跨项目首页、独立任务群聊、真实截图、配置和用量 | React 19 + TypeScript `src/renderer`；electron-vite 构建；旧 DOM 入口已退场。 |
+| 诊断日志 | Main/Pi Worker/Python Worker 结构化事件、Renderer 错误事件、IPC requestId、耗时与错误码 | Main/Pi Worker 使用 Pino JSONL，Python 使用 JSONL；Renderer 只上报 event/errorName；敏感字段统一脱敏；Python 事件带 session/executionId。 |
 | 只读实时预览 | 同一Chromium帧、单订阅与生命周期 | 已批准但未实现，后续Task12–15，本轮不接入。 |
 
 ## 身份与迁移
@@ -57,4 +60,4 @@ v5→v6显式事务升级、重复打开幂等、失败回滚；不移动JSONL�
 
 ## 验证
 
-迁移/存储、驻留生命周期、严格IPC与实际renderer分层验证，再以受控Pi驱动真实合成网页贯通。实际Electron检查1500×960和1024×720，自动检查、独立Agent审阅和用户验收分别记录。历史与当前证据见[validation](validation.md)，当前任务状态只见[todo](../tasks/todo.md)。
+迁移/存储、驻留生命周期、严格IPC与实际renderer分层验证，再以受控Pi驱动真实合成网页贯通。实际Electron检查1500×960和1024×720；当前 React 双窗口矩阵94个场景通过。自动检查、独立Agent审阅和用户验收分别记录，不能用自动矩阵代替人工验收。历史与当前证据见[validation](validation.md)，当前任务状态只见[todo](../tasks/todo.md)。

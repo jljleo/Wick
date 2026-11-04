@@ -1,0 +1,241 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { App } from '../../src/renderer/app/App.tsx';
+import { SettingsDialog } from '../../src/renderer/features/settings/SettingsDialog.tsx';
+import { ConfirmExecutionProvider } from '../../src/renderer/hooks/use-confirm-execution.tsx';
+import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-action.tsx';
+import { UiSettingsProvider } from '../../src/renderer/hooks/use-ui-settings.tsx';
+import type { AgentState } from '../../src/pi-contract.ts';
+import { useShell } from '../../src/renderer/stores/shell.ts';
+import { agentState, workspace } from './data.ts';
+import { mockApi } from './mock-api.ts';
+
+function renderApp() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <UiSettingsProvider>
+        <ConfirmActionProvider><ConfirmExecutionProvider><App /></ConfirmExecutionProvider></ConfirmActionProvider>
+      </UiSettingsProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function renderSettings(state: AgentState) {
+  return render(
+    <UiSettingsProvider>
+      <SettingsDialog agentState={state} agentLoading={false} agentError={null} />
+    </UiSettingsProvider>,
+  );
+}
+
+async function openProviders() {
+  const user = userEvent.setup();
+  renderApp();
+  await screen.findByText('价格调研');
+  await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
+  await user.click(document.querySelector<HTMLButtonElement>('[data-settings-page="providers"]')!);
+  await screen.findByRole('heading', { name: '模型供应商' });
+  return user;
+}
+
+describe('migrated provider and model settings', () => {
+  beforeEach(() => {
+    useShell.setState({
+      page: 'home',
+      selectedProjectId: '',
+      taskId: null,
+      taskOrigin: null,
+      settingsOpen: false,
+      settingsPage: 'general',
+      newTaskOpen: false,
+      definitionId: null,
+      drafts: {},
+      answers: {},
+      toast: '',
+      toastSequence: 0,
+    });
+    localStorage.clear();
+    mockApi.getWorkspace.mockResolvedValue(structuredClone(workspace));
+    mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
+    mockApi.getUsage.mockResolvedValue({
+      entries: 0,
+      totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+      byDay: [], byTask: [], byAgent: [], byModel: [],
+    });
+    mockApi.openProviderAuth.mockResolvedValue(undefined);
+  });
+
+  it('groups providers and keeps search and connect names accessible', async () => {
+    const state = structuredClone(agentState);
+    state.catalog.push({
+      id: 'other',
+      name: '待连接供应商',
+      configured: false,
+      authTypes: ['oauth'],
+      models: [],
+    });
+    mockApi.getAgentState.mockResolvedValue(state);
+    const user = await openProviders();
+
+    const configured = document.querySelector<HTMLElement>('[aria-labelledby="provider-group-true-title"]')!;
+    const unconfigured = document.querySelector<HTMLElement>('[aria-labelledby="provider-group-false-title"]')!;
+    expect(within(configured).getByRole('button', { name: '断开连接 合成供应商' })).toBeInTheDocument();
+    expect(within(unconfigured).getByRole('button', { name: '连接 待连接供应商' })).toBeInTheDocument();
+    expect(screen.getAllByText('已保存认证配置，不代表模型请求已验证')).toHaveLength(1);
+    expect(screen.getAllByText('尚未保存认证配置')).toHaveLength(1);
+
+    const search = screen.getByRole('searchbox', { name: '搜索供应商' });
+    await user.type(search, '不存在');
+    expect(screen.getAllByText('没有匹配的供应商')).toHaveLength(1);
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('exposes refresh help and confirms provider disconnection', async () => {
+    const user = await openProviders();
+    const help = document.querySelector<HTMLElement>('#provider-refresh-help')!;
+    help.focus();
+    await waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('启动后自动检查已配置供应商'));
+    help.blur();
+
+    await user.click(screen.getByRole('button', { name: '断开连接 合成供应商' }));
+    const dialog = document.querySelector<HTMLDialogElement>('#provider-action-dialog')!;
+    expect(dialog).toHaveAttribute('open');
+    expect(within(dialog).getByRole('heading', { name: '断开 合成供应商' })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(dialog).not.toHaveAttribute('open'));
+  });
+
+  it('resets the settings body scroll when switching pages', async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
+    const body = document.querySelector<HTMLDivElement>('.settings-body')!;
+    body.scrollTop = 120;
+
+    await user.click(document.querySelector<HTMLButtonElement>('[data-settings-page="appearance"]')!);
+    expect(body.scrollTop).toBe(0);
+    expect(screen.getByRole('heading', { name: '外观与动效' })).toBeInTheDocument();
+  });
+
+  it('keeps provider auth failures inline and clears the input when the prompt changes', async () => {
+    const user = userEvent.setup();
+    const state = structuredClone(agentState);
+    state.catalog = [{
+      id: 'other',
+      name: '待连接供应商',
+      configured: false,
+      authTypes: ['api_key'],
+      models: [],
+    }];
+    state.auth = {
+      state: 'running',
+      message: '需要密钥',
+      url: 'https://example.test/auth',
+      code: null,
+      prompt: { type: 'secret', message: '输入 API Key', options: [] },
+    };
+    state.authProvider = 'other';
+    useShell.setState({ settingsOpen: true, settingsPage: 'providers' });
+    mockApi.replyProviderAuth.mockRejectedValueOnce(new Error('认证失败'));
+
+    const view = renderSettings(state);
+    await user.click(await screen.findByRole('button', { name: '连接 待连接供应商' }));
+    const input = await screen.findByLabelText('API Key');
+    await user.type(input, 'secret-value');
+    await user.click(screen.getByRole('button', { name: '连接' }));
+
+    await waitFor(() => expect(document.querySelector('#provider-auth-inline-error')).toHaveTextContent('认证失败'));
+    expect(document.querySelector('#settings-error')).not.toBeVisible();
+
+    const next = structuredClone(state);
+    next.auth = {
+      state: 'running',
+      message: '需要新密钥',
+      url: 'https://example.test/auth',
+      code: null,
+      prompt: { type: 'secret', message: '输入新的 API Key', options: [] },
+    };
+    view.rerender(
+      <UiSettingsProvider>
+        <SettingsDialog agentState={next} agentLoading={false} agentError={null} />
+      </UiSettingsProvider>,
+    );
+    await waitFor(() => expect(input).toHaveValue(''));
+    expect(document.querySelector('#provider-auth-inline-error')).not.toBeVisible();
+  });
+
+  it('auto-opens each OAuth URL once and opens a new URL after retry', async () => {
+    const state = structuredClone(agentState);
+    state.catalog = [{
+      id: 'oauth',
+      name: '授权供应商',
+      configured: false,
+      authTypes: ['oauth'],
+      models: [],
+    }];
+    state.auth = {
+      state: 'running',
+      message: '请完成授权',
+      url: 'https://example.test/auth/one',
+      code: null,
+      prompt: null,
+    };
+    state.authProvider = 'oauth';
+    useShell.setState({ settingsOpen: true, settingsPage: 'providers' });
+
+    const view = renderSettings(state);
+    await waitFor(() => expect(mockApi.openProviderAuth).toHaveBeenCalledTimes(1));
+    view.rerender(
+      <UiSettingsProvider>
+        <SettingsDialog agentState={state} agentLoading={false} agentError={null} />
+      </UiSettingsProvider>,
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(mockApi.openProviderAuth).toHaveBeenCalledTimes(1);
+
+    const retry = structuredClone(state);
+    retry.auth = {
+      state: 'running',
+      message: '请重新授权',
+      url: 'https://example.test/auth/two',
+      code: null,
+      prompt: null,
+    };
+    view.rerender(
+      <UiSettingsProvider>
+        <SettingsDialog agentState={retry} agentLoading={false} agentError={null} />
+      </UiSettingsProvider>,
+    );
+    await waitFor(() => expect(mockApi.openProviderAuth).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps the last saved model after a failed save', async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
+    await waitFor(() => expect(document.querySelector('#agent-model-trigger')).not.toBeDisabled());
+
+    mockApi.selectModel.mockRejectedValueOnce(new Error('合成保存失败'));
+    await user.click(document.querySelector<HTMLButtonElement>('#agent-model-trigger')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#agent-model-select-option-1')!);
+    expect(await screen.findByText('合成保存失败')).toBeInTheDocument();
+    expect(document.querySelector('#agent-model-select-value')).toHaveTextContent('合成模型');
+  });
+
+  it('shows no-model and unavailable-model states without an English Off label', async () => {
+    const empty = structuredClone(agentState);
+    empty.catalog = [];
+    mockApi.getAgentState.mockResolvedValue(empty);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
+    await waitFor(() => expect(document.querySelector('#agent-model-select-value')).toHaveTextContent('无可用模型'));
+    expect(document.querySelector('#agent-thinking-select-value')).not.toHaveTextContent('Off');
+  });
+});

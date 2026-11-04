@@ -3,6 +3,7 @@ import type { UserAnswer } from '../domain.ts';
 import type { AgentDefinition, AgentDefinitionInput, TaskDetail, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot } from '../workspace-contract.ts';
 
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
+export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledrejection';
 
 export type ProjectSummary = { id: string; name: string; path: string; createdAt: string; busy: boolean };
 export interface GoalLeadApi {
@@ -21,6 +22,7 @@ export interface GoalLeadApi {
   respondToTaskPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }): Promise<void>;
   getTaskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }): Promise<string>;
   getUsage(input?: UsageFilter): Promise<UsageSummary>;
+  reportRendererEvent(input: { event: RendererDiagnosticEvent; errorName?: string }): Promise<void>;
   saveAgentDefinition(input: AgentDefinitionInput & { id?: string }): Promise<AgentDefinition>;
   archiveAgentDefinition(input: { id: string; archived: boolean }): Promise<void>;
   chooseProjectDirectory(): Promise<{ selectionId: string; path: string } | null>;

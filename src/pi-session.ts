@@ -149,10 +149,11 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
   const browserBin = join(browserProject, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin');
   // Runtime execution must use the explicitly installed environment, never uv's implicit sync/install.
   const browserPython = join(browserBin, process.platform === 'win32' ? 'python.exe' : 'python');
-  const browserCli = join(browserBin, process.platform === 'win32' ? 'browser-use.exe' : 'browser-use');
+  const browserCli = join(browserProject, 'browser_use_cli.py');
   const browserWorker = toolIds.includes('browser') ? suppliedWorker ?? createBrowserWorker({ id: input.agentId, executor: createLocalBrowserExecutor({
     workspace: join(dirname(input.sessionDirectory), 'browser'),
-    command: [browserCli], launcherCommand: [browserPython, join(browserProject, 'launcher.py')],
+    command: [browserPython, browserCli], launcherCommand: [browserPython, join(browserProject, 'launcher.py')],
+    logFile: process.env.GOALLEAD_LOG_FILE,
   }) }) : null;
   let emitEvent: ((event: AgentEvent) => void) | null = null;
   let pauseTurnTimeout = () => {}; let resumeTurnTimeout = () => {}; let renewTurnBudget = () => {};

@@ -410,3 +410,47 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - **自动检查**：沙箱内首轮全量为 185/193，Electron SIGABRT、Chromium 与 uv cache 初始化失败，属于环境限制，不计为业务回归。获准在正常本机环境重跑后 `npm test` **285/285**，无失败、跳过或取消；`npm run check`、`npm run build`、`git diff --check` 通过。两档 Electron 新任务场景共新增 6 个子场景，生产主进程 IPC 故障注入通过。
 - **独立审阅**：Boole 使用 ponytail-review 对授权、锁释放、刷新及草稿路径只读审阅，未发现 must-fix/should-fix。该项已技术关闭 BUG-0096；本记录随对应修复提交。
 - **未覆盖**：真实模型/账号、真实驻留父子委派生命周期、VoiceOver、Windows、发布包和用户人工验收。Godel 的 R4 只读覆盖矩阵在暂停时中断，未形成可交付结论；后续从 R4 继续。
+
+## 2026-11-03 Renderer 迁移回归与发布复验
+
+- **范围/版本**：当前 HEAD `2f77e8d` 加未提交迁移工作区；验证对象包含全部 `src/renderer`、Electron 主进程/Preload/Pi Worker、Python browser worker、打包配置和测试。未改动数据库 Schema、用户数据、任务身份或执行门禁。
+- **TDD 修复**：新增两个组件回归，修复前分别失败：同一供应商重试产生新 OAuth URL 时不再自动打开；模型菜单 `Shift+Tab` 错误地前进到 `thinking-trigger`。修复后按“供应商 + URL”去重，并让 `Shift+Tab` 关闭菜单后回到对应触发按钮；聚焦 Vitest 14/14 通过。
+- **完整自动检查**：正常桌面权限下实际执行 `npm test`，Vitest 21/21（4 个文件）、Node/Electron 253/253，无失败、跳过或取消；`npm run check`、`npm run build`、`git diff --check` 通过。全量包含真实本地 browser-worker、受控 Pi 回放、Python worker 结构化日志和 1500×960/1024×720 各 47 个 Electron 场景。
+- **日志证据**：`workers/browser/worker_logging.py` 与 `browser_use_cli.py`/`launcher.py` 已接入同一 `GOALLEAD_LOG_FILE`，记录 `entryPoint`、`session`、`executionId`、耗时、结果和错误类型；测试确认不记录用户浏览器代码或凭证。Main/Pi Worker 的 Pino JSONL、IPC requestId 和 Renderer 窄错误事件沿用既有实现。
+- **发布复验**：`npm run package:dir` 与 `npm run package:mac` 重新生成未签名 `.app`/DMG；`npm run package:smoke` 通过，验证 Renderer、Preload、Pi Worker、随包 Python 和 headless Chromium；最新 DMG 的 `hdiutil verify` 校验和有效。`app.asar` 包含 Pino、`sonic-boom`、`thread-stream` 和 logging chunk。根目录历史重复 `logging-*.js` 已确认与 `dist/electron/chunks` 完全相同并移除；重建后未再生。
+- **未覆盖/边界**：未执行真实模型/账号、完整 OAuth 账号链路、VoiceOver、Windows、签名/公证、自动更新、发布 CI 和用户人工验收；`base.css` 两组 `:root` token 去重仍是独立样式技术债。自动检查与打包 smoke 通过不能替代这些平台/人工证据。
+
+## 2026-11-04 四技能复审收口
+
+- **范围/版本**：当前 HEAD `2f77e8d` 加未提交迁移工作区；按用户要求使用 `code-review-and-quality`、`ponytail-review`、`frontend-ui-engineering`、`ui-quality` 四个技能评审并修复。Kuhn（Renderer 行为/状态）、Curie（UI 视觉/交互）、Dalton（宿主/发布/Python 安全）完成首轮；Anscombe 完成终审及追加复审，第三轮发现的 1 项 P1、2 项 P2 已在第四轮确认 resolved；第五至七轮未发现新的 P0/P1；第八轮发现 1 项 P1、3 项 P2、2 项 P3，第九轮发现 1 项 P1、4 项 P2、2 项 P3，第十轮发现 2 项 P2、2 项 P3，第十一轮发现 3 项 P2、1 项 P3，均已修复并补回归。报告见 `work/anscombe-review-2026-11-04.md` 至 `work/anscombe-review-11-2026-11-04.md`。
+- **已处置问题**：OAuth 类型收窄；授权期间项目被删除后重新确认存在并提示忙碌竞态；项目删除后刷新宿主快照；恢复上次项目设置实际生效；Agent 读取错误内联呈现；工作区错误不再重复 Toast；`base.css` 重复 `:root` 合并；原生 `confirm()` 改为应用内确认（任务/项目删除共用 `src/renderer/hooks/use-confirm-action.tsx`）；`NativeDialog` 增加焦点回退与 Escape `stopPropagation`，并补“确认取消不关闭父任务”回归。项目竞态断言做过反向变异：去掉存在性检查会失败。
+- **浏览器验收清理竞态**：`run-SiZ3Mu` 曾在第 6 步报告 PID 87844/87848 在 5 秒后仍存活。后续全量复现抓到真实身份：`EdgeUpdater --wake-all/--wake`（PIDs 5181/5185，存活超过 95 秒）。这是 Edge 触发的系统级共享更新器，不是单次会话拥有的浏览器进程；`testPids` 通过父子链将其误计入会话进程。修复分两层：`scripts/browser-acceptance.ts` 的固定 5 秒改为 30 秒有界轮询并附存活进程 `ps` 命令；`scripts/browser-processes.ts` 的 `sessionProcessIds` 只排除命令名命中共享服务且路径不在本次 runtime 的进程，因此 runtime 内的 `crashpad_handler` 仍计入会话。探针 `work/probe-teardown.mjs` 另显示浏览器辅助进程会在 `close()` 返回后短暂异步收尾，但这不是本次失败的主因。中断运行遗留的 `launcher.py` 孤儿已按实际命令行确认归属后 SIGTERM 清理。
+- **Anscombe P1/P2/P3 修复**：`testPids` 原来对 `browser-harness 0.1.13` 的 JSON `bu.pid` 使用 `Number(...)`，会得到 `NaN`；现在复用 `readDaemonRecord`，兼容 JSON 与旧裸 PID。`stopDaemon` 在 reload 超时或非零退出后，按平台读取启动指纹（Linux `/proc/<pid>/stat` ticks、macOS `ps -ww lstart`），并在 reload 前后各复核一次同一 daemon、命令行含 `browser_harness.daemon` 后 SIGKILL。旧版裸 PID 没有启动时间，改用 daemon 环境中的 `BH_RUNTIME_DIR` 证明属于本次 workspace/session runtime，并同样在 reload 前后比较指纹与归属；指向其他 runtime 的 PID 不杀。第七轮修复 `daemonReady` 在对端无换行关闭时永久挂起，并读取 daemon 的 `BU_BROWSER_ID`，remote stop 可能长达 3×15 秒加退避，超时或环境读取失败均不强杀。第八轮补齐 IPC 不响应且 reload 返回 0 的本地 daemon：等待 2 秒后按同一 PID/启动指纹与 runtime 归属复核，只有确认是本地 daemon 才 SIGKILL，remote daemon 保持存活。正常路径仍由 `--reload` 的优雅关闭优先处理，Windows 跳过该兜底。
+- **Anscombe 8 UI 修复**：确认类待办不再被 `hasAnswer()` 的提前返回挡住，确认/拒绝按钮可提交 `{ confirmed }`，且表单 Enter 不会把确认或方案误判为拒绝；上次项目改用独立 storage key，并一次性迁移旧键中的裸项目 ID；Agent 选择“使用新任务默认模型”后真正提交 `model: null`；新增项目先刷新 workspace 再恢复选中；新建任务对话框在 AgentState 迟到时补默认模型。
+- **Anscombe 9 修复**：新增项目成功后先把返回值合并进 `['workspace']` 缓存再选中；`App` 只在工作区请求已结束、无错误且真实快照连续缺少项目时清除选择，避免陈旧/失败刷新立即把项目切回“全部项目”。补方案 Enter 不提交、确认/拒绝显式提交、AgentState 后续刷新不覆盖任务内模型、陈旧/新鲜 workspace 刷新保持选中、旧裸项目 ID 迁移、未知 daemon 环境不视为本地、无响应 IPC 后本地 daemon 实际退出等回归；移除未使用的 `daemonReady` 探测，并修正无模型 Agent 新建时思考等级显示空白的问题。
+- **Anscombe 10 修复**：待确认项目改为独立 `pendingProjects`，合并进所有页面使用的有效工作区，陈旧成功快照或刷新失败都不会再从选择器和新建任务表单中消失；删除项目改以当前有效工作区和选中项为准，并移除会阻挡待确认项目的原始查询缓存守卫。Agent 模型 ID 的查询与保存统一使用 `slice(1).join('/')`，覆盖含 `/` 的目录模型；未选模型时禁用思考等级并显示“跟随新任务默认模型”。daemon 清理测试改为注入环境读取器，覆盖完整清理调用点对未知环境的拒绝。
+- **Anscombe 11 修复**：新建任务测试改为在项目仅存在于 `pendingProjects` 时打开对话框并创建任务，直接覆盖有效工作区合并；删除项目后立即断言 `selectedProjectId` 清空；`sameDaemon`/`daemonOwnsRuntime` 完整使用注入的环境读取器，并覆盖裸 PID 在外部 runtime、本 runtime 和未知环境下的三种分支。移除仅供测试的隐藏 `#project-filter`，Vitest 与 Electron fixture 改为驱动真实项目选择器；模型选择后测试等待焦点回到触发器，再输入任务标题，消除输入被抢占的偶发失败。三组 `/tmp` 变异分别使待确认项目、删除选择和注入环境用例失败。
+- **Anscombe 12 复核**：主代理按四技能检查待确认项目消费/删除、真实项目选择器、裸 PID 环境读取传播和模型焦点同步，未发现新的可操作问题。Aquinas、Peirce、Wegener、Archimedes 四次独立子代理尝试均在未返回报告时关闭，不计为独立审阅通过；记录见 `work/anscombe-review-12-2026-11-04.md`。
+- **自动验证**：正常桌面权限下 `node --test test/worker-runtime.test.ts` 为 34/34；`npm test` 为 Vitest 38/38（5 个文件）、Node/Electron 270/270，无失败、跳过或取消，包含 1500×960/1024×720 两档共 94 个真实 Electron 场景；`npm run check`、`npm run build`、`git diff --check` 通过。以上为当前工作区证据，不包含重新打包。
+- **未覆盖/边界**：未执行真实模型/账号、完整 OAuth 账号链路、VoiceOver、Windows、签名/公证、自动更新、发布 CI 和用户人工验收；本轮未重新构建发布产物。Windows 的 daemon 强杀兜底仍跳过；IPC 已消失但属于 remote 的 daemon 保持存活，避免打断计费清理。当前 `uv.lock` 锁定的 `browser-harness 0.1.13` 写 JSON 指纹且正常关闭优先走 `--reload`。自动检查、独立审阅和用户验收是不同证据面，前者不能替代后者。
+
+## 2026-11-04 三项入口修复（BUG-0098～0100）
+
+- 版本/范围：HEAD `2f77e8d2febccef3100865c3183e9896abe4e507` 加本轮开始已有的全部未提交迁移工作；本轮增量仅涉及 `browser_use_cli.py`、`prepare-package-runtime.mjs`、`package-smoke.mjs`、Electron Main、worker/profile 回归及 fake-browser-use CLI，另同步台账与接手记录。按 Bug 路径执行，不重写 Renderer 或改变产品设计。进入本轮时的七个实现/测试文件备份和本轮 diff 在 `work/fix-review-20261104/before/`、`fix.diff`。
+- TDD 边界：沿用户审查已指定的 CLI 子进程、产物内 Python 正式入口、Electron 窗口加载/IPC 接口逐片红→绿；未 mock 自有业务逻辑。CLI 回归只替换第三方 `browser_use.cli.main`；Main 回归替换 Electron OS 和远程 Agent 边界，实际 Store/Workbench/handler 运行；真实运行另行补证。
+
+| 片 | RED | GREEN/真实入口 |
+| --- | --- | --- |
+| BUG-0098 | 外部 CLI main 返回 7，实际进程退出 0 | 返回值经 SystemExit 传播，退出 7；成功、异常及日志断言通过；真实随包 Browser Use 的 NameError 被归为 failed，随后成功代码 completed |
+| BUG-0099 | 增强 smoke 对旧 `.app` 报 launcher 缺少 worker_logging | 复制该模块后重新准备 runtime、构建 `.app`，真实随包 launcher → Chromium → CLI 错误和正常 JS 计算，以及 Renderer/Preload/Pi Worker 启动通过 |
+| BUG-0100 | Main 设置开发 URL 后仍加载 goallead 静态地址 | 加载本机开发地址、同源 IPC/导航通过；不同主机/端口、子 frame、错误发送者拒绝；打包模式忽略开发地址 |
+
+- 自动检查：`npm run check`、`npm run build`、`git diff --check` 通过。`node --test test/electron-profile.test.ts test/electron-ipc.test.ts` 为 10/10（新增 7 个 profile/开发入口测试）。正常桌面权限 `npm test` 为 Vitest 38/38、Node/Electron 277/277，无失败、取消或跳过，包含原两档真实 Electron 共 94 个场景及真实本地 browser-worker/受控 Pi 回放集成。全量后仅调整测试名称及合成凭据字面值，再跑上述 Main 聚焦回归通过；没有修改生产行为。
+- 沙箱限制：默认权限运行完整 `worker-runtime.test.ts` 出现 `ps EPERM`；默认包 smoke 出现 Chromium 本机 bind EPERM。失败日志保留；正常桌面权限全量回归和包 smoke 均通过，不通过跳过/删断言换绿。
+- 开发真实运行：`node work/fix-review-20261104/dev-runtime.mjs` 使用正式构建 Main/Preload/Pi Worker 和 electron-vite 的 Renderer Vite 配置，隔离 Profile，开发服务收到 47 个请求（含 `main.tsx` 和 Vite client）；正式 `getWorkspace()` 返回空项目。仅在 Vite transform 内改变 AppRail 文案并触发模块更新，React 热更新后页面哨兵及 `performance.timeOrigin` 不变，证明无整页重载；renderer errors 为空。未写入 Renderer 源码；此项是直接启动 Vite/Electron 的集成探针，没有另外执行 `npm run dev`。结果和截图在 `dev-runtime-result.json`、`dev-runtime.png`。
+- 产物真实运行：`npm run package:prepare`、`npm run build`、`CSC_IDENTITY_AUTO_DISCOVERY=false node_modules/.bin/electron-builder --dir` 重建 `release/mac-arm64/GoalLead.app`；最终 `ELECTRON_RENDERER_URL=http://127.0.0.1:9 npm run package:smoke` 通过，页面仍为 `goallead://app/index.html`。Python/Chromium 使用包内实际资源，宿主 worker 编排使用当前源码接口；未宣称对打包后 JS 内部全部路径做 E2E。测试使用合成代码/页面，不访问真实账号；本次进程、服务和临时 Profile 在 finally 中清理。
+- 主代理自评：逐项核对本轮 diff、直接调用者 `pi-session.ts`、launcher、资源清单、生产 CSP 和窗口/mainFrame 门禁；无依赖新增、数据迁移或页面设计变更。开发来源只在未打包时启用，允许无凭据 HTTP localhost/127.0.0.1/[::1]，并匹配当前服务 origin；生产 CSP 保留。
+- 独立审阅：Mencius（`01a1a5e2-4c7a-7473-beb9-e48b7439beef`）受派只读审阅本轮七个实现/测试文件；多次有界等待、状态催告及中断收口后仍没有可用报告，已关闭（关闭前状态 running）。未返回可核对的读文件/检查证据，不能证明独立审阅已执行，明确记为未完成；未把主代理自评冒充独立通过。
+- Skills：实际执行 `tdd`（逐片失败复现/最小实现/绿灯）、`ponytail`（复用既有 worker 与 Main harness）、`using-agent-skills`（技能选择与范围纪律）、`git-workflow-and-versioning`（初始快照及最小增量隔离；未提交/推送）、`code-review-and-quality`（主代理 diff 自评；独立审阅结果另列）。未执行 UI 设计技能，本轮没有页面设计/样式改动；开发 HMR 使用内存变换探针。
+- 证据：本轮原始日志统一在 `work/fix-review-20261104/`，包括 `cli-red.log`/`cli-green.log`、`package-red.log`/`package-prepare.log`/`package-dir-final.log`/`package-final.log`、`dev-red.log`/`dev-green.log`/`dev-final.log`、`dev-runtime.log`、`check.log`、`build-final.log`、`full-test.log`、`fingerprints.json`。新增文档入口链接路径、包内 Python 与源码内容一致性及最终 `git diff --check` 通过。原审查复现另见 `work/review-20261104/primary-evidence.md`。
+- 未覆盖/人工：未重建 DMG（现有 DMG 为旧版本）、未签名/公证、Windows、VoiceOver、真实账号/模型或用户验收。人工可在隔离 Profile 运行 `npm run dev`，确认页面从 Vite 加载并在组件保存后热更新；三项自动技术验证不代表完整迁移或发布验收。历史未关闭缺陷沿台账保留。

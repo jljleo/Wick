@@ -22,7 +22,8 @@ else if (code === 'screenshot') {
   console.log(file);
 }
 else if (code === 'outside') console.log('/tmp/outside.png');
-else if (code === 'env') console.log(JSON.stringify({ secret: process.env.GOALLEAD_TEST_SECRET ?? null, telemetry: process.env.ANONYMIZED_TELEMETRY, session: process.env.BU_NAME }));
+else if (code === 'env') console.log(JSON.stringify({ secret: process.env.GOALLEAD_TEST_SECRET ?? null, telemetry: process.env.ANONYMIZED_TELEMETRY, session: process.env.BU_NAME,
+  logFile: process.env.GOALLEAD_LOG_FILE ?? null, executionId: process.env.GOALLEAD_WORKER_EXECUTION_ID ?? null }));
 else if (code === 'sleep') setTimeout(() => console.log('late'), 60_000);
 else if (code.startsWith('spawn:')) {
   const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: 'ignore' });

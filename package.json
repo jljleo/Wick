@@ -10,23 +10,57 @@
   },
   "scripts": {
     "postinstall": "node scripts/install-oauth-page.mjs",
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/install-oauth-page.mjs && electron-vite build",
     "start": "npm run build && electron .",
-    "dev": "npm start",
+    "dev": "electron-vite dev",
     "accept:browser": "node scripts/browser-acceptance.ts",
     "check": "tsc --noEmit",
-    "test": "node --test test/*.test.ts test/*.test.js"
+    "package:prepare": "node scripts/prepare-package-runtime.mjs",
+    "package:dir": "npm run build && npm run package:prepare && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --dir",
+    "package:mac": "npm run build && npm run package:prepare && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "package:smoke": "node scripts/package-smoke.mjs",
+    "test:ui": "vitest run",
+    "test": "npm run test:ui && node --test test/*.test.ts test/*.test.js"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.3.0",
     "@earendil-works/pi-coding-agent": "1.3.0",
+    "@radix-ui/react-alert-dialog": "^1.2.1",
+    "@radix-ui/react-checkbox": "^1.4.1",
+    "@radix-ui/react-dialog": "^1.3.1",
+    "@radix-ui/react-popover": "^1.3.1",
+    "@radix-ui/react-select": "^2.4.1",
+    "@radix-ui/react-tabs": "^1.2.1",
+    "@radix-ui/react-tooltip": "^1.4.1",
+    "@tanstack/react-query": "^5.105.3",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.67.0",
+    "pino": "^10.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.0",
     "typebox": "1.3.27",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "zustand": "^5.0.16"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.4",
+    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.8",
     "@types/node": "^26.6.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.2.1",
     "electron": "^44.9.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
     "esbuild": "^0.28.2",
-    "typescript": "^7.0.2"
+    "jsdom": "^29.1.1",
+    "playwright": "^1.64.1",
+    "tailwindcss": "^4.3.4",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^5.1.0"
   }
 }

@@ -7,12 +7,14 @@ import type { PiWorkerOutput, PiPrompt } from './pi-contract.ts';
 import { UserError } from './domain.ts';
 import { authenticationFailure } from './pi-auth.ts';
 import { installPiFetch } from './pi-network.ts';
+import { createStructuredLogger } from './logging.ts';
 
 // Pi SDK uses global fetch. In Electron, route it through Chromium so OAuth/model requests obey the app/system proxy instead of Node's direct network stack.
 installPiFetch(((input, init) => net.fetch(input instanceof URL ? input.toString() : input, init)) as typeof fetch);
 
 // Electron utilityProcess and the Node integration-test host use the same validated messages.
 const port = process.parentPort;
+const logger = createStructuredLogger({ service: 'pi-worker', destination: process.env.GOALLEAD_LOG_FILE });
 const post = (message: PiWorkerOutput | ResidentOutput) => { if (port) port.postMessage(message); else if (process.connected) process.send?.(message); };
 const controller = new AbortController();
 let started = false;
@@ -20,10 +22,12 @@ let reply: ((value: string) => void) | null = null;
 const finish = () => { setTimeout(() => process.exit(0), 20); };
 const resident = residentWorker(post, finish);
 async function receive(raw: unknown) {
+  logger.debug('worker.receive', { kind: raw && typeof raw === 'object' && 'kind' in raw ? String(raw.kind) : 'unknown' });
   if (await resident.receive(raw)) return;
   const parsed = piWorkerInputSchema.safeParse(raw);
-  if (!parsed.success) { post({ kind: 'error', message: '模型请求格式无效。' }); finish(); return; }
+  if (!parsed.success) { logger.warn('worker.invalid_input'); post({ kind: 'error', message: '模型请求格式无效。' }); finish(); return; }
   const message = parsed.data;
+  logger.info('worker.start', { kind: message.kind });
   if (message.kind === 'stop') { controller.abort(); return; }
   if (message.kind === 'auth_reply') { const resolve = reply; reply = null; resolve?.(message.value); return; }
   if (started) { post({ kind: 'error', message: '模型服务已经在运行任务。' }); return; }
@@ -68,7 +72,9 @@ async function receive(raw: unknown) {
     }
     post({ kind: 'catalog', catalog });
     post({ kind: 'done' });
+    logger.info('worker.done', { kind: message.kind, providers: catalog.length });
   } catch (error) {
+    logger.warn('worker.failed', { kind: message.kind, aborted: controller.signal.aborted, errorName: error instanceof Error ? error.name : typeof error });
     if (message.kind === 'login' && controller.signal.aborted && loginRuntime) {
       try { post({ kind: 'auth_state', provider: message.provider, configured: loginRuntime.hasConfiguredAuth(message.provider) }); }
       catch { /* If the state cannot be read, the host reports an unknown configuration instead of claiming it is unchanged. */ }

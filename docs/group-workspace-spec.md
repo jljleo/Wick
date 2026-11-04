@@ -81,7 +81,7 @@
 
 保留首次本地完整Python权限披露，确认前不创建/执行首任务；独立Profile不是沙箱。模型不能选择宿主进程参数/路径/环境，受信frame与严格Zod IPC、既有BridgeResult、RequestId/方案版本与ExecutionId门禁持续有效。
 
-沿用Electron44/Node24/TypeScript严格模式、原生HTML/CSS/JS、Zod、Pi、SQLite和node:test，不引入前端框架、在线技能安装或任意文件能力。源码职责和R1–R8验收以整体方案及todo为准，不在此复制勾选。
+沿用Electron44/Node24/TypeScript严格模式、React 19、electron-vite、Tailwind/语义CSS、Zod、Pi、SQLite、Vitest/RTL和node:test；Renderer只通过GoalLeadApi访问宿主，不获得在线技能安装或任意文件能力。源码职责和R1–R8验收以整体方案及todo为准，不在此复制勾选。
 
 验证迁移、非法身份、迟到结果、并发门禁、取消关闭、skills装配、entry去重、真实合成网页截图与两档实际Electron；设置/认证与全部安全断言保持。命令为`npm run check`、`npm run build`、`npm test`、相关聚焦测试及`git diff --check`。真实模型/账号不用于默认测试；额外调用按用户授权单独记录。
 

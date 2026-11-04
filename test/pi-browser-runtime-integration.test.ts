@@ -2,13 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { createPiRuntime } from '../src/pi-agent.ts';
 import { openPiSession } from '../src/pi-session.ts';
+import { readDaemonRecord } from '../src/worker-local.ts';
 import type { AgentOpen, PeerResult } from '../src/agent-contract.ts';
 import type { AgentEvent } from '../src/domain.ts';
 
@@ -48,15 +49,17 @@ test('受控 Pi 工具回放驱动真实本地 Browser Use 并返回截图事件
     assert.ok((await stat(join(workspace, screenshot))).size > 0);
     const digest = createHash('sha256').update(`${await realpath(workspace)}\0integration`).digest('hex').slice(0, 20);
     runtimeDirectory = join('/tmp', `gw-${digest}`);
-    daemonPid = Number(await readFile(join(runtimeDirectory, 'bu.pid'), 'utf8'));
+    const pid = (await readDaemonRecord(runtimeDirectory))?.pid;
+    assert.ok(pid, `未读取到 ${runtimeDirectory}/bu.pid`);
+    daemonPid = pid;
     await session.close(); closed = true;
     for (let i = 0; i < 100; i++) {
-      try { process.kill(daemonPid, 0); } catch { break; }
+      try { process.kill(pid, 0); } catch { break; }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     let stopped = false;
-    try { process.kill(daemonPid, 0); } catch { stopped = true; }
-    assert.equal(stopped, true, `daemon ${daemonPid} 在 session.close 后仍存活`);
+    try { process.kill(pid, 0); } catch { stopped = true; }
+    assert.equal(stopped, true, `daemon ${pid} 在 session.close 后仍存活`);
   } finally {
     if (!closed) await session.close().catch(() => {});
     if (daemonPid) {

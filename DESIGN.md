@@ -54,7 +54,7 @@ components:
 
 # GoalLead设计入口
 
-当前方向于2026-11-03确定为**B·运行监视台**，见[ADR-0004](docs/adr/0004-direction-b-live-operations.md)；它替代2026-11-02首页A及本轮候选A组合。产品方向见[PRODUCT](PRODUCT.md)，行为协议见[工作区规格](docs/group-workspace-spec.md)。新实现已完成独立技术审阅，用户对最终实现的人工验收尚未完成。旧浏览器执行链、Task9和问答的实施/验证历史见[validation](docs/validation.md)，不能推定整个产品已验收。
+当前方向于2026-11-03确定为**B·运行监视台**，见[ADR-0004](docs/adr/0004-direction-b-live-operations.md)；它替代2026-11-02首页A及本轮候选A组合。产品方向见[PRODUCT](PRODUCT.md)，行为协议见[工作区规格](docs/group-workspace-spec.md)。生产界面已迁移到 React 19 + TypeScript；用户对最终实现的人工验收尚未完成。旧浏览器执行链、Task9和问答的实施/验证历史见[validation](docs/validation.md)，不能推定整个产品已验收。
 
 本文维护具体呈现与已确认选择，不维护当前完成清单；逐条验收见[需求基线](docs/requirements.md)，进度见[todo](tasks/todo.md)。通用设计与视觉材料方法由[UI规范](docs/standards/ui.md)维护；工程/可访问性/状态方法由[前端规范](docs/frontend-guidelines.md)与[交互规范](docs/standards/interaction.md)维护。
 
@@ -70,9 +70,9 @@ components:
 
 ## 当前方向
 
-- Electron桌面应用，原生HTML/CSS/JavaScript与系统字体。深靛蓝固定导航、冷灰工作区、白色工作面板、teal主操作与成对状态色；不增加品牌口号、虚拟职位、组织图、DAG、装饰渐变或虚假进度。
+- Electron桌面应用，React 19 + TypeScript + electron-vite，Tailwind作为主题/工具层，复杂视觉保留语义CSS，使用系统字体。深靛蓝固定导航、冷灰工作区、白色工作面板、teal主操作与成对状态色；不增加品牌口号、虚拟职位、组织图、DAG、装饰渐变或虚假进度。
 - 首页是跨项目活跃操作台，任务页是完整任务档案，详情弹窗按参与Session、当前状态/成果/进展、人工待办组织。Task、Agent配置与参与Session不得混为卡片或消息。
-- 颜色使用`web/style.css`的HSL语义token，正文/辅助文字满足对比要求。字号采用12/14/16/18/20/24px尺度，间距采用4/8/12/16/24/32/48px尺度；卡片主要圆角12px、控件8px，浮层才使用有偏移的柔和阴影。
+- 颜色使用`src/renderer/styles/base.css`的HSL语义token，正文/辅助文字满足对比要求。字号采用12/14/16/18/20/24px尺度，间距采用4/8/12/16/24/32/48px尺度；卡片主要圆角12px、控件8px，浮层才使用有偏移的柔和阴影。
 
 ## 首页B与导航
 
@@ -94,7 +94,7 @@ components:
 
 ## 选择器与表单控件
 
-导航型选择器（项目、模型、思考等级）使用应用内菜单与一致的焦点、选中、Escape和外部关闭行为；原生表单select可以用于设置、筛选和编辑表单，不为“统一视觉”而全部自绘。设置页继续复用`settings.js`共享选择器，顶栏项目菜单只负责项目导航，不复制一套全局组件框架。
+导航型选择器（项目、模型、思考等级）使用应用内菜单与一致的焦点、选中、Escape和外部关闭行为；原生表单select可以用于设置、筛选和编辑表单，不为“统一视觉”而全部自绘。设置页复用现有共享控件和语义token，顶栏项目菜单只负责项目导航，不复制一套全局组件框架。
 
 新建任务的模型与思考等级是本次任务草稿，打开创建弹层时从通用Agent配置或全局默认初始化；改选不调用全局保存接口，创建时通过可选model参数写入初始通用Session。设置页仍管理新任务默认值，已有任务快照不变。
 
@@ -113,7 +113,7 @@ components:
 
 保留可访问名称、键盘可见焦点、Escape关闭与焦点返回、背景不可交互及减少动效行为。稳定任务/请求身份更新DOM，轮询不抢焦点、清空输入或强制滚动；失败保留草稿。
 
-所有textarea无手动拖拽手柄，用目标Electron支持的`field-sizing:content`自动增高；人工回答与卡片输入上限160px，已有主输入各场景上限（群聊120px、基础composer240px）保留到对应组件迁移，长内容内部滚动，焦点轮廓保留。
+所有textarea无手动拖拽手柄，用目标Electron支持的`field-sizing:content`自动增高；人工回答与卡片输入上限160px，群聊120px、基础composer240px，长内容内部滚动，焦点轮廓保留。
 
 ## 安全与删除呈现
 

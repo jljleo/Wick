@@ -1,35 +1,43 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import type { BridgeResult } from '../src/electron/contract.ts';
 
 async function until(predicate: () => boolean) {
   for (let i = 0; i < 200; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
   throw Error('Electron profile harness timed out');
 }
 
-async function startMain(profile: string) {
+async function startMain(profile: string, options: { rendererUrl?: string; packaged?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-profile-'));
+  await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   const previousProfile = process.env.GOALLEAD_USER_DATA_DIR;
+  const previousRendererUrl = process.env.ELECTRON_RENDERER_URL;
   process.env.GOALLEAD_USER_DATA_DIR = profile;
+  if (options.rendererUrl) process.env.ELECTRON_RENDERER_URL = options.rendererUrl;
+  else delete process.env.ELECTRON_RENDERER_URL;
   const app = new EventEmitter();
   const harness = {
     app, ready: false, quit: false, errors: [] as string[], paths: {} as Record<string, string>,
+    windows: [] as MockWindow[], handlers: new Map<string, (event: unknown, input?: unknown) => Promise<BridgeResult<unknown>>>(),
   };
   class MockWindow extends EventEmitter {
     webContents = Object.assign(new EventEmitter(), { mainFrame: { url: 'goallead://app/index.html' }, setWindowOpenHandler() {} });
-    async loadURL() { harness.ready = true; }
+    constructor() { super(); harness.windows.push(this); }
+    async loadURL(url: string) { this.webContents.mainFrame.url = url; harness.ready = true; }
     isMinimized() { return false; }
     restore() {} focus() {}
   }
   const electron = {
     BrowserWindow: MockWindow,
     app: Object.assign(app, {
+      isPackaged: options.packaged ?? false,
       setName() {},
       setPath(name: string, value: string) { harness.paths[name] = value; },
       getPath: () => profile,
@@ -38,7 +46,7 @@ async function startMain(profile: string) {
       whenReady: async () => {},
       quit: () => { harness.quit = true; },
     }),
-    ipcMain: { handle() {}, removeHandler() {} },
+    ipcMain: { handle: (channel: string, handler: (event: unknown, input?: unknown) => Promise<BridgeResult<unknown>>) => harness.handlers.set(channel, handler), removeHandler: (channel: string) => harness.handlers.delete(channel) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     shell: { openExternal: async () => {} },
     utilityProcess: { fork: () => { throw new Error('测试中不应启动真实 Agent 子进程'); } },
@@ -47,7 +55,7 @@ async function startMain(profile: string) {
   const harnessKey = '__goalleadProfileHarness';
   Reflect.set(globalThis, harnessKey, { electron, harness });
   const bundle = join(root, 'main.mjs');
-  await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true,
+  await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true, external: ['pino'],
     platform: 'node', format: 'esm', plugins: [{ name: 'os-boundaries', setup(plugin) {
       plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
       plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents:
@@ -67,6 +75,8 @@ async function startMain(profile: string) {
       await until(() => harness.quit);
       if (previousProfile === undefined) delete process.env.GOALLEAD_USER_DATA_DIR;
       else process.env.GOALLEAD_USER_DATA_DIR = previousProfile;
+      if (previousRendererUrl === undefined) delete process.env.ELECTRON_RENDERER_URL;
+      else process.env.ELECTRON_RENDERER_URL = previousRendererUrl;
       await rm(root, { recursive: true, force: true });
     },
   };
@@ -80,8 +90,43 @@ test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', 
   try {
     await until(() => session.harness.ready);
     assert.equal(session.harness.paths.userData, profile);
+    assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'goallead://app/index.html');
     assert.equal(existsSync(join(profile, 'data', 'goallead.sqlite')), true);
+    const logFile = join(profile, 'logs', 'main.log');
+    assert.equal(existsSync(logFile), true);
+    const logs = (await readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.ok(logs.some(entry => entry.service === 'main' && entry.event === 'app.ready'));
     assert.equal(process.env.GOALLEAD_USER_DATA_DIR, profile);
+  } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('开发窗口加载配置的服务，IPC 和导航只信任该来源及主 frame', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-dev-renderer-'));
+  const rendererUrl = 'http://localhost:5173/';
+  const session = await startMain(root, { rendererUrl });
+  try {
+    await until(() => session.harness.ready || session.harness.quit);
+    assert.deepEqual(session.harness.errors, []);
+    const window = session.harness.windows[0]; assert.ok(window);
+    assert.equal(window.webContents.mainFrame.url, rendererUrl);
+    const handler = session.harness.handlers.get('workspace:get'); assert.ok(handler);
+    const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+    assert.equal((await handler(event)).ok, true);
+    for (const url of ['http://localhost:5174/', 'http://127.0.0.1:5173/', 'https://evil.example/', 'goallead://app/index.html']) {
+      window.webContents.mainFrame.url = url;
+      const result = await handler(event);
+      assert.equal(result.ok, false, url);
+      if (!result.ok) assert.equal(result.error.code, 'GOALLEAD_403', url);
+      let prevented = false;
+      window.webContents.emit('will-navigate', { preventDefault() { prevented = true; } }, url);
+      assert.equal(prevented, true, url);
+    }
+    window.webContents.mainFrame.url = rendererUrl;
+    assert.equal((await handler({ sender: {}, senderFrame: event.senderFrame })).ok, false);
+    assert.equal((await handler({ sender: event.sender, senderFrame: { url: rendererUrl } })).ok, false);
+    let prevented = false;
+    window.webContents.emit('will-navigate', { preventDefault() { prevented = true; } }, `${rendererUrl}index.html`);
+    assert.equal(prevented, false);
   } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -92,4 +137,48 @@ test('GOALLEAD_USER_DATA_DIR 拒绝相对路径且保留启动错误', async () 
     assert.equal(session.harness.ready, false);
     assert.ok(session.harness.errors.some(error => error.includes('GOALLEAD_USER_DATA_DIR 必须是绝对路径')));
   } finally { await session.close(); }
+});
+
+for (const rendererUrl of ['http://127.0.0.1:5173/', 'http://[::1]:5173/']) {
+  test(`开发服务支持本机地址 ${rendererUrl}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'goallead-dev-loopback-'));
+    const session = await startMain(root, { rendererUrl });
+    try {
+      await until(() => session.harness.ready || session.harness.quit);
+      assert.deepEqual(session.harness.errors, []);
+      assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, rendererUrl);
+    } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
+  });
+}
+
+for (const rendererUrl of ['https://evil.example/', 'http://localhost.evil.example:5173/', 'http://user:synthetic-credential@localhost:5173/']) {
+  test(`开发服务拒绝非本机或携带凭据的地址 ${rendererUrl}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'goallead-dev-rejected-'));
+    const session = await startMain(root, { rendererUrl });
+    try {
+      await until(() => session.harness.quit);
+      assert.equal(session.harness.ready, false);
+      assert.ok(session.harness.errors.some(error => error.includes('必须是本机 HTTP 开发服务地址')));
+    } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
+  });
+}
+
+test('打包窗口忽略开发服务环境变量并拒绝其 IPC 和导航', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-packaged-renderer-'));
+  const rendererUrl = 'http://localhost:5173/';
+  const session = await startMain(root, { rendererUrl, packaged: true });
+  try {
+    await until(() => session.harness.ready || session.harness.quit);
+    assert.deepEqual(session.harness.errors, []);
+    const window = session.harness.windows[0]; assert.ok(window);
+    assert.equal(window.webContents.mainFrame.url, 'goallead://app/index.html');
+    const handler = session.harness.handlers.get('workspace:get'); assert.ok(handler);
+    window.webContents.mainFrame.url = rendererUrl;
+    const result = await handler({ sender: window.webContents, senderFrame: window.webContents.mainFrame });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.error.code, 'GOALLEAD_403');
+    let prevented = false;
+    window.webContents.emit('will-navigate', { preventDefault() { prevented = true; } }, rendererUrl);
+    assert.equal(prevented, true);
+  } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
 });

@@ -2,6 +2,30 @@
 
 唯一当前勾选状态源。接手先看[最新范围与工作区](handoff.md)，需求/验收以[稳定REQ编号](../docs/requirements.md)追溯，各片覆盖见[依赖映射](plan.md#交付依赖与需求覆盖)。依据[整体方案](../docs/workspace-refactor.md)、[规格](../docs/group-workspace-spec.md)与[依赖计划](plan.md)。2026-11-02 已完成阶段性实现与回归：**[x] 仅表示该条已有对应代码与测试证据；[ ] 表示尚需满足完整验收范围**。自动测试通过不能替代独立审阅或用户实际验收；明细见 [验证记录](../docs/validation.md)。
 
+## CHG-20261103-renderer-stack-migration：Renderer 与工程栈迁移
+
+- 类型/范围：大需求；只替换 Renderer、构建、组件测试和旧入口，不重写 Workbench、PiHost、SQLite、Preload/IPC 或 Python worker。方案与逐项差距见 [技术栈迁移方案](../docs/technology-stack-migration.md)。
+- 通过条件：React/TypeScript 唯一生产入口；electron-vite 四入口构建；Tailwind/语义 CSS 不含旧 `web/` 活动依赖；核心页面/弹层/键盘/焦点/迟到响应/两档窗口等价；宿主、安全、数据和执行回归保持。
+- [x] React 19 + TypeScript Renderer、TanStack Query、Zustand、Radix、Tailwind/electron-vite 已落地；首页、任务、Agent、用量、设置/供应商、新任务、任务详情和待办等已迁移。
+- [x] 旧 `web/`、`scripts/build.mjs`、旧 CSS、旧 DOM fixture 和专用测试已删除；生产资源只由 `dist/renderer` 提供。
+- [x] `npm run check`、`npm run build`、`git diff --check` 通过；`npm run test:ui` 38/38（5 个文件）；`npm test` 在正常桌面权限下为 Vitest 38/38、Node/Electron 270/270。
+- [x] 真实 Electron 1500×960/1024×720 各 47 个场景，共 94 个通过；覆盖首页、任务、详情、待办/问答、暂停/介入、草稿隔离、迟到发送/暂停、设置/供应商、新任务、用量和失败恢复。
+- [x] 回归过程中修复受控输入事件、焦点返还、授权闭包过期、Query 旧缓存、迟到响应、Dialog 迟到 close、项目菜单和筛选重置等迁移问题。
+- [x] 独立审阅发现并修复空回答提交、设置分区滚动、标准快捷键、workspace-only 错误文案、供应商错误分区、认证 prompt 输入清理、菜单 Escape 冒泡误关宿主弹窗、陈旧 ARIA 引用和 Dialog 跨周期焦点恢复；新增组件/交互回归。
+- [x] electron-builder 配置、`package:prepare`、`package:dir`、`package:mac`、`package:smoke` 已落地；未签名 `.app` 和 DMG 已生成，旧产物 DMG 校验/打包 smoke 通过；venv 脚本绝对 shebang 已修复，Windows 准备脚本明确拒绝。
+- [x] 最新源码重建未签名 `.app` 后 `package:smoke` 通过；Pino 版 Renderer、Preload、Pi Worker、Python 和 Chromium 资源均在实际产物中验证。
+- [x] Python 3.12 runtime、venv 相对链接、`browser_use_cli.py`、随包 headless Chromium 和 `extraResources` 已验证；打包后 Pi Worker 返回模型目录，随包 launcher 输出 CDP 地址。
+- [x] 三份干净上下文独立审阅完成：Renderer 行为/状态、测试覆盖映射、发布链与 Python/Chromium/安全；发现与处置见迁移方案 14.2。
+- [x] 审阅后的 OAuth 自动打开去重和模型菜单 `Shift+Tab` 回归已补失败测试并修复；同 URL 不重复打开，重试新 URL 重新打开。
+- [ ] 用户人工验收、真实模型/账号/完整执行链、VoiceOver、Windows、签名/公证/自动更新、发布 CI。
+- [x] Pino 结构化日志已接入 Main/Pi Worker；Python browser worker 使用 `worker_logging.py` 输出带 session/executionId/耗时/结果的结构化事件；Renderer 错误事件经窄 IPC 上报，敏感字段脱敏。
+- [x] 追加四技能复审修复：新建任务授权后重新确认项目存在并提示忙碌竞态；项目/任务删除使用应用内确认并刷新宿主快照；恢复上次项目设置实际生效；Agent 读取错误内联呈现；工作区错误不再 Toast 双重播报；B token 合并为单一 `:root`。
+- [ ] 完整 Playwright Electron E2E 和事件订阅；打包 smoke 已使用 Playwright，但完整用户流程仍由项目 fixture 驱动。
+
+验证/结果：本轮自动证据见上文与迁移方案第 2.5/2.6 节；追加复审后 `npm run check`、`npm run build`、`git diff --check` 通过，`npm test` 在正常桌面权限下为 Vitest 38/38、Node/Electron 270/270；真实 Electron 两档 94 场景通过并查看首页与窄详情截图。默认沙箱的 Electron/Chromium/uv 权限失败保留为环境记录，不作为通过。三份独立审阅及追加干净上下文复审的范围见迁移方案 14.2；`base.css` 两组 `:root` 已合并，视觉仍采用 Tailwind + 语义 CSS 混合方案。未签名本地产物链已有历史通过证据，但本轮未重建；签名/公证/更新、真实账号和人工验收未完成，不能宣称整个产品已验收或可公开发布。
+
+浏览器验收清理竞态：`scripts/browser-acceptance.ts` 第 6 步固定 5 秒断言曾偶发误报（`run-SiZ3Mu` 剩 87844/87848）。后续全量复现抓到真实身份为 `EdgeUpdater --wake-all/--wake`（存活 >95 秒的系统级共享更新器），不是会话进程；已把归属计算抽到 `scripts/browser-processes.ts` 并只排除外部共享进程，第 6 步改为 30 秒有界轮询并附存活进程命令。Anscombe 第三轮又发现并修复：验收第 6 步按 JSON `bu.pid` 读取；daemon 指纹按 Linux `/proc/<pid>/stat` 与 macOS `ps -ww lstart` 分平台校验；旧版裸 PID 用 `BH_RUNTIME_DIR` 归属复核；测试 fixture 使用真实平台格式并覆盖长命令行及 IPC 可用/消失。第七轮补齐 `daemonReady` 对端无换行关闭，以及通过 daemon 的 `BU_BROWSER_ID` 识别 remote stop、读取失败时不强杀。第八轮补齐 reload 返回 0 且 IPC 不可用时的本地清理：等待 2 秒后按同一 PID/指纹复核，仅强杀确认属于本地的 daemon，remote 保持存活。第九轮补齐陈旧 workspace 刷新、方案显式操作、模型选择刷新、旧项目迁移和未知 daemon 环境/无响应 IPC 清理断言，并移除未使用的 `daemonReady` 探测。第十轮补齐待确认项目跨陈旧/失败刷新、删除待确认项目、含 `/` 模型 ID、无模型思考状态和完整 daemon 环境调用点。第十一轮补齐仅在 `pendingProjects` 存在时打开新建任务、删除后清空选中 ID、裸 PID 注入环境三分支，并移除隐藏 `#project-filter` 测试垫片，改走真实项目选择器。`stopDaemon` 处理 reload 超时与快速非零退出，按启动指纹与 runtime 归属防陈旧 PID 误杀，runtime 内 `crashpad_handler` 不再被共享过滤掩盖。修复后 `test/worker-runtime.test.ts` 为 34/34，`npm test` 为 Vitest 38/38、Node/Electron 270/270，check/build/diff-check 通过。终审结论见 [验证记录](../docs/validation.md#2026-11-04-四技能复审收口)。
+
 ## CHG-20261103-direction-b：首页B运行监视台与任务工作区重设计
 
 - 类型/范围：大需求；用户经阶段0～4确认，最终方向与页面边界见ADR-0004，本次任务模型见ADR-0002；REQ-001、002、025。保留四主导航、Task/Agent/Session身份、既有执行/认证/安全语义，仅对createTask做向后兼容的可选model扩展。
@@ -250,3 +274,11 @@
 - [x] 清理旧首页布局及对应媒体查询；当前源码和测试无相关选择器引用。
 - [x] 自动验证：聚焦 renderer 测试 22/22、类型检查、构建及差异检查通过。全量两次 192/193 复现 BUG-0097 后，修复 fixture 焦点握手，同入口最终 279/279；已查看 1500×960 首页及 1024×720 项目菜单的实际 Electron 合成 IPC 画面。
 - [ ] 用户人工验收仍待完成；真实模型、VoiceOver、Windows 与发布包不在本轮覆盖范围。
+
+## CHG-20261104-review-entry-fixes：三项入口缺陷修复
+
+- 类型/授权：用户明确要求修复同轮 Standards/Spec 的三项发现；Bug 状态唯一维护在 [BUG-0098](../docs/bugs.md#bug-0098)、[BUG-0099](../docs/bugs.md#bug-0099)、[BUG-0100](../docs/bugs.md#bug-0100)。不自动推进 R1～R8 或其他未关闭缺陷。
+- [x] 沿 CLI 子进程、产物内 Python 入口和 Main 窗口/IPC 边界逐片红→绿，补齐调用者与回归；保留既有迁移变更。
+- [x] 类型、生产构建、10 个 Main 聚焦回归、全量 38 个组件与 277 个 Node/Electron 测试通过；真实 Vite/Electron 的生产 IPC 与 React HMR、重建 `.app` 的正式 Python/Chromium 入口及生产页面 smoke 通过。详细版本、替身与限制见 [验证记录](../docs/validation.md#2026-11-04-三项入口修复bug-00980100)。
+- [ ] 独立审阅未完成：Mencius 多次等待及催告后未返回可用报告，已停止；主代理自评已完成，不计为独立通过。用户人工验收、DMG/签名/公证、Windows/VoiceOver、真实账号/模型不在已完成证据范围。
+- 下一步：在审阅环境可用时补独立审阅；若需发布，另行重建 DMG 并做发布验收。修复尚未提交或推送，旧 DMG 不含本轮修复。

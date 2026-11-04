@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,6 +13,8 @@ import { createPiRuntime } from '../src/pi-agent.ts';
 import { openPiSession } from '../src/pi-session.ts';
 import type { AgentOpen, PeerResult } from '../src/agent-contract.ts';
 import type { AgentEvent } from '../src/domain.ts';
+import { readDaemonRecord } from '../src/worker-local.ts';
+import { sessionProcessIds } from './browser-processes.ts';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const automatic = process.argv.slice(2).length === 1 && process.argv[2] === '--auto';
@@ -102,20 +104,15 @@ function alive(pid: number) {
 }
 async function testPids() {
   const digest = createHash('sha256').update(`${await realpath(workspace)}\0acceptance`).digest('hex').slice(0, 20);
-  const daemon = Number(await readFile(join('/tmp', `gw-${digest}`, 'bu.pid'), 'utf8'));
-  assert.ok(Number.isSafeInteger(daemon) && daemon > 0);
+  const daemon = (await readDaemonRecord(join('/tmp', `gw-${digest}`)))?.pid;
+  assert.ok(daemon);
   const processes = execFileSync('ps', ['-axo', 'pid=,ppid=,args='], { encoding: 'utf8' }).split('\n').flatMap(line => {
     const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
     return match ? [{ pid: Number(match[1]), parent: Number(match[2]), command: match[3] ?? '' }] : [];
   });
-  const owned = new Set([daemon, ...processes.filter(item => item.command.includes(internal)).map(item => item.pid)]);
-  let previous = 0;
-  while (previous !== owned.size) {
-    previous = owned.size;
-    for (const item of processes) if (owned.has(item.parent)) owned.add(item.pid);
-  }
-  assert.ok(owned.size > 1, '未找到本次测试的浏览器进程。');
-  return [...owned];
+  const owned = sessionProcessIds(processes, internal, daemon);
+  assert.ok(owned.length > 1, '未找到本次测试的浏览器进程。');
+  return owned;
 }
 try {
   await report();
@@ -160,9 +157,14 @@ try {
   const started = Date.now();
   await Promise.all([session.close(), session.close()]);
   assert.ok(await closing.pending instanceof Error, '关闭 session 应停止活动 turn。');
-  for (let attempt = 0; attempt < 100 && pids.some(alive); attempt++) await delay(50);
+  // 浏览器辅助进程在浏览器主进程退出后异步收尾，固定 5 秒窗口会出现偶发误报。
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline && pids.some(alive)) await delay(100);
   const remaining = pids.filter(alive);
-  assert.deepEqual(remaining, [], `测试进程仍存活：${remaining.join(', ')}`);
+  const commands = remaining.length
+    ? execFileSync('ps', ['-p', remaining.join(','), '-o', 'command='], { encoding: 'utf8' }).trim()
+    : '';
+  assert.deepEqual(remaining, [], `测试进程在 session 关闭 30 秒后仍存活：${commands || remaining.join(', ')}`);
   records.push({ step: '6. 关闭与清理', evidence: `活动执行中重复关闭 session；所有记录的测试 PID 已退出：${pids.join(', ')}。关闭耗时 ${Date.now() - started}ms。此项不替代真实 Electron 应用退出验收。`, images: [] });
   status = '通过';
 } catch (error) {

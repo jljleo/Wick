@@ -52,10 +52,16 @@ npm start
 
 | 命令 | 用途 |
 | --- | --- |
-| `npm start` / `npm run dev` | 构建并启动 Electron |
+| `npm start` | 从当前源码构建并启动 Electron |
+| `npm run dev` | electron-vite 开发模式，Main/Preload/Renderer 热更新 |
 | `npm run build` | 构建到 `dist/` |
 | `npm run check` | TypeScript 静态检查 |
-| `npm test` | 自动测试，包括真实本地 browser-worker 合成网页集成 |
+| `npm run test:ui` | Vitest + Testing Library 组件/交互测试 |
+| `npm test` | 完整自动测试：UI、宿主/存储/进程回归、真实 Electron 和本地 browser-worker 集成 |
+| `npm run package:prepare` | 生成可移动 Python 3.12、venv 和 bundled headless Chromium runtime |
+| `npm run package:dir` | 构建未签名 macOS 目录包到 `release/` |
+| `npm run package:mac` | 生成未签名 DMG（当前未配置签名/公证） |
+| `npm run package:smoke` | 启动实际打包的 `.app`，验证 Renderer、Preload、Pi Worker、Python 和 Chromium 资源 |
 | `npm run accept:browser` | macOS/Linux 分步浏览器验收演示，使用受控 Pi 回放与真实浏览器，保留截图和待填写的人工报告 |
 | `node --test test/worker-runtime.test.ts` | worker 契约与受控进程测试 |
 | `node --test test/worker-runtime-integration.test.ts` | 真实 Chromium 与 Browser Use CLI 集成 |
@@ -64,7 +70,11 @@ npm start
 
 隔离 Electron 数据时，用 `GOALLEAD_USER_DATA_DIR` 指定独立目录的绝对路径。默认自动测试仅使用合成数据和隔离 Profile，不连接真实账号、真实 Chrome Profile 或外部网站；另行授权的真实环境验收按 [测试规范](docs/standards/testing.md) 和 [人工验收步骤](docs/human-acceptance.md) 执行。
 
+Main 与 Pi Worker 使用 Pino 输出 JSONL 日志，默认位于用户数据目录的 `logs/main.log` 与 `logs/pi-worker.log`；Python browser worker 的结构化事件写入同一 `pi-worker.log`，带 `entryPoint`、`session`、`executionId` 和耗时。IPC 日志带 `requestId`，凭证、用户文本、URL 和路径字段会脱敏。Renderer 的未捕获错误只通过窄 IPC 上报事件名与错误类型。
+
 自动检查、受控回放和人工验收各有不同范围。浏览器演示不调用真实模型，也不代表新工作区端到端通过；静态截图不代表实时预览。
+
+当前发布链生成的是 macOS arm64 未签名 `.app` 和 DMG；签名、公证、自动更新、Windows 与真实账号执行仍未验证。`package:smoke` 需要正常桌面权限启动 GUI 应用。
 
 ## 开发接手与文档
 
@@ -73,6 +83,7 @@ npm start
 - [工程规范目录](docs/standards/README.md)
 - [产品约定](PRODUCT.md)与[稳定需求及逐条验收](docs/requirements.md)
 - [整体重构方案](docs/workspace-refactor.md)与[工作区规格](docs/group-workspace-spec.md)
+- [技术栈迁移方案与当前差距](docs/technology-stack-migration.md)
 - [实施依赖](tasks/plan.md)与[唯一任务状态](tasks/todo.md)
 - [模块架构](docs/architecture.md)
 - [能力地图](docs/browser-use-capability-map.md)

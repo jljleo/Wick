@@ -6,7 +6,7 @@
 
 web
 
-Electron 桌面应用，沿用原生 HTML、CSS、JavaScript、TypeScript、SQLite、Pi 与系统字体。
+Electron 桌面应用，Renderer 使用 React 19 + TypeScript + electron-vite + Tailwind/语义 CSS，保留 SQLite、Pi 与系统字体。
 
 ## Users
 
@@ -49,7 +49,7 @@ skills首版来自宿主管理的有限目录，按ID绑定与加载，不支持
 
 ## Evidence on Hand
 
-- 当前源码与约束：`src/`、`web/`、[架构](docs/architecture.md)、[前端规范](docs/frontend-guidelines.md)。
+- 当前源码与约束：`src/`（Renderer 在 `src/renderer/`）、[架构](docs/architecture.md)、[前端规范](docs/frontend-guidelines.md)。
 - 设计方向：[DESIGN.md](DESIGN.md)。原型属于示例数据探索材料，不是生产能力或独立验证证据。
 - [验证历史](docs/validation.md)保留旧浏览器执行链的明确人工验收；该验收不扩展到新首页、协作或整个产品。
 - 自动检查、Agent审阅和用户人工验收分开记录；首页A的选择不等于新实现验收。

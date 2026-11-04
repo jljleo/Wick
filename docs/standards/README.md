@@ -10,7 +10,7 @@
 | [engineering.md](engineering.md) | 类型、结构、接口、错误、依赖、可维护性与变更边界 |
 | [backend.md](backend.md) | 服务、SQLite、迁移、IPC、SDK、worker、资源与安全 |
 | [ui.md](ui.md) | 通用UI设计、层级/布局/样式、组件状态、视觉材料与评审要求 |
-| [前端规范](../frontend-guidelines.md) | HTML/CSS/renderer、组件实现、异步DOM、安全和可访问性 |
+| [前端规范](../frontend-guidelines.md) | React/TypeScript Renderer、Query/Zustand、组件实现、安全和可访问性 |
 | [interaction.md](interaction.md) | 输入、草稿、状态迁移、提交、确认、焦点、恢复和异常行为 |
 | [testing.md](testing.md) | 红绿回归、真实边界、故障矩阵、运行取证、完成门槛 |
 | [collaboration.md](collaboration.md) | 接手、计划、单一写入、独立审阅、交付和中断记录 |

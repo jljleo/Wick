@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const thinkingLevelSchema = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+export type ThinkingLevel = z.infer<typeof thinkingLevelSchema>;
 export const piModelSelectionSchema = z.object({
   provider: z.string().trim().max(160),
   model: z.string().trim().max(200),

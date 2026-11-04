@@ -2,12 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBrowserWorker } from '../src/worker-runtime.ts';
-import { createLocalBrowserExecutor } from '../src/worker-local.ts';
+import { createLocalBrowserExecutor, readDaemonRecord } from '../src/worker-local.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const project = join(root, 'workers/browser');
@@ -55,8 +55,8 @@ print(capture_screenshot())
     assert.ok((await stat(join(workspace, image))).size > 0);
     const canonical = await realpath(workspace);
     const digest = createHash('sha256').update(`${canonical}\0integration`).digest('hex').slice(0, 20);
-    daemonPid = Number(await readFile(join('/tmp', `gw-${digest}`, 'bu.pid'), 'utf8'));
-    assert.ok(Number.isInteger(daemonPid) && daemonPid > 0);
+    daemonPid = (await readDaemonRecord(join('/tmp', `gw-${digest}`)))?.pid;
+    assert.ok(daemonPid);
 
     const active = worker.execute({ executionId, session: 'integration', code: 'import time\ntime.sleep(60)', timeoutMs: 60_000 });
     await new Promise(resolve => setTimeout(resolve, 100));

@@ -1,0 +1,51 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "./base.css";
+
+#root {
+  display: flex;
+  width: 100%;
+  height: 100%;
+}
+
+@theme inline {
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-muted: var(--muted);
+  --color-paper: var(--paper);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-surface: var(--white);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --radius-control: var(--r-sm);
+  --radius-card: var(--r-md);
+}
+
+@layer components {
+  .settings-choice {
+    position: relative;
+  }
+
+  .app-dialog {
+    position: fixed;
+    z-index: 60;
+    inset-inline: 50%;
+    top: 50%;
+    width: min(560px, calc(100vw - 32px));
+    max-height: calc(100vh - 48px);
+    overflow: auto;
+    translate: -50% -50%;
+    padding: 22px 24px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--white);
+    box-shadow: var(--shadow-dialog);
+    color: var(--ink);
+  }
+
+  .page-loading {
+    padding: 24px 32px;
+  }
+}

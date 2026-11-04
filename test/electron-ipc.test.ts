@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,6 +17,7 @@ async function until(predicate: () => boolean | Promise<boolean>) {
 // Production main/Store/Workbench run unchanged. Only Electron OS surfaces and the remote Agent transport are replaced.
 test('production main IPC：工作区任务、配置与用量，保留执行安全边界', async () => {
   const root = await mkdtemp(join(tmpdir(), 'goallead-main-ipc-'));
+  await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   const profile = join(root, 'profile');
   const previousProfile = process.env.GOALLEAD_USER_DATA_DIR;
   delete process.env.GOALLEAD_USER_DATA_DIR;
@@ -58,7 +59,7 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
   const harnessKey = '__goalleadMainIpcHarness';
   Reflect.set(globalThis, harnessKey, { electron, harness });
   const bundle = join(root, 'main.mjs');
-  await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true,
+  await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true, external: ['pino'],
     platform: 'node', format: 'esm', plugins: [{ name: 'os-boundaries', setup(plugin) {
       plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
       plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents:
@@ -238,6 +239,17 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
     assert.equal((await value('usage:get', { taskId: other.id }) as UsageSummary).entries, 0);
     assert.equal((await value('usage:get', { to: '2026-11-02T00:00:00.000Z' }) as UsageSummary).entries, 0);
     assert.equal((await value('usage:get', { model: 'unknown' }) as UsageSummary).entries, 0);
+    await value('diagnostics:renderer', { event: 'renderer.error', errorName: 'TypeError' });
+    await rejected('diagnostics:renderer', { event: 'renderer.error', text: 'private renderer text' }, 'INVALID_INPUT');
+
+    const ipcLogs = (await readFile(join(profile, 'logs', 'main.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const completedCreate = ipcLogs.find(entry => entry.event === 'ipc.end' && entry.channel === 'tasks:create' && entry.ok === true);
+    const failedSend = ipcLogs.find(entry => entry.event === 'ipc.end' && entry.channel === 'tasks:send' && entry.ok === false);
+    const rendererLog = ipcLogs.find(entry => entry.event === 'ipc.end' && entry.channel === 'diagnostics:renderer' && entry.ok === true);
+    assert.ok(completedCreate?.requestId);
+    assert.ok(failedSend?.requestId);
+    assert.equal(failedSend.code, 'GOALLEAD_404');
+    assert.ok(rendererLog?.requestId);
 
     // 发送期间拒绝重入；暂停实际停止，介入后沿用当前任务。
     harness.hold = true;
