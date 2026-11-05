@@ -191,7 +191,7 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
     const updated = await value('definitions:save', { ...definitionInput, id: definition.id, name: '新审阅名' }) as AgentDefinition;
     assert.equal(updated.name, '新审阅名');
     await value('definitions:archive', { id: definition.id, archived: true });
-    assert.ok(!(await snapshot()).agents.some(agent => agent.id === definition.id));
+    assert.ok((await snapshot()).agents.some(agent => agent.id === definition.id && agent.archived), '停用配置保留在快照中以便启用');
     await rejected('definitions:archive', { id: general.id, archived: true }, 'GOALLEAD_409');
     await value('definitions:archive', { id: definition.id, archived: false });
 

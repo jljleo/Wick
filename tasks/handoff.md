@@ -1,5 +1,11 @@
 # 当前接手记录
 
+## R6 两档正式验证与缺陷修复（2026-11-05）
+
+- 在 `fc6e517` 之上，正式 Electron 链测试追加 R6 段：用量页日期范围空结果、Agent/供应商/模型筛选、重置后汇总一致、两档窗口筛选交互；Agents 页新建/编辑/停用/启用配置。沙箱外聚焦 1/1，全量 UI 38/38、Node/Electron 301/301（`work/r6-full-retry-20261105.log`），check/build/diff-check 通过。
+- 发现并修复两个真实缺陷：`src/renderer/pages/AgentsPage.tsx` 保存/停用后未失效 `workspace` 查询缓存；`src/workbench.ts` 快照默认排除已停用配置，导致停用后「启用」按钮消失无法恢复，改为 `definitions({ includeArchived: true })`。`test/electron-ipc.test.ts` 停用断言更新为新口径。
+- 证据 `work/electron-real-screenshot-evidence/1024x720-usage-filter.png` 为主代理自评；受控 faux provider，不代表真实模型或人工验收。R6 勾选项已更新，验证记录见 validation 同名章节。本轮改动尚未提交。
+
 ## BUG-0102 取消时待办残留（2026-11-05）
 
 - 暂停重启测试扩展后的全量为 UI 38/38、Node/Electron 298/299：真实驻留 `human-cancel` 停止后仍有一条待办，日志 `work/real-pause-restart-full-20261105.log`。定位为 SDK 事件先落库、宿主等待登记前被取消的窗口；不是单纯测试等待问题。

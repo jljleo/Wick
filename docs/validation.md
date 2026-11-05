@@ -459,6 +459,13 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 修正后 `npm test` 以正常桌面权限重跑：UI 38/38、Node/Electron 298/298，失败、取消及跳过均为 0（`work/v5-chain-full-retry-20261105.log`）；`npm run check`、`npm run build` 与 `git diff --check` 通过。Huygens 和 Nash 尚未返回可核对的独立审阅报告，不能据此宣称独立审阅或人工验收完成。
 - 该测试覆盖一条截图链、两轮委派问答与一次方案确认，未覆盖所有持续澄清、方案变更与全部 R8 项目。未使用真实模型或账号、未独立审阅或完成用户人工验收。
 
+## 2026-11-05 R6 配置与筛选两档正式验证
+
+- 版本：`fc6e517` 加当前未提交修复与测试扩展。正式 Electron 链测试追加 R6 段：用量页日期范围（空结果）、Agent/供应商/模型筛选、重置后与全量汇总一致、两档窗口（1500×960 与 1024×720）筛选交互；Agents 页新建 specialist 配置、编辑名称与职责、停用后显示「已停用」且已发生用量保留、再启用恢复。
+- 过程中发现并修复两个真实缺陷：`src/renderer/pages/AgentsPage.tsx` 保存/停用后未失效 `workspace` 查询缓存，列表最长 1.5 秒显示旧值；`src/workbench.ts` 工作区快照默认排除已停用配置，导致停用后卡片连同「启用」按钮消失、无法恢复，改为 `definitions({ includeArchived: true })`。
+- 修复后 `npm run check`、`npm run build`、`git diff --check` 通过；沙箱外 `npm test` 为 UI 38/38、Node/Electron 301/301（`work/r6-full-retry-20261105.log`），首次全量 300/301 中 electron-ipc 停用断言按新口径更新后复验通过。聚焦 `node --test test/electron-real-screenshot.test.js` 1/1。
+- 证据截图 `work/electron-real-screenshot-evidence/1024x720-usage-filter.png` 为主代理自评；受控 faux provider 与合成数据，不代表真实模型、供应商账单或用户人工验收。窄窗滚动与键盘全遍历未覆盖。
+
 ## 2026-11-05 隔离目录包 smoke
 
 - 基线 `952e29f` 加当前未提交 BUG-0101 修复；先执行 `npm run build` 与 `npm run package:prepare`，再用 `CSC_IDENTITY_AUTO_DISCOVERY=false ./node_modules/.bin/electron-builder --dir -c.directories.output=work/release-check-20261105` 构建 macOS arm64 未签名 `.app`。构建输出 `work/release-check-build-20261105.log`；没有覆盖 `release/` 既有产物。

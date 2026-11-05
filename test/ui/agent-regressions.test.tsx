@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
@@ -11,7 +12,8 @@ describe('Agent definition model settings', () => {
     const configured = structuredClone(workspace);
     configured.agents[0]!.model = { provider: 'fixture', model: 'one', thinkingLevel: 'high' };
     mockApi.saveAgentDefinition.mockResolvedValue(structuredClone(configured.agents[0]!));
-    const view = render(<AgentsPage workspace={configured} agentState={agentState} agentLoading={false} agentError={null} />);
+    const queryClient = new QueryClient();
+    const view = render(<QueryClientProvider client={queryClient}><AgentsPage workspace={configured} agentState={agentState} agentLoading={false} agentError={null} /></QueryClientProvider>);
 
     await user.click(document.querySelector<HTMLButtonElement>(`[data-definition-edit="${configured.agents[0]!.id}"]`)!);
     const model = document.querySelector<HTMLSelectElement>('#definition-model')!;
@@ -24,7 +26,7 @@ describe('Agent definition model settings', () => {
 
     const cleared = structuredClone(configured);
     cleared.agents[0]!.model = null;
-    view.rerender(<AgentsPage workspace={cleared} agentState={agentState} agentLoading={false} agentError={null} />);
+    view.rerender(<QueryClientProvider client={queryClient}><AgentsPage workspace={cleared} agentState={agentState} agentLoading={false} agentError={null} /></QueryClientProvider>);
     await user.click(document.querySelector<HTMLButtonElement>(`[data-definition-edit="${cleared.agents[0]!.id}"]`)!);
     expect(document.querySelector<HTMLSelectElement>('#definition-model')).toHaveValue('');
   });

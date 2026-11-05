@@ -40,7 +40,7 @@ export class Workbench {
   list(){return this.#store.list().map(project=>({...project,busy:this.projectBusy(project.id)}));}
   workspace(): WorkspaceSnapshot {
     return { projects: this.list(), tasks: this.#store.workspace.tasks().map(task => taskSummary(this.#store, task.id)),
-      agents: this.#store.workspace.definitions(), skills: listAgentSkills(), busy: this.#hasExecuting() };
+      agents: this.#store.workspace.definitions({ includeArchived: true }), skills: listAgentSkills(), busy: this.#hasExecuting() };
   }
   getTask(taskId: string) { return taskDetail(this.#store, taskId); }
   createTask(input: { projectId: ProjectId; title: string; model?: PiModelSelection }) {

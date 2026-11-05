@@ -1,5 +1,6 @@
 import { Plus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import type { AgentState, ThinkingLevel } from '../../pi-contract.ts';
 import type { AgentDefinition, AgentDefinitionInput, SkillId, ToolId, WorkspaceSnapshot } from '../../workspace-contract.ts';
 import { NativeDialog } from '../components/native-dialog.tsx';
@@ -47,6 +48,7 @@ function AgentDefinitionDialog({ agent, agentState, workspace, open, onOpenChang
   onOpenChange: (open: boolean) => void;
 }) {
   const notify = useShell(state => state.notify);
+  const queryClient = useQueryClient();
   const [form, setForm] = useState<Form>(() => blankForm(agent ?? undefined));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -85,6 +87,7 @@ function AgentDefinitionDialog({ agent, agentState, workspace, open, onOpenChang
     };
     try {
       await api.saveAgentDefinition(input);
+      await queryClient.invalidateQueries({ queryKey: ['workspace'] });
       onOpenChange(false);
       notify(agent ? 'Agent 配置已保存。' : 'Agent 已创建。');
     } catch (cause) {
@@ -162,6 +165,7 @@ export function AgentsPage({ workspace, agentState, agentLoading, agentError }: 
   agentError: Error | null;
 }) {
   const notify = useShell(state => state.notify);
+  const queryClient = useQueryClient();
   const [editing, setEditing] = useState<AgentDefinition | null | undefined>(undefined);
   const [open, setOpen] = useState(false);
 
@@ -190,6 +194,7 @@ export function AgentsPage({ workspace, agentState, agentLoading, agentError }: 
                 {agent.builtin ? null : <button className="button" type="button" data-definition-archive={agent.id} onClick={async () => {
                   try {
                     await api.archiveAgentDefinition({ id: agent.id, archived: !agent.archived });
+                    await queryClient.invalidateQueries({ queryKey: ['workspace'] });
                   } catch (error) {
                     notify(error instanceof Error ? error.message : '更新 Agent 状态失败。');
                   }
