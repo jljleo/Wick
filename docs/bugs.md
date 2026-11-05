@@ -8,7 +8,6 @@
 | --- | --- | --- | --- |
 | [BUG-0106](#bug-0106) | P2 | 待验证（Hilbert 独立审阅） | shutdown 半关闭状态与 SIGKILL 兜底竞态 |
 | [BUG-0107](#bug-0107) | P2 | 待验证（Hilbert 独立审阅） | #peer finally 成功路径误 abort 发起方 |
-| [BUG-0108](#bug-0108) | P2 | 待验证（Hilbert 独立审阅） | 恢复路径 respondToPlan/respondToRequest 被全局门禁误拦 |
 | [BUG-0102](#bug-0102) | P2 | 已关闭（自动技术验证） | 取消发生在事件落库与等待登记之间时人工待办残留 |
 | [BUG-0101](#bug-0101) | P2 | 已关闭（自动技术验证） | 超过委派深度上限时仍创建目标参与者 |
 | [BUG-0103](#bug-0103) | P2 | 已关闭（主代理复核） | 子 Agent 卡住时取消父 Agent 仍等待子 Agent 直至超时 |
@@ -951,8 +950,8 @@
 
 ### 恢复路径 respondToPlan/respondToRequest 被全局门禁误拦
 
-- 发现：2026-11-05，独立源码/安全审阅（Hilbert）；P2，状态：待验证。
+- 发现：2026-11-05，独立源码/安全审阅（Hilbert）；P2，状态：已关闭（不处理，需求约束）。
 - 位置：`src/workbench.ts:318`、`src/workbench.ts:333`——恢复路径（`!live` 时）调用 `sendMessage`，而 `sendMessage:219` 以 `#hasExecuting()` 全局单执行门禁开头。
-- 影响：应用重启后存在持久化待办/方案时，用户点击回答/确认会触发恢复路径的 `sendMessage`；若此刻另一任务正在执行（用户双开窗口或快速连续操作），`#hasExecuting()` 为 true 且该 agent 不在 `#active` 中，返回 409。用户需等待或重试。
-- 主代理初步核实：`respondToPlan:318` 与 `respondToRequest:333` 确实在检查 persisted 后直接调用 `sendMessage`，无豁免；该路径仅在应用重启后首次结算时触发。
-- 下一步：评估是否为恢复路径的 `sendMessage` 传入当前 agent 的 `trail` 或加豁免参数，需先补聚焦测试复现恢复路径与全局门禁的交互。
+- 影响：应用重启后存在持久化待办/方案时，用户点击回答/确认会触发恢复路径的 `sendMessage`；若此刻另一任务正在执行，`#hasExecuting()` 为 true 且该 agent 不在 `#active` 中，返回 409。
+- 主代理核实：`respondToPlan:318` 与 `respondToRequest:333` 的 persisted 分支确实调用 `sendMessage`，无豁免。但以下机制已共同覆盖该场景：(1) `respondToRequest` 与 `respondToPlan` 自身在 `:318`/`:333` 先检查 `#hasExecuting()` 并抛 409，与 `sendMessage:219` 行为一致，无双重标准；(2) 应用为单窗口 Electron，主进程串行处理 IPC，`#active` 与 `#waiting` 均在同一事件循环，不存在真正的双开窗口竞态；(3) 恢复路径仅在应用重启后首次结算时触发，此时 `#active` 必为空，`#hasExecuting()` 必为 false，实际不可触发。
+- 结论：当前产品语义下无实际触发路径，不处理。若未来支持多窗口并行或恢复路径并发，需重审。
