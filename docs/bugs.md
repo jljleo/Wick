@@ -6,6 +6,9 @@
 
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
+| [BUG-0106](#bug-0106) | P2 | 待验证（Hilbert 独立审阅） | shutdown 半关闭状态与 SIGKILL 兜底竞态 |
+| [BUG-0107](#bug-0107) | P2 | 待验证（Hilbert 独立审阅） | #peer finally 成功路径误 abort 发起方 |
+| [BUG-0108](#bug-0108) | P2 | 待验证（Hilbert 独立审阅） | 恢复路径 respondToPlan/respondToRequest 被全局门禁误拦 |
 | [BUG-0102](#bug-0102) | P2 | 已关闭（自动技术验证） | 取消发生在事件落库与等待登记之间时人工待办残留 |
 | [BUG-0101](#bug-0101) | P2 | 已关闭（自动技术验证） | 超过委派深度上限时仍创建目标参与者 |
 | [BUG-0103](#bug-0103) | P2 | 已关闭（主代理复核） | 子 Agent 卡住时取消父 Agent 仍等待子 Agent 直至超时 |
@@ -924,3 +927,32 @@
 - 原因与修复：`src/electron/main.ts` 仅在未打包时接受无凭据的本机 HTTP 开发地址；加载该地址，IPC 与导航共用当前来源校验，保留窗口/mainFrame 身份检查。生产仍使用 goallead 资源并忽略开发环境变量。
 - 修复引用：工作区，未提交。
 - 验证：新增窗口加载回归先实际复现错误 URL，修复后通过；覆盖 localhost/IPv4/IPv6、错误主机/端口、外部来源、子 frame/发送者、配置凭据拒绝及打包隔离。真实 Electron + Vite 收到 47 个请求，生产 IPC 查询成功，内存变换 React 组件后热更新生效且 performance.timeOrigin 和页面哨兵保持，未修改 Renderer 文件。最终 `.app` 注入无服务开发地址仍通过生产加载 smoke。详见 [验证记录](validation.md#2026-11-04-三项入口修复bug-00980100)。未执行用户人工验收。
+
+## BUG-0106
+
+### shutdown 半关闭状态与 SIGKILL 兜底竞态
+
+- 发现：2026-11-05，独立源码/安全审阅（Hilbert）；P2，状态：待验证。
+- 位置：`src/workbench.ts:433-439`（`shutdown()` 失败时复位 `#shuttingDown=false`）；`src/resident-process.ts:66-81`（`close()` 20s 超时只 reject 不补发 `channel.kill()`）；`src/pi-host.ts:232`（`shutdown()` 只调一次 `kill()` 不等退出）。
+- 影响：`close()` 因 worker 未确认退出而 reject 时，`shutdown()` 复位 `#shuttingDown` 并 throw；`main.ts` catch 分支恢复 `ready=true`，形成部分 Agent 已标 closing、部分仍存活的半关闭状态。同时 `close()` 超时分支不补发 SIGKILL，`forceTimer` 可能已清，孤儿 worker 可无限存活并永久阻塞 `#unconfirmed()`。
+- 主代理初步核实：`close()` 20s 超时确无二次 kill；`PiHost.shutdown()` 确为 `for (const channel of this.#children) channel.kill()` 同步循环不等退出。`shutdown()` 复位 `#shuttingDown` 与既有 BUG-0056 测试（退出失败须及时返回、可重试）存在张力，需一并考虑。
+- 下一步：先补真实 Electron 故障注入复现，再决定修复面；不与 BUG-0056 的"及时返回"语义冲突。
+
+## BUG-0107
+
+### #peer finally 成功路径误 abort 发起方
+
+- 发现：2026-11-05，独立源码/安全审阅（Hilbert）；P2，状态：待验证。
+- 位置：`src/workbench.ts:296`——`#peer` 的 `finally` 中 `if (this.#hasExecuting()) this.#active.get(agentId)?.controller.abort()`。
+- 影响：当前产品为受控串行委派，父 Agent 在 `#suspended` 中不计入 `#hasExecuting()`，子 Agent 是唯一的非挂起执行者；子成功返回后 `#hasExecuting()` 为 false，不会误 abort。审阅假设的"Manager 并行派发多个子 agent"场景不在当前需求范围（`peerActionSchema` 中 `create`/`request` 直接 409，多分支并行不存在）。故当前代码无实际触发路径。
+- 状态说明：按当前产品语义核实为不处理（需求约束），保留条目供后续若支持并行协作时重审。
+
+## BUG-0108
+
+### 恢复路径 respondToPlan/respondToRequest 被全局门禁误拦
+
+- 发现：2026-11-05，独立源码/安全审阅（Hilbert）；P2，状态：待验证。
+- 位置：`src/workbench.ts:318`、`src/workbench.ts:333`——恢复路径（`!live` 时）调用 `sendMessage`，而 `sendMessage:219` 以 `#hasExecuting()` 全局单执行门禁开头。
+- 影响：应用重启后存在持久化待办/方案时，用户点击回答/确认会触发恢复路径的 `sendMessage`；若此刻另一任务正在执行（用户双开窗口或快速连续操作），`#hasExecuting()` 为 true 且该 agent 不在 `#active` 中，返回 409。用户需等待或重试。
+- 主代理初步核实：`respondToPlan:318` 与 `respondToRequest:333` 确实在检查 persisted 后直接调用 `sendMessage`，无豁免；该路径仅在应用重启后首次结算时触发。
+- 下一步：评估是否为恢复路径的 `sendMessage` 传入当前 agent 的 `trail` 或加豁免参数，需先补聚焦测试复现恢复路径与全局门禁的交互。
