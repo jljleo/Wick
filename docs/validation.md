@@ -488,6 +488,12 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 后续扩展同一链：选择保持暂停并正常关闭隔离应用，重启后确认仍暂停、原两条 run 已取消且未新增 run，再经页面介入继续。首次扩展因重启后目录刷新尚未完成，提交返回“请先完成设置或认证”；补充等待配置锁解除后聚焦 1/1。原 299/299 全量结果早于本扩展，不作为扩展后的全量证据；重启为正常退出，不代替崩溃恢复验证。
 - 新增崩溃恢复场景：同一正式 Electron 应用在父子 run 运行时 SIGKILL 宿主，重启后确认两条 run 为 interrupted、无自动续跑、待办清除，再经页面群聊发送恢复执行，核对新父子 run 运行。沙箱外聚焦 1/1；与暂停链同文件最终 2/2。首次发送因 faux provider 只识别受控触发文本而 failed，修正后通过。崩溃恢复不替代正常关闭语义。
 
+## 2026-11-05 R8 发布链 DMG 重建
+
+- 版本：`2ee016c` 工作区。含 BUG-0101/0102 修复、R6 配置/筛选修复、崩溃恢复场景的当前源码。先 `npm run build`、`npm run package:prepare`，再以 `CSC_IDENTITY_AUTO_DISCOVERY=false ./node_modules/.bin/electron-builder --mac dmg -c.directories.output=work/dmg-r8-20261105` 构建未签名 arm64 DMG；构建日志 `work/dmg-r8-build-20261105.log`。
+- `hdiutil verify` 校验和有效（305 MB）。只读挂载镜像内 `GoalLead.app` 以隔离 Profile 运行 `npm run package:smoke` 通过，覆盖随包 Python/Chromium 与正式 Renderer/Preload/Pi Worker 入口；随后卸载。未覆盖 `release/` 旧产物。
+- 边界：未签名/公证、未验证拖入 Applications、Gatekeeper、自动更新、Windows 或用户人工验收；该 smoke 不执行业务场景。
+
 ## 2026-11-05 BUG-0102 取消待办结算（进行中）
 
 - 基线 `952e29f` 加未提交修复及测试。暂停重启扩展后全量 UI 38/38、Node/Electron 298/299，真实驻留 `human-cancel` 在取消后仍有待办（`work/real-pause-restart-full-20261105.log`）。受控 runtime 经真实 Workbench/SQLite 固定事件落库先于等待登记的窗口，原实现 RED；同一回归扩展覆盖人工请求、方案以及取消后迟到事件。
