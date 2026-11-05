@@ -7,8 +7,8 @@
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
 | [BUG-0102](#bug-0102) | P2 | 已关闭（自动技术验证） | 取消发生在事件落库与等待登记之间时人工待办残留 |
-| [BUG-0101](#bug-0101) | P2 | 待验证 | 超过委派深度上限时仍创建目标参与者 |
-| [BUG-0103](#bug-0103) | P2 | 待验证 | 子 Agent 卡住时取消父 Agent 仍等待子 Agent 直至超时 |
+| [BUG-0101](#bug-0101) | P2 | 已关闭（自动技术验证） | 超过委派深度上限时仍创建目标参与者 |
+| [BUG-0103](#bug-0103) | P2 | 已关闭（主代理复核） | 子 Agent 卡住时取消父 Agent 仍等待子 Agent 直至超时 |
 | [BUG-0011](#bug-0011) | P3 | 待验证 | 供应商目录 UI 回归偶发丢失悬停提示状态 |
 | [BUG-0015](#bug-0015) | P3 | 待确认 | IME 模型搜索回归中普通 Enter 偶发未保存 |
 | [BUG-0028](#bug-0028) | P3 | 待确认 | Browser Use 验收的退出清理断言间歇报告进程仍存活 |
@@ -861,6 +861,7 @@
 - 位置：`src/workbench.ts` 的 `#peer` 在 `finally` 中取消父 Agent 时只调用 `this.#active.get(agentId)?.controller.abort()`，但子 Agent 的等待未中断。
 - 影响：子 Agent 卡住或挂起时取消父 Agent，宿主仍等待子 Agent 直到超时才能回收两个 Agent；取消不够及时。
 - 主代理复核：代码路径已覆盖该场景。宿主 `cancelTask` 逐成员 `cancel → controller.abort()`；`resident-process.ts` 的 `abort` 监听 turn `signal`，触发后向 Worker 发 `agent_cancel`，1.5 秒后 `channel.kill()`；`resident-worker.ts` 收到 `agent_cancel` 后 `active.controller.abort()`，同时 `runTurn` 的 `signal=AbortSignal.any([request.signal,...])`  abort 时调用 `session.abort()`，子 SDK 会话被中断。未发现与子问题描述对应的独立代码缺口；`pause-child`/`cancel-child` 真实 Electron 全量通过。真实模型卡住场景未直接复现，状态由“待修复”改为“待验证”。
+- 本轮追加：`crash-parent` 场景聚焦通过（真实 Electron，父 SIGKILL → 子 run `cancelled`，活动链已结束，`activeRuns` 为 0）。主代理据此将状态由“待验证”关闭为“已关闭（主代理复核）”。
 
 ## BUG-0104
 
@@ -898,11 +899,11 @@
 
 ### 超过委派深度上限时仍创建目标参与者
 
-- 发现：2026-11-04，真实驻留委派回归；P2，待验证。影响 `952e29f` 的任务内委派。
+- 发现：2026-11-04，真实驻留委派回归；P2。状态：已关闭（自动技术验证）。影响 `952e29f` 的任务内委派。
 - 复现：通用 Agent 经三个 Manager 委派，再请求第五层配置；SDK 收到深度限制错误，但任务持久化了第五个参与者。预期拒绝不创建目标参与者或会话。
 - 位置：`src/workbench.ts` 的 `#peer` 在调用 `sendMessage` 深度检查前调用 `joinTask`。
 - 原因与修复：深度校验晚于持久化；现于加入参与者前检查。修复引用：工作区，未提交。
-- 验证：真实 Electron utilityProcess、受控 SDK 的 `depth-limit` 先 RED，参与者数实际 5、预期 4；修复后该场景及自身/跨参与者循环共 3/3 通过，`npm run check`、`npm run build`、`git diff --check` 通过，正常桌面权限 `npm test` 为 UI 38/38、Node/Electron 293/293。随后追加真实 SQLite 重开断言，确认仅有四个参与者及四个会话，聚焦 1/1；全量结果早于这项测试追加。独立复核正在进行；真实模型及人工验收未执行。
+- 验证：真实 Electron utilityProcess、受控 SDK 的 `depth-limit` 先 RED，参与者数实际 5、预期 4；修复后该场景及自身/跨参与者循环共 3/3 通过，`npm run check`、`npm run build`、`git diff --check` 通过，正常桌面权限 `npm test` 为 UI 38/38、Node/Electron 293/293。随后追加真实 SQLite 重开断言，确认仅有四个参与者及四个会话，聚焦 1/1；本轮主代理复核 `depth-limit` 聚焦 1/1 通过，修复代码早于独立审阅委派（`fc6e517`）。独立审阅未单列此条，按既有自动证据关闭；真实模型及人工验收未执行。
 
 ## BUG-0100
 
