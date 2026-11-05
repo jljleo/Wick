@@ -7,7 +7,6 @@
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
 | [BUG-0106](#bug-0106) | P2 | 已关闭（自动技术验证） | shutdown 半关闭状态与 SIGKILL 兜底竞态 |
-| [BUG-0107](#bug-0107) | P2 | 待验证（Hilbert 独立审阅） | #peer finally 成功路径误 abort 发起方 |
 | [BUG-0102](#bug-0102) | P2 | 已关闭（自动技术验证） | 取消发生在事件落库与等待登记之间时人工待办残留 |
 | [BUG-0101](#bug-0101) | P2 | 已关闭（自动技术验证） | 超过委派深度上限时仍创建目标参与者 |
 | [BUG-0103](#bug-0103) | P2 | 已关闭（主代理复核） | 子 Agent 卡住时取消父 Agent 仍等待子 Agent 直至超时 |
@@ -943,7 +942,7 @@
 
 ### #peer finally 成功路径误 abort 发起方
 
-- 发现：2026-11-05，独立源码/安全审阅（Hilbert）；P2，状态：待验证。
+- 发现：2026-11-05，独立源码/安全审阅（Hilbert）；P2，状态：已关闭（不处理，需求约束）。
 - 位置：`src/workbench.ts:296`——`#peer` 的 `finally` 中 `if (this.#hasExecuting()) this.#active.get(agentId)?.controller.abort()`。
 - 影响：当前产品为受控串行委派，父 Agent 在 `#suspended` 中不计入 `#hasExecuting()`，子 Agent 是唯一的非挂起执行者；子成功返回后 `#hasExecuting()` 为 false，不会误 abort。审阅假设的"Manager 并行派发多个子 agent"场景不在当前需求范围（`peerActionSchema` 中 `create`/`request` 直接 409，多分支并行不存在）。故当前代码无实际触发路径。
 - 状态说明：按当前产品语义核实为不处理（需求约束），保留条目供后续若支持并行协作时重审。
