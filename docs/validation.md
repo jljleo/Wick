@@ -466,6 +466,13 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 修复后 `npm run check`、`npm run build`、`git diff --check` 通过；沙箱外 `npm test` 为 UI 38/38、Node/Electron 301/301（`work/r6-full-retry-20261105.log`），首次全量 300/301 中 electron-ipc 停用断言按新口径更新后复验通过。聚焦 `node --test test/electron-real-screenshot.test.js` 1/1。
 - 证据截图 `work/electron-real-screenshot-evidence/1024x720-usage-filter.png` 为主代理自评；受控 faux provider 与合成数据，不代表真实模型、供应商账单或用户人工验收。窄窗滚动与键盘全遍历未覆盖。
 
+## 2026-11-05 R7 文档与代码逐节比对
+
+- 版本：`a52519f` 工作区。只读核对，未改源码。旧入口检索：`rg "from '.*web/|src/web"` 于 src/test/scripts/workers 无匹配；旧 fixture 名（`group-workspace-ui.test`、`task-workspace-ui.mjs`）无活动引用。相对链接核验：docs、PRODUCT、README、tasks 的 Markdown 链接目标文件全部存在。
+- 规格与代码一致性：截图登记（realpath 目录包含、拒绝符号链接逃逸、PNG 魔数、单张 10 MiB、事件归属，`src/workbench.ts:144-152`）；委派门禁（delegate 工具权限、specialist 拒委派、自委派/循环 409、深度 ≤4，`src/workbench.ts:276-281`）；停用配置 joinTask 409 且启用保留（`src/workspace-store.ts:103,140`）；R6 快照含已停用项（`src/workbench.ts:43`）。全部与 [组工作区规格](group-workspace-spec.md) 逐条一致。
+- worker/Pi 规格陈旧状态：`pi-browser-runtime-spec.md` 的截图读取、任务卡片与消息归属已指向任务工作区规格与 2026-11-05 受控轨迹；同一 Chromium 实时预览仍为 Task 12–15 未实施。历史验证数字保留为阶段快照口径，未改写为当前结果。
+- 结论：R7 勾选。边界：比对基于当前工作区源码与文档，不代表独立审阅或用户人工验收；历史 Bug 定位保留旧文件名。
+
 ## 2026-11-05 隔离目录包 smoke
 
 - 基线 `952e29f` 加当前未提交 BUG-0101 修复；先执行 `npm run build` 与 `npm run package:prepare`，再用 `CSC_IDENTITY_AUTO_DISCOVERY=false ./node_modules/.bin/electron-builder --dir -c.directories.output=work/release-check-20261105` 构建 macOS arm64 未签名 `.app`。构建输出 `work/release-check-build-20261105.log`；没有覆盖 `release/` 既有产物。
