@@ -1,6 +1,7 @@
 {
   "name": "goallead",
   "version": "0.1.0",
+  "author": "GoalLead",
   "private": true,
   "main": "dist/electron/main.mjs",
   "type": "module",
