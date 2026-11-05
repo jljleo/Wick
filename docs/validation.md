@@ -523,6 +523,7 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - DMG 发布链复核（HEAD `22407f0`，工作区干净）：`npm run package:mac` 重建未签名 arm64 DMG 至 `release/GoalLead-0.1.0-arm64.dmg`（含 BUG-0102/0104/0105 修复）；`hdiutil verify` 校验有效；只读挂载后镜像内 `GoalLead.app` 通过隔离 Profile 的 `package:smoke`（产物内 Python/Chromium 入口、模型目录、窗口加载均正常），随后卸载。未覆盖 Applications 安装、Gatekeeper、签名/公证/自动更新，也不代表人工验收。
 - 开发入口启动复核（HEAD `6826898`，工作区干净）：以 `GOALLEAD_USER_DATA_DIR=/tmp/goallead-final-smoke` 隔离 Profile 运行 `npx electron .`，主进程正常创建 Profile、`data/goallead.sqlite` 与 `data/pi` 后退出，无错误日志。补齐非打包场景下当前 HEAD 的直接可运行证据；该验证不替代人工操作验收。
 - BUG-0106 修复验证（HEAD `44c235d`）：`src/resident-process.ts:81` 20s 超时分支补发 `channel.kill()` 再 reject；`src/pi-host.ts:232` `shutdown()` 等待所有 channel 退出（5s 有界），超时再补发一次 kill。聚焦回归（Vitest 38/38 + Node/Electron 74/74，含真实 Electron 驻留生命周期 21 项、BUG-0056 退出失败重试、ready 前启动停止、崩溃恢复）全通过，`tsc --noEmit` 通过。BUG-0106 关闭为已关闭（自动技术验证）。
+- 含 BUG-0106 修复的完整串行全量复核（HEAD `7651c45`，工作区干净）：`npm run test:ui` 38/38；`node --test --test-concurrency=1 test/*.test.ts test/*.test.js` 303/303 全通过，失败/跳过/取消为 0。BUG-0106 修复未引入回归。
 
 ## 2026-11-04 三项入口修复（BUG-0098～0100）
 
