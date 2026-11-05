@@ -521,6 +521,7 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 发布产物链复核（HEAD `966f6bf`，含 BUG-0102/0104/0105）：`npm run package:dir` 重新构建未签名 `release/mac-arm64/GoalLead.app`（build/prepare/electron-builder 全部成功），`npm run package:smoke` 以隔离 Profile 通过。早于这三处修复的旧 DMG（`work/bug-0102-dmg-20261105/`）不代表当前版本；本轮未重建 DMG、未做签名/公证/安装验证。
 - 人工验收演示复核（HEAD `a45878d`，工作区干净）：`npm run accept:browser -- --auto` 六步全通过（产物 `work/browser-acceptance/run-yRlCNH/`），真实本地 Browser Use 执行链下页面输入/会话继续/取消/恢复/缺环境/退出清理均符合预期，报告自动自检通过并标“人工验收：待验收”。主代理目视核对 01-input.png（`changed`）与 03-resume.png（`resumed`）截图与断言一致。该自检不能替代人工验收。
 - DMG 发布链复核（HEAD `22407f0`，工作区干净）：`npm run package:mac` 重建未签名 arm64 DMG 至 `release/GoalLead-0.1.0-arm64.dmg`（含 BUG-0102/0104/0105 修复）；`hdiutil verify` 校验有效；只读挂载后镜像内 `GoalLead.app` 通过隔离 Profile 的 `package:smoke`（产物内 Python/Chromium 入口、模型目录、窗口加载均正常），随后卸载。未覆盖 Applications 安装、Gatekeeper、签名/公证/自动更新，也不代表人工验收。
+- 开发入口启动复核（HEAD `6826898`，工作区干净）：以 `GOALLEAD_USER_DATA_DIR=/tmp/goallead-final-smoke` 隔离 Profile 运行 `npx electron .`，主进程正常创建 Profile、`data/goallead.sqlite` 与 `data/pi` 后退出，无错误日志。补齐非打包场景下当前 HEAD 的直接可运行证据；该验证不替代人工操作验收。
 
 ## 2026-11-04 三项入口修复（BUG-0098～0100）
 
