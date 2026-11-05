@@ -242,8 +242,11 @@ export class Workbench {
     }).catch(error=>{
       this.#store.agents.finishTurn(input.id,input.agentId,turn.id,signal.aborted?'cancelled':'failed',null,signal.aborted?'本次请求已停止或超时。':failure(error));throw error;
     }).finally(()=>{
-      pause();trail.signal?.removeEventListener('abort',abort);controller.abort();this.#active.delete(input.agentId);this.#suspended.delete(input.agentId);
-      if(this.#residents.get(input.agentId)===entry&&!entry.closing)this.#idle(input.id,input.agentId,entry);
+      try { if(signal.aborted)this.#cancelPending(input.id,input.agentId,turn.id); }
+      finally {
+        pause();trail.signal?.removeEventListener('abort',abort);controller.abort();this.#active.delete(input.agentId);this.#suspended.delete(input.agentId);
+        if(this.#residents.get(input.agentId)===entry&&!entry.closing)this.#idle(input.id,input.agentId,entry);
+      }
     });
     const done=result.then(()=>{},()=>{});this.#active.set(input.agentId,{controller,result,done,runId:turn.id});return turn;
   }
@@ -275,6 +278,7 @@ export class Workbench {
         throw new UserError('当前参与者没有委派权限。', 403);
       const definition = this.#store.workspace.definition(action.definitionId);
       if (definition.id === member.definitionId) throw new UserError('不能委派给自己或形成循环。', 409);
+      if (trail.agents.length >= 4) throw new UserError('协作请求形成循环等待或超过 4 层。', 409);
       const target = this.#store.workspace.joinTask(member.taskId, definition, definition.model ?? this.#settings().agent);
       if (trail.agents.includes(target.session.id)) throw new UserError('协作请求形成循环等待。', 409);
       this.#suspended.add(agentId); trail.pause?.();
@@ -368,6 +372,14 @@ export class Workbench {
         else this.#store.agents.event(waiting.projectId,agentId,waiting.runId,{kind:'status',text:'人工请求已取消',exitCode:null,
           interaction:{requestId:waiting.request.requestId,phase:'cancelled',request:waiting.request,answer:null,reason:error.message}});
       } finally { waiting.reject(error); }
+    }
+  }
+  #cancelPending(id:ProjectId,agentId:string,runId:string){
+    for(const event of this.#store.agents.pending(id)){
+      if(event.agentId!==agentId||event.runId!==runId)continue;
+      if(event.plan)this.#store.agents.event(id,agentId,runId,{kind:'status',text:'方案等待已取消',exitCode:null,plan:{...event.plan,phase:'rejected'}});
+      else if(event.interaction)this.#store.agents.event(id,agentId,runId,{kind:'status',text:'人工请求已取消',exitCode:null,
+        interaction:{...event.interaction,phase:'cancelled',answer:null,reason:'本次请求已停止。'}});
     }
   }
   cancel(id:ProjectId,agentId:string){this.#store.agents.get(id,agentId);const active=this.#active.get(agentId);

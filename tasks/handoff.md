@@ -1,5 +1,81 @@
 # 当前接手记录
 
+## BUG-0102 取消时待办残留（2026-11-05）
+
+- 暂停重启测试扩展后的全量为 UI 38/38、Node/Electron 298/299：真实驻留 `human-cancel` 停止后仍有一条待办，日志 `work/real-pause-restart-full-20261105.log`。定位为 SDK 事件先落库、宿主等待登记前被取消的窗口；不是单纯测试等待问题。
+- 真实 Workbench/SQLite 受控 runtime 建立确定性 RED，工作区修复在中止 run 结束时结算其未关闭人工请求/方案，覆盖取消后迟到事件。宿主 20/20、真实驻留人工等待/取消 2/2、`npm run check`、`npm run build`、`git diff --check` 通过；当前全量复验结果另记。详情与状态只维护在 [BUG-0102](../docs/bugs.md#bug-0102)。
+- 修复后的正常桌面权限 `npm test` 为 UI 38/38、Node/Electron 300/300，日志 `work/bug-0102-full-20261105.log`；先前隔离 `.app`/DMG 构建早于该生产代码修复，不能代表当前版本。
+- 进一步给取消回归加入同一会话历史运行的未结算请求，验证请求/方案及迟到事件四种组合下历史请求不被取消；聚焦 1/1、类型和差异检查通过。此断言在上述全量之后加入，当前全量复验结果另记。
+- 最新含历史待办隔离断言的全量 UI 38/38、Node/Electron 300/300，日志 `work/bug-0102-isolation-full-20261105.log`；审阅仍待返回。
+- 新增真实驻留 `human-cancel-event` 故障注入：真实 SDK 请求事件刚被宿主落库且工作区仍忙时，在消息回调内取消；检查父子 run 均取消、待办清除。正常桌面权限聚焦 1/1，类型及差异检查通过；扩展后全量结果另记。
+- 含上述跨进程注入的最新全量 UI 38/38、Node/Electron 301/301，日志 `work/bug-0102-ipc-full-20261105.log`。下一步接收独立审阅；修复后重新生成的发布包仍待验证。
+- 修复后的未签名 arm64 DMG 已在 `work/bug-0102-dmg-20261105/` 重建并校验有效；只读挂载镜像内应用通过隔离 `package:smoke` 后已卸载。未覆盖 `release/`，不代表签名、公证、安装或人工验收；该 smoke 不单独执行取消场景。
+- James 正独立只读审阅新修复；Huygens、Nash、Popper 和 Pasteur 尚无可核对结果。所有修复与测试尚未提交；运行中的全量或审阅需先接收真实结果，不能按超时记完成。
+
+## 最新接续（2026-11-05）
+
+- 基线 `952e29f` 加当前未提交修复、测试及文档；正式 Electron 同链测试追加模拟 v5 数据库升级，验证旧会话和历史问答保留后完成截图、委派、用量及正常重启，沙箱外聚焦 1/1，日志 `work/v5-chain-20261105.log`。数据和模型均为受控样本，不代表用户库或真实账号验收。
+- 最新 `npm run check`、`npm run build`、`git diff --check` 通过。Huygens、Nash 的独立审阅等待未返回，不计为审阅通过；BUG-0101 和当前变更尚未提交。
+- 最新全量首次为 UI 38/38、Node/Electron 297/298，`human-budget` 因待办事件已落库但工作区仍忙而回答收到 409（`work/v5-chain-full-20261105.log`）。测试现等待正式工作区 `busy` 解除再回答，聚焦 1/1；全量复验结果另记，不抹去首次失败。
+- 上述测试修正后，以正常桌面权限重跑 `npm test`：UI 38/38、Node/Electron 298/298，失败、取消及跳过均为 0，日志 `work/v5-chain-full-retry-20261105.log`。这是自动验证；独立审阅和用户人工验收仍未完成。下一步接收独立审阅，处理发现后选择性审阅并提交；继续 R3–R8 剩余证据与发布验收。
+- 续作已对照正式链测试更新 R5/R8 状态和 Pi 浏览器规格中的过时描述，并把技术栈迁移方案的旧数字标为阶段快照；只记录受控轨迹，未勾选未完成验收。相对文件及目标标题、`git diff --check` 已核对，本次文档调整未重复运行完整测试。Popper 正独立审阅正式截图链，Pasteur 在独立文件补 R6 正式应用验证；结果需接收并检查实际差异后才能采纳。
+- 当前源码在 `work/release-check-20261105/mac-arm64/GoalLead.app` 重建未签名隔离目录包，`package:smoke` 正常桌面权限通过；未覆盖旧 `release/`，未构建新 DMG、签名或发布。范围见[验证记录](../docs/validation.md#2026-11-05-隔离目录包-smoke)。
+- 随后在 `work/dmg-check-20261105/` 生成当前源码未签名 arm64 DMG，`hdiutil verify` 有效；只读挂载镜像内应用通过隔离 `package:smoke` 后已卸载。未验证 Applications 安装、Gatekeeper、签名/公证和人工验收；没有发布。
+- 新增 `test/electron-real-pause.test.js`：正式 Electron/IPC 与受控 SDK 驻留父子委派后，经 UI 暂停、确认两 run 已取消，再确认本地执行披露并提交介入，验证新 run 成功且历史保留。聚焦 1/1；最新全量 UI 38/38、Node/Electron 299/299（`work/real-pause-full-20261105.log`），类型/差异检查通过。最初测试漏确认披露导致等待窗口关闭超时，已补步骤，详见[验证记录](../docs/validation.md#2026-11-05-正式-electron-暂停与介入)。两档截图已自评；独立审阅、真实模型和用户验收未完成。
+- 上述测试后续增加保持暂停、正常关闭并重启：检查原两条 run 仍取消、任务保持暂停且无自动续跑，然后经页面显式介入。首次扩展因启动目录刷新未完成而返回配置锁错误；补等待锁解除后聚焦 1/1。扩展后的全量结果另记。
+
+## R4 驻留委派测试进行中（2026-11-04）
+
+- 当前基线 `952e29f`；未跟踪 `test/fixtures/pi-agent-faux.ts`、`test/fixtures/resident-delegation-runtime.mjs`、`test/resident-delegation-runtime.test.js` 为未完成的测试工作，不应视为已验收或直接提交。受控 faux provider 代替真实模型，其余路径使用真实 Workbench、PiHost、Electron utilityProcess、驻留 worker、Pi SDK 和隔离 SQLite。
+- 已将挂起条件改为精确匹配子任务输入，并在收到子任务实际挂起的握手后触发取消、关闭或父子进程崩溃；使用测试专用认证避免目录显示未认证。`node --test --test-concurrency=1 test/resident-delegation-runtime.test.js` 默认沙箱内 Electron 四次 SIGABRT，沙箱外最终 5/5 通过。成功场景覆盖父子委派、复用参与者和重开数据库；取消/关闭核对两条 run 均取消，关闭后新 Workbench 的 recover 不启动任何进程；子进程崩溃后 faux 模型区分工具错误和成功结论，父会话报告子任务未完成；父进程崩溃后子 run 取消且无虚假成功总结。测试 worker 改用生产同名 `pi-worker.mjs`，以符合进程恢复的身份校验。
+- 追加应用崩溃场景：在隔离 Electron 宿主的父子 run 都运行时 SIGKILL 宿主，另起宿主读取同一 SQLite 并调用真实 recover；两条 run 转为 interrupted、旧 PID 已确认退出、重复恢复不启动 worker 或新增 run。`node --test --test-concurrency=1 test/resident-delegation-runtime.test.js` 沙箱外最终 6/6；使用受控 faux provider，不证明真实模型或任意操作系统行为。
+- 已移除 faux 对末尾 assistant 消息的特殊返回和无用控制状态；相同模型目录不再重复写入，减少文件观察竞态，最终驻留测试 6/6。独立审阅者 Huygens 正在只读核查测试可靠性与异常清理，结果尚未返回。
+- 新增真实驻留人工等待：子 Agent 经 SDK 工具请求人工输入，另一任务取得执行资格并挂起；忙时回答被拒绝且请求保留，取消另一任务后回答并完成父子汇总。沙箱外完整驻留测试最终 7/7，受控 faux provider 非真实模型。
+- 新增真实驻留调用限额：受控模型经 SDK 连续调用 `list_agents`，检查前八次返回目录、第九次明确返回上限错误。沙箱外完整驻留测试最终 8/8；未覆盖跨参与者共享预算及循环/深度限制。
+- 新增真实驻留自身委派：SDK 调用 `request_agent` 指向通用 Agent 自身时，工具收到明确循环拒绝且没有创建新参与者。沙箱外完整驻留测试最终 9/9；多参与者循环和深度仍未覆盖。
+- 新增真实驻留跨参与者循环：通用 Agent 委派 Manager，后者试图委派回原通用 Agent；宿主返回循环错误，只保留两个参与者和两条 run。沙箱外完整驻留测试最终 10/10；深度和跨参与者共享限额仍未覆盖。
+- 新增真实驻留深度限制：隔离配置四个 Manager，沿实际 SDK 工具依次委派；前四层产生四条成功 run，第五层返回深度限制错误。沙箱外完整驻留测试最终 11/11。
+- 新增跨参与者共享预算：父 Agent 先调用目录并委派 Manager，子 Agent 的前六次目录调用成功、第七次收到全链第九次调用的限制错误。沙箱外完整驻留测试最终 12/12。
+- 基于 `952e29f` 加当前未跟踪测试，`npm run check` 初次发现 faux 的 ESM 扩展名缺失，改为 `.ts` 后通过；沙箱外 `npm test` 为 UI 38/38、Node/Electron 289/289，驻留聚焦 12/12。`npm run build` 及 `git diff --check` 在修正测试专用导入前通过；构建不包含该测试文件。自动测试不等于用户验收。
+- 后续加强测试清理：区分预期 SIGKILL 和测试超时，超时不再冒充崩溃；宿主 shutdown 失败也执行子进程及 worker 文件清理，父测试按本次宿主 PID 清理遗留构建目录。修改后 `npm run check` 和沙箱外驻留聚焦 12/12 通过；上段全量通过早于此测试清理变更，不能宣称是当前最终快照的全量结果。
+- 崩溃前保存本次两个实际 resident PID，恢复后逐个用 `kill(pid, 0)` 确认 ESRCH；不向这些 PID 发送结束信号。修改后沙箱外驻留聚焦 12/12。此前全量通过早于本次测试修改。
+- 测试清理时对仍由本 fixture 持有的 utilityProcess 注册退出监听后结束，并等待退出；5 秒内未退出则报错，最终仍清理生成的 worker 文件。修改后沙箱外驻留聚焦 12/12；尚未故障注入此清理超时分支。
+- 补充 R3 跨层证据：成功委派的真实 SDK 用量包含父子两种 Agent 归因，SQLite 重开后汇总不变；关闭前确认已有用量，关闭后 recover 不重复计数。`node --test --test-name-pattern='success|shutdown' test/resident-delegation-runtime.test.js` 沙箱外 2/2；未覆盖取消、崩溃时所有用量边界。
+- 追加应用崩溃用量：强杀宿主前确认已有 SDK 用量并保存汇总；恢复后条数和各 token 汇总不低于崩溃前，第二次 recover 汇总完全不变。沙箱外驻留聚焦最终 12/12；未证明崩溃发生在 SDK 写入与事件落库间的补录窗口，也未覆盖真实模型。
+- 已补上述补录窗口：测试在真实 worker→宿主通道故意丢弃一条已从 SDK 会话发出的用量事件，另保留至少一条已落库事件；强杀宿主后 recover 精确补回一条及对应各 token 数，再次 recover 不重复计数。隔离 Electron、受控 faux provider，沙箱外驻留聚焦 12/12；这是受控事件丢失注入，不代表真实模型或所有中断时序。
+- 追加验证故障注入的 entry 在恢复前不在 SQLite 中；恢复后读取同一 entry，核对参与会话 ID、原始用量数据和未知 run 归因为 null。`node --test --test-name-pattern='应用崩溃后恢复' test/resident-delegation-runtime.test.js` 沙箱外 1/1；更广测试和独立审阅尚待当前快照复核。
+- 追加取消用量注入：父子委派期间丢弃一条 SDK 用量事件，取消整条链并关闭驻留后 recover 精确补回该条用量，第二次恢复不重复计数。沙箱外驻留测试最终 12/12；真实 provider 和其他取消时序未覆盖。
+- 追加受控模型失败用量：真实驻留 worker 收到 faux SDK 错误响应，run 为 failed；SQLite 用量与实际 SDK 会话 entry 各项一致，关闭后恢复不重计。最初按固定注入 token 断言失败，原因是 faux 流式 provider 重算用量；改为对照实际 SDK 会话后通过。沙箱外驻留聚焦最终 13/13，不代表真实 provider 错误计量。
+- 扩展失败用量故障注入：故意丢弃唯一失败响应的 SDK 用量事件，确认初始账本为空、丢失内容与 SDK 会话一致；关闭并恢复后按各 token 字段精确补录，再次恢复不重复。沙箱外完整驻留聚焦最终 14/14，真实 provider 未覆盖。
+- 当前测试文件快照已重新执行 `npm test`：UI 38/38、Node/Electron 291/291，日志 `work/resident-delegation-full-20261104.log`；`npm run check`、`npm run build`、`git diff --check` 通过。以上不能替代独立审阅或用户人工验收，独立审阅 Huygens 仍未返回。
+- 崩溃测试增加兜底：记录本次 resident 的 PID 与身份 marker，父测试 finally 使用生产 `recoverAgentProcess` 确认退出或只结束身份匹配的进程；无法确认时保留隔离目录并报错。崩溃恢复聚焦 1/1；此前全量结果早于此修改，正常退出测试不证明兜底实际强杀路径，崩溃元数据写入之前的异常仍需复核。
+- 进一步在每个 utilityProcess 的 spawn 回调立即记录本次 PID/marker，所有驻留场景的父测试 finally 均以生产身份校验确认退出；隔离目录在身份无法确认时保留。沙箱外驻留聚焦最终 14/14；spawn 回调前宿主退出、兜底强杀及清理超时尚未故障注入，独立审阅仍待返回。
+- 新增宿主在崩溃元数据生成前退出的故障注入；父测试确认进程日志至少包含目录进程及父子驻留进程，并逐一确认退出。沙箱外完整驻留聚焦 15/15。此场景不证明 spawn 回调前退出或兜底强杀路径。
+- 新增 `browser-screenshot` 聚焦场景：受控 SDK 经真实 resident→Browser Use/Chromium 操作本地合成页面并截图，真实 Workbench 读取登记 PNG、拒绝未登记路径；shutdown 后核对该次 browser daemon PID 已退出。沙箱外 1/1，未经过正式 IPC/Renderer，不代表完整 R5/R8 UI 闭环；其他浏览器进程树未逐一确认。
+- 该真实截图场景追加跨任务拒绝及关闭 resident 后重开 SQLite/Workbench 的相同 PNG 读取，沙箱外聚焦 1/1。正式 IPC 已有另行合成截图测试，但尚未与此真实截图路径接成同一闭环。
+- 真实截图后追加浏览器进程树检查：首次两次 RED，原因是以整个临时目录筛选时将仍运行的 Electron 测试宿主、GPU、网络和 esbuild 一并计入；按实际浏览器 workspace 与 daemon 父子关系筛选后聚焦 1/1，通过 shutdown 确认本次捕获的进程均退出。该筛选沿用 `scripts/browser-processes.ts`，共享系统更新器按既有规则排除；不证明所有平台或关闭竞态均无遗留。
+- 新增 `test/electron-real-screenshot.test.js`：复制当前构建的正式 Main/preload/React 至隔离 app，仅将 Pi worker 的模型 runtime 替换为 faux；预置隔离 SQLite 与任务，经正式 IPC 发送任务，真实 resident/Chromium 截图，正式 preload IPC 取图并在 React 详情展示；未登记路径和跨任务读取被拒绝，核对 1500×960 与 1024×720 窗口及相同图片。沙箱外聚焦 1/1；初始测试因启动自动刷新未完成发送失败，改用窗口启动日志、主进程往返及配置解锁握手后通过。未用真实模型/账号；运行前需先构建 dist。
+- 追加两档真实截图链画面并由主代理查看：`work/electron-real-screenshot-evidence/1500x960.png`、`1024x720.png`。窄窗需滚动到截图区域；合成网页与 faux 模型仅作自评，未执行用户验收或完整键盘/辅助技术检查，未修改生产 UI。
+- 同一正式 Electron app 中追加真实驻留父子委派与人工表单回答：窄窗显示 Research 待办，用户披露确认通过后父子完成，群聊呈现汇总；沙箱外聚焦 1/1，主代理查看 `work/electron-real-screenshot-evidence/1024x720-human-pending.png`。用受控模型，不代表用户验收或完整多轮问答。
+- 上述正式链已扩展为同一子会话两轮澄清：第二轮请求身份不同，旧请求回答经正式 IPC 拒绝且保留当前待办；两轮表单完成后父会话汇总。沙箱外聚焦 1/1；最新全量和人工验收仍待完成。
+- 正式链进一步在第二轮后提交方案：确认前无父汇总，错误版本经 IPC 拒绝且方案保留，实际 React 按钮确认后父子恢复；沙箱外聚焦 1/1。使用受控模型与合成决策，不等于用户产品方案认可。
+- 正式截图、退出 resident、两轮澄清、方案确认与用量查询已合并为同一任务；验证原截图事件保留与三条 run（截图、父、子），跨任务拒绝仍使用独立任务。沙箱外聚焦 1/1；全量、独立审阅与用户人工验收尚待当前版本复核。
+- 正式 app 正常关闭并用同一 Profile 重启后，IPC 确认三条 run、参与者、汇总、用量与截图不变，React 任务页重新加载同一截图；沙箱外聚焦 1/1。未将正常退出等同崩溃恢复。
+- 同一链追加 Research 绑定技能读取与真实 SQLite 用量：正式 IPC 查询任务/Agent/模型归因，逐项比对输入、输出、缓存及总量，并在 React 筛选结果核对显示；沙箱外聚焦 1/1。主代理查看 `work/electron-real-screenshot-evidence/1024x720-usage.png`；数据来自 faux，不是供应商账单或人工验收。
+- 2026-11-05 当前测试快照先构建后全量：`npm run check`、`npm run build`、`git diff --check` 通过；沙箱外 `npm test` 为 UI 38/38、Node/Electron 298/298，含正式截图/问答/技能/用量链，日志 `work/real-chain-full-20261105.log`。独立审阅与用户验收仍未完成。
+- 包含真实本地 Chromium 截图、跨任务隔离、重开与进程树检查的完整驻留聚焦在沙箱外 16/16；该结果仍未包含正式 IPC 与 Renderer 同链闭环。
+- 追加活动委派的 `pauseTask` / `exitTask` 真实驻留测试：均等待父子 run 取消，暂停保留 paused 状态，退出后 PID 均清空且宿主不忙。沙箱外聚焦 2/2；以上全量结果早于本次测试追加。
+- 暂停场景进一步验证普通发送被拒绝、无自动续跑；明确介入后创建新 run 并返回受控回复，原两条取消记录保留。沙箱外 `pause-child` 聚焦 1/1；真实模型和 UI 介入不在此测试范围。
+- 新增真实驻留子 Agent 人工等待期间取消：父子 run 均取消、待办消失，旧 requestId 的迟到回答被拒绝且不创建新 run；连同正常等待/竞争恢复聚焦 2/2。真实账号和 UI 人工交互不在此测试范围。
+- 新增真实驻留人工预算重置：先执行七次目录调用、发起第八次人工请求；有效回答后八次调用成功，第九次被限制。沙箱外 `human-budget` 聚焦 1/1；使用受控 SDK，不代表真实模型主动选择工具的行为。
+- R7 顺手核对当前任务入口：将 R5 已删除的 `group-workspace-ui.test.js` 改为实际 `react-workspace-ui.test.js`，并将 R5/R6 活动范围描述更新为 React；三个验证路径存在、旧活动路径检索无匹配，`git diff --check` 通过。未据此勾选 R5/R6/R7。
+- R7 继续清理架构入口：`docs/architecture.md` 不再把历史测试数字、旧 DMG 和历史审阅描述为当前结果，改指向验证记录与任务状态；架构职责和验收要求不变。
+- 发现 [BUG-0101](../docs/bugs.md#bug-0101)：第五层委派被拒绝前仍持久化目标参与者。真实驻留测试先 RED（5 而非 4）；`src/workbench.ts` 将深度门禁移到加入参与者前后，深度及循环聚焦 3/3、类型检查通过。待全量回归和独立复核，修复未提交。
+- BUG-0101 当前快照 `npm test` 为 UI 38/38、Node/Electron 293/293（日志 `work/bug-0101-full-20261104.log`），构建及差异检查通过；Nash 正对生产修复独立审阅，Huygens 对驻留测试审阅仍未返回。此前工作区全量结果不替代本次复核，尚未提交。
+- BUG-0101 追加真实 SQLite 重开核对：拒绝第五层后参与者及 Agent 会话各保持四个，聚焦 1/1；上述全量测试早于此项断言追加。
+- 当前测试及 BUG-0101 修复快照重跑 `npm test`：UI 38/38、Node/Electron 293/293，日志 `work/bug-0101-final-20261104.log`；`npm run check`、`npm run build`、`git diff --check` 通过。两位独立审阅者仍未返回，人工验收不包含在上述结果内。
+- 下一步：接收并处理独立审阅，继续复核异常情况下清理与 PID 归属；变化后补验并选择性提交。真实账号、用户人工验收仍未完成。
+
 更新时间：2026-11-04（Renderer/工程栈迁移交付快照；每次接手仍须核对Git）。本文件保存接续入口，不是第二份任务状态。维护要求见[协作规范C-005/006](../docs/standards/collaboration.md#c-005-接手记录字段)。
 
 ## 本次提交范围（2026-11-04）

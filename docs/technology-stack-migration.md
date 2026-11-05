@@ -8,7 +8,7 @@
 | 迁移必要性 | 8.5/10（只评价长期收益，不代表实施或验收已经完成） |
 | 参考输入 | 用户提供的《Electron 项目架构与技术选型指南》、当前源码及项目规范 |
 
-本方案既是迁移决策记录，也是当前实现与剩余缺口的对照。生产 Renderer 已切换到 `src/renderer` 的 React 19 + TypeScript，构建由 electron-vite 接管，Tailwind 作为主题与工具层，旧 `web/` 与 `scripts/build.mjs` 已退场。Main 与 Pi Worker 使用 Pino JSONL；Python browser worker 使用同一日志文件输出 `entryPoint`、`event`、`session`、`executionId`、耗时和结果字段。IPC 记录 `requestId`、频道、耗时、结果和错误码，敏感字段统一脱敏；Renderer 的未捕获错误通过固定 `diagnostics:renderer` IPC 上报事件名与 `errorName`，不发送消息正文或堆栈。当前工作区已通过类型检查、生产构建、38 个 Vitest 组件/交互测试（5 个文件）、270 个 Node/Electron 测试，以及 1500×960/1024×720 两档真实 Electron 的 94 个场景；未签名 `.app` 的此前构建与 `package:smoke` 已通过，本轮修复后未重新打包。三份独立审阅及追加复审已覆盖 Renderer、测试覆盖和发布链，空回答、Escape 误关宿主弹窗、设置滚动/快捷键、供应商错误分区、OAuth 重试自动打开、模型菜单 `Shift+Tab`、待确认项目刷新、真实项目选择器和含 `/` 模型 ID 等问题已修复。自动检查通过不等于人工验收；真实模型/账号、VoiceOver、Windows、签名/公证/自动更新和用户人工验收仍未验证。工作区事实以第 2.5、2.6 节和实际命令结果为准，任务状态入口见 [tasks/handoff.md](../tasks/handoff.md)。
+本方案既是迁移决策记录，也是实现与剩余缺口的对照。生产 Renderer 已切换到 `src/renderer` 的 React 19 + TypeScript，构建由 electron-vite 接管，Tailwind 作为主题与工具层，旧 `web/` 与 `scripts/build.mjs` 已退场。Main 与 Pi Worker 使用 Pino JSONL；Python browser worker 使用同一日志文件输出 `entryPoint`、`event`、`session`、`executionId`、耗时和结果字段。IPC 记录 `requestId`、频道、耗时、结果和错误码，敏感字段统一脱敏；Renderer 的未捕获错误通过固定 `diagnostics:renderer` IPC 上报事件名与 `errorName`，不发送消息正文或堆栈。迁移阶段快照通过类型检查、生产构建、38 个 Vitest 组件/交互测试（5 个文件）、270 个 Node/Electron 测试，以及 1500×960/1024×720 两档真实 Electron 的 94 个场景；未签名 `.app` 的此前构建与 `package:smoke` 已通过，该阶段修复后未重新打包。三份独立审阅及追加复审已覆盖 Renderer、测试覆盖和发布链，空回答、Escape 误关宿主弹窗、设置滚动/快捷键、供应商错误分区、OAuth 重试自动打开、模型菜单 `Shift+Tab`、待确认项目刷新、真实项目选择器和含 `/` 模型 ID 等问题已修复。自动检查通过不等于人工验收；真实模型/账号、VoiceOver、Windows、签名/公证/自动更新和用户人工验收仍未验证。后续验证以[验证记录](validation.md)和实际命令结果为准，当前任务状态见 [tasks/todo.md](../tasks/todo.md)。
 
 ## 先给结论
 

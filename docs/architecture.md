@@ -2,7 +2,7 @@
 
 本页描述模块边界，不维护任务状态。方向见[PRODUCT](../PRODUCT.md)，需求见[requirements](requirements.md)，具体技术取舍见[整体方案](workspace-refactor.md)，当前指纹与授权见[handoff](../tasks/handoff.md)。
 
-主流 Renderer、构建、测试与交付工具链的迁移记录见[技术栈迁移方案](technology-stack-migration.md)，决策与备选见 [ADR-0005](adr/0005-renderer-stack-migration.md)。React/electron-vite 已接管生产入口，旧 `web/` 与 `scripts/build.mjs` 已删除；Main/Pi Worker 使用 Pino JSONL，Python browser worker 使用同一日志文件输出结构化事件，IPC requestId 与 Renderer 窄错误事件已接通。当前已通过类型检查、生产构建、Vitest 21/21（4 个文件）、Node/Electron 253/253 和两档真实 Electron 94 个场景；最新未签名 `.app`/DMG 打包链与 `package:smoke` 已通过。三份独立审阅已完成并处置 P0/P1；真实模型/账号、Windows、VoiceOver、签名/公证/自动更新、发布 CI 和用户人工验收仍未完成。
+Renderer、构建、测试与交付工具链的迁移记录见[技术栈迁移方案](technology-stack-migration.md)，决策与备选见 [ADR-0005](adr/0005-renderer-stack-migration.md)。React/electron-vite 已接管生产入口，旧 `web/` 与 `scripts/build.mjs` 已删除；Main/Pi Worker 使用 Pino JSONL，Python browser worker 使用同一日志文件输出结构化事件，IPC requestId 与 Renderer 窄错误事件已接通。各版本自动检查、审阅与打包证据见[验证记录](validation.md)，当前缺口与未完成的人工验收见[任务状态](../tasks/todo.md)。
 
 ## 源码结构与目标执行链
 
@@ -60,4 +60,4 @@ v5→v6显式事务升级、重复打开幂等、失败回滚；不移动JSONL�
 
 ## 验证
 
-迁移/存储、驻留生命周期、严格IPC与实际renderer分层验证，再以受控Pi驱动真实合成网页贯通。实际Electron检查1500×960和1024×720；当前 React 双窗口矩阵94个场景通过。自动检查、独立Agent审阅和用户验收分别记录，不能用自动矩阵代替人工验收。历史与当前证据见[validation](validation.md)，当前任务状态只见[todo](../tasks/todo.md)。
+迁移/存储、驻留生命周期、严格 IPC 与实际 renderer 分层验证，再以受控 Pi 驱动真实合成网页贯通。实际 Electron 检查 1500×960 和 1024×720。自动检查、独立 Agent 审阅和用户验收分别记录，不能用自动矩阵代替人工验收。各版本证据见[验证记录](validation.md)，当前任务状态只见[todo](../tasks/todo.md)。

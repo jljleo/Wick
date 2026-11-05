@@ -140,4 +140,4 @@ git diff --check
 
 ## Open Questions
 
-首片设计不再有待审阅问题。原截图读取、任务卡片和任务消息归属已由后续 [任务工作区规格](group-workspace-spec.md) 定义并阶段性实施；真实合成网页截图到新任务 UI 的一条完整轨迹仍待 R5/R8 集成验证。同一 Chromium 实时只读预览单列 Task 12–15，未实施。
+首片设计不再有待审阅问题。原截图读取、任务卡片和任务消息归属已由后续 [任务工作区规格](group-workspace-spec.md) 定义并阶段性实施；真实合成网页截图到新任务 UI 的受控轨迹及其限制见[验证记录](validation.md#2026-11-05-正式-electron-真实截图链进行中)，R5/R8 的剩余验收见[任务状态](../tasks/todo.md)。同一 Chromium 实时只读预览单列 Task 12–15，未实施。

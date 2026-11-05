@@ -4,8 +4,39 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Workbench } from '../src/workbench.ts';
-import { FakeRuntime, fixture, settings, tick } from './agent-fixture.ts';
+import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 import { userRequestSchema, userRequestInputSchema } from '../src/domain.ts';
+
+test('取消事件已落库但等待尚未注册的人工请求和方案', async () => {
+  for (const [kind, late] of [['request', false], ['plan', false], ['request', true], ['plan', true]] as const) {
+    const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '范围？' });
+    const plan = { planId: randomUUID(), revision: 1, change: 'initial' as const, phase: 'proposed' as const,
+      summary: '方案', details: '计划内容', reason: '需要确认', basis: '用户要求' };
+    const runtime = new FakeRuntime(async turn => {
+      const event: Parameters<typeof turn.onEvent>[0] = kind === 'request'
+        ? { kind: 'status', text: '请求人工处理', exitCode: null, interaction: { requestId: request.requestId, phase: 'requested', request, answer: null, reason: null } }
+        : { kind: 'change', text: '方案待确认', exitCode: null, plan };
+      if (!late) turn.onEvent(event);
+      try { return await waitForAbort(turn.signal); }
+      catch (error) { if (late) turn.onEvent(event); throw error; }
+    });
+    const f = await fixture(runtime);
+    try {
+      const historical = f.store.agents.startTurn(f.project.id, f.agent.id, '历史问题', null);
+      const oldRequest = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '历史待办？' });
+      f.store.agents.event(f.project.id, f.agent.id, historical.id, { kind: 'status', text: '历史待办', exitCode: null,
+        interaction: { requestId: oldRequest.requestId, phase: 'requested', request: oldRequest, answer: null, reason: null } });
+      f.store.agents.finishTurn(f.project.id, f.agent.id, historical.id, 'succeeded', '历史运行结束', null);
+      f.lead.sendMessage({ id: f.project.id, agentId: f.agent.id, text: '开始' });
+      await tick();
+      assert.equal(f.store.agents.pending(f.project.id).length, late ? 1 : 2);
+      await f.lead.pauseAgent(f.project.id, f.agent.id);
+      const remaining = f.store.agents.pending(f.project.id);
+      assert.equal(remaining.length, 1, `${kind} 不应在取消后保留当前运行的待办`);
+      assert.equal(remaining[0]?.interaction?.requestId, oldRequest.requestId, '不得取消历史运行的待办');
+    } finally { await f.close(); }
+  }
+});
 
 test('开放题无需选择理由，旧持久化请求和可选 inputReason 仍可读取', () => {
   const question = { id: 'topic', prompt: '资料主题？', required: true, options: [] };

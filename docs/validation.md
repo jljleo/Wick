@@ -434,6 +434,54 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - **自动验证**：正常桌面权限下 `node --test test/worker-runtime.test.ts` 为 34/34；`npm test` 为 Vitest 38/38（5 个文件）、Node/Electron 270/270，无失败、跳过或取消，包含 1500×960/1024×720 两档共 94 个真实 Electron 场景；`npm run check`、`npm run build`、`git diff --check` 通过。以上为当前工作区证据，不包含重新打包。
 - **未覆盖/边界**：未执行真实模型/账号、完整 OAuth 账号链路、VoiceOver、Windows、签名/公证、自动更新、发布 CI 和用户人工验收；本轮未重新构建发布产物。Windows 的 daemon 强杀兜底仍跳过；IPC 已消失但属于 remote 的 daemon 保持存活，避免打断计费清理。当前 `uv.lock` 锁定的 `browser-harness 0.1.13` 写 JSON 指纹且正常关闭优先走 `--reload`。自动检查、独立审阅和用户验收是不同证据面，前者不能替代后者。
 
+## 2026-11-04 真实驻留委派与用量（进行中）
+
+- 版本：`952e29f` 加未提交的 `test/fixtures/pi-agent-faux.ts`、`test/fixtures/resident-delegation-runtime.mjs`、`test/resident-delegation-runtime.test.js`；测试文件仍待独立审阅，未提交。关联 R3、R4、REQ-009/010/013/016。
+- 边界：使用真实 Workbench、PiHost、Electron utilityProcess、resident worker、Pi SDK 和临时 SQLite；模型 provider 使用受控 faux，项目、配置和 Profile 均隔离。没有访问真实模型、账号或用户项目。
+- 覆盖：父子委派及参与者复用、人工等待让槽与竞争、取消/关闭、父子进程崩溃、宿主崩溃后不重放、自身/跨参与者循环、四层深度、单链及跨参与者共享调用上限；成功、失败、取消、关闭和崩溃的部分 SDK 用量保留与重复恢复去重。取消、失败与崩溃场景在 worker→宿主通道丢弃受控用量事件，验证恢复补录；崩溃用例核对 entry、会话归属与未知 run 不猜测。
+- 自动检查：正常桌面权限 `npm test` 为 Vitest 38/38、Node/Electron 291/291，`npm run check`、`npm run build`、`git diff --check` 通过；日志 `work/resident-delegation-full-20261104.log`。此后测试清理路径和提前崩溃用例有修改，最新沙箱外驻留聚焦 15/15，全量尚待复验。默认沙箱运行 Electron 曾以 SIGABRT 退出。
+- 未完成：Huygens 的独立审阅尚未返回；未验证所有故障时序、真实 provider/账号、完整跨层 UI 闭环、VoiceOver、发布包与用户人工验收。测试清理超时分支尚无故障注入，不因自动测试通过将 R3/R4/R8 标为完成。
+
+## 2026-11-05 正式 Electron 真实截图链（进行中）
+
+- 版本：`952e29f` 加当前未提交 BUG-0101 修复及测试。执行前使用本工作区构建的 `dist`；测试复制正式 Main/preload/React，重建 Pi worker 并仅替换模型 runtime 为受控 faux，使用隔离 SQLite、项目和 Profile。
+- 沙箱外 `node --test test/electron-real-screenshot.test.js` 最终 1/1：正式 IPC 发送受控任务，真实 resident 与本地 Chromium 操作合成页面并产生 PNG，正式 preload 获取截图，React 详情显示且浏览器成功解码；未登记路径与跨任务读取拒绝。窗口为 1500×960、1024×720。启动目录刷新竞态的测试握手及失败记录见 handoff。
+- 主代理按 B 方向目视查看两档运行截图：宽窗截图区域位于详情中栏，窄窗在滚动后可见合成网页 PNG；图片下方保留来源，画面明确标为静态截图。原始截图在 `work/electron-real-screenshot-evidence/`，为本轮合成数据与自评，不是用户认可；无法据此证明全部键盘、焦点或辅助技术状态。
+- 在同一隔离应用中追加通用 Agent → Research 真实驻留委派，经正式 IPC 显示待办、在 React 表单输入并确认本地执行披露，回答后两参与者完成且群聊显示父汇总。沙箱外聚焦 1/1；中间一次因全局文本选择器匹配两处而失败，收窄到群聊后通过。主代理查看了 1024×720 人工待办截图，来源、问题和操作可辨；这是受控模型、合成数据和自评。
+- Research 子会话先经真实 SDK `load_skill` 读取绑定的 research 内容，再发起问答；同一正式 preload IPC 查询真实 SQLite 用量，核对任务、Agent、模型分组与五项 token 总计一致，并在 React 用量页筛选该任务、核对显示数值。沙箱外聚焦 1/1；主代理查看 `work/electron-real-screenshot-evidence/1024x720-usage.png`，属于合成用量自评，不是供应商账单或用户认可。
+- 当前快照先执行 `npm run check`、`npm run build`、`git diff --check`，再以正常桌面权限执行 `npm test`：UI 38/38、Node/Electron 298/298（含本链），日志 `work/real-chain-full-20261105.log`。全量前补建忽略目录 `work/`，不依赖其他测试先创建目录。
+- 进一步扩展为同一子会话连续两轮澄清：正式页面依次提交两个回答，新请求 ID 不同、会话身份不变；旧 ID 的迟到回答通过正式 IPC 被拒绝且不消费新待办。沙箱外聚焦 1/1；先前全量检查早于此扩展。
+- 第二轮后子会话提交初始方案：确认前没有父汇总，错误 revision 的确认经正式 IPC 拒绝且原方案保留，React 表单确认后父子链恢复并汇总。沙箱外聚焦 1/1；此为受控 SDK 和合成决策，不代表用户已批准实际产品方案。
+- 已将截图和后续两轮委派澄清、方案确认改为同一任务：截图后退出 resident，再在同一任务继续；确认历史截图事件保留，最终有截图 run、父 run 和子 run 共三条，并按同一任务查询用量。跨任务拒绝仍使用另一个隔离任务。沙箱外聚焦 1/1；此前全量结果早于该测试扩展。
+- 同一隔离 app 正常关闭后以同一 Profile 重启：正式 IPC 读取的三条 run、两个参与者、汇总消息、用量及截图均保留且未新增 run；React 任务页重新打开详情并加载同一 PNG。沙箱外聚焦 1/1；这是正常关闭恢复，不替代强杀崩溃的正式 UI 验证。
+- 后续在同一测试中将隔离数据库按现有迁移测试方法构造为模拟 v5，正式应用启动时升级；核对旧会话映射的任务及历史问答保留，再执行上述截图、委派、用量及正常重启链。沙箱外聚焦 1/1，日志 `work/v5-chain-20261105.log`；历史数据为合成样本，不代表已迁移实际用户数据库。
+- 当前快照全量首次为 UI 38/38、Node/Electron 297/298（`work/v5-chain-full-20261105.log`）：驻留 `human-budget` 在待办落库后、工作区释放执行资格前回答，收到 409。测试改为同时等待工作区 `busy` 解除，聚焦 1/1；全量复验结果另记。
+- 修正后 `npm test` 以正常桌面权限重跑：UI 38/38、Node/Electron 298/298，失败、取消及跳过均为 0（`work/v5-chain-full-retry-20261105.log`）；`npm run check`、`npm run build` 与 `git diff --check` 通过。Huygens 和 Nash 尚未返回可核对的独立审阅报告，不能据此宣称独立审阅或人工验收完成。
+- 该测试覆盖一条截图链、两轮委派问答与一次方案确认，未覆盖所有持续澄清、方案变更与全部 R8 项目。未使用真实模型或账号、未独立审阅或完成用户人工验收。
+
+## 2026-11-05 隔离目录包 smoke
+
+- 基线 `952e29f` 加当前未提交 BUG-0101 修复；先执行 `npm run build` 与 `npm run package:prepare`，再用 `CSC_IDENTITY_AUTO_DISCOVERY=false ./node_modules/.bin/electron-builder --dir -c.directories.output=work/release-check-20261105` 构建 macOS arm64 未签名 `.app`。构建输出 `work/release-check-build-20261105.log`；没有覆盖 `release/` 既有产物。
+- 正常桌面权限下，以 `GOALLEAD_APP="$PWD/work/release-check-20261105/mac-arm64/GoalLead.app" npm run package:smoke` 通过：隔离目录中核对随包 Python 的失败退出与 Chromium 执行、正式 Renderer/Preload 入口及 Pi Worker 模型目录。测试使用隔离 Profile，未使用真实模型、账号或用户数据。
+- 该 smoke 不验证完整用户流程、签名/公证、DMG、自动更新、Windows 或用户人工验收；构建日志提示使用 Electron 默认图标。包只用于本地验证，未发布。
+- 随后以同一源码和 runtime 执行 `CSC_IDENTITY_AUTO_DISCOVERY=false ./node_modules/.bin/electron-builder --mac dmg -c.directories.output=work/dmg-check-20261105`，生成未签名 arm64 DMG；`hdiutil verify work/dmg-check-20261105/GoalLead-0.1.0-arm64.dmg` 校验和有效。只读挂载后以镜像内 `GoalLead.app` 及隔离 Profile 重跑 `npm run package:smoke` 通过，随后卸载本次挂载的 disk6；未覆盖 `release/`。这验证了镜像内资源及 smoke，未验证拖入 Applications 安装、Gatekeeper、签名/公证或完整产品流程。
+
+## 2026-11-05 正式 Electron 暂停与介入
+
+- 基线 `952e29f` 加当前未提交修复与测试；`test/electron-real-pause.test.js` 使用正式 Main/preload/React、真实 SQLite、PiHost/驻留与 SDK，模型 runtime 换为受控 faux，Profile 和项目隔离。经正式 IPC 启动父子委派，在页面点击暂停，核对两个 run 均已取消及任务暂停；填写介入内容并确认首次本地执行披露后，核对新 run 成功、旧取消记录保留且回复对应介入要求。
+- 初次聚焦失败：测试提交后等待介入窗口关闭，却遗漏首次执行披露确认，窗口因等待确认保持打开；诊断后补充真实确认步骤。正常桌面权限 `node --test test/electron-real-pause.test.js` 1/1，随后 `npm test` 为 UI 38/38、Node/Electron 299/299，失败、取消、跳过均为 0，日志 `work/real-pause-full-20261105.log`；`npm run check`、`git diff --check` 通过，执行前已构建生产资源。
+- 主代理查看 1500×960 和 1024×720 的暂停对话框截图，标题、输入与操作可见；截图为合成数据、独立审阅与用户人工验收均未完成。未用真实模型或账号，未在该测试中覆盖完整键盘、辅助技术或所有暂停时序。
+- 后续扩展同一链：选择保持暂停并正常关闭隔离应用，重启后确认仍暂停、原两条 run 已取消且未新增 run，再经页面介入继续。首次扩展因重启后目录刷新尚未完成，提交返回“请先完成设置或认证”；补充等待配置锁解除后聚焦 1/1。原 299/299 全量结果早于本扩展，不作为扩展后的全量证据；重启为正常退出，不代替崩溃恢复验证。
+
+## 2026-11-05 BUG-0102 取消待办结算（进行中）
+
+- 基线 `952e29f` 加未提交修复及测试。暂停重启扩展后全量 UI 38/38、Node/Electron 298/299，真实驻留 `human-cancel` 在取消后仍有待办（`work/real-pause-restart-full-20261105.log`）。受控 runtime 经真实 Workbench/SQLite 固定事件落库先于等待登记的窗口，原实现 RED；同一回归扩展覆盖人工请求、方案以及取消后迟到事件。
+- 修复后宿主 `node --test test/group-workspace.test.ts` 20/20，正常桌面权限真实驻留 `human-wait|human-cancel` 2/2；`npm run check`、`npm run build`、`git diff --check` 通过。最新完整 `npm test` 为 UI 38/38、Node/Electron 300/300，失败、跳过、取消为 0（`work/bug-0102-full-20261105.log`）。
+- James 正独立审阅，尚无报告；未使用真实模型或账号，也未完成用户人工验收。先前生成的隔离 `.app`/DMG 早于本修复，不能作为含 BUG-0102 修复的产物。
+- 后续增加同一会话历史运行的待办作为对照：四种请求/方案及迟到组合取消当前 run 后，历史待办仍保留；聚焦通过。当前快照正常桌面权限 `npm test` 为 UI 38/38、Node/Electron 300/300，失败、跳过、取消均为 0（`work/bug-0102-isolation-full-20261105.log`），`npm run check` 和 `git diff --check` 通过；生产源码未在此前构建后变动。
+- 追加真实驻留消息边界故障注入 `human-cancel-event`：收到 SDK 人工请求事件并经真实宿主落库后，确认工作区仍忙，立即在该消息回调取消；两条父子 run 取消且待办清除，正常桌面权限聚焦 1/1。含该测试的最新 `npm test` 为 UI 38/38、Node/Electron 301/301，失败、跳过、取消为 0（`work/bug-0102-ipc-full-20261105.log`）；类型及差异检查通过。模型仍为受控 faux，独立审阅未返回。
+- 此后重建当前源码未签名 arm64 DMG 到 `work/bug-0102-dmg-20261105/`；`hdiutil verify` 校验有效，只读挂载后镜像内 `.app` 使用隔离 Profile 的 `package:smoke` 通过，随后卸载 disk6。日志 `work/bug-0102-dmg-build-20261105.log`；旧 `release/` 未覆盖。该 smoke 未执行完整取消场景，也不证明签名/公证、安装或人工验收。
+
 ## 2026-11-04 三项入口修复（BUG-0098～0100）
 
 - 版本/范围：HEAD `2f77e8d2febccef3100865c3183e9896abe4e507` 加本轮开始已有的全部未提交迁移工作；本轮增量仅涉及 `browser_use_cli.py`、`prepare-package-runtime.mjs`、`package-smoke.mjs`、Electron Main、worker/profile 回归及 fake-browser-use CLI，另同步台账与接手记录。按 Bug 路径执行，不重写 Renderer 或改变产品设计。进入本轮时的七个实现/测试文件备份和本轮 diff 在 `work/fix-review-20261104/before/`、`fix.diff`。
