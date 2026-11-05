@@ -364,8 +364,8 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
           <span id="task-read-status" role="status">{detailQuery.error ? '暂时无法读取任务' : workspaceError ? `工作区暂时无法更新，但任务详情仍可用。${lastRead ? `显示上次成功读取（${formatTime(lastRead.toISOString())}）的状态。` : ''}` : ''}</span>
           <button id="task-read-retry" className="text-button" type="button" onClick={() => void refreshAll()}>重试</button>
         </div>
-        <div id="task-detail-tabs" className="detail-tabs" role="group" aria-label="任务详情视图">
-          {(['overview', 'conversation', 'evidence'] as const).map(item => <button key={item} type="button" data-task-pane={item} aria-pressed={pane === item} onClick={() => setPane(item)}>{item === 'overview' ? '当前状态' : item === 'conversation' ? '任务群聊' : '完整工作记录'}</button>)}
+        <div id="task-detail-tabs" className="detail-tabs" role="tablist" aria-label="任务详情视图">
+          {(['overview', 'conversation', 'evidence'] as const).map(item => <button key={item} type="button" role="tab" data-task-pane={item} aria-selected={pane === item} aria-controls={`task-pane-${item}`} tabIndex={pane === item ? 0 : -1} onKeyDown={event => { if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); const next = event.key === 'ArrowRight' ? (item === 'overview' ? 'conversation' : 'evidence') : (item === 'evidence' ? 'conversation' : 'overview'); setPane(next); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`#task-detail-tabs [data-task-pane="${next}"]`)?.focus()); } }} onClick={() => setPane(item)}>{item === 'overview' ? '当前状态' : item === 'conversation' ? '任务群聊' : '完整工作记录'}</button>)}
         </div>
         <div className="task-detail-columns">
           <aside className="task-participants">
@@ -376,7 +376,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
               try { await api.addTaskAgent({ taskId: task.id, definitionId: joinId }); setJoinId(''); await refreshAll(); } catch (cause) { setTaskError(cause instanceof Error ? cause.message : '加入 Agent 失败。'); }
             }}>加入</button></div>
           </aside>
-          <section className="task-evidence">
+          <section className="task-evidence" role="tabpanel" id="task-pane-evidence">
             <div id="task-current" className="current-hero"><strong>{task?.paused ? '已暂停，可调整并继续' : task?.pending.length ? '等待你处理' : task?.error ?? task?.action ?? (task ? taskStatusLabels[task.status] : '')}</strong>{task && (task.paused || task.pending.length) && task.action ? <span className="muted small">最近动作：{task.action}</span> : null}<span className="muted small">{participants.length} 位参与者 · 最近更新 {formatTime(task?.updatedAt)}</span></div>
             <section className="compact-participants"><h3>参与者</h3><div id="task-participant-summary">{participants.slice(0, 2).map(participant => <p key={participant.sessionId}><strong>{participant.name}</strong> · {participantStatusLabels[participant.status]} · {participant.action}</p>)}</div><details id="task-participant-more" hidden={participants.length <= 2}><summary>更多参与者</summary><div id="task-participant-rest">{participants.slice(2).map(participant => <p key={participant.sessionId}><strong>{participant.name}</strong> · {participantStatusLabels[participant.status]} · {participant.action}</p>)}</div></details></section>
             <div className="section-heading result-heading"><h3>最新成果</h3></div>
@@ -394,7 +394,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
               }}>{screenshots[key] ? <img src={screenshots[key]} alt="此任务实际浏览器静态截图" /> : <span>查看静态截图 · {formatTime(event.at)}</span>}</button><figcaption>{participants.find(participant => participant.sessionId === event.agentId)?.name ?? 'Agent'}</figcaption></figure>;
             }) : <EmptyNote>尚无浏览器截图</EmptyNote>}</div>
           </section>
-          <section className="task-conversation">
+          <section className="task-conversation" role="tabpanel" id="task-pane-conversation">
             <div className="section-heading"><h3>任务群聊</h3><button id="task-export" className="button" type="button" disabled={!latest} onClick={() => {
               if (!latest || !detail) return;
               const blob = new Blob([`# ${detail.task.title}\n\nAgent：${latest.agentName}\n时间：${latest.at}\n\n${latest.text}\n`], { type: 'text/markdown;charset=utf-8' });
@@ -412,7 +412,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
               <div className="composer-footer"><span id="task-send-hint" className="muted small">{sendHint}</span><button id="task-view-pending" className="text-button" type="button" hidden={!task?.pending.length} onClick={() => { setPane('overview'); requestAnimationFrame(() => document.querySelector<HTMLFormElement>('#task-pending form')?.focus()); }}>查看待办</button><button id="task-send" className="button primary" type="submit" disabled={!canSend || sending}>{sending ? '发送中…' : '发送'}</button></div>
             </form>
           </section>
-          <aside className="task-action-rail">
+          <aside className="task-action-rail" role="tabpanel" id="task-pane-overview">
             <div className="section-heading"><h3>需要你处理</h3></div>
             <div id="task-pending" className="task-pending">{task ? <PendingForms task={task} taskId={task.id} onDone={refreshAll} onLater={close} /> : null}</div>
             <details className="execution-details"><summary>执行详情</summary><div id="task-execution">{participants.map(participant => <div className="execution-row" key={participant.sessionId}><div><strong>{participant.name}</strong><span>{participant.action} · {participant.role} · {participant.model.provider} / {participant.model.model} · {participant.model.thinkingLevel}</span></div><span className="execution-state">{participantStatusLabels[participant.status]}</span></div>)}</div></details>

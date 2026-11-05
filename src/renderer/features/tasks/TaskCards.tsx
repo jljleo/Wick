@@ -45,7 +45,7 @@ export function MonitorCard({ task, projects }: { task: TaskSummary; projects: W
       <span className="session-list">
         {activeMembers.map(member => (
           <span className="session-line" key={member.sessionId}>
-            <span className={`session-state ${member.status}`} />
+            <span className={`session-state ${member.status}`} aria-label={participantStatusLabels[member.status]} title={participantStatusLabels[member.status]} />
             <span><strong>{member.name}</strong>{single && member.action === task.action ? null : <small>{member.action}</small>}</span>
             {single && member.status === task.status ? null : <span>{participantStatusLabels[member.status]}</span>}
           </span>

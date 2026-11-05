@@ -280,7 +280,7 @@ async function main() {
           await click('#task-detail-tabs [data-task-pane="conversation"]');
           assert.deepEqual(await run("(()=>({e:getComputedStyle(document.querySelector('.task-evidence')).display!=='none',c:getComputedStyle(document.querySelector('.task-conversation')).display!=='none'}))()"),{e:false,c:true});
           await click('#task-detail-tabs [data-task-pane="evidence"]');
-          assert.deepEqual(await run("(()=>({e:getComputedStyle(document.querySelector('.task-evidence')).display!=='none',c:getComputedStyle(document.querySelector('.task-conversation')).display!=='none',pressed:document.querySelector('[data-task-pane=\"evidence\"]').getAttribute('aria-pressed')}))()"),{e:true,c:false,pressed:'true'});
+          assert.deepEqual(await run("(()=>({e:getComputedStyle(document.querySelector('.task-evidence')).display!=='none',c:getComputedStyle(document.querySelector('.task-conversation')).display!=='none',pressed:document.querySelector('[data-task-pane=\"evidence\"]').getAttribute('aria-selected')}))()"),{e:true,c:false,pressed:'true'});
         }else assert.deepEqual(panes,{tabs:true,e:true,c:false,a:true,p:true},'宽窗口保留参与者、当前状态和待办三区');
       });
       await scenario('task-pending',async()=>{await click('#task-detail-tabs [data-task-pane="overview"]');assert.match(await run("document.querySelector('#task-pending').textContent"),/公开资料范围/);});
