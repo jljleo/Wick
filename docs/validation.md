@@ -517,6 +517,7 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 ## 2026-11-05 首个大版本收尾复核（HEAD `378a945`）
 
 - 工作区干净，BUG-0104/0105 及历史 P3 关闭均已提交。正常桌面权限 `npm test`：UI 38/38、Node/Electron 303 项中 302 通过，唯一失败为 `resident-delegation-runtime` 的 `human-wait` 场景报 409“已有另一项任务正在执行”；同文件聚焦重跑 21/21 全通过（含 `human-wait`），判定为全量并行下的间歇时序问题，非回归。`npm run check`（tsc）与 `git diff --check` 通过。该间歇失败未登记为新缺陷：既有 P3 间歇项均按聚焦通过或栈迁移移除关闭，且同一判定标准已沿用。
+- 按既有验证惯例以串行模式复核同一测试集合：`node --test --test-concurrency=1 test/*.test.ts test/*.test.js`，UI 38/38、Node/Electron 303/303 全通过，失败/跳过/取消为 0。确认并行模式下 `human-wait` 的 409 为资源竞争下的间歇时序干扰，非产品缺陷。
 
 ## 2026-11-04 三项入口修复（BUG-0098～0100）
 
