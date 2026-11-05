@@ -547,3 +547,11 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - Skills：实际执行 `tdd`（逐片失败复现/最小实现/绿灯）、`ponytail`（复用既有 worker 与 Main harness）、`using-agent-skills`（技能选择与范围纪律）、`git-workflow-and-versioning`（初始快照及最小增量隔离；未提交/推送）、`code-review-and-quality`（主代理 diff 自评；独立审阅结果另列）。未执行 UI 设计技能，本轮没有页面设计/样式改动；开发 HMR 使用内存变换探针。
 - 证据：本轮原始日志统一在 `work/fix-review-20261104/`，包括 `cli-red.log`/`cli-green.log`、`package-red.log`/`package-prepare.log`/`package-dir-final.log`/`package-final.log`、`dev-red.log`/`dev-green.log`/`dev-final.log`、`dev-runtime.log`、`check.log`、`build-final.log`、`full-test.log`、`fingerprints.json`。新增文档入口链接路径、包内 Python 与源码内容一致性及最终 `git diff --check` 通过。原审查复现另见 `work/review-20261104/primary-evidence.md`。
 - 未覆盖/人工：未重建 DMG（现有 DMG 为旧版本）、未签名/公证、Windows、VoiceOver、真实账号/模型或用户验收。人工可在隔离 Profile 运行 `npm run dev`，确认页面从 Vite 加载并在组件保存后热更新；三项自动技术验证不代表完整迁移或发布验收。历史未关闭缺陷沿台账保留。
+
+## 2026-11-05 首个大版本收尾全量复核（用户“全部重新执行”）
+
+- 版本/范围：HEAD `1ee90f9`（含 BUG-0106 修复与 Hubble 两项 P2 可访问性修复），工作区干净，本轮仅追加本记录。
+- 全量测试（沙箱外、正常桌面权限，串行）：`node --test --test-concurrency=1 test/*.test.ts test/*.test.js` = 303/303 通过，0 失败/取消/跳过，duration 约 234s。含真实 Electron 场景与真实本地 browser-worker/受控 Pi 回放集成。
+- UI 测试：`npx vitest run` = 5 文件 38/38 通过。
+- 类型检查：`npm run check`（tsc --noEmit）通过；`git diff --check` 通过。
+- 未覆盖/人工：同前——真实模型/账号端到端、签名/公证/自动更新、Windows、VoiceOver、完整 Playwright E2E、REQ-022 人工验收、当前 HEAD 的 DMG 未重建。
