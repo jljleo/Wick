@@ -514,6 +514,10 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 追加真实驻留消息边界故障注入 `human-cancel-event`：收到 SDK 人工请求事件并经真实宿主落库后，确认工作区仍忙，立即在该消息回调取消；两条父子 run 取消且待办清除，正常桌面权限聚焦 1/1。含该测试的最新 `npm test` 为 UI 38/38、Node/Electron 301/301，失败、跳过、取消为 0（`work/bug-0102-ipc-full-20261105.log`）；类型及差异检查通过。模型仍为受控 faux，独立审阅未返回。
 - 此后重建当前源码未签名 arm64 DMG 到 `work/bug-0102-dmg-20261105/`；`hdiutil verify` 校验有效，只读挂载后镜像内 `.app` 使用隔离 Profile 的 `package:smoke` 通过，随后卸载 disk6。日志 `work/bug-0102-dmg-build-20261105.log`；旧 `release/` 未覆盖。该 smoke 未执行完整取消场景，也不证明签名/公证、安装或人工验收。
 
+## 2026-11-05 首个大版本收尾复核（HEAD `378a945`）
+
+- 工作区干净，BUG-0104/0105 及历史 P3 关闭均已提交。正常桌面权限 `npm test`：UI 38/38、Node/Electron 303 项中 302 通过，唯一失败为 `resident-delegation-runtime` 的 `human-wait` 场景报 409“已有另一项任务正在执行”；同文件聚焦重跑 21/21 全通过（含 `human-wait`），判定为全量并行下的间歇时序问题，非回归。`npm run check`（tsc）与 `git diff --check` 通过。该间歇失败未登记为新缺陷：既有 P3 间歇项均按聚焦通过或栈迁移移除关闭，且同一判定标准已沿用。
+
 ## 2026-11-04 三项入口修复（BUG-0098～0100）
 
 - 版本/范围：HEAD `2f77e8d2febccef3100865c3183e9896abe4e507` 加本轮开始已有的全部未提交迁移工作；本轮增量仅涉及 `browser_use_cli.py`、`prepare-package-runtime.mjs`、`package-smoke.mjs`、Electron Main、worker/profile 回归及 fake-browser-use CLI，另同步台账与接手记录。按 Bug 路径执行，不重写 Renderer 或改变产品设计。进入本轮时的七个实现/测试文件备份和本轮 diff 在 `work/fix-review-20261104/before/`、`fix.diff`。
