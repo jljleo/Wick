@@ -1,5 +1,10 @@
 # 当前接手记录
 
+## R8 崩溃恢复正式场景（2026-11-05）
+
+- `test/electron-real-pause.test.js` 新增崩溃恢复测试：正式 Electron 父子 run 运行时 SIGKILL 宿主，重启后两条 run 为 interrupted、无自动续跑、待办清除，经页面群聊发送恢复父子执行。沙箱外聚焦 1/1，同文件 2/2。全量 UI 38/38、Node/Electron 302/302（`work/crash-full-20261105.log`），check/build/diff-check 通过。已提交 `ec4feaf`。
+- 首次发送因 faux provider 只识别受控触发文本返回 null 而 failed；改用相同触发文本后 run 恢复运行，成功条件放宽为「两条 interrupted + 两条 running」（子 Agent 挂起不回复）。崩溃恢复不替代正常关闭语义。
+
 ## R7 文档与代码逐节比对（2026-11-05）
 
 - 只读核对完成并勾选 R7：旧入口无活动引用、全部相对链接有效、组工作区规格限值与代码逐条一致、worker/Pi 规格陈旧状态已指向受控轨迹。验证记录见 [validation](../docs/validation.md#2026-11-05-r7-文档与代码逐节比对)。本轮仅改 todo/handoff/validation 三个文档，未动源码。
