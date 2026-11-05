@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | [BUG-0102](#bug-0102) | P2 | 待验证 | 取消发生在事件落库与等待登记之间时人工待办残留 |
 | [BUG-0101](#bug-0101) | P2 | 待验证 | 超过委派深度上限时仍创建目标参与者 |
+| [BUG-0103](#bug-0103) | P2 | 待验证 | 子 Agent 卡住时取消父 Agent 仍等待子 Agent 直至超时 |
 | [BUG-0011](#bug-0011) | P3 | 待验证 | 供应商目录 UI 回归偶发丢失悬停提示状态 |
 | [BUG-0015](#bug-0015) | P3 | 待确认 | IME 模型搜索回归中普通 Enter 偶发未保存 |
 | [BUG-0028](#bug-0028) | P3 | 待确认 | Browser Use 验收的退出清理断言间歇报告进程仍存活 |
@@ -856,10 +857,10 @@
 
 ### 子 Agent 卡住时取消父 Agent 仍等待子 Agent 直至超时
 
-- 发现：2026-11-05，本轮独立审阅（源码/安全，Faraday）其余确认项之一；P2，状态：待修复。影响 `48995d4` 的任务内委派取消链路。
+- 发现：2026-11-05，本轮独立审阅（源码/安全，Faraday）其余确认项之一；P2，状态：待验证。影响 `48995d4` 的任务内委派取消链路。
 - 位置：`src/workbench.ts` 的 `#peer` 在 `finally` 中取消父 Agent 时只调用 `this.#active.get(agentId)?.controller.abort()`，但子 Agent 的等待未中断。
 - 影响：子 Agent 卡住或挂起时取消父 Agent，宿主仍等待子 Agent 直到超时才能回收两个 Agent；取消不够及时。
-- 下一步：取消父 Agent 时显式取消当前活跃的子委派，聚焦回归 + 全量验证。
+- 主代理复核：代码路径已覆盖该场景。宿主 `cancelTask → pauseAgent → cancel → controller.abort()`，`#peer` 的 `signal` 由 `trail` 链到子 agent_abort（`src/pi-session.ts` 的 `abort = () => session.abort()`），resident-worker 转发 `agent_cancel → active.controller.abort()` 并拒绝/中断子等待。未发现与子问题描述对应的独立代码缺口；`pause-child`/`cancel-child` 真实 Electron 全量通过。真实模型卡住场景未直接复现，状态由“待修复”改为“待验证”。
 
 ## BUG-0104
 
