@@ -324,6 +324,11 @@ async function main() {
           assert.equal(stopped.task.pending.length, 0);
           assert.equal(stopped.runs.length, 2);
           assert.ok(stopped.runs.every(run => run.status === 'cancelled'));
+          const reopened = new Store(join(directory, 'data', 'state.sqlite'));
+          try {
+            assert.equal(reopened.agents.pending(project.id).length, 0, '取消后 SQLite 持久化待办必须为零');
+          }
+          finally { reopened.close(); }
           assert.throws(() => lead.answerTaskRequest(answer), /失效|找不到/);
           assert.equal(lead.getTask(task.id).runs.length, 2);
           console.log(`RESIDENT_DELEGATION_RESULT ${JSON.stringify({ scenario, lifecycleVerified: true })}`);
