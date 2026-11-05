@@ -860,7 +860,7 @@
 - 发现：2026-11-05，本轮独立审阅（源码/安全，Faraday）其余确认项之一；P2，状态：待验证。影响 `48995d4` 的任务内委派取消链路。
 - 位置：`src/workbench.ts` 的 `#peer` 在 `finally` 中取消父 Agent 时只调用 `this.#active.get(agentId)?.controller.abort()`，但子 Agent 的等待未中断。
 - 影响：子 Agent 卡住或挂起时取消父 Agent，宿主仍等待子 Agent 直到超时才能回收两个 Agent；取消不够及时。
-- 主代理复核：代码路径已覆盖该场景。宿主 `cancelTask → pauseAgent → cancel → controller.abort()`，`#peer` 的 `signal` 由 `trail` 链到子 agent_abort（`src/pi-session.ts` 的 `abort = () => session.abort()`），resident-worker 转发 `agent_cancel → active.controller.abort()` 并拒绝/中断子等待。未发现与子问题描述对应的独立代码缺口；`pause-child`/`cancel-child` 真实 Electron 全量通过。真实模型卡住场景未直接复现，状态由“待修复”改为“待验证”。
+- 主代理复核：代码路径已覆盖该场景。宿主 `cancelTask` 逐成员 `cancel → controller.abort()`；`resident-process.ts` 的 `abort` 监听 turn `signal`，触发后向 Worker 发 `agent_cancel`，1.5 秒后 `channel.kill()`；`resident-worker.ts` 收到 `agent_cancel` 后 `active.controller.abort()`，同时 `runTurn` 的 `signal=AbortSignal.any([request.signal,...])`  abort 时调用 `session.abort()`，子 SDK 会话被中断。未发现与子问题描述对应的独立代码缺口；`pause-child`/`cancel-child` 真实 Electron 全量通过。真实模型卡住场景未直接复现，状态由“待修复”改为“待验证”。
 
 ## BUG-0104
 
