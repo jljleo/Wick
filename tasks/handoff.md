@@ -1,6 +1,12 @@
 # 当前接手记录
 # 当前接手记录
 
+## R4/R5 勾选项收口核对（2026-11-05）
+
+- 按当前已提交代码与测试逐条核对：R4 两项勾选——request_agent 只暴露宿主目录（`src/coordination-tools.ts`）、父等待期间计时暂停/恢复（`src/workbench.ts:265`）、取消/关闭等活动链停止且父取消不续跑（`cancel-child`/`exit-child`/`crash-parent` 场景断言「父 Agent 已汇总 Research 结论」消息不存在）；循环/深度≤4/共享限额场景齐。R5 两项勾选——问答/部分回答/方案确认/暂停介入在两档 94 场景与正式链测试；草稿按任务及请求隔离（`draft-per-task`、`pending-poll-draft`、`keyboard-reopen-keeps-pending-draft`）；截图登记/时间显示/未登记拒绝（正式链测试+`browser-screenshot` 场景）；用量页缓存/空/错/慢轮询场景在 `react-workspace-ui.mjs` 两档执行。
+- 自动证据：全量 UI 38/38、Node/Electron 302/302（`work/crash-full-20261105.log`），check/build/diff-check 通过。本轮仅按既有证据勾选并更新台账，未新增测试或源码。
+- 仍待：独立安全/界面审阅（Bohr/Ptolemy 等多轮委派未返回）、真实 provider 复验（R3/BUG-0033）、用户人工验收、签名/公证/自动更新、Windows/VoiceOver。历史间歇缺陷 BUG-0011/0015/0028/0033/0034 不靠全绿关闭。
+
 ## R8 发布链与独立审阅委派（2026-11-05）
 
 - 当前源码（含 BUG-0101/0102、R6 修复、崩溃恢复）重建未签名 arm64 DMG 于 `work/dmg-r8-20261105/`，`hdiutil verify` 有效；只读挂载镜像内 `GoalLead.app` 通过隔离 `package:smoke` 后已卸载。验证记录见 [validation](../docs/validation.md#2026-11-05-r8-发布链-dmg-重建)。
