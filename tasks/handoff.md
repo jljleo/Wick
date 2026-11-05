@@ -240,3 +240,11 @@
 用户再次明确选择 B，并授权实施评审及补充项。接手先读 [修复方案](plan-monitor-ux-repair.md) 与 todo 中 CHG-20261103-monitor-ux-repair。当前工作区含前序改动，按实际 diff 区分。成果采用保守分支，普通回复在群聊中明确导出，实际截图沿用原证据链；正式成果协议须有明确来源及历史兼容决策。验收入口见 [B 方向验收步骤](../docs/human-acceptance.md#b-运行监视台的体验修复验收)。
 
 2026-11-03 用户授权处理独立评审并提交当前工作区。两位 subagent 分别执行 `frontend-ui-engineering` 与 `ponytail-review`；最终无可复现的阻断发现，清理旧首页无引用 CSS，详见 todo 的 CHG-20261103-review-cleanup。审阅者沙箱内 uv/Chromium 初始化失败，主代理获授权在正常环境重跑；最终全量 279/279、类型、构建和差异检查通过。BUG-0097 的 fixture 焦点握手已修复并在原全量入口复验，BUG-0096 保持待确认。已查看两档 Electron 合成 IPC 的首页及项目菜单，真实模型、VoiceOver、Windows 和用户人工验收仍未完成。
+
+## 2026-11-05 首个大版本收尾状态（HEAD `87fe641`）
+
+- 已提交：BUG-0102/0104/0105 打包链修复、BUG-0106 超时清理、BUG-0107/0108 核实关闭不处理、Hubble 独立界面审阅两项 P2 修复（`856e136`）、Hilbert 独立源码审阅完成；缺陷台账未关闭表已清空。
+- 全量复核（沙箱外、正常桌面权限）：Node/Electron 303/303、Vitest 38/38、tsc 与 `git diff --check` 通过；记录见 validation 2026-11-05 条目。工作区干净。
+- 发布链：`release/GoalLead-0.1.0-arm64.dmg`（11-05 17:44）含 BUG-0102/0104/0105，但早于 BUG-0106 与 Hubble 修复；当前 HEAD 未重建 DMG。未签名/未公证。
+- 阻塞（需用户/外部环境）：REQ-022 人工验收（演示链就绪，可跑 `npm run accept:browser`）；真实模型/账号端到端受额度限制；签名/公证/自动更新、Windows、VoiceOver、完整 Playwright E2E。
+- 下一动作：优先由用户执行人工验收或明确是否重建 DMG；代码层无可自动推进的剩余缺陷。
