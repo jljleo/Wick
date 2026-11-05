@@ -1,6 +1,13 @@
 # 当前接手记录
 # 当前接手记录
 
+## 首个大版本收尾复核（2026-11-05）
+
+- 当前 HEAD `1d0eecc`，工作区干净。代码层无可自动化的剩余缺陷：串行全量 `node --test --test-concurrency=1 test/*.test.ts test/*.test.js` 为 UI 38/38、Node/Electron 303/303；并行全量唯一间歇失败 `human-wait` 409 经聚焦 21/21 与串行全绿双重判定为非回归。
+- 发布链已对当前 HEAD 复核：`npm run package:dir`/`package:mac` 重建未签名 arm64 目录包与 DMG（`release/GoalLead-0.1.0-arm64.dmg`，首个含 BUG-0102/0104/0105 修复的正式产物）；`hdiutil verify` 有效；只读挂载 DMG 内 `.app` 与目录包均通过隔离 `package:smoke`；开发入口 `npx electron .` 以隔离 Profile 启动正常。
+- 人工验收演示链就绪：`npm run accept:browser -- --auto` 六步全通过（`work/browser-acceptance/run-yRlCNH/`），报告标“人工验收：待验收”。
+- 仍阻塞（需用户或外部环境）：人工验收 REQ-022；真实模型/账号端到端（受额度限制）；签名/公证/自动更新、Windows、VoiceOver、完整 Playwright E2E；Task 12–15 只读实时预览（保留的后续范围）；R8 独立安全/界面审阅缺口（多轮子代理未返回，仍在记录）。
+
 ## 独立审阅修复（2026-11-05）
 
 - 基线 `main@48995d4`。两个独立审阅代理只读审阅当前源码并返回报告：Faraday（源码/安全，8 项发现）、Meitner（界面/交互，3 项发现）。主代理逐条核对源码后处置，已提交 `9a4a5ea`。
