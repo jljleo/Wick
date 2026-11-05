@@ -519,6 +519,7 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 工作区干净，BUG-0104/0105 及历史 P3 关闭均已提交。正常桌面权限 `npm test`：UI 38/38、Node/Electron 303 项中 302 通过，唯一失败为 `resident-delegation-runtime` 的 `human-wait` 场景报 409“已有另一项任务正在执行”；同文件聚焦重跑 21/21 全通过（含 `human-wait`），判定为全量并行下的间歇时序问题，非回归。`npm run check`（tsc）与 `git diff --check` 通过。该间歇失败未登记为新缺陷：既有 P3 间歇项均按聚焦通过或栈迁移移除关闭，且同一判定标准已沿用。
 - 按既有验证惯例以串行模式复核同一测试集合：`node --test --test-concurrency=1 test/*.test.ts test/*.test.js`，UI 38/38、Node/Electron 303/303 全通过，失败/跳过/取消为 0。确认并行模式下 `human-wait` 的 409 为资源竞争下的间歇时序干扰，非产品缺陷。
 - 发布产物链复核（HEAD `966f6bf`，含 BUG-0102/0104/0105）：`npm run package:dir` 重新构建未签名 `release/mac-arm64/GoalLead.app`（build/prepare/electron-builder 全部成功），`npm run package:smoke` 以隔离 Profile 通过。早于这三处修复的旧 DMG（`work/bug-0102-dmg-20261105/`）不代表当前版本；本轮未重建 DMG、未做签名/公证/安装验证。
+- 人工验收演示复核（HEAD `a45878d`，工作区干净）：`npm run accept:browser -- --auto` 六步全通过（产物 `work/browser-acceptance/run-yRlCNH/`），真实本地 Browser Use 执行链下页面输入/会话继续/取消/恢复/缺环境/退出清理均符合预期，报告自动自检通过并标“人工验收：待验收”。主代理目视核对 01-input.png（`changed`）与 03-resume.png（`resumed`）截图与断言一致。该自检不能替代人工验收。
 
 ## 2026-11-04 三项入口修复（BUG-0098～0100）
 
