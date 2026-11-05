@@ -229,5 +229,12 @@ export class PiHost implements AgentRuntime {
       try { channel.send(input); } catch { error = new UserError('无法启动模型服务。'); channel.kill(); }
     });
   }
-  async shutdown() { this.cancelLogin(); await this.#authDone; for (const channel of this.#children) channel.kill(); }
+  async shutdown() {
+    this.cancelLogin(); await this.#authDone;
+    for (const channel of this.#children) channel.kill();
+    await Promise.race([
+      Promise.all([...this.#children].map(channel => new Promise<void>(resolve => channel.onExit(() => resolve())))),
+      new Promise<void>(resolve => setTimeout(() => { for (const channel of this.#children) channel.kill(); resolve(); }, 5000)),
+    ]);
+  }
 }

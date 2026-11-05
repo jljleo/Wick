@@ -6,7 +6,7 @@
 
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
-| [BUG-0106](#bug-0106) | P2 | 待验证（Hilbert 独立审阅） | shutdown 半关闭状态与 SIGKILL 兜底竞态 |
+| [BUG-0106](#bug-0106) | P2 | 已关闭（自动技术验证） | shutdown 半关闭状态与 SIGKILL 兜底竞态 |
 | [BUG-0107](#bug-0107) | P2 | 待验证（Hilbert 独立审阅） | #peer finally 成功路径误 abort 发起方 |
 | [BUG-0102](#bug-0102) | P2 | 已关闭（自动技术验证） | 取消发生在事件落库与等待登记之间时人工待办残留 |
 | [BUG-0101](#bug-0101) | P2 | 已关闭（自动技术验证） | 超过委派深度上限时仍创建目标参与者 |
@@ -931,7 +931,9 @@
 
 ### shutdown 半关闭状态与 SIGKILL 兜底竞态
 
-- 发现：2026-11-05，独立源码/安全审阅（Hilbert）；P2，状态：待验证。
+- 关闭：2026-11-05，P2，状态：已关闭（自动技术验证）。`src/resident-process.ts:81` 20s 超时分支补发 `channel.kill()` 再 reject；`src/pi-host.ts:232` `shutdown()` 改为等待所有 channel 退出（5s 有界），超时再补发一次 kill。`shutdown()` 复位 `#shuttingDown` 的行为保留，与 BUG-0056"退出失败须及时返回、可重试"的测试语义一致。
+
+- 发现：2026-11-05，独立源码/安全审阅（Hilbert）；P2，状态：已关闭（自动技术验证）。
 - 位置：`src/workbench.ts:433-439`（`shutdown()` 失败时复位 `#shuttingDown=false`）；`src/resident-process.ts:66-81`（`close()` 20s 超时只 reject 不补发 `channel.kill()`）；`src/pi-host.ts:232`（`shutdown()` 只调一次 `kill()` 不等退出）。
 - 影响：`close()` 因 worker 未确认退出而 reject 时，`shutdown()` 复位 `#shuttingDown` 并 throw；`main.ts` catch 分支恢复 `ready=true`，形成部分 Agent 已标 closing、部分仍存活的半关闭状态。同时 `close()` 超时分支不补发 SIGKILL，`forceTimer` 可能已清，孤儿 worker 可无限存活并永久阻塞 `#unconfirmed()`。
 - 主代理初步核实：`close()` 20s 超时确无二次 kill；`PiHost.shutdown()` 确为 `for (const channel of this.#children) channel.kill()` 同步循环不等退出。`shutdown()` 复位 `#shuttingDown` 与既有 BUG-0056 测试（退出失败须及时返回、可重试）存在张力，需一并考虑。

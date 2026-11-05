@@ -78,7 +78,7 @@ export function residentProcess(channel: PiChannel, input: AgentOpen, onExit: (e
       }
       // Never claim an exit until the OS channel confirms it. A failed kill leaves identity intact.
       await Promise.race([exited, new Promise<never>((_,reject)=> {
-        const timer = setTimeout(()=>reject(new UserError('Agent 进程退出尚未确认，请重试。',409)),20000); timer.unref();
+        const timer = setTimeout(()=>{channel.kill();reject(new UserError('Agent 进程退出尚未确认，请重试。',409));},20000); timer.unref();
         void exited.then(()=>clearTimeout(timer));
       })]);
     },
