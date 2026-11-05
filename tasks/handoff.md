@@ -1,6 +1,14 @@
 # 当前接手记录
 # 当前接手记录
 
+## 独立审阅修复（2026-11-05）
+
+- 基线 `main@48995d4`。两个独立审阅代理只读审阅当前源码并返回报告：Faraday（源码/安全，8 项发现）、Meitner（界面/交互，3 项发现）。主代理逐条核对源码后处置，已提交 `9a4a5ea`。
+- 已修复：BUG-0104（P2，委派到已停用配置在 `joinTask` 前未检查 `archived`，父 Agent 挂起后才抛错并持久化多余子会话；`#peer` 提前校验，新增 `workspace.test.ts` 回归）；BUG-0105（P3，任务详情单选组 radio `name` 用题组索引导致互斥失效，改用 `group.id` 并简化 `onChange`）。
+- 不改：Meitner 发现 1（介入草稿串稿）经核实已由 `dialogGeneration` + `taskId` 变化关闭介入框缓解。
+- 登记：BUG-0103（P2，子 Agent 卡住时取消父 Agent 仍等待子）由主代理复核取消链路后状态改为「待验证」；详见缺陷台账。
+- 验证：新增聚焦测试先 RED 后 GREEN；正常桌面权限 `npm test` 全量 303/303 通过；`npx tsc --noEmit` 通过。证据见 [验证记录](../docs/validation.md#2026-11-05-独立审阅修复)。文档更新提交 `3d5b4c6`。
+
 ## R4/R5 勾选项收口核对（2026-11-05）
 
 - 按当前已提交代码与测试逐条核对：R4 两项勾选——request_agent 只暴露宿主目录（`src/coordination-tools.ts`）、父等待期间计时暂停/恢复（`src/workbench.ts:265`）、取消/关闭等活动链停止且父取消不续跑（`cancel-child`/`exit-child`/`crash-parent` 场景断言「父 Agent 已汇总 Research 结论」消息不存在）；循环/深度≤4/共享限额场景齐。R5 两项勾选——问答/部分回答/方案确认/暂停介入在两档 94 场景与正式链测试；草稿按任务及请求隔离（`draft-per-task`、`pending-poll-draft`、`keyboard-reopen-keeps-pending-draft`）；截图登记/时间显示/未登记拒绝（正式链测试+`browser-screenshot` 场景）；用量页缓存/空/错/慢轮询场景在 `react-workspace-ui.mjs` 两档执行。
