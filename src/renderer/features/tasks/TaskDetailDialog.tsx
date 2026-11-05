@@ -69,7 +69,7 @@ function AnswerField({ request, formKey }: { request: UserRequest; formKey: stri
             <div className="answer-group" data-question-id={group.id} data-index={index}>
               {group.options.map((option, optionIndex) => (
                 <label className="request-option-row" key={option.id}>
-                  <input type="radio" name={`${formKey}-${index}`} value={option.id} checked={current?.optionId === option.id} onChange={() => setAnswers(formKey, answers.map((answer, answerIndex) => answer.questionId === group.id ? { questionId: group.id, optionId: option.id } : answer).concat(answers.some(answer => answer.questionId === group.id) ? [] : [{ questionId: group.id, optionId: option.id }]))} />
+                <input type="radio" name={`${formKey}-${group.id}`} value={option.id} checked={current?.optionId === option.id} onChange={() => setAnswers(formKey, answers.some(answer => answer.questionId === group.id) ? answers.map(answer => answer.questionId === group.id ? { questionId: group.id, optionId: option.id } : answer) : [...answers, { questionId: group.id, optionId: option.id }])} />
                   <span className="request-option-number" aria-hidden="true">{optionIndex + 1}</span>
                   <span>{option.label}{option.recommended ? ' 推荐' : ''}{option.description ? <small>{option.description}</small> : null}</span>
                 </label>

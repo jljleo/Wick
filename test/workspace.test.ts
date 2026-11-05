@@ -130,6 +130,23 @@ test('调用权限、委派循环与已停用配置不能绕过宿主', async ()
   } finally { await f.close(); }
 });
 
+test('委派到已停用配置被宿主拒绝且父 Agent 不挂起', async () => {
+  const research = BUILTIN_AGENTS.research;
+  const runtime = new FakeRuntime(async turn => {
+    await assert.rejects(turn.onPeerAction({ kind: 'delegate', definitionId: research, message: '研究' }), /已停用/);
+    return { text: '已拒绝停用配置' };
+  });
+  const f = await fixture(runtime);
+  try {
+    f.lead.archiveAgentDefinition(research, true);
+    const task = f.lead.createTask({ projectId: f.project.id, title: '停用委派' });
+    f.lead.sendTaskMessage({ taskId: task.id, text: '开始' });
+    await f.lead.wait(task.primarySessionId);
+    assert.equal(f.lead.getTask(task.id).task.status, 'succeeded');
+    assert.equal(f.runtime.opens.length, 1, '停用配置不应创建子会话，也不应挂起父 Agent');
+  } finally { await f.close(); }
+});
+
 test('启动从已登记SDK会话回填真实usage，不打开模型、不重复累计', async () => {
   const f = await fixture();
   try {

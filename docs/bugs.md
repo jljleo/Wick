@@ -18,6 +18,8 @@
 
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
+| [BUG-0105](#bug-0105) | P3 | 已关闭 | 单选组 radio name 使用索引导致同组互斥失效 |
+| [BUG-0104](#bug-0104) | P2 | 已关闭 | 委派到已停用配置已挂起父 Agent 才抛错 |
 | [BUG-0098](#bug-0098) | P1 | 已关闭（自动技术验证） | CLI main 返回非零整数但 worker 被标记为成功 |
 | [BUG-0099](#bug-0099) | P1 | 已关闭（自动技术验证） | 打包遗漏 worker_logging 导致 Python 入口无法启动 |
 | [BUG-0100](#bug-0100) | P2 | 已关闭（自动技术验证） | 开发窗口忽略 Vite 地址并加载旧生产资源 |
@@ -849,6 +851,35 @@
 - 原因与修复：`scripts/prepare-package-runtime.mjs` 的复制清单补齐 `worker_logging.py`；`scripts/package-smoke.mjs` 通过真实 worker 接口执行产物内 launcher/CLI，验证错误结果、正常浏览器操作及应用启动，并清理本次资源。
 - 修复引用：工作区，未提交。
 - 验证：增强 smoke 在旧 `.app` 中实际复现缺少模块；重新准备 runtime、构建目录包后，在正常桌面权限下通过随包 Python/Chromium 及正式入口检查。默认沙箱曾因本机端口 bind EPERM 失败，另存日志，不作为产品失败或跳过用例。详见 [验证记录](validation.md#2026-11-04-三项入口修复bug-00980100)。本轮未重建 DMG、签名或公证，旧 DMG 不代表修复后的版本。
+
+## BUG-0103
+
+### 子 Agent 卡住时取消父 Agent 仍等待子 Agent 直至超时
+
+- 发现：2026-11-05，本轮独立审阅（源码/安全，Faraday）其余确认项之一；P2，状态：待修复。影响 `48995d4` 的任务内委派取消链路。
+- 位置：`src/workbench.ts` 的 `#peer` 在 `finally` 中取消父 Agent 时只调用 `this.#active.get(agentId)?.controller.abort()`，但子 Agent 的等待未中断。
+- 影响：子 Agent 卡住或挂起时取消父 Agent，宿主仍等待子 Agent 直到超时才能回收两个 Agent；取消不够及时。
+- 下一步：取消父 Agent 时显式取消当前活跃的子委派，聚焦回归 + 全量验证。
+
+## BUG-0104
+
+### 委派到已停用配置已挂起父 Agent 才抛错
+
+- 发现：2026-11-05，本轮独立审阅（源码/安全，Faraday）发现 7；P2，状态：已关闭（自动技术验证）。影响 `48995d4` 的任务内委派。
+- 复现：通用 Agent 委派到已停用（archived）的 Research 配置；旧代码先执行 `this.#suspended.add(agentId)` 挂起父 Agent，再调用 `joinTask` 才抛 `archiveDefinition` 错误，父 Agent 永久挂起，且多余的子会话/参与者被持久化。
+- 位置：`src/workbench.ts` 的 `#peer`，在调用 `joinTask` 前未检查 `definition.archived`。
+- 原因与修复：把 `definition.archived` 检查提前到 `joinTask` 之前，拒绝时父 Agent 不再被挂起，也不创建子会话。`#suspended.add` 仅在实际委派后执行。
+- 修复引用：工作区，未提交。
+- 验证：受控 `FakeRuntime` 先 RED（停用配置委派实际创建了第二个子会话），修复后 GREEN；断言只打开 1 个会话（任务主会话）且父 Agent 不挂起。正常桌面权限 `npm test` 全量 303/303 通过。详见 [验证记录](validation.md#2026-11-05-独立审阅修复)。真实模型与人工验收未执行。
+
+## BUG-0105
+
+### 单选组 radio name 使用索引导致同组互斥失效
+
+- 发现：2026-11-05，本轮独立审阅（界面/交互，Meitner）发现 3；P3，状态：已关闭。影响任务详情问答单选。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx` 的 `AnswerField`，radio `name` 原为 `${formKey}-${index}`（题组索引），同一单选组被拆成多个 name，浏览器互斥失效；`onChange` 也用了低效的 `map().concat()` 写法。
+- 原因与修复：`name` 改用稳定组标识 `${formKey}-${group.id}`；`onChange` 改为 `some() ? map() : [...]`，已存在则更新、不存在则追加。
+- 验证：受控渲染 + 类型检查通过；正常桌面权限 `npm test` 全量 303/303 通过。未做真实浏览器交互验收。
 
 ## BUG-0102
 

@@ -494,6 +494,17 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - `hdiutil verify` 校验和有效（305 MB）。只读挂载镜像内 `GoalLead.app` 以隔离 Profile 运行 `npm run package:smoke` 通过，覆盖随包 Python/Chromium 与正式 Renderer/Preload/Pi Worker 入口；随后卸载。未覆盖 `release/` 旧产物。
 - 边界：未签名/公证、未验证拖入 Applications、Gatekeeper、自动更新、Windows 或用户人工验收；该 smoke 不执行业务场景。
 
+## 2026-11-05 独立审阅修复
+
+- 基线：`main@48995d4` 加本轮未提交修复。本轮由两个独立审阅代理只读审阅当前源码：Faraday（源码/安全，8 项发现）、Meitner（界面/交互，3 项发现）。主代理逐条核对源码后处置。
+- 已修复两项：
+  - BUG-0104（P2）：委派到已停用配置在 `joinTask` 前未检查 `archived`，父 Agent 被 `#suspended.add` 挂起后才抛错，永久挂起并持久化多余子会话。修复把检查提前到 `joinTask` 之前（`src/workbench.ts`）。受控 `FakeRuntime` 先 RED（实际打开 2 个会话），修复后 GREEN（仅 1 个会话，父 Agent 不挂起），新增回归 `test/workspace.test.ts`。
+  - BUG-0105（P3）：任务详情单选组 radio `name` 使用题组索引，同组互斥失效；`onChange` 改为一行 `some() ? map() : [...]`。修复 `src/renderer/features/tasks/TaskDetailDialog.tsx`。
+- 不改项：Meitner 发现 1（介入草稿串稿）经核实当前代码已由 `dialogGeneration` + `taskId` 变化关闭介入框缓解，不改动。
+- 登记待修复：BUG-0103（P2，取消父 Agent 时未中断子 Agent 等待，见缺陷台账）。
+- 验证：新增聚焦测试先 RED 后 GREEN。正常桌面权限 `npm test` 全量 303/303 通过，失败/跳过/取消为 0；`npx tsc --noEmit` 通过。沙箱内运行全量时真实 Electron/Chromium/daemon 测试因 `spawnSync ps EPERM` 失败，属环境限制，已在正常桌面权限复核。
+- 未覆盖：未用真实模型/账号；BUG-0103 待修复；独立审阅其余低优先级发现（事件冗余、PID 复用、测试时序、invalidateQueries 不等待）留作技术债，未登记为阻塞项。
+
 ## 2026-11-05 BUG-0102 取消待办结算（进行中）
 
 - 基线 `952e29f` 加未提交修复及测试。暂停重启扩展后全量 UI 38/38、Node/Electron 298/299，真实驻留 `human-cancel` 在取消后仍有待办（`work/real-pause-restart-full-20261105.log`）。受控 runtime 经真实 Workbench/SQLite 固定事件落库先于等待登记的窗口，原实现 RED；同一回归扩展覆盖人工请求、方案以及取消后迟到事件。

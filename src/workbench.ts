@@ -278,6 +278,7 @@ export class Workbench {
         throw new UserError('当前参与者没有委派权限。', 403);
       const definition = this.#store.workspace.definition(action.definitionId);
       if (definition.id === member.definitionId) throw new UserError('不能委派给自己或形成循环。', 409);
+      if (definition.archived) throw new UserError('该 Agent 配置已停用。', 409);
       if (trail.agents.length >= 4) throw new UserError('协作请求形成循环等待或超过 4 层。', 409);
       const target = this.#store.workspace.joinTask(member.taskId, definition, definition.model ?? this.#settings().agent);
       if (trail.agents.includes(target.session.id)) throw new UserError('协作请求形成循环等待。', 409);
