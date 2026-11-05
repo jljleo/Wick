@@ -524,6 +524,7 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 开发入口启动复核（HEAD `6826898`，工作区干净）：以 `GOALLEAD_USER_DATA_DIR=/tmp/goallead-final-smoke` 隔离 Profile 运行 `npx electron .`，主进程正常创建 Profile、`data/goallead.sqlite` 与 `data/pi` 后退出，无错误日志。补齐非打包场景下当前 HEAD 的直接可运行证据；该验证不替代人工操作验收。
 - BUG-0106 修复验证（HEAD `44c235d`）：`src/resident-process.ts:81` 20s 超时分支补发 `channel.kill()` 再 reject；`src/pi-host.ts:232` `shutdown()` 等待所有 channel 退出（5s 有界），超时再补发一次 kill。聚焦回归（Vitest 38/38 + Node/Electron 74/74，含真实 Electron 驻留生命周期 21 项、BUG-0056 退出失败重试、ready 前启动停止、崩溃恢复）全通过，`tsc --noEmit` 通过。BUG-0106 关闭为已关闭（自动技术验证）。
 - 含 BUG-0106 修复的完整串行全量复核（HEAD `7651c45`，工作区干净）：`npm run test:ui` 38/38；`node --test --test-concurrency=1 test/*.test.ts test/*.test.js` 303/303 全通过，失败/跳过/取消为 0。BUG-0106 修复未引入回归。
+- Hubble 独立界面/交互审阅（HEAD `a0fa0b0`）两项 P2 已修复（`856e136`）：(1) `TaskCards.tsx:48` 监视卡状态圆点补 `aria-label`/`title`（`participantStatusLabels[member.status]`），色弱/读屏用户可获知状态；(2) `TaskDetailDialog.tsx:367-368` 详情页签从 `role="group"`+`aria-pressed` 改为标准 tabs 语义（`tablist`/`tab`/`tabpanel`+`aria-selected`+`aria-controls`+方向键导航）。修复后 `npm run build` + `npm run test:ui` 38/38 + `react-workspace-ui` 真实 Electron 95/95 全通过。
 
 ## 2026-11-04 三项入口修复（BUG-0098～0100）
 
