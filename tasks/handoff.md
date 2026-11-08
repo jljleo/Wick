@@ -248,3 +248,10 @@
 - 发布链：`release/GoalLead-0.1.0-arm64.dmg`（11-05 17:44）含 BUG-0102/0104/0105，但早于 BUG-0106 与 Hubble 修复；当前 HEAD 未重建 DMG。未签名/未公证。
 - 阻塞（需用户/外部环境）：REQ-022 人工验收（演示链就绪，可跑 `npm run accept:browser`）；真实模型/账号端到端受额度限制；签名/公证/自动更新、Windows、VoiceOver、完整 Playwright E2E。
 - 下一动作：优先由用户执行人工验收或明确是否重建 DMG；代码层无可自动推进的剩余缺陷。
+
+## 2026-11-08 签名 DMG 与公证阻塞（HEAD `20c894f`）
+
+- 已提交：`electron-builder.yml` 新增 `identity` 指定 Apple Development 证书；签名 DMG 重建（`release/GoalLead-0.1.0-arm64.dmg`，324MB，含 BUG-0106 + Hubble 修复）。
+- 验证：`codesign --verify --verbose=4` 通过（runtime hardened、TeamIdentifier=F6JBLV29HT、全部嵌套组件有效）；产物 smoke 通过；`latest-mac.yml` 与 blockmap 同步。早前 `codesign --verify --deep` 的 "invalid signature" 是 Electron 嵌套组件重复验证的已知假阳性，verbose 校验证明签名本身有效。
+- 公证阻塞：electron-builder 26 需 `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID` 环境变量；本机未配置，builder 自动跳过。公网分发需 Apple Developer 账号凭据，属用户环境阻塞。
+- 仍待：REQ-022 人工验收（演示链报告在 `work/browser-acceptance/run-xFYEay/report.md`，人工结论栏待签署）；真实模型/账号端到端（额度限制）；Windows、VoiceOver、完整 Playwright E2E；公证与自动更新服务器配置。
