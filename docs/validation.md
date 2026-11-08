@@ -569,3 +569,9 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 签名验证：`codesign -d` 显示 runtime hardened、TeamIdentifier=F6JBLV29HT；`codesign --verify --verbose=4` 通过（所有嵌套组件 valid on disk + satisfies Designated Requirement）；`spctl` 对 Apple Development 证书预期拒绝（未公证）。
 - 产物 smoke：`npm run package:smoke` 通过（真实 Chromium/Electron 启动）。
 - 限制：未公证（`notarize` 选项缺失，builder 自动跳过）；公网分发需在 Apple Developer 账号配置公证；DMG 需附 `latest-mac.yml`+blockmap 供自动更新。
+
+## 2026-11-08 发布链命令与文档同步修正
+
+- 版本/范围：HEAD `1962afb` 加 `package.json`、`README.md` 两处发布链描述修正；无源码改动。
+- 变更：`package:dir`/`package:mac` 移除 `CSC_IDENTITY_AUTO_DISCOVERY=false`（签名身份已配置，不应再禁用自动发现）；README 发布链描述从"未签名"改为"签名（Apple Development，未公证）"。
+- 验证：`npm run check`（tsc --noEmit）通过；`git diff --check` 通过。

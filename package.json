@@ -17,8 +17,8 @@
     "accept:browser": "node scripts/browser-acceptance.ts",
     "check": "tsc --noEmit",
     "package:prepare": "node scripts/prepare-package-runtime.mjs",
-    "package:dir": "npm run build && npm run package:prepare && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --dir",
-    "package:mac": "npm run build && npm run package:prepare && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "package:dir": "npm run build && npm run package:prepare && electron-builder --dir",
+    "package:mac": "npm run build && npm run package:prepare && electron-builder --mac",
     "package:smoke": "node scripts/package-smoke.mjs",
     "test:ui": "vitest run",
     "test": "npm run test:ui && node --test test/*.test.ts test/*.test.js"
