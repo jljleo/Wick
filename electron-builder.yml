@@ -22,3 +22,4 @@ mac:
   category: public.app-category.developer-tools
   target:
     - dmg
+  identity: B5255F8173CB8F16E46BE173A0F783B6E473E9A6
