@@ -581,3 +581,9 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 版本/范围：HEAD `0af1817`（发布链命令移除签名禁用标志）；工作区干净，本轮仅追加本记录。
 - 全量测试（沙箱外、正常桌面权限、串行）：`node --test --test-concurrency=1 test/*.test.ts test/*.test.js` = 303/303 通过，0 失败/取消/跳过，duration 约 235s。含真实 Electron 场景与真实本地 browser-worker/受控 Pi 回放集成。
 - 缺陷台账：未关闭表为空；所有 60+ 历史 Bug 状态已核实关闭。
+
+## 2026-11-08 发布链完整性与快速检查复核
+
+- 版本/范围：HEAD `3b38881`；本轮仅验证，无源码改动。
+- 发布链完整性：`release/GoalLead-0.1.0-arm64.dmg`（324MB）、`blockmap`、`latest-mac.yml`（version 0.1.0、SHA512、releaseDate 2026-11-08T05:49:28Z）三者一致；签名状态已验证有效。
+- 快速检查：`npm run check`（tsc --noEmit）通过；`npx vitest run` = 38/38 通过。
