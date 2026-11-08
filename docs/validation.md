@@ -561,3 +561,11 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 版本/范围：HEAD `17b3aea` 加未提交的 `electron-builder.yml`（指定 Apple Development 签名身份）；本轮仅构建与验证，无源码改动。
 - 构建与产物 smoke：`npm run build`、`npm run package:prepare` 通过；沙箱外 `npm run package:smoke` 通过（`release/mac-arm64/GoalLead.app` 真实 Chromium/launcher/renderer 启动）。
 - 验收演示自检：`node scripts/browser-acceptance.ts --auto` 全链通过——输入与继续（截图 `01-input.png`/`02-continue.png`）、取消后恢复（`03-resume.png`）、缺环境返回 unavailable 且不安装、关闭清理 516ms 且全部测试 PID 退出。报告在 `work/browser-acceptance/run-xFYEay/report.md`；受控回放、合成页面，人工结论栏待用户签署。
+
+## 2026-11-08 签名 DMG 构建与产物验证
+
+- 版本/范围：HEAD `f32005e` 加 `electron-builder.yml`（新增 `identity` 指定 Apple Development 证书）；源码无改动。
+- 构建：`npm run build`、`npm run package:prepare`、electron-builder 签名通过（`Apple Development: jljleo0807@gmail.com`）；DMG 重建（`release/GoalLead-0.1.0-arm64.dmg`，324MB），`latest-mac.yml` 与 blockmap 同步。
+- 签名验证：`codesign -d` 显示 runtime hardened、TeamIdentifier=F6JBLV29HT；`codesign --verify --verbose=4` 通过（所有嵌套组件 valid on disk + satisfies Designated Requirement）；`spctl` 对 Apple Development 证书预期拒绝（未公证）。
+- 产物 smoke：`npm run package:smoke` 通过（真实 Chromium/Electron 启动）。
+- 限制：未公证（`notarize` 选项缺失，builder 自动跳过）；公网分发需在 Apple Developer 账号配置公证；DMG 需附 `latest-mac.yml`+blockmap 供自动更新。
