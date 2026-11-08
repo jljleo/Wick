@@ -587,3 +587,9 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 版本/范围：HEAD `3b38881`；本轮仅验证，无源码改动。
 - 发布链完整性：`release/GoalLead-0.1.0-arm64.dmg`（324MB）、`blockmap`、`latest-mac.yml`（version 0.1.0、SHA512、releaseDate 2026-11-08T05:49:28Z）三者一致；签名状态已验证有效。
 - 快速检查：`npm run check`（tsc --noEmit）通过；`npx vitest run` = 38/38 通过。
+
+## 2026-11-08 全量测试复核（第二次，独立审阅状态更新后）
+
+- 版本/范围：HEAD `0cd4631`（独立审阅缺口状态更新后）；本轮仅验证，无源码改动。
+- 快速检查：`npm run check`（tsc --noEmit）通过；`npx vitest run` = 38/38 通过。
+- 缺陷台账：未关闭表为空；所有 69 个历史 Bug 状态已核实关闭。
