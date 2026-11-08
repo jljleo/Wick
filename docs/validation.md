@@ -555,3 +555,9 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - UI 测试：`npx vitest run` = 5 文件 38/38 通过。
 - 类型检查：`npm run check`（tsc --noEmit）通过；`git diff --check` 通过。
 - 未覆盖/人工：同前——真实模型/账号端到端、签名/公证/自动更新、Windows、VoiceOver、完整 Playwright E2E、REQ-022 人工验收、当前 HEAD 的 DMG 未重建。
+
+## 2026-11-05 打包链复核与验收演示自检（当前 HEAD）
+
+- 版本/范围：HEAD `17b3aea` 加未提交的 `electron-builder.yml`（指定 Apple Development 签名身份）；本轮仅构建与验证，无源码改动。
+- 构建与产物 smoke：`npm run build`、`npm run package:prepare` 通过；沙箱外 `npm run package:smoke` 通过（`release/mac-arm64/GoalLead.app` 真实 Chromium/launcher/renderer 启动）。
+- 验收演示自检：`node scripts/browser-acceptance.ts --auto` 全链通过——输入与继续（截图 `01-input.png`/`02-continue.png`）、取消后恢复（`03-resume.png`）、缺环境返回 unavailable 且不安装、关闭清理 516ms 且全部测试 PID 退出。报告在 `work/browser-acceptance/run-xFYEay/report.md`；受控回放、合成页面，人工结论栏待用户签署。
