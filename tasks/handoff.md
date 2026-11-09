@@ -1,6 +1,17 @@
 # 当前接手记录
 # 当前接手记录
 
+## 2026-11-09 最新接手：IPC 动作目录切片 1–3
+
+- 授权：按架构审查推荐收拢 IPC 动作定义，保持 `GoalLeadApi` 的 30 个公开方法、签名、channel 字符串与用户行为不变；本轮未推送。
+- Git：HEAD `dd1202f`，分支 `main`，开始时工作树干净；当前新增 `src/electron/ipc-channels.ts`、`src/electron/ipc-actions.ts`、`test/electron-ipc-channels.test.ts`，修改 `src/electron/main.ts`、`src/electron/preload.ts`、`test/electron-ipc.test.ts`、`tasks/todo.md` 与 `tasks/handoff.md`。
+- 切片 1：共享 channel 表成为 method 到 wire channel 的唯一真源，preload 保留 30 个显式业务方法并只接受 `IpcChannel`；契约测试逐项锁定 wire 值并拒绝重复 channel。
+- 切片 2/3：30 个 schema/handler 已迁入 `ipc-actions.ts`，main 只保留 registrar、受信 frame/ready/Zod/日志边界和目录对话框、系统浏览器 adapter；生产 IPC 测试断言注册集合与共享目录完全一致，新增项目响应补足 `busy: false`。
+- 独立审阅：干净上下文审阅确认重复注册检测已解决；registrar 增加 `IpcWireInput<K>` 对象结构约束；Zod UUID/长度 refinement 仍属运行时约束，已补非法 UUID、超长 auth reply 两条正式 IPC 拒绝回归，其余 refinement 漂移保留为残余风险。
+- 验证：`npm run check`、`npm run build`、聚焦 IPC `11/11`、UI `42/42`、`git diff --check` 通过；正常桌面权限完整 `npm test` 为 UI `42/42`、Node/Electron/Chromium `313/313`，覆盖真实 Electron 两档窗口、暂停/崩溃恢复、真实截图与驻留委派。正式 preload 产物仍只暴露窄 `call` 并含全部 30 个唯一 channel。
+- 下一步：人工验收；本轮仅本地提交，未推送。
+- 限制：未做人工验收；schema refinement 仍主要依赖运行时拒绝测试，当前结果不代表发布或用户认可。
+
 ## 2026-11-09 最新接手：完整自审与本轮修复
 
 - 当前授权：使用适用的 review、UI、安全与 TDD 技能审查全部未提交改动，发现问题直接修复；不提交、不推送，保留已有工作区。

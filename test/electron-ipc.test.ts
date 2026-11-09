@@ -8,6 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
 import type { AgentDefinition, TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/workspace-contract.ts';
+import type { ProjectSummary } from '../src/electron/contract.ts';
+import { IPC_CHANNELS } from '../src/electron/ipc-channels.ts';
 
 async function until(predicate: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 200; i++) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
@@ -45,7 +47,13 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
       getPath: (name: string) => name === 'appData' ? root : harness.paths[name] ?? profile,
       getAppPath: () => root, requestSingleInstanceLock: () => true, whenReady: async () => {},
       quit: () => { harness.quit = true; } }),
-    ipcMain: { handle: (channel: string, fn: (event: unknown, input: unknown) => Promise<BridgeResultLike>) => handlers.set(channel, fn), removeHandler: (channel: string) => handlers.delete(channel) },
+    ipcMain: {
+      handle: (channel: string, fn: (event: unknown, input: unknown) => Promise<BridgeResultLike>) => {
+        assert.equal(handlers.has(channel), false, `重复注册 IPC handler: ${channel}`);
+        handlers.set(channel, fn);
+      },
+      removeHandler: (channel: string) => handlers.delete(channel),
+    },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     shell: { openExternal: async (url: string) => { harness.opened.push(url); } },
     utilityProcess: { fork: () => { throw new Error('测试中不应启动真实 Agent 子进程'); } },
@@ -106,6 +114,7 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
     assert.equal(harness.paths.userData, undefined);
     const window = harness.windows[0]; assert.ok(window);
     assert.deepEqual(harness.refreshes, [{ force: false }], '窗口打开后应后台执行常规自动检查');
+    assert.deepEqual([...handlers.keys()].sort(), Object.values(IPC_CHANNELS).sort(), 'main 必须注册共享目录中的全部动作');
     const trusted = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
     const call = async (channel: string, input?: unknown, event: unknown = trusted) => {
       const handler = handlers.get(channel); assert.ok(handler, channel);
@@ -126,14 +135,18 @@ test('production main IPC：工作区任务、配置与用量，保留执行安�
     harness.chosen = repo;
     const selection = await value('project:choose') as { selectionId: string; path: string };
     assert.equal(selection.path, repo);
-    const added = await value('project:add', { selectionId: selection.selectionId }) as { id: string; name: string };
+    const added = await value('project:add', { selectionId: selection.selectionId }) as ProjectSummary;
     assert.equal(added.name, 'repo');
+    assert.equal(added.busy, false);
     assert.equal((await value('projects:list') as unknown[]).length, 1);
     // 过期与伪造的 selectionId 被拒绝
     await rejected('project:add', { selectionId: randomUUID() }, 'GOALLEAD_409');
+    await rejected('tasks:get', { taskId: 'not-a-uuid' }, 'INVALID_INPUT');
     // OAuth：显式连接后，生产 providers:open 通过 URL 校验调用系统浏览器入口。
     const authState = await value('providers:connect', { provider: 'mock', authType: 'oauth' }) as { auth: { state: string } };
     assert.equal(authState.auth.state, 'running');
+    await rejected('providers:connect', { provider: 'mock', authType: 'oauth', extra: true }, 'INVALID_INPUT');
+    await rejected('providers:reply', { value: 'x'.repeat(16_001) }, 'INVALID_INPUT');
     await value('providers:open', { provider: 'mock' });
     assert.deepEqual(harness.opened, ['https://auth.example/authorize']);
     await value('providers:cancel');

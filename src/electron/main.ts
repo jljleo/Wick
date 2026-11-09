@@ -4,23 +4,20 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, isAbsolute, resolve, sep } from 'node:path';
 import { z } from 'zod';
-import { projectId, UserError, userAnswerSchema } from '../domain.ts';
+import { UserError } from '../domain.ts';
 import { Store } from '../store.ts';
 import { Workbench } from '../workbench.ts';
 import { PiHost } from '../pi-host.ts';
-import { piModelSelectionSchema, piSettingsSchema } from '../pi-contract.ts';
 import type { BridgeResult } from './contract.ts';
-import { agentDefinitionInputSchema, usageFilterSchema } from '../workspace-contract.ts';
 import { createStructuredLogger } from '../logging.ts';
 import type { StructuredLogger } from '../logging.ts';
+import { registerIpcActions } from './ipc-actions.ts';
+import { IPC_CHANNELS, type IpcMethod } from './ipc-channels.ts';
 
 const scheme = 'goallead';
 protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, secure: true } }]);
 
-const empty = z.undefined().optional();
-const idInput = z.object({ id: z.uuid() }).strict();
 const handlers = new Set<string>();
-const choices = new Map<string, { path: string; expiresAt: number }>();
 let window: BrowserWindow | null = null;
 let lead: Workbench | null = null;
 let store: Store | null = null;
@@ -42,7 +39,8 @@ function trusted(event: IpcMainInvokeEvent) {
   if (!isAppUrl(frame.url)) throw new UserError('拒绝来自非本地应用页面的请求。', 403);
 }
 
-function register<T>(channel: string, schema: z.ZodType<T>, operation: (input: T) => unknown | Promise<unknown>) {
+function register<T>(method: IpcMethod, schema: z.ZodType<T>, operation: (input: T) => unknown | Promise<unknown>) {
+  const channel = IPC_CHANNELS[method];
   ipcMain.handle(channel, async (event, raw): Promise<BridgeResult<unknown>> => {
     const requestId = randomUUID();
     const startedAt = Date.now();
@@ -72,64 +70,20 @@ function register<T>(channel: string, schema: z.ZodType<T>, operation: (input: T
 }
 
 async function registerHandlers() {
-  if (!lead || !agentRuntime) throw new Error('应用服务尚未创建。');
-  const runtimeIdle = () => { if (agentRuntime!.snapshot().locked) throw new UserError('任务、设置或认证进行中，请完成后重试。', 409); };
-  register('agent:get', empty, () => agentRuntime!.snapshot());
-  register('agent:model', piSettingsSchema, input => { runtimeIdle(); return agentRuntime!.configure(input); });
-  register('providers:refresh', empty, () => { runtimeIdle(); return agentRuntime!.refresh(); });
-  register('providers:connect', z.object({ provider: z.string().min(1).max(160), authType: z.enum(['api_key', 'oauth']) }).strict(), input => { runtimeIdle(); return agentRuntime!.startLogin(input.provider, input.authType); });
-  register('providers:reply', z.object({ value: z.string().max(16000) }).strict(), input => agentRuntime!.replyLogin(input.value));
-  register('providers:cancel', empty, () => agentRuntime!.cancelLogin());
-  register('providers:dismiss', empty, () => agentRuntime!.dismissAuth());
-  register('providers:disconnect', z.object({ provider: z.string().min(1).max(160) }).strict(), input => { runtimeIdle(); return agentRuntime!.disconnect(input.provider); });
-  register('providers:open', z.object({ provider: z.string().min(1).max(160) }).strict(), async input => {
-    const state = agentRuntime!.snapshot();
-    const auth = state.auth;
-    if (auth.state !== 'running' || !auth.url || state.authProvider !== input.provider) throw new UserError('暂无该供应商的验证链接。');
-    const url = new URL(auth.url);
-    if (url.protocol !== 'https:' || url.username || url.password) throw new UserError('验证链接无效。');
-    await shell.openExternal(url.href);
+  if (!lead || !agentRuntime || !store) throw new Error('应用服务尚未创建。');
+  registerIpcActions(register, {
+    lead,
+    store,
+    agentRuntime,
+    chooseDirectory: async () => {
+      const result = await dialog.showOpenDialog(window!, { title: '选择本机项目目录', properties: ['openDirectory'] });
+      return result.canceled ? null : result.filePaths[0] ?? null;
+    },
+    openExternal: url => shell.openExternal(url),
+    reportRendererEvent: (event, errorName) => {
+      logger?.warn('renderer.event', { event, errorName });
+    },
   });
-  register('projects:list', empty, () => lead!.list());
-  register('workspace:get', empty, () => lead!.workspace());
-  register('project:choose', empty, async () => {
-    const result = await dialog.showOpenDialog(window!, { title: '选择本机项目目录', properties: ['openDirectory'] });
-    if (result.canceled || !result.filePaths[0]) return null;
-    const selectionId = randomUUID();
-    choices.set(selectionId, { path: result.filePaths[0], expiresAt: Date.now() + 5 * 60_000 });
-    return { selectionId, path: result.filePaths[0] };
-  });
-  register('project:add', z.object({ selectionId: z.uuid(), name: z.string().trim().max(120).optional() }).strict(), input => {
-    const selected = choices.get(input.selectionId);
-    choices.delete(input.selectionId);
-    if (!selected || selected.expiresAt < Date.now()) throw new UserError('目录选择已过期，请重新选择。', 409);
-    return lead!.addProject({ path: selected.path, name: input.name });
-  });
-  register('project:delete', idInput, input => lead!.deleteProject(projectId.parse(input.id)));
-  const taskInput = z.object({ taskId: z.uuid() }).strict();
-  const participantInput = taskInput.extend({ sessionId: z.uuid() });
-  register('tasks:create', z.object({ projectId: z.uuid(), title: z.string().trim().min(1).max(160), model: piModelSelectionSchema.optional() }).strict(),
-    input => lead!.createTask({ ...input, projectId: projectId.parse(input.projectId) }));
-  register('tasks:get', taskInput, input => lead!.getTask(input.taskId));
-  register('tasks:join', taskInput.extend({ definitionId: z.uuid() }), input => lead!.addTaskAgent(input));
-  register('tasks:send', taskInput.extend({ sessionId: z.uuid().optional(), text: z.string().trim().min(1).max(20000) }), input => lead!.sendTaskMessage(input));
-  register('tasks:pause', taskInput, input => lead!.pauseTask(input.taskId));
-  register('tasks:cancel', taskInput, input => lead!.cancelTask(input.taskId));
-  register('tasks:exit', taskInput, input => lead!.exitTask(input.taskId));
-  register('tasks:delete', taskInput, input => lead!.deleteTask(input.taskId));
-  register('tasks:intervene', taskInput.extend({ sessionId: z.uuid().optional(), text: z.string().trim().min(1).max(4000) }), input => lead!.interveneTask(input));
-  register('tasks:plan', participantInput.extend({ planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }), input => lead!.answerTaskPlan(input));
-  register('tasks:answer', participantInput.extend({ requestId: z.uuid(), answer: userAnswerSchema }), input => lead!.answerTaskRequest(input));
-  register('tasks:screenshot', participantInput.extend({ eventId: z.number().int().positive(), path: z.string().min(1).max(1000) }), input => lead!.taskScreenshot(input));
-  register('usage:get', usageFilterSchema, input => store!.workspace.usage(input));
-  register('diagnostics:renderer', z.object({
-    event: z.enum(['renderer.error', 'renderer.unhandledrejection']),
-    errorName: z.string().max(80).optional(),
-  }).strict(), input => {
-    logger?.warn('renderer.event', { event: input.event, errorName: input.errorName });
-  });
-  register('definitions:save', agentDefinitionInputSchema.extend({ id: z.uuid().optional() }), input => lead!.saveAgentDefinition(input));
-  register('definitions:archive', z.object({ id: z.uuid(), archived: z.boolean() }).strict(), input => lead!.archiveAgentDefinition(input.id, input.archived));
 }
 
 async function loadAppResource(request: Request): Promise<Response> {

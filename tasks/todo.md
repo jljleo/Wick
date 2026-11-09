@@ -2,6 +2,17 @@
 
 唯一当前勾选状态源。接手先看[最新范围与工作区](handoff.md)，需求/验收以[稳定REQ编号](../docs/requirements.md)追溯，各片覆盖见[依赖映射](plan.md#交付依赖与需求覆盖)。依据[整体方案](../docs/workspace-refactor.md)、[规格](../docs/group-workspace-spec.md)与[依赖计划](plan.md)。2026-11-02 已完成阶段性实现与回归：**[x] 仅表示该条已有对应代码与测试证据；[ ] 表示尚需满足完整验收范围**。自动测试通过不能替代独立审阅或用户实际验收；明细见 [验证记录](../docs/validation.md)。
 
+## CHG-20261109-ipc-action-catalog：收拢 IPC 动作定义
+
+- 类型/范围：保持外部行为的重构；只整理 `src/electron/contract.ts` 已公开动作在 main/preload 内部的 channel、schema、handler 与测试适配层，不改 `GoalLeadApi` 的 30 个方法、签名、channel 字符串或用户行为。
+- 通过条件：method 到 channel 只有一份共享真源；preload 仍只暴露 30 个显式业务方法；main 注册路径使用同一动作目录；契约测试锁住全部 wire 值且 channel 唯一；现有 IPC 回归保持。
+- [x] 切片 1：新增无 Electron/Zod 依赖的 channel 目录，preload 改为引用共享值，并增加 30 项 wire 映射与唯一性测试。
+- [x] 切片 2：main 的 schema/handler 注册已迁入 `ipc-actions.ts`，由 `main.ts` 注入应用服务与目录对话框、系统浏览器、renderer 日志 adapter；信任校验、就绪门禁、Zod 错误与日志仍由 main registrar 拥有。
+- [x] 切片 3：生产 IPC 测试断言注册的 handler 集合与共享目录完全一致；`GoalLeadApi`、`IPC_CHANNELS` 与 `test/ui/mock-api.ts` 的键对齐由 `npm run check` 的 `satisfies` 约束覆盖；构建和聚焦 IPC/UI 回归通过。
+- 独立审阅：干净上下文审阅确认 P3 已解决，P2 的对象结构约束已加入 `IpcWireInput<K>`；审阅同时指出 Zod 的 UUID/长度 refinement 不由 TypeScript 表达，已补 `tasks:get` 非法 UUID 和 `providers:reply` 超长值两条正式 IPC 拒绝回归，其余 refinement 漂移保留为残余风险。
+- 验证/结果：2026-11-09 已通过 `npm run check`、`npm run build`、`git diff --check`；聚焦 IPC `11/11`、UI `42/42`；在正常桌面权限下完整 `npm test` 为 UI `42/42`、Node/Electron/Chromium `313/313`，覆盖真实 Electron 两档窗口、暂停/崩溃恢复、真实截图与驻留委派。新增项目 IPC 响应补足契约要求的 `busy: false`，`providers:connect` 仍拒绝未知字段，mock registrar 会在重复 channel 时立即失败。当前基线 HEAD `dd1202f`，开始时工作树干净。
+- 下一步/限制：人工验收尚未完成；本轮仅本地提交，未推送；schema refinement 的运行时约束仍主要依赖现有拒绝测试。
+
 ## CHG-20261103-renderer-stack-migration：Renderer 与工程栈迁移
 
 - 类型/范围：大需求；只替换 Renderer、构建、组件测试和旧入口，不重写 Workbench、PiHost、SQLite、Preload/IPC 或 Python worker。方案与逐项差距见 [技术栈迁移方案](../docs/technology-stack-migration.md)。

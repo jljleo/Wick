@@ -1,14 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { GoalLeadApi, BridgeResult } from './contract.ts';
+import { IPC_CHANNELS, type IpcChannel } from './ipc-channels.ts';
 
-type Channel =
-  | 'projects:list' | 'project:choose' | 'project:add' | 'project:delete' | 'workspace:get'
-  | 'tasks:create' | 'tasks:get' | 'tasks:join' | 'tasks:send' | 'tasks:pause' | 'tasks:cancel' | 'tasks:exit' | 'tasks:delete' | 'tasks:intervene'
-  | 'tasks:plan' | 'tasks:answer' | 'tasks:screenshot' | 'usage:get' | 'definitions:save' | 'definitions:archive'
-  | 'diagnostics:renderer'
-  | 'agent:get' | 'agent:model' | 'providers:refresh' | 'providers:connect' | 'providers:reply' | 'providers:cancel' | 'providers:open' | 'providers:dismiss' | 'providers:disconnect';
-
-async function call<T>(channel: Channel, input?: unknown): Promise<T> {
+async function call<T>(channel: IpcChannel, input?: unknown): Promise<T> {
   const result = await ipcRenderer.invoke(channel, input) as BridgeResult<T>;
   if (!result || typeof result !== 'object' || !('ok' in result)) throw new Error('桌面应用返回了无效结果。');
   if (!result.ok) throw new Error(result.error.message);
@@ -16,36 +10,36 @@ async function call<T>(channel: Channel, input?: unknown): Promise<T> {
 }
 
 const api: GoalLeadApi = {
-  getProjects: () => call('projects:list'),
-  getWorkspace: () => call('workspace:get'),
-  getTask: input => call('tasks:get', input),
-  createTask: input => call('tasks:create', input),
-  addTaskAgent: input => call('tasks:join', input),
-  sendTaskMessage: input => call('tasks:send', input),
-  pauseTask: input => call('tasks:pause', input),
-  cancelTask: input => call('tasks:cancel', input),
-  exitTask: input => call('tasks:exit', input),
-  deleteTask: input => call('tasks:delete', input),
-  interveneTask: input => call('tasks:intervene', input),
-  respondToTaskPlan: input => call('tasks:plan', input),
-  respondToTaskRequest: input => call('tasks:answer', input),
-  getTaskScreenshot: input => call('tasks:screenshot', input),
-  getUsage: input => call('usage:get', input ?? {}),
-  reportRendererEvent: input => call('diagnostics:renderer', input),
-  saveAgentDefinition: input => call('definitions:save', input),
-  archiveAgentDefinition: input => call('definitions:archive', input),
-  chooseProjectDirectory: () => call('project:choose'),
-  addProject: input => call('project:add', input),
-  deleteProject: input => call('project:delete', input),
-  getAgentState: () => call('agent:get'),
-  selectModel: input => call('agent:model', input),
-  refreshProviders: () => call('providers:refresh'),
-  connectProvider: (provider, authType) => call('providers:connect', { provider, authType }),
-  replyProviderAuth: value => call('providers:reply', { value }),
-  cancelProviderAuth: () => call('providers:cancel'),
-  dismissProviderAuth: () => call('providers:dismiss'),
-  disconnectProvider: provider => call('providers:disconnect', { provider }),
-  openProviderAuth: provider => call('providers:open', { provider }),
+  getProjects: () => call(IPC_CHANNELS.getProjects),
+  getWorkspace: () => call(IPC_CHANNELS.getWorkspace),
+  getTask: input => call(IPC_CHANNELS.getTask, input),
+  createTask: input => call(IPC_CHANNELS.createTask, input),
+  addTaskAgent: input => call(IPC_CHANNELS.addTaskAgent, input),
+  sendTaskMessage: input => call(IPC_CHANNELS.sendTaskMessage, input),
+  pauseTask: input => call(IPC_CHANNELS.pauseTask, input),
+  cancelTask: input => call(IPC_CHANNELS.cancelTask, input),
+  exitTask: input => call(IPC_CHANNELS.exitTask, input),
+  deleteTask: input => call(IPC_CHANNELS.deleteTask, input),
+  interveneTask: input => call(IPC_CHANNELS.interveneTask, input),
+  respondToTaskPlan: input => call(IPC_CHANNELS.respondToTaskPlan, input),
+  respondToTaskRequest: input => call(IPC_CHANNELS.respondToTaskRequest, input),
+  getTaskScreenshot: input => call(IPC_CHANNELS.getTaskScreenshot, input),
+  getUsage: input => call(IPC_CHANNELS.getUsage, input ?? {}),
+  reportRendererEvent: input => call(IPC_CHANNELS.reportRendererEvent, input),
+  saveAgentDefinition: input => call(IPC_CHANNELS.saveAgentDefinition, input),
+  archiveAgentDefinition: input => call(IPC_CHANNELS.archiveAgentDefinition, input),
+  chooseProjectDirectory: () => call(IPC_CHANNELS.chooseProjectDirectory),
+  addProject: input => call(IPC_CHANNELS.addProject, input),
+  deleteProject: input => call(IPC_CHANNELS.deleteProject, input),
+  getAgentState: () => call(IPC_CHANNELS.getAgentState),
+  selectModel: input => call(IPC_CHANNELS.selectModel, input),
+  refreshProviders: () => call(IPC_CHANNELS.refreshProviders),
+  connectProvider: (provider, authType) => call(IPC_CHANNELS.connectProvider, { provider, authType }),
+  replyProviderAuth: value => call(IPC_CHANNELS.replyProviderAuth, { value }),
+  cancelProviderAuth: () => call(IPC_CHANNELS.cancelProviderAuth),
+  dismissProviderAuth: () => call(IPC_CHANNELS.dismissProviderAuth),
+  disconnectProvider: provider => call(IPC_CHANNELS.disconnectProvider, { provider }),
+  openProviderAuth: provider => call(IPC_CHANNELS.openProviderAuth, { provider }),
 };
 
 contextBridge.exposeInMainWorld('goallead', api);
