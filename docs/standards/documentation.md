@@ -15,6 +15,7 @@
 | tasks/handoff.md | 工作区指纹、最新授权、下一入口与运行资源 | 重新维护各片完成率 |
 | docs/bugs.md | 可验证缺陷的唯一编号和状态 | 产品偏好或所有设计建议 |
 | docs/validation.md | 带版本/日期/范围的验证历史 | 将历史快照说成当前全部通过 |
+| docs/data-dictionary.md | 当前schema、表/列与持久化JSON的业务含义、关系、所有权及删除/保留 | 迁移历史、测试流水或另一份schema状态 |
 | standards / AGENTS | 跨功能工程方法与按需路由 | 固定本轮页面、角色或并发数量 |
 
 README 负责找到以上入口及运行项目，不复制一份完整需求和实施状态。

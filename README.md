@@ -81,6 +81,7 @@ Main 与 Pi Worker 使用 Pino 输出 JSONL 日志，默认位于用户数据目
 接手开发先读 [协作入口](AGENTS.md) 和 [接手记录](tasks/handoff.md)，再按本次需求核对规格、源码与任务状态。
 
 - [工程规范目录](docs/standards/README.md)
+- [数据字典](docs/data-dictionary.md)：SQLite 表、列、持久化 JSON 与删除/保留规则
 - [产品约定](PRODUCT.md)与[稳定需求及逐条验收](docs/requirements.md)
 - [整体重构方案](docs/workspace-refactor.md)与[工作区规格](docs/group-workspace-spec.md)
 - [技术栈迁移方案与当前差距](docs/technology-stack-migration.md)

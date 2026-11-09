@@ -16,7 +16,8 @@
 | --- | --- |
 | 需求、重构、Bug的分类/升级/执行管理 | [变更分流与执行规范](docs/standards/change-management.md)；Bug状态沿缺陷维护规范 |
 | 所有代码变更、代码评审 | [工程通则](docs/standards/engineering.md)与相关目录规则 |
-| 服务、数据库、IPC、进程、工具、SDK、Python worker | [后端与执行规范](docs/standards/backend.md)，再读适用模块规格 |
+| 服务、IPC、进程、工具、SDK、Python worker | [后端与执行规范](docs/standards/backend.md)，再读适用模块规格 |
+| 数据表、字段、持久化 JSON、数据删除/保留或 DataGrip 排查 | [数据字典](docs/data-dictionary.md)、[后端与执行规范](docs/standards/backend.md) |
 | 页面、组件、CSS、文案或视觉评审 | [UI规范](docs/standards/ui.md)、[前端规范](docs/frontend-guidelines.md)、[交互规范](docs/standards/interaction.md)、[设计入口](DESIGN.md)及可用 UI 技能 |
 | 行为变更、修复、测试或验证 | [测试与证据规范](docs/standards/testing.md) |
 | 需求、方案、任务、项目文档、规则文件 | [文档治理](docs/standards/documentation.md)；写 Agent 指令时应用可用的 writing-for-agents |

@@ -9,6 +9,7 @@
 | [change-management.md](change-management.md) | 大需求/重构、小需求、Bug的分流、最小记录、执行与升级 |
 | [engineering.md](engineering.md) | 类型、结构、接口、错误、依赖、可维护性与变更边界 |
 | [backend.md](backend.md) | 服务、SQLite、迁移、IPC、SDK、worker、资源与安全 |
+| [数据字典](../data-dictionary.md) | 当前 SQLite 表/列、持久化 JSON、关系、所有权与删除/保留范围 |
 | [ui.md](ui.md) | 通用UI设计、层级/布局/样式、组件状态、视觉材料与评审要求 |
 | [前端规范](../frontend-guidelines.md) | React/TypeScript Renderer、Query/Zustand、组件实现、安全和可访问性 |
 | [interaction.md](interaction.md) | 输入、草稿、状态迁移、提交、确认、焦点、恢复和异常行为 |
