@@ -108,6 +108,9 @@ export class PiHost implements AgentRuntime {
     const controller = new AbortController();
     this.#authProvider = provider.id;
     this.#auth = { state: 'running', message: '正在启动供应商认证…', url: null, code: null, prompt: null };
+    controller.signal.addEventListener('abort', () => {
+      if (this.#auth.state === 'running') this.#auth = { state: 'cancelling', message: '正在取消认证，等待确认凭证状态。' };
+    }, { once: true });
     let cancelledConfigured: boolean | null = null;
     const done = this.#perform({ kind: 'login', directory: this.#directory, provider: provider.id, authType }, this.#directory, message => {
       if (message.kind === 'catalog') this.#catalog = message.catalog;
@@ -144,6 +147,7 @@ export class PiHost implements AgentRuntime {
   #cancelAuth: (() => void) | null = null;
   cancelLogin() { this.#cancelAuth?.(); return this.snapshot(); }
   replyLogin(value: string) {
+    if (this.#auth.state === 'cancelling') throw new UserError('认证正在取消，不能继续提交。', 409);
     if (this.#auth.state !== 'running' || !this.#auth.prompt || !this.#authChannel) throw new UserError('当前没有待填写的供应商认证信息。');
     if (this.#auth.prompt.type === 'select' && !this.#auth.prompt.options.some(option => option.id === value)) throw new UserError('请选择有效认证选项。');
     if (this.#auth.prompt.type !== 'select' && !value.trim()) throw new UserError('请输入非空的认证信息，不能直接跳过 API Key。');
@@ -230,11 +234,19 @@ export class PiHost implements AgentRuntime {
     });
   }
   async shutdown() {
-    this.cancelLogin(); await this.#authDone;
+    const settleWithin = (promise: Promise<unknown>, timeoutMs: number) => new Promise<boolean>(resolve => {
+      const timer = setTimeout(() => resolve(false), timeoutMs);
+      void promise.then(() => { clearTimeout(timer); resolve(true); }, () => { clearTimeout(timer); resolve(false); });
+    });
+    this.cancelLogin();
+    if (this.#authDone) await settleWithin(this.#authDone, 1500);
+    const children = [...this.#children];
+    if (!children.length) return;
+    const exited = Promise.all(children.map(channel => new Promise<void>(resolve => channel.onExit(() => resolve()))));
+    for (const channel of children) channel.kill();
+    if (await settleWithin(exited, 5000)) return;
     for (const channel of this.#children) channel.kill();
-    await Promise.race([
-      Promise.all([...this.#children].map(channel => new Promise<void>(resolve => channel.onExit(() => resolve())))),
-      new Promise<void>(resolve => setTimeout(() => { for (const channel of this.#children) channel.kill(); resolve(); }, 5000)),
-    ]);
+    if (await settleWithin(exited, 1500)) return;
+    throw new UserError('Agent 进程退出尚未确认，请重试。', 409);
   }
 }

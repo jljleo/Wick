@@ -1,6 +1,33 @@
 # GoalLead 验证范围
 
-更新于 2026-11-02。本文按时间保留个人 Browser Use 执行链、旧任务界面及首页 A 重构的实际验证事实；历史检查不自动变成当前工作区或完整产品已验收。
+更新于 2026-11-09。本文按时间保留各阶段实际验证事实；历史检查不自动变成当前工作区或完整产品已验收。
+
+## 2026-11-09 人工等待失败清理与认证取消真实窗口（BUG-0112 / BUG-0111）
+
+- 工作区：HEAD `d07c0cb`，全部修复仍为未提交更改；本轮不改 OAuth 成功判定、认证持久化或真实供应商流程。
+- RED：`node --test --test-name-pattern="Agent 在人工等待期间失败时清除待办" test/workspace.test.ts` 复现失败 `1 !== 0`；认证取消的 React 回归复现终态不可见，真实 Electron fixture 复现取消按钮未保留焦点。
+- GREEN：`sendMessage` 普通失败分支统一拒绝当前等待并结算当前 run 的持久化请求/方案；认证面板在取消中保留状态与焦点、隐藏凭证表单，终态可见、焦点交给“重新选择连接方式”并恢复方法列表。`test/workspace.test.ts` 14/14；认证聚焦 Vitest 1/1。
+- UI 证据：先 `npm run build` 更新 fixture 使用的 `dist/renderer`，再运行 `node --test test/react-workspace-ui.test.js`，真实 Electron 1500×960 与 1024×720 共 95/95 通过；场景验证取消中 `aria-disabled`、焦点保持、迟到凭证表单不可提交、终态提示与焦点、dismiss 后恢复方法列表。中间态截图 `work/react-workspace-ui/1500x960-auth-cancelled.png`、`1024x720-auth-cancelled.png` 已由主代理查看，无溢出或遮挡。
+- 关闭链追加：PiHost 的认证/子进程超时退出故障注入分别在约 6.5 秒与 8 秒有界失败，第二次强杀后仍不误报退出；认证取消聚焦再验证 1/1。
+- 完整检查：`npm run check`、`npm run build`、`npm run test:ui`（42/42）、`node --test test/react-workspace-ui.test.js`（95/95）、`node --test --test-concurrency=1 test/*.test.ts test/*.test.js`（312/312）均通过，串行全量 0 fail/skip/cancel；全量在沙箱外正常桌面权限执行。
+- 证据边界：PiHost 使用受控 Worker，工作区使用 FakeRuntime + 真实 SQLite，React 使用真实 DOM，Electron 使用合成 IPC/供应商状态；未使用真实供应商凭证，未覆盖真实 Worker 崩溃的全部时序、VoiceOver、Windows、独立审阅和用户人工验收。
+
+## 2026-11-08 认证取消门禁与取消后用量保全（BUG-0111）
+
+- 工作区：HEAD `d07c0cb`，未提交更改保留；本轮沿 REQ-020 修复取消认证时序，不改变 OAuth 成功判定、认证持久化或真实供应商流程。
+- RED：`node --test --test-name-pattern=取消认证立即禁止提交迟到密钥 test/pi-host.test.ts` 复现取消后状态仍为 running；`npm run test:ui -- -t "hides provider credential submission immediately"` 复现取消中仍隐藏整个认证状态面板而非显示取消进度。
+- GREEN：PiHost 取消时同步转 `cancelling`，旧认证回复拒绝，异步 auth_state 仍更新配置；React 保留状态提示但隐藏密钥表单及取消操作。已有 BUG-0072 回归在 running/cancelling 后等待终态，2/2 通过。
+- 额外回归：`test/workspace.test.ts` 验证取消后迟到 SDK usage 仍归因任务、按 entryId 去重，同时不产生迟到业务事件；仅新增测试，原实现无需修改。
+- 本轮检查：`npm run check`、`npm run build`、`npm run test:ui`（42/42）、`node --test --test-concurrency=1 test/*.test.ts test/*.test.js`（311/311），串行全量 0 fail/skip/cancel；当时真实 Electron 认证取消场景尚未运行，后由 2026-11-09 章节补齐。
+- 证据边界：PiHost 受控 Worker、React DOM + 模拟 API、SQLite/FakeRuntime 与串行 Electron 合成集成；真实供应商账号、取消中真实 Electron 人工视觉/辅助技术和独立审查本轮未执行。
+
+## 2026-11-08 取消迟到事件与停用 Agent UI 契约修复（BUG-0109 / BUG-0110）
+
+- 工作区：HEAD `d07c0cb`，原有未提交修复保留，本轮更改尚未提交；项目 macOS，测试使用隔离 fixture 和本地 Node/Electron。
+- RED：`node --test --test-name-pattern=父级取消后迟到的人工请求事件 test/workspace.test.ts` 失败，迟到事件导致待办 `1 !== 0`；`npm run test:ui -- -t "blocks sending to archived task participants"` 失败，按钮未禁用。
+- GREEN：以上两个同名单测均通过；分别在 `src/workbench.ts` 丢弃取消后的业务事件、在 `TaskDetailDialog` 从真实工作区 archived 标志约束发送并保留草稿。
+- 完整检查：`npm run check`、`npm run build`、`npm run test:ui`（41/41）、`node --test --test-concurrency=1 test/workspace.test.ts test/group-workspace.test.ts test/pi-host.test.ts`（45/45）、`node --test --test-concurrency=1 test/*.test.ts test/*.test.js`（309/309）均通过，串行全量 0 fail/skip/cancel。
+- 能力与限制：FakeRuntime/真实SQLite 证明取消时序与任务待办，React真实 DOM + mock API 证明禁用、提示、草稿保留和重新启用；全量包含真实 Electron 合成场景，但本轮未在真实 Electron 窗口单独人工查看归档收件人状态，未执行真实模型/账号操作，也未开展新一轮独立代码审阅。
 
 ## 本地 worker-runtime
 

@@ -216,6 +216,8 @@ export class Workbench {
     entry.timer=setTimeout(()=>{if(this.#residents.get(agentId)===entry&&!this.#active.has(agentId))void this.exitAgent(id,agentId,'idle').catch(()=>{});},this.#idleMs);entry.timer.unref();
   }
   sendMessage(input:{id:ProjectId;agentId:string;text:string},trail:Trail={agents:[],budget:{count:0}}){
+    const member=this.#store.workspace.forSession(input.agentId);
+    if(member&&this.#store.workspace.definition(member.definitionId).archived)throw new UserError('该 Agent 配置已停用。',409);
     if(this.#hasExecuting()&&!this.#active.has(input.agentId))throw new UserError('已有另一项任务正在执行，请等待或先暂停。',409);
     if(this.#active.has(input.agentId))throw new UserError('Agent 正在处理上一条消息，请等待或停止。',409);
     if(trail.agents.includes(input.agentId)||trail.agents.length>=4)throw new UserError('协作请求形成循环等待或超过 4 层。',409);
@@ -226,7 +228,9 @@ export class Workbench {
     const timeout=new AbortController();let timer:ReturnType<typeof setTimeout>|null=null;
     const pause=()=>{if(timer){clearTimeout(timer);timer=null;}};
     const resume=()=>{pause();timer=setTimeout(()=>timeout.abort(),this.#settings().timeoutMinutes*60000+5000);timer.unref();};
-    const signal=AbortSignal.any([controller.signal,timeout.signal]);resume();
+    const signal=AbortSignal.any([controller.signal,timeout.signal]);
+    const abortWaiting=()=>{this.#rejectWaiting(input.agentId,new UserError('本次请求已停止。'));this.#cancelPending(input.id,input.agentId,turn.id);};
+    signal.addEventListener('abort',abortWaiting,{once:true});if(signal.aborted)abortWaiting();resume();
     const next:Trail={agents:[...trail.agents,input.agentId],budget:trail.budget,signal,pause,resume};
     const result=Promise.resolve().then(async()=>{
       await entry.ready;signal.throwIfAborted();
@@ -234,19 +238,19 @@ export class Workbench {
         if(this.#active.get(input.agentId)?.runId!==turn.id)return;
         if (event.usage && this.#store.workspace.forSession(input.agentId))
           this.#store.workspace.recordUsage(input.agentId, event.usageHistorical ? null : turn.id, event.usage);
+        if (signal.aborted) return;
         this.#store.agents.event(input.id,input.agentId,turn.id,event);
         if(event.kind==='status')this.#record(input.id,input.agentId,{action:event.text.slice(0,500)});
       },onPeerAction:action=>this.#peer(input.id,input.agentId,action,next)});
     }).then(value=>{signal.throwIfAborted();if(!value.text.trim())throw new UserError('Agent 没有返回有效回复。');
       this.#store.agents.finishTurn(input.id,input.agentId,turn.id,'succeeded',value.text,null);return value;
     }).catch(error=>{
+      this.#rejectWaiting(input.agentId,new UserError(signal.aborted?'本次请求已停止。':'本次请求未完成。'));
+      this.#cancelPending(input.id,input.agentId,turn.id,signal.aborted?'本次请求已停止。':'本次请求未完成。');
       this.#store.agents.finishTurn(input.id,input.agentId,turn.id,signal.aborted?'cancelled':'failed',null,signal.aborted?'本次请求已停止或超时。':failure(error));throw error;
     }).finally(()=>{
-      try { if(signal.aborted)this.#cancelPending(input.id,input.agentId,turn.id); }
-      finally {
-        pause();trail.signal?.removeEventListener('abort',abort);controller.abort();this.#active.delete(input.agentId);this.#suspended.delete(input.agentId);
-        if(this.#residents.get(input.agentId)===entry&&!entry.closing)this.#idle(input.id,input.agentId,entry);
-      }
+      pause();trail.signal?.removeEventListener('abort',abort);signal.removeEventListener('abort',abortWaiting);controller.abort();this.#active.delete(input.agentId);this.#suspended.delete(input.agentId);
+      if(this.#residents.get(input.agentId)===entry&&!entry.closing)this.#idle(input.id,input.agentId,entry);
     });
     const done=result.then(()=>{},()=>{});this.#active.set(input.agentId,{controller,result,done,runId:turn.id});return turn;
   }
@@ -375,12 +379,12 @@ export class Workbench {
       } finally { waiting.reject(error); }
     }
   }
-  #cancelPending(id:ProjectId,agentId:string,runId:string){
+  #cancelPending(id:ProjectId,agentId:string,runId:string,reason='本次请求已停止。'){
     for(const event of this.#store.agents.pending(id)){
       if(event.agentId!==agentId||event.runId!==runId)continue;
       if(event.plan)this.#store.agents.event(id,agentId,runId,{kind:'status',text:'方案等待已取消',exitCode:null,plan:{...event.plan,phase:'rejected'}});
       else if(event.interaction)this.#store.agents.event(id,agentId,runId,{kind:'status',text:'人工请求已取消',exitCode:null,
-        interaction:{...event.interaction,phase:'cancelled',answer:null,reason:'本次请求已停止。'}});
+        interaction:{...event.interaction,phase:'cancelled',answer:null,reason}});
     }
   }
   cancel(id:ProjectId,agentId:string){this.#store.agents.get(id,agentId);const active=this.#active.get(agentId);

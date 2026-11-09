@@ -314,7 +314,7 @@ async function main() {
         return;
       }
       if (scenario === 'human-wait' || scenario === 'human-cancel') {
-        await waitFor(() => lead.getTask(task.id).task.pending.length === 1, '子任务等待人工回答');
+        await waitFor(() => lead.getTask(task.id).task.pending.length === 1 && !lead.workspace().busy, '子任务等待人工回答并释放执行资格');
         const pending = lead.getTask(task.id).task.pending[0];
         assert.ok(pending.request);
         const answer = { taskId: task.id, sessionId: pending.sessionId, requestId: pending.request.requestId, answer: { text: '公开来源' } };

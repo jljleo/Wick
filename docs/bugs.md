@@ -1,6 +1,6 @@
 # 缺陷台账
 
-更新于 2026-11-04。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
+更新于 2026-11-09。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
 
 ## 未关闭条目
 
@@ -20,6 +20,10 @@
 
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
+| [BUG-0112](#bug-0112) | P2 | 已关闭（自动技术验证） | Agent 在人工等待期间失败后待办残留 |
+| [BUG-0111](#bug-0111) | P2 | 已关闭（自动技术验证） | 取消供应商认证后仍接受敏感凭证回复 |
+| [BUG-0109](#bug-0109) | P2 | 已关闭（自动技术验证） | 已取消的子 Agent 迟到事件重新创建无效人工待办 |
+| [BUG-0110](#bug-0110) | P2 | 已关闭（自动行为验证） | 已停用的任务参与者仍可在前端发送消息 |
 | [BUG-0105](#bug-0105) | P3 | 已关闭 | 单选组 radio name 使用索引导致同组互斥失效 |
 | [BUG-0104](#bug-0104) | P2 | 已关闭 | 委派到已停用配置已挂起父 Agent 才抛错 |
 | [BUG-0098](#bug-0098) | P1 | 已关闭（自动技术验证） | CLI main 返回非零整数但 worker 被标记为成功 |
@@ -931,6 +935,7 @@
 ### shutdown 半关闭状态与 SIGKILL 兜底竞态
 
 - 关闭：2026-11-05，P2，状态：已关闭（自动技术验证）。`src/resident-process.ts:81` 20s 超时分支补发 `channel.kill()` 再 reject；`src/pi-host.ts:232` `shutdown()` 改为等待所有 channel 退出（5s 有界），超时再补发一次 kill。`shutdown()` 复位 `#shuttingDown` 的行为保留，与 BUG-0056"退出失败须及时返回、可重试"的测试语义一致。
+- 2026-11-09 追加复核：认证 Worker 忽略取消时，原 `shutdown()` 会无限等待 `#authDone`；现在先给认证 1.5 秒，再观察全部子进程，5 秒不退出则再次强杀，1.5 秒后仍未确认则返回 409，不把未知退出报告为成功。受控故障注入 `shutdown 强杀后仍未确认子进程退出时返回失败`（约 6.5 秒）与 `登录 Worker 忽略取消与强杀时，shutdown 有界失败且不误报退出`（约 8 秒）均通过，并包含在最终串行全量 312/312；未在真实 Pi Worker 忽略退出的场景复现。
 
 - 发现：2026-11-05，独立源码/安全审阅（Hilbert）；P2，状态：已关闭（自动技术验证）。
 - 位置：`src/workbench.ts:433-439`（`shutdown()` 失败时复位 `#shuttingDown=false`）；`src/resident-process.ts:66-81`（`close()` 20s 超时只 reject 不补发 `channel.kill()`）；`src/pi-host.ts:232`（`shutdown()` 只调一次 `kill()` 不等退出）。
@@ -956,3 +961,51 @@
 - 影响：应用重启后存在持久化待办/方案时，用户点击回答/确认会触发恢复路径的 `sendMessage`；若此刻另一任务正在执行，`#hasExecuting()` 为 true 且该 agent 不在 `#active` 中，返回 409。
 - 主代理核实：`respondToPlan:318` 与 `respondToRequest:333` 的 persisted 分支确实调用 `sendMessage`，无豁免。但以下机制已共同覆盖该场景：(1) `respondToRequest` 与 `respondToPlan` 自身在 `:318`/`:333` 先检查 `#hasExecuting()` 并抛 409，与 `sendMessage:219` 行为一致，无双重标准；(2) 应用为单窗口 Electron，主进程串行处理 IPC，`#active` 与 `#waiting` 均在同一事件循环，不存在真正的双开窗口竞态；(3) 恢复路径仅在应用重启后首次结算时触发，此时 `#active` 必为空，`#hasExecuting()` 必为 false，实际不可触发。
 - 结论：当前产品语义下无实际触发路径，不处理。若未来支持多窗口并行或恢复路径并发，需重审。
+
+## BUG-0109
+
+### 已取消的子 Agent 迟到事件重新创建无效人工待办
+
+- 发现：2026-11-08，第三轮 Code Review；P2，状态：已关闭（自动技术验证，未提交）。
+- 影响：父 Agent 异常使子运行取消，但子 Worker 尚未结算，迟到的 `requested` 事件可再次落库，任务详情重新显示无效待办。
+- 复现：FakeRuntime 控制父级异常与子级未结算；父级完成取消后先确认待办为 0，再触发子级 `onEvent`；修复前待办由 0 变 1，违反已取消运行不得再建立业务待办的契约。
+- 位置：`src/workbench.ts` 的 `sendMessage/onEvent`。
+- 原因与修复：原事件边界只比对 `runId`，未检查已取消信号；现在在保留必要用量记录之后，`signal.aborted` 时停止持久化业务事件与状态动作。
+- 修复引用：工作区，未提交；回归 `test/workspace.test.ts`「父级取消后迟到的人工请求事件不应重新生成待办」。
+- 验证：该测试 RED（实际待办 1）、GREEN（待办 0）；运行时聚焦 45/45、串行 Node/Electron 309/309，类型检查与正式构建通过。使用受控 FakeRuntime；未测试真实供应商所有迟到事件时序。
+
+## BUG-0110
+
+### 停用的任务参与者仍能在前端点击发送
+
+- 发现：2026-11-08，第三轮 Code Review；P2，状态：已关闭（自动行为验证，未提交）。
+- 影响：任务已经保留 Research 历史参与会话、配置已停用时，前端未标记停用且允许发送，后端 `sendMessage` 实际返回 409；用户不能预先看出不可执行操作。
+- 复现：React 任务详情中切换收件人为已归档 Research 并填写草稿；修复前发送按钮仍可用，后端按 REQ-006 拒绝。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx` 的收件人选择、`canSend` 与发送提示。
+- 原因与修复：前端门禁只检查任务暂停、活动运行、待办和输入，未使用工作区配置的 `archived` 真值；现在依据 `workspace.agents` 标记收件人已停用、禁用发送并说明重新启用后可继续，原草稿保留，不改变后端权限校验。
+- 修复引用：工作区，未提交；回归 `test/ui/app-shell.test.tsx`「blocks sending to archived task participants and enables their saved draft after reactivation」。
+- 验证：该测试 RED（按钮未禁用）、GREEN（禁用、提示和恢复均通过）；UI 41/41、正式构建通过，Node/Electron 309/309。归档态的特定真实 Electron 窗口与 VoiceOver 未单独人工验收，不计为人工通过。
+
+## BUG-0111
+
+### 取消供应商认证后仍接受敏感凭证回复
+
+- 发现：2026-11-08，后续代码审查及 PiHost 故障注入；P2，状态：已关闭（自动技术验证，未提交）。
+- 影响：认证 Worker 收到停止信号后、尚未退出时，宿主仍处于 running，继续允许旧 API Key 输入和 `auth_reply` 被发送至 Worker，取消操作未及时关闭敏感信息提交入口。
+- 复现：使用受控 PiChannel 先发 secret prompt，调用 `cancelLogin()` 后立即调用 `replyLogin()`；修复前 Worker 观察到 `login → stop → auth_reply`，宿主快照仍为 running。
+- 原因与修复：取消只触发 AbortController，认证状态由异步结果更新；现在取消信号同步触发 `cancelling`，`replyLogin` 拒绝取消中输入，迟到 prompt 不再恢复界面表单；React ProviderDirectory 在取消中保留可见状态但收起密钥输入、禁止继续提交，保留 Worker 结束后的凭证状态复核。
+- 代码位置：`src/pi-contract.ts`、`src/pi-host.ts`、`src/renderer/features/settings/SettingsDialog.tsx`；需求：REQ-020。
+- 修复引用：工作区未提交；`test/pi-host.test.ts`（取消立即拒绝凭证）及 `test/ui/settings-regressions.test.tsx`（取消中隐藏凭证表单）。
+- 验证：两条公开接口/DOM 回归先 RED、修复后 GREEN；既有 BUG-0072 取消后凭证复核测试适配中间态并通过；`npm run check`、`npm run build`、UI 42/42、真实 Electron fixture 95/95、串行 Node/Electron 312/312 全部通过。真实 Electron 两档窗口均覆盖取消中、终态可见、焦点保持和重新选择入口；终态焦点交给“重新选择连接方式”，主代理查看 `work/react-workspace-ui/1500x960-auth-cancelled.png` 与 `1024x720-auth-cancelled.png` 无溢出或遮挡。未使用真实供应商凭证，未覆盖取消中瞬间截图和 VoiceOver，未执行独立复核。
+
+## BUG-0112
+
+### Agent 在人工等待期间失败后待办残留
+
+- 发现：2026-11-09，本轮未提交实现自审；P2，状态：已关闭（自动技术验证，未提交）。
+- 影响：Agent 发出人工请求后执行失败（如 Worker 崩溃）时，运行结束为 failed，但持久化的 `requested` 事件未结算，任务详情继续显示已无法完成的待办。
+- 复现：受控 FakeRuntime 先发出 `user_input` 请求，再让当前 turn 抛错；修复前运行结束、内存等待已拒绝，但任务待办仍为 1，迟到回答无法完成。
+- 位置：`src/workbench.ts` 的 `sendMessage` 结果失败分支。
+- 原因与修复：原清理只在 `finally` 中针对取消信号执行；普通失败未结算已登记等待和已持久化请求。现在失败分支统一拒绝当前 Agent 的等待项，并按当前 run 取消其持久化请求或方案，失败原因为“本次请求未完成”，取消仍报告“本次请求已停止”。
+- 修复引用：工作区，未提交；回归 `test/workspace.test.ts`「Agent 在人工等待期间失败时清除待办且不能继续回答」。
+- 验证：该测试 RED（待办 `1 !== 0`）、GREEN（待办 0，旧回答返回失效）；`test/workspace.test.ts` 14/14，`npm run check`、`npm run test:ui` 42/42、真实 Electron fixture 95/95、串行 Node/Electron 312/312 全部通过。使用受控 turn 失败与真实 SQLite/FakeRuntime，未在真实 Worker 崩溃瞬间重复故障注入；未执行独立复核或人工验收。

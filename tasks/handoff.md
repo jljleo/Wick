@@ -1,6 +1,30 @@
 # 当前接手记录
 # 当前接手记录
 
+## 2026-11-09 最新接手：完整自审与本轮修复
+
+- 当前授权：使用适用的 review、UI、安全与 TDD 技能审查全部未提交改动，发现问题直接修复；不提交、不推送，保留已有工作区。
+- Git：HEAD `d07c0cb`，分支 `main`；全部修复仍未暂存。当前自审新增 [BUG-0112](../docs/bugs.md#bug-0112)（人工等待期间失败后待办残留），并补齐 BUG-0111 的取消终态、键盘焦点与两档真实 Electron 证据。
+- 主要行为：失败 turn 统一拒绝等待并结算本 run 的持久化请求/方案；认证取消中保留状态与焦点、隐藏凭证表单，终态可见并把焦点交给重新选择入口，dismiss 后恢复连接方法。需求与缺陷入口见 [REQ-020](../docs/requirements.md#req-020)、[validation](../docs/validation.md)。
+- 当前验证：`npm run check`、`npm run build`、UI 42/42、真实 Electron 95/95、串行 Node/Electron 312/312 全部通过；真实 Electron 覆盖 1500×960 与 1024×720，认证取消截图已人工查看。隔离测试资源均已退出，无持续 Job。
+- 下一入口：独立复核当前未提交 diff、真实供应商账号与辅助技术仍未覆盖；由用户决定是否分组提交或发布。历史 11-08/11-05 数字与旧包只代表各自快照，不能冒充当前发布成果。
+
+## 2026-11-08 接手：BUG-0111 认证取消门禁
+
+- 当前授权：使用 TDD/security-and-hardening/ui-quality 修复后续 Review 的 P2（取消认证后仍可提交敏感凭证），并补取消后 usage 回归；保留之前所有未提交修改，未进行 commit/push。
+- Git：HEAD `d07c0cb`，分支 `main`，领先 `origin/main` 51 个提交；本轮增改 `src/pi-contract.ts`、`src/pi-host.ts`、`SettingsDialog.tsx`、`test/pi-host.test.ts`、`test/ui/settings-regressions.test.tsx`、`test/workspace.test.ts` 与需求/缺陷/验证文档。
+- 规则：Abort 后同步展示 `cancelling` 并拒绝任何新 API Key 回复，Worker 退出后以实际凭证状态进入 `cancelled`；取消后迟到的 SDK usage 继续正常归因，但业务事件不再落库。
+- 当前状态：[BUG-0111](../docs/bugs.md#bug-0111) 技术验证已完成，追溯见 [validation](../docs/validation.md) 最新章节。类型检查、正式构建、UI 42/42、串行 Node/Electron 311/311 全通过，测试资源均已退出。
+- 下一入口：独立复核源码与测试、按需在隔离的真实 Electron 窗口查看取消中认证状态；人工验收和真实供应商账号仍未执行。旧 HEAD `1d0eecc`、旧安装包及前几轮测试仅为历史快照，不可冒充本轮发布成果。
+
+## 2026-11-08 接手：BUG-0109 / BUG-0110
+
+- 用户授权：依照 `tdd` 修复第三轮 Review 两项 P2，不做提交或推送；原有未提交文件保持。当前 HEAD `d07c0cb`，`main` 领先 `origin/main` 51 个提交；所有代码和测试修复仍在未暂存工作区。
+- 行为：取消信号到达后忽略同 run 的迟到业务事件但保留用量结算；已停用 Agent 在任务群聊显示停用状态、禁止发送并保留草稿，重新启用后恢复。
+- 状态所有者：[BUG-0109](../docs/bugs.md#bug-0109)、[BUG-0110](../docs/bugs.md#bug-0110)；可复现命令和范围在[验证记录](../docs/validation.md)。
+- 当前验证：`npm run check`、`npm run build`、UI 41/41、Node/Electron 串行 309/309 通过；无持续测试 Job，隔离 fixture 已退出。自动验证不等于独立审阅、真实归档态 Electron 人工验收或发布。
+- 下一入口：审阅本轮与原有未提交 diff，必要时在真实 Electron 窗口验证归档收件人交互，再由用户决定是否分组提交/发布；不得将历史 2026-11-05 干净 HEAD 或旧包当作本轮成果。
+
 ## 首个大版本收尾复核（2026-11-05）
 
 - 当前 HEAD `1d0eecc`，工作区干净。代码层无可自动化的剩余缺陷：串行全量 `node --test --test-concurrency=1 test/*.test.ts test/*.test.js` 为 UI 38/38、Node/Electron 303/303；并行全量唯一间歇失败 `human-wait` 409 经聚焦 21/21 与串行全绿双重判定为非回归。

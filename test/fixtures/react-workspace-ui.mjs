@@ -72,7 +72,9 @@ window.goallead={
   chooseProjectDirectory:async()=>null,addProject:async()=>{},deleteProject:async()=>{},
   selectModel:async input=>{fixture.calls.push({method:'model',input});fixture.model.settings=input;return structuredClone(fixture.model)},
   refreshProviders:async()=>structuredClone(fixture.model),
-  connectProvider:async()=>structuredClone(fixture.model),
+  connectProvider:async provider=>{fixture.model.authProvider=provider;fixture.model.auth={state:'running',message:'等待授权',url:null,code:null,prompt:{type:'manual_code',message:'授权码',options:[]}};fixture.model.locked=true;return structuredClone(fixture.model);},
+  cancelProviderAuth:async()=>{fixture.model.auth={state:'cancelling',message:'正在取消认证，等待确认凭证状态。'};return structuredClone(fixture.model);},
+  dismissProviderAuth:async()=>{fixture.model.auth={state:'idle'};fixture.model.authProvider=null;fixture.model.locked=false;return structuredClone(fixture.model);},
   disconnectProvider:async()=>structuredClone(fixture.model),
 };
 window.confirm = () => true; // test-only consent to exercise deletion
@@ -281,7 +283,8 @@ async function main() {
           assert.deepEqual(await run("(()=>({e:getComputedStyle(document.querySelector('.task-evidence')).display!=='none',c:getComputedStyle(document.querySelector('.task-conversation')).display!=='none'}))()"),{e:false,c:true});
           await click('#task-detail-tabs [data-task-pane="evidence"]');
           assert.deepEqual(await run("(()=>({e:getComputedStyle(document.querySelector('.task-evidence')).display!=='none',c:getComputedStyle(document.querySelector('.task-conversation')).display!=='none',pressed:document.querySelector('[data-task-pane=\"evidence\"]').getAttribute('aria-selected')}))()"),{e:true,c:false,pressed:'true'});
-        }else assert.deepEqual(panes,{tabs:true,e:true,c:false,a:true,p:true},'宽窗口保留参与者、当前状态和待办三区');
+          assert.equal(await run("getComputedStyle(document.querySelector('[data-task-pane=\"evidence\"]')).fontWeight"), '600', '选中的详情页签必须保持可见高亮');
+        } else assert.deepEqual(panes,{tabs:true,e:true,c:false,a:true,p:true},'宽窗口保留参与者、当前状态和待办三区');
       });
       await scenario('task-pending',async()=>{await click('#task-detail-tabs [data-task-pane="overview"]');assert.match(await run("document.querySelector('#task-pending').textContent"),/公开资料范围/);});
       await scenario('pending-poll-draft',async()=>{await fill('#task-pending textarea','仅公开来源');await run('window.dispatchEvent(new Event("focus"))');await wait("document.querySelector('#task-pending textarea').value==='仅公开来源'");});
@@ -415,6 +418,26 @@ async function main() {
         assert.match(await run("document.querySelector('#provider-action-dialog').textContent"), /断开 合成供应商/);
         await click('#provider-action-dialog .provider-modal-secondary');
         await wait("!document.querySelector('#provider-action-dialog').open");
+        await click('[data-provider-action="connect"]');
+        await click('[data-provider-auth="other"][data-auth-type="oauth"]');
+        await wait("document.querySelector('#provider-auth-panel').dataset.state==='running'");
+        assert.equal(await run("document.querySelector('#provider-manual').hidden"), false);
+        await run("document.querySelector('#provider-cancel-auth').focus()");
+        await click('#provider-cancel-auth');
+        await wait("document.querySelector('#provider-auth-panel').dataset.state==='cancelling'");
+        assert.equal(await run("document.querySelector('#provider-manual').hidden"), true, '取消中不得保留凭证表单');
+        assert.equal(await run("document.querySelector('#provider-cancel-auth').getAttribute('aria-disabled')"), 'true');
+        assert.equal(await run("document.activeElement.id"), 'provider-cancel-auth', '取消按钮隐藏会丢失键盘焦点');
+        await run("fixture.model.auth={state:'cancelled',message:'已取消认证，账号配置未变更。'};fixture.model.locked=false;window.dispatchEvent(new Event('focus'))");
+        await wait("document.querySelector('#provider-auth-panel').dataset.state==='cancelled'");
+        assert.equal(await run("document.querySelector('#provider-auth-panel').hidden"), false, '取消结果必须保持可见');
+        assert.match(await run("document.querySelector('#provider-auth-status').textContent"), /账号配置未变更/);
+        assert.equal(await run("document.querySelector('#provider-dismiss-auth').hidden"), false);
+        await wait("document.activeElement.id==='provider-dismiss-auth'");
+        await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        await writeFile(join(output, `${width}x${height}-auth-cancelled.png`), (await win.webContents.capturePage()).toPNG());
+        await click('#provider-dismiss-auth');
+        await wait("document.querySelector('#provider-auth-panel').hidden && !document.querySelector('#provider-methods').hidden");
       });
 
       await scenario('usage',async()=>{await click('#close-settings');await click('[data-page="usage"]');await wait("document.querySelector('#usage-content').textContent.includes('100')");assert.equal(await run("document.querySelector('.rail nav [data-page=\"usage\"]').getAttribute('aria-current')"),'page');});

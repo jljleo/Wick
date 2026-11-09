@@ -257,6 +257,95 @@ describe('React workspace shell', () => {
     expect(document.querySelector<HTMLTextAreaElement>('#task-message')).toHaveValue('');
   });
 
+  it('exposes one task detail tabpanel labelled by the selected tab', async () => {
+    const user = userEvent.setup();
+    mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
+    renderApp();
+    await screen.findByText('价格调研');
+
+    await user.click(screen.getByRole('button', { name: '任务' }));
+    await user.click(document.querySelector<HTMLButtonElement>('[data-task-id="' + ids.task + '"]')!);
+    const dialog = document.querySelector<HTMLElement>('#task-dialog')!;
+    await waitFor(() => expect(dialog).toHaveAttribute('open'));
+
+    const selected = within(dialog).getByRole('tab', { selected: true });
+    const panels = within(dialog).getAllByRole('tabpanel');
+    expect(panels).toHaveLength(1);
+    expect(selected).toHaveAttribute('aria-controls', panels[0]!.id);
+    expect(panels[0]).toHaveAttribute('aria-labelledby', selected.id);
+
+    await user.click(within(dialog).getByRole('tab', { name: '任务群聊' }));
+    const conversationTab = within(dialog).getByRole('tab', { selected: true });
+    const conversationPanels = within(dialog).getAllByRole('tabpanel');
+    expect(conversationPanels).toHaveLength(1);
+    expect(conversationTab).toHaveAttribute('aria-controls', conversationPanels[0]!.id);
+    expect(conversationPanels[0]).toHaveAttribute('aria-labelledby', conversationTab.id);
+  });
+
+  it('wraps task detail tab navigation at both ends with arrow keys', async () => {
+    const user = userEvent.setup();
+    mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
+    renderApp();
+    await screen.findByText('价格调研');
+    await user.click(screen.getByRole('button', { name: '任务' }));
+    await user.click(document.querySelector<HTMLButtonElement>('[data-task-id="' + ids.task + '"]')!);
+    const dialog = document.querySelector<HTMLElement>('#task-dialog')!;
+    await waitFor(() => expect(dialog).toHaveAttribute('open'));
+
+    const first = within(dialog).getByRole('tab', { name: '当前状态' });
+    const last = within(dialog).getByRole('tab', { name: '完整工作记录' });
+    first.focus();
+    await user.keyboard('{ArrowLeft}');
+    expect(last).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => expect(last).toHaveFocus());
+
+    await user.keyboard('{ArrowRight}');
+    expect(first).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => expect(first).toHaveFocus());
+  });
+
+  it('blocks sending to archived task participants and enables their saved draft after reactivation', async () => {
+    const user = userEvent.setup();
+    const researchId = '10000000-0000-4000-8000-000000000003';
+    const researchSessionId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+    const currentWorkspace = structuredClone(workspace);
+    const task = currentWorkspace.tasks.find(item => item.id === ids.task2)!;
+    task.participants.push({
+      ...task.participants[0]!, sessionId: researchSessionId, definitionId: researchId, name: 'Research', role: 'specialist',
+    });
+    currentWorkspace.agents.push({
+      ...currentWorkspace.agents[0]!, id: researchId, name: 'Research', role: 'specialist', archived: true,
+    });
+    mockApi.getWorkspace.mockResolvedValue(structuredClone(currentWorkspace));
+    mockApi.getTask.mockResolvedValue({ task: structuredClone(task), messages: [], events: [], runs: [] });
+
+    const { queryClient } = renderApp();
+    await screen.findByText('价格调研');
+    await user.click(screen.getByRole('button', { name: '任务' }));
+    await user.click(document.querySelector<HTMLButtonElement>('[data-task-id="' + ids.task2 + '"]')!);
+    const dialog = document.querySelector<HTMLElement>('#task-dialog')!;
+    await waitFor(() => expect(dialog).toHaveAttribute('open'));
+    await user.click(within(dialog).getByRole('tab', { name: '任务群聊' }));
+
+    const recipient = within(dialog).getByRole('combobox', { name: '任务消息接收者' });
+    await user.selectOptions(recipient, researchSessionId);
+    const draft = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await user.type(draft, '继续调研');
+    const send = document.querySelector<HTMLButtonElement>('#task-send')!;
+    expect(send).toBeDisabled();
+    expect(document.querySelector('#task-send-hint')).toHaveTextContent('已停用');
+    expect(within(recipient).getByRole('option', { name: /Research.*已停用/ })).toBeInTheDocument();
+    expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
+
+    act(() => queryClient.setQueryData(['workspace'], {
+      ...currentWorkspace,
+      agents: currentWorkspace.agents.map(agent => agent.id === researchId ? { ...agent, archived: false } : agent),
+    }));
+    await waitFor(() => expect(send).not.toBeDisabled());
+    expect(draft).toHaveValue('继续调研');
+    expect(document.querySelector('#task-send-hint')).not.toHaveTextContent('已停用');
+  });
+
   it.each([true, false])('submits a confirmation pending action (%s)', async accepted => {
     const user = userEvent.setup();
     const task = structuredClone(waitingTask);

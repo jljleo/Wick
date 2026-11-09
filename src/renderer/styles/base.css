@@ -1265,7 +1265,7 @@ dialog::backdrop { background: #18231d52; }
     color: var(--muted);
     font-size: 13px;
   }
-  .detail-tabs button[aria-pressed="true"] {
+  .detail-tabs button[aria-selected="true"] {
     border-color: var(--line-strong);
     background: var(--white);
     color: var(--ink);
@@ -1449,7 +1449,7 @@ body { font-size: 14px; line-height: 1.5; }
 .task-dialog-header h2 { font-size: 20px; }
 .detail-tabs { display: flex; flex-shrink: 0; gap: 24px; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--white); }
 .detail-tabs button { padding: 16px 0 12px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); font-size: 14px; }
-.detail-tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.detail-tabs button[aria-selected="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .task-detail-columns { grid-template-columns: 220px minmax(400px, 1fr) 340px; }
 .task-participants { min-width: 0; min-height: 0; padding: 16px; overflow: auto; border-right: 1px solid var(--line); background: var(--neutral-bg); }
 .task-participants > .section-heading h3, .task-action-rail > .section-heading h3 { font-size: 14px; }

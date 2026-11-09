@@ -168,6 +168,77 @@ describe('migrated provider and model settings', () => {
     expect(document.querySelector('#provider-auth-inline-error')).not.toBeVisible();
   });
 
+  it('hides provider credential submission immediately while cancellation is being confirmed', async () => {
+    const user = userEvent.setup();
+    const state = structuredClone(agentState);
+    state.catalog = [{
+      id: 'other', name: '待连接供应商', configured: false,
+      authTypes: ['api_key'], models: [],
+    }];
+    const running: AgentState = {
+      ...state,
+      locked: true,
+      configurationLocked: true,
+      authProvider: 'other',
+      auth: {
+        state: 'running', message: '输入密钥', url: null, code: null,
+        prompt: { type: 'secret', message: 'API Key', options: [] },
+      },
+    };
+    const cancelling: AgentState = {
+      ...running,
+      auth: { state: 'cancelling', message: '正在取消认证，等待确认凭证状态。' },
+    };
+    mockApi.cancelProviderAuth.mockResolvedValue(cancelling);
+    useShell.setState({ settingsOpen: true, settingsPage: 'providers' });
+    const view = renderSettings(state);
+
+    await user.click(screen.getByRole('button', { name: '连接 待连接供应商' }));
+    view.rerender(
+      <UiSettingsProvider>
+        <SettingsDialog agentState={running} agentLoading={false} agentError={null} />
+      </UiSettingsProvider>,
+    );
+    await user.type(await screen.findByLabelText('API Key'), 'synthetic-credential');
+    await user.click(screen.getByRole('button', { name: '取消认证' }));
+
+    const panel = document.querySelector<HTMLElement>('#provider-auth-panel')!;
+    await waitFor(() => expect(panel).toHaveAttribute('data-state', 'cancelling'));
+    expect(panel).toBeVisible();
+    expect(document.querySelector<HTMLElement>('#provider-auth-status')).toHaveTextContent('正在取消认证');
+    expect(document.querySelector<HTMLElement>('#provider-manual')).not.toBeVisible();
+    const cancel = document.querySelector<HTMLButtonElement>('#provider-cancel-auth')!;
+    expect(cancel).toBeVisible();
+    expect(cancel).toHaveAttribute('aria-disabled', 'true');
+    expect(cancel).toHaveTextContent('正在取消');
+    expect(cancel).toHaveFocus();
+    await user.click(cancel);
+    expect(mockApi.cancelProviderAuth).toHaveBeenCalledTimes(1);
+    expect(mockApi.replyProviderAuth).not.toHaveBeenCalled();
+
+    const cancelled: AgentState = {
+      ...cancelling,
+      locked: false,
+      auth: { state: 'cancelled', message: '已取消认证，账号配置未变更。' },
+    };
+    mockApi.dismissProviderAuth.mockResolvedValue({ ...cancelled, authProvider: null, auth: { state: 'idle' } });
+    view.rerender(
+      <UiSettingsProvider>
+        <SettingsDialog agentState={cancelled} agentLoading={false} agentError={null} />
+      </UiSettingsProvider>,
+    );
+    await waitFor(() => expect(panel).toHaveAttribute('data-state', 'cancelled'));
+    expect(panel).toBeVisible();
+    expect(document.querySelector('#provider-auth-title')).toHaveTextContent('已取消');
+    expect(document.querySelector('#provider-auth-status')).toHaveTextContent('账号配置未变更');
+    const dismiss = document.querySelector<HTMLButtonElement>('#provider-dismiss-auth')!;
+    expect(dismiss).toBeVisible();
+    await waitFor(() => expect(dismiss).toHaveFocus());
+    await user.click(dismiss);
+    expect(mockApi.dismissProviderAuth).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(panel).not.toBeVisible());
+  });
+
   it('auto-opens each OAuth URL once and opens a new URL after retry', async () => {
     const state = structuredClone(agentState);
     state.catalog = [{

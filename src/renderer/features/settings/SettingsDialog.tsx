@@ -195,8 +195,10 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
   const auth = state.auth;
   const authRunning = auth.state === 'running';
   const authUrl = auth.state === 'running' ? auth.url : null;
+  const authCancelling = auth.state === 'cancelling';
+  const authCancelled = auth.state === 'cancelled';
   const authFailed = auth.state === 'failed';
-  const authVisible = !!provider && state.authProvider === provider.id && (authRunning || authFailed);
+  const authVisible = !!provider && state.authProvider === provider.id && (authRunning || authCancelling || authCancelled || authFailed);
   const prompt = authRunning ? auth.prompt : null;
   const promptSignature = prompt ? JSON.stringify(prompt) : '';
 
@@ -226,9 +228,14 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
     }
     if (detail && authProvider === detail && (auth.state === 'succeeded' || auth.state === 'cancelled') && observedAuth.current) {
       observedAuth.current = false;
-      onBack();
+      if (auth.state === 'succeeded') onBack();
     }
   }, [auth.state, authUrl, authRunning, detail, onBack, onError, state.authProvider]);
+
+  useEffect(() => {
+    if (!detail || (!authCancelled && !authFailed)) return;
+    requestAnimationFrame(() => document.getElementById('provider-dismiss-auth')?.focus());
+  }, [authCancelled, authFailed, detail]);
 
   async function refresh() {
     try {
@@ -297,16 +304,17 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
             </div>
           </div>
           <section className="provider-auth" id="provider-auth-panel" aria-labelledby="provider-auth-title" hidden={!authVisible} data-state={auth.state} data-input={prompt?.type ?? ''}>
-            <div className="provider-auth-summary"><strong id="provider-auth-title">{provider?.name ?? '供应商'} · {authRunning ? '认证中' : '需要处理'}</strong><span id="provider-auth-status" role="status" aria-live="polite">{auth.state === 'idle' ? '选择供应商并开始连接。' : `${auth.message}${authRunning && auth.code ? `\n设备码：${auth.code}` : ''}`}</span></div>
+            <div className="provider-auth-summary"><strong id="provider-auth-title">{provider?.name ?? '供应商'} · {authRunning ? '认证中' : authCancelling ? '取消中' : authCancelled ? '已取消' : '需要处理'}</strong><span id="provider-auth-status" role="status" aria-live="polite">{auth.state === 'idle' ? '选择供应商并开始连接。' : `${auth.message}${authRunning && auth.code ? `\n设备码：${auth.code}` : ''}`}</span></div>
             <div className="provider-actions">
               <button id="provider-open-auth" className="text-button" type="button" hidden={!authRunning || !authUrl} onClick={() => provider && void api.openProviderAuth(provider.id).catch(() => setError('未能打开浏览器，请检查系统默认浏览器设置。'))}>重新打开授权页面 <ExternalLink aria-hidden="true" /></button>
-              <button id="provider-cancel-auth" className="text-button" type="button" hidden={!authRunning} onClick={() => void api.cancelProviderAuth().then(onState).catch(cause => setError(cause.message))}>取消认证</button>
-              <button id="provider-dismiss-auth" className="text-button" type="button" hidden={!authFailed} onClick={() => void api.dismissProviderAuth().then(onState).catch(cause => setError(cause.message))}>重新选择连接方式</button>
+              <button id="provider-cancel-auth" className="text-button" type="button" hidden={!authRunning && !authCancelling} aria-disabled={!authRunning} onClick={() => { if (authRunning) void api.cancelProviderAuth().then(onState).catch(cause => setError(cause.message)); }}>{authCancelling ? '正在取消…' : '取消认证'}</button>
+              <button id="provider-dismiss-auth" className="text-button" type="button" hidden={!authFailed && !authCancelled} onClick={() => void api.dismissProviderAuth().then(onState).catch(cause => setError(cause.message))}>重新选择连接方式</button>
             </div>
             <details id="provider-manual" hidden={!prompt} open={prompt?.type !== 'manual_code'}>
               <summary hidden={prompt?.type !== 'manual_code'}>浏览器未自动返回？手动完成</summary>
               <form className="provider-form" hidden={!prompt} onSubmit={event => {
                 event.preventDefault();
+                if (!authRunning || !prompt) return;
                 setAuthError('');
                 void api.replyProviderAuth(prompt?.type === 'select' ? authSelect : authValue).then(onState).catch(error => setAuthError(error.message));
               }}>
@@ -351,7 +359,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
           <input id="provider-search" className="settings-search" type="search" placeholder="搜索供应商" aria-label="搜索供应商" autoComplete="off" value={query} onChange={event => { setQuery(event.target.value); }} />
           <div id="settings-error" className={cn('settings-error')} role="alert" hidden={!error}>{error}</div>
         </div>
-        {authRunning || authFailed ? <button id="provider-resume" className="provider-resume" type="button" onClick={onResume}>{state.catalog.find(item => item.id === state.authProvider)?.name ?? '供应商'} · {authRunning ? '认证进行中，继续 →' : '认证未完成，查看 →'}</button> : null}
+        {authRunning || authCancelling || authCancelled || authFailed ? <button id="provider-resume" className="provider-resume" type="button" onClick={onResume}>{state.catalog.find(item => item.id === state.authProvider)?.name ?? '供应商'} · {authRunning ? '认证进行中，继续 →' : authCancelling ? '认证取消中，查看 →' : authCancelled ? '认证已取消，查看 →' : '认证未完成，查看 →'}</button> : null}
         <div id="provider-cards">
           {!state.catalog.length ? <div className="empty-state"><strong>模型供应商暂不可用</strong>{state.detail || '请刷新状态重试。'}</div> : !filtered.length ? (
             <div className="provider-group-empty">没有匹配的供应商</div>

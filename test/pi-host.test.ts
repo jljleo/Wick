@@ -44,6 +44,107 @@ test('BUG-0035：启动恢复、自动检查和手动刷新使用不同 inspect 
  }finally{await h.close();}
 });
 
+test('shutdown 强杀后仍未确认子进程退出时返回失败', { timeout: 10000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-host-shutdown-'));
+  let spawnCount = 0;
+  let residentMessage: (raw: unknown) => void = () => {};
+  const residentExits: Array<(code: number | null) => void> = [];
+  let killCount = 0;
+  const host = new PiHost({ directory, busy: () => false, spawn: () => {
+    spawnCount++;
+    if (spawnCount === 1) {
+      let message: (raw: unknown) => void = () => {};
+      let exit: (code: number | null) => void = () => {};
+      return {
+        send(raw) {
+          const input = piWorkerInputSchema.parse(raw);
+          if (input.kind === 'inspect') queueMicrotask(() => {
+            message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'] }] }] });
+            message({ kind: 'done' });
+            exit(0);
+          });
+        },
+        onMessage(fn) { message = fn; },
+        onExit(fn) { exit = fn; },
+        onSpawn() {},
+        kill() { exit(1); },
+      };
+    }
+    return {
+      send(raw) {
+        const input = residentInputSchema.parse(raw);
+        if (input.kind === 'agent_open') queueMicrotask(() => residentMessage({ kind: 'agent_ready', sessionFile: join(directory, 'session.jsonl') }));
+      },
+      onMessage(fn) { residentMessage = fn; },
+      onExit(fn) { residentExits.push(fn); },
+      onSpawn(fn) { queueMicrotask(() => fn(49999)); },
+      kill() { killCount++; },
+    };
+  } });
+  try {
+    await host.load();
+    await host.configure(settings());
+    const input: AgentOpen = {
+      agentId: randomUUID(), cwd: directory, directory, sessionDirectory: join(directory, 'sessions'), sessionFile: null, instructions: '',
+      settings: { ...settings().agent, timeoutMinutes: 5, maxTurns: 16 },
+    };
+    const process = host.openAgent(input, () => {});
+    await process.ready;
+    await assert.rejects(host.shutdown(), /退出.*确认|未确认/);
+    assert.ok(killCount >= 2);
+  } finally {
+    for (const exit of residentExits) exit(1);
+    await new Promise(resolve => setImmediate(resolve));
+    await host.shutdown().catch(() => {});
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('登录 Worker 忽略取消与强杀时，shutdown 有界失败且不误报退出', { timeout: 13000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-host-auth-shutdown-'));
+  let spawnCount = 0;
+  let killCount = 0;
+  const loginExits: Array<(code: number | null) => void> = [];
+  const host = new PiHost({ directory, busy: () => false, spawn: () => {
+    spawnCount++;
+    if (spawnCount === 1) {
+      let message: (raw: unknown) => void = () => {};
+      let exit: (code: number | null) => void = () => {};
+      return {
+        send(raw) {
+          const input = piWorkerInputSchema.parse(raw);
+          if (input.kind === 'inspect') queueMicrotask(() => {
+            message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'] }] }] });
+            message({ kind: 'done' });
+            exit(0);
+          });
+        },
+        onMessage(fn) { message = fn; },
+        onExit(fn) { exit = fn; },
+        onSpawn() {},
+        kill() { exit(1); },
+      };
+    }
+    return {
+      send() {},
+      onMessage() {},
+      onExit(fn) { loginExits.push(fn); },
+      onSpawn() {},
+      kill() { killCount++; },
+    };
+  } });
+  try {
+    await host.load();
+    host.startLogin('fixture', 'api_key');
+    await assert.rejects(host.shutdown(), /退出.*确认|未确认/);
+    assert.ok(killCount >= 2, '应强杀重试而不能无限等待认证 Worker');
+  } finally {
+    for (const exit of loginExits) exit(1);
+    await host.shutdown().catch(() => {});
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('BUG-0035：目录警告不能显示为刷新成功',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-warning-'));
  let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
@@ -85,7 +186,7 @@ test('BUG-0072：取消登录后依据 worker 复核结果报告凭证是否已�
   })});
   try{
    await host.load();await host.configure(settings());host.startLogin('fixture','api_key');host.cancelLogin();
-   const end=Date.now()+1000;while(host.snapshot().auth.state==='running'&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,1));
+   const end=Date.now()+1000;while(['running','cancelling'].includes(host.snapshot().auth.state)&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,1));
    const auth=host.snapshot().auth;assert.equal(auth.state,'cancelled');
    if(auth.state==='cancelled'){
     if(saved===true){assert.match(auth.message,/凭证已保存/);assert.doesNotMatch(auth.message,/未变更/);assert.equal(host.snapshot().catalog[0]?.configured,true);}
@@ -94,6 +195,68 @@ test('BUG-0072：取消登录后依据 worker 复核结果报告凭证是否已�
    }
   }finally{await host.shutdown();await rm(directory,{recursive:true,force:true});}
  }
+});
+
+test('取消认证立即禁止提交迟到密钥，仍等待 Worker 确认凭证状态', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-host-cancel-reply-'));
+  const sent: string[] = [];
+  let workerMessage: (message: unknown) => void = () => {};
+  let workerExit: (code: number | null) => void = () => {};
+  const host = new PiHost({ directory, busy: () => false, spawn: () => {
+    let message: (raw: unknown) => void = () => {};
+    let exit: (code: number | null) => void = () => {};
+    return {
+      send(raw) {
+        const input = piWorkerInputSchema.parse(raw);
+        if (input.kind === 'inspect') queueMicrotask(() => {
+          message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: false, authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'] }] }] });
+          message({ kind: 'done' });
+          exit(0);
+        });
+        if (input.kind === 'login') {
+          sent.push('login');
+          workerMessage = message;
+          workerExit = exit;
+          queueMicrotask(() => message({ kind: 'prompt', prompt: { type: 'secret', message: 'API Key', options: [] } }));
+        }
+        if (input.kind === 'stop') sent.push('stop');
+        if (input.kind === 'auth_reply') sent.push('auth_reply');
+      },
+      onMessage(fn) { message = fn; },
+      onExit(fn) { exit = fn; },
+      onSpawn() {},
+      kill() { exit(1); },
+    };
+  } });
+  try {
+    await host.load();
+    host.startLogin('fixture', 'api_key');
+    await new Promise(resolve => setImmediate(resolve));
+    const running = host.snapshot().auth;
+    assert.equal(running.state, 'running');
+    assert.equal(running.state === 'running' ? running.prompt?.type : null, 'secret');
+
+    const cancelling = host.cancelLogin().auth;
+    assert.equal(cancelling.state, 'cancelling');
+    assert.match(cancelling.state === 'cancelling' ? cancelling.message : '', /取消|确认/);
+    assert.throws(() => host.replyLogin('synthetic-sensitive-value'), /取消|停止|未.*认证/);
+    workerMessage({ kind: 'prompt', prompt: { type: 'secret', message: '迟到的密钥输入', options: [] } });
+    assert.equal(host.snapshot().auth.state, 'cancelling');
+    assert.deepEqual(sent, ['login', 'stop']);
+
+    workerMessage({ kind: 'auth_state', provider: 'fixture', configured: true });
+    workerMessage({ kind: 'error', message: '模型操作已取消。' });
+    workerExit(1);
+    await new Promise(resolve => setImmediate(resolve));
+    const final = host.snapshot().auth;
+    assert.equal(final.state, 'cancelled');
+    assert.match(final.state === 'cancelled' ? final.message : '', /凭证已保存/);
+    assert.equal(host.snapshot().catalog.find(provider => provider.id === 'fixture')?.configured, true);
+  } finally {
+    workerExit(1);
+    await host.shutdown().catch(() => {});
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('BUG-0035：worker 刷新异常保留最后可用目录',async()=>{

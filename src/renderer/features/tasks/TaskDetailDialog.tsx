@@ -11,7 +11,8 @@ import { api } from '../../lib/api.ts';
 import { formatTime, participantStatusLabels, taskStatusLabels } from '../../lib/format.ts';
 import { useShell } from '../../stores/shell.ts';
 
-type Pane = 'overview' | 'conversation' | 'evidence';
+const panes = ['overview', 'conversation', 'evidence'] as const;
+type Pane = typeof panes[number];
 type AnswerGroup = {
   id: string;
   prompt: string;
@@ -261,8 +262,10 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   const targetValue = participants.some(participant => participant.sessionId === target) ? target : task?.primarySessionId ?? '';
   const draftKey = `${taskId ?? ''}/${targetValue}`;
   const draft = drafts[draftKey] ?? '';
-  const canSend = !!task && !task.paused && !activeTask && !task.pending.length && !busy && !sending && !!draft.trim();
-  const sendHint = task?.pending.length ? '请先处理待办' : task?.paused ? '任务已暂停，可调整并继续' : activeTask ? '执行中，先暂停再调整要求' : busy ? '另一项任务正在执行' : '';
+  const archivedDefinitionIds = new Set(workspace?.agents.filter(agent => agent.archived).map(agent => agent.id) ?? []);
+  const targetArchived = participants.some(participant => participant.sessionId === targetValue && archivedDefinitionIds.has(participant.definitionId));
+  const canSend = !!task && !task.paused && !activeTask && !task.pending.length && !busy && !sending && !targetArchived && !!draft.trim();
+  const sendHint = task?.pending.length ? '请先处理待办' : task?.paused ? '任务已暂停，可调整并继续' : activeTask ? '执行中，先暂停再调整要求' : busy ? '另一项任务正在执行' : targetArchived ? '该 Agent 配置已停用，重新启用后可继续' : '';
   const events = (detail?.events ?? []).filter(event => event.kind !== 'message' && !event.usage);
   const visibleEvents = pane === 'overview' ? events.slice(-4) : events;
   const shots = (detail?.events ?? []).flatMap(event => (event.browser?.screenshots ?? []).map(path => ({ event, path })));
@@ -365,9 +368,9 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
           <button id="task-read-retry" className="text-button" type="button" onClick={() => void refreshAll()}>重试</button>
         </div>
         <div id="task-detail-tabs" className="detail-tabs" role="tablist" aria-label="任务详情视图">
-          {(['overview', 'conversation', 'evidence'] as const).map(item => <button key={item} type="button" role="tab" data-task-pane={item} aria-selected={pane === item} aria-controls={`task-pane-${item}`} tabIndex={pane === item ? 0 : -1} onKeyDown={event => { if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); const next = event.key === 'ArrowRight' ? (item === 'overview' ? 'conversation' : 'evidence') : (item === 'evidence' ? 'conversation' : 'overview'); setPane(next); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`#task-detail-tabs [data-task-pane="${next}"]`)?.focus()); } }} onClick={() => setPane(item)}>{item === 'overview' ? '当前状态' : item === 'conversation' ? '任务群聊' : '完整工作记录'}</button>)}
+          {panes.map(item => <button key={item} id={`task-tab-${item}`} type="button" role="tab" data-task-pane={item} aria-selected={pane === item} aria-controls="task-pane" tabIndex={pane === item ? 0 : -1} onKeyDown={event => { if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); const next = panes[(panes.indexOf(item) + (event.key === 'ArrowRight' ? 1 : panes.length - 1)) % panes.length]!; setPane(next); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`#task-detail-tabs [data-task-pane="${next}"]`)?.focus()); } }} onClick={() => setPane(item)}>{item === 'overview' ? '当前状态' : item === 'conversation' ? '任务群聊' : '完整工作记录'}</button>)}
         </div>
-        <div className="task-detail-columns">
+        <div className="task-detail-columns" role="tabpanel" id="task-pane" aria-labelledby={`task-tab-${pane}`}>
           <aside className="task-participants">
             <div className="section-heading"><h3>参与者</h3></div>
             <div id="task-participant-list">{participants.map(participant => <div className="participant-card" key={participant.sessionId}><div><strong>{participant.name}</strong><span className={`status-tag ${participant.status}`}>{participantStatusLabels[participant.status]}</span></div><p>{participant.action}</p></div>)}</div>
@@ -376,7 +379,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
               try { await api.addTaskAgent({ taskId: task.id, definitionId: joinId }); setJoinId(''); await refreshAll(); } catch (cause) { setTaskError(cause instanceof Error ? cause.message : '加入 Agent 失败。'); }
             }}>加入</button></div>
           </aside>
-          <section className="task-evidence" role="tabpanel" id="task-pane-evidence">
+          <section className="task-evidence">
             <div id="task-current" className="current-hero"><strong>{task?.paused ? '已暂停，可调整并继续' : task?.pending.length ? '等待你处理' : task?.error ?? task?.action ?? (task ? taskStatusLabels[task.status] : '')}</strong>{task && (task.paused || task.pending.length) && task.action ? <span className="muted small">最近动作：{task.action}</span> : null}<span className="muted small">{participants.length} 位参与者 · 最近更新 {formatTime(task?.updatedAt)}</span></div>
             <section className="compact-participants"><h3>参与者</h3><div id="task-participant-summary">{participants.slice(0, 2).map(participant => <p key={participant.sessionId}><strong>{participant.name}</strong> · {participantStatusLabels[participant.status]} · {participant.action}</p>)}</div><details id="task-participant-more" hidden={participants.length <= 2}><summary>更多参与者</summary><div id="task-participant-rest">{participants.slice(2).map(participant => <p key={participant.sessionId}><strong>{participant.name}</strong> · {participantStatusLabels[participant.status]} · {participant.action}</p>)}</div></details></section>
             <div className="section-heading result-heading"><h3>最新成果</h3></div>
@@ -394,7 +397,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
               }}>{screenshots[key] ? <img src={screenshots[key]} alt="此任务实际浏览器静态截图" /> : <span>查看静态截图 · {formatTime(event.at)}</span>}</button><figcaption>{participants.find(participant => participant.sessionId === event.agentId)?.name ?? 'Agent'}</figcaption></figure>;
             }) : <EmptyNote>尚无浏览器截图</EmptyNote>}</div>
           </section>
-          <section className="task-conversation" role="tabpanel" id="task-pane-conversation">
+          <section className="task-conversation">
             <div className="section-heading"><h3>任务群聊</h3><button id="task-export" className="button" type="button" disabled={!latest} onClick={() => {
               if (!latest || !detail) return;
               const blob = new Blob([`# ${detail.task.title}\n\nAgent：${latest.agentName}\n时间：${latest.at}\n\n${latest.text}\n`], { type: 'text/markdown;charset=utf-8' });
@@ -407,12 +410,12 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
             }}>导出最新 Agent 回复</button></div>
             <MessageList messages={detail?.messages ?? []} />
             <form id="task-chat-form" className="task-chat-form" onSubmit={event => { event.preventDefault(); void sendMessage(); }}>
-              <div className="conversation-target"><label htmlFor="task-target">发送给</label><select id="task-target" aria-label="任务消息接收者" value={targetValue} onChange={event => setTarget(event.target.value)}>{participants.map(participant => <option key={participant.sessionId} value={participant.sessionId}>{participant.name}{participant.sessionId === task?.primarySessionId ? '（默认）' : ''}</option>)}</select></div>
+              <div className="conversation-target"><label htmlFor="task-target">发送给</label><select id="task-target" aria-label="任务消息接收者" value={targetValue} onChange={event => setTarget(event.target.value)}>{participants.map(participant => <option key={participant.sessionId} value={participant.sessionId}>{participant.name}{participant.sessionId === task?.primarySessionId ? '（默认）' : ''}{archivedDefinitionIds.has(participant.definitionId) ? '（已停用）' : ''}</option>)}</select></div>
               <textarea id="task-message" rows={2} maxLength={20000} aria-label="当前任务消息" placeholder="补充要求或定向询问参与者…" value={draft} onChange={event => setDraft(draftKey, event.target.value)} onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void sendMessage(); } }} />
               <div className="composer-footer"><span id="task-send-hint" className="muted small">{sendHint}</span><button id="task-view-pending" className="text-button" type="button" hidden={!task?.pending.length} onClick={() => { setPane('overview'); requestAnimationFrame(() => document.querySelector<HTMLFormElement>('#task-pending form')?.focus()); }}>查看待办</button><button id="task-send" className="button primary" type="submit" disabled={!canSend || sending}>{sending ? '发送中…' : '发送'}</button></div>
             </form>
           </section>
-          <aside className="task-action-rail" role="tabpanel" id="task-pane-overview">
+          <aside className="task-action-rail">
             <div className="section-heading"><h3>需要你处理</h3></div>
             <div id="task-pending" className="task-pending">{task ? <PendingForms task={task} taskId={task.id} onDone={refreshAll} onLater={close} /> : null}</div>
             <details className="execution-details"><summary>执行详情</summary><div id="task-execution">{participants.map(participant => <div className="execution-row" key={participant.sessionId}><div><strong>{participant.name}</strong><span>{participant.action} · {participant.role} · {participant.model.provider} / {participant.model.model} · {participant.model.thinkingLevel}</span></div><span className="execution-state">{participantStatusLabels[participant.status]}</span></div>)}</div></details>
