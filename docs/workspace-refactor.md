@@ -1,106 +1,24 @@
-# 首页 A 与任务工作区整体重构实施方案
+# v5→v6 数据迁移与既有运行兼容性
 
-本方案记录2026-11-02用户选择首页 **A·行动优先**后授权的技术方案。它与2026-10-31任务详情左右分栏候选A是两项不同决定。需求与验收条件见[稳定需求基线](requirements.md)，具体协议见[工作区规格](group-workspace-spec.md)。
+> 本文保留 2026-11-02 工作区重构中**仍有效的跨版本兼容要求**；原首页 A / 独立任务页与 R1–R8 排期已被 [ADR-0006](adr/0006-unified-task-space.md) 和 [新计划](unified-task-space-plan.md) 替代。完整原文从 Git 历史追溯。当前协议见 [group-workspace-spec](group-workspace-spec.md)，真实 Schema 见 [data-dictionary](data-dictionary.md)。
 
-原实施起点为 `73d18829ccdb28e8898950448f30af0f8a5d9f48`，仅表示设计起点，不是当前HEAD。当前指纹/授权/资源见[接手记录](../tasks/handoff.md)，完成状态与缺口只维护[todo](../tasks/todo.md)，带版本历史证据见[validation](validation.md)。本文不维护实施快照表或当前剩余清单，也不将代码存在写成验收完成。
+## 存储与恢复
 
-## 目标和范围
+- v5→v6 须在事务中新增 Definition/Task/Participant/Usage 结构；每个旧 Agent 建立同 ID 的 Task 和首个参与会话。旧 sessionId、JSONL、消息、turn、requestId、planId/revision、executionId 和截图引用不得改写或复制。
+- 保留 `agents/<旧ID>/browser` 等现有 Profile 与日志路径；升级不得自动启动推理/浏览器，也不得替旧任务回答待办。
+- 数据升级失败完整回滚，重复打开幂等；迁移后的库不通过直接降低 `user_version` 回退，需使用升级前备份副本。更早 manager/taskGroups 历史不自动猜作新可执行任务。
+- 新 Task / 默认首 Session 原子创建，身份独立；Definition 编辑只影响以后创建的参与 Session，既有 Participant 保存加入时的配置快照。
+- 后续同 Task 同 Definition 的多个独立 Agent Instance **另需 Schema 与并发协议迁移**；不得直接移除旧唯一性约束并称已有数据完成兼容。
 
-1. 全局首页采用 A：左侧“需要你处理／正在进行／最近成果”，右侧“用量／Agent”；跨项目汇总并可筛选。
-2. 任务卡片保留独立页面。一项任务只有一个群聊入口，任务详情同时承载真实工作记录、静态截图、动态问答、方案与暂停介入。
-3. 可复用 Agent 配置与任务、任务参与会话分离。默认通用 Agent 直接完成简单任务；需要协调才引入 Manager，领域 Agent 只在独立职责、上下文隔离或审阅有收益时参与。
-4. Agent 管理支持职责、模型、固定工具权限与 skills 绑定。技能按需加载，不能通过技能文本开放未授权工具。
-5. 用量来自实际 SDK 会话记录，可按日期、项目、任务、Agent 配置和模型归因；缺失用量明确显示未采集，不用示例补齐。
-6. 迁移已有任务、会话、消息、运行、待办与截图引用。保留模型认证、进程恢复、取消/超时、首次完整 Python 权限披露及现有安全校验。
+## 执行与权限
 
-本轮不扩展为通用插件市场、在线安装技能、任意 shell/文件写入工具、多人或云端调度。保留全局一个实际执行任务；同一任务内先提供受控串行委派，不把“组合多个 Agent”理解为必须同时运行多个模型。
+- 宿主负责 taskId、sessionId、definitionId、requestId 的归属与拒绝；同任务默认通用 Agent，领域/Manager 按需委派，Manager 默认无 Browser Tool。
+- `request_agent` 只能选宿主允许的配置；有界循环/深度/调用次数。父等待子时停止推理计时，全部等待人工可让别的任务占用单执行槽，恢复必须再次取得资格。
+- 暂停、取消、退出作用于正在活动的委派链，真正停止后才能介入；崩溃后不自动续跑、重放未知结果或跨任务响应。
+- Skills 从宿主管理的有限目录通过 ID 读取；模型不能提供任意安装脚本、路径或工具权限。Browser Worker 独立 Profile 不是 OS 沙箱，完整 Python 仍有系统用户权限。
 
-此前批准、尚未实现的 **同一 Chromium 只读实时预览** 继续保留为后续 Task 12–15；本轮交付真实静态截图并标明其时间，不用静态截图或示例页面冒充实时预览。
+## 用量与验证
 
-## 领域与数据迁移
-
-| 实体 | 职责与身份 |
-| --- | --- |
-| AgentDefinition | 跨任务复用的名称、角色、职责、模型选择、toolIds、skillIds；内置通用/Manager/Research/Review，用户可建立领域配置。 |
-| Task | projectId、标题、primarySessionId、时间及显式暂停标记；运行和等待状态从参与会话/turn/请求汇总，不复制另一套模型状态机。 |
-| TaskParticipant | taskId、definitionId、sessionId 与首次加入时的配置快照；同任务继续原上下文，不同任务建立不同会话。 |
-| 参与会话 | 沿用现有 agents 行和进程生命周期、SDK JSONL、browser-worker；它是运行身份，不是可复用配置身份。 |
-| UsageRecord | 以 sessionId+SDK entryId 唯一去重，由宿主附加 task/project/definition/run 归因，失败和取消也结算。 |
-
-数据库升至 v6，在事务中增加配置、任务、参与关系和用量表。v5 必须显式原位升级，不能落入旧版重建分支。每个旧 Agent 创建同 ID 的 Task 与首个参与关系；旧会话 ID、标题、模型、职责、时间原样保留。
-
-不移动旧 JSONL、不改 session header ID、不移动 `agents/<旧ID>/browser`、不改进程 marker，也不复制/重编号消息、turn、事件、RequestId、PlanId/revision 或 ExecutionId。迁移不启动模型、不自动回答、不重试执行；失败完整回滚，重开幂等。仍在运行或退出未确认的旧进程继续受原恢复门禁保护。
-
-新任务 ID 与参与会话 ID 分别生成；创建任务与首个通用会话在一个存储事务完成。配置编辑只影响以后建立的参与会话，既有会话保留快照；停用配置不抹去历史。
-
-原有更早的 manager 消息和 taskGroups 不猜测成可运行任务，数据库历史保留，移除其在当前产品读取与界面中的无效入口。v6 开始写入后不承诺直接降版本；需要回退时使用升级前数据库备份，不能仅修改 user_version。
-
-## 运行和协作
-
-- 前端 API 显式区分 taskId、sessionId 与 definitionId；普通任务消息默认发往通用参与会话，定向目标必须属于当前任务。
-- 任务可保留多个结构化待办，分别带发起 sessionId、RequestId 或 PlanId/revision，不能压成一个易覆盖的 pending 字段。
-- 增加受控 `request_agent` 工具：模型只能选择宿主提供的配置 ID 和工作说明，项目/任务/调用者由宿主绑定；不开放模型创建任意配置、跨任务请求或广播。
-- 通用 Agent 可按需请求 Manager；Manager 主要协调，默认不装配 browser_exec。领域 Agent 只装配显式允许的工具。
-- 父会话委派时进入 waiting_child、暂停父推理计时；子会话完成后恢复父循环。循环、深度、调用次数和任务归属由宿主检查。
-- 委派链全部等待人工时允许另一项用户任务执行；人工响应必须先取得执行资格。子调用返回前也核对资格，不能在其他任务运行时偷偷恢复父循环。
-- 暂停、取消与退出作用于该任务活动链，等待后代实际停止；不把父取消转换为普通子失败后继续执行。恢复后不自动续跑中断的委派。
-- 群聊显示带来源的关键结论、交接和人工请求；详细工具事件放在工作记录。默认不机械走“研究→审阅”流水线。
-
-## Skills 与用量
-
-首版使用宿主管理的有限静态 skills catalog，Agent 管理页按 ID 绑定，通过 `load_skill` 按需读取。保留 SDK 的 noTools=builtin 与空扩展/自动发现策略，不接受模型提供的文件路径，不执行技能安装脚本。普通仓库只读工具与技能读取入口分开。
-
-SDK 在 message_end 通知后才落盘 assistant entry，不能在该回调把上一条 leafId 当本条 ID。用量在 turn_end 与 prompt finally 从已持久化 entry 提取，并在结果或错误前传回宿主；启动/恢复可按同一 entryId 补齐历史漏送记录。累计 sessionStats 不作为每轮增量相加，usage 不受普通文本事件截断影响。
-
-输入、输出、缓存读取、缓存写入分别展示；金额不冒充供应商账单。用量查询校验项目/任务/参与者关系。任务删除不应让已发生消耗消失，界面须说明保留用量统计；已删除任务不再提供可点击的详情入口。
-
-## 实施顺序和文件职责
-
-| 片 | 可验收交付 | 主要文件 | 验证 |
-| --- | --- | --- | --- |
-| R1 | 身份契约、v6 原位迁移与配置快照 | workspace-contract/store、store、迁移测试 | 旧 ID/消息/事件/请求/文件路径不变、幂等、失败回滚 |
-| R2 | 默认通用任务创建/继续、定向路由与详情 | workbench、Electron contract/main/preload | 两任务复用配置不串上下文，非法任务/参与者拒绝 |
-| R3 | 工具与 skills 装配、实际用量事件 | pi-session、agent-contract、domain、skills、resident 协议 | 未绑定技能/工具拒绝，取消/失败/历史去重 |
-| R4 | Manager/领域受控协作与完整生命周期 | workbench、协作工具与测试 | waiting_child、人工等待让槽、循环/取消/崩溃/恢复 |
-| R5 | 首页 A、独立任务页、任务内群聊/问答/暂停/静态截图 | web 工作区，保留设置与认证模块 | 1500×960、1024×720，状态、草稿、焦点、过期身份 |
-| R6 | Agent 管理与真实用量页面 | web 工作区、workspace store/query | 配置保存/停用、跨项目筛选、用量总和及来源一致 |
-| R7 | 清理旧入口/重复文档、迁移旧测试与待办 | tasks、docs、README、GLOSSARY、旧 renderer | 无仍被引用的旧任务 API、无两套产品权威 |
-| R8 | 集成、独立审阅与人工交付 | 集成 fixtures、validation、human-acceptance | check/build/全量测试、两档真实 Electron、人工步骤 |
-
-各片先验证失败情形再实现。并行工作按存储、运行装配和界面划定单一写入负责人；主代理拥有 Workbench/IPC 整合，最终核对实际差异。未通过的片不得标完成，不删除或削弱原安全断言来取得绿色测试。
-
-## 对已有待执行任务的影响
-
-| 原 Task | 处理 |
-| --- | --- |
-| 1 | 保留旧详情视觉认可历史，另记录本轮首页 A 选择。 |
-| 2–3 | 已完成历史保留；旧 TaskId=AgentId、禁止同行协作被 R1/R2/R4 替代，隔离/单执行/不广播要求保留。 |
-| 4–6 | 保留请求、方案、真实暂停与敏感确认能力；按 task/session 身份扩展并回归。 |
-| 7–8 | 保留截图所有权与严格 IPC；增加参与会话归属。 |
-| 9 | 全局群聊布局被首页 A+任务内群聊替代；草稿、焦点、首次授权等能力迁入 R5。 |
-| 10 | 已完成的动态问答和持续澄清保留；其余详情/方案/介入并入 R5，人工验收仍待用户反馈。 |
-| 11 | 静态截图与真实合成网页闭环并入 R5/R8；不拿原型画面当真实截图。 |
-| 12–15 | 保持未完成，身份改为任务+参与会话+订阅，依赖 R1/R2/R5；继续保留只读/有界/隐藏停流要求。 |
-| 16–17 | 扩展为 R8 的迁移、协作、skills、用量、两档界面和文档验收；实时预览的交付验证随其后续任务完成。 |
-
-任务的唯一勾选状态放在 `tasks/todo.md`；`tasks/plan.md` 保留依赖与本方案入口，不再维护第二套完成状态。旧完成记录保留为历史，不将新未实现能力追认成完成。
-
-现存未关闭 BUG-0011/0015/0034 纳入模型设置/菜单回归；BUG-0028 纳入资源清理验证；BUG-0033 的真实模型单选文案复验保留。不得因换界面或原型检查通过而直接关闭。
-
-## 文档整理
-
-- `PRODUCT.md` 为唯一产品方向入口，合并 `docs/product.md` 的有效范围与安全边界，随后删除重复产品文档并更新所有链接。
-- 同步 architecture、group-workspace-spec、能力地图、GLOSSARY 及 DESIGN 的产品方向；通用前端/交互/测试规范保持独立，只引用具体需求，保留 OAuth 与仍有效的视觉/交互约束。
-- worker/pi-browser 规格保留执行和安全契约，只修正身份归属与过期状态说明。
-- validation 保留历史与失败证据，新增本轮范围；用户对旧执行链的验收不能扩展为对新首页或完整产品的认可。
-- 不删除仍可能含历史数据的数据库表或用户文件；代码删除以调用方全部迁移、等价回归已覆盖为前提。
-
-## 验收和风险
-
-自动：迁移、真实存储/运行链、严格 IPC、受控 SDK/worker、用量去重与界面测试；`npm run check`、`npm run build`、`npm test`、`git diff --check`。
-
-Agent：独立源码/架构/安全审阅与两档完整页面审阅，明确实际操作、截图审阅和未覆盖范围。
-
-人工：用户已选择首页 A 并授权实施；新实现仍待按 `docs/human-acceptance.md` 的具体步骤验收。真实账号、Windows、供应商账单准确性及真实模型任意任务的长期质量未被自动检查证明。
-
-主要风险是迁移误改旧运行身份、父子等待恢复绕过执行门禁、用量重复累计、任务切换丢草稿及 settings/auth 回归；分别通过稳定 ID、宿主门禁、entryId 唯一账本、任务身份草稿及保留设置模块控制。
+- SDK 的 assistant entry 可能在 `message_end` 之后持久化；应在 `turn_end` 与 `prompt finally` 从已落盘 entry 提取用量，按 sessionId+entryId 去重；不能使用上一条 leafId 或把 sessionStats 当每轮增量相加。
+- 失败/取消亦计数；任务删除后保留历史用量，缺失明确标注，金额不冒充供应商账单。
+- 验证真实旧库迁移仅用**已备份副本**，逐项核对旧身份、JSONL、Browser Profile、人工请求、截图、恢复门禁、幂等和故障回滚。既往执行证据见 [validation](validation.md)，当前完成/缺口只看 [todo](../tasks/todo.md)。

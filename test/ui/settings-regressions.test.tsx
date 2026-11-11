@@ -34,7 +34,7 @@ function renderSettings(state: AgentState) {
 async function openProviders() {
   const user = userEvent.setup();
   renderApp();
-  await screen.findByText('价格调研');
+  await screen.findAllByText('价格调研');
   await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
   await user.click(document.querySelector<HTMLButtonElement>('[data-settings-page="providers"]')!);
   await screen.findByRole('heading', { name: '模型供应商' });
@@ -44,13 +44,14 @@ async function openProviders() {
 describe('migrated provider and model settings', () => {
   beforeEach(() => {
     useShell.setState({
-      page: 'home',
+      page: 'taskspace',
       selectedProjectId: '',
       taskId: null,
       taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
       newTaskOpen: false,
+      taskRailOpen: false,
       definitionId: null,
       drafts: {},
       answers: {},
@@ -101,17 +102,23 @@ describe('migrated provider and model settings', () => {
     help.blur();
 
     await user.click(screen.getByRole('button', { name: '断开连接 合成供应商' }));
-    const dialog = document.querySelector<HTMLDialogElement>('#provider-action-dialog')!;
-    expect(dialog).toHaveAttribute('open');
+    const dialog = await screen.findByRole('alertdialog', { name: '断开 合成供应商' });
     expect(within(dialog).getByRole('heading', { name: '断开 合成供应商' })).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: '取消' }));
-    await waitFor(() => expect(dialog).not.toHaveAttribute('open'));
+    const cancel = within(dialog).getByRole('button', { name: '取消' });
+    await waitFor(() => expect(cancel).toHaveFocus());
+    await user.click(cancel);
+    await waitFor(() => expect(document.querySelector('#provider-action-dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: '断开连接 合成供应商' })).toHaveFocus());
+    await user.click(document.querySelector<HTMLButtonElement>('#close-settings')!);
+    await waitFor(() => expect(document.querySelector('#settings-dialog')).not.toBeInTheDocument());
+    await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
+    await waitFor(() => expect(screen.getByRole('heading', { name: '通用' })).toHaveFocus());
   });
 
   it('resets the settings body scroll when switching pages', async () => {
     const user = userEvent.setup();
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
     const body = document.querySelector<HTMLDivElement>('.settings-body')!;
     body.scrollTop = 120;
@@ -287,7 +294,7 @@ describe('migrated provider and model settings', () => {
   it('keeps the last saved model after a failed save', async () => {
     const user = userEvent.setup();
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
     await waitFor(() => expect(document.querySelector('#agent-model-trigger')).not.toBeDisabled());
 
@@ -304,7 +311,7 @@ describe('migrated provider and model settings', () => {
     mockApi.getAgentState.mockResolvedValue(empty);
     const user = userEvent.setup();
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
     await waitFor(() => expect(document.querySelector('#agent-model-select-value')).toHaveTextContent('无可用模型'));
     expect(document.querySelector('#agent-thinking-select-value')).not.toHaveTextContent('Off');

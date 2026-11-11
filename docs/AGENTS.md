@@ -1,7 +1,13 @@
 # 文档目录入口
 
-继承[根规则](../AGENTS.md)。新增、合并、删除或更新文档前读取[文档治理](standards/documentation.md)。
+继承 [根规则](../AGENTS.md)。任何文档新增、修改、删除先读 [文档治理](standards/documentation.md)。
 
-需求、工程规则、技术方案、任务状态和验证事实各有唯一所有者；引用其入口，避免复制另一份“当前状态”。旧批准规格和历史验证注明范围，不作为当前代码或新授权的替代。
+**当前资料按问题加载，禁止用旧方案作为实现指令：**
+- 产品/任务：读 [PRODUCT](../PRODUCT.md)、[REQ](requirements.md#req-026)、[Task Space 协议](group-workspace-spec.md)。
+- UI/交互：读 [DESIGN](../DESIGN.md)、[UI 规范](standards/ui.md) 和 [前端规范](frontend-guidelines.md)。机器设计 `../.impeccable/design.json` 与 DESIGN 保持同步。
+- 运行时/安全/存储：读 [架构](architecture.md)、[数据字典](data-dictionary.md) 及对应 Worker 规格。
+- 变更范围/证据：读 [最新接手](../tasks/handoff.md)、[todo](../tasks/todo.md)、[validation](validation.md)。
 
-本目录更新不自动授权源码、测试、配置或用户数据变更。声明“已实现／通过／已验收”须有对应版本与范围证据；未知保留未知。相对链接和根/目录 AGENTS 的必读目标须真实可达。
+旧 ADR-0003/0004、原 R1–R8 计划、技术栈迁移、视觉图册与历史验收只在**追溯或兼容性检查**时阅读；它们的页面、导航、颜色和未实施任务不再指导当前实现。源码和当前正式方案统一使用项目自己的领域术语。
+
+同一规则只在一个文档维护；其他文件以链接引用。仍有效的安全/身份/持久化约束不得因为页面重设计而删除；历史证明不代表当前通过。

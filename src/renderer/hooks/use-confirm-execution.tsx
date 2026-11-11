@@ -1,6 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Button } from '../components/ui.tsx';
-import { NativeDialog } from '../components/native-dialog.tsx';
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from '../components/ui/alert-dialog.tsx';
+import { Button } from '../components/ui/button.tsx';
 
 type Resolver = (accepted: boolean) => void;
 const ExecutionConfirmation = createContext<() => Promise<boolean>>(() => Promise.resolve(false));
@@ -37,14 +42,16 @@ export function ConfirmExecutionProvider({ children }: { children: ReactNode }) 
   return (
     <ExecutionConfirmation.Provider value={confirm}>
       {children}
-      <NativeDialog id="local-execution-dialog" open={open} onOpenChange={next => { if (!next) finish(false); }} titleId="local-execution-title">
-        <div className="workspace-permission">
-          <h2 id="local-execution-title">允许本地任务执行？</h2>
-          <p>任务可运行完整 Python，拥有当前系统用户的文件、网络与进程权限。这不是沙箱。</p>
-          <p>浏览器使用独立 Chromium Profile，不连接你正在使用的 Chrome。请只处理可信任务。</p>
-          <div className="dialog-actions"><button id="decline-local-execution" className="button" type="button" autoFocus onClick={() => finish(false)}>暂不执行</button><button id="accept-local-execution" className="button primary" type="button" onClick={() => finish(true)}>了解并允许执行</button></div>
-        </div>
-      </NativeDialog>
+      <AlertDialog open={open} onOpenChange={next => { if (!next) finish(false); }}>
+        <AlertDialogContent id="local-execution-dialog" aria-labelledby="local-execution-title" aria-describedby="local-execution-description">
+          <div className="workspace-permission">
+            <AlertDialogTitle id="local-execution-title">允许本地任务执行？</AlertDialogTitle>
+            <AlertDialogDescription id="local-execution-description">任务可运行完整 Python，拥有当前系统用户的文件、网络与进程权限。这不是沙箱。</AlertDialogDescription>
+            <p>浏览器使用独立 Chromium Profile，不连接你正在使用的 Chrome。请只处理可信任务。</p>
+            <div className="dialog-actions"><Button id="decline-local-execution" variant="outline" autoFocus onClick={() => finish(false)}>暂不执行</Button><Button id="accept-local-execution" onClick={() => finish(true)}>了解并允许执行</Button></div>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
     </ExecutionConfirmation.Provider>
   );
 }

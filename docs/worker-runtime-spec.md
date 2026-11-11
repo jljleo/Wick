@@ -1,6 +1,6 @@
 # Spec: worker-runtime 与首个 browser-worker
 
-状态：Approved，用户已审阅并批准；Docker 调整为后续版本。日期：2026-10-29。模块：`worker-runtime`，对应已批准的 [Browser Use 能力地图](browser-use-capability-map.md)。实际函数、参数上限和安装依赖以 `src/worker-runtime.ts`、`src/worker-local.ts`、`workers/browser/` 与对应测试为准；当前实施排期见 [R1–R8 计划](../tasks/plan.md)。
+状态：Approved，用户已审阅并批准；Docker 调整为后续版本。日期：2026-10-29。模块：`worker-runtime`，原能力范围现由 [架构](architecture.md) 与本规格共同维护。实际函数、参数上限和安装依赖以 `src/worker-runtime.ts`、`src/worker-local.ts`、`workers/browser/` 与对应测试为准；当前后续计划见 [统一任务空间计划](unified-task-space-plan.md)。
 
 ## Objective
 
@@ -88,7 +88,7 @@ git diff --check
 - `test/worker-runtime-integration.test.ts`：真实本地执行、合成网页、截图和隔离检查。
 - `docs/worker-runtime-spec.md`：本规格。
 - `docs/validation.md`：实施后记录实际验证与未覆盖范围。
-- `tasks/plan.md`、`tasks/todo.md`：实施计划与任务。
+- `docs/unified-task-space-plan.md`、`tasks/todo.md`：当前后续实施计划与任务状态。
 
 不提前建立 IPC、UI、通用 worker 注册表、数据库表、Docker 文件、远程协议或其他 worker 类型。
 

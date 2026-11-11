@@ -2,7 +2,10 @@ import { ExternalLink, HelpCircle, RefreshCw, RotateCcw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { AgentState, PiModelSelection, PiPrompt } from '../../../pi-contract.ts';
 import type { WorkspaceSnapshot } from '../../../workspace-contract.ts';
-import { NativeDialog } from '../../components/native-dialog.tsx';
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from '../../components/ui/alert-dialog.tsx';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../components/ui/dialog.tsx';
+import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover.tsx';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select.tsx';
 import { api } from '../../lib/api.ts';
 import { cn } from '../../lib/cn.ts';
 import { nextThinkingLevel } from '../../lib/model-selection.ts';
@@ -50,26 +53,6 @@ function SettingChoice({ id, value, options, disabled, busy, search, labelId, pl
     const needle = query.trim().toLocaleLowerCase();
     return options.filter(option => !needle || `${option.group ?? ''} ${option.label}`.toLocaleLowerCase().includes(needle));
   }, [options, query]);
-
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: PointerEvent) => {
-      if (!menu.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setOpen(false);
-        trigger.current?.focus();
-      }
-    };
-    document.addEventListener('pointerdown', close);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', close);
-      document.removeEventListener('keydown', escape);
-    };
-  }, [open]);
 
   const groups = [...new Set(filtered.map(option => option.group).filter(Boolean))] as string[];
   const items = groups.length ? groups.flatMap(group => [{ header: group }, ...filtered.filter(option => option.group === group)]) : filtered;
@@ -122,29 +105,38 @@ function SettingChoice({ id, value, options, disabled, busy, search, labelId, pl
 
   return (
     <div className={cn('settings-choice', id === 'agent-model-select' && 'settings-choice-model')} onKeyDown={handleKeyDown}>
-      <select id={id} hidden disabled={disabled} value={value} onChange={event => onChange(event.target.value)}>
-        {status ? <option value="" disabled>{status}</option> : null}
-        {options.length ? options.map(option => <option key={option.value} value={option.value}>{option.label}</option>) : status ? null : <option value="">{placeholder}</option>}
-      </select>
-      <button
-        ref={trigger}
-        id={`${id.replace(/-select$/, '')}-trigger`}
-        className="settings-choice-trigger"
-        type="button"
-        role="combobox"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={`${id}-options`}
-        aria-busy={busy}
-        aria-labelledby={labelId ? `${labelId} ${id}-value` : undefined}
-        disabled={disabled}
-        onClick={() => setOpen(current => !current)}
-      >
-        <span id={`${id}-value`} className="settings-choice-value">{selected?.label ?? placeholder}</span>
-        <span className="settings-choice-chevron" aria-hidden="true" />
-      </button>
-      {open ? (
-        <div id={`${id}-options`} ref={menu} className="settings-choice-menu" role="listbox" aria-label={placeholder}>
+      <Popover open={open} onOpenChange={next => { setOpen(next); if (next) setQuery(''); }}>
+        <PopoverTrigger asChild>
+          <button
+            ref={trigger}
+            id={`${id.replace(/-select$/, '')}-trigger`}
+            className="settings-choice-trigger"
+            type="button"
+            role="combobox"
+            aria-haspopup="listbox"
+            aria-controls={`${id}-options`}
+            aria-busy={busy}
+            aria-labelledby={labelId ? `${labelId} ${id}-value` : undefined}
+            disabled={disabled}
+          >
+            <span id={`${id}-value`} className="settings-choice-value">{selected?.label ?? placeholder}</span>
+            <span className="settings-choice-chevron" aria-hidden="true" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          id={`${id}-options`}
+          ref={menu}
+          className="settings-choice-menu"
+          role="listbox"
+          aria-label={placeholder}
+          sideOffset={5}
+          align="end"
+          onOpenAutoFocus={event => {
+            if (!search) return;
+            event.preventDefault();
+            requestAnimationFrame(() => menu.current?.querySelector<HTMLInputElement>('input')?.focus());
+          }}
+        >
           {search ? <input className="settings-choice-search" type="search" autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索模型或供应商" aria-label="搜索模型或供应商" /> : null}
           {items.length ? items.map(item => 'header' in item ? (
             <div className="settings-choice-group" key={`group-${item.header}`}>{item.header}</div>
@@ -165,9 +157,27 @@ function SettingChoice({ id, value, options, disabled, busy, search, labelId, pl
               {item.label}
             </button>
           )) : <div className="settings-choice-empty">没有匹配的模型</div>}
-        </div>
-      ) : null}
+        </PopoverContent>
+      </Popover>
     </div>
+  );
+}
+
+function ProviderDisconnectDialog({ provider, onClose, onConfirm }: {
+  provider?: string;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <AlertDialog open={!!provider} onOpenChange={next => { if (!next) onClose(); }}>
+      <AlertDialogContent id="provider-action-dialog" aria-labelledby="provider-action-title" aria-describedby="provider-action-description">
+        <div className="provider-modal-header">
+          <AlertDialogTitle asChild><h2 id="provider-action-title">断开 {provider}</h2></AlertDialogTitle>
+          <AlertDialogDescription asChild><p id="provider-action-description">将删除 GoalLead 保存的本机凭证，不会删除供应商账号或外部凭证。</p></AlertDialogDescription>
+        </div>
+        <div className="provider-modal-actions"><AlertDialogCancel asChild><button className="provider-modal-secondary" type="button" onClick={onClose}>取消</button></AlertDialogCancel><button className="provider-modal-confirm" type="button" onClick={onConfirm}>确认断开</button></div>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -320,9 +330,10 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
               }}>
                 <label htmlFor={prompt?.type === 'select' ? 'provider-auth-select' : 'provider-auth-value'}>{prompt?.type === 'secret' ? 'API Key' : prompt?.type === 'manual_code' ? '授权码或回调地址' : prompt?.message}</label>
                 {prompt?.type === 'select' ? (
-                  <select id="provider-auth-select" aria-label="认证选项" value={authSelect} onChange={event => setAuthSelect(event.target.value)}>
-                    {prompt.options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
-                  </select>
+                  <Select value={authSelect} onValueChange={setAuthSelect}>
+                    <SelectTrigger id="provider-auth-select" aria-label="认证选项"><SelectValue /></SelectTrigger>
+                    <SelectContent>{prompt.options.map(option => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}</SelectContent>
+                  </Select>
                 ) : (
                   <input id="provider-auth-value" type={prompt?.type === 'secret' || prompt?.type === 'manual_code' ? 'password' : 'text'} maxLength={16000} autoComplete="off" value={authValue} onChange={event => { setAuthValue(event.target.value); setAuthError(''); }} />
                 )}
@@ -332,10 +343,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
             </details>
           </section>
         </div>
-        <NativeDialog id="provider-action-dialog" open={!!disconnectId} onOpenChange={open => { if (!open) setDisconnectId(null); }} titleId="provider-action-title" descriptionId="provider-action-description">
-          <div className="provider-modal-header"><h2 id="provider-action-title">断开 {state.catalog.find(item => item.id === disconnectId)?.name}</h2><p id="provider-action-description">将删除 GoalLead 保存的本机凭证，不会删除供应商账号或外部凭证。</p></div>
-          <div className="provider-modal-actions"><button className="provider-modal-secondary" type="button" onClick={() => setDisconnectId(null)}>取消</button><button className="provider-modal-confirm" type="button" onClick={() => void disconnect()}>确认断开</button></div>
-        </NativeDialog>
+        <ProviderDisconnectDialog provider={state.catalog.find(item => item.id === disconnectId)?.name} onClose={() => setDisconnectId(null)} onConfirm={() => void disconnect()} />
       </section>
     );
   }
@@ -393,10 +401,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
         </div>
       </div>
       <div id="provider-detail" hidden />
-      <NativeDialog id="provider-action-dialog" open={!!disconnectId} onOpenChange={open => { if (!open) setDisconnectId(null); }} titleId="provider-action-title" descriptionId="provider-action-description">
-        <div className="provider-modal-header"><h2 id="provider-action-title">断开 {state.catalog.find(item => item.id === disconnectId)?.name}</h2><p id="provider-action-description">将删除 GoalLead 保存的本机凭证，不会删除供应商账号或外部凭证。</p></div>
-        <div className="provider-modal-actions"><button className="provider-modal-secondary" type="button" onClick={() => setDisconnectId(null)}>取消</button><button className="provider-modal-confirm" type="button" onClick={() => void disconnect()}>确认断开</button></div>
-      </NativeDialog>
+      <ProviderDisconnectDialog provider={state.catalog.find(item => item.id === disconnectId)?.name} onClose={() => setDisconnectId(null)} onConfirm={() => void disconnect()} />
     </section>
   );
 }
@@ -422,12 +427,15 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
 
   useEffect(() => { if (agentState) setState(agentState); }, [agentState]);
 
-  useEffect(() => {
-    if (!open) return;
+  function focusCurrentPage() {
     const target = page === 'providers'
       ? (providerDetail ? document.getElementById('provider-detail-title') : document.getElementById('provider-search'))
       : document.getElementById(`settings-${page}-title`);
     target?.focus();
+  }
+
+  useEffect(() => {
+    if (open) focusCurrentPage();
   }, [open, page, providerDetail]);
 
   useEffect(() => {
@@ -476,8 +484,14 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
   };
 
   return (
-    <NativeDialog id="settings-dialog" open={open} onOpenChange={setOpen} titleId="settings-title">
-      <header className="settings-header"><h2 id="settings-title">设置</h2><button id="close-settings" className="icon-button" type="button" aria-label="关闭设置" onClick={() => setOpen(false)}>×</button></header>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent id="settings-dialog" aria-labelledby="settings-title" aria-describedby="settings-description" showCloseButton={false}
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          focusCurrentPage();
+        }}>
+      <DialogDescription id="settings-description" className="sr-only">应用设置</DialogDescription>
+      <header className="settings-header"><DialogTitle asChild><h2 id="settings-title">设置</h2></DialogTitle><button id="close-settings" className="icon-button" type="button" aria-label="关闭设置" onClick={() => setOpen(false)}>×</button></header>
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分类">
           <div className="settings-nav-label">应用设置</div>
@@ -523,6 +537,7 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
           {page === 'providers' && !state ? <p className="page-loading muted">正在读取模型供应商…</p> : null}
         </div>
       </div>
-    </NativeDialog>
+      </DialogContent>
+    </Dialog>
   );
 }

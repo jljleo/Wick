@@ -1,63 +1,59 @@
-# GoalLead架构
+# CodeLead 当前架构
 
-本页描述模块边界，不维护任务状态。方向见[PRODUCT](../PRODUCT.md)，需求见[requirements](requirements.md)，具体技术取舍见[整体方案](workspace-refactor.md)，当前指纹与授权见[handoff](../tasks/handoff.md)。
+> 本页解释**现在的模块与安全边界**，并注明尚未实现的目标。产品目标 [PRODUCT](../PRODUCT.md)，具体协议 [任务工作区](group-workspace-spec.md)，未来迁移 [统一任务空间计划](unified-task-space-plan.md)，工作进度 [todo](../tasks/todo.md)，既有技术选型历史 [ADR-0005](adr/0005-renderer-stack-migration.md)。
 
-Renderer、构建、测试与交付工具链的迁移记录见[技术栈迁移方案](technology-stack-migration.md)，决策与备选见 [ADR-0005](adr/0005-renderer-stack-migration.md)。React/electron-vite 已接管生产入口，旧 `web/` 与 `scripts/build.mjs` 已删除；Main/Pi Worker 使用 Pino JSONL，Python browser worker 使用同一日志文件输出结构化事件，IPC requestId 与 Renderer 窄错误事件已接通。各版本自动检查、审阅与打包证据见[验证记录](validation.md)，当前缺口与未完成的人工验收见[任务状态](../tasks/todo.md)。
-
-## 源码结构与目标执行链
-
-2026-11-03核对当前源码入口：workspace-contract/store/view与Workbench已承载独立任务/配置/参与关系；生产构建只使用 `src/renderer` 的 React 入口，旧 `web/task-workspace.js`、`web/task-detail.js`、旧样式和旧 fixture 已删除。下图同时表达现行设计契约，不能由模块存在推定所有异常路径已验证；逐项缺口只见[todo](../tasks/todo.md)。
+## 应用与身份
 
 ```text
-首页B运行监视台 / 独立任务页与任务群聊 / Agent配置 / 用量
-  → 受信preload与严格Electron IPC
-    → Workbench：任务、参与会话、请求/方案、全局执行资格与协作生命周期
-      → SQLite：配置、任务、参与关系、消息/轮次/事件、按entry去重的用量
-      → 驻留参与会话：Pi推理、显式工具装配、按ID加载skills
-        → request_agent：宿主绑定当前任务，串行委派及父子等待/恢复
-        → browser_exec：宿主WorkerId/ExecutionId → 本地browser-worker → 独立Chromium
+Electron Main（可信宿主）
+  ├─ Preload：严格 typed IPC / 会话、权限与路径验证
+  ├─ Workbench：Task 状态、执行资格、待办/计划/委派
+  ├─ SQLite：Task、Agent Definition、Participant、事件与用量
+  └─ Pi Session：推理、工具调用、持久化会话
+       ├─ request_agent：受控任务内委派
+       └─ browser_exec：Browser Worker → Browser Use CLI → Chromium/Profile
+
+React Renderer（不可信呈现边界）
+  ├─ AppRail：新建、搜索/筛选、当前/活跃/历史 Task 与次级入口
+  ├─ TaskSpacePage：taskId 对应的多个参与 Agent 卡片与聚焦
+  ├─ TaskSpaceConversation：任务级消息/待办/成果
+  ├─ Agent 配置、用量与设置
+  └─ 只通过 Preload/GoalLeadApi 访问宿主
 ```
 
-| 模块 | 责任 | 边界 |
-| --- | --- | --- |
-| worker-runtime / worker-local | 执行、取消、超时、关闭、有界结果、最小环境与Profile/进程隔离 | 既有能力保留；不是Python沙箱。 |
-| pi-browser-runtime | browser_exec、AbortSignal、结构化browser事件与截图引用 | 既有能力保留，归属改为当前参与会话。 |
-| workspace契约/存储 | Task、可复用配置、参与关系、迁移与用量查询 | workspace-contract/store/view；v6事务升级见整体方案。 |
-| Workbench / 驻留协议 | 路由、真实等待、方案、暂停、串行协作与全局名额 | 复用请求/方案/执行身份，业务编排与权限归宿主。 |
-| 前端工作区 | 跨项目首页、独立任务群聊、真实截图、配置和用量 | React 19 + TypeScript `src/renderer`；electron-vite 构建；旧 DOM 入口已退场。 |
-| 诊断日志 | Main/Pi Worker/Python Worker 结构化事件、Renderer 错误事件、IPC requestId、耗时与错误码 | Main/Pi Worker 使用 Pino JSONL，Python 使用 JSONL；Renderer 只上报 event/errorName；敏感字段统一脱敏；Python 事件带 session/executionId。 |
-| 只读实时预览 | 同一Chromium帧、单订阅与生命周期 | 已批准但未实现，后续Task12–15，本轮不接入。 |
+- 应用默认直接显示当前有效 Task Space；`shell.ts` 只恢复导航选中状态，不恢复执行。独立「全部工作」页已由 [ADR-0007](adr/0007-task-space-first-navigation.md) 取消。
+- Task 是长期工作对象；Agent Definition 是可复用模板；Task Participant 目前以 Pi sessionId 识别。Browser Agent 是带 Browser Tool 的 Pi Agent，不增加必须的第二套推理 Runtime。
+- 目标 Agent Instance 与 Browser Session 将有独立身份和资源 owner，允许同一 Task 同一 Definition 多实例；**当前** `joinTask()` 对相同 Definition 仍会复用 Participant，尚未具备真正同模板多实例。
+- 所见多个卡片 ≠ 多个 Agent 真正并发；`Workbench` 全局执行门禁仍在。多实例、配额、控制 Lease、浏览器实时流单独按 [REQ-027/028](requirements.md#req-027) 实施。
 
-## 身份与迁移
+## 运行与存储
 
-任务身份、配置身份和参与会话身份分离。配置跨任务复用，参与者保存加入时快照；新任务和首个通用会话事务创建。每个旧Agent原位建立同ID的任务与参与关系，旧会话ID与`agents/<旧ID>/browser`等路径保持不变；新任务与会话分别生成ID。
+| 模块 | 现在负责什么 |
+| --- | --- |
+| `src/electron/main.ts` / `preload.ts` | 可信进程入口与受限 Bridge；不将文件系统、任意 CDP、Python 能力暴露给 Renderer |
+| `src/workbench.ts` | Task/参与者生命周期、人工请求、计划、执行门禁、串行委派、暂停/取消 |
+| `src/workspace-contract.ts` / `workspace-store.ts` / `workspace-view.ts` | 任务/实例视图及持久化；配置快照、恢复、真实事件/用量 |
+| `src/pi-session.ts` / `pi-host.ts` / `pi-browser.ts` | Pi Agent 会话、显式工具装配、Browser Tool 映射 |
+| `src/worker-local.ts` / `workers/browser/` | Browser Use CLI、独立 Chromium/Profile、执行/取消/截图与资源清理 |
+| `src/renderer/` | React 19/TypeScript，Tailwind 与语义 CSS；shadcn/ui（Radix-compatible）增量迁移，Dockview 用于聚焦 |
+| 日志与诊断 | Main/Pi Worker 的 Pino JSONL、Python Worker 结构化日志、IPC requestId 和有界 Renderer 错误事件 |
 
-v5→v6显式事务升级、重复打开幂等、失败回滚；不移动JSONL或修改header/marker，不复制消息、turn、事件、RequestId、PlanId/revision、ExecutionId，不启动模型或自动回答。更早manager/taskGroups历史保留且不猜测为可执行任务。升级后不支持只改user_version降级，回退使用升级前备份。
+- 新 Task 与默认 Pi 会话在存储事务内创建；既有 v5→v6 迁移必须保留历史 sessionId、JSONL、浏览器 Profile 与截图引用并保证回滚/幂等，见 [数据字典](data-dictionary.md) 和 [旧迁移方案](workspace-refactor.md#存储与恢复)。
+- Agent 的 toolIds/skillIds 基于加入时的 Definition 快照装配；停用配置不能抹去历史，不能绕过宿主身份检查。
+- 用量由持久化 SDK entry 去重归因，不依赖 Renderer 猜测；任务删除保留历史用量且进程退出后才能提交。
 
-## 执行与协作
+## Browser Runtime 与安全
 
-全局最多一个实际执行任务，同任务内串行委派。父会话waiting_child停止推理计时；全部参与者等待人工时让出资格，人工回答和子完成恢复父循环都须重新取得资格。宿主绑定task/project/caller与允许配置，限制循环/深度/次数；不广播、不创建模型指定的任意配置。
+Browser Worker 以 WorkerId / ExecutionId 区分运行与取消，独立 Profile、不直接接管用户常用 Chrome；相互之间以当前任务/参与会话路径隔离。执行结果、截图和错误有界，宿主检查实际路径和已登记事件。Python 具当前 OS 用户权限，**不是沙箱**；Renderer 不得绕过受限 IPC 直接使用 Browser/CDP。
 
-暂停、取消和退出覆盖活动委派链并等待实际停止；父取消不能当普通子错误后继续执行，进程崩溃恢复不自动重试。未决请求分别绑定发起会话和RequestId或方案版本，不挤进单一pending字段。
+目前只有真实静态证据；多浏览器 CDP 实时预览、动作级 Trace、人工 Browser 接管和有界并发均属于后续 [REQ-028](requirements.md#req-028)，不得从 UI 或演示截图推断已实现。
 
-## 依赖与纯模块
+## OAuth 回调页面
 
-`src/electron/main.ts`与preload分别拥有宿主入口/窄接口，renderer不直接加载执行侧SDK。`agent-skill-catalog.ts`和`saved-session-usage.ts`提供目录/持久化entry解析，`agent-skills.ts`与`pi-session.ts`负责SDK工具/会话装配；保持纯解析和运行依赖分离，避免主进程因便利import加载执行侧SDK。资源和正式构建加载仍需对应测试，不能以类型检查替代。
+Pi 授权回调页的 UI 适配以 `scripts/oauth-page.mjs` 和 `scripts/install-oauth-page.mjs` 为真实入口：成功页浅色中文、无 Logo、显示「已收到授权」并提示回到应用；错误页相同视觉，技术信息折叠于「查看错误详情」。收到回调≠凭证交换或保存成功。
 
-## 工具、skills与用量
+构建/安装器只覆盖已审阅上游 SHA-256 或与当前仓库完全一致的副本，不因注释标记覆盖未知版本；升级 Pi 时必须复核共享页面模块路径、接口及 SHA-256。设备码等独立授权页不在适配范围；授权校验、服务和凭证处理保持原协议。
 
-工具权限从配置快照显式装配，Manager默认不装配browser_exec。SDK保持noTools=builtin和空扩展/自动发现策略；skills只读有限宿主管理目录的已绑定ID，不接受模型路径或在线安装。
+## 验证与证据
 
-用量从SDK已持久化entry提取，在turn_end/prompt finally补送；sessionId+entryId唯一去重，失败取消也结算，恢复可补齐。累计sessionStats不重复当增量；文本事件截断不截断usage。宿主附加任务/项目/配置/模型归因。任务删除后保留消耗统计，缺失显示未采集，金额不等于账单。
-
-## 浏览器与安全
-
-每个参与会话的browser-worker独立目录/Profile，一个worker串行执行；取消当前ExecutionId与关闭worker分别处理。进程参数、环境与路径由宿主固定，Python经stdin传递，输出与截图有界，清理只针对自己启动的资源。
-
-完整Python有当前OS用户权限；Profile和最小环境不是文件/网络隔离，不连接真实Chrome或转发模型凭证。renderer不获得任意文件/CDP/浏览器输入能力。截图仅可读取当前项目、任务、参与会话及登记事件对应PNG，realpath、目录包含关系与10MiB上限保留。
-
-后续实时帧瞬态、不写SQLite，严格绑定任务/会话/订阅；单预览、切换/隐藏/关闭停流，无Input.dispatch或DOM执行。Docker、任务间并行、其他worker、真实账号和远程执行单独设计，本轮不预留无效选项。
-
-## 验证
-
-迁移/存储、驻留生命周期、严格 IPC 与实际 renderer 分层验证，再以受控 Pi 驱动真实合成网页贯通。实际 Electron 检查 1500×960 和 1024×720。自动检查、独立 Agent 审阅和用户验收分别记录，不能用自动矩阵代替人工验收。各版本证据见[验证记录](validation.md)，当前任务状态只见[todo](../tasks/todo.md)。
+真实 Electron 检查 1500×960 / 1024×720，覆盖 Task/Session、待办、错误、长文、聚焦、输入和浏览器证据；IPC、迁移、权限、实际 Chromium 另以单独测试验证。实际命令见 `package.json`，当前证据见 [validation](validation.md)，人工验收不由自动截图代替。

@@ -1,8 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Bot, UserRound } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { UserAnswer, UserRequest } from '../../../domain.ts';
 import type { PendingAction, TaskDetail, TaskMessage, TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
-import { NativeDialog } from '../../components/native-dialog.tsx';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../components/ui/dialog.tsx';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select.tsx';
+import { Textarea } from '../../components/ui/textarea.tsx';
 import { EmptyNote } from '../../components/ui.tsx';
 import { useConfirmExecution } from '../../hooks/use-confirm-execution.tsx';
 import { useConfirmAction } from '../../hooks/use-confirm-action.tsx';
@@ -10,8 +13,10 @@ import { useUiSettings } from '../../hooks/use-ui-settings.tsx';
 import { api } from '../../lib/api.ts';
 import { formatTime, participantStatusLabels, taskStatusLabels } from '../../lib/format.ts';
 import { useShell } from '../../stores/shell.ts';
+import { taskMessageGate } from './task-message-gate.ts';
 
 const panes = ['overview', 'conversation', 'evidence'] as const;
+const EMPTY_AGENT = '__empty_agent__';
 type Pane = typeof panes[number];
 type AnswerGroup = {
   id: string;
@@ -75,7 +80,7 @@ function AnswerField({ request, formKey }: { request: UserRequest; formKey: stri
                   <span>{option.label}{option.recommended ? ' 推荐' : ''}{option.description ? <small>{option.description}</small> : null}</span>
                 </label>
               ))}
-              <textarea
+              <Textarea
                 rows={1}
                 maxLength={4000}
                 aria-label={group.options.length ? '自行填写答案' : '你的回答'}
@@ -95,7 +100,7 @@ function AnswerField({ request, formKey }: { request: UserRequest; formKey: stri
   );
 }
 
-function PendingForms({ task, taskId, onDone, onLater }: { task: TaskSummary; taskId: string; onDone: () => Promise<void>; onLater: () => void }) {
+export function PendingForms({ task, taskId, onDone, onLater }: { task: TaskSummary; taskId: string; onDone: () => Promise<void>; onLater: () => void }) {
   const confirmExecution = useConfirmExecution();
   const setAnswers = useShell(state => state.setAnswers);
   const allAnswers = useShell(state => state.answers);
@@ -162,14 +167,17 @@ function PendingForms({ task, taskId, onDone, onLater }: { task: TaskSummary; ta
   );
 }
 
-function MessageList({ messages }: { messages: TaskMessage[] }) {
+export function MessageList({ messages, id = 'task-messages' }: { messages: TaskMessage[]; id?: string }) {
   const reply = messages.findLast(message => message.role === 'assistant');
   return (
-    <div id="task-messages" className="task-messages" role="log" aria-label="当前任务群聊" aria-live="polite">
+    <div id={id} className="task-messages" role="log" aria-label="当前任务群聊" aria-live="polite">
       {messages.length ? messages.map(message => (
         <article className={`task-message ${message.role}`} key={message.id} {...(message === reply ? { 'data-latest-reply': true, tabIndex: -1 } : {})}>
-          <div className="message-source"><strong>{message.role === 'user' ? message.senderName ?? '你' : message.agentName}</strong><time>{formatTime(message.at)}</time></div>
-          <div className="text-block">{message.text}</div>
+          <span className="message-avatar" aria-hidden="true">{message.role === 'user' ? <UserRound size={14}/> : <Bot size={14}/>}</span>
+          <div className="message-content">
+            <div className="message-source"><strong>{message.role === 'user' ? message.senderName ?? '你' : message.agentName}</strong><time>{formatTime(message.at)}</time></div>
+            <div className="text-block">{message.text}</div>
+          </div>
         </article>
       )) : <EmptyNote>暂无任务消息</EmptyNote>}
     </div>
@@ -231,6 +239,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
     }
     originRef.current = taskOrigin;
     if (loadedId.current !== taskId) {
+      const switchingOpenTask = loadedId.current !== null;
       loadedId.current = taskId;
       dialogGeneration.current++;
       setOpenedAt(Date.now());
@@ -241,16 +250,18 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
       setScreenshots({});
       setInterventionOpen(false);
       setInterventionText('');
-      requestAnimationFrame(() => titleRef.current?.focus());
+      // Radix owns initial dialog focus; only move it when one open task replaces another.
+      if (switchingOpenTask) requestAnimationFrame(() => titleRef.current?.focus());
     }
   }, [taskId, taskOrigin]);
 
   function close() {
     const origin = originRef.current;
     closeTask();
-    requestAnimationFrame(() => {
-      if (origin?.isConnected) origin.focus({ preventScroll: true });
-    });
+    setTimeout(() => {
+      const fallback = document.querySelector<HTMLElement>('.task-space__details');
+      (origin?.isConnected ? origin : fallback)?.focus({ preventScroll: true });
+    }, 0);
   }
 
   async function refreshAll() {
@@ -263,9 +274,9 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   const draftKey = `${taskId ?? ''}/${targetValue}`;
   const draft = drafts[draftKey] ?? '';
   const archivedDefinitionIds = new Set(workspace?.agents.filter(agent => agent.archived).map(agent => agent.id) ?? []);
-  const targetArchived = participants.some(participant => participant.sessionId === targetValue && archivedDefinitionIds.has(participant.definitionId));
-  const canSend = !!task && !task.paused && !activeTask && !task.pending.length && !busy && !sending && !targetArchived && !!draft.trim();
-  const sendHint = task?.pending.length ? '请先处理待办' : task?.paused ? '任务已暂停，可调整并继续' : activeTask ? '执行中，先暂停再调整要求' : busy ? '另一项任务正在执行' : targetArchived ? '该 Agent 配置已停用，重新启用后可继续' : '';
+  const messageGate = taskMessageGate(task, targetValue, archivedDefinitionIds, busy);
+  const canSend = messageGate.allowed && !sending && !!draft.trim();
+  const sendHint = messageGate.reason;
   const events = (detail?.events ?? []).filter(event => event.kind !== 'message' && !event.usage);
   const visibleEvents = pane === 'overview' ? events.slice(-4) : events;
   const shots = (detail?.events ?? []).flatMap(event => (event.browser?.screenshots ?? []).map(path => ({ event, path })));
@@ -352,9 +363,20 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
 
   return (
     <>
-      <NativeDialog id="task-dialog" open={!!taskId} onOpenChange={next => { if (!next) close(); }} titleId="task-title" restoreFocus={false} data={{ 'data-pane': pane, 'data-has-pending': String(!!task?.pending.length) }}>
+      <Dialog open={!!taskId} onOpenChange={next => { if (!next) close(); }}>
+        <DialogContent
+          id="task-dialog"
+          aria-labelledby="task-title"
+          aria-describedby="task-dialog-description"
+          data-pane={pane}
+          data-has-pending={String(!!task?.pending.length)}
+          showCloseButton={false}
+          onOpenAutoFocus={event => { event.preventDefault(); titleRef.current?.focus(); }}
+          onCloseAutoFocus={event => event.preventDefault()}
+        >
+        <DialogDescription id="task-dialog-description" className="sr-only">任务详情、参与者、工作记录与审批</DialogDescription>
         <header className="task-dialog-header">
-          <div><span id="task-project" className="muted small">{detailReady ? workspace?.projects.find(project => project.id === task?.projectId)?.name ?? '' : ''}</span><h2 id="task-title" ref={titleRef} tabIndex={-1}>{task?.title ?? '正在读取任务…'}</h2></div>
+          <div><span id="task-project" className="muted small">{detailReady ? workspace?.projects.find(project => project.id === task?.projectId)?.name ?? '' : ''}</span><DialogTitle asChild><h2 id="task-title" ref={titleRef} tabIndex={-1}>{task?.title ?? '正在读取任务…'}</h2></DialogTitle></div>
           <div className="header-actions">
             <span id="task-state" className={`status-tag ${task?.status ?? ''}`}>{task ? taskStatusLabels[task.status] : ''}</span>
             <button id="task-evidence-pending" className="button" type="button" hidden={!task?.pending.length || pane !== 'evidence'} onClick={() => { setPane('overview'); requestAnimationFrame(() => document.querySelector<HTMLFormElement>('#task-pending form')?.focus()); }}>查看待办</button>
@@ -374,7 +396,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
           <aside className="task-participants">
             <div className="section-heading"><h3>参与者</h3></div>
             <div id="task-participant-list">{participants.map(participant => <div className="participant-card" key={participant.sessionId}><div><strong>{participant.name}</strong><span className={`status-tag ${participant.status}`}>{participantStatusLabels[participant.status]}</span></div><p>{participant.action}</p></div>)}</div>
-            <div className="join-agent"><select id="task-add-agent" aria-label="选择加入任务的 Agent" value={joinId} onChange={event => setJoinId(event.target.value)}><option value="">添加 Agent…</option>{workspace?.agents.filter(agent => !agent.archived && !participants.some(participant => participant.definitionId === agent.id)).map(agent => <option value={agent.id} key={agent.id}>{agent.name}</option>)}</select><button id="task-join" className="text-button" type="button" disabled={!task || !joinId} onClick={async () => {
+            <div className="join-agent"><Select value={joinId || EMPTY_AGENT} onValueChange={value => setJoinId(value === EMPTY_AGENT ? '' : value)}><SelectTrigger id="task-add-agent" aria-label="选择加入任务的 Agent"><SelectValue /></SelectTrigger><SelectContent><SelectItem value={EMPTY_AGENT} disabled>添加 Agent…</SelectItem>{workspace?.agents.filter(agent => !agent.archived && !participants.some(participant => participant.definitionId === agent.id)).map(agent => <SelectItem value={agent.id} key={agent.id}>{agent.name}</SelectItem>)}</SelectContent></Select><button id="task-join" className="text-button" type="button" disabled={!task || !joinId} onClick={async () => {
               if (!task || !joinId) return;
               try { await api.addTaskAgent({ taskId: task.id, definitionId: joinId }); setJoinId(''); await refreshAll(); } catch (cause) { setTaskError(cause instanceof Error ? cause.message : '加入 Agent 失败。'); }
             }}>加入</button></div>
@@ -410,8 +432,8 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
             }}>导出最新 Agent 回复</button></div>
             <MessageList messages={detail?.messages ?? []} />
             <form id="task-chat-form" className="task-chat-form" onSubmit={event => { event.preventDefault(); void sendMessage(); }}>
-              <div className="conversation-target"><label htmlFor="task-target">发送给</label><select id="task-target" aria-label="任务消息接收者" value={targetValue} onChange={event => setTarget(event.target.value)}>{participants.map(participant => <option key={participant.sessionId} value={participant.sessionId}>{participant.name}{participant.sessionId === task?.primarySessionId ? '（默认）' : ''}{archivedDefinitionIds.has(participant.definitionId) ? '（已停用）' : ''}</option>)}</select></div>
-              <textarea id="task-message" rows={2} maxLength={20000} aria-label="当前任务消息" placeholder="补充要求或定向询问参与者…" value={draft} onChange={event => setDraft(draftKey, event.target.value)} onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void sendMessage(); } }} />
+              <div className="conversation-target"><label htmlFor="task-target">发送给</label><Select value={targetValue} onValueChange={setTarget}><SelectTrigger id="task-target" aria-label="任务消息接收者"><SelectValue /></SelectTrigger><SelectContent>{participants.map(participant => <SelectItem key={participant.sessionId} value={participant.sessionId}>{participant.name}{participant.sessionId === task?.primarySessionId ? '（默认）' : ''}{archivedDefinitionIds.has(participant.definitionId) ? '（已停用）' : ''}</SelectItem>)}</SelectContent></Select></div>
+              <Textarea id="task-message" rows={2} maxLength={20000} aria-label="当前任务消息" placeholder="补充要求或定向询问参与者…" value={draft} onChange={event => setDraft(draftKey, event.target.value)} onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void sendMessage(); } }} />
               <div className="composer-footer"><span id="task-send-hint" className="muted small">{sendHint}</span><button id="task-view-pending" className="text-button" type="button" hidden={!task?.pending.length} onClick={() => { setPane('overview'); requestAnimationFrame(() => document.querySelector<HTMLFormElement>('#task-pending form')?.focus()); }}>查看待办</button><button id="task-send" className="button primary" type="submit" disabled={!canSend || sending}>{sending ? '发送中…' : '发送'}</button></div>
             </form>
           </section>
@@ -422,16 +444,20 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
             <details className="execution-details"><summary>任务操作</summary><button id="task-exit" className="button" type="button" disabled={!detailReady} onClick={() => void exitTask()}>退出任务进程</button><button id="task-delete" className="button danger-text" type="button" disabled={!detailReady || activeTask} onClick={() => void deleteTask()}>删除任务</button></details>
           </aside>
         </div>
-      </NativeDialog>
-      <NativeDialog id="intervention-dialog" open={interventionOpen} onOpenChange={setInterventionOpen} titleId="intervention-title">
-        <header className="dialog-heading"><h2 id="intervention-title">任务已暂停</h2><button className="icon-button" type="button" data-close="intervention-dialog" aria-label="关闭介入窗口" onClick={() => setInterventionOpen(false)}>×</button></header>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={interventionOpen} onOpenChange={setInterventionOpen}>
+        <DialogContent id="intervention-dialog" aria-labelledby="intervention-title" aria-describedby="intervention-description" showCloseButton={false}>
+          <header className="dialog-heading"><DialogTitle asChild><h2 id="intervention-title">任务已暂停</h2></DialogTitle><button className="icon-button" type="button" data-close="intervention-dialog" aria-label="关闭介入窗口" onClick={() => setInterventionOpen(false)}>×</button></header>
+          <DialogDescription id="intervention-description" className="sr-only">任务暂停后补充调整要求并继续执行</DialogDescription>
         <form id="intervention-form" className="editor-body" onSubmit={event => { event.preventDefault(); void intervene(); }}>
           <label htmlFor="intervention-text">补充或调整要求</label>
-          <textarea id="intervention-text" rows={3} maxLength={4000} placeholder="说明接下来怎样调整…" value={interventionText} onChange={event => { setInterventionText(event.target.value); if (task) setDraft(`${task.id}/intervene`, event.target.value); }} />
+          <Textarea id="intervention-text" rows={3} maxLength={4000} placeholder="说明接下来怎样调整…" value={interventionText} onChange={event => { setInterventionText(event.target.value); if (task) setDraft(`${task.id}/intervene`, event.target.value); }} />
           <p id="intervention-error" className="inline-error" role="alert" hidden={!interventionError}>{interventionError}</p>
           <div className="dialog-actions"><button type="button" className="button" data-close="intervention-dialog" onClick={() => setInterventionOpen(false)}>保持暂停</button><button id="intervention-submit" className="button primary" type="submit" disabled={sending || !interventionText.trim()}>发送并继续</button></div>
         </form>
-      </NativeDialog>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

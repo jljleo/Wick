@@ -13,6 +13,18 @@ import { defaultPiSettings } from '../src/pi-contract.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
+async function openTaskDetails(page, taskId) {
+  await page.locator(`[data-space-id="${taskId}"]`).click({ timeout: 15000 });
+  await page.getByRole('tab', { name: '成果', exact: true }).click({ timeout: 15000 });
+  await page.locator('#page-task-space .task-space__details').click({ timeout: 15000 });
+  await page.locator('#task-dialog').waitFor({ state: 'visible', timeout: 15000 });
+}
+
+async function chooseSelect(page, trigger, name) {
+  await page.locator(trigger).click({ timeout: 15000 });
+  await page.getByRole('option', { name, exact: true }).click({ timeout: 15000 });
+}
+
 test('正式 Electron IPC 与 React 展示真实截图并完成委派问答', { timeout: 120000 }, async () => {
   await mkdir(join(root, 'work'), { recursive: true });
   const directory = await mkdtemp(join(root, 'work', 'electron-real-screenshot-'));
@@ -60,6 +72,9 @@ test('正式 Electron IPC 与 React 展示真实截图并完成委派问答', { 
     await page.waitForLoadState('domcontentloaded');
     assert.equal(page.url(), 'goallead://app/index.html');
     assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize()), [1500, 960]);
+    if (process.platform === 'darwin') {
+      assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition()), { x: 18, y: 17 });
+    }
     const startupDeadline = Date.now() + 30000;
     while (!(await readFile(join(profile, 'logs', 'main.log'), 'utf8').catch(() => '')).includes('window.opened')) {
       if (Date.now() > startupDeadline) throw new Error('正式主进程未完成窗口启动');
@@ -97,7 +112,7 @@ test('正式 Electron IPC 与 React 展示真实截图并完成委派问答', { 
     await assert.rejects(page.evaluate(input => window.goallead.getTaskScreenshot({ ...input, path: 'unregistered.png' }), input), /截图/);
     const other = await page.evaluate(projectId => window.goallead.createTask({ projectId, title: '截图隔离任务' }), task.projectId);
     await assert.rejects(page.evaluate(({ input, other }) => window.goallead.getTaskScreenshot({ ...input, taskId: other.id, sessionId: other.primarySessionId }), { input, other }), /截图|事件|找不到/);
-    await page.locator(`[data-task-id="${task.id}"]`).first().click({ timeout: 15000 });
+    await openTaskDetails(page, task.id);
     const button = page.locator(`#task-screenshots [data-shot-event="${event.id}"]`);
     await button.click({ timeout: 15000 });
     const image = page.locator('#task-screenshots img');
@@ -113,6 +128,14 @@ test('正式 Electron IPC 与 React 展示真实截图并完成委派问答', { 
     await page.screenshot({ path: join(evidence, '1500x960.png') });
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 720));
     assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize()), [1024, 720]);
+    if (process.platform === 'darwin') {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(390, 844));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition().x), 8);
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 720));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition().x), 18);
+    }
     await image.waitFor({ state: 'visible', timeout: 15000 });
     assert.equal(await image.getAttribute('src'), screenshot);
     await image.scrollIntoViewIfNeeded();
@@ -130,7 +153,7 @@ test('正式 Electron IPC 与 React 展示真实截图并完成委派问答', { 
     }
     const request = waiting.task.pending[0];
     assert.equal(request.agentName, 'Research');
-    await page.locator(`[data-task-id="${task.id}"]`).first().click({ timeout: 15000 });
+    await openTaskDetails(page, task.id);
     await page.locator('#task-pending textarea').waitFor({ state: 'visible', timeout: 15000 });
     await page.screenshot({ path: join(evidence, '1024x720-human-pending.png') });
     await page.locator('#task-pending textarea').fill('公开来源');
@@ -191,7 +214,7 @@ test('正式 Electron IPC 与 React 展示真实截图并完成委派问答', { 
     }
     await page.locator('[data-close="task-dialog"]').click();
     await page.locator('[data-page="usage"]').click();
-    await page.locator('#usage-task').selectOption(task.id);
+    await chooseSelect(page, '#usage-task', '真实截图闭环');
     await page.locator('#usage-filter button[type="submit"]').click();
     await page.waitForFunction(count => document.querySelector('.usage-note')?.textContent?.includes(`共 ${count} 条 SDK 记录`), usage.entries, { timeout: 15000 });
     await page.locator('#usage-content').getByText('Research', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
@@ -212,8 +235,7 @@ test('正式 Electron IPC 与 React 展示真实截图并完成委派问答', { 
     assert.ok(restored.messages.some(message => message.text === '迁移前的合成回复'));
     assert.equal(await reopened.evaluate(input => window.goallead.getTaskScreenshot(input), input), screenshot);
     assert.deepEqual(await reopened.evaluate(taskId => window.goallead.getUsage({ taskId }), task.id), usage);
-    await reopened.locator('[data-page="tasks"]').click();
-    await reopened.locator(`[data-task-id="${task.id}"]`).first().click({ timeout: 15000 });
+    await openTaskDetails(reopened, task.id);
     await reopened.locator(`#task-screenshots [data-shot-event="${event.id}"]`).click({ timeout: 15000 });
     const restoredImage = reopened.locator('#task-screenshots img');
     await restoredImage.waitFor({ state: 'visible', timeout: 15000 });
@@ -231,10 +253,10 @@ test('正式 Electron IPC 与 React 展示真实截图并完成委派问答', { 
     await reopened.waitForFunction(() => document.querySelector('.usage-note')?.textContent?.includes('共 0 条 SDK 记录'), null, { timeout: 15000 });
     await reopened.locator('#usage-from').fill('');
     await reopened.locator('#usage-to').fill('');
-    await reopened.locator('#usage-agent').selectOption({ label: 'Research' });
+    await chooseSelect(reopened, '#usage-agent', 'Research');
     await reopened.locator('#usage-filter button[type="submit"]').click();
     await reopened.locator('#usage-content').getByText('Research', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
-    await reopened.locator('#usage-agent').selectOption('');
+    await chooseSelect(reopened, '#usage-agent', '全部 Agent');
     await reopened.locator('#usage-provider').fill('faux');
     await reopened.locator('#usage-model').fill('faux-1');
     await reopened.locator('#usage-filter button[type="submit"]').click();
@@ -245,7 +267,7 @@ test('正式 Electron IPC 与 React 展示真实截图并完成委派问答', { 
     await reopened.waitForFunction(() => document.querySelector('.usage-note')?.textContent?.includes('共 0 条 SDK 记录'), null, { timeout: 15000 });
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 720));
     await usagePage(reopened);
-    await reopened.locator('#usage-agent').selectOption({ label: 'Research' });
+    await chooseSelect(reopened, '#usage-agent', 'Research');
     await reopened.locator('#usage-provider').fill('');
     await reopened.locator('#usage-model').fill('');
     await reopened.locator('#usage-filter button[type="submit"]').click();
@@ -261,7 +283,7 @@ test('正式 Electron IPC 与 React 展示真实截图并完成委派问答', { 
     await reopened.locator('#new-definition').click();
     await reopened.locator('#definition-dialog').waitFor({ state: 'visible', timeout: 15000 });
     await reopened.locator('#definition-name').fill('审计 Agent');
-    await reopened.locator('#definition-role').selectOption('specialist');
+    await chooseSelect(reopened, '#definition-role', '领域 Agent');
     await reopened.locator('#definition-instructions').fill('校准后的调查职责');
     await reopened.locator('#definition-save').click();
     await reopened.locator('#definition-dialog').waitFor({ state: 'hidden', timeout: 15000 });

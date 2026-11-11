@@ -1,7 +1,7 @@
-import * as Popover from '@radix-ui/react-popover';
 import { Check, ChevronDown, Folder } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { WorkspaceProject } from '../../../workspace-contract.ts';
+import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover.tsx';
 import { useShell } from '../../stores/shell.ts';
 
 export function ProjectPicker({ projects, selectedId, onSelect, disabled }: {
@@ -31,9 +31,9 @@ export function ProjectPicker({ projects, selectedId, onSelect, disabled }: {
   }
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger asChild>
-        <button id="project-trigger" className="project-trigger" type="button" aria-haspopup="listbox" aria-expanded={open} aria-controls="project-menu" disabled={disabled} title={selected.path} onKeyDown={event => {
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button id="project-trigger" className="project-trigger" type="button" aria-haspopup="listbox" aria-expanded={open} aria-controls="project-menu" aria-label={`选择项目：${selected.name}`} disabled={disabled} title={selected.path} onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
           event.preventDefault();
           setOpen(true);
@@ -43,11 +43,10 @@ export function ProjectPicker({ projects, selectedId, onSelect, disabled }: {
             target?.focus();
           });
         }}>
-          <span id="project-trigger-value">{selected.name}</span><ChevronDown aria-hidden="true" />
+          <Folder className="project-trigger-icon" aria-hidden="true"/><span id="project-trigger-value">{selected.name}</span><ChevronDown className="project-trigger-chevron" aria-hidden="true" />
         </button>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content id="project-menu" ref={list} className="project-menu" role="listbox" aria-label="选择项目" sideOffset={6} align="start" forceMount hidden={!open} onKeyDown={event => {
+      </PopoverTrigger>
+      <PopoverContent id="project-menu" ref={list} className="project-menu" role="listbox" aria-label="选择项目" sideOffset={6} align="start" forceMount hidden={!open} onKeyDown={event => {
           const buttons = [...(list.current?.querySelectorAll<HTMLButtonElement>('[role=option]') ?? [])];
           const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -70,8 +69,7 @@ export function ProjectPicker({ projects, selectedId, onSelect, disabled }: {
               <span className="project-option-check">{selected.id === option.id ? <Check aria-hidden="true" /> : null}</span>
             </button>
           ))}
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+      </PopoverContent>
+    </Popover>
   );
 }

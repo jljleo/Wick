@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../../src/renderer/app/App.tsx';
@@ -25,13 +25,14 @@ function renderApp() {
 describe('migrated renderer interactions', () => {
   beforeEach(() => {
     useShell.setState({
-      page: 'home',
+      page: 'taskspace',
       selectedProjectId: '',
       taskId: null,
       taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
       newTaskOpen: false,
+      taskRailOpen: false,
       definitionId: null,
       drafts: {},
       answers: {},
@@ -51,7 +52,7 @@ describe('migrated renderer interactions', () => {
   it('supports keyboard navigation in the new-task model menu without saving a default', async () => {
     const user = userEvent.setup();
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
 
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled());
@@ -70,7 +71,7 @@ describe('migrated renderer interactions', () => {
   it('supports keyboard navigation in the thinking menu', async () => {
     const user = userEvent.setup();
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
 
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#thinking-trigger')).not.toBeDisabled());
@@ -85,7 +86,7 @@ describe('migrated renderer interactions', () => {
   it('closes the model menu without closing the new-task dialog or dropping its draft', async () => {
     const user = userEvent.setup();
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '保留这份任务草稿');
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled());
@@ -94,14 +95,14 @@ describe('migrated renderer interactions', () => {
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(document.querySelector('#model-popover')).not.toBeInTheDocument());
-    expect(document.querySelector<HTMLDialogElement>('#new-task-dialog')).toHaveAttribute('open');
+    expect(document.querySelector('#new-task-dialog')).toHaveAttribute('role', 'dialog');
     expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveValue('保留这份任务草稿');
   });
 
   it('returns to the model trigger on Shift+Tab without moving forward', async () => {
     const user = userEvent.setup();
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled());
     await user.click(document.querySelector<HTMLButtonElement>('#model-trigger')!);
@@ -117,7 +118,7 @@ describe('migrated renderer interactions', () => {
   it('closes a settings choice without closing the settings dialog', async () => {
     const user = userEvent.setup();
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#agent-model-trigger')).not.toBeDisabled());
     await user.click(document.querySelector<HTMLButtonElement>('#agent-model-trigger')!);
@@ -125,7 +126,7 @@ describe('migrated renderer interactions', () => {
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(document.querySelector('#agent-model-select-options')).not.toBeInTheDocument());
-    expect(document.querySelector<HTMLDialogElement>('#settings-dialog')).toHaveAttribute('open');
+    expect(document.querySelector('#settings-dialog')).toHaveAttribute('role', 'dialog');
     await waitFor(() => expect(document.activeElement?.id).toBe('agent-model-trigger'));
   });
 
@@ -135,7 +136,7 @@ describe('migrated renderer interactions', () => {
     const pending = new Promise<typeof agentState>(resolve => { release = resolve; });
     mockApi.getAgentState.mockReturnValue(pending);
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
 
     await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
     expect(document.querySelector('#model-trigger-label')).toHaveTextContent('加载模型…');
@@ -151,7 +152,7 @@ describe('migrated renderer interactions', () => {
     mockApi.createTask.mockResolvedValue(structuredClone(waitingTask));
     mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
     const { queryClient } = renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
 
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled());
@@ -167,7 +168,7 @@ describe('migrated renderer interactions', () => {
 
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '使用任务内模型');
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);
-    await waitFor(() => expect(document.querySelector('#local-execution-dialog')).toHaveAttribute('open'));
+    await waitFor(() => expect(document.querySelector('#local-execution-dialog')).toHaveAttribute('role', 'alertdialog'));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
     await waitFor(() => expect(mockApi.createTask).toHaveBeenCalledOnce());
     expect(mockApi.createTask.mock.calls[0]![0]).toMatchObject({
@@ -177,29 +178,88 @@ describe('migrated renderer interactions', () => {
     });
   });
 
+  it('caches a created task before selecting it and names the new-task and execution dialogs', async () => {
+    const user = userEvent.setup();
+    const created = {
+      ...structuredClone(waitingTask),
+      id: '99999999-9999-4999-8999-999999999999',
+      title: '新任务',
+      status: 'idle' as const,
+      pending: [],
+    };
+    mockApi.createTask.mockResolvedValue(created);
+    mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
+    const { queryClient } = renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    expect(await screen.findByRole('dialog', { name: '创建新任务' })).toBeInTheDocument();
+    await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '新任务');
+    await user.click(document.querySelector<HTMLButtonElement>('#send')!);
+    expect(await screen.findByRole('alertdialog', { name: '允许本地任务执行？' })).toBeInTheDocument();
+    await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
+    await waitFor(() => expect(useShell.getState().taskSpaceId).toBe(created.id));
+    expect(queryClient.getQueryData<typeof workspace>(['workspace'])?.tasks).toContainEqual(created);
+    expect(await screen.findByRole('heading', { name: '新任务', level: 1 })).toBeInTheDocument();
+  });
+
+  it('returns focus to the new-task draft after declining execution', async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    const message = await screen.findByRole('textbox', { name: '新任务内容' });
+    await user.type(message, '保留取消授权后的草稿');
+    await user.click(document.querySelector<HTMLButtonElement>('#send')!);
+    expect(await screen.findByRole('alertdialog', { name: '允许本地任务执行？' })).toBeInTheDocument();
+    await user.click(document.querySelector<HTMLButtonElement>('#decline-local-execution')!);
+    await waitFor(() => expect(message).toHaveFocus());
+    expect(message).toHaveValue('保留取消授权后的草稿');
+    expect(mockApi.createTask).not.toHaveBeenCalled();
+    expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
+  });
+
   it('cancels a destructive action without closing its parent task', async () => {
     const user = userEvent.setup();
     const task = structuredClone(workspace.tasks[1]!);
     task.participants = task.participants.map(participant => ({ ...participant, status: 'exited' }));
     mockApi.getTask.mockResolvedValue({ task, messages: [], events: [], runs: [] });
     renderApp();
-    await screen.findByText('价格调研');
-    await user.click(screen.getByRole('button', { name: '任务' }));
-    await user.click(document.querySelector<HTMLButtonElement>('[data-task-id="' + workspace.tasks[1]!.id + '"]')!);
+    await screen.findAllByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + workspace.tasks[1]!.id + '"]')!);
+    const panel = await screen.findByRole('complementary', { name: '任务交互' });
+    await user.click(within(panel).getByRole('tab', { name: '成果' }));
+    await user.click(within(panel).getByRole('button', { name: '完整记录与成果' }));
+    expect(await screen.findByRole('dialog', { name: task.title })).toBeInTheDocument();
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#task-delete')).not.toBeDisabled());
     await user.click(document.querySelector<HTMLButtonElement>('#task-delete')!);
-    expect(document.querySelector<HTMLDialogElement>('#confirm-action-dialog')).toHaveAttribute('open');
-    fireEvent.keyDown(document.querySelector<HTMLDialogElement>('#confirm-action-dialog')!, { key: 'Escape' });
-    await waitFor(() => expect(document.querySelector<HTMLDialogElement>('#confirm-action-dialog')).not.toHaveAttribute('open'));
-    expect(document.querySelector<HTMLDialogElement>('#task-dialog')).toHaveAttribute('open');
+    expect(await screen.findByRole('alertdialog', { name: '删除此任务？' })).toBeInTheDocument();
+    fireEvent.keyDown(document.querySelector('#confirm-action-dialog')!, { key: 'Escape' });
+    await waitFor(() => expect(document.querySelector('#confirm-action-dialog')).not.toBeInTheDocument());
+    expect(document.querySelector('#task-dialog')).toHaveAttribute('role', 'dialog');
     expect(mockApi.deleteTask).not.toHaveBeenCalled();
+  });
+
+  it('names the pause intervention dialog with its visible title', async () => {
+    const user = userEvent.setup();
+    const task = structuredClone(workspace.tasks[0]!);
+    task.paused = true;
+    task.status = 'paused';
+    mockApi.getTask.mockResolvedValue({ task, messages: [], events: [], runs: [] });
+    renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + task.id + '"]')!);
+    const panel = await screen.findByRole('complementary', { name: '任务交互' });
+    await user.click(within(panel).getByRole('tab', { name: '成果' }));
+    await user.click(within(panel).getByRole('button', { name: '完整记录与成果' }));
+    await user.click(await screen.findByRole('button', { name: '调整并继续' }));
+    expect(await screen.findByRole('dialog', { name: '任务已暂停' })).toBeInTheDocument();
   });
 
   it('supports keyboard selection in settings choices', async () => {
     const user = userEvent.setup();
     mockApi.selectModel.mockResolvedValue(structuredClone(agentState));
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#agent-model-trigger')).not.toBeDisabled());
 
@@ -215,7 +275,7 @@ describe('migrated renderer interactions', () => {
   it('shows a single no-match provider result and keeps search focus', async () => {
     const user = userEvent.setup();
     renderApp();
-    await screen.findByText('价格调研');
+    await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
     await user.click(document.querySelector<HTMLButtonElement>('[data-settings-page="providers"]')!);
     const search = await screen.findByRole('searchbox', { name: '搜索供应商' });

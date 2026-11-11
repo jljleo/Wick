@@ -1,6 +1,6 @@
 # Spec: pi-browser-runtime
 
-状态：Approved，用户已审阅并批准。日期：2026-10-29。模块：`pi-browser-runtime`，依据已批准的 [Browser Use 能力地图](browser-use-capability-map.md) 和 [worker-runtime 规格](worker-runtime-spec.md)。
+状态：Approved，用户已审阅并批准。日期：2026-10-29。模块：`pi-browser-runtime`，依据原运行能力决策及现行 [架构](architecture.md)、[worker-runtime 规格](worker-runtime-spec.md)。
 
 本文下文的 `events:get` 是首片时的历史读取通道名，不是要求恢复旧接口。新任务详情读取通过现行 Electron contract/preload 与 Workbench 的任务详情查询（`getTask`）归属校验后返回；事件持久化、安全身份与有界输出契约继续有效，具体接口以当前源码为准。
 
@@ -99,7 +99,7 @@ git diff --check
 - `test/pi-browser-runtime.test.ts`：工具、身份、取消、事件和序列化回归。
 - `test/pi-browser-runtime-integration.test.ts`：受控 Pi 工具回放驱动真实本地 worker 与合成网页。
 - `docs/validation.md`：记录实际验证和未覆盖范围。
-- `tasks/plan.md`、`tasks/todo.md`：当前 R1–R8 依赖安排与唯一逐项完成状态；此文件保留首片历史范围。
+- `docs/unified-task-space-plan.md`、`tasks/todo.md`：当前后续实施与任务状态；本规格保留首片安全/运行协议。
 
 不修改群聊界面，不创建 Docker、通用 worker 注册表或新的数据库结构。
 

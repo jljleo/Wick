@@ -9,15 +9,16 @@ import electron from 'electron';
 
 const fixture = fileURLToPath(new URL('./fixtures/react-workspace-ui.mjs', import.meta.url));
 
-test('首页B：真实 Electron 活跃监视、任务群聊、问答、用量与 Agent 在两档窗口可用', { timeout: 100000 }, async t => {
+test('真实 Electron：任务空间优先导航、Agent 卡片、任务创建审批与用量在四档窗口可用', { timeout: 240000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-react-workspace-ui-'));
-  const env = { ...process.env, TZ: 'America/Los_Angeles', GOALLEAD_USER_DATA_DIR: join(directory, 'profile') };
+  const sizes = (process.env.GOALLEAD_UI_SIZES ?? '1500x960,1024x720,390x844,390x610').split(',');
+  const env = { ...process.env, TZ: 'America/Los_Angeles', GOALLEAD_UI_SIZES: sizes.join(','), GOALLEAD_USER_DATA_DIR: join(directory, 'profile') };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(electron, [fixture, directory], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
   child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-  const deadline = setTimeout(() => child.kill('SIGKILL'), 95000);
+  const deadline = setTimeout(() => child.kill('SIGKILL'), 235000);
   try {
     const exit = await new Promise((resolve, reject) => {
       child.once('error', reject);
@@ -27,8 +28,8 @@ test('首页B：真实 Electron 活跃监视、任务群聊、问答、用量与
     const line = stdout.split('\n').find(value => value.startsWith('GROUP_WORKSPACE_UI_RESULT '));
     assert.ok(line, `UI fixture 未返回结果\n${stdout}\n${stderr}`);
     const results = JSON.parse(line.slice('GROUP_WORKSPACE_UI_RESULT '.length));
-    assert.equal(results.length, 94);
-    assert.deepEqual([...new Set(results.map(item => [item.width, item.height].join('×')))], ['1500×960', '1024×720']);
+    assert.equal(results.length, sizes.length * 50);
+    assert.deepEqual([...new Set(results.map(item => [item.width, item.height].join('×')))], sizes.map(size => size.split('x').join('×')));
     for (const result of results) await t.test(`${result.width}×${result.height} ${result.name}`, () => {
       assert.equal(result.error, undefined, result.error);
       assert.deepEqual(result.rendererErrors, []);

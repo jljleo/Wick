@@ -31,6 +31,7 @@ export default defineConfig({
   },
   renderer: {
     root: resolve('src/renderer'),
+    resolve: { alias: { '@': resolve('src/renderer') } },
     plugins: [react(), tailwindcss()],
     server: { fs: { allow: [resolve('.')] } },
     build: {

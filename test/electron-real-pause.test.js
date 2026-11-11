@@ -12,6 +12,13 @@ import { defaultPiSettings } from '../src/pi-contract.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
+async function openTaskDetails(page, taskId) {
+  await page.locator(`[data-space-id="${taskId}"]`).click({ timeout: 15000 });
+  await page.getByRole('tab', { name: '成果', exact: true }).click({ timeout: 15000 });
+  await page.locator('#page-task-space .task-space__details').click({ timeout: 15000 });
+  await page.locator('#task-dialog').waitFor({ state: 'visible', timeout: 15000 });
+}
+
 test('正式 Electron 暂停真实委派并以介入内容继续', { timeout: 120000 }, async () => {
   await mkdir(join(root, 'work'), { recursive: true });
   const directory = await mkdtemp(join(root, 'work', 'electron-real-pause-'));
@@ -69,7 +76,7 @@ test('正式 Electron 暂停真实委派并以介入内容继续', { timeout: 12
       if (Date.now() > deadline) throw new Error('父子委派未进入运行状态');
       await new Promise(resolve => setTimeout(resolve, 20));
     }
-    await page.locator(`[data-task-id="${task.id}"]`).first().click({ timeout: 15000 });
+    await openTaskDetails(page, task.id);
     await page.locator('#task-pause').click({ timeout: 15000 });
     await page.locator('#intervention-dialog').waitFor({ state: 'visible', timeout: 15000 });
     const paused = await page.evaluate(taskId => window.goallead.getTask({ taskId }), task.id);
@@ -97,17 +104,16 @@ test('正式 Electron 暂停真实委派并以介入内容继续', { timeout: 12
     assert.equal(restored.task.paused, true);
     assert.equal(restored.runs.length, 2, '重启后不得自动续跑');
     assert.ok(restored.runs.every(run => run.status === 'cancelled'));
-    await reopened.locator('[data-page="tasks"]').click();
-    await reopened.locator(`[data-task-id="${task.id}"]`).first().click({ timeout: 15000 });
+    await openTaskDetails(reopened, task.id);
     await reopened.locator('#task-pause').click({ timeout: 15000 });
     await reopened.locator('#intervention-dialog').waitFor({ state: 'visible', timeout: 15000 });
     await reopened.locator('#intervention-text').fill('改为只看公开来源');
     await reopened.locator('#intervention-submit').click();
     await reopened.locator('#local-execution-dialog').waitFor({ state: 'visible', timeout: 15000 });
     await reopened.locator('#accept-local-execution').click();
-    await reopened.waitForFunction(() => !document.querySelector('#intervention-dialog')?.open ||
+    await reopened.waitForFunction(() => !document.querySelector('#intervention-dialog') ||
       !document.querySelector('#intervention-error')?.hidden, null, { timeout: 15000 });
-    const interventionError = await reopened.locator('#intervention-error').textContent();
+    const interventionError = (await reopened.locator('#intervention-error').allTextContents())[0] ?? '';
     assert.equal(interventionError, '', `介入失败：${interventionError}`);
     const resumeDeadline = Date.now() + 30000;
     while (true) {
@@ -209,7 +215,7 @@ test('正式 Electron 崩溃后重启恢复中断委派', { timeout: 120000 }, a
     assert.equal(restored.runs.length, 2, '崩溃恢复不得自动续跑');
     assert.ok(restored.runs.every(run => run.status === 'interrupted'), `两条 run 应为 interrupted，实际：${restored.runs.map(run => run.status).join(',')}`);
     assert.equal(restored.task.pending.length, 0, '崩溃后不得残留待办');
-    await reopened.locator('[data-task-id="' + task.id + '"]').first().click({ timeout: 15000 });
+    await openTaskDetails(reopened, task.id);
     await reopened.locator('[data-task-pane="conversation"]').click({ timeout: 15000 });
     await reopened.locator('#task-message').fill('委派子任务挂起');
     await reopened.locator('#task-send').click();

@@ -1,11 +1,21 @@
 # 缺陷台账
 
-更新于 2026-11-09。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
+更新于 2026-11-11。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
 
 ## 未关闭条目
 
+无。
+
+## 已关闭条目（本轮）
+
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
+| [BUG-0114](#bug-0114) | P2 | 已关闭（自动检查与真实 Electron 复核，未提交） | 迁移后的多个弹窗缺少有效可访问名称 |
+| [BUG-0115](#bug-0115) | P2 | 已关闭（自动检查与真实 Electron 复核，未提交） | 关闭设置等弹窗后未恢复打开者焦点 |
+| [BUG-0113](#bug-0113) | P2 | 已关闭（自动检查与真实 Electron 复核） | 新任务创建发送成功后导航回退到旧任务 |
+| [BUG-0116](#bug-0116) | P2 | 已关闭（自动检查与真实 Electron 复核） | 窄屏任务导航拦截设置与筛选浮层键盘事件 |
+| [BUG-0117](#bug-0117) | P2 | 已关闭（自动检查与真实 Electron 复核） | 断开供应商确认窗口未获得初始焦点 |
+| [BUG-0118](#bug-0118) | P2 | 已关闭（自动检查与真实 Electron 复核） | 收件人列表打开时 Escape 隐藏任务对话却留下列表 |
 | [BUG-0106](#bug-0106) | P2 | 已关闭（自动技术验证） | shutdown 半关闭状态与 SIGKILL 兜底竞态 |
 | [BUG-0102](#bug-0102) | P2 | 已关闭（自动技术验证） | 取消发生在事件落库与等待登记之间时人工待办残留 |
 | [BUG-0101](#bug-0101) | P2 | 已关闭（自动技术验证） | 超过委派深度上限时仍创建目标参与者 |
@@ -16,7 +26,7 @@
 | [BUG-0033](#bug-0033) | P3 | 已关闭（代码修复） | 请求模型说明可多选但实际问答只接受单选 |
 | [BUG-0034](#bug-0034) | P3 | 已关闭（栈迁移移除） | 完整并行回归中思考菜单 End 键偶发关闭菜单且未聚焦末项 |
 
-## 已关闭条目
+## 其他已关闭条目
 
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
@@ -1009,3 +1019,80 @@
 - 原因与修复：原清理只在 `finally` 中针对取消信号执行；普通失败未结算已登记等待和已持久化请求。现在失败分支统一拒绝当前 Agent 的等待项，并按当前 run 取消其持久化请求或方案，失败原因为“本次请求未完成”，取消仍报告“本次请求已停止”。
 - 修复引用：工作区，未提交；回归 `test/workspace.test.ts`「Agent 在人工等待期间失败时清除待办且不能继续回答」。
 - 验证：该测试 RED（待办 `1 !== 0`）、GREEN（待办 0，旧回答返回失效）；`test/workspace.test.ts` 14/14，`npm run check`、`npm run test:ui` 42/42、真实 Electron fixture 95/95、串行 Node/Electron 312/312 全部通过。使用受控 turn 失败与真实 SQLite/FakeRuntime，未在真实 Worker 崩溃瞬间重复故障注入；未执行独立复核或人工验收。
+
+## BUG-0113
+
+### 新任务创建发送成功后导航回退到旧任务
+
+- 发现：2026-11-11，独立需求审阅 Godel，主代理真实 Electron 复核；P2，状态：已关闭（自动检查与真实 Electron 复核，未提交）。
+- 影响：`cc99566` 之后当前未提交 Task Space 改动；新任务尚未进入工作区查询缓存时，创建和首次发送成功但用户仍停留旧任务。违反 REQ-026 的“新建任务成功后直接选中新 Task”。
+- 复现：已有任务时新建并发送另一任务，在下一次 workspace 轮询前完成创建/发送。预期进入新任务；实际新任务已经存在、send 也指向新 ID，中央标题与导航选中仍为旧任务；随后轮询也不再选中新任务。
+- 位置：`src/renderer/features/tasks/NewTaskDialog.tsx` 的 `submit` 成功路径；`src/renderer/app/App.tsx` 的导航恢复 effect。
+- 原因与最小修复：成功路径直接 `enterTaskSpace(created.id)`，未将新任务写入/刷新 workspace 缓存；恢复逻辑据旧快照判断新 ID 无效并覆盖选择。先更新任务快照，再选中新任务，并补完整创建路径回归。
+- 修复引用：工作区，未提交；`NewTaskDialog` 在选中前将创建结果加入 workspace Query 缓存。回归 `test/ui/interactions.test.tsx`「caches a created task before selecting it and names the new-task and execution dialogs」。
+- 验证：2026-11-11 主代理修复复核。新增完整创建路径测试先 RED（缓存缺失、仍选旧任务），修复后通过；`node work/review-20261111/ui-fixes-probe.mjs` 以正式 renderer、合成 IPC、临时 Profile 在真实 Electron 创建并发送，轮询后标题与导航均保持新 ID。输出 `fixes-result.json` 的 `createdNavigation`。完整 `npm test` 通过，未执行真实模型或用户验收。
+
+## BUG-0114
+
+### 迁移后的多个弹窗缺少有效可访问名称
+
+- 发现：2026-11-11，独立规范审阅 Chandrasekhar，主代理真实 Electron 复核；P2，状态：已关闭（自动检查与真实 Electron 复核，未提交）。
+- 影响：当前未提交 shadcn/ui 迁移；设置、新建任务、本地执行授权、删除确认及供应商断开确认。违反前端 F-008 的名称/角色/值要求。
+- 复现：打开上述窗口，读取 Content 的 `aria-labelledby` 并查其引用元素。预期指向可见标题；实际仍为 Radix 生成 ID，而标题被手工 ID 覆盖，引用不存在，且无 `aria-label`。
+- 位置：`src/renderer/features/settings/SettingsDialog.tsx` 的设置和断开确认；`src/renderer/features/tasks/NewTaskDialog.tsx`；`src/renderer/hooks/use-confirm-action.tsx`、`use-confirm-execution.tsx`。
+- 原因与最小修复：自定义 Title ID 未同步关联 Content。保留自动生成 ID，或给每个 Content 显式关联已有标题 ID；补按可访问名称查找窗口的回归。
+- 修复引用：工作区，未提交；设置、新建、本地执行、删除确认及供应商断开均显式将 Content 关联到已有标题 ID。
+- 验证：2026-11-11 主代理修复复核。JSDOM 按可访问名称覆盖设置、新建、执行授权、删除和供应商断开；真实 Electron 探针通过角色和名称定位设置、新建、执行授权、供应商断开，`fixes-result.json` 记录设置标题关联。未执行 VoiceOver 实听或用户验收。
+- 复查：上述五个窗口在真实 Electron 保持通过。进入任务成果的完整记录、打开暂停介入及新建 Agent 配置时，三个窗口的 `aria-labelledby` 仍指向不存在的 Radix ID。遗漏位置为 `TaskDetailDialog.tsx` 的 `task-dialog`、`intervention-dialog` 与 `AgentsPage.tsx` 的 `definition-dialog`。证据见 [修复后复查](validation.md#2026-11-11-修复后复查)。
+- 补修与复核：三个 Content 分别显式关联 `task-title`、`intervention-title`、`definition-title`。按可访问名称定位三个窗口的回归先 RED（引用不存在）、后 GREEN；聚焦测试 14/14、完整 UI 66/66、`npm run check`、`npm run build` 与 `git diff --check` 通过。正常桌面权限 `npm test` 退出码 0，Node/Electron/Chromium 419/419；真实 Electron `ui-recheck-probe.mjs` 验证三个标题引用有效，原六场景与相邻回焦继续通过，`rendererErrors=[]`。证据 [复查遗漏补修](validation.md#2026-11-11-bug-01140115-复查遗漏补修) 与 `work/review-20261111/recheck-result.json`；未执行独立复审、VoiceOver 实听、Windows 或用户验收。
+
+## BUG-0115
+
+### 关闭设置等弹窗后未恢复打开者焦点
+
+- 发现：2026-11-11，独立规范审阅 Chandrasekhar，主代理真实 Electron 复核；P2，状态：已关闭（自动检查与真实 Electron 复核，未提交）。
+- 影响：当前未提交 Dialog/AlertDialog 迁移；设置、新建任务及确认流程中未接入 Trigger、也未自定义恢复焦点的调用者。违反前端 F-007、交互 I-004。
+- 复现：从设置按钮打开设置，再点击“关闭设置”。预期回到设置入口；实际 `document.activeElement` 为 BODY。键盘用户丢失原操作位置。
+- 位置：`src/renderer/components/ui/dialog.tsx` / `alert-dialog.tsx` 与设置、新建、确认调用者；TaskDetail 的自定义恢复和 AgentFocus 的卡片恢复不属于本发现。
+- 原因与最小修复：旧 NativeDialog 会保存打开者；新 Radix modal 默认尝试恢复 `triggerRef`，但这些受控窗口没有 Trigger。接入 Trigger 或在拥有打开行为处保存 origin，并通过 `onCloseAutoFocus` 恢复可用入口；不能破坏已有定制恢复。
+- 修复引用：工作区，未提交；共享 Dialog/AlertDialog Content 捕获实际打开者，在关闭时恢复，保留调用者的定制 `onCloseAutoFocus`。
+- 验证：2026-11-11 主代理修复复核。JSDOM 覆盖设置关闭回焦、供应商取消回焦及重开初始焦点，完整 UI 回归包含任务详情定制恢复；真实 Electron 设置关闭回到 `open-settings`，供应商取消回到对应断开按钮。证据 `fixes-result.json`；新建/删除确认的关闭回焦未逐一在 Electron 复验，未执行用户验收。
+- 复查：设置、新建弹窗自身及删除确认的取消均正确回焦；在无本地授权的临时 Profile 中，从新建任务点击“创建并发送”，选择“暂不执行”，外层新建任务保持打开，焦点落到 BODY。草稿未丢失、提交按钮恢复可用，未调用 create/send。`NewTaskDialog.submit` 在等待授权前将提交按钮设为忙，现有通用回焦未覆盖该场景。证据见 [修复后复查](validation.md#2026-11-11-修复后复查)。
+- 补修与复核：取消首次执行授权并解除提交忙碌状态后，将焦点还给新建任务输入框；保留草稿，仍不调用创建或发送。新增回归先 RED（焦点为 BODY）、后 GREEN；聚焦测试 14/14、完整 UI 66/66、`npm run check`、`npm run build` 与 `git diff --check` 通过。正常桌面权限 `npm test` 退出码 0，Node/Electron/Chromium 419/419；真实 Electron `ui-recheck-probe.mjs` 验证焦点为 `message` 且仍位于新建表单内，草稿保留、create/send 调用为 0，原六场景与相邻回焦继续通过，`rendererErrors=[]`。证据 [复查遗漏补修](validation.md#2026-11-11-bug-01140115-复查遗漏补修) 与 `work/review-20261111/recheck-result.json`；未执行独立复审、VoiceOver 实听、Windows 或用户验收。
+
+## BUG-0116
+
+### 窄屏任务导航拦截设置与筛选浮层键盘事件
+
+- 发现：2026-11-11，独立需求审阅 Godel、规范审阅 Chandrasekhar；主代理真实 Electron 复核设置场景；P2，状态：已关闭（自动检查与真实 Electron 复核，未提交）。
+- 影响：390px 等窄屏展开任务导航后打开设置或项目/状态筛选；违反 REQ-026 的键盘/焦点要求及前端 F-007。
+- 复现一：展开导航后打开设置，Tab 应在设置中前进；实际导航仍打开，其 document 监听器拦截 Tab，焦点尝试离开 modal 后又被拉回“关闭设置”，连续 Tab 不能正常前进。
+- 复现二：导航内展开项目筛选，Escape 应仅关闭列表；独立 DOM 复现显示列表与导航同时关闭，焦点返回已隐藏的筛选按钮。
+- 位置：`src/renderer/app/AppRail.tsx` 的 `handleDrawerKeys`；设置入口只调用 `openSettings` 而未关闭导航。
+- 原因与最小修复：导航全局键盘处理未避让顶层弹窗/列表、未尊重已处理事件。打开设置时关闭导航，并将键盘范围交给当前最上层浮层；补嵌套浮层回归。
+- 修复引用：工作区，未提交；打开设置前关闭导航，导航键盘处理器尊重已处理事件并让打开的 Popper 优先处理 Escape。设置打开统一由 `onOpenAutoFocus` 聚焦当前页标题，消除重开时与默认首控件聚焦的竞态。
+- 验证：2026-11-11 主代理修复复核。新增 JSDOM 回归覆盖设置前关闭导航和筛选 Escape；真实 Electron 390×844 下导航关闭，设置首焦为当前页标题，Tab 依次进入恢复默认复选框和模型选择器；筛选 Escape 仅关闭列表且焦点回到筛选器。证据 `fixes-result.json`；未执行 VoiceOver 或用户验收。
+
+## BUG-0117
+
+### 断开供应商确认窗口未获得初始焦点
+
+- 发现：2026-11-11，独立规范审阅 Chandrasekhar，主代理真实 Electron 复核；P2，状态：已关闭（自动检查与真实 Electron 复核，未提交）。
+- 影响：当前未提交供应商断开确认迁移；违反前端 F-007 的弹窗初始焦点要求。
+- 复现：设置 → 模型供应商 → 已配置供应商“断开连接”。预期焦点进入确认窗口的取消按钮；实际焦点仍在背景断开连接按钮，确认窗口未包含当前焦点。
+- 位置：`src/renderer/features/settings/SettingsDialog.tsx` 的 `ProviderDisconnectDialog`。
+- 原因与最小修复：AlertDialog 的自动聚焦逻辑阻止默认行为后只聚焦 Cancel ref，但调用者使用普通 button，未设置 `AlertDialogCancel`，也未提供初始焦点。用 `AlertDialogCancel asChild` 包裹取消按钮，补窗口内初始焦点断言。
+- 修复引用：工作区，未提交；取消按钮接入 `AlertDialogCancel asChild`。
+- 验证：2026-11-11 主代理修复复核。JSDOM 断言取消按钮获得初始焦点、取消后回到断开按钮；真实 Electron 同样确认取消在弹窗内获焦并正确回焦，证据 `fixes-result.json` 的 `disconnectFocus` / `disconnectCloseFocus`。未执行真实凭证删除或用户验收。
+
+## BUG-0118
+
+### 收件人列表打开时 Escape 隐藏任务对话却留下列表
+
+- 发现：2026-11-11，主代理代码审阅及真实 Electron 复现；P2，状态：已关闭（自动检查与真实 Electron 复核，未提交）。
+- 影响：窄屏 Task Space 的覆盖式任务对话；违反 REQ-026、前端 F-007 和交互 I-010。
+- 复现：390×844 打开任务对话，展开“发送给”，按一次 Escape。预期仅关闭收件人列表、回到选择器，任务对话保持打开；实际 `data-context-open=false`，列表仍存在，焦点仍在列表 option，形成脱离原对话的浮层。
+- 位置：`src/renderer/pages/TaskSpacePage.tsx` 的 `containFocus`，document capture 阶段的 Escape 分支。
+- 原因与最小修复：处理器只避让 dialog/alertdialog，没有避让 portaled Select listbox；先阻止默认 Escape 再隐藏父面板。让顶层 Select 优先处理键盘，再由任务面板处理未被消费的事件；不要只扩大 DOM 内焦点查询。
+- 修复引用：工作区，未提交；任务面板的全局 Escape 处理器检测到打开的 Radix Popper 时让出事件。
+- 验证：2026-11-11 主代理修复复核。新增 JSDOM 回归覆盖列表 Escape、面板保持和触发器回焦；真实 Electron 390×844 中列表关闭、`data-context-open=true`、焦点回到 `task-space-target`、renderer error 为空。证据 `fixes-result.json`、`mobile-select-escape-fixed.png`，主代理已查看截图；未执行用户验收。

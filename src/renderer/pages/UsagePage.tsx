@@ -1,10 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import type { UsageFilter, WorkspaceSnapshot } from '../../workspace-contract.ts';
+import { Button } from '../components/ui/button.tsx';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select.tsx';
 import { EmptyNote } from '../components/ui.tsx';
 import { api } from '../lib/api.ts';
 import { formatTokens } from '../lib/format.ts';
 import { useShell } from '../stores/shell.ts';
+
+const ALL_TASKS = '__all_tasks__';
+const ALL_AGENTS = '__all_agents__';
 
 function localDayStart(value: string) {
   return value ? new Date(`${value}T00:00:00`).toISOString() : undefined;
@@ -85,13 +90,13 @@ export function UsagePage({ workspace }: { workspace: WorkspaceSnapshot }) {
           ...(toDate ? { to: localNextDay(toDate) } : {}),
         });
       }}>
-        <label>任务<select id="usage-task" value={taskId} onChange={event => setTaskId(event.target.value)}><option value="">全部任务</option>{tasks.map(task => <option key={task.id} value={task.id}>{task.title}</option>)}</select></label>
-        <label>Agent<select id="usage-agent" value={definitionId} onChange={event => setDefinitionId(event.target.value)}><option value="">全部 Agent</option>{workspace.agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}</select></label>
+        <label>任务<Select value={taskId || ALL_TASKS} onValueChange={value => setTaskId(value === ALL_TASKS ? '' : value)}><SelectTrigger id="usage-task" aria-label="任务"><SelectValue /></SelectTrigger><SelectContent><SelectItem value={ALL_TASKS}>全部任务</SelectItem>{tasks.map(task => <SelectItem key={task.id} value={task.id}>{task.title}</SelectItem>)}</SelectContent></Select></label>
+        <label>Agent<Select value={definitionId || ALL_AGENTS} onValueChange={value => setDefinitionId(value === ALL_AGENTS ? '' : value)}><SelectTrigger id="usage-agent" aria-label="Agent"><SelectValue /></SelectTrigger><SelectContent><SelectItem value={ALL_AGENTS}>全部 Agent</SelectItem>{workspace.agents.map(agent => <SelectItem key={agent.id} value={agent.id}>{agent.name}</SelectItem>)}</SelectContent></Select></label>
         <label>供应商<input id="usage-provider" placeholder="全部" value={provider} onChange={event => setProvider(event.target.value)} /></label>
         <label>模型<input id="usage-model" placeholder="全部" value={model} onChange={event => setModel(event.target.value)} /></label>
         <label>起始日期<input id="usage-from" type="date" value={fromDate} onChange={event => setFromDate(event.target.value)} /></label>
         <label>截止日期<input id="usage-to" type="date" value={toDate} onChange={event => setToDate(event.target.value)} /></label>
-        <button className="button" type="submit">查询</button>
+        <Button className="usage-filter-submit" type="submit">查询</Button>
       </form>
       <p id="usage-error" className="inline-error" role="alert" hidden={!usage.error}>{usage.error instanceof Error ? usage.error.message : ''}</p>
       <div id="usage-content" aria-live="polite">

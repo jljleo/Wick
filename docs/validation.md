@@ -1,6 +1,143 @@
 # GoalLead 验证范围
 
-更新于 2026-11-09。本文按时间保留各阶段实际验证事实；历史检查不自动变成当前工作区或完整产品已验收。
+更新于 2026-11-11。本文按时间保留各阶段实际验证事实；历史检查不自动变成当前工作区或完整产品已验收。
+
+## 2026-11-11 补修后复核
+
+- **版本/范围**：`main@cc99566` 加当前未提交工作区；检查 BUG-0114/0115 的补修、对应测试和原六个交互场景。正式 renderer `index-D3Q-O1Iy.js`，SHA-256 `cd7770dea80538dfd5afa29440da206677b7643de1e818324bf0591217448be2`。本轮未修改源码、测试、依赖或配置，未提交。
+- **本轮执行**：`npm run check`、`npm run build`、`npm run test:ui`（66/66）、`git diff --check` 均通过。`node work/review-20261111/ui-post-fix-review-probe.mjs` 使用当前正式 renderer、合成 IPC 与临时 Profile：1500×960 下三个弹窗可按角色和可访问名称定位，点击「暂不执行」回到任务输入框；追加 390×610 的 Escape 取消，草稿保留、提交按钮恢复、create/send 调用数为 0。原六场景复验通过，含 390×844 筛选和收件人 Escape，`rendererErrors=[]`。结果 `work/review-20261111/post-fix-review-result.json`；已查看 `post-fix-narrow-escape.png`，取消后的草稿与焦点提示可见。
+- **结论/边界**：本次补修范围内未发现新增问题，两项关闭状态不变。执行 `ponytail-review`、`code-review-and-quality`、`ui-quality` 与 `documentation-and-adrs` 的适用步骤；未另派子代理，未重跑 Node 全量（419/419 属于下方补修轮），未做 VoiceOver、Windows、真实账号或人工验收。测试进程及临时 Profile 已清理。
+
+## 2026-11-11 BUG-0114/0115 复查遗漏补修
+
+- **范围/版本**：用户复查重开的两项 P2；`main@cc99566` 加当前未提交工作区。只补修任务详情、暂停介入、Agent 配置的可访问名称，以及取消新建任务首次执行授权后的表单回焦，并更新对应 UI 回归和记录；未改 schema、IPC、依赖、运行时或其他产品行为，未提交/推送。
+- **实现与 RED/GREEN**：`TaskDetailDialog.tsx`、`AgentsPage.tsx` 的三个 DialogContent 分别关联已有可见标题；`NewTaskDialog.tsx` 在授权取消并解除忙碌状态后聚焦任务输入框。聚焦测试最初 14 项中 4 项失败，分别复现三个缺失名称和焦点落到 BODY；修复后同一组 14/14 通过，完整 UI **66/66** 通过。授权取消路径继续断言草稿保留且 create/send 均未调用。
+- **自动检查**：最终工作树 `npm run check`、`npm run build` 通过；正常桌面权限 `npm test` 退出码 0，Vitest **66/66**，Node/Electron/Chromium **419/419**，无失败或跳过；`git diff --check` 通过。
+- **真实 Electron 复核**：加强 `work/review-20261111/ui-recheck-probe.mjs` 的四项硬断言，使用正式 renderer、合成 IPC、临时 Profile 复验。任务详情、暂停介入、Agent 配置的 `aria-labelledby` 均指向存在的可见标题；取消首次执行授权后焦点为 `message` 且仍在新建表单内，草稿保留，create/send 调用数为 0。原六场景及相邻弹窗回焦继续通过，`rendererErrors=[]`。结构化结果 `work/review-20261111/recheck-result.json`；无真实用户数据操作，临时 Profile 已清理。
+- **技能与边界**：实际执行 `debugging-and-error-recovery`、`test-driven-development`、`ui-quality` 的适用步骤，并以 Ponytail 约束最小修复；`documentation-and-adrs` 用于现有缺陷、验证和交接记录，未新建 ADR。以上为主代理实现、自动检查、真实 Electron 合成数据复核和记录，不是修复后的独立复审或用户验收；未执行 VoiceOver 实听、Windows、真实模型/账号或完整 Browser Use 人工链路。
+
+## 2026-11-11 修复后复查
+
+- **范围/版本**：`main@cc99566` 加当前未提交工作区。相对首次审阅的源码清单，8 个 Renderer 文件和 3 个 UI 测试文件已改动。复查了 BUG-0113～0118 的修复与相邻弹窗，未修改源码、测试、依赖或配置。当前 renderer 构建 `index-DPj1XOzc.js`，SHA-256 `a1ed14cd246836e9438bb9104c09b6bde1a9ccf4d4c7211b83e424e398ffb2c3`。
+- **本轮自动检查**：`npm run check`、`npm run build`、`npm run test:ui`（64/64）、`git diff --check` 均通过。下方 419/419 是修复轮记录，本轮未重跑 Node 全量。
+- **本轮真实 Electron**：`node work/review-20261111/ui-recheck-probe.mjs`，临时 Profile、合成 IPC、1500×960 与 390×844；原六项触发路径通过。扩展验证发现任务详情、暂停介入、Agent 配置的标题仍未关联，及新建时取消首次授权后焦点落到 BODY（草稿保留，create/send 调用数为 0）。新建弹窗自身关闭、删除确认取消的回焦通过；renderer error 为空。前一次扩展探针因“关闭介入”定位命中两个按钮中断，改用唯一可访问名称后完整运行。结果 `work/review-20261111/recheck-result.json`，已查看本轮窄屏截图 `recheck-mobile.png`；无真实用户数据操作，临时 Profile 已清理。
+- **结论/边界**：重开 [BUG-0114](bugs.md#bug-0114)、[BUG-0115](bugs.md#bug-0115)，状态以台账为准。实际执行 `ponytail-review`、`code-review-and-quality`、`ui-quality` 和 `documentation-and-adrs` 的适用步骤：追踪共享调用者、真实 Electron 复查、记录证据。未另派独立子代理，未执行 VoiceOver、Windows、真实账号或用户验收。
+
+## 2026-11-11 BUG-0113～0118 修复与复核
+
+- **范围/版本**：用户授权修复上一轮审阅的六项 P2；基线 `main@cc99566` 加已有未提交 Task Space 改动。本轮只修改 Renderer 的创建导航、弹窗标题/焦点和窄屏浮层键盘归属及对应 UI 测试、缺陷/验证/交接记录；未改 schema、IPC、权限、依赖或运行时，未提交/推送。
+- **实现**：`NewTaskDialog` 在选中前更新 workspace 缓存；设置、新建、执行授权、删除和供应商断开显式关联标题；共享 Dialog/AlertDialog 捕获并恢复实际打开者，保留定制恢复；设置初始焦点统一聚焦当前页标题；供应商取消接入 `AlertDialogCancel`；打开设置时关闭窄屏导航，导航与任务面板让顶层 Popper 优先处理 Escape。
+- **测试驱动与复核**：新增/加强 `test/ui/app-shell.test.tsx`、`interactions.test.tsx`、`settings-regressions.test.tsx`。初始 RED 为 64 项中 7 项失败；主体修复后设置取消→关闭→重开仍暴露首焦竞态（期望当前页标题、实际关闭按钮），以 `onOpenAutoFocus` 消除后聚焦测试 8/8 和完整 UI 64/64 通过。
+- **自动检查**：最终工作树 `npm run check`、`npm run build` 通过；正常桌面权限 `npm test` 退出码 0，Vitest 5 文件 **64/64**，Node/Electron/Chromium **419/419**，fail/cancelled/skipped/todo 均为 0；`git diff --check` 通过。受限沙箱中的同一 `npm test` 因 Electron/Chromium 启动失败及 `ps EPERM` 失败，保留为环境限制，不作为产品失败；正常桌面权限复验通过。
+- **真实 Electron 原场景复核**：`node work/review-20261111/ui-fixes-probe.mjs` 使用正式 renderer、临时 Profile、合成 IPC，在 1500×960 与 390×844 验证新任务选中、弹窗名称、设置回焦、供应商取消首焦/回焦、导航内设置的 Tab、筛选 Escape、收件人 Escape；全部断言通过，renderer error 为空。结构化证据 `work/review-20261111/fixes-result.json`；主代理查看 `mobile-select-escape-fixed.png`，任务对话保持且收件人控件有可见焦点。
+- **技能实际执行**：`debugging-and-error-recovery` 与 `test-driven-development` 用于复现、RED/GREEN 和时序根因定位；`ui-quality` 沿用设计/交互规范；`incremental-implementation` 分片修改与复验；`browser-testing-with-devtools` 的真实运行目标通过项目 Playwright Electron 探针执行（未调用 Chrome DevTools MCP）；`documentation-and-adrs` 用于既有记录更新。Ponytail 约束最小修复。
+- **边界**：这是主代理实现、自评、自动检查和真实 Electron 合成数据复核，不是独立复审或用户验收。新建/删除确认的关闭回焦由 JSDOM 和共享实现覆盖，未逐一追加 Electron 场景；未执行 VoiceOver、Windows、真实供应商/模型/完整 Browser Use 人工链路。
+
+## 2026-11-11 当前工作区独立代码审阅与复现
+
+- **范围与授权**：用户要求“用可用的 skills review 当前代码”；基线 `main@cc99566c296abde22706064ea753403200edc59d`，审阅全部未提交差异、新增文件及相关调用链，重点统一 Task Space 导航、共享组件迁移、草稿/执行门禁与静态证据归属。按本地单用户桌面应用负载判断，未作全仓逐行审计或性能压测。本轮未修改源码、测试、依赖、配置，也未提交/推送；仅更新缺陷、审阅和接手记录。
+- **版本指纹**：`work/review-20261111/source-sha256.txt` 包含 146 个源码/测试/配置文件 SHA-256；清单摘要 `4e90232452cd809b7771d7a385c7b98a36ee1929f445e07108eb9175c401771c`。当前源码在检查和复现后未作修改。
+- **检查结果**：`npm run check`、`npm run build`、`npm run test:ui`（59/59）通过；正常桌面权限 `node --test test/*.test.ts test/*.test.js`（419/419，0 fail/cancelled/skipped）通过，含四档合成 IPC 的真实 Electron 201/201、正式 IPC/真实截图、暂停/介入/崩溃恢复及本地 Chromium 专项。日志 `work/review-20261111-desktop-tests.log`。这不是另一次 `npm test` 调用，UI 和 Node 命令为分别执行。
+- **首跑限制**：相同 Node 命令在受限环境失败，出现 Electron `SIGABRT`、`ps EPERM`；保留 `work/review-20261111-node-tests.log`。未将其列为产品回归；正常桌面权限复验通过。本轮额外 Electron 探针最初因临时脚本参数索引错误未启动，修正探针后重新执行，下述证据均来自修正后的运行。
+- **独立审阅**：两个干净上下文代理并行只读审阅。Chandrasekhar 负责 Standards（共享组件、键盘/焦点/命名、规范与测试迁移），返回 4 项；Godel 负责 Spec（REQ-026、ADR-0006/0007、导航恢复与新建任务），返回 2 项。双方关于 AppRail 顶层键盘归属的表现归入同一 BUG-0116；主代理另发现任务对话 Select/Escape 问题。最终 6 项缺陷及其状态只由 [BUG-0113～0118](bugs.md#bug-0113) 维护，不把自动绿灯写成审阅通过。
+- **主代理复核**：`node work/review-20261111/ui-findings-probe.mjs` 以正式 renderer 构建、临时 Profile 和合成 API，在真实 Electron 复现新建成功却仍选旧任务、弹窗悬空标题关联、设置关闭后 BODY 获焦、供应商确认焦点留背景、390×844 设置内 Tab 被导航拦截。`node work/review-20261111/ui-probe.mjs` 复现收件人列表打开时 Escape 隐藏任务对话但留下 listbox。结构化输出、脚本及截图在 `work/review-20261111/`；无真实账户、模型调用或凭证删除。AppRail 筛选 Escape 仅由独立代理在 JSDOM 复现，未追加 Electron 复验。
+- **视觉与证据边界**：主代理查看本轮 1500×960 多卡片、390×844 脱离面板的列表截图及任务空间优先参考图；四档完整布局由现有 Electron fixture 运行覆盖，未逐张进行独立视觉审计。运行 API 为合成替身，不能代表真实模型/任意网站业务验收。未执行 VoiceOver 实听、Windows、真实模型完整人工链路或用户验收；R1–R3 未实施。
+- **技能实际执行**：`using-agent-skills` 选择流程，`ponytail` / `ponytail-review` 核查具体可触发问题与最小修复，`code-review` 分离 Standards/Spec 并行独立审阅，`code-review-and-quality` 检查正确性/架构/安全/性能，`ui-quality` 沿用当前设计基线并核查实际 Electron，`documentation-and-adrs` 按既有所有者记录证据。未新建 ADR、未执行修复或宣称人工通过。完整审阅整理见 `work/review-20261111/review.md`。
+
+## 2026-11-10 任务空间优先导航重构与四档实机回归
+
+- **版本/范围**：`main@cc99566` 加本轮全部未提交工作区改动。导航层删除独立 `AllWorkPage`，启动直接进入 `TaskSpacePage`；左侧 `AppRail` 承载新建、搜索、项目/状态筛选、当前/活跃/历史 Task、Agent 管理、用量与设置。恢复顺序为当前有效 Task → 上次有效 Task → 最近更新 Task → 空状态；删除或不可访问时安全回退。恢复、筛选、排序和切换只改变导航选择，不调用 create/send/pause/intervene。
+- **交互与响应式**：新建任务成功后直接进入新 Task；现有项目、模型、Thinking、自然语言输入与执行授权流程保留。宽屏为任务导航 + Agent 画布 + 固定协调区，1024×720 为紧凑导航 + 单列 Agent 卡片 + 固定协调区，窄屏默认展示卡片画布并以覆盖层提供任务导航和任务对话；Escape、Tab 限定、入口焦点恢复均已纳入真实 Electron 回归。
+- **视觉依据**：实际打开 `docs/design/reference/taskspace-first/codelead-taskspace-first-prototype.html`、桌面/中等/窄屏/窄屏导航/空状态参考图，并复核 `docs/design/reference/unified-task-space/` 的原始视觉语言。最终并排图使用真实 Electron 截图：`work/visual-comparisons/1500-task-space-first.png`、`1024-task-space-first.png`、`390-task-space-cards.png`、`390-task-nav.png`、`empty-task-space.png`；原始截图位于 `work/react-workspace-ui/`。
+- **视觉结论（主代理自评）**：桌面三栏宽度关系、浅色任务索引、点阵卡片画布、右侧固定 Composer、三 Agent 双列排列与 1024 单列、390 默认画布和覆盖式任务导航已对齐参考的主要结构与比例。无实时浏览器能力时使用紧凑空状态，有已登记证据时保留显式查看入口；原型中的网页、执行状态和动作没有进入产品。
+- **shadcn/ui 边界**：产品组件来自 `src/renderer/components/ui/`；`components.json` 的 `"base": "radix"` 是 shadcn/ui 的底层配置，Radix 只是这些复制组件内部的无头交互依赖，不是并行 UI 系统。功能代码直接 `@radix-ui/*` 引用为 0；非 UI 源码的原生 `<select>`/`<option>`/`<textarea>` 扫描为 0。
+- **自动检查（最终工作树）**：
+  - `npm run check`：通过。
+  - `npm run build`：通过。
+  - `npm run test:ui`：5 个文件、**59/59** 通过。
+  - 正常桌面权限 `npm test`：退出码 0；Vitest **59/59**；Node/Electron/Chromium **419/419**，fail/cancelled/skipped/todo 均为 0。
+  - `node --test test/react-workspace-ui.test.js`：四档每档 50 个场景加顶层用例，共 **201/201** 通过；fixture 显式覆盖 1500×960、1024×720、390×844、390×610，renderer error 为空。
+  - 同一完整回归包含真实 Electron 暂停/介入、崩溃恢复、真实截图与委派问答专项；`git diff --check` 通过。
+- **未解决差异**：原型展示合成网页和更饱满的执行内容；真实产品在缺少实时能力时只能显示紧凑空状态，因此同行卡片可能不等高。Logo、部分 Lucide 图标与原型图形不完全相同；窄屏真实顶栏额外保留项目选择与添加项目入口。任务详情移动端仍为纵向结构，未逐像素复刻原型桌面双栏。
+- **验收边界**：以上是自动测试、真实 Electron 合成 fixture 与主代理视觉自评，不是用户视觉/交互验收。VoiceOver 实听、独立界面审阅、真实模型/真实 Browser Use 的完整人工业务链路均未执行；多卡片不代表同 Definition 多实例、真正并发或实时 Browser 画面。工作区未提交、未推送。
+
+## 2026-11-10 统一 Task Space 原型视觉还原、shadcn/ui 统一（导航迁移前）
+
+> 历史切片：独立 `AllWorkPage` 与「全部工作」入口已由上方任务空间优先方案替代；以下保留当时的自动测试、组件迁移与视觉事实。
+
+- **版本/范围**：`main@cc99566` 加本轮全部未提交工作区改动。实际修改 Renderer 的 Shell、All Work、Task Space、任务协调、Agent 静态证据、新建任务/详情/设置/项目选择、shadcn/ui 基础组件与测试 fixture；Electron Main 只调整窗口最小尺寸和 macOS 内嵌标题栏。未改 Pi Agent Runtime、Browser Use CLI、SQLite、IPC 权限/审批协议。
+- **原型依据**：实际打开 `docs/design/reference/unified-task-space/codelead-unified-taskspace-prototype.html`，并对照 `codelead-unified-preview-desktop.png`、`-allwork.png`、`-mobile.png`。原型中的网页、Agent 状态、任务和动作全部是演示数据，没有被复制进正式产品；没有恢复旧首页、旧导航或旧配色。
+- **视觉实现**：1500×960 对齐浅色任务索引 + 点阵卡片画布 + 固定任务协调区；1024×720 收敛为卡片区加协调区；390×844 为图标栏、单列卡片和覆盖式任务对话。同一 Task 由真实 WorkspaceSnapshot / TaskDetail 参与会话契约渲染三张卡片；测试消息、待办和登记静态截图使用隔离 fixture 中的合成数据，截图来源与归属仍由现有受控契约校验。浏览器预览只在用户点击“查看静态截图”后读取当前任务/会话已登记 PNG，空状态明确“实时画面尚未接入”。
+- **交互实现**：新建任务保留项目、模型、Thinking、自然语言输入和执行确认；卡片拖动排序、键盘前后换序、宽度切换、本地偏好、Dockview 聚焦、Escape 关闭与返回原按钮焦点均保留。任务协调区、主要弹层和确认流程使用 `components/ui` 中的 shadcn/ui Tabs/Button/Textarea/Dialog/AlertDialog/Select/Popover；定向 Agent 草稿、待办审批和真实发送门禁共用现有契约。
+- **焦点回归修复**：关闭任务详情后原按钮焦点恢复从 `requestAnimationFrame` 改为 `setTimeout(0)`；原因是隐藏的真实 Electron 窗口可能不按时产生动画帧，旧实现会把焦点留在关闭前控件。详情初次打开改由 Radix `onOpenAutoFocus` 单一来源聚焦标题，仅在一个已打开任务切换到另一个任务时主动聚焦标题，消除与 Tab 方向键竞争的双重焦点。修复后 1024×720 真实 Electron 场景 49/49，测试断言未放宽。
+- **组件边界**：`components.json` 使用 `"base": "radix"`。Radix 不是 shadcn/ui 的替代方案，而是复制进仓库的 shadcn/ui 组件的底层无头交互依赖。功能代码只引用 `src/renderer/components/ui/*`，直接 `@radix-ui/*` 引用为 0；删除 `src/renderer/components/native-dialog.tsx` 与 `base.css` 中失效的原生 `<dialog>` 规则，确认/执行授权改为 shadcn AlertDialog，其余旧入口改为 shadcn Dialog/Select/Popover。搜索型或分组选择器保留 feature-level option 呈现，但外层交互由 shadcn Popover/Select 承载，不再维护第二套基础弹层或菜单栈。
+- **原生控件补漏**：复核“仍用 Radix”反馈时发现此前迁移声明下仍有原生选择器。Task Space 定向发送/添加 Agent、任务详情加入 Agent/发送给、用量筛选、Agent 配置和设置选择器已全部改为 `components/ui` 的 shadcn Select/Popover/Textarea/Button；非 UI 源码 `<select>`/`<option>`/`<textarea>` 扫描为 0。设置的分组/搜索选择器由 shadcn Popover 承载；任务详情“发送给”限制为 260px 最大宽度，1500×960、1024×720、390×844、390×610 四档截图均保持紧凑。
+- **自动检查（最终工作树）**：
+  - `npm run check`：通过。
+  - `npm run build`：通过。
+  - `npm run test:ui`：5 个文件、54/54 通过。
+  - 正常桌面权限 `npm test`：退出码 0；Vitest 54/54；Node/Electron/Chromium **411/411**，fail/cancelled/skipped/todo 均为 0。
+  - 全量输出包含四档真实 Electron fixture：`1500×960`、`1024×720`、`390×844`、`390×610`，每档 48 个场景加顶层用例，共 **193/193** 通过，renderer error 为空；同一 `npm test` 还执行暂停/介入、崩溃恢复、真实截图与委派问答专项 **3/3** 通过。
+  - 四档矩阵第一次运行暴露了测试入口自身的问题：父测试断言 `4×48`，却未把 `GOALLEAD_UI_SIZES` 传给 Electron fixture，实际只渲染三档并得到 `144 !== 192`。修复为显式传入同一尺寸数组后按原强度重跑得到 **193/193**；没有下调断言或跳过窗口。
+  - `git diff --check`：通过。
+- **真实窗口与视觉证据**：
+  - 四档实现截图：`work/react-workspace-ui/1500x960-unified-task-space.png`、`1024x720-unified-task-space.png`、`390x844-unified-task-space.png`、`390x610-unified-task-space.png`；全部工作、新建任务、待办、成果与聚焦等对应截图同目录。
+  - 原型/实现并排图已按最终 CSS 重新生成 11 组：`work/visual-comparisons/1500-task-space.png`、`1500-all-work.png`、`1500-new-task.png`、`1500-add-agent.png`、`1500-agent-focus.png`、`1024-task-space.png`、`1024-all-work.png`、`390-task-space.png`、`390x610-task-space.png`、`390-all-work.png`、`390x610-all-work.png`。主代理实际查看最终图：桌面三栏、全部工作首排、新建/添加 Agent 分区、卡片密度、右栏宽度、聚焦面板、移动端图标栏与头部操作已对齐主要结构和比例；空浏览器区保留真实能力边界。Electron 原始截图是 2x 像素，比较图按对应 CSS 窗口尺寸重制，避免比例失真。
+  - 本轮控件补漏已实际查看 `1500x960-join-agent.png`、`1024x720-join-agent.png`、`390x844-join-agent.png`、`390x610-join-agent.png`：定向 Agent 选择器在桌面和窄屏均为紧凑控件，长任务标题可换行，未出现整行拉伸或横向溢出。
+  - 390 紧凑顶栏最终修正：项目选择仍可见、可聚焦，但收为 30px 文件夹按钮，添加项目为 27px；任务面包屑完整显示。真实 Electron 新增断言同时检查按钮尺寸、可访问名称、文字隐藏状态与面包屑不截断。1024 的卡片名截断原型同样存在，因此保留原型的紧凑密度，没有通过增宽卡片破坏三栏比例。
+  - 原生 macOS 交通灯：真实 Electron `getWindowButtonPosition()` 断言在 1500×960、1024×720、390×844 分别为 `x=18`、`x=18`、`x=8`，resize 同步；当前 macOS 抓屏环境无法生成可信的原生窗口图片（window rect 与整屏抓图均失败或黑图），因此旧 `work/native-window/` PNG 不作为本轮证据。
+- **自评与限制**：以上为自动测试、真实 Electron 合成 fixture 和主代理视觉自评，不是用户视觉验收。尚未执行 VoiceOver 实听、独立界面审阅、真实模型/账号或真实 Browser Use 的完整人工业务链路；fixture 多卡片不代表同 Definition 多实例、真正并发或实时浏览器画面。
+- **未解决差异与验证缺口**：390×844/610 已与原型同为覆盖式任务对话；真实顶栏额外保留项目管理入口，因此与只有演示通知的原型不完全相同，但已由 30px/27px 紧凑控件避免挤压任务名。无实时能力时的紧凑空状态低于原型模拟网页证据区，而已登记截图卡更高，所以同行卡片可能不等高；这是不伪造浏览器内容的取舍。Logo 与部分图标仍使用现有 Lucide 图形，不完全等同原型图形；任务详情移动端为纵向结构，未逐像素复刻原型桌面双栏；实时 Browser Session 未实现，产品继续显示诚实的紧凑空状态或用户主动读取的已登记静态截图。VoiceOver 实听、独立 UI 审阅与用户并排视觉验收未执行。未提交、未推送。
+
+## 2026-11-09 Task Space U3b/U4a：聚焦恢复与基础组件迁移
+
+- **范围**：继续 REQ-026 的已确认浅色 Task Space。未改宿主、Pi、Browser Worker、SQLite、IPC/安全权限、任务 ID 或待办发送协议；未覆盖所有 Dialog/Select/菜单组件。
+- **U3b 可访问性薄片**：用户点击某 Agent 卡片「查看 Agent」后，Dockview 聚焦以 Escape 关闭，使用原点击按钮作为明确的焦点返回点；切换任务或打开完整任务详情时不试图把焦点还给旧卡片。沿用原卡片真实 sessionId，避免键盘焦点回到 body。统一左侧导航和 Task Space 的键盘 focus-visible 为已确认的紫色语义 Token。
+- **U4a 组件薄片**：新增 Radix 版本的 shadcn/ui 风格 `components/ui/tabs.tsx`、`button.tsx`、`textarea.tsx`。任务协调面板的对话/待办/成果由三枚 `aria-pressed` 普通按钮换成原生 Radix Tabs 的 tablist/tab/tabpanel，支持箭头键和 aria-selected；右侧消息发送、成果/详情按钮和输入框使用新基础组件。仍沿原有 `TaskSpaceConversation` 状态、定向消息草稿、执行确认、方案待办和只读截图来源。
+- **先失败再修复**：新增 UI 测试先分别证明 Escape 后未恢复焦点、原视图没有 tablist 语义，再最小实现修复。新增用例覆盖返回同一个 Agent 卡片、方向键切换对话/待办/成果、输入草稿不丢；真实 Electron 用 CDP 主鼠标按下替代旧 fixture 中不完整的 `HTMLElement.click()`，模拟 Radix 的真实交互激活。没有改变业务断言来掩盖失效。
+- **验证结果**：`npm run check` 通过；最终 CSS 修正后 `npm run build` 通过；`npm run test:ui` **53/53** 通过；最终先 build 后 `npm test` 退出码 0，React UI **53/53**，Node/Electron/Chromium **313/313** 通过；独立真实 Electron 两档窗口聚焦矩阵 `node --test test/react-workspace-ui.test.js` **95/95** 通过（1500×960、1024×720，新增 Tab 和 focus-return 及 Violet focus ring 断言）。`git diff --check` 在本轮完成时单独复核。
+- **视觉证据**：使用真实 Electron fixture（合成业务数据）生成的 `work/react-workspace-ui/*-unified-task-space.png`，已审阅两个窗口：保留浅色任务导航、点阵 Agent 卡片画布、右侧固定对话/待办/成果与 Composer，不存在所测状态横向溢出。未执行 VoiceOver 实听、用户人工审美/多卡片视觉验收；此次截图展示单卡片，不能充当多 Agent 排列验收。
+- **注意**：现有 `test/ui/interactions.test.tsx` 仍打印 React Query mock 返回 undefined 的已知诊断警告，测试不因此失败；本轮未修该非相关 mock。首次真实 Electron 回归显示测试脚本调用纯 `.click()` 不能激活 Radix Tabs，已改为 CDP 鼠标事件并确认通过。
+- **剩余**：U3b 完整 VoiceOver、动态多卡片长文/焦点、用户认可，U4 其他页面的 Dialog/Select/菜单/输入等全面迁移，以及 R1–R3 多实例、受控并行和真实多浏览器预览均未完成。未提交、未推送。
+
+## 2026-11-09 过时文档实际删除与当前文档改写
+
+- 用户要求检验是否存在真正可删的文件，不满足于只标记“历史”。通过全仓文本/Markdown 引用、文件职责、已跟踪的 Git 历史及数据迁移安全条款核查，**实际从工作树删除 6 份 Markdown 与 8 张旧 UI PNG**：`docs/browser-use-capability-map.md`、`docs/documentation-audit-2026-11-03.md`、`docs/design/ui-reference.md`、`docs/technology-stack-migration.md`、`tasks/plan-monitor-ux-repair.md`、`tasks/plan.md`，以及 `docs/design/assets/2026-11-03/` 中的 8 张旧图。
+- 已把仍有价值的运行能力边界并入 `docs/architecture.md`、旧 Renderer 取舍交由 ADR-0005；工作区业务要求继续由 requirements/spec 负责。删除前修订 README、DESIGN、专项 Worker/Pi Runtime 规格、旧任务档案、实施计划、validation 及文档路由，杜绝断链。
+- **重写而不是保留旧方案全文**：`docs/workspace-refactor.md` 从 107 行压缩为 24 行的 v5→v6 兼容说明（身份、迁移事务、回滚、无损路径、委派、取消、用量去重）；`docs/human-acceptance.md` 从 216 行压缩为约 52 行的现行 Task Space 人工验收规范（隔离 Profile、授权、对话/待办、截图、键盘和真实窗口）。REQ-001/002 等稳定旧编号仍在 requirements 中按被替代条款保留，当前协议及安全条款未被删掉。
+- **历史恢复边界**：删除文件的**已提交版本**保存在 Git 历史；本工作树此前对这些文件的未提交修改不保证可以通过 Git 原样恢复，因此在实施前核对、迁移了仍有效的信息；含原未提交交接的 `tasks/handoff-history-2026-11-09.md`、`todo-history-2026-11-09.md` **未删除**。没有删除用户历史数据库、项目代码或当前 PNG 证据。
+- 文档校验：40 份实际存在的 Markdown，356 处相对路径引用，0 失效链接，0 错误锚点；机器设计 `.impeccable/design.json` 可解析且 `northStar=统一任务空间`，`git diff --check` 通过；相关源码和当前规范未检出用户禁止的参考品牌词。
+- 执行核验：`npm run check`、`npm run build` 全部成功；`npm test` 退出码 0，Node/Electron/Chromium 部分 313/313 成功。既有 React Query 模拟数据 undefined 警告仍存在，非本轮文档变更导致；完整自动测试通过不等于用户人工 UI 验收。
+- 本轮未提交、未推送、未改业务源码/协议或执行并发，后续仍需独立完成 U3/U4 与 R1/R2/R3。
+
+## 2026-11-09 全文档体系治理（当前 Task Space）
+
+- 背景：用户指出不只是 DESIGN，旧视觉与技术文档、交接和任务历史混入当前必读材料，影响 Coding Agent 判断。本次先读文档治理规范、技术/运行约束与实际调用入口，然后按当前/历史两层整理。
+- **当前文档**：`DESIGN.md` 从 176 行精简为当前可执行设计（约 99 行）；`.impeccable/design.json` 从旧青绿/深蓝同步为浅色/紫色任务空间；`docs/group-workspace-spec.md`、`docs/architecture.md`、`docs/browser-use-capability-map.md` 均移除旧首页作为当前要求的描述；`requirements.md` 将 REQ-001/002 作为被替代的历史条款、保留其他身份和安全条款。
+- **导航/可达性**：`README.md` 及 `docs/AGENTS.md` 指向当前 PRODUCT/REQ/DESIGN/规格/架构/状态；`docs/standards/documentation.md` 加入“当前与历史分层”；`docs/human-acceptance.md` 增加新版 Task Space 验收入口；旧视觉图册和迁移方案在首屏标为历史。
+- **历史保留**：旧监视台修复计划改为 18 行历史总结，移除旧 `web/*` 已不存在的链接。超长 `tasks/handoff.md`、`tasks/todo.md` 的原全文迁入同目录 `*-history-2026-11-09.md`，同名当前入口重新整理；历史 ADR、迁移/测试事实保留追溯，不删除安全规则与数据迁移原因。
+- **验证**：已抽查 44 份 Markdown 的 408 个相对链接，缺失 0；`.impeccable/design.json` JSON 解析与当前设计方向校验成功；`npm run check`、`npm run build` 与 `git diff --check` 通过；随后 `npm test` 退出码 0，Node/Electron/Chromium 部分 313/313 成功，React UI 部分由该命令前置执行（此前独立 UI 51/51 成功，当前工作树尚未改功能逻辑）。
+- **限制**：文档静态检查与自动测试不等于真实多卡片视觉用户认可、VoiceOver、全量 shadcn/ui 迁移、多实例/多 Browser 并行/实时帧/人工接管。所有源码及用户数据均未因文档清理而删除、重置；未提交或推送。
+
+## 2026-11-09 Task Space 续做：原型视觉、布局操作与真实截图证据
+
+- 基于现有统一 Task Space 首片继续实施（未提交、未推送）：浅色任务索引与搜索、中央点阵卡片画布、右侧任务对话/待办/成果三 Tab 与固定 Composer；仅在任务空间复用真实 WorkspaceSnapshot / TaskDetail，未引入伪造浏览器 Frame。
+- 前端功能：同一 Task 的不同 sessionId 对应不同卡片；拖动标题重排、键盘前后移动、加宽/恢复双列卡片，`localStorage` 以 taskId 保存偏好；Dockview 聚焦保留。截图来自已登记 eventId/path + taskId/sessionId，卡片与 Focus **只在用户点击时**经受控 API 读取，拒绝非 PNG data URI，不自动大量下载、没有实时帧控制入口。
+- 安全与业务：保留新任务项目/模型/Thinking/发送、同任务多轮澄清与计划、定向回复、执行确认、取消/暂停、未知发送结果不自动重试；目前多 Browser Agent UI **不代表**同模板多实例 DB 或真正并发 Browser Runtime 已完成。
+- 最新静态和 React 回归：`npm run check` 通过；`npm run build` 通过；`npm run test:ui` **51/51** 通过，覆盖排序/宽度本地持久化、截图归属/显式加载、Focus 截图与拒绝不受支持 URL。测试中仍出现既有 mock 查询返回 undefined 的警告，但未导致本轮用例失败。
+- 历史完整自动基线：`npm test` 曾在截图 Focus 追加前 **313/313** 通过；`node --test test/react-workspace-ui.test.js` 曾在卡片按需截图追加后、Focus 追加前 **95/95** 通过。**这些数字不代替后续修改的最终重新执行**；最终结果需新测试完成后记录。
+- 视觉：主代理已查阅 1500×960 与 1024×720 真 Electron 测试截图，导航和画布分栏不横向溢出，仍仅为模拟业务数据；单卡画面无法代替多卡片布局、真实截图、无弹层焦点和用户人工验收。
+- 后续：完整 shadcn/ui 迁移、Focus 键盘/VoiceOver、无图片异常处理/审批切换边界、多实例存储、并发执行、实时预览与租约控制仍独立在 U3–U4/R1–R3。
+
+## 2026-11-09 统一 Task Space 导航与卡片初片（REQ-026；REQ-027 前端展示）
+
+- 授权与基线：用户确认 [ADR-0006](adr/0006-unified-task-space.md) 与 [实施计划](unified-task-space-plan.md)，先计划/旧文档再开发；当前分支 main，HEAD `cc99566`，有保留的既有未提交改动。未提交或推送。
+- 源码：新增 `AllWorkPage.tsx`、`TaskSpacePage.tsx` 和局部 `task-space.css`；一级只保留全部工作/Agent，用量/设置次级入口；任务空间按同任务真实参与 sessionId 绘制多 Agent 卡片，排序本地持久化，聚焦用 Dockview，实际 Browser 实时帧明确未接入；新任务仍保留项目/模型/Thinking/执行确认，创建并发送成功后进入 Task Space。
+- 旧功能：TaskDetailDialog 承载原有任务对话、澄清、方案/审批、暂停/介入、静态截图、成果和历史；避免本片重新实现安全敏感协议。删除不再引用的独立 `BrowserWorkbenchPage.tsx` / `browser-console.css` 实验切片。旧 ADR 和迁移/测试证据因仍有来源及引用，仅标记历史。
+- 自动验证：`npm run check` 成功；`npm run build` 成功；React UI 44/44（含同任务两 Browser 工具参与者的卡片归属、顺序保存/恢复、聚焦）成功；先 build 再 `npm test`，Node/Electron/Chromium 313/313 成功；最后一处 CSS 预览高度限制和 Electron 断言修改后，再次 build、聚焦 `node --test test/react-workspace-ui.test.js` 95/95 成功，覆盖 1500×960 与 1024×720。
+- 实际画面：测试在忽略的 `work/react-workspace-ui/` 下记录两档 `*-unified-task-space.png`；已查看运行窗口，但截图受新建任务弹层时序影响，不作为**完成版卡片空间视觉认可**。卡片少量时的异常伸长已通过 CSS 高度限制和正式 Electron 断言修复，后续还须在无弹层的真实任务/多卡片状态审阅完整布局与键盘焦点。
+- 局限与风险：本轮是 U1–U3 初片，**U1 搜索未做；U2 固定内联 Composer 未做；U3 指针拖拽/最终焦点验收未做；U4 全套 shadcn/ui 迁移未做；R1 同模板真多实例 DB/IPC 仍受旧去重规则限制；R2/R3 真并行、预览和人工接管未做**。用已有 Fixture 数据同时展示 2 个 session 卡片不等于后端已实现多实例。
+- 附加核对：源码/当前正式说明中的外部参考品牌词扫描 0 命中；`git diff --check` 成功。测试成功不是人工验收、真实账户、发布或独立审阅。
 
 ## 2026-11-09 人工等待失败清理与认证取消真实窗口（BUG-0112 / BUG-0111）
 
@@ -371,7 +508,7 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - **范围/版本**：HEAD `38c3ff4a522213a17fd2c394c09054b5c2a22457`及未提交文档差异。用户本次明确只改文档；新增REQ-001～024、规范目录/条款、根及web/src/test/docs AGENTS、handoff和审计，整理产品/规格/方案/计划的职责。现有R1～R8与Task12～15业务复选框保持原文/原状态，未改Bug关闭状态或人工结果。本记录不覆盖上节并发UI工作的结果。
 - **机械核验**：对仓库32份Markdown的287个本地相对链接做路径及锚点检查，未发现失效；REQ-001～024连续唯一且引用无未定义编号；目录AGENTS必读目标存在。比较HEAD原todo与当前业务段的复选框原文/顺序/状态无变化；`git diff --check`通过。临时检查摘要位于忽略的`work/docs-governance/verification.json`，正式判断不依赖它存在；重验可扫描Git可见Markdown的链接、标题锚点及REQ定义。
 - **代码基线**：本任务开始的101个非Markdown源码/测试/配置文件SHA-256快照中，只有`test/renderer-regressions.test.js`在本任务期间发生变化，与并发界面收口记录一致；本执行者未编辑该文件，未覆盖/回退。其余100个基线文件未变，无基线文件缺失。开始时已有的其他前端差异仍保留。不能把整个共享工作区说成没有代码改动；本次文档执行者仅写Markdown。
-- **独立文档审阅**：干净上下文只读Agent核对旧需求耦合/状态重复、全部新规范、需求来源、根/目录路由和冷启动链。发现默认账号禁令范围过宽、来源“本会话”不持久、R4需求映射漏008；主代理修正，前两项获再核对，映射按需求补齐。最终未发现阻止接手的其他问题；机械检查由主代理完成，均不构成独立业务/安全/UI审阅。详细处置见[审计](documentation-audit-2026-11-03.md)。
+- **独立文档审阅**：干净上下文只读Agent核对旧需求耦合/状态重复、全部新规范、需求来源、根/目录路由和冷启动链。发现默认账号禁令范围过宽、来源“本会话”不持久、R4需求映射漏008；主代理修正，前两项获再核对，映射按需求补齐。最终未发现阻止接手的其他问题；机械检查由主代理完成，均不构成独立业务/安全/UI审阅。详细处置已在本段记录；原审计文档从 Git 历史可恢复。
 - **未执行/验收**：未运行`npm test`、`npm run check`、`npm run build`，未启动真实Electron/SDK/worker/模型、迁移用户数据或操作真实账户；不冒认上节并发工作250/250为本任务实测。未新增lint/覆盖率/a11y/性能自动门禁。文档交付不代表现有代码全部符合新规范；新工作区人工验收及R2～R8缺口继续按todo/human-acceptance维护，用户尚未对本次文档作明确认可。
 
 ## 2026-11-03 三类变更执行规范（CHG-20261103-change-workflows）
@@ -407,12 +544,12 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 
 ## 2026-11-03 B 运行监视台体验修复
 
-- 版本：`38c3ff4` 加当前未提交工作区。范围和复验入口见 [修复方案](../tasks/plan-monitor-ux-repair.md)。产品说明与 B 方向一致。
+- 版本：`38c3ff4` 加当前未提交工作区。范围和复验结论以本节与 [Bug 台账](bugs.md)为准；旧修复计划在 Git 历史中。产品说明与 B 方向一致。
 - 实现：详情区分工作区失败与任务读取失败，显示上次成功读取并允许重试。首次读取成功前禁用操作；关闭时恢复焦点，重新打开恢复待办和截图。普通回复仅在群聊按 Agent 回复导出，浏览器截图仍可按来源核对。窄窗参与者摘要与任务操作分组，首页和任务档案密度调整。
 - 自动验证：`npm run check`、`npm run build`、`git diff --check` 通过。`npm test` 265/265，含 1500×960、1024×720 的 72 个 Electron renderer 场景。新增失败/重试、首次失败后操作禁用、Escape 焦点返回、Enter 重开、待办草稿和回复导出内容断言。验证使用合成 IPC，CDP 发送实际按键。早期运行发现旧场景数量断言、读取保护断言和焦点目标更新问题，最终保留并同步回归。
 - 实际环境：主 Agent 查看两档 Electron 的首页、刷新失败及窄窗任务档案、待办与群聊。当前截图位于 `work/task-workspace-ui/`；全量日志位于 `work/monitor-ux-repair/test.log`。自动 `npm run accept:browser -- --auto` 在隔离 Profile 通过，使用受控 Pi 回放与真实 Chromium 访问合成页面，包含缺环境、取消与进程清理；报告 `work/browser-acceptance/run-H5iwzH/report.md`。
 - 独立审阅：本会话独立审阅者 `/root/review` 对照方案、ADR-0004、UI 与交互规范追到 Store 与宿主，指出报告语义、首次读取残留、重开签名、迟到失败/焦点和长列表五组问题。复核确认代码路径修正，并指出首次读取失败的加载文案及重复诊断字段，最终渲染已清理。BUG-0011 由 `/root/tooltip` 隔离复现旧 fixture 竞态并修订输入时序，独立审阅核对断言范围。台账保留手动复核。
-- 剩余：真实模型与账号完整链路、VoiceOver 实听、完整键盘遍历、Windows 和用户验收尚未完成。入口见 [人工验收](human-acceptance.md#b-运行监视台的体验修复验收)。
+- 剩余：真实模型与账号完整链路、VoiceOver 实听、完整键盘遍历、Windows 和用户验收尚未完成。入口见 [当前人工验收](human-acceptance.md)（原 B 方向的专项步骤可从 Git 历史追溯）。
 
 
 ## 2026-11-03 评审五项优化
@@ -421,7 +558,7 @@ BUG-0035/0036技术关闭；保留BUG-0031/0033的新模型提示真实复验边
 - 自动验证：焦点回归在修复前出现 `unchanged poll preserves the card node`，主进程 IPC 修复前接受暂停后的普通消息。修复后 `node --test test/group-workspace-ui.test.js` 85/85（两档各 42 个场景及父测试），`node --test test/electron-ipc.test.ts` 1/1，`npm run check`、`npm run build` 和 `git diff --check` 通过。最终 `npm test` 277/277，无跳过、取消或失败。日志在 `work/critique-current-b/`。
 - 实际渲染：在生产 renderer 和合成 IPC 下检查 1500×960、1024×720 的首页、任务档案、待办焦点、暂停恢复、忙时草稿。缩略实拍在 `work/critique-current-b/final/`，原图在 `work/task-workspace-ui/`。测试通过 CDP 发送 Tab/Enter，暂停请求和首次授权期间忙碌的竞态有专门场景。
 - 独立审阅：`/root/opt_review` 先发现授权后忙碌、同任务重开后的迟到暂停、宿主暂停门禁和待办入口位置四处问题。修正后复核对应路径和新增断言，范围内无剩余发现。审阅者只读核查，由主代理跑实际回归。
-- 未覆盖：真实模型/账号、实际用户任务的暂停与继续、完整键盘遍历、VoiceOver、Windows、发布包与人工验收。后续操作见 [人工验收](human-acceptance.md#b-运行监视台的体验修复验收)。
+- 未覆盖：真实模型/账号、实际用户任务的暂停与继续、完整键盘遍历、VoiceOver、Windows、发布包与人工验收。后续操作见 [当前人工验收](human-acceptance.md)（原 B 方向的专项步骤可从 Git 历史追溯）。
 
 ## 2026-11-03 工作区独立评审收口
 

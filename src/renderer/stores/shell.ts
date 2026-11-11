@@ -1,17 +1,19 @@
 import { create } from 'zustand';
 import { loadUiSettings, UI_SETTINGS_KEY } from '../lib/ui-settings.ts';
 
-export type Page = 'home' | 'tasks' | 'agents' | 'usage';
+export type Page = 'taskspace' | 'agents' | 'usage';
 export type SettingsPage = 'general' | 'appearance' | 'providers';
 
 type ShellState = {
   page: Page;
   selectedProjectId: string;
   taskId: string | null;
+  taskSpaceId: string | null;
   taskOrigin: HTMLElement | null;
   settingsOpen: boolean;
   settingsPage: SettingsPage;
   newTaskOpen: boolean;
+  taskRailOpen: boolean;
   definitionId: string | null;
   drafts: Record<string, string>;
   answers: Record<string, Array<{ questionId: string; optionId?: string; text?: string }>>;
@@ -20,10 +22,13 @@ type ShellState = {
   setPage: (page: Page) => void;
   setSelectedProjectId: (id: string) => void;
   openTask: (id: string, origin?: HTMLElement | null) => void;
+  enterTaskSpace: (id: string) => void;
   closeTask: () => void;
   openSettings: (page?: SettingsPage) => void;
   setSettingsOpen: (open: boolean) => void;
   setNewTaskOpen: (open: boolean) => void;
+  setTaskRailOpen: (open: boolean) => void;
+  reconcileTaskSpace: (id: string | null) => void;
   setDefinitionId: (id: string | null) => void;
   setDraft: (key: string, text: string) => void;
   clearDraft: (key: string) => void;
@@ -34,6 +39,7 @@ type ShellState = {
 };
 
 export const LAST_PROJECT_KEY = 'goallead-last-project-v1';
+export const LAST_TASK_KEY = 'codelead-last-task-v1';
 
 function initialProjectId() {
   try {
@@ -52,20 +58,34 @@ function initialProjectId() {
   }
 }
 
+function initialTaskId() {
+  try {
+    return localStorage.getItem(LAST_TASK_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function readLastTaskId() {
+  return initialTaskId();
+}
+
 export const useShell = create<ShellState>((set, get) => ({
-  page: 'home',
+  page: 'taskspace',
   selectedProjectId: initialProjectId(),
   taskId: null,
+  taskSpaceId: initialTaskId(),
   taskOrigin: null,
   settingsOpen: false,
   settingsPage: 'general',
   newTaskOpen: false,
+  taskRailOpen: false,
   definitionId: null,
   drafts: {},
   answers: {},
   toast: '',
   toastSequence: 0,
-  setPage: page => set({ page }),
+  setPage: page => set({ page, taskRailOpen: false }),
   setSelectedProjectId: selectedProjectId => {
     try {
       if (selectedProjectId) localStorage.setItem(LAST_PROJECT_KEY, selectedProjectId);
@@ -74,10 +94,22 @@ export const useShell = create<ShellState>((set, get) => ({
     set({ selectedProjectId });
   },
   openTask: (taskId, taskOrigin = null) => set({ taskId, taskOrigin }),
+  enterTaskSpace: taskSpaceId => {
+    try { localStorage.setItem(LAST_TASK_KEY, taskSpaceId); } catch { /* Storage is optional. */ }
+    set({ page: 'taskspace', taskSpaceId, taskId: null, taskOrigin: null, taskRailOpen: false });
+  },
   closeTask: () => set({ taskId: null, taskOrigin: null }),
   openSettings: settingsPage => set({ settingsOpen: true, settingsPage }),
   setSettingsOpen: settingsOpen => set({ settingsOpen }),
   setNewTaskOpen: newTaskOpen => set({ newTaskOpen }),
+  setTaskRailOpen: taskRailOpen => set({ taskRailOpen }),
+  reconcileTaskSpace: taskSpaceId => {
+    try {
+      if (taskSpaceId) localStorage.setItem(LAST_TASK_KEY, taskSpaceId);
+      else localStorage.removeItem(LAST_TASK_KEY);
+    } catch { /* Storage is optional. */ }
+    if (get().taskSpaceId !== taskSpaceId) set({ taskSpaceId });
+  },
   setDefinitionId: definitionId => set({ definitionId }),
   setDraft: (key, text) => set(state => ({ drafts: { ...state.drafts, [key]: text } })),
   clearDraft: key => set(state => {

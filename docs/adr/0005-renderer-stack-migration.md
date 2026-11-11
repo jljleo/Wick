@@ -2,9 +2,9 @@
 
 **状态**：已实施，待用户验收
 **日期**：2026-11-03
-**关联**：`docs/technology-stack-migration.md`、ADR-0002、ADR-0004
+**关联**：ADR-0002、ADR-0004；原长篇迁移方案已从工作树删除，可从 Git 历史追溯。
 
-生产 Renderer 已从原生 HTML/命令式 DOM 迁移为 React 19 + TypeScript SPA，构建由 electron-vite 接管。样式采用 Tailwind 4 + 语义 CSS 变量 + 少量全局 CSS；宿主快照由 TanStack Query 管理，共享 UI 状态由 Zustand 管理，复杂弹层和选择器按需使用 Radix 原语。测试使用 Vitest/React Testing Library，保留 Node/Electron 宿主回归和真实 Electron 双窗口矩阵；发布使用 electron-builder，Main/Pi Worker 使用 Pino JSONL，Python browser worker 使用 JSONL 事件。
+生产 Renderer 已从原生 HTML/命令式 DOM 迁移为 React 19 + TypeScript SPA，构建由 electron-vite 接管。样式采用 Tailwind 4 + 语义 CSS 变量 + 少量全局 CSS；宿主快照由 TanStack Query 管理，共享 UI 状态由 Zustand 管理，基础交互组件以 `src/renderer/components/ui/` 中的 shadcn/ui 源码为入口，Radix 仅作为其内部无头依赖。测试使用 Vitest/React Testing Library，保留 Node/Electron 宿主回归和真实 Electron 双窗口矩阵；发布使用 electron-builder，Main/Pi Worker 使用 Pino JSONL，Python browser worker 使用 JSONL 事件。
 
 ## 决策
 

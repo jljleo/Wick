@@ -1,10 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query';
-import * as Popover from '@radix-ui/react-popover';
-import { ArrowUpRight, Check, ChevronDown, Search } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { AgentState, PiModelSelection, ThinkingLevel } from '../../../pi-contract.ts';
-import type { WorkspaceSnapshot } from '../../../workspace-contract.ts';
-import { NativeDialog } from '../../components/native-dialog.tsx';
+import type { TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
+import { Button } from '../../components/ui/button.tsx';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../components/ui/dialog.tsx';
+import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover.tsx';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select.tsx';
+import { Textarea } from '../../components/ui/textarea.tsx';
 import { useConfirmExecution } from '../../hooks/use-confirm-execution.tsx';
 import { useUiSettings } from '../../hooks/use-ui-settings.tsx';
 import { api } from '../../lib/api.ts';
@@ -43,6 +46,7 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
   const setOpen = useShell(state => state.setNewTaskOpen);
   const selectedProjectId = useShell(state => state.selectedProjectId);
   const openTask = useShell(state => state.openTask);
+  const enterTaskSpace = useShell(state => state.enterTaskSpace);
   const openSettings = useShell(state => state.openSettings);
   const notify = useShell(state => state.notify);
   const confirmExecution = useConfirmExecution();
@@ -126,7 +130,6 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
     setProjectId(selectedProjectId || workspace?.projects[0]?.id || '');
     setSelection(null);
     selectionInitialized.current = false;
-    textarea.current?.focus();
   }, [open]); // Agent/workspace refresh must not overwrite the task-local draft.
 
   useEffect(() => {
@@ -159,6 +162,7 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
     setError('');
     if (!await confirmExecution()) {
       setBusy(false);
+      textarea.current?.focus();
       return;
     }
     while (queryClient.isFetching({ queryKey: ['workspace'] })) {
@@ -174,13 +178,17 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
       setBusy(false);
       return;
     }
-    let created: { id: string } | null = null;
+    let created: TaskSummary | null = null;
     try {
       created = await api.createTask({ projectId, title: value, model: selection ?? undefined });
       await api.sendTaskMessage({ taskId: created.id, text: value });
+      const task = created;
+      queryClient.setQueryData<WorkspaceSnapshot>(['workspace'], current => current && !current.tasks.some(item => item.id === task.id)
+        ? { ...current, tasks: [...current.tasks, task] }
+        : current);
       setTitle('');
       setOpen(false);
-      openTask(created.id);
+      enterTaskSpace(created.id);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : '创建任务失败。';
       setCreateUncertain(true);
@@ -197,76 +205,102 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
   }
 
   return (
-    <NativeDialog id="new-task-dialog" open={open} onOpenChange={setOpen} titleId="new-task-title">
-      <header className="dialog-heading"><h2 id="new-task-title">新建任务</h2><button className="icon-button" type="button" data-close="new-task-dialog" aria-label="关闭新建任务" onClick={() => setOpen(false)}>×</button></header>
-      <div className="new-task-body">
-        <label htmlFor="new-project">任务所在项目</label>
-        <select id="new-project" value={projectId} onChange={event => setProjectId(event.target.value)}>
-          <option value="">请选择项目</option>
-          {workspace?.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-        </select>
-        <p className="muted small">默认由通用 Agent 开始；需要时再邀请其他 Agent。</p>
-        <form id="chat-form" className="composer" aria-label="创建新任务" onSubmit={event => { event.preventDefault(); void submit(); }}>
-          <label htmlFor="message" className="workspace-composer-label">新任务</label>
-          <textarea ref={textarea} id="message" rows={2} maxLength={20000} placeholder="你想完成什么？" aria-label="新任务内容" value={title} onChange={event => { setTitle(event.target.value); setError(''); setCreateUncertain(false); }} onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void submit(); } }} />
-          <div className="composer-footer">
-            <div className="agent-controls">
-              <div className="model-picker" id="model-picker">
-                <Popover.Root open={modelOpen} onOpenChange={next => { setModelOpen(next); if (next) setThinkingOpen(false); }}>
-                  <Popover.Trigger asChild>
-                    <button id="model-trigger" className="model-trigger" type="button" aria-haspopup="dialog" aria-expanded={modelOpen} aria-controls="model-popover" aria-busy={agentLoading} disabled={blocked} onKeyDown={event => {
-                      if (event.nativeEvent.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
-                      event.preventDefault();
-                      setModelOpen(true);
-                      requestAnimationFrame(() => document.getElementById('model-search')?.focus());
-                    }}>
-                      <strong id="model-trigger-label">{agentLoading ? '加载模型…' : !models.length ? '无可用模型' : usable && selectedModel ? selectedModel.name : selection?.model ? `不可用 · ${selectedModel?.name ?? selection.model}` : '尚未选择模型'}</strong><ChevronDown className="model-caret" aria-hidden="true" />
-                    </button>
-                  </Popover.Trigger>
-                  <Popover.Content id="model-popover" className="model-popover" hidden={!modelOpen} onOpenAutoFocus={event => { event.preventDefault(); document.getElementById('model-search')?.focus(); }} onKeyDown={event => handleMenuKey('model', event)} sideOffset={8}>
-                    <label className="model-search"><Search aria-hidden="true" /><input id="model-search" type="search" placeholder="搜索模型" autoComplete="off" aria-label="搜索模型" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setModelOpen(false); document.getElementById('model-trigger')?.focus(); } }} /></label>
-                    <div id="model-list" className="model-list" role="listbox" aria-label="可用模型">
-                      {filtered.length ? filtered.map(option => {
-                        const selected = option.value === selection?.provider + '/' + selection?.model;
-                        return <button id={`model-option-${models.indexOf(option)}`} className={`model-option${selected ? ' selected' : ''}`} key={option.value} type="button" role="option" aria-selected={selected} data-provider={option.provider} data-model={option.model} onClick={() => {
-                          const nextLevel = nextThinkingLevel(option.levels, selection?.thinkingLevel);
-                          setSelection({ provider: option.provider, model: option.model, thinkingLevel: nextLevel as PiModelSelection['thinkingLevel'] });
-                          setModelOpen(false);
-                          requestAnimationFrame(() => document.getElementById('model-trigger')?.focus());
-                        }}><span className="model-option-name">{option.label}</span><span className="model-check">{selected ? <Check aria-hidden="true" /> : null}</span></button>;
-                      }) : <div className="model-empty">{query ? '没有匹配的模型' : '还没有已连接的模型'}{!query ? <button type="button" id="connect-first-provider" onClick={() => { setModelOpen(false); setOpen(false); openSettings('providers'); }}>连接供应商 <ArrowUpRight aria-hidden="true" /></button> : null}</div>}
-                    </div>
-                    <button id="manage-providers" className="model-manage" type="button" onClick={() => { setModelOpen(false); setOpen(false); openSettings('providers'); }}>模型设置 <ArrowUpRight aria-hidden="true" /></button>
-                  </Popover.Content>
-                </Popover.Root>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent id="new-task-dialog" className="new-task-dialog" aria-labelledby="new-task-title" aria-describedby="new-task-description" showCloseButton={false} onOpenAutoFocus={event => {
+        event.preventDefault();
+        textarea.current?.focus();
+      }}>
+        <DialogHeader className="new-task-heading">
+          <DialogTitle id="new-task-title">创建新任务</DialogTitle>
+          <DialogClose asChild>
+            <button className="icon-button" type="button" data-close="new-task-dialog" aria-label="关闭新建任务"><X aria-hidden="true" /></button>
+          </DialogClose>
+        </DialogHeader>
+        <form id="chat-form" className="new-task-form" aria-label="创建新任务" onSubmit={event => { event.preventDefault(); void submit(); }}>
+          <div className="new-task-body">
+            <div className="new-task-field">
+              <label id="new-project-label" htmlFor="new-project">任务所在项目</label>
+              <Select value={projectId} onValueChange={value => { setProjectId(value); setError(''); setCreateUncertain(false); }}>
+                <SelectTrigger id="new-project" aria-labelledby="new-project-label" aria-busy={agentLoading}>
+                  <SelectValue placeholder="选择项目" />
+                </SelectTrigger>
+                <SelectContent>
+                  {workspace?.projects.map(project => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="new-task-field">
+              <label htmlFor="message">你想让 Agent 完成什么？</label>
+              <Textarea ref={textarea} id="message" rows={5} maxLength={20000} className="new-task-message" placeholder="例如：调研 10 家 AI Agent 创业公司，收集产品与融资信息…" aria-label="新任务内容" value={title} onChange={event => { setTitle(event.target.value); setError(''); setCreateUncertain(false); }} onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void submit(); } }} />
+              <small>使用自然语言描述目标；默认由通用 Agent 开始，需要时再邀请其他 Agent。</small>
+            </div>
+            <div className="new-task-field-grid">
+              <div className="new-task-field">
+                <label id="model-field-label">模型</label>
+                <div className="model-picker" id="model-picker">
+                  <Popover open={modelOpen} onOpenChange={next => { setModelOpen(next); if (next) setThinkingOpen(false); }}>
+                    <PopoverTrigger asChild>
+                      <Button id="model-trigger" variant="outline" className="model-trigger" aria-haspopup="dialog" aria-expanded={modelOpen} aria-controls="model-popover" aria-labelledby="model-field-label model-trigger-label" aria-busy={agentLoading} disabled={blocked} onKeyDown={event => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+                        event.preventDefault();
+                        setModelOpen(true);
+                        requestAnimationFrame(() => document.getElementById('model-search')?.focus());
+                      }}>
+                        <strong id="model-trigger-label">{agentLoading ? '加载模型…' : !models.length ? '无可用模型' : usable && selectedModel ? selectedModel.name : selection?.model ? `不可用 · ${selectedModel?.name ?? selection.model}` : '尚未选择模型'}</strong><ChevronDown className="model-caret" aria-hidden="true" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent id="model-popover" className="model-popover" hidden={!modelOpen} onOpenAutoFocus={event => { event.preventDefault(); document.getElementById('model-search')?.focus(); }} onKeyDown={event => handleMenuKey('model', event)} sideOffset={8}>
+                      <label className="model-search"><Search aria-hidden="true" /><input id="model-search" type="search" placeholder="搜索模型" autoComplete="off" aria-label="搜索模型" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setModelOpen(false); document.getElementById('model-trigger')?.focus(); } }} /></label>
+                      <div id="model-list" className="model-list" role="listbox" aria-label="可用模型">
+                        {filtered.length ? filtered.map(option => {
+                          const selected = option.value === selection?.provider + '/' + selection?.model;
+                          return <button id={`model-option-${models.indexOf(option)}`} className={`model-option${selected ? ' selected' : ''}`} key={option.value} type="button" role="option" aria-selected={selected} data-provider={option.provider} data-model={option.model} onClick={() => {
+                            const nextLevel = nextThinkingLevel(option.levels, selection?.thinkingLevel);
+                            setSelection({ provider: option.provider, model: option.model, thinkingLevel: nextLevel as PiModelSelection['thinkingLevel'] });
+                            setModelOpen(false);
+                            requestAnimationFrame(() => document.getElementById('model-trigger')?.focus());
+                          }}><span className="model-option-name">{option.label}</span><span className="model-check">{selected ? <Check aria-hidden="true" /> : null}</span></button>;
+                        }) : <div className="model-empty">{query ? '没有匹配的模型' : '还没有已连接的模型'}{!query ? <button type="button" id="connect-first-provider" onClick={() => { setModelOpen(false); setOpen(false); openSettings('providers'); }}>连接供应商 <ArrowUpRight aria-hidden="true" /></button> : null}</div>}
+                      </div>
+                      <button id="manage-providers" className="model-manage" type="button" onClick={() => { setModelOpen(false); setOpen(false); openSettings('providers'); }}>模型设置 <ArrowUpRight aria-hidden="true" /></button>
+                    </PopoverContent>
+                  </Popover>
+                </div>
               </div>
-              <div className="thinking-picker" id="thinking-picker">
-                <Popover.Root open={thinkingOpen} onOpenChange={next => { setThinkingOpen(next); if (next) setModelOpen(false); }}>
-                  <Popover.Trigger asChild>
-                    <button id="thinking-trigger" className="thinking-trigger" type="button" aria-haspopup="dialog" aria-expanded={thinkingOpen} aria-controls="thinking-popover" aria-busy={agentLoading} disabled={blocked || !selectedModel || levels.length <= 1} onKeyDown={event => {
-                      if (event.nativeEvent.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
-                      event.preventDefault();
-                      setThinkingOpen(true);
-                      requestAnimationFrame(() => document.querySelector<HTMLElement>('#thinking-list .selected')?.focus());
-                    }}>
-                      <span className="thinking-label">思考</span><span id="thinking-trigger-value">{thinkingLabels[effectiveLevel] ?? effectiveLevel}</span><ChevronDown className="model-caret" aria-hidden="true" />
-                    </button>
-                  </Popover.Trigger>
-                  <Popover.Content id="thinking-popover" className="thinking-popover" hidden={!thinkingOpen} onOpenAutoFocus={event => { event.preventDefault(); document.querySelector<HTMLElement>('#thinking-list .selected')?.focus(); }} onKeyDown={event => handleMenuKey('thinking', event)} sideOffset={8}>
-                    <div className="thinking-heading">思考等级</div>
-                    <div id="thinking-list" className="thinking-list" role="listbox" aria-label="思考等级">
-                      {levels.map(level => <button id={`thinking-option-${level}`} className={`thinking-option${level === effectiveLevel ? ' selected' : ''}`} key={level} type="button" role="option" aria-selected={level === effectiveLevel} data-thinking-level={level} onClick={() => { setSelection(current => current ? { ...current, thinkingLevel: level as PiModelSelection['thinkingLevel'] } : current); setThinkingOpen(false); requestAnimationFrame(() => document.getElementById('thinking-trigger')?.focus()); }}><span>{thinkingLabels[level] ?? level}</span><span>{level === effectiveLevel ? <Check aria-hidden="true" /> : null}</span></button>)}
-                    </div>
-                  </Popover.Content>
-                </Popover.Root>
+              <div className="new-task-field">
+                <label id="thinking-field-label">Thinking Level</label>
+                <div className="thinking-picker" id="thinking-picker">
+                  <Popover open={thinkingOpen} onOpenChange={next => { setThinkingOpen(next); if (next) setModelOpen(false); }}>
+                    <PopoverTrigger asChild>
+                      <Button id="thinking-trigger" variant="outline" className="thinking-trigger" aria-haspopup="dialog" aria-expanded={thinkingOpen} aria-controls="thinking-popover" aria-labelledby="thinking-field-label thinking-trigger-value" aria-busy={agentLoading} disabled={blocked || !selectedModel || levels.length <= 1} onKeyDown={event => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+                        event.preventDefault();
+                        setThinkingOpen(true);
+                        requestAnimationFrame(() => document.querySelector<HTMLElement>('#thinking-list .selected')?.focus());
+                      }}>
+                        <span id="thinking-trigger-value">{thinkingLabels[effectiveLevel] ?? effectiveLevel}</span><ChevronDown className="model-caret" aria-hidden="true" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent id="thinking-popover" className="thinking-popover" hidden={!thinkingOpen} onOpenAutoFocus={event => { event.preventDefault(); document.querySelector<HTMLElement>('#thinking-list .selected')?.focus(); }} onKeyDown={event => handleMenuKey('thinking', event)} sideOffset={8}>
+                      <div className="thinking-heading">思考等级</div>
+                      <div id="thinking-list" className="thinking-list" role="listbox" aria-label="思考等级">
+                        {levels.map(level => <button id={`thinking-option-${level}`} className={`thinking-option${level === effectiveLevel ? ' selected' : ''}`} key={level} type="button" role="option" aria-selected={level === effectiveLevel} data-thinking-level={level} onClick={() => { setSelection(current => current ? { ...current, thinkingLevel: level as PiModelSelection['thinkingLevel'] } : current); setThinkingOpen(false); requestAnimationFrame(() => document.getElementById('thinking-trigger')?.focus()); }}><span>{thinkingLabels[level] ?? level}</span><span>{level === effectiveLevel ? <Check aria-hidden="true" /> : null}</span></button>)}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                </div>
               </div>
             </div>
-            <button id="send" className="button primary" type="submit" disabled={busy || createUncertain || !!workspace?.busy}>{busy ? '创建中…' : '创建并发送'} <ArrowUpRight aria-hidden="true" /></button>
+            <DialogDescription id="new-task-description">创建后进入任务空间。通用 Agent 可以先澄清问题、提交计划，再按需邀请多个 Agent。</DialogDescription>
+            <p id="new-task-busy" className="muted small" role="status" hidden={!workspace?.busy}>另一项任务正在执行。可以先编辑草稿，等它结束或暂停后再创建。</p>
+            <p id="new-task-error" className="inline-error" role="alert" hidden={!error}>{error}</p>
           </div>
+          <footer className="new-task-footer">
+            <DialogClose asChild><Button variant="outline" type="button" data-close="new-task-dialog">取消</Button></DialogClose>
+            <Button id="send" type="submit" disabled={busy || createUncertain || !!workspace?.busy}>{busy ? '创建中…' : '创建并发送'} <ArrowUpRight aria-hidden="true" /></Button>
+          </footer>
         </form>
-        <p id="new-task-busy" className="muted small" role="status" hidden={!workspace?.busy}>另一项任务正在执行。可以先编辑草稿，等它结束或暂停后再创建。</p>
-        <p id="new-task-error" className="inline-error" role="alert" hidden={!error}>{error}</p>
-      </div>
-    </NativeDialog>
+      </DialogContent>
+    </Dialog>
   );
 }

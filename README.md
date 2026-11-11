@@ -2,7 +2,7 @@
 
 GoalLead 是面向个人用户的本地任务工作区，以 Electron 桌面应用运行。它把一次工作的对话、要求、方案、执行记录和成果放在同一任务中，方便你查看进展、补充要求和处理需要人工决定的事项。
 
-首页汇总跨项目待办和任务进展；任务页承载与 Agent 的沟通及工作记录；Agent 配置可跨任务复用，会话按任务独立。推理由 Pi Agent 驱动，本地浏览器操作通过 Browser Use CLI 执行。
+产品采用任务空间优先导航：打开应用直接进入当前有效 Task Space，左侧可新建、搜索、筛选和切换 Task，不再经过独立「全部工作」页。每个任务空间可以拥有多个 Agent 卡片，任务级对话、审批、成果集中呈现；Agent 配置可跨任务复用，会话按任务隔离。推理由 Pi Agent 驱动，本地浏览器操作通过 Browser Use CLI 执行。
 
 ## 当前范围
 
@@ -46,7 +46,7 @@ npm start
 2. 在「设置」→「通用」选择「新任务的模型」，也可在新建任务窗口选择模型。
 3. 点击顶部「添加项目」，选择本机项目目录。
 4. 点击「新建任务」，选择项目、填写目标，再点击「创建并发送」。首次创建前需阅读并确认本地执行权限提示。
-5. 在任务页查看群聊和工作记录，按实际请求补充信息或确认方案；首页「需要你处理」汇总待响应事项。
+5. 新建成功直接进入对应 Task Space；右侧可查看对话、待办和成果，也可打开完整工作记录。查看、筛选或切换 Task 不会自动启动 Agent。
 
 ## 开发与验证
 
@@ -78,25 +78,13 @@ Main 与 Pi Worker 使用 Pino 输出 JSONL 日志，默认位于用户数据目
 
 ## 开发接手与文档
 
-接手开发先读 [协作入口](AGENTS.md) 和 [接手记录](tasks/handoff.md)，再按本次需求核对规格、源码与任务状态。
+接手开发先读 [AGENTS](AGENTS.md) 和 [最新接手](tasks/handoff.md)，当前实施状态只看 [todo](tasks/todo.md)。按本次任务读取以下**当前有效**资料：
 
-- [工程规范目录](docs/standards/README.md)
-- [数据字典](docs/data-dictionary.md)：SQLite 表、列、持久化 JSON 与删除/保留规则
-- [产品约定](PRODUCT.md)与[稳定需求及逐条验收](docs/requirements.md)
-- [整体重构方案](docs/workspace-refactor.md)与[工作区规格](docs/group-workspace-spec.md)
-- [技术栈迁移方案与当前差距](docs/technology-stack-migration.md)
-- [实施依赖](tasks/plan.md)与[唯一任务状态](tasks/todo.md)
-- [模块架构](docs/architecture.md)
-- [能力地图](docs/browser-use-capability-map.md)
-- [worker-runtime 规格](docs/worker-runtime-spec.md)
-- [pi-browser-runtime 规格](docs/pi-browser-runtime-spec.md)
-- [UI 规范](docs/standards/ui.md)、[界面设计](DESIGN.md)与[带图参考](docs/design/ui-reference.md)
-- [前端规范](docs/frontend-guidelines.md)
-- [领域词汇](GLOSSARY.md)
-- [验证范围](docs/validation.md)
-- [人工参与与验收步骤](docs/human-acceptance.md)
-- [缺陷台账](docs/bugs.md)与[维护规范](docs/bug-management.md)
+- **产品与验收**：[PRODUCT](PRODUCT.md)、[requirements](docs/requirements.md)、[任务空间协议](docs/group-workspace-spec.md)
+- **视觉与交互**：[DESIGN](DESIGN.md)、[UI 通则](docs/standards/ui.md)、[前端规范](docs/frontend-guidelines.md)、[交互规范](docs/standards/interaction.md)
+- **模块与执行**：[架构与能力边界](docs/architecture.md)、[数据字典](docs/data-dictionary.md)、[Worker 规格](docs/worker-runtime-spec.md)、[Pi Browser 规格](docs/pi-browser-runtime-spec.md)
+- **变更与回归**：[统一 Task Space 计划](docs/unified-task-space-plan.md)、[ADR-0006](docs/adr/0006-unified-task-space.md)、[规范目录](docs/standards/README.md)、[验证记录](docs/validation.md)、[人工验收](docs/human-acceptance.md)、[缺陷台账](docs/bugs.md)
+
+**跨版本兼容**：[v5→v6 迁移与运行约束](docs/workspace-refactor.md)、[Renderer 选型 ADR](docs/adr/0005-renderer-stack-migration.md)。旧首页/任务页、旧画册、旧实施清单及 Renderer 长篇迁移方案从 Git 历史追溯，不作为当前开发输入。
 
 原始日志、临时截图、浏览器 Profile 和调研材料保留在已忽略的 `work/`；正式文档不依赖这些文件存在。
-
-历史版本的浏览器执行链验收只适用于当时范围，不代表新工作区或整个产品已获认可。

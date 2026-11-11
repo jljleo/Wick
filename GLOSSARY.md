@@ -1,12 +1,16 @@
 # GoalLead领域词汇
 
-产品方向见[PRODUCT](PRODUCT.md)，技术边界见[整体方案](docs/workspace-refactor.md)。以下是重构采用的领域约定，实际完成状态见[README](README.md)。
+产品方向见[PRODUCT](PRODUCT.md)与[统一任务空间计划](docs/unified-task-space-plan.md)，历史底层技术边界见[整体方案](docs/workspace-refactor.md)。以下是重构采用的领域约定，实际完成状态见[README](README.md)。
 
 | 术语 | 定义 |
 | --- | --- |
 | 任务 / Task | 用户持续拥有的一项工作，属于一个项目；承载要求、对话、参与者、运行、待办与成果。重试、取消、继续不换任务。新任务ID不等同于可复用配置或参与会话ID。统一使用“任务”，避免以“目标”指代同一概念。 |
 | Agent | 理解意图、决定下一步并调用已授权工具的模型执行者；不是Browser Use CLI或Chromium。 |
 | Agent配置 / AgentDefinition | 跨任务复用的名称、角色、职责、模型、固定工具与skills绑定；不是任务历史。编辑只影响以后新建的参与会话。 |
+| Agent 实例 / AgentInstance（目标） | 一次 Task 执行中的独立参与者身份，可由同一个 Definition 创建多个实例；与 Pi Session、Browser Session 分开。当前代码仍通过 TaskParticipant.sessionId 标识参与者，正式多实例需后续存储升级。 |
+| Browser Agent | 拥有浏览器工具的 Pi Agent 实例；Agent 决策与 Browser Worker/Chromium 执行解耦。不是另一个必需的 LLM Runtime。 |
+| Browser Session（目标） | 一个独立受控的 Chromium/Profile/Tab 环境，未来有单独身份、owner、lease；不等于 Task 或 Agent Definition。 |
+| Task Space | 按 taskId 组织同 Task 多 Agent 卡片、对话、待办、成果的统一操作空间；不是新数据任务类型。 |
 | 新任务默认模型 | 设置页维护、供之后新建任务的初始通用Agent继承的模型与思考等级；新建任务时为本次任务改选模型不回写该默认值。 |
 | 本次任务模型 | 创建任务时为初始通用Agent确定的模型与思考等级；不同任务可采用不同模型，既有任务不随后续全局默认值变化。 |
 | 通用Agent | 默认执行与沟通者；简单任务直接完成，不强制先调用Manager。 |

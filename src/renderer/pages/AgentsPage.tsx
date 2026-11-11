@@ -1,9 +1,12 @@
-import { Plus } from 'lucide-react';
+import { Bot, Plus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { AgentState, ThinkingLevel } from '../../pi-contract.ts';
 import type { AgentDefinition, AgentDefinitionInput, SkillId, ToolId, WorkspaceSnapshot } from '../../workspace-contract.ts';
-import { NativeDialog } from '../components/native-dialog.tsx';
+import { Button } from '../components/ui/button.tsx';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog.tsx';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select.tsx';
+import { Textarea } from '../components/ui/textarea.tsx';
 import { EmptyNote } from '../components/ui.tsx';
 import { api } from '../lib/api.ts';
 import { roleLabels, toolLabels } from '../lib/format.ts';
@@ -13,6 +16,8 @@ import { useShell } from '../stores/shell.ts';
 const thinkingLabels: Record<string, string> = {
   off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高',
 };
+const DEFAULT_MODEL = '__default_model__';
+const DEFAULT_THINKING = '__default_thinking__';
 
 type Form = {
   name: string;
@@ -98,22 +103,23 @@ function AgentDefinitionDialog({ agent, agentState, workspace, open, onOpenChang
   }
 
   return (
-    <NativeDialog id="definition-dialog" open={open} onOpenChange={onOpenChange} titleId="definition-title">
-      <header className="dialog-heading"><h2 id="definition-title">Agent 配置</h2><button className="icon-button" type="button" data-close="definition-dialog" aria-label="关闭 Agent 配置" onClick={() => onOpenChange(false)}>×</button></header>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent id="definition-dialog" aria-labelledby="definition-title" aria-describedby="definition-description" showCloseButton={false}>
+      <DialogDescription id="definition-description" className="sr-only">Agent 名称、职责、模型、工具与 Skills 配置</DialogDescription>
+      <header className="dialog-heading"><DialogTitle asChild><h2 id="definition-title">Agent 配置</h2></DialogTitle><button className="icon-button" type="button" data-close="definition-dialog" aria-label="关闭 Agent 配置" onClick={() => onOpenChange(false)}>×</button></header>
       <form id="definition-form" className="editor-body" onSubmit={event => { event.preventDefault(); void save(); }}>
         <label htmlFor="definition-name">名称</label>
         <input id="definition-name" maxLength={80} required value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} />
         <label htmlFor="definition-role">职责类型</label>
-        <select id="definition-role" value={form.role} disabled={!!agent?.builtin} onChange={event => setForm({ ...form, role: event.target.value as Form['role'] })}>
-          <option value="specialist">领域 Agent</option>
-          <option value="general">通用 Agent</option>
-          <option value="manager">Manager</option>
-        </select>
+        <Select value={form.role} onValueChange={value => setForm({ ...form, role: value as Form['role'] })} disabled={!!agent?.builtin}>
+          <SelectTrigger id="definition-role" aria-label="职责类型"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectItem value="specialist">领域 Agent</SelectItem><SelectItem value="general">通用 Agent</SelectItem><SelectItem value="manager">Manager</SelectItem></SelectContent>
+        </Select>
         <label htmlFor="definition-instructions">职责说明</label>
-        <textarea id="definition-instructions" rows={3} maxLength={4000} value={form.instructions} onChange={event => setForm({ ...form, instructions: event.target.value })} />
+        <Textarea id="definition-instructions" rows={3} maxLength={4000} value={form.instructions} onChange={event => setForm({ ...form, instructions: event.target.value })} />
         <label htmlFor="definition-model">模型</label>
-        <select id="definition-model" value={form.modelValue} onChange={event => {
-          const value = event.target.value;
+        <Select value={form.modelValue || DEFAULT_MODEL} onValueChange={selected => {
+          const value = selected === DEFAULT_MODEL ? '' : selected;
           const entry = models.find(item => item.value === value);
           const selectedProvider = value ? value.split('/')[0] : '';
           const selectedModel = value ? value.split('/').slice(1).join('/') : '';
@@ -124,14 +130,18 @@ function AgentDefinitionDialog({ agent, agentState, workspace, open, onOpenChang
             thinkingLevel: nextThinkingLevel(nextLevels, form.thinkingLevel),
           });
         }}>
-          <option value="">使用新任务默认模型</option>
-          {models.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
-          {missing ? <option value={form.modelValue}>{missing}</option> : null}
-        </select>
+          <SelectTrigger id="definition-model" aria-label="模型"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={DEFAULT_MODEL}>使用新任务默认模型</SelectItem>
+            {models.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
+            {missing ? <SelectItem value={form.modelValue}>{missing}</SelectItem> : null}
+          </SelectContent>
+        </Select>
         <label htmlFor="definition-thinking">思考等级</label>
-        <select id="definition-thinking" value={model ? form.thinkingLevel : ''} disabled={!model} onChange={event => setForm({ ...form, thinkingLevel: event.target.value as ThinkingLevel })}>
-          {model ? availableLevels.map(level => <option key={level} value={level}>{thinkingLabels[level] ?? level}</option>) : <option value="">跟随新任务默认模型</option>}
-        </select>
+        <Select value={model ? form.thinkingLevel : DEFAULT_THINKING} onValueChange={value => setForm({ ...form, thinkingLevel: value as ThinkingLevel })} disabled={!model}>
+          <SelectTrigger id="definition-thinking" aria-label="思考等级"><SelectValue /></SelectTrigger>
+          <SelectContent>{model ? availableLevels.map(level => <SelectItem key={level} value={level}>{thinkingLabels[level] ?? level}</SelectItem>) : <SelectItem value={DEFAULT_THINKING}>跟随新任务默认模型</SelectItem>}</SelectContent>
+        </Select>
         <fieldset>
           <legend>工具权限</legend>
           {(['repository', 'browser', 'delegate'] as const).map(tool => (
@@ -152,9 +162,10 @@ function AgentDefinitionDialog({ agent, agentState, workspace, open, onOpenChang
         </fieldset>
         <p className="muted small">保存影响以后加入任务的会话，已有参与者保留原配置。</p>
         <p id="definition-error" className="inline-error" role="alert" hidden={!error}>{error}</p>
-        <div className="dialog-actions"><button className="button" type="button" data-close="definition-dialog" onClick={() => onOpenChange(false)}>取消</button><button id="definition-save" className="button primary" type="submit" disabled={saving}>{saving ? '保存中…' : '保存'}</button></div>
+        <div className="dialog-actions"><Button variant="outline" type="button" data-close="definition-dialog" onClick={() => onOpenChange(false)}>取消</Button><Button id="definition-save" type="submit" disabled={saving}>{saving ? '保存中…' : '保存'}</Button></div>
       </form>
-    </NativeDialog>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -175,8 +186,9 @@ export function AgentsPage({ workspace, agentState, agentLoading, agentError }: 
   }
 
   return (
-    <section id="page-agents">
-      <header className="page-heading"><div><h1>Agent</h1><p className="muted">配置跨任务复用，会话按任务独立</p></div><button id="new-definition" className="button" type="button" onClick={() => edit(null)}><Plus aria-hidden="true" />新建 Agent</button></header>
+    <section id="page-agents" className="agent-templates">
+      <header className="agent-templates__header"><div><span className="agent-templates__eyebrow">AGENTS / TEMPLATES</span><h1>Agent 模板</h1><p>配置跨任务复用，会话按任务独立</p></div><Button id="new-definition" type="button" onClick={() => edit(null)}><Plus size={15} aria-hidden="true" />新建 Agent</Button></header>
+      <div className="agent-templates__content">
       <p className="inline-error" role="alert" hidden={!agentError}>{agentError?.message}</p>
       <div id="definition-list" className="definition-list" aria-busy={agentLoading}>
         {workspace.agents.length ? workspace.agents.map(agent => {
@@ -185,26 +197,28 @@ export function AgentsPage({ workspace, agentState, agentLoading, agentError }: 
           return (
             <article className={`definition-card${agent.archived ? ' archived' : ''}`} key={agent.id}>
               <div className="definition-main">
+                <span className="agent-templates__symbol" aria-hidden="true"><Bot size={19}/></span>
                 <div className="definition-title"><strong>{agent.name}</strong>{agent.name === role ? null : <span className="role-tag">{role}</span>}{agent.archived ? <span className="archive-tag">已停用</span> : null}</div>
                 <p>{agent.instructions || '未设置附加职责'}</p>
                 <div className="definition-meta"><span>模型 · {configuredModel}</span><span>工具 · {agent.toolIds.map(id => toolLabels[id] ?? id).join('、') || '无'}</span><span>Skills · {agent.skillIds.length}</span></div>
               </div>
               <div className="definition-actions">
-                <button className="button" type="button" data-definition-edit={agent.id} onClick={() => edit(agent)}>配置</button>
-                {agent.builtin ? null : <button className="button" type="button" data-definition-archive={agent.id} onClick={async () => {
+                <Button variant="outline" size="sm" type="button" data-definition-edit={agent.id} onClick={() => edit(agent)}>配置</Button>
+                {agent.builtin ? null : <Button variant="outline" size="sm" type="button" data-definition-archive={agent.id} onClick={async () => {
                   try {
                     await api.archiveAgentDefinition({ id: agent.id, archived: !agent.archived });
                     await queryClient.invalidateQueries({ queryKey: ['workspace'] });
                   } catch (error) {
                     notify(error instanceof Error ? error.message : '更新 Agent 状态失败。');
                   }
-                }}>{agent.archived ? '启用' : '停用'}</button>}
+                }}>{agent.archived ? '启用' : '停用'}</Button>}
               </div>
             </article>
           );
         }) : <EmptyNote>暂无 Agent 配置</EmptyNote>}
       </div>
       <AgentDefinitionDialog agent={editing ?? null} agentState={agentState} workspace={workspace} open={open} onOpenChange={next => { setOpen(next); if (!next) setEditing(undefined); }} />
+      </div>
     </section>
   );
 }

@@ -1,5 +1,11 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
-import { NativeDialog } from '../components/native-dialog.tsx';
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from '../components/ui/alert-dialog.tsx';
+import { Button } from '../components/ui/button.tsx';
 
 type Confirmation = { title: string; description: string; confirmLabel: string; resolve: (accepted: boolean) => void };
 const ConfirmAction = createContext<(confirmation: Omit<Confirmation, 'resolve'>) => Promise<boolean>>(() => Promise.resolve(false));
@@ -20,16 +26,18 @@ export function ConfirmActionProvider({ children }: { children: ReactNode }) {
 
   return <ConfirmAction.Provider value={confirm}>
     {children}
-    <NativeDialog id="confirm-action-dialog" open={!!confirmation} onOpenChange={next => { if (!next) finish(false); }} titleId="confirm-action-title" descriptionId="confirm-action-description">
-      <header className="dialog-heading"><h2 id="confirm-action-title">{confirmation?.title}</h2></header>
-      <div className="workspace-permission">
-        <p id="confirm-action-description">{confirmation?.description}</p>
-        <div className="dialog-actions">
-          <button className="button" type="button" autoFocus onClick={() => finish(false)}>取消</button>
-          <button className="button danger-text" type="button" onClick={() => finish(true)}>{confirmation?.confirmLabel}</button>
+    <AlertDialog open={!!confirmation} onOpenChange={next => { if (!next) finish(false); }}>
+      <AlertDialogContent id="confirm-action-dialog" aria-labelledby="confirm-action-title" aria-describedby="confirm-action-description">
+        <div className="workspace-permission">
+          <AlertDialogTitle id="confirm-action-title">{confirmation?.title}</AlertDialogTitle>
+          <AlertDialogDescription id="confirm-action-description">{confirmation?.description}</AlertDialogDescription>
+          <div className="dialog-actions">
+            <Button id="confirm-action-cancel" variant="outline" autoFocus onClick={() => finish(false)}>取消</Button>
+            <Button id="confirm-action-confirm" variant="outline" className="danger-text" onClick={() => finish(true)}>{confirmation?.confirmLabel}</Button>
+          </div>
         </div>
-      </div>
-    </NativeDialog>
+      </AlertDialogContent>
+    </AlertDialog>
   </ConfirmAction.Provider>;
 }
 

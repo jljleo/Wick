@@ -110,20 +110,27 @@ async function loadAppResource(request: Request): Promise<Response> {
 }
 
 async function openWindow() {
-  window = new BrowserWindow({
-    width: 1500, height: 960, minWidth: 1024, minHeight: 720,
+  const appWindow = new BrowserWindow({
+    width: 1500, height: 960, minWidth: 390, minHeight: 610,
     title: 'GoalLead',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 18, y: 17 } : undefined,
     webPreferences: {
       preload: join(app.getAppPath(), 'dist', 'electron', 'preload.cjs'),
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
     },
   });
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-navigate', (event, destination) => {
+  window = appWindow;
+  const positionTrafficLights = () => {
+    if (process.platform === 'darwin') appWindow.setWindowButtonPosition({ x: appWindow.getBounds().width <= 830 ? 8 : 18, y: 17 });
+  };
+  appWindow.on('resize', positionTrafficLights);
+  appWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  appWindow.webContents.on('will-navigate', (event, destination) => {
     if (!isAppUrl(destination)) event.preventDefault();
   });
-  window.on('closed', () => { window = null; });
-  await window.loadURL(devRendererUrl?.href ?? `${scheme}://app/index.html`);
+  appWindow.on('closed', () => { window = null; });
+  await appWindow.loadURL(devRendererUrl?.href ?? `${scheme}://app/index.html`);
   logger?.info('window.opened');
 }
 
