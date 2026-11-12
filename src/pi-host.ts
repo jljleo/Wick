@@ -197,7 +197,7 @@ export class PiHost implements AgentRuntime {
     this.executionSettings(input.settings);
     const channel = this.#spawn(join(input.sessionDirectory, `process-${input.agentId}`));
     this.#children.add(channel);
-    return residentProcess(channel, { ...input, browserProject: this.#browserProject }, error => { this.#children.delete(channel); onExit(error); }, onSpawn);
+    return residentProcess(channel, { ...input, browserRuntime: this.#browserProject }, error => { this.#children.delete(channel); onExit(error); }, onSpawn);
   }
   #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput, channel: PiChannel) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
     if (signal.aborted) return Promise.reject(new UserError('模型操作已停止。'));

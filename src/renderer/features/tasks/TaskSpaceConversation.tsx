@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ClipboardList, FileCheck2, Image, MessageSquare, PanelRightClose, Send, ShieldAlert } from 'lucide-react';
-import type { TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
+import type { TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
 import { useConfirmExecution } from '../../hooks/use-confirm-execution.tsx';
 import { useUiSettings } from '../../hooks/use-ui-settings.tsx';
 import { api } from '../../lib/api.ts';
-import { useShell } from '../../stores/shell.ts';
+import { useShell, type SendTransaction } from '../../stores/shell.ts';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs.tsx';
 import { Button } from '../../components/ui/button.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select.tsx';
 import { Textarea } from '../../components/ui/textarea.tsx';
 import { MessageList, PendingForms } from './TaskDetailDialog.tsx';
-import { taskMessageGate } from './task-message-gate.ts';
+import { taskMessageGate, taskMessageSubmission } from './task-message-gate.ts';
 import { formatTime } from '../../lib/format.ts';
 
 export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onClose, onOpenDetails }: {
@@ -26,15 +26,27 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
   const confirmExecution = useConfirmExecution();
   const { shouldSend } = useUiSettings();
   const drafts = useShell(state => state.drafts);
+  const sendTransactions = useShell(state => state.sendTransactions);
   const setDraft = useShell(state => state.setDraft);
+  const clearDraftIfUnchanged = useShell(state => state.clearDraftIfUnchanged);
+  const beginSend = useShell(state => state.beginSend);
+  const updateSend = useShell(state => state.updateSend);
+  const clearSend = useShell(state => state.clearSend);
   const [target, setTarget] = useState('');
   const [sending, setSending] = useState(false);
+  const [checkingSend, setCheckingSend] = useState(false);
+  const [freshTaskId, setFreshTaskId] = useState<string | null>(null);
   const sendingLock = useRef(false);
+  const mounted = useRef(true);
+  const detailGeneration = useRef(0);
   const [error, setError] = useState('');
   const [showPending, setShowPending] = useState(true);
   const detail = useQuery({
     queryKey: ['task', task.id],
     queryFn: () => api.getTask({ taskId: task.id }),
+    staleTime: Infinity,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
     refetchInterval: 1500,
     refetchIntervalInBackground: false,
     retry: false,
@@ -46,15 +58,49 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
     setShowPending(true);
   }, [task.id]);
 
+  useEffect(() => {
+    const generation = ++detailGeneration.current;
+    mounted.current = true;
+    setFreshTaskId(null);
+    const unsubscribe = queryClient.getQueryCache().subscribe(event => {
+      if (event.type === 'updated' && event.action.type === 'success' && !event.action.manual
+        && event.query.queryKey[0] === 'task' && event.query.queryKey[1] === task.id) {
+        acceptFreshDetail(queryClient.getQueryData<TaskDetail>(['task', task.id]), generation);
+      }
+    });
+    void refreshDetail(generation).catch(() => {});
+    return () => {
+      unsubscribe();
+      mounted.current = false;
+      detailGeneration.current++;
+    };
+  }, [task.id]);
+
   const participants = task.participants;
   const primaryId = participants.some(agent => agent.sessionId === task.primarySessionId) ? task.primarySessionId : participants[0]?.sessionId ?? '';
   const targetId = participants.some(agent => agent.sessionId === target) ? target : primaryId;
   const targetName = participants.find(agent => agent.sessionId === targetId)?.name ?? 'Agent';
   const draftKey = `${task.id}/${targetId}`;
   const draft = drafts[draftKey] ?? '';
-  const archived = new Set(workspace.agents.filter(agent => agent.archived).map(agent => agent.id));
-  const gate = taskMessageGate(task, targetId, archived, workspace.busy);
-  const canSend = gate.allowed && !!detail.data && !detail.isError && !sending && !!draft.trim();
+  const transaction = sendTransactions[draftKey];
+  const gate = taskMessageGate(task, targetId, workspace.busy);
+  const fresh = freshTaskId === task.id;
+  const canSend = gate.allowed && fresh && !!detail.data && !detail.isError && !sending && !transaction && !!draft.trim();
+  const isCurrent = () => mounted.current
+    && useShell.getState().page === 'taskspace'
+    && useShell.getState().taskSpaceId === task.id;
+
+  function acceptFreshDetail(result: TaskDetail | undefined, generation: number) {
+    if (mounted.current
+      && generation === detailGeneration.current
+      && isCurrent()
+      && result?.task.id === task.id) setFreshTaskId(task.id);
+  }
+
+  async function refreshDetail(generation = detailGeneration.current) {
+    const result = await detail.refetch({ cancelRefetch: true });
+    if (!result.isError) acceptFreshDetail(result.data, generation);
+  }
 
   async function refresh() {
     await Promise.all([
@@ -63,34 +109,104 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
     ]);
   }
 
+  async function reconcileSend(check: SendTransaction) {
+    return taskMessageSubmission(check);
+  }
+
+  async function settleSend(check: SendTransaction, source: 'send' | 'check', cause?: unknown, draftRevision?: number) {
+    const outcome = await reconcileSend(check);
+    const failure = cause instanceof Error ? `：${cause.message}` : '';
+    if (outcome === 'applied') {
+      if (!clearSend(check.draftKey, check.requestId)) {
+        if (isCurrent()) setError('消息已确认提交，但本地发送事务无法清除。请保持当前窗口并稍后核对。');
+        return;
+      }
+      if (draftRevision !== undefined) clearDraftIfUnchanged(check.draftKey, check.originalDraft, draftRevision);
+      if (isCurrent()) setError(cause ? '发送响应丢失；任务记录已确认消息提交成功。' : source === 'check' ? '任务记录已确认消息提交成功。' : '');
+      void refresh().catch(() => {});
+      return;
+    }
+    if (outcome === 'not-applied' && (cause || source === 'check')) {
+      if (!clearSend(check.draftKey, check.requestId)) {
+        if (isCurrent()) setError('任务记录未发现本次消息，但本地发送事务无法清除。请保持当前窗口并稍后核对。');
+        return;
+      }
+      if (isCurrent()) setError(`任务记录未发现本次消息，发送未生效${failure}；可再次发送。`);
+      return;
+    }
+    const message = outcome === 'not-applied'
+      ? `宿主返回成功，但任务记录未发现本次消息，不能确认结果${failure}`
+      : outcome === 'ambiguous'
+        ? `发送结果未确认：任务记录中的证据与本次请求不一致${failure}`
+        : `发送结果未确认，请稍后再次核对${failure}`;
+    const persisted = updateSend(check.draftKey, check.requestId, { phase: 'uncertain', error: message });
+    if (isCurrent()) setError(persisted ? message : `${message}；本地事务状态无法保存，请保持当前窗口并稍后核对。`);
+  }
+
+  async function checkUncertainSend() {
+    if (!transaction || checkingSend || sending) return;
+    const check = transaction;
+    setCheckingSend(true);
+    try {
+      await settleSend(check, 'check', undefined, useShell.getState().draftRevisions[check.draftKey] ?? 0);
+    } finally {
+      if (mounted.current) setCheckingSend(false);
+    }
+  }
+
   async function send() {
-    if (!canSend || sendingLock.current) return;
+    if (!canSend || transaction || sendingLock.current) return;
     const submitted = draft.trim();
     const originalDraft = draft;
     const taskId = task.id;
     const sessionId = targetId;
-    sendingLock.current = true;
-    setSending(true);
-    setError('');
+    const check = {
+      taskId,
+      draftKey,
+      text: submitted,
+      messageBaseline: detail.data?.messageCursor ?? 0,
+    };
+    let next: SendTransaction | null = null;
     try {
       if (!await confirmExecution()) return;
-      if (useShell.getState().taskSpaceId !== taskId || useShell.getState().page !== 'taskspace') return;
+      if (!isCurrent()) return;
       const latestWorkspace = queryClient.getQueryData<WorkspaceSnapshot>(['workspace']) ?? workspace;
       const latestTask = latestWorkspace.tasks.find(item => item.id === taskId);
-      const latestArchived = new Set(latestWorkspace.agents.filter(item => item.archived).map(item => item.id));
-      const latestGate = taskMessageGate(latestTask, sessionId, latestArchived, latestWorkspace.busy);
+      const latestGate = taskMessageGate(latestTask, sessionId, latestWorkspace.busy);
       if (!latestGate.allowed) {
         setError(latestGate.reason);
         return;
       }
-      await api.sendTaskMessage({ taskId, sessionId, text: submitted });
-      if (useShell.getState().drafts[draftKey] === originalDraft) setDraft(draftKey, '');
-      await refresh();
+      next = {
+        ...check,
+        kind: 'message',
+        requestId: crypto.randomUUID(),
+        sessionId,
+        originalDraft,
+        phase: 'sending' as const,
+        error: '',
+      };
+      if (!beginSend(next)) {
+        if (isCurrent()) setError('无法保存发送事务，本次消息未发送。');
+        return;
+      }
+      sendingLock.current = true;
+      setSending(true);
+      setError('');
+      const draftRevision = useShell.getState().draftRevisions[draftKey] ?? 0;
+      try {
+        await api.sendTaskMessage({ taskId, sessionId, text: submitted, requestId: next.requestId });
+        await settleSend(next, 'send', undefined, draftRevision);
+      } catch (cause) {
+        await settleSend(next, 'send', cause, draftRevision);
+      }
     } catch (cause) {
-      if (useShell.getState().taskSpaceId === taskId) setError(`发送结果未确认，请核对任务记录后再决定是否重发：${cause instanceof Error ? cause.message : '未知错误'}`);
+      if (!next) {
+        if (isCurrent()) setError(cause instanceof Error ? cause.message : '发送失败。');
+      }
     } finally {
       sendingLock.current = false;
-      setSending(false);
+      if (mounted.current) setSending(false);
     }
   }
 
@@ -116,14 +232,16 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
               <button type="button" className="task-space__pending-toggle" aria-expanded={showPending} onClick={() => setShowPending(value => !value)}>
                 <ShieldAlert size={17} aria-hidden="true" /> {task.pending.length} 项需要你处理 · {showPending ? '收起' : '展开'}
               </button>
-              {showPending ? <div className="task-space__inline-pending"><PendingForms task={task} taskId={task.id} onDone={refresh} onLater={() => onPaneChange('conversation')} /></div> : null}
+              {showPending ? task.archivedAt
+                ? <div className="task-space__quiet">请先取消归档，再处理待办。</div>
+                : <div className="task-space__inline-pending"><PendingForms task={task} taskId={task.id} onDone={refresh} onLater={() => onPaneChange('conversation')} /></div> : null}
             </section>
           ) : <div className="task-space__quiet"><ClipboardList size={15} aria-hidden="true" /> 暂无待处理请求</div>}
         </TabsContent>
         <TabsContent value="conversation" className="task-space__context-content">
           <div className="task-space__conversation-history">
             {detail.isPending ? <p role="status">正在读取任务消息…</p> :
-              detail.isError ? <div role="alert">任务消息暂时无法读取。<button type="button" onClick={() => void detail.refetch()}>重试</button></div> :
+              detail.isError ? <div role="alert">任务消息暂时无法读取。<button type="button" onClick={() => void refreshDetail()}>重试</button></div> :
               <MessageList id="task-space-messages" messages={detail.data?.messages ?? []} />}
           </div>
         </TabsContent>
@@ -154,7 +272,7 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
           <Select value={targetId} onValueChange={setTarget}>
             <SelectTrigger id="task-space-target" className="task-space__target-select" aria-label="发送给"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {participants.map(agent => <SelectItem key={agent.sessionId} value={agent.sessionId}>{agent.name}{agent.sessionId === task.primarySessionId ? '（默认）' : ''}{archived.has(agent.definitionId) ? '（已停用）' : ''}</SelectItem>)}
+              {participants.map(agent => <SelectItem key={agent.sessionId} value={agent.sessionId}>{agent.name}{agent.sessionId === task.primarySessionId ? '（默认）' : ''}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>
@@ -162,8 +280,9 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
           onChange={event => setDraft(draftKey, event.target.value)}
           onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void send(); } }} />
         <div className="task-space__compose-footer">
-          <span role="status">{error || gate.reason || (detail.isError ? '读取失败，暂不可发送' : '')}</span>
-          <Button type="submit" disabled={!canSend}><Send size={14} aria-hidden="true" /> {sending ? '发送中…' : '发送'}</Button>
+          <span role="status">{error || transaction?.error || (transaction ? '发送结果未确认，请先核对任务记录' : '') || (!fresh ? '任务记录读取中，暂不可发送' : '') || gate.reason || (detail.isError ? '读取失败，暂不可发送' : '')}</span>
+          {transaction && !sending ? <Button type="button" variant="secondary" size="sm" disabled={checkingSend} onClick={() => void checkUncertainSend()}>{checkingSend ? '核对中…' : '核对发送结果'}</Button> : null}
+          <Button type="submit" disabled={!canSend}><Send size={14} aria-hidden="true" /> {sending || transaction?.phase === 'sending' ? '发送中…' : '发送'}</Button>
         </div>
       </form>
     </aside>

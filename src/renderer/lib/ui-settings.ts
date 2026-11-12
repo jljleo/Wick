@@ -1,14 +1,12 @@
 export const UI_SETTINGS_KEY = 'goallead-ui-settings-v1';
 
 export const DEFAULT_UI_SETTINGS = Object.freeze({
-  restoreLastProject: true,
   sendShortcut: 'mod-enter' as const,
   density: 'comfortable' as const,
   reduceMotion: false,
 });
 
 export type UiSettings = {
-  restoreLastProject: boolean;
   sendShortcut: 'mod-enter' | 'enter';
   density: 'comfortable' | 'compact';
   reduceMotion: boolean;
@@ -17,7 +15,6 @@ export type UiSettings = {
 export function normalizeUiSettings(value: unknown): UiSettings {
   const input = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   return {
-    restoreLastProject: typeof input.restoreLastProject === 'boolean' ? input.restoreLastProject : DEFAULT_UI_SETTINGS.restoreLastProject,
     sendShortcut: input.sendShortcut === 'enter' ? 'enter' : 'mod-enter',
     density: input.density === 'compact' ? 'compact' : 'comfortable',
     reduceMotion: typeof input.reduceMotion === 'boolean' ? input.reduceMotion : DEFAULT_UI_SETTINGS.reduceMotion,

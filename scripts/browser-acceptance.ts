@@ -26,7 +26,7 @@ await mkdir(parent, { recursive: true });
 const directory = await mkdtemp(join(parent, 'run-'));
 console.log(`ARTIFACTS=${directory}`);
 const internal = join(directory, '.runtime');
-const cwd = join(internal, 'repo'); await mkdir(cwd, { recursive: true });
+const cwd = join(internal, 'browser-tasks', 'acceptance'); await mkdir(cwd, { recursive: true });
 const shutdown = new AbortController();
 const terminal = automatic ? null : createInterface({ input: process.stdin, output: process.stdout });
 const stop = () => { shutdown.abort(); terminal?.close(); };
@@ -38,10 +38,10 @@ const pause = async (text: string) => {
 };
 const runtime = await createPiRuntime(join(internal, 'pi'));
 const faux = fauxProvider(); runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
-const input: AgentOpen = { agentId: crypto.randomUUID(), cwd, directory: join(internal, 'pi'), browserProject: root,
-  sessionDirectory: join(internal, 'agents', 'demo', 'sessions'), sessionFile: null, instructions: '',
+const input: AgentOpen = { agentId: crypto.randomUUID(), cwd, directory: join(internal, 'pi'), browserRuntime: root,
+  sessionDirectory: join(internal, 'sessions', 'demo'), sessionFile: null, instructions: '',
   settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
-const workspace = join(dirname(input.sessionDirectory), 'browser');
+const workspace = input.cwd;
 const noPeers = async (): Promise<PeerResult> => { throw new Error('演示不使用同行协作。'); };
 const session = await openPiSession(input, noPeers, runtime);
 const resultSchema = z.object({ outcome: z.enum(['completed', 'failed', 'cancelled', 'timed_out', 'unavailable']),
@@ -136,8 +136,9 @@ try {
   await page('4. 取消后继续', 'continued', 'resumed', '03-resume.png');
   await pause('5. 缺环境：使用一个全新、没有 .venv 的测试安装目录，现有安装不变。');
   const missingProject = join(internal, 'missing-project');
-  const unavailableSession = await openPiSession({ ...input, agentId: crypto.randomUUID(), browserProject: missingProject,
-    sessionDirectory: join(internal, 'missing-agent', 'sessions') }, noPeers, runtime);
+  const unavailableId = crypto.randomUUID();
+  const unavailableSession = await openPiSession({ ...input, agentId: unavailableId, browserRuntime: missingProject,
+    cwd: join(internal, 'browser-tasks', unavailableId), sessionDirectory: join(internal, 'sessions', unavailableId) }, noPeers, runtime);
   try {
     const forbidden = join(internal, 'unexpected-user-code');
     const result = await run(`from pathlib import Path\nPath(${JSON.stringify(forbidden)}).write_text('unexpected')`, unavailableSession);

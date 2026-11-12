@@ -810,51 +810,6 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 .task-grid .work-row:hover { border-color: var(--line-strong); background: var(--hover-bg); }
 .task-grid .work-trailing { min-width: 82px; }
 
-/* Agent：信息先于控件，配置动作保持次要。 */
-.definition-list {
-  max-width: 1120px;
-  display: grid;
-  gap: 8px;
-}
-.definition-card {
-  min-height: 112px;
-  padding: 16px 17px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 22px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--white);
-}
-.definition-card.archived { background: var(--neutral-bg); }
-.definition-main { min-width: 0; flex: 1; }
-.definition-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
-.definition-title strong { font-size: 14px; font-weight: 700; }
-.role-tag,
-.archive-tag {
-  display: inline-flex;
-  align-items: center;
-  min-height: 20px;
-  padding: 2px 7px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1;
-}
-.archive-tag { color: var(--danger); border-color: #ecd5d0; background: var(--error-bg); }
-.definition-main p {
-  max-width: 78ch;
-  margin: 8px 0 9px;
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.55;
-}
-.definition-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 12px; }
-.definition-actions { flex-shrink: 0; display: flex; gap: 6px; }
-.definition-actions .button { background: var(--white); border-color: var(--line-strong); color: var(--ink-soft); }
-
 /* 用量：指标是一个整体，明细按业务维度组成可扫描列表。 */
 .filter-row {
   margin-bottom: 14px;
@@ -924,7 +879,6 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 
 /* 通用弹窗 */
 #new-task-dialog,
-#definition-dialog,
 #intervention-dialog,
 #local-execution-dialog {
   width: min(600px, calc(100vw - 32px));
@@ -950,8 +904,6 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 .new-task-body > label { display: block; font-size: 12px; font-weight: 600; }
 .editor-body fieldset { padding: 12px; border: 1px solid var(--line); border-radius: var(--r-sm); display: flex; gap: 12px; flex-wrap: wrap; }
 .editor-body fieldset label { font-weight: 400; }
-#definition-skills label { display: flex; align-items: center; gap: 5px; }
-#definition-skills small { color: var(--muted); font-size: 12px; }
 .dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 7px; margin-top: 10px; }
 .inline-error,
 .app-error { color: var(--danger); font-size: 12px; }
@@ -967,7 +919,7 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 .new-task-body .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px #e2e3df; }
 .new-task-body .composer textarea { width: 100%; min-height: 72px; border: 0; box-shadow: none; }
 
-/* 任务详情：人工动作先于历史，群聊是主要工作面。 */
+/* 任务详情：人工动作先于历史，对话是主要工作面。 */
 #task-dialog {
   width: min(1440px, calc(100vw - 28px));
   height: min(900px, calc(100vh - 28px));
@@ -1262,8 +1214,6 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
 @media (max-width: 850px) {
   .rail { width: 64px; flex-basis: 64px; padding-inline: 6px; }
   .topbar { height: 58px; }
-  .top-actions #project-add,
-  .top-actions #project-delete { display: none; }
   #main { padding: 20px 18px 30px; }
   .task-detail-columns { grid-template-columns: minmax(0, 1fr); }
   .task-evidence,
@@ -1286,8 +1236,6 @@ html[data-reduce-motion="always"] *, html[data-reduce-motion="always"] *::before
   .filter-row { grid-template-columns: repeat(2, minmax(110px, 1fr)); }
   .filter-row .button,
   .filter-row .usage-filter-submit { grid-column: 1 / -1; }
-  .definition-card { align-items: flex-start; }
-  .definition-actions { flex-direction: column; }
 }
 /* ---------- B：活跃运行监视台与任务档案 ---------- */
 body { font-size: 14px; line-height: 1.5; }
@@ -1403,9 +1351,7 @@ body { font-size: 14px; line-height: 1.5; }
 .task-grid .work-trailing { min-width: 96px; }
 .task-grid .work-open { color: var(--accent); font-size: 12px; }
 /* 辅助页面沿用同一工作表面与操作层级。 */
-.definition-card, .filter-row, #usage-content { border-radius: 12px; }
-.definition-title strong { font-size: 16px; }
-.definition-main p, .definition-meta { font-size: 14px; }
+.filter-row, #usage-content { border-radius: 12px; }
 @media (max-width: 1200px) {
   .rail { width: 176px; flex-basis: 176px; }
   #main { padding: 24px; }
@@ -1494,72 +1440,6 @@ body { font-size: 14px; line-height: 1.5; }
 }
 
 /* 浮层只保留阴影一种深度；认证主操作保持文字对比。 */
-#task-dialog, #new-task-dialog, #definition-dialog, #intervention-dialog,
+#task-dialog, #new-task-dialog, #intervention-dialog,
 #local-execution-dialog, #settings-dialog, #provider-action-dialog { border: 0; }
 #settings-dialog .provider-form .button.primary:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-hover); }
-
-/* 顶栏项目切换是导航控件，不使用原生表单外观。 */
-.project-label { color: var(--muted); font-size: 12px; }
-.project-picker { position: relative; flex: 0 1 auto; min-width: 0; }
-.project-trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-width: 160px;
-  max-width: 256px;
-  min-height: 40px;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 500;
-  text-align: left;
-}
-.project-trigger:hover, .project-trigger[aria-expanded="true"] { background: var(--hover-bg); }
-#project-trigger-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-trigger .icon { width: 14px; height: 14px; color: var(--muted); }
-.project-menu {
-  position: absolute;
-  z-index: 50;
-  top: calc(100% + 8px);
-  right: 0;
-  width: 320px;
-  max-width: calc(100vw - 32px);
-  max-height: 320px;
-  overflow-y: auto;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--white);
-  box-shadow: var(--shadow-pop);
-}
-.project-menu [role="option"] {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-height: 56px;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink);
-  text-align: left;
-}
-.project-menu [role="option"]:hover, .project-menu [role="option"]:focus { background: var(--hover-bg); outline: none; }
-.project-menu [role="option"][aria-selected="true"] { background: var(--accent-soft); }
-.project-option-icon { display: inline-flex; color: var(--muted); }
-.project-option-icon .icon { width: 16px; height: 16px; }
-.project-option-copy { flex: 1; min-width: 0; display: grid; gap: 4px; }
-.project-option-copy strong, .project-option-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-option-copy strong { font-size: 14px; font-weight: 600; }
-.project-option-copy small { color: var(--muted); font-size: 12px; }
-.project-option-check { display: inline-flex; width: 16px; color: var(--accent); }
-.project-option-check .icon { width: 16px; height: 16px; }
-@media (max-width: 1050px) {
-  .project-trigger { min-width: 128px; max-width: 192px; }
-  .project-label { display: none; }
-}

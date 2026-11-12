@@ -10,7 +10,7 @@ const skills = [
   { id: 'review', name: '独立审阅', description: '核对需求、实现与证据中的具体问题。',
     content: '从明确需求和实际材料出发独立核对，不预设实现者结论正确。只报告有依据的问题：位置、触发条件、实际影响与复现方法；区分未验证疑点。没有发现问题也说明检查范围和未覆盖项。审阅只使用已授予工具，不擅自执行修复或取得额外权限。' },
   { id: 'planning', name: '任务规划', description: '澄清目标并制定可验证的最小方案。',
-    content: '先沿用已确认目标与约束，缺少关键决定时用 request_user_input 持续澄清。将方案拆为有交付物和验证方法的必要步骤，标明依赖与风险。简单任务直接完成；只在独立职责、上下文隔离或审阅收益明确时按需委派，不固定研究或审阅流水线。关键方案用 submit_plan 等待真实确认，普通回答不替代敏感操作授权。' },
+    content: '先沿用已确认目标与约束，缺少关键决定时用 request_user_input 持续澄清。将方案拆为有交付物和验证方法的必要步骤，标明依赖与风险。简单网页任务直接完成；当前 Browser Agent 不创建、请求或委派其他 Agent。关键方案用 submit_plan 等待真实确认，普通回答不替代敏感操作授权。' },
 ] satisfies Array<SkillSummary & { content: string }>;
 
 export function listAgentSkills(): SkillSummary[] {

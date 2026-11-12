@@ -6,18 +6,21 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { taskStatusLabels } from '../lib/format.ts';
 import { useShell } from '../stores/shell.ts';
 
-type TaskFilter = 'all' | 'running' | 'waiting' | 'completed';
+type TaskFilter = 'all' | 'running' | 'waiting' | 'completed' | 'archived';
 
 const filters: Array<{ value: TaskFilter; label: string }> = [
   { value: 'all', label: '全部状态' },
   { value: 'running', label: '运行中' },
   { value: 'waiting', label: '待处理' },
   { value: 'completed', label: '已完成' },
+  { value: 'archived', label: '已归档' },
 ];
 
 const historical = new Set<TaskStatus>(['succeeded', 'cancelled']);
 
 function matchesFilter(task: WorkspaceSnapshot['tasks'][number], filter: TaskFilter) {
+  if (filter === 'archived') return !!task.archivedAt;
+  if (task.archivedAt) return false;
   if (filter === 'running') return task.status === 'running';
   if (filter === 'waiting') return task.pending.length > 0 || task.status === 'waiting';
   if (filter === 'completed') return historical.has(task.status);
@@ -27,8 +30,6 @@ function matchesFilter(task: WorkspaceSnapshot['tasks'][number], filter: TaskFil
 export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
   const page = useShell(state => state.page);
   const setPage = useShell(state => state.setPage);
-  const selectedProjectId = useShell(state => state.selectedProjectId);
-  const setSelectedProjectId = useShell(state => state.setSelectedProjectId);
   const taskSpaceId = useShell(state => state.taskSpaceId);
   const enterTaskSpace = useShell(state => state.enterTaskSpace);
   const setNewTaskOpen = useShell(state => state.setNewTaskOpen);
@@ -77,12 +78,9 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
   }
 
   const allTasks = useMemo(() => [...(workspace?.tasks ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [workspace?.tasks]);
-  const projectName = (projectId: string) => workspace?.projects.find(project => project.id === projectId)?.name ?? '已删除项目';
   const query = search.trim().toLocaleLowerCase();
   const shown = allTasks.filter(task =>
-    (!selectedProjectId || task.projectId === selectedProjectId)
-    && matchesFilter(task, filter)
-    && (!query || [task.title, task.action, task.error ?? '', projectName(task.projectId)]
+    matchesFilter(task, filter) && (!query || [task.title, task.action, task.error ?? '']
       .join(' ').toLocaleLowerCase().includes(query)));
   const current = shown.find(task => task.id === taskSpaceId);
   const active = shown.filter(task => task.id !== current?.id && !historical.has(task.status));
@@ -97,7 +95,7 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
       <span className={`rail-task-dot ${task.status}`} aria-hidden="true"/>
       <span className="rail-task-copy">
         <strong title={task.title}>{task.title}</strong>
-        <small>{projectName(task.projectId)} · {taskStatusLabels[task.status]} · {task.participants.length} Agent</small>
+        <small>{task.archivedAt ? '已归档' : taskStatusLabels[task.status]} · {task.participants.length} Agent</small>
       </span>
     </button>
   );
@@ -122,8 +120,6 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
           </Button>
         </div>
         <Button id="toggle-messages" className="rail-create" type="button" aria-label="新建任务"
-          disabled={!workspace?.projects.length}
-          title={workspace?.projects.length ? undefined : '请先在顶部添加项目'}
           onClick={() => {
             setTaskRailOpen(false);
             setNewTaskOpen(true);
@@ -136,7 +132,7 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
           </div>
           <label className="rail-search">
             <Search size={13} aria-hidden="true"/>
-            <input id="task-search" type="search" aria-label="搜索任务" placeholder="搜索任务或项目…"
+            <input id="task-search" type="search" aria-label="搜索任务" placeholder="搜索任务…"
               value={search} onChange={event => setSearch(event.target.value)}
               onKeyDown={event => {
                 if (event.key === 'Escape' && search) {
@@ -147,13 +143,6 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
             {search ? <button type="button" aria-label="清除任务搜索" onClick={() => setSearch('')}><X size={12} aria-hidden="true"/></button> : null}
           </label>
           <div className="rail-filters">
-            <Select value={selectedProjectId || 'all'} onValueChange={value => setSelectedProjectId(value === 'all' ? '' : value)}>
-              <SelectTrigger aria-label="筛选项目"><SelectValue/></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部项目</SelectItem>
-                {workspace?.projects.map(project => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
             <Select value={filter} onValueChange={value => setFilter(value as TaskFilter)}>
               <SelectTrigger aria-label="筛选任务状态"><SelectValue/></SelectTrigger>
               <SelectContent>
@@ -169,17 +158,10 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
               <Bot size={18} aria-hidden="true"/>
               <strong>{allTasks.length ? '没有匹配的任务' : '暂无任务'}</strong>
               <span>{allTasks.length ? '调整搜索或筛选条件。' : '创建任务后，它会固定出现在这里。'}</span>
-              {!allTasks.length ? <button type="button" disabled={!workspace?.projects.length}
-                onClick={() => setNewTaskOpen(true)}>新建任务</button> : null}
+                {!allTasks.length ? <button type="button" onClick={() => setNewTaskOpen(true)}>新建任务</button> : null}
             </div> : null}
           </div>
         </section>
-        <nav className="rail-secondary" aria-label="次级导航">
-          <Button variant="ghost" type="button" data-page="agents" aria-label="Agent 管理"
-            aria-current={page === 'agents' ? 'page' : undefined} onClick={() => setPage('agents')}>
-            <Bot aria-hidden="true"/><span>Agent 管理</span>
-          </Button>
-        </nav>
         <div className="rail-bottom">
           <Button variant="ghost" type="button" data-page="usage" className="settings-button" aria-label="用量"
             aria-current={page === 'usage' ? 'page' : undefined} onClick={() => setPage('usage')}>

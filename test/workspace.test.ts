@@ -1,387 +1,936 @@
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
-import { BUILTIN_AGENTS } from '../src/workspace-contract.ts';
+import { Workbench } from '../src/workbench.ts';
+import { residentProcess } from '../src/resident-process.ts';
+import type { PiChannel } from '../src/pi-host.ts';
 import { userRequestSchema } from '../src/domain.ts';
-import { FakeRuntime, fixture, tick, waitForAbort } from './agent-fixture.ts';
+import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 
-test('工作区任务与配置分离，默认通用执行；定向目标不得跨任务', async () => {
-  const f = await fixture();
-  try {
-    const a = f.lead.createTask({ projectId: f.project.id, title: '任务 A' });
-    const b = f.lead.createTask({ projectId: f.project.id, title: '任务 B' });
-    assert.notEqual(a.id, a.primarySessionId);
-    assert.notEqual(a.primarySessionId, b.primarySessionId);
-    assert.equal(a.participants[0]?.definitionId, BUILTIN_AGENTS.general);
-    assert.throws(() => f.lead.sendTaskMessage({ taskId: a.id, sessionId: b.primarySessionId, text: '串任务' }), /归属|找不到|参与/);
-    f.lead.sendTaskMessage({ taskId: a.id, text: '只发给 A' });
-    await f.lead.wait(a.primarySessionId);
-    assert.equal(f.lead.getTask(a.id).messages.at(-1)?.text, '回复：只发给 A');
-    assert.equal(f.lead.getTask(b.id).messages.length, 0);
-    assert.equal(f.runtime.opens[0]?.role, 'general');
-    assert.ok(f.runtime.opens[0]?.toolIds?.includes('delegate'));
-  } finally { await f.close(); }
-});
+const delay = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 
-test('创建任务显式模型只应用于本次任务，后续任务仍继承原默认', async () => {
-  const f = await fixture();
-  try {
-    const original = f.lead.createTask({ projectId: f.project.id, title: '原默认任务' });
-    const originalModel = f.store.agents.get(f.project.id, original.primarySessionId).model;
-    const selected = { provider: 'faux', model: 'task-only', thinkingLevel: 'high' } as const;
-    const custom = f.lead.createTask({ projectId: f.project.id, title: '本次选择任务', model: selected });
-    assert.deepEqual(f.store.agents.get(f.project.id, custom.primarySessionId).model, selected);
-    const fallback = f.lead.createTask({ projectId: f.project.id, title: '后续默认任务' });
-    assert.deepEqual(f.store.agents.get(f.project.id, fallback.primarySessionId).model, originalModel);
-  } finally { await f.close(); }
-});
+async function until(check: () => boolean, timeout = 1000) {
+  const startedAt = Date.now();
+  while (!check()) {
+    if (Date.now() - startedAt > timeout) throw new Error('等待测试状态超时');
+    await delay(5);
+  }
+}
 
-test('新任务优先使用通用 Agent 的独立模型设置，null 回退默认且旧任务快照不变', async () => {
-  const f = await fixture();
-  try {
-    const definition = f.store.workspace.definition(BUILTIN_AGENTS.general);
-    const original = f.lead.createTask({ projectId: f.project.id, title: '默认模型任务' });
-    const originalModel = f.store.agents.get(f.project.id, original.primarySessionId).model;
-    const configured = { provider: 'faux', model: 'agent-specific', thinkingLevel: 'high' } as const;
-    const { id: _id, builtin: _builtin, archived: _archived, createdAt: _created, updatedAt: _updated, ...input } = definition;
-    f.lead.saveAgentDefinition({ ...input, id: definition.id, model: configured });
-    const custom = f.lead.createTask({ projectId: f.project.id, title: '独立模型任务' });
-    assert.deepEqual(f.store.agents.get(f.project.id, custom.primarySessionId).model, configured);
-    f.lead.sendTaskMessage({ taskId: custom.id, text: '开始' });
-    await f.lead.wait(custom.primarySessionId);
-    assert.equal(f.runtime.opens.at(-1)?.settings.provider, configured.provider);
-    assert.equal(f.runtime.opens.at(-1)?.settings.model, configured.model);
-    assert.equal(f.runtime.opens.at(-1)?.settings.thinkingLevel, configured.thinkingLevel);
-    assert.deepEqual(f.store.agents.get(f.project.id, original.primarySessionId).model, originalModel);
-    f.lead.saveAgentDefinition({ ...input, id: definition.id, model: null });
-    const fallback = f.lead.createTask({ projectId: f.project.id, title: '恢复默认模型任务' });
-    assert.deepEqual(f.store.agents.get(f.project.id, fallback.primarySessionId).model, originalModel);
-    assert.deepEqual(f.store.agents.get(f.project.id, custom.primarySessionId).model, configured);
-  } finally { await f.close(); }
-});
+for (const action of ['archive', 'delete', 'exit'] as const) {
+  test(`BUG-0129：${action} 在取消无响应时有界失败、保留身份并允许重试`, async t => {
+    const runtime = new FakeRuntime();
+    let emitMessage: (message: unknown) => void = () => {};
+    let emitExit: (code: number | null) => void = () => {};
+    let acknowledgeClose = false;
+    let closeRequests = 0;
+    let killAttempts = 0;
+    let turnStarted!: () => void;
+    const started = new Promise<void>(resolve => { turnStarted = resolve; });
+    runtime.openAgent = (input, onExit, onSpawn) => {
+      const channel: PiChannel = {
+        send(message) {
+          if (message.kind === 'agent_open') queueMicrotask(() => emitMessage({
+            kind: 'agent_ready', sessionFile: join(input.sessionDirectory, 'session.jsonl'),
+          }));
+          if (message.kind === 'agent_turn') turnStarted();
+          if (message.kind === 'agent_close') {
+            closeRequests++;
+            if (acknowledgeClose) queueMicrotask(() => emitExit(0));
+          }
+        },
+        onMessage(listener) { emitMessage = listener; },
+        onExit(listener) { emitExit = listener; },
+        onSpawn(listener) { queueMicrotask(() => listener(49991)); },
+        kill() { killAttempts++; },
+      };
+      return residentProcess(channel, input, onExit, onSpawn);
+    };
+    const f = await fixture(runtime);
+    const other = f.lead.createTask({ title: '其他任务' });
+    const operate = () => action === 'archive'
+      ? f.lead.archiveTask({ taskId: f.task.id, archived: true })
+      : action === 'delete' ? f.lead.deleteTask(f.task.id) : f.lead.exitTask(f.task.id);
+    let operation: Promise<unknown> | undefined;
+    try {
+      f.lead.sendTaskMessage({ taskId: f.task.id, text: '忽略取消的执行' });
+      await started;
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      let outcome = 'pending';
+      operation = operate().then(() => { outcome = 'resolved'; }, error => {
+        outcome = error instanceof Error ? error.message : String(error);
+      });
+      await tick();
+      t.mock.timers.tick(20_000);
+      await tick();
+      assert.match(outcome, /退出尚未确认/);
+      assert.equal(closeRequests, 1);
+      assert.ok(killAttempts >= 2);
+      const record = f.store.agents.get(f.sessionId);
+      assert.equal(record.pid, 49991);
+      assert.equal(record.status, 'stopping');
+      assert.equal(f.lead.getTask(f.task.id).task.archivedAt, null);
+      assert.throws(() => f.lead.sendTaskMessage({ taskId: other.id, text: '不得并发' }), /正在执行/);
+      assert.equal(f.lead.renameTask({ taskId: f.task.id, title: '失败后操作锁已释放' }).title, '失败后操作锁已释放');
 
-test('按需委派复用同任务参与会话，父让槽；任务取消停止整条链', async () => {
-  const f = await fixture(new FakeRuntime(async (turn, open) => {
-    if (open.role === 'specialist') {
-      if (turn.text === '等待取消') return waitForAbort(turn.signal);
-      return { text: '独立调研结果' };
+      acknowledgeClose = true;
+      await operate();
+      assert.equal(closeRequests, 2);
+      if (action === 'delete') {
+        assert.throws(() => f.lead.getTask(f.task.id), /找不到/);
+      } else {
+        assert.equal(f.store.agents.get(f.sessionId).pid, null);
+        assert.equal(f.lead.getTask(f.task.id).runs[0]?.status, 'cancelled');
+        assert.equal(!!f.lead.getTask(f.task.id).task.archivedAt, action === 'archive');
+      }
+      f.lead.sendTaskMessage({ taskId: other.id, text: '退出确认后可启动' });
+      // The same controlled channel accepts the next turn; cleanup emits its exit.
+      await tick();
+    } finally {
+      emitExit(0);
+      await operation;
+      t.mock.timers.reset();
+      await f.close();
     }
-    const reply = await turn.onPeerAction({ kind: 'delegate', definitionId: BUILTIN_AGENTS.research, message: turn.text });
-    assert.equal(reply.kind, 'reply');
-    return { text: reply.kind === 'reply' ? reply.text : '错误' };
-  }));
-  try {
-    const a = f.lead.createTask({ projectId: f.project.id, title: '调研' });
-    f.lead.sendTaskMessage({ taskId: a.id, text: '调查来源' }); await f.lead.wait(a.primarySessionId);
-    assert.equal(f.lead.getTask(a.id).task.status, 'succeeded');
-    assert.equal(f.lead.getTask(a.id).task.participants.length, 2);
-    f.lead.sendTaskMessage({ taskId: a.id, text: '再调查' }); await f.lead.wait(a.primarySessionId);
-    assert.equal(f.lead.getTask(a.id).task.participants.length, 2);
-    f.lead.sendTaskMessage({ taskId: a.id, text: '等待取消' }); await tick(); await tick();
-    await f.lead.pauseTask(a.id);
-    assert.equal(f.lead.getTask(a.id).task.status, 'paused');
-    assert.ok(f.lead.getTask(a.id).runs.filter(run => run.status === 'cancelled').length >= 2);
-    assert.ok(!f.lead.getTask(a.id).runs.some(run => run.status === 'running'));
-  } finally { await f.close(); }
-});
-
-test('子会话人工等待让出执行资格，忙碌时回答保留身份；取消不自动回答', async () => {
-  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '调研范围？' });
-  const runtime = new FakeRuntime(async (turn, open) => {
-    if (open.role === 'specialist') { await turn.onPeerAction({ kind: 'user_input', request }); return { text: '研究完成' }; }
-    if (turn.text === '独立执行') return waitForAbort(turn.signal);
-    await turn.onPeerAction({ kind: 'delegate', definitionId: BUILTIN_AGENTS.research, message: '研究' });
-    return { text: '汇总完成' };
   });
-  const f = await fixture(runtime);
+}
+
+test('BUG-0058：恢复保留未确认 PID、全局执行门禁且不终止无关进程', async () => {
+  const f = await fixture();
+  const other = f.lead.createTask({ title: '恢复后也不得并发' });
+  const run = f.store.agents.startTurn(f.sessionId, '中断的执行', null);
+  f.store.agents.save({ ...f.store.agents.get(f.sessionId), pid: process.pid });
   try {
-    const a = f.lead.createTask({ projectId: f.project.id, title: '需回答' });
-    f.lead.sendTaskMessage({ taskId: a.id, text: '开始调研' }); await tick(); await tick();
-    const pending = f.lead.getTask(a.id).task.pending[0]!;
-    assert.equal(pending.request?.requestId, request.requestId);
-    const b = f.lead.createTask({ projectId: f.project.id, title: '另一任务' });
-    f.lead.sendTaskMessage({ taskId: b.id, text: '独立执行' }); await tick();
-    assert.throws(() => f.lead.answerTaskRequest({ taskId: a.id, sessionId: pending.sessionId, requestId: request.requestId, answer: { text: '公开来源' } }), /另一项任务/);
-    assert.equal(f.lead.getTask(a.id).task.pending.length, 1);
-    await f.lead.cancelTask(b.id);
-    f.lead.answerTaskRequest({ taskId: a.id, sessionId: pending.sessionId, requestId: request.requestId, answer: { text: '公开来源' } });
-    await f.lead.wait(a.primarySessionId);
-    assert.equal(f.lead.getTask(a.id).task.pending.length, 0);
-    assert.equal(f.lead.getTask(a.id).task.status, 'succeeded');
-  } finally { await f.close(); }
-});
-
-test('父 Agent 异常结束传播取消后，旧人工待办不得再接受回答', async () => {
-  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '调研范围？' });
-  let failParent!: (error: Error) => void;
-  const parentFailure = new Promise<never>((_, reject) => { failParent = reject; });
-  const runtime = new FakeRuntime(async (turn, open) => {
-    if (open.role === 'specialist') {
-      return Promise.race([
-        turn.onPeerAction({ kind: 'user_input', request }).then(() => ({ text: '不应收到旧回答' })),
-        waitForAbort(turn.signal),
-      ]);
-    }
-    return Promise.race([
-      turn.onPeerAction({ kind: 'delegate', definitionId: BUILTIN_AGENTS.research, message: '研究' }).then(() => ({ text: '汇总完成' })),
-      parentFailure,
-    ]);
-  });
-  const f = await fixture(runtime);
-  try {
-    const task = f.lead.createTask({ projectId: f.project.id, title: '父级异常取消' });
-    f.lead.sendTaskMessage({ taskId: task.id, text: '开始调研' });
-    for (let index = 0; index < 20 && !f.lead.getTask(task.id).task.pending.length; index++) await tick();
-    const pending = f.lead.getTask(task.id).task.pending[0]!;
-    assert.equal(pending.request?.requestId, request.requestId);
-
-    failParent(new Error('父 Agent 异常退出'));
-    await f.lead.wait(task.primarySessionId);
-    await f.lead.wait(pending.sessionId);
-
-    assert.equal(f.lead.getTask(task.id).task.pending.length, 0);
-    assert.throws(() => f.lead.answerTaskRequest({
-      taskId: task.id, sessionId: pending.sessionId, requestId: request.requestId, answer: { text: '公开来源' },
-    }), /失效|找不到/);
-  } finally { await f.close(); }
-});
-
-test('父级异常触发子会话取消后，即使子 run 未结算也拒绝旧人工回答', async () => {
-  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '旧请求？' });
-  let failParent!: (error: Error) => void;
-  let releaseChild!: () => void;
-  const parentFailure = new Promise<never>((_, reject) => { failParent = reject; });
-  const childRelease = new Promise<void>(resolve => { releaseChild = resolve; });
-  const runtime = new FakeRuntime(async (turn, open) => {
-    if (open.role === 'specialist') {
-      return Promise.race([
-        turn.onPeerAction({ kind: 'user_input', request }).then(() => ({ text: '收到回答' })),
-        childRelease.then(() => ({ text: '退出子执行' })),
-      ]);
-    }
-    return Promise.race([
-      turn.onPeerAction({ kind: 'delegate', definitionId: BUILTIN_AGENTS.research, message: '调研' }).then(() => ({ text: '父汇总' })),
-      parentFailure,
-    ]);
-  });
-  const f = await fixture(runtime);
-  try {
-    const task = f.lead.createTask({ projectId: f.project.id, title: '取消未结算子会话' });
-    f.lead.sendTaskMessage({ taskId: task.id, text: '开始' });
-    for (let index = 0; index < 30 && !f.lead.getTask(task.id).task.pending.length; index++) await tick();
-    const pending = f.lead.getTask(task.id).task.pending[0]!;
-    assert.equal(pending.request?.requestId, request.requestId);
-
-    failParent(new Error('父级异常'));
-    await f.lead.wait(task.primarySessionId);
-    assert.equal(f.lead.getTask(task.id).runs.find(run => run.agentId === pending.sessionId)?.status, 'running');
-    assert.throws(() => f.lead.answerTaskRequest({
-      taskId: task.id, sessionId: pending.sessionId, requestId: request.requestId, answer: { text: '取消后迟到回答' },
-    }), /失效|找不到|停止/);
-    releaseChild();
-    await f.lead.wait(pending.sessionId);
-    assert.equal(f.lead.getTask(task.id).task.pending.length, 0);
+    await f.lead.recover();
+    assert.equal(f.store.agents.get(f.sessionId).pid, process.pid);
+    assert.equal(f.lead.getTask(f.task.id).runs.find(item => item.id === run.id)?.status, 'interrupted');
+    assert.equal(f.lead.isBusy(), true);
+    assert.throws(() => f.lead.createTask({ title: '不能创建' }), /旧执行进程/);
+    await assert.rejects(f.lead.startAgent(other.id, other.primarySessionId), /旧执行进程/);
+    assert.throws(() => f.lead.sendTaskMessage({ taskId: other.id, text: '不能启动' }), /旧执行进程/);
+    assert.equal(f.runtime.opens.length, 0);
+    process.kill(process.pid, 0);
+    await assert.rejects(f.lead.deleteTask(f.task.id), /退出状态尚未确认/);
+    assert.equal(f.store.agents.get(f.sessionId).pid, process.pid);
   } finally {
-    releaseChild();
+    f.store.agents.save({ ...f.store.agents.get(f.sessionId), pid: null });
     await f.close();
   }
 });
 
-test('Agent 在人工等待期间失败时清除待办且不能继续回答', async () => {
-  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '崩溃前的问题？' });
-  let peer!: Promise<unknown>;
-  const runtime = new FakeRuntime(async turn => {
-    peer = turn.onPeerAction({ kind: 'user_input', request });
-    void peer.catch(() => {});
+test('任务无需项目，固定创建 Browser Agent，支持重命名、归档和取消归档', async () => {
+  const f = await fixture();
+  try {
+    assert.equal('projectId' in f.task, false);
+    assert.equal(f.task.participants.length, 1);
+    assert.deepEqual(f.task.participants[0]?.toolIds, [
+      'browser_exec', 'submit_plan', 'request_user_input', 'load_skill',
+    ]);
+
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '查询公开价格' });
+    await f.lead.wait(f.task.primarySessionId);
+    assert.equal(f.lead.getTask(f.task.id).messages.at(-1)?.text, '回复：查询公开价格');
+    assert.equal(f.runtime.opens[0]?.cwd, join(f.root, 'data', 'browser-tasks', f.task.primarySessionId));
+    assert.equal('toolIds' in f.runtime.opens[0]!, false);
+
+    const renamed = f.lead.renameTask({ taskId: f.task.id, title: '已核对公开价格' });
+    assert.equal(renamed.title, '已核对公开价格');
+    const archived = await f.lead.archiveTask({ taskId: f.task.id, archived: true });
+    assert.ok(archived.archivedAt);
+    assert.ok(f.runtime.closes.includes(f.task.primarySessionId), '归档必须退出空闲常驻进程');
+    assert.throws(() => f.lead.sendTaskMessage({ taskId: f.task.id, text: '不能执行' }), /归档/);
+
+    const restored = await f.lead.archiveTask({ taskId: f.task.id, archived: false });
+    assert.equal(restored.archivedAt, null);
+    assert.equal(restored.paused, false);
+    assert.equal(restored.title, '已核对公开价格');
+    assert.equal(f.runtime.opens.length, 1, '取消归档不得自动重启或执行');
+  } finally {
+    await f.close();
+  }
+});
+
+test('宿主拒绝未暂停的介入，并在有待办时拒绝普通消息', async () => {
+  const f = await fixture();
+  try {
+    assert.throws(
+      () => f.lead.interveneTask({ taskId: f.task.id, text: '没有暂停就介入' }),
+      /暂停/,
+    );
+
+    const run = f.store.agents.startTurn(f.task.primarySessionId, '等待人工处理', null);
+    const request = userRequestSchema.parse({
+      requestId: randomUUID(),
+      kind: 'input',
+      prompt: '先处理这个待办',
+    });
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      kind: 'status',
+      text: '等待人工处理',
+      exitCode: null,
+      interaction: { requestId: request.requestId, phase: 'requested', request, answer: null, reason: null },
+    });
+    f.store.agents.finishTurn(f.task.primarySessionId, run.id, 'cancelled', null, '恢复前已中断');
+
+    assert.equal(f.lead.getTask(f.task.id).task.pending.length, 1);
+    assert.throws(
+      () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '绕过待办' }),
+      /待办/,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('相同请求标识只创建一次 Run', async () => {
+  const f = await fixture();
+  const requestId = randomUUID();
+  const send = f.lead.sendTaskMessage.bind(f.lead) as (input: {
+    taskId: string;
+    text: string;
+    requestId: string;
+  }) => { runId: string };
+  try {
+    const first = send({ taskId: f.task.id, text: '只执行一次', requestId });
+    await f.lead.wait(f.task.primarySessionId);
+    const second = send({ taskId: f.task.id, text: '只执行一次', requestId });
+
+    assert.equal(second.runId, first.runId);
+    assert.equal(f.lead.getTask(f.task.id).runs.filter(run => run.text === '只执行一次').length, 1);
+    assert.throws(
+      () => send({ taskId: f.task.id, text: '同一标识但内容不同', requestId }),
+      /请求标识已用于另一条消息/,
+    );
+    assert.equal(f.runtime.opens.length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('提交证据查询不受详情历史窗口截断，并核对对应 Message', async () => {
+  const f = await fixture();
+  const requestId = randomUUID();
+  const text = '窗口之外的精确提交';
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text, requestId });
+    await f.lead.wait(f.task.primarySessionId);
+    const target = f.store.agents.turnByRequestId(f.task.primarySessionId, requestId);
+    assert.ok(target);
+
+    for (let index = 0; index < 105; index++) {
+      const run = f.store.agents.startTurn(f.task.primarySessionId, `后续任务 ${index}`, null);
+      f.store.agents.finishTurn(f.task.primarySessionId, run.id, 'succeeded', '完成', null);
+    }
+
+    assert.equal(f.lead.getTask(f.task.id).runs.some(run => run.id === target.id), false);
+    assert.equal(f.lead.taskSubmission({
+      taskId: f.task.id,
+      sessionId: f.task.primarySessionId,
+      requestId,
+      kind: 'message',
+      text,
+      messageBaseline: 0,
+    }), 'applied');
+
+    const db = new DatabaseSync(f.db);
+    db.prepare("DELETE FROM agent_messages WHERE json_extract(data,'$.runId')=?").run(target.id);
+    db.close();
+    assert.equal(f.lead.taskSubmission({
+      taskId: f.task.id,
+      sessionId: f.task.primarySessionId,
+      requestId,
+      kind: 'message',
+      text,
+      messageBaseline: 0,
+    }), 'ambiguous');
+  } finally {
+    await f.close();
+  }
+});
+
+test('提交证据只把发送基线之后的同文本消息视为新证据', async () => {
+  const f = await fixture();
+  const text = '历史窗口之外的旧同文本';
+  try {
+    const historical = f.store.agents.startTurn(f.task.primarySessionId, text, null);
+    f.store.agents.finishTurn(f.task.primarySessionId, historical.id, 'succeeded', '历史回复', null);
+    for (let index = 0; index < 251; index++) {
+      const run = f.store.agents.startTurn(f.task.primarySessionId, `历史填充 ${index}`, null);
+      f.store.agents.finishTurn(f.task.primarySessionId, run.id, 'succeeded', '完成', null);
+    }
+    const detail = f.lead.getTask(f.task.id);
+    assert.equal(detail.messages.some(message => message.text === text), false);
+
+    assert.equal(f.lead.taskSubmission({
+      taskId: f.task.id,
+      sessionId: f.task.primarySessionId,
+      requestId: randomUUID(),
+      kind: 'message',
+      text,
+      messageBaseline: detail.messageCursor,
+    }), 'not-applied');
+  } finally {
+    await f.close();
+  }
+});
+
+test('任务级消息基线覆盖多个 Session，并区分历史 Run、新同文本与目标 Run', async () => {
+  const f = await fixture();
+  const db = new DatabaseSync(f.db);
+  try {
+    const secondarySessionId = randomUUID();
+    const primaryRecord = f.store.agents.get(f.task.primarySessionId);
+    f.store.agents.create({ ...primaryRecord, id: secondarySessionId });
+    const secondaryParticipant = {
+      ...f.store.workspace.participant(f.task.id, f.task.primarySessionId),
+      sessionId: secondarySessionId,
+    };
+    db.prepare('INSERT INTO task_participants(task_id,session_id,data) VALUES(?,?,?)')
+      .run(f.task.id, secondarySessionId, JSON.stringify(secondaryParticipant));
+
+    const historicalRequestId = randomUUID();
+    const historicalText = '基线前的历史同文本';
+    const historical = f.store.agents.startTurn(
+      f.task.primarySessionId,
+      historicalText,
+      null,
+      historicalRequestId,
+    );
+    f.store.agents.finishTurn(f.task.primarySessionId, historical.id, 'succeeded', '完成', null);
+    const secondaryRun = f.store.agents.startTurn(secondarySessionId, '另一会话消息', null);
+    f.store.agents.finishTurn(secondarySessionId, secondaryRun.id, 'succeeded', '完成', null);
+
+    const baseline = (db.prepare('SELECT MAX(rowid) AS cursor FROM agent_messages').get() as { cursor: number }).cursor;
+    const detail = f.lead.getTask(f.task.id);
+    assert.equal(detail.task.participants.length, 2);
+    assert.equal(detail.messageCursor, baseline);
+
+    assert.equal(f.lead.taskSubmission({
+      taskId: f.task.id,
+      sessionId: f.task.primarySessionId,
+      requestId: randomUUID(),
+      kind: 'message',
+      text: historicalText,
+      messageBaseline: baseline,
+    }), 'not-applied');
+    assert.equal(f.lead.taskSubmission({
+      taskId: f.task.id,
+      sessionId: f.task.primarySessionId,
+      requestId: historicalRequestId,
+      kind: 'message',
+      text: historicalText,
+      messageBaseline: baseline,
+    }), 'ambiguous');
+
+    const unrelated = f.lead.createTask({ title: '不应影响任务基线' });
+    const unrelatedRun = f.store.agents.startTurn(unrelated.primarySessionId, '无关任务新消息', null);
+    f.store.agents.finishTurn(unrelated.primarySessionId, unrelatedRun.id, 'succeeded', '完成', null);
+    assert.equal(f.lead.getTask(f.task.id).messageCursor, baseline);
+
+    const unrelatedRequestId = randomUUID();
+    const newRun = f.store.agents.startTurn(f.task.primarySessionId, historicalText, null, unrelatedRequestId);
+    f.store.agents.finishTurn(f.task.primarySessionId, newRun.id, 'succeeded', '完成', null);
+    assert.equal(f.lead.taskSubmission({
+      taskId: f.task.id,
+      sessionId: f.task.primarySessionId,
+      requestId: randomUUID(),
+      kind: 'message',
+      text: historicalText,
+      messageBaseline: baseline,
+    }), 'ambiguous');
+  } finally {
+    db.close();
+    await f.close();
+  }
+});
+
+test('介入请求使用同一标识幂等，并拒绝内容冲突', async () => {
+  const f = await fixture();
+  const requestId = randomUUID();
+  try {
+    await f.lead.pauseTask(f.task.id);
+    const first = f.lead.interveneTask({ taskId: f.task.id, text: '保留当前页面继续', requestId });
+    await f.lead.wait(f.task.primarySessionId);
+    const second = f.lead.interveneTask({ taskId: f.task.id, text: '保留当前页面继续', requestId });
+
+    assert.equal(second.runId, first.runId);
+    assert.equal(f.lead.getTask(f.task.id).runs.filter(run => run.requestId === requestId).length, 1);
+    assert.throws(
+      () => f.lead.interveneTask({ taskId: f.task.id, text: '改走另一条路线', requestId }),
+      /请求标识已用于另一条消息/,
+    );
+    assert.equal(f.runtime.opens.length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('任务和会话身份绑定，显式模型只影响当前任务', async () => {
+  const f = await fixture();
+  try {
+    const other = f.lead.createTask({
+      title: '另一项任务',
+      model: { provider: 'fixture', model: 'task-only', thinkingLevel: 'high' },
+    });
+    assert.throws(() => f.lead.sendTaskMessage({
+      taskId: f.task.id,
+      sessionId: other.primarySessionId,
+      text: '跨任务发送',
+    }), /参与会话|找不到/);
+    assert.equal(f.store.agents.get(other.primarySessionId).model.model, 'task-only');
+    assert.equal(f.store.agents.get(f.task.primarySessionId).model.model, 'model');
+
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '只发给默认任务' });
+    await f.lead.wait(f.task.primarySessionId);
+    assert.equal(f.lead.getTask(f.task.id).messages.at(-1)?.text, '回复：只发给默认任务');
+    assert.deepEqual(f.lead.getTask(other.id).messages, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('活动任务归档会停止执行并等待进程退出，退出失败时保持未归档', async () => {
+  const runtime = new FakeRuntime(turn => waitForAbort(turn.signal));
+  const open = runtime.openAgent.bind(runtime);
+  let failClose = true;
+  runtime.openAgent = (input, onExit, onSpawn) => {
+    const process = open(input, onExit, onSpawn);
+    return {
+      ...process,
+      close: async () => {
+        if (failClose) {
+          failClose = false;
+          throw new Error('退出尚未确认');
+        }
+        await process.close();
+      },
+    };
+  };
+  const f = await fixture(runtime);
+  try {
+    const task = f.lead.createTask({ title: '执行中的网页任务' });
+    f.lead.sendTaskMessage({ taskId: task.id, text: '开始' });
     await tick();
-    throw new Error('Worker 崩溃');
-  });
-  const f = await fixture(runtime);
-  try {
-    const task = f.lead.createTask({ projectId: f.project.id, title: '等待中失败' });
-    f.lead.sendTaskMessage({ taskId: task.id, text: '开始' });
-    await f.lead.wait(task.primarySessionId);
-    assert.equal(f.lead.getTask(task.id).task.pending.length, 0);
-    assert.throws(() => f.lead.answerTaskRequest({
-      taskId: task.id, sessionId: task.primarySessionId, requestId: request.requestId, answer: { text: '迟到回答' },
-    }), /失效|找不到/);
-    await assert.rejects(peer, /停止|结束|完成/);
-  } finally { await f.close(); }
-});
+    await assert.rejects(f.lead.archiveTask({ taskId: task.id, archived: true }), /退出尚未确认/);
+    assert.equal(f.lead.getTask(task.id).task.archivedAt, null);
+    assert.equal(f.lead.getTask(task.id).runs[0]?.status, 'cancelled');
 
-test('父级取消后迟到的人工请求事件不应重新生成待办', async () => {
-  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '迟到的问题' });
-  let failParent!: (error: Error) => void;
-  let releaseChild!: () => void;
-  let sendLateRequest!: () => void;
-  const parentFailure = new Promise<never>((_, reject) => { failParent = reject; });
-  const childRelease = new Promise<void>(resolve => { releaseChild = resolve; });
-  const runtime = new FakeRuntime(async (turn, open) => {
-    if (open.role === 'specialist') {
-      sendLateRequest = () => turn.onEvent({
-        kind: 'status', text: '迟到的人工请求', exitCode: null,
-        interaction: { requestId: request.requestId, phase: 'requested', request, answer: null, reason: null },
-      });
-      await childRelease;
-      return { text: '子会话结束' };
-    }
-    return Promise.race([
-      turn.onPeerAction({ kind: 'delegate', definitionId: BUILTIN_AGENTS.research, message: '调研' }).then(() => ({ text: '父汇总' })),
-      parentFailure,
-    ]);
-  });
-  const f = await fixture(runtime);
-  try {
-    const task = f.lead.createTask({ projectId: f.project.id, title: '丢弃已取消 run 的迟到事件' });
-    f.lead.sendTaskMessage({ taskId: task.id, text: '开始' });
-    for (let index = 0; index < 30 && !sendLateRequest; index++) await tick();
-    assert.ok(sendLateRequest, '子会话应已启动');
-    failParent(new Error('父级异常'));
-    await f.lead.wait(task.primarySessionId);
-    const child = f.lead.getTask(task.id).task.participants.find(member => member.sessionId !== task.primarySessionId)!;
-    assert.equal(f.lead.getTask(task.id).runs.find(run => run.agentId === child.sessionId)?.status, 'running');
-    assert.equal(f.lead.getTask(task.id).task.pending.length, 0);
-    sendLateRequest();
-    assert.equal(f.lead.getTask(task.id).task.pending.length, 0);
-    assert.ok(!f.lead.getTask(task.id).events.some(event => event.text === '迟到的人工请求'));
-    releaseChild();
-    await f.lead.wait(child.sessionId);
+    const archived = await f.lead.archiveTask({ taskId: task.id, archived: true });
+    assert.ok(archived.archivedAt);
+    assert.ok(runtime.closes.includes(task.primarySessionId));
   } finally {
-    releaseChild?.();
+    failClose = false;
     await f.close();
   }
 });
 
-test('取消后迟到的 SDK 用量仍归因任务且不重复记录业务事件', async () => {
-  let failParent!: (error: Error) => void;
-  let releaseChild!: () => void;
-  let emitUsage!: () => void;
-  const parentFailure = new Promise<never>((_, reject) => { failParent = reject; });
-  const childRelease = new Promise<void>(resolve => { releaseChild = resolve; });
-  const runtime = new FakeRuntime(async (turn, open) => {
-    if (open.role === 'specialist') {
-      emitUsage = () => turn.onEvent({
-        kind: 'status', text: '取消后迟到的用量结算', exitCode: null,
-        usage: { entryId: 'late-usage-cancel', timestamp: '2026-11-08T12:00:00.000Z',
-          provider: 'fixture', model: 'model', input: 5, output: 3, cacheRead: 1, cacheWrite: 0, totalTokens: 9 },
-      });
-      await childRelease;
-      return { text: '已终止' };
-    }
-    return Promise.race([
-      turn.onPeerAction({ kind: 'delegate', definitionId: BUILTIN_AGENTS.research, message: '调研' }).then(() => ({ text: '完成' })),
-      parentFailure,
-    ]);
-  });
+test('仅有待办的归档退出失败时也保持未归档', async () => {
+  const runtime = new FakeRuntime();
+  const open = runtime.openAgent.bind(runtime);
+  let failClose = true;
+  runtime.openAgent = (input, onExit, onSpawn) => {
+    const process = open(input, onExit, onSpawn);
+    return {
+      ...process,
+      close: async () => {
+        if (failClose) {
+          failClose = false;
+          throw new Error('待办任务退出尚未确认');
+        }
+        await process.close();
+      },
+    };
+  };
   const f = await fixture(runtime);
   try {
-    const task = f.lead.createTask({ projectId: f.project.id, title: '取消后的用量保全' });
-    f.lead.sendTaskMessage({ taskId: task.id, text: '开始' });
-    for (let index = 0; index < 30 && !emitUsage; index++) await tick();
-    assert.ok(emitUsage, '子会话应已启动');
-    failParent(new Error('父级异常'));
-    await f.lead.wait(task.primarySessionId);
-    const child = f.lead.getTask(task.id).task.participants.find(member => member.sessionId !== task.primarySessionId)!;
-    assert.equal(f.lead.getTask(task.id).runs.find(run => run.agentId === child.sessionId)?.status, 'running');
-    emitUsage();
-    emitUsage();
-    const detail = f.lead.getTask(task.id);
-    assert.equal(detail.task.usage?.totalTokens, 9);
-    assert.ok(!detail.events.some(event => event.text === '取消后迟到的用量结算'));
-    releaseChild();
-    await f.lead.wait(child.sessionId);
-    assert.equal(f.lead.getTask(task.id).task.usage?.totalTokens, 9);
+    const run = f.store.agents.startTurn(f.task.primarySessionId, '等待人工处理', null);
+    const request = userRequestSchema.parse({
+      requestId: randomUUID(),
+      kind: 'input',
+      prompt: '处理后才可归档',
+    });
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      kind: 'status',
+      text: '等待人工处理',
+      exitCode: null,
+      interaction: { requestId: request.requestId, phase: 'requested', request, answer: null, reason: null },
+    });
+    f.store.agents.finishTurn(f.task.primarySessionId, run.id, 'cancelled', null, '已停止');
+    await f.lead.startAgent(f.task.id, f.task.primarySessionId);
+
+    await assert.rejects(f.lead.archiveTask({ taskId: f.task.id, archived: true }), /待办任务退出尚未确认/);
+    assert.equal(f.lead.getTask(f.task.id).task.archivedAt, null);
+    assert.equal(f.lead.getTask(f.task.id).task.pending.length, 0);
+
+    const archived = await f.lead.archiveTask({ taskId: f.task.id, archived: true });
+    assert.ok(archived.archivedAt);
   } finally {
-    releaseChild?.();
+    failClose = false;
     await f.close();
   }
 });
 
-test('调用权限、委派循环与已停用配置不能绕过宿主', async () => {
-  const runtime = new FakeRuntime(async turn => {
-    await assert.rejects(turn.onPeerAction({ kind: 'delegate', definitionId: BUILTIN_AGENTS.general, message: '循环' }), /循环|自己/);
-    return { text: '已拒绝循环' };
-  });
+test('归档进行中同步拒绝同任务的新消息', async () => {
+  const runtime = new FakeRuntime(turn => waitForAbort(turn.signal));
+  const open = runtime.openAgent.bind(runtime);
+  let closeStarted!: () => void;
+  let releaseClose!: () => void;
+  const closeEntered = new Promise<void>(resolve => { closeStarted = resolve; });
+  const closeGate = new Promise<void>(resolve => { releaseClose = resolve; });
+  runtime.openAgent = (input, onExit, onSpawn) => {
+    const process = open(input, onExit, onSpawn);
+    return {
+      ...process,
+      close: async () => {
+        closeStarted();
+        await closeGate;
+        await process.close();
+      },
+    };
+  };
   const f = await fixture(runtime);
   try {
-    const a = f.lead.createTask({ projectId: f.project.id, title: '验证循环' });
-    f.lead.sendTaskMessage({ taskId: a.id, text: '开始' }); await f.lead.wait(a.primarySessionId);
-    assert.equal(f.lead.getTask(a.id).task.status, 'succeeded');
-    const b = f.lead.createTask({ projectId: f.project.id, title: '隔离' });
-    assert.throws(() => f.lead.addTaskAgent({ taskId: b.id, definitionId: randomUUID() }), /找不到/);
-  } finally { await f.close(); }
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '开始执行' });
+    await until(() => runtime.opens.length === 1);
+    const archiving = f.lead.archiveTask({ taskId: f.task.id, archived: true });
+    await closeEntered;
+
+    assert.throws(
+      () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '归档中不得接受' }),
+      /任务操作正在进行/,
+    );
+
+    releaseClose();
+    await archiving;
+    assert.equal(f.lead.getTask(f.task.id).messages.some(message => message.text === '归档中不得接受'), false);
+  } finally {
+    releaseClose();
+    await f.close();
+  }
 });
 
-test('委派到已停用配置被宿主拒绝且父 Agent 不挂起', async () => {
-  const research = BUILTIN_AGENTS.research;
+test('取消归档保留暂停状态，介入沿用同一会话身份', async () => {
+  let calls = 0;
+  const prompts: string[] = [];
   const runtime = new FakeRuntime(async turn => {
-    await assert.rejects(turn.onPeerAction({ kind: 'delegate', definitionId: research, message: '研究' }), /已停用/);
-    return { text: '已拒绝停用配置' };
+    calls++;
+    prompts.push(turn.text);
+    if (calls === 1) return waitForAbort(turn.signal);
+    return { text: '已按介入要求重新核对' };
   });
   const f = await fixture(runtime);
   try {
-    f.lead.archiveAgentDefinition(research, true);
-    const task = f.lead.createTask({ projectId: f.project.id, title: '停用委派' });
-    f.lead.sendTaskMessage({ taskId: task.id, text: '开始' });
+    const task = f.lead.createTask({ title: '可暂停任务' });
+    f.lead.sendTaskMessage({ taskId: task.id, text: '开始读取' });
+    await tick();
+    await f.lead.pauseTask(task.id);
+    assert.equal(f.lead.getTask(task.id).task.status, 'paused');
+    assert.equal(f.lead.getTask(task.id).runs[0]?.status, 'cancelled');
+
+    const archived = await f.lead.archiveTask({ taskId: task.id, archived: true });
+    assert.ok(archived.archivedAt);
+    const restored = await f.lead.archiveTask({ taskId: task.id, archived: false });
+    assert.equal(restored.paused, true);
+    assert.throws(() => f.lead.sendTaskMessage({ taskId: task.id, text: '绕过暂停' }), /暂停/);
+
+    f.lead.interveneTask({ taskId: task.id, text: '价格单位读取错误，请重查' });
     await f.lead.wait(task.primarySessionId);
     assert.equal(f.lead.getTask(task.id).task.status, 'succeeded');
-    assert.equal(f.runtime.opens.length, 1, '停用配置不应创建子会话，也不应挂起父 Agent');
-  } finally { await f.close(); }
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1]!, /价格单位读取错误/);
+    assert.equal(runtime.opens.length, 2);
+    assert.equal(runtime.opens[1]?.agentId, task.primarySessionId);
+    assert.equal(runtime.opens[1]?.sessionDirectory, runtime.opens[0]?.sessionDirectory);
+  } finally {
+    await f.close();
+  }
 });
 
-test('配置停用后禁止既有会话新执行，保留历史且重新启用后可继续', async () => {
-  const research = BUILTIN_AGENTS.research;
-  const runtime = new FakeRuntime(async (turn, open) => {
-    if (open.role === 'specialist') return { text: `调研：${turn.text}` };
-    await assert.rejects(turn.onPeerAction({ kind: 'delegate', definitionId: research, message: '自动委派' }), /已停用/);
-    return { text: '已拒绝停用配置委派' };
+test('人工请求和方案按任务与会话身份响应，迟到响应不会消费下一轮', async () => {
+  const request = userRequestSchema.parse({
+    requestId: randomUUID(),
+    kind: 'questions',
+    prompt: '补充网页任务范围',
+    questions: [{
+      id: 'scope',
+      prompt: '比较哪些型号？',
+      required: true,
+      options: [{ id: 'known', label: '指定型号' }, { id: 'open', label: '由你筛选' }],
+    }],
+  });
+  const plan = {
+    planId: randomUUID(),
+    revision: 1,
+    change: 'initial' as const,
+    phase: 'proposed' as const,
+    summary: '核对公开价格',
+    details: '读取三个公开页面并整理价格。',
+    reason: '范围已明确',
+    basis: '用户回答',
+  };
+  const runtime = new FakeRuntime(async turn => {
+    if (turn.text.includes('人工请求')) {
+      const result = await turn.onPeerAction({ kind: 'user_input', request });
+      return { text: result.kind === 'user_input' ? '已收到比较范围' : '请求失败' };
+    }
+    const result = await turn.onPeerAction({ kind: 'plan', plan });
+    return { text: result.kind === 'plan' && result.accepted ? '方案已确认' : '方案未确认' };
   });
   const f = await fixture(runtime);
   try {
-    const task = f.lead.createTask({ projectId: f.project.id, title: '停用时保持历史快照' });
-    const added = f.lead.addTaskAgent({ taskId: task.id, definitionId: research });
-    const sessionId = added.participants.find(participant => participant.definitionId === research)!.sessionId;
-    f.lead.sendTaskMessage({ taskId: task.id, sessionId, text: '原有工作' });
-    await f.lead.wait(sessionId);
-    const history = f.lead.getTask(task.id).runs.length;
+    const task = f.lead.createTask({ title: '需要人工确认的任务' });
+    const other = f.lead.createTask({ title: '另一任务' });
+    f.lead.sendTaskMessage({ taskId: task.id, text: '触发人工请求' });
+    await until(() => f.lead.getTask(task.id).task.pending.length > 0);
+    const pending = f.lead.getTask(task.id).task.pending[0]!;
+    assert.equal(pending.request?.requestId, request.requestId);
+    assert.throws(() => f.lead.answerTaskRequest({
+      taskId: task.id,
+      sessionId: task.primarySessionId,
+      requestId: request.requestId,
+      answer: { answers: [] },
+    }), /至少/);
+    assert.equal(f.lead.getTask(task.id).task.pending.length, 1);
+    assert.throws(() => f.lead.answerTaskRequest({
+      taskId: other.id,
+      sessionId: task.primarySessionId,
+      requestId: request.requestId,
+      answer: { answers: [{ questionId: 'scope', optionId: 'known' }] },
+    }), /参与会话|找不到/);
 
-    f.lead.archiveAgentDefinition(research, true);
-    assert.throws(() => f.lead.sendTaskMessage({ taskId: task.id, sessionId, text: '停用后新工作' }), /已停用/);
-    assert.equal(f.lead.getTask(task.id).runs.length, history);
-    f.lead.sendTaskMessage({ taskId: task.id, text: '尝试自动委派' });
+    f.lead.answerTaskRequest({
+      taskId: task.id,
+      sessionId: task.primarySessionId,
+      requestId: request.requestId,
+      answer: { answers: [{ questionId: 'scope', optionId: 'known' }] },
+    });
     await f.lead.wait(task.primarySessionId);
-    assert.equal(f.lead.getTask(task.id).messages.at(-1)?.text, '已拒绝停用配置委派');
-    assert.equal(f.lead.getTask(task.id).task.participants.length, 2);
-    assert.ok(f.lead.getTask(task.id).messages.some(message => message.text === '调研：原有工作'));
+    assert.equal(f.lead.getTask(task.id).messages.at(-1)?.text, '已收到比较范围');
+    assert.throws(() => f.lead.answerTaskRequest({
+      taskId: task.id,
+      sessionId: task.primarySessionId,
+      requestId: request.requestId,
+      answer: { answers: [{ questionId: 'scope', optionId: 'known' }] },
+    }), /请求/);
 
-    f.lead.archiveAgentDefinition(research, false);
-    f.lead.sendTaskMessage({ taskId: task.id, sessionId, text: '恢复后继续' });
-    await f.lead.wait(sessionId);
-    assert.equal(f.lead.getTask(task.id).messages.at(-1)?.text, '调研：恢复后继续');
-    assert.equal(f.lead.getTask(task.id).task.participants.length, 2);
-  } finally { await f.close(); }
+    f.lead.sendTaskMessage({ taskId: task.id, text: '触发方案' });
+    await until(() => f.lead.getTask(task.id).task.pending.length > 0);
+    assert.throws(() => f.lead.answerTaskPlan({
+      taskId: task.id,
+      sessionId: task.primarySessionId,
+      planId: plan.planId,
+      revision: 2,
+      accepted: true,
+    }), /方案/);
+    f.lead.answerTaskPlan({
+      taskId: task.id,
+      sessionId: task.primarySessionId,
+      planId: plan.planId,
+      revision: 1,
+      accepted: true,
+    });
+    await f.lead.wait(task.primarySessionId);
+    assert.equal(f.lead.getTask(task.id).messages.at(-1)?.text, '方案已确认');
+    assert.equal(f.lead.getTask(task.id).task.pending.length, 0);
+  } finally {
+    await f.close();
+  }
 });
 
-test('启动从已登记SDK会话回填真实usage，不打开模型、不重复累计', async () => {
+test('取消人工等待会失效旧请求，迟到事件被丢弃但用量快照仍保留', async () => {
+  const request = userRequestSchema.parse({
+    requestId: randomUUID(),
+    kind: 'input',
+    prompt: '补充页面范围',
+  });
+  const runtime = new FakeRuntime(async turn => {
+    turn.signal.addEventListener('abort', () => {
+      turn.onEvent({
+        kind: 'status',
+        text: '迟到用量',
+        exitCode: null,
+        usage: {
+          entryId: 'cancelled-turn-usage',
+          timestamp: '2026-11-11T08:00:00.000Z',
+          provider: 'fixture',
+          model: 'model',
+          input: 3,
+          output: 2,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 5,
+        },
+      });
+      turn.onEvent({ kind: 'message', text: '迟到事件不得落库', exitCode: null });
+    }, { once: true });
+    await turn.onPeerAction({ kind: 'user_input', request });
+    return { text: '不应发生' };
+  });
+  const f = await fixture(runtime);
+  try {
+    const task = f.lead.createTask({ title: '等待后取消' });
+    f.lead.sendTaskMessage({ taskId: task.id, text: '开始' });
+    await until(() => f.lead.getTask(task.id).task.pending.length > 0);
+    await f.lead.cancelTask(task.id);
+    assert.equal(f.lead.getTask(task.id).runs[0]?.status, 'cancelled');
+    assert.equal(f.lead.getTask(task.id).task.pending.length, 0);
+    assert.equal(f.lead.getTask(task.id).task.usage?.totalTokens, 5);
+    assert.equal(f.lead.getTask(task.id).events.some(event => event.text === '迟到事件不得落库'), false);
+    assert.ok(f.lead.getTask(task.id).events.some(event => event.interaction?.phase === 'cancelled'));
+    assert.throws(() => f.lead.answerTaskRequest({
+      taskId: task.id,
+      sessionId: task.primarySessionId,
+      requestId: request.requestId,
+      answer: { text: '迟到回答' },
+    }), /请求/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('取消活动浏览器执行时保留 started 与 finished(cancelled) 终态事件', async () => {
+  const executionId = randomUUID();
+  const runtime = new FakeRuntime(async (turn, agent) => {
+    turn.onEvent({
+      kind: 'status',
+      text: '浏览器执行已开始',
+      exitCode: null,
+      browser: {
+        executionId,
+        workerId: agent.agentId,
+        session: 'cancel-evidence',
+        phase: 'started',
+        outcome: null,
+        screenshots: [],
+        truncated: false,
+      },
+    });
+    turn.signal.addEventListener('abort', () => {
+      turn.onEvent({
+        kind: 'status',
+        text: '浏览器执行已取消',
+        exitCode: null,
+        browser: {
+          executionId,
+          workerId: agent.agentId,
+          session: 'cancel-evidence',
+          phase: 'finished',
+          outcome: 'cancelled',
+          screenshots: [],
+          truncated: false,
+        },
+      });
+    }, { once: true });
+    return waitForAbort(turn.signal);
+  });
+  const f = await fixture(runtime);
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '开始取消证据任务' });
+    await until(() => f.lead.getTask(f.task.id).events.some(event => event.browser?.phase === 'started'));
+    await f.lead.cancelTask(f.task.id);
+
+    const events = f.lead.getTask(f.task.id).events.filter(event => event.browser?.executionId === executionId);
+    assert.deepEqual(events.map(event => [event.browser?.phase, event.browser?.outcome]), [
+      ['started', null],
+      ['finished', 'cancelled'],
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('删除活动任务先停止并退出进程，用量历史快照继续可用', async () => {
+  let emitLate = () => {};
+  const runtime = new FakeRuntime(async turn => {
+    turn.onEvent({
+      kind: 'status',
+      text: '开始',
+      exitCode: null,
+      usage: {
+        entryId: 'delete-task-usage',
+        timestamp: '2026-11-11T08:00:00.000Z',
+        provider: 'fixture',
+        model: 'model',
+        input: 4,
+        output: 3,
+        cacheRead: 1,
+        cacheWrite: 0,
+        totalTokens: 7,
+      },
+    });
+    emitLate = () => turn.onEvent({ kind: 'message', text: '删除后的迟到事件', exitCode: null });
+    return waitForAbort(turn.signal);
+  });
+  const f = await fixture(runtime);
+  try {
+    const task = f.lead.createTask({ title: '删除活动任务' });
+    f.lead.sendTaskMessage({ taskId: task.id, text: '开始' });
+    await until(() => f.lead.getTask(task.id).task.usage?.totalTokens === 7);
+    await f.lead.deleteTask(task.id);
+    assert.ok(runtime.closes.includes(task.primarySessionId));
+    assert.throws(() => f.lead.getTask(task.id), /找不到/);
+    emitLate();
+    await delay(20);
+    const usage = f.store.workspace.usage();
+    assert.equal(usage.entries, 1);
+    assert.equal(usage.totals.totalTokens, 7);
+    assert.equal(usage.byTask[0]?.available, false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('截图只读取当前任务登记的普通 PNG，拒绝跨任务、逃逸、伪造与超限文件', async () => {
+  const f = await fixture();
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+  const workspace = join(f.root, 'data', 'browser-tasks', f.task.primarySessionId);
+  await mkdir(workspace, { recursive: true });
+  try {
+    await writeFile(join(workspace, 'shot.png'), png);
+    const run = f.store.agents.startTurn(f.task.primarySessionId, '截图', null);
+    const event = {
+      kind: 'change' as const,
+      text: '浏览器完成',
+      exitCode: 0,
+      browser: {
+        executionId: randomUUID(),
+        workerId: f.task.primarySessionId,
+        session: 'acceptance',
+        phase: 'finished' as const,
+        outcome: 'completed' as const,
+        screenshots: ['shot.png'],
+        truncated: false,
+      },
+    };
+    f.store.agents.event(f.task.primarySessionId, run.id, event);
+    f.store.agents.finishTurn(f.task.primarySessionId, run.id, 'succeeded', '完成', null);
+    const eventId = f.store.agents.events([f.task.primarySessionId])[0]!.id;
+    const base = { taskId: f.task.id, sessionId: f.task.primarySessionId, eventId };
+    assert.match(await f.lead.taskScreenshot({ ...base, path: 'shot.png' }), /^data:image\/png;base64,/);
+
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      ...event,
+      browser: { ...event.browser, phase: 'started', outcome: null, screenshots: [] },
+    });
+    const startedId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
+    await assert.rejects(
+      f.lead.taskScreenshot({ ...base, eventId: startedId, path: 'shot.png' }),
+      /完成|结束/,
+    );
+
+    for (const path of ['missing.png', '../outside.png', '/tmp/outside.png']) {
+      await assert.rejects(f.lead.taskScreenshot({ ...base, path }), /截图|路径/);
+    }
+
+    const other = f.lead.createTask({ title: '截图隔离任务' });
+    await assert.rejects(f.lead.taskScreenshot({
+      taskId: other.id,
+      sessionId: other.primarySessionId,
+      eventId,
+      path: 'shot.png',
+    }), /截图|任务/);
+
+    await writeFile(join(workspace, 'bad.png'), 'not a png');
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      ...event,
+      browser: { ...event.browser, screenshots: ['bad.png'] },
+    });
+    const badId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
+    await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: badId, path: 'bad.png' }), /PNG/);
+
+    const outside = join(f.root, 'outside.png');
+    await writeFile(outside, png);
+    await symlink(outside, join(workspace, 'link.png'));
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      ...event,
+      browser: { ...event.browser, screenshots: ['link.png'] },
+    });
+    const linkId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
+    await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: linkId, path: 'link.png' }), /路径|工作区/);
+
+    await writeFile(join(workspace, 'large.png'), Buffer.alloc(10 * 1024 * 1024 + 1, 1));
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      ...event,
+      browser: { ...event.browser, screenshots: ['large.png'] },
+    });
+    const largeId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
+    await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: largeId, path: 'large.png' }), /10|大小|超限/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('重启后持久化人工请求保持可见，明确回答后才恢复同一任务', async () => {
+  const f = await fixture();
+  const request = userRequestSchema.parse({
+    requestId: randomUUID(),
+    kind: 'input',
+    prompt: '恢复后补充范围',
+  });
+  const run = f.store.agents.startTurn(f.task.primarySessionId, '原请求', null);
+  f.store.agents.event(f.task.primarySessionId, run.id, {
+    kind: 'status',
+    text: '等待人工',
+    exitCode: null,
+    interaction: { requestId: request.requestId, phase: 'requested', request, answer: null, reason: null },
+  });
+  const seen: string[] = [];
+  const runtime = new FakeRuntime(async turn => {
+    seen.push(turn.text);
+    return { text: '恢复任务完成' };
+  });
+  const recovered = new Workbench({
+    store: f.store,
+    agent: runtime,
+    directory: join(f.root, 'data'),
+    settings,
+  });
+  try {
+    await recovered.recover();
+    assert.equal(recovered.getTask(f.task.id).task.pending[0]?.request?.requestId, request.requestId);
+    recovered.answerTaskRequest({
+      taskId: f.task.id,
+      sessionId: f.task.primarySessionId,
+      requestId: request.requestId,
+      answer: { text: '只读公开页面' },
+    });
+    await recovered.wait(f.task.primarySessionId);
+    assert.equal(recovered.getTask(f.task.id).task.pending.length, 0);
+    assert.equal(recovered.getTask(f.task.id).messages.at(-1)?.text, '恢复任务完成');
+    assert.match(seen[0]!, /恢复后继续此前中断的人工请求/);
+    assert.match(seen[0]!, /只读公开页面/);
+  } finally {
+    await recovered.shutdown();
+    await f.close();
+  }
+});
+
+test('恢复历史 SDK 会话用量，重复恢复不重复累计且不打开模型', async () => {
   const f = await fixture();
   try {
-    const task = f.lead.createTask({ projectId: f.project.id, title: '旧会话用量' });
-    const directory = join(f.root, 'data', 'agents', task.primarySessionId, 'sessions');
-    await mkdir(directory, { recursive: true });
-    const saved = SessionManager.create(f.repo, directory, { id: task.primarySessionId });
-    saved.appendMessage(fauxAssistantMessage('历史汇报'));
-    const record = f.store.agents.get(f.project.id, task.primarySessionId);
+    const sessionDirectory = join(f.root, 'data', 'sessions', f.task.primarySessionId);
+    const cwd = join(f.root, 'data', 'browser-tasks', f.task.primarySessionId);
+    await mkdir(cwd, { recursive: true });
+    const saved = SessionManager.create(cwd, sessionDirectory, { id: f.task.primarySessionId });
+    saved.appendMessage(fauxAssistantMessage('历史回复'));
+    const record = f.store.agents.get(f.task.primarySessionId);
     f.store.agents.save({ ...record, sessionFile: saved.getSessionFile()! });
     await f.lead.recover();
-    const first = f.store.workspace.usage({ taskId: task.id });
+    const first = f.store.workspace.usage({ taskId: f.task.id });
     assert.equal(first.entries, 1);
     await f.lead.recover();
-    assert.deepEqual(f.store.workspace.usage({ taskId: task.id }), first);
+    assert.deepEqual(f.store.workspace.usage({ taskId: f.task.id }), first);
     assert.equal(f.runtime.opens.length, 0);
-    assert.ok(f.lead.getTask(task.id).task.usage);
-  } finally { await f.close(); }
+    assert.ok(f.lead.getTask(f.task.id).task.usage);
+  } finally {
+    await f.close();
+  }
 });

@@ -21,9 +21,6 @@ export const participantStatusLabels: Record<ParticipantView['status'], string> 
   interrupted: '已中断',
 };
 
-export const roleLabels = { general: '通用 Agent', manager: 'Manager', specialist: '领域 Agent' } as const;
-export const toolLabels = { repository: '仓库', browser: '浏览器', delegate: '委派' } as const;
-
 export const formatTime = (at: string | null | undefined) => at
   ? new Date(at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
   : '';

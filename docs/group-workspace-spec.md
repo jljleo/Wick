@@ -1,51 +1,125 @@
 # 任务工作区协议（当前有效）
 
-> 产品呈现由 [DESIGN](../DESIGN.md) 负责；稳定需求及验收由 [requirements](requirements.md) 负责；架构与当前实现由 [architecture](architecture.md) 负责；阶段状态由 [todo](../tasks/todo.md) 负责。本文件只维护身份、执行、交互与安全协议。多 Agent 方向参见 [ADR-0006](adr/0006-unified-task-space.md)，当前任务空间优先导航见 [ADR-0007](adr/0007-task-space-first-navigation.md)；已替代的首页方案保存在 [ADR-0003](adr/0003-direction-a-with-c-home-styling.md) / [ADR-0004](adr/0004-direction-b-live-operations.md)。
+> 产品呈现由 [DESIGN](../DESIGN.md) 负责，稳定要求由 [requirements](requirements.md) 负责，当前模块由 [architecture](architecture.md) 负责，状态与证据只维护在 [todo](../tasks/todo.md) 和 [validation](validation.md)。本文维护当前 Task、Session、Run、人工交互和浏览器安全协议。
 
-## 对象与入口
+## 产品身份
 
-1. 左侧任务导航直接提供新建任务、搜索、项目/状态筛选、当前/活跃/历史 Task 与切换；Task Space 以 taskId 为唯一导航身份，不经过独立「全部工作」页。Agent 管理保留独立入口，设置与用量是次级入口。
-2. 一个 Task 承载任务级对话、计划、审批、成果和历史。一个 Task 的卡片按参与 Agent 实例呈现，而非按 Task 或 Agent Definition 呈现。
-3. Agent Definition 可跨任务复用；参与者持有加入时的配置快照。**目标**允许同任务、同 Definition 的多个独立实例，独立 Pi Session 与 Browser Session。**当前存储**仍对同任务相同 Definition 复用参与会话；正式多实例和有界并发须经过存储/调度迁移与验证。
-4. 任务空间卡片可排序、调整宽度和聚焦；布局操作不调用 Agent 工具。Dockview 只组织聚焦后的浏览器、事件和 Inspector。
-5. 新建任务维持项目、模型、Thinking、自然语言输入和「创建并发送」。成功进入新 Task Space；重试/重连/继续不得生成新 Task 或丢失原身份。
-6. 启动与 Task 恢复顺序为当前有效 Task → 上次有效 Task → 最近更新 Task → 空状态。只恢复导航选中状态，不得自动启动、恢复或重试 Agent；删除或不可访问 Task 时安全回退。
+当前产品是**可监督的 Browser Agent 工作台**：
 
-## 群聊、草稿与操作
+`创建任务 → Browser Agent 执行 → 用户监督与介入 → 完成或继续 → 归档/取消归档/删除`
 
-- 普通消息默认发送当前 Task 的通用参与会话；定向仅能指定此 Task 的参与者。宿主必须校验 projectId、taskId、sessionId 和 Definition/工具关系；跨任务、过期或未知身份必须拒绝。
-- 任务、目标 Agent 与人工 Request 草稿分别保存。刷新、轮询、切换、返回、失败和迟到响应不得清空用户的新输入或抢焦点。
-- 创建、发送、响应或任何可能产生副作用的操作若结果未知，**不自动重试**。先核对宿主状态，继续使用相同身份；任务繁忙或执行中不绕过门禁。
-- 任务级 Composer、待办、消息和成果在 Task Space 可访问；旧详情可保留完整历史/截图的次级入口，但不能成为处理审批的唯一入口。
-- 打开卡片、查看记录或切换 Task 不得自动发起新的执行。暂停、停止、取消、介入、退出和删除的含义分别显示。
+一个 Task 在创建事务中固定生成：
 
-## Agent 配置、协作和执行
+```text
+Task
+└─ Browser Agent Participant
+   └─ Pi Session
+      └─ Run (Agent Turn)
+```
 
-- 简单任务默认由通用 Pi Agent 执行。仅在独立职责、上下文隔离或审阅获益时增加 Manager / 领域 Agent；不强制固定多 Agent 流水线。
-- Manager 按配置默认不装配 `browser_exec`。工具和 skills 由宿主按配置快照显式装配；skills 只从允许目录按 ID 加载，不能由模型提交任意路径、安装程序或权限。
-- `request_agent` 只能调度当前宿主批准的本任务配置；循环、深度和次数有界。父等待子结果、子失败/取消、父取消/恢复均遵守参与身份及真实状态迁移。
-- **当前**：全局一个实际执行任务，同 Task 受控串行委派；全部等待人工时可让另一个任务执行。**后续目标**：同任务多个 Agent 实例上的有界并发，需独立 Worker Owner/Lease/配额，不能直接删除旧门禁。
-- Browser Agent 是拥有 Browser Tools 的 Pi Agent 实例；Browser Use CLI 负责实际浏览器操作，不另引入第二套必须的 LLM Runtime。
+- Task ID 是用户导航身份。
+- Session ID 是消息、事件、审批、截图和运行归属身份。
+- Run ID 对应一次 Agent Turn，用于执行历史和用量关联。
+- 当前没有项目、目录、Agent Definition、模板、角色选择、添加 Agent、Manager 或委派。
+- Task Space 仍复用参与者卡片容器和按 `sessionId` 定向消息的数据路径，但 schema v8 与公开创建入口只产生一个 Browser Agent 参与者。
 
-## 人工请求、澄清与方案
+## 入口与导航
 
-1. 每项待办绑定 taskId、发起 sessionId 及 RequestId，或 PlanId + revision。一个任务可有多个待办，过期、跨任务或重复响应不能消费其他请求。
-2. `confirmation`、`choice`、`input`、`questions` 与方案审批是不同的协议；普通聊天或推荐选项不等于授权。
-3. `questions` 每次 1～3 题。每题有稳定 questionId、prompt、required，可附 description/placeholder；options 为空或 2～5 个唯一值，至多一个推荐且说明理由。推荐不预选，不从自然语言聊天猜表单。
-4. 问题在上、可选答案逐行、末尾无编号「或自行填写答案」；选择与自填互斥，不自动提交。按 Agent 提供的顺序显示，支持部分回答；每题文字最多 4000 字符。全空、无效 optionId 或错误 requestId 拒绝并保留待办。
-5. 已明确的信息不重复追问；允许多轮持续澄清和有界推理。已提交回答后若任务仍真实执行，显示真实继续状态；下一轮待办原位接续。关闭/稍后处理不得丢已成功回答的上下文。
-6. 方案有 PlanId、revision、变更原因及依据。目标、范围、风险或关键做法变化，以及敏感操作，先得到新确认；可逆小调整可记录后继续。
-7. 暂停必须等待真实 Agent/Browser 执行停止后才允许介入；复杂修改走方案确认。普通群聊不能绕过暂停、审批或执行权限。
+1. 左侧导航直接提供新建任务、搜索、状态筛选、当前/活跃/历史 Task 与已归档入口；用量和设置是次级入口。没有项目选择、项目筛选或 Agent 管理。
+2. 打开应用进入当前有效 Task Space。恢复顺序为当前有效 Task → 上次有效 Task → 最近更新 Task → 空状态。
+3. 启动、重载、查看、搜索、筛选和切换只恢复导航，不调用 create/send/pause/intervene，不自动启动或恢复 Agent。
+4. 新建任务只需网页目标、可选模型和 Thinking。创建成功进入对应 `taskId`；首次执行授权取消时不得留下 Task、Session、Message 或文件副作用。
+5. 归档 Task 可通过显式「已归档」筛选访问。取消归档后不自动成为执行目标。
 
-## 浏览器证据、数据与删除
+## 创建、发送与恢复
 
-- `browser_exec` 可执行拥有当前 OS 用户权限的 Python，**不是沙箱**。独立 Chromium Profile 与最小环境不是文件/网络隔离；Renderer 不接收任意 CDP/本地执行权。
-- 真实静态截图来自已登记的 browser finished 事件，严格绑定项目/任务/session/事件及引用。拒绝绝对路径、路径逃逸、软链接和未登记文件；单张 PNG 不超过 10MiB。查看截图和日志不触发后续执行。
-- 当前没有独立多浏览器实时画面和人工 Browser 接管协议；后续多 Session CDP 预览需独立订阅身份、限速、停流、控制权 Lease 和故障隔离，不能以静态图片模拟直播。
-- 任务删除须在相关执行/进程全部退出后确认；清理目标任务业务记录和无效草稿，保留其他任务、项目源码、磁盘执行历史以及已发生用量统计。
-- 用量取自已持久化 SDK entry，以 sessionId + entryId 去重，失败/取消也结算，恢复幂等补齐。按日期/项目/任务/配置/模型归因，缺失明确标记，费用不是供应商账单。
-- 原 v5→v6 数据迁移与既有 session/JSONL/截图路径兼容条款沿 [历史迁移设计](workspace-refactor.md#存储与恢复) 及 [数据字典](data-dictionary.md) 继续有效；后续多实例升级须再设计迁移版本。
+- `createTask` 只接受标题和可选模型；严格拒绝项目、目录、Definition、tool allowlist、执行路径等额外字段。
+- 创建时原子生成 Task、Browser Agent Session 和 Participant。模型与 Thinking 写入 Browser Agent 创建快照；没有显式模型时使用宿主全局选择。
+- 首个消息发送前必须完成本地执行权限披露；取消披露不产生任务。
+- 创建或发送结果未知时不自动重试或重建。Renderer 保留输入并先重读任务记录；普通发送与介入的重试若复用原操作，必须复用同一 `requestId`，宿主据此返回已有 Run 或拒绝文本冲突。新 `requestId` 表示新的用户操作，不能在未确认前自动提交。
+- 普通消息发送到当前 Task 的唯一 Browser Agent Session。若请求包含不属于该 Task 的 `sessionId`，宿主拒绝。
+- 重新打开应用可恢复已持久化的消息与会话，但不会自动执行。追加新消息必须由用户明确发送。
+- 不同 Task 使用独立 Session、JSONL、Browser 工作区和 Profile。历史上下文不跨 Task 混用。
 
-## 验证与边界
+## Browser Agent 权限
 
-覆盖相同 Definition 多卡片显示、任务与 Session 隔离、旧数据/请求恢复、暂停/取消、审批错误、创建发送未知结果、截图归属与删除，及 1500×960 / 1024×720 真 Electron 窗口。具体门槛见 [REQ-003～028](requirements.md)、[测试规范](standards/testing.md)；证据只记录在 [validation](validation.md)，当前完成只记录在 [todo](../tasks/todo.md)。
+Browser Agent 是固定的 Pi Agent Session，工具集合由宿主写死：
+
+- `browser_exec`：执行浏览器工作；
+- `submit_plan`：提交需要明确确认的方案；
+- `request_user_input`：创建结构化人工问题/确认；
+- `load_skill`：按宿主提供的静态 skill ID 加载内容。
+
+不得装配 repository、shell 专用工具、直接文件/进程 API 或 `request_agent`/delegate 工具。`browser_exec` 本身运行完整 Python，拥有当前 OS 用户权限；skill 文本、用户消息、网页内容和 workspace 契约不能扩大这个已披露的执行边界、增加工具或转发凭证。
+
+`browser_exec` 的每个请求仍受严格 schema、路径与输出上限约束。模型不能提供 Worker ID、Execution ID、工作目录、Profile、Python 可执行文件、环境变量或 shell 参数；宿主生成执行身份并按 Session 路由 Browser Worker。
+
+## 人工请求、方案与暂停
+
+1. 每条人工请求绑定 `taskId`、发起 `sessionId` 和稳定 `requestId`；方案绑定 `planId + revision`。跨 Task、过期、已取消或重复响应不得消费其他请求。
+2. `confirmation`、`choice`、`input`、`questions` 和方案审批是不同协议。普通聊天或推荐选项不等于敏感操作授权。
+3. `questions` 每次 1～3 题。每题有稳定 question ID、prompt、required，可选 description、placeholder 和 0 或 2～5 个唯一选项；最多一个推荐项且推荐必须说明理由。推荐不预选，也不从自然语言中猜测表单答案。
+4. 问答支持部分回答；全空、未知 option、错误 request ID 或非法身份应拒绝并保留待办。已答上下文不能因轮询、切换或重开丢失。
+5. 方案有 `planId`、`revision`、变化类型、理由和依据。目标、范围、风险或关键做法变化，以及新敏感操作，需要新确认；旧 revision 的确认不能放行新方案。
+6. 暂停必须等待当前真实执行停止后才可介入。介入消息由用户明确发送，形成新的 Run；界面不能把「收到暂停请求」当作「进程已经停止」。
+
+## 真实状态与生命周期
+
+- 运行、等待人工、暂停、停止中、失败、取消和完成都来自宿主持久化状态与真实进程事件。Renderer 不自行推导执行事实。
+- 取消当前执行会取消 live Run、持久化待办和关联子进程；迟到事件只能作用于原 Run，不能进入后续 Turn。
+- 退出进程与取消执行是相关但不同的用户动作；关闭任务详情不会取消执行。
+- 全局忙碌状态由 Workbench 维护。另一 Task 正在执行时，新建/发送不能绕过门禁。
+- `completed` 只表示 Browser Worker 进程成功，不代表网页业务目标已被独立验证。
+
+## 归档、取消归档与删除
+
+### 归档
+
+归档表示任务退出普通关注列表，不删除消息、事件、截图、Session 或已发生用量。
+
+- 没有活动执行且没有待办：直接归档。
+- 正在执行、停止中或存在人工待办：显示「停止并归档此任务？」确认。确认后取消 live Run 与待办，等待关联进程停止，停止成功后才写 `archivedAt`。
+- 停止失败时任务保持未归档并显示可操作错误；不能出现后台仍执行但界面显示已归档。
+- 归档操作幂等。响应未知时 Renderer 先重读 Task，确认已归档则视为成功，不自动重复停止或归档。
+- 归档 Task 禁止发送、回答、审批和介入。
+
+### 取消归档
+
+- 只清除 `archivedAt`，保留消息、Event、截图、用量和原暂停状态。
+- 不启动进程、不恢复执行、不重放旧消息或旧审批。
+- 用户检查上下文后可明确发送新消息；Agent 如需信息必须创建新的请求。
+
+### 删除
+
+- 永久删除始终需要确认。活动任务或存在待办时使用「停止并删除此任务？」。
+- 宿主先取消执行与待办，等待关联进程退出；停止未确认时不得删除。
+- 删除成功后清理目标 Task、Participant、Session、Message、Turn、Event、截图引用和导航/草稿状态。
+- 其他 Task、模型设置、供应商配置与认证状态不受影响；已发生用量快照保留。
+- 迟到响应不得复活已删除 Task，也不能把旧截图或旧 Event 归入新 Task。
+
+## 静态截图与 Browser 安全
+
+- 静态截图只能来自已登记的 Browser finished 事件，并严格绑定 `taskId + sessionId + runId/eventId + path`。
+- 宿主拒绝绝对路径、路径逃逸、软链接、未登记文件、非 PNG 文件和超过大小上限的截图。
+- Renderer 只通过窄 IPC 请求一个已登记截图；读取截图、查看日志或打开聚焦面板都不触发后续执行。
+- Python Browser Worker 拥有当前 OS 用户权限，不是沙箱。独立 Chromium Profile 不连接用户常用 Chrome，也不转发模型供应商凭证。
+- 当前不支持实时 CDP 预览和人工浏览器接管；界面必须明确显示「实时画面尚未接入」。
+
+## 用量与独立配置
+
+- 用量从已持久化 SDK assistant entry 记录，按 `sessionId + entryId` 去重；失败、取消和恢复补录都按真实 entry 结算。
+- 查询支持按 Task、provider、model、时间和时区过滤；页面按 Task、Agent 和模型展示，缺失来源明确标记，费用不冒充供应商账单。
+- 删除 Task 后 `usage_records` 保留 `taskId`、任务标题快照、Browser Agent 名称、模型和 token 数据，并可显示任务已不可用。
+- `data/pi/settings.json`、`data/pi/auth.json`、模型、Thinking、供应商与认证状态独立于 `tasks.sqlite`。重建开发任务库不得删除这些文件。
+
+## 当前边界
+
+当前不存在：
+
+- 项目和任务分组；未来若需要，只能增加不参与 Task/Session/Run 身份的可选关联，另立需求和迁移；
+- Agent Definition、用户模板、Agent 管理、领域 Agent、Manager 或自动委派；
+- 同 Task 多 Browser Session、有界并发、实时 Browser Frame、人工 Control Lease；
+- Computer Use、Docker、远程 worker、插件市场或在线安装 skill；
+- 旧项目 schema 或旧任务迁移。当前全新库为 schema v8，非空旧库会被拒绝并保留原文件。
+
+未来增加多 Agent 或并发时，必须新增规格、迁移、资源所有权、权限和验证，不能把当前固定单 Session 说成不可扩展，也不能把预留卡片容器说成已经支持。

@@ -91,7 +91,7 @@ test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', 
     await until(() => session.harness.ready);
     assert.equal(session.harness.paths.userData, profile);
     assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'goallead://app/index.html');
-    assert.equal(existsSync(join(profile, 'data', 'goallead.sqlite')), true);
+    assert.equal(existsSync(join(profile, 'data', 'tasks.sqlite')), true);
     const logFile = join(profile, 'logs', 'main.log');
     assert.equal(existsSync(logFile), true);
     const logs = (await readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));

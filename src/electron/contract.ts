@@ -1,33 +1,30 @@
 import type { AgentState, AgentModelSettings, PiModelSelection } from '../pi-contract.ts';
 import type { UserAnswer } from '../domain.ts';
-import type { AgentDefinition, AgentDefinitionInput, TaskDetail, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot } from '../workspace-contract.ts';
+import type {
+  TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
+} from '../workspace-contract.ts';
 
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledrejection';
 
-export type ProjectSummary = { id: string; name: string; path: string; createdAt: string; busy: boolean };
 export interface GoalLeadApi {
-  getProjects(): Promise<ProjectSummary[]>;
   getWorkspace(): Promise<WorkspaceSnapshot>;
   getTask(input: { taskId: string }): Promise<TaskDetail>;
-  createTask(input: { projectId: string; title: string; model?: PiModelSelection }): Promise<TaskSummary>;
-  addTaskAgent(input: { taskId: string; definitionId: string }): Promise<TaskSummary>;
-  sendTaskMessage(input: { taskId: string; sessionId?: string; text: string }): Promise<{ runId: string }>;
+  createTask(input: { title: string; model?: PiModelSelection }): Promise<TaskSummary>;
+  renameTask(input: { taskId: string; title: string }): Promise<TaskSummary>;
+  archiveTask(input: { taskId: string; archived: boolean }): Promise<TaskSummary>;
+  sendTaskMessage(input: { taskId: string; sessionId?: string; text: string; requestId: string }): Promise<{ runId: string }>;
+  getTaskSubmission(input: TaskSubmissionCheck): Promise<TaskSubmission>;
   pauseTask(input: { taskId: string }): Promise<TaskSummary>;
   cancelTask(input: { taskId: string }): Promise<TaskSummary>;
   exitTask(input: { taskId: string }): Promise<void>;
   deleteTask(input: { taskId: string }): Promise<void>;
-  interveneTask(input: { taskId: string; sessionId?: string; text: string }): Promise<{ runId: string }>;
+  interveneTask(input: { taskId: string; sessionId?: string; text: string; requestId: string }): Promise<{ runId: string }>;
   respondToTaskRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }): Promise<void>;
   respondToTaskPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }): Promise<void>;
   getTaskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }): Promise<string>;
   getUsage(input?: UsageFilter): Promise<UsageSummary>;
   reportRendererEvent(input: { event: RendererDiagnosticEvent; errorName?: string }): Promise<void>;
-  saveAgentDefinition(input: AgentDefinitionInput & { id?: string }): Promise<AgentDefinition>;
-  archiveAgentDefinition(input: { id: string; archived: boolean }): Promise<void>;
-  chooseProjectDirectory(): Promise<{ selectionId: string; path: string } | null>;
-  addProject(input: { selectionId: string; name?: string }): Promise<ProjectSummary>;
-  deleteProject(input: { id: string }): Promise<void>;
   getAgentState(): Promise<AgentState>;
   selectModel(input: AgentModelSettings): Promise<AgentState>;
   refreshProviders(): Promise<AgentState>;

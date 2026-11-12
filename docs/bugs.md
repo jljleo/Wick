@@ -1,15 +1,28 @@
 # 缺陷台账
 
-更新于 2026-11-11。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
+更新于 2026-11-12。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
 
 ## 未关闭条目
 
-无。
+当前无未关闭条目。
 
 ## 已关闭条目（本轮）
 
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
+| [BUG-0129](#bug-0129) | P1 | 已关闭（TDD、集成回归与独立审阅） | 取消无响应使归档、删除与退出无法进入有界进程关闭 |
+| [BUG-0130](#bug-0130) | P2 | 已关闭（UI 回归与真实 Electron 复核） | 首次读取失败后成功重试仍禁用发送与任务操作 |
+| [BUG-0131](#bug-0131) | P2 | 已关闭（UI 回归与真实 Electron 复核） | 任务执行结束后未知介入事务失去核对入口 |
+| [BUG-0119](#bug-0119) | P1 | 已关闭（TDD 与 IPC 回归） | 首次发送先调用 IPC，后建立持久事务 |
+| [BUG-0120](#bug-0120) | P1 | 已关闭（TDD 与 IPC 回归） | 发送/介入 IPC resolve 后直接猜成功 |
+| [BUG-0121](#bug-0121) | P1 | 已关闭（真实 SQLite 与 IPC 回归） | 最近 500 条详情截断导致未知发送结果误判 |
+| [BUG-0122](#bug-0122) | P1 | 已关闭（真实 IPC 契约回归） | Electron 公开发送与介入的 `requestId` 可选 |
+| [BUG-0123](#bug-0123) | P2 | 已关闭（聚焦 TDD） | 事务持久化失败、迟到成功清草稿与删除清理失败被静默处理 |
+| [BUG-0124](#bug-0124) | P2 | 已关闭（真实 SQLite 与 TDD 回归） | 最近 500 条窗口外的旧同文本消息导致未提交误判 |
+| [BUG-0125](#bug-0125) | P2 | 已关闭（聚焦 TDD） | 持久发送事务恢复 schema 校验不严 |
+| [BUG-0126](#bug-0126) | P2 | 已关闭（聚焦 UI 回归） | 详情页迟到成功仍可能保留已确认发送的原稿 |
+| [BUG-0127](#bug-0127) | P2 | 已关闭（聚焦 UI 回归） | 新任务目标前端上限 20,000 与 IPC 160 不一致 |
+| [BUG-0128](#bug-0128) | P3 | 已关闭（聚焦 TDD） | 非对象顶层事务 JSON 被丢弃但未从本地存储清理 |
 | [BUG-0114](#bug-0114) | P2 | 已关闭（自动检查与真实 Electron 复核，未提交） | 迁移后的多个弹窗缺少有效可访问名称 |
 | [BUG-0115](#bug-0115) | P2 | 已关闭（自动检查与真实 Electron 复核，未提交） | 关闭设置等弹窗后未恢复打开者焦点 |
 | [BUG-0113](#bug-0113) | P2 | 已关闭（自动检查与真实 Electron 复核） | 新任务创建发送成功后导航回退到旧任务 |
@@ -1096,3 +1109,145 @@
 - 原因与最小修复：处理器只避让 dialog/alertdialog，没有避让 portaled Select listbox；先阻止默认 Escape 再隐藏父面板。让顶层 Select 优先处理键盘，再由任务面板处理未被消费的事件；不要只扩大 DOM 内焦点查询。
 - 修复引用：工作区，未提交；任务面板的全局 Escape 处理器检测到打开的 Radix Popper 时让出事件。
 - 验证：2026-11-11 主代理修复复核。新增 JSDOM 回归覆盖列表 Escape、面板保持和触发器回焦；真实 Electron 390×844 中列表关闭、`data-context-open=true`、焦点回到 `task-space-target`、renderer error 为空。证据 `fixes-result.json`、`mobile-select-escape-fixed.png`，主代理已查看截图；未执行用户验收。
+
+## BUG-0119
+
+### 首次发送先调用 IPC，后建立持久事务
+
+- 发现：2026-11-11，发送可靠性审阅；P1，状态：已关闭（TDD 与 IPC 回归，未提交）。
+- 影响：新建任务的首次发送若直接进入 IPC，进程中断或窗口重开时没有可恢复事务；用户可能重复提交，或草稿被迟到结果错误清除。
+- 复现：禁止 `localStorage` 写入后从新任务输入框发送。修复前仍会调用 `sendTaskMessage`；预期是在任何副作用前停止。
+- 原因与修复：事务必须在新任务创建后、首次发送 IPC 前完成持久化。`beginSend` 成为发送门禁，保存失败时不调用 IPC并保留已创建任务的原稿。
+- 验证：`test/ui/app-shell.test.tsx` 的 “does not first-send when the durable transaction cannot be stored” 先 RED 后 GREEN；生产 IPC 回归继续验证响应丢失后的精确确认。
+
+## BUG-0120
+
+### 发送/介入 IPC resolve 后直接猜成功
+
+- 发现：2026-11-11，发送可靠性审阅；P1，状态：已关闭（TDD 与 IPC 回归，未提交）。
+- 影响：IPC resolve 只证明调用返回，不证明目标 Turn 和 user Message 已按本次 `requestId` 落库。直接清草稿会丢输入，直接解锁会掩盖未知副作用。
+- 复现：让 `sendTaskMessage` resolve，但提交证据返回 `not-applied` 或 `ambiguous`。修复前界面清稿或允许再次发送。
+- 原因与修复：发送和介入无论 resolve/throw，都调用 `tasks:submission` 核对 Task、Session、`requestId`、发送者、文本与新 user Message；只有 `applied` 清事务。
+- 验证：`test/ui/task-lifecycle.test.tsx`、`test/workspace.test.ts` 与 `test/electron-ipc.test.ts` 覆盖响应丢失、证据不符、未知锁定和人为明确的新发送。
+
+## BUG-0121
+
+### 最近 500 条详情截断导致未知发送结果误判
+
+- 发现：2026-11-11，发送可靠性审阅；P1，状态：已关闭（真实 SQLite 与 IPC 回归，未提交）。
+- 影响：目标 Turn 已被更晚的历史挤出详情窗口时，前端会误判没有提交，可能在副作用已发生后重复发送。
+- 复现：先按目标 `requestId` 发送，再追加 105 个 Run，使目标不在详情最近窗口；旧逻辑无法找到目标 Turn。
+- 原因与修复：新增 `tasks:submission`，直接由 Agent store 按 `agent_id + requestId` 查询 Turn，并验证关联 user Message 是否属于发送前基线之外；不读取 500 条视图。
+- 验证：`test/workspace.test.ts` 的窗口截断用例先 RED 后 GREEN；删除目标 Message 后返回 `ambiguous`。真实 IPC 用例覆盖首次发送响应丢失后的 `applied`。
+
+## BUG-0122
+
+### Electron 公开发送与介入的 `requestId` 可选
+
+- 发现：2026-11-11，IPC 契约审阅；P1，状态：已关闭（真实 IPC 契约回归，未提交）。
+- 影响：公开 IPC 若自动补 UUID，Renderer 无法跨重开确认同一操作；协议也不能阻止调用方省略幂等身份。
+- 复现：向 `tasks:send` 或 `tasks:intervene` 发送缺少 `requestId` 的输入，旧 schema 接受并生成新标识。
+- 原因与修复：公开 `tasks:send`、`tasks:intervene`、`tasks:submission` 均改为必填 `z.uuid()`；数据库 Turn 的 `requestId` 仍可为空，以兼容内部 Workbench 路径。
+- 验证：`test/electron-ipc.test.ts` 验证缺少/非法标识被拒绝，合法 UUID 可跨 `tasks:submission` 精确确认；内部 Workbench 既有测试保持通过。
+
+## BUG-0123
+
+### 事务持久化失败、迟到成功清草稿与删除清理失败被静默处理
+
+- 发现：2026-11-11，发送状态审阅与 TDD；P2，状态：已关闭（聚焦 TDD，未提交）。
+- 影响：本地存储不可写时界面可能先解锁；发送成功响应迟到会清除用户在核对期间重新输入的同文本草稿；任务确实删除但本地清理失败时可能被误报为删除失败或静默留下草稿。
+- 复现：分别让 `setItem`/`removeItem` 抛错、在 `tasks:submission` 等待期间重新输入同一文本、以及删除成功后禁止本地清理。
+- 原因与修复：`beginSend`、`updateSend`、`clearSend` 先持久化成功再更新内存；草稿核对在 await 前捕获 revision，文本与 revision 不变才清除；删除成功或 404 重读确认成功后统一调用 `clearDeletedTaskDrafts`，本地失败明确提示但任务保持删除。
+- 验证：`test/ui/shell-persistence.test.tsx` 3 项、`test/ui/task-lifecycle.test.tsx` 2 项和 `test/ui/app-shell.test.tsx` 的精确 `not-applied` 解锁用例在修复前后完成 RED/GREEN；完整结果以本轮最终验证记录为准。
+
+## BUG-0124
+
+### 最近 500 条窗口外的旧同文本消息导致未提交误判
+
+- 发现：2026-11-11，发送可靠性修复后复审；P2，状态：已关闭（真实 SQLite 与 TDD 回归，未提交）。
+- 影响：发送事务原以 fresh TaskDetail 最近 500 条消息的 ID 集合作为“发送前已知消息”。若同文本 user Message 已在窗口外，目标 `requestId` 又尚未落库，核对会把它误判为 `ambiguous`，继续锁定一个实际未发送的请求。
+- 复现：先写入同文本历史 Run，再追加超过 250 个双消息 Run 使其离开最近 500 条详情窗口；以新 `requestId` 和当前详情基线查询提交结果。预期 `not-applied`，修复前实际为 `ambiguous`。
+- 位置：`TaskDetail`、`TaskSubmissionCheck`、`AgentRecords.messageCursor`、`Workbench.taskSubmission` 与发送事务恢复。
+- 原因与最小修复：消息窗口适合展示，不能充当全库基线。新增 `TaskDetail.messageCursor = MAX(agent_messages.rowid)`，按 Task 全部参与 Session 计算；事务保存非负整数 `messageBaseline`，提交核对只接受 `rowid` 大于基线的同文本 user Message。目标 Run 存在时还要求对应 user Message 关联该 Run 且位于基线之后。
+- 修复引用：工作区，未提交；`src/workspace-contract.ts`、`src/agent-store.ts`、`src/workspace-view.ts`、`src/workbench.ts`、`src/electron/ipc-actions.ts` 及 Renderer 发送事务调用者。
+- 验证：`test/workspace.test.ts`「提交证据只把发送基线之后的同文本消息视为新证据」先 RED（实际 `ambiguous`、预期 `not-applied`），修复后 GREEN；提交窗口截断与目标 Message 缺失测试继续通过。另以真实 SQLite 注入第二个 Participant，证明任务级 cursor 取所有 Session 最大值、基线前历史 Run 为 `ambiguous`、基线后不同 `requestId` 的同文本新消息为 `ambiguous`。最终 `npm test` 的 Vitest 95/95、Node/Electron/Chromium 205/205 通过。
+
+## BUG-0125
+
+### 持久发送事务恢复 schema 校验不严
+
+- 发现：2026-11-11，发送可靠性修复后复审；P2，状态：已关闭（聚焦 TDD，未提交）。
+- 影响：恢复逻辑若接受非法 UUID、错误草稿键、额外字段或旧所有权字段，可能把损坏条目当成待发送事务，恢复错误原稿或阻止正确重试。
+- 复现：在 `SEND_TRANSACTIONS_KEY` 中混入非法 `requestId`、与 Task/Session 不匹配的 `draftKey` 和带旧 `owner` 字段的事务；预期只恢复合法条目并清理其余条目。
+- 位置：`src/renderer/stores/shell.ts` 的持久发送事务恢复。
+- 原因与最小修复：事务 schema 改为严格 Zod 校验：request/task/session 为 UUID，`messageBaseline` 为非负整数，普通消息 `draftKey` 为 `taskId/sessionId`，介入为 `taskId/intervene`，并拒绝额外字段。恢复时逐条验证，删除无效条目后回写清理结果。
+- 验证：`test/ui/shell-persistence.test.tsx`「drops and cleans invalid persisted transactions while restoring the valid entry」先 RED（合法新格式条目也被旧 schema 丢弃）、修复后 GREEN；同一文件 5/5 通过。
+
+## BUG-0126
+
+### 详情页迟到成功仍可能保留已确认发送的原稿
+
+- 发现：2026-11-11，发送可靠性修复后复审；P2，状态：已关闭（聚焦 UI 回归，未提交）。
+- 影响：用户在任务详情发送后切换到另一任务；旧请求随后返回 `applied`。事务已清除，但若成功路径只清理“当前任务”的草稿，原任务输入仍会残留，用户可能再次发送同一内容。
+- 复现：在任务 A 详情发送消息，发送 pending 时打开任务 B，再让 A 的请求返回成功。预期 A 的事务与原稿均清除。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx` 的 `settleMessage`。
+- 原因与最小修复：迟到成功后的 `clearSend` 成功后，按事务自己的 `draftKey + originalDraft + draftRevision` 条件清理原稿；错误提示与详情刷新仍只作用于当前 Task，避免影响另一任务界面。
+- 验证：`test/ui/task-lifecycle.test.tsx`「clears the original detail draft when an applied send finishes after switching tasks」先 RED（事务清除但原稿仍在）、修复后 GREEN；同一回归继续断言任务 B 的草稿、弹窗和错误区域不受 A 的迟到成功影响。
+
+## BUG-0127
+
+### 新任务目标前端上限 20,000 与 IPC 160 不一致
+
+- 发现：2026-11-11，输入边界复审；P2，状态：已关闭（聚焦 UI 回归，未提交）。
+- 影响：新建任务输入框允许 20,000 字符，但 Electron IPC 与 `taskRecordSchema` 最多接受 160 字符；长输入先经过授权交互，之后才由后端拒绝，造成无谓操作和不清楚的失败时机。
+- 复现：在新任务输入框查看 `maxlength` 并输入 161 字符提交。预期前端在授权或创建前明确拒绝；修复前实际上限为 20,000。
+- 位置：`src/renderer/features/tasks/NewTaskDialog.tsx`。
+- 原因与最小修复：输入框 `maxLength` 改为 160；提交前显式拒绝超过 160 字并提示“任务内容不能超过 160 字”，与 IPC 和持久化契约一致。
+- 验证：`test/ui/app-shell.test.tsx`「accepts a 160-character task goal and rejects 161 characters in the dialog」先 RED（实际 `maxlength=20000`）、修复后 GREEN；160 字进入授权，161 字不调用 create/send。真实 IPC 回归同时验证 160 字可创建、161 字返回 `INVALID_INPUT` 且任务数不变；`WorkspaceRecords` 持久化边界另测 160 成功、161 拒绝且不留下半成品。完整 UI 回归通过。
+
+## BUG-0129
+
+### 取消无响应使归档、删除与退出无法进入有界进程关闭
+
+- 发现：2026-11-12，ponytail-review；优先级 P1，状态：已关闭（TDD、集成回归与独立审阅，未提交）。
+- 影响：`main@f477ccd` 加 Browser Agent 首版未提交工作区；活动 Run 的取消和强杀都未获响应时，归档、删除、退出一直等待，任务操作锁与全局执行门禁不释放。
+- 复现：真实 `residentProcess` 接受 ready/turn，但受控通道忽略 cancel/kill。修复前发起归档超过 20s 仍未发送 close；预期有界关闭失败返回错误，身份和任务保留，允许重试。
+- 位置：`src/workbench.ts` 的 `#stopTask`、`archiveTask`、`deleteTask`、`exitTask`。
+- 原因与修复：关闭前先无限等待 active.done，绕过进程适配层已有 20s 退出确认边界。需要退出进程的任务操作取消后直接进入已有 close 路径，成功确认退出后再等待 Run 收尾；暂停/取消仍只停止当前 Run。
+- 修复引用：工作区，未提交。
+- 验证：真实 Workbench + residentProcess + 临时 SQLite、受控 PiChannel 与模拟计时器回归，归档/删除/退出三项先 RED（20s 后仍 pending），修复后 GREEN；同时断言失败保留 PID/任务/全局门禁、操作锁释放、同一操作可重试且确认退出后其他任务可启动。相关 workspace/chat-lifecycle/process 25/25、IPC/Pi 会话/驻留集成 31/31 通过；最终 Node/Electron/Chromium 221/221 通过。独立审阅 `backend-review` 未发现范围内问题，并独立复跑 BUG-0129/BUG-0058 四项 4/4 通过。受控通道不证明真实 OS 强杀，既有真实进程关闭回归继续通过。
+
+## BUG-0130
+
+### 首次读取失败后成功重试仍禁用发送与任务操作
+
+- 发现：2026-11-12，ponytail-review；优先级 P2，状态：已关闭（UI 回归与真实 Electron 复核，未提交）。
+- 影响：同上工作区；Task Space 与任务详情首次 getTask 失败，手动重试或轮询成功后数据恢复但 freshness 门禁未恢复。
+- 复现：首次读取拒绝，点击重试并成功；预期发送及有效任务操作可用，修复前仍禁用，重开视图才恢复。后续永久回归也复现了真实轮询成功仍不解锁。
+- 位置：`TaskSpaceConversation.tsx`、`TaskDetailDialog.tsx` 的首次读取代次、重试与查询恢复。
+- 原因与修复：更新 freshness 的回调只挂在首次读取。显式重试现在复用带任务身份、视图与 generation 校验的刷新；两处视图同时订阅当前任务查询的非手动成功事件，使真实轮询恢复也解除门禁。手动缓存写入不作为新读取证据，切换、关闭和卸载清理订阅，迟到响应不得解锁其他任务。
+- 修复引用：工作区，未提交。
+- 验证：内联/详情重试及迟到任务隔离回归先 RED 后 GREEN；两个真实 `QueryClient.refetchQueries` 轮询变体亦先 RED 后 GREEN，并断言 `setQueryData` 单独写入仍保持禁用、草稿不丢失。相关 UI 76/76、最终完整 UI 105/105 通过。真实 Electron 新增内联与详情读取重试场景，四档窗口均通过，草稿保留且发送/生命周期操作恢复。
+
+## BUG-0131
+
+### 任务执行结束后未知介入事务失去核对入口
+
+- 发现：2026-11-12，ponytail-review；优先级 P2，状态：已关闭（UI 回归与真实 Electron 复核，未提交）。
+- 影响：同上工作区；介入已落库并继续执行，但响应及首次核对失败，随后 Run 完成。
+- 复现：保留 uncertain 介入事务，关闭介入窗口后重开详情；预期仍能按原 requestId 核对，修复前任务非暂停且非活动时入口隐藏、处理函数也拒绝打开。
+- 位置：`TaskDetailDialog.tsx` 的介入入口及事务核对窗口。
+- 原因与修复：历史事务核对与暂停新 Run 共用资格判断。已有事务现在优先通过原按钮打开核对窗口，不暂停或重新提交；完成、运行和归档状态均可读取核对。非暂停窗口使用“核对任务调整”标题；归档状态保留原 requestId 和草稿，但禁止“未生效”后的重试写入。
+- 修复引用：工作区，未提交。
+- 验证：完成/运行/归档三状态及归档未生效重试门禁回归先 RED 后 GREEN，断言原 requestId、草稿清理规则及无新增 pause/intervene。相关 UI 76/76、最终完整 UI 105/105 通过。真实 Electron 四档窗口验证完成后重新打开详情、按原标识核对成功、入口消失且没有新增暂停/介入；主代理查看桌面与窄屏截图，入口可见且弹窗无整页横向溢出。
+
+## BUG-0128
+
+### 非对象顶层事务 JSON 被丢弃但未从本地存储清理
+
+- 发现：2026-11-11，修复后独立只读复审 Dirac；P3，状态：已关闭（聚焦 TDD，未提交）。
+- 影响：`SEND_TRANSACTIONS_KEY` 若被写成 `[]`、`null`、`false` 或数字，Renderer 内存会安全地恢复为空事务，但损坏 JSON 继续留在 localStorage，每次启动重复解析，违反严格恢复与清理契约。
+- 复现：将事务根写成合法 JSON 数组 `[]`，重新导入 shell；预期内存为空且存储键被删除，修复前内存为空但存储仍为 `"[]"`。
+- 位置：`src/renderer/stores/shell.ts` 的 `initialSendTransactions` 顶层类型判断。
+- 原因与最小修复：顶层非对象分支只返回 `{}`，没有走持久化清理。该分支现在调用统一的 `storeSendTransactions({})`，删除无效根值；单条非法条目的逐项清理保持不变。
+- 验证：`test/ui/shell-persistence.test.tsx`「removes a non-object transaction root instead of retaining corrupt storage」先 RED（存储实际仍为 `"[]"`）、修复后 GREEN，并覆盖数组、`null`、布尔值与数字。最终 `npm test` 的 Vitest 95/95、Node/Electron/Chromium 205/205 通过。

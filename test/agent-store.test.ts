@@ -1,57 +1,98 @@
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
-import { Store } from '../src/store.ts';
-import { projectId } from '../src/domain.ts';
+import test from 'node:test';
 import { newAgent } from '../src/agent-contract.ts';
+import { Store } from '../src/store.ts';
 
-test('平级 Agent 保存独立消息/请求，跨项目拒绝，重开保留身份和历史', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'goallead-agents-store-'));
-  const db = join(root, 'state.sqlite'); let store = new Store(db);
-  const project = { id: projectId.parse(randomUUID()), path: root, name: '项目', createdAt: new Date().toISOString() };
-  store.add(project);
-  const a = newAgent({ projectId: project.id, title: '研究', model: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium' } });
-  const b = newAgent({ projectId: project.id, title: '审查', model: a.model });
+const model = { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' as const };
+
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-agent-store-'));
+  const path = join(root, 'tasks.sqlite');
+  let store = new Store(path);
+  return {
+    path,
+    get store() { return store; },
+    reopen() { store.close(); store = new Store(path); },
+    async close() { store.close(); await rm(root, { recursive: true, force: true }); },
+  };
+}
+
+test('会话独立保存消息、执行与事件，重开后身份和历史保留', async () => {
+  const f = await fixture();
+  const a = newAgent({ title: '价格任务', model });
+  const b = newAgent({ title: '另一任务', model });
   try {
-    store.agents.create(a); store.agents.create(b);
-    const run = store.agents.startTurn(project.id, a.id, '第一条', null);
-    assert.throws(() => store.agents.startTurn(project.id, a.id, '重复', null), /正在处理/);
-    store.agents.finishTurn(project.id, a.id, run.id, 'succeeded', '回复', null);
-    assert.equal(store.agents.messages(project.id, a.id).length, 2);
-    assert.equal(store.agents.messages(project.id, b.id).length, 0);
-    assert.throws(() => store.agents.get(projectId.parse(randomUUID()), a.id), /找不到/);
-    assert.throws(() => store.agents.save({ ...a, projectId: projectId.parse(randomUUID()) }), /归属/);
-    store.close(); store = new Store(db);
-    assert.equal(store.agents.list(project.id).length, 2);
-    assert.equal(store.agents.messages(project.id, a.id)[1]?.text, '回复');
-    assert.equal(store.agents.runs(project.id, a.id)[0]?.status, 'succeeded');
-    assert.equal(store.agents.latestRun(project.id, a.id)?.result, '回复');
-    assert.equal(store.agents.latestRun(project.id, b.id), null);
-    assert.equal(store.agents.get(project.id, a.id).status, 'exited');
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+    f.store.agents.create(a);
+    f.store.agents.create(b);
+    const run = f.store.agents.startTurn(a.id, '查询公开价格', null);
+    assert.throws(() => f.store.agents.startTurn(a.id, '重复执行', null), /正在处理/);
+    assert.throws(() => f.store.agents.event(a.id, randomUUID(), {
+      kind: 'status', text: '错误归属', exitCode: null,
+    }), /执行归属/);
+    f.store.agents.event(a.id, run.id, { kind: 'message', text: '正在读取', exitCode: null });
+    f.store.agents.finishTurn(a.id, run.id, 'succeeded', '整理完成', null);
+
+    assert.deepEqual(f.store.agents.messages(a.id).map(message => message.role), ['user', 'assistant']);
+    assert.equal(f.store.agents.messages(b.id).length, 0);
+    assert.equal(f.store.agents.latestRun(a.id)?.result, '整理完成');
+    assert.equal(f.store.agents.latestRun(b.id), null);
+    assert.equal(f.store.agents.runs(a.id)[0]?.status, 'succeeded');
+
+    f.reopen();
+    assert.equal(f.store.agents.get(a.id).id, a.id);
+    assert.equal(f.store.agents.messages(a.id).at(-1)?.text, '整理完成');
+    assert.equal(f.store.agents.latestRun(a.id)?.result, '整理完成');
+    assert.equal(f.store.agents.events([a.id])[0]?.text, '正在读取');
+  } finally {
+    await f.close();
+  }
 });
 
-test('v4 原位升级保留项目、旧消息和任务，旧规划不自动变成 Agent', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'goallead-agents-upgrade-'));
-  const file = join(root, 'state.sqlite');
+test('运行中的会话不能删除，结束后删除会级联清理消息、执行和事件', async () => {
+  const f = await fixture();
+  const agent = newAgent({ title: '待删除任务', model });
   try {
-    const initial = new Store(file);
-    const p = initial.add({ id: projectId.parse(randomUUID()), path: root, name: '旧项目', createdAt: 'now' });
-    initial.addMessage(p.id, { id: randomUUID(), role: 'user', text: '保留历史', at: 'now' }); initial.close();
-    const db = new DatabaseSync(file);
-    db.prepare('INSERT INTO task_groups VALUES(?,?,?,?,?)').run(randomUUID(), p.id, '旧任务组', 'now', 'now');
-    db.exec('DROP TABLE agent_events; DROP TABLE agent_turns; DROP TABLE agent_messages; DROP TABLE agents; PRAGMA user_version=4;'); db.close();
-    const upgraded = new Store(file);
-    try {
-      assert.equal(upgraded.get(p.id).name, '旧项目');
-      assert.equal(upgraded.messages(p.id)[0]?.text, '保留历史');
-      assert.equal(upgraded.taskGroups(p.id)[0]?.title, '旧任务组');
-      assert.deepEqual(upgraded.agents.list(p.id), []);
-      const check = new DatabaseSync(file); assert.equal(check.prepare('PRAGMA user_version').get()?.user_version, 6); check.close();
-    } finally { upgraded.close(); }
-  } finally { await rm(root, { recursive: true, force: true }); }
+    f.store.agents.create(agent);
+    const run = f.store.agents.startTurn(agent.id, '开始', null);
+    f.store.agents.event(agent.id, run.id, { kind: 'status', text: '已开始', exitCode: null });
+    assert.throws(() => f.store.agents.delete(agent.id), /未结束/);
+    f.store.agents.finishTurn(agent.id, run.id, 'cancelled', null, '用户停止');
+    f.store.agents.delete(agent.id);
+    assert.throws(() => f.store.agents.get(agent.id), /找不到/);
+    assert.throws(() => f.store.agents.messages(agent.id), /找不到/);
+    assert.throws(() => f.store.agents.storedEvent(agent.id, 1), /找不到/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('浏览器事件拒绝其他会话的 Worker 身份', async () => {
+  const f = await fixture();
+  const a = newAgent({ title: '价格任务', model });
+  const b = newAgent({ title: '另一任务', model });
+  try {
+    f.store.agents.create(a);
+    f.store.agents.create(b);
+    assert.throws(() => f.store.agents.event(b.id, null, {
+      kind: 'change',
+      text: '错误的浏览器证据',
+      exitCode: 0,
+      browser: {
+        executionId: randomUUID(),
+        workerId: a.id,
+        session: 'research',
+        phase: 'finished',
+        outcome: 'completed',
+        screenshots: [],
+        truncated: false,
+      },
+    }), /Worker 身份不符/);
+    assert.deepEqual(f.store.agents.events([b.id]), []);
+  } finally {
+    await f.close();
+  }
 });

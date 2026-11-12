@@ -9,7 +9,7 @@ import electron from 'electron';
 
 const fixture = fileURLToPath(new URL('./fixtures/react-workspace-ui.mjs', import.meta.url));
 
-test('真实 Electron：任务空间优先导航、Agent 卡片、任务创建审批与用量在四档窗口可用', { timeout: 240000 }, async t => {
+test('真实 Electron：Browser Agent 任务空间与完整生命周期在四档窗口可用', { timeout: 240000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-react-workspace-ui-'));
   const sizes = (process.env.GOALLEAD_UI_SIZES ?? '1500x960,1024x720,390x844,390x610').split(',');
   const env = { ...process.env, TZ: 'America/Los_Angeles', GOALLEAD_UI_SIZES: sizes.join(','), GOALLEAD_USER_DATA_DIR: join(directory, 'profile') };
@@ -25,11 +25,18 @@ test('真实 Electron：任务空间优先导航、Agent 卡片、任务创建�
       child.once('close', (code, signal) => resolve({ code, signal }));
     });
     assert.equal(exit.code, 0, `Electron fixture 失败 (${JSON.stringify(exit)})\n${stdout}\n${stderr}`);
-    const line = stdout.split('\n').find(value => value.startsWith('GROUP_WORKSPACE_UI_RESULT '));
+    const line = stdout.split('\n').find(value => value.startsWith('CODELEAD_UI_RESULT '));
     assert.ok(line, `UI fixture 未返回结果\n${stdout}\n${stderr}`);
-    const results = JSON.parse(line.slice('GROUP_WORKSPACE_UI_RESULT '.length));
-    assert.equal(results.length, sizes.length * 50);
+    const { scenarioNames, results } = JSON.parse(line.slice('CODELEAD_UI_RESULT '.length));
+    assert.equal(results.length, sizes.length * scenarioNames.length);
     assert.deepEqual([...new Set(results.map(item => [item.width, item.height].join('×')))], sizes.map(size => size.split('x').join('×')));
+    for (const size of sizes) {
+      const label = size.split('x').join('×');
+      assert.deepEqual(
+        results.filter(item => `${item.width}×${item.height}` === label).map(item => item.name),
+        scenarioNames,
+      );
+    }
     for (const result of results) await t.test(`${result.width}×${result.height} ${result.name}`, () => {
       assert.equal(result.error, undefined, result.error);
       assert.deepEqual(result.rendererErrors, []);

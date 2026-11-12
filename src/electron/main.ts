@@ -5,7 +5,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { join, isAbsolute, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { UserError } from '../domain.ts';
-import { Store } from '../store.ts';
+import { Store, TASK_DATABASE } from '../store.ts';
 import { Workbench } from '../workbench.ts';
 import { PiHost } from '../pi-host.ts';
 import type { BridgeResult } from './contract.ts';
@@ -75,10 +75,6 @@ async function registerHandlers() {
     lead,
     store,
     agentRuntime,
-    chooseDirectory: async () => {
-      const result = await dialog.showOpenDialog(window!, { title: '选择本机项目目录', properties: ['openDirectory'] });
-      return result.canceled ? null : result.filePaths[0] ?? null;
-    },
     openExternal: url => shell.openExternal(url),
     reportRendererEvent: (event, errorName) => {
       logger?.warn('renderer.event', { event, errorName });
@@ -174,7 +170,7 @@ async function start() {
   });
   await agentRuntime.load();
   logger.info('agent.loaded');
-  store = new Store(join(dataDirectory, 'goallead.sqlite'));
+  store = new Store(join(dataDirectory, TASK_DATABASE));
   lead = new Workbench({ store, agent: agentRuntime, directory: dataDirectory, settings: () => agentRuntime!.snapshot().settings });
   await lead.recover();
   logger.info('workspace.recovered');

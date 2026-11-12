@@ -1,6 +1,6 @@
 # ADR-0006：统一任务空间与自适应 Agent 卡片
 
-**状态**：已接受（多 Agent 任务空间）；导航部分由 [ADR-0007](0007-task-space-first-navigation.md) 替代
+**状态**：部分由 [ADR-0007](0007-task-space-first-navigation.md) 和 [ADR-0008](0008-supervised-browser-workbench.md) 替代；保留历史决策
 **日期**：2026-11-09
 **替代**：ADR-0004 中的“首页 B 活跃监视台 + 独立任务页”两个一级入口；沿用该 ADR 中真实状态、待办来源与安全约束。
 
@@ -17,4 +17,4 @@
 
 用户明确认可统一任务空间交互原型，要求取消重复导航和人工三模式切换。改造涉及既有任务页、详情弹窗与新入口；必须保证历史数据/群聊/审批/静态截图/权限不回归。ADR-0004 保留历史，原先的 UI 截图/测试不得充当新版验收。
 
-完整依赖、非目标、示例及验收见[计划](../unified-task-space-plan.md)，当前导航决策见 [ADR-0007](0007-task-space-first-navigation.md)，当前状态见[todo](../../tasks/todo.md)，需求增量见[REQ-026～028](../requirements.md#req-026)。
+本项目、Agent Definition 与首版多 Agent 条款由 [ADR-0008](0008-supervised-browser-workbench.md) 取代；当前身份与范围见 [REQ-029](../requirements.md#req-029) 和[任务工作区规格](../group-workspace-spec.md)。统一任务空间视觉、真实状态和安全要求继续有效。

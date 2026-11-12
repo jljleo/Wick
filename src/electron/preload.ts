@@ -5,17 +5,22 @@ import { IPC_CHANNELS, type IpcChannel } from './ipc-channels.ts';
 async function call<T>(channel: IpcChannel, input?: unknown): Promise<T> {
   const result = await ipcRenderer.invoke(channel, input) as BridgeResult<T>;
   if (!result || typeof result !== 'object' || !('ok' in result)) throw new Error('桌面应用返回了无效结果。');
-  if (!result.ok) throw new Error(result.error.message);
+  if (!result.ok) {
+    const error = Object.assign(new Error(result.error.message), { code: result.error.code });
+    error.name = result.error.code;
+    throw error;
+  }
   return result.value;
 }
 
 const api: GoalLeadApi = {
-  getProjects: () => call(IPC_CHANNELS.getProjects),
   getWorkspace: () => call(IPC_CHANNELS.getWorkspace),
   getTask: input => call(IPC_CHANNELS.getTask, input),
   createTask: input => call(IPC_CHANNELS.createTask, input),
-  addTaskAgent: input => call(IPC_CHANNELS.addTaskAgent, input),
+  renameTask: input => call(IPC_CHANNELS.renameTask, input),
+  archiveTask: input => call(IPC_CHANNELS.archiveTask, input),
   sendTaskMessage: input => call(IPC_CHANNELS.sendTaskMessage, input),
+  getTaskSubmission: input => call(IPC_CHANNELS.getTaskSubmission, input),
   pauseTask: input => call(IPC_CHANNELS.pauseTask, input),
   cancelTask: input => call(IPC_CHANNELS.cancelTask, input),
   exitTask: input => call(IPC_CHANNELS.exitTask, input),
@@ -26,11 +31,6 @@ const api: GoalLeadApi = {
   getTaskScreenshot: input => call(IPC_CHANNELS.getTaskScreenshot, input),
   getUsage: input => call(IPC_CHANNELS.getUsage, input ?? {}),
   reportRendererEvent: input => call(IPC_CHANNELS.reportRendererEvent, input),
-  saveAgentDefinition: input => call(IPC_CHANNELS.saveAgentDefinition, input),
-  archiveAgentDefinition: input => call(IPC_CHANNELS.archiveAgentDefinition, input),
-  chooseProjectDirectory: () => call(IPC_CHANNELS.chooseProjectDirectory),
-  addProject: input => call(IPC_CHANNELS.addProject, input),
-  deleteProject: input => call(IPC_CHANNELS.deleteProject, input),
   getAgentState: () => call(IPC_CHANNELS.getAgentState),
   selectModel: input => call(IPC_CHANNELS.selectModel, input),
   refreshProviders: () => call(IPC_CHANNELS.refreshProviders),

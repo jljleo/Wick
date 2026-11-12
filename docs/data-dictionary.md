@@ -1,324 +1,314 @@
-# 数据字典
+# CodeLead 数据字典
 
-2026-11-09 建立，对应 SQLite schema v6。这里解释当前数据库中表、列和持久化 JSON 的业务含义、关系及删除/保留范围；迁移历史仍以代码和[验证记录](validation.md)为准。
+2026-11-11 更新，对应**当前 SQLite schema v8**。本文件描述实际表、列、持久化 JSON、所有权与删除/保留规则；实现契约以 `src/agent-contract.ts`、`src/workspace-contract.ts`、`src/domain.ts`、`src/usage-contract.ts`、`src/agent-store.ts`、`src/workspace-store.ts` 为准。
 
-## 入口与限制
+当前产品是无项目、单一内置 Browser Agent 的任务工作台。schema v8 不包含 `projects`、`agent_definitions`、`project_id`、旧 Manager、委派或项目分组表。迁移历史从 Git 与 [validation](validation.md) 追溯，不用旧 schema 冒充当前状态。
 
-- 默认数据库：`~/Library/Application Support/GoalLead/data/goallead.sqlite`
-- 隔离运行：`$GOALLEAD_USER_DATA_DIR/data/goallead.sqlite`
-- 当前是 14 张业务表，另有 `sqlite_sequence` 和 `sqlite_master`。DataGrip 显示 16 个对象时，后两者不是业务表。
-- SQLite 不支持表/列原生注释，DataGrip 的 Comment 为空是正常现象。业务语义以本文件为准，不为显示注释修改 DDL、创建影子表或重建数据库。
-- 数据库包含本机项目路径、提示词、回复、工具事件、浏览器截图路径和用量，属于敏感本地数据。排查时优先只读连接，不把行内容复制到公开文档。
-- 应用以 WAL 模式运行。备份使用 SQLite 在线备份（如 `sqlite3 "$DB" ".backup backup.sqlite"`），不要只复制主文件而遗漏 WAL。
+## 数据库位置与版本
 
-## 通用约定
+- 默认路径：Electron `userData/data/tasks.sqlite`。
+- 隔离运行：`$GOALLEAD_USER_DATA_DIR/data/tasks.sqlite`。
+- `PRAGMA user_version=8`。
+- 空文件或不存在的数据库会以单事务创建 v8 schema。
+- 非空且不是 v8 的数据库会被拒绝并保留原文件；应用不会自动删除、迁移或覆盖。当前开发任务均为假数据，允许用户确认后手动删除并重建。
 
-- 业务实体 ID 是 UUID 字符串；`agent_definitions` 的内置配置使用稳定 ID。`events` 和 `agent_events` 使用 SQLite 自增整数 ID。
-- 时间列是 TEXT。当前写入使用 ISO 8601；SQLite 不校验格式，旧数据可能保留原值。
-- `data` 列是 JSON TEXT，读取时由对应 Zod 契约严格解析。字段限制和枚举以契约源码为准。
-- SQL 查询列与 `data` JSON 同名时，查询列用于索引、外键和筛选，完整业务对象在 JSON。写入必须在同一路径同时保持一致，不能把两者当成可独立修改的两份数据。
-- `foreign_keys=ON` 在应用打开数据库时设置；删除没有 `ON DELETE CASCADE`，由存储层按依赖顺序显式执行。
-
-## 关系总览
+## 对象关系
 
 ```text
-projects
-├─ workspace_tasks ── task_participants ── agents
-│                                      ├─ agent_messages
-│                                      ├─ agent_turns
-│                                      └─ agent_events
-├─ agents
-├─ manager_messages                 # 旧 Manager 对话，保留
-├─ runs / events                    # 旧 Manager 执行记录，保留
-└─ task_groups ── agent_tasks       # 历史规划记录，保留
+workspace_tasks
+└─ task_participants ── agents
+                         ├─ agent_messages
+                         ├─ agent_turns
+                         └─ agent_events
 
-agent_definitions ── task_participants.definition_id
-usage_records                        # 历史快照，无外键；删除任务/项目后保留
+usage_records
+  # 保存 Task/Session/Run 文本快照；无外键，删除 Task 后继续保留
 ```
 
-## 表目录
+业务 ID 使用 UUID。`agent_events.id` 是 SQLite 自增整数。所有业务 JSON 在写入和读取时都经过严格 Zod schema 校验；跨 Task/Session/Run 关系由应用层和 SQLite 外键共同校验。
 
-| 表 | 用途 | 主要关系 | 删除/保留 |
+## 表
+
+| 表 | 业务含义 | 所有权 | 删除/保留 |
 | --- | --- | --- | --- |
-| `projects` | 已添加的本机项目 | 多个业务表的项目根 | 删除项目时删行，不删除磁盘目录 |
-| `manager_messages` | 旧 Manager 对话 | 属于项目 | 随项目删除 |
-| `runs` | 旧 Manager 执行记录 | 属于项目 | 随项目删除 |
-| `events` | 旧 Manager 事件流 | 属于项目；`run_id` 无外键 | 随项目删除 |
-| `task_groups` | 历史规划分组 | 属于项目 | 随项目删除 |
-| `agent_tasks` | 历史规划任务 | 属于项目和分组 | 随项目删除 |
-| `agent_definitions` | 可复用 Agent 配置 | 被任务参与者引用 | 全局保留；只用 `archived` 停用 |
-| `workspace_tasks` | 当前任务 | 属于项目 | 删除任务时删除 |
-| `task_participants` | 任务与 Agent 会话的参与关系 | 连接任务、Agent 和配置快照 | 随任务删除 |
-| `agents` | 任务中的 Agent 会话与运行状态 | 属于项目；被参与者引用 | 随任务/项目删除 |
-| `agent_messages` | Agent 对话消息 | 属于 Agent | 随 Agent 删除 |
-| `agent_turns` | 单次执行轮次 | 属于 Agent | 随 Agent 删除 |
-| `agent_events` | 工作记录、状态、工具和待办事件 | 属于项目和 Agent | 随 Agent/项目删除 |
-| `usage_records` | 已发生模型用量快照 | 逻辑关联任务、Agent、轮次；无外键 | 任务/项目删除后仍保留 |
-
-## 项目与旧 Manager
-
-### `projects`
-
-| 列 | 类型/约束 | 含义 |
-| --- | --- | --- |
-| `id` | TEXT PK | 项目 UUID，所有项目级数据的归属根 |
-| `path` | TEXT UNIQUE NOT NULL | 规范化后的本机项目目录；同一目录只能添加一次 |
-| `name` | TEXT NOT NULL | 界面显示名 |
-| `created_at` | TEXT NOT NULL | 添加时间 |
-
-索引：主键及 `path` 唯一约束。删除项目会删除任务、Agent 和旧 Manager 记录，但保留 `agent_definitions`、`usage_records`，也不删除项目目录。
-
-### `manager_messages`
-
-| 列 | 类型/约束 | 含义 |
-| --- | --- | --- |
-| `id` | TEXT PK | 消息 UUID |
-| `project_id` | TEXT NOT NULL FK → `projects.id` | 所属项目 |
-| `role` | TEXT NOT NULL | 当前契约：`user`、`assistant`、`system` |
-| `text` | TEXT NOT NULL | 消息正文；契约上限 100000 字符 |
-| `at` | TEXT NOT NULL | 发生时间 |
-
-索引：`manager_messages_project(project_id)`。这是旧 Manager 对话，当前任务对话使用 `agent_messages`；升级时原位保留。
-
-### `runs`
-
-| 列 | 类型/约束 | 含义 |
-| --- | --- | --- |
-| `id` | TEXT PK | 旧执行 UUID |
-| `project_id` | TEXT NOT NULL FK → `projects.id` | 所属项目 |
-| `kind` | TEXT NOT NULL | 当前契约只有 `manager` |
-| `status` | TEXT NOT NULL | `running`、`succeeded`、`failed`、`cancelled`、`interrupted` |
-| `started_at` | TEXT NOT NULL | 开始时间 |
-| `finished_at` | TEXT NULL | 结束时间 |
-| `pid` | INTEGER NULL | 旧执行进程 PID，用于启动恢复 |
-| `error` | TEXT NULL | 失败说明 |
-
-无额外索引。当前 Agent 执行轮次使用 `agent_turns`；本表用于保留和恢复旧 Manager 执行状态。
-
-### `events`
-
-| 列 | 类型/约束 | 含义 |
-| --- | --- | --- |
-| `id` | INTEGER PK AUTOINCREMENT | 事件序号 |
-| `project_id` | TEXT NOT NULL FK → `projects.id` | 所属项目 |
-| `run_id` | TEXT NULL | 旧执行 UUID；无外键 |
-| `at` | TEXT NOT NULL | 发生时间 |
-| `data` | TEXT NOT NULL | `eventSchema` JSON，见[事件 JSON](#agent_events-与-events-的-event-json) |
-
-索引：`events_project(project_id, id)`。当前任务事件写入 `agent_events`。
-
-### `task_groups`
-
-| 列 | 类型/约束 | 含义 |
-| --- | --- | --- |
-| `id` | TEXT PK | 分组 UUID |
-| `project_id` | TEXT NOT NULL FK → `projects.id` | 所属项目 |
-| `title` | TEXT NOT NULL | 分组标题 |
-| `created_at` | TEXT NOT NULL | 创建时间 |
-| `updated_at` | TEXT NOT NULL | 更新时间 |
-
-索引：`task_groups_project(project_id, created_at, id)`。历史规划数据，保留兼容读取；当前任务使用 `workspace_tasks`。
-
-### `agent_tasks`
-
-| 列 | 类型/约束 | 含义 |
-| --- | --- | --- |
-| `id` | TEXT PK | 历史任务 UUID |
-| `project_id` | TEXT NOT NULL FK → `projects.id` | 所属项目 |
-| `group_id` | TEXT NOT NULL FK → `task_groups.id` | 所属分组 |
-| `title` | TEXT NOT NULL | 任务标题 |
-| `description` | TEXT NOT NULL | 任务说明 |
-| `status` | TEXT NOT NULL | 当前契约只允许 `pending` |
-| `depends_on` | TEXT NOT NULL | JSON 数组，元素是历史任务 UUID |
-| `created_at` | TEXT NOT NULL | 创建时间 |
-| `updated_at` | TEXT NOT NULL | 更新时间 |
-
-索引：`agent_tasks_group(project_id, group_id, created_at, id)`。历史规划数据，不代表当前任务状态。
-
-## 当前工作区
-
-### `agent_definitions`
-
-| 列 | 类型/约束 | 含义 |
-| --- | --- | --- |
-| `id` | TEXT PK | 配置 UUID；内置通用、Manager、Research、Review 使用稳定 ID |
-| `data` | TEXT NOT NULL | `agentDefinitionSchema` JSON |
-
-`data` 字段：
-
-- `id`、`name`、`role`（`general`、`manager`、`specialist`）
-- `instructions`：角色说明，最多 4000 字符
-- `model`：`PiModelSelection | null`，见[模型选择 JSON](#模型选择-json)
-- `toolIds`：`repository`、`browser`、`delegate` 的去重数组
-- `skillIds`：`browser-use`、`research`、`review`、`planning` 的去重数组
-- `builtin`、`archived`、`createdAt`、`updatedAt`
-
-这是跨项目复用的全局配置，不属于单个项目。停用只更新 `archived`，历史参与者仍可通过快照解释当时配置。
+| `workspace_tasks` | 用户可见 Task 身份与生命周期 | Workspace | 永久删除 Task 时删行；归档只改 JSON 中 `archivedAt` |
+| `task_participants` | Task 与固定 Browser Agent Session 的关系和创建快照 | Workspace | 随 Task 或 Agent 级联删除 |
+| `agents` | Browser Agent Session 的运行状态与 Pi 会话位置 | Agent | 删除 Task 时随 Participant 业务清理；活动 Turn 未结束时拒绝 |
+| `agent_messages` | 用户、Agent 与系统消息 | Agent | 随 Agent 级联删除 |
+| `agent_turns` | 每次 Agent Run/Turn 的状态和结果 | Agent | 随 Agent 级联删除；`running` 时阻止 Agent 删除 |
+| `agent_events` | 工具、状态、方案、人工请求、截图和用量事件 | Agent | 随 Agent 级联删除 |
+| `usage_records` | 已发生模型用量的不可变快照 | Workspace/Usage | Task 删除后保留 |
 
 ### `workspace_tasks`
 
+```sql
+CREATE TABLE workspace_tasks(
+  id TEXT PRIMARY KEY,
+  data TEXT NOT NULL
+);
+```
+
 | 列 | 类型/约束 | 含义 |
 | --- | --- | --- |
-| `id` | TEXT PK | 任务 UUID |
-| `project_id` | TEXT NOT NULL FK → `projects.id` | 所属项目 |
-| `data` | TEXT NOT NULL | `taskRecordSchema` JSON |
+| `id` | TEXT 主键 | Task UUID；导航、IPC 和视图查询身份 |
+| `data` | TEXT NOT NULL | `taskRecordSchema` 严格 JSON |
 
-`data` 字段：
+`data`：
 
-- `id`、`projectId`：与查询列重复，必须保持一致
-- `title`：任务标题，最多 160 字符
-- `primarySessionId`：主参与会话 UUID，逻辑关联 `agents.id`
-- `paused`：是否暂停；布尔值存于 JSON
-- `createdAt`、`updatedAt`
+- `id`：与 `workspace_tasks.id` 相同。
+- `title`：任务标题，去除首尾空白后 1～160 字符。
+- `primarySessionId`：唯一主 Browser Agent Session UUID。
+- `paused`：用户暂停状态；取消归档不会自动清除。
+- `archivedAt`：ISO 时间或 `null`；非空表示任务位于已归档列表。
+- `createdAt` / `updatedAt`：ISO 时间。
 
-索引：`workspace_tasks_project(project_id)`。应用层限制每个项目最多 100 项任务。
+没有 `projectId`、目录、Agent Definition 或模板字段。
 
 ### `task_participants`
 
+```sql
+CREATE TABLE task_participants(
+  task_id TEXT NOT NULL,
+  session_id TEXT UNIQUE NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY(task_id, session_id),
+  FOREIGN KEY(task_id) REFERENCES workspace_tasks(id) ON DELETE CASCADE,
+  FOREIGN KEY(session_id) REFERENCES agents(id) ON DELETE CASCADE
+);
+```
+
 | 列 | 类型/约束 | 含义 |
 | --- | --- | --- |
-| `task_id` | TEXT NOT NULL FK → `workspace_tasks.id` | 所属任务 |
-| `session_id` | TEXT UNIQUE NOT NULL FK → `agents.id` | 该任务的 Agent 会话；一个会话只属于一个任务 |
-| `definition_id` | TEXT NOT NULL FK → `agent_definitions.id` | 使用的配置 |
-| `data` | TEXT NOT NULL | `taskParticipantSchema` JSON |
+| `task_id` | TEXT NOT NULL，复合主键、FK | 所属 Task |
+| `session_id` | TEXT UNIQUE NOT NULL，复合主键、FK | Browser Agent Session；一个 Session 只能属于一个 Task |
+| `data` | TEXT NOT NULL | `taskParticipantSchema` 严格 JSON |
 
-主键：`(task_id, definition_id)`，每个任务对同一配置最多一个参与者。
+`data`：
 
-`data` 字段：
+- `taskId`、`sessionId`：与列身份一致。
+- `agent.name`：当前固定为 `Browser Agent`。
+- `agent.instructions`：固定内置指令。
+- `agent.model`：创建时 `provider`、`model`、`thinkingLevel` 快照。
+- `agent.toolIds`：固定 `browser_exec`、`submit_plan`、`request_user_input`、`load_skill`。
+- `agent.skillIds`：固定 `browser-use`、`research`、`review`、`planning`。
 
-- `taskId`、`sessionId`、`definitionId`：与查询列重复，必须保持一致
-- `definition`：加入任务时的完整 `AgentDefinition` 快照
-
-快照保留当时的名称、角色、说明、模型默认值、工具和技能。Agent 的实际运行模型以 `agents.data.model` 为准。
+索引：`task_participants_task(task_id)`。
 
 ### `agents`
 
+```sql
+CREATE TABLE agents(
+  id TEXT PRIMARY KEY,
+  data TEXT NOT NULL
+);
+```
+
 | 列 | 类型/约束 | 含义 |
 | --- | --- | --- |
-| `id` | TEXT PK | 会话/Agent UUID，也是 Pi 会话身份 |
-| `project_id` | TEXT NOT NULL FK → `projects.id` | 所属项目 |
-| `data` | TEXT NOT NULL | `agentRecordSchema` JSON |
+| `id` | TEXT 主键 | Pi Session/Agent UUID；创建 Task 时生成 |
+| `data` | TEXT NOT NULL | `agentRecordSchema` 严格 JSON |
 
-`data` 字段：
+`data`：
 
-- `id`、`projectId`、`title`、`instructions`
-- `model`：实际使用的模型选择，见[模型选择 JSON](#模型选择-json)
-- `status`：`exited`、`starting`、`idle`、`running`、`stopping`、`failed`、`interrupted`
-- `generation`：进程代次
-- `pid`：当前进程 PID，可为 `null`
-- `sessionFile`：Pi JSONL 会话文件路径，可为 `null`；文件内容不在本库
-- `lastRunId`、`action`、`error`、`exitReason`
-- `createdAt`、`updatedAt`
+- `id`：Session UUID。
+- `title`：创建时任务标题。
+- `instructions`：固定 Browser Agent 指令快照。
+- `model`：`provider`、`model`、`thinkingLevel`。
+- `status`：`exited | starting | idle | running | stopping | failed | interrupted`。
+- `generation`、`pid`：进程恢复代次与活动 PID；无进程为 `null`。
+- `sessionFile`：Pi JSONL 会话文件路径或 `null`。
+- `lastRunId`：最近 Run UUID 或 `null`。
+- `action`、`error`：可显示动作与有界错误。
+- `exitReason`：`manual | idle | shutdown | crash | null`。
+- `createdAt`、`updatedAt`：ISO 时间。
 
-索引：`agents_project(project_id)`。删除 Agent 会删除其消息、轮次和事件；执行中的轮次会阻止删除。
-
-## 对话与执行
+该表不保存项目、Definition、角色或委派目标。
 
 ### `agent_messages`
 
+```sql
+CREATE TABLE agent_messages(
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  FOREIGN KEY(agent_id) REFERENCES agents(id) ON DELETE CASCADE
+);
+```
+
 | 列 | 类型/约束 | 含义 |
 | --- | --- | --- |
-| `id` | TEXT PK | 消息 UUID |
-| `agent_id` | TEXT NOT NULL FK → `agents.id` | 所属 Agent 会话 |
+| `id` | TEXT 主键 | Message UUID |
+| `agent_id` | TEXT NOT NULL，FK | 所属 Session |
 | `data` | TEXT NOT NULL | `agentMessageSchema` JSON |
 
-`data` 字段：
+`data`：
 
-- `id`、`role`（`user`、`assistant`、`system`）、`text`、`at`
-- `senderAgentId`：委派或协作来源 Agent，可为 `null`
-- `runId`：产生该消息的轮次，可为 `null`
+- `id`、`role`（`user | assistant | system`）、`text`、`at`。
+- `senderAgentId`：发送 Agent UUID 或 `null`。
+- `runId`：关联 Run UUID 或 `null`。
 
-索引：`agent_messages_agent(agent_id)`。读取最近 500 条。
+索引：`agent_messages_agent(agent_id)`。视图最多读取最近 500 条。`TaskDetail.messageCursor` 是同一 Task 全部参与 Session 的 `MAX(agent_messages.rowid)`，即使旧消息已被 500 条详情窗口截断，发送事务仍可用它判断哪些 user Message 是发送后新增的。
 
 ### `agent_turns`
 
+```sql
+CREATE TABLE agent_turns(
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  FOREIGN KEY(agent_id) REFERENCES agents(id) ON DELETE CASCADE
+);
+```
+
 | 列 | 类型/约束 | 含义 |
 | --- | --- | --- |
-| `id` | TEXT PK | 轮次/执行 UUID |
-| `agent_id` | TEXT NOT NULL FK → `agents.id` | 所属 Agent 会话 |
+| `id` | TEXT 主键 | Run/Turn UUID |
+| `agent_id` | TEXT NOT NULL，FK | 所属 Session |
 | `data` | TEXT NOT NULL | `agentTurnSchema` JSON |
 
-`data` 字段：
+`data`：
 
-- `id`、`agentId`、`projectId`、`senderAgentId`
-- `status`：`running`、`succeeded`、`failed`、`cancelled`、`interrupted`
-- `text`：输入，最多 20000 字符
-- `result`：最终回复，最多 100000 字符
-- `error`、`startedAt`、`finishedAt`
+- `id`、`agentId`、`senderAgentId`。
+- `requestId`：可选的发送/介入操作 UUID。数据库与内部 Workbench 路径允许省略以兼容内部调用；Electron 公开的 `tasks:send`、`tasks:intervene`、`tasks:submission` 均要求 UUID。相同 Session、相同 `requestId` 且文本一致时返回已有 Run；同一 `requestId` 用于不同文本时拒绝。它只用于操作幂等，Run 的主身份仍是 `id`。介入文本在持久化前按统一 `browserInterventionPrompt` 规则包装，提交核对使用相同规则。
+- `status`：`running | succeeded | failed | cancelled | interrupted`。
+- `text`：用户/介入输入，最多 20,000 字符。
+- `result`、`error`：有界结果或错误。
+- `startedAt`、`finishedAt`。
 
-索引：`agent_turns_agent(agent_id)`。读取最近 100 条；`running` 轮次用于阻止删除 Agent。
+索引：`agent_turns_agent(agent_id)`。`requestId` 通过严格 JSON 校验和 `agent_id + json_extract(data,'$.requestId')` 查询去重，不单独作为数据库主键。提交确认直接按 `requestId` 查询 Turn/Message，不依赖详情视图最近 500 条的历史窗口。单 Session 有 `running/stopping` 状态时禁止开始另一 Turn。
 
 ### `agent_events`
 
+```sql
+CREATE TABLE agent_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL,
+  run_id TEXT,
+  at TEXT NOT NULL,
+  data TEXT NOT NULL,
+  FOREIGN KEY(agent_id) REFERENCES agents(id) ON DELETE CASCADE
+);
+```
+
 | 列 | 类型/约束 | 含义 |
 | --- | --- | --- |
-| `id` | INTEGER PK AUTOINCREMENT | 项目内递增的事件序号 |
-| `project_id` | TEXT NOT NULL FK → `projects.id` | 所属项目 |
-| `agent_id` | TEXT NOT NULL FK → `agents.id` | 所属 Agent |
-| `run_id` | TEXT NULL | 关联轮次 UUID；无外键 |
-| `at` | TEXT NOT NULL | 发生时间 |
+| `id` | INTEGER 自增主键 | 事件顺序与截图 IPC 身份 |
+| `agent_id` | TEXT NOT NULL，FK | 所属 Session |
+| `run_id` | TEXT 可空 | 可选 Run UUID；写入时若存在则校验属于该 Session |
+| `at` | TEXT NOT NULL | 服务器写入时间 |
 | `data` | TEXT NOT NULL | `eventSchema` JSON |
 
-索引：`agent_events_project(project_id, id)`。读取时按项目增量取最近 500 条。
+`data`：
 
-事件正文在落库前截断到 16000 字符。`data` 不保存事件 ID 和归属，读取时与查询列合并。
+- `kind`：`status | message | command | change | error`。
+- `text`：有界人类可读文本。
+- `exitCode`：命令/浏览器退出码或 `null`。
+- `browser?`：`executionId`、`workerId`、`session`、`phase`、`outcome`、`screenshots`、`truncated`。截图是最多 4 个工作区相对引用。
+- `plan?`：`planId`、`revision`、`change`、`summary`、`details`、`reason`、`basis`、`phase`。
+- `interaction?`：`requestId`、`phase`、结构化 request、answer 与 reason。
+- `usage?` / `usageHistorical?`：模型用量条目或历史补录标记。
 
-### `agent_events` 与 `events` 的 event JSON
-
-`data` 使用 `eventSchema`：
-
-- `kind`：`status`、`message`、`command`、`change`、`error`
-- `text`、`exitCode`
-- `browser?`：浏览器执行 ID、worker ID、session、阶段、结果、截图相对路径和截断标记
-- `plan?`：方案 ID、修订号、变更级别、摘要、详情、理由、依据和阶段
-- `interaction?`：人工问题的请求 ID、阶段、题目/选项和回答
-- `usage?`：单次模型调用用量；`usageHistorical` 标记从会话文件补录的数据
-
-浏览器截图只保存相对路径，文件位于 Agent 的 `browser` 工作目录；读取时还要核对事件登记和文件边界。
-
-## 用量
+索引：`agent_events_agent(agent_id, id)`。待办与历史读取最多 500 条。
 
 ### `usage_records`
 
+```sql
+CREATE TABLE usage_records(
+  session_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  task_title TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  run_id TEXT,
+  at TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY(session_id, entry_id)
+);
+```
+
 | 列 | 类型/约束 | 含义 |
 | --- | --- | --- |
-| `session_id` | TEXT NOT NULL | 参与会话 UUID；与 `entry_id` 组成主键 |
-| `entry_id` | TEXT NOT NULL | SDK 用量条目 ID；与 `session_id` 组成主键 |
-| `task_id` | TEXT NOT NULL | 任务 UUID 快照，无外键 |
-| `project_id` | TEXT NOT NULL | 项目 UUID 快照，无外键 |
-| `definition_id` | TEXT NOT NULL | Agent 配置 UUID 快照，无外键 |
-| `task_title` | TEXT NOT NULL | 记录发生时的任务标题 |
-| `agent_name` | TEXT NOT NULL | 记录发生时的 Agent 名称 |
-| `run_id` | TEXT NULL | 关联轮次 UUID；无外键 |
-| `at` | TEXT NOT NULL | 规范化后的用量发生时间 |
-| `provider` | TEXT NOT NULL | 模型供应商标识 |
-| `model` | TEXT NOT NULL | 模型标识 |
+| `session_id` + `entry_id` | TEXT 复合主键 | 幂等去重身份 |
+| `task_id` | TEXT NOT NULL | Task UUID 快照 |
+| `task_title` | TEXT NOT NULL | 写入时任务标题快照 |
+| `agent_name` | TEXT NOT NULL | 当前通常为 `Browser Agent` |
+| `run_id` | TEXT 可空 | 对应 Run；历史恢复补录可为 `null` |
+| `at` | TEXT NOT NULL | 用量条目 ISO 时间 |
+| `provider` / `model` | TEXT NOT NULL | 供应商与模型 |
 | `data` | TEXT NOT NULL | `usageEntrySchema` JSON |
 
-主键：`(session_id, entry_id)`。写入使用 `INSERT OR IGNORE`，同一会话的同一条 SDK 用量只记一次。
+`data`：`entryId`、`timestamp`、`provider`、`model`、`input`、`output`、`cacheRead`、`cacheWrite`、`totalTokens`。
 
-`data` 字段：`entryId`、`timestamp`、`provider`、`model`、`input`、`output`、`cacheRead`、`cacheWrite`、`totalTokens`。任务、项目和 Agent 归属来自查询列，不在 `usageEntrySchema` 内。
+索引：`usage_records_task(task_id)`、`usage_records_time(at)`。此表没有外键；Task 删除后保留快照，查询通过 LEFT JOIN 标记 `available=false`。费用字段不冒充供应商账单。
 
-索引：`usage_records_task(task_id)`、`usage_records_time(at)`。
+## 发送确认与 Renderer 持久事务
 
-本表是历史用量快照：没有外键，删除任务或项目不删除记录；查询用 `LEFT JOIN workspace_tasks` 判断任务是否仍存在。统计分组读取 `data` 中的 token 数值，筛选使用 SQL 列。
+`tasks:submission` 按 Task、Session、`requestId`、发送者、文本和 user Message 身份返回三种结果：
 
-## JSON 契约
+- `applied`：目标 Session 存在同 `requestId` Turn，发送者为用户，文本一致，且关联 user Message 是新消息。
+- `not-applied`：没有目标 Turn，也没有同文本的未见 user Message。
+- `ambiguous`：身份或文本不一致、user Message 缺失、消息已在发送前基线中，或存在同文本新消息但没有目标 `requestId`。
 
-### 模型选择 JSON
+Renderer 通过 `SEND_TRANSACTIONS_KEY` 保存尚未确认的发送事务，恢复时同时恢复原稿。该 JSON 是按 `draftKey` 索引的对象：
 
-`PiModelSelection`：`provider`、`model`、`thinkingLevel`。`thinkingLevel` 取值 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，默认 `medium`。
-
-### 契约源码
-
-| 内容 | 源码 |
+| 字段 | 含义 |
 | --- | --- |
-| 建表、迁移、项目/旧 Manager 记录 | `src/store.ts` |
-| Agent 运行时记录、消息、轮次、事件 | `src/agent-store.ts`、`src/agent-contract.ts` |
-| 工作区、配置、参与者、用量 | `src/workspace-store.ts`、`src/workspace-contract.ts` |
-| 事件、方案、人工请求 | `src/domain.ts` |
-| 模型选择和用量条目 | `src/pi-contract.ts`、`src/usage-contract.ts` |
+| `kind` | `message` / `intervention` |
+| `requestId` | 本次发送的 UUID；重试沿用原标识 |
+| `taskId`、`sessionId` | 目标 Task 与 Session |
+| `draftKey` | 普通消息通常为 `taskId/sessionId`，介入为 `taskId/intervene` |
+| `text` | 实际发送文本；介入不保存包装后的宿主提示词 |
+| `originalDraft` | 用户完整原稿，用于恢复 |
+| `messageBaseline` | 发送前 fresh `TaskDetail.messageCursor`；只有 `rowid` 大于基线的同文本 user Message 才能作为本次发送的新证据 |
+| `phase` | `sending` / `uncertain` / `not-applied` |
+| `error` | 恢复后展示的核对提示 |
 
-## 维护要求
+状态规则：
 
-新增或修改表、列、`data` JSON 字段、外键、索引、删除或保留规则时，在同一变更中更新本文件，并对照实际 schema 和契约源码。无法从代码确认的业务语义保留为未知，不根据列名猜测。
+- 恢复事务逐条使用严格 schema：request/task/session 必须是 UUID，`messageBaseline` 必须是非负整数，普通消息与介入的 `draftKey` 必须分别匹配目标 Task/Session 或 `taskId/intervene`，并拒绝额外字段。顶层必须是按 `draftKey` 索引的对象；顶层非对象或单条无效数据都从本地存储删除，合法条目及其原稿继续恢复。
+- 先持久化事务，成功后才调用发送 IPC；本地保存失败时不发送，并保留原稿。
+- `sending`、`uncertain` 禁止自动重发。发送 API 无论 resolve 还是 throw，都以 `tasks:submission` 的精确证据结算。
+- 只有 `applied` 才清除事务；原稿仅在文本与 renderer revision 均未变化时清除，避免迟到响应覆盖核对期间的新输入。
+- 发送调用已失败或用户主动核对得到 `not-applied` 时，普通消息可解除旧事务并保留原稿供再次发送；介入保留 `not-applied` 状态，并用原 `requestId` 重试。
+- `ambiguous`、核对失败或未知结果继续锁定事务。事务更新/清除无法持久化时保留内存锁。
+- Task 删除成功但本地草稿/事务清理失败时，只提示本地清理问题，不把已成功删除误报为失败。
+- 顶层持久 JSON 损坏时丢弃恢复事务；单条结构不符时忽略该无效条目。旧 `owner` 字段已删除，不参与恢复、身份判定或发送。
+
+## 删除与保留
+
+永久删除 Task 的宿主流程：
+
+1. 取消 live Run 与持久化待办；
+2. 取消 Browser Worker 并等待关联进程退出；
+3. 停止未确认时保留 Task 和诊断错误；
+4. 停止确认后删除 `workspace_tasks`、`task_participants`、`agents` 及其 Message/Turn/Event；
+5. `usage_records` 保留；
+6. Renderer 清理该 Task 草稿与失效导航，迟到响应不得复活该 Task。
+
+归档不是删除：只设置 `archivedAt`，保留所有消息、Event、截图引用、Session 和用量。取消归档只清除时间。归档活动 Task 时，必须先取消执行/待办并确认进程停止。
+
+## 数据库外资源
+
+以下文件/目录不是任务表的一部分，独立管理：
+
+- `data/pi/settings.json`：全局模型、Thinking、超时与 Turn 上限等运行设置。
+- `data/pi/auth.json`：供应商认证信息。
+- `data/sessions/<sessionId>/`：Pi JSONL 会话记录。
+- `data/browser-tasks/<sessionId>/`：Browser Use 工作区、独立 Profile 与 `evidence/<executionId>/...` 截图。
+- `logs/main.log`、`logs/pi-worker.log`：运行日志。
+
+重建或删除 `tasks.sqlite` 不得删除模型设置、认证、供应商配置或用户正常 Profile。Browser Worker 的 Python 拥有当前 OS 用户权限，目录权限与独立 Profile 不等于系统级沙箱。
+
+## 合约入口
+
+| 数据 | 契约 |
+| --- | --- |
+| Task/Session 视图 | `src/workspace-contract.ts` |
+| Agent Record/Message/Turn/Event | `src/agent-contract.ts`、`src/domain.ts` |
+| Usage | `src/usage-contract.ts` |
+| 表与事务 | `src/agent-store.ts`、`src/workspace-store.ts`、`src/store.ts` |
+| 表示层字段 | `src/renderer/` 只消费经 IPC 校验的 DTO |
+
+新增或修改 schema、JSON 契约、外键、删除/保留规则时，必须在同一变更更新本文件，并核对实际 `sqlite_master`、`PRAGMA table_info`、调用方和测试。无法从代码确认的语义应标为未知，不根据列名猜测。

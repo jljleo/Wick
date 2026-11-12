@@ -507,7 +507,6 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
               <h3 id="settings-general-title" tabIndex={-1}>通用</h3>
               <div id="settings-model-error" className="settings-error" role="alert" hidden={!modelError}>{modelError}</div>
               <div className="settings-options">
-                <div className="settings-option"><div><label htmlFor="setting-restore-project">恢复上次项目</label><small>启动时打开上次项目；关闭后使用列表中的第一项。</small></div><input id="setting-restore-project" data-ui-setting="restoreLastProject" type="checkbox" checked={ui.restoreLastProject} onChange={event => updateUi({ restoreLastProject: event.target.checked })} /></div>
                 <div className="settings-option"><div><label id="agent-model-select-label" htmlFor="agent-model-select">新任务默认模型</label><small>单次创建时改选不影响此默认值；已有任务保留创建时的模型。</small></div><SettingChoice id="agent-model-select" value={modelChoice ? selectedModel : ''} options={models} disabled={agentLoading || !!blockedReason || !models.length} busy={savingModel} search labelId="agent-model-select-label" placeholder={agentLoading ? '加载模型…' : modelStatus || '选择模型'} status={!modelChoice ? modelStatus : undefined} onChange={value => {
                   const found = models.find(option => option.value === value);
                   if (!found) return;
@@ -521,7 +520,7 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
                 <div className="settings-option"><div><span className="settings-option-title" id="setting-send-shortcut-label">发送快捷键</span><small>Enter 发送时用 Shift+Enter 换行；始终支持 ⌘/Ctrl+Enter。</small></div><SettingChoice id="setting-send-shortcut" value={ui.sendShortcut} options={[{ value: 'mod-enter', label: '⌘/Ctrl + Enter' }, { value: 'enter', label: 'Enter' }]} labelId="setting-send-shortcut-label" placeholder="⌘/Ctrl + Enter" onChange={value => updateUi({ sendShortcut: value === 'enter' ? 'enter' : 'mod-enter' })} /></div>
               </div>
               <button id="settings-reset" className="text-button settings-reset" type="button" onClick={resetUi}><RotateCcw aria-hidden="true" /> 恢复界面默认设置</button>
-              <p className="settings-footnote">不会修改模型、供应商或项目数据。</p>
+              <p className="settings-footnote">不会修改模型、供应商、认证或任务数据。</p>
             </section>
           ) : null}
           {page === 'appearance' ? (

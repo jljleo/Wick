@@ -1,6 +1,35 @@
 # GoalLead 验证范围
 
-更新于 2026-11-11。本文按时间保留各阶段实际验证事实；历史检查不自动变成当前工作区或完整产品已验收。
+更新于 2026-11-12。本文按时间保留各阶段实际验证事实；历史检查不自动变成当前工作区或完整产品已验收。
+
+## 2026-11-12 五项审阅修复当前工作区验证
+
+- **版本/范围**：`main@f477ccd` 加既有 Browser Agent 未提交工作区及 CHG-20261112-review-fixes；对应 BUG-0129～0131、服务级 PID 恢复回归和四个无调用者旧方法清理。保留此前全部未提交工作，未提交、未推送。
+- **实现与 RED/GREEN**：归档/删除/退出在取消后直接进入已有有界 close，不再先无限等待 Run；三项受控通道回归在修复前均停留 `pending`，修复后验证有界失败、PID/任务保留、锁释放、执行门禁和重试。任务读取 Retry 与真实轮询共享带任务身份/generation 的恢复，排除手动缓存写入；未知介入在任务完成、运行或归档后仍可核对，归档时禁止重试写入。UI 首批五个回归及归档重试门禁先 RED 后 GREEN，两个轮询变体也分别 RED 后 GREEN。恢复的 BUG-0058 服务测试经过真实 Workbench.recover、进程身份核验和 SQLite；`taskBusy`、`cancel`、`pauseAgent`、`exitAgent` 及其残留调用检索为空。
+- **最终自动检查**：`npm run check`、`npm run build`、`git diff --check` 通过。`npm run test:ui -- --fsModuleCache=false` 为 6 个文件 **105/105**；`node --test test/*.test.ts test/*.test.js` 为 **221/221**，fail/cancelled/skipped/todo 均为 0，包含真实 Electron 暂停/介入/崩溃恢复及本地 Chromium 专项。两条命令分别执行，未将其写成单次 `npm test`。
+- **真实 Electron 合成 fixture**：`node --test test/react-workspace-ui.test.js` **65/65**，覆盖 16 个场景 × `1500×960`、`1024×720`、`390×844`、`390×610`，加顶层断言。新增内联读取重试、详情读取重试和完成后介入核对；各档 `rendererErrors=[]`，无整页横向溢出。主代理实际查看 `work/react-workspace-ui/` 的桌面与窄屏截图：恢复后的草稿和可用发送/生命周期操作、完成任务的“核对调整结果”入口及核对后入口消失均符合预期。这是实际 renderer/Electron + 合成 IPC，不是真实账号业务验收。
+- **独立审阅**：`backend-review` 从干净上下文只读核对关闭、恢复、测试和死 API 调用链，未发现需修正问题，并独立复跑 BUG-0129/BUG-0058 **4/4**；未做源码 mutation 或真实 OS 强杀专项。`ui-final-review` 完整阅读两处组件、两份测试及身份/提交/宿主保护调用链，核对当前 TanStack Query manual success 语义，未发现 BUG-0130/BUG-0131 范围内需修改的 correctness finding，并独立运行相关 UI **76/76**；未做源码 mutation 或等待真实 1500ms 定时器。其提出的暂停/取消读取门禁属于当前定义外的边界，不扩作本轮缺陷。
+- **缓存与资源**：按用户授权仅删除 `node_modules/.vitest-cache/3512f44001fd6457a30ae72432dd0f658f4f7539`；最终精确路径不存在，正式测试树未检出两条审阅探针字符串，未做广泛缓存清理。本轮测试命令均退出，未发现遗留 fixture/全量测试进程；临时数据库和 Profile 由测试清理，截图留在已忽略的 `work/`。
+- **文档检查**：最终 5 个当前文档的 72 个本地链接目标均存在，新增的 BUG/validation 锚点与标题一致；`git diff --check` 通过。验证后仅修改文档，七个关键源码/测试文件的 SHA-256 与最终测试快照一致。
+- **技能与边界**：沿用 `ponytail-review` 的五项发现，以 `code-review-and-quality` 做独立审阅；界面修复读取并应用 `ui-quality` 与 DESIGN 基线，`run` 通过项目既有 Electron fixture 实际启动、操作和查看截图。未执行 VoiceOver 实听、Windows、真实模型/账号完整业务链、打包签名/公证或用户人工验收；人工验收仍待用户明确确认。
+
+## 2026-11-11 Browser Agent 首版当前工作区验证快照
+
+- **版本/范围**：`main@f477ccd` 加当前未提交工作区。产品定位为无项目、单一内置 Browser Agent、完整任务生命周期；保留 `Task → Session → Run` 身份和单卡 Participant 容器，供未来扩展。模型、Thinking、供应商与认证配置继续独立于任务库。最终源码、测试与文档快照完成后未提交、未推送。
+- **自动检查**：最终 `npm run check` 通过；最后增量只强化测试，不改产品或构建输入，因此沿用同一源码快照已通过的 `npm run build`。正常 macOS 桌面权限下最新 `npm test` 退出码 0，Vitest 6 个文件 **95/95**，Node/Electron/Chromium **205/205**，fail/skipped/cancelled/todo 均为 0。受限沙箱首跑中 UI 95/95 通过，Node 层因 Electron 无法启动、真实 Chromium 环境不可用及 `ps EPERM` 失败；桌面权限原样复跑后全绿，未把这些环境失败记为产品回归。`.impeccable/design.json` 可解析；最终 `git diff --check` 通过。
+- **真实 Electron 合成 fixture**：`node --test test/react-workspace-ui.test.js` **53/53** 通过，覆盖 13 个当前场景 × `1500×960`、`1024×720`、`390×844`、`390×610` 四档窗口，加 1 个顶层断言。场景包括加载、工作区、导航、Tab/草稿、新建授权、未知创建结果、创建成功、人工待办、截图/完整记录、活动归档/取消归档/删除、空态、读取错误、用量/设置；每档 `rendererErrors=[]`，没有整页横向溢出。该结果是真实 Electron + 合成 IPC/数据，不是真实账号业务验收。
+- **真实 Browser Use 能力验收**：正常桌面权限下 `npm run accept:browser -- --auto` 退出 0，使用受控 Pi 回放驱动固定 Browser Use/Chromium，只访问合成页面。报告 `work/browser-acceptance/run-qK7njs/report.md` 与 `events.json`、`01-input.png`、`02-continue.png`、`03-resume.png` 记录了输入 `initial → changed`、同会话继续 `changed → continued`、取消、取消后继续 `continued → resumed`、缺环境 `unavailable`、活动执行中重复关闭和测试 PID 全部退出。未调用真实模型或真实供应商账号。
+- **安全与生命周期回归**：聚焦测试覆盖活动任务停止成功后归档、退出失败保持未归档、归档进行中拒绝同任务发送、取消归档保留暂停状态、活动删除等待进程退出并保留用量快照、Browser Worker 身份错配拒绝、截图只接受 finished 事件、跨任务/路径逃逸/伪 PNG/超限文件拒绝、未知发送结果重读后不重复提交、归档状态优先于底层暂停状态。普通发送与介入的 `requestId` 幂等、Task Space fresh detail read、未知事务跨重开保存、迟到响应身份和草稿校验、截图请求代次校验及介入提交锁定已有回归；另覆盖首次发送必须先持久化事务、IPC resolve 但证据不符时保持锁定、最近 500 条截断仍可精确确认、500 条窗口外旧同文本不会被当成新提交、任务级基线跨多 Session、严格恢复并清理非法发送事务、迟到成功清理原任务草稿且不影响另一任务、删除成功后本地清理失败必须提示，以及公开 Electron IPC 缺少 `requestId` 时拒绝。新任务输入上限在前端、真实 IPC 与持久化契约统一为 160 字。
+- **文档检查**：当前 Markdown 链接检查覆盖 52 个文件、559 个链接，0 errors；最终文档修改后的 `git diff --check` 通过。
+- **独立审阅**：Dirac 的干净上下文只读复审确认四项核心修复无 P0/P1，并发现 BUG-0128 及跨 Session、160 边界、任务隔离三段测试证据缺口；主代理已按 TDD 修复。Tesla 在修复后的干净上下文再次只读复审，确认四项核心修复和 BUG-0128 均已闭环，无 P0～P2；其剩余建议只是补充非法事务字段、任务级消息基线和其他任务隔离的防回归测试，主代理补齐后完整套件通过。
+- **人工验收**：**待用户明确确认**。自动检查、真实 Electron fixture、Browser Use 合成页验收和独立 Agent 审阅都不能替代用户对界面与业务体验的认可。按 [当前人工参与与验收](human-acceptance.md) 执行；VoiceOver 实听、Windows、真实模型/账号完整业务链、发布签名与公证尚未覆盖。
+- **技能执行**：实际执行 `using-agent-skills` 选择与收口流程，`incremental-implementation` 分片收敛发送与生命周期，`test-driven-development` 执行 RED/GREEN 与最终全量回归，`documentation-and-adrs` 更新权限、`requestId`、数据字典与验收记录；界面工作按项目要求沿用 `ui-quality`，`code-review-and-quality` 用于最终复审收口。独立复审已完成，结论以上述审阅证据为准。
+
+## 2026-11-11 Browser Agent 首版改造前基线
+
+- **版本**：干净 `main@f477ccd`，在改动文档前完成运行。`npm run build` 通过。正常 macOS 桌面权限下 `npm run accept:browser -- --auto` 退出 0；受控 Pi 模型回放驱动真实 Chromium 在合成页完成填表、复用会话、取消和继续，并验证缺运行环境及关闭清理。记录：`work/browser-acceptance/run-5maFdf/report.md`、`events.json` 和三张截图。
+- **正式 Electron**：`node --test test/electron-real-screenshot.test.js test/electron-real-pause.test.js` 在正常桌面权限下 3/3 通过。使用临时库与 Profile、真实 IPC 和受控模型；覆盖截图、任务内历史委派问答、真实暂停后介入继续与崩溃重启恢复。初次在受限沙箱运行底层用例时 uv cache 被拒，受控回放也未能启动 Chromium；桌面复跑成功，未据此认定产品回归。
+- **未覆盖**：新方案尚无源码变更；没有运行改造后回归，也未调用真实模型、使用真实账号或完成用户人工验收。
 
 ## 2026-11-11 补修后复核
 

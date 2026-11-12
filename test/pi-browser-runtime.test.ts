@@ -109,7 +109,7 @@ test('BUG-0007：重复关闭等待同一次浏览器清理完成', async () => 
   const worker = createBrowserWorker({ id: workerId, executor });
   const input: AgentOpen = { agentId: workerId, cwd, directory, sessionDirectory: join(root, 'sessions'),
     sessionFile: null, instructions: '', settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
-  const session = await openPiSession(input, async () => ({ kind: 'agents', agents: [] }), runtime, worker);
+  const session = await openPiSession(input, async () => { throw new Error('unexpected peer request'); }, runtime, worker);
   try {
     const first = session.close(); const second = session.close();
     await second; assert.equal(cleaned, true);
@@ -124,14 +124,14 @@ test('BUG-0008：缺失固定环境返回 unavailable，不同步环境或写锁
   await writeFile(join(project, 'pyproject.toml'), '[project]\nname = "missing-environment"\nversion = "0.1.0"\nrequires-python = ">=3.12,<3.13"\ndependencies = []\n[tool.uv]\npackage = false\n');
   const runtime = await createPiRuntime(directory); const faux = fauxProvider();
   runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
-  const input: AgentOpen = { agentId: workerId, cwd, directory, browserProject: root, sessionDirectory: join(root, 'sessions'),
+  const input: AgentOpen = { agentId: workerId, cwd, directory, browserRuntime: root, sessionDirectory: join(root, 'sessions'),
     sessionFile: null, instructions: '', settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
   let toolContext = '';
   faux.setResponses([
     fauxAssistantMessage(fauxToolCall('browser_exec', { session: 'missing', code: 'print(1)' }), { stopReason: 'toolUse' }),
     context => { toolContext = JSON.stringify(context); return fauxAssistantMessage('环境检查完成。'); },
   ]);
-  const session = await openPiSession(input, async () => ({ kind: 'agents', agents: [] }), runtime);
+  const session = await openPiSession(input, async () => { throw new Error('unexpected peer request'); }, runtime);
   try {
     await session.run({ text: '检查浏览器环境', signal: new AbortController().signal, onEvent: () => {} });
     assert.match(toolContext, /\\"outcome\\":\\"unavailable\\"/);
@@ -150,5 +150,12 @@ test('browser 事件严格校验身份、截图和阶段', async () => {
     browser: { ...event.browser, screenshots: ['/absolute/path.png'] } } }).success, false);
   assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: { ...event,
     browser: { ...event.browser, phase: 'unknown' } } }).success, false);
+  assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: events[0]! }).success, true);
+  assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: { ...events[0]!,
+    browser: { ...events[0]!.browser!, screenshots: ['shot.png'] } } }).success, false);
+  assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: { ...events[0]!,
+    browser: { ...events[0]!.browser!, outcome: 'completed' } } }).success, false);
+  assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: { ...event,
+    browser: { ...event.browser, outcome: null } } }).success, false);
   await worker.close();
 });

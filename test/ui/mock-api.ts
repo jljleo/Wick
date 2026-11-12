@@ -2,12 +2,13 @@ import { vi } from 'vitest';
 import type { GoalLeadApi } from '../../src/electron/contract.ts';
 
 export const mockApi = {
-  getProjects: vi.fn(),
   getWorkspace: vi.fn(),
   getTask: vi.fn(),
   createTask: vi.fn(),
-  addTaskAgent: vi.fn(),
+  renameTask: vi.fn(),
+  archiveTask: vi.fn(),
   sendTaskMessage: vi.fn(),
+  getTaskSubmission: vi.fn(),
   pauseTask: vi.fn(),
   cancelTask: vi.fn(),
   exitTask: vi.fn(),
@@ -18,11 +19,6 @@ export const mockApi = {
   getTaskScreenshot: vi.fn(),
   getUsage: vi.fn(),
   reportRendererEvent: vi.fn(),
-  saveAgentDefinition: vi.fn(),
-  archiveAgentDefinition: vi.fn(),
-  chooseProjectDirectory: vi.fn(),
-  addProject: vi.fn(),
-  deleteProject: vi.fn(),
   getAgentState: vi.fn(),
   selectModel: vi.fn(),
   refreshProviders: vi.fn(),

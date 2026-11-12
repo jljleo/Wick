@@ -19,7 +19,7 @@ test('受控 Pi 工具回放驱动真实本地 Browser Use 并返回截图事件
   const root = await mkdtemp(join(tmpdir(), 'goallead-pi-real-browser-'));
   const cwd = join(root, 'repo'); const directory = join(root, 'pi'); await mkdir(cwd);
   const agentId = crypto.randomUUID();
-  const input: AgentOpen = { agentId, cwd, directory, browserProject: process.cwd(),
+  const input: AgentOpen = { agentId, cwd, directory, browserRuntime: process.cwd(),
     sessionDirectory: join(root, 'agents', agentId, 'sessions'), sessionFile: null, instructions: '',
     settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
   const runtime = await createPiRuntime(directory); const faux = fauxProvider();
@@ -32,7 +32,6 @@ test('受控 Pi 工具回放驱动真实本地 Browser Use 并返回截图事件
     context => { toolContext = JSON.stringify(context); assert.ok(toolContext.includes('PI_BROWSER_READY')); return fauxAssistantMessage('真实本地浏览器步骤完成。'); },
   ]);
   const session = await openPiSession(input, noPeers, runtime);
-  const workspace = join(root, 'agents', agentId, 'browser');
   let runtimeDirectory = '';
   let daemonPid: number | undefined;
   let closed = false;
@@ -46,8 +45,8 @@ test('受控 Pi 工具回放驱动真实本地 Browser Use 并返回截图事件
     assert.equal(browserEvents[1]!.browser?.outcome, 'completed', toolContext);
     const screenshot = browserEvents[1]!.browser!.screenshots[0]!;
     assert.equal(screenshot, `evidence/${browserEvents[1]!.browser!.executionId}/shot.png`);
-    assert.ok((await stat(join(workspace, screenshot))).size > 0);
-    const digest = createHash('sha256').update(`${await realpath(workspace)}\0integration`).digest('hex').slice(0, 20);
+    assert.ok((await stat(join(cwd, screenshot))).size > 0);
+    const digest = createHash('sha256').update(`${await realpath(cwd)}\0integration`).digest('hex').slice(0, 20);
     runtimeDirectory = join('/tmp', `gw-${digest}`);
     const pid = (await readDaemonRecord(runtimeDirectory))?.pid;
     assert.ok(pid, `未读取到 ${runtimeDirectory}/bu.pid`);

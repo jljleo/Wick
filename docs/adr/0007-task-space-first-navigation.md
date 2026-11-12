@@ -1,16 +1,16 @@
 # ADR-0007：任务空间优先的导航
 
-**状态**：已接受
+**状态**：已接受；项目筛选与 Agent 管理入口由 [ADR-0008](0008-supervised-browser-workbench.md) 替代
 **日期**：2026-11-10
-**替代**：ADR-0006 中“全部工作 → 任务空间”的导航部分。ADR-0006 的多 Agent 身份、审批、安全与数据契约继续有效。
+**替代**：ADR-0006 中“全部工作 → 任务空间”的导航部分。项目筛选、Agent 管理与首版多 Agent 内容其后由 ADR-0008 替代；任务空间优先、只恢复导航、真实状态、审批与安全继续有效。
 
 ## 决定
 
 - 取消独立「全部工作」页面。应用启动后直接进入当前有效 Task 的 Task Space；没有有效 Task 时显示新建任务空状态。
-- 左侧导航直接承载新建任务、任务搜索、项目/状态筛选、当前/活跃/历史任务、Agent 管理，以及次级入口用量与设置。点击任务直接切换中央 Task Space。
+- 左侧导航直接承载新建任务、任务搜索、状态筛选、当前/活跃/历史/已归档任务，以及次级入口用量与设置。点击任务直接切换中央 Task Space。
 - 恢复规则只恢复导航选中状态：当前有效 Task → 上次访问的有效 Task → 最近更新 Task → 空状态。切换、恢复或重载不得自动启动、恢复或重试 Agent 执行。
 - 新建任务成功后直接选中新 Task；任务删除或不可访问时安全回退到其他有效 Task 或空状态。
-- 保留 ADR-0006 确立的视觉语言与业务边界：一个 Task 可有多张参与 Agent 卡片，右侧固定任务协调区包含对话、待办、成果和 Composer；设置与用量仍是次级入口。
+- 保留 ADR-0006 确立的视觉语言与业务边界：首版每个 Task 显示一张固定 Browser Agent 卡片，右侧固定任务协调区包含对话、待办、成果和 Composer；设置与用量仍是次级入口。
 - 继续使用 shadcn/ui、React、Tailwind 与 Dockview。Dockview 仅用于 Agent 聚焦；不新增 Grid、Canvas、Focus 三个并列模式。
 - 原型中的任务、网页、状态与审批均为合成演示。真实产品只展示 WorkspaceSnapshot、TaskDetail 与宿主审批协议允许的数据。
 
@@ -26,4 +26,4 @@
 
 ## 关联
 
-[统一任务空间计划](../unified-task-space-plan.md) · [REQ-026](../requirements.md#req-026) · [工作区协议](../group-workspace-spec.md) · [设计规范](../../DESIGN.md) · [验证记录](../validation.md)
+[历史统一任务空间计划](../unified-task-space-plan.md) · [REQ-026](../requirements.md#req-026) · [工作区协议](../group-workspace-spec.md) · [设计规范](../../DESIGN.md) · [验证记录](../validation.md)

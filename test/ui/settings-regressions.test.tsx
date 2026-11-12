@@ -45,15 +45,14 @@ describe('migrated provider and model settings', () => {
   beforeEach(() => {
     useShell.setState({
       page: 'taskspace',
-      selectedProjectId: '',
       taskId: null,
       taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
       newTaskOpen: false,
       taskRailOpen: false,
-      definitionId: null,
       drafts: {},
+      sendTransactions: {},
       answers: {},
       toast: '',
       toastSequence: 0,

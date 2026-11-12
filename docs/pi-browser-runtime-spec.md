@@ -1,25 +1,25 @@
 # Spec: pi-browser-runtime
 
-状态：Approved，用户已审阅并批准。日期：2026-10-29。模块：`pi-browser-runtime`，依据原运行能力决策及现行 [架构](architecture.md)、[worker-runtime 规格](worker-runtime-spec.md)。
+状态：Approved，用户已审阅并批准。日期：2026-10-29；2026-11-11 将首片交付范围与仍有效的执行协议分开，并同步 schema v8 固定 Browser Agent 边界。模块：`pi-browser-runtime`，依据原运行能力决策及现行 [架构](architecture.md)、[worker-runtime 规格](worker-runtime-spec.md)、[任务工作区规格](group-workspace-spec.md)。
 
 本文下文的 `events:get` 是首片时的历史读取通道名，不是要求恢复旧接口。新任务详情读取通过现行 Electron contract/preload 与 Workbench 的任务详情查询（`getTask`）归属校验后返回；事件持久化、安全身份与有界输出契约继续有效，具体接口以当前源码为准。
 
 ## Objective
 
-> **阶段范围说明（2026-11-02）**：本文是 2026-10-29 `pi-browser-runtime` 首片批准规格。“本片不实现群聊/卡片/截图”和“不新增数据库/IPC”等是原交付范围，不是今天的功能状态。后续 v6 Task/AgentDefinition/TaskParticipant、任务内群聊和静态截图已单独实施；最新契约见 [任务工作区规格](group-workspace-spec.md)、[架构](architecture.md) 与 [R1–R8 状态](../tasks/todo.md)。实时 CDP 预览仍为后续 Task 12–15，不得混同静态截图。
+> **阶段范围说明**：本文保留 2026-10-29 首片批准的 Pi/Browser 执行协议。“本片不实现群聊/卡片/截图”和“不新增数据库/IPC”等是当时交付范围，不是今天的功能状态。当前已接入 Task、固定 Browser Agent Participant、消息和静态截图；schema v8 不再有 AgentDefinition 或多 Agent 委派。现行身份见 [任务工作区规格](group-workspace-spec.md)、[架构](architecture.md) 与 [REQ-029](requirements.md#req-029)。实时 CDP 预览和人工接管仍是未来方向，不得混同静态截图。
 
 把现有 Pi Agent 与本地 browser-worker 连成一条可取消、可观察的执行链：Pi 通过唯一的 `browser_exec` 工具提交 Python，宿主生成执行身份并调用 worker，再把结构化结果交还 Pi，同时通过现有运行事件和 IPC 暴露开始、结束、截图引用与失败分类。
 
-本片不实现群聊、卡片或截图查看界面，不引入第二套 Agent，也不改变 Browser Use CLI 作为浏览器执行器的定位。
+首片当时不实现群聊、卡片或截图查看界面，也不引入第二套 Agent；当前任务、固定 Browser Agent、消息和静态截图已按 [REQ-029](requirements.md#req-029) 接通。Browser Use CLI 仍只是浏览器执行器。
 
 ## Assumptions and Scope
 
-- 沿用现有驻留 Pi session、`fauxProvider` 工具回放、SQLite 事件记录、`residentOutputSchema` 和 `events:get`，不增加另一套事件总线或 IPC 通道。
-- 运行身份仍使用驻留会话的 AgentId（在 v6 中对应 TaskParticipant 的 sessionId），而不是可复用 AgentDefinition ID。只有获授 `browser` 工具的参与会话才创建 browser-worker，WorkerId 取该会话 AgentId；同 worker 串行，不同参与会话隔离工作目录和浏览器 Profile。
+- 首片沿用既有驻留 Pi session、`fauxProvider` 工具回放、SQLite 事件记录和工作区事件 DTO，不增加第二套事件总线；当前 Electron IPC 名称以源码和 [任务工作区规格](group-workspace-spec.md) 为准。
+- 运行身份使用驻留会话的 AgentId，即当前 `task_participants.session_id`。schema v8 的每个 Task 固定创建一个 Browser Agent Session；没有 AgentDefinition、项目或委派会话。WorkerId 取该 Session AgentId；同 Worker 串行，不同 Session 使用独立工作目录和浏览器 Profile。
 - worker 在 Agent 的 utility process 内创建，首次执行时才启动本地资源；Agent session 关闭时关闭 worker。模型不能直接创建、选择或关闭 worker。
-- 本地执行仍允许完整 Python，拥有当前 OS 用户文件、网络和进程权限；本片不增加沙箱、Docker、远程执行或真实账号接管。
+- 本地执行仍允许完整 Python，拥有当前 OS 用户文件、网络和进程权限；首片没有增加沙箱、Docker、远程执行或真实账号接管，当前也仍不具备这些隔离能力。
 - 工具结果供当前 Pi 使用；运行事件供现有持久化与后续工作区使用。事件不复制完整 stdout/stderr，避免把大段浏览器输出写入消息历史。
-- 不新增通用 worker 类型、并行调度、任务队列、数据库表、截图文件 IPC 或 UI。
+- 首片当时未新增通用 worker 类型、并行调度、任务队列、数据库表、截图文件 IPC 或 UI；后续 Task、静态截图和安全读取按 [REQ-029](requirements.md#req-029) 单独集成。
 
 ## Contract and Behavior
 
@@ -34,13 +34,13 @@
 4. 工具描述明确：每次是新的 Python 解释器；相同 session 只保留浏览器状态，不保留 Python 变量；`completed` 仅表示进程成功，不是网页目标的独立验证。
 5. 工具把 worker 的完整有界结果以 JSON 文本交还当前 Pi，包括 ExecutionId、outcome、exitCode、stdout、stderr、截图相对引用、truncated 和 message。正常返回的失败、超时、不可用也是结构化工具结果，不伪装成进程成功；取消仍由当前 turn 的取消语义终止。
 6. 工具执行期间响应 Pi 的 AbortSignal，只取消本次 ExecutionId。结束后移除监听器；迟到结果不得进入后续 turn。
-7. 同一 worker 忙碌时沿用 `unavailable`，不隐式排队。后续消息通过再次调用工具并复用 session 继续浏览器工作，本片不另建“任务续接”协议。
+7. 同一 worker 忙碌时沿用 `unavailable`，不隐式排队。后续消息通过再次调用工具并复用 session 继续浏览器工作；首片没有另建独立“任务续接”协议。
 
 ### Agent 与 worker 生命周期
 
-1. `AgentOpen` 的内部宿主配置增加 browser-worker 所需的工作目录和固定 Browser Use 安装位置；这些字段由应用组合根提供，不来自 renderer、模型或项目文本。
-2. 工作目录位于应用已有的 Agent 专属数据目录下。Browser Use 命令和 launcher 参数仍由固定实现构造，沿用锁定的 `workers/browser` 环境。
-3. `openPiSession` 依据参与会话的 `toolIds` 快照显式装配：授权 `repository` 才有仓库只读工具，授权 `browser` 才有 `browser_exec`，授权 `delegate` 才有受控 `list_agents`/`request_agent`；未绑定工具不加载。系统提示、技能内容均不得扩大宿主工具或凭证权限。
+1. `AgentOpen.cwd` 是宿主传给 Browser Worker 的工作目录，固定位于用户数据目录的 `browser-tasks/<sessionId>`；Render、模型、网页文本和 Task 输入都不能提供或覆盖该路径。
+2. Browser Use 安装位置由应用组合根提供，Browser Use 命令与 launcher 参数仍由固定实现构造，沿用锁定的 `workers/browser` 环境。
+3. 当前 `openPiSession` 固定装配 `browser_exec`、`submit_plan`、`request_user_input`、`load_skill`。不存在 repository、delegate 或 `request_agent` 工具；系统提示、skill 内容和网页内容均不得扩大宿主工具或凭证权限。
 4. session 正常关闭、打开失败后的清理和应用退出都必须关闭已创建的 worker；关闭等待活动执行清理，不终止其他 Agent 的资源。
 5. 测试可通过宿主依赖注入提供受控 worker/executor；该注入口不进入 IPC、AgentOpen 的模型可见数据或生产配置界面。
 
@@ -58,8 +58,8 @@
    - 完成：`completed` 使用 `change`；`failed/timed_out/unavailable` 使用 `error`；`cancelled` 使用 `status`。
    - 外层 `exitCode` 与 worker 结果一致。结束文本是有界摘要，不包含完整 stdout/stderr，不宣称目标已验证。
 4. `browser_exec` 使用上述结构化事件，避免再发重复的通用“Agent 工具”开始事件；其他工具事件保持原样。
-5. 浏览器元数据随现有 `agent_event` 进入 `residentOutputSchema`，由 `AgentRecords` 持久化，再通过 `AgentStoredEvent` 和 `events:get` 返回。每个边界都校验，不允许 renderer 注入 browser 字段或执行身份。
-6. 本片只传截图相对引用，不向 renderer 暴露绝对路径，不读取截图内容，也不新增文件下载或自定义资源协议；查看能力留给 `group-workspace`。
+5. 浏览器元数据随现有 `agent_event` 进入 `residentOutputSchema`，由 `AgentRecords` 持久化，再通过 `AgentStoredEvent` 与当前 `getTask`/截图 IPC 返回；`events:get` 只是历史首片名称。每个边界都校验，不允许 Renderer 注入 browser 字段或执行身份。
+6. 模型工具结果与事件中的截图只传工作区相对引用，不向 Renderer 暴露绝对路径。Renderer 只能通过窄 IPC 读取已登记 PNG；该边界的职责是限制 Renderer 的截图读取面，不限制模型通过 `browser_exec` 执行完整 Python。Python 拥有当前 OS 用户的文件、网络和进程权限，不是沙箱，也没有独立的模型文件读取白名单。
 
 ### 错误与完成语义
 
@@ -72,7 +72,7 @@
 
 - TypeScript 严格模式、Zod 4、TypeBox、Node.js 24 内置测试运行器。
 - 现有 `@earendil-works/pi-coding-agent` 自定义工具、驻留 session、Electron utility process 和严格消息协议。
-- 已完成的 `worker-runtime` / `worker-local`；不新增 npm 或 Python 依赖。
+- 既有 `worker-runtime` / `worker-local`；首片未新增 npm 或 Python 依赖。当前依赖以 `package.json` 和锁定运行环境为准。
 
 ## Commands
 
@@ -92,16 +92,16 @@ git diff --check
 ## Project Structure
 
 - `src/pi-browser.ts`：`browser_exec` 参数、工具结果、执行身份、取消和浏览器事件适配。
-- `src/pi-session.ts`：注册工具、绑定当前 turn 的事件观察者和关闭 worker。
-- `src/agent-contract.ts`、`src/pi-host.ts`、`src/workbench.ts`、`src/electron/main.ts`：传递宿主控制的 worker 配置，不增加 renderer 权限。
+- `src/pi-session.ts`：固定注册 Browser Agent 工具、绑定当前 turn 的事件观察者并从 `AgentOpen.cwd` 创建 worker。
+- `src/agent-contract.ts`、`src/pi-host.ts`、`src/workbench.ts`、`src/electron/main.ts`：传递宿主控制的 `cwd` 与 Browser runtime 配置，不增加 Renderer 权限。
 - `src/domain.ts`：现有运行事件的可选浏览器元数据。
 - `src/agent-protocol.ts`、`src/agent-store.ts`、`src/electron/contract.ts`：沿用并验证现有事件传输，不另建平行 DTO。
 - `test/pi-browser-runtime.test.ts`：工具、身份、取消、事件和序列化回归。
 - `test/pi-browser-runtime-integration.test.ts`：受控 Pi 工具回放驱动真实本地 worker 与合成网页。
 - `docs/validation.md`：记录实际验证和未覆盖范围。
-- `docs/unified-task-space-plan.md`、`tasks/todo.md`：当前后续实施与任务状态；本规格保留首片安全/运行协议。
+- `docs/group-workspace-spec.md`、`tasks/todo.md`：当前身份、后续边界与任务状态；本规格保留首片安全/运行协议。
 
-不修改群聊界面，不创建 Docker、通用 worker 注册表或新的数据库结构。
+首片当时不修改群聊界面，也不创建 Docker 或通用 worker 注册表；当前没有项目、Agent Definition 或多 Agent 委派表，任务 schema 见[数据字典](data-dictionary.md)。
 
 ## Code Style
 
@@ -136,8 +136,8 @@ git diff --check
 2. 相同 Agent/session 支持后续浏览器调用；取消、超时、失败、忙碌和关闭语义与 worker 一致，不污染其他 turn 或 Agent。
 3. 开始/结束、截图相对引用和结果分类经现有事件、持久化与严格 IPC 可读取，无平行事件协议。
 4. 受控模型回放和真实本地合成网页集成通过；完整测试、类型检查、构建和差异检查通过。
-5. 未实现群聊、卡片、截图查看、Docker、通用 worker 或并行调度，文档不提前宣称这些能力完成。
+5. 首片未实现群聊、卡片、截图查看、Docker、通用 worker 或并行调度；当前已补充 Task、单 Agent 卡片和静态截图，其余能力仍不得提前宣称完成。
 
 ## Open Questions
 
-首片设计不再有待审阅问题。原截图读取、任务卡片和任务消息归属已由后续 [任务工作区规格](group-workspace-spec.md) 定义并阶段性实施；真实合成网页截图到新任务 UI 的受控轨迹及其限制见[验证记录](validation.md#2026-11-05-正式-electron-真实截图链进行中)，R5/R8 的剩余验收见[任务状态](../tasks/todo.md)。同一 Chromium 实时只读预览单列 Task 12–15，未实施。
+当前没有待审阅的 Browser runtime 身份问题。截图读取、单一 Browser Agent 卡片和 Task 消息归属由 [任务工作区规格](group-workspace-spec.md) 维护；当前验证证据见 [validation](validation.md)。同一 Chromium 实时只读预览仍是未来方向；人工浏览器接管和 Computer Use 不属于首版。

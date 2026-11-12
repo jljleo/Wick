@@ -25,7 +25,7 @@ test('界面偏好默认值、保存、重启读取与恢复默认', () => {
   const storage = memoryStorage();
   globalThis.localStorage = storage;
   assert.deepEqual(loadUiSettings(storage), DEFAULT_UI_SETTINGS);
-  const chosen = { ...DEFAULT_UI_SETTINGS, restoreLastProject: false, sendShortcut: 'enter', density: 'compact', reduceMotion: true };
+  const chosen = { ...DEFAULT_UI_SETTINGS, sendShortcut: 'enter', density: 'compact', reduceMotion: true };
   assert.deepEqual(saveUiSettings(chosen, storage), chosen);
   assert.deepEqual(loadUiSettings(storage), chosen);
   assert.deepEqual(JSON.parse(storage.getItem(UI_SETTINGS_KEY)), chosen);
@@ -56,26 +56,10 @@ test('发送按键遵守发送模式、Shift 换行与中文输入法组合态',
   assert.equal(shouldSendOnKeydown(e({ altKey: true }), 'enter'), false);
 });
 
-test('偏好保存不触碰项目恢复键，独立存储失败不会产生部分提交', () => {
+test('偏好保存失败时不会产生部分提交', () => {
   const storage = memoryStorage();
-  const original = saveUiSettings(DEFAULT_UI_SETTINGS, storage);
-  const attempted = { ...original, restoreLastProject: false };
-  let projectTouched = false;
-  const rejectsProjectKey = {
-    getItem: storage.getItem,
-    setItem(key, value) {
-      if (key === 'goallead-project') { projectTouched = true; throw new Error('Project key quota'); }
-      storage.setItem(key, value);
-    },
-    removeItem(key) {
-      if (key === 'goallead-project') { projectTouched = true; throw new Error('Project key quota'); }
-      storage.removeItem(key);
-    },
-  };
-  assert.deepEqual(saveUiSettings(attempted, rejectsProjectKey), attempted);
-  assert.equal(projectTouched, false);
-  assert.deepEqual(loadUiSettings(storage), attempted);
-
+  saveUiSettings(DEFAULT_UI_SETTINGS, storage);
+  const attempted = { ...DEFAULT_UI_SETTINGS, density: 'compact' };
   const rejectsPreferencesKey = {
     getItem: storage.getItem,
     setItem(key, value) {
@@ -83,6 +67,6 @@ test('偏好保存不触碰项目恢复键，独立存储失败不会产生部�
       storage.setItem(key, value);
     },
   };
-  assert.throws(() => saveUiSettings(DEFAULT_UI_SETTINGS, rejectsPreferencesKey), /Preference quota/);
-  assert.deepEqual(loadUiSettings(storage), attempted);
+  assert.throws(() => saveUiSettings(attempted, rejectsPreferencesKey), /Preference quota/);
+  assert.deepEqual(loadUiSettings(storage), DEFAULT_UI_SETTINGS);
 });

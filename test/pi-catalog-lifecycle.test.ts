@@ -188,7 +188,7 @@ test('BUG-0036：原 openPiSession 从同一缓存打开新模型且不请求模
           provider, model: k31.id, thinkingLevel: 'high', timeoutMinutes: 5, maxTurns: 16,
         } };
       const before = requests.length;
-      const session = await openPiSession(input, async () => ({ kind: 'agents', agents: [] }));
+      const session = await openPiSession(input, async () => { throw new Error('unexpected peer request'); });
       await session.close();
       assert.equal(requests.length, before, '打开会话只读缓存，不请求目录或模型');
     } finally { await rm(root, { recursive: true, force: true }); }

@@ -1,12 +1,13 @@
 import type { GoalLeadApi } from './contract.ts';
 
 export const IPC_CHANNELS = {
-  getProjects: 'projects:list',
   getWorkspace: 'workspace:get',
   getTask: 'tasks:get',
   createTask: 'tasks:create',
-  addTaskAgent: 'tasks:join',
+  renameTask: 'tasks:rename',
+  archiveTask: 'tasks:archive',
   sendTaskMessage: 'tasks:send',
+  getTaskSubmission: 'tasks:submission',
   pauseTask: 'tasks:pause',
   cancelTask: 'tasks:cancel',
   exitTask: 'tasks:exit',
@@ -17,11 +18,6 @@ export const IPC_CHANNELS = {
   getTaskScreenshot: 'tasks:screenshot',
   getUsage: 'usage:get',
   reportRendererEvent: 'diagnostics:renderer',
-  saveAgentDefinition: 'definitions:save',
-  archiveAgentDefinition: 'definitions:archive',
-  chooseProjectDirectory: 'project:choose',
-  addProject: 'project:add',
-  deleteProject: 'project:delete',
   getAgentState: 'agent:get',
   selectModel: 'agent:model',
   refreshProviders: 'providers:refresh',

@@ -5,7 +5,7 @@
   "private": true,
   "main": "dist/electron/main.mjs",
   "type": "module",
-  "description": "A local-first Browser Use console with group IM and task cards.",
+  "description": "A local-first supervised Browser Agent workspace.",
   "engines": {
     "node": ">=24.0.0"
   },

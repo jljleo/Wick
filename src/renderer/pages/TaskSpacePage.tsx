@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Activity, ArrowRight, ArrowUpRight, Bot, ChevronLeft, ChevronRight, Columns2, Globe2, GripVertical, Layers3, LayoutGrid, Maximize2, MessageSquare, PanelRight, Plus, ShieldAlert, Sparkles } from 'lucide-react';
 import { DockviewReact, themeLight } from 'dockview-react';
 import type { DockviewReadyEvent, IDockviewPanelProps } from 'dockview-react';
@@ -9,11 +9,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card.
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog.tsx';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select.tsx';
 import { api } from '../lib/api.ts';
 import { TaskSpaceConversation } from '../features/tasks/TaskSpaceConversation.tsx';
 import { AgentEvidencePreview, type RegisteredShot } from '../features/tasks/AgentEvidencePreview.tsx';
-import { participantStatusLabels, taskStatusLabels, formatTime, roleLabels } from '../lib/format.ts';
+import { participantStatusLabels, taskStatusLabels, formatTime } from '../lib/format.ts';
 import { useShell } from '../stores/shell.ts';
 import { MessageList } from '../features/tasks/TaskDetailDialog.tsx';
 import 'dockview-react/dist/styles/dockview.css';
@@ -57,7 +56,7 @@ function BrowserPanel() {
   const context = useContext(FocusContext);
   if (!context) return null;
   const { taskId, data, participant } = context;
-  const browser = participant.toolIds.includes('browser');
+  const browser = participant.toolIds.includes('browser_exec');
   const event = [...(data?.events ?? [])].reverse().find(item =>
     item.agentId === participant.sessionId && (item.browser?.screenshots.length ?? 0) > 0);
   const path = event?.browser?.screenshots.at(-1);
@@ -125,7 +124,7 @@ function AgentFocus({ taskId, participant, onClose, onTaskDetail }: { taskId: st
   const context = useMemo(() => ({ taskId, data: detail.data, participant }), [taskId, detail.data, participant]);
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent id="task-focus-dialog" aria-describedby="task-focus-description">
-      <DialogHeader className="task-space__focus-heading"><span className="task-space__agent-symbol" aria-hidden="true">{participant.toolIds.includes('browser') ? <Globe2 size={16}/> : <Bot size={16}/>}</span><div><DialogTitle>{participant.name}</DialogTitle><DialogDescription id="task-focus-description">{participant.toolIds.includes('browser') ? 'Browser Agent' : roleLabels[participant.role]} · 任务空间</DialogDescription></div><Badge variant="outline" className={`task-space__agent-state ${participantTone(participant.status)}`}>{participantStatusLabels[participant.status]}</Badge></DialogHeader>
+      <DialogHeader className="task-space__focus-heading"><span className="task-space__agent-symbol" aria-hidden="true"><Globe2 size={16}/></span><div><DialogTitle>{participant.name}</DialogTitle><DialogDescription id="task-focus-description">Browser Agent · 任务空间</DialogDescription></div><Badge variant="outline" className={`task-space__agent-state ${participantTone(participant.status)}`}>{participantStatusLabels[participant.status]}</Badge></DialogHeader>
       <div className="task-space__focus">
         <div className="task-space__focus-dock"><FocusContext.Provider value={context}><DockviewReact key={participant.sessionId} components={panels} theme={themeLight} onReady={onFocusReady} className="task-space__dockview" /></FocusContext.Provider></div>
         <div className="task-space__focus-toolbar"><span>静态证据与执行记录</span><button type="button" onClick={onTaskDetail}>任务对话与审批 <ArrowUpRight size={13} aria-hidden="true"/></button></div>
@@ -152,78 +151,6 @@ function participantTone(status: ParticipantView['status']) {
   return 'completed';
 }
 
-function AddAgentDialog({ open, onOpenChange, task, workspace }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  task: WorkspaceSnapshot['tasks'][number];
-  workspace: WorkspaceSnapshot;
-}) {
-  const queryClient = useQueryClient();
-  const notify = useShell(state => state.notify);
-  const [definitionId, setDefinitionId] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const available = workspace.agents.filter(agent =>
-    !agent.archived && !task.participants.some(participant => participant.definitionId === agent.id));
-  const availableKey = available.map(agent => agent.id).join('|');
-
-  useEffect(() => {
-    if (!open) return;
-    setError('');
-    setDefinitionId(current => available.some(agent => agent.id === current) ? current : available[0]?.id ?? '');
-  }, [availableKey, open]);
-
-  async function add() {
-    const definition = available.find(agent => agent.id === definitionId);
-    if (!definition || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      await api.addTaskAgent({ taskId: task.id, definitionId: definition.id });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['workspace'] }),
-        queryClient.invalidateQueries({ queryKey: ['task', task.id] }),
-      ]);
-      onOpenChange(false);
-      notify(`已将「${definition.name}」加入当前任务`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '添加 Agent 失败。');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent id="add-agent-dialog" aria-describedby="add-agent-description">
-      <DialogHeader>
-        <DialogTitle>添加 Agent</DialogTitle>
-        <DialogDescription id="add-agent-description">从现有 Agent 模板中加入当前任务；不会启动新的模型执行。</DialogDescription>
-      </DialogHeader>
-      <div className="task-space__add-agent">
-        {available.length ? <>
-          <label htmlFor="task-add-agent">选择 Agent</label>
-          <Select value={definitionId} onValueChange={setDefinitionId}>
-            <SelectTrigger id="task-add-agent" aria-label="选择 Agent">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {available.map(agent => <SelectItem value={agent.id} key={agent.id}>{agent.name} · {roleLabels[agent.role]}</SelectItem>)}
-            </SelectContent>
-          </Select>
-          <p>{available.find(agent => agent.id === definitionId)?.instructions || '该模板没有额外说明。'}</p>
-        </> : <p className="task-space__quiet">没有可继续加入的活动模板。已停用或已加入当前任务的模板不会重复创建。</p>}
-        {error ? <p role="alert" className="task-space__inline-error">{error}</p> : null}
-        <div className="dialog-actions">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-          <Button disabled={!available.length || !definitionId || busy} onClick={() => void add()}>
-            {busy ? '添加中…' : '添加 Agent'}
-          </Button>
-        </div>
-      </div>
-    </DialogContent>
-  </Dialog>;
-}
-
 export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
   const taskId = useShell(state => state.taskSpaceId);
   const openTask = useShell(state => state.openTask);
@@ -237,7 +164,6 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [contextOpen, setContextOpen] = useState(true);
   const [contextPane, setContextPane] = useState<ContextPane>('conversation');
-  const [addAgentOpen, setAddAgentOpen] = useState(false);
   const narrow = useMediaQuery('(max-width: 830px)');
   const canResizeCards = useMediaQuery('(min-width: 1361px)');
   const focusOriginRef = useRef<HTMLButtonElement | null>(null);
@@ -251,7 +177,6 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
     setFocusedId(null);
     setContextOpen(!narrow);
     setContextPane(task?.pending.length ? 'pending' : 'conversation');
-    setAddAgentOpen(false);
     focusOriginRef.current = null;
   }, [taskId]);
   useEffect(() => {
@@ -299,8 +224,7 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
   const participants = useMemo(() => sortedParticipants(task?.participants ?? [], order), [task?.participants, order]);
   const focused = participants.find(item => item.sessionId === focusedId) ?? null;
   const coordinator = participants.find(item => item.sessionId === task?.primarySessionId) ?? participants[0];
-  const browserCount = participants.filter(item => item.toolIds.includes('browser')).length;
-  const otherAgentCount = participants.length - browserCount;
+  const browserCount = participants.filter(item => item.toolIds.includes('browser_exec')).length;
   // Subscribe to the Task detail already fetched by TaskSpaceConversation; do not
   // create one screenshot poller per Agent or automatically download PNG bytes.
   const taskDetail = useQuery({
@@ -381,11 +305,11 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
       <span className="task-space__empty-symbol" aria-hidden="true"><Layers3 size={24}/></span>
       <span className="task-space__empty-eyebrow">YOUR AGENT WORKSPACE</span>
       <h1>从一个任务开始</h1>
-      <p>创建任务后，在同一个空间查看多个 Agent 卡片、浏览器证据、对话、待办与成果。</p>
-      <Button type="button" disabled={!workspace.projects.length} onClick={() => setNewTaskOpen(true)}>
+      <p>创建任务后，在同一个空间监督 Browser Agent 的浏览器证据、对话、待办与成果。</p>
+      <Button type="button" onClick={() => setNewTaskOpen(true)}>
         <Plus size={15} aria-hidden="true"/> 新建第一个任务
       </Button>
-      <small>{workspace.projects.length ? '当前没有可恢复的任务。' : '请先在顶部添加本机项目。'}</small>
+      <small>当前没有可恢复的任务。</small>
     </div>
   </section>;
 
@@ -394,20 +318,18 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
   return <section id="page-task-space" className="task-space">
     <header className="task-space__header">
       <div className="task-space__heading">
-        <span>TASK SPACE / {workspace.projects.find(project => project.id === task.projectId)?.name ?? '项目'}</span>
+        <span>任务空间</span>
         <div className="task-space__title-row">
           <h1 id="task-space-title" tabIndex={-1}>{task.title}</h1>
           <Badge variant="outline" className={`task-status-badge ${taskTone(task.status)}`}>
             {task.status === 'running' ? <span className="task-status-badge__dot" aria-hidden="true"/> : null}
-            {taskStatusLabels[task.status]}
+            {task.archivedAt ? '已归档' : taskStatusLabels[task.status]}
           </Badge>
         </div>
         <p>{task.error ?? task.action ?? taskStatusLabels[task.status]} · {task.participants.length} 位参与 Agent</p>
       </div>
       <div className="task-space__header-actions">
-        <Button variant="outline" type="button" onClick={() => setAddAgentOpen(true)}>
-          <Plus size={14} aria-hidden="true"/> 添加 Agent
-        </Button>
+        <Button variant="outline" type="button" onClick={event => openTask(task.id, event.currentTarget)}>管理任务</Button>
         <Button variant="outline" className="task-space__jump-chat" type="button" onClick={() => setContextOpen(true)}>
           <MessageSquare size={14} aria-hidden="true"/> 对话
         </Button>
@@ -423,8 +345,8 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
         <div className="task-space__coordinator">
           <span className="task-space__coord-icon"><Sparkles size={18} aria-hidden="true"/></span>
           <span className="task-space__coord-copy">
-            <strong>{coordinator ? `${coordinator.name} · 任务协调` : '任务协调 · Pi Agent'}</strong>
-            <small>{browserCount} 个 Browser Agent{otherAgentCount ? ` · ${otherAgentCount} 个其他 Agent` : ''} · {pendingCount ? `${pendingCount} 项等待你处理` : `任务${taskStatusLabels[task.status]}`}</small>
+            <strong>{coordinator ? `${coordinator.name} · 浏览器执行` : 'Browser Agent'}</strong>
+            <small>{browserCount} 个 Browser Agent · {pendingCount ? `${pendingCount} 项等待你处理` : `任务${taskStatusLabels[task.status]}`}</small>
           </span>
           <button type="button" className="task-space__coord-action" onClick={() => {
             setContextOpen(true);
@@ -435,16 +357,15 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
           </button>
         </div>
         <div className="task-space__canvas-toolbar">
-          <div><Layers3 size={15} aria-hidden="true"/><b>Agent 空间</b><span>· {participants.length} 张卡片</span></div>
+          <div><Layers3 size={15} aria-hidden="true"/><b>Browser Agent 空间</b><span>· {participants.length} 张卡片</span></div>
           <div className="task-space__toolcluster">
             <Button variant="outline" size="sm" type="button" onClick={arrange}><LayoutGrid size={13} aria-hidden="true"/> 自动整理</Button>
-            <Button variant="outline" size="icon" type="button" aria-label="添加 Agent" onClick={() => setAddAgentOpen(true)}><Plus size={14} aria-hidden="true"/></Button>
           </div>
         </div>
         <div className="task-space__board-scroll">
         {participants.length ? <div className="task-space__cards">
           {participants.map((agent, index) => {
-            const browser = agent.toolIds.includes('browser');
+            const browser = agent.toolIds.includes('browser_exec');
             const wide = wideIds.includes(agent.sessionId);
             return <Card key={agent.sessionId}
               className={`task-space__agent-card${wide ? ' task-space__agent-card--wide' : ''}`}
@@ -470,7 +391,7 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
                   <span className="task-space__agent-symbol">{browser ? <Globe2 size={16} aria-hidden="true"/> : <Bot size={16} aria-hidden="true"/>}</span>
                   <span className="task-space__agent-identity">
                     <strong title={agent.name}>{agent.name}</strong>
-                    <small>{browser ? 'Browser Agent' : roleLabels[agent.role]} · {agent.model.provider}/{agent.model.model}</small>
+                    <small>Browser Agent · {agent.model.provider}/{agent.model.model}</small>
                   </span>
                 </CardTitle>
                 <div className="task-space__agent-header-actions">
@@ -506,7 +427,7 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
               </CardContent>
             </Card>;
           })}
-        </div> : <div className="task-space__empty"><Bot size={25} aria-hidden="true"/><p>此任务还没有参与 Agent</p><Button variant="outline" onClick={() => setAddAgentOpen(true)}><Plus size={14}/> 添加 Agent</Button></div>}
+        </div> : <div className="task-space__empty"><Bot size={25} aria-hidden="true"/><p>此任务还没有参与 Agent</p></div>}
         </div>
       </section>
       <TaskSpaceConversation key={task.id} task={task} workspace={workspace} pane={contextPane}
@@ -514,6 +435,5 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
       {contextOpen ? <button type="button" className="task-space__context-backdrop" aria-label="关闭任务对话" onClick={() => setContextOpen(false)} /> : null}
     </div>
     {focused ? <AgentFocus taskId={task.id} participant={focused} onClose={() => setFocusedId(null)} onTaskDetail={() => { focusOriginRef.current = null; setFocusedId(null); openTask(task.id); }} /> : null}
-    <AddAgentDialog open={addAgentOpen} onOpenChange={setAddAgentOpen} task={task} workspace={workspace} />
   </section>;
 }

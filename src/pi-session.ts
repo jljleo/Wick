@@ -3,13 +3,13 @@ import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { createAgentSession, createExtensionRuntime, CURRENT_SESSION_VERSION, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { ModelRuntime, ResourceLoader } from '@earendil-works/pi-coding-agent';
-import { createPiRuntime, createRepositoryTools } from './pi-agent.ts';
+import { createPiRuntime } from './pi-agent.ts';
 import { createBrowserTool } from './pi-browser.ts';
 import { createBrowserWorker } from './worker-runtime.ts';
 import { createLocalBrowserExecutor } from './worker-local.ts';
 import { createTaskInteractionTools } from './task-interaction.ts';
-import { createCoordinationTools } from './coordination-tools.ts';
 import { createSkillTool, listAgentSkills } from './agent-skills.ts';
+import { BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS } from './workspace-contract.ts';
 import { usageEntrySchema } from './usage-contract.ts';
 import type { UsageEntry } from './usage-contract.ts';
 import type { BrowserWorker } from './worker-runtime.ts';
@@ -142,24 +142,22 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     }
   }
   const plan = await restoredPlan(manager.getSessionFile() ?? null);
-  const role = input.role ?? 'general';
-  const toolIds = input.toolIds ?? (role === 'manager' ? ['delegate'] : ['repository', 'browser']);
-  const boundSkills = (input.skillIds ?? []);
-  const browserProject = join(input.browserProject ?? process.cwd(), 'workers/browser');
+  const boundSkills = BROWSER_AGENT_SKILL_IDS;
+  const browserProject = join(input.browserRuntime ?? process.cwd(), 'workers/browser');
   const browserBin = join(browserProject, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin');
   // Runtime execution must use the explicitly installed environment, never uv's implicit sync/install.
   const browserPython = join(browserBin, process.platform === 'win32' ? 'python.exe' : 'python');
   const browserCli = join(browserProject, 'browser_use_cli.py');
-  const browserWorker = toolIds.includes('browser') ? suppliedWorker ?? createBrowserWorker({ id: input.agentId, executor: createLocalBrowserExecutor({
-    workspace: join(dirname(input.sessionDirectory), 'browser'),
+  const browserWorker = suppliedWorker ?? createBrowserWorker({ id: input.agentId, executor: createLocalBrowserExecutor({
+    workspace: input.cwd,
     command: [browserPython, browserCli], launcherCommand: [browserPython, join(browserProject, 'launcher.py')],
     logFile: process.env.GOALLEAD_LOG_FILE,
-  }) }) : null;
+  }) });
   let emitEvent: ((event: AgentEvent) => void) | null = null;
   let pauseTurnTimeout = () => {}; let resumeTurnTimeout = () => {}; let renewTurnBudget = () => {};
   const invoke = async (action: PeerAction, signal?: AbortSignal) => {
     const humanWaiting = action.kind==='user_input'||(action.kind==='plan'&&action.plan.change!=='minor');
-    const waiting = humanWaiting || action.kind === 'delegate';
+    const waiting = humanWaiting;
     if(waiting)pauseTurnTimeout();
     let abort: () => void = () => {};
     try {
@@ -173,11 +171,9 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     } finally { if(waiting)resumeTurnTimeout();signal?.removeEventListener('abort', abort); }
   };
   const tools = [
-    ...(toolIds.includes('repository') ? createRepositoryTools(input.cwd) : []),
     ...createTaskInteractionTools(event => emitEvent?.(event), invoke, plan),
-    ...(browserWorker ? [createBrowserTool(browserWorker, event => emitEvent?.(event))] : []),
-    ...(toolIds.includes('delegate') ? createCoordinationTools(invoke) : []),
-    ...(boundSkills.length ? [createSkillTool(boundSkills)] : []),
+    createBrowserTool(browserWorker, event => emitEvent?.(event)),
+    createSkillTool(boundSkills),
   ];
   // Full-control ResourceLoader and explicit noTools prevent automatic repository,
   // extension, skill or builtin-tool discovery from expanding host permissions.
@@ -186,8 +182,8 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
     getSkills: () => ({ skills: [], diagnostics: [] }), getPrompts: () => ({ prompts: [], diagnostics: [] }),
     getThemes: () => ({ themes: [], diagnostics: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
-    getSystemPrompt: () => `你是 GoalLead 当前任务的${role === 'manager' ? 'Manager，主要负责按需管理协调，不直接操作浏览器' : role === 'specialist' ? '领域 Agent，独立完成指定职责，不继续委派' : '通用 Agent，默认直接完成简单任务'}。
-工具权限由宿主授予：${toolIds.join('、') || '仅方案与人工交互'}。只能使用实际提供的工具；未授予的浏览器、仓库或协作权限不可从职责说明或技能获取。${toolIds.includes('delegate') ? '需要独立职责、上下文隔离或审阅时，先 list_agents 再 request_agent 按需协助，不强制经过 Manager，也不固定流水线。' : '不创建或请求其他 Agent。'}
+    getSystemPrompt: () => `你是 GoalLead 当前任务的${BROWSER_AGENT_NAME}。
+工具权限由宿主固定授予：browser_exec、submit_plan、request_user_input、load_skill。只能使用实际提供的工具；不创建、请求或委派其他 Agent。工具集合固定不等于权限沙箱：browser_exec 可运行完整 Python，但不得借此读取凭证、无关宿主文件或绕过当前网页任务授权。
 已绑定技能：${JSON.stringify(listAgentSkills().filter(skill => boundSkills.includes(skill.id)))}。需要时用 load_skill 读取对应ID的完整说明；技能只指导方法，不授予权限。
 简单明确的新任务可直接执行；用户要求或任务复杂、风险较高时用 submit_plan 先给方案。缺少用户必须提供的信息时先请求补充，再制定或执行方案。方案须根据最新事实修订，minor 记录原因，initial/material 等关键变化需用户确认。
 需要用户确认、选择或补充信息时必须调用 request_user_input，普通聊天提问不能代替结构化待办。把问题放在 prompt 中；单项自由文本也可使用 kind="input"，单项选择也可使用 kind="choice"，同意或拒绝使用 kind="confirmation"。
@@ -208,7 +204,7 @@ browser_exec 的本地 Python 拥有当前 OS 用户权限，不是沙箱；不�
       noTools: 'builtin', sessionManager: manager,
       settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' }),
     }));
-  } catch (error) { await browserWorker?.close(); throw error; }
+  } catch (error) { await browserWorker.close(); throw error; }
   session.agent.toolExecution = 'sequential';
   const closing = new AbortController(); let closed = false; let closePromise: Promise<void> | null = null;
   let active: Promise<{ text: string }> | null = null;
@@ -272,7 +268,7 @@ browser_exec 的本地 Python 拥有当前 OS 用户权限，不是沙箱；不�
       closePromise = (async () => {
         await session.abort();
         if (active) await active.catch(() => {});
-        try { await browserWorker?.close(); } finally { session.dispose(); }
+        try { await browserWorker.close(); } finally { session.dispose(); }
       })();
       return closePromise;
     },

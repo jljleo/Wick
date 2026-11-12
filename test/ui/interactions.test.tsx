@@ -26,15 +26,16 @@ describe('migrated renderer interactions', () => {
   beforeEach(() => {
     useShell.setState({
       page: 'taskspace',
-      selectedProjectId: '',
       taskId: null,
+      taskSpaceId: null,
       taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
       newTaskOpen: false,
       taskRailOpen: false,
-      definitionId: null,
       drafts: {},
+      draftRevisions: {},
+      sendTransactions: {},
       answers: {},
       toast: '',
       toastSequence: 0,
@@ -42,6 +43,8 @@ describe('migrated renderer interactions', () => {
     localStorage.clear();
     mockApi.getWorkspace.mockResolvedValue(structuredClone(workspace));
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
+    mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
+    mockApi.getTaskSubmission.mockResolvedValue('applied');
     mockApi.getUsage.mockResolvedValue({
       entries: 0,
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
@@ -163,19 +166,23 @@ describe('migrated renderer interactions', () => {
 
     const refreshed = structuredClone(agentState);
     refreshed.catalog[0]!.name = '刷新后的供应商';
+    refreshed.catalog[0]!.models[1]!.name = '刷新后的候选模型';
     act(() => queryClient.setQueryData(['agent-state'], refreshed));
-    await waitFor(() => expect(document.querySelector('#model-trigger-label')).toHaveTextContent('候选模型'));
+    await waitFor(() => expect(document.querySelector('#model-trigger-label')).toHaveTextContent('刷新后的候选模型'));
 
-    await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '使用任务内模型');
+    const message = document.querySelector<HTMLTextAreaElement>('#message')!;
+    await user.type(message, '使用任务内模型');
+    expect(message).toHaveValue('使用任务内模型');
+    expect(message).toHaveFocus();
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);
     await waitFor(() => expect(document.querySelector('#local-execution-dialog')).toHaveAttribute('role', 'alertdialog'));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
     await waitFor(() => expect(mockApi.createTask).toHaveBeenCalledOnce());
     expect(mockApi.createTask.mock.calls[0]![0]).toMatchObject({
-      projectId: workspace.projects[0]!.id,
       title: '使用任务内模型',
       model: { provider: 'fixture', model: 'two', thinkingLevel: 'medium' },
     });
+    await waitFor(() => expect(useShell.getState().newTaskOpen).toBe(false));
   });
 
   it('caches a created task before selecting it and names the new-task and execution dialogs', async () => {
@@ -199,7 +206,53 @@ describe('migrated renderer interactions', () => {
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
     await waitFor(() => expect(useShell.getState().taskSpaceId).toBe(created.id));
     expect(queryClient.getQueryData<typeof workspace>(['workspace'])?.tasks).toContainEqual(created);
+    expect(mockApi.sendTaskMessage).toHaveBeenCalledWith({
+      taskId: created.id,
+      sessionId: created.primarySessionId,
+      text: '新任务',
+      requestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
+    });
+    expect(mockApi.getTaskSubmission).toHaveBeenCalledWith({
+      taskId: created.id,
+      sessionId: created.primarySessionId,
+      requestId: mockApi.sendTaskMessage.mock.calls[0]![0].requestId,
+      kind: 'message',
+      text: '新任务',
+      messageBaseline: 0,
+    });
     expect(await screen.findByRole('heading', { name: '新任务', level: 1 })).toBeInTheDocument();
+  });
+
+  it('keeps the first message locked when exact host evidence is ambiguous', async () => {
+    const user = userEvent.setup();
+    const created = {
+      ...structuredClone(waitingTask),
+      id: '88888888-8888-4888-8888-888888888888',
+      title: '首次发送待核对',
+      status: 'idle' as const,
+      pending: [],
+    };
+    localStorage.setItem('goallead-local-execution-v1', 'accepted');
+    mockApi.createTask.mockResolvedValue(created);
+    mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
+    mockApi.getTaskSubmission.mockResolvedValueOnce('ambiguous');
+    mockApi.getTask.mockImplementation(async ({ taskId }) => ({
+      task: taskId === created.id ? created : structuredClone(waitingTask),
+      messages: [], events: [], runs: [],
+    }));
+    renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '首次发送证据不符');
+    await user.click(document.querySelector<HTMLButtonElement>('#send')!);
+
+    await waitFor(() => expect(mockApi.getTaskSubmission).toHaveBeenCalledOnce());
+    const draftKey = `${created.id}/${created.primarySessionId}`;
+    expect(useShell.getState().taskId).toBe(created.id);
+    expect(useShell.getState().newTaskOpen).toBe(false);
+    expect(useShell.getState().drafts[draftKey]).toBe('首次发送证据不符');
+    expect(useShell.getState().sendTransactions[draftKey]?.phase).toBe('uncertain');
+    expect(useShell.getState().taskSpaceId).not.toBe(created.id);
   });
 
   it('returns focus to the new-task draft after declining execution', async () => {

@@ -21,7 +21,7 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
     const turn = active;
     if(!turn || turn.controller.signal.aborted) return Promise.reject(new UserError('协作请求已停止。'));
     const requestId = randomUUID();
-    const waiting = action.kind==='delegate'||action.kind==='user_input'||(action.kind==='plan'&&action.plan.change!=='minor');
+    const waiting = action.kind==='user_input'||(action.kind==='plan'&&action.plan.change!=='minor');
     if(waiting)pause();
     return new Promise<PeerResult>((resolve,reject)=> {
       const abort = () => { replies.delete(requestId); reject(new UserError('协作请求已停止。')); };

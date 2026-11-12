@@ -1,6 +1,6 @@
 # Spec: worker-runtime 与首个 browser-worker
 
-状态：Approved，用户已审阅并批准；Docker 调整为后续版本。日期：2026-10-29。模块：`worker-runtime`，原能力范围现由 [架构](architecture.md) 与本规格共同维护。实际函数、参数上限和安装依赖以 `src/worker-runtime.ts`、`src/worker-local.ts`、`workers/browser/` 与对应测试为准；当前后续计划见 [统一任务空间计划](unified-task-space-plan.md)。
+状态：Approved，用户已审阅并批准；Docker 调整为后续版本。日期：2026-10-29。模块：`worker-runtime`，执行协议由本规格维护，当前模块边界见[架构](architecture.md)。实际函数、参数上限和安装依赖以 `src/worker-runtime.ts`、`src/worker-local.ts`、`workers/browser/` 与对应测试为准；当前实施计划见 [Browser Agent 首版实施计划](../tasks/plan.md)。
 
 ## Objective
 
@@ -17,7 +17,7 @@ MVP 只实现本地 browser-worker。通用部分只抽象身份、生命周期�
 - Docker 是以后可选的隔离增强，本版不实现 Docker 适配、镜像、执行方式配置或相关测试，也不预留无效选项。
 - 首版一个活动 browser-worker 即可，但接口按 WorkerId 路由。未来并行通过多个 worker 实现，不在单个 worker 内建立队列或并发执行。
 - 每个 worker 有独立工作目录和浏览器 Profile。后续任务复用同一 worker 与浏览器状态，Python 解释器和变量不跨调用保留。
-- 首版不接入 Electron IPC、Pi、群聊或卡片，不处理应用重启后的 worker 恢复；应用关闭时必须停止自己启动的执行与浏览器资源。
+- 首片当时未接入 Electron IPC、Pi、群聊或卡片，也不处理应用重启后的 worker 恢复；后续 Task 与 Browser Agent 已集成。应用关闭时仍必须停止自己启动的执行与浏览器资源。
 - 用户已批准清理此前暂停的产品方向。实施完成后删除不再使用的契约、测试、草案与旧规划文档，并重写产品、架构、词汇、设计和验证入口；保留仍被现有应用使用的 Pi、SQLite、认证和进程管理能力。
 
 ## Contract and Behavior
@@ -45,7 +45,7 @@ MVP 只实现本地 browser-worker。通用部分只抽象身份、生命周期�
 3. Browser Use CLI 在独立进程组中运行，超时时清理整个进程组。代码通过 stdin 传递，不拼接 shell 命令。
 4. 每次调用使用新的 Python 解释器；相同 session 复用浏览器 daemon、Cookie 和标签页。session 名称严格限制字符与长度。
 5. 工作目录按 WorkerId 隔离。截图等产物必须复制或写入该目录，返回值只包含受控引用，不允许 CLI 输出任意宿主机路径供上层直接读取。
-6. 返回退出码、有界输出、截图引用、工作区产物引用和截断标记。首版不要求流式 Python stdout。
+6. 返回退出码、有界输出、截图引用、工作区产物引用和截断标记。当前也不要求流式 Python stdout。
 7. 禁用 Browser Use 可关闭的匿名遥测，不读取或转发现有 Pi 供应商凭证。browser-worker 本身不发起模型请求。
 8. 启动前检查 `uv`、锁定 Python 环境和 Chromium 是否可用，错误指出缺失依赖，不自动执行安装器或下载脚本。
 9. 只清理本模块启动并记录身份的进程，不能按通用进程名批量结束其他 Chrome、Python 或 Docker 进程。
@@ -88,9 +88,9 @@ git diff --check
 - `test/worker-runtime-integration.test.ts`：真实本地执行、合成网页、截图和隔离检查。
 - `docs/worker-runtime-spec.md`：本规格。
 - `docs/validation.md`：实施后记录实际验证与未覆盖范围。
-- `docs/unified-task-space-plan.md`、`tasks/todo.md`：当前后续实施计划与任务状态。
+- `tasks/plan.md`、`tasks/todo.md`：当前实施计划与任务状态；`docs/unified-task-space-plan.md` 仅保留历史视觉与导航迁移资料。
 
-不提前建立 IPC、UI、通用 worker 注册表、数据库表、Docker 文件、远程协议或其他 worker 类型。
+首片当时不提前建立 IPC、UI、通用 worker 注册表、数据库表、Docker 文件、远程协议或其他 worker 类型；当前已集成的 IPC、UI 和 Task schema 以[架构](architecture.md)、[任务工作区规格](group-workspace-spec.md)与[数据字典](data-dictionary.md)为准。
 
 ## Code Style
 

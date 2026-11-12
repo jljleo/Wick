@@ -1,12 +1,23 @@
 import { create } from 'zustand';
-import { loadUiSettings, UI_SETTINGS_KEY } from '../lib/ui-settings.ts';
+import { z } from 'zod';
 
-export type Page = 'taskspace' | 'agents' | 'usage';
+export type Page = 'taskspace' | 'usage';
 export type SettingsPage = 'general' | 'appearance' | 'providers';
+export type SendTransaction = {
+  kind: 'message' | 'intervention';
+  requestId: string;
+  taskId: string;
+  sessionId: string;
+  draftKey: string;
+  text: string;
+  originalDraft: string;
+  messageBaseline: number;
+  phase: 'sending' | 'uncertain' | 'not-applied';
+  error: string;
+};
 
 type ShellState = {
   page: Page;
-  selectedProjectId: string;
   taskId: string | null;
   taskSpaceId: string | null;
   taskOrigin: HTMLElement | null;
@@ -14,13 +25,13 @@ type ShellState = {
   settingsPage: SettingsPage;
   newTaskOpen: boolean;
   taskRailOpen: boolean;
-  definitionId: string | null;
   drafts: Record<string, string>;
+  draftRevisions: Record<string, number>;
+  sendTransactions: Record<string, SendTransaction>;
   answers: Record<string, Array<{ questionId: string; optionId?: string; text?: string }>>;
   toast: string;
   toastSequence: number;
   setPage: (page: Page) => void;
-  setSelectedProjectId: (id: string) => void;
   openTask: (id: string, origin?: HTMLElement | null) => void;
   enterTaskSpace: (id: string) => void;
   closeTask: () => void;
@@ -29,34 +40,20 @@ type ShellState = {
   setNewTaskOpen: (open: boolean) => void;
   setTaskRailOpen: (open: boolean) => void;
   reconcileTaskSpace: (id: string | null) => void;
-  setDefinitionId: (id: string | null) => void;
   setDraft: (key: string, text: string) => void;
+  clearDraftIfUnchanged: (key: string, text: string, revision: number) => void;
+  beginSend: (transaction: SendTransaction) => boolean;
+  updateSend: (key: string, requestId: string, patch: Partial<Pick<SendTransaction, 'phase' | 'error'>>) => boolean;
+  clearSend: (key: string, requestId: string) => boolean;
   clearDraft: (key: string) => void;
-  clearDrafts: (prefix: string) => void;
+  clearDrafts: (prefix: string) => boolean;
   setAnswers: (key: string, answers: Array<{ questionId: string; optionId?: string; text?: string }>) => void;
   clearAnswers: (key: string) => void;
   notify: (message: string) => void;
 };
 
-export const LAST_PROJECT_KEY = 'goallead-last-project-v1';
 export const LAST_TASK_KEY = 'codelead-last-task-v1';
-
-function initialProjectId() {
-  try {
-    if (!loadUiSettings().restoreLastProject) return '';
-    const current = localStorage.getItem(LAST_PROJECT_KEY);
-    if (current) return current;
-    // Older builds reused the settings key; move a bare project ID once.
-    const legacy = localStorage.getItem(UI_SETTINGS_KEY) ?? '';
-    if (legacy && !legacy.startsWith('{')) {
-      localStorage.setItem(LAST_PROJECT_KEY, legacy);
-      return legacy;
-    }
-    return '';
-  } catch {
-    return '';
-  }
-}
+export const SEND_TRANSACTIONS_KEY = 'codelead-send-transactions-v1';
 
 function initialTaskId() {
   try {
@@ -66,13 +63,77 @@ function initialTaskId() {
   }
 }
 
+const sendTransactionSchema = z.object({
+  kind: z.enum(['message', 'intervention']),
+  requestId: z.uuid(),
+  taskId: z.uuid(),
+  sessionId: z.uuid(),
+  draftKey: z.string().min(1),
+  text: z.string().trim().min(1).max(20000),
+  originalDraft: z.string().max(20000),
+  messageBaseline: z.number().int().nonnegative(),
+  phase: z.enum(['sending', 'uncertain', 'not-applied']),
+  error: z.string().max(20000),
+}).strict().superRefine((value, context) => {
+  const expectedDraftKey = value.kind === 'message'
+    ? `${value.taskId}/${value.sessionId}`
+    : `${value.taskId}/intervene`;
+  if (value.draftKey !== expectedDraftKey) {
+    context.addIssue({ code: 'custom', message: '发送事务的目标与草稿键不一致。' });
+  }
+  if (value.kind === 'intervention' && value.text.length > 4000) {
+    context.addIssue({ code: 'custom', message: '介入内容不能超过 4000 字。' });
+  }
+});
+
+function initialSendTransactions() {
+  try {
+    const raw = localStorage.getItem(SEND_TRANSACTIONS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      storeSendTransactions({});
+      return {};
+    }
+    const transactions: Record<string, SendTransaction> = {};
+    let changed = false;
+    for (const [key, value] of Object.entries(parsed)) {
+      const result = sendTransactionSchema.safeParse(value);
+      if (!result.success || result.data.draftKey !== key) {
+        changed = true;
+        continue;
+      }
+      transactions[key] = result.data;
+    }
+    if (changed) storeSendTransactions(transactions);
+    return transactions;
+  } catch {
+    try { localStorage.removeItem(SEND_TRANSACTIONS_KEY); } catch { /* Storage is optional. */ }
+    return {};
+  }
+}
+
+function storeSendTransactions(transactions: Record<string, SendTransaction>) {
+  try {
+    if (Object.keys(transactions).length) localStorage.setItem(SEND_TRANSACTIONS_KEY, JSON.stringify(transactions));
+    else localStorage.removeItem(SEND_TRANSACTIONS_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function readLastTaskId() {
   return initialTaskId();
 }
 
+const restoredSendTransactions = initialSendTransactions();
+const restoredDrafts = Object.fromEntries(
+  Object.values(restoredSendTransactions).map(transaction => [transaction.draftKey, transaction.originalDraft]),
+);
+
 export const useShell = create<ShellState>((set, get) => ({
   page: 'taskspace',
-  selectedProjectId: initialProjectId(),
   taskId: null,
   taskSpaceId: initialTaskId(),
   taskOrigin: null,
@@ -80,19 +141,13 @@ export const useShell = create<ShellState>((set, get) => ({
   settingsPage: 'general',
   newTaskOpen: false,
   taskRailOpen: false,
-  definitionId: null,
-  drafts: {},
+  drafts: restoredDrafts,
+  draftRevisions: {},
+  sendTransactions: restoredSendTransactions,
   answers: {},
   toast: '',
   toastSequence: 0,
   setPage: page => set({ page, taskRailOpen: false }),
-  setSelectedProjectId: selectedProjectId => {
-    try {
-      if (selectedProjectId) localStorage.setItem(LAST_PROJECT_KEY, selectedProjectId);
-      else localStorage.removeItem(LAST_PROJECT_KEY);
-    } catch { /* Storage is optional. */ }
-    set({ selectedProjectId });
-  },
   openTask: (taskId, taskOrigin = null) => set({ taskId, taskOrigin }),
   enterTaskSpace: taskSpaceId => {
     try { localStorage.setItem(LAST_TASK_KEY, taskSpaceId); } catch { /* Storage is optional. */ }
@@ -110,17 +165,64 @@ export const useShell = create<ShellState>((set, get) => ({
     } catch { /* Storage is optional. */ }
     if (get().taskSpaceId !== taskSpaceId) set({ taskSpaceId });
   },
-  setDefinitionId: definitionId => set({ definitionId }),
-  setDraft: (key, text) => set(state => ({ drafts: { ...state.drafts, [key]: text } })),
+  setDraft: (key, text) => set(state => ({
+    drafts: { ...state.drafts, [key]: text },
+    draftRevisions: { ...state.draftRevisions, [key]: (state.draftRevisions[key] ?? 0) + 1 },
+  })),
+  clearDraftIfUnchanged: (key, text, revision) => set(state => {
+    if (state.drafts[key] !== text || (state.draftRevisions[key] ?? 0) !== revision) return state;
+    const drafts = { ...state.drafts };
+    const draftRevisions = { ...state.draftRevisions };
+    delete drafts[key];
+    delete draftRevisions[key];
+    return { drafts, draftRevisions };
+  }),
+  beginSend: transaction => {
+    const state = get();
+    if (state.sendTransactions[transaction.draftKey]) return false;
+    const sendTransactions = { ...state.sendTransactions, [transaction.draftKey]: transaction };
+    if (!storeSendTransactions(sendTransactions)) return false;
+    set({ sendTransactions });
+    return true;
+  },
+  updateSend: (key, requestId, patch) => {
+    const state = get();
+    const current = state.sendTransactions[key];
+    if (!current || current.requestId !== requestId) return false;
+    const sendTransactions = { ...state.sendTransactions, [key]: { ...current, ...patch } };
+    if (!storeSendTransactions(sendTransactions)) return false;
+    set({ sendTransactions });
+    return true;
+  },
+  clearSend: (key, requestId) => {
+    const state = get();
+    if (state.sendTransactions[key]?.requestId !== requestId) return false;
+    const sendTransactions = { ...state.sendTransactions };
+    delete sendTransactions[key];
+    if (!storeSendTransactions(sendTransactions)) return false;
+    set({ sendTransactions });
+    return true;
+  },
   clearDraft: key => set(state => {
     const drafts = { ...state.drafts };
     delete drafts[key];
     return { drafts };
   }),
-  clearDrafts: prefix => set(state => ({
-    drafts: Object.fromEntries(Object.entries(state.drafts).filter(([key]) => !key.startsWith(prefix))),
-    answers: Object.fromEntries(Object.entries(state.answers).filter(([key]) => !key.startsWith(prefix))),
-  })),
+  clearDrafts: prefix => {
+    const state = get();
+    const sendTransactions = Object.fromEntries(
+      Object.entries(state.sendTransactions).filter(([key]) => !key.startsWith(prefix)),
+    );
+    if (Object.keys(sendTransactions).length !== Object.keys(state.sendTransactions).length
+      && !storeSendTransactions(sendTransactions)) return false;
+    set({
+      drafts: Object.fromEntries(Object.entries(state.drafts).filter(([key]) => !key.startsWith(prefix))),
+      draftRevisions: Object.fromEntries(Object.entries(state.draftRevisions).filter(([key]) => !key.startsWith(prefix))),
+      sendTransactions,
+      answers: Object.fromEntries(Object.entries(state.answers).filter(([key]) => !key.startsWith(prefix))),
+    });
+    return true;
+  },
   setAnswers: (key, answers) => set(state => ({ answers: { ...state.answers, [key]: answers } })),
   clearAnswers: key => set(state => {
     const answers = { ...state.answers };
@@ -129,9 +231,3 @@ export const useShell = create<ShellState>((set, get) => ({
   }),
   notify: message => set(state => ({ toast: message, toastSequence: state.toastSequence + 1 })),
 }));
-
-export const useSelectedProjectId = () => useShell(state => state.selectedProjectId);
-
-export function resetSelectedProjectId() {
-  useShell.setState({ selectedProjectId: initialProjectId() });
-}

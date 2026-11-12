@@ -6,14 +6,14 @@ import type { TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract
 import { Button } from '../../components/ui/button.tsx';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../components/ui/dialog.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover.tsx';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select.tsx';
 import { Textarea } from '../../components/ui/textarea.tsx';
 import { useConfirmExecution } from '../../hooks/use-confirm-execution.tsx';
 import { useUiSettings } from '../../hooks/use-ui-settings.tsx';
 import { api } from '../../lib/api.ts';
 import { nextThinkingLevel } from '../../lib/model-selection.ts';
 import { nextChoiceIndex } from '../../lib/ui-settings.ts';
-import { useShell } from '../../stores/shell.ts';
+import { useShell, type SendTransaction } from '../../stores/shell.ts';
+import { taskMessageSubmission } from './task-message-gate.ts';
 
 const thinkingLabels: Record<string, string> = {
   off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高',
@@ -44,15 +44,18 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
 }) {
   const open = useShell(state => state.newTaskOpen);
   const setOpen = useShell(state => state.setNewTaskOpen);
-  const selectedProjectId = useShell(state => state.selectedProjectId);
   const openTask = useShell(state => state.openTask);
   const enterTaskSpace = useShell(state => state.enterTaskSpace);
   const openSettings = useShell(state => state.openSettings);
   const notify = useShell(state => state.notify);
+  const setDraft = useShell(state => state.setDraft);
+  const clearDraftIfUnchanged = useShell(state => state.clearDraftIfUnchanged);
+  const beginSend = useShell(state => state.beginSend);
+  const updateSend = useShell(state => state.updateSend);
+  const clearSend = useShell(state => state.clearSend);
   const confirmExecution = useConfirmExecution();
   const queryClient = useQueryClient();
   const { shouldSend } = useUiSettings();
-  const [projectId, setProjectId] = useState('');
   const [title, setTitle] = useState('');
   const [selection, setSelection] = useState<PiModelSelection | null>(null);
   const [modelOpen, setModelOpen] = useState(false);
@@ -127,19 +130,17 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
     if (!open) return;
     setError('');
     setCreateUncertain(false);
-    setProjectId(selectedProjectId || workspace?.projects[0]?.id || '');
     setSelection(null);
     selectionInitialized.current = false;
   }, [open]); // Agent/workspace refresh must not overwrite the task-local draft.
 
   useEffect(() => {
     if (!open || selectionInitialized.current) return;
-    const general = workspace?.agents.find(agent => agent.builtin && agent.role === 'general')?.model;
-    const next = general ?? agentState?.settings.agent ?? null;
+    const next = agentState?.settings.agent ?? null;
     if (!next) return;
     setSelection({ ...next });
     selectionInitialized.current = true;
-  }, [agentState, open, workspace?.agents]);
+  }, [agentState, open]);
 
   useEffect(() => {
     if (!selection) return;
@@ -150,8 +151,12 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
   async function submit() {
     if (busy || createUncertain || workspace?.busy) return;
     const value = title.trim();
-    if (!projectId || !value) {
-      setError('请选择项目并填写任务');
+    if (!value) {
+      setError('请填写网页任务');
+      return;
+    }
+    if (value.length > 160) {
+      setError('任务内容不能超过 160 字');
       return;
     }
     if (!ready(agentState, selection)) {
@@ -173,29 +178,94 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
       setBusy(false);
       return;
     }
-    if (!latestWorkspace.current?.projects.some(project => project.id === projectId)) {
-      setError('所选项目已不存在，请重新选择后再创建。');
-      setBusy(false);
-      return;
-    }
     let created: TaskSummary | null = null;
+    let transaction: SendTransaction | null = null;
     try {
-      created = await api.createTask({ projectId, title: value, model: selection ?? undefined });
-      await api.sendTaskMessage({ taskId: created.id, text: value });
+      created = await api.createTask({ title: value, model: selection ?? undefined });
       const task = created;
       queryClient.setQueryData<WorkspaceSnapshot>(['workspace'], current => current && !current.tasks.some(item => item.id === task.id)
         ? { ...current, tasks: [...current.tasks, task] }
         : current);
-      setTitle('');
+      const draftKey = `${created.id}/${created.primarySessionId}`;
+      transaction = {
+        kind: 'message',
+        requestId: crypto.randomUUID(),
+        taskId: created.id,
+        sessionId: created.primarySessionId,
+        draftKey,
+        text: value,
+        originalDraft: title,
+        messageBaseline: 0,
+        phase: 'sending',
+        error: '',
+      };
+      setDraft(draftKey, title);
+      const draftRevision = useShell.getState().draftRevisions[draftKey] ?? 0;
+      if (!beginSend(transaction)) {
+        setOpen(false);
+        openTask(created.id);
+        notify('任务已创建，但本地首次发送状态无法保存；原稿已保留，本次消息未发送。');
+        return;
+      }
+      let cause: unknown;
+      try {
+        await api.sendTaskMessage({
+          taskId: created.id,
+          sessionId: created.primarySessionId,
+          text: value,
+          requestId: transaction.requestId,
+        });
+      } catch (error) {
+        cause = error;
+      }
+      const checked = transaction;
+      const outcome = await taskMessageSubmission(checked);
+      if (outcome === 'applied') {
+        if (!clearSend(checked.draftKey, checked.requestId)) {
+          setOpen(false);
+          openTask(created.id);
+          setCreateUncertain(true);
+          notify('首次消息已确认提交，但本地发送事务无法清除；请保持任务打开并稍后核对。');
+          return;
+        }
+        clearDraftIfUnchanged(checked.draftKey, checked.originalDraft, draftRevision);
+        setTitle('');
+        setOpen(false);
+        enterTaskSpace(created.id);
+        return;
+      }
+      if (outcome === 'not-applied' && cause) {
+        if (!clearSend(checked.draftKey, checked.requestId)) {
+          setOpen(false);
+          openTask(created.id);
+          setCreateUncertain(true);
+          notify('任务已创建，但本地首次发送事务无法清除；请保持任务打开并稍后核对。');
+          return;
+        }
+        setOpen(false);
+        openTask(created.id);
+        const failure = cause instanceof Error ? `：${cause.message}` : '';
+        notify(`任务已创建，但首次发送未生效${failure}；原稿已保留。`);
+        return;
+      }
+      const failure = cause instanceof Error ? `：${cause.message}` : '';
+      const message = outcome === 'not-applied'
+        ? `任务已创建，但宿主返回成功后未能确认首次发送${failure}`
+        : outcome === 'ambiguous'
+          ? `任务已创建，但首次发送证据与当前请求不一致${failure}`
+          : `任务已创建，但首次发送结果未确认${failure}`;
+      const persisted = updateSend(checked.draftKey, checked.requestId, { phase: 'uncertain', error: message });
       setOpen(false);
-      enterTaskSpace(created.id);
+      openTask(created.id);
+      setCreateUncertain(true);
+      notify(persisted ? `${message}；原稿已保留。` : `${message}；本地事务状态无法保存，请保持当前窗口并稍后核对。`);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : '创建任务失败。';
       setCreateUncertain(true);
       if (created) {
         setOpen(false);
         openTask(created.id);
-        notify(`任务已创建，但首次发送状态未确认：${message}。先检查该任务记录，再决定是否补发。`);
+        notify(`任务已创建，但本地发送状态异常：${message}。先检查该任务记录，再决定是否补发。`);
       } else {
         setError(`无法确认任务是否创建：${message}。请关闭并检查任务列表，再决定是否重新创建。`);
       }
@@ -219,20 +289,9 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
         <form id="chat-form" className="new-task-form" aria-label="创建新任务" onSubmit={event => { event.preventDefault(); void submit(); }}>
           <div className="new-task-body">
             <div className="new-task-field">
-              <label id="new-project-label" htmlFor="new-project">任务所在项目</label>
-              <Select value={projectId} onValueChange={value => { setProjectId(value); setError(''); setCreateUncertain(false); }}>
-                <SelectTrigger id="new-project" aria-labelledby="new-project-label" aria-busy={agentLoading}>
-                  <SelectValue placeholder="选择项目" />
-                </SelectTrigger>
-                <SelectContent>
-                  {workspace?.projects.map(project => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="new-task-field">
               <label htmlFor="message">你想让 Agent 完成什么？</label>
-              <Textarea ref={textarea} id="message" rows={5} maxLength={20000} className="new-task-message" placeholder="例如：调研 10 家 AI Agent 创业公司，收集产品与融资信息…" aria-label="新任务内容" value={title} onChange={event => { setTitle(event.target.value); setError(''); setCreateUncertain(false); }} onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void submit(); } }} />
-              <small>使用自然语言描述目标；默认由通用 Agent 开始，需要时再邀请其他 Agent。</small>
+              <Textarea ref={textarea} id="message" rows={5} maxLength={160} className="new-task-message" placeholder="例如：调研 10 家 AI Agent 创业公司，收集产品与融资信息…" aria-label="新任务内容" value={title} onChange={event => { setTitle(event.target.value); setError(''); setCreateUncertain(false); }} onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void submit(); } }} />
+              <small>使用自然语言描述目标；由 Browser Agent 执行。</small>
             </div>
             <div className="new-task-field-grid">
               <div className="new-task-field">
@@ -258,7 +317,6 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
                             const nextLevel = nextThinkingLevel(option.levels, selection?.thinkingLevel);
                             setSelection({ provider: option.provider, model: option.model, thinkingLevel: nextLevel as PiModelSelection['thinkingLevel'] });
                             setModelOpen(false);
-                            requestAnimationFrame(() => document.getElementById('model-trigger')?.focus());
                           }}><span className="model-option-name">{option.label}</span><span className="model-check">{selected ? <Check aria-hidden="true" /> : null}</span></button>;
                         }) : <div className="model-empty">{query ? '没有匹配的模型' : '还没有已连接的模型'}{!query ? <button type="button" id="connect-first-provider" onClick={() => { setModelOpen(false); setOpen(false); openSettings('providers'); }}>连接供应商 <ArrowUpRight aria-hidden="true" /></button> : null}</div>}
                       </div>
@@ -284,14 +342,14 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
                     <PopoverContent id="thinking-popover" className="thinking-popover" hidden={!thinkingOpen} onOpenAutoFocus={event => { event.preventDefault(); document.querySelector<HTMLElement>('#thinking-list .selected')?.focus(); }} onKeyDown={event => handleMenuKey('thinking', event)} sideOffset={8}>
                       <div className="thinking-heading">思考等级</div>
                       <div id="thinking-list" className="thinking-list" role="listbox" aria-label="思考等级">
-                        {levels.map(level => <button id={`thinking-option-${level}`} className={`thinking-option${level === effectiveLevel ? ' selected' : ''}`} key={level} type="button" role="option" aria-selected={level === effectiveLevel} data-thinking-level={level} onClick={() => { setSelection(current => current ? { ...current, thinkingLevel: level as PiModelSelection['thinkingLevel'] } : current); setThinkingOpen(false); requestAnimationFrame(() => document.getElementById('thinking-trigger')?.focus()); }}><span>{thinkingLabels[level] ?? level}</span><span>{level === effectiveLevel ? <Check aria-hidden="true" /> : null}</span></button>)}
+                        {levels.map(level => <button id={`thinking-option-${level}`} className={`thinking-option${level === effectiveLevel ? ' selected' : ''}`} key={level} type="button" role="option" aria-selected={level === effectiveLevel} data-thinking-level={level} onClick={() => { setSelection(current => current ? { ...current, thinkingLevel: level as PiModelSelection['thinkingLevel'] } : current); setThinkingOpen(false); }}><span>{thinkingLabels[level] ?? level}</span><span>{level === effectiveLevel ? <Check aria-hidden="true" /> : null}</span></button>)}
                       </div>
                     </PopoverContent>
                   </Popover>
                 </div>
               </div>
             </div>
-            <DialogDescription id="new-task-description">创建后进入任务空间。通用 Agent 可以先澄清问题、提交计划，再按需邀请多个 Agent。</DialogDescription>
+            <DialogDescription id="new-task-description">创建后进入任务空间。Browser Agent 可以先澄清问题或提交计划。</DialogDescription>
             <p id="new-task-busy" className="muted small" role="status" hidden={!workspace?.busy}>另一项任务正在执行。可以先编辑草稿，等它结束或暂停后再创建。</p>
             <p id="new-task-error" className="inline-error" role="alert" hidden={!error}>{error}</p>
           </div>

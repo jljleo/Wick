@@ -19,7 +19,7 @@ const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCa
 async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-session-'));
   const cwd = join(root, 'repo'); const directory = join(root, 'pi');
-  await mkdir(cwd); await writeFile(join(cwd, 'rule.js'), 'export const valid = true;\n');
+  await mkdir(cwd);
   const runtime = await createPiRuntime(directory); const faux = fauxProvider(providerOptions);
   runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
   const input: AgentOpen = { agentId: randomUUID(), cwd, directory, sessionDirectory: join(root, 'sessions'),
@@ -29,32 +29,28 @@ async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   return { root, input, runtime, faux, noPeers, runInput, clean: () => rm(root, { recursive: true, force: true }) };
 }
 
-test('显式配置限制工具、按需加载已绑定技能并允许受控委派', async () => {
-  const f = await fixture(), definitionId = randomUUID(), child = randomUUID();
-  const requested: unknown[] = [];
+test('Browser Agent 只暴露固定工具并按需加载已绑定技能', async () => {
+  const f = await fixture(); const requested: unknown[] = [];
   try {
-    const session = await openPiSession({ ...f.input, definitionId, role: 'manager', toolIds: ['delegate'], skillIds: ['planning'] }, async action => {
+    const session = await openPiSession(f.input, async action => {
       requested.push(action);
-      return { kind: 'reply', agentId: child, runId: randomUUID(), text: '领域结论' };
+      throw new Error('unexpected peer request');
     }, f.runtime);
     f.faux.setResponses([
       context => {
         const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
-        assert.deepEqual(names.sort(), ['list_agents', 'load_skill', 'request_agent', 'request_user_input', 'submit_plan']);
-        assert.match(JSON.stringify(context), /Manager|协调/);
-        return call('load_skill', { skillId: 'planning' });
+        assert.deepEqual(names.sort(), ['browser_exec', 'load_skill', 'request_user_input', 'submit_plan']);
+        assert.match(JSON.stringify(context), /Browser Agent/);
+        return call('load_skill', { skillId: 'browser-use' });
       },
-      context => { assert.match(JSON.stringify(context), /关键|方案/); return call('request_agent', { definitionId, message: '独立核对' }); },
-      context => { assert.match(JSON.stringify(context), /领域结论/); return fauxAssistantMessage('协调完成'); },
+      context => { assert.match(JSON.stringify(context), /browser_exec.*获取页面事实/); return fauxAssistantMessage('浏览器技能已加载。'); },
     ]);
-    assert.equal((await session.run(f.runInput('需要独立核对'))).text, '协调完成');
-    assert.deepEqual(requested, [{ kind: 'delegate', definitionId, message: '独立核对' }]);
+    assert.equal((await session.run(f.runInput('读取浏览器技能'))).text, '浏览器技能已加载。');
+    assert.deepEqual(requested, []);
     await session.close();
-    await assert.rejects(openPiSession({ ...f.input, role: 'manager', toolIds: ['browser'] }, f.noPeers, f.runtime));
-    await assert.rejects(openPiSession({ ...f.input, role: 'specialist', toolIds: ['delegate'] }, f.noPeers, f.runtime));
+    await assert.rejects(openPiSession({ ...f.input, toolIds: ['delegate'] } as unknown as AgentOpen, f.noPeers, f.runtime));
   } finally { await f.clean(); }
 });
-
 test('实际SDK用量按entry发送一次，重开补历史，失败仍结算且不累计重复', async () => {
   const f = await fixture();
   const message = (text: string, failed = false) => ({ ...fauxAssistantMessage(text, failed ? { stopReason: 'error', errorMessage: 'controlled failure' } : {}),
@@ -94,7 +90,6 @@ test('实际SDK用量按entry发送一次，重开补历史，失败仍结算且
     await session.close();
   } finally { await f.clean(); }
 });
-
 test('文本事件达到上限后仍结算实际SDK用量', async () => {
   const f = await fixture({ tokenSize: { min: 1, max: 1 } });
   try {
@@ -152,27 +147,6 @@ test('SDK cache warming usage entries remain valid across Agent restart', async 
     session = await openPiSession({ ...f.input, sessionFile }, f.noPeers, f.runtime);
     f.faux.setResponses([fauxAssistantMessage('重启后继续。')]);
     assert.equal((await session.run(f.runInput('继续'))).text, '重启后继续。');
-    await session.close();
-  } finally { await f.clean(); }
-});
-
-test('product session exposes repository and browser tools without peer worker capabilities', async () => {
-  const f = await fixture(); let peerCalls = 0;
-  try {
-    const session = await openPiSession(f.input, async () => { peerCalls++; throw new Error('不应调用同行'); }, f.runtime);
-    f.faux.setResponses([
-      context => {
-        const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
-        assert.deepEqual(names.sort(), ['browser_exec', 'list_repo', 'read_repo', 'request_user_input', 'search_repo', 'submit_plan']);
-        return call('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 });
-      },
-      context => {
-        assert.ok(JSON.stringify(context).includes('export const valid = true'));
-        return fauxAssistantMessage('仓库工具仍可使用。');
-      },
-    ]);
-    assert.equal((await session.run(f.runInput('读取仓库'))).text, '仓库工具仍可使用。');
-    assert.equal(peerCalls, 0);
     await session.close();
   } finally { await f.clean(); }
 });
@@ -402,8 +376,8 @@ function fixtureMessage(entry: SessionFixtureEntry) {
 test('restore rejects malformed SDK message content without rewriting the original session', async () => {
   const f = await fixture();
   try {
-    let session = await openPiSession(f.input, async () => ({ kind: 'agents', agents: [] }), f.runtime);
-    f.faux.setResponses([call('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 }), fauxAssistantMessage('保留的上下文。')]);
+    let session = await openPiSession(f.input, f.noPeers, f.runtime);
+    f.faux.setResponses([call('load_skill', { skillId: 'browser-use' }), fauxAssistantMessage('保留的上下文。')]);
     await session.run(f.runInput('请保留这段上下文。'));
     const path = session.sessionFile;
     await session.close();
@@ -447,20 +421,20 @@ test('restore rejects malformed SDK message content without rewriting the origin
 
 test('BUG-0065: an empty final answer cannot reuse text from an earlier tool call', async () => {
   const f = await fixture();
-  const session = await openPiSession(f.input, async () => ({ kind: 'agents', agents: [] }), f.runtime);
+  const session = await openPiSession(f.input, f.noPeers, f.runtime);
   try {
     for (const final of ['', '   \n']) {
       f.faux.setResponses([
-        fauxAssistantMessage([{ type: 'text', text: '准备读取仓库。' }, fauxToolCall('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 })], { stopReason: 'toolUse' }),
+        fauxAssistantMessage([{ type: 'text', text: '准备读取技能。' }, fauxToolCall('load_skill', { skillId: 'browser-use' })], { stopReason: 'toolUse' }),
         fauxAssistantMessage(final),
       ]);
-      await assert.rejects(session.run(f.runInput('查看同行并给出最终答案')), /没有返回有效回复/);
+      await assert.rejects(session.run(f.runInput('查看技能并给出最终答案')), /没有返回有效回复/);
     }
     f.faux.setResponses([
-      fauxAssistantMessage([{ type: 'text', text: '准备再次读取。' }, fauxToolCall('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage('当前没有其他同行。'),
+      fauxAssistantMessage([{ type: 'text', text: '准备再次读取。' }, fauxToolCall('load_skill', { skillId: 'browser-use' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('已按浏览器技能继续。'),
     ]);
-    assert.equal((await session.run(f.runInput('重试查看同行'))).text, '当前没有其他同行。');
+    assert.equal((await session.run(f.runInput('重试读取技能'))).text, '已按浏览器技能继续。');
   } finally { await session.close(); await f.clean(); }
 });
 
@@ -468,8 +442,8 @@ test('per-turn limit resets after a rejected tool loop and event subscribers do 
   const f = await fixture();
   try {
     const session = await openPiSession({ ...f.input, settings: { ...f.input.settings, maxTurns: 2 } },
-      async () => ({ kind: 'agents', agents: [] }), f.runtime);
-    f.faux.setResponses([call('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 }), call('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 }), fauxAssistantMessage('不得接受越界结果')]);
+      f.noPeers, f.runtime);
+    f.faux.setResponses([call('load_skill', { skillId: 'browser-use' }), call('load_skill', { skillId: 'browser-use' }), fauxAssistantMessage('不得接受越界结果')]);
     const firstEvents: string[] = [];
     await assert.rejects(session.run({ ...f.runInput('循环请求'), onEvent: event => firstEvents.push(event.text) }), /轮数上限/);
     const count = firstEvents.length;
@@ -505,21 +479,5 @@ test('cancel releases a pending browser tool without closing the resident sessio
     assert.equal((await session.run(f.runInput('继续'))).text, '取消后还可以继续');
     await session.close();
     await assert.rejects(session.run(f.runInput('已关闭')), /已经关闭/);
-  } finally { await f.clean(); }
-});
-
-test('browser identity injection never reaches the worker and repository reads remain available', async () => {
-  const f = await fixture(); let invoked = 0;
-  const worker: BrowserWorker = { id: workerId.parse(f.input.agentId),
-    execute: async () => { invoked++; throw new Error('不应执行注入调用'); }, cancel: async () => {}, close: async () => {} };
-  try {
-    const session = await openPiSession(f.input, f.noPeers, f.runtime, worker);
-    f.faux.setResponses([
-      call('browser_exec', { session: 'acceptance', code: 'print(1)', workerId: randomUUID() }),
-      call('read_repo', { path: 'rule.js', startLine: 1, endLine: 1 }),
-      context => { assert.ok(JSON.stringify(context).includes('export const valid = true')); return fauxAssistantMessage('只读来源可用。'); },
-    ]);
-    assert.equal((await session.run(f.runInput('读取并检查身份'))).text, '只读来源可用。');
-    assert.equal(invoked, 0); await session.close();
   } finally { await f.clean(); }
 });

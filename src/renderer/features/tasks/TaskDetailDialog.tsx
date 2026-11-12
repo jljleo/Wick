@@ -12,11 +12,10 @@ import { useConfirmAction } from '../../hooks/use-confirm-action.tsx';
 import { useUiSettings } from '../../hooks/use-ui-settings.tsx';
 import { api } from '../../lib/api.ts';
 import { formatTime, participantStatusLabels, taskStatusLabels } from '../../lib/format.ts';
-import { useShell } from '../../stores/shell.ts';
-import { taskMessageGate } from './task-message-gate.ts';
+import { useShell, type SendTransaction } from '../../stores/shell.ts';
+import { taskMessageGate, taskMessageSubmission } from './task-message-gate.ts';
 
 const panes = ['overview', 'conversation', 'evidence'] as const;
-const EMPTY_AGENT = '__empty_agent__';
 type Pane = typeof panes[number];
 type AnswerGroup = {
   id: string;
@@ -33,6 +32,11 @@ function pendingKey(taskId: string, item: PendingAction) {
 
 function active(task: TaskSummary | undefined) {
   return !!task?.participants.some(participant => ['starting', 'running', 'stopping'].includes(participant.status));
+}
+
+function isTaskNotFound(cause: unknown) {
+  if (!(cause instanceof Error)) return false;
+  return ('code' in cause && cause.code === 'GOALLEAD_404') || cause.name === 'GOALLEAD_404';
 }
 
 function latestReply(detail: TaskDetail | undefined) {
@@ -170,7 +174,7 @@ export function PendingForms({ task, taskId, onDone, onLater }: { task: TaskSumm
 export function MessageList({ messages, id = 'task-messages' }: { messages: TaskMessage[]; id?: string }) {
   const reply = messages.findLast(message => message.role === 'assistant');
   return (
-    <div id={id} className="task-messages" role="log" aria-label="当前任务群聊" aria-live="polite">
+    <div id={id} className="task-messages" role="log" aria-label="当前任务对话" aria-live="polite">
       {messages.length ? messages.map(message => (
         <article className={`task-message ${message.role}`} key={message.id} {...(message === reply ? { 'data-latest-reply': true, tabIndex: -1 } : {})}>
           <span className="message-avatar" aria-hidden="true">{message.role === 'user' ? <UserRound size={14}/> : <Bot size={14}/>}</span>
@@ -190,7 +194,12 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   const taskOrigin = useShell(state => state.taskOrigin);
   const notify = useShell(state => state.notify);
   const drafts = useShell(state => state.drafts);
+  const sendTransactions = useShell(state => state.sendTransactions);
   const setDraft = useShell(state => state.setDraft);
+  const clearDraftIfUnchanged = useShell(state => state.clearDraftIfUnchanged);
+  const beginSend = useShell(state => state.beginSend);
+  const updateSend = useShell(state => state.updateSend);
+  const clearSend = useShell(state => state.clearSend);
   const clearDrafts = useShell(state => state.clearDrafts);
   const confirmExecution = useConfirmExecution();
   const confirmAction = useConfirmAction();
@@ -198,20 +207,25 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   const queryClient = useQueryClient();
   const [pane, setPane] = useState<Pane>('overview');
   const [target, setTarget] = useState('');
-  const [joinId, setJoinId] = useState('');
   const [interventionOpen, setInterventionOpen] = useState(false);
   const [interventionText, setInterventionText] = useState('');
   const [interventionError, setInterventionError] = useState('');
   const [taskError, setTaskError] = useState('');
   const [sending, setSending] = useState(false);
+  const [checkingSend, setCheckingSend] = useState(false);
+  const [checkingIntervention, setCheckingIntervention] = useState(false);
   const [pausing, setPausing] = useState(false);
+  const [managing, setManaging] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameTitle, setRenameTitle] = useState('');
   const [screenshots, setScreenshots] = useState<Record<string, string>>({});
   const [lastRead, setLastRead] = useState<Date | null>(null);
-  const [openedAt, setOpenedAt] = useState(0);
+  const [freshDetailFor, setFreshDetailFor] = useState<string | null>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const originRef = useRef<HTMLElement | null>(null);
   const loadedId = useRef<string | null>(null);
   const dialogGeneration = useRef(0);
+  const mounted = useRef(true);
   const detailQuery = useQuery({
     queryKey: ['task', taskId],
     queryFn: () => api.getTask({ taskId: taskId! }),
@@ -222,7 +236,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   });
   const detail = detailQuery.data;
   const summary = detail?.task ?? workspace?.tasks.find(task => task.id === taskId);
-  const detailReady = !!detail && (!detailQuery.error || detailQuery.dataUpdatedAt > openedAt);
+  const detailReady = detail?.task.id === freshDetailFor;
   const latest = latestReply(detail);
   const busy = workspace?.busy ?? false;
   const activeTask = active(summary);
@@ -232,28 +246,50 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   }, [detailQuery.dataUpdatedAt]);
 
   useEffect(() => {
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
     if (!taskId) {
       loadedId.current = null;
       dialogGeneration.current++;
+      setFreshDetailFor(null);
       return;
     }
     originRef.current = taskOrigin;
     if (loadedId.current !== taskId) {
       const switchingOpenTask = loadedId.current !== null;
       loadedId.current = taskId;
-      dialogGeneration.current++;
-      setOpenedAt(Date.now());
+      const generation = ++dialogGeneration.current;
+      setFreshDetailFor(null);
       setPane('overview');
       setTarget('');
-      setJoinId('');
       setTaskError('');
+      setSending(false);
+      setCheckingSend(false);
+      setCheckingIntervention(false);
+      setPausing(false);
+      setManaging(false);
+      setRenaming(false);
       setScreenshots({});
       setInterventionOpen(false);
       setInterventionText('');
       // Radix owns initial dialog focus; only move it when one open task replaces another.
       if (switchingOpenTask) requestAnimationFrame(() => titleRef.current?.focus());
+      void refreshDetail(taskId, generation).catch(() => {});
     }
   }, [taskId, taskOrigin]);
+
+  useEffect(() => {
+    if (!taskId) return;
+    const generation = dialogGeneration.current;
+    return queryClient.getQueryCache().subscribe(event => {
+      if (event.type === 'updated' && event.action.type === 'success' && !event.action.manual
+        && event.query.queryKey[0] === 'task' && event.query.queryKey[1] === taskId) {
+        acceptFreshDetail(queryClient.getQueryData<TaskDetail>(['task', taskId]), taskId, generation);
+      }
+    });
+  }, [taskId, queryClient]);
 
   function close() {
     const origin = originRef.current;
@@ -264,8 +300,21 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
     }, 0);
   }
 
+  function isCurrent(targetId: string, generation: number) {
+    return generation === dialogGeneration.current && useShell.getState().taskId === targetId;
+  }
+
+  function acceptFreshDetail(result: TaskDetail | undefined, targetId: string, generation: number) {
+    if (isCurrent(targetId, generation) && result?.task.id === targetId) setFreshDetailFor(targetId);
+  }
+
+  async function refreshDetail(targetId = taskId, generation = dialogGeneration.current) {
+    const result = await detailQuery.refetch({ cancelRefetch: true });
+    if (targetId && !result.isError) acceptFreshDetail(result.data, targetId, generation);
+  }
+
   async function refreshAll() {
-    await Promise.all([detailQuery.refetch(), queryClient.invalidateQueries({ queryKey: ['workspace'] })]);
+    await Promise.all([refreshDetail(), queryClient.invalidateQueries({ queryKey: ['workspace'] })]);
   }
 
   const task = summary;
@@ -273,16 +322,31 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   const targetValue = participants.some(participant => participant.sessionId === target) ? target : task?.primarySessionId ?? '';
   const draftKey = `${taskId ?? ''}/${targetValue}`;
   const draft = drafts[draftKey] ?? '';
-  const archivedDefinitionIds = new Set(workspace?.agents.filter(agent => agent.archived).map(agent => agent.id) ?? []);
-  const messageGate = taskMessageGate(task, targetValue, archivedDefinitionIds, busy);
-  const canSend = messageGate.allowed && !sending && !!draft.trim();
-  const sendHint = messageGate.reason;
+  const transaction = sendTransactions[draftKey];
+  const interventionDraftKey = taskId ? `${taskId}/intervene` : '';
+  const interventionTransaction = interventionDraftKey ? sendTransactions[interventionDraftKey] : undefined;
+  const interventionDisplayError = interventionError || interventionTransaction?.error || '';
+  const taskDialogLocked = managing || sending;
+  const interventionTextLocked = sending
+    || !!interventionTransaction && interventionTransaction.phase !== 'not-applied';
+  const messageGate = taskMessageGate(task, targetValue, busy);
+  const canSend = messageGate.allowed && detailReady && !managing && !sending && !transaction && !!draft.trim();
+  const sendHint = managing ? '任务操作进行中，请稍候' :
+    transaction?.error ? transaction.error :
+      transaction ? '发送结果未确认，请先核对任务记录' :
+      !detailReady ? '任务记录读取中，暂不可发送' : messageGate.reason;
   const events = (detail?.events ?? []).filter(event => event.kind !== 'message' && !event.usage);
   const visibleEvents = pane === 'overview' ? events.slice(-4) : events;
   const shots = (detail?.events ?? []).flatMap(event => (event.browser?.screenshots ?? []).map(path => ({ event, path })));
 
   async function pauseAndIntervene() {
-    if (!task || (!task.paused && !activeTask) || pausing) return;
+    if (interventionTransaction) {
+      setInterventionText(drafts[interventionDraftKey] ?? interventionTransaction.originalDraft);
+      setInterventionError(interventionTransaction.error);
+      setInterventionOpen(true);
+      return;
+    }
+    if (!task || task.archivedAt || managing || (!task.paused && !activeTask) || pausing) return;
     const targetId = task.id;
     const generation = dialogGeneration.current;
     setPausing(true);
@@ -293,77 +357,423 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
       await refreshAll();
       if (generation !== dialogGeneration.current || useShell.getState().taskId !== targetId) return;
       setInterventionText(drafts[`${targetId}/intervene`] ?? '');
-      setInterventionError('');
+      setInterventionError(useShell.getState().sendTransactions[`${targetId}/intervene`]?.error ?? '');
       setInterventionOpen(true);
     } catch (cause) {
-      setTaskError(cause instanceof Error ? cause.message : '暂停任务失败。');
+      if (isCurrent(targetId, generation)) {
+        setTaskError(cause instanceof Error ? cause.message : '暂停任务失败。');
+      }
     } finally {
-      setPausing(false);
+      if (isCurrent(targetId, generation)) setPausing(false);
     }
   }
 
   async function intervene() {
-    if (!task || !interventionText.trim() || sending) return;
-    setSending(true);
+    if (!task || task.archivedAt || managing || !interventionText.trim() || sending || interventionTransaction) return;
+    const targetId = task.id;
+    const generation = dialogGeneration.current;
+    const transaction: SendTransaction = {
+      kind: 'intervention',
+      requestId: crypto.randomUUID(),
+      taskId: targetId,
+      sessionId: task.primarySessionId,
+      draftKey: `${targetId}/intervene`,
+      text: interventionText.trim(),
+      originalDraft: interventionText,
+      messageBaseline: detail?.messageCursor ?? 0,
+      phase: 'sending',
+      error: '',
+    };
+    setInterventionError('');
     try {
       if (!await confirmExecution()) return;
-      await api.interveneTask({ taskId: task.id, text: interventionText.trim() });
-      setDraft(`${task.id}/intervene`, '');
-      setInterventionOpen(false);
-      await refreshAll();
+      if (!isCurrent(targetId, generation)) return;
+      if (!beginSend(transaction)) {
+        setInterventionError('无法保存发送事务，本次调整未提交。');
+        return;
+      }
+      await submitIntervention(transaction, generation, targetId);
     } catch (cause) {
-      setInterventionError(cause instanceof Error ? cause.message : '提交调整失败。');
+      if (isCurrent(targetId, generation)) {
+        setInterventionError(cause instanceof Error ? cause.message : '提交调整失败。');
+      }
+    }
+  }
+
+  async function reconcileSubmission(check: SendTransaction) {
+    return taskMessageSubmission(check);
+  }
+
+  async function reconcileIntervention(
+    transaction: SendTransaction,
+    generation: number,
+    cause?: unknown,
+  ) {
+    const draftRevision = useShell.getState().draftRevisions[transaction.draftKey] ?? 0;
+    const outcome = await reconcileSubmission(transaction);
+    if (outcome === 'applied') {
+      if (!clearSend(transaction.draftKey, transaction.requestId)) {
+        const message = '调整已确认提交，但本地发送事务无法清除。请保持任务打开并再次核对。';
+        if (isCurrent(transaction.taskId, generation)) setInterventionError(message);
+        return 'ambiguous' as const;
+      }
+      clearDraftIfUnchanged(
+        transaction.draftKey,
+        transaction.originalDraft,
+        draftRevision,
+      );
+      if (isCurrent(transaction.taskId, generation)) {
+        setInterventionOpen(false);
+        void refreshAll().catch(() => {});
+      }
+      return outcome;
+    }
+    const failure = cause instanceof Error ? `：${cause.message}` : '';
+    const message = outcome === 'not-applied'
+      ? `调整未生效，可使用原标识重试${failure}`
+      : outcome === 'ambiguous'
+        ? `任务记录中有相同的介入内容，但请求标识不同，不能确认本次调整结果${failure}`
+        : `调整结果未确认，请核对任务记录后再决定是否重试${failure}`;
+    const persisted = updateSend(transaction.draftKey, transaction.requestId, {
+      phase: outcome === 'not-applied' ? 'not-applied' : 'uncertain',
+      error: message,
+    });
+    if (isCurrent(transaction.taskId, generation)) {
+      setInterventionError(persisted ? message : `${message}；本地事务状态无法保存，请保持当前窗口并稍后核对。`);
+    }
+    return outcome;
+  }
+
+  async function submitIntervention(transaction: SendTransaction, generation: number, targetId: string) {
+    setSending(true);
+    setInterventionError('');
+    try {
+      await api.interveneTask({
+        taskId: transaction.taskId,
+        text: transaction.text,
+        requestId: transaction.requestId,
+      });
+      await reconcileIntervention(transaction, generation);
+    } catch (cause) {
+      await reconcileIntervention(transaction, generation, cause);
     } finally {
-      setSending(false);
+      if (isCurrent(targetId, generation)) setSending(false);
+    }
+  }
+
+  async function checkIntervention() {
+    if (!interventionTransaction || checkingIntervention || sending) return;
+    const check = interventionTransaction;
+    const generation = dialogGeneration.current;
+    setCheckingIntervention(true);
+    setInterventionError('');
+    try {
+      await reconcileIntervention(check, generation);
+    } finally {
+      if (isCurrent(check.taskId, generation)) setCheckingIntervention(false);
+    }
+  }
+
+  async function retryIntervention() {
+    if (!interventionTransaction || interventionTransaction.phase !== 'not-applied' || task?.archivedAt || managing || sending) return;
+    const transaction = interventionTransaction;
+    const targetId = transaction.taskId;
+    const generation = dialogGeneration.current;
+    if (!updateSend(transaction.draftKey, transaction.requestId, { phase: 'sending', error: '' })) {
+      setInterventionError('无法保存本次重试事务，尚未重新提交。请稍后再次核对。');
+      return;
+    }
+    await submitIntervention({ ...transaction, phase: 'sending', error: '' }, generation, targetId);
+  }
+
+  async function checkUncertainSend() {
+    if (!transaction || checkingSend) return;
+    const check = transaction;
+    const generation = dialogGeneration.current;
+    const draftRevision = useShell.getState().draftRevisions[check.draftKey] ?? 0;
+    setCheckingSend(true);
+    try {
+      const outcome = await reconcileSubmission(check);
+      if (!isCurrent(check.taskId, generation)) return;
+      if (outcome === 'unknown') {
+        setTaskError('发送结果未确认。请继续核对任务记录后再决定是否重发。');
+        return;
+      }
+      if (outcome === 'applied') {
+        if (!clearSend(check.draftKey, check.requestId)) {
+          setTaskError('消息已确认提交，但本地发送事务无法清除。请保持任务打开并再次核对。');
+          return;
+        }
+        clearDraftIfUnchanged(
+          check.draftKey,
+          check.originalDraft,
+          draftRevision,
+        );
+        setTaskError('发送响应丢失；最新任务记录已确认消息提交成功。');
+      } else if (outcome === 'not-applied') {
+        if (!clearSend(check.draftKey, check.requestId)) {
+          setTaskError('任务记录未发现本次消息，但本地发送事务无法清除。请保持任务打开并稍后重试核对。');
+          return;
+        }
+        setTaskError('最新任务记录未发现本次消息，发送未生效。');
+      } else {
+        const message = '发送结果未确认：任务记录中有相同文本，但请求标识不同。';
+        const persisted = updateSend(check.draftKey, check.requestId, { phase: 'uncertain', error: message });
+        setTaskError(persisted ? message : `${message}；本地事务状态无法保存，请保持当前窗口并稍后核对。`);
+      }
+    } finally {
+      if (isCurrent(check.taskId, generation)) setCheckingSend(false);
     }
   }
 
   async function sendMessage() {
-    if (!task || !canSend) return;
+    if (!task || !canSend || transaction) return;
+    const targetId = task.id;
+    const generation = dialogGeneration.current;
     const submitted = draft;
-    setSending(true);
+    const originalDraft = draft;
+    const check = {
+      taskId: targetId,
+      draftKey,
+      text: submitted.trim(),
+      messageBaseline: detail?.messageCursor ?? 0,
+    };
+    const draftRevision = useShell.getState().draftRevisions[draftKey] ?? 0;
+    let next: SendTransaction | null = null;
     setTaskError('');
     try {
       if (!await confirmExecution()) return;
-      await api.sendTaskMessage({ taskId: task.id, sessionId: targetValue || undefined, text: submitted.trim() });
-      if (useShell.getState().drafts[draftKey] === submitted) setDraft(draftKey, '');
+      if (!isCurrent(targetId, generation)) return;
+      next = {
+        ...check,
+        kind: 'message',
+        requestId: crypto.randomUUID(),
+        sessionId: targetValue,
+        originalDraft,
+        phase: 'sending',
+        error: '',
+      };
+      if (!beginSend(next)) {
+        if (isCurrent(targetId, generation)) setTaskError('无法保存发送事务，本次消息未发送。');
+        return;
+      }
+      setSending(true);
+      await api.sendTaskMessage({
+        taskId: targetId,
+        sessionId: targetValue || undefined,
+        text: submitted.trim(),
+        requestId: next.requestId,
+      });
+      await settleMessage(next, generation, undefined, draftRevision);
+    } catch (cause) {
+      if (!next) {
+        if (isCurrent(targetId, generation)) {
+          setTaskError(cause instanceof Error ? cause.message : '发送失败。');
+        }
+        return;
+      }
+      await settleMessage(next, generation, cause, draftRevision);
+    } finally {
+      if (isCurrent(targetId, generation)) setSending(false);
+    }
+  }
+
+  async function settleMessage(transaction: SendTransaction, generation: number, cause?: unknown, draftRevision?: number) {
+    const outcome = await reconcileSubmission(transaction);
+    const failure = cause instanceof Error ? `：${cause.message}` : '';
+    if (outcome === 'applied') {
+      if (!clearSend(transaction.draftKey, transaction.requestId)) {
+        if (isCurrent(transaction.taskId, generation)) {
+          setTaskError('消息已确认提交，但本地发送事务无法清除。请保持任务打开并再次核对。');
+        }
+        return;
+      }
+      if (draftRevision !== undefined) {
+        clearDraftIfUnchanged(transaction.draftKey, transaction.originalDraft, draftRevision);
+      }
+      if (isCurrent(transaction.taskId, generation)) {
+        setTaskError(cause ? '发送响应丢失；最新任务记录已确认消息提交成功。' : '');
+      }
+      void refreshAll().catch(() => {});
+      return;
+    }
+    if (outcome === 'not-applied' && cause) {
+      if (!clearSend(transaction.draftKey, transaction.requestId)) {
+        if (isCurrent(transaction.taskId, generation)) {
+          setTaskError('任务记录未发现本次消息，但本地发送事务无法清除。请保持任务打开并稍后重试核对。');
+        }
+        return;
+      }
+      if (isCurrent(transaction.taskId, generation)) setTaskError(`最新任务记录未发现本次消息，发送未生效${failure}`);
+      return;
+    }
+    const message = outcome === 'not-applied'
+      ? `宿主返回成功，但任务记录未发现本次消息，不能确认结果${failure}`
+      : outcome === 'ambiguous'
+        ? `发送结果未确认：任务记录中的证据与本次请求不一致${failure}`
+        : `发送结果未确认，请保持任务打开并稍后核对${failure}`;
+    const persisted = updateSend(transaction.draftKey, transaction.requestId, { phase: 'uncertain', error: message });
+    if (isCurrent(transaction.taskId, generation)) {
+      setTaskError(persisted ? message : `${message}；本地事务状态无法保存，请保持当前窗口并稍后核对。`);
+    }
+  }
+
+  async function cancelExecution() {
+    if (!task || task.archivedAt || !activeTask || managing || pausing) return;
+    const targetId = task.id;
+    const generation = dialogGeneration.current;
+    setManaging(true);
+    setTaskError('');
+    try {
+      await api.cancelTask({ taskId: targetId });
+      if (!isCurrent(targetId, generation)) return;
       await refreshAll();
     } catch (cause) {
-      setTaskError(cause instanceof Error ? cause.message : '发送失败。');
+      if (isCurrent(targetId, generation)) {
+        setTaskError(cause instanceof Error ? cause.message : '取消执行失败。');
+      }
     } finally {
-      setSending(false);
+      if (isCurrent(targetId, generation)) setManaging(false);
     }
   }
 
   async function exitTask() {
-    if (!task) return;
+    if (!task || managing) return;
+    const targetId = task.id;
+    const generation = dialogGeneration.current;
+    setManaging(true);
+    setTaskError('');
     try {
-      await api.exitTask({ taskId: task.id });
+      await api.exitTask({ taskId: targetId });
+      if (!isCurrent(targetId, generation)) return;
       await refreshAll();
     } catch (cause) {
-      setTaskError(cause instanceof Error ? cause.message : '退出任务失败。');
+      if (isCurrent(targetId, generation)) {
+        setTaskError(cause instanceof Error ? cause.message : '退出任务失败。');
+      }
+    } finally {
+      if (isCurrent(targetId, generation)) setManaging(false);
     }
   }
 
-  async function deleteTask() {
-    if (!task || activeTask) return;
+  async function renameTask() {
+    if (!task || managing) return;
+    const nextTitle = renameTitle.trim();
+    if (!nextTitle) {
+      setTaskError('任务标题不能为空。');
+      return;
+    }
+    if (nextTitle === task.title) {
+      setRenaming(false);
+      return;
+    }
     const targetId = task.id;
     const generation = dialogGeneration.current;
-    if (!await confirmAction({ title: '删除此任务？', description: '将删除此任务的本地记录。项目源码与历史运行文件保留，已发生的用量统计仍保留。此操作无法撤销。', confirmLabel: '删除任务' })) return;
+    setManaging(true);
+    setTaskError('');
+    try {
+      await api.renameTask({ taskId: targetId, title: nextTitle });
+      if (!isCurrent(targetId, generation)) return;
+      setRenaming(false);
+      await refreshAll();
+    } catch (cause) {
+      if (isCurrent(targetId, generation)) {
+        setTaskError(cause instanceof Error ? cause.message : '重命名任务失败。');
+      }
+    } finally {
+      if (isCurrent(targetId, generation)) setManaging(false);
+    }
+  }
+
+  async function toggleArchive() {
+    if (!task || managing) return;
+    const targetId = task.id;
+    const generation = dialogGeneration.current;
+    if (!task.archivedAt && (activeTask || task.pending.length)) {
+      if (!await confirmAction({
+        title: '停止并归档此任务？',
+        description: '当前执行和未处理的人工待办将停止；停止确认后任务才进入归档。你可以随后取消归档，但旧执行不会自动恢复。',
+        confirmLabel: '停止并归档',
+      })) return;
+    }
     if (useShell.getState().taskId !== targetId || generation !== dialogGeneration.current) return;
+    setManaging(true);
+    setTaskError('');
+    const archived = !task.archivedAt;
+    try {
+      await api.archiveTask({ taskId: targetId, archived });
+      if (!isCurrent(targetId, generation)) return;
+    } catch (cause) {
+      try {
+        const latest = await api.getTask({ taskId: targetId });
+        if (!isCurrent(targetId, generation)) return;
+        const applied = archived ? !!latest.task.archivedAt : !latest.task.archivedAt;
+        queryClient.setQueryData(['task', targetId], latest);
+        if (!applied) throw cause;
+      } catch {
+        if (!isCurrent(targetId, generation)) return;
+        setTaskError(`${archived ? '归档' : '取消归档'}结果未确认，请重试读取任务后再决定：${cause instanceof Error ? cause.message : '未知错误'}`);
+        return;
+      }
+    } finally {
+      if (isCurrent(targetId, generation)) setManaging(false);
+    }
+    if (!isCurrent(targetId, generation)) return;
+    await refreshAll();
+  }
+
+  async function deleteTask() {
+    if (!task || managing) return;
+    const targetId = task.id;
+    const generation = dialogGeneration.current;
+    const hasWork = activeTask || task.pending.length > 0;
+    if (!await confirmAction({
+      title: hasWork ? '停止并删除此任务？' : '删除此任务？',
+      description: '将删除此任务的本地记录；执行、会话和未处理待办会先停止。已发生的用量快照保留，此操作无法撤销。',
+      confirmLabel: hasWork ? '停止并删除' : '删除任务',
+    })) return;
+    if (useShell.getState().taskId !== targetId || generation !== dialogGeneration.current) return;
+    setManaging(true);
+    setTaskError('');
     try {
       await api.deleteTask({ taskId: targetId });
-      clearDrafts(`${targetId}/`);
-      close();
+      clearDeletedTaskDrafts(targetId);
       await queryClient.invalidateQueries({ queryKey: ['workspace'] });
+      if (!isCurrent(targetId, generation)) return;
+      setManaging(false);
+      close();
     } catch (cause) {
-      setTaskError(cause instanceof Error ? cause.message : '删除任务失败。');
+      if (!isCurrent(targetId, generation)) return;
+      try {
+        await api.getTask({ taskId: targetId });
+        if (!isCurrent(targetId, generation)) return;
+        setTaskError(`删除结果未确认，任务记录仍可读取：${cause instanceof Error ? cause.message : '未知错误'}`);
+      } catch (readCause) {
+        if (!isCurrent(targetId, generation)) return;
+        if (!isTaskNotFound(readCause)) {
+          setTaskError(`删除结果未确认，暂时无法核对任务记录：${cause instanceof Error ? cause.message : '未知错误'}`);
+          return;
+        }
+        clearDeletedTaskDrafts(targetId);
+        await queryClient.invalidateQueries({ queryKey: ['workspace'] });
+        if (!isCurrent(targetId, generation)) return;
+        setManaging(false);
+        close();
+      }
+    } finally {
+      if (isCurrent(targetId, generation)) setManaging(false);
+    }
+  }
+
+  function clearDeletedTaskDrafts(taskId: string) {
+    if (!clearDrafts(`${taskId}/`)) {
+      notify('任务已删除，但本地草稿记录清理失败；任务记录不会恢复。');
     }
   }
 
   return (
     <>
-      <Dialog open={!!taskId} onOpenChange={next => { if (!next) close(); }}>
+      <Dialog open={!!taskId} onOpenChange={next => { if (!next && !taskDialogLocked) close(); }}>
         <DialogContent
           id="task-dialog"
           aria-labelledby="task-title"
@@ -376,12 +786,13 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
         >
         <DialogDescription id="task-dialog-description" className="sr-only">任务详情、参与者、工作记录与审批</DialogDescription>
         <header className="task-dialog-header">
-          <div><span id="task-project" className="muted small">{detailReady ? workspace?.projects.find(project => project.id === task?.projectId)?.name ?? '' : ''}</span><DialogTitle asChild><h2 id="task-title" ref={titleRef} tabIndex={-1}>{task?.title ?? '正在读取任务…'}</h2></DialogTitle></div>
+          <div><span className="muted small">{detailReady ? 'Browser Agent 任务' : ''}</span><DialogTitle asChild><h2 id="task-title" ref={titleRef} tabIndex={-1}>{task?.title ?? '正在读取任务…'}</h2></DialogTitle></div>
           <div className="header-actions">
-            <span id="task-state" className={`status-tag ${task?.status ?? ''}`}>{task ? taskStatusLabels[task.status] : ''}</span>
+            <span id="task-state" className={`status-tag ${task?.archivedAt ? 'archived' : task?.status ?? ''}`}>{task?.archivedAt ? '已归档' : task ? taskStatusLabels[task.status] : ''}</span>
             <button id="task-evidence-pending" className="button" type="button" hidden={!task?.pending.length || pane !== 'evidence'} onClick={() => { setPane('overview'); requestAnimationFrame(() => document.querySelector<HTMLFormElement>('#task-pending form')?.focus()); }}>查看待办</button>
-            <button id="task-pause" className="button" type="button" hidden={!task?.paused && !activeTask} disabled={pausing} onClick={() => void pauseAndIntervene()}>{task?.paused ? '调整并继续' : '暂停'}</button>
-            <button className="icon-button" type="button" data-close="task-dialog" aria-label="关闭任务详情" onClick={close}>×</button>
+            <button id="task-pause" className="button" type="button" hidden={!interventionTransaction && (!!task?.archivedAt || (!task?.paused && !activeTask))} disabled={pausing || managing || sending} onClick={() => void pauseAndIntervene()}>{interventionTransaction ? '核对调整结果' : task?.paused ? '调整并继续' : '暂停'}</button>
+            <button id="task-cancel-execution" className="button" type="button" hidden={!!task?.archivedAt || !activeTask} disabled={managing || pausing} onClick={() => void cancelExecution()}>取消执行</button>
+            <button className="icon-button" type="button" data-close="task-dialog" aria-label="关闭任务详情" disabled={taskDialogLocked} onClick={close}>×</button>
           </div>
         </header>
         <p id="task-error" className="inline-error" role="alert" hidden={!taskError}>{taskError}</p>
@@ -390,19 +801,15 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
           <button id="task-read-retry" className="text-button" type="button" onClick={() => void refreshAll()}>重试</button>
         </div>
         <div id="task-detail-tabs" className="detail-tabs" role="tablist" aria-label="任务详情视图">
-          {panes.map(item => <button key={item} id={`task-tab-${item}`} type="button" role="tab" data-task-pane={item} aria-selected={pane === item} aria-controls="task-pane" tabIndex={pane === item ? 0 : -1} onKeyDown={event => { if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); const next = panes[(panes.indexOf(item) + (event.key === 'ArrowRight' ? 1 : panes.length - 1)) % panes.length]!; setPane(next); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`#task-detail-tabs [data-task-pane="${next}"]`)?.focus()); } }} onClick={() => setPane(item)}>{item === 'overview' ? '当前状态' : item === 'conversation' ? '任务群聊' : '完整工作记录'}</button>)}
+          {panes.map(item => <button key={item} id={`task-tab-${item}`} type="button" role="tab" data-task-pane={item} aria-selected={pane === item} aria-controls="task-pane" tabIndex={pane === item ? 0 : -1} onKeyDown={event => { if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); const next = panes[(panes.indexOf(item) + (event.key === 'ArrowRight' ? 1 : panes.length - 1)) % panes.length]!; setPane(next); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`#task-detail-tabs [data-task-pane="${next}"]`)?.focus()); } }} onClick={() => setPane(item)}>{item === 'overview' ? '当前状态' : item === 'conversation' ? '任务对话' : '完整工作记录'}</button>)}
         </div>
         <div className="task-detail-columns" role="tabpanel" id="task-pane" aria-labelledby={`task-tab-${pane}`}>
           <aside className="task-participants">
             <div className="section-heading"><h3>参与者</h3></div>
             <div id="task-participant-list">{participants.map(participant => <div className="participant-card" key={participant.sessionId}><div><strong>{participant.name}</strong><span className={`status-tag ${participant.status}`}>{participantStatusLabels[participant.status]}</span></div><p>{participant.action}</p></div>)}</div>
-            <div className="join-agent"><Select value={joinId || EMPTY_AGENT} onValueChange={value => setJoinId(value === EMPTY_AGENT ? '' : value)}><SelectTrigger id="task-add-agent" aria-label="选择加入任务的 Agent"><SelectValue /></SelectTrigger><SelectContent><SelectItem value={EMPTY_AGENT} disabled>添加 Agent…</SelectItem>{workspace?.agents.filter(agent => !agent.archived && !participants.some(participant => participant.definitionId === agent.id)).map(agent => <SelectItem value={agent.id} key={agent.id}>{agent.name}</SelectItem>)}</SelectContent></Select><button id="task-join" className="text-button" type="button" disabled={!task || !joinId} onClick={async () => {
-              if (!task || !joinId) return;
-              try { await api.addTaskAgent({ taskId: task.id, definitionId: joinId }); setJoinId(''); await refreshAll(); } catch (cause) { setTaskError(cause instanceof Error ? cause.message : '加入 Agent 失败。'); }
-            }}>加入</button></div>
           </aside>
           <section className="task-evidence">
-            <div id="task-current" className="current-hero"><strong>{task?.paused ? '已暂停，可调整并继续' : task?.pending.length ? '等待你处理' : task?.error ?? task?.action ?? (task ? taskStatusLabels[task.status] : '')}</strong>{task && (task.paused || task.pending.length) && task.action ? <span className="muted small">最近动作：{task.action}</span> : null}<span className="muted small">{participants.length} 位参与者 · 最近更新 {formatTime(task?.updatedAt)}</span></div>
+            <div id="task-current" className="current-hero"><strong>{task?.archivedAt ? '已归档，请先取消归档' : task?.paused ? '已暂停，可调整并继续' : task?.pending.length ? '等待你处理' : task?.error ?? task?.action ?? (task ? taskStatusLabels[task.status] : '')}</strong>{task && !task.archivedAt && (task.paused || task.pending.length) && task.action ? <span className="muted small">最近动作：{task.action}</span> : null}<span className="muted small">{participants.length} 位参与者 · 最近更新 {formatTime(task?.updatedAt)}</span></div>
             <section className="compact-participants"><h3>参与者</h3><div id="task-participant-summary">{participants.slice(0, 2).map(participant => <p key={participant.sessionId}><strong>{participant.name}</strong> · {participantStatusLabels[participant.status]} · {participant.action}</p>)}</div><details id="task-participant-more" hidden={participants.length <= 2}><summary>更多参与者</summary><div id="task-participant-rest">{participants.slice(2).map(participant => <p key={participant.sessionId}><strong>{participant.name}</strong> · {participantStatusLabels[participant.status]} · {participant.action}</p>)}</div></details></section>
             <div className="section-heading result-heading"><h3>最新成果</h3></div>
             <div id="task-result" className="task-result"><p className="muted empty-note">暂无可确认的成果汇报。</p><div className="task-result-actions">{latest ? <button type="button" className="text-button" data-result-pane="conversation" onClick={() => { setPane('conversation'); requestAnimationFrame(() => document.querySelector<HTMLElement>('#task-messages [data-latest-reply]')?.focus()); }}>查看最新 Agent 回复</button> : null}<button type="button" className="text-button" data-result-pane="evidence" onClick={() => { setPane('evidence'); requestAnimationFrame(() => document.querySelector<HTMLElement>('#task-detail-tabs [data-task-pane="evidence"]')?.focus()); }}>打开工作记录</button></div></div>
@@ -412,15 +819,25 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
             <div id="task-screenshots">{shots.length ? shots.slice(-4).map(({ event, path }) => {
               const key = `${taskId}/${event.agentId}/${event.id}/${path}`;
               return <figure key={key}><button className="screenshot-load" data-shot-event={event.id} data-shot-session={event.agentId} data-shot-path={path} onClick={async () => {
+                const requestedTaskId = taskId;
+                const generation = dialogGeneration.current;
+                if (!requestedTaskId) return;
                 try {
-                  const src = screenshots[key] ?? await api.getTaskScreenshot({ taskId: taskId!, sessionId: event.agentId, eventId: event.id, path });
+                  const src = screenshots[key] ?? await api.getTaskScreenshot({
+                    taskId: requestedTaskId, sessionId: event.agentId, eventId: event.id, path,
+                  });
+                  if (!isCurrent(requestedTaskId, generation)) return;
                   setScreenshots(current => ({ ...current, [key]: src }));
-                } catch (cause) { setTaskError(cause instanceof Error ? cause.message : '截图读取失败。'); }
+                } catch (cause) {
+                  if (isCurrent(requestedTaskId, generation)) {
+                    setTaskError(cause instanceof Error ? cause.message : '截图读取失败。');
+                  }
+                }
               }}>{screenshots[key] ? <img src={screenshots[key]} alt="此任务实际浏览器静态截图" /> : <span>查看静态截图 · {formatTime(event.at)}</span>}</button><figcaption>{participants.find(participant => participant.sessionId === event.agentId)?.name ?? 'Agent'}</figcaption></figure>;
             }) : <EmptyNote>尚无浏览器截图</EmptyNote>}</div>
           </section>
           <section className="task-conversation">
-            <div className="section-heading"><h3>任务群聊</h3><button id="task-export" className="button" type="button" disabled={!latest} onClick={() => {
+            <div className="section-heading"><h3>任务对话</h3><button id="task-export" className="button" type="button" disabled={!latest} onClick={() => {
               if (!latest || !detail) return;
               const blob = new Blob([`# ${detail.task.title}\n\nAgent：${latest.agentName}\n时间：${latest.at}\n\n${latest.text}\n`], { type: 'text/markdown;charset=utf-8' });
               const url = URL.createObjectURL(blob);
@@ -432,29 +849,61 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
             }}>导出最新 Agent 回复</button></div>
             <MessageList messages={detail?.messages ?? []} />
             <form id="task-chat-form" className="task-chat-form" onSubmit={event => { event.preventDefault(); void sendMessage(); }}>
-              <div className="conversation-target"><label htmlFor="task-target">发送给</label><Select value={targetValue} onValueChange={setTarget}><SelectTrigger id="task-target" aria-label="任务消息接收者"><SelectValue /></SelectTrigger><SelectContent>{participants.map(participant => <SelectItem key={participant.sessionId} value={participant.sessionId}>{participant.name}{participant.sessionId === task?.primarySessionId ? '（默认）' : ''}{archivedDefinitionIds.has(participant.definitionId) ? '（已停用）' : ''}</SelectItem>)}</SelectContent></Select></div>
+              <div className="conversation-target"><label htmlFor="task-target">发送给</label><Select value={targetValue} onValueChange={setTarget}><SelectTrigger id="task-target" aria-label="任务消息接收者"><SelectValue /></SelectTrigger><SelectContent>{participants.map(participant => <SelectItem key={participant.sessionId} value={participant.sessionId}>{participant.name}{participant.sessionId === task?.primarySessionId ? '（默认）' : ''}</SelectItem>)}</SelectContent></Select></div>
               <Textarea id="task-message" rows={2} maxLength={20000} aria-label="当前任务消息" placeholder="补充要求或定向询问参与者…" value={draft} onChange={event => setDraft(draftKey, event.target.value)} onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void sendMessage(); } }} />
-              <div className="composer-footer"><span id="task-send-hint" className="muted small">{sendHint}</span><button id="task-view-pending" className="text-button" type="button" hidden={!task?.pending.length} onClick={() => { setPane('overview'); requestAnimationFrame(() => document.querySelector<HTMLFormElement>('#task-pending form')?.focus()); }}>查看待办</button><button id="task-send" className="button primary" type="submit" disabled={!canSend || sending}>{sending ? '发送中…' : '发送'}</button></div>
+              <div className="composer-footer"><span id="task-send-hint" className="muted small">{sendHint}</span><button id="task-view-pending" className="text-button" type="button" hidden={!task?.pending.length} onClick={() => { setPane('overview'); requestAnimationFrame(() => document.querySelector<HTMLFormElement>('#task-pending form')?.focus()); }}>查看待办</button>{transaction ? <button className="text-button" type="button" disabled={checkingSend} onClick={() => void checkUncertainSend()}>{checkingSend ? '核对中…' : '核对发送结果'}</button> : null}<button id="task-send" className="button primary" type="submit" disabled={!canSend || sending}>{sending ? '发送中…' : '发送'}</button></div>
             </form>
           </section>
           <aside className="task-action-rail">
             <div className="section-heading"><h3>需要你处理</h3></div>
-            <div id="task-pending" className="task-pending">{task ? <PendingForms task={task} taskId={task.id} onDone={refreshAll} onLater={close} /> : null}</div>
-            <details className="execution-details"><summary>执行详情</summary><div id="task-execution">{participants.map(participant => <div className="execution-row" key={participant.sessionId}><div><strong>{participant.name}</strong><span>{participant.action} · {participant.role} · {participant.model.provider} / {participant.model.model} · {participant.model.thinkingLevel}</span></div><span className="execution-state">{participantStatusLabels[participant.status]}</span></div>)}</div></details>
-            <details className="execution-details"><summary>任务操作</summary><button id="task-exit" className="button" type="button" disabled={!detailReady} onClick={() => void exitTask()}>退出任务进程</button><button id="task-delete" className="button danger-text" type="button" disabled={!detailReady || activeTask} onClick={() => void deleteTask()}>删除任务</button></details>
+            <div id="task-pending" className="task-pending">{task ? task.archivedAt
+              ? <EmptyNote>请先取消归档，再处理待办。</EmptyNote>
+              : managing
+                ? <EmptyNote>任务操作进行中，请稍候。</EmptyNote>
+                : <PendingForms task={task} taskId={task.id} onDone={refreshAll} onLater={close} /> : null}</div>
+            <details className="execution-details"><summary>执行详情</summary><div id="task-execution">{participants.map(participant => <div className="execution-row" key={participant.sessionId}><div><strong>{participant.name}</strong><span>{participant.action} · {participant.model.provider} / {participant.model.model} · {participant.model.thinkingLevel}</span></div><span className="execution-state">{participantStatusLabels[participant.status]}</span></div>)}</div></details>
+            <details className="execution-details" open><summary>任务操作</summary>
+              {renaming ? <form className="task-rename-form" onSubmit={event => { event.preventDefault(); void renameTask(); }}><label htmlFor="task-rename">任务标题</label><Textarea id="task-rename" rows={2} maxLength={160} value={renameTitle} onChange={event => setRenameTitle(event.target.value)} autoFocus /><div className="dialog-actions"><button className="button" type="button" onClick={() => setRenaming(false)}>取消</button><button id="task-rename-save" className="button primary" type="submit" disabled={managing || !renameTitle.trim()}>{managing ? '保存中…' : '保存名称'}</button></div></form>
+                : <button id="task-rename" className="button" type="button" disabled={!detailReady} onClick={() => { setRenameTitle(task?.title ?? ''); setRenaming(true); }}>重命名任务</button>}
+              <button id="task-exit" className="button" type="button" disabled={!detailReady || managing} onClick={() => void exitTask()}>退出任务进程</button>
+              <button id="task-archive" className="button" type="button" disabled={!detailReady || managing} onClick={() => void toggleArchive()}>{managing ? '处理中…' : task?.archivedAt ? '取消归档' : '归档任务'}</button>
+              <button id="task-delete" className="button danger-text" type="button" disabled={!detailReady || managing} onClick={() => void deleteTask()}>删除任务</button>
+            </details>
           </aside>
         </div>
         </DialogContent>
       </Dialog>
-      <Dialog open={interventionOpen} onOpenChange={setInterventionOpen}>
+      <Dialog open={interventionOpen} onOpenChange={next => { if (!next && !sending) setInterventionOpen(false); }}>
         <DialogContent id="intervention-dialog" aria-labelledby="intervention-title" aria-describedby="intervention-description" showCloseButton={false}>
-          <header className="dialog-heading"><DialogTitle asChild><h2 id="intervention-title">任务已暂停</h2></DialogTitle><button className="icon-button" type="button" data-close="intervention-dialog" aria-label="关闭介入窗口" onClick={() => setInterventionOpen(false)}>×</button></header>
-          <DialogDescription id="intervention-description" className="sr-only">任务暂停后补充调整要求并继续执行</DialogDescription>
-        <form id="intervention-form" className="editor-body" onSubmit={event => { event.preventDefault(); void intervene(); }}>
+          <header className="dialog-heading"><DialogTitle asChild><h2 id="intervention-title">{task?.paused ? '任务已暂停' : '核对任务调整'}</h2></DialogTitle><button className="icon-button" type="button" data-close="intervention-dialog" aria-label="关闭介入窗口" disabled={sending} onClick={() => setInterventionOpen(false)}>×</button></header>
+          <DialogDescription id="intervention-description" className="sr-only">{interventionTransaction ? '核对此前调整的提交结果' : '任务暂停后补充调整要求并继续执行'}</DialogDescription>
+        <form id="intervention-form" className="editor-body" onSubmit={event => {
+          event.preventDefault();
+          if (interventionTransaction?.phase === 'not-applied') void retryIntervention();
+          else if (!interventionTransaction) void intervene();
+        }}>
           <label htmlFor="intervention-text">补充或调整要求</label>
-          <Textarea id="intervention-text" rows={3} maxLength={4000} placeholder="说明接下来怎样调整…" value={interventionText} onChange={event => { setInterventionText(event.target.value); if (task) setDraft(`${task.id}/intervene`, event.target.value); }} />
-          <p id="intervention-error" className="inline-error" role="alert" hidden={!interventionError}>{interventionError}</p>
-          <div className="dialog-actions"><button type="button" className="button" data-close="intervention-dialog" onClick={() => setInterventionOpen(false)}>保持暂停</button><button id="intervention-submit" className="button primary" type="submit" disabled={sending || !interventionText.trim()}>发送并继续</button></div>
+          <Textarea id="intervention-text" rows={3} maxLength={4000} placeholder="说明接下来怎样调整…" value={interventionText} disabled={interventionTextLocked} onChange={event => {
+            if (interventionTransaction?.phase === 'not-applied') clearSend(interventionTransaction.draftKey, interventionTransaction.requestId);
+            setInterventionText(event.target.value);
+            setInterventionError('');
+            if (task) setDraft(`${task.id}/intervene`, event.target.value);
+          }} />
+          <p id="intervention-error" className="inline-error" role="alert" hidden={!interventionDisplayError}>{interventionDisplayError}</p>
+          <div className="dialog-actions">
+            <button type="button" className="button" data-close="intervention-dialog" disabled={sending} onClick={() => setInterventionOpen(false)}>{task?.paused ? '保持暂停' : '关闭'}</button>
+            {interventionTransaction && interventionTransaction.phase !== 'not-applied' ? (
+              <button id="intervention-check" className="button primary" type="button" disabled={sending || checkingIntervention} onClick={() => void checkIntervention()}>
+                {sending ? '提交中…' : checkingIntervention ? '核对中…' : '核对调整结果'}
+              </button>
+            ) : interventionTransaction?.phase === 'not-applied' ? (
+              <button id="intervention-retry" className="button primary" type="button" disabled={sending || managing || !!task?.archivedAt} onClick={() => void retryIntervention()}>
+                {sending ? '提交中…' : task?.archivedAt ? '请先取消归档，再重试调整' : '使用原标识重试'}
+              </button>
+            ) : (
+              <button id="intervention-submit" className="button primary" type="submit" disabled={sending || managing || !!task?.archivedAt || !interventionText.trim()}>发送并继续</button>
+            )}
+          </div>
         </form>
         </DialogContent>
       </Dialog>
