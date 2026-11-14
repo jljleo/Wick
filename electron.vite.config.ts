@@ -1,7 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
+
+const development = process.env.NODE_ENV_ELECTRON_VITE === 'development';
+const devCspNonce = development ? process.env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : '';
+if (development) process.env.GOALLEAD_DEV_CSP_NONCE = devCspNonce;
 
 export default defineConfig({
   main: {
@@ -33,6 +38,7 @@ export default defineConfig({
     root: resolve('src/renderer'),
     resolve: { alias: { '@': resolve('src/renderer') } },
     plugins: [react(), tailwindcss()],
+    ...(development ? { html: { cspNonce: devCspNonce } } : {}),
     server: { fs: { allow: [resolve('.')] } },
     build: {
       outDir: resolve('dist/renderer'),

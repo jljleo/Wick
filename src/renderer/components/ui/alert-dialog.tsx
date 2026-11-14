@@ -10,12 +10,19 @@ function AlertDialogOverlay({ className, ...props }: React.ComponentProps<typeof
   return <AlertDialogPrimitive.Overlay data-slot="alert-dialog-overlay" className={cn('app-dialog-overlay', className)} {...props} />;
 }
 
-function AlertDialogContent({ className, children, ...props }: React.ComponentProps<typeof AlertDialogPrimitive.Content>) {
+function AlertDialogContent({ className, children, style, ...props }: React.ComponentProps<typeof AlertDialogPrimitive.Content>) {
   const opener = useRef<HTMLElement | null>(null);
   return (
     <AlertDialogPrimitive.Portal>
       <AlertDialogOverlay />
-      <AlertDialogPrimitive.Content data-slot="alert-dialog-content" className={cn('app-dialog', className)} {...props}
+      <AlertDialogPrimitive.Content data-slot="alert-dialog-content" className={cn('app-dialog', className)} style={{ pointerEvents: 'auto', ...style }} {...props}
+        onEscapeKeyDown={event => {
+          if (event.isComposing || event.keyCode === 229) {
+            event.preventDefault();
+            return;
+          }
+          props.onEscapeKeyDown?.(event);
+        }}
         onOpenAutoFocus={event => {
           opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           props.onOpenAutoFocus?.(event);

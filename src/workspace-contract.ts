@@ -4,6 +4,7 @@ import { piModelSelectionSchema } from './pi-contract.ts';
 import type { PiModelSelection } from './pi-contract.ts';
 import type { AgentMessage, AgentRecord, AgentStoredEvent, AgentTurn } from './agent-contract.ts';
 import type { UsageTotals } from './usage-contract.ts';
+import type { ModelFailure } from './model-failure.ts';
 export { usageTotalsSchema, usageEntrySchema } from './usage-contract.ts';
 export type { UsageTotals, UsageEntry } from './usage-contract.ts';
 
@@ -36,6 +37,7 @@ export type BrowserAgentSnapshot = z.infer<typeof browserAgentSnapshotSchema>;
 export const taskRecordSchema = z.object({
   id: z.uuid(), title: z.string().trim().min(1).max(160),
   primarySessionId: z.uuid(), paused: z.boolean(), archivedAt: z.iso.datetime().nullable(), createdAt: z.string(), updatedAt: z.string(),
+  browserOutcomeReviewedRunId: z.uuid().nullable().default(null),
 }).strict();
 export type TaskRecord = z.infer<typeof taskRecordSchema>;
 export const taskParticipantSchema = z.object({
@@ -50,7 +52,8 @@ export type PendingAction = { sessionId: string; agentName: string; request: Use
 export type TaskMessage = AgentMessage & { sessionId: string; agentName: string; senderName: string | null };
 export type TaskStatus = 'idle' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
 export type TaskSummary = TaskRecord & {
-  status: TaskStatus; action: string; error: string | null; latestRun: AgentTurn | null;
+  status: TaskStatus; action: string; error: string | null; failure: ModelFailure | null;
+  latestRun: AgentTurn | null; browserOutcomeUncertain: boolean;
   participants: ParticipantView[]; pending: PendingAction[]; usage: UsageTotals | null;
 };
 export type TaskDetail = {

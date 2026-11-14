@@ -57,7 +57,9 @@ npm start
 | `npm run build` | 构建到 `dist/` |
 | `npm run check` | TypeScript 静态检查 |
 | `npm run test:ui` | Vitest + Testing Library 组件/交互测试 |
-| `npm test` | UI、宿主、存储、进程、真实 Electron 与本地浏览器集成回归 |
+| `npm run test:ui:runtime` | 构建后运行真实 Electron 布局、控件与键盘焦点回归 |
+| `npm run verify:ui` | 依次执行类型检查、DOM 测试和真实 Electron UI 验证 |
+| `npm test` | 先构建，再跑 UI、宿主、存储、进程、真实 Electron 与本地浏览器集成回归 |
 | `npm run accept:browser -- --auto` | 受控 Pi 回放驱动真实 Browser Use 的分步验收演示 |
 | `node --test test/pi-browser-runtime-integration.test.ts` | 受控 Pi 回放驱动真实本地浏览器 |
 | `npm run package:prepare` | 准备 Python、venv 与 bundled Chromium runtime |

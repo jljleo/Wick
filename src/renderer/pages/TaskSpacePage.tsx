@@ -12,23 +12,11 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { api } from '../lib/api.ts';
 import { TaskSpaceConversation } from '../features/tasks/TaskSpaceConversation.tsx';
 import { AgentEvidencePreview, type RegisteredShot } from '../features/tasks/AgentEvidencePreview.tsx';
+import { useMediaQuery } from '../hooks/use-media-query.ts';
 import { participantStatusLabels, taskStatusLabels, formatTime } from '../lib/format.ts';
 import { useShell } from '../stores/shell.ts';
 import { MessageList } from '../features/tasks/TaskDetailDialog.tsx';
 import 'dockview-react/dist/styles/dockview.css';
-
-function useMediaQuery(query: string) {
-  const [matches, setMatches] = useState(() => window.matchMedia?.(query).matches ?? false);
-  useEffect(() => {
-    if (!window.matchMedia) return;
-    const media = window.matchMedia(query);
-    const update = () => setMatches(media.matches);
-    update();
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
-  }, [query]);
-  return matches;
-}
 
 function storedOrder(taskId: string): string[] {
   try {
@@ -164,10 +152,14 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [contextOpen, setContextOpen] = useState(true);
   const [contextPane, setContextPane] = useState<ContextPane>('conversation');
+  const taskRailOpen = useShell(state => state.taskRailOpen);
   const narrow = useMediaQuery('(max-width: 830px)');
   const canResizeCards = useMediaQuery('(min-width: 1361px)');
+  const contextVisible = contextOpen && !(narrow && taskRailOpen);
   const focusOriginRef = useRef<HTMLButtonElement | null>(null);
   const contextToggleRef = useRef<HTMLButtonElement | null>(null);
+  const contextOriginRef = useRef<HTMLButtonElement | null>(null);
+  const previousNarrowRef = useRef(narrow);
 
   useEffect(() => {
     setOrder(taskId ? storedOrder(taskId) : []);
@@ -178,10 +170,26 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
     setContextOpen(!narrow);
     setContextPane(task?.pending.length ? 'pending' : 'conversation');
     focusOriginRef.current = null;
+    contextOriginRef.current = null;
   }, [taskId]);
   useEffect(() => {
-    setContextOpen(!narrow);
-  }, [narrow]);
+    const wasNarrow = previousNarrowRef.current;
+    previousNarrowRef.current = narrow;
+    if (!narrow) {
+      setContextOpen(true);
+      return;
+    }
+    if (taskRailOpen) {
+      setContextOpen(false);
+      contextOriginRef.current = null;
+      return;
+    }
+    if (wasNarrow) return;
+    if (!contextOpen) return;
+    // Resizing can blur the focused control before this effect runs.
+    contextOriginRef.current = null;
+    closeContext();
+  }, [narrow, taskRailOpen]);
   useEffect(() => {
     if (focusedId !== null) return;
     const origin = focusOriginRef.current;
@@ -189,20 +197,50 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
     if (origin?.isConnected) origin.focus();
   }, [focusedId]);
   useEffect(() => {
-    if (!contextOpen || !narrow) return;
+    if (!narrow || !contextVisible) return;
+    const elements = [
+      document.querySelector<HTMLElement>('#root > .topbar'),
+      document.querySelector<HTMLElement>('#root > .rail'),
+      document.querySelector<HTMLElement>('.task-space__header'),
+      document.querySelector<HTMLElement>('#app-error'),
+    ].filter((element): element is HTMLElement => !!element);
+    const original = elements.map(element => ({
+      element,
+      inert: element.inert,
+      ariaHidden: element.getAttribute('aria-hidden'),
+    }));
+    for (const { element } of original) {
+      element.inert = true;
+      element.setAttribute('aria-hidden', 'true');
+    }
+    return () => {
+      for (const { element, inert, ariaHidden } of original) {
+        if (!element.isConnected) continue;
+        element.inert = inert;
+        if (ariaHidden === null) element.removeAttribute('aria-hidden');
+        else element.setAttribute('aria-hidden', ariaHidden);
+      }
+    };
+  }, [narrow, contextVisible]);
+  useEffect(() => {
+    if (!narrow || !contextVisible) return;
     const sidebar = document.getElementById('task-space-conversation');
     sidebar?.querySelector<HTMLButtonElement>('.task-space__sidebar-close')?.focus();
     function containFocus(event: KeyboardEvent) {
       if (!sidebar) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
-      if (event.key === 'Escape' && document.querySelector('[data-radix-popper-content-wrapper]')) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      const nestedLayer = [...document.querySelectorAll<HTMLElement>('[data-radix-popper-content-wrapper], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')]
+        .find(element => element !== sidebar && !sidebar.contains(element));
+      if (nestedLayer) return;
+      if (event.key === 'Escape' && useShell.getState().taskRailOpen) return;
       if (event.key === 'Escape') {
         event.preventDefault();
-        setContextOpen(false);
-        requestAnimationFrame(() => contextToggleRef.current?.focus());
+        event.stopPropagation();
+        closeContext();
         return;
       }
       if (event.key !== 'Tab') return;
+      if ((document.activeElement as Element | null)?.closest?.('[data-radix-popper-content-wrapper]')) return;
       const controls = [...sidebar.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), textarea:not(:disabled), [tabindex="0"]')]
         .filter(element => element.getClientRects().length && element.getAttribute('aria-hidden') !== 'true');
       const first = controls[0];
@@ -220,7 +258,7 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
     }
     document.addEventListener('keydown', containFocus, true);
     return () => document.removeEventListener('keydown', containFocus, true);
-  }, [contextOpen, narrow]);
+  }, [narrow, contextVisible]);
   const participants = useMemo(() => sortedParticipants(task?.participants ?? [], order), [task?.participants, order]);
   const focused = participants.find(item => item.sessionId === focusedId) ?? null;
   const coordinator = participants.find(item => item.sessionId === task?.primarySessionId) ?? participants[0];
@@ -285,6 +323,21 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
     notify('已恢复 Agent 卡片的自动布局');
   }
 
+  function closeContext() {
+    setContextOpen(false);
+    const origin = contextOriginRef.current;
+    contextOriginRef.current = null;
+    requestAnimationFrame(() => {
+      const target = origin?.isConnected ? origin : contextToggleRef.current;
+      target?.focus();
+      if (target && document.activeElement !== target) {
+        requestAnimationFrame(() => {
+          if (target.isConnected) target.focus();
+        });
+      }
+    });
+  }
+
   function startDrag(event: DragEvent<HTMLDivElement>, sessionId: string) {
     if ((event.target as HTMLElement).closest('button')) {
       event.preventDefault();
@@ -330,25 +383,35 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
       </div>
       <div className="task-space__header-actions">
         <Button variant="outline" type="button" onClick={event => openTask(task.id, event.currentTarget)}>管理任务</Button>
-        <Button variant="outline" className="task-space__jump-chat" type="button" onClick={() => setContextOpen(true)}>
+        <Button variant="outline" className="task-space__jump-chat" type="button" onClick={event => {
+          contextOriginRef.current = event.currentTarget;
+          setContextOpen(true);
+        }}>
           <MessageSquare size={14} aria-hidden="true"/> 对话
         </Button>
         <Button ref={contextToggleRef} variant="outline" size="icon" className="task-space__context-toggle" type="button"
-          aria-label={contextOpen ? '收起任务对话' : '展开任务对话'} aria-expanded={contextOpen}
-          onClick={() => setContextOpen(value => !value)}>
+          aria-label={contextVisible ? '收起任务对话' : '展开任务对话'} aria-expanded={contextVisible}
+          onClick={event => {
+            if (contextVisible) closeContext();
+            else {
+              contextOriginRef.current = event.currentTarget;
+              setContextOpen(true);
+            }
+          }}>
           <PanelRight size={15} aria-hidden="true"/>
         </Button>
       </div>
     </header>
-    <div className="task-space__body" data-context-open={contextOpen ? 'true' : 'false'}>
-      <section className="task-space__board" aria-label="Agent 卡片空间">
+    <div className="task-space__body" data-context-open={contextVisible ? 'true' : 'false'}>
+      <section className="task-space__board" aria-label="Agent 卡片空间" inert={narrow && contextVisible} aria-hidden={narrow && contextVisible ? 'true' : undefined}>
         <div className="task-space__coordinator">
           <span className="task-space__coord-icon"><Sparkles size={18} aria-hidden="true"/></span>
           <span className="task-space__coord-copy">
             <strong>{coordinator ? `${coordinator.name} · 浏览器执行` : 'Browser Agent'}</strong>
             <small>{browserCount} 个 Browser Agent · {pendingCount ? `${pendingCount} 项等待你处理` : `任务${taskStatusLabels[task.status]}`}</small>
           </span>
-          <button type="button" className="task-space__coord-action" onClick={() => {
+          <button type="button" className="task-space__coord-action" onClick={event => {
+            contextOriginRef.current = event.currentTarget;
             setContextOpen(true);
             setContextPane(pendingCount ? 'pending' : 'conversation');
           }}>
@@ -430,9 +493,10 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
         </div> : <div className="task-space__empty"><Bot size={25} aria-hidden="true"/><p>此任务还没有参与 Agent</p></div>}
         </div>
       </section>
-      <TaskSpaceConversation key={task.id} task={task} workspace={workspace} pane={contextPane}
-        onPaneChange={setContextPane} onClose={() => setContextOpen(false)} onOpenDetails={event => openTask(task.id, event.currentTarget)} />
-      {contextOpen ? <button type="button" className="task-space__context-backdrop" aria-label="关闭任务对话" onClick={() => setContextOpen(false)} /> : null}
+      <TaskSpaceConversation key={task.id} task={task} workspace={workspace} pane={contextPane} overlay={narrow} visible={contextVisible}
+        onPaneChange={setContextPane} onClose={closeContext} onOpenDetails={event => openTask(task.id, event.currentTarget)}
+        onInspect={opener => openTask(task.id, opener, 'evidence')} />
+      {contextVisible ? <button type="button" className="task-space__context-backdrop" aria-label="关闭任务对话" onClick={closeContext} /> : null}
     </div>
     {focused ? <AgentFocus taskId={task.id} participant={focused} onClose={() => setFocusedId(null)} onTaskDetail={() => { focusOriginRef.current = null; setFocusedId(null); openTask(task.id); }} /> : null}
   </section>;

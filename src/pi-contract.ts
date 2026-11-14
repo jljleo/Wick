@@ -49,7 +49,7 @@ export const piPromptSchema = z.object({
 export type PiPrompt = z.infer<typeof piPromptSchema>;
 export type PiAuthState = { state: 'idle' } | { state: 'running'; message: string; url: string | null; code: string | null; prompt: PiPrompt | null }
   | { state: 'cancelling' | 'succeeded' | 'failed' | 'cancelled'; message: string };
-export type PiSnapshot = { settings: PiSettings; catalog: PiCatalog; locked: boolean; configurationLocked?:boolean; available: boolean; detail: string; auth: PiAuthState; authProvider: string | null };
+export type PiSnapshot = { settings: PiSettings; catalog: PiCatalog; locked: boolean; configurationLocked?:boolean; backgroundRefresh?: boolean; available: boolean; detail: string; auth: PiAuthState; authProvider: string | null };
 export type AgentState = PiSnapshot;
 export const piWorkerInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('inspect'), directory: z.string(), mode: z.enum(['cache', 'auto', 'force']).optional() }).strict(),

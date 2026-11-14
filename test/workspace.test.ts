@@ -9,7 +9,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { Workbench } from '../src/workbench.ts';
 import { residentProcess } from '../src/resident-process.ts';
 import type { PiChannel } from '../src/pi-host.ts';
-import { userRequestSchema } from '../src/domain.ts';
+import { UserError, userRequestSchema } from '../src/domain.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 
 const delay = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
@@ -150,6 +150,278 @@ test('任务无需项目，固定创建 Browser Agent，支持重命名、归档
     assert.equal(restored.paused, false);
     assert.equal(restored.title, '已核对公开价格');
     assert.equal(f.runtime.opens.length, 1, '取消归档不得自动重启或执行');
+  } finally {
+    await f.close();
+  }
+});
+
+test('BUG-0147：模型失败码与原始详情进入任务摘要而不是只剩泛化文案', async () => {
+  const runtime = new FakeRuntime(async () => {
+    throw new UserError('模型认证失败或已失效。请重新连接供应商账号，再继续任务。', 400, {
+      code: 'authentication',
+      detail: 'HTTP 401 Unauthorized: invalid_grant',
+    });
+  });
+  const f = await fixture(runtime);
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '验证认证错误恢复' });
+    await f.lead.wait(f.task.primarySessionId);
+    const detail = f.lead.getTask(f.task.id);
+    assert.equal(detail.task.status, 'failed');
+    assert.equal(detail.task.failure?.code, 'authentication');
+    assert.equal(detail.task.failure?.detail, 'HTTP 401 Unauthorized: invalid_grant');
+    assert.equal(detail.runs[0]?.failure?.code, 'authentication');
+    assert.match(detail.task.error ?? '', /认证失败或已失效/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('BUG-0159：浏览器动作完成后模型失败时，宿主拒绝重发直到用户核对', async () => {
+  const f = await fixture();
+  try {
+    const run = f.store.agents.startTurn(f.task.primarySessionId, '提交后确认结果', null);
+    const browser = {
+      executionId: run.id,
+      workerId: f.task.primarySessionId,
+      session: 'browser',
+      screenshots: ['page.png'],
+      truncated: false,
+    };
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      kind: 'change', text: '浏览器动作开始', exitCode: null,
+      browser: { ...browser, phase: 'started', outcome: null, screenshots: [] },
+    });
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      kind: 'change', text: '浏览器动作完成', exitCode: 0,
+      browser: { ...browser, phase: 'finished', outcome: 'completed' },
+    });
+    for (let index = 0; index < 501; index += 1) {
+      f.store.agents.event(f.task.primarySessionId, run.id, {
+        kind: 'status', text: `长 Run 事件 ${index}`, exitCode: null,
+      });
+    }
+    f.store.agents.finishTurn(f.task.primarySessionId, run.id, 'failed', null, '模型响应丢失', {
+      code: 'network',
+      detail: 'ECONNRESET',
+    });
+
+    const detail = f.lead.getTask(f.task.id);
+    assert.equal(detail.task.browserOutcomeUncertain, true);
+    assert.ok(detail.events.some(event => event.browser?.phase === 'started'));
+    assert.ok(detail.events.some(event => event.browser?.phase === 'finished'
+      && event.browser.screenshots.includes('page.png')));
+
+    assert.throws(
+      () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '再次提交' }),
+      /浏览器动作结果待核对/,
+    );
+    const reviewed = f.lead.reviewBrowserOutcome(f.task.id);
+    assert.equal(reviewed.browserOutcomeReviewedRunId, run.id);
+    assert.equal(f.store.workspace.task(f.task.id).browserOutcomeReviewedRunId, run.id);
+
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '核对后继续' });
+    await f.lead.wait(f.task.primarySessionId);
+  } finally {
+    await f.close();
+  }
+});
+
+test('BUG-0159：浏览器不可用时保留普通失败重试', async () => {
+  const f = await fixture();
+  try {
+    const run = f.store.agents.startTurn(f.task.primarySessionId, '浏览器不可用', null);
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      kind: 'change', text: '浏览器不可用', exitCode: null,
+      browser: {
+        executionId: run.id, workerId: f.task.primarySessionId, session: 'browser',
+        phase: 'finished', outcome: 'unavailable', screenshots: [], truncated: false,
+      },
+    });
+    f.store.agents.finishTurn(f.task.primarySessionId, run.id, 'failed', null, '模型响应丢失', {
+      code: 'network',
+      detail: 'ECONNRESET',
+    });
+
+    assert.doesNotThrow(() => f.lead.sendTaskMessage({ taskId: f.task.id, text: '普通重试' }));
+    await f.lead.wait(f.task.primarySessionId);
+  } finally {
+    await f.close();
+  }
+});
+
+test('BUG-0162：未成功结束的浏览器 Run 一律要求核对，即使没有模型失败元数据', async () => {
+  const scenarios = [
+    { status: 'failed' as const, finished: true, text: '模型没有返回有效回复' },
+    { status: 'cancelled' as const, finished: true, text: '用户已停止请求' },
+    { status: 'interrupted' as const, finished: false, text: '服务中断，未自动重试。' },
+  ];
+  for (const scenario of scenarios) {
+    const f = await fixture();
+    try {
+      const run = f.store.agents.startTurn(f.task.primarySessionId, scenario.text, null);
+      const browser = {
+        executionId: run.id,
+        workerId: f.task.primarySessionId,
+        session: 'browser',
+        screenshots: ['page.png'],
+        truncated: false,
+      };
+      f.store.agents.event(f.task.primarySessionId, run.id, {
+        kind: 'change', text: '浏览器动作开始', exitCode: null,
+        browser: { ...browser, phase: 'started', outcome: null, screenshots: [] },
+      });
+      if (scenario.finished) {
+        f.store.agents.event(f.task.primarySessionId, run.id, {
+          kind: 'change', text: '浏览器动作完成', exitCode: 0,
+          browser: { ...browser, phase: 'finished', outcome: 'completed' },
+        });
+      }
+      f.store.agents.finishTurn(
+        f.task.primarySessionId,
+        run.id,
+        scenario.status,
+        null,
+        scenario.text,
+        null,
+      );
+
+      const summary = f.lead.getTask(f.task.id);
+      assert.equal(summary.task.browserOutcomeUncertain, true, scenario.status);
+      assert.equal(summary.task.latestRun?.id, run.id);
+      assert.throws(
+        () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '核对前不得重发' }),
+        /浏览器动作结果待核对/,
+      );
+      const reviewed = f.lead.reviewBrowserOutcome(f.task.id);
+      assert.equal(reviewed.browserOutcomeReviewedRunId, run.id);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test('BUG-0162：成功或没有可核对浏览器动作的 Run 不阻塞继续', async () => {
+  const scenarios = [
+    { status: 'succeeded' as const, browser: 'completed' as const, text: '任务完成' },
+    { status: 'failed' as const, browser: null, text: '模型请求失败' },
+    { status: 'interrupted' as const, browser: 'unavailable' as const, text: '浏览器不可用' },
+  ];
+  for (const scenario of scenarios) {
+    const f = await fixture();
+    try {
+      const run = f.store.agents.startTurn(f.task.primarySessionId, scenario.text, null);
+      if (scenario.browser) {
+        const browser = {
+          executionId: run.id,
+          workerId: f.task.primarySessionId,
+          session: 'browser',
+          screenshots: [],
+          truncated: false,
+        };
+        f.store.agents.event(f.task.primarySessionId, run.id, {
+          kind: 'change', text: '浏览器动作', exitCode: null,
+          browser: { ...browser, phase: 'started', outcome: null },
+        });
+        f.store.agents.event(f.task.primarySessionId, run.id, {
+          kind: 'change', text: '浏览器动作结束', exitCode: 0,
+          browser: { ...browser, phase: 'finished', outcome: scenario.browser },
+        });
+      }
+      f.store.agents.finishTurn(
+        f.task.primarySessionId,
+        run.id,
+        scenario.status,
+        scenario.status === 'succeeded' ? '完成' : null,
+        scenario.text,
+        null,
+      );
+
+      const summary = f.lead.getTask(f.task.id);
+      assert.equal(summary.task.browserOutcomeUncertain, false, scenario.status);
+      assert.doesNotThrow(
+        () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '继续下一步' }),
+        scenario.status,
+      );
+      await f.lead.wait(f.task.primarySessionId);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test('BUG-0159：浏览器结果未知时，核对门禁覆盖介入和恢复后的待办', async () => {
+  const f = await fixture();
+  try {
+    const run = f.store.agents.startTurn(f.task.primarySessionId, '结果未知后的人工恢复', null);
+    const browser = {
+      executionId: run.id,
+      workerId: f.task.primarySessionId,
+      session: 'browser',
+      screenshots: [],
+      truncated: false,
+    };
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      kind: 'change', text: '浏览器动作完成', exitCode: 0,
+      browser: { ...browser, phase: 'finished', outcome: 'completed' },
+    });
+    const request = userRequestSchema.parse({
+      requestId: randomUUID(),
+      kind: 'input',
+      prompt: '确认真实结果',
+    });
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      kind: 'status',
+      text: '等待人工确认',
+      exitCode: null,
+      interaction: { requestId: request.requestId, phase: 'requested', request, answer: null, reason: null },
+    });
+    const plan = {
+      planId: randomUUID(),
+      revision: 1,
+      change: 'material',
+      summary: '恢复后继续',
+      details: '基于当前页面继续执行',
+      reason: '页面动作可能已经发生',
+      basis: '浏览器动作结果未知',
+      phase: 'proposed',
+    } as const;
+    f.store.agents.event(f.task.primarySessionId, run.id, {
+      kind: 'change',
+      text: '等待方案确认',
+      exitCode: null,
+      plan,
+    });
+    f.store.agents.finishTurn(f.task.primarySessionId, run.id, 'failed', null, '模型响应丢失', {
+      code: 'network',
+      detail: 'ECONNRESET',
+    });
+    f.store.workspace.setPaused(f.task.id, true);
+
+    assert.equal(f.lead.getTask(f.task.id).task.pending.length, 2);
+    assert.throws(
+      () => f.lead.interveneTask({ taskId: f.task.id, text: '继续处理' }),
+      /浏览器动作结果待核对/,
+    );
+    assert.throws(
+      () => f.lead.answerTaskRequest({
+        taskId: f.task.id,
+        sessionId: f.task.primarySessionId,
+        requestId: request.requestId,
+        answer: { text: '已核对' },
+      }),
+      /浏览器动作结果待核对/,
+    );
+    assert.throws(
+      () => f.lead.answerTaskPlan({
+        taskId: f.task.id,
+        sessionId: f.task.primarySessionId,
+        planId: plan.planId,
+        revision: plan.revision,
+        accepted: true,
+      }),
+      /浏览器动作结果待核对/,
+    );
   } finally {
     await f.close();
   }
@@ -739,6 +1011,68 @@ test('取消活动浏览器执行时保留 started 与 finished(cancelled) 终�
       ['started', null],
       ['finished', 'cancelled'],
     ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('取消瞬间到达的浏览器完成事件仍进入待核对证据', async () => {
+  const executionId = randomUUID();
+  let running!: () => void;
+  const runningReady = new Promise<void>(resolve => { running = resolve; });
+  const runtime = new FakeRuntime(async (turn, agent) => {
+    running();
+    turn.signal.addEventListener('abort', () => {
+      turn.onEvent({
+        kind: 'status',
+        text: '浏览器执行已开始',
+        exitCode: null,
+        browser: {
+          executionId,
+          workerId: agent.agentId,
+          session: 'cancel-race',
+          phase: 'started',
+          outcome: null,
+          screenshots: [],
+          truncated: false,
+        },
+      });
+      turn.onEvent({
+        kind: 'change',
+        text: '浏览器执行完成',
+        exitCode: 0,
+        browser: {
+          executionId,
+          workerId: agent.agentId,
+          session: 'cancel-race',
+          phase: 'finished',
+          outcome: 'completed',
+          screenshots: ['completed.png'],
+          truncated: false,
+        },
+      });
+    }, { once: true });
+    return waitForAbort(turn.signal);
+  });
+  const f = await fixture(runtime);
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '开始取消竞态任务' });
+    await runningReady;
+    await f.lead.cancelTask(f.task.id);
+
+    const detail = f.lead.getTask(f.task.id);
+    assert.equal(detail.runs[0]?.status, 'cancelled');
+    assert.deepEqual(
+      detail.events
+        .filter(event => event.browser?.executionId === executionId)
+        .map(event => [event.browser?.phase, event.browser?.outcome, ...(event.browser?.screenshots ?? [])]),
+      [['started', null], ['finished', 'completed', 'completed.png']],
+    );
+    assert.equal(detail.task.browserOutcomeUncertain, true);
+    assert.throws(
+      () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '核对前不得继续' }),
+      /浏览器动作结果待核对/,
+    );
   } finally {
     await f.close();
   }

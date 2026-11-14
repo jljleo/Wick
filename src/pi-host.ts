@@ -30,6 +30,7 @@ export class PiHost implements AgentRuntime {
   #authChannel: PiChannel | null = null;
   #authDone: Promise<void> | null = null;
   #mutating = false;
+  #backgroundRefresh = false;
   #children = new Set<PiChannel>();
   constructor(input: { directory: string; spawn: SpawnPi; busy: () => boolean; browserProject?: string }) {
     this.#directory = input.directory; this.#browserProject = input.browserProject ?? process.cwd(); this.#file = join(input.directory, 'settings.json'); this.#spawn = input.spawn; this.#busy = input.busy;
@@ -49,7 +50,8 @@ export class PiHost implements AgentRuntime {
     const selected = this.#settings.agent;
     const provider = this.#catalog.find(item => item.id === selected.provider);
     const modelExists = provider?.models.some(model => model.id === selected.model) ?? false;
-    return structuredClone({ settings: this.#settings, catalog: this.#catalog, locked: this.#busy() || this.#mutating || this.#authDone !== null, configurationLocked: this.#mutating || this.#authDone !== null,
+    return structuredClone({ settings: this.#settings, catalog: this.#catalog, locked: this.#busy() || (this.#mutating && !this.#backgroundRefresh) || this.#authDone !== null,
+      configurationLocked: this.#mutating || this.#authDone !== null, backgroundRefresh: this.#backgroundRefresh,
       available: modelExists && !!provider?.configured,
       detail: !this.#catalog.length ? this.#detail : !modelExists ? '请先连接供应商并选择默认 Agent 模型。' : !provider?.configured ? '默认 Agent 模型尚未连接账号。' : this.#detail,
       auth: this.#auth, authProvider: this.#authProvider });
@@ -84,8 +86,9 @@ export class PiHost implements AgentRuntime {
     return this.snapshot();
   }
   async #inspect(mode: 'cache' | 'auto' | 'force') {
-    if (mode === 'auto' && this.snapshot().locked) return this.snapshot();
+    if (mode === 'auto' && (this.#busy() || this.#mutating || this.#authDone)) return this.snapshot();
     this.#idle(); this.#mutating = true;
+    this.#backgroundRefresh = mode === 'auto';
     try {
       await this.#perform({ kind: 'inspect', directory: this.#directory, mode }, this.#directory, message => {
         if (message.kind === 'catalog') this.#catalog = message.catalog;
@@ -97,7 +100,7 @@ export class PiHost implements AgentRuntime {
       // A failed manual refresh must not discard the last usable catalog.
       this.#detail = mode !== 'cache' ? '模型目录未更新，已保留当前可用模型；请检查网络后重试。'
         : error instanceof UserError ? error.message : '模型服务无法加载，请检查应用安装后重新检测。';
-    } finally { this.#mutating = false; }
+    } finally { this.#backgroundRefresh = false; this.#mutating = false; }
     return this.snapshot();
   }
   async refresh(options: { force?: boolean } = {}) { return this.#inspect(options.force === false ? 'auto' : 'force'); }
@@ -186,7 +189,7 @@ export class PiHost implements AgentRuntime {
     } finally { this.#mutating = false; }
   }
   executionSettings(selection = this.#settings.agent) {
-    if (this.#mutating || this.#authDone) throw new UserError('请先完成设置或认证。', 409);
+    if ((this.#mutating && !this.#backgroundRefresh) || this.#authDone) throw new UserError('请先完成设置或认证。', 409);
     const supplier = this.#catalog.find(item => item.id === selection.provider);
     const model = supplier?.models.find(item => item.id === selection.model);
     if (!supplier?.configured || !model || !model.thinkingLevels.includes(selection.thinkingLevel))

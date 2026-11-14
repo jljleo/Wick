@@ -36,12 +36,14 @@ export function residentProcess(channel: PiChannel, input: AgentOpen, onExit: (e
     if (!parsed.success) { rejectReady(new UserError('Agent 进程返回无效协议。')); channel.kill(); return; }
     const message = parsed.data;
     if (message.kind === 'agent_ready') { sessionFile = message.sessionFile; maybeReady(); return; }
-    if (message.kind === 'agent_error' && message.runId === null) { rejectReady(new UserError(message.error)); channel.kill(); return; }
+    if (message.kind === 'agent_error' && message.runId === null) {
+      rejectReady(new UserError(message.error, 400, message.failure ?? null)); channel.kill(); return;
+    }
     const pending = active;
     if (!pending || !('runId' in message) || message.runId !== pending.id) return;
     if (message.kind === 'agent_event') pending.input.onEvent(message.event);
     if (message.kind === 'agent_result') finishTurn(pending.input.signal.aborted ? new UserError('请求已停止或超时。') : null, message.text);
-    if (message.kind === 'agent_error') finishTurn(new UserError(message.error));
+    if (message.kind === 'agent_error') finishTurn(new UserError(message.error, 400, message.failure ?? null));
     if (message.kind === 'peer_request') {
       void Promise.resolve().then(() => { pending.input.signal.throwIfAborted(); return pending.input.onPeerAction(message.action); }).then(value => {
         if (active !== pending || pending.input.signal.aborted) return;

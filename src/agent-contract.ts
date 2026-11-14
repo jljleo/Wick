@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { eventSchema, messageSchema, planSchema, userAnswerSchema, userRequestSchema } from './domain.ts';
 import { piModelSelectionSchema, piExecutionSettingsSchema } from './pi-contract.ts';
+import { modelFailureSchema } from './model-failure.ts';
 import type { AgentEvent } from './domain.ts';
 import type { PiModelSelection } from './pi-contract.ts';
 
@@ -31,7 +32,8 @@ export const agentTurnSchema = z.object({
   id: z.uuid(), agentId: z.uuid(), senderAgentId: z.uuid().nullable(), requestId: z.uuid().optional(),
   status: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'interrupted']),
   text: z.string().min(1).max(20000), result: z.string().max(100000).nullable(),
-  error: z.string().max(1000).nullable(), startedAt: z.string(), finishedAt: z.string().nullable(),
+  error: z.string().max(1000).nullable(), failure: modelFailureSchema.nullable().optional(),
+  startedAt: z.string(), finishedAt: z.string().nullable(),
 }).strict();
 export type AgentTurn = z.infer<typeof agentTurnSchema>;
 export const agentMessageSchema = messageSchema.extend({ senderAgentId: z.uuid().nullable(), runId: z.uuid().nullable() });

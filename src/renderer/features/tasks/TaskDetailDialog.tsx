@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, UserRound } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { UserAnswer, UserRequest } from '../../../domain.ts';
 import type { PendingAction, TaskDetail, TaskMessage, TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../components/ui/dialog.tsx';
@@ -12,11 +12,11 @@ import { useConfirmAction } from '../../hooks/use-confirm-action.tsx';
 import { useUiSettings } from '../../hooks/use-ui-settings.tsx';
 import { api } from '../../lib/api.ts';
 import { formatTime, participantStatusLabels, taskStatusLabels } from '../../lib/format.ts';
-import { useShell, type SendTransaction } from '../../stores/shell.ts';
+import { useShell, type SendTransaction, type TaskPane } from '../../stores/shell.ts';
 import { taskMessageGate, taskMessageSubmission } from './task-message-gate.ts';
+import { modelFailureMessage } from '../../../model-failure.ts';
 
 const panes = ['overview', 'conversation', 'evidence'] as const;
-type Pane = typeof panes[number];
 type AnswerGroup = {
   id: string;
   prompt: string;
@@ -43,6 +43,129 @@ function latestReply(detail: TaskDetail | undefined) {
   return detail?.messages.findLast(message => message.role === 'assistant');
 }
 
+function latestResult(detail: TaskDetail | undefined) {
+  return detail?.runs.find(run => run.status === 'succeeded' && run.result);
+}
+
+const failureLabels = {
+  authentication: '认证失败',
+  quota: '额度或频率受限',
+  network: '连接失败',
+  aborted: '请求中止',
+  unknown: '原因未确认',
+} as const;
+
+export function ModelFailureRecovery({ task, draftKey, composerId, browserOutcomeUnknown = false, browserOutcomeReviewed = false, onInspect, onReviewOutcome, onLoadRequest }: {
+  task: TaskSummary;
+  draftKey: string;
+  composerId: string;
+  browserOutcomeUnknown?: boolean;
+  browserOutcomeReviewed?: boolean;
+  onInspect?: (opener: HTMLElement | null) => void;
+  onReviewOutcome?: () => void;
+  onLoadRequest?: () => void;
+}) {
+  const setDraft = useShell(state => state.setDraft);
+  const openSettings = useShell(state => state.openSettings);
+  const queryClient = useQueryClient();
+  const [recovering, setRecovering] = useState(false);
+  const [reviewingOutcome, setReviewingOutcome] = useState(false);
+  const [recoveryError, setRecoveryError] = useState('');
+  const failure = task.failure;
+  if (!failure && !browserOutcomeUnknown) return null;
+  const failedText = task.latestRun?.status === 'failed' ? task.latestRun.text : null;
+  const needsReview = browserOutcomeUnknown && !browserOutcomeReviewed;
+  const hasTaskProcess = task.participants.some(participant =>
+    ['starting', 'idle', 'running', 'stopping'].includes(participant.status));
+  const heading = task.error ?? (failure
+    ? modelFailureMessage(failure)
+    : '请求未正常结束，需要先核对浏览器动作结果。');
+
+  function loadRequest() {
+    if (!failedText) return;
+    setDraft(draftKey, failedText);
+    onLoadRequest?.();
+    requestAnimationFrame(() => document.getElementById(composerId)?.focus());
+  }
+
+  async function reauthenticate() {
+    if (recovering) return;
+    setRecoveryError('');
+    setRecovering(true);
+    try {
+      if (hasTaskProcess) {
+        await api.exitTask({ taskId: task.id });
+      }
+      const state = await api.getAgentState();
+      queryClient.setQueryData(['agent-state'], state);
+      if (state.locked || state.configurationLocked) {
+        setRecoveryError('仍有任务或设置操作占用模型运行。请先等待该任务结束或退出其进程，再重新认证。');
+        return;
+      }
+      openSettings('providers');
+    } catch (cause) {
+      setRecoveryError(cause instanceof Error ? cause.message : '退出任务进程失败，暂时无法重新认证。');
+    } finally {
+      setRecovering(false);
+    }
+  }
+
+  async function reviewOutcome() {
+    if (reviewingOutcome || !onReviewOutcome) return;
+    setRecoveryError('');
+    setReviewingOutcome(true);
+    try {
+      await onReviewOutcome();
+    } catch (cause) {
+      setRecoveryError(cause instanceof Error ? cause.message : '核对结果保存失败，请重试。');
+    } finally {
+      setReviewingOutcome(false);
+    }
+  }
+
+  return (
+    <section className={`task-failure ${failure?.code ?? (browserOutcomeUnknown ? 'waiting' : 'unknown')}`}
+      aria-label={needsReview ? '浏览器动作结果待核对' : browserOutcomeUnknown ? '浏览器结果已核对' : failure ? '模型请求失败' : '请求未正常结束'}>
+      <div className="task-failure__heading">
+        <span className={`status-tag ${needsReview ? 'waiting' : failure?.code ?? 'unknown'}`}>{needsReview ? '动作结果待核对' : browserOutcomeUnknown ? '浏览器结果已核对' : failure ? failureLabels[failure.code] : '请求未正常结束'}</span>
+        <strong>{heading}</strong>
+      </div>
+      {browserOutcomeUnknown ? <p className="task-failure__warning">
+        模型响应在浏览器动作后失败，页面可能已经完成提交、删除或其他操作。先核对工作记录与截图，再决定是否继续。
+        {!needsReview ? ' 已记录本次核对；仍请确认不会重复执行不可逆动作。' : null}
+      </p> : null}
+      <div className="task-failure__actions">
+        {browserOutcomeUnknown
+          ? <button type="button" className="button" onClick={event => onInspect?.(event.currentTarget)}>查看工作记录</button>
+          : null}
+        {needsReview
+          ? <button type="button" className="button primary" disabled={reviewingOutcome} aria-busy={reviewingOutcome}
+            onClick={() => void reviewOutcome()}>{reviewingOutcome ? '正在保存…' : '我已核对页面与截图'}</button>
+          : null}
+        {failure?.code === 'authentication'
+          ? <button type="button" className="button primary" disabled={recovering} aria-busy={recovering} onClick={() => void reauthenticate()}>{recovering ? '正在退出…' : '重新认证'}</button>
+          : null}
+        {failure?.code === 'quota' || failure?.code === 'unknown'
+          ? <button type="button" className="button" onClick={() => openSettings('providers')}>检查模型设置</button>
+          : null}
+        {failedText && !needsReview
+          ? <button type="button" className="button" onClick={loadRequest}>载入上次要求</button>
+          : null}
+      </div>
+      {failure?.code === 'authentication' && hasTaskProcess
+        ? <p className="muted small">重新认证前会退出此任务的空闲 Agent 进程。</p>
+        : null}
+      <p className="inline-error" role="alert" hidden={!recoveryError}>{recoveryError}</p>
+      {failure?.detail
+        ? <details className="task-failure__detail">
+          <summary>技术详情</summary>
+          <code>{failure.detail}</code>
+        </details>
+        : null}
+    </section>
+  );
+}
+
 function answerValue(request: UserRequest, answers: Array<{ questionId: string; optionId?: string; text?: string }>): UserAnswer {
   if (request.kind === 'confirmation') return { confirmed: false };
   if (request.kind === 'questions') {
@@ -66,7 +189,7 @@ function AnswerField({ request, formKey }: { request: UserRequest; formKey: stri
     required: question.required,
     placeholder: question.placeholder,
     options: question.options,
-  })) : request.kind === 'choice' ? [{ id: '', prompt: '', required: false, options: request.options, placeholder: request.prompt }] : request.kind === 'input' ? [{ id: '', prompt: '', required: false, options: [], placeholder: request.prompt }] : [];
+  })) : request.kind === 'choice' ? [{ id: '', prompt: '', required: false, options: request.options, placeholder: request.prompt }] : request.kind === 'input' ? [{ id: '', prompt: '', required: false, options: [], placeholder: undefined }] : [];
 
   return (
     <div className="answer-fields">
@@ -104,7 +227,7 @@ function AnswerField({ request, formKey }: { request: UserRequest; formKey: stri
   );
 }
 
-export function PendingForms({ task, taskId, onDone, onLater }: { task: TaskSummary; taskId: string; onDone: () => Promise<void>; onLater: () => void }) {
+export function PendingForms({ task, taskId, blocked = false, onDone, onLater }: { task: TaskSummary; taskId: string; blocked?: boolean; onDone: () => Promise<void>; onLater: () => void }) {
   const confirmExecution = useConfirmExecution();
   const setAnswers = useShell(state => state.setAnswers);
   const allAnswers = useShell(state => state.answers);
@@ -113,7 +236,7 @@ export function PendingForms({ task, taskId, onDone, onLater }: { task: TaskSumm
 
   async function respond(item: PendingAction, accepted?: boolean) {
     const key = pendingKey(taskId, item);
-    if (sending) return;
+    if (sending || blocked) return;
     if (item.request && item.request.kind !== 'confirmation' && !hasAnswer(item.request, useShell.getState().answers[key] ?? [])) return;
     setSending(key);
     setErrors(current => ({ ...current, [key]: '' }));
@@ -143,13 +266,13 @@ export function PendingForms({ task, taskId, onDone, onLater }: { task: TaskSumm
         const request = item.request;
         const answers = allAnswers[key] ?? [];
         const isSending = sending === key;
-        const canSubmit = !isSending && hasAnswer(request, answers);
+        const canSubmit = !blocked && !isSending && hasAnswer(request, answers);
         return (
           <form className="pending-form" tabIndex={-1} key={key} onSubmit={event => {
             event.preventDefault();
             if (!item.plan && request?.kind !== 'confirmation') void respond(item);
           }}>
-            <div className="pending-heading"><div className="pending-source">{item.agentName} · 需要你处理</div><span className="pending-kind">{item.plan ? '方案确认' : request?.kind === 'confirmation' ? '确认' : request?.kind === 'choice' || request?.kind === 'questions' ? '选择' : '补充信息'}</span></div>
+            <div className="pending-heading"><div className="pending-source">{item.agentName}</div><span className="pending-kind">{item.plan ? '方案确认' : request?.kind === 'confirmation' ? '确认' : request?.kind === 'choice' || request?.kind === 'questions' ? '选择' : '补充信息'}</span></div>
             {request ? <>
               <p className="request-prompt text-block">{request.prompt}</p>
               {request.kind !== 'confirmation' ? <AnswerField request={request} formKey={key} /> : null}
@@ -159,10 +282,11 @@ export function PendingForms({ task, taskId, onDone, onLater }: { task: TaskSumm
               <div className="text-block">{item.plan.details}</div>
               <p className="muted small">调整原因：{item.plan.reason} · 版本 {item.plan.revision}</p>
             </> : null}
+            {blocked ? <p className="muted small">浏览器动作结果待核对；先查看工作记录与截图，确认后才能提交。</p> : null}
             <p className="pending-error inline-error" role="alert" hidden={!errors[key]}>{errors[key]}</p>
             <div className="dialog-actions">
               <button type="button" className="button" onClick={onLater}>稍后处理</button>
-              {item.plan ? <><button type="button" className="button" disabled={isSending} onClick={() => void respond(item, false)}>拒绝方案</button><button type="button" className="button primary" disabled={isSending} onClick={() => void respond(item, true)}>确认方案</button></> : request?.kind === 'confirmation' ? <><button type="button" className="button" disabled={isSending} onClick={() => void respond(item, false)}>拒绝</button><button type="button" className="button primary" disabled={isSending} onClick={() => void respond(item, true)}>确认</button></> : <button className="button primary" type="submit" data-answer-submit disabled={!canSubmit}>提交回答</button>}
+              {item.plan ? <><button type="button" className="button" disabled={blocked || isSending} onClick={() => void respond(item, false)}>拒绝方案</button><button type="button" className="button primary" disabled={blocked || isSending} onClick={() => void respond(item, true)}>确认方案</button></> : request?.kind === 'confirmation' ? <><button type="button" className="button" disabled={blocked || isSending} onClick={() => void respond(item, false)}>拒绝</button><button type="button" className="button primary" disabled={blocked || isSending} onClick={() => void respond(item, true)}>确认</button></> : <button className="button primary" type="submit" data-answer-submit disabled={!canSubmit}>提交回答</button>}
             </div>
           </form>
         );
@@ -171,10 +295,57 @@ export function PendingForms({ task, taskId, onDone, onLater }: { task: TaskSumm
   );
 }
 
-export function MessageList({ messages, id = 'task-messages' }: { messages: TaskMessage[]; id?: string }) {
+export function MessageList({ messages, id = 'task-messages', active = true }: { messages: TaskMessage[]; id?: string; active?: boolean }) {
   const reply = messages.findLast(message => message.role === 'assistant');
+  const list = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLElement | null>(null);
+  const follow = useRef(true);
+
+  useLayoutEffect(() => {
+    if (!active) {
+      scroller.current = null;
+      return;
+    }
+    const element = list.current;
+    if (!element) return;
+    let container: HTMLElement = element;
+    for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+      const { overflowY } = getComputedStyle(current);
+      if (/(auto|scroll)/.test(overflowY)) {
+        container = current;
+        break;
+      }
+    }
+    scroller.current = container;
+    follow.current = true;
+    const update = () => {
+      follow.current = container.scrollHeight - container.scrollTop - container.clientHeight <= 24;
+    };
+    container.addEventListener('scroll', update, { passive: true });
+    container.scrollTop = container.scrollHeight;
+    const frame = requestAnimationFrame(() => {
+      if (follow.current) container.scrollTop = container.scrollHeight;
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      container.removeEventListener('scroll', update);
+      if (scroller.current === container) scroller.current = null;
+    };
+  }, [active, id]);
+
+  useLayoutEffect(() => {
+    if (!active) return;
+    const container = scroller.current;
+    if (!container || !follow.current) return;
+    container.scrollTop = container.scrollHeight;
+    const frame = requestAnimationFrame(() => {
+      if (follow.current) container.scrollTop = container.scrollHeight;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [messages, active, id]);
+
   return (
-    <div id={id} className="task-messages" role="log" aria-label="当前任务对话" aria-live="polite">
+    <div ref={list} id={id} className="task-messages" role="log" aria-label="当前任务对话" aria-live="polite">
       {messages.length ? messages.map(message => (
         <article className={`task-message ${message.role}`} key={message.id} {...(message === reply ? { 'data-latest-reply': true, tabIndex: -1 } : {})}>
           <span className="message-avatar" aria-hidden="true">{message.role === 'user' ? <UserRound size={14}/> : <Bot size={14}/>}</span>
@@ -192,12 +363,16 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   const taskId = useShell(state => state.taskId);
   const closeTask = useShell(state => state.closeTask);
   const taskOrigin = useShell(state => state.taskOrigin);
+  const taskPane = useShell(state => state.taskPane);
   const notify = useShell(state => state.notify);
   const drafts = useShell(state => state.drafts);
   const sendTransactions = useShell(state => state.sendTransactions);
+  const sendOperations = useShell(state => state.sendOperations);
   const setDraft = useShell(state => state.setDraft);
   const clearDraftIfUnchanged = useShell(state => state.clearDraftIfUnchanged);
   const beginSend = useShell(state => state.beginSend);
+  const beginSendOperation = useShell(state => state.beginSendOperation);
+  const endSendOperation = useShell(state => state.endSendOperation);
   const updateSend = useShell(state => state.updateSend);
   const clearSend = useShell(state => state.clearSend);
   const clearDrafts = useShell(state => state.clearDrafts);
@@ -205,7 +380,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   const confirmAction = useConfirmAction();
   const { shouldSend } = useUiSettings();
   const queryClient = useQueryClient();
-  const [pane, setPane] = useState<Pane>('overview');
+  const [pane, setPane] = useState<TaskPane>('overview');
   const [target, setTarget] = useState('');
   const [interventionOpen, setInterventionOpen] = useState(false);
   const [interventionText, setInterventionText] = useState('');
@@ -219,8 +394,10 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   const [renaming, setRenaming] = useState(false);
   const [renameTitle, setRenameTitle] = useState('');
   const [screenshots, setScreenshots] = useState<Record<string, string>>({});
-  const [lastRead, setLastRead] = useState<Date | null>(null);
+  const [lastRead, setLastRead] = useState<{ taskId: string; at: Date } | null>(null);
   const [freshDetailFor, setFreshDetailFor] = useState<string | null>(null);
+  const [titleExpanded, setTitleExpanded] = useState(false);
+  const [titleTruncated, setTitleTruncated] = useState(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const originRef = useRef<HTMLElement | null>(null);
   const loadedId = useRef<string | null>(null);
@@ -237,17 +414,28 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   const detail = detailQuery.data;
   const summary = detail?.task ?? workspace?.tasks.find(task => task.id === taskId);
   const detailReady = detail?.task.id === freshDetailFor;
+  const lastReadForTask = lastRead?.taskId === taskId ? lastRead.at : null;
   const latest = latestReply(detail);
+  const result = latestResult(detail);
+  const browserUncertain = !!summary?.browserOutcomeUncertain;
+  const outcomeRunId = summary?.browserOutcomeUncertain ? summary.latestRun?.id ?? null : null;
+  const browserUncertainBlocked = browserUncertain && summary?.browserOutcomeReviewedRunId !== outcomeRunId;
   const busy = workspace?.busy ?? false;
   const activeTask = active(summary);
 
   useEffect(() => {
-    if (detailQuery.dataUpdatedAt) setLastRead(new Date(detailQuery.dataUpdatedAt));
-  }, [detailQuery.dataUpdatedAt]);
+    if (taskId && detailQuery.data?.task.id === taskId && detailQuery.dataUpdatedAt) {
+      setLastRead({ taskId, at: new Date(detailQuery.dataUpdatedAt) });
+    }
+  }, [taskId, detailQuery.data?.task.id, detailQuery.dataUpdatedAt]);
 
   useEffect(() => {
     return () => { mounted.current = false; };
   }, []);
+
+  useEffect(() => {
+    if (taskId) setPane(taskPane);
+  }, [taskId, taskPane]);
 
   useEffect(() => {
     if (!taskId) {
@@ -262,7 +450,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
       loadedId.current = taskId;
       const generation = ++dialogGeneration.current;
       setFreshDetailFor(null);
-      setPane('overview');
+      setPane(taskPane);
       setTarget('');
       setTaskError('');
       setSending(false);
@@ -274,11 +462,30 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
       setScreenshots({});
       setInterventionOpen(false);
       setInterventionText('');
+      setTitleExpanded(false);
       // Radix owns initial dialog focus; only move it when one open task replaces another.
       if (switchingOpenTask) requestAnimationFrame(() => titleRef.current?.focus());
       void refreshDetail(taskId, generation).catch(() => {});
     }
   }, [taskId, taskOrigin]);
+
+  useLayoutEffect(() => {
+    const title = titleRef.current;
+    if (!title) {
+      setTitleTruncated(false);
+      return;
+    }
+    const measure = () => {
+      const truncated = title.scrollHeight > title.clientHeight + 1;
+      setTitleTruncated(current => current === truncated ? current : truncated);
+      if (!truncated) setTitleExpanded(false);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(title);
+    return () => observer.disconnect();
+  }, [taskId, summary?.title, detailReady]);
 
   useEffect(() => {
     if (!taskId) return;
@@ -295,6 +502,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
     const origin = originRef.current;
     closeTask();
     setTimeout(() => {
+      if (document.activeElement && document.activeElement !== document.body) return;
       const fallback = document.querySelector<HTMLElement>('.task-space__details');
       (origin?.isConnected ? origin : fallback)?.focus({ preventScroll: true });
     }, 0);
@@ -317,24 +525,51 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
     await Promise.all([refreshDetail(), queryClient.invalidateQueries({ queryKey: ['workspace'] })]);
   }
 
+  async function reviewBrowserOutcome() {
+    if (!taskId) return;
+    const reviewed = await api.reviewBrowserOutcome({ taskId });
+    queryClient.setQueryData<TaskDetail>(['task', taskId], current =>
+      current ? { ...current, task: reviewed } : current);
+    queryClient.setQueryData<WorkspaceSnapshot>(['workspace'], current => current
+      ? { ...current, tasks: current.tasks.map(item => item.id === reviewed.id ? reviewed : item) }
+      : current);
+  }
+
+  function showWorkRecord(focusTab = false) {
+    setPane('evidence');
+    requestAnimationFrame(() => {
+      if (focusTab) document.querySelector<HTMLElement>('#task-detail-tabs [data-task-pane="evidence"]')?.focus();
+      requestAnimationFrame(() => document.getElementById('task-events-label')?.scrollIntoView?.({ block: 'center' }));
+    });
+  }
+
   const task = summary;
   const participants = task?.participants ?? [];
   const targetValue = participants.some(participant => participant.sessionId === target) ? target : task?.primarySessionId ?? '';
   const draftKey = `${taskId ?? ''}/${targetValue}`;
   const draft = drafts[draftKey] ?? '';
   const transaction = sendTransactions[draftKey];
+  const sendOperation = transaction ? sendOperations[transaction.requestId] : undefined;
   const interventionDraftKey = taskId ? `${taskId}/intervene` : '';
   const interventionTransaction = interventionDraftKey ? sendTransactions[interventionDraftKey] : undefined;
+  const interventionBlocked = browserUncertainBlocked;
   const interventionDisplayError = interventionError || interventionTransaction?.error || '';
   const taskDialogLocked = managing || sending;
   const interventionTextLocked = sending
     || !!interventionTransaction && interventionTransaction.phase !== 'not-applied';
   const messageGate = taskMessageGate(task, targetValue, busy);
-  const canSend = messageGate.allowed && detailReady && !managing && !sending && !transaction && !!draft.trim();
+  const canSend = messageGate.allowed && detailReady && !detailQuery.isError && !managing && !sending && !transaction
+    && !browserUncertainBlocked && !!draft.trim();
+  const hasTaskProcess = participants.some(participant =>
+    ['starting', 'idle', 'running', 'stopping'].includes(participant.status));
   const sendHint = managing ? '任务操作进行中，请稍候' :
-    transaction?.error ? transaction.error :
-      transaction ? '发送结果未确认，请先核对任务记录' :
-      !detailReady ? '任务记录读取中，暂不可发送' : messageGate.reason;
+    sendOperation === 'checking' ? '正在核对发送结果…' :
+      sending || sendOperation === 'sending' ? '正在发送，等待任务记录确认' :
+      transaction?.error ? transaction.error :
+        transaction ? '发送结果未确认，请先核对任务记录' :
+          detailQuery.isError ? '任务记录读取失败，暂不可发送' :
+            browserUncertainBlocked ? '浏览器动作结果待核对；先查看工作记录与截图，确认后才能继续' :
+              !detailReady ? '任务记录读取中，暂不可发送' : messageGate.reason;
   const events = (detail?.events ?? []).filter(event => event.kind !== 'message' && !event.usage);
   const visibleEvents = pane === 'overview' ? events.slice(-4) : events;
   const shots = (detail?.events ?? []).flatMap(event => (event.browser?.screenshots ?? []).map(path => ({ event, path })));
@@ -370,6 +605,10 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
 
   async function intervene() {
     if (!task || task.archivedAt || managing || !interventionText.trim() || sending || interventionTransaction) return;
+    if (interventionBlocked) {
+      setInterventionError('浏览器动作结果待核对；先查看工作记录与截图，确认后才能继续。');
+      return;
+    }
     const targetId = task.id;
     const generation = dialogGeneration.current;
     const transaction: SendTransaction = {
@@ -476,6 +715,10 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
 
   async function retryIntervention() {
     if (!interventionTransaction || interventionTransaction.phase !== 'not-applied' || task?.archivedAt || managing || sending) return;
+    if (interventionBlocked) {
+      setInterventionError('浏览器动作结果待核对；先查看工作记录与截图，确认后才能重试。');
+      return;
+    }
     const transaction = interventionTransaction;
     const targetId = transaction.taskId;
     const generation = dialogGeneration.current;
@@ -487,7 +730,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
   }
 
   async function checkUncertainSend() {
-    if (!transaction || checkingSend) return;
+    if (!transaction || checkingSend || sending || !beginSendOperation(transaction.requestId, 'checking')) return;
     const check = transaction;
     const generation = dialogGeneration.current;
     const draftRevision = useShell.getState().draftRevisions[check.draftKey] ?? 0;
@@ -522,6 +765,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
         setTaskError(persisted ? message : `${message}；本地事务状态无法保存，请保持当前窗口并稍后核对。`);
       }
     } finally {
+      endSendOperation(check.requestId);
       if (isCurrent(check.taskId, generation)) setCheckingSend(false);
     }
   }
@@ -557,6 +801,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
         if (isCurrent(targetId, generation)) setTaskError('无法保存发送事务，本次消息未发送。');
         return;
       }
+      beginSendOperation(next.requestId, 'sending');
       setSending(true);
       await api.sendTaskMessage({
         taskId: targetId,
@@ -574,6 +819,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
       }
       await settleMessage(next, generation, cause, draftRevision);
     } finally {
+      if (next) endSendOperation(next.requestId);
       if (isCurrent(targetId, generation)) setSending(false);
     }
   }
@@ -786,7 +1032,14 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
         >
         <DialogDescription id="task-dialog-description" className="sr-only">任务详情、参与者、工作记录与审批</DialogDescription>
         <header className="task-dialog-header">
-          <div><span className="muted small">{detailReady ? 'Browser Agent 任务' : ''}</span><DialogTitle asChild><h2 id="task-title" ref={titleRef} tabIndex={-1}>{task?.title ?? '正在读取任务…'}</h2></DialogTitle></div>
+          <div className="task-title-copy">
+            <span className="muted small">{detailReady ? 'Browser Agent 任务' : ''}</span>
+            <DialogTitle asChild><h2 id="task-title" ref={titleRef} tabIndex={-1}>{task?.title ?? '正在读取任务…'}</h2></DialogTitle>
+            {task && titleTruncated ? <div className="task-title-disclosure">
+              <button type="button" className="text-button" aria-expanded={titleExpanded} aria-controls="task-title-full" onClick={() => setTitleExpanded(value => !value)}>{titleExpanded ? '收起完整标题' : '展开完整标题'}</button>
+              <p id="task-title-full" hidden={!titleExpanded}>{task.title}</p>
+            </div> : null}
+          </div>
           <div className="header-actions">
             <span id="task-state" className={`status-tag ${task?.archivedAt ? 'archived' : task?.status ?? ''}`}>{task?.archivedAt ? '已归档' : task ? taskStatusLabels[task.status] : ''}</span>
             <button id="task-evidence-pending" className="button" type="button" hidden={!task?.pending.length || pane !== 'evidence'} onClick={() => { setPane('overview'); requestAnimationFrame(() => document.querySelector<HTMLFormElement>('#task-pending form')?.focus()); }}>查看待办</button>
@@ -797,7 +1050,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
         </header>
         <p id="task-error" className="inline-error" role="alert" hidden={!taskError}>{taskError}</p>
         <div id="task-read-error" className="task-read-error" hidden={!detailQuery.error && !workspaceError}>
-          <span id="task-read-status" role="status">{detailQuery.error ? '暂时无法读取任务' : workspaceError ? `工作区暂时无法更新，但任务详情仍可用。${lastRead ? `显示上次成功读取（${formatTime(lastRead.toISOString())}）的状态。` : ''}` : ''}</span>
+          <span id="task-read-status" role="status">{detailQuery.error ? `暂时无法读取任务。${lastReadForTask ? `显示上次成功读取（${formatTime(lastReadForTask.toISOString())}）的状态。` : ''}` : workspaceError ? `工作区暂时无法更新，但任务详情仍可用。${lastReadForTask ? `显示上次成功读取（${formatTime(lastReadForTask.toISOString())}）的状态。` : ''}` : ''}</span>
           <button id="task-read-retry" className="text-button" type="button" onClick={() => void refreshAll()}>重试</button>
         </div>
         <div id="task-detail-tabs" className="detail-tabs" role="tablist" aria-label="任务详情视图">
@@ -809,10 +1062,15 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
             <div id="task-participant-list">{participants.map(participant => <div className="participant-card" key={participant.sessionId}><div><strong>{participant.name}</strong><span className={`status-tag ${participant.status}`}>{participantStatusLabels[participant.status]}</span></div><p>{participant.action}</p></div>)}</div>
           </aside>
           <section className="task-evidence">
-            <div id="task-current" className="current-hero"><strong>{task?.archivedAt ? '已归档，请先取消归档' : task?.paused ? '已暂停，可调整并继续' : task?.pending.length ? '等待你处理' : task?.error ?? task?.action ?? (task ? taskStatusLabels[task.status] : '')}</strong>{task && !task.archivedAt && (task.paused || task.pending.length) && task.action ? <span className="muted small">最近动作：{task.action}</span> : null}<span className="muted small">{participants.length} 位参与者 · 最近更新 {formatTime(task?.updatedAt)}</span></div>
+            <div id="task-current" className="current-hero"><strong>{task?.archivedAt ? '已归档，请先取消归档' : browserUncertainBlocked ? '动作结果待核对' : task?.paused ? '已暂停，可调整并继续' : task?.pending.length ? '等待你处理' : task?.failure ? '模型请求失败' : task?.error ?? task?.action ?? (task ? taskStatusLabels[task.status] : '')}</strong>{task && !task.archivedAt && (task.paused || task.pending.length) && task.action ? <span className="muted small">最近动作：{task.action}</span> : null}<span className="muted small">{participants.length} 位参与者 · 最近更新 {formatTime(task?.updatedAt)}</span></div>
+            {task ? <ModelFailureRecovery task={task} draftKey={draftKey} composerId="task-message"
+              browserOutcomeUnknown={browserUncertain} browserOutcomeReviewed={summary?.browserOutcomeReviewedRunId === outcomeRunId}
+              onInspect={() => showWorkRecord(true)}
+              onReviewOutcome={reviewBrowserOutcome}
+              onLoadRequest={() => setPane('conversation')} /> : null}
             <section className="compact-participants"><h3>参与者</h3><div id="task-participant-summary">{participants.slice(0, 2).map(participant => <p key={participant.sessionId}><strong>{participant.name}</strong> · {participantStatusLabels[participant.status]} · {participant.action}</p>)}</div><details id="task-participant-more" hidden={participants.length <= 2}><summary>更多参与者</summary><div id="task-participant-rest">{participants.slice(2).map(participant => <p key={participant.sessionId}><strong>{participant.name}</strong> · {participantStatusLabels[participant.status]} · {participant.action}</p>)}</div></details></section>
             <div className="section-heading result-heading"><h3>最新成果</h3></div>
-            <div id="task-result" className="task-result"><p className="muted empty-note">暂无可确认的成果汇报。</p><div className="task-result-actions">{latest ? <button type="button" className="text-button" data-result-pane="conversation" onClick={() => { setPane('conversation'); requestAnimationFrame(() => document.querySelector<HTMLElement>('#task-messages [data-latest-reply]')?.focus()); }}>查看最新 Agent 回复</button> : null}<button type="button" className="text-button" data-result-pane="evidence" onClick={() => { setPane('evidence'); requestAnimationFrame(() => document.querySelector<HTMLElement>('#task-detail-tabs [data-task-pane="evidence"]')?.focus()); }}>打开工作记录</button></div></div>
+            <div id="task-result" className="task-result">{result ? <><p className="task-result-copy">{result.result}</p><p className="muted small">{participants.find(participant => participant.sessionId === result.agentId)?.name ?? 'Agent'} · {formatTime(result.finishedAt ?? result.startedAt)}</p></> : <p className="muted empty-note">暂无可确认的成果汇报。</p>}<div className="task-result-actions">{latest ? <button type="button" className="text-button" data-result-pane="conversation" onClick={() => { setPane('conversation'); requestAnimationFrame(() => document.querySelector<HTMLElement>('#task-messages [data-latest-reply]')?.focus()); }}>查看最新 Agent 回复</button> : null}<button type="button" className="text-button" data-result-pane="evidence" onClick={() => showWorkRecord(true)}>打开工作记录</button></div></div>
             <div className="section-heading progress-heading"><h3 id="task-events-label">{pane === 'overview' ? '最新进展' : '完整工作记录'}</h3></div>
             <div id="task-events" className="task-events">{visibleEvents.length ? visibleEvents.map(event => <article className={`work-event ${event.kind}`} key={event.id}><span className="event-dot" aria-hidden="true" /><div className="event-body"><div className="event-meta"><span>{participants.find(participant => participant.sessionId === event.agentId)?.name ?? 'Agent'}</span><time>{formatTime(event.at)}</time></div><p>{event.text}</p>{event.interaction?.phase === 'answered' ? <div className="text-block small">{JSON.stringify(event.interaction.answer)}</div> : null}</div></article>) : <EmptyNote>暂无执行记录</EmptyNote>}</div>
             <div className="section-heading screenshot-heading"><h3>静态截图</h3></div>
@@ -847,11 +1105,11 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
               link.click();
               setTimeout(() => URL.revokeObjectURL(url), 1000);
             }}>导出最新 Agent 回复</button></div>
-            <MessageList messages={detail?.messages ?? []} />
+            <MessageList messages={detail?.messages ?? []} active={pane === 'conversation'} />
             <form id="task-chat-form" className="task-chat-form" onSubmit={event => { event.preventDefault(); void sendMessage(); }}>
               <div className="conversation-target"><label htmlFor="task-target">发送给</label><Select value={targetValue} onValueChange={setTarget}><SelectTrigger id="task-target" aria-label="任务消息接收者"><SelectValue /></SelectTrigger><SelectContent>{participants.map(participant => <SelectItem key={participant.sessionId} value={participant.sessionId}>{participant.name}{participant.sessionId === task?.primarySessionId ? '（默认）' : ''}</SelectItem>)}</SelectContent></Select></div>
               <Textarea id="task-message" rows={2} maxLength={20000} aria-label="当前任务消息" placeholder="补充要求或定向询问参与者…" value={draft} onChange={event => setDraft(draftKey, event.target.value)} onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void sendMessage(); } }} />
-              <div className="composer-footer"><span id="task-send-hint" className="muted small">{sendHint}</span><button id="task-view-pending" className="text-button" type="button" hidden={!task?.pending.length} onClick={() => { setPane('overview'); requestAnimationFrame(() => document.querySelector<HTMLFormElement>('#task-pending form')?.focus()); }}>查看待办</button>{transaction ? <button className="text-button" type="button" disabled={checkingSend} onClick={() => void checkUncertainSend()}>{checkingSend ? '核对中…' : '核对发送结果'}</button> : null}<button id="task-send" className="button primary" type="submit" disabled={!canSend || sending}>{sending ? '发送中…' : '发送'}</button></div>
+              <div className="composer-footer"><span id="task-send-hint" className="muted small">{sendHint}</span><button id="task-view-pending" className="text-button" type="button" hidden={!task?.pending.length} onClick={() => { setPane('overview'); requestAnimationFrame(() => document.querySelector<HTMLFormElement>('#task-pending form')?.focus()); }}>查看待办</button>{transaction && !sending && !sendOperation ? <button className="text-button" type="button" disabled={checkingSend} onClick={() => void checkUncertainSend()}>{checkingSend ? '核对中…' : '核对发送结果'}</button> : null}<button id="task-send" className="button primary" type="submit" disabled={!canSend || sending}>{sending || sendOperation === 'sending' ? '发送中…' : '发送'}</button></div>
             </form>
           </section>
           <aside className="task-action-rail">
@@ -860,14 +1118,16 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
               ? <EmptyNote>请先取消归档，再处理待办。</EmptyNote>
               : managing
                 ? <EmptyNote>任务操作进行中，请稍候。</EmptyNote>
-                : <PendingForms task={task} taskId={task.id} onDone={refreshAll} onLater={close} /> : null}</div>
+                : <PendingForms task={task} taskId={task.id} blocked={browserUncertainBlocked} onDone={refreshAll} onLater={close} /> : null}</div>
             <details className="execution-details"><summary>执行详情</summary><div id="task-execution">{participants.map(participant => <div className="execution-row" key={participant.sessionId}><div><strong>{participant.name}</strong><span>{participant.action} · {participant.model.provider} / {participant.model.model} · {participant.model.thinkingLevel}</span></div><span className="execution-state">{participantStatusLabels[participant.status]}</span></div>)}</div></details>
             <details className="execution-details" open><summary>任务操作</summary>
               {renaming ? <form className="task-rename-form" onSubmit={event => { event.preventDefault(); void renameTask(); }}><label htmlFor="task-rename">任务标题</label><Textarea id="task-rename" rows={2} maxLength={160} value={renameTitle} onChange={event => setRenameTitle(event.target.value)} autoFocus /><div className="dialog-actions"><button className="button" type="button" onClick={() => setRenaming(false)}>取消</button><button id="task-rename-save" className="button primary" type="submit" disabled={managing || !renameTitle.trim()}>{managing ? '保存中…' : '保存名称'}</button></div></form>
-                : <button id="task-rename" className="button" type="button" disabled={!detailReady} onClick={() => { setRenameTitle(task?.title ?? ''); setRenaming(true); }}>重命名任务</button>}
-              <button id="task-exit" className="button" type="button" disabled={!detailReady || managing} onClick={() => void exitTask()}>退出任务进程</button>
-              <button id="task-archive" className="button" type="button" disabled={!detailReady || managing} onClick={() => void toggleArchive()}>{managing ? '处理中…' : task?.archivedAt ? '取消归档' : '归档任务'}</button>
-              <button id="task-delete" className="button danger-text" type="button" disabled={!detailReady || managing} onClick={() => void deleteTask()}>删除任务</button>
+                : <button id="task-rename" className="button" type="button" disabled={!detailReady || !!detailQuery.isError} onClick={() => { setRenameTitle(task?.title ?? ''); setRenaming(true); }}>重命名任务</button>}
+              {!task?.archivedAt && hasTaskProcess
+                ? <button id="task-exit" className="button" type="button" disabled={!detailReady || !!detailQuery.isError || managing} onClick={() => void exitTask()}>退出任务进程</button>
+                : !task?.archivedAt ? <p id="task-exit-unavailable" className="muted small">Agent 进程已退出，无需退出。</p> : null}
+              <button id="task-archive" className="button" type="button" disabled={!detailReady || !!detailQuery.isError || managing} onClick={() => void toggleArchive()}>{managing ? '处理中…' : task?.archivedAt ? '取消归档' : '归档任务'}</button>
+              <button id="task-delete" className="button danger-text" type="button" disabled={!detailReady || !!detailQuery.isError || managing} onClick={() => void deleteTask()}>删除任务</button>
             </details>
           </aside>
         </div>
@@ -889,6 +1149,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
             setInterventionError('');
             if (task) setDraft(`${task.id}/intervene`, event.target.value);
           }} />
+          {interventionBlocked ? <p className="muted small">浏览器动作结果待核对；先关闭此窗口，查看工作记录与截图并确认后再继续。</p> : null}
           <p id="intervention-error" className="inline-error" role="alert" hidden={!interventionDisplayError}>{interventionDisplayError}</p>
           <div className="dialog-actions">
             <button type="button" className="button" data-close="intervention-dialog" disabled={sending} onClick={() => setInterventionOpen(false)}>{task?.paused ? '保持暂停' : '关闭'}</button>
@@ -897,11 +1158,11 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
                 {sending ? '提交中…' : checkingIntervention ? '核对中…' : '核对调整结果'}
               </button>
             ) : interventionTransaction?.phase === 'not-applied' ? (
-              <button id="intervention-retry" className="button primary" type="button" disabled={sending || managing || !!task?.archivedAt} onClick={() => void retryIntervention()}>
-                {sending ? '提交中…' : task?.archivedAt ? '请先取消归档，再重试调整' : '使用原标识重试'}
+              <button id="intervention-retry" className="button primary" type="button" disabled={sending || managing || interventionBlocked || !!task?.archivedAt} onClick={() => void retryIntervention()}>
+                {sending ? '提交中…' : task?.archivedAt ? '请先取消归档，再重试调整' : interventionBlocked ? '先核对浏览器结果' : '使用原标识重试'}
               </button>
             ) : (
-              <button id="intervention-submit" className="button primary" type="submit" disabled={sending || managing || !!task?.archivedAt || !interventionText.trim()}>发送并继续</button>
+              <button id="intervention-submit" className="button primary" type="submit" disabled={sending || managing || !!task?.archivedAt || interventionBlocked || !interventionText.trim()}>发送并继续</button>
             )}
           </div>
         </form>

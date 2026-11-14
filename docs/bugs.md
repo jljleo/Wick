@@ -1,15 +1,54 @@
 # 缺陷台账
 
-更新于 2026-11-12。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
+更新于 2026-11-14。当前方向为个人 Browser Use 控制台，维护流程见 [缺陷维护规范](bug-management.md)。
 
 ## 未关闭条目
 
-当前无未关闭条目。
+| 编号 | 优先级 | 状态 | 问题 |
+| --- | --- | --- | --- |
+| 无 | - | - | - |
 
 ## 已关闭条目（本轮）
 
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
+| [BUG-0170](#bug-0170) | P3 | 已关闭（CSP 精确断言） | 生产 CSP 的 `connect-src 'none` 缺少闭合引号，浏览器按无效指令回退 |
+| [BUG-0169](#bug-0169) | P3 | 已关闭（Vitest 回归） | 窄屏任务导航选择品牌入口或用量后，焦点留在已隐藏的侧栏 |
+| [BUG-0168](#bug-0168) | P2 | 已关闭（开发 CSP 负向实测与完整回归） | 开发模式页面没有与生产等价的 CSP，开发反馈无法暴露 CSP 回归 |
+| [BUG-0167](#bug-0167) | P3 | 已关闭（真实 Electron 回归） | 内联恢复卡进入证据页后，关闭详情未回到实际“查看工作记录”入口 |
+| [BUG-0166](#bug-0166) | P2 | 已关闭（Vitest 回归） | 浏览器结果待核对时，待办回答、方案确认与持久化介入重试仍可提交 |
+| [BUG-0165](#bug-0165) | P1 | 已关闭（宿主判定与 Vitest 回归） | 取消竞态丢弃已完成的浏览器事件，可能缺少待核对证据 |
+| [BUG-0153](#bug-0153) | P2 | 已关闭（nonce 生产链与真实 Electron 回归） | 滚动锁精确哈希只覆盖零宽滚动条，经典滚动条会产生 CSP 违规 |
+| [BUG-0164](#bug-0164) | P2 | 已关闭（Vitest 回归） | 暂停后浏览器结果待核对时，介入表单仍可提交并收到宿主 409 |
+| [BUG-0163](#bug-0163) | P2 | 已关闭（Vitest 与真实 Electron 合成 fixture） | 内联恢复卡“查看工作记录”回到任务详情默认页，而不是证据页 |
+| [BUG-0162](#bug-0162) | P1 | 已关闭（宿主判定、Vitest 与真实 Electron 合成 fixture） | 失败、取消或中断的浏览器 Run 在缺少 `failure` 元数据时绕过核对门禁 |
+| [BUG-0161](#bug-0161) | P1 | 已关闭（宿主字段、Vitest 与真实 Electron 合成 fixture） | 详情历史截断使浏览器结果未知时 UI 无法显示核对入口 |
+| [BUG-0159](#bug-0159) | P1 | 已关闭（Vitest、宿主门禁与真实 Electron 合成 fixture） | 浏览器动作可能已产生副作用但模型响应丢失时，仍允许按普通失败重发 |
+| [BUG-0160](#bug-0160) | P2 | 已关闭（Vitest 回归） | 发送自动核对未结束时仍可手动核对，并提前显示“发送结果未确认” |
+| [BUG-0147](#bug-0147) | P2 | 已关闭（Vitest、真实 Electron 与真实失效凭证） | 真实模型失败只显示泛化提示，无法按认证、额度、网络或主动中止给出恢复入口 |
+| [BUG-0158](#bug-0158) | P3 | 已关闭（真实 Electron 与图像复核） | 禁用的文本按钮仍保留强调色，视觉上像可点击 |
+| [BUG-0157](#bug-0157) | P2 | 已关闭（Vitest 与真实 Electron 回归） | 后台模型刷新期间供应商操作看似可用，点击后才失败 |
+| [BUG-0156](#bug-0156) | P3 | 已关闭（Vitest 与真实 Electron 回归） | 自由输入待办把问题原文重复用作输入框占位符 |
+| [BUG-0155](#bug-0155) | P2 | 已关闭（Vitest 与真实 Electron 回归） | “最新成果”错误展示最后一条过程消息，而不是成功 Run 的结果 |
+| [BUG-0154](#bug-0154) | P3 | 已关闭（Vitest 回归） | 设置变更期间创建按钮被禁用，但没有可见原因 |
+| [BUG-0152](#bug-0152) | P2 | 已关闭（共享生产 CSP 与真实 Electron 回归） | UI fixture 未实际加载生产 CSP，CSP 门禁可能在真实违规下仍显示通过 |
+| [BUG-0151](#bug-0151) | P2 | 已关闭（真实 Electron 回归） | 生产 CSP 缺少 Radix Select 精确样式哈希，打开筛选器产生违规 |
+| [BUG-0150](#bug-0150) | P3 | 已关闭（Vitest 与真实 Electron 回归） | 空任务抽屉中打开新建任务后，两层模态的 Escape 与焦点归属未定义 |
+| [BUG-0149](#bug-0149) | P2 | 已关闭（Vitest 与真实 Electron 回归） | 窄屏任务导航可能把 `body` 当作 opener，关闭后不回到可见触发按钮 |
+| [BUG-0148](#bug-0148) | P3 | 已关闭（Vitest 与真实 Electron 回归） | 窄屏任务详情标题只保留两行和悬停提示，键盘与触控无法查看完整标题 |
+| [BUG-0146](#bug-0146) | P2 | 已关闭（Vitest 与真实 Electron 同窗口回归） | 同一窗口从宽屏缩到 390×610 时焦点丢到 `body`，未回到可见入口 |
+| [BUG-0142](#bug-0142) | P2 | 已关闭（Vitest 与真实 Electron 回归） | 窄屏任务导航是遮罩式焦点陷阱，但缺少模态语义与背景隔离 |
+| [BUG-0144](#bug-0144) | P3 | 已关闭（Vitest 与完整回归） | 切换任务后首次读取失败可能显示上一任务的“上次成功读取”时间 |
+| [BUG-0145](#bug-0145) | P3 | 已关闭（Vitest 与真实 Electron 回归） | IME 组合输入时 Escape 会清空任务搜索 |
+| [BUG-0141](#bug-0141) | P2 | 已关闭（Vitest 与真实 Electron 回归） | 窄屏弹窗关闭后焦点落回隐藏侧栏，中宽窗口回退到错误入口 |
+| [BUG-0140](#bug-0140) | P2 | 已关闭（真实 Electron 回归） | 窄屏任务对话关闭后仍保留模态语义，阻断全局快捷键 |
+| [BUG-0143](#bug-0143) | P2 | 已关闭（真实 Electron 回归） | 390×610 任务详情读取失败时“重试”被挤成两行 |
+| [BUG-0139](#bug-0139) | P2 | 已关闭（真实 Electron 回归） | 创建请求进行中模型与 Thinking 菜单仍可操作 |
+| [BUG-0138](#bug-0138) | P2 | 已关闭（真实 Electron 回归） | 长对话新消息停在视口外，不跟随底部 |
+| [BUG-0137](#bug-0137) | P2 | 已关闭（真实 Electron 回归） | 窄屏对话覆盖层未隔离背景、焦点返回错误入口、Escape 归属不唯一 |
+| [BUG-0136](#bug-0136) | P2 | 已关闭（真实 Electron 回归） | 窄屏任务详情有待办时 320px 操作栏把正文挤成竖排 |
+| [BUG-0135](#bug-0135) | P2 | 已关闭（真实 Electron 回归） | 窄屏对话读取失败提示被滚动区顶到标签栏后面 |
+| [BUG-0134](#bug-0134) | P1 | 已关闭（真实模型、真实 Electron 与完整回归） | 后台刷新与驻留进程锁被当成新建任务门槛 |
 | [BUG-0129](#bug-0129) | P1 | 已关闭（TDD、集成回归与独立审阅） | 取消无响应使归档、删除与退出无法进入有界进程关闭 |
 | [BUG-0130](#bug-0130) | P2 | 已关闭（UI 回归与真实 Electron 复核） | 首次读取失败后成功重试仍禁用发送与任务操作 |
 | [BUG-0131](#bug-0131) | P2 | 已关闭（UI 回归与真实 Electron 复核） | 任务执行结束后未知介入事务失去核对入口 |
@@ -1251,3 +1290,522 @@
 - 位置：`src/renderer/stores/shell.ts` 的 `initialSendTransactions` 顶层类型判断。
 - 原因与最小修复：顶层非对象分支只返回 `{}`，没有走持久化清理。该分支现在调用统一的 `storeSendTransactions({})`，删除无效根值；单条非法条目的逐项清理保持不变。
 - 验证：`test/ui/shell-persistence.test.tsx`「removes a non-object transaction root instead of retaining corrupt storage」先 RED（存储实际仍为 `"[]"`）、修复后 GREEN，并覆盖数组、`null`、布尔值与数字。最终 `npm test` 的 Vitest 95/95、Node/Electron/Chromium 205/205 通过。
+
+## BUG-0132
+
+### 真实模型生成有效截图但未按未说明的 stdout 约定登记
+
+- 发现：2026-11-12，用户授权的真实模型 Electron 验收；优先级 P2，状态：已关闭（真实模型原场景复验，未提交）。
+- 影响：`main@23d297a`、schema v8；真实 `kimi-coding/kimi-for-coding` 操作本地合成网页时，第二轮要求保存页面截图。任务最终 output 正确，文件也实际生成，但任务详情与完整工作记录始终显示“尚无浏览器截图”，无法从应用查看这项执行证据。
+- 复现：通过真实 Electron 新建本地网页任务，随后要求 Agent 读取 output 并保存截图。Agent 返回 `page-confirm.png` 已保存；实际 PNG 为 748×438、8225 字节，画面中的 input/output 均为 `real-electron-acceptance`，但对应 13 次 Browser finished 事件的 `screenshots` 全为空。
+- 位置：`src/worker-local.ts` 的 `screenshots` 只扫描 stdout 中独占一行的绝对图片路径；`src/pi-browser.ts` 的 `browser_exec` 描述与 `src/agent-skill-catalog.ts` 的 browser-use 技能未向模型说明这一登记约定。
+- 原因与修复：登记协议与模型可见说明脱节。只在 `browser_exec` 的工具描述中补充：图片须位于当前工作区，并用 `print()` 将 `capture_screenshot()` 返回的绝对路径独占一行输出。未修改采集器、技能、安全边界或事件协议。
+- 修复引用：工作区，未提交。
+- 验证：工具说明回归先 RED 后 GREEN，聚焦及真实 Chromium 集成 8/8；`npm run check`、`npm run build`、完整 `npm test`（Vitest 105/105、Node/Electron/Chromium 222/222）通过。真实 `kimi-coding/kimi-for-coding` 在隔离 Electron 中只操作同一合成页，模型按说明输出工作区绝对路径，卡片出现已登记静态截图，点击后实际图片 748×438 正常加载，完整工作记录也可打开同一截图，原“尚无浏览器截图”不再出现。主代理已查看真实界面截图并删除测试任务。详见 [BUG-0132 修复与真实复验](validation.md#2026-11-12-bug-0132-修复与真实复验)；本项未另做独立审阅，暂停/介入、VoiceOver、Windows 与人工验收仍未覆盖。
+
+## BUG-0133
+
+### 共享按钮暴露浏览器默认边框，单一状态筛选只占半栏
+
+- 发现：2026-11-12，用户指出实际界面；优先级 P2，状态：已关闭（真实 Electron 计算样式与截图复核，未提交）。
+- 影响：`main@23d297a` 的当前工作区。空态主按钮出现 Chromium 默认的 2px `outset` 边框；侧栏状态筛选仍按两列布局，只剩一个筛选项时只占搜索框一半宽度。现有 jsdom、横向溢出和“截图文件存在”断言均未发现。
+- 复现：打开无任务工作区，空态主按钮可见浏览器默认边框；打开任务侧栏，状态筛选与搜索框宽度不相等。两者在 1500×960、1024×720 和窄屏覆盖层中均可辨认。
+- 位置：`src/renderer/components/ui/button.tsx`、`src/renderer/styles/prototype-alignment.css`、`test/fixtures/react-workspace-ui.mjs`。
+- 原因与修复：应用只导入 Tailwind theme/utilities、没有 preflight，共享 Button 未清除原生边框；`rail-filters` 在只剩一个筛选项后仍保留两列。Button 基础类补 `border-0`，筛选组改为单列；`outline` 变体继续由 1px 语义边框覆盖默认无边框。
+- 修复引用：工作区，未提交。
+- 验证：`npm run verify:ui` 通过，依次执行 `tsc --noEmit`、Vitest 6 文件 **105/105**、正式构建和真实 Electron 四档 **65/65**；自动扫描每个场景全部可见原生控件，未再发现 `outset/inset/groove/ridge`，四档均断言筛选组、筛选控件与搜索框同宽，outline 按钮为 1px solid，空态按钮为 0px 且键盘焦点可见。主代理实际查看 1500×960、1024×720 空态和 390×844 侧栏截图。回归加入浏览器默认控件扫描、布局关系、按钮变体、焦点和清理前截图规则，详见 [UI 视觉契约记录](validation.md#2026-11-12-ui-视觉契约与测试流程收口)。
+- 未覆盖：本轮未重跑完整 `npm test`、未另派独立审阅者、未执行 VoiceOver/Windows/人工验收；自动截图复核不等于用户接受。
+
+## BUG-0134
+
+### 后台刷新与驻留进程锁被当成新建任务门槛
+
+- 发现：2026-11-12，真实模型启动探针与完整回归；优先级 P1，状态：已关闭（真实模型、真实 Electron 与完整回归，未提交）。
+- 影响：`main@23d297a` 的当前工作区。应用启动后立即创建任务时，后台模型刷新被当成配置锁：旧探针 3/3 创建了任务但 Agent 启动失败，错误为“请先完成设置或认证。”。首个任务成功后驻留 Agent 仍占用 `locked`，第二个任务又被 IPC 拒绝为“任务、设置或认证进行中，请完成后重试。”。
+- 复现：窗口首次可见后立即点击新建并提交（不等待刷新）；或先完成一个任务，保持驻留进程，再创建第二个任务。启动探针旧结果见 `work/real-model-20261112/startup-race-results.json` 的历史快照；完整回归 `test/electron-real-screenshot.test.js` 在创建隔离任务时复现第二类拒绝。
+- 位置：`src/electron/ipc-actions.ts` 的 `runtimeIdle()`/`createTask`；`src/renderer/features/tasks/NewTaskDialog.tsx` 的 `blocked`；`src/pi-host.ts` 的 `snapshot().locked` 语义。
+- 原因与修复：`locked` 同时表示活动执行、空闲驻留进程和配置变更，无法区分“不能改设置”和“不能新建任务”。`selectModel`、认证与刷新仍使用 `runtimeIdle()`；`createTask` 改为只拒绝非后台刷新的 `configurationLocked`，实际执行冲突继续由 `Workbench.createTask()` 的 `#hasExecuting()` 拒绝。前端不再因 `locked` 单独禁用模型或提交，只拒绝未处于后台刷新期的 `configurationLocked`。
+- 修复引用：工作区，未提交。
+- 验证：最新真实模型启动探针 `immediate` 3/3 与等待 2500ms 的 `ready` 1/1 全部成功，回复 `OK`，`consoleErrors=[]`；同一状态 `locked=false`、`configurationLocked=true` 时模型、Thinking、发送均可用。新增 Vitest 用例覆盖“驻留进程锁允许创建”和“设置变更仍阻止创建”。完整 `npm test` 为 Vitest **115/115**、Node/Electron/Chromium **279/279**（含真实 Electron UI **121/121**，五档窗口）。
+- 未覆盖：没有用真实模型复验暂停→调整并继续和活动归档/删除专项；驻留进程的真实 OS 退出时序仍由既有受控进程回归覆盖。
+
+## BUG-0135
+
+### 窄屏对话读取失败提示被滚动区顶到标签栏后面
+
+- 发现：2026-11-12，真实 Electron 交互审计；优先级 P2，状态：已关闭（真实 Electron 回归，未提交）。
+- 影响：390×610 任务对话读取失败时，错误条和“重试”位于滚动内容顶部，自动跟随底部后会被标签栏遮住；用户只看到旧消息，无法发现恢复入口。
+- 复现：`inline-read-retry` 场景在 390×610 打开对话并模拟详情读取失败；修复前 `390x610-inline-read-retry.png` 中错误条被标签栏覆盖，重试不可见。
+- 位置：`src/renderer/features/tasks/TaskSpaceConversation.tsx` 的 `task-space__conversation-error`；`src/renderer/styles/task-space.css`。
+- 原因与修复：错误条放在 `.task-space__conversation-history` 滚动容器内，与消息一起被滚动。现将错误条移到滚动区外的对话内容顶部，保持固定可见，并保留上次成功读取时间、只读重试和草稿。
+- 修复引用：工作区，未提交。
+- 验证：真实 Electron 五档 **121/121** 通过；场景断言错误条可见、可命中、重试不触发发送，且 `consoleErrors=[]`。主代理查看 `work/react-workspace-ui/390x610-inline-read-retry.png` 和 `1500x960-inline-read-retry.png`，确认错误条在标签栏下方完整可见。
+- 未覆盖：VoiceOver 实听、Windows 和用户人工验收。
+
+## BUG-0136
+
+### 窄屏任务详情有待办时 320px 操作栏把正文挤成竖排
+
+- 发现：2026-11-12，真实 Electron 交互审计旧截图；优先级 P2，状态：已关闭（真实 Electron 回归，未提交）。
+- 影响：390×610 任务详情在 `data-has-pending="true"` 时仍使用 `minmax(0, 1fr) 320px`，正文区只剩约 70px，出现逐字竖排；“等待你处理”、参与者和成果无法阅读。
+- 复现：旧证据 `/private/tmp/codelead-interaction-audit-20261112/shots/task-detail-390-overview.png` 显示左侧逐字竖排；当前 `narrow-pending-detail` 场景以 390×610、有待办状态重放。
+- 位置：`src/renderer/styles/base.css` 的 `.task-detail-columns` 与 `@media (max-width: 700px)`。
+- 原因与修复：窄屏只移除了视觉边框，没有取消固定 320px 操作栏轨道。700px 以下改为单列纵向流，操作栏落到正文之后，正文获得完整可读宽度。
+- 修复引用：工作区，未提交。
+- 验证：真实 Electron 五档 **121/121** 通过；`390x610-narrow-pending-detail.png` 与 `1500x960-narrow-pending-detail.png` 已实际查看，390 档无竖排、正文和操作区均可读；场景断言待办区域可见且操作按钮可命中。
+- 未覆盖：用户对最终视觉比例的人工认可。
+
+## BUG-0137
+
+### 窄屏对话覆盖层未隔离背景、焦点返回错误入口、Escape 归属不唯一
+
+- 发现：2026-11-12，真实 Electron 交互审计；优先级 P2，状态：已关闭（真实 Electron 回归，未提交）。
+- 影响：390×844 打开任务对话后，背景顶栏、任务头部和卡片仍可被 Tab 或点击；从“处理待办”或“查看对话”打开后，关闭却固定回到右侧切换图标；打开 Select 或确认框时，Escape 可能先关闭下层对话。
+- 复现：窄屏打开任务对话，使用 Tab/Shift+Tab 穿越边界，打开“发送给”后按 Escape，再分别从任务头部“对话”和卡片“查看对话”打开并关闭；旧实现背景未 `inert`，关闭焦点目标固定为 `contextToggleRef`。
+- 位置：`src/renderer/pages/TaskSpacePage.tsx` 的覆盖层 effect、`containFocus`、`closeContext`；`src/renderer/features/tasks/TaskSpaceConversation.tsx` 的 `role="dialog"`/`aria-modal`；`src/renderer/app/AppRail.tsx` 的全局 Escape。
+- 原因与修复：只给卡片区设置 `inert`，没有覆盖顶栏、导航和页面头部；Escape 处理器没有统一活动层栈；关闭没有记录实际 opener。现对背景区域设置 `inert` 与 `aria-hidden`，焦点限制在对话内，浮层内的 Radix Popper/Dialog 优先消费 Escape，IME 组合态不关闭，打开时记录实际触发按钮并在关闭后恢复。
+- 修复引用：工作区，未提交。
+- 验证：真实 Electron 五档 **121/121** 通过；`overlay-escape-stack` 场景断言确认框打开时背景不可操作、Escape 只关闭最上层；`task-context` 场景在 390×610 断言 Tab 循环、关闭回到“查看对话”实际 opener。主代理查看 `390x610-overlay-escape-stack.png`、`390x610-task-context.png`。确认框使用 Radix `AlertDialog`，默认焦点落在“取消”，背景由 Radix 焦点守卫隔离。
+- 未覆盖：VoiceOver 实听和真实触控板/鼠标混合操作。
+
+## BUG-0138
+
+### 长对话新消息停在视口外，不跟随底部
+
+- 发现：2026-11-12，真实 Electron 长对话场景；优先级 P2，状态：已关闭（真实 Electron 回归，未提交）。
+- 影响：任务对话有 36 条消息时，新回复写入后列表不滚动；用户看到中间旧消息，误以为 Agent 没有回复。
+- 复现：`long-conversation-scroll` 在 390×610 打开对话，追加新消息；修复前滚动位置不变，最后一条不可见。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx` 的 `MessageList`。
+- 原因与修复：列表没有跟随底部逻辑。现仅在用户已接近底部时跟随新消息，首次激活滚到底；用户主动上滚后不强拉，避免打断阅读。
+- 修复引用：工作区，未提交。
+- 验证：真实 Electron 五档 **121/121** 通过；场景断言最后一条消息在可视区内、滚动位置接近底部，且用户上滚后新消息不改变阅读位置。`390x610-long-conversation-scroll.png` 已查看，最后一条消息可见。
+- 未覆盖：极长单条消息的浏览器原生滚动差异和 VoiceOver。
+
+## BUG-0139
+
+### 创建请求进行中模型与 Thinking 菜单仍可操作
+
+- 发现：2026-11-12，真实 Electron 创建状态矩阵；优先级 P2，状态：已关闭（真实 Electron 回归，未提交）。
+- 影响：点击“创建并发送”后，请求尚未返回，模型和 Thinking 触发器仍可打开；用户可改变正在提交的选择，界面与已发出的创建参数不一致。
+- 复现：`create-result-unknown` 场景保持 create IPC 未决；修复前 `#model-trigger`、`#thinking-trigger` 仅受 `blocked` 控制，没有包含 `busy`。
+- 位置：`src/renderer/features/tasks/NewTaskDialog.tsx` 的模型/Thinking 触发器与 `submit()`。
+- 原因与修复：创建开始时没有统一关闭并禁用选择控件。`submit()` 进入忙碌前关闭两个菜单，触发器改为 `disabled={blocked || busy}`，请求未决期间不能改变参数。
+- 修复引用：工作区，未提交。
+- 验证：真实 Electron 五档 **121/121** 通过；`create-result-unknown` 新增断言创建中两个触发器均禁用、弹窗 `aria-busy=true`、Escape 不关闭、创建结果未知时提示保留输入。
+- 未覆盖：真实模型下创建确认与网络慢请求的人工操作。
+
+## BUG-0140
+
+### 窄屏任务对话关闭后仍保留模态语义，阻断全局快捷键
+
+- 发现：2026-11-13，交互独立复审与真实 Electron 回归；优先级 P2，状态：已关闭（真实 Electron 回归，未提交）。
+- 影响：390 宽度下关闭任务对话后，隐藏的 `aside` 仍带 `role="dialog"` 与 `aria-modal="true"`；`App.tsx` 的全局快捷键守卫会把它当成打开中的模态层，`⌘K` 搜索和 `⌘,` 设置均无响应，屏幕阅读器也会看到已关闭的对话框。
+- 复现：窄屏打开并关闭任务对话，派发 `Meta+K`；修复前 `.rail` 不打开、`#task-search` 不获焦，`#task-space-conversation` 仍保留 `aria-modal=true`。
+- 位置：`src/renderer/features/tasks/TaskSpaceConversation.tsx` 的 `role`/`aria-modal`；`src/renderer/app/App.tsx` 的快捷键守卫。
+- 原因与修复：模态语义只绑定 `overlay`（窄屏布局），没有绑定实际可见状态。现改为 `overlay && visible`，关闭后不输出 `role` 或 `aria-modal`。
+- 修复引用：工作区，未提交。
+- 验证：真实 Electron `task-context` 场景在 390×844 与 390×610 关闭后断言 `role`、`aria-modal` 均为 null，并派发 `⌘K` 确认导航打开且搜索框获焦；当时五档 **121/121**、Vitest **115/115**，本轮最终 Vitest **127/127**、真实 Electron **122/122**，`consoleErrors=[]`。
+- 未覆盖：VoiceOver 虚拟光标实听。
+
+## BUG-0141
+
+### 窄屏弹窗关闭后焦点落回隐藏侧栏，中宽窗口回退到错误入口
+
+- 发现：2026-11-13，交互独立复审；优先级 P2，状态：已关闭（Vitest 与真实 Electron 回归，未提交）。
+- 影响：从窄屏任务导航打开设置或新建任务后，Radix 把焦点还给已 `display:none` 的 `#open-settings`/新建按钮，键盘用户看不到焦点位置；宽屏点击“收起任务对话”后焦点落到 `body`。首次修复又把回退阈值写成 830px，导致 **551–830px 图标栏仍可见时**也被强制移到顶栏按钮，焦点离开实际 opener。
+- 复现：390 宽度打开导航与设置，关闭设置后 `document.activeElement` 为隐藏侧栏里的 `#open-settings`；1500 宽度关闭任务对话后焦点不在 `.task-space__context-toggle`；600 宽度从可见图标栏打开设置再关闭，修复前焦点错误移到 `#toggle-task-nav`，应回到 `#open-settings`。
+- 位置：`src/renderer/app/AppRail.tsx` 的受控弹窗打开/关闭焦点；`src/renderer/pages/TaskSpacePage.tsx` 的 `closeContext()`。
+- 原因与修复：打开弹窗前侧栏被隐藏，Radix 没有可见 opener 可恢复；`closeContext()` 只在窄屏安排回焦。现记录“由侧栏打开”的弹窗，在 Radix 延迟回焦后仅当焦点仍在隐藏侧栏或 `body` 时处理；只有 `<=550px` 侧栏完全隐藏时才回退到 `#toggle-task-nav`，551–830px 的可见图标栏保留实际 opener。`closeContext()` 在宽窄屏都回到实际 opener，缺失时回退切换按钮。
+- 修复引用：工作区，未提交。
+- 验证：`test/ui/app-shell.test.tsx` 新增 390px 回退顶栏与 600px 保留图标栏 opener 用例（先 RED 后 GREEN）；真实 Electron `task-context` 在 1500×960 断言关闭侧栏后焦点回到 `.task-space__context-toggle`，`settings` 在 390×610 与 600×800 分别断言 `#toggle-task-nav` 与实际 `#open-settings`；当时五档 **121/121**、Vitest **115/115**，本轮最终 Vitest **127/127**、真实 Electron **122/122**。
+- 未覆盖：VoiceOver；从空态等其他入口打开弹窗时仍使用 Radix 默认回焦。
+
+## BUG-0142
+
+### 窄屏任务导航是遮罩式焦点陷阱，但缺少模态语义与背景隔离
+
+- 发现：2026-11-13，交互独立复审；优先级 P2，状态：已关闭（Vitest 与真实 Electron 回归，未提交）。
+- 影响：830px 以下任务导航以遮罩覆盖主内容并限制 Tab，但没有 `role="dialog"`、`aria-modal="true"`，也未对背景设置 `inert`；屏幕阅读器虚拟光标仍可遍历遮罩后的内容，键盘与辅助技术对“是否模态”的理解不一致。
+- 复现：390 宽度打开任务导航，检查 `.rail` 与 `.shell`/主内容：焦点被限制在侧栏内，但背景没有 `inert`/`aria-hidden`，侧栏也没有对话框语义。
+- 位置：`src/renderer/app/AppRail.tsx` 的 `.rail`/`.rail-backdrop`；共享 `useMediaQuery`。
+- 原因与修复：窄屏导航继续按遮罩式模态抽屉实现，但缺少与对话覆盖层一致的语义和背景隔离。打开时只在 `<=830px` 为 `.rail` 输出 `role="dialog"`/`aria-modal="true"`，并保存、隔离及恢复 `.topbar`、`.shell` 的 `inert` 与 `aria-hidden`；关闭时全部还原，桌面侧栏不受影响。
+- 修复引用：工作区，未提交。
+- 验证：`test/ui/app-shell.test.tsx` 先 RED，补模态语义与背景隔离后 GREEN；真实 Electron `navigation` 在 390×844、390×610、600×800 断言关闭前后语义与背景状态，五档 **122/122**；完整 Vitest **127/127**、Node/Electron/Chromium **280/280**。
+- 未覆盖：真实屏幕阅读器、触控与键盘混合操作。
+
+## BUG-0143
+
+### 390×610 任务详情读取失败时“重试”被挤成两行
+
+- 发现：2026-11-13，UI 独立只读审阅；优先级 P2，状态：已关闭（真实 Electron 回归，未提交）。
+- 影响：390×610 打开任务详情，在已有成功快照后模拟读取失败；“暂时无法读取任务。显示上次成功读取（…）的状态。”占满错误条，右侧“重试”被逐字挤成“重 / 试”两行，恢复入口看起来损坏。1024×720 与 1500×960 正常。
+- 复现：`detail-read-retry` 场景在 390×610 生成修复前截图 `work/react-workspace-ui/390x610-detail-read-retry.png`，Range 测得 `lines=2`、`white-space=normal`。
+- 位置：`src/renderer/styles/base.css` 的 `.task-read-error`；`test/fixtures/react-workspace-ui.mjs` 的 `detail-read-retry` 场景。
+- 原因与修复：错误状态文字和按钮共享 flex 行，但没有约束文字可收缩、按钮不可收缩。提示文字改为 `min-width:0; flex:1 1 auto`，重试按钮改为 `flex:0 0 auto; white-space:nowrap`；提示仍可换行，操作保持单行。
+- 修复引用：工作区，未提交。
+- 验证：先加真实 Electron 断言，390×610 RED 为 `{lines:2,whiteSpace:'normal'}`；最小修复后该场景 **25/25**、GREEN，Range 断言为 `{lines:1,whiteSpace:'nowrap'}`。主代理实际查看修复前后 `390x610-detail-read-retry.png`，按钮已恢复单行。当时五档 **121/121**、Vitest **115/115**；本轮最终 Vitest **127/127**、Node/Electron/Chromium **280/280**。
+- 未覆盖：VoiceOver 实听、Windows、系统缩放和用户人工验收。
+
+## BUG-0144
+
+### 切换任务后首次读取失败可能显示上一任务的“上次成功读取”时间
+
+- 发现：2026-11-13，前端独立只读审阅；优先级 P3，状态：已关闭（Vitest 与完整回归，未提交）。
+- 影响：任务 A 成功读取后切换到没有缓存的 Mission B；若 B 首次读取失败，详情错误条可能显示 A 的“上次成功读取”时间。`detailReady=false` 会继续禁用发送和生命周期操作，因此不会写入错误任务，但恢复提示会把陈旧时间归到 B。
+- 复现：打开任务 A 并成功读取，切换到未缓存的任务 B，令 B 的首次 `getTask` 失败；检查 `#task-read-status` 的时间是否来自 A。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx` 的 `lastRead` 状态与 `detailQuery.dataUpdatedAt` 同步 effect。
+- 原因与修复：`lastRead` 只保存时间，没有绑定任务身份；新任务首次失败时仍会渲染旧值。现保存 `{ taskId, at }`，仅当成功详情属于当前任务时更新，也只有任务身份匹配才显示，同任务保留旧快照的失败提示不受影响。
+- 修复引用：工作区，未提交。
+- 验证：`test/ui/task-lifecycle.test.tsx` 先复现 A 的时间出现在 B，修复后 `getByRole('status')` 不含“上次成功读取”；聚焦 **88/88** GREEN，完整 Vitest **118/118**、Node/Electron/Chromium **279/279**。
+- 未覆盖：真实模型读取失败分类；该错误态仍使用合成 API 故障。
+
+## BUG-0145
+
+### IME 组合输入时 Escape 会清空任务搜索
+
+- 发现：2026-11-13，交互独立终审；优先级 P3，状态：已关闭（Vitest 与真实 Electron 回归，未提交）。
+- 影响：窄屏任务导航已有搜索词时，使用中文 IME 组合输入并按 Escape 取消候选，搜索框自身的按键处理仍会清空搜索；任务列表意外恢复为全部结果。
+- 复现：在任务搜索框输入中文并进入组合态，派发 `key='Escape'`、`isComposing=true` 的 keydown；搜索值被清空。
+- 位置：`src/renderer/app/AppRail.tsx` 的任务搜索 `onKeyDown`。
+- 原因与修复：外层导航的 Escape 已检查组合态，但搜索框自身的清空分支没有检查。搜索框现在先检查 React 原生事件的 `isComposing` 与 `keyCode=229`，组合态直接返回，不执行清空或关闭。
+- 修复引用：工作区，未提交。
+- 验证：Vitest 先 RED 为搜索值空，修复后 GREEN。真实 Electron 首次仍 RED（收到 `''`），据此发现 React 合成事件的 `isComposing` 不能代表 Chromium 原生组合态；改读 `event.nativeEvent.isComposing` 后，390×844、390×610、600×800 的 `navigation` 场景均保持“价格”，五档 **122/122**；完整 Vitest **127/127**、Node/Electron/Chromium **280/280**。
+- 未覆盖：真实 macOS 中文输入法的人工按键。
+
+## BUG-0146
+
+### 同一窗口跨断点缩窄后焦点丢到 body，未回到可见入口
+
+- 发现：2026-11-13，真实 Electron 同窗口 resize 回归；优先级 P2，状态：已关闭（Vitest 与真实 Electron 同窗口回归，未提交）。
+- 影响：1024×720 打开任务对话后，把同一 `BrowserWindow` 缩到 390×610；resize 先把 `document.activeElement` 清到 `body`，旧逻辑因此没有执行关闭回焦。覆盖层关闭了，但键盘焦点既不在对话内，也不在可见的 `.task-space__context-toggle` 上。
+- 复现：1024×720 打开任务对话，调用 `BrowserWindow.setContentSize(390, 610)`；修复前真实 Electron 的 `activeElement` 为 `body`，切换按钮未 disabled、未被 inert，尺寸 34×34，但未获焦。
+- 位置：`src/renderer/pages/TaskSpacePage.tsx` 的窄屏 resize effect 与 `closeContext()`。
+- 原因与修复：跨到窄屏时不能依赖 `activeElement` 仍在对话内才关闭；只要任务对话仍打开就调用 `closeContext()`，首帧聚焦失败时下一帧再试。effect 依赖保持 `[narrow, taskRailOpen]`，不能加入 `contextOpen`，否则宽屏手动关闭后会被重新打开。
+- 修复引用：工作区，未提交。
+- 验证：`test/ui/app-shell.test.tsx` **55/55**；`npm run test:ui:runtime` **122/122**；完整 `npm test` 为 Vitest **127/127**、Node/Electron/Chromium **280/280**。主代理实际查看 `work/react-workspace-ui/390x610-cross-breakpoint-navigation.png` 与 `390x610-cross-breakpoint-resize.png`，后者切换按钮有可见焦点环，无横向溢出或竖排。
+- 未覆盖：VoiceOver 实听、Windows 与用户人工验收；当前截图清单的 review 状态仍为 `pending-review`。
+
+## BUG-0147
+
+### 真实模型失败只显示泛化提示，无法按认证、额度、网络或主动中止恢复
+
+- 发现：2026-11-13，真实模型生命周期与错误恢复审计；优先级 P2，状态：已关闭（Vitest、真实 Electron 与真实失效凭证）。
+- 影响：模型请求失败时原统一显示“模型请求失败或被中止，请检查认证、额度与模型可用性。”，用户无法判断凭证过期、额度/频率限制、网络或供应商故障、主动中止或未知原因，也没有对应的恢复入口。
+- 复现：修复前用失效凭证、断网、供应商错误或运行中主动中止分别触发，均落到同一条泛化文案。修复后用结构无效但账号身份完整的 OpenAI OAuth 在隔离 Profile 发起真实请求，供应商返回认证解析失败，任务得到 `failure.code=authentication` 和原始详情。
+- 位置：`src/model-failure.ts`、`src/pi-session.ts` 的模型错误分类、任务摘要与 Run 契约、`src/renderer/features/tasks/TaskDetailDialog.tsx` 的失败恢复区。
+- 原因与修复：保留 SDK 的结构化错误与原始详情，区分认证失效、额度/频率、网络/供应商故障、主动中止和未知原因，不把猜错分类冒充原始证据。失败区按类别显示“重新认证”或“检查模型设置”，所有有失败 Run 文本的类别都提供“载入上次要求”；载入只写入草稿，不自动发送。认证恢复前若任务仍有空闲驻留进程，先退出进程并刷新 `agent-state`，成功后才打开供应商设置；退出失败保留设置关闭并显示行内错误。
+- 额外风险：浏览器动作可能已产生副作用但响应丢失，仍不能按普通模型失败安全重发，已独立登记为 [BUG-0159](#bug-0159)。
+- 修复引用：`src/model-failure.ts`、`src/pi-session.ts`、`src/renderer/features/tasks/TaskDetailDialog.tsx`、`test/model-failure.test.ts`、`test/pi-session.test.ts`、`test/workspace.test.ts`、`test/ui/task-lifecycle.test.tsx`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：确定性测试覆盖五类分类、原始详情脱敏、普通 `UserError` 不误标、失败码进入任务摘要与可见消息。Vitest 最终 **134/134**；真实 Electron 五档 **127/127**，其中 `model-failure-recovery` 同时断言认证卡两个按钮、设置页刷新按钮解锁、退出调用一次、载入草稿且不发送，network 分支同样不自动发送。真实失效凭证任务 `5ffcc2f0-2709-4a22-8a3c-c89438f5a88b` 为 `failed`、`authentication`，原始详情为 `Could not parse your authentication token. Please try signing in again.`，`consoleErrors=[]`；点击载入前后消息 **2→2**、Run **1→1**，未自动发送。重新认证前 `locked=true`、参与者 `idle`，之后 `locked=false`、参与者 `exited`，供应商刷新按钮 `disabled=false`。主代理实际查看 `work/real-model-20261112/1500x960-real-model-failure-detail.png`、`390x610-real-model-failure-detail.png`、`390x610-real-model-reauth.png`，窄屏按钮完整可见，重新认证后供应商页可用。
+- 规范缺口：旧测试只检查错误文案是否存在，没有要求恢复按钮在真实锁状态可用，也没有验证“载入要求”不产生新消息或 Run；已在 [T-018](standards/testing.md#t-018-真实模型验收分层) 补齐。
+- 未覆盖：真实额度耗尽、真实断网/供应商 5xx、运行中主动中止与用户人工验收未执行；这些类别的确定性分类测试不能替代真实供应商证据。
+
+## BUG-0148
+
+### 窄屏任务详情标题只保留两行和悬停提示，键盘与触控无法查看完整标题
+
+- 发现：2026-11-13，UI 可访问性审计；优先级 P3，状态：已关闭（Vitest 与真实 Electron 回归）。
+- 影响：390×610 任务详情中，长标题被 `-webkit-line-clamp: 2` 截断，完整文本只放在 `title` 属性里。鼠标悬停可看到浏览器提示，但键盘聚焦和触控用户没有可靠的展开或读取入口，难以确认当前任务身份。
+- 复现：创建超过两行的任务标题，在 390×610 打开任务详情；`#task-title` 只显示两行，完整文本仅在 `title` 属性，页面没有可聚焦的展开控件或对完整标题的可访问描述。
+- 位置：`src/renderer/styles/prototype-alignment.css` 的 `@media (max-width: 520px) #task-dialog #task-title`；`src/renderer/features/tasks/TaskDetailDialog.tsx` 的 `#task-title`。
+- 原因与修复：窄屏继续以两行标题维持详情层级，同时增加可见的“展开完整标题 / 收起完整标题”披露控件，使用 `aria-expanded`、`aria-controls="task-title-full"` 和可读的完整标题段落；宽屏不显示该控件，不再依赖 `title` 悬停。
+- 修复引用：`src/renderer/features/tasks/TaskDetailDialog.tsx`、`src/renderer/styles/prototype-alignment.css`、`test/ui/task-lifecycle.test.tsx`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：Vitest 用例覆盖 Enter 展开、`aria-expanded`、完整文本和点击收起；真实 Electron `long-title-detail` 在 390×610 断言披露控件可见、键盘展开、完整标题存在、正文高度至少 200px、操作区不溢出，并覆盖指针点击。主代理实际查看 `work/react-workspace-ui/390x610-long-title-detail-collapsed.png` 与 `390x610-long-title-detail.png`，折叠态摘要与按钮清楚，展开态完整标题可读且焦点环可见。
+- 跟进：首版披露只按 `max-width: 830px` 出现，导致短标题在窄屏也显示空披露，600×800 长标题已被截断时入口条件却与文本无关。现改为测量 `scrollHeight > clientHeight + 1`，只有实际截断才渲染控件；`ResizeObserver` 覆盖窗口、标题和详情就绪变化，未截断时自动收起。Vitest 增加“不截断不显示披露”；真实 Electron 在三档窄屏验证短标题无空控件、长标题折叠/展开。
+- 未覆盖：VoiceOver 实听、真实移动设备触控和 Windows。
+
+## BUG-0149
+
+### 窄屏任务导航把 body 当作 opener，关闭后可能不回到可见触发按钮
+
+- 发现：2026-11-13，前端独立终审；优先级 P2，状态：已关闭（Vitest 与真实 Electron 回归）。
+- 影响：窄屏打开任务导航时，如果 `document.activeElement` 是 `body`，`closeTaskRail()` 会先对 `body` 调用 `focus()`，随后因为 `document.activeElement === opener` 而跳过 `#toggle-task-nav` 回退。抽屉关闭后键盘焦点仍停在 `body`，键盘和屏幕阅读器用户看不到当前焦点。
+- 复现：390×610 下让焦点处于 `body`，用 `⌘K` 打开任务导航，再按 Escape 或点击遮罩关闭；检查 `document.activeElement`。现有 `test/ui/app-shell.test.tsx:759` 只覆盖以任务标题为 opener，没有覆盖 `body`。
+- 位置：`src/renderer/app/AppRail.tsx` 的 opener 保存与 `closeTaskRail()` 回焦。
+- 原因与修复：保存 opener 时排除 `body` 和 `documentElement`；关闭后实际 opener 不可用时回退到仍可见的 `#toggle-task-nav`，并用下一帧重试覆盖抽屉退场。
+- 修复引用：`src/renderer/app/AppRail.tsx`、`test/ui/app-shell.test.tsx`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：Vitest 新增 `body` opener 用例；真实 Electron `navigation` 场景在 390×844、390×610 和 600×800 让焦点从 `body` 打开抽屉，按 Escape 后断言焦点回到 `#toggle-task-nav`。完整门禁结果见 [2026-11-13 验证](validation.md#2026-11-13-ui-状态矩阵启动锁与真实模型复验)。
+- 未覆盖：VoiceOver、真实 macOS 中文输入法人工按键与用户验收。
+
+## BUG-0150
+
+### 空任务抽屉打开新建任务时两层模态的 Escape 与焦点归属未定义
+
+- 发现：2026-11-13，前端独立终审；优先级 P3，状态：已关闭（Vitest 与真实 Electron 回归）。
+- 影响：390×610 下任务列表为空时，抽屉内的“新建任务”按钮只执行 `setNewTaskOpen(true)`，没有先关闭抽屉；抽屉的 `role="dialog"`/`aria-modal`、背景隔离与新建任务的 Radix 模态可能同时存在。Escape 可能只关闭一层、同时关闭两层，或把焦点恢复到即将卸载的抽屉按钮。
+- 复现：390×610、任务列表为空，打开任务导航后点击空状态“新建任务”；检查两个模态的活动层、背景 `inert`、Escape 关闭顺序和关闭后的焦点。主路径 `AppRail.tsx:196-201` 明确先关闭抽屉，空状态路径 `AppRail.tsx:244` 没有。
+- 位置：`src/renderer/app/AppRail.tsx` 的空状态“新建任务”入口。
+- 原因与修复：空状态入口改为与主按钮一致，先关闭任务抽屉、记录来源，再打开新建任务；同一时刻只保留一个模态。Vitest 同时覆盖 390px 和 600px，后者还暴露并修复了“关闭弹窗后焦点落到 `body`”的 551–830px 回退缺口。
+- 修复引用：`src/renderer/app/AppRail.tsx`、`test/ui/app-shell.test.tsx`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：Vitest `it.each([390, 600])` 通过；真实 Electron `empty` 场景在 390×844、390×610、600×800 点击空状态入口后断言抽屉关闭、只有一个对话框、关闭后焦点回到 `#toggle-task-nav`。主代理实际查看 `work/react-workspace-ui/600x800-empty.png`，空态布局正常。
+- 未覆盖：VoiceOver、真实触控与用户验收。
+
+## BUG-0151
+
+### 生产 CSP 缺少 Radix Select 精确样式哈希，打开筛选器产生违规
+
+- 发现：2026-11-13，启用生产等价 CSP 负向探针时发现；优先级 P2，状态：已关闭（真实 Electron 回归）。
+- 影响：打开任务状态筛选器时，Radix Select 注入固定 CSS，生产 `style-src` 不允许该内联样式，导致 `securitypolicyviolation`；控件可能缺少预期滚动条隐藏样式，CSP 日志也失去可信度。
+- 复现：在真实 Electron 打开任务导航的状态筛选器，读取 `securitypolicyviolation`；修复前 `style-src` 拦截 Select viewport 样式，样本对应 `sha256-441zG27rExd4/il+NvIqyL8zFx5XmyNQtE381kSkUJk=`。
+- 位置：`src/electron/main.ts` 的 `Content-Security-Policy`。
+- 原因与修复：生产策略只允许了 Radix 滚动锁样式，遗漏 Select viewport 样式。现只增加该固定文本的精确 SHA-256，继续禁止 `unsafe-inline`。
+- 验证：真实 Electron fixture 在每个窗口实际提供该策略；五档共 5 个 CSP 探针均为 `inlineScriptBlocked=true`、`inlineStyleBlocked=true`、`scriptViolationObserved=true`、`styleViolationObserved=true`，清空探针错误后所有场景 `rendererErrors=[]`、`consoleErrors=[]`。完整结果见 [2026-11-13 验证](validation.md#2026-11-13-ui-状态矩阵启动锁与真实模型复验)。
+- 未覆盖：打包后的应用安装包未做本项手工复验。
+
+## BUG-0152
+
+### UI fixture 未实际加载生产 CSP，CSP 门禁可能假绿
+
+- 发现：2026-11-13，测试规范独立审阅跟进；优先级 P2，状态：已关闭（共享生产 CSP 与真实 Electron 回归）。
+- 影响：fixture 之前通过 `loadFile` 加载 renderer，只监听 `securitypolicyviolation`。生产 HTTP 响应中的 CSP 并未生效，因此在测试中新增内联脚本或样式仍会执行，空错误不能证明生产策略可用。
+- 复现：在旧 fixture 注入内联脚本或让 Radix 注入未授权样式；`securitypolicyviolation` 不会产生，测试仍可能通过，而正式应用会拦截。
+- 位置：`test/fixtures/react-workspace-ui.mjs`、`test/react-workspace-ui.test.js`。
+- 原因与修复：fixture 改为从仅监听 `127.0.0.1` 的本地 HTTP server 加载；生产入口与 fixture 共同导入 `src/electron/csp.mjs`，不再各存一份字符串。bootstrap 加入故意违规的内联脚本和 `<style>`，每个窗口先证明二者都未执行且收到对应违规，再清空探针错误运行场景。manifest 记录策略 SHA-256、探针数与四个布尔结果。
+- 验证：`test/csp.test.ts` 从 Radix Select 实际依赖源码复算固定 CSS 哈希，并禁止 `unsafe-inline`/`unsafe-eval`；五档运行 `securityPolicy.probes=5`、`inlineScriptBlocked=true`、`inlineStyleBlocked=true`、`scriptViolationObserved=true`、`styleViolationObserved=true`。自动测试核对策略哈希、场景截图集合与 manifest 完全相等，并读取 PNG IHDR 校验实际尺寸。最终完整套件 Vitest **127/127**、Node/Electron/Chromium **282/282**。
+- 未覆盖：滚动锁动态样式的跨平台哈希问题另列 [BUG-0153](#bug-0153)；Windows/Linux 未运行。
+
+## BUG-0153
+
+### 滚动锁精确哈希只覆盖零宽滚动条，经典滚动条会产生 CSP 违规
+
+- 发现：2026-11-13，测试证据独立复审与 `react-remove-scroll-bar` 源码核对；优先级 P2，状态：已关闭（nonce 生产链与真实 Electron 回归）。
+- 影响：Radix 对话框使用的 `react-remove-scroll-bar` 会把测量到的滚动条宽度写进内联 CSS。当前 `scrollLock` 哈希 `sha256-nzTgYzXYDNe6BAHiiI7NNlfK8n/auuOAhh2t92YvuXo=` 只对应 gap=0 的文本，即 macOS 覆盖式滚动条；Windows/Linux 经典滚动条 gap 通常非零，样式会被 `style-src` 拦截并产生 `securitypolicyviolation`，滚动条补偿也会失效。
+- 复现依据：`react-remove-scroll-bar` 的 `getGapWidth()` 使用 `innerWidth - documentElement.clientWidth` 计算 gap，`getStyles()` 把 gap 写入多个 CSS 数值和 `--removed-body-scroll-bar-size`。对 gap=0 生成的文本哈希与当前常量一致；任一非零 gap 都会生成不同文本和不同哈希。本轮没有 Windows/Linux 运行环境，未把源码推导写成平台实测通过。
+- 位置：`src/electron/csp.mjs`、`src/electron/main.ts`、`src/electron/preload.ts`、`src/renderer/main.tsx`、`src/renderer/components/ui/select.tsx`。
+- 原因与修复：问题不是某一条滚动锁文本，而是用固定哈希约束会随运行环境变化的供应商样式。现每次启动生成 UUID nonce，主进程把它写入生产 `style-src`，通过 `additionalArguments` 交给正式 preload，再由 renderer 的 `get-nonce` 传给 Radix/滚动锁，Select viewport 也显式使用同一 nonce；继续禁止 `unsafe-inline`。manifest 的 `policySha256` 因此随 nonce 变化，只作为本次运行证据，不作为稳定代码指纹。
+- 验证：正式 Electron/preload 测试断言 `window.goallead.cspNonce` 为 UUID；带该 nonce 的注入样式实际生效；打开新建任务后 Radix 滚动锁 `<style>` 带同一 nonce、`body.overflow=hidden`，全过程 `consoleErrors=[]`。真实 Electron UI 五档 **127/127**，窗口探针 `inlineScriptBlocked=true`、`inlineStyleBlocked=true`、`nonceStyleApplied=true`、两类违规均观测到；完整门禁见 [本轮验证](validation.md#2026-11-13-取消竞态恢复门禁与-csp-nonce-收口)。
+- 规范缺口：旧规则把跨平台动态样式当成固定文本校验，导致 macOS 全绿、经典滚动条平台错误。现要求动态内联样式必须走每页 nonce，不从页面数据或可预测固定值生成。
+- 未覆盖：Windows/Linux 真实 Electron、经典滚动条、缩放比例和嵌套模态。
+
+## BUG-0154
+
+### 设置变更期间创建按钮被禁用，但没有可见原因
+
+- 发现：2026-11-13，UI 独立复审；优先级 P3，状态：已关闭（Vitest 回归）。
+- 影响：`configurationLocked=true` 且设置正在保存/认证时，模型、Thinking 和提交按钮都被禁用，原状态条只解释 workspace 忙碌，键盘和读屏用户看不到为什么不能创建。
+- 位置：`src/renderer/features/tasks/NewTaskDialog.tsx`。
+- 原因与修复：状态区改为按 workspace 忙碌、列表未就绪、模型加载中、模型配置未就绪、设置变更中依次给出可见原因，并把 `#new-task-busy` 关联到提交按钮及被禁用的选择器。
+- 验证：`test/ui/app-shell.test.tsx` 先以 RED 证明只显示 workspace 文案，再以 GREEN 断言“模型设置正在保存或认证中”和 `aria-describedby`；完整 Vitest **127/127**。
+- 未覆盖：VoiceOver 实听与用户人工验收。
+
+## BUG-0155
+
+### “最新成果”错误展示最后一条过程消息，而不是成功 Run 的结果
+
+- 发现：2026-11-13，任务详情数据源审计；优先级 P2，状态：已关闭（Vitest 与真实 Electron 回归）。
+- 影响：任务详情的“最新成果”标题下实际取最后一条助手消息。Agent 可以发送“正在查看页面”等过程性回复，页面却把它当作可确认成果；真正的 Run `result` 被隐藏，用户难以判断任务交付了什么。
+- 复现：让最新成功 Run 的 `result` 为“已确认整理结论”，随后再产生一条助手文字“最新过程回复”。旧页面的 `#task-result` 显示后者；旧回归只准备一个同值消息，因此未暴露字段源错误。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx` 的成果数据选择与 `#task-result`。
+- 原因与修复：成果区复用了“最后一条助手消息”，没有使用 TaskDetail 的 Run 契约。现只选择最新 `succeeded` 且带 `result` 的 Run，展示该结果、参与者和 Run 完成时间；过程消息只保留“查看最新 Agent 回复”入口。
+- 修复引用：`src/renderer/features/tasks/TaskDetailDialog.tsx`、`test/ui/task-lifecycle.test.tsx`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：Vitest 先让 Run 结果和最后消息取不同值，断言页面只显示 Run 结果；真实 Electron `detail-read-retry` 同步断言成果文案并拒绝过程句。主代理实际查看 `work/react-workspace-ui/1024x720-long-title-detail.png`，成果区显示“三家产品的核心功能与公开定价已整理。”
+- 规范缺口：有语义标题的数据区没有要求写明字段来源，测试候选值相同，导致错误数据源也能全绿。
+- 未覆盖：真实模型所有可能的过程回复形态；其他成果字段的视觉层级未单独做人工验收。
+
+## BUG-0156
+
+### 自由输入待办把问题原文重复用作输入框占位符
+
+- 发现：2026-11-13，窄屏人工待办视觉审计；优先级 P3，状态：已关闭（Vitest 与真实 Electron 回归）。
+- 影响：`kind="input"` 的待办已在正文展示完整问题，输入框占位符又重复同一句“公开资料范围？”。重复文案挤占输入区，且降低用户对“这里应填写回答”的理解。
+- 复现：打开自由输入待办；问题正文与 textarea placeholder 完全相同。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx` 的 `AnswerField`。
+- 原因与修复：`input` 类型把 `request.prompt` 赋给 placeholder。现回退为稳定的行动提示“填写你的回答，也可以说明尚未确定”，问题原文只展示一次。
+- 修复引用：`src/renderer/features/tasks/TaskDetailDialog.tsx`、`test/ui/task-lifecycle.test.tsx`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：Vitest 断言 placeholder 为行动提示且不是问题原文；真实 Electron `narrow-pending-detail` 在 390×610 断言同一值。主代理实际查看 `work/react-workspace-ui/390x610-narrow-pending-detail.png`。
+- 未覆盖：VoiceOver 实听和真实中文输入法人工操作。
+
+## BUG-0157
+
+### 后台模型刷新期间供应商操作看似可用，点击后才失败
+
+- 发现：2026-11-13，设置页状态矩阵审计；优先级 P2，状态：已关闭（Vitest 与真实 Electron 回归）。
+- 影响：应用启动后后台自动检查模型配置时，刷新状态以及供应商连接/断开按钮仍按可操作外观出现；用户点击后才收到忙碌/409，误以为是操作失败或网络问题。
+- 复现：令 `configurationLocked=true`、`backgroundRefresh=true` 并打开模型供应商页；旧按钮只受 `locked` 控制，仍可点击。
+- 位置：`src/renderer/features/settings/SettingsDialog.tsx` 的供应商目录操作与帮助文案。
+- 原因与修复：手动刷新和供应商修改统一使用 `locked || configurationLocked` 的 `settingsBusy`；后台刷新、配置锁和任务忙碌分别给出可见原因，刷新按钮关联帮助图标。
+- 修复引用：`src/renderer/features/settings/SettingsDialog.tsx`、`test/ui/settings-regressions.test.tsx`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：Vitest 覆盖后台刷新期间刷新与断开按钮禁用、帮助文案说明原因；真实 Electron `settings` 在五档切换到该状态并断言按钮禁用，另截取 `settings-provider-refreshing` 目标态。
+- 未覆盖：后台刷新超过四小时缓存边界时的真实供应商人工验收。
+
+## BUG-0158
+
+### 禁用的文本按钮仍保留强调色，视觉上像可点击
+
+- 发现：2026-11-13，后台刷新目标态截图与图像识别复核；优先级 P3，状态：已关闭（真实 Electron 计算样式与图像复核）。
+- 影响：“刷新状态”已设置 `disabled`，但通用 `.text-button` 仍输出紫色强调文字，只靠半透明弱化；同屏供应商按钮明显变灰，用户仍会先尝试点击刷新。
+- 复现：390×610 打开模型供应商页，令后台刷新进行中；检查 `#provider-refresh` 的 `disabled=true`，截图文字仍为紫色。
+- 位置：`src/renderer/styles/base.css` 的共享 `.text-button` 禁用态。
+- 原因与修复：共享文本按钮没有显式禁用色，仅继承全局 `opacity:.5`。现统一使用 `--muted` 且不再叠加透明度，保留可读性并明确不可用。
+- 修复引用：`src/renderer/styles/base.css`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：真实 Electron 在 1500×960 和 390×610 断言禁用文字色等于 `--muted`、透明度为 `1`，并生成 `settings-provider-refreshing` 截图；主代理与图像识别模型复核 390×610，刷新按钮已改为灰色。两档 fixture **49/49**，全量真实 Electron **122/122**。
+- 规范缺口：旧测试只断言 `disabled` 属性，不核对禁用态计算样式与目标状态截图，因此“属性正确、外观仍像可点”不会失败。
+- 未覆盖：高对比度模式、Windows 系统主题和用户人工验收。
+
+## BUG-0159
+
+### 浏览器动作可能已产生副作用但模型响应丢失时，仍允许按普通失败重发
+
+- 发现：2026-11-13，后端/真实模型生命周期独立审阅；优先级 P1，状态：已关闭（自动技术验证与真实 Electron 合成 fixture，未提交）。
+- 影响：模型已经调用 `browser_exec`，页面可能完成提交、购买、删除或其他不可逆动作，但随后模型响应超时或丢失。旧恢复区只显示普通模型失败并允许“载入上次要求”，用户可能把原要求再次发送，导致重复提交，而不是先核对浏览器结果。
+- 复现：确定性测试构造失败 Run，包含 `browser` 的 `started` 与 `finished(completed)` 事件，再让任务进入失败；旧实现只显示模型失败文本，`sendTaskMessage` 仍可创建新 Run。现在同一路径被宿主拒绝，UI 显示“动作结果待核对”，并要求先查看工作记录与截图。
+- 位置：`src/browser-outcome.ts`、`src/workspace-contract.ts`、`src/workspace-store.ts`、`src/agent-store.ts`、`src/workbench.ts`、`src/electron/{contract,ipc-actions,ipc-channels,preload}.ts`、`src/renderer/features/tasks/{TaskDetailDialog,TaskSpaceConversation}.tsx`。
+- 原因与修复：新增共享判定：失败 Run 中任一浏览器 `finished` 且结果不是 `unavailable`，或存在没有对应 `finished` 的 `started`，即视为结果未知。任务 JSON 新增 `browserOutcomeReviewedRunId`（旧数据默认 `null`），核对接口只在该 Run 仍待核对时持久化其 ID；`sendTaskMessage` 在真正创建 Run 前用完整 Run 事件检查，未核对返回 409。UI 的详情和内联对话读取持久状态，未核对时隐藏“载入上次要求”、禁用普通发送并显示“查看工作记录 / 我已核对页面与截图”；核对保存失败保留阻塞和行内错误，重试成功后才解锁。“查看工作记录”会切到证据页并滚动到完整记录，不自动跳页或自动发送。`reviewBrowserOutcome` 通过 `eventsForRun()` 查询完整 Run，避免详情历史 500 条截断导致无法核对。
+- 修复引用：`src/browser-outcome.ts`、`src/workspace-contract.ts`、`src/workspace-store.ts`、`src/agent-store.ts`、`src/workbench.ts`、Electron 契约/IPC/preload、`src/renderer/features/tasks/TaskDetailDialog.tsx`、`TaskSpaceConversation.tsx`、`test/workspace.test.ts`、`test/workspace-store.test.ts`、`test/ui/task-lifecycle.test.tsx`、`test/fixtures/react-workspace-ui.mjs`。工作区修改，未提交。
+- 验证：聚焦 `test/workspace.test.ts` **27/27**；长 Run 回归在浏览器事件后追加 501 条事件，证明核对查询不受详情历史窗口截断；新增回归覆盖失败 Run 同时有待办和方案时，介入、待办回答与方案确认在核对前均被宿主拒绝。`test/ui/task-lifecycle.test.tsx` 覆盖核对保存失败仍阻塞、重试成功后解锁、载入草稿不发送；完整 `npm test` 退出 0，Vitest **139/139**、Node/Electron/Chromium **299/299**，真实 Electron 五档 **127/127**。主代理实际查看 `work/react-workspace-ui/1500x960-model-failure-browser-outcome.png`、`390x610-model-failure-browser-outcome.png`、`390x610-model-failure-browser-record.png`、`390x610-model-failure-browser-screenshot.png`：恢复卡、完整记录和静态截图在最小窗口均可见。后续复审发现的 UI 截断死锁另记于 [BUG-0161](#bug-0161)。
+- 规范缺口：旧测试只覆盖普通模型失败与“载入上次要求”，没有把浏览器事件、Run 失败、宿主拒绝和核对持久化串成一条回归；也没有覆盖核对保存失败与详情历史截断。现已补入 [T-018](standards/testing.md#t-018-真实模型验收分层) 与 [I-002](standards/interaction.md#i-002-提交与未知结果)。
+- 未覆盖：真实不可逆网页操作、真实模型与进程崩溃/网络分区组合、独立审阅与用户人工验收未执行；当前真实 Electron 使用合成 IPC fixture，不能据此声称任意外部网站上的重复副作用已消除。
+
+## BUG-0160
+
+### 发送自动核对未结束时仍可手动核对，并提前显示“发送结果未确认”
+
+- 发现：2026-11-13，干净上下文静态审阅当前 `sourceTestSha256=65c9fed7…`；优先级 P2，状态：已关闭（Vitest 回归）。
+- 影响：`sendTaskMessage` 已返回、自动 `getTaskSubmission` 仍 pending 时，详情 Composer 同时显示“发送中…”、“发送结果未确认”和可点击的“核对发送结果”。用户可启动第二次核对；若两条查询都返回 `applied`，一方清除事务后另一方 `clearSend` 失败，任务已提交却出现“本地事务无法清除”的错误，结果状态也可能被后完成查询覆盖。
+- 复现：让 `sendTaskMessage` resolve、首次自动 `getTaskSubmission` 保持 pending；此时详情页已有本地事务且 `sending=true`，核对按钮只按 `checkingSend` 禁用，因此仍可点击。内联 `TaskSpaceConversation` 已同时检查 `sending`，详情实现不一致。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx` 的 `sendHint`、`checkUncertainSend()` 与 Composer 核对按钮。
+- 原因与修复：详情只把事务是否存在当作“未确认”，没有把自动结算中的本地 `sending` 纳入门禁。现发送中优先显示“正在发送，等待任务记录确认”，隐藏手动核对按钮，并在 `checkUncertainSend()` 内再次拒绝 `sending`；仍按本地 `sending` 判断，不按持久化事务的 `phase`，因此重开后恢复的 `phase=sending` 事务仍可人工核对。
+- 修复引用：`src/renderer/features/tasks/TaskDetailDialog.tsx`、`test/ui/task-lifecycle.test.tsx`。
+- 验证：新增回归先 RED，固定自动核对 pending 时错误出现“结果未确认”和核对按钮；修复后 GREEN，断言只显示“正在发送，等待任务记录确认”，核对按钮不存在，释放为 `applied` 后证据查询仅调用一次。`task-lifecycle` **45/45**，完整 Vitest **134/134**，`npm run check` 通过。
+- 规范缺口：旧用例只覆盖自动核对失败或完成后的人工核对，没有覆盖“发送 Promise 已返回但自动结算仍 pending”的时间窗，也没有断言同一事务只能有一个核对入口。
+- 未覆盖：真实 IPC 延迟窗口、重启恢复的 `phase=sending` 人工核对与用户验收。
+
+## BUG-0161
+
+### 详情历史截断使浏览器结果未知时 UI 无法显示核对入口
+
+- 发现：2026-11-13，BUG-0159 残余数据链静态审计；优先级 P1，状态：已关闭（宿主派生字段、Vitest 与真实 Electron 合成 fixture，未提交）。
+- 影响：失败 Run 的浏览器 `started` / `finished` / 截图事件超过详情最近 500 条窗口后，宿主仍判定“动作结果待核对”并拒绝发送、介入、待办回答和方案确认，但 UI 只从 `detail.events` 自行推断，看不到旧浏览器事件，因此不显示“动作结果待核对”“我已核对页面与截图”和“查看工作记录”。“载入上次要求”也不出现，用户无法从界面解锁，任务进入可见死锁。
+- 复现：在同一失败 Run 中先写入浏览器 `started`、`finished(completed)` 与截图，再追加 501 条状态事件；升级前，宿主发送返回“浏览器动作结果待核对”，而详情事件窗口已没有浏览器事件，UI 不出现核对入口。新增 UI 回归以“宿主摘要待核对为真、详情仅有状态事件”稳定复现 RED。
+- 位置：`src/workspace-view.ts` 的任务摘要与详情组装、`src/workspace-contract.ts` 的任务摘要契约、`src/workbench.ts` 的宿主门禁与核对接口、`src/renderer/features/tasks/TaskDetailDialog.tsx`、`TaskSpaceConversation.tsx`。
+- 原因与修复：浏览器结果是否未知由宿主查询完整 Run 事件后写入 `TaskSummary.browserOutcomeUncertain`，门禁和界面不再各自读取不同窗口的数据。详情在待核对时用完整 Run 事件补齐并按其数据库 ID 排序，使旧 `started` / `finished` 和截图可进入“完整工作记录”；UI 只使用宿主摘要与本机已保存的 `browserOutcomeReviewedRunId` 决定是否阻塞，不再从截断事件推断。
+- 修复引用：`src/browser-outcome.ts`、`src/workspace-contract.ts`、`src/workspace-view.ts`、`src/workbench.ts`、`src/renderer/features/tasks/TaskDetailDialog.tsx`、`TaskSpaceConversation.tsx`、`test/workspace.test.ts`、`test/ui/task-lifecycle.test.tsx`、`test/ui/data.ts`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：先补 UI RED，宿主摘要为待核对但详情窗口没有浏览器事件时，旧实现找不到核对文案与按钮；修复后 `task-lifecycle` **49/49**。宿主长 Run 回归同时断言 `browserOutcomeUncertain=true`，且详情仍含旧 `started`、`finished(completed)` 与 `page.png` 截图。完整 `npm test` 退出 0，Vitest **139/139**、Node/Electron/Chromium **299/299**，真实 Electron 五档 **127/127**，`consoleErrors` / `rendererErrors` 均为空。主代理实际查看 `1500x960-model-failure-browser-outcome.png`、`390x610-model-failure-browser-outcome.png`、`390x610-model-failure-browser-record.png`，恢复卡、完整记录与截图入口在最小窗口可见。
+- 规范缺口：旧回归只证明宿主核对接口查询完整 Run，没有证明界面读的是同一判定，也没有断言“详情历史截断后仍能看到待核对入口和完整证据”。已在 [T-018](standards/testing.md#t-018-真实模型验收分层) 与 [I-002](standards/interaction.md#i-002-提交与未知结果) 补为硬要求。
+- 未覆盖：真实模型生成超过 500 条事件的长 Run、真实不可逆网页副作用、独立审阅与用户人工验收未执行；当前真实 Electron 仍使用合成 IPC fixture。
+
+## BUG-0162
+
+### 失败、取消或中断的浏览器 Run 在缺少 `failure` 元数据时绕过核对门禁
+
+- 发现：2026-11-13，浏览器结果门禁残余审计；优先级 P1，状态：已关闭（宿主判定、Vitest 与真实 Electron 合成 fixture，未提交）。
+- 影响：Run 已进入 `failed`、`cancelled` 或 `interrupted`，但 `failure=null` 时，旧判定不要求核对。用户可再次发送、介入、回答待办或确认方案，可能重复已经发生的提交、删除等不可逆浏览器动作。
+- 复现：分别构造 `failed(failure=null)` 且浏览器 `finished(completed)`、`cancelled` 且浏览器 `started/finished(completed)`、`interrupted` 且只有 `started` 的场景；升级前摘要为“不待核对”并允许创建新 Run，升级后三种场景均返回“浏览器动作结果待核对”。
+- 位置：`src/browser-outcome.ts`、`src/workspace-view.ts`、`src/workbench.ts`、`src/renderer/features/tasks/TaskDetailDialog.tsx`、`TaskSpaceConversation.tsx`。
+- 原因与修复：共享判定改为按 Run 终态而不是 `failure` 元数据决定是否检查浏览器事件：`failed`、`cancelled`、`interrupted` 均适用；`succeeded` 直接放行；没有浏览器事件或浏览器明确 `unavailable` 不阻塞；存在没有 `finished` 的 `started`，或 `finished` 结果不是 `unavailable` 时要求核对。界面恢复卡在 `failure=null` 时也能显示；核对后标签改为“浏览器结果已核对”，不再继续显示“待核对”。
+- 修复引用：`src/browser-outcome.ts`、`src/workspace-view.ts`、`src/workbench.ts`、`src/renderer/features/tasks/TaskDetailDialog.tsx`、`TaskSpaceConversation.tsx`、`test/workspace.test.ts`、`test/electron-ipc.test.ts`、`test/ui/task-lifecycle.test.tsx`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：新增“未成功结束一律核对”与“成功/无浏览器事件/浏览器不可用不阻塞”两组回归。聚焦 `test/workspace.test.ts` **29/29**；`test/electron-ipc.test.ts` 在暂停和取消后分别断言核对前介入/发送返回 409、核对后可继续；完整门禁结果见本轮验证记录。
+- 规范缺口：旧回归只覆盖 `failed` 且带网络失败元数据的路径，没有覆盖无 `failure`、`cancelled`、`interrupted`、`succeeded` 和非浏览器 Run。已在 [T-018](standards/testing.md#t-018-真实模型验收分层) 补终态矩阵与非阻塞条件。
+- 未覆盖：真实模型主动取消后的浏览器结果、真实不可逆副作用、独立审阅与用户人工验收。
+
+## BUG-0163
+
+### 内联恢复卡“查看工作记录”回到任务详情默认页
+
+- 发现：2026-11-13，浏览器结果核对入口路径审计；优先级 P2，状态：已关闭（Vitest 与真实 Electron 合成 fixture，未提交）。
+- 影响：在 Task Space 内联恢复卡点击“查看工作记录”后，任务详情打开在“当前状态”，用户还要手动寻找证据标签；在窄屏上更容易错过浏览器动作记录和截图。
+- 复现：内联恢复卡出现后点击“查看工作记录”；升级前任务详情 `data-pane` 为 `overview`，升级后直接为 `evidence` 且“完整工作记录”标签选中。
+- 位置：`src/renderer/stores/shell.ts`、`src/renderer/pages/TaskSpacePage.tsx`、`src/renderer/features/tasks/TaskDetailDialog.tsx`。
+- 原因与修复：打开任务详情的 action 只携带任务身份，没有携带目标 pane。`TaskPane` 进入 shell store，`openTask(id, origin, pane)` 传递目标页；内联入口固定传 `evidence`，详情在任务打开时应用该值。
+- 修复引用：`src/renderer/stores/shell.ts`、`src/renderer/pages/TaskSpacePage.tsx`、`src/renderer/features/tasks/TaskDetailDialog.tsx`、`test/ui/task-lifecycle.test.tsx`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：Vitest 断言内联入口打开详情后 `data-pane=evidence` 且“完整工作记录”选中；真实 Electron 在 `model-failure-recovery` 场景先点击内联“查看工作记录”，再断言证据页与完整记录，并在 390×610 采集 `390x610-model-failure-inline-outcome.png`、`390x610-model-failure-inline-record.png`。
+- 规范缺口：旧用例只从详情内的恢复卡进入证据页，没有覆盖内联恢复卡；入口测试只断言按钮存在，没有断言打开后的目标 pane。
+- 未覆盖：真实模型生成的待核对状态、独立审阅与用户人工验收。
+
+## BUG-0164
+
+### 暂停后浏览器结果待核对时，介入表单仍可提交
+
+- 发现：2026-11-13，BUG-0162 门禁联调；优先级 P2，状态：已关闭（Vitest 回归，未提交）。
+- 影响：暂停或取消后，详情仍显示“调整并继续”并允许填写、提交介入；提交后才被宿主以 409 拒绝。用户会误以为可以绕过核对，且不清楚应先查看工作记录。
+- 复现：暂停任务并构造 `browserOutcomeUncertain=true`、未核对的最新 Run；点击“调整并继续”，输入内容后“发送并继续”仍可点击，点击后 `interveneTask` 返回“浏览器动作结果待核对”。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx`。
+- 原因与修复：界面只对普通发送计算 `browserUncertainBlocked`，暂停按钮和介入提交没有使用同一结论。现新增 `interventionBlocked`：核对前禁用“发送并继续”并显示原因；已暂停状态的标题优先显示“动作结果待核对”，不再先写“可调整并继续”；核对成功后恢复“浏览器结果已核对”与可提交状态，草稿保留。
+- 修复引用：`src/renderer/features/tasks/TaskDetailDialog.tsx`、`test/ui/task-lifecycle.test.tsx`。
+- 验证：新增 Vitest 覆盖核对前介入提交禁用、核对后草稿保留且提交可用；`task-lifecycle` **52/52**。
+- 规范缺口：旧规则只要求宿主拒绝介入，没有要求界面入口与宿主门禁同步；只验证宿主 409 会漏掉“表单看似可用”的体验缺陷。已在 [T-018](standards/testing.md#t-018-真实模型验收分层) 与 [I-002](standards/interaction.md#i-002-提交与未知结果) 补为硬要求。
+- 未覆盖：真实模型暂停后产生待核对结果、独立审阅与用户人工验收。
+
+## BUG-0165
+
+### 取消竞态会丢弃已完成的浏览器事件，导致待核对证据缺失
+
+- 发现：2026-11-13，安全/宿主与 UI/测试规范两路独立复审；优先级 P1，状态：已关闭（宿主判定与 Vitest 回归）。
+- 影响：用户暂停或取消任务时，浏览器执行可能刚好完成。旧事件过滤只保留严格标记为 `finished(cancelled)` 的终止事件，却丢弃同时到达的 `finished(completed)`、截图或尚未配对的 `started`；任务随后可能被当成“没有浏览器证据”而允许再次发送，重复已经发生的提交或删除。
+- 复现：受控 Runtime 在 abort 回调中依次发出 `started` 与 `finished(completed)`。修复前 `browserEvents=[]`；修复后两个事件和截图均保留，`browserOutcomeUncertain=true`，核对前普通发送返回 409。
+- 位置：`src/workbench.ts` 的取消后事件过滤与记录分支。
+- 原因与修复：过滤条件只把 cancellation 终态视为例外，没有覆盖取消与完成之间的真实竞态。现取消后仍保存所有带 `browser` 的事件，只丢弃迟到的普通消息/状态；仅当未取消或浏览器事件已进入 `finished` 时记录用户可见动作，避免迟到状态污染任务记录。
+- 修复引用：`src/workbench.ts`、`test/workspace.test.ts`。
+- 验证：新增“取消瞬间到达的浏览器完成事件仍进入待核对证据”；`test/workspace.test.ts` **30/30**，完整 `npm test` 中 Vitest **144/144**、Node/Electron/Chromium **302/302**，`npm run check` 与 `git diff --check` 通过。
+- 规范缺口：旧取消回归只覆盖明确返回 `finished(cancelled)` 的路径，没有覆盖“取消信号已发出、完成事件仍在路上”的时序。取消验收必须证明终止浏览器事件不会因状态竞争被静默丢弃。
+- 未覆盖：真实 Browser Worker 在进程退出/网络中断边界上的微秒级竞态、Windows/Linux 与用户人工验收。
+
+## BUG-0166
+
+### 浏览器结果待核对时，待办回答、方案确认与持久化介入重试仍可提交
+
+- 发现：2026-11-13，安全/宿主与 UI/测试规范两路独立复审；优先级 P2，状态：已关闭（Vitest 回归）。
+- 影响：宿主已拒绝普通发送和新的介入，但待办回答、方案确认以及 `not-applied` 持久化介入的“使用原标识重试”仍显示可用；用户提交后才收到 409，误以为核对门禁存在缺口。
+- 复现：构造 `browserOutcomeUncertain=true` 且未核对的最新 Run，同时存在待办、方案和可重试介入；三处操作按钮保持可用，点击会调用对应 API。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx` 的 `PendingForms`、`interventionBlocked` 与持久化介入重试。
+- 原因与修复：界面只把待核对状态传给普通发送和初始介入，没有统一传给所有恢复写入口。现待核对时禁用回答、拒绝方案、确认方案和“使用原标识重试”，显示“先查看工作记录与截图，确认后才能提交”；核对成功后恢复原有草稿与按钮。
+- 修复引用：`src/renderer/features/tasks/TaskDetailDialog.tsx`、`test/ui/task-lifecycle.test.tsx`。
+- 验证：新增两组 Vitest，断言核对前回答/方案/重试均禁用且 API 未调用，核对后恢复可用；`task-lifecycle` **54/54**，完整 Vitest **144/144**。
+- 规范缺口：旧规则只验证“宿主会拒绝”，没有枚举同一门禁在界面上的全部恢复写入口；恢复表单必须与普通发送共享同一阻塞结论。
+- 未覆盖：真实模型生成待办后的核对保存失败、VoiceOver 与用户人工验收。
+
+## BUG-0167
+
+### 从内联恢复卡进入证据页后，关闭详情未回到实际 opener
+
+- 发现：2026-11-13，UI/测试规范独立复审；优先级 P3，状态：已关闭（真实 Electron 回归）。
+- 影响：窄屏下从“查看工作记录”进入任务详情证据页，关闭后焦点可能落到 `body` 或错误入口；键盘用户需要重新寻找原恢复卡。
+- 复现：打开内联恢复卡并点击“查看工作记录”，关闭详情后读取 `document.activeElement`；旧路径没有把点击元素作为详情 opener 传给共享 Dialog。
+- 位置：`src/renderer/features/tasks/TaskDetailDialog.tsx` 的 `ModelFailureRecovery.onInspect`、`src/renderer/pages/TaskSpacePage.tsx` 的 `openTask` 调用。
+- 原因与修复：入口只传任务 ID 与目标 pane，没有把实际点击元素传递给详情。现 `onInspect(event.currentTarget)` 接收 opener，`openTask(task.id, opener, 'evidence')` 交给共享 Dialog 在关闭时恢复。
+- 修复引用：`src/renderer/features/tasks/TaskDetailDialog.tsx`、`src/renderer/pages/TaskSpacePage.tsx`、`test/fixtures/react-workspace-ui.mjs`。
+- 验证：真实 Electron `model-failure-recovery` 在关闭详情后断言焦点回到内联恢复卡内的“查看工作记录”；完整 UI 五档 **127/127**，`consoleErrors`/`rendererErrors` 为空。
+- 规范缺口：旧测试只断言详情打开到证据页，没有验证关闭链回到实际 opener；“打开状态正确”不能替代完整往返。
+- 未覆盖：VoiceOver 实听、真实模型待核对场景与用户人工验收。
+
+## BUG-0168
+
+### 开发模式页面没有与生产等价的 CSP，开发反馈无法暴露 CSP 回归
+
+- 发现：2026-11-13，开发模式与生产 CSP 等价性审计；优先级 P2，状态：已关闭（开发 CSP 负向实测与完整回归）。
+- 影响：生产页面由自定义 `goallead://` 响应设置严格 CSP，但 `npm run dev` 的 `ELECTRON_RENDERER_URL` 页面没有等价策略。开发页面中的内联脚本或样式可以执行，开发者的目视检查与真实 Electron fixture 之外的反馈会漏掉 CSP 回归，形成“开发看起来正常、正式构建才失败”的假绿。
+- 复现：源码审查确认开发窗口直接加载 Vite HTTP 页面，未注册 `onHeadersReceived`，也没有把 Vite nonce 交给正式 preload；修复后在开发页面注入无 nonce `<style>` 与 `<script>`，二者均未生效。
+- 位置：`electron.vite.config.ts`、`src/electron/main.ts`、`src/electron/preload.ts`、`src/electron/csp.mjs`。
+- 原因与修复：CSP 只绑定在生产自定义协议响应上，开发来源绕过了它。现开发模式生成一个 UUID nonce，Vite 注入页面 `cspNonce`，主进程通过 `additionalArguments` 传给正式 preload，并在精确匹配的本机 Vite origin 上注入开发 CSP；只允许 `localhost`、`127.0.0.1`、`[::1]` 的普通 HTTP，拒绝远程、HTTPS 和带凭据来源。生产构建不生成开发 nonce，生产策略仍为严格 `script-src 'self'` 与 `style-src 'self' 'nonce-…'`。
+- 修复引用：`electron.vite.config.ts`、`src/electron/main.ts`、`src/electron/preload.ts`、`src/electron/csp.mjs`、`src/electron/csp.d.mts`、`test/csp.test.ts`、`test/electron-profile.test.ts`。
+- 验证：`test/csp.test.ts` **4/4**、`test/electron-profile.test.ts` **9/9**；完整 `npm test` 退出 0，Vitest **144/144**、Node/Electron/Chromium **304/304**。真实开发 Electron 中，Vite meta、3 个 Vite script 与正式 preload 的 nonce 完全一致；带 nonce 的动态样式实际生效；无 nonce 样式未应用、无 nonce 脚本未执行，并分别收到 `style-src-elem` 与 `script-src-elem` 违规事件，未出现非预期 console 错误。开发进程已停止，未打印凭证。
+- 规范缺口：旧规范只要求生产构建与真实 Electron fixture 验证 CSP，把开发模式明确列为无等价 CSP 的边界；开发模式因此无法提供与生产同构的安全反馈。已在 [T-017](standards/testing.md#t-017-ui-状态矩阵) 补充开发 CSP 的正向与负向要求。
+- 未覆盖：Windows/Linux 开发服务器、非本机开发代理、用户人工验收与独立复审。
+
+## BUG-0169
+
+### 窄屏任务导航切页后焦点留在已隐藏的侧栏
+
+- 发现：2026-11-14，提交前三路独立复审中的 UI/交互路；优先级 P3，状态：已关闭（Vitest 回归）。
+- 影响：390px 等窄屏打开任务导航后，点击品牌入口或“用量”会关闭抽屉并切换页面，但焦点可能仍停在抽屉内的按钮；键盘用户继续 Tab 时从不可见位置开始，难以判断当前位置。
+- 复现：390px 打开任务导航，选择“CodeLead 当前任务空间”或“用量”；抽屉关闭并切页后读取 `document.activeElement`，修复前焦点仍在侧栏按钮内。
+- 位置：`src/renderer/app/AppRail.tsx` 的品牌入口与“用量”按钮。
+- 原因与修复：两处直接调用 `setPage()`，没有沿抽屉关闭路径把焦点恢复到可见触发入口。现统一经 `navigatePage()`：窄屏抽屉打开时先 `closeTaskRail()`，由既有回焦逻辑落到 `#toggle-task-nav`，再切页。
+- 修复引用：`src/renderer/app/AppRail.tsx`、`test/ui/app-shell.test.tsx`。
+- 验证：新增 390px `it.each` 覆盖两个入口，先观察到焦点仍在隐藏搜索框的 RED，修复后 **2/2** 通过；CSP 聚焦回归 **13/13** 同行通过。
+- 规范缺口：旧用例覆盖了 Escape、设置和新建任务关闭后的回焦，却没有枚举“在抽屉内执行页面跳转”这一关闭路径；焦点恢复必须覆盖所有使控件消失的动作，而不只是显式关闭。
+- 未覆盖：真实 Electron 同场景、VoiceOver 与用户人工验收。
+
+## BUG-0170
+
+### 生产 CSP 的 `connect-src` 缺少闭合引号
+
+- 发现：2026-11-14，提交前三路独立复审中的安全/宿主/CSP 路；优先级 P3，状态：已关闭（CSP 精确断言）。
+- 影响：生产策略生成 `connect-src 'none`，字符串未闭合，浏览器会把该指令按无效源表达式处理；预期的“完全禁止连接”实际回退到 `default-src 'self'`，同时可能产生策略解析错误。
+- 复现：调用 `contentSecurityPolicy(nonce)` 检查返回值；修复前片段为 `connect-src 'none; object-src...`，没有闭合单引号。
+- 位置：`src/electron/csp.mjs` 的生产 `connect-src` 分支。
+- 原因与修复：三元表达式把结尾引号放在了 `'none` 文本之外。现改为完整 `'none'`，并在 `test/csp.test.ts` 增加带指令边界的精确正则，不再只断言策略中存在 nonce 和样式。
+- 修复引用：`src/electron/csp.mjs`、`test/csp.test.ts`。
+- 验证：`node --test test/csp.test.ts test/electron-profile.test.ts` **13/13** 通过；新断言要求 `connect-src 'none'` 独占一个指令段。
+- 规范缺口：旧 CSP 测试只验证 nonce、无 `unsafe` 和开发 HMR 源，没有逐字段验证生产策略的完整序列化结果；安全策略也需要精确契约断言，不能只检查“看起来更严格”的关键词。
+- 未覆盖：真实生产 Electron 中对无效/有效 `connect-src` 的浏览器解析差异、Windows/Linux 与用户人工验收。

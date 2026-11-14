@@ -1,5 +1,6 @@
 import type { Store } from './store.ts';
 import type { PendingAction, TaskDetail, TaskStatus, TaskSummary } from './workspace-contract.ts';
+import { browserOutcomeUncertain } from './browser-outcome.ts';
 
 export function taskSummary(store: Store, taskId: string): TaskSummary {
   const task = store.workspace.task(taskId);
@@ -21,6 +22,10 @@ export function taskSummary(store: Store, taskId: string): TaskSummary {
     return run ? [run] : [];
   }).filter(run => run.senderAgentId === null)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
+  const latestRunOutcomeUncertain = latestRun
+    ? task.browserOutcomeReviewedRunId === latestRun.id
+      || browserOutcomeUncertain(latestRun, store.agents.eventsForRun(latestRun.agentId, latestRun.id))
+    : false;
   const active = records.find(record => ['starting', 'running', 'stopping'].includes(record.status));
   const failed = records.find(record => record.status === 'failed'
     && (!latestRun || record.id === latestRun.agentId));
@@ -40,7 +45,9 @@ export function taskSummary(store: Store, taskId: string): TaskSummary {
     action: pending[0]?.request?.prompt ?? pending[0]?.plan?.summary
       ?? active?.action ?? failed?.action ?? latestRun?.result?.slice(0, 200) ?? '尚未执行',
     error: failed?.error ?? latestRun?.error ?? null,
+    failure: latestRun?.failure ?? null,
     latestRun,
+    browserOutcomeUncertain: latestRunOutcomeUncertain,
     participants: members.map((member, index) => {
       const record = records[index]!;
       return {
@@ -63,6 +70,11 @@ export function taskDetail(store: Store, taskId: string): TaskDetail {
   const task = taskSummary(store, taskId);
   const names = new Map(task.participants.map(member => [member.sessionId, member.name]));
   const history = store.agents.participantHistory([...names.keys()]);
+  const latestRunEvents = task.browserOutcomeUncertain && task.latestRun
+    ? store.agents.eventsForRun(task.latestRun.agentId, task.latestRun.id)
+    : [];
+  const events = new Map(history.events.map(event => [event.id, event]));
+  for (const event of latestRunEvents) events.set(event.id, event);
   return {
     task,
     messageCursor: store.agents.messageCursor([...names.keys()]),
@@ -71,7 +83,7 @@ export function taskDetail(store: Store, taskId: string): TaskDetail {
       agentName: names.get(message.sessionId)!,
       senderName: message.senderAgentId ? names.get(message.senderAgentId) ?? null : null,
     })),
-    events: history.events,
+    events: [...events.values()].sort((a, b) => a.id - b.id),
     runs: history.runs,
   };
 }

@@ -11,7 +11,7 @@ const outcomeText = { completed: '完成', failed: '失败', timed_out: '超时'
 export function createBrowserTool(worker: BrowserWorker, emit: (event: AgentEvent) => void) {
   return defineTool({
     name: 'browser_exec', label: '执行浏览器工作',
-    description: '在独立本地 Chromium 中执行完整 Python。相同 session 保留浏览器状态但不保留 Python 变量；本地代码拥有当前 OS 用户权限。completed 仅表示进程成功，不代表网页目标已独立验证。',
+    description: '在独立本地 Chromium 中执行完整 Python。相同 session 保留浏览器状态但不保留 Python 变量；本地代码拥有当前 OS 用户权限。要在应用中登记截图，把 PNG/JPEG/WebP 保存到当前工作区，并用 print() 将 capture_screenshot() 返回的绝对路径独占一行输出到 stdout。completed 仅表示进程成功，不代表网页目标已独立验证。',
     parameters: Type.Object({
       session: Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$' }),
       code: Type.String({ minLength: 1, maxLength: 50_000 }),

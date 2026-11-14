@@ -2,6 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { GoalLeadApi, BridgeResult } from './contract.ts';
 import { IPC_CHANNELS, type IpcChannel } from './ipc-channels.ts';
 
+const cspNonce = process.argv.find(value => value.startsWith('--goallead-csp-nonce='))
+  ?.slice('--goallead-csp-nonce='.length) ?? '';
+
 async function call<T>(channel: IpcChannel, input?: unknown): Promise<T> {
   const result = await ipcRenderer.invoke(channel, input) as BridgeResult<T>;
   if (!result || typeof result !== 'object' || !('ok' in result)) throw new Error('桌面应用返回了无效结果。');
@@ -13,7 +16,8 @@ async function call<T>(channel: IpcChannel, input?: unknown): Promise<T> {
   return result.value;
 }
 
-const api: GoalLeadApi = {
+const api: GoalLeadApi & { cspNonce: string } = {
+  cspNonce,
   getWorkspace: () => call(IPC_CHANNELS.getWorkspace),
   getTask: input => call(IPC_CHANNELS.getTask, input),
   createTask: input => call(IPC_CHANNELS.createTask, input),
@@ -21,6 +25,7 @@ const api: GoalLeadApi = {
   archiveTask: input => call(IPC_CHANNELS.archiveTask, input),
   sendTaskMessage: input => call(IPC_CHANNELS.sendTaskMessage, input),
   getTaskSubmission: input => call(IPC_CHANNELS.getTaskSubmission, input),
+  reviewBrowserOutcome: input => call(IPC_CHANNELS.reviewBrowserOutcome, input),
   pauseTask: input => call(IPC_CHANNELS.pauseTask, input),
   cancelTask: input => call(IPC_CHANNELS.cancelTask, input),
   exitTask: input => call(IPC_CHANNELS.exitTask, input),

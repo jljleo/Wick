@@ -23,6 +23,13 @@ function DialogContent({ className, children, closeLabel = '关闭', showCloseBu
     <DialogPrimitive.Portal>
       <DialogOverlay />
       <DialogPrimitive.Content data-slot="dialog-content" className={cn('app-dialog', className)} {...props}
+        onEscapeKeyDown={event => {
+          if (event.isComposing || event.keyCode === 229) {
+            event.preventDefault();
+            return;
+          }
+          props.onEscapeKeyDown?.(event);
+        }}
         onOpenAutoFocus={event => {
           opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           props.onOpenAutoFocus?.(event);

@@ -36,6 +36,7 @@ describe('migrated renderer interactions', () => {
       drafts: {},
       draftRevisions: {},
       sendTransactions: {},
+      sendOperations: {},
       answers: {},
       toast: '',
       toastSequence: 0,
@@ -116,6 +117,24 @@ describe('migrated renderer interactions', () => {
     await user.keyboard('{Shift>}{Tab}{/Shift}');
     await waitFor(() => expect(document.querySelector('#model-popover')).not.toBeInTheDocument());
     expect(document.activeElement?.id).toBe('model-trigger');
+  });
+
+  it('reaches model settings by Tab before leaving the model menu', async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled());
+    await user.click(document.querySelector<HTMLButtonElement>('#model-trigger')!);
+    await waitFor(() => expect(document.activeElement?.id).toBe('model-search'));
+
+    await user.keyboard('{Tab}');
+    await waitFor(() => expect(document.activeElement?.id).toBe('manage-providers'));
+    expect(document.querySelector('#model-popover')).toBeInTheDocument();
+
+    await user.keyboard('{Tab}');
+    await waitFor(() => expect(document.querySelector('#model-popover')).not.toBeInTheDocument());
+    expect(document.activeElement?.id).toBe('thinking-trigger');
   });
 
   it('closes a settings choice without closing the settings dialog', async () => {

@@ -53,6 +53,7 @@ describe('migrated provider and model settings', () => {
       taskRailOpen: false,
       drafts: {},
       sendTransactions: {},
+      sendOperations: {},
       answers: {},
       toast: '',
       toastSequence: 0,
@@ -112,6 +113,23 @@ describe('migrated provider and model settings', () => {
     await waitFor(() => expect(document.querySelector('#settings-dialog')).not.toBeInTheDocument());
     await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
     await waitFor(() => expect(screen.getByRole('heading', { name: '通用' })).toHaveFocus());
+  });
+
+  it('disables manual provider actions while automatic refresh is running', async () => {
+    const state: AgentState = {
+      ...structuredClone(agentState),
+      locked: false,
+      configurationLocked: true,
+      backgroundRefresh: true,
+    };
+    useShell.setState({ settingsOpen: true, settingsPage: 'providers' });
+    renderSettings(state);
+
+    const refresh = screen.getByRole('button', { name: '刷新状态' });
+    expect(refresh).toBeDisabled();
+    expect(refresh).toHaveAttribute('aria-describedby', 'provider-refresh-help');
+    expect(screen.getByRole('img', { name: /正在自动检查模型配置/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '断开连接 合成供应商' })).toBeDisabled();
   });
 
   it('resets the settings body scroll when switching pages', async () => {

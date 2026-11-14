@@ -10,15 +10,45 @@ import { LAST_TASK_KEY, SEND_TRANSACTIONS_KEY, useShell } from '../../src/render
 import { agentState, at, finishedTask, ids, waitingTask, workspace } from './data.ts';
 import { mockApi } from './mock-api.ts';
 
+type MediaChangeListener = (event: MediaQueryListEvent) => void;
+
+const mediaQueries = new Map<string, Set<MediaChangeListener>>();
+
+function mediaMatches(query: string, width: number) {
+  const pixels = Number(query.match(/\d+/)?.[0]);
+  if (!Number.isFinite(pixels)) return false;
+  return query.includes('min-width') ? width >= pixels : width <= pixels;
+}
+
 function setViewportWidth(width: number) {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
-  window.matchMedia = (query: string) => ({
-    matches: /\d/.test(query) ? query.includes('min-width') ? width >= Number(query.match(/\d+/)![0]) : width <= Number(query.match(/\d+/)![0]) : false,
-    media: query, onchange: null,
-    addEventListener: () => {}, removeEventListener: () => {},
-    addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
-  }) as MediaQueryList;
+  for (const [query, listeners] of mediaQueries) {
+    const event = { matches: mediaMatches(query, width), media: query } as MediaQueryListEvent;
+    for (const listener of listeners) listener(event);
+  }
 }
+
+window.matchMedia = (query: string) => {
+  const listeners = mediaQueries.get(query) ?? new Set<MediaChangeListener>();
+  mediaQueries.set(query, listeners);
+  return {
+    get matches() { return mediaMatches(query, window.innerWidth); },
+    media: query,
+    onchange: null,
+    addEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+      if (type === 'change' && typeof listener === 'function') listeners.add(listener as MediaChangeListener);
+    },
+    removeEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+      if (type === 'change' && typeof listener === 'function') listeners.delete(listener as MediaChangeListener);
+    },
+    addListener: (listener: MediaChangeListener | null) => { if (listener) listeners.add(listener); },
+    removeListener: (listener: MediaChangeListener | null) => { if (listener) listeners.delete(listener); },
+    dispatchEvent: (event: Event) => {
+      for (const listener of listeners) listener(event as MediaQueryListEvent);
+      return true;
+    },
+  } as MediaQueryList;
+};
 
 function renderApp() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -29,6 +59,7 @@ function renderApp() {
       </UiSettingsProvider>
     </QueryClientProvider>,
   );
+  result.container.id = 'root';
   return { ...result, queryClient };
 }
 
@@ -52,6 +83,7 @@ describe('React workspace shell', () => {
       drafts: {},
       draftRevisions: {},
       sendTransactions: {},
+      sendOperations: {},
       answers: {},
       toast: '',
       toastSequence: 0,
@@ -84,6 +116,59 @@ describe('React workspace shell', () => {
     await user.click(within(panel).getByRole('tab', { name: '成果' }));
     await user.click(within(panel).getByRole('button', { name: '完整记录与成果' }));
     expect(useShell.getState().taskId).toBe(ids.task);
+  });
+
+  it('keeps the last workspace visible when refresh fails and recovers from the retry action', async () => {
+    let workspaceReads = 0;
+    mockApi.getWorkspace.mockImplementation(async () => {
+      workspaceReads += 1;
+      if (workspaceReads > 1) throw new Error('读取工作区失败');
+      return structuredClone(workspace);
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderApp();
+    await screen.findByRole('heading', { name: '价格调研' });
+
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['workspace'] }); });
+    const error = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('#app-error');
+      expect(element?.hidden).toBe(false);
+      return element!;
+    });
+    expect(error).toHaveTextContent('读取工作区失败');
+    expect(error).toHaveTextContent(/显示上次成功读取（.+）的状态/);
+    expect(screen.getByRole('heading', { name: '价格调研' })).toBeInTheDocument();
+
+    mockApi.getWorkspace.mockResolvedValue(structuredClone(workspace));
+    await user.click(within(error).getByRole('button', { name: '重新读取' }));
+    await waitFor(() => expect(document.querySelector<HTMLElement>('#app-error')?.hidden).toBe(true));
+    expect(screen.getByRole('heading', { name: '价格调研' })).toBeInTheDocument();
+  });
+
+  it('shows a recoverable error when the first workspace read fails', async () => {
+    let fail = true;
+    mockApi.getWorkspace.mockImplementation(async () => {
+      if (fail) throw new Error('首次读取工作区失败');
+      return structuredClone(workspace);
+    });
+    const user = userEvent.setup();
+    renderApp();
+
+    const error = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('#app-error');
+      expect(element?.hidden).toBe(false);
+      return element!;
+    });
+    expect(error).toHaveTextContent('首次读取工作区失败');
+    expect(document.querySelector('.rail-task-groups')).toHaveTextContent('任务读取失败');
+    expect(screen.getByRole('button', { name: '新建任务' })).toBeDisabled();
+    expect(screen.queryByRole('heading', { name: '价格调研' })).not.toBeInTheDocument();
+
+    fail = false;
+    await user.click(within(error).getByRole('button', { name: '重新读取' }));
+    await waitFor(() => expect(document.querySelector<HTMLElement>('#app-error')?.hidden).toBe(true));
+    expect(await screen.findByRole('heading', { name: '价格调研' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '新建任务' })).not.toBeDisabled();
   });
 
   it('keeps the multi-session card container while showing Browser Agents for one task', async () => {
@@ -140,7 +225,9 @@ describe('React workspace shell', () => {
     const composer = within(panel).getByRole('textbox', { name: '当前任务消息' });
     await user.type(composer, '保留这个草稿');
     await user.click(pending);
+    expect(panel).toHaveAttribute('data-pane', 'pending');
     expect(within(panel).getByRole('tabpanel', { name: '待办' })).toBeInTheDocument();
+    expect(composer).toBeInTheDocument();
     pending.focus();
     await user.keyboard('{ArrowRight}');
     expect(results).toHaveAttribute('aria-selected', 'true');
@@ -590,6 +677,27 @@ describe('React workspace shell', () => {
     expect(localStorage.getItem(LAST_TASK_KEY)).toBeNull();
   });
 
+  it.each([390, 600])('closes the empty narrow navigation at %ipx before opening a new task and restores the visible trigger', async width => {
+    setViewportWidth(width);
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [] });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole('heading', { name: '从一个任务开始' });
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-task-nav')!);
+    const rail = document.querySelector<HTMLElement>('.rail')!;
+    const emptyCreate = rail.querySelector<HTMLButtonElement>('.rail-empty button')!;
+    expect(emptyCreate).toHaveTextContent('新建任务');
+
+    await user.click(emptyCreate);
+
+    await waitFor(() => expect(rail).toHaveAttribute('data-open', 'false'));
+    expect(rail).not.toHaveAttribute('role');
+    expect(screen.getByRole('dialog', { name: '创建新任务' })).toBeInTheDocument();
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    await user.click(document.querySelector<HTMLButtonElement>('[data-close="new-task-dialog"]')!);
+    await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
+  });
+
   it('focuses the integrated task search with the standard shortcut', async () => {
     renderApp();
     await screen.findAllByText('价格调研');
@@ -610,6 +718,166 @@ describe('React workspace shell', () => {
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
+  it('exposes the compact task navigation as a modal drawer and isolates the background', async () => {
+    setViewportWidth(390);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
+    const rail = document.querySelector<HTMLElement>('.rail')!;
+    const topbar = document.querySelector<HTMLElement>('.topbar')!;
+    const shell = document.querySelector<HTMLElement>('.shell')!;
+
+    expect(rail).toHaveAttribute('role', 'dialog');
+    expect(rail).toHaveAttribute('aria-modal', 'true');
+    await waitFor(() => {
+      expect(topbar.inert).toBe(true);
+      expect(shell.inert).toBe(true);
+    });
+    expect(topbar).toHaveAttribute('aria-hidden', 'true');
+    expect(shell).toHaveAttribute('aria-hidden', 'true');
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(rail).not.toHaveAttribute('role'));
+    expect(rail).not.toHaveAttribute('aria-modal');
+    expect(topbar.inert).toBe(false);
+    expect(shell.inert).toBe(false);
+    expect(topbar).not.toHaveAttribute('aria-hidden');
+    expect(shell).not.toHaveAttribute('aria-hidden');
+  });
+
+  it('keeps one modal when a desktop navigation state becomes a narrow drawer', async () => {
+    setViewportWidth(1024);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
+    screen.getByRole('heading', { name: '价格调研' }).focus();
+
+    act(() => setViewportWidth(390));
+
+    const rail = document.querySelector<HTMLElement>('.rail')!;
+    const topbar = document.querySelector<HTMLElement>('.topbar')!;
+    const shell = document.querySelector<HTMLElement>('.shell')!;
+    await waitFor(() => expect(rail).toHaveAttribute('role', 'dialog'));
+    await waitFor(() => expect(document.querySelector('.task-space__body')).toHaveAttribute('data-context-open', 'false'));
+    expect(screen.queryByRole('dialog', { name: '任务交互' })).not.toBeInTheDocument();
+    expect([...document.querySelectorAll('[role="dialog"][aria-modal="true"]')]).toEqual([rail]);
+    expect(topbar.inert).toBe(true);
+    expect(shell.inert).toBe(true);
+    await waitFor(() => expect(screen.getByRole('searchbox', { name: '搜索任务' })).toHaveFocus());
+
+    await user.keyboard('{Escape}');
+
+    await waitFor(() => expect(useShell.getState().taskRailOpen).toBe(false));
+    expect(rail).not.toHaveAttribute('role');
+    expect(topbar.inert).toBe(false);
+    expect(shell.inert).toBe(false);
+    expect(topbar).not.toHaveAttribute('aria-hidden');
+    expect(shell).not.toHaveAttribute('aria-hidden');
+    expect(document.querySelector('.task-space__body')).toHaveAttribute('data-context-open', 'false');
+  });
+
+  it('returns focus to the actual opener when the narrow navigation closes', async () => {
+    setViewportWidth(600);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    const heading = screen.getByRole('heading', { name: '价格调研' });
+    heading.focus();
+
+    fireEvent.keyDown(document, { key: 'k', metaKey: true });
+
+    await waitFor(() => expect(screen.getByRole('searchbox', { name: '搜索任务' })).toHaveFocus());
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(useShell.getState().taskRailOpen).toBe(false));
+    await waitFor(() => expect(heading).toHaveFocus());
+  });
+
+  it('returns focus to the visible navigation trigger when body opened the narrow navigation', async () => {
+    setViewportWidth(390);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    const heading = screen.getByRole('heading', { name: '价格调研' });
+    heading.focus();
+    heading.blur();
+    const originalTabIndex = document.body.getAttribute('tabindex');
+    document.body.tabIndex = -1;
+    try {
+      document.body.focus();
+      expect(document.activeElement).toBe(document.body);
+
+      fireEvent.keyDown(document, { key: 'k', metaKey: true });
+
+      await waitFor(() => expect(screen.getByRole('searchbox', { name: '搜索任务' })).toHaveFocus());
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(useShell.getState().taskRailOpen).toBe(false));
+      await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
+    } finally {
+      if (originalTabIndex === null) document.body.removeAttribute('tabindex');
+      else document.body.setAttribute('tabindex', originalTabIndex);
+    }
+  });
+
+  it.each(['CodeLead 当前任务空间', '用量'])('returns focus to the visible navigation trigger after the narrow drawer opens %s', async name => {
+    setViewportWidth(390);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
+    const rail = document.querySelector<HTMLElement>('.rail')!;
+    await user.click(within(rail).getByRole('button', { name }));
+
+    await waitFor(() => expect(rail).toHaveAttribute('data-open', 'false'));
+    await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
+  });
+
+  it('moves focus out of a conversation that becomes a narrow overlay and closes', async () => {
+    setViewportWidth(1024);
+    renderApp();
+    await screen.findAllByText('价格调研');
+    const composer = screen.getByRole('textbox', { name: '当前任务消息' });
+    composer.focus();
+
+    act(() => setViewportWidth(390));
+
+    await waitFor(() => expect(document.querySelector('.task-space__body')).toHaveAttribute('data-context-open', 'false'));
+    expect(screen.queryByRole('dialog', { name: '任务交互' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '展开任务对话' })).toHaveFocus());
+  });
+
+  it('returns focus to the visible conversation toggle when a resize drops focus', async () => {
+    setViewportWidth(1024);
+    renderApp();
+    await screen.findAllByText('价格调研');
+    const composer = screen.getByRole('textbox', { name: '当前任务消息' });
+    composer.focus();
+    composer.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => setViewportWidth(390));
+
+    await waitFor(() => expect(document.querySelector('.task-space__body')).toHaveAttribute('data-context-open', 'false'));
+    expect(screen.queryByRole('dialog', { name: '任务交互' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '展开任务对话' })).toHaveFocus());
+  });
+
+  it('keeps task search text when Escape ends IME composition', async () => {
+    setViewportWidth(390);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
+    const search = screen.getByRole('searchbox', { name: '搜索任务' });
+    await user.type(search, '价格');
+
+    fireEvent.keyDown(search, { key: 'Escape', isComposing: true, keyCode: 229 });
+
+    expect(search).toHaveValue('价格');
+    expect(document.querySelector('.rail')).toHaveAttribute('data-open', 'true');
+  });
+
   it('closes the narrow task navigation and its keyboard scope before opening settings', async () => {
     setViewportWidth(390);
     const user = userEvent.setup();
@@ -622,6 +890,32 @@ describe('React workspace shell', () => {
     const category = within(dialog).getByRole('button', { name: '通用', current: 'page' });
     fireEvent.keyDown(category, { key: 'Tab' });
     expect(document.querySelector('.rail')).toHaveAttribute('data-open', 'false');
+  });
+
+  it('returns focus to the visible navigation trigger after closing settings from the compact drawer', async () => {
+    setViewportWidth(390);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
+    await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
+    await screen.findByRole('dialog', { name: '设置' });
+    await user.click(document.querySelector<HTMLButtonElement>('#close-settings')!);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).not.toBeInTheDocument());
+    await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
+  });
+
+  it('keeps focus on the visible settings opener in the compact icon rail', async () => {
+    setViewportWidth(600);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    const opener = document.querySelector<HTMLButtonElement>('#open-settings')!;
+    await user.click(opener);
+    await screen.findByRole('dialog', { name: '设置' });
+    await user.click(document.querySelector<HTMLButtonElement>('#close-settings')!);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).not.toBeInTheDocument());
+    await waitFor(() => expect(opener).toHaveFocus());
   });
 
   it('lets a narrow navigation filter consume Escape without closing the navigation', async () => {
@@ -646,7 +940,7 @@ describe('React workspace shell', () => {
     renderApp();
     await screen.findAllByText('价格调研');
     await user.click(screen.getByRole('button', { name: '展开任务对话' }));
-    const panel = await screen.findByRole('complementary', { name: '任务交互' });
+    const panel = await screen.findByRole('dialog', { name: '任务交互' });
     const trigger = within(panel).getByRole('combobox', { name: '发送给' });
     await user.click(trigger);
     expect(await screen.findByRole('listbox')).toBeInTheDocument();
@@ -738,6 +1032,71 @@ describe('React workspace shell', () => {
     await waitFor(() => expect(mockApi.createTask).toHaveBeenCalledOnce());
     expect(mockApi.createTask.mock.calls[0]![0]).toMatchObject({ title: '新任务' });
     expect(mockApi.sendTaskMessage).toHaveBeenCalledOnce();
+  });
+
+  it('creates from the cached model while the provider refresh runs in the background', async () => {
+    const user = userEvent.setup();
+    mockApi.getAgentState.mockResolvedValue({
+      ...structuredClone(agentState),
+      configurationLocked: true,
+      backgroundRefresh: true,
+    });
+    mockApi.createTask.mockResolvedValue(structuredClone(waitingTask));
+    mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
+    renderApp();
+    await screen.findAllByText('价格调研');
+
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveFocus());
+    await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '刷新期间创建');
+    expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled();
+    expect(document.querySelector<HTMLButtonElement>('#send')).not.toBeDisabled();
+    await user.click(document.querySelector<HTMLButtonElement>('#send')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
+
+    await waitFor(() => expect(mockApi.createTask).toHaveBeenCalledOnce());
+    expect(mockApi.createTask.mock.calls[0]![0]).toMatchObject({ title: '刷新期间创建' });
+  });
+
+  it('creates a task while a resident agent holds the runtime lock', async () => {
+    const user = userEvent.setup();
+    mockApi.getAgentState.mockResolvedValue({
+      ...structuredClone(agentState),
+      locked: true,
+    });
+    mockApi.createTask.mockResolvedValue(structuredClone(waitingTask));
+    mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
+    renderApp();
+    await screen.findAllByText('价格调研');
+
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveFocus());
+    await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '驻留进程期间创建');
+    expect(document.querySelector<HTMLButtonElement>('#send')).not.toBeDisabled();
+    await user.click(document.querySelector<HTMLButtonElement>('#send')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
+
+    await waitFor(() => expect(mockApi.createTask).toHaveBeenCalledOnce());
+    expect(mockApi.createTask.mock.calls[0]![0]).toMatchObject({ title: '驻留进程期间创建' });
+  });
+
+  it('keeps creation blocked while settings are being changed', async () => {
+    const user = userEvent.setup();
+    mockApi.getAgentState.mockResolvedValue({
+      ...structuredClone(agentState),
+      locked: true,
+      configurationLocked: true,
+    });
+    renderApp();
+    await screen.findAllByText('价格调研');
+
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveFocus());
+    await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '设置变更期间创建');
+    expect(document.querySelector<HTMLButtonElement>('#send')).toBeDisabled();
+    expect(document.querySelector<HTMLButtonElement>('#model-trigger')).toBeDisabled();
+    expect(document.querySelector('#new-task-busy')).toHaveTextContent('模型设置正在保存或认证中');
+    expect(document.querySelector<HTMLButtonElement>('#send')).toHaveAttribute('aria-describedby', 'new-task-description new-task-busy');
   });
 
   it('accepts a 160-character task goal and rejects 161 characters in the dialog', async () => {
@@ -844,6 +1203,49 @@ describe('React workspace shell', () => {
     expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveValue('');
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
     expect(await screen.findByRole('textbox', { name: '当前任务消息' })).toHaveValue('A 任务草稿');
+  });
+
+  it('keeps Task Space send reconciliation single-flight after switching tasks and back', async () => {
+    const user = userEvent.setup();
+    const task = structuredClone(finishedTask);
+    const detail = { task: structuredClone(task), messages: [], events: [], runs: [] };
+    let finishCheck!: (value: 'applied') => void;
+    localStorage.setItem(LAST_TASK_KEY, task.id);
+    localStorage.setItem('goallead-local-execution-v1', 'accepted');
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [waitingTask, task] });
+    mockApi.getTask.mockImplementation(async ({ taskId }) => taskId === task.id
+      ? structuredClone(detail)
+      : { task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
+    mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
+    mockApi.getTaskSubmission.mockImplementation(() => new Promise<'applied'>(resolve => {
+      finishCheck = resolve;
+    }));
+    renderApp();
+
+    await screen.findByRole('heading', { name: task.title, level: 1 });
+    const panel = await screen.findByRole('complementary', { name: '任务交互' });
+    await user.type(within(panel).getByRole('textbox', { name: '当前任务消息' }), '等待自动核对');
+    const send = within(panel).getByRole('button', { name: '发送' });
+    await waitFor(() => expect(send).toBeEnabled());
+    await user.click(send);
+    await waitFor(() => expect(mockApi.getTaskSubmission).toHaveBeenCalledOnce());
+
+    await user.click(document.querySelector<HTMLButtonElement>(`[data-space-id="${ids.task}"]`)!);
+    await screen.findByRole('heading', { name: waitingTask.title, level: 1 });
+    await user.click(document.querySelector<HTMLButtonElement>(`[data-space-id="${ids.task2}"]`)!);
+    await screen.findByRole('heading', { name: task.title, level: 1 });
+    const returned = screen.getByRole('complementary', { name: '任务交互' });
+
+    expect(within(returned).queryByRole('button', { name: '核对发送结果' })).not.toBeInTheDocument();
+    expect(within(returned).getByText('正在发送，等待任务记录确认')).toBeInTheDocument();
+    expect(mockApi.getTaskSubmission).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      finishCheck('applied');
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await waitFor(() => expect(useShell.getState().sendTransactions).toEqual({}));
+    expect(mockApi.getTaskSubmission).toHaveBeenCalledOnce();
   });
 
   it('exposes one task detail tabpanel labelled by the selected tab', async () => {

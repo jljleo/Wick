@@ -46,6 +46,7 @@ type Waiting = WaitingInput & {
 const failure = (error: unknown) => (
   error instanceof Error ? error.message.slice(0, 1000) : '请求未完成。'
 );
+const failureDetail = (error: unknown) => error instanceof UserError ? error.failure : null;
 
 export class Workbench {
   #store: Store;
@@ -174,6 +175,7 @@ export class Workbench {
     this.#assertTaskMutationIdle(taskId);
     const task = this.#store.workspace.task(taskId);
     if (task.archivedAt) throw new UserError('请先取消归档，再继续任务。', 409);
+    this.#assertBrowserOutcomeReviewed(taskId);
     return task;
   }
 
@@ -184,6 +186,23 @@ export class Workbench {
     return existing;
   }
 
+  #assertBrowserOutcomeReviewed(taskId: string) {
+    const summary = taskSummary(this.#store, taskId);
+    if (!summary.browserOutcomeUncertain) return;
+    if (summary.browserOutcomeReviewedRunId === summary.latestRun!.id) return;
+    throw new UserError('浏览器动作结果待核对；先查看工作记录与截图并确认后，再继续任务。', 409);
+  }
+
+  reviewBrowserOutcome(taskId: string) {
+    this.#assertTaskMutationIdle(taskId);
+    const summary = taskSummary(this.#store, taskId);
+    if (!summary.browserOutcomeUncertain) {
+      throw new UserError('当前没有待核对的浏览器动作结果。', 409);
+    }
+    this.#store.workspace.updateTask(taskId, { browserOutcomeReviewedRunId: summary.latestRun!.id });
+    return taskSummary(this.#store, taskId);
+  }
+
   sendTaskMessage(input: { taskId: string; sessionId?: string; text: string; requestId?: string }) {
     this.#assertTaskMutationIdle(input.taskId);
     const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
@@ -192,6 +211,7 @@ export class Workbench {
     if (task.archivedAt) throw new UserError('请先取消归档，再继续任务。', 409);
     if (task.paused) throw new UserError('任务已暂停，请使用「调整并继续」。', 409);
     if (this.#store.agents.pending([member.sessionId]).length) throw new UserError('请先处理当前待办。', 409);
+    this.#assertBrowserOutcomeReviewed(task.id);
     const run = this.sendMessage({ sessionId: member.sessionId, text: input.text, requestId: input.requestId });
     return { runId: run.id };
   }
@@ -473,12 +493,9 @@ export class Workbench {
           if (event.usage) {
             this.#store.workspace.recordUsage(input.sessionId, event.usageHistorical ? null : turn.id, event.usage);
           }
-          const cancellationFinished = signal.aborted
-            && event.browser?.phase === 'finished'
-            && event.browser.outcome === 'cancelled';
-          if (signal.aborted && !cancellationFinished) return;
+          if (signal.aborted && !event.browser) return;
           this.#store.agents.event(input.sessionId, turn.id, event);
-          if (event.kind === 'status') {
+          if (event.kind === 'status' && (!signal.aborted || event.browser?.phase === 'finished')) {
             this.#record(input.sessionId, { action: event.text.slice(0, 500) });
           }
         },
@@ -498,6 +515,7 @@ export class Workbench {
         signal.aborted ? 'cancelled' : 'failed',
         null,
         signal.aborted ? '本次请求已停止或超时。' : failure(error),
+        signal.aborted ? null : failureDetail(error),
       );
       throw error;
     }).finally(() => {

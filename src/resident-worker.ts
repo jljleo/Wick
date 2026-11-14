@@ -4,6 +4,15 @@ import type { ResidentOutput } from './agent-protocol.ts';
 import type { PeerAction, PeerResult } from './agent-contract.ts';
 import { openPiSession } from './pi-session.ts';
 import { UserError } from './domain.ts';
+import { classifyModelFailure, modelFailureMessage } from './model-failure.ts';
+import type { ModelFailure } from './model-failure.ts';
+
+export function failureForTurnError(error: unknown, aborted: boolean): ModelFailure | null {
+  if (error instanceof UserError && error.failure) return error.failure;
+  if (aborted) return classifyModelFailure('aborted', error instanceof Error ? error.message : null);
+  if (error instanceof UserError) return null;
+  return classifyModelFailure('error', error instanceof Error ? error.message : null);
+}
 
 export function residentWorker(post: (message: ResidentOutput) => void, exit: () => void) {
   let session: Awaited<ReturnType<typeof openPiSession>> | null = null;
@@ -61,7 +70,12 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
       const done=Promise.resolve().then(async()=>{
         try { const result=await session!.run({text:message.text,signal,onEvent:event=>post({kind:'agent_event',runId:message.runId,event})});
           post({kind:'agent_result',runId:message.runId,text:result.text});
-        } catch(error){post({kind:'agent_error',runId:message.runId,error:signal.aborted?'请求已停止或超时。':error instanceof UserError?error.message:'模型请求失败，请检查认证、额度与模型可用性。'});}
+        } catch(error){
+          const failure = failureForTurnError(error, signal.aborted);
+          post({kind:'agent_error',runId:message.runId,
+            error:signal.aborted?'请求已停止或超时。':error instanceof UserError?error.message:failure?modelFailureMessage(failure):'Agent 请求未完成。',
+            ...(failure ? {failure} : {})});
+        }
         finally { pause(); for(const [id,reply]of replies)if(reply.runId===message.runId){reply.reject(new UserError('本次请求已结束。'));replies.delete(id);}active=null; }
       });
       active={id:message.runId,controller,done,timer:null};resume();

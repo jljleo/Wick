@@ -31,7 +31,7 @@
    - `timeoutMs`：可选，本次准备与执行共用的期限；缺省和上下界沿用 worker 契约。
 2. 参数对象拒绝额外字段。模型不能传 WorkerId、ExecutionId、宿主机路径、工作目录、Profile、环境变量、可执行文件或进程参数。
 3. 宿主为每次调用生成 ExecutionId，并绑定当前 Agent 的 WorkerId。模型提供的同名字段不参与路由。
-4. 工具描述明确：每次是新的 Python 解释器；相同 session 只保留浏览器状态，不保留 Python 变量；`completed` 仅表示进程成功，不是网页目标的独立验证。
+4. 工具描述明确：每次是新的 Python 解释器；相同 session 只保留浏览器状态，不保留 Python 变量；截图须保存为当前工作区内的 PNG/JPEG/WebP，并用 `print()` 将 `capture_screenshot()` 返回的绝对路径独占一行输出到 stdout，供 worker 登记为相对证据引用；`completed` 仅表示进程成功，不是网页目标的独立验证。
 5. 工具把 worker 的完整有界结果以 JSON 文本交还当前 Pi，包括 ExecutionId、outcome、exitCode、stdout、stderr、截图相对引用、truncated 和 message。正常返回的失败、超时、不可用也是结构化工具结果，不伪装成进程成功；取消仍由当前 turn 的取消语义终止。
 6. 工具执行期间响应 Pi 的 AbortSignal，只取消本次 ExecutionId。结束后移除监听器；迟到结果不得进入后续 turn。
 7. 同一 worker 忙碌时沿用 `unavailable`，不隐式排队。后续消息通过再次调用工具并复用 session 继续浏览器工作；首片没有另建独立“任务续接”协议。

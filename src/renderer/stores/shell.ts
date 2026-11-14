@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 export type Page = 'taskspace' | 'usage';
 export type SettingsPage = 'general' | 'appearance' | 'providers';
+export type TaskPane = 'overview' | 'conversation' | 'evidence';
 export type SendTransaction = {
   kind: 'message' | 'intervention';
   requestId: string;
@@ -15,12 +16,14 @@ export type SendTransaction = {
   phase: 'sending' | 'uncertain' | 'not-applied';
   error: string;
 };
+export type SendOperation = 'sending' | 'checking';
 
 type ShellState = {
   page: Page;
   taskId: string | null;
   taskSpaceId: string | null;
   taskOrigin: HTMLElement | null;
+  taskPane: TaskPane;
   settingsOpen: boolean;
   settingsPage: SettingsPage;
   newTaskOpen: boolean;
@@ -28,11 +31,12 @@ type ShellState = {
   drafts: Record<string, string>;
   draftRevisions: Record<string, number>;
   sendTransactions: Record<string, SendTransaction>;
+  sendOperations: Record<string, SendOperation>;
   answers: Record<string, Array<{ questionId: string; optionId?: string; text?: string }>>;
   toast: string;
   toastSequence: number;
   setPage: (page: Page) => void;
-  openTask: (id: string, origin?: HTMLElement | null) => void;
+  openTask: (id: string, origin?: HTMLElement | null, pane?: TaskPane) => void;
   enterTaskSpace: (id: string) => void;
   closeTask: () => void;
   openSettings: (page?: SettingsPage) => void;
@@ -43,6 +47,8 @@ type ShellState = {
   setDraft: (key: string, text: string) => void;
   clearDraftIfUnchanged: (key: string, text: string, revision: number) => void;
   beginSend: (transaction: SendTransaction) => boolean;
+  beginSendOperation: (requestId: string, operation: SendOperation) => boolean;
+  endSendOperation: (requestId: string) => void;
   updateSend: (key: string, requestId: string, patch: Partial<Pick<SendTransaction, 'phase' | 'error'>>) => boolean;
   clearSend: (key: string, requestId: string) => boolean;
   clearDraft: (key: string) => void;
@@ -137,6 +143,7 @@ export const useShell = create<ShellState>((set, get) => ({
   taskId: null,
   taskSpaceId: initialTaskId(),
   taskOrigin: null,
+  taskPane: 'overview',
   settingsOpen: false,
   settingsPage: 'general',
   newTaskOpen: false,
@@ -144,11 +151,12 @@ export const useShell = create<ShellState>((set, get) => ({
   drafts: restoredDrafts,
   draftRevisions: {},
   sendTransactions: restoredSendTransactions,
+  sendOperations: {},
   answers: {},
   toast: '',
   toastSequence: 0,
   setPage: page => set({ page, taskRailOpen: false }),
-  openTask: (taskId, taskOrigin = null) => set({ taskId, taskOrigin }),
+  openTask: (taskId, taskOrigin = null, taskPane = 'overview') => set({ taskId, taskOrigin, taskPane }),
   enterTaskSpace: taskSpaceId => {
     try { localStorage.setItem(LAST_TASK_KEY, taskSpaceId); } catch { /* Storage is optional. */ }
     set({ page: 'taskspace', taskSpaceId, taskId: null, taskOrigin: null, taskRailOpen: false });
@@ -185,6 +193,18 @@ export const useShell = create<ShellState>((set, get) => ({
     set({ sendTransactions });
     return true;
   },
+  beginSendOperation: (requestId, operation) => {
+    const state = get();
+    if (state.sendOperations[requestId]) return false;
+    set({ sendOperations: { ...state.sendOperations, [requestId]: operation } });
+    return true;
+  },
+  endSendOperation: requestId => set(state => {
+    if (!state.sendOperations[requestId]) return state;
+    const sendOperations = { ...state.sendOperations };
+    delete sendOperations[requestId];
+    return { sendOperations };
+  }),
   updateSend: (key, requestId, patch) => {
     const state = get();
     const current = state.sendTransactions[key];
@@ -198,9 +218,11 @@ export const useShell = create<ShellState>((set, get) => ({
     const state = get();
     if (state.sendTransactions[key]?.requestId !== requestId) return false;
     const sendTransactions = { ...state.sendTransactions };
+    const sendOperations = { ...state.sendOperations };
     delete sendTransactions[key];
+    delete sendOperations[requestId];
     if (!storeSendTransactions(sendTransactions)) return false;
-    set({ sendTransactions });
+    set({ sendTransactions, sendOperations });
     return true;
   },
   clearDraft: key => set(state => {

@@ -19,6 +19,14 @@ const completed: BrowserExecutionResult = { outcome: 'completed', exitCode: 0, s
 const executeTool = (tool: ReturnType<typeof createBrowserTool>, params: Record<string, unknown>, signal?: AbortSignal) =>
   tool.execute('call', params, signal, undefined, undefined as never);
 
+test('BUG-0132：browser_exec 向模型说明截图保存与 stdout 登记约定', async () => {
+  const worker = createBrowserWorker({ id: workerId, executor: async () => completed });
+  const tool = createBrowserTool(worker, () => {});
+  assert.match(tool.description, /(?:png|jpe?g|webp).*工作区/i);
+  assert.match(tool.description, /print\(\).*绝对路径.*独占一行/);
+  await worker.close();
+});
+
 test('browser_exec 由宿主生成身份并返回结构化结果和事件', async () => {
   const requests: unknown[] = [];
   const worker = createBrowserWorker({ id: workerId, executor: async request => { requests.push(request); return completed; } });

@@ -26,9 +26,18 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
   const harness = {
     app, ready: false, quit: false, errors: [] as string[], paths: {} as Record<string, string>,
     windows: [] as MockWindow[], handlers: new Map<string, (event: unknown, input?: unknown) => Promise<BridgeResult<unknown>>>(),
+    headerFilter: null as null | { urls: string[] },
+    headerListener: null as null | ((details: { url: string; responseHeaders?: Record<string, string[]> }, callback: (response: { responseHeaders: Record<string, string[]> }) => void) => void),
   };
   class MockWindow extends EventEmitter {
-    webContents = Object.assign(new EventEmitter(), { mainFrame: { url: 'goallead://app/index.html' }, setWindowOpenHandler() {} });
+    webContents = Object.assign(new EventEmitter(), {
+      mainFrame: { url: 'goallead://app/index.html' },
+      setWindowOpenHandler() {},
+      session: { webRequest: { onHeadersReceived: (filter: { urls: string[] }, listener: NonNullable<typeof harness.headerListener>) => {
+        harness.headerFilter = filter;
+        harness.headerListener = listener;
+      } } },
+    });
     constructor() { super(); harness.windows.push(this); }
     async loadURL(url: string) { this.webContents.mainFrame.url = url; harness.ready = true; }
     isMinimized() { return false; }
@@ -91,6 +100,7 @@ test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', 
     await until(() => session.harness.ready);
     assert.equal(session.harness.paths.userData, profile);
     assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'goallead://app/index.html');
+    assert.equal(session.harness.headerListener, null);
     assert.equal(existsSync(join(profile, 'data', 'tasks.sqlite')), true);
     const logFile = join(profile, 'logs', 'main.log');
     assert.equal(existsSync(logFile), true);
@@ -109,6 +119,13 @@ test('开发窗口加载配置的服务，IPC 和导航只信任该来源及主 
     assert.deepEqual(session.harness.errors, []);
     const window = session.harness.windows[0]; assert.ok(window);
     assert.equal(window.webContents.mainFrame.url, rendererUrl);
+    assert.deepEqual(session.harness.headerFilter, { urls: ['http://localhost:5173/*'] });
+    assert.ok(session.harness.headerListener);
+    const headers = await new Promise<Record<string, string[]>>(resolve =>
+      session.harness.headerListener!({ url: rendererUrl, responseHeaders: {} }, response => resolve(response.responseHeaders)));
+    assert.match(headers['Content-Security-Policy']?.[0] ?? '', /script-src 'self' 'nonce-[0-9a-f-]+'/);
+    assert.match(headers['Content-Security-Policy']?.[0] ?? '', /connect-src 'self' ws:\/\/localhost:5173/);
+    assert.deepEqual(headers['X-Content-Type-Options'], ['nosniff']);
     const handler = session.harness.handlers.get('workspace:get'); assert.ok(handler);
     const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
     assert.equal((await handler(event)).ok, true);

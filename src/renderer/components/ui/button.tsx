@@ -23,7 +23,7 @@ function Button({ className, variant = 'default', size = 'default', type = 'butt
   }) {
   return <button data-slot="button" type={type}
     className={cn(
-      'inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-50',
+      'inline-flex shrink-0 items-center justify-center gap-2 rounded-md border-0 text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-50',
       variants[variant], sizes[size], className,
     )} {...props} />;
 }

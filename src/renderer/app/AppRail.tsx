@@ -3,6 +3,7 @@ import { Bot, ChartNoAxesColumnIncreasing, Layers3, Plus, Search, Settings2, X }
 import type { TaskStatus, WorkspaceSnapshot } from '../../workspace-contract.ts';
 import { Button } from '../components/ui/button.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select.tsx';
+import { useMediaQuery } from '../hooks/use-media-query.ts';
 import { taskStatusLabels } from '../lib/format.ts';
 import { useShell } from '../stores/shell.ts';
 
@@ -27,29 +28,76 @@ function matchesFilter(task: WorkspaceSnapshot['tasks'][number], filter: TaskFil
   return true;
 }
 
-export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
+export function AppRail({ workspace, loading = false, error }: { workspace?: WorkspaceSnapshot; loading?: boolean; error?: Error | null }) {
   const page = useShell(state => state.page);
   const setPage = useShell(state => state.setPage);
   const taskSpaceId = useShell(state => state.taskSpaceId);
   const enterTaskSpace = useShell(state => state.enterTaskSpace);
   const setNewTaskOpen = useShell(state => state.setNewTaskOpen);
+  const settingsOpen = useShell(state => state.settingsOpen);
+  const newTaskOpen = useShell(state => state.newTaskOpen);
   const taskRailOpen = useShell(state => state.taskRailOpen);
   const setTaskRailOpen = useShell(state => state.setTaskRailOpen);
   const openSettings = useShell(state => state.openSettings);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<TaskFilter>('all');
   const railRef = useRef<HTMLElement>(null);
+  const railDialogFocus = useRef({ openedFromRail: false, wasOpen: false });
+  const railOpenerRef = useRef<HTMLElement | null>(null);
+  const railWasOpenRef = useRef(false);
+  const narrow = useMediaQuery('(max-width: 830px)');
+  const drawerOpen = narrow && taskRailOpen;
 
   useEffect(() => {
-    if (!taskRailOpen) return;
-    requestAnimationFrame(() => document.getElementById('task-search')?.focus());
+    if (taskRailOpen && !railWasOpenRef.current) {
+      const active = document.activeElement;
+      railOpenerRef.current = active instanceof HTMLElement && active !== document.body && active !== document.documentElement
+        ? active
+        : null;
+    }
+    if (!taskRailOpen) railOpenerRef.current = null;
+    railWasOpenRef.current = taskRailOpen;
+  }, [taskRailOpen]);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const elements = [
+      document.querySelector<HTMLElement>('.topbar'),
+      document.querySelector<HTMLElement>('.shell'),
+    ].filter((element): element is HTMLElement => !!element);
+    const original = elements.map(element => ({
+      element,
+      inert: element.inert === true,
+      ariaHidden: element.getAttribute('aria-hidden'),
+    }));
+    for (const { element } of original) {
+      element.inert = true;
+      element.setAttribute('aria-hidden', 'true');
+    }
+    return () => {
+      for (const { element, inert, ariaHidden } of original) {
+        if (!element.isConnected) continue;
+        element.inert = inert;
+        if (ariaHidden === null) element.removeAttribute('aria-hidden');
+        else element.setAttribute('aria-hidden', ariaHidden);
+      }
+    };
+  }, [drawerOpen]);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    requestAnimationFrame(() => {
+      document.getElementById('task-search')?.focus();
+    });
     function handleDrawerKeys(event: KeyboardEvent) {
-      if (!window.matchMedia('(max-width: 830px)').matches) return;
-      if (event.defaultPrevented || event.key === 'Escape' && document.querySelector('[data-radix-popper-content-wrapper]')) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      const inPortal = event.target instanceof Element && event.target.closest('[data-radix-popper-content-wrapper]');
+      const nestedLayer = [...document.querySelectorAll<HTMLElement>('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')]
+        .find(element => !railRef.current?.contains(element));
+      if (event.defaultPrevented || inPortal || nestedLayer || event.key === 'Escape' && document.querySelector('[data-radix-popper-content-wrapper]')) return;
       if (event.key === 'Escape') {
         event.preventDefault();
-        setTaskRailOpen(false);
-        requestAnimationFrame(() => document.getElementById('toggle-task-nav')?.focus());
+        closeTaskRail();
         return;
       }
       if (event.key !== 'Tab' || !railRef.current) return;
@@ -70,11 +118,53 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
     }
     document.addEventListener('keydown', handleDrawerKeys);
     return () => document.removeEventListener('keydown', handleDrawerKeys);
-  }, [taskRailOpen, setTaskRailOpen]);
+  }, [drawerOpen]);
+
+  useEffect(() => {
+    if (newTaskOpen || settingsOpen) {
+      if (railDialogFocus.current.openedFromRail) railDialogFocus.current.wasOpen = true;
+      return;
+    }
+    if (!railDialogFocus.current.openedFromRail || !railDialogFocus.current.wasOpen) return;
+    railDialogFocus.current = { openedFromRail: false, wasOpen: false };
+    if (!window.matchMedia?.('(max-width: 830px)')?.matches) return;
+    let inner = 0;
+    const outer = window.setTimeout(() => {
+      inner = window.setTimeout(() => {
+        const toggle = document.getElementById('toggle-task-nav');
+        if (window.matchMedia?.('(max-width: 550px)')?.matches) {
+          toggle?.focus();
+          return;
+        }
+        const active = document.activeElement;
+        const hiddenTaskRailControl = active instanceof HTMLElement && !!active.closest('.rail-tasks') && !active.closest('.rail[data-open="true"]');
+        if (active instanceof HTMLElement && active !== document.body && active !== document.documentElement && !hiddenTaskRailControl) return;
+        toggle?.focus();
+      }, 0);
+    }, 0);
+    return () => {
+      window.clearTimeout(outer);
+      window.clearTimeout(inner);
+    };
+  }, [newTaskOpen, settingsOpen]);
 
   function closeTaskRail() {
+    const opener = railOpenerRef.current;
+    railOpenerRef.current = null;
     setTaskRailOpen(false);
-    requestAnimationFrame(() => document.getElementById('toggle-task-nav')?.focus());
+    requestAnimationFrame(() => {
+      const restore = () => {
+        opener?.focus();
+        if (document.activeElement !== opener) document.getElementById('toggle-task-nav')?.focus();
+      };
+      restore();
+      requestAnimationFrame(restore);
+    });
+  }
+
+  function navigatePage(page: 'taskspace' | 'usage') {
+    if (drawerOpen) closeTaskRail();
+    setPage(page);
   }
 
   const allTasks = useMemo(() => [...(workspace?.tasks ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [workspace?.tasks]);
@@ -108,9 +198,10 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
 
   return (
     <>
-      <aside ref={railRef} className="rail" aria-label="任务空间导航" data-open={taskRailOpen ? 'true' : 'false'}>
+      <aside ref={railRef} className="rail" aria-label="任务空间导航" data-open={taskRailOpen ? 'true' : 'false'}
+        role={drawerOpen ? 'dialog' : undefined} aria-modal={drawerOpen ? 'true' : undefined}>
         <div className="rail-brand-row">
-          <button className="brand" type="button" aria-label="CodeLead 当前任务空间" onClick={() => setPage('taskspace')}>
+          <button className="brand" type="button" aria-label="CodeLead 当前任务空间" onClick={() => navigatePage('taskspace')}>
             <span className="rail-logo" aria-hidden="true"><Layers3 size={17}/></span>
             <span className="rail-brand-text">CodeLead</span>
           </button>
@@ -120,7 +211,9 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
           </Button>
         </div>
         <Button id="toggle-messages" className="rail-create" type="button" aria-label="新建任务"
+          disabled={!workspace}
           onClick={() => {
+            railDialogFocus.current.openedFromRail = true;
             setTaskRailOpen(false);
             setNewTaskOpen(true);
           }}>
@@ -128,13 +221,14 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
         </Button>
         <section className="rail-tasks" aria-label="任务索引">
           <div className="rail-tasks-heading rail-tasks-summary">
-            <span>任务空间</span><span>{shown.length}/{allTasks.length}</span>
+            <span>任务空间</span><span>{loading ? '读取中' : !workspace && error ? '读取失败' : `${shown.length}/${allTasks.length}`}</span>
           </div>
           <label className="rail-search">
             <Search size={13} aria-hidden="true"/>
             <input id="task-search" type="search" aria-label="搜索任务" placeholder="搜索任务…"
               value={search} onChange={event => setSearch(event.target.value)}
               onKeyDown={event => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 if (event.key === 'Escape' && search) {
                   event.preventDefault();
                   setSearch('');
@@ -154,21 +248,32 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
             {current ? taskGroup('当前任务', [current], 1) : null}
             {taskGroup('活跃任务', active, active.length)}
             {taskGroup('历史任务', history, history.length)}
-            {!shown.length ? <div className="rail-empty">
+            {loading ? <div className="rail-empty" role="status">
+              <strong>正在读取任务…</strong>
+            </div> : !workspace && error ? <div className="rail-empty" role="alert">
+              <Bot size={18} aria-hidden="true"/>
+              <strong>任务读取失败</strong>
+              <span>{error.message}</span>
+            </div> : !shown.length ? <div className="rail-empty">
               <Bot size={18} aria-hidden="true"/>
               <strong>{allTasks.length ? '没有匹配的任务' : '暂无任务'}</strong>
               <span>{allTasks.length ? '调整搜索或筛选条件。' : '创建任务后，它会固定出现在这里。'}</span>
-                {!allTasks.length ? <button type="button" onClick={() => setNewTaskOpen(true)}>新建任务</button> : null}
+                {!allTasks.length && workspace ? <button type="button" onClick={() => {
+                  railDialogFocus.current.openedFromRail = true;
+                  setTaskRailOpen(false);
+                  setNewTaskOpen(true);
+                }}>新建任务</button> : null}
             </div> : null}
           </div>
         </section>
         <div className="rail-bottom">
           <Button variant="ghost" type="button" data-page="usage" className="settings-button" aria-label="用量"
-            aria-current={page === 'usage' ? 'page' : undefined} onClick={() => setPage('usage')}>
+            aria-current={page === 'usage' ? 'page' : undefined} onClick={() => navigatePage('usage')}>
             <ChartNoAxesColumnIncreasing aria-hidden="true"/><span>用量</span>
           </Button>
           <Button variant="ghost" id="open-settings" className="settings-button" type="button"
             aria-label="设置" aria-haspopup="dialog" aria-controls="settings-dialog" onClick={() => {
+                railDialogFocus.current.openedFromRail = true;
               setTaskRailOpen(false);
               openSettings('general');
             }}>
@@ -180,7 +285,7 @@ export function AppRail({ workspace }: { workspace?: WorkspaceSnapshot }) {
           </div>
         </div>
       </aside>
-      {taskRailOpen ? <button type="button" className="rail-backdrop" aria-label="关闭任务导航" onClick={closeTaskRail} /> : null}
+      {drawerOpen ? <button type="button" className="rail-backdrop" aria-label="关闭任务导航" onClick={closeTaskRail} /> : null}
     </>
   );
 }

@@ -8,6 +8,7 @@ export const IPC_CHANNELS = {
   archiveTask: 'tasks:archive',
   sendTaskMessage: 'tasks:send',
   getTaskSubmission: 'tasks:submission',
+  reviewBrowserOutcome: 'tasks:review-browser-outcome',
   pauseTask: 'tasks:pause',
   cancelTask: 'tasks:cancel',
   exitTask: 'tasks:exit',

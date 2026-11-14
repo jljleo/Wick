@@ -143,6 +143,37 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
       'browser_exec', 'submit_plan', 'request_user_input', 'load_skill',
     ]);
 
+    const cspErrors = [];
+    const onConsole = message => {
+      if (message.type() === 'error') cspErrors.push(message.text());
+    };
+    page.on('console', onConsole);
+    try {
+      const nonce = await page.evaluate(() => window.goallead.cspNonce);
+      assert.match(nonce, /^[0-9a-f-]{36}$/);
+      assert.equal(await page.evaluate(() => {
+        const style = document.createElement('style');
+        style.nonce = window.goallead.cspNonce;
+        style.textContent = 'html{--goallead-production-nonce:1}';
+        document.head.append(style);
+        return getComputedStyle(document.documentElement).getPropertyValue('--goallead-production-nonce').trim();
+      }), '1');
+      await page.locator('#toggle-messages').click();
+      await page.locator('#new-task-dialog').waitFor({ state: 'visible', timeout: 15000 });
+      const dynamicStyles = await page.evaluate(() => ({
+        scrollLock: [...document.querySelectorAll('style')].some(style =>
+          style.nonce === window.goallead.cspNonce
+          && style.textContent?.includes('--removed-body-scroll-bar-size')),
+        bodyOverflow: getComputedStyle(document.body).overflow,
+      }));
+      assert.deepEqual(dynamicStyles, { scrollLock: true, bodyOverflow: 'hidden' });
+      await page.locator('#new-task-dialog button[aria-label="关闭新建任务"]').click();
+      await page.locator('#new-task-dialog').waitFor({ state: 'detached', timeout: 15000 });
+      assert.deepEqual(cspErrors, []);
+    } finally {
+      page.off('console', onConsole);
+    }
+
     const browserUrl = pathToFileURL(join(root, 'test/fixtures/browser-page.html')).href;
     await page.evaluate(({ taskId, browserUrl }) =>
       window.goallead.sendTaskMessage({ taskId, text: `browser:${browserUrl}`, requestId: crypto.randomUUID() }), { taskId: task.id, browserUrl });

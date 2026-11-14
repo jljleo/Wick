@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { agentOpenSchema, peerActionSchema, peerResultSchema } from './agent-contract.ts';
 import { eventSchema } from './domain.ts';
+import { modelFailureSchema } from './model-failure.ts';
 export const residentInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent_open'), input: agentOpenSchema }).strict(),
   z.object({ kind: z.literal('agent_turn'), runId: z.uuid(), text: z.string().min(1).max(20000) }).strict(),
@@ -15,7 +16,10 @@ export const residentOutputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent_ready'), sessionFile: z.string().min(1) }).strict(),
   z.object({ kind: z.literal('agent_event'), runId: z.uuid(), event: eventSchema }).strict(),
   z.object({ kind: z.literal('agent_result'), runId: z.uuid(), text: z.string().min(1).max(100000) }).strict(),
-  z.object({ kind: z.literal('agent_error'), runId: z.uuid().nullable(), error: z.string().max(1000) }).strict(),
+  z.object({
+    kind: z.literal('agent_error'), runId: z.uuid().nullable(), error: z.string().max(1000),
+    failure: modelFailureSchema.nullable().optional(),
+  }).strict(),
   z.object({ kind: z.literal('peer_request'), runId: z.uuid(), requestId: z.uuid(), action: peerActionSchema }).strict(),
 ]);
 export type ResidentInput = z.infer<typeof residentInputSchema>;

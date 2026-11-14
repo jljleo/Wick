@@ -44,6 +44,46 @@ test('BUG-0035：启动恢复、自动检查和手动刷新使用不同 inspect 
  }finally{await h.close();}
 });
 
+test('后台自动刷新不阻塞基于缓存模型开始任务，但仍禁止修改设置',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'goallead-host-background-refresh-'));
+ const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
+ const auto:{message?:(raw:unknown)=>void;exit?:(code:number|null)=>void}={};
+ let spawnCount=0;
+ const host=new PiHost({directory,busy:()=>false,spawn:()=>{
+  spawnCount+=1;
+  const spawned=spawnCount;
+  let message:(raw:unknown)=>void=()=>{};
+  let exit:(code:number|null)=>void=()=>{};
+  return {
+   send(raw){
+    const input=piWorkerInputSchema.parse(raw);
+    if(input.kind!=='inspect')throw new Error('unexpected input');
+    if(spawned===1||input.mode==='force')queueMicrotask(()=>{message({kind:'catalog',catalog});message({kind:'done'});exit(0);});
+    else if(input.mode==='auto'){auto.message=message;auto.exit=exit;}
+   },
+   onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
+  };
+ }});
+ try{
+  await host.load();
+  await host.configure(settings());
+  const refreshing=host.refresh({force:false});
+  assert.ok(auto.message&&auto.exit);
+  const snapshot=host.snapshot();
+  assert.equal(snapshot.backgroundRefresh,true);
+  assert.equal(snapshot.locked,false);
+  assert.equal(snapshot.configurationLocked,true);
+  assert.deepEqual(host.executionSettings(settings().agent),{...settings().agent,timeoutMinutes:5,maxTurns:16});
+  await assert.rejects(host.configure(settings()),/任务或设置操作进行中/);
+  auto.message({kind:'catalog',catalog});auto.message({kind:'done'});auto.exit(0);
+  await refreshing;
+  assert.equal(host.snapshot().backgroundRefresh,false);
+ }finally{
+  await host.shutdown().catch(()=>{});
+  await rm(directory,{recursive:true,force:true});
+ }
+});
+
 test('shutdown 强杀后仍未确认子进程退出时返回失败', { timeout: 10000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-host-shutdown-'));
   let spawnCount = 0;

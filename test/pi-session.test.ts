@@ -90,6 +90,47 @@ test('实际SDK用量按entry发送一次，重开补历史，失败仍结算且
     await session.close();
   } finally { await f.clean(); }
 });
+test('BUG-0147：SDK 模型错误保留分类并带入用户可见消息', async () => {
+  const f = await fixture();
+  try {
+    const session = await openPiSession(f.input, f.noPeers, f.runtime);
+    f.faux.setResponses([fauxAssistantMessage('', {
+      stopReason: 'error',
+      errorMessage: 'HTTP 401 Unauthorized: invalid_grant',
+    })]);
+    await assert.rejects(session.run(f.runInput('验证认证失败')), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /认证失败或已失效/);
+      assert.deepEqual('failure' in error ? error.failure : null, {
+        code: 'authentication',
+        detail: 'HTTP 401 Unauthorized: invalid_grant',
+      });
+      return true;
+    });
+    await session.close();
+  } finally { await f.clean(); }
+});
+test('模型失败读取 SDK diagnostics 的 HTTP 状态，而不是只匹配错误文本', async () => {
+  const f = await fixture();
+  try {
+    const session = await openPiSession(f.input, f.noPeers, f.runtime);
+    f.faux.setResponses([{
+      ...fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'provider rejected request' }),
+      diagnostics: [{
+        type: 'http_response',
+        timestamp: Date.now(),
+        details: { status: 429 },
+      }],
+    }]);
+    await assert.rejects(session.run(f.runInput('验证结构化额度失败')), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      const failure = 'failure' in error ? (error as Error & { failure?: { code?: string } }).failure : null;
+      assert.equal(failure?.code, 'quota');
+      return true;
+    });
+    await session.close();
+  } finally { await f.clean(); }
+});
 test('文本事件达到上限后仍结算实际SDK用量', async () => {
   const f = await fixture({ tokenSize: { min: 1, max: 1 } });
   try {

@@ -13,6 +13,7 @@ import { createStructuredLogger } from '../logging.ts';
 import type { StructuredLogger } from '../logging.ts';
 import { registerIpcActions } from './ipc-actions.ts';
 import { IPC_CHANNELS, type IpcMethod } from './ipc-channels.ts';
+import { contentSecurityPolicy } from './csp.mjs';
 
 const scheme = 'goallead';
 protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, secure: true } }]);
@@ -27,6 +28,7 @@ let closing: Promise<void> | null = null;
 let closed = false;
 let logger: StructuredLogger | null = null;
 let devRendererUrl: URL | null = null;
+let cspNonce = '';
 
 function isAppUrl(value: string) {
   const url = new URL(value);
@@ -99,13 +101,14 @@ async function loadAppResource(request: Request): Promise<Response> {
   try { content = await readFile(file); } catch { return new Response('Not found', { status: 404 }); }
   return new Response(request.method === 'HEAD' ? null : new Uint8Array(content), { headers: {
     'Content-Type': type,
-    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy': contentSecurityPolicy(cspNonce),
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
   } });
 }
 
 async function openWindow() {
+  cspNonce = devRendererUrl ? process.env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : randomUUID();
   const appWindow = new BrowserWindow({
     width: 1500, height: 960, minWidth: 390, minHeight: 610,
     title: 'GoalLead',
@@ -113,10 +116,25 @@ async function openWindow() {
     trafficLightPosition: process.platform === 'darwin' ? { x: 18, y: 17 } : undefined,
     webPreferences: {
       preload: join(app.getAppPath(), 'dist', 'electron', 'preload.cjs'),
+      additionalArguments: [`--goallead-csp-nonce=${cspNonce}`],
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
     },
   });
   window = appWindow;
+  if (devRendererUrl) {
+    const origin = devRendererUrl.origin;
+    appWindow.webContents.session.webRequest.onHeadersReceived(
+      { urls: [`${origin}/*`] },
+      (details, callback) => {
+        const responseHeaders = { ...details.responseHeaders };
+        if (details.url.startsWith(`${origin}/`)) {
+          responseHeaders['Content-Security-Policy'] = [contentSecurityPolicy(cspNonce, origin)];
+          responseHeaders['X-Content-Type-Options'] = ['nosniff'];
+        }
+        callback({ responseHeaders });
+      },
+    );
+  }
   const positionTrafficLights = () => {
     if (process.platform === 'darwin') appWindow.setWindowButtonPosition({ x: appWindow.getBounds().width <= 830 ? 8 : 18, y: 17 });
   };

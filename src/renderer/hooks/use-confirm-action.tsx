@@ -27,7 +27,11 @@ export function ConfirmActionProvider({ children }: { children: ReactNode }) {
   return <ConfirmAction.Provider value={confirm}>
     {children}
     <AlertDialog open={!!confirmation} onOpenChange={next => { if (!next) finish(false); }}>
-      <AlertDialogContent id="confirm-action-dialog" aria-labelledby="confirm-action-title" aria-describedby="confirm-action-description">
+      <AlertDialogContent id="confirm-action-dialog" aria-modal="true" aria-labelledby="confirm-action-title" aria-describedby="confirm-action-description"
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          document.getElementById('confirm-action-cancel')?.focus();
+        }}>
         <div className="workspace-permission">
           <AlertDialogTitle id="confirm-action-title">{confirmation?.title}</AlertDialogTitle>
           <AlertDialogDescription id="confirm-action-description">{confirmation?.description}</AlertDialogDescription>

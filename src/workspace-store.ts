@@ -91,6 +91,7 @@ export class WorkspaceRecords {
       }));
       const task = taskRecordSchema.parse({
         id: randomUUID(), title: input.title, primarySessionId: session.id, paused: false, archivedAt: null,
+        browserOutcomeReviewedRunId: null,
         createdAt: session.createdAt, updatedAt: session.updatedAt,
       });
       const participant = taskParticipantSchema.parse({
@@ -107,7 +108,9 @@ export class WorkspaceRecords {
     });
   }
 
-  updateTask(taskId: string, patch: { title?: string; paused?: boolean; archivedAt?: string | null }): TaskRecord {
+  updateTask(taskId: string, patch: {
+    title?: string; paused?: boolean; archivedAt?: string | null; browserOutcomeReviewedRunId?: string | null;
+  }): TaskRecord {
     const task = this.task(taskId);
     const next = taskRecordSchema.parse({ ...task, ...patch, updatedAt: now() });
     this.#db.prepare('UPDATE workspace_tasks SET data=? WHERE id=?').run(JSON.stringify(next), taskId);

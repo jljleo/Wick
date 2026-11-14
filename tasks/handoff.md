@@ -1,6 +1,10 @@
-# CodeLead 当前接手（2026-11-12）
+# CodeLead 当前接手（2026-11-13）
 
-> 本轮接续：用户授权修复上一轮五项审阅问题及删除指定 Vitest 探针缓存。执行入口为 [CHG-20261112-review-fixes](todo.md#chg-20261112-review-fixes五项审阅修复)，缺陷 BUG-0129～0131 已按技术证据关闭；基线仍为 main@f477ccd 加大量原有未提交修改。指定缓存已删除，最终自动检查、真实 Electron 与独立审阅见 [2026-11-12 验证](../docs/validation.md#2026-11-12-五项审阅修复当前工作区验证)。下方 2026-11-11 结果仅是历史背景，当前状态以该新快照为准。
+> 本轮接续：用户要求复审当前 diff 后提交。三路干净上下文复审未发现新增可提交阻塞项；有证据的 BUG-0169（窄屏导航切页回焦）与 BUG-0170（生产 CSP `connect-src` 引号）已按 RED→GREEN 修复，完整门禁通过，准备创建本地提交、不推送。证据见 [提交前复审与两处收口](../docs/validation.md#2026-11-14-提交前独立复审与两处收口)。
+
+> 本轮接续：用户要求修复 [BUG-0132](../docs/bugs.md#bug-0132)。当前为 `main@23d297a` 加最小工具说明修复、回归和文档修改；真实模型已按约定登记截图并能在卡片与完整记录打开，缺陷已关闭。执行入口为 [CHG-20261112-live-acceptance](todo.md#chg-20261112-live-acceptance真实模型主链运行检查)，证据见 [修复与真实复验](../docs/validation.md#2026-11-12-bug-0132-修复与真实复验)。
+
+> 同日追加：用户指出共享按钮默认边框和侧栏筛选宽度问题，已登记并关闭 [BUG-0133](../docs/bugs.md#bug-0133)。真实 Electron 契约与 `npm run verify:ui` 已落地，执行入口见 [CHG-20261112-ui-verification-gate](todo.md#chg-20261112-ui-verification-gateui-视觉契约与测试流程)。
 
 > 本页只写当前工作区、授权、资源和下一步。稳定要求见 [REQ-029](../docs/requirements.md#req-029)，当前状态见 [todo](todo.md)，详细证据见 [validation](../docs/validation.md)，旧交接见 [历史档案](handoff-history-2026-11-09.md)。
 
@@ -23,11 +27,11 @@
 
 ## 工作区与实现
 
-- 基线为 `main@f477ccd`，相对 `origin/main` 有 3 个本地提交；当前有大量未提交重构与文档修改。不要执行 `git reset`、`git clean` 或丢弃现有改动。
+- 基线为 `main@23d297a`，相对 `origin/main` 有 4 个本地提交；当前修改还包含 Pi/Browser 修复、共享按钮与筛选布局、启动锁、覆盖层/焦点/Escape、长对话跟随、真实 Electron UI 契约、真实模型探针、测试规范和验证/交接文档，未提交、未推送。不要执行 `git reset`、`git clean` 或丢弃现有改动。
 - schema v8 表：`workspace_tasks`、`task_participants`、`agents`、`agent_messages`、`agent_turns`、`agent_events`、`usage_records`。没有 `projects`、`agent_definitions`、`project_id`、旧 Manager/委派表。
 - 当前真实能力：零项目建任务、固定 Browser Agent、消息/人工问答/方案、暂停/取消/介入、截图、用量、重命名、活动任务停止后归档、取消归档和删除。
 - Browser 工作目录由 `AgentOpen.cwd` 指向 `data/browser-tasks/<sessionId>`；不再从旧 `agents/<id>/browser` 路径推导。
-- 旧 React/Electron fixture 已替换为当前任务场景；本轮扩为 16 个场景，新增内联/详情读取恢复与完成后介入核对，并删除项目、模板、Agent 管理和重复领域场景。
+- 旧 React/Electron fixture 已替换为当前任务场景；现为 25 个常规场景 × 5 档窗口、同一窗口跨断点场景和顶层清单断言，覆盖启动模型锁、创建冲突、窄屏待办详情、长对话滚动、覆盖层 Escape 栈、内联/详情读取恢复与完成后介入核对。
 
 ## 正式文档
 
@@ -38,15 +42,34 @@
 
 ## 当前验证快照
 
-- 五项修复后 `npm run check`、`npm run build`、`git diff --check` 通过；完整 UI 为 6 个文件 105/105，Node/Electron/Chromium 为 221/221，无失败、跳过、取消或 todo。
-- 真实 Electron fixture：16 个场景 × 4 档窗口，加顶层用例 65/65；新增两项读取恢复与完成后介入核对，`rendererErrors=[]`，无整页横向溢出，主代理已查看受影响桌面/窄屏截图。
-- 后端与界面独立审阅均未发现范围内需修正问题，分别复跑 4/4 与相关 UI 76/76；三项新缺陷已按实际证据关闭，四个死方法和指定探针缓存已清理。
-- 详细命令、RED/GREEN、真实/替身边界及截图位置见 [2026-11-12 验证](../docs/validation.md#2026-11-12-五项审阅修复当前工作区验证)；2026-11-11 的 Browser Use 合成页验收等记录继续作为历史证据保留，不冒充本轮重跑。
-- 人工验收仍待用户明确确认。VoiceOver、Windows、真实模型/账号完整业务链、发布签名/公证未覆盖。
+- 当前完整 `npm test` 退出 0，Vitest **146/146**、Node/Electron/Chromium **304/304**（含真实 Electron UI **127/127**，25 个常规场景 × 五档窗口 1500×960、1024×720、600×800、390×844、390×610，另含同一 `BrowserWindow` 的 1024×720 → 390×610 → 1024×720 → 390×610 往返跨断点场景）；正式入口固定 `--test-concurrency=1`，避免 Electron/Chromium 与 GUI 焦点资源竞争；`npm run check`、正式构建和 `git diff --check` 通过。
+- [BUG-0134](../docs/bugs.md#bug-0134) 的启动刷新/驻留进程锁、[BUG-0135](../docs/bugs.md#bug-0135) 读取失败条、[BUG-0136](../docs/bugs.md#bug-0136) 窄屏待办详情、[BUG-0137](../docs/bugs.md#bug-0137) 覆盖层隔离、[BUG-0138](../docs/bugs.md#bug-0138) 长对话跟随、[BUG-0139](../docs/bugs.md#bug-0139) 创建中菜单、[BUG-0140](../docs/bugs.md#bug-0140) 关闭后残留模态语义、[BUG-0141](../docs/bugs.md#bug-0141) 弹窗回焦隐藏侧栏及 551–830px 错误回退、[BUG-0143](../docs/bugs.md#bug-0143) 窄屏“重试”竖排、[BUG-0146](../docs/bugs.md#bug-0146) 跨断点缩窗回焦均已闭环；[BUG-0147](../docs/bugs.md#bug-0147) 的模型失败分类与真实认证恢复、[BUG-0160](../docs/bugs.md#bug-0160) 的发送核对单飞、[BUG-0161](../docs/bugs.md#bug-0161) 的截断历史核对死锁也已闭环；[T-017/T-018](../docs/standards/testing.md#t-017-ui-状态矩阵) 与 [I-010](../docs/standards/interaction.md#i-010-导航和浮层) 已同步。
+- [BUG-0169](../docs/bugs.md#bug-0169) 与 [BUG-0170](../docs/bugs.md#bug-0170) 已关闭：窄屏导航的品牌入口和“用量”先关闭抽屉再切页并回到可见触发按钮；生产 CSP 的 `connect-src` 补全闭合引号并有精确指令断言。聚焦回归 Vitest **2/2**、CSP/配置 **13/13**。
+- [BUG-0162](../docs/bugs.md#bug-0162)、[BUG-0163](../docs/bugs.md#bug-0163)、[BUG-0164](../docs/bugs.md#bug-0164) 已关闭：核对门禁按 `failed`/`cancelled`/`interrupted` 终态判断且兼容 `failure=null`；内联“查看工作记录”直接进入证据页；暂停后待核对时介入表单在核对前禁用。成功 Run、无浏览器事件、浏览器 `unavailable` 不阻塞。`test/workspace.test.ts` **29/29**，`task-lifecycle` **52/52**，`electron-ipc` 覆盖暂停/取消核对前后，真实 Electron 五档同场景覆盖内联入口；[T-017/T-018](../docs/standards/testing.md#t-017-ui-状态矩阵) 与 [I-002/I-010](../docs/standards/interaction.md#i-002-提交与未知结果) 已同步。
+- [BUG-0165](../docs/bugs.md#bug-0165)、[BUG-0166](../docs/bugs.md#bug-0166)、[BUG-0167](../docs/bugs.md#bug-0167) 已关闭：取消瞬间仍保留浏览器完成事件与截图；待办、方案和持久化介入重试在待核对时统一禁用；内联证据页关闭后回到实际“查看工作记录”按钮。`test/workspace.test.ts` **30/30**、`task-lifecycle` **54/54**。
+- [BUG-0142](../docs/bugs.md#bug-0142) 已关闭：窄屏任务导航保持遮罩式模态抽屉，打开时补充 `role="dialog"`/`aria-modal`，隔离并恢复 `.topbar`/`.shell` 背景。
+- [BUG-0144](../docs/bugs.md#bug-0144) 已关闭：读取时间绑定任务身份，新任务首次失败不再显示上一任务时间。
+- [BUG-0145](../docs/bugs.md#bug-0145) 已关闭：任务搜索按原生组合态忽略 Escape；Vitest 与真实 Electron 均回归。
+- [BUG-0148](../docs/bugs.md#bug-0148) 已关闭：长标题披露改为按实际溢出测量，短标题不渲染空控件；390×610、390×844、600×800 真实 Electron 覆盖折叠/展开且不挤压正文与操作区。
+- [BUG-0149](../docs/bugs.md#bug-0149) 已关闭：窄屏导航排除 `body`/`documentElement` opener，三档窄屏从 `body` 打开后 Escape 回到 `#toggle-task-nav`。
+- [BUG-0150](../docs/bugs.md#bug-0150) 已关闭：空任务抽屉先关闭再打开新建任务；Vitest 390/600px 与真实 Electron 三档窄屏回归，600px 同时修复中宽窗口回焦。
+- [BUG-0155](../docs/bugs.md#bug-0155) 已关闭：最新成果只取成功 Run 的 `result`，测试让 Run 结果与最后过程消息取不同值。
+- [BUG-0156](../docs/bugs.md#bug-0156) 已关闭：自由输入待办不再把问题原文重复成 placeholder。
+- [BUG-0157](../docs/bugs.md#bug-0157) 与 [BUG-0158](../docs/bugs.md#bug-0158) 已关闭：后台刷新期间刷新和供应商操作统一禁用，共享文本按钮使用明确禁用色；新增目标态截图和真实 Electron 计算样式断言。
+- 真实 Electron fixture 现在生成 `work/react-workspace-ui/manifest.json`，`partial=false`，记录 HEAD、差异/工作区 SHA-256、请求窗口集合、**185** 张截图的窗口/场景/逻辑尺寸/实际像素尺寸/图片 SHA-256、生产 `dist/renderer` 构建 SHA-256 与策略 SHA-256；本次 `worktreeSha256=e03730a77342cd0185be59c7ceff924fd18372895d7df0c64a27be366b409ba6`、`sourceTestSha256=13c00487e6f3acd17d732954a915166aa780c15a7b19179c27be15ace7ba69bd`、`build.sha256=25e402663a514f1e05d2076c670ab92e1ae71911edb7de5bbf55b974e80cf507`、`policySha256=d86afd4e1d1849ecd00379c5b77f947352ded43095200cd1ad341786e8372348`。场景内所有 `capture()` 均归入结果，测试断言结果截图集合与 manifest 完全相等并从磁盘读取 PNG IHDR 和字节哈希，审阅状态保持 `pending-review`。fixture 与生产入口共同导入 `src/electron/csp.mjs`；每窗口先证明内联脚本和无哈希 `<style>` 都被阻断且收到 `securitypolicyviolation`，再清空探针错误运行场景，cleanup 后 `console`/renderer 错误均进入门槛。
+- 真实模型 `openai-codex/gpt-6.1-sol`、thinking `low`：成功任务 `e7058214-1e24-40b3-a914-df610e1a8060`；启动后立即创建 3/3 成功；真实待办任务 `53f7c11f-dab3-4c2d-9b9f-b4f31f59ecfc` 在 390×610 确认后 pending 归零。证据在 `work/real-model-20261112/`，无凭证打印。
+- 真实失效凭证任务 `5ffcc2f0-2709-4a22-8a3c-c89438f5a88b` 已验证认证失败分类、原始详情、载入不发送与重新认证前的空闲进程退出；1500×960 和 390×610 失败卡、390×610 供应商页均由主代理实际复核。[BUG-0147](../docs/bugs.md#bug-0147) 证据见 `work/real-model-20261112/1500x960-real-model-failure-detail.png`、`390x610-real-model-failure-detail.png`、`390x610-real-model-reauth.png`。
+- 真实 `kimi-coding/kimi-for-coding` 在隔离 Electron 中只操作本地合成网页，截图按约定登记并可在卡片和完整记录打开；主代理已查看 `work/acceptance-20261112/bug-0132-fixed-screenshot.png`，测试任务已删除。
+- 当前 diff 已由 Arendt（安全/宿主/CSP）、Russell（UI/交互）、Darwin（契约/测试真实性）三路干净上下文复审，未发现新增可提交阻塞项；BUG-0169/0170 为本轮有证据修复。基线既有的 Browser Python 高权限、删除任务文件清理、非 `UserError` 原始错误透传仍开放，不把局部复审写成整体通过。
+- 两路更早的干净上下文复审绑定旧 `sourceTestSha256=1ff5da5c…`，其指出的取消竞态、恢复表单门禁、证据页回焦和正式 nonce 链已在后续处理；不能把旧结论直接当作当前指纹的通过，但当前三路复审已覆盖当前 diff。
+- [BUG-0153](../docs/bugs.md#bug-0153) 已关闭：每次启动使用 UUID nonce，主进程、正式 preload、renderer、Radix/滚动锁与 Select 共用；正式 Electron 已验证 nonce 样式生效和动态滚动锁，无 console 错误。Windows/Linux 经典滚动条、缩放比例与嵌套模态仍未实机验证，nonce 机制本身已移除固定文本哈希依赖。
+- 暂停/介入真实模型专项、暂停/取消后产生待核对浏览器结果、活动生命周期、真实额度/网络/主动中止分类、VoiceOver、Windows、发布签名/公证及用户人工验收仍未覆盖。
 
 ## 下一步
 
-1. 用户按 [人工验收](../docs/human-acceptance.md) 检查界面与主路线，给出明确通过或具体差异。
-2. 用户指出问题时先复现，再做最小修复并重跑相称检查；不重跑已通过的完整套件，除非源码或测试再次变化。
+1. 继续真实模型暂停→调整并继续、暂停/取消后待核对及活动生命周期专项检查。
+2. UI 改动先运行 `npm run verify:ui`，并实际查看受影响状态截图；不要只跑 `npm run test:ui`。
+3. 在 Windows/Linux 真实 Electron 验证 nonce 下的经典滚动条、缩放比例与嵌套模态；开发 CSP 已完成本机负向实测，平台实机与用户验收仍待覆盖。
+4. 请用户按 [人工验收](../docs/human-acceptance.md) 检查界面与主路线，明确通过或具体差异。
 
-人工验收目前为**待用户确认**。当前工作区未提交、未推送。
+人工验收目前为**待用户确认**。本轮复审后准备创建本地提交、不推送；隔离 Electron 已停止，证据截图在 `work/acceptance-20261112/` 与 `work/react-workspace-ui/`。

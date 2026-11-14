@@ -5,6 +5,7 @@ import { UserError, eventSchema } from './domain.ts';
 import type { AgentEvent } from './domain.ts';
 import { agentRecordSchema, agentTurnSchema, agentMessageSchema, agentStoredEventSchema } from './agent-contract.ts';
 import type { AgentRecord, AgentTurn, AgentMessage, AgentStoredEvent } from './agent-contract.ts';
+import type { ModelFailure } from './model-failure.ts';
 
 export const AGENT_SCHEMA = `
 CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -113,6 +114,16 @@ export class AgentRecords {
     ).get(id, text, messageBaseline);
   }
 
+  eventsForRun(id: string, runId: string): AgentStoredEvent[] {
+    this.get(id);
+    return this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
+      FROM agent_events WHERE agent_id=? AND run_id=? ORDER BY id`).all(id, runId)
+      .map(row => {
+        const { data, ...identity } = row;
+        return agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) });
+      });
+  }
+
   messageCursor(sessionIds: string[]): number {
     const ids = [...new Set(sessionIds)];
     if (!ids.length) return 0;
@@ -162,7 +173,7 @@ export class AgentRecords {
       if (['running', 'stopping'].includes(agent.status)) throw new UserError('Agent 正在处理上一条消息。', 409);
       const run = agentTurnSchema.parse({
         id: randomUUID(), agentId: id, senderAgentId, requestId, status: 'running', text, result: null, error: null,
-        startedAt: now(), finishedAt: null,
+        failure: null, startedAt: now(), finishedAt: null,
       });
       this.#db.prepare('INSERT INTO agent_turns VALUES(?,?,?)').run(run.id, id, JSON.stringify(run));
       this.#message(agent, run, 'user', run.text);
@@ -171,13 +182,15 @@ export class AgentRecords {
     });
   }
 
-  finishTurn(id: string, runId: string, status: Exclude<AgentTurn['status'], 'running'>, text: string | null, error: string | null) {
+  finishTurn(id: string, runId: string, status: Exclude<AgentTurn['status'], 'running'>, text: string | null,
+    error: string | null, failure: ModelFailure | null = null) {
     return this.#transaction(() => {
       const agent = this.get(id);
       const run = parse(agentTurnSchema, this.#db.prepare('SELECT data FROM agent_turns WHERE id=? AND agent_id=?').get(runId, id));
       if (run.status !== 'running') return run;
       const updated = agentTurnSchema.parse({
-        ...run, status, result: text, error: error?.slice(0, 1000) ?? null, finishedAt: now(),
+        ...run, status, result: text, error: error?.slice(0, 1000) ?? null, failure,
+        finishedAt: now(),
       });
       this.#db.prepare('UPDATE agent_turns SET data=? WHERE id=?').run(JSON.stringify(updated), runId);
       this.#message(agent, run, status === 'succeeded' ? 'assistant' : 'system', text ?? updated.error ?? '请求已结束。');

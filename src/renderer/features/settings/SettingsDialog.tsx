@@ -209,6 +209,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
   const authCancelled = auth.state === 'cancelled';
   const authFailed = auth.state === 'failed';
   const authVisible = !!provider && state.authProvider === provider.id && (authRunning || authCancelling || authCancelled || authFailed);
+  const settingsBusy = state.locked || !!state.configurationLocked;
   const prompt = authRunning ? auth.prompt : null;
   const promptSignature = prompt ? JSON.stringify(prompt) : '';
 
@@ -259,7 +260,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
   }
 
   async function connect(type: 'api_key' | 'oauth') {
-    if (!provider || connecting || state.locked) return;
+    if (!provider || connecting || settingsBusy) return;
     setConnecting(true);
     try {
       onState(await api.connectProvider(provider.id, type));
@@ -291,7 +292,13 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
     { configured: true, label: '已配置', description: '已保存认证配置，不代表模型请求已验证' },
     { configured: false, label: '未配置', description: '尚未保存认证配置' },
   ];
-  const helpText = '启动后自动检查已配置供应商，四小时内使用缓存；点击刷新状态可立即强制检查。';
+  const helpText = state.backgroundRefresh
+    ? '正在自动检查模型配置；完成前不能手动刷新或修改供应商。'
+    : state.configurationLocked
+      ? '模型设置或认证进行中；完成前不能手动刷新或修改供应商。'
+      : state.locked
+        ? '任务或设置操作进行中；完成前不能手动刷新或修改供应商。'
+        : '启动后自动检查已配置供应商，四小时内使用缓存；点击刷新状态可立即强制检查。';
 
   if (detail) {
     const methods = provider?.authTypes ?? [];
@@ -305,7 +312,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
           <div id="provider-methods" hidden={authVisible}>
             <div className="provider-method-list">
               {methods.length ? methods.map(type => (
-                <button className="provider-method" type="button" data-provider-auth={provider?.id} data-auth-type={type} disabled={state.locked || connecting} key={type} onClick={() => void connect(type)}>
+                <button className="provider-method" type="button" data-provider-auth={provider?.id} data-auth-type={type} disabled={settingsBusy || connecting} key={type} onClick={() => void connect(type)}>
                   <span className="provider-method-icon" aria-hidden="true">{type === 'oauth' ? <ExternalLink /> : '•'}</span>
                   <span className="provider-method-content"><strong>{type === 'api_key' ? 'API Key' : '账号授权'}</strong><small>{type === 'api_key' ? '输入服务商提供的 API Key' : '通过浏览器完成账号授权'}</small></span>
                   <span className="provider-method-arrow" aria-hidden="true">→</span>
@@ -355,7 +362,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
           <div className="settings-section-heading">
             <h3 id="settings-providers-title" tabIndex={-1}>模型供应商</h3>
             <div className="provider-refresh-actions">
-              <button id="provider-refresh" className="text-button" type="button" disabled={state.locked} onClick={() => void refresh()}>
+              <button id="provider-refresh" className="text-button" type="button" disabled={settingsBusy} aria-describedby="provider-refresh-help" onClick={() => void refresh()}>
                 <RefreshCw aria-hidden="true" /> 刷新状态
               </button>
               <span id="provider-refresh-help" className="icon-button provider-refresh-help" role="img" tabIndex={0} aria-label={helpText} title={helpText} onFocus={() => setHelpOpen(true)} onBlur={() => setHelpOpen(false)} onMouseEnter={() => setHelpOpen(true)} onMouseLeave={() => setHelpOpen(false)}>
@@ -388,7 +395,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
                           data-provider-id={item.id}
                           aria-label={`${item.configured ? '断开连接' : '连接'} ${item.name}`}
                           aria-haspopup={item.configured ? 'dialog' : undefined}
-                          disabled={state.locked}
+                          disabled={settingsBusy}
                           onClick={() => item.configured ? setDisconnectId(item.id) : onDetail(item.id)}
                         >{item.configured ? '断开连接' : '连接'} {item.configured ? null : '→'}</button>
                       </div>

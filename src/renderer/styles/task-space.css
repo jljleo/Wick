@@ -74,8 +74,9 @@
 .task-space__inline-pending .dialog-actions button { font-size: 12px; padding-inline: 10px; }
 .task-space__inline-pending .answer-group textarea { min-width: 0; }
 .task-space__conversation-history { flex: 1 1 auto; min-height: 100px; overflow: auto; }
-.task-space__conversation-history > [role="alert"], .task-space__conversation-history > [role="status"] { font-size: 12px; color: #887f9d; }
-.task-space__conversation-history > [role="alert"] button { margin-left: 10px; color: #6652c2; text-decoration: underline; }
+.task-space__conversation-error { flex: 0 0 auto; padding: 10px 16px; border-bottom: 1px solid #f1e2c4; background: #fffcf5; font-size: 12px; color: #887f9d; }
+.task-space__conversation-error button { margin-left: 10px; padding: 0; border: 0; background: transparent; color: #6652c2; font: inherit; text-decoration: underline; }
+.task-space__conversation-history > [role="status"] { font-size: 12px; color: #887f9d; }
 .task-space__conversation-history .task-messages { min-height: 0; overflow: visible; padding-bottom: 8px; }
 .task-space__conversation-history .task-message { max-width: 95%; min-width: 0; font-size: 12px; background: #f7f5fc; border-color: #ede8f6; }
 .task-space__conversation-history .task-message.user { background: #eee9fb; }

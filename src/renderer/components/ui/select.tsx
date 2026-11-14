@@ -16,7 +16,7 @@ function SelectTrigger({ className, children, ...props }: React.ComponentProps<t
   );
 }
 
-function SelectContent({ className, children, position = 'popper', ...props }: React.ComponentProps<typeof SelectPrimitive.Content>) {
+function SelectContent({ className, children, position = 'popper', onEscapeKeyDown, ...props }: React.ComponentProps<typeof SelectPrimitive.Content>) {
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
@@ -25,9 +25,16 @@ function SelectContent({ className, children, position = 'popper', ...props }: R
         position={position}
         sideOffset={6}
         {...props}
+        onEscapeKeyDown={event => {
+          if (event.isComposing || event.keyCode === 229) {
+            event.preventDefault();
+            return;
+          }
+          onEscapeKeyDown?.(event);
+        }}
       >
         <SelectPrimitive.ScrollUpButton className="app-select-scroll"><ChevronUp aria-hidden="true" /></SelectPrimitive.ScrollUpButton>
-        <SelectPrimitive.Viewport className="app-select-viewport">{children}</SelectPrimitive.Viewport>
+        <SelectPrimitive.Viewport className="app-select-viewport" nonce={window.goallead.cspNonce}>{children}</SelectPrimitive.Viewport>
         <SelectPrimitive.ScrollDownButton className="app-select-scroll"><ChevronDown aria-hidden="true" /></SelectPrimitive.ScrollDownButton>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>

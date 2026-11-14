@@ -76,15 +76,18 @@ test('任务重命名、暂停和归档字段可持久化', async () => {
   const f = await fixture();
   try {
     const created = f.store.workspace.createTask({ title: '旧标题', model });
+    const reviewedRunId = randomUUID();
     f.store.workspace.updateTask(created.task.id, {
       title: '新标题',
       paused: true,
       archivedAt: '2026-11-11T08:00:00.000Z',
+      browserOutcomeReviewedRunId: reviewedRunId,
     });
     const task = f.store.workspace.task(created.task.id);
     assert.equal(task.title, '新标题');
     assert.equal(task.paused, true);
     assert.equal(task.archivedAt, '2026-11-11T08:00:00.000Z');
+    assert.equal(task.browserOutcomeReviewedRunId, reviewedRunId);
   } finally {
     await f.close();
   }

@@ -10,26 +10,32 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/ta
 import { Button } from '../../components/ui/button.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select.tsx';
 import { Textarea } from '../../components/ui/textarea.tsx';
-import { MessageList, PendingForms } from './TaskDetailDialog.tsx';
+import { MessageList, ModelFailureRecovery, PendingForms } from './TaskDetailDialog.tsx';
 import { taskMessageGate, taskMessageSubmission } from './task-message-gate.ts';
 import { formatTime } from '../../lib/format.ts';
 
-export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onClose, onOpenDetails }: {
+export function TaskSpaceConversation({ task, workspace, pane, overlay, visible, onPaneChange, onClose, onOpenDetails, onInspect }: {
   task: TaskSummary;
   workspace: WorkspaceSnapshot;
   pane: 'conversation' | 'pending' | 'results';
+  overlay: boolean;
+  visible: boolean;
   onPaneChange: (pane: 'conversation' | 'pending' | 'results') => void;
   onClose: () => void;
   onOpenDetails: (event: MouseEvent<HTMLButtonElement>) => void;
+  onInspect: (opener: HTMLElement | null) => void;
 }) {
   const queryClient = useQueryClient();
   const confirmExecution = useConfirmExecution();
   const { shouldSend } = useUiSettings();
   const drafts = useShell(state => state.drafts);
   const sendTransactions = useShell(state => state.sendTransactions);
+  const sendOperations = useShell(state => state.sendOperations);
   const setDraft = useShell(state => state.setDraft);
   const clearDraftIfUnchanged = useShell(state => state.clearDraftIfUnchanged);
   const beginSend = useShell(state => state.beginSend);
+  const beginSendOperation = useShell(state => state.beginSendOperation);
+  const endSendOperation = useShell(state => state.endSendOperation);
   const updateSend = useShell(state => state.updateSend);
   const clearSend = useShell(state => state.clearSend);
   const [target, setTarget] = useState('');
@@ -83,9 +89,15 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
   const draftKey = `${task.id}/${targetId}`;
   const draft = drafts[draftKey] ?? '';
   const transaction = sendTransactions[draftKey];
+  const operation = transaction ? sendOperations[transaction.requestId] : undefined;
   const gate = taskMessageGate(task, targetId, workspace.busy);
+  const recoveryTask = detail.data?.task ?? task;
+  const outcomeRunId = recoveryTask.browserOutcomeUncertain ? recoveryTask.latestRun?.id ?? null : null;
+  const browserUncertain = recoveryTask.browserOutcomeUncertain;
+  const browserUncertainBlocked = browserUncertain && recoveryTask.browserOutcomeReviewedRunId !== outcomeRunId;
   const fresh = freshTaskId === task.id;
-  const canSend = gate.allowed && fresh && !!detail.data && !detail.isError && !sending && !transaction && !!draft.trim();
+  const canSend = gate.allowed && fresh && !!detail.data && !detail.isError && !sending && !transaction
+    && !browserUncertainBlocked && !!draft.trim();
   const isCurrent = () => mounted.current
     && useShell.getState().page === 'taskspace'
     && useShell.getState().taskSpaceId === task.id;
@@ -107,6 +119,15 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
       queryClient.invalidateQueries({ queryKey: ['task', task.id] }),
       queryClient.invalidateQueries({ queryKey: ['workspace'] }),
     ]);
+  }
+
+  async function reviewBrowserOutcome() {
+    const reviewed = await api.reviewBrowserOutcome({ taskId: task.id });
+    queryClient.setQueryData<TaskDetail>(['task', task.id], current =>
+      current ? { ...current, task: reviewed } : current);
+    queryClient.setQueryData<WorkspaceSnapshot>(['workspace'], current => current
+      ? { ...current, tasks: current.tasks.map(item => item.id === reviewed.id ? reviewed : item) }
+      : current);
   }
 
   async function reconcileSend(check: SendTransaction) {
@@ -144,12 +165,13 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
   }
 
   async function checkUncertainSend() {
-    if (!transaction || checkingSend || sending) return;
+    if (!transaction || checkingSend || sending || !beginSendOperation(transaction.requestId, 'checking')) return;
     const check = transaction;
     setCheckingSend(true);
     try {
       await settleSend(check, 'check', undefined, useShell.getState().draftRevisions[check.draftKey] ?? 0);
     } finally {
+      endSendOperation(check.requestId);
       if (mounted.current) setCheckingSend(false);
     }
   }
@@ -190,6 +212,7 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
         if (isCurrent()) setError('无法保存发送事务，本次消息未发送。');
         return;
       }
+      beginSendOperation(next.requestId, 'sending');
       sendingLock.current = true;
       setSending(true);
       setError('');
@@ -205,19 +228,24 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
         if (isCurrent()) setError(cause instanceof Error ? cause.message : '发送失败。');
       }
     } finally {
+      if (next) endSendOperation(next.requestId);
       sendingLock.current = false;
       if (mounted.current) setSending(false);
     }
   }
 
   return (
-    <aside id="task-space-conversation" className="task-space__sidebar" aria-label="任务交互">
+    <aside id="task-space-conversation" className="task-space__sidebar" aria-label="任务交互"
+      role={overlay && visible ? 'dialog' : undefined} aria-modal={overlay && visible || undefined} data-pane={pane}>
       <div className="task-space__sidebar-title">
         <h2>任务控制与对话</h2>
         <Button type="button" variant="ghost" size="icon" className="task-space__sidebar-close" aria-label="收起任务对话" onClick={onClose}>
           <PanelRightClose size={15} aria-hidden="true"/>
         </Button>
       </div>
+      <ModelFailureRecovery task={recoveryTask} draftKey={draftKey} composerId="task-space-message"
+        browserOutcomeUnknown={browserUncertain} browserOutcomeReviewed={recoveryTask.browserOutcomeReviewedRunId === outcomeRunId}
+        onInspect={onInspect} onReviewOutcome={reviewBrowserOutcome} />
       <Tabs value={pane} onValueChange={value => {
         if (value === 'conversation' || value === 'pending' || value === 'results') onPaneChange(value);
       }} className="task-space__context-layout">
@@ -234,34 +262,43 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
               </button>
               {showPending ? task.archivedAt
                 ? <div className="task-space__quiet">请先取消归档，再处理待办。</div>
-                : <div className="task-space__inline-pending"><PendingForms task={task} taskId={task.id} onDone={refresh} onLater={() => onPaneChange('conversation')} /></div> : null}
+                : <div className="task-space__inline-pending"><PendingForms task={task} taskId={task.id} blocked={browserUncertainBlocked} onDone={refresh} onLater={() => onPaneChange('conversation')} /></div> : null}
             </section>
           ) : <div className="task-space__quiet"><ClipboardList size={15} aria-hidden="true" /> 暂无待处理请求</div>}
         </TabsContent>
         <TabsContent value="conversation" className="task-space__context-content">
+          {detail.isError ? <div className="task-space__conversation-error" role="alert">
+            任务消息暂时无法读取{detail.data && detail.dataUpdatedAt ? `；显示上次成功读取（${formatTime(new Date(detail.dataUpdatedAt).toISOString())}）的内容` : ''}。
+            <button type="button" onClick={() => void refreshDetail()}>重试</button>
+          </div> : null}
           <div className="task-space__conversation-history">
-            {detail.isPending ? <p role="status">正在读取任务消息…</p> :
-              detail.isError ? <div role="alert">任务消息暂时无法读取。<button type="button" onClick={() => void refreshDetail()}>重试</button></div> :
-              <MessageList id="task-space-messages" messages={detail.data?.messages ?? []} />}
+            {detail.isPending && !detail.data ? <p role="status">正在读取任务消息…</p> : <>
+              {!detail.isError || detail.data
+                ? <MessageList id="task-space-messages" messages={detail.data?.messages ?? []} active={pane === 'conversation' && visible} />
+                : null}
+            </>}
           </div>
         </TabsContent>
         <TabsContent value="results" className="task-space__context-content">
           <div className="task-space__results">
-            {detail.isPending ? <p role="status">正在读取任务成果…</p> : detail.isError ? <p role="alert">暂时无法读取成果，请稍后重试。</p> : <>
-              {detail.data?.runs.filter(run => run.status === 'succeeded' && run.result).map(run => <article className="task-space__result-item" key={run.id}>
-                <h3><FileCheck2 size={14} aria-hidden="true"/> 已确认成果</h3>
-                <p>{run.result}</p><small>{formatTime(run.finishedAt ?? run.startedAt)}</small>
-              </article>)}
-              {detail.data?.messages.filter(message => message.role === 'assistant').slice(-2).reverse().map(message => <article className="task-space__result-item" key={message.id}>
-                <h3><MessageSquare size={14} aria-hidden="true"/> {message.agentName} · 最新回复</h3>
-                <p>{message.text}</p><small>过程记录 · {formatTime(message.at)}</small>
-              </article>)}
-              {detail.data?.events.filter(event => event.browser?.screenshots.length).map(event => <article className="task-space__result-item" key={event.id}>
-                <h3><Image size={14} aria-hidden="true"/> 静态证据</h3>
-                <p>{event.text}</p><small>{event.browser!.screenshots.length} 张已登记截图 · {formatTime(event.at)}</small>
-              </article>)}
-              {!detail.data?.runs.some(run => run.status === 'succeeded' && run.result) && !detail.data.messages.some(message => message.role === 'assistant') && !detail.data.events.some(event => event.browser?.screenshots.length)
-                ? <div className="task-space__quiet"><FileCheck2 size={18} aria-hidden="true"/> 暂无已确认成果或静态证据</div> : null}
+            {detail.isPending && !detail.data ? <p role="status">正在读取任务成果…</p> : <>
+              {detail.isError ? <p role="alert">暂时无法更新成果{detail.data && detail.dataUpdatedAt ? `；显示上次成功读取（${formatTime(new Date(detail.dataUpdatedAt).toISOString())}）的内容` : ''}。<button type="button" className="text-button" onClick={() => void refreshDetail()}>重试</button></p> : null}
+              {detail.data ? <>
+                {detail.data.runs.filter(run => run.status === 'succeeded' && run.result).map(run => <article className="task-space__result-item" key={run.id}>
+                  <h3><FileCheck2 size={14} aria-hidden="true"/> 已确认成果</h3>
+                  <p>{run.result}</p><small>{formatTime(run.finishedAt ?? run.startedAt)}</small>
+                </article>)}
+                {detail.data.messages.filter(message => message.role === 'assistant').slice(-2).reverse().map(message => <article className="task-space__result-item" key={message.id}>
+                  <h3><MessageSquare size={14} aria-hidden="true"/> {message.agentName} · 最新回复</h3>
+                  <p>{message.text}</p><small>过程记录 · {formatTime(message.at)}</small>
+                </article>)}
+                {detail.data.events.filter(event => event.browser?.screenshots.length).map(event => <article className="task-space__result-item" key={event.id}>
+                  <h3><Image size={14} aria-hidden="true"/> 静态证据</h3>
+                  <p>{event.text}</p><small>{event.browser!.screenshots.length} 张已登记截图 · {formatTime(event.at)}</small>
+                </article>)}
+                {!detail.data.runs.some(run => run.status === 'succeeded' && run.result) && !detail.data.messages.some(message => message.role === 'assistant') && !detail.data.events.some(event => event.browser?.screenshots.length)
+                  ? <div className="task-space__quiet"><FileCheck2 size={18} aria-hidden="true"/> 暂无已确认成果或静态证据</div> : null}
+              </> : null}
             </>}
             <Button type="button" variant="secondary" size="sm" className="task-space__details" aria-label="完整记录与成果" onClick={onOpenDetails}>查看完整工作记录与静态截图</Button>
           </div>
@@ -280,9 +317,9 @@ export function TaskSpaceConversation({ task, workspace, pane, onPaneChange, onC
           onChange={event => setDraft(draftKey, event.target.value)}
           onKeyDown={event => { if (shouldSend(event)) { event.preventDefault(); void send(); } }} />
         <div className="task-space__compose-footer">
-          <span role="status">{error || transaction?.error || (transaction ? '发送结果未确认，请先核对任务记录' : '') || (!fresh ? '任务记录读取中，暂不可发送' : '') || gate.reason || (detail.isError ? '读取失败，暂不可发送' : '')}</span>
-          {transaction && !sending ? <Button type="button" variant="secondary" size="sm" disabled={checkingSend} onClick={() => void checkUncertainSend()}>{checkingSend ? '核对中…' : '核对发送结果'}</Button> : null}
-          <Button type="submit" disabled={!canSend}><Send size={14} aria-hidden="true" /> {sending || transaction?.phase === 'sending' ? '发送中…' : '发送'}</Button>
+          <span role="status">{error || transaction?.error || (operation === 'checking' ? '正在核对发送结果…' : operation === 'sending' ? '正在发送，等待任务记录确认' : transaction ? '发送结果未确认，请先核对任务记录' : '') || (detail.isError ? '读取失败，暂不可发送' : '') || (browserUncertainBlocked ? '浏览器动作结果待核对；先查看工作记录与截图，确认后才能继续' : '') || (!fresh ? '任务记录读取中，暂不可发送' : '') || gate.reason}</span>
+          {transaction && !sending && !operation ? <Button type="button" variant="secondary" size="sm" disabled={checkingSend} onClick={() => void checkUncertainSend()}>{checkingSend ? '核对中…' : '核对发送结果'}</Button> : null}
+          <Button type="submit" disabled={!canSend}><Send size={14} aria-hidden="true" /> {sending || operation === 'sending' || transaction?.phase === 'sending' ? '发送中…' : '发送'}</Button>
         </div>
       </form>
     </aside>

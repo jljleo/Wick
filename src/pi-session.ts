@@ -18,6 +18,8 @@ import { thinkingLevelSchema } from './pi-contract.ts';
 import type { AgentOpen, PeerAction, PeerResult } from './agent-contract.ts';
 import { UserError } from './domain.ts';
 import type { AgentEvent } from './domain.ts';
+import { classifyModelFailure, modelFailureMessage } from './model-failure.ts';
+import type { ModelFailure } from './model-failure.ts';
 
 const headerSchema = z.object({ type: z.literal('session'), version: z.literal(CURRENT_SESSION_VERSION),
   id: z.uuid(), timestamp: z.iso.datetime(), cwd: z.string().min(1) });
@@ -216,7 +218,7 @@ browser_exec 的本地 Python 拥有当前 OS 用户权限，不是沙箱；不�
     const signal = AbortSignal.any([request.signal, closing.signal, timeout.signal]); resumeTurnTimeout();
     signal.throwIfAborted();
     emitEvent = request.onEvent;
-    let turns = 0; let overBudget = false; let count = 0; let emitted = 0; let providerError = false; let finalText = '';
+    let turns = 0; let overBudget = false; let count = 0; let emitted = 0; let providerFailure: ModelFailure | null = null; let finalText = '';
     renewTurnBudget = () => { turns = 0; };
     const abort = () => { void session.abort(); };
     const unsubscribe = session.subscribe(event => {
@@ -224,7 +226,12 @@ browser_exec 的本地 Python 拥有当前 OS 用户权限，不是沙箱；不�
       if (event.type === 'turn_end' || event.type === 'tool_execution_start') emitUsage(request.onEvent);
       if (event.type === 'turn_start' && ++turns > input.settings.maxTurns) { overBudget = true; abort(); }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
-        if (event.message.stopReason === 'error' || event.message.stopReason === 'aborted') providerError = true;
+        if (event.message.stopReason === 'error' || event.message.stopReason === 'aborted') {
+          providerFailure = classifyModelFailure(event.message.stopReason, event.message.errorMessage, {
+            rawStopReason: event.message.rawStopReason,
+            diagnostics: event.message.diagnostics,
+          });
+        }
         const text = event.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
         finalText = text;
       }
@@ -243,7 +250,9 @@ browser_exec 的本地 Python 拥有当前 OS 用户权限，不是沙箱；不�
       await session.prompt(z.string().trim().min(1).max(20000).parse(request.text), { expandPromptTemplates: false });
       if (signal.aborted) throw new UserError('Agent 运行已停止或超时。');
       if (overBudget) throw new UserError('Agent 达到推理轮数上限，结果未被接受。');
-      if (providerError) throw new UserError('模型请求失败或被中止，请检查认证、额度与模型可用性。');
+      if (providerFailure) {
+        throw new UserError(modelFailureMessage(providerFailure), 400, providerFailure);
+      }
       if (!finalText || finalText.length > 100000) throw new UserError('Agent 没有返回有效回复。');
       return { text: finalText };
     } finally {

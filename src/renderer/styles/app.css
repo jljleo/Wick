@@ -20,6 +20,10 @@
   #root { grid-template-columns: 63px minmax(0, 1fr); }
 }
 
+@media (max-width: 550px) {
+  #root { grid-template-columns: minmax(0, 1fr); }
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);

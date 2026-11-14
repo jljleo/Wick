@@ -60,13 +60,20 @@ export function registerIpcActions(register: RegisterIpcAction, dependencies: Ip
   });
   register('getWorkspace', empty, () => lead.workspace());
   const title = z.string().trim().min(1).max(160);
-  register('createTask', z.object({ title, model: piModelSelectionSchema.optional() }).strict(), input => lead.createTask(input));
+  register('createTask', z.object({ title, model: piModelSelectionSchema.optional() }).strict(), input => {
+    const state = agentRuntime.snapshot();
+    if (state.configurationLocked && !state.backgroundRefresh) {
+      throw new UserError('任务、设置或认证进行中，请完成后重试。', 409);
+    }
+    return lead.createTask(input);
+  });
   register('getTask', taskInput, input => lead.getTask(input.taskId));
   register('renameTask', taskInput.extend({ title }), input => lead.renameTask(input));
   register('archiveTask', taskInput.extend({ archived: z.boolean() }), input => lead.archiveTask(input));
   register('sendTaskMessage', taskInput.extend({
     sessionId: z.uuid().optional(), text: z.string().trim().min(1).max(20000), requestId: z.uuid(),
   }), input => lead.sendTaskMessage(input));
+  register('reviewBrowserOutcome', taskInput, input => lead.reviewBrowserOutcome(input.taskId));
   register('getTaskSubmission', participantInput.extend({
     requestId: z.uuid(),
     kind: z.enum(['message', 'intervention']),

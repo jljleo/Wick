@@ -15,6 +15,7 @@ export interface GoalLeadApi {
   archiveTask(input: { taskId: string; archived: boolean }): Promise<TaskSummary>;
   sendTaskMessage(input: { taskId: string; sessionId?: string; text: string; requestId: string }): Promise<{ runId: string }>;
   getTaskSubmission(input: TaskSubmissionCheck): Promise<TaskSubmission>;
+  reviewBrowserOutcome(input: { taskId: string }): Promise<TaskSummary>;
   pauseTask(input: { taskId: string }): Promise<TaskSummary>;
   cancelTask(input: { taskId: string }): Promise<TaskSummary>;
   exitTask(input: { taskId: string }): Promise<void>;

@@ -60,6 +60,7 @@ CREATE TABLE workspace_tasks(
 - `primarySessionId`：唯一主 Browser Agent Session UUID。
 - `paused`：用户暂停状态；取消归档不会自动清除。
 - `archivedAt`：ISO 时间或 `null`；非空表示任务位于已归档列表。
+- `browserOutcomeReviewedRunId`：最近一次由用户核对过“浏览器动作结果未知”的失败 Run UUID，或 `null`。它只记录核对凭据，不改变 Run 状态；新任务写入 `null`，旧记录解析时默认 `null`。发送新消息前，宿主以最新 Run 的完整浏览器事件判断结果是否未知；若事件包含已完成的 `browser` 执行，或存在没有对应 `finished` 的 `started`，且该字段不等于当前 Run，则拒绝发送。
 - `createdAt` / `updatedAt`：ISO 时间。
 
 没有 `projectId`、目录、Agent Definition 或模板字段。

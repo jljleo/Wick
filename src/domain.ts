@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { usageEntrySchema } from './usage-contract.ts';
+import type { ModelFailure } from './model-failure.ts';
 
 export const taskTitleSchema = z.string().trim().min(1).max(160);
 
@@ -80,5 +81,10 @@ export type AgentEvent = z.infer<typeof eventSchema>;
 
 export class UserError extends Error {
   status: number;
-  constructor(message: string, status = 400) { super(message); this.status = status; }
+  failure: ModelFailure | null;
+  constructor(message: string, status = 400, failure: ModelFailure | null = null) {
+    super(message);
+    this.status = status;
+    this.failure = failure;
+  }
 }

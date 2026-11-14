@@ -452,6 +452,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await rejected('tasks:send', { taskId: task.id, text: '试图绕过暂停', requestId: randomUUID() }, 'GOALLEAD_409');
     const opensBeforeIntervention = harness.opens.length;
     harness.hold = false;
+    await rejected('tasks:intervene', { taskId: task.id, text: '核对前介入', requestId: randomUUID() }, 'GOALLEAD_409');
+    await value('tasks:review-browser-outcome', { taskId: task.id });
     await value('tasks:intervene', { taskId: task.id, text: '简单修正后再继续', requestId: randomUUID() });
     await settled(task.id);
     assert.equal(harness.opens.length, opensBeforeIntervention, '暂停后的介入应复用常驻会话');
@@ -464,6 +466,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal((await detail(task.id)).task.status, 'cancelled');
     harness.hold = false;
 
+    await rejected('tasks:send', { taskId: task.id, text: '核对前发送', requestId: randomUUID() }, 'GOALLEAD_409');
+    await value('tasks:review-browser-outcome', { taskId: task.id });
     await value('tasks:send', { taskId: task.id, text: '触发人工请求', requestId: randomUUID() });
     await until(async () => (await detail(task.id)).task.pending.some(item =>
       item.request?.requestId === 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'));

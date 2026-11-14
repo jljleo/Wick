@@ -9,6 +9,7 @@ export const mockApi = {
   archiveTask: vi.fn(),
   sendTaskMessage: vi.fn(),
   getTaskSubmission: vi.fn(),
+  reviewBrowserOutcome: vi.fn(),
   pauseTask: vi.fn(),
   cancelTask: vi.fn(),
   exitTask: vi.fn(),
