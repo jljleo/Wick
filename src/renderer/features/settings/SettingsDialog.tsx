@@ -363,10 +363,10 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
             <h3 id="settings-providers-title" tabIndex={-1}>模型供应商</h3>
             <div className="provider-refresh-actions">
               <button id="provider-refresh" className="text-button" type="button" disabled={settingsBusy} aria-describedby="provider-refresh-help" onClick={() => void refresh()}>
-                <RefreshCw aria-hidden="true" /> 刷新状态
+                <RefreshCw className="icon" aria-hidden="true" /> 刷新状态
               </button>
               <span id="provider-refresh-help" className="icon-button provider-refresh-help" role="img" tabIndex={0} aria-label={helpText} title={helpText} onFocus={() => setHelpOpen(true)} onBlur={() => setHelpOpen(false)} onMouseEnter={() => setHelpOpen(true)} onMouseLeave={() => setHelpOpen(false)}>
-                <HelpCircle aria-hidden="true" />
+                <HelpCircle className="icon" aria-hidden="true" />
               </span>
               {helpOpen ? <span id="action-tooltip" role="tooltip">{helpText}</span> : null}
             </div>

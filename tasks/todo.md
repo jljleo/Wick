@@ -87,6 +87,20 @@
 - [x] 修复 [BUG-0161](../docs/bugs.md#bug-0161)：宿主摘要派生 `browserOutcomeUncertain`，详情在待核对时补回最新 Run 的完整浏览器事件与截图，UI 不再从截断历史自行推断。先复现 UI RED，修复后 `task-lifecycle` **49/49**，宿主长 Run 回归断言摘要、旧 `started` / `finished(completed)` 与截图均保留。
 - [x] 当前 diff 完成三路干净上下文复审：Arendt（安全/宿主/CSP）、Russell（UI/交互）、Darwin（契约/测试真实性）未发现新增可提交阻塞项；两处有证据问题已修复为 BUG-0169/0170。基线既有的 Browser Python 高权限、删除任务文件清理、非 `UserError` 原始错误透传仍开放，不能把复审写成整体通过。
 
+## CHG-20261114-settings-model-menu：修复设置页模型选择器
+
+- 范围/授权：用户反馈“设置 → 通用 → 新任务默认模型”无法正常选择；只修复设置选择器的 Portal 样式、层级与回归，不扩大产品能力。
+- [x] 修复 [BUG-0171](../docs/bugs.md#bug-0171)：模型菜单通过 Portal 渲染后仍可命中共享样式并位于设置对话框之上，移除导致右移的错误绝对定位，补齐搜索框样式；真实 Electron 空默认值场景先 RED 后 GREEN。
+- [x] 当前快照完成 `npm run check`、Vitest **146/146**、真实 Electron **127/127**（五档窗口，**190** 张截图）；主代理实际查看 1500×960、1024×720、390×610 模型菜单截图，`git diff --check` 通过。
+- 证据/状态：见 [设置页模型菜单 Portal 修复](../docs/validation.md#2026-11-14-设置页模型菜单-portal-修复)。当前为 `main@42c374c` 加未提交工作区，未提交、未推送；独立审阅、VoiceOver、Windows/Linux、真实键盘遍历和用户人工验收未执行。
+
+## CHG-20261114-provider-surface：清理供应商页底色
+
+- 范围/授权：用户要求去除模型供应商页顶部操作区和分组标题的浅灰背景；只调整现有 CSS 与真实 Electron 视觉契约，不变更供应商行为和列表信息。
+- [x] 顶部工具区、分组标题改为白色吸顶遮挡，刷新和帮助图标统一为 14px，帮助图标 hover 不再铺底色；焦点轮廓、tooltip 和滚动遮挡保留。
+- [x] 当前快照完成 `npm run check`、Vitest **146/146**、真实 Electron **127/127**（五档窗口，**195** 张截图）；主代理实际查看 1500×960、1024×720、390×610 供应商页截图，`git diff --check` 通过。
+- 证据/状态：见 [供应商页背景清理](../docs/validation.md#2026-11-14-供应商页背景清理)。当前为 `main@42c374c` 加未提交工作区，未提交、未推送；独立审阅、VoiceOver、Windows/Linux、真实键盘遍历和用户人工验收未执行。
+
 ## 当前已知边界
 
 - 首版没有项目/任务分组、Agent 模板、领域 Agent、Manager、自动委派、多 Agent 并发、Computer Use、实时浏览器预览或人工浏览器接管。

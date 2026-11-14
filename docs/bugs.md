@@ -12,6 +12,7 @@
 
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
+| [BUG-0171](#bug-0171) | P2 | 已关闭（真实 Electron 五档回归与截图复核） | 设置页模型菜单经 Portal 渲染后丢失样式和层级，空默认值下无法选择模型 |
 | [BUG-0170](#bug-0170) | P3 | 已关闭（CSP 精确断言） | 生产 CSP 的 `connect-src 'none` 缺少闭合引号，浏览器按无效指令回退 |
 | [BUG-0169](#bug-0169) | P3 | 已关闭（Vitest 回归） | 窄屏任务导航选择品牌入口或用量后，焦点留在已隐藏的侧栏 |
 | [BUG-0168](#bug-0168) | P2 | 已关闭（开发 CSP 负向实测与完整回归） | 开发模式页面没有与生产等价的 CSP，开发反馈无法暴露 CSP 回归 |
@@ -1809,3 +1810,17 @@
 - 验证：`node --test test/csp.test.ts test/electron-profile.test.ts` **13/13** 通过；新断言要求 `connect-src 'none'` 独占一个指令段。
 - 规范缺口：旧 CSP 测试只验证 nonce、无 `unsafe` 和开发 HMR 源，没有逐字段验证生产策略的完整序列化结果；安全策略也需要精确契约断言，不能只检查“看起来更严格”的关键词。
 - 未覆盖：真实生产 Electron 中对无效/有效 `connect-src` 的浏览器解析差异、Windows/Linux 与用户人工验收。
+
+## BUG-0171
+
+### 设置页模型菜单经 Portal 渲染后丢失样式和层级
+
+- 发现：2026-11-14，用户反馈设置页“新任务默认模型”无法正常选择；优先级 P2，状态：已关闭（真实 Electron 五档回归与截图复核）。
+- 影响：默认模型为空时，设置页选择器显示“尚未选择模型”；点击后菜单虽然存在于 DOM，却因位于对话框层级之下且没有背景、尺寸和选项样式而不可见，用户无法设置全局默认模型。模型搜索框也因同样原因暴露浏览器默认内凹边框。
+- 复现：打开“设置 → 通用”，在默认模型为空时点击“新任务默认模型”。旧实现的菜单背景计算值为 `rgba(0, 0, 0, 0)`，层级低于 `z-index: 60` 的对话框；在 1024×720 还会因内容错误使用绝对定位而向右溢出视口。
+- 位置：`src/renderer/features/settings/SettingsDialog.tsx` 的 `SettingChoice`、`src/renderer/components/ui/popover.tsx`、`src/renderer/styles/base.css` 的设置选择器样式。
+- 原因与修复：Radix Popover 通过 Portal 挂到设置对话框外，但菜单、选项和搜索框样式全部限定在 `#settings-dialog` 下，因此永远不会命中；菜单又覆盖 Radix 外层定位，使内容在半测量状态下向右偏移。现把 Portal 内容所需的样式改为共享类，层级提高到对话框之上，移除错误的 `position: absolute`，并补齐搜索框边框、背景和占位文字样式。真实 Electron fixture 的 `selectModel` 模拟也改为整体保存输入设置，避免测试把完整设置对象误塞进 `agent`。
+- 修复引用：`src/renderer/styles/base.css`、`test/fixtures/react-workspace-ui.mjs`。工作区修改，未提交。
+- 验证：真实 Electron 先以空默认值复现 `rgba(0, 0, 0, 0)` 菜单背景并观察到失败；修复后断言菜单背景、`z-index >= 60`、宽度、触发器对齐、选项实际可命中，并点击首个模型后确认值更新。`npm run test:ui:runtime:full` 退出 0，真实 Electron 五档 **127/127**；`npm run test:ui` **146/146**，`npm run check` 与 `git diff --check` 通过。主代理实际查看 `work/react-workspace-ui/1500x960-settings-model-menu.png`、`1024x720-settings-model-menu.png`、`390x610-settings-model-menu.png`：菜单在对话框上方完整可见，桌面与紧凑窗口右对齐，最小窗口没有被视口裁切。
+- 规范缺口：旧回归只断言选项存在于 DOM 并可通过程序化点击，没有断言 Portal 菜单的实际计算样式、层级、边界和指针命中，因此“元素存在但用户看不见”仍会通过。
+- 未覆盖：VoiceOver、Windows/Linux、用户人工验收与独立审阅；当前真实 Electron 使用合成 IPC fixture。

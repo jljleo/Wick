@@ -353,7 +353,7 @@ window.goallead={
   getAgentState:async()=>clone(fixture.model),
   selectModel:async input=>{
     fixture.calls.push({method:'select-model',input});
-    fixture.model.settings.agent={...input};return clone(fixture.model);
+    fixture.model.settings={...input};return clone(fixture.model);
   },
   refreshProviders:async()=>clone(fixture.model),
   connectProvider:async()=>clone(fixture.model),
@@ -1521,8 +1521,53 @@ document.head.append(cspProbeStyle);`);
         await pointerClick('#open-settings');
         await wait("!!document.querySelector('#settings-dialog') && getComputedStyle(document.querySelector('#settings-dialog')).pointerEvents!=='none'");
         assert.equal(await run("document.querySelector('#agent-model-select-value').textContent"), '合成供应商 · 合成模型');
+        await run("fixture.model.settings.agent={provider:'',model:'',thinkingLevel:'medium'};window.dispatchEvent(new Event('focus'))");
+        await wait("document.querySelector('#agent-model-select-value')?.textContent==='尚未选择模型'");
+        await pointerClick('#agent-model-trigger');
+        await wait("!!document.querySelector('#agent-model-select-options [role=option]')");
+        const modelMenu = await run(`(()=>{
+          const menu=document.querySelector('#agent-model-select-options');
+          const trigger=document.querySelector('#agent-model-trigger');
+          const style=getComputedStyle(menu);
+          const rect=menu.getBoundingClientRect();
+          const triggerRect=trigger.getBoundingClientRect();
+          return {background:style.backgroundColor,zIndex:Number(style.zIndex),width:rect.width,height:rect.height,
+            menu:{left:rect.left,right:rect.right},trigger:{left:triggerRect.left,right:triggerRect.right}};
+        })()`);
+        assert.notEqual(modelMenu.background, 'rgba(0, 0, 0, 0)');
+        assert.ok(modelMenu.zIndex >= 60);
+        assert.ok(modelMenu.width >= 280 && modelMenu.height > 0);
+        assert.ok(modelMenu.menu.left >= modelMenu.trigger.left - 1 && modelMenu.menu.right <= modelMenu.trigger.right + 1, JSON.stringify(modelMenu));
+        await assertPointerTarget("document.querySelector('#agent-model-select-option-0')", '新任务默认模型选项');
+        await capture('settings-model-menu');
+        await pointerClick('#agent-model-select-option-0');
+        await wait("document.querySelector('#agent-model-select-value')?.textContent==='合成供应商 · 合成模型'");
         await pointerClick('[data-settings-page="providers"]');
         await wait("!!document.querySelector('#provider-refresh')");
+        const providerChrome = await run(`(()=>{
+          const background=selector=>getComputedStyle(document.querySelector(selector)).backgroundColor;
+          return {
+            toolbar:background('.provider-directory-toolbar'),
+            heading:background('.provider-group-heading'),
+            help:background('#provider-refresh-help'),
+            refreshIcon:(()=>{const box=document.querySelector('#provider-refresh svg').getBoundingClientRect();return [box.width,box.height];})(),
+            helpIcon:(()=>{const box=document.querySelector('#provider-refresh-help svg').getBoundingClientRect();return [box.width,box.height];})(),
+          };
+        })()`);
+        assert.deepEqual(providerChrome, {
+          toolbar: 'rgb(255, 255, 255)',
+          heading: 'rgb(255, 255, 255)',
+          help: 'rgba(0, 0, 0, 0)',
+          refreshIcon: [14, 14],
+          helpIcon: [14, 14],
+        });
+        const helpPoint = await pointerPoint("document.querySelector('#provider-refresh-help')");
+        await keyboard.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: helpPoint.x, y: helpPoint.y, button: 'none' });
+        await wait("getComputedStyle(document.querySelector('#provider-refresh-help')).backgroundColor==='rgba(0, 0, 0, 0)'");
+        const headingPoint = await pointerPoint("document.querySelector('.provider-group-heading')");
+        await keyboard.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: headingPoint.x, y: headingPoint.y, button: 'none' });
+        await wait("!document.querySelector('#action-tooltip')");
+        await capture('settings-providers');
         await run("fixture.model.configurationLocked=true;fixture.model.backgroundRefresh=true;window.dispatchEvent(new Event('focus'))");
         await wait("document.querySelector('#provider-refresh')?.disabled===true");
         assert.match(await run("document.querySelector('#provider-refresh-help')?.getAttribute('aria-label')"), /正在自动检查模型配置/);

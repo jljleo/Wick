@@ -2,6 +2,25 @@
 
 更新于 2026-11-14。本文按时间保留各阶段实际验证事实；历史检查不自动变成当前工作区或完整产品已验收。
 
+## 2026-11-14 供应商页背景清理
+
+- **版本/范围**：HEAD `42c374c` 加当前未提交工作区；用户要求清理模型供应商页顶部操作区和分组标题的浅灰底色，并缩小顶部操作图标。产品改动为三处 CSS 声明与两个共享图标 class，扩展真实 Electron 样式契约与目标态截图；未提交、未推送。
+- **实现**：`.provider-directory-toolbar` 与 `.provider-group-heading` 从 `--paper` 改为 `--white`，在视觉上与设置内容面融合，同时保留吸顶所需的白色不透明遮挡；`.provider-refresh-help:hover` 不再设置背景，仅保留颜色变化；刷新和帮助图标从 Lucide 默认 24px 改为现有 14px `.icon` 规格，原焦点轮廓与 tooltip 不变。
+- **自动检查**：`npm run check` 退出 0；`npm run test:ui` **146/146**；`npm run test:ui:runtime:full` 退出 0，真实 Electron **127/127**（五档窗口、同窗口跨断点与顶层清单），`partial=false`，请求窗口 `1500x960,1024x720,600x800,390x844,390x610`，共 **195** 张截图；`git diff --check` 通过。
+- **样式契约**：真实 Electron 断言顶部工具区与首个分组标题计算背景均为 `rgb(255, 255, 255)`，帮助图标默认和指针 hover 后均为透明背景，刷新与帮助图标显示尺寸均为 **14×14**；新增目标态截图 `settings-providers`。该轮为视觉方向调整，未登记为新 Bug，也未把未执行的 RED 写成已执行。
+- **运行指纹**：`sourceTestSha256=59ad14e040293e699cbe51e56827e0603cc041ad9034180fec157c4208b5c5d8`、`build.sha256=9fddf3f8035404c2eb562c48a830a059491ea81b3024b2bf2c0769510a0b72e0`、`policySha256=22d1daa87fa2624c18c5469dd40b4ba7636bf7f382b4a4267c78139a7e9f20ab`、`worktreeSha256=02355a02c6e794e7efde81a78d413a7f0c54ac4886d8c075730e263498b8ad38`。文档更新发生在运行后，源码与测试指纹对应实际验证快照。
+- **视觉复核**：主代理实际查看 `work/react-workspace-ui/1500x960-settings-providers.png`、`1024x720-settings-providers.png`、`390x610-settings-providers.png`。三档中顶部工具区和两条分组标题均不再显示浅灰底板，14px 图标与 13px 文案比例协调，列表边界、操作按钮和窄屏布局未受影响；manifest 审阅状态仍为 `pending-review`。
+- **未覆盖/边界**：未另派独立审阅者；VoiceOver、Windows/Linux、真实键盘遍历与用户人工验收未执行。当前真实 Electron 仍使用合成 IPC fixture。
+
+## 2026-11-14 设置页模型菜单 Portal 修复
+
+- **版本/范围**：HEAD `42c374c` 加当前未提交工作区；修复 [BUG-0171](bugs.md#bug-0171)。产品改动仅为设置页模型菜单所需 CSS，回归扩展真实 Electron fixture。未提交、未推送。
+- **根因与修复**：模型菜单通过 Radix Portal 渲染在设置对话框外，原样式全部限定在 `#settings-dialog` 下，导致菜单透明、无尺寸且低于对话框；错误的 `position: absolute` 还使 1024×720 菜单向右溢出。现改为 Portal 可命中的共享类、将菜单层级设为 `z-index: 80`、移除错误绝对定位，并补齐搜索框样式。
+- **RED/GREEN**：真实 Electron 在空默认模型下打开菜单，修复前计算背景为 `rgba(0, 0, 0, 0)`；修复后断言白色背景、层级、宽度、与触发器对齐、选项实际可命中，并点击首个模型后确认显示“合成供应商 · 合成模型”。全量过程中的 1024×720 首轮又暴露菜单右移和搜索框原生边框，分别修正定位与输入样式后通过。
+- **自动检查**：`npm run check` 退出 0；`npm run test:ui` **146/146**；`npm run test:ui:runtime:full` 退出 0，真实 Electron **127/127**（五档窗口、同窗口跨断点与顶层清单），`partial=false`，请求窗口 `1500x960,1024x720,600x800,390x844,390x610`，共 **190** 张截图；`git diff --check` 通过。运行指纹：`sourceTestSha256=f83ebeb554f338786955a933289f2b296c5648cee50ba8378c40ec668420d9d9`、`build.sha256=ab130be2b087ded82e5b7d085beb4ac16f105f618471f47f0620e56e9a039c4b`、`policySha256=c2eb2f00aee08864abb9362cb5c77c0e1f2be7d35bfd0e80401951de99387b69`。文档更新发生在运行后，`sourceTestSha256` 仍对应实际源码与测试。
+- **视觉复核**：主代理实际查看 `work/react-workspace-ui/1500x960-settings-model-menu.png`、`1024x720-settings-model-menu.png`、`390x610-settings-model-menu.png`。菜单在对话框上方完整可见，搜索框和选项样式正常；桌面与紧凑窗口按触发器右对齐，最小窗口未被裁切。manifest 审阅状态仍为 `pending-review`，三张截图查看不等于逐张视觉通过或用户人工验收。
+- **未覆盖/边界**：未另派独立审阅者；VoiceOver、Windows/Linux、真实键盘遍历与用户人工验收未执行。当前真实 Electron 仍使用合成 IPC fixture。
+
 ## 2026-11-14 提交前独立复审与两处收口
 
 - **版本/范围**：`main@23d297a` 加当前未提交工作区；本轮只复审待提交 diff，并修复独立复审指出的 [BUG-0169](bugs.md#bug-0169) 与 [BUG-0170](bugs.md#bug-0170)。未扩大产品范围，未提交、未推送。

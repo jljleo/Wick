@@ -1,4 +1,6 @@
-# CodeLead 当前接手（2026-11-13）
+# CodeLead 当前接手（2026-11-14）
+
+> 本轮接续（2026-11-14）：设置页“新任务默认模型”Portal 修复已关闭 [BUG-0171](../docs/bugs.md#bug-0171)；同日供应商页顶部操作区与分组标题底色清理、顶部操作图标缩小已完成。当前为 `main@42c374c` 加设置选择器、供应商页样式、真实 Electron 回归和文档修改；`npm run check`、Vitest **146/146**、真实 Electron **127/127**、**195** 张截图与 `git diff --check` 通过，未提交、未推送。证据见 [供应商页背景清理](../docs/validation.md#2026-11-14-供应商页背景清理) 与 [模型菜单 Portal 修复](../docs/validation.md#2026-11-14-设置页模型菜单-portal-修复)。
 
 > 本轮接续：用户要求复审当前 diff 后提交。三路干净上下文复审未发现新增可提交阻塞项；有证据的 BUG-0169（窄屏导航切页回焦）与 BUG-0170（生产 CSP `connect-src` 引号）已按 RED→GREEN 修复，完整门禁通过，准备创建本地提交、不推送。证据见 [提交前复审与两处收口](../docs/validation.md#2026-11-14-提交前独立复审与两处收口)。
 
@@ -42,7 +44,8 @@
 
 ## 当前验证快照
 
-- 当前完整 `npm test` 退出 0，Vitest **146/146**、Node/Electron/Chromium **304/304**（含真实 Electron UI **127/127**，25 个常规场景 × 五档窗口 1500×960、1024×720、600×800、390×844、390×610，另含同一 `BrowserWindow` 的 1024×720 → 390×610 → 1024×720 → 390×610 往返跨断点场景）；正式入口固定 `--test-concurrency=1`，避免 Electron/Chromium 与 GUI 焦点资源竞争；`npm run check`、正式构建和 `git diff --check` 通过。
+- 最新（2026-11-14，设置模型菜单与供应商页背景精修）：真实 Electron UI **127/127**、**195** 张截图，`partial=false`；`npm run check`、Vitest **146/146**、正式构建与 `git diff --check` 通过。运行指纹见 [供应商页背景清理](../docs/validation.md#2026-11-14-供应商页背景清理)。
+- 上一完整门禁（本轮 UI 精修前）：`npm test` 退出 0，Vitest **146/146**、Node/Electron/Chromium **304/304**（含真实 Electron UI **127/127**，25 个常规场景 × 五档窗口 1500×960、1024×720、600×800、390×844、390×610，另含同一 `BrowserWindow` 的 1024×720 → 390×610 → 1024×720 → 390×610 往返跨断点场景）；正式入口固定 `--test-concurrency=1`，避免 Electron/Chromium 与 GUI 焦点资源竞争。
 - [BUG-0134](../docs/bugs.md#bug-0134) 的启动刷新/驻留进程锁、[BUG-0135](../docs/bugs.md#bug-0135) 读取失败条、[BUG-0136](../docs/bugs.md#bug-0136) 窄屏待办详情、[BUG-0137](../docs/bugs.md#bug-0137) 覆盖层隔离、[BUG-0138](../docs/bugs.md#bug-0138) 长对话跟随、[BUG-0139](../docs/bugs.md#bug-0139) 创建中菜单、[BUG-0140](../docs/bugs.md#bug-0140) 关闭后残留模态语义、[BUG-0141](../docs/bugs.md#bug-0141) 弹窗回焦隐藏侧栏及 551–830px 错误回退、[BUG-0143](../docs/bugs.md#bug-0143) 窄屏“重试”竖排、[BUG-0146](../docs/bugs.md#bug-0146) 跨断点缩窗回焦均已闭环；[BUG-0147](../docs/bugs.md#bug-0147) 的模型失败分类与真实认证恢复、[BUG-0160](../docs/bugs.md#bug-0160) 的发送核对单飞、[BUG-0161](../docs/bugs.md#bug-0161) 的截断历史核对死锁也已闭环；[T-017/T-018](../docs/standards/testing.md#t-017-ui-状态矩阵) 与 [I-010](../docs/standards/interaction.md#i-010-导航和浮层) 已同步。
 - [BUG-0169](../docs/bugs.md#bug-0169) 与 [BUG-0170](../docs/bugs.md#bug-0170) 已关闭：窄屏导航的品牌入口和“用量”先关闭抽屉再切页并回到可见触发按钮；生产 CSP 的 `connect-src` 补全闭合引号并有精确指令断言。聚焦回归 Vitest **2/2**、CSP/配置 **13/13**。
 - [BUG-0162](../docs/bugs.md#bug-0162)、[BUG-0163](../docs/bugs.md#bug-0163)、[BUG-0164](../docs/bugs.md#bug-0164) 已关闭：核对门禁按 `failed`/`cancelled`/`interrupted` 终态判断且兼容 `failure=null`；内联“查看工作记录”直接进入证据页；暂停后待核对时介入表单在核对前禁用。成功 Run、无浏览器事件、浏览器 `unavailable` 不阻塞。`test/workspace.test.ts` **29/29**，`task-lifecycle` **52/52**，`electron-ipc` 覆盖暂停/取消核对前后，真实 Electron 五档同场景覆盖内联入口；[T-017/T-018](../docs/standards/testing.md#t-017-ui-状态矩阵) 与 [I-002/I-010](../docs/standards/interaction.md#i-002-提交与未知结果) 已同步。
