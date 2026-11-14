@@ -343,7 +343,7 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
         <DialogHeader className="new-task-heading">
           <DialogTitle id="new-task-title">创建新任务</DialogTitle>
           <DialogClose asChild>
-            <button className="icon-button" type="button" data-close="new-task-dialog" aria-label="关闭新建任务" disabled={busy}><X aria-hidden="true" /></button>
+            <button className="icon-button" type="button" data-close="new-task-dialog" aria-label="关闭新建任务" disabled={busy}><X className="icon" aria-hidden="true" /></button>
           </DialogClose>
         </DialogHeader>
         <form id="chat-form" className="new-task-form" aria-label="创建新任务" onSubmit={event => { event.preventDefault(); void submit(); }}>
@@ -376,7 +376,7 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
                       </Button>
                     </PopoverTrigger>
                     <PopoverContent id="model-popover" className="model-popover" hidden={!modelOpen} onOpenAutoFocus={event => { event.preventDefault(); document.getElementById('model-search')?.focus(); }} onKeyDown={event => handleMenuKey('model', event)} sideOffset={8} align="start" collisionPadding={8}>
-                      <label className="model-search"><Search aria-hidden="true" /><input id="model-search" type="search" placeholder="搜索模型" autoComplete="off" aria-label="搜索模型" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setModelOpen(false); document.getElementById('model-trigger')?.focus(); } }} /></label>
+                      <label className="model-search"><Search className="icon" aria-hidden="true" /><input id="model-search" type="search" placeholder="搜索模型" autoComplete="off" aria-label="搜索模型" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setModelOpen(false); document.getElementById('model-trigger')?.focus(); } }} /></label>
                       <div id="model-list" className="model-list" role="listbox" aria-label="可用模型">
                         {filtered.length ? filtered.map(option => {
                           const selected = option.value === selection?.provider + '/' + selection?.model;
@@ -384,10 +384,10 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
                             const nextLevel = nextThinkingLevel(option.levels, selection?.thinkingLevel);
                             setSelection({ provider: option.provider, model: option.model, thinkingLevel: nextLevel as PiModelSelection['thinkingLevel'] });
                             setModelOpen(false);
-                          }}><span className="model-option-name">{option.label}</span><span className="model-check">{selected ? <Check aria-hidden="true" /> : null}</span></button>;
-                        }) : <div className="model-empty">{query ? '没有匹配的模型' : '还没有已连接的模型'}{!query ? <button type="button" id="connect-first-provider" onClick={() => { setModelOpen(false); setOpen(false); openSettings('providers'); }}>连接供应商 <ArrowUpRight aria-hidden="true" /></button> : null}</div>}
+                          }}><span className="model-option-name">{option.label}</span><span className="model-check">{selected ? <Check className="icon" aria-hidden="true" /> : null}</span></button>;
+                        }) : <div className="model-empty">{query ? '没有匹配的模型' : '还没有已连接的模型'}{!query ? <button type="button" id="connect-first-provider" onClick={() => { setModelOpen(false); setOpen(false); openSettings('providers'); }}>连接供应商 <ArrowUpRight className="icon" aria-hidden="true" /></button> : null}</div>}
                       </div>
-                      <button id="manage-providers" className="model-manage" type="button" onClick={() => { setModelOpen(false); setOpen(false); openSettings('providers'); }}>模型设置 <ArrowUpRight aria-hidden="true" /></button>
+                      <button id="manage-providers" className="model-manage" type="button" onClick={() => { setModelOpen(false); setOpen(false); openSettings('providers'); }}>模型设置 <ArrowUpRight className="icon" aria-hidden="true" /></button>
                     </PopoverContent>
                   </Popover>
                 </div>
@@ -409,7 +409,7 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
                     <PopoverContent id="thinking-popover" className="thinking-popover" hidden={!thinkingOpen} onOpenAutoFocus={event => { event.preventDefault(); document.querySelector<HTMLElement>('#thinking-list .selected')?.focus(); }} onKeyDown={event => handleMenuKey('thinking', event)} sideOffset={8} align="start" collisionPadding={8}>
                       <div className="thinking-heading">思考等级</div>
                       <div id="thinking-list" className="thinking-list" role="listbox" aria-label="思考等级">
-                        {levels.map(level => <button id={`thinking-option-${level}`} className={`thinking-option${level === effectiveLevel ? ' selected' : ''}`} key={level} type="button" role="option" aria-selected={level === effectiveLevel} data-thinking-level={level} onClick={() => { setSelection(current => current ? { ...current, thinkingLevel: level as PiModelSelection['thinkingLevel'] } : current); setThinkingOpen(false); }}><span>{thinkingLabels[level] ?? level}</span><span>{level === effectiveLevel ? <Check aria-hidden="true" /> : null}</span></button>)}
+                        {levels.map(level => <button id={`thinking-option-${level}`} className={`thinking-option${level === effectiveLevel ? ' selected' : ''}`} key={level} type="button" role="option" aria-selected={level === effectiveLevel} data-thinking-level={level} onClick={() => { setSelection(current => current ? { ...current, thinkingLevel: level as PiModelSelection['thinkingLevel'] } : current); setThinkingOpen(false); }}><span>{thinkingLabels[level] ?? level}</span><span>{level === effectiveLevel ? <Check className="icon" aria-hidden="true" /> : null}</span></button>)}
                       </div>
                     </PopoverContent>
                   </Popover>
@@ -422,7 +422,7 @@ export function NewTaskDialog({ workspace, agentState, agentLoading }: {
           </div>
           <footer className="new-task-footer">
             <DialogClose asChild><Button variant="outline" type="button" data-close="new-task-dialog" disabled={busy}>取消</Button></DialogClose>
-            <Button id="send" type="submit" aria-describedby={`new-task-description${blockedMessage ? ' new-task-busy' : ''}`} disabled={busy || blocked || !!createUncertain || !!workspace?.busy}>{busy ? '创建中…' : '创建并发送'} <ArrowUpRight aria-hidden="true" /></Button>
+            <Button id="send" type="submit" aria-describedby={`new-task-description${blockedMessage ? ' new-task-busy' : ''}`} disabled={busy || blocked || !!createUncertain || !!workspace?.busy}>{busy ? '创建中…' : '创建并发送'} <ArrowUpRight className="icon" aria-hidden="true" /></Button>
           </footer>
         </form>
       </DialogContent>

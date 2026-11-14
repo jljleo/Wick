@@ -313,7 +313,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
             <div className="provider-method-list">
               {methods.length ? methods.map(type => (
                 <button className="provider-method" type="button" data-provider-auth={provider?.id} data-auth-type={type} disabled={settingsBusy || connecting} key={type} onClick={() => void connect(type)}>
-                  <span className="provider-method-icon" aria-hidden="true">{type === 'oauth' ? <ExternalLink /> : '•'}</span>
+                  <span className="provider-method-icon" aria-hidden="true">{type === 'oauth' ? <ExternalLink className="icon" /> : '•'}</span>
                   <span className="provider-method-content"><strong>{type === 'api_key' ? 'API Key' : '账号授权'}</strong><small>{type === 'api_key' ? '输入服务商提供的 API Key' : '通过浏览器完成账号授权'}</small></span>
                   <span className="provider-method-arrow" aria-hidden="true">→</span>
                 </button>
@@ -323,7 +323,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
           <section className="provider-auth" id="provider-auth-panel" aria-labelledby="provider-auth-title" hidden={!authVisible} data-state={auth.state} data-input={prompt?.type ?? ''}>
             <div className="provider-auth-summary"><strong id="provider-auth-title">{provider?.name ?? '供应商'} · {authRunning ? '认证中' : authCancelling ? '取消中' : authCancelled ? '已取消' : '需要处理'}</strong><span id="provider-auth-status" role="status" aria-live="polite">{auth.state === 'idle' ? '选择供应商并开始连接。' : `${auth.message}${authRunning && auth.code ? `\n设备码：${auth.code}` : ''}`}</span></div>
             <div className="provider-actions">
-              <button id="provider-open-auth" className="text-button" type="button" hidden={!authRunning || !authUrl} onClick={() => provider && void api.openProviderAuth(provider.id).catch(() => setError('未能打开浏览器，请检查系统默认浏览器设置。'))}>重新打开授权页面 <ExternalLink aria-hidden="true" /></button>
+              <button id="provider-open-auth" className="text-button" type="button" hidden={!authRunning || !authUrl} onClick={() => provider && void api.openProviderAuth(provider.id).catch(() => setError('未能打开浏览器，请检查系统默认浏览器设置。'))}>重新打开授权页面 <ExternalLink className="icon" aria-hidden="true" /></button>
               <button id="provider-cancel-auth" className="text-button" type="button" hidden={!authRunning && !authCancelling} aria-disabled={!authRunning} onClick={() => { if (authRunning) void api.cancelProviderAuth().then(onState).catch(cause => setError(cause.message)); }}>{authCancelling ? '正在取消…' : '取消认证'}</button>
               <button id="provider-dismiss-auth" className="text-button" type="button" hidden={!authFailed && !authCancelled} onClick={() => void api.dismissProviderAuth().then(onState).catch(cause => setError(cause.message))}>重新选择连接方式</button>
             </div>
@@ -526,7 +526,7 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
                 <div className="settings-option"><div><label id="agent-thinking-select-label" htmlFor="agent-thinking-select">新任务的思考等级</label></div><SettingChoice id="agent-thinking-select" value={levels.length ? nextThinkingLevel(levels, selection?.thinkingLevel) : ''} options={levels.map(level => ({ value: level, label: thinkingLabels[level] ?? level }))} disabled={agentLoading || !!blockedReason || levels.length <= 1} placeholder={!levels.length ? '尚未选择模型' : levels.length <= 1 ? '当前模型不支持调整' : '选择思考等级'} onChange={level => { if (selection) void saveModel({ ...selection, thinkingLevel: level as PiModelSelection['thinkingLevel'] }); }} /></div>
                 <div className="settings-option"><div><span className="settings-option-title" id="setting-send-shortcut-label">发送快捷键</span><small>Enter 发送时用 Shift+Enter 换行；始终支持 ⌘/Ctrl+Enter。</small></div><SettingChoice id="setting-send-shortcut" value={ui.sendShortcut} options={[{ value: 'mod-enter', label: '⌘/Ctrl + Enter' }, { value: 'enter', label: 'Enter' }]} labelId="setting-send-shortcut-label" placeholder="⌘/Ctrl + Enter" onChange={value => updateUi({ sendShortcut: value === 'enter' ? 'enter' : 'mod-enter' })} /></div>
               </div>
-              <button id="settings-reset" className="text-button settings-reset" type="button" onClick={resetUi}><RotateCcw aria-hidden="true" /> 恢复界面默认设置</button>
+              <button id="settings-reset" className="text-button settings-reset" type="button" onClick={resetUi}><RotateCcw className="icon" aria-hidden="true" /> 恢复界面默认设置</button>
               <p className="settings-footnote">不会修改模型、供应商、认证或任务数据。</p>
             </section>
           ) : null}

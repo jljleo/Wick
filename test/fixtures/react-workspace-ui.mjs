@@ -547,6 +547,7 @@ document.head.append(cspProbeStyle);`);
           element.dispatchEvent(new Event('input',{bubbles:true}));
         })()`);
       };
+      const iconSize = selector => run(`(()=>{const box=document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();return box?[box.width,box.height]:null;})()`);
       const chooseRadix = async (selector, text) => {
         await pointerClick(selector);
         await wait(`!![...document.querySelectorAll('[role=option]')].find(element=>element.textContent.includes(${JSON.stringify(text)}))`);
@@ -956,9 +957,14 @@ document.head.append(cspProbeStyle);`);
       await scenario('new-task-authorization', async () => {
         const before = await run("fixture.calls.filter(call=>call.method==='create').length");
         await openNewTask();
+        assert.deepEqual(await iconSize('#new-task-dialog .icon-button svg'), [14, 14]);
+        assert.deepEqual(await iconSize('#send svg'), [14, 14]);
         await fill('#message', '取消授权的任务草稿');
         await pointerClick('#model-trigger');
         await wait("!!document.querySelector('#model-list [data-model=\"two\"]')");
+        assert.deepEqual(await iconSize('.model-search > svg'), [14, 14]);
+        assert.deepEqual(await iconSize('.model-check svg'), [14, 14]);
+        assert.deepEqual(await iconSize('#manage-providers svg'), [12, 12]);
         await capture('new-task-model-open');
         await run(`(()=>{
           const event=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true});
@@ -977,6 +983,7 @@ document.head.append(cspProbeStyle);`);
         await wait("!document.querySelector('#model-popover') && document.activeElement?.id==='model-trigger'");
         await pointerClick('#thinking-trigger');
         await wait("!!document.querySelector('#thinking-list [data-thinking-level=\"high\"]')");
+        assert.deepEqual(await iconSize('#thinking-list .selected svg'), [14, 14]);
         await pointerClick('#thinking-list [data-thinking-level="high"]');
         await wait("document.querySelector('#thinking-trigger-value').textContent==='高'");
         const outlineBorder = await run(`(()=>{
@@ -1584,8 +1591,15 @@ document.head.append(cspProbeStyle);`);
         await capture('settings-provider-refreshing');
         await run("fixture.model.configurationLocked=false;fixture.model.backgroundRefresh=false;window.dispatchEvent(new Event('focus'))");
         await wait("document.querySelector('#provider-refresh')?.disabled===false");
+        await pointerClick('[data-provider-id="other"][data-provider-action="connect"]');
+        await wait("!!document.querySelector('#provider-back')");
+        assert.deepEqual(await iconSize('.provider-method-icon svg'), [16, 16]);
+        await capture('settings-provider-detail');
+        await pointerClick('#provider-back');
+        await wait("!!document.querySelector('#provider-refresh')");
         await pointerClick('[data-settings-page="general"]');
         await wait("!!document.querySelector('#agent-model-select-value')");
+        assert.deepEqual(await iconSize('#settings-reset svg'), [14, 14]);
       }, async () => {
         await click('#close-settings');
         await wait("!document.querySelector('#settings-dialog')");
