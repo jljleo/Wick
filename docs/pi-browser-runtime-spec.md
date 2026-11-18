@@ -4,9 +4,17 @@
 
 本文下文的 `events:get` 是首片时的历史读取通道名，不是要求恢复旧接口。新任务详情读取通过现行 Electron contract/preload 与 Workbench 的任务详情查询（`getTask`）归属校验后返回；事件持久化、安全身份与有界输出契约继续有效，具体接口以当前源码为准。
 
+## REQ-030 演进适用范围（目标，未实现）
+
+本文的完整Python/独立Profile与当前工具注册继续描述既有路径。[REQ-030](requirements.md#req-030)的新模式由[执行规格](task-execution-spec.md)接管受控动作、实际可等待准入、最终发送复查、停止和累计预算；[接入规格](chrome-access-spec.md)接管用户已运行Chrome的授权/目标。[人工恢复](human-resume-spec.md)接管外部交接Run映射；SDK问答/方案沿既有等待机制，但不补满预算、不绕过最终门禁。
+
+目标装配须证明任意Python/CDP/JS/子进程不能绕过宿主，不能把browser_exec改名视为收权；保留静态skill ID/不扩权及旧路径权限披露。真实SDK准入须可await持久占用，保留原投影/路由，发送前复查期限/代次；会话通知返回不构成证明，具体钩子仍待V-05实证。迟到事件只补原Run，人工继续同事务关联待办/新Run/预算/事件。消息与字段见[目标数据字典](data-dictionary.md#req-030-目标持久化契约尚未迁移)，[六关口](browser-supervision-validation-plan.md)全部未运行。
+
+单任务只读预览与外部人工恢复现为正式演进目标，本文旧“未来/首片外”不再限制目标表达；当前仍未实现。任务启动/执行/停止/重连/恢复不得启动、弹出或激活Chrome，退出只释放自有资源并保留用户Chrome/页面；未确认停止保留门禁。
+
 ## Objective
 
-> **阶段范围说明**：本文保留 2026-10-29 首片批准的 Pi/Browser 执行协议。“本片不实现群聊/卡片/截图”和“不新增数据库/IPC”等是当时交付范围，不是今天的功能状态。当前已接入 Task、固定 Browser Agent Participant、消息和静态截图；schema v8 不再有 AgentDefinition 或多 Agent 委派。现行身份见 [任务工作区规格](group-workspace-spec.md)、[架构](architecture.md) 与 [REQ-029](requirements.md#req-029)。实时 CDP 预览和人工接管仍是未来方向，不得混同静态截图。
+> **阶段范围说明**：本文保留 2026-10-29 首片批准的 Pi/Browser 执行协议。“本片不实现群聊/卡片/截图”和“不新增数据库/IPC”等是当时交付范围，不是今天的功能状态。当前已接入 Task、固定 Browser Agent Participant、消息和静态截图；当前 Task/Session 结构不含 AgentDefinition 或多 Agent 委派，实际存储版本见[数据字典](data-dictionary.md)。现行身份见 [任务工作区规格](group-workspace-spec.md)、[架构](architecture.md) 与 [REQ-029](requirements.md#req-029)。实时 CDP 预览和人工接管仍是未来方向，不得混同静态截图。
 
 把现有 Pi Agent 与本地 browser-worker 连成一条可取消、可观察的执行链：Pi 通过唯一的 `browser_exec` 工具提交 Python，宿主生成执行身份并调用 worker，再把结构化结果交还 Pi，同时通过现有运行事件和 IPC 暴露开始、结束、截图引用与失败分类。
 
@@ -15,7 +23,7 @@
 ## Assumptions and Scope
 
 - 首片沿用既有驻留 Pi session、`fauxProvider` 工具回放、SQLite 事件记录和工作区事件 DTO，不增加第二套事件总线；当前 Electron IPC 名称以源码和 [任务工作区规格](group-workspace-spec.md) 为准。
-- 运行身份使用驻留会话的 AgentId，即当前 `task_participants.session_id`。schema v8 的每个 Task 固定创建一个 Browser Agent Session；没有 AgentDefinition、项目或委派会话。WorkerId 取该 Session AgentId；同 Worker 串行，不同 Session 使用独立工作目录和浏览器 Profile。
+- 运行身份使用驻留会话的 AgentId，即当前 `task_participants.session_id`。每个 Task 固定创建一个 Browser Agent Session；没有 AgentDefinition、项目或委派会话。WorkerId 取该 Session AgentId；同 Worker 串行，不同 Session 使用独立工作目录和浏览器 Profile。
 - worker 在 Agent 的 utility process 内创建，首次执行时才启动本地资源；Agent session 关闭时关闭 worker。模型不能直接创建、选择或关闭 worker。
 - 本地执行仍允许完整 Python，拥有当前 OS 用户文件、网络和进程权限；首片没有增加沙箱、Docker、远程执行或真实账号接管，当前也仍不具备这些隔离能力。
 - 工具结果供当前 Pi 使用；运行事件供现有持久化与后续工作区使用。事件不复制完整 stdout/stderr，避免把大段浏览器输出写入消息历史。

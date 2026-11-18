@@ -18,7 +18,7 @@
 - 工作区从上一轮差异接管，没有执行 `git reset`、`git clean` 或回滚。项目、Agent Definition、Manager/Research/Review、添加 Agent、委派、旧 schema 和无调用者 fixture 已从当前运行时/测试主链删除。
 - schema v8 已提供无项目 Task、固定 Browser Agent Participant、Session、Run、Event、Message 与 Usage；Browser Use 工作目录由 `AgentOpen.cwd` 指向 `browser-tasks/<sessionId>`。
 - Task 创建、发送、暂停、取消、介入、人工问答、方案、重命名、活动任务停止后归档、取消归档、删除和静态截图已接通；活动归档和删除在停止成功后才提交。
-- 用户已确认当前任务数据都是开发假数据。任务库可直接以 v8 新建；模型、Thinking、供应商配置、`data/pi/settings.json`、`data/pi/auth.json` 与认证状态必须保留。
+- **首版原阶段历史授权：** 用户当时确认当前任务数据都是开发假数据，任务库可直接以 v8 新建；模型、Thinking、供应商配置、`data/pi/settings.json`、`data/pi/auth.json` 与认证状态必须保留。该说明不授权 REQ-030 或后续轮次删除、重建、迁移或清理当前任务库与证据。
 - 当前工作区已通过类型检查、构建、React UI、Node/Electron/Chromium 全量、真实 Electron 四档 fixture 与 Browser 验收；两轮独立审阅已完成，最终结论见 validation。
 
 ## Architecture Decisions
@@ -40,7 +40,7 @@
 ### 任务数据库
 
 - 新任务库只保留 Task、Participant、Agent Session、Message、Turn、Event、Screenshot 引用和 Usage 所需表；删除 `projects`、`manager_messages`、`runs`、旧 `events`、`task_groups`、`agent_tasks`、`agent_definitions` 及所有 `project_id` 列。
-- 不实现旧任务迁移和兼容读取。实施时只删除开发任务库 `data/tasks.sqlite` 后重建；生产代码不得在启动时自动删除用户数据库。
+- 不实现旧任务迁移和兼容读取。**首版原阶段**实施时只删除当时的开发任务库 `data/tasks.sqlite` 后重建；生产代码不得在启动时自动删除用户数据库。此历史做法不适用于 REQ-030，后续迁移必须保留当前任务、证据和独立配置。
 - 任务删除继续保留已发生用量快照。任务数据库重建会清空开发任务与用量，但配置和认证文件在任务库之外，必须继续可用。
 
 ### 任务生命周期
@@ -485,8 +485,677 @@ flowchart TD
 - 同任务多 Agent、Agent Definition 模板、自动委派、Manager/Research/Review 角色。
 - 多任务并发、多 Browser Session、资源调度、实时 CDP 预览、人工 Control Lease。
 - Computer Use、任意 shell/repository 工具、在线安装 skills。
-- 旧开发任务迁移；本轮直接重建假任务库。
+- 旧开发任务迁移；首版原阶段按当时授权直接重建假任务库。该历史授权不构成 REQ-030 或当前工作区的删库、清证据或重建许可。
 
 ## Open Questions
 
 当前无需要用户补充的产品问题。计划已批准并执行 A1–D1；未来若需新增项目、工作区、Agent 模板、执行权限、依赖或旧数据迁移，先更新规格并请求用户决定。
+
+---
+
+# REQ-030 实施拆解（2026-11-17，仅计划）
+
+> 状态：**实施拆解已完成，尚未批准或开始实施**。本段追加到已完成的首版计划之后，不替代其历史结论，也不自动执行 todo 中其他旧未勾项。稳定行为以 [REQ-030](../docs/requirements.md#req-030)、[Chrome 接入](../docs/chrome-access-spec.md)、[任务执行](../docs/task-execution-spec.md)、[任务监督](../docs/task-supervision-spec.md)、[人工恢复](../docs/human-resume-spec.md)为准；目标字段以[数据字典](../docs/data-dictionary.md#req-030-目标持久化契约尚未迁移)为准，验证方法以[六关口](../docs/browser-supervision-validation-plan.md)为准。
+
+## 范围、顺序与实施前提
+
+- 保持单 Task、单 Browser Agent、既有全局执行互斥。交付顺序固定为：**接入与安全停止 → 从零任务闭环 → 已有页交付 → 完整人工恢复**。
+- 第一片是 `R30-F1～F9`，真实出口为 **V01-01～08 与 V03-01～10 共 18 组及其全部必测变体**。任一项 failed、blocked 或 inconclusive 都阻止进入下一片；不得以正常路径、旧 headless 验收或进程退出替代。
+- V01-07/V03-10 已引用继续、追加及 Run/待办/预算原子性，因此第一片包含最小宿主事务能力 R30-F8；它只供确定性门禁验证，不开放完整人工交接界面、不自动继续，也不改变后续才交付完整人工恢复的顺序。
+- 当前源码仍是 `browser_exec → 任意 Python/CLI/daemon → CDP`。`abort`、`worker.cancel`、resident 退出、launcher kill 和 daemon `--reload` 都不是目标 `StopReceipt.confirmed`。新路径不得回退到自建 launcher、系统输入或关闭用户 Chrome/标签来制造通过。
+- 新模式与旧执行路径分开装配；同一 Task/Session 不得同时存在两套自动输入所有者。旧路径只保留必要回归，不作为日常 Chrome 的静默降级。新模式未完成前不宣称 REQ-030 可用。
+- 数据库采用逐片 additive migration，不一次建完全部目标表。每次只在合成临时库及其副本验证升级、幂等、失败回滚和旧行保留；不读取、重建或清理真实任务库，不修改 `data/pi/settings.json`、`data/pi/auth.json`。
+- 默认自动测试不连接日常 Chrome、真实账号或供应商。真实 Chrome、真实模型、真实 Electron 人工操作分别需要明确运行范围；只使用用户手动准备的独立测试配置、本地合成页和虚构数据。
+- 若实现中发现任务将超过约 5 个文件或跨越另一个独立子系统，先继续拆分并更新依赖，不在执行中静默扩大任务。新增依赖、操作系统权限或 Chrome 配置变更须单独提出，不能由本计划推定批准。
+
+## 依赖图
+
+```text
+R30-F1 目标契约、增量迁移与身份基础
+  └─ R30-F2 已运行 Chrome 的接入、目标与非激活机制
+      └─ R30-F3 受控动作、账本与去重
+          └─ R30-F4 converge/detach 与停止证据判定
+              └─ R30-F5 取消/暂停/归档/删除/退出统一接入停止所有者
+                  └─ R30-F6 持久化累计账户、租约和恢复计数
+                      └─ R30-F7 真实 Pi SDK 可等待准入与最终发送复查
+                          └─ R30-F8 最小继续/追加 Run、待办、预算原子事务
+                              └─ R30-F9 V01 + V03 真实关口
+                              ├─ R30-Z1 受控模型工具与新观察循环
+                              │   └─ R30-Z2 从零执行、有限纠错与可诊断事件
+                              │       ├─ R30-Z3 只读实时画面
+                              │       ├─ R30-Z4 关键截图与证据归属
+                              │       └─ R30-Z5 从零入口与该片组合验收
+                              │           └─ R30-E1 已有标签页明确交付
+                              │               └─ R30-E2 断连/撤权/重启恢复与该片验收
+                              │                   └─ R30-H1 人工交接 Run 映射与继续事务
+                              │                       └─ R30-H2 继续/追加宿主 IPC 与通道目录
+                              │                           └─ R30-H3 Renderer 窄 API 与 preload 桥接
+                              │                               └─ R30-H4 完整人工状态与交互
+                              │                                   └─ R30-H5 证据保留、删除与清理竞争
+                              │                                       └─ R30-H6 全量验证、独立审阅与人工验收准备
+```
+
+`R30-Z3` 与 `R30-Z4` 可在 `R30-Z2` 后由不同写入负责人并行，但都必须在 `R30-Z5` 前完成并集成。共享契约或 store 不并行写入；真实 Chrome 场景始终串行。
+
+## 通用验证规则
+
+- 非平凡行为先写失败测试，再实现至通过；测试真实宿主、真实临时 SQLite 和生产严格协议，只在外部 Chrome/模型边界使用替身。替身不拥有或重写停止、预算算法。
+- 每个代码任务运行其聚焦测试及 `npm run check`；界面任务另运行 `npm run verify:ui` 并实际查看受影响状态。阶段检查点运行完整 `npm test`、`npm run build`、`git diff --check`，并同步实际 schema/数据字典、架构、受影响 DESIGN/状态方案、validation、todo 和 handoff，记录当前快照而不是沿用首版数字。
+- 生命周期与故障测试使用 B1～B9 握手屏障，不用固定 sleep 证明竞态。真实 SDK await、真实租约到期、真实休眠和真实 Chrome 分别取得对应证据。
+- 真实关口逐 variant 记录 `not_run / passed / failed / blocked / inconclusive`。原始日志和批量截图只进已忽略的 `work/`；正式文档只保存脱敏结论、复现入口和证据引用。
+- 规划阶段仅写计划/状态文档；上述命令在对应任务获授权后执行。R30-F1 的实际结果见 [validation](../docs/validation.md#2026-11-17-r30-f1-基础切片已完成)；其余任务不因计划文本自动获得运行授权。
+
+## Phase F：Chrome 接入与安全停止（第一片）
+
+### R30-F1：建立目标契约、身份与增量迁移基础
+
+**Description:** 新增纯数据契约和首批控制/连接/绑定/目标/动作存储，建立可重复的非破坏性迁移入口；目标 schema 与逐片 migration 集中由 `browser-execution-store` 注册，`store.ts` 只装配一次。首批包含真实 SQLite 的最小执行许可/租约占用，供 F3 正向派发使用；完整累计账户由 F6 扩展，不提前创建截图或交接全部实体。
+
+**Acceptance criteria:**
+- [x] 严格 schema 拒绝宿主身份、原始 CDP/Profile 地址和未注册动作从模型输入进入；所有记录校验 Task/Session/Run/Execution 与连接/绑定代次。
+- [x] 对含旧截图、JSONL、`browserOutcomeReviewedRunId`、独立配置和用量的 v8 合成副本，升级、重复升级和注入失败均保留数据库原行、外部文件及核对标记；无删库、清证据或自动修复未知历史。
+- [x] 最小执行许可/租约占用来自真实临时 SQLite，可供 F3 合法正向 dispatch 使用；迁移本身不连接浏览器/模型、不启动活动计时、不创建或解锁去重密钥，旧路径不产生第二执行所有者。
+
+**Verification:**
+- [x] `node --test --test-concurrency=1 test/store-upgrade.test.ts test/browser-execution-store.test.ts`，随后 `npm run check`。
+- [x] 检查迁移 diff、回滚副本、旧外部文件哈希和实际 schema；以副作用探针证明迁移没有浏览器/模型连接、计时或密钥初始化，不打开真实任务库。
+
+**Dependencies:** REQ-030、数据字典目标契约；无前置实施任务。
+
+**实施子步骤（2026-11-17 按实际依赖细拆，保留 F1 总体验收）：**
+- **F1a 严格契约**：纯模型动作与宿主持久身份分别定义；在 `browser-contract.ts` 和 `browser-execution-store.test.ts` 先证明七类动作、未知字段/身份注入、大小与数值边界，无浏览器/SDK/密钥初始化。
+- **F1b 迁移与归属**：`browser-execution-store.ts` 集中新增控制、绑定、目标/动作请求结构，`store.ts` 统一事务升级；两个聚焦测试文件覆盖真实 v8 合成库、重复打开、失败回滚、旧行/外部文件保留与跨 Task/Session/Run/Execution 拒绝。连接描述沿绑定/目标请求保存，不额外创建独立连接所有者。
+- **F1c 最小有限占用**：复用目标预算账户/操作实体的首批字段，显式初始化与首片预占同一事务所有者；覆盖同键不续期、异参、旧实例、过期/撤权、未结片保守结算和旧历史拒绝。不实现 F6 的滚动续租、完整计量/退款、轮数、恢复链或追加。
+- 三步已分别完成 RED→GREEN；最终聚焦 29/29、类型检查、旧兼容 12/12 及关键门禁变异证据见 [validation](../docs/validation.md#2026-11-17-r30-f1-基础切片已完成)。三轮独立审阅发现均已回归修复；第三轮补齐事务启动失败的跨所有者隔离，并为三个撤权测试固定时钟。第四轮 ponytail 复审未确认生产缺陷，首次预占版本测试缺口已补齐，并分别移除两项版本门禁验证失败、恢复后通过；未做第五轮复审，F2 仍未开始。
+
+**Files likely touched:**
+- `src/browser-contract.ts`（新）
+- `src/browser-execution-store.ts`（新）
+- `src/store.ts`
+- `test/browser-execution-store.test.ts`（新）
+- `test/store-upgrade.test.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-F2：实现只接已运行 Chrome 的连接、目标与非激活探针
+
+**Description:** 以现有运行时能力和已核对的 Chrome 接口实现显式配置握手、标签清单与目标绑定、后台建页请求及代次失效；同时实现本地合成 A/B 页和只读系统/浏览器观察探针，不用旧 launcher。
+
+**Acceptance criteria:**
+- [ ] Chrome 未运行、拒绝/撤销授权、身份或能力不符时只保存等待/拒绝事实，不启动、不扫描其他配置、不自动执行。
+- [ ] 标签清单与正文/截图/控制权限分离；同 URL 不推断身份，建页回执未知不补建，取消后的迟到目标不导航。
+- [ ] 观察器具有阳性、阴性和缺证据校准入口，能记录前台/窗口/活动标签变化及自身盲区；探针不激活 Chrome 或成为动作来源。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/chrome-access.test.ts` 与 `npm run check`；外部 Chrome 先用协议替身证明宿主拒绝。
+- [ ] 获单独运行授权后执行一次机制探针，只接手动打开的独立测试 Chrome，记录版本、权限和未覆盖项；该探针不等于 V01 全量通过。
+
+**Dependencies:** R30-F1；真实探针另需独立测试 Chrome 运行授权。
+
+**Files likely touched:**
+- `src/chrome-access.ts`（新）
+- `src/chrome-cdp-adapter.ts`（新）
+- `scripts/browser-supervision-observer.ts`（新）
+- `test/chrome-access.test.ts`（新）
+- `test/fixtures/browser-supervision-pages.ts`（新）
+
+**Estimated scope:** Medium（5 个文件）。
+
+#### Checkpoint F-A：先证明接入可行
+
+- [ ] F1～F2 聚焦测试、类型检查和迁移保留证据通过。
+- [ ] 独立只读审阅身份归属、连接配置、模型边界和探针非干扰性。
+- [ ] 若无法在不启动/不激活的前提下取得可信目标或观察证据，停在这里调整技术路径，不继续堆执行功能。
+
+### R30-F3：实现受控动作、原子账本与去重
+
+**Description:** 实现 observe/navigate/click/fill/select/scroll/wait 的宿主命令、最终派发门、适配器 report 和新模式工具入口；用安装实例密钥生成脱敏 HMAC 指纹，移除新模式对任意代码和宿主身份的依赖。
+
+**Acceptance criteria:**
+- [ ] 未授权目标、旧连接/绑定/控制代次、未登记请求和未获预算的动作在实际传输前拒绝；每次 dispatch 有唯一持久占用，真实工具入口不接受任意代码/CDP/宿主身份。
+- [ ] report 持久化并被 await 后仍重查发送门；同代次重复/乱序/冲突/跳号/错归属按契约处理，不重复应用或解门禁。
+- [ ] 新动作密钥不可用返回 `dedupe_unavailable + not_dispatched`；旧请求不可比较时要求恢复，账本不保存 fill 原值或完整 URL。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/browser-action-service.test.ts`，覆盖 B1/B2、密钥失败及全部 report 负例，再运行 `npm run check`。
+- [ ] 静态检索新模式工具与传输调用者，确认没有原始 CDP、任意 Python、shell 或自造 selector 旁路。
+
+**Dependencies:** R30-F2。
+
+**Files likely touched:**
+- `src/pi-browser.ts`
+- `src/browser-action-service.ts`（新）
+- `src/browser-dedupe-key.ts`（新）
+- `src/browser-execution-store.ts`
+- `test/browser-action-service.test.ts`（新）
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-F4：实现 converge/detach 和独立停止证据判定
+
+**Description:** 实现适配器 `dispatch/converge/detach`、单调回执及 `StopReceipt`，按实际发送来源和逐命令证据判断 confirmed/unconfirmed；释放资源与停止判定分开。
+
+**Acceptance criteria:**
+- [ ] 先撤销新派发权，再收敛队列、固定步骤、传输、worker/daemon 与回调；重复 stop 复用同一范围，未决集合完整可查。
+- [ ] CLI 退出、断连、队列空、计数静止、detach 成功、文档/JS 上下文销毁均不能独立确认停止；严格目标销毁只解决符合契约的命令。
+- [ ] 停止不依赖模型、预算或去重密钥；converge 不支持/超时保持 unconfirmed，不 kill 或关闭用户 Chrome/页面。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/browser-stop.test.ts`，用 B2～B5 覆盖迟到回执、资源销毁和观察器反例，再运行 `npm run check`。
+- [ ] 外部替身故意保留晚发来源时，真实判定器必须输出 unconfirmed，且观察器不吞命令。
+
+**Dependencies:** R30-F3。
+
+**Files likely touched:**
+- `src/browser-stop-service.ts`（新）
+- `src/chrome-cdp-adapter.ts`
+- `src/browser-execution-store.ts`
+- `test/browser-stop.test.ts`（新）
+- `test/fixtures/browser-stop-harness.ts`（新）
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-F5：把停止所有者接入全部生命周期入口
+
+**Description:** 将暂停、取消、人工交接前置停止、归档、删除、应用退出、resident cancel/close 和进程恢复统一接入同一停止服务，并在 `pi-session` 装配 F3 的新模式工具；旧 browser_exec 只留在隔离旧路径，进程身份核对不当浏览器收敛证据。
+
+**Acceptance criteria:**
+- [ ] 所有生命周期入口先撤权并等待 StopReceipt；停止未确认时阻止归档、删除和可执行新 Run，不创建第二 resident/适配器覆盖旧未知。
+- [ ] abort/IPC 失联/进程退出只更新对应维度；迟到浏览器回执仍归原请求，不能复活 Run 或清除新停止。
+- [ ] detach 只释放本应用资源；失败保留任务、锁和清理事实，用户 Chrome 与页面保持原状。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/workspace.test.ts test/pi-host.test.ts test/browser-stop.test.ts`，再运行 `npm run check`。
+- [ ] 覆盖停止与完成/归档/删除/退出竞争、1500ms 强制 kill 和 15/20 秒 resident 期限不再被误作 confirmed。
+
+**Dependencies:** R30-F4。
+
+**Files likely touched:**
+- `src/workbench.ts`
+- `src/resident-process.ts`
+- `src/pi-session.ts`
+- `src/agent-protocol.ts`
+- `test/workspace.test.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+#### Checkpoint F-B：停止主链静态与替身审阅
+
+- [ ] F3～F5 聚焦测试、类型检查及完整 `npm test` 通过，旧路径回归没有替代新停止判据。
+- [ ] 独立审阅逐来源覆盖清单、停止顺序、事务失败和资源所有权；仍有可达旁路或错误 confirmed 则不进入真实 Chrome 关口。
+
+### R30-F6：实现 Task 累计账户、滚动租约与恢复计数
+
+**Description:** 增加预算账户/操作/恢复步骤持久化和统一宿主计量，替换 resident/workbench 的等待后补满行为；首片采用 `min(5000ms, 可用量)` 候选预扣并记录校准结果。
+
+**Acceptance criteria:**
+- [ ] 首次自动工作前持久化设置快照；模型和浏览器活动按区间并集计量，确认消耗、uncertainChargedMs、预占和轮数投影一致；完整账户接入后重跑 F3 的正常 dispatch/report 对照，无真实有效许可不得发送。
+- [ ] 一个 Task 同时只有一个活动区间和未结预占；续租只扣新增覆盖，同序号重传保留原期限，崩溃/失联按契约保守结算且不补满。
+- [ ] 两次自动恢复按 stepRef 跨 Run/继续/重启占用；普通等待、换 Run 或追加不清链，legacy_unknown 不当零。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/task-budget.test.ts test/browser-action-service.test.ts`，覆盖正常许可、3×0.4ms、共享租约、到期、崩溃和追加竞态，再运行 `npm run check`。
+- [ ] 用真实单调时钟做一次到期/休眠探针；假时钟结果只证明算法，不证明真实到期。
+
+**Dependencies:** R30-F5。
+
+**Files likely touched:**
+- `src/browser-execution-store.ts`
+- `src/task-budget.ts`（新）
+- `src/workbench.ts`
+- `src/resident-worker.ts`
+- `test/task-budget.test.ts`（新）
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-F7：接通真实 Pi SDK 的可等待预算准入
+
+**Description:** 使用已安装 Pi SDK 1.3.0 的可等待边界实现模型轮准入、最终发送前复查和最后获准轮语义；不把 `Session.subscribe` 的同步返回当成已持久化。
+
+**Acceptance criteria:**
+- [ ] 每个新模型轮在供应商发送前完成持久占用和有效租约检查；超时、到期、撤权和存储失败能阻止实际发送。
+- [ ] 最后获准轮内工具可按剩余预算完成，下一模型轮必须重新准入；无时间或无轮数时只有契约允许的受限核对，不免费续跑。
+- [ ] SDK 问答/方案等待共享账户；只有真正静默且模型挂起、业务门全关、无续跑回调时才暂停活动预算。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/pi-session.test.ts test/task-budget.test.ts`，用真实已安装 SDK 与可控供应商边界证明 await 和发送前拒绝，再运行 `npm run check`。
+- [ ] 记录真实 SDK 测试与 FakeRuntime 测试各自证明范围；本轮不调用真实供应商。
+
+**Dependencies:** R30-F6。
+
+**Files likely touched:**
+- `src/pi-session.ts`
+- `src/pi-contract.ts`
+- `src/task-budget.ts`
+- `src/agent-contract.ts`
+- `test/pi-session.test.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-F8：实现关口所需的最小继续/追加原子事务
+
+**Description:** 在宿主内部实现稳定继续/追加请求、Run/待办/预算/消息事件原子提交和崩溃恢复，仅满足 V01-07、V03-10 的确定性竞态验证；本任务不开放完整人工交接 UI，也不自动执行保存的意图。
+
+**Acceptance criteria:**
+- [ ] 停止未确认、业务未知未核对、目标/代次或预算资格不足时，不建可执行新 Run、不消费待办、不先预扣暗跑；saved/rejected 只保存明确意图。
+- [ ] 合格继续的应用、待办消费、originRunRef/continueRequestRef 关联、适用预算占用及消息/事件在同一同步 SQLite 事务中提交或全部回滚。
+- [ ] 同键同参只返回原结果，同键异参拒绝；追加不自动继续、不清停止/未知/恢复链、不延旧调用，重启和旧回调不双耗待办或补满预算。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/browser-continue.test.ts test/workspace-store.test.ts test/workspace.test.ts`，覆盖 B7/B8、响应丢失、取消竞争和重启，再运行 `npm run check`。
+- [ ] 将 V04-08、V05-12 的事务判据拆成聚焦单元测试，不提前登记 V04/V05 正式场景已运行或通过；通过宿主测试控制面验证 V03-10 所需竞态，完整人工交接资格和交互仍在 H1/H4 验收。
+
+**Dependencies:** R30-F7。
+
+**Files likely touched:**
+- `src/browser-execution-store.ts`
+- `src/workbench.ts`
+- `src/agent-store.ts`
+- `test/browser-continue.test.ts`（新）
+- `test/workspace-store.test.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+#### Checkpoint F-C：预算与恢复事务就绪
+
+- [ ] F6～F8 的真实 SDK await、真实到期、崩溃结算和继续/追加事务证据通过，完整 `npm test` 无回归。
+- [ ] V03-09/10 所需的预算耗尽、最后获准轮、Run/待办/预算原子性均有可调用实现，不再隐式依赖 H 阶段。
+
+### R30-F9：执行 V01 + V03 的 18 组真实关口
+
+**Description:** 完成确定性测试控制面、B1～B5 屏障、三组本地合成页、观察器校准和脱敏证据包，在同一候选快照上逐项运行 V01 八组与 V03 十组；无须真实模型。
+
+**Acceptance criteria:**
+- [ ] 18 组及每个必测变体均有独立 caseId/variantId、资源 manifest、注入回执、时间线、停止/业务/预算/页面保留结论，无静默跳过。
+- [ ] 所有实际发送来源进入覆盖清单；任一意外启动/激活、越权读取、重复发送、错误 confirmed 或无法收敛都停止扩大测试并保留事实。
+- [ ] 汇总明确区分宿主替身、真实 Chrome、真实 SDK 和独立审阅证据；只有适用变体全部满足判据才允许进入从零闭环。
+
+**Verification:**
+- [ ] 先运行 `npm run check`、`npm test`、`npm run build` 和 `git diff --check`，再按已授权脚本串行执行真实 V01/V03；不得把测试脚本尚未存在写成可执行命令。
+- [ ] 一名干净上下文审阅者核对原始证据与逐 variant 判定；失败、受阻和不确定项保留，不靠重跑正常路径变绿。
+
+**Dependencies:** R30-F8；另需用户明确授权独立测试 Chrome、观察权限和本地合成服务运行范围。
+
+**Files likely touched:**
+- `scripts/browser-supervision-gate.ts`（新）
+- `test/browser-supervision-gate.test.ts`（新）
+- `test/fixtures/browser-supervision-pages.ts`
+- `docs/browser-supervision-validation-plan.md`
+- `docs/validation.md`
+
+**Estimated scope:** Medium（5 个文件）。
+
+#### Checkpoint F-D：第一片真实放行门
+
+- [ ] V01 8/8、V03 10/10 及全部必测变体在明确支持的单一 macOS/Chrome/授权配置上有完整证据；否则保持不通过。
+- [ ] 没有应用启动/激活 Chrome、关闭用户页面、任意 Python 旁路或由旧进程退出推导的停止通过。
+- [ ] 用户审阅关口结果并明确批准下一片；本计划本身不授权自动进入 Z 阶段。
+
+## Phase Z：从零任务闭环
+
+### R30-Z1：完善受控模型工具与新观察循环
+
+**Description:** 在 F3/F5 已收权的实际装配之上完善 Agent 观察—行动协议；新模式只向 Agent 暴露受控浏览器动作与既有结构化交互工具，宿主生成全部身份并把观察、行动依据、工具结果和核验分别投影到事件，旧 browser_exec 不作为回退。
+
+**Acceptance criteria:**
+- [ ] 实际工具装配不含任意 Python/CDP/宿主路径，Agent 的规划和观察来自最新绑定页面事实。
+- [ ] 每个工具调用关联 Task/Session/Run/Execution/actionRef，dispatch、tool、verification 和业务结果分别展示。
+- [ ] 查询/观察不获得后续派发权；旧观察、旧目标或旧 Run 结果不能解除当前门禁。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/pi-browser-runtime.test.ts test/pi-session.test.ts`，再运行 `npm run check`。
+- [ ] 在真实 SDK、假供应商边界验证工具列表、参数拒绝和事件归属，不调用真实模型。
+
+**Dependencies:** R30-F9 通过。
+
+**Files likely touched:**
+- `src/pi-browser.ts`
+- `src/pi-session.ts`
+- `src/worker-runtime.ts`
+- `test/pi-browser-runtime.test.ts`
+- `test/pi-session.test.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-Z2：实现从零执行、有限纠错与可诊断失败
+
+**Description:** 接通目标输入、后台建页、观察—规划—动作—核验循环和同一步最多两次恢复；把连接、目标、权限、预算、工具和业务失败转成用户可理解且保留技术引用的事件。
+
+**Acceptance criteria:**
+- [ ] 从零目标只创建一个后台任务页，完成前有独立核验；失败后恢复先重新观察，不重放未知或有后果动作。
+- [ ] 同一步第三次失败、停止未确认、预算耗尽或目标失效时转入真实阻塞状态，不无限重试或自动重绑。
+- [ ] 工作记录保留有界错误摘要、动作阶段和证据引用，原始 CDP/Profile/表单值不进入普通事件。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/browser-execution-loop.test.ts test/workspace.test.ts`，再运行 `npm run check`。
+- [ ] 用确定性动作与本地提交页证明一次业务生效、响应丢失后仍只执行一次。
+
+**Dependencies:** R30-Z1。
+
+**Files likely touched:**
+- `src/workbench.ts`
+- `src/browser-action-service.ts`
+- `src/browser-execution-store.ts`
+- `test/browser-execution-loop.test.ts`（新）
+- `test/workspace.test.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+#### Checkpoint Z-A：无界面前先审执行真实性
+
+- [ ] Z1～Z2 的宿主、SDK、存储和完整回归通过；Agent 不再只是转发 browser_exec。
+- [ ] 独立审阅行动/核验/未知结果、恢复链和错误投影，无“工具 completed 即业务完成”的结论。
+
+### R30-Z3：实现应用内只读实时画面
+
+**Description:** 建立有界帧订阅、来源/采集序列/新鲜度和 Renderer 只读预览；不保存连续帧，不转发鼠标键盘，不抢焦点或清空草稿。
+
+**Acceptance criteria:**
+- [ ] 帧按 Task/目标/订阅代次在接收和显示两处校验，旧帧、重复/乱序/错归属帧不会闪入新任务。
+- [ ] 静态页与心跳不伪报新图，慢消费者有界丢弃并明确旧现场/断连/无权限状态。
+- [ ] 预览没有输入转发，宽窄窗口、任务切换和模态打开均保持草稿、焦点与滚动契约。
+
+**Verification:**
+- [ ] `npm run verify:ui`，另运行聚焦 `node --test --test-concurrency=1 test/browser-preview.test.ts`。
+- [ ] 在真实 Electron 五档尺寸实际查看最新、旧现场、断连、无权限和任务切换；连续帧/桌面录像不落盘。
+
+**Dependencies:** R30-Z2。
+
+**Files likely touched:**
+- `src/browser-preview-service.ts`（新）
+- `src/electron/contract.ts`
+- `src/electron/preload.ts`
+- `src/renderer/features/tasks/AgentEvidencePreview.tsx`
+- `test/browser-preview.test.ts`（新）
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-Z4：实现四类关键截图及分阶段证据归属
+
+**Description:** 实现完成核验、人工阻塞、继续后新基线、重要提交核对的采集意图、敏感抑制、临时写入、原子提交和数据库登记；实时预览帧不自动成为持久截图。
+
+**Acceptance criteria:**
+- [ ] 采集/写入前持久化 captureRequest 和唯一归属；敏感输入在采集前抑制，缺失/失败有明确说明。
+- [ ] 未登记文件不可读，已登记但文件缺失与采集失败分别表达；旧 evidenceProductionEpoch 回调跨重启拒绝。
+- [ ] 文件大小、引用和队列有界；归档保留证据。在后续清理片完成前，新模式永久删除由 Workbench 明确拒绝并保留任务、登记行和文件，不能经旧删除入口绕过或在途采集后失去归属。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/browser-evidence.test.ts`，用 B6/B9 覆盖采集、写入、提交和登记各崩溃点，再运行 `npm run check`。
+- [ ] 检查临时文件、数据库行和实际图片归属；只使用合成敏感字段，不读取真实表单，并验证清理片就绪前的新模式删除拒绝及证据保留。
+
+**Dependencies:** R30-Z2；删除清理属于后续 Phase H，不在本任务范围。
+
+**Files likely touched:**
+- `src/browser-evidence-service.ts`（新）
+- `src/browser-evidence-files.ts`（新）
+- `src/browser-execution-store.ts`
+- `src/workbench.ts`
+- `test/browser-evidence.test.ts`（新）
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-Z5：完成从零入口及本片组合验收
+
+**Description:** 将目标输入、后台连接等待、只读现场、行动/决策/结果、预算摘要和关键截图接入现有 Task Space，运行适用的 V02、V04、V05 与从零合成路径。
+
+**Acceptance criteria:**
+- [ ] 用户只输入目标即可创建后台任务；Chrome 不就绪时目标保存且等待，不出现浏览器弹窗或自动执行。
+- [ ] 页面按固定问题区、阻塞、连接目标、现场、行动/核验、预算顺序呈现，错误和未知结果有下一步而非只显示失败。
+- [ ] 本片适用的 V02/V04/V05 变体及从零路径有证据；未覆盖的人工恢复和已有页项目保持未勾。
+
+**Verification:**
+- [ ] `npm run verify:ui`、完整 `npm test`、`npm run build` 和 `git diff --check`；真实 Chrome 场景沿 R30-F9 同一授权/证据规则单独运行。
+- [ ] 实际查看五档 Electron 状态及键盘/IME/草稿/焦点；独立审阅从零主链，不记作用户人工验收。
+
+**Dependencies:** R30-Z2、R30-Z3、R30-Z4；真实运行另需对应授权。
+
+**Files likely touched:**
+- `src/workbench.ts`
+- `src/renderer/features/tasks/NewTaskDialog.tsx`
+- `src/renderer/pages/TaskSpacePage.tsx`
+- `test/electron-real-screenshot.test.js`
+- `scripts/browser-supervision-gate.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+#### Checkpoint Z-B：从零任务闭环
+
+- [ ] 从零目标可在授权测试 Chrome 后台完成，画面、行动、核验、错误、预算和关键截图来自同一真实归属。
+- [ ] V02/V04/V05 本片适用项通过，其他项明确 pending；没有连续帧落盘、真实账号或公网业务测试。
+- [ ] 用户确认从零片结果后再进入已有页交付。
+
+## Phase E：已有标签页交付
+
+### R30-E1：实现已有标签页的明确授权与交付入口
+
+**Description:** 在真实宿主和现有新建/任务入口中展示已连接 Chrome 的允许清单，让用户明确交付单个已有页；交付只授该目标及声明范围，不扩展到同配置全部页面。
+
+**Acceptance criteria:**
+- [ ] A/B 同 URL 页只能按可信目标身份交付 A；B 的正文、截图和动作在宿主边界拒绝，不能只靠 UI 隐藏。
+- [ ] 交付、取消交付和重复请求有稳定请求身份；页面变化、关页或重连使旧绑定失效，不自动猜替代页。
+- [ ] UI 清楚区分“可列出”与“已授权读取/控制”，保留草稿、焦点和连接等待状态。
+
+**Verification:**
+- [ ] `npm run verify:ui` 与聚焦 `node --test --test-concurrency=1 test/chrome-access.test.ts test/workspace.test.ts`。
+- [ ] 在独立测试 Chrome 对 A/B 页重跑 V01-03/06 和适用的越权负例，检查 B 标记未进入模型边界。
+
+**Dependencies:** R30-Z5。
+
+**Files likely touched:**
+- `src/chrome-access.ts`
+- `src/workbench.ts`
+- `src/electron/contract.ts`
+- `src/renderer/features/tasks/NewTaskDialog.tsx`
+- `test/chrome-access.test.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-E2：完成已有页断连、撤权、重启恢复与该片验收
+
+**Description:** 补齐用户手动重连、重新授权、候选替代页登记和明确继续前的新观察，确保停止/未知/预算跨重启保留，旧回调只补原历史。
+
+**Acceptance criteria:**
+- [ ] 断连或重启不启动/激活 Chrome、不自动继续、不创建第二执行器；原目标和未决动作可查。
+- [ ] 替代页只是候选，只有用户明确交付且原停止/未知门禁满足后才形成新绑定。
+- [ ] 明确继续后先取得新观察，预算和恢复链不补满；首次新观察失败不重放旧动作。
+
+**Verification:**
+- [ ] 完整 `npm test`、`npm run check`，并串行重跑 V01/V03 受影响项及 V04 恢复变体。
+- [ ] 真实 Electron 检查等待、重连、候选页、旧回执和草稿/焦点；证据记录实际 Chrome 版本和配置。
+
+**Dependencies:** R30-E1；真实运行另需授权。
+
+**Files likely touched:**
+- `src/chrome-access.ts`
+- `src/workbench.ts`
+- `src/browser-execution-store.ts`
+- `test/workspace.test.ts`
+- `scripts/browser-supervision-gate.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+#### Checkpoint E-A：已有页交付闭环
+
+- [ ] 已有页授权、执行、停止、断连和明确恢复均有真实证据，清单权没有变成正文/控制权。
+- [ ] V01/V03 回归和 V04 本片适用项通过；从零入口无回归。
+- [ ] 用户确认后再进入完整人工恢复，不把普通继续当作人工交接已完成。
+
+## Phase H：完整人工恢复、资源收口与交付
+
+### R30-H1：实现人工交接 Run 映射与继续原子事务
+
+**Description:** 在 F8 基础继续事务之上实现完整人工交接资格：撤权、模型静默和自动输入停止确认后结束原自动 Run，持久化 handoff 原因及原目标/绑定/连接代次；明确继续携带 handoffRef/revision 进入新关联 Run。
+
+**Acceptance criteria:**
+- [ ] 原 Run 使用现有 interrupted 终态并保留 handoff 原因；已有终态不改写，原 bindingRef/targetRef/connectionEpoch/bindingEpoch 不可变，停止未确认不建可执行新 Run。
+- [ ] 明确继续复用 F8 的同步 SQLite 原子事务，并额外绑定 handoffRef/handoffRevision、originRunRef 与首次新观察；旧交接版本不能解新门禁。
+- [ ] SDK 问答/方案等待升级为浏览器人工交接后旧回调失效、同一待办不双耗；applied 后取消或新交接不重复消费，普通继续不替代人工资格。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/browser-handoff.test.ts test/workspace-store.test.ts test/workspace.test.ts`，再运行 `npm run check`。
+- [ ] 用 B7/B8 和重启故障注入验证 V04-06～09、V05-12 的原子性与旧回调归属。
+
+**Dependencies:** R30-E2。
+
+**Files likely touched:**
+- `src/browser-execution-store.ts`
+- `src/workbench.ts`
+- `src/agent-store.ts`
+- `test/browser-handoff.test.ts`（新）
+- `test/workspace-store.test.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-H2：实现继续/追加的严格宿主 IPC 与通道目录
+
+**Description:** 为 H1 的宿主事务增加窄 IPC channel、严格输入 schema 和 handler，传递稳定 continueRequestRef、handoffRef/revision、草稿/版本校验和明确追加输入；本任务只完成主进程边界，不向 Renderer 暴露宿主内部身份。
+
+**Acceptance criteria:**
+- [ ] channel catalog、严格输入 schema 与 handler 同步支持继续和追加；未知字段、错 Task/Session、旧交接版本和同键异参在真实宿主边界拒绝。
+- [ ] IPC 只返回脱敏资格、Run/请求状态和结构化错误；重复同键请求返回原结果，网络/进程响应丢失后由宿主读取核对，不自动重发。
+- [ ] 新通道不接受宿主 target、连接、控制或预算代次、原始 CDP/Profile 或任意动作；既有消息/待办通道不绕过新门禁。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/electron-ipc.test.ts test/electron-ipc-channels.test.ts test/browser-handoff.test.ts`，再运行 `npm run check`。
+- [ ] 用真实 IPC schema/handler 和合成宿主验证成功、重复、异参、旧版本、响应丢失与越权输入；本任务不连接 Chrome。
+
+**Dependencies:** R30-H1。
+
+**Files likely touched:**
+- `src/electron/ipc-channels.ts`
+- `src/electron/ipc-actions.ts`
+- `test/electron-ipc.test.ts`
+- `test/electron-ipc-channels.test.ts`
+- `test/browser-handoff.test.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-H3：向 Renderer 暴露继续/追加窄 API
+
+**Description:** 在 H2 已验证的宿主通道上同步 GoalLeadApi 与 preload 显式桥接，只暴露继续/追加所需的白名单输入和脱敏结果，不增加通用 IPC 转发或第二条业务路径。
+
+**Acceptance criteria:**
+- [ ] GoalLeadApi、preload 与 H2 channel 名称/参数/返回类型一致，Renderer 只能通过显式方法调用对应通道。
+- [ ] 类型与真实桥接测试覆盖成功和结构化失败；未知方法、额外字段及宿主内部身份不能经 Renderer 桥接注入。
+- [ ] 不修改 H1/H2 事务语义，不因响应丢失在 preload 或 Renderer 自动重发。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/electron-ipc.test.ts test/electron-ipc-channels.test.ts test/browser-handoff.test.ts`，再运行 `npm run check`。
+- [ ] 以合成宿主核对 Renderer API → preload → channel → handler 全链；本任务不连接 Chrome，也不实现完整人工界面。
+
+**Dependencies:** R30-H2。
+
+**Files likely touched:**
+- `src/electron/contract.ts`
+- `src/electron/preload.ts`
+- `test/electron-ipc.test.ts`
+
+**Estimated scope:** Medium（3 个文件）。
+
+#### Checkpoint H-A：宿主与 IPC 边界可审阅
+
+- [ ] H1～H3 的 Run/待办/预算事务、channel catalog、严格 handler 和 preload 桥接均有当前聚焦回归。
+- [ ] Renderer 未获得宿主内部身份或通用转发能力，响应丢失和重复请求没有自动重发。
+- [ ] 完整人工状态与交互仍由 H4 拥有，不把 IPC 就绪记为人工恢复已完成。
+
+### R30-H4：实现完整人工状态、恢复和未知结果交互
+
+**Description:** 按 SP-01～16 接入人工处理、真实外部 Chrome 操作、明确继续、追加预算、结果核对和 SDK 问答升级；长人工等待不保留可隐式续跑的 SDK turn。
+
+**Acceptance criteria:**
+- [ ] 人工阻塞、停止未确认、业务未知、连接丢失和预算耗尽分别呈现，主次操作不会互相替代或清草稿。
+- [ ] 继续/追加只有在对应资格满足时才执行；追加成功但旧轮仍有效时保持真实执行状态，不提前显示“已停止，可继续”。
+- [ ] SDK 合法等待沿原 Run，升级为浏览器人工交接后旧回调失效且同一待办不双耗；opener 失效回到同任务同层稳定入口。
+
+**Verification:**
+- [ ] `npm run verify:ui`、完整 `npm test` 和 `npm run build`；实际查看五档窗口、键盘、IME、Escape、焦点和草稿。
+- [ ] 运行 V04/V05 人工交接变体及四条合成路径，区分自动检查、真实 Electron、真实 Chrome 与用户验收。
+
+**Dependencies:** R30-H3；真实运行另需授权。
+
+**Files likely touched:**
+- `src/renderer/pages/TaskSpacePage.tsx`
+- `src/renderer/features/tasks/TaskSpaceConversation.tsx`
+- `src/renderer/features/tasks/task-message-gate.ts`
+- `test/ui/task-lifecycle.test.tsx`
+- `test/electron-real-screenshot.test.js`
+
+**Estimated scope:** Medium（5 个文件）。
+
+#### Checkpoint H-B：人工恢复可审阅
+
+- [ ] 原 Run interrupted、新 Run 来源、待办/预算事务和首次新观察均有真实证据。
+- [ ] SP-01～16 的适用状态及四条路径完成实际视觉检查，未知和未停止状态没有被成功文案掩盖。
+- [ ] 独立 UI/交互审阅完成；用户人工验收仍单独记录。
+
+### R30-H5：实现证据保留、任务删除与在途采集清理
+
+**Description:** 实现删除前停止和证据生产撤代、持久 cleanup manifest、逐项安全清理、墓碑与显式重试；只清所属任务文件，不扫根、不动共享配置或用户 Chrome/页面。
+
+**Acceptance criteria:**
+- [ ] 删除与排队、采集后登记前、临时写、原子提交前后及登记回执丢失的竞争均可追踪；迟到采集被隔离或阻止删除。
+- [ ] 符号链接、父链接、TOCTOU、跨 Task、不明归属和路径逃逸全部拒绝；清理失败保留 manifest/墓碑，不先删归属证据。
+- [ ] 归档和删除后保留契约规定的用量/历史；显式幂等重试只处理原 manifest 仍可证明所属的项。只有停止、撤代、manifest、隔离和失败墓碑全部就绪后才解除 Z4 的新模式删除保护。
+
+**Verification:**
+- [ ] `node --test --test-concurrency=1 test/browser-evidence-cleanup.test.ts test/workspace.test.ts`，再运行 `npm run check`。
+- [ ] 仅对专门创建的可丢弃 T1、保留对照 T2 和测试根哨兵执行 V06-01～10；真实历史、认证和日常 Profile 不作为故障对象。
+
+**Dependencies:** R30-H4；真实删除测试需单独明确授权。
+
+**Files likely touched:**
+- `src/browser-evidence-cleanup.ts`（新）
+- `src/browser-execution-store.ts`
+- `src/workbench.ts`
+- `test/browser-evidence-cleanup.test.ts`（新）
+- `scripts/browser-supervision-gate.ts`
+
+**Estimated scope:** Medium（5 个文件）。
+
+### R30-H6：执行全量关口、独立审阅与交付收口
+
+**Description:** 在同一最终源码快照运行六关口及完整工程门禁，回填实际支持矩阵和实现差距，完成安全/执行、存储/恢复、UI/交互独立审阅并准备用户人工验收。
+
+**Acceptance criteria:**
+- [ ] V01～V06 共 62 组及所有必测变体均有当前快照状态，所有实际能力/发送来源和适用平台组合无静默缺口。
+- [ ] `npm run check`、`npm run build`、`npm test`、`npm run verify:ui` 和 `git diff --check` 通过；真实 SDK、真实 Chrome、真实休眠、Electron 和文件系统证据分别标明。
+- [ ] 独立审阅的具体发现已修复并复验；正式文档只声明实际实现与支持范围，人工验收、Windows/Linux、打包签名和公网/真实账号未执行项明确保留。
+
+**Verification:**
+- [ ] 先完成工程门禁，再按授权串行执行六关口和四条合成路径；真实模型只操作本地合成页且需单独授权。
+- [ ] 至少三路干净上下文只读审阅并对具体发现定点复核；最终由用户按人工验收文档明确通过或提出差异。
+
+**Dependencies:** R30-H5；所有真实运行和删除范围须已有明确授权。
+
+**Files likely touched:**
+- `scripts/browser-supervision-gate.ts`
+- `docs/browser-supervision-validation-plan.md`
+- `docs/validation.md`
+- `tasks/todo.md`
+- `tasks/handoff.md`
+
+**Estimated scope:** Medium（5 个文件）。
+
+#### Checkpoint H-C：REQ-030 交付门
+
+- [ ] 62 组结果和支持矩阵可审阅，没有把 blocked/inconclusive、文档审阅或旧首版证据算作通过。
+- [ ] 当前实现、数据字典、架构、验证与任务状态一致；所有失败和限制有后续动作。
+- [ ] 用户完成人工验收前，REQ-030 不标记为已验收；不自动提交、推送或扩大支持范围。
+
+## 风险与停止条件
+
+| 风险 | 停止条件与处理 |
+| --- | --- |
+| Chrome 后台建页、导航或弹窗路径激活窗口 | 任一真实激活即 V01/V03 failed；阻断该能力并回到接入方案，不降级系统输入 |
+| 任意 Python、隐藏固定步骤或旧 daemon 仍可发送 | 发送来源覆盖不完整即停止关口；先收权和收敛，不进入模型任务 |
+| 停止证据不足却显示 confirmed | 立即保持/恢复 unconfirmed，保留未决动作；不关闭 Chrome/页面制造证据 |
+| v8 历史被当作零预算/零恢复或迁移失败 | 阻止自动执行；保留 legacy_unknown/recoveryRequired，只在合成副本修迁移 |
+| 预扣、SDK 准入或三层计时器重复授予 | 阻止供应商/动作发送；修同一账户与准入所有者后重验真实 await/到期 |
+| 文件与 SQLite 无跨系统事务 | 任阶段失败保留 capture/cleanup 收据；不可证明所属就不删除 |
+| 任务膨胀超过约 5 个文件 | 执行前继续拆分并更新依赖，不靠扩大“预计文件”掩盖多子系统变更 |
+
+## 当前授权边界与下一入口
+
+- 本轮只追加计划、未勾任务和接手状态；没有修改源码、测试、配置、依赖或生成物，没有运行测试、构建、应用、模型或 Chrome。
+- 下一入口是用户审阅本拆解并明确授权实际实施范围。即使批准 F1～F9 源码实施，也仍需在 F2 真实探针、F9 真实 V01/V03、后续真实模型和 H5 删除测试前确认各自运行资源与边界。
+- 首版和其他历史条目的未勾人工验收、Windows/Linux、真实模型专项继续由原条目拥有，不因本计划自动执行。

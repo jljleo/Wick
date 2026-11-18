@@ -2,6 +2,14 @@
 
 状态：Approved，用户已审阅并批准；Docker 调整为后续版本。日期：2026-10-29。模块：`worker-runtime`，执行协议由本规格维护，当前模块边界见[架构](architecture.md)。实际函数、参数上限和安装依赖以 `src/worker-runtime.ts`、`src/worker-local.ts`、`workers/browser/` 与对应测试为准；当前实施计划见 [Browser Agent 首版实施计划](../tasks/plan.md)。
 
+## REQ-030 演进适用范围（目标，未实现）
+
+下文完整Python、自建Chromium/Profile和daemon/launcher回收描述既有worker。[REQ-030](requirements.md#req-030)日常Chrome模式按[接入](chrome-access-spec.md)与[执行](task-execution-spec.md)另分连接/输入/资源所有者；用户手动运行授权的Chrome和页面不能进入kill/close路径，不得用自有launcher回退或自动激活窗口。
+
+目标适配器只消费宿主绑定的受控动作与同一Task许可；所有自动输入来源须可撤权并取停止证据，CLI退出、abort、队列空、租约过期或detach都不能独立证明停止。各消费者须独立于业务Promise自主到期撤权；重连/ready不重授预算，停止不依赖模型额度。converge与detach分开，失败保留实际资源引用及unconfirmed。任意Python不能成为新模式旁路；此目标不表示OS沙箱已实现。
+
+关键截图与残留清理由[监督规格](task-supervision-spec.md)拥有文件操作协议，表/manifest/墓碑由[数据字典](data-dictionary.md#req-030-目标持久化契约尚未迁移)拥有；应用退出仅收敛/释放自有资源并保留用户Chrome/页面。具体支持能力、时限与安全文件API尚待实现和[六关口](browser-supervision-validation-plan.md)验证；本轮只同步文档，不运行worker或新增依赖。
+
 ## Objective
 
 > **阶段范围说明（2026-11-02）**：本文保存 2026-10-29 首片 worker 的批准边界。文中“本片不接入 Pi / IPC / UI / 数据库”和“不提前建立”等描述只限制该首片当时的交付，并非今天整个产品仍未接入。后续 Pi/IPC 与任务工作区已有独立实现，现行身份、权限与交付状态以 [任务工作区规格](group-workspace-spec.md)、[架构](architecture.md) 和 [唯一任务状态](../tasks/todo.md) 为准。worker 仍属于本地完整 Python 执行器，**不构成 OS 沙箱**。

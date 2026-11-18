@@ -8,7 +8,7 @@
 Electron Main（可信宿主）
   ├─ Preload：严格 typed IPC
   ├─ Workbench：Task 生命周期、单一 Browser Agent 执行、待办、归档/删除
-  ├─ SQLite schema v8：Task、Participant、Session、Message、Turn、Event、Usage
+  ├─ SQLite schema v9：原 Task/Session/历史 + REQ-030 基础记录（F1 已通过基础验收）
   └─ Pi Session
        ├─ browser_exec ─────→ Browser Worker → Browser Use CLI → Chromium/Profile
        ├─ submit_plan
@@ -26,7 +26,7 @@ React Renderer（不可信呈现边界）
 - 应用直接显示当前有效 Task Space；`shell.ts` 只恢复导航状态，不启动或恢复执行。
 - 每个 Task 在创建事务中固定生成一个 Browser Agent 参与 Session。没有项目、目录、Agent Definition、角色选择或添加 Agent 路径。
 - `Task → Session → Run` 继续分离：Task 是用户工作对象，Session 是 Pi 会话身份，Run 由 `agent_turns` 中的一次执行记录表达。
-- Task Space 仍按参与者 Session 构建卡片和定向消息路径，但 schema v8 的创建入口只写入一张 Browser Agent 卡片。未来扩展参与者不能把当前单卡 UI 当作已经支持多 Agent。
+- Task Space 仍按参与者 Session 构建卡片和定向消息路径，但既有创建入口只写入一张 Browser Agent 卡片。未来扩展参与者不能把当前单卡 UI 当作已经支持多 Agent。
 
 ## 模块职责
 
@@ -36,6 +36,7 @@ React Renderer（不可信呈现边界）
 | `src/workbench.ts` | Task 创建、发送、暂停/取消、介入、任务级停止、归档/取消归档、删除与全局忙状态 |
 | `src/workspace-contract.ts` / `workspace-store.ts` / `workspace-view.ts` | Task 与 Participant 契约、事务创建、视图聚合、用量快照和任务生命周期存储 |
 | `src/agent-contract.ts` / `agent-store.ts` | Browser Agent Session、Message、Turn、Event 的契约与持久化 |
+| `src/browser-contract.ts` / `browser-execution-store.ts` | REQ-030 七类严格动作与宿主身份、控制/绑定/目标/动作记录、Task 预算/操作的单片有限许可基础，以及由 Store 统一执行的 v8→v9 增量迁移；F1 已通过基础验收，未装配进 Pi/worker 执行链 |
 | `src/pi-session.ts` / `pi-host.ts` / `pi-browser.ts` | Pi Session、固定工具装配、Browser Tool、方案与人工请求 |
 | `src/worker-local.ts` / `workers/browser/` | Browser Use CLI、独立 Chromium Profile、执行、取消、截图与资源清理 |
 | `src/renderer/` | React 19 + TypeScript；shadcn/ui 源码组件、语义 CSS、TanStack Query、Zustand；Dockview 仅用于 Agent 聚焦 |
@@ -61,14 +62,32 @@ React Renderer（不可信呈现边界）
 
 ## 状态与持久化
 
-- SQLite `user_version=8`。全新库直接创建 Task/Session/Event/Usage schema；非空旧结构与未来版本都会被拒绝，当前不会自动改写、迁移或覆盖。
-- 用户已确认当前任务都是开发假数据，可以删除任务数据库后重建。`data/pi/settings.json`、`data/pi/auth.json`、模型、Thinking、供应商和认证状态不在任务库删除路径内，必须保留。
+- 当前源码 SQLite `user_version=9`（F1 已通过基础验收）。Store 先只读预检、再在同步写事务内重查：空库创建原表并复用 v8→v9 新增路径，结构完整的 v8 增量升级，v9 校验后重开；旧项目库、非空 v0、未来版本或损坏结构拒绝，不静默修复或重建。迁移不授执行资格、不初始化预算/计时/密钥，不读取独立认证；本轮仅使用临时合成库，未迁移真实任务库。
+- 首版开发阶段的假数据重建说明仅用于历史追溯，不构成 REQ-030 删除或重建任务库的授权。当前演进保留既有任务与证据；`data/pi/settings.json`、`data/pi/auth.json`、模型、Thinking、供应商和认证状态必须保留。
 - 删除 Task 会级联删除该 Session 的 Message、Turn、Event 与 Participant；`usage_records` 是历史快照，任务删除后继续保留，并通过 `available=false` 标识任务已不可用。
 - 用量来自已持久化 SDK entry，以 `session_id + entry_id` 去重。金额不冒充供应商账单；缺失数据不推算为零。
 
+## REQ-030 目标职责与信任边界（尚未装配执行链）
+
+以下是[正式目标](requirements.md#req-030)在现有层次上的职责分配。F1 上表所列基础契约/存储已通过本片验收；完整目标与新执行链未实现。当前生产工具仍为 `browser_exec`，不能据基础存储推定日常 Chrome 接入、有限预算强制执行或可靠停止已经可用。
+
+| 所有者 | 目标职责 / 边界 |
+| --- | --- |
+| [Chrome 接入](chrome-access-spec.md) | 用户手动运行/授权的连接、目标身份与代次、后台建页及原请求核对；不启动/激活Chrome，不将标签清单当全正文权限。 |
+| [宿主执行](task-execution-spec.md) | 受控动作与最终发送门，动作/控制账本，全部自动输入停止，Task累计预算/轮数/失败链；适配器只是受控消费者，不能自行授额度或恢复。 |
+| Pi/resident/适配器 | 实际可等待的准入、同许可投影和独立自主到期；每次await后发送前复查。旧任意Python不能成为日常Chrome旁路，旧CLI退出不能证明停止。 |
+| [任务监督](task-supervision-spec.md) | 瞬态只读帧和行动投影，关键图采集/文件登记/读取/清理协议；Renderer不获得CDP、任意文件或执行代理，帧不进入JSONL/任务库。 |
+| [人工恢复](human-resume-spec.md) | 外部交接/明确继续及版本/请求去重；原Run在撤权/静默/停止确认后结束，新Run沿原Task/Session，待办/预算/事件原子关联。 |
+| [持久化目标](data-dictionary.md#req-030-目标持久化契约尚未迁移) | additive记录、唯一约束/CAS与清理墓碑；展示事件和Pi JSONL不能作为安全门事实源。文件系统/SQLite无跨系统事务。 |
+| [状态呈现](design/browser-supervision-states.md) | 展示宿主事实及资格，区分画面/执行/业务/停止、追加/继续和读取/写入；不创建第二状态机。 |
+
+用户Chrome与页面始终在应用资源回收范围外；仅detach自有连接/订阅/辅助进程，无法证明停止则保留unconfirmed和未决。日常Chrome共享账户环境不提供跨Task Cookie隔离，授权依Task目标划界。技术路径及支持矩阵由[六关口证据](browser-supervision-validation-plan.md)确定，不预设CDP端口或已验证SDK钩子；当前未运行。
+
+旧开发假数据重建授权只追溯首版；本轮目标为保留既有数据/证据和独立认证的迁移设计，未执行真实迁移或清理。
+
 ## 当前不存在的模块
 
-以下能力不属于 schema v8 或当前 IPC：
+以下能力仍未在当前产品/IPC 实现：
 
 - 项目、项目选择器、项目筛选、项目表或兼容 `project_id`；
 - Agent Definition、模板编辑、Agent 管理页、添加 Agent 或自动委派；

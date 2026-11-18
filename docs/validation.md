@@ -1,6 +1,25 @@
 # GoalLead 验证范围
 
-更新于 2026-11-14。本文按时间保留各阶段实际验证事实；历史检查不自动变成当前工作区或完整产品已验收。
+更新于 2026-11-17。本文按时间保留各阶段实际验证事实；历史检查不自动变成当前工作区或完整产品已验收。
+
+## 2026-11-17 R30-F1 基础切片（已完成）
+
+- **版本/范围**：`main@10e5ff7` 加未提交工作区。完成严格动作契约、v8→v9 增量迁移/执行归属及最小有限许可；只使用临时合成 SQLite 和虚构外部文件。真实任务库、认证、应用、Chrome、模型、依赖安装、提交与推送均未纳入本轮。
+- **实现**：新增 `browser-contract.ts` 与 `browser-execution-store.ts`，Store 装配六张基础表；覆盖七类动作、宿主身份/代次、控制/绑定/目标/动作记录、唯一 Task 预算账户、单片预占、当前许可查询和保守结算。未接入 Pi/worker，未实现 F3 派发/HMAC/回执或 F6 滚动计量/退款/轮数/恢复链。
+- **技能与调查**：应用 incremental-implementation、test-driven-development、git-workflow-and-versioning 和 code-review-and-quality，按 F1a/b/c 分步；两路 workflow 静态调查分别核对迁移和契约/许可依赖。调查未运行测试，不构成验收。
+- **独立契约审阅**：workflow `r30-f1-contract-review` 的一名干净上下文只读代理检查七动作、宿主身份、严格持久 JSON 与当时的契约测试，报告零项确证问题。其快照 SHA-256 为 `browser-contract.ts=b0c98cb0ebd8321555d413fed3e041102bbe6556df024ff0f3cefab45791a5be`、`browser-execution-store.test.ts=ee83d331adaa11980ac0eebc6ab44b17f6fd5abc8373fa6caf99c7d174293e98`；未运行测试、构建或 mutation，未审迁移/许可，后续变化未套用此结论。
+- **并发与中断**：主代理恢复实现代理时曾与仍活动的原 workflow 发生写入重叠；已停止原 workflow、保留当前文件并定点整合。恢复实现代理后来因配额 429 中断，主代理接管最终审查、定点修复和运行验证；未把中断代理的进度报告当作最终通过。
+- **独立存储审阅**：workflow `r30-f1-storage-review` 首次因配额中断，恢复后由一名干净上下文只读代理完成五轴审阅，提出三个 Required：账户内许可回执核对不完整、矛盾停止控制可解码、许可状态查询存储异常后可能重新有效。其最终读取快照包括 `browser-contract.ts=022aa8c32d5ee93a303309537c8f5f2c9c68b32dcb70036c4e22ed04bbe953c2`、`browser-execution-store.ts=0a78e8ad81c97bc7c96b17f8283f314e37e26396da5a0324fbb22b24e9667245`。审阅未编辑或运行；三项均由主代理补真实临时 SQLite 回归，RED **3/3 失败**后定点修复，GREEN **3/3 通过**。后续第二轮见下条。
+- **第二轮独立复审与修复**：workflow `r30-f1-final-review`（run `wf_95afafe1-359`）由三名干净上下文只读代理分别审阅契约/许可、迁移/归属、测试/证据，再由三名独立代理逐项反驳核验；确认三个 Required：恢复/撤权结算未核对原预占固定回执、归属复查的 `UserError` 未造成持续内存撤权、CAS 断言被同测试先前撤权掩盖。用户随后明确授权修复与补回归。两个生产缺陷及两条结算路径先得到 **3 failed / 1 passed**（独立 CAS 用例在现有正确门禁上通过）；定点修复后新回归 **4/4**、完整聚焦 **27/27**。临时删除账户 CAS 比较后，独立 CAS 用例按预期以 `true !== false` 失败，精确恢复后完整聚焦重新全绿。契约/许可与迁移/归属两路未报告其他具体缺陷；第三轮见下条。
+- **第三轮定点复审与修复**：workflow `r30-f1-three-fixes-review`（run `wf_23d9f6c3-057`）由三名干净上下文只读代理分别复审上轮三项修复，两名独立代理对候选项反驳核验。保守结算修复未报告具体缺陷；另确认两个 Required：错误所有者的 `reservePermit` 在 `BEGIN IMMEDIATE` 存储失败时仍误撤权，以及三个撤权测试可能被真实五秒到期掩盖。用户明确授权修复。新增真实 SQLite 写锁回归先在旧实现以 `false !== true` 失败，完整本地 Execution Identity 匹配门修复后通过；正确所有者预占写失败仍撤权。三个相关测试固定单调时钟，不再由到期证明撤权。定点 **5/5**、最终完整聚焦 **28/28**、旧兼容 **12/12** 与类型检查通过；第四轮见下条。
+- **第四轮 ponytail 复审与首次预占回归（2026-11-18）**：workflow `r30-f1-ponytail-review`（run `wf_9d5c31ac-3e6`）首轮三路因 429 中断，恢复后三路只读审阅及一名反驳核验代理完成；未确认生产缺陷，确认首次预占版本准入测试被同键重放拒绝掩盖。新增独立 ready 账户用例，对 ownerEpoch、expectedGrantRevision、expectedStateVersion 分别使用新 operationId，断言 request_conflict、账户不变及零 reserve_time，最后正确版本成功。分别临时删除 grantRevision 和 stateVersion 准入比较，单例均以对应输入的 Missing expected exception 失败；精确恢复后完整聚焦 **29/29**、`npm run check` 通过。生产文件 SHA 与复审快照一致；仅新增测试和事实文档，未另重跑旧兼容或做第五轮复审。
+- **额外边界修复**：主代理发现归属复查期间到期会返回 `valid=true/currentLeaseRemainingMs=0`；`--test-name-pattern='permission cannot expire'` 先以 `true !== false` 失败，最终期限复查修复后单例通过。另补初始化原子回滚、剩余 3000ms 只预占 3000ms、64 KiB 精确接受/逃逸溢出拒绝、错误 Task 不错误撤权和存储故障后必须显式结算的覆盖。
+- **最终聚焦与类型检查**：`node --test --test-concurrency=1 test/store-upgrade.test.ts test/browser-execution-store.test.ts` 退出 0，**29/29**，fail/cancelled/skipped/todo 均为 0；随后 `npm run check` 退出 0。覆盖真实 v8 两 Task/七表 raw JSON 与 rowid、重复打开、外部截图/JSONL/marker/settings/auth 字节哈希、真实 DDL 中途失败回滚、损坏/伪版本只读拒绝、迁移副作用探针、身份/CAS/幂等、有限许可、结算原回执核对、归属故障后的持续撤权及事务启动失败时的跨所有者隔离。
+- **最终旧兼容**：`node --test --test-concurrency=1 test/agent-store.test.ts test/workspace-store.test.ts test/browser-task-first.test.ts` 在最终代码快照退出 0，**12/12**，fail/cancelled/skipped/todo 均为 0。首次旧回归曾被自动安全分类服务连接失败挡住而未执行；该历史中断不代替上述最终通过。
+- **变异验证**：临时将许可有效期比较 `<` 反转为 `>`，运行 `--test-name-pattern='finite persisted reservation'`，按预期退出 1、`false !== true`；用精确 Edit 恢复，未使用 git 恢复。恢复后当时完整聚焦 **23/23**；第二轮独立 CAS 变异后当时为 **27/27**，第三轮最终 **28/28** 证据见上条。
+- **最终源码/测试 SHA-256**：`browser-contract.ts=26c5a47845d2dd8d19faaee9e7c798acf3c50dac7de1623d386aef321fcd84a5`；`browser-execution-store.ts=68d729859e20da8dbf392da0e5ad973db2d7893e082d20561c7b84dd65762cc4`；`store.ts=edf46a2a1d8111bfd7762bfb0c333aa6ec16cf3382b0f55ade42c48eb3df99cb`；`browser-execution-store.test.ts=642a788d67e88a3dacf6aa9149a7110d91fb650b4af44e8c7976738fb0f6527b`；`store-upgrade.test.ts=138dde49e8e404f97d98d6e024f07c8b71099553687c8b4619ad390c3fccebe6`。
+- **文档核对**：本轮 `git diff --check` 通过。全套 Markdown 链接/锚点自动检查命令被工具安全分类拦截，实际未执行；随后两次只读检索因分类服务超时未执行，最终定点 `rg` 成功，确认本标题及 `task-execution-spec.md`、`data-dictionary.md`、`handoff.md`、`README.md`、`todo.md`、`plan.md` 中新增的 `2026-11-17-r30-f1-基础切片已完成` 引用一致。这不代表全套 Markdown 链接检查通过。
+- **结论与未覆盖**：R30-F1 原基础验收已满足；这不证明日常 Chrome、实际派发、可信停止或完整累计预算已可用。未执行全量 `npm test` 或构建；`npm test` 含构建及真实 UI 运行，超出本片授权。六关口 62 组仍不因本片基础检查改变，F2 及真实资源验证须另按授权推进。
 
 ## 2026-11-14 紧凑操作图标尺寸审计
 

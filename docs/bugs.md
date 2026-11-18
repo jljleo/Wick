@@ -6,7 +6,8 @@
 
 | 编号 | 优先级 | 状态 | 问题 |
 | --- | --- | --- | --- |
-| 无 | - | - | - |
+| [BUG-0172](#bug-0172) | P1 | 待修复 | 浏览器失败的代码和原始输出仅留在 Pi 会话，工作记录无法诊断实际错误 |
+| [BUG-0173](#bug-0173) | P1 | 待修复 | 模型缺少实际浏览器 harness 用法，真实任务反复猜测不兼容 API 后超时 |
 
 ## 已关闭条目（本轮）
 
@@ -1824,3 +1825,27 @@
 - 验证：真实 Electron 先以空默认值复现 `rgba(0, 0, 0, 0)` 菜单背景并观察到失败；修复后断言菜单背景、`z-index >= 60`、宽度、触发器对齐、选项实际可命中，并点击首个模型后确认值更新。`npm run test:ui:runtime:full` 退出 0，真实 Electron 五档 **127/127**；`npm run test:ui` **146/146**，`npm run check` 与 `git diff --check` 通过。主代理实际查看 `work/react-workspace-ui/1500x960-settings-model-menu.png`、`1024x720-settings-model-menu.png`、`390x610-settings-model-menu.png`：菜单在对话框上方完整可见，桌面与紧凑窗口右对齐，最小窗口没有被视口裁切。
 - 规范缺口：旧回归只断言选项存在于 DOM 并可通过程序化点击，没有断言 Portal 菜单的实际计算样式、层级、边界和指针命中，因此“元素存在但用户看不见”仍会通过。
 - 未覆盖：VoiceOver、Windows/Linux、用户人工验收与独立审阅；当前真实 Electron 使用合成 IPC fixture。
+
+## BUG-0172
+
+### 浏览器失败的代码和原始输出仅留在 Pi 会话，工作记录无法诊断实际错误
+
+- 发现：2026-11-14，用户真实任务反馈与三张截图；优先级 P1，状态：待修复。
+- 影响：`main@42c374c` 加当前设置页未提交改动；任务中 browser_exec 失败后，用户只能看到“浏览器执行失败 · mt1”和终态“请求已停止或超时”，不能从工作记录核对调用代码、stdout、stderr 或具体报错。
+- 复现与结果：本机真实会话在 14:07 出现 5 次 failed、3 次 completed，14:11 与 14:17 各有一次 cancelled。原始 JSONL 保留完整调用代码和有界工具结果，包含 ModuleNotFoundError、ImportError、SSLError 和 CDP 断连日志；对应 SQLite browser 事件只有状态、退出码、截图引用及截断标记，截图为空。期望工作记录提供足以解释失败和核对动作的执行事实；实际摘要无法定位原因。这里的 completed 三次均为模块探测输出，不是业务完成。
+- 位置：`src/pi-browser.ts` 的 createBrowserTool、`src/pi-session.ts` 的事件订阅、`src/renderer/features/tasks/TaskDetailDialog.tsx`、`src/worker-local.ts` 的输出边界；数据落点见[数据字典](data-dictionary.md#数据库外资源)。
+- 原因与修复：已确认浏览器结果仅返回模型并由 Pi JSONL 保存，未进入可展示事件。不能直接把所有原始输出无界复制到时间线；修复需核对契约、持久化、读取归属、展示与旧任务兼容范围。尚未修改实现。
+- 修复引用：无；本轮仅调查并登记。
+- 验证：主代理只读核对真实 tasks.sqlite、Pi JSONL、main/pi-worker 日志和源码；未重发真实任务、未运行修复测试、未进行修复验收。
+
+## BUG-0173
+
+### 模型缺少实际浏览器 harness 用法，真实任务反复猜测不兼容 API 后超时
+
+- 发现：2026-11-14，同次用户真实任务反馈；优先级 P1，状态：待修复。
+- 影响：真实 kimi-coding/kimi-for-coding 任务未取得网页结果；第一轮开始于 14:06:55.360，结束于 14:11:55.674；第二轮人工回答后于 14:17:56.169 再次失败。
+- 复现与结果：原始会话首先 import playwright（不存在），随后 import langchain_openai（不存在），再尝试 requests（SSL EOF）、不兼容的 browser_use.browser 导入和直接创建 BrowserSession。总计 10 次 browser_exec：5 failed、3 completed（仅模块探测）、2 cancelled；所有截图数组为空。期望模型使用已安装运行器支持的浏览器接口；实际多次猜测 SDK，最终调用在 CDP 断连/重连日志之后持续等待，宿主以 5 分钟上限中止。
+- 位置：`src/pi-browser.ts` 工具描述、`src/agent-skill-catalog.ts` 的 browser-use 内容、`src/pi-session.ts` 的系统提示与 runTurn 计时；本机已安装 `browser_harness/run.py` 通过 helpers 通配导入后 exec 执行提交代码。
+- 原因与修复：已确认模型说明缺少 harness 预导入函数及可运行示例，真实轨迹未使用这些函数。5 分钟上限与中止时刻吻合，人工等待期间暂停计时；最终 BrowserSession 内部等待具体位置仍待受控复现，不能仅凭日志把美团反爬、网络或浏览器自身故障判为唯一根因。尚未修改实现或安装额外依赖。
+- 修复引用：无；本轮仅调查并登记。
+- 验证：主代理只读核对真实调用及返回、仅提取 timeoutMinutes=5 的配置值、核对宿主计时源码与已安装 harness 入口；未访问外部网站复现、未启动额外浏览器、未改动模型/认证配置。下一步用本地合成页验证正确接口、失败可见性和超时原因。

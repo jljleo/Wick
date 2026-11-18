@@ -21,7 +21,7 @@ Task
 - Session ID 是消息、事件、审批、截图和运行归属身份。
 - Run ID 对应一次 Agent Turn，用于执行历史和用量关联。
 - 当前没有项目、目录、Agent Definition、模板、角色选择、添加 Agent、Manager 或委派。
-- Task Space 仍复用参与者卡片容器和按 `sessionId` 定向消息的数据路径，但 schema v8 与公开创建入口只产生一个 Browser Agent 参与者。
+- Task Space 仍复用参与者卡片容器和按 `sessionId` 定向消息的数据路径，但公开创建入口只产生一个 Browser Agent 参与者；存储基础增量不改变该关系。
 
 ## 入口与导航
 
@@ -112,6 +112,23 @@ Browser Agent 是固定的 Pi Agent Session，工具集合由宿主写死：
 - 删除 Task 后 `usage_records` 保留 `taskId`、任务标题快照、Browser Agent 名称、模型和 token 数据，并可显示任务已不可用。
 - `data/pi/settings.json`、`data/pi/auth.json`、模型、Thinking、供应商与认证状态独立于 `tasks.sqlite`。重建开发任务库不得删除这些文件。
 
+## REQ-030 目标协议覆盖层（尚未实现）
+
+本节在既有 Task/Session/Run 协议上登记[日常 Chrome 演进目标](requirements.md#req-030)，不声明新增 IPC 字段、数据库或工具已注册。当前 `createTask` 严格输入及旧 Python 权限仍按上文现状；未来实现须同步公开协议、调用者、存储与验证。
+
+| 领域 | 新模式目标及唯一细则 |
+| --- | --- |
+| 创建与入口 | 首次披露取消无 Task/Session/Message/文件副作用；明确创建后即使连接未就绪也保留任务。已有页需明确交付，目标入口可建后台页；建页未知先按原键核对。[接入规格](chrome-access-spec.md)拥有授权/连接/目标/代次。 |
+| 会话隔离 | 保留独立模型上下文、JSONL、Task/Session/Run 及证据归属。日常 Chrome 账户环境共享，不能承诺每 Task 独立 Profile/Cookie；未交付标签不授正文或控制权。同 URL 不能猜绑。 |
+| 权限与停止 | 新模式沿[受控执行](task-execution-spec.md)，禁止任意 Python 旁路，宿主在实际发送前最终复查；CLI/进程退出、断连或静止帧不证明全部本应用输入已停止。停止未确认禁止交接/恢复，不关闭用户 Chrome/页面。 |
+| 外部人工 Run | 撤权、模型静默及停止确认后结束原自动 Run（已有终态保留），交接事实和待办跨 Run 保留。明确继续在原 Task/Session 创建新 Run，绑定 originRunRef/handoffRevision/continueRequestRef；继续应用、待办消费、Run归属、预算占用和事件同事务。资格失败不消费待办或建可执行 Run；保存的意图不自动激活。精确规则见[执行规格](task-execution-spec.md)与[人工恢复](human-resume-spec.md)。 |
+| SDK 问答/方案 | 与外部浏览器交接区分，沿既有 SDK 等待机制；不因回答/恢复重授期限，受同一 Task 预算及最终门禁约束。未知结果、取消/归档和新版本优先拒绝旧回调。 |
+| 预算与未知 | Task 唯一累计账户；Run 归因不补满。旧 browserOutcomeReviewedRunId 与新动作未知各自有效，详情分页不参与资格判断。新观察失败不重放旧动作或清失败链；字段由[数据字典](data-dictionary.md#req-030-目标持久化契约尚未迁移)拥有。 |
+| 监督与资源 | [监督规格](task-supervision-spec.md)独占帧/截图文件协议；预览只读且连续帧不落盘，关键图有独立登记/读取/缺失/抑制状态。归档保留截图、预算及未知，不要求伪造业务结论；删除先停止和撤销证据生产，分阶段清所属资源，失败manifest/墓碑可查，不能删用户Chrome或配置。 |
+| 界面与验证 | 消费宿主资格，不从帧或截断历史建立第二状态机。[状态方案](design/browser-supervision-states.md)包含 SP-01～16；[六关口](browser-supervision-validation-plan.md)全部未运行。 |
+
+应用启动、任务启动/执行/停止/暂停/重连/恢复均不自动启动、弹出或激活 Chrome。控制通道恢复只为核对/收敛，不表示继续；完成、停止、取消、生命周期操作和退出保留用户 Chrome 与页面。旧首版的进程退出/独立 Profile 语义不套用到用户浏览器。当前只同步文档，未实施迁移、清理或运行。
+
 ## 当前边界
 
 当前不存在：
@@ -120,6 +137,6 @@ Browser Agent 是固定的 Pi Agent Session，工具集合由宿主写死：
 - Agent Definition、用户模板、Agent 管理、领域 Agent、Manager 或自动委派；
 - 同 Task 多 Browser Session、有界并发、实时 Browser Frame、人工 Control Lease；
 - Computer Use、Docker、远程 worker、插件市场或在线安装 skill；
-- 旧项目 schema 或旧任务迁移。当前全新库为 schema v8，非空旧库会被拒绝并保留原文件。
+- 旧项目/模板任务迁移。旧项目库仍拒绝并保留原文件；REQ-030 对当前 Task/Session 数据的基础增量路径由[数据字典](data-dictionary.md)维护，不恢复旧项目兼容。
 
 未来增加多 Agent 或并发时，必须新增规格、迁移、资源所有权、权限和验证，不能把当前固定单 Session 说成不可扩展，也不能把预留卡片容器说成已经支持。

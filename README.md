@@ -15,10 +15,16 @@ CodeLead 是本地 Electron 应用，定位为**可监督的 Browser Agent 工�
 - 任务支持新建、发送、人工问答、方案确认、暂停并介入、取消、退出进程、重命名、归档、取消归档和确认删除。
 - 活动任务可以归档：宿主先停止执行与待办并等待关联进程退出，成功后才写入归档状态；停止失败时任务保持未归档。
 - 浏览器画面首版使用真实登记截图，实时只读预览和人工浏览器接管尚未实现。
-- 当前开发任务数据是假数据。任务库 schema v8 不含项目或 Agent Definition；旧结构数据库会被拒绝而不会自动覆盖，开发数据可在确认后重建。
+- 任务库保留现有 Task/Session 与证据，不含项目或 Agent Definition；当前源码的 v8→v9 基础增量路径见[数据字典](docs/data-dictionary.md)，F1 验收状态见 [todo](tasks/todo.md)。旧项目库、未知未来版本或损坏结构拒绝，不自动覆盖；原开发假数据说明不授权当前删库或重建。
 - 模型、Thinking、供应商配置、`data/pi/settings.json`、`data/pi/auth.json` 与认证状态独立保留。
 
 当前不包含项目或任务分组、用户管理 Agent 模板、领域 Agent、Manager、自动委派、多 Agent 并发、Computer Use、实时浏览器预览和人工接管。
+
+## 日常 Chrome 演进目标（尚未实现）
+
+[REQ-030](docs/requirements.md#req-030)记录已确认的下一阶段目标：交付已有标签页或由 Agent 后台建页从零执行，复用用户手动运行并授权的 Chrome；应用内只读实时画面、外部人工处理、累计活动预算、关键截图与安全恢复。任务全生命周期不得自动启动、弹出或激活 Chrome，完成/停止/退出保留用户浏览器及页面。当前仍是上文的完整 Python/独立 Profile 路径，不能据目标文档使用日常 Chrome。
+
+正式入口：[接入](docs/chrome-access-spec.md)、[执行](docs/task-execution-spec.md)、[监督](docs/task-supervision-spec.md)、[人工恢复](docs/human-resume-spec.md)、[状态原型方案](docs/design/browser-supervision-states.md)、[六关口验证](docs/browser-supervision-validation-plan.md)。首个 F1 基础契约/存储切片已完成本片验收，证据见 [validation](docs/validation.md#2026-11-17-r30-f1-基础切片已完成)；新执行链与真实 Chrome/模型仍未装配或运行。原首版假数据说明不授权当前删库或清证据，现有任务与独立配置均保留。
 
 ## 安全边界
 

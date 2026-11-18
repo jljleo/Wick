@@ -27,6 +27,19 @@ CodeLead 首版定位为**可监督的 Browser Agent 工作台**：
 - 模型和 Thinking 可在创建任务时选择；没有选择时使用全局默认。选择只影响新任务，并写入 Browser Agent 创建快照。
 - 浏览器画面首版使用已登记的真实静态截图。实时只读预览、人工浏览器接管、Computer Use 和多 Agent 并发不在当前范围。
 
+## 日常 Chrome 演进目标
+
+[REQ-030](docs/requirements.md#req-030) 正式记录下一阶段目标，**尚未实现或运行，不是已支持声明**。下文既有首版技术与当前范围继续描述现状；本节只替代新模式的对应目标。
+
+- 用户手动运行并授权日常 Chrome。可明确交付已有标签页，也可只输入目标，由 Agent 创建后台任务页从零完成。标签清单展示不授予全部标签正文读取或控制权；共享登录环境不承诺任务间 Cookie 隔离。
+- 任务开始、执行、停止、暂停、重连、恢复不得启动、弹出或激活 Chrome；不可用时保留任务等用户手动连接及明确继续。完成、停止、取消、归档、删除与应用退出保留用户 Chrome 和页面。
+- Agent 负责规划、观察、行动、验证与有限纠错；日常 Chrome 动作统一经过宿主受控接口，消除任意 Python 旁路。旧完整 Python 路径仍须准确披露；不能仅靠固定工具名宣称收权完成。
+- 应用内实时画面只读，人工在真实 Chrome 处理。分别显示停止、业务结果、画面与操作资格；行动记录解释实际行动、依据、结果及错误。连续帧/录像不保存，只保留四类关键截图，已识别敏感阶段采集前抑制；归档保留，删除仅清所属资源，清理失败可查。
+- 模型与浏览器共享 Task 累计活动预算；真正静默等待暂停计量，继续/重连不补满，同一步最多自动恢复两次。明确追加只改额度；人工交接停止确认后结束原自动 Run，明确继续在原 Task/Session 创建关联新 Run，先重新观察再规划，未知动作不重放。
+- 保持单 Task、单 Browser Agent、全局执行互斥；不扩到多品牌、多 Agent、并发、远程浏览器或 Computer Use。先当前平台单个明确授权配置受控验证，再确定支持矩阵。
+
+目标契约分别由 [Chrome 接入](docs/chrome-access-spec.md)、[任务执行](docs/task-execution-spec.md)、[任务监督](docs/task-supervision-spec.md)、[人工恢复](docs/human-resume-spec.md)拥有；[数据字典](docs/data-dictionary.md#req-030-目标持久化契约尚未迁移)维护拟新增持久化关系，[状态方案](docs/design/browser-supervision-states.md)细化呈现，[六关口](docs/browser-supervision-validation-plan.md)规定取得证据的方法。当前仅文档授权；不迁移真实数据或清理资源，保留现有任务、证据、模型、Thinking、供应商及认证配置。
+
 ## Capabilities and Constraints
 
 稳定要求由 [requirements](docs/requirements.md) 管理，当前身份与协议由 [任务工作区规格](docs/group-workspace-spec.md) 维护，模块边界由 [architecture](docs/architecture.md) 维护，当前进度和证据只维护在 [todo](tasks/todo.md) 与 [validation](docs/validation.md)。
@@ -36,7 +49,7 @@ CodeLead 首版定位为**可监督的 Browser Agent 工作台**：
 - 任务支持新建、发送、回答人工请求、确认或拒绝方案、暂停并介入、取消、退出进程、重命名、归档、取消归档和确认删除。
 - 活动任务或有未处理待办的任务可以归档。确认后先取消当前执行与待办、等待关联进程停止；只有停止成功才写入归档状态。停止失败时任务保持未归档并显示错误。
 - 取消归档只恢复任务入口，不自动执行、恢复旧进程或重放消息/审批。删除活动任务同样先停止并确认进程退出，再删除本地任务记录；已发生用量按快照保留。
-- 任务数据库当前 schema v8 不包含项目、Agent Definition、Manager、委派或旧项目表。现有开发任务使用假数据；没有旧任务迁移要求，开发库可在确认后重建。
+- 任务数据库不包含项目、Agent Definition、Manager、委派或旧项目表，实际版本由[数据字典](docs/data-dictionary.md)维护。首版原批准阶段使用开发假数据、没有旧项目任务迁移义务；该历史说明不授权当前重建或删除。REQ-030 的增量迁移保留现有身份、数据和证据，未知历史不当零。
 - 模型、Thinking、供应商配置、`data/pi/settings.json`、`data/pi/auth.json` 与认证状态独立于任务数据库，不能随任务库重建或任务删除而删除。
 - 首版不包含项目/任务分组、用户管理 Agent 模板、领域 Agent、Manager、自动委派、多 Agent 并发、Computer Use、实时浏览器预览或人工接管。
 
