@@ -4,10 +4,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { UserError } from './domain.ts';
 import { AGENT_SCHEMA, AgentRecords } from './agent-store.ts';
 import { WORKSPACE_SCHEMA, WorkspaceRecords } from './workspace-store.ts';
-import { BROWSER_SCHEMA_VERSION, BrowserExecutionRecords, migrateBrowserExecution, validateTaskSchema } from './browser-execution-store.ts';
+import { BROWSER_SCHEMA_VERSION, BrowserExecutionRecords, BROWSER_EXECUTION_SCHEMA, migrateBrowserExecution, validateTaskSchema } from './browser-execution-store.ts';
 
 export const TASK_DATABASE = 'tasks.sqlite';
-const SCHEMA = `${AGENT_SCHEMA}\n${WORKSPACE_SCHEMA}`;
+const SCHEMA = AGENT_SCHEMA + WORKSPACE_SCHEMA + BROWSER_EXECUTION_SCHEMA;
 function schemaState(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   const objects = db.prepare("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
@@ -16,7 +16,7 @@ function schemaState(db: DatabaseSync) {
 function validateState(db: DatabaseSync) {
   const state = schemaState(db);
   if (state.version > BROWSER_SCHEMA_VERSION) throw new UserError('应用数据来自更新版本的 GoalLead，当前版本不会覆盖该数据库。', 409);
-  if (state.version === 8 || state.version === BROWSER_SCHEMA_VERSION) validateTaskSchema(db, state.version);
+  if (state.version === 8 || state.version === 9 || state.version === BROWSER_SCHEMA_VERSION) validateTaskSchema(db, state.version);
   else if (state.version !== 0 || state.objects.length) throw new UserError('当前任务数据库来自旧版或无项目改造前结构，原文件已保留。', 409);
   return state;
 }
@@ -46,7 +46,7 @@ export class Store {
         const state = validateState(this.#db);
         if (state.version !== BROWSER_SCHEMA_VERSION) {
           if (state.version === 0) this.#db.exec(SCHEMA);
-          migrateBrowserExecution(this.#db, 8);
+          else migrateBrowserExecution(this.#db, state.version);
           validateTaskSchema(this.#db, BROWSER_SCHEMA_VERSION);
           this.#db.exec(`PRAGMA user_version=${BROWSER_SCHEMA_VERSION}`);
         }

@@ -587,7 +587,7 @@ R30-F1 目标契约、增量迁移与身份基础
 - [ ] 观察器具有阳性、阴性和缺证据校准入口，能记录前台/窗口/活动标签变化及自身盲区；探针不激活 Chrome 或成为动作来源。
 
 **Verification:**
-- [ ] `node --test --test-concurrency=1 test/chrome-access.test.ts` 与 `npm run check`；外部 Chrome 先用协议替身证明宿主拒绝。
+- [x] `node --test --test-concurrency=1 test/chrome-access.test.ts` 与 `npm run check`；外部 Chrome 先用协议替身证明宿主拒绝。
 - [ ] 获单独运行授权后执行一次机制探针，只接手动打开的独立测试 Chrome，记录版本、权限和未覆盖项；该探针不等于 V01 全量通过。
 
 **Dependencies:** R30-F1；真实探针另需独立测试 Chrome 运行授权。
@@ -601,11 +601,15 @@ R30-F1 目标契约、增量迁移与身份基础
 
 **Estimated scope:** Medium（5 个文件）。
 
+当前实施状态见 [todo](todo.md#chg-20261114-browser-supervision-plan日常浏览器中的监督与介入方案)。测试快照、独立审阅与真实校准的证据见 [validation](../docs/validation.md#2026-11-18-r30-f2-接入目标与观察探针有限机制探针完成真实关口未通过)。完整 Run/Execution 门、既有页交付来源、事实持久化和多访问实例共享失效门仍分别属于 F3/F5、E1 和宿主装配。
+
 #### Checkpoint F-A：先证明接入可行
 
-- [ ] F1～F2 聚焦测试、类型检查和迁移保留证据通过。
-- [ ] 独立只读审阅身份归属、连接配置、模型边界和探针非干扰性。
+- [x] F1～F2 聚焦测试、类型检查和迁移保留证据通过。
+- [x] 独立只读审阅身份归属、连接配置、模型边界和探针非干扰性。
 - [ ] 若无法在不启动/不激活的前提下取得可信目标或观察证据，停在这里调整技术路径，不继续堆执行功能。
+
+Checkpoint 中两个已勾选项仅表示对应测试/审阅证据完成；三个 F2 验收项仍未勾选，且观察证据未取得，不表示 F2、Checkpoint F-A 或 V01 已验收通过。
 
 ### R30-F3：实现受控动作、原子账本与去重
 

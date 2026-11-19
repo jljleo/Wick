@@ -1,4 +1,6 @@
-# CodeLead 当前接手（2026-11-17）
+# CodeLead 当前接手（2026-11-20）
+
+> 当前入口（2026-11-20，R30-F2 审阅修复）：用户授权一名子代理在 `main` 修复上一轮确认的五项发现。基线为 `main@4140714` 加未提交差异，保留 `.scratch/`。Parfit 完成 SQLite 迁移、历代绑定和建页归属修复，主代理完成 CDP 核对、差异复核和最终验证。实现、状态和命令见 [todo](todo.md#chg-20261114-browser-supervision-plan日常浏览器中的监督与介入方案)、[数据字典](../docs/data-dictionary.md#数据库位置与版本)及 [validation](../docs/validation.md#2026-11-18-r30-f2-接入目标与观察探针有限机制探针完成真实关口未通过)。本轮使用协议替身和临时 SQLite，真实 Chrome 资源未重新核对，真实任务库和认证未打开。先前真实阴性为 `inconclusive/missing_evidence`，阳性未运行。下一入口是对手动准备的独立测试 Chrome 完成正、负校准，F-A/V01 保持待验收。
 
 > 当前入口（2026-11-17，R30-F1 基础验收已完成）：用户以“继续下一步/继续”授权首个基础切片及必要源码、聚焦测试和事实文档同步；HEAD 仍 `main@10e5ff7`，既有未提交文档与 `.scratch/` 全部保留。实际改动为 `src/browser-contract.ts`、`src/browser-execution-store.ts`、`src/store.ts`、两个对应测试及正式状态/契约文档：schema v9 新增六表，覆盖严格七动作、执行/绑定/目标/动作归属、唯一 Task 预算账户、单片有限许可与保守结算；未装配 Pi/worker，未实现 F3/F6 后续能力。最终聚焦 **29/29**、`npm run check`、旧存储兼容 **12/12** 通过；关键到期及独立 CAS 门禁变异先失败后精确恢复。三轮独立审阅发现均已以真实临时 SQLite 回归修复；第三轮补齐错误所有者在事务启动失败时不得误撤权，并为三个撤权测试固定单调时钟，第四轮 ponytail 复审未确认生产缺陷，首次预占版本测试缺口已补齐并分别验证两项门禁变异失败、精确恢复；未做第五轮复审。完整命令、快照 SHA、并发/配额中断和未覆盖见 [validation](../docs/validation.md#2026-11-17-r30-f1-基础切片已完成)，实现结构见[数据字典](../docs/data-dictionary.md#req-030-基础存储映射)。本轮未连接 Chrome/模型、未启动应用、未读取或迁移真实任务库/认证、未安装、删除用户数据、提交或推送；六关口 62 组不因此改变。下一步不自动进入 F2；获新指令后按 plan 推进，F2 真实机制探针仍须独立测试 Chrome 与相应运行授权。
 
@@ -57,8 +59,8 @@
 
 ## 工作区与实现
 
-- 当前 HEAD 为 `main@10e5ff7`。工作区保留首版以来的正式文档、`.scratch/`、bugs、todo/handoff 等未提交修改；本轮在授权五个源码/测试文件实施 F1，并同步相关正式文档及状态。未改配置、依赖或生成物。不要执行 `git reset`、`git clean` 或丢弃现有改动。
-- 原 v8 七表 `workspace_tasks`、`task_participants`、`agents`、`agent_messages`、`agent_turns`、`agent_events`、`usage_records` 保留。F1 源码注册 v9 新基础记录，实际映射见[数据字典](../docs/data-dictionary.md#req-030-基础存储映射)，验收尚未完成；没有 `projects`、`agent_definitions`、`project_id`、旧 Manager/委派表。
+- 当前 HEAD 为 `main@4140714`。工作区保留首版以来的正式文档、`.scratch/`、bugs、todo/handoff 等未提交修改；F1 的 v9 基础记录与 F2 的 Chrome 接入/观察代码均在同一未提交工作区。未改配置、依赖或生成物。不要执行 `git reset`、`git clean` 或丢弃现有改动。
+- 原 v8 七表 `workspace_tasks`、`task_participants`、`agents`、`agent_messages`、`agent_turns`、`agent_events`、`usage_records` 保留。F1 源码注册 v9 新基础记录，实际映射见[数据字典](../docs/data-dictionary.md#req-030-基础存储映射)；没有 `projects`、`agent_definitions`、`project_id`、旧 Manager/委派表。
 - 当前真实能力：零项目建任务、固定 Browser Agent、消息/人工问答/方案、暂停/取消/介入、截图、用量、重命名、活动任务停止后归档、取消归档和删除。
 - Browser 工作目录由 `AgentOpen.cwd` 指向 `data/browser-tasks/<sessionId>`；不再从旧 `agents/<id>/browser` 路径推导。
 - 旧 React/Electron fixture 已替换为当前任务场景；现为 25 个常规场景 × 5 档窗口、同一窗口跨断点场景和顶层清单断言，覆盖启动模型锁、创建冲突、窄屏待办详情、长对话滚动、覆盖层 Escape 栈、内联/详情读取恢复与完成后介入核对。
@@ -98,8 +100,8 @@
 
 ## 下一步
 
-1. R30-F1 已完成基础验收；等待用户下一指令后从 R30-F2 继续，不自动执行其他旧未勾项。
-2. 第一片余下工作优先完成 R30-F2～F9 的接入与安全停止。F2 的真实机制探针和 F9 的 V01 八组 + V03 十组真实关口前，分别确认独立测试 Chrome、观察权限、本地合成页、资源所有权和恢复边界；任一门禁不通过就停止扩大。
+1. R30-F1 已完成基础验收；R30-F2 已完成代码、协议替身和有限机制探针，停在 Checkpoint F-A。下一入口是用户手动准备并聚焦独立测试 Chrome，完成正/负观察校准；探针不得自动激活 Chrome。
+2. 第一片余下工作优先完成 R30-F2～F9 的接入与安全停止。F9 的 V01 八组 + V03 十组真实关口前，继续确认观察权限、本地合成页、资源所有权和恢复边界；任一门禁不通过就停止扩大。
 3. 第一片经用户审阅后，才依次进入从零闭环、已有页交付和完整人工恢复；真实模型、V06 删除测试分别另核授权。
 4. 首版及后续历史条目的真实模型专项、VoiceOver、Windows/Linux 和用户人工验收仍由原 todo 条目拥有，不因 R30-F1 完成而自动执行或视为通过。
 

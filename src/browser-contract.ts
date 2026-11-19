@@ -81,6 +81,7 @@ export const actionRequestSchema = actionRegistrationSchema.safeExtend({ ...audi
 export type ExecutionIdentity = z.infer<typeof executionIdentitySchema>;
 export type ExecutionControl = z.infer<typeof executionControlSchema>;
 export type TaskBinding = z.infer<typeof taskBindingSchema>;
+export type TargetRequest = z.infer<typeof targetRequestSchema>;
 export type ActionRequest = z.infer<typeof actionRequestSchema>;
 
 export const budgetSnapshotSchema = z.object({ schemaVersion: z.literal(1), settingsVersion: browserRefSchema,

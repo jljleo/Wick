@@ -13,21 +13,22 @@ import {
   targetRequestSchema, taskBindingSchema, budgetInitializationSchema, budgetOperationSchema,
   permitRequestSchema, permitReceiptSchema, taskBudgetSchema,
 } from './browser-contract.ts';
-import type { ExecutionIdentity, PermitReceipt, TaskBudget } from './browser-contract.ts';
+import type { ExecutionIdentity, PermitReceipt, TaskBinding, TaskBudget } from './browser-contract.ts';
 
-export const BROWSER_SCHEMA_VERSION = 9;
-export const BROWSER_EXECUTION_SCHEMA = `
+export const BROWSER_SCHEMA_VERSION = 10;
+const BROWSER_CONTROL_SCHEMA = `
 CREATE TABLE browser_execution_controls(session_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,
   run_ref TEXT NOT NULL, execution_ref TEXT UNIQUE NOT NULL, adapter_instance_id TEXT UNIQUE NOT NULL,
   state_version INTEGER NOT NULL CHECK(state_version>=0), data TEXT NOT NULL,
   FOREIGN KEY(task_id,session_id) REFERENCES task_participants(task_id,session_id) ON DELETE CASCADE,
   FOREIGN KEY(run_ref) REFERENCES agent_turns(id));
+`;
+const BROWSER_V9_BINDING_SCHEMA = `
 CREATE TABLE browser_task_bindings(task_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
   binding_ref TEXT UNIQUE NOT NULL, target_ref TEXT NOT NULL, state_version INTEGER NOT NULL CHECK(state_version>=0), data TEXT NOT NULL,
   FOREIGN KEY(task_id,session_id) REFERENCES task_participants(task_id,session_id) ON DELETE CASCADE);
-CREATE TABLE browser_target_requests(session_id TEXT NOT NULL, request_id TEXT NOT NULL,
-  task_id TEXT NOT NULL, state_version INTEGER NOT NULL CHECK(state_version>=0), data TEXT NOT NULL, PRIMARY KEY(session_id,request_id),
-  FOREIGN KEY(task_id,session_id) REFERENCES task_participants(task_id,session_id) ON DELETE CASCADE);
+`;
+const BROWSER_ACTION_DDL = `
 CREATE TABLE browser_action_requests(action_ref TEXT PRIMARY KEY, session_id TEXT NOT NULL,
   request_id TEXT NOT NULL, task_id TEXT NOT NULL, run_ref TEXT NOT NULL, execution_ref TEXT NOT NULL,
   adapter_instance_id TEXT NOT NULL, binding_ref TEXT NOT NULL, state_version INTEGER NOT NULL CHECK(state_version>=0), data TEXT NOT NULL,
@@ -36,6 +37,13 @@ CREATE TABLE browser_action_requests(action_ref TEXT PRIMARY KEY, session_id TEX
   FOREIGN KEY(run_ref) REFERENCES agent_turns(id),
   FOREIGN KEY(execution_ref) REFERENCES browser_execution_controls(execution_ref),
   FOREIGN KEY(binding_ref) REFERENCES browser_task_bindings(binding_ref));
+`;
+const BROWSER_ACTION_INDEX = 'CREATE INDEX browser_action_requests_run ON browser_action_requests(session_id,run_ref,action_ref);';
+const BROWSER_SHARED_SCHEMA = `
+CREATE TABLE browser_target_requests(session_id TEXT NOT NULL, request_id TEXT NOT NULL,
+  task_id TEXT NOT NULL, state_version INTEGER NOT NULL CHECK(state_version>=0), data TEXT NOT NULL, PRIMARY KEY(session_id,request_id),
+  FOREIGN KEY(task_id,session_id) REFERENCES task_participants(task_id,session_id) ON DELETE CASCADE);
+${BROWSER_ACTION_DDL}
 CREATE TABLE task_execution_budgets(task_id TEXT PRIMARY KEY, session_id TEXT UNIQUE NOT NULL,
   owner_epoch INTEGER NOT NULL CHECK(owner_epoch>=1), state_version INTEGER NOT NULL CHECK(state_version>=0),
   reserved_active_ms INTEGER NOT NULL CHECK(reserved_active_ms BETWEEN 0 AND 5000), data TEXT NOT NULL,
@@ -47,8 +55,16 @@ CREATE TABLE task_budget_operations(task_id TEXT NOT NULL, operation_id TEXT NOT
   FOREIGN KEY(run_ref) REFERENCES agent_turns(id),
   FOREIGN KEY(execution_ref) REFERENCES browser_execution_controls(execution_ref));
 CREATE UNIQUE INDEX task_budget_initialize_request ON task_budget_operations(operation_id) WHERE kind='initialize';
-CREATE INDEX browser_action_requests_run ON browser_action_requests(session_id,run_ref,action_ref);
+${BROWSER_ACTION_INDEX}
 `;
+export const BROWSER_V9_SCHEMA = BROWSER_CONTROL_SCHEMA + BROWSER_V9_BINDING_SCHEMA + BROWSER_SHARED_SCHEMA;
+const BROWSER_BINDING_DDL = `
+CREATE TABLE browser_task_bindings(binding_ref TEXT PRIMARY KEY, task_id TEXT NOT NULL, session_id TEXT NOT NULL,
+  target_ref TEXT NOT NULL, is_current INTEGER NOT NULL CHECK(is_current IN (0,1)), state_version INTEGER NOT NULL CHECK(state_version>=0), data TEXT NOT NULL,
+  FOREIGN KEY(task_id,session_id) REFERENCES task_participants(task_id,session_id) ON DELETE CASCADE);
+`;
+const BROWSER_BINDING_INDEX = 'CREATE UNIQUE INDEX browser_task_current_binding ON browser_task_bindings(task_id) WHERE is_current=1;';
+export const BROWSER_EXECUTION_SCHEMA = BROWSER_CONTROL_SCHEMA + BROWSER_BINDING_DDL + BROWSER_BINDING_INDEX + BROWSER_SHARED_SCHEMA;
 const now = () => new Date().toISOString();
 const audit = () => ({ schemaVersion: 1 as const, stateVersion: 0, createdAt: now(), updatedAt: now() });
 function conflict(): never { throw new UserError('request_conflict or stale ownership/version', 409); }
@@ -66,7 +82,7 @@ function same<T extends object>(schema: z.ZodType<T>, input: T, persisted: unkno
 export function validateTaskSchema(db: DatabaseSync, version: number) {
   const reference = new DatabaseSync(':memory:');
   try {
-    reference.exec(AGENT_SCHEMA + WORKSPACE_SCHEMA + (version === BROWSER_SCHEMA_VERSION ? BROWSER_EXECUTION_SCHEMA : ''));
+    reference.exec(AGENT_SCHEMA + WORKSPACE_SCHEMA + (version === 9 ? BROWSER_V9_SCHEMA : version === BROWSER_SCHEMA_VERSION ? BROWSER_EXECUTION_SCHEMA : ''));
     const expected = reference.prepare("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'").all();
     for (const object of expected) {
       const actual = db.prepare('SELECT type,sql FROM sqlite_master WHERE name=?').get(String(object.name));
@@ -79,8 +95,33 @@ export function validateTaskSchema(db: DatabaseSync, version: number) {
   } finally { reference.close(); }
 }
 export function migrateBrowserExecution(db: DatabaseSync, fromVersion: number) {
-  if (!db.isTransaction || fromVersion !== 8) throw new Error('Migration requires Store transaction from v8');
-  db.exec(BROWSER_EXECUTION_SCHEMA);
+  if (!db.isTransaction || (fromVersion !== 8 && fromVersion !== 9)) throw new Error('Migration requires Store transaction from v8 or v9');
+  if (fromVersion === 8) { db.exec(BROWSER_EXECUTION_SCHEMA); return; }
+  for (const table of ['browser_task_bindings', 'browser_action_requests']) {
+    const registeredIndex = table === 'browser_action_requests' ? 'browser_action_requests_run' : '';
+    const custom = db.prepare("SELECT name FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') AND name NOT LIKE 'sqlite_autoindex_%' AND name<>?").get(table, registeredIndex);
+    if (custom) throw new UserError(`Invalid marked schema: custom objects on ${table} must be preserved`, 409);
+  }
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
+  for (const table of tables) {
+    const name = z.string().parse(table.name);
+    const references = db.prepare('SELECT lower("table") AS table_name FROM pragma_foreign_key_list(?)').all(name);
+    if (references.some(reference => (reference.table_name === 'browser_task_bindings' && name !== 'browser_action_requests')
+      || reference.table_name === 'browser_action_requests')) {
+      throw new UserError(`Invalid marked schema: external binding reference on ${name} must be preserved`, 409);
+    }
+  }
+  db.exec(`CREATE TEMP TABLE browser_binding_staging AS SELECT rowid,* FROM browser_task_bindings;
+    CREATE TEMP TABLE browser_action_staging AS SELECT rowid,* FROM browser_action_requests;
+    DROP TABLE browser_action_requests;
+    DROP TABLE browser_task_bindings;
+    ${BROWSER_BINDING_DDL}${BROWSER_ACTION_DDL}
+    INSERT INTO browser_task_bindings(rowid,binding_ref,task_id,session_id,target_ref,is_current,state_version,data) SELECT rowid,binding_ref,task_id,session_id,target_ref,1,state_version,data FROM browser_binding_staging;
+    INSERT INTO browser_action_requests(rowid,action_ref,session_id,request_id,task_id,run_ref,execution_ref,adapter_instance_id,binding_ref,state_version,data) SELECT rowid,action_ref,session_id,request_id,task_id,run_ref,execution_ref,adapter_instance_id,binding_ref,state_version,data FROM browser_action_staging;
+    ${BROWSER_BINDING_INDEX}${BROWSER_ACTION_INDEX}
+    DROP TABLE browser_action_staging;
+    DROP TABLE browser_binding_staging;`);
+  if (db.prepare('PRAGMA foreign_key_check').get()) throw new UserError('Invalid marked schema: foreign key integrity after binding migration', 409);
 }
 
 export class BrowserExecutionRecords {
@@ -153,25 +194,93 @@ export class BrowserExecutionRecords {
   }
   binding(taskId: string) {
     z.uuid().parse(taskId);
-    const row = this.#db.prepare('SELECT * FROM browser_task_bindings WHERE task_id=?').get(taskId);
+    const row = this.#db.prepare('SELECT * FROM browser_task_bindings WHERE task_id=? AND is_current=1').get(taskId);
     if (!row) return null;
     const result = decode(taskBindingSchema, row);
     if (result.taskId !== row.task_id || result.sessionId !== row.session_id || result.bindingRef !== row.binding_ref || result.targetRef !== row.target_ref || result.stateVersion !== row.state_version) conflict();
     this.#task({ taskId: result.taskId, sessionId: result.sessionId });
     return result;
   }
+  #bindingHistory(bindingRef: string) {
+    const row = this.#db.prepare('SELECT * FROM browser_task_bindings WHERE binding_ref=?').get(bindingRef);
+    if (!row) return null;
+    const result = decode(taskBindingSchema, row);
+    if (result.bindingRef !== row.binding_ref || result.taskId !== row.task_id || result.sessionId !== row.session_id
+      || result.targetRef !== row.target_ref || result.stateVersion !== row.state_version) conflict();
+    this.#task({ taskId: result.taskId, sessionId: result.sessionId });
+    return result;
+  }
+  targetMutationAllowed(raw: unknown) {
+    const input = browserTaskIdentitySchema.parse(raw);
+    this.#task(input, true);
+    if (this.#revoked.has('*') || this.#revoked.has(input.sessionId)) return false;
+    const control = this.control(input.sessionId);
+    return !control || (control.hostInstanceId === this.#host()
+      && control.stopState === 'idle' && !control.recoveryRequired);
+  }
   bindTarget(raw: unknown) {
     const input = bindingInputSchema.parse(raw);
     return this.#transaction(() => {
       this.#task({ taskId: input.taskId, sessionId: input.sessionId }, true);
       const old = this.binding(input.taskId);
-      if (old) { same(bindingInputSchema, input, old); return old; }
+      if (old && old.valid) {
+        same(bindingInputSchema, input, old);
+        return old;
+      }
+      const requests = this.#targetRequestsForTask(input.taskId);
+      if (requests.some(request => request.kind === 'create'
+        && (request.state === 'pending' || request.state === 'unknown'))) conflict();
+      if (requests.some(request => request.targetRef === input.targetRef && request.cancelled)) conflict();
+      if (requests.some(request => request.targetRef === input.targetRef && request.state === 'known'
+        && (request.connectionRef !== input.connectionRef || request.connectionEpoch !== input.connectionEpoch
+          || request.profileAlias !== input.profileAlias))) conflict();
+      const otherRequests = this.#db.prepare('SELECT * FROM browser_target_requests WHERE task_id<>?').all(input.taskId);
+      // shortcut: an unresolved create has no targetRef to compare; block cross-task binds until it is resolved.
+      let unresolvedOtherCreate = false;
+      for (const row of otherRequests) {
+        const request = this.#decodeTargetRequest(row);
+        if (request.kind === 'create' && (request.state === 'pending' || request.state === 'unknown')) {
+          unresolvedOtherCreate = true;
+        }
+        if (request.targetRef === input.targetRef && request.state === 'known') conflict();
+      }
+      if (unresolvedOtherCreate) conflict();
+      const sameTarget = this.#db.prepare('SELECT task_id FROM browser_task_bindings WHERE target_ref=? AND is_current=1').all(input.targetRef);
+      for (const row of sameTarget) {
+        const taskId = z.uuid().parse(row.task_id);
+        if (taskId === input.taskId) continue;
+        if (this.binding(taskId)?.valid) conflict();
+      }
       const control = this.control(input.sessionId);
       if (this.#revoked.has('*') || this.#revoked.has(input.sessionId) || (control && (control.hostInstanceId !== this.#host() || control.stopState !== 'idle' || control.recoveryRequired))) throw new UserError('Stopping or recovery required', 409);
+      if (this.#db.prepare('SELECT binding_ref FROM browser_task_bindings WHERE binding_ref=?').get(input.bindingRef)) conflict();
       const result = taskBindingSchema.parse({ ...input, ...audit(), valid: true, invalidReason: null });
-      this.#db.prepare('INSERT INTO browser_task_bindings VALUES(?,?,?,?,?,?)').run(input.taskId, input.sessionId, input.bindingRef, input.targetRef, result.stateVersion, JSON.stringify(result));
+      if (old) {
+        if (old.targetRef === input.targetRef || old.stateVersion === 0 || input.bindingEpoch !== old.bindingEpoch + 1) conflict();
+        const changed = this.#db.prepare('UPDATE browser_task_bindings SET is_current=0 WHERE task_id=? AND binding_ref=? AND state_version=? AND is_current=1')
+          .run(input.taskId, old.bindingRef, old.stateVersion);
+        if (changed.changes !== 1) conflict();
+      }
+      this.#db.prepare('INSERT INTO browser_task_bindings(binding_ref,task_id,session_id,target_ref,is_current,state_version,data) VALUES(?,?,?,?,1,?,?)')
+        .run(result.bindingRef, result.taskId, result.sessionId, result.targetRef, result.stateVersion, JSON.stringify(result));
       return result;
     });
+  }
+  #decodeTargetRequest(row: { data?: unknown }) {
+    const result = decode(targetRequestSchema, row);
+    const record = z.record(z.string(), z.unknown()).parse(row);
+    if (result.sessionId !== record.session_id || result.requestId !== record.request_id
+      || result.taskId !== record.task_id || result.stateVersion !== record.state_version) conflict();
+    return result;
+  }
+  #targetRequestsForTask(taskId: string) {
+    z.uuid().parse(taskId);
+    return this.#db.prepare('SELECT * FROM browser_target_requests WHERE task_id=? ORDER BY rowid').all(taskId)
+      .map(row => {
+        const result = this.#decodeTargetRequest(row);
+        if (result.taskId !== taskId) conflict();
+        return result;
+      });
   }
   targetRequest(sessionId: string, requestId: string) {
     z.uuid().parse(sessionId); z.uuid().parse(requestId);
@@ -188,6 +297,9 @@ export class BrowserExecutionRecords {
       this.#task({ taskId: input.taskId, sessionId: input.sessionId }, true);
       const old = this.targetRequest(input.sessionId, input.requestId);
       if (old) { same(targetRequestInputSchema, input, old); return old; }
+      if (this.#targetRequestsForTask(input.taskId).some(request =>
+        request.kind === input.kind && request.scope === input.scope && request.state !== 'rejected')) conflict();
+      if (input.kind === 'create' && this.binding(input.taskId)?.valid) conflict();
       const result = targetRequestSchema.parse({ ...input, ...audit(), state: 'pending', targetRef: null, cancelled: false });
       this.#db.prepare('INSERT INTO browser_target_requests VALUES(?,?,?,?,?)').run(input.sessionId, input.requestId, input.taskId, 0, JSON.stringify(result));
       return result;
@@ -195,15 +307,76 @@ export class BrowserExecutionRecords {
   }
   recordTargetResult(raw: unknown) {
     const input = z.object({ sessionId: z.uuid(), requestId: z.uuid(), expectedStateVersion: browserVersionSchema,
-      state: z.enum(['known', 'unknown', 'rejected']), targetRef: z.uuid().nullable() }).strict().parse(raw);
+      state: z.enum(['known', 'unknown', 'rejected']), targetRef: z.uuid().nullable(), cancelled: z.boolean().optional() }).strict().parse(raw);
     return this.#transaction(() => {
       const old = this.targetRequest(input.sessionId, input.requestId);
       if (!old || old.state !== 'pending' || old.stateVersion !== input.expectedStateVersion) conflict();
-      const result = targetRequestSchema.parse({ ...old, state: input.state, targetRef: input.targetRef, stateVersion: old.stateVersion + 1, updatedAt: now() });
+      if (input.cancelled !== undefined && input.cancelled !== old.cancelled) conflict();
+      const result = targetRequestSchema.parse({ ...old, state: input.state, targetRef: input.targetRef, cancelled: old.cancelled,
+        stateVersion: old.stateVersion + 1, updatedAt: now() });
       const changed = this.#db.prepare('UPDATE browser_target_requests SET data=?,state_version=? WHERE session_id=? AND request_id=? AND state_version=?')
         .run(JSON.stringify(result), result.stateVersion, input.sessionId, input.requestId, input.expectedStateVersion);
       if (changed.changes !== 1) conflict();
       return result;
+    });
+  }
+  cancelTargetRequest(raw: unknown) {
+    const input = z.object({ sessionId: z.uuid(), requestId: z.uuid(), expectedStateVersion: browserVersionSchema }).strict().parse(raw);
+    return this.#transaction(() => {
+      const old = this.targetRequest(input.sessionId, input.requestId);
+      if (!old || old.state !== 'pending' || old.stateVersion !== input.expectedStateVersion) conflict();
+      if (old.cancelled) return old;
+      const result = targetRequestSchema.parse({ ...old, cancelled: true, stateVersion: old.stateVersion + 1, updatedAt: now() });
+      const changed = this.#db.prepare('UPDATE browser_target_requests SET data=?,state_version=? WHERE session_id=? AND request_id=? AND state_version=?')
+        .run(JSON.stringify(result), result.stateVersion, input.sessionId, input.requestId, input.expectedStateVersion);
+      if (changed.changes !== 1) conflict();
+      return result;
+    });
+  }
+  invalidateBinding(raw: unknown) {
+    const input = z.object({ taskId: z.uuid(), bindingRef: z.uuid(), expectedStateVersion: browserVersionSchema,
+      reason: z.string().min(1).max(2000) }).strict().parse(raw);
+    return this.#transaction(() => {
+      const old = this.binding(input.taskId);
+      if (!old || old.bindingRef !== input.bindingRef || old.stateVersion !== input.expectedStateVersion) conflict();
+      if (!old.valid) {
+        if (old.invalidReason === input.reason) return old;
+        conflict();
+      }
+      const result = taskBindingSchema.parse({ ...old, valid: false, invalidReason: input.reason,
+        stateVersion: old.stateVersion + 1, updatedAt: now() });
+      const changed = this.#db.prepare('UPDATE browser_task_bindings SET data=?,state_version=? WHERE task_id=? AND binding_ref=? AND state_version=?')
+        .run(JSON.stringify(result), result.stateVersion, input.taskId, input.bindingRef, input.expectedStateVersion);
+      if (changed.changes !== 1) conflict();
+      return result;
+    });
+  }
+  invalidateBindingsForConnection(raw: unknown) {
+    const input = z.object({ connectionRef: z.uuid(), reason: z.string().min(1).max(2000) }).strict().parse(raw);
+    return this.#invalidateBindings(input.reason, old => old.connectionRef === input.connectionRef);
+  }
+  invalidateBindingsExceptConnection(raw: unknown) {
+    const input = z.object({ connectionRef: z.uuid(), reason: z.string().min(1).max(2000) }).strict().parse(raw);
+    return this.#invalidateBindings(input.reason, old => old.connectionRef !== input.connectionRef);
+  }
+  #invalidateBindings(reason: string, matches: (old: TaskBinding) => boolean) {
+    return this.#transaction(() => {
+      let invalidated = 0;
+      for (const row of this.#db.prepare('SELECT * FROM browser_task_bindings WHERE is_current=1 ORDER BY task_id').all()) {
+        const old = decode(taskBindingSchema, row);
+        const record = z.record(z.string(), z.unknown()).parse(row);
+        if (old.taskId !== record.task_id || old.sessionId !== record.session_id
+          || old.bindingRef !== record.binding_ref || old.targetRef !== record.target_ref
+          || old.stateVersion !== record.state_version) conflict();
+        if (!matches(old) || !old.valid) continue;
+        const result = taskBindingSchema.parse({ ...old, valid: false, invalidReason: reason,
+          stateVersion: old.stateVersion + 1, updatedAt: now() });
+        const changed = this.#db.prepare('UPDATE browser_task_bindings SET data=?,state_version=? WHERE task_id=? AND binding_ref=? AND state_version=?')
+          .run(JSON.stringify(result), result.stateVersion, old.taskId, old.bindingRef, old.stateVersion);
+        if (changed.changes !== 1) conflict();
+        invalidated += 1;
+      }
+      return invalidated;
     });
   }
   action(sessionId: string, requestId: string) {
@@ -217,7 +390,7 @@ export class BrowserExecutionRecords {
     if (run?.agent_id !== result.sessionId) conflict();
     const control = this.control(result.sessionId);
     if (!control || control.executionRef !== result.executionRef || control.runRef !== result.runRef || control.adapterInstanceId !== result.adapterInstanceId) conflict();
-    const binding = this.binding(result.taskId);
+    const binding = this.#bindingHistory(result.bindingRef);
     if (!binding || binding.bindingRef !== result.bindingRef || binding.sessionId !== result.sessionId) conflict();
     return result;
   }

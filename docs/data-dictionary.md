@@ -1,16 +1,17 @@
 # CodeLead 数据字典
 
-2026-11-17 更新，对应**当前源码 SQLite schema v9（R30-F1 基础验收已完成）**；未迁移真实任务库。本文件描述实际表、列、持久化 JSON、所有权与删除/保留规则；实现契约以 `src/agent-contract.ts`、`src/workspace-contract.ts`、`src/browser-contract.ts`、`src/domain.ts`、`src/usage-contract.ts`、`src/agent-store.ts`、`src/workspace-store.ts`、`src/browser-execution-store.ts` 为准。
+2026-11-20 更新。本文件描述实际表、列、持久化 JSON、所有权与删除/保留规则。实现契约以 `src/agent-contract.ts`、`src/workspace-contract.ts`、`src/browser-contract.ts`、`src/domain.ts`、`src/usage-contract.ts`、`src/agent-store.ts`、`src/workspace-store.ts`、`src/browser-execution-store.ts` 为准。
 
-当前产品是无项目、单一内置 Browser Agent 的任务工作台。schema v9 保留原 v8 Task/Session 表，不包含 `projects`、`agent_definitions`、`project_id`、旧 Manager、委派或项目分组表。迁移历史从 Git 与 [validation](validation.md) 追溯，不用旧 schema 冒充当前状态。
+当前产品是无项目、单一内置 Browser Agent 的任务工作台。schema v10 保留原 v8/v9 Task/Session 与 F1 基础记录，不包含 `projects`、`agent_definitions`、`project_id`、旧 Manager、委派或项目分组表。迁移历史从 Git 与 [validation](validation.md) 追溯，不用旧 schema 冒充当前状态。
 
 ## 数据库位置与版本
 
 - 默认路径：Electron `userData/data/tasks.sqlite`。
 - 隔离运行：`$GOALLEAD_USER_DATA_DIR/data/tasks.sqlite`。
-- 当前源码注册 `PRAGMA user_version=9`；R30-F1 已通过临时合成库基础验收，不表示真实任务库已迁移。
-- 空库在一个 `BEGIN IMMEDIATE` 事务中创建原 Task/Session schema，再走与 v8 相同的新增结构入口，成功后才推进版本。
-- 现存非空库先只读预检；支持结构完整的 v8 增量升级与 v9 重开，写锁内再检查版本/结构。旧项目库、非空 v0、未知未来版本、损坏或缺失注册结构均拒绝；不静默补表或重建。DDL 失败回滚，保留旧数据。预检同时检查 SQLite 完整性与外键。
+- 当前源码注册 `PRAGMA user_version=10`，迁移验证使用合成库。
+- 空库在一个 `BEGIN IMMEDIATE` 事务中建立当前 schema，成功后才推进版本。
+- 现存非空库先只读预检，在写锁内再核验。v8 增量建立浏览器结构。v9 保留绑定和动作的原列字节、身份与 rowid，在事务中重建两张相关表，为绑定加入当前/历史标志。外键检查保持开启。碰到附着在两表的未知索引、触发器或外部入向外键时拒绝迁移。
+- 旧项目库、非空 v0、未知未来版本、损坏或缺失注册结构均拒绝。早期未交付的试验 v10 如仍使用旧绑定布局，也由只读预检拒绝并保留原文件。DDL 失败回滚。预检同时检查 SQLite 完整性与外键。
 - 迁移只建立结构，不初始化预算、计时、恢复执行、连接浏览器或生成/解锁密钥。现有数据/文件与独立配置保持所属；首版开发假数据说明不构成当前删库或重建授权。
 
 ## 对象关系
@@ -40,7 +41,7 @@ usage_records
 | `agent_events` | 工具、状态、方案、人工请求、截图和用量事件 | Agent | 随 Agent 级联删除 |
 | `usage_records` | 已发生模型用量的不可变快照 | Workspace/Usage | Task 删除后保留 |
 | `browser_execution_controls` | 当前执行身份、控制代次和未确认停止基础 | Browser execution | 归档保留，随所属 Participant 级联；不含可信停止收据 |
-| `browser_task_bindings` | 当前任务的非秘密连接/目标绑定 | Browser execution | 归档保留，随所属 Participant 级联 |
+| `browser_task_bindings` | 当前和历代任务的非秘密连接/目标绑定 | Browser execution | 归档保留，随所属 Participant 级联。历史绑定只供身份核对 |
 | `browser_target_requests` | 稳定创建/交付目标请求及结果 | Browser execution | 归档保留，随所属 Participant 级联 |
 | `browser_action_requests` | 尚未派发的动作意图与脱敏去重记录 | Browser execution | 归档保留，随所属 Participant 级联 |
 | `task_execution_budgets` | 每 Task 唯一的有限许可账户基础 | Browser execution | 归档保留，随所属 Participant 级联；本身不授权删除 |
@@ -318,7 +319,7 @@ R30-F1 的存储实现集中于 `src/browser-execution-store.ts`，严格载荷�
 | 表 | 关系列、键与索引 | `data` 的基础事实 |
 | --- | --- | --- |
 | `browser_execution_controls` | `session_id` 主键；`task_id`；`run_ref` 外键到 `agent_turns(id)`；`execution_ref` UNIQUE；`adapter_instance_id` UNIQUE；`state_version` | 完整执行身份、`hostInstanceId`、`controlEpoch`、`evidenceProductionEpoch`、`stopState`（基础片只允许 `idle/unconfirmed`）、`stopRequestRef/scopeRef/stopReason`、`unresolvedTotal`、`recoveryRequired`。idle 不得携带停止请求/范围/原因且 recoveryRequired=false；unconfirmed 必须有请求/范围且 recoveryRequired=true。不能通过普通 setter 写入停止 confirmed。 |
-| `browser_task_bindings` | `task_id` 主键；`session_id`；`binding_ref` UNIQUE；`target_ref`；`state_version` | 配置非秘密别名、连接引用/代次、绑定引用/代次、目标引用、固定 `task_page` 范围、有效性与失效原因。不保存 endpoint 或 Profile 路径，不由历史行恢复活连接。 |
+| `browser_task_bindings` | `binding_ref` 主键；`task_id`；`session_id`；`target_ref`；`state_version`；`is_current` 为 0 或 1，条件唯一索引保证每个 Task 至多一条当前行 | 配置非秘密别名、连接引用/代次、绑定引用/代次、目标引用、固定 `task_page` 范围、有效性与失效原因。重绑把失效的当前行置为历史，并插入新引用和绑定代次。历史动作仍通过原引用读取，不从历史恢复连接或授权。 |
 | `browser_target_requests` | `(session_id,request_id)` 主键；`task_id`；`state_version` | `create/deliver` 类型、连接引用/代次、配置别名/范围、原请求指纹、`pending/known/unknown/rejected`、可空目标与取消事实；known 必须有目标引用。结果写入检查 pending 和 CAS。 |
 | `browser_action_requests` | `action_ref` 主键；`UNIQUE(session_id,request_id)`；`task_id/run_ref/execution_ref/adapter_instance_id/binding_ref`；Run、Execution、Binding 分别有外键；索引 `browser_action_requests_run(session_id,run_ref,action_ref)`；`state_version` | 不可变原执行/请求身份、动作类型、指纹/`keyVersion`、脱敏摘要和连接/绑定/目标/控制代次。基础片固定 `dispatchIntended=false`、`dispatch=not_dispatched`、`tool=not_started`、`verification=not_checked`、`userResolution=none`、`receiptSequence=0`、`error=null`，只登记意图，不实现派发或回执推进。 |
 
@@ -341,7 +342,7 @@ Task/Session/Run 归属与 Run running 状态由同一写事务核对；Executio
 
 ## REQ-030 目标持久化契约（尚未迁移）
 
-2026-11-17；关联 [REQ-030](requirements.md#req-030)、`CHG-20261114-browser-supervision-plan`。**本节保留完整正式目标设计，标题锚点沿用原规划入口以兼容既有引用；已落地的 F1 基础子集以[基础存储映射](#req-030-基础存储映射)为准，其余字段、状态推进及恢复/交接/证据/清理实体仍未实施。** 当前源码版本为 v9，F1 基础验收已完成；未检查或迁移真实任务库。不能把整张目标表中的字段当作已实现 SQL/JSON、IPC 或安全文件 API。
+2026-11-17；关联 [REQ-030](requirements.md#req-030)、`CHG-20261114-browser-supervision-plan`。**本节保留完整正式目标设计，标题锚点沿用原规划入口以兼容既有引用。F1/F2 已落地的子集以[基础存储映射](#req-030-基础存储映射)为准，其余字段、状态推进及恢复/交接/证据/清理实体仍未实施。**
 
 本节唯一拥有字段含义、唯一性、关联和保留关系；[执行规格](task-execution-spec.md)拥有动作/停止/预算算法与数值限值，[人工恢复](human-resume-spec.md)拥有交接/继续语义，[监督规格](task-supervision-spec.md)拥有采集、文件提交、读取、清理的操作协议。正式通过条件不依赖本地草案。
 
@@ -358,7 +359,7 @@ Task/Session/Run 归属与 Run running 状态由同一写事务核对；Executio
 | --- | --- | --- |
 | `browser_action_requests`；数据库 UNIQUE(sessionId, requestId)，actionRef 唯一 | 不可变 taskId/sessionId/runRef/executionRef/requestId/actionRef；动作类型、payloadFingerprint、keyVersion、脱敏参数摘要；连接/绑定/目标/观察/控制代次；dispatchIntended、dispatch/tool/verification/userResolution 独立事实；adapterInstanceId、最后 receiptSequence、错误/证据引用、stateVersion、审计时间 | 同键比较规范化指纹及完整归属，同参复用、异参冲突、无法比较保持 dedupe_unavailable。不存 fill 原值/完整 URL/密钥，无法从摘要重建动作。归档保留，删除按 Task 归属处理。 |
 | `browser_execution_controls`；sessionId 唯一并校验 taskId | controlEpoch、evidenceProductionEpoch、活动 execution/adapter 引用、stopRequestRef/scopeRef/reason/state、停止证据摘要及完整集合引用、unresolved 总数、recoveryRequired、stateVersion、时间 | 当前控制事实只由执行服务写；历史 StopReceipt 进入事件及可完整查询的原归属证据。截断摘要不决定门禁，旧 confirmed 不授重启执行权。 |
-| `browser_task_bindings`；taskId 唯一，bindingRef 唯一 | sessionId、授权配置的非秘密别名、connectionEpoch、bindingEpoch、targetRef、当前绑定有效性/失效原因、授权范围摘要、stateVersion、时间 | 一个当前任务目标；换页/重连使旧观察失效，历史引用保留。替代页候选与执行绑定分开，不按 URL 猜绑定；共享 Chrome 不承诺 Cookie 隔离。 |
+| `browser_task_bindings`；每个 taskId 至多一条当前记录，bindingRef 全局唯一 | sessionId、授权配置的非秘密别名、connectionEpoch、bindingEpoch、targetRef、当前绑定有效性/失效原因、授权范围摘要、stateVersion、时间 | 一个当前任务目标。换页/重连使旧观察失效，历代身份留在同一表供动作追溯。替代页候选与执行绑定分开，不按 URL 猜绑定。共享 Chrome 不承诺 Cookie 隔离。 |
 | `browser_target_requests`；UNIQUE(sessionId, requestId) | taskId、创建或交付类型、原请求指纹/范围摘要、原连接代次、pending/已知/未知/拒绝事实、可信原 targetRef 或候选引用、取消事实、stateVersion、时间 | 未绑定也能登记建页请求；未知不重复建页，取消后迟到目标只登记保留，不导航。候选不是正文/动作授权。 |
 | `agent_events` 目标严格扩展 | action/stop/binding/预算/交接/证据等稳定引用、阶段、脱敏摘要、真实缺失/截断说明 | 同事务历史投影，不是独立许可事实源。继续保留旧 browser 载荷；完整门禁查询不依赖 500 条详情窗口或分页。 |
 
@@ -403,7 +404,7 @@ consume_turn 的操作子键绑定 sessionId/runRef/driverInstanceId/turnOrdinal
 
 首次自动启动将Run归属、设置快照、账户初始化、首预扣及事件同事务；静默等待将区间结算、等待原因、待办/交接事实及事件同事务；finishTurn将终态、最终结算与事件同事务。占用动作、dispatchIntended、回执阶段与控制撤权的持久顺序沿执行规格。所有SQLite事务同步、无浏览器/SDK/IPC await；提交后许可也必须在发送前复查。存储失败先内存撤权，拒绝新模型/动作/续租，保留recoveryRequired；不能用事件补写代替事务一致性。
 
-F1 的 v8→v9 仅新增基础子集；其余上述实体/字段沿后续显式 additive 迁移及兼容可选载荷扩展，按实际结构分配版本；先有幂等、失败回滚入口再开放新版本读取。覆盖空库、v8、重复打开、中断/损坏/唯一冲突/未知新版本及新旧双未知。保留旧Task/Session/Run、文本、JSONL、截图和browserOutcomeReviewedRunId；迁移不启动任务、连接浏览器、计时或创建密钥。未执行旧Task首次工作才建账；有历史但无法重建者legacy_unknown，一次明确前瞻基线也不清历史/恢复链或停止门禁。旧开发假数据说明不授权本轮重建。
+F1 的 v8→v9 新增基础子集。F2 从 v8/v9 升级的具体行为见[数据库位置与版本](#数据库位置与版本)。其余实体和字段按实际结构分配版本，先有幂等、失败回滚入口再开放新版本读取。保留旧 Task/Session/Run、文本、JSONL、截图和 `browserOutcomeReviewedRunId`。未执行的旧 Task 首次工作才建账。有历史但无法重建者保留 `legacy_unknown`，明确的前瞻基线也不清除历史、恢复链或停止门禁。
 
 完整验收沿[六关口](browser-supervision-validation-plan.md)的 V-04/V-05/V-06 及 CA/TE/TS/HR；需对真实生产 Store、临时 SQLite、实际迁移与文件入口分别验证，不能靠重写 Store 或删除临时库证明无损。F1 基础聚焦证据见 [validation](validation.md#2026-11-17-r30-f1-基础切片已完成)，不代替六关口真实运行；未检查或迁移真实任务库元数据。
 

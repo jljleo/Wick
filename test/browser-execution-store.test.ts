@@ -97,6 +97,90 @@ test('F1b target requests are idempotent and pending results use CAS', async () 
   } finally { await f.close(); }
 });
 
+test('F2 unknown create remains unresolved until a trustworthy result arrives', async () => {
+  const f = await fixture();
+  try {
+    const input = { taskId: f.a.task.id, sessionId: f.a.session.id, requestId: randomUUID(), kind: 'create' as const,
+      connectionRef: randomUUID(), connectionEpoch: 1, profileAlias: 'test', scope: 'task_page' as const, payloadFingerprint: 'f'.repeat(64) };
+    const pending = f.store.browser.registerTargetRequest(input);
+    const cancelled = f.store.browser.cancelTargetRequest({ sessionId: input.sessionId, requestId: input.requestId,
+      expectedStateVersion: pending.stateVersion });
+    const unknown = f.store.browser.recordTargetResult({ sessionId: input.sessionId, requestId: input.requestId,
+      expectedStateVersion: cancelled.stateVersion, state: 'unknown', targetRef: null, cancelled: true });
+    const targetRef = randomUUID();
+    assert.throws(() => f.store.browser.bindTarget(binding({ taskId: f.b.task.id, sessionId: f.b.session.id })));
+    assert.equal(f.store.browser.targetRequest(input.sessionId, input.requestId)?.state, 'unknown');
+    assert.equal('retireTargetRequest' in f.store.browser, false);
+    assert.throws(() => f.store.browser.bindTarget(binding({ taskId: f.b.task.id, sessionId: f.b.session.id })));
+    assert.throws(() => f.store.browser.recordTargetResult({ sessionId: input.sessionId, requestId: input.requestId,
+      expectedStateVersion: unknown.stateVersion, state: 'known', targetRef, cancelled: true }));
+    assert.throws(() => f.store.browser.bindTarget({ ...binding({ taskId: f.b.task.id, sessionId: f.b.session.id }), targetRef }));
+  } finally { await f.close(); }
+});
+
+test('F2 an invalid binding can be replaced after its history is preserved', async () => {
+  const f = await fixture();
+  const db = new DatabaseSync(f.path);
+  try {
+    const old = f.store.browser.bindTarget(binding({ taskId: f.a.task.id, sessionId: f.a.session.id }));
+    const invalid = f.store.browser.invalidateBinding({ taskId: old.taskId, bindingRef: old.bindingRef,
+      expectedStateVersion: old.stateVersion, reason: 'connection_lost' });
+    const replacement = { ...binding({ taskId: f.a.task.id, sessionId: f.a.session.id }),
+      bindingRef: randomUUID(), targetRef: randomUUID(), bindingEpoch: 2 };
+    assert.equal(f.store.browser.bindTarget(replacement).targetRef, replacement.targetRef);
+    const history = db.prepare('SELECT data FROM browser_task_bindings WHERE binding_ref=?').get(old.bindingRef) as { data: string };
+    assert.deepEqual(JSON.parse(history.data), invalid);
+    assert.equal(f.store.browser.binding(f.a.task.id)?.targetRef, replacement.targetRef);
+  } finally { db.close(); await f.close(); }
+});
+
+test('F2 action lookup and replay retain the original binding across A/B/A replacements', async () => {
+  const f = await fixture();
+  try {
+    const identity = scope(f.store, f.a);
+    const control = f.store.browser.registerExecution(identity);
+    const first = f.store.browser.bindTarget(binding({ taskId: identity.taskId, sessionId: identity.sessionId }));
+    const registration = {
+      ...identity, requestId: randomUUID(), actionRef: randomUUID(), kind: 'click' as const,
+      payloadFingerprint: 'a'.repeat(64), keyVersion: 1,
+      summary: { kind: 'click' as const, observationRef: 'o1', elementRef: 'e1' },
+      bindingRef: first.bindingRef, bindingEpoch: first.bindingEpoch, targetRef: first.targetRef,
+      connectionRef: first.connectionRef, connectionEpoch: first.connectionEpoch,
+      controlEpoch: control.controlEpoch,
+    };
+    const original = f.store.browser.registerAction(registration);
+    const originalRaw = new DatabaseSync(f.path, { readOnly: true });
+    const originalBindingBefore = originalRaw.prepare('SELECT rowid,task_id,session_id,binding_ref,target_ref,state_version,data FROM browser_task_bindings WHERE binding_ref=?').get(first.bindingRef);
+    originalRaw.close();
+    const second = f.store.browser.invalidateBinding({ taskId: first.taskId, bindingRef: first.bindingRef,
+      expectedStateVersion: first.stateVersion, reason: 'rebind' });
+    assert.throws(() => f.store.browser.bindTarget({ ...binding({ taskId: identity.taskId, sessionId: identity.sessionId }), bindingRef: first.bindingRef }));
+    const replacementB = f.store.browser.bindTarget({ ...binding({ taskId: identity.taskId, sessionId: identity.sessionId }), bindingEpoch: second.bindingEpoch + 1 });
+    assert.equal(replacementB.bindingEpoch, 2);
+    const invalidB = f.store.browser.invalidateBinding({ taskId: replacementB.taskId, bindingRef: replacementB.bindingRef,
+      expectedStateVersion: replacementB.stateVersion, reason: 'rebind' });
+    assert.throws(() => f.store.browser.bindTarget({ ...binding({ taskId: identity.taskId, sessionId: identity.sessionId }),
+      bindingRef: first.bindingRef, bindingEpoch: invalidB.bindingEpoch + 1 }), /request_conflict/);
+    const replacementA = f.store.browser.bindTarget({ ...binding({ taskId: identity.taskId, sessionId: identity.sessionId }), targetRef: first.targetRef,
+      bindingEpoch: invalidB.bindingEpoch + 1 });
+    assert.equal(replacementA.bindingEpoch, 3);
+    const next = f.store.browser.registerAction({ ...registration, requestId: randomUUID(),
+      actionRef: randomUUID(), bindingRef: replacementA.bindingRef, bindingEpoch: replacementA.bindingEpoch,
+      targetRef: replacementA.targetRef, connectionRef: replacementA.connectionRef, connectionEpoch: replacementA.connectionEpoch });
+    assert.equal(next.bindingRef, replacementA.bindingRef);
+    assert.deepEqual(f.store.browser.action(identity.sessionId, registration.requestId), original);
+    assert.deepEqual(f.store.browser.registerAction(registration), original);
+    const db = new DatabaseSync(f.path, { readOnly: true });
+    try {
+      assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
+      assert.equal(db.prepare('SELECT count(*) AS count FROM browser_task_bindings WHERE task_id=?').get(first.taskId)?.count, 3);
+      assert.deepEqual({ ...db.prepare('SELECT rowid,task_id,session_id,binding_ref,target_ref,state_version,data FROM browser_task_bindings WHERE binding_ref=?').get(first.bindingRef)! }, {
+        ...originalBindingBefore, state_version: second.stateVersion, data: JSON.stringify(second),
+      });
+    } finally { db.close(); }
+  } finally { await f.close(); }
+});
+
 const snapshot = { schemaVersion: 1, settingsVersion: 'settings-v3', readAt: '2026-11-17T00:00:00.000Z', timeoutMinutes: 1, maxTurns: 2 };
 function budgetedTask(store: Store) {
   const initialized = store.browser.createTaskWithBudget({ operationId: randomUUID(), title: 'budgeted', model, initialSnapshot: snapshot });

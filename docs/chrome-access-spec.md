@@ -1,6 +1,6 @@
 # Chrome 接入规格
 
-> **目标契约；未实现/未运行，不是已支持声明。** 能力 ID：`chrome-access`。关联 [REQ-030](requirements.md#req-030)、[REQ-029](requirements.md#req-029)；工作 ID：`CHG-20261114-browser-supervision-plan`。本文件规定新模式的接入目标，不改变现有源码或授权运行。
+> **目标契约；有限真实机制探针已完成，不是已支持声明。** 能力 ID：`chrome-access`。关联 [REQ-030](requirements.md#req-030)、[REQ-029](requirements.md#req-029)；工作 ID：`CHG-20261114-browser-supervision-plan`。本文件规定新模式的接入目标；截至 2026-11-18，R30-F2 的协议替身、观察器代码和一次单实例机制探针已落地，但观察校准与 V01 未完成，不能据此声明日常 Chrome 支持。
 
 来源：2026-11-14 已确认的日常 Chrome、两种任务入口、不激活和页面保留决定，以及 2026-11-17 正式化决定，正式来源汇总由 [REQ-030](requirements.md#req-030)拥有。本文件完整承接原 `chrome-access` 规划草案的有效接入契约与 CA-01～08；历史讨论只作追溯，以下正文不依赖临时材料即可实施审查。受控验证见[六关口方案](browser-supervision-validation-plan.md)，界面消费见[状态方案](design/browser-supervision-states.md)。
 
@@ -19,7 +19,9 @@
 
 ## 当前实现与影响面
 
-规划输入的静态基线为 `main@10e5ff7`：`src/worker-local.ts` 按 session 缓存自建 launcher，将 CDP 地址注入 CLI；关闭会清理 daemon 并终止 launcher。`workers/browser/launcher.py` 启动独立 headless 浏览器，退出调用 `browser.kill()`。这条自有资源路径不能直接套用到用户 Chrome。本次是文档迁入，未重新运行或验证上述实现。
+2026-11-14 规划输入的静态基线为 `main@10e5ff7`：`src/worker-local.ts` 按 session 缓存自建 launcher，将 CDP 地址注入 CLI；关闭会清理 daemon 并终止 launcher。`workers/browser/launcher.py` 启动独立 headless 浏览器，退出调用 `browser.kill()`。这条自有资源路径不能直接套用到用户 Chrome。2026-11-18 的 `main@4140714` 工作区已新增 F2 的 `ChromeAccess`/CDP 适配器、合成页面和只读观察探针；除协议替身与本地合成 HTTP 外，已在先前已运行的专用独立测试 Chrome 上取得一次有限机制证据：Chrome `157.0.8103.79`、CDP `1.3`、`targetList` 与 `backgroundCreate` 能力可用，两个同 URL/同标题页面得到不同宿主 `targetRef`，固定后台建页回执为 known，原活动标签未被切走。该实例的初始启动来源未由本轮独立核实；阴性观察校准已尝试但因目标窗口/活动标签证据缺失为 `inconclusive`，阳性观察校准尚未运行；权限拒绝/撤销、真实断连、弹窗或完整生命周期也未验证，且没有装配应用、Electron、Pi/worker 或真实模型。
+
+F2 的等待/拒绝事实目前只保存在访问实例内存并通过可选 `onFact` 暴露，尚未装配持久化 sink；应用重启或跨实例恢复不能依赖这些事实。`bindTarget` 仍要求宿主先提供用户明确交付的 `targetRef`，本片没有交付请求所有者；建页只以现有 F1 Session 停止状态做保守门禁，不能证明具体 Run/Execution 资格。上述分别由宿主事实写入、R30-E1 和 F3/F5 最终派发/生命周期装配收口，不能以本片协议替身通过替代。
 
 接入变化需要检查：`src/worker-local.ts` 的连接来源/close、`src/worker-runtime.ts` 的执行与取消、`src/pi-session.ts` 的工具装配、`src/pi-browser.ts` 的调用/事件、Electron contract/IPC 的窄能力入口，以及相关 fixture、打包与正式规格。此清单为影响分析，不是本轮修改授权或强制新增模块。
 
@@ -49,12 +51,14 @@
 - 应用不能物理禁止用户在真实 Chrome 输入。观察发现状态变化时由执行层重新观察；不声称能检测所有人工操作。
 - 停止未确认时，新页面只可登记为候选，不能用新绑定、新 Run 或新执行器绕过原范围停止/未知门禁；最终资格沿[任务执行](task-execution-spec.md)。
 
+F2 对没有 targetRef 的未决建页请求无法证明清单中新页的候选归属，因此保守阻止其他 Task 绑定，直到该请求有可信结果或由后续显式核对处理；这不是完整候选归属核验，也不授权按 URL、标题或最新标签猜绑。
+
 ## 从零任务的后台建页
 
 1. 任务目标先保存；浏览器动作只在连接就绪、任务仍活动且入口请求有效时发生。首次披露取消不创建 Task/Session/Message/文件，任务创建的完整协议沿[工作区规格](group-workspace-spec.md)。
 2. 创建请求具有稳定请求身份，并绑定任务与当前连接代次；应用登记请求与返回目标。重复请求先查询已知结果，不能每次继续都重新建页。
 3. 优先在原授权浏览器中后台创建目标，不执行窗口激活或前台切换；取得并登记目标后才交给任务执行层导航。
-4. 请求派发后响应丢失，结果为未知，先从本次操作的可靠证据核对。不得凭 URL 或最新标签排序猜测；无法核对时保留未知并等待处理，不盲目补建。
+4. 请求派发后响应丢失，结果为未知，先从本次操作的可靠证据核对。不得凭 URL 或最新标签排序猜测；无法核对时保留未知并等待处理，不盲目补建。在途请求或未知回执须有可靠结果才能解除目标归属阻塞，取消本身不证明建页被拒绝。
 5. 取消与建页返回竞争时，迟到目标不能自动导航或恢复任务。若能确认其为本任务创建，可保留并登记为停止后的页面；原用户页面不得因清理关闭。
 
 ## 停止、断连与释放
@@ -84,7 +88,7 @@
 | CA-07 | 重连/应用重启后发现原任务 | 保留目标，重新核对；未明确继续前不发浏览器动作 |
 | CA-08 | 网站弹窗或不能后台处理的请求 | 拦截或受阻；不能静默激活窗口后记为成功 |
 
-验收使用用户手动启动的单独测试 Chrome 配置和本地合成页；本轮未授权运行原型。不得默认连接日常配置或真实账户。以真实适配器/worker 测资源与时序；外部浏览器边界替身可测拒绝和竞态，但不能证明不激活或真实停止。
+验收使用用户手动启动的单独测试 Chrome 配置和本地合成页；截至 2026-11-18，只完成一次单配置有限机制探针；阴性观察校准因缺证据为 `inconclusive`，阳性观察校准未运行，权限、断连、焦点等边界也未验证，不能替代 V01 全量。不得默认连接日常配置或真实账户。以真实适配器/worker 测资源与时序；外部浏览器边界替身可测拒绝和竞态，但不能证明不激活或真实停止。
 
 ## 工程约定与验证命令
 
@@ -92,7 +96,7 @@
 
 沿现有 `src/worker-runtime.ts` 的代码风格，例如 `const request = browserExecutionSchema.parse(raw);`：先解析未知输入，再做任务归属、代次与活动状态检查；schema 校验本身不是权限校验。
 
-现有入口（本轮均未执行，不代表覆盖新的 Chrome 接入）：
+现有旧入口（本轮未执行，不代表覆盖新的 Chrome 接入）：
 
 ```sh
 npm run check
@@ -102,7 +106,7 @@ node --test --test-concurrency=1 test/pi-browser-runtime.test.ts test/pi-browser
 npm test
 ```
 
-源代码位于 `src/`、`src/electron/` 和 `workers/browser/`，相关真实实现测试位于 `test/`，合成网页位于 `test/fixtures/`。新增接入原型与用例的确切命令待实现阶段定义，不能将现有 `npm run accept:browser` 的自建浏览器验收算作外接 Chrome 通过。文档验证使用 `git diff --check` 和本地链接/锚点核对，不运行有副作用的构建。
+源代码位于 `src/`、`src/electron/` 和 `workers/browser/`，相关真实实现测试位于 `test/`，合成网页位于 `test/fixtures/`。F2 的协议替身入口为 `node --test --test-concurrency=1 test/chrome-access.test.ts`，类型检查为 `npm run check`；观察器帮助为 `node scripts/browser-supervision-observer.ts --help`。不能将现有 `npm run accept:browser` 的自建浏览器验收算作外接 Chrome 通过。有限真实探针只覆盖所列版本、能力、清单引用和后台建页回执；阴性观察校准为 `inconclusive`，阳性观察校准、权限/断连和停止边界仍为 not_run，不能用替身结果替代。文档验证使用 `git diff --check` 和本地链接/锚点核对，不运行有副作用的构建。
 
 始终核对身份、权限、资源归属，保留未知结果和用户页面。禁止读写认证来绕过授权、关闭用户浏览器、覆盖已有数据、修改依赖缓存或以放宽门槛冒充通过。本轮不安装、提交或推送。
 
