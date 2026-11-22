@@ -16,8 +16,8 @@
 | --- | --- | --- |
 | `browser-bridge` | 极薄 Chromium MV3 扩展（~100–150 行）+ Electron 主进程本机回环桥接：实时同步 Chrome / Edge / Arc 的「浏览器 → 标签页」父子树，支持新开页/聚焦与单标签 `chrome.debugger` 通道转发（退出或断连绝不关闭用户浏览器或标签）；同时写入最小迭代护栏并清理 `createRepositoryTools` / `src/repository.ts` 死代码 | `—` |
 | `playwright-driver` | 复用现成 `Playwright` 挂接 `browser-bridge` 的单标签调试通道，向 `Pi Agent` 注册精简原子浏览器工具（`list_tabs`、`open_tab`、`observe`、`click`、`fill`、`navigate` 等），实时输出元素坐标 `(x, y)` 与页面帧；跑通「已有百度页查今日天气」与「从零新开页调研周三天气」两条闭环，收口 [BUG-0172 / BUG-0173](./bugs.md) | `browser-bridge` |
-| `visual-workspace` | 按已确认的 v2 Demo 重构单页极简工作台：左侧可折叠「浏览器 → 标签页」树、主视口实时画面与紫色光标轨迹层、底部唯一悬浮输入框 + 灵动状态胶囊 + 轻量结果浮卡；同时拆除被替代的旧聊天工作台、`dockview-react` 与冗余样式 | `browser-bridge`, `playwright-driver` |
-| `parallel-wall` | 多标签并发调度、左侧任务分组连线、2×2 实时监看墙与单格原地人工介入（单页暂停等登录不阻塞其余并行标签）；新链路稳定后彻底移除旧 Python `workers/browser/` 与 `src/worker-local.ts` | `playwright-driver`, `visual-workspace` |
+| `visual-workspace` | 按已确认的 [DESIGN.md](../DESIGN.md) v2 原型重构单页极简工作台：左侧可折叠「浏览器 → 标签页」树、主视口实时画面与紫色光标轨迹层、底部唯一悬浮输入框 + 灵动状态胶囊 + 轻量结果浮卡；同时拆除被替代的旧聊天工作台、`dockview-react` 与冗余样式 | `browser-bridge`, `playwright-driver` |
+| `parallel-wall` | 按 [DESIGN.md](../DESIGN.md) v2 实现多标签并发调度、左侧任务分组连线、2×2 实时监看墙与单格原地人工介入（单页暂停等登录不阻塞其余并行标签）；新链路稳定后彻底移除旧 Python `workers/browser/` 与 `src/worker-local.ts` | `playwright-driver`, `visual-workspace` |
 
 - **构建顺序**：`browser-bridge` → `playwright-driver` → `visual-workspace` → `parallel-wall`。
 - **文档约定**：能力地图与当前活跃模块规格直接维护在本文件，任务拆解与进度维护在 [tasks/todo.md](../tasks/todo.md)，严守 [AGENTS.md](../AGENTS.md) 的 8 文档铁律，不新增独立 `.md` 文件。

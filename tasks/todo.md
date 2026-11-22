@@ -15,7 +15,7 @@
 ### Phase 2：技术方案与关键决策
 
 - **依赖顺序**：`Task 1（护栏与死代码清理）` → `Task 2（零依赖回环 WS + 协议契约）` → `Task 3（BrowserBridgeServer 多浏览器树与 CDP 转发）` → `[Checkpoint 1]` → `Task 4（Electron 主进程与白名单 IPC 接入）` → `Task 5（极薄 Chromium MV3 扩展）` → `[Checkpoint 2]`。
-- **模块内分层**：将零依赖 RFC 6455 回环服务（`src/loopback-ws.ts`）、桥接领域状态/CDP 转发（`src/browser-bridge.ts`）与 Zod 契约（`src/browser-bridge-contract.ts`）拆开，单文件控制在 ~170 行内且可独立单测。
+- **模块内分层**：将零依赖 RFC 6455 回环服务（`src/loopback-ws.ts`）、桥接领域状态/CDP 转发（`src/browser-bridge.ts`）与 Zod 契约（`src/browser-bridge-contract.ts`）拆开，各自独立单测。
 - **纵深安全边界**：仅绑定 `127.0.0.1`；非 `chrome-extension://` 的 `Origin` 握手返回 `403`；5 秒内通过首帧 `hello` 校验持久化配对码（`data/bridge.json`，权限 `0o600`）；全部帧经 Zod `.strict()` 校验；`openBrowserTab` 仅放行 `http:`/`https:`；原始 CDP 绝不暴露给 Renderer。
 - **端口冲突显式上浮**：`BrowserBridgeServer.start()` 在 `EADDRINUSE` 时抛出 `UserError`；`main.ts` 捕获后记录 `browser_bridge.start.failed`，通过 `getBrowserTree()` / `getBrowserBridgeInfo()` 返回 `running: false` 与错误信息而不阻断桌面壳启动；`before-quit` 等待 `browserBridge.close()`。
 - **MV3 扩展保活与护栏**：在 `chrome.storage.local` 持久化 `browserId` 与配对码，依据 `userAgentData`/`userAgent` 识别 `Chrome`/`Edge`/`Arc`/`Brave`/`Chromium`，利用 `chrome.alarms` 保活重连，扩展代码严禁出现 `tabs.remove` / `windows.remove`。

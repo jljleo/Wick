@@ -1,6 +1,6 @@
 ---
 name: CodeLead
-description: 可监督 Browser Agent 工作台的浅色任务空间 UI
+description: 浏览器优先、无聊天栏极简视觉工作台的设计令牌与交互基线
 colors:
   primary: "#7253ec"
   primary-hover: "#5c40d4"
@@ -54,13 +54,19 @@ components:
 
 # CodeLead 设计与交互基线
 
-> 设计令牌的唯一来源为上方 YAML frontmatter，与 [design.json](.impeccable/design.json) 保持一致。
+> 设计令牌的唯一版本化来源为上方 YAML frontmatter（本地同步维护 `.impeccable/design.json`）。
 
-## 当前浅色工作台布局
+## 已拍板的目标交互设计（v2 极简视觉优先，待模块 3–4 实施）
 
-- **整体调性**：低密度浅色桌面工作台，以 `#fcfbff` 侧栏、`#f8f8fd` 主画布、`#ffffff` 卡片和 `#7253ec` 品牌紫构成清晰层级。
-- **三栏当前结构**：左侧任务导航（新建、搜索、筛选、任务分组、用量与设置）→ 中央 Task Space 画布与单 `Browser Agent` 卡片（支持聚焦检查 Dockview：Browser 证据、工具与日志、对话、会话信息）→ 右侧固定任务协调区（对话、待办、成果与 Composer）。
-- **基础组件**：基于 `src/renderer/components/ui/` 的 shadcn/ui（Radix）组件与语义 CSS，共享按钮不暴露浏览器原生边框，始终保持可见键盘焦点环。
+- **设计原则**：取消 Coding Agent 式右侧长聊天栏，主视口约 `85%–90%` 留给真实浏览器网页；交互收敛为「左侧浏览器父子树 + 画面内空间轨迹 + 底部唯一悬浮输入框 + 轻量结果浮卡」。
+- **单页聚焦态**（[v2-demo-1 HTML](docs/design-v2/v2-demo-1-focus-trajectory.html) · [效果图](docs/design-v2/v2-demo-1-focus-trajectory.png)）：左侧 `224px` 可折叠「浏览器 → 标签页」父子树（按 Chrome / Edge / Arc 分组，仅保留图标、标题与状态微点，分组右侧 `+` 支持从零新开任务页）；主视口直接绘制 `#7253ec` 协作光标、虚线轨迹、点击波纹与扫描高亮；底部居中唯一悬浮命令框（左端带目标标签芯片，点掉 `×` 即从零开后台页，可随时原地输入纠偏），上方仅留一行深色磨砂灵动状态胶囊（暂停 + 按需展开「轨迹 ▾」）。
+- **无聊天栏交付与轻交互**（[v2-demo-2 HTML](docs/design-v2/v2-demo-2-interact-and-result.html) · [效果图](docs/design-v2/v2-demo-2-interact-and-result.png)）：背景保留真实网页并用虚线框标注提取区域供核对；输入框上方原地浮出紧凑结果卡（状态、横向折叠步骤轨迹、核心指标格、1 句建议、后续追问快捷芯片、可关闭 `×` 与时钟历史入口），下方输入框原地继续追问。
+- **多标签并行态**（[v2-demo-3 HTML](docs/design-v2/v2-demo-3-parallel-grid.html) · [效果图](docs/design-v2/v2-demo-3-parallel-grid.png)）：左侧父子树用 2px 左侧任务分组连线标识并行归属；一键在单页聚焦与 2×2 实时监看墙间切换；某标签触发登录/验证码时，在该格原地浮出琥珀色（`#ba761b`）人工介入层并只暂停该格，不阻塞其余并行标签；右上角 `⤢` 放大回单页聚焦。
+
+## 过渡期旧版实现（当前已运行，待模块 3 拆除）
+
+- 当前应用内运行的仍是旧三栏布局（左侧任务导航 → 中央单 `Browser Agent` 卡片 + Dockview 检查面板 → 右侧固定聊天/协调区），将在模块 3（`visual-workspace`）中按上方 v2 方案整体替换并拆除冗余代码。
+- 新增视觉与交互能力不得继续叠加在旧三栏聊天工作台上。
 
 ## 关键交互约定
 
@@ -73,7 +79,7 @@ components:
 
 所有核心界面修改均需在真实 Electron（`npm run test:ui:runtime:full`）覆盖以下五档尺寸且无整页横向溢出：
 
-- **1500×960**（桌面宽屏三栏并列）
+- **1500×960**（桌面宽屏布局）
 - **1024×720**（紧凑桌面）
-- **600×800**（中等窄窗：导航收拢，右栏覆盖层）
+- **600×800**（中等窄窗：左侧导航收拢为抽屉）
 - **390×844 / 390×610**（窄屏抽屉与模态覆盖层，背景设 `inert` 与 `aria-hidden`）

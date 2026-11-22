@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>v2 Demo 2 — 无聊天栏交付与轻交互：按需轨迹 + 轻量结果浮卡</title>
+<style>
+  :root {
+    --primary: #7253ec;
+    --primary-soft: #eee9ff;
+    --shell: #f4f4fa;
+    --ink: #24223c;
+    --sub: #58566f;
+    --muted: #8b8a9f;
+    --line: #e7e6f0;
+    --green: #1a9a65;
+    --green-soft: #eaf8f2;
+    --amber: #ba761b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1440px; height: 900px; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+    font-size: 13px; line-height: 1.4; color: var(--ink);
+    background: var(--shell); -webkit-font-smoothing: antialiased;
+  }
+  .shell { display: flex; width: 100%; height: 100%; padding: 8px 8px 8px 0; }
+
+  /* Left Rail */
+  .rail {
+    width: 224px; flex-shrink: 0; display: flex; flex-direction: column;
+    padding: 8px 10px 10px 12px;
+  }
+  .rail-top { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 12px; }
+  .traffic { display: flex; gap: 7px; }
+  .traffic span { width: 11px; height: 11px; border-radius: 50%; display: block; }
+  .t-r { background: #ff5f57; } .t-y { background: #febc2e; } .t-g { background: #28c840; }
+  .collapse-btn { width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; color: var(--sub); }
+
+  .tree { flex: 1; display: flex; flex-direction: column; gap: 14px; }
+  .b-group { display: flex; flex-direction: column; gap: 2px; }
+  .b-parent {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 6px; font-size: 11.5px; font-weight: 600; color: var(--sub);
+  }
+  .b-parent-left { display: flex; align-items: center; gap: 6px; }
+  .b-count { color: var(--muted); font-weight: 500; }
+  .tab { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 8px; font-size: 12.5px; }
+  .tab.active { background: #fff; box-shadow: 0 1px 4px rgba(36, 34, 60, 0.06); font-weight: 600; }
+  .fav {
+    width: 16px; height: 16px; border-radius: 4px; display: flex; align-items: center; justify-content: center;
+    font-size: 10px; font-weight: 700; flex-shrink: 0;
+  }
+  .tab-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .done-dot {
+    width: 15px; height: 15px; border-radius: 50%; background: var(--green-soft); color: var(--green);
+    display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800; flex-shrink: 0;
+  }
+  .warn-dot {
+    width: 15px; height: 15px; border-radius: 50%; background: #fef3e2; color: var(--amber);
+    display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800; flex-shrink: 0;
+  }
+
+  .rail-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 4px 2px; border-top: 1px solid #e6e5ef; color: var(--sub); font-size: 12px;
+  }
+  .foot-add { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+
+  /* Viewport */
+  .viewport-wrap {
+    flex: 1; min-width: 0; background: #fff; border-radius: 12px; border: 1px solid var(--line);
+    box-shadow: 0 4px 20px rgba(36, 34, 60, 0.05);
+    display: flex; flex-direction: column; overflow: hidden; position: relative;
+  }
+  .mini-bar {
+    height: 36px; padding: 0 14px; border-bottom: 1px solid #f0eff6; background: #fcfcfd;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .addr { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--sub); }
+  .addr-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+  .open-ext {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--sub);
+    padding: 3px 9px; border-radius: 6px; border: 1px solid var(--line); background: #fff;
+  }
+
+  /* Baidu Weather Search Result Page */
+  .page { flex: 1; background: #f8f9fc; position: relative; padding: 16px 36px; }
+  .b-search-hdr {
+    display: flex; align-items: center; gap: 14px; background: #fff; padding: 10px 16px;
+    border-radius: 12px; border: 1px solid #eceef4; margin-bottom: 18px;
+  }
+  .b-logo { font-weight: 800; color: #2932e1; font-size: 18px; }
+  .b-input {
+    width: 440px; padding: 7px 12px; border-radius: 8px; border: 1px solid #dfe1eb;
+    background: #fcfcfd; font-size: 13.5px;
+  }
+  .b-submit {
+    padding: 7px 16px; border-radius: 8px; background: #4e6ef2; color: #fff; font-weight: 600; font-size: 13px;
+  }
+
+  .weather-card {
+    width: 720px; border-radius: 14px; padding: 20px 24px; color: #fff;
+    background: linear-gradient(135deg, #27509b 0%, #4478ca 65%, #659be4 100%);
+    position: relative;
+    outline: 2.5px dashed var(--primary); outline-offset: 4px;
+    box-shadow: 0 10px 28px rgba(39, 80, 155, 0.18);
+  }
+  .extract-badge {
+    position: absolute; top: -13px; right: 16px;
+    background: var(--primary); color: #fff; font-size: 11px; font-weight: 600;
+    padding: 2px 10px; border-radius: 99px; box-shadow: 0 4px 12px rgba(114, 83, 236, 0.35);
+  }
+  .wc-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 14px; }
+  .wc-top h2 { font-size: 20px; font-weight: 700; }
+  .wc-top span { font-size: 12px; opacity: 0.88; }
+  .wc-main { display: flex; align-items: center; gap: 28px; margin-bottom: 16px; }
+  .wc-temp { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; }
+  .wc-meta { display: flex; gap: 18px; font-size: 13px; opacity: 0.94; }
+  .wc-strip {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
+    background: rgba(255,255,255,0.14); border-radius: 10px; padding: 10px 14px; font-size: 12px;
+  }
+
+  .other-results { margin-top: 20px; width: 720px; display: flex; flex-direction: column; gap: 10px; opacity: 0.6; }
+  .res-line { height: 13px; border-radius: 5px; background: #e3e5ef; }
+
+  /* Floating Lightweight Result Overlay + Single Bottom Input */
+  .dock {
+    position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%);
+    width: 680px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .result-float {
+    background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(14px);
+    border: 1px solid #dfdcf1; border-radius: 16px;
+    box-shadow: 0 18px 44px rgba(36, 34, 60, 0.16);
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 11px;
+  }
+  .rf-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .rf-status { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--green); }
+  .traj-inline {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 99px; background: #f5f4fb; color: var(--sub);
+    font-size: 11px; font-weight: 500;
+  }
+  .rf-tools { display: flex; align-items: center; gap: 6px; color: var(--sub); }
+  .ico-sm {
+    width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--line); background: #fff;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  .rf-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .stat-chip {
+    background: #f8f8fd; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px;
+  }
+  .stat-chip small { display: block; font-size: 11px; color: var(--muted); }
+  .stat-chip strong { font-size: 14px; font-weight: 700; color: var(--ink); }
+
+  .rf-advice { font-size: 12.5px; color: var(--ink); }
+  .rf-actions { display: flex; align-items: center; justify-content: space-between; padding-top: 4px; border-top: 1px solid #f0eff7; }
+  .sug-group { display: flex; gap: 8px; }
+  .sug-btn {
+    padding: 5px 11px; border-radius: 8px; border: 1px solid #dcd5ff; background: #faf8ff;
+    color: var(--primary); font-size: 12px; font-weight: 600;
+  }
+  .sug-btn.amber { border-color: #f0d7b5; background: #fffaf2; color: var(--amber); }
+  .src-note { font-size: 11px; color: var(--muted); }
+
+  .cmd-bar {
+    width: 100%; height: 52px; padding: 0 8px 0 10px;
+    background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(12px);
+    border: 1px solid #dedbf0; border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(36, 34, 60, 0.14);
+    display: flex; align-items: center; gap: 10px;
+  }
+  .ctx-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px;
+    border-radius: 9px; background: var(--primary-soft); color: var(--ink);
+    font-size: 12px; font-weight: 600; flex-shrink: 0;
+  }
+  .cmd-placeholder { flex: 1; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .send-circle {
+    width: 34px; height: 34px; border-radius: 10px; border: 0; background: var(--primary);
+    color: #fff; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail">
+    <div class="rail-top">
+      <div class="traffic"><span class="t-r"></span><span class="t-y"></span><span class="t-g"></span></div>
+      <div class="collapse-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+      </div>
+    </div>
+
+    <div class="tree">
+      <div class="b-group">
+        <div class="b-parent">
+          <span class="b-parent-left">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 9l6 6 6-6"/></svg>
+            Chrome <span class="b-count">(3)</span>
+          </span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+        </div>
+        <div class="tab active">
+          <span class="fav" style="background:#eef0ff;color:#2932e1;">度</span>
+          <span class="tab-title">今天天气怎么样 - 百度</span>
+          <span class="done-dot">✓</span>
+        </div>
+        <div class="tab">
+          <span class="fav" style="background:#f0f0f5;color:#24223c;">G</span>
+          <span class="tab-title">CodeLead · GitHub</span>
+        </div>
+        <div class="tab">
+          <span class="fav" style="background:#e8f8f5;color:#00a98f;">飞</span>
+          <span class="tab-title">Q4 产品规划</span>
+        </div>
+      </div>
+
+      <div class="b-group">
+        <div class="b-parent">
+          <span class="b-parent-left">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 9l6 6 6-6"/></svg>
+            Edge <span class="b-count">(2)</span>
+          </span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+        </div>
+        <div class="tab">
+          <span class="fav" style="background:#ebf4ff;color:#2577e3;">携</span>
+          <span class="tab-title">上海 → 东京机票</span>
+          <span class="warn-dot">!</span>
+        </div>
+        <div class="tab">
+          <span class="fav" style="background:#fff0f0;color:#e1251b;">京</span>
+          <span class="tab-title">京东商品搜索</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="rail-foot">
+      <div class="foot-add">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+        连接浏览器
+      </div>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </div>
+  </aside>
+
+  <main class="viewport-wrap">
+    <div class="mini-bar">
+      <div class="addr">
+        <span class="addr-dot"></span>
+        <span>Chrome · www.baidu.com/s?wd=今天天气怎么样</span>
+      </div>
+      <div class="open-ext">
+        在 Chrome 打开
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17L17 7M7 7h10v10"/></svg>
+      </div>
+    </div>
+
+    <div class="page">
+      <div class="b-search-hdr">
+        <span class="b-logo">百度</span>
+        <span class="b-input">今天天气怎么样</span>
+        <span class="b-submit">百度一下</span>
+      </div>
+
+      <div class="weather-card">
+        <span class="extract-badge">✓ 已从当前页提取核验</span>
+        <div class="wc-top">
+          <h2>上海 · 今日实时天气</h2>
+          <span>中国气象局更新 · 19:05</span>
+        </div>
+        <div class="wc-main">
+          <div class="wc-temp">17°C</div>
+          <div class="wc-meta">
+            <span>全天 14°C ~ 20°C</span>
+            <span>多云</span>
+            <span>降水概率 10%</span>
+            <span>空气优 · AQI 42</span>
+          </div>
+        </div>
+        <div class="wc-strip">
+          <span><strong>今日</strong> 14°~20° 多云</span>
+          <span><strong>周二</strong> 13°~18° 晴</span>
+          <span><strong>周三</strong> 12°~19° 晴转多云</span>
+          <span><strong>周四</strong> 11°~16° 小雨</span>
+        </div>
+      </div>
+
+      <div class="other-results">
+        <div class="res-line" style="width:48%;"></div>
+        <div class="res-line" style="width:76%;"></div>
+        <div class="res-line" style="width:62%;"></div>
+      </div>
+
+      <!-- Floating Result Card + Trajectory Pills + Single Command Bar -->
+      <div class="dock">
+        <div class="result-float">
+          <div class="rf-top">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span class="rf-status">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
+                已完成 · 4.1s
+              </span>
+              <span class="traj-inline">① 定位搜索框 → ② 输入关键词 → ③ 提取天气</span>
+            </div>
+            <div class="rf-tools">
+              <span class="ico-sm" title="复制摘要">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              </span>
+              <span class="ico-sm" title="历史记录">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              </span>
+              <span class="ico-sm" title="收起结果卡">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+              </span>
+            </div>
+          </div>
+
+          <div class="rf-stats">
+            <div class="stat-chip"><small>今日气温</small><strong>14°C ~ 20°C</strong></div>
+            <div class="stat-chip"><small>天气状况</small><strong>多云 · 体感舒适</strong></div>
+            <div class="stat-chip"><small>降水概率</small><strong>10%（无雨）</strong></div>
+            <div class="stat-chip"><small>空气质量</small><strong>优 · AQI 42</strong></div>
+          </div>
+
+          <div class="rf-advice">
+            <strong>建议：</strong>今日白天温和宜人，外出无需带伞，傍晚降温建议配一件薄外套。
+          </div>
+
+          <div class="rf-actions">
+            <div class="sug-group">
+              <span class="sug-btn" style="display:inline-flex;align-items:center;gap:5px;">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+                查周三天气（新开标签）
+              </span>
+              <span class="sug-btn amber">! 去 Edge 处理机票确认 →</span>
+            </div>
+            <span class="src-note">来自当前百度页</span>
+          </div>
+        </div>
+
+        <div class="cmd-bar">
+          <span class="ctx-chip">
+            <span class="fav" style="background:#fff;color:#2932e1;width:15px;height:15px;">度</span>
+            今天天气怎么样
+            <span style="color:var(--sub);margin-left:2px;">×</span>
+          </span>
+          <span class="cmd-placeholder">继续追问此页面，或点 × 清空以从零开始新任务…</span>
+          <button class="send-circle" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

@@ -7,15 +7,16 @@ Electron 主进程（可信宿主：src/electron/main.ts）
   ├─ Preload（preload.ts）+ Typed IPC（contract.ts / ipc-channels.ts / ipc-actions.ts）
   ├─ Workbench（src/workbench.ts）：全局单执行互斥、任务生命周期、停止/归档/删除协调
   ├─ Store（src/store.ts / agent-store.ts / workspace-store.ts）：SQLite schema v8
+  ├─ BrowserBridge 基础通信层（已落地单测，待接入主进程）：browser-bridge-contract.ts / loopback-ws.ts
   └─ PiHost / PiSession（src/pi-host.ts / pi-session.ts）
-       ├─ browser_exec ───→ BrowserWorker（worker-runtime.ts / worker-local.ts）→ workers/browser/
+       ├─ browser_exec（过渡期）───→ BrowserWorker（worker-runtime.ts / worker-local.ts）→ workers/browser/
        ├─ submit_plan
        ├─ request_user_input
        └─ load_skill
 
 React Renderer（不可信呈现边界：src/renderer/）
   ├─ AppShell（App.tsx / AppRail.tsx / AppTopbar.tsx / stores/shell.ts）
-  ├─ TaskSpacePage：单 Browser Agent 卡片、聚焦详情（Dockview）与 AgentEvidencePreview
+  ├─ TaskSpacePage（过渡期旧三栏布局，待模块 3 按 DESIGN.md v2 重构）
   ├─ TaskSpaceConversation / TaskDetailDialog / NewTaskDialog
   └─ UsagePage / SettingsDialog
 ```
@@ -49,3 +50,18 @@ React Renderer（不可信呈现边界：src/renderer/）
 
 - 当前 `browser_exec` 通过 `workers/browser/` 执行完整 Python，拥有当前操作系统用户权限，**不是系统级沙箱**；仅使用独立 Chromium Profile，且不向浏览器子进程转发模型供应商凭证。
 - 截图读取（`Workbench.readScreenshot`）必须校验已登记的 `finished` 事件、相对路径、`realpath` 目录边界、`<= 10 MiB` 体积与 PNG 文件头魔数。
+
+## 已确认的目标演进架构（模块 1–4，尚未全面接入）
+
+```text
+Electron 主进程（可信宿主）
+  ├─ PiHost / PiSession（保留模型目录、OAuth/API Key、思考等级与用量统计）
+  │    └─ 固定原子浏览器工具（list_tabs / open_tab / observe / click / fill / navigate）
+  │         └─ Playwright 驱动引擎（ariaSnapshot + 坐标轨迹 + 实时帧）
+  └─ BrowserBridgeServer（127.0.0.1 回环 WS + Origin 校验 + 配对码鉴权）
+       └─ 极薄 Chromium MV3 扩展（Chrome / Edge / Arc：标签父子树同步 + 单标签 chrome.debugger 转发）
+```
+
+- **信任与沙箱边界**：Renderer 生产模式保持 `connect-src 'none'`，仅通过 `window.goallead` 白名单 IPC 读取标签树或请求聚焦/打开 `http(s):` 链接，绝不直接暴露文件系统或原始 CDP。
+- **保护用户浏览器**：扩展与桥接在断开、停止、归档或退出应用时仅 `detach` 已附加的调试会话并关闭本机 WebSocket，严禁关闭用户日常浏览器进程或已有标签页。
+- **渐进替换**：模块 2–4 跑通新链路后整体替换过渡期旧三栏 UI 与 Python `workers/browser/`，严禁新旧能力长期并存。
