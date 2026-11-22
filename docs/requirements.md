@@ -1,383 +1,87 @@
-# 任务工作区：可接续需求基线
+# CodeLead 需求基线
 
-本文件按稳定 REQ ID 保存行为与验收条件，**不维护实现状态**。2026-11-11 的首版方向以 [REQ-029](#req-029) 为准：无项目、单一内置 Browser Agent、完整任务管理。REQ-001/002 的旧页面布局、REQ-006/008/009 的 Agent Definition/Manager/委派和 REQ-019 的旧库迁移已经退出当前产品；REQ-027/028 保留为未来方向；REQ-023 的单任务预览目标由 [REQ-030](#req-030) 接管。2026-11-17 起，REQ-030 正式记录日常 Chrome 的监督与人工恢复目标；完整目标能力仍待实施与受控验证，具体切片状态见 todo，不能把基础代码的存在写为当前支持。安全、权限、人工交互、截图、用量与可追溯要求继续有效。方向决定见 [ADR-0008](adr/0008-supervised-browser-workbench.md)，产品方向见 [PRODUCT](../PRODUCT.md)，协议见 [工作区规格](group-workspace-spec.md)，当前架构见 [architecture](architecture.md)，视觉见 [DESIGN](../DESIGN.md)。
+> 本文件仅记录当前已验证的基线需求，以及下一阶段经用户确认后实施的演进目标。
 
-## 接手与使用
+## 一、当前有效基线
 
-1. 先读[handoff](../tasks/handoff.md)确认最新授权/工作区，再从[todo](../tasks/todo.md)选择获授权的交付片；授权按最新用户指令及已确认范围判断。REQ-030 的正式化与实施分开授权：2026-11-17 在计划交付后，用户要求“继续下一步”并再次要求“继续”，授权首个 R30-F1 基础切片及必要聚焦测试、事实文档同步；不包含真实 Chrome/模型、真实任务库迁移或数据清理。2026-11-09 的旧开发授权不扩大当前范围。
-2. 按下面稳定ID读行为/验收条件，再查具体规格、源码与现有测试。R1–R8是交付片，不是需求编号；一个需求可跨片，一个片也可验证多个需求。
-3. 通过条件须有关联版本的真实证据。本文的“验收”是要求，不是已经通过的结论；进度只维护todo，运行历史只追加validation，缺陷状态只维护bugs。
-4. 新决定保留来源/替代关系和影响面。编号不改名、不重排、不复用；废弃保留原ID及替代ID。实现细节限值只在拥有的规格维护，避免两份冲突。
+1. **无项目单任务工作台**：用户直接以自然语言目标创建 `Task`，原子生成固定内置 `Browser Agent` 会话；支持重命名、搜索、状态筛选、归档（先停再归档）、取消归档（不自动恢复执行）和停止后确认删除。
+2. **身份、草稿与并发隔离**：严格隔离不同 Task 的对话、待办、草稿与截图归属；轮询或迟到响应不覆盖较新输入；全局同一时间只允许一个任务执行，首次执行前须确认本地权限披露。
+3. **人机协同与未知结果保护**：支持结构化人工问答（`request_user_input`）、方案确认（`submit_plan`）与暂停后介入；创建、发送或浏览器动作结果未知时禁止自动重放，须先核对状态或工作记录。
+4. **模型选择与用量账本**：新建任务可选模型与思考等级而不改写全局默认；SDK 用量按 `sessionId + entryId` 真实记录去重，任务删除后用量快照保留；模型失败按认证、额度、网络、中止分类并保留恢复入口。
+5. **安全与交互底线**：支持设置页多供应商 API Key / OAuth 认证、UUID nonce CSP、五档响应式布局与完整键盘/IME/焦点无障碍交互；静态截图须经归属与 PNG 魔数校验。
 
-## 来源与有效范围
+## 二、已确认能力地图（待按模块分步落地）
 
-- **历史决定（仅追溯）**：任务内群聊、Agent Definition、按需 Manager 和项目归属的原始设计可从[旧迁移方案](workspace-refactor.md)、ADR-0006 与旧验证记录追溯，不能作为当前布局或运行时依据。
-- **继承有效行为**：澄清/方案/暂停、设置认证、安全、草稿隔离、真实截图和用量可追溯；不因产品收敛而降低。
-- **既有实施契约**：REQ-029 的 v8 Task/Session 数据、固定 Browser Agent 工具、`Task → Session → Run` 身份、SDK entry 用量与静态 skill 目录继续有效。REQ-030 基础增量结构的当前实际版本由[数据字典](data-dictionary.md)唯一维护，执行片状态见 todo。
-- **演进目标**：REQ-030 拥有单任务日常 Chrome、只读实时画面与外部人工恢复的正式目标，替代 REQ-023 的对应单任务方向；REQ-027 的多实例和 REQ-028 的并发/多会话控制仍属未来。均不展示为已实现功能。
-- **2026-11-14～17 监督演进**：用户确认日常 Chrome/登录态、两入口、不唤起窗口、外部人工、关键截图；在四类推荐后回复“都按建议”，确认受控动作、两次恢复与累计预算、敏感抑制/本地保留和先单配置验证。2026-11-17 要求“按建议继续同步正式规格，细化状态原型方案”，据此新增 REQ-030，当时仅授权文档。后续计划交付后用户要求“继续下一步/继续”，授权首个 R30-F1 源码基础、合成数据聚焦验证及必要文档同步；真实数据迁移、清理及 Chrome/模型运行仍不在该范围。
-- **2026-11-03历史界面决定**：首页 B + 任务档案职责分工记录于[ADR-0004](adr/0004-direction-b-live-operations.md)，当时替代首页 A。新任务模型仍沿用[ADR-0002](adr/0002-per-task-model-selection.md)。
-- **2026-11-09 多 Agent 界面决定（历史）**：用户当时确认[ADR-0006](adr/0006-unified-task-space.md)与多 Agent 卡片方向；首版执行范围和用户模板部分已由 REQ-029/ADR-0008 取代，视觉容器与安全要求保留。
-- **2026-11-10 导航决定**：用户确认方案 B，以[ADR-0007](adr/0007-task-space-first-navigation.md)替代 ADR-0006 的“全部工作 → Task Space”导航部分。项目筛选和 Agent 管理入口随后由 ADR-0008 删除，任务搜索、状态筛选、历史、归档与切换继续保留。
-- **2026-11-11 首版收敛**：用户批准无项目、单一内置 Browser Agent 与完整任务管理，记录为 REQ-029/ADR-0008。开发任务均为假数据，直接使用新库，不迁移旧项目/模板任务。
-
-原始决定按各 ADR/旧方案追溯。需求归纳不等于用户逐字原话；已被替代条款保留编号但不再对当前 UI 施加布局要求。
-
-## 视觉验证依据
-
-当前视觉规范仅以 [DESIGN](../DESIGN.md) 与用户确认的任务空间视觉语言为准；受影响状态在 1500×960、1024×720、600×800、390×844、390×610 的真实 Electron 中验证。历史原型只解释视觉来源，不定义当前多 Agent、项目或实时浏览器能力。状态、消息、问答、截图与任务生命周期依据为本页 REQ-003～030；REQ-030 的状态方案尚无新的视觉或运行验收。
-
-## 需求索引
-
-| ID | 状态 | 可验收能力 |
+| Module id | 职责与交付边界 | 依赖（Depends on） |
 | --- | --- | --- |
-| [REQ-001](#req-001) | 历史 | 首页 B 活跃监视与全局入口 |
-| [REQ-002](#req-002) | 历史 | 独立任务卡片页面 |
-| [REQ-003](#req-003) | 当前 | Task 消息与 Session 归属 |
-| [REQ-004](#req-004) | 当前 | 草稿、焦点与异步连续性 |
-| [REQ-005](#req-005) | 当前 | 创建/发送结果与执行目标 |
-| [REQ-006](#req-006) | 历史 | 用户管理 Agent Definition 与快照 |
-| [REQ-007](#req-007) | 当前 | 任务上下文隔离 |
-| [REQ-008](#req-008) | 历史 | 通用默认执行与按需 Manager |
-| [REQ-009](#req-009) | 历史 | 受控委派与权限 |
-| [REQ-010](#req-010) | 历史 | 旧委派场景的并发与让槽 |
-| [REQ-011](#req-011) | 当前 | 人工请求与多轮澄清 |
-| [REQ-012](#req-012) | 当前 | 方案版本与明确确认 |
-| [REQ-013](#req-013) | 当前 | 真实暂停、取消、继续和退出 |
-| [REQ-014](#req-014) | 当前 | 真实静态截图与成果 |
-| [REQ-015](#req-015) | 当前 | 固定 skills 与显式工具 |
-| [REQ-016](#req-016) | 当前 | 真实 SDK 用量账本 |
-| [REQ-017](#req-017) | 当前 | 用量查询与来源 |
-| [REQ-018](#req-018) | 当前 | 安全删除与保留统计 |
-| [REQ-019](#req-019) | 历史 | v6 无损原位迁移 |
-| [REQ-020](#req-020) | 当前 | 设置、认证与 OAuth |
-| [REQ-021](#req-021) | 当前 | 当前设计与可操作性 |
-| [REQ-022](#req-022) | 当前 | 分层证据与人工验收 |
-| [REQ-023](#req-023) | 方向被接管 | 单任务预览由 REQ-030 接管，多会话仍属未来 |
-| [REQ-024](#req-024) | 当前 | 执行安全与范围披露 |
-| [REQ-025](#req-025) | 当前 | 本次任务模型与全局默认分离 |
-| [REQ-026](#req-026) | 当前 | 任务空间优先导航 |
-| [REQ-027](#req-027) | 未来 | 同 Task 多实例与 Browser 归属 |
-| [REQ-028](#req-028) | 未来 | 有界并发、多预览与人工控制 |
-| [REQ-029](#req-029) | 当前首版基线 | 可监督 Browser Agent 工作台与完整任务管理 |
-| [REQ-030](#req-030) | 正式目标、未实现 | 日常 Chrome 中的可监督执行与人工恢复 |
-
-<a id="req-001"></a>
-
-### REQ-001：首页 B 活跃监视与全局入口（历史，被 REQ-026 替代 UI 导航）
-
-- 来源/范围：2026-11-03用户最终选择首页B并确认职责边界，记录于ADR-0004；替代此前首页A及ADR-0003。
-- **历史页面行为（当前不适用）**：跨项目首页提供项目筛选，只呈现人工待办、运行中和未解决异常；另一任务执行时可编辑新任务草稿，空闲后由用户主动提交，宿主拒绝并发启动。监视卡展示Task及当前参与Session的真实状态、动作与事件时间。任务页保留全部Task及历史成果，不复制Session监视细节。任务完成或不再活跃后从首页消失，首页空态不以历史卡片填充。
-- 通过条件：两档支持窗口检查待办/异常、运行卡、筛选和跳转；同一活跃任务在首页与任务页呈现不同信息层级，查看来源不触发执行，失败不冒充无数据。
-- 关联：历史 R5/ADR-0004；当前导航改由 REQ-026 与工作区规格管理。
-
-<a id="req-002"></a>
-
-### REQ-002：独立任务卡片页面（历史，被 REQ-026 替代 UI 导航）
-
-- 来源/范围：明确决定：用户保留任务卡片独立页面，任务成为工作承载体。
-- **历史页面行为（当前不适用）**：一项任务一张卡；继续、重试、取消和重连不换任务；详情以参与Session、当前状态/成果/进展、人工待办三区组织，完整群聊和工作记录按需切换。**仍然有效的任务身份保持、审批与结果追溯要求见 REQ-003～005/026。**
-- 通过条件：从列表打开/关闭/返回同一任务，身份与可用状态不变；小窗口必要操作可达，关闭详情不取消执行。
-- 关联：历史 R2/R5；当前任务详情行为由 REQ-026、REQ-003～005、REQ-011～014 接管。
-
-<a id="req-003"></a>
-
-### REQ-003：每个任务的消息与 Session 归属
-
-- 来源/范围：任务对话属于 Task，不与全局或其他 Task 混用。
-- 必须行为：普通消息发送到该 Task 的唯一 Browser Agent Session；若传入 `sessionId`，必须是该 Task 的参与者。消息、事件、审批和截图均显示真实来源，详细工具事件进入工作记录。
-- 通过条件：至少两个 Task 验证定向不广播、Session 不串用，跨 Task/过期/未知身份被宿主拒绝，消息与浏览器证据显示真实来源。
-- 关联：REQ-029；细则入口：[任务工作区规格](group-workspace-spec.md)。
-
-<a id="req-004"></a>
-
-### REQ-004：草稿、焦点与异步连续性
-
-- 来源/范围：继承有效行为：原群聊/动态问答的输入保护随新任务身份迁移。
-- 必须行为：新建、各任务/目标/请求草稿隔离；轮询不清空输入、不抢焦点/滚动，旧响应不覆盖新对象或新输入。
-- 通过条件：实际输入并切换/重开、制造失败和迟到结果；原输入及选区/焦点合理保留，无删除后陈旧身份复用。
-- 关联：R2、R5；细则入口：DESIGN 视觉层级与输入；工作区规格 页面与消息。
-
-<a id="req-005"></a>
-
-### REQ-005：创建/发送结果与执行目标
-
-- 来源/范围：继承有效契约并按新身份扩展；未知结果不能从超时推定失败。
-- 必须行为：创建前明确网页目标；宿主校验身份关系，Task 与唯一 Browser Agent Session 原子创建；未知返回不自动重建或重放。
-- 通过条件：分别注入宿主已提交但返回丢失、未提交即失败；核对实际记录和调用次数、保留输入，刷新/重开不重复任务或turn。
-- 关联：R1、R2；细则入口：整体方案 领域与数据迁移；工作区规格 页面与消息。
-
-<a id="req-006"></a>
-
-### REQ-006：可复用 Agent 配置与快照（历史，由 REQ-029 取代首版范围）
-
-- 来源/范围：旧版允许用户维护 Agent Definition 和领域角色。
-- **历史行为（当前不适用）**：Agent Definition 管理职责、模型、工具和 skills，Task Participant 保存加入时快照；停用后禁止新 Turn，历史不删除。
-- 当前处置：任务结构无 `agent_definitions`；Browser Agent 在代码中固定，创建时参与者快照只用于历史和用量解释。未来若恢复用户模板，须新增需求、迁移和权限设计。
-- 关联：REQ-029；历史证据从 Git 与 [validation](validation.md) 追溯。
-
-<a id="req-007"></a>
-
-### REQ-007：任务上下文隔离
-
-- 来源/范围：明确决定及继承隔离约束：复用配置不等于复用任务历史。
-- 必须行为：同任务继续原参与会话；不同任务使用独立模型上下文/运行身份，长期知识需显式管理。
-- 通过条件：两任务复用同配置且分别输入不同内容，核对真实session/JSONL及上下文不混；同任务重开延续原会话。
-- 关联：R1、R2；细则入口：工作区规格 任务/配置与协作。
-
-<a id="req-008"></a>
-
-### REQ-008：通用默认执行与按需 Manager（历史，首版不实现）
-
-- 来源/范围：旧版把通用 Agent 与按需 Manager 作为协作方向。
-- **历史行为（当前不适用）**：简单任务由通用 Agent 执行，独立职责或上下文隔离时按需引入 Manager/领域参与者。
-- 当前处置：首版没有 Manager 或领域 Agent。用户创建任务后始终由固定 Browser Agent 执行；未来恢复多角色前须用真实用例证明收益。
-- 关联：REQ-029；历史证据从 Git 与 [validation](validation.md) 追溯。
-
-<a id="req-009"></a>
-
-### REQ-009：受控委派与权限（历史，首版不实现）
-
-- 来源/范围：旧版曾实现受控 `request_agent` 委派。
-- **历史行为（当前不适用）**：只能选择宿主提供的当前任务配置，循环、深度、次数与跨 Task 均受门禁。
-- 当前处置：Browser Agent 工具集合固定且不包含委派。旧 `coordination-tools`、委派运行时和 fixture 已从当前工作区删除。
-- 关联：REQ-029；未来多 Agent 只能按 REQ-027/028 重新设计。
-
-<a id="req-010"></a>
-
-### REQ-010：委派场景的执行并发与让槽（历史）
-
-- 来源/范围：旧版父/子委派下的全局执行门禁与让槽。
-- **历史行为（当前不适用）**：父 Agent 等待子 Agent 时释放推理计时，恢复时重新取得执行资格。
-- 当前处置：首版仍保持全局一个实际执行 Task，但不存在父子委派；暂停、取消和忙碌门禁由 REQ-013/029 定义。
-- 关联：REQ-013、REQ-029。
-
-<a id="req-011"></a>
-
-### REQ-011：人工请求与多轮澄清
-
-- 来源/范围：继承已授权能力：动态问答、部分回答、持续澄清及严格请求身份继续有效。
-- 必须行为：请求绑定task/session/RequestId，可多个并存；普通问答允许至少一项有效回答；按最新信息持续澄清，保留已答上下文，真实执行时同窗接续。
-- 通过条件：覆盖混合问答、部分/全空/非法/重复/过期响应、重启多行恢复、关窗重开和下一轮；普通答案/推荐项不作授权。题数/字数与呈现详见规格，避免第二份限值。
-- 关联：R2、R5；细则入口：工作区规格 人工请求/动态问答与持续澄清；DESIGN 问答。
-
-<a id="req-012"></a>
-
-### REQ-012：方案版本与明确确认
-
-- 来源/范围：继承有效决定：简单明确可执行，用户要求或复杂/风险/缺口先方案。
-- 必须行为：方案持久化PlanId/revision及变化原因；可逆小调整记录继续，目标/范围/风险/关键做法或新敏感动作先确认，旧确认不放行新版本。
-- 通过条件：覆盖确认/拒绝/修改、过期版本与普通消息绕过；需要方案而未确认时无执行副作用。
-- 关联：R2、R5；细则入口：工作区规格 方案/暂停与状态。
-
-<a id="req-013"></a>
-
-### REQ-013：真实暂停、取消、继续和退出
-
-适用分界：下列进程语义描述既有首版；REQ-030 日常 Chrome 模式以全部本应用自动输入收敛证明停止，退出仅释放自有资源。详见[停止契约](task-execution-spec.md#停止过程与证据)，不退出用户 Chrome。
-
-- 来源/范围：继承执行生命周期，适用于单 Browser Agent Session。
-- 必须行为：实际停止后才接受暂停介入；取消/退出等待当前 Browser Worker 停止；崩溃恢复不自动续跑；迟到事件不能进入后续 Run。
-- 通过条件：实际进程验证停止/退出/重复关闭/崩溃与迟到恢复，核对本次 PID 和状态；关闭详情不等于取消，不能宣称撤销已发生动作。
-- 关联：R4、R5、R8；细则入口：工作区规格 方案/暂停与状态；worker/Pi规格。
-
-<a id="req-014"></a>
-
-### REQ-014：真实静态截图与成果
-
-适用分界：下列 finished PNG 为既有读取契约；REQ-030 新模式增加只读瞬态预览和四类关键截图，来源/归属/有界拒绝继续有效，新登记与清理按[监督规格](task-supervision-spec.md)。
-
-- 来源/范围：继承截图安全契约：本轮交付静态证据，不能伪装实时。
-- 必须行为：只读取真实登记 finished 事件对应 PNG，显示时间/来源；Task/session/run/event/引用归属完整，有界读取，失败不阻断人工操作。
-- 通过条件：真实合成网页贯通worker→持久化→IPC→任务页；拒绝未登记/跨任务/路径逃逸/非PNG/超限，空/缓存/失败清楚。具体限值归工作区规格。
-- 关联：R5、R8；细则入口：工作区规格 静态截图/成果与删除。
-
-<a id="req-015"></a>
-
-### REQ-015：固定 skills 与显式工具
-
-适用分界：固定 skill ID、拒绝路径/在线安装和不扩权继续有效。REQ-030 模式的装配验收改按[受控工具组合](task-execution-spec.md#工具组合与已确认权限方向)验证实际受控集合及无任意 Python 旁路；以下完整 Python 披露继续准确描述旧路径，不能以文档替代真实收权证据。
-
-- 来源/范围：首版使用宿主管理的有限静态目录，不是技能市场。
-- 必须行为：Browser Agent 只可加载固定绑定的 skill ID；未知或未绑定 ID 被拒绝，不接收模型路径，不在线安装；skill 文本不扩大工具/文件/进程权限。
-- 通过条件：实际装配验证固定工具集合、`load_skill` ID 边界和拒绝 repository/delegate/直接文件 API；同时保留对 `browser_exec` 完整 Python 权限的明确披露。
-- 关联：REQ-029；细则入口：[任务工作区规格](group-workspace-spec.md)。
-
-<a id="req-016"></a>
-
-### REQ-016：真实 SDK 用量账本
-
-- 来源/范围：明确决定：用量看板；真实entry采集、去重与错误结算为当前实现契约。
-- 必须行为：从持久化assistant entry按sessionId+entryId唯一记录，失败/取消也结算，恢复幂等补齐；不将累计sessionStats反复相加或用上一leafId归因。
-- 通过条件：用真实JSONL/SDK entry覆盖通知时序、重复、取消、finally/重启补录与文本截断；逐项比对记录和四类tokens，不用固定演示值。
-- 关联：R3、R6、R8；细则入口：整体方案 Skills与用量；工作区规格 用量。
-
-<a id="req-017"></a>
-
-### REQ-017：用量查询与来源
-
-- 来源/范围：明确决定：日期、Task、Browser Agent、供应商和模型可追溯；缺失和费用含义属数据契约。
-- 必须行为：过滤校验归属，汇总与明细一致，输入/输出/缓存读/写分列；本地日期边界处理适用夏令时；缺失不当零，费用不称账单。
-- 通过条件：真实存储及两档UI验证所有筛选、边界日期、空/失败和来源跳转；未采集明确显示，不能由账单对齐推定未测项。
-- 关联：数据字典与任务工作区规格。
-
-<a id="req-018"></a>
-
-### REQ-018：安全删除与保留统计
-
-适用分界：REQ-030 不要求用户 Chrome/页面退出；新模式先确认本应用自动输入停止并撤销证据生产，再按[监督文件协议](task-supervision-spec.md)分阶段清理所属截图，保留可查失败墓碑，不能先删 manifest 后丢失残留归属。以下为首版业务记录删除契约。
-
-- 来源/范围：继承单任务删除并按任务参与链扩展。
-- 必须行为：确认全部进程已退出后事务删除目标业务记录；保留其他 Task、独立配置/认证与已发生用量，清理草稿身份和失效链接。
-- 通过条件：覆盖活动/退出未确认拒绝、确认取消/成功/失败、迟到响应、邻近焦点；原始记录核对其他任务与统计保留。
-- 关联：R1、R5、R6；细则入口：工作区规格 静态截图/成果与删除。
-
-<a id="req-019"></a>
-
-### REQ-019：v6 无损原位迁移（历史，首版不做旧任务迁移）
-
-- 来源/范围：旧版 v5→v6 的原位迁移义务。
-- **历史行为（当前不适用）**：保持旧 Task/Agent/JSONL/路径身份并支持事务、幂等与回滚。
-- 当前处置：用户确认目前没有旧任务且数据都是假数据。schema v8 全新建库，非空旧库拒绝并保留原文件；不自动删除、迁移或覆盖。
-- 关联：REQ-029；兼容历史仍可从旧方案与 validation 追溯。
-
-<a id="req-020"></a>
-
-### REQ-020：既有设置、认证与 OAuth
-
-- 来源/范围：继承有效独立功能：重构不改变供应商认证含义；中文无Logo回调页另有授权。
-- 必须行为：设置/模型/认证入口保留；取消认证后立即进入取消中状态并拒绝继续提交凭证，等待 Worker 结束后才报告取消结果与已保存凭证的实际状态；收到OAuth回调不等于凭证交换保存成功；适配安装器核对版本与上游完整性，不盲目覆盖未知修改。
-- 通过条件：相关设置/键盘/错误回归保留；验证取消中无法再次提交 API Key、迟到 Worker 输入不会重现，以及退出后依据真实结果确定凭证状态；适配成功/错误页与保护路径独立验证。真实账号、Windows、辅助技术未测不推定通过。
-- 关联：R5、R7、R8；细则入口：DESIGN 浏览器授权回调页；既有Bug与validation。
-
-<a id="req-021"></a>
-
-### REQ-021：当前设计与可操作性
-
-- 来源/范围：明确选择与继承要求：具体视觉和交互由DESIGN维护。
-- 必须行为：原生组件与语义token、稳定焦点/键盘、状态配文字、输入自动增高无手柄有界滚动；完整页面在1500×960与1024×720可操作。
-- 通过条件：实际Electron查看完整页面和长文/空/载入/错误/禁用、弹窗/键盘/IME/焦点状态；不把静态截图或普通网页等同运行检查。
-- 关联：R5、R6、R8；细则入口：DESIGN；通用前端/交互规范负责方法。
-
-<a id="req-022"></a>
-
-### REQ-022：分层证据与人工验收
-
-- 来源/范围：用户已有明确要求：关键架构/核心范围参与决定，人工验收不以Agent自述代替。
-- 必须行为：代码、自动检查、独立审阅、人工结果分别记录；按明确版本和范围交付具体操作、预期、限制。选择首页A不是实现验收。
-- 通过条件：R8具备可重现跨层轨迹及独立审阅；用户未反馈仍待验收。已知失败保留编号，旧执行链通过不扩大为新工作区通过。
-- 关联：R7、R8；细则入口：human-acceptance；testing；validation。
-
-<a id="req-023"></a>
-
-### REQ-023：后续同一 Chromium 只读实时预览
-
-演进关系：以下保留原方向来源；单任务日常 Chrome 的只读预览现在由 REQ-030 及[监督规格](task-supervision-spec.md)拥有。REQ-028 多会话方向仍属未来；不因本次正式化声明实时画面已接入。
-
-- 来源/范围：原Task12–15 已批准同一 Chromium 只读预览，原**全应用单订阅**属于旧范围；新版多会话同时观察的目标见 REQ-028，须单独协议/资源设计。
-- 必须行为：从执行中的同一Chromium取瞬态有界帧，严格任务/session/订阅身份；当前片的单订阅验证只能覆盖旧版本，不足以验收新版多 Browser Grid。切换/隐藏/关闭停流，无renderer输入/任意CDP能力。
-- 通过条件：原单会话只读预览须单独验证 Frame 来源、订阅生命周期和资源清理；它本身**不能**验收新版多个 Browser Session 同时预览，后者按 REQ-028；静态 PNG/录像/另开网页均不能替代。
-- 关联：Task12–15（依赖R1、R2、R5）；细则入口：工作区规格 只读实时预览；todo原Task迁移。
-
-<a id="req-024"></a>
-
-### REQ-024：执行安全与范围披露
-
-适用分界：以下完整 Python、独立 Profile/不接日常 Chrome 为既有首版路径；REQ-030 目标改为明确授权的日常 Chrome 与宿主受控动作。首次披露、身份拒绝、凭证隔离和默认合成验证继续有效；不能以新文案宣称旧 Python 已隔离或删除真实运行授权要求。
-
-- 来源/范围：继承有效安全边界：完整Python不是沙箱；新增Agent/skills不增加执行权限。
-- 必须行为：首次明确披露并确认前不创建/执行首任务；独立Profile、固定进程参数/最小环境、不转发供应商凭证、不连接真实Chrome。额外账户/网络/文件权限另行设计授权。
-- 通过条件：覆盖未确认拒绝、受信IPC、路径/工具/环境边界和本次资源清理；默认合成验证不触及真实账号/敏感数据。不得把进程隔离描述为系统级沙箱。
-- 关联：R2、R3、R4、R8；细则入口：PRODUCT安全边界；工作区及worker/Pi规格。
-
-<a id="req-025"></a>
-
-### REQ-025：本次任务模型与全局默认分离
-
-- 来源/范围：2026-11-03 用户确认新任务保留模型选择，但只影响本次任务，记录于 [ADR-0002](adr/0002-per-task-model-selection.md)。
-- 必须行为：创建弹层初始化本次模型及 Thinking，可改为当前可用模型；创建时显式传给宿主并写入 Browser Agent Session 与 Participant 快照，不调用全局默认保存接口。未传模型时按全局默认解析，既有 Task 快照不变。
-- 通过条件：选择不同于全局默认的模型创建 Task，实际 Browser Agent Session 使用本次选择，全局默认及既有 Task 保持原值；严格 IPC 拒绝非法模型字段，焦点和渲染回归覆盖。
-- 关联：REQ-029；入口为 Electron `createTask`、Workbench 与 Workspace Store。
-
-
-<a id="req-026"></a>
-
-### REQ-026：任务空间优先导航与单 Browser Agent 卡片空间
-
-- 来源/范围：2026-11-09 确认统一任务空间视觉；2026-11-10 确认任务空间优先导航；2026-11-11 由 ADR-0008 将首版卡片范围收敛为单 Browser Agent。依据见 [ADR-0008](adr/0008-supervised-browser-workbench.md) 与 [ADR-0007](adr/0007-task-space-first-navigation.md)。
-- 必须行为：左侧导航直接提供新建任务、任务搜索、状态筛选、当前/活跃/历史 Task、已归档入口和次级用量/设置；没有项目筛选或 Agent 管理。点击 Task 直接切换 Task Space。启动恢复顺序为当前有效 Task → 上次有效 Task → 最近更新 Task → 空状态。每个 Task 显示一张 Browser Agent 卡片；任务 Composer、待办、成果及完整历史可达。
-- 边界行为：新建任务成功后直接选中新 Task；Task 被删除或不可访问时回退到其他有效 Task 或空状态；恢复、查看、筛选、排序与切换只改变导航/布局，不得自动启动、恢复或重试 Agent，也不得绕过首次执行确认或人工审批。
-- 通过条件：多 Task 覆盖运行、等待、完成、已归档、长标题、空状态和删除场景；导航恢复不产生 create/send/pause/intervene 调用；1500×960、1024×720、600×800、390×844、390×610 的抽屉/对话层无整页横向溢出，键盘、Escape、焦点恢复和草稿不回归。
-
-<a id="req-027"></a>
-
-### REQ-027：同任务多 Agent 实例与 Browser Session 归属（未来，不在首版）
-
-- 来源/范围：用户曾提出一个任务可有多个 Browser Agent；首版因主路线尚未跑通而暂缓，ADR-0008 取代当前范围。
-- 必须行为（未来）：若恢复该方向，须明确区分 Task、Agent 参与者/Session、Pi Session 与 Browser Session，所有消息、工具、截图和审批继续按 `taskId + sessionId` 严格归属；任何模板概念需另立需求。
-- 通过条件（未来）：两个实例/两个 Browser Session 同时存在且不共享未授权 Profile；拒绝跨 Task 事件和命令；任务、Session、用量、历史与截图不丢；失败迁移不部分提交。当前不得把单卡容器或页面按钮当作通过。
-- 当前状态：不实现，不是首版通过条件。
-
-<a id="req-028"></a>
-
-### REQ-028：有界并发、多会话预览与安全人工控制（未来，不在首版）
-
-- 来源/范围：未来多 Browser Agent 控制工作台方向；首版不实现。
-- 必须行为：基于资源限额的任务与 Agent 调度、Session Owner/Lease；多个独立 Browser Session 的可靠事件与可丢帧预览分别传输；暂停、人工接管、恢复前刷新观察且严格校验控制权；旧请求/取消/审批/敏感操作不能越权。
-- 通过条件（未来）：两个真实 Chromium 不串 Cookie/截图/工具执行；其中一个崩溃、取消、断流不影响其他；预览限制帧率并可停订阅；人工接管无双写入，不可回滚的副作用需人工核验。**当前未完成，不得以 UI 演示代替。**
-- 当前状态：不实现，不是首版通过条件。
-
-<a id="req-029"></a>
-
-### REQ-029：可监督 Browser Agent 工作台与完整任务管理
-
-演进关系：本条保存 2026-11-11 首版批准与既有实现基线。REQ-030 仅替代新模式的浏览器接入、工具权限、预览/人工恢复及相关停止/预算/资源规则；单 Agent、身份、导航、人工授权、草稿、用量与配置保留继续有效。“开发假数据可重建”只限原批准阶段，不授权当前删库或删证据。
-
-- 来源/范围：2026-11-11 用户批准 [Browser Agent 首版规格](browser-task-first-spec.md) 与 [ADR-0008](adr/0008-supervised-browser-workbench.md)。用户明确当前不需要项目、Agent 模板、领域 Agent 或 Manager，首版先跑通 Browser Agent 主线；现有任务均为开发假数据，可重建任务库，但模型、Thinking、供应商和认证配置必须保留。
-- 产品主路线：`创建任务 → Browser Agent 执行 → 用户监督与介入 → 完成或继续 → 归档/取消归档/删除`。
-- 身份行为：每个 Task 原子创建一个固定内置 Browser Agent Session 与 Participant 快照。`createTask` 只接收标题和可选模型，不接受项目、目录、Definition、路径或 tool allowlist。Task、Session 与 Run 身份继续分离，未来扩展不重建 Task 模型。
-- 权限行为：Browser Agent 工具固定为 `browser_exec`、`submit_plan`、`request_user_input`、`load_skill`；不得装配 repository、shell 专用工具、直接文件 API 或自动委派。`browser_exec` 运行完整 Python，拥有当前 OS 用户权限，不是沙箱。每次 Browser 执行由宿主生成 Execution ID，并绑定当前 Session 的 `AgentOpen.cwd` 和 Browser Worker。
-- 导航行为：应用直接进入有效 Task Space；左侧支持新建、搜索、状态筛选、当前/活跃/历史/已归档 Task。无项目选择、项目筛选、Agent 管理或模板页面。查看、筛选、切换与恢复不自动执行。
-- 生命周期行为：任务支持重命名、归档、取消归档和确认删除。活动 Task 或有待办时，归档先取消执行与待办并等待进程停止，成功后才写 `archivedAt`；停止失败保持未归档。取消归档不自动执行或重放审批。活动 Task 删除同样先停止并确认，失败时保留记录；已发生用量快照保留。
-- 数据行为：schema v8 只包含当前 Task/Session/Event/Usage 表，无 `projects`、`agent_definitions`、`project_id`、旧 Manager/委派表。非空旧库安全拒绝；开发库可手动重建。`data/pi/settings.json`、`data/pi/auth.json`、供应商和认证状态不在删除路径。
-- 通过条件：零任务可无项目创建并发送；取消首次授权无写入；新 Task 只有一个 Browser Agent；跨 Task/session/截图/审批身份被拒绝；未知创建/发送结果不重放；暂停、审批、取消、截图、用量不回归；空闲直接归档；活动归档与删除先停止；取消归档不执行；任务库重建后设置和认证仍可用；类型、构建、UI、Node/Electron/Chromium、真实 Electron 和 Browser 验收按实际覆盖记录。
-- 当前边界：项目/任务分组、用户管理 Agent、多 Agent、Manager/委派、Computer Use、实时浏览器预览和人工接管均不在首版。未来加入分组或工作区时，优先增加不参与现有身份校验的可选关联。
-
-<a id="req-030"></a>
-
-### REQ-030：日常 Chrome 中的可监督执行与人工恢复（正式目标，未实现）
-
-- 来源：2026-11-14～17 用户围绕 Agent 无法工作、缺少现场和行动记录确认演进方向，并要求同步正式规格、细化状态原型方案。工作 ID：`CHG-20261114-browser-supervision-plan`。本条记录已确认目标；技术路径、支持矩阵和工程参数仍须实证，文档正式化不构成实施或运行授权。
-- 范围：保持单 Task、单 Browser Agent、现有全局执行互斥，先 Chrome。支持用户明确交付已有标签页，以及只输入目标后由 Agent 创建后台任务页从零工作。复用已授权日常 Chrome 与登录态；清单展示权不授予其他标签正文或控制权，共享账户环境不承诺 Cookie 隔离。
-- 后台与生命周期：用户手动运行并授权 Chrome；应用和 Agent 在任务开始、执行、停止、暂停、重连、恢复全过程不得启动、弹出或激活 Chrome。未连接、授权失效或断连保留任务，连接恢复不自动继续。完成、停止、取消、归档、删除和应用退出均保留用户 Chrome 及页面；不关闭页面制造停止证据。未知建页先核对原请求，不重建或按 URL 猜绑。
-- 执行：Agent 负责规划、观察、行动、验证与有限纠错；日常 Chrome 模式只允许宿主受控动作，任意 Python、CDP、JS、shell 或子进程不能绕过门禁。宿主绑定身份，在实际发送前核对授权、观察、代次、预算及生命周期；去重不承诺第三方业务 exactly-once。派发、工具结果、业务核验、人工陈述与停止事实分别记录。
-- 监督：应用内实时画面只读，与执行观察、业务结果及停止状态分开；连续帧和录像不持久化。行动记录展示真实意图/依据（缺失则说明）、派发、结果、核验与有界错误。只保存完成核验、人工阻塞、继续后新基线、重要提交核对四类关键截图；已识别敏感输入阶段在采集前抑制。截图本地随任务保留，归档保留，删除仅清理可证所属文件；失败残留和清理收据可查。
-- 人工恢复：先撤权并收敛全部本应用自动输入；没有证据保持停止未确认，不能安全交接或新派发。停止确认不解决业务未知，旧 Run 未知与新动作未知独立有效。外部 Chrome 人工交接在模型静默且停止确认后结束原自动 Run；用户明确继续在原 Task/Session 新建关联 Run，恢复应用、待办消费、Run/预算占用与事件同事务。资格不足不消费待办或创建可执行 Run；先新观察再重新规划，不重放旧动作或覆盖人工修改。SDK 问答/方案等待沿既有机制，仍受同一预算和最终门禁约束。
-- 预算：模型与浏览器共用 Task 累计活动预算；真正静默的连接/人工等待暂停计量，普通继续、换 Run、重连不补满。同一步首次尝试之外最多自动恢复两次，持久失败链不因改名或追加清空。额度仅用户明确追加，追加不自动继续、不解除停止/未知、不延长旧调用。数值、计量和许可协议唯一由执行规格维护。
-- 数据：新账本/控制/预算/恢复/交接/证据/清理按依赖逐片增量实施，实际结构与剩余目标以[数据字典](data-dictionary.md)的基础映射和完整目标区分；基础结构不代表已装配受控运行时。additive 迁移须保留现有身份、数据、文件与独立配置；无法重建的历史保持 unknown，只允许明确的一次前瞻基线。旧开发假数据说明不授权本轮删库、清证据或重建。
-- 验收：四能力全部适用 CA/TE/TS/HR 条款及六关口 62 组必测变体；真实宿主/SQLite、SDK 准入、消费者到期、Chrome 后台/停止、Electron 呈现和休眠证据分别取得。技术顺序为接入与安全停止 → 从零闭环 → 已有页交付 → 完整人工恢复；关口先 V-01/V-03，再 V-02/V-04～06，同一候选快照的机制证据齐备后再安排明确范围的模型闭环。状态方案 SP-01～16 是合成设计，不能代替上述证据、支持声明或用户验收。
-- 唯一所有者：[Chrome 接入](chrome-access-spec.md)、[任务执行](task-execution-spec.md)、[任务监督](task-supervision-spec.md)、[人工恢复](human-resume-spec.md)；字段/保留关系见[数据字典目标契约](data-dictionary.md#req-030-目标持久化契约尚未迁移)，验证方法见[六关口方案](browser-supervision-validation-plan.md)，呈现见[状态原型方案](design/browser-supervision-states.md)和 [DESIGN](../DESIGN.md)。
-- 替代范围：新模式替代 REQ-014 的仅 finished PNG 展示范围、REQ-015 的旧工具装配验收、REQ-023 的单任务预览方向、REQ-024 的独立 Profile/不接日常 Chrome 以及 REQ-029 的对应工具/首版外范围。REQ-013/018 的停止/删除语义在新模式沿正式模块收敛，不把用户 Chrome 当自有进程退出。固定 skill ID、拒绝模型路径/在线安装、skill 不扩权、旧 Python 路径准确披露及其余有效身份/草稿/授权/用量/生命周期义务全部保留。多 Agent、多品牌、并发、远程浏览器和 Computer Use 不纳入本条。
-
-## 协作设计参考
-
-用户指定的 [Anthropic 文章：何时将子 Agent 合入主循环](https://claude.com/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop) 仍可解释首版为什么不拆 Manager 或领域 Agent：共享上下文且紧密串联的网页任务先留在单一主循环，通过按需 skill 提供知识；只有在真实独立职责、隔离价值或安全边界得到证明后，才考虑子 Agent。文章不自动授权多 Agent、并发、权限变化或模板管理。
-
-## 被替代的旧决定与仍有效部分
-
-| 旧决定/表述 | 当前处置 |
-| --- | --- |
-| 全局混合群聊与独立任务卡片并列、详情不承载聊天 | REQ-026/029 接管；输入保护、工作证据与人工交互保留 |
-| TaskId 永久等于 AgentId | REQ-007/029 保持 Task、Session、Run 分离 |
-| 项目作为任务基础、Agent Definition 可跨任务复用 | 由 REQ-029/ADR-0008 取代；当前 schema 无项目与模板表 |
-| Manager、领域 Agent 与自动委派属于首版 | 由 REQ-029/ADR-0008 取代；REQ-008/009 保留为历史 |
-| 早期选择优先/开放题必须说明无法枚举 | REQ-011及当前问答规格替代；动态问题、部分回答、持续澄清有效 |
-| 首片规格不做 UI/IPC/数据库，Ask first 扩大范围 | 只约束原首片；当前任务安全与生命周期按 REQ-029，不重复申请既有授权 |
-| 旧 v6 无损迁移与旧任务兼容 | 用户确认当前无旧任务；首版全新 schema v8，旧库拒绝并保留原文件 |
-| 只读实时预览与多 Agent 是首版 | 首版未实现；单任务日常 Chrome 预览/外部人工恢复由 REQ-030 拥有目标，多 Agent/并发仍按 REQ-027/028 暂缓 |
-| 任务始终使用独立 Profile/完整 Python；安全停止等同 CLI 或进程退出 | 旧路径仍准确披露；REQ-030 新模式改为受控动作与全部本应用输入收敛，保留用户 Chrome/页面 |
-| 开发假数据可重建意味着后续任意删库 | 仅原首版历史授权；REQ-030 目标 additive 迁移，当前不授权迁移、删除或资源清理 |
-
-## 变更和待决定事项
-
-2026-11-11 的首版收敛由用户明确批准，并记录于 REQ-029/ADR-0008。ADR-0008 取代 ADR-0006 中的项目、用户 Agent Definition 和首版多 Agent 条款，同时保留 Task Space 视觉容器、真实状态、人工审批和安全要求。2026-11-17 的 REQ-030 已正式记录单任务日常 Chrome 监督与外部人工恢复目标，未实现/未运行；状态原型方案也不代表新视觉认可。未来恢复项目分组、模板、多 Agent 或并发时，按[文档治理 D-003](standards/documentation.md#d-003-需求记录与变更)新增来源、迁移、权限、验收与证据，不能从旧原型或预留容器推定已授权。
+| `browser-bridge` | 极薄 Chromium MV3 扩展（~100–150 行）+ Electron 主进程本机回环桥接：实时同步 Chrome / Edge / Arc 的「浏览器 → 标签页」父子树，支持新开页/聚焦与单标签 `chrome.debugger` 通道转发（退出或断连绝不关闭用户浏览器或标签）；同时写入最小迭代护栏并清理 `createRepositoryTools` / `src/repository.ts` 死代码 | `—` |
+| `playwright-driver` | 复用现成 `Playwright` 挂接 `browser-bridge` 的单标签调试通道，向 `Pi Agent` 注册精简原子浏览器工具（`list_tabs`、`open_tab`、`observe`、`click`、`fill`、`navigate` 等），实时输出元素坐标 `(x, y)` 与页面帧；跑通「已有百度页查今日天气」与「从零新开页调研周三天气」两条闭环，收口 [BUG-0172 / BUG-0173](./bugs.md) | `browser-bridge` |
+| `visual-workspace` | 按已确认的 v2 Demo 重构单页极简工作台：左侧可折叠「浏览器 → 标签页」树、主视口实时画面与紫色光标轨迹层、底部唯一悬浮输入框 + 灵动状态胶囊 + 轻量结果浮卡；同时拆除被替代的旧聊天工作台、`dockview-react` 与冗余样式 | `browser-bridge`, `playwright-driver` |
+| `parallel-wall` | 多标签并发调度、左侧任务分组连线、2×2 实时监看墙与单格原地人工介入（单页暂停等登录不阻塞其余并行标签）；新链路稳定后彻底移除旧 Python `workers/browser/` 与 `src/worker-local.ts` | `playwright-driver`, `visual-workspace` |
+
+- **构建顺序**：`browser-bridge` → `playwright-driver` → `visual-workspace` → `parallel-wall`。
+- **文档约定**：能力地图与当前活跃模块规格直接维护在本文件，任务拆解与进度维护在 [tasks/todo.md](../tasks/todo.md)，严守 [AGENTS.md](../AGENTS.md) 的 8 文档铁律，不新增独立 `.md` 文件。
+
+## 三、模块 1 规格：`browser-bridge`（已确认，Phase 4 实施中）
+
+### Objective
+- 以极低摩擦连接用户日常 Chromium 浏览器（Chrome 起步，同一套 MV3 代码兼容 Edge / Arc / Brave）到 Electron 主进程，无需手查 PID 或带参重启日常浏览器。
+- 实时同步 `Browser → Tabs` 父子树到主进程，支持安全聚焦或新开 `http(s):` 标签页，并向主进程内部暴露单标签 `chrome.debugger` CDP 转发通道供模块 2（`playwright-driver`）消费。
+- 一并完成起步卫生清理：将最小迭代 4 条护栏写入 [AGENTS.md](../AGENTS.md)，迁移 [src/process.ts](../src/process.ts) 所需 `exec` 后删除确认无调用者的 `createRepositoryTools`、`src/repository.ts` 与 `test/repository.test.js`。
+- **本模块不做（Non-goals）**：暂不接入 Playwright / Pi Agent 原子工具、暂不重构 v2 React UI、暂不删除 Python `workers/browser/`。
+
+### Tech Stack
+- Node `>=24.0.0`（仅内置 `node:http`、`node:crypto`）、Electron `44.9.0`、TypeScript（ESM）、Zod `4.6.7`、Chromium Manifest V3（`tabs`、`debugger`、`storage`、`alarms`）；**零新增第三方运行时依赖**。
+
+### Boundary Contracts
+- **数据结构**：
+  - `BrowserTab`: `{ tabId: number, windowId: number, title: string, url: string, favIconUrl?: string, active: boolean, pinned: boolean, debuggerAttached: boolean }`
+  - `BrowserInstance`: `{ browserId: string, browserName: string, connectedAt: number, tabs: BrowserTab[] }`
+  - `BrowserTreeSnapshot`: `{ running: boolean, port: number | null, browsers: BrowserInstance[] }`
+- **扩展 ↔ 主进程本机回环 WebSocket**：`ws://127.0.0.1:<port>/bridge`（默认 `37219`，支持 `GOALLEAD_BRIDGE_PORT` 覆盖，测试用 `0`）；非 `chrome-extension://` 的 `Origin` 握手返回 HTTP `403`；连入后 5 秒内须在首帧 `hello` 校验持久化本机配对码（`data/bridge.json`，`0o600`）；全部消息在主进程边界经 Zod 严格校验。
+- **Renderer 安全 IPC（仅经 `window.goallead`，绝不暴露原始 CDP）**：
+  - `getBrowserTree()`（`browser:tree`）→ 返回只读 `BrowserTreeSnapshot`
+  - `getBrowserBridgeInfo()`（`browser:bridge-info`）→ 返回 `{ running, port, pairingToken, extensionPath }` 供首次配对使用
+  - `focusBrowserTab({ browserId, tabId })`（`browser:focus-tab`）
+  - `openBrowserTab({ browserId, url })`（`browser:open-tab`）→ Zod 校验后仅放行 `http:` / `https:` URL（拒绝 `javascript:`、`file:`、`chrome://` 等）
+- **主进程内部 Relay 接口（仅模块 2 调用，不入 IPC）**：`attachDebugger(browserId, tabId)`、`sendCdpCommand(browserId, tabId, method, params?)`、`detachDebugger(browserId, tabId)`、`onCdpEvent(listener)`、`detachAll()`、`close()`。
+
+### Commands
+- 类型检查：`npm run check` · 构建：`npm run build` · 补丁检查：`git diff --check`
+- 定向测试：`node --test test/browser-bridge.test.ts` · 全量回归：`npm test`
+
+### Project Structure（计划影响范围，尚未实施）
+- 新增：`src/browser-bridge-contract.ts`、`src/loopback-ws.ts`、`src/browser-bridge.ts`、`extensions/chromium/{manifest.json,background.js,popup.html,popup.js}`、`test/browser-bridge.test.ts`
+- 修改：`AGENTS.md`、`src/pi-agent.ts`、`src/process.ts`、`src/electron/{contract.ts,ipc-channels.ts,preload.ts,ipc-actions.ts,main.ts}`、`test/{electron-ipc-channels.test.ts,electron-ipc.test.ts,ui/mock-api.ts}`
+- 删除：`src/repository.ts`、`test/repository.test.js`
+
+### Code Style
+沿用 [ipc-actions.ts](../src/electron/ipc-actions.ts) 的 `.ts` 显式导入、`z.object(...).strict()` 校验与 `UserError` 边界（禁用 `any`）：
+```ts
+const openTabSchema = z.object({ browserId: z.string().min(1).max(120), url: z.string().min(1).max(2048) }).strict();
+const url = new URL(openTabSchema.parse(input).url);
+if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+  throw new UserError('仅支持打开 http 或 https 网页链接。', 400);
+}
+```
+
+### Testing Strategy
+- 使用 `node:test` + `node:assert/strict` 启动绑定 `127.0.0.1:0` 的真实 `BrowserBridgeServer`，配合 Node 24 内置 `WebSocket` 客户端做真实回环集成测试（不 mock socket）。
+- 覆盖范围：RFC 6455 帧编解码（短/扩展长度、ping/pong、close 与非法帧拒绝）、`Origin` / token / Zod 拒绝、`openBrowserTab` 危险协议拦截、Chrome + Edge 多浏览器标签 `create`/`update`/`remove`/`disconnect` 隔离、单标签 CDP `attach → sendCdpCommand → onCdpEvent → detach` 往返、断连与退出仅 `detach` 并关闭 WS 而不关闭用户标签或窗口，以及全量 `npm run check && npm run build && npm test`。
+
+### Boundaries
+- **Always**：主进程边界用 Zod 严格校验全部 WS 与 IPC 输入；每个实现任务控制在 `≤ 3–5 个文件 / ≤ 200–300 行新增代码`；如实运行验证且不放宽断言；保持文档与实现同步。
+- **Ask first**：新增 `package.json` 运行时 `dependencies`；变更 SQLite 表结构（`user_version = 8`）；新增 8 份核心文档以外的 `.md` 文件；修改 [csp.mjs](../src/electron/csp.mjs)。
+- **Never**：向 Renderer 暴露原始 CDP；允许 `openBrowserTab` 打开非 `http(s):` 协议；在断连、停止或退出时关闭用户浏览器或任何标签页；修改或清理 `data/pi/settings.json`、`data/pi/auth.json`、`usage_records`；未经用户明确指示执行 `git commit` 或 `git push`。
+
+### Success Criteria
+1. `extensions/chromium/` 可作为未打包 MV3 扩展在 Chrome（及 Edge）直接加载，无需 CLI 参数或重启浏览器即可连上 Electron 主进程回环桥。
+2. `getBrowserTree()` 在 1 秒内反映多浏览器 `create` / `update` / `remove` / `activate` 父子树变化，并在浏览器断连后清理对应实例。
+3. `focusBrowserTab` 与 `openBrowserTab`（仅 `http:`/`https:`）端到端可用；非法 `Origin`、错误 token、畸形帧与危险 URL 均被拒绝。
+4. 主进程内部 CDP 转发接口通过真实回环集成测试，且 Renderer 无权调用。
+5. 断连或退出 CodeLead 仅 `detach` 已附加调试会话并关闭 WS 服务端，绝不关闭用户浏览器或已有标签页。
+6. `createRepositoryTools` / `src/repository.ts` / `test/repository.test.js` 已清理，`AGENTS.md` 已写入 4 条微迭代护栏，`npm run check && npm run build && npm test && git diff --check` 全部退出 `0`。
+
+### 已确认决议
+1. **首次配对认证**：采用「扩展弹窗首次粘贴一次本机配对码并永久存入 `chrome.storage.local`（之后自动重连）」，主进程同时校验 `Origin: chrome-extension://`（非扩展 Origin 握手返回 HTTP `403`）与首帧 `hello` 配对码，防止本机其他扩展越权。
+2. **端口策略**：默认固定监听 `127.0.0.1:37219`（支持 `GOALLEAD_BRIDGE_PORT` 覆盖，测试用随机端口 `0`）；端口被占用时主进程不静默吞错、也不崩溃主应用，而是在桥接状态与日志中显式上报冲突错误。

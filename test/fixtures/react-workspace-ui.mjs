@@ -1760,8 +1760,8 @@ document.head.append(cspProbeStyle);`);
     screenshots,
   };
   await writeFile(join(output, 'manifest.json'), JSON.stringify(manifest, null, 2));
-  console.log('CODELEAD_UI_RESULT ' + JSON.stringify({ scenarioNames, results }));
-  console.log('CODELEAD_UI_MANIFEST ' + JSON.stringify(manifest));
+  const report = `CODELEAD_UI_RESULT ${JSON.stringify({ scenarioNames, results })}\nCODELEAD_UI_MANIFEST ${JSON.stringify(manifest)}\n`;
+  await new Promise((resolve, reject) => process.stdout.write(report, error => error ? reject(error) : resolve()));
   app.quit();
 }
 

@@ -1,4 +1,7 @@
-import { exec } from './repository.ts';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
 
 function isProcessMissing(error: unknown): boolean {
   return !!error && typeof error === 'object' && 'code' in error && error.code === 'ESRCH';

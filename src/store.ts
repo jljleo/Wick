@@ -4,21 +4,24 @@ import { DatabaseSync } from 'node:sqlite';
 import { UserError } from './domain.ts';
 import { AGENT_SCHEMA, AgentRecords } from './agent-store.ts';
 import { WORKSPACE_SCHEMA, WorkspaceRecords } from './workspace-store.ts';
-import { BROWSER_SCHEMA_VERSION, BrowserExecutionRecords, BROWSER_EXECUTION_SCHEMA, migrateBrowserExecution, validateTaskSchema } from './browser-execution-store.ts';
 
+const CURRENT_SCHEMA_VERSION = 8;
 export const TASK_DATABASE = 'tasks.sqlite';
-const SCHEMA = AGENT_SCHEMA + WORKSPACE_SCHEMA + BROWSER_EXECUTION_SCHEMA;
+const SCHEMA = `${AGENT_SCHEMA}\n${WORKSPACE_SCHEMA}`;
+
 function schemaState(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-  const objects = db.prepare("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
-  return { version, objects };
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
+  return { version, tables };
 }
-function validateState(db: DatabaseSync) {
-  const state = schemaState(db);
-  if (state.version > BROWSER_SCHEMA_VERSION) throw new UserError('应用数据来自更新版本的 GoalLead，当前版本不会覆盖该数据库。', 409);
-  if (state.version === 8 || state.version === 9 || state.version === BROWSER_SCHEMA_VERSION) validateTaskSchema(db, state.version);
-  else if (state.version !== 0 || state.objects.length) throw new UserError('当前任务数据库来自旧版或无项目改造前结构，原文件已保留。', 409);
-  return state;
+
+function rejectUnsupported(existing: ReturnType<typeof schemaState>) {
+  if (existing.version > CURRENT_SCHEMA_VERSION) {
+    throw new UserError('应用数据来自更新版本的 GoalLead，当前版本不会覆盖该数据库。', 409);
+  }
+  if (existing.version !== 0 || existing.tables.length) {
+    throw new UserError('当前任务数据库来自旧版无项目改造前结构。原文件已保留；开发数据可删除后重建。', 409);
+  }
 }
 
 export class Store {
@@ -26,36 +29,36 @@ export class Store {
   readonly path: string;
   readonly agents: AgentRecords;
   readonly workspace: WorkspaceRecords;
-  readonly browser: BrowserExecutionRecords;
 
   constructor(path: string) {
     this.path = path;
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && statSync(path).size > 0) {
       const existing = new DatabaseSync(path, { readOnly: true });
-      try { validateState(existing); } finally { existing.close(); }
+      try {
+        const state = schemaState(existing);
+        if (state.version !== CURRENT_SCHEMA_VERSION) rejectUnsupported(state);
+      } finally {
+        existing.close();
+      }
     }
     this.#db = new DatabaseSync(path);
     this.agents = new AgentRecords(this.#db);
     this.workspace = new WorkspaceRecords(this.#db, this.agents);
-    this.browser = new BrowserExecutionRecords(this.#db, this.workspace);
     try {
-      this.#db.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
+      this.#db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
+      const state = schemaState(this.#db);
+      if (state.version === CURRENT_SCHEMA_VERSION) return;
+      rejectUnsupported(state);
+      this.#db.exec('BEGIN IMMEDIATE');
       try {
-        // Recheck after the lock: another opener may have completed the migration.
-        const state = validateState(this.#db);
-        if (state.version !== BROWSER_SCHEMA_VERSION) {
-          if (state.version === 0) this.#db.exec(SCHEMA);
-          else migrateBrowserExecution(this.#db, state.version);
-          validateTaskSchema(this.#db, BROWSER_SCHEMA_VERSION);
-          this.#db.exec(`PRAGMA user_version=${BROWSER_SCHEMA_VERSION}`);
-        }
+        this.#db.exec(SCHEMA);
+        this.#db.exec(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`);
         this.#db.exec('COMMIT');
       } catch (error) {
-        if (this.#db.isTransaction) this.#db.exec('ROLLBACK');
+        this.#db.exec('ROLLBACK');
         throw error;
       }
-      this.#db.exec('PRAGMA journal_mode=WAL');
     } catch (error) {
       this.#db.close();
       throw error;
@@ -63,7 +66,6 @@ export class Store {
   }
 
   close() {
-    this.browser.close();
     this.#db.close();
   }
 }

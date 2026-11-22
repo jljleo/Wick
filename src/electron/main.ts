@@ -213,7 +213,8 @@ async function start() {
       logger?.info('app.shutdown.end');
       await logger?.flush();
       closed = true;
-      app.quit();
+      // Let the native quit request unwind before reissuing it after a fast shutdown.
+      setImmediate(() => app.quit());
     })().catch(error => {
       closing = null; ready = true;
       logger?.error('app.shutdown.failed', { errorName: error instanceof Error ? error.name : typeof error });
