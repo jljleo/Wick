@@ -10,7 +10,7 @@
 
 ## 模块 1：`browser-bridge` Phase 4 实施进度（进行中）
 
-- **能力地图进度**：`browser-bridge`（Phase 4 实施中，已完成 Task 1）→ `playwright-driver` → `visual-workspace` → `parallel-wall`；规格详见 [requirements](../docs/requirements.md#L25-L87)。
+- **能力地图进度**：`browser-bridge`（Phase 4 实施中，已完成 Task 1–2）→ `playwright-driver` → `visual-workspace` → `parallel-wall`；规格详见 [requirements](../docs/requirements.md#L25-L87)。
 
 ### Phase 2：技术方案与关键决策
 
@@ -34,7 +34,7 @@
   - **Verify**：`npm run check && npm run build && npm test && git diff --check`；核对 `git grep` 零残留引用。
   - **Files**：`AGENTS.md`、`src/process.ts`、`src/pi-agent.ts`、`test/process.test.ts`、删除 `src/repository.ts` & `test/repository.test.js`。
 
-- [ ] **Task 2：实现桥接 Zod 契约与零依赖 RFC 6455 回环 WebSocket 服务端**（Scope: S · 3 文件 / 约 220 行 · Depends on: Task 1）
+- [x] **Task 2：实现桥接 Zod 契约与零依赖 RFC 6455 回环 WebSocket 服务端**（Scope: S · 3 文件 / 约 220 行 · Depends on: Task 1）
   - **Description**：定义扩展与主进程间协议 Schema、`BrowserTreeSnapshot` 类型及 `validateHttpUrl`；实现绑定 `127.0.0.1` 的纯 Node RFC 6455 `LoopbackWsServer`。
   - **Acceptance**：非 `chrome-extension://` `Origin` 握手返回 `403`；支持短/126/127/分片帧、ping/pong、close 与上限保护，拒绝未掩码客户端帧；实机 `127.0.0.1:0` 回环测试通过。
   - **Verify**：`npm run check && node --test test/browser-bridge.test.ts`；确认零新增运行时依赖。

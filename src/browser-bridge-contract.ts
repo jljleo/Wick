@@ -1,0 +1,122 @@
+import { z } from 'zod';
+import { UserError } from './domain.ts';
+
+export const DEFAULT_BRIDGE_PORT = 37219;
+export const BRIDGE_WS_PATH = '/bridge';
+export const MAX_BRIDGE_PAYLOAD_BYTES = 8 * 1024 * 1024;
+
+export const browserIdSchema = z.string().trim().min(1).max(120);
+
+export const browserTabSchema = z.object({
+  tabId: z.number().int().positive(),
+  windowId: z.number().int().nonnegative(),
+  title: z.string().max(500),
+  url: z.string().max(4096),
+  favIconUrl: z.string().max(4096).optional(),
+  active: z.boolean(),
+  pinned: z.boolean(),
+  debuggerAttached: z.boolean().default(false),
+}).strict();
+export type BrowserTab = z.infer<typeof browserTabSchema>;
+
+export interface BrowserInstance {
+  browserId: string;
+  browserName: string;
+  connectedAt: number;
+  tabs: BrowserTab[];
+}
+
+export interface BrowserTreeSnapshot {
+  running: boolean;
+  port: number | null;
+  error: string | null;
+  browsers: BrowserInstance[];
+}
+
+export interface BrowserBridgeInfo {
+  running: boolean;
+  port: number | null;
+  error: string | null;
+  pairingToken: string;
+  extensionPath: string;
+}
+
+export const focusBrowserTabInputSchema = z.object({
+  browserId: browserIdSchema,
+  tabId: z.number().int().positive(),
+}).strict();
+export type FocusBrowserTabInput = z.infer<typeof focusBrowserTabInputSchema>;
+
+export const openBrowserTabInputSchema = z.object({
+  browserId: browserIdSchema,
+  url: z.string().trim().min(1).max(2048),
+}).strict();
+export type OpenBrowserTabInput = z.infer<typeof openBrowserTabInputSchema>;
+
+export const extensionMessageSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('hello'),
+    browserId: browserIdSchema,
+    browserName: z.string().trim().min(1).max(60),
+    pairingToken: z.string().min(1).max(128),
+  }).strict(),
+  z.object({
+    type: z.literal('tabs_snapshot'),
+    tabs: z.array(browserTabSchema).max(500),
+  }).strict(),
+  z.object({
+    type: z.literal('tab_upserted'),
+    tab: browserTabSchema,
+  }).strict(),
+  z.object({
+    type: z.literal('tab_removed'),
+    tabId: z.number().int().positive(),
+  }).strict(),
+  z.object({
+    type: z.literal('response'),
+    id: z.string().min(1).max(120),
+    ok: z.boolean(),
+    result: z.unknown().optional(),
+    error: z.string().max(1000).optional(),
+  }).strict(),
+  z.object({
+    type: z.literal('cdp_event'),
+    tabId: z.number().int().positive(),
+    method: z.string().min(1).max(200),
+    params: z.unknown().optional(),
+  }).strict(),
+  z.object({
+    type: z.literal('cdp_detached'),
+    tabId: z.number().int().positive(),
+    reason: z.string().max(200).optional(),
+  }).strict(),
+]);
+export type ExtensionMessage = z.infer<typeof extensionMessageSchema>;
+
+export type HostCommand =
+  | { type: 'welcome'; browserId: string }
+  | { type: 'focus_tab'; id: string; tabId: number }
+  | { type: 'open_tab'; id: string; url: string }
+  | { type: 'debugger_attach'; id: string; tabId: number }
+  | { type: 'debugger_detach'; id: string; tabId: number }
+  | { type: 'debugger_send'; id: string; tabId: number; method: string; params?: unknown };
+
+export interface BrowserCdpEvent {
+  browserId: string;
+  tabId: number;
+  method: string;
+  params?: unknown;
+}
+
+export function validateHttpUrl(raw: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new UserError('网页链接格式无效。', 400);
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new UserError('仅支持打开不带凭据的 http 或 https 网页链接。', 400);
+  }
+  return parsed.href;
+}
