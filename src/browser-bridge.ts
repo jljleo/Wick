@@ -11,6 +11,7 @@ import {
   type BrowserBridgeInfo,
   type BrowserCdpEvent,
   type BrowserTab,
+  type BrowserTabDetachedEvent,
   type BrowserTreeSnapshot,
   type ExtensionMessage,
   type HostCommand,
@@ -26,7 +27,7 @@ type RequestCommandPayload =
   | { type: 'open_tab'; url: string }
   | { type: 'debugger_attach'; tabId: number }
   | { type: 'debugger_detach'; tabId: number }
-  | { type: 'debugger_send'; tabId: number; method: string; params?: unknown };
+  | { type: 'debugger_send'; tabId: number; method: string; params?: unknown; sessionId?: string };
 
 interface PendingRequest {
   resolve: (result: unknown) => void;
@@ -117,6 +118,7 @@ export class BrowserBridgeServer {
   private readonly browsers = new Map<string, BrowserSession>();
   private readonly unauthenticatedTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly cdpListeners = new Set<(event: BrowserCdpEvent) => void>();
+  private readonly detachListeners = new Set<(event: BrowserTabDetachedEvent) => void>();
   private pairingToken = '';
   private running = false;
   private error: string | null = null;
@@ -218,14 +220,16 @@ export class BrowserBridgeServer {
     tab.debuggerAttached = true;
   }
 
-  async sendCdpCommand(browserId: string, tabId: number, method: string, params?: unknown): Promise<unknown> {
+  async sendCdpCommand(browserId: string, tabId: number, method: string, params?: unknown, sessionId?: string): Promise<unknown> {
     const trimmed = method.trim();
     if (!trimmed || trimmed.length > 200) throw new UserError('无效的调试命令。', 400);
     const session = this.requireSession(browserId);
     if (!session.attachedTabs.has(tabId)) throw new UserError('目标标签页尚未附加调试会话。', 409);
-    const payload: RequestCommandPayload = params === undefined
-      ? { type: 'debugger_send', tabId, method: trimmed }
-      : { type: 'debugger_send', tabId, method: trimmed, params };
+    const payload: RequestCommandPayload = {
+      type: 'debugger_send', tabId, method: trimmed,
+      ...(params !== undefined ? { params } : {}),
+      ...(sessionId !== undefined ? { sessionId } : {}),
+    };
     return this.sendRequest(session, payload);
   }
 
@@ -242,6 +246,11 @@ export class BrowserBridgeServer {
   onCdpEvent(listener: (event: BrowserCdpEvent) => void): () => void {
     this.cdpListeners.add(listener);
     return () => { this.cdpListeners.delete(listener); };
+  }
+
+  onTabDetached(listener: (event: BrowserTabDetachedEvent) => void): () => void {
+    this.detachListeners.add(listener);
+    return () => { this.detachListeners.delete(listener); };
   }
 
   async detachAll(): Promise<void> {
@@ -284,6 +293,12 @@ export class BrowserBridgeServer {
     session.attachedTabs.delete(tabId);
     const tab = session.tabs.get(tabId);
     if (tab) tab.debuggerAttached = false;
+  }
+
+  private emitTabDetached(event: BrowserTabDetachedEvent) {
+    for (const listener of [...this.detachListeners]) {
+      try { listener(event); } catch { /* Isolate listener errors. */ }
+    }
   }
 
   private requireSession(browserId: string): BrowserSession {
@@ -337,7 +352,12 @@ export class BrowserBridgeServer {
       clearAuthTimer();
       if (!session) return;
       rejectPending(session.pending, '浏览器扩展连接已断开。', 503);
+      const detachedTabs = [...session.attachedTabs];
+      session.attachedTabs.clear();
       if (this.browsers.get(session.browserId) === session) this.browsers.delete(session.browserId);
+      for (const tabId of detachedTabs) {
+        this.emitTabDetached({ browserId: session.browserId, tabId, reason: 'disconnected' });
+      }
     });
 
     conn.onMessage(text => {
@@ -371,7 +391,12 @@ export class BrowserBridgeServer {
         this.browsers.set(message.browserId, session);
         if (previous) {
           rejectPending(previous.pending, '浏览器扩展已重新连接。', 503);
+          const replacedTabs = [...previous.attachedTabs];
+          previous.attachedTabs.clear();
           previous.conn.close(4000, 'Replaced by new connection');
+          for (const tabId of replacedTabs) {
+            this.emitTabDetached({ browserId: previous.browserId, tabId, reason: 'replaced' });
+          }
         }
         this.sendCommand(conn, { type: 'welcome', browserId: message.browserId });
         return;
@@ -390,10 +415,17 @@ export class BrowserBridgeServer {
       for (const tab of message.tabs) {
         nextTabs.set(tab.tabId, { ...tab, debuggerAttached: session.attachedTabs.has(tab.tabId) });
       }
+      const detachedTabs: number[] = [];
       for (const attachedId of [...session.attachedTabs]) {
-        if (!nextTabs.has(attachedId)) session.attachedTabs.delete(attachedId);
+        if (!nextTabs.has(attachedId)) {
+          session.attachedTabs.delete(attachedId);
+          detachedTabs.push(attachedId);
+        }
       }
       session.tabs = nextTabs;
+      for (const tabId of detachedTabs) {
+        this.emitTabDetached({ browserId: session.browserId, tabId, reason: 'tab_removed' });
+      }
       return;
     }
     if (message.type === 'tab_upserted') {
@@ -408,7 +440,9 @@ export class BrowserBridgeServer {
     }
     if (message.type === 'tab_removed') {
       session.tabs.delete(message.tabId);
-      session.attachedTabs.delete(message.tabId);
+      if (session.attachedTabs.delete(message.tabId)) {
+        this.emitTabDetached({ browserId: session.browserId, tabId: message.tabId, reason: 'tab_removed' });
+      }
       return;
     }
     if (message.type === 'response') {
@@ -421,12 +455,17 @@ export class BrowserBridgeServer {
       return;
     }
     if (message.type === 'cdp_detached') {
+      const wasAttached = session.attachedTabs.has(message.tabId);
       this.clearAttached(session, message.tabId);
+      if (wasAttached) {
+        this.emitTabDetached({ browserId: session.browserId, tabId: message.tabId, reason: message.reason ?? 'detached' });
+      }
       return;
     }
     const event: BrowserCdpEvent = {
       browserId: session.browserId,
       tabId: message.tabId,
+      ...(message.sessionId !== undefined ? { sessionId: message.sessionId } : {}),
       method: message.method,
       ...(message.params !== undefined ? { params: message.params } : {}),
     };

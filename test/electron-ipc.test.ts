@@ -123,7 +123,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     entryPoints: [resolve('src/electron/main.ts')],
     outfile: bundle,
     bundle: true,
-    external: ['pino'],
+    external: ['pino', 'playwright-core'],
     platform: 'node',
     format: 'esm',
     plugins: [{
@@ -712,7 +712,7 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     entryPoints: [resolve('src/electron/main.ts')],
     outfile: bundle,
     bundle: true,
-    external: ['pino'],
+    external: ['pino', 'playwright-core'],
     platform: 'node',
     format: 'esm',
     plugins: [{

@@ -16,6 +16,7 @@ import { IPC_CHANNELS, type IpcMethod } from './ipc-channels.ts';
 import { contentSecurityPolicy } from './csp.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../browser-bridge-contract.ts';
 import { BrowserBridgeServer } from '../browser-bridge.ts';
+import { BrowserPeerSession } from '../browser-peer.ts';
 
 const scheme = 'goallead';
 protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, secure: true } }]);
@@ -204,7 +205,12 @@ async function start() {
   await agentRuntime.load();
   logger.info('agent.loaded');
   store = new Store(join(dataDirectory, TASK_DATABASE));
-  lead = new Workbench({ store, agent: agentRuntime, directory: dataDirectory, settings: () => agentRuntime!.snapshot().settings });
+  lead = new Workbench({ store, agent: agentRuntime, directory: dataDirectory, settings: () => agentRuntime!.snapshot().settings,
+    browser: directory => {
+      if (!browserBridge) throw new UserError('浏览器桥接服务不可用。', 503);
+      return new BrowserPeerSession(browserBridge, directory);
+    },
+  });
   await lead.recover();
   logger.info('workspace.recovered');
   const resourceRoot = app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath

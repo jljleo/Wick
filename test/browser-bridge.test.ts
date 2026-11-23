@@ -6,7 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { UserError } from '../src/domain.ts';
-import { extensionMessageSchema, validateHttpUrl, type BrowserCdpEvent, type HostCommand } from '../src/browser-bridge-contract.ts';
+import {
+  MAX_BRIDGE_PAYLOAD_BYTES,
+  extensionMessageSchema,
+  validateHttpUrl,
+  type BrowserCdpEvent,
+  type BrowserTabDetachedEvent,
+  type HostCommand,
+} from '../src/browser-bridge-contract.ts';
 import { LoopbackWsServer, computeWsAcceptKey, type LoopbackWsConnection } from '../src/loopback-ws.ts';
 import { BrowserBridgeServer, loadOrCreateBridgeToken } from '../src/browser-bridge.ts';
 
@@ -822,7 +829,7 @@ test('真实 MV3 background.js 与 BrowserBridgeServer 回环集成（同步、�
     tabCreates: [] as Array<Record<string, unknown>>,
     debuggerAttaches: [] as number[],
     debuggerDetaches: [] as number[],
-    debuggerCommands: [] as Array<{ tabId: number; method: string; params: unknown }>,
+    debuggerCommands: [] as Array<{ tabId: number; sessionId?: string; method: string; params: unknown }>,
   };
 
   const onInstalled = createEvent<[]>();
@@ -832,7 +839,7 @@ test('真实 MV3 background.js 与 BrowserBridgeServer 回环集成（同步、�
   const onUpdated = createEvent<[number, Record<string, unknown>, typeof tabsList[number]]>();
   const onActivated = createEvent<[{ tabId: number; windowId: number }]>();
   const onRemoved = createEvent<[number]>();
-  const onDebuggerEvent = createEvent<[{ tabId: number }, string, unknown]>();
+  const onDebuggerEvent = createEvent<[{ tabId: number; sessionId?: string }, string, unknown]>();
   const onDebuggerDetach = createEvent<[{ tabId: number }, string]>();
   const onMessage = createEvent<[unknown, unknown, (resp: unknown) => void]>();
 
@@ -900,8 +907,8 @@ test('真实 MV3 background.js 与 BrowserBridgeServer 回环集成（同步、�
     debugger: {
       async attach(target: { tabId: number }) { calls.debuggerAttaches.push(target.tabId); },
       async detach(target: { tabId: number }) { calls.debuggerDetaches.push(target.tabId); },
-      async sendCommand(target: { tabId: number }, method: string, params: unknown) {
-        calls.debuggerCommands.push({ tabId: target.tabId, method, params });
+      async sendCommand(target: { tabId: number; sessionId?: string }, method: string, params: unknown) {
+        calls.debuggerCommands.push({ ...target, method, params });
         return { frameId: 'ext-f1' };
       },
       onEvent: onDebuggerEvent,
@@ -955,6 +962,14 @@ test('真实 MV3 background.js 与 BrowserBridgeServer 回环集成（同步、�
     await onDebuggerEvent.emit({ tabId: 101 }, 'Page.domContentEventFired', { timestamp: 99 });
     await waitUntil(() => cdpEvents.length === 1);
     assert.deepEqual(cdpEvents[0], { browserId, tabId: 101, method: 'Page.domContentEventFired', params: { timestamp: 99 } });
+    await bridge.sendCdpCommand(browserId, 101, 'Runtime.evaluate', { expression: '2+2' }, 'child-session');
+    assert.deepEqual(calls.debuggerCommands, [
+      { tabId: 101, method: 'Runtime.evaluate', params: { expression: '1+1' } },
+      { tabId: 101, sessionId: 'child-session', method: 'Runtime.evaluate', params: { expression: '2+2' } },
+    ]);
+    await onDebuggerEvent.emit({ tabId: 101, sessionId: 'child-session' }, 'Runtime.consoleAPICalled', { type: 'log' });
+    await waitUntil(() => cdpEvents.length === 2);
+    assert.deepEqual(cdpEvents[1], { browserId, tabId: 101, sessionId: 'child-session', method: 'Runtime.consoleAPICalled', params: { type: 'log' } });
 
     const detachesBeforeReconnect = calls.debuggerDetaches.filter(id => id === 101).length;
     await chromeSend({ type: 'reconnect' });
@@ -974,6 +989,94 @@ test('真实 MV3 background.js 与 BrowserBridgeServer 回环集成（同步、�
     await bridge.close();
     if (previousChrome === undefined) Reflect.deleteProperty(globalThis, 'chrome');
     else Reflect.set(globalThis, 'chrome', previousChrome);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('BrowserBridgeServer onTabDetached 仅在外部解除/删表/断连/重连替换时通知，并支持 12 MiB 帧', async () => {
+  assert.ok(MAX_BRIDGE_PAYLOAD_BYTES >= 16 * 1024 * 1024);
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-detach-events-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+  const port = await bridge.start();
+  const { pairingToken } = bridge.getBridgeInfo();
+  const detachedEvents: BrowserTabDetachedEvent[] = [];
+  const unsubscribe = bridge.onTabDetached(event => detachedEvents.push(event));
+
+  const onCommand = (cmd: HostCommand, send: (msg: unknown) => void) => {
+    if (cmd.type === 'debugger_attach' || cmd.type === 'debugger_detach') {
+      send({ type: 'response', id: cmd.id, ok: true });
+    }
+  };
+  let chrome1: Awaited<ReturnType<typeof connectTestExtension>> | undefined;
+  let chrome2: Awaited<ReturnType<typeof connectTestExtension>> | undefined;
+  try {
+    chrome1 = await connectTestExtension(port, { onCommand });
+    const welcome1 = chrome1.nextCommand();
+    chrome1.send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken });
+    await welcome1;
+    chrome1.send({
+      type: 'tabs_snapshot',
+      tabs: [
+        { tabId: 10, windowId: 1, title: 'T10', url: 'https://example.com/10', active: true, pinned: false },
+        { tabId: 11, windowId: 1, title: 'T11', url: 'https://example.com/11', active: false, pinned: false },
+        { tabId: 12, windowId: 1, title: 'T12', url: 'https://example.com/12', active: false, pinned: false },
+      ],
+    });
+    await waitUntil(() => bridge.getTree().browsers[0]?.tabs.length === 3);
+
+    // 验证大截图级别的 12 MiB 载荷不会触发 1009 断连
+    const cdpEvents: BrowserCdpEvent[] = [];
+    const unsubCdp = bridge.onCdpEvent(event => cdpEvents.push(event));
+    const bigData = 'A'.repeat(12 * 1024 * 1024);
+    chrome1.send({ type: 'cdp_event', tabId: 10, method: 'Page.screencastFrame', params: { data: bigData } });
+    await waitUntil(() => cdpEvents.length === 1);
+    assert.equal((cdpEvents[0]!.params as { data: string }).data.length, 12 * 1024 * 1024);
+    unsubCdp();
+
+    await bridge.attachDebugger('chrome-1', 10);
+    await bridge.attachDebugger('chrome-1', 11);
+    await bridge.detachDebugger('chrome-1', 11);
+    chrome1.send({ type: 'tab_removed', tabId: 12 });
+    await waitUntil(() => bridge.getTree().browsers[0]?.tabs.length === 2);
+    assert.deepEqual(detachedEvents, []);
+
+    chrome1.send({ type: 'cdp_detached', tabId: 10, reason: 'canceled_by_user' });
+    await waitUntil(() => detachedEvents.length === 1);
+    assert.deepEqual(detachedEvents[0], { browserId: 'chrome-1', tabId: 10, reason: 'canceled_by_user' });
+
+    await bridge.attachDebugger('chrome-1', 10);
+    await bridge.attachDebugger('chrome-1', 11);
+    chrome1.send({
+      type: 'tabs_snapshot',
+      tabs: [{ tabId: 10, windowId: 1, title: 'T10', url: 'https://example.com/10', active: true, pinned: false }],
+    });
+    await waitUntil(() => detachedEvents.length === 2);
+    assert.deepEqual(detachedEvents[1], { browserId: 'chrome-1', tabId: 11, reason: 'tab_removed' });
+
+    chrome2 = await connectTestExtension(port, { onCommand });
+    const welcome2 = chrome2.nextCommand();
+    chrome2.send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken });
+    await welcome2;
+    await chrome1.closePromise;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(detachedEvents.length, 3);
+    assert.deepEqual(detachedEvents[2], { browserId: 'chrome-1', tabId: 10, reason: 'replaced' });
+
+    chrome2.send({
+      type: 'tabs_snapshot',
+      tabs: [{ tabId: 20, windowId: 1, title: 'T20', url: 'https://example.com/20', active: true, pinned: false }],
+    });
+    await waitUntil(() => bridge.getTree().browsers[0]?.tabs[0]?.tabId === 20);
+    await bridge.attachDebugger('chrome-1', 20);
+    chrome2.ws.close(1000, 'bye');
+    await chrome2.closePromise;
+    await waitUntil(() => detachedEvents.length === 4);
+    assert.deepEqual(detachedEvents[3], { browserId: 'chrome-1', tabId: 20, reason: 'disconnected' });
+  } finally {
+    unsubscribe();
+    chrome1?.ws.close();
+    chrome2?.ws.close();
+    await bridge.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

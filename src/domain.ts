@@ -72,6 +72,14 @@ export const eventSchema = z.object({
   text: z.string(),
   exitCode: z.number().nullable(),
   browser: browserEventSchema.optional(),
+  browserAction: z.object({
+    name: z.enum(['list_tabs', 'open_tab', 'focus_tab', 'navigate', 'observe', 'click', 'fill', 'press', 'scroll', 'wait_for']),
+    browserId: z.string().min(1).max(120).optional(), tabId: z.number().int().positive().optional(),
+    outcome: z.enum(['completed', 'failed']), code: z.string().max(100).optional(),
+    summary: z.string().max(1000), x: z.number().finite().optional(), y: z.number().finite().optional(),
+    screenshot: z.string().min(1).max(1000).refine(value =>
+      !value.startsWith('/') && !value.startsWith('\\') && !/^[A-Za-z]:[\\/]/.test(value) && !value.split(/[\\/]/).includes('..')).optional(),
+  }).strict().optional(),
   plan: planSchema.optional(),
   interaction: interactionEventSchema.optional(),
   usage: usageEntrySchema.optional(),

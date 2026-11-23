@@ -15,9 +15,9 @@
 | Module id | 职责与交付边界 | 依赖（Depends on） |
 | --- | --- | --- |
 | `browser-bridge` | 极薄 Chromium MV3 扩展（~100–150 行）+ Electron 主进程本机回环桥接：实时同步 Chrome / Edge / Arc 的「浏览器 → 标签页」父子树，支持新开页/聚焦与单标签 `chrome.debugger` 通道转发（退出或断连绝不关闭用户浏览器或标签）；同时写入最小迭代护栏并清理 `createRepositoryTools` / `src/repository.ts` 死代码 | `—` |
-| `playwright-driver` | 复用现成 `Playwright` 挂接 `browser-bridge` 的单标签调试通道，向 `Pi Agent` 注册精简原子浏览器工具（`list_tabs`、`open_tab`、`observe`、`click`、`fill`、`navigate` 等），实时输出元素坐标 `(x, y)` 与页面帧；跑通「已有百度页查今日天气」与「从零新开页调研周三天气」两条闭环，收口 [BUG-0172 / BUG-0173](./bugs.md) | `browser-bridge` |
-| `visual-workspace` | 按已确认的 [DESIGN.md](../DESIGN.md) v2 原型重构单页极简工作台：左侧可折叠「浏览器 → 标签页」树、主视口实时画面与紫色光标轨迹层、底部唯一悬浮输入框 + 灵动状态胶囊 + 轻量结果浮卡；同时拆除被替代的旧聊天工作台、`dockview-react` 与冗余样式 | `browser-bridge`, `playwright-driver` |
-| `parallel-wall` | 按 [DESIGN.md](../DESIGN.md) v2 实现多标签并发调度、左侧任务分组连线、2×2 实时监看墙与单格原地人工介入（单页暂停等登录不阻塞其余并行标签）；新链路稳定后彻底移除旧 Python `workers/browser/` 与 `src/worker-local.ts` | `playwright-driver`, `visual-workspace` |
+| `playwright-driver` | 复用现成 `Playwright` 挂接 `browser-bridge` 的单标签调试通道，向 `Pi Agent` 注册固定原子浏览器工具（`list_tabs`、`open_tab`、`observe`、`click`、`fill`、`navigate` 等），每个动作输出元素坐标 `(x, y)` 结构化事件，`observe` 可附带截图；以原子工具替换 `browser_exec` 并当步删除旧 Python 链路；跑通「已有百度页查今日天气」与「从零新开页调研周三天气」两条闭环，收口 [BUG-0172 / BUG-0173](./bugs.md) | `browser-bridge` |
+| `visual-workspace` | 按已确认的 [DESIGN.md](../DESIGN.md) v2 原型重构单页极简工作台：左侧可折叠「浏览器 → 标签页」树、主视口实时画面（持续 screencast 帧流及其白名单 IPC 通道在本模块实现）与紫色光标轨迹层、底部唯一悬浮输入框 + 灵动状态胶囊 + 轻量结果浮卡；同时拆除被替代的旧聊天工作台、`dockview-react` 与冗余样式 | `browser-bridge`, `playwright-driver` |
+| `parallel-wall` | 按 [DESIGN.md](../DESIGN.md) v2 实现多标签并发调度、左侧任务分组连线、2×2 实时监看墙与单格原地人工介入（单页暂停等登录不阻塞其余并行标签） | `playwright-driver`, `visual-workspace` |
 
 - **构建顺序**：`browser-bridge` → `playwright-driver` → `visual-workspace` → `parallel-wall`。
 - **文档约定**：能力地图与当前活跃模块规格直接维护在本文件，任务拆解与进度维护在 [tasks/todo.md](../tasks/todo.md)，严守 [AGENTS.md](../AGENTS.md) 的 8 文档铁律，不新增独立 `.md` 文件。
@@ -85,3 +85,65 @@ if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
 ### 已确认决议
 1. **首次配对认证**：采用「扩展弹窗首次粘贴一次本机配对码并永久存入 `chrome.storage.local`（之后自动重连）」，主进程同时校验 `Origin: chrome-extension://`（非扩展 Origin 握手返回 HTTP `403`）与首帧 `hello` 配对码，防止本机其他扩展越权。
 2. **端口策略**：默认固定监听 `127.0.0.1:37219`（支持 `GOALLEAD_BRIDGE_PORT` 覆盖，测试用随机端口 `0`）；端口被占用时主进程不静默吞错、也不崩溃主应用，而是在桥接状态与日志中显式上报冲突错误。
+
+## 四、模块 2 规格：`playwright-driver`（规格已确认，待实施）
+
+### Objective
+- 让 `Browser Agent` 通过**固定原子工具**操作用户日常浏览器中的真实标签页（含已有标签与新开标签），彻底取代“模型现写 Python 调 `browser-use`”的 `browser_exec`。
+- 每个动作产出结构化事件（动作、目标、结果、光标坐标 `(x, y)`、失败码与摘要）写入工作记录，供模块 3 光标轨迹层直接消费。
+- **本模块不做（Non-goals）**：持续 screencast 帧流与对应 IPC 通道（归模块 3）；多标签并发调度（归模块 4）；重构 React UI。
+
+### 已核实的技术事实
+- Pi 会话运行在 `utilityProcess`（[pi-worker.ts](../src/pi-worker.ts)），`BrowserBridgeServer` 在 Electron 主进程；二者间已有 Zod 校验的 `peer_request` / `peer_result` 往返通道（[agent-protocol.ts](../src/agent-protocol.ts)，主进程侧由 [workbench.ts](../src/workbench.ts) `#peer` 处理）。
+- `chromium.connectOverCDP` 需要浏览器级 CDP 入口，而 `chrome.debugger` 只给单标签会话；参考 Playwright MCP Bridge 扩展的 `CDPRelayServer` 做法：中转层本地应答 `Browser.getVersion`、`Target.setAutoAttach`、`Target.getTargetInfo` 等浏览器级命令，其余命令按 `sessionId` 转发到标签（子会话需扩展透传 `sessionId`，Chrome ≥ 125 `chrome.debugger` 支持）。
+- `playwright-core@1.64.1` 已提供 `page.ariaSnapshot({ mode: 'ai' })`（元素带 `ref`）与 `aria-ref=<ref>` 定位，模型只需引用快照中的 `ref`，无需猜选择器或 API。
+
+### 架构
+```
+Pi 工具(utilityProcess) ──peer_request{kind:'browser'}──▶ Workbench#peer(Main)
+   ──▶ BrowserDriver(Main, playwright-core)
+        ──connectOverCDP──▶ CdpRelay(127.0.0.1:临时端口/随机路径)
+             ──▶ BrowserBridgeServer.sendCdpCommand ──WS──▶ MV3 扩展 chrome.debugger ──▶ 用户标签页
+```
+
+### 工具集（固定，不执行任意代码）
+| 工具 | 参数 | 说明 |
+| --- | --- | --- |
+| `list_tabs` | — | 返回 `Browser → Tabs` 树（`browserId`、`tabId`、标题、URL、是否激活） |
+| `open_tab` | `browserId`, `url` | 仅 `http(s):`，返回新 `tabId` |
+| `focus_tab` | `browserId`, `tabId` | 切换到已有标签 |
+| `navigate` | `browserId`, `tabId`, `url` | 仅 `http(s):` |
+| `observe` | `browserId`, `tabId`, `screenshot?` | `ariaSnapshot({mode:'ai'})`（截断上限）+ 标题/URL，可选截图登记 |
+| `click` | `browserId`, `tabId`, `ref` | 返回元素中心坐标 `(x, y)` |
+| `fill` | `browserId`, `tabId`, `ref`, `text` | 返回坐标；可选 `submit` 回车 |
+| `press` | `browserId`, `tabId`, `key` | 白名单键名 |
+| `scroll` | `browserId`, `tabId`, `direction` | `up` / `down` |
+| `wait_for` | `browserId`, `tabId`, `text?` / `ms?` | 有上限超时 |
+
+- 无关闭标签/窗口工具；会话结束、停止、取消或退出时仅 `detach` 调试会话。
+- 所有工具参数在 Pi 工具层（TypeBox）与主进程 `peerActionSchema`（Zod `.strict()`）双重校验。
+
+### Tech Stack
+- 新增运行时依赖 `playwright-core@1.64.1`（用户已批准；不下载浏览器，只连接用户浏览器）。
+- 其余沿用：Node ≥ 24、Electron 44、Zod 4、TypeBox、`node:test`。
+
+### Testing Strategy
+- 中转与驱动：测试内用 Playwright 启动真实 Chromium，以其 `CDPSession` 充当假桥接后端，经 `CdpRelay` 用真实 `connectOverCDP` 跑 `title/ariaSnapshot/click/fill`，断言坐标与事件。
+- 协议：`peerActionSchema` 拒绝畸形参数与非 `http(s):` URL；Workbench 将动作事件写入 `agent_events`。
+- 收口：真实 Chrome + 真实模型跑通两条闭环后才关闭 BUG-0172 / BUG-0173；全量 `npm run check && npm run build && npm test && git diff --check`。
+
+### Boundaries
+- **Always**：沿用模块 1 边界；CDP 中转只绑定 `127.0.0.1`、随机路径口令、拒绝带 `Origin` 的浏览器页面连接；原始 CDP 仍不进入 Renderer 与 utilityProcess。
+- **Ask first**：除 `playwright-core` 外新增运行时依赖；变更 SQLite v8；新增工具类别（如文件下载、执行脚本）。
+- **Never**：关闭用户浏览器或标签页；让模型执行任意 JS/Python；把未经真实闭环验证的缺陷标为已关闭。
+
+### Success Criteria
+1. `connectOverCDP` 经中转连上桥接中的单个真实标签，`page.title()`、`ariaSnapshot`、`click`、`fill` 可用。
+2. Pi 会话只注册上述固定工具 + `submit_plan` / `request_user_input` / `load_skill`；`browser_exec`、`worker-runtime.ts`、`worker-local.ts`、`workers/browser/` 已删除。
+3. 每个浏览器动作在工作记录中有结构化事件（含坐标与失败摘要）。
+4. 真实 Chrome 跑通「已有百度页查今日天气」与「从零新开页调研周三天气」；断开或退出后用户标签 100% 保留。
+
+### 已确认决议
+1. 允许新增运行时依赖 `playwright-core`。
+2. 删除 `browser_exec` 的同一步删除 `worker-runtime.ts`、`worker-local.ts` 与 `workers/browser/`（替换即删旧），模块 4 不再承担此项。
+3. 持续 screencast 帧流放到模块 3；模块 2 仅提供 `observe` 截图与动作坐标事件。

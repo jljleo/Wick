@@ -7,6 +7,7 @@ import { UserError, userAnswerSchema } from './domain.ts';
 import type { PlanEvent, UserAnswer, UserRequest } from './domain.ts';
 import { agentView, peerActionSchema } from './agent-contract.ts';
 import type { AgentProcess, AgentRecord, AgentRuntime, PeerAction, PeerResult } from './agent-contract.ts';
+import { classifyBrowserError, summarizeBrowserAction, type BrowserPeer } from './browser-peer.ts';
 import type { PiModelSelection, PiSettings } from './pi-contract.ts';
 import { recoverAgentProcess } from './process.ts';
 import { browserInterventionPrompt } from './workspace-contract.ts';
@@ -54,6 +55,7 @@ export class Workbench {
   #directory: string;
   #settings: () => PiSettings;
   #idleMs: number;
+  #browser: ((directory: string) => BrowserPeer) | undefined;
   #residents = new Map<string, Resident>();
   #active = new Map<string, Request>();
   #waiting = new Map<string, Waiting>();
@@ -66,12 +68,14 @@ export class Workbench {
     directory: string;
     settings: () => PiSettings;
     idleMs?: number;
+    browser?: (directory: string) => BrowserPeer;
   }) {
     this.#store = input.store;
     this.#runtime = input.agent;
     this.#directory = input.directory;
     this.#settings = input.settings;
     this.#idleMs = input.idleMs ?? 10 * 60_000;
+    this.#browser = input.browser;
   }
 
   isBusy() {
@@ -315,10 +319,10 @@ export class Workbench {
 
   async readScreenshot(input: { sessionId: string; eventId: number; path: string }) {
     const event = this.#store.agents.storedEvent(input.sessionId, input.eventId);
-    if (!event.browser || event.browser.phase !== 'finished') {
+    if ((!event.browser || event.browser.phase !== 'finished') && !event.browserAction?.screenshot) {
       throw new UserError('截图尚未完成，不能读取。', 409);
     }
-    if (!event.browser?.screenshots.includes(input.path)) {
+    if (!event.browser?.screenshots.includes(input.path) && event.browserAction?.screenshot !== input.path) {
       throw new UserError('该截图未登记在当前任务事件中。', 403);
     }
     let root: string;
@@ -473,9 +477,17 @@ export class Workbench {
       timer.unref();
     };
     const signal = AbortSignal.any([controller.signal, timeout.signal]);
+    let browser: BrowserPeer | undefined;
+    let browserClosing: Promise<void> | undefined;
+    const closeBrowser = () => browser ? browserClosing ??= browser.close() : Promise.resolve();
+    const getBrowser = () => {
+      if (!this.#browser) throw new UserError('浏览器驱动不可用。', 503);
+      return browser ??= this.#browser(this.#workingDirectory(input.sessionId));
+    };
     const abortWaiting = () => {
       this.#rejectWaiting(input.sessionId, new UserError('本次请求已停止。'));
       this.#cancelPending(input.sessionId, turn.id);
+      void closeBrowser().catch(() => {});
     };
     signal.addEventListener('abort', abortWaiting, { once: true });
     if (signal.aborted) abortWaiting();
@@ -499,11 +511,13 @@ export class Workbench {
             this.#record(input.sessionId, { action: event.text.slice(0, 500) });
           }
         },
-        onPeerAction: action => this.#peer(input.sessionId, action),
+        onPeerAction: action => this.#peer(input.sessionId, turn.id, signal, getBrowser, action),
       });
-    }).then(value => {
+    }).then(async value => {
       signal.throwIfAborted();
       if (!value.text.trim()) throw new UserError('Agent 没有返回有效回复。');
+      await closeBrowser();
+      signal.throwIfAborted();
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'succeeded', value.text, null);
       return value;
     }).catch(error => {
@@ -518,12 +532,14 @@ export class Workbench {
         signal.aborted ? null : failureDetail(error),
       );
       throw error;
-    }).finally(() => {
+    }).finally(async () => {
       pause();
       signal.removeEventListener('abort', abortWaiting);
       controller.abort();
-      this.#active.delete(input.sessionId);
-      if (this.#residents.get(input.sessionId) === entry && !entry.closing) this.#idle(input.sessionId, entry);
+      try { await closeBrowser(); } finally {
+        this.#active.delete(input.sessionId);
+        if (this.#residents.get(input.sessionId) === entry && !entry.closing) this.#idle(input.sessionId, entry);
+      }
     });
     const done = result.then(() => {}, () => {});
     this.#active.set(input.sessionId, { controller, result, done, runId: turn.id, pause, resume });
@@ -579,10 +595,39 @@ export class Workbench {
     });
   }
 
-  async #peer(sessionId: string, raw: PeerAction): Promise<PeerResult> {
+  async #peer(sessionId: string, runId: string, signal: AbortSignal, getBrowser: () => BrowserPeer, raw: PeerAction): Promise<PeerResult> {
     const action = peerActionSchema.parse(raw);
     const member = this.#store.workspace.forSession(sessionId);
     if (!member) throw new UserError('当前任务已经删除。', 404);
+    if (action.kind === 'browser') {
+      signal.throwIfAborted();
+      if (this.#active.get(sessionId)?.runId !== runId) throw new UserError('当前任务已结束。', 409);
+      const target = action.action;
+      try {
+        const data = await getBrowser().execute(target);
+        signal.throwIfAborted();
+        const summary = summarizeBrowserAction(target, data);
+        this.#store.agents.event(sessionId, runId, {
+          kind: 'status', text: `浏览器动作 ${target.name}：${summary}`, exitCode: null,
+          browserAction: { name: target.name, ...('browserId' in target ? { browserId: target.browserId } : {}),
+            ...('tabId' in target ? { tabId: target.tabId } : {}), outcome: 'completed', summary,
+            ...(data.x !== undefined ? { x: data.x } : {}), ...(data.y !== undefined ? { y: data.y } : {}),
+            ...(data.screenshot ? { screenshot: data.screenshot } : {}) },
+        });
+        return { kind: 'browser', ok: true, data };
+      } catch (error) {
+        const { code, message } = classifyBrowserError(target, error, signal.aborted);
+        if (this.#active.get(sessionId)?.runId === runId && this.#store.workspace.forSession(sessionId)) {
+          this.#store.agents.event(sessionId, runId, {
+            kind: 'error', text: `浏览器动作 ${target.name} 失败：${message}`, exitCode: null,
+            browserAction: { name: target.name, ...('browserId' in target ? { browserId: target.browserId } : {}),
+              ...('tabId' in target ? { tabId: target.tabId } : {}), outcome: 'failed', code, summary: message },
+          });
+        }
+        if (signal.aborted) throw error;
+        return { kind: 'browser', ok: false, error: { code, message } };
+      }
+    }
     if (action.kind === 'plan') {
       const key = `${sessionId}:${action.plan.planId}:${action.plan.revision}`;
       if (action.plan.change === 'minor') {

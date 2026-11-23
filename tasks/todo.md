@@ -10,7 +10,7 @@
 
 ## 模块 1：`browser-bridge` 已完成验收（2026-11-23）
 
-- **能力地图进度**：`browser-bridge`（已完成验收）→ `playwright-driver`（下一步）→ `visual-workspace` → `parallel-wall`；规格详见 [requirements](../docs/requirements.md#L25-L87)。
+- **能力地图进度**：`browser-bridge`（已完成验收）→ `playwright-driver`（规格已确认，待实施）→ `visual-workspace` → `parallel-wall`；规格详见 [requirements](../docs/requirements.md)。
 
 ### Phase 2：技术方案与关键决策
 
@@ -66,3 +66,53 @@
   - `node --check extensions/chromium/*.js && npm run check && npm run build && npm test && git diff --check` 全部退出 `0`。
   - 真机 Chrome 与 Edge 均完成一次配对、弹窗状态即时刷新、真实 `Browser → Tabs` 标签增删改同步、`openBrowserTab` 与实际界面 `focusBrowserTab` 切换，且断开扩展与退出 GoalLead 均 100% 保留原有标签页与浏览器。
   - 待后续决定推进模块 2（`playwright-driver`）规划与实施。
+
+## 模块 2：`playwright-driver`（规格已确认，待实施）
+
+- **规格**：[requirements 第四节](../docs/requirements.md)；三项决议已确认（新增 `playwright-core`、当步删除旧 Python 链路、screencast 归模块 3）。
+- **依赖顺序**：`Task 1` → `Task 2` → `Task 3` → `[Checkpoint A]` → `Task 4` → `Task 5` → `Task 6` → `[Checkpoint B]`。
+
+| 风险 | 影响 | 缓解策略 |
+| --- | --- | --- |
+| 单标签中转不满足 Playwright 浏览器级握手 | 高 | Task 2 先用真实 Chromium + 真实 `connectOverCDP` 验证；不足时补应答而非改 Playwright |
+| OOPIF / worker 子会话需要 `sessionId` | 中 | Task 1 扩展与桥接透传 `sessionId` |
+| `aria-ref` 在页面变化后失效 | 中 | 工具返回明确“请重新 observe”错误码，提示模型重新取快照 |
+| 删除旧链路波及打包与安装脚本 | 中 | Task 5 前检索全部调用者（`PiHost.browserProject`、`agentOpen.browserRuntime`、打包配置、README） |
+
+- [x] **Task 1：扩展与桥接透传 CDP `sessionId`**（Scope: S · 4 文件 / 约 80 行）
+  - **Acceptance**：`debugger_send` 可带 `sessionId`，`cdp_event` 回传 `sessionId`；旧调用不受影响。
+  - **Verify**：`node --check extensions/chromium/background.js && npm run check && node --test test/browser-bridge.test.ts`。
+  - **Files**：`extensions/chromium/background.js`、`src/browser-bridge-contract.ts`、`src/browser-bridge.ts`、`test/browser-bridge.test.ts`。
+  - **验证记录**：上述检查通过；回环集成测试使用实际扩展脚本与 Chrome API 替身覆盖带及不带 `sessionId` 的命令与事件。真实 Chromium 子会话尚未验证，Task 2 继续验证中转链路。
+
+- [x] **Task 2：`CdpRelay` 浏览器级 CDP 中转**（Scope: M · 3 文件 / 约 200 行 + `package.json` 依赖）
+  - **Acceptance**：真实 `chromium.connectOverCDP` 经中转连上单个标签并读到 `page.title()`；只绑定 `127.0.0.1`、错误路径口令被拒、`close()` 仅 detach。
+  - **Verify**：`npm run check && node --test test/cdp-relay.test.ts`。
+  - **Files**：`src/cdp-relay.ts`、`test/cdp-relay.test.ts`、`package.json`（`playwright-core` 入 `dependencies`）。
+  - **验证记录**：隔离 Chromium 加载真实扩展并通过实际配对界面连接桥接；`connectOverCDP` 经中转读取页面标题及跨站 iframe 内容，收到真实 iframe 子会话事件和 worker 附加事件；关闭中转后原标签保留。错误路径、页面 Origin 和子会话路由另有自动测试。用户日常浏览器及真实模型尚未验证。
+
+- [x] **Task 3：`BrowserDriver` 原子动作（主进程）**（Scope: M · 2 文件 / 约 250 行）
+  - **Acceptance**：`observe`（ai 快照 + 可选截图）、`click`/`fill`（返回中心坐标）、`navigate`、`press`、`scroll`、`wait_for` 在真实 Chromium 上通过；失效 `ref` 返回明确错误码。
+  - **Verify**：`npm run check && node --test test/browser-driver.test.ts`。
+  - **Files**：`src/browser-driver.ts`、`test/browser-driver.test.ts`。
+  - **验证记录**：隔离 Chromium 加载真实扩展，经真实桥接及中转验证快照、PNG、填写、点击与坐标、导航、按键、滚动、等待、非法输入和失效引用；关闭驱动后测试标签保留。测试浏览器禁用了后台窗口节流；用户日常浏览器后台标签及真实模型尚未验证。
+
+- [x] **Checkpoint A**：`npm run check && npm run build && npm test && git diff --check` 全绿，驱动层冻结后再接入 Agent。
+  - **验证记录**：类型检查、构建通过；UI 测试 146 项、Node 测试 321 项通过；未进行独立审阅或人工验收。
+
+- [x] **Task 4：`browser` peer 动作接入主进程**（Scope: M · 契约、驱动接线、事件与测试）
+  - **Acceptance**：`peerActionSchema` 新增 `browser`（Zod `.strict()`，URL 仅 `http(s):`）；Workbench 调用注入的驱动并把结构化事件写入 `agent_events`；`main.ts` 接线；任务停止或会话关闭时 detach。
+  - **Verify**：`npm run check && npm run build && node --test --test-concurrency=1 test/browser-peer.test.ts test/browser-driver.test.ts test/workspace.test.ts test/workspace-store.test.ts test/electron-ipc.test.ts test/electron-profile.test.ts && git diff --check`。
+  - **Files**：`src/agent-contract.ts`、`src/domain.ts`、`src/browser-peer.ts`、`src/workbench.ts`、`src/electron/main.ts`、对应测试及 `docs/architecture.md` 数据字典。
+  - **验证记录**：上述检查通过，相关测试 54 项；隔离 Chromium 加载真实扩展，经 Workbench peer 请求完成观察、截图登记与读取、点击及坐标记录，结束后原标签保留。另验证非法参数、失效引用、并发动作、取消与释放失败；Electron 测试夹具将运行依赖设为外部模块。已补充外部调试器断开自动重连、释放失败不锁死切换、结构化错误码与防填写文本外泄校验的动作摘要、16 MiB 帧上限与 `browserAction` 未知结果保护门禁，全量 `npm test` 通过。Pi 固定工具与真实模型尚未接入，未进行独立审阅或人工验收。
+
+- [ ] **Task 5：Pi 固定原子工具替换 `browser_exec` 并删除旧链路**（Scope: M · 约 4 文件改动 + 旧链路整体删除，净减行数）
+  - **Acceptance**：`pi-browser.ts` 注册固定工具；系统提示与 `browser-use` 技能说明改为 observe → ref 操作流程；删除 `browser_exec`、`src/worker-runtime.ts`、`src/worker-local.ts`、`workers/browser/` 及其测试与调用点。
+  - **Verify**：`npm run check && npm run build && npm test && git diff --check`；`rg "browser_exec|worker-local|workers/browser"` 无残留。
+  - **Files**：`src/pi-browser.ts`、`src/pi-session.ts`、`src/agent-skill-catalog.ts`、`src/pi-host.ts` / `src/agent-contract.ts`（移除 `browserRuntime`），以及删除清单。
+
+- [ ] **Task 6：真实闭环与收口**（Scope: S · 文档为主）
+  - **Acceptance**：真实 Chrome + 真实模型跑通两条闭环；工作记录可直接看到动作与失败摘要；关闭 BUG-0172 / BUG-0173；同步 README / architecture / requirements。
+  - **Verify**：人工实测 + 全量 `npm run check && npm run build && npm test && git diff --check`。
+
+- [ ] **Checkpoint B（模块 2 完成验收）**

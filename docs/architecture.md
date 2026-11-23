@@ -6,6 +6,7 @@
 Electron 主进程（可信宿主：src/electron/main.ts）
   ├─ Preload（preload.ts）+ Typed IPC（contract.ts / ipc-channels.ts / ipc-actions.ts）
   ├─ Workbench（src/workbench.ts）：全局单执行互斥、任务生命周期、停止/归档/删除协调
+  │    └─ BrowserPeerSession → BrowserDriver → CdpRelay（主进程内固定浏览器动作，Pi 工具尚未切换）
   ├─ Store（src/store.ts / agent-store.ts / workspace-store.ts）：SQLite schema v8
   ├─ BrowserBridgeServer（已接入主进程与白名单 IPC）：browser-bridge-contract.ts / loopback-ws.ts / browser-bridge.ts ↔ extensions/chromium/
   └─ PiHost / PiSession（src/pi-host.ts / pi-session.ts）
@@ -39,6 +40,8 @@ React Renderer（不可信呈现边界：src/renderer/）
 | `workspace_tasks` | `WorkspaceRecords` | 任务标题、主 Session、暂停/归档标记与待核对 Run ID |
 | `task_participants` | `WorkspaceRecords` | Task 与内置 Browser Agent 快照绑定关系 |
 | `usage_records` | `WorkspaceRecords` | 按 `session_id + entry_id` 去重的真实 SDK 用量快照；**删除任务后保留** |
+
+`agent_events.data` 的可选 `browserAction` 由主进程按当前 Session 和 Run 写入，随对应事件保留或删除。它记录固定动作名称、可选浏览器及标签身份、完成或失败状态、失败码、简短摘要、可选视口坐标与截图相对路径；不保存填写内容或页面快照。截图文件位于该 Session 的 Browser 工作区，读取时仍校验事件归属和文件边界。
 
 以下文件独立于 `tasks.sqlite`，不随任务删除或库重建而被清理：
 

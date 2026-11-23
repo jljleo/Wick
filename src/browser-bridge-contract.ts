@@ -3,7 +3,8 @@ import { UserError } from './domain.ts';
 
 export const DEFAULT_BRIDGE_PORT = 37219;
 export const BRIDGE_WS_PATH = '/bridge';
-export const MAX_BRIDGE_PAYLOAD_BYTES = 8 * 1024 * 1024;
+// Accommodate a 10 MiB PNG screenshot after Base64 expansion inside JSON (~13.4 MiB).
+export const MAX_BRIDGE_PAYLOAD_BYTES = 16 * 1024 * 1024;
 
 export const browserIdSchema = z.string().trim().min(1).max(120);
 
@@ -82,6 +83,7 @@ export const extensionMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('cdp_event'),
     tabId: z.number().int().positive(),
+    sessionId: z.string().min(1).max(200).optional(),
     method: z.string().min(1).max(200),
     params: z.unknown().optional(),
   }).strict(),
@@ -99,13 +101,20 @@ export type HostCommand =
   | { type: 'open_tab'; id: string; url: string }
   | { type: 'debugger_attach'; id: string; tabId: number }
   | { type: 'debugger_detach'; id: string; tabId: number }
-  | { type: 'debugger_send'; id: string; tabId: number; method: string; params?: unknown };
+  | { type: 'debugger_send'; id: string; tabId: number; method: string; params?: unknown; sessionId?: string };
 
 export interface BrowserCdpEvent {
   browserId: string;
   tabId: number;
+  sessionId?: string;
   method: string;
   params?: unknown;
+}
+
+export interface BrowserTabDetachedEvent {
+  browserId: string;
+  tabId: number;
+  reason: string;
 }
 
 export function validateHttpUrl(raw: string): string {

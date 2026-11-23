@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { chromium } from 'playwright-core';
+import { BrowserBridgeServer } from '../src/browser-bridge.ts';
+import { BrowserDriver } from '../src/browser-driver.ts';
+import { BrowserPeerSession } from '../src/browser-peer.ts';
+import { Store } from '../src/store.ts';
+import { Workbench } from '../src/workbench.ts';
+import { FakeRuntime, settings } from './agent-fixture.ts';
+
+test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 60000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'codelead-driver-'));
+  const extensionPath = resolve('extensions/chromium');
+  const bridge = new BrowserBridgeServer({ directory, extensionPath, port: 0 });
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end('<title>Driver fixture</title><label>Query <input></label><button onclick="document.querySelector(\'#result\').textContent=document.querySelector(\'input\').value">Go</button><p id="result"></p><div style="height:3000px"></div>');
+  });
+  let context: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+  let driver: BrowserDriver | undefined;
+  try {
+    const port = await bridge.start();
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const url = `http://127.0.0.1:${address.port}/`;
+    context = await chromium.launchPersistentContext(join(directory, 'profile'), {
+      headless: true, executablePath: chromium.executablePath(),
+      args: ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+        `--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+    });
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${new URL(worker.url()).host}/popup.html`);
+    await popup.waitForFunction(() => document.querySelector('#status-label')?.textContent !== '检查中…');
+    await popup.locator('#token-input').fill(bridge.getBridgeInfo().pairingToken);
+    await popup.locator('#port-input').fill(String(port));
+    await popup.locator('#save-btn').click();
+    await popup.waitForFunction(() => document.querySelector('#status-dot')?.getAttribute('data-status') === 'connected');
+    const page = await context.newPage();
+    await page.goto(url);
+    await page.bringToFront();
+    let target: { browserId: string; tabId: number } | undefined;
+    for (let attempt = 0; attempt < 200 && !target; attempt++) {
+      const browser = bridge.getTree().browsers[0];
+      const tab = browser?.tabs.find(item => item.url === url);
+      if (browser && tab) target = { browserId: browser.browserId, tabId: tab.tabId };
+      else await new Promise(done => setTimeout(done, 25));
+    }
+    assert.ok(target);
+    driver = await BrowserDriver.connect(bridge, target.browserId, target.tabId);
+    const observed = await driver.observe(true);
+    assert.equal(observed.title, 'Driver fixture');
+    assert.equal(observed.url, url);
+    assert.equal(observed.screenshot?.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    const input = observed.snapshot.match(/textbox "Query" \[ref=([^\]]+)\]/)?.[1];
+    const button = observed.snapshot.match(/button "Go" \[ref=([^\]]+)\]/)?.[1];
+    assert.ok(input && button, observed.snapshot);
+    const fill = await driver.fill(input, 'hello');
+    assert.ok(fill.x > 0 && fill.y > 0);
+    const click = await driver.click(button);
+    assert.ok(click.x > 0 && click.y > 0);
+    assert.equal(await page.locator('#result').textContent(), 'hello');
+    await driver.waitFor({ text: 'hello' });
+    await driver.waitFor({ ms: 10 });
+    await driver.press('Tab');
+    await driver.scroll('down');
+    await page.waitForFunction(() => window.scrollY > 0);
+    await assert.rejects(driver.press('Control+L'));
+    await assert.rejects(driver.navigate('file:///etc/passwd'));
+    await assert.rejects(driver.waitFor({ ms: 60001 }));
+    await page.locator('button').evaluate(element => element.remove());
+    await assert.rejects(driver.click(button), { code: 'STALE_REF' });
+    await driver.navigate(url);
+    await assert.rejects(driver.click(button), { code: 'STALE_REF' });
+    const fresh = await driver.observe();
+    assert.match(fresh.snapshot, /button "Go"/);
+    await assert.rejects(driver.click(button), { code: 'STALE_REF' });
+    await driver.close();
+    assert.equal(page.isClosed(), false);
+    assert.equal(await page.title(), 'Driver fixture');
+    const store = new Store(join(directory, 'tasks.sqlite'));
+    const runtime = new FakeRuntime(async turn => {
+      const observed = await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', ...target, screenshot: true } });
+      assert.ok(observed.kind === 'browser' && observed.ok);
+      const ref = observed.data?.snapshot?.match(/button "Go" \[ref=([^\]]+)\]/)?.[1];
+      assert.ok(ref);
+      const clicked = await turn.onPeerAction({ kind: 'browser', action: { name: 'click', ...target, ref } });
+      assert.ok(clicked.kind === 'browser' && clicked.ok && clicked.data?.x);
+      return { text: '完成' };
+    });
+    const lead = new Workbench({ store, agent: runtime, directory, settings,
+      browser: cwd => new BrowserPeerSession(bridge, cwd) });
+    try {
+      const task = lead.createTask({ title: '真实桥接动作' });
+      lead.sendTaskMessage({ taskId: task.id, text: '观察并点击' });
+      await lead.wait(task.primarySessionId);
+      assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+      const event = lead.events(task.id).find(item => item.browserAction?.screenshot);
+      assert.ok(event?.browserAction?.screenshot);
+      assert.match(await lead.taskScreenshot({ taskId: task.id, sessionId: task.primarySessionId,
+        eventId: event.id, path: event.browserAction.screenshot }), /^data:image\/png;base64,/);
+      assert.ok(lead.events(task.id).some(item => item.browserAction?.name === 'click' && item.browserAction.x !== undefined));
+      assert.equal(page.isClosed(), false);
+    } finally {
+      await lead.shutdown();
+      store.close();
+    }
+  } finally {
+    await driver?.close();
+    await context?.close();
+    await bridge.close();
+    await new Promise<void>(done => server.close(() => done()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});

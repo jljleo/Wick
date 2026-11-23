@@ -64,7 +64,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
   const harnessKey = '__goalleadProfileHarness';
   Reflect.set(globalThis, harnessKey, { electron, harness });
   const bundle = join(root, 'main.mjs');
-  await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true, external: ['pino'],
+  await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true, external: ['pino', 'playwright-core'],
     platform: 'node', format: 'esm', plugins: [{ name: 'os-boundaries', setup(plugin) {
       plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
       plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents:

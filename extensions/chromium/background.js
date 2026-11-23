@@ -189,7 +189,8 @@ async function handleHostCommand(cmd) {
       return;
     }
     if (cmd.type === 'debugger_send') {
-      const result = await chrome.debugger.sendCommand({ tabId: cmd.tabId }, cmd.method, cmd.params ?? {});
+      const target = { tabId: cmd.tabId, ...(cmd.sessionId !== undefined ? { sessionId: cmd.sessionId } : {}) };
+      const result = await chrome.debugger.sendCommand(target, cmd.method, cmd.params ?? {});
       sendJson({ type: 'response', id, ok: true, ...(result !== undefined ? { result } : {}) });
       return;
     }
@@ -383,6 +384,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   sendIfAuthenticated({
     type: 'cdp_event',
     tabId,
+    ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
     method: method.slice(0, 200),
     ...(params !== undefined ? { params } : {}),
   });
