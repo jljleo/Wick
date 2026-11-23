@@ -2,29 +2,29 @@
 
 CodeLead（应用内称 GoalLead）是一个本地优先的 Electron 桌面工作台，用来连接用户日常浏览器并监督 Browser Agent 完成网页任务。
 
-- **当前已运行基线**：无项目单内置 `Browser Agent` 工作台，支持创建任务、对话监督、人工问答与方案确认、暂停介入、取消、归档/取消归档、删除、真实静态截图与 SDK 用量统计。
-- **已确认演进路线（实施中）**：以纯 TypeScript（`Pi Agent` + 极薄 Chromium MV3 扩展桥 + `Playwright`）连接日常浏览器（Chrome / Edge / Arc），并按 [DESIGN.md](DESIGN.md) 重构为「左侧浏览器父子树 + 主视口画面轨迹 + 底部唯一悬浮命令框」极简工作台（`browser-bridge` → `playwright-driver` → `visual-workspace` → `parallel-wall`，详见 [docs/requirements.md](docs/requirements.md)）。
+- **当前已运行基线**：无项目单内置 `Browser Agent` 工作台，已接入纯 TypeScript `BrowserBridgeServer` + `extensions/chromium/` MV3 扩展 + `Playwright` 10 个固定原子浏览器工具；支持创建任务、对话监督、人工问答与方案确认（含验证码/登录人工交接）、暂停介入、取消、归档/取消归档、删除、工作记录动作/坐标/失败码展示、真实静态截图与 SDK 用量统计。前端界面仍为过渡期旧三栏工作台。
+- **已确认演进路线（实施中）**：以纯 TypeScript（`Pi Agent` + 极薄 Chromium MV3 扩展桥 + `Playwright`）连接日常浏览器（Chrome / Edge / Arc），并按 [DESIGN.md](DESIGN.md) 重构为「左侧浏览器父子树 + 主视口画面轨迹 + 底部唯一悬浮命令框」极简工作台（`browser-bridge` 已完成验收 → `playwright-driver` 已完成验收 → `visual-workspace` → `parallel-wall`，详见 [docs/requirements.md](docs/requirements.md)）。
 
 ## 核心目录
 
 - `src/electron/`：Electron 主进程、Preload 桥接、CSP 与 IPC 注册
-- `src/`：Workbench 任务协调、SQLite 存储、Pi SDK 会话、回环浏览器桥接通信层（`browser-bridge-contract.ts` / `loopback-ws.ts`）与浏览器调用封装
+- `src/`：Workbench 任务协调、SQLite 存储、Pi SDK 会话、回环浏览器桥接（`loopback-ws.ts` / `browser-bridge.ts`）、Playwright 驱动与中转（`cdp-relay.ts` / `browser-driver.ts` / `browser-peer.ts`）以及固定原子浏览器工具（`pi-browser.ts`）
+- `extensions/chromium/`：极薄 Chromium Manifest V3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发，兼容 Chrome / Edge / Arc / Brave）
 - `src/renderer/`：React 19 + TypeScript + Tailwind + shadcn/ui 前端工作台
-- `workers/browser/`：过渡期旧版 Browser Use CLI 与独立 Chromium Profile 运行环境（将在 `parallel-wall` 收尾后移除）
 - `docs/design-v2/`：已拍板的 v2 极简视觉优先 HTML / PNG 交互原型
-- `scripts/`：OAuth 回调页安装、打包准备与浏览器验收脚本
-- `test/`：宿主、存储、IPC、回环桥接、React UI 与真实 Electron 回归测试
+- `scripts/`：OAuth 回调页安装（`install-oauth-page.mjs`）与打包产物烟测（`package-smoke.mjs`）脚本
+- `test/`：宿主、存储、IPC、回环桥接、CDP 中转与驱动、React UI 与真实 Electron 回归测试
 
 ## 环境准备
 
-需要 Node.js `>= 24.0.0`、npm 与 `uv`（用于 `workers/browser` 的 Python 3.12 依赖）：
+需要 Node.js `>= 24.0.0` 与 npm（不再依赖 Python / `uv`）：
 
 ```sh
 npm install
-uv sync --project workers/browser
-uv run --project workers/browser browser-use install
 npm start
 ```
+
+连接日常浏览器：启动应用后会在用户数据目录 `data/bridge.json`（权限 `0o600`）生成本机配对码并默认监听 `127.0.0.1:37219`（支持环境变量 `GOALLEAD_BRIDGE_PORT` 覆盖）。在 Chrome / Edge 等浏览器的 `chrome://extensions/` 开启开发者模式并加载已解压扩展 [extensions/chromium/](extensions/chromium/)，在扩展弹窗粘贴一次配对码保存即可自动保活重连。
 
 ## 常用命令（以 `package.json` 为准）
 
@@ -38,7 +38,7 @@ npm start
 | `npm run test:ui:runtime:full` | 五档窗口真实 Electron 视觉与交互回归 |
 | `npm run verify:ui` | 依次执行 `check`、`test:ui`、`csp.test.ts` 与 `test:ui:runtime:full` |
 | `npm test` | 构建后运行全量 Vitest 与 Node/Electron 集成测试 |
-| `npm run accept:browser -- --auto` | 驱动真实本地 Browser Use 的受控验收脚本 |
+| `npm run package:dir` | 打包本地免安装目录包（可配合 `npm run package:smoke` 烟测） |
 
 需要隔离本地应用数据时，可设置绝对路径环境变量 `GOALLEAD_USER_DATA_DIR`。
 

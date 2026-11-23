@@ -114,7 +114,7 @@ const scenarioNames = [
 const mock = `
 const ids = ${JSON.stringify(ids)}, at = '${at}';
 const model = {provider:'fixture', model:'one', thinkingLevel:'medium'};
-const tools = ['browser_exec','submit_plan','request_user_input','load_skill'];
+const tools = ['list_tabs','open_tab','focus_tab','navigate','observe','click','fill','press','scroll','wait_for','submit_plan','request_user_input','load_skill'];
 const skills = ['browser-use','research','review','planning'];
 function participant(sessionId, status='exited', action='等待下一步') {
   return {sessionId,name:'Browser Agent',toolIds:tools,skillIds:skills,status,action,error:null,model:{...model}};

@@ -10,7 +10,7 @@
 
 ## 模块 1：`browser-bridge` 已完成验收（2026-11-23）
 
-- **能力地图进度**：`browser-bridge`（已完成验收）→ `playwright-driver`（规格已确认，待实施）→ `visual-workspace` → `parallel-wall`；规格详见 [requirements](../docs/requirements.md)。
+- **能力地图进度**：`browser-bridge`（已完成验收）→ `playwright-driver`（已完成验收）→ `visual-workspace` → `parallel-wall`；规格详见 [requirements](../docs/requirements.md)。
 
 ### Phase 2：技术方案与关键决策
 
@@ -67,7 +67,7 @@
   - 真机 Chrome 与 Edge 均完成一次配对、弹窗状态即时刷新、真实 `Browser → Tabs` 标签增删改同步、`openBrowserTab` 与实际界面 `focusBrowserTab` 切换，且断开扩展与退出 GoalLead 均 100% 保留原有标签页与浏览器。
   - 待后续决定推进模块 2（`playwright-driver`）规划与实施。
 
-## 模块 2：`playwright-driver`（规格已确认，待实施）
+## 模块 2：`playwright-driver` 已完成验收（2026-11-23）
 
 - **规格**：[requirements 第四节](../docs/requirements.md)；三项决议已确认（新增 `playwright-core`、当步删除旧 Python 链路、screencast 归模块 3）。
 - **依赖顺序**：`Task 1` → `Task 2` → `Task 3` → `[Checkpoint A]` → `Task 4` → `Task 5` → `Task 6` → `[Checkpoint B]`。
@@ -106,13 +106,20 @@
   - **Files**：`src/agent-contract.ts`、`src/domain.ts`、`src/browser-peer.ts`、`src/workbench.ts`、`src/electron/main.ts`、对应测试及 `docs/architecture.md` 数据字典。
   - **验证记录**：上述检查通过，相关测试 54 项；隔离 Chromium 加载真实扩展，经 Workbench peer 请求完成观察、截图登记与读取、点击及坐标记录，结束后原标签保留。另验证非法参数、失效引用、并发动作、取消与释放失败；Electron 测试夹具将运行依赖设为外部模块。已补充外部调试器断开自动重连、释放失败不锁死切换、结构化错误码与防填写文本外泄校验的动作摘要、16 MiB 帧上限与 `browserAction` 未知结果保护门禁，全量 `npm test` 通过。Pi 固定工具与真实模型尚未接入，未进行独立审阅或人工验收。
 
-- [ ] **Task 5：Pi 固定原子工具替换 `browser_exec` 并删除旧链路**（Scope: M · 约 4 文件改动 + 旧链路整体删除，净减行数）
+- [x] **Task 5：Pi 固定原子工具替换 `browser_exec` 并删除旧链路**（Scope: M · 约 4 文件改动 + 旧链路整体删除，净减行数）
   - **Acceptance**：`pi-browser.ts` 注册固定工具；系统提示与 `browser-use` 技能说明改为 observe → ref 操作流程；删除 `browser_exec`、`src/worker-runtime.ts`、`src/worker-local.ts`、`workers/browser/` 及其测试与调用点。
   - **Verify**：`npm run check && npm run build && npm test && git diff --check`；`rg "browser_exec|worker-local|workers/browser"` 无残留。
   - **Files**：`src/pi-browser.ts`、`src/pi-session.ts`、`src/agent-skill-catalog.ts`、`src/pi-host.ts` / `src/agent-contract.ts`（移除 `browserRuntime`），以及删除清单。
+  - **验证记录**：已注册 10 个固定原子工具并更新系统提示、`browser-use` 技能与过渡期 UI 截图兼容；彻底删除 `src/worker-runtime.ts`、`src/worker-local.ts`、`workers/browser/` 与旧 Python 测试夹具并同步打包脚本；跨进程 `residentProcess` ↔ `residentWorker` 及真实 Electron 启动桥接截图/暂停/崩溃恢复回归全部打通。`git grep` 零残留、`node --check extensions/chromium/background.js`、`npm run check`、`npm run build`、`npm test`（Vitest **146/146**、Node/Electron/Chromium **290/290**，0 失败/跳过）及 `git diff --check` 全绿；真实日用 Chrome + 真实 LLM 闭环留待 Task 6。
 
-- [ ] **Task 6：真实闭环与收口**（Scope: S · 文档为主）
+- [x] **Task 6：真实闭环与收口**（Scope: S · 文档为主）
   - **Acceptance**：真实 Chrome + 真实模型跑通两条闭环；工作记录可直接看到动作与失败摘要；关闭 BUG-0172 / BUG-0173；同步 README / architecture / requirements。
   - **Verify**：人工实测 + 全量 `npm run check && npm run build && npm test && git diff --check`。
+  - **验证记录**：
+    - **Loop 1（「已有百度页查北京今日天气」）**：在真实 GoalLead 桌面端（隔离目录 `GoalLead-v8`，复用 `kimi-coding/kimi-for-coding`）+ 已配对真实 `extensions/chromium` MV3 扩展 + 已有百度页（`tabId=1712419564`）上由用户端到端实测通过：`list_tabs` → `observe` → `fill(e38, submit: true)` `(603, 218)` → 识别「百度安全验证」并留存截图 → 两次通过 `request_user_input` 请求人工滑动完成验证（首次校验失败亦如实复检），人工完成后自动续跑返回今日北京天气并在界面展示结果页截图（`browser-cbbe2a79-a29d-4637-a5b1-8487ddf07466.png`），写入 13 条真实用量记录。
+    - **Loop 2（「从零新开页调研北京周三天气」）**：真实 Electron + 有头 Chromium（未禁用后台节流）+ `extensions/chromium` + 真实 `kimi-coding/kimi-for-coding` 跑通 `list_tabs` → `open_tab`（`weather.com.cn`）→ `observe(screenshot: true)`，界面 `#task-events` 与 `#task-screenshots img` 加载通过；关闭 Electron 后所有测试标签 100% 保留。
+    - **实测发现与当步加固**：针对隔离 Chromium 无 Cookie 首次在百度触发滑块验证时模型一度尝试绕过的问题，在 `src/pi-session.ts` 与 `src/agent-skill-catalog.ts` 明确规定遇验证码/滑块/登录拦截严禁绕过并须立即 `request_user_input` 求助；在 `src/workbench.ts` 失败事件文案中补充 `[CODE]` 并由 `test/browser-peer.test.ts` 断言覆盖。
+    - **缺陷与文档收口**：`BUG-0172 / BUG-0173` 已关闭；`README.md`、`PRODUCT.md`、`docs/architecture.md`、`docs/requirements.md`、`docs/bugs.md` 与本文件已同步；全量回归（Vitest 146/146，Node/Electron/Chromium 290/290）、扩展语法检查、`git grep` 残留检查与 `git diff --check` 全部退出 `0`。
 
-- [ ] **Checkpoint B（模块 2 完成验收）**
+- [x] **Checkpoint B（模块 2 完成验收）**
+  - 2026-11-23 完成人工确认验收：两条真实闭环（已有百度页查北京今日天气 + 滑块人机协同续跑；从零新开页调研北京周三天气）、工作记录动作/坐标/截图/`[CODE]` 失败摘要、退出保标签、`BUG-0172 / BUG-0173` 关闭及全量回归（Vitest 146/146，Node/Electron/Chromium 290/290）均已通过，待后续推进模块 3（`visual-workspace`）。

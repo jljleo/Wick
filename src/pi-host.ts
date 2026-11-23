@@ -18,7 +18,6 @@ export type SpawnPi = (marker: string) => PiChannel;
 
 export class PiHost implements AgentRuntime {
   #directory: string;
-  #browserProject: string;
   #file: string;
   #spawn: SpawnPi;
   #busy: () => boolean;
@@ -32,8 +31,8 @@ export class PiHost implements AgentRuntime {
   #mutating = false;
   #backgroundRefresh = false;
   #children = new Set<PiChannel>();
-  constructor(input: { directory: string; spawn: SpawnPi; busy: () => boolean; browserProject?: string }) {
-    this.#directory = input.directory; this.#browserProject = input.browserProject ?? process.cwd(); this.#file = join(input.directory, 'settings.json'); this.#spawn = input.spawn; this.#busy = input.busy;
+  constructor(input: { directory: string; spawn: SpawnPi; busy: () => boolean }) {
+    this.#directory = input.directory; this.#file = join(input.directory, 'settings.json'); this.#spawn = input.spawn; this.#busy = input.busy;
   }
   async load() {
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
@@ -200,7 +199,7 @@ export class PiHost implements AgentRuntime {
     this.executionSettings(input.settings);
     const channel = this.#spawn(join(input.sessionDirectory, `process-${input.agentId}`));
     this.#children.add(channel);
-    return residentProcess(channel, { ...input, browserRuntime: this.#browserProject }, error => { this.#children.delete(channel); onExit(error); }, onSpawn);
+    return residentProcess(channel, input, error => { this.#children.delete(channel); onExit(error); }, onSpawn);
   }
   #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput, channel: PiChannel) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
     if (signal.aborted) return Promise.reject(new UserError('模型操作已停止。'));

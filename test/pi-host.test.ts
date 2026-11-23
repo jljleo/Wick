@@ -17,7 +17,7 @@ import { UserError } from '../src/domain.ts';
 const settings=()=>({...defaultPiSettings(),agent:{provider:'fixture',model:'model',thinkingLevel:'medium' as const}});
 async function harness(onResident:(input:ResidentInput,emit:(value:ResidentOutput)=>void)=>void){
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-'));const received:ResidentInput[]=[];const workerInputs:PiWorkerInput[]=[];const markers:string[]=[];const channels:PiChannel[]=[];const escaped:unknown[]=[];let residentExited=false;
- const host=new PiHost({directory,browserProject:join(directory,'app'),busy:()=>false,spawn:marker=>{
+ const host=new PiHost({directory,busy:()=>false,spawn:marker=>{
   markers.push(marker);let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};let closed=false;
   const channel:PiChannel={send(raw){const cloned=structuredClone(raw);
    if(cloned.kind==='inspect'){piWorkerInputSchema.parse(cloned);workerInputs.push(cloned);queueMicrotask(()=>{message({kind:'catalog',catalog:[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key'],models:[{id:'model',name:'Model',thinkingLevels:['medium']}]}]});message({kind:'done'});closed=true;exit(0);});return;}
@@ -321,7 +321,7 @@ test('BUG-0039：真实 PiHost resident 通道仅传可克隆 DTO，同一通道
   assert.equal(h.received.filter(m=>m.kind==='agent_open').length,1);assert.equal(h.received.filter(m=>m.kind==='agent_turn').length,2);
   const run=h.received.find(m=>m.kind==='agent_turn');assert.ok(run);assert.deepEqual(Object.keys(run).sort(),['kind','runId','text']);
   assert.equal(h.markers.at(-1),join(h.input.sessionDirectory,`process-${h.input.agentId}`));
-  const opened=h.received.find(m=>m.kind==='agent_open');assert.ok(opened?.kind==='agent_open');assert.equal(opened.input.browserRuntime,join(h.directory,'app'));
+  const opened=h.received.find(m=>m.kind==='agent_open');assert.ok(opened?.kind==='agent_open');assert.equal('browserRuntime' in opened.input,false);
   await process.close();assert.equal(h.exited(),true);assert.deepEqual(exits,[null]);
  }finally{await h.close();}
 });

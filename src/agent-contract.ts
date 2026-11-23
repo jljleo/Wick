@@ -5,7 +5,7 @@ import { piModelSelectionSchema, piExecutionSettingsSchema } from './pi-contract
 import { modelFailureSchema } from './model-failure.ts';
 import type { AgentEvent } from './domain.ts';
 import type { PiModelSelection } from './pi-contract.ts';
-import { browserIdSchema, browserTabSchema } from './browser-bridge-contract.ts';
+import { browserIdSchema, browserTabSchema, validateHttpUrl } from './browser-bridge-contract.ts';
 
 export const agentRecordSchema = z.object({
   id: z.uuid(), title: z.string().trim().min(1).max(160), instructions: z.string().max(4000),
@@ -45,12 +45,10 @@ export const agentStoredEventSchema = eventSchema.extend({
 export type AgentStoredEvent = z.infer<typeof agentStoredEventSchema>;
 const target = { browserId: browserIdSchema, tabId: z.number().int().positive() };
 const safeUrl = z.string().trim().min(1).max(2048).refine(value => {
-  try {
-    const url = new URL(value);
-    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
-  } catch { return false; }
+  try { validateHttpUrl(value); return true; } catch { return false; }
 });
-export const browserKeySchema = z.enum(['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space']);
+export const BROWSER_KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space'] as const;
+export const browserKeySchema = z.enum(BROWSER_KEYS);
 export const browserActionSchema = z.union([
   z.object({ name: z.literal('list_tabs') }).strict(),
   z.object({ name: z.literal('open_tab'), browserId: browserIdSchema, url: safeUrl }).strict(),
@@ -91,7 +89,6 @@ export type PeerResult = z.infer<typeof peerResultSchema>;
 export const agentOpenSchema = z.object({
   agentId: z.uuid(), cwd: z.string().min(1), directory: z.string().min(1),
   sessionDirectory: z.string().min(1), sessionFile: z.string().nullable(), instructions: z.string().max(4000),
-  browserRuntime: z.string().min(1).optional(),
   settings: piExecutionSettingsSchema,
 }).strict();
 export type AgentOpen = z.infer<typeof agentOpenSchema>;

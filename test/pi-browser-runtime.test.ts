@@ -1,169 +1,246 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { access, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { createPiRuntime } from '../src/pi-agent.ts';
 import { openPiSession } from '../src/pi-session.ts';
-import { createBrowserTool } from '../src/pi-browser.ts';
-import { createBrowserWorker } from '../src/worker-runtime.ts';
-import type { BrowserExecutionResult } from '../src/worker-runtime.ts';
-import type { AgentOpen, PeerResult } from '../src/agent-contract.ts';
-import { residentOutputSchema } from '../src/agent-protocol.ts';
+import { createBrowserTools } from '../src/pi-browser.ts';
+import { residentProcess } from '../src/resident-process.ts';
+import { residentInputSchema, residentOutputSchema } from '../src/agent-protocol.ts';
+import type { PiChannel } from '../src/pi-host.ts';
+import type { AgentOpen, PeerAction, PeerResult } from '../src/agent-contract.ts';
 import type { AgentEvent } from '../src/domain.ts';
+import { BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS } from '../src/workspace-contract.ts';
 
-const workerId = randomUUID();
-const completed: BrowserExecutionResult = { outcome: 'completed', exitCode: 0, stdout: 'page ready', stderr: '', screenshots: ['shot.png'], truncated: false, message: null };
-const executeTool = (tool: ReturnType<typeof createBrowserTool>, params: Record<string, unknown>, signal?: AbortSignal) =>
+const invokeNoop = async (): Promise<PeerResult> => ({ kind: 'browser', ok: true, data: {} });
+const executeTool = (tool: ReturnType<typeof createBrowserTools>[number], params: Record<string, unknown>, signal?: AbortSignal) =>
   tool.execute('call', params, signal, undefined, undefined as never);
 
-test('BUG-0132：browser_exec 向模型说明截图保存与 stdout 登记约定', async () => {
-  const worker = createBrowserWorker({ id: workerId, executor: async () => completed });
-  const tool = createBrowserTool(worker, () => {});
-  assert.match(tool.description, /(?:png|jpe?g|webp).*工作区/i);
-  assert.match(tool.description, /print\(\).*绝对路径.*独占一行/);
-  await worker.close();
+test('createBrowserTools 注册 10 个固定工具并双重校验参数边界', async () => {
+  const tools = createBrowserTools(invokeNoop);
+  assert.deepEqual(tools.map(tool => tool.name), [...BROWSER_TOOL_IDS]);
+  const byName = new Map(tools.map(tool => [tool.name, tool]));
+
+  await assert.rejects(executeTool(byName.get('open_tab')!, { browserId: 'chrome-1', url: 'file:///etc/passwd' }));
+  await assert.rejects(executeTool(byName.get('open_tab')!, { browserId: 'chrome-1', url: 'https://u:p@example.com/' }));
+  await assert.rejects(executeTool(byName.get('navigate')!, { browserId: 'chrome-1', tabId: 1, url: 'javascript:alert(1)' }));
+  await assert.rejects(executeTool(byName.get('press')!, { browserId: 'chrome-1', tabId: 1, key: 'Control+L' }));
+  await assert.rejects(executeTool(byName.get('click')!, { browserId: 'chrome-1', tabId: 1, ref: 'e1', name: 'navigate' }));
+  await assert.rejects(executeTool(byName.get('wait_for')!, { browserId: 'chrome-1', tabId: 1 }));
+  await assert.rejects(executeTool(byName.get('wait_for')!, { browserId: 'chrome-1', tabId: 1, text: 'ok', ms: 100 }));
+  await assert.rejects(executeTool(byName.get('click')!, { browserId: 'chrome-1', tabId: 1, ref: 'e1', extra: 1 }));
 });
 
-test('browser_exec 由宿主生成身份并返回结构化结果和事件', async () => {
-  const requests: unknown[] = [];
-  const worker = createBrowserWorker({ id: workerId, executor: async request => { requests.push(request); return completed; } });
-  const events: AgentEvent[] = [];
-  const tool = createBrowserTool(worker, event => events.push(event));
-  const output = await executeTool(tool, { session: 'research', code: 'print(1)' });
-  const block = output.content[0]; assert.ok(block?.type === 'text');
-  const result = JSON.parse(block.text);
-  assert.equal(result.executionId, (requests[0] as { executionId: string }).executionId);
-  assert.equal(result.outcome, 'completed');
-  assert.deepEqual(result.screenshots, ['shot.png']);
-  assert.equal((requests[0] as { timeoutMs: number }).timeoutMs, 300_000);
-  assert.equal(events.length, 2);
-  assert.deepEqual(events.map(event => [event.browser?.phase, event.browser?.outcome]), [['started', null], ['finished', 'completed']]);
-  assert.equal(events[0]!.browser?.executionId, result.executionId);
-  assert.equal(events[1]!.browser?.workerId, workerId);
-  assert.ok(!events.some(event => event.text.includes('page ready')));
-  residentOutputSchema.parse({ kind: 'agent_event', runId: randomUUID(), event: events[1] });
-  await assert.rejects(executeTool(tool, { session: 'research', code: 'print(1)', workerId, path: '/tmp' }));
-  assert.equal(requests.length, 1);
-  await worker.close();
-});
-
-test('browser_exec 取消当前 ExecutionId 并完成取消事件', async () => {
-  let started!: () => void;
-  const ready = new Promise<void>(resolve => { started = resolve; });
-  const worker = createBrowserWorker({ id: workerId, executor: async (_request, signal) => {
-    started();
-    return new Promise<BrowserExecutionResult>(resolve => signal.addEventListener('abort', () => resolve({
-      outcome: 'cancelled', exitCode: null, stdout: '', stderr: '', screenshots: [], truncated: false, message: null,
-    }), { once: true }));
-  } });
-  const events: AgentEvent[] = [];
-  const tool = createBrowserTool(worker, event => events.push(event));
-  const controller = new AbortController();
-  const pending = executeTool(tool, { session: 'research', code: 'wait()', timeoutMs: 1000 }, controller.signal);
-  await ready; controller.abort();
-  const output = await pending;
-  const block = output.content[0]; assert.ok(block?.type === 'text');
-  assert.equal(JSON.parse(block.text).outcome, 'cancelled');
-  assert.equal(events.at(-1)?.browser?.outcome, 'cancelled');
-  assert.equal(events[0]!.browser?.executionId, events[1]!.browser?.executionId);
-  await worker.close();
-});
-
-test('驻留 Pi 回放调用 browser_exec 并保留结构化事件', async () => {
+test('驻留 Pi 回放依次调用 list_tabs → open_tab → observe → STALE_REF → observe → click', async () => {
   const root = await mkdtemp(join(tmpdir(), 'goallead-pi-browser-'));
-  const cwd = join(root, 'repo'); const directory = join(root, 'pi'); await mkdir(cwd);
-  const runtime = await createPiRuntime(directory); const faux = fauxProvider();
-  runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
-  const requests: Array<{ session: string }> = []; let closeCalls = 0;
-  const executor = Object.assign(async (request: { session: string }): Promise<BrowserExecutionResult> => {
-    requests.push(request); return completed;
-  }, { close: async () => { closeCalls++; } });
-  const worker = createBrowserWorker({ id: workerId, executor });
-  const input: AgentOpen = { agentId: workerId, cwd, directory, sessionDirectory: join(root, 'sessions'),
-    sessionFile: null, instructions: '', settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
-  const noPeers = async (): Promise<PeerResult> => { throw new Error('unexpected peer request'); };
+  const cwd = join(root, 'repo');
+  const directory = join(root, 'pi');
+  await mkdir(cwd);
+  const runtime = await createPiRuntime(directory);
+  const faux = fauxProvider();
+  runtime.registerNativeProvider(faux.provider);
+  await runtime.refresh({ allowNetwork: false });
+
+  const calls: Array<Extract<PeerAction, { kind: 'browser' }>['action']> = [];
+  let clicks = 0;
+  const input: AgentOpen = {
+    agentId: randomUUID(), cwd, directory, sessionDirectory: join(root, 'sessions'),
+    sessionFile: null, instructions: '',
+    settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 },
+  };
   try {
-    const session = await openPiSession(input, noPeers, runtime, worker);
+    const session = await openPiSession(input, async action => {
+      assert.equal(action.kind, 'browser');
+      calls.push(action.action);
+      switch (action.action.name) {
+        case 'list_tabs':
+          return {
+            kind: 'browser', ok: true,
+            data: { tree: { running: true, port: 37219, error: null, browsers: [
+              { browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1, tabs: [] },
+            ] } },
+          };
+        case 'open_tab':
+          return { kind: 'browser', ok: true, data: { tabId: 42 } };
+        case 'observe':
+          return {
+            kind: 'browser', ok: true,
+            data: { title: 'Demo', url: 'https://example.com/', snapshot: clicks === 0 ? 'button "Go" [ref=e1]' : 'button "Go" [ref=e2]', screenshot: 'shot.png' },
+          };
+        case 'click':
+          clicks += 1;
+          if (clicks === 1) {
+            return { kind: 'browser', ok: false, error: { code: 'STALE_REF', message: '页面引用已失效，请重新 observe。' } };
+          }
+          return { kind: 'browser', ok: true, data: { x: 120, y: 80 } };
+        default:
+          return { kind: 'browser', ok: true, data: {} };
+      }
+    }, runtime);
+
     faux.setResponses([
       context => {
-        const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
-        assert.ok(names.includes('browser_exec'));
-        return fauxAssistantMessage(fauxToolCall('browser_exec', { session: 'research', code: 'print(1)' }), { stopReason: 'toolUse' });
+        const names = context.messages.flatMap(m => m.role === 'system' ? m.toolsAdded?.map(t => t.name) ?? [] : []);
+        assert.deepEqual(names.sort(), [...BROWSER_AGENT_TOOL_IDS].sort());
+        return fauxAssistantMessage(fauxToolCall('list_tabs', {}), { stopReason: 'toolUse' });
       },
-      context => { assert.ok(JSON.stringify(context).includes('page ready')); return fauxAssistantMessage('浏览器步骤已完成。'); },
+      fauxAssistantMessage(fauxToolCall('open_tab', { browserId: 'chrome-1', url: 'https://example.com/' }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('observe', { browserId: 'chrome-1', tabId: 42, screenshot: true }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('click', { browserId: 'chrome-1', tabId: 42, ref: 'e1' }), { stopReason: 'toolUse' }),
+      context => {
+        assert.match(JSON.stringify(context.messages.at(-1)), /STALE_REF/);
+        return fauxAssistantMessage(fauxToolCall('observe', { browserId: 'chrome-1', tabId: 42 }), { stopReason: 'toolUse' });
+      },
+      fauxAssistantMessage(fauxToolCall('click', { browserId: 'chrome-1', tabId: 42, ref: 'e2' }), { stopReason: 'toolUse' }),
+      context => {
+        const message = context.messages.at(-1);
+        const text = message?.role === 'toolResult' && message.content[0]?.type === 'text' ? message.content[0].text : '';
+        assert.deepEqual(JSON.parse(text), { kind: 'browser', ok: true, data: { x: 120, y: 80 } });
+        return fauxAssistantMessage('已完成点击操作。');
+      },
     ]);
     const events: AgentEvent[] = [];
-    const result = await session.run({ text: '读取页面', signal: new AbortController().signal, onEvent: event => events.push(event) });
-    assert.equal(result.text, '浏览器步骤已完成。');
-    assert.deepEqual(requests.map(request => request.session), ['research']);
-    assert.equal(events.filter(event => event.browser).length, 2);
-    assert.ok(!events.some(event => event.text === 'Agent 工具：browser_exec'));
-    await session.close(); assert.equal(closeCalls, 1);
-  } finally { await rm(root, { recursive: true, force: true }); }
+    const result = await session.run({ text: '打开网页并点击按钮', signal: new AbortController().signal, onEvent: event => events.push(event) });
+    assert.equal(result.text, '已完成点击操作。');
+    assert.deepEqual(calls.map(c => c.name), ['list_tabs', 'open_tab', 'observe', 'click', 'observe', 'click']);
+    for (const id of BROWSER_TOOL_IDS) {
+      assert.equal(events.some(event => event.text === `Agent 工具：${id}`), false);
+    }
+
+    let holdStarted!: () => void;
+    const held = new Promise<void>(resolve => { holdStarted = resolve; });
+    const cancelSession = await openPiSession({ ...input, agentId: randomUUID(), sessionDirectory: join(root, 'sessions-cancel') }, async () => {
+      holdStarted();
+      return new Promise<PeerResult>(() => {});
+    }, runtime);
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall('wait_for', { browserId: 'chrome-1', tabId: 42, ms: 5000 }), { stopReason: 'toolUse' }),
+    ]);
+    const abortController = new AbortController();
+    const pending = cancelSession.run({ text: '等待', signal: abortController.signal, onEvent: () => {} });
+    await held;
+    abortController.abort();
+    await assert.rejects(pending, /停止/);
+    await cancelSession.close();
+    await session.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
-test('BUG-0007：重复关闭等待同一次浏览器清理完成', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'goallead-pi-close-'));
-  const cwd = join(root, 'repo'); const directory = join(root, 'pi'); await mkdir(cwd);
-  const runtime = await createPiRuntime(directory); const faux = fauxProvider();
-  runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
-  let closeCalls = 0; let cleaned = false;
-  const executor = Object.assign(async (): Promise<BrowserExecutionResult> => completed, { close: async () => {
-    closeCalls++; await new Promise(resolve => setTimeout(resolve, 75)); cleaned = true;
-  } });
-  const worker = createBrowserWorker({ id: workerId, executor });
-  const input: AgentOpen = { agentId: workerId, cwd, directory, sessionDirectory: join(root, 'sessions'),
-    sessionFile: null, instructions: '', settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
-  const session = await openPiSession(input, async () => { throw new Error('unexpected peer request'); }, runtime, worker);
+test('residentProcess 与 residentWorker 跨进程校验 browser peer_request 与 peer_result 往返', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-pi-resident-peer-'));
+  const cwd = join(root, 'repo');
+  const directory = join(root, 'pi');
+  await mkdir(cwd);
+  await mkdir(directory);
+  await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
+
+  const entry = join(root, 'worker-entry.ts');
+  const bundle = join(root, 'worker.mjs');
+  await writeFile(entry, `
+    import { residentWorker } from ${JSON.stringify(resolve('src/resident-worker.ts'))};
+    export function createWorker(post, exit) { return residentWorker(post, exit); }
+  `);
+  await build({
+    entryPoints: [entry],
+    outfile: bundle,
+    bundle: true,
+    packages: 'external',
+    platform: 'node',
+    format: 'esm',
+    target: 'node24',
+    plugins: [{
+      name: 'faux-pi-runtime',
+      setup(plugin) {
+        plugin.onResolve({ filter: /^\.\/pi-agent(?:\.ts)?$/ }, () => ({
+          path: resolve('test/fixtures/pi-agent-faux.ts'),
+        }));
+      },
+    }],
+  });
+
+  const { createWorker } = await import(pathToFileURL(bundle).href) as {
+    createWorker: (post: (msg: unknown) => void, exit: () => void) => { receive: (raw: unknown) => Promise<boolean> };
+  };
+  let onMessage: (raw: unknown) => void = () => {};
+  let onExit: (code: number | null) => void = () => {};
+  let closed = false;
+  const worker = createWorker(
+    raw => {
+      const cloned = structuredClone(raw);
+      residentOutputSchema.parse(cloned);
+      queueMicrotask(() => onMessage(cloned));
+    },
+    () => {
+      if (!closed) {
+        closed = true;
+        queueMicrotask(() => onExit(0));
+      }
+    },
+  );
+  const channel: PiChannel = {
+    send(raw) {
+      const cloned = structuredClone(raw);
+      residentInputSchema.parse(cloned);
+      queueMicrotask(() => { void worker.receive(cloned); });
+    },
+    onMessage(fn) { onMessage = fn; },
+    onExit(fn) { onExit = fn; },
+    onSpawn(fn) { queueMicrotask(() => fn(44100)); },
+    kill() { if (!closed) { closed = true; queueMicrotask(() => onExit(1)); } },
+  };
+  const proc = residentProcess(channel, {
+    agentId: randomUUID(), cwd, directory, sessionDirectory: join(root, 'sessions'), sessionFile: null, instructions: '',
+    settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'off', timeoutMinutes: 5, maxTurns: 16 },
+  }, () => {});
   try {
-    const first = session.close(); const second = session.close();
-    await second; assert.equal(cleaned, true);
-    await first; assert.equal(closeCalls, 1);
-  } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
-});
+    await proc.ready;
+    const seen: string[] = [];
+    const okResult = await proc.run({
+      id: randomUUID(),
+      text: 'browser:https://example.com/',
+      signal: new AbortController().signal,
+      onEvent: () => {},
+      onPeerAction: async action => {
+        assert.equal(action.kind, 'browser');
+        seen.push(action.action.name);
+        if (action.action.name === 'list_tabs') {
+          return { kind: 'browser', ok: true, data: { tree: { running: true, port: 37219, error: null, browsers: [
+            { browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1, tabs: [] },
+          ] } } };
+        }
+        if (action.action.name === 'open_tab') return { kind: 'browser', ok: true, data: { tabId: 7 } };
+        return { kind: 'browser', ok: true, data: { title: 'Example', url: 'https://example.com/', snapshot: 'heading "Example"', screenshot: 'shot.png' } };
+      },
+    });
+    assert.equal(okResult.text, '真实合成网页步骤完成。');
+    assert.deepEqual(seen, ['list_tabs', 'open_tab', 'observe']);
 
-test('BUG-0008：缺失固定环境返回 unavailable，不同步环境或写锁文件', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'goallead-pi-environment-'));
-  const cwd = join(root, 'repo'); const directory = join(root, 'pi'); const project = join(root, 'workers', 'browser');
-  await mkdir(cwd); await mkdir(project, { recursive: true });
-  await writeFile(join(project, 'pyproject.toml'), '[project]\nname = "missing-environment"\nversion = "0.1.0"\nrequires-python = ">=3.12,<3.13"\ndependencies = []\n[tool.uv]\npackage = false\n');
-  const runtime = await createPiRuntime(directory); const faux = fauxProvider();
-  runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
-  const input: AgentOpen = { agentId: workerId, cwd, directory, browserRuntime: root, sessionDirectory: join(root, 'sessions'),
-    sessionFile: null, instructions: '', settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
-  let toolContext = '';
-  faux.setResponses([
-    fauxAssistantMessage(fauxToolCall('browser_exec', { session: 'missing', code: 'print(1)' }), { stopReason: 'toolUse' }),
-    context => { toolContext = JSON.stringify(context); return fauxAssistantMessage('环境检查完成。'); },
-  ]);
-  const session = await openPiSession(input, async () => { throw new Error('unexpected peer request'); }, runtime);
-  try {
-    await session.run({ text: '检查浏览器环境', signal: new AbortController().signal, onEvent: () => {} });
-    assert.match(toolContext, /\\"outcome\\":\\"unavailable\\"/);
-    await assert.rejects(access(join(project, '.venv')));
-    await assert.rejects(access(join(project, 'uv.lock')));
-  } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
-});
-
-test('browser 事件严格校验身份、截图和阶段', async () => {
-  const worker = createBrowserWorker({ id: workerId, executor: async () => completed });
-  const events: AgentEvent[] = [];
-  const tool = createBrowserTool(worker, event => events.push(event));
-  await executeTool(tool, { session: 'research', code: 'print(1)' });
-  const event = events[1]!;
-  assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: { ...event,
-    browser: { ...event.browser, screenshots: ['/absolute/path.png'] } } }).success, false);
-  assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: { ...event,
-    browser: { ...event.browser, phase: 'unknown' } } }).success, false);
-  assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: events[0]! }).success, true);
-  assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: { ...events[0]!,
-    browser: { ...events[0]!.browser!, screenshots: ['shot.png'] } } }).success, false);
-  assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: { ...events[0]!,
-    browser: { ...events[0]!.browser!, outcome: 'completed' } } }).success, false);
-  assert.equal(residentOutputSchema.safeParse({ kind: 'agent_event', runId: randomUUID(), event: { ...event,
-    browser: { ...event.browser, outcome: null } } }).success, false);
-  await worker.close();
+    const failResult = await proc.run({
+      id: randomUUID(),
+      text: 'browser:https://example.com/fail',
+      signal: new AbortController().signal,
+      onEvent: () => {},
+      onPeerAction: async action => {
+        assert.equal(action.kind, 'browser');
+        if (action.action.name === 'list_tabs') {
+          return { kind: 'browser', ok: true, data: { tree: { running: true, port: 37219, error: null, browsers: [
+            { browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1, tabs: [] },
+          ] } } };
+        }
+        if (action.action.name === 'open_tab') return { kind: 'browser', ok: true, data: { tabId: 8 } };
+        return { kind: 'browser', ok: false, error: { code: 'TIMEOUT', message: '页面等待超时' } };
+      },
+    });
+    assert.equal(failResult.text, '观察失败：TIMEOUT');
+    await proc.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

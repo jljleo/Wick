@@ -1,11 +1,12 @@
 import { chromium, type Browser, type Locator, type Page } from 'playwright-core';
+import { BROWSER_KEYS } from './agent-contract.ts';
 import type { BrowserBridgeServer } from './browser-bridge.ts';
 import { validateHttpUrl } from './browser-bridge-contract.ts';
 import { CdpRelay } from './cdp-relay.ts';
 
 const actionTimeout = 10000;
 const maxWait = 60000;
-const allowedKeys = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space']);
+const allowedKeys = new Set<string>(BROWSER_KEYS);
 
 export class StaleRefError extends Error {
   readonly code = 'STALE_REF';

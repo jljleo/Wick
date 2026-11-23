@@ -10,6 +10,7 @@ import { Workbench } from '../src/workbench.ts';
 import { residentProcess } from '../src/resident-process.ts';
 import type { PiChannel } from '../src/pi-host.ts';
 import { UserError, userRequestSchema } from '../src/domain.ts';
+import { BROWSER_AGENT_TOOL_IDS } from '../src/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 
 const delay = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
@@ -128,9 +129,7 @@ test('任务无需项目，固定创建 Browser Agent，支持重命名、归档
   try {
     assert.equal('projectId' in f.task, false);
     assert.equal(f.task.participants.length, 1);
-    assert.deepEqual(f.task.participants[0]?.toolIds, [
-      'browser_exec', 'submit_plan', 'request_user_input', 'load_skill',
-    ]);
+    assert.deepEqual(f.task.participants[0]?.toolIds, [...BROWSER_AGENT_TOOL_IDS]);
 
     f.lead.sendTaskMessage({ taskId: f.task.id, text: '查询公开价格' });
     await f.lead.wait(f.task.primarySessionId);

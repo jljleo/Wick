@@ -12,6 +12,13 @@ function suspended(text: string) {
   return new Promise<void>(() => {});
 }
 
+function messageText(message: { content: string | Array<{ type: string; text?: string }> } | undefined) {
+  if (!message) return '';
+  return typeof message.content === 'string'
+    ? message.content
+    : message.content.map(block => block.type === 'text' ? block.text ?? '' : '').join('');
+}
+
 export async function createPiRuntime(directory: string) {
   const faux = fauxProvider({ tokensPerSecond: 10_000 });
   const modelsPath = join(directory, 'models.json');
@@ -59,8 +66,34 @@ export async function createPiRuntime(directory: string) {
     if (toolResult?.role === 'toolResult') {
       const result = toolResult.content.map(block => block.type === 'text' ? block.text : '').join('');
       if (toolResult.isError) throw new Error(`${toolResult.toolName} 返回错误：${result}`);
-      if (toolResult.toolName === 'browser_exec') {
-        if (!result.includes('PI_BROWSER_READY')) throw new Error('真实浏览器步骤未完成');
+      if (toolResult.toolName === 'list_tabs') {
+        const parsed = JSON.parse(result) as { ok: boolean; data?: { tree?: { browsers?: Array<{ browserId: string }> } } };
+        const browserId = parsed.data?.tree?.browsers?.[0]?.browserId;
+        if (!parsed.ok || !browserId) throw new Error(`未找到已连接的浏览器：${result}`);
+        const lastUser = context.messages.findLast(message => message.role === 'user');
+        const userText = lastUser?.role === 'user' ? messageText(lastUser) : '';
+        if (!userText.startsWith('browser:')) throw new Error(`缺少目标网址：${userText}`);
+        return fauxAssistantMessage(fauxToolCall('open_tab', {
+          browserId,
+          url: userText.slice('browser:'.length),
+        }), { stopReason: 'toolUse' });
+      }
+      if (toolResult.toolName === 'open_tab') {
+        const parsed = JSON.parse(result) as { ok: boolean; data?: { tabId?: number } };
+        const openCall = context.messages.findLast(message => message.role === 'assistant')?.content
+          .find(block => block.type === 'toolCall' && block.name === 'open_tab');
+        const browserId = openCall?.type === 'toolCall' ? String(openCall.arguments.browserId ?? '') : '';
+        if (!parsed.ok || !parsed.data?.tabId || !browserId) throw new Error(`打开标签失败：${result}`);
+        return fauxAssistantMessage(fauxToolCall('observe', {
+          browserId,
+          tabId: parsed.data.tabId,
+          screenshot: true,
+        }), { stopReason: 'toolUse' });
+      }
+      if (toolResult.toolName === 'observe') {
+        const parsed = JSON.parse(result) as { ok: boolean; data?: { screenshot?: string }; error?: { code?: string } };
+        if (!parsed.ok) return fauxAssistantMessage(`观察失败：${parsed.error?.code ?? 'UNKNOWN'}`);
+        if (!parsed.data?.screenshot) throw new Error(`真实浏览器未返回截图：${result}`);
         return fauxAssistantMessage('真实合成网页步骤完成。');
       }
       if (toolResult.toolName === 'request_user_input') {
@@ -72,11 +105,7 @@ export async function createPiRuntime(directory: string) {
     }
 
     const user = context.messages.at(-1)?.role === 'user' ? context.messages.at(-1) : undefined;
-    const text = user?.role === 'user'
-      ? typeof user.content === 'string'
-        ? user.content
-        : user.content.map(block => block.type === 'text' ? block.text : '').join('')
-      : '';
+    const text = user?.role === 'user' ? messageText(user) : '';
     const pending = suspended(text);
     if (pending) {
       await pending;
@@ -85,19 +114,7 @@ export async function createPiRuntime(directory: string) {
     }
     if (text.includes('介入内容：\n改为只看公开来源')) return fauxAssistantMessage('已按介入要求调整。');
     if (text.startsWith('browser:')) {
-      const page = text.slice('browser:'.length);
-      const code = [
-        'import os',
-        `new_tab(${JSON.stringify(page)})`,
-        'wait_for_load()',
-        "print('PI_BROWSER_READY')",
-        "print(capture_screenshot(os.path.join(os.getcwd(), 'shot.png')))",
-      ].join('\n');
-      return fauxAssistantMessage(fauxToolCall('browser_exec', {
-        session: 'integration',
-        code,
-        timeoutMs: 60_000,
-      }), { stopReason: 'toolUse' });
+      return fauxAssistantMessage(fauxToolCall('list_tabs', {}), { stopReason: 'toolUse' });
     }
     if (text === '请求浏览器确认') {
       return fauxAssistantMessage(fauxToolCall('request_user_input', {

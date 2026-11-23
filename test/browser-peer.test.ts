@@ -327,6 +327,11 @@ test('Workbench 保留浏览器诊断错误码、可读摘要且不泄露 fill �
     assert.equal(events[4]!.browserAction!.summary.includes(secretInput), false);
     assert.equal(events[5]!.browserAction!.summary.includes(secretInput), false);
     assert.match(events[5]!.browserAction!.summary, /填写 e1 \(100, 201\)/);
+    assert.match(events[1]!.text, /\[BRIDGE_UNAVAILABLE\]/);
+    assert.match(events[2]!.text, /\[TAB_NOT_FOUND\]/);
+    assert.match(events[3]!.text, /\[TIMEOUT\]/);
+    assert.match(events[4]!.text, /\[BROWSER_ACTION_FAILED\]/);
+    assert.equal(events[4]!.text.includes(secretInput), false);
   } finally {
     await lead.shutdown();
     store.close();

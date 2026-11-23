@@ -572,7 +572,10 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
               !detailReady ? '任务记录读取中，暂不可发送' : messageGate.reason;
   const events = (detail?.events ?? []).filter(event => event.kind !== 'message' && !event.usage);
   const visibleEvents = pane === 'overview' ? events.slice(-4) : events;
-  const shots = (detail?.events ?? []).flatMap(event => (event.browser?.screenshots ?? []).map(path => ({ event, path })));
+  const shots = (detail?.events ?? []).flatMap(event => [
+    ...(event.browser?.screenshots ?? []).map(path => ({ event, path })),
+    ...(event.browserAction?.screenshot ? [{ event, path: event.browserAction.screenshot }] : []),
+  ]);
 
   async function pauseAndIntervene() {
     if (interventionTransaction) {

@@ -86,7 +86,7 @@ if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
 1. **首次配对认证**：采用「扩展弹窗首次粘贴一次本机配对码并永久存入 `chrome.storage.local`（之后自动重连）」，主进程同时校验 `Origin: chrome-extension://`（非扩展 Origin 握手返回 HTTP `403`）与首帧 `hello` 配对码，防止本机其他扩展越权。
 2. **端口策略**：默认固定监听 `127.0.0.1:37219`（支持 `GOALLEAD_BRIDGE_PORT` 覆盖，测试用随机端口 `0`）；端口被占用时主进程不静默吞错、也不崩溃主应用，而是在桥接状态与日志中显式上报冲突错误。
 
-## 四、模块 2 规格：`playwright-driver`（规格已确认，待实施）
+## 四、模块 2 规格：`playwright-driver`（已完成验收）
 
 ### Objective
 - 让 `Browser Agent` 通过**固定原子工具**操作用户日常浏览器中的真实标签页（含已有标签与新开标签），彻底取代“模型现写 Python 调 `browser-use`”的 `browser_exec`。

@@ -10,11 +10,17 @@ export type { UsageTotals, UsageEntry } from './usage-contract.ts';
 
 export const skillIdSchema = z.enum(['browser-use', 'research', 'review', 'planning']);
 export type SkillId = z.infer<typeof skillIdSchema>;
-export const toolIdSchema = z.enum(['browser_exec', 'submit_plan', 'request_user_input', 'load_skill']);
+export const BROWSER_TOOL_IDS = [
+  'list_tabs', 'open_tab', 'focus_tab', 'navigate', 'observe',
+  'click', 'fill', 'press', 'scroll', 'wait_for',
+] as const;
+export const BROWSER_AGENT_TOOL_IDS = [
+  ...BROWSER_TOOL_IDS, 'submit_plan', 'request_user_input', 'load_skill',
+] as const;
+export const toolIdSchema = z.enum(BROWSER_AGENT_TOOL_IDS);
 export type ToolId = z.infer<typeof toolIdSchema>;
 export const BROWSER_AGENT_NAME = 'Browser Agent';
-export const BROWSER_AGENT_INSTRUCTIONS = '在独立本地 Chromium 中完成当前网页任务。需要用户确认、选择或补充信息时创建结构化人工请求；方案有实质变化时先确认。只使用宿主提供的浏览器、方案、人工交互和技能读取工具；browser_exec 虽运行完整 Python，但只用于当前网页任务，不得读取凭证或无关宿主文件，也不委派其他 Agent。';
-export const BROWSER_AGENT_TOOL_IDS = ['browser_exec', 'submit_plan', 'request_user_input', 'load_skill'] as const;
+export const BROWSER_AGENT_INSTRUCTIONS = '通过宿主提供的固定原子浏览器工具操作用户已连接的日常浏览器标签页，完成当前网页任务。先用 list_tabs 查看已连接浏览器与标签，再用 observe 获取页面最新 ref 并执行最小必要操作；不执行任意脚本，不关闭用户浏览器或标签页。需要用户确认、选择、补充信息或敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
 export const BROWSER_AGENT_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
 
 export function browserInterventionPrompt(text: string) {
@@ -23,11 +29,9 @@ export function browserInterventionPrompt(text: string) {
 
 export const browserAgentSnapshotSchema = z.object({
   name: z.literal(BROWSER_AGENT_NAME),
-  instructions: z.literal(BROWSER_AGENT_INSTRUCTIONS),
+  instructions: z.string().trim().min(1).max(4000),
   model: piModelSelectionSchema,
-  toolIds: z.tuple([
-    z.literal('browser_exec'), z.literal('submit_plan'), z.literal('request_user_input'), z.literal('load_skill'),
-  ]),
+  toolIds: z.array(z.string().min(1).max(80)).min(1).max(20).transform(() => [...BROWSER_AGENT_TOOL_IDS] as ToolId[]),
   skillIds: z.tuple([
     z.literal('browser-use'), z.literal('research'), z.literal('review'), z.literal('planning'),
   ]),

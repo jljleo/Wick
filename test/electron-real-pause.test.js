@@ -2,13 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { _electron as electron } from 'playwright';
 import electronPath from 'electron';
 import { Store } from '../src/store.ts';
 import { Workbench } from '../src/workbench.ts';
 import { defaultPiSettings } from '../src/pi-contract.ts';
+import { startBridgeChromiumClient } from './fixtures/bridge-chromium-client.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -26,7 +27,6 @@ async function prepare(directory, settings) {
     main: 'dist/electron/main.mjs',
   }));
   await symlink(join(root, 'node_modules'), join(appDirectory, 'node_modules'), 'dir');
-  await symlink(join(root, 'workers'), join(appDirectory, 'workers'), 'dir');
   await cp(join(root, 'dist'), join(appDirectory, 'dist'), { recursive: true });
   await build({
     entryPoints: [join(root, 'src/pi-worker.ts')],
@@ -66,7 +66,7 @@ async function seedTask(data, title, settings) {
 }
 
 async function launch(appDirectory, profile) {
-  const env = { ...process.env, GOALLEAD_USER_DATA_DIR: profile };
+  const env = { ...process.env, GOALLEAD_USER_DATA_DIR: profile, GOALLEAD_BRIDGE_PORT: '0' };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.ELECTRON_RENDERER_URL;
   const app = await electron.launch({ executablePath: electronPath, args: [appDirectory], env, timeout: 30000 });
@@ -195,7 +195,9 @@ test('正式 Electron 崩溃后标记中断，用户手动发送才创建新 Run
     agent: { provider: 'faux', model: 'faux-1', thinkingLevel: 'off' },
   };
   let app;
+  let bridgeClient;
   try {
+    bridgeClient = await startBridgeChromiumClient(join(root, 'test/fixtures/browser-page.html'));
     const { profile, data, appDirectory } = await prepare(directory, settings);
     const task = await seedTask(data, '崩溃恢复浏览器任务', settings);
     ({ app } = await launch(appDirectory, profile));
@@ -221,6 +223,9 @@ test('正式 Electron 崩溃后标记中断，用户手动发送才创建新 Run
     const reopened = await app.firstWindow({ timeout: 30000 });
     await waitForFileText(join(profile, 'logs', 'main.log'), 'workspace.recovered');
     await waitForAgent(reopened);
+    const bridgeInfo = await reopened.evaluate(() => window.goallead.getBrowserBridgeInfo());
+    assert.equal(bridgeInfo.running, true);
+    await bridgeClient.connect(bridgeInfo);
     const restored = await reopened.evaluate(taskId => window.goallead.getTask({ taskId }), task.id);
     assert.equal(restored.runs.length, 1, '崩溃恢复不得自动续跑');
     assert.equal(restored.runs[0].status, 'interrupted');
@@ -228,7 +233,7 @@ test('正式 Electron 崩溃后标记中断，用户手动发送才创建新 Run
 
     await openTaskDetails(reopened, task.id);
     await reopened.locator('[data-task-pane="conversation"]').click({ timeout: 15000 });
-    const pageUrl = pathToFileURL(join(root, 'test/fixtures/browser-page.html')).href;
+    const pageUrl = bridgeClient.pageUrl;
     await reopened.locator('#task-message').fill(`browser:${pageUrl}`);
     await reopened.locator('#task-send').click();
     await reopened.locator('#local-execution-dialog').waitFor({ state: 'visible', timeout: 15000 });
@@ -238,7 +243,7 @@ test('正式 Electron 崩溃后标记中断，用户手动发送才创建新 Run
       const detail = await reopened.evaluate(taskId => window.goallead.getTask({ taskId }), task.id);
       if (detail.runs.length === 2 && detail.runs.some(run => run.status === 'succeeded')) {
         assert.equal(detail.runs.filter(run => run.status === 'interrupted').length, 1);
-        assert.ok(detail.events.some(event => event.browser?.screenshots.length));
+        assert.ok(detail.events.some(event => event.browserAction?.screenshot));
         break;
       }
       if (Date.now() > resumeDeadline) {
@@ -247,6 +252,7 @@ test('正式 Electron 崩溃后标记中断，用户手动发送才创建新 Run
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   } finally {
+    await bridgeClient?.close();
     await app?.close();
     await rm(directory, { recursive: true, force: true });
   }

@@ -10,10 +10,9 @@ import { createPiRuntime } from '../src/pi-agent.ts';
 import { openPiSession } from '../src/pi-session.ts';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { AgentOpen, PeerResult } from '../src/agent-contract.ts';
-import { browserExecutionSchema, workerId } from '../src/worker-runtime.ts';
-import type { BrowserWorker } from '../src/worker-runtime.ts';
 import type { AgentEvent } from '../src/domain.ts';
 import { residentOutputSchema } from '../src/agent-protocol.ts';
+import { BROWSER_AGENT_TOOL_IDS } from '../src/workspace-contract.ts';
 
 const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
 async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
@@ -39,11 +38,11 @@ test('Browser Agent 只暴露固定工具并按需加载已绑定技能', async 
     f.faux.setResponses([
       context => {
         const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
-        assert.deepEqual(names.sort(), ['browser_exec', 'load_skill', 'request_user_input', 'submit_plan']);
+        assert.deepEqual(names.sort(), [...BROWSER_AGENT_TOOL_IDS].sort());
         assert.match(JSON.stringify(context), /Browser Agent/);
         return call('load_skill', { skillId: 'browser-use' });
       },
-      context => { assert.match(JSON.stringify(context), /browser_exec.*获取页面事实/); return fauxAssistantMessage('浏览器技能已加载。'); },
+      context => { assert.match(JSON.stringify(context), /observe.*ref/); return fauxAssistantMessage('浏览器技能已加载。'); },
     ]);
     assert.equal((await session.run(f.runInput('读取浏览器技能'))).text, '浏览器技能已加载。');
     assert.deepEqual(requested, []);
@@ -498,14 +497,13 @@ test('per-turn limit resets after a rejected tool loop and event subscribers do 
 test('cancel releases a pending browser tool without closing the resident session or accepting concurrent turns', async () => {
   const f = await fixture(); let notifyTool!: () => void;
   const toolStarted = new Promise<void>(resolve => { notifyTool = resolve; });
-  let finish!: () => void;
-  const worker: BrowserWorker = { id: workerId.parse(f.input.agentId),
-    execute: async raw => { const { executionId } = browserExecutionSchema.parse(raw); notifyTool(); return new Promise(resolve => { finish = () => resolve({ executionId,
-      outcome: 'cancelled', exitCode: null, stdout: '', stderr: '', screenshots: [], truncated: false, message: null }); }); },
-    cancel: async () => finish(), close: async () => {} };
   try {
-    const session = await openPiSession(f.input, f.noPeers, f.runtime, worker);
-    f.faux.setResponses([call('browser_exec', { session: 'acceptance', code: 'print(1)' })]);
+    const session = await openPiSession(f.input, async action => {
+      assert.equal(action.kind, 'browser');
+      notifyTool();
+      return new Promise<PeerResult>(() => {});
+    }, f.runtime);
+    f.faux.setResponses([call('wait_for', { browserId: 'b1', tabId: 1, ms: 10000 })]);
     const controller = new AbortController();
     const events: AgentEvent[] = [];
     const pending = session.run({ ...f.runInput('等待浏览器'), signal: controller.signal, onEvent: event => events.push(event) });

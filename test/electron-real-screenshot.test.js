@@ -2,13 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { _electron as electron } from 'playwright';
 import electronPath from 'electron';
 import { Store } from '../src/store.ts';
 import { Workbench } from '../src/workbench.ts';
 import { defaultPiSettings } from '../src/pi-contract.ts';
+import { BROWSER_AGENT_TOOL_IDS } from '../src/workspace-contract.ts';
+import { startBridgeChromiumClient } from './fixtures/bridge-chromium-client.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -26,7 +28,6 @@ async function prepare(directory, settings) {
     main: 'dist/electron/main.mjs',
   }));
   await symlink(join(root, 'node_modules'), join(appDirectory, 'node_modules'), 'dir');
-  await symlink(join(root, 'workers'), join(appDirectory, 'workers'), 'dir');
   await cp(join(root, 'dist'), join(appDirectory, 'dist'), { recursive: true });
   await build({
     entryPoints: [join(root, 'src/pi-worker.ts')],
@@ -66,7 +67,7 @@ async function seedTask(data, title, settings) {
 }
 
 async function launch(appDirectory, profile) {
-  const env = { ...process.env, GOALLEAD_USER_DATA_DIR: profile };
+  const env = { ...process.env, GOALLEAD_USER_DATA_DIR: profile, GOALLEAD_BRIDGE_PORT: '0' };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.ELECTRON_RENDERER_URL;
   const app = await electron.launch({ executablePath: electronPath, args: [appDirectory], env, timeout: 30000 });
@@ -118,7 +119,9 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
     agent: { provider: 'faux', model: 'faux-1', thinkingLevel: 'off' },
   };
   let app;
+  let bridgeClient;
   try {
+    bridgeClient = await startBridgeChromiumClient(join(root, 'test/fixtures/browser-page.html'));
     const { profile, data, appDirectory } = await prepare(directory, settings);
     const task = await seedTask(data, '真实截图闭环', settings);
     ({ app } = await launch(appDirectory, profile));
@@ -133,15 +136,16 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
     }
     await waitForFileText(join(profile, 'logs', 'main.log'), 'window.opened');
     await waitForAgent(page);
+    const bridgeInfo = await page.evaluate(() => window.goallead.getBrowserBridgeInfo());
+    assert.equal(bridgeInfo.running, true);
+    await bridgeClient.connect(bridgeInfo);
 
     const workspace = await page.evaluate(() => window.goallead.getWorkspace());
     assert.equal(workspace.tasks.length, 1);
     assert.equal('projectId' in workspace.tasks[0], false);
     assert.equal(workspace.tasks[0].participants.length, 1);
     assert.equal(workspace.tasks[0].participants[0].name, 'Browser Agent');
-    assert.deepEqual(workspace.tasks[0].participants[0].toolIds, [
-      'browser_exec', 'submit_plan', 'request_user_input', 'load_skill',
-    ]);
+    assert.deepEqual(workspace.tasks[0].participants[0].toolIds, [...BROWSER_AGENT_TOOL_IDS]);
 
     const cspErrors = [];
     const onConsole = message => {
@@ -174,17 +178,17 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
       page.off('console', onConsole);
     }
 
-    const browserUrl = pathToFileURL(join(root, 'test/fixtures/browser-page.html')).href;
+    const browserUrl = bridgeClient.pageUrl;
     await page.evaluate(({ taskId, browserUrl }) =>
       window.goallead.sendTaskMessage({ taskId, text: `browser:${browserUrl}`, requestId: crypto.randomUUID() }), { taskId: task.id, browserUrl });
     const detail = await waitForStatus(page, task.id, 'succeeded');
-    const event = detail.events.find(item => item.browser?.phase === 'finished' && item.browser.screenshots.length);
+    const event = detail.events.find(item => item.browserAction?.screenshot);
     assert.ok(event, '真实 Browser 执行必须登记截图');
     const shotInput = {
       taskId: task.id,
       sessionId: task.primarySessionId,
       eventId: event.id,
-      path: event.browser.screenshots[0],
+      path: event.browserAction.screenshot,
     };
     const screenshot = await page.evaluate(input => window.goallead.getTaskScreenshot(input), shotInput);
     assert.match(screenshot, /^data:image\/png;base64,/);
@@ -304,6 +308,7 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
     assert.equal(afterDelete.byTask.find(item => item.taskId === task.id)?.available, false);
     assert.equal(afterDelete.totals.totalTokens, usage.totals.totalTokens);
   } finally {
+    await bridgeClient?.close();
     await app?.close();
     await rm(directory, { recursive: true, force: true });
   }

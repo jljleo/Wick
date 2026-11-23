@@ -6,11 +6,12 @@
 Electron 主进程（可信宿主：src/electron/main.ts）
   ├─ Preload（preload.ts）+ Typed IPC（contract.ts / ipc-channels.ts / ipc-actions.ts）
   ├─ Workbench（src/workbench.ts）：全局单执行互斥、任务生命周期、停止/归档/删除协调
-  │    └─ BrowserPeerSession → BrowserDriver → CdpRelay（主进程内固定浏览器动作，Pi 工具尚未切换）
+  │    └─ BrowserPeerSession（src/browser-peer.ts）→ BrowserDriver（src/browser-driver.ts）→ CdpRelay（src/cdp-relay.ts）
   ├─ Store（src/store.ts / agent-store.ts / workspace-store.ts）：SQLite schema v8
-  ├─ BrowserBridgeServer（已接入主进程与白名单 IPC）：browser-bridge-contract.ts / loopback-ws.ts / browser-bridge.ts ↔ extensions/chromium/
-  └─ PiHost / PiSession（src/pi-host.ts / pi-session.ts）
-       ├─ browser_exec（过渡期）───→ BrowserWorker（worker-runtime.ts / worker-local.ts）→ workers/browser/
+  ├─ BrowserBridgeServer（127.0.0.1 回环 WS）：browser-bridge-contract.ts / loopback-ws.ts / browser-bridge.ts ↔ extensions/chromium/
+  └─ PiHost / PiSession（src/pi-host.ts / pi-session.ts，运行在 utilityProcess）
+       ├─ 固定原子浏览器工具（src/pi-browser.ts，经 peer_request{kind:'browser'} 调主进程）：
+       │    list_tabs / open_tab / focus_tab / navigate / observe / click / fill / press / scroll / wait_for
        ├─ submit_plan
        ├─ request_user_input
        └─ load_skill
@@ -25,8 +26,8 @@ React Renderer（不可信呈现边界：src/renderer/）
 ## 核心边界与身份
 
 - **三层身份分离**：`Task`（工作对象）→ `Session`（参与者会话，`task_participants` 关联）→ `Run`（`agent_turns` 中的单次执行）。宿主在每次消息、审批、方案、截图与用量操作前校验身份归属。
-- **固定工具与工作区**：每个 Task 原子创建一个内置 `Browser Agent`，工具固定为 `browser_exec`、`submit_plan`、`request_user_input`、`load_skill`；Browser 工作区位于用户数据目录下的 `browser-tasks/<sessionId>`，Pi 会话文件位于 `sessions/<sessionId>`。
-- **停止与生命周期**：暂停、取消、归档与删除均经 `Workbench` 串行协调并等待进程确认退出；活动任务归档先取消执行与待办并等待停止成功后才写入 `archivedAt`。
+- **固定工具与工作区**：每个 Task 原子创建一个内置 `Browser Agent`，固定授予 13 个工具——10 个固定原子浏览器工具（`list_tabs`、`open_tab`、`focus_tab`、`navigate`、`observe`、`click`、`fill`、`press`、`scroll`、`wait_for`）及 `submit_plan`、`request_user_input`、`load_skill`；Browser 工作区位于用户数据目录下的 `browser-tasks/<sessionId>`（用于保存该 Session 登记的 `observe` 静态截图），Pi 会话文件位于 `sessions/<sessionId>`。
+- **停止与生命周期**：暂停、取消、归档与删除均经 `Workbench` 串行协调并等待进程确认退出及调试会话 `detach`；活动任务归档先取消执行与待办并等待停止成功后才写入 `archivedAt`。
 - **CSP 与通信**：主进程生产与开发模式统一使用每次启动生成的 UUID nonce CSP（`src/electron/csp.mjs`）；Renderer 仅通过白名单 `window.goallead` 调用 IPC，不暴露文件系统或任意 CDP 能力。
 
 ## SQLite 存储结构（`tasks.sqlite`，`user_version = 8`）
@@ -52,20 +53,21 @@ React Renderer（不可信呈现边界：src/renderer/）
 
 ## 已知安全边界
 
-- 当前 `browser_exec` 通过 `workers/browser/` 执行完整 Python，拥有当前操作系统用户权限，**不是系统级沙箱**；仅使用独立 Chromium Profile，且不向浏览器子进程转发模型供应商凭证。
-- 截图读取（`Workbench.readScreenshot`）必须校验已登记的 `finished` 事件、相对路径、`realpath` 目录边界、`<= 10 MiB` 体积与 PNG 文件头魔数。
+- 固定原子浏览器工具在 Pi 工具层（TypeBox）与主进程 `peerActionSchema`（Zod `.strict()`）双重校验，仅放行无凭据 `http:` / `https:` URL 与白名单按键；禁止执行任意 JS/Python、禁止读写宿主文件系统、不提供关闭标签或窗口的工具；遇验证码、滑块安全验证或登录拦截时严禁绕过，须经 `request_user_input` 交由用户在浏览器手动处理。
+- `BrowserBridgeServer`（绑定 `127.0.0.1`、校验证扩展 `Origin: chrome-extension://` 与 `0o600` 配对码）与 `CdpRelay`（绑定 `127.0.0.1` 随机端口/随机路径口令、拒绝带 `Origin` 的浏览器页面连接）均将原始 CDP 限制在 Electron 主进程内部，不进入 Renderer 与 `utilityProcess`。
+- 截图读取（`Workbench.readScreenshot`）必须校验已登记的 `finished` 事件或 `browserAction.screenshot`、相对路径、`realpath` 目录边界、`<= 10 MiB` 体积与 PNG 文件头魔数。
 
-## 已确认的目标演进架构（模块 1–4，尚未全面接入）
+## 演进架构进展（模块 1–2 已落地，模块 3–4 待实施）
 
 ```text
 Electron 主进程（可信宿主）
   ├─ PiHost / PiSession（保留模型目录、OAuth/API Key、思考等级与用量统计）
-  │    └─ 固定原子浏览器工具（list_tabs / open_tab / observe / click / fill / navigate）
-  │         └─ Playwright 驱动引擎（ariaSnapshot + 坐标轨迹 + 实时帧）
+  │    └─ 10 个固定原子浏览器工具（list_tabs / open_tab / focus_tab / navigate / observe / click / fill / press / scroll / wait_for）
+  │         └─ Playwright 驱动引擎（ariaSnapshot + 坐标轨迹 + 静态截图；实时帧流归模块 3）
   └─ BrowserBridgeServer（127.0.0.1 回环 WS + Origin 校验 + 配对码鉴权）
        └─ 极薄 Chromium MV3 扩展（Chrome / Edge / Arc：标签父子树同步 + 单标签 chrome.debugger 转发）
 ```
 
 - **信任与沙箱边界**：Renderer 生产模式保持 `connect-src 'none'`，仅通过 `window.goallead` 白名单 IPC 读取标签树或请求聚焦/打开 `http(s):` 链接，绝不直接暴露文件系统或原始 CDP。
 - **保护用户浏览器**：扩展与桥接在断开、停止、归档或退出应用时仅 `detach` 已附加的调试会话并关闭本机 WebSocket，严禁关闭用户日常浏览器进程或已有标签页。
-- **渐进替换**：模块 2–4 跑通新链路后整体替换过渡期旧三栏 UI 与 Python `workers/browser/`，严禁新旧能力长期并存。
+- **渐进替换**：模块 2 已完成旧 Python `workers/browser/` 与 `browser_exec` 清理；模块 3–4 将在此基础上接入持续 screencast 帧流、替换过渡期旧三栏 UI 与 `dockview-react`，并补齐多标签并行监看墙。

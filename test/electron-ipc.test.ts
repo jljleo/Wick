@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
+import { BROWSER_AGENT_TOOL_IDS } from '../src/workspace-contract.ts';
 import type { TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/workspace-contract.ts';
 import { IPC_CHANNELS } from '../src/electron/ipc-channels.ts';
 
@@ -49,7 +50,6 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     names: [] as string[],
     paths: {} as Record<string, string>,
     refreshes: [] as unknown[],
-    browserProject: '',
     opens: [] as Array<{ agentId: string; model: string; thinkingLevel: string; sessionFile: string | null; cwd: string }>,
   };
 
@@ -139,7 +139,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
             const {harness}=globalThis.${harnessKey};
             const settings={version:3,agent:{provider:'mock',model:'test',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16};
             export class PiHost {
-              constructor(options){this.busy=options.busy;harness.browserProject=options.browserProject;}
+              constructor(options){this.busy=options.busy;}
               async load(){}
               async shutdown(){}
               async refresh(options){harness.refreshes.push(options);return this.snapshot();}
@@ -263,7 +263,6 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await until(() => harness.ready || harness.errors.length > 0);
     assert.deepEqual(harness.errors, []);
     assert.deepEqual(harness.names, ['GoalLead']);
-    assert.equal(harness.browserProject, root);
     assert.equal(harness.paths.userData, undefined);
     const window = harness.windows[0];
     assert.ok(window);
@@ -378,7 +377,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.notEqual(task.id, task.primarySessionId);
     assert.equal(task.participants.length, 1);
     assert.equal(task.participants[0]?.name, 'Browser Agent');
-    assert.deepEqual(task.participants[0]?.toolIds, ['browser_exec', 'submit_plan', 'request_user_input', 'load_skill']);
+    assert.deepEqual(task.participants[0]?.toolIds, [...BROWSER_AGENT_TOOL_IDS]);
     assert.equal(task.participants[0]?.model.model, 'task-only');
     assert.equal(task.participants[0]?.model.thinkingLevel, 'high');
     assert.equal(other.participants[0]?.model.model, 'test');

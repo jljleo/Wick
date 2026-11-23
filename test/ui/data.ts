@@ -1,4 +1,5 @@
 import type { AgentState } from '../../src/pi-contract.ts';
+import { BROWSER_AGENT_TOOL_IDS } from '../../src/workspace-contract.ts';
 import type { TaskSummary, WorkspaceSnapshot } from '../../src/workspace-contract.ts';
 
 export const at = '2026-11-03T08:00:00.000Z';
@@ -30,7 +31,7 @@ export const waitingTask: TaskSummary = {
   participants: [{
     sessionId: ids.session,
     name: 'Browser Agent',
-    toolIds: ['browser_exec', 'submit_plan', 'request_user_input', 'load_skill'],
+    toolIds: [...BROWSER_AGENT_TOOL_IDS],
     skillIds: ['browser-use', 'research', 'review', 'planning'],
     status: 'exited',
     action: '等待你的回答',

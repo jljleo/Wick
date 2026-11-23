@@ -619,7 +619,7 @@ export class Workbench {
         const { code, message } = classifyBrowserError(target, error, signal.aborted);
         if (this.#active.get(sessionId)?.runId === runId && this.#store.workspace.forSession(sessionId)) {
           this.#store.agents.event(sessionId, runId, {
-            kind: 'error', text: `浏览器动作 ${target.name} 失败：${message}`, exitCode: null,
+            kind: 'error', text: `浏览器动作 ${target.name} 失败 [${code}]：${message}`, exitCode: null,
             browserAction: { name: target.name, ...('browserId' in target ? { browserId: target.browserId } : {}),
               ...('tabId' in target ? { tabId: target.tabId } : {}), outcome: 'failed', code, summary: message },
           });

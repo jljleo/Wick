@@ -14,10 +14,8 @@ asar: true
 asarUnpack:
   - node_modules/**/*.node
 extraResources:
-  - from: work/package-runtime/python
-    to: python
-  - from: work/package-runtime/workers/browser
-    to: workers/browser
+  - from: extensions/chromium
+    to: extensions/chromium
 mac:
   category: public.app-category.developer-tools
   target:

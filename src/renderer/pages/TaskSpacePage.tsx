@@ -39,15 +39,18 @@ function sortedParticipants(participants: ParticipantView[], order: string[]) {
   return [...participants].sort((a, b) => (positions.get(a.sessionId) ?? Number.MAX_SAFE_INTEGER) - (positions.get(b.sessionId) ?? Number.MAX_SAFE_INTEGER));
 }
 
+const hasBrowserTools = (toolIds: readonly string[]) => toolIds.includes('observe') || toolIds.includes('list_tabs');
+
 const FocusContext = createContext<{ taskId: string; data: TaskDetail | undefined; participant: ParticipantView } | null>(null);
 function BrowserPanel() {
   const context = useContext(FocusContext);
   if (!context) return null;
   const { taskId, data, participant } = context;
-  const browser = participant.toolIds.includes('browser_exec');
+  const browser = hasBrowserTools(participant.toolIds);
   const event = [...(data?.events ?? [])].reverse().find(item =>
-    item.agentId === participant.sessionId && (item.browser?.screenshots.length ?? 0) > 0);
-  const path = event?.browser?.screenshots.at(-1);
+    item.agentId === participant.sessionId
+    && (Boolean(item.browserAction?.screenshot) || (item.browser?.screenshots.length ?? 0) > 0));
+  const path = event?.browserAction?.screenshot ?? event?.browser?.screenshots.at(-1);
   const shot = path && event ? { eventId: event.id, path, at: event.at } : undefined;
   return <div className="task-space__focus-panel task-space__focus-browser" aria-label="Agent 浏览器观察">
     <div className="task-space__address"><Globe2 size={13} aria-hidden="true"/><span>{browser ? 'Browser 工具 · 静态证据与实时能力状态' : 'Pi Session · 任务会话'}</span></div>
@@ -262,7 +265,7 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
   const participants = useMemo(() => sortedParticipants(task?.participants ?? [], order), [task?.participants, order]);
   const focused = participants.find(item => item.sessionId === focusedId) ?? null;
   const coordinator = participants.find(item => item.sessionId === task?.primarySessionId) ?? participants[0];
-  const browserCount = participants.filter(item => item.toolIds.includes('browser_exec')).length;
+  const browserCount = participants.filter(item => hasBrowserTools(item.toolIds)).length;
   // Subscribe to the Task detail already fetched by TaskSpaceConversation; do not
   // create one screenshot poller per Agent or automatically download PNG bytes.
   const taskDetail = useQuery({
@@ -273,6 +276,9 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
   const latestShots = useMemo(() => {
     const bySession = new Map<string, RegisteredShot>();
     for (const event of taskDetail.data?.events ?? []) {
+      if (event.browserAction?.screenshot) {
+        bySession.set(event.agentId, { eventId: event.id, path: event.browserAction.screenshot, at: event.at });
+      }
       for (const path of event.browser?.screenshots ?? []) {
         bySession.set(event.agentId, { eventId: event.id, path, at: event.at });
       }
@@ -428,7 +434,7 @@ export function TaskSpacePage({ workspace }: { workspace: WorkspaceSnapshot }) {
         <div className="task-space__board-scroll">
         {participants.length ? <div className="task-space__cards">
           {participants.map((agent, index) => {
-            const browser = agent.toolIds.includes('browser_exec');
+            const browser = hasBrowserTools(agent.toolIds);
             const wide = wideIds.includes(agent.sessionId);
             return <Card key={agent.sessionId}
               className={`task-space__agent-card${wide ? ' task-space__agent-card--wide' : ''}`}

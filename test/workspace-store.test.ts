@@ -170,3 +170,32 @@ test('本地日期筛选与聚合使用同一 IANA 时区，原始时间仍按 U
     await f.close();
   }
 });
+
+test('旧版 SQLite task_participants 快照向下兼容并规范化为固定原子工具集', async () => {
+  const f = await fixture();
+  try {
+    const created = f.store.workspace.createTask({ title: '旧版任务', model });
+    const db = new DatabaseSync(f.path);
+    try {
+      const legacy = JSON.stringify({
+        taskId: created.task.id,
+        sessionId: created.session.id,
+        agent: {
+          name: 'Browser Agent',
+          instructions: '旧版说明',
+          model,
+          toolIds: ['legacy_tool', 'submit_plan', 'request_user_input', 'load_skill'],
+          skillIds: BROWSER_AGENT_SKILL_IDS,
+        },
+      });
+      db.prepare('UPDATE task_participants SET data=? WHERE task_id=? AND session_id=?')
+        .run(legacy, created.task.id, created.session.id);
+    } finally {
+      db.close();
+    }
+    const [participant] = f.store.workspace.participants(created.task.id);
+    assert.deepEqual(participant?.agent.toolIds, [...BROWSER_AGENT_TOOL_IDS]);
+  } finally {
+    await f.close();
+  }
+});
