@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { UserError, userAnswerSchema } from '../domain.ts';
 import { piModelSelectionSchema, piSettingsSchema } from '../pi-contract.ts';
+import { focusBrowserTabInputSchema, openBrowserTabInputSchema } from '../browser-bridge-contract.ts';
+import type { BrowserBridgeServer } from '../browser-bridge.ts';
 import type { GoalLeadApi, RendererDiagnosticEvent } from './contract.ts';
 import { usageFilterSchema } from '../workspace-contract.ts';
 import type { PiHost } from '../pi-host.ts';
@@ -25,12 +27,13 @@ export interface IpcActionDependencies {
   lead: Workbench;
   store: Store;
   agentRuntime: PiHost;
+  browserBridge: BrowserBridgeServer;
   openExternal(url: string): Promise<void>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
 }
 
 export function registerIpcActions(register: RegisterIpcAction, dependencies: IpcActionDependencies) {
-  const { lead, store, agentRuntime } = dependencies;
+  const { lead, store, agentRuntime, browserBridge } = dependencies;
   const empty = z.undefined().optional();
   const providerInput = z.object({ provider: z.string().min(1).max(160) }).strict();
   const taskInput = z.object({ taskId: z.uuid() }).strict();
@@ -100,4 +103,8 @@ export function registerIpcActions(register: RegisterIpcAction, dependencies: Ip
   }).strict(), input => {
     dependencies.reportRendererEvent(input.event, input.errorName);
   });
+  register('getBrowserTree', empty, () => browserBridge.getTree());
+  register('getBrowserBridgeInfo', empty, () => browserBridge.getBridgeInfo());
+  register('focusBrowserTab', focusBrowserTabInputSchema, input => browserBridge.focusTab(input.browserId, input.tabId));
+  register('openBrowserTab', openBrowserTabInputSchema, input => browserBridge.openTab(input.browserId, input.url));
 }

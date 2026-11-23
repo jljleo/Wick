@@ -8,9 +8,9 @@
 - [x] **精简文档体系**：从 61 份 Markdown（12,047 行）收敛为职责清晰的 8 份核心文档（[AGENTS](../AGENTS.md)、[README](../README.md)、[PRODUCT](../PRODUCT.md)、[DESIGN](../DESIGN.md)、[requirements](../docs/requirements.md)、[architecture](../docs/architecture.md)、本文件与 [bugs](../docs/bugs.md)），并在 `AGENTS.md` 建立防跑偏铁律。
 - [x] **基线验证通过**：`npm run check`、`npm run build`、`npm test`（Vitest **146/146**、Node/Electron/Chromium **304/304**，无失败/跳过）与 `git diff --check` 全部退出 0。
 
-## 模块 1：`browser-bridge` Phase 4 实施进度（进行中）
+## 模块 1：`browser-bridge` 已完成验收（2026-11-23）
 
-- **能力地图进度**：`browser-bridge`（Phase 4 实施中，已完成 Task 1–2）→ `playwright-driver` → `visual-workspace` → `parallel-wall`；规格详见 [requirements](../docs/requirements.md#L25-L87)。
+- **能力地图进度**：`browser-bridge`（已完成验收）→ `playwright-driver`（下一步）→ `visual-workspace` → `parallel-wall`；规格详见 [requirements](../docs/requirements.md#L25-L87)。
 
 ### Phase 2：技术方案与关键决策
 
@@ -40,29 +40,29 @@
   - **Verify**：`npm run check && node --test test/browser-bridge.test.ts`；确认零新增运行时依赖。
   - **Files**：`src/browser-bridge-contract.ts`、`src/loopback-ws.ts`、`test/browser-bridge.test.ts`。
 
-- [ ] **Task 3：实现 `BrowserBridgeServer`（多浏览器父子树、标签操作与主进程内 CDP 转发）**（Scope: S · 2 文件 / 约 250 行 · Depends on: Task 2）
+- [x] **Task 3：实现 `BrowserBridgeServer`（多浏览器父子树、标签操作与主进程内 CDP 转发）**（Scope: S · 2 文件 / 约 250 行 · Depends on: Task 2）
   - **Description**：持久化 `data/bridge.json` 配对码（`0o600`），强制 5s `hello` token 认证；维护 Chrome/Edge 多浏览器 `Browser → Tabs` 父子树实时增删改与断连清理；实现 `focusTab`、`openTab`（仅 `http(s):`）与主进程内 `attachDebugger`/`sendCdpCommand`/`detachDebugger`/`onCdpEvent`/`detachAll`/`close`。
   - **Acceptance**：Chrome+Edge 并发连入与断连互不串扰；非法 token/Zod/URL 均被拒绝；CDP 往返通畅；断连与 `close()` 绝不发出关闭用户标签或窗口指令。
   - **Verify**：`npm run check && node --test test/browser-bridge.test.ts`（真实 Node 24 `WebSocket` 回环测试全绿）。
   - **Files**：`src/browser-bridge.ts`、`test/browser-bridge.test.ts`。
 
-- [ ] **Checkpoint 1（After Tasks 1–3）**
+- [x] **Checkpoint 1（After Tasks 1–3）**
   - `npm run check` 无错误，`test/browser-bridge.test.ts` 真实回环与 CDP 转发测试全绿。
   - 核心传输与域模型已冻结，待用户确认后进入宿主接入与扩展端。
 
-- [ ] **Task 4：接入 Electron 主进程生命周期与白名单 IPC**（Scope: M · 5 处极薄 IPC 胶水 + 3 处测试同步 / 约 95 行 · Depends on: Task 3）
+- [x] **Task 4：接入 Electron 主进程生命周期与白名单 IPC**（Scope: M · 5 处极薄 IPC 胶水 + 3 处测试同步 / 约 95 行 · Depends on: Task 3）
   - **Description**：在 `window.goallead` 暴露 `getBrowserTree`、`getBrowserBridgeInfo`、`focusBrowserTab`、`openBrowserTab`（绝不暴露原始 CDP）；在 `main.ts` 按 `GOALLEAD_BRIDGE_PORT ?? 37219` 启动桥接并在端口冲突时上浮错误状态，在 `before-quit` 等待 `close()`。
   - **Acceptance**：通道目录、Preload 白名单、`ipc-actions.ts` Zod 校验与测试替身完全一致；Electron IPC 与 UI 单测全绿，主进程退出不报错不阻塞。
   - **Verify**：`npm run check && npm run build && node --test test/electron-ipc-channels.test.ts test/electron-ipc.test.ts && npm run test:ui`；核对 `window.goallead` 无原始 CDP 通道。
   - **Files**：`src/electron/{contract.ts,ipc-channels.ts,preload.ts,ipc-actions.ts,main.ts}`、`test/{electron-ipc-channels.test.ts,electron-ipc.test.ts,ui/mock-api.ts}`。
 
-- [ ] **Task 5：实现极薄 Chromium MV3 扩展与静态安全校验**（Scope: M · 4 扩展文件 + 1 测试校验 / 约 200 行 · Depends on: Task 4）
+- [x] **Task 5：实现极薄 Chromium MV3 扩展与静态安全校验**（Scope: M · 4 扩展文件 + 1 测试校验 / 约 200 行 · Depends on: Task 4）
   - **Description**：编写最小化 MV3 扩展（`manifest.json`、`background.js`、`popup.html`、`popup.js`），通过 `chrome.tabs` 同步全量快照与实时事件，执行 `focusTab`/`openTab` 与单标签 `chrome.debugger` 转发，并通过弹窗保存一次配对码后自动保活重连。
   - **Acceptance**：扩展语法检查与 Manifest 安全/禁删标签页静态校验通过；代码中零 `tabs.remove` / `windows.remove` 调用；全量自动化测试退出 `0`。
   - **Verify**：`node --check extensions/chromium/*.js && npm run check && npm run build && npm test && git diff --check`；人工加载未打包扩展到 Chrome（及 Edge）粘贴配对码实测验证。
   - **Files**：`extensions/chromium/{manifest.json,background.js,popup.html,popup.js}`、`test/browser-bridge.test.ts`。
 
-- [ ] **Checkpoint 2（模块 1 完成验收）**
-  - `npm run check && npm run build && npm test && git diff --check` 全部退出 `0`。
-  - 在真实 Chrome（及 Edge）加载 `extensions/chromium/` 并完成一次配对，确认读出真实 `Browser → Tabs` 父子树、聚焦/新开 `https://` 标签成功，且停止或退出应用不关闭用户浏览器或任何标签页。
-  - 与用户共同验收后，再决定推进模块 2（`playwright-driver`）。
+- [x] **Checkpoint 2（模块 1 完成验收）**
+  - `node --check extensions/chromium/*.js && npm run check && npm run build && npm test && git diff --check` 全部退出 `0`。
+  - 真机 Chrome 与 Edge 均完成一次配对、弹窗状态即时刷新、真实 `Browser → Tabs` 标签增删改同步、`openBrowserTab` 与实际界面 `focusBrowserTab` 切换，且断开扩展与退出 GoalLead 均 100% 保留原有标签页与浏览器。
+  - 待后续决定推进模块 2（`playwright-driver`）规划与实施。

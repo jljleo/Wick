@@ -1,6 +1,9 @@
 import type { AgentState, AgentModelSettings, PiModelSelection } from '../pi-contract.ts';
 import type { UserAnswer } from '../domain.ts';
 import type {
+  BrowserBridgeInfo, BrowserTreeSnapshot, FocusBrowserTabInput, OpenBrowserTabInput,
+} from '../browser-bridge-contract.ts';
+import type {
   TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
 } from '../workspace-contract.ts';
 
@@ -35,4 +38,8 @@ export interface GoalLeadApi {
   dismissProviderAuth(): Promise<AgentState>;
   disconnectProvider(provider: string): Promise<AgentState>;
   openProviderAuth(provider: string): Promise<void>;
+  getBrowserTree(): Promise<BrowserTreeSnapshot>;
+  getBrowserBridgeInfo(): Promise<BrowserBridgeInfo>;
+  focusBrowserTab(input: FocusBrowserTabInput): Promise<void>;
+  openBrowserTab(input: OpenBrowserTabInput): Promise<{ tabId: number }>;
 }

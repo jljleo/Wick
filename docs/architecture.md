@@ -7,7 +7,7 @@ Electron 主进程（可信宿主：src/electron/main.ts）
   ├─ Preload（preload.ts）+ Typed IPC（contract.ts / ipc-channels.ts / ipc-actions.ts）
   ├─ Workbench（src/workbench.ts）：全局单执行互斥、任务生命周期、停止/归档/删除协调
   ├─ Store（src/store.ts / agent-store.ts / workspace-store.ts）：SQLite schema v8
-  ├─ BrowserBridge 基础通信层（已落地单测，待接入主进程）：browser-bridge-contract.ts / loopback-ws.ts
+  ├─ BrowserBridgeServer（已接入主进程与白名单 IPC）：browser-bridge-contract.ts / loopback-ws.ts / browser-bridge.ts ↔ extensions/chromium/
   └─ PiHost / PiSession（src/pi-host.ts / pi-session.ts）
        ├─ browser_exec（过渡期）───→ BrowserWorker（worker-runtime.ts / worker-local.ts）→ workers/browser/
        ├─ submit_plan
@@ -43,6 +43,7 @@ React Renderer（不可信呈现边界：src/renderer/）
 以下文件独立于 `tasks.sqlite`，不随任务删除或库重建而被清理：
 
 - `data/pi/settings.json`、`data/pi/auth.json`：全局默认模型、思考等级与供应商认证凭证；
+- `data/bridge.json`：权限 `0o600` 的本机回环桥接配对码配置；
 - `logs/main.log`、`logs/pi-worker.log`：Pino JSONL 结构化日志；
 - `scripts/oauth-page.mjs` 与 `scripts/install-oauth-page.mjs`：Pi OAuth 回调页面与安全安装器。
 

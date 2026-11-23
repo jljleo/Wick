@@ -14,6 +14,8 @@ import type { StructuredLogger } from '../logging.ts';
 import { registerIpcActions } from './ipc-actions.ts';
 import { IPC_CHANNELS, type IpcMethod } from './ipc-channels.ts';
 import { contentSecurityPolicy } from './csp.mjs';
+import { DEFAULT_BRIDGE_PORT } from '../browser-bridge-contract.ts';
+import { BrowserBridgeServer } from '../browser-bridge.ts';
 
 const scheme = 'goallead';
 protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, secure: true } }]);
@@ -23,6 +25,7 @@ let window: BrowserWindow | null = null;
 let lead: Workbench | null = null;
 let store: Store | null = null;
 let agentRuntime: PiHost | null = null;
+let browserBridge: BrowserBridgeServer | null = null;
 let ready = false;
 let closing: Promise<void> | null = null;
 let closed = false;
@@ -41,12 +44,23 @@ function trusted(event: IpcMainInvokeEvent) {
   if (!isAppUrl(frame.url)) throw new UserError('拒绝来自非本地应用页面的请求。', 403);
 }
 
+function parseBridgePort(raw: string | undefined): number {
+  const trimmed = raw?.trim();
+  if (!trimmed) return DEFAULT_BRIDGE_PORT;
+  if (!/^\d+$/.test(trimmed)) throw new UserError('GOALLEAD_BRIDGE_PORT 必须是 0 到 65535 之间的整数。', 400);
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+    throw new UserError('GOALLEAD_BRIDGE_PORT 必须是 0 到 65535 之间的整数。', 400);
+  }
+  return parsed;
+}
+
 function register<T>(method: IpcMethod, schema: z.ZodType<T>, operation: (input: T) => unknown | Promise<unknown>) {
   const channel = IPC_CHANNELS[method];
   ipcMain.handle(channel, async (event, raw): Promise<BridgeResult<unknown>> => {
     const requestId = randomUUID();
     const startedAt = Date.now();
-    const log = channel.endsWith(':get') || channel === 'agent:get' ? logger?.debug : logger?.info;
+    const log = channel.endsWith(':get') || channel === 'agent:get' || channel === 'browser:tree' ? logger?.debug : logger?.info;
     log?.('ipc.start', { channel, requestId });
     try {
       trusted(event);
@@ -72,11 +86,12 @@ function register<T>(method: IpcMethod, schema: z.ZodType<T>, operation: (input:
 }
 
 async function registerHandlers() {
-  if (!lead || !agentRuntime || !store) throw new Error('应用服务尚未创建。');
+  if (!lead || !agentRuntime || !store || !browserBridge) throw new Error('应用服务尚未创建。');
   registerIpcActions(register, {
     lead,
     store,
     agentRuntime,
+    browserBridge,
     openExternal: url => shell.openExternal(url),
     reportRendererEvent: (event, errorName) => {
       logger?.warn('renderer.event', { event, errorName });
@@ -192,6 +207,24 @@ async function start() {
   lead = new Workbench({ store, agent: agentRuntime, directory: dataDirectory, settings: () => agentRuntime!.snapshot().settings });
   await lead.recover();
   logger.info('workspace.recovered');
+  const resourceRoot = app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath
+    ? process.resourcesPath
+    : app.getAppPath();
+  const extensionPath = join(resourceRoot, 'extensions', 'chromium');
+  browserBridge = new BrowserBridgeServer({
+    directory: dataDirectory,
+    extensionPath,
+    port: parseBridgePort(process.env.GOALLEAD_BRIDGE_PORT),
+  });
+  try {
+    const bridgePort = await browserBridge.start();
+    logger.info('browser_bridge.started', { port: bridgePort });
+  } catch (error) {
+    logger.warn('browser_bridge.start.failed', {
+      errorName: error instanceof Error ? error.name : typeof error,
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
   ready = true;
   await registerHandlers();
   await openWindow();
@@ -207,6 +240,7 @@ async function start() {
       ready = false;
       await lead?.shutdown();
       await agentRuntime?.shutdown();
+      await browserBridge?.close();
       for (const channel of handlers) ipcMain.removeHandler(channel);
       handlers.clear();
       store?.close();
@@ -224,8 +258,9 @@ async function start() {
   });
 }
 
-void start().catch(error => {
+void start().catch(async error => {
   logger?.error('app.start.failed', { errorName: error instanceof Error ? error.name : typeof error });
   dialog.showErrorBox('GoalLead 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
+  await browserBridge?.close().catch(() => {});
   app.quit();
 });

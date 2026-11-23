@@ -29,6 +29,10 @@ export const mockApi = {
   dismissProviderAuth: vi.fn(),
   disconnectProvider: vi.fn(),
   openProviderAuth: vi.fn(),
+  getBrowserTree: vi.fn(),
+  getBrowserBridgeInfo: vi.fn(),
+  focusBrowserTab: vi.fn(),
+  openBrowserTab: vi.fn(),
 } satisfies GoalLeadApi;
 
 window.goallead = mockApi;

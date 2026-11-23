@@ -1,10 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { UserError } from '../src/domain.ts';
-import { extensionMessageSchema, validateHttpUrl } from '../src/browser-bridge-contract.ts';
+import { extensionMessageSchema, validateHttpUrl, type BrowserCdpEvent, type HostCommand } from '../src/browser-bridge-contract.ts';
 import { LoopbackWsServer, computeWsAcceptKey, type LoopbackWsConnection } from '../src/loopback-ws.ts';
+import { BrowserBridgeServer, loadOrCreateBridgeToken } from '../src/browser-bridge.ts';
 
 function encodeClientFrame(opcode: number, payload: Buffer, options: { fin?: boolean; masked?: boolean } = {}) {
   const fin = options.fin ?? true;
@@ -380,4 +384,596 @@ test('LoopbackWsServer 并发启动一致、冲突后可恢复、长中文关闭
   const closeEvent = await closeEventPromise;
   assert.equal(closeEvent.code, 1001);
   await server.close();
+});
+
+async function connectTestExtension(
+  port: number,
+  options: {
+    onCommand?: (command: HostCommand, send: (msg: unknown) => void) => void;
+  } = {},
+) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/bridge`);
+  const received: HostCommand[] = [];
+  const messageWaiters: Array<(cmd: HostCommand) => void> = [];
+  const closePromise = new Promise<{ code: number; reason: string }>(resolve => {
+    ws.addEventListener('close', event => resolve({ code: event.code, reason: event.reason }), { once: true });
+  });
+  const send = (msg: unknown) => ws.send(typeof msg === 'string' ? msg : JSON.stringify(msg));
+  ws.addEventListener('message', event => {
+    const parsed = JSON.parse(String(event.data)) as HostCommand;
+    received.push(parsed);
+    const waiter = messageWaiters.shift();
+    if (waiter) waiter(parsed);
+    options.onCommand?.(parsed, send);
+  });
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener('open', () => resolve(), { once: true });
+    ws.addEventListener('error', () => reject(new Error('WS open failed')), { once: true });
+  });
+  return {
+    ws,
+    received,
+    send,
+    closePromise,
+    nextCommand(timeoutMs = 2000): Promise<HostCommand> {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for HostCommand')), timeoutMs);
+        messageWaiters.push(cmd => {
+          clearTimeout(timer);
+          resolve(cmd);
+        });
+      });
+    },
+  };
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('waitUntil timed out');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+test('BrowserBridgeServer 持久化 0o600 bridge.json 并在重启后复用配对码，损坏文件保留原样', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-token-'));
+  try {
+    const first = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+    const port1 = await first.start();
+    assert.ok(port1 > 0);
+    const info1 = first.getBridgeInfo();
+    assert.equal(info1.running, true);
+    assert.equal(info1.port, port1);
+    assert.equal(info1.error, null);
+    assert.equal(info1.extensionPath, '/ext/chromium');
+    assert.ok(info1.pairingToken.length >= 16);
+
+    const tokenFile = join(dir, 'bridge.json');
+    const fileStat = await stat(tokenFile);
+    assert.equal(fileStat.mode & 0o777, 0o600);
+    const persisted = JSON.parse(await readFile(tokenFile, 'utf8')) as { pairingToken: string };
+    assert.equal(persisted.pairingToken, info1.pairingToken);
+    await first.close();
+    assert.equal(first.getBridgeInfo().running, false);
+    assert.equal(first.getBridgeInfo().port, null);
+
+    const second = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+    await second.start();
+    assert.equal(second.getBridgeInfo().pairingToken, info1.pairingToken);
+    await second.close();
+
+    const corruptDir = await mkdtemp(join(tmpdir(), 'codelead-bridge-corrupt-'));
+    try {
+      const corruptFile = join(corruptDir, 'bridge.json');
+      await writeFile(corruptFile, '{not-json', { mode: 0o600 });
+      await assert.rejects(loadOrCreateBridgeToken(corruptDir), UserError);
+      assert.equal(await readFile(corruptFile, 'utf8'), '{not-json');
+    } finally {
+      await rm(corruptDir, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('BrowserBridgeServer 强制认证超时并拒绝错码、非hello首帧、畸形载荷与重复hello', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-auth-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0, authTimeoutMs: 80 });
+  const port = await bridge.start();
+  const { pairingToken } = bridge.getBridgeInfo();
+  try {
+    const silent = await connectTestExtension(port);
+    assert.equal((await silent.closePromise).code, 4001);
+
+    const noHello = await connectTestExtension(port);
+    noHello.send({ type: 'tabs_snapshot', tabs: [] });
+    assert.equal((await noHello.closePromise).code, 4001);
+
+    const badToken = await connectTestExtension(port);
+    badToken.send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken: 'wrong-token-000000' });
+    assert.equal((await badToken.closePromise).code, 4001);
+
+    const badJson = await connectTestExtension(port);
+    badJson.send('{broken');
+    assert.equal((await badJson.closePromise).code, 1008);
+
+    const badSchema = await connectTestExtension(port);
+    badSchema.send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken, extra: true });
+    assert.equal((await badSchema.closePromise).code, 1008);
+
+    assert.deepEqual(bridge.getTree().browsers, []);
+
+    const dupHello = await connectTestExtension(port);
+    const welcomeP = dupHello.nextCommand();
+    dupHello.send({ type: 'hello', browserId: 'chrome-dup', browserName: 'Chrome', pairingToken });
+    assert.deepEqual(await welcomeP, { type: 'welcome', browserId: 'chrome-dup' });
+    dupHello.send({ type: 'hello', browserId: 'chrome-spoof', browserName: 'Edge', pairingToken });
+    assert.equal((await dupHello.closePromise).code, 1008);
+    await waitUntil(() => bridge.getTree().browsers.length === 0);
+  } finally {
+    await bridge.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('BrowserBridgeServer 支持 Chrome + Edge 并发父子树同步、重连替换与断连隔离', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-tree-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+  const port = await bridge.start();
+  const { pairingToken } = bridge.getBridgeInfo();
+  try {
+    const chrome = await connectTestExtension(port);
+    const edge = await connectTestExtension(port);
+    const chromeWelcome = chrome.nextCommand();
+    const edgeWelcome = edge.nextCommand();
+    chrome.send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken });
+    edge.send({ type: 'hello', browserId: 'edge-1', browserName: 'Edge', pairingToken });
+    assert.deepEqual(await chromeWelcome, { type: 'welcome', browserId: 'chrome-1' });
+    assert.deepEqual(await edgeWelcome, { type: 'welcome', browserId: 'edge-1' });
+
+    chrome.send({
+      type: 'tabs_snapshot',
+      tabs: [
+        { tabId: 10, windowId: 1, title: '百度', url: 'https://www.baidu.com/', active: true, pinned: false },
+        { tabId: 11, windowId: 1, title: 'GitHub', url: 'https://github.com/', active: false, pinned: true },
+      ],
+    });
+    edge.send({
+      type: 'tabs_snapshot',
+      tabs: [
+        { tabId: 20, windowId: 2, title: 'Bing', url: 'https://www.bing.com/', active: true, pinned: false },
+      ],
+    });
+    await waitUntil(() => bridge.getTree().browsers.length === 2
+      && bridge.getTree().browsers.find(b => b.browserId === 'chrome-1')?.tabs.length === 2
+      && bridge.getTree().browsers.find(b => b.browserId === 'edge-1')?.tabs.length === 1);
+
+    chrome.send({
+      type: 'tab_upserted',
+      tab: { tabId: 11, windowId: 1, title: 'GitHub Home', url: 'https://github.com/home', active: true, pinned: true },
+    });
+    chrome.send({
+      type: 'tab_upserted',
+      tab: { tabId: 12, windowId: 1, title: 'Docs', url: 'https://docs.example.com/', active: false, pinned: false },
+    });
+    chrome.send({ type: 'tab_removed', tabId: 10 });
+    await waitUntil(() => {
+      const c = bridge.getTree().browsers.find(b => b.browserId === 'chrome-1');
+      return !!c && c.tabs.map(t => t.tabId).join(',') === '11,12';
+    });
+
+    const chromeTabs = bridge.getTree().browsers.find(b => b.browserId === 'chrome-1')!.tabs;
+    assert.equal(chromeTabs[0]!.active, true);
+    assert.equal(chromeTabs[0]!.title, 'GitHub Home');
+    assert.equal(chromeTabs[1]!.active, false);
+
+    // 同 browserId 重连应替换旧连接且不被旧连接关闭事件误删
+    const chromeReconnected = await connectTestExtension(port);
+    const reconnectWelcome = chromeReconnected.nextCommand();
+    chromeReconnected.send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken });
+    assert.deepEqual(await reconnectWelcome, { type: 'welcome', browserId: 'chrome-1' });
+    assert.equal((await chrome.closePromise).code, 4000);
+    chromeReconnected.send({
+      type: 'tabs_snapshot',
+      tabs: [{ tabId: 15, windowId: 1, title: 'Reconnected', url: 'https://example.com/', active: true, pinned: false }],
+    });
+    await waitUntil(() => bridge.getTree().browsers.find(b => b.browserId === 'chrome-1')?.tabs[0]?.tabId === 15);
+
+    // Edge 断开仅移除 Edge，Chrome 保持不变
+    edge.ws.close();
+    await waitUntil(() => bridge.getTree().browsers.length === 1);
+    assert.equal(bridge.getTree().browsers[0]!.browserId, 'chrome-1');
+    chromeReconnected.ws.close();
+    await waitUntil(() => bridge.getTree().browsers.length === 0);
+  } finally {
+    await bridge.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('BrowserBridgeServer focusTab 与 openTab 执行安全校验、转发与超时/错误上报', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-tabs-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0, requestTimeoutMs: 120 });
+  const port = await bridge.start();
+  const { pairingToken } = bridge.getBridgeInfo();
+  try {
+    let hangNext = false;
+    let failNext = false;
+    const chrome = await connectTestExtension(port, {
+      onCommand(cmd, send) {
+        if (cmd.type === 'welcome' || hangNext) return;
+        if (failNext) {
+          failNext = false;
+          send({ type: 'response', id: cmd.id, ok: false, error: 'Tab locked' });
+          return;
+        }
+        if (cmd.type === 'focus_tab') send({ type: 'response', id: cmd.id, ok: true });
+        if (cmd.type === 'open_tab') send({ type: 'response', id: cmd.id, ok: true, result: { tabId: 99 } });
+      },
+    });
+    const welcomeP = chrome.nextCommand();
+    chrome.send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken });
+    await welcomeP;
+    chrome.send({
+      type: 'tabs_snapshot',
+      tabs: [{ tabId: 10, windowId: 1, title: '百度', url: 'https://www.baidu.com/', active: true, pinned: false }],
+    });
+    await waitUntil(() => bridge.getTree().browsers[0]?.tabs.length === 1);
+
+    await bridge.focusTab('chrome-1', 10);
+    const opened = await bridge.openTab('chrome-1', 'https://www.baidu.com/s?wd=weather');
+    assert.deepEqual(opened, { tabId: 99 });
+
+    const countBeforeDangerous = chrome.received.length;
+    for (const badUrl of ['javascript:alert(1)', 'file:///etc/passwd', 'chrome://settings']) {
+      await assert.rejects(bridge.openTab('chrome-1', badUrl), UserError);
+    }
+    assert.equal(chrome.received.length, countBeforeDangerous);
+
+    await assert.rejects(bridge.focusTab('missing-browser', 10), (err: unknown) => err instanceof UserError && err.status === 404);
+    await assert.rejects(bridge.focusTab('chrome-1', 999), (err: unknown) => err instanceof UserError && err.status === 404);
+
+    failNext = true;
+    await assert.rejects(
+      bridge.focusTab('chrome-1', 10),
+      (err: unknown) => err instanceof UserError && err.message.includes('Tab locked'),
+    );
+
+    hangNext = true;
+    await assert.rejects(
+      bridge.focusTab('chrome-1', 10),
+      (err: unknown) => err instanceof UserError && err.status === 504,
+    );
+    chrome.ws.close();
+  } finally {
+    await bridge.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('BrowserBridgeServer 支持单标签 CDP 转发、端口冲突状态上报，且 close() 绝不发关闭标签/窗口指令', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-cdp-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+  const port = await bridge.start();
+  const { pairingToken } = bridge.getBridgeInfo();
+
+  const conflictDir = await mkdtemp(join(tmpdir(), 'codelead-bridge-conflict-'));
+  const conflictBridge = new BrowserBridgeServer({ directory: conflictDir, extensionPath: '/ext/chromium', port });
+  try {
+    await assert.rejects(conflictBridge.start(), UserError);
+    const conflictTree = conflictBridge.getTree();
+    assert.equal(conflictTree.running, false);
+    assert.equal(conflictTree.port, null);
+    assert.ok(conflictTree.error?.includes(String(port)));
+    assert.ok(conflictBridge.getBridgeInfo().pairingToken.length >= 16);
+
+    const detachedTabIds: number[] = [];
+    const chrome = await connectTestExtension(port, {
+      onCommand(cmd, send) {
+        if (cmd.type === 'debugger_attach') send({ type: 'response', id: cmd.id, ok: true });
+        if (cmd.type === 'debugger_detach') {
+          detachedTabIds.push(cmd.tabId);
+          send({ type: 'response', id: cmd.id, ok: true });
+        }
+        if (cmd.type === 'debugger_send') {
+          send({ type: 'response', id: cmd.id, ok: true, result: { frameId: 'f1', echoedMethod: cmd.method } });
+          send({ type: 'cdp_event', tabId: cmd.tabId, method: 'Page.loadEventFired', params: { timestamp: 42 } });
+        }
+      },
+    });
+    const welcomeP = chrome.nextCommand();
+    chrome.send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken });
+    await welcomeP;
+    chrome.send({
+      type: 'tabs_snapshot',
+      tabs: [
+        { tabId: 10, windowId: 1, title: '百度', url: 'https://www.baidu.com/', active: true, pinned: false },
+        { tabId: 11, windowId: 1, title: 'GitHub', url: 'https://github.com/', active: false, pinned: false },
+      ],
+    });
+    await waitUntil(() => bridge.getTree().browsers[0]?.tabs.length === 2);
+
+    await assert.rejects(
+      bridge.sendCdpCommand('chrome-1', 10, 'Page.navigate', { url: 'https://example.com' }),
+      (err: unknown) => err instanceof UserError && err.status === 409,
+    );
+
+    const events: BrowserCdpEvent[] = [];
+    const unsubBad = bridge.onCdpEvent(() => { throw new Error('listener boom'); });
+    const unsub = bridge.onCdpEvent(event => events.push(event));
+
+    await bridge.attachDebugger('chrome-1', 10);
+    assert.equal(bridge.getTree().browsers[0]!.tabs.find(t => t.tabId === 10)?.debuggerAttached, true);
+    assert.equal(bridge.getTree().browsers[0]!.tabs.find(t => t.tabId === 11)?.debuggerAttached, false);
+
+    // tab_upserted 更新标题时不能把已附加状态冲成 false
+    chrome.send({
+      type: 'tab_upserted',
+      tab: { tabId: 10, windowId: 1, title: '百度 - 天气', url: 'https://www.baidu.com/s?wd=weather', active: true, pinned: false },
+    });
+    await waitUntil(() => bridge.getTree().browsers[0]!.tabs.find(t => t.tabId === 10)?.title === '百度 - 天气');
+    assert.equal(bridge.getTree().browsers[0]!.tabs.find(t => t.tabId === 10)?.debuggerAttached, true);
+
+    const cdpResult = await bridge.sendCdpCommand('chrome-1', 10, 'Page.navigate', { url: 'https://example.com' });
+    assert.deepEqual(cdpResult, { frameId: 'f1', echoedMethod: 'Page.navigate' });
+    await waitUntil(() => events.length === 1);
+    assert.deepEqual(events[0], {
+      browserId: 'chrome-1',
+      tabId: 10,
+      method: 'Page.loadEventFired',
+      params: { timestamp: 42 },
+    });
+
+    // 外部 cdp_detached 仅清除附加标志，不删除标签页
+    chrome.send({ type: 'cdp_detached', tabId: 10, reason: 'canceled_by_user' });
+    await waitUntil(() => bridge.getTree().browsers[0]!.tabs.find(t => t.tabId === 10)?.debuggerAttached === false);
+    assert.equal(bridge.getTree().browsers[0]!.tabs.length, 2);
+
+    // 显式 detachDebugger 与客户端无法伪造 debuggerAttached
+    chrome.send({
+      type: 'tab_upserted',
+      tab: { tabId: 11, windowId: 1, title: 'GitHub', url: 'https://github.com/', active: false, pinned: false, debuggerAttached: true },
+    });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(bridge.getTree().browsers[0]!.tabs.find(t => t.tabId === 11)?.debuggerAttached, false);
+
+    await bridge.attachDebugger('chrome-1', 10);
+    await bridge.detachDebugger('chrome-1', 10);
+    assert.equal(bridge.getTree().browsers[0]!.tabs.find(t => t.tabId === 10)?.debuggerAttached, false);
+    assert.deepEqual(detachedTabIds, [10]);
+    detachedTabIds.length = 0;
+
+    unsub();
+    unsubBad();
+
+    await bridge.attachDebugger('chrome-1', 10);
+    await bridge.attachDebugger('chrome-1', 11);
+    await bridge.close();
+    assert.equal((await chrome.closePromise).code, 1001);
+    assert.deepEqual(detachedTabIds.sort((a, b) => a - b), [10, 11]);
+
+    const allowedTypes = new Set(['welcome', 'focus_tab', 'open_tab', 'debugger_attach', 'debugger_detach', 'debugger_send']);
+    for (const cmd of chrome.received) {
+      assert.ok(allowedTypes.has(cmd.type), `出现禁止下发的指令类型: ${cmd.type}`);
+    }
+  } finally {
+    await conflictBridge.close();
+    await bridge.close();
+    await rm(conflictDir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('MV3 扩展 Manifest 与静态安全边界校验（零关闭标签/窗口、最小权限、仅本机 127.0.0.1）', async () => {
+  const manifestRaw = await readFile(new URL('../extensions/chromium/manifest.json', import.meta.url), 'utf8');
+  const manifest = JSON.parse(manifestRaw) as {
+    manifest_version: number;
+    permissions: string[];
+    host_permissions?: string[];
+    background?: { service_worker?: string; type?: string };
+    action?: { default_popup?: string };
+  };
+  assert.equal(manifest.manifest_version, 3);
+  assert.deepEqual([...manifest.permissions].sort(), ['alarms', 'debugger', 'storage', 'tabs']);
+  assert.equal(manifest.host_permissions, undefined);
+  assert.equal(manifest.background?.service_worker, 'background.js');
+  assert.equal(manifest.action?.default_popup, 'popup.html');
+
+  const backgroundCode = await readFile(new URL('../extensions/chromium/background.js', import.meta.url), 'utf8');
+  const popupJs = await readFile(new URL('../extensions/chromium/popup.js', import.meta.url), 'utf8');
+  const popupHtml = await readFile(new URL('../extensions/chromium/popup.html', import.meta.url), 'utf8');
+
+  for (const [name, source] of [['background.js', backgroundCode], ['popup.js', popupJs], ['popup.html', popupHtml]] as const) {
+    assert.equal(/tabs\.remove|windows\.remove|eval\s*\(|new\s+Function/.test(source), false, `${name} 包含禁止调用`);
+  }
+  assert.match(backgroundCode, /ws:\/\/127\.0\.0\.1:\$\{config\.port\}\/bridge/);
+  assert.match(backgroundCode, /isAllowedHttpUrl/);
+  assert.equal(/\son[a-z]+\s*=|<script(?![^>]*src="popup\.js")/i.test(popupHtml), false, 'popup.html 不得含内联脚本或事件处理器');
+});
+
+test('真实 MV3 background.js 与 BrowserBridgeServer 回环集成（同步、操作、CDP 转发与安全退出）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-ext-loopback-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+  const port = await bridge.start();
+  const { pairingToken } = bridge.getBridgeInfo();
+
+  type Listener<Args extends unknown[]> = (...args: Args) => unknown;
+  const createEvent = <Args extends unknown[]>() => {
+    const listeners = new Set<Listener<Args>>();
+    return {
+      addListener(fn: Listener<Args>) { listeners.add(fn); },
+      async emit(...args: Args) {
+        let result: unknown;
+        for (const fn of listeners) result = await fn(...args);
+        return result;
+      },
+    };
+  };
+
+  const storageData: Record<string, unknown> = {};
+  const pushedStatuses: Array<{ status?: string; lastError?: string }> = [];
+  const tabsList: Array<{ id: number; windowId: number; title: string; url: string; favIconUrl?: string; active: boolean; pinned: boolean }> = [
+    { id: 101, windowId: 1, title: '百度', url: 'https://www.baidu.com/', active: true, pinned: false },
+    { id: 102, windowId: 1, title: 'Big Icon', url: 'https://example.com/', favIconUrl: `data:image/png;base64,${'A'.repeat(5000)}`, active: false, pinned: true },
+  ];
+  const calls = {
+    tabUpdates: [] as Array<{ tabId: number; props: Record<string, unknown> }>,
+    windowUpdates: [] as Array<{ windowId: number; props: Record<string, unknown> }>,
+    tabCreates: [] as Array<Record<string, unknown>>,
+    debuggerAttaches: [] as number[],
+    debuggerDetaches: [] as number[],
+    debuggerCommands: [] as Array<{ tabId: number; method: string; params: unknown }>,
+  };
+
+  const onInstalled = createEvent<[]>();
+  const onStartup = createEvent<[]>();
+  const onAlarm = createEvent<[{ name: string }]>();
+  const onCreated = createEvent<[typeof tabsList[number]]>();
+  const onUpdated = createEvent<[number, Record<string, unknown>, typeof tabsList[number]]>();
+  const onActivated = createEvent<[{ tabId: number; windowId: number }]>();
+  const onRemoved = createEvent<[number]>();
+  const onDebuggerEvent = createEvent<[{ tabId: number }, string, unknown]>();
+  const onDebuggerDetach = createEvent<[{ tabId: number }, string]>();
+  const onMessage = createEvent<[unknown, unknown, (resp: unknown) => void]>();
+
+  const previousChrome = Reflect.get(globalThis, 'chrome');
+  Reflect.set(globalThis, 'chrome', {
+    storage: {
+      local: {
+        async get(keys: string[]) {
+          const out: Record<string, unknown> = {};
+          for (const k of keys) if (k in storageData) out[k] = storageData[k];
+          return out;
+        },
+        async set(values: Record<string, unknown>) {
+          Object.assign(storageData, values);
+        },
+      },
+    },
+    alarms: { create() {}, onAlarm },
+    runtime: {
+      onInstalled,
+      onStartup,
+      onMessage,
+      async sendMessage(message: unknown) {
+        if (message && typeof message === 'object' && 'type' in message && (message as { type: unknown }).type === 'bridge_status') {
+          const state = (message as { state?: { status?: string; lastError?: string } }).state;
+          if (state) pushedStatuses.push(state);
+          return undefined;
+        }
+        return new Promise(resolve => {
+          void onMessage.emit(message, {}, resolve);
+        });
+      },
+    },
+    tabs: {
+      async query() { return tabsList.map(t => ({ ...t })); },
+      async get(tabId: number) {
+        const found = tabsList.find(t => t.id === tabId);
+        if (!found) throw new Error('Tab not found');
+        return { ...found };
+      },
+      async update(tabId: number, props: Record<string, unknown>) {
+        calls.tabUpdates.push({ tabId, props });
+        const found = tabsList.find(t => t.id === tabId);
+        if (found) {
+          for (const t of tabsList) if (t.windowId === found.windowId) t.active = t.id === tabId;
+        }
+        return found ? { ...found } : undefined;
+      },
+      async create(props: Record<string, unknown>) {
+        calls.tabCreates.push(props);
+        const created = { id: 103, windowId: 1, title: 'New', url: String(props.url), active: true, pinned: false };
+        tabsList.push(created);
+        return { ...created };
+      },
+      onCreated,
+      onUpdated,
+      onActivated,
+      onRemoved,
+    },
+    windows: {
+      async update(windowId: number, props: Record<string, unknown>) {
+        calls.windowUpdates.push({ windowId, props });
+      },
+    },
+    debugger: {
+      async attach(target: { tabId: number }) { calls.debuggerAttaches.push(target.tabId); },
+      async detach(target: { tabId: number }) { calls.debuggerDetaches.push(target.tabId); },
+      async sendCommand(target: { tabId: number }, method: string, params: unknown) {
+        calls.debuggerCommands.push({ tabId: target.tabId, method, params });
+        return { frameId: 'ext-f1' };
+      },
+      onEvent: onDebuggerEvent,
+      onDetach: onDebuggerDetach,
+    },
+  });
+
+  const chromeSend = async (msg: unknown) => {
+    const chromeObj = Reflect.get(globalThis, 'chrome') as { runtime: { sendMessage: (m: unknown) => Promise<Record<string, unknown>> } };
+    return chromeObj.runtime.sendMessage(msg);
+  };
+
+  try {
+    await import(`../extensions/chromium/background.js?test=${Date.now()}`);
+    const saved = await chromeSend({ type: 'save_config', pairingToken, port });
+    assert.equal(saved.hasToken, true);
+    assert.equal(saved.port, port);
+
+    await waitUntil(() => pushedStatuses.some(s => s.status === 'connected'));
+    await waitUntil(() => bridge.getTree().browsers[0]?.tabs.length === 2);
+    const snapTabs = bridge.getTree().browsers[0]!.tabs;
+    assert.equal(snapTabs.find(t => t.tabId === 102)?.favIconUrl, undefined, '超长 favIconUrl 应被安全裁剪而非触发 Zod 拒绝');
+
+    const extraTab = { id: 104, windowId: 1, title: 'Extra', url: 'https://docs.example.com/', active: false, pinned: false };
+    tabsList.push(extraTab);
+    await onCreated.emit(extraTab);
+    await onUpdated.emit(104, { title: 'Extra Updated' }, { ...extraTab, title: 'Extra Updated' });
+    await onActivated.emit({ tabId: 104, windowId: 1 });
+    await waitUntil(() => bridge.getTree().browsers[0]?.tabs.find(t => t.tabId === 104)?.active === true);
+    tabsList.splice(tabsList.indexOf(extraTab), 1);
+    await onRemoved.emit(104);
+    await waitUntil(() => !bridge.getTree().browsers[0]?.tabs.some(t => t.tabId === 104));
+
+    await bridge.focusTab(bridge.getTree().browsers[0]!.browserId, 102);
+    assert.deepEqual(calls.tabUpdates, [{ tabId: 102, props: { active: true } }]);
+    assert.deepEqual(calls.windowUpdates, [{ windowId: 1, props: { focused: true } }]);
+
+    const browserId = bridge.getTree().browsers[0]!.browserId;
+    const opened = await bridge.openTab(browserId, 'https://www.baidu.com/s?wd=weather');
+    assert.deepEqual(opened, { tabId: 103 });
+    assert.equal(calls.tabCreates[0]?.url, 'https://www.baidu.com/s?wd=weather');
+
+    await bridge.attachDebugger(browserId, opened.tabId);
+    await bridge.detachDebugger(browserId, opened.tabId);
+
+    const cdpEvents: BrowserCdpEvent[] = [];
+    bridge.onCdpEvent(evt => cdpEvents.push(evt));
+    await bridge.attachDebugger(browserId, 101);
+    const cmdRes = await bridge.sendCdpCommand(browserId, 101, 'Runtime.evaluate', { expression: '1+1' });
+    assert.deepEqual(cmdRes, { frameId: 'ext-f1' });
+    await onDebuggerEvent.emit({ tabId: 101 }, 'Page.domContentEventFired', { timestamp: 99 });
+    await waitUntil(() => cdpEvents.length === 1);
+    assert.deepEqual(cdpEvents[0], { browserId, tabId: 101, method: 'Page.domContentEventFired', params: { timestamp: 99 } });
+
+    const detachesBeforeReconnect = calls.debuggerDetaches.filter(id => id === 101).length;
+    await chromeSend({ type: 'reconnect' });
+    await waitUntil(() => calls.debuggerDetaches.filter(id => id === 101).length === detachesBeforeReconnect + 1);
+    await waitUntil(() => {
+      const tabs = bridge.getTree().browsers[0]?.tabs;
+      return tabs?.length === 3 && tabs.every(t => !t.debuggerAttached);
+    });
+
+    await bridge.attachDebugger(browserId, 101);
+    await bridge.close();
+    await waitUntil(() => pushedStatuses.some(s => s.status === 'disconnected'));
+    await waitUntil(() => calls.debuggerDetaches.filter(id => id === 101).length === detachesBeforeReconnect + 2);
+    assert.deepEqual(tabsList.map(t => t.id), [101, 102, 103], '扩展在宿主关闭后不得删除任何用户标签页');
+  } finally {
+    await chromeSend({ type: 'disconnect' }).catch(() => {});
+    await bridge.close();
+    if (previousChrome === undefined) Reflect.deleteProperty(globalThis, 'chrome');
+    else Reflect.set(globalThis, 'chrome', previousChrome);
+    await rm(dir, { recursive: true, force: true });
+  }
 });

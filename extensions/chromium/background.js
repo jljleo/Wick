@@ -1,0 +1,411 @@
+const DEFAULT_PORT = 37219;
+const ALARM_NAME = 'codelead-bridge-keepalive';
+const MAX_TABS = 500;
+const BACKOFF_MS = [2000, 4000, 8000, 15000];
+
+let ws = null;
+let authenticated = false;
+let status = 'unpaired';
+let lastError = '';
+let reconnectTimer = null;
+let reconnectAttempt = 0;
+let manualDisconnect = false;
+let connectEpoch = 0;
+const attachedTabs = new Set();
+
+function detectBrowserName() {
+  const brands = navigator.userAgentData?.brands?.map(item => item.brand) ?? [];
+  const ua = navigator.userAgent || '';
+  if (brands.some(b => /Edge/i.test(b)) || /\bEdg\//.test(ua)) return 'Edge';
+  if (brands.some(b => /Brave/i.test(b)) || /\bBrave\//.test(ua)) return 'Brave';
+  if (brands.some(b => /Arc/i.test(b)) || /\bArc\//.test(ua)) return 'Arc';
+  if (brands.some(b => /Google Chrome/i.test(b)) || /\bChrome\//.test(ua)) return 'Chrome';
+  return 'Chromium';
+}
+
+function normalizePort(value) {
+  const num = Number(value);
+  return Number.isInteger(num) && num >= 1 && num <= 65535 ? num : DEFAULT_PORT;
+}
+
+function errorMessage(error) {
+  return String(error?.message || error || 'Command failed').slice(0, 1000);
+}
+
+function isAllowedHttpUrl(raw) {
+  try {
+    const parsed = new URL(raw);
+    return ['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+async function loadConfig() {
+  const stored = await chrome.storage.local.get(['browserId', 'pairingToken', 'port']);
+  const browserName = detectBrowserName();
+  let browserId = typeof stored.browserId === 'string' ? stored.browserId.trim() : '';
+  if (!browserId) {
+    browserId = `${browserName.toLowerCase()}-${crypto.randomUUID()}`;
+    await chrome.storage.local.set({ browserId });
+  }
+  return {
+    browserId,
+    browserName,
+    pairingToken: typeof stored.pairingToken === 'string' ? stored.pairingToken.trim() : '',
+    port: normalizePort(stored.port),
+  };
+}
+
+function sanitizeTab(tab) {
+  if (!tab || typeof tab.id !== 'number' || !Number.isInteger(tab.id) || tab.id <= 0) return null;
+  const favIconUrl = typeof tab.favIconUrl === 'string' && tab.favIconUrl.length > 0 && tab.favIconUrl.length <= 4096
+    ? tab.favIconUrl
+    : undefined;
+  return {
+    tabId: tab.id,
+    windowId: typeof tab.windowId === 'number' && Number.isInteger(tab.windowId) && tab.windowId >= 0 ? tab.windowId : 0,
+    title: String(tab.title || tab.url || tab.pendingUrl || 'New Tab').slice(0, 500),
+    url: String(tab.url || tab.pendingUrl || '').slice(0, 4096),
+    ...(favIconUrl ? { favIconUrl } : {}),
+    active: Boolean(tab.active),
+    pinned: Boolean(tab.pinned),
+    debuggerAttached: attachedTabs.has(tab.id),
+  };
+}
+
+function sendJson(payload) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+function sendIfAuthenticated(payload) {
+  if (authenticated) sendJson(payload);
+}
+
+async function syncTabsSnapshot() {
+  const rawTabs = await chrome.tabs.query({});
+  const tabs = rawTabs.map(sanitizeTab).filter(Boolean).slice(0, MAX_TABS);
+  sendIfAuthenticated({ type: 'tabs_snapshot', tabs });
+}
+
+async function detachAllAttached() {
+  const tabIds = [...attachedTabs];
+  attachedTabs.clear();
+  await Promise.allSettled(tabIds.map(tabId => chrome.debugger.detach({ tabId }).catch(() => {})));
+}
+
+function clearReconnectTimer() {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function scheduleReconnect() {
+  if (manualDisconnect || status === 'auth_failed' || reconnectTimer !== null) return;
+  const delay = BACKOFF_MS[Math.min(reconnectAttempt, BACKOFF_MS.length - 1)];
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void connect();
+  }, delay);
+}
+
+function closeActiveSocket(code, reason) {
+  ++connectEpoch;
+  clearReconnectTimer();
+  const current = ws;
+  ws = null;
+  authenticated = false;
+  void detachAllAttached();
+  if (current && (current.readyState === WebSocket.OPEN || current.readyState === WebSocket.CONNECTING)) {
+    current.close(code, reason);
+  }
+}
+
+function disconnect(reasonStatus = 'disconnected') {
+  manualDisconnect = true;
+  closeActiveSocket(1000, 'User disconnected');
+  status = reasonStatus;
+  lastError = '';
+  notifyPopup();
+}
+
+async function handleHostCommand(cmd) {
+  if (!cmd || typeof cmd.type !== 'string') return;
+  if (cmd.type === 'welcome') {
+    authenticated = true;
+    status = 'connected';
+    lastError = '';
+    notifyPopup();
+    await syncTabsSnapshot();
+    return;
+  }
+  const id = cmd.id;
+  if (typeof id !== 'string' || !id) return;
+  try {
+    if (cmd.type === 'focus_tab') {
+      const tab = await chrome.tabs.update(cmd.tabId, { active: true });
+      if (tab && typeof tab.windowId === 'number') {
+        await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      }
+      sendJson({ type: 'response', id, ok: true });
+      return;
+    }
+    if (cmd.type === 'open_tab') {
+      if (typeof cmd.url !== 'string' || !isAllowedHttpUrl(cmd.url)) {
+        sendJson({ type: 'response', id, ok: false, error: '仅支持打开不带凭据的 http 或 https 链接。' });
+        return;
+      }
+      const created = await chrome.tabs.create({ url: cmd.url, active: true });
+      if (!created || typeof created.id !== 'number' || created.id <= 0) {
+        sendJson({ type: 'response', id, ok: false, error: '无法创建浏览器标签页。' });
+        return;
+      }
+      const item = sanitizeTab(created);
+      if (item) sendIfAuthenticated({ type: 'tab_upserted', tab: item });
+      sendJson({ type: 'response', id, ok: true, result: { tabId: created.id } });
+      return;
+    }
+    if (cmd.type === 'debugger_attach') {
+      if (!attachedTabs.has(cmd.tabId)) {
+        await chrome.debugger.attach({ tabId: cmd.tabId }, '1.3');
+        attachedTabs.add(cmd.tabId);
+      }
+      sendJson({ type: 'response', id, ok: true });
+      return;
+    }
+    if (cmd.type === 'debugger_detach') {
+      if (attachedTabs.has(cmd.tabId)) {
+        try {
+          await chrome.debugger.detach({ tabId: cmd.tabId });
+        } finally {
+          attachedTabs.delete(cmd.tabId);
+        }
+      }
+      sendJson({ type: 'response', id, ok: true });
+      return;
+    }
+    if (cmd.type === 'debugger_send') {
+      const result = await chrome.debugger.sendCommand({ tabId: cmd.tabId }, cmd.method, cmd.params ?? {});
+      sendJson({ type: 'response', id, ok: true, ...(result !== undefined ? { result } : {}) });
+      return;
+    }
+    sendJson({ type: 'response', id, ok: false, error: `Unsupported command: ${cmd.type}` });
+  } catch (error) {
+    sendJson({ type: 'response', id, ok: false, error: errorMessage(error) });
+  }
+}
+
+async function connect() {
+  clearReconnectTimer();
+  const epoch = ++connectEpoch;
+  const config = await loadConfig();
+  if (epoch !== connectEpoch || manualDisconnect) return;
+  if (!config.pairingToken) {
+    status = 'unpaired';
+    lastError = '';
+    notifyPopup();
+    return;
+  }
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+  status = 'connecting';
+  lastError = '';
+  notifyPopup();
+  const socket = new WebSocket(`ws://127.0.0.1:${config.port}/bridge`);
+  ws = socket;
+
+  socket.addEventListener('open', () => {
+    if (ws !== socket) return;
+    reconnectAttempt = 0;
+    sendJson({
+      type: 'hello',
+      browserId: config.browserId,
+      browserName: config.browserName,
+      pairingToken: config.pairingToken,
+    });
+  });
+
+  socket.addEventListener('message', event => {
+    if (ws !== socket) return;
+    try {
+      const cmd = JSON.parse(String(event.data));
+      void handleHostCommand(cmd);
+    } catch {
+      /* Ignore malformed host frames cleanly without dropping user browser state. */
+    }
+  });
+
+  socket.addEventListener('close', event => {
+    if (ws !== socket) return;
+    ws = null;
+    authenticated = false;
+    void detachAllAttached();
+    if (event.code === 4001) {
+      status = 'auth_failed';
+      lastError = '配对码无效或已过期，请从 CodeLead 重新复制。';
+      notifyPopup();
+      return;
+    }
+    if (event.code === 4000) {
+      status = 'disconnected';
+      lastError = '已被新连接替代。';
+      notifyPopup();
+      return;
+    }
+    status = 'disconnected';
+    if (!manualDisconnect) {
+      lastError = lastError || '等待 CodeLead 桌面端启动…';
+      scheduleReconnect();
+    }
+    notifyPopup();
+  });
+
+  socket.addEventListener('error', () => {
+    if (ws !== socket) return;
+    lastError = '无法连接本机 127.0.0.1 桥接端口，请确认 CodeLead 已运行。';
+    notifyPopup();
+  });
+}
+
+async function getStatus() {
+  const config = await loadConfig();
+  return {
+    status,
+    browserName: config.browserName,
+    browserId: config.browserId,
+    port: config.port,
+    hasToken: Boolean(config.pairingToken),
+    lastError,
+  };
+}
+
+function notifyPopup() {
+  void getStatus()
+    .then(state => {
+      try {
+        const res = chrome.runtime.sendMessage({ type: 'bridge_status', state });
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {
+        /* Popup may be closed; ignore missing receiver errors. */
+      }
+    })
+    .catch(() => {});
+}
+
+async function reconnectNow(reason) {
+  closeActiveSocket(1000, reason);
+  manualDisconnect = false;
+  reconnectAttempt = 0;
+  await connect();
+  return getStatus();
+}
+
+async function handlePopupMessage(message) {
+  if (!message || typeof message.type !== 'string') return getStatus();
+  if (message.type === 'get_status') return getStatus();
+  if (message.type === 'save_config') {
+    const nextToken = typeof message.pairingToken === 'string' ? message.pairingToken.trim() : '';
+    const updates = { port: normalizePort(message.port) };
+    if (nextToken) updates.pairingToken = nextToken;
+    await chrome.storage.local.set(updates);
+    return reconnectNow('Reconfiguring bridge');
+  }
+  if (message.type === 'reconnect') return reconnectNow('Manual reconnect');
+  if (message.type === 'disconnect') {
+    disconnect('disconnected');
+    return getStatus();
+  }
+  return getStatus();
+}
+
+function ensureKeepAliveAlarm() {
+  Promise.resolve(chrome.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 })).catch(() => {});
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  ensureKeepAliveAlarm();
+  void connect();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  ensureKeepAliveAlarm();
+  void connect();
+});
+
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm?.name === ALARM_NAME && !manualDisconnect && status !== 'auth_failed') {
+    void connect();
+  }
+});
+
+chrome.tabs.onCreated.addListener(tab => {
+  const item = sanitizeTab(tab);
+  if (item) sendIfAuthenticated({ type: 'tab_upserted', tab: item });
+});
+
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+  if (
+    changeInfo.title === undefined
+    && changeInfo.url === undefined
+    && changeInfo.favIconUrl === undefined
+    && changeInfo.pinned === undefined
+    && changeInfo.status !== 'complete'
+  ) {
+    return;
+  }
+  const item = sanitizeTab(tab);
+  if (item) sendIfAuthenticated({ type: 'tab_upserted', tab: item });
+});
+
+chrome.tabs.onActivated.addListener(activeInfo => {
+  chrome.tabs.get(activeInfo.tabId)
+    .then(tab => {
+      const item = sanitizeTab(tab);
+      if (item) sendIfAuthenticated({ type: 'tab_upserted', tab: { ...item, active: true } });
+    })
+    .catch(() => {});
+});
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  if (typeof tabId !== 'number' || !Number.isInteger(tabId) || tabId <= 0) return;
+  attachedTabs.delete(tabId);
+  sendIfAuthenticated({ type: 'tab_removed', tabId });
+});
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  const tabId = source?.tabId;
+  if (typeof tabId !== 'number' || !Number.isInteger(tabId) || tabId <= 0) return;
+  if (typeof method !== 'string' || !method) return;
+  sendIfAuthenticated({
+    type: 'cdp_event',
+    tabId,
+    method: method.slice(0, 200),
+    ...(params !== undefined ? { params } : {}),
+  });
+});
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  const tabId = source?.tabId;
+  if (typeof tabId !== 'number' || !Number.isInteger(tabId) || tabId <= 0) return;
+  attachedTabs.delete(tabId);
+  sendIfAuthenticated({
+    type: 'cdp_detached',
+    tabId,
+    ...(reason ? { reason: String(reason).slice(0, 200) } : {}),
+  });
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === 'bridge_status') return false;
+  handlePopupMessage(message)
+    .then(sendResponse)
+    .catch(error => sendResponse({ status: 'disconnected', lastError: errorMessage(error) }));
+  return true;
+});
+
+ensureKeepAliveAlarm();
+void connect();

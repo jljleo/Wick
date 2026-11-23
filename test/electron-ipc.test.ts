@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import net from 'node:net';
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -24,7 +25,12 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   const profile = join(root, 'profile');
   const previousProfile = process.env.GOALLEAD_USER_DATA_DIR;
+  const previousBridgePort = process.env.GOALLEAD_BRIDGE_PORT;
   delete process.env.GOALLEAD_USER_DATA_DIR;
+  process.env.GOALLEAD_BRIDGE_PORT = '0';
+  let bridgeWs: WebSocket | null = null;
+  let bridgeClosePromise: Promise<{ code: number }> | null = null;
+  let completedMainAssertions = false;
   const handlers = new Map<string, (event: unknown, input: unknown) => Promise<BridgeResultLike>>();
   type BridgeResultLike = { ok: boolean; value?: unknown; error?: { code: string; message: string } };
   const app = new EventEmitter();
@@ -263,6 +269,9 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.ok(window);
     assert.deepEqual(harness.refreshes, [{ force: false }], '窗口打开后应后台执行常规自动检查');
     assert.deepEqual([...handlers.keys()].sort(), Object.values(IPC_CHANNELS).sort(), 'main 必须注册共享目录中的全部动作');
+    for (const forbidden of ['browser:cdp', 'browser:debugger-attach', 'browser:debugger-send', 'browser:debugger-detach']) {
+      assert.equal(handlers.has(forbidden), false, forbidden);
+    }
     for (const obsolete of ['projects:list', 'project:add', 'definitions:save', 'tasks:join']) {
       assert.equal(handlers.has(obsolete), false, obsolete);
     }
@@ -562,6 +571,60 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal((await call('workspace:get')).ok, true);
     harness.failClose = false;
     await value('tasks:exit', { taskId: task.id });
+
+    const bridgeInfo = await value('browser:bridge-info') as {
+      running: boolean; port: number | null; error: string | null; pairingToken: string; extensionPath: string;
+    };
+    assert.equal(bridgeInfo.running, true);
+    assert.ok(typeof bridgeInfo.port === 'number' && bridgeInfo.port > 0);
+    assert.equal(bridgeInfo.error, null);
+    assert.ok(bridgeInfo.pairingToken.length >= 16);
+    assert.equal(bridgeInfo.extensionPath, join(root, 'extensions', 'chromium'));
+    assert.deepEqual(await value('browser:tree'), {
+      running: true, port: bridgeInfo.port, error: null, browsers: [],
+    });
+
+    const bridgeCommands: Array<{ type: string; id?: string; tabId?: number; url?: string }> = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${bridgeInfo.port}/bridge`);
+    bridgeWs = ws;
+    bridgeClosePromise = new Promise<{ code: number }>(resolve => {
+      ws.addEventListener('close', event => resolve({ code: event.code }), { once: true });
+    });
+    const welcomePromise = new Promise<void>(resolve => {
+      ws.addEventListener('message', event => {
+        const msg = JSON.parse(String(event.data)) as { type: string; id?: string; tabId?: number; url?: string };
+        bridgeCommands.push(msg);
+        if (msg.type === 'welcome') resolve();
+        if (msg.type === 'focus_tab' && msg.id) ws.send(JSON.stringify({ type: 'response', id: msg.id, ok: true }));
+        if (msg.type === 'open_tab' && msg.id) ws.send(JSON.stringify({ type: 'response', id: msg.id, ok: true, result: { tabId: 42 } }));
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener('open', () => resolve(), { once: true });
+      ws.addEventListener('error', () => reject(new Error('Bridge WS failed')), { once: true });
+    });
+    ws.send(JSON.stringify({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken: bridgeInfo.pairingToken }));
+    await welcomePromise;
+    ws.send(JSON.stringify({
+      type: 'tabs_snapshot',
+      tabs: [{ tabId: 7, windowId: 1, title: '百度', url: 'https://www.baidu.com/', active: true, pinned: false }],
+    }));
+    await until(async () => {
+      const tree = await value('browser:tree') as { browsers: Array<{ browserId: string; tabs: Array<{ tabId: number }> }> };
+      return tree.browsers.some(b => b.browserId === 'chrome-1' && b.tabs.some(t => t.tabId === 7));
+    });
+
+    await value('browser:focus-tab', { browserId: 'chrome-1', tabId: 7 });
+    assert.deepEqual(await value('browser:open-tab', { browserId: 'chrome-1', url: 'https://example.com/' }), { tabId: 42 });
+    assert.ok(bridgeCommands.some(cmd => cmd.type === 'focus_tab' && cmd.tabId === 7));
+    assert.ok(bridgeCommands.some(cmd => cmd.type === 'open_tab' && cmd.url === 'https://example.com/'));
+
+    await rejected('browser:open-tab', { browserId: 'chrome-1', url: 'javascript:alert(1)' }, 'GOALLEAD_400');
+    await rejected('browser:open-tab', { browserId: 'chrome-1', url: 'https://example.com/', extra: true }, 'INVALID_INPUT');
+    await rejected('browser:focus-tab', { browserId: 'chrome-1', tabId: -1 }, 'INVALID_INPUT');
+    const untrustedTree = await call('browser:tree', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
+    assert.equal(untrustedTree.error?.code, 'GOALLEAD_403');
+    completedMainAssertions = true;
   } catch (error) {
     console.error('IPC primary failure', error, harness.errors);
     throw error;
@@ -570,8 +633,143 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     harness.hold = false;
     harness.app.emit('before-quit', { preventDefault() {} });
     await until(() => harness.quit);
+    if (completedMainAssertions && bridgeClosePromise) {
+      assert.equal((await bridgeClosePromise).code, 1001);
+    } else {
+      bridgeWs?.close();
+    }
     if (previousProfile === undefined) delete process.env.GOALLEAD_USER_DATA_DIR;
     else process.env.GOALLEAD_USER_DATA_DIR = previousProfile;
+    if (previousBridgePort === undefined) delete process.env.GOALLEAD_BRIDGE_PORT;
+    else process.env.GOALLEAD_BRIDGE_PORT = previousBridgePort;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应用启动', async () => {
+  const blocker = net.createServer();
+  await new Promise<void>((resolve, reject) => {
+    blocker.once('error', reject);
+    blocker.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = blocker.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const blockedPort = addr.port;
+
+  const root = await mkdtemp(join(tmpdir(), 'goallead-bridge-conflict-'));
+  await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
+  const profile = join(root, 'profile');
+  const previousProfile = process.env.GOALLEAD_USER_DATA_DIR;
+  const previousBridgePort = process.env.GOALLEAD_BRIDGE_PORT;
+  delete process.env.GOALLEAD_USER_DATA_DIR;
+  process.env.GOALLEAD_BRIDGE_PORT = String(blockedPort);
+
+  type BridgeResultLike = { ok: boolean; value?: unknown; error?: { code: string; message: string } };
+  const handlers = new Map<string, (event: unknown, input: unknown) => Promise<BridgeResultLike>>();
+  const app = new EventEmitter();
+  const harness = {
+    app,
+    ready: false,
+    quit: false,
+    errors: [] as string[],
+    windows: [] as Array<{ webContents: EventEmitter & { mainFrame: { url: string } } }>,
+  };
+  class MockWindow extends EventEmitter {
+    webContents = Object.assign(new EventEmitter(), {
+      mainFrame: { url: 'goallead://app/index.html' },
+      setWindowOpenHandler() {},
+    });
+    constructor() { super(); harness.windows.push(this); }
+    async loadURL() { harness.ready = true; }
+    isMinimized() { return false; }
+    restore() {}
+    focus() {}
+  }
+  const electron = {
+    BrowserWindow: MockWindow,
+    app: Object.assign(app, {
+      setName() {},
+      setPath() {},
+      getPath: () => profile,
+      getAppPath: () => root,
+      requestSingleInstanceLock: () => true,
+      whenReady: async () => {},
+      quit: () => { harness.quit = true; },
+    }),
+    ipcMain: {
+      handle: (channel: string, fn: (event: unknown, input: unknown) => Promise<BridgeResultLike>) => { handlers.set(channel, fn); },
+      removeHandler: (channel: string) => { handlers.delete(channel); },
+    },
+    protocol: { registerSchemesAsPrivileged() {}, handle() {} },
+    shell: { openExternal: async () => {} },
+    utilityProcess: { fork: () => { throw new Error('测试中不应启动真实 Agent 子进程'); } },
+    dialog: { showErrorBox: (title: string, message: string) => harness.errors.push(`${title}: ${message}`) },
+  };
+  const harnessKey = '__goalleadMainBridgeConflictHarness';
+  Reflect.set(globalThis, harnessKey, { electron });
+  const bundle = join(root, 'main-bridge-conflict.mjs');
+  await build({
+    entryPoints: [resolve('src/electron/main.ts')],
+    outfile: bundle,
+    bundle: true,
+    external: ['pino'],
+    platform: 'node',
+    format: 'esm',
+    plugins: [{
+      name: 'os-boundaries',
+      setup(plugin) {
+        plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
+        plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
+          contents: `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,dialog,ipcMain,protocol,shell,utilityProcess}=e;`,
+        }));
+        plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
+        plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({
+          contents: `export class PiHost {
+            async load(){} async shutdown(){} async refresh(){return this.snapshot();}
+            snapshot(){return {settings:{version:3,agent:{provider:'',model:'',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16},catalog:[],locked:false,configurationLocked:false,available:false,detail:'',auth:{state:'idle'},authProvider:null};}
+          }`,
+        }));
+      },
+    }],
+  });
+
+  try {
+    await import(pathToFileURL(bundle).href);
+    await until(() => harness.ready || harness.errors.length > 0);
+    assert.deepEqual(harness.errors, []);
+    assert.equal(harness.ready, true);
+
+    const win = harness.windows[0]!;
+    const trusted = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
+    const treeResp = await handlers.get('browser:tree')!(trusted, undefined);
+    assert.equal(treeResp.ok, true);
+    const treeVal = treeResp.value as { running: boolean; port: number | null; error: string | null; browsers: unknown[] };
+    assert.equal(treeVal.running, false);
+    assert.equal(treeVal.port, null);
+    assert.deepEqual(treeVal.browsers, []);
+    assert.ok(treeVal.error?.includes(String(blockedPort)));
+
+    const infoResp = await handlers.get('browser:bridge-info')!(trusted, undefined);
+    assert.equal(infoResp.ok, true);
+    const infoVal = infoResp.value as { running: boolean; port: number | null; error: string | null; pairingToken: string };
+    assert.equal(infoVal.running, false);
+    assert.equal(infoVal.port, null);
+    assert.ok(infoVal.pairingToken.length >= 16);
+    assert.ok(infoVal.error?.includes(String(blockedPort)));
+
+    const logs = (await readFile(join(profile, 'logs', 'main.log'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { event?: string });
+    assert.ok(logs.some(entry => entry.event === 'browser_bridge.start.failed'));
+  } finally {
+    harness.app.emit('before-quit', { preventDefault() {} });
+    await until(() => harness.quit);
+    await new Promise<void>(resolve => blocker.close(() => resolve()));
+    if (previousProfile === undefined) delete process.env.GOALLEAD_USER_DATA_DIR;
+    else process.env.GOALLEAD_USER_DATA_DIR = previousProfile;
+    if (previousBridgePort === undefined) delete process.env.GOALLEAD_BRIDGE_PORT;
+    else process.env.GOALLEAD_BRIDGE_PORT = previousBridgePort;
     await rm(root, { recursive: true, force: true });
   }
 });

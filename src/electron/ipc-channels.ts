@@ -28,6 +28,10 @@ export const IPC_CHANNELS = {
   dismissProviderAuth: 'providers:dismiss',
   disconnectProvider: 'providers:disconnect',
   openProviderAuth: 'providers:open',
+  getBrowserTree: 'browser:tree',
+  getBrowserBridgeInfo: 'browser:bridge-info',
+  focusBrowserTab: 'browser:focus-tab',
+  openBrowserTab: 'browser:open-tab',
 } as const satisfies Record<keyof GoalLeadApi, string>;
 
 export type IpcMethod = keyof typeof IPC_CHANNELS;

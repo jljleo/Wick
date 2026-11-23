@@ -22,7 +22,7 @@
 - **构建顺序**：`browser-bridge` → `playwright-driver` → `visual-workspace` → `parallel-wall`。
 - **文档约定**：能力地图与当前活跃模块规格直接维护在本文件，任务拆解与进度维护在 [tasks/todo.md](../tasks/todo.md)，严守 [AGENTS.md](../AGENTS.md) 的 8 文档铁律，不新增独立 `.md` 文件。
 
-## 三、模块 1 规格：`browser-bridge`（已确认，Phase 4 实施中）
+## 三、模块 1 规格：`browser-bridge`（已完成验收）
 
 ### Objective
 - 以极低摩擦连接用户日常 Chromium 浏览器（Chrome 起步，同一套 MV3 代码兼容 Edge / Arc / Brave）到 Electron 主进程，无需手查 PID 或带参重启日常浏览器。
@@ -50,7 +50,7 @@
 - 类型检查：`npm run check` · 构建：`npm run build` · 补丁检查：`git diff --check`
 - 定向测试：`node --test test/browser-bridge.test.ts` · 全量回归：`npm test`
 
-### Project Structure（计划影响范围，尚未实施）
+### Project Structure（已落地范围）
 - 新增：`src/browser-bridge-contract.ts`、`src/loopback-ws.ts`、`src/browser-bridge.ts`、`extensions/chromium/{manifest.json,background.js,popup.html,popup.js}`、`test/browser-bridge.test.ts`
 - 修改：`AGENTS.md`、`src/pi-agent.ts`、`src/process.ts`、`src/electron/{contract.ts,ipc-channels.ts,preload.ts,ipc-actions.ts,main.ts}`、`test/{electron-ipc-channels.test.ts,electron-ipc.test.ts,ui/mock-api.ts}`
 - 删除：`src/repository.ts`、`test/repository.test.js`

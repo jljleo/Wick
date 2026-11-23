@@ -45,6 +45,10 @@ const api: GoalLeadApi & { cspNonce: string } = {
   dismissProviderAuth: () => call(IPC_CHANNELS.dismissProviderAuth),
   disconnectProvider: provider => call(IPC_CHANNELS.disconnectProvider, { provider }),
   openProviderAuth: provider => call(IPC_CHANNELS.openProviderAuth, { provider }),
+  getBrowserTree: () => call(IPC_CHANNELS.getBrowserTree),
+  getBrowserBridgeInfo: () => call(IPC_CHANNELS.getBrowserBridgeInfo),
+  focusBrowserTab: input => call(IPC_CHANNELS.focusBrowserTab, input),
+  openBrowserTab: input => call(IPC_CHANNELS.openBrowserTab, input),
 };
 
 contextBridge.exposeInMainWorld('goallead', api);

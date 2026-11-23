@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CodeLead Bridge</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    body {
+      margin: 0;
+      width: 320px;
+      background: #f6f7f9;
+      color: #18181b;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    main {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e4e4e7;
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .title {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: #52525b;
+      background: #f4f4f5;
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #a1a1aa;
+    }
+    .dot[data-status="connected"] { background: #16a34a; }
+    .dot[data-status="connecting"] { background: #7253ec; }
+    .dot[data-status="auth_failed"] { background: #dc2626; }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: #52525b;
+    }
+    .input-row {
+      display: flex;
+      gap: 6px;
+    }
+    input {
+      flex: 1;
+      min-width: 0;
+      box-sizing: border-box;
+      border: 1px solid #d4d4d8;
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-size: 13px;
+      color: #18181b;
+      background: #ffffff;
+    }
+    input:focus {
+      outline: 2px solid rgba(114, 83, 236, 0.25);
+      border-color: #7253ec;
+    }
+    .actions {
+      display: flex;
+      gap: 6px;
+    }
+    button {
+      border: 1px solid #d4d4d8;
+      background: #ffffff;
+      color: #18181b;
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.primary {
+      flex: 1;
+      background: #7253ec;
+      border-color: #7253ec;
+      color: #ffffff;
+    }
+    button:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+    .status-text {
+      margin: 0;
+      font-size: 12px;
+      color: #52525b;
+      min-height: 16px;
+    }
+    .status-text[data-tone="error"] { color: #dc2626; }
+    .status-text[data-tone="ok"] { color: #15803d; }
+    .meta {
+      margin: 0;
+      font-size: 11px;
+      color: #71717a;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="card">
+      <div class="header">
+        <span class="title">CodeLead Bridge</span>
+        <span class="badge">
+          <span id="status-dot" class="dot" data-status="unpaired"></span>
+          <span id="status-label">检查中…</span>
+        </span>
+      </div>
+      <div class="meta">当前浏览器：<span id="browser-name">Chromium</span></div>
+      <form id="config-form">
+        <div class="card" style="padding:0;border:none;gap:8px;">
+          <label>
+            本机配对码
+            <span class="input-row">
+              <input id="token-input" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 CodeLead 配对码" />
+              <button id="toggle-token" type="button" aria-label="显示或隐藏配对码">显示</button>
+            </span>
+          </label>
+          <label>
+            本机桥接端口
+            <input id="port-input" type="number" min="1" max="65535" value="37219" />
+          </label>
+          <div class="actions">
+            <button id="save-btn" class="primary" type="submit">保存并连接</button>
+            <button id="reconnect-btn" type="button">重连</button>
+            <button id="disconnect-btn" type="button">断开</button>
+          </div>
+        </div>
+      </form>
+      <p id="status-note" class="status-text" role="status"></p>
+      <p class="meta">仅连接本机 127.0.0.1 · 断开或退出绝不关闭标签页</p>
+    </section>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
