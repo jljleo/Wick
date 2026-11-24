@@ -51,6 +51,9 @@ describe('migrated provider and model settings', () => {
       settingsPage: 'general',
       newTaskOpen: false,
       taskRailOpen: false,
+      railCollapsed: false,
+      historyOpen: false,
+      selectedTarget: null,
       drafts: {},
       sendTransactions: {},
       sendOperations: {},
@@ -61,7 +64,15 @@ describe('migrated provider and model settings', () => {
     localStorage.clear();
     mockApi.getWorkspace.mockResolvedValue(structuredClone(workspace));
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
+    mockApi.getTask.mockResolvedValue({ task: structuredClone(workspace.tasks[0]!), messages: [], events: [], runs: [] });
     mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [] });
+    mockApi.getBrowserBridgeInfo.mockResolvedValue({
+      running: true,
+      port: 37219,
+      error: null,
+      pairingToken: 'pair-token-1',
+      extensionPath: '/ext/chromium',
+    });
     mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
     mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
     mockApi.onLiveView.mockReturnValue(() => {});

@@ -9,8 +9,10 @@ import { LiveViewport } from '../../src/renderer/features/live/LiveViewport.tsx'
 import {
   computeContainedRect,
   extractTrajectory,
+  latestRegisteredScreenshot,
   mapViewportPointToStage,
 } from '../../src/renderer/features/live/trajectory.ts';
+import { useShell } from '../../src/renderer/stores/shell.ts';
 import type { TaskDetail, TaskSummary } from '../../src/workspace-contract.ts';
 import { at, finishedTask, ids, waitingTask } from './data.ts';
 import { mockApi } from './mock-api.ts';
@@ -153,6 +155,45 @@ describe('trajectory mapping and extraction', () => {
     expect(recovered.latestFailure).toBeNull();
     expect(recovered.points.map(point => point.eventId)).toEqual([6, 7]);
   });
+
+  it('scopes latestRegisteredScreenshot to explicit target attribution', () => {
+    const events: AgentStoredEvent[] = [
+      browserEvent(1, {
+        name: 'observe',
+        browserId: 'chrome-main',
+        tabId: 7,
+        outcome: 'completed',
+        summary: 'A 标签截图',
+        screenshot: 'tab-a.png',
+      }),
+      {
+        id: 2,
+        agentId: ids.session,
+        runId: RUN_ID,
+        at,
+        kind: 'browser',
+        text: '旧式无归属截图',
+        exitCode: 0,
+        browser: {
+          executionId: RUN_ID,
+          workerId: ids.session,
+          session: 'research',
+          phase: 'finished',
+          outcome: 'completed',
+          screenshots: ['legacy.png'],
+          truncated: false,
+        },
+      },
+    ];
+
+    expect(latestRegisteredScreenshot(events)?.path).toBe('legacy.png');
+    expect(latestRegisteredScreenshot(events, new Set([ids.session]), { browserId: 'chrome-main', tabId: 7 })).toMatchObject({
+      path: 'tab-a.png',
+      browserId: 'chrome-main',
+      tabId: 7,
+    });
+    expect(latestRegisteredScreenshot(events, new Set([ids.session]), { browserId: 'chrome-main', tabId: 99 })).toBeNull();
+  });
 });
 
 describe('LiveViewport component', () => {
@@ -161,6 +202,7 @@ describe('LiveViewport component', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useShell.setState({ selectedTarget: null });
     liveListener = null;
     mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
     mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
@@ -317,6 +359,124 @@ describe('LiveViewport component', () => {
     await user.click(loadButton);
     const img = await screen.findByRole('img', { name: '实际浏览器静态截图' });
     expect(img).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=');
+  });
+
+  it('clears tab A static screenshot when switching to tab B unless tab B has a confirmed screenshot', async () => {
+    const user = userEvent.setup();
+    const browserTree: BrowserTreeSnapshot = {
+      running: true,
+      port: 37219,
+      error: null,
+      browsers: [{
+        browserId: 'chrome-main',
+        browserName: 'Chrome',
+        connectedAt: 1,
+        tabs: [
+          { tabId: 7, windowId: 1, title: '标签 A', url: 'https://a.example.com/', active: true, pinned: false, debuggerAttached: false },
+          { tabId: 8, windowId: 1, title: '标签 B', url: 'https://b.example.com/', active: false, pinned: false, debuggerAttached: false },
+          { tabId: 9, windowId: 1, title: '标签 C', url: 'https://c.example.com/', active: false, pinned: false, debuggerAttached: false },
+        ],
+      }],
+    };
+    const detail: TaskDetail = {
+      task: structuredClone(finishedTask),
+      messages: [],
+      runs: [],
+      messageCursor: 0,
+      events: [
+        browserEvent(41, {
+          name: 'observe',
+          browserId: 'chrome-main',
+          tabId: 7,
+          outcome: 'completed',
+          summary: 'A 截图',
+          screenshot: 'a.png',
+        }),
+        browserEvent(42, {
+          name: 'observe',
+          browserId: 'chrome-main',
+          tabId: 9,
+          outcome: 'completed',
+          summary: 'C 截图',
+          screenshot: 'c.png',
+        }),
+        {
+          id: 43,
+          agentId: ids.session,
+          runId: RUN_ID,
+          at,
+          kind: 'browser',
+          text: '未标明标签的截图',
+          exitCode: 0,
+          browser: {
+            executionId: RUN_ID,
+            workerId: ids.session,
+            session: 'research',
+            phase: 'finished',
+            outcome: 'completed',
+            screenshots: ['legacy-unknown.png'],
+            truncated: false,
+          },
+        },
+      ],
+    };
+
+    mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
+    mockApi.getTaskScreenshot.mockImplementation(async ({ path }) =>
+      path === 'a.png' ? 'data:image/png;base64,QUFB' : 'data:image/png;base64,Q0ND');
+
+    act(() => {
+      useShell.getState().setSelectedTarget({
+        browserId: 'chrome-main',
+        tabId: 7,
+        browserName: 'Chrome',
+        title: '标签 A',
+        url: 'https://a.example.com/',
+      });
+    });
+
+    renderViewport({
+      task: { ...structuredClone(finishedTask), id: ids.task },
+      detail,
+      browserTree,
+    });
+
+    await user.click(await screen.findByRole('button', { name: '查看静态截图' }));
+    const imgA = await screen.findByRole('img', { name: '实际浏览器静态截图' });
+    expect(imgA).toHaveAttribute('src', 'data:image/png;base64,QUFB');
+    expect(screen.getByText('Chrome · https://a.example.com/')).toBeInTheDocument();
+
+    // Switch to Tab B (no confirmed screenshot): A's image must vanish immediately without falling back to legacy-unknown.
+    act(() => {
+      useShell.getState().setSelectedTarget({
+        browserId: 'chrome-main',
+        tabId: 8,
+        browserName: 'Chrome',
+        title: '标签 B',
+        url: 'https://b.example.com/',
+      });
+    });
+
+    expect(screen.getByText('Chrome · https://b.example.com/')).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: '实际浏览器静态截图' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '查看静态截图' })).not.toBeInTheDocument();
+    expect(screen.getByText('实时画面尚未接入')).toBeInTheDocument();
+
+    // Switch to Tab C (has its own confirmed c.png): only shows explicit load trigger for c.png, not A's image.
+    act(() => {
+      useShell.getState().setSelectedTarget({
+        browserId: 'chrome-main',
+        tabId: 9,
+        browserName: 'Chrome',
+        title: '标签 C',
+        url: 'https://c.example.com/',
+      });
+    });
+
+    expect(screen.queryByRole('img', { name: '实际浏览器静态截图' })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: '查看静态截图' }));
+    expect(mockApi.getTaskScreenshot).toHaveBeenLastCalledWith(expect.objectContaining({ path: 'c.png' }));
+    expect(await screen.findByRole('img', { name: '实际浏览器静态截图' })).toHaveAttribute('src', 'data:image/png;base64,Q0ND');
   });
 
   it('draws trajectory cursor, dashed path, ripple, failure code, and clears after navigate or scroll', async () => {

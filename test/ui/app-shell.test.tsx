@@ -68,6 +68,11 @@ async function chooseSelect(user: ReturnType<typeof userEvent.setup>, trigger: H
   await user.click(await screen.findByRole('option', { name: optionName }));
 }
 
+async function openHistory(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('button', { name: '任务历史' }));
+  return await screen.findByRole('dialog', { name: '任务历史' });
+}
+
 describe('React workspace shell', () => {
   beforeEach(() => {
     setViewportWidth(1500);
@@ -80,6 +85,9 @@ describe('React workspace shell', () => {
       settingsPage: 'general',
       newTaskOpen: false,
       taskRailOpen: false,
+      railCollapsed: false,
+      historyOpen: false,
+      selectedTarget: null,
       drafts: {},
       draftRevisions: {},
       sendTransactions: {},
@@ -93,10 +101,18 @@ describe('React workspace shell', () => {
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
     mockApi.getTaskSubmission.mockResolvedValue('applied');
     mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [] });
+    mockApi.getBrowserBridgeInfo.mockResolvedValue({
+      running: true,
+      port: 37219,
+      error: null,
+      pairingToken: 'pair-token-1',
+      extensionPath: '/ext/chromium',
+    });
     mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
     mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
     mockApi.onLiveView.mockReturnValue(() => {});
     mockApi.focusBrowserTab.mockResolvedValue(undefined);
+    mockApi.openBrowserTab.mockResolvedValue({ tabId: 99 });
     mockApi.getUsage.mockResolvedValue({
       entries: 0,
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
@@ -108,13 +124,13 @@ describe('React workspace shell', () => {
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
     expect(document.querySelector('.all-work')).not.toBeInTheDocument();
-    expect(screen.getByRole('searchbox', { name: '搜索任务' })).toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: '浏览器与工作区导航' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '任务历史' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Agent 管理' })).not.toBeInTheDocument();
     expect(screen.queryByText('Agent 模板')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '工作台' })).not.toBeInTheDocument();
-    expect(await screen.findByRole('heading', { name: '价格调研', level: 1 })).toBeInTheDocument();
     expect(screen.getByText('实时画面尚未接入')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '在浏览器打开' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: '管理任务' }));
@@ -164,9 +180,10 @@ describe('React workspace shell', () => {
       return element!;
     });
     expect(error).toHaveTextContent('首次读取工作区失败');
-    expect(document.querySelector('.rail-task-groups')).toHaveTextContent('任务读取失败');
     expect(screen.getByRole('button', { name: '新建任务' })).toBeDisabled();
     expect(screen.queryByRole('heading', { name: '价格调研' })).not.toBeInTheDocument();
+    const popover = await openHistory(user);
+    expect(popover).toHaveTextContent('任务读取失败');
 
     fail = false;
     await user.click(within(error).getByRole('button', { name: '重新读取' }));
@@ -186,7 +203,8 @@ describe('React workspace shell', () => {
     });
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task2 + '"]')!);
     await user.click(await screen.findByRole('button', { name: '管理任务' }));
     const dialog = await screen.findByRole('dialog', { name: task.title });
@@ -216,8 +234,7 @@ describe('React workspace shell', () => {
     mockApi.getTaskScreenshot.mockResolvedValue('data:image/png;base64,aGVsbG8=');
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
     const stage = document.querySelector<HTMLElement>('.live-viewport')!;
     const load = await within(stage).findByRole('button', { name: '查看静态截图' });
     expect(mockApi.getTaskScreenshot).not.toHaveBeenCalled();
@@ -248,8 +265,7 @@ describe('React workspace shell', () => {
     mockApi.getTaskScreenshot.mockResolvedValue('https://example.com/untrusted.png');
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
     const stage = document.querySelector<HTMLElement>('.live-viewport')!;
     const load = await within(stage).findByRole('button', { name: '查看静态截图' });
     await user.click(load);
@@ -263,8 +279,7 @@ describe('React workspace shell', () => {
     mockApi.respondToTaskRequest.mockResolvedValue(undefined);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
     await user.click(screen.getByRole('button', { name: '待处理 (1)' }));
 
     const dialog = await screen.findByRole('dialog', { name: '价格调研' });
@@ -292,7 +307,8 @@ describe('React workspace shell', () => {
     mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task2 + '"]')!);
     await user.click(screen.getByRole('button', { name: '管理任务' }));
     const dialog = await screen.findByRole('dialog', { name: task.title });
@@ -322,27 +338,28 @@ describe('React workspace shell', () => {
   it('searches and filters the task index without replacing the open task space', async () => {
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    const sidebar = screen.getByRole('complementary', { name: '任务空间导航' });
-    const search = screen.getByRole('searchbox', { name: '搜索任务' });
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    const popover = await openHistory(user);
+    const search = within(popover).getByRole('searchbox', { name: '搜索任务' });
     await user.type(search, '整理');
-    expect(sidebar.querySelectorAll('[data-task-id]')).toHaveLength(1);
-    expect(within(sidebar).getByRole('button', { name: /竞品价格整理/ })).toBeInTheDocument();
-    expect(within(sidebar).queryByRole('button', { name: /价格调研/ })).not.toBeInTheDocument();
+    expect(popover.querySelectorAll('[data-task-id]')).toHaveLength(1);
+    expect(popover.querySelector('[data-task-id="' + ids.task2 + '"]')).toBeInTheDocument();
+    expect(popover.querySelector('[data-task-id="' + ids.task + '"]')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '价格调研' })).toBeInTheDocument();
 
     await user.keyboard('{Escape}');
     expect(search).toHaveValue('');
-    expect(sidebar.querySelectorAll('[data-task-id]')).toHaveLength(2);
+    expect(popover.querySelectorAll('[data-task-id]')).toHaveLength(2);
   });
 
   it('opens directly into the selected task space without an overview page', async () => {
+    const user = userEvent.setup();
     renderApp();
-    expect((await screen.findAllByText('价格调研')).length).toBeGreaterThan(0);
-    expect(await screen.findByRole('heading', { name: '价格调研' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '价格调研', level: 1 })).toBeInTheDocument();
     expect(document.querySelector('.all-work')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '待处理 (1)' })).toBeInTheDocument();
-    expect(document.querySelector('[data-task-id="' + ids.task + '"]')).toHaveAttribute('aria-current', 'page');
+    const popover = await openHistory(user);
+    expect(popover.querySelector('[data-task-id="' + ids.task + '"]')).toHaveAttribute('aria-current', 'page');
   });
 
   it('restores only the last valid task navigation without starting execution', async () => {
@@ -385,72 +402,71 @@ describe('React workspace shell', () => {
     expect(localStorage.getItem(LAST_TASK_KEY)).toBeNull();
   });
 
-  it.each([390, 600])('closes the empty narrow navigation at %ipx before opening a new task and restores the visible trigger', async width => {
+  it.each([390, 600])('closes the empty narrow navigation at %ipx before opening pairing or new task and restores the trigger', async width => {
     setViewportWidth(width);
     mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [] });
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '从一个任务开始' });
     await user.click(document.querySelector<HTMLButtonElement>('#toggle-task-nav')!);
-    const rail = document.querySelector<HTMLElement>('.rail')!;
-    const emptyCreate = rail.querySelector<HTMLButtonElement>('.rail-empty button')!;
-    expect(emptyCreate).toHaveTextContent('新建任务');
+    const rail = document.querySelector<HTMLElement>('.browser-rail')!;
+    expect(rail).toHaveAttribute('role', 'dialog');
+    expect(rail).toHaveAttribute('aria-modal', 'true');
 
-    await user.click(emptyCreate);
-
+    await user.click(within(rail).getByRole('button', { name: '连接浏览器' }));
     await waitFor(() => expect(rail).toHaveAttribute('data-open', 'false'));
     expect(rail).not.toHaveAttribute('role');
-    expect(screen.getByRole('dialog', { name: '创建新任务' })).toBeInTheDocument();
-    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-    await user.click(document.querySelector<HTMLButtonElement>('[data-close="new-task-dialog"]')!);
+    const pairingDialog = await screen.findByRole('dialog', { name: '连接日常浏览器' });
+    await user.click(within(pairingDialog).getByRole('button', { name: '完成' }));
     await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
+
+    await user.click(screen.getByRole('button', { name: /新建第一个任务/ }));
+    expect(screen.getByRole('dialog', { name: '创建新任务' })).toBeInTheDocument();
+    await user.click(document.querySelector<HTMLButtonElement>('[data-close="new-task-dialog"]')!);
+    await waitFor(() => expect(screen.getByRole('button', { name: /新建第一个任务/ })).toHaveFocus());
   });
 
   it('focuses the integrated task search with the standard shortcut', async () => {
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
     fireEvent.keyDown(document, { key: 'k', metaKey: true });
     await waitFor(() => expect(screen.getByRole('searchbox', { name: '搜索任务' })).toHaveFocus());
   });
 
-  it('opens the compact task drawer with focus in search and restores the trigger on Escape', async () => {
+  it('opens the compact browser drawer with focus inside and restores the trigger on Escape', async () => {
     setViewportWidth(390);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    const trigger = screen.getByRole('button', { name: '打开任务导航' });
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    const trigger = screen.getByRole('button', { name: '打开侧边栏' });
     await user.click(trigger);
-    await waitFor(() => expect(screen.getByRole('searchbox', { name: '搜索任务' })).toHaveFocus());
+    const rail = document.querySelector<HTMLElement>('.browser-rail')!;
+    await waitFor(() => expect(rail.contains(document.activeElement)).toBe(true));
     await user.keyboard('{Escape}');
     await waitFor(() => expect(useShell.getState().taskRailOpen).toBe(false));
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
-  it('exposes the compact task navigation as a modal drawer and isolates the background', async () => {
+  it('exposes the compact browser navigation as a modal drawer and isolates the background', async () => {
     setViewportWidth(390);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
-    const rail = document.querySelector<HTMLElement>('.rail')!;
-    const topbar = document.querySelector<HTMLElement>('.topbar')!;
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    await user.click(screen.getByRole('button', { name: '打开侧边栏' }));
+    const rail = document.querySelector<HTMLElement>('.browser-rail')!;
     const shell = document.querySelector<HTMLElement>('.shell')!;
 
     expect(rail).toHaveAttribute('role', 'dialog');
     expect(rail).toHaveAttribute('aria-modal', 'true');
     await waitFor(() => {
-      expect(topbar.inert).toBe(true);
       expect(shell.inert).toBe(true);
     });
-    expect(topbar).toHaveAttribute('aria-hidden', 'true');
     expect(shell).toHaveAttribute('aria-hidden', 'true');
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(rail).not.toHaveAttribute('role'));
     expect(rail).not.toHaveAttribute('aria-modal');
-    expect(topbar.inert).toBe(false);
     expect(shell.inert).toBe(false);
-    expect(topbar).not.toHaveAttribute('aria-hidden');
     expect(shell).not.toHaveAttribute('aria-hidden');
   });
 
@@ -458,52 +474,48 @@ describe('React workspace shell', () => {
     setViewportWidth(1024);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    act(() => useShell.getState().setTaskRailOpen(true));
     screen.getByRole('heading', { name: '价格调研' }).focus();
 
     act(() => setViewportWidth(390));
 
-    const rail = document.querySelector<HTMLElement>('.rail')!;
-    const topbar = document.querySelector<HTMLElement>('.topbar')!;
+    const rail = document.querySelector<HTMLElement>('.browser-rail')!;
     const shell = document.querySelector<HTMLElement>('.shell')!;
     await waitFor(() => expect(rail).toHaveAttribute('role', 'dialog'));
     expect([...document.querySelectorAll('[role="dialog"][aria-modal="true"]')]).toEqual([rail]);
-    expect(topbar.inert).toBe(true);
     expect(shell.inert).toBe(true);
-    await waitFor(() => expect(screen.getByRole('searchbox', { name: '搜索任务' })).toHaveFocus());
+    await waitFor(() => expect(rail.contains(document.activeElement)).toBe(true));
 
     await user.keyboard('{Escape}');
 
     await waitFor(() => expect(useShell.getState().taskRailOpen).toBe(false));
     expect(rail).not.toHaveAttribute('role');
-    expect(topbar.inert).toBe(false);
     expect(shell.inert).toBe(false);
-    expect(topbar).not.toHaveAttribute('aria-hidden');
     expect(shell).not.toHaveAttribute('aria-hidden');
   });
 
-  it('returns focus to the actual opener when the narrow navigation closes', async () => {
+  it('returns focus to the actual opener when the task history popover closes on Escape', async () => {
     setViewportWidth(600);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    const heading = screen.getByRole('heading', { name: '价格调研' });
-    heading.focus();
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    const historyTrigger = screen.getByRole('button', { name: '任务历史' });
+    historyTrigger.focus();
 
     fireEvent.keyDown(document, { key: 'k', metaKey: true });
 
     await waitFor(() => expect(screen.getByRole('searchbox', { name: '搜索任务' })).toHaveFocus());
     await user.keyboard('{Escape}');
-    await waitFor(() => expect(useShell.getState().taskRailOpen).toBe(false));
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(useShell.getState().historyOpen).toBe(false));
+    await waitFor(() => expect(historyTrigger).toHaveFocus());
   });
 
-  it('returns focus to the visible navigation trigger when body opened the narrow navigation', async () => {
+  it('returns focus to the task history trigger when body opened task history', async () => {
     setViewportWidth(390);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
     const heading = screen.getByRole('heading', { name: '价格调研' });
     heading.focus();
     heading.blur();
@@ -517,8 +529,8 @@ describe('React workspace shell', () => {
 
       await waitFor(() => expect(screen.getByRole('searchbox', { name: '搜索任务' })).toHaveFocus());
       await user.keyboard('{Escape}');
-      await waitFor(() => expect(useShell.getState().taskRailOpen).toBe(false));
-      await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
+      await waitFor(() => expect(useShell.getState().historyOpen).toBe(false));
+      await waitFor(() => expect(document.querySelector('#toggle-task-history')).toHaveFocus());
     } finally {
       if (originalTabIndex === null) document.body.removeAttribute('tabindex');
       else document.body.setAttribute('tabindex', originalTabIndex);
@@ -529,9 +541,9 @@ describe('React workspace shell', () => {
     setViewportWidth(390);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
-    const rail = document.querySelector<HTMLElement>('.rail')!;
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    await user.click(screen.getByRole('button', { name: '打开侧边栏' }));
+    const rail = document.querySelector<HTMLElement>('.browser-rail')!;
     await user.click(within(rail).getByRole('button', { name }));
 
     await waitFor(() => expect(rail).toHaveAttribute('data-open', 'false'));
@@ -542,37 +554,37 @@ describe('React workspace shell', () => {
     setViewportWidth(390);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    await openHistory(user);
     const search = screen.getByRole('searchbox', { name: '搜索任务' });
     await user.type(search, '价格');
 
     fireEvent.keyDown(search, { key: 'Escape', isComposing: true, keyCode: 229 });
 
     expect(search).toHaveValue('价格');
-    expect(document.querySelector('.rail')).toHaveAttribute('data-open', 'true');
+    expect(screen.getByRole('dialog', { name: '任务历史' })).toBeInTheDocument();
   });
 
-  it('closes the narrow task navigation and its keyboard scope before opening settings', async () => {
+  it('closes the narrow navigation drawer and its keyboard scope before opening settings', async () => {
     setViewportWidth(390);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    await user.click(screen.getByRole('button', { name: '打开侧边栏' }));
     await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
     const dialog = await screen.findByRole('dialog', { name: '设置' });
-    expect(document.querySelector('.rail')).toHaveAttribute('data-open', 'false');
+    expect(document.querySelector('.browser-rail')).toHaveAttribute('data-open', 'false');
     const category = within(dialog).getByRole('button', { name: '通用', current: 'page' });
     fireEvent.keyDown(category, { key: 'Tab' });
-    expect(document.querySelector('.rail')).toHaveAttribute('data-open', 'false');
+    expect(document.querySelector('.browser-rail')).toHaveAttribute('data-open', 'false');
   });
 
-  it('returns focus to the visible navigation trigger after closing settings from the compact drawer', async () => {
-    setViewportWidth(390);
+  it.each([390, 600])('returns focus to the visible navigation trigger after closing settings from the %ipx drawer', async width => {
+    setViewportWidth(width);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    await user.click(screen.getByRole('button', { name: '打开侧边栏' }));
     await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
     await screen.findByRole('dialog', { name: '设置' });
     await user.click(document.querySelector<HTMLButtonElement>('#close-settings')!);
@@ -580,11 +592,11 @@ describe('React workspace shell', () => {
     await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
   });
 
-  it('keeps focus on the visible settings opener in the compact icon rail', async () => {
-    setViewportWidth(600);
+  it('keeps focus on the visible settings opener on desktop', async () => {
+    setViewportWidth(1024);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
     const opener = document.querySelector<HTMLButtonElement>('#open-settings')!;
     await user.click(opener);
     await screen.findByRole('dialog', { name: '设置' });
@@ -593,25 +605,25 @@ describe('React workspace shell', () => {
     await waitFor(() => expect(opener).toHaveFocus());
   });
 
-  it('lets a narrow navigation filter consume Escape without closing the navigation', async () => {
+  it('lets the task history filter consume Escape without closing the history popover', async () => {
     setViewportWidth(390);
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    await user.click(screen.getByRole('button', { name: '打开任务导航' }));
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    await openHistory(user);
     const trigger = screen.getByRole('combobox', { name: '筛选任务状态' });
     await user.click(trigger);
     expect(await screen.findByRole('listbox')).toBeInTheDocument();
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
-    expect(document.querySelector('.rail')).toHaveAttribute('data-open', 'true');
+    expect(screen.getByRole('dialog', { name: '任务历史' })).toBeInTheDocument();
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
   it('restores focus to the settings opener after closing a controlled dialog', async () => {
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
     const opener = document.querySelector<HTMLButtonElement>('#open-settings')!;
     await user.click(opener);
     await screen.findByRole('dialog', { name: '设置' });
@@ -625,14 +637,14 @@ describe('React workspace shell', () => {
     mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [structuredClone(waitingTask), archived] });
     const user = userEvent.setup();
     renderApp();
-    await screen.findAllByText('价格调研');
-    const sidebar = screen.getByRole('complementary', { name: '任务空间导航' });
-    expect(sidebar.querySelector('[data-task-id="' + ids.task2 + '"]')).not.toBeInTheDocument();
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    const popover = await openHistory(user);
+    expect(popover.querySelector('[data-task-id="' + ids.task2 + '"]')).not.toBeInTheDocument();
 
-    await chooseSelect(user, screen.getByRole('combobox', { name: '筛选任务状态' }), '已归档');
-    await waitFor(() => expect(sidebar.querySelector('[data-task-id="' + ids.task2 + '"]')).toBeInTheDocument());
-    expect(sidebar.querySelector('[data-task-id="' + ids.task + '"]')).not.toBeInTheDocument();
-    expect(sidebar.querySelector('[data-task-id="' + ids.task2 + '"]')).toHaveTextContent('已归档');
+    await chooseSelect(user, within(popover).getByRole('combobox', { name: '筛选任务状态' }), '已归档');
+    await waitFor(() => expect(popover.querySelector('[data-task-id="' + ids.task2 + '"]')).toBeInTheDocument());
+    expect(popover.querySelector('[data-task-id="' + ids.task + '"]')).not.toBeInTheDocument();
+    expect(popover.querySelector('[data-task-id="' + ids.task2 + '"]')).toHaveTextContent('已归档');
   });
 
   it('opens settings and saves the task-local model without touching the default', async () => {
@@ -837,8 +849,9 @@ describe('React workspace shell', () => {
     const user = userEvent.setup();
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
 
+    await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
     await user.click(screen.getByRole('button', { name: '管理任务' }));
     await waitFor(() => expect(document.querySelector('#task-dialog')).toBeInTheDocument());
@@ -862,7 +875,8 @@ describe('React workspace shell', () => {
     const user = userEvent.setup();
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
     await user.click(screen.getByRole('button', { name: '管理任务' }));
     await waitFor(() => expect(document.querySelector('#task-dialog')).toBeInTheDocument());
@@ -898,8 +912,9 @@ describe('React workspace shell', () => {
     mockApi.respondToTaskRequest.mockImplementation(async () => { answered = true; snapshot.tasks[0]!.pending = []; });
     localStorage.setItem('goallead-local-execution-v1', 'accepted');
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
 
+    await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
     await user.click(screen.getByRole('button', { name: '待处理 (1)' }));
     const pending = await waitFor(() => {
@@ -943,8 +958,9 @@ describe('React workspace shell', () => {
     mockApi.respondToTaskPlan.mockImplementation(async () => { answered = true; snapshot.tasks[0]!.pending = []; });
     localStorage.setItem('goallead-local-execution-v1', 'accepted');
     renderApp();
-    await screen.findAllByText('价格调研');
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
 
+    await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
     await user.click(screen.getByRole('button', { name: '待处理 (1)' }));
     const pending = await waitFor(() => {

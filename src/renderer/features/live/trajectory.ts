@@ -63,6 +63,8 @@ export interface RegisteredScreenshot {
   eventId: number;
   path: string;
   at: string;
+  browserId?: string;
+  tabId?: number;
 }
 
 export const browserActionLabels: Record<BrowserActionInfo['name'], string> = {
@@ -245,30 +247,39 @@ export function extractTrajectory(
 
 /**
  * Returns the latest registered static screenshot metadata from task events.
+ * When `target` is specified, only screenshots explicitly attributed to that browser tab match.
  */
 export function latestRegisteredScreenshot(
   events: readonly AgentStoredEvent[],
   sessionIds?: ReadonlySet<string>,
+  target?: BrowserTarget | null,
 ): RegisteredScreenshot | null {
   const sorted = [...events].sort((a, b) => a.id - b.id);
   const pickFrom = (list: readonly AgentStoredEvent[]): RegisteredScreenshot | null => {
     let latest: RegisteredScreenshot | null = null;
     for (const event of list) {
       if (event.browserAction?.screenshot) {
-        latest = {
-          sessionId: event.agentId,
-          eventId: event.id,
-          path: event.browserAction.screenshot,
-          at: event.at,
-        };
+        const { browserId, tabId } = event.browserAction;
+        if (!target || (browserId === target.browserId && tabId === target.tabId)) {
+          latest = {
+            sessionId: event.agentId,
+            eventId: event.id,
+            path: event.browserAction.screenshot,
+            at: event.at,
+            ...(browserId ? { browserId } : {}),
+            ...(tabId !== undefined ? { tabId } : {}),
+          };
+        }
       }
-      for (const path of event.browser?.screenshots ?? []) {
-        latest = {
-          sessionId: event.agentId,
-          eventId: event.id,
-          path,
-          at: event.at,
-        };
+      if (!target) {
+        for (const path of event.browser?.screenshots ?? []) {
+          latest = {
+            sessionId: event.agentId,
+            eventId: event.id,
+            path,
+            at: event.at,
+          };
+        }
       }
     }
     return latest;

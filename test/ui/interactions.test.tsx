@@ -33,6 +33,9 @@ describe('migrated renderer interactions', () => {
       settingsPage: 'general',
       newTaskOpen: false,
       taskRailOpen: false,
+      railCollapsed: false,
+      historyOpen: false,
+      selectedTarget: null,
       drafts: {},
       draftRevisions: {},
       sendTransactions: {},
@@ -47,10 +50,18 @@ describe('migrated renderer interactions', () => {
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     mockApi.getTaskSubmission.mockResolvedValue('applied');
     mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [] });
+    mockApi.getBrowserBridgeInfo.mockResolvedValue({
+      running: true,
+      port: 37219,
+      error: null,
+      pairingToken: 'pair-token-1',
+      extensionPath: '/ext/chromium',
+    });
     mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
     mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
     mockApi.onLiveView.mockReturnValue(() => {});
     mockApi.focusBrowserTab.mockResolvedValue(undefined);
+    mockApi.openBrowserTab.mockResolvedValue({ tabId: 99 });
     mockApi.getUsage.mockResolvedValue({
       entries: 0,
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
@@ -302,6 +313,7 @@ describe('migrated renderer interactions', () => {
     mockApi.getTask.mockResolvedValue({ task, messages: [], events: [], runs: [] });
     renderApp();
     await screen.findAllByText('价格调研');
+    await user.click(screen.getByRole('button', { name: '任务历史' }));
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + workspace.tasks[1]!.id + '"]')!);
     await user.click(screen.getByRole('button', { name: '管理任务' }));
     expect(await screen.findByRole('dialog', { name: task.title })).toBeInTheDocument();
@@ -322,6 +334,7 @@ describe('migrated renderer interactions', () => {
     mockApi.getTask.mockResolvedValue({ task, messages: [], events: [], runs: [] });
     renderApp();
     await screen.findAllByText('价格调研');
+    await user.click(screen.getByRole('button', { name: '任务历史' }));
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + task.id + '"]')!);
     await user.click(screen.getByRole('button', { name: '管理任务' }));
     await user.click(await screen.findByRole('button', { name: '调整并继续' }));

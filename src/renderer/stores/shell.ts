@@ -4,6 +4,13 @@ import { z } from 'zod';
 export type Page = 'taskspace' | 'usage';
 export type SettingsPage = 'general' | 'appearance' | 'providers';
 export type TaskPane = 'overview' | 'conversation' | 'evidence';
+export type SelectedBrowserTarget = {
+  browserId: string;
+  tabId: number;
+  browserName?: string;
+  title?: string;
+  url?: string;
+};
 export type SendTransaction = {
   kind: 'message' | 'intervention';
   requestId: string;
@@ -28,6 +35,9 @@ type ShellState = {
   settingsPage: SettingsPage;
   newTaskOpen: boolean;
   taskRailOpen: boolean;
+  railCollapsed: boolean;
+  historyOpen: boolean;
+  selectedTarget: SelectedBrowserTarget | null;
   drafts: Record<string, string>;
   draftRevisions: Record<string, number>;
   sendTransactions: Record<string, SendTransaction>;
@@ -43,6 +53,9 @@ type ShellState = {
   setSettingsOpen: (open: boolean) => void;
   setNewTaskOpen: (open: boolean) => void;
   setTaskRailOpen: (open: boolean) => void;
+  setRailCollapsed: (collapsed: boolean) => void;
+  setHistoryOpen: (open: boolean) => void;
+  setSelectedTarget: (target: SelectedBrowserTarget | null) => void;
   reconcileTaskSpace: (id: string | null) => void;
   setDraft: (key: string, text: string) => void;
   clearDraftIfUnchanged: (key: string, text: string, revision: number) => void;
@@ -148,6 +161,9 @@ export const useShell = create<ShellState>((set, get) => ({
   settingsPage: 'general',
   newTaskOpen: false,
   taskRailOpen: false,
+  railCollapsed: false,
+  historyOpen: false,
+  selectedTarget: null,
   drafts: restoredDrafts,
   draftRevisions: {},
   sendTransactions: restoredSendTransactions,
@@ -155,17 +171,20 @@ export const useShell = create<ShellState>((set, get) => ({
   answers: {},
   toast: '',
   toastSequence: 0,
-  setPage: page => set({ page, taskRailOpen: false }),
+  setPage: page => set({ page, taskRailOpen: false, historyOpen: false }),
   openTask: (taskId, taskOrigin = null, taskPane = 'overview') => set({ taskId, taskOrigin, taskPane }),
   enterTaskSpace: taskSpaceId => {
     try { localStorage.setItem(LAST_TASK_KEY, taskSpaceId); } catch { /* Storage is optional. */ }
-    set({ page: 'taskspace', taskSpaceId, taskId: null, taskOrigin: null, taskRailOpen: false });
+    set({ page: 'taskspace', taskSpaceId, taskId: null, taskOrigin: null, taskRailOpen: false, historyOpen: false });
   },
   closeTask: () => set({ taskId: null, taskOrigin: null }),
   openSettings: settingsPage => set({ settingsOpen: true, settingsPage }),
   setSettingsOpen: settingsOpen => set({ settingsOpen }),
   setNewTaskOpen: newTaskOpen => set({ newTaskOpen }),
   setTaskRailOpen: taskRailOpen => set({ taskRailOpen }),
+  setRailCollapsed: railCollapsed => set({ railCollapsed }),
+  setHistoryOpen: historyOpen => set({ historyOpen }),
+  setSelectedTarget: selectedTarget => set({ selectedTarget }),
   reconcileTaskSpace: taskSpaceId => {
     try {
       if (taskSpaceId) localStorage.setItem(LAST_TASK_KEY, taskSpaceId);

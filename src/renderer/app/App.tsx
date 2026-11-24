@@ -2,8 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { api } from '../lib/api.ts';
 import { readLastTaskId, useShell } from '../stores/shell.ts';
-import { AppRail } from './AppRail.tsx';
-import { AppTopbar } from './AppTopbar.tsx';
+import { BrowserTreeRail } from '../features/live/BrowserTreeRail.tsx';
 import { Toast } from './Toast.tsx';
 import { VisualWorkspacePage } from '../pages/VisualWorkspacePage.tsx';
 import { UsagePage } from '../pages/UsagePage.tsx';
@@ -16,7 +15,7 @@ export function App() {
   const page = useShell(state => state.page);
   const taskSpaceId = useShell(state => state.taskSpaceId);
   const reconcileTaskSpace = useShell(state => state.reconcileTaskSpace);
-  const setTaskRailOpen = useShell(state => state.setTaskRailOpen);
+  const setHistoryOpen = useShell(state => state.setHistoryOpen);
   const openSettings = useShell(state => state.openSettings);
   const workspace = useQuery({
     queryKey: ['workspace'],
@@ -54,27 +53,36 @@ export function App() {
         openSettings('general');
       } else if (event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setTaskRailOpen(true);
+        setHistoryOpen(true);
         requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#task-search')?.focus());
       }
     };
     document.addEventListener('keydown', handleShortcut);
     return () => document.removeEventListener('keydown', handleShortcut);
-  }, [openSettings, setTaskRailOpen]);
+  }, [openSettings, setHistoryOpen]);
 
   return (
     <>
-      <AppTopbar workspace={effectiveWorkspace} />
-      <AppRail workspace={effectiveWorkspace} loading={workspace.isPending} error={workspace.error} />
+      <BrowserTreeRail />
       <div className="shell">
         <div id="app-error" className="app-error" role="alert" hidden={!workspace.error}>
           <span>{workspace.error?.message}{effectiveWorkspace && lastWorkspaceRead ? `。显示上次成功读取（${formatTime(lastWorkspaceRead)}）的状态。` : '。'}</span>
           <button type="button" onClick={() => void workspace.refetch()}>重新读取</button>
         </div>
         <main id="main" tabIndex={-1}>
-          {workspace.isPending ? <p className="page-loading muted">正在读取工作区…</p> : null}
-          {effectiveWorkspace && page === 'taskspace' ? <VisualWorkspacePage workspace={effectiveWorkspace} /> : null}
-          {page === 'usage' && effectiveWorkspace ? <UsagePage workspace={effectiveWorkspace} /> : null}
+          {page === 'taskspace' ? (
+            <VisualWorkspacePage
+              workspace={effectiveWorkspace}
+              loading={workspace.isPending}
+              error={workspace.error}
+            />
+          ) : null}
+          {page === 'usage' ? (
+            <UsagePage
+              workspace={effectiveWorkspace}
+              loading={workspace.isPending}
+            />
+          ) : null}
         </main>
       </div>
       <NewTaskDialog workspace={effectiveWorkspace} agentState={agent.data} agentLoading={agent.isPending} />

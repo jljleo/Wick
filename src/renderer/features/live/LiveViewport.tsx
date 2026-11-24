@@ -68,8 +68,9 @@ function samePointList(a: readonly TrajectoryPoint[], b: readonly TrajectoryPoin
  */
 export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
   const notify = useShell(state => state.notify);
+  const selectedTarget = useShell(state => state.selectedTarget);
   const [liveState, setLiveState] = useState<LiveSubscriptionState>(() => emptyLiveState(task.id));
-  const [staticImage, setStaticImage] = useState<string | null>(null);
+  const [staticImage, setStaticImage] = useState<{ key: string; src: string } | null>(null);
   const [shotLoading, setShotLoading] = useState(false);
   const [shotError, setShotError] = useState('');
   const [focusing, setFocusing] = useState(false);
@@ -87,11 +88,19 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
     () => new Set(task.participants.map(participant => participant.sessionId)),
     [task.participants],
   );
-  const latestShot = useMemo(
-    () => latestRegisteredScreenshot(events, participantIds),
-    [events, participantIds],
+  const screenshotTarget = useMemo(
+    () => (selectedTarget ? { browserId: selectedTarget.browserId, tabId: selectedTarget.tabId } : null),
+    [selectedTarget?.browserId, selectedTarget?.tabId],
   );
-  const shotKey = latestShot ? `${task.id}:${latestShot.sessionId}:${latestShot.eventId}:${latestShot.path}` : task.id;
+  const latestShot = useMemo(
+    () => latestRegisteredScreenshot(events, participantIds, screenshotTarget),
+    [events, participantIds, screenshotTarget],
+  );
+  const targetScopeKey = screenshotTarget ? `${screenshotTarget.browserId}:${screenshotTarget.tabId}` : 'task';
+  const shotKey = latestShot
+    ? `${task.id}:${targetScopeKey}:${latestShot.sessionId}:${latestShot.eventId}:${latestShot.path}`
+    : `${task.id}:${targetScopeKey}:none`;
+  const activeStaticImage = staticImage && staticImage.key === shotKey ? staticImage.src : null;
 
   // Reset per-task local UI state cleanly on task or registered shot switches.
   useEffect(() => {
@@ -193,8 +202,17 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
   }, []);
 
   const scopedLive = liveState.taskId === task.id ? liveState : emptyLiveState(task.id);
-  const liveFrame = scopedLive.frame;
-  const activeTarget = scopedLive.target ?? latestActionTarget(events);
+  const selectedDiffersFromLive = Boolean(
+    selectedTarget
+    && scopedLive.status !== 'live'
+    && (!scopedLive.target
+      || scopedLive.target.browserId !== selectedTarget.browserId
+      || scopedLive.target.tabId !== selectedTarget.tabId),
+  );
+  const liveFrame = selectedDiffersFromLive ? null : scopedLive.frame;
+  const activeTarget = selectedDiffersFromLive && selectedTarget
+    ? { browserId: selectedTarget.browserId, tabId: selectedTarget.tabId }
+    : (scopedLive.target ?? (selectedTarget ? { browserId: selectedTarget.browserId, tabId: selectedTarget.tabId } : null) ?? latestActionTarget(events));
 
   const matched = useMemo(() => {
     if (!activeTarget || !browserTree?.browsers.length) return null;
@@ -256,7 +274,7 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
     else if (scopedLive.status === 'frozen') statusInfo = { tone: 'frozen', label: '画面已定格' };
     else if (matched?.tab && matched.tab.active === false) statusInfo = { tone: 'paused', label: '画面暂停' };
     else statusInfo = { tone: 'live', label: '实时' };
-  } else if (staticImage) {
+  } else if (activeStaticImage) {
     statusInfo = { tone: 'static', label: '静态截图' };
   } else if (scopedLive.status === 'live') {
     statusInfo = { tone: 'live', label: '等待首帧' };
@@ -265,11 +283,18 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
   }
 
   const addressLabel = (() => {
-    const browserPrefix = matched?.browser?.browserName ? `${matched.browser.browserName} · ` : '';
+    const browserPrefix = matched?.browser?.browserName
+      ? `${matched.browser.browserName} · `
+      : selectedDiffersFromLive && selectedTarget?.browserName
+        ? `${selectedTarget.browserName} · `
+        : '';
     if (matched?.tab?.url) return `${browserPrefix}${matched.tab.url}`;
     if (matched?.tab?.title) return `${browserPrefix}${matched.tab.title}`;
+    if (selectedDiffersFromLive && (selectedTarget?.url || selectedTarget?.title)) {
+      return `${browserPrefix}${selectedTarget.url || selectedTarget.title}`;
+    }
     if (activeTarget) return `${browserPrefix}标签页 #${activeTarget.tabId}`;
-    if (staticImage) return '已登记静态截图';
+    if (activeStaticImage) return '已登记静态截图';
     return '等待连接浏览器标签页';
   })();
 
@@ -320,6 +345,7 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
   async function loadStaticScreenshot() {
     if (!latestShot || shotLoading) return;
     const revision = ++shotRevisionRef.current;
+    const targetShotKey = shotKey;
     setShotLoading(true);
     setShotError('');
     try {
@@ -331,7 +357,7 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
       });
       // Reject anything outside the privileged PNG data URL contract.
       if (!source.startsWith('data:image/png;base64,')) throw new Error('截图格式不受支持');
-      if (revision === shotRevisionRef.current) setStaticImage(source);
+      if (revision === shotRevisionRef.current) setStaticImage({ key: targetShotKey, src: source });
     } catch (cause) {
       if (revision === shotRevisionRef.current) {
         setShotError(cause instanceof Error ? cause.message : '截图读取失败');
@@ -458,9 +484,9 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
               </div>
             ) : null}
           </>
-        ) : staticImage ? (
+        ) : activeStaticImage ? (
           <div className="live-viewport__evidence">
-            <img className="live-viewport__image" src={staticImage} alt="实际浏览器静态截图" />
+            <img className="live-viewport__image" src={activeStaticImage} alt="实际浏览器静态截图" />
             <span className="live-viewport__evidence-caption">
               已登记静态截图 · 非实时画面 · {formatTime(latestShot?.at)}
             </span>
