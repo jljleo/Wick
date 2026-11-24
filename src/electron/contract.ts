@@ -4,9 +4,13 @@ import type {
   BrowserBridgeInfo, BrowserTreeSnapshot, FocusBrowserTabInput, OpenBrowserTabInput,
 } from '../browser-bridge-contract.ts';
 import type {
+  LiveViewEvent, LiveViewFrame, LiveViewStatus, LiveViewSubscriptionResult,
+} from '../live-view.ts';
+import type {
   TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
 } from '../workspace-contract.ts';
 
+export type { LiveViewEvent, LiveViewFrame, LiveViewStatus, LiveViewSubscriptionResult };
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledrejection';
 
@@ -42,4 +46,7 @@ export interface GoalLeadApi {
   getBrowserBridgeInfo(): Promise<BrowserBridgeInfo>;
   focusBrowserTab(input: FocusBrowserTabInput): Promise<void>;
   openBrowserTab(input: OpenBrowserTabInput): Promise<{ tabId: number }>;
+  subscribeLiveView(input: { taskId: string }): Promise<LiveViewSubscriptionResult>;
+  unsubscribeLiveView(input: { taskId: string }): Promise<void>;
+  onLiveView(listener: (event: LiveViewEvent) => void): () => void;
 }

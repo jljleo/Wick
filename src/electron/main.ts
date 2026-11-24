@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, shell, utilityProcess } from 'electron';
-import type { IpcMainInvokeEvent } from 'electron';
+import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, isAbsolute, resolve, sep } from 'node:path';
@@ -11,12 +11,13 @@ import { PiHost } from '../pi-host.ts';
 import type { BridgeResult } from './contract.ts';
 import { createStructuredLogger } from '../logging.ts';
 import type { StructuredLogger } from '../logging.ts';
-import { registerIpcActions } from './ipc-actions.ts';
-import { IPC_CHANNELS, type IpcMethod } from './ipc-channels.ts';
+import { registerIpcActions, type IpcCallContext } from './ipc-actions.ts';
+import { IPC_CHANNELS, IPC_EVENTS, type IpcMethod } from './ipc-channels.ts';
 import { contentSecurityPolicy } from './csp.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../browser-bridge-contract.ts';
 import { BrowserBridgeServer } from '../browser-bridge.ts';
 import { BrowserPeerSession } from '../browser-peer.ts';
+import { LiveViewHub, type LiveViewSink } from '../live-view.ts';
 
 const scheme = 'goallead';
 protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, secure: true } }]);
@@ -24,6 +25,7 @@ protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, se
 const handlers = new Set<string>();
 let window: BrowserWindow | null = null;
 let lead: Workbench | null = null;
+let liveView: LiveViewHub | null = null;
 let store: Store | null = null;
 let agentRuntime: PiHost | null = null;
 let browserBridge: BrowserBridgeServer | null = null;
@@ -56,7 +58,24 @@ function parseBridgePort(raw: string | undefined): number {
   return parsed;
 }
 
-function register<T>(method: IpcMethod, schema: z.ZodType<T>, operation: (input: T) => unknown | Promise<unknown>) {
+function webContentsSink(sender: WebContents): LiveViewSink {
+  return {
+    id: sender.id,
+    isDestroyed: () => sender.isDestroyed(),
+    send: payload => {
+      if (!sender.isDestroyed()) sender.send(IPC_EVENTS.liveView, payload);
+    },
+    onceDestroyed: listener => {
+      sender.once('destroyed', listener);
+    },
+  };
+}
+
+function register<T>(
+  method: IpcMethod,
+  schema: z.ZodType<T>,
+  operation: (input: T, context: IpcCallContext) => unknown | Promise<unknown>,
+) {
   const channel = IPC_CHANNELS[method];
   ipcMain.handle(channel, async (event, raw): Promise<BridgeResult<unknown>> => {
     const requestId = randomUUID();
@@ -66,7 +85,7 @@ function register<T>(method: IpcMethod, schema: z.ZodType<T>, operation: (input:
     try {
       trusted(event);
       if (!ready) throw new UserError(closed ? 'GoalLead 正在退出。' : 'GoalLead 正在恢复，请稍候。', 503);
-      const value = await operation(schema.parse(raw));
+      const value = await operation(schema.parse(raw), { sink: () => webContentsSink(event.sender) });
       log?.('ipc.end', { channel, requestId, durationMs: Date.now() - startedAt, ok: true });
       return { ok: true, value };
     } catch (error) {
@@ -87,9 +106,10 @@ function register<T>(method: IpcMethod, schema: z.ZodType<T>, operation: (input:
 }
 
 async function registerHandlers() {
-  if (!lead || !agentRuntime || !store || !browserBridge) throw new Error('应用服务尚未创建。');
+  if (!lead || !liveView || !agentRuntime || !store || !browserBridge) throw new Error('应用服务尚未创建。');
   registerIpcActions(register, {
     lead,
+    liveView,
     store,
     agentRuntime,
     browserBridge,
@@ -211,6 +231,7 @@ async function start() {
       return new BrowserPeerSession(browserBridge, directory);
     },
   });
+  liveView = new LiveViewHub(lead);
   await lead.recover();
   logger.info('workspace.recovered');
   const resourceRoot = app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath
@@ -245,6 +266,7 @@ async function start() {
       logger?.info('app.shutdown.start');
       ready = false;
       await lead?.shutdown();
+      liveView?.close();
       await agentRuntime?.shutdown();
       await browserBridge?.close();
       for (const channel of handlers) ipcMain.removeHandler(channel);

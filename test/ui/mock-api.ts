@@ -33,6 +33,9 @@ export const mockApi = {
   getBrowserBridgeInfo: vi.fn(),
   focusBrowserTab: vi.fn(),
   openBrowserTab: vi.fn(),
+  subscribeLiveView: vi.fn(),
+  unsubscribeLiveView: vi.fn(),
+  onLiveView: vi.fn(() => () => {}),
 } satisfies GoalLeadApi;
 
 window.goallead = mockApi;

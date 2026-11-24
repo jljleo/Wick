@@ -50,14 +50,20 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     names: [] as string[],
     paths: {} as Record<string, string>,
     refreshes: [] as unknown[],
+    pushed: [] as Array<{ channel: string; payload: unknown }>,
     opens: [] as Array<{ agentId: string; model: string; thinkingLevel: string; sessionFile: string | null; cwd: string }>,
   };
 
   class MockWindow extends EventEmitter {
     destroyed = false;
     webContents = Object.assign(new EventEmitter(), {
+      id: 1,
       mainFrame: { url: 'goallead://app/index.html' },
       setWindowOpenHandler() {},
+      isDestroyed: () => this.destroyed,
+      send: (channel: string, payload: unknown) => {
+        harness.pushed.push({ channel, payload });
+      },
     });
     constructor() {
       super();
@@ -623,6 +629,18 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await rejected('browser:focus-tab', { browserId: 'chrome-1', tabId: -1 }, 'INVALID_INPUT');
     const untrustedTree = await call('browser:tree', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
     assert.equal(untrustedTree.error?.code, 'GOALLEAD_403');
+    assert.deepEqual(await value('browser:live-subscribe', { taskId: task.id }), { status: 'idle' });
+    await value('browser:live-unsubscribe', { taskId: task.id });
+    await rejected('browser:live-subscribe', { taskId: 'not-a-uuid' }, 'INVALID_INPUT');
+    await rejected('browser:live-subscribe', { taskId: task.id, extra: true }, 'INVALID_INPUT');
+    await rejected('browser:live-subscribe', { taskId: randomUUID() }, 'GOALLEAD_404');
+    await rejected('browser:live-unsubscribe', { taskId: task.id, extra: true }, 'INVALID_INPUT');
+    const untrustedLive = await call('browser:live-subscribe', { taskId: task.id }, {
+      sender: window.webContents, senderFrame: { url: 'https://evil.example/' },
+    });
+    assert.equal(untrustedLive.error?.code, 'GOALLEAD_403');
+    assert.deepEqual(await value('browser:live-subscribe', { taskId: task.id }), { status: 'idle' });
+    window.webContents.emit('destroyed');
     completedMainAssertions = true;
   } catch (error) {
     console.error('IPC primary failure', error, harness.errors);
@@ -674,9 +692,13 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     windows: [] as Array<{ webContents: EventEmitter & { mainFrame: { url: string } } }>,
   };
   class MockWindow extends EventEmitter {
+    destroyed = false;
     webContents = Object.assign(new EventEmitter(), {
+      id: 1,
       mainFrame: { url: 'goallead://app/index.html' },
       setWindowOpenHandler() {},
+      isDestroyed: () => this.destroyed,
+      send() {},
     });
     constructor() { super(); harness.windows.push(this); }
     async loadURL() { harness.ready = true; }

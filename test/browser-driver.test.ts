@@ -104,12 +104,14 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
     await assert.rejects(driver.click(button), { code: 'STALE_REF' });
     const frames: Parameters<Parameters<BrowserDriver['startScreencast']>[0]>[0][] = [];
     const acknowledgements: number[] = [];
+    const ackTimes: number[] = [];
     let acknowledge!: () => void;
     const ack = new Promise<void>(resolveAck => { acknowledge = resolveAck; });
     const forwarded = bridge.sendCdpCommand.bind(bridge);
     bridge.sendCdpCommand = async (browserId, tabId, method, params, sessionId) => {
       if (method === 'Page.screencastFrameAck') {
         acknowledgements.push((params as { sessionId: number }).sessionId);
+        ackTimes.push(Date.now());
         acknowledge();
       }
       return forwarded(browserId, tabId, method, params, sessionId);
@@ -122,6 +124,36 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
       }).catch(error => { clearTimeout(timeout); rejectFrame(error); });
     });
     await firstFrame;
+    const readFrameRgb = (data: string) => page.evaluate(async b64 => {
+      const img = new Image();
+      img.src = `data:image/jpeg;base64,${b64}`;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('2d context unavailable');
+      ctx.drawImage(img, 0, 0);
+      const pixel = ctx.getImageData(Math.max(0, img.width - 40), Math.max(0, img.height - 40), 1, 1).data;
+      return [pixel[0] ?? 0, pixel[1] ?? 0, pixel[2] ?? 0] as const;
+    }, data);
+    const waitFrameColor = async (predicate: (rgb: readonly [number, number, number]) => boolean, message: string) => {
+      let lastRgb: readonly [number, number, number] = [0, 0, 0];
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const latest = frames.at(-1);
+        if (latest) {
+          lastRgb = await readFrameRgb(latest.data);
+          if (predicate(lastRgb)) return lastRgb;
+        }
+        await new Promise(done => setTimeout(done, 25));
+      }
+      assert.fail(`${message} (最后像素=${JSON.stringify(lastRgb)}, 总帧数=${frames.length})`);
+    };
+    await new Promise(done => setTimeout(done, 20));
+    await page.evaluate(() => {
+      document.body.style.background = '#ff0000';
+      document.querySelector('#result')!.textContent = 'single-update';
+    });
     await ack;
     assert.ok(acknowledgements.length > 0);
     assert.equal(acknowledgements[0], frames[0]!.sessionId);
@@ -135,11 +167,38 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
     assert.ok(frames[0]!.width > 1200 && frames[0]!.width <= 1280, `实际 JPEG 宽度应在 (1200, 1280] 之间: ${frames[0]!.width}`);
     assert.ok(frames[0]!.width < frames[0]!.viewport.width);
     assert.equal(frames[0]!.height, Math.round(1280 * frames[0]!.viewport.height / frames[0]!.viewport.width));
+    await waitFrameColor(([r, g, b]) => r > 200 && g < 50 && b < 50, '初始帧后单次重绘应更新到红色画面');
+
+    const pulseAckStart = ackTimes.length;
+    const pulseTimer = setInterval(() => {
+      void page.locator('#result').evaluate(element => {
+        element.textContent = element.textContent === 'a' ? 'b' : 'a';
+      }).catch(() => {});
+    }, 30);
+    try {
+      for (let attempt = 0; attempt < 200 && ackTimes.length < pulseAckStart + 2; attempt++) {
+        await new Promise(done => setTimeout(done, 20));
+      }
+    } finally {
+      clearInterval(pulseTimer);
+    }
+    assert.ok(ackTimes.length >= pulseAckStart + 2, '活跃动画期间应收到连续延迟 ack');
+    assert.ok(ackTimes[1]! - ackTimes[0]! >= 100, `源头 ack 间隔应受背压节流 (>=100ms): ${ackTimes[1]! - ackTimes[0]!}`);
+    assert.ok(ackTimes[pulseAckStart + 1]! - ackTimes[pulseAckStart]! >= 100,
+      `活跃动画连续 ack 间隔应受背压节流 (>=100ms): ${ackTimes[pulseAckStart + 1]! - ackTimes[pulseAckStart]!}`);
+    await new Promise(done => setTimeout(done, 15));
+    await page.evaluate(() => {
+      document.body.style.background = '#0000ff';
+      document.querySelector('#result')!.textContent = 'final-blue';
+    });
+    await waitFrameColor(([r, g, b]) => b > 200 && r < 50 && g < 50, '脉冲后单次终态重绘应收敛到蓝色画面');
     await driver.stopScreencast();
     const stoppedFrameCount = frames.length;
+    const ackCountAtStop = acknowledgements.length;
     await page.locator('#result').evaluate(element => { element.textContent = 'stopped'; });
-    await new Promise(done => setTimeout(done, 150));
+    await new Promise(done => setTimeout(done, 160));
     assert.equal(frames.length, stoppedFrameCount, '最后一个订阅退出后应停止 screencast');
+    assert.equal(acknowledgements.length, ackCountAtStop, 'stopScreencast 后不得发送延迟中的 ack');
     await driver.startScreencast(frame => frames.push(frame));
     await driver.close();
     const closedFrameCount = frames.length;

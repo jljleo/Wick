@@ -98,6 +98,8 @@ export function classifyBrowserError(
 export interface BrowserPeer {
   execute(action: BrowserAction): Promise<BrowserResultData>;
   close(): Promise<void>;
+  currentTarget?(): { browserId: string; tabId: number } | undefined;
+  onFrame?(listener: (frame: BrowserPeerFrame) => void): () => void;
 }
 
 export interface BrowserPeerFrame extends BrowserScreencastFrame {

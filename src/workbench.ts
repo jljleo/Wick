@@ -60,6 +60,8 @@ export class Workbench {
   #active = new Map<string, Request>();
   #waiting = new Map<string, Waiting>();
   #taskMutations = new Set<string>();
+  #browserPeers = new Map<string, BrowserPeer>();
+  #browserPeerListeners = new Set<(event: { taskId: string; peer: BrowserPeer | null; deleted?: boolean }) => void>();
   #shuttingDown = false;
 
   constructor(input: {
@@ -119,6 +121,31 @@ export class Workbench {
 
   getTask(taskId: string) {
     return taskDetail(this.#store, taskId);
+  }
+
+  assertTask(taskId: string) {
+    this.#store.workspace.task(taskId);
+  }
+
+  activeBrowserPeer(taskId: string): BrowserPeer | undefined {
+    return this.#browserPeers.get(taskId);
+  }
+
+  onBrowserPeerChange(
+    listener: (event: { taskId: string; peer: BrowserPeer | null; deleted?: boolean }) => void,
+  ): () => void {
+    this.#browserPeerListeners.add(listener);
+    return () => { this.#browserPeerListeners.delete(listener); };
+  }
+
+  #emitBrowserPeer(event: { taskId: string; peer: BrowserPeer | null; deleted?: boolean }) {
+    for (const listener of [...this.#browserPeerListeners]) {
+      try {
+        listener(event);
+      } catch {
+        /* Keep browser peer lifecycle decoupled from view subscribers. */
+      }
+    }
   }
 
   events(taskId: string, after = 0) {
@@ -274,6 +301,8 @@ export class Workbench {
     try {
       await this.#stopTask(taskId, true);
       this.#store.workspace.deleteTask(taskId);
+      this.#browserPeers.delete(taskId);
+      this.#emitBrowserPeer({ taskId, peer: null, deleted: true });
     } finally {
       release();
     }
@@ -479,10 +508,24 @@ export class Workbench {
     const signal = AbortSignal.any([controller.signal, timeout.signal]);
     let browser: BrowserPeer | undefined;
     let browserClosing: Promise<void> | undefined;
-    const closeBrowser = () => browser ? browserClosing ??= browser.close() : Promise.resolve();
+    const closeBrowser = () => {
+      if (!browser) return Promise.resolve();
+      const closingPeer = browser;
+      return browserClosing ??= (async () => {
+        if (this.#browserPeers.get(member.taskId) === closingPeer) {
+          this.#browserPeers.delete(member.taskId);
+          this.#emitBrowserPeer({ taskId: member.taskId, peer: null });
+        }
+        await closingPeer.close();
+      })();
+    };
     const getBrowser = () => {
       if (!this.#browser) throw new UserError('浏览器驱动不可用。', 503);
-      return browser ??= this.#browser(this.#workingDirectory(input.sessionId));
+      if (browser) return browser;
+      browser = this.#browser(this.#workingDirectory(input.sessionId));
+      this.#browserPeers.set(member.taskId, browser);
+      this.#emitBrowserPeer({ taskId: member.taskId, peer: browser });
+      return browser;
     };
     const abortWaiting = () => {
       this.#rejectWaiting(input.sessionId, new UserError('本次请求已停止。'));

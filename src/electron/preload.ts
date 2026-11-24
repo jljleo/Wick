@@ -1,6 +1,6 @@
-import { contextBridge, ipcRenderer } from 'electron';
-import type { GoalLeadApi, BridgeResult } from './contract.ts';
-import { IPC_CHANNELS, type IpcChannel } from './ipc-channels.ts';
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import type { GoalLeadApi, BridgeResult, LiveViewEvent } from './contract.ts';
+import { IPC_CHANNELS, IPC_EVENTS, type IpcChannel } from './ipc-channels.ts';
 
 const cspNonce = process.argv.find(value => value.startsWith('--goallead-csp-nonce='))
   ?.slice('--goallead-csp-nonce='.length) ?? '';
@@ -49,6 +49,17 @@ const api: GoalLeadApi & { cspNonce: string } = {
   getBrowserBridgeInfo: () => call(IPC_CHANNELS.getBrowserBridgeInfo),
   focusBrowserTab: input => call(IPC_CHANNELS.focusBrowserTab, input),
   openBrowserTab: input => call(IPC_CHANNELS.openBrowserTab, input),
+  subscribeLiveView: input => call(IPC_CHANNELS.subscribeLiveView, input),
+  unsubscribeLiveView: input => call(IPC_CHANNELS.unsubscribeLiveView, input),
+  onLiveView: listener => {
+    const wrapped = (_event: IpcRendererEvent, payload: LiveViewEvent) => {
+      listener(payload);
+    };
+    ipcRenderer.on(IPC_EVENTS.liveView, wrapped);
+    return () => {
+      ipcRenderer.removeListener(IPC_EVENTS.liveView, wrapped);
+    };
+  },
 };
 
 contextBridge.exposeInMainWorld('goallead', api);
