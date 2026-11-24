@@ -6,6 +6,10 @@ import { LoopbackWsServer, type LoopbackWsConnection } from './loopback-ws.ts';
 type RelayBridge = Pick<BrowserBridgeServer, 'attachDebugger' | 'detachDebugger' | 'sendCdpCommand' | 'onCdpEvent'>
   & { onTabDetached?: BrowserBridgeServer['onTabDetached'] };
 
+type PendingCommand = z.infer<typeof commandSchema> & {
+  connection: LoopbackWsConnection;
+};
+
 const commandSchema = z.object({
   id: z.number().int().nonnegative(),
   method: z.string().min(1).max(200),
@@ -19,7 +23,9 @@ const targetInfoSchema = z.object({
 export class CdpRelay {
   private readonly path = `/${randomBytes(24).toString('hex')}`;
   private readonly sessionId = `relay-${randomBytes(16).toString('hex')}`;
+  private readonly browserSessionId = `browser-${randomBytes(16).toString('hex')}`;
   private readonly children = new Set<string>();
+  private screencastSession: string | undefined;
   private readonly server: LoopbackWsServer;
   private connection: LoopbackWsConnection | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -27,6 +33,8 @@ export class CdpRelay {
   private attached = false;
   private starting: Promise<string> | null = null;
   private closing: Promise<void> | null = null;
+  private handling: Promise<void> | undefined;
+  private readonly pending = new Map<number, PendingCommand>();
   private targetInfo: z.infer<typeof targetInfoSchema>['targetInfo'] | null = null;
   private readonly bridge: RelayBridge;
   private readonly browserId: string;
@@ -55,15 +63,18 @@ export class CdpRelay {
           const params = event.params as { sessionId?: unknown } | undefined;
           if (event.method === 'Target.attachedToTarget' && typeof params?.sessionId === 'string') this.children.add(params.sessionId);
           if (event.method === 'Target.detachedFromTarget' && typeof params?.sessionId === 'string') this.children.delete(params.sessionId);
-          this.send(this.connection, { method: event.method, params: event.params ?? {}, sessionId: event.sessionId ?? this.sessionId });
+          const isScreencastEvent = event.method === 'Page.screencastFrame' || event.method === 'Page.screencastVisibilityChanged';
+          const activeScreencast = this.screencastSession && this.children.has(this.screencastSession) ? this.screencastSession : undefined;
+          const sessionId = isScreencastEvent && activeScreencast ? activeScreencast : event.sessionId ?? this.sessionId;
+          this.send(this.connection, { method: event.method, params: event.params ?? {}, sessionId });
         });
         this.unsubscribeDetach = this.bridge.onTabDetached?.(event => {
           if (event.browserId !== this.browserId || event.tabId !== this.tabId) return;
           this.attached = false;
           this.children.clear();
+          this.screencastSession = undefined;
           const connection = this.connection;
-          this.connection = null;
-          connection?.close(1001, 'Debugger detached');
+          if (connection) this.closeConnection(connection, 1001, 'Debugger detached');
         }) ?? null;
         const port = await this.server.start();
         if (!this.attached) {
@@ -118,28 +129,59 @@ export class CdpRelay {
       return;
     }
     this.connection = connection;
-    connection.onClose(() => {
-      if (this.connection === connection) {
-        this.connection = null;
-        this.children.clear();
+    connection.onClose(() => { this.closeConnection(connection, 1001, 'Connection closed'); });
+    connection.onMessage(text => {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        this.closeConnection(connection, 1008, 'Invalid CDP command');
+        return;
+      }
+      const parsed = commandSchema.safeParse(raw);
+      if (!parsed.success) {
+        this.closeConnection(connection, 1008, 'Invalid CDP command');
+        return;
+      }
+      const command: PendingCommand = { ...parsed.data, connection };
+      this.pending.set(command.id, command);
+      if (this.isStreamLifecycle(command.method)) {
+        this.handling = (this.handling ?? Promise.resolve())
+          .then(() => this.handleMessage(command));
+      } else {
+        void this.handleMessage(command);
       }
     });
-    connection.onMessage(text => { void this.handleMessage(connection, text); });
   }
 
   private send(connection: LoopbackWsConnection, message: unknown): void {
     connection.sendText(JSON.stringify(message));
   }
 
-  private async handleMessage(connection: LoopbackWsConnection, text: string): Promise<void> {
-    let command: z.infer<typeof commandSchema>;
-    try {
-      command = commandSchema.parse(JSON.parse(text));
-    } catch {
-      connection.close(1008, 'Invalid CDP command');
-      return;
+  private closeConnection(connection: LoopbackWsConnection, code: number, reason: string): void {
+    if (this.connection === connection) {
+      this.connection = null;
+      this.children.clear();
+      this.screencastSession = undefined;
     }
-    const { id, method, params, sessionId } = command;
+    for (const [id, command] of this.pending) {
+      if (command.connection !== connection) continue;
+      this.send(connection, { id, ...(command.sessionId ? { sessionId: command.sessionId } : {}),
+        error: { code: -32000, message: reason } });
+      this.pending.delete(id);
+    }
+    connection.close(code, reason);
+  }
+
+  private isStreamLifecycle(method: string): boolean {
+    return method === 'Target.attachToTarget' || method === 'Target.detachFromTarget'
+      || method === 'Page.startScreencast' || method === 'Page.stopScreencast'
+      || method === 'Page.screencastFrameAck';
+  }
+
+  private async handleMessage(command: PendingCommand): Promise<void> {
+    const { id, method, params, sessionId, connection } = command;
+    if (!this.pending.has(id)) return;
     try {
       if (['Browser.close', 'Target.closeTarget', 'Target.createTarget', 'Page.close'].includes(method)) {
         throw new Error('Command is not supported by the single-tab relay');
@@ -158,14 +200,38 @@ export class CdpRelay {
         }
       } else if (!sessionId && method === 'Target.getTargetInfo') {
         result = {};
+      } else if (!sessionId && method === 'Target.attachToBrowserTarget') {
+        result = { sessionId: this.browserSessionId };
+      } else if (method === 'Target.attachToTarget') {
+        if (params?.targetId !== this.targetInfo?.targetId || params?.flatten !== true) {
+          throw new Error('Only the connected tab can be attached');
+        }
+        const childSessionId = `screencast-${randomBytes(16).toString('hex')}`;
+        this.children.add(childSessionId);
+        this.screencastSession = childSessionId;
+        result = { sessionId: childSessionId };
+      } else if (method === 'Target.detachFromTarget') {
+        const childSessionId = params?.sessionId;
+        if (typeof childSessionId !== 'string') throw new Error('Missing CDP session');
+        if (!this.children.has(childSessionId)) throw new Error('Unknown CDP session');
+        this.children.delete(childSessionId);
+        if (this.screencastSession === childSessionId) this.screencastSession = undefined;
+        result = {};
       } else {
-        if (sessionId && sessionId !== this.sessionId && !this.children.has(sessionId)) throw new Error('Unknown CDP session');
+        const childSessionId = sessionId && sessionId !== this.sessionId ? sessionId : undefined;
+        if (childSessionId && !this.children.has(childSessionId)) throw new Error('Unknown CDP session');
         result = await this.bridge.sendCdpCommand(this.browserId, this.tabId, method, params,
-          sessionId && sessionId !== this.sessionId ? sessionId : undefined);
+          childSessionId?.startsWith('screencast-') ? undefined : childSessionId);
       }
-      this.send(connection, { id, ...(sessionId ? { sessionId } : {}), result: result ?? {} });
+      if (this.pending.has(id)) {
+        this.send(connection, { id, ...(sessionId ? { sessionId } : {}), result: result ?? {} });
+      }
     } catch (error) {
-      this.send(connection, { id, ...(sessionId ? { sessionId } : {}), error: { code: -32000, message: error instanceof Error ? error.message : 'CDP command failed' } });
+      if (this.pending.has(id)) {
+        this.send(connection, { id, ...(sessionId ? { sessionId } : {}), error: { code: -32000, message: error instanceof Error ? error.message : 'CDP command failed' } });
+      }
+    } finally {
+      this.pending.delete(id);
     }
   }
 }

@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { BrowserAction, BrowserResultData } from './agent-contract.ts';
 import type { BrowserBridgeServer } from './browser-bridge.ts';
-import { BrowserDriver, StaleRefError } from './browser-driver.ts';
+import { BrowserDriver, StaleRefError, type BrowserScreencastFrame } from './browser-driver.ts';
 import { UserError } from './domain.ts';
 
 function singleLine(text: string, maxLength = 300): string {
@@ -100,16 +100,39 @@ export interface BrowserPeer {
   close(): Promise<void>;
 }
 
+export interface BrowserPeerFrame extends BrowserScreencastFrame {
+  browserId: string;
+  tabId: number;
+}
+
 export class BrowserPeerSession implements BrowserPeer {
   private current: { browserId: string; tabId: number; driver: Promise<BrowserDriver> } | undefined;
   private closing: Promise<void> | undefined;
   private busy = false;
+  private streamDriver: BrowserDriver | undefined;
+  private screencastSync: Promise<void> = Promise.resolve();
+  private readonly frameListeners = new Set<(frame: BrowserPeerFrame) => void>();
   private readonly bridge: BrowserBridgeServer;
   private readonly directory: string;
 
   constructor(bridge: BrowserBridgeServer, directory: string) {
     this.bridge = bridge;
     this.directory = directory;
+  }
+
+  currentTarget(): { browserId: string; tabId: number } | undefined {
+    const current = this.current;
+    return current ? { browserId: current.browserId, tabId: current.tabId } : undefined;
+  }
+
+  onFrame(listener: (frame: BrowserPeerFrame) => void): () => void {
+    if (this.closing) return () => {};
+    this.frameListeners.add(listener);
+    void this.syncScreencast();
+    return () => {
+      this.frameListeners.delete(listener);
+      if (this.frameListeners.size === 0) void this.syncScreencast();
+    };
   }
 
   async execute(action: BrowserAction): Promise<BrowserResultData> {
@@ -134,8 +157,9 @@ export class BrowserPeerSession implements BrowserPeer {
         }
         if (existing && (!sameTarget || !existing.isConnected())) {
           if (this.current === previous) this.current = undefined;
-          if (!sameTarget) await existing.close();
-          else await existing.close().catch(() => {});
+          await this.screencastSync;
+          if (sameTarget) await existing.close().catch(() => {});
+          else await existing.close();
         }
       }
       if (this.closing) throw new Error('浏览器会话已关闭。');
@@ -147,6 +171,7 @@ export class BrowserPeerSession implements BrowserPeer {
       const currentEntry = this.current;
       const driver = await currentEntry.driver;
       if (this.closing) throw new Error('浏览器会话已关闭。');
+      await this.syncScreencast();
       try {
         switch (action.name) {
           case 'navigate': await driver.navigate(action.url); return {};
@@ -178,12 +203,48 @@ export class BrowserPeerSession implements BrowserPeer {
 
   close(): Promise<void> {
     return this.closing ??= (async () => {
+      this.frameListeners.clear();
       const current = this.current;
       this.current = undefined;
+      await this.syncScreencast();
       if (current) {
         const driver = await current.driver.catch(() => null);
         await driver?.close();
       }
     })();
+  }
+
+  private syncScreencast(): Promise<void> {
+    const syncing = this.screencastSync.then(() => this.updateScreencast());
+    this.screencastSync = syncing.catch(() => {});
+    return syncing;
+  }
+
+  private async updateScreencast(): Promise<void> {
+    const source = this.current;
+    const driver = source && this.frameListeners.size > 0 && !this.closing
+      ? await source.driver.catch(() => undefined)
+      : undefined;
+    if (!driver || this.current !== source || this.closing || this.frameListeners.size === 0) {
+      const previous = this.streamDriver;
+      this.streamDriver = undefined;
+      await previous?.stopScreencast().catch(() => {});
+      return;
+    }
+    if (this.streamDriver === driver) return;
+    const previous = this.streamDriver;
+    this.streamDriver = driver;
+    await previous?.stopScreencast().catch(() => {});
+    const target = { browserId: source!.browserId, tabId: source!.tabId };
+    try {
+      await driver.startScreencast(frame => {
+        if (this.streamDriver !== driver || this.current !== source) return;
+        for (const listener of this.frameListeners) {
+          try { listener({ ...frame, ...target }); } catch { /* Keep streaming for other subscribers. */ }
+        }
+      });
+    } catch {
+      if (this.streamDriver === driver) this.streamDriver = undefined;
+    }
   }
 }

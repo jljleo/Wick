@@ -147,3 +147,65 @@ Pi 工具(utilityProcess) ──peer_request{kind:'browser'}──▶ Workbench#
 1. 允许新增运行时依赖 `playwright-core`。
 2. 删除 `browser_exec` 的同一步删除 `worker-runtime.ts`、`worker-local.ts` 与 `workers/browser/`（替换即删旧），模块 4 不再承担此项。
 3. 持续 screencast 帧流放到模块 3；模块 2 仅提供 `observe` 截图与动作坐标事件。
+
+## 五、模块 3 规格：`visual-workspace`（规划完成，决议已确认，待实施）
+
+### Objective
+- 按 [DESIGN.md](../DESIGN.md) v2 单页聚焦态替换过渡期旧三栏工作台：左侧可折叠「浏览器 → 标签页」树、主视口实时画面 + 紫色光标轨迹层、底部唯一悬浮命令框 + 灵动状态胶囊 + 轻量结果浮卡。
+- 实现持续 screencast 帧流（源头节流背压 + 末帧定格缓存）与白名单推送 IPC；逐步拆除被替代的 `TaskSpacePage`、`TaskSpaceConversation`、`AgentEvidencePreview`、`AppRail`、`AppTopbar`、`NewTaskDialog`、`TaskDetailDialog`、`dockview-react` 与冗余样式（做到单一入口、替换即删旧）。
+- 第一节全部基线能力不得回退：任务生命周期、身份/草稿隔离、按任务模型/思考等级选择、人工问答与方案确认、未知结果门禁、模型失败恢复、用量、五档响应式与无障碍。
+- **本模块不做（Non-goals）**：多标签并发、2×2 监看墙、任务分组连线、单格人工介入（归模块 4）；把画面上的点击/键入转发到网页（远程操控）；结构化指标格、页面提取区域虚线框与模型生成式动态追问芯片；新增 Agent 工具；变更 SQLite v8；放宽 [csp.mjs](../src/electron/csp.mjs)。
+
+### 已核实的技术事实
+- `BrowserPeerSession` 目前是 `Workbench.#sendMessage` 内的单次 Run 局部闭包（首次执行非标签类动作时才懒创建并经 `CdpRelay` 附加调试会话，Run 结束在 `finally` 中 `close()` 并 detach），且 `BrowserPeer` 接口尚未暴露 `onFrame` / `currentTarget`。`BrowserBridgeServer.attachDebugger` 幂等但 detach 不计数。帧流因此**不另行附加**，而是复用驱动持有的 Playwright `Page`，经 `newCDPSession(page)` 调 `Page.startScreencast`，同时：
+  1. 在 `Workbench` 增加按 `taskId` 挂接活跃 peer 的内部钩子，使 `LiveViewHub` 支持持久 `taskId` 订阅并在后续 Run 建连或切页时自动挂载；
+  2. Task 1 当前在收到帧后立即发送 `Page.screencastFrameAck`，须在 Task 2 改为按节流窗口延迟 ack 背压（≥ 125 ms 间隔，≤ 8 fps），从源头避免 Chromium 与扩展 WS 无谓高频编码传输；
+  3. `LiveViewHub` 为每个 `taskId` 缓存最新一帧（≤ 2 MiB），当 Run 结束或暂停释放调试会话时维持「画面已定格」/「画面暂停」底图，避免模型未调 `observe(screenshot: true)` 时画面闪退回空占位。
+- 全局同一时间只允许一个任务执行，模块 3 同一时刻最多一路实时帧流。
+- 现有 `IPC_CHANNELS`（[ipc-channels.ts](../src/electron/ipc-channels.ts)）通过 `satisfies Record<keyof GoalLeadApi, string>` 映射全部 `invoke` 请求/响应，单向帧流与状态推送须拆分到独立的 `IPC_EVENTS` 映射并纳入 [electron-ipc-channels.test.ts](../test/electron-ipc-channels.test.ts) 安全审计；CSP 已允许 `img-src 'self' data:`、`connect-src 'none'`，帧以 JPEG base64 经主进程推送并渲染为 `data:` URL，**无需修改 `csp.mjs`**；同时远程 `http(s):` `tab.favIconUrl` 会被 CSP 拦截，因此仅 `data:image/` 形式的 favicon 可渲染为 `<img>`，其余一律降级为域名/首字色块徽标。
+- `agent_events.browserAction` 已含动作名、`browserId`/`tabId`、结果、失败码、摘要与视口坐标 `x`/`y`，轨迹层直接消费并结合帧 `viewport` metadata 映射；页面导航或 `scroll` 后须淡出/清空旧轨迹点，避免错位残留。
+- `main.ts` 的 macOS 红绿灯坐标阈值与现行样式统一使用 `<= 830px` 作为窄屏抽屉断点（覆盖 `600×800`、`390×844`、`390×610` 三档），模块 3 保持统一。
+- 待替换旧 UI：`TaskSpacePage`（509 行）、`TaskSpaceConversation`（327）、`AgentEvidencePreview`（70）、`AppRail`（291）、`AppTopbar`（27）、`NewTaskDialog`（431）、`TaskDetailDialog`（1176）、`prototype-alignment.css`（3366）；Vitest UI 用例基线为 **146 项**（多绑定旧 DOM，须按行为迁移），另有 3 组强绑定旧选择器的真实 Electron 端到端测试：[test/fixtures/react-workspace-ui.mjs](../test/fixtures/react-workspace-ui.mjs)（1768 行 / 25 场景）、[test/electron-real-pause.test.js](../test/electron-real-pause.test.js) 与 [test/electron-real-screenshot.test.js](../test/electron-real-screenshot.test.js)。
+
+### 架构
+```
+BrowserDriver(Page) ──CDPSession Page.startScreencast / 延迟 ack(≤ 8 fps)──▶ CdpRelay ─▶ Bridge ─▶ 扩展
+   └─ frame(jpeg + metadata) ─▶ BrowserPeerSession.onFrame
+        ─▶ Workbench 活跃 peer 钩子 ─▶ LiveViewHub(Main：按 taskId 持久订阅、自动挂载、末帧定格缓存、零订阅停流)
+             ──webContents.send('browser:live-view') (IPC_EVENTS)──▶ preload onLiveView ─▶ LiveViewport(实时帧/末帧定格/历史PNG + 轨迹层)
+```
+
+### 新增边界契约
+- `subscribeLiveView({ taskId })`（`browser:live-subscribe`，Zod `.strict()`）→ `{ status: 'live' | 'frozen' | 'idle', browserId?, tabId?, lastFrame? }`；`unsubscribeLiveView({ taskId })`（`browser:live-unsubscribe`）。
+- 独立推送事件 `IPC_EVENTS.liveView = 'browser:live-view'`，payload 为可辨识联合：
+  - `{ kind: 'frame', taskId, browserId, tabId, data(base64 JPEG ≤ 2 MiB), width, height, viewport: { width, height, offsetTop, scale }, at }`
+  - `{ kind: 'state', taskId, status: 'live' | 'frozen' | 'idle', browserId?, tabId? }`
+- preload 仅暴露 `onLiveView(listener) => unsubscribe`，不泄露 `IpcRendererEvent`；窗口销毁自动清理订阅。
+- 帧参数：JPEG quality 60、`maxWidth` 1280、源头延迟 ack 背压（≥ 125 ms 间隔，≤ 8 fps）；超限帧（> 2 MiB）丢弃不报错。
+- **修正 `target` 契约**：仅加在 `sendTaskMessage` 与 `interveneTask`（不加在 `createTask`，因 `createTask` 不执行模型且不落库）：可选 `target: { browserId, tabId }`（Zod `.strict()`）。主进程校验目标存在于 `browserBridge.getTree()`（不存在则抛 `404` 明确报错，不静默偏离）；严禁污染 `turn.text`、`agent_messages`、`#existingRequest` 与 `taskSubmission`（保持用户原文），仅在送给 `entry.process.run()` 时附带受边界包裹、经长度截断（标题 ≤ 120、URL ≤ 512）且标注为不可信页面元数据的目标提示，防范 Prompt Injection。
+
+### Testing Strategy
+- 驱动：沿用 `test/browser-driver.test.ts` 真实 Chromium + 真实扩展夹具，断言收到 JPEG 帧与 metadata、源头延迟 ack 节流生效、`stopScreencast`/`close` 后不再出帧且标签保留。
+- 主进程：`LiveViewHub` 单测覆盖先订后连自动挂载、Run 结束/暂停末帧定格（`frozen`）、节流、多订阅、退订停流、跨任务不串帧、超限丢帧、窗口销毁清理；`test/electron-ipc-channels.test.ts` 同时审计 `IPC_CHANNELS` 与 `IPC_EVENTS`；`test/electron-ipc.test.ts` 与 `test/workspace.test.ts` 覆盖 `target` 的 `404` 拒绝、用户原文/`turn.text`/`taskSubmission` 幂等保真及元数据截断隔离。
+- Renderer：Vitest 覆盖坐标映射、轨迹层（含导航/滚动淡出清空）、标签树（含 `favIconUrl` CSP 降级与点击不抢焦点）、命令框（模型/思考等级、`create-uncertain`、IME/草稿隔离/未知结果门禁、运行中「暂停并纠偏」）、结果卡、完整记录/静态截图查看、`ModelFailureRecovery` 与人工请求表单；旧用例按行为迁移，仅随被拆除 UI 一并删除的断言须在当步验证记录逐项列出。
+- 真实 Electron 回归：`test/electron-real-pause.test.js` 与 `test/electron-real-screenshot.test.js` 随 UI 替换步骤同步更新保持常绿；`test/fixtures/react-workspace-ui.mjs`（1768 行 / 25 场景）与 `test/react-workspace-ui.test.js` 在 Checkpoint C 前专步迁移并跑通 `npm run test:ui:runtime:full` 五档尺寸；真实 Chrome + 真实模型闭环可见实时画面、定格与轨迹。
+
+### Boundaries
+- **Always**：沿用模块 1–2 边界；每步严守 `≤ 3–5` 文件 / `≤ 200–300` 行新增（测试迁移与 IPC 胶水预先说明）；每步替换即删旧。
+- **Ask first**：新增运行时依赖；修改 `csp.mjs`；变更 SQLite v8；把画面交互转发到网页。
+- **Never**：向 Renderer 暴露原始 CDP 或任意标签的调试附加能力；关闭用户浏览器或标签；在旧三栏工作台上叠加新能力。
+
+### Success Criteria
+1. 任务执行中主视口 1 秒内出现被操作标签的实时画面（体感 ≥ 5 fps）；暂停/停止/Run 结束后平滑定格于最近帧且调试会话 detach、用户标签保留。
+2. 每个 `click` / `fill` 在画面对应位置出现紫色光标、虚线轨迹与点击波纹，偏差 ≤ 画面边长 2%；导航或 `scroll` 后旧轨迹点淡出清空；失败动作显示 `[CODE]` 文字提示。
+3. 底部唯一 `CommandDock` 可新建（含按任务选模型/思考等级、`confirmExecution` 与 `create-uncertain` 门禁）、发送、运行中「暂停并纠偏」（先 `pauseTask` 停稳再 `interveneTask`）、暂停、停止；`request_user_input`、`submit_plan`、未知结果门禁与 `ModelFailureRecovery` 均可在新界面完成。
+4. `ResultCard` 与状态胶囊展开面板展示最终回复、步骤轨迹、完整工作记录、已登记静态 PNG 截图与确定性快捷追问芯片；左侧底栏保留「连接浏览器 / 用量 / 设置」入口；任务搜索/筛选/重命名/归档/取消归档/删除收进时钟「历史」浮层。
+5. `dockview-react`、`TaskSpacePage`、`TaskSpaceConversation`、`AgentEvidencePreview`、`AppRail`、`AppTopbar`、`NewTaskDialog`、`TaskDetailDialog` 与冗余 CSS 已删除；五档尺寸（`<= 830px` 抽屉断点）无整页横向溢出且零 CSP console 报错；`npm run check && npm run build && npm test && git diff --check` 全部退出 `0`。
+
+### 已确认决议（2026-11-23；2026-11-24 审阅补充）
+1. **实时画面范围**：仅显示当前任务已接管的标签（含 Run 结束后末帧定格），其余标签显示最近截图或「实时画面尚未接入」；不为查看画面额外附加调试会话。
+2. **任务管理入口**：任务搜索/筛选/重命名/归档/取消归档/删除收进结果卡/命令框旁的时钟「历史」浮层，左侧只保留浏览器标签树。
+3. **目标标签芯片**：仅在 `sendTaskMessage` 与 `interveneTask` 新增可选 `target: { browserId, tabId }` 参数（不加在 `createTask`）；主进程校验标签存在（缺失报 `404`）并在保持 `turn.text` 原文的前提下将截断隔离的目标元数据告知模型。
+4. **单一输入入口与顶栏拆除**：删除 `AppTopbar`、`NewTaskDialog` 与 `AgentEvidencePreview`；按任务选模型/思考等级、`confirmExecution` 与 `create-uncertain` 收进底部唯一 `CommandDock`。
+5. **左侧栏底栏、点击语义、CSP 与断点**：`BrowserTreeRail` 底栏紧凑保留「连接浏览器 / 用量 / 设置」；单击标签仅设目标芯片与预览，不抢前台浏览器焦点，迷你地址栏「在浏览器打开」才调用 `focusBrowserTab`；远程 `http(s):` `favIconUrl` 一律降级为域名/首字色块徽标，仅 `data:image/` 走 `<img>`；抽屉断点统一为 `<= 830px`（与 `main.ts` 红绿灯阈值一致）。
+6. **纠偏编排、记录/失败恢复与范围边界**：运行中 `CommandDock` 可随时编辑草稿，提交按钮为「暂停并纠偏」（顺序执行 `pauseTask` 确认停稳后再 `interveneTask`，暂停失败保留草稿不盲发）；`ModelFailureRecovery`、`browserOutcomeUncertain` 核对门禁、完整工作记录与静态 PNG 截图查看收进 `ResultCard` / 状态胶囊展开面板；模块 3 不做动态指标格与页面提取虚线框，追问芯片仅做确定性本地快捷动作。

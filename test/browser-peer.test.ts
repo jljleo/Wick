@@ -177,6 +177,18 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
   const pages = new Map<number, Page>([[1, page1], [2, page2]]);
   const sessions = new Map<number, CDPSession>();
   let failNextDetach = false;
+  let blockAck = false;
+  let releaseAck!: () => void;
+  let enteredAck!: () => void;
+  const blockedAck = new Promise<void>(resolve => { releaseAck = resolve; });
+  const waitingAck = new Promise<void>(resolve => { enteredAck = resolve; });
+  const screencastCommands: Array<{ tabId: number; method: string }> = [];
+  const waitFor = async (condition: () => boolean, message: string) => {
+    for (let attempt = 0; attempt < 200 && !condition(); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(condition(), `${message}: ${JSON.stringify(screencastCommands)}`);
+  };
 
   const socket = new WebSocket(`ws://127.0.0.1:${port}/bridge`);
   const peer = new BrowserPeerSession(bridge, root);
@@ -188,7 +200,7 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
     const send = (payload: unknown) => socket.send(JSON.stringify(payload));
     const welcomed = new Promise<void>(resolveWelcome => {
       socket.addEventListener('message', async event => {
-        const cmd = JSON.parse(String(event.data)) as { type: string; id?: string; tabId?: number; method?: string; params?: unknown };
+        const cmd = JSON.parse(String(event.data)) as { type: string; id?: string; tabId?: number; method?: string; params?: unknown; sessionId?: string };
         if (cmd.type === 'welcome') { resolveWelcome(); return; }
         if (!cmd.id) return;
         try {
@@ -200,7 +212,18 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
             for (const method of ['Runtime.executionContextCreated', 'Runtime.executionContextDestroyed',
               'Runtime.executionContextsCleared', 'Page.frameNavigated', 'Page.lifecycleEvent',
               'Target.attachedToTarget', 'Target.detachedFromTarget']) {
-              cdp.on(method as 'Page.frameNavigated', params => send({ type: 'cdp_event', tabId, method, params }));
+              const listener = (params: object) => {
+                if (sessions.get(tabId) === cdp) send({ type: 'cdp_event', tabId, method, params });
+              };
+              cdp.on(method as 'Page.frameNavigated', listener);
+              cdp.on('close', () => cdp.off(method as 'Page.frameNavigated', listener));
+            }
+            for (const method of ['Page.screencastFrame', 'Page.screencastVisibilityChanged']) {
+              const listener = (params: object) => {
+                if (sessions.get(tabId) === cdp) send({ type: 'cdp_event', tabId, method, params });
+              };
+              cdp.on(method as 'Page.screencastFrame', listener);
+              cdp.on('close', () => cdp.off(method as 'Page.screencastFrame', listener));
             }
             send({ type: 'response', id: cmd.id, ok: true });
           } else if (cmd.type === 'debugger_detach') {
@@ -216,7 +239,13 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
           } else if (cmd.type === 'debugger_send') {
             const cdp = sessions.get(cmd.tabId!);
             if (!cdp) throw new Error('not attached');
+            if (cmd.method === 'Page.screencastFrameAck' && blockAck) {
+              blockAck = false;
+              enteredAck();
+              await blockedAck;
+            }
             const result = await cdp.send(cmd.method as 'Runtime.evaluate', cmd.params as never);
+            if (cmd.method === 'Page.startScreencast' || cmd.method === 'Page.stopScreencast') screencastCommands.push({ tabId: cmd.tabId!, method: cmd.method });
             send({ type: 'response', id: cmd.id, ok: true, result });
           }
         } catch (error) {
@@ -239,6 +268,29 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
 
     const first = await peer.execute({ name: 'observe', browserId: 'chrome-1', tabId: 1 });
     assert.equal(first.title, 'Page One');
+    assert.deepEqual(peer.currentTarget(), { browserId: 'chrome-1', tabId: 1 });
+    const frames: Array<{ browserId: string; tabId: number }> = [];
+    const firstListenerFrames: Array<{ browserId: string; tabId: number }> = [];
+    const unsubscribeFirst = peer.onFrame(frame => firstListenerFrames.push(frame));
+    const unsubscribeSecond = peer.onFrame(frame => frames.push(frame));
+    unsubscribeFirst();
+    await page1.evaluate(() => {
+      const marker = document.createElement('div');
+      marker.style.cssText = 'position:fixed;inset:0;background:#7253ec;animation:pulse 0.1s infinite alternate';
+      document.body.append(marker);
+    });
+    await waitFor(() => frames.length > 0, '订阅当前接管标签后应自动启动帧流');
+    assert.ok(frames.every(frame => frame.browserId === 'chrome-1' && frame.tabId === 1));
+    await waitFor(() => screencastCommands.some(command => command.tabId === 1 && command.method === 'Page.startScreencast'),
+      '应启动当前标签 screencast');
+    assert.ok(!screencastCommands.some(command => command.method === 'Page.stopScreencast'), '仍有订阅时不得停流');
+    unsubscribeSecond();
+    await waitFor(() => screencastCommands.some(command => command.tabId === 1 && command.method === 'Page.stopScreencast'),
+      '最后一个订阅退出后应发送真实停止命令');
+    const stoppedFrameCount = frames.length;
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(frames.length, stoppedFrameCount, '最后一个订阅退出后不得继续出帧');
+    const unsubscribeThird = peer.onFrame(frame => frames.push(frame));
 
     // 模拟用户在浏览器中取消调试器
     await sessions.get(1)?.detach().catch(() => {});
@@ -260,13 +312,47 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
 
     const switched = await peer.execute({ name: 'observe', browserId: 'chrome-1', tabId: 2 });
     assert.equal(switched.title, 'Page Two');
+    assert.deepEqual(peer.currentTarget(), { browserId: 'chrome-1', tabId: 2 });
+    await waitFor(() => frames.some(frame => frame.tabId === 2), '切换后应从新接管标签收到帧');
+    const lastFirstTabStart = screencastCommands.findLastIndex(command => command.tabId === 1 && command.method === 'Page.startScreencast');
+    assert.ok(lastFirstTabStart >= 0);
+    assert.ok(screencastCommands.some((command, index) => command.tabId === 1 && command.method === 'Page.stopScreencast' && index > lastFirstTabStart),
+      '切换后应停止旧标签帧流');
+    assert.ok(screencastCommands.some((command, index) => command.tabId === 2 && command.method === 'Page.startScreencast' && index > lastFirstTabStart));
+    const firstTabFramesAfterSwitch = frames.filter(frame => frame.tabId === 1).length;
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(frames.filter(frame => frame.tabId === 1).length, firstTabFramesAfterSwitch, '切换后不得继续收到旧标签帧');
+    unsubscribeThird();
+    await waitFor(() => screencastCommands.some(command => command.tabId === 2 && command.method === 'Page.stopScreencast'),
+      '退订后应停止新标签帧流');
+    assert.equal(page1.isClosed(), false);
+    assert.equal(page2.isClosed(), false);
+    blockAck = true;
+    const unsubscribeClose = peer.onFrame(frame => frames.push(frame));
+    assert.equal(typeof unsubscribeClose, 'function');
+    const secondTabStop = screencastCommands.findLastIndex(command => command.tabId === 2 && command.method === 'Page.stopScreencast');
+    await waitFor(() => screencastCommands.some((command, index) => command.tabId === 2 && command.method === 'Page.startScreencast' && index > secondTabStop),
+      '重新订阅后应重启新标签帧流');
+    await waitingAck;
+    const closing = peer.close().then(() => 'closed', () => 'failed');
+    await sessions.get(2)?.detach().catch(() => {});
+    sessions.delete(2);
+    send({ type: 'cdp_detached', tabId: 2, reason: 'canceled_by_user' });
+    releaseAck();
+    const closeOutcome = await Promise.race([
+      closing,
+      new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1000)),
+    ]);
+    assert.equal(closeOutcome, 'closed', '断连必须结束排队中的停流，peer.close() 不得挂起');
+    assert.equal(peer.currentTarget(), undefined);
     assert.equal(page1.isClosed(), false);
     assert.equal(page2.isClosed(), false);
   } finally {
-    await peer.close().catch(() => {});
+    releaseAck();
     socket.close();
     await bridge.close();
     await browser.close();
+    await peer.close().catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -123,3 +123,71 @@
 
 - [x] **Checkpoint B（模块 2 完成验收）**
   - 2026-11-23 完成人工确认验收：两条真实闭环（已有百度页查北京今日天气 + 滑块人机协同续跑；从零新开页调研北京周三天气）、工作记录动作/坐标/截图/`[CODE]` 失败摘要、退出保标签、`BUG-0172 / BUG-0173` 关闭及全量回归（Vitest 146/146，Node/Electron/Chromium 290/290）均已通过，待后续推进模块 3（`visual-workspace`）。
+
+## 模块 3：`visual-workspace` 规划完成，待实施（2026-11-23；2026-11-24 审阅修订）
+
+- **规格**：[requirements 第五节](../docs/requirements.md)；6 项决议已确认（实时画面仅限接管标签与末帧定格、任务管理收进时钟「历史」浮层、`target` 仅限发送/纠偏且不污染 `turn.text`、拆除 `AppTopbar`/`NewTaskDialog` 合入 `CommandDock`、点击不抢焦点与 `favIconUrl` 防 CSP 降级与 `<= 830px` 断点、运行中「暂停并纠偏」串行编排与失败/记录收口）。
+- **依赖顺序**：`Task 1` → `Task 2` → `Task 3` → `[Checkpoint A]` → `Task 4` → `Task 5` → `[Checkpoint B]` → `Task 6` → `Task 7` → `Task 8` → `Task 9` → `[Checkpoint C]`。
+- **替换策略**：每步新组件上线即删除其替代的旧组件与对应样式/测试，不并存；尚未替换的旧部件（如过渡期 `TaskDetailDialog`）继续承担原职能，受影响的真实 Electron 测试随步同步更新。
+
+| 风险 | 影响 | 缓解策略 |
+| --- | --- | --- |
+| 帧流经扩展 WS 带宽与延迟 | 中 | JPEG q60 + `maxWidth` 1280 + 源头延迟 `ack` 背压（≥ 125 ms，≤ 8 fps）+ 末帧定格缓存；单帧 > 2 MiB 丢弃 |
+| 后台标签 screencast 不出帧 | 中 | 无新帧时保留最后一帧并标注「画面暂停」；Checkpoint A 用未禁用后台节流的浏览器实测 |
+| 光标坐标与画面错位（滚动/缩放/DPR） | 中 | 基于帧 metadata 映射；导航/`scroll` 后旧轨迹点淡出清空；Vitest 覆盖多种比例与 letterbox |
+| 旧 UI 测试大面积失效 | 高 | 每步按行为迁移测试；拆除分 Task 4/5/6/7 四步进行；严禁放宽断言 |
+| 推送 IPC 订阅泄漏 | 低 | preload 仅返回退订函数；`webContents` 销毁与任务停止时清理 |
+| 远程 `favIconUrl` 触发 CSP `img-src` 报错 | 中 | 仅 `data:image/` 走 `<img>`，其余一律渲染域名/首字色块徽标 |
+| `target` 注入污染 `turn.text` 破坏幂等/核对门禁 | 高 | `target` 仅限 `sendTaskMessage`/`interveneTask`，`turn.text` 保持用户原文，运行时独立拼装截断后的不可信元数据 |
+| 真实 Electron 回归夹具耦合旧 DOM 导致风险后置 | 高 | Task 4–7 随步同步 `electron-real-pause.test.js` / `electron-real-screenshot.test.js`；Task 8 专步迁移 1768 行 `react-workspace-ui.mjs` 并预先说明超行数 |
+
+- [x] **Task 1：`BrowserDriver` 持续 screencast**（2026-11-24 已验收提交 · Depends on: None）
+  - **Acceptance**：`startScreencast(onFrame)` / `stopScreencast()` 经 `newCDPSession(page)` 实现并 ack；`close()` 自动停流；`BrowserPeerSession` 暴露当前接管目标与 `onFrame`，切换标签或关闭时停流；真实 Chromium 收到 JPEG 帧与 metadata，关闭后标签保留。
+  - **Verify**：`npm run check && node --test --test-concurrency=1 test/browser-driver.test.ts test/browser-peer.test.ts test/cdp-relay.test.ts && git diff --check`。
+  - **Files**：`src/browser-driver.ts`、`src/browser-peer.ts`、`src/cdp-relay.ts`、`test/browser-driver.test.ts`、`test/browser-peer.test.ts`、`test/cdp-relay.test.ts`。真实 `newCDPSession(page)` 需要中转支持浏览器/子会话附加与 screencast 事件路由，因此较原计划增加中转实现及测试两处文件。
+  - **验证记录（2026-11-24）**：真实无头 Chromium + 真实扩展收到 JPEG q60 帧，顶层尺寸核对为 JPEG 实际像素（1920×1080 视口对应 1280×720 图像），metadata 保留视口尺寸；逐帧 ack、零订阅停流、多订阅、切换标签停旧流并启动新流、关闭后不再出帧且测试标签保留均通过。审查发现的三项问题已修复：断连取消已接收但排队中的生命周期命令，真实 `peer.close()` 竞态重复 10/10 通过；慢速 ack 不阻塞普通鼠标动作，帧流生命周期命令保持顺序；1920 宽视口实测 JPEG 尺寸正确。三组测试合计 15/15 通过，`npm run check` 与 `git diff --check` 通过。尚未覆盖有头 Chromium、Electron 推送链路、用户日常浏览器、独立复审及人工验收；Task 2 未开始。源头 ack 节流背压与 `BrowserPeer` 接口暴露在 Task 2 衔接补齐。复测发现调试器提示条滑入动画期间首帧实际 JPEG 宽可瞬态为 1269–1273（≤ 1280），已将 `test/browser-driver.test.ts` 改为独立解码 JPEG SOF 核对精确像素宽高与缩放上界，连续 3/3 次及三组 15/15 全绿后提交推送。
+
+- [ ] **Task 2：`LiveViewHub`、源头 ack 背压与推送 IPC**（Scope: M · 源头背压 + `LiveViewHub` + 5 处 IPC 胶水 + 测试同步，预先说明文件数超出 · Depends on: Task 1）
+  - **Acceptance**：`BrowserDriver` 改为节流窗口延迟 `ack`（≥ 125 ms）；`BrowserPeer` 暴露 `currentTarget()`/`onFrame()`；`Workbench` 暴露按 `taskId` 挂接活跃 peer 钩子；`LiveViewHub` 支持持久订阅（先订后连自动挂载）、末帧定格缓存（Run 结束/暂停发 `frozen` 保留末帧）、零订阅停流、跨任务不串帧、超 2 MiB 丢帧、窗口销毁清理；`IPC_EVENTS.liveView`（`browser:live-view`）与 `IPC_CHANNELS` 分离，`preload` 仅暴露 `onLiveView(listener) => unsubscribe`，`electron-ipc-channels.test.ts` 同步安全审计。
+  - **Verify**：`npm run check && npm run build && node --test --test-concurrency=1 test/browser-driver.test.ts test/browser-peer.test.ts test/live-view.test.ts test/electron-ipc-channels.test.ts test/electron-ipc.test.ts && npm run test:ui && git diff --check`。
+  - **Files**：`src/browser-driver.ts`、`src/browser-peer.ts`、`src/live-view.ts`、`src/workbench.ts`、`src/electron/{contract.ts,ipc-channels.ts,preload.ts,ipc-actions.ts,main.ts}`、`test/{browser-driver.test.ts,live-view.test.ts,electron-ipc-channels.test.ts,electron-ipc.test.ts,ui/mock-api.ts}`。
+
+- [ ] **Task 3：`target` 目标标签后端契约**（Scope: S · 4 文件 + 测试同步 / 约 120 行 · Depends on: Task 2）
+  - **Acceptance**：`sendTaskMessage` / `interveneTask` 支持可选 `target: { browserId, tabId }`（Zod `.strict()`），`createTask` 不新增该字段；主进程校验目标存在于 `browserBridge.getTree()`（不存在抛 `404`）；`turn.text`、`agent_messages`、`#existingRequest` 与 `taskSubmission` 保持用户原文，仅送入 `entry.process.run()` 时附带长度截断（标题 ≤ 120、URL ≤ 512）且标记为不可信元数据的目标上下文。
+  - **Verify**：`npm run check && npm run build && node --test --test-concurrency=1 test/electron-ipc.test.ts test/workspace.test.ts && npm run test:ui && git diff --check`。
+  - **Files**：`src/electron/{contract.ts,ipc-actions.ts}`、`src/workbench.ts`、`test/{electron-ipc.test.ts,workspace.test.ts,ui/mock-api.ts}`。
+
+- [ ] **Checkpoint A**：真实 Electron + 有头 Chromium（未禁用后台节流）+ 真实扩展验证实时帧流、源头背压、Run 结束/暂停末帧定格、退出保标签与 `target` 契约；全量 `npm run check && npm run build && npm test && git diff --check` 全绿，后端冻结后进入 UI 替换。
+
+- [ ] **Task 4：`VisualWorkspacePage` + 实时画面与轨迹层，替换 `TaskSpacePage`、`TaskSpaceConversation`、`AgentEvidencePreview` 与 `dockview-react`**（Scope: M · 约 5 新/改文件 + 删除旧组件与测试迁移，预先说明测试迁移超行数 · Depends on: Checkpoint A）
+  - **Acceptance**：主视口显示实时帧、停流定格末帧（文字标注「画面已定格」/「画面暂停」），无帧时回退最近已登记静态截图或「实时画面尚未接入」；顶部 36px 迷你地址栏含「在浏览器打开」（调 `focusBrowserTab`）；坐标映射函数覆盖缩放/letterbox；紫色光标、虚线轨迹、点击波纹、失败 `[CODE]` 提示，导航/`scroll` 后淡出清空旧轨迹点，尊重 `prefers-reduced-motion`；过渡期保留打开 `TaskDetailDialog` 的临时入口；删除 `TaskSpacePage.tsx`、`TaskSpaceConversation.tsx`、`AgentEvidencePreview.tsx`、`task-space.css` 及 `dockview-react` 依赖；同步迁移对应 Vitest 用例与 `electron-real-pause.test.js` / `electron-real-screenshot.test.js` 的详情入口选择器。
+  - **Verify**：`npm run check && npm run build && npm run test:ui && node --test --test-concurrency=1 test/electron-real-pause.test.js test/electron-real-screenshot.test.js && git diff --check`；`git grep dockview` 零残留。
+  - **Files**：`src/renderer/pages/VisualWorkspacePage.tsx`、`src/renderer/features/live/{LiveViewport.tsx,trajectory.ts}`、`src/renderer/styles/visual-workspace.css`、`src/renderer/styles/app.css`、`src/renderer/app/App.tsx`、`package.json`、`test/ui/{live-viewport.test.tsx,app-shell.test.tsx,task-lifecycle.test.tsx}`、`test/{electron-real-pause.test.js,electron-real-screenshot.test.js}`；删除 `TaskSpacePage.tsx`、`TaskSpaceConversation.tsx`、`AgentEvidencePreview.tsx`、`task-space.css`。
+
+- [ ] **Task 5：`BrowserTreeRail` + 时钟「历史」任务管理浮层，替换 `AppRail` 与 `AppTopbar`**（Scope: M · 约 5 文件 + 删除旧导航与测试迁移，预先说明测试迁移超行数 · Depends on: Task 4）
+  - **Acceptance**：`224px` 可折叠浏览器树按浏览器分组，仅渲染 `data:image/` favicon（远程 `http(s):` 一律降级色块徽标，零 CSP 报错），图文并存状态微点，分组 `+` 新开 `http(s):` 页；单击标签仅设为目标芯片与预览不抢前台焦点；桥接未运行或未配对时显示配对引导；底栏紧凑保留「连接浏览器 / 用量 / 设置」三入口；任务搜索/筛选/重命名/归档/取消归档/删除迁至时钟「历史」浮层；抽屉断点统一为 `<= 830px`（含窄屏展开按钮与 `inert`/`aria-hidden`），键盘可达；删除 `AppRail.tsx` 与 `AppTopbar.tsx` 并同步更新相关测试。
+  - **Verify**：`npm run check && npm run build && npm run test:ui && node --test --test-concurrency=1 test/electron-real-pause.test.js test/electron-real-screenshot.test.js && git diff --check`。
+  - **Files**：`src/renderer/features/live/{BrowserTreeRail.tsx,TaskHistory.tsx}`、`src/renderer/app/App.tsx`、`src/renderer/styles/{app.css,visual-workspace.css}`、`test/ui/{browser-tree-rail.test.tsx,app-shell.test.tsx}`、`test/{electron-real-pause.test.js,electron-real-screenshot.test.js}`；删除 `AppRail.tsx`、`AppTopbar.tsx`。
+
+- [ ] **Checkpoint B**：人工验收新骨架——左侧真实标签树 + 底栏「连接浏览器/用量/设置」+ 时钟历史浮层 + 主视口实时画面与轨迹；`TaskDetailDialog` 暂留承担对话、待办与失败恢复。
+
+- [ ] **Task 6：`CommandDock`（底部唯一悬浮命令框 + 目标芯片 + 模型/思考等级选单 + 状态胶囊），替换 `NewTaskDialog`**（Scope: M · 约 4–5 文件 + 删除 `NewTaskDialog` 与测试迁移，预先说明测试迁移超行数 · Depends on: Checkpoint B）
+  - **Acceptance**：单一悬浮命令框支持新建（含按任务选择模型与思考等级不改写全局默认、`confirmExecution` 首次权限披露、`create-uncertain` 未知创建结果门禁）、发送、运行中「暂停并纠偏」（顺序执行 `pauseTask` 确认停稳后再 `interveneTask`，暂停失败保留草稿）、暂停、停止；草稿按 Task/Session 隔离、IME、自动增高、`SendTransaction` 未知结果门禁；目标芯片 `×` 回到从零新开；发送/纠偏携带 `target`；删除 `NewTaskDialog.tsx` 并同步迁移相关 Vitest 与 `electron-real-*` 用例。
+  - **Verify**：`npm run check && npm run build && npm run test:ui && node --test --test-concurrency=1 test/electron-real-pause.test.js test/electron-real-screenshot.test.js && git diff --check`。
+  - **Files**：`src/renderer/features/live/CommandDock.tsx`、`src/renderer/features/tasks/task-message-gate.ts`、`src/renderer/pages/VisualWorkspacePage.tsx`、`src/renderer/app/App.tsx`、`test/ui/{command-dock.test.tsx,interactions.test.tsx,task-lifecycle.test.tsx}`、`test/{electron-real-pause.test.js,electron-real-screenshot.test.js}`；删除 `NewTaskDialog.tsx`。
+
+- [ ] **Task 7：`ResultCard` + `PendingForms` + 轨迹/记录与失败恢复面板，替换 `TaskDetailDialog`**（Scope: M · 约 4–5 文件 + 删除 `TaskDetailDialog` 与测试迁移，预先说明测试迁移超行数 · Depends on: Task 6）
+  - **Acceptance**：结果浮卡展示状态、横向折叠步骤、最终回复、确定性快捷追问芯片、可关闭；状态胶囊「轨迹 ▾」与结果卡可展开完整工作记录、多轮历史消息与已登记静态 PNG 截图读取；抽出并复用 `PendingForms`（`request_user_input` / `submit_plan`）与 `ModelFailureRecovery`（含认证失败自动 `exitTask`、额度/网络/中止恢复与 `browserOutcomeUncertain` 核对门禁，失败无回复时自动显现）；删除 `TaskDetailDialog.tsx` 与过渡期临时入口，迁移相关 Vitest 与 `electron-real-pause.test.js` / `electron-real-screenshot.test.js`。
+  - **Verify**：`npm run check && npm run build && npm run test:ui && node --test --test-concurrency=1 test/electron-real-pause.test.js test/electron-real-screenshot.test.js && git diff --check`。
+  - **Files**：`src/renderer/features/live/{ResultCard.tsx,PendingForms.tsx}`、`src/renderer/pages/VisualWorkspacePage.tsx`、`src/renderer/app/App.tsx`、`test/ui/{result-card.test.tsx,task-lifecycle.test.tsx}`、`test/{electron-real-pause.test.js,electron-real-screenshot.test.js}`；删除 `TaskDetailDialog.tsx`。
+
+- [ ] **Task 8：样式收口与五档 Electron 视觉回归迁移**（Scope: L · CSS 以删除为主净减行数，测试夹具迁移行数超出默认阈值在此预先说明 · Depends on: Task 7）
+  - **Acceptance**：删除 `prototype-alignment.css` / `base.css` 中全部无引用旧规则，令牌严格对齐 `DESIGN.md` frontmatter；迁移 `test/fixtures/react-workspace-ui.mjs`（1768 行 / 25 场景）与 `test/react-workspace-ui.test.js` 覆盖 v2 全部行为与五档尺寸（`1500×960`、`1024×720`、`600×800`、`390×844`、`390×610`），零横向溢出、零 console/CSP 报错，窄屏抽屉 `inert` / `aria-hidden` 与 Escape 栈正确。
+  - **Verify**：`npm run check && npm run build && npm run verify:ui && git diff --check`。
+  - **Files**：`src/renderer/styles/*.css`、`test/fixtures/react-workspace-ui.mjs`、`test/react-workspace-ui.test.js`。
+
+- [ ] **Task 9：真实闭环与文档收口**（Scope: S · 文档为主 · Depends on: Task 8）
+  - **Acceptance**：真实 Chrome + 真实模型复跑模块 2 两条闭环，全程可见实时画面、停流定格、光标轨迹、结果卡与人工滑块协同；同步 `README.md`、`PRODUCT.md`、`DESIGN.md`、`docs/architecture.md`、`docs/requirements.md` 与 `tasks/todo.md`。
+  - **Verify**：人工实测 + 全量 `npm run check && npm run build && npm test && git diff --check`。
+
+- [ ] **Checkpoint C（模块 3 完成验收）**：满足 `requirements.md` 第五节 Success Criteria 1–5，全量回归退出 `0`，用户确认后进入模块 4（`parallel-wall`）。

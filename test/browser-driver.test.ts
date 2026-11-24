@@ -12,6 +12,27 @@ import { Store } from '../src/store.ts';
 import { Workbench } from '../src/workbench.ts';
 import { FakeRuntime, settings } from './agent-fixture.ts';
 
+function readJpegSize(bytes: Buffer): { width: number; height: number } {
+  assert.equal(bytes.subarray(0, 2).toString('hex'), 'ffd8', '必须是有效 JPEG SOI');
+  let offset = 2;
+  while (offset + 3 < bytes.length) {
+    assert.equal(bytes[offset++], 0xff);
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    assert.ok(marker !== undefined && marker !== 0xd9 && marker !== 0xda, '未找到 JPEG SOF 帧头');
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    const length = bytes.readUInt16BE(offset);
+    assert.ok(length >= 2 && offset + length <= bytes.length, 'JPEG 段长度无效');
+    const isFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (isFrame) {
+      assert.ok(length >= 7, 'JPEG SOF 段长度不足');
+      return { width: bytes.readUInt16BE(offset + 5), height: bytes.readUInt16BE(offset + 3) };
+    }
+    offset += length;
+  }
+  throw new Error('未找到 JPEG SOF 帧头');
+}
+
 test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 60000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'codelead-driver-'));
   const extensionPath = resolve('extensions/chromium');
@@ -42,6 +63,7 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
     await popup.locator('#save-btn').click();
     await popup.waitForFunction(() => document.querySelector('#status-dot')?.getAttribute('data-status') === 'connected');
     const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 1080 });
     await page.goto(url);
     await page.bringToFront();
     let target: { browserId: string; tabId: number } | undefined;
@@ -80,7 +102,49 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
     const fresh = await driver.observe();
     assert.match(fresh.snapshot, /button "Go"/);
     await assert.rejects(driver.click(button), { code: 'STALE_REF' });
+    const frames: Parameters<Parameters<BrowserDriver['startScreencast']>[0]>[0][] = [];
+    const acknowledgements: number[] = [];
+    let acknowledge!: () => void;
+    const ack = new Promise<void>(resolveAck => { acknowledge = resolveAck; });
+    const forwarded = bridge.sendCdpCommand.bind(bridge);
+    bridge.sendCdpCommand = async (browserId, tabId, method, params, sessionId) => {
+      if (method === 'Page.screencastFrameAck') {
+        acknowledgements.push((params as { sessionId: number }).sessionId);
+        acknowledge();
+      }
+      return forwarded(browserId, tabId, method, params, sessionId);
+    };
+    const firstFrame = new Promise<void>((resolveFrame, rejectFrame) => {
+      const timeout = setTimeout(() => rejectFrame(new Error('等待真实扩展 screencast 首帧超时')), 10000);
+      void driver!.startScreencast(frame => {
+        frames.push(frame);
+        if (frames.length === 1) { clearTimeout(timeout); resolveFrame(); }
+      }).catch(error => { clearTimeout(timeout); rejectFrame(error); });
+    });
+    await firstFrame;
+    await ack;
+    assert.ok(acknowledgements.length > 0);
+    assert.equal(acknowledgements[0], frames[0]!.sessionId);
+    const jpegBytes = Buffer.from(frames[0]!.data, 'base64');
+    assert.equal(jpegBytes.subarray(0, 3).toString('hex'), 'ffd8ff');
+    const decodedSize = readJpegSize(jpegBytes);
+    assert.equal(frames[0]!.viewport.width, 1920);
+    assert.ok(frames[0]!.viewport.height > 0);
+    assert.equal(frames[0]!.width, decodedSize.width);
+    assert.equal(frames[0]!.height, decodedSize.height);
+    assert.ok(frames[0]!.width > 1200 && frames[0]!.width <= 1280, `实际 JPEG 宽度应在 (1200, 1280] 之间: ${frames[0]!.width}`);
+    assert.ok(frames[0]!.width < frames[0]!.viewport.width);
+    assert.equal(frames[0]!.height, Math.round(1280 * frames[0]!.viewport.height / frames[0]!.viewport.width));
+    await driver.stopScreencast();
+    const stoppedFrameCount = frames.length;
+    await page.locator('#result').evaluate(element => { element.textContent = 'stopped'; });
+    await new Promise(done => setTimeout(done, 150));
+    assert.equal(frames.length, stoppedFrameCount, '最后一个订阅退出后应停止 screencast');
+    await driver.startScreencast(frame => frames.push(frame));
     await driver.close();
+    const closedFrameCount = frames.length;
+    await new Promise(done => setTimeout(done, 150));
+    assert.equal(frames.length, closedFrameCount, '关闭驱动后不得继续出帧');
     assert.equal(page.isClosed(), false);
     assert.equal(await page.title(), 'Driver fixture');
     const store = new Store(join(directory, 'tasks.sqlite'));
