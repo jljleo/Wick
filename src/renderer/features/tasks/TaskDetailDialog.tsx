@@ -503,7 +503,7 @@ export function TaskDetailDialog({ workspace, workspaceError }: { workspace?: Wo
     closeTask();
     setTimeout(() => {
       if (document.activeElement && document.activeElement !== document.body) return;
-      const fallback = document.querySelector<HTMLElement>('.task-space__details');
+      const fallback = document.querySelector<HTMLElement>('.visual-workspace__details');
       (origin?.isConnected ? origin : fallback)?.focus({ preventScroll: true });
     }, 0);
   }

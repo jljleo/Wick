@@ -1688,16 +1688,6 @@
 
 .task-space__focus-toolbar { min-height: 40px; padding: 7px 16px; flex: 0 0 auto; gap: 10px; background: #fdfcff; }
 
-.task-space__focus-dock .dv-groupview.dv-active-group { background: #fff; }
-.task-space__focus-dock .dv-tabs-container { min-height: 43px; padding-inline: 8px; border-bottom: 1px solid var(--workspace-line); }
-.task-space__focus-dock .dv-tab { min-height: 29px; margin-block: 6px; border-radius: 7px; }
-.task-space__focus-dock .dv-tab.dv-active-tab { background: var(--workspace-violet-wash); color: var(--workspace-violet); }
-
-.task-space__dockview {
-  width: 100%;
-  height: 100%;
-}
-
 .task-space__focus-panel {
   height: 100%;
   padding: 16px;

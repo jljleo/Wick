@@ -29,12 +29,12 @@ export const mockApi = {
   dismissProviderAuth: vi.fn(),
   disconnectProvider: vi.fn(),
   openProviderAuth: vi.fn(),
-  getBrowserTree: vi.fn(),
+  getBrowserTree: vi.fn(async () => ({ running: false, port: null, error: null, browsers: [] })),
   getBrowserBridgeInfo: vi.fn(),
-  focusBrowserTab: vi.fn(),
+  focusBrowserTab: vi.fn(async () => undefined),
   openBrowserTab: vi.fn(),
-  subscribeLiveView: vi.fn(),
-  unsubscribeLiveView: vi.fn(),
+  subscribeLiveView: vi.fn(async () => ({ status: 'idle' as const })),
+  unsubscribeLiveView: vi.fn(async () => undefined),
   onLiveView: vi.fn(() => () => {}),
 } satisfies GoalLeadApi;
 

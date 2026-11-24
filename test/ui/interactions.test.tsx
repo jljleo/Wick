@@ -46,6 +46,11 @@ describe('migrated renderer interactions', () => {
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     mockApi.getTaskSubmission.mockResolvedValue('applied');
+    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [] });
+    mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
+    mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
+    mockApi.onLiveView.mockReturnValue(() => {});
+    mockApi.focusBrowserTab.mockResolvedValue(undefined);
     mockApi.getUsage.mockResolvedValue({
       entries: 0,
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
@@ -298,9 +303,7 @@ describe('migrated renderer interactions', () => {
     renderApp();
     await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + workspace.tasks[1]!.id + '"]')!);
-    const panel = await screen.findByRole('complementary', { name: '任务交互' });
-    await user.click(within(panel).getByRole('tab', { name: '成果' }));
-    await user.click(within(panel).getByRole('button', { name: '完整记录与成果' }));
+    await user.click(screen.getByRole('button', { name: '管理任务' }));
     expect(await screen.findByRole('dialog', { name: task.title })).toBeInTheDocument();
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#task-delete')).not.toBeDisabled());
     await user.click(document.querySelector<HTMLButtonElement>('#task-delete')!);
@@ -320,9 +323,7 @@ describe('migrated renderer interactions', () => {
     renderApp();
     await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + task.id + '"]')!);
-    const panel = await screen.findByRole('complementary', { name: '任务交互' });
-    await user.click(within(panel).getByRole('tab', { name: '成果' }));
-    await user.click(within(panel).getByRole('button', { name: '完整记录与成果' }));
+    await user.click(screen.getByRole('button', { name: '管理任务' }));
     await user.click(await screen.findByRole('button', { name: '调整并继续' }));
     expect(await screen.findByRole('dialog', { name: '任务已暂停' })).toBeInTheDocument();
   });

@@ -5,7 +5,7 @@ import { readLastTaskId, useShell } from '../stores/shell.ts';
 import { AppRail } from './AppRail.tsx';
 import { AppTopbar } from './AppTopbar.tsx';
 import { Toast } from './Toast.tsx';
-import { TaskSpacePage } from '../pages/TaskSpacePage.tsx';
+import { VisualWorkspacePage } from '../pages/VisualWorkspacePage.tsx';
 import { UsagePage } from '../pages/UsagePage.tsx';
 import { NewTaskDialog } from '../features/tasks/NewTaskDialog.tsx';
 import { TaskDetailDialog } from '../features/tasks/TaskDetailDialog.tsx';
@@ -73,7 +73,7 @@ export function App() {
         </div>
         <main id="main" tabIndex={-1}>
           {workspace.isPending ? <p className="page-loading muted">正在读取工作区…</p> : null}
-          {effectiveWorkspace && page === 'taskspace' ? <TaskSpacePage workspace={effectiveWorkspace} /> : null}
+          {effectiveWorkspace && page === 'taskspace' ? <VisualWorkspacePage workspace={effectiveWorkspace} /> : null}
           {page === 'usage' && effectiveWorkspace ? <UsagePage workspace={effectiveWorkspace} /> : null}
         </main>
       </div>

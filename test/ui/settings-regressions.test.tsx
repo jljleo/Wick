@@ -61,6 +61,10 @@ describe('migrated provider and model settings', () => {
     localStorage.clear();
     mockApi.getWorkspace.mockResolvedValue(structuredClone(workspace));
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
+    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [] });
+    mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
+    mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
+    mockApi.onLiveView.mockReturnValue(() => {});
     mockApi.getUsage.mockResolvedValue({
       entries: 0,
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },

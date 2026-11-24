@@ -63,6 +63,11 @@ describe('task lifecycle', () => {
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     mockApi.getTaskSubmission.mockResolvedValue('applied');
+    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [] });
+    mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
+    mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
+    mockApi.onLiveView.mockReturnValue(() => {});
+    mockApi.focusBrowserTab.mockResolvedValue(undefined);
     mockApi.getUsage.mockResolvedValue({
       entries: 0,
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
@@ -637,8 +642,7 @@ describe('task lifecycle', () => {
     localStorage.setItem(LAST_TASK_KEY, task.id);
     renderApp();
 
-    const panel = await screen.findByRole('complementary', { name: '任务交互' });
-    await user.click(await within(panel).findByRole('button', { name: '查看工作记录' }));
+    await user.click(await screen.findByRole('button', { name: '查看工作记录' }));
     const dialog = await screen.findByRole('dialog', { name: task.title });
 
     expect(dialog).toHaveAttribute('data-pane', 'evidence');
@@ -1398,9 +1402,10 @@ describe('task lifecycle', () => {
     expect(message).toHaveValue('读取恢复后发送');
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: '关闭任务详情' }));
-    const panel = await screen.findByRole('complementary', { name: '任务交互' });
-    expect(within(panel).getByRole('button', { name: '发送' })).toBeEnabled();
-    expect(within(panel).getByRole('textbox', { name: '当前任务消息' })).toHaveValue('读取恢复后发送');
+    await user.click(screen.getByRole('button', { name: '管理任务' }));
+    const reopened = await screen.findByRole('dialog', { name: task.title });
+    expect(within(reopened).getByRole('button', { name: '发送' })).toBeEnabled();
+    expect(within(reopened).getByRole('textbox', { name: '当前任务消息' })).toHaveValue('读取恢复后发送');
   });
 
   it('does not let a late detail retry unlock a different task', async () => {

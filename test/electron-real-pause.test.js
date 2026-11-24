@@ -95,8 +95,7 @@ async function waitForAgent(page, timeout = 30000) {
 
 async function openTaskDetails(page, taskId) {
   await page.locator(`[data-space-id="${taskId}"]`).click({ timeout: 15000 });
-  await page.getByRole('tab', { name: '成果', exact: true }).click({ timeout: 15000 });
-  await page.locator('#page-task-space .task-space__details').click({ timeout: 15000 });
+  await page.locator('#page-task-space .visual-workspace__details').click({ timeout: 15000 });
   await page.locator('#task-dialog').waitFor({ state: 'visible', timeout: 15000 });
 }
 
