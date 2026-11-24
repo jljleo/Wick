@@ -11,6 +11,7 @@ import type {
 } from '../workspace-contract.ts';
 
 export type { LiveViewEvent, LiveViewFrame, LiveViewStatus, LiveViewSubscriptionResult };
+export type BrowserTarget = FocusBrowserTabInput;
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledrejection';
 
@@ -20,14 +21,18 @@ export interface GoalLeadApi {
   createTask(input: { title: string; model?: PiModelSelection }): Promise<TaskSummary>;
   renameTask(input: { taskId: string; title: string }): Promise<TaskSummary>;
   archiveTask(input: { taskId: string; archived: boolean }): Promise<TaskSummary>;
-  sendTaskMessage(input: { taskId: string; sessionId?: string; text: string; requestId: string }): Promise<{ runId: string }>;
+  sendTaskMessage(input: {
+    taskId: string; sessionId?: string; text: string; requestId: string; target?: BrowserTarget;
+  }): Promise<{ runId: string }>;
   getTaskSubmission(input: TaskSubmissionCheck): Promise<TaskSubmission>;
   reviewBrowserOutcome(input: { taskId: string }): Promise<TaskSummary>;
   pauseTask(input: { taskId: string }): Promise<TaskSummary>;
   cancelTask(input: { taskId: string }): Promise<TaskSummary>;
   exitTask(input: { taskId: string }): Promise<void>;
   deleteTask(input: { taskId: string }): Promise<void>;
-  interveneTask(input: { taskId: string; sessionId?: string; text: string; requestId: string }): Promise<{ runId: string }>;
+  interveneTask(input: {
+    taskId: string; sessionId?: string; text: string; requestId: string; target?: BrowserTarget;
+  }): Promise<{ runId: string }>;
   respondToTaskRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }): Promise<void>;
   respondToTaskPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }): Promise<void>;
   getTaskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }): Promise<string>;

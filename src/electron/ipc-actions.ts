@@ -1,14 +1,14 @@
 import { z } from 'zod';
 import { UserError, userAnswerSchema } from '../domain.ts';
 import { piModelSelectionSchema, piSettingsSchema } from '../pi-contract.ts';
-import { focusBrowserTabInputSchema, openBrowserTabInputSchema } from '../browser-bridge-contract.ts';
+import { focusBrowserTabInputSchema, openBrowserTabInputSchema, type FocusBrowserTabInput } from '../browser-bridge-contract.ts';
 import type { BrowserBridgeServer } from '../browser-bridge.ts';
 import type { LiveViewHub, LiveViewSink } from '../live-view.ts';
 import type { GoalLeadApi, RendererDiagnosticEvent } from './contract.ts';
 import { usageFilterSchema } from '../workspace-contract.ts';
 import type { PiHost } from '../pi-host.ts';
 import type { Store } from '../store.ts';
-import type { Workbench } from '../workbench.ts';
+import type { BrowserTargetContext, Workbench } from '../workbench.ts';
 import type { IpcMethod } from './ipc-channels.ts';
 
 export interface IpcCallContext {
@@ -47,6 +47,19 @@ export function registerIpcActions(register: RegisterIpcAction, dependencies: Ip
   const runtimeIdle = () => {
     if (agentRuntime.snapshot().locked) throw new UserError('任务、设置或认证进行中，请完成后重试。', 409);
   };
+  const resolveBrowserTarget = (target: FocusBrowserTabInput | undefined): BrowserTargetContext | undefined => {
+    if (!target) return undefined;
+    const browser = browserBridge.getTree().browsers.find(item => item.browserId === target.browserId);
+    const tab = browser?.tabs.find(item => item.tabId === target.tabId);
+    if (!browser || !tab) throw new UserError('目标标签页不存在或已关闭。', 404);
+    return {
+      browserId: browser.browserId,
+      browserName: browser.browserName,
+      tabId: tab.tabId,
+      title: tab.title,
+      url: tab.url,
+    };
+  };
 
   register('getAgentState', empty, () => agentRuntime.snapshot());
   register('selectModel', piSettingsSchema, input => { runtimeIdle(); return agentRuntime.configure(input); });
@@ -80,8 +93,14 @@ export function registerIpcActions(register: RegisterIpcAction, dependencies: Ip
   register('renameTask', taskInput.extend({ title }), input => lead.renameTask(input));
   register('archiveTask', taskInput.extend({ archived: z.boolean() }), input => lead.archiveTask(input));
   register('sendTaskMessage', taskInput.extend({
-    sessionId: z.uuid().optional(), text: z.string().trim().min(1).max(20000), requestId: z.uuid(),
-  }), input => lead.sendTaskMessage(input));
+    sessionId: z.uuid().optional(),
+    text: z.string().trim().min(1).max(20000),
+    requestId: z.uuid(),
+    target: focusBrowserTabInputSchema.optional(),
+  }).strict(), input => lead.sendTaskMessage({
+    ...input,
+    target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
+  }));
   register('reviewBrowserOutcome', taskInput, input => lead.reviewBrowserOutcome(input.taskId));
   register('getTaskSubmission', participantInput.extend({
     requestId: z.uuid(),
@@ -97,8 +116,14 @@ export function registerIpcActions(register: RegisterIpcAction, dependencies: Ip
   register('exitTask', taskInput, input => lead.exitTask(input.taskId));
   register('deleteTask', taskInput, input => lead.deleteTask(input.taskId));
   register('interveneTask', taskInput.extend({
-    sessionId: z.uuid().optional(), text: z.string().trim().min(1).max(4000), requestId: z.uuid(),
-  }), input => lead.interveneTask(input));
+    sessionId: z.uuid().optional(),
+    text: z.string().trim().min(1).max(4000),
+    requestId: z.uuid(),
+    target: focusBrowserTabInputSchema.optional(),
+  }).strict(), input => lead.interveneTask({
+    ...input,
+    target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
+  }));
   register('respondToTaskPlan', participantInput.extend({ planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }), input => lead.answerTaskPlan(input));
   register('respondToTaskRequest', participantInput.extend({ requestId: z.uuid(), answer: userAnswerSchema }), input => lead.answerTaskRequest(input));
   register('getTaskScreenshot', participantInput.extend({ eventId: z.number().int().positive(), path: z.string().min(1).max(1000) }), input => lead.taskScreenshot(input));
