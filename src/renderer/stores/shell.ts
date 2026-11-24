@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { z } from 'zod';
+import type { BrowserTarget } from '../../electron/contract.ts';
 
 export type Page = 'taskspace' | 'usage';
 export type SettingsPage = 'general' | 'appearance' | 'providers';
@@ -20,6 +21,7 @@ export type SendTransaction = {
   text: string;
   originalDraft: string;
   messageBaseline: number;
+  target?: BrowserTarget;
   phase: 'sending' | 'uncertain' | 'not-applied';
   error: string;
 };
@@ -33,7 +35,8 @@ type ShellState = {
   taskPane: TaskPane;
   settingsOpen: boolean;
   settingsPage: SettingsPage;
-  newTaskOpen: boolean;
+  composeNewTask: boolean;
+  composeFocusSeq: number;
   taskRailOpen: boolean;
   railCollapsed: boolean;
   historyOpen: boolean;
@@ -51,7 +54,8 @@ type ShellState = {
   closeTask: () => void;
   openSettings: (page?: SettingsPage) => void;
   setSettingsOpen: (open: boolean) => void;
-  setNewTaskOpen: (open: boolean) => void;
+  setComposeNewTask: (compose: boolean) => void;
+  startNewTask: () => void;
   setTaskRailOpen: (open: boolean) => void;
   setRailCollapsed: (collapsed: boolean) => void;
   setHistoryOpen: (open: boolean) => void;
@@ -82,6 +86,11 @@ function initialTaskId() {
   }
 }
 
+const browserTargetSchema = z.object({
+  browserId: z.string().trim().min(1),
+  tabId: z.number().int().nonnegative(),
+}).strict();
+
 const sendTransactionSchema = z.object({
   kind: z.enum(['message', 'intervention']),
   requestId: z.uuid(),
@@ -91,6 +100,7 @@ const sendTransactionSchema = z.object({
   text: z.string().trim().min(1).max(20000),
   originalDraft: z.string().max(20000),
   messageBaseline: z.number().int().nonnegative(),
+  target: browserTargetSchema.optional(),
   phase: z.enum(['sending', 'uncertain', 'not-applied']),
   error: z.string().max(20000),
 }).strict().superRefine((value, context) => {
@@ -159,7 +169,8 @@ export const useShell = create<ShellState>((set, get) => ({
   taskPane: 'overview',
   settingsOpen: false,
   settingsPage: 'general',
-  newTaskOpen: false,
+  composeNewTask: false,
+  composeFocusSeq: 0,
   taskRailOpen: false,
   railCollapsed: false,
   historyOpen: false,
@@ -175,12 +186,26 @@ export const useShell = create<ShellState>((set, get) => ({
   openTask: (taskId, taskOrigin = null, taskPane = 'overview') => set({ taskId, taskOrigin, taskPane }),
   enterTaskSpace: taskSpaceId => {
     try { localStorage.setItem(LAST_TASK_KEY, taskSpaceId); } catch { /* Storage is optional. */ }
-    set({ page: 'taskspace', taskSpaceId, taskId: null, taskOrigin: null, taskRailOpen: false, historyOpen: false });
+    set({
+      page: 'taskspace',
+      taskSpaceId,
+      taskId: null,
+      taskOrigin: null,
+      composeNewTask: false,
+      taskRailOpen: false,
+      historyOpen: false,
+    });
   },
   closeTask: () => set({ taskId: null, taskOrigin: null }),
   openSettings: settingsPage => set({ settingsOpen: true, settingsPage }),
   setSettingsOpen: settingsOpen => set({ settingsOpen }),
-  setNewTaskOpen: newTaskOpen => set({ newTaskOpen }),
+  setComposeNewTask: composeNewTask => set({ composeNewTask }),
+  startNewTask: () => set(state => ({
+    page: 'taskspace',
+    composeNewTask: true,
+    composeFocusSeq: state.composeFocusSeq + 1,
+    historyOpen: false,
+  })),
   setTaskRailOpen: taskRailOpen => set({ taskRailOpen }),
   setRailCollapsed: railCollapsed => set({ railCollapsed }),
   setHistoryOpen: historyOpen => set({ historyOpen }),

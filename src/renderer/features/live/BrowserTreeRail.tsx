@@ -156,7 +156,6 @@ export function BrowserTreeRail() {
   const selectedTarget = useShell(state => state.selectedTarget);
   const setSelectedTarget = useShell(state => state.setSelectedTarget);
   const settingsOpen = useShell(state => state.settingsOpen);
-  const newTaskOpen = useShell(state => state.newTaskOpen);
   const taskRailOpen = useShell(state => state.taskRailOpen);
   const setTaskRailOpen = useShell(state => state.setTaskRailOpen);
   const railCollapsed = useShell(state => state.railCollapsed);
@@ -267,7 +266,7 @@ export function BrowserTreeRail() {
   }, [drawerOpen]);
 
   useEffect(() => {
-    if (newTaskOpen || settingsOpen || pairingOpen) {
+    if (settingsOpen || pairingOpen) {
       if (railDialogFocus.current.openedFromRail) railDialogFocus.current.wasOpen = true;
       return;
     }
@@ -294,7 +293,7 @@ export function BrowserTreeRail() {
       window.clearTimeout(outer);
       window.clearTimeout(inner);
     };
-  }, [newTaskOpen, settingsOpen, pairingOpen]);
+  }, [settingsOpen, pairingOpen]);
 
   function closeDrawer() {
     const opener = railOpenerRef.current;

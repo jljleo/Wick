@@ -1,9 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
-import { Bot, PanelLeft, Plus, X } from 'lucide-react';
+import { Bot, PanelLeft, Plus } from 'lucide-react';
 import type { BrowserTreeSnapshot } from '../../browser-bridge-contract.ts';
+import type { AgentState } from '../../pi-contract.ts';
 import type { WorkspaceSnapshot } from '../../workspace-contract.ts';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
+import { CommandDock } from '../features/live/CommandDock.tsx';
 import { LiveViewport } from '../features/live/LiveViewport.tsx';
 import { TaskHistory } from '../features/live/TaskHistory.tsx';
 import { useMediaQuery } from '../hooks/use-media-query.ts';
@@ -27,26 +29,29 @@ function statusToneClass(status: string) {
 }
 
 /**
- * Primary visual-first workspace centered on the live browser viewport and spatial trajectory.
+ * Primary visual-first workspace centered on the live browser viewport, spatial trajectory,
+ * and floating bottom CommandDock.
  */
 export function VisualWorkspacePage({
   workspace,
   loading = false,
   error,
+  agentState,
+  agentLoading = false,
 }: {
   workspace?: WorkspaceSnapshot;
   loading?: boolean;
   error?: Error | null;
+  agentState?: AgentState;
+  agentLoading?: boolean;
 }) {
   const taskSpaceId = useShell(state => state.taskSpaceId);
   const openTask = useShell(state => state.openTask);
-  const setNewTaskOpen = useShell(state => state.setNewTaskOpen);
+  const startNewTask = useShell(state => state.startNewTask);
   const railCollapsed = useShell(state => state.railCollapsed);
   const setRailCollapsed = useShell(state => state.setRailCollapsed);
   const taskRailOpen = useShell(state => state.taskRailOpen);
   const setTaskRailOpen = useShell(state => state.setTaskRailOpen);
-  const selectedTarget = useShell(state => state.selectedTarget);
-  const setSelectedTarget = useShell(state => state.setSelectedTarget);
   const narrow = useMediaQuery('(max-width: 830px)');
 
   const task = workspace?.tasks.find(item => item.id === taskSpaceId) ?? null;
@@ -65,6 +70,9 @@ export function VisualWorkspacePage({
     refetchInterval: 2000,
     refetchIntervalInBackground: false,
   });
+
+  const resolvedDetail = detail.data?.task.id === task?.id ? detail.data : undefined;
+  const detailReady = Boolean(task && resolvedDetail && !detail.isError);
 
   const showNavToggle = narrow || railCollapsed;
   const navToggle = showNavToggle ? (
@@ -86,22 +94,6 @@ export function VisualWorkspacePage({
     </Button>
   ) : null;
 
-  const targetChip = selectedTarget ? (
-    <span className="visual-workspace__target-chip" title={selectedTarget.url || selectedTarget.title || ''}>
-      <span className="visual-workspace__target-label">
-        目标 · {selectedTarget.title || selectedTarget.url || `标签页 #${selectedTarget.tabId}`}
-      </span>
-      <button
-        type="button"
-        className="visual-workspace__target-clear"
-        aria-label="清除目标标签"
-        onClick={() => setSelectedTarget(null)}
-      >
-        <X size={12} aria-hidden="true" />
-      </button>
-    </span>
-  ) : null;
-
   const createButton = (
     <Button
       id="toggle-messages"
@@ -110,11 +102,24 @@ export function VisualWorkspacePage({
       size="sm"
       aria-label="新建任务"
       disabled={!workspace}
-      onClick={() => setNewTaskOpen(true)}
+      onClick={() => startNewTask()}
     >
       <Plus size={14} aria-hidden="true" />
       <span>新建任务</span>
     </Button>
+  );
+
+  const commandDock = (
+    <CommandDock
+      workspace={workspace}
+      task={task}
+      detail={resolvedDetail}
+      detailReady={detailReady}
+      detailError={Boolean(task && detail.isError)}
+      agentState={agentState}
+      agentLoading={agentLoading}
+      browserTree={browserTree.data}
+    />
   );
 
   if (!task) {
@@ -123,7 +128,6 @@ export function VisualWorkspacePage({
         <header className="visual-workspace__header">
           <div className="visual-workspace__identity">
             {navToggle}
-            {targetChip}
           </div>
           <div className="visual-workspace__actions">
             <TaskHistory workspace={workspace} loading={loading} error={error} />
@@ -148,10 +152,11 @@ export function VisualWorkspacePage({
               </span>
               <h1 id="task-space-title" tabIndex={-1}>从一个任务开始</h1>
               <p>连接浏览器后，在这里直接观察页面实时画面、空间轨迹并随时介入。</p>
-              <Button type="button" onClick={() => setNewTaskOpen(true)}>新建第一个任务</Button>
+              <Button type="button" onClick={() => startNewTask()}>新建第一个任务</Button>
             </div>
           )}
         </div>
+        {commandDock}
       </section>
     );
   }
@@ -171,7 +176,6 @@ export function VisualWorkspacePage({
               已归档
             </Badge>
           ) : null}
-          {targetChip}
         </div>
         <div className="visual-workspace__actions">
           <TaskHistory workspace={workspace} loading={loading} error={error} />
@@ -213,15 +217,12 @@ export function VisualWorkspacePage({
       <div className="visual-workspace__stage">
         <LiveViewport
           task={task}
-          detail={detail.data?.task.id === task.id ? detail.data : undefined}
+          detail={resolvedDetail}
           browserTree={browserTree.data}
         />
       </div>
 
-      <footer className="visual-workspace__footer" aria-live="polite">
-        <span className="visual-workspace__action-text">{task.action}</span>
-        {task.error ? <span className="visual-workspace__error-text">{task.error}</span> : null}
-      </footer>
+      {commandDock}
     </section>
   );
 }

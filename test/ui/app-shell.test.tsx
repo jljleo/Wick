@@ -83,7 +83,8 @@ describe('React workspace shell', () => {
       taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
-      newTaskOpen: false,
+      composeNewTask: false,
+      composeFocusSeq: 0,
       taskRailOpen: false,
       railCollapsed: false,
       historyOpen: false,
@@ -421,9 +422,8 @@ describe('React workspace shell', () => {
     await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
 
     await user.click(screen.getByRole('button', { name: /新建第一个任务/ }));
-    expect(screen.getByRole('dialog', { name: '创建新任务' })).toBeInTheDocument();
-    await user.click(document.querySelector<HTMLButtonElement>('[data-close="new-task-dialog"]')!);
-    await waitFor(() => expect(screen.getByRole('button', { name: /新建第一个任务/ })).toHaveFocus());
+    expect(screen.getByRole('form', { name: '创建新任务' })).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveFocus());
   });
 
   it('focuses the integrated task search with the standard shortcut', async () => {
@@ -842,7 +842,8 @@ describe('React workspace shell', () => {
     await waitFor(() => expect(document.querySelector('#new-task-error')).toHaveTextContent('另一项任务正在执行'));
     expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveValue('保留新任务草稿');
     expect(mockApi.createTask).not.toHaveBeenCalled();
-    await user.click(document.querySelector<HTMLButtonElement>('[data-close="new-task-dialog"]')!);
+    await user.click(document.querySelector<HTMLButtonElement>('[data-close="command-dock-create"]')!);
+    expect(useShell.getState().composeNewTask).toBe(false);
   });
 
   it('exposes one task detail tabpanel labelled by the selected tab', async () => {

@@ -160,4 +160,46 @@ describe('shell transaction persistence', () => {
       expect(localStorage.getItem(reloaded.SEND_TRANSACTIONS_KEY)).toBeNull();
     }
   });
+
+  it('restores valid transaction target metadata and drops malformed target objects', async () => {
+    const first = await import(shellPath);
+    const interveneKey = `${taskId}/intervene`;
+    const otherSession = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const messageKey = `${taskId}/${otherSession}`;
+    const validWithTarget = {
+      kind: 'intervention',
+      requestId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      taskId,
+      sessionId,
+      draftKey: interveneKey,
+      text: '带着目标继续',
+      originalDraft: '带着目标继续',
+      messageBaseline: 2,
+      target: { browserId: 'chrome-main', tabId: 11 },
+      phase: 'not-applied',
+      error: '调整未生效',
+    };
+    const invalidTarget = {
+      kind: 'message',
+      requestId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+      taskId,
+      sessionId: otherSession,
+      draftKey: messageKey,
+      text: '坏目标',
+      originalDraft: '坏目标',
+      messageBaseline: 0,
+      target: { browserId: 'chrome-main', tabId: -1 },
+      phase: 'uncertain',
+      error: '未知',
+    };
+    localStorage.setItem(first.SEND_TRANSACTIONS_KEY, JSON.stringify({
+      [interveneKey]: validWithTarget,
+      [messageKey]: invalidTarget,
+    }));
+    vi.resetModules();
+
+    const reloaded = await import(shellPath);
+    expect(reloaded.useShell.getState().sendTransactions).toEqual({ [interveneKey]: validWithTarget });
+    expect(reloaded.useShell.getState().drafts).toEqual({ [interveneKey]: '带着目标继续' });
+  });
 });

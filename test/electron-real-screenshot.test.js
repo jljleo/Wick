@@ -162,8 +162,8 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
         document.head.append(style);
         return getComputedStyle(document.documentElement).getPropertyValue('--goallead-production-nonce').trim();
       }), '1');
-      await page.locator('#toggle-messages').click();
-      await page.locator('#new-task-dialog').waitFor({ state: 'visible', timeout: 15000 });
+      await page.locator('#open-settings').click();
+      await page.locator('#settings-dialog').waitFor({ state: 'visible', timeout: 15000 });
       const dynamicStyles = await page.evaluate(() => ({
         scrollLock: [...document.querySelectorAll('style')].some(style =>
           style.nonce === window.goallead.cspNonce
@@ -171,8 +171,8 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
         bodyOverflow: getComputedStyle(document.body).overflow,
       }));
       assert.deepEqual(dynamicStyles, { scrollLock: true, bodyOverflow: 'hidden' });
-      await page.locator('#new-task-dialog button[aria-label="关闭新建任务"]').click();
-      await page.locator('#new-task-dialog').waitFor({ state: 'detached', timeout: 15000 });
+      await page.locator('#close-settings').click();
+      await page.locator('#settings-dialog').waitFor({ state: 'detached', timeout: 15000 });
       assert.deepEqual(cspErrors, []);
     } finally {
       page.off('console', onConsole);

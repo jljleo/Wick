@@ -31,7 +31,8 @@ describe('migrated renderer interactions', () => {
       taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
-      newTaskOpen: false,
+      composeNewTask: false,
+      composeFocusSeq: 0,
       taskRailOpen: false,
       railCollapsed: false,
       historyOpen: false,
@@ -115,7 +116,7 @@ describe('migrated renderer interactions', () => {
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(document.querySelector('#model-popover')).not.toBeInTheDocument());
-    expect(document.querySelector('#new-task-dialog')).toHaveAttribute('role', 'dialog');
+    expect(document.querySelector('#command-dock')).toHaveAttribute('data-mode', 'create');
     expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveValue('保留这份任务草稿');
   });
 
@@ -217,10 +218,10 @@ describe('migrated renderer interactions', () => {
       title: '使用任务内模型',
       model: { provider: 'fixture', model: 'two', thinkingLevel: 'medium' },
     });
-    await waitFor(() => expect(useShell.getState().newTaskOpen).toBe(false));
+    await waitFor(() => expect(useShell.getState().composeNewTask).toBe(false));
   });
 
-  it('caches a created task before selecting it and names the new-task and execution dialogs', async () => {
+  it('caches a created task before selecting it and names the create form and execution dialog', async () => {
     const user = userEvent.setup();
     const created = {
       ...structuredClone(waitingTask),
@@ -234,7 +235,7 @@ describe('migrated renderer interactions', () => {
     const { queryClient } = renderApp();
     await screen.findAllByText('价格调研');
     await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
-    expect(await screen.findByRole('dialog', { name: '创建新任务' })).toBeInTheDocument();
+    expect(await screen.findByRole('form', { name: '创建新任务' })).toBeInTheDocument();
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '新任务');
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);
     expect(await screen.findByRole('alertdialog', { name: '允许本地任务执行？' })).toBeInTheDocument();
@@ -284,7 +285,7 @@ describe('migrated renderer interactions', () => {
     await waitFor(() => expect(mockApi.getTaskSubmission).toHaveBeenCalledOnce());
     const draftKey = `${created.id}/${created.primarySessionId}`;
     expect(useShell.getState().taskId).toBe(created.id);
-    expect(useShell.getState().newTaskOpen).toBe(false);
+    expect(useShell.getState().composeNewTask).toBe(false);
     expect(useShell.getState().drafts[draftKey]).toBe('首次发送证据不符');
     expect(useShell.getState().sendTransactions[draftKey]?.phase).toBe('uncertain');
     expect(useShell.getState().taskSpaceId).not.toBe(created.id);
