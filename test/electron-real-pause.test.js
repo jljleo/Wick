@@ -93,11 +93,10 @@ async function waitForAgent(page, timeout = 30000) {
   }
 }
 
-async function openTaskDetails(page, taskId) {
+async function selectTaskSpace(page, taskId) {
   await page.locator('#toggle-task-history').click({ timeout: 15000 });
   await page.locator(`[data-space-id="${taskId}"]`).click({ timeout: 15000 });
-  await page.locator('#page-task-space .visual-workspace__details').click({ timeout: 15000 });
-  await page.locator('#task-dialog').waitFor({ state: 'visible', timeout: 15000 });
+  await page.locator(`#page-task-space[data-task-id="${taskId}"]`).waitFor({ state: 'visible', timeout: 15000 });
 }
 
 test('正式 Electron 暂停单 Browser Agent，并以介入内容创建新 Run', { timeout: 120000 }, async () => {
@@ -132,9 +131,9 @@ test('正式 Electron 暂停单 Browser Agent，并以介入内容创建新 Run'
       await new Promise(resolve => setTimeout(resolve, 20));
     }
 
-    await openTaskDetails(page, task.id);
-    await page.locator('#task-pause').click({ timeout: 15000 });
-    await page.locator('#intervention-dialog').waitFor({ state: 'visible', timeout: 15000 });
+    await selectTaskSpace(page, task.id);
+    await page.locator('#dock-pause').click({ timeout: 15000 });
+    await page.waitForFunction(() => document.querySelector('#send')?.textContent?.includes('调整并继续'), null, { timeout: 15000 });
     const paused = await page.evaluate(taskId => window.goallead.getTask({ taskId }), task.id);
     assert.equal(paused.task.paused, true);
     assert.equal(paused.runs.length, 1);
@@ -146,7 +145,6 @@ test('正式 Electron 暂停单 Browser Agent，并以介入内容创建新 Run'
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 720));
     assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize()), [1024, 720]);
     await page.screenshot({ path: join(evidence, '1024x720.png') });
-    await page.locator('#intervention-dialog').getByRole('button', { name: '保持暂停' }).click();
     await app.close();
     app = undefined;
 
@@ -159,11 +157,9 @@ test('正式 Electron 暂停单 Browser Agent，并以介入内容创建新 Run'
     assert.equal(restored.runs.length, 1, '重启后不得自动续跑');
     assert.equal(restored.runs[0].status, 'cancelled');
 
-    await openTaskDetails(reopened, task.id);
-    await reopened.locator('#task-pause').click({ timeout: 15000 });
-    await reopened.locator('#intervention-dialog').waitFor({ state: 'visible', timeout: 15000 });
-    await reopened.locator('#intervention-text').fill('改为只看公开来源');
-    await reopened.locator('#intervention-submit').click();
+    await selectTaskSpace(reopened, task.id);
+    await reopened.locator('#message').fill('改为只看公开来源');
+    await reopened.locator('#send').click();
     await reopened.locator('#local-execution-dialog').waitFor({ state: 'visible', timeout: 15000 });
     await reopened.locator('#accept-local-execution').click();
 
@@ -231,11 +227,10 @@ test('正式 Electron 崩溃后标记中断，用户手动发送才创建新 Run
     assert.equal(restored.runs[0].status, 'interrupted');
     assert.equal(restored.task.pending.length, 0);
 
-    await openTaskDetails(reopened, task.id);
-    await reopened.locator('[data-task-pane="conversation"]').click({ timeout: 15000 });
+    await selectTaskSpace(reopened, task.id);
     const pageUrl = bridgeClient.pageUrl;
-    await reopened.locator('#task-message').fill(`browser:${pageUrl}`);
-    await reopened.locator('#task-send').click();
+    await reopened.locator('#message').fill(`browser:${pageUrl}`);
+    await reopened.locator('#send').click();
     await reopened.locator('#local-execution-dialog').waitFor({ state: 'visible', timeout: 15000 });
     await reopened.locator('#accept-local-execution').click();
     const resumeDeadline = Date.now() + 60000;

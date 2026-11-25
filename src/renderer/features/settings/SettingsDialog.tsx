@@ -388,16 +388,27 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
                     <article className="provider-card" key={item.id}>
                       <div className="provider-row">
                         <div className="provider-name"><strong>{item.name}</strong>{item.warning ? <span className="provider-model-warning" role="note">{item.warning}</span> : null}</div>
-                        <button
-                          type="button"
-                          className={item.configured ? 'provider-disconnect-trigger' : 'provider-connect-trigger'}
-                          data-provider-action={item.configured ? 'disconnect' : 'connect'}
-                          data-provider-id={item.id}
-                          aria-label={`${item.configured ? '断开连接' : '连接'} ${item.name}`}
-                          aria-haspopup={item.configured ? 'dialog' : undefined}
-                          disabled={settingsBusy}
-                          onClick={() => item.configured ? setDisconnectId(item.id) : onDetail(item.id)}
-                        >{item.configured ? '断开连接' : '连接'} {item.configured ? null : '→'}</button>
+                        <div className="provider-actions">
+                          {item.configured ? <button
+                            type="button"
+                            className="provider-connect-trigger"
+                            data-provider-action="connect"
+                            data-provider-id={item.id}
+                            aria-label={`重新连接 ${item.name}`}
+                            disabled={settingsBusy}
+                            onClick={() => onDetail(item.id)}
+                          >重新连接</button> : null}
+                          <button
+                            type="button"
+                            className={item.configured ? 'provider-disconnect-trigger' : 'provider-connect-trigger'}
+                            data-provider-action={item.configured ? 'disconnect' : 'connect'}
+                            data-provider-id={item.id}
+                            aria-label={`${item.configured ? '断开连接' : '连接'} ${item.name}`}
+                            aria-haspopup={item.configured ? 'dialog' : undefined}
+                            disabled={settingsBusy}
+                            onClick={() => item.configured ? setDisconnectId(item.id) : onDetail(item.id)}
+                          >{item.configured ? '断开连接' : '连接'} {item.configured ? null : '→'}</button>
+                        </div>
                       </div>
                     </article>
                   )) : <div className="provider-group-empty">{query ? '无匹配供应商' : group.configured ? '尚未配置供应商' : '所有供应商均已配置'}</div>}

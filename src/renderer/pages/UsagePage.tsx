@@ -41,7 +41,7 @@ function UsageGroup({ title, rows, fallback }: { title: string; rows: React.Reac
 }
 
 export function UsagePage({ workspace, loading = false }: { workspace?: WorkspaceSnapshot; loading?: boolean }) {
-  const openTask = useShell(state => state.openTask);
+  const enterTaskSpace = useShell(state => state.enterTaskSpace);
   const setPage = useShell(state => state.setPage);
   const railCollapsed = useShell(state => state.railCollapsed);
   const setRailCollapsed = useShell(state => state.setRailCollapsed);
@@ -129,7 +129,7 @@ export function UsagePage({ workspace, loading = false }: { workspace?: Workspac
             <p className="usage-note">共 {data.entries} 条 SDK 记录；缺失数据不估算，费用不等同供应商账单。</p>
             <div className="usage-breakdown">
               <UsageGroup title="按任务" fallback="所选范围无用量记录" rows={data.byTask.length ? data.byTask.map(item => (
-                <div className="usage-row" key={item.taskId}><span>{item.available ? <button className="text-button" data-task-id={item.taskId} onClick={event => openTask(item.taskId, event.currentTarget)}>{item.title}</button> : `${item.title}（已删除）`}</span><strong>{formatTokens(item.totals.totalTokens)}</strong></div>
+                <div className="usage-row" key={item.taskId}><span>{item.available ? <button className="text-button" data-task-id={item.taskId} onClick={() => enterTaskSpace(item.taskId)}>{item.title}</button> : `${item.title}（已删除）`}</span><strong>{formatTokens(item.totals.totalTokens)}</strong></div>
               )) : null} />
               <UsageGroup title="按日期" fallback="暂无记录" rows={data.byDay.length ? data.byDay.map(item => <div className="usage-row" key={item.date}><span>{item.date}</span><strong>{formatTokens(item.totals.totalTokens)}</strong></div>) : null} />
               <UsageGroup title="按会话" fallback="暂无记录" rows={data.byAgent.length ? data.byAgent.map(item => <div className="usage-row" key={item.sessionId}><span>{item.name}</span><strong>{formatTokens(item.totals.totalTokens)}</strong></div>) : null} />

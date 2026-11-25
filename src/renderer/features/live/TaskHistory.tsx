@@ -49,6 +49,7 @@ export function TaskHistory({
   const setHistoryOpen = useShell(state => state.setHistoryOpen);
   const enterTaskSpace = useShell(state => state.enterTaskSpace);
   const clearDrafts = useShell(state => state.clearDrafts);
+  const notify = useShell(state => state.notify);
 
   const confirmAction = useConfirmAction();
   const queryClient = useQueryClient();
@@ -79,7 +80,10 @@ export function TaskHistory({
       setActionError('');
       return;
     }
-    requestAnimationFrame(() => searchInputRef.current?.focus());
+    const frame = requestAnimationFrame(() => {
+      if (useShell.getState().historyOpen) searchInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
   }, [historyOpen]);
 
   const allTasks = useMemo(
@@ -136,16 +140,37 @@ export function TaskHistory({
     }
     setBusyId(task.id);
     setActionError('');
+    const archived = !task.archivedAt;
     try {
-      await api.archiveTask({ taskId: task.id, archived: !task.archivedAt });
+      await api.archiveTask({ taskId: task.id, archived });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['workspace'] }),
         queryClient.invalidateQueries({ queryKey: ['task', task.id] }),
       ]);
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : '归档状态更新失败');
+      try {
+        const latest = await api.getTask({ taskId: task.id });
+        const applied = archived ? !!latest.task.archivedAt : !latest.task.archivedAt;
+        queryClient.setQueryData(['task', task.id], latest);
+        if (!applied) throw cause;
+        await queryClient.invalidateQueries({ queryKey: ['workspace'] });
+      } catch {
+        setActionError(`${archived ? '归档' : '取消归档'}结果未确认，请重试读取任务后再决定：${cause instanceof Error ? cause.message : '未知错误'}`);
+      }
     } finally {
       setBusyId(null);
+    }
+  }
+
+  function isTaskNotFound(cause: unknown): boolean {
+    if (!(cause instanceof Error)) return false;
+    if ('code' in cause && (cause as { code?: unknown }).code === 'GOALLEAD_404') return true;
+    return cause.name === 'GOALLEAD_404' || /找不到/.test(cause.message);
+  }
+
+  function clearDeletedTaskDrafts(taskId: string) {
+    if (!clearDrafts(`${taskId}/`)) {
+      notify('任务已删除，但本地草稿记录清理失败；任务记录不会恢复。');
     }
   }
 
@@ -162,10 +187,20 @@ export function TaskHistory({
     setActionError('');
     try {
       await api.deleteTask({ taskId: task.id });
-      clearDrafts(`${task.id}/`);
+      clearDeletedTaskDrafts(task.id);
       await queryClient.invalidateQueries({ queryKey: ['workspace'] });
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : '删除任务失败');
+      try {
+        await api.getTask({ taskId: task.id });
+        setActionError(`删除结果未确认，任务记录仍可读取：${cause instanceof Error ? cause.message : '未知错误'}`);
+      } catch (readCause) {
+        if (!isTaskNotFound(readCause)) {
+          setActionError(`删除结果未确认，暂时无法核对任务记录：${cause instanceof Error ? cause.message : '未知错误'}`);
+        } else {
+          clearDeletedTaskDrafts(task.id);
+          await queryClient.invalidateQueries({ queryKey: ['workspace'] });
+        }
+      }
     } finally {
       setBusyId(null);
     }
@@ -192,6 +227,9 @@ export function TaskHistory({
           aria-expanded={historyOpen}
           aria-haspopup="dialog"
           aria-controls="task-history-popover"
+          onClick={() => {
+            if (!historyOpen) requestAnimationFrame(() => { if (useShell.getState().historyOpen) searchInputRef.current?.focus(); });
+          }}
         >
           <Clock size={14} aria-hidden="true" />
           <span>历史</span>
@@ -212,8 +250,17 @@ export function TaskHistory({
         }}
         onCloseAutoFocus={event => {
           event.preventDefault();
+          if (useShell.getState().historyOpen) return;
           const opener = openerRef.current;
           openerRef.current = null;
+          const active = document.activeElement;
+          const closingPopover = event.currentTarget instanceof HTMLElement ? event.currentTarget : popoverRef.current;
+          const focusLostOrInsidePopover =
+            !active
+            || active === document.body
+            || active === document.documentElement
+            || Boolean(closingPopover?.contains(active));
+          if (!focusLostOrInsidePopover) return;
           const target = opener?.isConnected ? opener : document.getElementById('toggle-task-history');
           target?.focus();
         }}
@@ -373,7 +420,11 @@ export function TaskHistory({
                         onClick={() => {
                           enterTaskSpace(task.id);
                           if (window.matchMedia?.('(max-width: 830px)')?.matches) {
-                            requestAnimationFrame(() => document.getElementById('task-space-title')?.focus({ preventScroll: true }));
+                            requestAnimationFrame(() => {
+                              if (!useShell.getState().historyOpen) {
+                                document.getElementById('task-space-title')?.focus({ preventScroll: true });
+                              }
+                            });
                           }
                         }}
                       >

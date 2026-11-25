@@ -148,7 +148,7 @@ Pi 工具(utilityProcess) ──peer_request{kind:'browser'}──▶ Workbench#
 2. 删除 `browser_exec` 的同一步删除 `worker-runtime.ts`、`worker-local.ts` 与 `workers/browser/`（替换即删旧），模块 4 不再承担此项。
 3. 持续 screencast 帧流放到模块 3；模块 2 仅提供 `observe` 截图与动作坐标事件。
 
-## 五、模块 3 规格：`visual-workspace`（规划完成，决议已确认，待实施）
+## 五、模块 3 规格：`visual-workspace`（已完成实现与双闭环实测，待人工最终验收）
 
 ### Objective
 - 按 [DESIGN.md](../DESIGN.md) v2 单页聚焦态替换过渡期旧三栏工作台：左侧可折叠「浏览器 → 标签页」树、主视口实时画面 + 紫色光标轨迹层、底部唯一悬浮命令框 + 灵动状态胶囊 + 轻量结果浮卡。
@@ -159,7 +159,7 @@ Pi 工具(utilityProcess) ──peer_request{kind:'browser'}──▶ Workbench#
 ### 已核实的技术事实
 - `BrowserPeerSession` 目前是 `Workbench.#sendMessage` 内的单次 Run 局部闭包（首次执行非标签类动作时才懒创建并经 `CdpRelay` 附加调试会话，Run 结束在 `finally` 中 `close()` 并 detach），且 `BrowserPeer` 接口尚未暴露 `onFrame` / `currentTarget`。`BrowserBridgeServer.attachDebugger` 幂等但 detach 不计数。帧流因此**不另行附加**，而是复用驱动持有的 Playwright `Page`，经 `newCDPSession(page)` 调 `Page.startScreencast`，同时：
   1. 在 `Workbench` 增加按 `taskId` 挂接活跃 peer 的内部钩子，使 `LiveViewHub` 支持持久 `taskId` 订阅并在后续 Run 建连或切页时自动挂载；
-  2. Task 1 当前在收到帧后立即发送 `Page.screencastFrameAck`，须在 Task 2 改为按节流窗口延迟 ack 背压（≥ 125 ms 间隔，≤ 8 fps），从源头避免 Chromium 与扩展 WS 无谓高频编码传输；
+  2. 已在 Task 2 将 `Page.screencastFrameAck` 从收帧即发改为按节流窗口延迟 ack 背压（≥ 125 ms 间隔，≤ 8 fps），并配合 `captureSettleFrame` 静默防自激护栏与 `CdpRelay` 普通命令 FIFO 串行调度，从源头避免 Chromium 与扩展 WS 无谓高频编码传输及主会话帧上下文竞态；
   3. `LiveViewHub` 为每个 `taskId` 缓存最新一帧（≤ 2 MiB），当 Run 结束或暂停释放调试会话时维持「画面已定格」/「画面暂停」底图，避免模型未调 `observe(screenshot: true)` 时画面闪退回空占位。
 - 全局同一时间只允许一个任务执行，模块 3 同一时刻最多一路实时帧流。
 - 现有 `IPC_CHANNELS`（[ipc-channels.ts](../src/electron/ipc-channels.ts)）通过 `satisfies Record<keyof GoalLeadApi, string>` 映射全部 `invoke` 请求/响应，单向帧流与状态推送须拆分到独立的 `IPC_EVENTS` 映射并纳入 [electron-ipc-channels.test.ts](../test/electron-ipc-channels.test.ts) 安全审计；CSP 已允许 `img-src 'self' data:`、`connect-src 'none'`，帧以 JPEG base64 经主进程推送并渲染为 `data:` URL，**无需修改 `csp.mjs`**；同时远程 `http(s):` `tab.favIconUrl` 会被 CSP 拦截，因此仅 `data:image/` 形式的 favicon 可渲染为 `<img>`，其余一律降级为域名/首字色块徽标。

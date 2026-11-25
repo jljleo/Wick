@@ -99,6 +99,13 @@ export function CommandDock({
   agentState,
   agentLoading = false,
   browserTree,
+  recordsOpen = false,
+  onToggleRecords,
+  resultAvailable = false,
+  resultDismissed = false,
+  onReopenResult,
+  pendingHidden = false,
+  onReopenPending,
 }: {
   workspace?: WorkspaceSnapshot;
   task: TaskSummary | null;
@@ -108,12 +115,18 @@ export function CommandDock({
   agentState?: AgentState;
   agentLoading?: boolean;
   browserTree?: BrowserTreeSnapshot;
+  recordsOpen?: boolean;
+  onToggleRecords?: () => void;
+  resultAvailable?: boolean;
+  resultDismissed?: boolean;
+  onReopenResult?: () => void;
+  pendingHidden?: boolean;
+  onReopenPending?: () => void;
 }) {
   const composeNewTask = useShell(state => state.composeNewTask);
   const composeFocusSeq = useShell(state => state.composeFocusSeq);
   const setComposeNewTask = useShell(state => state.setComposeNewTask);
   const startNewTask = useShell(state => state.startNewTask);
-  const openTask = useShell(state => state.openTask);
   const enterTaskSpace = useShell(state => state.enterTaskSpace);
   const openSettings = useShell(state => state.openSettings);
   const notify = useShell(state => state.notify);
@@ -428,8 +441,7 @@ export function CommandDock({
       setDraft(draftKey, createDraft);
       const draftRevision = useShell.getState().draftRevisions[draftKey] ?? 0;
       if (!beginSend(transactionRecord)) {
-        setComposeNewTask(false);
-        openTask(created.id);
+        enterTaskSpace(created.id);
         notify('任务已创建，但本地首次发送状态无法保存；原稿已保留，本次消息未发送。');
         return;
       }
@@ -448,8 +460,7 @@ export function CommandDock({
       const outcome = await taskMessageSubmission(transactionRecord);
       if (outcome === 'applied') {
         if (!clearSend(transactionRecord.draftKey, transactionRecord.requestId)) {
-          setComposeNewTask(false);
-          openTask(created.id);
+          enterTaskSpace(created.id);
           notify('首次消息已确认提交，但本地发送事务无法清除；请保持任务打开并稍后核对。');
           return;
         }
@@ -460,13 +471,11 @@ export function CommandDock({
       }
       if (outcome === 'not-applied' && cause) {
         if (!clearSend(transactionRecord.draftKey, transactionRecord.requestId)) {
-          setComposeNewTask(false);
-          openTask(created.id);
+          enterTaskSpace(created.id);
           notify('任务已创建，但本地首次发送事务无法清除；请保持任务打开并稍后核对。');
           return;
         }
-        setComposeNewTask(false);
-        openTask(created.id);
+        enterTaskSpace(created.id);
         const failure = cause instanceof Error ? `：${cause.message}` : '';
         notify(`任务已创建，但首次发送未生效${failure}；原稿已保留。`);
         return;
@@ -481,14 +490,12 @@ export function CommandDock({
         phase: 'uncertain',
         error: message,
       });
-      setComposeNewTask(false);
-      openTask(created.id);
+      enterTaskSpace(created.id);
       notify(persisted ? `${message}；原稿已保留。` : `${message}；本地事务状态无法保存，请保持当前窗口并稍后核对。`);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : '创建任务失败。';
       if (created) {
-        setComposeNewTask(false);
-        openTask(created.id);
+        enterTaskSpace(created.id);
         notify(`任务已创建，但本地发送状态异常：${message}。先检查该任务记录，再决定是否补发。`);
       } else if (definitelyNotCreated(cause)) {
         setCreateError(message);
@@ -900,6 +907,7 @@ export function CommandDock({
     ? creating
     : sending || pausing || (!!transaction && transaction.phase !== 'not-applied');
   const checking = sendOperation === 'checking' || checkingSend;
+  const showTxBanner = Boolean(transaction && transaction.phase !== 'sending' && !sending && sendOperation !== 'sending');
 
   const taskStatusMessage = sending || sendOperation === 'sending'
     ? '正在发送，等待任务记录确认…'
@@ -956,6 +964,10 @@ export function CommandDock({
     </span>
   ) : null;
 
+  const showCapsuleAction = Boolean(
+    taskSummary?.action && (activeTask || !resultAvailable || resultDismissed || recordsOpen),
+  );
+
   return (
     <section
       id="command-dock"
@@ -968,9 +980,11 @@ export function CommandDock({
           <div className="command-dock__capsule-info">
             <span className={`command-dock__capsule-dot command-dock__capsule-dot--${capsuleTone(taskSummary)}`} aria-hidden="true" />
             <span className="command-dock__capsule-state">{taskStatusLabels[taskSummary.status]}</span>
-            <span className="command-dock__capsule-action" title={taskSummary.action || taskSummary.error || ''}>
-              {taskSummary.action}
-            </span>
+            {showCapsuleAction ? (
+              <span className="command-dock__capsule-action" title={taskSummary.action || taskSummary.error || ''}>
+                {taskSummary.action}
+              </span>
+            ) : null}
             {taskSummary.error ? (
               <span className="command-dock__capsule-error" title={taskSummary.error}>
                 {taskSummary.error}
@@ -1002,13 +1016,35 @@ export function CommandDock({
                 </button>
               </>
             ) : null}
+            {pendingHidden && taskSummary.pending.length > 0 ? (
+              <button
+                id="dock-pending"
+                type="button"
+                className="command-dock__capsule-btn command-dock__capsule-btn--warn"
+                onClick={() => onReopenPending?.()}
+              >
+                待处理 ({taskSummary.pending.length})
+              </button>
+            ) : null}
+            {resultAvailable && resultDismissed && !recordsOpen ? (
+              <button
+                id="dock-result"
+                type="button"
+                className="command-dock__capsule-btn"
+                onClick={() => onReopenResult?.()}
+              >
+                结果
+              </button>
+            ) : null}
             <button
               id="dock-trajectory"
               type="button"
               className="command-dock__capsule-btn"
-              onClick={event => openTask(taskSummary.id, event.currentTarget, 'evidence')}
+              aria-expanded={recordsOpen}
+              aria-controls="task-records-panel"
+              onClick={() => onToggleRecords?.()}
             >
-              轨迹 ▾
+              {recordsOpen ? '收起轨迹 ▴' : '轨迹 ▾'}
             </button>
           </div>
         </div>
@@ -1323,7 +1359,7 @@ export function CommandDock({
               void submitTaskCommand();
             }}
           >
-            {transaction ? (
+            {showTxBanner && transaction ? (
               <div className="command-dock__tx-banner" role="status" aria-live="polite">
                 <span>{transaction.error || '发送结果未确认，请先核对任务记录'}</span>
                 <div className="command-dock__tx-actions">
@@ -1331,7 +1367,7 @@ export function CommandDock({
                     id="dock-check-send"
                     type="button"
                     className="command-dock__tx-btn"
-                    disabled={checking || sending || pausing}
+                    disabled={checking || pausing}
                     onClick={() => void checkUncertainTransaction()}
                   >
                     {checking ? '核对中…' : '核对发送结果'}
@@ -1395,7 +1431,7 @@ export function CommandDock({
               />
             </div>
 
-            {dockError || (!transaction && taskStatusMessage) ? (
+            {dockError || (!showTxBanner && taskStatusMessage) ? (
               <div className="command-dock__alerts">
                 {dockError ? (
                   <p id="dock-error" className="command-dock__error" role="alert">{dockError}</p>

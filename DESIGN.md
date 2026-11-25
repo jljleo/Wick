@@ -56,17 +56,17 @@ components:
 
 > 设计令牌的唯一版本化来源为上方 YAML frontmatter（本地同步维护 `.impeccable/design.json`）。
 
-## 已拍板的目标交互设计（v2 极简视觉优先，待模块 3–4 实施）
+## 已拍板的目标交互设计（v2 极简视觉优先：模块 3 已落地，模块 4 待实施）
 
 - **设计原则**：取消 Coding Agent 式右侧长聊天栏，主视口约 `85%–90%` 留给真实浏览器网页；交互收敛为「左侧浏览器父子树 + 画面内空间轨迹 + 底部唯一悬浮输入框 + 轻量结果浮卡」。
-- **单页聚焦态**（[v2-demo-1 HTML](docs/design-v2/v2-demo-1-focus-trajectory.html) · [效果图](docs/design-v2/v2-demo-1-focus-trajectory.png)）：左侧 `224px` 可折叠「浏览器 → 标签页」父子树（按 Chrome / Edge / Arc 分组，仅保留图标、标题与状态微点，分组右侧 `+` 支持从零新开任务页）；主视口直接绘制 `#7253ec` 协作光标、虚线轨迹、点击波纹与扫描高亮；底部居中唯一悬浮命令框（左端带目标标签芯片，点掉 `×` 即从零开后台页，可随时原地输入纠偏），上方仅留一行深色磨砂灵动状态胶囊（暂停 + 按需展开「轨迹 ▾」）。
-- **无聊天栏交付与轻交互**（[v2-demo-2 HTML](docs/design-v2/v2-demo-2-interact-and-result.html) · [效果图](docs/design-v2/v2-demo-2-interact-and-result.png)）：背景保留真实网页并用虚线框标注提取区域供核对；输入框上方原地浮出紧凑结果卡（状态、横向折叠步骤轨迹、核心指标格、1 句建议、后续追问快捷芯片、可关闭 `×` 与时钟历史入口），下方输入框原地继续追问。
-- **多标签并行态**（[v2-demo-3 HTML](docs/design-v2/v2-demo-3-parallel-grid.html) · [效果图](docs/design-v2/v2-demo-3-parallel-grid.png)）：左侧父子树用 2px 左侧任务分组连线标识并行归属；一键在单页聚焦与 2×2 实时监看墙间切换；某标签触发登录/验证码时，在该格原地浮出琥珀色（`#ba761b`）人工介入层并只暂停该格，不阻塞其余并行标签；右上角 `⤢` 放大回单页聚焦。
+- **单页聚焦态**（模块 3 已落地，参考 [v2-demo-1 HTML](docs/design-v2/v2-demo-1-focus-trajectory.html) · [效果图](docs/design-v2/v2-demo-1-focus-trajectory.png)）：左侧 `224px` 可折叠 `BrowserTreeRail`（按 Chrome / Edge / Arc 分组，仅保留图标、标题与状态微点，分组右侧 `+` 支持从零新开任务页，`<= 830px` 窄屏统一切换为滑出抽屉）；主视口 `LiveViewport` 直接绘制 `#7253ec` 协作光标、虚线轨迹与点击波纹；底部居中 `CommandDock`（左端带目标标签芯片，点掉 `×` 即从零开后台页，暂停后提供页面结果核对确认再继续），上方留有灵动状态胶囊（暂停与按需展开动作/轨迹）。
+- **无聊天栏交付与轻交互**（模块 3 已落地并收敛非目标，参考 [v2-demo-2 HTML](docs/design-v2/v2-demo-2-interact-and-result.html) · [效果图](docs/design-v2/v2-demo-2-interact-and-result.png)）：背景保留停流定格的真实网页；输入框上方原地浮出紧凑 `ResultCard`（状态、横向步数胶囊与可展开记录、结果正文、本地确定性后续追问芯片、可关闭 `×`、`TaskHistory` 时钟历史入口、`PendingForms` 人工协同表单与 `ModelFailureRecovery` 失败恢复），下方输入框原地继续追问。网页内虚线提取框与动态指标格属模块 3 显式非目标，当前未实现。
+- **多标签并行态**（待模块 4 实施，参考 [v2-demo-3 HTML](docs/design-v2/v2-demo-3-parallel-grid.html) · [效果图](docs/design-v2/v2-demo-3-parallel-grid.png)）：左侧父子树用 2px 左侧任务分组连线标识并行归属；一键在单页聚焦与 2×2 实时监看墙间切换；某标签触发登录/验证码时，在该格原地浮出琥珀色（`#ba761b`）人工介入层并只暂停该格，不阻塞其余并行标签；右上角 `⤢` 放大回单页聚焦。
 
-## 过渡期旧版实现（当前已运行，待模块 3 拆除）
+## 旧版三栏工作台拆除状态
 
-- 当前应用内运行的仍是旧三栏布局（左侧任务导航 → 中央单 `Browser Agent` 卡片 + Dockview 检查面板 → 右侧固定聊天/协调区），将在模块 3（`visual-workspace`）中按上方 v2 方案整体替换并拆除冗余代码。
-- 新增视觉与交互能力不得继续叠加在旧三栏聊天工作台上。
+- 过渡期旧三栏布局（`TaskSpacePage`、`TaskSpaceConversation`、`AgentEvidencePreview` 与 `dockview-react` 面板系统等）已在模块 3 整体替换并拆除，由 `VisualWorkspacePage` 承接全部单页聚焦与轻交互体验（响应断点统一收敛至 `<= 830px` 抽屉模式）。
+- 后续模块 4（`parallel-wall`）将在当前 v2 极简工作台上直接扩展。
 
 ## 关键交互约定
 

@@ -33,7 +33,8 @@ export class CdpRelay {
   private attached = false;
   private starting: Promise<string> | null = null;
   private closing: Promise<void> | null = null;
-  private handling: Promise<void> | undefined;
+  private streamHandling: Promise<void> | undefined;
+  private commandHandling: Promise<void> | undefined;
   private readonly pending = new Map<number, PendingCommand>();
   private targetInfo: z.infer<typeof targetInfoSchema>['targetInfo'] | null = null;
   private readonly bridge: RelayBridge;
@@ -65,7 +66,8 @@ export class CdpRelay {
           if (event.method === 'Target.detachedFromTarget' && typeof params?.sessionId === 'string') this.children.delete(params.sessionId);
           const isScreencastEvent = event.method === 'Page.screencastFrame' || event.method === 'Page.screencastVisibilityChanged';
           const activeScreencast = this.screencastSession && this.children.has(this.screencastSession) ? this.screencastSession : undefined;
-          const sessionId = isScreencastEvent && activeScreencast ? activeScreencast : event.sessionId ?? this.sessionId;
+          if (isScreencastEvent && !activeScreencast) return;
+          const sessionId = isScreencastEvent ? activeScreencast! : event.sessionId ?? this.sessionId;
           this.send(this.connection, { method: event.method, params: event.params ?? {}, sessionId });
         });
         this.unsubscribeDetach = this.bridge.onTabDetached?.(event => {
@@ -146,10 +148,15 @@ export class CdpRelay {
       const command: PendingCommand = { ...parsed.data, connection };
       this.pending.set(command.id, command);
       if (this.isStreamLifecycle(command.method)) {
-        this.handling = (this.handling ?? Promise.resolve())
-          .then(() => this.handleMessage(command));
+        this.streamHandling = (this.streamHandling ?? Promise.resolve())
+          .then(() => this.handleMessage(command), () => this.handleMessage(command));
+      } else if ((command.method === 'Runtime.callFunctionOn' || command.method === 'Runtime.evaluate')
+        && command.params?.awaitPromise === true) {
+        void (this.commandHandling ?? Promise.resolve())
+          .then(() => this.handleMessage(command), () => this.handleMessage(command));
       } else {
-        void this.handleMessage(command);
+        this.commandHandling = (this.commandHandling ?? Promise.resolve())
+          .then(() => this.handleMessage(command), () => this.handleMessage(command));
       }
     });
   }

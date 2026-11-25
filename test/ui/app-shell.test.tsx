@@ -78,9 +78,7 @@ describe('React workspace shell', () => {
     setViewportWidth(1500);
     useShell.setState({
       page: 'taskspace',
-      taskId: null,
       taskSpaceId: null,
-      taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
       composeNewTask: false,
@@ -121,7 +119,7 @@ describe('React workspace shell', () => {
     });
   });
 
-  it('opens a visual workspace for the selected task with live viewport fallback and detail access', async () => {
+  it('opens a visual workspace for the selected task with live viewport fallback and records access', async () => {
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     const user = userEvent.setup();
     renderApp();
@@ -134,9 +132,9 @@ describe('React workspace shell', () => {
     expect(screen.queryByRole('button', { name: '工作台' })).not.toBeInTheDocument();
     expect(screen.getByText('实时画面尚未接入')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '在浏览器打开' })).toBeDisabled();
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    expect(await screen.findByRole('dialog', { name: '价格调研' })).toBeInTheDocument();
-    expect(useShell.getState().taskId).toBe(ids.task);
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    expect(await screen.findByRole('region', { name: '任务轨迹与工作记录' })).toBeInTheDocument();
+    expect(useShell.getState().taskSpaceId).toBe(ids.task);
   });
 
   it('keeps the last workspace visible when refresh fails and recovers from the retry action', async () => {
@@ -193,7 +191,7 @@ describe('React workspace shell', () => {
     expect(screen.getByRole('button', { name: '新建任务' })).not.toBeDisabled();
   });
 
-  it('distinguishes confirmed results, latest replies and static evidence in task detail', async () => {
+  it('distinguishes confirmed results, latest replies and static evidence in ResultCard and records panel', async () => {
     const task = structuredClone(workspace.tasks[1]!);
     task.latestRun = { id: ids.request, agentId: ids.session2, senderAgentId: null, status: 'succeeded', text: '完成整理', result: '已确认整理结论', error: null, startedAt: at, finishedAt: at };
     mockApi.getTask.mockResolvedValue({
@@ -207,12 +205,16 @@ describe('React workspace shell', () => {
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
     await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task2 + '"]')!);
-    await user.click(await screen.findByRole('button', { name: '管理任务' }));
-    const dialog = await screen.findByRole('dialog', { name: task.title });
-    expect(within(dialog).getByText('已确认整理结论')).toBeInTheDocument();
-    expect(within(dialog).getByText('最新过程回复')).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('tab', { name: '完整工作记录' }));
-    expect(within(dialog).getByText('已登记页面证据')).toBeInTheDocument();
+    const card = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('#result-card');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    expect(within(card).getByText('已确认整理结论')).toBeInTheDocument();
+    expect(within(card).getByText('最新过程回复')).toBeInTheDocument();
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
+    expect(within(panel).getByText('已登记页面证据')).toBeInTheDocument();
   });
 
   it('only loads a registered screenshot for the matching task session when requested', async () => {
@@ -244,11 +246,10 @@ describe('React workspace shell', () => {
       taskId: ids.task, sessionId: otherSession, eventId: 42, path: 'shot.png',
     }));
     expect(await within(stage).findByRole('img', { name: '实际浏览器静态截图' })).toHaveAttribute('src', 'data:image/png;base64,aGVsbG8=');
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const dialog = await screen.findByRole('dialog', { name: '价格调研' });
-    await user.click(within(dialog).getByRole('tab', { name: '完整工作记录' }));
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
     expect(mockApi.getTaskScreenshot).toHaveBeenCalledTimes(1);
-    await user.click(within(dialog).getByRole('button', { name: /查看静态截图/ }));
+    await user.click(within(panel).getByRole('button', { name: /查看静态截图/ }));
     await waitFor(() => expect(mockApi.getTaskScreenshot).toHaveBeenCalledTimes(2));
   });
 
@@ -275,19 +276,22 @@ describe('React workspace shell', () => {
     expect(mockApi.getTaskScreenshot).toHaveBeenCalledTimes(1);
   });
 
-  it('answers a pending request from the task detail pending queue', async () => {
+  it('answers a pending request from the inline pending queue', async () => {
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     mockApi.respondToTaskRequest.mockResolvedValue(undefined);
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
-    await user.click(screen.getByRole('button', { name: '待处理 (1)' }));
 
-    const dialog = await screen.findByRole('dialog', { name: '价格调研' });
-    expect(within(dialog).getByText('公开资料范围？')).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: '提交回答' })).toBeDisabled();
-    await user.type(within(dialog).getByRole('textbox', { name: '你的回答' }), '公开官网');
-    await user.click(within(dialog).getByRole('button', { name: '提交回答' }));
+    const pending = await waitFor(() => {
+      const region = document.querySelector<HTMLElement>('#task-pending');
+      expect(region).not.toBeNull();
+      return region!;
+    });
+    expect(within(pending).getByText('公开资料范围？')).toBeInTheDocument();
+    expect(within(pending).getByRole('button', { name: '提交回答' })).toBeDisabled();
+    await user.type(within(pending).getByRole('textbox', { name: '你的回答' }), '公开官网');
+    await user.click(within(pending).getByRole('button', { name: '提交回答' }));
     expect(mockApi.respondToTaskRequest).not.toHaveBeenCalled();
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
     await waitFor(() => expect(mockApi.respondToTaskRequest).toHaveBeenCalledWith({
@@ -295,11 +299,9 @@ describe('React workspace shell', () => {
     }));
   });
 
-  it('keeps messages scoped per task and participant with confirmed sending', async () => {
+  it('keeps messages scoped per task and primary session with confirmed sending', async () => {
     const snapshot = structuredClone(workspace);
-    const task = snapshot.tasks[1]!;
-    const anotherSession = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
-    task.participants.push({ ...task.participants[0]!, sessionId: anotherSession, name: 'Browser Agent 2' });
+    const secondTask = snapshot.tasks[1]!;
     mockApi.getWorkspace.mockResolvedValue(snapshot);
     mockApi.getTask.mockImplementation(async ({ taskId }) => ({
       task: structuredClone(snapshot.tasks.find(item => item.id === taskId)!),
@@ -309,31 +311,31 @@ describe('React workspace shell', () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
+
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
+    await user.type(message, '任务 A 草稿');
+
     await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task2 + '"]')!);
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const dialog = await screen.findByRole('dialog', { name: task.title });
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
-    await user.type(message, 'A Agent 草稿');
-    await chooseSelect(user, within(dialog).getByRole('combobox', { name: '任务消息接收者' }), 'Browser Agent 2');
+    await screen.findByRole('heading', { name: secondTask.title, level: 1 });
     expect(message).toHaveValue('');
-    await user.type(message, '第二个 Browser Agent 的消息');
-    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    await user.type(message, '任务 B 的确认消息');
+    await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#send')).toBeEnabled());
+    await user.click(document.querySelector<HTMLButtonElement>('#send')!);
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
     await waitFor(() => expect(mockApi.sendTaskMessage).toHaveBeenCalledWith({
       taskId: ids.task2,
-      sessionId: anotherSession,
-      text: '第二个 Browser Agent 的消息',
+      sessionId: secondTask.primarySessionId,
+      text: '任务 B 的确认消息',
       requestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
     }));
     expect(message).toHaveValue('');
-    await chooseSelect(user, within(dialog).getByRole('combobox', { name: '任务消息接收者' }), /^Browser Agent(?:（默认）)?$/);
-    expect(message).toHaveValue('A Agent 草稿');
-    await user.click(within(dialog).getByRole('button', { name: '关闭任务详情' }));
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const reopened = await screen.findByRole('dialog', { name: task.title });
-    expect(within(reopened).getByRole('textbox', { name: '当前任务消息' })).toHaveValue('A Agent 草稿');
+
+    await openHistory(user);
+    await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveValue('任务 A 草稿');
   });
 
   it('searches and filters the task index without replacing the open task space', async () => {
@@ -358,7 +360,7 @@ describe('React workspace shell', () => {
     renderApp();
     expect(await screen.findByRole('heading', { name: '价格调研', level: 1 })).toBeInTheDocument();
     expect(document.querySelector('.all-work')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '待处理 (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '需要你处理' })).toBeInTheDocument();
     const popover = await openHistory(user);
     expect(popover.querySelector('[data-task-id="' + ids.task + '"]')).toHaveAttribute('aria-current', 'page');
   });
@@ -821,7 +823,7 @@ describe('React workspace shell', () => {
 
     await waitFor(() => expect(mockApi.createTask).toHaveBeenCalledOnce());
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
-    expect(useShell.getState().taskId).toBe(created.id);
+    expect(useShell.getState().taskSpaceId).toBe(created.id);
     expect(useShell.getState().drafts[`${created.id}/${created.primarySessionId}`]).toBe('持久化失败不得发送');
     expect(useShell.getState().sendTransactions).toEqual({});
     expect(localStorage.getItem(SEND_TRANSACTIONS_KEY)).toBeNull();
@@ -846,7 +848,7 @@ describe('React workspace shell', () => {
     expect(useShell.getState().composeNewTask).toBe(false);
   });
 
-  it('exposes one task detail tabpanel labelled by the selected tab', async () => {
+  it('exposes one records tabpanel labelled by the selected tab', async () => {
     const user = userEvent.setup();
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     renderApp();
@@ -854,38 +856,35 @@ describe('React workspace shell', () => {
 
     await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    await waitFor(() => expect(document.querySelector('#task-dialog')).toBeInTheDocument());
-    const dialog = document.querySelector<HTMLElement>('#task-dialog')!;
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
 
-    const selected = within(dialog).getByRole('tab', { selected: true });
-    const panels = within(dialog).getAllByRole('tabpanel');
+    const selected = within(panel).getByRole('tab', { selected: true });
+    const panels = within(panel).getAllByRole('tabpanel');
     expect(panels).toHaveLength(1);
     expect(selected).toHaveAttribute('aria-controls', panels[0]!.id);
     expect(panels[0]).toHaveAttribute('aria-labelledby', selected.id);
 
-    await user.click(within(dialog).getByRole('tab', { name: '任务对话' }));
-    const conversationTab = within(dialog).getByRole('tab', { selected: true });
-    const conversationPanels = within(dialog).getAllByRole('tabpanel');
+    await user.click(within(panel).getByRole('tab', { name: '对话历史' }));
+    const conversationTab = within(panel).getByRole('tab', { selected: true });
+    const conversationPanels = within(panel).getAllByRole('tabpanel');
     expect(conversationPanels).toHaveLength(1);
     expect(conversationTab).toHaveAttribute('aria-controls', conversationPanels[0]!.id);
     expect(conversationPanels[0]).toHaveAttribute('aria-labelledby', conversationTab.id);
   });
 
-  it('wraps task detail tab navigation at both ends with arrow keys', async () => {
+  it('wraps records tab navigation at both ends with arrow keys', async () => {
     const user = userEvent.setup();
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
     await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    await waitFor(() => expect(document.querySelector('#task-dialog')).toBeInTheDocument());
-    const dialog = document.querySelector<HTMLElement>('#task-dialog')!;
-    await waitFor(() => expect(document.querySelector('#task-title')).toHaveFocus());
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
 
-    const first = within(dialog).getByRole('tab', { name: '当前状态' });
-    const last = within(dialog).getByRole('tab', { name: '完整工作记录' });
+    const first = within(panel).getByRole('tab', { name: '完整工作记录' });
+    const last = within(panel).getByRole('tab', { name: '对话历史' });
     first.focus();
     await user.keyboard('{ArrowLeft}');
     await waitFor(() => expect(last).toHaveFocus());
@@ -917,7 +916,6 @@ describe('React workspace shell', () => {
 
     await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
-    await user.click(screen.getByRole('button', { name: '待处理 (1)' }));
     const pending = await waitFor(() => {
       const form = document.querySelector<HTMLFormElement>('#task-pending form');
       expect(form).not.toBeNull();
@@ -963,7 +961,6 @@ describe('React workspace shell', () => {
 
     await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
-    await user.click(screen.getByRole('button', { name: '待处理 (1)' }));
     const pending = await waitFor(() => {
       const form = document.querySelector<HTMLFormElement>('#task-pending form');
       expect(form).not.toBeNull();

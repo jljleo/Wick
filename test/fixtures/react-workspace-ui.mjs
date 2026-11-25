@@ -1,5 +1,5 @@
-// Built React renderer in Electron with a strict synthetic Browser Agent API.
-import { app, BrowserWindow, session } from 'electron';
+// Built React renderer in Electron with a strict synthetic Browser Agent API (v2 visual workspace).
+import { app, BrowserWindow, nativeImage, session } from 'electron';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -70,6 +70,42 @@ function pngSize(buffer) {
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
 
+function createSyntheticImages() {
+  const w = 320;
+  const h = 180;
+  const buf = Buffer.alloc(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4;
+      let b = 0xfd;
+      let g = 0xf8;
+      let r = 0xf8;
+      if (y >= 16 && y < 44 && x >= 16 && x < w - 16) {
+        b = 0xec;
+        g = 0x53;
+        r = 0x72;
+      } else if (y >= 60 && y < 108 && x >= 16 && x < w - 16) {
+        b = 0xff;
+        g = 0xf6;
+        r = 0xf4;
+      } else if (y >= 124 && y < 156 && x >= 16 && x < 120) {
+        b = 0x65;
+        g = 0x9a;
+        r = 0x1a;
+      }
+      buf[i] = b;
+      buf[i + 1] = g;
+      buf[i + 2] = r;
+      buf[i + 3] = 0xff;
+    }
+  }
+  const image = nativeImage.createFromBitmap(buf, { width: w, height: h });
+  return {
+    pngDataUrl: image.toDataURL(),
+    jpegBase64: image.toJPEG(75).toString('base64'),
+  };
+}
+
 const ids = {
   waiting: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   complete: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -88,31 +124,33 @@ const scenarioNames = [
   'workspace',
   'startup-model-lock',
   'navigation',
-  'task-context',
-  'task-tabs-draft-details',
-  'long-title-detail',
+  'live-viewport-trajectory',
+  'task-draft-and-records',
+  'long-title-and-result-card',
   'new-task-authorization',
   'create-result-unknown',
   'create-conflict',
   'create-success',
   'pending-request',
   'screenshot-and-record',
-  'narrow-pending-detail',
+  'narrow-pending-card',
   'model-failure-recovery',
-  'inline-read-retry',
-  'detail-read-retry',
+  'task-read-retry',
   'long-conversation-scroll',
   'overlay-escape-stack',
   'finished-intervention-reconciliation',
   'stop-archive-unarchive-delete',
   'empty',
   'refresh-error',
+  'browser-pairing-and-tabs',
   'usage',
   'settings',
 ];
 
 const mock = `
 const ids = ${JSON.stringify(ids)}, at = '${at}';
+const pngDataUrl = '__GOALLEAD_PNG_DATA_URL__';
+const jpegBase64 = '__GOALLEAD_JPEG_BASE64__';
 const model = {provider:'fixture', model:'one', thinkingLevel:'medium'};
 const tools = ['list_tabs','open_tab','focus_tab','navigate','observe','click','fill','press','scroll','wait_for','submit_plan','request_user_input','load_skill'];
 const skills = ['browser-use','research','review','planning'];
@@ -179,8 +217,15 @@ function detail(id) {
     : task.status==='waiting'
       ? [message(task,'我会先确认来源范围，再打开公开页面。')]
       : [message(task,'已查看公开页面。'),message(task,'只使用公开来源','user')];
-  return {task:clone(task),messages,events:task.status==='succeeded'?[screenshotEvent(task)]:browserFailureEvents(task),
-    runs:task.latestRun?[clone(task.latestRun)]:[]};
+  const baseEvents = task.status==='succeeded'?[screenshotEvent(task)]:browserFailureEvents(task);
+  const extraEvents = fixture.trajectoryTaskId === id ? clone(fixture.trajectoryEvents) : [];
+  return {
+    task:clone(task),
+    messages,
+    events:[...baseEvents, ...extraEvents],
+    runs:task.latestRun?[clone(task.latestRun)]:[],
+    messageCursor:messages.length,
+  };
 }
 function find(id) {
   const task=fixture.state.tasks.find(item=>item.id===id);
@@ -188,9 +233,44 @@ function find(id) {
   return task;
 }
 window.fixture = {
-  ids, calls:[], reads:0, holdWorkspace:true, releaseWorkspace:null, failRead:false, failDetail:false,
+  ids, jpegBase64, pngDataUrl, calls:[], reads:0, holdWorkspace:true, releaseWorkspace:null, failRead:false, failDetail:false,
   createMode:'ok', failSend:false, failIntervention:false, failSubmission:false, submissions:[], messageBurst:0,
   failureBrowserOutcome:null,
+  trajectoryTaskId:null,
+  trajectoryEvents:[],
+  liveListeners:new Set(),
+  liveViewByTask:{},
+  nextTabId:20,
+  browserTree:{
+    running:true,
+    port:37219,
+    error:null,
+    browsers:[{
+      browserId:'chrome-main',
+      browserName:'Chrome',
+      connectedAt:1,
+      tabs:[
+        {tabId:11,windowId:1,title:'公开价格页',url:'https://pricing.example.com',active:true,pinned:false,debuggerAttached:true,favIconUrl:'https://pricing.example.com/favicon.ico'},
+        {tabId:12,windowId:1,title:'竞品对比页',url:'https://compare.example.com',active:false,pinned:false,debuggerAttached:false},
+      ],
+    }],
+  },
+  bridgeInfo:{
+    running:true,
+    port:37219,
+    error:null,
+    pairingToken:'pair-token-ui-test',
+    extensionPath:'/Applications/CodeLead/extensions/chromium',
+  },
+  emitLiveView:event=>{
+    if(event.kind==='frame'){
+      fixture.liveViewByTask[event.taskId]={status:'live',browserId:event.browserId,tabId:event.tabId,lastFrame:clone(event)};
+    }else if(event.kind==='state'){
+      const prev=fixture.liveViewByTask[event.taskId];
+      fixture.liveViewByTask[event.taskId]={status:event.status,browserId:event.browserId ?? prev?.browserId,tabId:event.tabId ?? prev?.tabId,lastFrame:event.status==='idle'?undefined:prev?.lastFrame};
+    }
+    for(const listener of fixture.liveListeners) listener(clone(event));
+  },
   restoreWaiting:()=>{
     const task=find(ids.waiting);
     task.pending=[clone(waitingPending)];task.status='waiting';task.paused=false;task.archivedAt=null;
@@ -338,8 +418,7 @@ window.goallead={
   },
   getTaskScreenshot:async input=>{
     fixture.calls.push({method:'screenshot',input});
-    const svg='<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180"><rect width="320" height="180" fill="#f4f1ff"/><rect x="16" y="16" width="288" height="24" rx="6" fill="#7253ec"/><rect x="16" y="56" width="200" height="12" rx="6" fill="#cfc7ef"/><rect x="16" y="78" width="260" height="12" rx="6" fill="#ded8f5"/><rect x="16" y="100" width="150" height="12" rx="6" fill="#ded8f5"/><rect x="16" y="132" width="96" height="28" rx="8" fill="#1a9a65"/><text x="28" y="151" font-family="sans-serif" font-size="12" fill="#ffffff">Evidence</text></svg>';
-    return 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+    return pngDataUrl;
   },
   getUsage:async input=>{
     fixture.calls.push({method:'usage',input});
@@ -362,6 +441,29 @@ window.goallead={
   dismissProviderAuth:async()=>clone(fixture.model),
   disconnectProvider:async()=>clone(fixture.model),
   openProviderAuth:async()=>{},
+  getBrowserTree:async()=>clone(fixture.browserTree),
+  getBrowserBridgeInfo:async()=>clone(fixture.bridgeInfo),
+  focusBrowserTab:async input=>{
+    fixture.calls.push({method:'focus-tab',input});
+  },
+  openBrowserTab:async input=>{
+    fixture.calls.push({method:'open-tab',input});
+    const tabId=fixture.nextTabId++;
+    const browser=fixture.browserTree.browsers.find(item=>item.browserId===input.browserId);
+    if(browser){
+      browser.tabs.push({tabId,windowId:1,title:input.url,url:input.url,active:false,pinned:false,debuggerAttached:false});
+    }
+    return {tabId};
+  },
+  subscribeLiveView:async({taskId})=>{
+    const state=fixture.liveViewByTask[taskId];
+    return state ? clone(state) : {status:'idle'};
+  },
+  unsubscribeLiveView:async()=>{},
+  onLiveView:listener=>{
+    fixture.liveListeners.add(listener);
+    return ()=>fixture.liveListeners.delete(listener);
+  },
 };
 window.rendererErrors=[];
 window.addEventListener('error',event=>rendererErrors.push(event.message));
@@ -381,7 +483,11 @@ async function main() {
   const html = await readFile(htmlPath, 'utf8');
   const cspNonce = process.env.GOALLEAD_UI_CSP_NONCE ?? randomBytes(18).toString('base64');
   const policy = contentSecurityPolicy(cspNonce);
-  const bootstrapMock = mock.replace('__GOALLEAD_CSP_NONCE__', cspNonce);
+  const { pngDataUrl, jpegBase64 } = createSyntheticImages();
+  const bootstrapMock = mock
+    .replace('__GOALLEAD_CSP_NONCE__', cspNonce)
+    .replace('__GOALLEAD_PNG_DATA_URL__', pngDataUrl)
+    .replace('__GOALLEAD_JPEG_BASE64__', jpegBase64);
   await writeFile(join(fixtureRoot, 'fixture-bootstrap.js'), `localStorage.clear();\n${bootstrapMock}
 const cspProbeStyle=document.createElement('style');
 cspProbeStyle.setAttribute('nonce',window.goallead.cspNonce);
@@ -458,13 +564,17 @@ document.head.append(cspProbeStyle);`);
           rendererErrors,
           taskTitle:document.querySelector('#task-space-title')?.textContent,
           dialogs:[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].map(item=>item.id),
-          active:document.activeElement?.outerHTML?.slice(0,400),
-          toggle:(()=>{const element=document.querySelector('.task-space__context-toggle');
-            return element?{disabled:element.disabled,inert:element.inert,closestInert:element.closest('[inert]')?.className,
-              rect:(()=>{const box=element.getBoundingClientRect();return {width:box.width,height:box.height};})()}:null;})(),
-          header:(()=>{const element=document.querySelector('.task-space__header');
+          active:document.activeElement?.outerHTML?.slice(0,800),
+          rail:(()=>{const element=document.querySelector('.browser-rail');
+            return element?{open:element.dataset.open,collapsed:element.dataset.collapsed,role:element.getAttribute('role')}:null;})(),
+          history:!!document.querySelector('#task-history-popover'),
+          dock:(()=>{const element=document.querySelector('#command-dock');
+            return element?{mode:element.dataset.mode}:null;})(),
+          resultCard:!!document.querySelector('#result-card'),
+          recordsPanel:!!document.querySelector('#task-records-panel'),
+          shell:(()=>{const element=document.querySelector('.shell');
             return element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null;})(),
-          calls:fixture.calls,
+          calls:fixture.calls.slice(-8),
         })`);
         throw new Error(`未达到预期：${expression}\n${JSON.stringify(state)}`);
       };
@@ -553,18 +663,58 @@ document.head.append(cspProbeStyle);`);
         await wait(`!![...document.querySelectorAll('[role=option]')].find(element=>element.textContent.includes(${JSON.stringify(text)}))`);
         await pointerClickElement(`[...document.querySelectorAll('[role=option]')].find(element=>element.textContent.includes(${JSON.stringify(text)}))`);
       };
-      const openTaskRail = async () => {
-        if (width <= 830 && await run("document.querySelector('.rail')?.dataset.open!=='true'")) {
+      const openBrowserRail = async () => {
+        if (width <= 830 && await run("document.querySelector('.browser-rail')?.dataset.open!=='true'")) {
           await run('new Promise(resolve=>setTimeout(resolve,0))');
-          await click('#toggle-task-nav');
-          await wait("document.querySelector('.rail')?.dataset.open==='true'");
-          await wait("document.activeElement?.id==='task-search'");
+          await pointerClick('#toggle-task-nav');
+          await wait("document.querySelector('.browser-rail')?.dataset.open==='true'");
+          await wait("!!document.querySelector('.browser-rail')?.contains(document.activeElement)");
         }
       };
-      const closeTaskRail = async () => {
-        if (width <= 830 && await run("document.querySelector('.rail')?.dataset.open==='true'")) {
+      const closeBrowserRail = async () => {
+        if (width <= 830 && await run("document.querySelector('.browser-rail')?.dataset.open==='true'")) {
           await press('Escape');
-          await wait("document.querySelector('.rail')?.dataset.open!=='true'");
+          await wait("document.querySelector('.browser-rail')?.dataset.open!=='true'");
+        }
+      };
+      const openHistory = async () => {
+        if (!(await run("!!document.querySelector('#task-history-popover')"))) {
+          await pointerClick('#toggle-task-history');
+          await wait("!!document.querySelector('#task-history-popover') && document.activeElement?.id==='task-search'");
+        }
+      };
+      const closeHistory = async () => {
+        if (await run("!!document.querySelector('#task-history-popover')")) {
+          await fill('#task-search', '');
+          await pointerClick('.task-history__close');
+          await wait("!document.querySelector('#task-history-popover')");
+        }
+      };
+      const openCreateMode = async () => {
+        if (await run("document.querySelector('#command-dock')?.dataset.mode!=='create'")) {
+          await pointerClick('#toggle-messages');
+          await wait("document.querySelector('#command-dock')?.dataset.mode==='create'");
+        }
+      };
+      const closeCreateMode = async () => {
+        if (await run("document.querySelector('#command-dock')?.dataset.mode==='create'") && await run("!!document.querySelector('[data-close=\"command-dock-create\"]')")) {
+          await click('[data-close="command-dock-create"]');
+          await wait("document.querySelector('#command-dock')?.dataset.mode==='task'");
+        }
+      };
+      const openRecordsPanel = async () => {
+        if (!(await run("!!document.querySelector('#task-records-panel')"))) {
+          await pointerClick('#dock-trajectory');
+          await wait("!!document.querySelector('#task-records-panel')");
+        }
+      };
+      const closeRecordsPanel = async () => {
+        if (await run("!!document.querySelector('#task-records-panel')")) {
+          await press('Escape');
+          if (await run("!!document.querySelector('#task-records-panel')")) {
+            await click('#task-records-panel .records-panel__close');
+          }
+          await wait("!document.querySelector('#task-records-panel')");
         }
       };
       const assertNoNativeControlBorders = async name => {
@@ -600,35 +750,9 @@ document.head.append(cspProbeStyle);`);
         }
       };
       const selectTask = async (id, title) => {
-        await openTaskRail();
-        await pointerClick(`.rail-task-list [data-space-id="${id}"]`);
-        await wait(`document.querySelector('#task-space-title')?.textContent===${JSON.stringify(title)}`);
-      };
-      const openNewTask = async () => {
-        await openTaskRail();
-        await pointerClick('#toggle-messages');
-        await wait("!!document.querySelector('#new-task-dialog') && getComputedStyle(document.querySelector('#new-task-dialog')).pointerEvents!=='none'");
-      };
-      const openContext = async () => {
-        if (await run("document.querySelector('.task-space__body')?.dataset.contextOpen!=='true'")) {
-          await pointerClick(width <= 830 ? '.task-space__jump-chat' : '.task-space__context-toggle');
-          await wait("document.querySelector('.task-space__body')?.dataset.contextOpen==='true'");
-        }
-      };
-      const closeContext = async () => {
-        if (await run("document.querySelector('.task-space__body')?.dataset.contextOpen==='true'")) {
-          await pointerClick('.task-space__sidebar-close');
-          await wait("document.querySelector('.task-space__body')?.dataset.contextOpen!=='true'");
-        }
-      };
-      const openTaskDetails = async () => {
-        await pointerClick('.task-space__header-actions button:first-child');
-        await wait("!!document.querySelector('#task-dialog') && getComputedStyle(document.querySelector('#task-dialog')).pointerEvents!=='none'");
-      };
-      const closeTaskDetails = async () => {
-        await wait("document.querySelector('#task-dialog [data-close=\"task-dialog\"]')?.disabled===false");
-        await click('#task-dialog [data-close="task-dialog"]');
-        await wait("!document.querySelector('#task-dialog')");
+        await openHistory();
+        await pointerClick(`#task-history-popover [data-space-id="${id}"]`);
+        await wait(`!document.querySelector('#task-history-popover') && document.querySelector('#task-space-title')?.textContent===${JSON.stringify(title)}`);
       };
       const captured = new Map();
       const capture = async (name, size = { width, height }) => {
@@ -671,87 +795,83 @@ document.head.append(cspProbeStyle);`);
       await wait("!!document.querySelector('.page-loading')");
       await scenario('loading', async () => {
         assert.match(await run("document.querySelector('.page-loading').textContent"), /正在读取工作区/);
-        assert.match(await run("document.querySelector('.rail-task-groups').textContent"), /正在读取任务/);
-        assert.doesNotMatch(await run("document.querySelector('.rail-task-groups').textContent"), /暂无任务/);
-      });
+        await openHistory();
+        assert.match(await run("document.querySelector('#task-history-popover').textContent"), /正在读取任务/);
+        assert.doesNotMatch(await run("document.querySelector('#task-history-popover').textContent"), /暂无任务/);
+      }, closeHistory);
       await run('fixture.releaseWorkspace()');
-      await wait("!!document.querySelector('#page-task-space') && document.querySelectorAll('.rail-task-list [data-space-id]').length===2");
+      await wait("!!document.querySelector('#page-task-space') && document.querySelector('#task-space-title')?.textContent==='核对公开价格页'");
 
       await scenario('workspace', async () => {
         assert.equal(await run("document.querySelector('#task-space-title')?.textContent"), '核对公开价格页');
-        assert.equal(await run("document.querySelectorAll('.task-space__agent-card').length"), 1);
-        assert.equal(await run("document.querySelector('.task-space__agent-card')?.dataset.agentSessionId"), ids.waitingSession);
-        assert.equal(await run("document.querySelectorAll('.rail-task-list [aria-current=\"page\"]').length"), 1);
-        assert.equal(await run("!!document.querySelector('[data-page=\"agents\"], #project-trigger, #project-add')"), false);
-        assert.equal(await run("document.querySelectorAll('.rail-task-list [data-space-id]').length"), 2);
-        assert.doesNotMatch(await run("document.querySelector('.rail-task-groups').textContent"), /旧版官网对比/);
-        await fill('#task-search', '不存在');
-        await wait("document.querySelectorAll('.rail-task-list [data-space-id]').length===0");
-        assert.match(await run("document.querySelector('.rail-empty').textContent"), /没有匹配/);
-        await fill('#task-search', '');
-        await wait("document.querySelectorAll('.rail-task-list [data-space-id]').length===2");
-        await openTaskRail();
-        const filterLayout = await run(`(()=>{
-          const search=document.querySelector('.rail-search').getBoundingClientRect();
-          const filters=document.querySelector('.rail-filters').getBoundingClientRect();
-          const trigger=document.querySelector('.rail-filters .app-select-trigger').getBoundingClientRect();
-          return {search:search.width,filters:filters.width,trigger:trigger.width,
-            columns:getComputedStyle(document.querySelector('.rail-filters')).gridTemplateColumns};
+        assert.ok(await run("!!document.querySelector('.live-viewport')"));
+        const dockGeometry = await run(`(()=>{
+          const dock=document.querySelector('.command-dock__bar').getBoundingClientRect();
+          const toolbar=document.querySelector('.command-dock__toolbar').getBoundingClientRect();
+          return {viewport:innerHeight,dockTop:dock.top,dockBottom:dock.bottom,toolbarTop:toolbar.top,toolbarBottom:toolbar.bottom};
         })()`);
-        assert.ok(Math.abs(filterLayout.search - filterLayout.filters) <= 1, `筛选组未与搜索框同宽 ${JSON.stringify(filterLayout)}`);
-        assert.ok(Math.abs(filterLayout.search - filterLayout.trigger) <= 1, `筛选控件未填满筛选组 ${JSON.stringify(filterLayout)}`);
+        assert.ok(dockGeometry.dockBottom <= dockGeometry.viewport + 1, JSON.stringify(dockGeometry));
+        assert.ok(dockGeometry.toolbarBottom <= dockGeometry.viewport + 1, JSON.stringify(dockGeometry));
+        assert.equal(await run("!!document.querySelector('[data-page=\"agents\"], #project-trigger, #project-add')"), false);
+        await openBrowserRail();
+        assert.ok(await run("!!document.querySelector('.browser-rail [data-browser-id=\"chrome-main\"][data-tab-id=\"11\"]')"));
+        assert.equal(
+          await run("!!document.querySelector('.browser-rail [data-browser-id=\"chrome-main\"][data-tab-id=\"11\"] .browser-rail__favicon-img')"),
+          false,
+          '远程 favicon 不得直接渲染 img，必须降级为首字徽标',
+        );
+        assert.ok(await run("!!document.querySelector('.browser-rail [data-browser-id=\"chrome-main\"][data-tab-id=\"11\"] .browser-rail__favicon-badge')"));
+        const focusBeforeClick = await run("fixture.calls.filter(call=>call.method==='focus-tab').length");
+        await pointerClick('.browser-rail [data-browser-id="chrome-main"][data-tab-id="11"]');
+        await wait("document.querySelector('.command-dock__chip-label')?.textContent.includes('公开价格页')");
+        assert.equal(await run("fixture.calls.filter(call=>call.method==='focus-tab').length"), focusBeforeClick);
+        if (width <= 830) await wait("document.querySelector('.browser-rail')?.dataset.open!=='true'");
+        await pointerClick('button[aria-label="清除目标标签"]');
+        await wait("!document.querySelector('.command-dock__chip')");
+
+        await openHistory();
+        assert.equal(await run("document.querySelectorAll('#task-history-popover [data-space-id]').length"), 2);
+        assert.doesNotMatch(await run("document.querySelector('#task-history-popover').textContent"), /旧版官网对比/);
+        await fill('#task-search', '不存在');
+        await wait("document.querySelectorAll('#task-history-popover [data-space-id]').length===0");
+        assert.match(await run("document.querySelector('.task-history__empty').textContent"), /没有匹配/);
+        await fill('#task-search', '');
+        await wait("document.querySelectorAll('#task-history-popover [data-space-id]').length===2");
         await chooseRadix('[aria-label="筛选任务状态"]', '待处理');
-        await wait("document.querySelectorAll('.rail-task-list [data-space-id]').length===1");
-        assert.match(await run("document.querySelector('.rail-task-list').textContent"), /核对公开价格页/);
+        await wait("document.querySelectorAll('#task-history-popover [data-space-id]').length===1");
+        assert.match(await run("document.querySelector('#task-history-popover .task-history__list').textContent"), /核对公开价格页/);
         await chooseRadix('[aria-label="筛选任务状态"]', '全部状态');
-        await closeTaskRail();
-        if (width <= 550) {
-          assert.equal(await run("getComputedStyle(document.querySelector('.rail')).display"), 'none');
+        await wait("document.querySelectorAll('#task-history-popover [data-space-id]').length===2");
+        await closeHistory();
+        if (width <= 830) {
+          assert.equal(await run("getComputedStyle(document.querySelector('.browser-rail')).display"), 'none');
         }
         assert.ok(await run("document.querySelector('#task-space-title').getBoundingClientRect().width > 0"));
-      }, closeTaskRail);
+      }, async () => {
+        await closeHistory();
+        await closeBrowserRail();
+      });
 
       await scenario('startup-model-lock', async () => {
         await run("fixture.model.locked=true;fixture.model.configurationLocked=true;window.dispatchEvent(new Event('focus'))");
-        await openNewTask();
+        await openCreateMode();
         await wait("document.querySelector('#send')?.disabled===true && document.querySelector('#model-trigger')?.disabled===true");
         assert.match(await run("document.querySelector('#model-trigger-label').textContent"), /不可用|模型|加载/);
         assert.equal(await run("fixture.calls.filter(call=>call.method==='create').length"), 0);
       }, async () => {
-        await pointerClick('#new-task-dialog [data-close="new-task-dialog"]');
-        await wait("!document.querySelector('#new-task-dialog')");
-        if (width <= 550) await wait("document.activeElement?.id==='toggle-task-nav'");
-        else if (width <= 830) await wait("document.activeElement?.id==='toggle-messages'");
+        await closeCreateMode();
         await run("fixture.model.locked=false;fixture.model.configurationLocked=false;window.dispatchEvent(new Event('focus'))");
       });
 
       await scenario('navigation', async () => {
         if (width <= 830) {
-          if (width <= 550) {
-            assert.equal(await run("getComputedStyle(document.querySelector('.rail')).display"), 'none');
-          }
+          assert.equal(await run("getComputedStyle(document.querySelector('.browser-rail')).display"), 'none');
           await run(`(()=>{
             document.body.tabIndex=-1;
             document.body.focus();
             document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true,cancelable:true}));
           })()`);
-          await wait("document.querySelector('.rail')?.dataset.open==='true' && document.activeElement?.id==='task-search'");
-          await press('Escape');
-          await wait("document.querySelector('.rail')?.dataset.open!=='true' && document.activeElement?.id==='toggle-task-nav'");
-          await run("document.body.removeAttribute('tabindex')");
-          await openTaskRail();
-          assert.equal(await run("document.activeElement?.id"), 'task-search');
-          assert.equal(await run("document.querySelector('.rail')?.dataset.open"), 'true');
-          assert.equal(await run("document.querySelector('.rail')?.getAttribute('role')"), 'dialog');
-          assert.equal(await run("document.querySelector('.rail')?.getAttribute('aria-modal')"), 'true');
-          const background = await run(`(()=>{
-            const read=selector=>{const element=document.querySelector(selector);return element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null;};
-            return {topbar:read('.topbar'),shell:read('.shell')};
-          })()`);
-          for (const [name, state] of Object.entries(background)) {
-            assert.equal(state?.inert, true, `${name} 未设置 inert ${JSON.stringify(background)}`);
-            assert.equal(state?.hidden, 'true', `${name} 未对辅助技术隔离 ${JSON.stringify(background)}`);
-          }
+          await wait("!!document.querySelector('#task-history-popover') && document.activeElement?.id==='task-search'");
           await fill('#task-search', '价格');
           await run(`(()=>{
             const event=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true});
@@ -760,204 +880,224 @@ document.head.append(cspProbeStyle);`);
           })()`);
           await run('new Promise(resolve=>setTimeout(resolve,120))');
           assert.equal(await run("document.querySelector('#task-search').value"), '价格', 'IME 组合输入期间 Escape 不应清空任务搜索');
-          assert.equal(await run("document.querySelector('.rail')?.dataset.open"), 'true');
-          await fill('#task-search', '');
+          assert.equal(await run("!!document.querySelector('#task-history-popover')"), true);
+          await press('Escape');
+          await wait("document.querySelector('#task-search').value===''");
+          await press('Escape');
+          await wait("!document.querySelector('#task-history-popover')");
+          await run("document.body.removeAttribute('tabindex')");
+
+          await openBrowserRail();
+          assert.equal(await run("document.querySelector('.browser-rail')?.dataset.open"), 'true');
+          assert.equal(await run("document.querySelector('.browser-rail')?.getAttribute('role')"), 'dialog');
+          assert.equal(await run("document.querySelector('.browser-rail')?.getAttribute('aria-modal')"), 'true');
+          const background = await run(`(()=>{
+            const read=selector=>{const element=document.querySelector(selector);return element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null;};
+            return {shell:read('.shell')};
+          })()`);
+          assert.equal(background.shell?.inert, true, `shell 未设置 inert ${JSON.stringify(background)}`);
+          assert.equal(background.shell?.hidden, 'true', `shell 未对辅助技术隔离 ${JSON.stringify(background)}`);
+          const focusTrap = await run(`(()=>{
+            const rail=document.querySelector('.browser-rail');
+            const controls=[...rail.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]')]
+              .filter(element=>element.getClientRects().length);
+            window.__railFirst=controls[0];
+            controls.at(-1).focus();
+            return {count:controls.length};
+          })()`);
+          assert.ok(focusTrap.count >= 4);
+          await press('Tab');
+          assert.equal(await run("document.activeElement===window.__railFirst"), true);
+          await run('delete window.__railFirst');
           const drawer = await run(`(()=>{
-            const box=document.querySelector('.rail').getBoundingClientRect();
+            const box=document.querySelector('.browser-rail').getBoundingClientRect();
             return {left:box.left,right:box.right,width:box.width,viewport:innerWidth};
           })()`);
           assert.ok(drawer.left >= 0 && drawer.right <= drawer.viewport + 1 && drawer.width > 0, JSON.stringify(drawer));
+          await capture('navigation');
+          await press('Escape');
+          await wait("document.querySelector('.browser-rail')?.dataset.open!=='true' && document.activeElement?.id==='toggle-task-nav'");
         } else {
           const layout = await run(`(()=>{
-            const rail=document.querySelector('.rail').getBoundingClientRect();
-            const board=document.querySelector('.task-space__board').getBoundingClientRect();
-            const side=document.querySelector('#task-space-conversation').getBoundingClientRect();
-            return {rail:rail.width,board:[board.left,board.right],side:[side.left,side.right]};
+            const rail=document.querySelector('.browser-rail').getBoundingClientRect();
+            const viewport=document.querySelector('.live-viewport').getBoundingClientRect();
+            return {rail:rail.width,viewport:[viewport.left,viewport.right]};
           })()`);
-          if (width > 1080) assert.ok(Math.abs(layout.rail - 242) <= 1, JSON.stringify(layout));
-          else assert.ok(layout.rail >= 200, JSON.stringify(layout));
-          assert.ok(layout.board[1] <= layout.side[0] + 1, JSON.stringify(layout));
-        }
-      }, async () => {
-        await closeTaskRail();
-        if (width <= 830) {
-          assert.equal(await run("document.querySelector('.rail')?.getAttribute('role')"), null);
-          assert.equal(await run("document.querySelector('.rail')?.getAttribute('aria-modal')"), null);
-          const background = await run(`(()=>{
-            const read=selector=>{const element=document.querySelector(selector);return element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null;};
-            return {topbar:read('.topbar'),shell:read('.shell')};
-          })()`);
-          for (const [name, state] of Object.entries(background)) {
-            assert.equal(state?.inert, false, `${name} 关闭后仍 inert ${JSON.stringify(background)}`);
-            assert.equal(state?.hidden, null, `${name} 关闭后仍 aria-hidden ${JSON.stringify(background)}`);
-          }
-        }
-      });
+          assert.ok(Math.abs(layout.rail - 224) <= 1, JSON.stringify(layout));
+          assert.ok(layout.rail <= layout.viewport[0] + 1, JSON.stringify(layout));
 
-      await scenario('task-context', async () => {
-        await openContext();
-        assert.equal(await run("document.querySelector('.task-space__body')?.dataset.contextOpen"), 'true');
-        await pointerClickElement("[...document.querySelectorAll('.task-space__context-tabs [role=tab]')].find(element=>element.textContent.trim()==='对话')");
-        await wait("document.querySelector('#task-space-conversation')?.dataset.pane==='conversation'");
-        assert.equal(await run("document.querySelector('#task-space-conversation')?.dataset.pane"), 'conversation');
-        if (width <= 830) {
-          assert.equal(await run("document.querySelector('#task-space-conversation')?.getAttribute('role')"), 'dialog');
-          assert.equal(await run("document.querySelector('#task-space-conversation')?.getAttribute('aria-modal')"), 'true');
-          const background = await run(`(()=>{
-            const read=selector=>{const element=document.querySelector(selector);return element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null;};
-            return {topbar:read('#root > .topbar'),rail:read('#root > .rail'),header:read('.task-space__header'),board:read('.task-space__board')};
-          })()`);
-          for (const [name, state] of Object.entries(background)) {
-            assert.equal(state?.inert, true, `${name} 未设置 inert ${JSON.stringify(background)}`);
-            assert.equal(state?.hidden, 'true', `${name} 未对辅助技术隔离 ${JSON.stringify(background)}`);
-          }
+          await pointerClick('.browser-rail__collapse-btn');
+          await wait("document.querySelector('.browser-rail')?.dataset.collapsed==='true' && !!document.querySelector('#toggle-task-nav')");
+          await pointerClick('#toggle-task-nav');
+          await wait("document.querySelector('.browser-rail')?.dataset.collapsed==='false'");
+
+          await run(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true,cancelable:true}))`);
+          await wait("!!document.querySelector('#task-history-popover') && document.activeElement?.id==='task-search'");
+          await fill('#task-search', '价格');
           await run(`(()=>{
             const event=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true});
             Object.defineProperty(event,'isComposing',{value:true});
-            document.activeElement.dispatchEvent(event);
+            document.querySelector('#task-search').dispatchEvent(event);
           })()`);
           await run('new Promise(resolve=>setTimeout(resolve,120))');
-          assert.equal(await run("document.querySelector('.task-space__body')?.dataset.contextOpen"), 'true', 'IME 组合输入期间 Escape 不应关闭任务对话');
-          const conversationFocus = await run(`(()=>{
-            try {
-              const sidebar=document.querySelector('#task-space-conversation');
-              if(!(sidebar instanceof HTMLElement))return {error:'窄屏任务对话不存在'};
-              const controls=[...sidebar.querySelectorAll('button:not(:disabled), [href], input:not(:disabled), textarea:not(:disabled), [tabindex="0"]')]
-                .filter(element=>element.getClientRects().length&&element.getAttribute('aria-hidden')!=='true');
-              if(!controls.length)return {error:'窄屏任务对话没有可聚焦控件',rect:(()=>{const box=sidebar.getBoundingClientRect();return {left:box.left,top:box.top,right:box.right,bottom:box.bottom};})(),display:getComputedStyle(sidebar).display};
-              window.__conversationFirst=controls[0];
-              controls.at(-1).focus();
-              return {count:controls.length,first:controls[0].id||String(controls[0].className)};
-            } catch(error) {
-              return {error:error instanceof Error?error.message:String(error)};
-            }
-          })()`);
-          if (conversationFocus.error) throw new Error(JSON.stringify(conversationFocus));
-          await press('Tab');
-          assert.equal(await run("document.activeElement===window.__conversationFirst"), true, JSON.stringify(conversationFocus));
-          await run('delete window.__conversationFirst');
-        } else {
-          assert.equal(await run("document.querySelector('#task-space-conversation')?.getAttribute('role')"), null);
-          assert.equal(await run("document.querySelector('#task-space-conversation')?.getAttribute('aria-modal')"), null);
+          assert.equal(await run("document.querySelector('#task-search').value"), '价格');
+          await fill('#task-search', '');
+          await capture('navigation');
+          await closeHistory();
         }
       }, async () => {
-        await closeContext();
+        await closeHistory();
+        await closeBrowserRail();
         if (width <= 830) {
-          await wait("document.activeElement?.classList.contains('task-space__jump-chat')");
+          assert.equal(await run("document.querySelector('.browser-rail')?.getAttribute('role')"), null);
+          assert.equal(await run("document.querySelector('.browser-rail')?.getAttribute('aria-modal')"), null);
           const restored = await run(`(()=>{
-            const read=selector=>{const element=document.querySelector(selector);return element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null;};
-            return {topbar:read('#root > .topbar'),rail:read('#root > .rail'),header:read('.task-space__header'),board:read('.task-space__board')};
+            const element=document.querySelector('.shell');
+            return element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null;
           })()`);
-          for (const [name, state] of Object.entries(restored)) {
-            assert.equal(state?.inert, false, `${name} 关闭后仍 inert ${JSON.stringify(restored)}`);
-            assert.equal(state?.hidden, null, `${name} 关闭后仍 aria-hidden ${JSON.stringify(restored)}`);
-          }
-          assert.equal(await run("document.querySelector('#task-space-conversation')?.getAttribute('role')"), null, '窄屏对话关闭后不应保留 dialog 语义');
-          assert.equal(await run("document.querySelector('#task-space-conversation')?.getAttribute('aria-modal')"), null, '窄屏对话关闭后不应保留 aria-modal');
-          await run(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',code:'KeyK',metaKey:true,bubbles:true,cancelable:true}))`);
-          await wait("document.querySelector('.rail')?.dataset.open==='true' && document.activeElement?.id==='task-search'");
-          await closeTaskRail();
-        } else {
-          await wait("document.activeElement?.classList.contains('task-space__context-toggle')");
+          assert.equal(restored?.inert, false, `shell 关闭后仍 inert ${JSON.stringify(restored)}`);
+          assert.equal(restored?.hidden, null, `shell 关闭后仍 aria-hidden ${JSON.stringify(restored)}`);
         }
-      });
+      }, { capture: false });
 
-      await scenario('task-tabs-draft-details', async () => {
-        await openContext();
-        assert.equal(await run("document.querySelectorAll('.task-space__context-tabs [role=tab]').length"), 3);
-        await fill('#task-space-message', '核对后保留这个草稿');
-        await closeContext();
-        await selectTask(ids.complete, '整理三家产品功能');
-        await openContext();
-        await closeContext();
-        await selectTask(ids.waiting, '核对公开价格页');
-        await openContext();
-        assert.equal(await run("document.querySelector('#task-space-message').value"), '核对后保留这个草稿');
-        await pointerClickElement("[...document.querySelectorAll('.task-space__context-tabs [role=tab]')].find(element=>element.textContent.includes('成果'))");
-        await wait("document.querySelector('.task-space__context-tabs [data-state=active]')?.textContent==='成果'");
-        await pointerClick('.task-space__details');
-        await wait("!!document.querySelector('#task-dialog')");
-        assert.equal(await run("document.querySelector('#task-title').textContent"), '核对公开价格页');
-        assert.equal(await run("document.querySelectorAll('#task-participant-list .participant-card').length"), 1);
-        await pointerClickElement("document.querySelector('#task-tab-conversation')");
-        await wait("document.querySelector('#task-dialog').dataset.pane==='conversation'");
-        assert.match(await run("document.querySelector('#task-messages').textContent"), /公开页面/);
-      }, async () => {
-        await closeTaskDetails();
-        await wait("document.activeElement?.classList.contains('task-space__details')");
-        await closeContext();
-      });
-
-      await scenario('long-title-detail', async () => {
-        if (width <= 830) {
-          await openTaskDetails();
-          assert.equal(await run("!!document.querySelector('#task-dialog .task-title-disclosure .text-button')"), false, '短标题不应显示完整标题披露');
-          assert.equal(await run("document.querySelector('#task-dialog .task-title-disclosure')"), null, '未截断时不应保留空披露容器');
-          await closeTaskDetails();
-        }
-        const longTitle = '整理三家公开产品功能、定价限制、地区可用性与文档证据，并逐项核对来源日期与适用范围，最后给出一页可复核结论和仍需人工确认的风险清单。'.repeat(2).slice(0, 160);
-        await run(`(()=>{const task=fixture.state.tasks.find(task=>task.id===${JSON.stringify(ids.complete)});window.savedTaskTitle=task.title;task.title=${JSON.stringify(longTitle)};window.dispatchEvent(new Event('focus'));})()`);
-        await selectTask(ids.complete, longTitle);
-        await openTaskDetails();
-        const titleToggle = "document.querySelector('#task-dialog .task-title-disclosure .text-button')";
-        const layout = await run(`(()=>{
-          const dialog=document.querySelector('#task-dialog').getBoundingClientRect();
-          const header=document.querySelector('.task-dialog-header').getBoundingClientRect();
-          const title=document.querySelector('#task-title');
-          const titleRect=title.getBoundingClientRect();
-          const titleStyle=getComputedStyle(title);
-          const content=document.querySelector('.task-detail-columns').getBoundingClientRect();
-          const actions=document.querySelector('.header-actions').getBoundingClientRect();
-          const toggle=${titleToggle};
-          return {dialog:{left:dialog.left,right:dialog.right,bottom:dialog.bottom},header:{top:header.top,bottom:header.bottom,height:header.height},
-            title:{height:titleRect.height,lineHeight:parseFloat(titleStyle.lineHeight)},
-            toggle:toggle?{display:getComputedStyle(toggle.closest('.task-title-disclosure')).display,expanded:toggle.getAttribute('aria-expanded'),label:toggle.textContent}:null,
-            contentHeight:content.height,actions:{left:actions.left,right:actions.right,bottom:actions.bottom},width:innerWidth,height:innerHeight};
+      await scenario('live-viewport-trajectory', async () => {
+        await run(`(()=>{
+          fixture.trajectoryTaskId=${JSON.stringify(ids.waiting)};
+          fixture.trajectoryEvents=[{
+            id:901,agentId:${JSON.stringify(ids.waitingSession)},runId:null,at:${JSON.stringify(at)},kind:'browserAction',
+            text:'点击定价方案',exitCode:0,
+            browserAction:{name:'click',outcome:'completed',browserId:'chrome-main',tabId:11,url:'https://pricing.example.com',title:'公开价格页',summary:'点击定价方案',x:280,y:90}
+          }];
+          fixture.emitLiveView({
+            kind:'frame',taskId:${JSON.stringify(ids.waiting)},browserId:'chrome-main',tabId:11,
+            data:fixture.jpegBase64,width:320,height:180,
+            viewport:{width:320,height:180,offsetTop:0,scale:1},at:Date.now()
+          });
+          window.dispatchEvent(new Event('focus'));
         })()`);
-        assert.ok(layout.title.height > 0, JSON.stringify(layout));
-        if (layout.width <= 830) {
-          assert.ok(layout.title.height <= layout.title.lineHeight * 2 + 2, JSON.stringify(layout));
-          assert.equal(layout.toggle?.display, 'block', JSON.stringify(layout));
-          assert.equal(layout.toggle?.expanded, 'false', JSON.stringify(layout));
-          assert.equal(layout.toggle?.label, '展开完整标题', JSON.stringify(layout));
-          await capture('long-title-detail-collapsed');
-          await run(`${titleToggle}.focus()`);
-          await press('Enter');
-          await wait(`${titleToggle}.getAttribute('aria-expanded')==='true'`);
-          const expanded = await run(`(()=>{
-            const dialog=document.querySelector('#task-dialog').getBoundingClientRect();
-            const content=document.querySelector('.task-detail-columns').getBoundingClientRect();
-            const full=document.querySelector('#task-title-full');
-            const actions=document.querySelector('.header-actions').getBoundingClientRect();
-            return {dialog:{left:dialog.left,right:dialog.right,bottom:dialog.bottom},contentHeight:content.height,
-              full:{hidden:full.hidden,text:full.textContent},
-              actions:{left:actions.left,right:actions.right,bottom:actions.bottom},height:innerHeight};
-          })()`);
-          assert.equal(expanded.full.hidden, false, JSON.stringify(expanded));
-          assert.equal(expanded.full.text, longTitle, JSON.stringify(expanded));
-          assert.ok(expanded.contentHeight >= 200, JSON.stringify(expanded));
-          assert.ok(expanded.actions.left >= expanded.dialog.left && expanded.actions.right <= expanded.dialog.right + 1, JSON.stringify(expanded));
-          assert.ok(expanded.dialog.bottom <= expanded.height + 1, JSON.stringify(expanded));
-          await pointerClickElement(titleToggle);
-          await wait(`${titleToggle}.getAttribute('aria-expanded')==='false'`);
-          await pointerClickElement(titleToggle);
-          await wait(`${titleToggle}.getAttribute('aria-expanded')==='true'`);
-        } else {
-          assert.equal(layout.toggle, null, JSON.stringify(layout));
-        }
-        assert.ok(layout.contentHeight >= 200, JSON.stringify(layout));
-        assert.ok(layout.actions.left >= layout.dialog.left && layout.actions.right <= layout.dialog.right + 1, JSON.stringify(layout));
-        assert.ok(layout.dialog.bottom <= layout.height + 1, JSON.stringify(layout));
+        await wait("document.querySelector('.live-viewport__image')?.complete && document.querySelector('.live-viewport__image')?.naturalWidth===320");
+        await wait("!!document.querySelector('.live-viewport__cursor')");
+        const live = await run(`(()=>{
+          const box=element=>{const r=element.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
+          return {
+            status:document.querySelector('.live-viewport__status')?.textContent,
+            address:document.querySelector('.live-viewport__address')?.textContent,
+            stage:box(document.querySelector('.live-viewport__stage')),
+            overlay:box(document.querySelector('.live-viewport__overlay')),
+            cursor:box(document.querySelector('.live-viewport__cursor')),
+            cursorSvg:box(document.querySelector('.live-viewport__cursor svg')),
+            pill:box(document.querySelector('.live-viewport__step-pill')),
+            pillText:document.querySelector('.live-viewport__step-pill')?.textContent,
+            pillLeft:getComputedStyle(document.querySelector('.live-viewport__step-pill')).left,
+            pillRight:getComputedStyle(document.querySelector('.live-viewport__step-pill')).right,
+          };
+        })()`);
+        assert.match(live.status, /实时/);
+        assert.match(live.address, /pricing\.example\.com/);
+        assert.ok(live.cursor.left >= live.stage.left - 1 && live.cursor.right <= live.stage.right + 1, JSON.stringify(live));
+        assert.ok(live.cursor.top >= live.stage.top - 1 && live.cursor.bottom <= live.stage.bottom + 1, JSON.stringify(live));
+        assert.match(live.pillText, /点击 · 点击定价方案/);
+        assert.equal(live.pillRight, '18px', JSON.stringify(live));
+        assert.ok(live.pill.right > live.cursorSvg.left && live.pill.width > 40, JSON.stringify(live));
+        assert.ok(live.pill.bottom <= live.stage.bottom + 1, JSON.stringify(live));
+
+        const focusCountBefore = await run("fixture.calls.filter(call=>call.method==='focus-tab').length");
+        await pointerClick('.live-viewport__open-tab');
+        await wait(`fixture.calls.filter(call=>call.method==='focus-tab').length===${focusCountBefore + 1}`);
+        await capture('live-viewport-trajectory');
+
+        await run(`fixture.emitLiveView({kind:'state',taskId:${JSON.stringify(ids.waiting)},status:'frozen',browserId:'chrome-main',tabId:11})`);
+        await wait("document.querySelector('.live-viewport__status')?.textContent.includes('画面已定格')");
+        assert.ok(await run("!!document.querySelector('.live-viewport__image')"));
       }, async () => {
-        await closeTaskDetails();
-        await run(`(()=>{const task=fixture.state.tasks.find(task=>task.id===${JSON.stringify(ids.complete)});task.title=window.savedTaskTitle;delete window.savedTaskTitle;window.dispatchEvent(new Event('focus'));})()`);
-        await wait(`document.querySelector('#task-space-title')?.textContent==='整理三家产品功能'`);
-      });
+        await run(`(()=>{
+          fixture.trajectoryTaskId=null;
+          fixture.trajectoryEvents=[];
+          fixture.emitLiveView({kind:'state',taskId:${JSON.stringify(ids.waiting)},status:'idle'});
+          window.dispatchEvent(new Event('focus'));
+        })()`);
+        await wait("!document.querySelector('.live-viewport__image')");
+      }, { capture: false });
+
+      await scenario('task-draft-and-records', async () => {
+        await fill('#message', '核对后保留这个草稿');
+        await selectTask(ids.complete, '整理三家产品功能');
+        await selectTask(ids.waiting, '核对公开价格页');
+        assert.equal(await run("document.querySelector('#message').value"), '核对后保留这个草稿');
+
+        await openRecordsPanel();
+        assert.equal(await run("document.activeElement?.id"), 'records-tab-records');
+        await pointerClick('#records-tab-messages');
+        await wait("!!document.querySelector('#task-messages')");
+        assert.match(await run("document.querySelector('#task-messages').textContent"), /公开页面/);
+        await capture('task-draft-and-records');
+
+        await press('Escape');
+        await wait("!document.querySelector('#task-records-panel')");
+        assert.equal(await run("document.activeElement?.id"), 'dock-trajectory');
+      }, async () => {
+        await closeRecordsPanel();
+        await fill('#message', '');
+      }, { capture: false });
+
+      await scenario('long-title-and-result-card', async () => {
+        const longTitle = '整理三家公开产品功能、定价限制、地区可用性与文档证据，并逐项核对来源日期与适用范围，最后给出一页可复核结论和仍需人工确认的风险清单。'.repeat(2).slice(0, 160);
+        const longResult = '第 1 条对比结论：A 方案年付折扣更低且公开文档写明了生效日期与地区限制。\n第 2 条对比结论：B 方案按席位计费并要求企业协议。\n第 3 条对比结论：C 方案试用期 14 天，超出额度后限流。';
+        await run(`(()=>{
+          const task=fixture.state.tasks.find(item=>item.id===${JSON.stringify(ids.complete)});
+          window.savedTaskSnapshot={title:task.title,action:task.action,result:task.latestRun?.result};
+          task.title=${JSON.stringify(longTitle)};
+          task.action=${JSON.stringify(longResult)};
+          if(task.latestRun)task.latestRun.result=${JSON.stringify(longResult)};
+          window.dispatchEvent(new Event('focus'));
+        })()`);
+        await selectTask(ids.complete, longTitle);
+        await wait("!!document.querySelector('#result-card') && !!document.querySelector('#send') && !!document.querySelector('#dock-trajectory')");
+        const cardBounds = await run(`(()=>{
+          const box=element=>{const r=element.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};
+          return {
+            card:box(document.querySelector('#result-card')),
+            bar:box(document.querySelector('.command-dock__bar')),
+            viewport:{width:innerWidth,height:innerHeight},
+          };
+        })()`);
+        assert.ok(cardBounds.card.right <= cardBounds.viewport.width + 1, JSON.stringify(cardBounds));
+        assert.ok(cardBounds.bar.right <= cardBounds.viewport.width + 1, JSON.stringify(cardBounds));
+        assert.equal(await run("document.querySelector('.command-dock__capsule-action')"), null);
+        await capture('long-title-and-result-card');
+
+        await pointerClickElement("[...document.querySelectorAll('#result-card button')].find(button=>button.textContent.includes('整理为要点清单'))");
+        assert.equal(await run("document.querySelector('#message').value"), '请把上述结果整理为简洁要点清单');
+        await pointerClick('#result-card button[aria-label="收起结果卡"]');
+        await wait("!document.querySelector('#result-card') && !!document.querySelector('#dock-result')");
+        assert.ok(await run("!!document.querySelector('.command-dock__capsule-action')"));
+        await pointerClick('#dock-result');
+        await wait("!!document.querySelector('#result-card')");
+
+        await pointerClickElement("[...document.querySelectorAll('#result-card button')].find(button=>button.textContent.includes('从零新开任务'))");
+        await wait("document.querySelector('#command-dock')?.dataset.mode==='create'");
+        assert.equal(await run("[...document.querySelectorAll('#result-card button')].some(button=>button.textContent.includes('整理为要点清单'))"), false);
+        await closeCreateMode();
+        await wait("[...document.querySelectorAll('#result-card button')].some(button=>button.textContent.includes('整理为要点清单'))");
+      }, async () => {
+        await closeCreateMode();
+        await fill('#message', '');
+        await run(`(()=>{
+          const task=fixture.state.tasks.find(item=>item.id===${JSON.stringify(ids.complete)});
+          if(window.savedTaskSnapshot){
+            task.title=window.savedTaskSnapshot.title;
+            task.action=window.savedTaskSnapshot.action;
+            if(task.latestRun)task.latestRun.result=window.savedTaskSnapshot.result;
+            delete window.savedTaskSnapshot;
+          }
+          window.dispatchEvent(new Event('focus'));
+        })()`);
+        await wait("document.querySelector('#task-space-title')?.textContent==='整理三家产品功能'");
+      }, { capture: false });
 
       await scenario('new-task-authorization', async () => {
         const before = await run("fixture.calls.filter(call=>call.method==='create').length");
-        await openNewTask();
-        assert.deepEqual(await iconSize('#new-task-dialog .icon-button svg'), [14, 14]);
+        await openCreateMode();
         assert.deepEqual(await iconSize('#send svg'), [14, 14]);
         await fill('#message', '取消授权的任务草稿');
         await pointerClick('#model-trigger');
@@ -974,25 +1114,18 @@ document.head.append(cspProbeStyle);`);
         await run('new Promise(resolve=>setTimeout(resolve,120))');
         assert.ok(await run("!!document.querySelector('#model-list [data-model=\"two\"]')"), 'IME 组合输入期间 Escape 不应关闭模型菜单');
         await press('Escape');
-        await wait("!document.querySelector('#model-popover')");
+        await wait("!document.querySelector('#model-popover') || document.querySelector('#model-popover')?.hidden===true");
         await wait("document.activeElement?.id==='model-trigger'");
         await pointerClick('#model-trigger');
         await wait("!!document.querySelector('#model-list [data-model=\"two\"]')");
         await pointerClick('#model-list [data-model="two"]');
         await wait("document.querySelector('#model-trigger-label').textContent==='候选模型'");
-        await wait("!document.querySelector('#model-popover') && document.activeElement?.id==='model-trigger'");
+        await wait("(!document.querySelector('#model-popover') || document.querySelector('#model-popover')?.hidden===true) && document.activeElement?.id==='model-trigger'");
         await pointerClick('#thinking-trigger');
         await wait("!!document.querySelector('#thinking-list [data-thinking-level=\"high\"]')");
         assert.deepEqual(await iconSize('#thinking-list .selected svg'), [14, 14]);
         await pointerClick('#thinking-list [data-thinking-level="high"]');
         await wait("document.querySelector('#thinking-trigger-value').textContent==='高'");
-        const outlineBorder = await run(`(()=>{
-          const element=[...document.querySelectorAll('#new-task-dialog [data-close="new-task-dialog"]')]
-            .find(item=>item.textContent.trim()==='取消');
-          const style=getComputedStyle(element);
-          return {width:style.borderTopWidth,style:style.borderTopStyle};
-        })()`);
-        assert.deepEqual(outlineBorder, { width: '1px', style: 'solid' });
         await run("document.querySelector('#message').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',metaKey:true,isComposing:true,bubbles:true,cancelable:true}))");
         assert.equal(await run("fixture.calls.filter(call=>call.method==='create').length"), before);
         await click('#send');
@@ -1002,31 +1135,29 @@ document.head.append(cspProbeStyle);`);
         assert.equal(await run("fixture.calls.filter(call=>call.method==='create').length"), before);
         assert.equal(await run("document.querySelector('#message').value"), '取消授权的任务草稿');
       }, async () => {
-        await click('#new-task-dialog [data-close="new-task-dialog"]');
-        await wait("!document.querySelector('#new-task-dialog')");
-      });
+        await fill('#message', '');
+        await closeCreateMode();
+      }, { capture: false });
 
       await scenario('create-result-unknown', async () => {
         const before = await run("fixture.calls.filter(call=>call.method==='create').length");
         await run("fixture.createMode='unknown';fixture.holdCreate=true");
-        await openNewTask();
+        await openCreateMode();
         await fill('#message', '创建结果未知');
         await pointerClick('#send');
         await wait("!!document.querySelector('#local-execution-dialog')");
         await pointerClick('#accept-local-execution');
         await wait("!document.querySelector('#local-execution-dialog')");
         await wait(`fixture.calls.filter(call=>call.method==='create').length===${before + 1}`);
-        assert.equal(await run("document.querySelector('#new-task-dialog').getAttribute('aria-busy')"), 'true');
         assert.equal(await run("document.querySelector('#model-trigger').disabled"), true);
         assert.equal(await run("document.querySelector('#thinking-trigger').disabled"), true);
-        assert.equal(await run("document.querySelector('#new-task-dialog [data-close=\"new-task-dialog\"]').disabled"), true);
-        assert.equal(await run("document.querySelector('#new-task-dialog .new-task-footer [data-close=\"new-task-dialog\"]').disabled"), true);
+        assert.equal(await run("document.querySelector('[data-close=\"command-dock-create\"]').disabled"), true);
+        await run("document.querySelector('#message').focus()");
         await press('Escape');
-        assert.equal(await run("!!document.querySelector('#new-task-dialog')"), true);
         await run('new Promise(resolve=>setTimeout(resolve,250))');
-        assert.equal(await run("!!document.querySelector('#new-task-dialog')"), true, '创建中按 Escape 后弹窗保持打开');
+        assert.equal(await run("document.querySelector('#command-dock')?.dataset.mode"), 'create', '创建中按 Escape 应保持新建栏打开');
         await run('fixture.releaseCreate()');
-        await wait("document.querySelector('#new-task-error')?.textContent.includes('无法确认任务是否创建')");
+        await wait("document.querySelector('#new-task-uncertain')?.hidden===false && document.querySelector('#new-task-uncertain')?.textContent.includes('无法确认任务是否创建')");
         assert.equal(await run("fixture.calls.filter(call=>call.method==='send').length"), 0);
         assert.equal(await run("document.querySelector('#send').disabled"), true);
         assert.equal(await run("document.querySelector('#message').value"), '创建结果未知');
@@ -1035,24 +1166,25 @@ document.head.append(cspProbeStyle);`);
         await capture('create-result-unknown');
         await fill('#message', '编辑后仍锁定');
         assert.equal(await run("document.querySelector('#send').disabled"), true);
-        await pointerClick('#new-task-dialog [data-close="new-task-dialog"]');
-        await wait("!document.querySelector('#new-task-dialog')");
-        await openNewTask();
+        await closeCreateMode();
+        await openCreateMode();
         assert.equal(await run("document.querySelector('#new-task-uncertain').hidden"), false);
         assert.equal(await run("document.querySelector('#send').disabled"), true);
-        await pointerClick('#new-task-uncertain button');
+        await pointerClick('#dismiss-create-uncertain');
         await wait("document.querySelector('#new-task-uncertain').hidden");
         assert.equal(await run("document.querySelector('#send').disabled"), false);
       }, async () => {
-        await pointerClick('#new-task-dialog [data-close="new-task-dialog"]');
-        await wait("!document.querySelector('#new-task-dialog')");
+        await fill('#message', '');
+        await closeCreateMode();
         await run("fixture.createMode='ok';fixture.holdCreate=false;delete fixture.releaseCreate;fixture.state.tasks=fixture.state.tasks.filter(task=>task.title!=='创建结果未知');window.dispatchEvent(new Event('focus'))");
-        await wait("document.querySelectorAll('.rail-task-list [data-space-id]').length===2");
+        await openHistory();
+        await wait("document.querySelectorAll('#task-history-popover [data-space-id]').length===2");
+        await closeHistory();
       }, { capture: false });
 
       await scenario('create-conflict', async () => {
         await run("fixture.createMode='conflict'");
-        await openNewTask();
+        await openCreateMode();
         await fill('#message', '启动刷新期间创建');
         await pointerClick('#send');
         await wait("document.querySelector('#new-task-error')?.textContent.includes('进行中')");
@@ -1061,14 +1193,19 @@ document.head.append(cspProbeStyle);`);
         assert.equal(await run("localStorage.getItem('codelead-create-uncertain-v1')"), null);
         assert.equal(await run("fixture.state.tasks.some(task=>task.title==='启动刷新期间创建')"), false);
       }, async () => {
-        await pointerClick('#new-task-dialog [data-close="new-task-dialog"]');
-        await wait("!document.querySelector('#new-task-dialog')");
+        await fill('#message', '');
+        await closeCreateMode();
         await run("fixture.createMode='ok';window.dispatchEvent(new Event('focus'))");
-        await wait("document.querySelectorAll('.rail-task-list [data-space-id]').length===2");
       });
 
       await scenario('create-success', async () => {
-        await openNewTask();
+        await openBrowserRail();
+        await pointerClick('.browser-rail [data-browser-id="chrome-main"][data-tab-id="11"]');
+        await wait("document.querySelector('.command-dock__chip-label')?.textContent.includes('公开价格页')");
+        if (width <= 830) await wait("document.querySelector('.browser-rail')?.dataset.open!=='true'");
+
+        await openCreateMode();
+        assert.match(await run("document.querySelector('.command-dock__chip-label').textContent"), /公开价格页/);
         await fill('#message', '梳理公开定价页');
         await pointerClick('#model-trigger');
         await wait("!!document.querySelector('#model-list [data-model=\"two\"]')");
@@ -1082,29 +1219,35 @@ document.head.append(cspProbeStyle);`);
         await wait("fixture.calls.some(call=>call.method==='create' && call.input.title==='梳理公开定价页')");
         await wait("fixture.calls.some(call=>call.method==='send')");
         await wait("document.querySelector('#task-space-title')?.textContent==='梳理公开定价页'");
-        assert.equal(await run("document.querySelectorAll('.task-space__agent-card').length"), 1);
-        const create = await run("fixture.calls.find(call=>call.method==='create' && call.input.title==='梳理公开定价页').input");
-        assert.equal('projectId' in create, false);
-        assert.deepEqual(create.model, { provider: 'fixture', model: 'two', thinkingLevel: 'high' });
+        const calls = await run(`({
+          create:fixture.calls.find(call=>call.method==='create' && call.input.title==='梳理公开定价页').input,
+          send:fixture.calls.filter(call=>call.method==='send').at(-1).input,
+        })`);
+        assert.equal('projectId' in calls.create, false);
+        assert.equal('target' in calls.create, false);
+        assert.deepEqual(calls.create.model, { provider: 'fixture', model: 'two', thinkingLevel: 'high' });
+        assert.deepEqual(calls.send.target, { browserId: 'chrome-main', tabId: 11 });
+      }, async () => {
+        if (await run("!!document.querySelector('[aria-label=\"清除目标标签\"]')")) {
+          await pointerClick('button[aria-label="清除目标标签"]');
+          await wait("!document.querySelector('.command-dock__chip')");
+        }
       });
 
       await selectTask(ids.waiting, '核对公开价格页');
-      await openContext();
-      await pointerClickElement(`[...document.querySelectorAll('.task-space__context-tabs [role=tab]')].find(element=>element.textContent.includes('待办'))`);
-      await wait("!!document.querySelector('.task-space__inline-pending textarea[aria-label=\"你的回答\"]')");
-      await fill('.task-space__inline-pending textarea[aria-label="你的回答"]', '只看公开来源');
+      await wait("!!document.querySelector('#task-pending textarea[aria-label=\"你的回答\"]')");
+      await fill('#task-pending textarea[aria-label="你的回答"]', '只看公开来源');
       await scenario('pending-request', async () => {
-        assert.match(await run("document.querySelector('#task-space-conversation').textContent"), /只核对公开来源/);
-        assert.equal(await run("document.querySelector('.task-space__inline-pending [data-answer-submit]').disabled"), false);
+        assert.match(await run("document.querySelector('#task-pending').textContent"), /只核对公开来源/);
+        assert.equal(await run("document.querySelector('#task-pending [data-answer-submit]').disabled"), false);
         assert.equal(await run("fixture.calls.filter(call=>call.method==='answer').length"), 0);
-        assert.ok(await run("document.querySelector('.task-space__context-content').getBoundingClientRect().height > 0"));
         const pendingHeading = await run(`(()=>{
-          const source=document.querySelector('.task-space__inline-pending .pending-source').getBoundingClientRect();
-          const kind=document.querySelector('.task-space__inline-pending .pending-kind');
+          const source=document.querySelector('#task-pending .pending-source').getBoundingClientRect();
+          const kind=document.querySelector('#task-pending .pending-kind');
           const kindStyle=getComputedStyle(kind), kindRect=kind.getBoundingClientRect();
-          const form=document.querySelector('.task-space__inline-pending .pending-form').getBoundingClientRect();
+          const form=document.querySelector('#task-pending .pending-form').getBoundingClientRect();
           return {sourceRight:source.right,kindLeft:kindRect.left,kindRight:kindRect.right,formRight:form.right,
-            sourceWhiteSpace:getComputedStyle(document.querySelector('.task-space__inline-pending .pending-source')).whiteSpace,
+            sourceWhiteSpace:getComputedStyle(document.querySelector('#task-pending .pending-source')).whiteSpace,
             kindHeight:kindRect.height,
             lineHeight:parseFloat(kindStyle.lineHeight),whiteSpace:kindStyle.whiteSpace};
         })()`);
@@ -1113,16 +1256,21 @@ document.head.append(cspProbeStyle);`);
         assert.ok(pendingHeading.sourceRight <= pendingHeading.kindLeft + 1, JSON.stringify(pendingHeading));
         assert.ok(pendingHeading.kindRight <= pendingHeading.formRight + 1, JSON.stringify(pendingHeading));
         assert.ok(pendingHeading.kindHeight <= pendingHeading.lineHeight * 1.6, JSON.stringify(pendingHeading));
-        assert.equal(await run("getComputedStyle(document.querySelector('.task-space__compose')).display"), 'none');
-        assert.equal(await run("document.querySelector('#task-space-message').getClientRects().length"), 0);
-        await assertPointerTarget("document.querySelector('.task-space__inline-pending [data-answer-submit]')", '提交回答');
-        await assertPointerTarget("[...document.querySelectorAll('.task-space__inline-pending button')].find(element=>element.textContent.trim()==='稍后处理')", '稍后处理');
+        assert.equal(await run("document.querySelector('#send').disabled"), true);
+
+        await pointerClickElement("[...document.querySelectorAll('#task-pending button')].find(button=>button.textContent.trim()==='稍后处理')");
+        await wait("!document.querySelector('#task-pending') && !!document.querySelector('#dock-pending')");
+        await pointerClick('#dock-pending');
+        await wait("!!document.querySelector('#task-pending')");
+
+        await assertPointerTarget("document.querySelector('#task-pending [data-answer-submit]')", '提交回答');
+        await assertPointerTarget("[...document.querySelectorAll('#task-pending button')].find(element=>element.textContent.trim()==='稍后处理')", '稍后处理');
         await capture('pending-request');
-        await pointerClickElement("document.querySelector('.task-space__inline-pending [data-answer-submit]')");
-      }, closeContext, { capture: false });
+        await pointerClickElement("document.querySelector('#task-pending [data-answer-submit]')");
+      }, undefined, { capture: false });
 
       await selectTask(ids.complete, '整理三家产品功能');
-      await openTaskDetails();
+      await openRecordsPanel();
       await wait("!!document.querySelector('#task-screenshots [data-shot-event]')");
       await click('#task-screenshots [data-shot-event]');
       await wait("document.querySelector('#task-screenshots img')?.complete && document.querySelector('#task-screenshots img')?.naturalWidth>=320");
@@ -1133,72 +1281,69 @@ document.head.append(cspProbeStyle);`);
           return {complete:img.complete,naturalWidth:img.naturalWidth,naturalHeight:img.naturalHeight,width:img.getBoundingClientRect().width};})()`);
         assert.deepEqual({ complete: image.complete, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight }, { complete: true, naturalWidth: 320, naturalHeight: 180 });
         assert.ok(image.width >= 80, JSON.stringify(image));
-      }, async () => {
-        await pointerClickElement("document.querySelector('#task-tab-conversation')");
-        await wait("document.querySelector('#task-dialog').dataset.pane==='conversation'");
-        assert.ok(await run("document.querySelectorAll('#task-messages .task-message').length>=2"));
+        await capture('screenshot-and-record');
+        await pointerClick('#records-tab-messages');
+        await wait("!!document.querySelector('#task-messages') && document.querySelectorAll('#task-messages .task-message').length>=2");
         assert.equal(await run("document.querySelector('#task-export').disabled"), false);
-      });
-      await closeTaskDetails();
+      }, closeRecordsPanel, { capture: false });
 
       await run('fixture.restoreWaiting()');
-      await wait(`document.querySelector('.rail-task-list [data-space-id="${ids.waiting}"] small')?.textContent.includes('等待你')`);
+      await openHistory();
+      await wait(`document.querySelector('#task-history-popover [data-space-id="${ids.waiting}"] small')?.textContent.includes('等待你')`);
+      await closeHistory();
       await selectTask(ids.waiting, '核对公开价格页');
-      await openTaskDetails();
-      await wait("!!document.querySelector('#task-dialog[data-has-pending=true] #task-pending form')");
-      await scenario('narrow-pending-detail', async () => {
+      await wait("!!document.querySelector('#task-pending form')");
+      await scenario('narrow-pending-card', async () => {
         const layout = await run(`(()=>{
           const box=element=>{const rect=element.getBoundingClientRect();return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,width:rect.width,height:rect.height};};
-          return {dialog:box(document.querySelector('#task-dialog')),
-            evidence:box(document.querySelector('#task-dialog .task-evidence')),
-            rail:box(document.querySelector('#task-dialog .task-action-rail')),
+          return {card:box(document.querySelector('#task-pending')),
             form:box(document.querySelector('#task-pending form')),
-            hasPending:document.querySelector('#task-dialog').dataset.hasPending,
             scrollWidth:document.documentElement.scrollWidth,viewport:innerWidth};
         })()`);
-        assert.equal(layout.hasPending, 'true');
         assert.ok(layout.form.width > 200, JSON.stringify(layout));
+        assert.ok(layout.card.right <= layout.viewport + 1, JSON.stringify(layout));
         assert.ok(layout.scrollWidth <= layout.viewport + 1, JSON.stringify(layout));
         assert.equal(await run("document.querySelector('#task-pending textarea')?.getAttribute('placeholder')"), '填写你的回答，也可以说明尚未确定');
-        if (width <= 700) {
-          assert.ok(layout.evidence.width > 240, `窄屏阅读区被压缩 ${JSON.stringify(layout)}`);
-          assert.ok(layout.rail.top >= layout.evidence.bottom - 1, `窄屏操作栏未落到阅读区下方 ${JSON.stringify(layout)}`);
-          assert.ok(layout.rail.width > 200, JSON.stringify(layout));
-        } else {
-          assert.ok(layout.rail.left >= layout.evidence.right - 1, JSON.stringify(layout));
-        }
         await run("document.querySelector('#task-pending form').scrollIntoView({block:'center'})");
         await assertPointerTarget("document.querySelector('#task-pending form')", '待办表单');
-        await capture('narrow-pending-detail');
-      }, async () => {
-        await closeTaskDetails();
-      }, { capture: false });
+      });
 
       await run("fixture.showFailure('network','completed')");
-      await wait(`document.querySelector('.rail-task-list [data-space-id="${ids.waiting}"]')?.textContent.includes('核对模型失败恢复')`);
       await selectTask(ids.waiting, '核对模型失败恢复');
       await scenario('model-failure-recovery', async () => {
-        await openContext();
-        await wait("!!document.querySelector('#task-space-conversation .task-failure')?.textContent.includes('动作结果待核对')");
-        assert.deepEqual(await run("[...document.querySelectorAll('#task-space-conversation .task-failure button')].map(button=>button.textContent.trim())"),
+        await wait("!!document.querySelector('.task-failure')?.textContent.includes('动作结果待核对')");
+        assert.deepEqual(await run("[...document.querySelectorAll('.task-failure button')].map(button=>button.textContent.trim())"),
           ['查看工作记录', '我已核对页面与截图']);
+        assert.equal(await run("document.querySelector('#send')?.disabled"), true);
         await capture('model-failure-inline-outcome');
-        await pointerClickElement("document.querySelector('#task-space-conversation .task-failure button')");
+
+        await pointerClickElement("document.querySelector('.task-failure button')");
         await wait(`(()=>{const element=document.querySelector('#task-events-label');if(!element)return false;
-          const box=element.getBoundingClientRect();return document.querySelector('#task-dialog')?.dataset.pane==='evidence'
-            && document.querySelector('#task-detail-tabs [data-task-pane="evidence"]')?.getAttribute('aria-selected')==='true'
+          const box=element.getBoundingClientRect();return !!document.querySelector('#task-records-panel')
+            && document.querySelector('#records-tab-records')?.getAttribute('aria-selected')==='true'
             && box.top>=0 && box.bottom<=innerHeight;})()`);
         assert.match(await run("document.querySelector('#task-events')?.textContent"), /浏览器动作完成/);
-        await capture('model-failure-inline-record');
-        await closeTaskDetails();
-        await wait("document.activeElement?.textContent?.trim()==='查看工作记录' && !!document.activeElement.closest('#task-space-conversation .task-failure')");
-        await closeContext();
+        await capture('model-failure-browser-record');
+
+        await pointerClickElement("document.querySelector('#task-screenshots [data-shot-path=\"failure.png\"]')");
+        await wait("!!document.querySelector('#task-screenshots img[alt=\"此任务实际浏览器静态截图\"]')");
+        await run("document.querySelector('#task-screenshots img')?.scrollIntoView({block:'center'})");
+        await wait(`(()=>{const image=document.querySelector('#task-screenshots img');if(!image)return false;
+          const box=image.getBoundingClientRect();return box.top>=0 && box.bottom<=innerHeight;})()`);
+        await capture('model-failure-browser-screenshot');
+
+        await pointerClickElement("[...document.querySelectorAll('.task-failure button')].find(button=>button.textContent.trim()==='我已核对页面与截图')");
+        await wait("fixture.calls.filter(call=>call.method==='review-browser-outcome').length===1 && [...document.querySelectorAll('.task-failure button')].some(button=>button.textContent.trim()==='载入上次要求')");
+        const reviewedSendsBefore = await run("fixture.calls.filter(call=>call.method==='send').length");
+        await pointerClickElement("[...document.querySelectorAll('.task-failure button')].find(button=>button.textContent.trim()==='载入上次要求')");
+        await wait("!document.querySelector('#task-records-panel')");
+        assert.equal(await run("document.querySelector('#message').value"), '再次核对公开价格');
+        assert.equal(await run("fixture.calls.filter(call=>call.method==='send').length"), reviewedSendsBefore, '核对后载入也不得自动发送');
+
         await run("fixture.showFailure()");
-        await wait(`document.querySelector('.rail-task-list [data-space-id="${ids.waiting}"]')?.textContent.includes('核对模型失败恢复')`);
-        await openTaskDetails();
-        await wait("!!document.querySelector('#task-dialog .task-failure.authentication')");
+        await wait("!!document.querySelector('.task-failure.authentication')");
         const failure = await run(`(()=>{
-          const pane=document.querySelector('#task-dialog .task-failure');
+          const pane=document.querySelector('.task-failure');
           const box=pane.getBoundingClientRect();
           return {text:pane.textContent,detail:pane.querySelector('code')?.textContent,
             buttons:[...pane.querySelectorAll('button')].map(button=>button.textContent.trim()),
@@ -1208,104 +1353,45 @@ document.head.append(cspProbeStyle);`);
         assert.equal(failure.detail, 'HTTP 401 Unauthorized: invalid_grant');
         assert.deepEqual(failure.buttons, ['重新认证', '载入上次要求']);
         assert.ok(failure.left >= 0 && failure.right <= failure.viewport + 1, JSON.stringify(failure));
+        await click('.task-failure__detail summary');
+        await wait("document.querySelector('.task-failure__detail')?.open===true");
+        assert.equal(await run("document.querySelector('.task-failure__detail code')?.textContent"), 'HTTP 401 Unauthorized: invalid_grant');
         await capture('model-failure-auth');
-        await click('#task-dialog .task-failure__detail summary');
-        await wait("document.querySelector('#task-dialog .task-failure__detail')?.open===true");
-        assert.equal(await run("document.querySelector('#task-dialog .task-failure__detail code')?.textContent"), 'HTTP 401 Unauthorized: invalid_grant');
-        await capture('model-failure-detail');
-        await pointerClickElement("[...document.querySelectorAll('#task-dialog .task-failure button')].find(button=>button.textContent.trim()==='重新认证')");
+
+        await pointerClickElement("[...document.querySelectorAll('.task-failure button')].find(button=>button.textContent.trim()==='重新认证')");
         await wait("!!document.querySelector('#settings-dialog') && document.querySelector('[data-settings-page=providers]')?.getAttribute('aria-current')==='page'");
         await wait("document.querySelector('#provider-refresh')?.disabled===false");
         assert.equal(await run("fixture.calls.filter(call=>call.method==='exit').length"), 1, '重新认证前应退出空闲驻留进程');
         await click('#close-settings');
         await wait("!document.querySelector('#settings-dialog')");
-        const sendsBefore = await run("fixture.calls.filter(call=>call.method==='send').length");
-        await pointerClickElement("[...document.querySelectorAll('#task-dialog .task-failure button')].find(button=>button.textContent.trim()==='载入上次要求')");
-        await wait("document.querySelector('#task-dialog')?.dataset.pane==='conversation'");
-        assert.equal(await run("document.querySelector('#task-message').value"), '再次核对公开价格');
-        assert.equal(await run("fixture.calls.filter(call=>call.method==='send').length"), sendsBefore, '载入上次要求不得自动发送');
-        await pointerClickElement("document.querySelector('#task-tab-overview')");
-        await wait("document.querySelector('#task-dialog')?.dataset.pane==='overview'");
-        await run("fixture.showFailure('network')");
-        await wait("!!document.querySelector('#task-dialog .task-failure.network')");
-        const networkSendsBefore = await run("fixture.calls.filter(call=>call.method==='send').length");
-        await capture('model-failure-network');
-        await pointerClickElement("document.querySelector('#task-dialog .task-failure.network button')");
-        await wait("document.querySelector('#task-dialog')?.dataset.pane==='conversation'");
-        assert.equal(await run("document.querySelector('#task-message').value"), '再次核对公开价格');
-        assert.equal(await run("fixture.calls.filter(call=>call.method==='send').length"), networkSendsBefore, '载入上次要求不得自动发送');
-        await pointerClickElement("document.querySelector('#task-tab-overview')");
-        await wait("document.querySelector('#task-dialog')?.dataset.pane==='overview'");
-        await run("fixture.showFailure('network','completed')");
-        await wait("document.querySelector('#task-dialog .task-failure')?.textContent.includes('动作结果待核对')");
-        const uncertain = await run(`(()=>{
-          const pane=document.querySelector('#task-dialog .task-failure');
-          return {buttons:[...pane.querySelectorAll('button')].map(button=>button.textContent.trim()),
-            sendDisabled:document.querySelector('#task-send')?.disabled,
-            hint:document.querySelector('#task-failure-status')?.textContent};
-        })()`);
-        assert.deepEqual(uncertain.buttons, ['查看工作记录', '我已核对页面与截图']);
-        assert.equal(uncertain.sendDisabled, true);
-        await capture('model-failure-browser-outcome');
-        await pointerClickElement("[...document.querySelectorAll('#task-dialog .task-failure button')].find(button=>button.textContent.trim()==='查看工作记录')");
-        await wait(`(()=>{const element=document.querySelector('#task-events-label');if(!element)return false;
-          const box=element.getBoundingClientRect();return document.querySelector('#task-dialog')?.dataset.pane==='evidence'
-            && box.top>=0 && box.bottom<=innerHeight;})()`);
-        const record = await run(`(()=>{const element=document.querySelector('#task-events-label');
-          const box=element.getBoundingClientRect();return {top:box.top,bottom:box.bottom,viewport:innerHeight,
-            text:document.querySelector('#task-events')?.textContent};})()`);
-        assert.match(record.text, /浏览器动作开始/);
-        assert.match(record.text, /浏览器动作完成/);
-        assert.ok(record.top >= 0 && record.bottom <= record.viewport + 1, JSON.stringify(record));
-        await capture('model-failure-browser-record');
-        await pointerClickElement("document.querySelector('#task-screenshots [data-shot-path=\"failure.png\"]')");
-        await wait("!!document.querySelector('#task-screenshots img[alt=\"此任务实际浏览器静态截图\"]')");
-        await run("document.querySelector('#task-screenshots img')?.scrollIntoView({block:'center'})");
-        await wait(`(()=>{const image=document.querySelector('#task-screenshots img');if(!image)return false;
-          const box=image.getBoundingClientRect();return box.top>=0 && box.bottom<=innerHeight;})()`);
-        await capture('model-failure-browser-screenshot');
-        await pointerClickElement("document.querySelector('#task-tab-overview')");
-        await wait("document.querySelector('#task-dialog')?.dataset.pane==='overview'");
-        await pointerClickElement("[...document.querySelectorAll('#task-dialog .task-failure button')].find(button=>button.textContent.trim()==='我已核对页面与截图')");
-        await wait("fixture.calls.filter(call=>call.method==='review-browser-outcome').length===1 && [...document.querySelectorAll('#task-dialog .task-failure button')].some(button=>button.textContent.trim()==='载入上次要求')");
-        const reviewedSendsBefore = await run("fixture.calls.filter(call=>call.method==='send').length");
-        await pointerClickElement("[...document.querySelectorAll('#task-dialog .task-failure button')].find(button=>button.textContent.trim()==='载入上次要求')");
-        await wait("document.querySelector('#task-dialog')?.dataset.pane==='conversation'");
-        assert.equal(await run("document.querySelector('#task-message').value"), '再次核对公开价格');
-        assert.equal(await run("fixture.calls.filter(call=>call.method==='send').length"), reviewedSendsBefore, '核对后载入也不得自动发送');
-      }, async () => {
-        await closeTaskDetails();
-        await run('fixture.restoreWaiting()');
-        await wait(`document.querySelector('.rail-task-list [data-space-id="${ids.waiting}"]')?.textContent.includes('核对公开价格页')`);
-      });
 
+        const sendsBefore = await run("fixture.calls.filter(call=>call.method==='send').length");
+        await pointerClickElement("[...document.querySelectorAll('.task-failure button')].find(button=>button.textContent.trim()==='载入上次要求')");
+        assert.equal(await run("document.querySelector('#message').value"), '再次核对公开价格');
+        assert.equal(await run("fixture.calls.filter(call=>call.method==='send').length"), sendsBefore, '载入上次要求不得自动发送');
+
+        await run("fixture.showFailure('network')");
+        await wait("!!document.querySelector('.task-failure.network')");
+        const networkSendsBefore = await run("fixture.calls.filter(call=>call.method==='send').length");
+        await pointerClickElement("[...document.querySelectorAll('.task-failure button')].find(button=>button.textContent.trim()==='载入上次要求')");
+        assert.equal(await run("document.querySelector('#message').value"), '再次核对公开价格');
+        assert.equal(await run("fixture.calls.filter(call=>call.method==='send').length"), networkSendsBefore, '载入上次要求不得自动发送');
+      }, async () => {
+        await closeRecordsPanel();
+        await fill('#message', '');
+        await run('fixture.restoreWaiting()');
+        await wait("!!document.querySelector('#task-pending')");
+      }, { capture: false });
+
+      await selectTask(ids.complete, '整理三家产品功能');
+      await wait("document.querySelector('#task-result')?.textContent.includes('三家产品的核心功能与公开定价已整理')");
       await selectTask(ids.waiting, '核对公开价格页');
       await run('fixture.failDetail=true');
       await selectTask(ids.complete, '整理三家产品功能');
-      await openContext();
-      await pointerClickElement("[...document.querySelectorAll('.task-space__context-tabs [role=tab]')].find(element=>element.textContent.includes('对话'))");
-      await wait("document.querySelector('.task-space__conversation-error')?.textContent.includes('无法读取')");
-      await fill('#task-space-message', '读取恢复后的草稿');
-      assert.equal(await run("document.querySelector('.task-space__compose button[type=submit]').disabled"), true);
-      await scenario('inline-read-retry', async () => {
-        assert.match(await run("document.querySelector('.task-space__conversation-error').textContent"), /无法读取|暂时无法读取/);
-        assert.match(await run("document.querySelector('.task-space__conversation-error').textContent"), /显示上次成功读取（/);
-        assert.match(await run("document.querySelector('#task-space-messages').textContent"), /已查看公开页面/);
-        await capture('inline-read-retry');
-        await assertPointerTarget("document.querySelector('.task-space__conversation-error button')", '重试读取');
-        await run('fixture.failDetail=false');
-        await pointerClickElement("document.querySelector('.task-space__conversation-error button')");
-        await wait("document.querySelector('.task-space__compose button[type=submit]')?.disabled===false");
-        assert.equal(await run("document.querySelector('#task-space-message').value"), '读取恢复后的草稿');
-        assert.equal(await run("!!document.querySelector('.task-space__conversation-error')"), false);
-      }, closeContext, { capture: false });
-
-      await run('fixture.failDetail=true');
-      await openTaskDetails();
-      await wait("document.querySelector('#task-read-error')?.hidden===false");
-      await fill('#task-message', '详情读取恢复后的草稿');
-      assert.equal(await run("document.querySelector('#task-send').disabled"), true);
-      await scenario('detail-read-retry', async () => {
+      await wait("!!document.querySelector('#task-read-error')");
+      await fill('#message', '读取恢复后的草稿');
+      assert.equal(await run("document.querySelector('#send').disabled"), true);
+      await scenario('task-read-retry', async () => {
         assert.match(await run("document.querySelector('#task-read-error').textContent"), /无法读取|暂时无法读取/);
         assert.match(await run("document.querySelector('#task-read-error').textContent"), /显示上次成功读取（/);
         const result = await run("document.querySelector('#task-result').textContent");
@@ -1318,29 +1404,28 @@ document.head.append(cspProbeStyle);`);
           return {lines:rects.length,whiteSpace:getComputedStyle(button).whiteSpace};
         })()`);
         assert.deepEqual(retryLayout, { lines: 1, whiteSpace: 'nowrap' });
-        await assertPointerTarget("document.querySelector('#task-read-retry')", '详情重试读取');
-        await capture('detail-read-retry');
+        await assertPointerTarget("document.querySelector('#task-read-retry')", '重试读取');
+        await capture('task-read-retry');
         await run('fixture.failDetail=false');
         await pointerClick('#task-read-retry');
-        await wait("document.querySelector('#task-send')?.disabled===false");
-        assert.equal(await run("document.querySelector('#task-read-error').hidden"), true);
-        for (const id of ['task-rename','task-archive','task-delete']) {
-          assert.equal(await run(`document.getElementById(${JSON.stringify(id)}).disabled`), false, id);
-        }
+        await wait("!document.querySelector('#task-read-error') && document.querySelector('#send')?.disabled===false");
+        assert.equal(await run("document.querySelector('#message').value"), '读取恢复后的草稿');
+        await openRecordsPanel();
         assert.equal(await run("!!document.querySelector('#task-exit')"), false);
         assert.match(await run("document.querySelector('#task-exit-unavailable').textContent"), /已退出/);
-      }, undefined, { capture: false });
-      await closeTaskDetails();
+      }, async () => {
+        await closeRecordsPanel();
+        await fill('#message', '');
+      }, { capture: false });
 
-      await selectTask(ids.complete, '整理三家产品功能');
       await run("fixture.messageBurst=36");
-      await openContext();
-      await pointerClickElement("[...document.querySelectorAll('.task-space__context-tabs [role=tab]')].find(element=>element.textContent.includes('对话'))");
-      await wait("document.querySelectorAll('#task-space-messages .task-message').length===36");
+      await openRecordsPanel();
+      await pointerClick('#records-tab-messages');
+      await wait("document.querySelectorAll('#task-messages .task-message').length===36");
       await scenario('long-conversation-scroll', async () => {
         const measure = () => run(`(()=>{
-          const element=document.querySelector('.task-space__conversation-history');
-          return {count:document.querySelectorAll('#task-space-messages .task-message').length,
+          const element=document.querySelector('.records-panel__body');
+          return {count:document.querySelectorAll('#task-messages .task-message').length,
             scrollTop:element.scrollTop,scrollHeight:element.scrollHeight,clientHeight:element.clientHeight,
             distance:element.scrollHeight-element.scrollTop-element.clientHeight};
         })()`);
@@ -1351,27 +1436,26 @@ document.head.append(cspProbeStyle);`);
 
         await run('fixture.messageBurst=37');
         await run('new Promise(resolve=>setTimeout(resolve,1800))');
-        await wait("document.querySelectorAll('#task-space-messages .task-message').length===37");
+        await wait("document.querySelectorAll('#task-messages .task-message').length===37");
         const appended = await measure();
         assert.ok(appended.distance <= 8, `底部追加后未跟随 ${JSON.stringify(appended)}`);
 
-        await run(`(()=>{const element=document.querySelector('.task-space__conversation-history');
+        await run(`(()=>{const element=document.querySelector('.records-panel__body');
           element.scrollTop=0;element.dispatchEvent(new Event('scroll'));})()`);
         await run('fixture.messageBurst=38');
         await run('new Promise(resolve=>setTimeout(resolve,1800))');
-        await wait("document.querySelectorAll('#task-space-messages .task-message').length===38");
+        await wait("document.querySelectorAll('#task-messages .task-message').length===38");
         const scrolled = await measure();
         assert.ok(scrolled.scrollTop <= 2, `用户上滚后仍被强行拉回底部 ${JSON.stringify(scrolled)}`);
       }, async () => {
         await run("fixture.messageBurst=0;window.dispatchEvent(new Event('focus'))");
         await run('new Promise(resolve=>setTimeout(resolve,1800))');
-        await wait("document.querySelectorAll('#task-space-messages .task-message').length<=2");
-        await closeContext();
+        await wait("document.querySelectorAll('#task-messages .task-message').length<=2");
+        await closeRecordsPanel();
       }, { capture: false });
 
-      await openTaskDetails();
-      await wait("document.querySelector('#task-delete')?.disabled===false");
-      await pointerClick('#task-delete');
+      await openHistory();
+      await pointerClick('#task-history-popover button[aria-label="删除 整理三家产品功能"]');
       await wait("!!document.querySelector('#confirm-action-dialog')");
       await scenario('overlay-escape-stack', async () => {
         assert.equal(await run("document.querySelector('#confirm-action-dialog').getAttribute('aria-modal')"), 'true');
@@ -1379,12 +1463,12 @@ document.head.append(cspProbeStyle);`);
         await capture('overlay-escape-stack');
         await press('Escape');
         await wait("!document.querySelector('#confirm-action-dialog')");
-        assert.ok(await run("!!document.querySelector('#task-dialog')"), '第一次 Escape 只应关闭确认框');
-        await wait("document.activeElement?.id==='task-delete'");
-        await press('Escape');
-        await wait("!document.querySelector('#task-dialog')");
+        assert.ok(await run("!!document.querySelector('#task-history-popover')"), '第一次 Escape 只应关闭确认框');
         assert.equal(await run("fixture.calls.filter(call=>call.method==='delete').length"), 0);
-      }, undefined, { capture: false });
+        await press('Escape');
+        await wait("!document.querySelector('#task-history-popover')");
+        await wait("document.activeElement?.id==='toggle-task-history'");
+      }, closeHistory, { capture: false });
 
       await run(`(()=>{
         const task=fixture.state.tasks.find(task=>task.id===${JSON.stringify(ids.complete)});
@@ -1392,90 +1476,72 @@ document.head.append(cspProbeStyle);`);
         fixture.failIntervention=true;fixture.failSubmission=true;
         window.dispatchEvent(new Event('focus'));
       })()`);
-      await openTaskDetails();
-      await wait("document.querySelector('#task-pause')?.textContent==='调整并继续'");
-      await click('#task-pause');
-      await wait("!!document.querySelector('#intervention-dialog')");
-      await fill('#intervention-text', '继续核对并保留原请求标识');
-      await click('#intervention-submit');
-      await wait("document.querySelector('#intervention-error')?.textContent.includes('结果未确认') && document.querySelector('#intervention-check')?.disabled===false");
+      await wait("document.querySelector('#send')?.textContent.includes('调整并继续')");
+      await fill('#message', '继续核对并保留原请求标识');
+      await click('#send');
+      await wait("!!document.querySelector('.command-dock__tx-banner') && document.querySelector('.command-dock__tx-banner')?.textContent.includes('结果未确认') && document.querySelector('#dock-check-send')?.disabled===false");
       await run(`(()=>{
         const task=fixture.state.tasks.find(task=>task.id===${JSON.stringify(ids.complete)});
         task.paused=false;task.status='succeeded';task.participants[0].status='idle';
         fixture.failIntervention=false;fixture.failSubmission=false;
         window.dispatchEvent(new Event('focus'));
       })()`);
-      await click('#intervention-dialog [aria-label="关闭介入窗口"]');
-      await wait("!document.querySelector('#intervention-dialog')");
-      await closeTaskDetails();
-      await openTaskDetails();
-      await wait("document.querySelector('#task-state')?.textContent==='已完成'");
+      await wait("document.querySelector('.visual-workspace__badge')?.textContent.includes('已完成')");
       const pausesBeforeCheck = await run("fixture.calls.filter(call=>call.method==='pause').length");
       const interventionsBeforeCheck = await run("fixture.calls.filter(call=>call.method==='intervene').length");
       await scenario('finished-intervention-reconciliation', async () => {
-        await run("[...document.querySelectorAll('#task-dialog button')].find(element=>!element.hidden && element.textContent.includes('核对调整结果')).scrollIntoView({block:'nearest'})");
+        await wait("document.querySelector('#dock-check-send')?.disabled===false");
         assert.equal(await run('document.documentElement.scrollWidth<=innerWidth+1'), true, '核对入口出现时不得横向溢出');
         await capture('finished-intervention-entry');
-        await pointerClickElement("[...document.querySelectorAll('#task-dialog button')].find(element=>!element.hidden && element.textContent.includes('核对调整结果'))");
-        await wait("!!document.querySelector('#intervention-dialog')");
-        await click('#intervention-check');
-        await wait("!document.querySelector('#intervention-dialog')");
+        await pointerClick('#dock-check-send');
+        await wait("!document.querySelector('.command-dock__tx-banner')");
         assert.equal(await run("fixture.calls.filter(call=>call.method==='pause').length"), pausesBeforeCheck);
         assert.equal(await run("fixture.calls.filter(call=>call.method==='intervene').length"), interventionsBeforeCheck);
-        assert.equal(await run("[...document.querySelectorAll('#task-dialog button')].some(element=>!element.hidden && element.textContent.includes('核对调整结果'))"), false);
-      });
-      await closeTaskDetails();
+      }, undefined, { capture: false });
 
       await selectTask(ids.waiting, '核对公开价格页');
-      await openTaskDetails();
-      await click('#task-archive');
+      await openHistory();
+      await click('#task-history-popover button[aria-label="归档 核对公开价格页"]');
       await wait("!!document.querySelector('#confirm-action-dialog')");
       assert.equal(await run("fixture.calls.filter(call=>call.method==='archive').length"), 0);
       await click('#confirm-action-confirm');
       await wait(`fixture.state.tasks.find(task=>task.id===${JSON.stringify(ids.waiting)})?.archivedAt`);
       assert.equal(await run("fixture.calls.filter(call=>call.method==='archive').length"), 1);
       assert.equal(await run("fixture.calls.some(call=>call.method==='pause')"), false);
-      await closeTaskDetails();
-      await openTaskRail();
       await chooseRadix('[aria-label="筛选任务状态"]', '已归档');
-      await wait("document.querySelectorAll('.rail-task-list [data-space-id]').length===2");
-      await pointerClick(`.rail-task-list [data-space-id="${ids.waiting}"]`);
-      await wait("document.querySelector('#task-space-title')?.textContent==='核对公开价格页'");
-      await openTaskDetails();
-      await click('#task-archive');
+      await wait("document.querySelectorAll('#task-history-popover [data-space-id]').length===2");
+      await click('#task-history-popover button[aria-label="取消归档 核对公开价格页"]');
       await wait(`fixture.state.tasks.find(task=>task.id===${JSON.stringify(ids.waiting)})?.archivedAt===null`);
-      await closeTaskDetails();
-      await openTaskDetails();
-      await click('#task-delete');
+      await chooseRadix('[aria-label="筛选任务状态"]', '全部状态');
+      await wait(`!!document.querySelector('#task-history-popover button[aria-label="删除 核对公开价格页"]')`);
+      await click('#task-history-popover button[aria-label="删除 核对公开价格页"]');
       await wait("!!document.querySelector('#confirm-action-dialog')");
       assert.equal(await run("document.querySelector('#confirm-action-title').textContent"), '删除此任务？');
       await click('#confirm-action-confirm');
       await wait(`!fixture.state.tasks.some(task=>task.id===${JSON.stringify(ids.waiting)})`);
-      await wait("!document.querySelector('#task-dialog')");
+      await wait("!document.querySelector('#confirm-action-dialog')");
       await scenario('stop-archive-unarchive-delete', async () => {
         assert.equal(await run("fixture.calls.filter(call=>call.method==='archive').length"), 2);
         assert.equal(await run("fixture.calls.filter(call=>call.method==='delete').length"), 1);
-        assert.notEqual(await run("document.querySelector('.rail-task-list [aria-current=\"page\"]')?.dataset.taskId"), ids.waiting);
-      });
-      await openTaskRail();
-      await chooseRadix('[aria-label="筛选任务状态"]', '全部状态');
-      await closeTaskRail();
+        assert.notEqual(await run("document.querySelector('#page-task-space')?.dataset.taskId"), ids.waiting);
+        assert.equal(await run(`!!document.querySelector('#task-history-popover [data-space-id="${ids.waiting}"]')`), false);
+      }, closeHistory);
 
       await scenario('empty', async () => {
         await run("window.savedTasks=fixture.state.tasks;window.callsBeforeEmpty=fixture.calls.filter(call=>['create','send','pause','intervene'].includes(call.method)).length;fixture.state.tasks=[];window.dispatchEvent(new Event('focus'))");
         await wait("document.querySelector('#page-task-space h1')?.textContent==='从一个任务开始'");
-        assert.equal(await run("document.querySelectorAll('.rail-task-list [data-space-id]').length"), 0);
-        assert.ok(await run("!!document.querySelector('.task-space__empty-card button')"));
+        assert.ok(await run("!!document.querySelector('.visual-workspace__empty-card button')"));
+        assert.equal(await run("document.querySelector('#command-dock')?.dataset.mode"), 'create');
         const emptyButton = await run(`(()=>{
-          const element=document.querySelector('.task-space__empty-card button');
+          const element=document.querySelector('.visual-workspace__empty-card button');
           const style=getComputedStyle(element);
-          return {border:style.borderTopWidth,borderStyle:style.borderTopStyle,borderRadius:style.borderRadius};
+          return {border:style.borderTopWidth,borderStyle:style.borderTopStyle};
         })()`);
-        assert.deepEqual(emptyButton, { border: '0px', borderStyle: 'solid', borderRadius: '9px' });
+        assert.equal(emptyButton.border, '0px');
         await press('Tab');
-        await run("document.querySelector('.task-space__empty-card button').focus()");
+        await run("document.querySelector('.visual-workspace__empty-card button').focus()");
         const focus = await run(`(()=>{
-          const element=document.querySelector('.task-space__empty-card button');
+          const element=document.querySelector('.visual-workspace__empty-card button');
           const style=getComputedStyle(element);
           return {visible:element.matches(':focus-visible'),width:style.outlineWidth,style:style.outlineStyle};
         })()`);
@@ -1485,19 +1551,9 @@ document.head.append(cspProbeStyle);`);
           await run("fixture.calls.filter(call=>['create','send','pause','intervene'].includes(call.method)).length"),
           await run('window.callsBeforeEmpty'),
         );
-        if (width <= 830) {
-          await openTaskRail();
-          await wait("!!document.querySelector('.rail-empty button')");
-          await pointerClick('.rail-empty button');
-          await wait("document.querySelector('.rail')?.dataset.open!=='true' && !!document.querySelector('#new-task-dialog') && getComputedStyle(document.querySelector('#new-task-dialog')).pointerEvents!=='none'");
-          assert.equal(await run("document.querySelectorAll('[role=dialog]').length"), 1);
-          await pointerClick('#new-task-dialog [data-close="new-task-dialog"]');
-          await wait("!document.querySelector('#new-task-dialog') && document.activeElement?.id==='toggle-task-nav'");
-          assert.equal(await run("document.querySelector('.rail')?.dataset.open"), 'false');
-        }
       }, async () => {
         await run("fixture.state.tasks=window.savedTasks;delete window.savedTasks;window.dispatchEvent(new Event('focus'))");
-        await wait("document.querySelectorAll('.rail-task-list [data-space-id]').length>=2 && !!document.querySelector('.task-space__agent-card')");
+        await wait("!!document.querySelector('.live-viewport') && !!document.querySelector('#task-space-title')");
       });
 
       await scenario('refresh-error', async () => {
@@ -1505,26 +1561,61 @@ document.head.append(cspProbeStyle);`);
         await wait("!document.querySelector('#app-error').hidden");
         assert.match(await run("document.querySelector('#app-error').textContent"), /读取工作区失败/);
         assert.match(await run("document.querySelector('#app-error').textContent"), /显示上次成功读取（.+）的状态/);
-        assert.ok(await run("!!document.querySelector('.task-space__agent-card')"));
+        assert.ok(await run("!!document.querySelector('.live-viewport')"));
         await assertPointerTarget("document.querySelector('#app-error button')", '重新读取');
         await capture('refresh-error');
         await run('fixture.failRead=false');
         await pointerClick('#app-error button');
         await wait("document.querySelector('#app-error').hidden");
-        assert.ok(await run("!!document.querySelector('.task-space__agent-card')"));
+        assert.ok(await run("!!document.querySelector('.live-viewport')"));
       }, undefined, { capture: false });
 
-      await openTaskRail();
-      await pointerClick('[data-page="usage"]');
+      await scenario('browser-pairing-and-tabs', async () => {
+        await openBrowserRail();
+        await pointerClick('.browser-rail button[aria-label="在 Chrome 新建标签页"]');
+        await wait("!!document.querySelector('.browser-rail__new-tab-form input')");
+        await fill('.browser-rail__new-tab-form input', 'javascript:alert(1)');
+        await pointerClick('.browser-rail__new-tab-actions button[type="submit"]');
+        await wait("!!document.querySelector('.browser-rail__form-error')");
+        await fill('.browser-rail__new-tab-form input', 'https://docs.example.com');
+        await pointerClick('.browser-rail__new-tab-actions button[type="submit"]');
+        await wait("document.querySelector('.command-dock__chip-label')?.textContent.includes('docs.example.com')");
+
+        await openBrowserRail();
+        await pointerClick('.browser-rail__foot-connect');
+        await wait("!!document.querySelector('#browser-pairing-dialog')");
+        const pairingText = await run("document.querySelector('#browser-pairing-dialog').textContent");
+        assert.match(pairingText, /已连接 1 个浏览器/);
+        assert.match(pairingText, /37219/);
+        assert.match(pairingText, /pair-token-ui-test/);
+        await capture('browser-pairing-and-tabs');
+        await press('Escape');
+        await wait("!document.querySelector('#browser-pairing-dialog')");
+        if (width <= 830) await wait("document.activeElement?.id==='toggle-task-nav'");
+      }, async () => {
+        await run(`(()=>{
+          const chrome=fixture.browserTree.browsers.find(item=>item.browserId==='chrome-main');
+          if(chrome)chrome.tabs=chrome.tabs.filter(tab=>tab.url!=='https://docs.example.com');
+          window.dispatchEvent(new Event('focus'));
+        })()`);
+        if (await run("!!document.querySelector('[aria-label=\"清除目标标签\"]')")) {
+          await pointerClick('button[aria-label="清除目标标签"]');
+          await wait("!document.querySelector('.command-dock__chip')");
+        }
+        await closeBrowserRail();
+      }, { capture: false });
+
+      await openBrowserRail();
+      await pointerClick('.browser-rail [data-page="usage"]');
       await wait("document.querySelector('#usage-content')?.textContent.includes('135')");
       await scenario('usage', async () => {
-        assert.equal(await run("document.querySelector('.rail-bottom [data-page=\"usage\"]').getAttribute('aria-current')"), 'page');
+        assert.equal(await run("document.querySelector('.browser-rail [data-page=\"usage\"]').getAttribute('aria-current')"), 'page');
         assert.equal(await run("document.querySelector('#page-usage h1').textContent"), '用量');
         assert.match(await run("document.querySelector('#usage-content').textContent"), /共 3 条 SDK 记录/);
       });
 
       await scenario('settings', async () => {
-        await openTaskRail();
+        await openBrowserRail();
         await pointerClick('#open-settings');
         await wait("!!document.querySelector('#settings-dialog') && getComputedStyle(document.querySelector('#settings-dialog')).pointerEvents!=='none'");
         assert.equal(await run("document.querySelector('#agent-model-select-value').textContent"), '合成供应商 · 合成模型');
@@ -1603,119 +1694,76 @@ document.head.append(cspProbeStyle);`);
       }, async () => {
         await click('#close-settings');
         await wait("!document.querySelector('#settings-dialog')");
-        if (width <= 550) await wait("document.activeElement?.id==='toggle-task-nav'");
-        else if (width <= 830) await wait("document.activeElement?.id==='open-settings'");
+        if (width <= 830) await wait("document.activeElement?.id==='toggle-task-nav'");
       });
 
       if (width === 1024 && height === 720) {
         await scenario('cross-breakpoint-resize', async () => {
-          await pointerClick('.brand');
+          await pointerClick('.browser-rail__brand');
           await wait("!!document.querySelector('#page-task-space')");
-          await run(`document.dispatchEvent(new KeyboardEvent('keydown',{
-            key:'k',code:'KeyK',metaKey:true,bubbles:true,cancelable:true
-          }))`);
-          await wait("document.querySelector('.rail')?.dataset.open==='true'");
-          await wait("document.activeElement?.id==='task-search'");
+          assert.equal(await run("document.querySelector('.browser-rail')?.getAttribute('role')"), null);
+          assert.equal(await run("document.querySelector('.shell')?.inert"), false);
 
           win.setContentSize(390, 610);
           await wait("innerWidth===390 && innerHeight===610");
-          await wait("document.querySelector('.rail')?.getAttribute('role')==='dialog'");
-          await wait("document.querySelector('.task-space__body')?.dataset.contextOpen==='false'");
-          await wait("document.activeElement?.id==='task-search'");
+          await wait("!!document.querySelector('#toggle-task-nav')");
+          await pointerClick('#toggle-task-nav');
+          await wait("document.querySelector('.browser-rail')?.dataset.open==='true' && document.querySelector('.browser-rail')?.getAttribute('role')==='dialog' && !!document.querySelector('.browser-rail')?.contains(document.activeElement)");
 
           const state = await run(`(()=>{
-            const read=selector=>{
-              const element=document.querySelector(selector);
-              return element ? {inert:element.inert,hidden:element.getAttribute('aria-hidden')} : null;
-            };
+            const element=document.querySelector('.shell');
             return {
               width:innerWidth,height:innerHeight,
-              dialogs:[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].map(element=>element.className),
-              rail:{role:document.querySelector('.rail')?.getAttribute('role'),modal:document.querySelector('.rail')?.getAttribute('aria-modal'),open:document.querySelector('.rail')?.dataset.open},
-              conversation:{role:document.querySelector('#task-space-conversation')?.getAttribute('role'),modal:document.querySelector('#task-space-conversation')?.getAttribute('aria-modal')},
-              bodyContext:document.querySelector('.task-space__body')?.dataset.contextOpen,
-              topbar:read('.topbar'),shell:read('.shell'),
-              active:document.activeElement?.id,
+              dialogs:[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].map(item=>item.className),
+              rail:{role:document.querySelector('.browser-rail')?.getAttribute('role'),modal:document.querySelector('.browser-rail')?.getAttribute('aria-modal'),open:document.querySelector('.browser-rail')?.dataset.open},
+              shell:element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null,
+              hasFocusInside:!!document.querySelector('.browser-rail')?.contains(document.activeElement),
             };
           })()`);
           assert.equal(state.width, 390, JSON.stringify(state));
           assert.equal(state.height, 610, JSON.stringify(state));
-          assert.deepEqual(state.dialogs, ['rail'], JSON.stringify(state));
+          assert.deepEqual(state.dialogs, ['browser-rail'], JSON.stringify(state));
           assert.deepEqual(state.rail, { role: 'dialog', modal: 'true', open: 'true' }, JSON.stringify(state));
-          assert.deepEqual(state.conversation, { role: null, modal: null }, JSON.stringify(state));
-          assert.equal(state.bodyContext, 'false', JSON.stringify(state));
-          assert.deepEqual(state.topbar, { inert: true, hidden: 'true' }, JSON.stringify(state));
           assert.deepEqual(state.shell, { inert: true, hidden: 'true' }, JSON.stringify(state));
-          assert.equal(state.active, 'task-search', JSON.stringify(state));
+          assert.equal(state.hasFocusInside, true, JSON.stringify(state));
           await capture('cross-breakpoint-navigation', { width: 390, height: 610 });
 
           await press('Escape');
-          await wait("document.querySelector('.rail')?.dataset.open==='false'");
-          await wait("document.activeElement?.id==='toggle-task-nav'");
+          await wait("document.querySelector('.browser-rail')?.dataset.open!=='true' && document.activeElement?.id==='toggle-task-nav'");
           const restored = await run(`(()=>{
-            const read=selector=>{
-              const element=document.querySelector(selector);
-              return element ? {inert:element.inert,hidden:element.getAttribute('aria-hidden')} : null;
-            };
+            const element=document.querySelector('.shell');
             return {
-              rail:{role:document.querySelector('.rail')?.getAttribute('role'),modal:document.querySelector('.rail')?.getAttribute('aria-modal')},
-              bodyContext:document.querySelector('.task-space__body')?.dataset.contextOpen,
-              topbar:read('.topbar'),shell:read('.shell'),
+              rail:{role:document.querySelector('.browser-rail')?.getAttribute('role'),modal:document.querySelector('.browser-rail')?.getAttribute('aria-modal')},
+              shell:element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null,
               active:document.activeElement?.id,
             };
           })()`);
           assert.deepEqual(restored.rail, { role: null, modal: null }, JSON.stringify(restored));
-          assert.equal(restored.bodyContext, 'false', JSON.stringify(restored));
-          assert.deepEqual(restored.topbar, { inert: false, hidden: null }, JSON.stringify(restored));
           assert.deepEqual(restored.shell, { inert: false, hidden: null }, JSON.stringify(restored));
           assert.equal(restored.active, 'toggle-task-nav', JSON.stringify(restored));
 
+          // Re-open drawer at 390x610, then widen to 1024x720 and ensure .shell never remains inert.
+          await pointerClick('#toggle-task-nav');
+          await wait("document.querySelector('.browser-rail')?.dataset.open==='true'");
           win.setContentSize(1024, 720);
-          await wait("innerWidth===1024 && innerHeight===720");
-          await wait("document.querySelector('.task-space__body')?.dataset.contextOpen==='true'");
+          await wait("innerWidth===1024 && innerHeight===720 && document.querySelector('.shell')?.inert===false && !document.querySelector('.browser-rail')?.getAttribute('role')");
           const widened = await run(`(()=>{
-            const read=selector=>{
-              const element=document.querySelector(selector);
-              return element ? {inert:element.inert,hidden:element.getAttribute('aria-hidden')} : null;
-            };
+            const element=document.querySelector('.shell');
             return {
               width:innerWidth,height:innerHeight,
-              dialogs:[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].map(element=>element.className),
-              rail:{role:document.querySelector('.rail')?.getAttribute('role'),modal:document.querySelector('.rail')?.getAttribute('aria-modal')},
-              conversation:{role:document.querySelector('#task-space-conversation')?.getAttribute('role'),modal:document.querySelector('#task-space-conversation')?.getAttribute('aria-modal')},
-              topbar:read('.topbar'),shell:read('.shell'),
+              dialogs:[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].map(item=>item.className),
+              rail:{role:document.querySelector('.browser-rail')?.getAttribute('role'),modal:document.querySelector('.browser-rail')?.getAttribute('aria-modal')},
+              shell:element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null,
             };
           })()`);
-          assert.deepEqual(
-            { width: widened.width, height: widened.height, dialogs: widened.dialogs, rail: widened.rail, conversation: widened.conversation,
-              topbar: widened.topbar, shell: widened.shell },
-            { width: 1024, height: 720, dialogs: [], rail: { role: null, modal: null }, conversation: { role: null, modal: null },
-              topbar: { inert: false, hidden: null }, shell: { inert: false, hidden: null } },
-            JSON.stringify(widened),
-          );
-          await run("document.querySelector('#task-space-message').focus()");
-          assert.equal(await run("document.activeElement?.id"), 'task-space-message');
-
-          win.setContentSize(390, 610);
-          await wait("innerWidth===390 && innerHeight===610");
-          await wait("document.querySelector('.task-space__body')?.dataset.contextOpen==='false'");
-          await wait("document.activeElement?.classList.contains('task-space__context-toggle')");
-          const contextClosed = await run(`(()=>{
-            const read=selector=>{
-              const element=document.querySelector(selector);
-              return element ? {inert:element.inert,hidden:element.getAttribute('aria-hidden')} : null;
-            };
-            return {
-              conversation:{role:document.querySelector('#task-space-conversation')?.getAttribute('role'),modal:document.querySelector('#task-space-conversation')?.getAttribute('aria-modal')},
-              topbar:read('.topbar'),shell:read('.shell'),
-              active:document.activeElement?.className,
-            };
-          })()`);
-          assert.deepEqual(contextClosed.conversation, { role: null, modal: null }, JSON.stringify(contextClosed));
-          assert.deepEqual(contextClosed.topbar, { inert: false, hidden: null }, JSON.stringify(contextClosed));
-          assert.deepEqual(contextClosed.shell, { inert: false, hidden: null }, JSON.stringify(contextClosed));
-          assert.match(contextClosed.active, /task-space__context-toggle/, JSON.stringify(contextClosed));
-        }, undefined, { width: 390, height: 610, size: { width: 390, height: 610 } });
+          assert.deepEqual(widened, {
+            width: 1024,
+            height: 720,
+            dialogs: [],
+            rail: { role: null, modal: null },
+            shell: { inert: false, hidden: null },
+          }, JSON.stringify(widened));
+        }, undefined, { width: 390, height: 610, size: { width: 390, height: 610 }, capture: false });
       }
     } finally {
       win.destroy();

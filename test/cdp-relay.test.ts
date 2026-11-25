@@ -124,9 +124,9 @@ test('中转只路由已登记的子会话并拒绝关闭标签或浏览器', as
     assert.ok(messages.some(message => message.method === 'Page.lifecycleEvent' && message.sessionId === rootSession));
     assert.ok((await send({ id: 9, method: 'Target.detachFromTarget', params: { sessionId: customSession } }, 9)).result);
     emit?.({ browserId: 'fixture', tabId: 1, sessionId: rootSession, method: 'Page.screencastFrame', params: { data: 'late' } });
-    assert.ok(!messages.some(message => message.method === 'Page.screencastFrame' && (message.params as { data: string }).data === 'late' && message.sessionId === customSession));
     const stopped = await send({ id: 10, method: 'Page.stopScreencast', sessionId: customSession }, 10);
     assert.ok(stopped.error, JSON.stringify(stopped));
+    assert.ok(!messages.some(message => message.method === 'Page.screencastFrame' && (message.params as { data: string }).data === 'late'));
     assert.deepEqual(commands.slice(1), [
       { method: 'Page.startScreencast' },
       { method: 'Page.getLayoutMetrics' },
@@ -375,5 +375,70 @@ test('会话创建响应交付前断开时不得挂起 newCDPSession', { timeout
     await relay.close();
     await connected?.close();
     await browser.close();
+  }
+});
+
+test('主会话普通命令严格按 FIFO 顺序执行，防止 Runtime.enable 抢跑 Page.getFrameTree', async () => {
+  const serverOrder: string[] = [];
+  const recvOrder: string[] = [];
+  let releaseFrameTree!: () => void;
+  const frameTreeStarted = new Promise<void>(resolve => { releaseFrameTree = resolve; });
+  const relay = new CdpRelay({
+    async attachDebugger() {},
+    async detachDebugger() {},
+    async sendCdpCommand(_browserId, _tabId, method) {
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'tab', type: 'page', title: '', url: '' } };
+      serverOrder.push(`dispatch:${method}`);
+      if (method === 'Page.getFrameTree') {
+        releaseFrameTree();
+        await new Promise(resolve => setTimeout(resolve, 25));
+        serverOrder.push('resolve:Page.getFrameTree');
+        return { frameTree: { frame: { id: 'tab' } } };
+      }
+      serverOrder.push(`resolve:${method}`);
+      return {};
+    },
+    onCdpEvent() { return () => {}; },
+  }, 'fixture', 1);
+  const endpoint = await relay.start();
+  const socket = new WebSocket(endpoint);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener('open', () => resolve(), { once: true });
+      socket.addEventListener('error', reject, { once: true });
+    });
+    const messages: Record<string, unknown>[] = [];
+    socket.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
+      messages.push(msg);
+      if (msg.id === 2) recvOrder.push('recv:Page.getFrameTree');
+      if (msg.id === 3) recvOrder.push('recv:Runtime.enable');
+    });
+    socket.send(JSON.stringify({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } }));
+    for (let attempt = 0; attempt < 100 && !messages.some(m => m.id === 1); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    const rootSession = (messages.find(m => m.method === 'Target.attachedToTarget')?.params as { sessionId: string }).sessionId;
+    socket.send(JSON.stringify({ id: 2, method: 'Page.getFrameTree', sessionId: rootSession }));
+    socket.send(JSON.stringify({ id: 3, method: 'Runtime.enable', sessionId: rootSession }));
+    await frameTreeStarted;
+    for (let attempt = 0; attempt < 200 && !messages.some(m => m.id === 3); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.ok(messages.some(m => m.id === 2));
+    assert.ok(messages.some(m => m.id === 3));
+    assert.deepEqual(serverOrder, [
+      'dispatch:Page.getFrameTree',
+      'resolve:Page.getFrameTree',
+      'dispatch:Runtime.enable',
+      'resolve:Runtime.enable',
+    ]);
+    assert.deepEqual(recvOrder, [
+      'recv:Page.getFrameTree',
+      'recv:Runtime.enable',
+    ]);
+  } finally {
+    socket.close();
+    await relay.close();
   }
 });

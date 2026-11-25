@@ -46,7 +46,7 @@ function isValidJpegFrame(frame: LiveViewFrame | null | undefined): frame is Liv
 }
 
 function prefersReducedMotion(): boolean {
-  if (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'true') {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === 'always') {
     return true;
   }
   return typeof window !== 'undefined'
@@ -319,10 +319,12 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
   }, [liveFrame, mappingStage, visiblePoints]);
 
   const latestMapped = mappedPoints.at(-1) ?? null;
+  const overlayRect = latestMapped?.mapped.rect ?? null;
 
   function pointStyle(mapped: NonNullable<ReturnType<typeof mapViewportPointToStage>>): CSSProperties {
+    const rect = mapped.rect;
     if (measured) {
-      return { left: `${mapped.x}px`, top: `${mapped.y}px` };
+      return { left: `${mapped.x - rect.left}px`, top: `${mapped.y - rect.top}px` };
     }
     return { left: `${mapped.normX * 100}%`, top: `${mapped.normY * 100}%` };
   }
@@ -367,7 +369,7 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
     }
   }
 
-  const polylinePoints = mappedPoints.map(({ mapped }) => `${mapped.x},${mapped.y}`).join(' ');
+  const polylinePoints = mappedPoints.map(({ mapped }) => `${mapped.x - mapped.rect.left},${mapped.y - mapped.rect.top}`).join(' ');
 
   return (
     <div className="live-viewport" data-live-status={statusInfo.tone}>
@@ -420,11 +422,17 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
                 className={`live-viewport__overlay${isFading ? ' live-viewport__trail--fading' : ''}`}
                 data-testid="live-trajectory-overlay"
                 aria-hidden="true"
+                style={overlayRect ? {
+                  left: `${overlayRect.left}px`,
+                  top: `${overlayRect.top}px`,
+                  width: `${overlayRect.width}px`,
+                  height: `${overlayRect.height}px`,
+                } : undefined}
               >
                 <svg
                   className="live-viewport__trail-svg"
-                  viewBox={`0 0 ${mappingStage.width} ${mappingStage.height}`}
-                  preserveAspectRatio={measured ? 'none' : 'xMidYMid meet'}
+                  viewBox={overlayRect ? `0 0 ${overlayRect.width} ${overlayRect.height}` : `0 0 ${mappingStage.width} ${mappingStage.height}`}
+                  preserveAspectRatio="none"
                 >
                   {mappedPoints.length >= 2 ? (
                     <polyline
@@ -441,8 +449,8 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
                   {mappedPoints.slice(0, -1).map(({ point, mapped }) => (
                     <circle
                       key={point.eventId}
-                      cx={mapped.x}
-                      cy={mapped.y}
+                      cx={mapped.x - mapped.rect.left}
+                      cy={mapped.y - mapped.rect.top}
                       r="3.5"
                       fill="#ffffff"
                       stroke="#7253ec"
@@ -464,7 +472,10 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
                       className={`live-viewport__cursor${latestMapped.mapped.normX > 0.72 ? ' live-viewport__cursor--flip-x' : ''}${latestMapped.mapped.normY > 0.82 ? ' live-viewport__cursor--flip-y' : ''}`}
                       data-testid="trajectory-cursor"
                       data-action={latestMapped.point.name}
-                      style={pointStyle(latestMapped.mapped)}
+                      style={{
+                        ...pointStyle(latestMapped.mapped),
+                        ...(overlayRect ? { maxWidth: `${overlayRect.width}px` } : {}),
+                      }}
                     >
                       <svg width="20" height="22" viewBox="0 0 20 22" fill="none">
                         <path

@@ -45,8 +45,6 @@ describe('migrated provider and model settings', () => {
   beforeEach(() => {
     useShell.setState({
       page: 'taskspace',
-      taskId: null,
-      taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
       composeNewTask: false,
@@ -108,6 +106,21 @@ describe('migrated provider and model settings', () => {
     await user.type(search, '不存在');
     expect(screen.getAllByText('没有匹配的供应商')).toHaveLength(1);
     expect(document.activeElement).toBe(search);
+  });
+
+  it('allows reauthentication without first deleting the configured provider credentials', async () => {
+    const state = structuredClone(agentState);
+    state.catalog[0]!.authTypes = ['api_key', 'oauth'];
+    mockApi.connectProvider.mockResolvedValue(state);
+    useShell.setState({ settingsOpen: true, settingsPage: 'providers' });
+    const user = userEvent.setup();
+    renderSettings(state);
+
+    await user.click(screen.getByRole('button', { name: '重新连接 合成供应商' }));
+    await user.click(document.querySelector<HTMLButtonElement>('[data-provider-auth="fixture"][data-auth-type="oauth"]')!);
+
+    expect(mockApi.connectProvider).toHaveBeenCalledWith('fixture', 'oauth');
+    expect(mockApi.disconnectProvider).not.toHaveBeenCalled();
   });
 
   it('exposes refresh help and confirms provider disconnection', async () => {

@@ -43,6 +43,8 @@ interface Screencast {
   onFrame: (frame: BrowserScreencastFrame) => void;
   minIntervalMs: number;
   lastAckAt: number;
+  lastSettleAt: number;
+  settling: boolean;
   lastSessionId: number;
   lastOffsetTop: number;
   frameSeq: number;
@@ -205,6 +207,8 @@ export class BrowserDriver {
         onFrame: config.onFrame,
         minIntervalMs: config.minIntervalMs,
         lastAckAt: 0,
+        lastSettleAt: 0,
+        settling: false,
         lastSessionId: 0,
         lastOffsetTop: 0,
         frameSeq: 0,
@@ -212,6 +216,9 @@ export class BrowserDriver {
         settleTimer: undefined,
         onCdpFrame: frame => {
           if (this.screencast !== stream) return;
+          const receivedAt = Date.now();
+          const settleEcho = stream.settling
+            || (stream.lastSettleAt > 0 && receivedAt - stream.lastSettleAt < Math.max(250, stream.minIntervalMs * 2));
           stream.frameSeq += 1;
           stream.lastSessionId = frame.sessionId;
           stream.lastOffsetTop = Number.isFinite(frame.metadata.offsetTop) ? frame.metadata.offsetTop : 0;
@@ -232,16 +239,16 @@ export class BrowserDriver {
                 offsetTop: frame.metadata.offsetTop,
                 scale: frame.metadata.pageScaleFactor,
               },
-              at: Date.now(),
+              at: receivedAt,
             });
           }
           if (this.screencast !== stream || this.closing || !this.isConnected()) return;
-          const sendAck = (delayed: boolean) => {
+          const sendAck = () => {
             stream.ackTimer = undefined;
             if (this.screencast !== stream || this.closing || !this.isConnected()) return;
             stream.lastAckAt = Date.now();
             void session.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => {});
-            if (delayed && stream.minIntervalMs > 0) {
+            if (stream.minIntervalMs > 0 && !settleEcho) {
               if (stream.settleTimer) clearTimeout(stream.settleTimer);
               const settleSeq = stream.frameSeq;
               stream.settleTimer = setTimeout(() => {
@@ -258,9 +265,9 @@ export class BrowserDriver {
             ? 0
             : Math.min(stream.minIntervalMs, Math.max(0, stream.minIntervalMs - elapsed));
           if (delay <= 0) {
-            sendAck(false);
+            sendAck();
           } else {
-            stream.ackTimer = setTimeout(() => sendAck(true), delay);
+            stream.ackTimer = setTimeout(sendAck, delay);
             stream.ackTimer.unref?.();
           }
         },
@@ -316,6 +323,8 @@ export class BrowserDriver {
 
   private async captureSettleFrame(stream: Screencast, expectedSeq: number): Promise<void> {
     if (this.screencast !== stream || this.closing || !this.isConnected() || stream.frameSeq !== expectedSeq) return;
+    stream.settling = true;
+    let captured = false;
     try {
       const metrics = await stream.session.send('Page.getLayoutMetrics');
       if (this.screencast !== stream || this.closing || !this.isConnected() || stream.frameSeq !== expectedSeq) return;
@@ -324,18 +333,12 @@ export class BrowserDriver {
         || vv.clientWidth <= 0 || vv.clientHeight <= 0) {
         return;
       }
-      const scale = Math.min(1, 1280 / vv.clientWidth);
+      captured = true;
+      stream.lastSettleAt = Date.now();
       const shot = await stream.session.send('Page.captureScreenshot', {
         format: 'jpeg',
         quality: 60,
         fromSurface: true,
-        clip: {
-          x: Number.isFinite(vv.pageX) ? vv.pageX : 0,
-          y: Number.isFinite(vv.pageY) ? vv.pageY : 0,
-          width: vv.clientWidth,
-          height: vv.clientHeight,
-          scale,
-        },
       });
       if (this.screencast !== stream || this.closing || !this.isConnected() || stream.frameSeq !== expectedSeq) return;
       const size = jpegSize(shot.data);
@@ -355,6 +358,9 @@ export class BrowserDriver {
       });
     } catch {
       /* Ignore settle capture errors if the tab navigated, closed, or stopped streaming. */
+    } finally {
+      stream.settling = false;
+      if (captured) stream.lastSettleAt = Date.now();
     }
   }
 

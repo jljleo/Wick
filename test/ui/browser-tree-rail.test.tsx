@@ -122,9 +122,7 @@ describe('BrowserTreeRail and TaskHistory', () => {
     setViewportWidth(1500);
     useShell.setState({
       page: 'taskspace',
-      taskId: null,
       taskSpaceId: ids.task,
-      taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
       composeNewTask: false,
@@ -354,5 +352,22 @@ describe('BrowserTreeRail and TaskHistory', () => {
     const confirmDialog = await screen.findByRole('alertdialog', { name: '删除此任务？' });
     await user.click(within(confirmDialog).getByRole('button', { name: '删除任务' }));
     await waitFor(() => expect(mockApi.deleteTask).toHaveBeenCalledWith({ taskId: ids.task2 }));
+  });
+
+  it('keeps focus on task-search when TaskHistory closes on task switch and reopens before FocusScope unmount timer', async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+
+    await user.click(screen.getByRole('button', { name: '任务历史' }));
+    const firstPopover = await screen.findByRole('dialog', { name: '任务历史' });
+    await waitFor(() => expect(document.activeElement?.id).toBe('task-search'));
+
+    await user.click(firstPopover.querySelector(`[data-space-id="${ids.task2}"]`) as HTMLButtonElement);
+    await user.click(screen.getByRole('button', { name: '任务历史' }));
+
+    await screen.findByRole('dialog', { name: '任务历史' });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(document.activeElement?.id).toBe('task-search');
   });
 });

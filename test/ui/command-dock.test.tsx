@@ -84,9 +84,7 @@ describe('CommandDock unified bottom command bar', () => {
     vi.resetAllMocks();
     useShell.setState({
       page: 'taskspace',
-      taskId: null,
       taskSpaceId: ids.task2,
-      taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
       composeNewTask: false,
@@ -384,11 +382,11 @@ describe('CommandDock unified bottom command bar', () => {
     await user.click(document.querySelector<HTMLButtonElement>('#dock-stop')!);
     await waitFor(() => expect(mockApi.cancelTask).toHaveBeenCalledWith({ taskId: runningTask.id }));
 
-    // Open trajectory via status capsule
+    // Open trajectory via status capsule (inline records panel)
     await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
-    const dialog = await screen.findByRole('dialog', { name: '运行中监控任务' });
-    expect(within(dialog).getByRole('tab', { name: '完整工作记录', selected: true })).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: '关闭任务详情' }));
+    const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
+    expect(within(panel).getByRole('tab', { name: '完整工作记录', selected: true })).toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: '收起工作记录' }));
 
     // Switch task state to paused and test 调整并继续 not-applied retry preserving requestId
     mockApi.getWorkspace.mockResolvedValue({

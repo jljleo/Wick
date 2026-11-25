@@ -6,7 +6,6 @@ import { BrowserTreeRail } from '../features/live/BrowserTreeRail.tsx';
 import { Toast } from './Toast.tsx';
 import { VisualWorkspacePage } from '../pages/VisualWorkspacePage.tsx';
 import { UsagePage } from '../pages/UsagePage.tsx';
-import { TaskDetailDialog } from '../features/tasks/TaskDetailDialog.tsx';
 import { SettingsDialog } from '../features/settings/SettingsDialog.tsx';
 import { formatTime } from '../lib/format.ts';
 
@@ -86,7 +85,6 @@ export function App() {
           ) : null}
         </main>
       </div>
-      <TaskDetailDialog workspace={effectiveWorkspace} workspaceError={workspace.error} />
       <SettingsDialog workspace={effectiveWorkspace} agentState={agent.data} agentLoading={agent.isPending} agentError={agent.error} />
       <Toast />
     </>

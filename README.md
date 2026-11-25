@@ -2,15 +2,15 @@
 
 CodeLead（应用内称 GoalLead）是一个本地优先的 Electron 桌面工作台，用来连接用户日常浏览器并监督 Browser Agent 完成网页任务。
 
-- **当前已运行基线**：无项目单内置 `Browser Agent` 工作台，已接入纯 TypeScript `BrowserBridgeServer` + `extensions/chromium/` MV3 扩展 + `Playwright` 10 个固定原子浏览器工具；支持创建任务、对话监督、人工问答与方案确认（含验证码/登录人工交接）、暂停介入、取消、归档/取消归档、删除、工作记录动作/坐标/失败码展示、真实静态截图与 SDK 用量统计。前端界面仍为过渡期旧三栏工作台。
-- **已确认演进路线（实施中）**：以纯 TypeScript（`Pi Agent` + 极薄 Chromium MV3 扩展桥 + `Playwright`）连接日常浏览器（Chrome / Edge / Arc），并按 [DESIGN.md](DESIGN.md) 重构为「左侧浏览器父子树 + 主视口画面轨迹 + 底部唯一悬浮命令框」极简工作台（`browser-bridge` 已完成验收 → `playwright-driver` 已完成验收 → `visual-workspace` → `parallel-wall`，详见 [docs/requirements.md](docs/requirements.md)）。
+- **当前已运行基线**：无项目单内置 `Browser Agent` 工作台，已接入纯 TypeScript `BrowserBridgeServer` + `extensions/chromium/` MV3 扩展 + `Playwright` 10 个固定原子浏览器工具，并已按 [DESIGN.md](DESIGN.md) v2 落地单页极简视觉工作台（`BrowserTreeRail`、`LiveViewport`、`CommandDock`、`ResultCard`、`PendingForms`、`ModelFailureRecovery`、`TaskHistory`）；支持已有标签续接与从零新开标签执行、持续 screencast 实时画面流与停流定格帧、空间光标轨迹、暂停核对继续、人工问答/滑块协同、模型失败重试、归档/取消归档/删除、记录回看、已配置供应商「重新连接」与 SDK 用量统计。
+- **已确认演进路线（实施中）**：以纯 TypeScript（`Pi Agent` + 极薄 Chromium MV3 扩展桥 + `Playwright`）连接日常浏览器（Chrome / Edge / Arc），分 4 模块演进（`browser-bridge` 已完成验收 → `playwright-driver` 已完成验收 → `visual-workspace` 已完成实现与真实闭环实测，待最终确认 → `parallel-wall` 待实施，详见 [docs/requirements.md](docs/requirements.md)）。
 
 ## 核心目录
 
 - `src/electron/`：Electron 主进程、Preload 桥接、CSP 与 IPC 注册
-- `src/`：Workbench 任务协调、SQLite 存储、Pi SDK 会话、回环浏览器桥接（`loopback-ws.ts` / `browser-bridge.ts`）、Playwright 驱动与中转（`cdp-relay.ts` / `browser-driver.ts` / `browser-peer.ts`）以及固定原子浏览器工具（`pi-browser.ts`）
+- `src/`：Workbench 任务协调、SQLite 存储、Pi SDK 会话、回环浏览器桥接（`loopback-ws.ts` / `browser-bridge.ts`）、Playwright 驱动与中转（`cdp-relay.ts` / `browser-driver.ts` / `browser-peer.ts`）、实时画面推送（`live-view.ts`）以及固定原子浏览器工具（`pi-browser.ts`）
 - `extensions/chromium/`：极薄 Chromium Manifest V3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发，兼容 Chrome / Edge / Arc / Brave）
-- `src/renderer/`：React 19 + TypeScript + Tailwind + shadcn/ui 前端工作台
+- `src/renderer/`：React 19 + TypeScript + Tailwind + shadcn/ui 前端工作台（`VisualWorkspacePage` 与 `features/live/`、`UsagePage`、`SettingsDialog`）
 - `docs/design-v2/`：已拍板的 v2 极简视觉优先 HTML / PNG 交互原型
 - `scripts/`：OAuth 回调页安装（`install-oauth-page.mjs`）与打包产物烟测（`package-smoke.mjs`）脚本
 - `test/`：宿主、存储、IPC、回环桥接、CDP 中转与驱动、React UI 与真实 Electron 回归测试

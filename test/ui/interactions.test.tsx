@@ -26,9 +26,7 @@ describe('migrated renderer interactions', () => {
   beforeEach(() => {
     useShell.setState({
       page: 'taskspace',
-      taskId: null,
       taskSpaceId: null,
-      taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
       composeNewTask: false,
@@ -284,11 +282,10 @@ describe('migrated renderer interactions', () => {
 
     await waitFor(() => expect(mockApi.getTaskSubmission).toHaveBeenCalledOnce());
     const draftKey = `${created.id}/${created.primarySessionId}`;
-    expect(useShell.getState().taskId).toBe(created.id);
+    expect(useShell.getState().taskSpaceId).toBe(created.id);
     expect(useShell.getState().composeNewTask).toBe(false);
     expect(useShell.getState().drafts[draftKey]).toBe('首次发送证据不符');
     expect(useShell.getState().sendTransactions[draftKey]?.phase).toBe('uncertain');
-    expect(useShell.getState().taskSpaceId).not.toBe(created.id);
   });
 
   it('returns focus to the new-task draft after declining execution', async () => {
@@ -307,7 +304,7 @@ describe('migrated renderer interactions', () => {
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
   });
 
-  it('cancels a destructive action without closing its parent task', async () => {
+  it('cancels a destructive delete in TaskHistory without closing the history popover', async () => {
     const user = userEvent.setup();
     const task = structuredClone(workspace.tasks[1]!);
     task.participants = task.participants.map(participant => ({ ...participant, status: 'exited' }));
@@ -315,31 +312,27 @@ describe('migrated renderer interactions', () => {
     renderApp();
     await screen.findAllByText('价格调研');
     await user.click(screen.getByRole('button', { name: '任务历史' }));
-    await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + workspace.tasks[1]!.id + '"]')!);
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    expect(await screen.findByRole('dialog', { name: task.title })).toBeInTheDocument();
-    await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#task-delete')).not.toBeDisabled());
-    await user.click(document.querySelector<HTMLButtonElement>('#task-delete')!);
+    const history = await screen.findByRole('dialog', { name: '任务历史' });
+    await user.click(within(history).getByRole('button', { name: `删除 ${task.title}` }));
     expect(await screen.findByRole('alertdialog', { name: '删除此任务？' })).toBeInTheDocument();
     fireEvent.keyDown(document.querySelector('#confirm-action-dialog')!, { key: 'Escape' });
     await waitFor(() => expect(document.querySelector('#confirm-action-dialog')).not.toBeInTheDocument());
-    expect(document.querySelector('#task-dialog')).toHaveAttribute('role', 'dialog');
+    expect(document.querySelector('#task-history-popover')).toHaveAttribute('role', 'dialog');
     expect(mockApi.deleteTask).not.toHaveBeenCalled();
   });
 
-  it('names the pause intervention dialog with its visible title', async () => {
+  it('names the execution confirmation dialog when resuming a paused task from CommandDock', async () => {
     const user = userEvent.setup();
     const task = structuredClone(workspace.tasks[0]!);
     task.paused = true;
     task.status = 'paused';
+    task.pending = [];
     mockApi.getTask.mockResolvedValue({ task, messages: [], events: [], runs: [] });
     renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(screen.getByRole('button', { name: '任务历史' }));
-    await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + task.id + '"]')!);
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
+    await user.type(screen.getByRole('textbox', { name: '当前任务消息' }), '继续执行');
     await user.click(await screen.findByRole('button', { name: '调整并继续' }));
-    expect(await screen.findByRole('dialog', { name: '任务已暂停' })).toBeInTheDocument();
+    expect(await screen.findByRole('alertdialog', { name: '允许本地任务执行？' })).toBeInTheDocument();
   });
 
   it('supports keyboard selection in settings choices', async () => {

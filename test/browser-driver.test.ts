@@ -192,6 +192,17 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
       document.querySelector('#result')!.textContent = 'final-blue';
     });
     await waitFrameColor(([r, g, b]) => b > 200 && r < 50 && g < 50, '脉冲后单次终态重绘应收敛到蓝色画面');
+    const quietCountStart = frames.length;
+    await new Promise(done => setTimeout(done, 500));
+    assert.ok(frames.length - quietCountStart < 4,
+      `静止页面不应触发持续补拍反馈环路（500ms 新增 ${frames.length - quietCountStart} 帧）`);
+    const liveObserved = await driver.observe();
+    const liveInput = liveObserved.snapshot.match(/textbox "Query" \[ref=([^\]]+)\]/)?.[1];
+    const liveButton = liveObserved.snapshot.match(/button "Go" \[ref=([^\]]+)\]/)?.[1];
+    assert.ok(liveInput && liveButton);
+    await driver.fill(liveInput, 'during-live');
+    await driver.click(liveButton);
+    assert.equal(await page.locator('#result').textContent(), 'during-live');
     await driver.stopScreencast();
     const stoppedFrameCount = frames.length;
     const ackCountAtStop = acknowledgements.length;
@@ -210,7 +221,7 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
     const runtime = new FakeRuntime(async turn => {
       const observed = await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', ...target, screenshot: true } });
       assert.ok(observed.kind === 'browser' && observed.ok);
-      const ref = observed.data?.snapshot?.match(/button "Go" \[ref=([^\]]+)\]/)?.[1];
+      const ref = observed.data?.snapshot?.match(/button "Go"(?: \[[^\]]+\])* \[ref=([^\]]+)\]/)?.[1];
       assert.ok(ref);
       const clicked = await turn.onPeerAction({ kind: 'browser', action: { name: 'click', ...target, ref } });
       assert.ok(clicked.kind === 'browser' && clicked.ok && clicked.data?.x);

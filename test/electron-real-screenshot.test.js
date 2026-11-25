@@ -104,11 +104,112 @@ async function waitForStatus(page, taskId, status, timeout = 60000) {
   }
 }
 
-async function openTaskDetails(page, taskId) {
+async function selectTaskSpace(page, taskId) {
   await page.locator('#toggle-task-history').click({ timeout: 15000 });
   await page.locator(`[data-space-id="${taskId}"]`).click({ timeout: 15000 });
-  await page.locator('#page-task-space .visual-workspace__details').click({ timeout: 15000 });
-  await page.locator('#task-dialog').waitFor({ state: 'visible', timeout: 15000 });
+  await page.locator(`#page-task-space[data-task-id="${taskId}"]`).waitFor({ state: 'visible', timeout: 15000 });
+}
+
+async function setWindowViewport(app, page, width, height) {
+  await app.evaluate(({ BrowserWindow }, [w, h]) => {
+    BrowserWindow.getAllWindows()[0].setSize(w, h);
+  }, [width, height]);
+  await page.waitForFunction(
+    ([w, h]) => window.innerWidth === w && window.innerHeight === h,
+    [width, height],
+    { timeout: 15000 },
+  );
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+async function assertWorkspaceGeometry(page, label, { expectResultBarAligned = false } = {}) {
+  const report = await page.evaluate(() => {
+    const selectors = [
+      '#command-dock',
+      '.command-dock__capsule',
+      '.command-dock__bar',
+      '#dock-trajectory',
+      '#send',
+      '#result-card',
+      '#dock-result',
+      '#task-records-panel',
+    ];
+    const items = {};
+    for (const selector of selectors) {
+      const node = document.querySelector(selector);
+      if (!node) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      items[selector] = {
+        left: Math.round(rect.left),
+        right: Math.round(rect.right),
+        top: Math.round(rect.top),
+        bottom: Math.round(rect.bottom),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      };
+    }
+    const workspace = document.querySelector('.visual-workspace');
+    const stage = document.querySelector('.live-viewport__stage');
+    const stageRect = stage ? stage.getBoundingClientRect() : null;
+    const emptyClips = [];
+    if (stageRect) {
+      for (const selector of ['.live-viewport__empty-icon', '.live-viewport__empty strong', '.live-viewport__empty-sub']) {
+        const node = document.querySelector(selector);
+        if (!node) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) continue;
+        if (rect.top < stageRect.top - 1 || rect.bottom > stageRect.bottom + 1) {
+          emptyClips.push({
+            selector,
+            top: Math.round(rect.top),
+            bottom: Math.round(rect.bottom),
+            stageTop: Math.round(stageRect.top),
+            stageBottom: Math.round(stageRect.bottom),
+          });
+        }
+      }
+    }
+    return {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      docScrollWidth: document.documentElement.scrollWidth,
+      workspaceScrollWidth: workspace ? workspace.scrollWidth : 0,
+      workspaceClientWidth: workspace ? workspace.clientWidth : 0,
+      items,
+      emptyClips,
+    };
+  });
+
+  assert.deepEqual(report.emptyClips, [], `${label}: live viewport empty-state clipped`);
+
+  assert.ok(
+    report.docScrollWidth <= report.innerWidth,
+    `${label}: document overflow ${report.docScrollWidth} > ${report.innerWidth}`,
+  );
+  assert.ok(
+    report.workspaceScrollWidth <= report.workspaceClientWidth + 1,
+    `${label}: workspace overflow ${report.workspaceScrollWidth} > ${report.workspaceClientWidth}`,
+  );
+  for (const selector of ['#command-dock', '.command-dock__capsule', '.command-dock__bar', '#dock-trajectory', '#send']) {
+    assert.ok(report.items[selector], `${label}: expected visible ${selector}`);
+  }
+  for (const [selector, rect] of Object.entries(report.items)) {
+    assert.ok(rect.left >= -1, `${label}: ${selector} clipped left (${rect.left})`);
+    assert.ok(rect.right <= report.innerWidth + 1, `${label}: ${selector} clipped right (${rect.right} > ${report.innerWidth})`);
+    assert.ok(rect.top >= -1, `${label}: ${selector} clipped top (${rect.top})`);
+    assert.ok(rect.bottom <= report.innerHeight + 1, `${label}: ${selector} clipped bottom (${rect.bottom} > ${report.innerHeight})`);
+  }
+  if (expectResultBarAligned && report.items['#result-card'] && report.items['.command-dock__bar']) {
+    assert.ok(
+      Math.abs(report.items['#result-card'].left - report.items['.command-dock__bar'].left) <= 2,
+      `${label}: #result-card left (${report.items['#result-card'].left}) !== .command-dock__bar left (${report.items['.command-dock__bar'].left})`,
+    );
+    assert.ok(
+      Math.abs(report.items['#result-card'].right - report.items['.command-dock__bar'].right) <= 2,
+      `${label}: #result-card right (${report.items['#result-card'].right}) !== .command-dock__bar right (${report.items['.command-dock__bar'].right})`,
+    );
+  }
 }
 
 test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生命周期', { timeout: 180000 }, async () => {
@@ -203,8 +304,9 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
       taskId: otherId,
     }), { shotInput, otherId: other.id }), /截图|任务|事件/);
 
-    await openTaskDetails(page, task.id);
-    await page.getByRole('tab', { name: '完整工作记录', exact: true }).click({ timeout: 15000 });
+    await selectTaskSpace(page, task.id);
+    await page.locator('#dock-trajectory').click({ timeout: 15000 });
+    await page.locator('#task-records-panel').waitFor({ state: 'visible', timeout: 15000 });
     const loadShot = page.locator(`#task-screenshots [data-shot-event="${event.id}"]`);
     await loadShot.click({ timeout: 15000 });
     const image = page.locator('#task-screenshots img');
@@ -227,7 +329,7 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
     await page.screenshot({ path: join(evidence, '1024x720.png') });
 
     await page.evaluate(taskId => window.goallead.deleteTask({ taskId }), other.id);
-    await page.locator('[data-close="task-dialog"]').click();
+    await page.locator('#task-records-panel button[aria-label="收起工作记录"]').click();
     await page.evaluate(taskId => window.goallead.sendTaskMessage({
       taskId, text: '请求浏览器确认', requestId: crypto.randomUUID(),
     }), task.id);
@@ -241,7 +343,6 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
     }
     assert.equal(waiting.task.pending[0].agentName, 'Browser Agent');
     assert.equal(waiting.task.pending[0].request.kind, 'confirmation');
-    await openTaskDetails(page, task.id);
     const pending = page.locator('#task-pending');
     await pending.getByText('是否允许执行这次合成浏览器操作？', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
     await pending.getByRole('button', { name: '确认', exact: true }).click();
@@ -258,7 +359,6 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
       if (Date.now() > confirmedDeadline) throw new Error('人工确认后 Browser Agent 未完成');
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    await page.locator('[data-close="task-dialog"]').click();
     await page.evaluate(taskId => window.goallead.exitTask({ taskId }), task.id);
     const usage = await page.evaluate(taskId => window.goallead.getUsage({ taskId }), task.id);
     assert.ok(usage.entries > 0);
@@ -307,6 +407,83 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
     const afterDelete = await reopened.evaluate(() => window.goallead.getUsage({}));
     assert.equal(afterDelete.byTask.find(item => item.taskId === task.id)?.available, false);
     assert.equal(afterDelete.totals.totalTokens, usage.totals.totalTokens);
+
+    const layoutErrors = [];
+    const onLayoutConsole = message => {
+      if (message.type() === 'error') layoutErrors.push(message.text());
+    };
+    const onLayoutPageError = error => layoutErrors.push(String(error));
+    reopened.on('console', onLayoutConsole);
+    reopened.on('pageerror', onLayoutPageError);
+    try {
+      const layoutTask = await reopened.evaluate(() => window.goallead.createTask({ title: '长摘要布局验证' }));
+      await selectTaskSpace(reopened, layoutTask.id);
+      await reopened.locator('#message').fill('长摘要布局回归');
+      await reopened.locator('#send').click();
+      if (await reopened.locator('#accept-local-execution').isVisible().catch(() => false)) {
+        await reopened.locator('#accept-local-execution').click();
+      }
+      await waitForStatus(reopened, layoutTask.id, 'succeeded');
+      await reopened.locator('#result-card').waitFor({ state: 'visible', timeout: 15000 });
+      assert.equal(await reopened.locator('.command-dock__capsule-action').count(), 0);
+
+      const e2eShotDir = process.env.GOALLEAD_E2E_SCREENSHOT_DIR;
+      if (e2eShotDir) await mkdir(e2eShotDir, { recursive: true });
+      const maybeSaveShot = async name => {
+        if (!e2eShotDir) return;
+        await reopened.screenshot({ path: join(e2eShotDir, name) });
+      };
+
+      for (const [w, h] of [[1500, 960], [1024, 720], [600, 800], [390, 844], [390, 610]]) {
+        await setWindowViewport(app, reopened, w, h);
+        await assertWorkspaceGeometry(reopened, `${w}x${h} result-card`, { expectResultBarAligned: true });
+        if (w === 1500 || w === 1024 || h === 844 || h === 610) {
+          await maybeSaveShot(`${w}x${h}-result.png`);
+        }
+
+        await reopened.locator('#result-card button[aria-label="收起结果卡"]').click();
+        await reopened.locator('#result-card').waitFor({ state: 'detached', timeout: 15000 });
+        await reopened.locator('#dock-result').waitFor({ state: 'visible', timeout: 15000 });
+        assert.ok(await reopened.locator('.command-dock__capsule-action').isVisible());
+        await assertWorkspaceGeometry(reopened, `${w}x${h} capsule-long`);
+        if (w === 1500 && h === 960) await maybeSaveShot('1500x960-capsule-long.png');
+
+        await reopened.locator('#dock-result').click();
+        await reopened.locator('#result-card').waitFor({ state: 'visible', timeout: 15000 });
+      }
+
+      for (const [w, h] of [[1500, 960], [390, 610]]) {
+        const expectedTabId = w === 1500 ? 'records-tab-records' : 'records-tab-messages';
+        const otherTabId = w === 1500 ? 'records-tab-messages' : 'records-tab-records';
+        await setWindowViewport(app, reopened, w, h);
+        await reopened.locator('#result-card').getByRole('button', { name: '整理为要点清单' }).click();
+        assert.equal(await reopened.locator('#message').inputValue(), '请把上述结果整理为简洁要点清单');
+        await reopened.locator('#dock-trajectory').click();
+        await reopened.locator('#task-records-panel').waitFor({ state: 'visible', timeout: 15000 });
+        assert.equal(await reopened.evaluate(() => document.activeElement?.id), expectedTabId);
+        await assertWorkspaceGeometry(reopened, `${w}x${h} records-panel`);
+        if (w === 1500 && h === 960) await maybeSaveShot('1500x960-records.png');
+
+        await reopened.keyboard.press('Escape');
+        await reopened.locator('#task-records-panel').waitFor({ state: 'detached', timeout: 15000 });
+        assert.equal(await reopened.evaluate(() => document.activeElement?.id), 'dock-trajectory');
+
+        await reopened.locator('#dock-trajectory').click();
+        await reopened.locator('#task-records-panel').waitFor({ state: 'visible', timeout: 15000 });
+        assert.equal(await reopened.evaluate(() => document.activeElement?.id), expectedTabId);
+        await reopened.locator(`#${otherTabId}`).click();
+        await reopened.locator(otherTabId === 'records-tab-messages' ? '#task-messages' : '#task-events').waitFor({ state: 'visible', timeout: 15000 });
+        await reopened.keyboard.press('Escape');
+        await reopened.locator('#task-records-panel').waitFor({ state: 'detached', timeout: 15000 });
+        assert.equal(await reopened.evaluate(() => document.activeElement?.id), 'dock-trajectory');
+      }
+
+      assert.deepEqual(layoutErrors, []);
+      await reopened.evaluate(taskId => window.goallead.deleteTask({ taskId }), layoutTask.id);
+    } finally {
+      reopened.off('console', onLayoutConsole);
+      reopened.off('pageerror', onLayoutPageError);
+    }
   } finally {
     await bridgeClient?.close();
     await app?.close();

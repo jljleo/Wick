@@ -4,7 +4,6 @@ import type { BrowserTarget } from '../../electron/contract.ts';
 
 export type Page = 'taskspace' | 'usage';
 export type SettingsPage = 'general' | 'appearance' | 'providers';
-export type TaskPane = 'overview' | 'conversation' | 'evidence';
 export type SelectedBrowserTarget = {
   browserId: string;
   tabId: number;
@@ -29,10 +28,7 @@ export type SendOperation = 'sending' | 'checking';
 
 type ShellState = {
   page: Page;
-  taskId: string | null;
   taskSpaceId: string | null;
-  taskOrigin: HTMLElement | null;
-  taskPane: TaskPane;
   settingsOpen: boolean;
   settingsPage: SettingsPage;
   composeNewTask: boolean;
@@ -49,13 +45,11 @@ type ShellState = {
   toast: string;
   toastSequence: number;
   setPage: (page: Page) => void;
-  openTask: (id: string, origin?: HTMLElement | null, pane?: TaskPane) => void;
   enterTaskSpace: (id: string) => void;
-  closeTask: () => void;
   openSettings: (page?: SettingsPage) => void;
   setSettingsOpen: (open: boolean) => void;
   setComposeNewTask: (compose: boolean) => void;
-  startNewTask: () => void;
+  startNewTask: (options?: { clearTarget?: boolean }) => void;
   setTaskRailOpen: (open: boolean) => void;
   setRailCollapsed: (collapsed: boolean) => void;
   setHistoryOpen: (open: boolean) => void;
@@ -163,10 +157,7 @@ const restoredDrafts = Object.fromEntries(
 
 export const useShell = create<ShellState>((set, get) => ({
   page: 'taskspace',
-  taskId: null,
   taskSpaceId: initialTaskId(),
-  taskOrigin: null,
-  taskPane: 'overview',
   settingsOpen: false,
   settingsPage: 'general',
   composeNewTask: false,
@@ -183,28 +174,25 @@ export const useShell = create<ShellState>((set, get) => ({
   toast: '',
   toastSequence: 0,
   setPage: page => set({ page, taskRailOpen: false, historyOpen: false }),
-  openTask: (taskId, taskOrigin = null, taskPane = 'overview') => set({ taskId, taskOrigin, taskPane }),
   enterTaskSpace: taskSpaceId => {
     try { localStorage.setItem(LAST_TASK_KEY, taskSpaceId); } catch { /* Storage is optional. */ }
     set({
       page: 'taskspace',
       taskSpaceId,
-      taskId: null,
-      taskOrigin: null,
       composeNewTask: false,
       taskRailOpen: false,
       historyOpen: false,
     });
   },
-  closeTask: () => set({ taskId: null, taskOrigin: null }),
   openSettings: settingsPage => set({ settingsOpen: true, settingsPage }),
   setSettingsOpen: settingsOpen => set({ settingsOpen }),
   setComposeNewTask: composeNewTask => set({ composeNewTask }),
-  startNewTask: () => set(state => ({
+  startNewTask: options => set(state => ({
     page: 'taskspace',
     composeNewTask: true,
     composeFocusSeq: state.composeFocusSeq + 1,
     historyOpen: false,
+    ...(options?.clearTarget ? { selectedTarget: null } : {}),
   })),
   setTaskRailOpen: taskRailOpen => set({ taskRailOpen }),
   setRailCollapsed: railCollapsed => set({ railCollapsed }),

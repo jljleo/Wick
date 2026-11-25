@@ -553,12 +553,16 @@ describe('LiveViewport component', () => {
 
     const overlay = await screen.findByTestId('live-trajectory-overlay');
     const cursor = screen.getByTestId('trajectory-cursor');
-    expect(cursor).toHaveStyle({ left: '400px', top: '300px' });
-    expect(screen.getByTestId('trajectory-ripple')).toHaveStyle({ left: '400px', top: '300px' });
+    expect(overlay).toHaveStyle({ left: '0px', top: '75px', width: '800px', height: '450px' });
+    expect(cursor).toHaveStyle({ left: '400px', top: '225px' });
+    expect(screen.getByTestId('trajectory-ripple')).toHaveStyle({ left: '400px', top: '225px' });
     expect(within(overlay).getByText('点击 · 点击百度一下')).toBeInTheDocument();
     const polyline = overlay.querySelector('polyline');
     expect(polyline).toHaveAttribute('stroke', '#7253ec');
     expect(polyline).toHaveAttribute('stroke-dasharray', '6 4');
+    expect(polyline).toHaveAttribute('points', '200,112.5 400,225');
+    expect(overlay.querySelector('circle')).toHaveAttribute('cx', '200');
+    expect(overlay.querySelector('circle')).toHaveAttribute('cy', '112.5');
     expect(screen.getByTestId('live-failure-badge')).toHaveTextContent('[ELEMENT_OBSCURED]');
 
     vi.useFakeTimers();
@@ -583,7 +587,7 @@ describe('LiveViewport component', () => {
     expect(screen.queryByTestId('live-trajectory-overlay')).not.toBeInTheDocument();
 
     // Verify reduced motion clears prior trajectory immediately without fading.
-    document.documentElement.dataset.reduceMotion = 'true';
+    document.documentElement.dataset.reduceMotion = 'always';
     const detail3: TaskDetail = {
       ...detail2,
       events: [

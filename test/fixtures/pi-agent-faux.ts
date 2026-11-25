@@ -122,6 +122,11 @@ export async function createPiRuntime(directory: string) {
         prompt: '是否允许执行这次合成浏览器操作？',
       }), { stopReason: 'toolUse' });
     }
+    if (text === '长摘要布局回归') {
+      return fauxAssistantMessage(
+        '截图已保存：google_now.png\n\n显示的是 Google 香港站首页 (google.com.hk)，页面标题为 "Google"，包含搜索框和 I\'m Feeling Lucky 按钮，加载正常，并补充一段足够长的验证摘要用于确保状态胶囊与底部命令栏在各种窗口宽度下均不发生横向撑爆或右侧裁切。',
+      );
+    }
     throw new Error(`未预期的受控输入：${JSON.stringify(context.messages)}`);
   };
 

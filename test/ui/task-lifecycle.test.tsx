@@ -25,12 +25,22 @@ function renderApp() {
   return { ...result, queryClient };
 }
 
-async function openDetails(user: ReturnType<typeof userEvent.setup>, task = waitingTask, actionName = '归档任务') {
+async function waitTaskReady(task = waitingTask) {
   await screen.findByRole('heading', { name: task.title, level: 1 });
-  await user.click(screen.getByRole('button', { name: '管理任务' }));
-  const dialog = await screen.findByRole('dialog', { name: task.title });
-  await waitFor(() => expect(within(dialog).getByRole('button', { name: actionName })).not.toBeDisabled());
-  return dialog;
+  await waitFor(() => {
+    expect(screen.queryByText('任务记录读取中，暂不可发送')).not.toBeInTheDocument();
+    expect(document.querySelector('#task-read-error')).toBeNull();
+  });
+}
+
+async function openHistory(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('button', { name: '任务历史' }));
+  return screen.findByRole('dialog', { name: '任务历史' });
+}
+
+async function openRecords(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+  return screen.findByRole('region', { name: '任务轨迹与工作记录' });
 }
 
 describe('task lifecycle', () => {
@@ -42,9 +52,7 @@ describe('task lifecycle', () => {
     vi.resetAllMocks();
     useShell.setState({
       page: 'taskspace',
-      taskId: null,
       taskSpaceId: null,
-      taskOrigin: null,
       settingsOpen: false,
       settingsPage: 'general',
       composeNewTask: false,
@@ -91,75 +99,18 @@ describe('task lifecycle', () => {
     const user = userEvent.setup();
     mockApi.renameTask.mockResolvedValue({ ...waitingTask, title: '新的价格任务' });
     renderApp();
-    const dialog = await openDetails(user);
+    await waitTaskReady(waitingTask);
 
-    await user.click(within(dialog).getByRole('button', { name: '重命名任务' }));
-    const title = within(dialog).getByRole('textbox', { name: '任务标题' });
+    const history = await openHistory(user);
+    await user.click(within(history).getByRole('button', { name: `重命名 ${waitingTask.title}` }));
+    const title = within(history).getByRole('textbox', { name: '重命名任务标题' });
     await user.clear(title);
     await user.type(title, '新的价格任务');
-    await user.click(within(dialog).getByRole('button', { name: '保存名称' }));
+    await user.click(within(history).getByRole('button', { name: '保存' }));
 
     await waitFor(() => expect(mockApi.renameTask).toHaveBeenCalledWith({ taskId: ids.task, title: '新的价格任务' }));
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
     expect(mockApi.archiveTask).not.toHaveBeenCalled();
-  });
-
-  it('exposes the complete long task title through a keyboard-operable disclosure', async () => {
-    const longTitle = '整理三家公开产品功能、定价限制、地区可用性与文档证据，并逐项核对来源日期与适用范围，最后给出一页可复核结论和仍需人工确认的风险清单。'.repeat(2);
-    const task = { ...structuredClone(waitingTask), title: longTitle };
-    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function () {
-      return this.id === 'task-title' ? 40 : 0;
-    });
-    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function () {
-      return this.id === 'task-title' ? 20 : 0;
-    });
-    mockApi.getWorkspace.mockResolvedValue({
-      ...structuredClone(workspace),
-      tasks: workspace.tasks.map(item => item.id === task.id ? task : item),
-    });
-    mockApi.getTask.mockResolvedValue({ task, messages: [], events: [], runs: [] });
-    const user = userEvent.setup();
-    renderApp();
-    const dialog = await openDetails(user, task);
-    const toggle = within(dialog).getByRole('button', { name: '展开完整标题' });
-    const fullTitle = document.getElementById('task-title-full');
-
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(toggle).toHaveAttribute('aria-controls', 'task-title-full');
-    expect(fullTitle).toHaveAttribute('hidden');
-
-    toggle.focus();
-    await user.keyboard('{Enter}');
-    expect(toggle).toHaveFocus();
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(fullTitle).not.toHaveAttribute('hidden');
-    expect(fullTitle).toHaveTextContent(longTitle);
-
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(fullTitle).toHaveAttribute('hidden');
-  });
-
-  it('does not offer a title disclosure when the title is not truncated', async () => {
-    const user = userEvent.setup();
-    renderApp();
-    const dialog = await openDetails(user);
-
-    expect(within(dialog).queryByRole('button', { name: '展开完整标题' })).not.toBeInTheDocument();
-  });
-
-  it('keeps task actions collapsed when task detail refreshes', async () => {
-    const user = userEvent.setup();
-    const { queryClient } = renderApp();
-    const dialog = await openDetails(user);
-    const actions = within(dialog).getByText('任务操作').closest('details');
-
-    expect(actions?.open).toBe(true);
-    await user.click(within(dialog).getByText('任务操作'));
-    expect(actions?.open).toBe(false);
-
-    await queryClient.refetchQueries({ queryKey: ['task', ids.task] });
-    expect(actions?.open).toBe(false);
   });
 
   it('keeps the last task detail readable when a later read fails and recovers', async () => {
@@ -181,24 +132,26 @@ describe('task lifecycle', () => {
       return { task: structuredClone(waitingTask), messages: [message], events: [], runs: [] };
     });
     const { queryClient } = renderApp();
-    const dialog = await openDetails(user);
-    expect(within(dialog).getAllByText('最后成功读取的旧回复').length).toBeGreaterThan(0);
+    await waitTaskReady(waitingTask);
+    const records = await openRecords(user);
+    await user.click(within(records).getByRole('tab', { name: '对话历史' }));
+    expect(within(records).getAllByText('最后成功读取的旧回复').length).toBeGreaterThan(0);
 
     fail = true;
     await act(async () => { await queryClient.refetchQueries({ queryKey: ['task', ids.task] }); });
     const error = await waitFor(() => {
       const element = document.querySelector<HTMLElement>('#task-read-error');
-      expect(element?.hidden).toBe(false);
+      expect(element).not.toBeNull();
       return element!;
     });
     expect(error).toHaveTextContent(/显示上次成功读取（.+）的状态/);
-    expect(within(dialog).getAllByText('最后成功读取的旧回复').length).toBeGreaterThan(0);
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
+    expect(within(records).getAllByText('最后成功读取的旧回复').length).toBeGreaterThan(0);
+    expect(document.querySelector('#send')).toBeDisabled();
 
     fail = false;
     await user.click(within(error).getByRole('button', { name: '重试' }));
-    await waitFor(() => expect(document.querySelector<HTMLElement>('#task-read-error')?.hidden).toBe(true));
-    expect(within(dialog).getAllByText('最后成功读取的旧回复').length).toBeGreaterThan(0);
+    await waitFor(() => expect(document.querySelector('#task-read-error')).toBeNull());
+    expect(within(records).getAllByText('最后成功读取的旧回复').length).toBeGreaterThan(0);
   });
 
   it('shows the latest confirmed run result in task detail instead of the latest agent reply', async () => {
@@ -232,10 +185,9 @@ describe('task lifecycle', () => {
       events: [],
       runs: [run],
     });
-    const user = userEvent.setup();
     renderApp();
-    const dialog = await openDetails(user, task);
-    const result = dialog.querySelector<HTMLElement>('#task-result')!;
+    await waitTaskReady(task);
+    const result = document.querySelector<HTMLElement>('#task-result')!;
 
     expect(result).toHaveTextContent('已确认整理结论');
     expect(result).not.toHaveTextContent('最新过程回复');
@@ -267,19 +219,20 @@ describe('task lifecycle', () => {
     mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
     mockApi.getTask.mockResolvedValue({ task, messages: [], events: [], runs: [run] });
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    expect(within(dialog).getByText('模型认证失败或已失效。请重新连接供应商账号，再继续任务。')).toBeInTheDocument();
-    const disclosure = within(dialog).getByText('技术详情').closest('details');
+    const recovery = screen.getByRole('region', { name: '模型请求失败' });
+    expect(within(recovery).getByText('模型认证失败或已失效。请重新连接供应商账号，再继续任务。')).toBeInTheDocument();
+    const disclosure = within(recovery).getByText('技术详情').closest('details');
     expect(disclosure).not.toHaveAttribute('open');
-    await user.click(within(dialog).getByText('技术详情'));
+    await user.click(within(recovery).getByText('技术详情'));
     expect(disclosure).toHaveAttribute('open');
-    expect(within(dialog).getByText('HTTP 401 Unauthorized: invalid_grant')).toBeVisible();
-    expect(within(dialog).getByRole('button', { name: '载入上次要求' })).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: '载入上次要求' }));
-    expect(within(dialog).getByRole('textbox', { name: '当前任务消息' })).toHaveValue('整理公开价格');
+    expect(within(recovery).getByText('HTTP 401 Unauthorized: invalid_grant')).toBeVisible();
+    expect(within(recovery).getByRole('button', { name: '载入上次要求' })).toBeInTheDocument();
+    await user.click(within(recovery).getByRole('button', { name: '载入上次要求' }));
+    expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveValue('整理公开价格');
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
-    await user.click(within(dialog).getByRole('button', { name: '重新认证' }));
+    await user.click(within(recovery).getByRole('button', { name: '重新认证' }));
     expect(useShell.getState().settingsOpen).toBe(true);
     expect(useShell.getState().settingsPage).toBe('providers');
   });
@@ -315,9 +268,9 @@ describe('task lifecycle', () => {
     mockApi.exitTask.mockImplementation(async () => { locked = false; });
     localStorage.setItem(LAST_TASK_KEY, task.id);
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    await user.click(within(dialog).getByRole('button', { name: '重新认证' }));
+    await user.click(screen.getByRole('button', { name: '重新认证' }));
 
     await waitFor(() => expect(mockApi.exitTask).toHaveBeenCalledWith({ taskId: task.id }));
     await waitFor(() => expect(useShell.getState().settingsOpen).toBe(true));
@@ -354,15 +307,16 @@ describe('task lifecycle', () => {
     mockApi.getTask.mockResolvedValue({ task, messages: [], events: [], runs: [run] });
     localStorage.setItem(LAST_TASK_KEY, task.id);
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
     mockApi.getAgentState.mockClear();
 
-    await user.click(within(dialog).getByRole('button', { name: '重新认证' }));
+    await user.click(screen.getByRole('button', { name: '重新认证' }));
 
     await waitFor(() => expect(mockApi.getAgentState).toHaveBeenCalledOnce());
     expect(mockApi.exitTask).not.toHaveBeenCalled();
     expect(useShell.getState().settingsOpen).toBe(false);
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('仍有任务或设置操作占用模型运行');
+    const recovery = screen.getByRole('region', { name: '模型请求失败' });
+    expect(within(recovery).getByRole('alert')).toHaveTextContent('仍有任务或设置操作占用模型运行');
   });
 
   it('loads the failed request for an explicit retry without sending it automatically', async () => {
@@ -392,10 +346,10 @@ describe('task lifecycle', () => {
     mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
     mockApi.getTask.mockResolvedValue({ task, messages: [], events: [], runs: [run] });
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    await user.click(within(dialog).getByRole('button', { name: '载入上次要求' }));
-    expect(within(dialog).getByRole('textbox', { name: '当前任务消息' })).toHaveValue(text);
+    await user.click(screen.getByRole('button', { name: '载入上次要求' }));
+    expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveValue(text);
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
   });
 
@@ -448,34 +402,34 @@ describe('task lifecycle', () => {
       .mockResolvedValueOnce({ ...task, browserOutcomeReviewedRunId: run.id });
     localStorage.setItem(LAST_TASK_KEY, task.id);
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    expect(within(dialog).getAllByText('动作结果待核对').length).toBeGreaterThan(0);
-    expect(within(dialog).getByRole('region', { name: '浏览器动作结果待核对' })).toBeVisible();
-    expect(within(dialog).getByRole('button', { name: '查看工作记录' })).toBeVisible();
-    expect(within(dialog).getByRole('button', { name: '我已核对页面与截图' })).toBeVisible();
-    expect(within(dialog).queryByRole('button', { name: '载入上次要求' })).not.toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
-    expect(within(dialog).getByText(/浏览器动作结果待核对/)).toBeVisible();
+    const recovery = screen.getByRole('region', { name: '浏览器动作结果待核对' });
+    expect(screen.getAllByText('动作结果待核对').length).toBeGreaterThan(0);
+    expect(recovery).toBeVisible();
+    expect(within(recovery).getByRole('button', { name: '查看工作记录' })).toBeVisible();
+    expect(within(recovery).getByRole('button', { name: '我已核对页面与截图' })).toBeVisible();
+    expect(within(recovery).queryByRole('button', { name: '载入上次要求' })).not.toBeInTheDocument();
+    expect(document.querySelector('#send')).toBeDisabled();
+    expect(document.querySelector('#dock-status')).toHaveTextContent(/浏览器动作结果待核对/);
 
-    await user.click(within(dialog).getByRole('button', { name: '我已核对页面与截图' }));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('核对结果保存失败');
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
-    expect(within(dialog).queryByRole('button', { name: '载入上次要求' })).not.toBeInTheDocument();
+    await user.click(within(recovery).getByRole('button', { name: '我已核对页面与截图' }));
+    expect(await within(recovery).findByRole('alert')).toHaveTextContent('核对结果保存失败');
+    expect(document.querySelector('#send')).toBeDisabled();
+    expect(within(recovery).queryByRole('button', { name: '载入上次要求' })).not.toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole('button', { name: '我已核对页面与截图' }));
+    await user.click(within(recovery).getByRole('button', { name: '我已核对页面与截图' }));
     expect(mockApi.reviewBrowserOutcome).toHaveBeenCalledWith({ taskId: task.id });
     expect(mockApi.reviewBrowserOutcome).toHaveBeenCalledTimes(2);
-    const load = within(dialog).getByRole('button', { name: '载入上次要求' });
+    const load = await screen.findByRole('button', { name: '载入上次要求' });
     await user.click(load);
 
-    expect(within(dialog).getByRole('textbox', { name: '当前任务消息' })).toHaveValue(text);
-    expect(within(dialog).getByRole('textbox', { name: '当前任务消息' })).toBeEnabled();
+    expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveValue(text);
+    expect(screen.getByRole('textbox', { name: '当前任务消息' })).toBeEnabled();
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
   });
 
   it('keeps ordinary retry recovery when the browser was unavailable', async () => {
-    const user = userEvent.setup();
     const run = {
       id: '46464646-4646-4646-8646-464646464646',
       agentId: ids.session,
@@ -511,10 +465,10 @@ describe('task lifecycle', () => {
     });
     localStorage.setItem(LAST_TASK_KEY, task.id);
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    expect(within(dialog).queryByText('动作结果待核对')).not.toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: '载入上次要求' })).toBeVisible();
+    expect(screen.queryByText('动作结果待核对')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '载入上次要求' })).toBeVisible();
   });
 
   it('uses the host browser outcome verdict when the detail history is truncated', async () => {
@@ -550,15 +504,15 @@ describe('task lifecycle', () => {
     mockApi.reviewBrowserOutcome.mockResolvedValue({ ...task, browserOutcomeReviewedRunId: run.id });
     localStorage.setItem(LAST_TASK_KEY, task.id);
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    expect(within(dialog).getAllByText('动作结果待核对').length).toBeGreaterThan(0);
-    expect(within(dialog).getByRole('button', { name: '我已核对页面与截图' })).toBeVisible();
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
+    expect(screen.getAllByText('动作结果待核对').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: '我已核对页面与截图' })).toBeVisible();
+    expect(document.querySelector('#send')).toBeDisabled();
 
-    await user.click(within(dialog).getByRole('button', { name: '我已核对页面与截图' }));
+    await user.click(screen.getByRole('button', { name: '我已核对页面与截图' }));
     expect(mockApi.reviewBrowserOutcome).toHaveBeenCalledWith({ taskId: task.id });
-    expect(within(dialog).getByRole('button', { name: '载入上次要求' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: '载入上次要求' })).toBeVisible();
   });
 
   it('shows browser outcome recovery when a cancelled run has no model failure metadata', async () => {
@@ -607,17 +561,17 @@ describe('task lifecycle', () => {
     mockApi.reviewBrowserOutcome.mockResolvedValue({ ...task, browserOutcomeReviewedRunId: run.id });
     localStorage.setItem(LAST_TASK_KEY, task.id);
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    expect(within(dialog).getAllByText('动作结果待核对').length).toBeGreaterThan(0);
-    expect(within(dialog).getByRole('button', { name: '查看工作记录' })).toBeVisible();
-    expect(within(dialog).getByRole('button', { name: '我已核对页面与截图' })).toBeVisible();
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
+    expect(screen.getAllByText('动作结果待核对').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: '查看工作记录' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '我已核对页面与截图' })).toBeVisible();
+    expect(document.querySelector('#send')).toBeDisabled();
 
-    await user.click(within(dialog).getByRole('button', { name: '我已核对页面与截图' }));
+    await user.click(screen.getByRole('button', { name: '我已核对页面与截图' }));
     expect(mockApi.reviewBrowserOutcome).toHaveBeenCalledWith({ taskId: task.id });
-    expect(within(dialog).getByText(/已记录本次核对/)).toBeVisible();
-    expect(within(dialog).getByRole('region', { name: '浏览器结果已核对' })).toBeVisible();
+    expect(await screen.findByText(/已记录本次核对/)).toBeVisible();
+    expect(screen.getByRole('region', { name: '浏览器结果已核对' })).toBeVisible();
   });
 
   it('opens the complete work record from the inline recovery card', async () => {
@@ -655,17 +609,15 @@ describe('task lifecycle', () => {
     renderApp();
 
     await user.click(await screen.findByRole('button', { name: '查看工作记录' }));
-    const dialog = await screen.findByRole('dialog', { name: task.title });
+    const records = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
 
-    expect(dialog).toHaveAttribute('data-pane', 'evidence');
-    expect(within(dialog).getByRole('tab', { name: '完整工作记录' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(records).getByRole('tab', { name: '完整工作记录' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('uses an actionable placeholder instead of repeating a pending input question', async () => {
-    const user = userEvent.setup();
     renderApp();
-    const dialog = await openDetails(user);
-    const answer = within(dialog).getByRole('textbox', { name: '你的回答' });
+    await waitTaskReady(waitingTask);
+    const answer = screen.getByRole('textbox', { name: '你的回答' });
 
     expect(answer).toHaveAttribute('placeholder', '填写你的回答，也可以说明尚未确定');
     expect(answer).not.toHaveAttribute('placeholder', '公开资料范围？');
@@ -678,17 +630,16 @@ describe('task lifecycle', () => {
       return { task: structuredClone(waitingTask), messages: [], events: [], runs: [] };
     });
     renderApp();
-    const first = await openDetails(user);
-    await user.click(within(first).getByRole('button', { name: '关闭任务详情' }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '价格调研' })).not.toBeInTheDocument());
+    await waitTaskReady(waitingTask);
 
-    await user.click(screen.getByRole('button', { name: '任务历史' }));
+    await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>(`[data-space-id="${ids.task2}"]`)!);
     await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const second = await screen.findByRole('dialog', { name: '竞品价格整理' });
-    const status = within(second).getByRole('status');
-    await waitFor(() => expect(status).toHaveTextContent('暂时无法读取任务'));
+    const status = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('#task-read-status');
+      expect(element).toHaveTextContent('暂时无法读取任务');
+      return element!;
+    });
     expect(status).not.toHaveTextContent('上次成功读取');
   });
 
@@ -702,25 +653,36 @@ describe('task lifecycle', () => {
       task = { ...task, archivedAt: archived ? '2026-11-11T09:00:00.000Z' : null };
       return structuredClone(task);
     });
-    renderApp();
-    const dialog = await openDetails(user, task, '取消归档');
+    const { queryClient } = renderApp();
+    await waitTaskReady(task);
 
-    expect(within(dialog).getByText('已归档，请先取消归档')).toBeInTheDocument();
-    expect(within(dialog).getByText('已归档', { selector: '#task-state' })).toBeInTheDocument();
-    expect(within(dialog).getByText('请先取消归档，再处理待办。')).toBeInTheDocument();
-    expect(within(dialog).queryByRole('button', { name: '调整并继续' })).not.toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
+    expect(screen.getByText('请先取消归档，再继续任务')).toBeInTheDocument();
+    expect(within(document.querySelector<HTMLElement>('.visual-workspace__header')!).getByText('已归档')).toBeInTheDocument();
+    expect(screen.getByText('请先取消归档，再处理待办。')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '调整并继续' })).not.toBeInTheDocument();
+    expect(document.querySelector('#send')).toBeDisabled();
 
-    await user.click(within(dialog).getByRole('button', { name: '取消归档' }));
+    const history = await openHistory(user);
+    await user.click(within(history).getByRole('combobox', { name: '筛选任务状态' }));
+    await user.click(await screen.findByRole('option', { name: '已归档' }));
+    await user.click(within(history).getByRole('button', { name: `取消归档 ${task.title}` }));
     await waitFor(() => expect(mockApi.archiveTask).toHaveBeenCalledWith({ taskId: task.id, archived: false }));
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: '调整并继续' })).toBeEnabled());
-    expect(within(dialog).queryByText('已归档，请先取消归档')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('请先处理待办')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: '提交回答' })).toBeInTheDocument();
+    expect(screen.queryByText('请先取消归档，再继续任务')).not.toBeInTheDocument();
+    await user.click(within(history).getByRole('button', { name: '关闭任务历史' }));
+
+    task = { ...task, pending: [] };
+    await act(async () => { await queryClient.invalidateQueries(); });
+    await waitFor(() => expect(screen.getByRole('button', { name: '调整并继续' })).toBeInTheDocument());
+    await user.type(screen.getByRole('textbox', { name: '当前任务消息' }), '保留暂停后再继续');
+    expect(screen.getByRole('button', { name: '调整并继续' })).toBeEnabled();
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
     expect(mockApi.pauseTask).not.toHaveBeenCalled();
     expect(mockApi.interveneTask).not.toHaveBeenCalled();
   });
 
-  it('locks the composer while archiving is in progress', async () => {
+  it('locks history actions while archiving is in progress and locks composer once archived', async () => {
     const user = userEvent.setup();
     let task = { ...structuredClone(finishedTask), archivedAt: null };
     let finishArchive!: () => void;
@@ -734,20 +696,21 @@ describe('task lifecycle', () => {
     });
     localStorage.setItem(LAST_TASK_KEY, task.id);
     renderApp();
-    const dialog = await openDetails(user, task);
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await waitTaskReady(task);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '归档期间不可发送');
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
 
-    await user.click(within(dialog).getByRole('button', { name: '归档任务' }));
+    const history = await openHistory(user);
+    await user.click(within(history).getByRole('button', { name: `归档 ${task.title}` }));
 
-    await waitFor(() => expect(within(dialog).getByText('任务操作进行中，请稍候。')).toBeInTheDocument());
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
-    expect(within(dialog).getByRole('button', { name: '处理中…' })).toBeDisabled();
-    expect(within(dialog).getByRole('button', { name: '关闭任务详情' })).toBeDisabled();
+    await waitFor(() => expect(within(history).getByRole('button', { name: `归档 ${task.title}` })).toBeDisabled());
+    expect(within(history).getByRole('button', { name: `重命名 ${task.title}` })).toBeDisabled();
+    expect(within(history).getByRole('button', { name: `删除 ${task.title}` })).toBeDisabled();
 
     finishArchive();
-    await waitFor(() => expect(within(dialog).getByText('已归档', { selector: '#task-state' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('请先取消归档，再继续任务')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
   });
 
   it('cancels the active execution without pausing the task', async () => {
@@ -772,18 +735,19 @@ describe('task lifecycle', () => {
       return structuredClone(task);
     });
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    await user.click(within(dialog).getByRole('button', { name: '取消执行' }));
+    const stop = document.querySelector<HTMLButtonElement>('#dock-stop')!;
+    await user.click(stop);
     expect(mockApi.cancelTask).toHaveBeenCalledWith({ taskId: task.id });
-    expect(within(dialog).getByRole('button', { name: '关闭任务详情' })).toBeDisabled();
+    expect(document.querySelector('#dock-stop')).toBeDisabled();
 
     finishCancel();
-    await waitFor(() => expect(within(dialog).queryByRole('button', { name: '取消执行' })).not.toBeInTheDocument());
+    await waitFor(() => expect(document.querySelector('#dock-stop')).toBeNull());
     expect(mockApi.pauseTask).not.toHaveBeenCalled();
   });
 
-  it('locks task closing while process exit is in progress', async () => {
+  it('locks task process exit while process exit is in progress', async () => {
     const user = userEvent.setup();
     const task = {
       ...structuredClone(finishedTask),
@@ -798,15 +762,15 @@ describe('task lifecycle', () => {
     mockApi.getTask.mockResolvedValue({ task: structuredClone(task), messages: [], events: [], runs: [] });
     mockApi.exitTask.mockImplementation(async () => { await exitPending; });
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
+    const records = await openRecords(user);
 
-    await user.click(within(dialog).getByRole('button', { name: '退出任务进程' }));
+    await user.click(within(records).getByRole('button', { name: '退出任务进程' }));
     expect(mockApi.exitTask).toHaveBeenCalledWith({ taskId: task.id });
-    expect(within(dialog).getByRole('button', { name: '关闭任务详情' })).toBeDisabled();
-    expect(within(dialog).getByRole('button', { name: '退出任务进程' })).toBeDisabled();
+    expect(document.querySelector('#task-exit')).toBeDisabled();
 
     finishExit();
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: '关闭任务详情' })).toBeEnabled());
+    await waitFor(() => expect(document.querySelector('#task-exit')).toBeEnabled());
   });
 
   it('does not offer process exit after the Agent process has exited', async () => {
@@ -816,10 +780,11 @@ describe('task lifecycle', () => {
     mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
     mockApi.getTask.mockResolvedValue({ task: structuredClone(task), messages: [], events: [], runs: [] });
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
+    const records = await openRecords(user);
 
-    expect(within(dialog).queryByRole('button', { name: '退出任务进程' })).not.toBeInTheDocument();
-    expect(within(dialog).getByText('Agent 进程已退出，无需退出。')).toBeInTheDocument();
+    expect(within(records).queryByRole('button', { name: '退出任务进程' })).not.toBeInTheDocument();
+    expect(within(records).getByText('Agent 进程已退出，无需退出。')).toBeInTheDocument();
   });
 
   it('archives an idle task directly without confirmation', async () => {
@@ -830,8 +795,10 @@ describe('task lifecycle', () => {
     mockApi.getTask.mockResolvedValue({ task: structuredClone(idle), messages: [], events: [], runs: [] });
     mockApi.archiveTask.mockResolvedValue({ ...idle, archivedAt: '2026-11-11T09:00:00.000Z' });
     renderApp();
-    const second = await openDetails(user, idle);
-    await user.click(within(second).getByRole('button', { name: '归档任务' }));
+    await waitTaskReady(idle);
+
+    const history = await openHistory(user);
+    await user.click(within(history).getByRole('button', { name: `归档 ${idle.title}` }));
     await waitFor(() => expect(mockApi.archiveTask).toHaveBeenLastCalledWith({ taskId: idle.id, archived: true }));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
@@ -839,29 +806,31 @@ describe('task lifecycle', () => {
   it('confirms stop before archiving active work and leaves it unchanged on cancel', async () => {
     const user = userEvent.setup();
     renderApp();
-    const dialog = await openDetails(user);
+    await waitTaskReady(waitingTask);
 
-    await user.click(within(dialog).getByRole('button', { name: '归档任务' }));
+    const history = await openHistory(user);
+    await user.click(within(history).getByRole('button', { name: `归档 ${waitingTask.title}` }));
     const confirm = await screen.findByRole('alertdialog', { name: '停止并归档此任务？' });
     expect(within(confirm).getByRole('button', { name: '停止并归档' })).toBeInTheDocument();
     await user.click(within(confirm).getByRole('button', { name: '取消' }));
 
     expect(mockApi.archiveTask).not.toHaveBeenCalled();
-    expect(screen.getByRole('dialog', { name: waitingTask.title })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: waitingTask.title, level: 1 })).toBeInTheDocument();
   });
 
   it('confirms stop before deleting active work and keeps it open on cancel', async () => {
     const user = userEvent.setup();
     renderApp();
-    const dialog = await openDetails(user);
+    await waitTaskReady(waitingTask);
 
-    await user.click(within(dialog).getByRole('button', { name: '删除任务' }));
+    const history = await openHistory(user);
+    await user.click(within(history).getByRole('button', { name: `删除 ${waitingTask.title}` }));
     const confirm = await screen.findByRole('alertdialog', { name: '停止并删除此任务？' });
     expect(within(confirm).getByRole('button', { name: '停止并删除' })).toBeInTheDocument();
     await user.click(within(confirm).getByRole('button', { name: '取消' }));
 
     expect(mockApi.deleteTask).not.toHaveBeenCalled();
-    expect(screen.getByRole('dialog', { name: waitingTask.title })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: waitingTask.title, level: 1 })).toBeInTheDocument();
   });
 
   it('keeps the task open when a delete result is uncertain and the read failed', async () => {
@@ -876,107 +845,43 @@ describe('task lifecycle', () => {
       return { task: structuredClone(waitingTask), messages: [], events: [], runs: [] };
     });
     renderApp();
-    const dialog = await openDetails(user);
+    await waitTaskReady(waitingTask);
 
-    await user.click(within(dialog).getByRole('button', { name: '删除任务' }));
+    const history = await openHistory(user);
+    await user.click(within(history).getByRole('button', { name: `删除 ${waitingTask.title}` }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '停止并删除' }));
 
-    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('删除结果未确认'));
-    expect(screen.getByRole('dialog', { name: waitingTask.title })).toBeInTheDocument();
-    expect(useShell.getState().taskId).toBe(ids.task);
+    await waitFor(() => expect(within(history).getByRole('alert')).toHaveTextContent('删除结果未确认'));
+    expect(useShell.getState().taskSpaceId).toBe(ids.task);
   });
 
   it('closes only after a failed delete is confirmed by a not-found read', async () => {
     const user = userEvent.setup();
     let readAfterDelete = false;
+    mockApi.getWorkspace.mockImplementation(async () => ({
+      ...structuredClone(workspace),
+      tasks: readAfterDelete ? [structuredClone(finishedTask)] : structuredClone(workspace.tasks),
+    }));
     mockApi.deleteTask.mockImplementation(async () => {
       readAfterDelete = true;
       throw new Error('IPC response lost');
     });
-    mockApi.getTask.mockImplementation(async () => {
-      if (readAfterDelete) throw Object.assign(new Error('找不到该任务。'), { code: 'GOALLEAD_404', name: 'GOALLEAD_404' });
-      return { task: structuredClone(waitingTask), messages: [], events: [], runs: [] };
+    mockApi.getTask.mockImplementation(async ({ taskId }) => {
+      if (taskId === ids.task && readAfterDelete) {
+        throw Object.assign(new Error('找不到该任务。'), { code: 'GOALLEAD_404', name: 'GOALLEAD_404' });
+      }
+      const found = taskId === ids.task ? waitingTask : finishedTask;
+      return { task: structuredClone(found), messages: [], events: [], runs: [] };
     });
     renderApp();
-    const dialog = await openDetails(user);
+    await waitTaskReady(waitingTask);
 
-    await user.click(within(dialog).getByRole('button', { name: '删除任务' }));
+    const history = await openHistory(user);
+    await user.click(within(history).getByRole('button', { name: `删除 ${waitingTask.title}` }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '停止并删除' }));
 
-    await waitFor(() => expect(useShell.getState().taskId).toBeNull());
-    expect(screen.queryByRole('dialog', { name: waitingTask.title })).not.toBeInTheDocument();
-  });
-
-  it('does not let completed management of one task close another open task', async () => {
-    const user = userEvent.setup();
-    const first = structuredClone(finishedTask);
-    const second = structuredClone(waitingTask);
-    let finishDelete!: () => void;
-    const deletePending = new Promise<void>(resolve => { finishDelete = resolve; });
-    localStorage.setItem(LAST_TASK_KEY, first.id);
-    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [first, second] });
-    mockApi.getTask.mockImplementation(async ({ taskId }) => ({
-      task: structuredClone(taskId === first.id ? first : second),
-      messages: [],
-      events: [],
-      runs: [],
-    }));
-    mockApi.deleteTask.mockImplementation(async () => { await deletePending; });
-    renderApp();
-    const dialog = await openDetails(user, first, '删除任务');
-
-    await user.click(within(dialog).getByRole('button', { name: '删除任务' }));
-    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '删除任务' }));
-    await waitFor(() => expect(mockApi.deleteTask).toHaveBeenCalledWith({ taskId: first.id }));
-
-    act(() => useShell.getState().openTask(second.id));
-    await screen.findByRole('dialog', { name: second.title });
-    finishDelete();
-
-    await waitFor(() => expect(mockApi.deleteTask).toHaveBeenCalledTimes(1));
-    expect(useShell.getState().taskId).toBe(second.id);
-    expect(screen.getByRole('dialog', { name: second.title })).toBeInTheDocument();
-  });
-
-  it('does not let a late intervention close another task intervention dialog', async () => {
-    const user = userEvent.setup();
-    const first = { ...structuredClone(finishedTask), paused: true, status: 'paused' as const };
-    const second = { ...structuredClone(waitingTask), paused: true, status: 'paused' as const, pending: [] };
-    let finishIntervene!: () => void;
-    const intervenePending = new Promise<void>(resolve => { finishIntervene = resolve; });
-    localStorage.setItem(LAST_TASK_KEY, first.id);
-    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [first, second] });
-    mockApi.getTask.mockImplementation(async ({ taskId }) => ({
-      task: structuredClone(taskId === first.id ? first : second),
-      messages: [],
-      events: [],
-      runs: [],
-    }));
-    mockApi.interveneTask.mockImplementation(async () => { await intervenePending; });
-    renderApp();
-    const firstDialog = await openDetails(user, first);
-
-    await user.click(within(firstDialog).getByRole('button', { name: '调整并继续' }));
-    const firstIntervention = await screen.findByRole('dialog', { name: '任务已暂停' });
-    await user.type(within(firstIntervention).getByRole('textbox', { name: '补充或调整要求' }), '调整任务 A');
-    await user.click(within(firstIntervention).getByRole('button', { name: '发送并继续' }));
-    await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
-    await waitFor(() => expect(mockApi.interveneTask).toHaveBeenCalledWith({
-      taskId: first.id,
-      text: '调整任务 A',
-      requestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
-    }));
-
-    act(() => useShell.getState().openTask(second.id));
-    const secondDialog = await screen.findByRole('dialog', { name: second.title });
-    await user.click(within(secondDialog).getByRole('button', { name: '调整并继续' }));
-    const secondIntervention = await screen.findByRole('dialog', { name: '任务已暂停' });
-
-    await act(async () => {
-      finishIntervene();
-      await new Promise(resolve => setTimeout(resolve, 0));
-    });
-    expect(screen.getByRole('dialog', { name: '任务已暂停' })).toBe(secondIntervention);
+    await waitFor(() => expect(useShell.getState().taskSpaceId).not.toBe(ids.task));
+    expect(within(history).queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('does not show a late intervention failure in another task', async () => {
@@ -995,12 +900,10 @@ describe('task lifecycle', () => {
     }));
     mockApi.interveneTask.mockImplementation(async () => { await intervenePending; });
     renderApp();
-    const firstDialog = await openDetails(user, first);
+    await waitTaskReady(first);
 
-    await user.click(within(firstDialog).getByRole('button', { name: '调整并继续' }));
-    const firstIntervention = await screen.findByRole('dialog', { name: '任务已暂停' });
-    await user.type(within(firstIntervention).getByRole('textbox', { name: '补充或调整要求' }), '调整任务 A');
-    await user.click(within(firstIntervention).getByRole('button', { name: '发送并继续' }));
+    await user.type(screen.getByRole('textbox', { name: '当前任务消息' }), '调整任务 A');
+    await user.click(screen.getByRole('button', { name: '调整并继续' }));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
     await waitFor(() => expect(mockApi.interveneTask).toHaveBeenCalledWith({
       taskId: first.id,
@@ -1008,20 +911,18 @@ describe('task lifecycle', () => {
       requestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
     }));
 
-    act(() => useShell.getState().openTask(second.id));
-    const secondDialog = await screen.findByRole('dialog', { name: second.title });
-    await user.click(within(secondDialog).getByRole('button', { name: '调整并继续' }));
-    const secondIntervention = await screen.findByRole('dialog', { name: '任务已暂停' });
+    act(() => useShell.getState().enterTaskSpace(second.id));
+    await waitTaskReady(second);
 
     await act(async () => {
       rejectIntervene(new Error('任务 A 调整失败'));
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    expect(screen.getByRole('dialog', { name: '任务已暂停' })).toBe(secondIntervention);
-    expect(within(secondIntervention).queryByText('任务 A 调整失败')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '调整并继续' })).toBeInTheDocument();
+    expect(screen.queryByText(/任务 A 调整失败/)).not.toBeInTheDocument();
   });
 
-  it('keeps the intervention window locked while submitting', async () => {
+  it('keeps the command composer locked while submitting an intervention', async () => {
     const user = userEvent.setup();
     const task = { ...structuredClone(finishedTask), paused: true, status: 'paused' as const };
     let rejectIntervene!: (cause: Error) => void;
@@ -1032,26 +933,24 @@ describe('task lifecycle', () => {
     mockApi.interveneTask.mockImplementation(async () => { await intervenePending; });
     mockApi.getTaskSubmission.mockRejectedValueOnce(new Error('temporary evidence failure'));
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    await user.click(within(dialog).getByRole('button', { name: '调整并继续' }));
-    const intervention = await screen.findByRole('dialog', { name: '任务已暂停' });
-    await user.type(within(intervention).getByRole('textbox', { name: '补充或调整要求' }), '提交期间保持窗口');
-    await user.click(within(intervention).getByRole('button', { name: '发送并继续' }));
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
+    await user.type(message, '提交期间保持锁定');
+    await user.click(screen.getByRole('button', { name: '调整并继续' }));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
     await waitFor(() => expect(mockApi.interveneTask).toHaveBeenCalled());
 
-    expect(within(intervention).getByRole('button', { name: '关闭介入窗口' })).toBeDisabled();
-    expect(within(intervention).getByRole('button', { name: '保持暂停' })).toBeDisabled();
-    expect(dialog.querySelector<HTMLButtonElement>('[aria-label="关闭任务详情"]')).toBeDisabled();
-    await user.keyboard('{Escape}');
-    expect(screen.getByRole('dialog', { name: '任务已暂停' })).toBeInTheDocument();
+    expect(message).toHaveAttribute('readonly');
+    expect(document.querySelector('#send')).toBeDisabled();
+    expect(document.querySelector('#dock-check-send')).toBeNull();
 
     await act(async () => {
       rejectIntervene(new Error('提交失败'));
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    expect(within(intervention).getByRole('alert')).toHaveTextContent('提交失败');
+    await waitFor(() => expect(document.querySelector('.command-dock__tx-banner')).toHaveTextContent('提交失败'));
+    expect(document.querySelector('#dock-check-send')).toBeEnabled();
   });
 
   it('blocks a paused intervention until the uncertain browser outcome is reviewed', async () => {
@@ -1091,24 +990,20 @@ describe('task lifecycle', () => {
       return structuredClone(currentTask);
     });
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    await user.click(within(dialog).getByRole('button', { name: '调整并继续' }));
-    const intervention = await screen.findByRole('dialog', { name: '任务已暂停' });
-    expect(within(intervention).getByText(/浏览器动作结果待核对/)).toBeVisible();
-    await user.type(within(intervention).getByRole('textbox', { name: '补充或调整要求' }), '核对后再继续');
-    expect(within(intervention).getByRole('button', { name: '发送并继续' })).toBeDisabled();
+    expect(document.querySelector('#dock-status')).toHaveTextContent(/浏览器动作结果待核对/);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
+    await user.type(message, '核对后再继续');
+    expect(document.querySelector('#send')).toBeDisabled();
     expect(mockApi.interveneTask).not.toHaveBeenCalled();
 
-    await user.click(within(intervention).getByRole('button', { name: '保持暂停' }));
-    await user.click(within(dialog).getByRole('button', { name: '我已核对页面与截图' }));
-    expect(await within(dialog).findByText(/已记录本次核对/)).toBeVisible();
-    expect(within(dialog).getAllByText('浏览器结果已核对').length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: '我已核对页面与截图' }));
+    expect(await screen.findByText(/已记录本次核对/)).toBeVisible();
+    expect(screen.getAllByText('浏览器结果已核对').length).toBeGreaterThan(0);
 
-    await user.click(within(dialog).getByRole('button', { name: '调整并继续' }));
-    const reviewed = await screen.findByRole('dialog', { name: '任务已暂停' });
-    expect(within(reviewed).getByRole('textbox', { name: '补充或调整要求' })).toHaveValue('核对后再继续');
-    expect(within(reviewed).getByRole('button', { name: '发送并继续' })).toBeEnabled();
+    expect(message).toHaveValue('核对后再继续');
+    await waitFor(() => expect(screen.getByRole('button', { name: '调整并继续' })).toBeEnabled());
   });
 
   it('blocks pending answers and plan confirmation until the uncertain browser outcome is reviewed', async () => {
@@ -1158,18 +1053,18 @@ describe('task lifecycle', () => {
       return structuredClone(currentTask);
     });
     renderApp();
-    const dialog = await openDetails(user, currentTask);
+    await waitTaskReady(currentTask);
 
-    await user.type(within(dialog).getByRole('textbox', { name: '你的回答' }), '只处理待办与方案');
-    const answer = within(dialog).getByRole('button', { name: '提交回答' });
-    const planButton = within(dialog).getByRole('button', { name: '确认方案' });
+    await user.type(screen.getByRole('textbox', { name: '你的回答' }), '只处理待办与方案');
+    const answer = screen.getByRole('button', { name: '提交回答' });
+    const planButton = screen.getByRole('button', { name: '确认方案' });
     expect(answer).toBeDisabled();
     expect(planButton).toBeDisabled();
-    expect(within(dialog).getAllByText(/浏览器动作结果待核对/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/浏览器动作结果待核对/).length).toBeGreaterThan(0);
     expect(mockApi.respondToTaskRequest).not.toHaveBeenCalled();
     expect(mockApi.respondToTaskPlan).not.toHaveBeenCalled();
 
-    await user.click(within(dialog).getByRole('button', { name: '我已核对页面与截图' }));
+    await user.click(screen.getByRole('button', { name: '我已核对页面与截图' }));
     await waitFor(() => expect(answer).toBeEnabled());
     expect(planButton).toBeEnabled();
   });
@@ -1177,14 +1072,15 @@ describe('task lifecycle', () => {
   it('keeps an uncertain intervention and retries it with the original request id', async () => {
     const user = userEvent.setup();
     const task = { ...structuredClone(finishedTask), paused: true, status: 'paused' as const };
+    const other = structuredClone(waitingTask);
     const requestIds: string[] = [];
     let readFailed = true;
     let interveneAttempted = false;
     localStorage.setItem(LAST_TASK_KEY, task.id);
-    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
-    mockApi.getTask.mockImplementation(async () => {
-      if (interveneAttempted && readFailed) throw new Error('temporary read failure');
-      return { task: structuredClone(task), messages: [], events: [], runs: [] };
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task, other] });
+    mockApi.getTask.mockImplementation(async ({ taskId }) => {
+      if (taskId === task.id && interveneAttempted && readFailed) throw new Error('temporary read failure');
+      return { task: structuredClone(taskId === task.id ? task : other), messages: [], events: [], runs: [] };
     });
     mockApi.interveneTask.mockImplementation(async ({ requestId }) => {
       interveneAttempted = true;
@@ -1197,37 +1093,32 @@ describe('task lifecycle', () => {
       .mockResolvedValueOnce('not-applied')
       .mockResolvedValueOnce('applied');
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    await user.click(within(dialog).getByRole('button', { name: '调整并继续' }));
-    const intervention = await screen.findByRole('dialog', { name: '任务已暂停' });
-    await user.type(within(intervention).getByRole('textbox', { name: '补充或调整要求' }), '只在当前页面继续');
-    await user.click(within(intervention).getByRole('button', { name: '发送并继续' }));
+    await user.type(screen.getByRole('textbox', { name: '当前任务消息' }), '只在当前页面继续');
+    await user.click(screen.getByRole('button', { name: '调整并继续' }));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
-    await waitFor(() => expect(within(intervention).getByRole('alert')).toHaveTextContent('调整结果未确认'));
+    await waitFor(() => expect(document.querySelector('.command-dock__tx-banner')).toHaveTextContent('调整结果未确认'));
 
-    await user.click(within(intervention).getByRole('button', { name: '关闭介入窗口' }));
-    await user.click(within(dialog).getByRole('button', { name: '关闭任务详情' }));
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const reopened = await screen.findByRole('dialog', { name: task.title });
-    await user.click(within(reopened).getByRole('button', { name: '核对调整结果' }));
-    const reopenedIntervention = await screen.findByRole('dialog', { name: '任务已暂停' });
-    expect(within(reopenedIntervention).getByRole('textbox', { name: '补充或调整要求' }))
-      .toHaveValue('只在当前页面继续');
-    expect(within(reopenedIntervention).getByRole('alert')).toHaveTextContent('调整结果未确认');
-    expect(within(reopenedIntervention).queryByRole('button', { name: '发送并继续' })).not.toBeInTheDocument();
+    act(() => useShell.getState().enterTaskSpace(other.id));
+    await waitTaskReady(other);
+    act(() => useShell.getState().enterTaskSpace(task.id));
+    await screen.findByRole('heading', { name: task.title, level: 1 });
+
+    expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveValue('只在当前页面继续');
+    expect(document.querySelector('.command-dock__tx-banner')).toHaveTextContent('调整结果未确认');
+    expect(document.querySelector('#send')).toBeDisabled();
 
     readFailed = false;
-    await user.click(within(reopenedIntervention).getByRole('button', { name: '核对调整结果' }));
-    await waitFor(() => expect(within(reopenedIntervention).getByRole('alert')).toHaveTextContent('调整未生效'));
-    await user.click(within(reopenedIntervention).getByRole('button', { name: '使用原标识重试' }));
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-check-send')!);
+    await waitFor(() => expect(document.querySelector('.command-dock__tx-banner')).toHaveTextContent('调整未生效'));
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-retry-intervene')!);
 
     await waitFor(() => expect(requestIds).toHaveLength(2));
     expect(requestIds[1]).toBe(requestIds[0]);
   });
 
   it('blocks retrying a durable intervention while the browser outcome is uncertain', async () => {
-    const user = userEvent.setup();
     const run = {
       id: '88888888-8888-4888-8888-888888888888',
       agentId: ids.session,
@@ -1274,12 +1165,10 @@ describe('task lifecycle', () => {
     mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
     mockApi.getTask.mockResolvedValue({ task: structuredClone(task), messages: [], events: [], runs: [run] });
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
-    await user.click(within(dialog).getByRole('button', { name: '核对调整结果' }));
-    const intervention = await screen.findByRole('dialog', { name: '任务已暂停' });
-    expect(within(intervention).getByText(/浏览器动作结果待核对/)).toBeVisible();
-    expect(within(intervention).getByRole('button', { name: '先核对浏览器结果' })).toBeDisabled();
+    expect(screen.getByRole('region', { name: '浏览器动作结果待核对' })).toBeVisible();
+    expect(document.querySelector('#dock-retry-intervene')).toBeDisabled();
     expect(mockApi.interveneTask).not.toHaveBeenCalled();
   });
 
@@ -1291,31 +1180,32 @@ describe('task lifecycle', () => {
     mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
     mockApi.getTask.mockResolvedValue({ task: structuredClone(task), messages: [], events: [], runs: [] });
     renderApp();
-    const dialog = await openDetails(user, task);
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await waitTaskReady(task);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '存储失败时不得执行');
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('storage disabled', 'QuotaExceededError');
     });
 
-    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    await user.click(screen.getByRole('button', { name: '发送' }));
 
-    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('无法保存发送事务'));
+    await waitFor(() => expect(document.querySelector('#dock-error')).toHaveTextContent('无法保存发送事务'));
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
     expect(message).toHaveValue('存储失败时不得执行');
     setItem.mockRestore();
   });
 
-  it('keeps an unconfirmed detail send blocked after closing and reopening', async () => {
+  it('keeps an unconfirmed detail send blocked after switching tasks and back', async () => {
     const user = userEvent.setup();
     const task = structuredClone(finishedTask);
+    const other = structuredClone(waitingTask);
     let sendAttempted = false;
     let reconcileFailed = true;
     localStorage.setItem(LAST_TASK_KEY, task.id);
-    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
-    mockApi.getTask.mockImplementation(async () => {
-      if (sendAttempted && reconcileFailed) throw new Error('temporary read failure');
-      return { task: structuredClone(task), messages: [], events: [], runs: [] };
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task, other] });
+    mockApi.getTask.mockImplementation(async ({ taskId }) => {
+      if (taskId === task.id && sendAttempted && reconcileFailed) throw new Error('temporary read failure');
+      return { task: structuredClone(taskId === task.id ? task : other), messages: [], events: [], runs: [] };
     });
     mockApi.sendTaskMessage.mockImplementation(async () => {
       sendAttempted = true;
@@ -1323,21 +1213,22 @@ describe('task lifecycle', () => {
     });
     mockApi.getTaskSubmission.mockRejectedValueOnce(new Error('temporary evidence failure'));
     renderApp();
-    const dialog = await openDetails(user, task);
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await waitTaskReady(task);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '不要重复提交');
-    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    await user.click(screen.getByRole('button', { name: '发送' }));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
-    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('发送结果未确认'));
+    await waitFor(() => expect(document.querySelector('.command-dock__tx-banner')).toHaveTextContent('发送结果未确认'));
 
     reconcileFailed = false;
-    await user.click(within(dialog).getByRole('button', { name: '关闭任务详情' }));
-    await waitFor(() => expect(useShell.getState().taskId).toBeNull());
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const reopened = await screen.findByRole('dialog', { name: task.title });
-    expect(within(reopened).getByRole('textbox', { name: '当前任务消息' })).toHaveValue('不要重复提交');
-    expect(within(reopened).getByRole('button', { name: '发送' })).toBeDisabled();
-    expect(within(reopened).getByRole('button', { name: '核对发送结果' })).toBeEnabled();
+    act(() => useShell.getState().enterTaskSpace(other.id));
+    await waitTaskReady(other);
+    act(() => useShell.getState().enterTaskSpace(task.id));
+    await waitTaskReady(task);
+
+    expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveValue('不要重复提交');
+    expect(document.querySelector('#send')).toBeDisabled();
+    expect(document.querySelector('#dock-check-send')).toBeEnabled();
   });
 
   it('does not show a previous task screenshot failure in the next task', async () => {
@@ -1373,52 +1264,60 @@ describe('task lifecycle', () => {
     }));
     mockApi.getTaskScreenshot.mockImplementation(async () => shotPending);
     renderApp();
-    const dialog = await openDetails(user, first);
-    await user.click(within(dialog).getByRole('button', { name: /查看静态截图/ }));
+    await waitTaskReady(first);
+    const records = await openRecords(user);
+    await user.click(within(records).getByRole('button', { name: /查看静态截图/ }));
 
-    act(() => useShell.getState().openTask(second.id));
-    const next = await screen.findByRole('dialog', { name: second.title });
+    act(() => useShell.getState().enterTaskSpace(second.id));
+    await waitTaskReady(second);
     await act(async () => {
       rejectShot(new Error('任务 A 的截图读取失败'));
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    expect(within(next).queryByText('任务 A 的截图读取失败')).not.toBeInTheDocument();
+    expect(screen.queryByText('任务 A 的截图读取失败')).not.toBeInTheDocument();
   });
 
   it.each(['retry', 'poll'] as const)('unlocks detail actions and sending after an initially failed task read recovers via %s', async recovery => {
     const user = userEvent.setup();
     const task = structuredClone(finishedTask);
+    const other = structuredClone(waitingTask);
     localStorage.setItem(LAST_TASK_KEY, task.id);
-    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
-    mockApi.getTask.mockRejectedValue(new Error('initial read failure'));
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task, other] });
+    mockApi.getTask.mockImplementation(async ({ taskId }) => {
+      if (taskId === task.id) throw new Error('initial read failure');
+      return { task: structuredClone(other), messages: [], events: [], runs: [] };
+    });
     const { queryClient } = renderApp();
     await screen.findByRole('heading', { name: task.title, level: 1 });
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const dialog = await screen.findByRole('dialog', { name: task.title });
-    await within(dialog).findByText(/暂时无法读取任务/);
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await screen.findByText(/暂时无法读取任务/);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '读取恢复后发送');
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
-    expect(within(dialog).getByRole('button', { name: '归档任务' })).toBeDisabled();
+    expect(document.querySelector('#send')).toBeDisabled();
     if (recovery === 'poll') {
       act(() => queryClient.setQueryData(['task', task.id], { task, messages: [], events: [], runs: [] }));
-      expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
-      expect(within(dialog).getByRole('button', { name: '归档任务' })).toBeDisabled();
+      expect(document.querySelector('#send')).toBeDisabled();
     }
 
-    mockApi.getTask.mockResolvedValue({ task, messages: [], events: [], runs: [], messageCursor: 23 });
-    if (recovery === 'retry') await user.click(within(dialog).getByRole('button', { name: '重试' }));
+    mockApi.getTask.mockImplementation(async ({ taskId }) => ({
+      task: structuredClone(taskId === task.id ? task : other),
+      messages: [],
+      events: [],
+      runs: [],
+      messageCursor: taskId === task.id ? 23 : 0,
+    }));
+    if (recovery === 'retry') await user.click(document.querySelector<HTMLButtonElement>('#task-read-retry')!);
     else await act(async () => { await queryClient.refetchQueries({ queryKey: ['task', task.id] }); });
 
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: '发送' })).toBeEnabled());
-    expect(within(dialog).getByRole('button', { name: '归档任务' })).toBeEnabled();
+    await waitFor(() => expect(document.querySelector('#send')).toBeEnabled());
     expect(message).toHaveValue('读取恢复后发送');
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
-    await user.click(within(dialog).getByRole('button', { name: '关闭任务详情' }));
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const reopened = await screen.findByRole('dialog', { name: task.title });
-    expect(within(reopened).getByRole('button', { name: '发送' })).toBeEnabled();
-    expect(within(reopened).getByRole('textbox', { name: '当前任务消息' })).toHaveValue('读取恢复后发送');
+
+    act(() => useShell.getState().enterTaskSpace(other.id));
+    await waitTaskReady(other);
+    act(() => useShell.getState().enterTaskSpace(task.id));
+    await waitTaskReady(task);
+    expect(document.querySelector('#send')).toBeEnabled();
+    expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveValue('读取恢复后发送');
   });
 
   it('does not let a late detail retry unlock a different task', async () => {
@@ -1434,25 +1333,21 @@ describe('task lifecycle', () => {
     mockApi.getTask.mockRejectedValue(new Error('initial read failure'));
     renderApp();
     await screen.findByRole('heading', { name: first.title, level: 1 });
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const dialog = await screen.findByRole('dialog', { name: first.title });
-    await within(dialog).findByText(/暂时无法读取任务/);
+    await screen.findByText(/暂时无法读取任务/);
     mockApi.getTask.mockImplementation(({ taskId }) => taskId === first.id
       ? new Promise(resolve => { finishRetry = resolve; })
       : new Promise(resolve => { finishSecond = resolve; }));
-    await user.click(within(dialog).getByRole('button', { name: '重试' }));
-    act(() => useShell.getState().openTask(second.id));
-    const secondDialog = await screen.findByRole('dialog', { name: second.title });
-    await waitFor(() => expect(within(secondDialog).getByRole('heading', { name: second.title })).toHaveFocus());
-    await user.type(within(secondDialog).getByRole('textbox', { name: '当前任务消息' }), '新任务草稿');
+    await user.click(document.querySelector<HTMLButtonElement>('#task-read-retry')!);
+    act(() => useShell.getState().enterTaskSpace(second.id));
+    await screen.findByRole('heading', { name: second.title, level: 1 });
+    await user.type(screen.getByRole('textbox', { name: '当前任务消息' }), '新任务草稿');
 
     await act(async () => { finishRetry(firstDetail); });
 
-    expect(within(secondDialog).getByRole('button', { name: '发送' })).toBeDisabled();
-    expect(within(secondDialog).getByRole('button', { name: '归档任务' })).toBeDisabled();
-    expect(within(secondDialog).getByRole('textbox', { name: '当前任务消息' })).toHaveValue('新任务草稿');
+    expect(document.querySelector('#send')).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveValue('新任务草稿');
     await act(async () => { finishSecond(secondDetail); });
-    await waitFor(() => expect(within(secondDialog).getByRole('button', { name: '发送' })).toBeEnabled());
+    await waitFor(() => expect(document.querySelector('#send')).toBeEnabled());
   });
 
   it.each(['finished', 'running', 'archived'] as const)('reopens an uncertain intervention for a %s task without pausing or resubmitting', async state => {
@@ -1465,15 +1360,12 @@ describe('task lifecycle', () => {
     mockApi.interveneTask.mockRejectedValue(new Error('IPC response lost'));
     mockApi.getTaskSubmission.mockRejectedValueOnce(new Error('evidence unavailable'));
     const { queryClient } = renderApp();
-    const dialog = await openDetails(user, task);
-    await user.click(within(dialog).getByRole('button', { name: '调整并继续' }));
-    const intervention = await screen.findByRole('dialog', { name: '任务已暂停' });
-    await user.type(within(intervention).getByRole('textbox', { name: '补充或调整要求' }), '保留本次调整');
-    await user.click(within(intervention).getByRole('button', { name: '发送并继续' }));
-    await waitFor(() => expect(within(intervention).getByRole('alert')).toHaveTextContent('调整结果未确认'));
+    await waitTaskReady(task);
+    await user.type(screen.getByRole('textbox', { name: '当前任务消息' }), '保留本次调整');
+    await user.click(screen.getByRole('button', { name: '调整并继续' }));
+    await waitFor(() => expect(document.querySelector('.command-dock__tx-banner')).toHaveTextContent('调整结果未确认'));
     const transaction = useShell.getState().sendTransactions[`${task.id}/intervene`]!;
-    await user.click(within(intervention).getByRole('button', { name: '关闭介入窗口' }));
-    await user.click(within(dialog).getByRole('button', { name: '关闭任务详情' }));
+
     task = {
       ...task,
       paused: false,
@@ -1481,14 +1373,9 @@ describe('task lifecycle', () => {
       archivedAt: state === 'archived' ? '2026-11-12T08:00:00.000Z' : null,
       participants: task.participants.map(participant => ({ ...participant, status: state === 'running' ? 'running' : 'exited' })),
     };
-    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['workspace'] }); });
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const reopened = await screen.findByRole('dialog', { name: task.title });
-    await user.click(within(reopened).getByRole('button', { name: '核对调整结果' }));
-    const reconciliation = await screen.findByRole('dialog', { name: '核对任务调整' });
-    expect(within(reconciliation).getByRole('textbox', { name: '补充或调整要求' })).toHaveValue('保留本次调整');
-    expect(within(reconciliation).getByRole('button', { name: '关闭' })).toBeEnabled();
-    await user.click(within(reconciliation).getByRole('button', { name: '核对调整结果' }));
+    await act(async () => { await queryClient.invalidateQueries(); });
+    expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveValue('保留本次调整');
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-check-send')!);
 
     await waitFor(() => expect(useShell.getState().sendTransactions[transaction.draftKey]).toBeUndefined());
     expect(useShell.getState().drafts[transaction.draftKey]).toBeUndefined();
@@ -1514,12 +1401,10 @@ describe('task lifecycle', () => {
       phase: 'uncertain', error: '调整结果未确认',
     });
     renderApp();
-    const dialog = await openDetails(user, task, '取消归档');
-    await user.click(within(dialog).getByRole('button', { name: '核对调整结果' }));
-    const reconciliation = await screen.findByRole('dialog', { name: '核对任务调整' });
-    await user.click(within(reconciliation).getByRole('button', { name: '核对调整结果' }));
+    await waitTaskReady(task);
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-check-send')!);
 
-    await waitFor(() => expect(within(reconciliation).getByRole('button', { name: '请先取消归档，再重试调整' })).toBeDisabled());
+    await waitFor(() => expect(document.querySelector('#dock-retry-intervene')).toBeDisabled());
     expect(useShell.getState().sendTransactions[draftKey]?.requestId).toBe(ids.request);
     expect(useShell.getState().drafts[draftKey]).toBe('归档前的调整');
     expect(mockApi.pauseTask).not.toHaveBeenCalled();
@@ -1541,48 +1426,48 @@ describe('task lifecycle', () => {
     renderApp();
 
     await screen.findByRole('heading', { name: task.title, level: 1 });
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const dialog = await screen.findByRole('dialog', { name: task.title });
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '继续');
 
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
-    expect(within(dialog).getByText('任务记录读取中，暂不可发送')).toBeInTheDocument();
+    expect(document.querySelector('#send')).toBeDisabled();
+    expect(screen.getByText('任务记录读取中，暂不可发送')).toBeInTheDocument();
 
     releaseDetail({ task: structuredClone(task), messages: [], events: [], runs: [] });
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: '发送' })).toBeEnabled());
+    await waitFor(() => expect(document.querySelector('#send')).toBeEnabled());
   });
 
   it('does not treat a cached task detail from a previous open as the current send baseline', async () => {
     const user = userEvent.setup();
     const task = structuredClone(finishedTask);
+    const other = structuredClone(waitingTask);
     const detail = { task: structuredClone(task), messages: [], events: [], runs: [] };
     let holdReads = false;
     const heldReads: Array<(value: typeof detail) => void> = [];
     localStorage.setItem(LAST_TASK_KEY, task.id);
-    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
-    mockApi.getTask.mockImplementation(() => {
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task, other] });
+    mockApi.getTask.mockImplementation(({ taskId }) => {
+      if (taskId === other.id) return Promise.resolve({ task: structuredClone(other), messages: [], events: [], runs: [] });
       if (!holdReads) return Promise.resolve(structuredClone(detail));
       return new Promise(resolve => { heldReads.push(resolve); });
     });
     renderApp();
-    const dialog = await openDetails(user, task);
+    await waitTaskReady(task);
 
     holdReads = true;
-    await user.click(within(dialog).getByRole('button', { name: '关闭任务详情' }));
-    await waitFor(() => expect(useShell.getState().taskId).toBeNull());
-    await user.click(screen.getByRole('button', { name: '管理任务' }));
-    const reopened = await screen.findByRole('dialog', { name: task.title });
+    act(() => useShell.getState().enterTaskSpace(other.id));
+    await waitTaskReady(other);
+    act(() => useShell.getState().enterTaskSpace(task.id));
+    await screen.findByRole('heading', { name: task.title, level: 1 });
     await waitFor(() => expect(heldReads.length).toBeGreaterThan(0));
-    const message = within(reopened).getByRole('textbox', { name: '当前任务消息' });
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '继续');
 
-    expect(within(reopened).getByRole('button', { name: '发送' })).toBeDisabled();
-    expect(within(reopened).getByText('任务记录读取中，暂不可发送')).toBeInTheDocument();
+    expect(document.querySelector('#send')).toBeDisabled();
+    expect(screen.getByText('任务记录读取中，暂不可发送')).toBeInTheDocument();
 
     holdReads = false;
     for (const release of heldReads.splice(0)) release(structuredClone(detail));
-    await waitFor(() => expect(within(reopened).getByRole('button', { name: '发送' })).toBeEnabled());
+    await waitFor(() => expect(document.querySelector('#send')).toBeEnabled());
   });
 
   it('does not offer an uncertain-send check while the automatic reconciliation is pending', async () => {
@@ -1597,16 +1482,16 @@ describe('task lifecycle', () => {
       finishCheck = resolve;
     }));
     renderApp();
-    const dialog = await openDetails(user, task);
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await waitTaskReady(task);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '等待自动核对');
-    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    await user.click(screen.getByRole('button', { name: '发送' }));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
 
     await waitFor(() => expect(mockApi.getTaskSubmission).toHaveBeenCalledOnce());
-    expect(within(dialog).getByText('正在发送，等待任务记录确认')).toBeInTheDocument();
-    expect(within(dialog).queryByText('发送结果未确认，请先核对任务记录')).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole('button', { name: '核对发送结果' })).not.toBeInTheDocument();
+    expect(screen.getByText('正在发送，等待任务记录确认…')).toBeInTheDocument();
+    expect(screen.queryByText('发送结果未确认，请先核对任务记录')).not.toBeInTheDocument();
+    expect(document.querySelector('#dock-check-send')).toBeNull();
 
     await act(async () => {
       finishCheck('applied');
@@ -1623,6 +1508,7 @@ describe('task lifecycle', () => {
     const initial = { task: structuredClone(task), messages: [], events: [], runs: [] };
     let sendAttempted = false;
     let readFailed = true;
+    let submittedRequestId = ids.request;
     localStorage.setItem(LAST_TASK_KEY, task.id);
     mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
     mockApi.getTask.mockImplementation(async () => {
@@ -1656,6 +1542,7 @@ describe('task lifecycle', () => {
       return initial;
     });
     mockApi.sendTaskMessage.mockImplementation(async input => {
+      submittedRequestId = input.requestId;
       sendAttempted = true;
       throw new Error('IPC response lost');
     });
@@ -1663,22 +1550,22 @@ describe('task lifecycle', () => {
       .mockRejectedValueOnce(new Error('temporary evidence failure'))
       .mockResolvedValueOnce('applied');
     renderApp();
-    const dialog = await openDetails(user, task);
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await waitTaskReady(task);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '执行有副作用的任务');
-    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    await user.click(screen.getByRole('button', { name: '发送' }));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
 
-    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('发送结果未确认'));
+    await waitFor(() => expect(document.querySelector('.command-dock__tx-banner')).toHaveTextContent('发送结果未确认'));
     expect(message).toHaveValue('执行有副作用的任务');
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
-    expect(within(dialog).getByRole('button', { name: '核对发送结果' })).toBeEnabled();
+    expect(document.querySelector('#send')).toBeDisabled();
+    expect(document.querySelector('#dock-check-send')).toBeEnabled();
     expect(mockApi.sendTaskMessage).toHaveBeenCalledTimes(1);
 
     readFailed = false;
-    await user.click(within(dialog).getByRole('button', { name: '核对发送结果' }));
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-check-send')!);
     await waitFor(() => expect(message).toHaveValue(''));
-    expect(within(dialog).queryByRole('button', { name: '核对发送结果' })).not.toBeInTheDocument();
+    expect(document.querySelector('#dock-check-send')).toBeNull();
     expect(mockApi.sendTaskMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -1728,19 +1615,19 @@ describe('task lifecycle', () => {
       .mockRejectedValueOnce(new Error('temporary evidence failure'))
       .mockResolvedValueOnce('ambiguous');
     renderApp();
-    const dialog = await openDetails(user, task);
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await waitTaskReady(task);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '同文本但不是本次请求');
-    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    await user.click(screen.getByRole('button', { name: '发送' }));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
-    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('发送结果未确认'));
+    await waitFor(() => expect(document.querySelector('.command-dock__tx-banner')).toHaveTextContent('发送结果未确认'));
 
     readFailed = false;
-    await user.click(within(dialog).getByRole('button', { name: '核对发送结果' }));
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-check-send')!);
 
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: '核对发送结果' })).toBeEnabled());
+    await waitFor(() => expect(document.querySelector('#dock-check-send')).toBeEnabled());
     expect(message).toHaveValue('同文本但不是本次请求');
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('发送结果未确认');
+    expect(document.querySelector('#dock-error')).toHaveTextContent('发送结果未确认');
   });
 
   it('keeps a resolved send locked when exact host evidence is ambiguous', async () => {
@@ -1752,18 +1639,18 @@ describe('task lifecycle', () => {
     mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
     mockApi.getTaskSubmission.mockResolvedValue('ambiguous');
     renderApp();
-    const dialog = await openDetails(user, task);
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await waitTaskReady(task);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, 'IPC 成功但证据不符');
 
-    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    await user.click(screen.getByRole('button', { name: '发送' }));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
 
     await waitFor(() => expect(mockApi.getTaskSubmission).toHaveBeenCalledOnce());
     expect(message).toHaveValue('IPC 成功但证据不符');
-    expect(within(dialog).getByRole('button', { name: '发送' })).toBeDisabled();
-    expect(within(dialog).getByRole('button', { name: '核对发送结果' })).toBeEnabled();
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('发送结果未确认');
+    expect(document.querySelector('#send')).toBeDisabled();
+    expect(document.querySelector('#dock-check-send')).toBeEnabled();
+    expect(document.querySelector('.command-dock__tx-banner')).toHaveTextContent('不能确认本次发送结果');
   });
 
   it('does not let a detail send check clear a draft re-entered while checking', async () => {
@@ -1791,12 +1678,15 @@ describe('task lifecycle', () => {
       error: '发送结果未确认',
     });
     renderApp();
-    const dialog = await openDetails(user, task);
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await waitTaskReady(task);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
 
-    await user.click(within(dialog).getByRole('button', { name: '核对发送结果' }));
-    await user.clear(message);
-    await user.type(message, '核对期间重新输入');
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-check-send')!);
+    expect(message).toHaveAttribute('readonly');
+    act(() => {
+      useShell.getState().setDraft(draftKey, '');
+      useShell.getState().setDraft(draftKey, '核对期间重新输入');
+    });
     await act(async () => {
       finishCheck('applied');
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -1827,16 +1717,16 @@ describe('task lifecycle', () => {
     }));
     mockApi.sendTaskMessage.mockReturnValue(sendPending);
     renderApp();
-    const dialog = await openDetails(user, first);
-    const message = within(dialog).getByRole('textbox', { name: '当前任务消息' });
+    await waitTaskReady(first);
+    const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '迟到成功也应清稿');
-    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    await user.click(screen.getByRole('button', { name: '发送' }));
     await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
     await waitFor(() => expect(mockApi.sendTaskMessage).toHaveBeenCalledOnce());
 
-    act(() => useShell.getState().openTask(second.id));
-    const secondDialog = await screen.findByRole('dialog', { name: second.title });
-    const secondMessage = within(secondDialog).getByRole('textbox', { name: '当前任务消息' });
+    act(() => useShell.getState().enterTaskSpace(second.id));
+    await waitTaskReady(second);
+    const secondMessage = screen.getByRole('textbox', { name: '当前任务消息' });
     expect(secondMessage).toHaveValue('任务 B 未发送草稿');
     await act(async () => {
       finishSend();
@@ -1852,16 +1742,20 @@ describe('task lifecycle', () => {
     expect(useShell.getState().drafts[draftKey]).toBeUndefined();
     expect(useShell.getState().drafts[secondDraftKey]).toBe('任务 B 未发送草稿');
     expect(secondMessage).toHaveValue('任务 B 未发送草稿');
-    expect(within(secondDialog).queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.getByRole('dialog', { name: second.title })).toBeInTheDocument();
+    expect(document.querySelector('#dock-error')).toBeNull();
+    expect(screen.getByRole('heading', { name: second.title, level: 1 })).toBeInTheDocument();
   });
 
   it('reports local draft cleanup failure after the task was deleted', async () => {
     const user = userEvent.setup();
     const task = structuredClone(finishedTask);
     const draftKey = `${task.id}/${task.primarySessionId}`;
+    let deleted = false;
     localStorage.setItem(LAST_TASK_KEY, task.id);
-    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
+    mockApi.getWorkspace.mockImplementation(async () => ({
+      ...structuredClone(workspace),
+      tasks: deleted ? [] : [task],
+    }));
     mockApi.getTask.mockResolvedValue({ task: structuredClone(task), messages: [], events: [], runs: [] });
     useShell.getState().setDraft(draftKey, '删除任务的本地草稿');
     useShell.getState().beginSend({
@@ -1876,18 +1770,18 @@ describe('task lifecycle', () => {
       phase: 'uncertain',
       error: '发送结果未确认',
     });
-    mockApi.deleteTask.mockResolvedValue(undefined);
+    mockApi.deleteTask.mockImplementation(async () => { deleted = true; });
     renderApp();
-    const dialog = await openDetails(user, task, '删除任务');
+    await waitTaskReady(task);
     const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
       throw new DOMException('storage disabled', 'QuotaExceededError');
     });
 
-    await user.click(within(dialog).getByRole('button', { name: '删除任务' }));
+    const history = await openHistory(user);
+    await user.click(within(history).getByRole('button', { name: `删除 ${task.title}` }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '删除任务' }));
 
-    await waitFor(() => expect(useShell.getState().taskId).toBeNull());
-    expect(screen.getByRole('alert')).toHaveTextContent('任务已删除，但本地草稿记录清理失败');
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('任务已删除，但本地草稿记录清理失败'));
     removeItem.mockRestore();
   });
 });
