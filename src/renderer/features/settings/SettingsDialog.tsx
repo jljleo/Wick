@@ -424,11 +424,12 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
   );
 }
 
-export function SettingsDialog({ workspace: _workspace, agentState, agentLoading, agentError }: {
+export function SettingsDialog({ workspace: _workspace, agentState, agentLoading, agentError, onAgentStateChange }: {
   workspace?: WorkspaceSnapshot;
   agentState?: AgentState;
   agentLoading: boolean;
   agentError: Error | null;
+  onAgentStateChange?: (state: AgentState) => void;
 }) {
   const open = useShell(state => state.settingsOpen);
   const page = useShell(state => state.settingsPage);
@@ -444,6 +445,11 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
   const lastNotifiedError = useRef('');
 
   useEffect(() => { if (agentState) setState(agentState); }, [agentState]);
+
+  const updateState = (next: AgentState) => {
+    setState(next);
+    onAgentStateChange?.(next);
+  };
 
   function focusCurrentPage() {
     const target = page === 'providers'
@@ -487,7 +493,7 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
     setModelError('');
     try {
       const saved = await api.selectModel({ ...state.settings, agent: next as AgentState['settings']['agent'] });
-      setState(saved);
+      updateState(saved);
     } catch (error) {
       setModelError(error instanceof Error ? error.message : '保存模型失败。');
     } finally {
@@ -550,7 +556,7 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
               </div>
             </section>
           ) : null}
-          {page === 'providers' && state ? <ProviderDirectory state={state} onState={setState} onError={message => { if (message) notify(message); }} onDetail={setProviderDetail} detail={providerDetail} onBack={() => { setProviderDetail(null); requestAnimationFrame(() => document.getElementById('provider-search')?.focus()); }} onResume={() => { setProviderDetail(state.authProvider); }} /> : null}
+          {page === 'providers' && state ? <ProviderDirectory state={state} onState={updateState} onError={message => { if (message) notify(message); }} onDetail={setProviderDetail} detail={providerDetail} onBack={() => { setProviderDetail(null); requestAnimationFrame(() => document.getElementById('provider-search')?.focus()); }} onResume={() => { setProviderDetail(state.authProvider); }} /> : null}
           {page === 'providers' && !state ? <p className="page-loading muted">正在读取模型供应商…</p> : null}
         </div>
       </div>

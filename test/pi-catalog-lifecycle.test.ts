@@ -11,9 +11,9 @@ import type { PiCatalog } from '../src/pi-contract.ts';
 import type { AgentOpen } from '../src/agent-contract.ts';
 
 const provider = 'kimi-coding';
-const lastModified = 'Tue, 27 Oct 2026 13:51:00 GMT';
+const lastModified = new Date(Date.now() + 86_400_000).toUTCString();
 const k31 = {
-  id: 'k3.1-pro', name: 'Kimi K3.1 Pro', api: 'openai-completions', provider,
+  id: 'k9-synthetic-remote-test', name: 'Kimi Synthetic Remote', api: 'openai-completions', provider,
   baseUrl: 'https://api.kimi.com/coding/v1', reasoning: true, input: ['text'],
   cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0 },
   contextWindow: 1048576, maxTokens: 131072,
@@ -221,6 +221,29 @@ test('BUG-0036：并发刷新后缓存仍是完整 JSON', async () => {
       await Promise.all(Array.from({ length: 4 }, () => runtime.refresh({ allowNetwork: true, providers: [provider], force: true })));
       const stored = JSON.parse(await readFile(join(directory, 'models-cache.json'), 'utf8')) as Record<string, { models: { id: string }[] }>;
       assert.equal(stored[provider]?.models.some(model => model.id === k31.id), true);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+});
+
+test('Pi SDK 1.6.0：过期 OAuth 凭证刷新公共模型目录时不触发 OAuth 令牌刷新', async () => {
+  await replay(async ({ requests, useNewCatalog }) => {
+    useNewCatalog();
+    const directory = await mkdtemp(join(tmpdir(), 'goallead-catalog-expired-oauth-'));
+    try {
+      await writeFile(join(directory, 'auth.json'), JSON.stringify({
+        [provider]: { type: 'oauth', access: 'expired-access', refresh: 'single-use-refresh', expires: 0 },
+      }), { mode: 0o600 });
+      const runtime = await createPiRuntime(directory);
+      assert.equal(runtime.hasConfiguredAuth(provider), true);
+      assert.equal(runtime.isUsingOAuth(provider), true);
+
+      const refresh = await refresher();
+      const catalog = await refresh(runtime, { providers: [provider], force: true, signal: AbortSignal.timeout(2000) });
+      assert.equal(requests.length, 1);
+      const kimi = catalog.find(item => item.id === provider);
+      assert.equal(kimi?.configured, true);
+      assert.equal(kimi?.models.some(model => model.id === k31.id), true);
+      assert.equal(kimi?.warning, undefined);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 });

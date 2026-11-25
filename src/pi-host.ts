@@ -28,6 +28,8 @@ export class PiHost implements AgentRuntime {
   #authProvider: string | null = null;
   #authChannel: PiChannel | null = null;
   #authDone: Promise<void> | null = null;
+  #inspectChannel: PiChannel | null = null;
+  #inspectDone: Promise<void> | null = null;
   #mutating = false;
   #backgroundRefresh = false;
   #children = new Set<PiChannel>();
@@ -88,10 +90,13 @@ export class PiHost implements AgentRuntime {
     if (mode === 'auto' && (this.#busy() || this.#mutating || this.#authDone)) return this.snapshot();
     this.#idle(); this.#mutating = true;
     this.#backgroundRefresh = mode === 'auto';
+    let inspectPromise: Promise<void> | null = null;
     try {
-      await this.#perform({ kind: 'inspect', directory: this.#directory, mode }, this.#directory, message => {
+      inspectPromise = this.#perform({ kind: 'inspect', directory: this.#directory, mode }, this.#directory, message => {
         if (message.kind === 'catalog') this.#catalog = message.catalog;
-      });
+      }, undefined, channel => { this.#inspectChannel = channel; });
+      this.#inspectDone = inspectPromise;
+      await inspectPromise;
       this.#detail = this.#catalog.some(provider => provider.warning)
         ? '部分模型目录不可用或未更新，请查看供应商提示。'
         : '模型目录和认证配置可用。模型访问及额度将在任务中验证。';
@@ -99,7 +104,12 @@ export class PiHost implements AgentRuntime {
       // A failed manual refresh must not discard the last usable catalog.
       this.#detail = mode !== 'cache' ? '模型目录未更新，已保留当前可用模型；请检查网络后重试。'
         : error instanceof UserError ? error.message : '模型服务无法加载，请检查应用安装后重新检测。';
-    } finally { this.#backgroundRefresh = false; this.#mutating = false; }
+    } finally {
+      if (this.#inspectDone === inspectPromise) this.#inspectDone = null;
+      this.#inspectChannel = null;
+      this.#backgroundRefresh = false;
+      this.#mutating = false;
+    }
     return this.snapshot();
   }
   async refresh(options: { force?: boolean } = {}) { return this.#inspect(options.force === false ? 'auto' : 'force'); }
@@ -213,7 +223,7 @@ export class PiHost implements AgentRuntime {
       const abort = () => {
         error = new UserError('模型操作已停止或超时。');
         try { channel.send({ kind: 'stop' }); } catch { /* Worker already closed. */ }
-        abortTimer = setTimeout(() => channel.kill(), 1500); abortTimer.unref();
+        abortTimer = setTimeout(() => channel.kill(), 4000); abortTimer.unref();
       };
       const finish = (code: number | null) => {
         if (settled) return; settled = true;
@@ -242,6 +252,10 @@ export class PiHost implements AgentRuntime {
     });
     this.cancelLogin();
     if (this.#authDone) await settleWithin(this.#authDone, 1500);
+    if (this.#inspectChannel && this.#inspectDone) {
+      try { this.#inspectChannel.send({ kind: 'stop' }); } catch { /* Worker already closed. */ }
+      await settleWithin(this.#inspectDone, 3000);
+    }
     const children = [...this.#children];
     if (!children.length) return;
     const exited = Promise.all(children.map(channel => new Promise<void>(resolve => channel.onExit(() => resolve()))));

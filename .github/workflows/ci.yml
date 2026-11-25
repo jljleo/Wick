@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - run: npm run test:ui
+      - name: Run headless Node regression tests
+        run: >
+          node --test --test-concurrency=1
+          test/oauth-page.test.js
+          test/pi-sdk-check.test.js
+          test/doctor.test.js
+          test/pi.test.ts
+          test/pi-catalog-lifecycle.test.ts
+          test/pi-host.test.ts
+          test/pi-auth.test.ts
+          test/pi-settings.test.ts
+          test/pi-network.test.ts
+          test/model-failure.test.ts
+          test/pi-session.test.ts
+          test/csp.test.ts
+          test/logging.test.ts

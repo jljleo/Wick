@@ -16,6 +16,6 @@ Object.defineProperty(net, 'fetch', { configurable: true, writable: true, value:
   });
   return new Response(fixture.status === 200 ? JSON.stringify(fixture.models) : 'synthetic unavailable', {
     status: fixture.status,
-    headers: { 'content-type': 'application/json', 'last-modified': 'Tue, 27 Oct 2026 13:51:00 GMT' },
+    headers: { 'content-type': 'application/json', 'last-modified': new Date(Date.now() + 86_400_000).toUTCString() },
   });
 } });

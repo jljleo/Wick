@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { api } from '../lib/api.ts';
 import { readLastTaskId, useShell } from '../stores/shell.ts';
@@ -10,6 +10,7 @@ import { SettingsDialog } from '../features/settings/SettingsDialog.tsx';
 import { formatTime } from '../lib/format.ts';
 
 export function App() {
+  const queryClient = useQueryClient();
   const page = useShell(state => state.page);
   const taskSpaceId = useShell(state => state.taskSpaceId);
   const reconcileTaskSpace = useShell(state => state.reconcileTaskSpace);
@@ -85,7 +86,13 @@ export function App() {
           ) : null}
         </main>
       </div>
-      <SettingsDialog workspace={effectiveWorkspace} agentState={agent.data} agentLoading={agent.isPending} agentError={agent.error} />
+      <SettingsDialog
+        workspace={effectiveWorkspace}
+        agentState={agent.data}
+        agentLoading={agent.isPending}
+        agentError={agent.error}
+        onAgentStateChange={next => queryClient.setQueryData(['agent-state'], next)}
+      />
       <Toast />
     </>
   );

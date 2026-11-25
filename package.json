@@ -14,7 +14,9 @@
     "build": "node scripts/install-oauth-page.mjs && electron-vite build",
     "start": "npm run build && electron .",
     "dev": "electron-vite dev",
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && npm run check:pi-sdk",
+    "check:pi-sdk": "node scripts/check-pi-sdk.mjs",
+    "doctor": "node scripts/doctor.mjs",
     "package:dir": "npm run build && electron-builder --dir",
     "package:mac": "npm run build && electron-builder --mac",
     "package:smoke": "node scripts/package-smoke.mjs",
@@ -26,8 +28,8 @@
     "test": "npm run test:ui && node --test --test-concurrency=1 test/*.test.ts test/*.test.js"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.3.0",
-    "@earendil-works/pi-coding-agent": "1.3.0",
+    "@earendil-works/pi-ai": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.6.0",
     "@radix-ui/react-alert-dialog": "^1.2.1",
     "@radix-ui/react-checkbox": "^1.4.1",
     "@radix-ui/react-dialog": "^1.3.1",

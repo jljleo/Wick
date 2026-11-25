@@ -265,6 +265,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
         await session.abort();
         if (active) await active.catch(() => {});
         session.dispose();
+        await runtime.settleCredentialWrites?.().catch(() => {});
       })();
       return closePromise;
     },

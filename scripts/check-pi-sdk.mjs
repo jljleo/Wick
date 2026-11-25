@@ -1,0 +1,214 @@
+import { createHash } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const EXPECTED_SESSION_VERSION = 3;
+export const ALLOWED_PI_IMPORT_FILES = new Set([
+  'src/agent-skills.ts',
+  'src/pi-agent.ts',
+  'src/pi-browser.ts',
+  'src/pi-session.ts',
+  'src/task-interaction.ts',
+]);
+
+const PI_AI_PKG = '@earendil-works/pi-ai';
+const PI_CODING_AGENT_PKG = '@earendil-works/pi-coding-agent';
+const EXACT_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const SOURCE_FILE_RE = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
+const PI_IMPORT_RE = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"]@earendil-works\/pi-/;
+
+async function readTextSafe(filePath, label, errors) {
+  try {
+    return await readFile(filePath, 'utf8');
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err ? ` (${err.code})` : '';
+    errors.push(`Missing or unreadable ${label}: ${filePath}${code}.`);
+    return null;
+  }
+}
+
+async function readJsonSafe(filePath, label, errors) {
+  const raw = await readTextSafe(filePath, label, errors);
+  if (raw === null) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    errors.push(`Invalid JSON in ${label}: ${err instanceof Error ? err.message : String(err)}.`);
+    return null;
+  }
+}
+
+async function checkPackageVersions(rootDir, errors) {
+  const manifest = await readJsonSafe(join(rootDir, 'package.json'), 'package.json', errors);
+  const deps = manifest?.dependencies ?? {};
+  const declared = {};
+
+  for (const pkg of [PI_AI_PKG, PI_CODING_AGENT_PKG]) {
+    const spec = deps[pkg];
+    if (typeof spec !== 'string' || !spec) {
+      errors.push(`package.json dependencies missing ${pkg}.`);
+      continue;
+    }
+    declared[pkg] = spec;
+    if (!EXACT_SEMVER_RE.test(spec)) {
+      errors.push(`${pkg} in package.json must be pinned to an exact version (got "${spec}").`);
+    }
+    const installed = await readJsonSafe(
+      join(rootDir, 'node_modules', ...pkg.split('/'), 'package.json'),
+      `node_modules/${pkg}/package.json`,
+      errors,
+    );
+    if (installed && installed.version !== spec) {
+      errors.push(
+        `Installed ${pkg} version "${installed.version}" does not match package.json "${spec}". Run "npm install".`,
+      );
+    }
+  }
+
+  const aiVer = declared[PI_AI_PKG];
+  const agentVer = declared[PI_CODING_AGENT_PKG];
+  if (aiVer && agentVer && aiVer !== agentVer) {
+    errors.push(`Pi SDK versions must align: ${PI_AI_PKG}="${aiVer}" vs ${PI_CODING_AGENT_PKG}="${agentVer}".`);
+  }
+
+  return {
+    version: aiVer && agentVer && aiVer === agentVer && EXACT_SEMVER_RE.test(aiVer) ? aiVer : null,
+    declaredAi: typeof aiVer === 'string' ? aiVer : null,
+  };
+}
+
+async function checkOAuthPageGate(rootDir, declaredAiVersion, errors) {
+  const installer = await readTextSafe(
+    join(rootDir, 'scripts/install-oauth-page.mjs'),
+    'scripts/install-oauth-page.mjs',
+    errors,
+  );
+  const adapter = await readTextSafe(join(rootDir, 'scripts/oauth-page.mjs'), 'scripts/oauth-page.mjs', errors);
+  const installedPath = join(rootDir, 'node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js');
+  const installed = await readTextSafe(installedPath, 'node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js', errors);
+  if (installer === null) return;
+
+  const installerVersion = installer.match(/version\s*!==\s*['"]([^'"]+)['"]/)?.[1] ?? null;
+  const reviewedHash = installer.match(/hash\s*!==\s*['"]([a-f0-9]{64})['"]/)?.[1] ?? null;
+  if (!installerVersion) errors.push('scripts/install-oauth-page.mjs is missing exact pi-ai version guard.');
+  if (!reviewedHash) errors.push('scripts/install-oauth-page.mjs is missing reviewed upstream sha256 guard.');
+  if (installerVersion && declaredAiVersion && installerVersion !== declaredAiVersion) {
+    errors.push(
+      `scripts/install-oauth-page.mjs guards "${installerVersion}", expected "${declaredAiVersion}". Review oauth-page.js and update installer + test/oauth-page.test.js.`,
+    );
+  }
+  if (adapter === null || installed === null || installed === adapter) return;
+
+  const actualHash = createHash('sha256').update(installed).digest('hex');
+  if (reviewedHash && actualHash === reviewedHash) {
+    errors.push(
+      'GoalLead OAuth page adapter is not yet installed in node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js; run "node scripts/install-oauth-page.mjs" or "npm run build".',
+    );
+  } else {
+    errors.push(
+      `Unreviewed upstream oauth-page.js content in node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js (sha256=${actualHash}); review upstream changes and update scripts/install-oauth-page.mjs.`,
+    );
+  }
+}
+
+async function walkFiles(dir) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await walkFiles(full)));
+    } else if (entry.isFile() && SOURCE_FILE_RE.test(entry.name)) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+async function checkAdapterBoundary(rootDir, errors) {
+  let files;
+  try {
+    files = await walkFiles(join(rootDir, 'src'));
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err ? ` (${err.code})` : '';
+    errors.push(`Unable to scan src/ directory for Pi SDK adapter boundary${code}.`);
+    return;
+  }
+
+  for (const fullPath of files.sort()) {
+    const content = await readTextSafe(fullPath, relative(rootDir, fullPath), errors);
+    if (content === null || !PI_IMPORT_RE.test(content)) continue;
+    const rel = relative(rootDir, fullPath).split(sep).join('/');
+    if (!ALLOWED_PI_IMPORT_FILES.has(rel)) {
+      errors.push(
+        `Direct @earendil-works/pi-* import outside adapter layer: ${rel}. Move behind Pi adapter modules or update ALLOWED_PI_IMPORT_FILES and docs/architecture.md.`,
+      );
+    }
+  }
+}
+
+async function checkRuntimeContracts(loadRuntime, errors) {
+  let runtime;
+  try {
+    runtime = await (loadRuntime
+      ? loadRuntime()
+      : Promise.all([import(PI_AI_PKG), import(PI_CODING_AGENT_PKG)]).then(([piAi, piCodingAgent]) => ({
+          piAi,
+          piCodingAgent,
+        })));
+  } catch (err) {
+    errors.push(`Failed to import Pi SDK runtime modules: ${err instanceof Error ? err.message : String(err)}.`);
+    return;
+  }
+
+  const { piAi, piCodingAgent } = runtime ?? {};
+  const checks = [
+    [`${PI_AI_PKG} ModelsError`, typeof piAi?.ModelsError === 'function'],
+    [`${PI_AI_PKG} getSupportedThinkingLevels`, typeof piAi?.getSupportedThinkingLevels === 'function'],
+    [
+      `${PI_CODING_AGENT_PKG} ModelRuntime.prototype.settleCredentialWrites`,
+      typeof piCodingAgent?.ModelRuntime?.prototype?.settleCredentialWrites === 'function',
+    ],
+    [`${PI_CODING_AGENT_PKG} createAgentSession`, typeof piCodingAgent?.createAgentSession === 'function'],
+    [`${PI_CODING_AGENT_PKG} createExtensionRuntime`, typeof piCodingAgent?.createExtensionRuntime === 'function'],
+    [`${PI_CODING_AGENT_PKG} SessionManager`, typeof piCodingAgent?.SessionManager === 'function'],
+    [`${PI_CODING_AGENT_PKG} SettingsManager`, typeof piCodingAgent?.SettingsManager === 'function'],
+    [`${PI_CODING_AGENT_PKG} defineTool`, typeof piCodingAgent?.defineTool === 'function'],
+  ];
+  for (const [label, valid] of checks) {
+    if (!valid) errors.push(`Missing Pi SDK runtime export: ${label}.`);
+  }
+  if (piCodingAgent?.CURRENT_SESSION_VERSION !== EXPECTED_SESSION_VERSION) {
+    errors.push(
+      `Unexpected CURRENT_SESSION_VERSION=${String(piCodingAgent?.CURRENT_SESSION_VERSION)} (expected ${EXPECTED_SESSION_VERSION}); review and update Zod session schemas in src/pi-session.ts.`,
+    );
+  }
+}
+
+/**
+ * Verify GoalLead's Pi SDK version pinning, OAuth callback gate, thin adapter boundary, and runtime exports.
+ * Collects all contract violations so an upgrade shows every required follow-up at once.
+ */
+export async function checkPiSdk({
+  rootDir = fileURLToPath(new URL('../', import.meta.url)),
+  checkRuntime = true,
+  loadRuntime,
+} = {}) {
+  const errors = [];
+  const { version, declaredAi } = await checkPackageVersions(rootDir, errors);
+  await checkOAuthPageGate(rootDir, version ?? declaredAi, errors);
+  await checkAdapterBoundary(rootDir, errors);
+  if (checkRuntime) await checkRuntimeContracts(loadRuntime, errors);
+  return { ok: errors.length === 0, version, errors };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const result = await checkPiSdk();
+  if (result.ok) {
+    console.log(`Pi SDK check passed (${result.version})`);
+  } else {
+    for (const error of result.errors) console.error(`- ${error}`);
+    process.exitCode = 1;
+  }
+}

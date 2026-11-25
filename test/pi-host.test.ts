@@ -379,3 +379,59 @@ test('旧 runId 的文本与工具请求不污染当前轮，取消确认后进�
   assert.deepEqual(events,[]);assert.equal(tools,0);assert.equal((await process.run(turn('继续'))).text,'继续成功');await process.close();
  }finally{await h.close();}
 });
+
+test('PiHost.shutdown 先发送 stop 等待 inspect worker 优雅落盘并退出，不强杀', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-host-inspect-shutdown-'));
+  const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const] }] }];
+  let spawnCount = 0;
+  let killCount = 0;
+  const sent: string[] = [];
+  let forceExit: (code: number | null) => void = () => {};
+  const host = new PiHost({
+    directory,
+    busy: () => false,
+    spawn: () => {
+      spawnCount++;
+      let message: (raw: unknown) => void = () => {};
+      let exit: (code: number | null) => void = () => {};
+      if (spawnCount === 1) {
+        return {
+          send(raw) {
+            const input = piWorkerInputSchema.parse(raw);
+            if (input.kind === 'inspect') queueMicrotask(() => { message({ kind: 'catalog', catalog }); message({ kind: 'done' }); exit(0); });
+          },
+          onMessage(fn) { message = fn; },
+          onExit(fn) { exit = fn; },
+          onSpawn() {},
+          kill() { exit(1); },
+        };
+      }
+      return {
+        send(raw) {
+          const input = piWorkerInputSchema.parse(raw);
+          sent.push(input.kind);
+          if (input.kind === 'stop') {
+            setTimeout(() => { message({ kind: 'catalog', catalog }); message({ kind: 'done' }); exit(0); }, 20);
+          }
+        },
+        onMessage(fn) { message = fn; },
+        onExit(fn) { exit = fn; forceExit = fn; },
+        onSpawn() {},
+        kill() { killCount++; exit(1); },
+      };
+    },
+  });
+  try {
+    await host.load();
+    await host.configure(settings());
+    const refreshing = host.refresh();
+    assert.deepEqual(sent, ['inspect']);
+    await host.shutdown();
+    assert.deepEqual(sent, ['inspect', 'stop']);
+    assert.equal(killCount, 0);
+    await refreshing;
+  } finally {
+    forceExit(1);
+    await rm(directory, { recursive: true, force: true });
+  }
+});

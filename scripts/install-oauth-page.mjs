@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 const root = new URL('../', import.meta.url);
 const dependency = new URL('node_modules/@earendil-works/pi-ai/', root);
 const { version } = JSON.parse(await readFile(new URL('package.json', dependency), 'utf8'));
-if (version !== '1.3.0') throw new Error(`Unsupported pi-ai version ${version}; review the GoalLead OAuth page adapter.`);
+if (version !== '1.6.0') throw new Error(`Unsupported pi-ai version ${version}; review the GoalLead OAuth page adapter.`);
 const target = new URL('dist/utils/oauth-page.js', dependency);
 const current = await readFile(target, 'utf8');
 const hash = createHash('sha256').update(current).digest('hex');

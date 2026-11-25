@@ -12,7 +12,7 @@ CodeLead（应用内称 GoalLead）是一个本地优先的 Electron 桌面工�
 - `extensions/chromium/`：极薄 Chromium Manifest V3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发，兼容 Chrome / Edge / Arc / Brave）
 - `src/renderer/`：React 19 + TypeScript + Tailwind + shadcn/ui 前端工作台（`VisualWorkspacePage` 与 `features/live/`、`UsagePage`、`SettingsDialog`）
 - `docs/design-v2/`：已拍板的 v2 极简视觉优先 HTML / PNG 交互原型
-- `scripts/`：OAuth 回调页安装（`install-oauth-page.mjs`）与打包产物烟测（`package-smoke.mjs`）脚本
+- `scripts/`：OAuth 回调页安装（`install-oauth-page.mjs`）、Pi SDK 升级契约检查（`check-pi-sdk.mjs`）、脱敏运行态诊断（`doctor.mjs`）与打包产物烟测（`package-smoke.mjs`）脚本
 - `test/`：宿主、存储、IPC、回环桥接、CDP 中转与驱动、React UI 与真实 Electron 回归测试
 
 ## 环境准备
@@ -33,7 +33,9 @@ npm start
 | `npm start` | 构建并启动 Electron 应用 |
 | `npm run dev` | 以 `electron-vite` 启动开发模式 |
 | `npm run build` | 安装 OAuth 回调页并构建主进程与渲染层到 `dist/` |
-| `npm run check` | TypeScript 类型检查（`tsc --noEmit`） |
+| `npm run check` | TypeScript 类型检查与 Pi SDK 契约检查 |
+| `npm run check:pi-sdk` | 离线校验 Pi SDK 精确锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
+| `npm run doctor` | 只读输出脱敏运行态诊断（SDK/CLI 版本、凭证状态、模型缓存与错误日志） |
 | `npm run test:ui` | Vitest 前端组件与交互回归 |
 | `npm run test:ui:runtime:full` | 五档窗口真实 Electron 视觉与交互回归 |
 | `npm run verify:ui` | 依次执行 `check`、`test:ui`、`csp.test.ts` 与 `test:ui:runtime:full` |

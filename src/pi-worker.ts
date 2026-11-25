@@ -1,7 +1,8 @@
 import { residentWorker } from './resident-worker.ts';
 import type { ResidentOutput } from './agent-protocol.ts';
 import { net } from 'electron';
-import { createPiRuntime, piCatalog, refreshPiCatalog, piInstallationId } from './pi-agent.ts';
+import { createPiRuntime, piCatalog, refreshPiCatalog, piInstallationId, clearOpenAIAccountCache } from './pi-agent.ts';
+import type { ProviderRefreshFailure } from './pi-agent.ts';
 import { piWorkerInputSchema } from './pi-contract.ts';
 import type { PiWorkerOutput, PiPrompt } from './pi-contract.ts';
 import { UserError } from './domain.ts';
@@ -33,8 +34,10 @@ async function receive(raw: unknown) {
   if (started) { post({ kind: 'error', message: '模型服务已经在运行任务。' }); return; }
   started = true;
   let loginRuntime: Awaited<ReturnType<typeof createPiRuntime>> | null = null;
+  let activeRuntime: Awaited<ReturnType<typeof createPiRuntime>> | null = null;
   try {
     const runtime = await createPiRuntime(message.directory);
+    activeRuntime = runtime;
     if (message.kind === 'login') loginRuntime = runtime;
     if (message.kind === 'login') {
       const deviceId = message.authType === 'oauth' ? await piInstallationId(message.directory) : null;
@@ -60,13 +63,23 @@ async function receive(raw: unknown) {
     }
     if (message.kind === 'logout') {
       await runtime.logout(message.provider);
+      if (message.provider === 'openai') await clearOpenAIAccountCache(message.directory);
     }
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+    const onProviderError = (detail: ProviderRefreshFailure) => logger.warn('catalog.provider_failed', detail);
     const catalog = message.kind === 'login'
-      ? await refreshPiCatalog(runtime, { providers: [message.provider], force: true, signal })
+      ? await refreshPiCatalog(runtime, {
+          providers: [message.provider], force: true, signal: controller.signal,
+          cacheDirectory: message.directory, onProviderError,
+        })
       : message.kind === 'inspect' && message.mode && message.mode !== 'cache'
-        ? await refreshPiCatalog(runtime, { force: message.mode === 'force', signal })
-        : await piCatalog(runtime, signal);
+        ? await refreshPiCatalog(runtime, {
+            force: message.mode === 'force', signal: controller.signal,
+            cacheDirectory: message.directory, onProviderError,
+          })
+        : await piCatalog(runtime, controller.signal, fetch, {
+            allowNetwork: false, cacheDirectory: message.directory, onProviderError,
+          });
+    await runtime.settleCredentialWrites().catch(() => {});
     if (message.kind === 'login' && controller.signal.aborted) {
       post({ kind: 'auth_state', provider: message.provider, configured: runtime.hasConfiguredAuth(message.provider) });
     }
@@ -74,6 +87,7 @@ async function receive(raw: unknown) {
     post({ kind: 'done' });
     logger.info('worker.done', { kind: message.kind, providers: catalog.length });
   } catch (error) {
+    await activeRuntime?.settleCredentialWrites().catch(() => {});
     logger.warn('worker.failed', { kind: message.kind, aborted: controller.signal.aborted, errorName: error instanceof Error ? error.name : typeof error });
     if (message.kind === 'login' && controller.signal.aborted && loginRuntime) {
       try { post({ kind: 'auth_state', provider: message.provider, configured: loginRuntime.hasConfiguredAuth(message.provider) }); }
@@ -82,7 +96,10 @@ async function receive(raw: unknown) {
     post({ kind: 'error', message: controller.signal.aborted ? '模型操作已取消。'
       : message.kind === 'login' ? authenticationFailure(error)
       : error instanceof UserError ? error.message : '模型请求失败，请检查配置、认证与模型可用性。' });
-  } finally { finish(); }
+  } finally {
+    await activeRuntime?.settleCredentialWrites().catch(() => {});
+    finish();
+  }
 }
 if (port) { port.on('message', event => { void receive(event.data); }); }
 else { process.on('message', message => { void receive(message); }); process.on('disconnect', () => { controller.abort(); resident.disconnect(); finish(); }); }

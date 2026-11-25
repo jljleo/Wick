@@ -1,0 +1,260 @@
+import { execFileSync } from 'node:child_process';
+import { access, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { checkPiSdk } from './check-pi-sdk.mjs';
+
+const DEFAULT_ROOT = fileURLToPath(new URL('../', import.meta.url));
+const PROXY_KEYS = [
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+  'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+];
+
+/**
+ * Mask Bearer tokens, JWTs, known API keys, and URL userinfo credentials from diagnostic strings.
+ */
+export function redactSecrets(value) {
+  return String(value)
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?/g, '[REDACTED_JWT]')
+    .replace(/\b(?:sk|rk|pk|ghp|gho|ghu|ghs|glpat|xox[a-z]|AIza)[-_A-Za-z0-9]{8,}\b/g, '[REDACTED_KEY]')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED]@');
+}
+
+/**
+ * Resolve GoalLead's Electron userData root directory matching src/electron/main.ts.
+ */
+export function resolveUserDataDir(env = process.env, platform = process.platform, home = homedir()) {
+  const override = env.GOALLEAD_USER_DATA_DIR?.trim();
+  if (override) return { path: override, source: 'env:GOALLEAD_USER_DATA_DIR' };
+  if (platform === 'darwin') return { path: join(home, 'Library', 'Application Support', 'GoalLead'), source: 'default' };
+  if (platform === 'win32') return { path: join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'GoalLead'), source: 'default' };
+  return { path: join(env.XDG_CONFIG_HOME || join(home, '.config'), 'GoalLead'), source: 'default' };
+}
+
+function parseTimestampMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value < 1e11 ? value * 1000 : value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
+function toIsoTimestamp(value) {
+  const ms = parseTimestampMs(value);
+  return ms === null ? null : new Date(ms).toISOString();
+}
+
+async function readOptionalJson(filePath) {
+  try {
+    return JSON.parse(await readFile(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function defaultReadGlobalPiVersion() {
+  try {
+    const out = execFileSync('pi', ['--version'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+function summarizeAuth(rawAuth, now) {
+  if (!rawAuth || typeof rawAuth !== 'object') return null;
+  const result = {};
+  for (const [provider, entry] of Object.entries(rawAuth)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const expiresMs = parseTimestampMs(entry.expires);
+    result[provider] = {
+      type: typeof entry.type === 'string' ? entry.type : null,
+      hasAccess: Boolean(entry.access),
+      hasRefresh: Boolean(entry.refresh),
+      hasApiKey: Boolean(entry.apiKey || entry.key),
+      expiresAt: expiresMs === null ? null : new Date(expiresMs).toISOString(),
+      expired: expiresMs === null ? null : expiresMs <= now,
+    };
+  }
+  return result;
+}
+
+function summarizeSettings(rawSettings) {
+  if (!rawSettings || typeof rawSettings !== 'object') return null;
+  return {
+    version: typeof rawSettings.version === 'number' ? rawSettings.version : null,
+    provider: typeof rawSettings.agent?.provider === 'string' ? rawSettings.agent.provider : null,
+    model: typeof rawSettings.agent?.model === 'string' ? rawSettings.agent.model : null,
+    thinkingLevel: typeof rawSettings.agent?.thinkingLevel === 'string' ? rawSettings.agent.thinkingLevel : null,
+    timeoutMinutes: typeof rawSettings.timeoutMinutes === 'number' ? rawSettings.timeoutMinutes : null,
+    maxTurns: typeof rawSettings.maxTurns === 'number' ? rawSettings.maxTurns : null,
+  };
+}
+
+function summarizeModelsCache(rawCache) {
+  if (!rawCache || typeof rawCache !== 'object') return null;
+  const providers = {};
+  for (const [provider, entry] of Object.entries(rawCache)) {
+    if (!entry || typeof entry !== 'object') continue;
+    providers[provider] = {
+      modelCount: Array.isArray(entry.models) ? entry.models.length : 0,
+      checkedAt: toIsoTimestamp(entry.checkedAt),
+      lastModified: typeof entry.lastModified === 'string' ? entry.lastModified : toIsoTimestamp(entry.lastModified),
+    };
+  }
+  return providers;
+}
+
+function summarizeOpenAIAccountCache(rawAccountCache, now) {
+  if (!rawAccountCache || typeof rawAccountCache !== 'object') {
+    return { present: false, modelCount: 0, updatedAt: null, ageMinutes: null };
+  }
+  const updatedMs = parseTimestampMs(rawAccountCache.updatedAt);
+  return {
+    present: true,
+    modelCount: Array.isArray(rawAccountCache.models) ? rawAccountCache.models.length : 0,
+    updatedAt: updatedMs === null ? null : new Date(updatedMs).toISOString(),
+    ageMinutes: updatedMs === null ? null : Math.round((now - updatedMs) / 60_000),
+  };
+}
+
+async function readRecentWarningLogs(logsDir, maxLogEntries) {
+  const collected = [];
+  for (const [fileName, fallbackService] of [['main.log', 'main'], ['pi-worker.log', 'pi-worker']]) {
+    let raw;
+    try {
+      raw = await readFile(join(logsDir, fileName), 'utf8');
+    } catch {
+      continue;
+    }
+    const tail = raw.trim().split(/\r?\n/).slice(-200);
+    for (const line of tail) {
+      if (!line) continue;
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (typeof entry?.level !== 'number' || entry.level < 40) continue;
+      collected.push({
+        time: typeof entry.time === 'string' ? entry.time : toIsoTimestamp(entry.time),
+        service: typeof entry.service === 'string' ? entry.service : fallbackService,
+        level: entry.level >= 60 ? 'fatal' : entry.level >= 50 ? 'error' : 'warn',
+        event: typeof entry.event === 'string' ? redactSecrets(entry.event) : null,
+        provider: typeof entry.provider === 'string' ? entry.provider : null,
+        code: entry.code != null ? redactSecrets(String(entry.code)) : null,
+        kind: typeof entry.kind === 'string' ? entry.kind : null,
+        channel: typeof entry.channel === 'string' ? entry.channel : null,
+        errorName: typeof entry.errorName === 'string' ? entry.errorName : null,
+        message: typeof entry.message === 'string' ? redactSecrets(entry.message) : null,
+      });
+    }
+  }
+  collected.sort((a, b) => (a.time ?? '').localeCompare(b.time ?? ''));
+  return collected.slice(-maxLogEntries);
+}
+
+/**
+ * Collect a read-only, secret-redacted diagnostic snapshot of Pi SDK alignment, runtime caches, proxy env, and logs.
+ */
+export async function collectDoctorReport({
+  rootDir = DEFAULT_ROOT,
+  userDataDir,
+  env = process.env,
+  readGlobalPiVersion = defaultReadGlobalPiVersion,
+  maxLogEntries = 20,
+  now = Date.now(),
+} = {}) {
+  const resolved = userDataDir ? { path: userDataDir, source: 'override' } : resolveUserDataDir(env);
+  const exists = await access(resolved.path).then(() => true, () => false);
+  const sdkCheck = await checkPiSdk({ rootDir });
+  const globalPiVersion = await readGlobalPiVersion();
+
+  const proxy = {};
+  for (const key of PROXY_KEYS) {
+    const val = env[key]?.trim();
+    if (val) proxy[key] = redactSecrets(val);
+  }
+
+  const piDir = join(resolved.path, 'data', 'pi');
+  const [rawAuth, rawSettings, rawModelsCache, rawOpenAICache, recentLogs] = await Promise.all([
+    readOptionalJson(join(piDir, 'auth.json')),
+    readOptionalJson(join(piDir, 'settings.json')),
+    readOptionalJson(join(piDir, 'models-cache.json')),
+    readOptionalJson(join(piDir, 'openai-account-models.json')),
+    readRecentWarningLogs(join(resolved.path, 'logs'), maxLogEntries),
+  ]);
+
+  return {
+    generatedAt: new Date(now).toISOString(),
+    sdk: {
+      sdkVersion: sdkCheck.version,
+      sdkCheckOk: sdkCheck.ok,
+      sdkCheckErrors: sdkCheck.errors,
+      globalPiVersion,
+      versionDrift: Boolean(globalPiVersion && sdkCheck.version && globalPiVersion !== sdkCheck.version),
+    },
+    userData: { ...resolved, exists },
+    proxy,
+    auth: summarizeAuth(rawAuth, now),
+    settings: summarizeSettings(rawSettings),
+    caches: {
+      modelsCache: summarizeModelsCache(rawModelsCache),
+      openaiAccountModels: summarizeOpenAIAccountCache(rawOpenAICache, now),
+    },
+    recentLogs,
+  };
+}
+
+/** Format a collected doctor report into human-readable sections with zero secret exposure. */
+export function formatDoctorReport(report) {
+  const lines = [
+    `GoalLead Doctor (${report.generatedAt})`,
+    `UserData: ${report.userData.path} [${report.userData.source}, ${report.userData.exists ? 'exists' : 'missing'}]`,
+    `Pi SDK: repo=${report.sdk.sdkVersion ?? 'unknown'} (${report.sdk.sdkCheckOk ? 'ok' : 'FAILED'}), global pi=${report.sdk.globalPiVersion ?? 'not installed'}${report.sdk.versionDrift ? ' [VERSION DRIFT]' : ''}`,
+  ];
+  for (const err of report.sdk.sdkCheckErrors) lines.push(`  ! ${err}`);
+
+  const proxyEntries = Object.entries(report.proxy);
+  lines.push(`Proxy env: ${proxyEntries.length ? proxyEntries.map(([k, v]) => `${k}=${v}`).join(', ') : '(none)'}`);
+
+  if (report.settings) {
+    lines.push(`Settings: provider=${report.settings.provider ?? '-'}, model=${report.settings.model ?? '-'}, thinking=${report.settings.thinkingLevel ?? '-'}`);
+  } else {
+    lines.push('Settings: (not found)');
+  }
+
+  lines.push('Auth providers:');
+  if (report.auth && Object.keys(report.auth).length) {
+    for (const [provider, a] of Object.entries(report.auth)) {
+      const state = a.expired === null ? 'no-expiry' : a.expired ? 'EXPIRED' : 'valid';
+      lines.push(`  - ${provider}: type=${a.type ?? '-'}, access=${a.hasAccess}, refresh=${a.hasRefresh}, apiKey=${a.hasApiKey}, expires=${a.expiresAt ?? '-'} (${state})`);
+    }
+  } else {
+    lines.push('  (none)');
+  }
+
+  lines.push('Model caches:');
+  if (report.caches.modelsCache) {
+    for (const [provider, c] of Object.entries(report.caches.modelsCache)) {
+      lines.push(`  - ${provider}: models=${c.modelCount}, checkedAt=${c.checkedAt ?? '-'}, lastModified=${c.lastModified ?? '-'}`);
+    }
+  } else {
+    lines.push('  - models-cache.json: (missing)');
+  }
+  const oa = report.caches.openaiAccountModels;
+  lines.push(`  - openai-account-models.json: ${oa.present ? `models=${oa.modelCount}, updatedAt=${oa.updatedAt ?? '-'}, age=${oa.ageMinutes ?? '-'}m` : '(missing)'}`);
+
+  lines.push(`Recent warn/error logs (${report.recentLogs.length}):`);
+  for (const log of report.recentLogs) {
+    const meta = [log.provider && `provider=${log.provider}`, log.code && `code=${log.code}`, log.channel && `channel=${log.channel}`, log.errorName && `err=${log.errorName}`]
+      .filter(Boolean).join(' ');
+    lines.push(`  - [${log.time ?? '-'}] ${log.service}.${log.level} ${log.event ?? '-'}${meta ? ` (${meta})` : ''}${log.message ? `: ${log.message}` : ''}`);
+  }
+  return lines.join('\n');
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const report = await collectDoctorReport();
+  console.log(process.argv.includes('--json') ? JSON.stringify(report, null, 2) : formatDoctorReport(report));
+}

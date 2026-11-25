@@ -17,7 +17,7 @@ test('OAuth page installer is repeatable and refuses unreviewed dependency chang
     }
     const target = join(root, 'node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js');
     const manifest = join(root, 'node_modules/@earendil-works/pi-ai/package.json');
-    await writeFile(manifest, JSON.stringify({ version: '1.3.0', type: 'module' }));
+    await writeFile(manifest, JSON.stringify({ version: '1.6.0', type: 'module' }));
     await writeFile(target, '// unexpected upstream content');
     const install = () => execFileSync(process.execPath, [join(root, 'scripts/install-oauth-page.mjs')], { stdio: 'pipe' });
     assert.throws(install, /OAuth page.*changed/);
@@ -48,7 +48,7 @@ test('OAuth page installer is repeatable and refuses unreviewed dependency chang
     assert.match(error, /&lt;script&gt;/);
     assert.match(error, /&quot;&lt;&amp;&#39;/);
     assert.doesNotMatch(error, /<script>/);
-    await writeFile(manifest, JSON.stringify({ version: '1.4.0', type: 'module' }));
+    await writeFile(manifest, JSON.stringify({ version: '1.7.0', type: 'module' }));
     assert.throws(install, /Unsupported pi-ai version/);
     assert.equal(await readFile(target, 'utf8'), first);
   } finally { await rm(root, { recursive: true, force: true }); }

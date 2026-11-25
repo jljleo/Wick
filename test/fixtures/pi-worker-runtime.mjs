@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const directory = process.argv[2];
 const provider = 'kimi-coding';
-const k31 = { id: 'k3.1-pro', name: 'Kimi K3.1 Pro', api: 'openai-completions', provider,
+const k31 = { id: 'k9-synthetic-remote-test', name: 'Kimi Synthetic Remote', api: 'openai-completions', provider,
   baseUrl: 'https://api.kimi.com/coding/v1', reasoning: true, input: ['text'],
   cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0 }, contextWindow: 1048576, maxTokens: 131072,
   thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
