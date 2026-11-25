@@ -40,14 +40,18 @@ const sampleBridgeInfo: BrowserBridgeInfo = {
   running: true,
   port: 37219,
   error: null,
-  pairingToken: 'pair-secret-123',
   extensionPath: '/Users/dev/CodeLead/extensions/chromium',
+  pairedBrowsers: [
+    { browserId: 'chrome-main', browserName: 'Chrome', approvedAt: 1, connected: true },
+    { browserId: 'edge-work', browserName: 'Edge', approvedAt: 2, connected: true },
+  ],
 };
 
 const sampleBrowserTree: BrowserTreeSnapshot = {
   running: true,
   port: 37219,
   error: null,
+  pendingPairings: [],
   browsers: [
     {
       browserId: 'chrome-main',
@@ -225,9 +229,18 @@ describe('BrowserTreeRail and TaskHistory', () => {
 
     await user.click(within(rail).getByRole('button', { name: '连接浏览器' }));
     const pairingDialog = await screen.findByRole('dialog', { name: '连接日常浏览器' });
-    expect(within(pairingDialog).getByText('pair-secret-123')).toBeInTheDocument();
-    expect(within(pairingDialog).getByText('已连接 2 个浏览器（Chrome、Edge，共 3 个标签页）。如需接入更多浏览器，可使用下方信息完成配对。')).toBeInTheDocument();
+    expect(within(pairingDialog).getByText('已连接 2 个浏览器（Chrome、Edge，共 3 个标签页）。')).toBeInTheDocument();
     expect(within(pairingDialog).queryByText(/尚未连接浏览器/)).not.toBeInTheDocument();
+    expect(within(pairingDialog).getByText('1. 在访达中打开扩展目录')).toBeInTheDocument();
+    expect(within(pairingDialog).getByText(/2. 在 Chrome \/ Edge 打开/)).toBeInTheDocument();
+    expect(within(pairingDialog).getByText(/3. 点击「加载未打包的扩展程序」，选择该文件夹/)).toBeInTheDocument();
+    expect(within(pairingDialog).queryByText('pair-secret-123')).not.toBeInTheDocument();
+    expect(within(pairingDialog).queryByText('本地端口')).not.toBeInTheDocument();
+    expect(within(pairingDialog).queryByText('配对密钥')).not.toBeInTheDocument();
+    await user.click(within(pairingDialog).getByRole('button', { name: '在访达中打开扩展目录' }));
+    expect(mockApi.revealBrowserExtension).toHaveBeenCalledWith();
+    await user.click(within(pairingDialog).getByRole('button', { name: '取消授权 Edge' }));
+    await waitFor(() => expect(mockApi.revokeBrowserPairing).toHaveBeenCalledWith({ browserId: 'edge-work' }));
     await user.click(within(pairingDialog).getByRole('button', { name: '完成' }));
 
     await user.click(screen.getByRole('button', { name: '收起侧边栏' }));
@@ -238,7 +251,7 @@ describe('BrowserTreeRail and TaskHistory', () => {
 
   it('updates pairing dialog status from waiting to connected on refresh and avoids cross-tab screenshot leakage', async () => {
     const user = userEvent.setup();
-    const unpairedTree: BrowserTreeSnapshot = { running: true, port: 37219, error: null, browsers: [] };
+    const unpairedTree: BrowserTreeSnapshot = { running: true, port: 37219, error: null, browsers: [], pendingPairings: [] };
     mockApi.getBrowserTree.mockResolvedValue(unpairedTree);
 
     const { client } = renderApp();
@@ -251,7 +264,7 @@ describe('BrowserTreeRail and TaskHistory', () => {
 
     mockApi.getBrowserTree.mockResolvedValue(structuredClone(sampleBrowserTree));
     await user.click(within(pairingDialog).getByRole('button', { name: '刷新连接状态' }));
-    await waitFor(() => expect(within(pairingDialog).getByText('已连接 2 个浏览器（Chrome、Edge，共 3 个标签页）。如需接入更多浏览器，可使用下方信息完成配对。')).toBeInTheDocument());
+    await waitFor(() => expect(within(pairingDialog).getByText('已连接 2 个浏览器（Chrome、Edge，共 3 个标签页）。')).toBeInTheDocument());
     expect(within(pairingDialog).queryByText(/尚未连接浏览器/)).not.toBeInTheDocument();
     await user.click(within(pairingDialog).getByRole('button', { name: '完成' }));
 
@@ -294,17 +307,48 @@ describe('BrowserTreeRail and TaskHistory', () => {
     expect(screen.getByText('实时画面尚未接入')).toBeInTheDocument();
   });
 
+  it('shows pending approval cards in the rail and dialog and responds without exposing secrets', async () => {
+    const user = userEvent.setup();
+    const requestArc = { requestId: crypto.randomUUID(), browserId: 'arc-new', browserName: 'Arc', verificationCode: '0042', createdAt: 1, expiresAt: 60001 };
+    const requestBrave = { requestId: crypto.randomUUID(), browserId: 'brave-new', browserName: 'Brave', verificationCode: '7321', createdAt: 2, expiresAt: 60002 };
+    const currentTree: BrowserTreeSnapshot = { ...structuredClone(sampleBrowserTree), pendingPairings: [requestArc, requestBrave] };
+    mockApi.getBrowserTree.mockImplementation(async () => structuredClone(currentTree));
+    mockApi.respondBrowserPairing.mockImplementation(async ({ requestId, approved }) => {
+      const request = approved ? requestArc : requestBrave;
+      expect(requestId).toBe(request.requestId);
+      currentTree.pendingPairings = currentTree.pendingPairings.filter(item => item.requestId !== requestId);
+    });
+    renderApp();
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+
+    const rail = screen.getByRole('complementary', { name: '浏览器与工作区导航' });
+    expect(within(rail).getByText('Arc 请求连接 GoalLead')).toBeInTheDocument();
+    expect(within(rail).getByText('0042')).toBeInTheDocument();
+    await user.click(within(rail).getByRole('button', { name: '允许 Arc 连接' }));
+    await waitFor(() => expect(mockApi.respondBrowserPairing).toHaveBeenCalledWith({ requestId: requestArc.requestId, approved: true }));
+    await waitFor(() => expect(within(rail).queryByText('Arc 请求连接 GoalLead')).not.toBeInTheDocument());
+
+    await user.click(within(rail).getByRole('button', { name: '连接浏览器' }));
+    const dialog = await screen.findByRole('dialog', { name: '连接日常浏览器' });
+    expect(within(dialog).getByText('Brave 请求连接 GoalLead')).toBeInTheDocument();
+    expect(within(dialog).getByText('7321')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '拒绝 Brave 连接' }));
+    await waitFor(() => expect(mockApi.respondBrowserPairing).toHaveBeenCalledWith({ requestId: requestBrave.requestId, approved: false }));
+    await waitFor(() => expect(within(dialog).queryByText('Brave 请求连接 GoalLead')).not.toBeInTheDocument());
+  });
+
   it('shows inline pairing guidance when browser bridge is stopped or unpaired', async () => {
-    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: '端口被占用', browsers: [] });
+    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: '端口被占用', browsers: [], pendingPairings: [] });
     const { client } = renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
 
     const guide = screen.getByRole('region', { name: '浏览器连接引导' });
     expect(guide).toHaveTextContent('浏览器桥接未运行');
-    expect(guide).toHaveTextContent('pair-secret-123');
-    expect(guide).toHaveTextContent('/Users/dev/CodeLead/extensions/chromium');
+    expect(guide).toHaveTextContent('查看安装引导');
+    expect(guide).not.toHaveTextContent('pair-secret-123');
+    expect(guide).not.toHaveTextContent('/Users/dev/CodeLead/extensions/chromium');
 
-    mockApi.getBrowserTree.mockResolvedValue({ running: true, port: 37219, error: null, browsers: [] });
+    mockApi.getBrowserTree.mockResolvedValue({ running: true, port: 37219, error: null, browsers: [], pendingPairings: [] });
     await client.invalidateQueries({ queryKey: ['browser-tree'] });
     await waitFor(() => expect(screen.getByRole('region', { name: '浏览器连接引导' })).toHaveTextContent('等待连接浏览器'));
   });

@@ -58,9 +58,21 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${new URL(worker.url()).host}/popup.html`);
     await popup.waitForFunction(() => document.querySelector('#status-label')?.textContent !== '检查中…');
-    await popup.locator('#token-input').fill(bridge.getBridgeInfo().pairingToken);
+    assert.equal(await popup.locator('#token-input').count(), 0);
+    assert.equal(await popup.locator('#port-input').isVisible(), false, '端口默认收进高级选项');
+    await popup.locator('#advanced-options summary').click();
     await popup.locator('#port-input').fill(String(port));
-    await popup.locator('#save-btn').click();
+    await popup.locator('#save-port-btn').click();
+    await popup.waitForFunction(() => document.querySelector('#status-dot')?.getAttribute('data-status') === 'pending_approval');
+    let pendingRequestId = '';
+    for (let attempt = 0; attempt < 200 && !pendingRequestId; attempt++) {
+      pendingRequestId = bridge.getTree().pendingPairings[0]?.requestId ?? '';
+      if (!pendingRequestId) await new Promise(resolveWait => setTimeout(resolveWait, 25));
+    }
+    const pending = bridge.getTree().pendingPairings[0];
+    assert.ok(pending);
+    assert.equal(await popup.locator('#verification-code').textContent(), pending.verificationCode);
+    await bridge.respondPairing(pending.requestId, true);
     await popup.waitForFunction(() => document.querySelector('#status-dot')?.getAttribute('data-status') === 'connected');
     const page = await context.newPage();
     await page.setViewportSize({ width: 1920, height: 1080 });

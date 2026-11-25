@@ -4,7 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium, type CDPSession, type Page } from 'playwright-core';
-import { peerActionSchema } from '../src/agent-contract.ts';
+import { peerActionSchema, peerResultSchema } from '../src/agent-contract.ts';
+import { createBrowserTools } from '../src/pi-browser.ts';
 import { Store } from '../src/store.ts';
 import { UserError } from '../src/domain.ts';
 import { Workbench } from '../src/workbench.ts';
@@ -25,6 +26,45 @@ test('浏览器 peer 只接受固定动作和无凭据的 HTTP(S) 地址', () =>
     { name: 'wait_for', browserId: 'browser', tabId: 1, ms: 1, text: 'x' },
     { name: 'execute', script: 'alert(1)' },
   ]) assert.equal(parse(action).success, false, JSON.stringify(action));
+});
+
+test('list_tabs 只向模型返回已授权浏览器和标签，审批信息留在桌面树', async () => {
+  const bridge = new BrowserBridgeServer({ directory: tmpdir(), extensionPath: '/fixture', port: 0 });
+  const pending = {
+    requestId: crypto.randomUUID(), browserId: 'pending-chrome', browserName: 'Pending Chrome',
+    verificationCode: '0427', createdAt: 1, expiresAt: 60001,
+  };
+  const tree = {
+    running: true, port: 37219, error: null,
+    browsers: [{ browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1, tabs: [{
+      tabId: 7, windowId: 1, title: 'Fixture', url: 'https://example.com/',
+      active: true, pinned: false, debuggerAttached: false,
+    }] }],
+    pendingPairings: [pending],
+  };
+  bridge.getTree = () => tree;
+  const peer = new BrowserPeerSession(bridge, tmpdir());
+  try {
+    const tools = createBrowserTools(async action => {
+      assert.equal(action.kind, 'browser');
+      return peerResultSchema.parse({ kind: 'browser', ok: true, data: await peer.execute(action.action) });
+    });
+    const output = await tools.find(tool => tool.name === 'list_tabs')!
+      .execute('call', {}, undefined, undefined, undefined as never);
+    const text = output.content.map(block => block.type === 'text' ? block.text : '').join('');
+    assert.deepEqual(JSON.parse(text), { kind: 'browser', ok: true, data: { tree: {
+      running: tree.running, port: tree.port, error: tree.error, browsers: tree.browsers,
+    } } });
+    for (const field of ['pendingPairings', 'requestId', 'verificationCode', 'createdAt', 'expiresAt']) {
+      assert.equal(text.includes(`"${field}"`), false, `模型输出不得包含 ${field}`);
+    }
+    assert.match(text, /chrome-1/);
+    assert.match(text, /https:\/\/example\.com\//);
+    assert.deepEqual(bridge.getTree().pendingPairings, [pending], '桌面审批视图仍需完整请求');
+  } finally {
+    await peer.close();
+    await bridge.close();
+  }
 });
 
 test('异步浏览器动作未结束时拒绝并发动作', async () => {
@@ -168,7 +208,6 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
   const root = await mkdtemp(join(tmpdir(), 'codelead-browser-peer-recover-'));
   const bridge = new BrowserBridgeServer({ directory: root, extensionPath: '/fixture', port: 0 });
   const port = await bridge.start();
-  const { pairingToken } = bridge.getBridgeInfo();
   const browser = await chromium.launch({ headless: true });
   const page1 = await browser.newPage();
   const page2 = await browser.newPage();
@@ -198,9 +237,16 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
       socket.addEventListener('error', rejectOpen, { once: true });
     });
     const send = (payload: unknown) => socket.send(JSON.stringify(payload));
+    let approved!: (token: string) => void;
+    const pairingApproved = new Promise<string>(resolve => { approved = resolve; });
     const welcomed = new Promise<void>(resolveWelcome => {
       socket.addEventListener('message', async event => {
-        const cmd = JSON.parse(String(event.data)) as { type: string; id?: string; tabId?: number; method?: string; params?: unknown; sessionId?: string };
+        const cmd = JSON.parse(String(event.data)) as { type: string; id?: string; tabId?: number; method?: string; params?: unknown; sessionId?: string; requestId?: string; pairingToken?: string };
+        if (cmd.type === 'pair_pending') {
+          await bridge.respondPairing(cmd.requestId!, true);
+          return;
+        }
+        if (cmd.type === 'pair_approved') { approved(cmd.pairingToken!); resolveWelcome(); return; }
         if (cmd.type === 'welcome') { resolveWelcome(); return; }
         if (!cmd.id) return;
         try {
@@ -253,7 +299,8 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
         }
       });
     });
-    send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken });
+    send({ type: 'pair_request', browserId: 'chrome-1', browserName: 'Chrome' });
+    await pairingApproved;
     await welcomed;
     send({
       type: 'tabs_snapshot',

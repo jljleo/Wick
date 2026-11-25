@@ -27,19 +27,37 @@ export interface BrowserInstance {
   tabs: BrowserTab[];
 }
 
+export const pendingBrowserPairingSchema = z.object({
+  requestId: z.uuid(),
+  browserId: browserIdSchema,
+  browserName: z.string().trim().min(1).max(60),
+  verificationCode: z.string().regex(/^\d{4}$/),
+  createdAt: z.number().int().nonnegative(),
+  expiresAt: z.number().int().nonnegative(),
+}).strict();
+export type PendingBrowserPairing = z.infer<typeof pendingBrowserPairingSchema>;
+
+export interface PairedBrowserSummary {
+  browserId: string;
+  browserName: string;
+  approvedAt: number;
+  connected: boolean;
+}
+
 export interface BrowserTreeSnapshot {
   running: boolean;
   port: number | null;
   error: string | null;
   browsers: BrowserInstance[];
+  pendingPairings: PendingBrowserPairing[];
 }
 
 export interface BrowserBridgeInfo {
   running: boolean;
   port: number | null;
   error: string | null;
-  pairingToken: string;
   extensionPath: string;
+  pairedBrowsers: PairedBrowserSummary[];
 }
 
 export const focusBrowserTabInputSchema = z.object({
@@ -54,12 +72,28 @@ export const openBrowserTabInputSchema = z.object({
 }).strict();
 export type OpenBrowserTabInput = z.infer<typeof openBrowserTabInputSchema>;
 
+export const respondBrowserPairingInputSchema = z.object({
+  requestId: z.uuid(),
+  approved: z.boolean(),
+}).strict();
+export type RespondBrowserPairingInput = z.infer<typeof respondBrowserPairingInputSchema>;
+
+export const revokeBrowserPairingInputSchema = z.object({
+  browserId: browserIdSchema,
+}).strict();
+export type RevokeBrowserPairingInput = z.infer<typeof revokeBrowserPairingInputSchema>;
+
 export const extensionMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('hello'),
     browserId: browserIdSchema,
     browserName: z.string().trim().min(1).max(60),
     pairingToken: z.string().min(1).max(128),
+  }).strict(),
+  z.object({
+    type: z.literal('pair_request'),
+    browserId: browserIdSchema,
+    browserName: z.string().trim().min(1).max(60),
   }).strict(),
   z.object({
     type: z.literal('tabs_snapshot'),
@@ -97,6 +131,9 @@ export type ExtensionMessage = z.infer<typeof extensionMessageSchema>;
 
 export type HostCommand =
   | { type: 'welcome'; browserId: string }
+  | { type: 'pair_pending'; requestId: string; verificationCode: string; expiresAt: number }
+  | { type: 'pair_approved'; browserId: string; pairingToken: string }
+  | { type: 'pair_rejected'; reason: 'denied' | 'expired' | 'busy' }
   | { type: 'focus_tab'; id: string; tabId: number }
   | { type: 'open_tab'; id: string; url: string }
   | { type: 'debugger_attach'; id: string; tabId: number }

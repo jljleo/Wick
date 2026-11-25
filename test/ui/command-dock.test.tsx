@@ -30,6 +30,7 @@ const sampleBrowserTree: BrowserTreeSnapshot = {
   running: true,
   port: 37219,
   error: null,
+  pendingPairings: [],
   browsers: [{
     browserId: 'chrome-main',
     browserName: 'Chrome',
@@ -119,7 +120,6 @@ describe('CommandDock unified bottom command bar', () => {
       running: true,
       port: 37219,
       error: null,
-      pairingToken: 'pair-token-1',
       extensionPath: '/ext/chromium',
     });
     mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
@@ -437,6 +437,7 @@ describe('CommandDock unified bottom command bar', () => {
       running: true,
       port: 37219,
       error: null,
+      pendingPairings: [],
       browsers: [{
         browserId: 'chrome-main',
         browserName: 'Chrome',

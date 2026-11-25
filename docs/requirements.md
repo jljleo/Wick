@@ -209,3 +209,105 @@ BrowserDriver(Page) ──CDPSession Page.startScreencast / 延迟 ack(≤ 8 fps
 4. **单一输入入口与顶栏拆除**：删除 `AppTopbar`、`NewTaskDialog` 与 `AgentEvidencePreview`；按任务选模型/思考等级、`confirmExecution` 与 `create-uncertain` 收进底部唯一 `CommandDock`。
 5. **左侧栏底栏、点击语义、CSP 与断点**：`BrowserTreeRail` 底栏紧凑保留「连接浏览器 / 用量 / 设置」；单击标签仅设目标芯片与预览，不抢前台浏览器焦点，迷你地址栏「在浏览器打开」才调用 `focusBrowserTab`；远程 `http(s):` `favIconUrl` 一律降级为域名/首字色块徽标，仅 `data:image/` 走 `<img>`；抽屉断点统一为 `<= 830px`（与 `main.ts` 红绿灯阈值一致）。
 6. **纠偏编排、记录/失败恢复与范围边界**：运行中 `CommandDock` 可随时编辑草稿，提交按钮为「暂停并纠偏」（顺序执行 `pauseTask` 确认停稳后再 `interveneTask`，暂停失败保留草稿不盲发）；`ModelFailureRecovery`、`browserOutcomeUncertain` 核对门禁、完整工作记录与静态 PNG 截图查看收进 `ResultCard` / 状态胶囊展开面板；模块 3 不做动态指标格与页面提取虚线框，追问芯片仅做确定性本地快捷动作。
+
+---
+
+### 补充规格（模块 3）：应用内一键授权浏览器连接（替代手工复制配对码）
+
+#### Objective
+- 替换当前暴露底层 `37219` 端口与长串 `pairingToken` 手工复制粘贴的调试式配对流程，为日常 Chromium 浏览器（Chrome / Edge / Arc / Brave）提供正式、低摩擦的**应用内一键「允许 / 拒绝」授权连接**体验。
+- 安装扩展后无需输入或粘贴任何密钥：扩展自动向本地 GoalLead 发起连接请求，GoalLead 桌面端弹出带 4 位可视化核对码的授权卡片，用户点一下「允许」即签发该浏览器专属持久凭证，后续永久静默自动重连。
+- 在桌面端「连接浏览器」弹窗提供正式的 3 步安装引导（含「在访达中打开扩展目录」直达按钮，替代手工复制 `.app/Contents/Resources/...` 路径）以及已授权浏览器列表与「取消授权」管理。
+- 严格遵循「替换即删旧」：彻底移除主界面暴露的端口/密钥复制行与扩展弹窗的配对码输入框，未来上架 Chrome Web Store 后可直接无缝沿用本授权流（或平滑升级为 Native Messaging）。
+- **本补充规格不做（Non-goals）**：Chrome Web Store 上架打包流程与 Native Messaging 传输层（后续独立发布阶段处理）；内置独立工作浏览器（路线 C）；变更 SQLite v8 或 `csp.mjs`；关闭用户浏览器或任何标签页。
+
+#### Tech Stack
+- 沿用现有纯 TypeScript 栈：Node `>=24.0.0`（`node:crypto`、`node:fs/promises`）、Electron `44.9.0`（`shell.showItemInFolder`）、Zod `4.6.7`、React `19` / TanStack Query、Chromium MV3 扩展；**零新增运行时依赖**。
+
+#### Boundary Contracts
+
+1. **WebSocket 协议扩展（[src/browser-bridge-contract.ts](../src/browser-bridge-contract.ts)）**：
+   - `LoopbackWsConnection` 透传握手阶段已通过白名单校验的 `origin?: string`（`LoopbackWsServer` 仍强制仅绑定 `127.0.0.1` 且非 `chrome-extension://` 的 `Origin` 返回 HTTP `403`）。
+   - 扩展 → 主进程（`extensionMessageSchema` 新增）：
+     - `{ type: 'pair_request', browserId, browserName }`（未持有凭证或被吊销后发起授权申请）。
+   - 主进程 → 扩展（`HostCommand` 新增）：
+     - `{ type: 'pair_pending', requestId, verificationCode, expiresAt }`（4 位随机数字核对码，默认有效期 60 秒）；
+     - `{ type: 'pair_approved', browserId, pairingToken }`（用户点击「允许」后下发该浏览器专属 24 字节随机凭证，下发后连接直接转入已认证态）；
+     - `{ type: 'pair_rejected', reason: 'denied' | 'expired' | 'busy' }`（拒绝/超时/限流通知，随后以专用关闭码关闭：`4003` 拒绝、`4004` 超时、`4008` 限流）。
+   - 已配对重连继续走 `{ type: 'hello', browserId, browserName, pairingToken }`：主进程使用 `timingSafeEqual` 校验该 `browserId` 对应的持久化凭证，且当连接携带 `Origin` 时强制校验与授权时记录的 `extensionOrigin` 一致；认证失败关闭码仍为 `4001`。
+
+2. **每浏览器独立凭证持久化（`data/bridge.json`，权限 `0o600`）**：
+   - 升级结构为 `{ version: 2, browsers: Record<browserId, { browserName, token, extensionOrigin?, approvedAt }> }`，原子写入（临时文件 `0o600` + 替换）。
+   - 若读取到旧版 `{ pairingToken }` 文件，启动时兼容迁移为空 `browsers: {}`（不报错、不破坏其他数据目录文件），不再向 Renderer 暴露任何 `pairingToken`。
+
+3. **防刷屏与防冒充保护（[src/browser-bridge.ts](../src/browser-bridge.ts)）**：
+   - 未认证连接须在 `authTimeoutMs`（5 秒）内发出 `hello` 或 `pair_request`；进入待审批态后受 `pairTimeoutMs`（默认 60 秒）独立超时控制。
+   - 同一 `browserId` 同时仅允许 1 条待审批请求（重复申请以 `4000` 替换旧等待连接）；全局待审批队列上限 5 条（超限返回 `pair_rejected(busy)` + `4008`）；被明确拒绝的 `browserId` 进入短冷却期（5 秒），避免恶意扩展死循环刷弹窗。
+
+4. **白名单 Renderer IPC（严禁暴露 `pairingToken` 与原始 CDP，且通道名不含 `cdp`/`debugger`/`close`/`remove`）**：
+   - `BrowserTreeSnapshot` 新增只读 `pendingPairings: PendingBrowserPairing[]`（`{ requestId, browserId, browserName, verificationCode, createdAt, expiresAt }`），使桌面端无需打开弹窗即可实时弹出授权卡片。
+   - `BrowserBridgeInfo` **删除 `pairingToken` 字段**，改为 `{ running, port, error, extensionPath, pairedBrowsers: PairedBrowserSummary[] }`（`{ browserId, browserName, approvedAt, connected }`）。
+   - 新增 3 个白名单 invoke 通道（全部 Zod `.strict()` 校验）：
+     - `respondBrowserPairing`（`browser:respond-pairing`）：输入 `{ requestId: uuid, approved: boolean }`，执行允许/拒绝。
+     - `revokeBrowserPairing`（`browser:revoke-pairing`）：输入 `{ browserId }`，删除该浏览器持久凭证、仅 `detach` 已附加调试会话并断开其 WS（绝不关闭浏览器或标签页）。
+     - `revealBrowserExtension`（`browser:reveal-extension`）：无参数，主进程直接调用 `shell.showItemInFolder(extensionPath)` 打开扩展目录（不接收 Renderer 传入路径）。
+
+5. **交互形态**：
+   - **桌面端（[BrowserTreeRail.tsx](../src/renderer/features/live/BrowserTreeRail.tsx)）**：
+     - 存在 `pendingPairings` 时，在左侧栏顶部与「连接浏览器」弹窗内均展示待授权卡片：**「`<browserName>` 请求连接 GoalLead」+ 4 位核对码 + 「允许」/「拒绝」**；
+     - 「连接浏览器」弹窗改为正式 3 步引导（① 点「在访达中打开扩展目录」；② 在 Chrome/Edge 打开 `chrome://extensions` 并开启开发者模式；③ 点击「加载未打包的扩展程序」并选择该文件夹即可自动请求连接）+ 已授权浏览器列表（含在线状态与「取消授权」），彻底删除端口与配对密钥复制区域。
+   - **扩展端（[extensions/chromium/](../extensions/chromium/manifest.json)）**：
+     - 删除 `#token-input` 配对码输入框；状态清晰区分 `unpaired` / `pending_approval`（显示 4 位核对码与“请在 GoalLead 桌面端点击允许”）/ `connected` / `rejected` / `expired` / `revoked`；
+     - 首次安装（`onInstalled`）自动发起一次 `pair_request`；收到拒绝（`4003`）、超时（`4004`）或被取消授权（`4001`）后停止自动重连，等待用户点击弹窗「连接 GoalLead」/「重新申请」再触发；
+     - 端口配置收进折叠的 `<details>`「高级选项」（默认 `37219`），不干扰常规用户，同时保留自定义端口排障与自动化测试能力。
+
+#### Commands
+- 扩展语法检查：`node --check extensions/chromium/*.js`
+- 类型检查：`npm run check`
+- 构建：`npm run build`
+- 定向单测/集成：`node --test --test-concurrency=1 test/browser-bridge.test.ts test/cdp-relay.test.ts test/browser-driver.test.ts test/electron-ipc-channels.test.ts test/electron-ipc.test.ts`
+- UI 单测：`npm run test:ui`
+- 五档 Electron 运行态验证：`npm run test:ui:runtime:full`
+- 全量回归：`npm run check && npm run build && npm test && git diff --check`
+
+#### Project Structure（预计改动范围）
+- 桥接与协议：`src/browser-bridge-contract.ts`、`src/loopback-ws.ts`、`src/browser-bridge.ts`
+- Electron IPC 边界：`src/electron/{contract.ts,ipc-channels.ts,preload.ts,ipc-actions.ts,main.ts}`
+- MV3 扩展：`extensions/chromium/{background.js,popup.html,popup.js}`
+- 桌面端 UI：`src/renderer/features/live/BrowserTreeRail.tsx`、`src/renderer/styles/visual-workspace.css`
+- 测试同步：`test/{browser-bridge.test.ts,cdp-relay.test.ts,browser-driver.test.ts,electron-ipc-channels.test.ts,electron-ipc.test.ts,ui/mock-api.ts,ui/browser-tree-rail.test.tsx,fixtures/react-workspace-ui.mjs}`、`scripts/package-smoke.mjs`
+
+#### Code Style
+沿用仓库 Zod `.strict()` + `UserError` + 无 `any` 约定：
+```ts
+export const respondBrowserPairingInputSchema = z.object({
+  requestId: z.uuid(),
+  approved: z.boolean(),
+}).strict();
+
+export const revokeBrowserPairingInputSchema = z.object({
+  browserId: browserIdSchema,
+}).strict();
+```
+
+#### Testing Strategy
+- **桥接与安全边界（`test/browser-bridge.test.ts`）**：真实 `127.0.0.1:0` 回环测试覆盖 `pair_request → pair_pending(4 位核对码) → approve → pair_approved → tabs_snapshot`、重启后凭独立 token 自动重连、跨 `extensionOrigin` 盗用 token 被拒、`reject(4003)` / `expire(4004)` 冷却与不自动循环重连、待审批队列上限（`4008`）、`revokeBrowserPairing` 仅 detach 不断用户标签、以及旧版 `bridge.json` 平滑迁移；同步扩展静态安全校验。
+- **真实 Chromium 扩展端到端（`test/cdp-relay.test.ts`、`test/browser-driver.test.ts`）**：改用真实扩展点击连接 → 触发 `pair_request` → 主进程审批通过后自动连上（全程不填配对码），确保 CDP 中转与原子动作全绿。
+- **IPC 与权限审计（`test/electron-ipc-channels.test.ts`、`test/electron-ipc.test.ts`）**：断言新通道不含禁用词、`getBrowserBridgeInfo` 不返回任何 token、`revealBrowserExtension` 仅打开宿主 `extensionPath` 而不接受外部路径。
+- **Renderer 与五档尺寸（`test/ui/browser-tree-rail.test.tsx`、`test/react-workspace-ui.test.js`）**：覆盖待审批卡片展示与允许/拒绝交互、正式 3 步安装引导、已授权浏览器取消授权，以及五档窗口零溢出与零 CSP 报错。
+
+#### Boundaries
+- **Always**：主进程边界用 Zod `.strict()` 校验所有 WS 帧与 IPC 输入；每步实现控制在 `≤ 3–5` 文件（同步 IPC/测试胶水预先说明）；按步验收并更新 `tasks/todo.md`。
+- **Ask first**：新增运行时依赖；修改 `csp.mjs`；变更 SQLite v8；新增 8 份核心文档外的 `.md` 文件。
+- **Never**：向 Renderer 暴露任何 `pairingToken` 或原始 CDP；允许 `revealBrowserExtension` 接受 Renderer 指定路径；在拒绝、取消授权、断连或退出时关闭用户浏览器或任何标签页；在 `extensions/chromium/` 下写入明文开发配对文件。
+
+#### Success Criteria
+1. 全新加载扩展到 Chrome/Edge 后，用户无需复制端口或配对码：桌面端 2 秒内自动出现带 4 位核对码的「`<浏览器>` 请求连接 GoalLead」卡片，点「允许」后立即同步标签树。
+2. 退出并重启 GoalLead 或浏览器后，已授权浏览器凭独立持久凭证自动静默重连，无需再次审批。
+3. 点击「拒绝」或审批 60 秒超时后，扩展停止自动重试并展示清晰状态与「重新申请连接」入口，不会重复弹窗骚扰。
+4. 在「连接浏览器」弹窗中可一键在访达打开扩展目录、查看已授权浏览器列表并执行「取消授权」（仅 detach 调试会话、100% 保留用户标签页）；主界面与扩展弹窗均不再出现端口/配对码粘贴流程。
+5. `getBrowserBridgeInfo()` 不再包含 `pairingToken`，跨扩展 `Origin` 复用 token 被拒绝；`node --check extensions/chromium/*.js && npm run check && npm run build && npm test && git diff --check` 全部退出 `0`。
+
+#### 已确认决议（2026-11-25）
+1. **旧版已配对浏览器迁移**：`data/bridge.json` 从单全局 `pairingToken` 升级为每浏览器独立凭证后，原先手工配对过的浏览器重连时自动触发一次新的应用内「允许」确认（点一下完成升级），不保留旧手工配对码兼容。
+2. **自定义端口折叠入口**：扩展弹窗默认完全隐藏端口字段，仅在折叠的「高级选项」中保留端口输入框（默认 `37219`）供非默认 `GOALLEAD_BRIDGE_PORT` 排障与测试使用。

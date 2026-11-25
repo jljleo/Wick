@@ -245,6 +245,7 @@ window.fixture = {
     running:true,
     port:37219,
     error:null,
+    pendingPairings:[],
     browsers:[{
       browserId:'chrome-main',
       browserName:'Chrome',
@@ -259,8 +260,8 @@ window.fixture = {
     running:true,
     port:37219,
     error:null,
-    pairingToken:'pair-token-ui-test',
     extensionPath:'/Applications/CodeLead/extensions/chromium',
+    pairedBrowsers:[{browserId:'chrome-main',browserName:'Chrome',approvedAt:1,connected:true}],
   },
   emitLiveView:event=>{
     if(event.kind==='frame'){
@@ -443,6 +444,28 @@ window.goallead={
   openProviderAuth:async()=>{},
   getBrowserTree:async()=>clone(fixture.browserTree),
   getBrowserBridgeInfo:async()=>clone(fixture.bridgeInfo),
+  respondBrowserPairing:async input=>{
+    fixture.calls.push({method:'respond-pairing',input});
+    const request=fixture.browserTree.pendingPairings.find(item=>item.requestId===input.requestId);
+    fixture.browserTree.pendingPairings=fixture.browserTree.pendingPairings.filter(item=>item.requestId!==input.requestId);
+    if(input.approved && request){
+      if(!fixture.browserTree.browsers.some(item=>item.browserId===request.browserId)){
+        fixture.browserTree.browsers.push({browserId:request.browserId,browserName:request.browserName,connectedAt:Date.now(),tabs:[]});
+      }
+      if(!fixture.bridgeInfo.pairedBrowsers.some(item=>item.browserId===request.browserId)){
+        fixture.bridgeInfo.pairedBrowsers.push({browserId:request.browserId,browserName:request.browserName,approvedAt:Date.now(),connected:true});
+      }
+    }
+  },
+  revokeBrowserPairing:async input=>{
+    fixture.calls.push({method:'revoke-pairing',input});
+    fixture.browserTree.pendingPairings=fixture.browserTree.pendingPairings.filter(item=>item.browserId!==input.browserId);
+    fixture.browserTree.browsers=fixture.browserTree.browsers.filter(item=>item.browserId!==input.browserId);
+    fixture.bridgeInfo.pairedBrowsers=fixture.bridgeInfo.pairedBrowsers.filter(item=>item.browserId!==input.browserId);
+  },
+  revealBrowserExtension:async()=>{
+    fixture.calls.push({method:'reveal-extension'});
+  },
   focusBrowserTab:async input=>{
     fixture.calls.push({method:'focus-tab',input});
   },
@@ -1582,12 +1605,39 @@ document.head.append(cspProbeStyle);`);
         await wait("document.querySelector('.command-dock__chip-label')?.textContent.includes('docs.example.com')");
 
         await openBrowserRail();
+        await run(`(()=>{
+          fixture.browserTree.pendingPairings=[{requestId:crypto.randomUUID(),browserId:'arc-new',browserName:'Arc',verificationCode:'0042',createdAt:1,expiresAt:60001}];
+          window.dispatchEvent(new Event('focus'));
+        })()`);
+        await wait("document.querySelector('.browser-rail').textContent.includes('Arc 请求连接 GoalLead')");
         await pointerClick('.browser-rail__foot-connect');
         await wait("!!document.querySelector('#browser-pairing-dialog')");
+        await wait("document.querySelector('#browser-pairing-dialog').textContent.includes('0042') && getComputedStyle(document.querySelector('#browser-pairing-dialog')).pointerEvents!=='none'");
+        const pendingLayout = await run(`(()=>{
+          const card=document.querySelector('#browser-pairing-dialog .browser-rail__pending-card');
+          const allow=document.querySelector('#browser-pairing-dialog button[aria-label="允许 Arc 连接"]');
+          const firstStep=document.querySelector('#browser-pairing-dialog .browser-rail__install-steps li');
+          const cardRect=card.getBoundingClientRect(),allowRect=allow.getBoundingClientRect(),stepRect=firstStep.getBoundingClientRect();
+          return {allowWidth:allowRect.width,cardBottom:cardRect.bottom,stepTop:stepRect.top};
+        })()`);
+        assert.ok(pendingLayout.allowWidth <= 160, `允许按钮应保持自然宽度: ${JSON.stringify(pendingLayout)}`);
+        assert.ok(pendingLayout.stepTop >= pendingLayout.cardBottom, `授权卡不得遮挡安装步骤: ${JSON.stringify(pendingLayout)}`);
+        await capture('browser-pairing-pending');
+        await pointerClick('#browser-pairing-dialog button[aria-label="允许 Arc 连接"]');
+        await wait("!!document.querySelector('#browser-pairing-dialog button[aria-label=\"取消授权 Arc\"]')");
+        await pointerClick('#reveal-browser-extension');
+        await pointerClick('#browser-pairing-dialog button[aria-label="取消授权 Arc"]');
+        await wait("!document.querySelector('#browser-pairing-dialog button[aria-label=\"取消授权 Arc\"]')");
         const pairingText = await run("document.querySelector('#browser-pairing-dialog').textContent");
         assert.match(pairingText, /已连接 1 个浏览器/);
-        assert.match(pairingText, /37219/);
-        assert.match(pairingText, /pair-token-ui-test/);
+        assert.match(pairingText, /1\. 在访达中打开扩展目录/);
+        assert.match(pairingText, /2\. 在 Chrome \/ Edge 打开/);
+        assert.match(pairingText, /3\. 点击「加载未打包的扩展程序」，选择该文件夹/);
+        assert.ok(!pairingText.includes('37219'));
+        assert.ok(!pairingText.includes('pair-token-ui-test'));
+        assert.equal(await run("fixture.calls.some(call=>call.method==='respond-pairing' && call.input.approved)"), true);
+        assert.equal(await run("fixture.calls.some(call=>call.method==='reveal-extension')"), true);
+        assert.equal(await run("fixture.calls.some(call=>call.method==='revoke-pairing' && call.input.browserId==='arc-new')"), true);
         await capture('browser-pairing-and-tabs');
         await press('Escape');
         await wait("!document.querySelector('#browser-pairing-dialog')");
@@ -1605,6 +1655,7 @@ document.head.append(cspProbeStyle);`);
         await closeBrowserRail();
       }, { capture: false });
 
+      await wait("!document.querySelector('#toast') || document.querySelector('#toast').hidden");
       await openBrowserRail();
       await pointerClick('.browser-rail [data-page="usage"]');
       await wait("document.querySelector('#usage-content')?.textContent.includes('135')");

@@ -35,6 +35,7 @@ export function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
 }
 
 export interface LoopbackWsConnection {
+  readonly origin?: string;
   sendText(text: string): void;
   close(code?: number, reason?: string): void;
   onMessage(handler: (text: string) => void): void;
@@ -198,10 +199,10 @@ export class LoopbackWsServer {
       `Sec-WebSocket-Accept: ${computeWsAcceptKey(key.trim())}`,
       '', '',
     ].join('\r\n'));
-    this.attachSocket(socket, head, onUpgradeError);
+    this.attachSocket(socket, head, onUpgradeError, req.headers.origin);
   }
 
-  private attachSocket(socket: net.Socket, head: Buffer, onUpgradeError: () => void) {
+  private attachSocket(socket: net.Socket, head: Buffer, onUpgradeError: () => void, origin?: string) {
     let chunks: Buffer[] = [];
     let bufferedBytes = 0;
     let fragmentChunks: Buffer[] = [];
@@ -378,6 +379,7 @@ export class LoopbackWsServer {
     };
 
     const conn: LoopbackWsConnection = {
+      ...(origin !== undefined ? { origin } : {}),
       sendText(text) {
         if (!closeSent && !socket.destroyed && socket.writable) {
           socket.write(encodeWsFrame(0x1, Buffer.from(text, 'utf8')));

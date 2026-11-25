@@ -118,6 +118,9 @@ async function registerHandlers() {
       logger?.warn('renderer.event', { event, errorName });
     },
   });
+  register('revealBrowserExtension', z.undefined().optional(), () => {
+    shell.showItemInFolder(browserBridge!.getBridgeInfo().extensionPath);
+  });
   register('toggleMaximize', z.undefined().optional(), () => {
     if (!window) throw new UserError('窗口尚未就绪。', 503);
     if (window.isMaximized()) {

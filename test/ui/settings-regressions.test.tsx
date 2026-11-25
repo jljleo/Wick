@@ -12,8 +12,7 @@ import { useShell } from '../../src/renderer/stores/shell.ts';
 import { agentState, workspace } from './data.ts';
 import { mockApi } from './mock-api.ts';
 
-function renderApp() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderApp(queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={queryClient}>
       <UiSettingsProvider>
@@ -64,12 +63,11 @@ describe('migrated provider and model settings', () => {
     mockApi.getWorkspace.mockResolvedValue(structuredClone(workspace));
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
     mockApi.getTask.mockResolvedValue({ task: structuredClone(workspace.tasks[0]!), messages: [], events: [], runs: [] });
-    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [] });
+    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [], pendingPairings: [] });
     mockApi.getBrowserBridgeInfo.mockResolvedValue({
       running: true,
       port: 37219,
       error: null,
-      pairingToken: 'pair-token-1',
       extensionPath: '/ext/chromium',
     });
     mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
@@ -361,5 +359,31 @@ describe('migrated provider and model settings', () => {
     await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
     await waitFor(() => expect(document.querySelector('#agent-model-select-value')).toHaveTextContent('无可用模型'));
     expect(document.querySelector('#agent-thinking-select-value')).not.toHaveTextContent('Off');
+  });
+
+  it('syncs refreshed provider state to the shared agent-state query cache immediately', async () => {
+    const refreshed = structuredClone(agentState);
+    refreshed.catalog.push({
+      id: 'openai',
+      name: 'OpenAI',
+      configured: true,
+      authTypes: ['api_key', 'oauth'],
+      models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna', thinkingLevels: ['low', 'medium'] }],
+    });
+    mockApi.refreshProviders.mockResolvedValueOnce(refreshed);
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+    renderApp(queryClient);
+    await screen.findAllByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
+    await user.click(document.querySelector<HTMLButtonElement>('[data-settings-page="providers"]')!);
+    await user.click(await screen.findByRole('button', { name: '刷新状态' }));
+    expect(await screen.findByText('OpenAI')).toBeInTheDocument();
+
+    expect(queryClient.getQueryData<AgentState>(['agent-state'])?.catalog.some(item => item.id === 'openai')).toBe(true);
+    await user.click(document.querySelector<HTMLButtonElement>('[data-settings-page="general"]')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#agent-model-trigger')!);
+    expect(await screen.findByRole('option', { name: 'OpenAI · GPT-6 Luna' })).toBeInTheDocument();
   });
 });

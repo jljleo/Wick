@@ -41,6 +41,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     windows: [] as MockWindow[],
     errors: [] as string[],
     opened: [] as string[],
+    revealed: [] as string[],
     hold: false,
     holding: false,
     authRunning: false,
@@ -56,6 +57,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
 
   class MockWindow extends EventEmitter {
     destroyed = false;
+    maximized = false;
     webContents = Object.assign(new EventEmitter(), {
       id: 1,
       mainFrame: { url: 'goallead://app/index.html' },
@@ -72,6 +74,9 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     async loadURL() {
       harness.ready = true;
     }
+    maximize() { this.maximized = true; }
+    unmaximize() { this.maximized = false; }
+    isMaximized() { return this.maximized; }
     isMinimized() {
       return false;
     }
@@ -107,6 +112,9 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     shell: {
       openExternal: async (url: string) => {
         harness.opened.push(url);
+      },
+      showItemInFolder: (path: string) => {
+        harness.revealed.push(path);
       },
     },
     utilityProcess: {
@@ -578,16 +586,24 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await value('tasks:exit', { taskId: task.id });
 
     const bridgeInfo = await value('browser:bridge-info') as {
-      running: boolean; port: number | null; error: string | null; pairingToken: string; extensionPath: string;
+      running: boolean; port: number | null; error: string | null; extensionPath: string; pairedBrowsers: unknown[];
     };
     assert.equal(bridgeInfo.running, true);
     assert.ok(typeof bridgeInfo.port === 'number' && bridgeInfo.port > 0);
     assert.equal(bridgeInfo.error, null);
-    assert.ok(bridgeInfo.pairingToken.length >= 16);
+    assert.equal('pairingToken' in bridgeInfo, false);
+    assert.deepEqual(bridgeInfo.pairedBrowsers, []);
     assert.equal(bridgeInfo.extensionPath, join(root, 'extensions', 'chromium'));
     assert.deepEqual(await value('browser:tree'), {
-      running: true, port: bridgeInfo.port, error: null, browsers: [],
+      running: true, port: bridgeInfo.port, error: null, browsers: [], pendingPairings: [],
     });
+    await rejected('browser:respond-pairing', { requestId: randomUUID(), approved: true, extra: true }, 'INVALID_INPUT');
+    await rejected('browser:respond-pairing', { requestId: randomUUID(), approved: true }, 'GOALLEAD_404');
+    await rejected('browser:revoke-pairing', { browserId: 'chrome-1', extra: true }, 'INVALID_INPUT');
+    await rejected('browser:reveal-extension', { path: '/tmp/renderer-controlled' }, 'INVALID_INPUT');
+    assert.deepEqual(harness.revealed, []);
+    await value('browser:reveal-extension');
+    assert.deepEqual(harness.revealed, [join(root, 'extensions', 'chromium')]);
 
     const bridgeCommands: Array<{ type: string; id?: string; tabId?: number; url?: string }> = [];
     const ws = new WebSocket(`ws://127.0.0.1:${bridgeInfo.port}/bridge`);
@@ -595,11 +611,14 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     bridgeClosePromise = new Promise<{ code: number }>(resolve => {
       ws.addEventListener('close', event => resolve({ code: event.code }), { once: true });
     });
-    const welcomePromise = new Promise<void>(resolve => {
+    const approvedPromise = new Promise<void>((resolve, reject) => {
       ws.addEventListener('message', event => {
-        const msg = JSON.parse(String(event.data)) as { type: string; id?: string; tabId?: number; url?: string };
+        const msg = JSON.parse(String(event.data)) as { type: string; id?: string; tabId?: number; url?: string; requestId?: string };
         bridgeCommands.push(msg);
-        if (msg.type === 'welcome') resolve();
+        if (msg.type === 'pair_pending') {
+          void value('browser:respond-pairing', { requestId: msg.requestId, approved: true }).catch(reject);
+        }
+        if (msg.type === 'pair_approved') resolve();
         if (msg.type === 'focus_tab' && msg.id) ws.send(JSON.stringify({ type: 'response', id: msg.id, ok: true }));
         if (msg.type === 'open_tab' && msg.id) ws.send(JSON.stringify({ type: 'response', id: msg.id, ok: true, result: { tabId: 42 } }));
       });
@@ -608,8 +627,32 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       ws.addEventListener('open', () => resolve(), { once: true });
       ws.addEventListener('error', () => reject(new Error('Bridge WS failed')), { once: true });
     });
-    ws.send(JSON.stringify({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken: bridgeInfo.pairingToken }));
-    await welcomePromise;
+    ws.send(JSON.stringify({ type: 'pair_request', browserId: 'chrome-1', browserName: 'Chrome' }));
+    await approvedPromise;
+
+    const revoked = new WebSocket(`ws://127.0.0.1:${bridgeInfo.port}/bridge`);
+    const revokedClose = new Promise<{ code: number }>((resolve, reject) => {
+      revoked.addEventListener('close', event => resolve({ code: event.code }), { once: true });
+      revoked.addEventListener('message', event => {
+        const msg = JSON.parse(String(event.data)) as { type: string; requestId?: string };
+        void (async () => {
+          if (msg.type === 'pair_pending') {
+            await value('browser:respond-pairing', { requestId: msg.requestId, approved: true });
+          } else if (msg.type === 'pair_approved') {
+            await value('browser:revoke-pairing', { browserId: 'revoke-me' });
+          }
+        })().catch(reject);
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      revoked.addEventListener('open', () => resolve(), { once: true });
+      revoked.addEventListener('error', () => reject(new Error('Revoke WS failed')), { once: true });
+    });
+    revoked.send(JSON.stringify({ type: 'pair_request', browserId: 'revoke-me', browserName: 'Edge' }));
+    assert.equal((await revokedClose).code, 4001);
+    const afterRevoke = await value('browser:bridge-info') as { pairedBrowsers: Array<{ browserId: string; browserName: string; approvedAt: number; connected: boolean }> };
+    assert.deepEqual(afterRevoke.pairedBrowsers, [{ browserId: 'chrome-1', browserName: 'Chrome', approvedAt: afterRevoke.pairedBrowsers[0]!.approvedAt, connected: true }]);
+
     ws.send(JSON.stringify({
       type: 'tabs_snapshot',
       tabs: [{ tabId: 7, windowId: 1, title: '百度', url: 'https://www.baidu.com/', active: true, pinned: false }],
@@ -801,6 +844,7 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
   };
   class MockWindow extends EventEmitter {
     destroyed = false;
+    maximized = false;
     webContents = Object.assign(new EventEmitter(), {
       id: 1,
       mainFrame: { url: 'goallead://app/index.html' },
@@ -810,6 +854,9 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     });
     constructor() { super(); harness.windows.push(this); }
     async loadURL() { harness.ready = true; }
+    maximize() { this.maximized = true; }
+    unmaximize() { this.maximized = false; }
+    isMaximized() { return this.maximized; }
     isMinimized() { return false; }
     restore() {}
     focus() {}
@@ -880,10 +927,10 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
 
     const infoResp = await handlers.get('browser:bridge-info')!(trusted, undefined);
     assert.equal(infoResp.ok, true);
-    const infoVal = infoResp.value as { running: boolean; port: number | null; error: string | null; pairingToken: string };
+    const infoVal = infoResp.value as { running: boolean; port: number | null; error: string | null };
     assert.equal(infoVal.running, false);
     assert.equal(infoVal.port, null);
-    assert.ok(infoVal.pairingToken.length >= 16);
+    assert.equal('pairingToken' in infoVal, false);
     assert.ok(infoVal.error?.includes(String(blockedPort)));
 
     const logs = (await readFile(join(profile, 'logs', 'main.log'), 'utf8'))

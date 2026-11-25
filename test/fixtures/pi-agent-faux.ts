@@ -68,6 +68,10 @@ export async function createPiRuntime(directory: string) {
       if (toolResult.isError) throw new Error(`${toolResult.toolName} 返回错误：${result}`);
       if (toolResult.toolName === 'list_tabs') {
         const parsed = JSON.parse(result) as { ok: boolean; data?: { tree?: { browsers?: Array<{ browserId: string }> } } };
+        for (const field of ['pendingPairings', 'requestId', 'verificationCode', 'createdAt', 'expiresAt']) {
+          if (result.includes(`"${field}":`)) throw new Error(`list_tabs 向模型泄露审批字段：${field}`);
+        }
+        await writeFile(join(directory, 'list-tabs-model-result.json'), result, { mode: 0o600 });
         const browserId = parsed.data?.tree?.browsers?.[0]?.browserId;
         if (!parsed.ok || !browserId) throw new Error(`未找到已连接的浏览器：${result}`);
         const lastUser = context.messages.findLast(message => message.role === 'user');

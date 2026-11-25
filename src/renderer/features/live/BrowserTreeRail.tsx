@@ -3,7 +3,6 @@ import {
   ChartNoAxesColumnIncreasing,
   ChevronDown,
   ChevronRight,
-  Copy,
   Globe2,
   Layers3,
   PanelLeftClose,
@@ -14,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../../browser-bridge-contract.ts';
+import type { BrowserBridgeInfo, BrowserTreeSnapshot, PendingBrowserPairing } from '../../../browser-bridge-contract.ts';
 import { Button } from '../../components/ui/button.tsx';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../components/ui/dialog.tsx';
 import { useMediaQuery } from '../../hooks/use-media-query.ts';
@@ -26,6 +25,7 @@ const EMPTY_TREE: BrowserTreeSnapshot = {
   port: null,
   error: null,
   browsers: [],
+  pendingPairings: [],
 };
 
 const TONE_COUNT = 5;
@@ -79,18 +79,76 @@ export function normalizeOpenTabUrl(raw: string): string | null {
   }
 }
 
+function PendingPairingList({
+  items,
+  busyRequestId,
+  onRespond,
+}: {
+  items: PendingBrowserPairing[];
+  busyRequestId: string | null;
+  onRespond: (request: PendingBrowserPairing, approved: boolean) => void;
+}) {
+  return (
+    <div className="browser-rail__pending-list">
+      {items.map(request => (
+        <section className="browser-rail__pending-card" aria-label={`${request.browserName} 授权请求`} key={request.requestId}>
+          <strong>{request.browserName} 请求连接 GoalLead</strong>
+          <span className="browser-rail__pending-hint">请核对双端 4 位核对码</span>
+          <div className="browser-rail__pending-main">
+            <span className="browser-rail__verification-code" aria-label={`核对码 ${request.verificationCode}`}>
+              {request.verificationCode}
+            </span>
+            <div className="browser-rail__pending-actions">
+              <Button
+                type="button"
+                size="sm"
+                aria-label={`允许 ${request.browserName} 连接`}
+                disabled={busyRequestId === request.requestId}
+                onClick={() => onRespond(request, true)}
+              >
+                {busyRequestId === request.requestId ? '处理中…' : '允许'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-label={`拒绝 ${request.browserName} 连接`}
+                disabled={busyRequestId === request.requestId}
+                onClick={() => onRespond(request, false)}
+              >
+                拒绝
+              </Button>
+            </div>
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 function PairingGuideDetails({
   tree,
   bridgeInfo,
-  onCopy,
+  busyRequestId,
+  revokingBrowserId,
+  revealing,
+  onRespond,
+  onRevoke,
+  onReveal,
 }: {
   tree: BrowserTreeSnapshot;
   bridgeInfo?: BrowserBridgeInfo;
-  onCopy: (label: string, value: string) => void;
+  busyRequestId: string | null;
+  revokingBrowserId: string | null;
+  revealing: boolean;
+  onRespond: (request: PendingBrowserPairing, approved: boolean) => void;
+  onRevoke: (browserId: string, browserName: string) => void;
+  onReveal: () => void;
 }) {
   const connectedBrowsers = tree.browsers;
   const totalTabs = connectedBrowsers.reduce((sum, browser) => sum + browser.tabs.length, 0);
   const browserNames = connectedBrowsers.map(browser => browser.browserName).join('、');
+  const pairedBrowsers = bridgeInfo?.pairedBrowsers ?? [];
 
   return (
     <div className="browser-rail__pairing-body">
@@ -100,49 +158,54 @@ function PairingGuideDetails({
         </p>
       ) : connectedBrowsers.length > 0 ? (
         <p className="browser-rail__pairing-status browser-rail__pairing-status--connected">
-          {`已连接 ${connectedBrowsers.length} 个浏览器（${browserNames}，共 ${totalTabs} 个标签页）。如需接入更多浏览器，可使用下方信息完成配对。`}
+          {`已连接 ${connectedBrowsers.length} 个浏览器（${browserNames}，共 ${totalTabs} 个标签页）。`}
         </p>
       ) : (
-        <p className="browser-rail__pairing-status">
-          尚未连接浏览器，请在 Chrome / Edge 中安装并配对 GoalLead 扩展。
-        </p>
+        <p className="browser-rail__pairing-status">尚未连接浏览器，请按下面 3 步安装并授权 GoalLead 扩展。</p>
       )}
-      {bridgeInfo ? (
-        <dl className="browser-rail__pairing-meta">
-          <div className="browser-rail__pairing-row">
-            <dt>本地端口</dt>
-            <dd>{bridgeInfo.port ?? '未监听'}</dd>
-          </div>
-          <div className="browser-rail__pairing-row">
-            <dt>扩展目录</dt>
-            <dd className="browser-rail__pairing-code">
-              <span title={bridgeInfo.extensionPath}>{bridgeInfo.extensionPath}</span>
-              <button
-                type="button"
-                className="browser-rail__copy-btn"
-                aria-label="复制扩展目录"
-                onClick={() => onCopy('扩展目录', bridgeInfo.extensionPath)}
-              >
-                <Copy size={12} aria-hidden="true" />
-              </button>
-            </dd>
-          </div>
-          <div className="browser-rail__pairing-row">
-            <dt>配对密钥</dt>
-            <dd className="browser-rail__pairing-code">
-              <span>{bridgeInfo.pairingToken}</span>
-              <button
-                type="button"
-                className="browser-rail__copy-btn"
-                aria-label="复制配对密钥"
-                onClick={() => onCopy('配对密钥', bridgeInfo.pairingToken)}
-              >
-                <Copy size={12} aria-hidden="true" />
-              </button>
-            </dd>
-          </div>
-        </dl>
-      ) : null}
+      <PendingPairingList items={tree.pendingPairings} busyRequestId={busyRequestId} onRespond={onRespond} />
+      <ol className="browser-rail__install-steps">
+        <li>
+          <strong>1. 在访达中打开扩展目录</strong>
+          <p>直接定位 GoalLead 自带的 Chromium 扩展，无需复制安装路径。</p>
+          <Button id="reveal-browser-extension" type="button" variant="outline" size="sm" disabled={revealing} onClick={onReveal}>
+            {revealing ? '正在打开…' : '在访达中打开扩展目录'}
+          </Button>
+        </li>
+        <li>
+          <strong>2. 在 Chrome / Edge 打开 chrome://extensions，开启开发者模式</strong>
+          <p>使用浏览器扩展管理页面，无需重启日常浏览器。</p>
+        </li>
+        <li>
+          <strong>3. 点击「加载未打包的扩展程序」，选择该文件夹</strong>
+          <p>安装后会自动请求连接；核对授权卡上的 4 位核对码并点击「允许」，无需输入或粘贴配对码。</p>
+        </li>
+      </ol>
+      <section className="browser-rail__paired" aria-label="已授权浏览器">
+        <h3>已授权浏览器</h3>
+        {pairedBrowsers.length > 0 ? (
+          <ul>
+            {pairedBrowsers.map(browser => (
+              <li key={browser.browserId}>
+                <span className="browser-rail__paired-name">{browser.browserName}</span>
+                <span className={`browser-rail__paired-status${browser.connected ? ' is-online' : ''}`}>
+                  {browser.connected ? '在线' : '离线'}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`取消授权 ${browser.browserName}`}
+                  disabled={revokingBrowserId === browser.browserId}
+                  onClick={() => onRevoke(browser.browserId, browser.browserName)}
+                >
+                  {revokingBrowserId === browser.browserId ? '正在取消…' : '取消授权'}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : <p>暂无已授权浏览器。</p>}
+      </section>
     </div>
   );
 }
@@ -173,6 +236,10 @@ export function BrowserTreeRail() {
   const [newTabError, setNewTabError] = useState('');
   const [openingTab, setOpeningTab] = useState(false);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const [pairingBusyRequestId, setPairingBusyRequestId] = useState<string | null>(null);
+  const [revokingBrowserId, setRevokingBrowserId] = useState<string | null>(null);
+  const [revealingExtension, setRevealingExtension] = useState(false);
+  const [connectionError, setConnectionError] = useState('');
 
   const railRef = useRef<HTMLElement>(null);
   const railOpenerRef = useRef<HTMLElement | null>(null);
@@ -314,12 +381,54 @@ export function BrowserTreeRail() {
     setPage(nextPage);
   }
 
-  async function copyText(label: string, value: string) {
+  async function refreshConnectionState() {
+    await Promise.all([browserTreeQuery.refetch(), bridgeInfoQuery.refetch()]);
+  }
+
+  async function respondToPairing(request: PendingBrowserPairing, approved: boolean) {
+    setPairingBusyRequestId(request.requestId);
+    setConnectionError('');
     try {
-      await navigator.clipboard?.writeText(value);
-      notify(`已复制${label}`);
-    } catch {
-      notify(`请手动复制${label}`);
+      await api.respondBrowserPairing({ requestId: request.requestId, approved });
+      await refreshConnectionState();
+      notify(approved ? `已允许 ${request.browserName} 连接` : `已拒绝 ${request.browserName} 连接`);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '浏览器授权操作失败';
+      setConnectionError(message);
+      notify(message);
+    } finally {
+      setPairingBusyRequestId(null);
+    }
+  }
+
+  async function revokePairing(browserId: string, browserName: string) {
+    setRevokingBrowserId(browserId);
+    setConnectionError('');
+    try {
+      await api.revokeBrowserPairing({ browserId });
+      await refreshConnectionState();
+      notify(`已取消授权 ${browserName}，其标签页保持打开`);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '取消授权失败';
+      setConnectionError(message);
+      notify(message);
+    } finally {
+      setRevokingBrowserId(null);
+    }
+  }
+
+  async function revealExtension() {
+    setRevealingExtension(true);
+    setConnectionError('');
+    try {
+      await api.revealBrowserExtension();
+      notify('已在访达中打开扩展目录');
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '无法打开扩展目录';
+      setConnectionError(message);
+      notify(message);
+    } finally {
+      setRevealingExtension(false);
     }
   }
 
@@ -409,6 +518,14 @@ export function BrowserTreeRail() {
           )}
         </div>
 
+        {tree.pendingPairings.length > 0 ? (
+          <PendingPairingList
+            items={tree.pendingPairings}
+            busyRequestId={pairingBusyRequestId}
+            onRespond={(request, approved) => { void respondToPairing(request, approved); }}
+          />
+        ) : null}
+
         <div className="browser-rail__tree" aria-label="已连接浏览器标签树">
           {!tree.running || tree.browsers.length === 0 ? (
             <section className="browser-rail__pairing-inline" aria-label="浏览器连接引导">
@@ -416,7 +533,22 @@ export function BrowserTreeRail() {
                 <Globe2 size={15} aria-hidden="true" />
                 <strong>{tree.running ? '等待连接浏览器' : '浏览器桥接未运行'}</strong>
               </div>
-              <PairingGuideDetails tree={tree} bridgeInfo={bridgeInfo} onCopy={copyText} />
+              <p className="browser-rail__pairing-status">
+                {tree.running ? '尚未连接浏览器，安装扩展后点一下允许即可。' : `浏览器桥接未运行${tree.error ? `（${tree.error}）` : ''}`}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="browser-rail__pairing-btn"
+                onClick={() => {
+                  railDialogFocus.current.openedFromRail = true;
+                  setTaskRailOpen(false);
+                  setPairingOpen(true);
+                }}
+              >
+                查看安装引导
+              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -664,7 +796,17 @@ export function BrowserTreeRail() {
               将本地 Chromium 扩展接入当前桌面桥接后，即可在左侧选择标签页并实时查看画面。
             </DialogDescription>
           </DialogHeader>
-          <PairingGuideDetails tree={tree} bridgeInfo={bridgeInfo} onCopy={copyText} />
+          <PairingGuideDetails
+            tree={tree}
+            bridgeInfo={bridgeInfo}
+            busyRequestId={pairingBusyRequestId}
+            revokingBrowserId={revokingBrowserId}
+            revealing={revealingExtension}
+            onRespond={(request, approved) => { void respondToPairing(request, approved); }}
+            onRevoke={(browserId, browserName) => { void revokePairing(browserId, browserName); }}
+            onReveal={() => { void revealExtension(); }}
+          />
+          {connectionError ? <p className="browser-rail__form-error" role="alert">{connectionError}</p> : null}
           <div className="browser-rail__pairing-dialog-actions">
             <Button
               type="button"

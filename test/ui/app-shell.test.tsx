@@ -99,12 +99,11 @@ describe('React workspace shell', () => {
     mockApi.getWorkspace.mockResolvedValue(structuredClone(workspace));
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
     mockApi.getTaskSubmission.mockResolvedValue('applied');
-    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [] });
+    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [], pendingPairings: [] });
     mockApi.getBrowserBridgeInfo.mockResolvedValue({
       running: true,
       port: 37219,
       error: null,
-      pairingToken: 'pair-token-1',
       extensionPath: '/ext/chromium',
     });
     mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });

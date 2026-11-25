@@ -219,4 +219,77 @@
       5. 验证：`npm run check` 通过；`test/electron-profile.test.ts` 断言启动最大化与 `window:maximize-toggle` IPC 切换（MockWindow 补 `isMaximized`/`unmaximize`）；`test/electron-real-screenshot.test.js` 真实 Electron 断言 `isMaximized() === true` + `getNormalBounds().width === 1500` + header `webkitAppRegion` none / h1 drag + IPC 往返切换 + 真实鼠标双击 header 空白处切换 + 单击按钮不误触；全量 Vitest 159/160 通过，唯一失败 `test/ui/command-dock.test.tsx` 为既有 flaky（基线复现同样失败，与本次改动无关）。
     - **文档同步与待确认边界**：已同步 `README.md`、`PRODUCT.md`、`DESIGN.md`、`docs/architecture.md`、`docs/requirements.md` 与本任务台账；按最小微迭代与人工确认规则，`Task 8`、`Task 9` 与 `Checkpoint C` 暂保持未勾选 `[ ]`，待最终全量验证通过并由用户确认收口。
 
+### 模块 3 补充任务（2026-11-25）：应用内一键授权浏览器连接（路线 B）
+
+- **规格**：[requirements 第五节补充规格](../docs/requirements.md)；2 项决议已确认（旧版 `bridge.json` 升级后通过一次应用内「允许」完成重配、不保留旧手工配对码兼容；扩展弹窗默认隐藏端口，仅折叠「高级选项」保留自定义端口）。
+- **依赖顺序**：`Task 10` → `Task 11` → `Task 12` → `[Checkpoint B1]` → `Task 13` → `[Checkpoint B2]`（合并入 `Checkpoint C` 收口）。
+- **架构决策**：
+  - 将 `BrowserTreeSnapshot` 扩展为包含只读 `pendingPairings`，复用左侧栏既有轮询使授权卡片在用户无需打开连接弹窗的情况下 2 秒内自动出现；
+  - `BrowserBridgeServer` 升级 `data/bridge.json` 为 v2 每浏览器独立 24 字节凭证并绑定 `extensionOrigin`；Renderer 侧 `BrowserBridgeInfo` 在 Task 13 随旧 UI 一并彻底移除 `pairingToken`；
+  - 全部新增 IPC 通道名（`browser:respond-pairing`、`browser:revoke-pairing`、`browser:reveal-extension`）遵循禁用词审计（不含 `cdp`/`debugger`/`close`/`remove`）。
+
+| 风险 | 影响 | 缓解策略 |
+| --- | --- | --- |
+| 本机其他扩展恶意刷屏发起 `pair_request` 诱导误点 | 高 | 4 位核对码双端对照 + 单 `browserId` 去重 + 全局 5 条待审批上限（`4008`）+ 拒绝后 5 秒冷却 |
+| 扩展拒绝/超时后死循环自动重连骚扰用户 | 中 | 扩展收到 `4003`/`4004`/`4001` 停止自动重试与 alarm 重连，仅由用户手动点弹窗按钮重新申请 |
+| 拆除旧 `pairingToken` 影响 10+ 既有测试与夹具 | 中 | Task 10–12 分步迁移后端/IPC/真实扩展测试至审批流；Task 13 随 UI 替换一次性删除 `BrowserBridgeInfo.pairingToken` 并同步 Vitest 与五档夹具 |
+| 取消授权误伤用户标签页或正在执行的调试会话 | 高 | `revokePairing` 先 `detach` 已附加标签再以 `4001` 关闭 WS，扩展静态校验继续禁止 `tabs.remove`/`windows.remove` |
+
+- [x] **Task 10：回环 WS `origin` 透传与 `BrowserBridgeServer` 每浏览器审批引擎**（Scope: M · 3 个核心文件 + 桥接/类型测试同步，预先说明多处只读类型补齐 · Depends on: None）
+  - **Description**：在 `src/loopback-ws.ts` 为 `LoopbackWsConnection` 透传握手 `origin?: string`；在 `src/browser-bridge-contract.ts` 新增 `pair_request`/`pair_pending`/`pair_approved`/`pair_rejected`、`PendingBrowserPairing`、`PairedBrowserSummary` 与 Zod `.strict()` 输入契约，并在 `BrowserTreeSnapshot` 增加 `pendingPairings`、`BrowserBridgeInfo` 增加 `pairedBrowsers`；在 `src/browser-bridge.ts` 实现 `data/bridge.json` v2 每浏览器独立凭证（`0o600` 原子写 + `extensionOrigin` 绑定 + v1 旧文件平滑迁移）、60s 待审批超时、4 位核对码、去重/限流/拒绝冷却，以及 `respondPairing` 与 `revokePairing`。
+  - **Acceptance**：`pair_request → pair_pending(4 位核对码) → respondPairing(true) → pair_approved → tabs_snapshot` 与重启后凭独立凭证自动重连通过；跨 `extensionOrigin` 复用 token 返回 `4001`；拒绝（`4003` + 5s 冷却）、超时（`4004`）、超上限（`4008`）、`revokePairing` 仅 detach 不断用户标签及 v1 旧文件迁移全部通过。
+  - **Verify**：`npm run check && node --test --test-concurrency=1 test/browser-bridge.test.ts test/browser-peer.test.ts && git diff --check`。
+  - **Files**：`src/loopback-ws.ts`、`src/browser-bridge-contract.ts`、`src/browser-bridge.ts`、`test/browser-bridge.test.ts`、`test/browser-peer.test.ts`（同步补齐 `BrowserTreeSnapshot.pendingPairings` / `BrowserBridgeInfo.pairedBrowsers` 类型占位：`src/renderer/features/live/BrowserTreeRail.tsx`、`test/ui/{mock-api.ts,browser-tree-rail.test.tsx}`）。
+  - **验证记录（2026-11-25，实现与自动验证完成，等待用户确认）**：完成握手 `origin` 透传、`pair_request` / `pair_pending` / `pair_approved` / `pair_rejected` 严格契约、`BrowserTreeSnapshot.pendingPairings` 与 `BrowserBridgeInfo.pairedBrowsers` 只读类型及占位补齐（另同步 `VisualWorkspacePage.tsx` 空树占位）；`data/bridge.json` 升级为 v2 每浏览器 24 字节独立凭证，使用 `0o600` 临时文件原子替换并串行化并发配置变更，v1 全局配对码启动时迁移为空授权列表且不能再认证；审批默认 60 秒超时、4 位核对码、同浏览器 `4000` 替换、全局 5 条上限 `4008`、明确拒绝 `4003` 与默认 5 秒冷却均已实现；`hello` 使用 `timingSafeEqual` 并严格绑定授权 `extensionOrigin`，取消授权先逐标签 `detach` 再以 `4001` 断连，未新增任何关闭浏览器/标签指令。过渡期 `BrowserBridgeInfo.pairingToken` 按任务拆分保留为空字符串，不携带真实凭证，字段与旧 UI 在 Task 13 删除。
+  - **实测结果**：`npm run check && node --test --test-concurrency=1 test/browser-bridge.test.ts test/browser-peer.test.ts && git diff --check` 整体退出 `0`；TypeScript 无错误，桥接 **20/20**、浏览器 peer **8/8**（合计 **28/28**，无失败/跳过）通过，覆盖审批直达标签快照、并发审批不丢凭证、重启静默重连、跨 Origin 拒绝、拒绝/冷却/超时/限流、v1 迁移、取消授权保标签及真实 MV3 回环既有同步/CDP/退出回归。
+  - **未覆盖项**：本步未执行全量 `npm test`、构建、Vitest 或五档 Electron 回归（非 Task 10 指定验证）；Task 11 IPC、Task 12 扩展无密钥交互与真实 Chromium 审批闭环、Task 13 正式 UI 和旧字段删除均未开始，亦未进行用户日常 Chrome/Edge 人工授权验收。
+
+- [x] **Task 11：Electron 主进程与白名单 IPC 接入审批、取消授权与访达定位扩展**（Scope: M · 5 处 IPC 胶水 + 5 处 Electron/夹具测试同步，预先说明 · Depends on: Task 10）
+  - **Description**：在 `src/electron/{contract.ts,ipc-channels.ts,preload.ts,ipc-actions.ts,main.ts}` 注册 `respondBrowserPairing`（`browser:respond-pairing`）、`revokeBrowserPairing`（`browser:revoke-pairing`）与 `revealBrowserExtension`（`browser:reveal-extension`，主进程直接调用 `shell.showItemInFolder(extensionPath)`，绝不接受 Renderer 路径）；同步更新 `test/electron-ipc-channels.test.ts`、`test/electron-ipc.test.ts`、`test/electron-real-pause.test.js`、`test/electron-real-screenshot.test.js` 与 `test/fixtures/bridge-chromium-client.mjs` 改走审批授权流。
+  - **Acceptance**：新通道全部通过 Zod `.strict()` 与禁用词安全审计；`revealBrowserExtension` 仅作用于宿主 `extensionPath`；真实 Electron 暂停/截图回归通过审批流无密钥接入并全绿。
+  - **Verify**：`npm run check && npm run build && node --test --test-concurrency=1 test/electron-ipc-channels.test.ts test/electron-ipc.test.ts test/electron-profile.test.ts test/electron-real-pause.test.js test/electron-real-screenshot.test.js && git diff --check`。
+  - **Files**：`src/electron/{contract.ts,ipc-channels.ts,preload.ts,ipc-actions.ts,main.ts}`、`test/{electron-ipc-channels.test.ts,electron-ipc.test.ts,electron-real-pause.test.js,electron-real-screenshot.test.js,fixtures/bridge-chromium-client.mjs,ui/mock-api.ts}`。
+  - **验证记录（2026-11-25，实现与自动验证完成，等待用户确认）**：已注册 `respondBrowserPairing`（`browser:respond-pairing`）、`revokeBrowserPairing`（`browser:revoke-pairing`）与 `revealBrowserExtension`（`browser:reveal-extension`）到 `GoalLeadApi`、37 项 IPC 目录、Preload 和主进程 Zod 边界；审批与撤销均返回 `void`，访达通道只接受 `undefined`，主进程仅以宿主 `browserBridge.getBridgeInfo().extensionPath` 调用 `shell.showItemInFolder`，Renderer 路径及额外字段均被 `INVALID_INPUT` 拒绝。真实 Electron 的 `bridge-chromium-client.mjs` 改为收到 4 位核对码后经 `window.goallead.respondBrowserPairing` 审批，获批直接同步标签，全程不读取/保存配对码；独立 `revoke-me` IPC 链路验证撤销后 `4001`，保留原主连接退出 `1001` 断言。
+  - **跨进程契约修复**：真实 Electron 首次复现 `list_tabs` 后 utilityProcess 退出，根因是 Task 10 新增的 `pendingPairings` 尚未同步到 `peerResultSchema` 的严格树 Schema，worker 按协议保护逻辑退出；已在 `browser-bridge-contract.ts` 抽出共享 `pendingBrowserPairingSchema`，同步 `src/agent-contract.ts`，并在 `test/browser-peer.test.ts` 新增接受待审批列表且拒绝额外字段的回归，同时补齐 `test/browser-peer.test.ts` 与 `test/pi-browser-runtime.test.ts` 手写树替身的 `pendingPairings: []`。另为 `electron-ipc.test.ts` 两个 MockWindow 补齐 Task 9 已使用的最大化方法，未改生产窗口逻辑。
+  - **实测结果**：`npm run check && npm run build && node --test --test-concurrency=1 test/electron-ipc-channels.test.ts test/electron-ipc.test.ts test/electron-profile.test.ts test/electron-real-pause.test.js test/electron-real-screenshot.test.js && git diff --check` 整体退出 `0`；TypeScript 与构建通过，指定测试 **15/15**（目录 1、主进程 IPC 2、profile 9、真实 Electron 3）无失败/跳过；另 `node --test --test-concurrency=1 test/browser-peer.test.ts test/pi-browser-runtime.test.ts` **12/12** 通过。
+  - **未覆盖项**：未运行全量 `npm test`、Vitest 或五档 Electron 视觉回归（非 Task 11 指定验证）；访达定位使用主进程测试替身核对路径，未实际弹出访达窗口；Task 12 真实扩展无密钥交互、Task 13 正式 UI/旧字段删除及真机 Chrome/Edge 人工验收均未开始。
+
+- [x] **Task 12：MV3 扩展改造为一键请求连接与 4 位核对码弹窗（删旧配对码输入）**（Scope: M · 3 个扩展文件 + 3 个真实扩展测试 · Depends on: Task 10）
+  - **Description**：改造 `extensions/chromium/{background.js,popup.html,popup.js}`：彻底移除 `#token-input` 与手工配对码逻辑；无凭证时首次安装或点「连接 GoalLead」发 `pair_request`，等待态展示 4 位核对码，获批后持久化独立 token 并同步标签树；遇 `4003`/`4004`/`4001` 停止自动重试并等待用户手动重新申请；自定义端口收进折叠「高级选项」。同步迁移 `test/browser-bridge.test.ts` 扩展回环/静态校验及 `test/cdp-relay.test.ts`、`test/browser-driver.test.ts` 改走审批流。
+  - **Acceptance**：扩展零手工配对码输入、零 `tabs.remove`/`windows.remove`；真实 Chromium 加载扩展后经主进程审批自动连上并跑通 `CdpRelay` 与 `BrowserDriver` 全部动作和 screencast；拒绝/超时/取消授权后不循环重试。
+  - **Verify**：`node --check extensions/chromium/*.js && npm run check && node --test --test-concurrency=1 test/browser-bridge.test.ts test/cdp-relay.test.ts test/browser-driver.test.ts && git diff --check`。
+  - **Files**：`extensions/chromium/{background.js,popup.html,popup.js}`、`test/{browser-bridge.test.ts,cdp-relay.test.ts,browser-driver.test.ts}`。
+  - **验证记录（2026-11-25，实现与自动验证完成，等待用户确认）**：扩展无凭证时自动或在用户点击后发送 `pair_request`，`pair_pending` 显示 4 位核对码，`pair_approved` 将该浏览器独立 token 持久化到 `chrome.storage.local` 并直接同步标签树，已有 token 继续走 `hello` 静默重连；`4003` / `4004` / `4001` 分别映射 `rejected` / `expired` / `revoked`，同时持久化 `pairingBlocked`，确保 Service Worker 休眠恢复后 alarm/startup 也不会自动刷申请，只有手动「重新申请连接」或修改高级端口才解除阻断；`4001` 同时清除旧凭证。弹窗彻底删除 `#token-input`、显隐密钥和 `save_config`，常规界面不显示端口，仅在原生 `<details>`「高级选项」保留端口与 `save_port`；沿用 320px 弹窗、DESIGN `#7253ec` / 8px 控件、图文状态和键盘焦点样式，未新增视觉方向。
+  - **实测结果**：`node --check extensions/chromium/*.js && npm run check && node --test --test-concurrency=1 test/browser-bridge.test.ts test/cdp-relay.test.ts test/browser-driver.test.ts && git diff --check` 整体退出 `0`；扩展语法与 TypeScript 通过，桥接 **20/20**、CDP 中转 **7/7**、真实驱动 **1/1**（合计 **28/28**，无失败/跳过）通过。真实 Chromium 弹窗无 token 输入、端口默认折叠、双端核对码一致，审批后自动连上并完成 CDP 中转、全部原子动作与 screencast；真实 MV3 回环另覆盖独立 token 持久化、撤销先 detach、拒绝/超时/撤销后 alarm/startup 不重试、手动重配及标签 100% 保留。初次组合运行曾出现一次既有蓝色末帧 1 秒等待超时，单文件复跑与最终三文件验证均通过，未调整任何颜色、帧数或时序断言。
+  - **未覆盖项**：未执行 Checkpoint B1 的全量 `npm test` / 构建，未开始 Task 13 桌面正式 UI 与旧 `pairingToken` 字段删除；真实 Chromium 验证使用无头隔离浏览器，未进行有头 Chrome/Edge 弹窗肉眼视觉验收或日常浏览器人工授权。
+
+- [x] **Checkpoint B1（After Tasks 10–12：协议、IPC 与真实扩展闭环冻结）**
+  - `node --check extensions/chromium/*.js && npm run check && npm run build && npm test && git diff --check` 全绿；人工确认后进入桌面 UI 改造与旧字段拆除。
+  - **验证记录（2026-11-25，全量自动验证完成，等待用户确认进入 Task 13）**：上述命令整体退出 `0`，未需额外代码修复。扩展语法与 TypeScript 通过，显式构建及 `npm test` 的 pretest 构建均成功；Vitest **10 个文件 / 160/160**，Node/Electron/Chromium **306/306**，无失败或跳过；五档真实 Electron 每档 25 个主场景及跨断点场景全部通过，`git diff --check` 通过。
+  - **未覆盖项**：Task 13 桌面正式授权 UI、旧 `pairingToken` 字段与打包冒烟同步尚未开始；Checkpoint B2 真机 Chrome/Edge 安装、肉眼授权、重启静默重连与取消授权人工验收尚未执行。
+
+- [x] **Task 13：桌面端正式连接引导与一键审批 UI + 彻底拆除 `pairingToken` 暴露**（Scope: M · 2 个核心 UI/样式文件 + 契约删旧与测试同步，预先说明多测试文件同步 · Depends on: Checkpoint B1）
+  - **Description**：重构 `src/renderer/features/live/BrowserTreeRail.tsx` 与 `src/renderer/styles/visual-workspace.css`：删除端口与配对密钥复制区域；有 `pendingPairings` 时在左侧栏顶部与连接弹窗展示带 4 位核对码的「允许 / 拒绝」授权卡；连接弹窗升级为正式 3 步引导（「在访达中打开扩展目录」+「加载未打包的扩展程序」安装说明）与已授权浏览器列表（「取消授权」）；从 `BrowserBridgeInfo`（`src/browser-bridge-contract.ts`、`src/browser-bridge.ts`）彻底删除 `pairingToken`；同步 `test/ui/*`、`test/fixtures/react-workspace-ui.mjs`、`scripts/package-smoke.mjs` 与 `docs/architecture.md`。
+  - **Acceptance**：`getBrowserBridgeInfo()` 零密钥字段；待审批请求 2 秒内自动呈现并可一键允许/拒绝；可一键在访达打开扩展目录并取消授权（不断标签）；五档 Electron 视觉回归零溢出、零 CSP/console 报错；全量验证退出 `0`。
+  - **Verify**：`node --check extensions/chromium/*.js && npm run check && npm run build && npm run verify:ui && npm test && git diff --check`。
+  - **Files**：`src/browser-bridge-contract.ts`、`src/browser-bridge.ts`、`src/renderer/features/live/BrowserTreeRail.tsx`、`src/renderer/styles/visual-workspace.css`、`docs/architecture.md`、`scripts/package-smoke.mjs`、`test/ui/{mock-api.ts,browser-tree-rail.test.tsx,app-shell.test.tsx,command-dock.test.tsx,interactions.test.tsx,result-card.test.tsx,settings-regressions.test.tsx,task-lifecycle.test.tsx}`、`test/fixtures/react-workspace-ui.mjs`。
+  - **验证记录（2026-11-25，实现与自动验证完成，等待用户确认）**：`BrowserTreeRail` 复用既有 2 秒标签树轮询，在左侧栏顶部与连接弹窗复用同一授权卡，展示「`<browserName>` 请求连接 GoalLead」、4 位核对码和「允许 / 拒绝」；操作等待 IPC 成功后刷新树与摘要，失败保留卡片并显示错误。连接弹窗改为正式 3 步引导（宿主访达定位、`chrome://extensions` 开发者模式、点击「加载未打包的扩展程序」选择文件夹后自动请求连接）及已授权浏览器在线/离线列表与「取消授权」，不再展示端口、安装路径或配对密钥，也不提供复制入口。`BrowserBridgeInfo` 与 `getBridgeInfo()` 已彻底删除 `pairingToken`，桥接/IPC/打包冒烟断言均加强为字段不存在；WS `hello` 与 `pair_approved` 的真实凭证仍只在扩展边界使用。`docs/architecture.md` 已同步 v2 每浏览器授权与 Renderer 安全边界。
+  - **实测发现与修复**：五档首次运行在 `390×844` 暴露成功 toast 短暂遮挡后续底栏按钮，场景改为等待 toast 自然消失后继续真实指针操作，未改用 DOM click；实际截图另发现旧 `.dialog-heading` 横向布局挤断标题，已在连接弹窗局部改纵向并复验。所有 UI mock 的严格树结构均补齐 `pendingPairings`，未增加缺省兜底。
+  - **实测结果**：`node --check extensions/chromium/*.js && npm run check && npm run build && npm run verify:ui && npm test && git diff --check` 整体退出 `0`；扩展语法、TypeScript 与全部构建通过，Vitest **10 个文件 / 161/161**，CSP **4/4**，五档真实 Electron **127/127**（每档 25 个主场景 + 跨断点，含真实指针允许/访达/取消授权、零溢出及零 CSP/console 错误），全量 Node/Electron/Chromium **306/306**，无失败或跳过。`work/react-workspace-ui/manifest.json` 为 `partial:false`、`screenshotCount:161`、五档齐全；已实际查看 `390×844` 与 `1500×960` 授权弹窗截图确认布局。
+  - **未覆盖项**：未逐张人工查看全部 161 张截图，未新增独立代码/视觉复审；`scripts/package-smoke.mjs` 已加入零 token 断言但本步未构建新的安装包或执行打包冒烟；Checkpoint B2 真机 Chrome/Edge 安装、真实访达弹窗、人工授权、重启静默重连及取消授权验收尚未执行。
+
+- [ ] **Checkpoint B2（路线 B 人工体验验收）**
+  - 真机 Chrome/Edge 实测：点「在访达中打开扩展目录」，在扩展管理页点击「加载未打包的扩展程序」并选择该文件夹 → 桌面端自动弹出带 4 位核对码的授权卡 → 点「允许」即同步标签树 → 重启应用自动静默重连 → 取消授权仅 detach 不关标签；满足 [requirements.md](../docs/requirements.md) 第五节补充规格全部 Success Criteria。
+  - **真机自动验收记录（2026-11-25，Chrome/Edge 主链路通过，字面拖拽与人工安装持久性仍待验收）**：使用全新隔离 Electron/浏览器 profile 和真实 `installExtension` 安装，真实 Chrome 完整链路通过：授权卡 `1361ms` 出现、双端 4 位码一致、真实 UI「允许」后同步标签、点击访达 IPC、应用及浏览器重启均静默重连、拒绝/60 秒超时/取消授权均不自动重试，HTTP 对照标签保留，控制台错误为 `0`；证据在 `work/b2-chrome-VTph3q/`。真实 Edge 主链路通过：授权卡 `786ms`、双端码一致、允许、访达 IPC、应用/浏览器重启静默重连、取消授权不自动重试及 HTTP 对照标签保留，控制台错误为 `0`；证据在 `work/b2-edge-FqsdXW/`。已实际读取两端授权截图。
+  - **真机反馈修复（2026-11-25）**：用户在 macOS Chrome 实测拖入 `chromium` 文件夹后进入 `file://` 目录索引而非安装，证明原「拖入页面」引导不可用；已将桌面第 3 步、当前需求与验收流程统一改为点击「加载未打包的扩展程序」并选择该文件夹，同步 Vitest 与五档夹具断言。
+  - **修复验证**：定向 `browser-tree-rail` **9/9**、全量 Vitest **161/161**、CSP **4/4**、五档真实 Electron **127/127** 及 `git diff --check` 均通过；另将弹窗打开动画期间的点击改为等待 `pointer-events !== 'none'` 后执行真实指针操作，未放宽断言。已读取最终 `390×844` 截图，确认第 3 步显示新的「加载未打包的扩展程序」安装文案。
+  - **授权卡布局调整（2026-11-25，用户截图反馈）**：针对宽屏「允许」按钮撑满整行，新增真实几何断言先复现 `allowWidth=434.5px`，再将核对码与自然宽度操作按钮组合为可换行行，移除按钮 `flex:1`；同时断言安装步骤顶边不低于授权卡底边，避免遮挡。五档真实 Electron **127/127** 与 `git diff --check` 通过，新增待授权截图后 manifest 为 `partial:false`、`screenshotCount:166`；已实际查看 `1500×960` 与 `390×610` 的 `browser-pairing-pending`，确认宽屏与窄屏均紧凑、无横向溢出。
+  - **未覆盖项**：`osascript` 访问 System Events 返回 `-1743`，当前环境无辅助功能权限，无法肉眼核对访达窗口；CDP `Extensions.loadUnpacked` 在浏览器进程重启后不自动重注册，自动验收的重启动阶段使用 `enableExtensions: [path]` 重载同一扩展与 profile，因此用户通过「加载未打包的扩展程序」完成真实安装后的持久性仍待确认。Checkpoint B2 保持未勾选，不冒充人工体验验收完成。
+
+- [x] **P2 微迭代：旧版扩展凭证升级后自动配对（2026-11-25）**
+  - **根因与修复**：旧扩展存储仍含 18 字节 base64url 的 24 字符 `pairingToken`，升级后直接 `hello` 被 v2 桥接以 `4001` 拒绝，又被 P1 阻断逻辑持久化为 `revoked`，无法自动出现审批。`extensions/chromium/background.js` 的 `loadConfig()` 现仅识别该旧格式并清除一次，复用现有 `pair_request` 审批；获批仍保存 32 字符新凭证，当前有效凭证继续静默 `hello`，撤销/拒绝/过期阻断不变，不新增存储标记或第二套流程。
+  - **TDD 证据**：先在 `test/browser-bridge.test.ts` 的真实 MV3 隔离 fixture 预置旧 `browserId`、24 字符模拟 token 与随机端口；修复前定向用例以 `waitUntil timed out` 失败（无待审批），修复后同用例通过。断言批准后保存非旧值的 32 字符 token、保留 `browserId`/端口/用户标签、有效凭证重连零重复申请；既有撤销/拒绝/超时后仅手动申请断言继续通过。
+  - **验证记录**：`node --check extensions/chromium/background.js && node --check extensions/chromium/popup.js` 通过；`node --test --test-concurrency=1 test/browser-bridge.test.ts test/cdp-relay.test.ts test/browser-driver.test.ts` **31/31** 通过；`npm run check` 通过。全程仅用临时目录、隔离 Chromium 与模拟凭证，未访问日常浏览器或真实用户凭证。
+  - **未覆盖项**：未执行全量 `npm test`，未在真实用户旧 profile 上人工升级（按本步安全约束不访问）；Checkpoint B2/C 状态不变。
+
 - [ ] **Checkpoint C（模块 3 完成验收）**：满足 `requirements.md` 第五节 Success Criteria 1–5，全量回归退出 `0`，用户确认后进入模块 4（`parallel-wall`）。

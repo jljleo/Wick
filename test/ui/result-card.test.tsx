@@ -60,12 +60,11 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
     mockApi.getTask.mockResolvedValue({ task: structuredClone(finishedTask), messages: [], events: [], runs: [], messageCursor: 0 });
     mockApi.getTaskSubmission.mockResolvedValue('applied');
-    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [] });
+    mockApi.getBrowserTree.mockResolvedValue({ running: false, port: null, error: null, browsers: [], pendingPairings: [] });
     mockApi.getBrowserBridgeInfo.mockResolvedValue({
       running: true,
       port: 37219,
       error: null,
-      pairingToken: 'pair-token-1',
       extensionPath: '/ext/chromium',
     });
     mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
@@ -358,6 +357,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
       running: true,
       port: 37219,
       error: null,
+      pendingPairings: [],
       browsers: [{
         browserId: 'chrome-main',
         browserName: 'Chrome',

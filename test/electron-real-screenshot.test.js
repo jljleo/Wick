@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import http from 'node:http';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { _electron as electron } from 'playwright';
+import { _electron as electron, chromium } from 'playwright';
 import electronPath from 'electron';
 import { Store } from '../src/store.ts';
 import { Workbench } from '../src/workbench.ts';
@@ -212,6 +213,131 @@ async function assertWorkspaceGeometry(page, label, { expectResultBarAligned = f
   }
 }
 
+test('正式 Electron 与真实 Chromium 扩展完成 list_tabs 隐私闭环', { timeout: 120000 }, async () => {
+  const evidenceDirectory = join(root, 'work', 'list-tabs-privacy');
+  await mkdir(evidenceDirectory, { recursive: true });
+  const directory = await mkdtemp(join(root, 'work', 'electron-list-tabs-'));
+  const settings = {
+    ...defaultPiSettings(),
+    agent: { provider: 'faux', model: 'faux-1', thinkingLevel: 'off' },
+  };
+  const html = await readFile(join(root, 'test/fixtures/browser-page.html'), 'utf8');
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(html);
+  });
+  let app;
+  let context;
+  let secondSocket;
+  try {
+    await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const pageUrl = `http://127.0.0.1:${address.port}/`;
+    const { profile, data, appDirectory } = await prepare(directory, settings);
+    const task = await seedTask(data, 'list_tabs 隐私闭环', settings);
+    ({ app } = await launch(appDirectory, profile));
+    const page = await app.firstWindow({ timeout: 30000 });
+    await waitForAgent(page);
+    const bridgeInfo = await page.evaluate(() => window.goallead.getBrowserBridgeInfo());
+    assert.equal(bridgeInfo.running, true);
+
+    const extensionPath = resolve(root, 'extensions/chromium');
+    context = await chromium.launchPersistentContext(join(directory, 'chromium-profile'), {
+      headless: true,
+      executablePath: chromium.executablePath(),
+      args: ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+        `--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+    });
+    const fixturePage = await context.newPage();
+    await fixturePage.goto(pageUrl);
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${new URL(worker.url()).host}/popup.html`);
+    await popup.waitForFunction(() => document.querySelector('#status-label')?.textContent !== '检查中…');
+    await popup.locator('#advanced-options summary').click();
+    await popup.locator('#port-input').fill(String(bridgeInfo.port));
+    await popup.locator('#save-port-btn').click();
+    await popup.waitForFunction(() => document.querySelector('#status-dot')?.getAttribute('data-status') === 'pending_approval');
+    await page.waitForFunction(async () => (await window.goallead.getBrowserTree()).pendingPairings.length === 1);
+    const firstPending = (await page.evaluate(() => window.goallead.getBrowserTree())).pendingPairings[0];
+    assert.ok(firstPending);
+    assert.equal(await popup.locator('#verification-code').textContent(), firstPending.verificationCode);
+    await page.evaluate(requestId => window.goallead.respondBrowserPairing({ requestId, approved: true }), firstPending.requestId);
+    await popup.waitForFunction(() => document.querySelector('#status-dot')?.getAttribute('data-status') === 'connected');
+    await page.waitForFunction(async url => {
+      const tree = await window.goallead.getBrowserTree();
+      return tree.browsers.some(browser => browser.tabs.some(tab => tab.url === url));
+    }, pageUrl);
+
+    const pendingBrowserId = 'pending-review-browser';
+    const secondPendingPromise = new Promise((resolvePending, rejectPending) => {
+      secondSocket = new WebSocket(`ws://127.0.0.1:${bridgeInfo.port}/bridge`);
+      secondSocket.addEventListener('open', () => secondSocket.send(JSON.stringify({
+        type: 'pair_request', browserId: pendingBrowserId, browserName: 'Pending Review Browser',
+      })), { once: true });
+      secondSocket.addEventListener('error', () => rejectPending(new Error('第二审批请求连接失败')), { once: true });
+      secondSocket.addEventListener('message', event => {
+        const message = JSON.parse(String(event.data));
+        if (message.type === 'pair_pending') resolvePending(message);
+      });
+    });
+    const secondPending = await secondPendingPromise;
+    const desktopTree = await page.evaluate(() => window.goallead.getBrowserTree());
+    assert.equal(desktopTree.browsers.length, 1);
+    assert.ok(desktopTree.browsers[0].tabs.some(tab => tab.url === pageUrl));
+    assert.equal(desktopTree.pendingPairings.length, 1);
+    assert.equal(desktopTree.pendingPairings[0].requestId, secondPending.requestId);
+    await page.locator('.browser-rail__foot-connect').click();
+    const pairingDialog = page.locator('#browser-pairing-dialog');
+    await pairingDialog.waitFor({ state: 'visible', timeout: 15000 });
+    await pairingDialog.getByText(secondPending.verificationCode, { exact: true }).waitFor({ timeout: 15000 });
+    await page.screenshot({ path: join(evidenceDirectory, 'desktop-pending-pairing.png') });
+    await page.keyboard.press('Escape');
+
+    await page.evaluate(({ taskId, pageUrl }) => window.goallead.sendTaskMessage({
+      taskId, text: `browser:${pageUrl}`, requestId: crypto.randomUUID(),
+    }), { taskId: task.id, pageUrl });
+    const detail = await waitForStatus(page, task.id, 'succeeded');
+    assert.equal(detail.runs[0].result, '真实合成网页步骤完成。');
+    assert.ok(detail.events.some(event => event.browserAction?.name === 'list_tabs' && event.browserAction.outcome === 'completed'));
+    const modelText = await readFile(join(data, 'pi', 'list-tabs-model-result.json'), 'utf8');
+    const modelResult = JSON.parse(modelText);
+    const modelTree = modelResult.data.tree;
+    assert.equal(modelResult.ok, true);
+    assert.ok(modelTree.browsers.some(browser => browser.browserId === desktopTree.browsers[0].browserId
+      && browser.tabs.some(tab => tab.url === pageUrl)));
+    for (const field of ['pendingPairings', 'requestId', 'verificationCode', 'createdAt', 'expiresAt']) {
+      assert.equal(Object.hasOwn(modelTree, field), false, `模型结果不得含 ${field}`);
+      assert.equal(modelText.includes(`"${field}":`), false, `模型原始文本不得含 ${field}`);
+    }
+    assert.equal(modelText.includes(secondPending.requestId), false);
+    assert.equal(modelText.includes(JSON.stringify(secondPending.verificationCode)), false);
+    assert.equal(modelText.includes(pendingBrowserId), false);
+    assert.equal((await page.evaluate(() => window.goallead.getBrowserTree())).pendingPairings.length, 1);
+
+    await selectTaskSpace(page, task.id);
+    await page.locator('#result-card').getByText('真实合成网页步骤完成。', { exact: true }).waitFor({ timeout: 15000 });
+    await writeFile(join(evidenceDirectory, 'e2e-evidence.json'), JSON.stringify({
+      productEntry: page.url(),
+      realExtension: new URL(worker.url()).protocol === 'chrome-extension:',
+      modelResult,
+      desktopPending: { requestIdPresent: true, verificationCodePresent: true, browserId: pendingBrowserId },
+      taskStatus: detail.task.status,
+      userVisibleResult: detail.runs[0].result,
+      modelBoundary: '仅供应商响应使用 faux；Electron、IPC、Agent 工具、桥、MV3 扩展、Chromium 标签与 CDP 均为真实实现',
+      secondPendingBoundary: '第二个待审批浏览器使用桥协议 WebSocket 客户端，不执行页面操作',
+      isolatedDirectory: directory,
+    }, null, 2), { mode: 0o600 });
+    console.log(`LIST_TABS_E2E_OK ${JSON.stringify({ taskStatus: detail.task.status, browsers: modelTree.browsers.length, desktopPending: 1 })}`);
+  } finally {
+    secondSocket?.close();
+    await context?.close().catch(() => {});
+    await app?.close().catch(() => {});
+    if (server.listening) await new Promise(resolveClose => server.close(() => resolveClose()));
+  }
+});
+
 test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生命周期', { timeout: 180000 }, async () => {
   await mkdir(join(root, 'work'), { recursive: true });
   const directory = await mkdtemp(join(root, 'work', 'electron-real-screenshot-'));
@@ -253,7 +379,10 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
     await waitForAgent(page);
     const bridgeInfo = await page.evaluate(() => window.goallead.getBrowserBridgeInfo());
     assert.equal(bridgeInfo.running, true);
-    await bridgeClient.connect(bridgeInfo);
+    await bridgeClient.connect({
+      port: bridgeInfo.port,
+      approve: requestId => page.evaluate(id => window.goallead.respondBrowserPairing({ requestId: id, approved: true }), requestId),
+    });
 
     const workspace = await page.evaluate(() => window.goallead.getWorkspace());
     assert.equal(workspace.tasks.length, 1);

@@ -65,7 +65,8 @@ export const browserActionSchema = z.union([
 export type BrowserAction = z.infer<typeof browserActionSchema>;
 const browserResultDataSchema = z.object({
   tree: z.object({ running: z.boolean(), port: z.number().nullable(), error: z.string().nullable(),
-    browsers: z.array(z.object({ browserId: browserIdSchema, browserName: z.string(), connectedAt: z.number(), tabs: z.array(browserTabSchema) }).strict()) }).strict().optional(),
+    browsers: z.array(z.object({ browserId: browserIdSchema, browserName: z.string(), connectedAt: z.number(), tabs: z.array(browserTabSchema) }).strict()),
+  }).strict().optional(),
   tabId: z.number().int().positive().optional(),
   title: z.string().optional(), url: z.string().optional(), snapshot: z.string().max(30000).optional(),
   screenshot: z.string().max(1000).optional(), x: z.number().finite().optional(), y: z.number().finite().optional(),

@@ -221,7 +221,10 @@ test('正式 Electron 崩溃后标记中断，用户手动发送才创建新 Run
     await waitForAgent(reopened);
     const bridgeInfo = await reopened.evaluate(() => window.goallead.getBrowserBridgeInfo());
     assert.equal(bridgeInfo.running, true);
-    await bridgeClient.connect(bridgeInfo);
+    await bridgeClient.connect({
+      port: bridgeInfo.port,
+      approve: requestId => reopened.evaluate(id => window.goallead.respondBrowserPairing({ requestId: id, approved: true }), requestId),
+    });
     const restored = await reopened.evaluate(taskId => window.goallead.getTask({ taskId }), task.id);
     assert.equal(restored.runs.length, 1, '崩溃恢复不得自动续跑');
     assert.equal(restored.runs[0].status, 'interrupted');

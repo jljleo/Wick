@@ -21,6 +21,7 @@ const EMPTY_BROWSER_TREE: BrowserTreeSnapshot = {
   port: null,
   error: null,
   browsers: [],
+  pendingPairings: [],
 };
 
 function statusToneClass(status: string) {

@@ -35,6 +35,8 @@ try {
   assert.equal(state.api, 'function');
   assert.ok(Array.isArray(agent.catalog) && agent.catalog.length > 0, 'Pi Worker 未返回模型目录。');
   assert.equal(bridge.running, true);
+  assert.equal('pairingToken' in bridge, false, 'Renderer 不得暴露任何配对凭证');
+  assert.ok(Array.isArray(bridge.pairedBrowsers));
   assert.equal(resolve(bridge.extensionPath), extensionRoot);
   console.log(`Package smoke passed: ${appBundle}`);
 } finally {

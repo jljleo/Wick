@@ -2,11 +2,14 @@ const DEFAULT_PORT = 37219;
 const ALARM_NAME = 'codelead-bridge-keepalive';
 const MAX_TABS = 500;
 const BACKOFF_MS = [2000, 4000, 8000, 15000];
+const BLOCKED_STATUSES = new Set(['rejected', 'expired', 'revoked']);
 
 let ws = null;
 let authenticated = false;
 let status = 'unpaired';
 let lastError = '';
+let verificationCode = '';
+let pairExpiresAt = 0;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
 let manualDisconnect = false;
@@ -42,17 +45,24 @@ function isAllowedHttpUrl(raw) {
 }
 
 async function loadConfig() {
-  const stored = await chrome.storage.local.get(['browserId', 'pairingToken', 'port']);
+  const stored = await chrome.storage.local.get(['browserId', 'pairingToken', 'pairingBlocked', 'port']);
   const browserName = detectBrowserName();
   let browserId = typeof stored.browserId === 'string' ? stored.browserId.trim() : '';
   if (!browserId) {
     browserId = `${browserName.toLowerCase()}-${crypto.randomUUID()}`;
     await chrome.storage.local.set({ browserId });
   }
+  let pairingToken = typeof stored.pairingToken === 'string' ? stored.pairingToken.trim() : '';
+  // Legacy 18-byte base64url tokens require one re-approval; current 24-byte tokens are 32 chars.
+  if (pairingToken.length === 24) {
+    pairingToken = '';
+    await chrome.storage.local.set({ pairingToken });
+  }
   return {
     browserId,
     browserName,
-    pairingToken: typeof stored.pairingToken === 'string' ? stored.pairingToken.trim() : '',
+    pairingToken,
+    pairingBlocked: typeof stored.pairingBlocked === 'string' && BLOCKED_STATUSES.has(stored.pairingBlocked) ? stored.pairingBlocked : '',
     port: normalizePort(stored.port),
   };
 }
@@ -104,7 +114,7 @@ function clearReconnectTimer() {
 }
 
 function scheduleReconnect() {
-  if (manualDisconnect || status === 'auth_failed' || reconnectTimer !== null) return;
+  if (manualDisconnect || BLOCKED_STATUSES.has(status) || status === 'pending_approval' || reconnectTimer !== null) return;
   const delay = BACKOFF_MS[Math.min(reconnectAttempt, BACKOFF_MS.length - 1)];
   reconnectAttempt += 1;
   reconnectTimer = setTimeout(() => {
@@ -130,15 +140,68 @@ function disconnect(reasonStatus = 'disconnected') {
   closeActiveSocket(1000, 'User disconnected');
   status = reasonStatus;
   lastError = '';
+  verificationCode = '';
+  pairExpiresAt = 0;
+  notifyPopup();
+}
+
+function blockedMessage(status) {
+  if (status === 'rejected') return '连接申请已被拒绝。确认后可点击「重新申请连接」。';
+  if (status === 'expired') return '授权请求已超时，请点击「重新申请连接」。';
+  return '授权已取消或凭证已失效，请点击「重新申请连接」。';
+}
+
+async function blockPairing(nextStatus, revokeCredential = false) {
+  status = nextStatus;
+  lastError = blockedMessage(nextStatus);
+  verificationCode = '';
+  pairExpiresAt = 0;
+  await chrome.storage.local.set({
+    pairingBlocked: nextStatus,
+    ...(revokeCredential ? { pairingToken: '' } : {}),
+  });
   notifyPopup();
 }
 
 async function handleHostCommand(cmd) {
   if (!cmd || typeof cmd.type !== 'string') return;
+  if (cmd.type === 'pair_pending') {
+    status = 'pending_approval';
+    verificationCode = String(cmd.verificationCode || '').slice(0, 4);
+    pairExpiresAt = typeof cmd.expiresAt === 'number' ? cmd.expiresAt : 0;
+    lastError = '';
+    notifyPopup();
+    return;
+  }
+  if (cmd.type === 'pair_approved') {
+    if (typeof cmd.pairingToken !== 'string' || !cmd.pairingToken) return;
+    await chrome.storage.local.set({ pairingToken: cmd.pairingToken, pairingBlocked: '' });
+    authenticated = true;
+    status = 'connected';
+    lastError = '';
+    verificationCode = '';
+    pairExpiresAt = 0;
+    reconnectAttempt = 0;
+    notifyPopup();
+    await syncTabsSnapshot();
+    return;
+  }
+  if (cmd.type === 'pair_rejected') {
+    if (cmd.reason === 'denied') await blockPairing('rejected');
+    else if (cmd.reason === 'expired') await blockPairing('expired');
+    else {
+      status = 'disconnected';
+      lastError = '授权请求较多，请稍后重试。';
+      notifyPopup();
+    }
+    return;
+  }
   if (cmd.type === 'welcome') {
     authenticated = true;
     status = 'connected';
     lastError = '';
+    verificationCode = '';
+    pairExpiresAt = 0;
     notifyPopup();
     await syncTabsSnapshot();
     return;
@@ -205,9 +268,9 @@ async function connect() {
   const epoch = ++connectEpoch;
   const config = await loadConfig();
   if (epoch !== connectEpoch || manualDisconnect) return;
-  if (!config.pairingToken) {
-    status = 'unpaired';
-    lastError = '';
+  if (config.pairingBlocked) {
+    status = config.pairingBlocked;
+    lastError = blockedMessage(status);
     notifyPopup();
     return;
   }
@@ -222,19 +285,26 @@ async function connect() {
   socket.addEventListener('open', () => {
     if (ws !== socket) return;
     reconnectAttempt = 0;
-    sendJson({
-      type: 'hello',
-      browserId: config.browserId,
-      browserName: config.browserName,
-      pairingToken: config.pairingToken,
-    });
+    if (config.pairingToken) {
+      sendJson({
+        type: 'hello',
+        browserId: config.browserId,
+        browserName: config.browserName,
+        pairingToken: config.pairingToken,
+      });
+    } else {
+      sendJson({ type: 'pair_request', browserId: config.browserId, browserName: config.browserName });
+    }
   });
 
   socket.addEventListener('message', event => {
     if (ws !== socket) return;
     try {
       const cmd = JSON.parse(String(event.data));
-      void handleHostCommand(cmd);
+      void handleHostCommand(cmd).catch(error => {
+        lastError = errorMessage(error);
+        notifyPopup();
+      });
     } catch {
       /* Ignore malformed host frames cleanly without dropping user browser state. */
     }
@@ -246,9 +316,15 @@ async function connect() {
     authenticated = false;
     void detachAllAttached();
     if (event.code === 4001) {
-      status = 'auth_failed';
-      lastError = '配对码无效或已过期，请从 CodeLead 重新复制。';
-      notifyPopup();
+      void blockPairing('revoked', true);
+      return;
+    }
+    if (event.code === 4003) {
+      void blockPairing('rejected');
+      return;
+    }
+    if (event.code === 4004) {
+      void blockPairing('expired');
       return;
     }
     if (event.code === 4000) {
@@ -279,7 +355,8 @@ async function getStatus() {
     browserName: config.browserName,
     browserId: config.browserId,
     port: config.port,
-    hasToken: Boolean(config.pairingToken),
+    verificationCode,
+    expiresAt: pairExpiresAt,
     lastError,
   };
 }
@@ -301,6 +378,7 @@ async function reconnectNow(reason) {
   closeActiveSocket(1000, reason);
   manualDisconnect = false;
   reconnectAttempt = 0;
+  await chrome.storage.local.set({ pairingBlocked: '' });
   await connect();
   return getStatus();
 }
@@ -308,11 +386,8 @@ async function reconnectNow(reason) {
 async function handlePopupMessage(message) {
   if (!message || typeof message.type !== 'string') return getStatus();
   if (message.type === 'get_status') return getStatus();
-  if (message.type === 'save_config') {
-    const nextToken = typeof message.pairingToken === 'string' ? message.pairingToken.trim() : '';
-    const updates = { port: normalizePort(message.port) };
-    if (nextToken) updates.pairingToken = nextToken;
-    await chrome.storage.local.set(updates);
+  if (message.type === 'save_port') {
+    await chrome.storage.local.set({ port: normalizePort(message.port) });
     return reconnectNow('Reconfiguring bridge');
   }
   if (message.type === 'reconnect') return reconnectNow('Manual reconnect');
@@ -338,7 +413,7 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm?.name === ALARM_NAME && !manualDisconnect && status !== 'auth_failed') {
+  if (alarm?.name === ALARM_NAME && !manualDisconnect && !BLOCKED_STATUSES.has(status) && status !== 'pending_approval') {
     void connect();
   }
 });

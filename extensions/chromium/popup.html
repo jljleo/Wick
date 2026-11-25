@@ -7,7 +7,7 @@
   <style>
     :root {
       color-scheme: light;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     }
     body {
       margin: 0;
@@ -17,12 +17,7 @@
       font-size: 13px;
       line-height: 1.45;
     }
-    main {
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
+    main { padding: 14px; }
     .card {
       background: #ffffff;
       border: 1px solid #e4e4e7;
@@ -30,18 +25,15 @@
       padding: 12px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
     }
-    .header {
+    .header, .actions {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
     }
-    .title {
-      font-weight: 600;
-      font-size: 14px;
-    }
+    .title { font-weight: 600; font-size: 14px; }
     .badge {
       display: inline-flex;
       align-items: center;
@@ -52,30 +44,57 @@
       padding: 3px 8px;
       border-radius: 999px;
     }
-    .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #a1a1aa;
-    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #a1a1aa; }
     .dot[data-status="connected"] { background: #16a34a; }
-    .dot[data-status="connecting"] { background: #7253ec; }
-    .dot[data-status="auth_failed"] { background: #dc2626; }
-    label {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
+    .dot[data-status="connecting"], .dot[data-status="pending_approval"] { background: #7253ec; }
+    .dot[data-status="rejected"], .dot[data-status="expired"], .dot[data-status="revoked"] { background: #dc2626; }
+    .verification {
+      border-radius: 8px;
+      background: #f0ecff;
+      padding: 12px;
+      text-align: center;
+      color: #484067;
+    }
+    .verification p { margin: 0; font-size: 12px; }
+    .verification-code {
+      display: block;
+      margin-top: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 28px;
+      font-weight: 600;
+      letter-spacing: 8px;
+      text-indent: 8px;
+      color: #5c40d4;
+    }
+    .actions button:first-child { flex: 1; }
+    button {
+      border: 1px solid #d4d4d8;
+      background: #ffffff;
+      color: #18181b;
+      border-radius: 8px;
+      padding: 8px 12px;
       font-size: 12px;
-      color: #52525b;
+      font-weight: 500;
+      cursor: pointer;
     }
-    .input-row {
-      display: flex;
-      gap: 6px;
+    button.primary { background: #7253ec; border-color: #7253ec; color: #ffffff; }
+    button.primary:hover:not(:disabled) { background: #5c40d4; border-color: #5c40d4; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    button:focus-visible, summary:focus-visible, input:focus-visible {
+      outline: 2px solid rgba(114, 83, 236, 0.35);
+      outline-offset: 2px;
     }
+    .status-text { margin: 0; font-size: 12px; color: #52525b; min-height: 16px; }
+    .status-text[data-tone="error"] { color: #dc2626; }
+    .status-text[data-tone="ok"] { color: #15803d; }
+    .meta { margin: 0; font-size: 11px; color: #71717a; }
+    details { border-top: 1px solid #e4e4e7; padding-top: 8px; }
+    summary { cursor: pointer; color: #52525b; font-size: 12px; }
+    .advanced-fields { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #52525b; }
     input {
-      flex: 1;
-      min-width: 0;
       box-sizing: border-box;
+      width: 100%;
       border: 1px solid #d4d4d8;
       border-radius: 8px;
       padding: 7px 9px;
@@ -83,52 +102,11 @@
       color: #18181b;
       background: #ffffff;
     }
-    input:focus {
-      outline: 2px solid rgba(114, 83, 236, 0.25);
-      border-color: #7253ec;
-    }
-    .actions {
-      display: flex;
-      gap: 6px;
-    }
-    button {
-      border: 1px solid #d4d4d8;
-      background: #ffffff;
-      color: #18181b;
-      border-radius: 8px;
-      padding: 7px 10px;
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-    }
-    button.primary {
-      flex: 1;
-      background: #7253ec;
-      border-color: #7253ec;
-      color: #ffffff;
-    }
-    button:disabled {
-      opacity: 0.6;
-      cursor: default;
-    }
-    .status-text {
-      margin: 0;
-      font-size: 12px;
-      color: #52525b;
-      min-height: 16px;
-    }
-    .status-text[data-tone="error"] { color: #dc2626; }
-    .status-text[data-tone="ok"] { color: #15803d; }
-    .meta {
-      margin: 0;
-      font-size: 11px;
-      color: #71717a;
-    }
   </style>
 </head>
 <body>
   <main>
-    <section class="card">
+    <section class="card" aria-label="GoalLead 浏览器连接">
       <div class="header">
         <span class="title">CodeLead Bridge</span>
         <span class="badge">
@@ -136,28 +114,24 @@
           <span id="status-label">检查中…</span>
         </span>
       </div>
-      <div class="meta">当前浏览器：<span id="browser-name">Chromium</span></div>
-      <form id="config-form">
-        <div class="card" style="padding:0;border:none;gap:8px;">
-          <label>
-            本机配对码
-            <span class="input-row">
-              <input id="token-input" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 CodeLead 配对码" />
-              <button id="toggle-token" type="button" aria-label="显示或隐藏配对码">显示</button>
-            </span>
-          </label>
-          <label>
-            本机桥接端口
-            <input id="port-input" type="number" min="1" max="65535" value="37219" />
-          </label>
-          <div class="actions">
-            <button id="save-btn" class="primary" type="submit">保存并连接</button>
-            <button id="reconnect-btn" type="button">重连</button>
-            <button id="disconnect-btn" type="button">断开</button>
-          </div>
-        </div>
-      </form>
+      <p class="meta">当前浏览器：<span id="browser-name">Chromium</span></p>
+      <div id="verification" class="verification" hidden>
+        <p>请在 GoalLead 桌面端核对 4 位核对码并点击「允许」</p>
+        <span id="verification-code" class="verification-code">----</span>
+      </div>
       <p id="status-note" class="status-text" role="status"></p>
+      <div class="actions">
+        <button id="connect-btn" class="primary" type="button">连接 GoalLead</button>
+        <button id="disconnect-btn" type="button">断开</button>
+      </div>
+      <details id="advanced-options">
+        <summary>高级选项</summary>
+        <div class="advanced-fields">
+          <label for="port-input">本机桥接端口</label>
+          <input id="port-input" type="number" min="1" max="65535" value="37219" />
+          <button id="save-port-btn" type="button">保存端口并重连</button>
+        </div>
+      </details>
       <p class="meta">仅连接本机 127.0.0.1 · 断开或退出绝不关闭标签页</p>
     </section>
   </main>

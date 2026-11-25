@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { UserError, userAnswerSchema } from '../domain.ts';
 import { piModelSelectionSchema, piSettingsSchema } from '../pi-contract.ts';
-import { focusBrowserTabInputSchema, openBrowserTabInputSchema, type FocusBrowserTabInput } from '../browser-bridge-contract.ts';
+import {
+  focusBrowserTabInputSchema,
+  openBrowserTabInputSchema,
+  respondBrowserPairingInputSchema,
+  revokeBrowserPairingInputSchema,
+  type FocusBrowserTabInput,
+} from '../browser-bridge-contract.ts';
 import type { BrowserBridgeServer } from '../browser-bridge.ts';
 import type { LiveViewHub, LiveViewSink } from '../live-view.ts';
 import type { GoalLeadApi, RendererDiagnosticEvent } from './contract.ts';
@@ -136,6 +142,8 @@ export function registerIpcActions(register: RegisterIpcAction, dependencies: Ip
   });
   register('getBrowserTree', empty, () => browserBridge.getTree());
   register('getBrowserBridgeInfo', empty, () => browserBridge.getBridgeInfo());
+  register('respondBrowserPairing', respondBrowserPairingInputSchema, input => browserBridge.respondPairing(input.requestId, input.approved));
+  register('revokeBrowserPairing', revokeBrowserPairingInputSchema, input => browserBridge.revokePairing(input.browserId));
   register('focusBrowserTab', focusBrowserTabInputSchema, input => browserBridge.focusTab(input.browserId, input.tabId));
   register('openBrowserTab', openBrowserTabInputSchema, input => browserBridge.openTab(input.browserId, input.url));
   register('subscribeLiveView', taskInput, (input, context) => {

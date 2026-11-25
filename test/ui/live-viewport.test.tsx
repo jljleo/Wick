@@ -226,6 +226,7 @@ describe('LiveViewport component', () => {
       running: true,
       port: 37219,
       error: null,
+      pendingPairings: [],
       browsers: [{
         browserId: 'chrome-main',
         browserName: 'Chrome',
@@ -276,6 +277,7 @@ describe('LiveViewport component', () => {
       running: true,
       port: 37219,
       error: null,
+      pendingPairings: [],
       browsers: [{
         browserId: 'chrome-main',
         browserName: 'Chrome',
@@ -367,6 +369,7 @@ describe('LiveViewport component', () => {
       running: true,
       port: 37219,
       error: null,
+      pendingPairings: [],
       browsers: [{
         browserId: 'chrome-main',
         browserName: 'Chrome',

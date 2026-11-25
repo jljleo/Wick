@@ -2,6 +2,7 @@ import type { AgentState, AgentModelSettings, PiModelSelection } from '../pi-con
 import type { UserAnswer } from '../domain.ts';
 import type {
   BrowserBridgeInfo, BrowserTreeSnapshot, FocusBrowserTabInput, OpenBrowserTabInput,
+  RespondBrowserPairingInput, RevokeBrowserPairingInput,
 } from '../browser-bridge-contract.ts';
 import type {
   LiveViewEvent, LiveViewFrame, LiveViewStatus, LiveViewSubscriptionResult,
@@ -49,6 +50,9 @@ export interface GoalLeadApi {
   openProviderAuth(provider: string): Promise<void>;
   getBrowserTree(): Promise<BrowserTreeSnapshot>;
   getBrowserBridgeInfo(): Promise<BrowserBridgeInfo>;
+  respondBrowserPairing(input: RespondBrowserPairingInput): Promise<void>;
+  revokeBrowserPairing(input: RevokeBrowserPairingInput): Promise<void>;
+  revealBrowserExtension(): Promise<void>;
   toggleMaximize(): Promise<boolean>;
   focusBrowserTab(input: FocusBrowserTabInput): Promise<void>;
   openBrowserTab(input: OpenBrowserTabInput): Promise<{ tabId: number }>;

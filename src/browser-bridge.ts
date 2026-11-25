@@ -1,12 +1,14 @@
-import { link, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { UserError } from './domain.ts';
 import {
   DEFAULT_BRIDGE_PORT,
   extensionMessageSchema,
   focusBrowserTabInputSchema,
+  respondBrowserPairingInputSchema,
+  revokeBrowserPairingInputSchema,
   validateHttpUrl,
   type BrowserBridgeInfo,
   type BrowserCdpEvent,
@@ -19,8 +21,21 @@ import {
 import { LoopbackWsServer, type LoopbackWsConnection } from './loopback-ws.ts';
 
 const MAX_TABS_PER_BROWSER = 500;
-const bridgeConfigSchema = z.object({ pairingToken: z.string().trim().min(16).max(128) }).strict();
+const extensionOriginSchema = z.string().regex(/^chrome-extension:\/\/[a-z0-9-]+$/i);
+const bridgeConfigSchema = z.object({
+  version: z.literal(2),
+  browsers: z.record(z.string().trim().min(1).max(120), z.object({
+    browserName: z.string().trim().min(1).max(60),
+    token: z.string().length(32),
+    extensionOrigin: extensionOriginSchema.optional(),
+    approvedAt: z.number().int().nonnegative(),
+  }).strict()),
+}).strict();
+const legacyBridgeConfigSchema = z.object({ pairingToken: z.string().trim().min(16).max(128) }).strict();
 const openTabResultSchema = z.object({ tabId: z.number().int().positive() });
+
+type BridgeConfig = z.infer<typeof bridgeConfigSchema>;
+const emptyBridgeConfig = (): BridgeConfig => ({ version: 2, browsers: {} });
 
 type RequestCommandPayload =
   | { type: 'focus_tab'; tabId: number }
@@ -45,6 +60,17 @@ interface BrowserSession {
   pending: Map<string, PendingRequest>;
 }
 
+interface PendingPairing {
+  requestId: string;
+  browserId: string;
+  browserName: string;
+  verificationCode: string;
+  createdAt: number;
+  expiresAt: number;
+  conn: LoopbackWsConnection;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export interface BrowserBridgeServerOptions {
   directory: string;
   extensionPath: string;
@@ -52,46 +78,46 @@ export interface BrowserBridgeServerOptions {
   authTimeoutMs?: number;
   requestTimeoutMs?: number;
   detachTimeoutMs?: number;
+  pairTimeoutMs?: number;
+  rejectionCooldownMs?: number;
 }
 
-async function readPersistedToken(file: string): Promise<string | null> {
+async function writeBridgeConfig(directory: string, config: BridgeConfig): Promise<void> {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const temporary = join(directory, `.bridge-${randomUUID()}.json`);
+  try {
+    await writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+    await rename(temporary, join(directory, 'bridge.json'));
+  } finally {
+    await unlink(temporary).catch(() => {});
+  }
+}
+
+async function loadBridgeConfig(directory: string): Promise<BridgeConfig> {
+  const file = join(directory, 'bridge.json');
   let raw: string;
   try {
     raw = await readFile(file, 'utf8');
   } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return null;
-    throw error;
+    if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
+    const config = emptyBridgeConfig();
+    await writeBridgeConfig(directory, config);
+    return config;
   }
-  let parsedJson: unknown;
+  let json: unknown;
   try {
-    parsedJson = JSON.parse(raw);
+    json = JSON.parse(raw);
   } catch {
     throw new UserError('桥接配对配置文件无效，原文件已保留。', 500);
   }
-  const parsed = bridgeConfigSchema.safeParse(parsedJson);
-  if (!parsed.success) throw new UserError('桥接配对配置文件无效，原文件已保留。', 500);
-  return parsed.data.pairingToken;
-}
-
-export async function loadOrCreateBridgeToken(directory: string): Promise<string> {
-  const file = join(directory, 'bridge.json');
-  const existing = await readPersistedToken(file);
-  if (existing) return existing;
-
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const temporary = join(directory, `.bridge-${randomUUID()}.json`);
-  const content = `${JSON.stringify({ pairingToken: randomBytes(18).toString('base64url') }, null, 2)}\n`;
-  await writeFile(temporary, content, { flag: 'wx', mode: 0o600 });
-  try {
-    await link(temporary, file);
-  } catch (error) {
-    if (!(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST')) throw error;
-  } finally {
-    await unlink(temporary);
+  const parsed = bridgeConfigSchema.safeParse(json);
+  if (parsed.success) return parsed.data;
+  if (!legacyBridgeConfigSchema.safeParse(json).success) {
+    throw new UserError('桥接配对配置文件无效，原文件已保留。', 500);
   }
-  const persisted = await readPersistedToken(file);
-  if (!persisted) throw new UserError('无法读取桥接配对配置文件。', 500);
-  return persisted;
+  const migrated = emptyBridgeConfig();
+  await writeBridgeConfig(directory, migrated);
+  return migrated;
 }
 
 function tokensMatch(expected: string, actual: string): boolean {
@@ -114,12 +140,17 @@ export class BrowserBridgeServer {
   private readonly authTimeoutMs: number;
   private readonly requestTimeoutMs: number;
   private readonly detachTimeoutMs: number;
+  private readonly pairTimeoutMs: number;
+  private readonly rejectionCooldownMs: number;
   private readonly wsServer: LoopbackWsServer;
   private readonly browsers = new Map<string, BrowserSession>();
+  private readonly pendingPairings = new Map<string, PendingPairing>();
+  private readonly rejectedUntil = new Map<string, number>();
   private readonly unauthenticatedTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly cdpListeners = new Set<(event: BrowserCdpEvent) => void>();
   private readonly detachListeners = new Set<(event: BrowserTabDetachedEvent) => void>();
-  private pairingToken = '';
+  private config: BridgeConfig = emptyBridgeConfig();
+  private configMutation: Promise<void> = Promise.resolve();
   private running = false;
   private error: string | null = null;
   private startingPromise: Promise<number> | null = null;
@@ -131,6 +162,8 @@ export class BrowserBridgeServer {
     this.authTimeoutMs = options.authTimeoutMs ?? 5000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10000;
     this.detachTimeoutMs = options.detachTimeoutMs ?? 500;
+    this.pairTimeoutMs = options.pairTimeoutMs ?? 60000;
+    this.rejectionCooldownMs = options.rejectionCooldownMs ?? 5000;
     this.wsServer = new LoopbackWsServer({
       port: options.port ?? DEFAULT_BRIDGE_PORT,
       onConnection: conn => this.handleConnection(conn),
@@ -142,7 +175,7 @@ export class BrowserBridgeServer {
     if (this.startingPromise) return this.startingPromise;
     this.startingPromise = (async () => {
       try {
-        this.pairingToken = await loadOrCreateBridgeToken(this.directory);
+        this.config = await loadBridgeConfig(this.directory);
         const port = await this.wsServer.start();
         this.running = true;
         this.error = null;
@@ -163,6 +196,11 @@ export class BrowserBridgeServer {
       running: this.running,
       port: this.wsServer.port,
       error: this.error,
+      pendingPairings: [...this.pendingPairings.values()]
+        .sort((a, b) => a.createdAt - b.createdAt || a.requestId.localeCompare(b.requestId))
+        .map(({ requestId, browserId, browserName, verificationCode, createdAt, expiresAt }) => ({
+          requestId, browserId, browserName, verificationCode, createdAt, expiresAt,
+        })),
       browsers: [...this.browsers.values()]
         .sort((a, b) => a.connectedAt - b.connectedAt || a.browserId.localeCompare(b.browserId))
         .map(session => ({
@@ -181,9 +219,81 @@ export class BrowserBridgeServer {
       running: this.running,
       port: this.wsServer.port,
       error: this.error,
-      pairingToken: this.pairingToken,
       extensionPath: this.extensionPath,
+      pairedBrowsers: Object.entries(this.config.browsers)
+        .map(([browserId, entry]) => ({
+          browserId, browserName: entry.browserName, approvedAt: entry.approvedAt, connected: this.browsers.has(browserId),
+        }))
+        .sort((a, b) => a.approvedAt - b.approvedAt || a.browserId.localeCompare(b.browserId)),
     };
+  }
+
+  private updateConfig(mutate: (current: BridgeConfig) => BridgeConfig): Promise<BridgeConfig> {
+    const mutation = this.configMutation.then(async () => {
+      const next = mutate(this.config);
+      await writeBridgeConfig(this.directory, next);
+      this.config = next;
+      return next;
+    });
+    this.configMutation = mutation.then(() => {}, () => {});
+    return mutation;
+  }
+
+  async respondPairing(requestId: string, approved: boolean): Promise<void> {
+    const parsed = respondBrowserPairingInputSchema.safeParse({ requestId, approved });
+    if (!parsed.success) throw new UserError('浏览器授权请求参数无效。', 400);
+    const pending = this.pendingPairings.get(parsed.data.requestId);
+    if (!pending) throw new UserError('浏览器授权请求不存在或已失效。', 404);
+    if (!parsed.data.approved) {
+      this.finishPairing(pending, 'denied', 4003);
+      this.rejectedUntil.set(pending.browserId, Date.now() + this.rejectionCooldownMs);
+      return;
+    }
+    const token = randomBytes(24).toString('base64url');
+    await this.updateConfig(current => {
+      if (this.pendingPairings.get(pending.requestId) !== pending) throw new UserError('浏览器授权请求不存在或已失效。', 404);
+      return {
+        version: 2,
+        browsers: {
+          ...current.browsers,
+          [pending.browserId]: {
+            browserName: pending.browserName,
+            token,
+            ...(pending.conn.origin !== undefined ? { extensionOrigin: pending.conn.origin } : {}),
+            approvedAt: Date.now(),
+          },
+        },
+      };
+    });
+    if (this.closingPromise || this.pendingPairings.get(pending.requestId) !== pending) return;
+    this.clearPendingPairing(pending);
+    this.activateSession(pending.conn, pending.browserId, pending.browserName);
+    this.sendCommand(pending.conn, {
+      type: 'pair_approved',
+      browserId: pending.browserId,
+      pairingToken: token,
+    });
+  }
+
+  async revokePairing(browserId: string): Promise<void> {
+    const parsed = revokeBrowserPairingInputSchema.safeParse({ browserId });
+    if (!parsed.success) throw new UserError('浏览器授权参数无效。', 400);
+    const id = parsed.data.browserId;
+    const session = this.browsers.get(id);
+    const pending = [...this.pendingPairings.values()].find(item => item.browserId === id);
+    if (!Object.hasOwn(this.config.browsers, id) && !session && !pending) throw new UserError('目标浏览器尚未授权。', 404);
+    if (session) await this.detachSession(session);
+    await this.updateConfig(current => {
+      const next: BridgeConfig = { version: 2, browsers: { ...current.browsers } };
+      delete next.browsers[id];
+      return next;
+    });
+    for (const current of this.pendingPairings.values()) {
+      if (current.browserId !== id) continue;
+      this.clearPendingPairing(current);
+      current.conn.close(4001, 'Pairing revoked');
+    }
+    this.browsers.get(id)?.conn.close(4001, 'Pairing revoked');
   }
 
   async focusTab(browserId: string, tabId: number): Promise<void> {
@@ -254,18 +364,52 @@ export class BrowserBridgeServer {
   }
 
   async detachAll(): Promise<void> {
-    const tasks: Array<Promise<void>> = [];
-    for (const session of this.browsers.values()) {
-      for (const tabId of [...session.attachedTabs]) {
-        tasks.push(
-          this.sendRequest(session, { type: 'debugger_detach', tabId }, this.detachTimeoutMs)
-            .then(() => {})
-            .catch(() => {})
-            .finally(() => this.clearAttached(session, tabId)),
-        );
+    await Promise.allSettled([...this.browsers.values()].map(session => this.detachSession(session)));
+  }
+
+  private async detachSession(session: BrowserSession): Promise<void> {
+    const tasks = [...session.attachedTabs].map(tabId =>
+      this.sendRequest(session, { type: 'debugger_detach', tabId }, this.detachTimeoutMs)
+        .then(() => {})
+        .catch(() => {})
+        .finally(() => this.clearAttached(session, tabId)),
+    );
+    if (tasks.length > 0) await Promise.allSettled(tasks);
+  }
+
+  private clearPendingPairing(pending: PendingPairing) {
+    clearTimeout(pending.timer);
+    if (this.pendingPairings.get(pending.requestId) === pending) this.pendingPairings.delete(pending.requestId);
+  }
+
+  private finishPairing(pending: PendingPairing, reason: 'denied' | 'expired' | 'busy', code: number) {
+    this.clearPendingPairing(pending);
+    this.sendCommand(pending.conn, { type: 'pair_rejected', reason });
+    pending.conn.close(code, `Pairing ${reason}`);
+  }
+
+  private activateSession(conn: LoopbackWsConnection, browserId: string, browserName: string): BrowserSession {
+    const previous = this.browsers.get(browserId);
+    const session: BrowserSession = {
+      browserId,
+      browserName,
+      connectedAt: Date.now(),
+      conn,
+      tabs: new Map(),
+      attachedTabs: new Set(),
+      pending: new Map(),
+    };
+    this.browsers.set(browserId, session);
+    if (previous) {
+      rejectPending(previous.pending, '浏览器扩展已重新连接。', 503);
+      const replacedTabs = [...previous.attachedTabs];
+      previous.attachedTabs.clear();
+      previous.conn.close(4000, 'Replaced by new connection');
+      for (const tabId of replacedTabs) {
+        this.emitTabDetached({ browserId: previous.browserId, tabId, reason: 'replaced' });
       }
     }
-    if (tasks.length > 0) await Promise.allSettled(tasks);
+    return session;
   }
 
   async close(): Promise<void> {
@@ -276,6 +420,9 @@ export class BrowserBridgeServer {
         await this.detachAll();
         for (const timer of this.unauthenticatedTimers) clearTimeout(timer);
         this.unauthenticatedTimers.clear();
+        for (const pending of this.pendingPairings.values()) clearTimeout(pending.timer);
+        this.pendingPairings.clear();
+        this.rejectedUntil.clear();
         for (const session of this.browsers.values()) {
           rejectPending(session.pending, '浏览器桥接服务正在关闭。', 503);
         }
@@ -337,6 +484,7 @@ export class BrowserBridgeServer {
       return;
     }
     let session: BrowserSession | null = null;
+    let pendingRequestId: string | null = null;
     const authTimer = setTimeout(() => {
       this.unauthenticatedTimers.delete(authTimer);
       conn.close(4001, 'Authentication timeout');
@@ -350,6 +498,11 @@ export class BrowserBridgeServer {
 
     conn.onClose(() => {
       clearAuthTimer();
+      session ??= [...this.browsers.values()].find(item => item.conn === conn) ?? null;
+      if (pendingRequestId) {
+        const pending = this.pendingPairings.get(pendingRequestId);
+        if (pending?.conn === conn) this.clearPendingPairing(pending);
+      }
       if (!session) return;
       rejectPending(session.pending, '浏览器扩展连接已断开。', 503);
       const detachedTabs = [...session.attachedTabs];
@@ -374,30 +527,61 @@ export class BrowserBridgeServer {
         return;
       }
       const message = parsed.data;
+      session ??= [...this.browsers.values()].find(item => item.conn === conn) ?? null;
       if (!session) {
         clearAuthTimer();
-        if (message.type !== 'hello') { conn.close(4001, 'Expected hello handshake'); return; }
-        if (!tokensMatch(this.pairingToken, message.pairingToken)) { conn.close(4001, 'Invalid pairing token'); return; }
-        const previous = this.browsers.get(message.browserId);
-        session = {
-          browserId: message.browserId,
-          browserName: message.browserName,
-          connectedAt: Date.now(),
-          conn,
-          tabs: new Map(),
-          attachedTabs: new Set(),
-          pending: new Map(),
-        };
-        this.browsers.set(message.browserId, session);
-        if (previous) {
-          rejectPending(previous.pending, '浏览器扩展已重新连接。', 503);
-          const replacedTabs = [...previous.attachedTabs];
-          previous.attachedTabs.clear();
-          previous.conn.close(4000, 'Replaced by new connection');
-          for (const tabId of replacedTabs) {
-            this.emitTabDetached({ browserId: previous.browserId, tabId, reason: 'replaced' });
+        if (message.type === 'pair_request') {
+          const deniedUntil = this.rejectedUntil.get(message.browserId) ?? 0;
+          if (deniedUntil > Date.now()) {
+            this.sendCommand(conn, { type: 'pair_rejected', reason: 'busy' });
+            conn.close(4008, 'Pairing cooldown');
+            return;
           }
+          const previous = [...this.pendingPairings.values()].find(item => item.browserId === message.browserId);
+          if (previous) {
+            this.clearPendingPairing(previous);
+            previous.conn.close(4000, 'Replaced by new pairing request');
+          }
+          if (this.pendingPairings.size >= 5) {
+            this.sendCommand(conn, { type: 'pair_rejected', reason: 'busy' });
+            conn.close(4008, 'Too many pending pairings');
+            return;
+          }
+          const createdAt = Date.now();
+          const requestId = randomUUID();
+          const pending: PendingPairing = {
+            requestId,
+            browserId: message.browserId,
+            browserName: message.browserName,
+            verificationCode: randomInt(10000).toString().padStart(4, '0'),
+            createdAt,
+            expiresAt: createdAt + this.pairTimeoutMs,
+            conn,
+            timer: setTimeout(() => {
+              const current = this.pendingPairings.get(requestId);
+              if (current) this.finishPairing(current, 'expired', 4004);
+            }, this.pairTimeoutMs),
+          };
+          pending.timer.unref();
+          this.pendingPairings.set(requestId, pending);
+          pendingRequestId = requestId;
+          this.sendCommand(conn, {
+            type: 'pair_pending', requestId,
+            verificationCode: pending.verificationCode,
+            expiresAt: pending.expiresAt,
+          });
+          return;
         }
+        if (message.type !== 'hello') { conn.close(4001, 'Expected hello handshake'); return; }
+        const credential = Object.hasOwn(this.config.browsers, message.browserId)
+          ? this.config.browsers[message.browserId]
+          : undefined;
+        if (!credential || !tokensMatch(credential.token, message.pairingToken)
+          || (conn.origin !== undefined && conn.origin !== credential.extensionOrigin)) {
+          conn.close(4001, 'Invalid pairing token');
+          return;
+        }
+        session = this.activateSession(conn, message.browserId, message.browserName);
         this.sendCommand(conn, { type: 'welcome', browserId: message.browserId });
         return;
       }
@@ -406,8 +590,8 @@ export class BrowserBridgeServer {
   }
 
   private handleAuthenticatedMessage(session: BrowserSession, message: ExtensionMessage) {
-    if (message.type === 'hello') {
-      session.conn.close(1008, 'Unexpected duplicate hello');
+    if (message.type === 'hello' || message.type === 'pair_request') {
+      session.conn.close(1008, 'Unexpected duplicate handshake');
       return;
     }
     if (message.type === 'tabs_snapshot') {

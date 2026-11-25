@@ -781,6 +781,14 @@
 .browser-rail__tab-state--target { background: #ebe7ff; color: var(--vw-primary-hover); }
 .browser-rail__tab-state--active { background: #ebf8f2; color: var(--vw-success); }
 
+#browser-pairing-dialog .dialog-heading {
+  padding-right: 48px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 4px;
+}
+
 .browser-rail__pairing-inline {
   padding: 12px;
   display: grid;
@@ -823,61 +831,139 @@
   font-weight: 500;
 }
 
-.browser-rail__pairing-meta {
-  margin: 0;
+.browser-rail__pending-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+}
+
+.browser-rail > .browser-rail__pending-list {
+  flex: 0 0 auto;
+  max-height: 45%;
+  overflow-y: auto;
+}
+
+.browser-rail__pending-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 6px;
+  padding: 10px;
+  border: 1px solid #d8cffb;
+  border-radius: 10px;
+  background: var(--vw-primary-soft);
 }
 
-.browser-rail__pairing-row {
+.browser-rail__pending-card strong {
+  color: var(--vw-ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.browser-rail__pending-hint {
+  color: var(--vw-ink-soft);
+  font-size: 11px;
+}
+
+.browser-rail__pending-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.browser-rail__verification-code {
+  color: var(--vw-primary-hover);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 6px;
+  text-indent: 6px;
+}
+
+.browser-rail__pending-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
+.browser-rail__install-steps {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.browser-rail__install-steps li {
   min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 4px;
+}
+
+.browser-rail__install-steps strong {
+  color: var(--vw-ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.browser-rail__install-steps p,
+.browser-rail__paired p {
+  margin: 0;
+  color: var(--vw-ink-soft);
+  line-height: 1.45;
+}
+
+.browser-rail__paired {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--vw-line);
+}
+
+.browser-rail__paired h3 {
+  margin: 0 0 6px;
+  color: var(--vw-ink);
+  font-size: 12px;
+}
+
+.browser-rail__paired ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
   gap: 2px;
 }
 
-.browser-rail__pairing-row dt {
-  font-size: 11px;
-  color: var(--vw-muted);
-}
-
-.browser-rail__pairing-row dd {
-  margin: 0;
+.browser-rail__paired li {
   min-width: 0;
-  color: var(--vw-ink);
-}
-
-.browser-rail__pairing-code {
+  min-height: 32px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
-.browser-rail__pairing-code span {
+.browser-rail__paired-name {
   min-width: 0;
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--vw-ink);
+}
+
+.browser-rail__paired-status {
+  flex: 0 0 auto;
+  color: var(--vw-muted);
   font-size: 11px;
 }
 
-.browser-rail__copy-btn {
-  flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--vw-line);
-  border-radius: 6px;
-  background: var(--vw-paper);
-  color: var(--vw-ink-soft);
-  cursor: pointer;
-}
+.browser-rail__paired-status.is-online { color: var(--vw-success); }
 
 .browser-rail__pairing-dialog-actions {
   margin-top: 14px;

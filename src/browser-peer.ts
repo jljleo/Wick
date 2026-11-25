@@ -142,7 +142,10 @@ export class BrowserPeerSession implements BrowserPeer {
     if (this.busy) throw new Error('浏览器动作正在执行。');
     this.busy = true;
     try {
-      if (action.name === 'list_tabs') return { tree: this.bridge.getTree() };
+      if (action.name === 'list_tabs') {
+        const { running, port, error, browsers } = this.bridge.getTree();
+        return { tree: { running, port, error, browsers } };
+      }
       if (action.name === 'open_tab') return await this.bridge.openTab(action.browserId, action.url);
       if (action.name === 'focus_tab') {
         await this.bridge.focusTab(action.browserId, action.tabId);

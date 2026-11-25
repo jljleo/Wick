@@ -26,25 +26,41 @@ export async function startBridgeChromiumClient(htmlPath) {
     if (current && current.readyState <= WebSocket.OPEN) current.close(1000, 'Done');
   };
 
-  const connect = async ({ port, pairingToken }) => {
+  const connect = async ({ port, approve }) => {
     closeSocket();
     const ws = new WebSocket(`ws://127.0.0.1:${port}/bridge`);
     socket = ws;
     const send = payload => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload)); };
+    const syncTabs = async () => {
+      const tabs = [];
+      for (const [tabId, page] of pages) {
+        tabs.push({ tabId, windowId: 1, title: await page.title(), url: page.url(), active: true, pinned: false, debuggerAttached: false });
+      }
+      send({ type: 'tabs_snapshot', tabs });
+    };
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', () => {
-        send({ type: 'hello', browserId: 'fixture-chrome', browserName: 'Chrome', pairingToken });
+        send({ type: 'pair_request', browserId: 'fixture-chrome', browserName: 'Chrome' });
       }, { once: true });
       ws.addEventListener('error', () => reject(new Error('Bridge WS connect failed')), { once: true });
       ws.addEventListener('message', async event => {
         const cmd = JSON.parse(String(event.data));
-        if (cmd.type === 'welcome') {
-          const tabs = [];
-          for (const [tabId, page] of pages) {
-            tabs.push({ tabId, windowId: 1, title: await page.title(), url: page.url(), active: true, pinned: false, debuggerAttached: false });
+        if (cmd.type === 'pair_pending') {
+          try {
+            if (!/^\d{4}$/.test(cmd.verificationCode)) throw new Error('Invalid pairing verification code');
+            await approve(cmd.requestId);
+          } catch (error) {
+            reject(error);
           }
-          send({ type: 'tabs_snapshot', tabs });
+          return;
+        }
+        if (cmd.type === 'pair_approved') {
+          await syncTabs();
           resolve();
+          return;
+        }
+        if (cmd.type === 'pair_rejected') {
+          reject(new Error(`Bridge pairing rejected: ${cmd.reason}`));
           return;
         }
         if (!cmd.id) return;
