@@ -33,6 +33,7 @@ test('IPC channel catalog 只公开任务、用量、诊断、实时预览订阅
     openProviderAuth: 'providers:open',
     getBrowserTree: 'browser:tree',
     getBrowserBridgeInfo: 'browser:bridge-info',
+    toggleMaximize: 'window:maximize-toggle',
     focusBrowserTab: 'browser:focus-tab',
     openBrowserTab: 'browser:open-tab',
     subscribeLiveView: 'browser:live-subscribe',
@@ -46,7 +47,7 @@ test('IPC channel catalog 只公开任务、用量、诊断、实时预览订阅
 
   assert.deepEqual(IPC_CHANNELS, expected);
   assert.deepEqual(IPC_EVENTS, expectedEvents);
-  assert.equal(channels.length, 33);
+  assert.equal(channels.length, 34);
   assert.equal(events.length, 1);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.equal(new Set(events).size, events.length, '不同事件不得共享同一 channel');

@@ -37,6 +37,7 @@ export const mockApi = {
     pairingToken: 'pair-token-1',
     extensionPath: '/ext/chromium',
   })),
+  toggleMaximize: vi.fn(async () => true),
   focusBrowserTab: vi.fn(async () => undefined),
   openBrowserTab: vi.fn(async () => ({ tabId: 99 })),
   subscribeLiveView: vi.fn(async () => ({ status: 'idle' as const })),

@@ -32,6 +32,7 @@ export const IPC_CHANNELS = {
   openProviderAuth: 'providers:open',
   getBrowserTree: 'browser:tree',
   getBrowserBridgeInfo: 'browser:bridge-info',
+  toggleMaximize: 'window:maximize-toggle',
   focusBrowserTab: 'browser:focus-tab',
   openBrowserTab: 'browser:open-tab',
   subscribeLiveView: 'browser:live-subscribe',

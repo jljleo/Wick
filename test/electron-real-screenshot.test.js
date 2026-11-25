@@ -228,12 +228,26 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
     ({ app } = await launch(appDirectory, profile));
     const page = await app.firstWindow({ timeout: 30000 });
     assert.equal(page.url(), 'goallead://app/index.html');
-    assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize()), [1500, 960]);
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized()), true);
+    assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getNormalBounds().width), 1500);
+    assert.equal(await page.locator('.visual-workspace__header').evaluate(element => getComputedStyle(element).webkitAppRegion), 'none');
+    assert.equal(await page.locator('.visual-workspace__identity h1').evaluate(element => getComputedStyle(element).webkitAppRegion), 'drag');
     if (process.platform === 'darwin') {
       assert.deepEqual(
         await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition()),
         { x: 18, y: 17 },
       );
+      // 双击放大走显式 IPC：header 双击 → api.toggleMaximize() → 主进程切换。
+      assert.equal(await page.evaluate(() => window.goallead.toggleMaximize()), false);
+      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized()), false);
+      assert.equal(await page.evaluate(() => window.goallead.toggleMaximize()), true);
+      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized()), true);
+      // 真实鼠标双击 header 空白处（React 事件，header 本体 no-drag 不被吞）。
+      await page.locator('.visual-workspace__header').dblclick({ position: { x: 8, y: 8 } });
+      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized()), false);
+      // 单击按钮不应触发 toggle（按钮自身 onClick 阻止冒泡到 header 的 dblclick）。
+      await page.locator('.visual-workspace__actions button').first().click();
+      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized()), false);
     }
     await waitForFileText(join(profile, 'logs', 'main.log'), 'window.opened');
     await waitForAgent(page);

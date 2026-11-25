@@ -47,6 +47,7 @@ const api: GoalLeadApi & { cspNonce: string } = {
   openProviderAuth: provider => call(IPC_CHANNELS.openProviderAuth, { provider }),
   getBrowserTree: () => call(IPC_CHANNELS.getBrowserTree),
   getBrowserBridgeInfo: () => call(IPC_CHANNELS.getBrowserBridgeInfo),
+  toggleMaximize: () => call(IPC_CHANNELS.toggleMaximize),
   focusBrowserTab: input => call(IPC_CHANNELS.focusBrowserTab, input),
   openBrowserTab: input => call(IPC_CHANNELS.openBrowserTab, input),
   subscribeLiveView: input => call(IPC_CHANNELS.subscribeLiveView, input),

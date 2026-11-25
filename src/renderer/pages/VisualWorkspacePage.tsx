@@ -242,7 +242,7 @@ export function VisualWorkspacePage({
   if (!task || !effectiveTask) {
     return (
       <section id="page-task-space" className="visual-workspace visual-workspace--empty-shell">
-        <header className="visual-workspace__header">
+        <header className="visual-workspace__header" onDoubleClick={() => void api.toggleMaximize()}>
           <div className="visual-workspace__identity">
             {navToggle}
           </div>
@@ -280,7 +280,7 @@ export function VisualWorkspacePage({
 
   return (
     <section id="page-task-space" className="visual-workspace" data-task-id={effectiveTask.id}>
-      <header className="visual-workspace__header">
+      <header className="visual-workspace__header" onDoubleClick={() => void api.toggleMaximize()}>
         <div className="visual-workspace__identity">
           {navToggle}
           <h1 id="task-space-title" tabIndex={-1} title={effectiveTask.title}>{effectiveTask.title}</h1>

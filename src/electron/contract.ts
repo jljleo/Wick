@@ -49,6 +49,7 @@ export interface GoalLeadApi {
   openProviderAuth(provider: string): Promise<void>;
   getBrowserTree(): Promise<BrowserTreeSnapshot>;
   getBrowserBridgeInfo(): Promise<BrowserBridgeInfo>;
+  toggleMaximize(): Promise<boolean>;
   focusBrowserTab(input: FocusBrowserTabInput): Promise<void>;
   openBrowserTab(input: OpenBrowserTabInput): Promise<{ tabId: number }>;
   subscribeLiveView(input: { taskId: string }): Promise<LiveViewSubscriptionResult>;

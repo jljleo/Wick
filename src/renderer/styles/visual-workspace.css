@@ -78,6 +78,16 @@
   flex-wrap: wrap;
 }
 
+.visual-workspace__header-drag {
+  -webkit-app-region: drag;
+  flex: 1 1 100%;
+  min-height: 8px;
+}
+
+.visual-workspace__identity h1 {
+  -webkit-app-region: drag;
+}
+
 .visual-workspace__identity {
   min-width: 0;
   flex: 1 1 220px;

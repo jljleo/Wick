@@ -118,6 +118,15 @@ async function registerHandlers() {
       logger?.warn('renderer.event', { event, errorName });
     },
   });
+  register('toggleMaximize', z.undefined().optional(), () => {
+    if (!window) throw new UserError('窗口尚未就绪。', 503);
+    if (window.isMaximized()) {
+      window.unmaximize();
+      return false;
+    }
+    window.maximize();
+    return true;
+  });
 }
 
 async function loadAppResource(request: Request): Promise<Response> {
@@ -157,6 +166,7 @@ async function openWindow() {
     },
   });
   window = appWindow;
+  appWindow.maximize();
   if (devRendererUrl) {
     const origin = devRendererUrl.origin;
     appWindow.webContents.session.webRequest.onHeadersReceived(

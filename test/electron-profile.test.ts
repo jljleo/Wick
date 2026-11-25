@@ -30,6 +30,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     headerListener: null as null | ((details: { url: string; responseHeaders?: Record<string, string[]> }, callback: (response: { responseHeaders: Record<string, string[]> }) => void) => void),
   };
   class MockWindow extends EventEmitter {
+    maximized = false;
     webContents = Object.assign(new EventEmitter(), {
       mainFrame: { url: 'goallead://app/index.html' },
       setWindowOpenHandler() {},
@@ -40,6 +41,9 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     });
     constructor() { super(); harness.windows.push(this); }
     async loadURL(url: string) { this.webContents.mainFrame.url = url; harness.ready = true; }
+    maximize() { this.maximized = true; }
+    unmaximize() { this.maximized = false; }
+    isMaximized() { return this.maximized; }
     isMinimized() { return false; }
     restore() {} focus() {}
   }
@@ -100,6 +104,7 @@ test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', 
     await until(() => session.harness.ready);
     assert.equal(session.harness.paths.userData, profile);
     assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'goallead://app/index.html');
+    assert.equal(session.harness.windows[0]?.maximized, true);
     assert.equal(session.harness.headerListener, null);
     assert.equal(existsSync(join(profile, 'data', 'tasks.sqlite')), true);
     const logFile = join(profile, 'logs', 'main.log');
@@ -144,6 +149,14 @@ test('开发窗口加载配置的服务，IPC 和导航只信任该来源及主 
     let prevented = false;
     window.webContents.emit('will-navigate', { preventDefault() { prevented = true; } }, `${rendererUrl}index.html`);
     assert.equal(prevented, false);
+    const toggleHandler = session.harness.handlers.get('window:maximize-toggle'); assert.ok(toggleHandler);
+    assert.equal(session.harness.windows[0]?.maximized, true);
+    const firstToggle = await toggleHandler(event);
+    assert.deepEqual(firstToggle.ok ? firstToggle.value : null, false);
+    assert.equal(session.harness.windows[0]?.maximized, false);
+    const secondToggle = await toggleHandler(event);
+    assert.deepEqual(secondToggle.ok ? secondToggle.value : null, true);
+    assert.equal(session.harness.windows[0]?.maximized, true);
   } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
 });
 
