@@ -16,17 +16,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot, PendingBrowserPairing } from '../../../browser-bridge-contract.ts';
 import { Button } from '../../components/ui/button.tsx';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../components/ui/dialog.tsx';
+import { EMPTY_BROWSER_TREE, useBrowserTree } from '../../hooks/use-browser-tree.ts';
 import { useMediaQuery } from '../../hooks/use-media-query.ts';
 import { api } from '../../lib/api.ts';
 import { useShell } from '../../stores/shell.ts';
-
-const EMPTY_TREE: BrowserTreeSnapshot = {
-  running: false,
-  port: null,
-  error: null,
-  browsers: [],
-  pendingPairings: [],
-};
 
 const TONE_COUNT = 5;
 
@@ -240,6 +233,7 @@ export function BrowserTreeRail() {
   const [revokingBrowserId, setRevokingBrowserId] = useState<string | null>(null);
   const [revealingExtension, setRevealingExtension] = useState(false);
   const [connectionError, setConnectionError] = useState('');
+  const [restoreTimedOut, setRestoreTimedOut] = useState(false);
 
   const railRef = useRef<HTMLElement>(null);
   const railOpenerRef = useRef<HTMLElement | null>(null);
@@ -247,12 +241,7 @@ export function BrowserTreeRail() {
   const railDialogFocus = useRef({ openedFromRail: false, wasOpen: false });
   const newTabInputRef = useRef<HTMLInputElement>(null);
 
-  const browserTreeQuery = useQuery({
-    queryKey: ['browser-tree'],
-    queryFn: async () => (await api.getBrowserTree?.()) ?? EMPTY_TREE,
-    refetchInterval: 2000,
-    refetchIntervalInBackground: false,
-  });
+  const browserTreeQuery = useBrowserTree();
 
   const bridgeInfoQuery = useQuery({
     queryKey: ['browser-bridge-info'],
@@ -261,8 +250,20 @@ export function BrowserTreeRail() {
     refetchIntervalInBackground: false,
   });
 
-  const tree = browserTreeQuery.data ?? EMPTY_TREE;
+  const tree = browserTreeQuery.data ?? EMPTY_BROWSER_TREE;
   const bridgeInfo = bridgeInfoQuery.data ?? undefined;
+  const restoringConnection = tree.running && tree.browsers.length === 0
+    && (bridgeInfoQuery.isPending || (bridgeInfo?.pairedBrowsers.length ?? 0) > 0);
+  const activelyRestoring = restoringConnection && !restoreTimedOut;
+
+  useEffect(() => {
+    if (!restoringConnection) {
+      setRestoreTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setRestoreTimedOut(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [restoringConnection]);
 
   useEffect(() => {
     if (taskRailOpen && !railWasOpenRef.current) {
@@ -361,6 +362,12 @@ export function BrowserTreeRail() {
       window.clearTimeout(inner);
     };
   }, [settingsOpen, pairingOpen]);
+
+  function openPairingDialog() {
+    railDialogFocus.current.openedFromRail = true;
+    setTaskRailOpen(false);
+    setPairingOpen(true);
+  }
 
   function closeDrawer() {
     const opener = railOpenerRef.current;
@@ -526,8 +533,41 @@ export function BrowserTreeRail() {
           />
         ) : null}
 
-        <div className="browser-rail__tree" aria-label="已连接浏览器标签树">
-          {!tree.running || tree.browsers.length === 0 ? (
+        <div className="browser-rail__tree" aria-label="已连接浏览器标签树" aria-busy={browserTreeQuery.isPending || activelyRestoring}>
+          {browserTreeQuery.isPending ? (
+            <section className="browser-rail__pairing-inline" aria-label="浏览器标签页读取中" aria-busy="true">
+              <div className="browser-rail__pairing-title" role="status">
+                <Globe2 size={15} aria-hidden="true" />
+                <strong>正在读取浏览器标签页…</strong>
+              </div>
+            </section>
+          ) : activelyRestoring ? (
+            <section className="browser-rail__pairing-inline" aria-label="授权浏览器连接恢复中" aria-busy="true">
+              <div className="browser-rail__pairing-title" role="status">
+                <Globe2 size={15} aria-hidden="true" />
+                <strong>正在恢复已授权浏览器连接…</strong>
+              </div>
+            </section>
+          ) : restoringConnection ? (
+            <section className="browser-rail__pairing-inline" aria-label="等待已授权浏览器上线">
+              <div className="browser-rail__pairing-title">
+                <Globe2 size={15} aria-hidden="true" />
+                <strong>等待已授权浏览器上线</strong>
+              </div>
+              <p className="browser-rail__pairing-status">
+                打开 Chrome / Edge 即可自动重连；也可管理已有授权。
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="browser-rail__pairing-btn"
+                onClick={openPairingDialog}
+              >
+                管理连接
+              </Button>
+            </section>
+          ) : !tree.running || tree.browsers.length === 0 ? (
             <section className="browser-rail__pairing-inline" aria-label="浏览器连接引导">
               <div className="browser-rail__pairing-title">
                 <Globe2 size={15} aria-hidden="true" />
@@ -541,11 +581,7 @@ export function BrowserTreeRail() {
                 variant="outline"
                 size="sm"
                 className="browser-rail__pairing-btn"
-                onClick={() => {
-                  railDialogFocus.current.openedFromRail = true;
-                  setTaskRailOpen(false);
-                  setPairingOpen(true);
-                }}
+                onClick={openPairingDialog}
               >
                 查看安装引导
               </Button>
@@ -734,11 +770,7 @@ export function BrowserTreeRail() {
             size="sm"
             className="browser-rail__foot-connect"
             aria-label="连接浏览器"
-            onClick={() => {
-              railDialogFocus.current.openedFromRail = true;
-              setTaskRailOpen(false);
-              setPairingOpen(true);
-            }}
+            onClick={openPairingDialog}
           >
             <PlugZap size={14} aria-hidden="true" />
             <span>连接浏览器</span>

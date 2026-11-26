@@ -32,6 +32,21 @@ function latestConfirmedResult(detail: TaskDetail | undefined) {
   return detail?.runs.find(run => run.status === 'succeeded' && run.result) ?? null;
 }
 
+export function hasTaskDeliverable(task: TaskSummary, detail: TaskDetail | undefined): boolean {
+  return !isTaskActive(task)
+    && task.pending.length === 0
+    && !task.failure
+    && !task.browserOutcomeUncertain
+    && (Boolean(latestConfirmedResult(detail)) || (task.status === 'succeeded' && Boolean(latestAssistantReply(detail))));
+}
+
+function resultStatusTone(status: TaskSummary['status']): 'ok' | 'warn' | 'danger' | 'idle' {
+  if (status === 'succeeded') return 'ok';
+  if (status === 'waiting' || status === 'paused') return 'warn';
+  if (status === 'failed' || status === 'cancelled' || status === 'interrupted') return 'danger';
+  return 'idle';
+}
+
 function summarizeStep(event: TaskEvent): string {
   const raw = (event.browserAction?.summary || event.text || '').trim();
   if (!raw) return event.kind;
@@ -318,7 +333,7 @@ export function ResultCard({
 
   const showPending = task.pending.length > 0 && !pendingHidden;
   const showFailureRecovery = !!task.failure || browserUncertain;
-  const hasDeliverable = !activeTask && (!!confirmedResult || !!latestReply);
+  const hasDeliverable = hasTaskDeliverable(task, detail);
   const showDeliverable = hasDeliverable && !resultDismissed;
   const showQuickChips = !composeNewTask && !task.archivedAt && !task.pending.length && !browserUncertainBlocked;
   const showSeparateReply = !!latestReply
@@ -524,7 +539,7 @@ export function ResultCard({
   }
 
   return (
-    <div className="visual-workspace__overlays">
+    <>
       {showPending ? (
         <section id="task-pending" className="pending-card" aria-label="需要你处理">
           <div className="pending-card__header">
@@ -553,24 +568,22 @@ export function ResultCard({
       ) : null}
 
       {showFailureRecovery ? (
-        <div className="result-card result-card--recovery">
-          <ModelFailureRecovery
-            task={task}
-            draftKey={composerDraftKey}
-            composerId="message"
-            browserOutcomeUnknown={browserUncertain}
-            browserOutcomeReviewed={!browserUncertainBlocked}
-            onInspect={() => onOpenRecords('records')}
-            onReviewOutcome={reviewBrowserOutcome}
-          />
-        </div>
+        <ModelFailureRecovery
+          task={task}
+          draftKey={composerDraftKey}
+          composerId="message"
+          browserOutcomeUnknown={browserUncertain}
+          browserOutcomeReviewed={!browserUncertainBlocked}
+          onInspect={() => onOpenRecords('records')}
+          onReviewOutcome={reviewBrowserOutcome}
+        />
       ) : null}
 
       {showDeliverable ? (
         <section id="result-card" className="result-card" aria-label="任务结果卡">
           <header className="result-card__header">
-            <div className="result-card__status">
-              <CheckCircle2 size={14} aria-hidden="true" />
+            <div className={`result-card__status result-card__status--${resultStatusTone(task.status)}`}>
+              {task.status === 'succeeded' ? <CheckCircle2 size={14} aria-hidden="true" /> : null}
               <span>{taskStatusLabels[task.status]}</span>
               {confirmedResult?.finishedAt || confirmedResult?.startedAt ? (
                 <small>{formatTime(confirmedResult.finishedAt ?? confirmedResult.startedAt)}</small>
@@ -682,6 +695,6 @@ export function ResultCard({
           ) : null}
         </section>
       ) : null}
-    </div>
+    </>
   );
 }

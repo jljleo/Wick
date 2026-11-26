@@ -127,7 +127,7 @@ async function assertWorkspaceGeometry(page, label, { expectResultBarAligned = f
   const report = await page.evaluate(() => {
     const selectors = [
       '#command-dock',
-      '.command-dock__capsule',
+      '.dynamic-island',
       '.command-dock__bar',
       '#dock-trajectory',
       '#send',
@@ -151,8 +151,16 @@ async function assertWorkspaceGeometry(page, label, { expectResultBarAligned = f
       };
     }
     const workspace = document.querySelector('.visual-workspace');
+    const liveViewport = document.querySelector('.live-viewport');
+    const liveRect = liveViewport ? liveViewport.getBoundingClientRect() : null;
     const stage = document.querySelector('.live-viewport__stage');
     const stageRect = stage ? stage.getBoundingClientRect() : null;
+    const visibleChildrenRects = node => {
+      if (!node) return [];
+      return [...node.children]
+        .map(child => child.getBoundingClientRect())
+        .filter(rect => rect.width > 0 && rect.height > 0);
+    };
     const emptyClips = [];
     if (stageRect) {
       for (const selector of ['.live-viewport__empty-icon', '.live-viewport__empty strong', '.live-viewport__empty-sub']) {
@@ -171,14 +179,46 @@ async function assertWorkspaceGeometry(page, label, { expectResultBarAligned = f
         }
       }
     }
+    const actionsNode = document.querySelector('.visual-workspace__actions');
+    const actionsChildRects = visibleChildrenRects(actionsNode);
+    const identityNode = document.querySelector('.visual-workspace__identity');
+    const identityChildRects = visibleChildrenRects(identityNode);
+    const openTabNode = document.querySelector('.live-viewport__open-tab');
+    const openTabRect = openTabNode ? openTabNode.getBoundingClientRect() : null;
     return {
       innerWidth: window.innerWidth,
       innerHeight: window.innerHeight,
       docScrollWidth: document.documentElement.scrollWidth,
       workspaceScrollWidth: workspace ? workspace.scrollWidth : 0,
       workspaceClientWidth: workspace ? workspace.clientWidth : 0,
+      liveViewport: liveViewport && liveRect ? {
+        left: liveRect.left,
+        right: liveRect.right,
+        scrollLeft: liveViewport.scrollLeft,
+        scrollWidth: liveViewport.scrollWidth,
+        clientWidth: liveViewport.clientWidth,
+      } : null,
+      actionsScrollWidth: actionsNode ? actionsNode.scrollWidth : 0,
+      actionsClientWidth: actionsNode ? actionsNode.clientWidth : 0,
+      openTabRight: openTabRect && openTabRect.width > 0 ? openTabRect.right : null,
       items,
       emptyClips,
+      stage: stageRect ? { top: stageRect.top, bottom: stageRect.bottom } : null,
+      islandOpen: document.querySelector('.dynamic-island')?.classList.contains('is-open') ?? false,
+      headerLeft: identityNode ? {
+        right: Math.max(
+          identityNode.getBoundingClientRect().right,
+          ...identityChildRects.map(rect => rect.right),
+        ),
+      } : null,
+      headerRight: actionsNode ? {
+        left: actionsChildRects.length
+          ? Math.min(...actionsChildRects.map(rect => rect.left))
+          : actionsNode.getBoundingClientRect().left,
+        right: actionsChildRects.length
+          ? Math.max(...actionsChildRects.map(rect => rect.right))
+          : actionsNode.getBoundingClientRect().right,
+      } : null,
     };
   });
 
@@ -192,7 +232,24 @@ async function assertWorkspaceGeometry(page, label, { expectResultBarAligned = f
     report.workspaceScrollWidth <= report.workspaceClientWidth + 1,
     `${label}: workspace overflow ${report.workspaceScrollWidth} > ${report.workspaceClientWidth}`,
   );
-  for (const selector of ['#command-dock', '.command-dock__capsule', '.command-dock__bar', '#dock-trajectory', '#send']) {
+  if (report.liveViewport) {
+    assert.equal(report.liveViewport.scrollLeft, 0, `${label}: liveViewport scrolled horizontally (${report.liveViewport.scrollLeft})`);
+    assert.ok(
+      report.liveViewport.scrollWidth <= report.liveViewport.clientWidth + 1,
+      `${label}: liveViewport overflow ${report.liveViewport.scrollWidth} > ${report.liveViewport.clientWidth}`,
+    );
+  }
+  assert.ok(
+    report.actionsScrollWidth <= report.actionsClientWidth + 1,
+    `${label}: header actions overflow ${report.actionsScrollWidth} > ${report.actionsClientWidth}`,
+  );
+  if (report.openTabRight !== null && report.liveViewport) {
+    assert.ok(
+      report.openTabRight <= report.liveViewport.right + 1,
+      `${label}: open-tab button clipped right (${report.openTabRight} > ${report.liveViewport.right})`,
+    );
+  }
+  for (const selector of ['#command-dock', '.dynamic-island', '.command-dock__bar', '#dock-trajectory', '#send']) {
     assert.ok(report.items[selector], `${label}: expected visible ${selector}`);
   }
   for (const [selector, rect] of Object.entries(report.items)) {
@@ -201,14 +258,37 @@ async function assertWorkspaceGeometry(page, label, { expectResultBarAligned = f
     assert.ok(rect.top >= -1, `${label}: ${selector} clipped top (${rect.top})`);
     assert.ok(rect.bottom <= report.innerHeight + 1, `${label}: ${selector} clipped bottom (${rect.bottom} > ${report.innerHeight})`);
   }
-  if (expectResultBarAligned && report.items['#result-card'] && report.items['.command-dock__bar']) {
+  const island = report.items['.dynamic-island'];
+  const bar = report.items['.command-dock__bar'];
+  if (report.liveViewport && island) {
+    assert.ok(island.left >= report.liveViewport.left - 1, `${label}: island clipped left of liveViewport`);
+    assert.ok(island.right <= report.liveViewport.right + 1, `${label}: island clipped right of liveViewport`);
+  }
+  if (report.liveViewport && bar) {
+    assert.ok(bar.left >= report.liveViewport.left - 1, `${label}: command dock clipped left of liveViewport`);
+    assert.ok(bar.right <= report.liveViewport.right + 1, `${label}: command dock clipped right of liveViewport`);
+  }
+  if (island && bar) {
+    assert.ok(island.bottom <= bar.top + 1, `${label}: dynamic island overlaps command dock`);
+  }
+  const desktop = report.innerWidth > 830 && report.innerHeight > 700;
+  if (desktop && island && !report.islandOpen && report.stage) {
+    assert.ok(island.bottom <= report.stage.top + 1, `${label}: collapsed island covers webpage stage`);
+  }
+  if (desktop && island && report.headerLeft && report.headerRight) {
+    assert.ok(report.headerLeft.right <= island.left + 1, `${label}: island overlaps header left (${report.headerLeft.right} > ${island.left})`);
+    assert.ok(report.headerRight.left >= island.right - 1, `${label}: island overlaps header right (${report.headerRight.left} < ${island.right})`);
+    if (report.liveViewport) {
+      assert.ok(report.headerRight.right <= report.liveViewport.right + 1, `${label}: header right clipped (${report.headerRight.right} > ${report.liveViewport.right})`);
+    }
+  }
+  if (expectResultBarAligned && report.items['#result-card'] && bar) {
+    const card = report.items['#result-card'];
+    const cardCenter = (card.left + card.right) / 2;
+    const barCenter = (bar.left + bar.right) / 2;
     assert.ok(
-      Math.abs(report.items['#result-card'].left - report.items['.command-dock__bar'].left) <= 2,
-      `${label}: #result-card left (${report.items['#result-card'].left}) !== .command-dock__bar left (${report.items['.command-dock__bar'].left})`,
-    );
-    assert.ok(
-      Math.abs(report.items['#result-card'].right - report.items['.command-dock__bar'].right) <= 2,
-      `${label}: #result-card right (${report.items['#result-card'].right}) !== .command-dock__bar right (${report.items['.command-dock__bar'].right})`,
+      Math.abs(cardCenter - barCenter) <= 2,
+      `${label}: #result-card center (${cardCenter}) !== .command-dock__bar center (${barCenter})`,
     );
   }
 }
@@ -356,7 +436,8 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
     assert.equal(page.url(), 'goallead://app/index.html');
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized()), true);
     assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getNormalBounds().width), 1500);
-    assert.equal(await page.locator('.visual-workspace__header').evaluate(element => getComputedStyle(element).webkitAppRegion), 'none');
+    // Electron 44 normalizes CSS `none` to `no-drag`; the source keeps `none` and the header remains non-dragging.
+    assert.equal(await page.locator('.visual-workspace__header').evaluate(element => getComputedStyle(element).webkitAppRegion), 'no-drag');
     assert.equal(await page.locator('.visual-workspace__identity h1').evaluate(element => getComputedStyle(element).webkitAppRegion), 'drag');
     if (process.platform === 'darwin') {
       assert.deepEqual(
@@ -568,7 +649,7 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
       }
       await waitForStatus(reopened, layoutTask.id, 'succeeded');
       await reopened.locator('#result-card').waitFor({ state: 'visible', timeout: 15000 });
-      assert.equal(await reopened.locator('.command-dock__capsule-action').count(), 0);
+      assert.equal(await reopened.locator('.dynamic-island__action').count(), 0);
 
       const e2eShotDir = process.env.GOALLEAD_E2E_SCREENSHOT_DIR;
       if (e2eShotDir) await mkdir(e2eShotDir, { recursive: true });
@@ -587,7 +668,7 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
         await reopened.locator('#result-card button[aria-label="收起结果卡"]').click();
         await reopened.locator('#result-card').waitFor({ state: 'detached', timeout: 15000 });
         await reopened.locator('#dock-result').waitFor({ state: 'visible', timeout: 15000 });
-        assert.ok(await reopened.locator('.command-dock__capsule-action').isVisible());
+        assert.ok(await reopened.locator('.dynamic-island__action').isVisible());
         await assertWorkspaceGeometry(reopened, `${w}x${h} capsule-long`);
         if (w === 1500 && h === 960) await maybeSaveShot('1500x960-capsule-long.png');
 

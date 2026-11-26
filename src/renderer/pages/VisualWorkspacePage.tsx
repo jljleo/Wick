@@ -1,36 +1,20 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, PanelLeft, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { BrowserTreeSnapshot } from '../../browser-bridge-contract.ts';
 import type { AgentState } from '../../pi-contract.ts';
 import type { TaskDetail, WorkspaceSnapshot } from '../../workspace-contract.ts';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { CommandDock } from '../features/live/CommandDock.tsx';
-import { LiveViewport } from '../features/live/LiveViewport.tsx';
-import { ResultCard, type RecordsTab } from '../features/live/ResultCard.tsx';
+import { handleHeaderDoubleClick, LiveViewport } from '../features/live/LiveViewport.tsx';
+import { hasTaskDeliverable, ResultCard, type RecordsTab } from '../features/live/ResultCard.tsx';
 import { TaskHistory } from '../features/live/TaskHistory.tsx';
-import { isTaskActive } from '../features/tasks/task-message-gate.ts';
+import { TaskStatusIsland } from '../features/live/TaskStatusIsland.tsx';
+import { useBrowserTree } from '../hooks/use-browser-tree.ts';
 import { useMediaQuery } from '../hooks/use-media-query.ts';
 import { api } from '../lib/api.ts';
-import { formatTime, taskStatusLabels } from '../lib/format.ts';
+import { formatTime } from '../lib/format.ts';
 import { useShell } from '../stores/shell.ts';
-
-const EMPTY_BROWSER_TREE: BrowserTreeSnapshot = {
-  running: false,
-  port: null,
-  error: null,
-  browsers: [],
-  pendingPairings: [],
-};
-
-function statusToneClass(status: string) {
-  if (status === 'waiting' || status === 'paused') return 'visual-workspace__badge--warn';
-  if (status === 'failed' || status === 'cancelled' || status === 'interrupted') return 'visual-workspace__badge--danger';
-  if (status === 'succeeded') return 'visual-workspace__badge--ok';
-  if (status === 'running') return 'visual-workspace__badge--live';
-  return 'visual-workspace__badge--idle';
-}
 
 /**
  * Primary visual-first workspace centered on the live browser viewport, spatial trajectory,
@@ -91,12 +75,7 @@ export function VisualWorkspacePage({
     retry: false,
   });
 
-  const browserTree = useQuery({
-    queryKey: ['browser-tree'],
-    queryFn: async () => (await api.getBrowserTree?.()) ?? EMPTY_BROWSER_TREE,
-    refetchInterval: 2000,
-    refetchIntervalInBackground: false,
-  });
+  const browserTree = useBrowserTree();
 
   useEffect(() => {
     if (!task?.id) {
@@ -158,11 +137,7 @@ export function VisualWorkspacePage({
   const pendingSig = task
     ? `${task.id}:${task.pending.map(item => item.request?.requestId ?? `${item.plan?.planId}:${item.plan?.revision}`).join(',')}`
     : '';
-  const resultAvailable = Boolean(
-    effectiveTask
-    && !isTaskActive(effectiveTask)
-    && (confirmedResult || latestReply),
-  );
+  const resultAvailable = Boolean(effectiveTask && hasTaskDeliverable(effectiveTask, resolvedDetail));
   const resultDismissed = Boolean(resultSig && dismissedResultSig === resultSig);
   const pendingHidden = Boolean(pendingSig && pendingHiddenSig === pendingSig);
 
@@ -224,26 +199,13 @@ export function VisualWorkspacePage({
       agentState={agentState}
       agentLoading={agentLoading}
       browserTree={browserTree.data}
-      recordsOpen={recordsOpen}
-      onToggleRecords={() => setRecordsOpen(current => !current)}
-      resultAvailable={resultAvailable}
-      resultDismissed={resultDismissed}
-      onReopenResult={() => {
-        setDismissedResultSig(null);
-        setRecordsOpen(false);
-      }}
-      pendingHidden={pendingHidden}
-      onReopenPending={() => {
-        setPendingHiddenSig(null);
-        setRecordsOpen(false);
-      }}
     />
   );
 
   if (!task || !effectiveTask) {
     return (
       <section id="page-task-space" className="visual-workspace visual-workspace--empty-shell">
-        <header className="visual-workspace__header" onDoubleClick={() => void api.toggleMaximize()}>
+        <header className="visual-workspace__header" onDoubleClick={handleHeaderDoubleClick}>
           <div className="visual-workspace__identity">
             {navToggle}
           </div>
@@ -281,26 +243,6 @@ export function VisualWorkspacePage({
 
   return (
     <section id="page-task-space" className="visual-workspace" data-task-id={effectiveTask.id}>
-      <header className="visual-workspace__header" onDoubleClick={() => void api.toggleMaximize()}>
-        <div className="visual-workspace__identity">
-          {navToggle}
-          <h1 id="task-space-title" tabIndex={-1} title={effectiveTask.title}>{effectiveTask.title}</h1>
-          <Badge variant="outline" className={`visual-workspace__badge ${statusToneClass(effectiveTask.status)}`}>
-            <span className="visual-workspace__badge-dot" aria-hidden="true" />
-            <span>{taskStatusLabels[effectiveTask.status]}</span>
-          </Badge>
-          {effectiveTask.archivedAt ? (
-            <Badge variant="outline" className="visual-workspace__badge visual-workspace__badge--idle">
-              已归档
-            </Badge>
-          ) : null}
-        </div>
-        <div className="visual-workspace__actions">
-          <TaskHistory workspace={workspace} loading={loading} error={error} />
-          {createButton}
-        </div>
-      </header>
-
       {detail.isError ? (
         <div id="task-read-error" className="visual-workspace__read-error">
           <span id="task-read-status" role="status">
@@ -317,27 +259,64 @@ export function VisualWorkspacePage({
           task={effectiveTask}
           detail={resolvedDetail}
           browserTree={browserTree.data}
-        />
-      </div>
-
-      <div className="visual-workspace__dock-stack">
-        <ResultCard
-          task={effectiveTask}
-          detail={resolvedDetail}
-          detailReady={detailReady}
-          detailError={Boolean(detail.isError)}
-          recordsOpen={recordsOpen}
-          recordsTab={recordsTab}
-          onRecordsTabChange={setRecordsTab}
-          onOpenRecords={openRecords}
-          onCloseRecords={() => setRecordsOpen(false)}
-          resultDismissed={resultDismissed}
-          onDismissResult={() => setDismissedResultSig(resultSig)}
-          pendingHidden={pendingHidden}
-          onHidePending={() => setPendingHiddenSig(pendingSig)}
-          onRefreshAll={refreshAll}
-        />
-        {commandDock}
+          chromeLeading={(
+            <>
+              {navToggle}
+              <h1 id="task-space-title" tabIndex={-1} title={effectiveTask.title}>{effectiveTask.title}</h1>
+              {effectiveTask.archivedAt ? (
+                <Badge variant="outline" className="visual-workspace__badge visual-workspace__badge--idle">
+                  已归档
+                </Badge>
+              ) : null}
+            </>
+          )}
+          chromeActions={(
+            <>
+              <TaskHistory workspace={workspace} loading={loading} error={error} />
+              {createButton}
+            </>
+          )}
+        >
+          <TaskStatusIsland
+            task={effectiveTask}
+            recordsOpen={recordsOpen}
+            onToggleRecords={() => setRecordsOpen(current => !current)}
+            resultAvailable={resultAvailable}
+            resultDismissed={resultDismissed}
+            onReopenResult={() => {
+              setDismissedResultSig(null);
+              setRecordsOpen(false);
+            }}
+            pendingHidden={pendingHidden}
+            onReopenPending={() => {
+              setPendingHiddenSig(null);
+              setRecordsOpen(false);
+            }}
+            open={recordsOpen
+              || (resultAvailable && !resultDismissed)
+              || (!pendingHidden && effectiveTask.pending.length > 0)
+              || Boolean(effectiveTask.failure || effectiveTask.browserOutcomeUncertain)}
+            workspaceBusy={workspace?.busy ?? false}
+          >
+            <ResultCard
+              task={effectiveTask}
+              detail={resolvedDetail}
+              detailReady={detailReady}
+              detailError={Boolean(detail.isError)}
+              recordsOpen={recordsOpen}
+              recordsTab={recordsTab}
+              onRecordsTabChange={setRecordsTab}
+              onOpenRecords={openRecords}
+              onCloseRecords={() => setRecordsOpen(false)}
+              resultDismissed={resultDismissed}
+              onDismissResult={() => setDismissedResultSig(resultSig)}
+              pendingHidden={pendingHidden}
+              onHidePending={() => setPendingHiddenSig(pendingSig)}
+              onRefreshAll={refreshAll}
+            />
+          </TaskStatusIsland>
+          {commandDock}
+        </LiveViewport>
       </div>
     </section>
   );

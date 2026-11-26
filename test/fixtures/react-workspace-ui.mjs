@@ -583,6 +583,7 @@ document.head.append(cspProbeStyle);`);
           await new Promise(resolve => setTimeout(resolve, 35));
         }
         const state = await run(`({
+          viewport:{width:innerWidth,height:innerHeight},
           error:document.querySelector('#app-error')?.textContent,
           rendererErrors,
           taskTitle:document.querySelector('#task-space-title')?.textContent,
@@ -757,7 +758,22 @@ document.head.append(cspProbeStyle);`);
       };
       const assertViewportGeometry = async name => {
         const geometry = await run(`(()=>{
-          const result={x:document.documentElement.scrollWidth,w:innerWidth,
+          const live=document.querySelector('.live-viewport');
+          const liveRect=live?live.getBoundingClientRect():null;
+          const actions=document.querySelector('.visual-workspace__actions');
+          const identity=document.querySelector('.visual-workspace__identity');
+          const island=document.querySelector('.dynamic-island');
+          const visibleBoxes=node=>node?[...node.children].map(child=>{
+            const r=child.getBoundingClientRect();
+            return {left:r.left,right:r.right,width:r.width,height:r.height};
+          }).filter(item=>item.width>0&&item.height>0):[];
+          const actionChildren=visibleBoxes(actions);
+          const identityChildren=visibleBoxes(identity);
+          const result={x:document.documentElement.scrollWidth,w:innerWidth,h:innerHeight,
+            live:live&&liveRect?{left:liveRect.left,right:liveRect.right,scrollLeft:live.scrollLeft,scrollWidth:live.scrollWidth,clientWidth:live.clientWidth}:null,
+            actions:actions?{scrollWidth:actions.scrollWidth,clientWidth:actions.clientWidth,children:actionChildren}:null,
+            identityRight:identity?Math.max(identity.getBoundingClientRect().right,...identityChildren.map(item=>item.right)):null,
+            island:island?(()=>{const r=island.getBoundingClientRect();return {left:r.left,right:r.right};})():null,
             dialogs:[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].map(dialog=>{
               const rect=dialog.getBoundingClientRect();return {left:rect.left,right:rect.right};
             })};
@@ -768,6 +784,26 @@ document.head.append(cspProbeStyle);`);
           return result;
         })()`);
         assert.ok(geometry.x <= geometry.w + 1, `${name} 横向溢出 ${JSON.stringify(geometry)}`);
+        if (geometry.live) {
+          assert.equal(geometry.live.scrollLeft, 0, `${name} live-viewport 发生横向滚动 ${JSON.stringify(geometry.live)}`);
+          assert.ok(geometry.live.scrollWidth <= geometry.live.clientWidth + 1, `${name} live-viewport 内容横向溢出 ${JSON.stringify(geometry.live)}`);
+          if (geometry.actions) {
+            assert.ok(geometry.actions.scrollWidth <= geometry.actions.clientWidth + 1, `${name} 顶栏操作区溢出 ${JSON.stringify(geometry.actions)}`);
+            for (const child of geometry.actions.children) {
+              assert.ok(child.left >= 0 && child.right <= geometry.live.right + 1, `${name} 顶栏按钮越界 ${JSON.stringify({ child, live: geometry.live })}`);
+            }
+          }
+          if (geometry.w > 830 && geometry.h > 700 && geometry.island) {
+            assert.ok(geometry.island.left >= geometry.live.left - 1 && geometry.island.right <= geometry.live.right + 1, `${name} 胶囊越出画布 ${JSON.stringify(geometry)}`);
+            if (geometry.identityRight !== null) {
+              assert.ok(geometry.identityRight <= geometry.island.left + 1, `${name} 顶栏左侧与胶囊重叠 ${JSON.stringify(geometry)}`);
+            }
+            if (geometry.actions?.children.length) {
+              const actionsLeft = Math.min(...geometry.actions.children.map(child => child.left));
+              assert.ok(actionsLeft >= geometry.island.right - 1, `${name} 顶栏右侧与胶囊重叠 ${JSON.stringify(geometry)}`);
+            }
+          }
+        }
         for (const dialog of geometry.dialogs) {
           assert.ok(dialog.left >= 0 && dialog.right <= geometry.w + 1, `${name} 弹窗溢出`);
         }
@@ -1007,6 +1043,7 @@ document.head.append(cspProbeStyle);`);
             address:document.querySelector('.live-viewport__address')?.textContent,
             stage:box(document.querySelector('.live-viewport__stage')),
             overlay:box(document.querySelector('.live-viewport__overlay')),
+            ripple:box(document.querySelector('[data-testid="trajectory-ripple"]')),
             cursor:box(document.querySelector('.live-viewport__cursor')),
             cursorSvg:box(document.querySelector('.live-viewport__cursor svg')),
             pill:box(document.querySelector('.live-viewport__step-pill')),
@@ -1020,8 +1057,10 @@ document.head.append(cspProbeStyle);`);
         assert.ok(live.cursor.left >= live.stage.left - 1 && live.cursor.right <= live.stage.right + 1, JSON.stringify(live));
         assert.ok(live.cursor.top >= live.stage.top - 1 && live.cursor.bottom <= live.stage.bottom + 1, JSON.stringify(live));
         assert.match(live.pillText, /点击 · 点击定价方案/);
-        assert.equal(live.pillRight, '18px', JSON.stringify(live));
-        assert.ok(live.pill.right > live.cursorSvg.left && live.pill.width > 40, JSON.stringify(live));
+        assert.ok(live.pill.right <= live.cursorSvg.left + 1, JSON.stringify(live));
+        assert.ok(live.pill.right <= live.ripple.left - 1, JSON.stringify(live));
+        assert.ok(live.pill.left >= live.overlay.left - 1, JSON.stringify(live));
+        assert.ok(live.pill.width > 40, JSON.stringify(live));
         assert.ok(live.pill.bottom <= live.stage.bottom + 1, JSON.stringify(live));
 
         const focusCountBefore = await run("fixture.calls.filter(call=>call.method==='focus-tab').length");
@@ -1078,22 +1117,72 @@ document.head.append(cspProbeStyle);`);
         await wait("!!document.querySelector('#result-card') && !!document.querySelector('#send') && !!document.querySelector('#dock-trajectory')");
         const cardBounds = await run(`(()=>{
           const box=element=>{const r=element.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};
+          const live=document.querySelector('.live-viewport');
+          const body=document.querySelector('.result-card__body');
           return {
             card:box(document.querySelector('#result-card')),
+            live:box(live),
+            island:box(document.querySelector('.dynamic-island')),
+            identity:box(document.querySelector('.visual-workspace__identity')),
+            actions:box(document.querySelector('.visual-workspace__actions')),
             bar:box(document.querySelector('.command-dock__bar')),
+            bodyOverflow:body?{scrollWidth:body.scrollWidth,clientWidth:body.clientWidth}:null,
+            chips:[...document.querySelectorAll('.result-card__chip')].map(chip=>{
+              const r=chip.getBoundingClientRect();
+              return {left:r.left,right:r.right,scrollWidth:chip.scrollWidth,clientWidth:chip.clientWidth};
+            }),
+            islandOpen:document.querySelector('.dynamic-island')?.classList.contains('is-open'),
+            emptyVisibility:document.querySelector('.live-viewport__empty')?getComputedStyle(document.querySelector('.live-viewport__empty')).visibility:null,
+            oldContainers:document.querySelectorAll('.visual-workspace__dock-stack,.visual-workspace__overlays,.result-card--recovery').length,
             viewport:{width:innerWidth,height:innerHeight},
           };
         })()`);
+        assert.ok(cardBounds.card.left >= cardBounds.live.left - 1, JSON.stringify(cardBounds));
         assert.ok(cardBounds.card.right <= cardBounds.viewport.width + 1, JSON.stringify(cardBounds));
+        assert.ok(cardBounds.bar.left >= cardBounds.live.left - 1, JSON.stringify(cardBounds));
         assert.ok(cardBounds.bar.right <= cardBounds.viewport.width + 1, JSON.stringify(cardBounds));
-        assert.equal(await run("document.querySelector('.command-dock__capsule-action')"), null);
+        assert.ok(cardBounds.bodyOverflow && cardBounds.bodyOverflow.scrollWidth <= cardBounds.bodyOverflow.clientWidth + 1, JSON.stringify(cardBounds));
+        for (const chip of cardBounds.chips) {
+          assert.ok(chip.left >= cardBounds.card.left - 1 && chip.right <= cardBounds.card.right + 1, JSON.stringify({ chip, card: cardBounds.card }));
+          assert.ok(chip.scrollWidth <= chip.clientWidth + 1, JSON.stringify(chip));
+        }
+        assert.equal(cardBounds.islandOpen, true, JSON.stringify(cardBounds));
+        if (cardBounds.emptyVisibility !== null) {
+          assert.equal(cardBounds.emptyVisibility, 'hidden', JSON.stringify(cardBounds));
+        }
+        assert.equal(cardBounds.oldContainers, 0, JSON.stringify(cardBounds));
+        assert.ok(cardBounds.island.bottom <= cardBounds.bar.top + 1, JSON.stringify(cardBounds));
+        assert.ok(Math.abs((cardBounds.card.left + cardBounds.card.right) - (cardBounds.bar.left + cardBounds.bar.right)) <= 4, JSON.stringify(cardBounds));
+        if (cardBounds.viewport.width > 830 && cardBounds.viewport.height > 700) {
+          assert.ok(cardBounds.identity.right <= cardBounds.island.left + 1, JSON.stringify(cardBounds));
+          assert.ok(cardBounds.actions.left >= cardBounds.island.right - 1, JSON.stringify(cardBounds));
+        }
+        assert.equal(await run("document.querySelector('.dynamic-island__action')"), null);
+        if (cardBounds.viewport.width > 830) {
+          await pointerClick('button[aria-label="收起侧边栏"]');
+          await wait("document.querySelector('.browser-rail')?.dataset.collapsed==='true' && !!document.querySelector('#toggle-task-nav')");
+          await assertViewportGeometry('long-title-and-result-card-collapsed-rail');
+          await pointerClick('#toggle-task-nav');
+          await wait("document.querySelector('.browser-rail')?.dataset.collapsed==='false'");
+        }
         await capture('long-title-and-result-card');
 
         await pointerClickElement("[...document.querySelectorAll('#result-card button')].find(button=>button.textContent.includes('整理为要点清单'))");
         assert.equal(await run("document.querySelector('#message').value"), '请把上述结果整理为简洁要点清单');
+        await fill('#message', '第一行：核对公开来源与日期\n第二行：整理为要点清单\n第三行：保留需要人工确认的风险\n第四行：补充后续核对证据\n第五行：超限内容在输入区内部滚动');
+        const composer = await run(`(()=>{const input=document.querySelector('#message');
+          const bar=document.querySelector('.command-dock__bar').getBoundingClientRect();
+          return {whiteSpace:getComputedStyle(input).whiteSpace,height:input.getBoundingClientRect().height,
+            verticalScroll:input.scrollHeight>input.clientHeight,barBottom:bar.bottom,viewportHeight:innerHeight,
+            expanded:document.querySelector('#command-dock')?.dataset.editorExpanded};})()`);
+        assert.equal(composer.whiteSpace, 'pre-wrap', JSON.stringify(composer));
+        assert.ok(composer.height <= 120 && composer.height > 32, JSON.stringify(composer));
+        assert.equal(composer.verticalScroll, true, JSON.stringify(composer));
+        assert.equal(composer.expanded, 'true', JSON.stringify(composer));
+        assert.ok(composer.barBottom <= composer.viewportHeight + 1, JSON.stringify(composer));
         await pointerClick('#result-card button[aria-label="收起结果卡"]');
         await wait("!document.querySelector('#result-card') && !!document.querySelector('#dock-result')");
-        assert.ok(await run("!!document.querySelector('.command-dock__capsule-action')"));
+        assert.ok(await run("!!document.querySelector('.dynamic-island__action')"));
         await pointerClick('#dock-result');
         await wait("!!document.querySelector('#result-card')");
 
@@ -1280,9 +1369,15 @@ document.head.append(cspProbeStyle);`);
         assert.ok(pendingHeading.kindRight <= pendingHeading.formRight + 1, JSON.stringify(pendingHeading));
         assert.ok(pendingHeading.kindHeight <= pendingHeading.lineHeight * 1.6, JSON.stringify(pendingHeading));
         assert.equal(await run("document.querySelector('#send').disabled"), true);
+        assert.equal(await run("document.querySelector('#result-card')"), null);
+        assert.equal(await run("document.querySelector('#task-pending').closest('.dynamic-island--pending.is-open') !== null"), true);
+        assert.equal(await run(`(()=>{const island=document.querySelector('.dynamic-island').getBoundingClientRect();
+          const dock=document.querySelector('.command-dock__bar').getBoundingClientRect();return island.bottom<=dock.top+1;})()`), true);
 
         await pointerClickElement("[...document.querySelectorAll('#task-pending button')].find(button=>button.textContent.trim()==='稍后处理')");
         await wait("!document.querySelector('#task-pending') && !!document.querySelector('#dock-pending')");
+        assert.equal(await run("document.querySelector('#result-card')"), null);
+        assert.equal(await run("document.querySelector('.dynamic-island')?.classList.contains('is-pill')"), true);
         await pointerClick('#dock-pending');
         await wait("!!document.querySelector('#task-pending')");
 
@@ -1337,6 +1432,10 @@ document.head.append(cspProbeStyle);`);
         await wait("!!document.querySelector('.task-failure')?.textContent.includes('动作结果待核对')");
         assert.deepEqual(await run("[...document.querySelectorAll('.task-failure button')].map(button=>button.textContent.trim())"),
           ['查看工作记录', '我已核对页面与截图']);
+        assert.equal(await run("document.querySelector('.task-failure').closest('.dynamic-island--failure.is-open') !== null"), true);
+        assert.equal(await run("document.querySelector('#result-card')"), null);
+        assert.equal(await run("document.querySelector('.result-card--recovery')"), null);
+        assert.equal(await run("document.querySelector('#dock-status')"), null);
         assert.equal(await run("document.querySelector('#send')?.disabled"), true);
         await capture('model-failure-inline-outcome');
 
@@ -1455,6 +1554,14 @@ document.head.append(cspProbeStyle);`);
         const opened = await measure();
         assert.ok(opened.scrollHeight > opened.clientHeight, JSON.stringify(opened));
         assert.ok(opened.distance <= 8, `首次打开未定位到最新消息 ${JSON.stringify(opened)}`);
+        if (width <= 600) {
+          const headerBoxes = await run(`(()=>{
+            const title=document.querySelector('.records-panel__title-group').getBoundingClientRect();
+            const close=document.querySelector('.records-panel__close').getBoundingClientRect();
+            return {titleTop:title.top,closeTop:close.top};
+          })()`);
+          assert.ok(Math.abs(headerBoxes.closeTop - headerBoxes.titleTop) <= 12, JSON.stringify(headerBoxes));
+        }
         await capture('long-conversation-scroll');
 
         await run('fixture.messageBurst=37');
@@ -1509,7 +1616,7 @@ document.head.append(cspProbeStyle);`);
         fixture.failIntervention=false;fixture.failSubmission=false;
         window.dispatchEvent(new Event('focus'));
       })()`);
-      await wait("document.querySelector('.visual-workspace__badge')?.textContent.includes('已完成')");
+      await wait("document.querySelector('.dynamic-island__state')?.textContent.includes('已完成')");
       const pausesBeforeCheck = await run("fixture.calls.filter(call=>call.method==='pause').length");
       const interventionsBeforeCheck = await run("fixture.calls.filter(call=>call.method==='intervene').length");
       await scenario('finished-intervention-reconciliation', async () => {

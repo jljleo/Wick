@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { ExternalLink, Globe2, Image as ImageIcon, RefreshCcw } from 'lucide-react';
 import type { BrowserTreeSnapshot } from '../../../browser-bridge-contract.ts';
 import type { BrowserTarget, LiveViewFrame, LiveViewStatus } from '../../../electron/contract.ts';
@@ -21,6 +21,9 @@ export interface LiveViewportProps {
   task: TaskSummary;
   detail?: TaskDetail;
   browserTree?: BrowserTreeSnapshot;
+  chromeLeading?: ReactNode;
+  chromeActions?: ReactNode;
+  children?: ReactNode;
 }
 
 interface LiveSubscriptionState {
@@ -64,9 +67,17 @@ function samePointList(a: readonly TrajectoryPoint[], b: readonly TrajectoryPoin
 }
 
 /**
- * Renders the live screencast viewport, mini address bar, static screenshot fallback, and spatial cursor trajectory.
+ * Toggles window maximization only when double-clicking empty header chrome, ignoring nested interactive controls.
  */
-export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
+export function handleHeaderDoubleClick(event: ReactMouseEvent<HTMLElement>) {
+  if (event.target instanceof Element && event.target.closest('button, a, input, [role="button"]')) return;
+  void api.toggleMaximize();
+}
+
+/**
+ * Renders the unified canvas chrome, live screencast, static fallback, spatial trajectory, and floating commands.
+ */
+export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeActions, children }: LiveViewportProps) {
   const notify = useShell(state => state.notify);
   const selectedTarget = useShell(state => state.selectedTarget);
   const [liveState, setLiveState] = useState<LiveSubscriptionState>(() => emptyLiveState(task.id));
@@ -372,17 +383,22 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
   const polylinePoints = mappedPoints.map(({ mapped }) => `${mapped.x - mapped.rect.left},${mapped.y - mapped.rect.top}`).join(' ');
 
   return (
-    <div className="live-viewport" data-live-status={statusInfo.tone}>
-      <div className="live-viewport__bar">
-        <div className="live-viewport__address" title={addressLabel}>
-          <span className={`live-viewport__dot live-viewport__dot--${statusInfo.tone}`} aria-hidden="true" />
-          <Globe2 size={13} className="live-viewport__globe" aria-hidden="true" />
-          <span className="live-viewport__url">{addressLabel}</span>
+    <div className="live-viewport canvas-shell" data-live-status={statusInfo.tone}>
+      <header className="visual-workspace__header" onDoubleClick={handleHeaderDoubleClick}>
+        <div className="visual-workspace__identity">
+          {chromeLeading}
+          <span className="chrome-divider" aria-hidden="true" />
+          <div className="live-viewport__address" title={addressLabel}>
+            <span className={`live-viewport__dot live-viewport__dot--${statusInfo.tone}`} aria-hidden="true" />
+            <Globe2 size={13} className="live-viewport__globe" aria-hidden="true" />
+            <span className="live-viewport__url">{addressLabel}</span>
+          </div>
         </div>
-        <div className="live-viewport__bar-actions">
+        <div className="visual-workspace__actions">
           <span className={`live-viewport__status live-viewport__status--${statusInfo.tone}`}>
             {statusInfo.label}
           </span>
+          {chromeActions}
           <Button
             type="button"
             variant="outline"
@@ -393,11 +409,11 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
             disabled={!activeTarget || focusing}
             onClick={() => void handleFocusTab()}
           >
-            <span>在浏览器打开</span>
+            <span className="ext-prefix">在浏览器</span><span>打开</span>
             <ExternalLink size={12} aria-hidden="true" />
           </Button>
         </div>
-      </div>
+      </header>
 
       {focusError ? (
         <div className="live-viewport__inline-alert" role="alert">
@@ -546,6 +562,7 @@ export function LiveViewport({ task, detail, browserTree }: LiveViewportProps) {
           </div>
         ) : null}
       </div>
+      {children}
     </div>
   );
 }

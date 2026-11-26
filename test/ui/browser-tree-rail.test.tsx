@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../src/browser-bridge-contract.ts';
 import { App } from '../../src/renderer/app/App.tsx';
 import {
@@ -122,6 +122,10 @@ describe('BrowserTreeRail helper utilities', () => {
 });
 
 describe('BrowserTreeRail and TaskHistory', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
     setViewportWidth(1500);
     useShell.setState({
@@ -161,6 +165,63 @@ describe('BrowserTreeRail and TaskHistory', () => {
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
       byDay: [], byTask: [], byAgent: [], byModel: [],
     });
+  });
+
+  it('shows a loading state instead of pairing guidance during the initial browser-tree read', async () => {
+    let resolveTree!: (tree: BrowserTreeSnapshot) => void;
+    mockApi.getBrowserTree.mockReturnValue(new Promise(resolve => { resolveTree = resolve; }));
+    renderApp();
+
+    expect(screen.getByText('正在读取浏览器标签页…')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '浏览器连接引导' })).toBeNull();
+    expect(screen.queryByText('等待连接浏览器')).toBeNull();
+    expect(screen.queryByRole('button', { name: '查看安装引导' })).toBeNull();
+
+    resolveTree(structuredClone(sampleBrowserTree));
+    expect(await screen.findByText('Chrome')).toBeInTheDocument();
+    expect(screen.queryByText('正在读取浏览器标签页…')).toBeNull();
+  });
+
+  it('shows authorized-browser recovery instead of installation guidance while reconnecting', async () => {
+    mockApi.getBrowserTree.mockResolvedValue({ running: true, port: 37219, error: null, browsers: [], pendingPairings: [] });
+    mockApi.getBrowserBridgeInfo.mockResolvedValue({
+      ...structuredClone(sampleBridgeInfo),
+      pairedBrowsers: [{ browserId: 'chrome-main', browserName: 'Chrome', approvedAt: 1, connected: false }],
+    });
+    const { client } = renderApp();
+
+    expect(await screen.findByText('正在恢复已授权浏览器连接…')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '浏览器连接引导' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '查看安装引导' })).toBeNull();
+
+    mockApi.getBrowserTree.mockResolvedValue(structuredClone(sampleBrowserTree));
+    await client.invalidateQueries({ queryKey: ['browser-tree'] });
+    expect(await screen.findByText('Chrome')).toBeInTheDocument();
+    expect(screen.queryByText('正在恢复已授权浏览器连接…')).toBeNull();
+  });
+
+  it('transitions from restoring state to offline waiting prompt with Manage Connection action after 8s timeout', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mockApi.getBrowserTree.mockResolvedValue({ running: true, port: 37219, error: null, browsers: [], pendingPairings: [] });
+    mockApi.getBrowserBridgeInfo.mockResolvedValue({
+      ...structuredClone(sampleBridgeInfo),
+      pairedBrowsers: [{ browserId: 'chrome-main', browserName: 'Chrome', approvedAt: 1, connected: false }],
+    });
+
+    renderApp();
+    expect(await screen.findByText('正在恢复已授权浏览器连接…')).toBeInTheDocument();
+    const treeRegion = screen.getByRole('complementary', { name: '浏览器与工作区导航' }).querySelector('.browser-rail__tree')!;
+    expect(treeRegion).toHaveAttribute('aria-busy', 'true');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8100);
+    });
+
+    expect(await screen.findByText('等待已授权浏览器上线')).toBeInTheDocument();
+    expect(treeRegion).toHaveAttribute('aria-busy', 'false');
+    await user.click(screen.getByRole('button', { name: '管理连接' }));
+    expect(await screen.findByRole('dialog', { name: '连接日常浏览器' })).toBeInTheDocument();
   });
 
   it('renders grouped browser tabs with CSP-safe favicons, status labels, and sets target without stealing focus', async () => {
@@ -349,7 +410,11 @@ describe('BrowserTreeRail and TaskHistory', () => {
     expect(guide).not.toHaveTextContent('/Users/dev/CodeLead/extensions/chromium');
 
     mockApi.getBrowserTree.mockResolvedValue({ running: true, port: 37219, error: null, browsers: [], pendingPairings: [] });
-    await client.invalidateQueries({ queryKey: ['browser-tree'] });
+    mockApi.getBrowserBridgeInfo.mockResolvedValue({ ...structuredClone(sampleBridgeInfo), pairedBrowsers: [] });
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ['browser-tree'] }),
+      client.invalidateQueries({ queryKey: ['browser-bridge-info'] }),
+    ]);
     await waitFor(() => expect(screen.getByRole('region', { name: '浏览器连接引导' })).toHaveTextContent('等待连接浏览器'));
   });
 

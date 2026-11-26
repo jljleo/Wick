@@ -120,6 +120,10 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
       return node!;
     });
 
+    expect(card.closest('.dynamic-island.is-open')).not.toBeNull();
+    expect(card.closest('.dynamic-island--result')).not.toBeNull();
+    expect(document.querySelector('.visual-workspace__dock-stack')).toBeNull();
+    expect(document.querySelector('.visual-workspace__overlays')).toBeNull();
     expect(within(card).getByText('已确认价格对比结论：A 最便宜。')).toBeInTheDocument();
     expect(within(card).getByText('过程说明：已逐页核对价格。')).toBeInTheDocument();
     expect(within(card).getByText('1. 打开店铺页')).toBeInTheDocument();
@@ -145,6 +149,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     await user.click(within(document.querySelector<HTMLElement>('#result-card')!).getByText('2. 提取价格表'));
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
     const recordsTab = within(panel).getByRole('tab', { name: '完整工作记录', selected: true });
+    expect(panel.closest('.dynamic-island.is-open')).not.toBeNull();
     expect(recordsTab).toHaveFocus();
 
     await user.click(within(panel).getByRole('tab', { name: '对话历史' }));
@@ -200,6 +205,8 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
 
     renderApp();
     const recovery = await screen.findByRole('region', { name: '浏览器动作结果待核对' });
+    expect(recovery.closest('.dynamic-island--failure.is-open')).not.toBeNull();
+    expect(document.querySelector('.result-card--recovery')).toBeNull();
     expect(within(recovery).getByText('模型输出中断')).toBeInTheDocument();
     expect(screen.getByText('浏览器动作结果待核对；先查看工作记录与截图，确认后才能继续')).toBeInTheDocument();
 
@@ -253,6 +260,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
       expect(node).not.toBeNull();
       return node!;
     });
+    expect(pending.closest('.dynamic-island--pending.is-open')).not.toBeNull();
     expect(within(pending).getByText('公开资料范围？')).toBeInTheDocument();
 
     // Collapse with 稍后处理 and reopen via capsule #dock-pending
@@ -310,11 +318,11 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     expect(within(card).getByText('1. 提取首页标题')).toBeInTheDocument();
     expect(within(card).queryByText(/浏览器执行完成/)).not.toBeInTheDocument();
     expect(within(card).queryByText(/Agent · kimi-coding/)).not.toBeInTheDocument();
-    expect(document.querySelector('.command-dock__capsule-action')).toBeNull();
+    expect(document.querySelector('.dynamic-island__action')).toBeNull();
 
     // Dismissing ResultCard restores capsule summary; records panel still preserves raw internal events
     await user.click(within(card).getByRole('button', { name: '收起结果卡' }));
-    expect(document.querySelector('.command-dock__capsule-action')).toHaveTextContent(task.action);
+    expect(document.querySelector('.dynamic-island__action')).toHaveTextContent(task.action);
 
     await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
@@ -541,5 +549,84 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     await user.keyboard('{Escape}');
     await waitFor(() => expect(document.querySelector('#task-records-panel')).not.toBeInTheDocument());
     expect(document.querySelector('#dock-trajectory')).toHaveFocus();
+  });
+
+  it('never stacks ResultCard under ModelFailureRecovery when a failed task has prior assistant replies and avoids duplicate header errors', async () => {
+    const failedWithReply: TaskSummary = {
+      ...structuredClone(finishedTask),
+      status: 'failed',
+      action: '请求未完成',
+      error: '模型输出中断',
+      browserOutcomeUncertain: true,
+      browserOutcomeReviewedRunId: null,
+      failure: {
+        code: 'network',
+        provider: 'fixture',
+        model: 'one',
+        message: 'network error',
+        detail: 'ECONNRESET',
+        retryable: true,
+        at,
+      },
+      latestRun: {
+        id: ids.request,
+        agentId: ids.session,
+        senderAgentId: null,
+        status: 'failed',
+        text: '继续抓取页面',
+        result: null,
+        error: '模型输出中断',
+        startedAt: at,
+        finishedAt: at,
+      },
+    };
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [failedWithReply] });
+    mockApi.getTask.mockResolvedValue({
+      task: failedWithReply,
+      messages: [
+        { id: 'm-prev', agentId: ids.session, senderAgentId: null, runId: null, role: 'assistant', text: '之前已打开首页。', at, sessionId: ids.session, agentName: 'Browser Agent', senderName: null },
+      ],
+      events: [{ id: 10, agentId: ids.session, runId: ids.request, at, kind: 'browserAction', text: '点击提交', exitCode: 1 }],
+      runs: [failedWithReply.latestRun!],
+      messageCursor: 1,
+    });
+
+    renderApp();
+    await screen.findByRole('region', { name: '浏览器动作结果待核对' });
+    expect(document.querySelector('#result-card')).toBeNull();
+
+    const info = document.querySelector<HTMLElement>('.dynamic-island__info')!;
+    expect(info.querySelector('.dynamic-island__action')).not.toBeNull();
+    expect(info.querySelector('.dynamic-island__error')).toBeNull();
+  });
+
+  it('never renders ResultCard under PendingForms when a waiting task has clarification messages and collapses to pill on dismiss', async () => {
+    const user = userEvent.setup();
+    useShell.setState({ taskSpaceId: ids.task });
+    localStorage.setItem(LAST_TASK_KEY, ids.task);
+    mockApi.getTask.mockResolvedValue({
+      task: structuredClone(waitingTask),
+      messages: [
+        { id: 'm-wait', agentId: ids.session, senderAgentId: null, runId: null, role: 'assistant', text: '我会先确认来源范围。', at, sessionId: ids.session, agentName: 'Browser Agent', senderName: null },
+      ],
+      events: [],
+      runs: [],
+      messageCursor: 1,
+    });
+
+    renderApp();
+    const pending = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('#task-pending');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(document.querySelector('#result-card')).toBeNull();
+
+    await user.click(within(pending).getByRole('button', { name: '稍后处理' }));
+    expect(document.querySelector('#task-pending')).toBeNull();
+    expect(document.querySelector('#result-card')).toBeNull();
+    const island = document.querySelector<HTMLElement>('.dynamic-island')!;
+    expect(island).toHaveClass('is-pill');
+    expect(island).not.toHaveClass('is-open');
   });
 });

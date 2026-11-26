@@ -3,10 +3,7 @@ import {
   ArrowUpRight,
   Check,
   ChevronDown,
-  Pause,
-  Plus,
   Search,
-  Square,
   X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -20,7 +17,6 @@ import { Textarea } from '../../components/ui/textarea.tsx';
 import { useConfirmExecution } from '../../hooks/use-confirm-execution.tsx';
 import { useUiSettings } from '../../hooks/use-ui-settings.tsx';
 import { api } from '../../lib/api.ts';
-import { taskStatusLabels } from '../../lib/format.ts';
 import { nextThinkingLevel } from '../../lib/model-selection.ts';
 import { nextChoiceIndex } from '../../lib/ui-settings.ts';
 import { useShell, type SendTransaction } from '../../stores/shell.ts';
@@ -37,7 +33,7 @@ const thinkingLabels: Record<string, string> = {
 };
 
 const CREATE_UNCERTAIN_KEY = 'codelead-create-uncertain-v1';
-const TEXTAREA_MAX_HEIGHT = 140;
+const TEXTAREA_MAX_HEIGHT = 120;
 
 function initialCreateUncertain() {
   try {
@@ -78,14 +74,6 @@ function settledPaused(summary: TaskSummary | undefined | null) {
   return !!summary?.paused && !isTaskActive(summary);
 }
 
-function capsuleTone(task: TaskSummary) {
-  if (task.status === 'waiting' || task.status === 'paused') return 'warn';
-  if (task.status === 'failed' || task.status === 'cancelled' || task.status === 'interrupted') return 'danger';
-  if (task.status === 'succeeded') return 'ok';
-  if (task.status === 'running') return 'live';
-  return 'idle';
-}
-
 /**
  * Unified floating bottom CommandDock for task creation, follow-up messaging,
  * running pause-and-steer, target tag clearing, and dynamic task status controls.
@@ -99,13 +87,6 @@ export function CommandDock({
   agentState,
   agentLoading = false,
   browserTree,
-  recordsOpen = false,
-  onToggleRecords,
-  resultAvailable = false,
-  resultDismissed = false,
-  onReopenResult,
-  pendingHidden = false,
-  onReopenPending,
 }: {
   workspace?: WorkspaceSnapshot;
   task: TaskSummary | null;
@@ -115,18 +96,10 @@ export function CommandDock({
   agentState?: AgentState;
   agentLoading?: boolean;
   browserTree?: BrowserTreeSnapshot;
-  recordsOpen?: boolean;
-  onToggleRecords?: () => void;
-  resultAvailable?: boolean;
-  resultDismissed?: boolean;
-  onReopenResult?: () => void;
-  pendingHidden?: boolean;
-  onReopenPending?: () => void;
 }) {
   const composeNewTask = useShell(state => state.composeNewTask);
   const composeFocusSeq = useShell(state => state.composeFocusSeq);
   const setComposeNewTask = useShell(state => state.setComposeNewTask);
-  const startNewTask = useShell(state => state.startNewTask);
   const enterTaskSpace = useShell(state => state.enterTaskSpace);
   const openSettings = useShell(state => state.openSettings);
   const notify = useShell(state => state.notify);
@@ -165,7 +138,7 @@ export function CommandDock({
   const [sending, setSending] = useState(false);
   const [checkingSend, setCheckingSend] = useState(false);
   const [pausing, setPausing] = useState(false);
-  const [stopping, setStopping] = useState(false);
+  const [editorExpanded, setEditorExpanded] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const latestWorkspace = useRef(workspace);
@@ -220,8 +193,6 @@ export function CommandDock({
       ? (drafts[composerDraftKey] ?? (interveneTxKey ? drafts[interveneTxKey] : undefined) ?? '')
       : '';
   const sendOperation = transaction ? sendOperations[transaction.requestId] : undefined;
-  const activeTask = isTaskActive(taskSummary);
-
   const selectedTabRecord = useMemo(() => {
     if (!selectedTarget || !browserTree) return null;
     const browser = browserTree.browsers.find(item => item.browserId === selectedTarget.browserId);
@@ -240,7 +211,6 @@ export function CommandDock({
     setSending(false);
     setCheckingSend(false);
     setPausing(false);
-    setStopping(false);
   }, [task?.id, isCreateMode]);
 
   useEffect(() => {
@@ -284,11 +254,16 @@ export function CommandDock({
   useLayoutEffect(() => {
     const element = textareaRef.current;
     if (!element) return;
-    element.style.height = 'auto';
-    if (element.scrollHeight > 0) {
-      element.style.height = `${Math.min(element.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`;
+    if (!displayedDraft) {
+      element.style.height = '32px';
+      setEditorExpanded(false);
+      return;
     }
-  }, [displayedDraft, isCreateMode]);
+    element.style.height = '32px';
+    const nextHeight = element.scrollHeight > 0 ? Math.min(element.scrollHeight, TEXTAREA_MAX_HEIGHT) : 32;
+    element.style.height = `${nextHeight}px`;
+    setEditorExpanded(nextHeight > 40);
+  }, [displayedDraft, isCreateMode, selectedTarget?.browserId, selectedTarget?.tabId]);
 
   function isCurrentTask(targetId: string, generation: number) {
     return liveContextRef.current.generation === generation
@@ -382,7 +357,7 @@ export function CommandDock({
       return;
     }
     if (createBlocked) {
-      setCreateError(agentLoading ? '模型配置加载中，请稍候。' : '模型配置尚未就绪，请稍候。');
+      setCreateError(createBlockedMessage || '模型配置尚未就绪，请稍候。');
       return;
     }
     const value = createDraft.trim();
@@ -619,7 +594,7 @@ export function CommandDock({
   }
 
   async function checkUncertainTransaction() {
-    if (!transaction || checkingSend || sending || pausing || stopping) return;
+    if (!transaction || checkingSend || sending || pausing) return;
     if (!beginSendOperation(transaction.requestId, 'checking')) return;
     const check = transaction;
     const generation = liveContextRef.current.generation;
@@ -664,7 +639,7 @@ export function CommandDock({
 
   async function retryNotAppliedIntervention() {
     if (!taskSummary?.paused || !transaction || transaction.kind !== 'intervention' || transaction.phase !== 'not-applied') return;
-    if (taskSummary.archivedAt || isBrowserOutcomeBlocked(taskSummary) || sending || pausing || stopping) return;
+    if (taskSummary.archivedAt || isBrowserOutcomeBlocked(taskSummary) || sending || pausing) return;
     const generation = liveContextRef.current.generation;
     const retryTx = transaction;
     const txDraftRevision = useShell.getState().draftRevisions[retryTx.draftKey] ?? 0;
@@ -677,7 +652,7 @@ export function CommandDock({
 
   async function submitTaskCommand() {
     if (!taskSummary || !dockAction.allowed || !detailReady || detailError) return;
-    if (sending || pausing || stopping || transaction || !taskDraft.trim()) return;
+    if (sending || pausing || transaction || !taskDraft.trim()) return;
     const text = taskDraft.trim();
     if (dockAction.kind === 'intervention' && text.length > 4000) {
       setDockError('介入内容不能超过 4000 字');
@@ -862,47 +837,6 @@ export function CommandDock({
     await submitInterventionTx(nextTx, generation, targetId, txDraftRevision);
   }
 
-  async function handleQuickPause() {
-    if (!taskSummary || !activeTask || pausing || stopping || sending) return;
-    const targetId = taskSummary.id;
-    const generation = liveContextRef.current.generation;
-    setPausing(true);
-    setDockError('');
-    try {
-      await api.pauseTask({ taskId: targetId });
-      if (isCurrentTask(targetId, generation)) {
-        void refreshTaskQueries(targetId).catch(() => {});
-      }
-    } catch (cause) {
-      if (isCurrentTask(targetId, generation)) {
-        setDockError(cause instanceof Error ? cause.message : '暂停任务失败。');
-      }
-    } finally {
-      if (isCurrentTask(targetId, generation)) setPausing(false);
-    }
-  }
-
-  async function handleQuickStop() {
-    if (!taskSummary || !activeTask || stopping || pausing || sending) return;
-    const targetId = taskSummary.id;
-    const generation = liveContextRef.current.generation;
-    setStopping(true);
-    setDockError('');
-    try {
-      await api.cancelTask({ taskId: targetId });
-      if (isCurrentTask(targetId, generation)) {
-        void refreshTaskQueries(targetId).catch(() => {});
-      }
-    } catch (cause) {
-      if (isCurrentTask(targetId, generation)) {
-        setDockError(cause instanceof Error ? cause.message : '停止任务失败。');
-      }
-    } finally {
-      if (isCurrentTask(targetId, generation)) setStopping(false);
-    }
-  }
-
-  const primaryModelName = taskSummary?.participants[0]?.model.model;
   const textareaLocked = isCreateMode
     ? creating
     : sending || pausing || (!!transaction && transaction.phase !== 'not-applied');
@@ -913,18 +847,16 @@ export function CommandDock({
     ? '正在发送，等待任务记录确认…'
     : pausing
       ? '正在暂停当前执行…'
-      : stopping
-        ? '正在停止当前执行…'
-        : checking
+      : checking
           ? '正在核对发送结果…'
           : detailError
             ? '任务记录读取失败，暂不可发送'
             : !detailReady
               ? '任务记录读取中，暂不可发送'
-              : dockAction.reason;
+              : '';
 
   const taskSubmitDisabled = !dockAction.allowed || !detailReady || detailError
-    || sending || pausing || stopping || !!transaction || !taskDraft.trim();
+    || sending || pausing || !!transaction || !taskDraft.trim();
 
   const submitLabel = dockAction.mode === 'steer'
     ? (pausing ? '暂停中…' : sending ? '提交中…' : '暂停并纠偏')
@@ -938,7 +870,7 @@ export function CommandDock({
       ? '任务已暂停：输入调整要求，提交后立即继续…'
       : selectedTarget
         ? '针对所选标签输入下一步要求…'
-        : '输入下一步指令（从零打开或沿用任务上下文）…';
+        : '输入下一步指令…';
 
   const targetChip = selectedTarget && targetMonogram ? (
     <span className="command-dock__chip" title={selectedTarget.url || selectedTarget.title || ''}>
@@ -956,7 +888,7 @@ export function CommandDock({
         type="button"
         className="command-dock__chip-clear"
         aria-label="清除目标标签"
-        disabled={creating || sending || pausing || stopping}
+        disabled={creating || sending || pausing}
         onClick={() => setSelectedTarget(null)}
       >
         <X size={12} aria-hidden="true" />
@@ -964,92 +896,14 @@ export function CommandDock({
     </span>
   ) : null;
 
-  const showCapsuleAction = Boolean(
-    taskSummary?.action && (activeTask || !resultAvailable || resultDismissed || recordsOpen),
-  );
-
   return (
     <section
       id="command-dock"
       className="command-dock"
       data-mode={isCreateMode ? 'create' : 'task'}
+      data-editor-expanded={editorExpanded}
       aria-label={isCreateMode ? '新建任务命令栏' : '当前任务命令栏'}
     >
-      {!isCreateMode && taskSummary ? (
-        <div className="command-dock__capsule" aria-live="polite">
-          <div className="command-dock__capsule-info">
-            <span className={`command-dock__capsule-dot command-dock__capsule-dot--${capsuleTone(taskSummary)}`} aria-hidden="true" />
-            <span className="command-dock__capsule-state">{taskStatusLabels[taskSummary.status]}</span>
-            {showCapsuleAction ? (
-              <span className="command-dock__capsule-action" title={taskSummary.action || taskSummary.error || ''}>
-                {taskSummary.action}
-              </span>
-            ) : null}
-            {taskSummary.error ? (
-              <span className="command-dock__capsule-error" title={taskSummary.error}>
-                {taskSummary.error}
-              </span>
-            ) : null}
-          </div>
-          <div className="command-dock__capsule-actions">
-            {activeTask ? (
-              <>
-                <button
-                  id="dock-pause"
-                  type="button"
-                  className="command-dock__capsule-btn"
-                  disabled={pausing || stopping || sending}
-                  onClick={() => void handleQuickPause()}
-                >
-                  <Pause size={12} aria-hidden="true" />
-                  <span>{pausing ? '暂停中' : '暂停'}</span>
-                </button>
-                <button
-                  id="dock-stop"
-                  type="button"
-                  className="command-dock__capsule-btn command-dock__capsule-btn--danger"
-                  disabled={pausing || stopping || sending}
-                  onClick={() => void handleQuickStop()}
-                >
-                  <Square size={11} aria-hidden="true" />
-                  <span>{stopping ? '停止中' : '停止'}</span>
-                </button>
-              </>
-            ) : null}
-            {pendingHidden && taskSummary.pending.length > 0 ? (
-              <button
-                id="dock-pending"
-                type="button"
-                className="command-dock__capsule-btn command-dock__capsule-btn--warn"
-                onClick={() => onReopenPending?.()}
-              >
-                待处理 ({taskSummary.pending.length})
-              </button>
-            ) : null}
-            {resultAvailable && resultDismissed && !recordsOpen ? (
-              <button
-                id="dock-result"
-                type="button"
-                className="command-dock__capsule-btn"
-                onClick={() => onReopenResult?.()}
-              >
-                结果
-              </button>
-            ) : null}
-            <button
-              id="dock-trajectory"
-              type="button"
-              className="command-dock__capsule-btn"
-              aria-expanded={recordsOpen}
-              aria-controls="task-records-panel"
-              onClick={() => onToggleRecords?.()}
-            >
-              {recordsOpen ? '收起轨迹 ▴' : '轨迹 ▾'}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
       <div className="command-dock__bar">
         {isCreateMode ? (
           <form
@@ -1071,17 +925,30 @@ export function CommandDock({
               </button>
             </div>
 
-            {targetChip ? (
-              <div className="command-dock__context-row">
-                {targetChip}
-              </div>
-            ) : null}
+            <div className="command-dock__alerts">
+              <span id="new-task-description" className="sr-only">
+                创建后进入任务空间。Browser Agent 可以先澄清问题或提交计划。
+              </span>
+              <p id="new-task-busy" className="command-dock__status" role="status" hidden={!createBlockedMessage}>
+                {createBlockedMessage}
+              </p>
+              <p id="new-task-error" className="command-dock__error" role="alert" hidden={!createError || !!createUncertain}>
+                {createError}
+              </p>
+            </div>
 
-            <div className="command-dock__input-wrap">
-              <Textarea
-                ref={textareaRef}
-                id="message"
-                rows={2}
+            <div className="command-dock__main-row">
+              {targetChip ? (
+                <div className="command-dock__context-row">
+                  {targetChip}
+                </div>
+              ) : null}
+
+              <div className="command-dock__input-wrap">
+                <Textarea
+                  ref={textareaRef}
+                  id="message"
+                  rows={1}
                 maxLength={160}
                 className="command-dock__textarea"
                 placeholder="例如：调研 10 家 AI Agent 创业公司，收集产品与融资信息…"
@@ -1107,19 +974,7 @@ export function CommandDock({
               />
             </div>
 
-            <div className="command-dock__alerts">
-              <span id="new-task-description" className="command-dock__desc">
-                创建后进入任务空间。Browser Agent 可以先澄清问题或提交计划。
-              </span>
-              <p id="new-task-busy" className="command-dock__status" role="status" hidden={!createBlockedMessage}>
-                {createBlockedMessage}
-              </p>
-              <p id="new-task-error" className="command-dock__error" role="alert" hidden={!createError || !!createUncertain}>
-                {createError}
-              </p>
-            </div>
-
-            <div className="command-dock__toolbar">
+              <div className="command-dock__toolbar">
               <div className="command-dock__pickers">
                 <div className="model-picker" id="model-picker">
                   <span id="model-field-label" className="sr-only">模型</span>
@@ -1346,6 +1201,7 @@ export function CommandDock({
                   {creating ? '创建中…' : '创建并发送'}
                   <ArrowUpRight className="icon" aria-hidden="true" />
                 </Button>
+                </div>
               </div>
             </div>
           </form>
@@ -1377,7 +1233,7 @@ export function CommandDock({
                       id="dock-retry-intervene"
                       type="button"
                       className="command-dock__tx-btn command-dock__tx-btn--primary"
-                      disabled={!taskSummary?.paused || sending || pausing || stopping || !!taskSummary?.archivedAt || isBrowserOutcomeBlocked(taskSummary)}
+                      disabled={!taskSummary?.paused || sending || pausing || !!taskSummary?.archivedAt || isBrowserOutcomeBlocked(taskSummary)}
                       onClick={() => void retryNotAppliedIntervention()}
                     >
                       使用原标识重试
@@ -1387,17 +1243,28 @@ export function CommandDock({
               </div>
             ) : null}
 
-            {targetChip ? (
-              <div className="command-dock__context-row">
-                {targetChip}
+            {dockError || (!showTxBanner && taskStatusMessage) ? (
+              <div className="command-dock__alerts">
+                {dockError ? (
+                  <p id="dock-error" className="command-dock__error" role="alert">{dockError}</p>
+                ) : (
+                  <p id="dock-status" className="command-dock__status" role="status">{taskStatusMessage}</p>
+                )}
               </div>
             ) : null}
 
-            <div className="command-dock__input-wrap">
-              <Textarea
-                ref={textareaRef}
-                id="message"
-                rows={1}
+            <div className="command-dock__main-row">
+              {targetChip ? (
+                <div className="command-dock__context-row">
+                  {targetChip}
+                </div>
+              ) : null}
+
+              <div className="command-dock__input-wrap">
+                <Textarea
+                  ref={textareaRef}
+                  id="message"
+                  rows={1}
                 maxLength={dockAction.kind === 'intervention' ? 4000 : 20000}
                 className="command-dock__textarea"
                 placeholder={taskPlaceholder}
@@ -1431,33 +1298,7 @@ export function CommandDock({
               />
             </div>
 
-            {dockError || (!showTxBanner && taskStatusMessage) ? (
-              <div className="command-dock__alerts">
-                {dockError ? (
-                  <p id="dock-error" className="command-dock__error" role="alert">{dockError}</p>
-                ) : (
-                  <p id="dock-status" className="command-dock__status" role="status">{taskStatusMessage}</p>
-                )}
-              </div>
-            ) : null}
-
-            <div className="command-dock__toolbar">
-              <div className="command-dock__pickers">
-                {primaryModelName ? (
-                  <span className="command-dock__model-tag" title={primaryModelName}>
-                    {primaryModelName}
-                  </span>
-                ) : null}
-                <button
-                  type="button"
-                  className="command-dock__new-toggle"
-                  onClick={() => startNewTask()}
-                >
-                  <Plus size={12} aria-hidden="true" />
-                  <span>新任务</span>
-                </button>
-              </div>
-
+              <div className="command-dock__toolbar">
               <div className="command-dock__submit-group">
                 <Button
                   id="send"
@@ -1468,6 +1309,7 @@ export function CommandDock({
                   {submitLabel}
                   <ArrowUpRight className="icon" aria-hidden="true" />
                 </Button>
+                </div>
               </div>
             </div>
           </form>

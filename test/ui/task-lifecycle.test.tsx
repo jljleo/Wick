@@ -410,7 +410,7 @@ describe('task lifecycle', () => {
     expect(within(recovery).getByRole('button', { name: '我已核对页面与截图' })).toBeVisible();
     expect(within(recovery).queryByRole('button', { name: '载入上次要求' })).not.toBeInTheDocument();
     expect(document.querySelector('#send')).toBeDisabled();
-    expect(document.querySelector('#dock-status')).toHaveTextContent(/浏览器动作结果待核对/);
+    expect(document.querySelector('#dock-status')).toBeNull();
 
     await user.click(within(recovery).getByRole('button', { name: '我已核对页面与截图' }));
     expect(await within(recovery).findByRole('alert')).toHaveTextContent('核对结果保存失败');
@@ -991,7 +991,8 @@ describe('task lifecycle', () => {
     renderApp();
     await waitTaskReady(task);
 
-    expect(document.querySelector('#dock-status')).toHaveTextContent(/浏览器动作结果待核对/);
+    expect(screen.getByRole('region', { name: '浏览器动作结果待核对' })).toBeVisible();
+    expect(document.querySelector('#dock-status')).toBeNull();
     const message = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(message, '核对后再继续');
     expect(document.querySelector('#send')).toBeDisabled();

@@ -220,6 +220,88 @@ describe('LiveViewport component', () => {
     vi.useRealTimers();
   });
 
+  it('embeds injected window chrome and canvas commands without the legacy address bar', async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <LiveViewport
+          task={structuredClone(waitingTask)}
+          chromeLeading={<h1 id="task-space-title">统一顶栏任务</h1>}
+          chromeActions={<button type="button">历史</button>}
+        >
+          <div data-testid="canvas-command-content" />
+        </LiveViewport>
+      </QueryClientProvider>,
+    );
+
+    const header = document.querySelector<HTMLElement>('.visual-workspace__header');
+    expect(header).not.toBeNull();
+    expect(header).toContainElement(screen.getByRole('heading', { name: '统一顶栏任务' }));
+    expect(header).toContainElement(screen.getByRole('button', { name: '历史' }));
+    expect(header).toContainElement(screen.getByRole('button', { name: '在浏览器打开' }));
+    expect(header).toHaveTextContent('等待连接浏览器标签页');
+    expect(document.querySelector('.live-viewport__bar')).toBeNull();
+    expect(screen.getByTestId('canvas-command-content').closest('.live-viewport')).not.toBeNull();
+
+    await user.dblClick(header!);
+    expect(mockApi.toggleMaximize).toHaveBeenCalledOnce();
+  });
+
+  it('ignores double-clicks on interactive header buttons and only toggles maximize on empty header space', async () => {
+    const user = userEvent.setup();
+    const browserTree: BrowserTreeSnapshot = {
+      running: true,
+      port: 37219,
+      error: null,
+      pendingPairings: [],
+      browsers: [{
+        browserId: 'chrome-main',
+        browserName: 'Chrome',
+        connectedAt: 1,
+        tabs: [{
+          tabId: 7,
+          windowId: 1,
+          title: '目标页',
+          url: 'https://example.com',
+          active: true,
+          pinned: false,
+          debuggerAttached: false,
+        }],
+      }],
+    };
+    useShell.getState().setSelectedTarget({
+      browserId: 'chrome-main',
+      tabId: 7,
+      browserName: 'Chrome',
+      title: '目标页',
+      url: 'https://example.com',
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <LiveViewport
+          task={structuredClone(waitingTask)}
+          browserTree={browserTree}
+          chromeLeading={<h1 id="task-space-title">统一顶栏任务</h1>}
+          chromeActions={<button type="button">历史</button>}
+        />
+      </QueryClientProvider>,
+    );
+
+    const historyBtn = screen.getByRole('button', { name: '历史' });
+    const openTabBtn = screen.getByRole('button', { name: '在浏览器打开' });
+    expect(openTabBtn).toBeEnabled();
+
+    await user.dblClick(historyBtn);
+    await user.dblClick(openTabBtn);
+    expect(mockApi.toggleMaximize).not.toHaveBeenCalled();
+
+    const header = document.querySelector<HTMLElement>('.visual-workspace__header')!;
+    await user.dblClick(header);
+    expect(mockApi.toggleMaximize).toHaveBeenCalledOnce();
+  });
+
   it('subscribes cleanly, ignores foreign tasks, renders live frame and focuses browser tab', async () => {
     const user = userEvent.setup();
     const browserTree: BrowserTreeSnapshot = {

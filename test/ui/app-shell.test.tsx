@@ -131,6 +131,8 @@ describe('React workspace shell', () => {
     expect(screen.queryByRole('button', { name: '工作台' })).not.toBeInTheDocument();
     expect(screen.getByText('实时画面尚未接入')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '在浏览器打开' })).toBeDisabled();
+    expect(document.querySelector('.dynamic-island #dock-trajectory')).not.toBeNull();
+    expect(document.querySelector('#command-dock .command-dock__capsule')).toBeNull();
     await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
     expect(await screen.findByRole('region', { name: '任务轨迹与工作记录' })).toBeInTheDocument();
     expect(useShell.getState().taskSpaceId).toBe(ids.task);
@@ -767,6 +769,8 @@ describe('React workspace shell', () => {
     expect(document.querySelector<HTMLButtonElement>('#send')).toBeDisabled();
     expect(document.querySelector<HTMLButtonElement>('#model-trigger')).toBeDisabled();
     expect(document.querySelector('#new-task-busy')).toHaveTextContent('模型设置正在保存或认证中');
+    expect(document.querySelector('#new-task-description')).toHaveClass('sr-only');
+    expect(screen.getByRole('textbox', { name: '新任务内容' })).toHaveAttribute('rows', '1');
     expect(document.querySelector<HTMLButtonElement>('#send')).toHaveAttribute('aria-describedby', 'new-task-description new-task-busy');
   });
 

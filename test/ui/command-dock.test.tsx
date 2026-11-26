@@ -134,6 +134,53 @@ describe('CommandDock unified bottom command bar', () => {
     });
   });
 
+  it('places the task command dock inside the canvas with one main command row', async () => {
+    renderApp();
+    await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
+
+    const dock = document.querySelector<HTMLElement>('#command-dock');
+    expect(dock?.closest('.live-viewport')).not.toBeNull();
+    const mainRow = dock?.querySelector<HTMLElement>('.command-dock__main-row');
+    expect(mainRow).not.toBeNull();
+    expect(mainRow?.querySelector('#message')).not.toBeNull();
+    expect(mainRow?.querySelector('.command-dock__toolbar')).not.toBeNull();
+    expect(document.querySelectorAll('.visual-workspace__header')).toHaveLength(1);
+    expect(document.querySelector('.live-viewport__bar')).toBeNull();
+    expect(document.querySelector('.command-dock__new-toggle')).toBeNull();
+    expect(document.querySelector('.command-dock__model-tag')).toBeNull();
+  });
+
+  it('does not size an empty create editor from its wrapped placeholder', async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    const textarea = screen.getByRole('textbox', { name: '新任务内容' });
+    Object.defineProperty(textarea, 'scrollHeight', { configurable: true, get: () => 98 });
+
+    await user.type(textarea, '草稿');
+    await user.clear(textarea);
+    await waitFor(() => expect(textarea).toHaveStyle({ height: '32px' }));
+    expect(textarea).toHaveValue('');
+  });
+
+  it('grows a multiline draft without exceeding the 120px editor ceiling', async () => {
+    renderApp();
+    await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
+    const textarea = screen.getByRole('textbox', { name: '当前任务消息' });
+    let contentHeight = 54;
+    Object.defineProperty(textarea, 'scrollHeight', { configurable: true, get: () => contentHeight });
+
+    fireEvent.change(textarea, { target: { value: '第一行\n第二行' } });
+    await waitFor(() => expect(textarea).toHaveStyle({ height: '54px' }));
+    expect(document.querySelector('#command-dock')).toHaveAttribute('data-editor-expanded', 'true');
+
+    contentHeight = 180;
+    fireEvent.change(textarea, { target: { value: '第一行\n第二行\n第三行\n第四行' } });
+    await waitFor(() => expect(textarea).toHaveStyle({ height: '120px' }));
+    expect(textarea).toHaveValue('第一行\n第二行\n第三行\n第四行');
+  });
+
   it('passes selected target on first sendTaskMessage (never on createTask), and omits target after clearing chip', async () => {
     const user = userEvent.setup();
     const created: TaskSummary = {
@@ -354,7 +401,7 @@ describe('CommandDock unified bottom command bar', () => {
     await waitFor(() => expect(textarea).toHaveValue(''));
   });
 
-  it('supports capsule pause/stop/trajectory controls and paused intervention retry on not-applied', async () => {
+  it('supports island pause/stop/trajectory controls and paused intervention retry on not-applied', async () => {
     const user = userEvent.setup();
     useShell.setState({ taskSpaceId: runningTask.id });
     localStorage.setItem(LAST_TASK_KEY, runningTask.id);
@@ -375,6 +422,12 @@ describe('CommandDock unified bottom command bar', () => {
 
     const { queryClient } = renderApp();
     await screen.findByRole('heading', { name: '运行中监控任务', level: 1 });
+
+    const island = document.querySelector<HTMLElement>('.dynamic-island');
+    expect(island?.closest('.live-viewport')).not.toBeNull();
+    expect(island?.querySelector('#dock-pause')).not.toBeNull();
+    expect(document.querySelector('#command-dock')?.contains(island!)).toBe(false);
+    expect(document.querySelector('.command-dock__capsule')).toBeNull();
 
     await user.click(document.querySelector<HTMLButtonElement>('#dock-pause')!);
     await waitFor(() => expect(mockApi.pauseTask).toHaveBeenCalledWith({ taskId: runningTask.id }));
@@ -655,5 +708,48 @@ describe('CommandDock unified bottom command bar', () => {
       text: '改抓第二页价格，并整理表格',
     });
     expect(mockApi.pauseTask).not.toHaveBeenCalled();
+  });
+
+  it('reports the specific configuration-locked reason when pressing Enter in create mode', async () => {
+    const user = userEvent.setup();
+    mockApi.getAgentState.mockResolvedValue({
+      ...structuredClone(agentState),
+      locked: true,
+      configurationLocked: true,
+      backgroundRefresh: false,
+    });
+
+    renderApp();
+    await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+
+    const textarea = screen.getByRole('textbox', { name: '新任务内容' });
+    await user.type(textarea, '锁定期间回车创建');
+    await user.keyboard('{Control>}{Enter}{/Control}');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('模型设置正在保存或认证中；完成或取消后才能创建任务。');
+    expect(mockApi.createTask).not.toHaveBeenCalled();
+  });
+
+  it('shrinks a multiline draft back to 32px when lines are deleted without clearing to empty', async () => {
+    renderApp();
+    await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
+    const textarea = screen.getByRole('textbox', { name: '当前任务消息' });
+    let contentHeight = 140;
+    Object.defineProperty(textarea, 'scrollHeight', {
+      configurable: true,
+      get() {
+        return Math.max(contentHeight, Number.parseFloat((this as HTMLTextAreaElement).style.height) || 0);
+      },
+    });
+
+    fireEvent.change(textarea, { target: { value: '第一行\n第二行\n第三行\n第四行' } });
+    await waitFor(() => expect(textarea).toHaveStyle({ height: '120px' }));
+    expect(document.querySelector('#command-dock')).toHaveAttribute('data-editor-expanded', 'true');
+
+    contentHeight = 32;
+    fireEvent.change(textarea, { target: { value: '只剩一行内容' } });
+    await waitFor(() => expect(textarea).toHaveStyle({ height: '32px' }));
+    expect(document.querySelector('#command-dock')).toHaveAttribute('data-editor-expanded', 'false');
   });
 });
