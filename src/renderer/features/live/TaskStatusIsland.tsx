@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { TaskSummary } from '../../../workspace-contract.ts';
 import { api } from '../../lib/api.ts';
 import { taskStatusLabels } from '../../lib/format.ts';
+import { stripMarkdownInline } from '../../lib/markdown.tsx';
 import { useShell } from '../../stores/shell.ts';
 import { commandDockTaskAction, isTaskActive } from '../tasks/task-message-gate.ts';
 
@@ -46,9 +47,11 @@ export function TaskStatusIsland({
   const [action, setAction] = useState<'pause' | 'stop' | null>(null);
   const [actionError, setActionError] = useState('');
   const generationRef = useRef(0);
+  const actionLockRef = useRef(false);
 
   useEffect(() => {
     generationRef.current += 1;
+    actionLockRef.current = false;
     setAction(null);
     setActionError('');
   }, [task.id]);
@@ -56,11 +59,13 @@ export function TaskStatusIsland({
   const activeTask = isTaskActive(task);
   const showAction = Boolean(task.action && (activeTask || !resultAvailable || resultDismissed || recordsOpen));
   const blockingReason = commandDockTaskAction(task, task.primarySessionId, workspaceBusy).reason;
-  const statusDetail = blockingReason || (showAction ? task.action : '');
+  const rawStatusDetail = blockingReason || (showAction ? task.action : '');
+  const statusDetail = rawStatusDetail ? stripMarkdownInline(rawStatusDetail) : '';
 
   async function runAction(kind: 'pause' | 'stop') {
-    if (!activeTask || action || commandBusy) return;
+    if (!activeTask || actionLockRef.current || action || commandBusy) return;
     const generation = generationRef.current;
+    actionLockRef.current = true;
     setAction(kind);
     setActionError('');
     try {
@@ -78,7 +83,10 @@ export function TaskStatusIsland({
       setActionError(message);
       notify(message);
     } finally {
-      if (generationRef.current === generation) setAction(null);
+      if (generationRef.current === generation) {
+        actionLockRef.current = false;
+        setAction(null);
+      }
     }
   }
 

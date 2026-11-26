@@ -19,7 +19,7 @@ export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledreje
 export interface GoalLeadApi {
   getWorkspace(): Promise<WorkspaceSnapshot>;
   getTask(input: { taskId: string }): Promise<TaskDetail>;
-  createTask(input: { title: string; model?: PiModelSelection }): Promise<TaskSummary>;
+  createTask(input: { title: string; model?: PiModelSelection; operationId?: string }): Promise<TaskSummary>;
   renameTask(input: { taskId: string; title: string }): Promise<TaskSummary>;
   archiveTask(input: { taskId: string; archived: boolean }): Promise<TaskSummary>;
   sendTaskMessage(input: {

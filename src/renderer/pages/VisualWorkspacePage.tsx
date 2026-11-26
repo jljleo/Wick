@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, PanelLeft, Plus } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Bot, ChevronDown, PanelLeft, Plus } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentState } from '../../pi-contract.ts';
 import type { TaskDetail, WorkspaceSnapshot } from '../../workspace-contract.ts';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
+import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover.tsx';
 import { CommandDock } from '../features/live/CommandDock.tsx';
 import { handleHeaderDoubleClick, LiveViewport } from '../features/live/LiveViewport.tsx';
 import { hasTaskDeliverable, ResultCard, type RecordsTab } from '../features/live/ResultCard.tsx';
@@ -35,6 +36,7 @@ export function VisualWorkspacePage({
 }) {
   const queryClient = useQueryClient();
   const taskSpaceId = useShell(state => state.taskSpaceId);
+  const openSettings = useShell(state => state.openSettings);
   const startNewTask = useShell(state => state.startNewTask);
   const railCollapsed = useShell(state => state.railCollapsed);
   const setRailCollapsed = useShell(state => state.setRailCollapsed);
@@ -50,7 +52,10 @@ export function VisualWorkspacePage({
   const [pendingHiddenSig, setPendingHiddenSig] = useState<string | null>(null);
   const [freshDetailFor, setFreshDetailFor] = useState<string | null>(null);
   const [lastRead, setLastRead] = useState<{ taskId: string; at: Date } | null>(null);
+  const [titleTruncated, setTitleTruncated] = useState(false);
+  const [fullTitleOpen, setFullTitleOpen] = useState(false);
 
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
   const prevRenderTaskIdRef = useRef<string | null>(null);
   const cachedOnEntryRef = useRef<{ taskId: string; updatedAt: number } | null>(null);
 
@@ -129,6 +134,28 @@ export function VisualWorkspacePage({
   const detailReady = Boolean(task && resolvedDetail && freshDetailFor === task.id && !detail.isError);
   const lastReadForTask = task && lastRead?.taskId === task.id ? lastRead.at : null;
 
+  useEffect(() => {
+    setFullTitleOpen(false);
+  }, [effectiveTask?.id]);
+
+  useLayoutEffect(() => {
+    const element = titleRef.current;
+    if (!element || !effectiveTask) {
+      setTitleTruncated(false);
+      return;
+    }
+    const check = () => {
+      const truncated = element.scrollWidth > element.clientWidth + 1;
+      setTitleTruncated(truncated);
+      if (!truncated) setFullTitleOpen(false);
+    };
+    check();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(check);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [effectiveTask?.id, effectiveTask?.title]);
+
   const confirmedResult = resolvedDetail?.runs.find(run => run.status === 'succeeded' && run.result) ?? null;
   const latestReply = resolvedDetail?.messages.findLast(message => message.role === 'assistant') ?? null;
   const resultSig = task
@@ -152,6 +179,22 @@ export function VisualWorkspacePage({
   function openRecords(tab: RecordsTab = 'records') {
     setRecordsTab(tab);
     setRecordsOpen(true);
+  }
+
+  function focusPending() {
+    setPendingHiddenSig(null);
+    setRecordsOpen(false);
+    requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>(
+        '#task-pending input:not(:disabled), #task-pending textarea:not(:disabled)',
+      )
+        ?? document.querySelector<HTMLElement>(
+          '#task-pending button:not(.pending-card__later-icon):not(:disabled)',
+        )
+        ?? document.querySelector<HTMLElement>('#task-pending .pending-form');
+      target?.scrollIntoView?.({ block: 'nearest' });
+      target?.focus();
+    });
   }
 
   const showNavToggle = narrow || railCollapsed;
@@ -181,6 +224,7 @@ export function VisualWorkspacePage({
       variant="outline"
       size="sm"
       aria-label="新建任务"
+      title="新建任务"
       disabled={!workspace}
       onClick={() => startNewTask()}
     >
@@ -188,6 +232,10 @@ export function VisualWorkspacePage({
       <span>新建任务</span>
     </Button>
   );
+
+  const browserConnected = (browserTree.data?.browsers.length ?? 0) > 0;
+  const hasConfiguredModel = (agentState?.catalog ?? []).some(provider => provider.configured && provider.models.length > 0);
+  const modelMissing = !agentLoading && Boolean(agentState) && !hasConfiguredModel;
 
   const commandDock = (
     <CommandDock
@@ -199,6 +247,7 @@ export function VisualWorkspacePage({
       agentState={agentState}
       agentLoading={agentLoading}
       browserTree={browserTree.data}
+      onFocusPending={focusPending}
     />
   );
 
@@ -231,8 +280,22 @@ export function VisualWorkspacePage({
                 <Bot size={26} />
               </span>
               <h1 id="task-space-title" tabIndex={-1}>从一个任务开始</h1>
-              <p>连接浏览器后，在这里直接观察页面实时画面、空间轨迹并随时介入。</p>
-              <Button type="button" onClick={() => startNewTask()}>新建第一个任务</Button>
+              <p>连接浏览器与模型后，即可直接观察页面实时画面、空间轨迹并随时介入。</p>
+              <ol className="visual-workspace__prep-steps" aria-label="首次使用准备步骤">
+                <li className={browserConnected ? 'is-ready' : undefined}>
+                  <span>1. 连接浏览器</span>
+                  <small>{browserConnected ? '已连接' : '待连接'}</small>
+                </li>
+                <li className={hasConfiguredModel ? 'is-ready' : undefined}>
+                  <span>2. 连接模型</span>
+                  <small>{modelMissing ? '未连接' : hasConfiguredModel ? '已就绪' : '检查中'}</small>
+                </li>
+              </ol>
+              {modelMissing ? (
+                <Button id="empty-connect-model" type="button" onClick={() => openSettings('providers')}>连接模型</Button>
+              ) : (
+                <Button type="button" onClick={() => startNewTask()}>新建第一个任务</Button>
+              )}
             </div>
           )}
         </div>
@@ -262,7 +325,34 @@ export function VisualWorkspacePage({
           chromeLeading={(
             <>
               {navToggle}
-              <h1 id="task-space-title" tabIndex={-1} title={effectiveTask.title}>{effectiveTask.title}</h1>
+              <h1 ref={titleRef} id="task-space-title" tabIndex={-1} title={effectiveTask.title}>{effectiveTask.title}</h1>
+              {titleTruncated ? (
+                <Popover open={fullTitleOpen} onOpenChange={setFullTitleOpen}>
+                  <PopoverTrigger asChild>
+                    <button
+                      id="task-title-expand"
+                      type="button"
+                      className="visual-workspace__title-expand"
+                      aria-label="查看完整标题"
+                      title="查看完整标题"
+                      aria-expanded={fullTitleOpen}
+                      aria-controls="task-title-popover"
+                    >
+                      <ChevronDown size={13} aria-hidden="true" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    id="task-title-popover"
+                    className="visual-workspace__title-popover"
+                    role="dialog"
+                    aria-label="完整任务标题"
+                    align="start"
+                    sideOffset={6}
+                  >
+                    <p>{effectiveTask.title}</p>
+                  </PopoverContent>
+                </Popover>
+              ) : null}
               {effectiveTask.archivedAt ? (
                 <Badge variant="outline" className="visual-workspace__badge visual-workspace__badge--idle">
                   已归档

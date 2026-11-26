@@ -11,7 +11,7 @@ import { contentSecurityPolicy } from '../src/electron/csp.mjs';
 
 const fixture = fileURLToPath(new URL('./fixtures/react-workspace-ui.mjs', import.meta.url));
 const root = fileURLToPath(new URL('../', import.meta.url));
-const FULL_SIZES = ['1500x960', '1024x720', '600x800', '390x844', '390x610'];
+const FULL_SIZES = ['1500x960', '1440x900', '1024x720', '600x800', '390x844', '390x610'];
 const EXPECTED_SCENARIOS = [
   'loading',
   'workspace',
@@ -45,7 +45,7 @@ function pngSize(buffer) {
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
 
-test('真实 Electron：Browser Agent 任务空间与完整生命周期在五档窗口可用', { timeout: 240000 }, async t => {
+test('真实 Electron：Browser Agent 任务空间与完整生命周期在六档窗口可用', { timeout: 300000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-react-workspace-ui-'));
   const sizes = (process.env.GOALLEAD_UI_SIZES ?? FULL_SIZES.join(',')).split(',');
   const cspNonce = randomBytes(18).toString('base64');
@@ -62,7 +62,7 @@ test('真实 Electron：Browser Agent 任务空间与完整生命周期在五档
   let stdout = '', stderr = '';
   child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-  const deadline = setTimeout(() => child.kill('SIGKILL'), 235000);
+  const deadline = setTimeout(() => child.kill('SIGKILL'), 295000);
   try {
     const exit = await new Promise((resolve, reject) => {
       child.once('error', reject);

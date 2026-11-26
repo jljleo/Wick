@@ -103,6 +103,7 @@ export class Workbench {
   #active = new Map<string, Request>();
   #waiting = new Map<string, Waiting>();
   #taskMutations = new Set<string>();
+  #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
   #browserPeers = new Map<string, BrowserPeer>();
   #browserPeerListeners = new Set<(event: { taskId: string; peer: BrowserPeer | null; deleted?: boolean }) => void>();
   #shuttingDown = false;
@@ -196,7 +197,32 @@ export class Workbench {
     return this.#store.agents.events(members.map(member => member.sessionId), after);
   }
 
-  createTask(input: { title: string; model?: PiModelSelection }) {
+  #createOperationModelKey(model: PiModelSelection) {
+    return `${model.provider}\u0000${model.model}\u0000${model.thinkingLevel}`;
+  }
+
+  findCreateOperation(operationId: string, input: { title: string; model?: PiModelSelection }): ReturnType<typeof taskSummary> | null {
+    const record = this.#createOperations.get(operationId);
+    if (!record) return null;
+    const model = input.model ?? this.#settings().agent;
+    if (record.title !== input.title || record.modelKey !== this.#createOperationModelKey(model)) {
+      throw new UserError('创建操作标识已用于另一项任务。', 409);
+    }
+    try {
+      return taskSummary(this.#store, record.taskId);
+    } catch (error) {
+      if (error instanceof UserError && error.status === 404) {
+        throw new UserError('创建操作标识对应的任务已不存在。', 409);
+      }
+      throw error;
+    }
+  }
+
+  createTask(input: { title: string; model?: PiModelSelection; operationId?: string }) {
+    if (input.operationId) {
+      const existing = this.findCreateOperation(input.operationId, input);
+      if (existing) return existing;
+    }
     this.#unconfirmed();
     if (this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
     const model = input.model ?? this.#settings().agent;
@@ -205,6 +231,17 @@ export class Workbench {
       throw new UserError('最多保留 100 项任务，请删除不再需要的任务后重试。', 409);
     }
     const created = this.#store.workspace.createTask({ title: input.title, model });
+    if (input.operationId) {
+      if (this.#createOperations.size >= 500) {
+        const oldest = this.#createOperations.keys().next().value;
+        if (oldest !== undefined) this.#createOperations.delete(oldest);
+      }
+      this.#createOperations.set(input.operationId, {
+        taskId: created.task.id,
+        title: input.title,
+        modelKey: this.#createOperationModelKey(model),
+      });
+    }
     return taskSummary(this.#store, created.task.id);
   }
 

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/renderer/app/App.tsx';
 import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-action.tsx';
-import { ConfirmExecutionProvider } from '../../src/renderer/hooks/use-confirm-execution.tsx';
+import { ConfirmExecutionProvider, LOCAL_EXECUTION_CONSENT_KEY } from '../../src/renderer/hooks/use-confirm-execution.tsx';
 import { UiSettingsProvider } from '../../src/renderer/hooks/use-ui-settings.tsx';
 import { LAST_TASK_KEY, useShell } from '../../src/renderer/stores/shell.ts';
 import type { TaskDetail, TaskSummary } from '../../src/workspace-contract.ts';
@@ -55,7 +55,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     });
     localStorage.clear();
     localStorage.setItem(LAST_TASK_KEY, ids.task2);
-    localStorage.setItem('goallead-local-execution-v1', 'accepted');
+    localStorage.setItem(LOCAL_EXECUTION_CONSENT_KEY, 'accepted');
     mockApi.getWorkspace.mockResolvedValue(structuredClone(workspace));
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
     mockApi.getTask.mockResolvedValue({ task: structuredClone(finishedTask), messages: [], events: [], runs: [], messageCursor: 0 });
@@ -628,5 +628,97 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     const island = document.querySelector<HTMLElement>('.dynamic-island')!;
     expect(island).toHaveClass('is-pill');
     expect(island).not.toHaveClass('is-open');
+  });
+
+  it('renders lightweight Markdown cleanly in ResultCard and strips Markdown markers from TaskStatusIsland header note', async () => {
+    const user = userEvent.setup();
+    const rawResult = '结论：**加粗** `code` 与 [链接](https://example.com)（保留 foo_bar_baz 与 2 * 3 = 6）\n- 列表项';
+    const rawReply = '过程补充：**已核对** `detail`';
+    const markdownTask: TaskSummary = {
+      ...structuredClone(finishedTask),
+      status: 'running',
+      action: '**正在汇总** `定价`',
+      participants: [{ ...structuredClone(finishedTask.participants[0]!), status: 'running', action: '**正在汇总** `定价`' }],
+      latestRun: {
+        id: ids.request,
+        agentId: ids.session,
+        senderAgentId: null,
+        status: 'running',
+        text: '整理报告',
+        result: null,
+        error: null,
+        startedAt: at,
+        finishedAt: null,
+      },
+    };
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [markdownTask] });
+    mockApi.getTask.mockResolvedValue({
+      task: markdownTask,
+      messages: [],
+      events: [],
+      runs: [],
+      messageCursor: 0,
+    });
+
+    const { unmount } = renderApp();
+    await waitFor(() => {
+      expect(document.querySelector('.dynamic-island__action')).toHaveTextContent('正在汇总 定价');
+    });
+    expect(document.querySelector('.dynamic-island__action')?.textContent).not.toContain('**');
+    unmount();
+
+    const deliveredTask: TaskSummary = {
+      ...structuredClone(finishedTask),
+      action: '**完成汇总** `定价`',
+      latestRun: {
+        id: ids.request,
+        agentId: ids.session,
+        senderAgentId: null,
+        status: 'succeeded',
+        text: '整理报告',
+        result: rawResult,
+        error: null,
+        startedAt: at,
+        finishedAt: at,
+      },
+    };
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [deliveredTask] });
+    mockApi.getTask.mockResolvedValue({
+      task: deliveredTask,
+      messages: [
+        { id: 'm1', agentId: ids.session, senderAgentId: null, runId: ids.request, role: 'user', text: '整理报告', at, sessionId: ids.session, agentName: 'Browser Agent', senderName: '你' },
+        { id: 'm2', agentId: ids.session, senderAgentId: null, runId: ids.request, role: 'assistant', text: rawReply, at, sessionId: ids.session, agentName: 'Browser Agent', senderName: null },
+      ],
+      events: [],
+      runs: [deliveredTask.latestRun!],
+      messageCursor: 2,
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+    renderApp();
+    const card = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('#result-card');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+
+    const resultNode = card.querySelector<HTMLElement>('#task-result')!;
+    expect(resultNode.querySelector('strong')?.textContent).toBe('加粗');
+    expect(resultNode.querySelector('code')?.textContent).toBe('code');
+    expect(resultNode.querySelector('li')?.textContent).toBe('列表项');
+    expect(resultNode.querySelector('a')).toBeNull();
+    expect(resultNode.textContent).toContain('链接');
+    expect(resultNode.textContent).toContain('foo_bar_baz');
+    expect(resultNode.textContent).toContain('2 * 3 = 6');
+    expect(resultNode.textContent).not.toContain('**');
+
+    const replyNode = card.querySelector<HTMLElement>('.result-card__reply-copy')!;
+    expect(replyNode.querySelector('strong')?.textContent).toBe('已核对');
+    expect(replyNode.querySelector('code')?.textContent).toBe('detail');
+    expect(replyNode.textContent).not.toContain('**');
+
+    await user.click(within(card).getByRole('button', { name: '复制摘要' }));
+    expect(writeText).toHaveBeenCalledWith(rawResult);
   });
 });

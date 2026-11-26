@@ -1361,3 +1361,41 @@ test('sendTaskMessage 与 interveneTask 支持 target 元数据隔离拼装且�
     await f.close();
   }
 });
+
+test('createTask 按 operationId 幂等返回同一任务，并在参数冲突或任务删除后拒绝复用', async () => {
+  const f = await fixture();
+  try {
+    const operationId = randomUUID();
+    const first = f.lead.createTask({ title: '幂等创建任务', operationId });
+    const duplicate = f.lead.createTask({ title: '幂等创建任务', operationId });
+    assert.equal(duplicate.id, first.id);
+    assert.equal(f.lead.workspace().tasks.filter(item => item.title === '幂等创建任务').length, 1);
+
+    // Even after the created task starts executing, repeating the same operationId returns the existing task.
+    f.lead.sendTaskMessage({ taskId: first.id, text: '开始执行', requestId: randomUUID() });
+    const whileRunning = f.lead.createTask({ title: '幂等创建任务', operationId });
+    assert.equal(whileRunning.id, first.id);
+    await f.lead.wait(first.primarySessionId);
+
+    assert.throws(
+      () => f.lead.createTask({ title: '另一任务标题', operationId }),
+      error => error instanceof UserError && error.status === 409 && /操作标识已用于/.test(error.message),
+    );
+    assert.throws(
+      () => f.lead.createTask({
+        title: '幂等创建任务',
+        model: { provider: 'mock', model: 'other', thinkingLevel: 'high' },
+        operationId,
+      }),
+      error => error instanceof UserError && error.status === 409,
+    );
+
+    await f.lead.deleteTask(first.id);
+    assert.throws(
+      () => f.lead.createTask({ title: '幂等创建任务', operationId }),
+      error => error instanceof UserError && error.status === 409 && /已不存在/.test(error.message),
+    );
+  } finally {
+    await f.close();
+  }
+});

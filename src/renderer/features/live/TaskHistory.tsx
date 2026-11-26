@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, Bot, Clock, Pencil, Search, Trash2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronUp, Clock, Pencil, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TaskStatus, WorkspaceSnapshot } from '../../../workspace-contract.ts';
 import { Button } from '../../components/ui/button.tsx';
@@ -58,6 +58,7 @@ export function TaskHistory({
   const [filter, setFilter] = useState<TaskFilter>('all');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [expandedTitleId, setExpandedTitleId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
 
@@ -77,6 +78,7 @@ export function TaskHistory({
     wasOpenRef.current = historyOpen;
     if (!historyOpen) {
       setRenamingId(null);
+      setExpandedTitleId(null);
       setActionError('');
       return;
     }
@@ -375,11 +377,13 @@ export function TaskHistory({
               const isCurrent = page === 'taskspace' && task.id === taskSpaceId;
               const isBusy = busyId === task.id;
               const statusLabel = task.archivedAt ? '已归档' : taskStatusLabels[task.status];
+              const titleExpanded = expandedTitleId === task.id;
+              const longTitle = task.title.length > 28;
 
               return (
                 <div
                   key={task.id}
-                  className={`task-history__row${isCurrent ? ' task-history__row--current' : ''}`}
+                  className={`task-history__row${isCurrent ? ' task-history__row--current' : ''}${titleExpanded ? ' task-history__row--expanded' : ''}`}
                 >
                   {renamingId === task.id ? (
                     <form
@@ -435,6 +439,20 @@ export function TaskHistory({
                         </span>
                       </button>
                       <div className="task-history__row-actions">
+                        {longTitle ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="task-history__row-btn task-history__expand-btn"
+                            aria-label={titleExpanded ? `收起完整标题 ${task.title}` : `查看完整标题 ${task.title}`}
+                            title={titleExpanded ? '收起完整标题' : '查看完整标题'}
+                            aria-expanded={titleExpanded}
+                            onClick={() => setExpandedTitleId(current => (current === task.id ? null : task.id))}
+                          >
+                            {titleExpanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+                          </Button>
+                        ) : null}
                         <Button
                           type="button"
                           variant="ghost"

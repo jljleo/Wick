@@ -22,7 +22,7 @@
     "package:smoke": "node scripts/package-smoke.mjs",
     "test:ui": "vitest run",
     "test:ui:runtime": "npm run build && node --test test/react-workspace-ui.test.js",
-    "test:ui:runtime:full": "GOALLEAD_UI_SIZES=1500x960,1024x720,600x800,390x844,390x610 npm run test:ui:runtime",
+    "test:ui:runtime:full": "GOALLEAD_UI_SIZES=1500x960,1440x900,1024x720,600x800,390x844,390x610 npm run test:ui:runtime",
     "verify:ui": "npm run check && npm run test:ui && node --test test/csp.test.ts && npm run test:ui:runtime:full",
     "pretest": "npm run build",
     "test": "npm run test:ui && node --test --test-concurrency=1 test/*.test.ts test/*.test.js"

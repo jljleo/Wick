@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../../src/renderer/app/App.tsx';
-import { ConfirmExecutionProvider } from '../../src/renderer/hooks/use-confirm-execution.tsx';
+import { ConfirmExecutionProvider, LOCAL_EXECUTION_CONSENT_KEY } from '../../src/renderer/hooks/use-confirm-execution.tsx';
 import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-action.tsx';
 import { UiSettingsProvider } from '../../src/renderer/hooks/use-ui-settings.tsx';
 import { useShell } from '../../src/renderer/stores/shell.ts';
@@ -265,7 +265,7 @@ describe('migrated renderer interactions', () => {
       status: 'idle' as const,
       pending: [],
     };
-    localStorage.setItem('goallead-local-execution-v1', 'accepted');
+    localStorage.setItem(LOCAL_EXECUTION_CONSENT_KEY, 'accepted');
     mockApi.createTask.mockResolvedValue(created);
     mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
     mockApi.getTaskSubmission.mockResolvedValueOnce('ambiguous');

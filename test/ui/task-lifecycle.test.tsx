@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/renderer/app/App.tsx';
 import type { TaskSummary } from '../../src/workspace-contract.ts';
 import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-action.tsx';
-import { ConfirmExecutionProvider } from '../../src/renderer/hooks/use-confirm-execution.tsx';
+import { ConfirmExecutionProvider, LOCAL_EXECUTION_CONSENT_KEY } from '../../src/renderer/hooks/use-confirm-execution.tsx';
 import { UiSettingsProvider } from '../../src/renderer/hooks/use-ui-settings.tsx';
 import { LAST_TASK_KEY, useShell } from '../../src/renderer/stores/shell.ts';
 import { agentState, at, finishedTask, ids, waitingTask, workspace } from './data.ts';
@@ -1175,7 +1175,7 @@ describe('task lifecycle', () => {
   it('blocks a send when the durable transaction cannot be stored', async () => {
     const user = userEvent.setup();
     const task = structuredClone(finishedTask);
-    localStorage.setItem('goallead-local-execution-v1', 'accepted');
+    localStorage.setItem(LOCAL_EXECUTION_CONSENT_KEY, 'accepted');
     localStorage.setItem(LAST_TASK_KEY, task.id);
     mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [task] });
     mockApi.getTask.mockResolvedValue({ task: structuredClone(task), messages: [], events: [], runs: [] });
@@ -1354,7 +1354,7 @@ describe('task lifecycle', () => {
     const user = userEvent.setup();
     let task: TaskSummary = { ...structuredClone(finishedTask), paused: true, status: 'paused' };
     localStorage.setItem(LAST_TASK_KEY, task.id);
-    localStorage.setItem('goallead-local-execution-v1', 'accepted');
+    localStorage.setItem(LOCAL_EXECUTION_CONSENT_KEY, 'accepted');
     mockApi.getWorkspace.mockImplementation(async () => ({ ...structuredClone(workspace), tasks: [task] }));
     mockApi.getTask.mockImplementation(async () => ({ task, messages: [], events: [], runs: [] }));
     mockApi.interveneTask.mockRejectedValue(new Error('IPC response lost'));

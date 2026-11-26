@@ -8,7 +8,7 @@ CodeLead 面向需要在桌面端让 AI Agent 协助处理网页任务的个人�
 
 1. **v2 极简视觉优先体验**：放弃 Coding Agent 式右侧聊天工作台，主视口全幅展示网页画面与空间光标轨迹，仅保留左侧可折叠「浏览器 → 标签页」父子树、画布 44px 统一顶栏嵌入式灵动状态胶囊 `TaskStatusIsland`（原地承接状态、待办、结果浮卡、失败恢复与工作记录）与底部唯一悬浮命令框 `CommandDock`；并行多页时一键切换 2×2 监看墙并支持单格原地人工介入（交互原型已固化于 [DESIGN.md](DESIGN.md)）。
 2. **纯 TypeScript 驱动架构**：保留 `Pi Agent` 作为模型/认证/用量大脑，以「极薄 Chromium MV3 扩展桥 + 现成 `Playwright` 原子操作」取代旧 Python `Browser Use` 链路，优先打通「已有标签页操作」与「从零后台新开页执行」。
-3. **4 模块分步落地顺序**：`browser-bridge`（已完成验收）→ `playwright-driver`（已完成验收）→ `visual-workspace`（已完成实现与真实双闭环实测，待最终确认）→ `parallel-wall`（待实施，能力地图与当前进度见 [requirements](docs/requirements.md)）。
+3. **4 模块分步落地顺序**：`browser-bridge`（已完成验收）→ `playwright-driver`（已完成验收）→ `visual-workspace`（已完成验收）→ `parallel-wall`（暂缓，待另行规划，能力地图与当前进度见 [requirements](docs/requirements.md)）。
 
 ## 当前已运行基线
 

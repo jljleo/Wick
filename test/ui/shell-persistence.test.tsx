@@ -202,4 +202,118 @@ describe('shell transaction persistence', () => {
     expect(reloaded.useShell.getState().sendTransactions).toEqual({ [interveneKey]: validWithTarget });
     expect(reloaded.useShell.getState().drafts).toEqual({ [interveneKey]: '带着目标继续' });
   });
+
+  it('persists ordinary task drafts, create draft, and pending answers across reloads and cleans on delete', async () => {
+    const first = await import(shellPath);
+    const otherTask = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const otherSession = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const otherDraftKey = `${otherTask}/${otherSession}`;
+    const answerKey = `${taskId}/${sessionId}/ffffffff-ffff-4fff-8fff-ffffffffffff`;
+
+    first.useShell.getState().setDraft(first.CREATE_DRAFT_KEY, '刷新前的新建草稿');
+    first.useShell.getState().setDraft(draftKey, '刷新前尚未发送的普通草稿');
+    first.useShell.getState().setDraft(otherDraftKey, '任务 B 草稿');
+    first.useShell.getState().setAnswers(answerKey, [{ questionId: '', text: '刷新前人工回答' }]);
+
+    vi.resetModules();
+    const reloaded = await import(shellPath);
+    expect(reloaded.useShell.getState().drafts[reloaded.CREATE_DRAFT_KEY]).toBe('刷新前的新建草稿');
+    expect(reloaded.useShell.getState().drafts[draftKey]).toBe('刷新前尚未发送的普通草稿');
+    expect(reloaded.useShell.getState().drafts[otherDraftKey]).toBe('任务 B 草稿');
+    expect(reloaded.useShell.getState().answers[answerKey]).toEqual([{ questionId: '', text: '刷新前人工回答' }]);
+
+    // Deleting a task removes its drafts & answers while keeping unrelated tasks and create draft intact.
+    expect(reloaded.useShell.getState().clearDrafts(`${taskId}/`)).toBe(true);
+    vi.resetModules();
+    const afterDelete = await import(shellPath);
+    expect(afterDelete.useShell.getState().drafts[draftKey]).toBeUndefined();
+    expect(afterDelete.useShell.getState().answers[answerKey]).toBeUndefined();
+    expect(afterDelete.useShell.getState().drafts[otherDraftKey]).toBe('任务 B 草稿');
+    expect(afterDelete.useShell.getState().drafts[afterDelete.CREATE_DRAFT_KEY]).toBe('刷新前的新建草稿');
+  });
+
+  it('drops corrupt or oversized persisted drafts and answers cleanly on load', async () => {
+    const first = await import(shellPath);
+    const otherSession = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const oversizedKey = `${taskId}/${otherSession}`;
+    const validAnswerKey = `${taskId}/${sessionId}/req-1`;
+    localStorage.setItem(first.DRAFTS_KEY, JSON.stringify({
+      badKey: 'invalid',
+      [oversizedKey]: 'x'.repeat(20001),
+      [draftKey]: '合法草稿',
+    }));
+    localStorage.setItem(first.ANSWERS_KEY, JSON.stringify({
+      badAnswerKey: [{ questionId: '', text: 'x' }],
+      [validAnswerKey]: [{ questionId: '', text: '合法回答' }],
+    }));
+
+    vi.resetModules();
+    const reloaded = await import(shellPath);
+    expect(reloaded.useShell.getState().drafts).toEqual({ [draftKey]: '合法草稿' });
+    expect(reloaded.useShell.getState().answers).toEqual({ [validAnswerKey]: [{ questionId: '', text: '合法回答' }] });
+    expect(JSON.parse(localStorage.getItem(reloaded.DRAFTS_KEY) ?? '{}')).toEqual({ [draftKey]: '合法草稿' });
+    expect(JSON.parse(localStorage.getItem(reloaded.ANSWERS_KEY) ?? '{}')).toEqual({
+      [validAnswerKey]: [{ questionId: '', text: '合法回答' }],
+    });
+  });
+
+  it('rolls back drafts and transactions symmetrically if persisting answers fails during clearDrafts', async () => {
+    const first = await import(shellPath);
+    const requestId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const otherTask = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const answerKey = `${taskId}/${sessionId}/${requestId}`;
+    const otherAnswerKey = `${otherTask}/${sessionId}/${requestId}`;
+    const tx = {
+      kind: 'message' as const,
+      requestId,
+      taskId,
+      sessionId,
+      draftKey,
+      text: '保留发送事务',
+      originalDraft: '保留草稿',
+      messageBaseline: 0,
+      phase: 'uncertain' as const,
+      error: '未知',
+    };
+    expect(first.useShell.getState().beginSend(tx)).toBe(true);
+    first.useShell.getState().setDraft(draftKey, '保留草稿');
+    first.useShell.getState().setAnswers(answerKey, [{ questionId: '', text: '保留回答' }]);
+    first.useShell.getState().setAnswers(otherAnswerKey, [{ questionId: '', text: '无关任务回答' }]);
+
+    const originalSetItem = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === first.ANSWERS_KEY) throw new DOMException('answers write failed', 'QuotaExceededError');
+      return originalSetItem.call(this, key, value);
+    });
+
+    expect(first.useShell.getState().clearDrafts(`${taskId}/`)).toBe(false);
+    setItem.mockRestore();
+
+    expect(first.useShell.getState().sendTransactions[draftKey]).toEqual(tx);
+    expect(first.useShell.getState().drafts[draftKey]).toBe('保留草稿');
+    expect(first.useShell.getState().answers[answerKey]).toEqual([{ questionId: '', text: '保留回答' }]);
+    expect(first.useShell.getState().answers[otherAnswerKey]).toEqual([{ questionId: '', text: '无关任务回答' }]);
+    expect(JSON.parse(localStorage.getItem(first.SEND_TRANSACTIONS_KEY) ?? '{}')).toEqual({ [draftKey]: tx });
+    expect(JSON.parse(localStorage.getItem(first.DRAFTS_KEY) ?? '{}')).toEqual({ [draftKey]: '保留草稿' });
+    expect(JSON.parse(localStorage.getItem(first.ANSWERS_KEY) ?? '{}')).toEqual({
+      [answerKey]: [{ questionId: '', text: '保留回答' }],
+      [otherAnswerKey]: [{ questionId: '', text: '无关任务回答' }],
+    });
+  });
+
+  it('retains recently edited drafts by LRU order when exceeding 100 entries', async () => {
+    const first = await import(shellPath);
+    first.useShell.getState().setDraft(first.CREATE_DRAFT_KEY, '最早新建草稿');
+    for (let i = 0; i < 100; i += 1) {
+      const suffix = i.toString(16).padStart(12, '0');
+      first.useShell.getState().setDraft(`11111111-1111-4111-8111-${suffix}/${sessionId}`, `draft-${i}`);
+    }
+    first.useShell.getState().setDraft(first.CREATE_DRAFT_KEY, '刚编辑过的新建草稿');
+
+    vi.resetModules();
+    const reloaded = await import(shellPath);
+    expect(reloaded.useShell.getState().drafts[reloaded.CREATE_DRAFT_KEY]).toBe('刚编辑过的新建草稿');
+    expect(Object.keys(reloaded.useShell.getState().drafts)).toHaveLength(100);
+    expect(reloaded.useShell.getState().drafts[`11111111-1111-4111-8111-${'0'.padStart(12, '0')}/${sessionId}`]).toBeUndefined();
+  });
 });

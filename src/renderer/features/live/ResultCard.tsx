@@ -15,6 +15,7 @@ import type { TaskDetail, TaskMessage, TaskSummary, WorkspaceSnapshot } from '..
 import { EmptyNote } from '../../components/ui.tsx';
 import { api } from '../../lib/api.ts';
 import { formatTime, participantStatusLabels, taskStatusLabels } from '../../lib/format.ts';
+import { MarkdownText } from '../../lib/markdown.tsx';
 import { useShell } from '../../stores/shell.ts';
 import { isBrowserOutcomeBlocked, isTaskActive } from '../tasks/task-message-gate.ts';
 import { ModelFailureRecovery } from './ModelFailureRecovery.tsx';
@@ -640,7 +641,7 @@ export function ResultCard({
           <div className="result-card__body">
             {confirmedResult ? (
               <div id="task-result" className="result-card__confirmed">
-                <p className="result-card__copy">{confirmedResult.result}</p>
+                <MarkdownText className="result-card__copy" text={confirmedResult.result ?? ''} />
               </div>
             ) : (
               <div id="task-result" className="result-card__confirmed">
@@ -659,7 +660,7 @@ export function ResultCard({
                     查看完整对话
                   </button>
                 </div>
-                <p className="result-card__reply-copy">{latestReply.text}</p>
+                <MarkdownText className="result-card__reply-copy" text={latestReply.text} />
               </div>
             ) : null}
           </div>

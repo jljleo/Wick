@@ -1,9 +1,9 @@
 # CodeLead
 
-CodeLead（应用内称 GoalLead）是一个本地优先的 Electron 桌面工作台，用来连接用户日常浏览器并监督 Browser Agent 完成网页任务。
+CodeLead 是一个本地优先的 Electron 桌面工作台，用来连接用户日常浏览器并监督 Browser Agent 完成网页任务。
 
 - **当前已运行基线**：无项目单内置 `Browser Agent` 工作台，已接入纯 TypeScript `BrowserBridgeServer`（应用内 4 位核对码一键授权）+ `extensions/chromium/` MV3 扩展 + `Playwright` 10 个固定原子浏览器工具，并已按 [DESIGN.md](DESIGN.md) v2 落地单页极简视觉工作台（`BrowserTreeRail`、`LiveViewport`、顶栏嵌入式 `TaskStatusIsland`、`CommandDock`、`ResultCard`、`PendingForms`、`ModelFailureRecovery`、`TaskHistory`）；支持已有标签续接与从零新开标签执行、持续 screencast 实时画面流与停流定格帧、空间光标轨迹、暂停核对继续、人工问答/滑块协同、模型失败重试、归档/取消归档/删除、记录回看、已配置供应商「重新连接」与 SDK 用量统计。
-- **已确认演进路线（实施中）**：以纯 TypeScript（`Pi Agent` + 极薄 Chromium MV3 扩展桥 + `Playwright`）连接日常浏览器（Chrome / Edge / Arc），分 4 模块演进（`browser-bridge` 已完成验收 → `playwright-driver` 已完成验收 → `visual-workspace` 已完成实现与真实闭环实测，待最终确认 → `parallel-wall` 待实施，详见 [docs/requirements.md](docs/requirements.md)）。
+- **已确认演进路线（实施中）**：以纯 TypeScript（`Pi Agent` + 极薄 Chromium MV3 扩展桥 + `Playwright`）连接日常浏览器（Chrome / Edge / Arc），分 4 模块演进（`browser-bridge` 已完成验收 → `playwright-driver` 已完成验收 → `visual-workspace` 已完成验收 → `parallel-wall` 暂缓待另行规划，详见 [docs/requirements.md](docs/requirements.md)）。
 
 ## 核心目录
 
@@ -37,7 +37,7 @@ npm start
 | `npm run check:pi-sdk` | 离线校验 Pi SDK 精确锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
 | `npm run doctor` | 只读输出脱敏运行态诊断（SDK/CLI 版本、凭证状态、模型缓存与错误日志） |
 | `npm run test:ui` | Vitest 前端组件与交互回归 |
-| `npm run test:ui:runtime:full` | 五档窗口真实 Electron 视觉与交互回归 |
+| `npm run test:ui:runtime:full` | 六档窗口真实 Electron 视觉与交互回归 |
 | `npm run verify:ui` | 依次执行 `check`、`test:ui`、`csp.test.ts` 与 `test:ui:runtime:full` |
 | `npm test` | 构建后运行全量 Vitest 与 Node/Electron 集成测试 |
 | `npm run package:dir` | 打包本地免安装目录包（可配合 `npm run package:smoke` 烟测） |

@@ -39,7 +39,7 @@ test('OAuth page installer is repeatable and refuses unreviewed dependency chang
     const success = oauthSuccessHtml('ChatGPT authentication completed.');
     assert.match(success, /lang="zh-CN"/);
     assert.match(success, /已收到授权/);
-    assert.match(success, /返回 GoalLead 查看连接结果/);
+    assert.match(success, /返回 CodeLead 查看连接结果/);
     assert.doesNotMatch(success, /<svg|class="logo"/);
     assert.doesNotMatch(success, /Authentication successful|ChatGPT authentication completed/);
     const error = oauthErrorHtml('<script>alert(1)</script>', '"<&\'');

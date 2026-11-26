@@ -12,6 +12,7 @@ const page = await readFile(new URL('scripts/oauth-page.mjs', root), 'utf8');
 // Accept only the reviewed upstream version or an exact copy of our adapter.
 // A matching header alone must not authorize overwriting modified dependency code.
 if (hash !== '82ff736f89ccd7a5a780e97eba656aa73ee2a435eb231938b340ffd9167086c1'
+    && hash !== '9b6d48c1eb80a7c8a87687b84e3b81e3c88015a7347226a7313ce32e5895fd6a'
     && current !== page) {
   throw new Error('OAuth page upstream content changed; review the GoalLead OAuth page adapter.');
 }

@@ -8,8 +8,8 @@ import { api } from '../../lib/api.ts';
 import { formatTime } from '../../lib/format.ts';
 import { useShell } from '../../stores/shell.ts';
 import {
-  browserActionLabels,
   extractTrajectory,
+  formatTrajectoryStepLabel,
   latestActionTarget,
   latestRegisteredScreenshot,
   mapViewportPointToStage,
@@ -33,7 +33,7 @@ interface LiveSubscriptionState {
   frame: LiveViewFrame | null;
 }
 
-type StatusTone = 'live' | 'frozen' | 'paused' | 'static' | 'idle';
+type StatusTone = 'live' | 'frozen' | 'paused' | 'static' | 'error' | 'idle';
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/;
 
@@ -81,6 +81,9 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
   const notify = useShell(state => state.notify);
   const selectedTarget = useShell(state => state.selectedTarget);
   const [liveState, setLiveState] = useState<LiveSubscriptionState>(() => emptyLiveState(task.id));
+  const [liveError, setLiveError] = useState<{ taskId: string; message: string } | null>(null);
+  const [subscribingLive, setSubscribingLive] = useState(false);
+  const [liveRetrySeq, setLiveRetrySeq] = useState(0);
   const [staticImage, setStaticImage] = useState<{ key: string; src: string } | null>(null);
   const [shotLoading, setShotLoading] = useState(false);
   const [shotError, setShotError] = useState('');
@@ -88,11 +91,15 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
   const [focusError, setFocusError] = useState('');
   const [stageSize, setStageSize] = useState<StageSize>({ width: 0, height: 0 });
   const [fadingTrail, setFadingTrail] = useState<{ taskId: string; points: TrajectoryPoint[] } | null>(null);
+  const [urlClearedUpTo, setUrlClearedUpTo] = useState<{ taskId: string; eventId: number } | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const shotRevisionRef = useRef(0);
+  const liveSubGenRef = useRef(0);
+  const prevLiveTaskIdRef = useRef<string | null>(null);
   const prevTrailRef = useRef<{ taskId: string; points: TrajectoryPoint[] }>({ taskId: task.id, points: [] });
-  const lastResetIdRef = useRef<number | null>(null);
+  const lastResetKeyRef = useRef<string | null>(null);
+  const lastObservedUrlRef = useRef<{ taskId: string; targetKey: string; url: string } | null>(null);
 
   const events = detail?.events ?? [];
   const participantIds = useMemo(
@@ -124,22 +131,31 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
 
   useEffect(() => {
     prevTrailRef.current = { taskId: task.id, points: [] };
-    lastResetIdRef.current = null;
+    lastResetKeyRef.current = null;
+    lastObservedUrlRef.current = null;
     setFadingTrail(null);
+    setUrlClearedUpTo(null);
   }, [task.id]);
 
   // Subscribe to host screencast frames and state changes for the active task only.
   useEffect(() => {
     let active = true;
     let receivedPush = false;
-    setLiveState(emptyLiveState(task.id));
+    const generation = ++liveSubGenRef.current;
+    if (prevLiveTaskIdRef.current !== task.id) {
+      prevLiveTaskIdRef.current = task.id;
+      setLiveState(emptyLiveState(task.id));
+      setLiveError(null);
+    }
+    setSubscribingLive(true);
 
     const unsubscribe = typeof api.onLiveView === 'function'
       ? api.onLiveView(event => {
-          if (!active || event.taskId !== task.id) return;
+          if (!active || liveSubGenRef.current !== generation || event.taskId !== task.id) return;
           receivedPush = true;
           if (event.kind === 'frame') {
             if (!isValidJpegFrame(event)) return;
+            setLiveError(prev => (prev?.taskId === task.id ? null : prev));
             setLiveState({
               taskId: task.id,
               status: 'live',
@@ -147,6 +163,9 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
               frame: event,
             });
             return;
+          }
+          if (event.status !== 'idle') {
+            setLiveError(prev => (prev?.taskId === task.id ? null : prev));
           }
           setLiveState(prev => {
             const current = prev.taskId === task.id ? prev : emptyLiveState(task.id);
@@ -165,7 +184,10 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
 
     void Promise.resolve(api.subscribeLiveView?.({ taskId: task.id }))
       .then(result => {
-        if (!active || !result || receivedPush) return;
+        if (!active || liveSubGenRef.current !== generation) return;
+        setSubscribingLive(false);
+        setLiveError(prev => (prev?.taskId === task.id ? null : prev));
+        if (!result || receivedPush) return;
         const lastFrame = isValidJpegFrame(result.lastFrame) ? result.lastFrame : null;
         const target = result.browserId && result.tabId !== undefined
           ? { browserId: result.browserId, tabId: result.tabId }
@@ -179,14 +201,21 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
           frame: result.status === 'idle' ? null : lastFrame,
         });
       })
-      .catch(() => {});
+      .catch(cause => {
+        if (!active || liveSubGenRef.current !== generation) return;
+        setSubscribingLive(false);
+        const message = cause instanceof Error && cause.message.trim()
+          ? cause.message.trim()
+          : '无法建立实时画面订阅';
+        setLiveError({ taskId: task.id, message });
+      });
 
     return () => {
       active = false;
       unsubscribe?.();
       void Promise.resolve(api.unsubscribeLiveView?.({ taskId: task.id })).catch(() => {});
     };
-  }, [task.id]);
+  }, [task.id, liveRetrySeq]);
 
   // Measure the viewport container so trajectory coordinates stay aligned across resizes and letterboxing.
   useEffect(() => {
@@ -239,21 +268,55 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
     }),
     [events, task.latestRun?.id, activeTarget?.browserId, activeTarget?.tabId],
   );
+  const activeTargetKey = activeTarget ? `${activeTarget.browserId}:${activeTarget.tabId}` : '';
+  const activeTabUrl = matched?.tab?.url?.trim() ?? '';
+  const activeUrlClearId = urlClearedUpTo && urlClearedUpTo.taskId === task.id ? urlClearedUpTo.eventId : null;
+  const activeTrajectoryPoints = useMemo(
+    () => (activeUrlClearId !== null
+      ? trajectory.points.filter(point => point.eventId > activeUrlClearId)
+      : trajectory.points),
+    [trajectory.points, activeUrlClearId],
+  );
+  const resetKey = activeTrajectoryPoints.length === 0
+    ? trajectory.reset
+      ? `trajectory:${trajectory.reset.eventId}`
+      : activeUrlClearId !== null && trajectory.points.length > 0
+        ? `url:${activeUrlClearId}`
+        : null
+    : null;
 
   useEffect(() => {
-    if (trajectory.points.length > 0) {
-      if (!samePointList(prevTrailRef.current.points, trajectory.points) || prevTrailRef.current.taskId !== task.id) {
-        prevTrailRef.current = { taskId: task.id, points: trajectory.points };
+    if (!activeTargetKey || !activeTabUrl) return;
+    const previous = lastObservedUrlRef.current;
+    if (!previous || previous.taskId !== task.id || previous.targetKey !== activeTargetKey) {
+      lastObservedUrlRef.current = { taskId: task.id, targetKey: activeTargetKey, url: activeTabUrl };
+      return;
+    }
+    if (previous.url !== activeTabUrl) {
+      lastObservedUrlRef.current = { taskId: task.id, targetKey: activeTargetKey, url: activeTabUrl };
+      const stalePointId = prevTrailRef.current.taskId === task.id
+        ? prevTrailRef.current.points.at(-1)?.eventId ?? null
+        : null;
+      if (stalePointId !== null && (activeUrlClearId === null || stalePointId > activeUrlClearId)) {
+        setUrlClearedUpTo({ taskId: task.id, eventId: stalePointId });
+      }
+    }
+  }, [task.id, activeTargetKey, activeTabUrl, activeUrlClearId]);
+
+  useEffect(() => {
+    if (activeTrajectoryPoints.length > 0) {
+      if (!samePointList(prevTrailRef.current.points, activeTrajectoryPoints) || prevTrailRef.current.taskId !== task.id) {
+        prevTrailRef.current = { taskId: task.id, points: activeTrajectoryPoints };
       }
       setFadingTrail(null);
       return;
     }
 
-    if (trajectory.reset
+    if (resetKey
       && prevTrailRef.current.taskId === task.id
       && prevTrailRef.current.points.length > 0
-      && lastResetIdRef.current !== trajectory.reset.eventId) {
-      lastResetIdRef.current = trajectory.reset.eventId;
+      && lastResetKeyRef.current !== resetKey) {
+      lastResetKeyRef.current = resetKey;
       const previousPoints = prevTrailRef.current.points;
       prevTrailRef.current = { taskId: task.id, points: [] };
 
@@ -269,15 +332,17 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
       return () => clearTimeout(timer);
     }
 
-    if (prevTrailRef.current.taskId === task.id && prevTrailRef.current.points.length > 0 && !trajectory.reset) {
+    if (prevTrailRef.current.taskId === task.id && prevTrailRef.current.points.length > 0 && !resetKey) {
       prevTrailRef.current = { taskId: task.id, points: [] };
       setFadingTrail(null);
     }
-  }, [task.id, trajectory.points, trajectory.reset]);
+  }, [task.id, activeTrajectoryPoints, resetKey]);
 
   const activeFadingPoints = fadingTrail?.taskId === task.id ? fadingTrail.points : [];
-  const isFading = trajectory.points.length === 0 && activeFadingPoints.length > 0;
-  const visiblePoints = trajectory.points.length > 0 ? trajectory.points : activeFadingPoints;
+  const isFading = activeTrajectoryPoints.length === 0 && activeFadingPoints.length > 0;
+  const visiblePoints = activeTrajectoryPoints.length > 0 ? activeTrajectoryPoints : activeFadingPoints;
+
+  const activeLiveError = liveError?.taskId === task.id ? liveError.message : '';
 
   let statusInfo: { tone: StatusTone; label: string };
   if (liveFrame) {
@@ -287,6 +352,8 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
     else statusInfo = { tone: 'live', label: '实时' };
   } else if (activeStaticImage) {
     statusInfo = { tone: 'static', label: '静态截图' };
+  } else if (activeLiveError) {
+    statusInfo = { tone: 'error', label: '连接失败' };
   } else if (scopedLive.status === 'live') {
     statusInfo = { tone: 'live', label: '等待首帧' };
   } else {
@@ -421,6 +488,21 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
         </div>
       ) : null}
 
+      {activeLiveError && (liveFrame || activeStaticImage) ? (
+        <div className="live-viewport__inline-alert live-viewport__live-error" role="alert" data-testid="live-view-error">
+          <span>实时画面连接失败：{activeLiveError}</span>
+          <button
+            type="button"
+            className="live-viewport__retry-btn"
+            disabled={subscribingLive}
+            onClick={() => setLiveRetrySeq(seq => seq + 1)}
+          >
+            <RefreshCcw size={13} aria-hidden="true" />
+            <span>{subscribingLive ? '正在重新连接…' : '重新连接画面'}</span>
+          </button>
+        </div>
+      ) : null}
+
       <div
         ref={stageRef}
         className={`live-viewport__stage live-viewport__stage--${statusInfo.tone}`}
@@ -503,7 +585,7 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
                         />
                       </svg>
                       <span className="live-viewport__step-pill">
-                        {browserActionLabels[latestMapped.point.name]} · {latestMapped.point.summary}
+                        {formatTrajectoryStepLabel(latestMapped.point.name, latestMapped.point.summary)}
                       </span>
                     </div>
                   </>
@@ -523,10 +605,29 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
             <span className="live-viewport__empty-icon" aria-hidden="true">
               <Globe2 size={22} />
             </span>
+            {activeLiveError ? (
+              <div className="live-viewport__live-error-box" role="alert" data-testid="live-view-error">
+                <strong>实时画面连接失败</strong>
+                <span className="live-viewport__empty-sub">{activeLiveError}</span>
+                <button
+                  type="button"
+                  className="live-viewport__retry-btn"
+                  disabled={subscribingLive}
+                  onClick={() => setLiveRetrySeq(seq => seq + 1)}
+                >
+                  <RefreshCcw size={14} aria-hidden="true" />
+                  <span>{subscribingLive ? '正在重新连接…' : '重新连接画面'}</span>
+                </button>
+              </div>
+            ) : null}
             {latestShot ? (
               <>
-                <strong>实时画面尚未接入</strong>
-                <span className="live-viewport__empty-sub">已有最近已登记静态截图可按需查看</span>
+                {!activeLiveError ? (
+                  <>
+                    <strong>实时画面尚未接入</strong>
+                    <span className="live-viewport__empty-sub">已有最近已登记静态截图可按需查看</span>
+                  </>
+                ) : null}
                 <button
                   type="button"
                   className="live-viewport__load-shot"
@@ -537,7 +638,7 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
                   <span>{shotLoading ? '读取截图中…' : '查看静态截图'}</span>
                 </button>
               </>
-            ) : (
+            ) : !activeLiveError ? (
               <>
                 <strong>实时画面尚未接入</strong>
                 <span className="live-viewport__empty-sub">
@@ -546,7 +647,7 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
                     : 'Agent 接管浏览器标签页后将在此实时呈现画面'}
                 </span>
               </>
-            )}
+            ) : null}
             {shotError ? (
               <span role="alert" className="live-viewport__shot-error">
                 截图读取失败：{shotError}

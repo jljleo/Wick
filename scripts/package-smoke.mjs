@@ -31,7 +31,7 @@ try {
   }));
   const agent = await page.evaluate(() => window.goallead.getAgentState());
   const bridge = await page.evaluate(() => window.goallead.getBrowserBridgeInfo());
-  assert.match(state.title, /GoalLead/);
+  assert.match(state.title, /CodeLead/);
   assert.equal(state.api, 'function');
   assert.ok(Array.isArray(agent.catalog) && agent.catalog.length > 0, 'Pi Worker 未返回模型目录。');
   assert.equal(bridge.running, true);

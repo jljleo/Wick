@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/renderer/app/App.tsx';
-import { ConfirmExecutionProvider } from '../../src/renderer/hooks/use-confirm-execution.tsx';
+import { ConfirmExecutionProvider, LOCAL_EXECUTION_CONSENT_KEY } from '../../src/renderer/hooks/use-confirm-execution.tsx';
 import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-action.tsx';
 import { UiSettingsProvider } from '../../src/renderer/hooks/use-ui-settings.tsx';
 import { LAST_TASK_KEY, SEND_TRANSACTIONS_KEY, useShell } from '../../src/renderer/stores/shell.ts';
@@ -806,7 +806,7 @@ describe('React workspace shell', () => {
       title: '首次发送事务',
       status: 'idle' as const,
     };
-    localStorage.setItem('goallead-local-execution-v1', 'accepted');
+    localStorage.setItem(LOCAL_EXECUTION_CONSENT_KEY, 'accepted');
     mockApi.createTask.mockResolvedValue(created);
     mockApi.getTask.mockImplementation(async ({ taskId }) => ({
       task: taskId === created.id ? created : structuredClone(waitingTask),
@@ -913,7 +913,7 @@ describe('React workspace shell', () => {
     let answered = false;
     mockApi.getTask.mockImplementation(async () => ({ task: answered ? { ...structuredClone(task), pending: [] } : structuredClone(task), messages: [], events: [], runs: [] }));
     mockApi.respondToTaskRequest.mockImplementation(async () => { answered = true; snapshot.tasks[0]!.pending = []; });
-    localStorage.setItem('goallead-local-execution-v1', 'accepted');
+    localStorage.setItem(LOCAL_EXECUTION_CONSENT_KEY, 'accepted');
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
 
@@ -958,7 +958,7 @@ describe('React workspace shell', () => {
     let answered = false;
     mockApi.getTask.mockImplementation(async () => ({ task: answered ? { ...structuredClone(task), pending: [] } : structuredClone(task), messages: [], events: [], runs: [] }));
     mockApi.respondToTaskPlan.mockImplementation(async () => { answered = true; snapshot.tasks[0]!.pending = []; });
-    localStorage.setItem('goallead-local-execution-v1', 'accepted');
+    localStorage.setItem(LOCAL_EXECUTION_CONSENT_KEY, 'accepted');
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
 
@@ -984,4 +984,70 @@ describe('React workspace shell', () => {
     await waitFor(() => expect(document.querySelector('#task-pending form')).not.toBeInTheDocument());
   });
 
+  it('enforces single-flight pending submission before consent and shows 提交中 feedback', async () => {
+    const user = userEvent.setup();
+    let resolveAnswer!: () => void;
+    mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
+    mockApi.respondToTaskRequest.mockImplementation(() => new Promise<void>(resolve => { resolveAnswer = resolve; }));
+    renderApp();
+    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+
+    const form = document.querySelector<HTMLFormElement>('#task-pending form')!;
+    const textarea = within(form).getByRole('textbox', { name: '你的回答' });
+    await user.type(textarea, '快速双击待办回答');
+
+    const submit = within(form).getByRole('button', { name: '提交回答' });
+    fireEvent.click(submit);
+    fireEvent.submit(form);
+    fireEvent.click(submit);
+
+    expect(await screen.findByRole('alertdialog', { name: '允许本地任务执行？' })).toBeInTheDocument();
+    await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
+
+    await waitFor(() => expect(mockApi.respondToTaskRequest).toHaveBeenCalledTimes(1));
+    expect(form).toHaveAttribute('aria-busy', 'true');
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveTextContent('提交中…');
+
+    resolveAnswer();
+    await waitFor(() => expect(form).toHaveAttribute('aria-busy', 'false'));
+  });
+
+  it('shows keyboard-discoverable title expansion in header and TaskHistory when title is truncated', async () => {
+    const user = userEvent.setup();
+    const longTitle = '极长任务标题'.repeat(16);
+    const longTask = { ...structuredClone(waitingTask), title: longTitle };
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [longTask] });
+    mockApi.getTask.mockResolvedValue({ task: longTask, messages: [], events: [], runs: [] });
+
+    const originalScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth');
+    const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get() { return this.id === 'task-space-title' ? 500 : 0; },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get() { return this.id === 'task-space-title' ? 180 : 0; },
+    });
+    try {
+      renderApp();
+      await screen.findByRole('heading', { name: longTitle, level: 1 });
+      const expand = await screen.findByRole('button', { name: '查看完整标题' });
+      await user.click(expand);
+      expect(await screen.findByRole('dialog', { name: '完整任务标题' })).toHaveTextContent(longTitle);
+
+      await openHistory(user);
+      const history = document.querySelector<HTMLElement>('#task-history-popover')!;
+      const rowToggle = within(history).getByRole('button', { name: `查看完整标题 ${longTitle}` });
+      await user.click(rowToggle);
+      expect(rowToggle).toHaveAttribute('aria-expanded', 'true');
+      expect(history.querySelector('.task-history__row--expanded')).not.toBeNull();
+    } finally {
+      if (originalScrollWidth) Object.defineProperty(HTMLElement.prototype, 'scrollWidth', originalScrollWidth);
+      else delete (HTMLElement.prototype as { scrollWidth?: number }).scrollWidth;
+      if (originalClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', originalClientWidth);
+      else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    }
+  });
 });

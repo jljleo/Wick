@@ -71,6 +71,12 @@ type ShellState = {
 
 export const LAST_TASK_KEY = 'codelead-last-task-v1';
 export const SEND_TRANSACTIONS_KEY = 'codelead-send-transactions-v1';
+export const DRAFTS_KEY = 'codelead-drafts-v1';
+export const ANSWERS_KEY = 'codelead-answers-v1';
+export const CREATE_DRAFT_KEY = 'create';
+
+const MAX_PERSISTED_ENTRIES = 100;
+const uuidSchema = z.uuid();
 
 function initialTaskId() {
   try {
@@ -109,6 +115,41 @@ const sendTransactionSchema = z.object({
   }
 });
 
+const draftTextSchema = z.string().min(1).max(20000);
+const answerItemSchema = z.object({
+  questionId: z.string().max(200),
+  optionId: z.string().min(1).max(200).optional(),
+  text: z.string().max(4000).optional(),
+}).strict().refine(value => value.optionId !== undefined || value.text !== undefined);
+const answerListSchema = z.array(answerItemSchema).min(1).max(100);
+
+function isValidDraftKey(key: string): boolean {
+  if (key === CREATE_DRAFT_KEY) return true;
+  const parts = key.split('/');
+  if (parts.length !== 2) return false;
+  const [taskId, second] = parts;
+  if (!uuidSchema.safeParse(taskId).success) return false;
+  return second === 'intervene' || uuidSchema.safeParse(second).success;
+}
+
+function isValidAnswerKey(key: string): boolean {
+  const parts = key.split('/');
+  if (parts.length !== 3) return false;
+  const [taskId, sessionId, requestPart] = parts;
+  if (!uuidSchema.safeParse(taskId).success || !uuidSchema.safeParse(sessionId).success) return false;
+  return Boolean(requestPart && requestPart.length <= 200);
+}
+
+function storeJsonMap(storageKey: string, value: Record<string, unknown>) {
+  try {
+    if (Object.keys(value).length) localStorage.setItem(storageKey, JSON.stringify(value));
+    else localStorage.removeItem(storageKey);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function initialSendTransactions() {
   try {
     const raw = localStorage.getItem(SEND_TRANSACTIONS_KEY);
@@ -137,13 +178,87 @@ function initialSendTransactions() {
 }
 
 function storeSendTransactions(transactions: Record<string, SendTransaction>) {
+  return storeJsonMap(SEND_TRANSACTIONS_KEY, transactions);
+}
+
+function initialDrafts() {
   try {
-    if (Object.keys(transactions).length) localStorage.setItem(SEND_TRANSACTIONS_KEY, JSON.stringify(transactions));
-    else localStorage.removeItem(SEND_TRANSACTIONS_KEY);
-    return true;
+    const raw = localStorage.getItem(DRAFTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      storeDrafts({});
+      return {};
+    }
+    const drafts: Record<string, string> = {};
+    let changed = false;
+    let count = 0;
+    for (const [key, value] of Object.entries(parsed)) {
+      if (count >= MAX_PERSISTED_ENTRIES || !isValidDraftKey(key)) {
+        changed = true;
+        continue;
+      }
+      const result = draftTextSchema.safeParse(value);
+      if (!result.success) {
+        changed = true;
+        continue;
+      }
+      drafts[key] = result.data;
+      count += 1;
+    }
+    if (changed) storeDrafts(drafts);
+    return drafts;
   } catch {
-    return false;
+    try { localStorage.removeItem(DRAFTS_KEY); } catch { /* Storage is optional. */ }
+    return {};
   }
+}
+
+function storeDrafts(drafts: Record<string, string>) {
+  const validEntries = Object.entries(drafts)
+    .filter(([key, value]) => isValidDraftKey(key) && draftTextSchema.safeParse(value).success)
+    .slice(-MAX_PERSISTED_ENTRIES);
+  return storeJsonMap(DRAFTS_KEY, Object.fromEntries(validEntries));
+}
+
+function initialAnswers() {
+  try {
+    const raw = localStorage.getItem(ANSWERS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      storeAnswers({});
+      return {};
+    }
+    const answers: ShellState['answers'] = {};
+    let changed = false;
+    let count = 0;
+    for (const [key, value] of Object.entries(parsed)) {
+      if (count >= MAX_PERSISTED_ENTRIES || !isValidAnswerKey(key)) {
+        changed = true;
+        continue;
+      }
+      const result = answerListSchema.safeParse(value);
+      if (!result.success) {
+        changed = true;
+        continue;
+      }
+      answers[key] = result.data;
+      count += 1;
+    }
+    if (changed) storeAnswers(answers);
+    return answers;
+  } catch {
+    try { localStorage.removeItem(ANSWERS_KEY); } catch { /* Storage is optional. */ }
+    return {};
+  }
+}
+
+function storeAnswers(answers: ShellState['answers']) {
+  const validEntries = Object.entries(answers)
+    .filter(([key, value]) => isValidAnswerKey(key) && answerListSchema.safeParse(value).success)
+    .slice(-MAX_PERSISTED_ENTRIES);
+  return storeJsonMap(ANSWERS_KEY, Object.fromEntries(validEntries));
 }
 
 export function readLastTaskId() {
@@ -151,9 +266,13 @@ export function readLastTaskId() {
 }
 
 const restoredSendTransactions = initialSendTransactions();
-const restoredDrafts = Object.fromEntries(
-  Object.values(restoredSendTransactions).map(transaction => [transaction.draftKey, transaction.originalDraft]),
-);
+const restoredDrafts = {
+  ...initialDrafts(),
+  ...Object.fromEntries(
+    Object.values(restoredSendTransactions).map(transaction => [transaction.draftKey, transaction.originalDraft]),
+  ),
+};
+const restoredAnswers = initialAnswers();
 
 export const useShell = create<ShellState>((set, get) => ({
   page: 'taskspace',
@@ -170,7 +289,7 @@ export const useShell = create<ShellState>((set, get) => ({
   draftRevisions: {},
   sendTransactions: restoredSendTransactions,
   sendOperations: {},
-  answers: {},
+  answers: restoredAnswers,
   toast: '',
   toastSequence: 0,
   setPage: page => set({ page, taskRailOpen: false, historyOpen: false }),
@@ -205,16 +324,23 @@ export const useShell = create<ShellState>((set, get) => ({
     } catch { /* Storage is optional. */ }
     if (get().taskSpaceId !== taskSpaceId) set({ taskSpaceId });
   },
-  setDraft: (key, text) => set(state => ({
-    drafts: { ...state.drafts, [key]: text },
-    draftRevisions: { ...state.draftRevisions, [key]: (state.draftRevisions[key] ?? 0) + 1 },
-  })),
+  setDraft: (key, text) => set(state => {
+    const drafts = { ...state.drafts };
+    delete drafts[key];
+    if (text) drafts[key] = text;
+    storeDrafts(drafts);
+    return {
+      drafts,
+      draftRevisions: { ...state.draftRevisions, [key]: (state.draftRevisions[key] ?? 0) + 1 },
+    };
+  }),
   clearDraftIfUnchanged: (key, text, revision) => set(state => {
     if (state.drafts[key] !== text || (state.draftRevisions[key] ?? 0) !== revision) return state;
     const drafts = { ...state.drafts };
     const draftRevisions = { ...state.draftRevisions };
     delete drafts[key];
     delete draftRevisions[key];
+    storeDrafts(drafts);
     return { drafts, draftRevisions };
   }),
   beginSend: transaction => {
@@ -260,6 +386,7 @@ export const useShell = create<ShellState>((set, get) => ({
   clearDraft: key => set(state => {
     const drafts = { ...state.drafts };
     delete drafts[key];
+    storeDrafts(drafts);
     return { drafts };
   }),
   clearDrafts: prefix => {
@@ -267,20 +394,40 @@ export const useShell = create<ShellState>((set, get) => ({
     const sendTransactions = Object.fromEntries(
       Object.entries(state.sendTransactions).filter(([key]) => !key.startsWith(prefix)),
     );
-    if (Object.keys(sendTransactions).length !== Object.keys(state.sendTransactions).length
-      && !storeSendTransactions(sendTransactions)) return false;
+    const txChanged = Object.keys(sendTransactions).length !== Object.keys(state.sendTransactions).length;
+    if (txChanged && !storeSendTransactions(sendTransactions)) return false;
+    const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([key]) => !key.startsWith(prefix)));
+    const answers = Object.fromEntries(Object.entries(state.answers).filter(([key]) => !key.startsWith(prefix)));
+    const draftsChanged = Object.keys(drafts).length !== Object.keys(state.drafts).length;
+    const answersChanged = Object.keys(answers).length !== Object.keys(state.answers).length;
+    if (draftsChanged && !storeDrafts(drafts)) {
+      if (txChanged) storeSendTransactions(state.sendTransactions);
+      return false;
+    }
+    if (answersChanged && !storeAnswers(answers)) {
+      if (draftsChanged) storeDrafts(state.drafts);
+      if (txChanged) storeSendTransactions(state.sendTransactions);
+      return false;
+    }
     set({
-      drafts: Object.fromEntries(Object.entries(state.drafts).filter(([key]) => !key.startsWith(prefix))),
+      drafts,
       draftRevisions: Object.fromEntries(Object.entries(state.draftRevisions).filter(([key]) => !key.startsWith(prefix))),
       sendTransactions,
-      answers: Object.fromEntries(Object.entries(state.answers).filter(([key]) => !key.startsWith(prefix))),
+      answers,
     });
     return true;
   },
-  setAnswers: (key, answers) => set(state => ({ answers: { ...state.answers, [key]: answers } })),
+  setAnswers: (key, nextAnswers) => set(state => {
+    const answers = { ...state.answers };
+    delete answers[key];
+    if (nextAnswers.length) answers[key] = nextAnswers;
+    storeAnswers(answers);
+    return { answers };
+  }),
   clearAnswers: key => set(state => {
     const answers = { ...state.answers };
     delete answers[key];
+    storeAnswers(answers);
     return { answers };
   }),
   notify: message => set(state => ({ toast: message, toastSequence: state.toastSequence + 1 })),

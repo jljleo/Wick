@@ -88,7 +88,15 @@ export function registerIpcActions(register: RegisterIpcAction, dependencies: Ip
   });
   register('getWorkspace', empty, () => lead.workspace());
   const title = z.string().trim().min(1).max(160);
-  register('createTask', z.object({ title, model: piModelSelectionSchema.optional() }).strict(), input => {
+  register('createTask', z.object({
+    title,
+    model: piModelSelectionSchema.optional(),
+    operationId: z.uuid().optional(),
+  }).strict(), input => {
+    if (input.operationId) {
+      const existing = lead.findCreateOperation(input.operationId, input);
+      if (existing) return existing;
+    }
     const state = agentRuntime.snapshot();
     if (state.configurationLocked && !state.backgroundRefresh) {
       throw new UserError('任务、设置或认证进行中，请完成后重试。', 409);

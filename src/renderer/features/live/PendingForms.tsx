@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { UserAnswer, UserRequest } from '../../../domain.ts';
 import type { PendingAction, TaskSummary } from '../../../workspace-contract.ts';
 import { Textarea } from '../../components/ui/textarea.tsx';
@@ -39,7 +39,7 @@ function hasAnswer(request: UserRequest | null | undefined, answers: Array<{ que
   return !!request && request.kind !== 'confirmation' && answers.some(answer => answer.optionId || answer.text?.trim());
 }
 
-function AnswerField({ request, formKey }: { request: UserRequest; formKey: string }) {
+function AnswerField({ request, formKey, disabled = false }: { request: UserRequest; formKey: string; disabled?: boolean }) {
   const answers = useShell(state => state.answers[formKey]) ?? [];
   const setAnswers = useShell(state => state.setAnswers);
   const groups: AnswerGroup[] = request.kind === 'questions'
@@ -72,13 +72,17 @@ function AnswerField({ request, formKey }: { request: UserRequest; formKey: stri
                     type="radio"
                     name={`${formKey}-${group.id}`}
                     value={option.id}
+                    disabled={disabled}
                     checked={current?.optionId === option.id}
-                    onChange={() => setAnswers(
-                      formKey,
-                      answers.some(answer => answer.questionId === group.id)
-                        ? answers.map(answer => answer.questionId === group.id ? { questionId: group.id, optionId: option.id } : answer)
-                        : [...answers, { questionId: group.id, optionId: option.id }],
-                    )}
+                    onChange={() => {
+                      if (disabled) return;
+                      setAnswers(
+                        formKey,
+                        answers.some(answer => answer.questionId === group.id)
+                          ? answers.map(answer => answer.questionId === group.id ? { questionId: group.id, optionId: option.id } : answer)
+                          : [...answers, { questionId: group.id, optionId: option.id }],
+                      );
+                    }}
                   />
                   <span className="request-option-number" aria-hidden="true">{optionIndex + 1}</span>
                   <span>
@@ -91,10 +95,12 @@ function AnswerField({ request, formKey }: { request: UserRequest; formKey: stri
               <Textarea
                 rows={1}
                 maxLength={4000}
+                readOnly={disabled}
                 aria-label={group.options.length ? '自行填写答案' : '你的回答'}
                 placeholder={group.options.length ? '或自行填写答案' : group.placeholder ?? '填写你的回答，也可以说明尚未确定'}
                 value={current?.text ?? ''}
                 onChange={event => {
+                  if (disabled) return;
                   const next = answers.filter(answer => answer.questionId !== group.id);
                   if (event.target.value) next.push({ questionId: group.id, text: event.target.value });
                   setAnswers(formKey, next);
@@ -128,14 +134,19 @@ export function PendingForms({
   const confirmExecution = useConfirmExecution();
   const setAnswers = useShell(state => state.setAnswers);
   const allAnswers = useShell(state => state.answers);
-  const [sending, setSending] = useState<string | null>(null);
+  const [sending, setSending] = useState<{ key: string; action: 'submit' | 'accept' | 'reject' } | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const submittingKeysRef = useRef<Set<string>>(new Set());
 
   async function respond(item: PendingAction, accepted?: boolean) {
     const key = pendingKey(taskId, item);
-    if (sending || blocked) return;
+    if (blocked || submittingKeysRef.current.size > 0) return;
     if (item.request && item.request.kind !== 'confirmation' && !hasAnswer(item.request, useShell.getState().answers[key] ?? [])) return;
-    setSending(key);
+    const action = item.plan || item.request?.kind === 'confirmation'
+      ? (accepted ? 'accept' : 'reject')
+      : 'submit';
+    submittingKeysRef.current.add(key);
+    setSending({ key, action });
     setErrors(current => ({ ...current, [key]: '' }));
     try {
       if (!await confirmExecution()) return;
@@ -162,6 +173,7 @@ export function PendingForms({
     } catch (cause) {
       setErrors(current => ({ ...current, [key]: cause instanceof Error ? cause.message : '提交失败。' }));
     } finally {
+      submittingKeysRef.current.delete(key);
       setSending(null);
     }
   }
@@ -174,13 +186,17 @@ export function PendingForms({
         const key = pendingKey(taskId, item);
         const request = item.request;
         const answers = allAnswers[key] ?? [];
-        const isSending = sending === key;
-        const canSubmit = !blocked && !isSending && hasAnswer(request, answers);
+        const isSending = sending?.key === key;
+        const anySending = sending !== null;
+        const canSubmit = !blocked && !anySending && hasAnswer(request, answers);
+        const rejecting = isSending && sending?.action === 'reject';
+        const accepting = isSending && sending?.action === 'accept';
         return (
           <form
             className="pending-form"
             tabIndex={-1}
             key={key}
+            aria-busy={isSending}
             onSubmit={event => {
               event.preventDefault();
               if (!item.plan && request?.kind !== 'confirmation') void respond(item);
@@ -195,7 +211,7 @@ export function PendingForms({
             {request ? (
               <>
                 <p className="request-prompt text-block">{request.prompt}</p>
-                {request.kind !== 'confirmation' ? <AnswerField request={request} formKey={key} /> : null}
+                {request.kind !== 'confirmation' ? <AnswerField request={request} formKey={key} disabled={anySending} /> : null}
                 {request.kind === 'questions' ? <p className="muted small">可以先回答一部分，或说明尚未确定。</p> : null}
               </>
             ) : item.plan ? (
@@ -211,16 +227,16 @@ export function PendingForms({
               {onLater ? <button type="button" className="button" onClick={onLater}>稍后处理</button> : null}
               {item.plan ? (
                 <>
-                  <button type="button" className="button" disabled={blocked || isSending} onClick={() => void respond(item, false)}>拒绝方案</button>
-                  <button type="button" className="button primary" disabled={blocked || isSending} onClick={() => void respond(item, true)}>确认方案</button>
+                  <button type="button" className="button" disabled={blocked || anySending} aria-busy={rejecting} onClick={() => void respond(item, false)}>{rejecting ? '提交中…' : '拒绝方案'}</button>
+                  <button type="button" className="button primary" disabled={blocked || anySending} aria-busy={accepting} onClick={() => void respond(item, true)}>{accepting ? '提交中…' : '确认方案'}</button>
                 </>
               ) : request?.kind === 'confirmation' ? (
                 <>
-                  <button type="button" className="button" disabled={blocked || isSending} onClick={() => void respond(item, false)}>拒绝</button>
-                  <button type="button" className="button primary" disabled={blocked || isSending} onClick={() => void respond(item, true)}>确认</button>
+                  <button type="button" className="button" disabled={blocked || anySending} aria-busy={rejecting} onClick={() => void respond(item, false)}>{rejecting ? '提交中…' : '拒绝'}</button>
+                  <button type="button" className="button primary" disabled={blocked || anySending} aria-busy={accepting} onClick={() => void respond(item, true)}>{accepting ? '提交中…' : '确认'}</button>
                 </>
               ) : (
-                <button className="button primary" type="submit" data-answer-submit disabled={!canSubmit}>提交回答</button>
+                <button className="button primary" type="submit" data-answer-submit disabled={!canSubmit} aria-busy={isSending}>{isSending ? '提交中…' : '提交回答'}</button>
               )}
             </div>
           </form>

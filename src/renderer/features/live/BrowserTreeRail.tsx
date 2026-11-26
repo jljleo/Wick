@@ -85,7 +85,7 @@ function PendingPairingList({
     <div className="browser-rail__pending-list">
       {items.map(request => (
         <section className="browser-rail__pending-card" aria-label={`${request.browserName} 授权请求`} key={request.requestId}>
-          <strong>{request.browserName} 请求连接 GoalLead</strong>
+          <strong>{request.browserName} 请求连接 CodeLead</strong>
           <span className="browser-rail__pending-hint">请核对双端 4 位核对码</span>
           <div className="browser-rail__pending-main">
             <span className="browser-rail__verification-code" aria-label={`核对码 ${request.verificationCode}`}>
@@ -154,13 +154,13 @@ function PairingGuideDetails({
           {`已连接 ${connectedBrowsers.length} 个浏览器（${browserNames}，共 ${totalTabs} 个标签页）。`}
         </p>
       ) : (
-        <p className="browser-rail__pairing-status">尚未连接浏览器，请按下面 3 步安装并授权 GoalLead 扩展。</p>
+        <p className="browser-rail__pairing-status">尚未连接浏览器，请按下面 3 步安装并授权 CodeLead 扩展。</p>
       )}
       <PendingPairingList items={tree.pendingPairings} busyRequestId={busyRequestId} onRespond={onRespond} />
       <ol className="browser-rail__install-steps">
         <li>
           <strong>1. 在访达中打开扩展目录</strong>
-          <p>直接定位 GoalLead 自带的 Chromium 扩展，无需复制安装路径。</p>
+          <p>直接定位 CodeLead 自带的 Chromium 扩展，无需复制安装路径。</p>
           <Button id="reveal-browser-extension" type="button" variant="outline" size="sm" disabled={revealing} onClick={onReveal}>
             {revealing ? '正在打开…' : '在访达中打开扩展目录'}
           </Button>

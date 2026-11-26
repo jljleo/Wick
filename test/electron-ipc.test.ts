@@ -559,8 +559,15 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await rejected('tasks:rename', { taskId: task.id, title: ' ' }, 'INVALID_INPUT');
     await rejected('tasks:archive', { taskId: task.id, archived: 'yes' }, 'INVALID_INPUT');
     await rejected('usage:get', { taskId: 'bad' }, 'INVALID_INPUT');
-    await rejected('usage:get', { from: '2026-11-03T00:00:00Z', to: '2026-11-02T00:00:00Z' }, 'INVALID_INPUT');
+    const reversedUsage = await rejected('usage:get', { from: '2026-11-03T00:00:00Z', to: '2026-11-02T00:00:00Z' }, 'INVALID_INPUT');
+    assert.equal(reversedUsage.error?.message, '用量起始时间不得晚于结束时间。');
     await rejected('usage:get', { extra: true }, 'INVALID_INPUT');
+
+    const opId = randomUUID();
+    const firstOp = await value('tasks:create', { title: 'IPC 幂等任务', operationId: opId }) as TaskSummary;
+    const secondOp = await value('tasks:create', { title: 'IPC 幂等任务', operationId: opId }) as TaskSummary;
+    assert.equal(secondOp.id, firstOp.id);
+    await value('tasks:delete', { taskId: firstOp.id });
     await rejected('workspace:get', { extra: true }, 'INVALID_INPUT');
     const untrusted = await call('workspace:get', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
     assert.equal(untrusted.error?.code, 'GOALLEAD_403');

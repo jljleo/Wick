@@ -71,6 +71,15 @@ function webContentsSink(sender: WebContents): LiveViewSink {
   };
 }
 
+function formatZodError(error: z.ZodError): string {
+  const customIssue = error.issues.find(issue => {
+    if (issue.code !== 'custom') return false;
+    const message = issue.message.trim();
+    return Boolean(message) && message !== 'Invalid input';
+  });
+  return customIssue?.message.trim() || '输入格式无效，请检查后重试。';
+}
+
 function register<T>(
   method: IpcMethod,
   schema: z.ZodType<T>,
@@ -84,12 +93,12 @@ function register<T>(
     log?.('ipc.start', { channel, requestId });
     try {
       trusted(event);
-      if (!ready) throw new UserError(closed ? 'GoalLead 正在退出。' : 'GoalLead 正在恢复，请稍候。', 503);
+      if (!ready) throw new UserError(closed ? 'CodeLead 正在退出。' : 'CodeLead 正在恢复，请稍候。', 503);
       const value = await operation(schema.parse(raw), { sink: () => webContentsSink(event.sender) });
       log?.('ipc.end', { channel, requestId, durationMs: Date.now() - startedAt, ok: true });
       return { ok: true, value };
     } catch (error) {
-      const message = error instanceof z.ZodError ? '输入格式无效，请检查后重试。' : error instanceof Error ? error.message : '请求失败。';
+      const message = error instanceof z.ZodError ? formatZodError(error) : error instanceof Error ? error.message : '请求失败。';
       const code = error instanceof UserError ? `GOALLEAD_${error.status}` : error instanceof z.ZodError ? 'INVALID_INPUT' : 'INTERNAL_ERROR';
       logger?.warn('ipc.end', {
         channel,
@@ -159,7 +168,7 @@ async function openWindow() {
   cspNonce = devRendererUrl ? process.env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : randomUUID();
   const appWindow = new BrowserWindow({
     width: 1500, height: 960, minWidth: 390, minHeight: 610,
-    title: 'GoalLead',
+    title: 'CodeLead',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: process.platform === 'darwin' ? { x: 18, y: 17 } : undefined,
     webPreferences: {
@@ -301,7 +310,7 @@ async function start() {
 
 void start().catch(async error => {
   logger?.error('app.start.failed', { errorName: error instanceof Error ? error.name : typeof error });
-  dialog.showErrorBox('GoalLead 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
+  dialog.showErrorBox('CodeLead 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
   await browserBridge?.close().catch(() => {});
   app.quit();
 });

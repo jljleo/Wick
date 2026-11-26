@@ -301,6 +301,7 @@ window.fixture = {
     fixture.model.locked=true;
     window.dispatchEvent(new Event('focus'));
   },
+  createOperations:new Map(),
   state:{
     tasks:[waitingTask,completedTask,archivedTask],busy:false,
     skills:[{id:'browser-use',name:'Browser Use',description:'执行网页任务'}],
@@ -333,6 +334,9 @@ window.goallead={
   },
   createTask:async input=>{
     fixture.calls.push({method:'create',input});
+    if(input.operationId && fixture.createOperations.has(input.operationId)){
+      return clone(fixture.createOperations.get(input.operationId));
+    }
     if(fixture.createMode==='conflict'){
       const error=new Error('任务、设置或认证进行中，请完成后重试。');
       error.code='GOALLEAD_409';error.name='GOALLEAD_409';throw error;
@@ -342,6 +346,7 @@ window.goallead={
     const created=summary({id,sessionId,title:input.title,status:'running',participantStatus:'running',
       action:'Browser Agent 正在启动',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
     fixture.state.tasks.unshift(created);
+    if(input.operationId) fixture.createOperations.set(input.operationId, created);
     if(fixture.createMode==='unknown')throw new Error('创建响应丢失');
     return clone(created);
   },
@@ -548,7 +553,7 @@ document.head.append(cspProbeStyle);`);
 
   const results = [];
   const cspProbes = [];
-  const fullSizes = [[1500, 960], [1024, 720], [600, 800], [390, 844], [390, 610]];
+  const fullSizes = [[1500, 960], [1440, 900], [1024, 720], [600, 800], [390, 844], [390, 610]];
   const sizes = (process.env.GOALLEAD_UI_SIZES ?? fullSizes.map(size => size.join('x')).join(','))
     .split(',').map(size => size.split('x').map(Number));
   const partial = JSON.stringify(sizes) !== JSON.stringify(fullSizes);
@@ -1056,7 +1061,7 @@ document.head.append(cspProbeStyle);`);
         assert.match(live.address, /pricing\.example\.com/);
         assert.ok(live.cursor.left >= live.stage.left - 1 && live.cursor.right <= live.stage.right + 1, JSON.stringify(live));
         assert.ok(live.cursor.top >= live.stage.top - 1 && live.cursor.bottom <= live.stage.bottom + 1, JSON.stringify(live));
-        assert.match(live.pillText, /点击 · 点击定价方案/);
+        assert.match(live.pillText, /点击 · 定价方案/);
         assert.ok(live.pill.right <= live.cursorSvg.left + 1, JSON.stringify(live));
         assert.ok(live.pill.right <= live.ripple.left - 1, JSON.stringify(live));
         assert.ok(live.pill.left >= live.overlay.left - 1, JSON.stringify(live));
@@ -1071,6 +1076,7 @@ document.head.append(cspProbeStyle);`);
         await run(`fixture.emitLiveView({kind:'state',taskId:${JSON.stringify(ids.waiting)},status:'frozen',browserId:'chrome-main',tabId:11})`);
         await wait("document.querySelector('.live-viewport__status')?.textContent.includes('画面已定格')");
         assert.ok(await run("!!document.querySelector('.live-viewport__image')"));
+        await assertViewportGeometry('live-viewport-trajectory-frozen');
       }, async () => {
         await run(`(()=>{
           fixture.trajectoryTaskId=null;
@@ -1115,6 +1121,12 @@ document.head.append(cspProbeStyle);`);
         })()`);
         await selectTask(ids.complete, longTitle);
         await wait("!!document.querySelector('#result-card') && !!document.querySelector('#send') && !!document.querySelector('#dock-trajectory')");
+        await wait("!!document.querySelector('#task-title-expand')");
+        await pointerClick('#task-title-expand');
+        await wait("!!document.querySelector('#task-title-popover')");
+        assert.equal(await run("document.querySelector('#task-title-popover')?.textContent?.trim()"), longTitle);
+        await press('Escape');
+        await wait("!document.querySelector('#task-title-popover')");
         const cardBounds = await run(`(()=>{
           const box=element=>{const r=element.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};
           const live=document.querySelector('.live-viewport');
@@ -1327,9 +1339,16 @@ document.head.append(cspProbeStyle);`);
         await wait("!!document.querySelector('#thinking-list [data-thinking-level=\"high\"]')");
         await pointerClick('#thinking-list [data-thinking-level="high"]');
         await wait("document.querySelector('#thinking-trigger-value').textContent==='高'");
-        await click('#send');
+        const createCountBefore = await run("fixture.calls.filter(call=>call.method==='create').length");
+        const sendCountBefore = await run("fixture.calls.filter(call=>call.method==='send').length");
+        await run("fixture.holdCreate=true");
+        await run("(() => { const b = document.querySelector('#send'); b.click(); b.click(); })()");
+        await wait(`fixture.calls.filter(call=>call.method==='create').length===${createCountBefore + 1}`);
+        await run('new Promise(resolve=>setTimeout(resolve,60))');
+        assert.equal(await run("fixture.calls.filter(call=>call.method==='create').length"), createCountBefore + 1);
+        await run("fixture.releaseCreate()");
         await wait("fixture.calls.some(call=>call.method==='create' && call.input.title==='梳理公开定价页')");
-        await wait("fixture.calls.some(call=>call.method==='send')");
+        await wait(`fixture.calls.filter(call=>call.method==='send').length===${sendCountBefore + 1}`);
         await wait("document.querySelector('#task-space-title')?.textContent==='梳理公开定价页'");
         const calls = await run(`({
           create:fixture.calls.find(call=>call.method==='create' && call.input.title==='梳理公开定价页').input,
@@ -1337,9 +1356,11 @@ document.head.append(cspProbeStyle);`);
         })`);
         assert.equal('projectId' in calls.create, false);
         assert.equal('target' in calls.create, false);
+        assert.match(calls.create.operationId, /^[0-9a-f-]{36}$/i);
         assert.deepEqual(calls.create.model, { provider: 'fixture', model: 'two', thinkingLevel: 'high' });
         assert.deepEqual(calls.send.target, { browserId: 'chrome-main', tabId: 11 });
       }, async () => {
+        await run("fixture.holdCreate=false;delete fixture.releaseCreate");
         if (await run("!!document.querySelector('[aria-label=\"清除目标标签\"]')")) {
           await pointerClick('button[aria-label="清除目标标签"]');
           await wait("!document.querySelector('.command-dock__chip')");
@@ -1385,6 +1406,7 @@ document.head.append(cspProbeStyle);`);
         await assertPointerTarget("[...document.querySelectorAll('#task-pending button')].find(element=>element.textContent.trim()==='稍后处理')", '稍后处理');
         await capture('pending-request');
         await pointerClickElement("document.querySelector('#task-pending [data-answer-submit]')");
+        await wait("!document.querySelector('#task-pending')");
       }, undefined, { capture: false });
 
       await selectTask(ids.complete, '整理三家产品功能');
@@ -1716,7 +1738,7 @@ document.head.append(cspProbeStyle);`);
           fixture.browserTree.pendingPairings=[{requestId:crypto.randomUUID(),browserId:'arc-new',browserName:'Arc',verificationCode:'0042',createdAt:1,expiresAt:60001}];
           window.dispatchEvent(new Event('focus'));
         })()`);
-        await wait("document.querySelector('.browser-rail').textContent.includes('Arc 请求连接 GoalLead')");
+        await wait("document.querySelector('.browser-rail').textContent.includes('Arc 请求连接 CodeLead')");
         await pointerClick('.browser-rail__foot-connect');
         await wait("!!document.querySelector('#browser-pairing-dialog')");
         await wait("document.querySelector('#browser-pairing-dialog').textContent.includes('0042') && getComputedStyle(document.querySelector('#browser-pairing-dialog')).pointerEvents!=='none'");
@@ -1788,11 +1810,16 @@ document.head.append(cspProbeStyle);`);
           const rect=menu.getBoundingClientRect();
           const triggerRect=trigger.getBoundingClientRect();
           return {background:style.backgroundColor,zIndex:Number(style.zIndex),width:rect.width,height:rect.height,
+            triggerWidth:triggerRect.width,scrollWidth:menu.scrollWidth,clientWidth:menu.clientWidth,viewportWidth:innerWidth,
             menu:{left:rect.left,right:rect.right},trigger:{left:triggerRect.left,right:triggerRect.right}};
         })()`);
         assert.notEqual(modelMenu.background, 'rgba(0, 0, 0, 0)');
         assert.ok(modelMenu.zIndex >= 60);
-        assert.ok(modelMenu.width >= 280 && modelMenu.height > 0);
+        const expectedMenuWidth = Math.min(Math.max(modelMenu.triggerWidth, 160), 360, modelMenu.viewportWidth - 32);
+        assert.ok(modelMenu.height > 0 && modelMenu.width >= 200, JSON.stringify(modelMenu));
+        assert.ok(Math.abs(modelMenu.width - expectedMenuWidth) <= 2, JSON.stringify({ ...modelMenu, expectedMenuWidth }));
+        assert.ok(modelMenu.menu.left >= 0 && modelMenu.menu.right <= modelMenu.viewportWidth + 1, JSON.stringify(modelMenu));
+        assert.ok(modelMenu.scrollWidth <= modelMenu.clientWidth + 1, JSON.stringify(modelMenu));
         assert.ok(modelMenu.menu.left >= modelMenu.trigger.left - 1 && modelMenu.menu.right <= modelMenu.trigger.right + 1, JSON.stringify(modelMenu));
         await assertPointerTarget("document.querySelector('#agent-model-select-option-0')", '新任务默认模型选项');
         await capture('settings-model-menu');

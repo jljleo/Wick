@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserTreeSnapshot } from '../../src/browser-bridge-contract.ts';
 import { App } from '../../src/renderer/app/App.tsx';
 import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-action.tsx';
-import { ConfirmExecutionProvider } from '../../src/renderer/hooks/use-confirm-execution.tsx';
+import { ConfirmExecutionProvider, LOCAL_EXECUTION_CONSENT_KEY } from '../../src/renderer/hooks/use-confirm-execution.tsx';
 import { UiSettingsProvider } from '../../src/renderer/hooks/use-ui-settings.tsx';
 import { LAST_TASK_KEY, SEND_TRANSACTIONS_KEY, useShell } from '../../src/renderer/stores/shell.ts';
 import type { TaskSummary } from '../../src/workspace-contract.ts';
@@ -104,7 +104,7 @@ describe('CommandDock unified bottom command bar', () => {
     });
     localStorage.clear();
     localStorage.setItem(LAST_TASK_KEY, ids.task2);
-    localStorage.setItem('goallead-local-execution-v1', 'accepted');
+    localStorage.setItem(LOCAL_EXECUTION_CONSENT_KEY, 'accepted');
     mockApi.getWorkspace.mockResolvedValue(structuredClone(workspace));
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
     mockApi.getTask.mockResolvedValue({
@@ -751,5 +751,231 @@ describe('CommandDock unified bottom command bar', () => {
     fireEvent.change(textarea, { target: { value: '只剩一行内容' } });
     await waitFor(() => expect(textarea).toHaveStyle({ height: '32px' }));
     expect(document.querySelector('#command-dock')).toHaveAttribute('data-editor-expanded', 'false');
+  });
+
+  it('enforces synchronous single-flight across double-click, rapid Enter, and open consent dialog', async () => {
+    const user = userEvent.setup();
+    localStorage.removeItem(LOCAL_EXECUTION_CONSENT_KEY);
+    let resolveCreate!: (task: TaskSummary) => void;
+    const created: TaskSummary = {
+      ...structuredClone(finishedTask),
+      id: '99999999-9999-4999-8999-999999999999',
+      primarySessionId: '77777777-7777-4777-8777-777777777777',
+      title: '快速连点创建审计',
+      status: 'running',
+      pending: [],
+      participants: [{ ...finishedTask.participants[0]!, sessionId: '77777777-7777-4777-8777-777777777777', status: 'running' }],
+    };
+    mockApi.createTask.mockImplementation(() => new Promise(resolve => { resolveCreate = resolve; }));
+    mockApi.sendTaskMessage.mockResolvedValue({ runId: 'run-single' });
+    mockApi.getTask.mockResolvedValue({ task: created, messages: [], events: [], runs: [], messageCursor: 1 });
+
+    renderApp();
+    await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    const message = screen.getByRole('textbox', { name: '新任务内容' });
+    await user.type(message, '快速连点创建审计');
+
+    const sendButton = document.querySelector<HTMLButtonElement>('#send')!;
+    fireEvent.click(sendButton);
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true });
+    fireEvent.click(sendButton);
+
+    expect(await screen.findByRole('alertdialog', { name: '允许本地任务执行？' })).toBeInTheDocument();
+    await user.click(document.querySelector<HTMLButtonElement>('#accept-local-execution')!);
+
+    await waitFor(() => expect(mockApi.createTask).toHaveBeenCalledTimes(1));
+    expect(mockApi.createTask.mock.calls[0]![0]).toMatchObject({
+      title: '快速连点创建审计',
+      operationId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+    });
+
+    // Rapid second click while createTask IPC is still in-flight must also be blocked.
+    fireEvent.click(sendButton);
+    fireEvent.keyDown(message, { key: 'Enter', metaKey: true });
+    expect(mockApi.createTask).toHaveBeenCalledTimes(1);
+
+    resolveCreate(created);
+    await waitFor(() => expect(mockApi.sendTaskMessage).toHaveBeenCalledTimes(1));
+    expect(mockApi.createTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('discloses extension bridge & privacy boundary without legacy Python or isolated Chrome claims', async () => {
+    const user = userEvent.setup();
+    localStorage.removeItem(LOCAL_EXECUTION_CONSENT_KEY);
+    renderApp();
+    await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
+    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+
+    const message = screen.getByRole('textbox', { name: '新任务内容' });
+    await user.type(message, '核对边界说明');
+    await user.click(document.querySelector<HTMLButtonElement>('#send')!);
+
+    const dialog = await screen.findByRole('alertdialog', { name: '允许本地任务执行？' });
+    const text = dialog.textContent ?? '';
+    expect(text).toContain('通过已授权的浏览器扩展读取并操作目标标签');
+    expect(text).toContain('不会运行任意 Python，也不会关闭你的浏览器或标签页');
+    expect(text).toContain('可能发送给所选模型供应商');
+    expect(text).not.toContain('完整 Python');
+    expect(text).not.toContain('独立 Chromium Profile');
+    expect(text).not.toContain('不连接');
+
+    await user.click(within(dialog).getByRole('button', { name: '暂不执行' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(message).toHaveValue('核对边界说明');
+  });
+
+  it('guides first-run recovery when no model is configured while keeping draft editable', async () => {
+    const user = userEvent.setup();
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [] });
+    mockApi.getAgentState.mockResolvedValue({
+      ...structuredClone(agentState),
+      settings: { ...structuredClone(agentState.settings), agent: { provider: '', model: '', thinkingLevel: 'medium' } },
+      catalog: agentState.catalog.map(item => ({ ...item, configured: false, models: [] })),
+    });
+    useShell.setState({ taskSpaceId: null });
+
+    renderApp();
+    await screen.findByRole('heading', { name: '从一个任务开始', level: 1 });
+    expect(screen.getByText('1. 连接浏览器')).toBeInTheDocument();
+    expect(screen.getByText('2. 连接模型')).toBeInTheDocument();
+
+    const emptyConnect = document.querySelector<HTMLButtonElement>('#empty-connect-model')!;
+    expect(emptyConnect).toHaveTextContent('连接模型');
+
+    const message = screen.getByRole('textbox', { name: '新任务内容' });
+    await user.type(message, '无模型先写草稿');
+    expect(message).toHaveValue('无模型先写草稿');
+    expect(document.querySelector<HTMLButtonElement>('#send')).toBeDisabled();
+    expect(document.querySelector('#new-task-model-missing')).toHaveTextContent('尚未连接可用模型');
+
+    await user.click(document.querySelector<HTMLButtonElement>('#dock-connect-model')!);
+    expect(useShell.getState().settingsOpen).toBe(true);
+    expect(useShell.getState().settingsPage).toBe('providers');
+  });
+
+  it('shows a clickable pending blocker hint next to disabled send when HITL pending is open', async () => {
+    const user = userEvent.setup();
+    useShell.setState({ taskSpaceId: waitingTask.id });
+    mockApi.getTask.mockResolvedValue({
+      task: structuredClone(waitingTask),
+      messages: [],
+      events: [],
+      runs: [],
+      messageCursor: 1,
+    });
+    renderApp();
+    await screen.findByRole('heading', { name: waitingTask.title, level: 1 });
+
+    const hintButton = document.querySelector<HTMLButtonElement>('#dock-blocking-reason')!;
+    expect(hintButton).toHaveTextContent('先完成上方待办');
+    expect(document.querySelector<HTMLButtonElement>('#send')).toBeDisabled();
+
+    const textarea = screen.getByRole('textbox', { name: '当前任务消息' });
+    await user.type(textarea, '待办期间暂存草稿');
+    expect(textarea).toHaveValue('待办期间暂存草稿');
+
+    await user.click(hintButton);
+    await waitFor(() => expect(document.querySelector('#task-pending textarea')).toHaveFocus());
+  });
+
+  it('clears task submission ref locks on task switch so an in-flight Task A submit does not block Task B', async () => {
+    const user = userEvent.setup();
+    const taskBId = '33333333-3333-4333-8333-333333333333';
+    const taskB: TaskSummary = {
+      ...structuredClone(finishedTask),
+      id: taskBId,
+      primarySessionId: ids.session2,
+      title: '独立可发送任务 B',
+      participants: [{
+        ...finishedTask.participants[0]!,
+        sessionId: ids.session2,
+      }],
+    };
+    mockApi.getWorkspace.mockResolvedValue({
+      ...structuredClone(workspace),
+      tasks: [structuredClone(finishedTask), taskB],
+    });
+    mockApi.getTask.mockImplementation(async ({ taskId }) => ({
+      task: structuredClone(taskId === taskBId ? taskB : finishedTask),
+      messages: [],
+      events: [],
+      runs: [],
+      messageCursor: 3,
+    }));
+
+    let resolveTaskA!: (value: { runId: string }) => void;
+    mockApi.sendTaskMessage
+      .mockImplementationOnce(() => new Promise(resolve => { resolveTaskA = resolve; }))
+      .mockResolvedValueOnce({ runId: 'run-task-b' });
+
+    renderApp();
+    await screen.findByRole('heading', { name: finishedTask.title, level: 1 });
+    const textarea = screen.getByRole('textbox', { name: '当前任务消息' });
+    await user.type(textarea, '任务 A 慢发送');
+    await user.click(document.querySelector<HTMLButtonElement>('#send')!);
+    await waitFor(() => expect(mockApi.sendTaskMessage).toHaveBeenCalledTimes(1));
+
+    // Switch to Task B while Task A's sendTaskMessage is still in flight; Task B must submit cleanly.
+    useShell.getState().enterTaskSpace(taskBId);
+    await screen.findByRole('heading', { name: '独立可发送任务 B', level: 1 });
+    await user.type(screen.getByRole('textbox', { name: '当前任务消息' }), '任务 B 立即发送');
+    await user.click(document.querySelector<HTMLButtonElement>('#send')!);
+
+    await waitFor(() => expect(mockApi.sendTaskMessage).toHaveBeenCalledTimes(2));
+    expect(mockApi.sendTaskMessage.mock.calls[1]![0]).toMatchObject({
+      taskId: taskBId,
+      sessionId: ids.session2,
+      text: '任务 B 立即发送',
+    });
+
+    resolveTaskA({ runId: 'run-task-a' });
+  });
+
+  it('syncs create-mode model selection once a first model is configured so send works immediately', async () => {
+    const user = userEvent.setup();
+    const createdId = '44444444-4444-4444-8444-444444444444';
+    const createdSession = '55555555-5555-4555-8555-555555555555';
+    const createdTask: TaskSummary = {
+      ...structuredClone(finishedTask),
+      id: createdId,
+      primarySessionId: createdSession,
+      title: '首用连完模型再创建',
+      status: 'running',
+      action: '执行中',
+    };
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [] });
+    mockApi.getAgentState.mockResolvedValueOnce({
+      ...structuredClone(agentState),
+      settings: { ...structuredClone(agentState.settings), agent: { provider: '', model: '', thinkingLevel: 'medium' } },
+      catalog: agentState.catalog.map(item => ({ ...item, configured: false, models: [] })),
+    });
+    mockApi.createTask.mockResolvedValue(createdTask);
+    mockApi.sendTaskMessage.mockResolvedValue({ runId: 'run-first' });
+    useShell.setState({ taskSpaceId: null });
+
+    const { queryClient } = renderApp();
+    await screen.findByRole('heading', { name: '从一个任务开始', level: 1 });
+
+    const message = screen.getByRole('textbox', { name: '新任务内容' });
+    await user.type(message, '首用连完模型再创建');
+    expect(document.querySelector('#model-trigger-label')).toHaveTextContent('无可用模型');
+    expect(document.querySelector<HTMLButtonElement>('#send')).toBeDisabled();
+
+    // Simulate user configuring a default provider model in Settings without leaving create mode.
+    mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
+    await queryClient.invalidateQueries({ queryKey: ['agent-state'] });
+
+    await waitFor(() => expect(document.querySelector('#model-trigger-label')).toHaveTextContent('合成模型'));
+    const sendBtn = document.querySelector<HTMLButtonElement>('#send')!;
+    expect(sendBtn).toBeEnabled();
+
+    await user.click(sendBtn);
+    await waitFor(() => expect(mockApi.createTask).toHaveBeenCalledTimes(1));
+    expect(mockApi.createTask.mock.calls[0]![0]).toMatchObject({
+      title: '首用连完模型再创建',
+      model: { provider: 'fixture', model: 'one', thinkingLevel: 'medium' },
+    });
+    await waitFor(() => expect(mockApi.sendTaskMessage).toHaveBeenCalledTimes(1));
   });
 });

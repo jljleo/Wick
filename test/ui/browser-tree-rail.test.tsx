@@ -383,19 +383,19 @@ describe('BrowserTreeRail and TaskHistory', () => {
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
 
     const rail = screen.getByRole('complementary', { name: '浏览器与工作区导航' });
-    expect(within(rail).getByText('Arc 请求连接 GoalLead')).toBeInTheDocument();
+    expect(within(rail).getByText('Arc 请求连接 CodeLead')).toBeInTheDocument();
     expect(within(rail).getByText('0042')).toBeInTheDocument();
     await user.click(within(rail).getByRole('button', { name: '允许 Arc 连接' }));
     await waitFor(() => expect(mockApi.respondBrowserPairing).toHaveBeenCalledWith({ requestId: requestArc.requestId, approved: true }));
-    await waitFor(() => expect(within(rail).queryByText('Arc 请求连接 GoalLead')).not.toBeInTheDocument());
+    await waitFor(() => expect(within(rail).queryByText('Arc 请求连接 CodeLead')).not.toBeInTheDocument());
 
     await user.click(within(rail).getByRole('button', { name: '连接浏览器' }));
     const dialog = await screen.findByRole('dialog', { name: '连接日常浏览器' });
-    expect(within(dialog).getByText('Brave 请求连接 GoalLead')).toBeInTheDocument();
+    expect(within(dialog).getByText('Brave 请求连接 CodeLead')).toBeInTheDocument();
     expect(within(dialog).getByText('7321')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: '拒绝 Brave 连接' }));
     await waitFor(() => expect(mockApi.respondBrowserPairing).toHaveBeenCalledWith({ requestId: requestBrave.requestId, approved: false }));
-    await waitFor(() => expect(within(dialog).queryByText('Brave 请求连接 GoalLead')).not.toBeInTheDocument());
+    await waitFor(() => expect(within(dialog).queryByText('Brave 请求连接 CodeLead')).not.toBeInTheDocument());
   });
 
   it('shows inline pairing guidance when browser bridge is stopped or unpaired', async () => {

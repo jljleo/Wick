@@ -1461,3 +1461,12 @@ test('BrowserBridgeServer onTabDetached 仅在外部解除/删表/断连/重连�
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('扩展弹窗与引导文案统一使用 CodeLead 品牌名且不泄漏 GoalLead', async () => {
+  const popupHtml = await readFile(new URL('../extensions/chromium/popup.html', import.meta.url), 'utf8');
+  const popupJs = await readFile(new URL('../extensions/chromium/popup.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(popupHtml, /GoalLead/);
+  assert.doesNotMatch(popupJs, /GoalLead/);
+  assert.match(popupHtml, /CodeLead/);
+  assert.match(popupJs, /CodeLead/);
+});

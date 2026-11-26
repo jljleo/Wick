@@ -46,7 +46,7 @@ export interface TrajectoryFailure {
 
 export interface TrajectoryReset {
   eventId: number;
-  name: 'navigate' | 'scroll';
+  name: 'navigate' | 'scroll' | 'submit';
   at: string;
 }
 
@@ -79,6 +79,26 @@ export const browserActionLabels: Record<BrowserActionInfo['name'], string> = {
   scroll: '滚动',
   wait_for: '等待',
 };
+
+const ACTION_VERB_PREFIXES: Partial<Record<BrowserActionInfo['name'], readonly string[]>> = {
+  fill: ['输入', '填写'],
+};
+
+/**
+ * Formats the step pill beside the cursor without repeating the action verb prefix.
+ */
+export function formatTrajectoryStepLabel(name: BrowserActionInfo['name'], summary: string): string {
+  const label = browserActionLabels[name];
+  let stripped = summary.trim();
+  const candidates = ACTION_VERB_PREFIXES[name] ?? [label];
+  for (const prefix of candidates) {
+    if (stripped.startsWith(prefix)) {
+      stripped = stripped.slice(prefix.length).replace(/^[\s·:：-]+/, '').trim();
+      break;
+    }
+  }
+  return stripped ? `${label} · ${stripped}` : label;
+}
 
 const DEFAULT_MAX_POINTS = 8;
 
@@ -190,6 +210,7 @@ export function extractTrajectory(
   let reset: TrajectoryReset | null = null;
   let latestAction: (BrowserActionInfo & { eventId: number; at: string }) | null = null;
   let latestFailure: TrajectoryFailure | null = null;
+  let pendingSubmitNavigation = false;
 
   for (const event of scoped) {
     const action = event.browserAction;
@@ -214,10 +235,18 @@ export function extractTrajectory(
     }
 
     if (action.name === 'navigate' || action.name === 'scroll') {
+      pendingSubmitNavigation = false;
       if (points.length > 0) {
         fadingPoints = points;
         points = [];
         reset = { eventId: event.id, name: action.name, at: event.at };
+      }
+    } else if (action.name === 'observe' && pendingSubmitNavigation) {
+      pendingSubmitNavigation = false;
+      if (points.length > 0) {
+        fadingPoints = points;
+        points = [];
+        reset = { eventId: event.id, name: 'submit', at: event.at };
       }
     }
 
@@ -225,6 +254,9 @@ export function extractTrajectory(
       && typeof action.y === 'number' && Number.isFinite(action.y)) {
       fadingPoints = [];
       reset = null;
+      pendingSubmitNavigation = action.outcome === 'completed'
+        && action.name === 'fill'
+        && /(?:并提交|submit)/i.test(action.summary);
       points.push({
         eventId: event.id,
         name: action.name,
@@ -239,6 +271,13 @@ export function extractTrajectory(
       if (points.length > maxPoints) {
         points = points.slice(-maxPoints);
       }
+    } else if (
+      action.outcome === 'completed'
+      && action.name === 'press'
+      && /\benter\b/i.test(action.summary)
+      && points.length > 0
+    ) {
+      pendingSubmitNavigation = true;
     }
   }
 

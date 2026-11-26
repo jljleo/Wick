@@ -9,6 +9,7 @@ import { LiveViewport } from '../../src/renderer/features/live/LiveViewport.tsx'
 import {
   computeContainedRect,
   extractTrajectory,
+  formatTrajectoryStepLabel,
   latestRegisteredScreenshot,
   mapViewportPointToStage,
 } from '../../src/renderer/features/live/trajectory.ts';
@@ -641,7 +642,7 @@ describe('LiveViewport component', () => {
     expect(overlay).toHaveStyle({ left: '0px', top: '75px', width: '800px', height: '450px' });
     expect(cursor).toHaveStyle({ left: '400px', top: '225px' });
     expect(screen.getByTestId('trajectory-ripple')).toHaveStyle({ left: '400px', top: '225px' });
-    expect(within(overlay).getByText('点击 · 点击百度一下')).toBeInTheDocument();
+    expect(within(overlay).getByText('点击 · 百度一下')).toBeInTheDocument();
     const polyline = overlay.querySelector('polyline');
     expect(polyline).toHaveAttribute('stroke', '#7253ec');
     expect(polyline).toHaveAttribute('stroke-dasharray', '6 4');
@@ -700,5 +701,238 @@ describe('LiveViewport component', () => {
       </QueryClientProvider>,
     );
     expect(screen.queryByTestId('live-trajectory-overlay')).not.toBeInTheDocument();
+    delete document.documentElement.dataset.reduceMotion;
+  });
+
+  it('deduplicates verb prefixes in formatTrajectoryStepLabel and resets trajectory after submit followed by observe', () => {
+    expect(formatTrajectoryStepLabel('click', '点击 e38 (403, 210)')).toBe('点击 · e38 (403, 210)');
+    expect(formatTrajectoryStepLabel('click', '点击：登录按钮')).toBe('点击 · 登录按钮');
+    expect(formatTrajectoryStepLabel('fill', '填写 e38 并提交 (403, 210)')).toBe('输入 · e38 并提交 (403, 210)');
+    expect(formatTrajectoryStepLabel('fill', '输入关键词')).toBe('输入 · 关键词');
+    expect(formatTrajectoryStepLabel('click', '搜索按钮')).toBe('点击 · 搜索按钮');
+    expect(formatTrajectoryStepLabel('click', '点击')).toBe('点击');
+
+    const afterSubmitObserve = extractTrajectory([
+      browserEvent(1, { name: 'fill', browserId: 'chrome-main', tabId: 7, outcome: 'completed', summary: '填写 e38 并提交 (403, 210)', x: 403, y: 210 }),
+      browserEvent(2, { name: 'observe', browserId: 'chrome-main', tabId: 7, outcome: 'completed', summary: '观察页面 · 搜索结果' }),
+    ], { runId: RUN_ID, target: { browserId: 'chrome-main', tabId: 7 } });
+    expect(afterSubmitObserve.points).toEqual([]);
+    expect(afterSubmitObserve.fadingPoints.map(point => point.eventId)).toEqual([1]);
+    expect(afterSubmitObserve.reset).toMatchObject({ eventId: 2, name: 'submit' });
+
+    const plainClickThenObserve = extractTrajectory([
+      browserEvent(1, { name: 'click', browserId: 'chrome-main', tabId: 7, outcome: 'completed', summary: '点击 e12 (200, 140)', x: 200, y: 140 }),
+      browserEvent(2, { name: 'observe', browserId: 'chrome-main', tabId: 7, outcome: 'completed', summary: '观察页面 · 同页刷新' }),
+    ], { runId: RUN_ID, target: { browserId: 'chrome-main', tabId: 7 } });
+    expect(plainClickThenObserve.points.map(point => point.eventId)).toEqual([1]);
+    expect(plainClickThenObserve.reset).toBeNull();
+  });
+
+  it('clears stale trajectory cursor when the active tab URL changes without an explicit navigate event', async () => {
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        callback([{
+          contentRect: { width: 800, height: 600 } as DOMRectReadOnly,
+          target: document.createElement('div'),
+        } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+
+    mockApi.subscribeLiveView.mockResolvedValue({
+      status: 'live',
+      browserId: 'chrome-main',
+      tabId: 7,
+      lastFrame: sampleFrame({
+        width: 1280,
+        height: 720,
+        viewport: { width: 1280, height: 720, offsetTop: 0, scale: 1 },
+      }),
+    });
+
+    const baseTask: TaskSummary = {
+      ...structuredClone(waitingTask),
+      status: 'running',
+      latestRun: {
+        id: RUN_ID,
+        agentId: ids.session,
+        senderAgentId: null,
+        status: 'running',
+        text: '搜索天气',
+        result: null,
+        error: null,
+        startedAt: at,
+        finishedAt: null,
+      },
+    };
+    const makeTree = (url: string): BrowserTreeSnapshot => ({
+      running: true,
+      port: 37219,
+      error: null,
+      pendingPairings: [],
+      browsers: [{
+        browserId: 'chrome-main',
+        browserName: 'Chrome',
+        connectedAt: 100,
+        tabs: [{
+          tabId: 7,
+          windowId: 1,
+          title: '百度',
+          url,
+          active: true,
+          pinned: false,
+          debuggerAttached: true,
+        }],
+      }],
+    });
+    const detail1: TaskDetail = {
+      task: baseTask,
+      messages: [],
+      runs: [],
+      messageCursor: 0,
+      events: [
+        browserEvent(10, {
+          name: 'fill',
+          browserId: 'chrome-main',
+          tabId: 7,
+          outcome: 'completed',
+          summary: '填写 e38 并提交 (403, 210)',
+          x: 640,
+          y: 360,
+        }),
+      ],
+    };
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <LiveViewport task={baseTask} detail={detail1} browserTree={makeTree('https://www.baidu.com/')} />
+      </QueryClientProvider>,
+    );
+
+    const overlay = await screen.findByTestId('live-trajectory-overlay');
+    expect(within(overlay).getByText('输入 · e38 并提交 (403, 210)')).toBeInTheDocument();
+
+    vi.useFakeTimers();
+    rerender(
+      <QueryClientProvider client={client}>
+        <LiveViewport task={baseTask} detail={detail1} browserTree={makeTree('https://www.baidu.com/s?wd=weather')} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId('live-trajectory-overlay')).toHaveClass('live-viewport__trail--fading');
+    expect(screen.queryByTestId('trajectory-cursor')).not.toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(screen.queryByTestId('live-trajectory-overlay')).not.toBeInTheDocument();
+
+    const detail2: TaskDetail = {
+      ...detail1,
+      events: [
+        ...detail1.events,
+        browserEvent(11, {
+          name: 'click',
+          browserId: 'chrome-main',
+          tabId: 7,
+          outcome: 'completed',
+          summary: '点击结果项',
+          x: 320,
+          y: 180,
+        }),
+      ],
+    };
+    rerender(
+      <QueryClientProvider client={client}>
+        <LiveViewport task={baseTask} detail={detail2} browserTree={makeTree('https://www.baidu.com/s?wd=weather')} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId('trajectory-cursor')).toBeInTheDocument();
+    expect(screen.getByText('点击 · 结果项')).toBeInTheDocument();
+  });
+
+  it('surfaces subscribeLiveView errors visibly with retry and retains last valid frame', async () => {
+    const user = userEvent.setup();
+    let rejectFirst!: (cause: Error) => void;
+    mockApi.subscribeLiveView
+      .mockRejectedValueOnce(new Error('模拟实时画面订阅失败'))
+      .mockResolvedValueOnce({ status: 'idle' })
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }));
+
+    const { rerender } = renderViewport({ task: { ...structuredClone(finishedTask), id: ids.task } });
+
+    const errorAlert = await screen.findByTestId('live-view-error');
+    expect(errorAlert).toHaveTextContent('实时画面连接失败');
+    expect(errorAlert).toHaveTextContent('模拟实时画面订阅失败');
+    expect(screen.getByText('连接失败')).toBeInTheDocument();
+    expect(screen.queryByText('未接入')).not.toBeInTheDocument();
+
+    // Retry clears error cleanly when subscription succeeds
+    await user.click(within(errorAlert).getByRole('button', { name: '重新连接画面' }));
+    await waitFor(() => expect(mockApi.subscribeLiveView).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByTestId('live-view-error')).not.toBeInTheDocument());
+    expect(screen.getByText('未接入')).toBeInTheDocument();
+
+    // If a live frame is already on screen and re-subscribe fails, keep the frame and still surface alert
+    let liveListener: ((event: LiveViewEvent) => void) | undefined;
+    mockApi.onLiveView.mockImplementation(listener => {
+      liveListener = listener;
+      return () => {};
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    rerender(
+      <QueryClientProvider client={client}>
+        <LiveViewport task={{ ...structuredClone(waitingTask), id: ids.task2 }} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(mockApi.subscribeLiveView).toHaveBeenCalledTimes(3));
+    act(() => {
+      liveListener?.({ kind: 'frame', ...sampleFrame({ taskId: ids.task2 }) });
+    });
+    expect(await screen.findByRole('img', { name: '受控浏览器实时画面' })).toBeInTheDocument();
+    await act(async () => {
+      rejectFirst(new Error('重连暂时超时'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(screen.getByRole('img', { name: '受控浏览器实时画面' })).toBeInTheDocument();
+    expect(screen.getByTestId('live-view-error')).toHaveTextContent('重连暂时超时');
+  });
+
+  it('keeps error alert mounted with 正在重新连接… during in-flight retry and clears when switching tasks', async () => {
+    const user = userEvent.setup();
+    let resolveRetry!: (value: { status: 'idle' }) => void;
+    mockApi.subscribeLiveView
+      .mockRejectedValueOnce(new Error('首次订阅超时'))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveRetry = resolve; }))
+      .mockResolvedValueOnce({ status: 'idle' });
+
+    const { rerender } = renderViewport({ task: { ...structuredClone(finishedTask), id: ids.task } });
+
+    const errorAlert = await screen.findByTestId('live-view-error');
+    const retryBtn = within(errorAlert).getByRole('button', { name: '重新连接画面' });
+    await user.click(retryBtn);
+
+    expect(screen.getByTestId('live-view-error')).toBeInTheDocument();
+    expect(screen.getByText('连接失败')).toBeInTheDocument();
+    expect(screen.queryByText('未接入')).not.toBeInTheDocument();
+    const busyRetryBtn = within(screen.getByTestId('live-view-error')).getByRole('button', { name: '正在重新连接…' });
+    expect(busyRetryBtn).toBeDisabled();
+
+    await act(async () => {
+      resolveRetry({ status: 'idle' });
+    });
+    await waitFor(() => expect(screen.queryByTestId('live-view-error')).not.toBeInTheDocument());
+    expect(screen.getByText('未接入')).toBeInTheDocument();
+
+    // Switching tasks immediately clears prior task error state while subscribing new task.
+    mockApi.subscribeLiveView.mockRejectedValueOnce(new Error('任务 A 错误'));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    rerender(
+      <QueryClientProvider client={client}>
+        <LiveViewport task={{ ...structuredClone(waitingTask), id: ids.task2 }} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.queryByTestId('live-view-error')).not.toBeInTheDocument());
   });
 });

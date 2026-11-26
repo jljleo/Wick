@@ -17,7 +17,7 @@ function schemaState(db: DatabaseSync) {
 
 function rejectUnsupported(existing: ReturnType<typeof schemaState>) {
   if (existing.version > CURRENT_SCHEMA_VERSION) {
-    throw new UserError('应用数据来自更新版本的 GoalLead，当前版本不会覆盖该数据库。', 409);
+    throw new UserError('应用数据来自更新版本的 CodeLead，当前版本不会覆盖该数据库。', 409);
   }
   if (existing.version !== 0 || existing.tables.length) {
     throw new UserError('当前任务数据库来自旧版无项目改造前结构。原文件已保留；开发数据可删除后重建。', 409);

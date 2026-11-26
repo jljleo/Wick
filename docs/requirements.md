@@ -148,7 +148,7 @@ Pi 工具(utilityProcess) ──peer_request{kind:'browser'}──▶ Workbench#
 2. 删除 `browser_exec` 的同一步删除 `worker-runtime.ts`、`worker-local.ts` 与 `workers/browser/`（替换即删旧），模块 4 不再承担此项。
 3. 持续 screencast 帧流放到模块 3；模块 2 仅提供 `observe` 截图与动作坐标事件。
 
-## 五、模块 3 规格：`visual-workspace`（已完成实现与双闭环实测，待人工最终验收）
+## 五、模块 3 规格：`visual-workspace`（已完成验收）
 
 ### Objective
 - 按 [DESIGN.md](../DESIGN.md) v2 单页聚焦态替换过渡期旧三栏工作台：左侧可折叠「浏览器 → 标签页」树、全高主视口（44px 统一顶栏 + 实时画面 + 紫色光标轨迹层）、顶栏嵌入式灵动状态胶囊 `TaskStatusIsland`（原地承接状态、结果浮卡、待办、失败恢复与工作记录）及底部唯一悬浮命令框 `CommandDock`。

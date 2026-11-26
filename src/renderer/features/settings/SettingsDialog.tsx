@@ -173,7 +173,7 @@ function ProviderDisconnectDialog({ provider, onClose, onConfirm }: {
       <AlertDialogContent id="provider-action-dialog" aria-labelledby="provider-action-title" aria-describedby="provider-action-description">
         <div className="provider-modal-header">
           <AlertDialogTitle asChild><h2 id="provider-action-title">断开 {provider}</h2></AlertDialogTitle>
-          <AlertDialogDescription asChild><p id="provider-action-description">将删除 GoalLead 保存的本机凭证，不会删除供应商账号或外部凭证。</p></AlertDialogDescription>
+          <AlertDialogDescription asChild><p id="provider-action-description">将删除 CodeLead 保存的本机凭证，不会删除供应商账号或外部凭证。</p></AlertDialogDescription>
         </div>
         <div className="provider-modal-actions"><AlertDialogCancel asChild><button className="provider-modal-secondary" type="button" onClick={onClose}>取消</button></AlertDialogCancel><button className="provider-modal-confirm" type="button" onClick={onConfirm}>确认断开</button></div>
       </AlertDialogContent>

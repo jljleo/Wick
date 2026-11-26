@@ -19,7 +19,7 @@ import { useUiSettings } from '../../hooks/use-ui-settings.tsx';
 import { api } from '../../lib/api.ts';
 import { nextThinkingLevel } from '../../lib/model-selection.ts';
 import { nextChoiceIndex } from '../../lib/ui-settings.ts';
-import { useShell, type SendTransaction } from '../../stores/shell.ts';
+import { CREATE_DRAFT_KEY, useShell, type SendTransaction } from '../../stores/shell.ts';
 import {
   commandDockTaskAction,
   isBrowserOutcomeBlocked,
@@ -87,6 +87,7 @@ export function CommandDock({
   agentState,
   agentLoading = false,
   browserTree,
+  onFocusPending,
 }: {
   workspace?: WorkspaceSnapshot;
   task: TaskSummary | null;
@@ -96,6 +97,7 @@ export function CommandDock({
   agentState?: AgentState;
   agentLoading?: boolean;
   browserTree?: BrowserTreeSnapshot;
+  onFocusPending?: () => void;
 }) {
   const composeNewTask = useShell(state => state.composeNewTask);
   const composeFocusSeq = useShell(state => state.composeFocusSeq);
@@ -123,8 +125,8 @@ export function CommandDock({
 
   const isCreateMode = !task || composeNewTask;
 
-  // Create-mode local state (mirrors NewTaskDialog invariants)
-  const [createDraft, setCreateDraft] = useState('');
+  // Create-mode state (draft persisted in useShell under CREATE_DRAFT_KEY)
+  const createDraft = drafts[CREATE_DRAFT_KEY] ?? '';
   const [selection, setSelection] = useState<PiModelSelection | null>(null);
   const [modelOpen, setModelOpen] = useState(false);
   const [thinkingOpen, setThinkingOpen] = useState(false);
@@ -145,6 +147,10 @@ export function CommandDock({
   const selectionInitialized = useRef(false);
   const prevCreateModeRef = useRef<boolean | null>(null);
   const taskGenRef = useRef(0);
+  const creatingRef = useRef(false);
+  const taskSubmitLockRef = useRef<symbol | null>(null);
+  const checkingSendRef = useRef<symbol | null>(null);
+  const retryingInterveneRef = useRef<symbol | null>(null);
   const liveContextRef = useRef<{ taskId: string | null; isCreateMode: boolean; generation: number }>({
     taskId: task?.id ?? null,
     isCreateMode,
@@ -157,6 +163,8 @@ export function CommandDock({
   const provider = agentState?.catalog.find(item => item.id === selection?.provider);
   const selectedModel = provider?.models.find(item => item.id === selection?.model);
   const usable = ready(agentState, selection);
+  const noConfiguredModel = !agentLoading && Boolean(agentState) && !models.length;
+  const modelNeedsSetup = !agentLoading && Boolean(agentState) && !usable;
   const levels = selectedModel?.thinkingLevels ?? [];
   const effectiveLevel = nextThinkingLevel(levels, selection?.thinkingLevel);
   const refreshing = !!agentState?.backgroundRefresh;
@@ -207,6 +215,9 @@ export function CommandDock({
   useEffect(() => {
     const generation = ++taskGenRef.current;
     liveContextRef.current = { taskId: task?.id ?? null, isCreateMode, generation };
+    taskSubmitLockRef.current = null;
+    checkingSendRef.current = null;
+    retryingInterveneRef.current = null;
     setDockError('');
     setSending(false);
     setCheckingSend(false);
@@ -230,12 +241,20 @@ export function CommandDock({
   }, [isCreateMode]);
 
   useEffect(() => {
-    if (!isCreateMode || selectionInitialized.current) return;
+    if (!isCreateMode) return;
     const next = agentState?.settings.agent ?? null;
     if (!next) return;
-    setSelection({ ...next });
-    selectionInitialized.current = true;
-  }, [agentState, isCreateMode]);
+    if (!ready(agentState, next)) {
+      if (selection !== null && !ready(agentState, selection)) {
+        setSelection(null);
+      }
+      return;
+    }
+    if (!selectionInitialized.current || !ready(agentState, selection)) {
+      setSelection({ ...next });
+      selectionInitialized.current = true;
+    }
+  }, [agentState, isCreateMode, selection]);
 
   useEffect(() => {
     if (!selection) return;
@@ -351,7 +370,7 @@ export function CommandDock({
   }
 
   async function submitCreate() {
-    if (creating || createUncertain || workspace?.busy) return;
+    if (creatingRef.current || creating || createUncertain || workspace?.busy) return;
     if (!workspace) {
       setCreateError('任务列表尚未读取，暂不能创建。');
       return;
@@ -373,27 +392,29 @@ export function CommandDock({
       setCreateError('请先连接任务实际使用的 Agent 模型');
       return;
     }
+    const originalCreateDraft = createDraft;
+    const createDraftRevision = useShell.getState().draftRevisions[CREATE_DRAFT_KEY] ?? 0;
     const capturedTarget = captureTargetSnapshot();
+    const operationId = crypto.randomUUID();
     setModelOpen(false);
     setThinkingOpen(false);
+    creatingRef.current = true;
     setCreating(true);
     setCreateError('');
-    if (!await confirmExecution()) {
-      setCreating(false);
-      textareaRef.current?.focus();
-      return;
-    }
-    while (queryClient.isFetching({ queryKey: ['workspace'] })) {
-      await new Promise(resolve => setTimeout(resolve, 16));
-    }
-    if (createUncertain || latestWorkspace.current?.busy) {
-      if (latestWorkspace.current?.busy) setCreateError('另一项任务正在执行，请等待它结束或暂停后再创建。');
-      setCreating(false);
-      return;
-    }
     let created: TaskSummary | null = null;
     try {
-      created = await api.createTask({ title: value, model: selection ?? undefined });
+      if (!await confirmExecution()) {
+        textareaRef.current?.focus();
+        return;
+      }
+      while (queryClient.isFetching({ queryKey: ['workspace'] })) {
+        await new Promise(resolve => setTimeout(resolve, 16));
+      }
+      if (createUncertain || latestWorkspace.current?.busy) {
+        if (latestWorkspace.current?.busy) setCreateError('另一项任务正在执行，请等待它结束或暂停后再创建。');
+        return;
+      }
+      created = await api.createTask({ title: value, model: selection ?? undefined, operationId });
       const createdTask = created;
       queryClient.setQueryData<WorkspaceSnapshot>(['workspace'], current =>
         current && !current.tasks.some(item => item.id === createdTask.id)
@@ -407,14 +428,15 @@ export function CommandDock({
         sessionId: created.primarySessionId,
         draftKey,
         text: value,
-        originalDraft: createDraft,
+        originalDraft: originalCreateDraft,
         messageBaseline: 0,
         ...targetField(capturedTarget),
         phase: 'sending',
         error: '',
       };
-      setDraft(draftKey, createDraft);
+      setDraft(draftKey, originalCreateDraft);
       const draftRevision = useShell.getState().draftRevisions[draftKey] ?? 0;
+      clearDraftIfUnchanged(CREATE_DRAFT_KEY, originalCreateDraft, createDraftRevision);
       if (!beginSend(transactionRecord)) {
         enterTaskSpace(created.id);
         notify('任务已创建，但本地首次发送状态无法保存；原稿已保留，本次消息未发送。');
@@ -440,7 +462,6 @@ export function CommandDock({
           return;
         }
         clearDraftIfUnchanged(transactionRecord.draftKey, transactionRecord.originalDraft, draftRevision);
-        setCreateDraft('');
         enterTaskSpace(created.id);
         return;
       }
@@ -479,6 +500,7 @@ export function CommandDock({
         setCreateError(`无法确认任务是否创建：${message}。请检查任务列表，再决定是否重新创建。`);
       }
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   }
@@ -594,8 +616,10 @@ export function CommandDock({
   }
 
   async function checkUncertainTransaction() {
-    if (!transaction || checkingSend || sending || pausing) return;
+    if (!transaction || checkingSendRef.current || checkingSend || sending || pausing) return;
     if (!beginSendOperation(transaction.requestId, 'checking')) return;
+    const lock = Symbol('check-send');
+    checkingSendRef.current = lock;
     const check = transaction;
     const generation = liveContextRef.current.generation;
     const draftRevision = useShell.getState().draftRevisions[check.draftKey] ?? 0;
@@ -632,6 +656,7 @@ export function CommandDock({
         setDockError(persisted ? message : `${message}；本地事务状态无法保存，请保持当前窗口并稍后核对。`);
       }
     } finally {
+      if (checkingSendRef.current === lock) checkingSendRef.current = null;
       endSendOperation(check.requestId);
       if (isCurrentTask(check.taskId, generation)) setCheckingSend(false);
     }
@@ -639,18 +664,25 @@ export function CommandDock({
 
   async function retryNotAppliedIntervention() {
     if (!taskSummary?.paused || !transaction || transaction.kind !== 'intervention' || transaction.phase !== 'not-applied') return;
-    if (taskSummary.archivedAt || isBrowserOutcomeBlocked(taskSummary) || sending || pausing) return;
-    const generation = liveContextRef.current.generation;
-    const retryTx = transaction;
-    const txDraftRevision = useShell.getState().draftRevisions[retryTx.draftKey] ?? 0;
-    if (!updateSend(retryTx.draftKey, retryTx.requestId, { phase: 'sending', error: '' })) {
-      setDockError('无法保存本次重试事务，尚未重新提交。请稍后再次核对。');
-      return;
+    if (taskSummary.archivedAt || isBrowserOutcomeBlocked(taskSummary) || retryingInterveneRef.current || sending || pausing) return;
+    const lock = Symbol('retry-intervene');
+    retryingInterveneRef.current = lock;
+    try {
+      const generation = liveContextRef.current.generation;
+      const retryTx = transaction;
+      const txDraftRevision = useShell.getState().draftRevisions[retryTx.draftKey] ?? 0;
+      if (!updateSend(retryTx.draftKey, retryTx.requestId, { phase: 'sending', error: '' })) {
+        setDockError('无法保存本次重试事务，尚未重新提交。请稍后再次核对。');
+        return;
+      }
+      await submitInterventionTx({ ...retryTx, phase: 'sending', error: '' }, generation, taskSummary.id, txDraftRevision);
+    } finally {
+      if (retryingInterveneRef.current === lock) retryingInterveneRef.current = null;
     }
-    await submitInterventionTx({ ...retryTx, phase: 'sending', error: '' }, generation, taskSummary.id, txDraftRevision);
   }
 
   async function submitTaskCommand() {
+    if (taskSubmitLockRef.current) return;
     if (!taskSummary || !dockAction.allowed || !detailReady || detailError) return;
     if (sending || pausing || transaction || !taskDraft.trim()) return;
     const text = taskDraft.trim();
@@ -659,182 +691,188 @@ export function CommandDock({
       return;
     }
 
-    const targetId = taskSummary.id;
-    const generation = liveContextRef.current.generation;
-    const originalDraft = taskDraft;
-    const capturedTarget = captureTargetSnapshot();
-    const transactionKey = dockAction.transactionKey;
-    const sourceDraftKey = composerDraftKey && drafts[composerDraftKey] !== undefined
-      ? composerDraftKey
-      : interveneTxKey && drafts[interveneTxKey] !== undefined
-        ? interveneTxKey
-        : composerDraftKey;
-    const sourceRevision = sourceDraftKey ? (useShell.getState().draftRevisions[sourceDraftKey] ?? 0) : 0;
-    setDockError('');
+    const lock = Symbol('task-submit');
+    taskSubmitLockRef.current = lock;
+    try {
+      const targetId = taskSummary.id;
+      const generation = liveContextRef.current.generation;
+      const originalDraft = taskDraft;
+      const capturedTarget = captureTargetSnapshot();
+      const transactionKey = dockAction.transactionKey;
+      const sourceDraftKey = composerDraftKey && drafts[composerDraftKey] !== undefined
+        ? composerDraftKey
+        : interveneTxKey && drafts[interveneTxKey] !== undefined
+          ? interveneTxKey
+          : composerDraftKey;
+      const sourceRevision = sourceDraftKey ? (useShell.getState().draftRevisions[sourceDraftKey] ?? 0) : 0;
+      setDockError('');
 
-    if (dockAction.mode === 'send') {
-      let nextTx: SendTransaction | null = null;
-      try {
-        if (!await confirmExecution()) {
-          textareaRef.current?.focus();
-          return;
-        }
-        if (!isCurrentTask(targetId, generation)) return;
-        nextTx = {
-          kind: 'message',
-          requestId: crypto.randomUUID(),
-          taskId: targetId,
-          sessionId: taskSummary.primarySessionId,
-          draftKey: transactionKey,
-          text,
-          originalDraft,
-          messageBaseline: detail?.messageCursor ?? 0,
-          ...targetField(capturedTarget),
-          phase: 'sending',
-          error: '',
-        };
-        if (!beginSend(nextTx)) {
-          if (isCurrentTask(targetId, generation)) setDockError('无法保存发送事务，本次消息未发送。');
-          return;
-        }
-        beginSendOperation(nextTx.requestId, 'sending');
-        setSending(true);
-        await api.sendTaskMessage({
-          taskId: targetId,
-          sessionId: taskSummary.primarySessionId,
-          text,
-          requestId: nextTx.requestId,
-          ...targetField(nextTx.target),
-        });
-        await settleMessage(nextTx, generation, undefined, sourceRevision);
-      } catch (cause) {
-        if (!nextTx) {
-          if (isCurrentTask(targetId, generation)) {
-            setDockError(cause instanceof Error ? cause.message : '发送失败。');
-          }
-          return;
-        }
-        await settleMessage(nextTx, generation, cause, sourceRevision);
-      } finally {
-        if (nextTx) endSendOperation(nextTx.requestId);
-        if (isCurrentTask(targetId, generation)) setSending(false);
-      }
-      return;
-    }
-
-    // Steer (running -> pause -> settle -> intervene) or direct paused intervene
-    if (!await confirmExecution()) {
-      textareaRef.current?.focus();
-      return;
-    }
-    if (!isCurrentTask(targetId, generation)) return;
-
-    let settledSummary: TaskSummary = taskSummary;
-    let messageBaseline = detail?.messageCursor ?? 0;
-
-    if (dockAction.mode === 'steer') {
-      setPausing(true);
-      let pausedResponse: TaskSummary;
-      try {
-        pausedResponse = await api.pauseTask({ taskId: targetId });
-      } catch (cause) {
-        if (isCurrentTask(targetId, generation)) {
-          setPausing(false);
-          setDockError(cause instanceof Error ? `暂停失败，草稿已保留：${cause.message}` : '暂停任务失败，草稿已保留。');
-        }
-        return;
-      }
-      if (!isCurrentTask(targetId, generation)) {
-        setPausing(false);
-        return;
-      }
-      settledSummary = pausedResponse;
-
-      let freshDetail: TaskDetail | null = null;
-      try {
-        freshDetail = await api.getTask({ taskId: targetId });
-        if (freshDetail.task.id === targetId) {
-          messageBaseline = freshDetail.messageCursor;
-          if (settledPaused(freshDetail.task) || !settledPaused(settledSummary)) {
-            settledSummary = freshDetail.task;
-          }
-        }
-      } catch {
-        freshDetail = null;
-      }
-
-      if (!settledPaused(settledSummary)) {
-        for (let attempt = 0; attempt < 15; attempt++) {
-          await new Promise(resolve => setTimeout(resolve, 100));
-          if (!isCurrentTask(targetId, generation)) {
-            setPausing(false);
+      if (dockAction.mode === 'send') {
+        let nextTx: SendTransaction | null = null;
+        try {
+          if (!await confirmExecution()) {
+            textareaRef.current?.focus();
             return;
           }
-          try {
-            const polled = await api.getTask({ taskId: targetId });
-            if (polled.task.id === targetId) {
-              freshDetail = polled;
-              messageBaseline = polled.messageCursor;
-              settledSummary = polled.task;
-              if (settledPaused(settledSummary)) break;
-            }
-          } catch {
-            // Bounded wait for pause settle.
+          if (!isCurrentTask(targetId, generation)) return;
+          nextTx = {
+            kind: 'message',
+            requestId: crypto.randomUUID(),
+            taskId: targetId,
+            sessionId: taskSummary.primarySessionId,
+            draftKey: transactionKey,
+            text,
+            originalDraft,
+            messageBaseline: detail?.messageCursor ?? 0,
+            ...targetField(capturedTarget),
+            phase: 'sending',
+            error: '',
+          };
+          if (!beginSend(nextTx)) {
+            if (isCurrentTask(targetId, generation)) setDockError('无法保存发送事务，本次消息未发送。');
+            return;
           }
+          beginSendOperation(nextTx.requestId, 'sending');
+          setSending(true);
+          await api.sendTaskMessage({
+            taskId: targetId,
+            sessionId: taskSummary.primarySessionId,
+            text,
+            requestId: nextTx.requestId,
+            ...targetField(nextTx.target),
+          });
+          await settleMessage(nextTx, generation, undefined, sourceRevision);
+        } catch (cause) {
+          if (!nextTx) {
+            if (isCurrentTask(targetId, generation)) {
+              setDockError(cause instanceof Error ? cause.message : '发送失败。');
+            }
+            return;
+          }
+          await settleMessage(nextTx, generation, cause, sourceRevision);
+        } finally {
+          if (nextTx) endSendOperation(nextTx.requestId);
+          if (isCurrentTask(targetId, generation)) setSending(false);
+        }
+        return;
+      }
+
+      // Steer (running -> pause -> settle -> intervene) or direct paused intervene
+      if (!await confirmExecution()) {
+        textareaRef.current?.focus();
+        return;
+      }
+      if (!isCurrentTask(targetId, generation)) return;
+
+      let settledSummary: TaskSummary = taskSummary;
+      let messageBaseline = detail?.messageCursor ?? 0;
+
+      if (dockAction.mode === 'steer') {
+        setPausing(true);
+        let pausedResponse: TaskSummary;
+        try {
+          pausedResponse = await api.pauseTask({ taskId: targetId });
+        } catch (cause) {
+          if (isCurrentTask(targetId, generation)) {
+            setPausing(false);
+            setDockError(cause instanceof Error ? `暂停失败，草稿已保留：${cause.message}` : '暂停任务失败，草稿已保留。');
+          }
+          return;
+        }
+        if (!isCurrentTask(targetId, generation)) {
+          setPausing(false);
+          return;
+        }
+        settledSummary = pausedResponse;
+
+        let freshDetail: TaskDetail | null = null;
+        try {
+          freshDetail = await api.getTask({ taskId: targetId });
+          if (freshDetail.task.id === targetId) {
+            messageBaseline = freshDetail.messageCursor;
+            if (settledPaused(freshDetail.task) || !settledPaused(settledSummary)) {
+              settledSummary = freshDetail.task;
+            }
+          }
+        } catch {
+          freshDetail = null;
+        }
+
+        if (!settledPaused(settledSummary)) {
+          for (let attempt = 0; attempt < 15; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+            if (!isCurrentTask(targetId, generation)) {
+              setPausing(false);
+              return;
+            }
+            try {
+              const polled = await api.getTask({ taskId: targetId });
+              if (polled.task.id === targetId) {
+                freshDetail = polled;
+                messageBaseline = polled.messageCursor;
+                settledSummary = polled.task;
+                if (settledPaused(settledSummary)) break;
+              }
+            } catch {
+              // Bounded wait for pause settle.
+            }
+          }
+        }
+
+        if (!isCurrentTask(targetId, generation)) {
+          setPausing(false);
+          return;
+        }
+        setPausing(false);
+
+        if (!settledPaused(settledSummary)) {
+          setDockError('任务尚未确认进入暂停状态，草稿已保留；请稍后重试。');
+          return;
+        }
+
+        if (freshDetail && settledPaused(freshDetail.task)) {
+          queryClient.setQueryData<TaskDetail>(['task', targetId], freshDetail);
+        }
+        queryClient.setQueryData<WorkspaceSnapshot>(['workspace'], current => current
+          ? { ...current, tasks: current.tasks.map(item => item.id === settledSummary.id ? settledSummary : item) }
+          : current);
+
+        if (settledSummary.archivedAt || isBrowserOutcomeBlocked(settledSummary) || settledSummary.pending.length > 0) {
+          setDockError(settledSummary.archivedAt
+            ? '任务已归档，请先取消归档。'
+            : isBrowserOutcomeBlocked(settledSummary)
+              ? '浏览器动作结果待核对；先查看工作记录与截图，确认后才能继续。'
+              : '请先处理待办后再继续。');
+          return;
         }
       }
 
-      if (!isCurrentTask(targetId, generation)) {
-        setPausing(false);
+      const nextTx: SendTransaction = {
+        kind: 'intervention',
+        requestId: crypto.randomUUID(),
+        taskId: targetId,
+        sessionId: settledSummary.primarySessionId,
+        draftKey: transactionKey,
+        text,
+        originalDraft,
+        messageBaseline,
+        ...targetField(capturedTarget),
+        phase: 'sending',
+        error: '',
+      };
+      if (!beginSend(nextTx)) {
+        if (isCurrentTask(targetId, generation)) setDockError('无法保存发送事务，本次调整未提交。');
         return;
       }
-      setPausing(false);
-
-      if (!settledPaused(settledSummary)) {
-        setDockError('任务尚未确认进入暂停状态，草稿已保留；请稍后重试。');
-        return;
+      setDraft(nextTx.draftKey, originalDraft);
+      const txDraftRevision = useShell.getState().draftRevisions[nextTx.draftKey] ?? 0;
+      if (sourceDraftKey && sourceDraftKey !== nextTx.draftKey) {
+        clearDraftIfUnchanged(sourceDraftKey, originalDraft, sourceRevision);
       }
-
-      if (freshDetail && settledPaused(freshDetail.task)) {
-        queryClient.setQueryData<TaskDetail>(['task', targetId], freshDetail);
-      }
-      queryClient.setQueryData<WorkspaceSnapshot>(['workspace'], current => current
-        ? { ...current, tasks: current.tasks.map(item => item.id === settledSummary.id ? settledSummary : item) }
-        : current);
-
-      if (settledSummary.archivedAt || isBrowserOutcomeBlocked(settledSummary) || settledSummary.pending.length > 0) {
-        setDockError(settledSummary.archivedAt
-          ? '任务已归档，请先取消归档。'
-          : isBrowserOutcomeBlocked(settledSummary)
-            ? '浏览器动作结果待核对；先查看工作记录与截图，确认后才能继续。'
-            : '请先处理待办后再继续。');
-        return;
-      }
+      await submitInterventionTx(nextTx, generation, targetId, txDraftRevision);
+    } finally {
+      if (taskSubmitLockRef.current === lock) taskSubmitLockRef.current = null;
     }
-
-    const nextTx: SendTransaction = {
-      kind: 'intervention',
-      requestId: crypto.randomUUID(),
-      taskId: targetId,
-      sessionId: settledSummary.primarySessionId,
-      draftKey: transactionKey,
-      text,
-      originalDraft,
-      messageBaseline,
-      ...targetField(capturedTarget),
-      phase: 'sending',
-      error: '',
-    };
-    if (!beginSend(nextTx)) {
-      if (isCurrentTask(targetId, generation)) setDockError('无法保存发送事务，本次调整未提交。');
-      return;
-    }
-    setDraft(nextTx.draftKey, originalDraft);
-    const txDraftRevision = useShell.getState().draftRevisions[nextTx.draftKey] ?? 0;
-    if (sourceDraftKey && sourceDraftKey !== nextTx.draftKey) {
-      clearDraftIfUnchanged(sourceDraftKey, originalDraft, sourceRevision);
-    }
-    await submitInterventionTx(nextTx, generation, targetId, txDraftRevision);
   }
 
   const textareaLocked = isCreateMode
@@ -855,6 +893,9 @@ export function CommandDock({
               ? '任务记录读取中，暂不可发送'
               : '';
 
+  const hasPending = Boolean(
+    taskSummary && taskSummary.pending.length > 0 && !taskSummary.archivedAt && !isBrowserOutcomeBlocked(taskSummary),
+  );
   const taskSubmitDisabled = !dockAction.allowed || !detailReady || detailError
     || sending || pausing || !!transaction || !taskDraft.trim();
 
@@ -864,13 +905,21 @@ export function CommandDock({
       ? (sending ? '提交中…' : '调整并继续')
       : (sending ? '发送中…' : '发送');
 
-  const taskPlaceholder = dockAction.mode === 'steer'
-    ? '输入新要求，发送前会先暂停当前执行并按此纠偏…'
-    : dockAction.mode === 'intervene'
-      ? '任务已暂停：输入调整要求，提交后立即继续…'
-      : selectedTarget
-        ? '针对所选标签输入下一步要求…'
-        : '输入下一步指令…';
+  const taskPlaceholder = hasPending
+    ? '先完成上方待办后再发送（此处可暂存草稿）…'
+    : dockAction.mode === 'steer'
+      ? '输入新要求，发送前会先暂停当前执行并按此纠偏…'
+      : dockAction.mode === 'intervene'
+        ? '任务已暂停：输入调整要求，提交后立即继续…'
+        : selectedTarget
+          ? '针对所选标签输入下一步要求…'
+          : '输入下一步指令…';
+
+  const createDescribedBy = [
+    'new-task-description',
+    createBlockedMessage ? 'new-task-busy' : '',
+    noConfiguredModel && !createBlockedMessage && !createUncertain ? 'new-task-model-missing' : '',
+  ].filter(Boolean).join(' ');
 
   const targetChip = selectedTarget && targetMonogram ? (
     <span className="command-dock__chip" title={selectedTarget.url || selectedTarget.title || ''}>
@@ -932,8 +981,20 @@ export function CommandDock({
               <p id="new-task-busy" className="command-dock__status" role="status" hidden={!createBlockedMessage}>
                 {createBlockedMessage}
               </p>
+              <p id="new-task-model-missing" className="command-dock__status" role="status" hidden={!noConfiguredModel || !!createBlockedMessage || !!createUncertain}>
+                尚未连接可用模型；连接模型后即可发送，草稿会自动保留。
+              </p>
               <p id="new-task-error" className="command-dock__error" role="alert" hidden={!createError || !!createUncertain}>
-                {createError}
+                <span>{createError}</span>
+                {modelNeedsSetup ? (
+                  <button
+                    type="button"
+                    className="command-dock__error-action"
+                    onClick={() => openSettings('providers')}
+                  >
+                    连接模型
+                  </button>
+                ) : null}
               </p>
             </div>
 
@@ -956,7 +1017,7 @@ export function CommandDock({
                 readOnly={textareaLocked}
                 value={createDraft}
                 onChange={event => {
-                  setCreateDraft(event.target.value);
+                  setDraft(CREATE_DRAFT_KEY, event.target.value);
                   setCreateError('');
                 }}
                 onKeyDown={event => {
@@ -1064,6 +1125,7 @@ export function CommandDock({
                               data-model={option.model}
                               onClick={() => {
                                 const nextLevel = nextThinkingLevel(option.levels, selection?.thinkingLevel);
+                                selectionInitialized.current = true;
                                 setSelection({
                                   provider: option.provider,
                                   model: option.model,
@@ -1191,12 +1253,25 @@ export function CommandDock({
                     取消
                   </Button>
                 ) : null}
+                {noConfiguredModel ? (
+                  <Button
+                    id="dock-connect-model"
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => openSettings('providers')}
+                  >
+                    连接模型
+                    <ArrowUpRight className="icon" aria-hidden="true" />
+                  </Button>
+                ) : null}
                 <Button
                   id="send"
                   type="submit"
                   size="sm"
-                  aria-describedby={`new-task-description${createBlockedMessage ? ' new-task-busy' : ''}`}
-                  disabled={creating || createBlocked || !!createUncertain || !!workspace?.busy}
+                  aria-busy={creating}
+                  aria-describedby={createDescribedBy}
+                  disabled={creating || createBlocked || !!createUncertain || !!workspace?.busy || noConfiguredModel}
                 >
                   {creating ? '创建中…' : '创建并发送'}
                   <ArrowUpRight className="icon" aria-hidden="true" />
@@ -1299,11 +1374,23 @@ export function CommandDock({
             </div>
 
               <div className="command-dock__toolbar">
+                {hasPending && !showTxBanner ? (
+                  <button
+                    id="dock-blocking-reason"
+                    type="button"
+                    className="command-dock__pending-link"
+                    onClick={() => onFocusPending?.()}
+                  >
+                    先完成上方待办
+                  </button>
+                ) : null}
               <div className="command-dock__submit-group">
                 <Button
                   id="send"
                   type="submit"
                   size="sm"
+                  aria-busy={sending || pausing}
+                  aria-describedby={hasPending && !showTxBanner ? 'dock-blocking-reason' : undefined}
                   disabled={taskSubmitDisabled}
                 >
                   {submitLabel}
