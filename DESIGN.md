@@ -59,14 +59,20 @@ components:
 ## 已拍板的目标交互设计（v2 极简视觉优先：模块 3 已落地，模块 4 待实施）
 
 - **设计原则**：取消 Coding Agent 式右侧长聊天栏，主视口约 `85%–90%` 留给真实浏览器网页；交互收敛为「左侧浏览器父子树 + 画面内空间轨迹 + 底部唯一悬浮输入框 + 轻量结果浮卡」。
-- **单页聚焦态**（模块 3 已落地，参考 [v2-demo-1 HTML](docs/design-v2/v2-demo-1-focus-trajectory.html) · [效果图](docs/design-v2/v2-demo-1-focus-trajectory.png)）：左侧 `224px` 可折叠 `BrowserTreeRail`（按 Chrome / Edge / Arc 分组，仅保留图标、标题与状态微点，分组右侧 `+` 支持从零新开任务页，`<= 830px` 窄屏统一切换为滑出抽屉）；主视口 `LiveViewport` 直接绘制 `#7253ec` 协作光标、虚线轨迹与点击波纹；底部居中 `CommandDock`（左端带目标标签芯片，点掉 `×` 即从零开后台页，暂停后提供页面结果核对确认再继续），上方留有灵动状态胶囊（暂停与按需展开动作/轨迹）。
-- **无聊天栏交付与轻交互**（模块 3 已落地并收敛非目标，参考 [v2-demo-2 HTML](docs/design-v2/v2-demo-2-interact-and-result.html) · [效果图](docs/design-v2/v2-demo-2-interact-and-result.png)）：背景保留停流定格的真实网页；输入框上方原地浮出紧凑 `ResultCard`（状态、横向步数胶囊与可展开记录、结果正文、本地确定性后续追问芯片、可关闭 `×`、`TaskHistory` 时钟历史入口、`PendingForms` 人工协同表单与 `ModelFailureRecovery` 失败恢复），下方输入框原地继续追问。网页内虚线提取框与动态指标格属模块 3 显式非目标，当前未实现。
+- **单页聚焦态**（模块 3 已落地，参考 [v2-demo-1 HTML](docs/design-v2/v2-demo-1-focus-trajectory.html) · [效果图](docs/design-v2/v2-demo-1-focus-trajectory.png)）：左侧 `224px` 可折叠 `BrowserTreeRail`（按 Chrome / Edge / Arc 分组，仅保留图标、标题与状态微点，分组右侧 `+` 支持从零新开任务页，`<= 830px` 窄屏统一切换为滑出抽屉）；主视口 `LiveViewport` 直接绘制 `#7253ec` 协作光标、虚线轨迹与点击波纹；画布内唯一 `44px` 顶栏中央嵌入 `TaskStatusIsland`（收起态 32px，承接状态、暂停/停止、待办、结果与轨迹）；底部居中悬浮 `CommandDock`（目标标签芯片可清除，暂停后提供页面结果核对确认再继续）。
+- **无聊天栏交付与轻交互**（模块 3 已落地并收敛非目标，参考 [v2-demo-2 HTML](docs/design-v2/v2-demo-2-interact-and-result.html) · [效果图](docs/design-v2/v2-demo-2-interact-and-result.png)）：背景保留停流定格的真实网页；`TaskStatusIsland` 从顶栏原地向下展开 `ResultCard`（状态、横向步数胶囊与可展开记录、结果正文、本地确定性后续追问芯片、可关闭 `×`）、`PendingForms` 人工协同表单、单层 `ModelFailureRecovery` 失败恢复与完整记录双标签，`TaskHistory` 保留顶栏时钟入口，下方输入框原地继续追问。网页内虚线提取框与动态指标格属模块 3 显式非目标，当前未实现。
 - **多标签并行态**（待模块 4 实施，参考 [v2-demo-3 HTML](docs/design-v2/v2-demo-3-parallel-grid.html) · [效果图](docs/design-v2/v2-demo-3-parallel-grid.png)）：左侧父子树用 2px 左侧任务分组连线标识并行归属；一键在单页聚焦与 2×2 实时监看墙间切换；某标签触发登录/验证码时，在该格原地浮出琥珀色（`#ba761b`）人工介入层并只暂停该格，不阻塞其余并行标签；右上角 `⤢` 放大回单页聚焦。
 
 ## 旧版三栏工作台拆除状态
 
 - 过渡期旧三栏布局（`TaskSpacePage`、`TaskSpaceConversation`、`AgentEvidencePreview` 与 `dockview-react` 面板系统等）已在模块 3 整体替换并拆除，由 `VisualWorkspacePage` 承接全部单页聚焦与轻交互体验（响应断点统一收敛至 `<= 830px` 抽屉模式）。
 - 后续模块 4（`parallel-wall`）将在当前 v2 极简工作台上直接扩展。
+
+## 顶栏 Island 与悬浮命令条当前基线
+
+- **实色壳体**：透明 vibrancy 方案经实机反馈取消，窗口继续使用既有 `#f8f8fd` 实色回退，不引入额外宿主参数或 IPC。
+- **Island 形变**：桌面收起态位于顶栏 `top:6px`、高 32px，不覆盖网页 stage；宽画布（`>1160px`）展开宽与最大宽均为 `min(520px, calc(100% - 260px))`，顶栏左区按 `max(92px, calc(50cqi - var(--header-pad-left) - 274px))`、右区按 `max(106px, calc(50cqi - 286px))` 让位；紧凑桌面画布（`@container live-canvas (max-width: 1160px)`，含 `1024×720`）自动隐藏地址栏/状态胶囊与操作文字、展开宽与最大宽收敛至 `min(460px, calc(100% - 260px))`、左区按 `max(92px, calc(50cqi - var(--header-pad-left) - 244px))`、右区按 `max(106px, calc(50cqi - 256px))` 让位，配合 `.live-viewport` `overflow: clip` 消除缩放过渡瞬时重叠、隐式滚动裁切与侧栏收起重叠。`<=830px` 或 `max-height:700px` 时移至顶栏下独立居中槽位，记录体内部滚动，浅色展开面保持不透明实色底；展开浮层期间隐藏无实时流时的 `.live-viewport__empty` 空白占位防止背景文字截断露边；非成功态不与待办或失败恢复叠出结果卡，长时离线授权重连 8 秒后转为可操作等待态。
+- **命令条编辑**：单行常态约 48px；输入从 32px 起随实际草稿向上生长，120px 后内部滚动，空 placeholder 不参与高度计算。窄屏目标芯片独占上行，输入与发送共享下一行；新建态使用目标/输入/工具尾行，普通阻断原因归 Island，事务核对仍在命令条内完整呈现。
 
 ## 关键交互约定
 

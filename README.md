@@ -2,7 +2,7 @@
 
 CodeLead（应用内称 GoalLead）是一个本地优先的 Electron 桌面工作台，用来连接用户日常浏览器并监督 Browser Agent 完成网页任务。
 
-- **当前已运行基线**：无项目单内置 `Browser Agent` 工作台，已接入纯 TypeScript `BrowserBridgeServer` + `extensions/chromium/` MV3 扩展 + `Playwright` 10 个固定原子浏览器工具，并已按 [DESIGN.md](DESIGN.md) v2 落地单页极简视觉工作台（`BrowserTreeRail`、`LiveViewport`、`CommandDock`、`ResultCard`、`PendingForms`、`ModelFailureRecovery`、`TaskHistory`）；支持已有标签续接与从零新开标签执行、持续 screencast 实时画面流与停流定格帧、空间光标轨迹、暂停核对继续、人工问答/滑块协同、模型失败重试、归档/取消归档/删除、记录回看、已配置供应商「重新连接」与 SDK 用量统计。
+- **当前已运行基线**：无项目单内置 `Browser Agent` 工作台，已接入纯 TypeScript `BrowserBridgeServer`（应用内 4 位核对码一键授权）+ `extensions/chromium/` MV3 扩展 + `Playwright` 10 个固定原子浏览器工具，并已按 [DESIGN.md](DESIGN.md) v2 落地单页极简视觉工作台（`BrowserTreeRail`、`LiveViewport`、顶栏嵌入式 `TaskStatusIsland`、`CommandDock`、`ResultCard`、`PendingForms`、`ModelFailureRecovery`、`TaskHistory`）；支持已有标签续接与从零新开标签执行、持续 screencast 实时画面流与停流定格帧、空间光标轨迹、暂停核对继续、人工问答/滑块协同、模型失败重试、归档/取消归档/删除、记录回看、已配置供应商「重新连接」与 SDK 用量统计。
 - **已确认演进路线（实施中）**：以纯 TypeScript（`Pi Agent` + 极薄 Chromium MV3 扩展桥 + `Playwright`）连接日常浏览器（Chrome / Edge / Arc），分 4 模块演进（`browser-bridge` 已完成验收 → `playwright-driver` 已完成验收 → `visual-workspace` 已完成实现与真实闭环实测，待最终确认 → `parallel-wall` 待实施，详见 [docs/requirements.md](docs/requirements.md)）。
 
 ## 核心目录
@@ -24,7 +24,7 @@ npm install
 npm start
 ```
 
-连接日常浏览器：启动应用后会在用户数据目录 `data/bridge.json`（权限 `0o600`）生成本机配对码并默认监听 `127.0.0.1:37219`（支持环境变量 `GOALLEAD_BRIDGE_PORT` 覆盖）。在 Chrome / Edge 等浏览器的 `chrome://extensions/` 开启开发者模式并加载已解压扩展 [extensions/chromium/](extensions/chromium/)，在扩展弹窗粘贴一次配对码保存即可自动保活重连。
+连接日常浏览器：应用主进程默认监听 `127.0.0.1:37219`（支持环境变量 `GOALLEAD_BRIDGE_PORT` 覆盖）。点击应用内「连接浏览器」中的「在访达中打开扩展目录」，在 Chrome / Edge 等浏览器的 `chrome://extensions/` 开启开发者模式、点击「加载未打包的扩展程序」并选择 [extensions/chromium/](extensions/chromium/)；扩展会自动发起连接并在桌面端弹出带 4 位核对码的授权卡片，点击「允许」后会在用户数据目录 `data/bridge.json`（权限 `0o600`）写入该浏览器专属独立凭证并持久化自动重连。
 
 ## 常用命令（以 `package.json` 为准）
 

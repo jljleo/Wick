@@ -4,7 +4,7 @@
 
 ```text
 Electron 主进程（可信宿主：src/electron/main.ts）
-  ├─ Preload（preload.ts，暴露 onLiveView(listener) => unsubscribe）+ Typed IPC（contract.ts / ipc-channels.ts / ipc-actions.ts）
+  ├─ Preload（preload.ts，暴露 onLiveView(listener) => unsubscribe）+ Typed IPC（contract.ts / ipc-channels.ts / ipc-actions.ts，含 window:maximize-toggle 等 37 项 invoke 通道）
   ├─ Workbench（src/workbench.ts）：全局单执行互斥、任务生命周期、暂停/核对继续、停止/归档/删除协调
   │    ├─ BrowserPeerSession（src/browser-peer.ts）→ BrowserDriver（src/browser-driver.ts）→ CdpRelay（src/cdp-relay.ts）
   │    └─ LiveViewHub（src/live-view.ts）：延迟 ack 背压帧与轨迹推送（IPC_EVENTS.liveView / browser:live-view）
@@ -20,7 +20,8 @@ Electron 主进程（可信宿主：src/electron/main.ts）
 React Renderer（不可信呈现边界：src/renderer/）
   ├─ AppShell（App.tsx / stores/shell.ts）
   ├─ VisualWorkspacePage（src/renderer/pages/VisualWorkspacePage.tsx，v2 单页视觉工作台）
-  │    └─ features/live/（BrowserTreeRail / LiveViewport / trajectory / CommandDock / ResultCard / PendingForms / ModelFailureRecovery / TaskHistory）
+  │    ├─ hooks/use-browser-tree.ts（标签树轮询共享 Hook）
+  │    └─ features/live/（BrowserTreeRail / LiveViewport / trajectory / TaskStatusIsland / CommandDock / ResultCard / PendingForms / ModelFailureRecovery / TaskHistory）
   └─ UsagePage / SettingsDialog
 ```
 
