@@ -665,7 +665,7 @@ test('正式 Electron 完成真实 Browser 截图、确认、用量与任务生�
           await maybeSaveShot(`${w}x${h}-result.png`);
         }
 
-        await reopened.locator('#result-card button[aria-label="收起结果卡"]').click();
+        await reopened.locator('.dynamic-island button[aria-label="收起结果卡"]').click();
         await reopened.locator('#result-card').waitFor({ state: 'detached', timeout: 15000 });
         await reopened.locator('#dock-result').waitFor({ state: 'visible', timeout: 15000 });
         assert.ok(await reopened.locator('.dynamic-island__action').isVisible());

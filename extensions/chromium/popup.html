@@ -12,20 +12,20 @@
     body {
       margin: 0;
       width: 320px;
-      background: #f6f7f9;
-      color: #18181b;
+      background: #f8f8fd;
+      color: #24223c;
       font-size: 13px;
       line-height: 1.45;
     }
     main { padding: 14px; }
     .card {
       background: #ffffff;
-      border: 1px solid #e4e4e7;
-      border-radius: 10px;
+      border: 1px solid #e9e8f1;
+      border-radius: 12px;
       padding: 12px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
     }
     .header, .actions {
       display: flex;
@@ -39,23 +39,24 @@
       align-items: center;
       gap: 6px;
       font-size: 12px;
-      color: #52525b;
-      background: #f4f4f5;
+      color: #58566f;
+      background: #f4f3fa;
       padding: 3px 8px;
       border-radius: 999px;
     }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #a1a1aa; }
-    .dot[data-status="connected"] { background: #16a34a; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #a19daf; }
+    .dot[data-status="connected"] { background: #13794e; }
     .dot[data-status="connecting"], .dot[data-status="pending_approval"] { background: #7253ec; }
-    .dot[data-status="rejected"], .dot[data-status="expired"], .dot[data-status="revoked"] { background: #dc2626; }
+    .dot[data-status="rejected"], .dot[data-status="expired"], .dot[data-status="revoked"] { background: #b02e40; }
     .verification {
       border-radius: 8px;
       background: #f0ecff;
-      padding: 12px;
+      padding: 10px 12px;
       text-align: center;
       color: #484067;
     }
     .verification p { margin: 0; font-size: 12px; }
+    .nowrap { white-space: nowrap; }
     .verification-code {
       display: block;
       margin-top: 4px;
@@ -68,9 +69,9 @@
     }
     .actions button:first-child { flex: 1; }
     button {
-      border: 1px solid #d4d4d8;
+      border: 1px solid #dedde9;
       background: #ffffff;
-      color: #18181b;
+      color: #24223c;
       border-radius: 8px;
       padding: 8px 12px;
       font-size: 12px;
@@ -80,26 +81,32 @@
     button.primary { background: #7253ec; border-color: #7253ec; color: #ffffff; }
     button.primary:hover:not(:disabled) { background: #5c40d4; border-color: #5c40d4; }
     button:disabled { opacity: 0.6; cursor: default; }
+    button.primary:disabled {
+      background: #ecebf5;
+      border-color: #e9e8f1;
+      color: #64627c;
+      opacity: 1;
+    }
     button:focus-visible, summary:focus-visible, input:focus-visible {
-      outline: 2px solid rgba(114, 83, 236, 0.35);
+      outline: 2px solid #7253ec;
       outline-offset: 2px;
     }
-    .status-text { margin: 0; font-size: 12px; color: #52525b; min-height: 16px; }
-    .status-text[data-tone="error"] { color: #dc2626; }
-    .status-text[data-tone="ok"] { color: #15803d; }
-    .meta { margin: 0; font-size: 11px; color: #71717a; }
-    details { border-top: 1px solid #e4e4e7; padding-top: 8px; }
-    summary { cursor: pointer; color: #52525b; font-size: 12px; }
+    .status-text { margin: 0; font-size: 12px; color: #64627c; min-height: 16px; }
+    .status-text[data-tone="error"] { color: #b02e40; }
+    .status-text[data-tone="ok"] { color: #13794e; }
+    .meta { margin: 0; font-size: 11px; color: #64627c; }
+    details { border-top: 1px solid #e9e8f1; padding-top: 8px; }
+    summary { cursor: pointer; color: #58566f; font-size: 12px; }
     .advanced-fields { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #52525b; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #58566f; }
     input {
       box-sizing: border-box;
       width: 100%;
-      border: 1px solid #d4d4d8;
+      border: 1px solid #dedde9;
       border-radius: 8px;
       padding: 7px 9px;
       font-size: 13px;
-      color: #18181b;
+      color: #24223c;
       background: #ffffff;
     }
   </style>
@@ -116,7 +123,7 @@
       </div>
       <p class="meta">当前浏览器：<span id="browser-name">Chromium</span></p>
       <div id="verification" class="verification" hidden>
-        <p>请在 CodeLead 桌面端核对 4 位核对码并点击「允许」</p>
+        <p>请在 CodeLead 桌面端核对 4 位核对码并<span class="nowrap">点击「允许」</span></p>
         <span id="verification-code" class="verification-code">----</span>
       </div>
       <p id="status-note" class="status-text" role="status"></p>

@@ -1,4 +1,4 @@
-import { ExternalLink, HelpCircle, RefreshCw, RotateCcw } from 'lucide-react';
+import { ChevronDown, ExternalLink, HelpCircle, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { AgentState, PiModelSelection, PiPrompt } from '../../../pi-contract.ts';
 import type { WorkspaceSnapshot } from '../../../workspace-contract.ts';
@@ -120,7 +120,7 @@ function SettingChoice({ id, value, options, disabled, busy, search, labelId, pl
             disabled={disabled}
           >
             <span id={`${id}-value`} className="settings-choice-value">{selected?.label ?? placeholder}</span>
-            <span className="settings-choice-chevron" aria-hidden="true" />
+            <ChevronDown size={14} className="settings-choice-chevron" aria-hidden="true" />
           </button>
         </PopoverTrigger>
         <PopoverContent
@@ -515,7 +515,7 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
           focusCurrentPage();
         }}>
       <DialogDescription id="settings-description" className="sr-only">应用设置</DialogDescription>
-      <header className="settings-header"><DialogTitle asChild><h2 id="settings-title">设置</h2></DialogTitle><button id="close-settings" className="icon-button" type="button" aria-label="关闭设置" onClick={() => setOpen(false)}>×</button></header>
+      <header className="settings-header"><DialogTitle asChild><h2 id="settings-title">设置</h2></DialogTitle><button id="close-settings" className="icon-button" type="button" aria-label="关闭设置" onClick={() => setOpen(false)}><X size={16} aria-hidden="true" /></button></header>
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分类">
           <div className="settings-nav-label">应用设置</div>
@@ -541,7 +541,7 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
                   void saveModel({ provider: found.value.split('/')[0]!, model: found.value.split('/').slice(1).join('/'), thinkingLevel: nextLevel });
                 }} /></div>
                 <div className="settings-option"><div><label id="agent-thinking-select-label" htmlFor="agent-thinking-select">新任务的思考等级</label></div><SettingChoice id="agent-thinking-select" value={levels.length ? nextThinkingLevel(levels, selection?.thinkingLevel) : ''} options={levels.map(level => ({ value: level, label: thinkingLabels[level] ?? level }))} disabled={agentLoading || !!blockedReason || levels.length <= 1} placeholder={!levels.length ? '尚未选择模型' : levels.length <= 1 ? '当前模型不支持调整' : '选择思考等级'} onChange={level => { if (selection) void saveModel({ ...selection, thinkingLevel: level as PiModelSelection['thinkingLevel'] }); }} /></div>
-                <div className="settings-option"><div><span className="settings-option-title" id="setting-send-shortcut-label">发送快捷键</span><small>Enter 发送时用 Shift+Enter 换行；始终支持 ⌘/Ctrl+Enter。</small></div><SettingChoice id="setting-send-shortcut" value={ui.sendShortcut} options={[{ value: 'mod-enter', label: '⌘/Ctrl + Enter' }, { value: 'enter', label: 'Enter' }]} labelId="setting-send-shortcut-label" placeholder="⌘/Ctrl + Enter" onChange={value => updateUi({ sendShortcut: value === 'enter' ? 'enter' : 'mod-enter' })} /></div>
+                <div className="settings-option"><div><span className="settings-option-title" id="setting-send-shortcut-label">发送快捷键</span><small>Enter 发送时用 Shift+Enter 换行；<span className="whitespace-nowrap">始终支持</span> ⌘/Ctrl+Enter。</small></div><SettingChoice id="setting-send-shortcut" value={ui.sendShortcut} options={[{ value: 'mod-enter', label: '⌘/Ctrl + Enter' }, { value: 'enter', label: 'Enter' }]} labelId="setting-send-shortcut-label" placeholder="⌘/Ctrl + Enter" onChange={value => updateUi({ sendShortcut: value === 'enter' ? 'enter' : 'mod-enter' })} /></div>
               </div>
               <button id="settings-reset" className="text-button settings-reset" type="button" onClick={resetUi}><RotateCcw className="icon" aria-hidden="true" /> 恢复界面默认设置</button>
               <p className="settings-footnote">不会修改模型、供应商、认证或任务数据。</p>

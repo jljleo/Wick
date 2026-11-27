@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowUp,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -906,7 +907,7 @@ export function CommandDock({
       : (sending ? '发送中…' : '发送');
 
   const taskPlaceholder = hasPending
-    ? '先完成上方待办后再发送（此处可暂存草稿）…'
+    ? '可暂存草稿，待办完成后再发送…'
     : dockAction.mode === 'steer'
       ? '输入新要求，发送前会先暂停当前执行并按此纠偏…'
       : dockAction.mode === 'intervene'
@@ -1012,7 +1013,7 @@ export function CommandDock({
                   rows={1}
                 maxLength={160}
                 className="command-dock__textarea"
-                placeholder="例如：调研 10 家 AI Agent 创业公司，收集产品与融资信息…"
+                placeholder="例如：对比三家产品的公开定价与试用限制…"
                 aria-label="新任务内容"
                 readOnly={textareaLocked}
                 value={createDraft}
@@ -1195,6 +1196,7 @@ export function CommandDock({
                         }}
                         aria-describedby={createBlockedMessage ? 'new-task-busy' : undefined}
                       >
+                        <span className="thinking-trigger__prefix" aria-hidden="true">思考</span>
                         <span id="thinking-trigger-value">{thinkingLabels[effectiveLevel] ?? effectiveLevel}</span>
                         <ChevronDown className="model-caret" aria-hidden="true" />
                       </Button>
@@ -1271,7 +1273,7 @@ export function CommandDock({
                   size="sm"
                   aria-busy={creating}
                   aria-describedby={createDescribedBy}
-                  disabled={creating || createBlocked || !!createUncertain || !!workspace?.busy || noConfiguredModel}
+                  disabled={creating || createBlocked || !!createUncertain || !!workspace?.busy || noConfiguredModel || !createDraft.trim()}
                 >
                   {creating ? '创建中…' : '创建并发送'}
                   <ArrowUpRight className="icon" aria-hidden="true" />
@@ -1381,7 +1383,8 @@ export function CommandDock({
                     className="command-dock__pending-link"
                     onClick={() => onFocusPending?.()}
                   >
-                    先完成上方待办
+                    <ArrowUp size={12} aria-hidden="true" />
+                    <span>先完成上方待办</span>
                   </button>
                 ) : null}
               <div className="command-dock__submit-group">

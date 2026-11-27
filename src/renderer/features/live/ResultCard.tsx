@@ -1,7 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Bot,
-  CheckCircle2,
   ClipboardCopy,
   FileText,
   History,
@@ -14,7 +13,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TaskDetail, TaskMessage, TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
 import { EmptyNote } from '../../components/ui.tsx';
 import { api } from '../../lib/api.ts';
-import { formatTime, participantStatusLabels, taskStatusLabels } from '../../lib/format.ts';
+import { formatTime, participantStatusLabels } from '../../lib/format.ts';
 import { MarkdownText } from '../../lib/markdown.tsx';
 import { useShell } from '../../stores/shell.ts';
 import { isBrowserOutcomeBlocked, isTaskActive } from '../tasks/task-message-gate.ts';
@@ -39,13 +38,6 @@ export function hasTaskDeliverable(task: TaskSummary, detail: TaskDetail | undef
     && !task.failure
     && !task.browserOutcomeUncertain
     && (Boolean(latestConfirmedResult(detail)) || (task.status === 'succeeded' && Boolean(latestAssistantReply(detail))));
-}
-
-function resultStatusTone(status: TaskSummary['status']): 'ok' | 'warn' | 'danger' | 'idle' {
-  if (status === 'succeeded') return 'ok';
-  if (status === 'waiting' || status === 'paused') return 'warn';
-  if (status === 'failed' || status === 'cancelled' || status === 'interrupted') return 'danger';
-  return 'idle';
 }
 
 function summarizeStep(event: TaskEvent): string {
@@ -158,7 +150,6 @@ export function ResultCard({
   onOpenRecords,
   onCloseRecords,
   resultDismissed,
-  onDismissResult,
   pendingHidden,
   onHidePending,
   onRefreshAll,
@@ -173,7 +164,6 @@ export function ResultCard({
   onOpenRecords: (tab?: RecordsTab) => void;
   onCloseRecords: () => void;
   resultDismissed: boolean;
-  onDismissResult: () => void;
   pendingHidden: boolean;
   onHidePending: () => void;
   onRefreshAll: () => Promise<void>;
@@ -542,18 +532,16 @@ export function ResultCard({
   return (
     <>
       {showPending ? (
-        <section id="task-pending" className="pending-card" aria-label="需要你处理">
-          <div className="pending-card__header">
-            <strong>需要你处理 ({task.pending.length})</strong>
-            <button
-              type="button"
-              className="pending-card__later-icon"
-              aria-label="暂时收起待办"
-              onClick={onHidePending}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          </div>
+        <section
+          id="task-pending"
+          className={`pending-card${task.pending.length === 1 ? ' pending-card--single' : ''}`}
+          aria-label="需要你处理"
+        >
+          {task.pending.length > 1 ? (
+            <div className="pending-card__header">
+              <strong>需要你处理 ({task.pending.length})</strong>
+            </div>
+          ) : null}
           {task.archivedAt ? (
             <EmptyNote>请先取消归档，再处理待办。</EmptyNote>
           ) : (
@@ -583,13 +571,11 @@ export function ResultCard({
       {showDeliverable ? (
         <section id="result-card" className="result-card" aria-label="任务结果卡">
           <header className="result-card__header">
-            <div className={`result-card__status result-card__status--${resultStatusTone(task.status)}`}>
-              {task.status === 'succeeded' ? <CheckCircle2 size={14} aria-hidden="true" /> : null}
-              <span>{taskStatusLabels[task.status]}</span>
-              {confirmedResult?.finishedAt || confirmedResult?.startedAt ? (
-                <small>{formatTime(confirmedResult.finishedAt ?? confirmedResult.startedAt)}</small>
-              ) : null}
-            </div>
+            {confirmedResult?.finishedAt || confirmedResult?.startedAt ? (
+              <time className="result-card__time">
+                {formatTime(confirmedResult.finishedAt ?? confirmedResult.startedAt)}
+              </time>
+            ) : null}
 
             {stepPills.length ? (
               <div className="result-card__steps" aria-label="最近执行步骤">
@@ -625,15 +611,6 @@ export function ResultCard({
                 onClick={() => onOpenRecords('records')}
               >
                 <FileText size={13} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="result-card__tool-btn"
-                aria-label="收起结果卡"
-                title="收起结果卡"
-                onClick={onDismissResult}
-              >
-                <X size={13} aria-hidden="true" />
               </button>
             </div>
           </header>

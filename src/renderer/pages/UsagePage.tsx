@@ -176,8 +176,8 @@ export function UsagePage({ workspace, loading = false }: { workspace?: Workspac
         setQuerySeq(seq => seq + 1);
       }}>
         <label>任务<Select value={taskId || ALL_TASKS} onValueChange={value => setTaskId(value === ALL_TASKS ? '' : value)}><SelectTrigger id="usage-task" aria-label="任务"><SelectValue /></SelectTrigger><SelectContent><SelectItem value={ALL_TASKS}>全部任务</SelectItem>{tasks.map(task => <SelectItem key={task.id} value={task.id}>{task.title}</SelectItem>)}</SelectContent></Select></label>
-        <label>供应商<input id="usage-provider" placeholder="全部" value={provider} onChange={event => setProvider(event.target.value)} /></label>
-        <label>模型<input id="usage-model" placeholder="全部" value={model} onChange={event => setModel(event.target.value)} /></label>
+        <label>供应商<input id="usage-provider" placeholder="输入供应商" value={provider} onChange={event => setProvider(event.target.value)} /></label>
+        <label>模型<input id="usage-model" placeholder="输入模型" value={model} onChange={event => setModel(event.target.value)} /></label>
         <label>起始日期<input ref={fromInputRef} id="usage-from" type="date" value={fromDate} aria-invalid={hasDateError || undefined} aria-describedby={hasDateError ? 'usage-error' : undefined} onChange={event => { setFromDate(event.target.value); setValidationError(''); }} /></label>
         <label>截止日期<input ref={toInputRef} id="usage-to" type="date" value={toDate} aria-invalid={hasDateError || undefined} aria-describedby={hasDateError ? 'usage-error' : undefined} onChange={event => { setToDate(event.target.value); setValidationError(''); }} /></label>
         <Button className="usage-filter-submit" type="submit" disabled={submitDisabled} aria-busy={isQueryBusy}>{isQueryBusy ? (filtersDirty ? '重新查询' : '查询中…') : '查询'}</Button>
@@ -190,7 +190,6 @@ export function UsagePage({ workspace, loading = false }: { workspace?: Workspac
         {displayData ? (
           <>
             <Totals totals={displayData.totals} />
-            <p className="usage-note">共 {displayData.entries} 条 SDK 记录；缺失数据不估算，费用不等同供应商账单。</p>
             <div className="usage-breakdown">
               <UsageGroup title="按任务" fallback="所选范围无用量记录" rows={displayData.byTask.length ? displayData.byTask.map(item => (
                 <div className="usage-row" key={item.taskId}><span>{item.available ? <button className="text-button" data-task-id={item.taskId} onClick={() => enterTaskSpace(item.taskId)}>{item.title}</button> : `${item.title}（已删除）`}</span><strong>{formatTokens(item.totals.totalTokens)}</strong></div>
@@ -199,6 +198,7 @@ export function UsagePage({ workspace, loading = false }: { workspace?: Workspac
               <UsageGroup title="按会话" fallback="暂无记录" rows={displayData.byAgent.length ? displayData.byAgent.map(item => <div className="usage-row" key={item.sessionId}><span>{item.name}</span><strong>{formatTokens(item.totals.totalTokens)}</strong></div>) : null} />
               <UsageGroup title="按模型" fallback="暂无记录" rows={displayData.byModel.length ? displayData.byModel.map(item => <div className="usage-row" key={`${item.provider}/${item.model}`}><span>{item.provider}/{item.model}</span><strong>{formatTokens(item.totals.totalTokens)}</strong></div>) : null} />
             </div>
+            <p className="usage-note">共 {displayData.entries} 条 SDK 记录；缺失数据不估算，费用不等同供应商账单。</p>
           </>
         ) : null}
       </div>

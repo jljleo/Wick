@@ -108,6 +108,7 @@ describe('BrowserTreeRail helper utilities', () => {
     expect(safeFaviconDataUrl('http://www.jd.com/favicon.ico')).toBeNull();
     expect(safeFaviconDataUrl('javascript:alert(1)')).toBeNull();
     expect(tabMonogram('', 'https://www.baidu.com/').label).toBe('B');
+    expect(tabMonogram('https://docs.example.com/', 'https://docs.example.com/').label).toBe('D');
     expect(tabMonogram('百度一下', 'https://www.baidu.com/').label).toBe('百');
   });
 

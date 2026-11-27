@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Pause, Square } from 'lucide-react';
+import { ChevronDown, ChevronUp, Pause, Square, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { TaskSummary } from '../../../workspace-contract.ts';
 import { api } from '../../lib/api.ts';
@@ -23,8 +23,10 @@ export function TaskStatusIsland({
   resultAvailable,
   resultDismissed,
   onReopenResult,
+  onDismissResult,
   pendingHidden,
   onReopenPending,
+  onHidePending,
   open,
   workspaceBusy = false,
   children,
@@ -35,8 +37,10 @@ export function TaskStatusIsland({
   resultAvailable: boolean;
   resultDismissed: boolean;
   onReopenResult: () => void;
+  onDismissResult?: () => void;
   pendingHidden: boolean;
   onReopenPending: () => void;
+  onHidePending?: () => void;
   open: boolean;
   workspaceBusy?: boolean;
   children?: ReactNode;
@@ -97,6 +101,8 @@ export function TaskStatusIsland({
       : open
         ? 'result'
         : 'running';
+  const showPendingClose = !recordsOpen && !pendingHidden && task.pending.length > 0 && Boolean(onHidePending);
+  const showResultClose = !recordsOpen && !showPendingClose && resultAvailable && !resultDismissed && Boolean(onDismissResult);
 
   return (
     <div
@@ -162,10 +168,33 @@ export function TaskStatusIsland({
           className="dynamic-island__button"
           aria-expanded={recordsOpen}
           aria-controls="task-records-panel"
+          aria-label={recordsOpen ? '收起轨迹' : '轨迹'}
           onClick={onToggleRecords}
         >
-          {recordsOpen ? '收起轨迹 ▴' : '轨迹 ▾'}
+          <span>轨迹</span>
+          {recordsOpen ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
         </button>
+        {showPendingClose ? (
+          <button
+            type="button"
+            className="dynamic-island__button dynamic-island__button--close"
+            aria-label="暂时收起待办"
+            title="暂时收起待办"
+            onClick={onHidePending}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        ) : showResultClose ? (
+          <button
+            type="button"
+            className="dynamic-island__button dynamic-island__button--close"
+            aria-label="收起结果卡"
+            title="收起结果卡"
+            onClick={onDismissResult}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
       </div>
       {open ? <div className="dynamic-island__content">{children}</div> : null}

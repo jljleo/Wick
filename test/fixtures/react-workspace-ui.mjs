@@ -1192,7 +1192,7 @@ document.head.append(cspProbeStyle);`);
         assert.equal(composer.verticalScroll, true, JSON.stringify(composer));
         assert.equal(composer.expanded, 'true', JSON.stringify(composer));
         assert.ok(composer.barBottom <= composer.viewportHeight + 1, JSON.stringify(composer));
-        await pointerClick('#result-card button[aria-label="收起结果卡"]');
+        await pointerClick('.dynamic-island button[aria-label="收起结果卡"]');
         await wait("!document.querySelector('#result-card') && !!document.querySelector('#dock-result')");
         assert.ok(await run("!!document.querySelector('.dynamic-island__action')"));
         await pointerClick('#dock-result');
@@ -1687,9 +1687,22 @@ document.head.append(cspProbeStyle);`);
         const emptyButton = await run(`(()=>{
           const element=document.querySelector('.visual-workspace__empty-card button');
           const style=getComputedStyle(element);
-          return {border:style.borderTopWidth,borderStyle:style.borderTopStyle};
+          const send=document.querySelector('#send');
+          const sendStyle=getComputedStyle(send);
+          return {
+            border:style.borderTopWidth,
+            borderStyle:style.borderTopStyle,
+            sendDisabled:send.disabled,
+            sendOpacity:sendStyle.opacity,
+            sendBackground:sendStyle.backgroundColor,
+            sendColor:sendStyle.color,
+          };
         })()`);
         assert.equal(emptyButton.border, '0px');
+        assert.equal(emptyButton.sendDisabled, true);
+        assert.equal(emptyButton.sendOpacity, '1');
+        assert.equal(emptyButton.sendBackground, 'rgb(236, 235, 245)');
+        assert.equal(emptyButton.sendColor, 'rgb(100, 98, 124)');
         await press('Tab');
         await run("document.querySelector('.visual-workspace__empty-card button').focus()");
         const focus = await run(`(()=>{

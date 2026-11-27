@@ -181,6 +181,31 @@ export function VisualWorkspacePage({
     setRecordsOpen(true);
   }
 
+  function hidePending() {
+    setPendingHiddenSig(pendingSig);
+    requestAnimationFrame(() => (
+      document.querySelector<HTMLElement>('#dock-pending')
+      ?? document.querySelector<HTMLElement>('#dock-trajectory')
+    )?.focus());
+  }
+
+  function dismissResult() {
+    setDismissedResultSig(resultSig);
+    requestAnimationFrame(() => (
+      document.querySelector<HTMLElement>('#dock-result')
+      ?? document.querySelector<HTMLElement>('#dock-trajectory')
+    )?.focus());
+  }
+
+  function reopenResult() {
+    setDismissedResultSig(null);
+    setRecordsOpen(false);
+    requestAnimationFrame(() => (
+      document.querySelector<HTMLElement>('#result-card button')
+      ?? document.querySelector<HTMLElement>('.dynamic-island button[aria-label="收起结果卡"]')
+    )?.focus());
+  }
+
   function focusPending() {
     setPendingHiddenSig(null);
     setRecordsOpen(false);
@@ -189,7 +214,7 @@ export function VisualWorkspacePage({
         '#task-pending input:not(:disabled), #task-pending textarea:not(:disabled)',
       )
         ?? document.querySelector<HTMLElement>(
-          '#task-pending button:not(.pending-card__later-icon):not(:disabled)',
+          '#task-pending button:not(:disabled)',
         )
         ?? document.querySelector<HTMLElement>('#task-pending .pending-form');
       target?.scrollIntoView?.({ block: 'nearest' });
@@ -260,7 +285,7 @@ export function VisualWorkspacePage({
           </div>
           <div className="visual-workspace__actions">
             <TaskHistory workspace={workspace} loading={loading} error={error} />
-            {createButton}
+            {!workspace ? createButton : null}
           </div>
         </header>
         <div className="visual-workspace__empty-wrap">
@@ -294,7 +319,7 @@ export function VisualWorkspacePage({
               {modelMissing ? (
                 <Button id="empty-connect-model" type="button" onClick={() => openSettings('providers')}>连接模型</Button>
               ) : (
-                <Button type="button" onClick={() => startNewTask()}>新建第一个任务</Button>
+                <Button type="button" variant="secondary" onClick={() => startNewTask()}>新建第一个任务</Button>
               )}
             </div>
           )}
@@ -373,15 +398,11 @@ export function VisualWorkspacePage({
             onToggleRecords={() => setRecordsOpen(current => !current)}
             resultAvailable={resultAvailable}
             resultDismissed={resultDismissed}
-            onReopenResult={() => {
-              setDismissedResultSig(null);
-              setRecordsOpen(false);
-            }}
+            onReopenResult={reopenResult}
+            onDismissResult={dismissResult}
             pendingHidden={pendingHidden}
-            onReopenPending={() => {
-              setPendingHiddenSig(null);
-              setRecordsOpen(false);
-            }}
+            onReopenPending={focusPending}
+            onHidePending={hidePending}
             open={recordsOpen
               || (resultAvailable && !resultDismissed)
               || (!pendingHidden && effectiveTask.pending.length > 0)
@@ -399,9 +420,8 @@ export function VisualWorkspacePage({
               onOpenRecords={openRecords}
               onCloseRecords={() => setRecordsOpen(false)}
               resultDismissed={resultDismissed}
-              onDismissResult={() => setDismissedResultSig(resultSig)}
               pendingHidden={pendingHidden}
-              onHidePending={() => setPendingHiddenSig(pendingSig)}
+              onHidePending={hidePending}
               onRefreshAll={refreshAll}
             />
           </TaskStatusIsland>

@@ -73,6 +73,7 @@ describe('Design tokens WCAG AA contrast and placeholder hygiene', () => {
       ['--success on live status', cssTokens.success!, '#ebf8f2'],
       ['--primary-hover on --primary-soft', cssTokens['primary-hover']!, cssTokens['primary-soft']!],
       ['--primary on --white', cssTokens.primary!, cssTokens.white!],
+      ['--disabled-fg on --disabled-bg', cssTokens['disabled-fg']!, cssTokens['disabled-bg']!],
     ];
 
     for (const [label, fg, bg] of pairings) {

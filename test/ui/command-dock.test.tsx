@@ -978,4 +978,25 @@ describe('CommandDock unified bottom command bar', () => {
     });
     await waitFor(() => expect(mockApi.sendTaskMessage).toHaveBeenCalledTimes(1));
   });
+
+  it('disables create submit until non-empty input and labels thinking trigger clearly', async () => {
+    const user = userEvent.setup();
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [] });
+    useShell.setState({ taskSpaceId: null });
+
+    renderApp();
+    await screen.findByRole('heading', { name: '从一个任务开始', level: 1 });
+
+    const sendBtn = document.querySelector<HTMLButtonElement>('#send')!;
+    expect(sendBtn).toBeDisabled();
+    const thinkingTrigger = document.querySelector<HTMLButtonElement>('#thinking-trigger')!;
+    expect(thinkingTrigger).toHaveTextContent('思考');
+    expect(document.querySelector('#thinking-trigger-value')).toHaveTextContent('中');
+
+    await user.type(screen.getByRole('textbox', { name: '新任务内容' }), '   ');
+    expect(sendBtn).toBeDisabled();
+
+    await user.type(screen.getByRole('textbox', { name: '新任务内容' }), '查天气');
+    expect(sendBtn).toBeEnabled();
+  });
 });

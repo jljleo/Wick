@@ -43,7 +43,9 @@ export function tabMonogram(title: string, url: string): { label: string; tone: 
   } catch {
     host = '';
   }
-  const source = title.trim() || host || 'W';
+  const trimmedTitle = title.trim();
+  const titleIsUrl = /^https?:\/\//i.test(trimmedTitle);
+  const source = (!titleIsUrl && trimmedTitle) || host || trimmedTitle || 'W';
   const match = /[A-Za-z0-9\u4e00-\u9fa5]/.exec(source);
   const label = (match?.[0] ?? 'W').toUpperCase();
   const seed = host || source;
@@ -770,11 +772,24 @@ export function BrowserTreeRail() {
             size="sm"
             className="browser-rail__foot-connect"
             aria-label="连接浏览器"
+            aria-describedby={tree.browsers.length > 0 ? 'browser-rail-connect-count' : undefined}
+            title={tree.browsers.length > 0 ? `连接浏览器（已连接 ${tree.browsers.length} 个）` : '连接浏览器'}
             onClick={openPairingDialog}
           >
             <PlugZap size={14} aria-hidden="true" />
             <span>连接浏览器</span>
+            {tree.browsers.length > 0 ? (
+              <span className="browser-rail__foot-status" aria-hidden="true">
+                <span className="browser-rail__foot-dot" />
+                <span>{tree.browsers.length}</span>
+              </span>
+            ) : null}
           </Button>
+          {tree.browsers.length > 0 ? (
+            <span id="browser-rail-connect-count" className="sr-only">
+              已连接 {tree.browsers.length} 个浏览器
+            </span>
+          ) : null}
           <div className="browser-rail__foot-icons">
             <Button
               type="button"
@@ -825,7 +840,7 @@ export function BrowserTreeRail() {
           <DialogHeader>
             <DialogTitle>连接日常浏览器</DialogTitle>
             <DialogDescription>
-              将本地 Chromium 扩展接入当前桌面桥接后，即可在左侧选择标签页并实时查看画面。
+              将本地 Chromium 扩展接入桌面桥接后，即可在左侧选择标签并查看实时画面。
             </DialogDescription>
           </DialogHeader>
           <PairingGuideDetails
@@ -852,7 +867,7 @@ export function BrowserTreeRail() {
               <span>刷新连接状态</span>
             </Button>
             <DialogClose asChild>
-              <Button type="button">完成</Button>
+              <Button type="button" variant={tree.pendingPairings.length > 0 ? 'outline' : 'default'}>完成</Button>
             </DialogClose>
           </div>
         </DialogContent>

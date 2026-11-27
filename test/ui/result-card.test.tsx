@@ -124,6 +124,8 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     expect(card.closest('.dynamic-island--result')).not.toBeNull();
     expect(document.querySelector('.visual-workspace__dock-stack')).toBeNull();
     expect(document.querySelector('.visual-workspace__overlays')).toBeNull();
+    expect(card.querySelector('.result-card__status')).toBeNull();
+    expect(document.querySelector('.dynamic-island__header button[aria-label="收起结果卡"]')).not.toBeNull();
     expect(within(card).getByText('已确认价格对比结论：A 最便宜。')).toBeInTheDocument();
     expect(within(card).getByText('过程说明：已逐页核对价格。')).toBeInTheDocument();
     expect(within(card).getByText('1. 打开店铺页')).toBeInTheDocument();
@@ -139,8 +141,9 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveFocus();
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
 
-    // Dismiss card and reopen via status capsule
-    await user.click(within(card).getByRole('button', { name: '收起结果卡' }));
+    // Dismiss card via Island header button and reopen via status capsule
+    const islandHeader = document.querySelector<HTMLElement>('.dynamic-island__header')!;
+    await user.click(within(islandHeader).getByRole('button', { name: '收起结果卡' }));
     expect(document.querySelector('#result-card')).not.toBeInTheDocument();
     await user.click(document.querySelector<HTMLButtonElement>('#dock-result')!);
     expect(document.querySelector('#result-card')).toBeInTheDocument();
@@ -261,6 +264,9 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
       return node!;
     });
     expect(pending.closest('.dynamic-island--pending.is-open')).not.toBeNull();
+    expect(pending).toHaveClass('pending-card--single');
+    expect(pending.querySelector('.pending-card__header')).toBeNull();
+    expect(document.querySelector('.dynamic-island__header button[aria-label="暂时收起待办"]')).not.toBeNull();
     expect(within(pending).getByText('公开资料范围？')).toBeInTheDocument();
 
     // Collapse with 稍后处理 and reopen via capsule #dock-pending
@@ -321,7 +327,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     expect(document.querySelector('.dynamic-island__action')).toBeNull();
 
     // Dismissing ResultCard restores capsule summary; records panel still preserves raw internal events
-    await user.click(within(card).getByRole('button', { name: '收起结果卡' }));
+    await user.click(within(document.querySelector<HTMLElement>('.dynamic-island__header')!).getByRole('button', { name: '收起结果卡' }));
     expect(document.querySelector('.dynamic-island__action')).toHaveTextContent(task.action);
 
     await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
@@ -720,5 +726,47 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
 
     await user.click(within(card).getByRole('button', { name: '复制摘要' }));
     expect(writeText).toHaveBeenCalledWith(rawResult);
+  });
+
+  it('shows multi-pending header count when more than one pending request exists and collapses via Island close button', async () => {
+    const user = userEvent.setup();
+    useShell.setState({ taskSpaceId: ids.task });
+    localStorage.setItem(LAST_TASK_KEY, ids.task);
+    const multiPendingTask: TaskSummary = {
+      ...structuredClone(waitingTask),
+      pending: [
+        structuredClone(waitingTask.pending[0]!),
+        {
+          sessionId: ids.session,
+          agentName: 'Browser Agent',
+          request: { requestId: '00000000-0000-4000-8000-000000000099', kind: 'input', prompt: '是否导出表格？', options: [] },
+          plan: null,
+        },
+      ],
+    };
+    mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [multiPendingTask] });
+    mockApi.getTask.mockResolvedValue({
+      task: multiPendingTask,
+      messages: [],
+      events: [],
+      runs: [],
+      messageCursor: 0,
+    });
+
+    renderApp();
+    const pending = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('#task-pending');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+
+    expect(pending).not.toHaveClass('pending-card--single');
+    expect(within(pending).getByText('需要你处理 (2)')).toBeInTheDocument();
+    expect(within(pending).getByText('公开资料范围？')).toBeInTheDocument();
+    expect(within(pending).getByText('是否导出表格？')).toBeInTheDocument();
+
+    await user.click(within(document.querySelector<HTMLElement>('.dynamic-island__header')!).getByRole('button', { name: '暂时收起待办' }));
+    expect(document.querySelector('#task-pending')).not.toBeInTheDocument();
+    expect(document.querySelector('#dock-pending')).toHaveTextContent('待处理 (2)');
   });
 });
