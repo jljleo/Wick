@@ -1,20 +1,20 @@
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  ArrowUp,
-  ArrowUpRight,
-  Check,
-  ChevronDown,
-  Search,
-  X,
-} from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { BrowserTreeSnapshot } from '../../../browser-bridge-contract.ts';
 import type { BrowserTarget } from '../../../electron/contract.ts';
 import type { AgentState, PiModelSelection, ThinkingLevel } from '../../../pi-contract.ts';
 import type { TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
 import { Button } from '../../components/ui/button.tsx';
+import {
+  AppIcon,
+  ArrowUp,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  Search,
+  X,
+} from '../../components/ui/icon.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover.tsx';
-import { Textarea } from '../../components/ui/textarea.tsx';
 import { useConfirmExecution } from '../../hooks/use-confirm-execution.tsx';
 import { useUiSettings } from '../../hooks/use-ui-settings.tsx';
 import { api } from '../../lib/api.ts';
@@ -76,8 +76,9 @@ function settledPaused(summary: TaskSummary | undefined | null) {
 }
 
 /**
- * Unified floating bottom CommandDock for task creation, follow-up messaging,
- * running pause-and-steer, target tag clearing, and dynamic task status controls.
+ * Unified floating bottom CommandDock: calm Agent composer card with an inline
+ * top browser-tab attachment slot, borderless single-row toolbar, and external
+ * floating notices for rare transaction/recovery banners.
  */
 export function CommandDock({
   workspace,
@@ -88,7 +89,6 @@ export function CommandDock({
   agentState,
   agentLoading = false,
   browserTree,
-  onFocusPending,
 }: {
   workspace?: WorkspaceSnapshot;
   task: TaskSummary | null;
@@ -98,7 +98,6 @@ export function CommandDock({
   agentState?: AgentState;
   agentLoading?: boolean;
   browserTree?: BrowserTreeSnapshot;
-  onFocusPending?: () => void;
 }) {
   const composeNewTask = useShell(state => state.composeNewTask);
   const composeFocusSeq = useShell(state => state.composeFocusSeq);
@@ -202,11 +201,30 @@ export function CommandDock({
       ? (drafts[composerDraftKey] ?? (interveneTxKey ? drafts[interveneTxKey] : undefined) ?? '')
       : '';
   const sendOperation = transaction ? sendOperations[transaction.requestId] : undefined;
-  const selectedTabRecord = useMemo(() => {
+  const selectedBrowser = useMemo(() => {
     if (!selectedTarget || !browserTree) return null;
-    const browser = browserTree.browsers.find(item => item.browserId === selectedTarget.browserId);
-    return browser?.tabs.find(tab => tab.tabId === selectedTarget.tabId) ?? null;
+    return browserTree.browsers.find(item => item.browserId === selectedTarget.browserId) ?? null;
   }, [browserTree, selectedTarget]);
+  const selectedTabRecord = useMemo(
+    () => selectedBrowser?.tabs.find(tab => tab.tabId === selectedTarget?.tabId) ?? null,
+    [selectedBrowser, selectedTarget],
+  );
+  const targetMeta = useMemo(() => {
+    if (!selectedTarget) return '';
+    const rawUrl = selectedTarget.url ?? selectedTabRecord?.url ?? '';
+    let host = '';
+    if (rawUrl) {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          host = parsed.hostname.replace(/^www\./i, '');
+        }
+      } catch {
+        host = '';
+      }
+    }
+    return [selectedBrowser?.browserName ?? '', host].filter(Boolean).join(' · ');
+  }, [selectedBrowser, selectedTabRecord, selectedTarget]);
 
   const safeTargetFavicon = safeFaviconDataUrl(selectedTabRecord?.favIconUrl);
   const targetMonogram = selectedTarget
@@ -922,6 +940,18 @@ export function CommandDock({
     noConfiguredModel && !createBlockedMessage && !createUncertain ? 'new-task-model-missing' : '',
   ].filter(Boolean).join(' ');
 
+  const hasCreateAlerts = Boolean(
+    createBlockedMessage
+    || (noConfiguredModel && !createBlockedMessage && !createUncertain)
+    || (createError && !createUncertain),
+  );
+  const hasCreateNotices = Boolean(createUncertain || hasCreateAlerts);
+  const hasTaskTxBanner = Boolean(showTxBanner && transaction);
+  const hasTaskAlert = Boolean(dockError || (!showTxBanner && taskStatusMessage));
+  const hasTaskNotices = hasTaskTxBanner || hasTaskAlert;
+  const showModeHint = dockAction.mode === 'steer' || dockAction.mode === 'intervene';
+  const createSubmitLabel = creating ? '创建中…' : '创建并发送';
+
   const targetChip = selectedTarget && targetMonogram ? (
     <span className="command-dock__chip" title={selectedTarget.url || selectedTarget.title || ''}>
       {safeTargetFavicon ? (
@@ -934,6 +964,9 @@ export function CommandDock({
       <span className="command-dock__chip-label">
         目标 · {selectedTarget.title || selectedTarget.url || `标签页 #${selectedTarget.tabId}`}
       </span>
+      {targetMeta ? (
+        <span className="command-dock__chip-meta">· {targetMeta}</span>
+      ) : null}
       <button
         type="button"
         className="command-dock__chip-clear"
@@ -941,7 +974,7 @@ export function CommandDock({
         disabled={creating || sending || pausing}
         onClick={() => setSelectedTarget(null)}
       >
-        <X size={12} aria-hidden="true" />
+        <AppIcon icon={X} />
       </button>
     </span>
   ) : null;
@@ -954,17 +987,21 @@ export function CommandDock({
       data-editor-expanded={editorExpanded}
       aria-label={isCreateMode ? '新建任务命令栏' : '当前任务命令栏'}
     >
-      <div className="command-dock__bar">
-        {isCreateMode ? (
-          <form
-            id="chat-form"
-            className="command-dock__form"
-            aria-label="创建新任务"
-            onSubmit={event => {
-              event.preventDefault();
-              void submitCreate();
-            }}
-          >
+      {isCreateMode ? (
+        <form
+          id="chat-form"
+          className="command-dock__form"
+          aria-label="创建新任务"
+          onSubmit={event => {
+            event.preventDefault();
+            void submitCreate();
+          }}
+        >
+          <span id="new-task-description" className="sr-only">
+            创建后进入任务空间。Browser Agent 可以先澄清问题或提交计划。
+          </span>
+
+          <div className="command-dock__floating-notices" hidden={!hasCreateNotices}>
             <div id="new-task-uncertain" className="command-dock__uncertain" role="alert" hidden={!createUncertain}>
               <div>
                 <strong>上次创建“{createUncertain}”的结果未确认。</strong>
@@ -975,15 +1012,12 @@ export function CommandDock({
               </button>
             </div>
 
-            <div className="command-dock__alerts">
-              <span id="new-task-description" className="sr-only">
-                创建后进入任务空间。Browser Agent 可以先澄清问题或提交计划。
-              </span>
+            <div className="command-dock__alerts" hidden={!hasCreateAlerts}>
               <p id="new-task-busy" className="command-dock__status" role="status" hidden={!createBlockedMessage}>
                 {createBlockedMessage}
               </p>
               <p id="new-task-model-missing" className="command-dock__status" role="status" hidden={!noConfiguredModel || !!createBlockedMessage || !!createUncertain}>
-                尚未连接可用模型；连接模型后即可发送，草稿会自动保留。
+                尚未连接可用模型，草稿会保留。
               </p>
               <p id="new-task-error" className="command-dock__error" role="alert" hidden={!createError || !!createUncertain}>
                 <span>{createError}</span>
@@ -998,7 +1032,9 @@ export function CommandDock({
                 ) : null}
               </p>
             </div>
+          </div>
 
+          <div className="command-dock__bar">
             <div className="command-dock__main-row">
               {targetChip ? (
                 <div className="command-dock__context-row">
@@ -1007,404 +1043,429 @@ export function CommandDock({
               ) : null}
 
               <div className="command-dock__input-wrap">
-                <Textarea
+                <textarea
                   ref={textareaRef}
                   id="message"
                   rows={1}
-                maxLength={160}
-                className="command-dock__textarea"
-                placeholder="例如：对比三家产品的公开定价与试用限制…"
-                aria-label="新任务内容"
-                readOnly={textareaLocked}
-                value={createDraft}
-                onChange={event => {
-                  setDraft(CREATE_DRAFT_KEY, event.target.value);
-                  setCreateError('');
-                }}
-                onKeyDown={event => {
-                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                  if (event.key === 'Escape' && task && !creating && !modelOpen && !thinkingOpen) {
-                    event.preventDefault();
-                    setComposeNewTask(false);
-                    return;
-                  }
-                  if (shouldSend(event)) {
-                    event.preventDefault();
-                    void submitCreate();
-                  }
-                }}
-              />
-            </div>
-
-              <div className="command-dock__toolbar">
-              <div className="command-dock__pickers">
-                <div className="model-picker" id="model-picker">
-                  <span id="model-field-label" className="sr-only">模型</span>
-                  <Popover open={modelOpen} onOpenChange={next => { setModelOpen(next); if (next) setThinkingOpen(false); }}>
-                    <PopoverTrigger asChild>
-                      <Button
-                        id="model-trigger"
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="model-trigger command-dock__picker-btn"
-                        aria-haspopup="dialog"
-                        aria-expanded={modelOpen}
-                        aria-controls="model-popover"
-                        aria-labelledby="model-field-label model-trigger-label"
-                        aria-busy={agentLoading}
-                        disabled={createBlocked || creating}
-                        onKeyDown={event => {
-                          if (event.nativeEvent.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
-                          event.preventDefault();
-                          setModelOpen(true);
-                          requestAnimationFrame(() => document.getElementById('model-search')?.focus());
-                        }}
-                        aria-describedby={createBlockedMessage ? 'new-task-busy' : undefined}
-                      >
-                        <strong id="model-trigger-label">
-                          {agentLoading
-                            ? '加载模型…'
-                            : !models.length
-                              ? '无可用模型'
-                              : usable && selectedModel
-                                ? selectedModel.name
-                                : selection?.model
-                                  ? `不可用 · ${selectedModel?.name ?? selection.model}`
-                                  : '尚未选择模型'}
-                        </strong>
-                        <ChevronDown className="model-caret" aria-hidden="true" />
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent
-                      id="model-popover"
-                      className="model-popover"
-                      hidden={!modelOpen}
-                      onOpenAutoFocus={event => {
-                        event.preventDefault();
-                        document.getElementById('model-search')?.focus();
-                      }}
-                      onKeyDown={event => handleMenuKey('model', event)}
-                      side="top"
-                      sideOffset={8}
-                      align="start"
-                      collisionPadding={8}
-                    >
-                      <label className="model-search">
-                        <Search className="icon" aria-hidden="true" />
-                        <input
-                          id="model-search"
-                          type="search"
-                          placeholder="搜索模型"
-                          autoComplete="off"
-                          aria-label="搜索模型"
-                          value={query}
-                          onChange={event => setQuery(event.target.value)}
-                          onKeyDown={event => {
-                            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                            if (event.key === 'Escape') {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              setModelOpen(false);
-                              document.getElementById('model-trigger')?.focus();
-                            }
-                          }}
-                        />
-                      </label>
-                      <div id="model-list" className="model-list" role="listbox" aria-label="可用模型">
-                        {filteredModels.length ? filteredModels.map(option => {
-                          const selected = option.value === `${selection?.provider}/${selection?.model}`;
-                          return (
-                            <button
-                              id={`model-option-${models.indexOf(option)}`}
-                              className={`model-option${selected ? ' selected' : ''}`}
-                              key={option.value}
-                              type="button"
-                              role="option"
-                              aria-selected={selected}
-                              data-provider={option.provider}
-                              data-model={option.model}
-                              onClick={() => {
-                                const nextLevel = nextThinkingLevel(option.levels, selection?.thinkingLevel);
-                                selectionInitialized.current = true;
-                                setSelection({
-                                  provider: option.provider,
-                                  model: option.model,
-                                  thinkingLevel: nextLevel as PiModelSelection['thinkingLevel'],
-                                });
-                                setModelOpen(false);
-                              }}
-                            >
-                              <span className="model-option-name">{option.label}</span>
-                              <span className="model-check">{selected ? <Check className="icon" aria-hidden="true" /> : null}</span>
-                            </button>
-                          );
-                        }) : (
-                          <div className="model-empty">
-                            {query ? '没有匹配的模型' : '还没有已连接的模型'}
-                            {!query ? (
-                              <button
-                                type="button"
-                                id="connect-first-provider"
-                                onClick={() => {
-                                  setModelOpen(false);
-                                  openSettings('providers');
-                                }}
-                              >
-                                连接供应商 <ArrowUpRight className="icon" aria-hidden="true" />
-                              </button>
-                            ) : null}
-                          </div>
-                        )}
-                      </div>
-                      <button
-                        id="manage-providers"
-                        className="model-manage"
-                        type="button"
-                        onClick={() => {
-                          setModelOpen(false);
-                          openSettings('providers');
-                        }}
-                      >
-                        模型设置 <ArrowUpRight className="icon" aria-hidden="true" />
-                      </button>
-                    </PopoverContent>
-                  </Popover>
-                </div>
-
-                <div className="thinking-picker" id="thinking-picker">
-                  <span id="thinking-field-label" className="sr-only">思考等级</span>
-                  <Popover open={thinkingOpen} onOpenChange={next => { setThinkingOpen(next); if (next) setModelOpen(false); }}>
-                    <PopoverTrigger asChild>
-                      <Button
-                        id="thinking-trigger"
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="thinking-trigger command-dock__picker-btn"
-                        aria-haspopup="dialog"
-                        aria-expanded={thinkingOpen}
-                        aria-controls="thinking-popover"
-                        aria-labelledby="thinking-field-label thinking-trigger-value"
-                        aria-busy={agentLoading}
-                        disabled={createBlocked || creating || !selectedModel || levels.length <= 1}
-                        onKeyDown={event => {
-                          if (event.nativeEvent.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
-                          event.preventDefault();
-                          setThinkingOpen(true);
-                          requestAnimationFrame(() => document.querySelector<HTMLElement>('#thinking-list .selected')?.focus());
-                        }}
-                        aria-describedby={createBlockedMessage ? 'new-task-busy' : undefined}
-                      >
-                        <span className="thinking-trigger__prefix" aria-hidden="true">思考</span>
-                        <span id="thinking-trigger-value">{thinkingLabels[effectiveLevel] ?? effectiveLevel}</span>
-                        <ChevronDown className="model-caret" aria-hidden="true" />
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent
-                      id="thinking-popover"
-                      className="thinking-popover"
-                      hidden={!thinkingOpen}
-                      onOpenAutoFocus={event => {
-                        event.preventDefault();
-                        document.querySelector<HTMLElement>('#thinking-list .selected')?.focus();
-                      }}
-                      onKeyDown={event => handleMenuKey('thinking', event)}
-                      side="top"
-                      sideOffset={8}
-                      align="start"
-                      collisionPadding={8}
-                    >
-                      <div className="thinking-heading">思考等级</div>
-                      <div id="thinking-list" className="thinking-list" role="listbox" aria-label="思考等级">
-                        {levels.map(level => (
-                          <button
-                            id={`thinking-option-${level}`}
-                            className={`thinking-option${level === effectiveLevel ? ' selected' : ''}`}
-                            key={level}
-                            type="button"
-                            role="option"
-                            aria-selected={level === effectiveLevel}
-                            data-thinking-level={level}
-                            onClick={() => {
-                              setSelection(current => current ? { ...current, thinkingLevel: level as PiModelSelection['thinkingLevel'] } : current);
-                              setThinkingOpen(false);
-                            }}
-                          >
-                            <span>{thinkingLabels[level] ?? level}</span>
-                            <span>{level === effectiveLevel ? <Check className="icon" aria-hidden="true" /> : null}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-                </div>
-              </div>
-
-              <div className="command-dock__submit-group">
-                {task ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-close="command-dock-create"
-                    aria-label="取消新建任务"
-                    disabled={creating}
-                    onClick={() => setComposeNewTask(false)}
-                  >
-                    取消
-                  </Button>
-                ) : null}
-                {noConfiguredModel ? (
-                  <Button
-                    id="dock-connect-model"
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => openSettings('providers')}
-                  >
-                    连接模型
-                    <ArrowUpRight className="icon" aria-hidden="true" />
-                  </Button>
-                ) : null}
-                <Button
-                  id="send"
-                  type="submit"
-                  size="sm"
-                  aria-busy={creating}
-                  aria-describedby={createDescribedBy}
-                  disabled={creating || createBlocked || !!createUncertain || !!workspace?.busy || noConfiguredModel || !createDraft.trim()}
-                >
-                  {creating ? '创建中…' : '创建并发送'}
-                  <ArrowUpRight className="icon" aria-hidden="true" />
-                </Button>
-                </div>
-              </div>
-            </div>
-          </form>
-        ) : (
-          <form
-            id="chat-form"
-            className="command-dock__form"
-            aria-label="任务命令框"
-            onSubmit={event => {
-              event.preventDefault();
-              void submitTaskCommand();
-            }}
-          >
-            {showTxBanner && transaction ? (
-              <div className="command-dock__tx-banner" role="status" aria-live="polite">
-                <span>{transaction.error || '发送结果未确认，请先核对任务记录'}</span>
-                <div className="command-dock__tx-actions">
-                  <button
-                    id="dock-check-send"
-                    type="button"
-                    className="command-dock__tx-btn"
-                    disabled={checking || pausing}
-                    onClick={() => void checkUncertainTransaction()}
-                  >
-                    {checking ? '核对中…' : '核对发送结果'}
-                  </button>
-                  {transaction.kind === 'intervention' && transaction.phase === 'not-applied' ? (
-                    <button
-                      id="dock-retry-intervene"
-                      type="button"
-                      className="command-dock__tx-btn command-dock__tx-btn--primary"
-                      disabled={!taskSummary?.paused || sending || pausing || !!taskSummary?.archivedAt || isBrowserOutcomeBlocked(taskSummary)}
-                      onClick={() => void retryNotAppliedIntervention()}
-                    >
-                      使用原标识重试
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
-
-            {dockError || (!showTxBanner && taskStatusMessage) ? (
-              <div className="command-dock__alerts">
-                {dockError ? (
-                  <p id="dock-error" className="command-dock__error" role="alert">{dockError}</p>
-                ) : (
-                  <p id="dock-status" className="command-dock__status" role="status">{taskStatusMessage}</p>
-                )}
-              </div>
-            ) : null}
-
-            <div className="command-dock__main-row">
-              {targetChip ? (
-                <div className="command-dock__context-row">
-                  {targetChip}
-                </div>
-              ) : null}
-
-              <div className="command-dock__input-wrap">
-                <Textarea
-                  ref={textareaRef}
-                  id="message"
-                  rows={1}
-                maxLength={dockAction.kind === 'intervention' ? 4000 : 20000}
-                className="command-dock__textarea"
-                placeholder={taskPlaceholder}
-                aria-label="当前任务消息"
-                readOnly={textareaLocked}
-                value={taskDraft}
-                onChange={event => {
-                  if (textareaLocked || !composerDraftKey) return;
-                  if (transaction?.phase === 'not-applied') {
-                    if (!clearSend(transaction.draftKey, transaction.requestId)) {
-                      setDockError('无法清除旧发送事务，请保持当前窗口并稍后再试。');
+                  maxLength={160}
+                  className="command-dock__textarea"
+                  placeholder="例如：对比三家产品的公开定价与试用限制…"
+                  aria-label="新任务内容"
+                  readOnly={textareaLocked}
+                  value={createDraft}
+                  onChange={event => {
+                    setDraft(CREATE_DRAFT_KEY, event.target.value);
+                    setCreateError('');
+                  }}
+                  onKeyDown={event => {
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    if (event.key === 'Escape' && task && !creating && !modelOpen && !thinkingOpen) {
+                      event.preventDefault();
+                      setComposeNewTask(false);
                       return;
                     }
-                    if (transaction.draftKey !== composerDraftKey) {
-                      clearDraft(transaction.draftKey);
+                    if (shouldSend(event)) {
+                      event.preventDefault();
+                      void submitCreate();
                     }
-                  }
-                  setDraft(composerDraftKey, event.target.value);
-                  if (interveneTxKey && interveneTxKey !== composerDraftKey && drafts[interveneTxKey] !== undefined) {
-                    clearDraft(interveneTxKey);
-                  }
-                  if (dockError) setDockError('');
-                }}
-                onKeyDown={event => {
-                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                  if (shouldSend(event)) {
-                    event.preventDefault();
-                    void submitTaskCommand();
-                  }
-                }}
-              />
-            </div>
+                  }}
+                />
+              </div>
 
               <div className="command-dock__toolbar">
-                {hasPending && !showTxBanner ? (
-                  <button
-                    id="dock-blocking-reason"
-                    type="button"
-                    className="command-dock__pending-link"
-                    onClick={() => onFocusPending?.()}
+                <div className="command-dock__pickers">
+                  <div className="model-picker" id="model-picker">
+                    <span id="model-field-label" className="sr-only">模型</span>
+                    <Popover open={modelOpen} onOpenChange={next => { setModelOpen(next); if (next) setThinkingOpen(false); }}>
+                      <PopoverTrigger asChild>
+                        <Button
+                          id="model-trigger"
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="model-trigger command-dock__picker-btn"
+                          aria-haspopup="dialog"
+                          aria-expanded={modelOpen}
+                          aria-controls="model-popover"
+                          aria-labelledby="model-field-label model-trigger-label"
+                          aria-busy={agentLoading}
+                          disabled={createBlocked || creating}
+                          onKeyDown={event => {
+                            if (event.nativeEvent.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+                            event.preventDefault();
+                            setModelOpen(true);
+                            requestAnimationFrame(() => document.getElementById('model-search')?.focus());
+                          }}
+                          aria-describedby={createBlockedMessage ? 'new-task-busy' : undefined}
+                        >
+                          <strong id="model-trigger-label">
+                            {agentLoading
+                              ? '加载模型…'
+                              : !models.length
+                                ? '无可用模型'
+                                : usable && selectedModel
+                                  ? selectedModel.name
+                                  : selection?.model
+                                    ? `不可用 · ${selectedModel?.name ?? selection.model}`
+                                    : '尚未选择模型'}
+                          </strong>
+                          <AppIcon icon={ChevronDown} className="model-caret" />
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        id="model-popover"
+                        className="model-popover"
+                        hidden={!modelOpen}
+                        onOpenAutoFocus={event => {
+                          event.preventDefault();
+                          document.getElementById('model-search')?.focus();
+                        }}
+                        onKeyDown={event => handleMenuKey('model', event)}
+                        side="top"
+                        sideOffset={8}
+                        align="start"
+                        collisionPadding={8}
+                      >
+                        <label className="model-search">
+                          <AppIcon icon={Search} />
+                          <input
+                            id="model-search"
+                            type="search"
+                            placeholder="搜索模型"
+                            autoComplete="off"
+                            aria-label="搜索模型"
+                            value={query}
+                            onChange={event => setQuery(event.target.value)}
+                            onKeyDown={event => {
+                              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                              if (event.key === 'Escape') {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setModelOpen(false);
+                                document.getElementById('model-trigger')?.focus();
+                              }
+                            }}
+                          />
+                        </label>
+                        <div id="model-list" className="model-list" role="listbox" aria-label="可用模型">
+                          {filteredModels.length ? filteredModels.map(option => {
+                            const selected = option.value === `${selection?.provider}/${selection?.model}`;
+                            return (
+                              <button
+                                id={`model-option-${models.indexOf(option)}`}
+                                className={`model-option${selected ? ' selected' : ''}`}
+                                key={option.value}
+                                type="button"
+                                role="option"
+                                aria-selected={selected}
+                                data-provider={option.provider}
+                                data-model={option.model}
+                                onClick={() => {
+                                  const nextLevel = nextThinkingLevel(option.levels, selection?.thinkingLevel);
+                                  selectionInitialized.current = true;
+                                  setSelection({
+                                    provider: option.provider,
+                                    model: option.model,
+                                    thinkingLevel: nextLevel as PiModelSelection['thinkingLevel'],
+                                  });
+                                  setModelOpen(false);
+                                }}
+                              >
+                                <span className="model-option-name">{option.label}</span>
+                                <span className="model-check">{selected ? <AppIcon icon={Check} /> : null}</span>
+                              </button>
+                            );
+                          }) : (
+                            <div className="model-empty">
+                              {query ? '没有匹配的模型' : '还没有已连接的模型'}
+                              {!query ? (
+                                <button
+                                  type="button"
+                                  id="connect-first-provider"
+                                  onClick={() => {
+                                    setModelOpen(false);
+                                    openSettings('providers');
+                                  }}
+                                >
+                                  连接供应商 <AppIcon icon={ArrowUpRight} />
+                                </button>
+                              ) : null}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          id="manage-providers"
+                          className="model-manage"
+                          type="button"
+                          onClick={() => {
+                            setModelOpen(false);
+                            openSettings('providers');
+                          }}
+                        >
+                          模型设置 <AppIcon icon={ArrowUpRight} />
+                        </button>
+                      </PopoverContent>
+                    </Popover>
+                  </div>
+
+                  <div className="thinking-picker" id="thinking-picker">
+                    <span id="thinking-field-label" className="sr-only">思考等级</span>
+                    <Popover open={thinkingOpen} onOpenChange={next => { setThinkingOpen(next); if (next) setModelOpen(false); }}>
+                      <PopoverTrigger asChild>
+                        <Button
+                          id="thinking-trigger"
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="thinking-trigger command-dock__picker-btn"
+                          aria-haspopup="dialog"
+                          aria-expanded={thinkingOpen}
+                          aria-controls="thinking-popover"
+                          aria-labelledby="thinking-field-label thinking-trigger-value"
+                          aria-busy={agentLoading}
+                          disabled={createBlocked || creating || !selectedModel || levels.length <= 1}
+                          onKeyDown={event => {
+                            if (event.nativeEvent.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+                            event.preventDefault();
+                            setThinkingOpen(true);
+                            requestAnimationFrame(() => document.querySelector<HTMLElement>('#thinking-list .selected')?.focus());
+                          }}
+                          aria-describedby={createBlockedMessage ? 'new-task-busy' : undefined}
+                        >
+                          <span className="thinking-trigger__label">
+                            <span className="thinking-trigger__prefix" aria-hidden="true">思考</span>
+                            <span id="thinking-trigger-value">{thinkingLabels[effectiveLevel] ?? effectiveLevel}</span>
+                          </span>
+                          <AppIcon icon={ChevronDown} className="model-caret" />
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        id="thinking-popover"
+                        className="thinking-popover"
+                        hidden={!thinkingOpen}
+                        onOpenAutoFocus={event => {
+                          event.preventDefault();
+                          document.querySelector<HTMLElement>('#thinking-list .selected')?.focus();
+                        }}
+                        onKeyDown={event => handleMenuKey('thinking', event)}
+                        side="top"
+                        sideOffset={8}
+                        align="start"
+                        collisionPadding={8}
+                      >
+                        <div className="thinking-heading">思考等级</div>
+                        <div id="thinking-list" className="thinking-list" role="listbox" aria-label="思考等级">
+                          {levels.map(level => (
+                            <button
+                              id={`thinking-option-${level}`}
+                              className={`thinking-option${level === effectiveLevel ? ' selected' : ''}`}
+                              key={level}
+                              type="button"
+                              role="option"
+                              aria-selected={level === effectiveLevel}
+                              data-thinking-level={level}
+                              onClick={() => {
+                                setSelection(current => current ? { ...current, thinkingLevel: level as PiModelSelection['thinkingLevel'] } : current);
+                                setThinkingOpen(false);
+                              }}
+                            >
+                              <span>{thinkingLabels[level] ?? level}</span>
+                              <span>{level === effectiveLevel ? <AppIcon icon={Check} /> : null}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+                  </div>
+                </div>
+
+                <div className="command-dock__submit-group">
+                  {task ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="command-dock__ghost-btn"
+                      data-close="command-dock-create"
+                      aria-label="取消新建任务"
+                      disabled={creating}
+                      onClick={() => setComposeNewTask(false)}
+                    >
+                      取消
+                    </Button>
+                  ) : null}
+                  {noConfiguredModel ? (
+                    <Button
+                      id="dock-connect-model"
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="command-dock__connect-btn"
+                      onClick={() => openSettings('providers')}
+                    >
+                      连接模型
+                      <AppIcon icon={ArrowUpRight} />
+                    </Button>
+                  ) : null}
+                  <Button
+                    id="send"
+                    type="submit"
+                    size="sm"
+                    className="command-dock__send command-dock__send--circle"
+                    aria-label={createSubmitLabel}
+                    title={createSubmitLabel}
+                    aria-busy={creating}
+                    aria-describedby={createDescribedBy}
+                    disabled={creating || createBlocked || !!createUncertain || !!workspace?.busy || noConfiguredModel || !createDraft.trim()}
                   >
-                    <ArrowUp size={12} aria-hidden="true" />
-                    <span>先完成上方待办</span>
-                  </button>
-                ) : null}
-              <div className="command-dock__submit-group">
-                <Button
-                  id="send"
-                  type="submit"
-                  size="sm"
-                  aria-busy={sending || pausing}
-                  aria-describedby={hasPending && !showTxBanner ? 'dock-blocking-reason' : undefined}
-                  disabled={taskSubmitDisabled}
-                >
-                  {submitLabel}
-                  <ArrowUpRight className="icon" aria-hidden="true" />
-                </Button>
+                    <span className="sr-only">{createSubmitLabel}</span>
+                    <AppIcon icon={ArrowUp} />
+                  </Button>
                 </div>
               </div>
             </div>
-          </form>
-        )}
-      </div>
+          </div>
+        </form>
+      ) : (
+        <form
+          id="chat-form"
+          className="command-dock__form"
+          aria-label="任务命令框"
+          onSubmit={event => {
+            event.preventDefault();
+            void submitTaskCommand();
+          }}
+        >
+          {hasTaskNotices ? (
+            <div className="command-dock__floating-notices">
+              {hasTaskTxBanner && transaction ? (
+                <div className="command-dock__tx-banner" role="status" aria-live="polite">
+                  <span>{transaction.error || '发送结果未确认，请先核对任务记录'}</span>
+                  <div className="command-dock__tx-actions">
+                    <button
+                      id="dock-check-send"
+                      type="button"
+                      className="command-dock__tx-btn"
+                      disabled={checking || pausing}
+                      onClick={() => void checkUncertainTransaction()}
+                    >
+                      {checking ? '核对中…' : '核对发送结果'}
+                    </button>
+                    {transaction.kind === 'intervention' && transaction.phase === 'not-applied' ? (
+                      <button
+                        id="dock-retry-intervene"
+                        type="button"
+                        className="command-dock__tx-btn command-dock__tx-btn--primary"
+                        disabled={!taskSummary?.paused || sending || pausing || !!taskSummary?.archivedAt || isBrowserOutcomeBlocked(taskSummary)}
+                        onClick={() => void retryNotAppliedIntervention()}
+                      >
+                        使用原标识重试
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {hasTaskAlert ? (
+                <div className="command-dock__alerts">
+                  {dockError ? (
+                    <p id="dock-error" className="command-dock__error" role="alert">{dockError}</p>
+                  ) : (
+                    <p id="dock-status" className="command-dock__status" role="status">{taskStatusMessage}</p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="command-dock__bar">
+            <div className="command-dock__main-row">
+              {targetChip ? (
+                <div className="command-dock__context-row">
+                  {targetChip}
+                </div>
+              ) : null}
+
+              <div className="command-dock__input-wrap">
+                <textarea
+                  ref={textareaRef}
+                  id="message"
+                  rows={1}
+                  maxLength={dockAction.kind === 'intervention' ? 4000 : 20000}
+                  className="command-dock__textarea"
+                  placeholder={taskPlaceholder}
+                  aria-label="当前任务消息"
+                  readOnly={textareaLocked}
+                  value={taskDraft}
+                  onChange={event => {
+                    if (textareaLocked || !composerDraftKey) return;
+                    if (transaction?.phase === 'not-applied') {
+                      if (!clearSend(transaction.draftKey, transaction.requestId)) {
+                        setDockError('无法清除旧发送事务，请保持当前窗口并稍后再试。');
+                        return;
+                      }
+                      if (transaction.draftKey !== composerDraftKey) {
+                        clearDraft(transaction.draftKey);
+                      }
+                    }
+                    setDraft(composerDraftKey, event.target.value);
+                    if (interveneTxKey && interveneTxKey !== composerDraftKey && drafts[interveneTxKey] !== undefined) {
+                      clearDraft(interveneTxKey);
+                    }
+                    if (dockError) setDockError('');
+                  }}
+                  onKeyDown={event => {
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    if (shouldSend(event)) {
+                      event.preventDefault();
+                      void submitTaskCommand();
+                    }
+                  }}
+                />
+              </div>
+
+              <div className="command-dock__toolbar">
+                <div className="command-dock__toolbar-meta">
+                  {showModeHint ? (
+                    <span className="command-dock__mode-hint">
+                      {dockAction.mode === 'steer' ? '运行中' : '已暂停'}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="command-dock__submit-group">
+                  {showModeHint ? (
+                    <Button
+                      id="send"
+                      type="submit"
+                      size="sm"
+                      className="command-dock__send command-dock__send--pill"
+                      aria-busy={sending || pausing}
+                      disabled={taskSubmitDisabled}
+                    >
+                      {submitLabel}
+                      <AppIcon icon={ArrowUp} />
+                    </Button>
+                  ) : (
+                    <Button
+                      id="send"
+                      type="submit"
+                      size="sm"
+                      className="command-dock__send command-dock__send--circle"
+                      aria-label={submitLabel}
+                      title={hasPending ? '请先完成上方待办' : submitLabel}
+                      aria-busy={sending || pausing}
+                      disabled={taskSubmitDisabled}
+                    >
+                      <span className="sr-only">{submitLabel}</span>
+                      <AppIcon icon={ArrowUp} />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </form>
+      )}
     </section>
   );
 }

@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp, Pause, Square, X } from 'lucide-react';
+import { AppIcon, ChevronDown, ChevronUp, Pause, Stop, X } from '../../components/ui/icon.tsx';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { TaskSummary } from '../../../workspace-contract.ts';
 import { api } from '../../lib/api.ts';
@@ -132,7 +132,7 @@ export function TaskStatusIsland({
               disabled={action !== null || commandBusy}
               onClick={() => void runAction('pause')}
             >
-              <Pause size={12} aria-hidden="true" />
+              <AppIcon icon={Pause} />
               <span>{action === 'pause' ? '暂停中' : '暂停'}</span>
             </button>
             <button
@@ -142,7 +142,7 @@ export function TaskStatusIsland({
               disabled={action !== null || commandBusy}
               onClick={() => void runAction('stop')}
             >
-              <Square size={11} aria-hidden="true" />
+              <AppIcon icon={Stop} />
               <span>{action === 'stop' ? '停止中' : '停止'}</span>
             </button>
           </>
@@ -172,7 +172,7 @@ export function TaskStatusIsland({
           onClick={onToggleRecords}
         >
           <span>轨迹</span>
-          {recordsOpen ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+          {recordsOpen ? <AppIcon icon={ChevronUp} /> : <AppIcon icon={ChevronDown} />}
         </button>
         {showPendingClose ? (
           <button
@@ -182,7 +182,7 @@ export function TaskStatusIsland({
             title="暂时收起待办"
             onClick={onHidePending}
           >
-            <X size={13} aria-hidden="true" />
+            <AppIcon icon={X} />
           </button>
         ) : showResultClose ? (
           <button
@@ -192,7 +192,7 @@ export function TaskStatusIsland({
             title="收起结果卡"
             onClick={onDismissResult}
           >
-            <X size={13} aria-hidden="true" />
+            <AppIcon icon={X} />
           </button>
         ) : null}
       </div>

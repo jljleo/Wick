@@ -1,7 +1,7 @@
 import * as SelectPrimitive from '@radix-ui/react-select';
-import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import type * as React from 'react';
 import { cn } from '../../lib/cn.ts';
+import { AppIcon, Check, ChevronDown, ChevronUp } from './icon.tsx';
 
 const Select = SelectPrimitive.Root;
 const SelectGroup = SelectPrimitive.Group;
@@ -11,7 +11,7 @@ function SelectTrigger({ className, children, ...props }: React.ComponentProps<t
   return (
     <SelectPrimitive.Trigger data-slot="select-trigger" className={cn('app-select-trigger', className)} {...props}>
       {children}
-      <SelectPrimitive.Icon asChild><ChevronDown aria-hidden="true" /></SelectPrimitive.Icon>
+      <SelectPrimitive.Icon asChild><AppIcon icon={ChevronDown} /></SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );
 }
@@ -33,9 +33,9 @@ function SelectContent({ className, children, position = 'popper', onEscapeKeyDo
           onEscapeKeyDown?.(event);
         }}
       >
-        <SelectPrimitive.ScrollUpButton className="app-select-scroll"><ChevronUp aria-hidden="true" /></SelectPrimitive.ScrollUpButton>
+        <SelectPrimitive.ScrollUpButton className="app-select-scroll"><AppIcon icon={ChevronUp} /></SelectPrimitive.ScrollUpButton>
         <SelectPrimitive.Viewport className="app-select-viewport" nonce={window.goallead.cspNonce}>{children}</SelectPrimitive.Viewport>
-        <SelectPrimitive.ScrollDownButton className="app-select-scroll"><ChevronDown aria-hidden="true" /></SelectPrimitive.ScrollDownButton>
+        <SelectPrimitive.ScrollDownButton className="app-select-scroll"><AppIcon icon={ChevronDown} /></SelectPrimitive.ScrollDownButton>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   );
@@ -49,7 +49,7 @@ function SelectItem({ className, children, ...props }: React.ComponentProps<type
   return (
     <SelectPrimitive.Item data-slot="select-item" className={cn('app-select-item', className)} {...props}>
       <span className="app-select-item-text"><SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText></span>
-      <SelectPrimitive.ItemIndicator className="app-select-item-check"><Check aria-hidden="true" /></SelectPrimitive.ItemIndicator>
+      <SelectPrimitive.ItemIndicator className="app-select-item-check"><AppIcon icon={Check} /></SelectPrimitive.ItemIndicator>
     </SelectPrimitive.Item>
   );
 }

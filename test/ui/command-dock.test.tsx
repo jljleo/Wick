@@ -142,7 +142,9 @@ describe('CommandDock unified bottom command bar', () => {
     expect(dock?.closest('.live-viewport')).not.toBeNull();
     const mainRow = dock?.querySelector<HTMLElement>('.command-dock__main-row');
     expect(mainRow).not.toBeNull();
-    expect(mainRow?.querySelector('#message')).not.toBeNull();
+    const messageEl = mainRow?.querySelector<HTMLTextAreaElement>('#message');
+    expect(messageEl).not.toBeNull();
+    expect(messageEl).not.toHaveAttribute('data-slot', 'textarea');
     expect(mainRow?.querySelector('.command-dock__toolbar')).not.toBeNull();
     expect(document.querySelectorAll('.visual-workspace__header')).toHaveLength(1);
     expect(document.querySelector('.live-viewport__bar')).toBeNull();
@@ -217,6 +219,9 @@ describe('CommandDock unified bottom command bar', () => {
 
     await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
     expect(screen.getByText(/目标 · 目标商品页/)).toBeInTheDocument();
+    const chipRow = document.querySelector('.command-dock__main-row .command-dock__context-row');
+    expect(chipRow).not.toBeNull();
+    expect(chipRow?.querySelector('.command-dock__chip-meta')).toHaveTextContent('Chrome · shop.example.com');
 
     const message = screen.getByRole('textbox', { name: '新任务内容' });
     await user.type(message, '带目标新建');
@@ -260,6 +265,8 @@ describe('CommandDock unified bottom command bar', () => {
       expect(box).not.toHaveAttribute('hidden');
       return box;
     });
+    expect(uncertain.closest('.command-dock__floating-notices')).not.toBeNull();
+    expect(uncertain.closest('.command-dock__bar')).toBeNull();
     expect(uncertain).toHaveTextContent('上次创建“可能已创建”的结果未确认');
     expect(localStorage.getItem('codelead-create-uncertain-v1')).toBe('可能已创建');
     expect(document.querySelector<HTMLButtonElement>('#send')).toBeDisabled();
@@ -323,6 +330,9 @@ describe('CommandDock unified bottom command bar', () => {
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);
 
     const checkBtn = await screen.findByRole('button', { name: '核对发送结果' });
+    const txBanner = checkBtn.closest('.command-dock__tx-banner');
+    expect(txBanner?.closest('.command-dock__floating-notices')).not.toBeNull();
+    expect(txBanner?.closest('.command-dock__bar')).toBeNull();
     expect(mockApi.sendTaskMessage).toHaveBeenCalledOnce();
     expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveAttribute('readonly');
     expect(localStorage.getItem(SEND_TRANSACTIONS_KEY)).toContain('保留草稿 A');
@@ -854,7 +864,7 @@ describe('CommandDock unified bottom command bar', () => {
     expect(useShell.getState().settingsPage).toBe('providers');
   });
 
-  it('shows a clickable pending blocker hint next to disabled send when HITL pending is open', async () => {
+  it('keeps send disabled and draft editable without duplicating pending blocker inside CommandDock', async () => {
     const user = userEvent.setup();
     useShell.setState({ taskSpaceId: waitingTask.id });
     mockApi.getTask.mockResolvedValue({
@@ -867,15 +877,17 @@ describe('CommandDock unified bottom command bar', () => {
     renderApp();
     await screen.findByRole('heading', { name: waitingTask.title, level: 1 });
 
-    const hintButton = document.querySelector<HTMLButtonElement>('#dock-blocking-reason')!;
-    expect(hintButton).toHaveTextContent('先完成上方待办');
+    expect(document.querySelector('#dock-blocking-reason')).toBeNull();
+    expect(document.querySelector('.command-dock__pending-link')).toBeNull();
     expect(document.querySelector<HTMLButtonElement>('#send')).toBeDisabled();
 
     const textarea = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(textarea, '待办期间暂存草稿');
     expect(textarea).toHaveValue('待办期间暂存草稿');
 
-    await user.click(hintButton);
+    await user.click(document.querySelector<HTMLButtonElement>('#task-pending [aria-label="暂时收起待办"], #task-pending button[title="稍后处理"], .dynamic-island button[aria-label="暂时收起待办"]')!);
+    const islandPendingBtn = await screen.findByRole('button', { name: /待处理/ });
+    await user.click(islandPendingBtn);
     await waitFor(() => expect(document.querySelector('#task-pending textarea')).toHaveFocus());
   });
 

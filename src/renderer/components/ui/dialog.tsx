@@ -1,8 +1,8 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { X } from 'lucide-react';
 import { useRef } from 'react';
 import type * as React from 'react';
 import { cn } from '../../lib/cn.ts';
+import { AppIcon, X } from './icon.tsx';
 
 const Dialog = DialogPrimitive.Root;
 const DialogTrigger = DialogPrimitive.Trigger;
@@ -45,7 +45,7 @@ function DialogContent({ className, children, closeLabel = '关闭', showCloseBu
         {children}
         {showCloseButton ? <DialogPrimitive.Close asChild>
           <button type="button" className="app-dialog__close" aria-label={closeLabel} data-close={closeData}>
-            <X aria-hidden="true" />
+            <AppIcon icon={X} />
           </button>
         </DialogPrimitive.Close> : null}
       </DialogPrimitive.Content>

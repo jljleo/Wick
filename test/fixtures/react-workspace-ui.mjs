@@ -686,7 +686,25 @@ document.head.append(cspProbeStyle);`);
           element.dispatchEvent(new Event('input',{bubbles:true}));
         })()`);
       };
-      const iconSize = selector => run(`(()=>{const box=document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();return box?[box.width,box.height]:null;})()`);
+      const assertUiIcon = async selector => {
+        const info = await run(`(()=>{
+          const svg=document.querySelector(${JSON.stringify(selector)});
+          if(!svg)return null;
+          const frame=svg.closest('.ui-icon');
+          const svgBox=svg.getBoundingClientRect();
+          const frameBox=frame?frame.getBoundingClientRect():null;
+          return {
+            svg:[Math.round(svgBox.width),Math.round(svgBox.height)],
+            frame:frameBox?[Math.round(frameBox.width),Math.round(frameBox.height)]:null,
+            frameBg:frame?getComputedStyle(frame).backgroundColor:null,
+          };
+        })()`);
+        assert.deepEqual(info, {
+          svg: [18, 18],
+          frame: [24, 24],
+          frameBg: 'rgba(0, 0, 0, 0)',
+        }, `${selector}: ${JSON.stringify(info)}`);
+      };
       const chooseRadix = async (selector, text) => {
         await pointerClick(selector);
         await wait(`!![...document.querySelectorAll('[role=option]')].find(element=>element.textContent.includes(${JSON.stringify(text)}))`);
@@ -782,16 +800,33 @@ document.head.append(cspProbeStyle);`);
             dialogs:[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].map(dialog=>{
               const rect=dialog.getBoundingClientRect();return {left:rect.left,right:rect.right};
             })};
+          const rail=document.querySelector('.browser-rail');
+          const footer=rail?.querySelector('.browser-rail__footer');
+          const settingsBtn=document.querySelector('#open-settings');
+          const connectLabel=footer?.querySelector('.browser-rail__foot-connect > span:not(.ui-icon):not(.browser-rail__foot-status)');
+          const railVisible=rail&&getComputedStyle(rail).display!=='none';
+          result.railFooter=railVisible&&footer?{
+            railRight:rail.getBoundingClientRect().right,
+            footerScroll:footer.scrollWidth,
+            footerClient:footer.clientWidth,
+            settingsRight:settingsBtn?settingsBtn.getBoundingClientRect().right:0,
+            connectLabelScroll:connectLabel?connectLabel.scrollWidth:0,
+            connectLabelClient:connectLabel?connectLabel.clientWidth:0,
+          }:null;
           if(result.x>result.w+1)result.offenders=[...document.querySelectorAll('body *')].map(element=>{
             const rect=element.getBoundingClientRect();
             return {tag:element.tagName,id:element.id,cls:String(element.className).slice(0,80),left:rect.left,right:rect.right};
           }).filter(item=>item.right>result.w+1).slice(0,12);
+          if(live&&liveRect&&live.scrollWidth>live.clientWidth+1)result.liveOffenders=[...live.querySelectorAll('*')].map(element=>{
+            const rect=element.getBoundingClientRect();
+            return {tag:element.tagName,id:element.id,cls:String(element.className).slice(0,80),left:rect.left,right:rect.right,sw:element.scrollWidth,cw:element.clientWidth};
+          }).filter(item=>item.right>liveRect.right-1||item.sw>item.cw+1).slice(0,12);
           return result;
         })()`);
         assert.ok(geometry.x <= geometry.w + 1, `${name} 横向溢出 ${JSON.stringify(geometry)}`);
         if (geometry.live) {
           assert.equal(geometry.live.scrollLeft, 0, `${name} live-viewport 发生横向滚动 ${JSON.stringify(geometry.live)}`);
-          assert.ok(geometry.live.scrollWidth <= geometry.live.clientWidth + 1, `${name} live-viewport 内容横向溢出 ${JSON.stringify(geometry.live)}`);
+          assert.ok(geometry.live.scrollWidth <= geometry.live.clientWidth + 1, `${name} live-viewport 内容横向溢出 ${JSON.stringify({ live: geometry.live, offenders: geometry.liveOffenders })}`);
           if (geometry.actions) {
             assert.ok(geometry.actions.scrollWidth <= geometry.actions.clientWidth + 1, `${name} 顶栏操作区溢出 ${JSON.stringify(geometry.actions)}`);
             for (const child of geometry.actions.children) {
@@ -808,6 +843,11 @@ document.head.append(cspProbeStyle);`);
               assert.ok(actionsLeft >= geometry.island.right - 1, `${name} 顶栏右侧与胶囊重叠 ${JSON.stringify(geometry)}`);
             }
           }
+        }
+        if (geometry.railFooter) {
+          assert.ok(geometry.railFooter.footerScroll <= geometry.railFooter.footerClient + 1, `${name} 侧栏底栏溢出 ${JSON.stringify(geometry.railFooter)}`);
+          assert.ok(geometry.railFooter.settingsRight <= geometry.railFooter.railRight + 1, `${name} 设置按钮越出侧栏 ${JSON.stringify(geometry.railFooter)}`);
+          assert.ok(geometry.railFooter.connectLabelScroll <= geometry.railFooter.connectLabelClient + 1, `${name} 连接浏览器标签被截断 ${JSON.stringify(geometry.railFooter)}`);
         }
         for (const dialog of geometry.dialogs) {
           assert.ok(dialog.left >= 0 && dialog.right <= geometry.w + 1, `${name} 弹窗溢出`);
@@ -859,6 +899,9 @@ document.head.append(cspProbeStyle);`);
       await wait("!!document.querySelector('.page-loading')");
       await scenario('loading', async () => {
         assert.match(await run("document.querySelector('.page-loading').textContent"), /正在读取工作区/);
+        assert.equal(await run("getComputedStyle(document.documentElement).fontSize"), '16px');
+        const toggleMessages = await run("(() => { const el = document.querySelector('#toggle-messages'); return el ? { disabled: el.disabled, opacity: getComputedStyle(el).opacity, color: getComputedStyle(el).color } : null; })()");
+        assert.deepEqual(toggleMessages, { disabled: true, opacity: '1', color: 'rgb(106, 106, 106)' });
         await openHistory();
         assert.match(await run("document.querySelector('#task-history-popover').textContent"), /正在读取任务/);
         assert.doesNotMatch(await run("document.querySelector('#task-history-popover').textContent"), /暂无任务/);
@@ -928,6 +971,16 @@ document.head.append(cspProbeStyle);`);
       });
 
       await scenario('navigation', async () => {
+        const fontCheck = await run(`(async ()=>{
+          await document.fonts.ready;
+          return {
+            loaded: document.fonts.check('14px "Geist"'),
+            family: getComputedStyle(document.body).fontFamily,
+          };
+        })()`);
+        assert.equal(fontCheck.loaded, true, JSON.stringify(fontCheck));
+        assert.match(fontCheck.family, /Geist/, JSON.stringify(fontCheck));
+        assert.match(fontCheck.family, /PingFang SC/, JSON.stringify(fontCheck));
         if (width <= 830) {
           assert.equal(await run("getComputedStyle(document.querySelector('.browser-rail')).display"), 'none');
           await run(`(()=>{
@@ -987,8 +1040,41 @@ document.head.append(cspProbeStyle);`);
             const viewport=document.querySelector('.live-viewport').getBoundingClientRect();
             return {rail:rail.width,viewport:[viewport.left,viewport.right]};
           })()`);
-          assert.ok(Math.abs(layout.rail - 224) <= 1, JSON.stringify(layout));
+          assert.ok(Math.abs(layout.rail - 236) <= 1, JSON.stringify(layout));
           assert.ok(layout.rail <= layout.viewport[0] + 1, JSON.stringify(layout));
+
+          await run('document.activeElement?.blur?.()');
+          await keyboard.sendCommand('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: Math.round(width * 0.6),
+            y: Math.round(height * 0.5),
+            button: 'none',
+          });
+          await wait("getComputedStyle(document.querySelector('.browser-rail__group-add')).opacity==='0'");
+          const hoverBefore = await run(`(()=>{
+            const btn=document.querySelector('.browser-rail__group-add');
+            const box=btn.getBoundingClientRect();
+            return {opacity:getComputedStyle(btn).opacity,left:Math.round(box.left),top:Math.round(box.top),width:Math.round(box.width),height:Math.round(box.height)};
+          })()`);
+          const groupHeaderPoint = await pointerPoint("document.querySelector('.browser-rail__group-header')");
+          await keyboard.sendCommand('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: groupHeaderPoint.x,
+            y: groupHeaderPoint.y,
+            button: 'none',
+          });
+          await wait("getComputedStyle(document.querySelector('.browser-rail__group-add')).opacity==='1'");
+          const hoverAfter = await run(`(()=>{
+            const btn=document.querySelector('.browser-rail__group-add');
+            const box=btn.getBoundingClientRect();
+            return {opacity:getComputedStyle(btn).opacity,left:Math.round(box.left),top:Math.round(box.top),width:Math.round(box.width),height:Math.round(box.height)};
+          })()`);
+          assert.equal(hoverBefore.opacity, '0', JSON.stringify(hoverBefore));
+          assert.equal(hoverAfter.opacity, '1', JSON.stringify(hoverAfter));
+          assert.deepEqual(
+            { left: hoverAfter.left, top: hoverAfter.top, width: hoverAfter.width, height: hoverAfter.height },
+            { left: hoverBefore.left, top: hoverBefore.top, width: hoverBefore.width, height: hoverBefore.height },
+          );
 
           await pointerClick('.browser-rail__collapse-btn');
           await wait("document.querySelector('.browser-rail')?.dataset.collapsed==='true' && !!document.querySelector('#toggle-task-nav')");
@@ -1222,13 +1308,15 @@ document.head.append(cspProbeStyle);`);
       await scenario('new-task-authorization', async () => {
         const before = await run("fixture.calls.filter(call=>call.method==='create').length");
         await openCreateMode();
-        assert.deepEqual(await iconSize('#send svg'), [14, 14]);
+        assert.equal(await run("getComputedStyle(document.querySelector('#model-trigger')).borderTopWidth"), '0px');
+        assert.equal(await run("getComputedStyle(document.querySelector('#thinking-trigger')).borderTopWidth"), '0px');
+        await assertUiIcon('#send svg');
         await fill('#message', '取消授权的任务草稿');
         await pointerClick('#model-trigger');
         await wait("!!document.querySelector('#model-list [data-model=\"two\"]')");
-        assert.deepEqual(await iconSize('.model-search > svg'), [14, 14]);
-        assert.deepEqual(await iconSize('.model-check svg'), [14, 14]);
-        assert.deepEqual(await iconSize('#manage-providers svg'), [12, 12]);
+        await assertUiIcon('.model-search svg');
+        await assertUiIcon('.model-check svg');
+        await assertUiIcon('#manage-providers svg');
         await capture('new-task-model-open');
         await run(`(()=>{
           const event=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true});
@@ -1247,7 +1335,7 @@ document.head.append(cspProbeStyle);`);
         await wait("(!document.querySelector('#model-popover') || document.querySelector('#model-popover')?.hidden===true) && document.activeElement?.id==='model-trigger'");
         await pointerClick('#thinking-trigger');
         await wait("!!document.querySelector('#thinking-list [data-thinking-level=\"high\"]')");
-        assert.deepEqual(await iconSize('#thinking-list .selected svg'), [14, 14]);
+        await assertUiIcon('#thinking-list .selected svg');
         await pointerClick('#thinking-list [data-thinking-level="high"]');
         await wait("document.querySelector('#thinking-trigger-value').textContent==='高'");
         await run("document.querySelector('#message').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',metaKey:true,isComposing:true,bubbles:true,cancelable:true}))");
@@ -1701,8 +1789,8 @@ document.head.append(cspProbeStyle);`);
         assert.equal(emptyButton.border, '0px');
         assert.equal(emptyButton.sendDisabled, true);
         assert.equal(emptyButton.sendOpacity, '1');
-        assert.equal(emptyButton.sendBackground, 'rgb(236, 235, 245)');
-        assert.equal(emptyButton.sendColor, 'rgb(100, 98, 124)');
+        assert.equal(emptyButton.sendBackground, 'rgb(237, 237, 237)');
+        assert.equal(emptyButton.sendColor, 'rgb(106, 106, 106)');
         await press('Tab');
         await run("document.querySelector('.visual-workspace__empty-card button').focus()");
         const focus = await run(`(()=>{
@@ -1846,17 +1934,19 @@ document.head.append(cspProbeStyle);`);
             toolbar:background('.provider-directory-toolbar'),
             heading:background('.provider-group-heading'),
             help:background('#provider-refresh-help'),
-            refreshIcon:(()=>{const box=document.querySelector('#provider-refresh svg').getBoundingClientRect();return [box.width,box.height];})(),
-            helpIcon:(()=>{const box=document.querySelector('#provider-refresh-help svg').getBoundingClientRect();return [box.width,box.height];})(),
+            refreshIcon:(()=>{const box=document.querySelector('#provider-refresh svg').getBoundingClientRect();return [Math.round(box.width),Math.round(box.height)];})(),
+            helpIcon:(()=>{const box=document.querySelector('#provider-refresh-help svg').getBoundingClientRect();return [Math.round(box.width),Math.round(box.height)];})(),
           };
         })()`);
         assert.deepEqual(providerChrome, {
           toolbar: 'rgb(255, 255, 255)',
           heading: 'rgb(255, 255, 255)',
           help: 'rgba(0, 0, 0, 0)',
-          refreshIcon: [14, 14],
-          helpIcon: [14, 14],
+          refreshIcon: [18, 18],
+          helpIcon: [18, 18],
         });
+        await assertUiIcon('#provider-refresh svg');
+        await assertUiIcon('#provider-refresh-help svg');
         const helpPoint = await pointerPoint("document.querySelector('#provider-refresh-help')");
         await keyboard.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: helpPoint.x, y: helpPoint.y, button: 'none' });
         await wait("getComputedStyle(document.querySelector('#provider-refresh-help')).backgroundColor==='rgba(0, 0, 0, 0)'");
@@ -1882,13 +1972,13 @@ document.head.append(cspProbeStyle);`);
         await wait("document.querySelector('#provider-refresh')?.disabled===false");
         await pointerClick('[data-provider-id="other"][data-provider-action="connect"]');
         await wait("!!document.querySelector('#provider-back')");
-        assert.deepEqual(await iconSize('.provider-method-icon svg'), [16, 16]);
+        await assertUiIcon('.provider-method-icon svg');
         await capture('settings-provider-detail');
         await pointerClick('#provider-back');
         await wait("!!document.querySelector('#provider-refresh')");
         await pointerClick('[data-settings-page="general"]');
         await wait("!!document.querySelector('#agent-model-select-value')");
-        assert.deepEqual(await iconSize('#settings-reset svg'), [14, 14]);
+        await assertUiIcon('#settings-reset svg');
       }, async () => {
         await click('#close-settings');
         await wait("!document.querySelector('#settings-dialog')");

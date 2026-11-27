@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, PanelLeft } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { UsageFilter, UsageSummary, WorkspaceSnapshot } from '../../workspace-contract.ts';
 import { Button } from '../components/ui/button.tsx';
+import { AppIcon, ArrowLeft, SidebarLeft } from '../components/ui/icon.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select.tsx';
 import { EmptyNote } from '../components/ui.tsx';
 import { TaskHistory } from '../features/live/TaskHistory.tsx';
@@ -55,7 +55,7 @@ function Totals({ totals }: { totals: { input: number; output: number; cacheRead
 }
 
 function UsageGroup({ title, rows, fallback }: { title: string; rows: React.ReactNode; fallback: string }) {
-  return <section className="usage-detail"><div className="usage-detail-heading"><h2>{title}</h2><span>Tokens</span></div>{rows || <EmptyNote>{fallback}</EmptyNote>}</section>;
+  return <section className="usage-detail"><div className="usage-detail-heading"><h2>{title}</h2></div>{rows || <EmptyNote>{fallback}</EmptyNote>}</section>;
 }
 
 export function UsagePage({ workspace, loading = false }: { workspace?: WorkspaceSnapshot; loading?: boolean }) {
@@ -130,12 +130,12 @@ export function UsagePage({ workspace, loading = false }: { workspace?: Workspac
                 else setRailCollapsed(false);
               }}
             >
-              <PanelLeft size={14} aria-hidden="true" />
+              <AppIcon icon={SidebarLeft} />
               <span>浏览器</span>
             </Button>
           ) : null}
           <Button type="button" variant="outline" size="sm" onClick={() => setPage('taskspace')}>
-            <ArrowLeft size={14} aria-hidden="true" />
+            <AppIcon icon={ArrowLeft} />
             <span>返回工作台</span>
           </Button>
           <h1>用量</h1>

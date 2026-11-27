@@ -1,20 +1,21 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  ChartNoAxesColumnIncreasing,
-  ChevronDown,
-  ChevronRight,
-  Globe2,
-  Layers3,
-  PanelLeftClose,
-  PlugZap,
-  Plus,
-  RefreshCw,
-  Settings2,
-  X,
-} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot, PendingBrowserPairing } from '../../../browser-bridge-contract.ts';
 import { Button } from '../../components/ui/button.tsx';
+import {
+  AppIcon,
+  ChartBar,
+  ChevronDown,
+  ChevronRight,
+  Globe,
+  Layers,
+  Plug,
+  Plus,
+  Refresh,
+  Settings,
+  SidebarLeft,
+  X,
+} from '../../components/ui/icon.tsx';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../components/ui/dialog.tsx';
 import { EMPTY_BROWSER_TREE, useBrowserTree } from '../../hooks/use-browser-tree.ts';
 import { useMediaQuery } from '../../hooks/use-media-query.ts';
@@ -162,18 +163,15 @@ function PairingGuideDetails({
       <ol className="browser-rail__install-steps">
         <li>
           <strong>1. 在访达中打开扩展目录</strong>
-          <p>直接定位 CodeLead 自带的 Chromium 扩展，无需复制安装路径。</p>
           <Button id="reveal-browser-extension" type="button" variant="outline" size="sm" disabled={revealing} onClick={onReveal}>
             {revealing ? '正在打开…' : '在访达中打开扩展目录'}
           </Button>
         </li>
         <li>
           <strong>2. 在 Chrome / Edge 打开 chrome://extensions，开启开发者模式</strong>
-          <p>使用浏览器扩展管理页面，无需重启日常浏览器。</p>
         </li>
         <li>
           <strong>3. 点击「加载未打包的扩展程序」，选择该文件夹</strong>
-          <p>安装后会自动请求连接；核对授权卡上的 4 位核对码并点击「允许」，无需输入或粘贴配对码。</p>
         </li>
       </ol>
       <section className="browser-rail__paired" aria-label="已授权浏览器">
@@ -188,7 +186,7 @@ function PairingGuideDetails({
                 </span>
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
                   aria-label={`取消授权 ${browser.browserName}`}
                   disabled={revokingBrowserId === browser.browserId}
@@ -496,9 +494,7 @@ export function BrowserTreeRail() {
             aria-label="CodeLead 当前任务空间"
             onClick={() => navigatePage('taskspace')}
           >
-            <span className="browser-rail__logo" aria-hidden="true">
-              <Layers3 size={15} />
-            </span>
+            <AppIcon icon={Layers} className="browser-rail__logo" />
             <span className="browser-rail__brand-text">CodeLead</span>
           </button>
           {narrow ? (
@@ -510,7 +506,7 @@ export function BrowserTreeRail() {
               aria-label="关闭侧边栏"
               onClick={closeDrawer}
             >
-              <X size={15} aria-hidden="true" />
+              <AppIcon icon={X} />
             </Button>
           ) : (
             <Button
@@ -522,7 +518,7 @@ export function BrowserTreeRail() {
               title="收起侧边栏"
               onClick={() => setRailCollapsed(true)}
             >
-              <PanelLeftClose size={15} aria-hidden="true" />
+              <AppIcon icon={SidebarLeft} />
             </Button>
           )}
         </div>
@@ -539,21 +535,21 @@ export function BrowserTreeRail() {
           {browserTreeQuery.isPending ? (
             <section className="browser-rail__pairing-inline" aria-label="浏览器标签页读取中" aria-busy="true">
               <div className="browser-rail__pairing-title" role="status">
-                <Globe2 size={15} aria-hidden="true" />
+                <AppIcon icon={Globe} />
                 <strong>正在读取浏览器标签页…</strong>
               </div>
             </section>
           ) : activelyRestoring ? (
             <section className="browser-rail__pairing-inline" aria-label="授权浏览器连接恢复中" aria-busy="true">
               <div className="browser-rail__pairing-title" role="status">
-                <Globe2 size={15} aria-hidden="true" />
+                <AppIcon icon={Globe} />
                 <strong>正在恢复已授权浏览器连接…</strong>
               </div>
             </section>
           ) : restoringConnection ? (
             <section className="browser-rail__pairing-inline" aria-label="等待已授权浏览器上线">
               <div className="browser-rail__pairing-title">
-                <Globe2 size={15} aria-hidden="true" />
+                <AppIcon icon={Globe} />
                 <strong>等待已授权浏览器上线</strong>
               </div>
               <p className="browser-rail__pairing-status">
@@ -572,7 +568,7 @@ export function BrowserTreeRail() {
           ) : !tree.running || tree.browsers.length === 0 ? (
             <section className="browser-rail__pairing-inline" aria-label="浏览器连接引导">
               <div className="browser-rail__pairing-title">
-                <Globe2 size={15} aria-hidden="true" />
+                <AppIcon icon={Globe} />
                 <strong>{tree.running ? '等待连接浏览器' : '浏览器桥接未运行'}</strong>
               </div>
               <p className="browser-rail__pairing-status">
@@ -597,7 +593,7 @@ export function BrowserTreeRail() {
                   void bridgeInfoQuery.refetch();
                 }}
               >
-                <RefreshCw size={13} aria-hidden="true" />
+                <AppIcon icon={Refresh} />
                 <span>检查连接</span>
               </Button>
             </section>
@@ -609,6 +605,7 @@ export function BrowserTreeRail() {
                 <section
                   key={browser.browserId}
                   className="browser-rail__group"
+                  data-adding={addingHere ? 'true' : undefined}
                   aria-label={browser.browserName}
                 >
                   <div className="browser-rail__group-header">
@@ -622,8 +619,8 @@ export function BrowserTreeRail() {
                       }))}
                     >
                       {groupCollapsed
-                        ? <ChevronRight size={12} aria-hidden="true" />
-                        : <ChevronDown size={12} aria-hidden="true" />}
+                        ? <AppIcon icon={ChevronRight} />
+                        : <AppIcon icon={ChevronDown} />}
                       <span className="browser-rail__group-name">{browser.browserName}</span>
                       <span className="browser-rail__group-count">({browser.tabs.length})</span>
                     </button>
@@ -634,7 +631,7 @@ export function BrowserTreeRail() {
                       title={`在 ${browser.browserName} 新建标签页`}
                       onClick={() => startNewTab(browser.browserId)}
                     >
-                      <Plus size={13} aria-hidden="true" />
+                      <AppIcon icon={Plus} />
                     </button>
                   </div>
 
@@ -776,7 +773,7 @@ export function BrowserTreeRail() {
             title={tree.browsers.length > 0 ? `连接浏览器（已连接 ${tree.browsers.length} 个）` : '连接浏览器'}
             onClick={openPairingDialog}
           >
-            <PlugZap size={14} aria-hidden="true" />
+            <AppIcon icon={Plug} />
             <span>连接浏览器</span>
             {tree.browsers.length > 0 ? (
               <span className="browser-rail__foot-status" aria-hidden="true">
@@ -802,7 +799,7 @@ export function BrowserTreeRail() {
               aria-current={page === 'usage' ? 'page' : undefined}
               onClick={() => navigatePage('usage')}
             >
-              <ChartNoAxesColumnIncreasing size={15} aria-hidden="true" />
+              <AppIcon icon={ChartBar} />
             </Button>
             <Button
               type="button"
@@ -820,7 +817,7 @@ export function BrowserTreeRail() {
                 openSettings('general');
               }}
             >
-              <Settings2 size={15} aria-hidden="true" />
+              <AppIcon icon={Settings} />
             </Button>
           </div>
         </div>
@@ -839,21 +836,23 @@ export function BrowserTreeRail() {
         <DialogContent id="browser-pairing-dialog" aria-label="连接浏览器">
           <DialogHeader>
             <DialogTitle>连接日常浏览器</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="sr-only">
               将本地 Chromium 扩展接入桌面桥接后，即可在左侧选择标签并查看实时画面。
             </DialogDescription>
           </DialogHeader>
-          <PairingGuideDetails
-            tree={tree}
-            bridgeInfo={bridgeInfo}
-            busyRequestId={pairingBusyRequestId}
-            revokingBrowserId={revokingBrowserId}
-            revealing={revealingExtension}
-            onRespond={(request, approved) => { void respondToPairing(request, approved); }}
-            onRevoke={(browserId, browserName) => { void revokePairing(browserId, browserName); }}
-            onReveal={() => { void revealExtension(); }}
-          />
-          {connectionError ? <p className="browser-rail__form-error" role="alert">{connectionError}</p> : null}
+          <div className="browser-rail__pairing-scroll">
+            <PairingGuideDetails
+              tree={tree}
+              bridgeInfo={bridgeInfo}
+              busyRequestId={pairingBusyRequestId}
+              revokingBrowserId={revokingBrowserId}
+              revealing={revealingExtension}
+              onRespond={(request, approved) => { void respondToPairing(request, approved); }}
+              onRevoke={(browserId, browserName) => { void revokePairing(browserId, browserName); }}
+              onReveal={() => { void revealExtension(); }}
+            />
+            {connectionError ? <p className="browser-rail__form-error" role="alert">{connectionError}</p> : null}
+          </div>
           <div className="browser-rail__pairing-dialog-actions">
             <Button
               type="button"
@@ -863,7 +862,7 @@ export function BrowserTreeRail() {
                 void bridgeInfoQuery.refetch();
               }}
             >
-              <RefreshCw size={14} aria-hidden="true" />
+              <AppIcon icon={Refresh} />
               <span>刷新连接状态</span>
             </Button>
             <DialogClose asChild>

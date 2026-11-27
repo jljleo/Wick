@@ -4,7 +4,7 @@ import { cn } from '../../lib/cn.ts';
 // Adapted from the MIT-licensed shadcn/ui new-york-v4 Card registry component.
 // https://ui.shadcn.com/r/styles/new-york-v4/card.json
 function Card({ className, ...props }: React.ComponentProps<'div'>) {
-  return <div data-slot="card" className={cn('flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm', className)} {...props} />;
+  return <div data-slot="card" className={cn('flex flex-col gap-6 rounded-[20px] border bg-card py-6 text-card-foreground', className)} {...props} />;
 }
 
 function CardHeader({ className, ...props }: React.ComponentProps<'div'>) {

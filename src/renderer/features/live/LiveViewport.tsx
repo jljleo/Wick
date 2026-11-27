@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
-import { ExternalLink, Globe2, Image as ImageIcon, RefreshCcw } from 'lucide-react';
 import type { BrowserTreeSnapshot } from '../../../browser-bridge-contract.ts';
 import type { BrowserTarget, LiveViewFrame, LiveViewStatus } from '../../../electron/contract.ts';
 import type { TaskDetail, TaskSummary } from '../../../workspace-contract.ts';
 import { Button } from '../../components/ui/button.tsx';
+import { AppIcon, Export, Globe, Image as ImageIcon, Refresh } from '../../components/ui/icon.tsx';
 import { api } from '../../lib/api.ts';
 import { formatTime } from '../../lib/format.ts';
 import { useShell } from '../../stores/shell.ts';
@@ -454,10 +454,9 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
       <header className="visual-workspace__header" onDoubleClick={handleHeaderDoubleClick}>
         <div className="visual-workspace__identity">
           {chromeLeading}
-          <span className="chrome-divider" aria-hidden="true" />
           <div className="live-viewport__address" title={addressLabel}>
             <span className={`live-viewport__dot live-viewport__dot--${statusInfo.tone}`} aria-hidden="true" />
-            <Globe2 size={13} className="live-viewport__globe" aria-hidden="true" />
+            <AppIcon icon={Globe} className="live-viewport__globe" />
             <span className="live-viewport__url">{addressLabel}</span>
           </div>
         </div>
@@ -468,7 +467,7 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
           {chromeActions}
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
             className="live-viewport__open-tab"
             aria-label="在浏览器打开"
@@ -477,7 +476,7 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
             onClick={() => void handleFocusTab()}
           >
             <span className="ext-prefix">在浏览器</span><span>打开</span>
-            <ExternalLink size={12} aria-hidden="true" />
+            <AppIcon icon={Export} />
           </Button>
         </div>
       </header>
@@ -497,7 +496,7 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
             disabled={subscribingLive}
             onClick={() => setLiveRetrySeq(seq => seq + 1)}
           >
-            <RefreshCcw size={13} aria-hidden="true" />
+            <AppIcon icon={Refresh} />
             <span>{subscribingLive ? '正在重新连接…' : '重新连接画面'}</span>
           </button>
         </div>
@@ -602,9 +601,7 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
           </div>
         ) : (
           <div className="live-viewport__empty">
-            <span className="live-viewport__empty-icon" aria-hidden="true">
-              <Globe2 size={22} />
-            </span>
+            <AppIcon icon={Globe} className="live-viewport__empty-icon" />
             {activeLiveError ? (
               <div className="live-viewport__live-error-box" role="alert" data-testid="live-view-error">
                 <strong>实时画面连接失败</strong>
@@ -615,7 +612,7 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
                   disabled={subscribingLive}
                   onClick={() => setLiveRetrySeq(seq => seq + 1)}
                 >
-                  <RefreshCcw size={14} aria-hidden="true" />
+                  <AppIcon icon={Refresh} />
                   <span>{subscribingLive ? '正在重新连接…' : '重新连接画面'}</span>
                 </button>
               </div>
@@ -634,7 +631,7 @@ export function LiveViewport({ task, detail, browserTree, chromeLeading, chromeA
                   disabled={shotLoading}
                   onClick={() => void loadStaticScreenshot()}
                 >
-                  {shotLoading ? <RefreshCcw size={14} aria-hidden="true" /> : <ImageIcon size={14} aria-hidden="true" />}
+                  {shotLoading ? <AppIcon icon={Refresh} /> : <AppIcon icon={ImageIcon} />}
                   <span>{shotLoading ? '读取截图中…' : '查看静态截图'}</span>
                 </button>
               </>

@@ -12,7 +12,7 @@ function Badge({ className, variant = 'default', ...props }: React.ComponentProp
   variant?: keyof typeof variants;
 }) {
   return <span data-slot="badge"
-    className={cn('inline-flex w-fit shrink-0 items-center justify-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', variants[variant], className)}
+    className={cn('inline-flex w-fit shrink-0 items-center justify-center gap-1 rounded-[8px] border px-2 py-1 text-sm font-medium whitespace-nowrap', variants[variant], className)}
     {...props} />;
 }
 

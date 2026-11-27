@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, ChevronDown, PanelLeft, Plus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentState } from '../../pi-contract.ts';
 import type { TaskDetail, WorkspaceSnapshot } from '../../workspace-contract.ts';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
+import { AppIcon, ChevronDown, Plus, SidebarLeft } from '../components/ui/icon.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover.tsx';
 import { CommandDock } from '../features/live/CommandDock.tsx';
 import { handleHeaderDoubleClick, LiveViewport } from '../features/live/LiveViewport.tsx';
@@ -237,7 +237,7 @@ export function VisualWorkspacePage({
         else setRailCollapsed(false);
       }}
     >
-      <PanelLeft size={14} aria-hidden="true" />
+      <AppIcon icon={SidebarLeft} />
       <span>浏览器</span>
     </Button>
   ) : null;
@@ -253,7 +253,7 @@ export function VisualWorkspacePage({
       disabled={!workspace}
       onClick={() => startNewTask()}
     >
-      <Plus size={14} aria-hidden="true" />
+      <AppIcon icon={Plus} />
       <span>新建任务</span>
     </Button>
   );
@@ -272,7 +272,6 @@ export function VisualWorkspacePage({
       agentState={agentState}
       agentLoading={agentLoading}
       browserTree={browserTree.data}
-      onFocusPending={focusPending}
     />
   );
 
@@ -293,33 +292,28 @@ export function VisualWorkspacePage({
             <p className="page-loading muted">正在读取工作区…</p>
           ) : !workspace && error ? (
             <div className="visual-workspace__empty-card" role="status">
-              <span className="visual-workspace__empty-icon" aria-hidden="true">
-                <Bot size={26} />
-              </span>
               <strong>暂时无法读取工作区</strong>
               <p>请使用上方“重新读取”恢复任务记录。</p>
             </div>
           ) : (
             <div className="visual-workspace__empty-card">
-              <span className="visual-workspace__empty-icon" aria-hidden="true">
-                <Bot size={26} />
-              </span>
               <h1 id="task-space-title" tabIndex={-1}>从一个任务开始</h1>
-              <p>连接浏览器与模型后，即可直接观察页面实时画面、空间轨迹并随时介入。</p>
-              <ol className="visual-workspace__prep-steps" aria-label="首次使用准备步骤">
-                <li className={browserConnected ? 'is-ready' : undefined}>
-                  <span>1. 连接浏览器</span>
-                  <small>{browserConnected ? '已连接' : '待连接'}</small>
-                </li>
-                <li className={hasConfiguredModel ? 'is-ready' : undefined}>
-                  <span>2. 连接模型</span>
-                  <small>{modelMissing ? '未连接' : hasConfiguredModel ? '已就绪' : '检查中'}</small>
-                </li>
-              </ol>
+              {(!browserConnected || !hasConfiguredModel) ? (
+                <ol className="visual-workspace__prep-steps" aria-label="首次使用准备步骤">
+                  <li className={browserConnected ? 'is-ready' : undefined}>
+                    <span>1. 连接浏览器</span>
+                    <small>{browserConnected ? '已连接' : '待连接'}</small>
+                  </li>
+                  <li className={hasConfiguredModel ? 'is-ready' : undefined}>
+                    <span>2. 连接模型</span>
+                    <small>{modelMissing ? '未连接' : hasConfiguredModel ? '已就绪' : '检查中'}</small>
+                  </li>
+                </ol>
+              ) : null}
               {modelMissing ? (
                 <Button id="empty-connect-model" type="button" onClick={() => openSettings('providers')}>连接模型</Button>
               ) : (
-                <Button type="button" variant="secondary" onClick={() => startNewTask()}>新建第一个任务</Button>
+                <Button type="button" variant="default" onClick={() => startNewTask()}>新建第一个任务</Button>
               )}
             </div>
           )}
@@ -363,7 +357,7 @@ export function VisualWorkspacePage({
                       aria-expanded={fullTitleOpen}
                       aria-controls="task-title-popover"
                     >
-                      <ChevronDown size={13} aria-hidden="true" />
+                      <AppIcon icon={ChevronDown} />
                     </button>
                   </PopoverTrigger>
                   <PopoverContent

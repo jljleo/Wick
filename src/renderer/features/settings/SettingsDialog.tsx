@@ -1,9 +1,9 @@
-import { ChevronDown, ExternalLink, HelpCircle, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { AgentState, PiModelSelection, PiPrompt } from '../../../pi-contract.ts';
 import type { WorkspaceSnapshot } from '../../../workspace-contract.ts';
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from '../../components/ui/alert-dialog.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../components/ui/dialog.tsx';
+import { AppIcon, ChevronDown, Export, HelpCircle, Refresh, RotateLeft, X } from '../../components/ui/icon.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select.tsx';
 import { api } from '../../lib/api.ts';
@@ -120,7 +120,7 @@ function SettingChoice({ id, value, options, disabled, busy, search, labelId, pl
             disabled={disabled}
           >
             <span id={`${id}-value`} className="settings-choice-value">{selected?.label ?? placeholder}</span>
-            <ChevronDown size={14} className="settings-choice-chevron" aria-hidden="true" />
+            <AppIcon icon={ChevronDown} className="settings-choice-chevron" />
           </button>
         </PopoverTrigger>
         <PopoverContent
@@ -313,8 +313,8 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
             <div className="provider-method-list">
               {methods.length ? methods.map(type => (
                 <button className="provider-method" type="button" data-provider-auth={provider?.id} data-auth-type={type} disabled={settingsBusy || connecting} key={type} onClick={() => void connect(type)}>
-                  <span className="provider-method-icon" aria-hidden="true">{type === 'oauth' ? <ExternalLink className="icon" /> : '•'}</span>
-                  <span className="provider-method-content"><strong>{type === 'api_key' ? 'API Key' : '账号授权'}</strong><small>{type === 'api_key' ? '输入服务商提供的 API Key' : '通过浏览器完成账号授权'}</small></span>
+                  <span className="provider-method-icon" aria-hidden="true">{type === 'oauth' ? <AppIcon icon={Export} /> : '•'}</span>
+                  <span className="provider-method-content"><strong>{type === 'api_key' ? 'API Key' : '账号授权'}</strong></span>
                   <span className="provider-method-arrow" aria-hidden="true">→</span>
                 </button>
               )) : <p>这个供应商暂未提供可用的连接方式。</p>}
@@ -323,7 +323,7 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
           <section className="provider-auth" id="provider-auth-panel" aria-labelledby="provider-auth-title" hidden={!authVisible} data-state={auth.state} data-input={prompt?.type ?? ''}>
             <div className="provider-auth-summary"><strong id="provider-auth-title">{provider?.name ?? '供应商'} · {authRunning ? '认证中' : authCancelling ? '取消中' : authCancelled ? '已取消' : '需要处理'}</strong><span id="provider-auth-status" role="status" aria-live="polite">{auth.state === 'idle' ? '选择供应商并开始连接。' : `${auth.message}${authRunning && auth.code ? `\n设备码：${auth.code}` : ''}`}</span></div>
             <div className="provider-actions">
-              <button id="provider-open-auth" className="text-button" type="button" hidden={!authRunning || !authUrl} onClick={() => provider && void api.openProviderAuth(provider.id).catch(() => setError('未能打开浏览器，请检查系统默认浏览器设置。'))}>重新打开授权页面 <ExternalLink className="icon" aria-hidden="true" /></button>
+              <button id="provider-open-auth" className="text-button" type="button" hidden={!authRunning || !authUrl} onClick={() => provider && void api.openProviderAuth(provider.id).catch(() => setError('未能打开浏览器，请检查系统默认浏览器设置。'))}>重新打开授权页面 <AppIcon icon={Export} /></button>
               <button id="provider-cancel-auth" className="text-button" type="button" hidden={!authRunning && !authCancelling} aria-disabled={!authRunning} onClick={() => { if (authRunning) void api.cancelProviderAuth().then(onState).catch(cause => setError(cause.message)); }}>{authCancelling ? '正在取消…' : '取消认证'}</button>
               <button id="provider-dismiss-auth" className="text-button" type="button" hidden={!authFailed && !authCancelled} onClick={() => void api.dismissProviderAuth().then(onState).catch(cause => setError(cause.message))}>重新选择连接方式</button>
             </div>
@@ -363,10 +363,10 @@ function ProviderDirectory({ state, onState, onError, onDetail, detail, onBack, 
             <h3 id="settings-providers-title" tabIndex={-1}>模型供应商</h3>
             <div className="provider-refresh-actions">
               <button id="provider-refresh" className="text-button" type="button" disabled={settingsBusy} aria-describedby="provider-refresh-help" onClick={() => void refresh()}>
-                <RefreshCw className="icon" aria-hidden="true" /> 刷新状态
+                <AppIcon icon={Refresh} /> 刷新状态
               </button>
               <span id="provider-refresh-help" className="icon-button provider-refresh-help" role="img" tabIndex={0} aria-label={helpText} title={helpText} onFocus={() => setHelpOpen(true)} onBlur={() => setHelpOpen(false)} onMouseEnter={() => setHelpOpen(true)} onMouseLeave={() => setHelpOpen(false)}>
-                <HelpCircle className="icon" aria-hidden="true" />
+                <AppIcon icon={HelpCircle} />
               </span>
               {helpOpen ? <span id="action-tooltip" role="tooltip">{helpText}</span> : null}
             </div>
@@ -515,13 +515,11 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
           focusCurrentPage();
         }}>
       <DialogDescription id="settings-description" className="sr-only">应用设置</DialogDescription>
-      <header className="settings-header"><DialogTitle asChild><h2 id="settings-title">设置</h2></DialogTitle><button id="close-settings" className="icon-button" type="button" aria-label="关闭设置" onClick={() => setOpen(false)}><X size={16} aria-hidden="true" /></button></header>
+      <header className="settings-header"><DialogTitle asChild><h2 id="settings-title">设置</h2></DialogTitle><button id="close-settings" className="icon-button" type="button" aria-label="关闭设置" onClick={() => setOpen(false)}><AppIcon icon={X} /></button></header>
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分类">
-          <div className="settings-nav-label">应用设置</div>
           <button type="button" data-settings-page="general" aria-controls="settings-general" className={page === 'general' ? 'selected' : undefined} aria-current={page === 'general' ? 'page' : undefined} onClick={() => setPage('general')}>通用</button>
           <button type="button" data-settings-page="appearance" aria-controls="settings-appearance" className={page === 'appearance' ? 'selected' : undefined} aria-current={page === 'appearance' ? 'page' : undefined} onClick={() => setPage('appearance')}>外观与动效</button>
-          <div className="settings-nav-label">模型与账号</div>
           <button type="button" data-settings-page="providers" aria-controls="settings-providers" className={page === 'providers' ? 'selected' : undefined} aria-current={page === 'providers' ? 'page' : undefined} onClick={() => setPage('providers')}>模型供应商</button>
         </nav>
         <div className="settings-body" ref={settingsBody}>
@@ -531,7 +529,7 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
               <h3 id="settings-general-title" tabIndex={-1}>通用</h3>
               <div id="settings-model-error" className="settings-error" role="alert" hidden={!modelError}>{modelError}</div>
               <div className="settings-options">
-                <div className="settings-option"><div><label id="agent-model-select-label" htmlFor="agent-model-select">新任务默认模型</label><small>单次创建时改选不影响此默认值；已有任务保留创建时的模型。</small></div><SettingChoice id="agent-model-select" value={modelChoice ? selectedModel : ''} options={models} disabled={agentLoading || !!blockedReason || !models.length} busy={savingModel} search labelId="agent-model-select-label" placeholder={agentLoading ? '加载模型…' : modelStatus || '选择模型'} status={!modelChoice ? modelStatus : undefined} onChange={value => {
+                <div className="settings-option"><div><label id="agent-model-select-label" htmlFor="agent-model-select">新任务默认模型</label></div><SettingChoice id="agent-model-select" value={modelChoice ? selectedModel : ''} options={models} disabled={agentLoading || !!blockedReason || !models.length} busy={savingModel} search labelId="agent-model-select-label" placeholder={agentLoading ? '加载模型…' : modelStatus || '选择模型'} status={!modelChoice ? modelStatus : undefined} onChange={value => {
                   const found = models.find(option => option.value === value);
                   if (!found) return;
                   const provider = state?.catalog.find(item => item.id === found.value.split('/')[0]);
@@ -541,18 +539,17 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
                   void saveModel({ provider: found.value.split('/')[0]!, model: found.value.split('/').slice(1).join('/'), thinkingLevel: nextLevel });
                 }} /></div>
                 <div className="settings-option"><div><label id="agent-thinking-select-label" htmlFor="agent-thinking-select">新任务的思考等级</label></div><SettingChoice id="agent-thinking-select" value={levels.length ? nextThinkingLevel(levels, selection?.thinkingLevel) : ''} options={levels.map(level => ({ value: level, label: thinkingLabels[level] ?? level }))} disabled={agentLoading || !!blockedReason || levels.length <= 1} placeholder={!levels.length ? '尚未选择模型' : levels.length <= 1 ? '当前模型不支持调整' : '选择思考等级'} onChange={level => { if (selection) void saveModel({ ...selection, thinkingLevel: level as PiModelSelection['thinkingLevel'] }); }} /></div>
-                <div className="settings-option"><div><span className="settings-option-title" id="setting-send-shortcut-label">发送快捷键</span><small>Enter 发送时用 Shift+Enter 换行；<span className="whitespace-nowrap">始终支持</span> ⌘/Ctrl+Enter。</small></div><SettingChoice id="setting-send-shortcut" value={ui.sendShortcut} options={[{ value: 'mod-enter', label: '⌘/Ctrl + Enter' }, { value: 'enter', label: 'Enter' }]} labelId="setting-send-shortcut-label" placeholder="⌘/Ctrl + Enter" onChange={value => updateUi({ sendShortcut: value === 'enter' ? 'enter' : 'mod-enter' })} /></div>
+                <div className="settings-option"><div><span className="settings-option-title" id="setting-send-shortcut-label">发送快捷键</span></div><SettingChoice id="setting-send-shortcut" value={ui.sendShortcut} options={[{ value: 'mod-enter', label: '⌘/Ctrl + Enter' }, { value: 'enter', label: 'Enter' }]} labelId="setting-send-shortcut-label" placeholder="⌘/Ctrl + Enter" onChange={value => updateUi({ sendShortcut: value === 'enter' ? 'enter' : 'mod-enter' })} /></div>
               </div>
-              <button id="settings-reset" className="text-button settings-reset" type="button" onClick={resetUi}><RotateCcw className="icon" aria-hidden="true" /> 恢复界面默认设置</button>
-              <p className="settings-footnote">不会修改模型、供应商、认证或任务数据。</p>
+              <button id="settings-reset" className="text-button settings-reset" type="button" onClick={resetUi}><AppIcon icon={RotateLeft} /> 恢复界面默认设置</button>
             </section>
           ) : null}
           {page === 'appearance' ? (
             <section id="settings-appearance" className="settings-page" data-settings-panel="appearance" aria-labelledby="settings-appearance-title">
               <h3 id="settings-appearance-title" tabIndex={-1}>外观与动效</h3>
               <div className="settings-options">
-                <div className="settings-option"><div><span className="settings-option-title" id="setting-density-label">界面密度</span><small>调整对话与设置列表的间距。</small></div><SettingChoice id="setting-density" value={ui.density} options={[{ value: 'comfortable', label: '标准' }, { value: 'compact', label: '紧凑' }]} labelId="setting-density-label" placeholder="标准" onChange={value => updateUi({ density: value === 'compact' ? 'compact' : 'comfortable' })} /></div>
-                <div className="settings-option"><div><label htmlFor="setting-reduce-motion">减少动画</label><small>开启后始终减少动画；关闭时跟随系统设置。</small></div><input id="setting-reduce-motion" data-ui-setting="reduceMotion" type="checkbox" checked={ui.reduceMotion} onChange={event => updateUi({ reduceMotion: event.target.checked })} /></div>
+                <div className="settings-option"><div><span className="settings-option-title" id="setting-density-label">界面密度</span></div><SettingChoice id="setting-density" value={ui.density} options={[{ value: 'comfortable', label: '标准' }, { value: 'compact', label: '紧凑' }]} labelId="setting-density-label" placeholder="标准" onChange={value => updateUi({ density: value === 'compact' ? 'compact' : 'comfortable' })} /></div>
+                <div className="settings-option"><div><label htmlFor="setting-reduce-motion">减少动画</label></div><input id="setting-reduce-motion" data-ui-setting="reduceMotion" type="checkbox" checked={ui.reduceMotion} onChange={event => updateUi({ reduceMotion: event.target.checked })} /></div>
               </div>
             </section>
           ) : null}

@@ -1,8 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronUp, Clock, Pencil, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TaskStatus, WorkspaceSnapshot } from '../../../workspace-contract.ts';
 import { Button } from '../../components/ui/button.tsx';
+import { AppIcon, Archive, ArchiveUp, ChevronDown, ChevronUp, Clock, Cpu, Edit, Search, Trash, X } from '../../components/ui/icon.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select.tsx';
 import { useConfirmAction } from '../../hooks/use-confirm-action.tsx';
@@ -233,7 +233,7 @@ export function TaskHistory({
             if (!historyOpen) requestAnimationFrame(() => { if (useShell.getState().historyOpen) searchInputRef.current?.focus(); });
           }}
         >
-          <Clock size={14} aria-hidden="true" />
+          <AppIcon icon={Clock} />
           <span>历史</span>
         </Button>
       </PopoverTrigger>
@@ -303,13 +303,13 @@ export function TaskHistory({
             aria-label="关闭任务历史"
             onClick={() => setHistoryOpen(false)}
           >
-            <X size={14} aria-hidden="true" />
+            <AppIcon icon={X} />
           </Button>
         </div>
 
         <div className="task-history__controls">
           <label className="task-history__search">
-            <Search size={13} aria-hidden="true" />
+            <AppIcon icon={Search} />
             <input
               ref={searchInputRef}
               id="task-search"
@@ -334,7 +334,7 @@ export function TaskHistory({
                 aria-label="清除任务搜索"
                 onClick={() => setSearch('')}
               >
-                <X size={12} aria-hidden="true" />
+                <AppIcon icon={X} />
               </button>
             ) : null}
           </label>
@@ -362,13 +362,13 @@ export function TaskHistory({
             </div>
           ) : !workspace && error ? (
             <div className="task-history__empty" role="alert">
-              <Bot size={18} aria-hidden="true" />
+              <AppIcon icon={Cpu} />
               <strong>任务读取失败</strong>
               <span>{error.message}</span>
             </div>
           ) : !shown.length ? (
             <div className="task-history__empty">
-              <Bot size={18} aria-hidden="true" />
+              <AppIcon icon={Cpu} />
               <strong>{allTasks.length ? '没有匹配的任务' : '暂无任务'}</strong>
               <span>{allTasks.length ? '调整搜索或筛选条件。' : '创建任务后，它会记录在这里。'}</span>
             </div>
@@ -450,7 +450,7 @@ export function TaskHistory({
                             aria-expanded={titleExpanded}
                             onClick={() => setExpandedTitleId(current => (current === task.id ? null : task.id))}
                           >
-                            {titleExpanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+                            {titleExpanded ? <AppIcon icon={ChevronUp} /> : <AppIcon icon={ChevronDown} />}
                           </Button>
                         ) : null}
                         <Button
@@ -463,7 +463,7 @@ export function TaskHistory({
                           disabled={isBusy}
                           onClick={() => startRename(task)}
                         >
-                          <Pencil size={13} aria-hidden="true" />
+                          <AppIcon icon={Edit} />
                         </Button>
                         <Button
                           type="button"
@@ -475,7 +475,7 @@ export function TaskHistory({
                           disabled={isBusy}
                           onClick={() => void toggleArchive(task)}
                         >
-                          {task.archivedAt ? <ArchiveRestore size={13} aria-hidden="true" /> : <Archive size={13} aria-hidden="true" />}
+                          {task.archivedAt ? <AppIcon icon={ArchiveUp} /> : <AppIcon icon={Archive} />}
                         </Button>
                         <Button
                           type="button"
@@ -487,7 +487,7 @@ export function TaskHistory({
                           disabled={isBusy}
                           onClick={() => void removeTask(task)}
                         >
-                          <Trash2 size={13} aria-hidden="true" />
+                          <AppIcon icon={Trash} />
                         </Button>
                       </div>
                     </>

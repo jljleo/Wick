@@ -1,17 +1,17 @@
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  Bot,
-  ClipboardCopy,
-  FileText,
-  History,
-  Image as ImageIcon,
-  Sparkles,
-  UserRound,
-  X,
-} from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TaskDetail, TaskMessage, TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
 import { EmptyNote } from '../../components/ui.tsx';
+import {
+  AppIcon,
+  Copy,
+  Cpu,
+  DocumentText,
+  History,
+  Image as ImageIcon,
+  User,
+  X,
+} from '../../components/ui/icon.tsx';
 import { api } from '../../lib/api.ts';
 import { formatTime, participantStatusLabels } from '../../lib/format.ts';
 import { MarkdownText } from '../../lib/markdown.tsx';
@@ -119,9 +119,7 @@ export function MessageLog({
           key={message.id}
           {...(message === reply ? { 'data-latest-reply': true, tabIndex: -1 } : {})}
         >
-          <span className="message-avatar" aria-hidden="true">
-            {message.role === 'user' ? <UserRound size={14} /> : <Bot size={14} />}
-          </span>
+          <AppIcon icon={message.role === 'user' ? User : Cpu} className="message-avatar" />
           <div className="message-content">
             <div className="message-source">
               <strong>{message.role === 'user' ? message.senderName ?? '你' : message.agentName}</strong>
@@ -350,7 +348,7 @@ export function ResultCard({
       >
         <div className="records-panel__header">
           <div className="records-panel__title-group">
-            <History size={14} aria-hidden="true" />
+            <AppIcon icon={History} />
             <strong>任务轨迹与工作记录</strong>
           </div>
           <div id="task-records-tabs" className="records-panel__tabs" role="tablist" aria-label="工作记录视图">
@@ -389,7 +387,7 @@ export function ResultCard({
               requestAnimationFrame(() => (document.getElementById('dock-trajectory') ?? document.getElementById('message'))?.focus());
             }}
           >
-            <X size={14} aria-hidden="true" />
+            <AppIcon icon={X} />
           </button>
         </div>
 
@@ -459,10 +457,10 @@ export function ResultCard({
                           {screenshots[key] ? (
                             <img src={screenshots[key]} alt="此任务实际浏览器静态截图" />
                           ) : (
-                            <span>
-                              <ImageIcon size={13} aria-hidden="true" />
-                              查看静态截图 · {formatTime(event.at)}
-                            </span>
+                            <>
+                              <AppIcon icon={ImageIcon} />
+                              <span>查看静态截图 · {formatTime(event.at)}</span>
+                            </>
                           )}
                         </button>
                         <figcaption>{participants.find(participant => participant.sessionId === event.agentId)?.name ?? 'Browser Agent'}</figcaption>
@@ -601,7 +599,7 @@ export function ResultCard({
                 title="复制摘要"
                 onClick={() => void copySummary()}
               >
-                <ClipboardCopy size={13} aria-hidden="true" />
+                <AppIcon icon={Copy} />
               </button>
               <button
                 type="button"
@@ -610,7 +608,7 @@ export function ResultCard({
                 title="打开完整工作记录"
                 onClick={() => onOpenRecords('records')}
               >
-                <FileText size={13} aria-hidden="true" />
+                <AppIcon icon={DocumentText} />
               </button>
             </div>
           </header>
@@ -650,7 +648,6 @@ export function ResultCard({
                   className="result-card__chip"
                   onClick={() => applyQuickPrompt('请补充核对上述关键信息与来源细节')}
                 >
-                  <Sparkles size={12} aria-hidden="true" />
                   <span>补充核对细节</span>
                 </button>
                 <button
@@ -658,7 +655,6 @@ export function ResultCard({
                   className="result-card__chip"
                   onClick={() => applyQuickPrompt('请把上述结果整理为简洁要点清单')}
                 >
-                  <Sparkles size={12} aria-hidden="true" />
                   <span>整理为要点清单</span>
                 </button>
                 <button

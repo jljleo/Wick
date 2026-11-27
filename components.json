@@ -16,6 +16,6 @@
     "lib": "@/lib",
     "hooks": "@/hooks"
   },
-  "iconLibrary": "lucide",
+  "iconLibrary": "reicon",
   "base": "radix"
 }

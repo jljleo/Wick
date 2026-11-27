@@ -1,7 +1,16 @@
+@layer theme, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "./base.css";
 @import "./visual-workspace.css";
+
+@layer base {
+  button {
+    appearance: none;
+    border: 0;
+    background: transparent;
+  }
+}
 
 @theme inline {
   --color-background: var(--background);
@@ -42,9 +51,9 @@
     max-height: calc(100vh - 48px);
     overflow: auto;
     translate: -50% -50%;
-    padding: 22px 24px;
+    padding: 24px;
     border: 1px solid var(--line);
-    border-radius: var(--r-lg);
+    border-radius: var(--r-dialog);
     background: var(--white);
     box-shadow: var(--shadow-dialog);
     color: var(--ink);
