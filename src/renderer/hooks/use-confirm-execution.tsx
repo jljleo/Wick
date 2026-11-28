@@ -47,9 +47,9 @@ export function ConfirmExecutionProvider({ children }: { children: ReactNode }) 
         <AlertDialogContent id="local-execution-dialog" aria-labelledby="local-execution-title" aria-describedby="local-execution-description local-execution-privacy">
           <div className="workspace-permission">
             <AlertDialogTitle id="local-execution-title">允许本地任务执行？</AlertDialogTitle>
-            <AlertDialogDescription id="local-execution-description">Agent 将通过已授权的浏览器扩展读取并操作目标标签，包括点击、填写、滚动和导航；网页提交、删除等操作可能产生真实后果。</AlertDialogDescription>
-            <p id="local-execution-privacy">不会运行任意 Python，也不会关闭你的浏览器或标签页。任务内容、页面结构和截图可能发送给所选模型供应商，请只处理可信任务。</p>
-            <div className="dialog-actions"><Button id="decline-local-execution" variant="outline" autoFocus onClick={() => finish(false)}>暂不执行</Button><Button id="accept-local-execution" onClick={() => finish(true)}>了解并允许执行</Button></div>
+            <AlertDialogDescription id="local-execution-description">Agent 将读取并操作已授权的标签页；提交、删除等网页操作会产生真实后果。</AlertDialogDescription>
+            <p id="local-execution-privacy">任务内容、页面结构和截图会发送给所选模型供应商；不会关闭你的浏览器或标签页。</p>
+            <div className="dialog-actions"><Button id="decline-local-execution" variant="outline" autoFocus onClick={() => finish(false)}>暂不执行</Button><Button id="accept-local-execution" onClick={() => finish(true)}>允许执行</Button></div>
           </div>
         </AlertDialogContent>
       </AlertDialog>

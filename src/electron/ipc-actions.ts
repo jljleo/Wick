@@ -9,17 +9,14 @@ import {
   type FocusBrowserTabInput,
 } from '../browser-bridge-contract.ts';
 import type { BrowserBridgeServer } from '../browser-bridge.ts';
-import type { LiveViewHub, LiveViewSink } from '../live-view.ts';
 import type { GoalLeadApi, RendererDiagnosticEvent } from './contract.ts';
 import { usageFilterSchema } from '../workspace-contract.ts';
 import type { PiHost } from '../pi-host.ts';
 import type { Store } from '../store.ts';
 import type { BrowserTargetContext, Workbench } from '../workbench.ts';
+import type { CompanionWindowController } from './companion-window.ts';
+import { setCompanionHotkeyInputSchema, setCompanionModeInputSchema } from './companion-window.ts';
 import type { IpcMethod } from './ipc-channels.ts';
-
-export interface IpcCallContext {
-  sink: () => LiveViewSink;
-}
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
 type IpcWireInput<K extends IpcMethod> =
@@ -31,12 +28,12 @@ type IpcWireInput<K extends IpcMethod> =
 export type RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>(
   method: K,
   schema: z.ZodType<T>,
-  operation: (input: T, context: IpcCallContext) => ApiResult<K> | Promise<ApiResult<K>>,
+  operation: (input: T) => ApiResult<K> | Promise<ApiResult<K>>,
 ) => void;
 
 export interface IpcActionDependencies {
   lead: Workbench;
-  liveView: LiveViewHub;
+  companion: Pick<CompanionWindowController, 'getState' | 'setMode' | 'setHotkey'>;
   store: Store;
   agentRuntime: PiHost;
   browserBridge: BrowserBridgeServer;
@@ -45,7 +42,7 @@ export interface IpcActionDependencies {
 }
 
 export function registerIpcActions(register: RegisterIpcAction, dependencies: IpcActionDependencies) {
-  const { lead, liveView, store, agentRuntime, browserBridge } = dependencies;
+  const { lead, companion, store, agentRuntime, browserBridge } = dependencies;
   const empty = z.undefined().optional();
   const providerInput = z.object({ provider: z.string().min(1).max(160) }).strict();
   const taskInput = z.object({ taskId: z.uuid() }).strict();
@@ -154,11 +151,7 @@ export function registerIpcActions(register: RegisterIpcAction, dependencies: Ip
   register('revokeBrowserPairing', revokeBrowserPairingInputSchema, input => browserBridge.revokePairing(input.browserId));
   register('focusBrowserTab', focusBrowserTabInputSchema, input => browserBridge.focusTab(input.browserId, input.tabId));
   register('openBrowserTab', openBrowserTabInputSchema, input => browserBridge.openTab(input.browserId, input.url));
-  register('subscribeLiveView', taskInput, (input, context) => {
-    lead.assertTask(input.taskId);
-    return liveView.subscribe(input.taskId, context.sink());
-  });
-  register('unsubscribeLiveView', taskInput, (input, context) => {
-    liveView.unsubscribe(input.taskId, context.sink().id);
-  });
+  register('getCompanionState', empty, () => companion.getState());
+  register('setCompanionMode', setCompanionModeInputSchema, input => companion.setMode(input.mode));
+  register('setCompanionHotkey', setCompanionHotkeyInputSchema, input => companion.setHotkey(input.hotkey));
 }

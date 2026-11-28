@@ -6,7 +6,15 @@ import { Store } from './store.ts';
 import { UserError, userAnswerSchema } from './domain.ts';
 import type { PlanEvent, UserAnswer, UserRequest } from './domain.ts';
 import { agentView, peerActionSchema } from './agent-contract.ts';
-import type { AgentProcess, AgentRecord, AgentRuntime, PeerAction, PeerResult } from './agent-contract.ts';
+import type {
+  AgentProcess,
+  AgentRecord,
+  AgentRuntime,
+  BrowserAction,
+  BrowserResultData,
+  PeerAction,
+  PeerResult,
+} from './agent-contract.ts';
 import { classifyBrowserError, summarizeBrowserAction, type BrowserPeer } from './browser-peer.ts';
 import type { PiModelSelection, PiSettings } from './pi-contract.ts';
 import { recoverAgentProcess } from './process.ts';
@@ -48,6 +56,7 @@ const failure = (error: unknown) => (
   error instanceof Error ? error.message.slice(0, 1000) : '请求未完成。'
 );
 const failureDetail = (error: unknown) => error instanceof UserError ? error.failure : null;
+const MUTATING_SCREENSHOT_ACTIONS = new Set<BrowserAction['name']>(['navigate', 'click', 'fill', 'press', 'scroll']);
 
 export interface BrowserTargetContext {
   browserId: string;
@@ -104,8 +113,6 @@ export class Workbench {
   #waiting = new Map<string, Waiting>();
   #taskMutations = new Set<string>();
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
-  #browserPeers = new Map<string, BrowserPeer>();
-  #browserPeerListeners = new Set<(event: { taskId: string; peer: BrowserPeer | null; deleted?: boolean }) => void>();
   #shuttingDown = false;
 
   constructor(input: {
@@ -165,31 +172,6 @@ export class Workbench {
 
   getTask(taskId: string) {
     return taskDetail(this.#store, taskId);
-  }
-
-  assertTask(taskId: string) {
-    this.#store.workspace.task(taskId);
-  }
-
-  activeBrowserPeer(taskId: string): BrowserPeer | undefined {
-    return this.#browserPeers.get(taskId);
-  }
-
-  onBrowserPeerChange(
-    listener: (event: { taskId: string; peer: BrowserPeer | null; deleted?: boolean }) => void,
-  ): () => void {
-    this.#browserPeerListeners.add(listener);
-    return () => { this.#browserPeerListeners.delete(listener); };
-  }
-
-  #emitBrowserPeer(event: { taskId: string; peer: BrowserPeer | null; deleted?: boolean }) {
-    for (const listener of [...this.#browserPeerListeners]) {
-      try {
-        listener(event);
-      } catch {
-        /* Keep browser peer lifecycle decoupled from view subscribers. */
-      }
-    }
   }
 
   events(taskId: string, after = 0) {
@@ -387,8 +369,6 @@ export class Workbench {
     try {
       await this.#stopTask(taskId, true);
       this.#store.workspace.deleteTask(taskId);
-      this.#browserPeers.delete(taskId);
-      this.#emitBrowserPeer({ taskId, peer: null, deleted: true });
     } finally {
       release();
     }
@@ -604,21 +584,57 @@ export class Workbench {
     const closeBrowser = () => {
       if (!browser) return Promise.resolve();
       const closingPeer = browser;
-      return browserClosing ??= (async () => {
-        if (this.#browserPeers.get(member.taskId) === closingPeer) {
-          this.#browserPeers.delete(member.taskId);
-          this.#emitBrowserPeer({ taskId: member.taskId, peer: null });
-        }
-        await closingPeer.close();
-      })();
+      return browserClosing ??= closingPeer.close();
     };
     const getBrowser = () => {
       if (!this.#browser) throw new UserError('浏览器驱动不可用。', 503);
       if (browser) return browser;
       browser = this.#browser(this.#workingDirectory(input.sessionId));
-      this.#browserPeers.set(member.taskId, browser);
-      this.#emitBrowserPeer({ taskId: member.taskId, peer: browser });
       return browser;
+    };
+    let lastScreenshotTarget: string | null = null;
+    const markBrowserAction = (action: BrowserAction, data: BrowserResultData) => {
+      if (action.name === 'observe' && data.screenshot) {
+        lastScreenshotTarget = `${action.browserId}:${action.tabId}`;
+        return;
+      }
+      if (MUTATING_SCREENSHOT_ACTIONS.has(action.name)) {
+        lastScreenshotTarget = null;
+      }
+    };
+    const captureMilestoneScreenshot = async (reason: 'delivery' | 'user_input') => {
+      if (signal.aborted || !browser?.captureScreenshot) return;
+      if (this.#active.get(input.sessionId)?.runId !== turn.id) return;
+      if (!this.#store.workspace.forSession(input.sessionId)) return;
+      const current = browser.currentTarget?.();
+      if (!current || lastScreenshotTarget === `${current.browserId}:${current.tabId}`) return;
+      try {
+        const shot = await browser.captureScreenshot();
+        if (!shot || signal.aborted) return;
+        if (this.#active.get(input.sessionId)?.runId !== turn.id) return;
+        if (!this.#store.workspace.forSession(input.sessionId)) return;
+        const collapsedTitle = shot.title?.replace(/\s+/g, ' ').trim() ?? '';
+        const label = collapsedTitle
+          ? (collapsedTitle.length > 120 ? `${collapsedTitle.slice(0, 119)}…` : collapsedTitle)
+          : String(shot.tabId);
+        const summary = `${reason === 'user_input' ? '人工介入前自动截图' : '交付前自动截图'} · ${label}`.slice(0, 300);
+        this.#store.agents.event(input.sessionId, turn.id, {
+          kind: 'status',
+          text: `浏览器动作 observe：${summary}`,
+          exitCode: null,
+          browserAction: {
+            name: 'observe',
+            browserId: shot.browserId,
+            tabId: shot.tabId,
+            outcome: 'completed',
+            summary,
+            screenshot: shot.screenshot,
+          },
+        });
+        lastScreenshotTarget = `${shot.browserId}:${shot.tabId}`;
+      } catch {
+        /* Best-effort milestone screenshot never blocks HITL or delivery. */
+      }
     };
     const abortWaiting = () => {
       this.#rejectWaiting(input.sessionId, new UserError('本次请求已停止。'));
@@ -647,11 +663,16 @@ export class Workbench {
             this.#record(input.sessionId, { action: event.text.slice(0, 500) });
           }
         },
-        onPeerAction: action => this.#peer(input.sessionId, turn.id, signal, getBrowser, action),
+        onPeerAction: action => this.#peer(input.sessionId, turn.id, signal, getBrowser, action, {
+          onBrowserAction: markBrowserAction,
+          beforeUserInput: () => captureMilestoneScreenshot('user_input'),
+        }),
       });
     }).then(async value => {
       signal.throwIfAborted();
       if (!value.text.trim()) throw new UserError('Agent 没有返回有效回复。');
+      await captureMilestoneScreenshot('delivery');
+      signal.throwIfAborted();
       await closeBrowser();
       signal.throwIfAborted();
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'succeeded', value.text, null);
@@ -731,7 +752,17 @@ export class Workbench {
     });
   }
 
-  async #peer(sessionId: string, runId: string, signal: AbortSignal, getBrowser: () => BrowserPeer, raw: PeerAction): Promise<PeerResult> {
+  async #peer(
+    sessionId: string,
+    runId: string,
+    signal: AbortSignal,
+    getBrowser: () => BrowserPeer,
+    raw: PeerAction,
+    hooks?: {
+      onBrowserAction?: (action: BrowserAction, data: BrowserResultData) => void;
+      beforeUserInput?: () => Promise<void>;
+    },
+  ): Promise<PeerResult> {
     const action = peerActionSchema.parse(raw);
     const member = this.#store.workspace.forSession(sessionId);
     if (!member) throw new UserError('当前任务已经删除。', 404);
@@ -743,13 +774,22 @@ export class Workbench {
         const data = await getBrowser().execute(target);
         signal.throwIfAborted();
         const summary = summarizeBrowserAction(target, data);
+        const actionTabId = 'tabId' in target ? target.tabId : data.tabId;
         this.#store.agents.event(sessionId, runId, {
           kind: 'status', text: `浏览器动作 ${target.name}：${summary}`, exitCode: null,
-          browserAction: { name: target.name, ...('browserId' in target ? { browserId: target.browserId } : {}),
-            ...('tabId' in target ? { tabId: target.tabId } : {}), outcome: 'completed', summary,
-            ...(data.x !== undefined ? { x: data.x } : {}), ...(data.y !== undefined ? { y: data.y } : {}),
-            ...(data.screenshot ? { screenshot: data.screenshot } : {}) },
+          browserAction: {
+            name: target.name,
+            ...('browserId' in target ? { browserId: target.browserId } : {}),
+            ...(actionTabId !== undefined ? { tabId: actionTabId } : {}),
+            ...(data.openedTab ? { openedTabId: data.openedTab.tabId } : {}),
+            outcome: 'completed',
+            summary,
+            ...(data.x !== undefined ? { x: data.x } : {}),
+            ...(data.y !== undefined ? { y: data.y } : {}),
+            ...(data.screenshot ? { screenshot: data.screenshot } : {}),
+          },
         });
+        hooks?.onBrowserAction?.(target, data);
         return { kind: 'browser', ok: true, data };
       } catch (error) {
         const { code, message } = classifyBrowserError(target, error, signal.aborted);
@@ -783,6 +823,9 @@ export class Workbench {
         sessionId,
       });
     }
+    await hooks?.beforeUserInput?.();
+    signal.throwIfAborted();
+    if (this.#active.get(sessionId)?.runId !== runId) throw new UserError('当前任务已结束。', 409);
     return this.#pending(`${sessionId}:${action.request.requestId}`, {
       kind: 'user_input',
       request: action.request,

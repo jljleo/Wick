@@ -59,7 +59,7 @@ React Renderer（不可信呈现边界：src/renderer/）
 - `BrowserBridgeServer`（绑定 `127.0.0.1`、校验证扩展 `Origin: chrome-extension://`、4 位核对码应用内审批与 v2 每浏览器独立凭证）与 `CdpRelay`（绑定 `127.0.0.1` 随机端口/随机路径口令、拒绝带 `Origin` 的浏览器页面连接）均将原始 CDP 限制在 Electron 主进程内部，不进入 Renderer 与 `utilityProcess`；真实 token 仅经扩展 WS 下发并保存在 `bridge.json` 与扩展本地存储，Renderer 只能读取待审批核对码和已授权摘要。
 - 截图读取（`Workbench.readScreenshot`）必须校验已登记的 `finished` 事件或 `browserAction.screenshot`、相对路径、`realpath` 目录边界、`<= 10 MiB` 体积与 PNG 文件头魔数。
 
-## 演进架构进展（模块 1–3 已落地，模块 4 待实施）
+## 演进架构进展（当前运行模块 1–3 基线，下一阶段切换路线 B）
 
 ```text
 Electron 主进程（可信宿主）
@@ -74,7 +74,7 @@ Electron 主进程（可信宿主）
 
 - **信任与沙箱边界**：Renderer 生产模式保持 `connect-src 'none'`（兼容 `data:image/` favicon/实时画面内联展示），仅通过 `window.goallead` 白名单 IPC 读取标签树或请求聚焦/打开 `http(s):` 链接，绝不直接暴露文件系统或原始 CDP；浏览器授权仅开放 `browser:respond-pairing` / `browser:revoke-pairing` / `browser:reveal-extension`，`getBrowserBridgeInfo()` 不含 `pairingToken`，访达定位只使用宿主扩展目录；`target` 执行绑定与归属校验严格留在主进程/Workbench（不信任扩展传回的元信息覆盖目标权限）。
 - **保护用户浏览器**：扩展与桥接在断开、停止、归档或退出应用时仅 `detach` 已附加的调试会话并关闭本机 WebSocket，严禁关闭用户日常浏览器进程或已有标签页。
-- **渐进替换**：模块 2 已完成旧 Python `workers/browser/` 与 `browser_exec` 清理；模块 3 已完成持续 screencast 帧流、延迟 ack 背压、`CdpRelay` FIFO 调度及 v2 单页视觉工作台替换，并拆除过渡期旧三栏 UI 与 `dockview-react`；后续模块 4（`parallel-wall`）将在当前架构上补齐多标签并行执行与 2×2 实时监看墙。
+- **渐进替换**：模块 2 已完成旧 Python `workers/browser/` 与 `browser_exec` 清理；模块 3 已完成持续 screencast 帧流、延迟 ack 背压、`CdpRelay` FIFO 调度及 v2 单页视觉工作台替换，并拆除过渡期旧三栏 UI 与 `dockview-react`；下一步将按 **路线 B** 推进：先由 `companion-browser-flow` 拆除 `screencast`/`LiveViewHub` 与大画布外壳、切入极轻悬浮单轻窗个人助手（含 `openerTabId` 新标签自动跟随与关键节点高清图证），验收后由 `parallel-companion` 解锁按标签页互斥多任务并发与独立 Chrome 任务窗（原旧模块 `parallel-wall` 2×2 监看墙已取消）。
 
 ## Pi SDK 依赖与升级维护
 

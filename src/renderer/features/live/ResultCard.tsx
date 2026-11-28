@@ -16,7 +16,7 @@ import { api } from '../../lib/api.ts';
 import { formatTime, participantStatusLabels } from '../../lib/format.ts';
 import { MarkdownText } from '../../lib/markdown.tsx';
 import { useShell } from '../../stores/shell.ts';
-import { isBrowserOutcomeBlocked, isTaskActive } from '../tasks/task-message-gate.ts';
+import { buildCompanionTimeline, isBrowserOutcomeBlocked, isTaskActive } from '../tasks/task-message-gate.ts';
 import { ModelFailureRecovery } from './ModelFailureRecovery.tsx';
 import { PendingForms } from './PendingForms.tsx';
 
@@ -44,14 +44,6 @@ function summarizeStep(event: TaskEvent): string {
   const raw = (event.browserAction?.summary || event.text || '').trim();
   if (!raw) return event.kind;
   return raw.length > 22 ? `${raw.slice(0, 21)}…` : raw;
-}
-
-function isNoisyStepEvent(event: TaskEvent): boolean {
-  if (event.browserAction) return false;
-  const text = event.text.trim();
-  return /^Agent\s*·/.test(text)
-    || /^浏览器执行(?:已开始|完成)/.test(text)
-    || /^浏览器动作(?:开始|完成)$/.test(text);
 }
 
 export function MessageLog({
@@ -151,6 +143,7 @@ export function ResultCard({
   pendingHidden,
   onHidePending,
   onRefreshAll,
+  returnFocusId = 'companion-records-toggle',
 }: {
   task: TaskSummary;
   detail?: TaskDetail;
@@ -165,6 +158,7 @@ export function ResultCard({
   pendingHidden: boolean;
   onHidePending: () => void;
   onRefreshAll: () => Promise<void>;
+  returnFocusId?: string;
 }) {
   const queryClient = useQueryClient();
   const composeNewTask = useShell(state => state.composeNewTask);
@@ -216,10 +210,10 @@ export function ResultCard({
     [detail?.events],
   );
   const stepPills = useMemo(() => {
-    const browserSteps = workEvents.filter(event => Boolean(event.browserAction));
-    if (browserSteps.length) return browserSteps.slice(-4);
-    return workEvents.filter(event => !isNoisyStepEvent(event)).slice(-4);
-  }, [workEvents]);
+    const { visibleSteps } = buildCompanionTimeline(detail?.events);
+    const browserSteps = visibleSteps.filter(event => Boolean(event.browserAction));
+    return (browserSteps.length ? browserSteps : visibleSteps).slice(-4);
+  }, [detail?.events]);
   const shots = useMemo(
     () => (detail?.events ?? []).flatMap(event => [
       ...(event.browser?.screenshots ?? []).map(path => ({ event, path })),
@@ -342,7 +336,7 @@ export function ResultCard({
             event.preventDefault();
             event.stopPropagation();
             onCloseRecords();
-            (document.getElementById('dock-trajectory') ?? document.getElementById('message'))?.focus();
+            (document.getElementById(returnFocusId) ?? document.getElementById('message'))?.focus();
           }
         }}
       >
@@ -384,7 +378,7 @@ export function ResultCard({
             aria-label="收起工作记录"
             onClick={() => {
               onCloseRecords();
-              requestAnimationFrame(() => (document.getElementById('dock-trajectory') ?? document.getElementById('message'))?.focus());
+              requestAnimationFrame(() => (document.getElementById(returnFocusId) ?? document.getElementById('message'))?.focus());
             }}
           >
             <AppIcon icon={X} />

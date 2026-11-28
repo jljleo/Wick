@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import type { GoalLeadApi, BridgeResult, LiveViewEvent } from './contract.ts';
+import type { GoalLeadApi, BridgeResult, CompanionEvent } from './contract.ts';
 import { IPC_CHANNELS, IPC_EVENTS, type IpcChannel } from './ipc-channels.ts';
 
 const cspNonce = process.argv.find(value => value.startsWith('--goallead-csp-nonce='))
@@ -50,18 +50,18 @@ const api: GoalLeadApi & { cspNonce: string } = {
   respondBrowserPairing: input => call(IPC_CHANNELS.respondBrowserPairing, input),
   revokeBrowserPairing: input => call(IPC_CHANNELS.revokeBrowserPairing, input),
   revealBrowserExtension: () => call(IPC_CHANNELS.revealBrowserExtension),
-  toggleMaximize: () => call(IPC_CHANNELS.toggleMaximize),
   focusBrowserTab: input => call(IPC_CHANNELS.focusBrowserTab, input),
   openBrowserTab: input => call(IPC_CHANNELS.openBrowserTab, input),
-  subscribeLiveView: input => call(IPC_CHANNELS.subscribeLiveView, input),
-  unsubscribeLiveView: input => call(IPC_CHANNELS.unsubscribeLiveView, input),
-  onLiveView: listener => {
-    const wrapped = (_event: IpcRendererEvent, payload: LiveViewEvent) => {
+  getCompanionState: () => call(IPC_CHANNELS.getCompanionState),
+  setCompanionMode: input => call(IPC_CHANNELS.setCompanionMode, input),
+  setCompanionHotkey: input => call(IPC_CHANNELS.setCompanionHotkey, input),
+  onCompanionEvent: listener => {
+    const wrapped = (_event: IpcRendererEvent, payload: CompanionEvent) => {
       listener(payload);
     };
-    ipcRenderer.on(IPC_EVENTS.liveView, wrapped);
+    ipcRenderer.on(IPC_EVENTS.companionEvent, wrapped);
     return () => {
-      ipcRenderer.removeListener(IPC_EVENTS.liveView, wrapped);
+      ipcRenderer.removeListener(IPC_EVENTS.companionEvent, wrapped);
     };
   },
 };

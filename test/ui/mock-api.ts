@@ -40,12 +40,27 @@ export const mockApi = {
   respondBrowserPairing: vi.fn(async () => undefined),
   revokeBrowserPairing: vi.fn(async () => undefined),
   revealBrowserExtension: vi.fn(async () => undefined),
-  toggleMaximize: vi.fn(async () => true),
   focusBrowserTab: vi.fn(async () => undefined),
   openBrowserTab: vi.fn(async () => ({ tabId: 99 })),
-  subscribeLiveView: vi.fn(async () => ({ status: 'idle' as const })),
-  unsubscribeLiveView: vi.fn(async () => undefined),
-  onLiveView: vi.fn(() => () => {}),
+  getCompanionState: vi.fn(async () => ({
+    mode: 'pill' as const,
+    hotkey: 'Alt+Space' as const,
+    hotkeyConflict: false,
+    bounds: { x: 590, y: 828, width: 260, height: 48 },
+  })),
+  setCompanionMode: vi.fn(async ({ mode }) => ({
+    mode,
+    hotkey: 'Alt+Space' as const,
+    hotkeyConflict: false,
+    bounds: { x: 590, y: 828, width: 260, height: 48 },
+  })),
+  setCompanionHotkey: vi.fn(async ({ hotkey }) => ({
+    mode: 'pill' as const,
+    hotkey,
+    hotkeyConflict: false,
+    bounds: { x: 590, y: 828, width: 260, height: 48 },
+  })),
+  onCompanionEvent: vi.fn(() => () => {}),
 } satisfies GoalLeadApi;
 
 window.goallead = mockApi;

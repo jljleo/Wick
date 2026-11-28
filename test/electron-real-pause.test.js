@@ -94,9 +94,13 @@ async function waitForAgent(page, timeout = 30000) {
 }
 
 async function selectTaskSpace(page, taskId) {
+  if (!(await page.locator('#companion-card').isVisible().catch(() => false))) {
+    await page.evaluate(() => window.goallead.setCompanionMode({ mode: 'expanded' }));
+    await page.locator('#companion-card').waitFor({ state: 'visible', timeout: 15000 });
+  }
   await page.locator('#toggle-task-history').click({ timeout: 15000 });
   await page.locator(`[data-space-id="${taskId}"]`).click({ timeout: 15000 });
-  await page.locator(`#page-task-space[data-task-id="${taskId}"]`).waitFor({ state: 'visible', timeout: 15000 });
+  await page.locator(`#companion-card[data-task-id="${taskId}"]`).waitFor({ state: 'visible', timeout: 15000 });
 }
 
 test('正式 Electron 暂停单 Browser Agent，并以介入内容创建新 Run', { timeout: 120000 }, async () => {
@@ -132,7 +136,7 @@ test('正式 Electron 暂停单 Browser Agent，并以介入内容创建新 Run'
     }
 
     await selectTaskSpace(page, task.id);
-    await page.locator('#dock-pause').click({ timeout: 15000 });
+    await page.locator('#companion-pause').click({ timeout: 15000 });
     await page.waitForFunction(() => document.querySelector('#send')?.textContent?.includes('调整并继续'), null, { timeout: 15000 });
     const paused = await page.evaluate(taskId => window.goallead.getTask({ taskId }), task.id);
     assert.equal(paused.task.paused, true);
@@ -141,10 +145,11 @@ test('正式 Electron 暂停单 Browser Agent，并以介入内容创建新 Run'
 
     const evidence = join(root, 'work', 'electron-real-pause-evidence');
     await mkdir(evidence, { recursive: true });
-    await page.screenshot({ path: join(evidence, '1500x960.png') });
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 720));
-    assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize()), [1024, 720]);
-    await page.screenshot({ path: join(evidence, '1024x720.png') });
+    await page.screenshot({ path: join(evidence, '460x640.png') });
+    await page.evaluate(() => window.goallead.setCompanionMode({ mode: 'wide' }));
+    await page.waitForFunction(() => window.innerWidth === 760 && window.innerHeight === 680, null, { timeout: 15000 });
+    assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize()), [760, 680]);
+    await page.screenshot({ path: join(evidence, '760x680.png') });
     await app.close();
     app = undefined;
 

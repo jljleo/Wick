@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { BrowserAction, BrowserResultData } from './agent-contract.ts';
 import type { BrowserBridgeServer } from './browser-bridge.ts';
-import { BrowserDriver, StaleRefError, type BrowserScreencastFrame } from './browser-driver.ts';
+import { BrowserDriver, StaleRefError } from './browser-driver.ts';
 import { UserError } from './domain.ts';
 
 function singleLine(text: string, maxLength = 300): string {
@@ -37,7 +37,10 @@ export function summarizeBrowserAction(action: BrowserAction, data: BrowserResul
     }
     case 'click': {
       const coords = data.x !== undefined && data.y !== undefined ? ` (${Math.round(data.x)}, ${Math.round(data.y)})` : '';
-      summary = `点击 ${action.ref}${coords}`;
+      const opened = data.openedTab
+        ? ` · 新标签 ${data.openedTab.tabId}${data.openedTab.title ? ` (${singleLine(data.openedTab.title, 60)})` : ''}`
+        : '';
+      summary = `点击 ${action.ref}${coords}${opened}`;
       break;
     }
     case 'fill': {
@@ -99,42 +102,27 @@ export interface BrowserPeer {
   execute(action: BrowserAction): Promise<BrowserResultData>;
   close(): Promise<void>;
   currentTarget?(): { browserId: string; tabId: number } | undefined;
-  onFrame?(listener: (frame: BrowserPeerFrame) => void): () => void;
-}
-
-export interface BrowserPeerFrame extends BrowserScreencastFrame {
-  browserId: string;
-  tabId: number;
+  captureScreenshot?(): Promise<{ browserId: string; tabId: number; title?: string; url?: string; screenshot: string } | null>;
 }
 
 export class BrowserPeerSession implements BrowserPeer {
   private current: { browserId: string; tabId: number; driver: Promise<BrowserDriver> } | undefined;
   private closing: Promise<void> | undefined;
   private busy = false;
-  private streamDriver: BrowserDriver | undefined;
-  private screencastSync: Promise<void> = Promise.resolve();
-  private readonly frameListeners = new Set<(frame: BrowserPeerFrame) => void>();
+  private readonly abortWaits = new Set<() => void>();
   private readonly bridge: BrowserBridgeServer;
   private readonly directory: string;
+  private readonly openedTabWaitMs: number;
 
-  constructor(bridge: BrowserBridgeServer, directory: string) {
+  constructor(bridge: BrowserBridgeServer, directory: string, options?: { openedTabWaitMs?: number }) {
     this.bridge = bridge;
     this.directory = directory;
+    this.openedTabWaitMs = Math.max(0, options?.openedTabWaitMs ?? 150);
   }
 
   currentTarget(): { browserId: string; tabId: number } | undefined {
     const current = this.current;
     return current ? { browserId: current.browserId, tabId: current.tabId } : undefined;
-  }
-
-  onFrame(listener: (frame: BrowserPeerFrame) => void): () => void {
-    if (this.closing) return () => {};
-    this.frameListeners.add(listener);
-    void this.syncScreencast();
-    return () => {
-      this.frameListeners.delete(listener);
-      if (this.frameListeners.size === 0) void this.syncScreencast();
-    };
   }
 
   async execute(action: BrowserAction): Promise<BrowserResultData> {
@@ -144,7 +132,7 @@ export class BrowserPeerSession implements BrowserPeer {
     try {
       if (action.name === 'list_tabs') {
         const { running, port, error, browsers } = this.bridge.getTree();
-        return { tree: { running, port, error, browsers } };
+        return { tree: { running, port, error, browsers: browsers.map(({ focusedWindowId: _focusedWindowId, ...browser }) => browser) } };
       }
       if (action.name === 'open_tab') return await this.bridge.openTab(action.browserId, action.url);
       if (action.name === 'focus_tab') {
@@ -162,7 +150,6 @@ export class BrowserPeerSession implements BrowserPeer {
         }
         if (existing && (!sameTarget || !existing.isConnected())) {
           if (this.current === previous) this.current = undefined;
-          await this.screencastSync;
           if (sameTarget) await existing.close().catch(() => {});
           else await existing.close();
         }
@@ -176,11 +163,10 @@ export class BrowserPeerSession implements BrowserPeer {
       const currentEntry = this.current;
       const driver = await currentEntry.driver;
       if (this.closing) throw new Error('浏览器会话已关闭。');
-      await this.syncScreencast();
       try {
         switch (action.name) {
           case 'navigate': await driver.navigate(action.url); return {};
-          case 'click': return await driver.click(action.ref);
+          case 'click': return await this.executeClick(driver, action.browserId, action.tabId, action.ref);
           case 'fill': return await driver.fill(action.ref, action.text, action.submit);
           case 'press': await driver.press(action.key); return {};
           case 'scroll': await driver.scroll(action.direction); return {};
@@ -188,9 +174,7 @@ export class BrowserPeerSession implements BrowserPeer {
           case 'observe': {
             const { screenshot, ...result } = await driver.observe(action.screenshot);
             if (!screenshot) return result;
-            if (screenshot.length > 10 * 1024 * 1024) throw new Error('截图超过 10 MiB 大小限制。');
-            const path = `browser-${randomUUID()}.png`;
-            await writeFile(join(this.directory, path), screenshot, { flag: 'wx', mode: 0o600 });
+            const path = await this.saveScreenshot(screenshot);
             return { ...result, screenshot: path };
           }
         }
@@ -206,12 +190,34 @@ export class BrowserPeerSession implements BrowserPeer {
     }
   }
 
+  async captureScreenshot(): Promise<{ browserId: string; tabId: number; title?: string; url?: string; screenshot: string } | null> {
+    const currentEntry = this.current;
+    if (this.closing || this.busy || !currentEntry) return null;
+    this.busy = true;
+    try {
+      const driver = await currentEntry.driver.catch(() => null);
+      if (!driver || this.closing || this.current !== currentEntry || !driver.isConnected()) return null;
+      const { title, url, screenshot } = await driver.screenshot();
+      if (this.closing || this.current !== currentEntry) return null;
+      const path = await this.saveScreenshot(screenshot);
+      return {
+        browserId: currentEntry.browserId,
+        tabId: currentEntry.tabId,
+        title: singleLine(title, 500),
+        url: url.slice(0, 4096),
+        screenshot: path,
+      };
+    } finally {
+      this.busy = false;
+    }
+  }
+
   close(): Promise<void> {
     return this.closing ??= (async () => {
-      this.frameListeners.clear();
+      for (const wake of [...this.abortWaits]) wake();
+      this.abortWaits.clear();
       const current = this.current;
       this.current = undefined;
-      await this.syncScreencast();
       if (current) {
         const driver = await current.driver.catch(() => null);
         await driver?.close();
@@ -219,37 +225,76 @@ export class BrowserPeerSession implements BrowserPeer {
     })();
   }
 
-  private syncScreencast(): Promise<void> {
-    const syncing = this.screencastSync.then(() => this.updateScreencast());
-    this.screencastSync = syncing.catch(() => {});
-    return syncing;
+  private async saveScreenshot(buffer: Buffer): Promise<string> {
+    if (buffer.length > 10 * 1024 * 1024) throw new Error('截图超过 10 MiB 大小限制。');
+    const path = `browser-${randomUUID()}.png`;
+    await writeFile(join(this.directory, path), buffer, { flag: 'wx', mode: 0o600 });
+    return path;
   }
 
-  private async updateScreencast(): Promise<void> {
-    const source = this.current;
-    const driver = source && this.frameListeners.size > 0 && !this.closing
-      ? await source.driver.catch(() => undefined)
-      : undefined;
-    if (!driver || this.current !== source || this.closing || this.frameListeners.size === 0) {
-      const previous = this.streamDriver;
-      this.streamDriver = undefined;
-      await previous?.stopScreencast().catch(() => {});
-      return;
-    }
-    if (this.streamDriver === driver) return;
-    const previous = this.streamDriver;
-    this.streamDriver = driver;
-    await previous?.stopScreencast().catch(() => {});
-    const target = { browserId: source!.browserId, tabId: source!.tabId };
-    try {
-      await driver.startScreencast(frame => {
-        if (this.streamDriver !== driver || this.current !== source) return;
-        for (const listener of this.frameListeners) {
-          try { listener({ ...frame, ...target }); } catch { /* Keep streaming for other subscribers. */ }
+  private async executeClick(
+    driver: BrowserDriver,
+    browserId: string,
+    tabId: number,
+    ref: string,
+  ): Promise<BrowserResultData> {
+    const existingTabIds = new Set(
+      this.bridge.getTree().browsers.find(item => item.browserId === browserId)?.tabs.map(tab => tab.tabId) ?? [],
+    );
+    let openedTab: { tabId: number; title: string; url: string } | undefined;
+    let notifyOpened: (() => void) | undefined;
+    const recordOpened = (tab: { tabId: number; openerTabId?: number; title: string; url: string }) => {
+      if (tab.tabId === tabId || tab.openerTabId !== tabId || existingTabIds.has(tab.tabId)) return;
+      if (openedTab && openedTab.tabId !== tab.tabId) return;
+      openedTab = {
+        tabId: tab.tabId,
+        title: tab.title.slice(0, 500),
+        url: tab.url.slice(0, 4096),
+      };
+      notifyOpened?.();
+    };
+    const syncFromTree = () => {
+      const tabs = this.bridge.getTree().browsers.find(item => item.browserId === browserId)?.tabs ?? [];
+      if (openedTab) {
+        const latest = tabs.find(tab => tab.tabId === openedTab!.tabId);
+        if (latest) {
+          openedTab = {
+            tabId: latest.tabId,
+            title: latest.title.slice(0, 500),
+            url: latest.url.slice(0, 4096),
+          };
         }
-      });
-    } catch {
-      if (this.streamDriver === driver) this.streamDriver = undefined;
+        return;
+      }
+      for (const tab of tabs) recordOpened(tab);
+    };
+    const unsubscribe = this.bridge.onTabUpserted(event => {
+      if (event.browserId === browserId) recordOpened(event.tab);
+    });
+    try {
+      const point = await driver.click(ref);
+      syncFromTree();
+      if (!openedTab && this.openedTabWaitMs > 0 && !this.closing) {
+        await new Promise<void>(resolve => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            this.abortWaits.delete(finish);
+            if (notifyOpened === finish) notifyOpened = undefined;
+            resolve();
+          };
+          const timer = setTimeout(finish, this.openedTabWaitMs);
+          timer.unref?.();
+          notifyOpened = finish;
+          this.abortWaits.add(finish);
+        });
+        syncFromTree();
+      }
+      return openedTab ? { ...point, openedTab } : point;
+    } finally {
+      unsubscribe();
     }
   }
 }

@@ -31,24 +31,53 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
   };
   class MockWindow extends EventEmitter {
     maximized = false;
+    options: Record<string, unknown>;
+    bounds: { x: number; y: number; width: number; height: number };
     webContents = Object.assign(new EventEmitter(), {
       mainFrame: { url: 'goallead://app/index.html' },
       setWindowOpenHandler() {},
+      isDestroyed: () => false,
+      send() {},
       session: { webRequest: { onHeadersReceived: (filter: { urls: string[] }, listener: NonNullable<typeof harness.headerListener>) => {
         harness.headerFilter = filter;
         harness.headerListener = listener;
       } } },
     });
-    constructor() { super(); harness.windows.push(this); }
+    constructor(options: Record<string, unknown> = {}) {
+      super();
+      this.options = options;
+      this.bounds = {
+        x: typeof options.x === 'number' ? options.x : 0,
+        y: typeof options.y === 'number' ? options.y : 0,
+        width: typeof options.width === 'number' ? options.width : 260,
+        height: typeof options.height === 'number' ? options.height : 48,
+      };
+      harness.windows.push(this);
+    }
     async loadURL(url: string) { this.webContents.mainFrame.url = url; harness.ready = true; }
+    getBounds() { return { ...this.bounds }; }
+    setBounds(next: { x: number; y: number; width: number; height: number }) { this.bounds = { ...next }; }
+    setVisibleOnAllWorkspaces() {}
+    show() {}
     maximize() { this.maximized = true; }
     unmaximize() { this.maximized = false; }
     isMaximized() { return this.maximized; }
     isMinimized() { return false; }
+    isDestroyed() { return false; }
     restore() {} focus() {}
   }
   const electron = {
     BrowserWindow: MockWindow,
+    Tray: class { setToolTip() {} setContextMenu() {} destroy() {} },
+    Menu: { buildFromTemplate: (items: unknown[]) => items },
+    nativeImage: { createFromBitmap: () => ({ setTemplateImage() {} }) },
+    screen: {
+      on() {},
+      removeListener() {},
+      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getDisplayMatching: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+    },
+    globalShortcut: { register: () => true, unregister() {} },
     app: Object.assign(app, {
       isPackaged: options.packaged ?? false,
       setName() {},
@@ -72,7 +101,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     platform: 'node', format: 'esm', plugins: [{ name: 'os-boundaries', setup(plugin) {
       plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
       plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents:
-        `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,dialog,ipcMain,protocol,shell,utilityProcess}=e;` }));
+        `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,dialog,globalShortcut,ipcMain,Menu,nativeImage,protocol,screen,shell,Tray,utilityProcess}=e;` }));
       plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
       plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({ contents: `
         export class PiHost {
@@ -104,7 +133,11 @@ test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', 
     await until(() => session.harness.ready);
     assert.equal(session.harness.paths.userData, profile);
     assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'goallead://app/index.html');
-    assert.equal(session.harness.windows[0]?.maximized, true);
+    assert.equal(session.harness.windows[0]?.maximized, false);
+    assert.equal(session.harness.windows[0]?.options.alwaysOnTop, true);
+    assert.equal(session.harness.windows[0]?.options.frame, false);
+    assert.equal(session.harness.windows[0]?.bounds.width, 260);
+    assert.equal(session.harness.windows[0]?.bounds.height, 48);
     assert.equal(session.harness.headerListener, null);
     assert.equal(existsSync(join(profile, 'data', 'tasks.sqlite')), true);
     const logFile = join(profile, 'logs', 'main.log');
@@ -149,14 +182,21 @@ test('开发窗口加载配置的服务，IPC 和导航只信任该来源及主 
     let prevented = false;
     window.webContents.emit('will-navigate', { preventDefault() { prevented = true; } }, `${rendererUrl}index.html`);
     assert.equal(prevented, false);
-    const toggleHandler = session.harness.handlers.get('window:maximize-toggle'); assert.ok(toggleHandler);
-    assert.equal(session.harness.windows[0]?.maximized, true);
-    const firstToggle = await toggleHandler(event);
-    assert.deepEqual(firstToggle.ok ? firstToggle.value : null, false);
-    assert.equal(session.harness.windows[0]?.maximized, false);
-    const secondToggle = await toggleHandler(event);
-    assert.deepEqual(secondToggle.ok ? secondToggle.value : null, true);
-    assert.equal(session.harness.windows[0]?.maximized, true);
+    assert.equal(session.harness.handlers.has('window:maximize-toggle'), false);
+    assert.equal(session.harness.handlers.has('browser:live-subscribe'), false);
+    assert.equal(session.harness.handlers.has('browser:live-unsubscribe'), false);
+    for (const [channel, input] of [
+      ['window:companion-state', undefined],
+      ['window:companion-mode', { mode: 'command' }],
+      ['window:companion-hotkey', { hotkey: 'disabled' }],
+    ] as const) {
+      const chHandler = session.harness.handlers.get(channel);
+      assert.ok(chHandler, channel);
+      window.webContents.mainFrame.url = 'https://evil.example/';
+      const blocked = await chHandler(event, input);
+      assert.equal(blocked.ok, false, channel);
+      if (!blocked.ok) assert.equal(blocked.error.code, 'GOALLEAD_403', channel);
+    }
   } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
 });
 

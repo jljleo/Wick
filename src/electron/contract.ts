@@ -5,13 +5,21 @@ import type {
   RespondBrowserPairingInput, RevokeBrowserPairingInput,
 } from '../browser-bridge-contract.ts';
 import type {
-  LiveViewEvent, LiveViewFrame, LiveViewStatus, LiveViewSubscriptionResult,
-} from '../live-view.ts';
+  CompanionEvent, CompanionHotkey, CompanionMode, CompanionWindowState,
+  SetCompanionHotkeyInput, SetCompanionModeInput,
+} from './companion-window.ts';
 import type {
   TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
 } from '../workspace-contract.ts';
 
-export type { LiveViewEvent, LiveViewFrame, LiveViewStatus, LiveViewSubscriptionResult };
+export type {
+  CompanionEvent,
+  CompanionHotkey,
+  CompanionMode,
+  CompanionWindowState,
+  SetCompanionHotkeyInput,
+  SetCompanionModeInput,
+};
 export type BrowserTarget = FocusBrowserTabInput;
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledrejection';
@@ -53,10 +61,10 @@ export interface GoalLeadApi {
   respondBrowserPairing(input: RespondBrowserPairingInput): Promise<void>;
   revokeBrowserPairing(input: RevokeBrowserPairingInput): Promise<void>;
   revealBrowserExtension(): Promise<void>;
-  toggleMaximize(): Promise<boolean>;
   focusBrowserTab(input: FocusBrowserTabInput): Promise<void>;
   openBrowserTab(input: OpenBrowserTabInput): Promise<{ tabId: number }>;
-  subscribeLiveView(input: { taskId: string }): Promise<LiveViewSubscriptionResult>;
-  unsubscribeLiveView(input: { taskId: string }): Promise<void>;
-  onLiveView(listener: (event: LiveViewEvent) => void): () => void;
+  getCompanionState(): Promise<CompanionWindowState>;
+  setCompanionMode(input: SetCompanionModeInput): Promise<CompanionWindowState>;
+  setCompanionHotkey(input: SetCompanionHotkeyInput): Promise<CompanionWindowState>;
+  onCompanionEvent(listener: (event: CompanionEvent) => void): () => void;
 }

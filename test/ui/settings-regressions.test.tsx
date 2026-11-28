@@ -48,10 +48,12 @@ describe('migrated provider and model settings', () => {
       settingsPage: 'general',
       composeNewTask: false,
       composeFocusSeq: 0,
-      taskRailOpen: false,
-      railCollapsed: false,
+      companionMode: 'expanded',
+      companionHotkey: 'Alt+Space',
+      companionHotkeyConflict: false,
       historyOpen: false,
       selectedTarget: null,
+      targetMode: 'auto',
       drafts: {},
       sendTransactions: {},
       sendOperations: {},
@@ -70,15 +72,31 @@ describe('migrated provider and model settings', () => {
       error: null,
       extensionPath: '/ext/chromium',
     });
-    mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
-    mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
-    mockApi.onLiveView.mockReturnValue(() => {});
     mockApi.getUsage.mockResolvedValue({
       entries: 0,
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
       byDay: [], byTask: [], byAgent: [], byModel: [],
     });
     mockApi.openProviderAuth.mockResolvedValue(undefined);
+    mockApi.getCompanionState.mockResolvedValue({
+      mode: 'expanded',
+      hotkey: 'Alt+Space',
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    });
+    mockApi.setCompanionMode.mockImplementation(async ({ mode }) => ({
+      mode,
+      hotkey: useShell.getState().companionHotkey,
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    }));
+    mockApi.setCompanionHotkey.mockImplementation(async ({ hotkey }) => ({
+      mode: useShell.getState().companionMode,
+      hotkey,
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    }));
+    mockApi.onCompanionEvent.mockImplementation(() => () => {});
   });
 
   it('groups providers and keeps search and connect names accessible', async () => {
@@ -385,5 +403,33 @@ describe('migrated provider and model settings', () => {
     await user.click(document.querySelector<HTMLButtonElement>('[data-settings-page="general"]')!);
     await user.click(document.querySelector<HTMLButtonElement>('#agent-model-trigger')!);
     expect(await screen.findByRole('option', { name: 'OpenAI · GPT-6 Luna' })).toBeInTheDocument();
+  });
+
+  it('updates global companion hotkey preset and shows amber conflict warning when unavailable', async () => {
+    mockApi.setCompanionHotkey.mockResolvedValueOnce({
+      mode: 'expanded',
+      hotkey: 'CommandOrControl+Shift+Space',
+      hotkeyConflict: true,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('价格调研');
+    await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
+    expect(document.querySelector('#setting-companion-hotkey-value')).toHaveTextContent('Alt + Space');
+
+    await user.click(document.querySelector<HTMLButtonElement>('#setting-companion-hotkey-trigger')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#setting-companion-hotkey-option-1')!);
+
+    await waitFor(() => expect(mockApi.setCompanionHotkey).toHaveBeenCalledWith({
+      hotkey: 'CommandOrControl+Shift+Space',
+    }));
+    const conflict = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('#settings-hotkey-conflict');
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    expect(conflict).toHaveClass('settings-option-warning');
+    expect(conflict).toHaveTextContent('快捷键注册冲突');
   });
 });

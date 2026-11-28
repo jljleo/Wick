@@ -2,11 +2,10 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { UsageFilter, UsageSummary, WorkspaceSnapshot } from '../../workspace-contract.ts';
 import { Button } from '../components/ui/button.tsx';
-import { AppIcon, ArrowLeft, SidebarLeft } from '../components/ui/icon.tsx';
+import { AppIcon, ArrowLeft } from '../components/ui/icon.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select.tsx';
 import { EmptyNote } from '../components/ui.tsx';
 import { TaskHistory } from '../features/live/TaskHistory.tsx';
-import { useMediaQuery } from '../hooks/use-media-query.ts';
 import { api } from '../lib/api.ts';
 import { formatTokens } from '../lib/format.ts';
 import { useShell } from '../stores/shell.ts';
@@ -58,14 +57,17 @@ function UsageGroup({ title, rows, fallback }: { title: string; rows: React.Reac
   return <section className="usage-detail"><div className="usage-detail-heading"><h2>{title}</h2></div>{rows || <EmptyNote>{fallback}</EmptyNote>}</section>;
 }
 
-export function UsagePage({ workspace, loading = false }: { workspace?: WorkspaceSnapshot; loading?: boolean }) {
+export function UsagePage({
+  workspace,
+  loading = false,
+  embedded = false,
+}: {
+  workspace?: WorkspaceSnapshot;
+  loading?: boolean;
+  embedded?: boolean;
+}) {
   const enterTaskSpace = useShell(state => state.enterTaskSpace);
   const setPage = useShell(state => state.setPage);
-  const railCollapsed = useShell(state => state.railCollapsed);
-  const setRailCollapsed = useShell(state => state.setRailCollapsed);
-  const taskRailOpen = useShell(state => state.taskRailOpen);
-  const setTaskRailOpen = useShell(state => state.setTaskRailOpen);
-  const narrow = useMediaQuery('(max-width: 830px)');
   const [filter, setFilter] = useState<UsageFilter>({});
   const [submittedInputs, setSubmittedInputs] = useState({ taskId: '', provider: '', model: '', fromDate: '', toDate: '' });
   const [querySeq, setQuerySeq] = useState(0);
@@ -117,30 +119,13 @@ export function UsagePage({ workspace, loading = false }: { workspace?: Workspac
     <section id="page-usage">
       <header className="page-heading usage-heading">
         <div className="usage-heading__left">
-          {narrow || railCollapsed ? (
-            <Button
-              id="toggle-task-nav"
-              type="button"
-              variant="outline"
-              size="sm"
-              aria-label={narrow ? (taskRailOpen ? '关闭侧边栏' : '打开侧边栏') : '展开侧边栏'}
-              aria-expanded={narrow ? taskRailOpen : !railCollapsed}
-              onClick={() => {
-                if (narrow) setTaskRailOpen(!taskRailOpen);
-                else setRailCollapsed(false);
-              }}
-            >
-              <AppIcon icon={SidebarLeft} />
-              <span>浏览器</span>
-            </Button>
-          ) : null}
           <Button type="button" variant="outline" size="sm" onClick={() => setPage('taskspace')}>
             <AppIcon icon={ArrowLeft} />
             <span>返回工作台</span>
           </Button>
           <h1>用量</h1>
         </div>
-        <TaskHistory workspace={workspace} loading={loading} />
+        {!embedded ? <TaskHistory workspace={workspace} loading={loading} /> : null}
       </header>
       <form id="usage-filter" className="filter-row" onSubmit={event => {
         event.preventDefault();

@@ -40,7 +40,7 @@ function parseDesignMarkdownColors(markdown: string): Record<string, string> {
 
 describe('Design tokens WCAG AA contrast, typography, 4px grid, and neutral palette hygiene', () => {
   const baseCss = readFileSync(resolve(root, 'src/renderer/styles/base.css'), 'utf8');
-  const workspaceCss = readFileSync(resolve(root, 'src/renderer/styles/visual-workspace.css'), 'utf8');
+  const workspaceCss = readFileSync(resolve(root, 'src/renderer/styles/companion.css'), 'utf8');
   const appCss = readFileSync(resolve(root, 'src/renderer/styles/app.css'), 'utf8');
   const popupHtml = readFileSync(resolve(root, 'extensions/chromium/popup.html'), 'utf8');
   const designMd = readFileSync(resolve(root, 'DESIGN.md'), 'utf8');
@@ -118,7 +118,7 @@ describe('Design tokens WCAG AA contrast, typography, 4px grid, and neutral pale
     for (const [name, content] of [
       ['base.css', baseCss],
       ['app.css', appCss],
-      ['visual-workspace.css', workspaceCss],
+      ['companion.css', workspaceCss],
       ['popup.html', popupHtml],
     ] as const) {
       const stripped = content.replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ' '));

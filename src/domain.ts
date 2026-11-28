@@ -75,6 +75,7 @@ export const eventSchema = z.object({
   browserAction: z.object({
     name: z.enum(['list_tabs', 'open_tab', 'focus_tab', 'navigate', 'observe', 'click', 'fill', 'press', 'scroll', 'wait_for']),
     browserId: z.string().min(1).max(120).optional(), tabId: z.number().int().positive().optional(),
+    openedTabId: z.number().int().positive().optional(),
     outcome: z.enum(['completed', 'failed']), code: z.string().max(100).optional(),
     summary: z.string().max(1000), x: z.number().finite().optional(), y: z.number().finite().optional(),
     screenshot: z.string().min(1).max(1000).refine(value =>

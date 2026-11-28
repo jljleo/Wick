@@ -12,27 +12,6 @@ import { Store } from '../src/store.ts';
 import { Workbench } from '../src/workbench.ts';
 import { FakeRuntime, settings } from './agent-fixture.ts';
 
-function readJpegSize(bytes: Buffer): { width: number; height: number } {
-  assert.equal(bytes.subarray(0, 2).toString('hex'), 'ffd8', '必须是有效 JPEG SOI');
-  let offset = 2;
-  while (offset + 3 < bytes.length) {
-    assert.equal(bytes[offset++], 0xff);
-    while (bytes[offset] === 0xff) offset++;
-    const marker = bytes[offset++];
-    assert.ok(marker !== undefined && marker !== 0xd9 && marker !== 0xda, '未找到 JPEG SOF 帧头');
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
-    const length = bytes.readUInt16BE(offset);
-    assert.ok(length >= 2 && offset + length <= bytes.length, 'JPEG 段长度无效');
-    const isFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
-    if (isFrame) {
-      assert.ok(length >= 7, 'JPEG SOF 段长度不足');
-      return { width: bytes.readUInt16BE(offset + 5), height: bytes.readUInt16BE(offset + 3) };
-    }
-    offset += length;
-  }
-  throw new Error('未找到 JPEG SOF 帧头');
-}
-
 test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 60000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'codelead-driver-'));
   const extensionPath = resolve('extensions/chromium');
@@ -114,119 +93,11 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
     const fresh = await driver.observe();
     assert.match(fresh.snapshot, /button "Go"/);
     await assert.rejects(driver.click(button), { code: 'STALE_REF' });
-    const frames: Parameters<Parameters<BrowserDriver['startScreencast']>[0]>[0][] = [];
-    const acknowledgements: number[] = [];
-    const ackTimes: number[] = [];
-    let acknowledge!: () => void;
-    const ack = new Promise<void>(resolveAck => { acknowledge = resolveAck; });
-    const forwarded = bridge.sendCdpCommand.bind(bridge);
-    bridge.sendCdpCommand = async (browserId, tabId, method, params, sessionId) => {
-      if (method === 'Page.screencastFrameAck') {
-        acknowledgements.push((params as { sessionId: number }).sessionId);
-        ackTimes.push(Date.now());
-        acknowledge();
-      }
-      return forwarded(browserId, tabId, method, params, sessionId);
-    };
-    const firstFrame = new Promise<void>((resolveFrame, rejectFrame) => {
-      const timeout = setTimeout(() => rejectFrame(new Error('等待真实扩展 screencast 首帧超时')), 10000);
-      void driver!.startScreencast(frame => {
-        frames.push(frame);
-        if (frames.length === 1) { clearTimeout(timeout); resolveFrame(); }
-      }).catch(error => { clearTimeout(timeout); rejectFrame(error); });
-    });
-    await firstFrame;
-    const readFrameRgb = (data: string) => page.evaluate(async b64 => {
-      const img = new Image();
-      img.src = `data:image/jpeg;base64,${b64}`;
-      await img.decode();
-      const canvas = document.createElement('canvas');
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('2d context unavailable');
-      ctx.drawImage(img, 0, 0);
-      const pixel = ctx.getImageData(Math.max(0, img.width - 40), Math.max(0, img.height - 40), 1, 1).data;
-      return [pixel[0] ?? 0, pixel[1] ?? 0, pixel[2] ?? 0] as const;
-    }, data);
-    const waitFrameColor = async (predicate: (rgb: readonly [number, number, number]) => boolean, message: string) => {
-      let lastRgb: readonly [number, number, number] = [0, 0, 0];
-      for (let attempt = 0; attempt < 40; attempt++) {
-        const latest = frames.at(-1);
-        if (latest) {
-          lastRgb = await readFrameRgb(latest.data);
-          if (predicate(lastRgb)) return lastRgb;
-        }
-        await new Promise(done => setTimeout(done, 25));
-      }
-      assert.fail(`${message} (最后像素=${JSON.stringify(lastRgb)}, 总帧数=${frames.length})`);
-    };
-    await new Promise(done => setTimeout(done, 20));
-    await page.evaluate(() => {
-      document.body.style.background = '#ff0000';
-      document.querySelector('#result')!.textContent = 'single-update';
-    });
-    await ack;
-    assert.ok(acknowledgements.length > 0);
-    assert.equal(acknowledgements[0], frames[0]!.sessionId);
-    const jpegBytes = Buffer.from(frames[0]!.data, 'base64');
-    assert.equal(jpegBytes.subarray(0, 3).toString('hex'), 'ffd8ff');
-    const decodedSize = readJpegSize(jpegBytes);
-    assert.equal(frames[0]!.viewport.width, 1920);
-    assert.ok(frames[0]!.viewport.height > 0);
-    assert.equal(frames[0]!.width, decodedSize.width);
-    assert.equal(frames[0]!.height, decodedSize.height);
-    assert.ok(frames[0]!.width > 1200 && frames[0]!.width <= 1280, `实际 JPEG 宽度应在 (1200, 1280] 之间: ${frames[0]!.width}`);
-    assert.ok(frames[0]!.width < frames[0]!.viewport.width);
-    assert.equal(frames[0]!.height, Math.round(1280 * frames[0]!.viewport.height / frames[0]!.viewport.width));
-    await waitFrameColor(([r, g, b]) => r > 200 && g < 50 && b < 50, '初始帧后单次重绘应更新到红色画面');
-
-    const pulseAckStart = ackTimes.length;
-    const pulseTimer = setInterval(() => {
-      void page.locator('#result').evaluate(element => {
-        element.textContent = element.textContent === 'a' ? 'b' : 'a';
-      }).catch(() => {});
-    }, 30);
-    try {
-      for (let attempt = 0; attempt < 200 && ackTimes.length < pulseAckStart + 2; attempt++) {
-        await new Promise(done => setTimeout(done, 20));
-      }
-    } finally {
-      clearInterval(pulseTimer);
-    }
-    assert.ok(ackTimes.length >= pulseAckStart + 2, '活跃动画期间应收到连续延迟 ack');
-    assert.ok(ackTimes[1]! - ackTimes[0]! >= 100, `源头 ack 间隔应受背压节流 (>=100ms): ${ackTimes[1]! - ackTimes[0]!}`);
-    assert.ok(ackTimes[pulseAckStart + 1]! - ackTimes[pulseAckStart]! >= 100,
-      `活跃动画连续 ack 间隔应受背压节流 (>=100ms): ${ackTimes[pulseAckStart + 1]! - ackTimes[pulseAckStart]!}`);
-    await new Promise(done => setTimeout(done, 15));
-    await page.evaluate(() => {
-      document.body.style.background = '#0000ff';
-      document.querySelector('#result')!.textContent = 'final-blue';
-    });
-    await waitFrameColor(([r, g, b]) => b > 200 && r < 50 && g < 50, '脉冲后单次终态重绘应收敛到蓝色画面');
-    const quietCountStart = frames.length;
-    await new Promise(done => setTimeout(done, 500));
-    assert.ok(frames.length - quietCountStart < 4,
-      `静止页面不应触发持续补拍反馈环路（500ms 新增 ${frames.length - quietCountStart} 帧）`);
-    const liveObserved = await driver.observe();
-    const liveInput = liveObserved.snapshot.match(/textbox "Query" \[ref=([^\]]+)\]/)?.[1];
-    const liveButton = liveObserved.snapshot.match(/button "Go" \[ref=([^\]]+)\]/)?.[1];
-    assert.ok(liveInput && liveButton);
-    await driver.fill(liveInput, 'during-live');
-    await driver.click(liveButton);
-    assert.equal(await page.locator('#result').textContent(), 'during-live');
-    await driver.stopScreencast();
-    const stoppedFrameCount = frames.length;
-    const ackCountAtStop = acknowledgements.length;
-    await page.locator('#result').evaluate(element => { element.textContent = 'stopped'; });
-    await new Promise(done => setTimeout(done, 160));
-    assert.equal(frames.length, stoppedFrameCount, '最后一个订阅退出后应停止 screencast');
-    assert.equal(acknowledgements.length, ackCountAtStop, 'stopScreencast 后不得发送延迟中的 ack');
-    await driver.startScreencast(frame => frames.push(frame));
+    const shot = await driver.screenshot();
+    assert.equal(shot.title, 'Driver fixture');
+    assert.match(shot.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+    assert.equal(shot.screenshot.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
     await driver.close();
-    const closedFrameCount = frames.length;
-    await new Promise(done => setTimeout(done, 150));
-    assert.equal(frames.length, closedFrameCount, '关闭驱动后不得继续出帧');
     assert.equal(page.isClosed(), false);
     assert.equal(await page.title(), 'Driver fixture');
     const store = new Store(join(directory, 'tasks.sqlite'));

@@ -90,10 +90,12 @@ describe('CommandDock unified bottom command bar', () => {
       settingsPage: 'general',
       composeNewTask: false,
       composeFocusSeq: 0,
-      taskRailOpen: false,
-      railCollapsed: false,
+      companionMode: 'expanded',
+      companionHotkey: 'Alt+Space',
+      companionHotkeyConflict: false,
       historyOpen: false,
       selectedTarget: null,
+      targetMode: 'auto',
       drafts: {},
       draftRevisions: {},
       sendTransactions: {},
@@ -122,9 +124,6 @@ describe('CommandDock unified bottom command bar', () => {
       error: null,
       extensionPath: '/ext/chromium',
     });
-    mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
-    mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
-    mockApi.onLiveView.mockReturnValue(() => {});
     mockApi.focusBrowserTab.mockResolvedValue(undefined);
     mockApi.openBrowserTab.mockResolvedValue({ tabId: 99 });
     mockApi.getUsage.mockResolvedValue({
@@ -132,22 +131,34 @@ describe('CommandDock unified bottom command bar', () => {
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
       byDay: [], byTask: [], byAgent: [], byModel: [],
     });
+    mockApi.getCompanionState.mockResolvedValue({
+      mode: 'expanded',
+      hotkey: 'Alt+Space',
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    });
+    mockApi.setCompanionMode.mockImplementation(async ({ mode }) => ({
+      mode,
+      hotkey: useShell.getState().companionHotkey,
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    }));
+    mockApi.onCompanionEvent.mockImplementation(() => () => {});
   });
 
-  it('places the task command dock inside the canvas with one main command row', async () => {
+  it('places the task command dock inside CompanionShell footer with one main command row', async () => {
     renderApp();
     await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
 
     const dock = document.querySelector<HTMLElement>('#command-dock');
-    expect(dock?.closest('.live-viewport')).not.toBeNull();
+    expect(dock?.closest('#companion-card')).not.toBeNull();
     const mainRow = dock?.querySelector<HTMLElement>('.command-dock__main-row');
     expect(mainRow).not.toBeNull();
     const messageEl = mainRow?.querySelector<HTMLTextAreaElement>('#message');
     expect(messageEl).not.toBeNull();
     expect(messageEl).not.toHaveAttribute('data-slot', 'textarea');
     expect(mainRow?.querySelector('.command-dock__toolbar')).not.toBeNull();
-    expect(document.querySelectorAll('.visual-workspace__header')).toHaveLength(1);
-    expect(document.querySelector('.live-viewport__bar')).toBeNull();
+    expect(document.querySelectorAll('.companion-header')).toHaveLength(1);
     expect(document.querySelector('.command-dock__new-toggle')).toBeNull();
     expect(document.querySelector('.command-dock__model-tag')).toBeNull();
   });
@@ -156,7 +167,7 @@ describe('CommandDock unified bottom command bar', () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     const textarea = screen.getByRole('textbox', { name: '新任务内容' });
     Object.defineProperty(textarea, 'scrollHeight', { configurable: true, get: () => 98 });
 
@@ -213,15 +224,12 @@ describe('CommandDock unified bottom command bar', () => {
     renderApp();
     await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
 
-    // Select a tab from left BrowserTreeRail
-    const rail = screen.getByRole('complementary', { name: '浏览器与工作区导航' });
-    await user.click(rail.querySelector<HTMLButtonElement>('[data-browser-id="chrome-main"][data-tab-id="11"]')!);
+    // Select a tab from TabPicker
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-target-trigger')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#tab-option-chrome-main-11')!);
 
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
-    expect(screen.getByText(/目标 · 目标商品页/)).toBeInTheDocument();
-    const chipRow = document.querySelector('.command-dock__main-row .command-dock__context-row');
-    expect(chipRow).not.toBeNull();
-    expect(chipRow?.querySelector('.command-dock__chip-meta')).toHaveTextContent('Chrome · shop.example.com');
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
+    expect(document.querySelector('#companion-target-chip')).toHaveTextContent('Chrome · 目标商品页');
 
     const message = screen.getByRole('textbox', { name: '新任务内容' });
     await user.type(message, '带目标新建');
@@ -238,7 +246,7 @@ describe('CommandDock unified bottom command bar', () => {
 
     // Now clear target chip with × and send a follow-up from scratch (without target)
     await waitFor(() => expect(useShell.getState().taskSpaceId).toBe(created.id));
-    await user.click(screen.getByRole('button', { name: '清除目标标签' }));
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-target-clear')!);
     expect(useShell.getState().selectedTarget).toBeNull();
 
     const followUp = screen.getByRole('textbox', { name: '当前任务消息' });
@@ -256,7 +264,7 @@ describe('CommandDock unified bottom command bar', () => {
     renderApp();
     await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
 
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await user.type(screen.getByRole('textbox', { name: '新任务内容' }), '可能已创建');
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);
 
@@ -369,8 +377,8 @@ describe('CommandDock unified bottom command bar', () => {
 
     renderApp();
     await screen.findByRole('heading', { name: '运行中监控任务', level: 1 });
-    const rail = screen.getByRole('complementary', { name: '浏览器与工作区导航' });
-    await user.click(rail.querySelector<HTMLButtonElement>('[data-browser-id="chrome-main"][data-tab-id="11"]')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-target-trigger')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#tab-option-chrome-main-11')!);
 
     const steerBtn = document.querySelector<HTMLButtonElement>('#send')!;
     expect(steerBtn).toHaveTextContent('暂停并纠偏');
@@ -411,7 +419,7 @@ describe('CommandDock unified bottom command bar', () => {
     await waitFor(() => expect(textarea).toHaveValue(''));
   });
 
-  it('supports island pause/stop/trajectory controls and paused intervention retry on not-applied', async () => {
+  it('supports status strip pause/stop/records controls and paused intervention retry on not-applied', async () => {
     const user = userEvent.setup();
     useShell.setState({ taskSpaceId: runningTask.id });
     localStorage.setItem(LAST_TASK_KEY, runningTask.id);
@@ -433,23 +441,24 @@ describe('CommandDock unified bottom command bar', () => {
     const { queryClient } = renderApp();
     await screen.findByRole('heading', { name: '运行中监控任务', level: 1 });
 
-    const island = document.querySelector<HTMLElement>('.dynamic-island');
-    expect(island?.closest('.live-viewport')).not.toBeNull();
-    expect(island?.querySelector('#dock-pause')).not.toBeNull();
-    expect(document.querySelector('#command-dock')?.contains(island!)).toBe(false);
+    const strip = document.querySelector<HTMLElement>('.companion-status-strip');
+    expect(strip?.closest('#companion-card')).not.toBeNull();
+    expect(strip?.querySelector('#companion-pause')).not.toBeNull();
+    expect(document.querySelector('#command-dock')?.contains(strip!)).toBe(false);
     expect(document.querySelector('.command-dock__capsule')).toBeNull();
 
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-pause')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-pause')!);
     await waitFor(() => expect(mockApi.pauseTask).toHaveBeenCalledWith({ taskId: runningTask.id }));
 
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-stop')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-stop')!);
     await waitFor(() => expect(mockApi.cancelTask).toHaveBeenCalledWith({ taskId: runningTask.id }));
 
-    // Open trajectory via status capsule (inline records panel)
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    // Open records panel via status strip (inline records panel)
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
     expect(within(panel).getByRole('tab', { name: '完整工作记录', selected: true })).toBeInTheDocument();
     await user.click(within(panel).getByRole('button', { name: '收起工作记录' }));
+    await waitFor(() => expect(document.activeElement?.id).toBe('companion-records-toggle'));
 
     // Switch task state to paused and test 调整并继续 not-applied retry preserving requestId
     mockApi.getWorkspace.mockResolvedValue({
@@ -464,6 +473,7 @@ describe('CommandDock unified bottom command bar', () => {
       runs: [],
       messageCursor: 2,
     });
+    await queryClient.cancelQueries();
     queryClient.setQueryData(['workspace'], {
       ...structuredClone(workspace),
       tasks: [pausedTask],
@@ -478,7 +488,9 @@ describe('CommandDock unified bottom command bar', () => {
     });
 
     await waitFor(() => expect(document.querySelector('#send')).toHaveTextContent('调整并继续'));
-    await user.type(screen.getByRole('textbox', { name: '当前任务消息' }), '重试介入');
+    const input = screen.getByRole('textbox', { name: '当前任务消息' });
+    await user.type(input, '重试介入');
+    expect(input).toHaveValue('重试介入');
     mockApi.interveneTask.mockRejectedValueOnce(new Error('transient'));
     mockApi.getTaskSubmission.mockResolvedValueOnce('not-applied');
 
@@ -541,15 +553,16 @@ describe('CommandDock unified bottom command bar', () => {
 
     renderApp();
     await screen.findByRole('heading', { name: '运行中监控任务', level: 1 });
-    const rail = screen.getByRole('complementary', { name: '浏览器与工作区导航' });
-    await user.click(rail.querySelector<HTMLButtonElement>('[data-browser-id="chrome-main"][data-tab-id="11"]')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-target-trigger')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#tab-option-chrome-main-11')!);
 
     await user.type(screen.getByRole('textbox', { name: '当前任务消息' }), '锁定目标 11 纠偏');
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);
     await waitFor(() => expect(mockApi.pauseTask).toHaveBeenCalledOnce());
 
-    // Simulate user changing target tab (clicking tab 99 in rail) and even clearing target while pauseTask is still settling
-    await user.click(rail.querySelector<HTMLButtonElement>('[data-browser-id="chrome-main"][data-tab-id="99"]')!);
+    // Simulate user changing target tab (clicking tab 99 in TabPicker) while pauseTask is still settling
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-target-trigger')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#tab-option-chrome-main-99')!);
     expect(useShell.getState().selectedTarget?.tabId).toBe(99);
 
     mockApi.getTask.mockResolvedValue({
@@ -572,7 +585,7 @@ describe('CommandDock unified bottom command bar', () => {
     const capturedRequestId = mockApi.interveneTask.mock.calls[0]![0].requestId;
 
     // Now clear target completely before clicking retry — retry still reuses original target 11 and requestId
-    await user.click(screen.getByRole('button', { name: '清除目标标签' }));
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-target-clear')!);
     expect(useShell.getState().selectedTarget).toBeNull();
     mockApi.interveneTask.mockResolvedValueOnce({ runId: 'run-intervene-retry' });
     mockApi.getTaskSubmission.mockResolvedValueOnce('applied');
@@ -731,7 +744,7 @@ describe('CommandDock unified bottom command bar', () => {
 
     renderApp();
     await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
 
     const textarea = screen.getByRole('textbox', { name: '新任务内容' });
     await user.type(textarea, '锁定期间回车创建');
@@ -782,7 +795,7 @@ describe('CommandDock unified bottom command bar', () => {
 
     renderApp();
     await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     const message = screen.getByRole('textbox', { name: '新任务内容' });
     await user.type(message, '快速连点创建审计');
 
@@ -810,12 +823,12 @@ describe('CommandDock unified bottom command bar', () => {
     expect(mockApi.createTask).toHaveBeenCalledTimes(1);
   });
 
-  it('discloses extension bridge & privacy boundary without legacy Python or isolated Chrome claims', async () => {
+  it('keeps the first-run execution and privacy disclosure concise', async () => {
     const user = userEvent.setup();
     localStorage.removeItem(LOCAL_EXECUTION_CONSENT_KEY);
     renderApp();
     await screen.findByRole('heading', { name: '竞品价格整理', level: 1 });
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
 
     const message = screen.getByRole('textbox', { name: '新任务内容' });
     await user.type(message, '核对边界说明');
@@ -823,12 +836,11 @@ describe('CommandDock unified bottom command bar', () => {
 
     const dialog = await screen.findByRole('alertdialog', { name: '允许本地任务执行？' });
     const text = dialog.textContent ?? '';
-    expect(text).toContain('通过已授权的浏览器扩展读取并操作目标标签');
-    expect(text).toContain('不会运行任意 Python，也不会关闭你的浏览器或标签页');
-    expect(text).toContain('可能发送给所选模型供应商');
-    expect(text).not.toContain('完整 Python');
+    expect(text).toContain('读取并操作已授权的标签页');
+    expect(text).toContain('会发送给所选模型供应商');
+    expect(text).toContain('不会关闭你的浏览器或标签页');
+    expect(text).not.toContain('Python');
     expect(text).not.toContain('独立 Chromium Profile');
-    expect(text).not.toContain('不连接');
 
     await user.click(within(dialog).getByRole('button', { name: '暂不执行' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
@@ -885,9 +897,10 @@ describe('CommandDock unified bottom command bar', () => {
     await user.type(textarea, '待办期间暂存草稿');
     expect(textarea).toHaveValue('待办期间暂存草稿');
 
-    await user.click(document.querySelector<HTMLButtonElement>('#task-pending [aria-label="暂时收起待办"], #task-pending button[title="稍后处理"], .dynamic-island button[aria-label="暂时收起待办"]')!);
-    const islandPendingBtn = await screen.findByRole('button', { name: /待处理/ });
-    await user.click(islandPendingBtn);
+    await user.click(within(document.querySelector<HTMLElement>('#task-pending')!).getByRole('button', { name: '稍后处理' }));
+    const pendingReopenBtn = document.querySelector<HTMLButtonElement>('#companion-pending-reopen')!;
+    expect(pendingReopenBtn).toHaveTextContent('待处理');
+    await user.click(pendingReopenBtn);
     await waitFor(() => expect(document.querySelector('#task-pending textarea')).toHaveFocus());
   });
 

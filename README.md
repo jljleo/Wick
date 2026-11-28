@@ -2,8 +2,8 @@
 
 CodeLead 是一个本地优先的 Electron 桌面工作台，用来连接用户日常浏览器并监督 Browser Agent 完成网页任务。
 
-- **当前已运行基线**：无项目单内置 `Browser Agent` 工作台，已接入纯 TypeScript `BrowserBridgeServer`（应用内 4 位核对码一键授权）+ `extensions/chromium/` MV3 扩展 + `Playwright` 10 个固定原子浏览器工具，并已按 [DESIGN.md](DESIGN.md) v2 落地单页极简视觉工作台（`BrowserTreeRail`、`LiveViewport`、顶栏嵌入式 `TaskStatusIsland`、`CommandDock`、`ResultCard`、`PendingForms`、`ModelFailureRecovery`、`TaskHistory`）；支持已有标签续接与从零新开标签执行、持续 screencast 实时画面流与停流定格帧、空间光标轨迹、暂停核对继续、人工问答/滑块协同、模型失败重试、归档/取消归档/删除、记录回看、已配置供应商「重新连接」与 SDK 用量统计。
-- **已确认演进路线（实施中）**：以纯 TypeScript（`Pi Agent` + 极薄 Chromium MV3 扩展桥 + `Playwright`）连接日常浏览器（Chrome / Edge / Arc），分 4 模块演进（`browser-bridge` 已完成验收 → `playwright-driver` 已完成验收 → `visual-workspace` 已完成验收 → `parallel-wall` 暂缓待另行规划，详见 [docs/requirements.md](docs/requirements.md)）。
+- **当前已运行基线**：无项目单内置 `Browser Agent` 工作台，已接入纯 TypeScript `BrowserBridgeServer`（应用内 4 位核对码一键授权）+ `extensions/chromium/` MV3 扩展 + `Playwright` 10 个固定原子浏览器工具，并运行 [DESIGN.md](DESIGN.md) 旧版单页视觉工作台（`BrowserTreeRail`、`LiveViewport`、顶栏嵌入式 `TaskStatusIsland`、`CommandDock`、`ResultCard`、`PendingForms`、`ModelFailureRecovery`、`TaskHistory`）；支持已有标签续接与从零新开标签执行、持续 screencast 实时画面流与停流定格帧、空间光标轨迹、暂停核对继续、人工问答/滑块协同、模型失败重试、归档/取消归档/删除、记录回看、已配置供应商「重新连接」与 SDK 用量统计。
+- **已确认演进路线（路线 B 实施中）**：模块 1–3（`browser-bridge`、`playwright-driver`、`visual-workspace`）已完成当前基线验收，原旧模块 4 `parallel-wall` 已取消；下一步演进为**极轻悬浮桌面个人 AI 助手（路线 B）**，分 2 模块推进：`companion-browser-flow`（待实施，取消伪直播大画布切入单轻窗悬浮伴侣并跑通衍生新标签自动跟随与关键节点图证）→ `parallel-companion`（待模块 1 验收后细化多任务按标签互斥并发，详见 [docs/requirements.md](docs/requirements.md) 第六节）。
 
 ## 核心目录
 
@@ -11,7 +11,7 @@ CodeLead 是一个本地优先的 Electron 桌面工作台，用来连接用户�
 - `src/`：Workbench 任务协调、SQLite 存储、Pi SDK 会话、回环浏览器桥接（`loopback-ws.ts` / `browser-bridge.ts`）、Playwright 驱动与中转（`cdp-relay.ts` / `browser-driver.ts` / `browser-peer.ts`）、实时画面推送（`live-view.ts`）以及固定原子浏览器工具（`pi-browser.ts`）
 - `extensions/chromium/`：极薄 Chromium Manifest V3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发，兼容 Chrome / Edge / Arc / Brave）
 - `src/renderer/`：React 19 + TypeScript + Tailwind + shadcn/ui 前端工作台（`VisualWorkspacePage` 与 `features/live/`、`UsagePage`、`SettingsDialog`）
-- `docs/design-v2/`：已拍板的 v2 极简视觉优先 HTML / PNG 交互原型
+- `docs/design-v2/`：`CommandDock` 命令条交互原型参考（旧版大画布 `v2-demo-*` 原型已清理）
 - `scripts/`：OAuth 回调页安装（`install-oauth-page.mjs`）、Pi SDK 升级契约检查（`check-pi-sdk.mjs`）、脱敏运行态诊断（`doctor.mjs`）与打包产物烟测（`package-smoke.mjs`）脚本
 - `test/`：宿主、存储、IPC、回环桥接、CDP 中转与驱动、React UI 与真实 Electron 回归测试
 

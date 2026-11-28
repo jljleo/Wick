@@ -4,7 +4,7 @@ import type { SkillId, SkillSummary } from './workspace-contract.ts';
 // Electron main can list skills without pulling worker-only SDK modules.
 const skills = [
   { id: 'browser-use', name: '浏览器操作', description: '依据真实网页结果执行和核对操作。',
-    content: '先明确网页目标，再通过固定原子浏览器工具获取页面事实、执行最小必要操作并核对结果：1) 用 list_tabs 查看已连接的浏览器与标签页，必要时用 open_tab 或 focus_tab（仅限无凭据的 http/https 网址）切换目标标签；2) 操作前先调用 observe 获取页面标题、URL 与元素 ref，需留存图像证据时传 screenshot: true；3) 仅凭最新 ref 调用 click、fill、press、scroll 或 wait_for，遇到 STALE_REF 或页面跳转后必须重新 observe 再操作；4) 遇到验证码、滑块安全验证或登录拦截时严禁尝试绕过或反复重试，立即调用 request_user_input 请用户在浏览器手动完成后再继续；敏感或不可逆操作前同样先请求明确授权，绝不关闭用户浏览器或标签页。' },
+    content: '先明确当前目标是否需要操作网页（纯文本问答或整理既有结论可直接回答，无需调用浏览器工具）。需要操作网页时通过固定原子浏览器工具获取页面事实并核对结果：1) 用 list_tabs 查看已连接的浏览器与标签页，必要时用 open_tab 或 focus_tab（仅限无凭据的 http/https 网址）切换目标标签；2) 每轮新对话、页面跳转、切页或收到 click 返回的 openedTab 后，操作前必须先对最新 tabId 调用 observe 获取页面标题、URL 与元素 ref，切勿复用旧轮 ref，需留存图像证据时传 screenshot: true；3) 仅凭最新 ref 调用 click、fill、press、scroll 或 wait_for，遇到 STALE_REF 时必须重新 observe；4) 遇到验证码、滑块安全验证或登录拦截时严禁尝试绕过或反复重试，立即调用 request_user_input 请用户在浏览器手动完成后再继续；敏感或不可逆操作前同样先请求明确授权，绝不关闭用户浏览器或标签页。' },
   { id: 'research', name: '资料研究', description: '围绕问题核对来源、事实和不确定性。',
     content: '明确要回答的问题与范围，优先一手来源，以已授予的工具收集可核对的证据。区分来源事实、推断和未知；保留来源位置，交叉核对会影响结论的差异。不虚构网页、引用或数据，不把研究扩大为无边界探索。工具不足时如实报告，不以技能说明要求额外权限。' },
   { id: 'review', name: '独立审阅', description: '核对需求、实现与证据中的具体问题。',

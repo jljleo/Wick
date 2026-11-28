@@ -83,10 +83,12 @@ describe('React workspace shell', () => {
       settingsPage: 'general',
       composeNewTask: false,
       composeFocusSeq: 0,
-      taskRailOpen: false,
-      railCollapsed: false,
+      companionMode: 'expanded',
+      companionHotkey: 'Alt+Space',
+      companionHotkeyConflict: false,
       historyOpen: false,
       selectedTarget: null,
+      targetMode: 'auto',
       drafts: {},
       draftRevisions: {},
       sendTransactions: {},
@@ -106,9 +108,6 @@ describe('React workspace shell', () => {
       error: null,
       extensionPath: '/ext/chromium',
     });
-    mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
-    mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
-    mockApi.onLiveView.mockReturnValue(() => {});
     mockApi.focusBrowserTab.mockResolvedValue(undefined);
     mockApi.openBrowserTab.mockResolvedValue({ tabId: 99 });
     mockApi.getUsage.mockResolvedValue({
@@ -116,24 +115,42 @@ describe('React workspace shell', () => {
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
       byDay: [], byTask: [], byAgent: [], byModel: [],
     });
+    mockApi.getCompanionState.mockResolvedValue({
+      mode: 'expanded',
+      hotkey: 'Alt+Space',
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    });
+    mockApi.setCompanionMode.mockImplementation(async ({ mode }) => ({
+      mode,
+      hotkey: useShell.getState().companionHotkey,
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    }));
+    mockApi.setCompanionHotkey.mockImplementation(async ({ hotkey }) => ({
+      mode: useShell.getState().companionMode,
+      hotkey,
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    }));
+    mockApi.onCompanionEvent.mockImplementation(() => () => {});
   });
 
-  it('opens a visual workspace for the selected task with live viewport fallback and records access', async () => {
+  it('opens CompanionShell for the selected task with target picker and records access', async () => {
     mockApi.getTask.mockResolvedValue({ task: structuredClone(waitingTask), messages: [], events: [], runs: [] });
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
     expect(document.querySelector('.all-work')).not.toBeInTheDocument();
-    expect(screen.getByRole('complementary', { name: '浏览器与工作区导航' })).toBeInTheDocument();
+    expect(document.querySelector('.browser-rail')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '任务历史' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Agent 管理' })).not.toBeInTheDocument();
     expect(screen.queryByText('Agent 模板')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '工作台' })).not.toBeInTheDocument();
-    expect(screen.getByText('实时画面尚未接入')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '在浏览器打开' })).toBeDisabled();
-    expect(document.querySelector('.dynamic-island #dock-trajectory')).not.toBeNull();
+    expect(document.querySelector('#companion-target-trigger')).toHaveTextContent('@ 未连接浏览器');
+    expect(document.querySelector('.companion-status-strip #companion-records-toggle')).not.toBeNull();
     expect(document.querySelector('#command-dock .command-dock__capsule')).toBeNull();
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
     expect(await screen.findByRole('region', { name: '任务轨迹与工作记录' })).toBeInTheDocument();
     expect(useShell.getState().taskSpaceId).toBe(ids.task);
   });
@@ -213,7 +230,7 @@ describe('React workspace shell', () => {
     });
     expect(within(card).getByText('已确认整理结论')).toBeInTheDocument();
     expect(within(card).getByText('最新过程回复')).toBeInTheDocument();
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
     expect(within(panel).getByText('已登记页面证据')).toBeInTheDocument();
   });
@@ -239,15 +256,12 @@ describe('React workspace shell', () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
-    const stage = document.querySelector<HTMLElement>('.live-viewport')!;
-    const load = await within(stage).findByRole('button', { name: '查看静态截图' });
-    expect(mockApi.getTaskScreenshot).not.toHaveBeenCalled();
-    await user.click(load);
     await waitFor(() => expect(mockApi.getTaskScreenshot).toHaveBeenCalledWith({
       taskId: ids.task, sessionId: otherSession, eventId: 42, path: 'shot.png',
     }));
-    expect(await within(stage).findByRole('img', { name: '实际浏览器静态截图' })).toHaveAttribute('src', 'data:image/png;base64,aGVsbG8=');
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    const shotsSection = document.querySelector<HTMLElement>('#companion-screenshots')!;
+    expect(await within(shotsSection).findByRole('img')).toHaveAttribute('src', 'data:image/png;base64,aGVsbG8=');
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
     expect(mockApi.getTaskScreenshot).toHaveBeenCalledTimes(1);
     await user.click(within(panel).getByRole('button', { name: /查看静态截图/ }));
@@ -266,14 +280,11 @@ describe('React workspace shell', () => {
     };
     mockApi.getTask.mockResolvedValue({ task: snapshot.tasks[0]!, messages: [], events: [event], runs: [] });
     mockApi.getTaskScreenshot.mockResolvedValue('https://example.com/untrusted.png');
-    const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
-    const stage = document.querySelector<HTMLElement>('.live-viewport')!;
-    const load = await within(stage).findByRole('button', { name: '查看静态截图' });
-    await user.click(load);
-    expect(await within(stage).findByRole('alert')).toHaveTextContent('截图格式不受支持');
-    expect(within(stage).queryByRole('img', { name: '实际浏览器静态截图' })).not.toBeInTheDocument();
+    const shotsSection = document.querySelector<HTMLElement>('#companion-screenshots')!;
+    expect(await within(shotsSection).findByRole('alert')).toHaveTextContent('截图格式不受支持');
+    expect(within(shotsSection).queryByRole('img')).not.toBeInTheDocument();
     expect(mockApi.getTaskScreenshot).toHaveBeenCalledTimes(1);
   });
 
@@ -406,100 +417,38 @@ describe('React workspace shell', () => {
     expect(localStorage.getItem(LAST_TASK_KEY)).toBeNull();
   });
 
-  it.each([390, 600])('closes the empty narrow navigation at %ipx before opening pairing or new task and restores the trigger', async width => {
-    setViewportWidth(width);
+  it('opens browser pairing dialog from empty companion card and lets user create the first task', async () => {
     mockApi.getWorkspace.mockResolvedValue({ ...structuredClone(workspace), tasks: [] });
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '从一个任务开始' });
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-task-nav')!);
-    const rail = document.querySelector<HTMLElement>('.browser-rail')!;
-    expect(rail).toHaveAttribute('role', 'dialog');
-    expect(rail).toHaveAttribute('aria-modal', 'true');
 
-    await user.click(within(rail).getByRole('button', { name: '连接浏览器' }));
-    await waitFor(() => expect(rail).toHaveAttribute('data-open', 'false'));
-    expect(rail).not.toHaveAttribute('role');
+    const connectBtn = screen.getByRole('button', { name: '连接浏览器' });
+    await user.click(connectBtn);
     const pairingDialog = await screen.findByRole('dialog', { name: '连接日常浏览器' });
     await user.click(within(pairingDialog).getByRole('button', { name: '完成' }));
-    await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '连接日常浏览器' })).not.toBeInTheDocument());
 
     await user.click(screen.getByRole('button', { name: /新建第一个任务/ }));
     expect(screen.getByRole('form', { name: '创建新任务' })).toBeInTheDocument();
     await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveFocus());
   });
 
-  it('focuses the integrated task search with the standard shortcut', async () => {
+  it('expands pill mode cleanly and focuses the integrated task search with Meta+K', async () => {
+    mockApi.getCompanionState.mockResolvedValueOnce({
+      mode: 'pill',
+      hotkey: 'Alt+Space',
+      hotkeyConflict: false,
+      bounds: { x: 590, y: 828, width: 260, height: 48 },
+    });
     renderApp();
-    await screen.findByRole('heading', { name: '价格调研', level: 1 });
+    await waitFor(() => expect(document.querySelector('#companion-pill')).toBeInTheDocument());
     fireEvent.keyDown(document, { key: 'k', metaKey: true });
+    await waitFor(() => expect(mockApi.setCompanionMode).toHaveBeenCalledWith({ mode: 'expanded' }));
     await waitFor(() => expect(screen.getByRole('searchbox', { name: '搜索任务' })).toHaveFocus());
   });
 
-  it('opens the compact browser drawer with focus inside and restores the trigger on Escape', async () => {
-    setViewportWidth(390);
-    const user = userEvent.setup();
-    renderApp();
-    await screen.findByRole('heading', { name: '价格调研', level: 1 });
-    const trigger = screen.getByRole('button', { name: '打开侧边栏' });
-    await user.click(trigger);
-    const rail = document.querySelector<HTMLElement>('.browser-rail')!;
-    await waitFor(() => expect(rail.contains(document.activeElement)).toBe(true));
-    await user.keyboard('{Escape}');
-    await waitFor(() => expect(useShell.getState().taskRailOpen).toBe(false));
-    await waitFor(() => expect(trigger).toHaveFocus());
-  });
-
-  it('exposes the compact browser navigation as a modal drawer and isolates the background', async () => {
-    setViewportWidth(390);
-    const user = userEvent.setup();
-    renderApp();
-    await screen.findByRole('heading', { name: '价格调研', level: 1 });
-    await user.click(screen.getByRole('button', { name: '打开侧边栏' }));
-    const rail = document.querySelector<HTMLElement>('.browser-rail')!;
-    const shell = document.querySelector<HTMLElement>('.shell')!;
-
-    expect(rail).toHaveAttribute('role', 'dialog');
-    expect(rail).toHaveAttribute('aria-modal', 'true');
-    await waitFor(() => {
-      expect(shell.inert).toBe(true);
-    });
-    expect(shell).toHaveAttribute('aria-hidden', 'true');
-
-    await user.keyboard('{Escape}');
-    await waitFor(() => expect(rail).not.toHaveAttribute('role'));
-    expect(rail).not.toHaveAttribute('aria-modal');
-    expect(shell.inert).toBe(false);
-    expect(shell).not.toHaveAttribute('aria-hidden');
-  });
-
-  it('keeps one modal when a desktop navigation state becomes a narrow drawer', async () => {
-    setViewportWidth(1024);
-    const user = userEvent.setup();
-    renderApp();
-    await screen.findByRole('heading', { name: '价格调研', level: 1 });
-    act(() => useShell.getState().setTaskRailOpen(true));
-    screen.getByRole('heading', { name: '价格调研' }).focus();
-
-    act(() => setViewportWidth(390));
-
-    const rail = document.querySelector<HTMLElement>('.browser-rail')!;
-    const shell = document.querySelector<HTMLElement>('.shell')!;
-    await waitFor(() => expect(rail).toHaveAttribute('role', 'dialog'));
-    expect([...document.querySelectorAll('[role="dialog"][aria-modal="true"]')]).toEqual([rail]);
-    expect(shell.inert).toBe(true);
-    await waitFor(() => expect(rail.contains(document.activeElement)).toBe(true));
-
-    await user.keyboard('{Escape}');
-
-    await waitFor(() => expect(useShell.getState().taskRailOpen).toBe(false));
-    expect(rail).not.toHaveAttribute('role');
-    expect(shell.inert).toBe(false);
-    expect(shell).not.toHaveAttribute('aria-hidden');
-  });
-
   it('returns focus to the actual opener when the task history popover closes on Escape', async () => {
-    setViewportWidth(600);
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
@@ -515,7 +464,6 @@ describe('React workspace shell', () => {
   });
 
   it('returns focus to the task history trigger when body opened task history', async () => {
-    setViewportWidth(390);
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
@@ -540,21 +488,7 @@ describe('React workspace shell', () => {
     }
   });
 
-  it.each(['CodeLead 当前任务空间', '用量'])('returns focus to the visible navigation trigger after the narrow drawer opens %s', async name => {
-    setViewportWidth(390);
-    const user = userEvent.setup();
-    renderApp();
-    await screen.findByRole('heading', { name: '价格调研', level: 1 });
-    await user.click(screen.getByRole('button', { name: '打开侧边栏' }));
-    const rail = document.querySelector<HTMLElement>('.browser-rail')!;
-    await user.click(within(rail).getByRole('button', { name }));
-
-    await waitFor(() => expect(rail).toHaveAttribute('data-open', 'false'));
-    await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
-  });
-
   it('keeps task search text when Escape ends IME composition', async () => {
-    setViewportWidth(390);
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
@@ -568,35 +502,7 @@ describe('React workspace shell', () => {
     expect(screen.getByRole('dialog', { name: '任务历史' })).toBeInTheDocument();
   });
 
-  it('closes the narrow navigation drawer and its keyboard scope before opening settings', async () => {
-    setViewportWidth(390);
-    const user = userEvent.setup();
-    renderApp();
-    await screen.findByRole('heading', { name: '价格调研', level: 1 });
-    await user.click(screen.getByRole('button', { name: '打开侧边栏' }));
-    await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
-    const dialog = await screen.findByRole('dialog', { name: '设置' });
-    expect(document.querySelector('.browser-rail')).toHaveAttribute('data-open', 'false');
-    const category = within(dialog).getByRole('button', { name: '通用', current: 'page' });
-    fireEvent.keyDown(category, { key: 'Tab' });
-    expect(document.querySelector('.browser-rail')).toHaveAttribute('data-open', 'false');
-  });
-
-  it.each([390, 600])('returns focus to the visible navigation trigger after closing settings from the %ipx drawer', async width => {
-    setViewportWidth(width);
-    const user = userEvent.setup();
-    renderApp();
-    await screen.findByRole('heading', { name: '价格调研', level: 1 });
-    await user.click(screen.getByRole('button', { name: '打开侧边栏' }));
-    await user.click(document.querySelector<HTMLButtonElement>('#open-settings')!);
-    await screen.findByRole('dialog', { name: '设置' });
-    await user.click(document.querySelector<HTMLButtonElement>('#close-settings')!);
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).not.toBeInTheDocument());
-    await waitFor(() => expect(document.querySelector('#toggle-task-nav')).toHaveFocus());
-  });
-
   it('keeps focus on the visible settings opener on desktop', async () => {
-    setViewportWidth(1024);
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
@@ -609,7 +515,6 @@ describe('React workspace shell', () => {
   });
 
   it('lets the task history filter consume Escape without closing the history popover', async () => {
-    setViewportWidth(390);
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
@@ -694,7 +599,7 @@ describe('React workspace shell', () => {
     renderApp();
     await screen.findAllByText('价格调研');
 
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveFocus());
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '新任务');
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);
@@ -719,7 +624,7 @@ describe('React workspace shell', () => {
     renderApp();
     await screen.findAllByText('价格调研');
 
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveFocus());
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '刷新期间创建');
     expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled();
@@ -742,7 +647,7 @@ describe('React workspace shell', () => {
     renderApp();
     await screen.findAllByText('价格调研');
 
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveFocus());
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '驻留进程期间创建');
     expect(document.querySelector<HTMLButtonElement>('#send')).not.toBeDisabled();
@@ -763,7 +668,7 @@ describe('React workspace shell', () => {
     renderApp();
     await screen.findAllByText('价格调研');
 
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#message')).toHaveFocus());
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '设置变更期间创建');
     expect(document.querySelector<HTMLButtonElement>('#send')).toBeDisabled();
@@ -779,7 +684,7 @@ describe('React workspace shell', () => {
     mockApi.createTask.mockResolvedValue(structuredClone(waitingTask));
     renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     const message = await screen.findByRole('textbox', { name: '新任务内容' });
     expect(message).toHaveAttribute('maxlength', '160');
 
@@ -817,7 +722,7 @@ describe('React workspace shell', () => {
     renderApp();
     await screen.findAllByText('价格调研');
 
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '持久化失败不得发送');
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('storage disabled', 'QuotaExceededError');
@@ -838,7 +743,7 @@ describe('React workspace shell', () => {
     const { queryClient } = renderApp();
     await screen.findAllByText('价格调研');
 
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '保留新任务草稿');
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);
     act(() => queryClient.setQueryData(['workspace'], { ...structuredClone(workspace), busy: true }));
@@ -859,7 +764,7 @@ describe('React workspace shell', () => {
 
     await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
 
     const selected = within(panel).getByRole('tab', { selected: true });
@@ -883,7 +788,7 @@ describe('React workspace shell', () => {
     await screen.findByRole('heading', { name: '价格调研', level: 1 });
     await openHistory(user);
     await user.click(document.querySelector<HTMLButtonElement>('[data-space-id="' + ids.task + '"]')!);
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
 
     const first = within(panel).getByRole('tab', { name: '完整工作记录' });
@@ -1024,11 +929,11 @@ describe('React workspace shell', () => {
     const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
     Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
       configurable: true,
-      get() { return this.id === 'task-space-title' ? 500 : 0; },
+      get() { return this.id === 'companion-title' ? 500 : 0; },
     });
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
       configurable: true,
-      get() { return this.id === 'task-space-title' ? 180 : 0; },
+      get() { return this.id === 'companion-title' ? 180 : 0; },
     });
     try {
       renderApp();

@@ -39,7 +39,11 @@ test('Browser Agent 只暴露固定工具并按需加载已绑定技能', async 
       context => {
         const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
         assert.deepEqual(names.sort(), [...BROWSER_AGENT_TOOL_IDS].sort());
-        assert.match(JSON.stringify(context), /Browser Agent/);
+        const serialized = JSON.stringify(context);
+        assert.match(serialized, /Browser Agent/);
+        assert.match(serialized, /纯文本问答/);
+        assert.match(serialized, /openedTab/);
+        assert.match(serialized, /切勿跨轮复用旧 ref/);
         return call('load_skill', { skillId: 'browser-use' });
       },
       context => { assert.match(JSON.stringify(context), /observe.*ref/); return fauxAssistantMessage('浏览器技能已加载。'); },

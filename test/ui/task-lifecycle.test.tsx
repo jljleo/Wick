@@ -39,7 +39,7 @@ async function openHistory(user: ReturnType<typeof userEvent.setup>) {
 }
 
 async function openRecords(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+  await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
   return screen.findByRole('region', { name: '任务轨迹与工作记录' });
 }
 
@@ -57,10 +57,12 @@ describe('task lifecycle', () => {
       settingsPage: 'general',
       composeNewTask: false,
       composeFocusSeq: 0,
-      taskRailOpen: false,
-      railCollapsed: false,
+      companionMode: 'expanded',
+      companionHotkey: 'Alt+Space',
+      companionHotkeyConflict: false,
       historyOpen: false,
       selectedTarget: null,
+      targetMode: 'auto',
       drafts: {},
       draftRevisions: {},
       sendTransactions: {},
@@ -82,9 +84,6 @@ describe('task lifecycle', () => {
       error: null,
       extensionPath: '/ext/chromium',
     });
-    mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
-    mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
-    mockApi.onLiveView.mockReturnValue(() => {});
     mockApi.focusBrowserTab.mockResolvedValue(undefined);
     mockApi.openBrowserTab.mockResolvedValue({ tabId: 99 });
     mockApi.getUsage.mockResolvedValue({
@@ -92,6 +91,19 @@ describe('task lifecycle', () => {
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
       byDay: [], byTask: [], byAgent: [], byModel: [],
     });
+    mockApi.getCompanionState.mockResolvedValue({
+      mode: 'expanded',
+      hotkey: 'Alt+Space',
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    });
+    mockApi.setCompanionMode.mockImplementation(async ({ mode }) => ({
+      mode,
+      hotkey: useShell.getState().companionHotkey,
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    }));
+    mockApi.onCompanionEvent.mockImplementation(() => () => {});
   });
 
   it('renames a task without changing its session', async () => {
@@ -656,7 +668,7 @@ describe('task lifecycle', () => {
     await waitTaskReady(task);
 
     expect(screen.getByText('请先取消归档，再继续任务')).toBeInTheDocument();
-    expect(within(document.querySelector<HTMLElement>('.visual-workspace__header')!).getByText('已归档')).toBeInTheDocument();
+    expect(within(document.querySelector<HTMLElement>('.companion-header')!).getByText('已归档')).toBeInTheDocument();
     expect(screen.getByText('请先取消归档，再处理待办。')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '调整并继续' })).not.toBeInTheDocument();
     expect(document.querySelector('#send')).toBeDisabled();
@@ -736,13 +748,13 @@ describe('task lifecycle', () => {
     renderApp();
     await waitTaskReady(task);
 
-    const stop = document.querySelector<HTMLButtonElement>('#dock-stop')!;
+    const stop = document.querySelector<HTMLButtonElement>('#companion-stop')!;
     await user.click(stop);
     expect(mockApi.cancelTask).toHaveBeenCalledWith({ taskId: task.id });
-    expect(document.querySelector('#dock-stop')).toBeDisabled();
+    expect(document.querySelector('#companion-stop')).toBeDisabled();
 
     finishCancel();
-    await waitFor(() => expect(document.querySelector('#dock-stop')).toBeNull());
+    await waitFor(() => expect(document.querySelector('#companion-stop')).toBeNull());
     expect(mockApi.pauseTask).not.toHaveBeenCalled();
   });
 

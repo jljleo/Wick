@@ -68,6 +68,11 @@ const browserResultDataSchema = z.object({
     browsers: z.array(z.object({ browserId: browserIdSchema, browserName: z.string(), connectedAt: z.number(), tabs: z.array(browserTabSchema) }).strict()),
   }).strict().optional(),
   tabId: z.number().int().positive().optional(),
+  openedTab: z.object({
+    tabId: z.number().int().positive(),
+    title: z.string().max(500),
+    url: z.string().max(4096),
+  }).strict().optional(),
   title: z.string().optional(), url: z.string().optional(), snapshot: z.string().max(30000).optional(),
   screenshot: z.string().max(1000).optional(), x: z.number().finite().optional(), y: z.number().finite().optional(),
 }).strict();

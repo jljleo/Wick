@@ -41,10 +41,12 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
       settingsPage: 'general',
       composeNewTask: false,
       composeFocusSeq: 0,
-      taskRailOpen: false,
-      railCollapsed: false,
+      companionMode: 'expanded',
+      companionHotkey: 'Alt+Space',
+      companionHotkeyConflict: false,
       historyOpen: false,
       selectedTarget: null,
+      targetMode: 'auto',
       drafts: {},
       draftRevisions: {},
       sendTransactions: {},
@@ -67,9 +69,6 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
       error: null,
       extensionPath: '/ext/chromium',
     });
-    mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
-    mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
-    mockApi.onLiveView.mockReturnValue(() => {});
     mockApi.focusBrowserTab.mockResolvedValue(undefined);
     mockApi.openBrowserTab.mockResolvedValue({ tabId: 99 });
     mockApi.getUsage.mockResolvedValue({
@@ -77,6 +76,19 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
       byDay: [], byTask: [], byAgent: [], byModel: [],
     });
+    mockApi.getCompanionState.mockResolvedValue({
+      mode: 'expanded',
+      hotkey: 'Alt+Space',
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    });
+    mockApi.setCompanionMode.mockImplementation(async ({ mode }) => ({
+      mode,
+      hotkey: useShell.getState().companionHotkey,
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    }));
+    mockApi.onCompanionEvent.mockImplementation(() => () => {});
   });
 
   it('renders deliverable ResultCard with confirmed result, step pills, quick chips, copy, dismiss and reopen', async () => {
@@ -120,12 +132,11 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
       return node!;
     });
 
-    expect(card.closest('.dynamic-island.is-open')).not.toBeNull();
-    expect(card.closest('.dynamic-island--result')).not.toBeNull();
-    expect(document.querySelector('.visual-workspace__dock-stack')).toBeNull();
-    expect(document.querySelector('.visual-workspace__overlays')).toBeNull();
+    expect(card.closest('#companion-card')).not.toBeNull();
+    expect(document.querySelector('.companion-status-strip--result')).not.toBeNull();
+    expect(document.querySelector('.dynamic-island')).toBeNull();
     expect(card.querySelector('.result-card__status')).toBeNull();
-    expect(document.querySelector('.dynamic-island__header button[aria-label="收起结果卡"]')).not.toBeNull();
+    expect(document.querySelector('.companion-status-strip button[aria-label="收起结果卡"]')).not.toBeNull();
     expect(within(card).getByText('已确认价格对比结论：A 最便宜。')).toBeInTheDocument();
     expect(within(card).getByText('过程说明：已逐页核对价格。')).toBeInTheDocument();
     expect(within(card).getByText('1. 打开店铺页')).toBeInTheDocument();
@@ -141,18 +152,18 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     expect(screen.getByRole('textbox', { name: '当前任务消息' })).toHaveFocus();
     expect(mockApi.sendTaskMessage).not.toHaveBeenCalled();
 
-    // Dismiss card via Island header button and reopen via status capsule
-    const islandHeader = document.querySelector<HTMLElement>('.dynamic-island__header')!;
-    await user.click(within(islandHeader).getByRole('button', { name: '收起结果卡' }));
+    // Dismiss card via status strip button and reopen via status strip pill
+    const strip = document.querySelector<HTMLElement>('.companion-status-strip')!;
+    await user.click(within(strip).getByRole('button', { name: '收起结果卡' }));
     expect(document.querySelector('#result-card')).not.toBeInTheDocument();
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-result')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-result-reopen')!);
     expect(document.querySelector('#result-card')).toBeInTheDocument();
 
-    // Clicking step pill opens records panel on records tab and moves focus; Escape from real focus returns focus to #dock-trajectory
+    // Clicking step pill opens records panel on records tab and moves focus; Escape from real focus returns focus to #companion-records-toggle
     await user.click(within(document.querySelector<HTMLElement>('#result-card')!).getByText('2. 提取价格表'));
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
     const recordsTab = within(panel).getByRole('tab', { name: '完整工作记录', selected: true });
-    expect(panel.closest('.dynamic-island.is-open')).not.toBeNull();
+    expect(panel.closest('#companion-card')).not.toBeNull();
     expect(recordsTab).toHaveFocus();
 
     await user.click(within(panel).getByRole('tab', { name: '对话历史' }));
@@ -160,7 +171,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(document.querySelector('#task-records-panel')).not.toBeInTheDocument());
-    expect(document.querySelector('#dock-trajectory')).toHaveFocus();
+    expect(document.querySelector('#companion-records-toggle')).toHaveFocus();
   });
 
   it('auto-renders ModelFailureRecovery on failure with no reply and blocks/unlocks via browser outcome check', async () => {
@@ -208,7 +219,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
 
     renderApp();
     const recovery = await screen.findByRole('region', { name: '浏览器动作结果待核对' });
-    expect(recovery.closest('.dynamic-island--failure.is-open')).not.toBeNull();
+    expect(document.querySelector('.companion-status-strip--failure')).not.toBeNull();
     expect(document.querySelector('.result-card--recovery')).toBeNull();
     expect(within(recovery).getByText('模型输出中断')).toBeInTheDocument();
     expect(screen.getByText('浏览器动作结果待核对；先查看工作记录与截图，确认后才能继续')).toBeInTheDocument();
@@ -255,7 +266,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
       runs: [],
       messageCursor: 0,
     });
-    mockApi.getTaskScreenshot.mockResolvedValueOnce('https://example.com/evil.png');
+    mockApi.getTaskScreenshot.mockResolvedValue('https://example.com/evil.png');
 
     renderApp();
     const pending = await waitFor(() => {
@@ -263,20 +274,19 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
       expect(node).not.toBeNull();
       return node!;
     });
-    expect(pending.closest('.dynamic-island--pending.is-open')).not.toBeNull();
+    expect(document.querySelector('.companion-status-strip--pending')).not.toBeNull();
     expect(pending).toHaveClass('pending-card--single');
     expect(pending.querySelector('.pending-card__header')).toBeNull();
-    expect(document.querySelector('.dynamic-island__header button[aria-label="暂时收起待办"]')).not.toBeNull();
     expect(within(pending).getByText('公开资料范围？')).toBeInTheDocument();
 
-    // Collapse with 稍后处理 and reopen via capsule #dock-pending
-    await user.click(within(pending).getByRole('button', { name: '稍后处理' }));
+    // Collapse with 稍后处理 and reopen via #companion-pending-reopen
+    await user.click(within(pending).getAllByRole('button', { name: '稍后处理' })[0]!);
     expect(document.querySelector('#task-pending')).not.toBeInTheDocument();
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-pending')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-pending-reopen')!);
     expect(document.querySelector('#task-pending')).toBeInTheDocument();
 
     // Open records panel -> reject non-PNG screenshot cleanly
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
     await user.click(within(panel).getByRole('button', { name: /查看静态截图/ }));
     expect(await within(panel).findByRole('alert')).toHaveTextContent('截图格式不受支持');
@@ -324,13 +334,13 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     expect(within(card).getByText('1. 提取首页标题')).toBeInTheDocument();
     expect(within(card).queryByText(/浏览器执行完成/)).not.toBeInTheDocument();
     expect(within(card).queryByText(/Agent · kimi-coding/)).not.toBeInTheDocument();
-    expect(document.querySelector('.dynamic-island__action')).toBeNull();
+    expect(document.querySelector('.companion-status-strip__action')).toBeNull();
 
-    // Dismissing ResultCard restores capsule summary; records panel still preserves raw internal events
-    await user.click(within(document.querySelector<HTMLElement>('.dynamic-island__header')!).getByRole('button', { name: '收起结果卡' }));
-    expect(document.querySelector('.dynamic-island__action')).toHaveTextContent(task.action);
+    // Dismissing ResultCard restores strip summary; records panel still preserves raw internal events
+    await user.click(within(document.querySelector<HTMLElement>('.companion-status-strip')!).getByRole('button', { name: '收起结果卡' }));
+    expect(document.querySelector('.companion-status-strip__action')).toHaveTextContent(task.action);
 
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
     expect(within(panel).getByText('浏览器执行完成 · default')).toBeInTheDocument();
     expect(within(panel).getByText('Agent · kimi-coding/k3.1-pro')).toBeInTheDocument();
@@ -404,12 +414,11 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     renderApp();
     await waitFor(() => expect(document.querySelector('#result-card')).toBeInTheDocument());
 
-    // Select tab A and seed an uncommitted draft in the finished task
-    const rail = screen.getByRole('complementary', { name: '浏览器与工作区导航' });
-    await waitFor(() => expect(rail.querySelector('[data-browser-id="chrome-main"][data-tab-id="11"]')).toBeTruthy());
-    await user.click(rail.querySelector<HTMLButtonElement>('[data-browser-id="chrome-main"][data-tab-id="11"]')!);
+    // Select tab A via TabPicker and seed an uncommitted draft in the finished task
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-target-trigger')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#tab-option-chrome-main-11')!);
     expect(useShell.getState().selectedTarget?.tabId).toBe(11);
-    expect(screen.getByText(/目标 · 商品页 A/)).toBeInTheDocument();
+    expect(document.querySelector('#companion-target-chip')).toHaveTextContent('Chrome · 商品页 A');
 
     const taskInput = screen.getByRole('textbox', { name: '当前任务消息' });
     await user.type(taskInput, '已有旧草稿');
@@ -417,10 +426,10 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     expect(useShell.getState().drafts[oldDraftKey]).toBe('已有旧草稿');
 
     // Ordinary 新建任务 preserves selectedTarget and hides quick chips on the old ResultCard
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     expect(screen.getByRole('textbox', { name: '新任务内容' })).toBeInTheDocument();
     expect(useShell.getState().selectedTarget?.tabId).toBe(11);
-    expect(screen.getByText(/目标 · 商品页 A/)).toBeInTheDocument();
+    expect(document.querySelector('#companion-target-chip')).toHaveTextContent('Chrome · 商品页 A');
     const cardInCreate = document.querySelector<HTMLElement>('#result-card')!;
     expect(within(cardInCreate).queryByRole('button', { name: '整理为要点清单' })).not.toBeInTheDocument();
     expect(within(cardInCreate).queryByRole('button', { name: '补充核对细节' })).not.toBeInTheDocument();
@@ -437,7 +446,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     await user.click(freshButton);
     expect(useShell.getState().composeNewTask).toBe(true);
     expect(useShell.getState().selectedTarget).toBeNull();
-    expect(screen.queryByText(/目标 · 商品页 A/)).not.toBeInTheDocument();
+    expect(document.querySelector('#companion-target-chip')).not.toBeInTheDocument();
     expect(within(document.querySelector<HTMLElement>('#result-card')!).queryByRole('button', { name: '整理为要点清单' })).not.toBeInTheDocument();
     expect(useShell.getState().drafts[oldDraftKey]).toBe('已有旧草稿');
 
@@ -451,7 +460,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     expect(useShell.getState().drafts[oldDraftKey]).toBe('已有旧草稿');
   });
 
-  it('focuses active records tab when opened via #dock-trajectory or 查看完整对话 so immediate Escape closes and returns focus', async () => {
+  it('focuses active records tab when opened via #companion-records-toggle or 查看完整对话 so immediate Escape closes and returns focus', async () => {
     const user = userEvent.setup();
     const task: TaskSummary = {
       ...structuredClone(finishedTask),
@@ -483,13 +492,13 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     renderApp();
     await waitFor(() => expect(document.querySelector('#result-card')).toBeInTheDocument());
 
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
     const recordsPanel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
     await waitFor(() => expect(within(recordsPanel).getByRole('tab', { name: '完整工作记录', selected: true })).toHaveFocus());
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(document.querySelector('#task-records-panel')).not.toBeInTheDocument());
-    expect(document.querySelector('#dock-trajectory')).toHaveFocus();
+    expect(document.querySelector('#companion-records-toggle')).toHaveFocus();
 
     await user.click(within(document.querySelector<HTMLElement>('#result-card')!).getByRole('button', { name: '查看完整对话' }));
     const messagesPanel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
@@ -497,7 +506,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(document.querySelector('#task-records-panel')).not.toBeInTheDocument());
-    expect(document.querySelector('#dock-trajectory')).toHaveFocus();
+    expect(document.querySelector('#companion-records-toggle')).toHaveFocus();
   });
 
   it('restores focus to #toggle-task-history on Escape without stealing focus from #task-records-panel after switching tasks', async () => {
@@ -526,7 +535,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     }));
 
     renderApp();
-    await waitFor(() => expect(document.querySelector('#dock-trajectory')).toBeInTheDocument());
+    await waitFor(() => expect(document.querySelector('#companion-records-toggle')).toBeInTheDocument());
 
     const historyTrigger = document.querySelector<HTMLButtonElement>('#toggle-task-history')!;
     await user.click(historyTrigger);
@@ -542,7 +551,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     await user.click(popover.querySelector<HTMLButtonElement>(`.task-history__item-btn[data-task-id="${ids.task}"]`)!);
     await waitFor(() => expect(document.querySelector('#task-history-popover')).not.toBeInTheDocument());
 
-    await user.click(document.querySelector<HTMLButtonElement>('#dock-trajectory')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-records-toggle')!);
     const panel = await screen.findByRole('region', { name: '任务轨迹与工作记录' });
     const recordsTab = within(panel).getByRole('tab', { name: '完整工作记录', selected: true });
     expect(recordsTab).toHaveFocus();
@@ -554,7 +563,7 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(document.querySelector('#task-records-panel')).not.toBeInTheDocument());
-    expect(document.querySelector('#dock-trajectory')).toHaveFocus();
+    expect(document.querySelector('#companion-records-toggle')).toHaveFocus();
   });
 
   it('never stacks ResultCard under ModelFailureRecovery when a failed task has prior assistant replies and avoids duplicate header errors', async () => {
@@ -601,12 +610,12 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     await screen.findByRole('region', { name: '浏览器动作结果待核对' });
     expect(document.querySelector('#result-card')).toBeNull();
 
-    const info = document.querySelector<HTMLElement>('.dynamic-island__info')!;
-    expect(info.querySelector('.dynamic-island__action')).not.toBeNull();
-    expect(info.querySelector('.dynamic-island__error')).toBeNull();
+    const info = document.querySelector<HTMLElement>('.companion-status-strip__info')!;
+    expect(info.querySelector('.companion-status-strip__action')).not.toBeNull();
+    expect(info.querySelector('.companion-status-strip__error')).toBeNull();
   });
 
-  it('never renders ResultCard under PendingForms when a waiting task has clarification messages and collapses to pill on dismiss', async () => {
+  it('never renders ResultCard under PendingForms when a waiting task has clarification messages and shows reopen chip on dismiss', async () => {
     const user = userEvent.setup();
     useShell.setState({ taskSpaceId: ids.task });
     localStorage.setItem(LAST_TASK_KEY, ids.task);
@@ -628,15 +637,13 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     });
     expect(document.querySelector('#result-card')).toBeNull();
 
-    await user.click(within(pending).getByRole('button', { name: '稍后处理' }));
+    await user.click(within(pending).getAllByRole('button', { name: '稍后处理' })[0]!);
     expect(document.querySelector('#task-pending')).toBeNull();
     expect(document.querySelector('#result-card')).toBeNull();
-    const island = document.querySelector<HTMLElement>('.dynamic-island')!;
-    expect(island).toHaveClass('is-pill');
-    expect(island).not.toHaveClass('is-open');
+    expect(document.querySelector('#companion-pending-reopen')).toBeInTheDocument();
   });
 
-  it('renders lightweight Markdown cleanly in ResultCard and strips Markdown markers from TaskStatusIsland header note', async () => {
+  it('renders lightweight Markdown cleanly in ResultCard and strips Markdown markers from status strip note', async () => {
     const user = userEvent.setup();
     const rawResult = '结论：**加粗** `code` 与 [链接](https://example.com)（保留 foo_bar_baz 与 2 * 3 = 6）\n- 列表项';
     const rawReply = '过程补充：**已核对** `detail`';
@@ -668,9 +675,9 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
 
     const { unmount } = renderApp();
     await waitFor(() => {
-      expect(document.querySelector('.dynamic-island__action')).toHaveTextContent('正在汇总 定价');
+      expect(document.querySelector('.companion-status-strip__action')).toHaveTextContent('正在汇总 定价');
     });
-    expect(document.querySelector('.dynamic-island__action')?.textContent).not.toContain('**');
+    expect(document.querySelector('.companion-status-strip__action')?.textContent).not.toContain('**');
     unmount();
 
     const deliveredTask: TaskSummary = {
@@ -765,8 +772,8 @@ describe('ResultCard, inline PendingForms, ModelFailureRecovery, and records pan
     expect(within(pending).getByText('公开资料范围？')).toBeInTheDocument();
     expect(within(pending).getByText('是否导出表格？')).toBeInTheDocument();
 
-    await user.click(within(document.querySelector<HTMLElement>('.dynamic-island__header')!).getByRole('button', { name: '暂时收起待办' }));
+    await user.click(within(pending).getAllByRole('button', { name: '稍后处理' })[0]!);
     expect(document.querySelector('#task-pending')).not.toBeInTheDocument();
-    expect(document.querySelector('#dock-pending')).toHaveTextContent('待处理 (2)');
+    expect(document.querySelector('#companion-pending-reopen')).toHaveTextContent('待处理 (2)');
   });
 });

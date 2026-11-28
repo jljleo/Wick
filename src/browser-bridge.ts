@@ -14,6 +14,7 @@ import {
   type BrowserCdpEvent,
   type BrowserTab,
   type BrowserTabDetachedEvent,
+  type BrowserTabUpsertedEvent,
   type BrowserTreeSnapshot,
   type ExtensionMessage,
   type HostCommand,
@@ -54,6 +55,7 @@ interface BrowserSession {
   browserId: string;
   browserName: string;
   connectedAt: number;
+  focusedWindowId?: number;
   conn: LoopbackWsConnection;
   tabs: Map<number, BrowserTab>;
   attachedTabs: Set<number>;
@@ -149,6 +151,7 @@ export class BrowserBridgeServer {
   private readonly unauthenticatedTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly cdpListeners = new Set<(event: BrowserCdpEvent) => void>();
   private readonly detachListeners = new Set<(event: BrowserTabDetachedEvent) => void>();
+  private readonly tabUpsertListeners = new Set<(event: BrowserTabUpsertedEvent) => void>();
   private config: BridgeConfig = emptyBridgeConfig();
   private configMutation: Promise<void> = Promise.resolve();
   private running = false;
@@ -207,6 +210,7 @@ export class BrowserBridgeServer {
           browserId: session.browserId,
           browserName: session.browserName,
           connectedAt: session.connectedAt,
+          ...(session.focusedWindowId !== undefined ? { focusedWindowId: session.focusedWindowId } : {}),
           tabs: [...session.tabs.values()]
             .sort((a, b) => a.windowId - b.windowId || a.tabId - b.tabId)
             .map(tab => ({ ...tab })),
@@ -363,6 +367,11 @@ export class BrowserBridgeServer {
     return () => { this.detachListeners.delete(listener); };
   }
 
+  onTabUpserted(listener: (event: BrowserTabUpsertedEvent) => void): () => void {
+    this.tabUpsertListeners.add(listener);
+    return () => { this.tabUpsertListeners.delete(listener); };
+  }
+
   async detachAll(): Promise<void> {
     await Promise.allSettled([...this.browsers.values()].map(session => this.detachSession(session)));
   }
@@ -445,6 +454,14 @@ export class BrowserBridgeServer {
   private emitTabDetached(event: BrowserTabDetachedEvent) {
     for (const listener of [...this.detachListeners]) {
       try { listener(event); } catch { /* Isolate listener errors. */ }
+    }
+  }
+
+  private emitTabUpserted(event: BrowserTabUpsertedEvent) {
+    for (const listener of [...this.tabUpsertListeners]) {
+      try {
+        listener({ browserId: event.browserId, tab: { ...event.tab }, created: event.created });
+      } catch { /* Isolate listener errors. */ }
     }
   }
 
@@ -595,6 +612,7 @@ export class BrowserBridgeServer {
       return;
     }
     if (message.type === 'tabs_snapshot') {
+      if (message.focusedWindowId !== undefined) session.focusedWindowId = message.focusedWindowId;
       const nextTabs = new Map<number, BrowserTab>();
       for (const tab of message.tabs) {
         nextTabs.set(tab.tabId, { ...tab, debuggerAttached: session.attachedTabs.has(tab.tabId) });
@@ -612,14 +630,28 @@ export class BrowserBridgeServer {
       }
       return;
     }
+    if (message.type === 'window_focused') {
+      session.focusedWindowId = message.windowId;
+      return;
+    }
     if (message.type === 'tab_upserted') {
-      if (!session.tabs.has(message.tab.tabId) && session.tabs.size >= MAX_TABS_PER_BROWSER) return;
+      const existingTab = session.tabs.get(message.tab.tabId);
+      const existed = existingTab !== undefined;
+      if (!existed && session.tabs.size >= MAX_TABS_PER_BROWSER) return;
       if (message.tab.active) {
         for (const existing of session.tabs.values()) {
           if (existing.windowId === message.tab.windowId && existing.tabId !== message.tab.tabId) existing.active = false;
         }
       }
-      session.tabs.set(message.tab.tabId, { ...message.tab, debuggerAttached: session.attachedTabs.has(message.tab.tabId) });
+      const { openerTabId: incomingOpenerTabId, ...restTab } = message.tab;
+      const openerTabId = incomingOpenerTabId ?? existingTab?.openerTabId;
+      const nextTab: BrowserTab = {
+        ...restTab,
+        ...(openerTabId !== undefined ? { openerTabId } : {}),
+        debuggerAttached: session.attachedTabs.has(message.tab.tabId),
+      };
+      session.tabs.set(message.tab.tabId, nextTab);
+      this.emitTabUpserted({ browserId: session.browserId, tab: { ...nextTab }, created: !existed });
       return;
     }
     if (message.type === 'tab_removed') {

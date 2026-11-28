@@ -102,7 +102,6 @@ function createSyntheticImages() {
   const image = nativeImage.createFromBitmap(buf, { width: w, height: h });
   return {
     pngDataUrl: image.toDataURL(),
-    jpegBase64: image.toJPEG(75).toString('base64'),
   };
 }
 
@@ -124,7 +123,6 @@ const scenarioNames = [
   'workspace',
   'startup-model-lock',
   'navigation',
-  'live-viewport-trajectory',
   'task-draft-and-records',
   'long-title-and-result-card',
   'new-task-authorization',
@@ -150,7 +148,6 @@ const scenarioNames = [
 const mock = `
 const ids = ${JSON.stringify(ids)}, at = '${at}';
 const pngDataUrl = '__GOALLEAD_PNG_DATA_URL__';
-const jpegBase64 = '__GOALLEAD_JPEG_BASE64__';
 const model = {provider:'fixture', model:'one', thinkingLevel:'medium'};
 const tools = ['list_tabs','open_tab','focus_tab','navigate','observe','click','fill','press','scroll','wait_for','submit_plan','request_user_input','load_skill'];
 const skills = ['browser-use','research','review','planning'];
@@ -218,11 +215,10 @@ function detail(id) {
       ? [message(task,'我会先确认来源范围，再打开公开页面。')]
       : [message(task,'已查看公开页面。'),message(task,'只使用公开来源','user')];
   const baseEvents = task.status==='succeeded'?[screenshotEvent(task)]:browserFailureEvents(task);
-  const extraEvents = fixture.trajectoryTaskId === id ? clone(fixture.trajectoryEvents) : [];
   return {
     task:clone(task),
     messages,
-    events:[...baseEvents, ...extraEvents],
+    events:baseEvents,
     runs:task.latestRun?[clone(task.latestRun)]:[],
     messageCursor:messages.length,
   };
@@ -233,13 +229,9 @@ function find(id) {
   return task;
 }
 window.fixture = {
-  ids, jpegBase64, pngDataUrl, calls:[], reads:0, holdWorkspace:true, releaseWorkspace:null, failRead:false, failDetail:false,
+  ids, pngDataUrl, calls:[], reads:0, holdWorkspace:true, releaseWorkspace:null, failRead:false, failDetail:false,
   createMode:'ok', failSend:false, failIntervention:false, failSubmission:false, submissions:[], messageBurst:0,
   failureBrowserOutcome:null,
-  trajectoryTaskId:null,
-  trajectoryEvents:[],
-  liveListeners:new Set(),
-  liveViewByTask:{},
   nextTabId:20,
   browserTree:{
     running:true,
@@ -262,15 +254,6 @@ window.fixture = {
     error:null,
     extensionPath:'/Applications/CodeLead/extensions/chromium',
     pairedBrowsers:[{browserId:'chrome-main',browserName:'Chrome',approvedAt:1,connected:true}],
-  },
-  emitLiveView:event=>{
-    if(event.kind==='frame'){
-      fixture.liveViewByTask[event.taskId]={status:'live',browserId:event.browserId,tabId:event.tabId,lastFrame:clone(event)};
-    }else if(event.kind==='state'){
-      const prev=fixture.liveViewByTask[event.taskId];
-      fixture.liveViewByTask[event.taskId]={status:event.status,browserId:event.browserId ?? prev?.browserId,tabId:event.tabId ?? prev?.tabId,lastFrame:event.status==='idle'?undefined:prev?.lastFrame};
-    }
-    for(const listener of fixture.liveListeners) listener(clone(event));
   },
   restoreWaiting:()=>{
     const task=find(ids.waiting);
@@ -318,6 +301,13 @@ window.fixture = {
     locked:false,configurationLocked:false,available:true,detail:'',auth:{state:'idle'},authProvider:null,
   },
   detail,
+  companionListeners:new Set(),
+  companion:{
+    mode:window.innerWidth>=700?'wide':'expanded',
+    hotkey:'Alt+Space',
+    hotkeyConflict:false,
+    bounds:{x:200,y:80,width:window.innerWidth,height:window.innerHeight},
+  },
 };
 window.goallead={
   cspNonce:'__GOALLEAD_CSP_NONCE__',
@@ -483,14 +473,25 @@ window.goallead={
     }
     return {tabId};
   },
-  subscribeLiveView:async({taskId})=>{
-    const state=fixture.liveViewByTask[taskId];
-    return state ? clone(state) : {status:'idle'};
+  getCompanionState:async()=>clone(fixture.companion),
+  setCompanionMode:async({mode})=>{
+    fixture.calls.push({method:'set-companion-mode',input:{mode}});
+    const sizes={pill:{width:260,height:48},command:{width:520,height:160},expanded:{width:460,height:640},wide:{width:760,height:680}};
+    fixture.companion={...fixture.companion,mode,bounds:{...fixture.companion.bounds,...sizes[mode]}};
+    const state=clone(fixture.companion);
+    for(const listener of fixture.companionListeners) listener({kind:'state',state});
+    return state;
   },
-  unsubscribeLiveView:async()=>{},
-  onLiveView:listener=>{
-    fixture.liveListeners.add(listener);
-    return ()=>fixture.liveListeners.delete(listener);
+  setCompanionHotkey:async({hotkey})=>{
+    fixture.calls.push({method:'set-companion-hotkey',input:{hotkey}});
+    fixture.companion={...fixture.companion,hotkey,hotkeyConflict:false};
+    const state=clone(fixture.companion);
+    for(const listener of fixture.companionListeners) listener({kind:'state',state});
+    return state;
+  },
+  onCompanionEvent:listener=>{
+    fixture.companionListeners.add(listener);
+    return ()=>fixture.companionListeners.delete(listener);
   },
 };
 window.rendererErrors=[];
@@ -511,11 +512,10 @@ async function main() {
   const html = await readFile(htmlPath, 'utf8');
   const cspNonce = process.env.GOALLEAD_UI_CSP_NONCE ?? randomBytes(18).toString('base64');
   const policy = contentSecurityPolicy(cspNonce);
-  const { pngDataUrl, jpegBase64 } = createSyntheticImages();
+  const { pngDataUrl } = createSyntheticImages();
   const bootstrapMock = mock
     .replace('__GOALLEAD_CSP_NONCE__', cspNonce)
-    .replace('__GOALLEAD_PNG_DATA_URL__', pngDataUrl)
-    .replace('__GOALLEAD_JPEG_BASE64__', jpegBase64);
+    .replace('__GOALLEAD_PNG_DATA_URL__', pngDataUrl);
   await writeFile(join(fixtureRoot, 'fixture-bootstrap.js'), `localStorage.clear();\n${bootstrapMock}
 const cspProbeStyle=document.createElement('style');
 cspProbeStyle.setAttribute('nonce',window.goallead.cspNonce);
@@ -553,7 +553,7 @@ document.head.append(cspProbeStyle);`);
 
   const results = [];
   const cspProbes = [];
-  const fullSizes = [[1500, 960], [1440, 900], [1024, 720], [600, 800], [390, 844], [390, 610]];
+  const fullSizes = [[460, 640], [760, 680]];
   const sizes = (process.env.GOALLEAD_UI_SIZES ?? fullSizes.map(size => size.join('x')).join(','))
     .split(',').map(size => size.split('x').map(Number));
   const partial = JSON.stringify(sizes) !== JSON.stringify(fullSizes);
@@ -591,18 +591,18 @@ document.head.append(cspProbeStyle);`);
           viewport:{width:innerWidth,height:innerHeight},
           error:document.querySelector('#app-error')?.textContent,
           rendererErrors,
-          taskTitle:document.querySelector('#task-space-title')?.textContent,
+          companionMode:fixture.companion?.mode,
+          taskTitle:document.querySelector('#companion-title')?.textContent,
           dialogs:[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].map(item=>item.id),
           active:document.activeElement?.outerHTML?.slice(0,800),
-          rail:(()=>{const element=document.querySelector('.browser-rail');
-            return element?{open:element.dataset.open,collapsed:element.dataset.collapsed,role:element.getAttribute('role')}:null;})(),
+          pill:!!document.querySelector('#companion-pill'),
+          command:!!document.querySelector('#companion-command'),
+          card:!!document.querySelector('#companion-card'),
           history:!!document.querySelector('#task-history-popover'),
           dock:(()=>{const element=document.querySelector('#command-dock');
             return element?{mode:element.dataset.mode}:null;})(),
           resultCard:!!document.querySelector('#result-card'),
           recordsPanel:!!document.querySelector('#task-records-panel'),
-          shell:(()=>{const element=document.querySelector('.shell');
-            return element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null;})(),
           calls:fixture.calls.slice(-8),
         })`);
         throw new Error(`未达到预期：${expression}\n${JSON.stringify(state)}`);
@@ -710,20 +710,6 @@ document.head.append(cspProbeStyle);`);
         await wait(`!![...document.querySelectorAll('[role=option]')].find(element=>element.textContent.includes(${JSON.stringify(text)}))`);
         await pointerClickElement(`[...document.querySelectorAll('[role=option]')].find(element=>element.textContent.includes(${JSON.stringify(text)}))`);
       };
-      const openBrowserRail = async () => {
-        if (width <= 830 && await run("document.querySelector('.browser-rail')?.dataset.open!=='true'")) {
-          await run('new Promise(resolve=>setTimeout(resolve,0))');
-          await pointerClick('#toggle-task-nav');
-          await wait("document.querySelector('.browser-rail')?.dataset.open==='true'");
-          await wait("!!document.querySelector('.browser-rail')?.contains(document.activeElement)");
-        }
-      };
-      const closeBrowserRail = async () => {
-        if (width <= 830 && await run("document.querySelector('.browser-rail')?.dataset.open==='true'")) {
-          await press('Escape');
-          await wait("document.querySelector('.browser-rail')?.dataset.open!=='true'");
-        }
-      };
       const openHistory = async () => {
         if (!(await run("!!document.querySelector('#task-history-popover')"))) {
           await pointerClick('#toggle-task-history');
@@ -739,7 +725,7 @@ document.head.append(cspProbeStyle);`);
       };
       const openCreateMode = async () => {
         if (await run("document.querySelector('#command-dock')?.dataset.mode!=='create'")) {
-          await pointerClick('#toggle-messages');
+          await pointerClick('#companion-new-task');
           await wait("document.querySelector('#command-dock')?.dataset.mode==='create'");
         }
       };
@@ -751,7 +737,7 @@ document.head.append(cspProbeStyle);`);
       };
       const openRecordsPanel = async () => {
         if (!(await run("!!document.querySelector('#task-records-panel')"))) {
-          await pointerClick('#dock-trajectory');
+          await pointerClick('#companion-records-toggle');
           await wait("!!document.querySelector('#task-records-panel')");
         }
       };
@@ -781,73 +767,48 @@ document.head.append(cspProbeStyle);`);
       };
       const assertViewportGeometry = async name => {
         const geometry = await run(`(()=>{
-          const live=document.querySelector('.live-viewport');
-          const liveRect=live?live.getBoundingClientRect():null;
-          const actions=document.querySelector('.visual-workspace__actions');
-          const identity=document.querySelector('.visual-workspace__identity');
-          const island=document.querySelector('.dynamic-island');
+          const card=document.querySelector('#companion-card');
+          const cardRect=card?card.getBoundingClientRect():null;
+          const actions=document.querySelector('.companion-header__actions');
+          const headerLeft=document.querySelector('.companion-header__left');
+          const strip=document.querySelector('.companion-status-strip');
           const visibleBoxes=node=>node?[...node.children].map(child=>{
             const r=child.getBoundingClientRect();
             return {left:r.left,right:r.right,width:r.width,height:r.height};
           }).filter(item=>item.width>0&&item.height>0):[];
           const actionChildren=visibleBoxes(actions);
-          const identityChildren=visibleBoxes(identity);
+          const leftChildren=visibleBoxes(headerLeft);
           const result={x:document.documentElement.scrollWidth,w:innerWidth,h:innerHeight,
-            live:live&&liveRect?{left:liveRect.left,right:liveRect.right,scrollLeft:live.scrollLeft,scrollWidth:live.scrollWidth,clientWidth:live.clientWidth}:null,
+            card:card&&cardRect?{left:cardRect.left,right:cardRect.right,scrollLeft:card.scrollLeft,scrollWidth:card.scrollWidth,clientWidth:card.clientWidth}:null,
             actions:actions?{scrollWidth:actions.scrollWidth,clientWidth:actions.clientWidth,children:actionChildren}:null,
-            identityRight:identity?Math.max(identity.getBoundingClientRect().right,...identityChildren.map(item=>item.right)):null,
-            island:island?(()=>{const r=island.getBoundingClientRect();return {left:r.left,right:r.right};})():null,
+            leftRight:headerLeft?Math.max(headerLeft.getBoundingClientRect().right,...leftChildren.map(item=>item.right)):null,
+            strip:strip?(()=>{const r=strip.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};})():null,
             dialogs:[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].map(dialog=>{
               const rect=dialog.getBoundingClientRect();return {left:rect.left,right:rect.right};
             })};
-          const rail=document.querySelector('.browser-rail');
-          const footer=rail?.querySelector('.browser-rail__footer');
-          const settingsBtn=document.querySelector('#open-settings');
-          const connectLabel=footer?.querySelector('.browser-rail__foot-connect > span:not(.ui-icon):not(.browser-rail__foot-status)');
-          const railVisible=rail&&getComputedStyle(rail).display!=='none';
-          result.railFooter=railVisible&&footer?{
-            railRight:rail.getBoundingClientRect().right,
-            footerScroll:footer.scrollWidth,
-            footerClient:footer.clientWidth,
-            settingsRight:settingsBtn?settingsBtn.getBoundingClientRect().right:0,
-            connectLabelScroll:connectLabel?connectLabel.scrollWidth:0,
-            connectLabelClient:connectLabel?connectLabel.clientWidth:0,
-          }:null;
           if(result.x>result.w+1)result.offenders=[...document.querySelectorAll('body *')].map(element=>{
             const rect=element.getBoundingClientRect();
             return {tag:element.tagName,id:element.id,cls:String(element.className).slice(0,80),left:rect.left,right:rect.right};
           }).filter(item=>item.right>result.w+1).slice(0,12);
-          if(live&&liveRect&&live.scrollWidth>live.clientWidth+1)result.liveOffenders=[...live.querySelectorAll('*')].map(element=>{
+          if(card&&cardRect&&card.scrollWidth>card.clientWidth+1)result.cardOffenders=[...card.querySelectorAll('*')].map(element=>{
             const rect=element.getBoundingClientRect();
             return {tag:element.tagName,id:element.id,cls:String(element.className).slice(0,80),left:rect.left,right:rect.right,sw:element.scrollWidth,cw:element.clientWidth};
-          }).filter(item=>item.right>liveRect.right-1||item.sw>item.cw+1).slice(0,12);
+          }).filter(item=>item.right>cardRect.right-1||item.sw>item.cw+1).slice(0,12);
           return result;
         })()`);
         assert.ok(geometry.x <= geometry.w + 1, `${name} 横向溢出 ${JSON.stringify(geometry)}`);
-        if (geometry.live) {
-          assert.equal(geometry.live.scrollLeft, 0, `${name} live-viewport 发生横向滚动 ${JSON.stringify(geometry.live)}`);
-          assert.ok(geometry.live.scrollWidth <= geometry.live.clientWidth + 1, `${name} live-viewport 内容横向溢出 ${JSON.stringify({ live: geometry.live, offenders: geometry.liveOffenders })}`);
+        if (geometry.card) {
+          assert.equal(geometry.card.scrollLeft, 0, `${name} companion-card 发生横向滚动 ${JSON.stringify(geometry.card)}`);
+          assert.ok(geometry.card.scrollWidth <= geometry.card.clientWidth + 1, `${name} companion-card 内容横向溢出 ${JSON.stringify({ card: geometry.card, offenders: geometry.cardOffenders })}`);
           if (geometry.actions) {
             assert.ok(geometry.actions.scrollWidth <= geometry.actions.clientWidth + 1, `${name} 顶栏操作区溢出 ${JSON.stringify(geometry.actions)}`);
             for (const child of geometry.actions.children) {
-              assert.ok(child.left >= 0 && child.right <= geometry.live.right + 1, `${name} 顶栏按钮越界 ${JSON.stringify({ child, live: geometry.live })}`);
+              assert.ok(child.left >= 0 && child.right <= geometry.card.right + 1, `${name} 顶栏按钮越界 ${JSON.stringify({ child, card: geometry.card })}`);
             }
           }
-          if (geometry.w > 830 && geometry.h > 700 && geometry.island) {
-            assert.ok(geometry.island.left >= geometry.live.left - 1 && geometry.island.right <= geometry.live.right + 1, `${name} 胶囊越出画布 ${JSON.stringify(geometry)}`);
-            if (geometry.identityRight !== null) {
-              assert.ok(geometry.identityRight <= geometry.island.left + 1, `${name} 顶栏左侧与胶囊重叠 ${JSON.stringify(geometry)}`);
-            }
-            if (geometry.actions?.children.length) {
-              const actionsLeft = Math.min(...geometry.actions.children.map(child => child.left));
-              assert.ok(actionsLeft >= geometry.island.right - 1, `${name} 顶栏右侧与胶囊重叠 ${JSON.stringify(geometry)}`);
-            }
+          if (geometry.strip) {
+            assert.ok(geometry.strip.left >= geometry.card.left - 1 && geometry.strip.right <= geometry.card.right + 1, `${name} 状态条越出卡片 ${JSON.stringify(geometry)}`);
           }
-        }
-        if (geometry.railFooter) {
-          assert.ok(geometry.railFooter.footerScroll <= geometry.railFooter.footerClient + 1, `${name} 侧栏底栏溢出 ${JSON.stringify(geometry.railFooter)}`);
-          assert.ok(geometry.railFooter.settingsRight <= geometry.railFooter.railRight + 1, `${name} 设置按钮越出侧栏 ${JSON.stringify(geometry.railFooter)}`);
-          assert.ok(geometry.railFooter.connectLabelScroll <= geometry.railFooter.connectLabelClient + 1, `${name} 连接浏览器标签被截断 ${JSON.stringify(geometry.railFooter)}`);
         }
         for (const dialog of geometry.dialogs) {
           assert.ok(dialog.left >= 0 && dialog.right <= geometry.w + 1, `${name} 弹窗溢出`);
@@ -856,7 +817,7 @@ document.head.append(cspProbeStyle);`);
       const selectTask = async (id, title) => {
         await openHistory();
         await pointerClick(`#task-history-popover [data-space-id="${id}"]`);
-        await wait(`!document.querySelector('#task-history-popover') && document.querySelector('#task-space-title')?.textContent===${JSON.stringify(title)}`);
+        await wait(`!document.querySelector('#task-history-popover') && document.querySelector('#companion-title')?.textContent===${JSON.stringify(title)}`);
       };
       const captured = new Map();
       const capture = async (name, size = { width, height }) => {
@@ -900,18 +861,18 @@ document.head.append(cspProbeStyle);`);
       await scenario('loading', async () => {
         assert.match(await run("document.querySelector('.page-loading').textContent"), /正在读取工作区/);
         assert.equal(await run("getComputedStyle(document.documentElement).fontSize"), '16px');
-        const toggleMessages = await run("(() => { const el = document.querySelector('#toggle-messages'); return el ? { disabled: el.disabled, opacity: getComputedStyle(el).opacity, color: getComputedStyle(el).color } : null; })()");
-        assert.deepEqual(toggleMessages, { disabled: true, opacity: '1', color: 'rgb(106, 106, 106)' });
+        const newTaskButton = await run("(() => { const el = document.querySelector('#companion-new-task'); return el ? { disabled: el.disabled, opacity: getComputedStyle(el).opacity, color: getComputedStyle(el).color } : null; })()");
+        assert.deepEqual(newTaskButton, { disabled: true, opacity: '1', color: 'rgb(106, 106, 106)' });
         await openHistory();
         assert.match(await run("document.querySelector('#task-history-popover').textContent"), /正在读取任务/);
         assert.doesNotMatch(await run("document.querySelector('#task-history-popover').textContent"), /暂无任务/);
       }, closeHistory);
       await run('fixture.releaseWorkspace()');
-      await wait("!!document.querySelector('#page-task-space') && document.querySelector('#task-space-title')?.textContent==='核对公开价格页'");
+      await wait("!!document.querySelector('#companion-card') && document.querySelector('#companion-title')?.textContent==='核对公开价格页'");
 
       await scenario('workspace', async () => {
-        assert.equal(await run("document.querySelector('#task-space-title')?.textContent"), '核对公开价格页');
-        assert.ok(await run("!!document.querySelector('.live-viewport')"));
+        assert.equal(await run("document.querySelector('#companion-title')?.textContent"), '核对公开价格页');
+        assert.ok(await run("!!document.querySelector('#companion-card')"));
         const dockGeometry = await run(`(()=>{
           const dock=document.querySelector('.command-dock__bar').getBoundingClientRect();
           const toolbar=document.querySelector('.command-dock__toolbar').getBoundingClientRect();
@@ -920,21 +881,20 @@ document.head.append(cspProbeStyle);`);
         assert.ok(dockGeometry.dockBottom <= dockGeometry.viewport + 1, JSON.stringify(dockGeometry));
         assert.ok(dockGeometry.toolbarBottom <= dockGeometry.viewport + 1, JSON.stringify(dockGeometry));
         assert.equal(await run("!!document.querySelector('[data-page=\"agents\"], #project-trigger, #project-add')"), false);
-        await openBrowserRail();
-        assert.ok(await run("!!document.querySelector('.browser-rail [data-browser-id=\"chrome-main\"][data-tab-id=\"11\"]')"));
+        await pointerClick('#companion-target-trigger');
+        await wait("!!document.querySelector('#tab-option-chrome-main-11')");
         assert.equal(
-          await run("!!document.querySelector('.browser-rail [data-browser-id=\"chrome-main\"][data-tab-id=\"11\"] .browser-rail__favicon-img')"),
+          await run("!!document.querySelector('#tab-option-chrome-main-11 .tab-picker__favicon')"),
           false,
           '远程 favicon 不得直接渲染 img，必须降级为首字徽标',
         );
-        assert.ok(await run("!!document.querySelector('.browser-rail [data-browser-id=\"chrome-main\"][data-tab-id=\"11\"] .browser-rail__favicon-badge')"));
+        assert.ok(await run("!!document.querySelector('#tab-option-chrome-main-11 .tab-picker__monogram')"));
         const focusBeforeClick = await run("fixture.calls.filter(call=>call.method==='focus-tab').length");
-        await pointerClick('.browser-rail [data-browser-id="chrome-main"][data-tab-id="11"]');
-        await wait("document.querySelector('.command-dock__chip-label')?.textContent.includes('公开价格页')");
+        await pointerClick('#tab-option-chrome-main-11');
+        await wait("document.querySelector('#companion-target-chip')?.textContent.includes('公开价格页')");
         assert.equal(await run("fixture.calls.filter(call=>call.method==='focus-tab').length"), focusBeforeClick);
-        if (width <= 830) await wait("document.querySelector('.browser-rail')?.dataset.open!=='true'");
-        await pointerClick('button[aria-label="清除目标标签"]');
-        await wait("!document.querySelector('.command-dock__chip')");
+        await pointerClick('#companion-target-clear');
+        await wait("!document.querySelector('#companion-target-chip')");
 
         await openHistory();
         assert.equal(await run("document.querySelectorAll('#task-history-popover [data-space-id]').length"), 2);
@@ -950,13 +910,9 @@ document.head.append(cspProbeStyle);`);
         await chooseRadix('[aria-label="筛选任务状态"]', '全部状态');
         await wait("document.querySelectorAll('#task-history-popover [data-space-id]').length===2");
         await closeHistory();
-        if (width <= 830) {
-          assert.equal(await run("getComputedStyle(document.querySelector('.browser-rail')).display"), 'none');
-        }
-        assert.ok(await run("document.querySelector('#task-space-title').getBoundingClientRect().width > 0"));
+        assert.ok(await run("document.querySelector('#companion-title').getBoundingClientRect().width > 0"));
       }, async () => {
         await closeHistory();
-        await closeBrowserRail();
       });
 
       await scenario('startup-model-lock', async () => {
@@ -981,196 +937,31 @@ document.head.append(cspProbeStyle);`);
         assert.equal(fontCheck.loaded, true, JSON.stringify(fontCheck));
         assert.match(fontCheck.family, /Geist/, JSON.stringify(fontCheck));
         assert.match(fontCheck.family, /PingFang SC/, JSON.stringify(fontCheck));
-        if (width <= 830) {
-          assert.equal(await run("getComputedStyle(document.querySelector('.browser-rail')).display"), 'none');
-          await run(`(()=>{
-            document.body.tabIndex=-1;
-            document.body.focus();
-            document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true,cancelable:true}));
-          })()`);
-          await wait("!!document.querySelector('#task-history-popover') && document.activeElement?.id==='task-search'");
-          await fill('#task-search', '价格');
-          await run(`(()=>{
-            const event=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true});
-            Object.defineProperty(event,'isComposing',{value:true});
-            document.querySelector('#task-search').dispatchEvent(event);
-          })()`);
-          await run('new Promise(resolve=>setTimeout(resolve,120))');
-          assert.equal(await run("document.querySelector('#task-search').value"), '价格', 'IME 组合输入期间 Escape 不应清空任务搜索');
-          assert.equal(await run("!!document.querySelector('#task-history-popover')"), true);
-          await press('Escape');
-          await wait("document.querySelector('#task-search').value===''");
-          await press('Escape');
-          await wait("!document.querySelector('#task-history-popover')");
-          await run("document.body.removeAttribute('tabindex')");
 
-          await openBrowserRail();
-          assert.equal(await run("document.querySelector('.browser-rail')?.dataset.open"), 'true');
-          assert.equal(await run("document.querySelector('.browser-rail')?.getAttribute('role')"), 'dialog');
-          assert.equal(await run("document.querySelector('.browser-rail')?.getAttribute('aria-modal')"), 'true');
-          const background = await run(`(()=>{
-            const read=selector=>{const element=document.querySelector(selector);return element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null;};
-            return {shell:read('.shell')};
-          })()`);
-          assert.equal(background.shell?.inert, true, `shell 未设置 inert ${JSON.stringify(background)}`);
-          assert.equal(background.shell?.hidden, 'true', `shell 未对辅助技术隔离 ${JSON.stringify(background)}`);
-          const focusTrap = await run(`(()=>{
-            const rail=document.querySelector('.browser-rail');
-            const controls=[...rail.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]')]
-              .filter(element=>element.getClientRects().length);
-            window.__railFirst=controls[0];
-            controls.at(-1).focus();
-            return {count:controls.length};
-          })()`);
-          assert.ok(focusTrap.count >= 4);
-          await press('Tab');
-          assert.equal(await run("document.activeElement===window.__railFirst"), true);
-          await run('delete window.__railFirst');
-          const drawer = await run(`(()=>{
-            const box=document.querySelector('.browser-rail').getBoundingClientRect();
-            return {left:box.left,right:box.right,width:box.width,viewport:innerWidth};
-          })()`);
-          assert.ok(drawer.left >= 0 && drawer.right <= drawer.viewport + 1 && drawer.width > 0, JSON.stringify(drawer));
-          await capture('navigation');
-          await press('Escape');
-          await wait("document.querySelector('.browser-rail')?.dataset.open!=='true' && document.activeElement?.id==='toggle-task-nav'");
-        } else {
-          const layout = await run(`(()=>{
-            const rail=document.querySelector('.browser-rail').getBoundingClientRect();
-            const viewport=document.querySelector('.live-viewport').getBoundingClientRect();
-            return {rail:rail.width,viewport:[viewport.left,viewport.right]};
-          })()`);
-          assert.ok(Math.abs(layout.rail - 236) <= 1, JSON.stringify(layout));
-          assert.ok(layout.rail <= layout.viewport[0] + 1, JSON.stringify(layout));
-
-          await run('document.activeElement?.blur?.()');
-          await keyboard.sendCommand('Input.dispatchMouseEvent', {
-            type: 'mouseMoved',
-            x: Math.round(width * 0.6),
-            y: Math.round(height * 0.5),
-            button: 'none',
-          });
-          await wait("getComputedStyle(document.querySelector('.browser-rail__group-add')).opacity==='0'");
-          const hoverBefore = await run(`(()=>{
-            const btn=document.querySelector('.browser-rail__group-add');
-            const box=btn.getBoundingClientRect();
-            return {opacity:getComputedStyle(btn).opacity,left:Math.round(box.left),top:Math.round(box.top),width:Math.round(box.width),height:Math.round(box.height)};
-          })()`);
-          const groupHeaderPoint = await pointerPoint("document.querySelector('.browser-rail__group-header')");
-          await keyboard.sendCommand('Input.dispatchMouseEvent', {
-            type: 'mouseMoved',
-            x: groupHeaderPoint.x,
-            y: groupHeaderPoint.y,
-            button: 'none',
-          });
-          await wait("getComputedStyle(document.querySelector('.browser-rail__group-add')).opacity==='1'");
-          const hoverAfter = await run(`(()=>{
-            const btn=document.querySelector('.browser-rail__group-add');
-            const box=btn.getBoundingClientRect();
-            return {opacity:getComputedStyle(btn).opacity,left:Math.round(box.left),top:Math.round(box.top),width:Math.round(box.width),height:Math.round(box.height)};
-          })()`);
-          assert.equal(hoverBefore.opacity, '0', JSON.stringify(hoverBefore));
-          assert.equal(hoverAfter.opacity, '1', JSON.stringify(hoverAfter));
-          assert.deepEqual(
-            { left: hoverAfter.left, top: hoverAfter.top, width: hoverAfter.width, height: hoverAfter.height },
-            { left: hoverBefore.left, top: hoverBefore.top, width: hoverBefore.width, height: hoverBefore.height },
-          );
-
-          await pointerClick('.browser-rail__collapse-btn');
-          await wait("document.querySelector('.browser-rail')?.dataset.collapsed==='true' && !!document.querySelector('#toggle-task-nav')");
-          await pointerClick('#toggle-task-nav');
-          await wait("document.querySelector('.browser-rail')?.dataset.collapsed==='false'");
-
-          await run(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true,cancelable:true}))`);
-          await wait("!!document.querySelector('#task-history-popover') && document.activeElement?.id==='task-search'");
-          await fill('#task-search', '价格');
-          await run(`(()=>{
-            const event=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true});
-            Object.defineProperty(event,'isComposing',{value:true});
-            document.querySelector('#task-search').dispatchEvent(event);
-          })()`);
-          await run('new Promise(resolve=>setTimeout(resolve,120))');
-          assert.equal(await run("document.querySelector('#task-search').value"), '价格');
-          await fill('#task-search', '');
-          await capture('navigation');
-          await closeHistory();
-        }
+        await run(`(()=>{
+          document.body.tabIndex=-1;
+          document.body.focus();
+          document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true,cancelable:true}));
+        })()`);
+        await wait("!!document.querySelector('#task-history-popover') && document.activeElement?.id==='task-search'");
+        await fill('#task-search', '价格');
+        await run(`(()=>{
+          const event=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true});
+          Object.defineProperty(event,'isComposing',{value:true});
+          document.querySelector('#task-search').dispatchEvent(event);
+        })()`);
+        await run('new Promise(resolve=>setTimeout(resolve,120))');
+        assert.equal(await run("document.querySelector('#task-search').value"), '价格', 'IME 组合输入期间 Escape 不应清空任务搜索');
+        assert.equal(await run("!!document.querySelector('#task-history-popover')"), true);
+        await press('Escape');
+        await wait("document.querySelector('#task-search').value===''");
+        await capture('navigation');
+        await press('Escape');
+        await wait("!document.querySelector('#task-history-popover')");
+        await run("document.body.removeAttribute('tabindex')");
+        assert.ok(await run("!!document.querySelector('#companion-toggle-wide') && !!document.querySelector('#nav-usage') && !!document.querySelector('#open-settings') && !!document.querySelector('#companion-collapse-pill')"));
       }, async () => {
         await closeHistory();
-        await closeBrowserRail();
-        if (width <= 830) {
-          assert.equal(await run("document.querySelector('.browser-rail')?.getAttribute('role')"), null);
-          assert.equal(await run("document.querySelector('.browser-rail')?.getAttribute('aria-modal')"), null);
-          const restored = await run(`(()=>{
-            const element=document.querySelector('.shell');
-            return element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null;
-          })()`);
-          assert.equal(restored?.inert, false, `shell 关闭后仍 inert ${JSON.stringify(restored)}`);
-          assert.equal(restored?.hidden, null, `shell 关闭后仍 aria-hidden ${JSON.stringify(restored)}`);
-        }
-      }, { capture: false });
-
-      await scenario('live-viewport-trajectory', async () => {
-        await run(`(()=>{
-          fixture.trajectoryTaskId=${JSON.stringify(ids.waiting)};
-          fixture.trajectoryEvents=[{
-            id:901,agentId:${JSON.stringify(ids.waitingSession)},runId:null,at:${JSON.stringify(at)},kind:'browserAction',
-            text:'点击定价方案',exitCode:0,
-            browserAction:{name:'click',outcome:'completed',browserId:'chrome-main',tabId:11,url:'https://pricing.example.com',title:'公开价格页',summary:'点击定价方案',x:280,y:90}
-          }];
-          fixture.emitLiveView({
-            kind:'frame',taskId:${JSON.stringify(ids.waiting)},browserId:'chrome-main',tabId:11,
-            data:fixture.jpegBase64,width:320,height:180,
-            viewport:{width:320,height:180,offsetTop:0,scale:1},at:Date.now()
-          });
-          window.dispatchEvent(new Event('focus'));
-        })()`);
-        await wait("document.querySelector('.live-viewport__image')?.complete && document.querySelector('.live-viewport__image')?.naturalWidth===320");
-        await wait("!!document.querySelector('.live-viewport__cursor')");
-        const live = await run(`(()=>{
-          const box=element=>{const r=element.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
-          return {
-            status:document.querySelector('.live-viewport__status')?.textContent,
-            address:document.querySelector('.live-viewport__address')?.textContent,
-            stage:box(document.querySelector('.live-viewport__stage')),
-            overlay:box(document.querySelector('.live-viewport__overlay')),
-            ripple:box(document.querySelector('[data-testid="trajectory-ripple"]')),
-            cursor:box(document.querySelector('.live-viewport__cursor')),
-            cursorSvg:box(document.querySelector('.live-viewport__cursor svg')),
-            pill:box(document.querySelector('.live-viewport__step-pill')),
-            pillText:document.querySelector('.live-viewport__step-pill')?.textContent,
-            pillLeft:getComputedStyle(document.querySelector('.live-viewport__step-pill')).left,
-            pillRight:getComputedStyle(document.querySelector('.live-viewport__step-pill')).right,
-          };
-        })()`);
-        assert.match(live.status, /实时/);
-        assert.match(live.address, /pricing\.example\.com/);
-        assert.ok(live.cursor.left >= live.stage.left - 1 && live.cursor.right <= live.stage.right + 1, JSON.stringify(live));
-        assert.ok(live.cursor.top >= live.stage.top - 1 && live.cursor.bottom <= live.stage.bottom + 1, JSON.stringify(live));
-        assert.match(live.pillText, /点击 · 定价方案/);
-        assert.ok(live.pill.right <= live.cursorSvg.left + 1, JSON.stringify(live));
-        assert.ok(live.pill.right <= live.ripple.left - 1, JSON.stringify(live));
-        assert.ok(live.pill.left >= live.overlay.left - 1, JSON.stringify(live));
-        assert.ok(live.pill.width > 40, JSON.stringify(live));
-        assert.ok(live.pill.bottom <= live.stage.bottom + 1, JSON.stringify(live));
-
-        const focusCountBefore = await run("fixture.calls.filter(call=>call.method==='focus-tab').length");
-        await pointerClick('.live-viewport__open-tab');
-        await wait(`fixture.calls.filter(call=>call.method==='focus-tab').length===${focusCountBefore + 1}`);
-        await capture('live-viewport-trajectory');
-
-        await run(`fixture.emitLiveView({kind:'state',taskId:${JSON.stringify(ids.waiting)},status:'frozen',browserId:'chrome-main',tabId:11})`);
-        await wait("document.querySelector('.live-viewport__status')?.textContent.includes('画面已定格')");
-        assert.ok(await run("!!document.querySelector('.live-viewport__image')"));
-        await assertViewportGeometry('live-viewport-trajectory-frozen');
-      }, async () => {
-        await run(`(()=>{
-          fixture.trajectoryTaskId=null;
-          fixture.trajectoryEvents=[];
-          fixture.emitLiveView({kind:'state',taskId:${JSON.stringify(ids.waiting)},status:'idle'});
-          window.dispatchEvent(new Event('focus'));
-        })()`);
-        await wait("!document.querySelector('.live-viewport__image')");
       }, { capture: false });
 
       await scenario('task-draft-and-records', async () => {
@@ -1188,7 +979,7 @@ document.head.append(cspProbeStyle);`);
 
         await press('Escape');
         await wait("!document.querySelector('#task-records-panel')");
-        assert.equal(await run("document.activeElement?.id"), 'dock-trajectory');
+        assert.equal(await run("document.activeElement?.id"), 'companion-records-toggle');
       }, async () => {
         await closeRecordsPanel();
         await fill('#message', '');
@@ -1206,7 +997,7 @@ document.head.append(cspProbeStyle);`);
           window.dispatchEvent(new Event('focus'));
         })()`);
         await selectTask(ids.complete, longTitle);
-        await wait("!!document.querySelector('#result-card') && !!document.querySelector('#send') && !!document.querySelector('#dock-trajectory')");
+        await wait("!!document.querySelector('#result-card') && !!document.querySelector('#send') && !!document.querySelector('#companion-records-toggle')");
         await wait("!!document.querySelector('#task-title-expand')");
         await pointerClick('#task-title-expand');
         await wait("!!document.querySelector('#task-title-popover')");
@@ -1215,54 +1006,38 @@ document.head.append(cspProbeStyle);`);
         await wait("!document.querySelector('#task-title-popover')");
         const cardBounds = await run(`(()=>{
           const box=element=>{const r=element.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};
-          const live=document.querySelector('.live-viewport');
+          const comp=document.querySelector('#companion-card');
           const body=document.querySelector('.result-card__body');
           return {
             card:box(document.querySelector('#result-card')),
-            live:box(live),
-            island:box(document.querySelector('.dynamic-island')),
-            identity:box(document.querySelector('.visual-workspace__identity')),
-            actions:box(document.querySelector('.visual-workspace__actions')),
+            comp:box(comp),
+            strip:box(document.querySelector('.companion-status-strip')),
+            left:box(document.querySelector('.companion-header__left')),
+            actions:box(document.querySelector('.companion-header__actions')),
             bar:box(document.querySelector('.command-dock__bar')),
             bodyOverflow:body?{scrollWidth:body.scrollWidth,clientWidth:body.clientWidth}:null,
             chips:[...document.querySelectorAll('.result-card__chip')].map(chip=>{
               const r=chip.getBoundingClientRect();
               return {left:r.left,right:r.right,scrollWidth:chip.scrollWidth,clientWidth:chip.clientWidth};
             }),
-            islandOpen:document.querySelector('.dynamic-island')?.classList.contains('is-open'),
-            emptyVisibility:document.querySelector('.live-viewport__empty')?getComputedStyle(document.querySelector('.live-viewport__empty')).visibility:null,
-            oldContainers:document.querySelectorAll('.visual-workspace__dock-stack,.visual-workspace__overlays,.result-card--recovery').length,
+            oldContainers:document.querySelectorAll('.result-card--recovery,.dynamic-island').length,
             viewport:{width:innerWidth,height:innerHeight},
           };
         })()`);
-        assert.ok(cardBounds.card.left >= cardBounds.live.left - 1, JSON.stringify(cardBounds));
+        assert.ok(cardBounds.card.left >= cardBounds.comp.left - 1, JSON.stringify(cardBounds));
         assert.ok(cardBounds.card.right <= cardBounds.viewport.width + 1, JSON.stringify(cardBounds));
-        assert.ok(cardBounds.bar.left >= cardBounds.live.left - 1, JSON.stringify(cardBounds));
+        assert.ok(cardBounds.bar.left >= cardBounds.comp.left - 1, JSON.stringify(cardBounds));
         assert.ok(cardBounds.bar.right <= cardBounds.viewport.width + 1, JSON.stringify(cardBounds));
         assert.ok(cardBounds.bodyOverflow && cardBounds.bodyOverflow.scrollWidth <= cardBounds.bodyOverflow.clientWidth + 1, JSON.stringify(cardBounds));
         for (const chip of cardBounds.chips) {
           assert.ok(chip.left >= cardBounds.card.left - 1 && chip.right <= cardBounds.card.right + 1, JSON.stringify({ chip, card: cardBounds.card }));
           assert.ok(chip.scrollWidth <= chip.clientWidth + 1, JSON.stringify(chip));
         }
-        assert.equal(cardBounds.islandOpen, true, JSON.stringify(cardBounds));
-        if (cardBounds.emptyVisibility !== null) {
-          assert.equal(cardBounds.emptyVisibility, 'hidden', JSON.stringify(cardBounds));
-        }
         assert.equal(cardBounds.oldContainers, 0, JSON.stringify(cardBounds));
-        assert.ok(cardBounds.island.bottom <= cardBounds.bar.top + 1, JSON.stringify(cardBounds));
-        assert.ok(Math.abs((cardBounds.card.left + cardBounds.card.right) - (cardBounds.bar.left + cardBounds.bar.right)) <= 4, JSON.stringify(cardBounds));
-        if (cardBounds.viewport.width > 830 && cardBounds.viewport.height > 700) {
-          assert.ok(cardBounds.identity.right <= cardBounds.island.left + 1, JSON.stringify(cardBounds));
-          assert.ok(cardBounds.actions.left >= cardBounds.island.right - 1, JSON.stringify(cardBounds));
-        }
-        assert.equal(await run("document.querySelector('.dynamic-island__action')"), null);
-        if (cardBounds.viewport.width > 830) {
-          await pointerClick('button[aria-label="收起侧边栏"]');
-          await wait("document.querySelector('.browser-rail')?.dataset.collapsed==='true' && !!document.querySelector('#toggle-task-nav')");
-          await assertViewportGeometry('long-title-and-result-card-collapsed-rail');
-          await pointerClick('#toggle-task-nav');
-          await wait("document.querySelector('.browser-rail')?.dataset.collapsed==='false'");
-        }
+        assert.ok(cardBounds.strip.bottom <= cardBounds.bar.top + 1, JSON.stringify(cardBounds));
+        assert.ok(Math.abs(((cardBounds.card.left + cardBounds.card.right) / 2) - ((cardBounds.bar.left + cardBounds.bar.right) / 2)) <= 5, JSON.stringify(cardBounds));
+        assert.ok(cardBounds.left.right <= cardBounds.actions.left + 1, JSON.stringify(cardBounds));
+        assert.equal(await run("document.querySelector('.companion-status-strip__action')"), null);
         await capture('long-title-and-result-card');
 
         await pointerClickElement("[...document.querySelectorAll('#result-card button')].find(button=>button.textContent.includes('整理为要点清单'))");
@@ -1278,10 +1053,10 @@ document.head.append(cspProbeStyle);`);
         assert.equal(composer.verticalScroll, true, JSON.stringify(composer));
         assert.equal(composer.expanded, 'true', JSON.stringify(composer));
         assert.ok(composer.barBottom <= composer.viewportHeight + 1, JSON.stringify(composer));
-        await pointerClick('.dynamic-island button[aria-label="收起结果卡"]');
-        await wait("!document.querySelector('#result-card') && !!document.querySelector('#dock-result')");
-        assert.ok(await run("!!document.querySelector('.dynamic-island__action')"));
-        await pointerClick('#dock-result');
+        await pointerClick('.companion-status-strip button[aria-label="收起结果卡"]');
+        await wait("!document.querySelector('#result-card') && !!document.querySelector('#companion-result-reopen')");
+        assert.ok(await run("!!document.querySelector('.companion-status-strip__action')"));
+        await pointerClick('#companion-result-reopen');
         await wait("!!document.querySelector('#result-card')");
 
         await pointerClickElement("[...document.querySelectorAll('#result-card button')].find(button=>button.textContent.includes('从零新开任务'))");
@@ -1302,7 +1077,7 @@ document.head.append(cspProbeStyle);`);
           }
           window.dispatchEvent(new Event('focus'));
         })()`);
-        await wait("document.querySelector('#task-space-title')?.textContent==='整理三家产品功能'");
+        await wait("document.querySelector('#companion-title')?.textContent==='整理三家产品功能'");
       }, { capture: false });
 
       await scenario('new-task-authorization', async () => {
@@ -1342,6 +1117,9 @@ document.head.append(cspProbeStyle);`);
         assert.equal(await run("fixture.calls.filter(call=>call.method==='create').length"), before);
         await click('#send');
         await wait("!!document.querySelector('#local-execution-dialog')");
+        const consentDialog = await run(`(()=>{const rect=document.querySelector('#local-execution-dialog').getBoundingClientRect();return {width:rect.width,viewport:innerWidth}})()`);
+        assert.ok(consentDialog.width <= 420 && consentDialog.width <= consentDialog.viewport - 16, `首次授权框应紧凑且不越界 ${JSON.stringify(consentDialog)}`);
+        await capture('execution-consent');
         await click('#decline-local-execution');
         await wait("!document.querySelector('#local-execution-dialog')");
         assert.equal(await run("fixture.calls.filter(call=>call.method==='create').length"), before);
@@ -1411,13 +1189,13 @@ document.head.append(cspProbeStyle);`);
       });
 
       await scenario('create-success', async () => {
-        await openBrowserRail();
-        await pointerClick('.browser-rail [data-browser-id="chrome-main"][data-tab-id="11"]');
-        await wait("document.querySelector('.command-dock__chip-label')?.textContent.includes('公开价格页')");
-        if (width <= 830) await wait("document.querySelector('.browser-rail')?.dataset.open!=='true'");
+        await pointerClick('#companion-target-trigger');
+        await wait("!!document.querySelector('#tab-option-chrome-main-11')");
+        await pointerClick('#tab-option-chrome-main-11');
+        await wait("document.querySelector('#companion-target-chip')?.textContent.includes('公开价格页')");
 
         await openCreateMode();
-        assert.match(await run("document.querySelector('.command-dock__chip-label').textContent"), /公开价格页/);
+        assert.match(await run("document.querySelector('#companion-target-chip').textContent"), /公开价格页/);
         await fill('#message', '梳理公开定价页');
         await pointerClick('#model-trigger');
         await wait("!!document.querySelector('#model-list [data-model=\"two\"]')");
@@ -1437,7 +1215,7 @@ document.head.append(cspProbeStyle);`);
         await run("fixture.releaseCreate()");
         await wait("fixture.calls.some(call=>call.method==='create' && call.input.title==='梳理公开定价页')");
         await wait(`fixture.calls.filter(call=>call.method==='send').length===${sendCountBefore + 1}`);
-        await wait("document.querySelector('#task-space-title')?.textContent==='梳理公开定价页'");
+        await wait("document.querySelector('#companion-title')?.textContent==='梳理公开定价页'");
         const calls = await run(`({
           create:fixture.calls.find(call=>call.method==='create' && call.input.title==='梳理公开定价页').input,
           send:fixture.calls.filter(call=>call.method==='send').at(-1).input,
@@ -1449,9 +1227,9 @@ document.head.append(cspProbeStyle);`);
         assert.deepEqual(calls.send.target, { browserId: 'chrome-main', tabId: 11 });
       }, async () => {
         await run("fixture.holdCreate=false;delete fixture.releaseCreate");
-        if (await run("!!document.querySelector('[aria-label=\"清除目标标签\"]')")) {
-          await pointerClick('button[aria-label="清除目标标签"]');
-          await wait("!document.querySelector('.command-dock__chip')");
+        if (await run("!!document.querySelector('#companion-target-clear')")) {
+          await pointerClick('#companion-target-clear');
+          await wait("!document.querySelector('#companion-target-chip')");
         }
       });
 
@@ -1479,15 +1257,14 @@ document.head.append(cspProbeStyle);`);
         assert.ok(pendingHeading.kindHeight <= pendingHeading.lineHeight * 1.6, JSON.stringify(pendingHeading));
         assert.equal(await run("document.querySelector('#send').disabled"), true);
         assert.equal(await run("document.querySelector('#result-card')"), null);
-        assert.equal(await run("document.querySelector('#task-pending').closest('.dynamic-island--pending.is-open') !== null"), true);
-        assert.equal(await run(`(()=>{const island=document.querySelector('.dynamic-island').getBoundingClientRect();
-          const dock=document.querySelector('.command-dock__bar').getBoundingClientRect();return island.bottom<=dock.top+1;})()`), true);
+        assert.equal(await run("!!document.querySelector('.companion-status-strip--pending')"), true);
+        assert.equal(await run(`(()=>{const strip=document.querySelector('.companion-status-strip').getBoundingClientRect();
+          const dock=document.querySelector('.command-dock__bar').getBoundingClientRect();return strip.bottom<=dock.top+1;})()`), true);
 
         await pointerClickElement("[...document.querySelectorAll('#task-pending button')].find(button=>button.textContent.trim()==='稍后处理')");
-        await wait("!document.querySelector('#task-pending') && !!document.querySelector('#dock-pending')");
+        await wait("!document.querySelector('#task-pending') && !!document.querySelector('#companion-pending-reopen')");
         assert.equal(await run("document.querySelector('#result-card')"), null);
-        assert.equal(await run("document.querySelector('.dynamic-island')?.classList.contains('is-pill')"), true);
-        await pointerClick('#dock-pending');
+        await pointerClick('#companion-pending-reopen');
         await wait("!!document.querySelector('#task-pending')");
 
         await assertPointerTarget("document.querySelector('#task-pending [data-answer-submit]')", '提交回答');
@@ -1542,7 +1319,7 @@ document.head.append(cspProbeStyle);`);
         await wait("!!document.querySelector('.task-failure')?.textContent.includes('动作结果待核对')");
         assert.deepEqual(await run("[...document.querySelectorAll('.task-failure button')].map(button=>button.textContent.trim())"),
           ['查看工作记录', '我已核对页面与截图']);
-        assert.equal(await run("document.querySelector('.task-failure').closest('.dynamic-island--failure.is-open') !== null"), true);
+        assert.equal(await run("!!document.querySelector('.companion-status-strip--failure')"), true);
         assert.equal(await run("document.querySelector('#result-card')"), null);
         assert.equal(await run("document.querySelector('.result-card--recovery')"), null);
         assert.equal(await run("document.querySelector('#dock-status')"), null);
@@ -1700,6 +1477,9 @@ document.head.append(cspProbeStyle);`);
       await scenario('overlay-escape-stack', async () => {
         assert.equal(await run("document.querySelector('#confirm-action-dialog').getAttribute('aria-modal')"), 'true');
         await wait("document.activeElement?.id==='confirm-action-cancel'");
+        const confirmDialog = await run(`(()=>{const element=document.querySelector('#confirm-action-dialog');const rect=element.getBoundingClientRect();return {width:rect.width,padding:getComputedStyle(element).padding,viewport:innerWidth}})()`);
+        assert.ok(confirmDialog.width <= 420 && confirmDialog.width <= confirmDialog.viewport - 16, `确认框应紧凑且不越界 ${JSON.stringify(confirmDialog)}`);
+        assert.equal(confirmDialog.padding, '0px', '确认框不得叠加内外两层 padding');
         await capture('overlay-escape-stack');
         await press('Escape');
         await wait("!document.querySelector('#confirm-action-dialog')");
@@ -1726,7 +1506,7 @@ document.head.append(cspProbeStyle);`);
         fixture.failIntervention=false;fixture.failSubmission=false;
         window.dispatchEvent(new Event('focus'));
       })()`);
-      await wait("document.querySelector('.dynamic-island__state')?.textContent.includes('已完成')");
+      await wait("document.querySelector('.companion-status-strip__state')?.textContent.includes('已完成')");
       const pausesBeforeCheck = await run("fixture.calls.filter(call=>call.method==='pause').length");
       const interventionsBeforeCheck = await run("fixture.calls.filter(call=>call.method==='intervene').length");
       await scenario('finished-intervention-reconciliation', async () => {
@@ -1763,17 +1543,17 @@ document.head.append(cspProbeStyle);`);
       await scenario('stop-archive-unarchive-delete', async () => {
         assert.equal(await run("fixture.calls.filter(call=>call.method==='archive').length"), 2);
         assert.equal(await run("fixture.calls.filter(call=>call.method==='delete').length"), 1);
-        assert.notEqual(await run("document.querySelector('#page-task-space')?.dataset.taskId"), ids.waiting);
+        assert.notEqual(await run("document.querySelector('#companion-card')?.dataset.taskId"), ids.waiting);
         assert.equal(await run(`!!document.querySelector('#task-history-popover [data-space-id="${ids.waiting}"]')`), false);
       }, closeHistory);
 
       await scenario('empty', async () => {
         await run("window.savedTasks=fixture.state.tasks;window.callsBeforeEmpty=fixture.calls.filter(call=>['create','send','pause','intervene'].includes(call.method)).length;fixture.state.tasks=[];window.dispatchEvent(new Event('focus'))");
-        await wait("document.querySelector('#page-task-space h1')?.textContent==='从一个任务开始'");
-        assert.ok(await run("!!document.querySelector('.visual-workspace__empty-card button')"));
+        await wait("document.querySelector('#companion-title')?.textContent==='从一个任务开始'");
+        assert.ok(await run("!!document.querySelector('.companion-empty button')"));
         assert.equal(await run("document.querySelector('#command-dock')?.dataset.mode"), 'create');
         const emptyButton = await run(`(()=>{
-          const element=document.querySelector('.visual-workspace__empty-card button');
+          const element=document.querySelector('.companion-empty button');
           const style=getComputedStyle(element);
           const send=document.querySelector('#send');
           const sendStyle=getComputedStyle(send);
@@ -1792,9 +1572,9 @@ document.head.append(cspProbeStyle);`);
         assert.equal(emptyButton.sendBackground, 'rgb(237, 237, 237)');
         assert.equal(emptyButton.sendColor, 'rgb(106, 106, 106)');
         await press('Tab');
-        await run("document.querySelector('.visual-workspace__empty-card button').focus()");
+        await run("document.querySelector('.companion-empty button').focus()");
         const focus = await run(`(()=>{
-          const element=document.querySelector('.visual-workspace__empty-card button');
+          const element=document.querySelector('.companion-empty button');
           const style=getComputedStyle(element);
           return {visible:element.matches(':focus-visible'),width:style.outlineWidth,style:style.outlineStyle};
         })()`);
@@ -1806,7 +1586,7 @@ document.head.append(cspProbeStyle);`);
         );
       }, async () => {
         await run("fixture.state.tasks=window.savedTasks;delete window.savedTasks;window.dispatchEvent(new Event('focus'))");
-        await wait("!!document.querySelector('.live-viewport') && !!document.querySelector('#task-space-title')");
+        await wait("!!document.querySelector('#companion-card') && !!document.querySelector('#companion-title') && document.querySelector('#companion-title')?.textContent!=='从一个任务开始'");
       });
 
       await scenario('refresh-error', async () => {
@@ -1814,39 +1594,35 @@ document.head.append(cspProbeStyle);`);
         await wait("!document.querySelector('#app-error').hidden");
         assert.match(await run("document.querySelector('#app-error').textContent"), /读取工作区失败/);
         assert.match(await run("document.querySelector('#app-error').textContent"), /显示上次成功读取（.+）的状态/);
-        assert.ok(await run("!!document.querySelector('.live-viewport')"));
+        assert.ok(await run("!!document.querySelector('#companion-card')"));
         await assertPointerTarget("document.querySelector('#app-error button')", '重新读取');
         await capture('refresh-error');
         await run('fixture.failRead=false');
         await pointerClick('#app-error button');
         await wait("document.querySelector('#app-error').hidden");
-        assert.ok(await run("!!document.querySelector('.live-viewport')"));
+        assert.ok(await run("!!document.querySelector('#companion-card')"));
       }, undefined, { capture: false });
 
       await scenario('browser-pairing-and-tabs', async () => {
-        await openBrowserRail();
-        await pointerClick('.browser-rail button[aria-label="在 Chrome 新建标签页"]');
-        await wait("!!document.querySelector('.browser-rail__new-tab-form input')");
-        await fill('.browser-rail__new-tab-form input', 'javascript:alert(1)');
-        await pointerClick('.browser-rail__new-tab-actions button[type="submit"]');
-        await wait("!!document.querySelector('.browser-rail__form-error')");
-        await fill('.browser-rail__new-tab-form input', 'https://docs.example.com');
-        await pointerClick('.browser-rail__new-tab-actions button[type="submit"]');
-        await wait("document.querySelector('.command-dock__chip-label')?.textContent.includes('docs.example.com')");
+        await pointerClick('#companion-target-trigger');
+        await wait("!!document.querySelector('#tab-option-chrome-main-12')");
+        await pointerClick('#tab-option-chrome-main-12');
+        await wait("document.querySelector('#companion-target-chip')?.textContent.includes('竞品对比页')");
 
-        await openBrowserRail();
         await run(`(()=>{
           fixture.browserTree.pendingPairings=[{requestId:crypto.randomUUID(),browserId:'arc-new',browserName:'Arc',verificationCode:'0042',createdAt:1,expiresAt:60001}];
           window.dispatchEvent(new Event('focus'));
         })()`);
-        await wait("document.querySelector('.browser-rail').textContent.includes('Arc 请求连接 CodeLead')");
-        await pointerClick('.browser-rail__foot-connect');
+        await wait("document.querySelector('.companion-pairings')?.textContent.includes('Arc 请求连接 CodeLead')");
+        await pointerClick('#companion-target-trigger');
+        await wait("!!document.querySelector('#open-browser-pairing')");
+        await pointerClick('#open-browser-pairing');
         await wait("!!document.querySelector('#browser-pairing-dialog')");
         await wait("document.querySelector('#browser-pairing-dialog').textContent.includes('0042') && getComputedStyle(document.querySelector('#browser-pairing-dialog')).pointerEvents!=='none'");
         const pendingLayout = await run(`(()=>{
-          const card=document.querySelector('#browser-pairing-dialog .browser-rail__pending-card');
+          const card=document.querySelector('#browser-pairing-dialog .tab-picker__pairing-card');
           const allow=document.querySelector('#browser-pairing-dialog button[aria-label="允许 Arc 连接"]');
-          const firstStep=document.querySelector('#browser-pairing-dialog .browser-rail__install-steps li');
+          const firstStep=document.querySelector('#browser-pairing-dialog .companion-pairing-dialog__steps li');
           const cardRect=card.getBoundingClientRect(),allowRect=allow.getBoundingClientRect(),stepRect=firstStep.getBoundingClientRect();
           return {allowWidth:allowRect.width,cardBottom:cardRect.bottom,stepTop:stepRect.top};
         })()`);
@@ -1857,7 +1633,7 @@ document.head.append(cspProbeStyle);`);
         await wait("!!document.querySelector('#browser-pairing-dialog button[aria-label=\"取消授权 Arc\"]')");
         await pointerClick('#reveal-browser-extension');
         await pointerClick('#browser-pairing-dialog button[aria-label="取消授权 Arc"]');
-        await wait("!document.querySelector('#browser-pairing-dialog button[aria-label=\"取消授权 Arc\"]')");
+        await wait("!document.querySelector('#browser-pairing-dialog button[aria-label=\"取消授权 Arc\"]') && /已连接 1 个浏览器/.test(document.querySelector('#browser-pairing-dialog')?.textContent ?? '')");
         const pairingText = await run("document.querySelector('#browser-pairing-dialog').textContent");
         assert.match(pairingText, /已连接 1 个浏览器/);
         assert.match(pairingText, /1\. 在访达中打开扩展目录/);
@@ -1871,35 +1647,30 @@ document.head.append(cspProbeStyle);`);
         await capture('browser-pairing-and-tabs');
         await press('Escape');
         await wait("!document.querySelector('#browser-pairing-dialog')");
-        if (width <= 830) await wait("document.activeElement?.id==='toggle-task-nav'");
       }, async () => {
-        await run(`(()=>{
-          const chrome=fixture.browserTree.browsers.find(item=>item.browserId==='chrome-main');
-          if(chrome)chrome.tabs=chrome.tabs.filter(tab=>tab.url!=='https://docs.example.com');
-          window.dispatchEvent(new Event('focus'));
-        })()`);
-        if (await run("!!document.querySelector('[aria-label=\"清除目标标签\"]')")) {
-          await pointerClick('button[aria-label="清除目标标签"]');
-          await wait("!document.querySelector('.command-dock__chip')");
+        if (await run("!!document.querySelector('#companion-target-clear')")) {
+          await pointerClick('#companion-target-clear');
+          await wait("!document.querySelector('#companion-target-chip')");
         }
-        await closeBrowserRail();
       }, { capture: false });
 
       await wait("!document.querySelector('#toast') || document.querySelector('#toast').hidden");
-      await openBrowserRail();
-      await pointerClick('.browser-rail [data-page="usage"]');
+      await pointerClick('#nav-usage');
       await wait("document.querySelector('#usage-content')?.textContent.includes('135')");
       await scenario('usage', async () => {
-        assert.equal(await run("document.querySelector('.browser-rail [data-page=\"usage\"]').getAttribute('aria-current')"), 'page');
+        assert.equal(await run("document.querySelector('#nav-usage').getAttribute('aria-current')"), 'page');
         assert.equal(await run("document.querySelector('#page-usage h1').textContent"), '用量');
         assert.match(await run("document.querySelector('#usage-content').textContent"), /共 3 条 SDK 记录/);
       });
 
       await scenario('settings', async () => {
-        await openBrowserRail();
         await pointerClick('#open-settings');
         await wait("!!document.querySelector('#settings-dialog') && getComputedStyle(document.querySelector('#settings-dialog')).pointerEvents!=='none'");
         assert.equal(await run("document.querySelector('#agent-model-select-value').textContent"), '合成供应商 · 合成模型');
+        await pointerClick('#setting-companion-hotkey-trigger');
+        await wait("!!document.querySelector('#setting-companion-hotkey-option-1')");
+        await pointerClick('#setting-companion-hotkey-option-1');
+        await wait("fixture.calls.some(call=>call.method==='set-companion-hotkey' && call.input.hotkey==='CommandOrControl+Shift+Space')");
         await run("fixture.model.settings.agent={provider:'',model:'',thinkingLevel:'medium'};window.dispatchEvent(new Event('focus'))");
         await wait("document.querySelector('#agent-model-select-value')?.textContent==='尚未选择模型'");
         await pointerClick('#agent-model-trigger');
@@ -1976,82 +1747,42 @@ document.head.append(cspProbeStyle);`);
         await capture('settings-provider-detail');
         await pointerClick('#provider-back');
         await wait("!!document.querySelector('#provider-refresh')");
+        await run(`fixture.model.catalog=[fixture.model.catalog[0],...Array.from({length:32},(_,index)=>({id:'scroll-'+index,name:'滚动供应商 '+index,configured:false,authTypes:['oauth'],models:[]}))];window.dispatchEvent(new Event('focus'))`);
+        await wait("document.querySelectorAll('.provider-card').length===33");
+        await run("const body=document.querySelector('.settings-body');body.scrollTop=body.scrollHeight");
+        const scrolledProviderHeading = await run(`(()=>{
+          const toolbar=document.querySelector('.provider-directory-toolbar').getBoundingClientRect();
+          const activeGroup=[...document.querySelectorAll('.provider-group-heading')].at(-1).getBoundingClientRect();
+          return {toolbarBottom:toolbar.bottom,activeGroupTop:activeGroup.top};
+        })()`);
+        assert.ok(scrolledProviderHeading.activeGroupTop <= scrolledProviderHeading.toolbarBottom + 1, `供应商分组标题与工具栏之间不得露出被裁切列表行: ${JSON.stringify(scrolledProviderHeading)}`);
+        await capture('settings-providers-scrolled');
         await pointerClick('[data-settings-page="general"]');
         await wait("!!document.querySelector('#agent-model-select-value')");
         await assertUiIcon('#settings-reset svg');
       }, async () => {
         await click('#close-settings');
         await wait("!document.querySelector('#settings-dialog')");
-        if (width <= 830) await wait("document.activeElement?.id==='toggle-task-nav'");
+        if (await run("document.querySelector('#nav-usage')?.getAttribute('aria-current')==='page'")) {
+          await pointerClick('#nav-usage');
+          await wait("!!document.querySelector('#companion-title')");
+        }
       });
 
-      if (width === 1024 && height === 720) {
-        await scenario('cross-breakpoint-resize', async () => {
-          await pointerClick('.browser-rail__brand');
-          await wait("!!document.querySelector('#page-task-space')");
-          assert.equal(await run("document.querySelector('.browser-rail')?.getAttribute('role')"), null);
-          assert.equal(await run("document.querySelector('.shell')?.inert"), false);
-
-          win.setContentSize(390, 610);
-          await wait("innerWidth===390 && innerHeight===610");
-          await wait("!!document.querySelector('#toggle-task-nav')");
-          await pointerClick('#toggle-task-nav');
-          await wait("document.querySelector('.browser-rail')?.dataset.open==='true' && document.querySelector('.browser-rail')?.getAttribute('role')==='dialog' && !!document.querySelector('.browser-rail')?.contains(document.activeElement)");
-
-          const state = await run(`(()=>{
-            const element=document.querySelector('.shell');
-            return {
-              width:innerWidth,height:innerHeight,
-              dialogs:[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].map(item=>item.className),
-              rail:{role:document.querySelector('.browser-rail')?.getAttribute('role'),modal:document.querySelector('.browser-rail')?.getAttribute('aria-modal'),open:document.querySelector('.browser-rail')?.dataset.open},
-              shell:element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null,
-              hasFocusInside:!!document.querySelector('.browser-rail')?.contains(document.activeElement),
-            };
-          })()`);
-          assert.equal(state.width, 390, JSON.stringify(state));
-          assert.equal(state.height, 610, JSON.stringify(state));
-          assert.deepEqual(state.dialogs, ['browser-rail'], JSON.stringify(state));
-          assert.deepEqual(state.rail, { role: 'dialog', modal: 'true', open: 'true' }, JSON.stringify(state));
-          assert.deepEqual(state.shell, { inert: true, hidden: 'true' }, JSON.stringify(state));
-          assert.equal(state.hasFocusInside, true, JSON.stringify(state));
-          await capture('cross-breakpoint-navigation', { width: 390, height: 610 });
-
+      if (width === 460 && height === 640) {
+        await scenario('companion-modes', async () => {
+          await wait("!!document.querySelector('#companion-card')");
+          await run("window.dispatchEvent(new Event('blur'))");
+          await run('new Promise(resolve=>setTimeout(resolve,80))');
+          assert.equal(await run("!!document.querySelector('#companion-card')"), true, 'blur 不得自动收起 expanded 卡片');
           await press('Escape');
-          await wait("document.querySelector('.browser-rail')?.dataset.open!=='true' && document.activeElement?.id==='toggle-task-nav'");
-          const restored = await run(`(()=>{
-            const element=document.querySelector('.shell');
-            return {
-              rail:{role:document.querySelector('.browser-rail')?.getAttribute('role'),modal:document.querySelector('.browser-rail')?.getAttribute('aria-modal')},
-              shell:element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null,
-              active:document.activeElement?.id,
-            };
-          })()`);
-          assert.deepEqual(restored.rail, { role: null, modal: null }, JSON.stringify(restored));
-          assert.deepEqual(restored.shell, { inert: false, hidden: null }, JSON.stringify(restored));
-          assert.equal(restored.active, 'toggle-task-nav', JSON.stringify(restored));
-
-          // Re-open drawer at 390x610, then widen to 1024x720 and ensure .shell never remains inert.
-          await pointerClick('#toggle-task-nav');
-          await wait("document.querySelector('.browser-rail')?.dataset.open==='true'");
-          win.setContentSize(1024, 720);
-          await wait("innerWidth===1024 && innerHeight===720 && document.querySelector('.shell')?.inert===false && !document.querySelector('.browser-rail')?.getAttribute('role')");
-          const widened = await run(`(()=>{
-            const element=document.querySelector('.shell');
-            return {
-              width:innerWidth,height:innerHeight,
-              dialogs:[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].map(item=>item.className),
-              rail:{role:document.querySelector('.browser-rail')?.getAttribute('role'),modal:document.querySelector('.browser-rail')?.getAttribute('aria-modal')},
-              shell:element?{inert:element.inert,hidden:element.getAttribute('aria-hidden')}:null,
-            };
-          })()`);
-          assert.deepEqual(widened, {
-            width: 1024,
-            height: 720,
-            dialogs: [],
-            rail: { role: null, modal: null },
-            shell: { inert: false, hidden: null },
-          }, JSON.stringify(widened));
-        }, undefined, { width: 390, height: 610, size: { width: 390, height: 610 }, capture: false });
+          await wait("!!document.querySelector('#companion-pill') && fixture.companion.mode==='pill'");
+          await pointerClick('#companion-pill-command');
+          await wait("!!document.querySelector('#companion-command') && fixture.companion.mode==='command'");
+          await pointerClick('#companion-command-expand');
+          await wait("!!document.querySelector('#companion-card') && fixture.companion.mode==='expanded'");
+          await capture('companion-modes');
+        }, undefined, { capture: false });
       }
     } finally {
       win.destroy();

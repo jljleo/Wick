@@ -1,6 +1,31 @@
+import type { AgentStoredEvent } from '../../../agent-contract.ts';
 import type { TaskSubmission, TaskSummary } from '../../../workspace-contract.ts';
 import { api } from '../../lib/api.ts';
 import type { SendTransaction } from '../../stores/shell.ts';
+
+export interface CompanionTimeline {
+  visibleSteps: AgentStoredEvent[];
+  stepCount: number;
+}
+
+function isNoisyTimelineEvent(event: AgentStoredEvent): boolean {
+  if (event.browserAction) return false;
+  const text = event.text.trim();
+  return /^Agent\s*·/.test(text)
+    || /^浏览器执行(?:已开始|完成)/.test(text)
+    || /^浏览器动作(?:开始|完成)$/.test(text);
+}
+
+export function buildCompanionTimeline(events: AgentStoredEvent[] | undefined): CompanionTimeline {
+  const visibleSteps = (events ?? []).filter(event =>
+    event.kind !== 'message' && !event.usage && !isNoisyTimelineEvent(event));
+  const browserStepCount = visibleSteps.filter(event => Boolean(event.browserAction)).length;
+
+  return {
+    visibleSteps,
+    stepCount: browserStepCount || visibleSteps.length,
+  };
+}
 
 export type CommandDockTaskAction = {
   mode: 'send' | 'steer' | 'intervene' | 'blocked';

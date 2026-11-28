@@ -11,13 +11,12 @@ import { contentSecurityPolicy } from '../src/electron/csp.mjs';
 
 const fixture = fileURLToPath(new URL('./fixtures/react-workspace-ui.mjs', import.meta.url));
 const root = fileURLToPath(new URL('../', import.meta.url));
-const FULL_SIZES = ['1500x960', '1440x900', '1024x720', '600x800', '390x844', '390x610'];
+const FULL_SIZES = ['460x640', '760x680'];
 const EXPECTED_SCENARIOS = [
   'loading',
   'workspace',
   'startup-model-lock',
   'navigation',
-  'live-viewport-trajectory',
   'task-draft-and-records',
   'long-title-and-result-card',
   'new-task-authorization',
@@ -45,7 +44,7 @@ function pngSize(buffer) {
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
 
-test('真实 Electron：Browser Agent 任务空间与完整生命周期在六档窗口可用', { timeout: 300000 }, async t => {
+test('真实 Electron：Browser Agent 浮窗伴侣与完整生命周期在紧凑与宽读两档窗口可用', { timeout: 300000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-react-workspace-ui-'));
   const sizes = (process.env.GOALLEAD_UI_SIZES ?? FULL_SIZES.join(',')).split(',');
   const cspNonce = randomBytes(18).toString('base64');
@@ -101,10 +100,10 @@ test('真实 Electron：Browser Agent 任务空间与完整生命周期在六档
     assert.equal(new Set(resultScreenshots).size, resultScreenshots.length, '截图被多个场景重复登记');
     assert.deepEqual([...resultScreenshots].sort(), [...registeredScreenshots.keys()].sort());
     assert.equal(manifest.screenshotCount, registeredScreenshots.size);
-    const resizeResults = results.filter(item => item.name === 'cross-breakpoint-resize');
-    assert.equal(resizeResults.length, sizes.includes('1024x720') ? 1 : 0, stdout);
-    if (resizeResults.length) assert.deepEqual([resizeResults[0].width, resizeResults[0].height], [390, 610]);
-    const regularResults = results.filter(item => item.name !== 'cross-breakpoint-resize');
+    const modeResults = results.filter(item => item.name === 'companion-modes');
+    assert.equal(modeResults.length, sizes.includes('460x640') ? 1 : 0, stdout);
+    if (modeResults.length) assert.deepEqual([modeResults[0].width, modeResults[0].height], [460, 640]);
+    const regularResults = results.filter(item => item.name !== 'companion-modes');
     assert.equal(regularResults.length, sizes.length * EXPECTED_SCENARIOS.length);
     assert.deepEqual([...new Set(regularResults.map(item => [item.width, item.height].join('×')))], sizes.map(size => size.split('x').join('×')));
     for (const size of sizes) {

@@ -180,7 +180,9 @@ export function TaskHistory({
     const hasWork = taskIsActive(task) || task.pending.length > 0;
     const confirmed = await confirmAction({
       title: hasWork ? '停止并删除此任务？' : '删除此任务？',
-      description: '将删除此任务的本地记录；执行、会话和未处理待办会先停止。已发生的用量快照保留，此操作无法撤销。',
+      description: hasWork
+        ? '将停止当前执行并永久删除本地记录；用量快照保留。'
+        : '本地记录将永久删除，用量快照保留。',
       confirmLabel: hasWork ? '停止并删除' : '删除任务',
     });
     if (!confirmed) return;
@@ -273,6 +275,7 @@ export function TaskHistory({
           if (hasNestedOpenOverlay()) event.preventDefault();
         }}
         onEscapeKeyDown={event => {
+          event.stopPropagation();
           if (hasNestedOpenOverlay()) {
             event.preventDefault();
             return;
@@ -426,7 +429,7 @@ export function TaskHistory({
                           if (window.matchMedia?.('(max-width: 830px)')?.matches) {
                             requestAnimationFrame(() => {
                               if (!useShell.getState().historyOpen) {
-                                document.getElementById('task-space-title')?.focus({ preventScroll: true });
+                                document.getElementById('companion-title')?.focus({ preventScroll: true });
                               }
                             });
                           }

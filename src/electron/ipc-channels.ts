@@ -1,6 +1,6 @@
 import type { GoalLeadApi } from './contract.ts';
 
-export type GoalLeadInvokeMethod = Exclude<keyof GoalLeadApi, 'onLiveView'>;
+export type GoalLeadInvokeMethod = Exclude<keyof GoalLeadApi, 'onCompanionEvent'>;
 
 export const IPC_CHANNELS = {
   getWorkspace: 'workspace:get',
@@ -35,15 +35,15 @@ export const IPC_CHANNELS = {
   respondBrowserPairing: 'browser:respond-pairing',
   revokeBrowserPairing: 'browser:revoke-pairing',
   revealBrowserExtension: 'browser:reveal-extension',
-  toggleMaximize: 'window:maximize-toggle',
   focusBrowserTab: 'browser:focus-tab',
   openBrowserTab: 'browser:open-tab',
-  subscribeLiveView: 'browser:live-subscribe',
-  unsubscribeLiveView: 'browser:live-unsubscribe',
+  getCompanionState: 'window:companion-state',
+  setCompanionMode: 'window:companion-mode',
+  setCompanionHotkey: 'window:companion-hotkey',
 } as const satisfies Record<GoalLeadInvokeMethod, string>;
 
 export const IPC_EVENTS = {
-  liveView: 'browser:live-view',
+  companionEvent: 'window:companion-event',
 } as const;
 
 export type IpcMethod = keyof typeof IPC_CHANNELS;

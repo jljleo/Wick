@@ -1,6 +1,6 @@
 ---
 name: CodeLead
-description: 浏览器优先、无聊天栏极简视觉工作台的设计令牌与交互基线
+description: 极轻悬浮桌面个人 AI 助手的设计令牌与交互基线（含待替换的旧 v2 运行基线）
 colors:
   primary: "#7253ec"
   primary-hover: "#5c40d4"
@@ -67,36 +67,40 @@ components:
 - **图标规范**：全部 UI 图标使用 `reicon-react`（[Reicon](https://reicon.dev/docs)），图标本体 `18px`、线条粗细 `1.5px`，统一居中放置于 `24px × 24px` 透明外框内（`.ui-icon`）；仅保留 `LiveViewport` 画布空间的自定义指针矢量图形。
 - **按意图显示与未来多级菜单**：桌面端列表行、组添加、侧栏折叠与结果工具等次要操作在 `:hover` / `:focus-within` 下以零布局跳动方式显隐，触屏环境保持可见，键盘焦点可达；若后续新增桌面端多级子菜单，须以共用原语同时实现开启延时、关闭延时、鼠标安全三角区及方向键/`Escape`/焦点恢复。
 
-## 已拍板的目标交互设计（v2 极简视觉优先：模块 3 已落地，模块 4 待实施）
+## 当前待替换的旧 v2 运行基线（将在 `companion-browser-flow` 中拆除）
 
-- **设计原则**：取消 Coding Agent 式右侧长聊天栏，主视口约 `85%–90%` 留给真实浏览器网页；交互收敛为「左侧浏览器父子树 + 画面内空间轨迹 + 底部唯一悬浮输入框 + 轻量结果浮卡」。
-- **单页聚焦态**（模块 3 已落地，参考 [v2-demo-1 HTML](docs/design-v2/v2-demo-1-focus-trajectory.html) · [效果图](docs/design-v2/v2-demo-1-focus-trajectory.png)）：左侧 `236px` 可折叠 `BrowserTreeRail`（按 Chrome / Edge / Arc 分组，仅保留图标、标题与状态微点，分组右侧 `+` 支持从零新开任务页，`<= 830px` 窄屏统一切换为滑出抽屉）；主视口 `LiveViewport` 直接绘制 `#7253ec` 协作光标、虚线轨迹与点击波纹；画布内唯一 `48px` 顶栏中央嵌入 `TaskStatusIsland`（收起态 32px，承接状态、暂停/停止、待办、结果与轨迹）；底部居中悬浮 `CommandDock`（目标标签芯片可清除，暂停后提供页面结果核对确认再继续）。
-- **无聊天栏交付与轻交互**（模块 3 已落地并收敛非目标，参考 [v2-demo-2 HTML](docs/design-v2/v2-demo-2-interact-and-result.html) · [效果图](docs/design-v2/v2-demo-2-interact-and-result.png)）：背景保留停流定格的真实网页；`TaskStatusIsland` 从顶栏原地向下展开 `ResultCard`（状态、横向步数胶囊与可展开记录、结果正文、本地确定性后续追问芯片、可关闭 `×`）、`PendingForms` 人工协同表单、单层 `ModelFailureRecovery` 失败恢复与完整记录双标签，`TaskHistory` 保留顶栏时钟入口，下方输入框原地继续追问。网页内虚线提取框与动态指标格属模块 3 显式非目标，当前未实现。
-- **多标签并行态**（待模块 4 实施，参考 [v2-demo-3 HTML](docs/design-v2/v2-demo-3-parallel-grid.html) · [效果图](docs/design-v2/v2-demo-3-parallel-grid.png)）：左侧父子树用 2px 左侧任务分组连线标识并行归属；一键在单页聚焦与 2×2 实时监看墙间切换；某标签触发登录/验证码时，在该格原地浮出琥珀色（`#94580c`）人工介入层并只暂停该格，不阻塞其余并行标签；右上角 `⤢` 放大回单页聚焦。注：`v2-demo-3` 原型稿早于 WCAG AA 与 `TaskStatusIsland` 基线，模块 4 落地时须沿用当前 frontmatter 语义令牌、保留顶栏 `TaskStatusIsland`、去除渐变及格内嵌套卡片套框。
+> 说明：以下为当前代码仍在运行的 v2 视觉工作台基线（旧三栏布局与 `dockview-react` 已于模块 3 拆除；原待实施的模块 4 `parallel-wall` / 2×2 监看墙已取消）。模块 1 `companion-browser-flow` 落地时将整体替换为下方「路线 B 极轻悬浮伴侣」。
 
-## 旧版三栏工作台拆除状态
-
-- 过渡期旧三栏布局（`TaskSpacePage`、`TaskSpaceConversation`、`AgentEvidencePreview` 与 `dockview-react` 面板系统等）已在模块 3 整体替换并拆除，由 `VisualWorkspacePage` 承接全部单页聚焦与轻交互体验（响应断点统一收敛至 `<= 830px` 抽屉模式）。
-- 后续模块 4（`parallel-wall`）将在当前 v2 极简工作台上直接扩展。
-
-## 顶栏 Island 与悬浮命令条当前基线
-
-- **实色壳体**：透明 vibrancy 方案经实机反馈取消，窗口继续使用既有 `#f5f5f7` 实色回退，不引入额外宿主参数或 IPC。
-- **Island 形变**：桌面收起态位于顶栏 `top:8px`、高 `32px`，不覆盖网页 stage；宽画布（`>1280px`）展开宽与最大宽均为 `min(520px, calc(100% - 260px))`，顶栏左区按 `max(92px, calc(50cqi - var(--header-pad-left) - 274px))`、右区按 `max(106px, calc(50cqi - 286px))` 让位；中宽画布（`@container live-canvas (max-width: 1280px)`，含 `1440×900`）先收敛操作按钮文字标签仅留图标与完整无障碍名称/提示，保持状态胶囊与地址栏稳定不跳位；紧凑桌面画布（`@container live-canvas (max-width: 1160px)`，含 `1024×720`）自动隐藏地址栏/状态胶囊与操作文字、展开宽与最大宽收敛至 `min(460px, calc(100% - 260px))`、左区按 `max(92px, calc(50cqi - var(--header-pad-left) - 236px))`、右区按 `max(106px, calc(50cqi - 256px))` 让位，配合 `.live-viewport` `overflow: clip` 消除缩放过渡瞬时重叠、隐式滚动裁切与侧栏收起重叠。`<=830px` 或 `max-height:700px` 时移至顶栏下独立居中槽位，记录体内部滚动，展开面保持不透明纯白底；展开浮层期间隐藏无实时流时的 `.live-viewport__empty` 空白占位防止背景文字截断露边；非成功态不与待办或失败恢复叠出结果卡，长时离线授权重连 8 秒后转为可操作等待态。
-- **命令条编辑**（[CommandDock 原型](docs/design-v2/command-dock-prototype.html)）：回归传统 Agent 素净白卡（圆角 `20px`，克制中性聚焦态，无紫色外环与嵌套框线）；选中目标标签时在卡内输入区上方展示紧凑芯片附件位（窄容器自动隐藏次要浏览器与域名后缀，点 `×` 后隐藏整行）；输入区采用全宽原生无框文本域（`field-sizing: fixed`，从 `32px` 起随实际草稿向上增高至 `120px` 后内部滚动，空 placeholder 不参与高度计算）；底栏保持单行无边框幽灵触发器（模型/思考/取消）与右侧 `36×36` 圆形 `↑` 主发送钮（运行中「暂停并纠偏」与暂停态「调整并继续」使用紧凑胶囊按钮）；待办阻塞提示统一归由顶部 `TaskStatusIsland` 独占，低频事务核对与状态/异常条仅在发生时悬浮于白卡上方 `8px`。
+- **旧单页工作台壳体**：当前仍保留左侧 `236px` 可折叠 `BrowserTreeRail`、主视口 `LiveViewport`（`#7253ec` 协作光标与持续帧流）、`48px` 顶栏嵌入式 `TaskStatusIsland` 与底部悬浮 `CommandDock`（[CommandDock 原型](docs/design-v2/command-dock-prototype.html) 仍作为快速命令条卡片视觉参考），窗口使用 `#f5f5f7` 实色壳体与 WCAG AA 语义令牌。
 
 ## 关键交互约定
 
-- **状态真实且图文并存**：运行、等待人工、暂停、停止中、失败、已归档均需配合文字标签，不用纯颜色区分；无实时预览时明确提示「实时画面尚未接入」，仅展示真实登记截图。
+- **状态真实且图文并存**：运行、等待人工、暂停、停止中、失败、已归档均需配合文字标签，不用纯颜色区分；仅展示经过归属与魔数校验的真实 PNG 静态截图。
 - **草稿与焦点稳定**：草稿按 Task、Session 与待办 Request 隔离；轮询、切换、提交失败与迟到响应不得清空较新的用户输入或抢占焦点。
 - **未知结果不盲目重放**：创建或发送结果未知时保留输入并先核对状态；Browser 动作发生后若模型未正常结束，须经「查看工作记录与核对」门禁后才允许继续发送。
 - **输入与浮层规范**：文本域无拖拽手柄、随内容自动增高并在超限后有界滚动；IME 组合输入期间的 `Escape` 不误关弹窗或清空搜索；覆盖层按栈逐层消费 `Escape` 并归还焦点给实际触发按钮。
 
-## 响应式与可访问性验证尺寸
+## 响应式与可访问性验证尺寸（当前旧基线）
 
-所有核心界面修改均需在真实 Electron（`npm run test:ui:runtime:full`）覆盖以下六档尺寸且无整页横向溢出：
+当前待替换的旧 v2 界面在真实 Electron（`npm run test:ui:runtime:full`）覆盖以下六档尺寸；`companion-browser-flow` 落地后将切换为下方单轻窗四档尺寸（`260×48` / `520×160` / `460×640` / `760×680`）：
 
 - **1500×960 / 1440×900**（桌面宽屏与常规笔记本宽屏布局）
 - **1024×720**（紧凑桌面）
 - **600×800**（中等窄窗：左侧导航收拢为抽屉）
 - **390×844 / 390×610**（窄屏抽屉与模态覆盖层，背景设 `inert` 与 `aria-hidden`）
+
+---
+
+## 下一阶段已确认交互方向（路线 B 极轻悬浮伴侣，待 `companion-browser-flow` 实施）
+
+> 说明：上方仍记录当前已运行 v2 视觉工作台的实机基线；经 2026-11-27 拍板转向 **路线 B** 后，原待实施的模块 4 `parallel-wall`（`v2-demo-3` 2×2 监看墙）正式取消，下一步将按以下极轻悬浮伴侣交互规范替换大画布外壳（令牌继承上方 YAML frontmatter，继续保持纯中性 `#ffffff`/`#f5f5f7` 实色圆角与 `#7253ec` 单一强调色，无 vibrancy 透明特效）。
+
+- **单轻窗四态变形（Bottom-Anchored Upward Morph）**：
+  - `pill`（`260×48px`）：平时极轻置顶悬浮胶囊，展示品牌/当前任务简态或空态提示；
+  - `command`（`520×160px`）：按 `Option+Space`（Windows `Alt+Space`）或点击胶囊原地向上展开的 Spotlight 式快速命令条，默认带入当前 Chrome 活跃页芯片（可 `@` 搜索切换其他标签或点 `×` 转为纯文本对话），回车提交后自动收拢回 `pill`；
+  - `expanded`（`460×640px`）：点击胶囊、查看结果、处理人工待办或切换任务时向上展开的轻浮卡，集成顶部任务切换、**本任务关联 Chrome 标签条**（展示起始页与 `openerTabId` 衍生新页，一键调用 `focusBrowserTab` 在 Chrome 聚焦查看）、精简步骤流（`STALE_REF` 等自愈重试静默收进折叠记录）、关键节点高清 PNG 静态截图缩略卡（点击放大）以及设置/浏览器配对/用量入口；
+  - `wide`（`760×680px`）：浮卡右上角点击「宽读」一键切换，用于舒适阅读长调研结果或浏览用量明细，看完可缩回 `expanded` 或按 `Esc` 收回 `pill`。
+- **停靠、拖放与托盘兜底**：默认锚定主屏 `workArea` 底部居中（避开顶部菜单栏与 Chrome 顶部标签栏），支持拖动胶囊自由停靠并记住坐标，变形时优先保持底边锚点向上展开并严格钳制于当前屏幕 `workArea` 内；同时提供系统菜单栏托盘常驻入口，全球热键冲突时降级保留托盘与设置页切换。
+- **温和提醒与防打扰焦点纪律**：
+  - 后台运行完成时胶囊转为绿色提示（「已完成 · 点击查看」），撞上验证码/登录/方案确认时转为琥珀色（`#94580c`）提示（「需要你确认」），**绝不主动 `window.focus()` 抢占用户在其他应用中的键盘输入焦点**；
+  - 用户从 `expanded`/`wide` 切去 Chrome 处理滑块、登录或对照复制文字（窗口失焦 `blur`）时，展开轻卡保持原地打开、**绝不自动收起闪退**，仅在用户主动按 `Esc`、点收起/胶囊或提交新指令后收拢。

@@ -14,6 +14,7 @@ export const browserTabSchema = z.object({
   title: z.string().max(500),
   url: z.string().max(4096),
   favIconUrl: z.string().max(4096).optional(),
+  openerTabId: z.number().int().positive().optional(),
   active: z.boolean(),
   pinned: z.boolean(),
   debuggerAttached: z.boolean().default(false),
@@ -24,6 +25,7 @@ export interface BrowserInstance {
   browserId: string;
   browserName: string;
   connectedAt: number;
+  focusedWindowId?: number;
   tabs: BrowserTab[];
 }
 
@@ -98,6 +100,11 @@ export const extensionMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('tabs_snapshot'),
     tabs: z.array(browserTabSchema).max(500),
+    focusedWindowId: z.number().int().nonnegative().optional(),
+  }).strict(),
+  z.object({
+    type: z.literal('window_focused'),
+    windowId: z.number().int().nonnegative(),
   }).strict(),
   z.object({
     type: z.literal('tab_upserted'),
@@ -152,6 +159,12 @@ export interface BrowserTabDetachedEvent {
   browserId: string;
   tabId: number;
   reason: string;
+}
+
+export interface BrowserTabUpsertedEvent {
+  browserId: string;
+  tab: BrowserTab;
+  created: boolean;
 }
 
 export function validateHttpUrl(raw: string): string {

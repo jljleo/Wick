@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium, type CDPSession, type Page } from 'playwright-core';
@@ -11,7 +11,7 @@ import { UserError } from '../src/domain.ts';
 import { Workbench } from '../src/workbench.ts';
 import { FakeRuntime, settings } from './agent-fixture.ts';
 import { BrowserBridgeServer } from '../src/browser-bridge.ts';
-import { BrowserPeerSession } from '../src/browser-peer.ts';
+import { BrowserPeerSession, summarizeBrowserAction } from '../src/browser-peer.ts';
 
 test('浏览器 peer 只接受固定动作和无凭据的 HTTP(S) 地址', () => {
   const parse = (action: unknown) => peerActionSchema.safeParse({ kind: 'browser', action });
@@ -36,7 +36,7 @@ test('list_tabs 只向模型返回已授权浏览器和标签，审批信息留�
   };
   const tree = {
     running: true, port: 37219, error: null,
-    browsers: [{ browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1, tabs: [{
+    browsers: [{ browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1, focusedWindowId: 1, tabs: [{
       tabId: 7, windowId: 1, title: 'Fixture', url: 'https://example.com/',
       active: true, pinned: false, debuggerAttached: false,
     }] }],
@@ -53,9 +53,10 @@ test('list_tabs 只向模型返回已授权浏览器和标签，审批信息留�
       .execute('call', {}, undefined, undefined, undefined as never);
     const text = output.content.map(block => block.type === 'text' ? block.text : '').join('');
     assert.deepEqual(JSON.parse(text), { kind: 'browser', ok: true, data: { tree: {
-      running: tree.running, port: tree.port, error: tree.error, browsers: tree.browsers,
+      running: tree.running, port: tree.port, error: tree.error,
+      browsers: tree.browsers.map(({ focusedWindowId: _focusedWindowId, ...browser }) => browser),
     } } });
-    for (const field of ['pendingPairings', 'requestId', 'verificationCode', 'createdAt', 'expiresAt']) {
+    for (const field of ['pendingPairings', 'requestId', 'verificationCode', 'createdAt', 'expiresAt', 'focusedWindowId']) {
       assert.equal(text.includes(`"${field}"`), false, `模型输出不得包含 ${field}`);
     }
     assert.match(text, /chrome-1/);
@@ -216,18 +217,6 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
   const pages = new Map<number, Page>([[1, page1], [2, page2]]);
   const sessions = new Map<number, CDPSession>();
   let failNextDetach = false;
-  let blockAck = false;
-  let releaseAck!: () => void;
-  let enteredAck!: () => void;
-  const blockedAck = new Promise<void>(resolve => { releaseAck = resolve; });
-  const waitingAck = new Promise<void>(resolve => { enteredAck = resolve; });
-  const screencastCommands: Array<{ tabId: number; method: string }> = [];
-  const waitFor = async (condition: () => boolean, message: string) => {
-    for (let attempt = 0; attempt < 200 && !condition(); attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.ok(condition(), `${message}: ${JSON.stringify(screencastCommands)}`);
-  };
 
   const socket = new WebSocket(`ws://127.0.0.1:${port}/bridge`);
   const peer = new BrowserPeerSession(bridge, root);
@@ -264,13 +253,6 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
               cdp.on(method as 'Page.frameNavigated', listener);
               cdp.on('close', () => cdp.off(method as 'Page.frameNavigated', listener));
             }
-            for (const method of ['Page.screencastFrame', 'Page.screencastVisibilityChanged']) {
-              const listener = (params: object) => {
-                if (sessions.get(tabId) === cdp) send({ type: 'cdp_event', tabId, method, params });
-              };
-              cdp.on(method as 'Page.screencastFrame', listener);
-              cdp.on('close', () => cdp.off(method as 'Page.screencastFrame', listener));
-            }
             send({ type: 'response', id: cmd.id, ok: true });
           } else if (cmd.type === 'debugger_detach') {
             if (failNextDetach) {
@@ -285,13 +267,7 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
           } else if (cmd.type === 'debugger_send') {
             const cdp = sessions.get(cmd.tabId!);
             if (!cdp) throw new Error('not attached');
-            if (cmd.method === 'Page.screencastFrameAck' && blockAck) {
-              blockAck = false;
-              enteredAck();
-              await blockedAck;
-            }
             const result = await cdp.send(cmd.method as 'Runtime.evaluate', cmd.params as never);
-            if (cmd.method === 'Page.startScreencast' || cmd.method === 'Page.stopScreencast') screencastCommands.push({ tabId: cmd.tabId!, method: cmd.method });
             send({ type: 'response', id: cmd.id, ok: true, result });
           }
         } catch (error) {
@@ -316,28 +292,6 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
     const first = await peer.execute({ name: 'observe', browserId: 'chrome-1', tabId: 1 });
     assert.equal(first.title, 'Page One');
     assert.deepEqual(peer.currentTarget(), { browserId: 'chrome-1', tabId: 1 });
-    const frames: Array<{ browserId: string; tabId: number }> = [];
-    const firstListenerFrames: Array<{ browserId: string; tabId: number }> = [];
-    const unsubscribeFirst = peer.onFrame(frame => firstListenerFrames.push(frame));
-    const unsubscribeSecond = peer.onFrame(frame => frames.push(frame));
-    unsubscribeFirst();
-    await page1.evaluate(() => {
-      const marker = document.createElement('div');
-      marker.style.cssText = 'position:fixed;inset:0;background:#7253ec;animation:pulse 0.1s infinite alternate';
-      document.body.append(marker);
-    });
-    await waitFor(() => frames.length > 0, '订阅当前接管标签后应自动启动帧流');
-    assert.ok(frames.every(frame => frame.browserId === 'chrome-1' && frame.tabId === 1));
-    await waitFor(() => screencastCommands.some(command => command.tabId === 1 && command.method === 'Page.startScreencast'),
-      '应启动当前标签 screencast');
-    assert.ok(!screencastCommands.some(command => command.method === 'Page.stopScreencast'), '仍有订阅时不得停流');
-    unsubscribeSecond();
-    await waitFor(() => screencastCommands.some(command => command.tabId === 1 && command.method === 'Page.stopScreencast'),
-      '最后一个订阅退出后应发送真实停止命令');
-    const stoppedFrameCount = frames.length;
-    await new Promise(resolve => setTimeout(resolve, 150));
-    assert.equal(frames.length, stoppedFrameCount, '最后一个订阅退出后不得继续出帧');
-    const unsubscribeThird = peer.onFrame(frame => frames.push(frame));
 
     // 模拟用户在浏览器中取消调试器
     await sessions.get(1)?.detach().catch(() => {});
@@ -360,42 +314,20 @@ test('外部取消调试与切换释放失败后 BrowserPeerSession 自动恢复
     const switched = await peer.execute({ name: 'observe', browserId: 'chrome-1', tabId: 2 });
     assert.equal(switched.title, 'Page Two');
     assert.deepEqual(peer.currentTarget(), { browserId: 'chrome-1', tabId: 2 });
-    await waitFor(() => frames.some(frame => frame.tabId === 2), '切换后应从新接管标签收到帧');
-    const lastFirstTabStart = screencastCommands.findLastIndex(command => command.tabId === 1 && command.method === 'Page.startScreencast');
-    assert.ok(lastFirstTabStart >= 0);
-    assert.ok(screencastCommands.some((command, index) => command.tabId === 1 && command.method === 'Page.stopScreencast' && index > lastFirstTabStart),
-      '切换后应停止旧标签帧流');
-    assert.ok(screencastCommands.some((command, index) => command.tabId === 2 && command.method === 'Page.startScreencast' && index > lastFirstTabStart));
-    const firstTabFramesAfterSwitch = frames.filter(frame => frame.tabId === 1).length;
-    await new Promise(resolve => setTimeout(resolve, 150));
-    assert.equal(frames.filter(frame => frame.tabId === 1).length, firstTabFramesAfterSwitch, '切换后不得继续收到旧标签帧');
-    unsubscribeThird();
-    await waitFor(() => screencastCommands.some(command => command.tabId === 2 && command.method === 'Page.stopScreencast'),
-      '退订后应停止新标签帧流');
-    assert.equal(page1.isClosed(), false);
-    assert.equal(page2.isClosed(), false);
-    blockAck = true;
-    const unsubscribeClose = peer.onFrame(frame => frames.push(frame));
-    assert.equal(typeof unsubscribeClose, 'function');
-    const secondTabStop = screencastCommands.findLastIndex(command => command.tabId === 2 && command.method === 'Page.stopScreencast');
-    await waitFor(() => screencastCommands.some((command, index) => command.tabId === 2 && command.method === 'Page.startScreencast' && index > secondTabStop),
-      '重新订阅后应重启新标签帧流');
-    await waitingAck;
+
     const closing = peer.close().then(() => 'closed', () => 'failed');
     await sessions.get(2)?.detach().catch(() => {});
     sessions.delete(2);
     send({ type: 'cdp_detached', tabId: 2, reason: 'canceled_by_user' });
-    releaseAck();
     const closeOutcome = await Promise.race([
       closing,
       new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1000)),
     ]);
-    assert.equal(closeOutcome, 'closed', '断连必须结束排队中的停流，peer.close() 不得挂起');
+    assert.equal(closeOutcome, 'closed', '断连必须结束 peer.close()，不得挂起');
     assert.equal(peer.currentTarget(), undefined);
     assert.equal(page1.isClosed(), false);
     assert.equal(page2.isClosed(), false);
   } finally {
-    releaseAck();
     socket.close();
     await bridge.close();
     await browser.close();
@@ -522,6 +454,318 @@ test('browserAction 触发并解除未知结果核对门禁（只读和执行前
     mode = 'readonly';
     lead.sendTaskMessage({ taskId: task.id, text: '核对后继续' });
     await lead.wait(task.primarySessionId);
+  } finally {
+    await lead.shutdown();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('peerResultSchema 校验 click 返回的 openedTab 与摘要拼接', () => {
+  const valid = peerResultSchema.safeParse({
+    kind: 'browser',
+    ok: true,
+    data: {
+      x: 12,
+      y: 34,
+      openedTab: { tabId: 88, title: '热搜详情', url: 'https://example.com/news' },
+    },
+  });
+  assert.equal(valid.success, true);
+
+  for (const invalidOpenedTab of [
+    { tabId: 0, title: 'bad', url: 'https://example.com' },
+    { tabId: 8, title: 'bad' },
+    { tabId: 8, title: 'bad', url: 'https://example.com', extra: true },
+    { tabId: 8, title: 'a'.repeat(501), url: 'https://example.com' },
+  ]) {
+    const parsed = peerResultSchema.safeParse({
+      kind: 'browser',
+      ok: true,
+      data: { x: 1, y: 2, openedTab: invalidOpenedTab },
+    });
+    assert.equal(parsed.success, false, JSON.stringify(invalidOpenedTab));
+  }
+
+  const summaryWithTab = summarizeBrowserAction(
+    { name: 'click', browserId: 'chrome-1', tabId: 1, ref: 'e9' },
+    { x: 100, y: 200, openedTab: { tabId: 88, title: '大河奔涌   启新章\n次行忽略', url: 'https://example.com/news' } },
+  );
+  assert.equal(summaryWithTab, '点击 e9 (100, 200) · 新标签 88 (大河奔涌 启新章)');
+  const summaryPlain = summarizeBrowserAction(
+    { name: 'click', browserId: 'chrome-1', tabId: 1, ref: 'e9' },
+    { x: 100, y: 200 },
+  );
+  assert.equal(summaryPlain, '点击 e9 (100, 200)');
+});
+
+test('BrowserPeerSession click 捕获即时与短异步 openerTabId 新标签，captureScreenshot 仅复用已连接驱动', { timeout: 30000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-browser-peer-opened-'));
+  const bridge = new BrowserBridgeServer({ directory: root, extensionPath: '/fixture', port: 0 });
+  const port = await bridge.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  await page.setContent('<title>Origin Page</title><button id="plain">Plain</button><button id="spawn">Spawn</button>');
+  let cdp: CDPSession | undefined;
+  let attachCalls = 0;
+
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/bridge`);
+  const peer = new BrowserPeerSession(bridge, root, { openedTabWaitMs: 250 });
+  try {
+    await new Promise<void>((resolveOpen, rejectOpen) => {
+      socket.addEventListener('open', () => resolveOpen(), { once: true });
+      socket.addEventListener('error', rejectOpen, { once: true });
+    });
+    const send = (payload: unknown) => socket.send(JSON.stringify(payload));
+    let approved!: () => void;
+    const ready = new Promise<void>(resolve => { approved = resolve; });
+    socket.addEventListener('message', async event => {
+      const cmd = JSON.parse(String(event.data)) as { type: string; id?: string; tabId?: number; method?: string; params?: unknown; requestId?: string };
+      if (cmd.type === 'pair_pending') {
+        await bridge.respondPairing(cmd.requestId!, true);
+        return;
+      }
+      if (cmd.type === 'pair_approved' || cmd.type === 'welcome') {
+        approved();
+        return;
+      }
+      if (!cmd.id) return;
+      try {
+        if (cmd.type === 'debugger_attach') {
+          attachCalls += 1;
+          cdp = await page.context().newCDPSession(page);
+          for (const method of ['Runtime.executionContextCreated', 'Runtime.executionContextDestroyed',
+            'Runtime.executionContextsCleared', 'Page.frameNavigated', 'Page.lifecycleEvent',
+            'Target.attachedToTarget', 'Target.detachedFromTarget']) {
+            cdp.on(method as 'Page.frameNavigated', (params: object) => {
+              send({ type: 'cdp_event', tabId: cmd.tabId!, method, params });
+            });
+          }
+          send({ type: 'response', id: cmd.id, ok: true });
+        } else if (cmd.type === 'debugger_detach') {
+          await cdp?.detach().catch(() => {});
+          cdp = undefined;
+          send({ type: 'response', id: cmd.id, ok: true });
+        } else if (cmd.type === 'debugger_send') {
+          const result = await cdp!.send(cmd.method as 'Runtime.evaluate', cmd.params as never);
+          send({ type: 'response', id: cmd.id, ok: true, result });
+        }
+      } catch (error) {
+        send({ type: 'response', id: cmd.id, ok: false, error: error instanceof Error ? error.message : 'failed' });
+      }
+    });
+    send({ type: 'pair_request', browserId: 'chrome-1', browserName: 'Chrome' });
+    await ready;
+    send({
+      type: 'tabs_snapshot',
+      tabs: [
+        { tabId: 1, windowId: 1, title: 'Origin Page', url: 'https://example.com/1', active: true, pinned: false },
+      ],
+    });
+    for (let i = 0; i < 100 && bridge.getTree().browsers[0]?.tabs.length !== 1; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+
+    assert.equal(await peer.captureScreenshot(), null);
+    assert.equal(attachCalls, 0);
+
+    const observed = await peer.execute({ name: 'observe', browserId: 'chrome-1', tabId: 1 });
+    const plainRef = observed.snapshot?.match(/button "Plain"(?: \[[^\]]+\])* \[ref=([^\]]+)\]/)?.[1];
+    const spawnRef = observed.snapshot?.match(/button "Spawn"(?: \[[^\]]+\])* \[ref=([^\]]+)\]/)?.[1];
+    assert.ok(plainRef && spawnRef);
+
+    const plainClick = await peer.execute({ name: 'click', browserId: 'chrome-1', tabId: 1, ref: plainRef });
+    assert.equal(plainClick.openedTab, undefined);
+
+    // 场景 A：点击过程中收到无关 openerTabId=999（应忽略）与匹配 openerTabId=1 的即时新标签
+    const immediateTimer = setTimeout(() => {
+      send({
+        type: 'tab_upserted',
+        tab: { tabId: 9, windowId: 1, title: 'Unrelated', url: 'https://other.example/', openerTabId: 999, active: false, pinned: false },
+      });
+      send({
+        type: 'tab_upserted',
+        tab: { tabId: 2, windowId: 1, title: 'Derived Immediate', url: 'https://example.com/2', openerTabId: 1, active: true, pinned: false },
+      });
+    }, 5);
+    const immediateClick = await peer.execute({ name: 'click', browserId: 'chrome-1', tabId: 1, ref: spawnRef });
+    clearTimeout(immediateTimer);
+    assert.deepEqual(immediateClick.openedTab, { tabId: 2, title: 'Derived Immediate', url: 'https://example.com/2' });
+
+    // 场景 B：点击完成后约 40ms 才异步收到衍生新标签，验证 150ms/250ms 兜底等待生效
+    const delayedTimer = setTimeout(() => {
+      send({
+        type: 'tab_upserted',
+        tab: { tabId: 3, windowId: 1, title: 'Derived Delayed', url: 'https://example.com/3', openerTabId: 1, active: true, pinned: false },
+      });
+    }, 40);
+    const delayedClick = await peer.execute({ name: 'click', browserId: 'chrome-1', tabId: 1, ref: spawnRef });
+    clearTimeout(delayedTimer);
+    assert.deepEqual(delayedClick.openedTab, { tabId: 3, title: 'Derived Delayed', url: 'https://example.com/3' });
+
+    // 已连接驱动时捕获高清 PNG，且不再额外调用 debugger_attach
+    const attachBeforeShot = attachCalls;
+    const shot = await peer.captureScreenshot();
+    assert.ok(shot);
+    assert.equal(shot.browserId, 'chrome-1');
+    assert.equal(shot.tabId, 1);
+    assert.equal(shot.title, 'Origin Page');
+    assert.equal(attachCalls, attachBeforeShot);
+    const pngBytes = await readFile(join(root, shot.screenshot));
+    assert.equal(pngBytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+
+    await peer.close();
+    assert.equal(await peer.captureScreenshot(), null);
+    assert.equal(page.isClosed(), false);
+  } finally {
+    socket.close();
+    await peer.close().catch(() => {});
+    await bridge.close();
+    await browser.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Workbench 记录 openedTabId/open_tab tabId，在人工介入与交付前自动补采 PNG 并兼容纯对话', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-workbench-milestone-'));
+  const store = new Store(join(root, 'tasks.sqlite'));
+  let mode: 'hitl-then-fresh-observe' | 'mutate-then-deliver' | 'shot-fails' | 'pure-chat' = 'hitl-then-fresh-observe';
+  let captureCalls = 0;
+  let browserInstantiated = 0;
+
+  const runtime = new FakeRuntime(async turn => {
+    if (mode === 'pure-chat') {
+      return { text: '纯对话直接答复。' };
+    }
+    if (mode === 'hitl-then-fresh-observe') {
+      const opened = await turn.onPeerAction({ kind: 'browser', action: { name: 'open_tab', browserId: 'chrome-1', url: 'https://example.com/' } });
+      assert.equal(opened.kind === 'browser' && opened.ok, true);
+      await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 10 } });
+      await turn.onPeerAction({ kind: 'browser', action: { name: 'click', browserId: 'chrome-1', tabId: 10, ref: 'e1' } });
+      const answer = await turn.onPeerAction({
+        kind: 'user_input',
+        request: {
+          requestId: crypto.randomUUID(),
+          kind: 'confirmation',
+          prompt: '请先过滑块',
+          options: [],
+        },
+      });
+      assert.equal(answer.kind === 'user_input' && answer.answer.confirmed, true);
+      // 人工确认后先在新页带 screenshot: true observe，交付前不应重复抓拍
+      await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 22, screenshot: true } });
+      return { text: '已跟随新页总结。' };
+    }
+    await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 10, screenshot: true } });
+    await turn.onPeerAction({ kind: 'browser', action: { name: 'click', browserId: 'chrome-1', tabId: 10, ref: 'e2' } });
+    return { text: '点击后完成交付。' };
+  });
+
+  const lead = new Workbench({
+    store,
+    agent: runtime,
+    directory: root,
+    settings,
+    browser: directory => {
+      browserInstantiated += 1;
+      let target: { browserId: string; tabId: number } | undefined;
+      return {
+        currentTarget: () => target,
+        async execute(action) {
+          if (action.name === 'open_tab') return { tabId: 10 };
+          if (action.name === 'observe') {
+            target = { browserId: action.browserId, tabId: action.tabId };
+            if (action.screenshot) {
+              await writeFile(join(directory, 'obs.png'), Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+              return { title: 'Observed', url: 'https://example.com/22', snapshot: '', screenshot: 'obs.png' };
+            }
+            return { title: 'Observed', url: 'https://example.com/', snapshot: '' };
+          }
+          if (action.name === 'click') {
+            return {
+              x: 40,
+              y: 50,
+              openedTab: { tabId: 22, title: '新页', url: 'https://example.com/22' },
+            };
+          }
+          return {};
+        },
+        async captureScreenshot() {
+          captureCalls += 1;
+          if (mode === 'shot-fails') throw new Error('capture failed');
+          const file = `auto-${captureCalls}.png`;
+          await writeFile(join(directory, file), Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+          return { browserId: target!.browserId, tabId: target!.tabId, title: 'Auto Shot', url: 'https://example.com/', screenshot: file };
+        },
+        async close() { target = undefined; },
+      };
+    },
+  });
+
+  try {
+    // 1. 纯对话不触碰浏览器驱动
+    mode = 'pure-chat';
+    const chatTask = lead.createTask({ title: '纯对话任务' });
+    lead.sendTaskMessage({ taskId: chatTask.id, text: '帮我写个标题' });
+    await lead.wait(chatTask.primarySessionId);
+    assert.equal(lead.getTask(chatTask.id).runs[0]?.status, 'succeeded');
+    assert.equal(browserInstantiated, 0);
+    assert.equal(lead.events(chatTask.id).some(e => e.browserAction), false);
+
+    // 2. open_tab tabId 与 click openedTabId 落库；人工介入前补采 1 次；后续 observe(screenshot:true) 后交付不重复抓拍
+    mode = 'hitl-then-fresh-observe';
+    const task = lead.createTask({ title: '衍生标签与图证' });
+    lead.sendTaskMessage({ taskId: task.id, text: '百度并点开' });
+    for (let i = 0; i < 100 && lead.getTask(task.id).task.pending.length === 0; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const pendingReq = lead.getTask(task.id).task.pending[0]!.request!;
+    assert.equal(captureCalls, 1);
+    const eventsBeforeAnswer = lead.events(task.id);
+    const openEvent = eventsBeforeAnswer.find(e => e.browserAction?.name === 'open_tab');
+    assert.equal(openEvent?.browserAction?.tabId, 10);
+    const clickEvent = eventsBeforeAnswer.find(e => e.browserAction?.name === 'click');
+    assert.equal(clickEvent?.browserAction?.openedTabId, 22);
+    const hitlShotEvent = eventsBeforeAnswer.find(e => e.browserAction?.summary.includes('人工介入前自动截图'));
+    assert.ok(hitlShotEvent?.browserAction?.screenshot);
+    assert.match(await lead.taskScreenshot({
+      taskId: task.id,
+      sessionId: task.primarySessionId,
+      eventId: hitlShotEvent.id,
+      path: hitlShotEvent.browserAction.screenshot,
+    }), /^data:image\/png;base64,/);
+
+    lead.answerTaskRequest({
+      taskId: task.id,
+      sessionId: task.primarySessionId,
+      requestId: pendingReq.requestId,
+      answer: { confirmed: true },
+    });
+    await lead.wait(task.primarySessionId);
+    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+    assert.equal(captureCalls, 1);
+
+    // 3. observe(screenshot:true) 后再 click 变更页面，交付前自动补采 1 张截图
+    mode = 'mutate-then-deliver';
+    lead.sendTaskMessage({ taskId: task.id, text: '继续点击' });
+    await lead.wait(task.primarySessionId);
+    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+    assert.equal(captureCalls, 2);
+    const deliveryShot = lead.events(task.id).find(e => e.browserAction?.summary.includes('交付前自动截图'));
+    assert.ok(deliveryShot?.browserAction?.screenshot);
+    assert.match(await lead.taskScreenshot({
+      taskId: task.id,
+      sessionId: task.primarySessionId,
+      eventId: deliveryShot.id,
+      path: deliveryShot.browserAction.screenshot,
+    }), /^data:image\/png;base64,/);
+
+    // 4. 自动补采抛错时不阻断交付
+    mode = 'shot-fails';
+    lead.sendTaskMessage({ taskId: task.id, text: '截图失败兜底' });
+    await lead.wait(task.primarySessionId);
+    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+    assert.equal(captureCalls, 3);
   } finally {
     await lead.shutdown();
     store.close();

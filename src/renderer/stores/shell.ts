@@ -1,9 +1,15 @@
 import { create } from 'zustand';
 import { z } from 'zod';
-import type { BrowserTarget } from '../../electron/contract.ts';
+import type {
+  BrowserTarget,
+  CompanionHotkey,
+  CompanionMode,
+  CompanionWindowState,
+} from '../../electron/contract.ts';
 
 export type Page = 'taskspace' | 'usage';
 export type SettingsPage = 'general' | 'appearance' | 'providers';
+export type TargetSelectionMode = 'auto' | 'manual' | 'none';
 export type SelectedBrowserTarget = {
   browserId: string;
   tabId: number;
@@ -33,10 +39,13 @@ type ShellState = {
   settingsPage: SettingsPage;
   composeNewTask: boolean;
   composeFocusSeq: number;
-  taskRailOpen: boolean;
-  railCollapsed: boolean;
   historyOpen: boolean;
+  companionMode: CompanionMode;
+  companionHotkey: CompanionHotkey;
+  companionHotkeyConflict: boolean;
+  companionSummonSeq: number;
   selectedTarget: SelectedBrowserTarget | null;
+  targetMode: TargetSelectionMode;
   drafts: Record<string, string>;
   draftRevisions: Record<string, number>;
   sendTransactions: Record<string, SendTransaction>;
@@ -50,10 +59,12 @@ type ShellState = {
   setSettingsOpen: (open: boolean) => void;
   setComposeNewTask: (compose: boolean) => void;
   startNewTask: (options?: { clearTarget?: boolean }) => void;
-  setTaskRailOpen: (open: boolean) => void;
-  setRailCollapsed: (collapsed: boolean) => void;
   setHistoryOpen: (open: boolean) => void;
-  setSelectedTarget: (target: SelectedBrowserTarget | null) => void;
+  setCompanionMode: (mode: CompanionMode) => void;
+  applyCompanionWindowState: (windowState: CompanionWindowState) => void;
+  handleCompanionSummon: (mode: 'command' | 'expanded') => void;
+  setSelectedTarget: (target: SelectedBrowserTarget | null, source?: TargetSelectionMode) => void;
+  resetTargetToAuto: () => void;
   reconcileTaskSpace: (id: string | null) => void;
   setDraft: (key: string, text: string) => void;
   clearDraftIfUnchanged: (key: string, text: string, revision: number) => void;
@@ -281,10 +292,13 @@ export const useShell = create<ShellState>((set, get) => ({
   settingsPage: 'general',
   composeNewTask: false,
   composeFocusSeq: 0,
-  taskRailOpen: false,
-  railCollapsed: false,
   historyOpen: false,
+  companionMode: 'pill',
+  companionHotkey: 'Alt+Space',
+  companionHotkeyConflict: false,
+  companionSummonSeq: 0,
   selectedTarget: null,
+  targetMode: 'auto',
   drafts: restoredDrafts,
   draftRevisions: {},
   sendTransactions: restoredSendTransactions,
@@ -292,14 +306,13 @@ export const useShell = create<ShellState>((set, get) => ({
   answers: restoredAnswers,
   toast: '',
   toastSequence: 0,
-  setPage: page => set({ page, taskRailOpen: false, historyOpen: false }),
+  setPage: page => set({ page, historyOpen: false }),
   enterTaskSpace: taskSpaceId => {
     try { localStorage.setItem(LAST_TASK_KEY, taskSpaceId); } catch { /* Storage is optional. */ }
     set({
       page: 'taskspace',
       taskSpaceId,
       composeNewTask: false,
-      taskRailOpen: false,
       historyOpen: false,
     });
   },
@@ -311,12 +324,25 @@ export const useShell = create<ShellState>((set, get) => ({
     composeNewTask: true,
     composeFocusSeq: state.composeFocusSeq + 1,
     historyOpen: false,
-    ...(options?.clearTarget ? { selectedTarget: null } : {}),
+    ...(options?.clearTarget ? { selectedTarget: null, targetMode: 'none' as const } : {}),
   })),
-  setTaskRailOpen: taskRailOpen => set({ taskRailOpen }),
-  setRailCollapsed: railCollapsed => set({ railCollapsed }),
   setHistoryOpen: historyOpen => set({ historyOpen }),
-  setSelectedTarget: selectedTarget => set({ selectedTarget }),
+  setCompanionMode: companionMode => set({ companionMode }),
+  applyCompanionWindowState: windowState => set({
+    companionMode: windowState.mode,
+    companionHotkey: windowState.hotkey,
+    companionHotkeyConflict: windowState.hotkeyConflict,
+  }),
+  handleCompanionSummon: mode => set(state => ({
+    companionMode: mode,
+    companionSummonSeq: state.companionSummonSeq + 1,
+    ...(mode === 'command' ? { page: 'taskspace' as const } : {}),
+  })),
+  setSelectedTarget: (selectedTarget, source) => set({
+    selectedTarget,
+    targetMode: source ?? (selectedTarget ? 'manual' : 'none'),
+  }),
+  resetTargetToAuto: () => set({ targetMode: 'auto' }),
   reconcileTaskSpace: taskSpaceId => {
     try {
       if (taskSpaceId) localStorage.setItem(LAST_TASK_KEY, taskSpaceId);

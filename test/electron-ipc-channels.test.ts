@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IPC_CHANNELS, IPC_EVENTS } from '../src/electron/ipc-channels.ts';
 
-test('IPC channel catalog 只公开任务、用量、诊断、实时预览订阅和模型认证动作', () => {
+test('IPC channel catalog 只公开任务、用量、诊断、浏览器桥接和模型认证动作', () => {
   const expected = {
     getWorkspace: 'workspace:get',
     getTask: 'tasks:get',
@@ -36,14 +36,14 @@ test('IPC channel catalog 只公开任务、用量、诊断、实时预览订阅
     respondBrowserPairing: 'browser:respond-pairing',
     revokeBrowserPairing: 'browser:revoke-pairing',
     revealBrowserExtension: 'browser:reveal-extension',
-    toggleMaximize: 'window:maximize-toggle',
     focusBrowserTab: 'browser:focus-tab',
     openBrowserTab: 'browser:open-tab',
-    subscribeLiveView: 'browser:live-subscribe',
-    unsubscribeLiveView: 'browser:live-unsubscribe',
+    getCompanionState: 'window:companion-state',
+    setCompanionMode: 'window:companion-mode',
+    setCompanionHotkey: 'window:companion-hotkey',
   };
   const expectedEvents = {
-    liveView: 'browser:live-view',
+    companionEvent: 'window:companion-event',
   };
   const channels = Object.values(IPC_CHANNELS);
   const events = Object.values(IPC_EVENTS);

@@ -60,13 +60,13 @@ export function createBrowserTools(invoke: (action: PeerAction, signal?: AbortSi
     browserTool(
       'observe',
       '观察页面结构',
-      '获取指定标签页的标题、URL 与带 ref 标识的无障碍快照；需要记录静态截图证据时传 screenshot: true。每次交互前先 observe，遇到 STALE_REF 错误时必须重新 observe。',
+      '获取指定标签页的标题、URL 与带 ref 标识的无障碍快照；需要记录静态截图证据时传 screenshot: true。每次新对话轮次、页面跳转、切换标签或跟进 openedTab 后，交互前必须先 observe 获取最新 ref，切勿复用旧轮 ref；遇到 STALE_REF 错误时必须重新 observe。',
       Type.Object({ browserId, tabId, screenshot: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
     ),
     browserTool(
       'click',
       '点击页面元素',
-      '按最近一次 observe 返回的 ref 点击页面元素，返回实际点击的视口坐标 (x, y)。若返回 STALE_REF，请重新 observe。',
+      '按最近一次 observe 返回的 ref 点击页面元素，返回实际点击的视口坐标 (x, y)；若点击触发新建衍生标签页，会附带返回 openedTab（含新 tabId、title、url），下一步优先对 openedTab.tabId 调用 observe 跟进新页。若返回 STALE_REF，请重新 observe。',
       Type.Object({ browserId, tabId, ref }, { additionalProperties: false }),
     ),
     browserTool(

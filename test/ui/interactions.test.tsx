@@ -31,10 +31,12 @@ describe('migrated renderer interactions', () => {
       settingsPage: 'general',
       composeNewTask: false,
       composeFocusSeq: 0,
-      taskRailOpen: false,
-      railCollapsed: false,
+      companionMode: 'expanded',
+      companionHotkey: 'Alt+Space',
+      companionHotkeyConflict: false,
       historyOpen: false,
       selectedTarget: null,
+      targetMode: 'auto',
       drafts: {},
       draftRevisions: {},
       sendTransactions: {},
@@ -55,11 +57,21 @@ describe('migrated renderer interactions', () => {
       error: null,
       extensionPath: '/ext/chromium',
     });
-    mockApi.subscribeLiveView.mockResolvedValue({ status: 'idle' });
-    mockApi.unsubscribeLiveView.mockResolvedValue(undefined);
-    mockApi.onLiveView.mockReturnValue(() => {});
     mockApi.focusBrowserTab.mockResolvedValue(undefined);
     mockApi.openBrowserTab.mockResolvedValue({ tabId: 99 });
+    mockApi.getCompanionState.mockResolvedValue({
+      mode: 'expanded',
+      hotkey: 'Alt+Space',
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    });
+    mockApi.setCompanionMode.mockImplementation(async ({ mode }) => ({
+      mode,
+      hotkey: 'Alt+Space',
+      hotkeyConflict: false,
+      bounds: { x: 400, y: 100, width: 460, height: 640 },
+    }));
+    mockApi.onCompanionEvent.mockImplementation(() => () => {});
     mockApi.getUsage.mockResolvedValue({
       entries: 0,
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
@@ -71,7 +83,7 @@ describe('migrated renderer interactions', () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
 
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled());
     await user.click(document.querySelector<HTMLButtonElement>('#model-trigger')!);
@@ -90,7 +102,7 @@ describe('migrated renderer interactions', () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
 
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#thinking-trigger')).not.toBeDisabled());
     await user.click(document.querySelector<HTMLButtonElement>('#thinking-trigger')!);
@@ -105,7 +117,7 @@ describe('migrated renderer interactions', () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '保留这份任务草稿');
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled());
     await user.click(document.querySelector<HTMLButtonElement>('#model-trigger')!);
@@ -121,7 +133,7 @@ describe('migrated renderer interactions', () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled());
     await user.click(document.querySelector<HTMLButtonElement>('#model-trigger')!);
     await waitFor(() => expect(document.activeElement?.id).toBe('model-search'));
@@ -137,7 +149,7 @@ describe('migrated renderer interactions', () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled());
     await user.click(document.querySelector<HTMLButtonElement>('#model-trigger')!);
     await waitFor(() => expect(document.activeElement?.id).toBe('model-search'));
@@ -174,7 +186,7 @@ describe('migrated renderer interactions', () => {
     renderApp();
     await screen.findAllByText('价格调研');
 
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     expect(document.querySelector('#model-trigger-label')).toHaveTextContent('加载模型…');
     mockApi.getAgentState.mockResolvedValue(structuredClone(agentState));
     await act(async () => { release(structuredClone(agentState)); await pending; });
@@ -189,7 +201,7 @@ describe('migrated renderer interactions', () => {
     mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
     const { queryClient } = renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
 
     await waitFor(() => expect(document.querySelector<HTMLButtonElement>('#model-trigger')).not.toBeDisabled());
     await user.click(document.querySelector<HTMLButtonElement>('#model-trigger')!);
@@ -231,7 +243,7 @@ describe('migrated renderer interactions', () => {
     mockApi.sendTaskMessage.mockResolvedValue({ runId: '99999999-9999-4999-8999-999999999999' });
     const { queryClient } = renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     expect(await screen.findByRole('form', { name: '创建新任务' })).toBeInTheDocument();
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '新任务');
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);
@@ -275,7 +287,7 @@ describe('migrated renderer interactions', () => {
     }));
     renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     await user.type(document.querySelector<HTMLTextAreaElement>('#message')!, '首次发送证据不符');
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);
 
@@ -291,7 +303,7 @@ describe('migrated renderer interactions', () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findAllByText('价格调研');
-    await user.click(document.querySelector<HTMLButtonElement>('#toggle-messages')!);
+    await user.click(document.querySelector<HTMLButtonElement>('#companion-new-task')!);
     const message = await screen.findByRole('textbox', { name: '新任务内容' });
     await user.type(message, '保留取消授权后的草稿');
     await user.click(document.querySelector<HTMLButtonElement>('#send')!);

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import type { CompanionHotkey } from '../../../electron/contract.ts';
 import type { AgentState, PiModelSelection, PiPrompt } from '../../../pi-contract.ts';
 import type { WorkspaceSnapshot } from '../../../workspace-contract.ts';
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from '../../components/ui/alert-dialog.tsx';
@@ -435,16 +436,47 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
   const page = useShell(state => state.settingsPage);
   const setOpen = useShell(state => state.setSettingsOpen);
   const openSettings = useShell(state => state.openSettings);
+  const companionHotkey = useShell(state => state.companionHotkey);
+  const companionHotkeyConflict = useShell(state => state.companionHotkeyConflict);
+  const applyCompanionWindowState = useShell(state => state.applyCompanionWindowState);
   const notify = useShell(state => state.notify);
   const { settings: ui, update: updateUi, reset: resetUi, error: uiError } = useUiSettings();
   const [state, setState] = useState<AgentState | undefined>(agentState);
   const [providerDetail, setProviderDetail] = useState<string | null>(null);
   const [modelError, setModelError] = useState('');
   const [savingModel, setSavingModel] = useState(false);
+  const [hotkeyError, setHotkeyError] = useState('');
+  const [savingHotkey, setSavingHotkey] = useState(false);
   const settingsBody = useRef<HTMLDivElement>(null);
   const lastNotifiedError = useRef('');
 
   useEffect(() => { if (agentState) setState(agentState); }, [agentState]);
+  useEffect(() => {
+    if (!open) setHotkeyError('');
+  }, [open]);
+
+  const isMac = typeof navigator !== 'undefined' && /Mac/i.test(`${navigator.platform} ${navigator.userAgent}`);
+  const hotkeyOptions: Array<{ value: CompanionHotkey; label: string }> = [
+    { value: 'Alt+Space', label: isMac ? '⌥ + Space (Option+Space)' : 'Alt + Space' },
+    { value: 'CommandOrControl+Shift+Space', label: isMac ? '⌘ + ⇧ + Space' : 'Ctrl + Shift + Space' },
+    { value: 'CommandOrControl+Shift+K', label: isMac ? '⌘ + ⇧ + K' : 'Ctrl + Shift + K' },
+    { value: 'Alt+Shift+Space', label: isMac ? '⌥ + ⇧ + Space' : 'Alt + Shift + Space' },
+    { value: 'disabled', label: '停用全局快捷键' },
+  ];
+
+  async function saveCompanionHotkey(hotkey: CompanionHotkey) {
+    if (savingHotkey) return;
+    setSavingHotkey(true);
+    setHotkeyError('');
+    try {
+      const next = await api.setCompanionHotkey({ hotkey });
+      applyCompanionWindowState(next);
+    } catch (error) {
+      setHotkeyError(error instanceof Error ? error.message : '保存全局快捷键失败。');
+    } finally {
+      setSavingHotkey(false);
+    }
+  }
 
   const updateState = (next: AgentState) => {
     setState(next);
@@ -528,6 +560,7 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
             <section id="settings-general" className="settings-page" data-settings-panel="general" aria-labelledby="settings-general-title">
               <h3 id="settings-general-title" tabIndex={-1}>通用</h3>
               <div id="settings-model-error" className="settings-error" role="alert" hidden={!modelError}>{modelError}</div>
+              <div id="settings-hotkey-error" className="settings-error" role="alert" hidden={!hotkeyError}>{hotkeyError}</div>
               <div className="settings-options">
                 <div className="settings-option"><div><label id="agent-model-select-label" htmlFor="agent-model-select">新任务默认模型</label></div><SettingChoice id="agent-model-select" value={modelChoice ? selectedModel : ''} options={models} disabled={agentLoading || !!blockedReason || !models.length} busy={savingModel} search labelId="agent-model-select-label" placeholder={agentLoading ? '加载模型…' : modelStatus || '选择模型'} status={!modelChoice ? modelStatus : undefined} onChange={value => {
                   const found = models.find(option => option.value === value);
@@ -540,6 +573,26 @@ export function SettingsDialog({ workspace: _workspace, agentState, agentLoading
                 }} /></div>
                 <div className="settings-option"><div><label id="agent-thinking-select-label" htmlFor="agent-thinking-select">新任务的思考等级</label></div><SettingChoice id="agent-thinking-select" value={levels.length ? nextThinkingLevel(levels, selection?.thinkingLevel) : ''} options={levels.map(level => ({ value: level, label: thinkingLabels[level] ?? level }))} disabled={agentLoading || !!blockedReason || levels.length <= 1} placeholder={!levels.length ? '尚未选择模型' : levels.length <= 1 ? '当前模型不支持调整' : '选择思考等级'} onChange={level => { if (selection) void saveModel({ ...selection, thinkingLevel: level as PiModelSelection['thinkingLevel'] }); }} /></div>
                 <div className="settings-option"><div><span className="settings-option-title" id="setting-send-shortcut-label">发送快捷键</span></div><SettingChoice id="setting-send-shortcut" value={ui.sendShortcut} options={[{ value: 'mod-enter', label: '⌘/Ctrl + Enter' }, { value: 'enter', label: 'Enter' }]} labelId="setting-send-shortcut-label" placeholder="⌘/Ctrl + Enter" onChange={value => updateUi({ sendShortcut: value === 'enter' ? 'enter' : 'mod-enter' })} /></div>
+                <div className="settings-option">
+                  <div>
+                    <span className="settings-option-title" id="setting-companion-hotkey-label">全局唤出快捷键</span>
+                    {companionHotkeyConflict && companionHotkey !== 'disabled' ? (
+                      <p id="settings-hotkey-conflict" className="settings-option-warning" role="status">
+                        当前全局快捷键注册冲突，可改用其他预设或菜单栏托盘唤出。
+                      </p>
+                    ) : null}
+                  </div>
+                  <SettingChoice
+                    id="setting-companion-hotkey"
+                    value={companionHotkey}
+                    options={hotkeyOptions}
+                    disabled={savingHotkey}
+                    busy={savingHotkey}
+                    labelId="setting-companion-hotkey-label"
+                    placeholder="选择全局快捷键"
+                    onChange={value => { void saveCompanionHotkey(value as CompanionHotkey); }}
+                  />
+                </div>
               </div>
               <button id="settings-reset" className="text-button settings-reset" type="button" onClick={resetUi}><AppIcon icon={RotateLeft} /> 恢复界面默认设置</button>
             </section>

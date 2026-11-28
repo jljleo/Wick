@@ -10,16 +10,15 @@
 4. **模型选择与用量账本**：新建任务可选模型与思考等级而不改写全局默认；SDK 用量按 `sessionId + entryId` 真实记录去重，任务删除后用量快照保留；模型失败按认证、额度、网络、中止分类并保留恢复入口。
 5. **安全与交互底线**：支持设置页多供应商 API Key / OAuth 认证、UUID nonce CSP、五档响应式布局与完整键盘/IME/焦点无障碍交互；静态截图须经归属与 PNG 魔数校验。
 
-## 二、已确认能力地图（待按模块分步落地）
+## 二、历史已实施模块总览（模块 1–3 已验收；旧模块 4 `parallel-wall` 已取消，路线 B 能力地图见第六节）
 
 | Module id | 职责与交付边界 | 依赖（Depends on） |
 | --- | --- | --- |
-| `browser-bridge` | 极薄 Chromium MV3 扩展（~100–150 行）+ Electron 主进程本机回环桥接：实时同步 Chrome / Edge / Arc 的「浏览器 → 标签页」父子树，支持新开页/聚焦与单标签 `chrome.debugger` 通道转发（退出或断连绝不关闭用户浏览器或标签）；同时写入最小迭代护栏并清理 `createRepositoryTools` / `src/repository.ts` 死代码 | `—` |
-| `playwright-driver` | 复用现成 `Playwright` 挂接 `browser-bridge` 的单标签调试通道，向 `Pi Agent` 注册固定原子浏览器工具（`list_tabs`、`open_tab`、`observe`、`click`、`fill`、`navigate` 等），每个动作输出元素坐标 `(x, y)` 结构化事件，`observe` 可附带截图；以原子工具替换 `browser_exec` 并当步删除旧 Python 链路；跑通「已有百度页查今日天气」与「从零新开页调研周三天气」两条闭环，收口 [BUG-0172 / BUG-0173](./bugs.md) | `browser-bridge` |
-| `visual-workspace` | 按已确认的 [DESIGN.md](../DESIGN.md) v2 原型重构单页极简工作台：左侧可折叠「浏览器 → 标签页」树、主视口实时画面（持续 screencast 帧流及其白名单 IPC 通道在本模块实现）与紫色光标轨迹层、底部唯一悬浮输入框 + 灵动状态胶囊 + 轻量结果浮卡；同时拆除被替代的旧聊天工作台、`dockview-react` 与冗余样式 | `browser-bridge`, `playwright-driver` |
-| `parallel-wall` | 按 [DESIGN.md](../DESIGN.md) v2 实现多标签并发调度、左侧任务分组连线、2×2 实时监看墙与单格原地人工介入（单页暂停等登录不阻塞其余并行标签） | `playwright-driver`, `visual-workspace` |
+| `browser-bridge` | 极薄 Chromium MV3 扩展 + Electron 主进程本机回环桥接：实时同步 Chrome / Edge / Arc 的「浏览器 → 标签页」父子树，支持新开页/聚焦与单标签 `chrome.debugger` 通道转发（退出或断连绝不关闭用户浏览器或标签）；同时写入最小迭代护栏并清理 `createRepositoryTools` / `src/repository.ts` 死代码 | `—` |
+| `playwright-driver` | 复用现成 `Playwright` 挂接 `browser-bridge` 的单标签调试通道，向 `Pi Agent` 注册固定原子浏览器工具（`list_tabs`、`open_tab`、`observe`、`click`、`fill`、`navigate` 等），每个动作输出元素坐标 `(x, y)` 结构化事件，`observe` 可附带截图；以原子工具替换 `browser_exec` 并当步删除旧 Python 链路；跑通两条闭环并收口 [BUG-0172 / BUG-0173](./bugs.md) | `browser-bridge` |
+| `visual-workspace` | 过渡期 v2 单页视觉工作台与持续 screencast 帧流（已完成验收基线，将在第六节 `companion-browser-flow` 中按「替换即删旧」拆除大画布与推流外壳） | `browser-bridge`, `playwright-driver` |
 
-- **构建顺序**：`browser-bridge` → `playwright-driver` → `visual-workspace` → `parallel-wall`。
+- **路线变更说明**：原计划的旧模块 4 `parallel-wall`（2×2 实时监看墙）已于 2026-11-27 经用户拍板正式取消，后续演进以第六节 **路线 B（`companion-browser-flow` → `parallel-companion`）** 为准。
 - **文档约定**：能力地图与当前活跃模块规格直接维护在本文件，任务拆解与进度维护在 [tasks/todo.md](../tasks/todo.md)，严守 [AGENTS.md](../AGENTS.md) 的 8 文档铁律，不新增独立 `.md` 文件。
 
 ## 三、模块 1 规格：`browser-bridge`（已完成验收）
@@ -148,7 +147,7 @@ Pi 工具(utilityProcess) ──peer_request{kind:'browser'}──▶ Workbench#
 2. 删除 `browser_exec` 的同一步删除 `worker-runtime.ts`、`worker-local.ts` 与 `workers/browser/`（替换即删旧），模块 4 不再承担此项。
 3. 持续 screencast 帧流放到模块 3；模块 2 仅提供 `observe` 截图与动作坐标事件。
 
-## 五、模块 3 规格：`visual-workspace`（已完成验收）
+## 五、模块 3 规格：`visual-workspace`（历史已验收基线，将在第六节 `companion-browser-flow` 替换拆除）
 
 ### Objective
 - 按 [DESIGN.md](../DESIGN.md) v2 单页聚焦态替换过渡期旧三栏工作台：左侧可折叠「浏览器 → 标签页」树、全高主视口（44px 统一顶栏 + 实时画面 + 紫色光标轨迹层）、顶栏嵌入式灵动状态胶囊 `TaskStatusIsland`（原地承接状态、结果浮卡、待办、失败恢复与工作记录）及底部唯一悬浮命令框 `CommandDock`。
@@ -312,3 +311,139 @@ export const revokeBrowserPairingInputSchema = z.object({
 #### 已确认决议（2026-11-25）
 1. **旧版已配对浏览器迁移**：`data/bridge.json` 从单全局 `pairingToken` 升级为每浏览器独立凭证后，原先手工配对过的浏览器重连时自动触发一次新的应用内「允许」确认（点一下完成升级），不保留旧手工配对码兼容。
 2. **自定义端口折叠入口**：扩展弹窗默认完全隐藏端口字段，仅在折叠的「高级选项」中保留端口输入框（默认 `37219`）供非默认 `GOALLEAD_BRIDGE_PORT` 排障与测试使用。
+
+---
+
+## 六、路线 B 演进：能力地图与模块 1 规格（`companion-browser-flow`，待实施）
+
+> 本节记录 2026-11-27 经用户拍板切换为 **路线 B（桌面个人 AI 助手 + 日常 Chrome 扩展无缝协作）** 后的演进能力地图与模块 1 完整规格；当前代码仍运行第三至五节所描述的既有基线，待下文任务逐一验收替换。
+
+### 路线 B 能力地图（Capability Map）
+
+| Module id | 职责与交付边界 | 依赖（Depends on） |
+| --- | --- | --- |
+| `companion-browser-flow` | 极轻悬浮个人助手下跑通首个浏览器自动化任务完整闭环：透传 `openerTabId` 实现 `click` 衍生新标签自动跟随、`STALE_REF` 源头防抖与自愈静默降噪、关键节点高清 PNG 静态截图留证、彻底删除 `screencast`/`LiveViewHub` 与重型大画布外壳、落地 Electron 单轻窗三态悬浮伴侣（`pill`/`command`/`expanded`/`wide` + 全局热键 `Option+Space` + 菜单栏托盘）及任务一级主体 + `@引用网页`/纯对话双态 | `—` |
+| `parallel-companion` | 将 `Workbench` 全局单任务锁放开为按 `(browserId, tabId)` 互斥的多任务后台并发（2–4 任务并行），配合扩展复用独立「CodeLead 任务窗口」（共享日常 Chrome 登录态、不乱塞主办公窗、严守绝不关闭用户标签）并在悬浮胶囊实时展示运行数与待办提醒 | `companion-browser-flow` |
+
+- **构建顺序**：`companion-browser-flow` → `parallel-companion`（本阶段只实施模块 1；模块 2 在模块 1 完成人工验收后再行细化）。
+
+---
+
+### 模块 1 规格：`companion-browser-flow`
+
+#### Objective
+- 彻底解决当前「去任务化导致衍生新标签页跟丢、页面停在旧页、`STALE_REF` 红框噪声、全屏伪直播画布低清卡顿且过重」的核心痛点，让 CodeLead 以 **HeyClicky / Spotlight 式极轻悬浮个人助手** 形态稳定跑通第一个高质量浏览器自动化任务闭环，并兼容不绑定网页的纯文本对话。
+- **3 条黄金验证路径**：
+  1. **已有网页 + 衍生新标签总结闭环**：用户在 Chrome 打开百度页 → 按全局热键 `Option+Space`（Windows `Alt+Space`）或点击悬浮胶囊唤出命令条（自动感知当前 Chrome 活跃页）→ 输入检索并点开新闻/热搜的指令 → 点击触发 `target="_blank"` 新标签后基于 `openerTabId` 自动跟随切换为当前焦点 → 在新页面总结交付结果、展示关键节点高清 PNG 截图卡及任务内双标签条（支持一键在 Chrome 跳回原页或新页）→ 全程主画面无 `[STALE_REF]` 红框噪声（内部自愈仅记入折叠记录）。
+  2. **人工介入（验证码/滑块/登录）闭环**：操作撞上验证码或登录拦截时，`request_user_input` 将悬浮胶囊切为琥珀色温和提醒（不强抢焦点）→ 用户展开轻卡查看高清截图并点击「在 Chrome 打开」处理（切去 Chrome 窗口期间展开卡保持不闪退）→ 确认完成后自动续跑交付。
+  3. **纯对话与从零新开网页闭环**：点 `×` 清除目标标签芯片后，既可直接完成纯文本问答/汇总，也可通过自然语言指令由 Agent `open_tab` 从零打开网页完成调研；任务结束、停止、断连或应用退出后 100% 保留用户日常 Chrome 与全部标签页。
+- **Non-goals（模块 1 不做）**：多任务后台并发调度与独立「CodeLead 任务窗口」（归模块 2 `parallel-companion`）；语音 Push-to-Talk 与跨应用全屏录屏读屏；本地文件读写或系统 Shell 工具；变更 SQLite `user_version = 8`；放宽 [csp.mjs](../src/electron/csp.mjs)（`src/electron/csp.mjs`）；新增第三方运行时依赖。
+
+#### Tech Stack
+- **零新增运行时依赖**；沿用 Electron `44.9.0`（使用内置 `globalShortcut`、`Tray`、`screen`、`nativeImage`）、Node `>=24.0.0`、TypeScript（ESM）、Zod `^4.6.7`、React `^19.3.1`、TanStack Query `^5.105.3`、Zustand `^5.0.16`、`playwright-core@1.64.1`、Chromium Manifest V3 扩展（保持 `manifest.json` 最小权限 `["tabs", "debugger", "storage", "alarms"]` 不变）。
+
+#### Boundary Contracts
+1. **扩展与桥接层（[extensions/chromium/background.js](../extensions/chromium/background.js)、[src/browser-bridge-contract.ts](../src/browser-bridge-contract.ts)、[src/browser-bridge.ts](../src/browser-bridge.ts)）**：
+   - `browserTabSchema` 新增可选字段 `openerTabId: z.number().int().positive().optional()`；`sanitizeTab` 在 `tab.openerTabId` 为正整数时透传（保留现有 `500` 条上限与字段截断）。
+   - `BrowserBridgeServer` 新增主进程内部事件订阅接口 `onTabUpserted(listener: (event: { browserId: string; tab: BrowserTab }) => void): () => void`（绝不暴露给 Renderer 或 utilityProcess）。
+
+2. **Agent 动作与事件契约（[src/agent-contract.ts](../src/agent-contract.ts)、[src/domain.ts](../src/domain.ts)、[src/browser-peer.ts](../src/browser-peer.ts)、[src/workbench.ts](../src/workbench.ts)）**：
+   - `browserResultDataSchema` 新增可选 `openedTab: z.object({ tabId: z.number().int().positive(), title: z.string().max(500), url: z.string().max(4096) }).strict().optional()`；
+   - `eventSchema.browserAction` 新增可选 `openedTabId: z.number().int().positive().optional()`（存入既有 `agent_events.data` JSON 列，不变更 SQLite v8 结构）；
+   - `BrowserPeerSession.execute('click')` 在点击前先记录当前浏览器既有 `tabId` 集合，并经 `onTabUpserted` 监听新标签创建事件（点击完成后最多等待 `150 ms` 兜底异步弹窗到达）；若命中 `openerTabId === action.tabId` 且属于新创建标签，在 `click` 结果中返回 `openedTab`，同时由 `Workbench` 写入 `browserAction.openedTabId`；
+   - `BrowserPeer` 新增可选方法 `captureScreenshot(): Promise<{ browserId: string; tabId: number; screenshot: string } | null>`：仅当当前存在已连接的 `BrowserDriver` 时采集 1 张高清 PNG（沿用 `<= 10 MiB`、随机文件名 `browser-<uuid>.png`、`0o600` 写入与 `Workbench.readScreenshot` 魔数/路径边界校验），**绝不**为截图主动 `attach` 新的调试会话；
+   - `Workbench` 在两处关键节点尽力补采 1 张 PNG 图证（失败记日志或忽略，不阻断人工等待与正常结果交付）：① 进入 `request_user_input` 前；② Run 成功收尾调用 `closeBrowser()` 前（仅当该 Run 执行过浏览器交互动作且最新目标页在该 Run 内尚未留存截图时触发）；
+   - 提示词与技能同步（[src/pi-session.ts](../src/pi-session.ts)、[src/pi-browser.ts](../src/pi-browser.ts)、[src/agent-skill-catalog.ts](../src/agent-skill-catalog.ts)）：明确跨轮续聊、导航、切页或 `click` 返回 `openedTab` 后必须先对最新 `tabId` 调用 `observe` 刷新 `ref`；明确无网页目标时可直接进行纯对话回答，无需强行调用 `list_tabs`。
+
+3. **彻底拆除 `screencast` 推流链路（替换即删旧）**：
+   - 删除 [src/live-view.ts](../src/live-view.ts) 与 [test/live-view.test.ts](../test/live-view.test.ts)；
+   - 从 [src/browser-driver.ts](../src/browser-driver.ts)、[src/browser-peer.ts](../src/browser-peer.ts)、[src/cdp-relay.ts](../src/cdp-relay.ts) 拆除 `startScreencast`、`stopScreencast`、`captureSettleFrame`、`BrowserPeer.onFrame` 及仅服务于帧流的私有成员；
+   - 从 [src/electron/contract.ts](../src/electron/contract.ts)、[src/electron/ipc-channels.ts](../src/electron/ipc-channels.ts)、[src/electron/preload.ts](../src/electron/preload.ts)、[src/electron/ipc-actions.ts](../src/electron/ipc-actions.ts)、[src/electron/main.ts](../src/electron/main.ts) 移除 `subscribeLiveView`、`unsubscribeLiveView`、`toggleMaximize` 与 `IPC_EVENTS.liveView`。
+
+4. **Electron 单轻窗三态悬浮宿主契约（`src/electron/companion-window.ts` 与 IPC 边界）**：
+   - **单轻窗四档尺寸**：`pill`（`260×48`）、`command`（`520×160`）、`expanded`（`460×640`）、`wide`（`760×680`）；实色圆角轻窗（延续 `#f5f5f7` / `#ffffff`，不启用透明 vibrancy）；
+   - **锚定与向上展开**：默认锚定主屏 `workArea` 底部居中（避开系统栏与 Chrome 顶栏）；切换模式时保持底边锚点优先**向上展开**（避免被屏幕底边裁切），若用户拖动移动窗口则记录坐标并在所有模式切换后将窗口矩形钳制在当前所在显示器 `workArea` 内；
+   - **状态与热键持久化（`data/window-state.json`，权限 `0o600`）**：经 Zod `.strict()` 校验持久化 `{ x?: number, y?: number, hotkey: CompanionHotkey }`；默认热键 `Alt+Space`（macOS 对应 `Option+Space`），仅放行白名单预设热键或 `'disabled'`（禁止任意系统按键组合）；`globalShortcut.register` 冲突时降级记录 `hotkeyConflict: true` 而不崩溃应用，并常驻系统菜单栏 `Tray`（点击/菜单支持「唤出命令条」「展开工作区」「退出」）；
+   - **白名单 IPC 通道（严禁包含 `cdp`/`debugger`/`close`/`remove`）**：
+     - Invoke：`getCompanionState`（`window:companion-state`）→ `CompanionWindowState`；`setCompanionMode`（`window:companion-mode`，输入 `{ mode: CompanionMode }`）→ `CompanionWindowState`；`setCompanionHotkey`（`window:companion-hotkey`，输入 `{ hotkey: CompanionHotkey }`）→ `CompanionWindowState`；
+     - 单向推送：`IPC_EVENTS.companionEvent = 'window:companion-event'`（payload 为 `{ kind: 'summon', mode: 'command' | 'expanded' }` 或 `{ kind: 'state', state: CompanionWindowState }`），`preload.ts` 仅暴露 `onCompanionEvent(listener) => unsubscribe` 且不泄露 `IpcRendererEvent`；
+   - **防打扰焦点纪律**：后台 Run 完成或进入 `request_user_input` / `submit_plan` 时，宿主绝不主动调用 `window.focus()` 抢占用户当前应用的键盘焦点；仅用户按下全局热键、点击托盘图标或点击悬浮胶囊时激活聚焦；点击 Chrome 窗口处理网页或复制内容（`window` `blur`）时，保持 `expanded` / `wide` 轻卡不自动收起。
+
+#### Commands
+- 扩展语法检查：`node --check extensions/chromium/*.js`
+- 类型检查与 Pi SDK 契约：`npm run check`
+- 构建产物：`npm run build`
+- 前端组件单测：`npm run test:ui`
+- 全量回归测试：`npm test`
+- 六档 Electron 运行态验证：`npm run test:ui:runtime:full`
+- 补丁格式检查：`git diff --check`
+
+#### Project Structure
+- **新增**：
+  - `src/electron/companion-window.ts`（单轻窗三态几何状态机、位置/热键持久化、`globalShortcut` 与 `Tray` 协调）
+  - `src/renderer/features/companion/CompanionShell.tsx`、`CompanionPill.tsx`、`TabPicker.tsx`
+  - `src/renderer/styles/companion.css`
+  - `test/companion-window.test.ts`、`test/ui/companion-shell.test.tsx`
+- **修改**：
+  - `extensions/chromium/background.js`、`src/browser-bridge-contract.ts`、`src/browser-bridge.ts`
+  - `src/agent-contract.ts`、`src/domain.ts`、`src/browser-driver.ts`、`src/browser-peer.ts`、`src/cdp-relay.ts`、`src/workbench.ts`、`src/pi-session.ts`、`src/pi-browser.ts`、`src/agent-skill-catalog.ts`
+  - `src/electron/{contract.ts,ipc-channels.ts,preload.ts,ipc-actions.ts,main.ts}`
+  - `src/renderer/app/App.tsx`、`src/renderer/stores/shell.ts`、`src/renderer/features/live/{CommandDock.tsx,ResultCard.tsx,TaskHistory.tsx}`、`src/renderer/features/settings/SettingsDialog.tsx`、`src/renderer/pages/UsagePage.tsx`、`src/renderer/styles/base.css`
+  - 对应测试：`test/{browser-bridge,cdp-relay,browser-driver,browser-peer,workspace,electron-ipc-channels,electron-ipc,electron-real-pause,electron-real-screenshot,react-workspace-ui}.test.*`、`test/fixtures/react-workspace-ui.mjs`、`test/ui/{mock-api,app-shell,command-dock,result-card,interactions,task-lifecycle,settings-regressions,shell-persistence}.test.*`
+- **删除**：
+  - `src/live-view.ts`、`test/live-view.test.ts`
+  - `src/renderer/pages/VisualWorkspacePage.tsx`、`src/renderer/features/live/{LiveViewport.tsx,BrowserTreeRail.tsx,trajectory.ts}`、`src/renderer/styles/visual-workspace.css`、`test/ui/{live-viewport,browser-tree-rail}.test.tsx`
+
+#### Code Style
+沿用仓库 `.ts` 显式导入、禁用 `any`、`z.object(...).strict()` 边界校验与 `UserError` 约定：
+```ts
+import { z } from 'zod';
+
+export const companionModeSchema = z.enum(['pill', 'command', 'expanded', 'wide']);
+export type CompanionMode = z.infer<typeof companionModeSchema>;
+
+export const setCompanionModeInputSchema = z.object({
+  mode: companionModeSchema,
+}).strict();
+
+export const openedTabSchema = z.object({
+  tabId: z.number().int().positive(),
+  title: z.string().max(500),
+  url: z.string().max(4096),
+}).strict();
+```
+
+#### Testing Strategy
+- **桥接、驱动与工作台（`node:test` + 真实回环 + 隔离 Chromium 扩展）**：覆盖 `openerTabId` 透传、`click` 触发 `target="_blank"` 自动检测并返回 `openedTab`、关键节点（交付前 / `request_user_input` 前）自动补采高清 PNG 截图且不额外建连、`screencast` 拆除后退出/断开仍 100% 保留标签。
+- **单轻窗宿主状态机（`test/companion-window.test.ts`）**：覆盖主屏底部居中初始坐标、四档尺寸向上展开并钳制于多屏 `workArea`、`data/window-state.json` 损坏自动回退默认位置、热键白名单拒绝非法快捷键与系统冲突降级。
+- **IPC 与安全审计（`test/electron-ipc-channels.test.ts`、`test/electron-ipc.test.ts`）**：确认旧 `subscribeLiveView`/`unsubscribeLiveView`/`toggleMaximize`/`liveView` 已删除、新通道无禁用词（`cdp`/`debugger`/`close`/`remove`）且 `onCompanionEvent` 不泄露原始 Electron 事件或宿主路径。
+- **前端组件与交互（Vitest）**：覆盖 `pill` 态运行进度/完成绿点/待办琥珀提醒、`command` 态自动感知 Chrome 当前活跃页及 `@引用网页` 搜索或 `×` 转纯对话、`expanded`/`wide` 态任务列表切换/任务内关联 Chrome 标签条点击跳至真实 Chrome/`STALE_REF` 折叠降噪/高清 PNG 缩略卡放大/宽读切换/`Esc` 收回与失焦不闪退；同步保留现有供应商列表无遮挡与确认弹窗收紧回归。
+- **真实 Electron 与人工 3 闭环验收**：更新 `test/electron-real-pause.test.js`、`test/electron-real-screenshot.test.js` 与 `test/fixtures/react-workspace-ui.mjs` 适配三态轻窗尺寸与零 CSP 报错，最后以真实日用 Chrome + 真实外部模型手工跑通前述 3 条黄金闭环。
+
+#### Boundaries
+- **Always**：全部扩展 WS、Renderer IPC 与 `data/window-state.json` 输入均在主进程边界用 Zod `.strict()` 校验；每个实现任务控制在 `≤ 3–5` 个源码文件（同步测试/IPC 胶水预先说明）；每步替换即删旧并经真实测试验证后再推进；保留工作区已有未提交的供应商滚动与确认弹窗有效修复。
+- **Ask first**：新增 `package.json` 运行时依赖；变更 SQLite `user_version = 8`；放宽 [csp.mjs](../src/electron/csp.mjs)；新增 8 份核心文档以外的 `.md` 文件；扩展申请额外权限或向模型开放本地文件/Shell 工具。
+- **Never**：向 Renderer 暴露原始 CDP、密钥或任意宿主文件路径；在断连、暂停、停止、归档、删除或退出时关闭用户浏览器或任何标签页；后台完成或待办时强抢其他应用键盘焦点；修改或删除 `data/pi/settings.json`、`data/pi/auth.json`、`usage_records`；未经用户明确指示执行 `git commit` 或 `git push`。
+
+#### Success Criteria
+1. 应用启动默认以底部居中极轻悬浮胶囊（`260×48`）驻留，支持 `Option+Space`（Windows `Alt+Space`）与菜单栏托盘随时唤出、四档尺寸（`pill`/`command`/`expanded`/`wide`）向上平滑变形及 `Esc` 收回；切换至 Chrome 窗口操作期间 `expanded`/`wide` 卡片不自动闪退，后台完成或待办仅胶囊变色提醒而不抢夺焦点。
+2. 唤出命令条默认带入 Chrome 当前活跃页，支持 `@` 搜索切换任意已连接标签页或点 `×` 转为纯文本对话；不绑网页可纯聊，绑网页或指令触发后可顺畅执行浏览与总结。
+3. 在真实 Chrome 跑通「已有百度页搜索并点开 `target="_blank"` 新标签 → 自动跟随切焦点 → 总结新页 + 保留原页/新页关联标签条 + 展示高清 PNG 静态截图卡」，主界面零 `[STALE_REF]` 红框噪声。
+4. 遇到验证码/滑块拦截时胶囊琥珀色温和提醒，展开卡可查看截图并一键跳至 Chrome 原页处理，确认完成后继续交付。
+5. `src/live-view.ts`、`VisualWorkspacePage.tsx`、`LiveViewport.tsx`、`BrowserTreeRail.tsx`、`trajectory.ts` 及所有 `screencast` 代码均已彻底删除且零残留引用；停止、取消、归档、删除或退出时 100% 保留用户 Chrome 进程与标签页。
+6. `node --check extensions/chromium/*.js && npm run check && npm run build && npm test && npm run test:ui:runtime && git diff --check` 全部退出 `0`。
+
+#### 已确认决议（2026-11-27，Q1–Q13）
+1. **Q1 定位**：走路线 B（桌面个人 AI 助手 + 日常 Chrome 扩展无缝协作），不自建内置浏览器。
+2. **Q2 组织**：以任务（Task）为一级主体，标签页收编为该任务实际关联/衍生出的网页。
+3. **Q3 新开标签**：基于 `openerTabId` 自动跟随新衍生标签为焦点，并在任务内保留关联标签条供回切或直达 Chrome。
+4. **Q4 自愈降噪**：跨轮/切页前先刷新页面引用源头防 `STALE_REF`；内部自愈重试静默收进折叠记录。
+5. **Q5 形态**：彻底取消全屏大画布，采用 HeyClicky / Spotlight 式极轻悬浮伴侣。
+6. **Q6 入口**：本期聚焦全局快捷键 + 文字指令 + Chrome 当前活跃页自动感知（暂不引入麦克风与全屏录屏权限）。
+7. **Q7 防打扰**：模块 1 先打通当前页感知与 `@引用网页`；模块 2 补齐独立「CodeLead 任务窗口」与后台多任务并发。
+8. **Q8 删旧与图证**：彻底删除 `screencast` 推流与紫色假光标，改为精简步骤流 + 关键节点（交付前 / 人工介入 / `observe`）高清 PNG 静态截图卡。
+9. **Q9 能力边界**：支持纯对话 + 按需调用浏览器双态；保持 13 个受控安全工具与 SQLite v8 不变。
+10. **Q10 节奏**：分两阶段推进——先完成 `companion-browser-flow` 轻壳单任务闭环，验收后推进 `parallel-companion`。
+11. **Q11 停靠与失焦**：默认底部居中可拖并记忆位置、`Option+Space`（Win `Alt+Space`）+ 菜单栏托盘常驻；切去 Chrome 时不闪退展开卡。
+12. **Q12 单窗变形**：单一实色圆角轻窗在 `pill（260×48）` ↔ `command（520×160）` ↔ `expanded（460×640）` ↔ `wide（760×680）` 间切换。
+13. **Q13 后台提醒**：完成绿标、待办琥珀标在胶囊温和提示，绝不强抢其他应用键盘焦点。

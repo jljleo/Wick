@@ -27,7 +27,7 @@ import {
   isTaskActive,
   taskMessageSubmission,
 } from '../tasks/task-message-gate.ts';
-import { safeFaviconDataUrl, tabMonogram } from './BrowserTreeRail.tsx';
+import { safeFaviconDataUrl, tabMonogram } from '../companion/TabPicker.tsx';
 
 const thinkingLabels: Record<string, string> = {
   off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高',
@@ -89,6 +89,7 @@ export function CommandDock({
   agentState,
   agentLoading = false,
   browserTree,
+  hideTargetChip = false,
 }: {
   workspace?: WorkspaceSnapshot;
   task: TaskSummary | null;
@@ -98,6 +99,7 @@ export function CommandDock({
   agentState?: AgentState;
   agentLoading?: boolean;
   browserTree?: BrowserTreeSnapshot;
+  hideTargetChip?: boolean;
 }) {
   const composeNewTask = useShell(state => state.composeNewTask);
   const composeFocusSeq = useShell(state => state.composeFocusSeq);
@@ -952,12 +954,12 @@ export function CommandDock({
   const showModeHint = dockAction.mode === 'steer' || dockAction.mode === 'intervene';
   const createSubmitLabel = creating ? '创建中…' : '创建并发送';
 
-  const targetChip = selectedTarget && targetMonogram ? (
+  const targetChip = !hideTargetChip && selectedTarget && targetMonogram ? (
     <span className="command-dock__chip" title={selectedTarget.url || selectedTarget.title || ''}>
       {safeTargetFavicon ? (
         <img className="command-dock__chip-favicon" src={safeTargetFavicon} alt="" aria-hidden="true" />
       ) : (
-        <span className={`command-dock__chip-monogram browser-rail__favicon-badge--${targetMonogram.tone}`} aria-hidden="true">
+        <span className={`command-dock__chip-monogram tab-picker__monogram--${targetMonogram.tone}`} aria-hidden="true">
           {targetMonogram.label}
         </span>
       )}
@@ -1061,6 +1063,7 @@ export function CommandDock({
                     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                     if (event.key === 'Escape' && task && !creating && !modelOpen && !thinkingOpen) {
                       event.preventDefault();
+                      event.stopPropagation();
                       setComposeNewTask(false);
                       return;
                     }

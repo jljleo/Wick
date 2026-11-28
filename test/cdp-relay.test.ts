@@ -108,39 +108,10 @@ test('中转只路由已登记的子会话并拒绝关闭标签或浏览器', as
     await send({ id: 2, method: 'Runtime.evaluate', params: {}, sessionId: 'child' }, 2);
     assert.ok(messages.some(message => message.method === 'Runtime.consoleAPICalled' && message.sessionId === 'child'));
     assert.deepEqual(commands, [{ method: 'Runtime.evaluate', sessionId: 'child' }]);
-    assert.ok((await send({ id: 6, method: 'Target.attachToTarget', params: { targetId: 'other', flatten: true } }, 6)).error);
-    const attachedBrowser = await send({ id: 11, method: 'Target.attachToBrowserTarget' }, 11);
-    const browserSession = (attachedBrowser.result as { sessionId: string }).sessionId;
-    assert.notEqual(browserSession, rootSession, '浏览器级 CDP 会话不得覆盖页面会话回调');
-    const attachedCustom = await send({ id: 7, method: 'Target.attachToTarget', params: { targetId: 'tab', flatten: true }, sessionId: browserSession }, 7);
-    const customSession = (attachedCustom.result as { sessionId: string }).sessionId;
-    assert.match(customSession, /^screencast-/);
-    assert.ok((await send({ id: 8, method: 'Page.startScreencast', params: { format: 'jpeg' }, sessionId: customSession }, 8)).result);
-    emit?.({ browserId: 'fixture', tabId: 1, sessionId: rootSession, method: 'Page.screencastFrame', params: { data: 'frame' } });
-    await send({ id: 12, method: 'Page.getLayoutMetrics', sessionId: customSession }, 12);
-    assert.ok(messages.some(message => message.method === 'Page.screencastFrame' && message.sessionId === customSession));
-    emit?.({ browserId: 'fixture', tabId: 1, sessionId: rootSession, method: 'Page.lifecycleEvent', params: { name: 'load' } });
-    await send({ id: 13, method: 'Page.getLayoutMetrics', sessionId: customSession }, 13);
-    assert.ok(messages.some(message => message.method === 'Page.lifecycleEvent' && message.sessionId === rootSession));
-    assert.ok((await send({ id: 9, method: 'Target.detachFromTarget', params: { sessionId: customSession } }, 9)).result);
-    emit?.({ browserId: 'fixture', tabId: 1, sessionId: rootSession, method: 'Page.screencastFrame', params: { data: 'late' } });
-    const stopped = await send({ id: 10, method: 'Page.stopScreencast', sessionId: customSession }, 10);
-    assert.ok(stopped.error, JSON.stringify(stopped));
-    assert.ok(!messages.some(message => message.method === 'Page.screencastFrame' && (message.params as { data: string }).data === 'late'));
-    assert.deepEqual(commands.slice(1), [
-      { method: 'Page.startScreencast' },
-      { method: 'Page.getLayoutMetrics' },
-      { method: 'Page.getLayoutMetrics' },
-    ]);
     assert.ok((await send({ id: 3, method: 'Runtime.evaluate', sessionId: 'unknown' }, 3)).error);
     assert.ok((await send({ id: 4, method: 'Page.close', sessionId: rootSession }, 4)).error);
     assert.ok((await send({ id: 5, method: 'Browser.close' }, 5)).error);
-    assert.deepEqual(commands, [
-      { method: 'Runtime.evaluate', sessionId: 'child' },
-      { method: 'Page.startScreencast' },
-      { method: 'Page.getLayoutMetrics' },
-      { method: 'Page.getLayoutMetrics' },
-    ]);
+    assert.deepEqual(commands, [{ method: 'Runtime.evaluate', sessionId: 'child' }]);
   } finally {
     socket.close();
     await relay.close();
@@ -283,20 +254,23 @@ test('外部 onTabDetached 时中转立即断开连接、拒绝后续连入且 c
   }
 });
 
-test('慢速帧确认不阻塞普通动作，也不会重排后续会话释放与启动命令', async () => {
-  let releaseAck!: () => void;
-  let enteredAck!: () => void;
-  const blockedAck = new Promise<void>(resolve => { releaseAck = resolve; });
-  const waitingAck = new Promise<void>(resolve => { enteredAck = resolve; });
+test('命令响应用于交付前外部断开时不得挂起调用方', { timeout: 10000 }, async () => {
+  let emitDetach: ((event: BrowserTabDetachedEvent) => void) | undefined;
+  let enteredEval!: () => void;
+  const evalEntered = new Promise<void>(resolve => { enteredEval = resolve; });
   const relay = new CdpRelay({
     async attachDebugger() {},
     async detachDebugger() {},
     async sendCdpCommand(_browserId, _tabId, method) {
       if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'tab', type: 'page', title: '', url: '' } };
-      if (method === 'Page.screencastFrameAck') { enteredAck(); await blockedAck; }
+      if (method === 'Runtime.evaluate') {
+        enteredEval();
+        return await new Promise(() => {});
+      }
       return {};
     },
     onCdpEvent() { return () => {}; },
+    onTabDetached(listener) { emitDetach = listener; return () => { emitDetach = undefined; }; },
   }, 'fixture', 1);
   const endpoint = await relay.start();
   const socket = new WebSocket(endpoint);
@@ -307,86 +281,25 @@ test('慢速帧确认不阻塞普通动作，也不会重排后续会话释放�
     });
     const messages: Record<string, unknown>[] = [];
     socket.addEventListener('message', event => messages.push(JSON.parse(String(event.data))));
-    const response = async (id: number) => {
-      for (let attempt = 0; attempt < 200 && !messages.some(message => message.id === id); attempt++) {
-        await new Promise(resolve => setTimeout(resolve, 5));
-      }
-      return messages.find(message => message.id === id);
-    };
-    socket.send(JSON.stringify({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } }));
-    assert.ok(await response(1));
-    socket.send(JSON.stringify({ id: 2, method: 'Target.attachToBrowserTarget' }));
-    const browserSession = ((await response(2))?.result as { sessionId: string }).sessionId;
-    socket.send(JSON.stringify({ id: 3, method: 'Target.attachToTarget',
-      params: { targetId: 'tab', flatten: true }, sessionId: browserSession }));
-    const streamSession = ((await response(3))?.result as { sessionId: string }).sessionId;
-    socket.send(JSON.stringify({ id: 4, method: 'Page.startScreencast', sessionId: streamSession }));
-    socket.send(JSON.stringify({ id: 5, method: 'Page.screencastFrameAck', sessionId: streamSession }));
-    await waitingAck;
-    socket.send(JSON.stringify({ id: 10, method: 'Input.dispatchMouseEvent',
-      params: { type: 'mouseMoved', x: 10, y: 20 }, sessionId: streamSession }));
-    assert.ok((await response(10))?.result, '帧确认未返回时普通浏览器动作仍应转发');
-    socket.send(JSON.stringify({ id: 6, method: 'Page.stopScreencast', sessionId: streamSession }));
-    socket.send(JSON.stringify({ id: 7, method: 'Target.detachFromTarget',
-      params: { sessionId: streamSession }, sessionId: browserSession }));
-    socket.send(JSON.stringify({ id: 8, method: 'Target.attachToTarget',
-      params: { targetId: 'tab', flatten: true }, sessionId: browserSession }));
-    assert.equal(await response(6), undefined, '帧确认完成前不得提前处理停止命令');
-    assert.equal(await response(7), undefined, '帧确认完成前不得提前释放会话');
-    assert.equal(await response(8), undefined, '帧确认完成前不得提前创建替代会话');
-    releaseAck();
-    assert.ok((await response(4))?.result, '首次启动应成功');
-    const attached = await response(8);
-    assert.ok(attached?.result, `释放与重连不得被帧确认阻塞或重排: ${JSON.stringify(attached)}`);
-    const nextSession = (attached.result as { sessionId: string }).sessionId;
-    socket.send(JSON.stringify({ id: 9, method: 'Page.startScreencast', sessionId: nextSession }));
-    assert.ok((await response(9))?.result, '新会话应仍可启动 screencast');
-  } finally {
-    releaseAck();
-    socket.close();
-    await relay.close();
-  }
-});
-
-test('会话创建响应交付前断开时不得挂起 newCDPSession', { timeout: 10000 }, async () => {
-  const browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage();
-  await page.setContent('<title>Detach race</title>');
-  let cdp: CDPSession | undefined;
-  let emitDetach: ((event: BrowserTabDetachedEvent) => void) | undefined;
-  const relay = new CdpRelay({
-    async attachDebugger() { cdp = await page.context().newCDPSession(page); },
-    async detachDebugger() { await cdp?.detach().catch(() => {}); },
-    async sendCdpCommand(_browserId, _tabId, method, params) {
-      return cdp!.send(method as 'Runtime.evaluate', params as never);
-    },
-    onCdpEvent() { return () => {}; },
-    onTabDetached(listener) { emitDetach = listener; return () => { emitDetach = undefined; }; },
-  }, 'fixture', 1);
-  let connected: Awaited<ReturnType<typeof chromium.connectOverCDP>> | undefined;
-  try {
-    connected = await chromium.connectOverCDP(await relay.start(), { timeout: 3000 });
-    const relayedPage = connected.contexts()[0]!.pages()[0]!;
-    const send = relay['send'].bind(relay);
-    relay['send'] = (connection, message) => {
-      const result = (message as { result?: { sessionId?: string } }).result;
-      if (result?.sessionId?.startsWith('screencast-')) {
-        emitDetach?.({ browserId: 'fixture', tabId: 1, reason: 'canceled_by_user' });
-        return;
-      }
-      send(connection, message);
-    };
-    const creating = relayedPage.context().newCDPSession(relayedPage);
+    socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: '1+1' } }));
+    await evalEntered;
+    emitDetach?.({ browserId: 'fixture', tabId: 1, reason: 'canceled_by_user' });
     const outcome = await Promise.race([
-      creating.then(() => 'resolved', () => 'rejected'),
+      (async () => {
+        for (let attempt = 0; attempt < 200; attempt++) {
+          const reply = messages.find(message => message.id === 1);
+          if (reply) return reply;
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        return undefined;
+      })(),
       new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1000)),
     ]);
-    assert.notEqual(outcome, 'pending', '断连必须结束未交付的 newCDPSession，不得留下永久 pending');
-    assert.equal(outcome, 'rejected');
+    assert.notEqual(outcome, 'pending', '断连必须结束在途命令，不得留下永久 pending');
+    assert.ok(outcome && typeof outcome === 'object' && 'error' in outcome && outcome.error);
   } finally {
+    socket.close();
     await relay.close();
-    await connected?.close();
-    await browser.close();
   }
 });
 

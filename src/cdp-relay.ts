@@ -23,9 +23,7 @@ const targetInfoSchema = z.object({
 export class CdpRelay {
   private readonly path = `/${randomBytes(24).toString('hex')}`;
   private readonly sessionId = `relay-${randomBytes(16).toString('hex')}`;
-  private readonly browserSessionId = `browser-${randomBytes(16).toString('hex')}`;
   private readonly children = new Set<string>();
-  private screencastSession: string | undefined;
   private readonly server: LoopbackWsServer;
   private connection: LoopbackWsConnection | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -33,7 +31,6 @@ export class CdpRelay {
   private attached = false;
   private starting: Promise<string> | null = null;
   private closing: Promise<void> | null = null;
-  private streamHandling: Promise<void> | undefined;
   private commandHandling: Promise<void> | undefined;
   private readonly pending = new Map<number, PendingCommand>();
   private targetInfo: z.infer<typeof targetInfoSchema>['targetInfo'] | null = null;
@@ -64,17 +61,12 @@ export class CdpRelay {
           const params = event.params as { sessionId?: unknown } | undefined;
           if (event.method === 'Target.attachedToTarget' && typeof params?.sessionId === 'string') this.children.add(params.sessionId);
           if (event.method === 'Target.detachedFromTarget' && typeof params?.sessionId === 'string') this.children.delete(params.sessionId);
-          const isScreencastEvent = event.method === 'Page.screencastFrame' || event.method === 'Page.screencastVisibilityChanged';
-          const activeScreencast = this.screencastSession && this.children.has(this.screencastSession) ? this.screencastSession : undefined;
-          if (isScreencastEvent && !activeScreencast) return;
-          const sessionId = isScreencastEvent ? activeScreencast! : event.sessionId ?? this.sessionId;
-          this.send(this.connection, { method: event.method, params: event.params ?? {}, sessionId });
+          this.send(this.connection, { method: event.method, params: event.params ?? {}, sessionId: event.sessionId ?? this.sessionId });
         });
         this.unsubscribeDetach = this.bridge.onTabDetached?.(event => {
           if (event.browserId !== this.browserId || event.tabId !== this.tabId) return;
           this.attached = false;
           this.children.clear();
-          this.screencastSession = undefined;
           const connection = this.connection;
           if (connection) this.closeConnection(connection, 1001, 'Debugger detached');
         }) ?? null;
@@ -147,10 +139,7 @@ export class CdpRelay {
       }
       const command: PendingCommand = { ...parsed.data, connection };
       this.pending.set(command.id, command);
-      if (this.isStreamLifecycle(command.method)) {
-        this.streamHandling = (this.streamHandling ?? Promise.resolve())
-          .then(() => this.handleMessage(command), () => this.handleMessage(command));
-      } else if ((command.method === 'Runtime.callFunctionOn' || command.method === 'Runtime.evaluate')
+      if ((command.method === 'Runtime.callFunctionOn' || command.method === 'Runtime.evaluate')
         && command.params?.awaitPromise === true) {
         void (this.commandHandling ?? Promise.resolve())
           .then(() => this.handleMessage(command), () => this.handleMessage(command));
@@ -169,7 +158,6 @@ export class CdpRelay {
     if (this.connection === connection) {
       this.connection = null;
       this.children.clear();
-      this.screencastSession = undefined;
     }
     for (const [id, command] of this.pending) {
       if (command.connection !== connection) continue;
@@ -178,12 +166,6 @@ export class CdpRelay {
       this.pending.delete(id);
     }
     connection.close(code, reason);
-  }
-
-  private isStreamLifecycle(method: string): boolean {
-    return method === 'Target.attachToTarget' || method === 'Target.detachFromTarget'
-      || method === 'Page.startScreencast' || method === 'Page.stopScreencast'
-      || method === 'Page.screencastFrameAck';
   }
 
   private async handleMessage(command: PendingCommand): Promise<void> {
@@ -207,28 +189,10 @@ export class CdpRelay {
         }
       } else if (!sessionId && method === 'Target.getTargetInfo') {
         result = {};
-      } else if (!sessionId && method === 'Target.attachToBrowserTarget') {
-        result = { sessionId: this.browserSessionId };
-      } else if (method === 'Target.attachToTarget') {
-        if (params?.targetId !== this.targetInfo?.targetId || params?.flatten !== true) {
-          throw new Error('Only the connected tab can be attached');
-        }
-        const childSessionId = `screencast-${randomBytes(16).toString('hex')}`;
-        this.children.add(childSessionId);
-        this.screencastSession = childSessionId;
-        result = { sessionId: childSessionId };
-      } else if (method === 'Target.detachFromTarget') {
-        const childSessionId = params?.sessionId;
-        if (typeof childSessionId !== 'string') throw new Error('Missing CDP session');
-        if (!this.children.has(childSessionId)) throw new Error('Unknown CDP session');
-        this.children.delete(childSessionId);
-        if (this.screencastSession === childSessionId) this.screencastSession = undefined;
-        result = {};
       } else {
         const childSessionId = sessionId && sessionId !== this.sessionId ? sessionId : undefined;
         if (childSessionId && !this.children.has(childSessionId)) throw new Error('Unknown CDP session');
-        result = await this.bridge.sendCdpCommand(this.browserId, this.tabId, method, params,
-          childSessionId?.startsWith('screencast-') ? undefined : childSessionId);
+        result = await this.bridge.sendCdpCommand(this.browserId, this.tabId, method, params, childSessionId);
       }
       if (this.pending.has(id)) {
         this.send(connection, { id, ...(sessionId ? { sessionId } : {}), result: result ?? {} });

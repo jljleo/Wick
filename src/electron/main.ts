@@ -1,5 +1,18 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell, utilityProcess } from 'electron';
-import type { IpcMainInvokeEvent, WebContents } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  protocol,
+  screen,
+  shell,
+  Tray,
+  utilityProcess,
+} from 'electron';
+import type { IpcMainInvokeEvent } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, isAbsolute, resolve, sep } from 'node:path';
@@ -11,13 +24,13 @@ import { PiHost } from '../pi-host.ts';
 import type { BridgeResult } from './contract.ts';
 import { createStructuredLogger } from '../logging.ts';
 import type { StructuredLogger } from '../logging.ts';
-import { registerIpcActions, type IpcCallContext } from './ipc-actions.ts';
+import { registerIpcActions } from './ipc-actions.ts';
 import { IPC_CHANNELS, IPC_EVENTS, type IpcMethod } from './ipc-channels.ts';
 import { contentSecurityPolicy } from './csp.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../browser-bridge-contract.ts';
 import { BrowserBridgeServer } from '../browser-bridge.ts';
 import { BrowserPeerSession } from '../browser-peer.ts';
-import { LiveViewHub, type LiveViewSink } from '../live-view.ts';
+import { COMPANION_WINDOW_SIZES, CompanionWindowController, type CompanionWindowPort } from './companion-window.ts';
 
 const scheme = 'goallead';
 protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, secure: true } }]);
@@ -25,7 +38,9 @@ protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, se
 const handlers = new Set<string>();
 let window: BrowserWindow | null = null;
 let lead: Workbench | null = null;
-let liveView: LiveViewHub | null = null;
+let companion: CompanionWindowController | null = null;
+let tray: Tray | null = null;
+let displayChangeListener: (() => void) | null = null;
 let store: Store | null = null;
 let agentRuntime: PiHost | null = null;
 let browserBridge: BrowserBridgeServer | null = null;
@@ -58,19 +73,6 @@ function parseBridgePort(raw: string | undefined): number {
   return parsed;
 }
 
-function webContentsSink(sender: WebContents): LiveViewSink {
-  return {
-    id: sender.id,
-    isDestroyed: () => sender.isDestroyed(),
-    send: payload => {
-      if (!sender.isDestroyed()) sender.send(IPC_EVENTS.liveView, payload);
-    },
-    onceDestroyed: listener => {
-      sender.once('destroyed', listener);
-    },
-  };
-}
-
 function formatZodError(error: z.ZodError): string {
   const customIssue = error.issues.find(issue => {
     if (issue.code !== 'custom') return false;
@@ -83,7 +85,7 @@ function formatZodError(error: z.ZodError): string {
 function register<T>(
   method: IpcMethod,
   schema: z.ZodType<T>,
-  operation: (input: T, context: IpcCallContext) => unknown | Promise<unknown>,
+  operation: (input: T) => unknown | Promise<unknown>,
 ) {
   const channel = IPC_CHANNELS[method];
   ipcMain.handle(channel, async (event, raw): Promise<BridgeResult<unknown>> => {
@@ -94,7 +96,7 @@ function register<T>(
     try {
       trusted(event);
       if (!ready) throw new UserError(closed ? 'CodeLead 正在退出。' : 'CodeLead 正在恢复，请稍候。', 503);
-      const value = await operation(schema.parse(raw), { sink: () => webContentsSink(event.sender) });
+      const value = await operation(schema.parse(raw));
       log?.('ipc.end', { channel, requestId, durationMs: Date.now() - startedAt, ok: true });
       return { ok: true, value };
     } catch (error) {
@@ -115,10 +117,10 @@ function register<T>(
 }
 
 async function registerHandlers() {
-  if (!lead || !liveView || !agentRuntime || !store || !browserBridge) throw new Error('应用服务尚未创建。');
+  if (!lead || !companion || !agentRuntime || !store || !browserBridge) throw new Error('应用服务尚未创建。');
   registerIpcActions(register, {
     lead,
-    liveView,
+    companion,
     store,
     agentRuntime,
     browserBridge,
@@ -129,15 +131,6 @@ async function registerHandlers() {
   });
   register('revealBrowserExtension', z.undefined().optional(), () => {
     shell.showItemInFolder(browserBridge!.getBridgeInfo().extensionPath);
-  });
-  register('toggleMaximize', z.undefined().optional(), () => {
-    if (!window) throw new UserError('窗口尚未就绪。', 503);
-    if (window.isMaximized()) {
-      window.unmaximize();
-      return false;
-    }
-    window.maximize();
-    return true;
   });
 }
 
@@ -164,13 +157,84 @@ async function loadAppResource(request: Request): Promise<Response> {
   } });
 }
 
+function createTrayIcon() {
+  const size = 18;
+  const buffer = Buffer.alloc(size * size * 4);
+  const paintPixel = (px: number, py: number, alpha = 0xff) => {
+    if (px < 0 || py < 0 || px >= size || py >= size) return;
+    const offset = (py * size + px) * 4;
+    if (process.platform === 'darwin') {
+      buffer[offset] = 0x00;
+      buffer[offset + 1] = 0x00;
+      buffer[offset + 2] = 0x00;
+    } else {
+      buffer[offset] = 0x1b;
+      buffer[offset + 1] = 0x18;
+      buffer[offset + 2] = 0x18;
+    }
+    buffer[offset + 3] = alpha;
+  };
+  // Draw a crisp outer diamond ring plus center spark dot for the companion tray icon.
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      const dist = Math.abs(px - 8.5) + Math.abs(py - 8.5);
+      if (dist >= 5.5 && dist <= 7.5) paintPixel(px, py);
+      else if (dist <= 2.2) paintPixel(px, py);
+    }
+  }
+  const icon = nativeImage.createFromBitmap(buffer, { width: size, height: size });
+  if (process.platform === 'darwin') icon.setTemplateImage?.(true);
+  return icon;
+}
+
+async function summonCompanion(mode: 'command' | 'expanded' = 'command') {
+  if (closed) return;
+  if (!window) await openWindow();
+  companion?.summon(mode);
+}
+
+function setupTray() {
+  try {
+    const nextTray = new Tray(createTrayIcon());
+    nextTray.setToolTip?.('CodeLead 悬浮助手');
+    const menu = Menu.buildFromTemplate([
+      { label: '唤出命令条', click: () => { void summonCompanion('command'); } },
+      { label: '展开工作区', click: () => { void summonCompanion('expanded'); } },
+      { label: '收起为胶囊', click: () => { companion?.setMode('pill'); } },
+      { type: 'separator' },
+      { label: '退出 CodeLead', click: () => { app.quit(); } },
+    ]);
+    nextTray.setContextMenu(menu);
+    if (process.platform !== 'darwin') {
+      nextTray.on?.('click', () => { void summonCompanion('command'); });
+    }
+    tray = nextTray;
+  } catch (error) {
+    logger?.warn('tray.init.failed', {
+      errorName: error instanceof Error ? error.name : typeof error,
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 async function openWindow() {
   cspNonce = devRendererUrl ? process.env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : randomUUID();
+  const initial = companion?.getInitialBounds() ?? { x: 0, y: 0, ...COMPANION_WINDOW_SIZES.pill };
   const appWindow = new BrowserWindow({
-    width: 1500, height: 960, minWidth: 390, minHeight: 610,
+    x: initial.x,
+    y: initial.y,
+    width: initial.width,
+    height: initial.height,
+    minWidth: COMPANION_WINDOW_SIZES.pill.width,
+    minHeight: COMPANION_WINDOW_SIZES.pill.height,
     title: 'CodeLead',
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    trafficLightPosition: process.platform === 'darwin' ? { x: 18, y: 17 } : undefined,
+    frame: false,
+    transparent: false,
+    backgroundColor: '#f5f5f7',
+    alwaysOnTop: true,
+    maximizable: false,
+    fullscreenable: false,
+    hasShadow: true,
     webPreferences: {
       preload: join(app.getAppPath(), 'dist', 'electron', 'preload.cjs'),
       additionalArguments: [`--goallead-csp-nonce=${cspNonce}`],
@@ -178,7 +242,25 @@ async function openWindow() {
     },
   });
   window = appWindow;
-  appWindow.maximize();
+  appWindow.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+  const port: CompanionWindowPort = {
+    getBounds: () => appWindow.getBounds(),
+    setBounds: bounds => appWindow.setBounds(bounds),
+    show: () => appWindow.show(),
+    focus: () => appWindow.focus(),
+    isMinimized: () => appWindow.isMinimized(),
+    restore: () => appWindow.restore(),
+    isDestroyed: () => appWindow.isDestroyed(),
+    sendCompanionEvent: payload => {
+      if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) {
+        appWindow.webContents.send(IPC_EVENTS.companionEvent, payload);
+      }
+    },
+  };
+  companion?.attachWindow(port);
+  appWindow.on('moved', () => {
+    if (!appWindow.isDestroyed()) companion?.handleWindowMoved(appWindow.getBounds());
+  });
   if (devRendererUrl) {
     const origin = devRendererUrl.origin;
     appWindow.webContents.session.webRequest.onHeadersReceived(
@@ -193,15 +275,14 @@ async function openWindow() {
       },
     );
   }
-  const positionTrafficLights = () => {
-    if (process.platform === 'darwin') appWindow.setWindowButtonPosition({ x: appWindow.getBounds().width <= 830 ? 8 : 18, y: 17 });
-  };
-  appWindow.on('resize', positionTrafficLights);
   appWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   appWindow.webContents.on('will-navigate', (event, destination) => {
     if (!isAppUrl(destination)) event.preventDefault();
   });
-  appWindow.on('closed', () => { window = null; });
+  appWindow.on('closed', () => {
+    companion?.detachWindow(port);
+    window = null;
+  });
   await appWindow.loadURL(devRendererUrl?.href ?? `${scheme}://app/index.html`);
   logger?.info('window.opened');
 }
@@ -222,7 +303,7 @@ async function start() {
     app.setPath('userData', isolatedProfile);
   }
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
-  app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus(); } });
+  app.on('second-instance', () => { void summonCompanion('command'); });
   await app.whenReady();
   const logDirectory = join(app.getPath('userData'), 'logs');
   await mkdir(logDirectory, { recursive: true, mode: 0o700 });
@@ -231,6 +312,23 @@ async function start() {
   protocol.handle(scheme, loadAppResource);
   const dataDirectory = join(app.getPath('userData'), 'data');
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+  companion = new CompanionWindowController({
+    directory: dataDirectory,
+    screen: {
+      getPrimaryWorkArea: () => screen.getPrimaryDisplay().workArea,
+      getWorkAreaForBounds: bounds => screen.getDisplayMatching(bounds).workArea,
+    },
+    shortcuts: {
+      register: (accelerator, callback) => globalShortcut.register(accelerator, callback),
+      unregister: accelerator => { globalShortcut.unregister(accelerator); },
+    },
+    onSummonRequested: mode => { void summonCompanion(mode); },
+  });
+  await companion.load();
+  const hotkeyState = companion.registerHotkey();
+  if (hotkeyState.hotkeyConflict) {
+    logger.warn('companion.hotkey.conflict', { hotkey: hotkeyState.hotkey });
+  }
   agentRuntime = new PiHost({ directory: join(dataDirectory, 'pi'), busy: () => lead?.isBusy() ?? false,
     spawn: marker => {
       const child = utilityProcess.fork(join(app.getAppPath(), 'dist', 'electron', 'pi-worker.mjs'), ['--goallead-agent', marker], {
@@ -253,7 +351,6 @@ async function start() {
       return new BrowserPeerSession(browserBridge, directory);
     },
   });
-  liveView = new LiveViewHub(lead);
   await lead.recover();
   logger.info('workspace.recovered');
   const resourceRoot = app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath
@@ -277,9 +374,25 @@ async function start() {
   ready = true;
   await registerHandlers();
   await openWindow();
+  setupTray();
+  displayChangeListener = () => { companion?.reclampToDisplay(); };
+  screen.on?.('display-metrics-changed', displayChangeListener);
+  screen.on?.('display-removed', displayChangeListener);
   // Restore the UI from cache first, then check configured providers in the background.
   void agentRuntime!.refresh({ force: false });
-  app.on('activate', () => { if (!window && !closed) void openWindow(); });
+  app.on('activate', () => {
+    if (closed) return;
+    if (!window) {
+      void openWindow();
+      return;
+    }
+    if (companion?.getState().mode === 'pill') {
+      void summonCompanion('command');
+    } else {
+      window.show();
+      window.focus();
+    }
+  });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('before-quit', event => {
     if (closed) return;
@@ -288,7 +401,14 @@ async function start() {
       logger?.info('app.shutdown.start');
       ready = false;
       await lead?.shutdown();
-      liveView?.close();
+      if (displayChangeListener) {
+        screen.removeListener?.('display-metrics-changed', displayChangeListener);
+        screen.removeListener?.('display-removed', displayChangeListener);
+        displayChangeListener = null;
+      }
+      await companion?.dispose();
+      tray?.destroy();
+      tray = null;
       await agentRuntime?.shutdown();
       await browserBridge?.close();
       for (const channel of handlers) ipcMain.removeHandler(channel);

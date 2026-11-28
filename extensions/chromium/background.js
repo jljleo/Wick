@@ -14,6 +14,7 @@ let reconnectTimer = null;
 let reconnectAttempt = 0;
 let manualDisconnect = false;
 let connectEpoch = 0;
+let focusEpoch = 0;
 const attachedTabs = new Set();
 
 function detectBrowserName() {
@@ -72,12 +73,16 @@ function sanitizeTab(tab) {
   const favIconUrl = typeof tab.favIconUrl === 'string' && tab.favIconUrl.length > 0 && tab.favIconUrl.length <= 4096
     ? tab.favIconUrl
     : undefined;
+  const openerTabId = typeof tab.openerTabId === 'number' && Number.isInteger(tab.openerTabId) && tab.openerTabId > 0
+    ? tab.openerTabId
+    : undefined;
   return {
     tabId: tab.id,
     windowId: typeof tab.windowId === 'number' && Number.isInteger(tab.windowId) && tab.windowId >= 0 ? tab.windowId : 0,
     title: String(tab.title || tab.url || tab.pendingUrl || 'New Tab').slice(0, 500),
     url: String(tab.url || tab.pendingUrl || '').slice(0, 4096),
     ...(favIconUrl ? { favIconUrl } : {}),
+    ...(openerTabId !== undefined ? { openerTabId } : {}),
     active: Boolean(tab.active),
     pinned: Boolean(tab.pinned),
     debuggerAttached: attachedTabs.has(tab.id),
@@ -95,9 +100,12 @@ function sendIfAuthenticated(payload) {
 }
 
 async function syncTabsSnapshot() {
+  const epoch = focusEpoch;
   const rawTabs = await chrome.tabs.query({});
+  const window = await chrome.windows.getLastFocused().catch(() => null);
   const tabs = rawTabs.map(sanitizeTab).filter(Boolean).slice(0, MAX_TABS);
-  sendIfAuthenticated({ type: 'tabs_snapshot', tabs });
+  const focusedWindowId = epoch === focusEpoch && Number.isInteger(window?.id) && window.id >= 0 ? window.id : undefined;
+  sendIfAuthenticated({ type: 'tabs_snapshot', tabs, ...(focusedWindowId !== undefined ? { focusedWindowId } : {}) });
 }
 
 async function detachAllAttached() {
@@ -450,6 +458,12 @@ chrome.tabs.onRemoved.addListener(tabId => {
   if (typeof tabId !== 'number' || !Number.isInteger(tabId) || tabId <= 0) return;
   attachedTabs.delete(tabId);
   sendIfAuthenticated({ type: 'tab_removed', tabId });
+});
+
+chrome.windows.onFocusChanged.addListener(windowId => {
+  if (!Number.isInteger(windowId) || windowId < 0) return;
+  focusEpoch += 1;
+  sendIfAuthenticated({ type: 'window_focused', windowId });
 });
 
 chrome.debugger.onEvent.addListener((source, method, params) => {

@@ -48,6 +48,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     ready: false,
     quit: false,
     failClose: false,
+    hotkeyConflict: false,
+    shortcuts: new Map<string, () => void>(),
+    unregisteredHotkeys: [] as string[],
+    trays: [] as Array<{ destroyed: boolean; tooltip: string; menu: Array<{ label?: string; type?: string }> }>,
     names: [] as string[],
     paths: {} as Record<string, string>,
     refreshes: [] as unknown[],
@@ -58,6 +62,11 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
   class MockWindow extends EventEmitter {
     destroyed = false;
     maximized = false;
+    alwaysOnTop: boolean;
+    options: Record<string, unknown>;
+    bounds: { x: number; y: number; width: number; height: number };
+    showCount = 0;
+    focusCount = 0;
     webContents = Object.assign(new EventEmitter(), {
       id: 1,
       mainFrame: { url: 'goallead://app/index.html' },
@@ -67,25 +76,75 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
         harness.pushed.push({ channel, payload });
       },
     });
-    constructor() {
+    constructor(options: Record<string, unknown> = {}) {
       super();
+      this.options = options;
+      this.alwaysOnTop = Boolean(options.alwaysOnTop);
+      this.bounds = {
+        x: typeof options.x === 'number' ? options.x : 0,
+        y: typeof options.y === 'number' ? options.y : 0,
+        width: typeof options.width === 'number' ? options.width : 260,
+        height: typeof options.height === 'number' ? options.height : 48,
+      };
       harness.windows.push(this);
     }
     async loadURL() {
       harness.ready = true;
     }
+    getBounds() { return { ...this.bounds }; }
+    setBounds(next: { x: number; y: number; width: number; height: number }) { this.bounds = { ...next }; }
+    setVisibleOnAllWorkspaces() {}
+    show() { this.showCount += 1; }
     maximize() { this.maximized = true; }
     unmaximize() { this.maximized = false; }
     isMaximized() { return this.maximized; }
     isMinimized() {
       return false;
     }
+    isDestroyed() { return this.destroyed; }
     restore() {}
-    focus() {}
+    focus() { this.focusCount += 1; }
+  }
+
+  class MockTray extends EventEmitter {
+    destroyed = false;
+    tooltip = '';
+    menu: Array<{ label?: string; type?: string }> = [];
+    constructor() {
+      super();
+      harness.trays.push(this);
+    }
+    setToolTip(tip: string) { this.tooltip = tip; }
+    setContextMenu(menu: Array<{ label?: string; type?: string }>) { this.menu = menu; }
+    destroy() { this.destroyed = true; }
   }
 
   const electron = {
     BrowserWindow: MockWindow,
+    Tray: MockTray,
+    Menu: {
+      buildFromTemplate: (items: Array<{ label?: string; type?: string }>) => items,
+    },
+    nativeImage: {
+      createFromBitmap: () => ({ setTemplateImage() {} }),
+    },
+    screen: {
+      on() {},
+      removeListener() {},
+      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getDisplayMatching: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+    },
+    globalShortcut: {
+      register: (accelerator: string, callback: () => void) => {
+        if (harness.hotkeyConflict) return false;
+        harness.shortcuts.set(accelerator, callback);
+        return true;
+      },
+      unregister: (accelerator: string) => {
+        harness.unregisteredHotkeys.push(accelerator);
+        harness.shortcuts.delete(accelerator);
+      },
+    },
     app: Object.assign(app, {
       setName(name: string) {
         harness.names.push(name);
@@ -145,7 +204,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       setup(plugin) {
         plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
         plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
-          contents: `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,dialog,ipcMain,protocol,shell,utilityProcess}=e;`,
+          contents: `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,dialog,globalShortcut,ipcMain,Menu,nativeImage,protocol,screen,shell,Tray,utilityProcess}=e;`,
         }));
         plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
         plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({
@@ -787,17 +846,62 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await rejected('browser:focus-tab', { browserId: 'chrome-1', tabId: -1 }, 'INVALID_INPUT');
     const untrustedTree = await call('browser:tree', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
     assert.equal(untrustedTree.error?.code, 'GOALLEAD_403');
-    assert.deepEqual(await value('browser:live-subscribe', { taskId: task.id }), { status: 'idle' });
-    await value('browser:live-unsubscribe', { taskId: task.id });
-    await rejected('browser:live-subscribe', { taskId: 'not-a-uuid' }, 'INVALID_INPUT');
-    await rejected('browser:live-subscribe', { taskId: task.id, extra: true }, 'INVALID_INPUT');
-    await rejected('browser:live-subscribe', { taskId: randomUUID() }, 'GOALLEAD_404');
-    await rejected('browser:live-unsubscribe', { taskId: task.id, extra: true }, 'INVALID_INPUT');
-    const untrustedLive = await call('browser:live-subscribe', { taskId: task.id }, {
+    assert.equal(harness.handlers.has('browser:live-subscribe'), false);
+    assert.equal(harness.handlers.has('browser:live-unsubscribe'), false);
+    assert.equal(harness.handlers.has('window:maximize-toggle'), false);
+
+    // 悬浮伴侣窗口状态、模式切换、热键白名单与专注纪律审计
+    const initialCompanion = await value('window:companion-state') as {
+      mode: string; hotkey: string; hotkeyConflict: boolean;
+      bounds: { x: number; y: number; width: number; height: number };
+    };
+    assert.equal(initialCompanion.mode, 'pill');
+    assert.equal(initialCompanion.hotkey, 'Alt+Space');
+    assert.equal(initialCompanion.hotkeyConflict, false);
+    assert.deepEqual(initialCompanion.bounds, { x: 590, y: 828, width: 260, height: 48 });
+    assert.equal(window.maximized, false);
+    assert.equal(window.alwaysOnTop, true);
+    assert.equal(window.focusCount, 0);
+
+    const expandedCompanion = await value('window:companion-mode', { mode: 'expanded' }) as typeof initialCompanion;
+    assert.equal(expandedCompanion.mode, 'expanded');
+    assert.deepEqual(expandedCompanion.bounds, { x: 490, y: 236, width: 460, height: 640 });
+    assert.equal(window.focusCount, 0, 'IPC 切换尺寸不得强抢焦点');
+    const pillAgain = await value('window:companion-mode', { mode: 'pill' }) as typeof initialCompanion;
+    assert.deepEqual(pillAgain.bounds, initialCompanion.bounds);
+    await rejected('window:companion-mode', { mode: 'maximized' }, 'INVALID_INPUT');
+    await rejected('window:companion-mode', { mode: 'command', extra: true }, 'INVALID_INPUT');
+    const untrustedCompanion = await call('window:companion-state', undefined, {
       sender: window.webContents, senderFrame: { url: 'https://evil.example/' },
     });
-    assert.equal(untrustedLive.error?.code, 'GOALLEAD_403');
-    assert.deepEqual(await value('browser:live-subscribe', { taskId: task.id }), { status: 'idle' });
+    assert.equal(untrustedCompanion.error?.code, 'GOALLEAD_403');
+
+    await rejected('window:companion-hotkey', { hotkey: 'CommandOrControl+Q' }, 'INVALID_INPUT');
+    const pushedBeforeHotkey = harness.pushed.length;
+    harness.shortcuts.get('Alt+Space')?.();
+    assert.equal(window.focusCount, 1);
+    assert.deepEqual(
+      harness.pushed.slice(pushedBeforeHotkey).map(item => (item.payload as { kind: string }).kind),
+      ['state', 'summon'],
+    );
+    assert.equal((await value('window:companion-state') as typeof initialCompanion).mode, 'command');
+    harness.shortcuts.get('Alt+Space')?.();
+    assert.equal((await value('window:companion-state') as typeof initialCompanion).mode, 'pill');
+    assert.equal(window.focusCount, 1);
+
+    harness.hotkeyConflict = true;
+    const conflictHotkey = await value('window:companion-hotkey', { hotkey: 'CommandOrControl+Shift+K' }) as typeof initialCompanion;
+    assert.equal(conflictHotkey.hotkey, 'CommandOrControl+Shift+K');
+    assert.equal(conflictHotkey.hotkeyConflict, true);
+    harness.hotkeyConflict = false;
+    const restoredHotkey = await value('window:companion-hotkey', { hotkey: 'Alt+Shift+Space' }) as typeof initialCompanion;
+    assert.equal(restoredHotkey.hotkey, 'Alt+Shift+Space');
+    assert.equal(restoredHotkey.hotkeyConflict, false);
+    assert.equal(harness.shortcuts.has('Alt+Shift+Space'), true);
+    assert.equal(harness.trays.length, 1);
+    const savedWindowState = JSON.parse(await readFile(join(profile, 'data', 'window-state.json'), 'utf8'));
+    assert.equal(savedWindowState.hotkey, 'Alt+Shift+Space');
+
     window.webContents.emit('destroyed');
     completedMainAssertions = true;
   } catch (error) {
@@ -808,6 +912,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     harness.hold = false;
     harness.app.emit('before-quit', { preventDefault() {} });
     await until(() => harness.quit);
+    assert.equal(harness.trays[0]?.destroyed, true);
+    assert.equal(harness.shortcuts.size, 0);
     if (completedMainAssertions && bridgeClosePromise) {
       assert.equal((await bridgeClosePromise).code, 1001);
     } else {
@@ -852,6 +958,7 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
   class MockWindow extends EventEmitter {
     destroyed = false;
     maximized = false;
+    bounds = { x: 0, y: 0, width: 260, height: 48 };
     webContents = Object.assign(new EventEmitter(), {
       id: 1,
       mainFrame: { url: 'goallead://app/index.html' },
@@ -861,15 +968,30 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     });
     constructor() { super(); harness.windows.push(this); }
     async loadURL() { harness.ready = true; }
+    getBounds() { return { ...this.bounds }; }
+    setBounds(next: { x: number; y: number; width: number; height: number }) { this.bounds = { ...next }; }
+    setVisibleOnAllWorkspaces() {}
+    show() {}
     maximize() { this.maximized = true; }
     unmaximize() { this.maximized = false; }
     isMaximized() { return this.maximized; }
     isMinimized() { return false; }
+    isDestroyed() { return this.destroyed; }
     restore() {}
     focus() {}
   }
   const electron = {
     BrowserWindow: MockWindow,
+    Tray: class { setToolTip() {} setContextMenu() {} destroy() {} },
+    Menu: { buildFromTemplate: (items: unknown[]) => items },
+    nativeImage: { createFromBitmap: () => ({ setTemplateImage() {} }) },
+    screen: {
+      on() {},
+      removeListener() {},
+      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getDisplayMatching: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+    },
+    globalShortcut: { register: () => true, unregister() {} },
     app: Object.assign(app, {
       setName() {},
       setPath() {},
@@ -903,7 +1025,7 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
       setup(plugin) {
         plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
         plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
-          contents: `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,dialog,ipcMain,protocol,shell,utilityProcess}=e;`,
+          contents: `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,dialog,globalShortcut,ipcMain,Menu,nativeImage,protocol,screen,shell,Tray,utilityProcess}=e;`,
         }));
         plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
         plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({

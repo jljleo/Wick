@@ -38,8 +38,7 @@ describe('UsagePage validation, stale retention, and slow-query single-flight', 
       page: 'usage',
       taskSpaceId: ids.task,
       historyOpen: false,
-      taskRailOpen: false,
-      railCollapsed: false,
+      companionMode: 'expanded',
     });
   });
 

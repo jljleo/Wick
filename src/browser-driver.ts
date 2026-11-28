@@ -1,4 +1,4 @@
-import { chromium, type Browser, type CDPSession, type Locator, type Page } from 'playwright-core';
+import { chromium, type Browser, type Locator, type Page } from 'playwright-core';
 import { BROWSER_KEYS } from './agent-contract.ts';
 import type { BrowserBridgeServer } from './browser-bridge.ts';
 import { validateHttpUrl } from './browser-bridge-contract.ts';
@@ -7,74 +7,6 @@ import { CdpRelay } from './cdp-relay.ts';
 const actionTimeout = 10000;
 const maxWait = 60000;
 const allowedKeys = new Set<string>(BROWSER_KEYS);
-export const DEFAULT_SCREENCAST_INTERVAL_MS = 125;
-
-export interface BrowserScreencastOptions {
-  minIntervalMs?: number;
-}
-
-export interface BrowserScreencastFrame {
-  data: string;
-  sessionId: number;
-  width: number;
-  height: number;
-  viewport: {
-    width: number;
-    height: number;
-    offsetTop: number;
-    scale: number;
-  };
-  at: number;
-}
-
-interface CdpScreencastFrame {
-  data: string;
-  metadata: {
-    deviceWidth: number;
-    deviceHeight: number;
-    offsetTop: number;
-    pageScaleFactor: number;
-  };
-  sessionId: number;
-}
-
-interface Screencast {
-  session: CDPSession;
-  onFrame: (frame: BrowserScreencastFrame) => void;
-  minIntervalMs: number;
-  lastAckAt: number;
-  lastSettleAt: number;
-  settling: boolean;
-  lastSessionId: number;
-  lastOffsetTop: number;
-  frameSeq: number;
-  ackTimer: ReturnType<typeof setTimeout> | undefined;
-  settleTimer: ReturnType<typeof setTimeout> | undefined;
-  onCdpFrame: (frame: CdpScreencastFrame) => void;
-}
-
-function jpegSize(data: string): { width: number; height: number } | undefined {
-  const bytes = Buffer.from(data, 'base64');
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined;
-  let offset = 2;
-  while (offset + 3 < bytes.length) {
-    if (bytes[offset++] !== 0xff) return undefined;
-    while (bytes[offset] === 0xff) offset++;
-    const marker = bytes[offset++];
-    if (marker === undefined || marker === 0xd9 || marker === 0xda) return undefined;
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
-    if (offset + 1 >= bytes.length) return undefined;
-    const length = bytes.readUInt16BE(offset);
-    if (length < 2 || offset + length > bytes.length) return undefined;
-    const isFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
-    if (isFrame) {
-      if (length < 7) return undefined;
-      return { width: bytes.readUInt16BE(offset + 5), height: bytes.readUInt16BE(offset + 3) };
-    }
-    offset += length;
-  }
-  return undefined;
-}
 
 export class StaleRefError extends Error {
   readonly code = 'STALE_REF';
@@ -87,11 +19,6 @@ export class BrowserDriver {
   private refs = new Set<string>();
   private connected = true;
   private closing: Promise<void> | undefined;
-  private screencast: Screencast | undefined;
-  private screencastStarting: Promise<void> | undefined;
-  private pendingScreencast: { onFrame: (frame: BrowserScreencastFrame) => void; minIntervalMs: number } | undefined;
-  private rejectDisconnected: ((error: Error) => void) | undefined;
-  private readonly disconnected: Promise<never>;
   private readonly relay: CdpRelay;
   private readonly browser: Browser;
   private readonly page: Page;
@@ -100,14 +27,10 @@ export class BrowserDriver {
     this.relay = relay;
     this.browser = browser;
     this.page = page;
-    this.disconnected = new Promise((_resolve, reject) => { this.rejectDisconnected = reject; });
-    this.disconnected.catch(() => {});
     page.setDefaultTimeout(actionTimeout);
     browser.on('disconnected', () => {
       this.connected = false;
       this.refs.clear();
-      this.clearScreencastTimers(this.screencast);
-      this.rejectDisconnected?.(new Error('浏览器调试连接已断开。'));
     });
     page.on('framenavigated', frame => {
       if (frame === page.mainFrame()) this.refs.clear();
@@ -145,6 +68,15 @@ export class BrowserDriver {
       url: this.page.url(),
       snapshot,
       ...(screenshot ? { screenshot: await this.page.screenshot({ type: 'png', timeout: actionTimeout }) } : {}),
+    };
+  }
+
+  async screenshot(): Promise<{ title: string; url: string; screenshot: Buffer }> {
+    if (this.closing || !this.isConnected()) throw new Error('浏览器驱动已关闭。');
+    return {
+      title: await this.page.title(),
+      url: this.page.url(),
+      screenshot: await this.page.screenshot({ type: 'png', timeout: actionTimeout }),
     };
   }
 
@@ -189,186 +121,10 @@ export class BrowserDriver {
     }
   }
 
-  startScreencast(onFrame: (frame: BrowserScreencastFrame) => void, options?: BrowserScreencastOptions): Promise<void> {
-    if (this.closing || !this.isConnected()) return Promise.reject(new Error('浏览器驱动已关闭。'));
-    const minIntervalMs = Math.max(0, Math.floor(options?.minIntervalMs ?? DEFAULT_SCREENCAST_INTERVAL_MS));
-    if (this.screencast) {
-      this.screencast.onFrame = onFrame;
-      this.screencast.minIntervalMs = minIntervalMs;
-      return Promise.resolve();
-    }
-    this.pendingScreencast = { onFrame, minIntervalMs };
-    if (this.screencastStarting) return this.screencastStarting;
-    const starting = (async () => {
-      const session = await Promise.race([this.page.context().newCDPSession(this.page), this.disconnected]);
-      const config = this.pendingScreencast ?? { onFrame, minIntervalMs };
-      const stream: Screencast = {
-        session,
-        onFrame: config.onFrame,
-        minIntervalMs: config.minIntervalMs,
-        lastAckAt: 0,
-        lastSettleAt: 0,
-        settling: false,
-        lastSessionId: 0,
-        lastOffsetTop: 0,
-        frameSeq: 0,
-        ackTimer: undefined,
-        settleTimer: undefined,
-        onCdpFrame: frame => {
-          if (this.screencast !== stream) return;
-          const receivedAt = Date.now();
-          const settleEcho = stream.settling
-            || (stream.lastSettleAt > 0 && receivedAt - stream.lastSettleAt < Math.max(250, stream.minIntervalMs * 2));
-          stream.frameSeq += 1;
-          stream.lastSessionId = frame.sessionId;
-          stream.lastOffsetTop = Number.isFinite(frame.metadata.offsetTop) ? frame.metadata.offsetTop : 0;
-          if (stream.settleTimer) {
-            clearTimeout(stream.settleTimer);
-            stream.settleTimer = undefined;
-          }
-          const size = jpegSize(frame.data);
-          if (size) {
-            stream.onFrame({
-              data: frame.data,
-              sessionId: frame.sessionId,
-              width: size.width,
-              height: size.height,
-              viewport: {
-                width: frame.metadata.deviceWidth,
-                height: frame.metadata.deviceHeight,
-                offsetTop: frame.metadata.offsetTop,
-                scale: frame.metadata.pageScaleFactor,
-              },
-              at: receivedAt,
-            });
-          }
-          if (this.screencast !== stream || this.closing || !this.isConnected()) return;
-          const sendAck = () => {
-            stream.ackTimer = undefined;
-            if (this.screencast !== stream || this.closing || !this.isConnected()) return;
-            stream.lastAckAt = Date.now();
-            void session.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => {});
-            if (stream.minIntervalMs > 0 && !settleEcho) {
-              if (stream.settleTimer) clearTimeout(stream.settleTimer);
-              const settleSeq = stream.frameSeq;
-              stream.settleTimer = setTimeout(() => {
-                stream.settleTimer = undefined;
-                void this.captureSettleFrame(stream, settleSeq);
-              }, stream.minIntervalMs);
-              stream.settleTimer.unref?.();
-            }
-          };
-          if (stream.ackTimer) clearTimeout(stream.ackTimer);
-          const now = Date.now();
-          const elapsed = stream.lastAckAt > 0 ? now - stream.lastAckAt : stream.minIntervalMs;
-          const delay = stream.minIntervalMs <= 0
-            ? 0
-            : Math.min(stream.minIntervalMs, Math.max(0, stream.minIntervalMs - elapsed));
-          if (delay <= 0) {
-            sendAck();
-          } else {
-            stream.ackTimer = setTimeout(sendAck, delay);
-            stream.ackTimer.unref?.();
-          }
-        },
-      };
-      this.screencast = stream;
-      session.on('Page.screencastFrame', stream.onCdpFrame);
-      try {
-        await Promise.race([session.send('Page.startScreencast', {
-          format: 'jpeg', quality: 60, maxWidth: 1280, everyNthFrame: 1, maxFramesInFlight: 1,
-        }), this.disconnected]);
-      } catch (error) {
-        this.clearScreencastTimers(stream);
-        if (this.screencast === stream) this.screencast = undefined;
-        session.off('Page.screencastFrame', stream.onCdpFrame);
-        await session.detach().catch(() => {});
-        throw error;
-      }
-    })();
-    this.screencastStarting = starting;
-    return starting.finally(() => {
-      if (this.screencastStarting === starting) {
-        this.screencastStarting = undefined;
-        this.pendingScreencast = undefined;
-      }
-    });
-  }
-
-  async stopScreencast(): Promise<void> {
-    await this.screencastStarting?.catch(() => {});
-    const stream = this.screencast;
-    if (!stream) return;
-    this.screencast = undefined;
-    this.clearScreencastTimers(stream);
-    stream.session.off('Page.screencastFrame', stream.onCdpFrame);
-    try {
-      await stream.session.send('Page.stopScreencast');
-    } finally {
-      await stream.session.detach().catch(() => {});
-    }
-  }
-
-  private clearScreencastTimers(stream: Screencast | undefined): void {
-    if (!stream) return;
-    if (stream.ackTimer) {
-      clearTimeout(stream.ackTimer);
-      stream.ackTimer = undefined;
-    }
-    if (stream.settleTimer) {
-      clearTimeout(stream.settleTimer);
-      stream.settleTimer = undefined;
-    }
-  }
-
-  private async captureSettleFrame(stream: Screencast, expectedSeq: number): Promise<void> {
-    if (this.screencast !== stream || this.closing || !this.isConnected() || stream.frameSeq !== expectedSeq) return;
-    stream.settling = true;
-    let captured = false;
-    try {
-      const metrics = await stream.session.send('Page.getLayoutMetrics');
-      if (this.screencast !== stream || this.closing || !this.isConnected() || stream.frameSeq !== expectedSeq) return;
-      const vv = metrics.cssVisualViewport;
-      if (!vv || !Number.isFinite(vv.clientWidth) || !Number.isFinite(vv.clientHeight)
-        || vv.clientWidth <= 0 || vv.clientHeight <= 0) {
-        return;
-      }
-      captured = true;
-      stream.lastSettleAt = Date.now();
-      const shot = await stream.session.send('Page.captureScreenshot', {
-        format: 'jpeg',
-        quality: 60,
-        fromSurface: true,
-      });
-      if (this.screencast !== stream || this.closing || !this.isConnected() || stream.frameSeq !== expectedSeq) return;
-      const size = jpegSize(shot.data);
-      if (!size) return;
-      stream.onFrame({
-        data: shot.data,
-        sessionId: stream.lastSessionId,
-        width: size.width,
-        height: size.height,
-        viewport: {
-          width: vv.clientWidth,
-          height: vv.clientHeight,
-          offsetTop: stream.lastOffsetTop,
-          scale: Number.isFinite(vv.scale) && vv.scale > 0 ? vv.scale : 1,
-        },
-        at: Date.now(),
-      });
-    } catch {
-      /* Ignore settle capture errors if the tab navigated, closed, or stopped streaming. */
-    } finally {
-      stream.settling = false;
-      if (captured) stream.lastSettleAt = Date.now();
-    }
-  }
-
   close(): Promise<void> {
     return this.closing ??= (async () => {
       this.connected = false;
       try {
-        await this.stopScreencast().catch(() => {});
         await this.relay.close();
       } finally {
         await this.browser.close().catch(() => {});
