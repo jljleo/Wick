@@ -1,6 +1,6 @@
 # CodeLead 需求基线
 
-> 本文件仅记录当前已验证的基线需求，以及下一阶段经用户确认后实施的演进目标。
+> 第一节与第六节记录当前基线和路线 B 规格；第三至五节保留历史模块规格，其旧配对方式、旧界面及实时流描述已被后续变更替代。实际进度和验证边界以 [tasks/todo.md](../tasks/todo.md) 为准。
 
 ## 一、当前有效基线
 
@@ -8,7 +8,8 @@
 2. **身份、草稿与并发隔离**：严格隔离不同 Task 的对话、待办、草稿与截图归属；轮询或迟到响应不覆盖较新输入；全局同一时间只允许一个任务执行，首次执行前须确认本地权限披露。
 3. **人机协同与未知结果保护**：支持结构化人工问答（`request_user_input`）、方案确认（`submit_plan`）与暂停后介入；创建、发送或浏览器动作结果未知时禁止自动重放，须先核对状态或工作记录。
 4. **模型选择与用量账本**：新建任务可选模型与思考等级而不改写全局默认；SDK 用量按 `sessionId + entryId` 真实记录去重，任务删除后用量快照保留；模型失败按认证、额度、网络、中止分类并保留恢复入口。
-5. **安全与交互底线**：支持设置页多供应商 API Key / OAuth 认证、UUID nonce CSP、五档响应式布局与完整键盘/IME/焦点无障碍交互；静态截图须经归属与 PNG 魔数校验。
+5. **安全与交互底线**：支持设置页多供应商 API Key / OAuth 认证、UUID nonce CSP 及键盘/IME/焦点交互；静态截图须经归属与 PNG 魔数校验。
+6. **悬浮伴侣**：四态单轻窗、快捷键与托盘、浏览器标签选择、纯对话及静态图证已接入；真实日常浏览器和模型的完整闭环仍待验收。
 
 ## 二、历史已实施模块总览（模块 1–3 已验收；旧模块 4 `parallel-wall` 已取消，路线 B 能力地图见第六节）
 
@@ -16,12 +17,14 @@
 | --- | --- | --- |
 | `browser-bridge` | 极薄 Chromium MV3 扩展 + Electron 主进程本机回环桥接：实时同步 Chrome / Edge / Arc 的「浏览器 → 标签页」父子树，支持新开页/聚焦与单标签 `chrome.debugger` 通道转发（退出或断连绝不关闭用户浏览器或标签）；同时写入最小迭代护栏并清理 `createRepositoryTools` / `src/repository.ts` 死代码 | `—` |
 | `playwright-driver` | 复用现成 `Playwright` 挂接 `browser-bridge` 的单标签调试通道，向 `Pi Agent` 注册固定原子浏览器工具（`list_tabs`、`open_tab`、`observe`、`click`、`fill`、`navigate` 等），每个动作输出元素坐标 `(x, y)` 结构化事件，`observe` 可附带截图；以原子工具替换 `browser_exec` 并当步删除旧 Python 链路；跑通两条闭环并收口 [BUG-0172 / BUG-0173](./bugs.md) | `browser-bridge` |
-| `visual-workspace` | 过渡期 v2 单页视觉工作台与持续 screencast 帧流（已完成验收基线，将在第六节 `companion-browser-flow` 中按「替换即删旧」拆除大画布与推流外壳） | `browser-bridge`, `playwright-driver` |
+| `visual-workspace` | 历史 v2 单页视觉工作台与持续 screencast 帧流；大画布与推流外壳已由第六节悬浮伴侣替代 | `browser-bridge`, `playwright-driver` |
 
 - **路线变更说明**：原计划的旧模块 4 `parallel-wall`（2×2 实时监看墙）已于 2026-11-27 经用户拍板正式取消，后续演进以第六节 **路线 B（`companion-browser-flow` → `parallel-companion`）** 为准。
 - **文档约定**：能力地图与当前活跃模块规格直接维护在本文件，任务拆解与进度维护在 [tasks/todo.md](../tasks/todo.md)，严守 [AGENTS.md](../AGENTS.md) 的 8 文档铁律，不新增独立 `.md` 文件。
 
 ## 三、模块 1 规格：`browser-bridge`（已完成验收）
+
+> 历史规格：其中手工配对码与旧 IPC 描述已由第五节应用内授权替代，当前悬浮伴侣入口见第六节。
 
 ### Objective
 - 以极低摩擦连接用户日常 Chromium 浏览器（Chrome 起步，同一套 MV3 代码兼容 Edge / Arc / Brave）到 Electron 主进程，无需手查 PID 或带参重启日常浏览器。
@@ -147,7 +150,9 @@ Pi 工具(utilityProcess) ──peer_request{kind:'browser'}──▶ Workbench#
 2. 删除 `browser_exec` 的同一步删除 `worker-runtime.ts`、`worker-local.ts` 与 `workers/browser/`（替换即删旧），模块 4 不再承担此项。
 3. 持续 screencast 帧流放到模块 3；模块 2 仅提供 `observe` 截图与动作坐标事件。
 
-## 五、模块 3 规格：`visual-workspace`（历史已验收基线，将在第六节 `companion-browser-flow` 替换拆除）
+## 五、模块 3 规格：`visual-workspace`（历史规格，已被悬浮伴侣替代）
+
+> 本节旧画布、实时流与其测试描述为历史记录；其中配对协议经应用内授权升级后仍沿用，但旧 `BrowserTreeRail` 界面已替换为 `TabPicker`。
 
 ### Objective
 - 按 [DESIGN.md](../DESIGN.md) v2 单页聚焦态替换过渡期旧三栏工作台：左侧可折叠「浏览器 → 标签页」树、全高主视口（44px 统一顶栏 + 实时画面 + 紫色光标轨迹层）、顶栏嵌入式灵动状态胶囊 `TaskStatusIsland`（原地承接状态、结果浮卡、待办、失败恢复与工作记录）及底部唯一悬浮命令框 `CommandDock`。
@@ -253,7 +258,7 @@ BrowserDriver(Page) ──CDPSession Page.startScreencast / 延迟 ack(≤ 8 fps
      - `revealBrowserExtension`（`browser:reveal-extension`）：无参数，主进程直接调用 `shell.showItemInFolder(extensionPath)` 打开扩展目录（不接收 Renderer 传入路径）。
 
 5. **交互形态**：
-   - **桌面端（[BrowserTreeRail.tsx](../src/renderer/features/live/BrowserTreeRail.tsx)）**：
+   - **桌面端（历史 `BrowserTreeRail.tsx`，已替换）**：
      - 存在 `pendingPairings` 时，在左侧栏顶部与「连接浏览器」弹窗内均展示待授权卡片：**「`<browserName>` 请求连接 GoalLead」+ 4 位核对码 + 「允许」/「拒绝」**；
      - 「连接浏览器」弹窗改为正式 3 步引导（① 点「在访达中打开扩展目录」；② 在 Chrome/Edge 打开 `chrome://extensions` 并开启开发者模式；③ 点击「加载未打包的扩展程序」并选择该文件夹即可自动请求连接）+ 已授权浏览器列表（含在线状态与「取消授权」），彻底删除端口与配对密钥复制区域。
    - **扩展端（[extensions/chromium/](../extensions/chromium/manifest.json)）**：
@@ -314,9 +319,9 @@ export const revokeBrowserPairingInputSchema = z.object({
 
 ---
 
-## 六、路线 B 演进：能力地图与模块 1 规格（`companion-browser-flow`，待实施）
+## 六、路线 B 演进：能力地图与模块 1 规格（`companion-browser-flow`，已实现、待验收）
 
-> 本节记录 2026-11-27 经用户拍板切换为 **路线 B（桌面个人 AI 助手 + 日常 Chrome 扩展无缝协作）** 后的演进能力地图与模块 1 完整规格；当前代码仍运行第三至五节所描述的既有基线，待下文任务逐一验收替换。
+> 本节记录路线 B 的能力地图与原始规格。Task 1–6 已实现；真实日常 Chrome + 真实模型及人工验收仍待完成。原规格中的失败重试折叠目前未实现：失败保留在主时间线，成功重试也暂不折叠；焦点不明确时不自动猜测网页。
 
 ### 路线 B 能力地图（Capability Map）
 
@@ -356,7 +361,7 @@ export const revokeBrowserPairingInputSchema = z.object({
    - 提示词与技能同步（[src/pi-session.ts](../src/pi-session.ts)、[src/pi-browser.ts](../src/pi-browser.ts)、[src/agent-skill-catalog.ts](../src/agent-skill-catalog.ts)）：明确跨轮续聊、导航、切页或 `click` 返回 `openedTab` 后必须先对最新 `tabId` 调用 `observe` 刷新 `ref`；明确无网页目标时可直接进行纯对话回答，无需强行调用 `list_tabs`。
 
 3. **彻底拆除 `screencast` 推流链路（替换即删旧）**：
-   - 删除 [src/live-view.ts](../src/live-view.ts) 与 [test/live-view.test.ts](../test/live-view.test.ts)；
+   - 删除 `src/live-view.ts` 与 `test/live-view.test.ts`；
    - 从 [src/browser-driver.ts](../src/browser-driver.ts)、[src/browser-peer.ts](../src/browser-peer.ts)、[src/cdp-relay.ts](../src/cdp-relay.ts) 拆除 `startScreencast`、`stopScreencast`、`captureSettleFrame`、`BrowserPeer.onFrame` 及仅服务于帧流的私有成员；
    - 从 [src/electron/contract.ts](../src/electron/contract.ts)、[src/electron/ipc-channels.ts](../src/electron/ipc-channels.ts)、[src/electron/preload.ts](../src/electron/preload.ts)、[src/electron/ipc-actions.ts](../src/electron/ipc-actions.ts)、[src/electron/main.ts](../src/electron/main.ts) 移除 `subscribeLiveView`、`unsubscribeLiveView`、`toggleMaximize` 与 `IPC_EVENTS.liveView`。
 
@@ -375,7 +380,7 @@ export const revokeBrowserPairingInputSchema = z.object({
 - 构建产物：`npm run build`
 - 前端组件单测：`npm run test:ui`
 - 全量回归测试：`npm test`
-- 六档 Electron 运行态验证：`npm run test:ui:runtime:full`
+- 两档 Electron 运行态验证：`npm run test:ui:runtime:full`
 - 补丁格式检查：`git diff --check`
 
 #### Project Structure

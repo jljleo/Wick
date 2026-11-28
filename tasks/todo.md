@@ -12,7 +12,7 @@
 - **第 3 处验证**：新增回归先失败后通过，覆盖当前运行待核对、旧运行已核对及当前运行已核对但仍有模型失败；`npm run check`、`npm test` 通过（UI 178/178、Node/Electron 246/246，含隔离 Chromium 和两档 Electron 场景）。
 - **待验证与后续**：未在真实日常 Chrome 做双窗口快捷键实测，未独立复审或人工验收；多个浏览器同时连接且各有候选页时不会自动猜测，需手动选页。
 
-## 路线 B 模块 1：`companion-browser-flow`（进行中：Task 1–5 已完成，待用户确认后推进 Task 6）
+## 路线 B 模块 1：`companion-browser-flow`（Task 1–6 已实现，待 Checkpoint B 验收）
 
 - **能力地图与规格**：详见 [requirements 第六节](../docs/requirements.md)（本阶段推进 `companion-browser-flow`；模块 2 `parallel-companion` 留待本模块人工验收后再行细化）。
 
@@ -56,10 +56,10 @@
   - **Files**：删除 `src/live-view.ts`、`test/live-view.test.ts`；修改 `src/browser-driver.ts`、`src/browser-peer.ts`、`src/cdp-relay.ts`、`src/workbench.ts`、`src/electron/{contract.ts,ipc-channels.ts,preload.ts,ipc-actions.ts,main.ts}`、`src/renderer/features/live/{LiveViewport.tsx,trajectory.ts}`、`test/{browser-driver.test.ts,browser-peer.test.ts,cdp-relay.test.ts,browser-bridge.test.ts,electron-ipc-channels.test.ts,electron-ipc.test.ts,electron-profile.test.ts,electron-real-screenshot.test.js,react-workspace-ui.test.js,fixtures/react-workspace-ui.mjs,ui/*}`。
   - **验证记录（2026-11-27）**：已彻底删除 `src/live-view.ts` 与 `test/live-view.test.ts`；清理 `BrowserDriver`（去除 `startScreencast`/`stopScreencast`/`captureSettleFrame`/`jpegSize`）、`BrowserPeerSession`（去除 `onFrame`/`BrowserPeerFrame`/`syncScreencast`，保留 `currentTarget()` 与 `captureScreenshot()`）、`CdpRelay`（去除 `browserSessionId`/`screencastSession`/`streamHandling`/`isStreamLifecycle` 及 `Target.attachToTarget` 伪会话分支，保留 FIFO `commandHandling` 与真实 `children` 子会话路由）、`Workbench`（去除 `#browserPeers`/`activeBrowserPeer`/`onBrowserPeerChange`/`assertTask`）、Electron IPC（去除 `toggleMaximize`/`subscribeLiveView`/`unsubscribeLiveView`/`IPC_EVENTS.liveView`/`onLiveView`，通道数从 37→34、事件从 1→0）及 `LiveViewport.tsx`/`trajectory.ts` 过渡形态（去除实时订阅与双击最大化，保留静态截图查看与失败码徽标）。已通过：`rg` 残留审计（`LiveViewHub|startScreencast|stopScreencast|captureSettleFrame|activeBrowserPeer|onBrowserPeerChange|\bscreencast\b|...` 零命中，仅剩测试中的否定存在断言与过渡期 `.live-viewport` CSS 选择器）；`npm run check`（`tsc --noEmit` + `Pi SDK check passed (1.6.0)`）；`npm run build`；`npm run test:ui`（**12 文件 / 197 用例全绿**）；`node --test --test-concurrency=1 test/browser-driver.test.ts test/browser-peer.test.ts test/cdp-relay.test.ts test/browser-bridge.test.ts test/electron-ipc-channels.test.ts test/electron-ipc.test.ts test/electron-profile.test.ts test/electron-real-screenshot.test.js`（**58/58**，0 失败/跳过）；`GOALLEAD_UI_SIZES=1440x900 node --test test/react-workspace-ui.test.js`（**25/25**，含 24 场景真实 Electron + CSP 校验）；以及 `git diff --check`。**未覆盖边界**：未跑其余无关后端全量单测、六档全尺寸 `react-workspace-ui`（仅抽测 `1440x900`）与真机日常 Chrome + 真实模型实测（规划统一在 `Checkpoint A` 全量运行），未执行 `git commit`。
 
-- [x] **Checkpoint A（After Tasks 1–3）**
+- [ ] **Checkpoint A（After Tasks 1–3，自动检查已完成，真实闭环未完成）**
   - `node --check extensions/chromium/*.js && npm run check && npm run build && npm test && git diff --check` 全部退出 `0`。
   - **自动化门禁记录（2026-11-27）**：定位并修复 [command-dock.test.tsx](../test/ui/command-dock.test.tsx) 在并发 Vitest 下的既有测试竞态（收起工作记录 `rAF` 异步回焦与 `#dock-pause`/`#dock-stop` 未取消查询重取冲突）；复跑全套门禁 `node --check extensions/chromium/*.js && npm run check && npm test && git diff --check` 全部退出 `0`：`npm run check`（`tsc --noEmit` + `Pi SDK check passed (1.6.0)`）、`npm run build`（经 `pretest`）、`npm run test:ui`（**12/12 文件、197/197 用例**，含此前连续两次独立全量复跑）与全量 Node/Electron 34 个测试文件 `node --test --test-concurrency=1 test/*.test.ts test/*.test.js`（**338/338**，含六档尺寸真实 Electron 24 场景 + `cross-breakpoint-resize` `146` 项，0 失败/跳过/取消）全部通过，`git diff --check` 无告警。**未覆盖边界**：本条保持未勾选，因尚未执行下方真机日常 Chrome + 真实外部大模型手工闭环验收，且未执行 `git commit`。
-  - 真实 Chrome + 真实模型实测验证：`openerTabId` 衍生新标签自动跟随、`STALE_REF` 源头控制、关键节点高清 PNG 留证与纯对话均已跑通；后端能力与 IPC 收缩边界冻结，用户确认后进入单轻窗悬浮壳与 UI 改造。
+  - 待真实 Chrome + 真实模型实测验证：`openerTabId` 衍生新标签跟随、`STALE_REF` 处理、关键节点 PNG 留证与纯对话；后续 Task 4–6 已实施，真实闭环仍在 Checkpoint B 验收范围内。
 
 - [x] **Task 4：Electron 单轻窗三态悬浮宿主 + 全局热键与菜单栏托盘**（Scope: M · 新建 1 状态机模块 + 5 处 IPC/宿主胶水 + 测试，预先说明 IPC 胶水与单测同步 · Depends on: Checkpoint A）
   - **Description**：新建 `src/electron/companion-window.ts`，实现四档尺寸（`pill: 260×48`、`command: 520×160`、`expanded: 460×640`、`wide: 760×680`）的底边锚定向上变形与 `workArea` 钳制、`data/window-state.json`（`0o600`，Zod `.strict()`）位置与白名单快捷键持久化；在 `main.ts` 改造主窗口为默认置顶可拖动圆角单轻窗（不再启动最大化）、注册 `globalShortcut`（默认 `Alt+Space`，冲突降级不报错）与菜单栏 `Tray`；新增白名单 IPC `getCompanionState`/`setCompanionMode`/`setCompanionHotkey` 与单向事件 `IPC_EVENTS.companionEvent`（`preload.ts` 仅暴露 `onCompanionEvent`）；确保后台事件绝不抢占焦点、切去 Chrome 不闪退展开卡。
@@ -89,7 +89,9 @@
 
 ---
 
-## 当前微修复：供应商遮挡与内侧框双击（2026-11-27，待用户验收）
+## 历史微修复：供应商遮挡与旧画布双击（2026-11-27）
+
+> 以下为当时的验证记录；旧画布及其双击行为已随 Task 6 删除，不能作为当前悬浮窗行为。
 
 - [x] **供应商列表遮挡**：取消分组标题的第二层 `sticky`，保留搜索工具栏固定，消除工具栏与分组标题之间露出裁切文字/按钮的 13px 缝隙；新增 32 个未配置供应商的真实 Electron 滚动回归与截图。
 - [x] **仅内侧框缩放窗口**：顶栏与空状态顶栏不再响应双击，同时移除标题的原生 drag 区域；双击 `.live-viewport__stage` 才调用既有 `toggleMaximize`，内部按钮保持原行为。
