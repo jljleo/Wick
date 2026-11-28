@@ -18,7 +18,7 @@ CodeLead 面向桌面端个人用户，定位为**极轻悬浮桌面个人 AI �
 
 - **任务空间与悬浮伴侣**：无项目、单一内置 `Browser Agent` 会话；胶囊、命令条、展开卡与宽读态复用任务历史、结果、待办、模型失败恢复和工作记录，支持目标标签选择与纯对话。
 - **人机协作**：支持自然语言指令、结构化人工请求（`request_user_input`，含验证码/滑块/登录拦截交由用户手动完成后继续）、方案确认（`submit_plan`）、暂停后先查看页面结果再确认继续，以及模型调用失败后的分类恢复重试。
-- **浏览器执行**：通过 [BrowserBridgeServer](src/browser-bridge.ts)、[Chromium 扩展](extensions/chromium/manifest.json)、[CdpRelay](src/cdp-relay.ts) 与 [BrowserDriver](src/browser-driver.ts) 提供 10 个固定原子浏览器工具；支持已有或新开标签、衍生页跟踪及关键节点静态截图。
+- **浏览器执行**：通过 [BrowserBridgeServer](src/browser/browser-bridge.ts)、[Chromium 扩展](extensions/chromium/manifest.json)、[CdpRelay](src/browser/cdp-relay.ts) 与 [BrowserDriver](src/browser/browser-driver.ts) 提供 10 个固定原子浏览器工具；支持已有或新开标签、衍生页跟踪及关键节点静态截图。
 - **配置与用量**：支持模型/思考等级按任务覆写、多供应商 API Key / OAuth 认证（含已配置供应商原地「重新连接」），以及按任务/模型/日期统计真实 SDK 用量。
 
 ## 当前尚未实现的能力

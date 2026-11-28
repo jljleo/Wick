@@ -5,16 +5,16 @@ import { createAgentSession, createExtensionRuntime, CURRENT_SESSION_VERSION, Se
 import type { ModelRuntime, ResourceLoader } from '@earendil-works/pi-coding-agent';
 import { createPiRuntime } from './pi-agent.ts';
 import { createBrowserTools } from './pi-browser.ts';
-import { createTaskInteractionTools } from './task-interaction.ts';
+import { createTaskInteractionTools } from '../core/task-interaction.ts';
 import { createSkillTool, listAgentSkills } from './agent-skills.ts';
-import { BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS } from './workspace-contract.ts';
-import { usageEntrySchema } from './usage-contract.ts';
-import type { UsageEntry } from './usage-contract.ts';
-import { agentOpenSchema } from './agent-contract.ts';
+import { BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS } from '../storage/workspace-contract.ts';
+import { usageEntrySchema } from '../storage/usage-contract.ts';
+import type { UsageEntry } from '../storage/usage-contract.ts';
+import { agentOpenSchema } from '../core/agent-contract.ts';
 import { thinkingLevelSchema } from './pi-contract.ts';
-import type { AgentOpen, PeerAction, PeerResult } from './agent-contract.ts';
-import { UserError } from './domain.ts';
-import type { AgentEvent } from './domain.ts';
+import type { AgentOpen, PeerAction, PeerResult } from '../core/agent-contract.ts';
+import { UserError } from '../storage/domain.ts';
+import type { AgentEvent } from '../storage/domain.ts';
 import { classifyModelFailure, modelFailureMessage } from './model-failure.ts';
 import type { ModelFailure } from './model-failure.ts';
 

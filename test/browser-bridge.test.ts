@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/p
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { UserError } from '../src/domain.ts';
+import { UserError } from '../src/storage/domain.ts';
 import {
   MAX_BRIDGE_PAYLOAD_BYTES,
   extensionMessageSchema,
@@ -16,9 +16,9 @@ import {
   type BrowserTabDetachedEvent,
   type BrowserTabUpsertedEvent,
   type HostCommand,
-} from '../src/browser-bridge-contract.ts';
-import { LoopbackWsServer, computeWsAcceptKey, type LoopbackWsConnection } from '../src/loopback-ws.ts';
-import { BrowserBridgeServer } from '../src/browser-bridge.ts';
+} from '../src/browser/browser-bridge-contract.ts';
+import { LoopbackWsServer, computeWsAcceptKey, type LoopbackWsConnection } from '../src/browser/loopback-ws.ts';
+import { BrowserBridgeServer } from '../src/browser/browser-bridge.ts';
 
 function encodeClientFrame(opcode: number, payload: Buffer, options: { fin?: boolean; masked?: boolean } = {}) {
   const fin = options.fin ?? true;

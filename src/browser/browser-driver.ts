@@ -1,5 +1,5 @@
 import { chromium, type Browser, type Locator, type Page } from 'playwright-core';
-import { BROWSER_KEYS } from './agent-contract.ts';
+import { BROWSER_KEYS } from '../core/agent-contract.ts';
 import type { BrowserBridgeServer } from './browser-bridge.ts';
 import { validateHttpUrl } from './browser-bridge-contract.ts';
 import { CdpRelay } from './cdp-relay.ts';

@@ -3,9 +3,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { UserError, eventSchema } from './domain.ts';
 import type { AgentEvent } from './domain.ts';
-import { agentRecordSchema, agentTurnSchema, agentMessageSchema, agentStoredEventSchema } from './agent-contract.ts';
-import type { AgentRecord, AgentTurn, AgentMessage, AgentStoredEvent } from './agent-contract.ts';
-import type { ModelFailure } from './model-failure.ts';
+import { agentRecordSchema, agentTurnSchema, agentMessageSchema, agentStoredEventSchema } from '../core/agent-contract.ts';
+import type { AgentRecord, AgentTurn, AgentMessage, AgentStoredEvent } from '../core/agent-contract.ts';
+import type { ModelFailure } from '../pi/model-failure.ts';
 
 export const AGENT_SCHEMA = `
 CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, data TEXT NOT NULL);

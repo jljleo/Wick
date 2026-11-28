@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-const source = await readFile(new URL('../src/process.ts', import.meta.url), 'utf8');
+const source = await readFile(new URL('../src/core/process.ts', import.meta.url), 'utf8');
 const helper = source.replace(/^(?:import .*\n)+\s*const exec = promisify\(execFile\);\s*/, '')
   .replace('function isProcessMissing(error: unknown): boolean', 'function isProcessMissing(error)')
   .replace('let command: string;', 'let command;')

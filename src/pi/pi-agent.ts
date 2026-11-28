@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { getSupportedThinkingLevels, ModelsError } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { UserError } from './domain.ts';
+import { UserError } from '../storage/domain.ts';
 import { thinkingLevelSchema } from './pi-contract.ts';
 import type { PiCatalog } from './pi-contract.ts';
 

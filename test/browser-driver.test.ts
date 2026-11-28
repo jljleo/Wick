@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
-import { BrowserBridgeServer } from '../src/browser-bridge.ts';
-import { BrowserDriver } from '../src/browser-driver.ts';
-import { BrowserPeerSession } from '../src/browser-peer.ts';
-import { Store } from '../src/store.ts';
-import { Workbench } from '../src/workbench.ts';
+import { BrowserBridgeServer } from '../src/browser/browser-bridge.ts';
+import { BrowserDriver } from '../src/browser/browser-driver.ts';
+import { BrowserPeerSession } from '../src/browser/browser-peer.ts';
+import { Store } from '../src/storage/store.ts';
+import { Workbench } from '../src/core/workbench.ts';
 import { FakeRuntime, settings } from './agent-fixture.ts';
 
 test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 60000 }, async () => {

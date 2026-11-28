@@ -2,9 +2,9 @@ import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { Store } from './store.ts';
-import { UserError, userAnswerSchema } from './domain.ts';
-import type { PlanEvent, UserAnswer, UserRequest } from './domain.ts';
+import { Store } from '../storage/store.ts';
+import { UserError, userAnswerSchema } from '../storage/domain.ts';
+import type { PlanEvent, UserAnswer, UserRequest } from '../storage/domain.ts';
 import { agentView, peerActionSchema } from './agent-contract.ts';
 import type {
   AgentProcess,
@@ -15,14 +15,14 @@ import type {
   PeerAction,
   PeerResult,
 } from './agent-contract.ts';
-import { classifyBrowserError, summarizeBrowserAction, type BrowserPeer } from './browser-peer.ts';
-import type { PiModelSelection, PiSettings } from './pi-contract.ts';
+import { classifyBrowserError, summarizeBrowserAction, type BrowserPeer } from '../browser/browser-peer.ts';
+import type { PiModelSelection, PiSettings } from '../pi/pi-contract.ts';
 import { recoverAgentProcess } from './process.ts';
-import { browserInterventionPrompt } from './workspace-contract.ts';
-import type { TaskSubmission, TaskSubmissionCheck, WorkspaceSnapshot } from './workspace-contract.ts';
-import { taskDetail, taskSummary } from './workspace-view.ts';
-import { listAgentSkills } from './agent-skill-catalog.ts';
-import { readSavedSessionUsage } from './saved-session-usage.ts';
+import { browserInterventionPrompt } from '../storage/workspace-contract.ts';
+import type { TaskSubmission, TaskSubmissionCheck, WorkspaceSnapshot } from '../storage/workspace-contract.ts';
+import { taskDetail, taskSummary } from '../storage/workspace-view.ts';
+import { listAgentSkills } from '../pi/agent-skill-catalog.ts';
+import { readSavedSessionUsage } from '../storage/saved-session-usage.ts';
 
 type Resident = {
   process: AgentProcess;

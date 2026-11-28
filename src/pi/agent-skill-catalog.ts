@@ -1,4 +1,4 @@
-import type { SkillId, SkillSummary } from './workspace-contract.ts';
+import type { SkillId, SkillSummary } from '../storage/workspace-contract.ts';
 
 // Pure catalogue is deliberately separated from Pi SDK tool registration.
 // Electron main can list skills without pulling worker-only SDK modules.

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type net from 'node:net';
 import { createHash } from 'node:crypto';
-import { UserError } from './domain.ts';
+import { UserError } from '../storage/domain.ts';
 import { BRIDGE_WS_PATH, DEFAULT_BRIDGE_PORT, MAX_BRIDGE_PAYLOAD_BYTES } from './browser-bridge-contract.ts';
 
 const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';

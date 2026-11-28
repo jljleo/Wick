@@ -1,11 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { UsageFilter, UsageSummary, WorkspaceSnapshot } from '../../workspace-contract.ts';
+import type { UsageFilter, UsageSummary, WorkspaceSnapshot } from '../../storage/workspace-contract.ts';
 import { Button } from '../components/ui/button.tsx';
 import { AppIcon, ArrowLeft } from '../components/ui/icon.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select.tsx';
 import { EmptyNote } from '../components/ui.tsx';
-import { TaskHistory } from '../features/live/TaskHistory.tsx';
+import { TaskHistory } from '../features/tasks/TaskHistory.tsx';
 import { api } from '../lib/api.ts';
 import { formatTokens } from '../lib/format.ts';
 import { useShell } from '../stores/shell.ts';

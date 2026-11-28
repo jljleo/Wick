@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import type { BrowserTreeSnapshot } from '../../browser-bridge-contract.ts';
+import type { BrowserTreeSnapshot } from '../../browser/browser-bridge-contract.ts';
 import { api } from '../lib/api.ts';
 
 export const EMPTY_BROWSER_TREE: BrowserTreeSnapshot = {

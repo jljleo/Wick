@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultPiSettings, parseStoredPiSettings, piSettingsSchema } from '../src/pi-contract.ts';
+import { defaultPiSettings, parseStoredPiSettings, piSettingsSchema } from '../src/pi/pi-contract.ts';
 
 test('模型设置 v3：平级 Agent 采用单一默认模型并严格拒绝角色字段',()=>{
  const settings={version:3,agent:{provider:'openai',model:'gpt',thinkingLevel:'high'},timeoutMinutes:5,maxTurns:16};

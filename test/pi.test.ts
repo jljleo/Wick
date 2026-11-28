@@ -4,8 +4,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ModelsError } from '@earendil-works/pi-ai';
-import { selectChatGPTModels, piCatalog, piInstallationId, refreshPiCatalog, clearOpenAIAccountCache } from '../src/pi-agent.ts';
-import type { ProviderRefreshFailure } from '../src/pi-agent.ts';
+import { selectChatGPTModels, piCatalog, piInstallationId, refreshPiCatalog, clearOpenAIAccountCache } from '../src/pi/pi-agent.ts';
+import type { ProviderRefreshFailure } from '../src/pi/pi-agent.ts';
 
 test('ChatGPT model picker uses account availability and ordering instead of the API key catalog', () => {
   const models = selectChatGPTModels({ models: [

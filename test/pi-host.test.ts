@@ -4,15 +4,15 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { PiHost } from '../src/pi-host.ts';
-import type { PiChannel } from '../src/pi-host.ts';
-import { defaultPiSettings, piWorkerInputSchema } from '../src/pi-contract.ts';
-import type { PiWorkerInput } from '../src/pi-contract.ts';
-import { residentInputSchema } from '../src/agent-protocol.ts';
-import { residentProcess } from '../src/resident-process.ts';
-import type { ResidentInput,ResidentOutput } from '../src/agent-protocol.ts';
-import type { AgentOpen,AgentProcess } from '../src/agent-contract.ts';
-import { UserError } from '../src/domain.ts';
+import { PiHost } from '../src/pi/pi-host.ts';
+import type { PiChannel } from '../src/pi/pi-host.ts';
+import { defaultPiSettings, piWorkerInputSchema } from '../src/pi/pi-contract.ts';
+import type { PiWorkerInput } from '../src/pi/pi-contract.ts';
+import { residentInputSchema } from '../src/core/agent-protocol.ts';
+import { residentProcess } from '../src/pi/resident-process.ts';
+import type { ResidentInput,ResidentOutput } from '../src/core/agent-protocol.ts';
+import type { AgentOpen,AgentProcess } from '../src/core/agent-contract.ts';
+import { UserError } from '../src/storage/domain.ts';
 
 const settings=()=>({...defaultPiSettings(),agent:{provider:'fixture',model:'model',thinkingLevel:'medium' as const}});
 async function harness(onResident:(input:ResidentInput,emit:(value:ResidentOutput)=>void)=>void){

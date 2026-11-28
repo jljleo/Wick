@@ -9,11 +9,11 @@ import {
   type ChangeEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import type { AgentStoredEvent } from '../../../agent-contract.ts';
-import type { BrowserTreeSnapshot, PendingBrowserPairing } from '../../../browser-bridge-contract.ts';
+import type { AgentStoredEvent } from '../../../core/agent-contract.ts';
+import type { BrowserTreeSnapshot, PendingBrowserPairing } from '../../../browser/browser-bridge-contract.ts';
 import type { BrowserTarget, CompanionMode } from '../../../electron/contract.ts';
-import type { AgentState, PiModelSelection } from '../../../pi-contract.ts';
-import type { TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
+import type { AgentState, PiModelSelection } from '../../../pi/pi-contract.ts';
+import type { TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../../storage/workspace-contract.ts';
 import { Badge } from '../../components/ui/badge.tsx';
 import { Button } from '../../components/ui/button.tsx';
 import {
@@ -46,9 +46,9 @@ import { stripMarkdownInline } from '../../lib/markdown.tsx';
 import { shouldSendOnKeydown } from '../../lib/ui-settings.ts';
 import { UsagePage } from '../../pages/UsagePage.tsx';
 import { CREATE_DRAFT_KEY, useShell, type SendTransaction } from '../../stores/shell.ts';
-import { CommandDock } from '../live/CommandDock.tsx';
-import { hasTaskDeliverable, ResultCard, type RecordsTab } from '../live/ResultCard.tsx';
-import { TaskHistory } from '../live/TaskHistory.tsx';
+import { CommandDock } from '../tasks/CommandDock.tsx';
+import { hasTaskDeliverable, ResultCard, type RecordsTab } from '../tasks/ResultCard.tsx';
+import { TaskHistory } from '../tasks/TaskHistory.tsx';
 import {
   buildCompanionTimeline,
   commandDockTaskAction,

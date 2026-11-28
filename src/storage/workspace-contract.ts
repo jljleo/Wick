@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import type { PlanEvent, UserRequest } from './domain.ts';
-import { piModelSelectionSchema } from './pi-contract.ts';
-import type { PiModelSelection } from './pi-contract.ts';
-import type { AgentMessage, AgentRecord, AgentStoredEvent, AgentTurn } from './agent-contract.ts';
+import { piModelSelectionSchema } from '../pi/pi-contract.ts';
+import type { PiModelSelection } from '../pi/pi-contract.ts';
+import type { AgentMessage, AgentRecord, AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
 import type { UsageTotals } from './usage-contract.ts';
-import type { ModelFailure } from './model-failure.ts';
+import type { ModelFailure } from '../pi/model-failure.ts';
 export { usageTotalsSchema, usageEntrySchema } from './usage-contract.ts';
 export type { UsageTotals, UsageEntry } from './usage-contract.ts';
 

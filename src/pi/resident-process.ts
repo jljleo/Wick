@@ -1,6 +1,6 @@
-import { UserError } from './domain.ts';
-import { residentOutputSchema } from './agent-protocol.ts';
-import type { AgentOpen, AgentProcess } from './agent-contract.ts';
+import { UserError } from '../storage/domain.ts';
+import { residentOutputSchema } from '../core/agent-protocol.ts';
+import type { AgentOpen, AgentProcess } from '../core/agent-contract.ts';
 import type { PiChannel } from './pi-host.ts';
 
 /** One channel, one bound Agent. Completion of a turn never implies process exit. */

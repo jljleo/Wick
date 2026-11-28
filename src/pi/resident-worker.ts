@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { residentInputSchema } from './agent-protocol.ts';
-import type { ResidentOutput } from './agent-protocol.ts';
-import type { PeerAction, PeerResult } from './agent-contract.ts';
+import { residentInputSchema } from '../core/agent-protocol.ts';
+import type { ResidentOutput } from '../core/agent-protocol.ts';
+import type { PeerAction, PeerResult } from '../core/agent-contract.ts';
 import { openPiSession } from './pi-session.ts';
-import { UserError } from './domain.ts';
+import { UserError } from '../storage/domain.ts';
 import { classifyModelFailure, modelFailureMessage } from './model-failure.ts';
 import type { ModelFailure } from './model-failure.ts';
 

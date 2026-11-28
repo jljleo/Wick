@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { agentOpenSchema, newAgent } from '../src/agent-contract.ts';
-import { taskRecordSchema } from '../src/workspace-contract.ts';
-import { Store } from '../src/store.ts';
+import { agentOpenSchema, newAgent } from '../src/core/agent-contract.ts';
+import { taskRecordSchema } from '../src/storage/workspace-contract.ts';
+import { Store } from '../src/storage/store.ts';
 
 const id = '11111111-1111-4111-8111-111111111111';
 

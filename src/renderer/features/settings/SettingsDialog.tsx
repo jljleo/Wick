@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { CompanionHotkey } from '../../../electron/contract.ts';
-import type { AgentState, PiModelSelection, PiPrompt } from '../../../pi-contract.ts';
-import type { WorkspaceSnapshot } from '../../../workspace-contract.ts';
+import type { AgentState, PiModelSelection, PiPrompt } from '../../../pi/pi-contract.ts';
+import type { WorkspaceSnapshot } from '../../../storage/workspace-contract.ts';
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from '../../components/ui/alert-dialog.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../components/ui/dialog.tsx';
 import { AppIcon, ChevronDown, Export, HelpCircle, Refresh, RotateLeft, X } from '../../components/ui/icon.tsx';

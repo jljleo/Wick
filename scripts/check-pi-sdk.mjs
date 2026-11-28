@@ -5,11 +5,11 @@ import { fileURLToPath } from 'node:url';
 
 export const EXPECTED_SESSION_VERSION = 3;
 export const ALLOWED_PI_IMPORT_FILES = new Set([
-  'src/agent-skills.ts',
-  'src/pi-agent.ts',
-  'src/pi-browser.ts',
-  'src/pi-session.ts',
-  'src/task-interaction.ts',
+  'src/pi/agent-skills.ts',
+  'src/pi/pi-agent.ts',
+  'src/pi/pi-browser.ts',
+  'src/pi/pi-session.ts',
+  'src/core/task-interaction.ts',
 ]);
 
 const PI_AI_PKG = '@earendil-works/pi-ai';
@@ -181,7 +181,7 @@ async function checkRuntimeContracts(loadRuntime, errors) {
   }
   if (piCodingAgent?.CURRENT_SESSION_VERSION !== EXPECTED_SESSION_VERSION) {
     errors.push(
-      `Unexpected CURRENT_SESSION_VERSION=${String(piCodingAgent?.CURRENT_SESSION_VERSION)} (expected ${EXPECTED_SESSION_VERSION}); review and update Zod session schemas in src/pi-session.ts.`,
+      `Unexpected CURRENT_SESSION_VERSION=${String(piCodingAgent?.CURRENT_SESSION_VERSION)} (expected ${EXPECTED_SESSION_VERSION}); review and update Zod session schemas in src/pi/pi-session.ts.`,
     );
   }
 }

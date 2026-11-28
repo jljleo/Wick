@@ -1,4 +1,4 @@
-import type { AgentStoredEvent, AgentTurn } from './agent-contract.ts';
+import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
 
 const mutatingBrowserActions = new Set(['open_tab', 'navigate', 'click', 'fill', 'press']);
 const preExecutionErrorCodes = new Set(['BRIDGE_UNAVAILABLE', 'TAB_NOT_FOUND', 'STALE_REF']);

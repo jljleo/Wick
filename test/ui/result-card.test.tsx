@@ -7,7 +7,7 @@ import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-acti
 import { ConfirmExecutionProvider, LOCAL_EXECUTION_CONSENT_KEY } from '../../src/renderer/hooks/use-confirm-execution.tsx';
 import { UiSettingsProvider } from '../../src/renderer/hooks/use-ui-settings.tsx';
 import { LAST_TASK_KEY, useShell } from '../../src/renderer/stores/shell.ts';
-import type { TaskDetail, TaskSummary } from '../../src/workspace-contract.ts';
+import type { TaskDetail, TaskSummary } from '../../src/storage/workspace-contract.ts';
 import { agentState, at, finishedTask, ids, waitingTask, workspace } from './data.ts';
 import { mockApi } from './mock-api.ts';
 

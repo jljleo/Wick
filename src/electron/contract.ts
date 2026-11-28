@@ -1,16 +1,16 @@
-import type { AgentState, AgentModelSettings, PiModelSelection } from '../pi-contract.ts';
-import type { UserAnswer } from '../domain.ts';
+import type { AgentState, AgentModelSettings, PiModelSelection } from '../pi/pi-contract.ts';
+import type { UserAnswer } from '../storage/domain.ts';
 import type {
   BrowserBridgeInfo, BrowserTreeSnapshot, FocusBrowserTabInput, OpenBrowserTabInput,
   RespondBrowserPairingInput, RevokeBrowserPairingInput,
-} from '../browser-bridge-contract.ts';
+} from '../browser/browser-bridge-contract.ts';
 import type {
   CompanionEvent, CompanionHotkey, CompanionMode, CompanionWindowState,
   SetCompanionHotkeyInput, SetCompanionModeInput,
 } from './companion-window.ts';
 import type {
   TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
-} from '../workspace-contract.ts';
+} from '../storage/workspace-contract.ts';
 
 export type {
   CompanionEvent,

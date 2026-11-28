@@ -1,6 +1,6 @@
-import type { AgentState } from '../../src/pi-contract.ts';
-import { BROWSER_AGENT_TOOL_IDS } from '../../src/workspace-contract.ts';
-import type { TaskSummary, WorkspaceSnapshot } from '../../src/workspace-contract.ts';
+import type { AgentState } from '../../src/pi/pi-contract.ts';
+import { BROWSER_AGENT_TOOL_IDS } from '../../src/storage/workspace-contract.ts';
+import type { TaskSummary, WorkspaceSnapshot } from '../../src/storage/workspace-contract.ts';
 
 export const at = '2026-11-03T08:00:00.000Z';
 export const ids = {

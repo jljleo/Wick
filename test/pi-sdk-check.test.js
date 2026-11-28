@@ -14,6 +14,7 @@ async function createSyntheticRepo(version = '1.6.0') {
   const root = await mkdtemp(join(tmpdir(), 'goallead-pi-sdk-check-'));
   for (const dir of [
     'scripts',
+    'src/pi',
     'src/renderer',
     'node_modules/@earendil-works/pi-ai/dist/utils',
     'node_modules/@earendil-works/pi-coding-agent',
@@ -37,7 +38,7 @@ async function createSyntheticRepo(version = '1.6.0') {
     join(root, 'scripts/install-oauth-page.mjs'),
     `if (version !== '${version}') throw new Error('bad');\nif (hash !== '${UPSTREAM_HASH}' && current !== page) throw new Error('changed');\n`,
   );
-  await writeFile(join(root, 'src/pi-agent.ts'), "import { ModelRuntime } from '@earendil-works/pi-coding-agent';\n");
+  await writeFile(join(root, 'src/pi/pi-agent.ts'), "import { ModelRuntime } from '@earendil-works/pi-coding-agent';\n");
   return root;
 }
 
@@ -115,7 +116,7 @@ test('checkPiSdk catches pinning, version alignment, OAuth gate, boundary, and r
     });
     assert.equal(runtimeFail.ok, false);
     assert.ok(runtimeFail.errors.some((e) => e.includes('settleCredentialWrites')));
-    assert.ok(runtimeFail.errors.some((e) => e.includes('CURRENT_SESSION_VERSION=4') && e.includes('src/pi-session.ts')));
+    assert.ok(runtimeFail.errors.some((e) => e.includes('CURRENT_SESSION_VERSION=4') && e.includes('src/pi/pi-session.ts')));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

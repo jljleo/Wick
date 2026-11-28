@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/renderer/app/App.tsx';
-import type { TaskSummary } from '../../src/workspace-contract.ts';
+import type { TaskSummary } from '../../src/storage/workspace-contract.ts';
 import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-action.tsx';
 import { ConfirmExecutionProvider, LOCAL_EXECUTION_CONSENT_KEY } from '../../src/renderer/hooks/use-confirm-execution.tsx';
 import { UiSettingsProvider } from '../../src/renderer/hooks/use-ui-settings.tsx';

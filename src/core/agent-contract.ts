@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { eventSchema, messageSchema, planSchema, userAnswerSchema, userRequestSchema } from './domain.ts';
-import { piModelSelectionSchema, piExecutionSettingsSchema } from './pi-contract.ts';
-import { modelFailureSchema } from './model-failure.ts';
-import type { AgentEvent } from './domain.ts';
-import type { PiModelSelection } from './pi-contract.ts';
-import { browserIdSchema, browserTabSchema, validateHttpUrl } from './browser-bridge-contract.ts';
+import { eventSchema, messageSchema, planSchema, userAnswerSchema, userRequestSchema } from '../storage/domain.ts';
+import { piModelSelectionSchema, piExecutionSettingsSchema } from '../pi/pi-contract.ts';
+import { modelFailureSchema } from '../pi/model-failure.ts';
+import type { AgentEvent } from '../storage/domain.ts';
+import type { PiModelSelection } from '../pi/pi-contract.ts';
+import { browserIdSchema, browserTabSchema, validateHttpUrl } from '../browser/browser-bridge-contract.ts';
 
 export const agentRecordSchema = z.object({
   id: z.uuid(), title: z.string().trim().min(1).max(160), instructions: z.string().max(4000),

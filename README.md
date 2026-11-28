@@ -8,9 +8,12 @@ CodeLead 是一个本地优先的 Electron 桌面工作台，用来连接用户�
 ## 核心目录
 
 - `src/electron/`：Electron 主进程、Preload 桥接、CSP 与 IPC 注册
-- `src/`：Workbench 任务协调、SQLite 存储、Pi SDK 会话、回环浏览器桥接、Playwright 驱动与中转、静态截图及固定原子浏览器工具
+- `src/core/`：Workbench 任务协调、通用契约、日志与进程管理
+- `src/browser/`：回环浏览器桥接、CDP 中转、Playwright 驱动与衍生标签追踪
+- `src/pi/`：Pi SDK 薄适配层、隔离 `utilityProcess` 会话与固定原子浏览器工具
+- `src/storage/`：SQLite v8 存储、领域模型与用量快照
 - `extensions/chromium/`：极薄 Chromium Manifest V3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发，兼容 Chrome / Edge / Arc / Brave）
-- `src/renderer/`：React 19 + TypeScript 前端悬浮伴侣（`features/companion/`，复用 `features/live/`、`UsagePage`、`SettingsDialog`）
+- `src/renderer/`：React 19 + TypeScript 前端悬浮伴侣（`features/companion/`，复用 `features/tasks/`、`UsagePage`、`SettingsDialog`）
 - `docs/design-v2/`：`CommandDock` 命令条交互原型参考（旧版大画布 `v2-demo-*` 原型已清理）
 - `scripts/`：OAuth 回调页安装（`install-oauth-page.mjs`）、Pi SDK 升级契约检查（`check-pi-sdk.mjs`）、脱敏运行态诊断（`doctor.mjs`）与打包产物烟测（`package-smoke.mjs`）脚本
 - `test/`：宿主、存储、IPC、回环桥接、CDP 中转与驱动、React UI 与真实 Electron 回归测试

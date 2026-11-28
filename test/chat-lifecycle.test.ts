@@ -3,8 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Store } from '../src/store.ts';
-import { Workbench } from '../src/workbench.ts';
+import { Store } from '../src/storage/store.ts';
+import { Workbench } from '../src/core/workbench.ts';
 import { FakeRuntime, settings } from './agent-fixture.ts';
 
 test('Browser Agent 支持流式事件、停止后继续与失败反馈', async () => {

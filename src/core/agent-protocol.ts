@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { agentOpenSchema, peerActionSchema, peerResultSchema } from './agent-contract.ts';
-import { eventSchema } from './domain.ts';
-import { modelFailureSchema } from './model-failure.ts';
+import { eventSchema } from '../storage/domain.ts';
+import { modelFailureSchema } from '../pi/model-failure.ts';
 export const residentInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent_open'), input: agentOpenSchema }).strict(),
   z.object({ kind: z.literal('agent_turn'), runId: z.uuid(), text: z.string().min(1).max(20000) }).strict(),

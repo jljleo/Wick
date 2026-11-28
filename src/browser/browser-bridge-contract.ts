@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { UserError } from './domain.ts';
+import { UserError } from '../storage/domain.ts';
 
 export const DEFAULT_BRIDGE_PORT = 37219;
 export const BRIDGE_WS_PATH = '/bridge';

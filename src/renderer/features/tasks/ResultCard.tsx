@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { TaskDetail, TaskMessage, TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
+import type { TaskDetail, TaskMessage, TaskSummary, WorkspaceSnapshot } from '../../../storage/workspace-contract.ts';
 import { EmptyNote } from '../../components/ui.tsx';
 import {
   AppIcon,
@@ -16,7 +16,7 @@ import { api } from '../../lib/api.ts';
 import { formatTime, participantStatusLabels } from '../../lib/format.ts';
 import { MarkdownText } from '../../lib/markdown.tsx';
 import { useShell } from '../../stores/shell.ts';
-import { buildCompanionTimeline, isBrowserOutcomeBlocked, isTaskActive } from '../tasks/task-message-gate.ts';
+import { buildCompanionTimeline, isBrowserOutcomeBlocked, isTaskActive } from './task-message-gate.ts';
 import { ModelFailureRecovery } from './ModelFailureRecovery.tsx';
 import { PendingForms } from './PendingForms.tsx';
 

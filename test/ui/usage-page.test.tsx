@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-action.tsx';
 import { UsagePage } from '../../src/renderer/pages/UsagePage.tsx';
 import { useShell } from '../../src/renderer/stores/shell.ts';
-import type { UsageSummary } from '../../src/workspace-contract.ts';
+import type { UsageSummary } from '../../src/storage/workspace-contract.ts';
 import { ids, workspace } from './data.ts';
 import { mockApi } from './mock-api.ts';
 

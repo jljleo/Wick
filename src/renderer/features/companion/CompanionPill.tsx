@@ -1,5 +1,5 @@
 import type { CompanionHotkey } from '../../../electron/contract.ts';
-import type { TaskSummary } from '../../../workspace-contract.ts';
+import type { TaskSummary } from '../../../storage/workspace-contract.ts';
 import { AppIcon, ChevronUp, Layers, Plus } from '../../components/ui/icon.tsx';
 import { isBrowserOutcomeBlocked, isTaskActive } from '../tasks/task-message-gate.ts';
 

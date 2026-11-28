@@ -1,9 +1,9 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { BROWSER_KEYS, browserActionSchema, peerResultSchema } from './agent-contract.ts';
-import type { BrowserAction, PeerAction, PeerResult } from './agent-contract.ts';
-import { UserError } from './domain.ts';
+import { BROWSER_KEYS, browserActionSchema, peerResultSchema } from '../core/agent-contract.ts';
+import type { BrowserAction, PeerAction, PeerResult } from '../core/agent-contract.ts';
+import { UserError } from '../storage/domain.ts';
 
 const browserId = Type.String({ minLength: 1, maxLength: 120 });
 const tabId = Type.Integer({ minimum: 1 });

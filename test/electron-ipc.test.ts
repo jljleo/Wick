@@ -8,8 +8,8 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
-import { BROWSER_AGENT_TOOL_IDS } from '../src/workspace-contract.ts';
-import type { TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/workspace-contract.ts';
+import { BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
+import type { TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/storage/workspace-contract.ts';
 import { IPC_CHANNELS } from '../src/electron/ipc-channels.ts';
 
 async function until(predicate: () => boolean | Promise<boolean>) {

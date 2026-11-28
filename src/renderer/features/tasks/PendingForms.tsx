@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
-import type { UserAnswer, UserRequest } from '../../../domain.ts';
-import type { PendingAction, TaskSummary } from '../../../workspace-contract.ts';
+import type { UserAnswer, UserRequest } from '../../../storage/domain.ts';
+import type { PendingAction, TaskSummary } from '../../../storage/workspace-contract.ts';
 import { Textarea } from '../../components/ui/textarea.tsx';
 import { EmptyNote } from '../../components/ui.tsx';
 import { useConfirmExecution } from '../../hooks/use-confirm-execution.tsx';

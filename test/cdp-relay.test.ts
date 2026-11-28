@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { chromium, type CDPSession } from 'playwright-core';
-import { CdpRelay } from '../src/cdp-relay.ts';
-import { BrowserBridgeServer } from '../src/browser-bridge.ts';
-import type { BrowserCdpEvent, BrowserTabDetachedEvent } from '../src/browser-bridge-contract.ts';
+import { CdpRelay } from '../src/browser/cdp-relay.ts';
+import { BrowserBridgeServer } from '../src/browser/browser-bridge.ts';
+import type { BrowserCdpEvent, BrowserTabDetachedEvent } from '../src/browser/browser-bridge-contract.ts';
 
 async function upgradeStatus(endpoint: string, origin: string): Promise<number | undefined> {
   const url = new URL(endpoint);

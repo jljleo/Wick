@@ -1,8 +1,8 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { UserError } from './domain.ts';
-import type { SkillId } from './workspace-contract.ts';
+import { UserError } from '../storage/domain.ts';
+import type { SkillId } from '../storage/workspace-contract.ts';
 import { getAgentSkill } from './agent-skill-catalog.ts';
 export { listAgentSkills } from './agent-skill-catalog.ts';
 

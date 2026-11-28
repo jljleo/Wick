@@ -1,5 +1,5 @@
-import type { AgentStoredEvent } from '../../../agent-contract.ts';
-import type { TaskSubmission, TaskSummary } from '../../../workspace-contract.ts';
+import type { AgentStoredEvent } from '../../../core/agent-contract.ts';
+import type { TaskSubmission, TaskSummary } from '../../../storage/workspace-contract.ts';
 import { api } from '../../lib/api.ts';
 import type { SendTransaction } from '../../stores/shell.ts';
 

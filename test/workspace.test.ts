@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
-import { Workbench } from '../src/workbench.ts';
-import { residentProcess } from '../src/resident-process.ts';
-import type { PiChannel } from '../src/pi-host.ts';
-import { UserError, userRequestSchema } from '../src/domain.ts';
-import { BROWSER_AGENT_TOOL_IDS, browserInterventionPrompt } from '../src/workspace-contract.ts';
+import { Workbench } from '../src/core/workbench.ts';
+import { residentProcess } from '../src/pi/resident-process.ts';
+import type { PiChannel } from '../src/pi/pi-host.ts';
+import { UserError, userRequestSchema } from '../src/storage/domain.ts';
+import { BROWSER_AGENT_TOOL_IDS, browserInterventionPrompt } from '../src/storage/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 
 const delay = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));

@@ -1,6 +1,6 @@
 import type { Store } from './store.ts';
 import type { PendingAction, TaskDetail, TaskStatus, TaskSummary } from './workspace-contract.ts';
-import { browserOutcomeUncertain } from './browser-outcome.ts';
+import { browserOutcomeUncertain } from '../browser/browser-outcome.ts';
 
 export function taskSummary(store: Store, taskId: string): TaskSummary {
   const task = store.workspace.task(taskId);

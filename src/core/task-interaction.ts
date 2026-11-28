@@ -4,9 +4,9 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import { peerResultSchema, peerActionSchema } from './agent-contract.ts';
 import type { PeerAction, PeerResult } from './agent-contract.ts';
-import { UserError } from './domain.ts';
-import type { AgentEvent } from './domain.ts';
-import { userRequestInputSchema } from './domain.ts';
+import { UserError } from '../storage/domain.ts';
+import type { AgentEvent } from '../storage/domain.ts';
+import { userRequestInputSchema } from '../storage/domain.ts';
 
 const planInput = z.object({
   change: z.enum(['initial', 'minor', 'material']), summary: z.string().trim().min(1).max(200),

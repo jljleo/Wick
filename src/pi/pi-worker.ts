@@ -1,14 +1,14 @@
 import { residentWorker } from './resident-worker.ts';
-import type { ResidentOutput } from './agent-protocol.ts';
+import type { ResidentOutput } from '../core/agent-protocol.ts';
 import { net } from 'electron';
 import { createPiRuntime, piCatalog, refreshPiCatalog, piInstallationId, clearOpenAIAccountCache } from './pi-agent.ts';
 import type { ProviderRefreshFailure } from './pi-agent.ts';
 import { piWorkerInputSchema } from './pi-contract.ts';
 import type { PiWorkerOutput, PiPrompt } from './pi-contract.ts';
-import { UserError } from './domain.ts';
+import { UserError } from '../storage/domain.ts';
 import { authenticationFailure } from './pi-auth.ts';
 import { installPiFetch } from './pi-network.ts';
-import { createStructuredLogger } from './logging.ts';
+import { createStructuredLogger } from '../core/logging.ts';
 
 // Pi SDK uses global fetch. In Electron, route it through Chromium so OAuth/model requests obey the app/system proxy instead of Node's direct network stack.
 installPiFetch(((input, init) => net.fetch(input instanceof URL ? input.toString() : input, init)) as typeof fetch);

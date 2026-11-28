@@ -2,13 +2,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BrowserTreeSnapshot } from '../../src/browser-bridge-contract.ts';
+import type { BrowserTreeSnapshot } from '../../src/browser/browser-bridge-contract.ts';
 import { App } from '../../src/renderer/app/App.tsx';
 import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-action.tsx';
 import { ConfirmExecutionProvider, LOCAL_EXECUTION_CONSENT_KEY } from '../../src/renderer/hooks/use-confirm-execution.tsx';
 import { UiSettingsProvider } from '../../src/renderer/hooks/use-ui-settings.tsx';
 import { LAST_TASK_KEY, SEND_TRANSACTIONS_KEY, useShell } from '../../src/renderer/stores/shell.ts';
-import type { TaskSummary } from '../../src/workspace-contract.ts';
+import type { TaskSummary } from '../../src/storage/workspace-contract.ts';
 import { agentState, at, finishedTask, ids, waitingTask, workspace } from './data.ts';
 import { mockApi } from './mock-api.ts';
 

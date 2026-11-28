@@ -6,12 +6,12 @@
 Electron 主进程（可信宿主：src/electron/main.ts）
   ├─ CompanionWindow（src/electron/companion-window.ts）：四态窗口、位置与热键状态
   ├─ Preload + Typed IPC（contract.ts / ipc-channels.ts / ipc-actions.ts，含 onCompanionEvent 事件）
-  ├─ Workbench（src/workbench.ts）：全局单执行互斥、任务生命周期、暂停/核对继续、停止/归档/删除协调
-  │    ├─ BrowserPeerSession（src/browser-peer.ts）→ BrowserDriver（src/browser-driver.ts）→ CdpRelay（src/cdp-relay.ts）
-  ├─ Store（src/store.ts / agent-store.ts / workspace-store.ts）：SQLite schema v8
-  ├─ BrowserBridgeServer（127.0.0.1 回环 WS）：browser-bridge-contract.ts / loopback-ws.ts / browser-bridge.ts ↔ extensions/chromium/
-  └─ PiHost / PiSession（src/pi-host.ts / pi-session.ts，运行在 utilityProcess）
-       ├─ 固定原子浏览器工具（src/pi-browser.ts，经 peer_request{kind:'browser'} 调主进程）：
+  ├─ Workbench（src/core/workbench.ts）：全局单执行互斥、任务生命周期、暂停/核对继续、停止/归档/删除协调
+  │    ├─ BrowserPeerSession（src/browser/browser-peer.ts）→ BrowserDriver（src/browser/browser-driver.ts）→ CdpRelay（src/browser/cdp-relay.ts）
+  ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts）：SQLite schema v8
+  ├─ BrowserBridgeServer（127.0.0.1 回环 WS）：src/browser/{browser-bridge-contract,loopback-ws,browser-bridge}.ts ↔ extensions/chromium/
+  └─ PiHost / PiSession（src/pi/pi-host.ts / pi-session.ts，运行在 utilityProcess）
+       ├─ 固定原子浏览器工具（src/pi/pi-browser.ts，经 peer_request{kind:'browser'} 调主进程）：
        │    list_tabs / open_tab / focus_tab / navigate / observe / click / fill / press / scroll / wait_for
        ├─ submit_plan
        ├─ request_user_input
@@ -21,7 +21,7 @@ React Renderer（不可信呈现边界：src/renderer/）
   ├─ AppShell（App.tsx / stores/shell.ts）
   ├─ CompanionShell（src/renderer/features/companion/，四态悬浮伴侣）
   │    ├─ hooks/use-browser-tree.ts（标签树轮询共享 Hook）
-  │    └─ features/live/（CommandDock / ResultCard / PendingForms / ModelFailureRecovery / TaskHistory）
+  │    └─ features/tasks/（CommandDock / ResultCard / PendingForms / ModelFailureRecovery / TaskHistory / task-message-gate）
   └─ UsagePage / SettingsDialog
 ```
 
@@ -68,15 +68,15 @@ React Renderer（不可信呈现边界：src/renderer/）
 
 ## Pi SDK 依赖与升级维护
 
-- **锁版与薄适配边界**：`package.json` 中的 `@earendil-works/pi-ai` 与 `@earendil-works/pi-coding-agent` 必须严格锁定同一精确版本（禁止 `^` / `~` / `*`）。仅允许 5 个适配文件直接导入 Pi SDK：`src/pi-agent.ts`、`src/pi-session.ts`、`src/pi-browser.ts`、`src/task-interaction.ts`、`src/agent-skills.ts`；Electron 主进程、Workbench 与 Renderer 一律通过内部契约层交互。
+- **锁版与薄适配边界**：`package.json` 中的 `@earendil-works/pi-ai` 与 `@earendil-works/pi-coding-agent` 必须严格锁定同一精确版本（禁止 `^` / `~` / `*`）。仅允许 5 个适配文件直接导入 Pi SDK：`src/pi/pi-agent.ts`、`src/pi/pi-session.ts`、`src/pi/pi-browser.ts`、`src/core/task-interaction.ts`、`src/pi/agent-skills.ts`；Electron 主进程、Workbench 与 Renderer 一律通过内部契约层交互。
 - **核心运行时契约（由 `npm run check:pi-sdk` 自动校验）**：
   - `ModelRuntime.prototype.settleCredentialWrites`：短生命周期 worker 退出与会话关闭前必须等待凭证写盘落盘，防止单次消费的 OAuth 刷新令牌丢失；
-  - `CURRENT_SESSION_VERSION = 3`：与 `src/pi-session.ts` 中会话 JSONL header / message / entry 的 Zod schema 对齐；
+  - `CURRENT_SESSION_VERSION = 3`：与 `src/pi/pi-session.ts` 中会话 JSONL header / message / entry 的 Zod schema 对齐；
   - `scripts/install-oauth-page.mjs`：通过精确 `pi-ai` 版本号与上游 `dist/utils/oauth-page.js` SHA-256 门禁校验后再覆盖安装 GoalLead 回调页 `scripts/oauth-page.mjs`；
   - 目录测试 fixture 约束：`test/pi-catalog-lifecycle.test.ts` 与 `test/fixtures/pi-worker-*` 须使用合成模型 ID 与动态未来 `Last-Modified`，避免与新版本内置模型快照产生覆盖冲突。
 - **标准升级清单**：
   1. **同步锁版**：执行 `npm outdated @earendil-works/pi-ai @earendil-works/pi-coding-agent`，并用 `npm install --save-exact @earendil-works/pi-ai@<ver> @earendil-works/pi-coding-agent@<ver>` 同步升级。
   2. **审阅 OAuth 补丁**：对比 `node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js` 上游改动与 SHA-256，更新 `scripts/install-oauth-page.mjs` 与 `test/oauth-page.test.js`，随后执行 `npm run build` 重新安装回调页。
-  3. **校验 SDK 契约**：执行 `npm run check:pi-sdk`；若 `CURRENT_SESSION_VERSION` 或 API 签名变动，同步更新 `src/pi-session.ts` 或对应适配文件。
+  3. **校验 SDK 契约**：执行 `npm run check:pi-sdk`；若 `CURRENT_SESSION_VERSION` 或 API 签名变动，同步更新 `src/pi/pi-session.ts` 或对应适配文件。
   4. **定向回归**：执行 `npm run check && npm run build && node --test test/oauth-page.test.js test/pi-sdk-check.test.js test/pi.test.ts test/pi-catalog-lifecycle.test.ts test/pi-host.test.ts test/pi-session.test.ts test/pi-auth.test.ts test/pi-settings.test.ts test/pi-network.test.ts test/model-failure.test.ts test/pi-worker-runtime.test.js && npm run test:ui`。
   5. **打包烟测**：执行 `npm run package:dir && npm run package:smoke`，在隔离用户目录确认打包产物正常启动且模型目录可用。

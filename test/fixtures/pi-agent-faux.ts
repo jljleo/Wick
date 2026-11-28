@@ -4,7 +4,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export * from '../../src/pi-agent.ts';
+export * from '../../src/pi/pi-agent.ts';
 
 function suspended(text: string) {
   if (text !== '受控浏览器挂起') return null;

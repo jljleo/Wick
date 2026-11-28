@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyModelFailure, modelFailureMessage } from '../src/model-failure.ts';
-import { UserError } from '../src/domain.ts';
-import { failureForTurnError } from '../src/resident-worker.ts';
+import { classifyModelFailure, modelFailureMessage } from '../src/pi/model-failure.ts';
+import { UserError } from '../src/storage/domain.ts';
+import { failureForTurnError } from '../src/pi/resident-worker.ts';
 
 test('BUG-0147：模型失败按认证、额度、网络、中止和未知原因分类并保留原始证据', () => {
   const cases = [

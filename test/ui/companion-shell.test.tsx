@@ -4,8 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentStoredEvent } from '../../src/agent-contract.ts';
-import type { BrowserTreeSnapshot } from '../../src/browser-bridge-contract.ts';
+import type { AgentStoredEvent } from '../../src/core/agent-contract.ts';
+import type { BrowserTreeSnapshot } from '../../src/browser/browser-bridge-contract.ts';
 import type { CompanionEvent, CompanionMode, CompanionWindowState } from '../../src/electron/contract.ts';
 import {
   buildCompanionTimeline,
@@ -20,7 +20,7 @@ import { SettingsDialog } from '../../src/renderer/features/settings/SettingsDia
 import { findActiveBrowserTab } from '../../src/renderer/features/companion/TabPicker.tsx';
 import { CompanionPill } from '../../src/renderer/features/companion/CompanionPill.tsx';
 import { CREATE_DRAFT_KEY, useShell } from '../../src/renderer/stores/shell.ts';
-import type { TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../src/workspace-contract.ts';
+import type { TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../src/storage/workspace-contract.ts';
 import { agentState, at, finishedTask, ids, waitingTask, workspace } from './data.ts';
 import { mockApi } from './mock-api.ts';
 

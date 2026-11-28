@@ -6,13 +6,13 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import type { JsonObject } from '@earendil-works/pi-ai';
-import { createPiRuntime } from '../src/pi-agent.ts';
-import { openPiSession } from '../src/pi-session.ts';
+import { createPiRuntime } from '../src/pi/pi-agent.ts';
+import { openPiSession } from '../src/pi/pi-session.ts';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import type { AgentOpen, PeerResult } from '../src/agent-contract.ts';
-import type { AgentEvent } from '../src/domain.ts';
-import { residentOutputSchema } from '../src/agent-protocol.ts';
-import { BROWSER_AGENT_TOOL_IDS } from '../src/workspace-contract.ts';
+import type { AgentOpen, PeerResult } from '../src/core/agent-contract.ts';
+import type { AgentEvent } from '../src/storage/domain.ts';
+import { residentOutputSchema } from '../src/core/agent-protocol.ts';
+import { BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 
 const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
 async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
@@ -198,7 +198,7 @@ test('SDK cache warming usage entries remain valid across Agent restart', async 
 test('BUG-0029：输入请求策略到达模型上下文，提问通过有身份的待办等待并继续', async () => {
   const f = await fixture();
   let answer!: (result: PeerResult) => void;
-  let requested: Extract<import('../src/agent-contract.ts').PeerAction, { kind: 'user_input' }> | undefined;
+  let requested: Extract<import('../src/core/agent-contract.ts').PeerAction, { kind: 'user_input' }> | undefined;
   let calls = 0, settled = false;
   const session = await openPiSession(f.input, async action => {
     assert.equal(action.kind, 'user_input');
@@ -269,7 +269,7 @@ test('动态问题由真实SDK工具校验并传递，答案按问题身份返�
     { id: 'office', label: '办公', description: '以办公会议为主', recommended: false },
   ] }];
   let requests = 0;
-  const events: import('../src/domain.ts').AgentEvent[] = [];
+  const events: import('../src/storage/domain.ts').AgentEvent[] = [];
   const session = await openPiSession(f.input, async action => {
     assert.equal(action.kind, 'user_input');
     if (action.kind !== 'user_input') throw new Error('unexpected plan');

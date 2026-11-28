@@ -7,7 +7,7 @@ import { SettingsDialog } from '../../src/renderer/features/settings/SettingsDia
 import { ConfirmExecutionProvider } from '../../src/renderer/hooks/use-confirm-execution.tsx';
 import { ConfirmActionProvider } from '../../src/renderer/hooks/use-confirm-action.tsx';
 import { UiSettingsProvider } from '../../src/renderer/hooks/use-ui-settings.tsx';
-import type { AgentState } from '../../src/pi-contract.ts';
+import type { AgentState } from '../../src/pi/pi-contract.ts';
 import { useShell } from '../../src/renderer/stores/shell.ts';
 import { agentState, workspace } from './data.ts';
 import { mockApi } from './mock-api.ts';

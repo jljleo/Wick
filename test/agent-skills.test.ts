@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSkillTool, listAgentSkills } from '../src/agent-skills.ts';
+import { createSkillTool, listAgentSkills } from '../src/pi/agent-skills.ts';
 
 test('静态技能只返回摘要，按绑定ID读取且不接受路径或权限参数', async () => {
   const catalog = listAgentSkills();

@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS } from '../src/workspace-contract.ts';
-import { Store } from '../src/store.ts';
+import { BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
+import { Store } from '../src/storage/store.ts';
 
 const model = { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' as const };
 

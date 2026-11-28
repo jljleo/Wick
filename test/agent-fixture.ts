@@ -1,10 +1,10 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store } from '../src/store.ts';
-import { Workbench } from '../src/workbench.ts';
-import type { AgentOpen, AgentProcess, AgentRuntime } from '../src/agent-contract.ts';
-import { defaultPiSettings } from '../src/pi-contract.ts';
+import { Store } from '../src/storage/store.ts';
+import { Workbench } from '../src/core/workbench.ts';
+import type { AgentOpen, AgentProcess, AgentRuntime } from '../src/core/agent-contract.ts';
+import { defaultPiSettings } from '../src/pi/pi-contract.ts';
 
 export type TurnInput = Parameters<AgentProcess['run']>[0];
 export type RunHandler = (turn: TurnInput, agent: AgentOpen) => Promise<{ text: string }>;

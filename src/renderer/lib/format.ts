@@ -1,4 +1,4 @@
-import type { ParticipantView, TaskStatus } from '../../workspace-contract.ts';
+import type { ParticipantView, TaskStatus } from '../../storage/workspace-contract.ts';
 
 export const taskStatusLabels: Record<TaskStatus, string> = {
   idle: '尚未开始',

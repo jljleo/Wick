@@ -4,8 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { newAgent } from '../src/agent-contract.ts';
-import { Store } from '../src/store.ts';
+import { newAgent } from '../src/core/agent-contract.ts';
+import { Store } from '../src/storage/store.ts';
 
 const model = { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' as const };
 

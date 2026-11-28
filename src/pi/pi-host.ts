@@ -3,9 +3,9 @@ import { dirname, join } from 'node:path';
 import { piSettingsSchema, defaultPiSettings, parseStoredPiSettings, piWorkerOutputSchema } from './pi-contract.ts';
 import type { PiSettings, PiSnapshot, PiWorkerInput, PiWorkerOutput, PiAuthState, PiCatalog, PiModelSelection } from './pi-contract.ts';
 import { residentProcess } from './resident-process.ts';
-import type { ResidentInput } from './agent-protocol.ts';
-import type { AgentOpen, AgentRuntime } from './agent-contract.ts';
-import { UserError } from './domain.ts';
+import type { ResidentInput } from '../core/agent-protocol.ts';
+import type { AgentOpen, AgentRuntime } from '../core/agent-contract.ts';
+import { UserError } from '../storage/domain.ts';
 
 export interface PiChannel {
   send(message: PiWorkerInput | ResidentInput): void;

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { authenticationFailure } from '../src/pi-auth.ts';
+import { authenticationFailure } from '../src/pi/pi-auth.ts';
 
 test('认证错误说明失败阶段，不转发 SDK 的令牌、授权码或响应正文', () => {
   const secret = 'fixture-secret-do-not-forward';

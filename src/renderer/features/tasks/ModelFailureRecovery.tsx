@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { modelFailureMessage } from '../../../model-failure.ts';
-import type { TaskSummary } from '../../../workspace-contract.ts';
+import { modelFailureMessage } from '../../../pi/model-failure.ts';
+import type { TaskSummary } from '../../../storage/workspace-contract.ts';
 import { api } from '../../lib/api.ts';
 import { useShell } from '../../stores/shell.ts';
 

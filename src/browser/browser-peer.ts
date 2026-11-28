@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { BrowserAction, BrowserResultData } from './agent-contract.ts';
+import type { BrowserAction, BrowserResultData } from '../core/agent-contract.ts';
 import type { BrowserBridgeServer } from './browser-bridge.ts';
 import { BrowserDriver, StaleRefError } from './browser-driver.ts';
-import { UserError } from './domain.ts';
+import { UserError } from '../storage/domain.ts';
 
 function singleLine(text: string, maxLength = 300): string {
   const line = text

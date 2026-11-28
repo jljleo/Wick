@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { UserError } from './domain.ts';
+import { UserError } from '../storage/domain.ts';
 import {
   DEFAULT_BRIDGE_PORT,
   extensionMessageSchema,

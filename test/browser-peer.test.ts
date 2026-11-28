@@ -4,14 +4,14 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium, type CDPSession, type Page } from 'playwright-core';
-import { peerActionSchema, peerResultSchema } from '../src/agent-contract.ts';
-import { createBrowserTools } from '../src/pi-browser.ts';
-import { Store } from '../src/store.ts';
-import { UserError } from '../src/domain.ts';
-import { Workbench } from '../src/workbench.ts';
+import { peerActionSchema, peerResultSchema } from '../src/core/agent-contract.ts';
+import { createBrowserTools } from '../src/pi/pi-browser.ts';
+import { Store } from '../src/storage/store.ts';
+import { UserError } from '../src/storage/domain.ts';
+import { Workbench } from '../src/core/workbench.ts';
 import { FakeRuntime, settings } from './agent-fixture.ts';
-import { BrowserBridgeServer } from '../src/browser-bridge.ts';
-import { BrowserPeerSession, summarizeBrowserAction } from '../src/browser-peer.ts';
+import { BrowserBridgeServer } from '../src/browser/browser-bridge.ts';
+import { BrowserPeerSession, summarizeBrowserAction } from '../src/browser/browser-peer.ts';
 
 test('浏览器 peer 只接受固定动作和无凭据的 HTTP(S) 地址', () => {
   const parse = (action: unknown) => peerActionSchema.safeParse({ kind: 'browser', action });

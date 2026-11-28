@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { Store } from '../src/store.ts';
+import { Store } from '../src/storage/store.ts';
 
 test('旧任务库拒绝打开且原文件与记录完整保留', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-legacy-task-db-'));

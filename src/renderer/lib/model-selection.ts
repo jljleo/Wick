@@ -1,4 +1,4 @@
-import type { ThinkingLevel } from '../../pi-contract.ts';
+import type { ThinkingLevel } from '../../pi/pi-contract.ts';
 
 export function nextThinkingLevel(levels: readonly ThinkingLevel[], current: ThinkingLevel | undefined): ThinkingLevel {
   if (current && levels.includes(current)) return current;

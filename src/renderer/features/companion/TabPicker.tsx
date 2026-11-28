@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
-import type { BrowserTreeSnapshot, PendingBrowserPairing } from '../../../browser-bridge-contract.ts';
+import type { BrowserTreeSnapshot, PendingBrowserPairing } from '../../../browser/browser-bridge-contract.ts';
 import { Button } from '../../components/ui/button.tsx';
 import {
   Dialog,

@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { TaskStatus, WorkspaceSnapshot } from '../../../workspace-contract.ts';
+import type { TaskStatus, WorkspaceSnapshot } from '../../../storage/workspace-contract.ts';
 import { Button } from '../../components/ui/button.tsx';
 import { AppIcon, Archive, ArchiveUp, ChevronDown, ChevronUp, Clock, Cpu, Edit, Search, Trash, X } from '../../components/ui/icon.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover.tsx';

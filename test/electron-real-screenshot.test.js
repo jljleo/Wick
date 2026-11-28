@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { _electron as electron, chromium } from 'playwright';
 import electronPath from 'electron';
-import { Store } from '../src/store.ts';
-import { Workbench } from '../src/workbench.ts';
-import { defaultPiSettings } from '../src/pi-contract.ts';
-import { BROWSER_AGENT_TOOL_IDS } from '../src/workspace-contract.ts';
+import { Store } from '../src/storage/store.ts';
+import { Workbench } from '../src/core/workbench.ts';
+import { defaultPiSettings } from '../src/pi/pi-contract.ts';
+import { BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import { startBridgeChromiumClient } from './fixtures/bridge-chromium-client.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -31,7 +31,7 @@ async function prepare(directory, settings) {
   await symlink(join(root, 'node_modules'), join(appDirectory, 'node_modules'), 'dir');
   await cp(join(root, 'dist'), join(appDirectory, 'dist'), { recursive: true });
   await build({
-    entryPoints: [join(root, 'src/pi-worker.ts')],
+    entryPoints: [join(root, 'src/pi/pi-worker.ts')],
     outfile: join(appDirectory, 'dist/electron/pi-worker.mjs'),
     bundle: true,
     packages: 'external',
@@ -42,8 +42,8 @@ async function prepare(directory, settings) {
       name: 'faux-pi-runtime',
       setup(plugin) {
         plugin.onResolve({ filter: /^\.\/pi-agent(?:\.ts)?$/ }, args =>
-          args.importer.endsWith(join(root, 'src/pi-session.ts'))
-            || args.importer.endsWith(join(root, 'src/pi-worker.ts'))
+          args.importer.endsWith(join(root, 'src/pi/pi-session.ts'))
+            || args.importer.endsWith(join(root, 'src/pi/pi-worker.ts'))
             ? { path: join(root, 'test/fixtures/pi-agent-faux.ts') }
             : undefined);
       },

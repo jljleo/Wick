@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { createPiRuntime } from '../src/pi-agent.ts';
-import { openPiSession } from '../src/pi-session.ts';
-import type { PiCatalog } from '../src/pi-contract.ts';
-import type { AgentOpen } from '../src/agent-contract.ts';
+import { createPiRuntime } from '../src/pi/pi-agent.ts';
+import { openPiSession } from '../src/pi/pi-session.ts';
+import type { PiCatalog } from '../src/pi/pi-contract.ts';
+import type { AgentOpen } from '../src/core/agent-contract.ts';
 
 const provider = 'kimi-coding';
 const lastModified = new Date(Date.now() + 86_400_000).toUTCString();
@@ -23,7 +23,7 @@ const k31 = {
 
 type RefreshPiCatalog = (runtime: ModelRuntime, options?: { providers?: readonly string[]; force?: boolean; signal?: AbortSignal }) => Promise<PiCatalog>;
 async function refresher(): Promise<RefreshPiCatalog> {
-  const module = await import('../src/pi-agent.ts');
+  const module = await import('../src/pi/pi-agent.ts');
   assert.ok('refreshPiCatalog' in module, '应用必须提供统一的显式目录刷新入口');
   return module.refreshPiCatalog as RefreshPiCatalog;
 }

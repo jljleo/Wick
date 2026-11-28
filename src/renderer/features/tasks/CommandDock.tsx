@@ -1,9 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import type { BrowserTreeSnapshot } from '../../../browser-bridge-contract.ts';
+import type { BrowserTreeSnapshot } from '../../../browser/browser-bridge-contract.ts';
 import type { BrowserTarget } from '../../../electron/contract.ts';
-import type { AgentState, PiModelSelection, ThinkingLevel } from '../../../pi-contract.ts';
-import type { TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../../workspace-contract.ts';
+import type { AgentState, PiModelSelection, ThinkingLevel } from '../../../pi/pi-contract.ts';
+import type { TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../../storage/workspace-contract.ts';
 import { Button } from '../../components/ui/button.tsx';
 import {
   AppIcon,
@@ -26,7 +26,7 @@ import {
   isBrowserOutcomeBlocked,
   isTaskActive,
   taskMessageSubmission,
-} from '../tasks/task-message-gate.ts';
+} from './task-message-gate.ts';
 import { safeFaviconDataUrl, tabMonogram } from '../companion/TabPicker.tsx';
 
 const thinkingLabels: Record<string, string> = {

@@ -1,19 +1,19 @@
 import { z } from 'zod';
-import { UserError, userAnswerSchema } from '../domain.ts';
-import { piModelSelectionSchema, piSettingsSchema } from '../pi-contract.ts';
+import { UserError, userAnswerSchema } from '../storage/domain.ts';
+import { piModelSelectionSchema, piSettingsSchema } from '../pi/pi-contract.ts';
 import {
   focusBrowserTabInputSchema,
   openBrowserTabInputSchema,
   respondBrowserPairingInputSchema,
   revokeBrowserPairingInputSchema,
   type FocusBrowserTabInput,
-} from '../browser-bridge-contract.ts';
-import type { BrowserBridgeServer } from '../browser-bridge.ts';
+} from '../browser/browser-bridge-contract.ts';
+import type { BrowserBridgeServer } from '../browser/browser-bridge.ts';
 import type { GoalLeadApi, RendererDiagnosticEvent } from './contract.ts';
-import { usageFilterSchema } from '../workspace-contract.ts';
-import type { PiHost } from '../pi-host.ts';
-import type { Store } from '../store.ts';
-import type { BrowserTargetContext, Workbench } from '../workbench.ts';
+import { usageFilterSchema } from '../storage/workspace-contract.ts';
+import type { PiHost } from '../pi/pi-host.ts';
+import type { Store } from '../storage/store.ts';
+import type { BrowserTargetContext, Workbench } from '../core/workbench.ts';
 import type { CompanionWindowController } from './companion-window.ts';
 import { setCompanionHotkeyInputSchema, setCompanionModeInputSchema } from './companion-window.ts';
 import type { IpcMethod } from './ipc-channels.ts';

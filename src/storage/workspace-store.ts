@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { UserError } from './domain.ts';
-import { newAgent } from './agent-contract.ts';
+import { newAgent } from '../core/agent-contract.ts';
 import type { AgentRecords } from './agent-store.ts';
-import type { PiModelSelection } from './pi-contract.ts';
+import type { PiModelSelection } from '../pi/pi-contract.ts';
 import {
   BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS,
   taskRecordSchema, taskParticipantSchema, usageEntrySchema, usageFilterSchema,

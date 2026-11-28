@@ -7,15 +7,15 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
-import { createPiRuntime } from '../src/pi-agent.ts';
-import { openPiSession } from '../src/pi-session.ts';
-import { createBrowserTools } from '../src/pi-browser.ts';
-import { residentProcess } from '../src/resident-process.ts';
-import { residentInputSchema, residentOutputSchema } from '../src/agent-protocol.ts';
-import type { PiChannel } from '../src/pi-host.ts';
-import type { AgentOpen, PeerAction, PeerResult } from '../src/agent-contract.ts';
-import type { AgentEvent } from '../src/domain.ts';
-import { BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS } from '../src/workspace-contract.ts';
+import { createPiRuntime } from '../src/pi/pi-agent.ts';
+import { openPiSession } from '../src/pi/pi-session.ts';
+import { createBrowserTools } from '../src/pi/pi-browser.ts';
+import { residentProcess } from '../src/pi/resident-process.ts';
+import { residentInputSchema, residentOutputSchema } from '../src/core/agent-protocol.ts';
+import type { PiChannel } from '../src/pi/pi-host.ts';
+import type { AgentOpen, PeerAction, PeerResult } from '../src/core/agent-contract.ts';
+import type { AgentEvent } from '../src/storage/domain.ts';
+import { BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 
 const invokeNoop = async (): Promise<PeerResult> => ({ kind: 'browser', ok: true, data: {} });
 const executeTool = (tool: ReturnType<typeof createBrowserTools>[number], params: Record<string, unknown>, signal?: AbortSignal) =>
@@ -144,7 +144,7 @@ test('residentProcess 与 residentWorker 跨进程校验 browser peer_request �
   const entry = join(root, 'worker-entry.ts');
   const bundle = join(root, 'worker.mjs');
   await writeFile(entry, `
-    import { residentWorker } from ${JSON.stringify(resolve('src/resident-worker.ts'))};
+    import { residentWorker } from ${JSON.stringify(resolve('src/pi/resident-worker.ts'))};
     export function createWorker(post, exit) { return residentWorker(post, exit); }
   `);
   await build({

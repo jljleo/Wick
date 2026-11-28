@@ -28,7 +28,7 @@ async function main() {
   await app.whenReady();
   // Keep the bundle under the project so production external packages resolve exactly as they do in dist/.
   const workerPath = join(root, 'work', `pi-worker-runtime-${process.pid}.mjs`);
-  await build({ entryPoints: [join(root, 'src/pi-worker.ts')], outfile: workerPath, bundle: true,
+  await build({ entryPoints: [join(root, 'src/pi/pi-worker.ts')], outfile: workerPath, bundle: true,
     packages: 'external', platform: 'node', format: 'esm', target: 'node24' });
   async function operation(input, options = {}) {
     const child = utilityProcess.fork(workerPath, ['--goallead-catalog-test'], {

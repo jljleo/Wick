@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Writable } from 'node:stream';
-import { createStructuredLogger } from '../src/logging.ts';
+import { createStructuredLogger } from '../src/core/logging.ts';
 
 test('结构化日志携带服务与事件，并脱敏凭证和用户文本', async () => {
   let output = '';
