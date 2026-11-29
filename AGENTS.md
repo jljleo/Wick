@@ -30,3 +30,17 @@
 - **保护用户浏览器**：连接日常浏览器后，停止、取消、归档、删除或退出应用只释放本应用自有资源与连接，绝不关闭用户的浏览器进程或已有标签页。
 - **修改与验证**：修改前先检索全部调用者；完成后运行与影响面匹配的真实检查（以 `package.json` 为准，如 `npm run check`、`npm run build`、`npm test`）并如实报告结果与未覆盖项，严禁删减断言或放宽门槛。
 - **Git 纪律**：未获用户明确指示，不执行 `git commit`、`git push` 或破坏性重置；保持用户原有工作区与配置不被意外覆盖。
+
+## Agent skills
+
+### Issue tracker
+
+Local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five canonical roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
