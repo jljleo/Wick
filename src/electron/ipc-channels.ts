@@ -40,6 +40,13 @@ export const IPC_CHANNELS = {
   getCompanionState: 'window:companion-state',
   setCompanionMode: 'window:companion-mode',
   setCompanionHotkey: 'window:companion-hotkey',
+  setCompanionVisible: 'window:companion-visible',
+  resetCompanionPosition: 'window:companion-reset-position',
+  moveCompanion: 'window:companion-move',
+  showCompanionMenu: 'window:companion-menu',
+  setCompanionDraftDirty: 'window:companion-draft-dirty',
+  setAppPreferences: 'window:app-preferences',
+  openMainWindow: 'window:main-open',
 } as const satisfies Record<GoalLeadInvokeMethod, string>;
 
 export const IPC_EVENTS = {

@@ -46,16 +46,19 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     holding: false,
     authRunning: false,
     ready: false,
+    loadMainGate: null as Promise<void> | null,
     quit: false,
     failClose: false,
     hotkeyConflict: false,
     shortcuts: new Map<string, () => void>(),
     unregisteredHotkeys: [] as string[],
-    trays: [] as Array<{ destroyed: boolean; tooltip: string; menu: Array<{ label?: string; type?: string }> }>,
+    trays: [] as Array<{ destroyed: boolean; tooltip: string; menu: Array<{ label?: string; type?: string; click?: () => void }> }>,
+    popups: [] as Array<{ items: Array<{ label?: string; type?: string; accelerator?: string; click?: () => void }>; opts?: unknown }>,
     names: [] as string[],
     paths: {} as Record<string, string>,
     refreshes: [] as unknown[],
-    pushed: [] as Array<{ channel: string; payload: unknown }>,
+    agentChanged: undefined as (() => void) | undefined,
+    pushed: [] as Array<{ channel: string; payload: unknown; window: MockWindow }>,
     opens: [] as Array<{ agentId: string; model: string; thinkingLevel: string; sessionFile: string | null; cwd: string }>,
   };
 
@@ -67,13 +70,16 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     bounds: { x: number; y: number; width: number; height: number };
     showCount = 0;
     focusCount = 0;
+    hideCount = 0;
+    visible = false;
+    inactiveCount = 0;
     webContents = Object.assign(new EventEmitter(), {
       id: 1,
       mainFrame: { url: 'goallead://app/index.html' },
       setWindowOpenHandler() {},
       isDestroyed: () => this.destroyed,
       send: (channel: string, payload: unknown) => {
-        harness.pushed.push({ channel, payload });
+        harness.pushed.push({ channel, payload, window: this });
       },
     });
     constructor(options: Record<string, unknown> = {}) {
@@ -88,13 +94,15 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       };
       harness.windows.push(this);
     }
-    async loadURL() {
-      harness.ready = true;
-    }
+    async loadURL(url: string) { this.webContents.mainFrame.url = url; if (harness.windows.length === 2) harness.ready = true; if (harness.windows.length > 2 && harness.loadMainGate) await harness.loadMainGate; }
     getBounds() { return { ...this.bounds }; }
     setBounds(next: { x: number; y: number; width: number; height: number }) { this.bounds = { ...next }; }
     setVisibleOnAllWorkspaces() {}
-    show() { this.showCount += 1; }
+    setAlwaysOnTop() {}
+    showInactive() { this.inactiveCount += 1; this.visible = true; }
+    hide() { this.hideCount += 1; this.visible = false; }
+    isVisible() { return this.visible; }
+    show() { this.showCount += 1; this.visible = true; }
     maximize() { this.maximized = true; }
     unmaximize() { this.maximized = false; }
     isMaximized() { return this.maximized; }
@@ -109,13 +117,13 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
   class MockTray extends EventEmitter {
     destroyed = false;
     tooltip = '';
-    menu: Array<{ label?: string; type?: string }> = [];
+    menu: Array<{ label?: string; type?: string; click?: () => void }> = [];
     constructor() {
       super();
       harness.trays.push(this);
     }
     setToolTip(tip: string) { this.tooltip = tip; }
-    setContextMenu(menu: Array<{ label?: string; type?: string }>) { this.menu = menu; }
+    setContextMenu(menu: Array<{ label?: string; type?: string; click?: () => void }>) { this.menu = menu; }
     destroy() { this.destroyed = true; }
   }
 
@@ -123,7 +131,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     BrowserWindow: MockWindow,
     Tray: MockTray,
     Menu: {
-      buildFromTemplate: (items: Array<{ label?: string; type?: string }>) => items,
+      buildFromTemplate: (items: Array<{ label?: string; type?: string; accelerator?: string; click?: () => void }>) =>
+        Object.assign(items, { popup: (opts?: unknown) => { harness.popups.push({ items, opts }); } }),
     },
     nativeImage: {
       createFromBitmap: () => ({ setTemplateImage() {} }),
@@ -133,6 +142,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       removeListener() {},
       getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
       getDisplayMatching: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
     },
     globalShortcut: {
       register: (accelerator: string, callback: () => void) => {
@@ -212,7 +223,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
             const {harness}=globalThis.${harnessKey};
             const settings={version:3,agent:{provider:'mock',model:'test',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16};
             export class PiHost {
-              constructor(options){this.busy=options.busy;}
+              constructor(options={}){this.busy=options.busy;harness.agentChanged=options.onChange;}
               async load(){}
               async shutdown(){}
               async refresh(options){harness.refreshes.push(options);return this.snapshot();}
@@ -339,7 +350,35 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(harness.paths.userData, undefined);
     const window = harness.windows[0];
     assert.ok(window);
+    const mainWindow = harness.windows[1]; assert.ok(mainWindow);
+    assert.equal(harness.windows.length, 2);
+    assert.equal(window.webContents.mainFrame.url, 'goallead://app/index.html?window=companion');
+    assert.equal(mainWindow.webContents.mainFrame.url, 'goallead://app/index.html?window=main');
+    assert.equal(window.options.transparent, true);
+    assert.equal(window.options.frame, false);
+    assert.equal(window.options.hasShadow, false);
+    assert.equal(window.options.resizable, false);
+    if (process.platform === 'darwin') assert.equal(window.options.type, 'panel');
+    assert.equal(mainWindow.options.width, 1220);
+    assert.equal(mainWindow.options.height, 780);
+    assert.equal(mainWindow.options.minWidth, 960);
+    assert.equal(mainWindow.options.minHeight, 640);
+    assert.deepEqual(window.options.webPreferences, mainWindow.options.webPreferences);
+    const preferences = window.options.webPreferences as { additionalArguments: string[]; nodeIntegration: boolean; contextIsolation: boolean; sandbox: boolean; webSecurity: boolean };
+    assert.match(preferences.additionalArguments[0] ?? '', /^--goallead-csp-nonce=.+/);
+    assert.equal(preferences.nodeIntegration, false);
+    assert.equal(preferences.contextIsolation, true);
+    assert.equal(preferences.sandbox, true);
+    assert.equal(preferences.webSecurity, true);
+    assert.equal(window.inactiveCount, 1);
+    assert.equal(window.showCount, 0);
+    assert.equal(window.focusCount, 0);
+    assert.equal(mainWindow.isVisible(), true);
+    assert.equal(mainWindow.showCount, 1);
     assert.deepEqual(harness.refreshes, [{ force: false }], '窗口打开后应后台执行常规自动检查');
+    const beforeAsyncAgent = harness.pushed.length;
+    harness.agentChanged?.();
+    for (const target of [window, mainWindow]) assert.ok(harness.pushed.slice(beforeAsyncAgent).some(item => item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'agent' })));
     assert.deepEqual([...handlers.keys()].sort(), Object.values(IPC_CHANNELS).sort(), 'main 必须注册共享目录中的全部动作');
     for (const forbidden of ['browser:cdp', 'browser:debugger-attach', 'browser:debugger-send', 'browser:debugger-detach']) {
       assert.equal(handlers.has(forbidden), false, forbidden);
@@ -373,14 +412,18 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.deepEqual(initial.tasks, []);
     assert.equal(initial.busy, false);
     assert.deepEqual(initial.skills.map(skill => skill.id), ['browser-use', 'research', 'review', 'planning']);
+    const beforeCreate = harness.pushed.length;
     const boundaryTask = await value('tasks:create', { title: '任'.repeat(160) }) as TaskSummary;
+    for (const target of [window, mainWindow]) assert.ok(harness.pushed.slice(beforeCreate).some(item => item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'workspace' })));
     assert.equal(boundaryTask.title.length, 160);
     await value('tasks:delete', { taskId: boundaryTask.id });
     await rejected('tasks:create', { title: '任'.repeat(161) }, 'INVALID_INPUT');
     assert.deepEqual((await snapshot()).tasks, []);
 
+    const beforeAuth = harness.pushed.length;
     const authState = await value('providers:connect', { provider: 'mock', authType: 'oauth' }) as { auth: { state: string } };
     assert.equal(authState.auth.state, 'running');
+    for (const target of [window, mainWindow]) assert.ok(harness.pushed.slice(beforeAuth).some(item => item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'agent' })));
     await rejected('providers:connect', { provider: 'mock', authType: 'oauth', extra: true }, 'INVALID_INPUT');
     await rejected('providers:reply', { value: 'x'.repeat(16_001) }, 'INVALID_INPUT');
     await value('providers:open', { provider: 'mock' });
@@ -540,18 +583,24 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(harness.opens.length, opensBeforeIntervention, '暂停后的介入应复用常驻会话');
     assert.match((await detail(task.id)).messages.at(-1)!.text, /简单修正/);
 
+    await new Promise(resolve => setTimeout(resolve, 120));
+    const beforeStream = harness.pushed.length;
     harness.hold = true;
     await value('tasks:send', { taskId: task.id, text: '取消当前执行', requestId: randomUUID() });
     await until(() => harness.holding);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    for (const target of [window, mainWindow]) assert.equal(harness.pushed.slice(beforeStream).filter(item => item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'workspace' })).length, 2, 'IPC 通知一次，流式事件合并一次');
     await value('tasks:cancel', { taskId: task.id });
     assert.equal((await detail(task.id)).task.status, 'cancelled');
     harness.hold = false;
 
     await rejected('tasks:send', { taskId: task.id, text: '核对前发送', requestId: randomUUID() }, 'GOALLEAD_409');
     await value('tasks:review-browser-outcome', { taskId: task.id });
+    const beforeInputSync = harness.pushed.length;
     await value('tasks:send', { taskId: task.id, text: '触发人工请求', requestId: randomUUID() });
     await until(async () => (await detail(task.id)).task.pending.some(item =>
       item.request?.requestId === 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'));
+    for (const target of [window, mainWindow]) assert.ok(harness.pushed.slice(beforeInputSync).filter(item => item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'workspace' })).length >= 2);
     assert.equal((await detail(task.id)).task.status, 'waiting');
     const answer = {
       taskId: task.id,
@@ -566,9 +615,11 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal((await detail(task.id)).messages.at(-1)!.text, '人工结果：公开价格');
     await rejected('tasks:answer', answer, 'GOALLEAD_409');
 
+    const beforePlanSync = harness.pushed.length;
     await value('tasks:send', { taskId: task.id, text: '触发方案', requestId: randomUUID() });
     await until(async () => (await detail(task.id)).task.pending.some(item =>
       item.plan?.planId === 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'));
+    for (const target of [window, mainWindow]) assert.ok(harness.pushed.slice(beforePlanSync).filter(item => item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'workspace' })).length >= 2);
     const plan = {
       taskId: task.id,
       sessionId: task.primarySessionId,
@@ -693,8 +744,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       ws.addEventListener('open', () => resolve(), { once: true });
       ws.addEventListener('error', () => reject(new Error('Bridge WS failed')), { once: true });
     });
+    const beforePairing = harness.pushed.length;
     ws.send(JSON.stringify({ type: 'pair_request', browserId: 'chrome-1', browserName: 'Chrome' }));
     await approvedPromise;
+    for (const target of [window, mainWindow]) assert.ok(harness.pushed.slice(beforePairing).some(item => item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'browser' })));
 
     const revoked = new WebSocket(`ws://127.0.0.1:${bridgeInfo.port}/bridge`);
     const revokedClose = new Promise<{ code: number }>((resolve, reject) => {
@@ -851,25 +904,46 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(harness.handlers.has('window:maximize-toggle'), false);
 
     // 悬浮伴侣窗口状态、模式切换、热键白名单与专注纪律审计
+    const mainTrusted = { sender: mainWindow.webContents, senderFrame: mainWindow.webContents.mainFrame };
+    assert.equal((await call('workspace:get', undefined, mainTrusted)).ok, true);
+    mainWindow.destroyed = true;
+    assert.equal((await call('workspace:get', undefined, mainTrusted)).error?.code, 'GOALLEAD_403');
+    mainWindow.destroyed = false;
     const initialCompanion = await value('window:companion-state') as {
       mode: string; hotkey: string; hotkeyConflict: boolean;
       bounds: { x: number; y: number; width: number; height: number };
     };
-    assert.equal(initialCompanion.mode, 'pill');
+    assert.equal(initialCompanion.mode, 'buddy');
     assert.equal(initialCompanion.hotkey, 'Alt+Space');
     assert.equal(initialCompanion.hotkeyConflict, false);
-    assert.deepEqual(initialCompanion.bounds, { x: 590, y: 828, width: 260, height: 48 });
+    assert.deepEqual(initialCompanion.bounds, { x: 1292, y: 752, width: 124, height: 124 });
     assert.equal(window.maximized, false);
     assert.equal(window.alwaysOnTop, true);
     assert.equal(window.focusCount, 0);
 
-    const expandedCompanion = await value('window:companion-mode', { mode: 'expanded' }) as typeof initialCompanion;
-    assert.equal(expandedCompanion.mode, 'expanded');
-    assert.deepEqual(expandedCompanion.bounds, { x: 490, y: 236, width: 460, height: 640 });
+    const expandedCompanion = await value('window:companion-mode', { mode: 'bubble' }) as typeof initialCompanion;
+    assert.equal(expandedCompanion.mode, 'bubble');
+    assert.deepEqual(expandedCompanion.bounds, { x: 1048, y: 528, width: 368, height: 224 });
     assert.equal(window.focusCount, 0, 'IPC 切换尺寸不得强抢焦点');
-    const pillAgain = await value('window:companion-mode', { mode: 'pill' }) as typeof initialCompanion;
+    const pillAgain = await value('window:companion-mode', { mode: 'buddy' }) as typeof initialCompanion;
     assert.deepEqual(pillAgain.bounds, initialCompanion.bounds);
-    await rejected('window:companion-mode', { mode: 'maximized' }, 'INVALID_INPUT');
+    const previewTaskId = '6bb098a6-c3d5-4a2f-8a98-b23e55284d91';
+    const preview = await value('window:companion-mode', { mode: 'preview', taskId: previewTaskId }) as { mode: string; previewTaskId: string | null };
+    assert.equal(preview.mode, 'preview');
+    assert.equal(preview.previewTaskId, previewTaskId);
+    await value('window:companion-mode', { mode: 'buddy' });
+    await rejected('window:companion-mode', { mode: 'preview', taskId: 'invalid' }, 'INVALID_INPUT');
+    for (const mode of ['expanded', 'wide', 'pill', 'maximized']) await rejected('window:companion-mode', { mode }, 'INVALID_INPUT');
+    await rejected('window:companion-visible', { visible: 'yes' }, 'INVALID_INPUT');
+    await rejected('window:companion-draft-dirty', { dirty: 1 }, 'INVALID_INPUT');
+    await rejected('window:app-preferences', { theme: 'sepia' }, 'INVALID_INPUT');
+    await rejected('window:app-preferences', { homeTaskId: 'invalid' }, 'INVALID_INPUT');
+    await rejected('window:app-preferences', { homeTaskId: previewTaskId, extra: true }, 'INVALID_INPUT');
+    assert.equal((await value('window:app-preferences', { homeTaskId: previewTaskId }) as { homeTaskId: string | null }).homeTaskId, previewTaskId);
+    assert.equal((await value('window:app-preferences', { homeTaskId: null }) as { homeTaskId: string | null }).homeTaskId, null);
+    await rejected('window:main-open', { taskId: 'not-uuid' }, 'INVALID_INPUT');
+    await rejected('window:main-open', { settingsSection: 'unknown' }, 'INVALID_INPUT');
+    await rejected('window:companion-reset-position', { extra: true }, 'INVALID_INPUT');
     await rejected('window:companion-mode', { mode: 'command', extra: true }, 'INVALID_INPUT');
     const untrustedCompanion = await call('window:companion-state', undefined, {
       sender: window.webContents, senderFrame: { url: 'https://evil.example/' },
@@ -882,11 +956,11 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.focusCount, 1);
     assert.deepEqual(
       harness.pushed.slice(pushedBeforeHotkey).map(item => (item.payload as { kind: string }).kind),
-      ['state', 'summon'],
+      ['state', 'state', 'summon', 'summon'],
     );
     assert.equal((await value('window:companion-state') as typeof initialCompanion).mode, 'command');
     harness.shortcuts.get('Alt+Space')?.();
-    assert.equal((await value('window:companion-state') as typeof initialCompanion).mode, 'pill');
+    assert.equal((await value('window:companion-state') as typeof initialCompanion).mode, 'buddy');
     assert.equal(window.focusCount, 1);
 
     harness.hotkeyConflict = true;
@@ -899,9 +973,79 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(restoredHotkey.hotkeyConflict, false);
     assert.equal(harness.shortcuts.has('Alt+Shift+Space'), true);
     assert.equal(harness.trays.length, 1);
+    assert.equal(harness.trays[0]?.tooltip, 'WALLA 桌面助手');
+    let prevented = false;
+    mainWindow.emit('close', { preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(mainWindow.hideCount, 1);
+    assert.equal(harness.quit, false);
+    assert.equal(window.destroyed, false);
+    const focusBeforeMain = window.focusCount;
+    await value('window:main-open', { view: 'settings', settingsSection: 'browser' });
+    assert.equal(mainWindow.showCount, 2);
+    assert.equal(mainWindow.focusCount, 1);
+    assert.equal(window.focusCount, focusBeforeMain);
+    assert.ok(harness.pushed.some(item => JSON.stringify(item.payload) === JSON.stringify({ kind: 'navigate', view: 'settings', settingsSection: 'browser' })));
+    harness.app.emit('activate');
+    assert.equal(mainWindow.showCount, 3);
+    assert.equal(window.focusCount, focusBeforeMain);
+    await value('window:companion-mode', { mode: 'command' });
+    await value('window:companion-draft-dirty', { dirty: true });
+    window.emit('blur');
+    assert.equal((await value('window:companion-state') as typeof initialCompanion).mode, 'command');
+    await value('window:companion-draft-dirty', { dirty: false });
+    window.emit('blur');
+    assert.equal((await value('window:companion-state') as typeof initialCompanion).mode, 'buddy');
+    await value('window:companion-mode', { mode: 'command' });
+    await value('window:companion-draft-dirty', { dirty: true });
+    harness.app.emit('did-resign-active');
+    assert.equal((await value('window:companion-state') as typeof initialCompanion).mode, 'command');
+    await value('window:companion-draft-dirty', { dirty: false });
+    harness.app.emit('did-resign-active');
+    assert.equal((await value('window:companion-state') as typeof initialCompanion).mode, 'buddy');
+    const moved = await value('window:companion-move', { x: 240, y: 160, commit: true }) as typeof initialCompanion;
+    assert.deepEqual(moved.bounds, { x: 240, y: 160, width: 124, height: 124 });
+    await rejected('window:companion-move', { x: 1.2, y: 10 }, 'INVALID_INPUT');
+    await value('window:companion-menu');
+    assert.equal(harness.popups.length, 1);
+    assert.deepEqual(harness.popups[0]?.items.map(item => item.label ?? item.type), ['唤出投喂口', '打开工作台', 'separator', '隐藏桌面小方盒']);
+    await value('window:companion-reset-position');
+    const tray = harness.trays[0]; assert.ok(tray);
+    tray.menu.find(item => item.label === '隐藏桌面小方盒')?.click?.();
+    await until(() => window.visible === false);
+    assert.ok(tray.menu.some(item => item.label === '显示桌面小方盒'));
+    tray.menu.find(item => item.label === '显示桌面小方盒')?.click?.();
+    await until(() => window.visible === true);
+    assert.ok(tray.menu.some(item => item.label === '隐藏桌面小方盒'));
+    const beforePreferences = harness.pushed.length;
+    await value('window:app-preferences', { theme: 'light', reduceMotion: true });
+    for (const target of [window, mainWindow]) {
+      const events = harness.pushed.slice(beforePreferences).filter(item => item.window === target).map(item => item.payload as { kind: string; state?: { theme: string; reduceMotion: boolean } });
+      assert.equal(events.length, 1);
+      assert.equal(events[0]?.kind, 'state');
+      assert.equal(events[0]?.state?.theme, 'light');
+      assert.equal(events[0]?.state?.reduceMotion, true);
+    }
+    tray.menu.find(item => item.label === '唤出投喂口')?.click?.();
+    assert.equal((await value('window:companion-state') as typeof initialCompanion).mode, 'command');
+    tray.menu.find(item => item.label === '打开工作台')?.click?.();
+    assert.equal((harness.pushed.at(-1)?.payload as { view: string }).view, 'workbench');
+    tray.menu.find(item => item.label === '偏好设置')?.click?.();
+    assert.equal((harness.pushed.at(-1)?.payload as { view: string }).view, 'settings');
     const savedWindowState = JSON.parse(await readFile(join(profile, 'data', 'window-state.json'), 'utf8'));
     assert.equal(savedWindowState.hotkey, 'Alt+Shift+Space');
 
+    mainWindow.destroyed = true;
+    mainWindow.emit('closed');
+    let releaseMain: (() => void) | undefined;
+    harness.loadMainGate = new Promise<void>(resolve => { releaseMain = resolve; });
+    await value('window:main-open', { view: 'workbench' });
+    await value('window:main-open', { view: 'settings', settingsSection: 'browser' });
+    assert.ok(releaseMain);
+    releaseMain();
+    await until(() => harness.windows.length === 3 && harness.windows[2]!.focusCount === 1);
+    assert.equal(harness.windows[2]?.webContents.mainFrame.url, 'goallead://app/index.html?window=main');
+    assert.ok(harness.pushed.some(item => item.window === harness.windows[2] && JSON.stringify(item.payload) === JSON.stringify({ kind: 'navigate', view: 'settings', settingsSection: 'browser' })));
     window.webContents.emit('destroyed');
     completedMainAssertions = true;
   } catch (error) {
@@ -967,10 +1111,14 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
       send() {},
     });
     constructor() { super(); harness.windows.push(this); }
-    async loadURL() { harness.ready = true; }
+    async loadURL(url: string) { this.webContents.mainFrame.url = url; if (harness.windows.length === 2) harness.ready = true; }
     getBounds() { return { ...this.bounds }; }
     setBounds(next: { x: number; y: number; width: number; height: number }) { this.bounds = { ...next }; }
     setVisibleOnAllWorkspaces() {}
+    setAlwaysOnTop() {}
+    showInactive() {}
+    hide() {}
+    isVisible() { return true; }
     show() {}
     maximize() { this.maximized = true; }
     unmaximize() { this.maximized = false; }
@@ -990,6 +1138,8 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
       removeListener() {},
       getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
       getDisplayMatching: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
     },
     globalShortcut: { register: () => true, unregister() {} },
     app: Object.assign(app, {

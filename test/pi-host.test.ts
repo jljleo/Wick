@@ -435,3 +435,38 @@ test('PiHost.shutdown 先发送 stop 等待 inspect worker 优雅落盘并退出
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('异步目录、认证链接、提示和终态发出状态变化通知', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'walla-sync-host-'));
+  const changes: string[] = [];
+  let receive: (raw: unknown) => void = () => {}; let finish: (code: number | null) => void = () => {};
+  let host: PiHost;
+  const catalog = [{ id: 'fixture', name: 'Fixture', configured: false, authTypes: ['oauth'], models: [] }];
+  host = new PiHost({ directory, busy: () => false, onChange: () => { const state = host.snapshot(); changes.push(state.auth.state === 'running' ? `${state.auth.url ?? ''}|${state.auth.prompt?.message ?? ''}` : state.auth.state); }, spawn: () => {
+    let message: (raw: unknown) => void = () => {}; let exit: (code: number | null) => void = () => {};
+    return { send(input) {
+      if (input.kind === 'inspect') queueMicrotask(() => { message({ kind: 'catalog', catalog }); message({ kind: 'done' }); exit(0); });
+      if (input.kind === 'login') { receive = message; finish = exit; }
+    }, onMessage(fn) { message = fn; }, onExit(fn) { exit = fn; }, onSpawn() {}, kill() { exit(1); } };
+  } });
+  try {
+    await host.load(); assert.ok(changes.length >= 2);
+    host.startLogin('fixture', 'oauth');
+    receive({ kind: 'auth', message: '授权', url: 'https://example.org/auth', code: '1234' });
+    receive({ kind: 'prompt', prompt: { type: 'text', message: '输入代码', options: [] } });
+    receive({ kind: 'auth_state', provider: 'fixture', configured: true });
+    receive({ kind: 'done' }); finish(0);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(changes.some(change => change.includes('https://example.org/auth')));
+    assert.ok(changes.some(change => change.includes('输入代码')));
+    assert.equal(changes.at(-1), 'succeeded');
+    host.startLogin('fixture', 'oauth');
+    receive({ kind: 'error', message: '认证失败' }); finish(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(changes.at(-1), 'failed');
+    host.startLogin('fixture', 'oauth');
+    host.cancelLogin(); finish(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(changes.at(-1), 'cancelled');
+  } finally { await host.shutdown(); await rm(directory, { recursive: true, force: true }); }
+});

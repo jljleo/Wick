@@ -1,9 +1,11 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import type { GoalLeadApi, BridgeResult, CompanionEvent } from './contract.ts';
+import type { GoalLeadApi, BridgeResult, CompanionEvent, AppTheme } from './contract.ts';
 import { IPC_CHANNELS, IPC_EVENTS, type IpcChannel } from './ipc-channels.ts';
 
 const cspNonce = process.argv.find(value => value.startsWith('--goallead-csp-nonce='))
   ?.slice('--goallead-csp-nonce='.length) ?? '';
+const themeArg = process.argv.find(value => value.startsWith('--goallead-initial-theme='))?.slice('--goallead-initial-theme='.length);
+const initialTheme: AppTheme = themeArg === 'light' ? 'light' : 'dark';
 
 async function call<T>(channel: IpcChannel, input?: unknown): Promise<T> {
   const result = await ipcRenderer.invoke(channel, input) as BridgeResult<T>;
@@ -16,8 +18,8 @@ async function call<T>(channel: IpcChannel, input?: unknown): Promise<T> {
   return result.value;
 }
 
-const api: GoalLeadApi & { cspNonce: string } = {
-  cspNonce,
+const api: GoalLeadApi & { cspNonce: string; initialTheme: AppTheme } = {
+  cspNonce, initialTheme,
   getWorkspace: () => call(IPC_CHANNELS.getWorkspace),
   getTask: input => call(IPC_CHANNELS.getTask, input),
   createTask: input => call(IPC_CHANNELS.createTask, input),
@@ -55,6 +57,13 @@ const api: GoalLeadApi & { cspNonce: string } = {
   getCompanionState: () => call(IPC_CHANNELS.getCompanionState),
   setCompanionMode: input => call(IPC_CHANNELS.setCompanionMode, input),
   setCompanionHotkey: input => call(IPC_CHANNELS.setCompanionHotkey, input),
+  setCompanionVisible: input => call(IPC_CHANNELS.setCompanionVisible, input),
+  resetCompanionPosition: () => call(IPC_CHANNELS.resetCompanionPosition),
+  moveCompanion: input => call(IPC_CHANNELS.moveCompanion, input),
+  showCompanionMenu: () => call(IPC_CHANNELS.showCompanionMenu),
+  setCompanionDraftDirty: input => call(IPC_CHANNELS.setCompanionDraftDirty, input),
+  setAppPreferences: input => call(IPC_CHANNELS.setAppPreferences, input),
+  openMainWindow: input => call(IPC_CHANNELS.openMainWindow, input),
   onCompanionEvent: listener => {
     const wrapped = (_event: IpcRendererEvent, payload: CompanionEvent) => {
       listener(payload);

@@ -1399,3 +1399,35 @@ test('createTask 按 operationId 幂等返回同一任务，并在参数冲突�
     await f.close();
   }
 });
+
+test('异步任务进度与结束触发不同优先级的失效通知', async () => {
+  const f = await fixture(); const changes: boolean[] = [];
+  const runtime = new FakeRuntime(async turn => { turn.onEvent({ kind: 'status', text: '执行中', exitCode: null }); return { text: '完成' }; });
+  const lead = new Workbench({ store: f.store, agent: runtime, directory: join(f.root, 'data'), settings, onChange: urgent => changes.push(urgent) });
+  try {
+    lead.sendTaskMessage({ taskId: f.task.id, text: '测试进度' });
+    await lead.wait(f.sessionId);
+    assert.ok(changes.includes(false)); assert.ok(changes.includes(true));
+    const beforeExit = changes.length; await lead.exitTask(f.task.id); assert.ok(changes.length > beforeExit);
+  } finally { await lead.shutdown(); await f.close(); }
+});
+
+test('方案与人工输入待办到达时立即发出失效通知', async () => {
+  const f = await fixture(); const pendingKinds: string[] = []; let lead: Workbench;
+  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '请输入范围', options: [] });
+  const plan = { planId: randomUUID(), revision: 1, change: 'initial' as const, phase: 'proposed' as const, summary: '计划', details: '详情', reason: '原因', basis: '依据' };
+  const runtime = new FakeRuntime(async turn => {
+    if (turn.text === '输入') await turn.onPeerAction({ kind: 'user_input', request });
+    else await turn.onPeerAction({ kind: 'plan', plan });
+    return { text: '完成' };
+  });
+  lead = new Workbench({ store: f.store, agent: runtime, directory: join(f.root, 'data'), settings, onChange: urgent => {
+    if (urgent) { const pending = lead.getTask(f.task.id).task.pending; if (pending.some(item => item.request)) pendingKinds.push('input'); if (pending.some(item => item.plan)) pendingKinds.push('plan'); }
+  } });
+  try {
+    lead.sendTaskMessage({ taskId: f.task.id, text: '输入' }); await until(() => pendingKinds.includes('input'));
+    lead.answerTaskRequest({ taskId: f.task.id, sessionId: f.sessionId, requestId: request.requestId, answer: { text: '范围' } }); await lead.wait(f.sessionId);
+    lead.sendTaskMessage({ taskId: f.task.id, text: '方案' }); await until(() => pendingKinds.includes('plan'));
+    lead.answerTaskPlan({ taskId: f.task.id, sessionId: f.sessionId, planId: plan.planId, revision: 1, accepted: true }); await lead.wait(f.sessionId);
+  } finally { await lead.shutdown(); await f.close(); }
+});

@@ -152,6 +152,7 @@ export class BrowserBridgeServer {
   private readonly cdpListeners = new Set<(event: BrowserCdpEvent) => void>();
   private readonly detachListeners = new Set<(event: BrowserTabDetachedEvent) => void>();
   private readonly tabUpsertListeners = new Set<(event: BrowserTabUpsertedEvent) => void>();
+  private readonly changeListeners = new Set<() => void>();
   private config: BridgeConfig = emptyBridgeConfig();
   private configMutation: Promise<void> = Promise.resolve();
   private running = false;
@@ -372,6 +373,17 @@ export class BrowserBridgeServer {
     return () => { this.tabUpsertListeners.delete(listener); };
   }
 
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => { this.changeListeners.delete(listener); };
+  }
+
+  private changed() {
+    for (const listener of [...this.changeListeners]) {
+      try { listener(); } catch { /* Isolate listener errors. */ }
+    }
+  }
+
   async detachAll(): Promise<void> {
     await Promise.allSettled([...this.browsers.values()].map(session => this.detachSession(session)));
   }
@@ -388,7 +400,7 @@ export class BrowserBridgeServer {
 
   private clearPendingPairing(pending: PendingPairing) {
     clearTimeout(pending.timer);
-    if (this.pendingPairings.get(pending.requestId) === pending) this.pendingPairings.delete(pending.requestId);
+    if (this.pendingPairings.get(pending.requestId) === pending) { this.pendingPairings.delete(pending.requestId); this.changed(); }
   }
 
   private finishPairing(pending: PendingPairing, reason: 'denied' | 'expired' | 'busy', code: number) {
@@ -409,6 +421,7 @@ export class BrowserBridgeServer {
       pending: new Map(),
     };
     this.browsers.set(browserId, session);
+    this.changed();
     if (previous) {
       rejectPending(previous.pending, '浏览器扩展已重新连接。', 503);
       const replacedTabs = [...previous.attachedTabs];
@@ -524,7 +537,7 @@ export class BrowserBridgeServer {
       rejectPending(session.pending, '浏览器扩展连接已断开。', 503);
       const detachedTabs = [...session.attachedTabs];
       session.attachedTabs.clear();
-      if (this.browsers.get(session.browserId) === session) this.browsers.delete(session.browserId);
+      if (this.browsers.get(session.browserId) === session) { this.browsers.delete(session.browserId); this.changed(); }
       for (const tabId of detachedTabs) {
         this.emitTabDetached({ browserId: session.browserId, tabId, reason: 'disconnected' });
       }
@@ -581,6 +594,7 @@ export class BrowserBridgeServer {
           };
           pending.timer.unref();
           this.pendingPairings.set(requestId, pending);
+          this.changed();
           pendingRequestId = requestId;
           this.sendCommand(conn, {
             type: 'pair_pending', requestId,
@@ -625,6 +639,7 @@ export class BrowserBridgeServer {
         }
       }
       session.tabs = nextTabs;
+      this.changed();
       for (const tabId of detachedTabs) {
         this.emitTabDetached({ browserId: session.browserId, tabId, reason: 'tab_removed' });
       }
@@ -632,6 +647,7 @@ export class BrowserBridgeServer {
     }
     if (message.type === 'window_focused') {
       session.focusedWindowId = message.windowId;
+      this.changed();
       return;
     }
     if (message.type === 'tab_upserted') {
@@ -651,11 +667,13 @@ export class BrowserBridgeServer {
         debuggerAttached: session.attachedTabs.has(message.tab.tabId),
       };
       session.tabs.set(message.tab.tabId, nextTab);
+      this.changed();
       this.emitTabUpserted({ browserId: session.browserId, tab: { ...nextTab }, created: !existed });
       return;
     }
     if (message.type === 'tab_removed') {
       session.tabs.delete(message.tabId);
+      this.changed();
       if (session.attachedTabs.delete(message.tabId)) {
         this.emitTabDetached({ browserId: session.browserId, tabId: message.tabId, reason: 'tab_removed' });
       }

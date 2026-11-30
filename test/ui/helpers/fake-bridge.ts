@@ -1,0 +1,169 @@
+import type { AppTheme, GoalLeadApi, CompanionEvent, CompanionWindowState } from '../../../src/electron/contract.ts';
+import type { AgentState } from '../../../src/pi/pi-contract.ts';
+import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../../src/browser/browser-bridge-contract.ts';
+import type { TaskDetail, TaskSummary, TaskSubmission, UsageSummary, WorkspaceSnapshot } from '../../../src/storage/workspace-contract.ts';
+import { needsBrowserOutcomeReview } from '../../../src/renderer/store/app-store.ts';
+
+const clone = <T,>(value: T): T => structuredClone(value);
+const uuid = () => crypto.randomUUID();
+const totals = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 });
+
+export class FakeGoalLeadBridge implements GoalLeadApi {
+  readonly cspNonce = 'test-nonce';
+  initialTheme: AppTheme = 'dark';
+  workspace: WorkspaceSnapshot = { tasks: [], busy: false, skills: [
+    { id: 'browser-use', name: '日常浏览器', description: '使用已连接的浏览器' },
+    { id: 'research', name: '调研', description: '收集和整理信息' },
+    { id: 'review', name: '审阅', description: '检查已有内容' },
+    { id: 'planning', name: '规划', description: '组织任务步骤' },
+  ] };
+  agentState: AgentState = { settings: { version: 3, agent: { provider: '', model: '', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 },
+    catalog: [], locked: false, configurationLocked: false, available: false, detail: '', auth: { state: 'idle' }, authProvider: null };
+  browserTree: BrowserTreeSnapshot = { running: true, port: 37219, error: null, browsers: [], pendingPairings: [] };
+  browserBridgeInfo: BrowserBridgeInfo = { running: true, port: 37219, error: null, extensionPath: '/extension', pairedBrowsers: [] };
+  companionState: CompanionWindowState = { mode: 'buddy', previewTaskId: null, homeTaskId: null, hotkey: 'Alt+Space', hotkeyConflict: false, visible: true,
+    bounds: { x: 0, y: 0, width: 124, height: 124 }, theme: 'dark', reduceMotion: false };
+  usage: UsageSummary = { totals: totals(), entries: 0, byDay: [], byTask: [], byAgent: [], byModel: [] };
+  submission: TaskSubmission = 'not-applied';
+  screenshots = new Map<string, string>();
+  private details = new Map<string, TaskDetail>();
+  private listeners = new Set<(event: CompanionEvent) => void>();
+  private operations = new Map<string, { taskId: string; input: string }>();
+  private submissions = new Map<string, { text: string; runId: string }>();
+  private calls = new Map<keyof GoalLeadApi, unknown[][]>();
+  private errors = new Map<keyof GoalLeadApi, { code?: string; message: string }>();
+
+  private async run<T>(method: keyof GoalLeadApi, args: unknown[], action: () => T | Promise<T>): Promise<T> {
+    const calls = this.calls.get(method) ?? []; calls.push(clone(args)); this.calls.set(method, calls);
+    const failure = this.errors.get(method);
+    if (failure) { this.errors.delete(method); throw Object.assign(new Error(failure.message), { code: failure.code }); }
+    return action();
+  }
+  private task(taskId: string): TaskSummary {
+    const task = this.workspace.tasks.find(item => item.id === taskId);
+    if (!task) throw Object.assign(new Error('任务不存在。'), { code: 'GOALLEAD_404' });
+    return task;
+  }
+  private detail(taskId: string): TaskDetail {
+    const detail = this.details.get(taskId);
+    if (!detail) throw Object.assign(new Error('任务不存在。'), { code: 'GOALLEAD_404' });
+    detail.task = this.task(taskId);
+    return detail;
+  }
+  private sync(scope: 'workspace' | 'agent' | 'browser' | 'preferences') { this.emitCompanionEvent({ kind: 'sync', scope }); }
+  private state() { this.emitCompanionEvent({ kind: 'state', state: clone(this.companionState) }); return clone(this.companionState); }
+
+  installAsWindowGlobal(): () => void {
+    const previous = Object.getOwnPropertyDescriptor(window, 'goallead');
+    Object.defineProperty(window, 'goallead', { configurable: true, writable: true, value: this });
+    return () => { if (previous) Object.defineProperty(window, 'goallead', previous); else Reflect.deleteProperty(window, 'goallead'); };
+  }
+  emitCompanionEvent(event: CompanionEvent): void { for (const listener of [...this.listeners]) listener(clone(event)); }
+  seedTask(summary: Partial<TaskSummary>, detail?: Partial<TaskDetail>): TaskSummary {
+    const id = summary.id ?? uuid(); const sessionId = summary.primarySessionId ?? uuid(); const at = new Date().toISOString();
+    const task: TaskSummary = { id, primarySessionId: sessionId, title: '新任务', paused: false, archivedAt: null,
+      createdAt: at, updatedAt: at, browserOutcomeReviewedRunId: null, status: 'idle', action: '', error: null, failure: null,
+      latestRun: null, browserOutcomeUncertain: false, participants: [], pending: [], usage: null, ...clone(summary) };
+    this.workspace.tasks.push(task);
+    this.details.set(id, { task, messages: [], events: [], runs: [], messageCursor: 0, ...clone(detail ?? {}) });
+    return clone(task);
+  }
+  seedPendingPairing(pairing: { requestId: string; browserId: string; browserName: string; code: string }): void {
+    const now = Date.now(); this.browserTree.pendingPairings.push({ requestId: pairing.requestId, browserId: pairing.browserId,
+      browserName: pairing.browserName, verificationCode: pairing.code, createdAt: now, expiresAt: now + 60000 });
+  }
+  setAgentState(patch: Partial<AgentState>): void { Object.assign(this.agentState, clone(patch)); }
+  setNextCallError(method: keyof GoalLeadApi, error: { code?: string; message: string }): void { this.errors.set(method, error); }
+  recordCalls(method: keyof GoalLeadApi): unknown[][] { return (this.calls.get(method) ?? []).map(args => [...args]); }
+
+  getWorkspace() { return this.run('getWorkspace', [], () => clone(this.workspace)); }
+  getTask(input: Parameters<GoalLeadApi['getTask']>[0]) { return this.run('getTask', [input], () => clone(this.detail(input.taskId))); }
+  createTask(input: Parameters<GoalLeadApi['createTask']>[0]) { return this.run('createTask', [input], () => {
+    const existing = input.operationId && this.operations.get(input.operationId);
+    const operationInput = JSON.stringify({ title: input.title, model: input.model });
+    if (existing) {
+      if (existing.input !== operationInput) throw Object.assign(new Error('请求内容不一致。'), { code: 'GOALLEAD_409' });
+      return clone(this.task(existing.taskId));
+    }
+    const task = this.seedTask({ title: input.title });
+    if (input.operationId) this.operations.set(input.operationId, { taskId: task.id, input: operationInput });
+    this.sync('workspace'); return task;
+  }); }
+  renameTask(input: Parameters<GoalLeadApi['renameTask']>[0]) { return this.run('renameTask', [input], () => { const task = this.task(input.taskId); task.title = input.title; this.sync('workspace'); return clone(task); }); }
+  archiveTask(input: Parameters<GoalLeadApi['archiveTask']>[0]) { return this.run('archiveTask', [input], () => { const task = this.task(input.taskId); task.archivedAt = input.archived ? new Date().toISOString() : null; this.sync('workspace'); return clone(task); }); }
+  sendTaskMessage(input: Parameters<GoalLeadApi['sendTaskMessage']>[0]) { return this.run('sendTaskMessage', [input], () => {
+    const key = `${input.taskId}:${input.requestId}`;
+    const existing = this.submissions.get(key);
+    if (existing) { if (existing.text !== input.text) throw Object.assign(new Error('请求内容不一致。'), { code: 'GOALLEAD_409' }); return { runId: existing.runId }; }
+    if (needsBrowserOutcomeReview(this.task(input.taskId))) throw Object.assign(new Error('请先核对浏览器执行结果。'), { code: 'GOALLEAD_409' });
+    if (this.workspace.busy) throw Object.assign(new Error('当前有任务正在执行。'), { code: 'GOALLEAD_409' });
+    const detail = this.detail(input.taskId); const runId = uuid(); const task = detail.task;
+    detail.messages.push({ id: uuid(), role: 'user', text: input.text, at: new Date().toISOString(), senderAgentId: null, runId,
+      sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null });
+    detail.messageCursor = detail.messages.length; task.status = 'running'; this.submissions.set(key, { text: input.text, runId }); this.sync('workspace'); return { runId };
+  }); }
+  getTaskSubmission(input: Parameters<GoalLeadApi['getTaskSubmission']>[0]) { return this.run('getTaskSubmission', [input], () => this.submission); }
+  reviewBrowserOutcome(input: Parameters<GoalLeadApi['reviewBrowserOutcome']>[0]) { return this.run('reviewBrowserOutcome', [input], () => {
+    const task = this.task(input.taskId);
+    if (!task.browserOutcomeUncertain || !task.latestRun) throw Object.assign(new Error('当前没有待核对的浏览器动作结果。'), { code: 'GOALLEAD_409' });
+    task.browserOutcomeReviewedRunId = task.latestRun.id; this.sync('workspace'); return clone(task);
+  }); }
+  pauseTask(input: Parameters<GoalLeadApi['pauseTask']>[0]) { return this.run('pauseTask', [input], () => { const task = this.task(input.taskId); task.status = 'paused'; task.paused = true; this.sync('workspace'); return clone(task); }); }
+  cancelTask(input: Parameters<GoalLeadApi['cancelTask']>[0]) { return this.run('cancelTask', [input], () => { const task = this.task(input.taskId); task.status = 'cancelled'; this.sync('workspace'); return clone(task); }); }
+  exitTask(input: Parameters<GoalLeadApi['exitTask']>[0]) { return this.run('exitTask', [input], () => { this.task(input.taskId); this.sync('workspace'); }); }
+  deleteTask(input: Parameters<GoalLeadApi['deleteTask']>[0]) { return this.run('deleteTask', [input], () => { this.task(input.taskId); this.workspace.tasks = this.workspace.tasks.filter(task => task.id !== input.taskId); this.details.delete(input.taskId); this.sync('workspace'); }); }
+  interveneTask(input: Parameters<GoalLeadApi['interveneTask']>[0]) { return this.run('interveneTask', [input], () => {
+    const task = this.task(input.taskId);
+    if (needsBrowserOutcomeReview(task)) throw Object.assign(new Error('请先核对浏览器执行结果。'), { code: 'GOALLEAD_409' });
+    task.status = 'running'; this.sync('workspace'); return { runId: uuid() };
+  }); }
+  respondToTaskRequest(input: Parameters<GoalLeadApi['respondToTaskRequest']>[0]) { return this.run('respondToTaskRequest', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.request?.requestId !== input.requestId); this.sync('workspace'); }); }
+  respondToTaskPlan(input: Parameters<GoalLeadApi['respondToTaskPlan']>[0]) { return this.run('respondToTaskPlan', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.plan?.planId !== input.planId); this.sync('workspace'); }); }
+  getTaskScreenshot(input: Parameters<GoalLeadApi['getTaskScreenshot']>[0]) { return this.run('getTaskScreenshot', [input], () => { const image = this.screenshots.get(input.path); if (!image) throw Object.assign(new Error('截图不可用。'), { code: 'GOALLEAD_404' }); return image; }); }
+  getUsage(input?: Parameters<GoalLeadApi['getUsage']>[0]) { return this.run('getUsage', input === undefined ? [] : [input], () => clone(this.usage)); }
+  reportRendererEvent(input: Parameters<GoalLeadApi['reportRendererEvent']>[0]) { return this.run('reportRendererEvent', [input], () => {}); }
+  getAgentState() { return this.run('getAgentState', [], () => clone(this.agentState)); }
+  selectModel(input: Parameters<GoalLeadApi['selectModel']>[0]) { return this.run('selectModel', [input], () => { this.agentState.settings = clone(input); this.sync('agent'); return clone(this.agentState); }); }
+  refreshProviders() { return this.run('refreshProviders', [], () => { this.sync('agent'); return clone(this.agentState); }); }
+  connectProvider(provider: string, authType: 'api_key' | 'oauth') { return this.run('connectProvider', [provider, authType], () => {
+    this.agentState.authProvider = provider; this.agentState.auth = { state: 'running', message: '连接中', url: authType === 'oauth' ? 'https://example.org/auth' : null, code: null, prompt: null };
+    this.sync('agent'); return clone(this.agentState);
+  }); }
+  replyProviderAuth(value: string) { return this.run('replyProviderAuth', [value], () => { this.agentState.auth = { state: 'succeeded', message: '已连接' }; this.sync('agent'); return clone(this.agentState); }); }
+  cancelProviderAuth() { return this.run('cancelProviderAuth', [], () => { this.agentState.auth = { state: 'cancelled', message: '已取消' }; this.sync('agent'); return clone(this.agentState); }); }
+  dismissProviderAuth() { return this.run('dismissProviderAuth', [], () => { this.agentState.auth = { state: 'idle' }; this.agentState.authProvider = null; this.sync('agent'); return clone(this.agentState); }); }
+  disconnectProvider(provider: string) { return this.run('disconnectProvider', [provider], () => { const item = this.agentState.catalog.find(entry => entry.id === provider); if (item) item.configured = false; this.sync('agent'); return clone(this.agentState); }); }
+  openProviderAuth(provider: string) { return this.run('openProviderAuth', [provider], () => {}); }
+  getBrowserTree() { return this.run('getBrowserTree', [], () => clone(this.browserTree)); }
+  getBrowserBridgeInfo() { return this.run('getBrowserBridgeInfo', [], () => clone(this.browserBridgeInfo)); }
+  respondBrowserPairing(input: Parameters<GoalLeadApi['respondBrowserPairing']>[0]) { return this.run('respondBrowserPairing', [input], () => {
+    const pairing = this.browserTree.pendingPairings.find(item => item.requestId === input.requestId);
+    this.browserTree.pendingPairings = this.browserTree.pendingPairings.filter(item => item.requestId !== input.requestId);
+    if (pairing && input.approved) this.browserBridgeInfo.pairedBrowsers.push({ browserId: pairing.browserId, browserName: pairing.browserName, approvedAt: Date.now(), connected: true });
+    this.sync('browser');
+  }); }
+  revokeBrowserPairing(input: Parameters<GoalLeadApi['revokeBrowserPairing']>[0]) { return this.run('revokeBrowserPairing', [input], () => { this.browserBridgeInfo.pairedBrowsers = this.browserBridgeInfo.pairedBrowsers.filter(item => item.browserId !== input.browserId); this.browserTree.browsers = this.browserTree.browsers.filter(item => item.browserId !== input.browserId); this.sync('browser'); }); }
+  revealBrowserExtension() { return this.run('revealBrowserExtension', [], () => {}); }
+  focusBrowserTab(input: Parameters<GoalLeadApi['focusBrowserTab']>[0]) { return this.run('focusBrowserTab', [input], () => { this.sync('browser'); }); }
+  openBrowserTab(input: Parameters<GoalLeadApi['openBrowserTab']>[0]) { return this.run('openBrowserTab', [input], () => { this.sync('browser'); return { tabId: 1 }; }); }
+  getCompanionState() { return this.run('getCompanionState', [], () => clone(this.companionState)); }
+  setCompanionMode(input: Parameters<GoalLeadApi['setCompanionMode']>[0]) { return this.run('setCompanionMode', [input], () => { this.companionState.mode = input.mode; if (input.mode === 'preview') this.companionState.previewTaskId = input.taskId ?? this.companionState.previewTaskId; else if (input.mode === 'buddy') this.companionState.previewTaskId = null; return this.state(); }); }
+  setCompanionHotkey(input: Parameters<GoalLeadApi['setCompanionHotkey']>[0]) { return this.run('setCompanionHotkey', [input], () => { this.companionState.hotkey = input.hotkey; return this.state(); }); }
+  setCompanionVisible(input: Parameters<GoalLeadApi['setCompanionVisible']>[0]) { return this.run('setCompanionVisible', [input], () => { this.companionState.visible = input.visible; return this.state(); }); }
+  resetCompanionPosition() { return this.run('resetCompanionPosition', [], () => { this.companionState.bounds = { x: 0, y: 0, width: 124, height: 124 }; return this.state(); }); }
+  moveCompanion(input: Parameters<GoalLeadApi['moveCompanion']>[0]) { return this.run('moveCompanion', [input], () => {
+    this.companionState.bounds = { x: input.x, y: input.y, width: 124, height: 124 };
+    if (input.commit) return this.state();
+    return clone(this.companionState);
+  }); }
+  showCompanionMenu() { return this.run('showCompanionMenu', [], () => {}); }
+  setCompanionDraftDirty(input: Parameters<GoalLeadApi['setCompanionDraftDirty']>[0]) { return this.run('setCompanionDraftDirty', [input], () => {}); }
+  setAppPreferences(input: Parameters<GoalLeadApi['setAppPreferences']>[0]) { return this.run('setAppPreferences', [input], () => { Object.assign(this.companionState, input); const state = this.state(); this.sync('preferences'); return state; }); }
+  openMainWindow(input?: Parameters<GoalLeadApi['openMainWindow']>[0]) { return this.run('openMainWindow', input ? [input] : [], () => { if (input) this.emitCompanionEvent({ kind: 'navigate', ...input, view: input.view ?? 'workbench' }); }); }
+  onCompanionEvent(listener: (event: CompanionEvent) => void) {
+    const calls = this.calls.get('onCompanionEvent') ?? []; calls.push([listener]); this.calls.set('onCompanionEvent', calls);
+    const failure = this.errors.get('onCompanionEvent');
+    if (failure) { this.errors.delete('onCompanionEvent'); throw Object.assign(new Error(failure.message), { code: failure.code }); }
+    this.listeners.add(listener); return () => this.listeners.delete(listener);
+  }
+}

@@ -46,8 +46,8 @@ Every user-visible concept, label, and workflow must strictly adhere to [GLOSSAR
   - `Workbench` retains its single active execution lock and SQLite stays at `user_version = 8`.
   - The Workbench UI MUST allow creating, searching, renaming, archiving, restoring, deleting, and holding unsent drafts across any number of `Task`s, and gracefully surface existing `workspace.busy` / `409` feedback if the user attempts to launch a second simultaneous `Run` while another is active.
 - **Phase 4 Physical Brand & Storage Migration**:
-  - Keep underlying `goallead://` protocol scheme, `window.goallead` preload global, `GOALLEAD_*` environment variables, `data/pi/*` (`settings.json`, `auth.json`, `models*.json`), `tasks.sqlite` v8, `data/window-state.json`, and `data/bridge.json` untouched so all existing user credentials, usage history, and paired browsers survive seamlessly.
-  - Physical identifier renaming (`goallead` → `walla`) belongs exclusively to Phase 4.
+  - Keep underlying `goallead://` protocol scheme, `window.goallead` preload global, `GOALLEAD_*` environment variables, `data/pi/*` (`settings.json`, `auth.json`, `models*.json`), `tasks.sqlite` v8, `data/window-state.json`, `data/bridge.json`, and existing backend/script branding (`app.setName('GoalLead')`, `scripts/oauth-page.mjs`, `src/pi/pi-auth.ts`) untouched in Phase 1 so all existing credentials, SHA-256 OAuth page verification, usage history, paired browsers, and backend tests stay intact.
+  - All Phase 1 UI (`src/renderer/*`), Electron window titles, Tray labels, and Electron host error/dialog copy use **WALLA**; full physical identifier & residual copy migration belongs to Phase 4.
 
 ---
 
@@ -214,7 +214,7 @@ Every user-visible concept, label, and workflow must strictly adhere to [GLOSSAR
    - **Inline `Intervention` Cards**:
      - `Plan`: renders `summary`, `details`, `reason`, `basis`, revision tag, with `批准执行` / `暂不采用` wired to `respondToTaskPlan`.
      - `Input`: renders `prompt`, selectable options or structured text/answer fields, and optional sensitive-action confirmation state wired to `respondToTaskRequest`.
-     - `needs_review` (`task.browserOutcomeUncertain === true`): explicit warning banner listing why browser outcome requires verification + `我已核对并确认` button (`reviewBrowserOutcome`) before resuming or sending follow-up messages.
+     - `needs_review` (`browserOutcomeUncertain === true && latestRun !== null && browserOutcomeReviewedRunId !== latestRun.id`): explicit warning banner listing why browser outcome requires verification + `我已核对并确认` button (`reviewBrowserOutcome`) before resuming or sending follow-up messages (note: backend keeps `browserOutcomeUncertain: true` after review so run events stay visible, and clears pending state once `browserOutcomeReviewedRunId === latestRun.id`).
    - **Message Stream & Execution Trace**:
      - Chronological conversation messages (`用户` vs `WALLA`, localized clearly; never `Browser Agent`).
      - Collapsible structured execution events (`status`, `change`, `error`, `message`, browser phase & outcome tags).

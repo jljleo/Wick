@@ -213,7 +213,7 @@ Required public methods on `DualWindowController`:
 ## Acceptance Criteria (Verifiable Boundary Conditions)
 
 1. **Default Buddy & Main Window Bounds**:
-   - Primary `workArea { x: 0, y: 25, width: 1440, height: 875 }` produces initial `buddy` bounds `{ x: 1292, y: 727, width: 124, height: 124 }` (`x = right - 24 - 124`, `y = bottom - 24 - 124`, bottom-right clamped within `workArea`).
+   - Primary `workArea { x: 0, y: 25, width: 1440, height: 875 }` produces initial `buddy` bounds `{ x: 1292, y: 752, width: 124, height: 124 }` (`x = (0 + 1440) - 24 - 124 = 1292`, `y = (25 + 875) - 24 - 124 = 752`, bottom-right clamped within `workArea`).
    - On a constrained display `{ x: 0, y: 0, width: 100, height: 100 }`, `buddy` bounds clamp strictly inside `workArea` (`width <= 100`, `height <= 100`, `x >= 0`, `y >= 0`).
    - `getInitialMainBounds()` returns `{ width: 1220, height: 780 }` centered and clamped inside `getPrimaryWorkArea()` (never overflowing smaller workAreas).
 2. **Mode Geometry & Multi-Monitor Cursor Centering**:

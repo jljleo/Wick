@@ -15,8 +15,9 @@ Wire `DualWindowController` from Ticket `01` into the Electron host, create the 
 - **Modify**: `src/electron/ipc-actions.ts`
 - **Modify**: `src/electron/preload.ts`
 - **Modify**: `src/renderer/vite-env.d.ts`
+- **Modify**: `scripts/package-smoke.mjs` (wait for both launched windows and strictly assert sorted URLs equal `['goallead://app/index.html?window=companion', 'goallead://app/index.html?window=main']`, running smoke assertions cleanly)
 - **Delete**: `src/electron/companion-window.ts` (`AGENTS.md` 替换即删旧)
-- **Modify / Replace Tests**: `test/electron-ipc-channels.test.ts`, `test/electron-ipc.test.ts`, `test/companion-window.test.ts` (rewrite to verify dual-window launch & host integration)
+- **Modify / Replace Tests**: `test/electron-ipc-channels.test.ts`, `test/electron-ipc.test.ts`, `test/electron-profile.test.ts`, `test/companion-window.test.ts` (rewrite to verify dual-window launch & host integration)
 
 ## Canonical Contracts
 
@@ -94,11 +95,11 @@ Emit `companion.broadcastSync(scope)` after state-mutating IPC actions:
    - `maximizable: true`, `fullscreenable: true`, `resizable: true`
    - Load URL: `${baseUrl}?window=main`
    - On `'close'` event: call `topology.handleMainCloseRequested({ quitting })`; if `preventDefault` is `true`, call `event.preventDefault()` (main window calls `hide()` cleanly without quitting or destroying Companion Panel).
-3. **Shared Security & CSP per Window**:
-   - Assign fresh per-window `cspNonce` passed via `additionalArguments: ['--goallead-csp-nonce=' + nonce]`, served identically through `loadAppResource` (and dev `webRequest` header injection) for both `?window=companion` and `?window=main`.
+3. **Shared Security & CSP Across Both Windows**:
+   - Initialize `cspNonce` **once per app startup** (`devRendererUrl ? process.env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : randomUUID()`) rather than overwriting it per window, and pass the same nonce via `additionalArguments: ['--goallead-csp-nonce=' + cspNonce]` to both `?window=companion` and `?window=main` so `loadAppResource` headers match both windows cleanly.
    - Keep `nodeIntegration: false`, `contextIsolation: true`, `sandbox: true`, `webSecurity: true`, `setWindowOpenHandler(() => ({ action: 'deny' }))`, and `will-navigate` origin guard on **both** windows.
    - Do **NOT** call `app.hide()` anywhere.
-   - `app.setName('WALLA')` (or keep OS dialog messages branded `WALLA` while keeping `app.getPath('userData')` / `GOALLEAD_*` paths unchanged until Phase 4). Note: check `test/electron-profile.test.ts` before deciding whether `app.setName` affects userData dir! Wait: read `test/electron-profile.test.ts` first — keep `app.setName` safe against profile directory tests.
+   - Keep `app.setName('GoalLead')`, `scripts/oauth-page.mjs`, `test/oauth-page.test.js`, `src/pi/pi-auth.ts`, and `test/pi-auth.test.ts` untouched in Phase 1 (deferred to Phase 4 physical rename so `userData` paths, OAuth SHA-256 verification, and backend tests remain intact); brand Electron window titles, Tray menu/tooltip, and Electron host dialog/status messages in `src/electron/main.ts` as **WALLA**.
 4. **System Tray**:
    - Tooltip: `'WALLA 桌面助手'`
    - Menu items rebuilt cleanly when `buddyVisible` changes:
@@ -131,7 +132,7 @@ Emit `companion.broadcastSync(scope)` after state-mutating IPC actions:
 4. **Clean Removal of Legacy Module & Preload Types**:
    - `src/electron/companion-window.ts` does not exist; `grep`/search for `companion-window` finds zero imports in `src/`.
    - `window.goallead` in `preload.ts` and `src/renderer/vite-env.d.ts` exposes all 42 methods + `onCompanionEvent` + `cspNonce`.
-   - Keep `test/electron-profile.test.ts`, `test/csp.test.ts`, and `scripts/package-smoke.mjs` passing (`page.title()` / HTML title expectations checked).
+   - Keep `test/electron-profile.test.ts` and `test/csp.test.ts` passing, and update `scripts/package-smoke.mjs` to strictly verify both `?window=companion` and `?window=main` URLs plus all existing smoke checks.
 5. **Verification Commands**:
    - `npm run check` passes.
    - `npm run build` passes.

@@ -54,10 +54,14 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
       };
       harness.windows.push(this);
     }
-    async loadURL(url: string) { this.webContents.mainFrame.url = url; harness.ready = true; }
+    async loadURL(url: string) { this.webContents.mainFrame.url = url; if (harness.windows.length === 2) harness.ready = true; }
     getBounds() { return { ...this.bounds }; }
     setBounds(next: { x: number; y: number; width: number; height: number }) { this.bounds = { ...next }; }
     setVisibleOnAllWorkspaces() {}
+    setAlwaysOnTop() {}
+    showInactive() {}
+    hide() {}
+    isVisible() { return true; }
     show() {}
     maximize() { this.maximized = true; }
     unmaximize() { this.maximized = false; }
@@ -76,6 +80,8 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
       removeListener() {},
       getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
       getDisplayMatching: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
     },
     globalShortcut: { register: () => true, unregister() {} },
     app: Object.assign(app, {
@@ -132,12 +138,12 @@ test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', 
   try {
     await until(() => session.harness.ready);
     assert.equal(session.harness.paths.userData, profile);
-    assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'goallead://app/index.html');
+    assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'goallead://app/index.html?window=companion');
     assert.equal(session.harness.windows[0]?.maximized, false);
     assert.equal(session.harness.windows[0]?.options.alwaysOnTop, true);
     assert.equal(session.harness.windows[0]?.options.frame, false);
-    assert.equal(session.harness.windows[0]?.bounds.width, 260);
-    assert.equal(session.harness.windows[0]?.bounds.height, 48);
+    assert.equal(session.harness.windows[0]?.bounds.width, 124);
+    assert.equal(session.harness.windows[0]?.bounds.height, 124);
     assert.equal(session.harness.headerListener, null);
     assert.equal(existsSync(join(profile, 'data', 'tasks.sqlite')), true);
     const logFile = join(profile, 'logs', 'main.log');
@@ -156,7 +162,7 @@ test('开发窗口加载配置的服务，IPC 和导航只信任该来源及主 
     await until(() => session.harness.ready || session.harness.quit);
     assert.deepEqual(session.harness.errors, []);
     const window = session.harness.windows[0]; assert.ok(window);
-    assert.equal(window.webContents.mainFrame.url, rendererUrl);
+    assert.equal(window.webContents.mainFrame.url, `${rendererUrl}?window=companion`);
     assert.deepEqual(session.harness.headerFilter, { urls: ['http://localhost:5173/*'] });
     assert.ok(session.harness.headerListener);
     const headers = await new Promise<Record<string, string[]>>(resolve =>
@@ -167,7 +173,7 @@ test('开发窗口加载配置的服务，IPC 和导航只信任该来源及主 
     const handler = session.harness.handlers.get('workspace:get'); assert.ok(handler);
     const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
     assert.equal((await handler(event)).ok, true);
-    for (const url of ['http://localhost:5174/', 'http://127.0.0.1:5173/', 'https://evil.example/', 'goallead://app/index.html']) {
+    for (const url of ['http://localhost:5174/', 'http://127.0.0.1:5173/', 'http://user:pass@localhost:5173/', 'https://evil.example/', 'goallead://app/index.html']) {
       window.webContents.mainFrame.url = url;
       const result = await handler(event);
       assert.equal(result.ok, false, url);
@@ -216,7 +222,7 @@ for (const rendererUrl of ['http://127.0.0.1:5173/', 'http://[::1]:5173/']) {
     try {
       await until(() => session.harness.ready || session.harness.quit);
       assert.deepEqual(session.harness.errors, []);
-      assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, rendererUrl);
+      assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, `${rendererUrl}?window=companion`);
     } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
   });
 }
@@ -241,7 +247,7 @@ test('打包窗口忽略开发服务环境变量并拒绝其 IPC 和导航', asy
     await until(() => session.harness.ready || session.harness.quit);
     assert.deepEqual(session.harness.errors, []);
     const window = session.harness.windows[0]; assert.ok(window);
-    assert.equal(window.webContents.mainFrame.url, 'goallead://app/index.html');
+    assert.equal(window.webContents.mainFrame.url, 'goallead://app/index.html?window=companion');
     const handler = session.harness.handlers.get('workspace:get'); assert.ok(handler);
     window.webContents.mainFrame.url = rendererUrl;
     const result = await handler({ sender: window.webContents, senderFrame: window.webContents.mainFrame });

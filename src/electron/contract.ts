@@ -5,21 +5,17 @@ import type {
   RespondBrowserPairingInput, RevokeBrowserPairingInput,
 } from '../browser/browser-bridge-contract.ts';
 import type {
-  CompanionEvent, CompanionHotkey, CompanionMode, CompanionWindowState,
-  SetCompanionHotkeyInput, SetCompanionModeInput,
-} from './companion-window.ts';
+  AppTheme, CompanionEvent, CompanionHotkey, CompanionMode, CompanionWindowState, MainWindowView,
+  MoveCompanionInput, OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput, SetCompanionHotkeyInput,
+  SetCompanionModeInput, SetCompanionVisibleInput, SettingsSection, WindowRole,
+} from './window-topology.ts';
 import type {
   TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
 } from '../storage/workspace-contract.ts';
 
-export type {
-  CompanionEvent,
-  CompanionHotkey,
-  CompanionMode,
-  CompanionWindowState,
-  SetCompanionHotkeyInput,
-  SetCompanionModeInput,
-};
+export type { AppTheme, CompanionEvent, CompanionHotkey, CompanionMode, CompanionWindowState, MainWindowView,
+  MoveCompanionInput, OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput, SetCompanionHotkeyInput,
+  SetCompanionModeInput, SetCompanionVisibleInput, SettingsSection, WindowRole };
 export type BrowserTarget = FocusBrowserTabInput;
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledrejection';
@@ -66,5 +62,12 @@ export interface GoalLeadApi {
   getCompanionState(): Promise<CompanionWindowState>;
   setCompanionMode(input: SetCompanionModeInput): Promise<CompanionWindowState>;
   setCompanionHotkey(input: SetCompanionHotkeyInput): Promise<CompanionWindowState>;
+  setCompanionVisible(input: SetCompanionVisibleInput): Promise<CompanionWindowState>;
+  resetCompanionPosition(): Promise<CompanionWindowState>;
+  moveCompanion(input: MoveCompanionInput): Promise<CompanionWindowState>;
+  showCompanionMenu(): Promise<void>;
+  setCompanionDraftDirty(input: SetCompanionDraftDirtyInput): Promise<void>;
+  setAppPreferences(input: SetAppPreferencesInput): Promise<CompanionWindowState>;
+  openMainWindow(input?: OpenMainWindowInput): Promise<void>;
   onCompanionEvent(listener: (event: CompanionEvent) => void): () => void;
 }

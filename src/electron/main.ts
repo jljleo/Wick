@@ -24,23 +24,25 @@ import { PiHost } from '../pi/pi-host.ts';
 import type { BridgeResult } from './contract.ts';
 import { createStructuredLogger } from '../core/logging.ts';
 import type { StructuredLogger } from '../core/logging.ts';
+import type { TaskSummary } from '../storage/workspace-contract.ts';
 import { registerIpcActions } from './ipc-actions.ts';
 import { IPC_CHANNELS, IPC_EVENTS, type IpcMethod } from './ipc-channels.ts';
 import { contentSecurityPolicy } from './csp.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../browser/browser-bridge-contract.ts';
 import { BrowserBridgeServer } from '../browser/browser-bridge.ts';
 import { BrowserPeerSession } from '../browser/browser-peer.ts';
-import { COMPANION_WINDOW_SIZES, CompanionWindowController, type CompanionWindowPort } from './companion-window.ts';
+import { DualWindowController, MAIN_WINDOW_MIN_SIZE, type CompanionPanelPort, type MainWindowPort, type OpenMainWindowInput } from './window-topology.ts';
 
 const scheme = 'goallead';
 protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, secure: true } }]);
 
 const handlers = new Set<string>();
-let window: BrowserWindow | null = null;
+const windows: { companion: BrowserWindow | null; main: BrowserWindow | null } = { companion: null, main: null };
 let lead: Workbench | null = null;
-let companion: CompanionWindowController | null = null;
+let companion: DualWindowController | null = null;
 let tray: Tray | null = null;
 let displayChangeListener: (() => void) | null = null;
+let resignActiveListener: (() => void) | null = null;
 let store: Store | null = null;
 let agentRuntime: PiHost | null = null;
 let browserBridge: BrowserBridgeServer | null = null;
@@ -50,16 +52,60 @@ let closed = false;
 let logger: StructuredLogger | null = null;
 let devRendererUrl: URL | null = null;
 let cspNonce = '';
+let pendingMainNavigation: OpenMainWindowInput | null = null;
+let workspaceSyncTimer: ReturnType<typeof setTimeout> | null = null;
+type DeliveryTask = Pick<TaskSummary, 'id' | 'archivedAt' | 'status' | 'pending' | 'browserOutcomeUncertain' | 'latestRun' | 'browserOutcomeReviewedRunId'>;
+let previousTasks: DeliveryTask[] = [];
+
+export function shouldShowDelivery(previous: DeliveryTask[], current: DeliveryTask[], homeTaskId: string | null, mainVisible: boolean, companionVisible: boolean, mode: string): boolean {
+  if (mainVisible || !companionVisible || mode !== 'buddy') return false;
+  const before = new Map(previous.map(task => [task.id, task]));
+  return current.some(task => {
+    if (task.archivedAt || task.id === homeTaskId) return false;
+    const old = before.get(task.id);
+    const review = (item: DeliveryTask) => item.browserOutcomeUncertain && item.latestRun !== null && item.latestRun.id !== item.browserOutcomeReviewedRunId;
+    const pendingKeys = (item: DeliveryTask) => item.pending.flatMap(entry => [entry.plan && `plan:${entry.plan.planId}:${entry.plan.revision}`, entry.request && `request:${entry.request.requestId}`].filter((key): key is string => Boolean(key)));
+    if (!old) return review(task) || pendingKeys(task).length > 0;
+    const previousPending = new Set(pendingKeys(old));
+    return (old.status === 'running' && ['succeeded', 'failed', 'waiting'].includes(task.status))
+      || (!review(old) && review(task)) || pendingKeys(task).some(key => !previousPending.has(key));
+  });
+}
+
+function observeWorkspace() {
+  if (!lead || !companion) return;
+  const tasks = lead.workspace().tasks;
+  const state = companion.getState();
+  if (shouldShowDelivery(previousTasks, tasks, state.homeTaskId, Boolean(windows.main && !windows.main.isDestroyed() && windows.main.isVisible()), state.visible, state.mode)) companion.setMode('bubble', { focus: false });
+  previousTasks = tasks;
+}
+
+function syncWorkspace(urgent: boolean) {
+  if (!ready || closing || closed) return;
+  observeWorkspace();
+  if (workspaceSyncTimer) clearTimeout(workspaceSyncTimer);
+  workspaceSyncTimer = null;
+  if (urgent) companion?.broadcastSync('workspace');
+  else workspaceSyncTimer = setTimeout(() => {
+    workspaceSyncTimer = null;
+    if (!closing && !closed) companion?.broadcastSync('workspace');
+  }, 90);
+}
 
 function isAppUrl(value: string) {
-  const url = new URL(value);
-  return devRendererUrl ? url.origin === devRendererUrl.origin : url.protocol === `${scheme}:` && url.host === 'app';
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) return false;
+    return devRendererUrl ? url.origin === devRendererUrl.origin : url.protocol === `${scheme}:` && url.host === 'app';
+  } catch { return false; }
 }
 
 function trusted(event: IpcMainInvokeEvent) {
+  const win = Object.values(windows).find(item => item && !item.isDestroyed() && event.sender === item.webContents);
   const frame = event.senderFrame;
-  if (!window || event.sender !== window.webContents || frame !== window.webContents.mainFrame) throw new UserError('拒绝来自未授权窗口或 frame 的请求。', 403);
-  if (!isAppUrl(frame.url)) throw new UserError('拒绝来自非本地应用页面的请求。', 403);
+  if (!win || !frame || frame !== win.webContents.mainFrame || !isAppUrl(frame.url)) {
+    throw new UserError('拒绝来自未授权窗口或 frame 的请求。', 403);
+  }
 }
 
 function parseBridgePort(raw: string | undefined): number {
@@ -95,8 +141,9 @@ function register<T>(
     log?.('ipc.start', { channel, requestId });
     try {
       trusted(event);
-      if (!ready) throw new UserError(closed ? 'CodeLead 正在退出。' : 'CodeLead 正在恢复，请稍候。', 503);
+      if (!ready) throw new UserError(closed ? 'WALLA 正在退出。' : 'WALLA 正在恢复，请稍候。', 503);
       const value = await operation(schema.parse(raw));
+      if (channel === IPC_CHANNELS.sendTaskMessage || channel === IPC_CHANNELS.interveneTask) observeWorkspace();
       log?.('ipc.end', { channel, requestId, durationMs: Date.now() - startedAt, ok: true });
       return { ok: true, value };
     } catch (error) {
@@ -131,6 +178,17 @@ async function registerHandlers() {
   });
   register('revealBrowserExtension', z.undefined().optional(), () => {
     shell.showItemInFolder(browserBridge!.getBridgeInfo().extensionPath);
+  });
+  register('showCompanionMenu', z.undefined().optional(), () => {
+    if (!companion || closed) return;
+    const hotkey = companion.getState().hotkey;
+    const menu = Menu.buildFromTemplate([
+      { label: '唤出投喂口', ...(hotkey !== 'disabled' ? { accelerator: hotkey } : {}), click: () => summonCompanion() },
+      { label: '打开工作台', click: () => companion?.openMainWindow({ view: 'workbench' }) },
+      { type: 'separator' },
+      { label: '隐藏桌面小方盒', click: () => { void companion?.setVisible(false); } },
+    ]);
+    menu.popup?.({ window: windows.companion ?? undefined });
   });
 }
 
@@ -187,104 +245,136 @@ function createTrayIcon() {
   return icon;
 }
 
-async function summonCompanion(mode: 'command' | 'expanded' = 'command') {
-  if (closed) return;
-  if (!window) await openWindow();
-  companion?.summon(mode);
+function summonCompanion() {
+  if (!closed) companion?.summonCommand();
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  const visible = companion?.getState().visible ?? true;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '唤出投喂口', click: () => summonCompanion() },
+    { label: '打开工作台', click: () => companion?.openMainWindow({ view: 'workbench' }) },
+    { label: visible ? '隐藏桌面小方盒' : '显示桌面小方盒', click: () => { void companion?.setVisible(!visible); } },
+    { label: '偏好设置', click: () => companion?.openMainWindow({ view: 'settings', settingsSection: 'general' }) },
+    { type: 'separator' },
+    { label: '退出 WALLA', click: () => app.quit() },
+  ]));
 }
 
 function setupTray() {
   try {
-    const nextTray = new Tray(createTrayIcon());
-    nextTray.setToolTip?.('CodeLead 悬浮助手');
-    const menu = Menu.buildFromTemplate([
-      { label: '唤出命令条', click: () => { void summonCompanion('command'); } },
-      { label: '展开工作区', click: () => { void summonCompanion('expanded'); } },
-      { label: '收起为胶囊', click: () => { companion?.setMode('pill'); } },
-      { type: 'separator' },
-      { label: '退出 CodeLead', click: () => { app.quit(); } },
-    ]);
-    nextTray.setContextMenu(menu);
-    if (process.platform !== 'darwin') {
-      nextTray.on?.('click', () => { void summonCompanion('command'); });
-    }
-    tray = nextTray;
+    tray = new Tray(createTrayIcon());
+    tray.setToolTip('WALLA 桌面助手');
+    updateTrayMenu();
+    if (process.platform !== 'darwin') tray.on('click', summonCompanion);
   } catch (error) {
-    logger?.warn('tray.init.failed', {
-      errorName: error instanceof Error ? error.name : typeof error,
-      message: error instanceof Error ? error.message : String(error),
-    });
+    logger?.warn('tray.init.failed', { errorName: error instanceof Error ? error.name : typeof error,
+      message: error instanceof Error ? error.message : String(error) });
   }
 }
 
-async function openWindow() {
-  cspNonce = devRendererUrl ? process.env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : randomUUID();
-  const initial = companion?.getInitialBounds() ?? { x: 0, y: 0, ...COMPANION_WINDOW_SIZES.pill };
-  const appWindow = new BrowserWindow({
-    x: initial.x,
-    y: initial.y,
-    width: initial.width,
-    height: initial.height,
-    minWidth: COMPANION_WINDOW_SIZES.pill.width,
-    minHeight: COMPANION_WINDOW_SIZES.pill.height,
-    title: 'CodeLead',
-    frame: false,
-    transparent: false,
-    backgroundColor: '#f5f5f7',
-    alwaysOnTop: true,
-    maximizable: false,
-    fullscreenable: false,
-    hasShadow: true,
-    webPreferences: {
-      preload: join(app.getAppPath(), 'dist', 'electron', 'preload.cjs'),
-      additionalArguments: [`--goallead-csp-nonce=${cspNonce}`],
-      nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
-    },
-  });
-  window = appWindow;
-  appWindow.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
-  const port: CompanionWindowPort = {
-    getBounds: () => appWindow.getBounds(),
-    setBounds: bounds => appWindow.setBounds(bounds),
-    show: () => appWindow.show(),
-    focus: () => appWindow.focus(),
-    isMinimized: () => appWindow.isMinimized(),
-    restore: () => appWindow.restore(),
-    isDestroyed: () => appWindow.isDestroyed(),
-    sendCompanionEvent: payload => {
-      if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) {
-        appWindow.webContents.send(IPC_EVENTS.companionEvent, payload);
-      }
-    },
-  };
-  companion?.attachWindow(port);
-  appWindow.on('moved', () => {
-    if (!appWindow.isDestroyed()) companion?.handleWindowMoved(appWindow.getBounds());
-  });
+function configureWindow(appWindow: BrowserWindow) {
   if (devRendererUrl) {
     const origin = devRendererUrl.origin;
-    appWindow.webContents.session.webRequest.onHeadersReceived(
-      { urls: [`${origin}/*`] },
-      (details, callback) => {
-        const responseHeaders = { ...details.responseHeaders };
-        if (details.url.startsWith(`${origin}/`)) {
-          responseHeaders['Content-Security-Policy'] = [contentSecurityPolicy(cspNonce, origin)];
-          responseHeaders['X-Content-Type-Options'] = ['nosniff'];
-        }
-        callback({ responseHeaders });
-      },
-    );
+    appWindow.webContents.session.webRequest.onHeadersReceived({ urls: [`${origin}/*`] }, (details, callback) => {
+      const responseHeaders = { ...details.responseHeaders };
+      if (details.url.startsWith(`${origin}/`)) {
+        responseHeaders['Content-Security-Policy'] = [contentSecurityPolicy(cspNonce, origin)];
+        responseHeaders['X-Content-Type-Options'] = ['nosniff'];
+      }
+      callback({ responseHeaders });
+    });
   }
   appWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   appWindow.webContents.on('will-navigate', (event, destination) => {
     if (!isAppUrl(destination)) event.preventDefault();
   });
-  appWindow.on('closed', () => {
-    companion?.detachWindow(port);
-    window = null;
+}
+
+function windowUrl(role: 'companion' | 'main') {
+  const url = new URL(devRendererUrl?.href ?? `${scheme}://app/index.html`);
+  url.searchParams.set('window', role);
+  return url.href;
+}
+
+function webPreferences() {
+  return {
+    preload: join(app.getAppPath(), 'dist', 'electron', 'preload.cjs'),
+    additionalArguments: [`--goallead-csp-nonce=${cspNonce}`, `--goallead-initial-theme=${companion?.getState().theme ?? 'dark'}`],
+    nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+  };
+}
+
+async function openCompanionWindow() {
+  if (!companion || windows.companion || closed) return;
+  const appWindow = new BrowserWindow({
+    ...companion.getInitialCompanionBounds(), title: 'WALLA', frame: false, transparent: true,
+    hasShadow: false, backgroundColor: '#00000000', alwaysOnTop: true, maximizable: false,
+    fullscreenable: false, resizable: false, skipTaskbar: true, show: false,
+    ...(process.platform === 'darwin' ? { type: 'panel' as const } : {}), webPreferences: webPreferences(),
   });
-  await appWindow.loadURL(devRendererUrl?.href ?? `${scheme}://app/index.html`);
-  logger?.info('window.opened');
+  windows.companion = appWindow;
+  appWindow.setAlwaysOnTop(true, 'screen-saver');
+  appWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  const port: CompanionPanelPort = {
+    getBounds: () => appWindow.getBounds(), setBounds: bounds => appWindow.setBounds(bounds),
+    showInactive: () => appWindow.showInactive(), show: () => appWindow.show(),
+    focus: () => {
+      appWindow.moveTop?.();
+      appWindow.focus();
+      appWindow.webContents.focus?.();
+    },
+    hide: () => appWindow.hide(), isVisible: () => appWindow.isVisible(), isDestroyed: () => appWindow.isDestroyed(),
+    sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
+  };
+  configureWindow(appWindow);
+  appWindow.webContents.on('before-input-event', (event, input) => {
+    const mode = companion?.getState().mode;
+    if (input.type === 'keyDown' && input.key === 'Escape' && !input.isComposing && (mode === 'command' || mode === 'bubble')) {
+      event.preventDefault();
+      companion?.handleCompanionEscape();
+    }
+  });
+  const handleBlur = () => {
+    if (!appWindow.isDestroyed() && !appWindow.webContents.isDevToolsFocused?.()) {
+      companion?.handleCompanionBlur();
+    }
+  };
+  appWindow.on('blur', handleBlur);
+  appWindow.webContents.on('blur', handleBlur);
+  appWindow.on('moved', () => { if (!appWindow.isDestroyed()) companion?.handleCompanionMoved(appWindow.getBounds()); });
+  appWindow.on('closed', () => { companion?.detachCompanion(port); if (windows.companion === appWindow) windows.companion = null; });
+  await appWindow.loadURL(windowUrl('companion'));
+  if (!appWindow.isDestroyed()) companion.attachCompanion(port);
+}
+
+async function openMainWindowInstance(pendingNav?: OpenMainWindowInput) {
+  if (pendingNav) pendingMainNavigation = pendingNav;
+  if (!companion || windows.main || closed) return;
+  const appWindow = new BrowserWindow({
+    ...companion.getInitialMainBounds(), minWidth: MAIN_WINDOW_MIN_SIZE.width, minHeight: MAIN_WINDOW_MIN_SIZE.height,
+    title: 'WALLA', backgroundColor: companion.getState().theme === 'dark' ? '#171719' : '#FAF8F4',
+    maximizable: true, fullscreenable: true, resizable: true, show: false, webPreferences: webPreferences(),
+  });
+  windows.main = appWindow;
+  const port: MainWindowPort = {
+    show: () => appWindow.show(), hide: () => appWindow.hide(), focus: () => appWindow.focus(),
+    isMinimized: () => appWindow.isMinimized(), restore: () => appWindow.restore(), isDestroyed: () => appWindow.isDestroyed(),
+    sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
+  };
+  configureWindow(appWindow);
+  appWindow.on('close', event => { if (companion?.handleMainCloseRequested({ quitting: closed }).preventDefault) event.preventDefault(); });
+  appWindow.on('closed', () => { companion?.detachMain(port); if (windows.main === appWindow) windows.main = null; });
+  await appWindow.loadURL(windowUrl('main'));
+  if (!appWindow.isDestroyed()) {
+    companion.attachMain(port);
+    if (pendingMainNavigation) {
+      const navigation = pendingMainNavigation;
+      pendingMainNavigation = null;
+      companion.openMainWindow(navigation);
+    } else appWindow.show();
+  }
 }
 
 async function start() {
@@ -296,6 +386,7 @@ async function start() {
     }
     devRendererUrl = url;
   }
+  cspNonce = devRendererUrl ? process.env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : randomUUID();
   const isolatedProfile = process.env.GOALLEAD_USER_DATA_DIR;
   if (isolatedProfile) {
     if (!isAbsolute(isolatedProfile)) throw new UserError('GOALLEAD_USER_DATA_DIR 必须是绝对路径。');
@@ -303,7 +394,7 @@ async function start() {
     app.setPath('userData', isolatedProfile);
   }
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
-  app.on('second-instance', () => { void summonCompanion('command'); });
+  app.on('second-instance', () => companion?.openMainWindow({ view: 'workbench' }));
   await app.whenReady();
   const logDirectory = join(app.getPath('userData'), 'logs');
   await mkdir(logDirectory, { recursive: true, mode: 0o700 });
@@ -312,17 +403,20 @@ async function start() {
   protocol.handle(scheme, loadAppResource);
   const dataDirectory = join(app.getPath('userData'), 'data');
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
-  companion = new CompanionWindowController({
+  companion = new DualWindowController({
     directory: dataDirectory,
     screen: {
       getPrimaryWorkArea: () => screen.getPrimaryDisplay().workArea,
       getWorkAreaForBounds: bounds => screen.getDisplayMatching(bounds).workArea,
+      getWorkAreaAtCursor: () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea,
     },
     shortcuts: {
       register: (accelerator, callback) => globalShortcut.register(accelerator, callback),
       unregister: accelerator => { globalShortcut.unregister(accelerator); },
     },
-    onSummonRequested: mode => { void summonCompanion(mode); },
+    onEnsureCompanionPanel: () => { void openCompanionWindow(); },
+    onEnsureMainWindow: nav => { void openMainWindowInstance(nav ?? {}); },
+    onVisibilityChanged: () => updateTrayMenu(),
   });
   await companion.load();
   const hotkeyState = companion.registerHotkey();
@@ -330,6 +424,7 @@ async function start() {
     logger.warn('companion.hotkey.conflict', { hotkey: hotkeyState.hotkey });
   }
   agentRuntime = new PiHost({ directory: join(dataDirectory, 'pi'), busy: () => lead?.isBusy() ?? false,
+    onChange: () => { if (!closing && !closed) companion?.broadcastSync('agent'); },
     spawn: marker => {
       const child = utilityProcess.fork(join(app.getAppPath(), 'dist', 'electron', 'pi-worker.mjs'), ['--goallead-agent', marker], {
         stdio: 'pipe', serviceName: 'GoalLead Agent Runtime',
@@ -346,12 +441,14 @@ async function start() {
   logger.info('agent.loaded');
   store = new Store(join(dataDirectory, TASK_DATABASE));
   lead = new Workbench({ store, agent: agentRuntime, directory: dataDirectory, settings: () => agentRuntime!.snapshot().settings,
+    onChange: syncWorkspace,
     browser: directory => {
       if (!browserBridge) throw new UserError('浏览器桥接服务不可用。', 503);
       return new BrowserPeerSession(browserBridge, directory);
     },
   });
   await lead.recover();
+  previousTasks = lead.workspace().tasks;
   logger.info('workspace.recovered');
   const resourceRoot = app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath
     ? process.resourcesPath
@@ -371,32 +468,30 @@ async function start() {
       message: error instanceof Error ? error.message : String(error),
     });
   }
+  browserBridge.onChange(() => { if (!closing && !closed) companion?.broadcastSync('browser'); });
   ready = true;
   await registerHandlers();
-  await openWindow();
+  await openCompanionWindow();
+  await openMainWindowInstance();
   setupTray();
   displayChangeListener = () => { companion?.reclampToDisplay(); };
   screen.on?.('display-metrics-changed', displayChangeListener);
   screen.on?.('display-removed', displayChangeListener);
+  resignActiveListener = () => {
+    if (!closed && windows.companion && !windows.companion.isDestroyed() && !windows.companion.webContents.isDevToolsFocused?.()) {
+      companion?.handleCompanionBlur();
+    }
+  };
+  app.on('did-resign-active', resignActiveListener);
   // Restore the UI from cache first, then check configured providers in the background.
   void agentRuntime!.refresh({ force: false });
-  app.on('activate', () => {
-    if (closed) return;
-    if (!window) {
-      void openWindow();
-      return;
-    }
-    if (companion?.getState().mode === 'pill') {
-      void summonCompanion('command');
-    } else {
-      window.show();
-      window.focus();
-    }
-  });
+  app.on('activate', () => { if (!closed) companion?.openMainWindow({ view: 'workbench' }); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('before-quit', event => {
     if (closed) return;
     event.preventDefault();
+    if (workspaceSyncTimer) clearTimeout(workspaceSyncTimer);
+    workspaceSyncTimer = null;
     closing ??= (async () => {
       logger?.info('app.shutdown.start');
       ready = false;
@@ -405,6 +500,10 @@ async function start() {
         screen.removeListener?.('display-metrics-changed', displayChangeListener);
         screen.removeListener?.('display-removed', displayChangeListener);
         displayChangeListener = null;
+      }
+      if (resignActiveListener) {
+        app.removeListener?.('did-resign-active', resignActiveListener);
+        resignActiveListener = null;
       }
       await companion?.dispose();
       tray?.destroy();
@@ -422,7 +521,7 @@ async function start() {
     })().catch(error => {
       closing = null; ready = true;
       logger?.error('app.shutdown.failed', { errorName: error instanceof Error ? error.name : typeof error });
-      dialog.showErrorBox('Agent 退出尚未确认', error instanceof Error ? error.message : '退出失败，请重试。');
+      dialog.showErrorBox('WALLA 退出尚未确认', error instanceof Error ? error.message : '退出失败，请重试。');
     });
     void closing;
   });
@@ -430,7 +529,7 @@ async function start() {
 
 void start().catch(async error => {
   logger?.error('app.start.failed', { errorName: error instanceof Error ? error.name : typeof error });
-  dialog.showErrorBox('CodeLead 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
+  dialog.showErrorBox('WALLA 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
   await browserBridge?.close().catch(() => {});
   app.quit();
 });

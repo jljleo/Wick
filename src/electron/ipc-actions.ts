@@ -14,8 +14,9 @@ import { usageFilterSchema } from '../storage/workspace-contract.ts';
 import type { PiHost } from '../pi/pi-host.ts';
 import type { Store } from '../storage/store.ts';
 import type { BrowserTargetContext, Workbench } from '../core/workbench.ts';
-import type { CompanionWindowController } from './companion-window.ts';
-import { setCompanionHotkeyInputSchema, setCompanionModeInputSchema } from './companion-window.ts';
+import type { DualWindowController } from './window-topology.ts';
+import { setCompanionHotkeyInputSchema, setCompanionModeInputSchema, setCompanionVisibleInputSchema,
+  moveCompanionInputSchema, setCompanionDraftDirtyInputSchema, setAppPreferencesInputSchema, openMainWindowInputSchema } from './window-topology.ts';
 import type { IpcMethod } from './ipc-channels.ts';
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
@@ -33,7 +34,7 @@ export type RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>
 
 export interface IpcActionDependencies {
   lead: Workbench;
-  companion: Pick<CompanionWindowController, 'getState' | 'setMode' | 'setHotkey'>;
+  companion: Pick<DualWindowController, 'getState' | 'setMode' | 'setHotkey' | 'setVisible' | 'resetPosition' | 'moveCompanion' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'broadcastSync'>;
   store: Store;
   agentRuntime: PiHost;
   browserBridge: BrowserBridgeServer;
@@ -41,8 +42,20 @@ export interface IpcActionDependencies {
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
 }
 
-export function registerIpcActions(register: RegisterIpcAction, dependencies: IpcActionDependencies) {
+export function registerIpcActions(registerAction: RegisterIpcAction, dependencies: IpcActionDependencies) {
   const { lead, companion, store, agentRuntime, browserBridge } = dependencies;
+  const scopes: Partial<Record<IpcMethod, 'workspace' | 'agent' | 'browser'>> = {};
+  for (const method of ['createTask', 'renameTask', 'archiveTask', 'sendTaskMessage', 'reviewBrowserOutcome', 'pauseTask', 'cancelTask', 'exitTask', 'deleteTask', 'interveneTask', 'respondToTaskPlan', 'respondToTaskRequest'] as const) scopes[method] = 'workspace';
+  for (const method of ['selectModel', 'refreshProviders', 'connectProvider', 'replyProviderAuth', 'cancelProviderAuth', 'dismissProviderAuth', 'disconnectProvider'] as const) scopes[method] = 'agent';
+  for (const method of ['respondBrowserPairing', 'revokeBrowserPairing', 'focusBrowserTab', 'openBrowserTab'] as const) scopes[method] = 'browser';
+  const register: RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>(
+    method: K, schema: z.ZodType<T>, operation: (input: T) => ApiResult<K> | Promise<ApiResult<K>>,
+  ) => registerAction(method, schema, async (input): Promise<ApiResult<K>> => {
+    const result: ApiResult<K> = await operation(input);
+    const scope = scopes[method];
+    if (scope) companion.broadcastSync(scope);
+    return result;
+  });
   const empty = z.undefined().optional();
   const providerInput = z.object({ provider: z.string().min(1).max(160) }).strict();
   const taskInput = z.object({ taskId: z.uuid() }).strict();
@@ -152,6 +165,12 @@ export function registerIpcActions(register: RegisterIpcAction, dependencies: Ip
   register('focusBrowserTab', focusBrowserTabInputSchema, input => browserBridge.focusTab(input.browserId, input.tabId));
   register('openBrowserTab', openBrowserTabInputSchema, input => browserBridge.openTab(input.browserId, input.url));
   register('getCompanionState', empty, () => companion.getState());
-  register('setCompanionMode', setCompanionModeInputSchema, input => companion.setMode(input.mode));
+  register('setCompanionMode', setCompanionModeInputSchema, input => companion.setMode(input.mode, { focus: input.focus, taskId: input.taskId }));
   register('setCompanionHotkey', setCompanionHotkeyInputSchema, input => companion.setHotkey(input.hotkey));
+  register('setCompanionVisible', setCompanionVisibleInputSchema, input => companion.setVisible(input.visible));
+  register('resetCompanionPosition', empty, () => companion.resetPosition());
+  register('moveCompanion', moveCompanionInputSchema, input => companion.moveCompanion(input));
+  register('setCompanionDraftDirty', setCompanionDraftDirtyInputSchema, input => companion.setDraftDirty(input.dirty));
+  register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
+  register('openMainWindow', openMainWindowInputSchema.optional(), input => companion.openMainWindow(input));
 }

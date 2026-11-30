@@ -21,6 +21,7 @@ export class PiHost implements AgentRuntime {
   #file: string;
   #spawn: SpawnPi;
   #busy: () => boolean;
+  #onChange: () => void;
   #settings = defaultPiSettings();
   #catalog: PiCatalog = [];
   #detail = '正在加载模型运行时…';
@@ -33,8 +34,9 @@ export class PiHost implements AgentRuntime {
   #mutating = false;
   #backgroundRefresh = false;
   #children = new Set<PiChannel>();
-  constructor(input: { directory: string; spawn: SpawnPi; busy: () => boolean }) {
+  constructor(input: { directory: string; spawn: SpawnPi; busy: () => boolean; onChange?: () => void }) {
     this.#directory = input.directory; this.#file = join(input.directory, 'settings.json'); this.#spawn = input.spawn; this.#busy = input.busy;
+    this.#onChange = input.onChange ?? (() => {});
   }
   async load() {
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
@@ -93,7 +95,7 @@ export class PiHost implements AgentRuntime {
     let inspectPromise: Promise<void> | null = null;
     try {
       inspectPromise = this.#perform({ kind: 'inspect', directory: this.#directory, mode }, this.#directory, message => {
-        if (message.kind === 'catalog') this.#catalog = message.catalog;
+        if (message.kind === 'catalog') { this.#catalog = message.catalog; this.#onChange(); }
       }, undefined, channel => { this.#inspectChannel = channel; });
       this.#inspectDone = inspectPromise;
       await inspectPromise;
@@ -109,6 +111,7 @@ export class PiHost implements AgentRuntime {
       this.#inspectChannel = null;
       this.#backgroundRefresh = false;
       this.#mutating = false;
+      this.#onChange();
     }
     return this.snapshot();
   }
@@ -130,9 +133,10 @@ export class PiHost implements AgentRuntime {
         cancelledConfigured = message.configured;
         this.#catalog = this.#catalog.map(item => item.id === provider.id ? { ...item, configured: message.configured } : item);
       }
-      if (this.#auth.state !== 'running') return;
+      if (this.#auth.state !== 'running') { if (message.kind === 'catalog' || message.kind === 'auth_state') this.#onChange(); return; }
       if (message.kind === 'auth') this.#auth = { ...this.#auth, message: message.message, url: message.url, code: message.code };
       if (message.kind === 'prompt') this.#auth = { ...this.#auth, prompt: message.prompt };
+      if (['catalog', 'auth_state', 'auth', 'prompt'].includes(message.kind)) this.#onChange();
     }, controller.signal, channel => { this.#authChannel = channel; })
       .then(() => {
         const configured = this.#catalog.some(item => item.id === provider.id && item.configured);
@@ -150,7 +154,7 @@ export class PiHost implements AgentRuntime {
               : '已取消认证，未能确认账号配置状态，请刷新供应商后检查。';
         this.#auth = { state: controller.signal.aborted ? 'cancelled' : 'failed', message };
       })
-      .finally(() => { this.#authDone = null; this.#authChannel = null; this.#cancelAuth = null; });
+      .finally(() => { this.#authDone = null; this.#authChannel = null; this.#cancelAuth = null; this.#onChange(); });
     const timeout = setTimeout(() => controller.abort(), 10 * 60_000); timeout.unref();
     this.#authDone = done.finally(() => clearTimeout(timeout));
     this.#cancelAuth = () => controller.abort();

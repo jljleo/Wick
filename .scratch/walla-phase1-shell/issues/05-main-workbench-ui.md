@@ -45,7 +45,7 @@ export function WorkbenchView(props: WorkbenchViewProps): JSX.Element;
    - When `!agentState?.available || agentState.settings.agent.provider === ''`, render a guided onboarding banner whose CTA button invokes `onOpenSettings('model-usage')`.
    - When no task is selected (`selectedTaskId === null`), render a clean WALLA empty-state with quick-start cards and `+ 新建任务`.
 3. **`TaskDetail` Header, Conversation & Trace**:
-   - Inline editable title (`renameTask`, trimming & validating `1..160` chars before calling IPC, reverting gracefully on error), status badge (`idle`, `running`, `waiting`, `paused`, `succeeded`, `failed`, `cancelled`, `interrupted`, plus `browserOutcomeUncertain`), assigned model tag.
+   - Inline editable title (`renameTask`, trimming & validating `1..160` chars before calling IPC, reverting gracefully on error), status badge (`idle`, `running`, `waiting`, `paused`, `succeeded`, `failed`, `cancelled`, `interrupted`, plus `待核对浏览器结果` derived via `needsBrowserOutcomeReview(task)`), assigned model tag.
    - Header actions:
      - `归档` / `恢复` (`archiveTask({ taskId, archived })`).
      - `结束常驻会话` (`exitTask({ taskId })` shown when primary participant has live session status).
@@ -55,7 +55,7 @@ export function WorkbenchView(props: WorkbenchViewProps): JSX.Element;
 4. **`InterventionPanel` (Unified `Plan` / `Input` / `needs_review`)**:
    - `Plan` (`pending[].plan`): displays `summary`, `details`, `reason`, `basis`, revision tag, plus `批准执行` (`accepted: true`) and `暂不采用` (`accepted: false`) calling `respondToTaskPlan` -> refreshes task & workspace.
    - `Input` (`pending[].request`): renders `prompt`, selectable option chips (if `options.length > 0`) or free-text textarea (never submitting empty text unless an option is chosen) calling `respondToTaskRequest`.
-   - `needs_review` (`task.browserOutcomeUncertain === true`): renders amber warning banner + `我已核对并确认` button calling `reviewBrowserOutcome({ taskId })`.
+   - `needs_review` (`needsBrowserOutcomeReview(task)` === `true`, i.e., `task.browserOutcomeUncertain && task.latestRun !== null && task.browserOutcomeReviewedRunId !== task.latestRun.id`): renders amber warning banner + `我已核对并确认` button calling `reviewBrowserOutcome({ taskId })` (note: reviewed state clears when `browserOutcomeReviewedRunId === latestRun.id`, even though `browserOutcomeUncertain` stays `true`).
 5. **`ArtifactGallery` (Screenshots & Lightbox)**:
    - Scans `detail.events` for browser screenshots (`event.browser?.screenshots ?? []`), fetches each via `getTaskScreenshot({ taskId, sessionId, eventId, path })`.
    - Renders thumbnail grid under `交付物（Artifact）` section; clicking opens accessible lightbox Dialog (`@radix-ui/react-dialog`); rejected/corrupt paths (`GOALLEAD_403`/`404`) render per-item error pill instead of crashing Workbench.
@@ -65,7 +65,7 @@ export function WorkbenchView(props: WorkbenchViewProps): JSX.Element;
    - State machine:
      - `running`: shows `暂停` (`pauseTask`) & `停止` (`cancelTask`) controls; disables normal `send`.
      - `paused`: changes submit action to `发送介入指令` (`interveneTask`).
-     - `archivedAt !== null` or `browserOutcomeUncertain === true`: disables send and shows exact reason (`恢复归档后可继续` / `请先确认上方浏览器结果`).
+     - `archivedAt !== null` or `needsBrowserOutcomeReview(task)` === `true`: disables send and shows exact reason (`恢复归档后可继续` / `请先确认上方浏览器结果`); once `browserOutcomeReviewedRunId === latestRun.id` matches, re-enables send even while `browserOutcomeUncertain` remains `true`.
    - **Idempotent lost-response recovery**: tracks `{ requestId, text, kind, messageBaseline }` on send; if `sendTaskMessage`/`interveneTask` rejects with `INTERNAL_ERROR`, calls `getTaskSubmission`:
      - `'applied'` -> clears draft & refreshes `TaskDetail`.
      - `'not-applied'` / `'ambiguous'` -> keeps draft intact and renders manual retry banner (never auto-resends blindly).
@@ -76,7 +76,7 @@ export function WorkbenchView(props: WorkbenchViewProps): JSX.Element;
 1. Left sidebar renders **6+** simultaneous tasks without truncation or cap, filters accurately by search query, switches cleanly between `活跃` & `已归档`, and displays the FIFO `Intervention` queue strip clicking through to blocked tasks.
 2. Unconfigured provider state shows onboarding banner navigating via `onOpenSettings('model-usage')`.
 3. Inline rename trims whitespace, ignores empty/`>160`-char titles with feedback, and calls `renameTask` on valid submit; delete shows AlertDialog confirmation before invoking `deleteTask`.
-4. Resolving `Plan`, `Input`, and `needs_review` calls exact IPC methods (`respondToTaskPlan`, `respondToTaskRequest`, `reviewBrowserOutcome`) and removes pending blocker UI upon refresh.
+4. Resolving `Plan`, `Input`, and `needs_review` calls exact IPC methods (`respondToTaskPlan`, `respondToTaskRequest`, `reviewBrowserOutcome`) and removes pending blocker UI + re-enables `TaskComposer` upon refresh—including when backend keeps `browserOutcomeUncertain: true` with `browserOutcomeReviewedRunId === latestRun.id`.
 5. `ArtifactGallery` renders screenshot thumbnail when `getTaskScreenshot` returns a PNG data URL, opens preview modal on click, and handles a `GOALLEAD_403` failure on one screenshot without breaking other artifacts or the page.
 6. `TaskComposer`:
    - Rejects empty/whitespace sends and displays inline limit error when intervention text `> 4,000` chars without hitting IPC.

@@ -501,6 +501,8 @@ async function approvePairing(
 test('BrowserBridgeServer 一键审批签发每浏览器独立凭证并立即接收标签树', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-approve-'));
   const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+  const changes: Array<{ pending: number; browsers: number; tabs: number }> = [];
+  const unsubscribe = bridge.onChange(() => { const tree = bridge.getTree(); changes.push({ pending: tree.pendingPairings.length, browsers: tree.browsers.length, tabs: tree.browsers[0]?.tabs.length ?? 0 }); });
   const port = await bridge.start();
   const origin = 'chrome-extension://approvedext';
   const chrome = await connectTestExtension(port, { origin });
@@ -537,6 +539,12 @@ test('BrowserBridgeServer 一键审批签发每浏览器独立凭证并立即接
     chrome.send({ type: 'tabs_snapshot', tabs: [{ tabId: 10, windowId: 1, title: '已授权', url: 'https://example.com/', active: true, pinned: false }] });
     await waitUntil(() => bridge.getTree().browsers[0]?.tabs.length === 1);
     assert.equal(bridge.getTree().browsers[0]!.browserId, 'chrome-1');
+    assert.ok(changes.some(change => change.pending === 1));
+    assert.ok(changes.some(change => change.pending === 0 && change.browsers === 1));
+    assert.ok(changes.some(change => change.tabs === 1));
+    chrome.ws.close();
+    await waitUntil(() => changes.some(change => change.browsers === 0 && change.pending === 0));
+    unsubscribe();
   } finally {
     chrome.ws.close();
     await bridge.close();
@@ -644,6 +652,8 @@ test('BrowserBridgeServer 拒绝后短暂冷却，超时以 4004 清理待审批
   const bridge = new BrowserBridgeServer({
     directory: dir, extensionPath: '/ext/chromium', port: 0, pairTimeoutMs: 500, rejectionCooldownMs: 40,
   });
+  const pendingCounts: number[] = [];
+  bridge.onChange(() => pendingCounts.push(bridge.getTree().pendingPairings.length));
   const port = await bridge.start();
   const denied = await connectTestExtension(port);
   const cooled = await connectTestExtension(port);
@@ -675,6 +685,8 @@ test('BrowserBridgeServer 拒绝后短暂冷却，超时以 4004 清理待审批
     assert.deepEqual(await expired, { type: 'pair_rejected', reason: 'expired' });
     assert.equal((await expiring.closePromise).code, 4004);
     assert.equal(bridge.getTree().pendingPairings.some(item => item.browserId === 'expired-browser'), false);
+    assert.ok(pendingCounts.includes(2));
+    assert.equal(pendingCounts.at(-1), 0);
   } finally {
     for (const client of [denied, cooled, retry, expiring]) client.ws.close();
     await bridge.close();

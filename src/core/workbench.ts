@@ -108,6 +108,7 @@ export class Workbench {
   #settings: () => PiSettings;
   #idleMs: number;
   #browser: ((directory: string) => BrowserPeer) | undefined;
+  #onChange: (urgent: boolean) => void;
   #residents = new Map<string, Resident>();
   #active = new Map<string, Request>();
   #waiting = new Map<string, Waiting>();
@@ -122,6 +123,7 @@ export class Workbench {
     settings: () => PiSettings;
     idleMs?: number;
     browser?: (directory: string) => BrowserPeer;
+    onChange?: (urgent: boolean) => void;
   }) {
     this.#store = input.store;
     this.#runtime = input.agent;
@@ -129,6 +131,7 @@ export class Workbench {
     this.#settings = input.settings;
     this.#idleMs = input.idleMs ?? 10 * 60_000;
     this.#browser = input.browser;
+    this.#onChange = input.onChange ?? (() => {});
   }
 
   isBusy() {
@@ -508,6 +511,7 @@ export class Workbench {
           error: detail,
           exitReason: entry.closing ? current.exitReason : 'crash',
         });
+        this.#onChange(true);
       }, pid => {
         if (this.#store.workspace.forSession(sessionId)
           && this.#store.agents.get(sessionId).generation === generation) this.#record(sessionId, { pid });
@@ -659,6 +663,7 @@ export class Workbench {
           }
           if (signal.aborted && !event.browser) return;
           this.#store.agents.event(input.sessionId, turn.id, event);
+          this.#onChange(false);
           if (event.kind === 'status' && (!signal.aborted || event.browser?.phase === 'finished')) {
             this.#record(input.sessionId, { action: event.text.slice(0, 500) });
           }
@@ -696,6 +701,7 @@ export class Workbench {
       try { await closeBrowser(); } finally {
         this.#active.delete(input.sessionId);
         if (this.#residents.get(input.sessionId) === entry && !entry.closing) this.#idle(input.sessionId, entry);
+        this.#onChange(true);
       }
     });
     const done = result.then(() => {}, () => {});
@@ -746,6 +752,7 @@ export class Workbench {
     active?.pause();
     return new Promise<PeerResult>((resolve, reject) => {
       this.#waiting.set(key, { ...waiting, runId, resolve, reject });
+      this.#onChange(true);
     }).finally(() => {
       this.#waiting.delete(key);
       this.#active.get(waiting.sessionId)?.resume();

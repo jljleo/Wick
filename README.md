@@ -1,6 +1,8 @@
 # WALLA
 
-WALLA（原 `CodeLead` / `GoalLead` 引擎重构而来）是一个本地优先的受控桌面个人助手。当前仓库处于**「已验证底层引擎底座 + 极简空白 UI 占位壳」**起点状态，全新的双窗桌面伴侣与工作台产品形态正在 [规划地图](.scratch/walla-desktop-assistant/map.md) 中从零设计。
+WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双窗桌面体验：常驻桌面伴侣用于快捷发起任务和处理待办，经典工作台用于管理任务、查看执行结果与配置设置。
+
+工作台接入现有模型认证、历史用量和日常浏览器连接。设置页包含模型与用量、通用、快捷键与伴侣、日常浏览器四个可用分组，以及三个明确标注为后续阶段的能力预览。当前任务执行仍受单任务并发限制；按需看屏、本地文件授权等能力尚未实现。
 
 ## 核心目录
 
@@ -10,7 +12,7 @@ WALLA（原 `CodeLead` / `GoalLead` 引擎重构而来）是一个本地优先�
 - `extensions/chromium/`：极薄 Chromium MV3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发）
 - `src/pi/`：Pi SDK `1.6.0` 薄适配层、隔离 `utilityProcess` 会话与工具注册
 - `src/storage/`：SQLite v8 存储、领域记录与历史用量账本
-- `src/renderer/`：极简空白 WALLA 占位壳（待新 UI 原型拍板后重构）
+- `src/renderer/`：WALLA 桌面伴侣、工作台、分组设置与双窗状态同步
 - `scripts/`：OAuth 回调页安装、Pi SDK 契约检查、运行态诊断与打包烟测
 - `test/`：宿主、存储、IPC、回环桥接、CDP 中转与驱动、Pi 运行时及 UI 冒烟测试
 
@@ -27,11 +29,11 @@ npm start
 | --- | --- |
 | `npm start` | 构建并启动 Electron 应用 |
 | `npm run dev` | 以 `electron-vite` 启动开发模式 |
-| `npm run build` | 安装 OAuth 回调页并构建主进程、preload 与占位前端到 `dist/` |
+| `npm run build` | 安装 OAuth 回调页并构建主进程、preload 与前端到 `dist/` |
 | `npm run check` | TypeScript 类型检查与 `check:pi-sdk` 契约检查 |
 | `npm run check:pi-sdk` | 校验 Pi SDK 锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
 | `npm run doctor` | 只读输出脱敏运行态诊断 |
-| `npm run test:ui` | Vitest 前端占位壳冒烟测试 |
+| `npm run test:ui` | Vitest 前端组件与交互测试 |
 | `npm test` | 构建后运行 Vitest 与全量 Node/Electron 引擎测试 |
 | `npm run package:dir` | 打包本地免安装目录包（可配合 `npm run package:smoke` 烟测） |
 

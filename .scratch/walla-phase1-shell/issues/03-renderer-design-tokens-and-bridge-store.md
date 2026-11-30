@@ -100,6 +100,10 @@ export interface PendingInterventionItem {
   revision?: number;
 }
 
+export function needsBrowserOutcomeReview(
+  task: Pick<TaskSummary, 'browserOutcomeUncertain' | 'latestRun' | 'browserOutcomeReviewedRunId'>,
+): boolean;
+
 export function selectPendingInterventions(tasks: TaskSummary[]): PendingInterventionItem[];
 ```
 
@@ -149,15 +153,20 @@ Implements **every** method in `GoalLeadApi` (all 42 invoke methods + `onCompani
    - Receiving `{ kind: 'sync', scope: 'workspace' }` triggers `getWorkspace()` and refreshes currently cached `taskDetails` for active tasks.
    - Receiving `{ kind: 'sync', scope: 'agent' }` calls `getAgentState()`; `{ kind: 'sync', scope: 'browser' }` calls `getBrowserTree()` + `getBrowserBridgeInfo()`.
    - Receiving `{ kind: 'navigate', view: 'settings', settingsSection: 'browser' }` stores `activeNavigation` cleanly; cleanup returned by `bootstrap()` unsubscribes listener so subsequent events do not mutate state after unmount.
-4. **Deterministic FIFO Pending `Intervention` Selector**:
-   - Excludes archived tasks (`task.archivedAt !== null`).
-   - Collects `pending[].plan` (`kind: 'plan'`), `pending[].request` (`kind: 'input'`), and `task.browserOutcomeUncertain === true` (`kind: 'needs_review'`).
+4. **Deterministic FIFO Pending `Intervention` Selector & Browser Review Predicate**:
+   - Export `needsBrowserOutcomeReview(task)` returning `true` iff `task.browserOutcomeUncertain === true && task.latestRun !== null && task.browserOutcomeReviewedRunId !== task.latestRun.id` (matching real `Workbench` / `workspace-view.ts` semantics where `browserOutcomeUncertain` stays `true` even after review).
+   - `selectPendingInterventions(tasks)` excludes archived tasks (`task.archivedAt !== null`).
+   - Collects `pending[].plan` (`kind: 'plan'`), `pending[].request` (`kind: 'input'`), and tasks where `needsBrowserOutcomeReview(task)` is `true` (`kind: 'needs_review'`).
+   - Verifies that a task with `browserOutcomeUncertain: true`, `latestRun !== null`, and `browserOutcomeReviewedRunId === latestRun.id` does **not** emit a `needs_review` item.
    - Orders deterministically oldest-first by `task.updatedAt` ascending (tie-breaking by `task.createdAt` ascending, then `task.id`).
 5. **Privacy-Safe `ErrorBoundary` & Zero-Emoji Linear Icons**:
    - Throwing inside a child component renders a recoverable fallback UI (with a `重新加载` / `重试` button) and calls `window.goallead.reportRendererEvent({ event: 'renderer.error', errorName })` containing ONLY `error.name` (NEVER `error.message`, stack trace, or prompt text).
    - `icons.tsx` exports typed SVG React components (at least: companion/bot icon, workbench, settings, browser, screen, folder, terminal/mcp, send, pause, stop, archive, trash, sun, moon, search, plus, check, alert, external-link, refresh, eye, keyboard) with `strokeWidth={1.5}` or `{1.6}`, `aria-hidden="true"`, and zero Emoji characters.
 6. **`FakeGoalLeadBridge` Fidelity**:
    - Every `GoalLeadApi` key exists on `FakeGoalLeadBridge` and satisfies TypeScript type `GoalLeadApi & { cspNonce: string }`.
+   - `reviewBrowserOutcome({ taskId })` mirrors real `Workbench` (`src/core/workbench.ts`): preserves `task.browserOutcomeUncertain = true`, sets `task.browserOutcomeReviewedRunId = task.latestRun.id`, and throws `GOALLEAD_409` if `!task.browserOutcomeUncertain || !task.latestRun`.
+   - `sendTaskMessage` / `interveneTask` reject with `GOALLEAD_409` when `needsBrowserOutcomeReview(task)` is `true`, and succeed once `browserOutcomeReviewedRunId === latestRun.id`.
+   - Seeded tasks with `browserOutcomeUncertain: true` in `FakeGoalLeadBridge` / `test/ui/app-store.test.tsx` include a non-null `latestRun` matching real backend invariants.
 7. **Verification Commands**:
    - `npm run check` passes.
    - `npm run build` passes.

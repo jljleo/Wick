@@ -58,7 +58,7 @@ export function CompanionRoot(): JSX.Element;
 
 ## Acceptance Criteria (Verifiable Boundary Conditions)
 
-1. `buddy` mode root has transparent styling, zero outer border box, renders `WallaBuddySvg`, hides badge at count `0`, and renders exact badge count `2` when 2 active tasks await `Plan`/`Input`/`needs_review` (ignoring archived tasks).
+1. `buddy` mode root has transparent styling, zero outer border box, renders `WallaBuddySvg`, hides badge at count `0`, and renders exact badge count `2` when 2 active tasks await `Plan`/`Input`/`needs_review` (ignoring archived tasks and already-reviewed runs where `browserOutcomeReviewedRunId === latestRun?.id`).
 2. Eye tracking updates pupil transform when `reduceMotion === false`, and locks pupils centered when `reduceMotion === true`.
 3. `CommandBar`:
    - `summon` event moves focus to `companion-command-input`.
@@ -69,6 +69,7 @@ export function CompanionRoot(): JSX.Element;
    - Submitting while textarea contains whitespace only does NOT call `createTask` or `sendTaskMessage`.
 4. `GlanceBubble`:
    - Accepting a `Plan` calls `respondToTaskPlan` with exact `{ taskId, sessionId, planId, revision, accepted: true }`.
+   - Confirming a `needs_review` task (`latestRun !== null`, `browserOutcomeUncertain: true`, `browserOutcomeReviewedRunId: null`) calls `reviewBrowserOutcome({ taskId })`, after which the `needs_review` blocker disappears even though backend keeps `browserOutcomeUncertain: true` with `browserOutcomeReviewedRunId === latestRun.id`.
    - Clicking `在工作台展开` calls `openMainWindow({ view: 'workbench', taskId })`; clicking `收起` calls `setCompanionMode({ mode: 'buddy', focus: false })`.
 5. No references to forbidden competitor brand names or `Browser Agent`.
 6. **Verification Commands**: `npm run check` and `npm run test:ui` pass cleanly.
