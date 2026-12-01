@@ -257,37 +257,27 @@ export function PermanentChatView({
         <div className="mx-auto flex w-full max-w-[740px] flex-col gap-3.5">
           {stream.length === 0 ? (
             unconfigured ? (
-              <div className="mx-auto mt-10 flex w-full max-w-[460px] flex-col items-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-6 py-8 text-center shadow-[var(--shadow-card)]">
-                <div className="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--accent-solid)]/30 bg-[var(--accent-soft)] text-[var(--accent-text)]">
-                  <Sparkles size={22} aria-hidden="true" />
-                </div>
-                <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-                  点亮 WALLA
-                </h1>
-                <p className="mt-2 mb-5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
-                  先连接一个 AI 模型，即可直接对话、拆解工作台任务或协同处理浏览器网页。
-                </p>
+              <div className="mx-auto mt-14 flex w-full max-w-[420px] flex-col items-center gap-4 text-center">
+                <Sparkles size={24} className="text-[var(--accent-text)]" aria-hidden="true" />
+                <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                  尚未配置模型
+                </h2>
                 <Button type="button" variant="primary" size="md" onClick={() => onOpenSettings('model-usage')}>
                   前往配置模型
                 </Button>
               </div>
             ) : (
-            <div className="flex flex-col items-center pt-10 pb-4 text-center">
-              <div className="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--accent-solid)]/30 bg-[var(--accent-soft)] text-[var(--accent-text)] shadow-xs">
-                <Box size={22} aria-hidden="true" />
-              </div>
-              <h1 className="m-0 text-[24px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-                有什么可以帮你？
-              </h1>
-              <p className="mt-2 max-w-md text-[13.5px] text-[var(--text-secondary)]">
-                直接和 WALLA 对话，或用 @ 指定已有任务继续跟进。
-              </p>
+            <div className="flex flex-col items-center pt-12 pb-4 text-center">
+              <Box size={24} className="mb-3 text-[var(--accent-text)]" aria-hidden="true" />
+              <h2 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                新对话
+              </h2>
               {!tasks.length && (
                 <div className="workbench-starters mt-7 grid w-full max-w-[600px] grid-cols-1 gap-2.5 sm:grid-cols-3">
                   <button
                     type="button"
                     onClick={() => onCreateStarter('整理信息', '请帮我整理以下信息：')}
-                    className="group flex flex-col items-start gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 text-left shadow-2xs transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
+                    className="group flex flex-col items-start gap-2 rounded-xl bg-[var(--bg-elevated)]/65 p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
                   >
                     <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
                       <Sparkles size={14} aria-hidden="true" />
@@ -297,7 +287,7 @@ export function PermanentChatView({
                   <button
                     type="button"
                     onClick={() => onCreateStarter('调研网页', '请帮我调研：')}
-                    className="group flex flex-col items-start gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 text-left shadow-2xs transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
+                    className="group flex flex-col items-start gap-2 rounded-xl bg-[var(--bg-elevated)]/65 p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
                   >
                     <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[rgba(60,197,135,0.14)] text-[var(--status-green)]">
                       <Globe size={14} aria-hidden="true" />
@@ -307,9 +297,9 @@ export function PermanentChatView({
                   <button
                     type="button"
                     onClick={() => onCreateStarter('梳理计划', '请帮我梳理计划：')}
-                    className="group flex flex-col items-start gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 text-left shadow-2xs transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
+                    className="group flex flex-col items-start gap-2 rounded-xl bg-[var(--bg-elevated)]/65 p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
                   >
-                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--bg-card)] text-[var(--text-secondary)]">
                       <TaskSquare size={14} aria-hidden="true" />
                     </span>
                     <span className="text-[13px] font-medium text-[var(--text-primary)]">梳理计划</span>
@@ -318,11 +308,7 @@ export function PermanentChatView({
               )}
             </div>
             )
-          ) : (
-            <h1 className="m-0 text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-              有什么可以帮你？
-            </h1>
-          )}
+          ) : null}
 
           {stream.map(item => item.node)}
 
@@ -334,7 +320,7 @@ export function PermanentChatView({
           )}
 
           {showSuggestion && (
-            <div className="permanent-suggestion flex items-center justify-between gap-3 rounded-xl border border-[var(--accent-solid)]/25 bg-[var(--accent-soft)]/50 px-4 py-2.5 text-[12.5px]">
+            <div className="permanent-suggestion flex items-center justify-between gap-3 rounded-lg bg-[var(--accent-soft)]/45 px-3.5 py-2 text-[12.5px]">
               <div className="flex items-center gap-2 text-[var(--text-primary)]">
                 <Sparkles size={14} className="shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
                 <span>有需要持续跟进的事情？</span>
@@ -368,7 +354,7 @@ export function PermanentChatView({
         </div>
       </div>
 
-      <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-app)] px-6 py-3.5">
+      <div className="bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
         <div className="mx-auto w-full max-w-[740px]">
           <PromptInput
             className="permanent-composer"

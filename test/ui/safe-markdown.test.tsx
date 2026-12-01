@@ -76,3 +76,45 @@ test('长文顶部外链的操作栏锚定于触发链接的弹层中，而非�
   expect(await screen.findByText('已复制链接')).toBeInTheDocument();
   copy.mockRestore();
 });
+
+test('两个代码块各自使用命名分组隔离显隐，且复制成功与失败反馈互不串扰', async () => {
+  const user = userEvent.setup();
+  const copy = vi.spyOn(navigator.clipboard, 'writeText');
+  render(
+    <div className="group">
+      <SafeMarkdown content={'```ts\nconst first = 1;\n```\n\n```js\nconst second = 2;\n```'} />
+    </div>,
+  );
+
+  const buttons = screen.getAllByRole('button', { name: '复制代码' });
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) {
+    const container = button.parentElement?.parentElement;
+    expect(container).toBeTruthy();
+    const containerTokens = container!.className.split(/\s+/);
+    expect(containerTokens).toContain('group/code-block');
+    expect(containerTokens).not.toContain('group');
+
+    const btnTokens = button.className.split(/\s+/);
+    expect(btnTokens).toContain('opacity-0');
+    expect(btnTokens).toContain('group-hover/code-block:opacity-100');
+    expect(btnTokens).toContain('group-focus-within/code-block:opacity-100');
+    expect(btnTokens).toContain('focus-visible:opacity-100');
+    expect(btnTokens).not.toContain('group-hover:opacity-100');
+    expect(btnTokens).not.toContain('group-focus-within:opacity-100');
+  }
+
+  copy.mockResolvedValueOnce();
+  await user.click(buttons[0]!);
+  await waitFor(() => expect(buttons[0]).toHaveTextContent('已复制'));
+  expect(buttons[0]!.className.split(/\s+/)).toContain('opacity-100');
+  expect(buttons[1]).toHaveTextContent('复制');
+  expect(buttons[1]!.className.split(/\s+/)).toContain('opacity-0');
+  expect(buttons[1]!.className.split(/\s+/)).not.toContain('opacity-100');
+
+  copy.mockRejectedValueOnce(new Error('clipboard unavailable'));
+  await user.click(buttons[1]!);
+  await waitFor(() => expect(buttons[1]).toHaveTextContent('复制失败'));
+  expect(buttons[1]!.className.split(/\s+/)).toContain('opacity-100');
+  copy.mockRestore();
+});

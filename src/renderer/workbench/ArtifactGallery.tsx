@@ -73,7 +73,7 @@ export function ArtifactGallery({ detail }: { detail: TaskDetail }) {
   if (!items.length) return null;
 
   return (
-    <section className="artifact-gallery mt-4" aria-label="任务截图">
+    <section className="artifact-gallery mt-1" aria-label="任务截图">
       <h2 className="mt-0 mb-2.5 text-[13px] font-semibold text-[var(--text-secondary)]">任务截图</h2>
       <div className="artifact-grid flex flex-wrap gap-2.5">
         {items.map(item =>
@@ -139,9 +139,7 @@ export function ArtifactGallery({ detail }: { detail: TaskDetail }) {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <Dialog.Title className="m-0 text-[16px] font-semibold text-[var(--text-primary)]">截图预览</Dialog.Title>
-                <Dialog.Description className="mt-1 mb-4 text-[12.5px] text-[var(--text-secondary)]">
-                  任务执行中保存的截图。
-                </Dialog.Description>
+                <Dialog.Description className="sr-only">截图预览</Dialog.Description>
               </div>
               {navigable.length > 1 && selectedIndex >= 0 && (
                 <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">

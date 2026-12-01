@@ -53,9 +53,14 @@ test('OAuth 链接、提示、回复和断开，以及已删除任务用量', as
 });
 test('快捷键冲突与伴侣控制', async () => {
   const fake = new FakeGoalLeadBridge(); fake.companionState.hotkeyConflict = true; await mount(fake, 'hotkey-companion');
-  expect(screen.getByRole('alert')).toHaveTextContent('快捷键已被占用');
+  const alert = screen.getByRole('alert');
+  expect(alert).toHaveTextContent('快捷键已被占用');
+  expect(alert).toHaveTextContent('Alt+Space');
+  expect(alert).toHaveTextContent(/Spotlight.*输入法/);
   await userEvent.click(screen.getByRole('button', { name: '切换为备选快捷键' }));
   expect(fake.recordCalls('setCompanionHotkey').at(-1)).toEqual([{ hotkey: 'CommandOrControl+Shift+Space' }]);
+  act(() => { fake.companionState.hotkeyConflict = false; fake.emitCompanionEvent({ kind: 'sync', scope: 'companion' }); });
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   await userEvent.click(screen.getByLabelText('快捷键'));
   await userEvent.click(await screen.findByRole('option', { name: '关闭' }));
   expect(fake.recordCalls('setCompanionHotkey').at(-1)).toEqual([{ hotkey: 'disabled' }]);
@@ -183,4 +188,17 @@ test('数字输入清零不触发 NaN，未保存更改跨标签保留且支持�
 
   await userEvent.click(screen.getByRole('button', { name: '近 7 天' }));
   await waitFor(() => expect(fake.recordCalls('getUsage').at(-1)?.[0]).toMatchObject({ timeZone: expect.any(String), from: expect.any(String), to: expect.any(String) }));
+});
+
+test('浏览器配对被拒绝或无待配对时显示冷却后回扩展重新申请指引', async () => {
+  const fake = new FakeGoalLeadBridge();
+  const requestId = crypto.randomUUID();
+  fake.seedPendingPairing({ requestId, browserId: 'chrome', browserName: 'Chrome', code: '4821' });
+  await mount(fake, 'browser');
+
+  expect(screen.getByText(/冷却.*扩展.*重新/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '拒绝' }));
+  await waitFor(() => expect(fake.recordCalls('respondBrowserPairing')[0]).toEqual([{ requestId, approved: false }]));
+  expect(screen.getByText('暂无配对请求')).toBeInTheDocument();
+  expect(screen.getByText(/冷却.*扩展.*重新/)).toBeInTheDocument();
 });

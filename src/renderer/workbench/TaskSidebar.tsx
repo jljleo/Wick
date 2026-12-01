@@ -131,7 +131,7 @@ export function TaskSidebar({
         onMouseDown={event => startResize(event.clientX, width)}
         className="absolute top-0 bottom-0 left-0 z-10 w-1 cursor-col-resize hover:bg-[var(--accent-solid)]/35"
       />
-      <div className="shrink-0 space-y-2.5 border-b border-[var(--border-subtle)] p-3.5">
+      <div className="shrink-0 space-y-2.5 px-3.5 pt-3.5 pb-2">
         <Button
           type="button"
           variant="primary"
@@ -190,10 +190,7 @@ export function TaskSidebar({
             <section
               key={group}
               aria-label={isQueue ? '待处理队列' : undefined}
-              className={cn(
-                'flex flex-col gap-1',
-                isQueue && 'task-queue rounded-xl border border-[var(--accent-solid)]/25 bg-[var(--accent-soft)]/35 p-1.5',
-              )}
+              className={cn('flex flex-col gap-1', isQueue && 'task-queue')}
             >
               <h2 className="m-0 flex items-center justify-between px-2 py-1 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                 <span>{archived ? '已归档' : group}</span>
@@ -247,10 +244,10 @@ export function TaskSidebar({
                       aria-current={active ? 'true' : undefined}
                       onClick={() => onSelectTask(task.id)}
                       className={cn(
-                        'task-list-item grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 rounded-xl border px-3 py-2 pr-8 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
+                        'task-list-item grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 rounded-xl px-3 py-2 pr-8 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
                         active
-                          ? 'border-[var(--border-strong)] bg-[var(--bg-card)] shadow-2xs'
-                          : 'border-transparent bg-transparent hover:bg-[var(--bg-hover)]',
+                          ? 'bg-[var(--bg-card)]'
+                          : 'bg-transparent hover:bg-[var(--bg-hover)]/65',
                       )}
                     >
                       <strong className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-primary)]">
@@ -282,7 +279,7 @@ export function TaskSidebar({
                           aria-label="更多操作"
                           title="更多操作"
                           className={cn(
-                            'absolute right-1 h-6 w-6 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100',
+                            'absolute right-1 h-6 w-6 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100',
                             menuTaskId === task.id && 'opacity-100 bg-[var(--bg-hover)]',
                           )}
                           onClick={event => event.stopPropagation()}

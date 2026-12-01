@@ -71,9 +71,12 @@ export function TaskDetail({
 
   useEffect(() => {
     setTitle(task.title);
+  }, [task.id, task.title]);
+
+  useEffect(() => {
     pinnedBottomRef.current = true;
     setShowScrollBottom(false);
-  }, [task.id, task.title]);
+  }, [task.id]);
 
   useEffect(() => {
     void refreshTask(task.id).catch(caught => setError(formatUiError(caught).message));
@@ -135,7 +138,7 @@ export function TaskDetail({
 
   return (
     <div className="task-detail flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-app)]">
-      <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/45 px-6 pt-3 pb-3.5">
+      <div className="group/header shrink-0 px-6 pt-3 pb-3">
         <div className="mb-2">
           <Button type="button" variant="ghost" size="xs" className="task-return -ml-2" onClick={() => onSelectTask(null)}>
             <ArrowLeft size={13} aria-hidden="true" />
@@ -171,7 +174,7 @@ export function TaskDetail({
                     event.currentTarget.blur();
                   }
                 }}
-                className="-ml-2 w-[min(100%,520px)] rounded-lg border border-transparent bg-transparent px-2 py-1 text-[18px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/45 focus:border-[var(--accent-solid)] focus:bg-[var(--bg-app)] focus:outline-none"
+                className="-ml-2 w-[min(100%,520px)] rounded-lg border border-transparent bg-transparent px-2 py-1 text-[18px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]/45 focus:border-[var(--accent-solid)] focus:bg-[var(--bg-app)] focus:outline-none"
               />
             </form>
             <div className="task-meta flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-secondary)]">
@@ -184,7 +187,7 @@ export function TaskDetail({
             </div>
           </div>
 
-          <div className="task-actions flex flex-wrap items-center gap-1.5">
+          <div className="task-actions flex flex-wrap items-center gap-1.5 opacity-0 transition-opacity group-hover/header:opacity-100 group-focus-within/header:opacity-100 focus-within:opacity-100">
             {onOpenQuickLook && (
               <Button type="button" variant="secondary" size="sm" onClick={() => onOpenQuickLook(task.id)}>
                 <Expand size={12} aria-hidden="true" />
@@ -263,9 +266,9 @@ export function TaskDetail({
           pinnedBottomRef.current = nearBottom;
           setShowScrollBottom(!nearBottom);
         }}
-        className="task-content relative min-h-0 flex-1 overflow-y-auto px-6 py-5"
+        className="task-content relative min-h-0 flex-1 overflow-y-auto px-6 py-4"
       >
-        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
+        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 pb-2">
           {!detail ? (
             <p className="workbench-muted py-6 text-center text-[var(--text-secondary)]">正在加载任务…</p>
           ) : (
@@ -279,7 +282,7 @@ export function TaskDetail({
                   />
                 ))}
                 {detail.messages.length === 0 && (
-                  <p className="workbench-muted rounded-xl border border-dashed border-[var(--border-subtle)] py-10 text-center text-[var(--text-secondary)]">
+                  <p className="workbench-muted py-10 text-center text-[var(--text-muted)]">
                     告诉 WALLA 你想完成什么。
                   </p>
                 )}
@@ -292,13 +295,22 @@ export function TaskDetail({
               </div>
 
               {detail.events.length > 0 && (
-                <details className="execution-trace rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/70 px-4 py-3 text-[12.5px] text-[var(--text-secondary)]">
+                <details
+                  className="execution-trace text-[12.5px] text-[var(--text-secondary)]"
+                  onToggle={() => {
+                    const el = contentRef.current;
+                    if (!el) return;
+                    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+                    pinnedBottomRef.current = nearBottom;
+                    setShowScrollBottom(!nearBottom);
+                  }}
+                >
                   <summary className="cursor-pointer font-medium text-[var(--text-primary)] select-none">
                     执行记录 ({detail.events.length})
                   </summary>
-                  <div className="mt-2.5 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] pt-2">
+                  <div className="mt-2 space-y-1.5 border-l border-[var(--border-subtle)] pl-3.5">
                     {detail.events.map(event => (
-                      <div key={event.id} className="py-1.5 break-words">
+                      <div key={event.id} className="py-0.5 break-words">
                         <span className="mr-2 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
                           {TRACE_KIND_LABELS[event.kind] ?? event.kind}
                         </span>

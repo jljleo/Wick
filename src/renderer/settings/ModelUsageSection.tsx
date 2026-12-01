@@ -4,10 +4,10 @@ import type { ConnectionTestResult } from '../../electron/contract.ts';
 import type { PiSettings, ThinkingLevel } from '../../pi/pi-contract.ts';
 import type { UsageFilter, UsageSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
+import { cn } from '../lib/cn.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../components/ui/card.tsx';
 import { Input } from '../components/ui/input.tsx';
 import { AppSelect } from '../components/ui/select.tsx';
 import { useAppStore } from '../store/app-store.ts';
@@ -206,7 +206,7 @@ export function ModelUsageSection({
 
   const renderAuthCard = () =>
     agent.auth.state !== 'idle' && (
-      <div className="provider-auth-card mt-1 space-y-2.5 rounded-xl border border-[var(--accent-solid)]/30 bg-[var(--accent-soft)]/45 p-3.5">
+      <div className="provider-auth-card mt-1 space-y-2.5 rounded-lg bg-[var(--accent-soft)]/50 px-3.5 py-3">
         <div className="flex flex-wrap items-center gap-2">
           {authProviderName && <Badge variant="accent">{authProviderName}</Badge>}
           {agent.auth.state === 'cancelling' && (
@@ -229,7 +229,7 @@ export function ModelUsageSection({
                 </Button>
               )}
               {agent.auth.code && (
-                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] px-2.5 py-1 text-[12.5px]">
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-card)] px-2.5 py-1 text-[12.5px]">
                   <span>验证码：</span>
                   <span className="font-mono font-semibold text-[var(--accent-text)]">{agent.auth.code}</span>
                 </span>
@@ -321,21 +321,21 @@ export function ModelUsageSection({
   };
 
   return (
-    <section className="settings-section space-y-5">
+    <section className="settings-section space-y-8">
       <h1 className="m-0 text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">模型与用量</h1>
 
       {error && (
-        <p role="alert" className="settings-error m-0 rounded-xl border border-[rgba(240,110,123,0.3)] bg-[rgba(240,110,123,0.1)] px-4 py-2.5 text-[12.5px] text-[var(--status-red)]">
+        <p role="alert" className="settings-error m-0 rounded-lg bg-[rgba(240,110,123,0.1)] px-4 py-2.5 text-[12.5px] text-[var(--status-red)]">
           {error}
         </p>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>供应商连接</CardTitle>
+      <section className="space-y-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">供应商连接</h2>
           <Button
             type="button"
-            variant="secondary"
+            variant="ghost"
             size="sm"
             disabled={busy || locked}
             onClick={() => void run(() => getDesktopApi().refreshProviders())}
@@ -343,38 +343,43 @@ export function ModelUsageSection({
             <Refresh size={13} aria-hidden="true" />
             <span>刷新</span>
           </Button>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {agent.backgroundRefresh && !locked && (
-            <p role="status" className="m-0 text-[12px] text-[var(--text-muted)]">
-              正在后台更新模型目录…
-            </p>
-          )}
-          {locked && (
-            <p className="settings-warning m-0 rounded-lg border border-[var(--accent-solid)]/30 bg-[var(--accent-soft)] px-3 py-2 text-[12.5px] text-[var(--status-amber)]">
-              任务运行或认证期间无法修改模型设置。
-            </p>
-          )}
-          <div className="relative">
-            <Search
-              size={14}
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--text-muted)]"
-            />
-            <Input
-              type="search"
-              aria-label="搜索供应商"
-              placeholder="搜索供应商"
-              value={providerSearch}
-              onChange={event => setProviderSearch(event.target.value)}
-              className="pl-8"
-            />
-          </div>
+        </div>
 
-          {agent.catalog.length ? (
-            <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/35">
-              {visibleProviders.map(item => (
-                <div className="provider-card flex flex-col gap-2 px-3.5 py-2.5" key={item.id}>
+        {agent.backgroundRefresh && !locked && (
+          <p role="status" className="m-0 text-[12px] text-[var(--text-muted)]">
+            正在后台更新模型目录…
+          </p>
+        )}
+        {locked && (
+          <p className="settings-warning m-0 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-[12.5px] text-[var(--status-amber)]">
+            任务运行或认证期间无法修改模型设置。
+          </p>
+        )}
+        <div className="relative">
+          <Search
+            size={14}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--text-muted)]"
+          />
+          <Input
+            type="search"
+            aria-label="搜索供应商"
+            placeholder="搜索供应商"
+            value={providerSearch}
+            onChange={event => setProviderSearch(event.target.value)}
+            className="pl-8"
+          />
+        </div>
+
+        {agent.catalog.length ? (
+          <div className="space-y-0.5">
+            {visibleProviders.map(item => {
+              const keepActionsVisible = !item.configured || agent.authProvider === item.id;
+              return (
+                <div
+                  className="provider-card group -mx-2.5 flex flex-col gap-2 rounded-lg px-2.5 py-2 transition-colors hover:bg-[var(--bg-hover)]/45"
+                  key={item.id}
+                >
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-2">
                       <strong className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">{item.name}</strong>
@@ -382,7 +387,12 @@ export function ModelUsageSection({
                         {item.configured ? '已配置' : '未连接'}
                       </Badge>
                     </div>
-                    <div className="settings-actions flex flex-wrap items-center gap-1.5">
+                    <div
+                      className={cn(
+                        'settings-actions flex flex-wrap items-center gap-1.5 transition-opacity',
+                        !keepActionsVisible && 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100',
+                      )}
+                    >
                       {item.authTypes.map(type => (
                         <Button
                           type="button"
@@ -414,12 +424,14 @@ export function ModelUsageSection({
                   )}
                   {agent.authProvider === item.id && renderAuthCard()}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <p className="m-0 text-[13px] text-[var(--text-secondary)]">暂无供应商，请刷新目录。</p>
-          )}
+              );
+            })}
+          </div>
+        ) : (
+          <p className="m-0 text-[13px] text-[var(--text-secondary)]">暂无供应商，请刷新目录。</p>
+        )}
 
+        {(hiddenCount > 0 || (showAllProviders && !providerSearch.trim())) && (
           <div className="flex flex-wrap gap-2">
             {hiddenCount > 0 && (
               <Button type="button" variant="secondary" size="sm" onClick={() => setShowAllProviders(true)}>
@@ -432,180 +444,174 @@ export function ModelUsageSection({
               </Button>
             )}
           </div>
+        )}
 
-          {!authVisibleInRow && renderAuthCard()}
-        </CardContent>
-      </Card>
+        {!authVisibleInRow && renderAuthCard()}
+      </section>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>默认模型</CardTitle>
+      <section className="space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">默认模型</h2>
           {activeDraft.dirty && <Badge variant="wait">有未保存更改</Badge>}
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <fieldset disabled={busy || locked} className="m-0 grid grid-cols-1 gap-3.5 border-0 p-0 sm:grid-cols-2">
-            <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-              <span>供应商</span>
-              <AppSelect
-                label="供应商"
-                disabled={busy || locked}
-                value={settings.agent.provider}
-                onChange={changeProvider}
-                options={[{ value: '', label: '请选择' }, ...agent.catalog.map(item => ({ value: item.id, label: item.name }))]}
-                className="w-full"
-              />
-            </label>
+        </div>
 
-            <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-              <span>模型</span>
-              <AppSelect
-                label="模型"
-                disabled={busy || locked}
-                value={settings.agent.model}
-                onChange={value => {
-                  const next = provider?.models.find(item => item.id === value);
-                  setTestResult(null);
+        <fieldset disabled={busy || locked} className="m-0 grid grid-cols-1 gap-3.5 border-0 p-0 sm:grid-cols-2">
+          <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+            <span>供应商</span>
+            <AppSelect
+              label="供应商"
+              disabled={busy || locked}
+              value={settings.agent.provider}
+              onChange={changeProvider}
+              options={[{ value: '', label: '请选择' }, ...agent.catalog.map(item => ({ value: item.id, label: item.name }))]}
+              className="w-full"
+            />
+          </label>
+
+          <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+            <span>模型</span>
+            <AppSelect
+              label="模型"
+              disabled={busy || locked}
+              value={settings.agent.model}
+              onChange={value => {
+                const next = provider?.models.find(item => item.id === value);
+                setTestResult(null);
+                updateDraftState(current =>
+                  current
+                    ? {
+                        ...current,
+                        dirty: true,
+                        settings: {
+                          ...current.settings,
+                          agent: { ...current.settings.agent, model: value, thinkingLevel: next?.thinkingLevels[0] ?? 'medium' },
+                        },
+                      }
+                    : current,
+                );
+              }}
+              options={[
+                { value: '', label: '请选择' },
+                ...(provider?.models.map(item => ({ value: item.id, label: item.name })) ?? []),
+              ]}
+              className="w-full"
+            />
+          </label>
+
+          <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+            <span>思考强度</span>
+            <AppSelect
+              label="思考强度"
+              disabled={busy || locked}
+              value={settings.agent.thinkingLevel}
+              onChange={value => {
+                const level = (model?.thinkingLevels ?? [settings.agent.thinkingLevel]).find(item => item === value);
+                if (level) {
                   updateDraftState(current =>
                     current
                       ? {
                           ...current,
                           dirty: true,
-                          settings: {
-                            ...current.settings,
-                            agent: { ...current.settings.agent, model: value, thinkingLevel: next?.thinkingLevels[0] ?? 'medium' },
-                          },
+                          settings: { ...current.settings, agent: { ...current.settings.agent, thinkingLevel: level } },
                         }
                       : current,
                   );
-                }}
-                options={[
-                  { value: '', label: '请选择' },
-                  ...(provider?.models.map(item => ({ value: item.id, label: item.name })) ?? []),
-                ]}
-                className="w-full"
-              />
-            </label>
+                }
+              }}
+              options={(model?.thinkingLevels ?? [settings.agent.thinkingLevel]).map(level => ({
+                value: level,
+                label: thinkingLabels[level],
+              }))}
+              className="w-full"
+            />
+          </label>
 
-            <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-              <span>思考强度</span>
-              <AppSelect
-                label="思考强度"
-                disabled={busy || locked}
-                value={settings.agent.thinkingLevel}
-                onChange={value => {
-                  const level = (model?.thinkingLevels ?? [settings.agent.thinkingLevel]).find(item => item === value);
-                  if (level) {
-                    updateDraftState(current =>
-                      current
-                        ? {
-                            ...current,
-                            dirty: true,
-                            settings: { ...current.settings, agent: { ...current.settings.agent, thinkingLevel: level } },
-                          }
-                        : current,
-                    );
-                  }
-                }}
-                options={(model?.thinkingLevels ?? [settings.agent.thinkingLevel]).map(level => ({
-                  value: level,
-                  label: thinkingLabels[level],
-                }))}
-                className="w-full"
-              />
-            </label>
-
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/35 px-3 py-2 sm:col-span-2">
-              <button
-                type="button"
-                aria-expanded={showAdvanced || !validLimits}
-                onClick={() => setShowAdvanced(value => !value)}
-                className="flex w-full cursor-pointer items-center justify-between border-0 bg-transparent p-0 text-left text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                <span>高级参数（超时与轮次）</span>
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  {`${activeDraft.timeoutInput || '—'} 分钟 · ${activeDraft.maxTurnsInput || '—'} 轮`}
-                </span>
-              </button>
-              {(showAdvanced || !validLimits) && (
-                <div className="mt-3 grid grid-cols-2 gap-3">
-                  <div className="grid gap-1">
-                    <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-                      <span>超时（分钟）</span>
-                      <Input
-                        type="text"
-                        inputMode="numeric"
-                        value={activeDraft.timeoutInput}
-                        onChange={event => {
-                          const raw = event.target.value;
-                          const parsed = parseBoundedInt(raw, 1, 30);
-                          updateDraftState(current =>
-                            current
-                              ? {
-                                  ...current,
-                                  dirty: true,
-                                  timeoutInput: raw,
-                                  settings: parsed !== null ? { ...current.settings, timeoutMinutes: parsed } : current.settings,
-                                }
-                              : current,
-                          );
-                        }}
-                        className="tabular-nums"
-                      />
-                    </label>
-                    <span className="text-[11px] font-normal text-[var(--text-muted)]">范围 1–30 分钟</span>
-                  </div>
-
-                  <div className="grid gap-1">
-                    <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-                      <span>最大轮次</span>
-                      <Input
-                        type="text"
-                        inputMode="numeric"
-                        value={activeDraft.maxTurnsInput}
-                        onChange={event => {
-                          const raw = event.target.value;
-                          const parsed = parseBoundedInt(raw, 2, 40);
-                          updateDraftState(current =>
-                            current
-                              ? {
-                                  ...current,
-                                  dirty: true,
-                                  maxTurnsInput: raw,
-                                  settings: parsed !== null ? { ...current.settings, maxTurns: parsed } : current.settings,
-                                }
-                              : current,
-                          );
-                        }}
-                        className="tabular-nums"
-                      />
-                    </label>
-                    <span className="text-[11px] font-normal text-[var(--text-muted)]">范围 2–40 轮</span>
-                  </div>
-                </div>
-              )}
-            </div>
-          </fieldset>
-
-          {!validLimits && (
-            <p role="alert" className="m-0 text-[12px] text-[var(--status-red)]">
-              超时须为 1–30 分钟，最大轮次须为 2–40。
-            </p>
-          )}
-
-          {testResult && (
-            <p
-              role="status"
-              className={`m-0 rounded-lg px-3 py-2 text-[12.5px] ${
-                testResult.ok
-                  ? 'border border-[rgba(60,197,135,0.28)] bg-[rgba(60,197,135,0.1)] text-[var(--status-green)]'
-                  : 'border border-[rgba(240,110,123,0.3)] bg-[rgba(240,110,123,0.1)] text-[var(--status-red)]'
-              }`}
+          <div className="sm:col-span-2">
+            <button
+              type="button"
+              aria-expanded={showAdvanced || !validLimits}
+              onClick={() => setShowAdvanced(value => !value)}
+              className="-mx-2 flex w-[calc(100%+16px)] cursor-pointer items-center justify-between rounded-lg border-0 bg-transparent px-2 py-2 text-left text-[12.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]/45 hover:text-[var(--text-primary)]"
             >
-              {testResult.message}（{testResult.latencyMs}ms）
-            </p>
-          )}
-        </CardContent>
-        <CardFooter className="flex flex-wrap items-center justify-between gap-2">
+              <span>高级参数（超时与轮次）</span>
+              <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
+                {`${activeDraft.timeoutInput || '—'} 分钟 · ${activeDraft.maxTurnsInput || '—'} 轮`}
+              </span>
+            </button>
+            {(showAdvanced || !validLimits) && (
+              <div className="mt-2.5 grid grid-cols-2 gap-3.5">
+                <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+                  <span>超时（分钟）</span>
+                  <Input
+                    type="text"
+                    inputMode="numeric"
+                    value={activeDraft.timeoutInput}
+                    onChange={event => {
+                      const raw = event.target.value;
+                      const parsed = parseBoundedInt(raw, 1, 30);
+                      updateDraftState(current =>
+                        current
+                          ? {
+                              ...current,
+                              dirty: true,
+                              timeoutInput: raw,
+                              settings: parsed !== null ? { ...current.settings, timeoutMinutes: parsed } : current.settings,
+                            }
+                          : current,
+                      );
+                    }}
+                    className="tabular-nums"
+                  />
+                </label>
+
+                <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+                  <span>最大轮次</span>
+                  <Input
+                    type="text"
+                    inputMode="numeric"
+                    value={activeDraft.maxTurnsInput}
+                    onChange={event => {
+                      const raw = event.target.value;
+                      const parsed = parseBoundedInt(raw, 2, 40);
+                      updateDraftState(current =>
+                        current
+                          ? {
+                              ...current,
+                              dirty: true,
+                              maxTurnsInput: raw,
+                              settings: parsed !== null ? { ...current.settings, maxTurns: parsed } : current.settings,
+                            }
+                          : current,
+                      );
+                    }}
+                    className="tabular-nums"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+        </fieldset>
+
+        {!validLimits && (
+          <p role="alert" className="m-0 text-[12px] text-[var(--status-red)]">
+            超时须为 1–30 分钟，最大轮次须为 2–40。
+          </p>
+        )}
+
+        {testResult && (
+          <p
+            role="status"
+            className={`m-0 rounded-lg px-3 py-2 text-[12.5px] ${
+              testResult.ok
+                ? 'bg-[rgba(60,197,135,0.1)] text-[var(--status-green)]'
+                : 'bg-[rgba(240,110,123,0.1)] text-[var(--status-red)]'
+            }`}
+          >
+            {testResult.message}（{testResult.latencyMs}ms）
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
@@ -649,138 +655,136 @@ export function ModelUsageSection({
           >
             {testing ? '检测中…' : '测试连接'}
           </Button>
-        </CardFooter>
-      </Card>
+        </div>
+      </section>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>用量记录</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">用量记录</h2>
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="快捷日期范围">
             <Button type="button" variant="ghost" size="xs" onClick={() => applyPreset('today')}>今天</Button>
             <Button type="button" variant="ghost" size="xs" onClick={() => applyPreset(7)}>近 7 天</Button>
             <Button type="button" variant="ghost" size="xs" onClick={() => applyPreset(30)}>近 30 天</Button>
             <Button type="button" variant="ghost" size="xs" onClick={() => applyPreset('all')}>全部</Button>
           </div>
+        </div>
 
-          <form
-            className="flex flex-wrap items-end gap-2.5"
-            onSubmit={event => {
-              event.preventDefault();
-              void run(loadUsage, false);
-            }}
-          >
-            <label className="grid min-w-[150px] flex-1 gap-1 text-[12px] font-medium text-[var(--text-secondary)]">
-              <span>任务</span>
-              <AppSelect
-                label="任务"
-                value={taskId}
-                onChange={setTaskId}
-                options={[
-                  { value: '', label: '全部任务' },
-                  ...(workspace?.tasks.map(task => ({ value: task.id, label: task.title })) ?? []),
-                ]}
-              />
-            </label>
-            <label className="grid gap-1 text-[12px] font-medium text-[var(--text-secondary)]">
-              <span>起始日期</span>
-              <Input type="date" value={from} onChange={event => setFrom(event.target.value)} className="w-[144px] tabular-nums" />
-            </label>
-            <label className="grid gap-1 text-[12px] font-medium text-[var(--text-secondary)]">
-              <span>结束日期</span>
-              <Input type="date" value={to} onChange={event => setTo(event.target.value)} className="w-[144px] tabular-nums" />
-            </label>
-            <Button type="submit" variant="secondary" size="md" disabled={busy || invalidDateRange}>
-              筛选
-            </Button>
-          </form>
+        <form
+          className="flex flex-wrap items-end gap-2.5"
+          onSubmit={event => {
+            event.preventDefault();
+            void run(loadUsage, false);
+          }}
+        >
+          <label className="grid min-w-[150px] flex-1 gap-1 text-[12px] font-medium text-[var(--text-secondary)]">
+            <span>任务</span>
+            <AppSelect
+              label="任务"
+              value={taskId}
+              onChange={setTaskId}
+              options={[
+                { value: '', label: '全部任务' },
+                ...(workspace?.tasks.map(task => ({ value: task.id, label: task.title })) ?? []),
+              ]}
+            />
+          </label>
+          <label className="grid gap-1 text-[12px] font-medium text-[var(--text-secondary)]">
+            <span>起始日期</span>
+            <Input type="date" value={from} onChange={event => setFrom(event.target.value)} className="w-[144px] tabular-nums" />
+          </label>
+          <label className="grid gap-1 text-[12px] font-medium text-[var(--text-secondary)]">
+            <span>结束日期</span>
+            <Input type="date" value={to} onChange={event => setTo(event.target.value)} className="w-[144px] tabular-nums" />
+          </label>
+          <Button type="submit" variant="secondary" size="md" disabled={busy || invalidDateRange}>
+            筛选
+          </Button>
+        </form>
 
-          {invalidDateRange && (
-            <p role="alert" className="m-0 text-[12px] text-[var(--status-red)]">
-              起始日期不得晚于结束日期。
-            </p>
-          )}
+        {invalidDateRange && (
+          <p role="alert" className="m-0 text-[12px] text-[var(--status-red)]">
+            起始日期不得晚于结束日期。
+          </p>
+        )}
 
-          {usage && (
-            <div className="space-y-4">
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3.5 py-2.5">
-                <p className="m-0 text-[13px] font-medium text-[var(--text-primary)] tabular-nums">
-                  总计 {usage.totals.totalTokens.toLocaleString()} tokens · {usage.entries} 条记录
-                </p>
-                <p className="mt-1 mb-0 text-[11.5px] text-[var(--text-muted)] tabular-nums">
-                  {`输入 ${usage.totals.input.toLocaleString()} · 输出 ${usage.totals.output.toLocaleString()} · 缓存读取 ${usage.totals.cacheRead.toLocaleString()}`}
-                </p>
-              </div>
-
-              {usage.entries === 0 && !usage.byDay.length && !usage.byTask.length && !usage.byModel.length ? (
-                <p className="m-0 rounded-xl border border-dashed border-[var(--border-subtle)] py-6 text-center text-[12.5px] text-[var(--text-muted)]">
-                  暂无符合条件的用量记录
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 gap-4">
-                  <div>
-                    <h3 className="mt-0 mb-2 text-[12.5px] font-semibold text-[var(--text-secondary)]">按日期</h3>
-                    {usage.byDay.length ? (
-                      <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)]">
-                        {usage.byDay.map(row => (
-                          <div className="flex items-center justify-between px-3.5 py-2 text-[12.5px] tabular-nums" key={row.date}>
-                            <span className="text-[var(--text-primary)]">{row.date}</span>
-                            <span className="font-mono text-[var(--text-secondary)]">{row.totals.totalTokens.toLocaleString()}</span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="m-0 text-[12.5px] text-[var(--text-muted)]">暂无记录</p>
-                    )}
-                  </div>
-
-                  <div>
-                    <h3 className="mt-0 mb-2 text-[12.5px] font-semibold text-[var(--text-secondary)]">按任务</h3>
-                    {usage.byTask.length ? (
-                      <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)]">
-                        {usage.byTask.map(row => (
-                          <div className="flex items-center justify-between gap-2 px-3.5 py-2 text-[12.5px] tabular-nums" key={row.taskId}>
-                            <span className="flex min-w-0 items-center gap-2 text-[var(--text-primary)]">
-                              <span className="truncate">{row.title}</span>
-                              {!row.available && <Badge variant="idle">已删除</Badge>}
-                            </span>
-                            <span className="shrink-0 font-mono text-[var(--text-secondary)]">
-                              {row.totals.totalTokens.toLocaleString()}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="m-0 text-[12.5px] text-[var(--text-muted)]">暂无记录</p>
-                    )}
-                  </div>
-
-                  <div>
-                    <h3 className="mt-0 mb-2 text-[12.5px] font-semibold text-[var(--text-secondary)]">按模型</h3>
-                    {usage.byModel.length ? (
-                      <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)]">
-                        {usage.byModel.map(row => (
-                          <div className="flex items-center justify-between gap-2 px-3.5 py-2 text-[12.5px] tabular-nums" key={`${row.provider}:${row.model}`}>
-                            <span className="truncate text-[var(--text-primary)]">
-                              {row.provider} / {row.model}
-                            </span>
-                            <span className="shrink-0 font-mono text-[var(--text-secondary)]">
-                              {row.totals.totalTokens.toLocaleString()}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="m-0 text-[12.5px] text-[var(--text-muted)]">暂无记录</p>
-                    )}
-                  </div>
-                </div>
-              )}
+        {usage && (
+          <div className="space-y-5 pt-1">
+            <div>
+              <p className="m-0 text-[15px] font-semibold text-[var(--text-primary)] tabular-nums">
+                总计 {usage.totals.totalTokens.toLocaleString()} tokens · {usage.entries} 条记录
+              </p>
+              <p className="mt-1 mb-0 text-[12px] text-[var(--text-muted)] tabular-nums">
+                {`输入 ${usage.totals.input.toLocaleString()} · 输出 ${usage.totals.output.toLocaleString()} · 缓存读取 ${usage.totals.cacheRead.toLocaleString()}`}
+              </p>
             </div>
-          )}
-        </CardContent>
-      </Card>
+
+            {usage.entries === 0 && !usage.byDay.length && !usage.byTask.length && !usage.byModel.length ? (
+              <p className="m-0 py-4 text-[12.5px] text-[var(--text-muted)]">
+                暂无符合条件的用量记录
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-5">
+                <div>
+                  <h3 className="mt-0 mb-1.5 text-[12px] font-semibold text-[var(--text-muted)]">按日期</h3>
+                  {usage.byDay.length ? (
+                    <div className="space-y-0.5">
+                      {usage.byDay.map(row => (
+                        <div className="-mx-2 flex items-center justify-between rounded-md px-2 py-1.5 text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]/40 tabular-nums" key={row.date}>
+                          <span className="text-[var(--text-primary)]">{row.date}</span>
+                          <span className="font-mono text-[var(--text-secondary)]">{row.totals.totalTokens.toLocaleString()}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="m-0 text-[12.5px] text-[var(--text-muted)]">暂无记录</p>
+                  )}
+                </div>
+
+                <div>
+                  <h3 className="mt-0 mb-1.5 text-[12px] font-semibold text-[var(--text-muted)]">按任务</h3>
+                  {usage.byTask.length ? (
+                    <div className="space-y-0.5">
+                      {usage.byTask.map(row => (
+                        <div className="-mx-2 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]/40 tabular-nums" key={row.taskId}>
+                          <span className="flex min-w-0 items-center gap-2 text-[var(--text-primary)]">
+                            <span className="truncate">{row.title}</span>
+                            {!row.available && <Badge variant="idle">已删除</Badge>}
+                          </span>
+                          <span className="shrink-0 font-mono text-[var(--text-secondary)]">
+                            {row.totals.totalTokens.toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="m-0 text-[12.5px] text-[var(--text-muted)]">暂无记录</p>
+                  )}
+                </div>
+
+                <div>
+                  <h3 className="mt-0 mb-1.5 text-[12px] font-semibold text-[var(--text-muted)]">按模型</h3>
+                  {usage.byModel.length ? (
+                    <div className="space-y-0.5">
+                      {usage.byModel.map(row => (
+                        <div className="-mx-2 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]/40 tabular-nums" key={`${row.provider}:${row.model}`}>
+                          <span className="truncate text-[var(--text-primary)]">
+                            {row.provider} / {row.model}
+                          </span>
+                          <span className="shrink-0 font-mono text-[var(--text-secondary)]">
+                            {row.totals.totalTokens.toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="m-0 text-[12.5px] text-[var(--text-muted)]">暂无记录</p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
     </section>
   );
 }

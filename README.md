@@ -30,14 +30,17 @@ npm start
 | `npm start` | 构建并启动 Electron 应用 |
 | `npm run dev` | 以 `electron-vite` 启动开发模式 |
 | `npm run build` | 安装 OAuth 回调页并构建主进程、preload 与前端到 `dist/` |
-| `npm run check` | TypeScript 类型检查与 `check:pi-sdk` 契约检查 |
+| `npm run check` | TypeScript 类型、`check:pi-sdk` 契约与 `check:ui` 界面护栏检查 |
 | `npm run check:pi-sdk` | 校验 Pi SDK 锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
+| `npm run check:ui` | 校验冻结色值、`ui/` 4px 栅格、命名 `group/<name>`、`<ol>` 列表样式与仓库路径可移植性 |
 | `npm run doctor` | 只读输出脱敏运行态诊断 |
-| `npm run test:ui` | Vitest 前端组件与交互测试 |
+| `npm run test:ui` | Vitest 前端组件与交互测试（`CI=1`） |
+| `npm run test:headless` | 动态运行全部无头 Node 回归测试（CI 同款） |
+| `npm run smoke:ui` | 在隔离临时目录中启动真实 Electron 并按主题与视口截取界面快照 |
 | `npm test` | 构建后运行 Vitest 与全量 Node/Electron 引擎测试 |
 | `npm run package:dir` | 打包本地免安装目录包（可配合 `npm run package:smoke` 烟测） |
 
-环境变量：`GOALLEAD_USER_DATA_DIR`（隔离用户数据目录）、`GOALLEAD_BRIDGE_PORT`（覆盖扩展回环端口 `37219`）。
+环境变量：`GOALLEAD_USER_DATA_DIR`（隔离用户数据目录）、`GOALLEAD_BRIDGE_PORT`（覆盖扩展回环端口 `37219`）。启用本地提交前护栏：`git config core.hooksPath .githooks`。切勿将真实用户目录中的 `data/pi/auth.json` 复制到临时测试目录（OAuth 刷新令牌为单次有效）。
 
 ## 文档索引
 

@@ -210,7 +210,7 @@ export function WorkbenchView({
           />
         ) : localDraft ? (
           <div className="task-detail flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-app)]">
-            <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/45 px-6 pt-3 pb-3.5">
+            <div className="px-6 pt-3 pb-3">
               <div className="mb-2">
                 <Button type="button" variant="ghost" size="xs" className="task-return -ml-2" onClick={() => setLocalDraft(null)}>
                   <ArrowLeft size={13} aria-hidden="true" />
@@ -222,19 +222,15 @@ export function WorkbenchView({
                   aria-label="任务标题"
                   value={localDraft.title}
                   onChange={event => setLocalDraft(current => (current ? { ...current, title: event.target.value } : null))}
-                  className="-ml-2 w-[min(100%,520px)] rounded-lg border border-transparent bg-transparent px-2 py-1 text-[18px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] focus:border-[var(--accent-solid)] focus:bg-[var(--bg-app)] focus:outline-none"
+                  className="-ml-2 w-[min(100%,520px)] rounded-lg border border-transparent bg-transparent px-2 py-1 text-[18px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]/45 focus:border-[var(--accent-solid)] focus:bg-[var(--bg-app)] focus:outline-none"
                 />
                 <Badge variant="idle">草稿（发送后创建）</Badge>
               </div>
             </div>
 
-            <div className="task-content flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 py-5">
-              <p className="workbench-muted m-0 rounded-xl border border-dashed border-[var(--border-subtle)] px-8 py-10 text-center text-[13.5px] text-[var(--text-secondary)]">
-                填写下方要求并发送后，WALLA 将正式创建并启动任务。
-              </p>
-            </div>
+            <div className="task-content min-h-0 flex-1 overflow-y-auto px-6 py-5" />
 
-            <div className="task-composer border-t border-[var(--border-subtle)] bg-[var(--bg-app)] px-6 py-3.5">
+            <div className="task-composer bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
               <div className="mx-auto w-full max-w-[760px]">
                 <PromptInput
                   onSubmit={event => {

@@ -176,7 +176,7 @@ export function TaskComposer({
   };
 
   return (
-    <div className="task-composer shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-app)] px-6 py-3.5">
+    <div className="task-composer shrink-0 bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
       <div className="mx-auto w-full max-w-[760px]">
         <PromptInput
           onSubmit={event => {

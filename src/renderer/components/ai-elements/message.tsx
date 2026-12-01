@@ -23,14 +23,14 @@ export function Message({ role, content, label, className, footer }: MessageProp
 
   if (role === 'user') {
     return (
-      <article className={cn('message message-user group flex min-w-0 flex-col items-end gap-1', className)}>
+      <article className={cn('message message-user group/message flex min-w-0 flex-col items-end gap-1', className)}>
         <div className="flex items-center gap-1.5 px-1">
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
             aria-label="复制消息"
-            className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+            className="h-5 w-5 opacity-0 transition-opacity group-hover/message:opacity-100 group-focus-within/message:opacity-100 focus-visible:opacity-100"
             onClick={copyMessage}
           >
             {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
@@ -48,7 +48,7 @@ export function Message({ role, content, label, className, footer }: MessageProp
   }
 
   return (
-    <article className={cn('message group flex min-w-0 flex-col items-start gap-2', `message-${role}`, className)}>
+    <article className={cn('message group/message flex min-w-0 flex-col items-start gap-2', `message-${role}`, className)}>
       <div className="flex items-center gap-2">
         <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)]">
           <Box size={12} aria-hidden="true" />
@@ -62,7 +62,7 @@ export function Message({ role, content, label, className, footer }: MessageProp
             variant="ghost"
             size="icon-sm"
             aria-label="复制回复"
-            className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+            className="h-5 w-5 opacity-0 transition-opacity group-hover/message:opacity-100 group-focus-within/message:opacity-100 focus-visible:opacity-100"
             onClick={copyMessage}
           >
             {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}

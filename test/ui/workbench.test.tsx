@@ -573,4 +573,142 @@ describe('WALLA workbench', () => {
     expect(screen.queryByRole('button', { name: /已重命名任务/ })).not.toBeInTheDocument();
   });
 
+  test('TaskCard 为短卡与长卡预留独立流式操作行且使用命名分组隔离悬停', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const shortIdle = fake.seedTask({ title: '短标题待命卡', status: 'idle' });
+    const longTask = fake.seedTask({ title: '长回复任务卡', status: 'succeeded' });
+    const longDetail = await fake.getTask({ taskId: longTask.id });
+    const message = { at, senderAgentId: null, runId: null, sessionId: longTask.primarySessionId, agentName: 'WALLA', senderName: null };
+    longDetail.messages.push(
+      { ...message, id: crypto.randomUUID(), role: 'user', text: '请整理多段说明' },
+      { ...message, id: crypto.randomUUID(), role: 'assistant', text: '第一段答复。\n\n第二段答复用于验证长卡布局。' },
+    );
+    vi.spyOn(fake, 'getTask').mockImplementation(async ({ taskId }) =>
+      taskId === longTask.id ? longDetail : { task: shortIdle, messages: [], events: [], messageCursor: 0 },
+    );
+
+    const onOpenQuickLook = vi.fn();
+    uninstall = fake.installAsWindowGlobal();
+    await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+    function Wrapper() {
+      const [selected, setSelected] = useState<string | null>(null);
+      return <WorkbenchView selectedTaskId={selected} onSelectTask={setSelected} onOpenSettings={vi.fn()} onOpenQuickLook={onOpenQuickLook} />;
+    }
+    render(<Wrapper />);
+
+    const cards = [...document.querySelectorAll('.permanent-card')];
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      expect(card.className).toContain('group/task-card');
+      expect(card.className.split(/\s+/)).not.toContain('group');
+      const actions = card.querySelector('.permanent-card-actions');
+      expect(actions).toBeTruthy();
+      expect(actions!.className.split(/\s+/)).not.toContain('absolute');
+      expect(actions!.className).toContain('opacity-0');
+      expect(actions!.className).toContain('group-hover/task-card:opacity-100');
+      expect(actions!.className).toContain('group-focus-within/task-card:opacity-100');
+    }
+
+    const shortCard = cards.find(card => card.textContent?.includes('短标题待命卡')) as HTMLElement;
+    const longCard = cards.find(card => card.textContent?.includes('长回复任务卡')) as HTMLElement;
+    expect(shortCard).toBeTruthy();
+    expect(longCard).toBeTruthy();
+
+    await userEvent.click(within(shortCard).getByRole('button', { name: '直接预览' }));
+    expect(onOpenQuickLook).toHaveBeenCalledWith(shortIdle.id);
+    await userEvent.click(within(longCard).getByRole('button', { name: '完整报告与对话' }));
+    expect(await screen.findByLabelText('任务标题')).toHaveValue(longTask.title);
+  });
+
+  test('TaskDetail 手动展开 55 条执行记录保留阅读位置，新消息仅在贴底时自动跟随', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const task = fake.seedTask({ title: '长执行记录任务', status: 'succeeded' });
+    const messageMeta = { at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null };
+    const messages = [
+      { ...messageMeta, id: crypto.randomUUID(), role: 'user' as const, text: '请执行多步检查' },
+      { ...messageMeta, id: crypto.randomUUID(), role: 'assistant' as const, text: '已完成全部检查项。' },
+    ];
+    const events = Array.from({ length: 55 }, (_, i) => ({
+      id: i + 1,
+      agentId: task.primarySessionId,
+      runId: null,
+      at,
+      kind: 'step' as const,
+      text: `步骤记录 ${i + 1}`,
+      exitCode: 0,
+      browser: null,
+    }));
+    let currentDetail = { task, messages: [...messages], events, messageCursor: 2 };
+    vi.spyOn(fake, 'getTask').mockImplementation(async () => currentDetail);
+
+    const { container } = await (async () => {
+      uninstall = fake.installAsWindowGlobal();
+      await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+      function Wrapper() {
+        const [selected, setSelected] = useState<string | null>(task.id);
+        return <WorkbenchView selectedTaskId={selected} onSelectTask={setSelected} onOpenSettings={vi.fn()} />;
+      }
+      return render(<Wrapper />);
+    })();
+
+    const content = container.querySelector('.task-content') as HTMLDivElement;
+    expect(content).toBeTruthy();
+    let mockScrollHeight = 1000;
+    const mockClientHeight = 400;
+    let mockScrollTop = 600;
+    Object.defineProperty(content, 'scrollHeight', { configurable: true, get: () => mockScrollHeight });
+    Object.defineProperty(content, 'clientHeight', { configurable: true, get: () => mockClientHeight });
+    Object.defineProperty(content, 'scrollTop', {
+      configurable: true,
+      get: () => mockScrollTop,
+      set: (value: number) => { mockScrollTop = value; },
+    });
+    const scrollToSpy = vi.fn(({ top }: { top?: number }) => {
+      if (typeof top === 'number') mockScrollTop = Math.max(0, Math.min(mockScrollHeight - mockClientHeight, top));
+    });
+    (content as unknown as { scrollTo: typeof scrollToSpy }).scrollTo = scrollToSpy;
+
+    expect(await screen.findByText('执行记录 (55)')).toBeInTheDocument();
+    scrollToSpy.mockClear();
+
+    const traceDetails = container.querySelector('details.execution-trace') as HTMLDetailsElement;
+    expect(traceDetails).toBeTruthy();
+    traceDetails.open = true;
+    mockScrollHeight = 2600;
+    fireEvent(traceDetails, new Event('toggle'));
+
+    expect(scrollToSpy).not.toHaveBeenCalled();
+    expect(mockScrollTop).toBe(600);
+    expect(screen.getByRole('button', { name: '回到底部' })).toBeInTheDocument();
+
+    traceDetails.open = false;
+    mockScrollHeight = 1000;
+    fireEvent(traceDetails, new Event('toggle'));
+    expect(screen.queryByRole('button', { name: '回到底部' })).not.toBeInTheDocument();
+
+    scrollToSpy.mockClear();
+    currentDetail = {
+      ...currentDetail,
+      messages: [...currentDetail.messages, { ...messageMeta, id: crypto.randomUUID(), role: 'assistant' as const, text: '贴底时抵达的新回复' }],
+      messageCursor: 3,
+    };
+    fake.workspace.tasks[0]!.updatedAt = '2026-01-01T00:01:00.000Z';
+    act(() => fake.emitCompanionEvent({ kind: 'sync', scope: 'workspace' }));
+    expect(await screen.findByText('贴底时抵达的新回复')).toBeInTheDocument();
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 1000 });
+
+    mockScrollTop = 100;
+    fireEvent.scroll(content);
+    scrollToSpy.mockClear();
+    currentDetail = {
+      ...currentDetail,
+      messages: [...currentDetail.messages, { ...messageMeta, id: crypto.randomUUID(), role: 'assistant' as const, text: '翻看历史时抵达的新回复' }],
+      messageCursor: 4,
+    };
+    fake.workspace.tasks[0]!.updatedAt = '2026-01-01T00:02:00.000Z';
+    act(() => fake.emitCompanionEvent({ kind: 'sync', scope: 'workspace' }));
+    expect(await screen.findByText('翻看历史时抵达的新回复')).toBeInTheDocument();
+    expect(scrollToSpy).not.toHaveBeenCalled();
+  });
+
 });
