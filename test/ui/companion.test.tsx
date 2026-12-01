@@ -128,7 +128,7 @@ describe('WALLA companion', () => {
     fireEvent.contextMenu(screen.getByRole('button', { name: 'WALLA 桌面伴侣' }));
     expect(fake.recordCalls('showCompanionMenu')).toHaveLength(2);
     await userEvent.click(screen.getByRole('button', { name: 'WALLA 桌面伴侣' }));
-    expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'bubble', focus: false }]);
+    expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'bubble', focus: true }]);
   });
 
   test('dragging buddy updates window bounds and suppresses accidental click expansion', async () => {
@@ -204,15 +204,16 @@ describe('WALLA companion', () => {
 
   test('busy and unconfigured failures preserve draft and provide a recovery destination', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.mode = 'command'; configured(fake);
-    fake.seedTask({ status: 'running' });
+    const running = fake.seedTask({ status: 'running' });
     fake.setNextCallError('sendTaskMessage', { code: 'GOALLEAD_409', message: 'busy' });
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '保留草稿{Enter}');
     expect(await screen.findByRole('alert')).toHaveTextContent('已有任务正在执行');
     expect(input).toHaveValue('保留草稿');
+    expect(screen.getByRole('button', { name: '交给 WALLA' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '打开工作台' }));
-    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench' }]);
+    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench', taskId: running.id }]);
   });
 
   test('unconfigured provider failure links to settings without clearing draft', async () => {
@@ -376,6 +377,7 @@ describe('WALLA companion', () => {
   test('recent assistant reply opens the bubble and is shown there', async () => {
     const fake = new FakeGoalLeadBridge();
     const task = fake.seedTask({ title: '最近任务', status: 'succeeded' });
+    fake.companionState.unreadTaskIds = [task.id];
     const detail = await fake.getTask({ taskId: task.id });
     detail.messages.push({ id: crypto.randomUUID(), role: 'assistant', text: '已经完成。', at, senderAgentId: null,
       runId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null });
@@ -383,8 +385,216 @@ describe('WALLA companion', () => {
     await mount(fake);
     await waitFor(() => expect(useAppStore.getState().taskDetails[task.id]?.messages).toHaveLength(1));
     await userEvent.click(screen.getByRole('button', { name: 'WALLA 桌面伴侣' }));
-    expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'bubble', focus: false }]);
+    expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'bubble', focus: true }]);
     expect(await screen.findByText('已经完成。')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '收起' }));
+    await userEvent.click(screen.getByRole('button', { name: 'WALLA 桌面伴侣' }));
+    expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'command', focus: true }]);
+  });
+
+  test('bubble follow-up binds command to existing task and sends without createTask', async () => {
+    const fake = new FakeGoalLeadBridge(); configured(fake);
+    fake.companionState.mode = 'bubble';
+    const task = fake.seedTask({ title: '现有分析任务', status: 'succeeded' });
+    await mount(fake);
+    await userEvent.click(screen.getByRole('button', { name: '继续追问' }));
+    expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'command', taskId: task.id, focus: true }]);
+    const input = await screen.findByTestId('companion-command-input');
+    await userEvent.type(input, '再补充两点{Enter}');
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: task.id, text: '再补充两点' });
+  });
+
+  test('bubble supports multi-pending switcher, reject/decline and required question warning', async () => {
+    const fake = new FakeGoalLeadBridge(); fake.companionState.mode = 'bubble';
+    const s1 = crypto.randomUUID(); const r1 = crypto.randomUUID();
+    const s2 = crypto.randomUUID(); const p2 = crypto.randomUUID();
+    const t1 = fake.seedTask({ title: '确认操作', updatedAt: '2026-01-01T00:00:00.000Z', pending: [{ sessionId: s1, agentName: 'WALLA', plan: null,
+      request: { kind: 'confirmation', requestId: r1, prompt: '是否提交？', options: [] } }] });
+    const t2 = fake.seedTask({ title: '确认方案', updatedAt: '2026-01-01T00:01:00.000Z', pending: [{ sessionId: s2, agentName: 'WALLA', request: null,
+      plan: { planId: p2, revision: 1, change: 'minor', summary: '计划二', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' } }] });
+    await mount(fake);
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '拒绝' }));
+    await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([{ taskId: t1.id, sessionId: s1, requestId: r1, answer: { confirmed: false } }]));
+    await userEvent.click(screen.getByRole('button', { name: '暂不采用' }));
+    await waitFor(() => expect(fake.recordCalls('respondToTaskPlan').at(-1)).toEqual([{ taskId: t2.id, sessionId: s2, planId: p2, revision: 1, accepted: false }]));
+  });
+
+  test('command warns stale tab even at zero tabs and collapses on double Escape while preserving draft', async () => {
+    const fake = new FakeGoalLeadBridge(); fake.companionState.mode = 'command'; configured(fake);
+    fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '浏览器', connectedAt: 1,
+      tabs: [{ tabId: 9, windowId: 1, title: '网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
+    await mount(fake);
+    await userEvent.click(screen.getByRole('combobox', { name: '网页标签' }));
+    await userEvent.click(await screen.findByRole('option', { name: '浏览器 · 网页' }));
+    const input = screen.getByTestId('companion-command-input');
+    await userEvent.type(input, '保留内容');
+    fake.browserTree.browsers = [];
+    act(() => fake.emitCompanionEvent({ kind: 'sync', scope: 'browser' }));
+    expect(await screen.findByText('原附加网页已关闭')).toBeInTheDocument();
+    await userEvent.type(input, '{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('原附加网页已关闭');
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: '移除网页' }));
+    expect(screen.queryByText('原附加网页已关闭')).not.toBeInTheDocument();
+
+    input.focus();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByText('再按一次 Esc 收起（草稿已保留）')).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'buddy', focus: false }]);
+  });
+
+  test('handoff sends explicit taskId and preserves CommandBar draft until openMainWindow succeeds', async () => {
+    const fake = new FakeGoalLeadBridge(); configured(fake);
+    const taskB = fake.seedTask({ title: '任务 B', status: 'succeeded' });
+    fake.companionState.mode = 'command';
+    fake.companionState.commandTaskId = taskB.id;
+    fake.setNextCallError('openMainWindow', { code: 'GOALLEAD_500', message: '主窗打开失败' });
+    await mount(fake);
+
+    const input = screen.getByTestId('companion-command-input');
+    await userEvent.type(input, 'B 专属草稿');
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('主窗打开失败');
+    expect(input).toHaveValue('B 专属草稿');
+    expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]);
+
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    await waitFor(() => expect(input).toHaveValue(''));
+    expect(fake.recordCalls('openMainWindow').at(-1)?.[0]).toEqual({
+      view: 'workbench',
+      taskId: taskB.id,
+      handoff: { text: 'B 专属草稿', taskId: taskB.id },
+    });
+  });
+
+  test('CommandBar calls interveneTask for paused tasks and sendTaskMessage otherwise', async () => {
+    const fake = new FakeGoalLeadBridge(); configured(fake);
+    const pausedTask = fake.seedTask({ title: '已暂停任务', status: 'paused', paused: true });
+    const runningTask = fake.seedTask({ title: '执行中任务', status: 'running' });
+    fake.companionState.mode = 'command';
+    fake.companionState.commandTaskId = pausedTask.id;
+    await mount(fake);
+
+    const input = screen.getByTestId('companion-command-input');
+    await userEvent.type(input, '继续执行这一步{Enter}');
+    await waitFor(() => expect(fake.recordCalls('interveneTask')).toHaveLength(1));
+    await waitFor(() => expect(fake.companionState.mode).toBe('bubble'));
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+    expect(fake.recordCalls('interveneTask')[0]?.[0]).toMatchObject({ taskId: pausedTask.id, text: '继续执行这一步' });
+
+    await act(async () => {
+      await fake.setCompanionMode({ mode: 'command', taskId: runningTask.id, focus: true });
+    });
+    const nextInput = await screen.findByTestId('companion-command-input');
+    await userEvent.type(nextInput, '补发消息{Enter}');
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('interveneTask')).toHaveLength(1);
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: runningTask.id, text: '补发消息' });
+  });
+
+  test('GlanceBubble isolates input and structured question drafts across requestIds', async () => {
+    const fake = new FakeGoalLeadBridge();
+    fake.companionState.mode = 'bubble';
+    const s1 = crypto.randomUUID(); const r1 = crypto.randomUUID();
+    const s2 = crypto.randomUUID(); const r2 = crypto.randomUUID();
+    const s3 = crypto.randomUUID(); const r3 = crypto.randomUUID();
+    const s4 = crypto.randomUUID(); const r4 = crypto.randomUUID();
+
+    fake.seedTask({
+      title: '输入待办一', updatedAt: '2026-01-01T00:00:00.000Z',
+      pending: [{ sessionId: s1, agentName: 'WALLA', plan: null, request: { kind: 'input', requestId: r1, prompt: '输入一', options: [] } }],
+    });
+    const t2 = fake.seedTask({
+      title: '输入待办二', updatedAt: '2026-01-01T00:01:00.000Z',
+      pending: [{ sessionId: s2, agentName: 'WALLA', plan: null, request: { kind: 'input', requestId: r2, prompt: '输入二', options: [] } }],
+    });
+    fake.seedTask({
+      title: '问卷待办一', updatedAt: '2026-01-01T00:02:00.000Z',
+      pending: [{
+        sessionId: s3, agentName: 'WALLA', plan: null,
+        request: {
+          kind: 'questions', requestId: r3, prompt: '问题一', options: [],
+          questions: [{ id: 'env', prompt: '目标环境一', required: true, options: [{ id: 'prod', label: '生产环境' }, { id: 'staging', label: '预发环境' }] }],
+        },
+      }],
+    });
+    fake.seedTask({
+      title: '问卷待办二', updatedAt: '2026-01-01T00:03:00.000Z',
+      pending: [{
+        sessionId: s4, agentName: 'WALLA', plan: null,
+        request: {
+          kind: 'questions', requestId: r4, prompt: '问题二', options: [],
+          questions: [{ id: 'env', prompt: '目标环境二', required: true, options: [{ id: 'prod', label: '生产环境' }, { id: 'staging', label: '预发环境' }] }],
+        },
+      }],
+    });
+
+    await mount(fake);
+    expect(screen.getByText('1 / 4')).toBeInTheDocument();
+
+    // Item 1 (input): type draft, advance to Item 2 (input) -> must NOT inherit Item 1's text
+    await userEvent.type(screen.getByLabelText('快速回复'), '第一项草稿');
+    await userEvent.click(screen.getByRole('button', { name: '下一条待处理' }));
+    expect(screen.getByText('2 / 4')).toBeInTheDocument();
+    expect(screen.getByLabelText('快速回复')).toHaveValue('');
+    expect(screen.getByRole('button', { name: '回复' })).toBeDisabled();
+
+    // Advance to Item 3 (questions): pick '生产环境' for question id='env', advance to Item 4 (same question id='env')
+    await userEvent.click(screen.getByRole('button', { name: '下一条待处理' }));
+    expect(screen.getByText('3 / 4')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '生产环境' }));
+    await userEvent.click(screen.getByRole('button', { name: '下一条待处理' }));
+    expect(screen.getByText('4 / 4')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '生产环境' })).toHaveAttribute('aria-pressed', 'false');
+
+    // Submitting Item 4 without answering must trigger validation rather than submitting Item 3's answer
+    await userEvent.click(screen.getByRole('button', { name: '回复' }));
+    expect(await screen.findByText('请先完成必填问题。')).toBeInTheDocument();
+    expect(fake.recordCalls('respondToTaskRequest')).toHaveLength(0);
+
+    // Go back to Item 2 and verify submitting Item 2 works cleanly
+    await userEvent.click(screen.getByRole('button', { name: '上一条待处理' }));
+    await userEvent.click(screen.getByRole('button', { name: '上一条待处理' }));
+    expect(screen.getByText('2 / 4')).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('快速回复'), '第二项正文');
+    await userEvent.click(screen.getByRole('button', { name: '回复' }));
+    await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([
+      { taskId: t2.id, sessionId: s2, requestId: r2, answer: { text: '第二项正文' } },
+    ]));
+  });
+
+  test('伴侣在首次初始化失败时显示重试提示，点击重试恢复全部状态', async () => {
+    const fake = new FakeGoalLeadBridge();
+    fake.setNextCallError('getAgentState', { code: 'GOALLEAD_500', message: '伴侣初始化失败' });
+    await mount(fake);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('伴侣初始化失败');
+    await userEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(useAppStore.getState().agentState).not.toBeNull());
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  });
+
+  test('GlanceBubble 查看并收起单条交付时仅清除当前任务的未读标记', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const older = fake.seedTask({ title: '较早交付', status: 'succeeded', updatedAt: '2026-01-01T00:00:00.000Z' });
+    const newer = fake.seedTask({ title: '最新交付', status: 'succeeded', updatedAt: '2026-01-01T00:01:00.000Z' });
+    fake.companionState.unreadTaskIds = [older.id, newer.id];
+    await mount(fake);
+
+    await userEvent.click(screen.getByRole('button', { name: 'WALLA 桌面伴侣' }));
+    expect(await screen.findByText('最新交付')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '收起' }));
+
+    expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([
+      { mode: 'buddy', focus: false, clearUnreadTaskIds: [newer.id] },
+    ]);
+    expect(fake.companionState.unreadTaskIds).toEqual([older.id]);
   });
 
 });

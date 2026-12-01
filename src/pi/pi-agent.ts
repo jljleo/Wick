@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { getSupportedThinkingLevels, ModelsError } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { UserError } from '../storage/domain.ts';
+import { classifyModelFailure, modelFailureMessage } from './model-failure.ts';
 import { thinkingLevelSchema } from './pi-contract.ts';
 import type { PiCatalog } from './pi-contract.ts';
 
@@ -257,4 +258,45 @@ export async function refreshPiCatalog(
     provider.warning = [provider.warning, warning].filter(Boolean).join(' ');
   }
   return catalog;
+}
+
+export async function probePiModel(
+  runtime: Pick<ModelRuntime, 'getModel' | 'completeSimple'>,
+  input: { provider: string; model: string; signal?: AbortSignal },
+): Promise<{ ok: boolean; message: string }> {
+  const modelObj = runtime.getModel(input.provider, input.model);
+  if (!modelObj) {
+    return { ok: false, message: '模型目录中暂未找到所选模型。' };
+  }
+  const probeSignal = input.signal
+    ? AbortSignal.any([input.signal, AbortSignal.timeout(20000)])
+    : AbortSignal.timeout(20000);
+  try {
+    const response = await runtime.completeSimple(
+      modelObj,
+      { messages: [{ role: 'user', content: 'Reply with OK.', timestamp: Date.now() }] },
+      { maxTokens: 16, signal: probeSignal },
+    );
+    if (response.stopReason === 'error' || response.stopReason === 'aborted') {
+      const failure = classifyModelFailure(response.stopReason, response.errorMessage, {
+        rawStopReason: response.rawStopReason,
+        diagnostics: response.diagnostics,
+      });
+      const summary = modelFailureMessage(failure);
+      return {
+        ok: false,
+        message: failure.detail ? `${summary}（${failure.detail.slice(0, 120)}）` : summary,
+      };
+    }
+    return { ok: true, message: '连接正常，模型可正常调用。' };
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error);
+    const stopReason = probeSignal.aborted ? 'aborted' : 'error';
+    const failure = classifyModelFailure(stopReason, raw);
+    const summary = modelFailureMessage(failure);
+    return {
+      ok: false,
+      message: failure.detail ? `${summary}（${failure.detail.slice(0, 120)}）` : summary,
+    };
+  }
 }

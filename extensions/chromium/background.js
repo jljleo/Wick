@@ -343,7 +343,7 @@ async function connect() {
     }
     status = 'disconnected';
     if (!manualDisconnect) {
-      lastError = lastError || '等待 CodeLead 桌面端启动…';
+      lastError = lastError || '等待 WALLA 桌面端启动…';
       scheduleReconnect();
     }
     notifyPopup();
@@ -351,7 +351,7 @@ async function connect() {
 
   socket.addEventListener('error', () => {
     if (ws !== socket) return;
-    lastError = '无法连接本机 127.0.0.1 桥接端口，请确认 CodeLead 已运行。';
+    lastError = '无法连接本机 127.0.0.1 桥接端口，请确认 WALLA 已运行。';
     notifyPopup();
   });
 }

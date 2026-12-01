@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import type { BridgeResult } from '../src/electron/contract.ts';
+import { resolveLegacyUserDataDir } from '../src/electron/profile-paths.ts';
 
 async function until(predicate: () => boolean) {
   for (let i = 0; i < 200; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
@@ -257,4 +258,35 @@ test('打包窗口忽略开发服务环境变量并拒绝其 IPC 和导航', asy
     window.webContents.emit('will-navigate', { preventDefault() { prevented = true; } }, rendererUrl);
     assert.equal(prevented, true);
   } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('resolveLegacyUserDataDir: 空 WALLA 目录不遮蔽含数据的旧 GoalLead 目录', async () => {
+  const appData = await mkdtemp(join(tmpdir(), 'walla-legacy-resolve-'));
+  try {
+    const legacy = join(appData, 'GoalLead');
+    const walla = join(appData, 'WALLA');
+    // Case 1: legacy has tasks.sqlite, WALLA exists with only empty / Cache dir
+    await mkdir(join(legacy, 'data'), { recursive: true });
+    await writeFile(join(legacy, 'data', 'tasks.sqlite'), 'stub');
+    await mkdir(join(walla, 'Cache'), { recursive: true });
+    assert.equal(resolveLegacyUserDataDir(appData), legacy);
+
+    // Case 2: legacy has only pi/auth.json, WALLA exists empty
+    await rm(join(legacy, 'data', 'tasks.sqlite'));
+    await mkdir(join(legacy, 'data', 'pi'), { recursive: true });
+    await writeFile(join(legacy, 'data', 'pi', 'auth.json'), '{}');
+    assert.equal(resolveLegacyUserDataDir(appData), legacy);
+
+    // Case 3: WALLA already has real data -> do not fall back to legacy
+    await mkdir(join(walla, 'data'), { recursive: true });
+    await writeFile(join(walla, 'data', 'tasks.sqlite'), 'new');
+    assert.equal(resolveLegacyUserDataDir(appData), null);
+
+    // Case 4: fresh install -> neither has data -> null
+    await rm(legacy, { recursive: true, force: true });
+    await rm(walla, { recursive: true, force: true });
+    assert.equal(resolveLegacyUserDataDir(appData), null);
+  } finally {
+    await rm(appData, { recursive: true, force: true });
+  }
 });

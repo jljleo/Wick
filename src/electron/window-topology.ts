@@ -58,22 +58,44 @@ export interface Rect {
   height: number;
 }
 
+export const rectSchema = z.object({
+  x: z.number().int().min(-32768).max(32768),
+  y: z.number().int().min(-32768).max(32768),
+  width: z.number().int().min(100).max(8192),
+  height: z.number().int().min(100).max(8192),
+}).strict();
+
 export interface CompanionWindowState {
   mode: CompanionMode;
   previewTaskId: string | null;
+  commandTaskId?: string | null;
+  unreadTaskIds?: string[];
+  bubbleBelow?: boolean;
   homeTaskId: string | null;
   hotkey: CompanionHotkey;
   hotkeyConflict: boolean;
   visible: boolean;
   bounds: Rect;
+  mainBounds?: Rect;
+  todoPanelOpen?: boolean;
+  suggestionDismissed?: boolean;
+  pendingNavigation?: OpenMainWindowInput;
   theme: AppTheme;
   reduceMotion: boolean;
 }
 
+export const companionHandoffSchema = z.object({
+  text: z.string().max(20000),
+  target: z.object({ browserId: z.string().min(1), tabId: z.number().int().min(1) }).strict().optional(),
+  taskId: z.uuid().nullable().optional(),
+}).strict();
+export type CompanionHandoff = z.infer<typeof companionHandoffSchema>;
+
 export const setCompanionModeInputSchema = z.object({
   mode: companionModeSchema,
   focus: z.boolean().optional(),
-  taskId: z.uuid().optional(),
+  taskId: z.uuid().nullable().optional(),
+  clearUnreadTaskIds: z.array(z.uuid()).max(100).optional(),
 }).strict();
 export type SetCompanionModeInput = z.infer<typeof setCompanionModeInputSchema>;
 
@@ -94,6 +116,12 @@ export const moveCompanionInputSchema = z.object({
 }).strict();
 export type MoveCompanionInput = z.infer<typeof moveCompanionInputSchema>;
 
+export const resizeCompanionInputSchema = z.object({
+  width: z.number().int().min(320).max(760),
+  height: z.number().int().min(160).max(520),
+}).strict();
+export type ResizeCompanionInput = z.infer<typeof resizeCompanionInputSchema>;
+
 export const setCompanionDraftDirtyInputSchema = z.object({
   dirty: z.boolean(),
 }).strict();
@@ -103,6 +131,8 @@ export const setAppPreferencesInputSchema = z.object({
   theme: appThemeSchema.optional(),
   reduceMotion: z.boolean().optional(),
   homeTaskId: z.uuid().nullable().optional(),
+  todoPanelOpen: z.boolean().optional(),
+  suggestionDismissed: z.boolean().optional(),
 }).strict();
 export type SetAppPreferencesInput = z.infer<typeof setAppPreferencesInputSchema>;
 
@@ -110,13 +140,15 @@ export const openMainWindowInputSchema = z.object({
   view: mainWindowViewSchema.optional(),
   taskId: z.uuid().optional(),
   settingsSection: settingsSectionSchema.optional(),
+  handoff: companionHandoffSchema.optional(),
 }).strict();
 export type OpenMainWindowInput = z.infer<typeof openMainWindowInputSchema>;
 
 export type CompanionEvent =
   | { kind: 'summon'; mode: 'command' }
+  | { kind: 'escape-hint'; mode: 'command' }
   | { kind: 'state'; state: CompanionWindowState }
-  | { kind: 'navigate'; view: MainWindowView; taskId?: string; settingsSection?: SettingsSection }
+  | { kind: 'navigate'; view: MainWindowView; taskId?: string; settingsSection?: SettingsSection; handoff?: CompanionHandoff }
   | { kind: 'sync'; scope: 'workspace' | 'agent' | 'browser' | 'preferences' };
 
 export const WINDOW_STATE_FILE = 'window-state.json';
@@ -161,6 +193,7 @@ export interface DualWindowControllerOptions {
   onEnsureCompanionPanel?: () => void;
   onEnsureMainWindow?: (pendingNav?: OpenMainWindowInput) => void;
   onVisibilityChanged?: (visible: boolean) => void;
+  onHotkeyChanged?: () => void;
 }
 
 const position = {
@@ -170,7 +203,11 @@ const position = {
 };
 const persistedStateSchema = z.union([
   z.object({ version: z.literal(1).optional(), ...position }).strict(),
-  z.object({ version: z.literal(2), ...position, hotkey: companionHotkeySchema, visible: z.boolean(), theme: appThemeSchema, reduceMotion: z.boolean(), homeTaskId: z.uuid().nullable().optional() }).strict(),
+  z.object({
+    version: z.literal(2), ...position, hotkey: companionHotkeySchema, visible: z.boolean(),
+    theme: appThemeSchema, reduceMotion: z.boolean(), homeTaskId: z.uuid().nullable().optional(),
+    mainBounds: rectSchema.optional(), todoPanelOpen: z.boolean().optional(), suggestionDismissed: z.boolean().optional(),
+  }).strict(),
 ]).refine(value => (value.x === undefined) === (value.y === undefined));
 
 function clampBounds(bounds: Rect, area: Rect): Rect {
@@ -195,6 +232,9 @@ export class DualWindowController {
   private main: MainWindowPort | null = null;
   private mode: CompanionMode = 'buddy';
   private previewTaskId: string | null = null;
+  private commandTaskId: string | null = null;
+  private unreadTaskIds: string[] = [];
+  private bubblePlacement: 'above' | 'below' = 'above';
   private homeTaskId: string | null = null;
   private hotkey: CompanionHotkey = DEFAULT_COMPANION_HOTKEY;
   private registeredHotkey: CompanionHotkey | null = null;
@@ -202,7 +242,12 @@ export class DualWindowController {
   private visible = true;
   private theme: AppTheme = 'dark';
   private reduceMotion = false;
+  private todoPanelOpen: boolean | undefined = undefined;
+  private suggestionDismissed: boolean | undefined = undefined;
+  private mainBounds: Rect | null = null;
+  private pendingNavigation: OpenMainWindowInput | null = null;
   private draftDirty = false;
+  private lastDirtyEscapeAt = 0;
   private applyingBounds = false;
   private pendingSummon = false;
   private anchor: Rect;
@@ -220,12 +265,20 @@ export class DualWindowController {
     this.bounds = { ...this.anchor };
     this.mode = 'buddy';
     this.previewTaskId = null;
+    this.commandTaskId = null;
+    this.unreadTaskIds = [];
+    this.bubblePlacement = 'above';
     this.homeTaskId = null;
     this.draftDirty = false;
+    this.lastDirtyEscapeAt = 0;
     this.hotkey = DEFAULT_COMPANION_HOTKEY;
     this.visible = true;
     this.theme = 'dark';
     this.reduceMotion = false;
+    this.todoPanelOpen = undefined;
+    this.suggestionDismissed = undefined;
+    this.mainBounds = null;
+    this.pendingNavigation = null;
     let parsed: z.infer<typeof persistedStateSchema>;
     try {
       parsed = persistedStateSchema.parse(JSON.parse(await readFile(join(this.options.directory, WINDOW_STATE_FILE), 'utf8')));
@@ -238,6 +291,15 @@ export class DualWindowController {
       this.theme = parsed.theme;
       this.reduceMotion = parsed.reduceMotion;
       this.homeTaskId = parsed.homeTaskId ?? null;
+      this.todoPanelOpen = parsed.todoPanelOpen;
+      this.suggestionDismissed = parsed.suggestionDismissed;
+      if (parsed.mainBounds) {
+        this.mainBounds = clampBounds({
+          ...parsed.mainBounds,
+          width: Math.max(MAIN_WINDOW_MIN_SIZE.width, parsed.mainBounds.width),
+          height: Math.max(MAIN_WINDOW_MIN_SIZE.height, parsed.mainBounds.height),
+        }, this.options.screen.getWorkAreaForBounds(parsed.mainBounds));
+      }
     }
     if (parsed.x !== undefined && parsed.y !== undefined) {
       const candidate = { x: parsed.x, y: parsed.y, ...COMPANION_WINDOW_SIZES.buddy };
@@ -249,14 +311,77 @@ export class DualWindowController {
   getInitialCompanionBounds(): Rect { return { ...this.bounds }; }
 
   getInitialMainBounds(): Rect {
+    if (this.mainBounds) {
+      return clampBounds({
+        ...this.mainBounds,
+        width: Math.max(MAIN_WINDOW_MIN_SIZE.width, this.mainBounds.width),
+        height: Math.max(MAIN_WINDOW_MIN_SIZE.height, this.mainBounds.height),
+      }, this.options.screen.getWorkAreaForBounds(this.mainBounds));
+    }
     const area = this.options.screen.getPrimaryWorkArea();
     return clampBounds({ x: area.x + (area.width - MAIN_WINDOW_DEFAULT_SIZE.width) / 2,
       y: area.y + (area.height - MAIN_WINDOW_DEFAULT_SIZE.height) / 2, ...MAIN_WINDOW_DEFAULT_SIZE }, area);
   }
 
   getState(): CompanionWindowState {
-    return { mode: this.mode, previewTaskId: this.previewTaskId, homeTaskId: this.homeTaskId, hotkey: this.hotkey, hotkeyConflict: this.hotkeyConflict,
-      visible: this.visible, bounds: { ...this.bounds }, theme: this.theme, reduceMotion: this.reduceMotion };
+    return {
+      mode: this.mode, previewTaskId: this.previewTaskId, homeTaskId: this.homeTaskId, hotkey: this.hotkey, hotkeyConflict: this.hotkeyConflict,
+      visible: this.visible, bounds: { ...this.bounds }, theme: this.theme, reduceMotion: this.reduceMotion,
+      ...(this.commandTaskId ? { commandTaskId: this.commandTaskId } : {}),
+      ...(this.unreadTaskIds.length ? { unreadTaskIds: [...this.unreadTaskIds] } : {}),
+      ...(this.mode === 'bubble' && this.bubblePlacement === 'below' ? { bubbleBelow: true } : {}),
+      ...(this.mainBounds ? { mainBounds: { ...this.mainBounds } } : {}),
+      ...(this.todoPanelOpen !== undefined ? { todoPanelOpen: this.todoPanelOpen } : {}),
+      ...(this.suggestionDismissed !== undefined ? { suggestionDismissed: this.suggestionDismissed } : {}),
+      ...(this.pendingNavigation ? { pendingNavigation: { ...this.pendingNavigation } } : {}),
+    };
+  }
+
+  markTasksUnread(taskIds: string[]): CompanionWindowState {
+    let changed = false;
+    for (const id of taskIds) {
+      if (!id || id === this.homeTaskId || this.unreadTaskIds.includes(id)) continue;
+      this.unreadTaskIds.push(id);
+      changed = true;
+    }
+    return changed ? this.notify() : this.getState();
+  }
+
+  pruneUnreadTasks(activeTaskIds: Set<string>): CompanionWindowState {
+    const next = this.unreadTaskIds.filter(id => id !== this.homeTaskId && activeTaskIds.has(id));
+    if (next.length === this.unreadTaskIds.length) return this.getState();
+    this.unreadTaskIds = next;
+    return this.notify();
+  }
+
+  private removeUnread(taskIds?: string[]): boolean {
+    if (!this.unreadTaskIds.length) return false;
+    if (!taskIds) {
+      this.unreadTaskIds = [];
+      return true;
+    }
+    const targetSet = new Set(taskIds);
+    const next = this.unreadTaskIds.filter(id => !targetSet.has(id));
+    if (next.length === this.unreadTaskIds.length) return false;
+    this.unreadTaskIds = next;
+    return true;
+  }
+
+  consumePendingNavigation(): OpenMainWindowInput | null {
+    const next = this.pendingNavigation;
+    this.pendingNavigation = null;
+    return next ? { ...next } : null;
+  }
+
+  async setMainBounds(bounds: Rect): Promise<void> {
+    const valid = rectSchema.parse(bounds);
+    const area = this.options.screen.getWorkAreaForBounds(valid);
+    this.mainBounds = clampBounds({
+      ...valid,
+      width: Math.max(MAIN_WINDOW_MIN_SIZE.width, valid.width),
+      height: Math.max(MAIN_WINDOW_MIN_SIZE.height, valid.height),
+    }, area);
+    await this.persist();
   }
 
   attachCompanion(win: CompanionPanelPort): void {
@@ -291,24 +416,42 @@ export class DualWindowController {
     return state;
   }
 
-  setMode(mode: CompanionMode, options?: { focus?: boolean; taskId?: string }): CompanionWindowState {
+  setMode(mode: CompanionMode, options?: { focus?: boolean; taskId?: string | null; clearUnreadTaskIds?: string[] }): CompanionWindowState {
     this.mode = companionModeSchema.parse(mode);
     const screen = this.options.screen;
+    this.lastDirtyEscapeAt = 0;
+    if (options?.clearUnreadTaskIds?.length) this.removeUnread(options.clearUnreadTaskIds);
     if (mode === 'buddy') {
       this.previewTaskId = null;
+      this.commandTaskId = null;
+      this.bubblePlacement = 'above';
       this.draftDirty = false;
       this.anchor = clampBounds({ ...this.anchor, ...COMPANION_WINDOW_SIZES.buddy }, screen.getWorkAreaForBounds(this.anchor));
       this.bounds = { ...this.anchor };
     } else if (mode === 'command' || mode === 'preview') {
-      if (mode === 'preview') this.previewTaskId = options?.taskId ?? this.previewTaskId;
+      this.bubblePlacement = 'above';
+      if (mode === 'preview' && options?.taskId) {
+        this.previewTaskId = options.taskId;
+        this.removeUnread([options.taskId]);
+      } else if (mode === 'preview') {
+        this.previewTaskId = this.previewTaskId;
+        if (this.previewTaskId) this.removeUnread([this.previewTaskId]);
+      } else if (mode === 'command' && options && 'taskId' in options) {
+        this.commandTaskId = options.taskId ?? null;
+      }
       const area = screen.getWorkAreaAtCursor();
       const size = COMPANION_WINDOW_SIZES[mode];
       this.bounds = clampBounds({ x: area.x + (area.width - size.width) / 2,
         y: area.y + (area.height - size.height) / 2, ...size }, area);
     } else {
       const size = COMPANION_WINDOW_SIZES.bubble;
+      const area = screen.getWorkAreaForBounds(this.anchor);
+      const aboveY = this.anchor.y - size.height;
+      const belowY = this.anchor.y + this.anchor.height;
+      const placeBelow = aboveY < area.y && belowY + size.height <= area.y + area.height;
+      this.bubblePlacement = placeBelow ? 'below' : 'above';
       this.bounds = clampBounds({ x: this.anchor.x + this.anchor.width - size.width,
-        y: this.anchor.y - size.height, ...size }, screen.getWorkAreaForBounds(this.anchor));
+        y: placeBelow ? belowY : aboveY, ...size }, area);
     }
     this.applyBounds();
     if (this.companion && !this.companion.isDestroyed()) {
@@ -316,6 +459,24 @@ export class DualWindowController {
       else if (this.visible) this.companion.showInactive();
       else this.companion.hide();
     }
+    return this.notify();
+  }
+
+  resizeCompanion(input: ResizeCompanionInput): CompanionWindowState {
+    const size = resizeCompanionInputSchema.parse(input);
+    if (this.mode !== 'command' && this.mode !== 'bubble') return this.getState();
+    if (this.bounds.width === size.width && this.bounds.height === size.height) return this.getState();
+    if (this.mode === 'command') {
+      const area = this.options.screen.getWorkAreaForBounds(this.bounds);
+      const centerX = this.bounds.x + this.bounds.width / 2;
+      const centerY = this.bounds.y + this.bounds.height / 2;
+      this.bounds = clampBounds({ x: centerX - size.width / 2, y: centerY - size.height / 2, ...size }, area);
+    } else {
+      const area = this.options.screen.getWorkAreaForBounds(this.anchor);
+      const y = this.bubblePlacement === 'below' ? this.anchor.y + this.anchor.height : this.anchor.y - size.height;
+      this.bounds = clampBounds({ x: this.anchor.x + this.anchor.width - size.width, y, ...size }, area);
+    }
+    this.applyBounds();
     return this.notify();
   }
 
@@ -337,9 +498,25 @@ export class DualWindowController {
     return this.mode === 'command' && !this.draftDirty ? this.setMode('buddy') : this.getState();
   }
   handleCompanionEscape(): CompanionWindowState {
-    return (this.mode === 'bubble' || ((this.mode === 'command' || this.mode === 'preview') && !this.draftDirty)) ? this.setMode('buddy') : this.getState();
+    if (this.mode === 'bubble' || ((this.mode === 'command' || this.mode === 'preview') && !this.draftDirty)) {
+      this.lastDirtyEscapeAt = 0;
+      return this.setMode('buddy');
+    }
+    if (this.mode === 'command' && this.draftDirty) {
+      const now = Date.now();
+      if (now - this.lastDirtyEscapeAt <= 1800) {
+        this.lastDirtyEscapeAt = 0;
+        return this.setMode('buddy');
+      }
+      this.lastDirtyEscapeAt = now;
+      this.emit({ kind: 'escape-hint', mode: 'command' });
+    }
+    return this.getState();
   }
-  setDraftDirty(dirty: boolean): void { this.draftDirty = dirty; }
+  setDraftDirty(dirty: boolean): void {
+    this.draftDirty = dirty;
+    if (!dirty) this.lastDirtyEscapeAt = 0;
+  }
 
   async setVisible(visible: boolean): Promise<CompanionWindowState> {
     this.visible = visible;
@@ -388,6 +565,7 @@ export class DualWindowController {
         else this.hotkeyConflict = true;
       } catch { this.hotkeyConflict = true; }
     }
+    this.options.onHotkeyChanged?.();
     return this.notify();
   }
 
@@ -403,6 +581,8 @@ export class DualWindowController {
     if (value.theme !== undefined) this.theme = value.theme;
     if (value.reduceMotion !== undefined) this.reduceMotion = value.reduceMotion;
     if (value.homeTaskId !== undefined) this.homeTaskId = value.homeTaskId;
+    if (value.todoPanelOpen !== undefined) this.todoPanelOpen = value.todoPanelOpen;
+    if (value.suggestionDismissed !== undefined) this.suggestionDismissed = value.suggestionDismissed;
     const state = this.notify();
     await this.persist();
     return state;
@@ -410,9 +590,18 @@ export class DualWindowController {
 
   openMainWindow(input?: OpenMainWindowInput): void {
     const value = input === undefined ? undefined : openMainWindowInputSchema.parse(input);
-    if (!this.main || this.main.isDestroyed()) { this.options.onEnsureMainWindow?.(value); return; }
+    let unreadChanged = false;
+    if (value?.taskId) unreadChanged = this.removeUnread([value.taskId]);
+    if (!this.main || this.main.isDestroyed()) {
+      this.pendingNavigation = value ? { ...value, view: value.view ?? 'workbench' } : null;
+      this.options.onEnsureMainWindow?.(value);
+      if (unreadChanged) this.notify();
+      return;
+    }
+    this.pendingNavigation = null;
     if (this.main.isMinimized()) this.main.restore();
     this.main.show(); this.main.focus();
+    if (unreadChanged) this.notify();
     if (value) this.main.sendEvent({ kind: 'navigate', ...value, view: value.view ?? 'workbench' });
   }
   handleMainCloseRequested(input: { quitting: boolean }): { preventDefault: boolean } {
@@ -435,8 +624,13 @@ export class DualWindowController {
   broadcastSync(scope: 'workspace' | 'agent' | 'browser' | 'preferences'): void { this.emit({ kind: 'sync', scope }); }
 
   private persist(): Promise<void> {
-    const payload = { version: 2, x: this.anchor.x, y: this.anchor.y, hotkey: this.hotkey,
-      visible: this.visible, theme: this.theme, reduceMotion: this.reduceMotion, homeTaskId: this.homeTaskId };
+    const payload = {
+      version: 2, x: this.anchor.x, y: this.anchor.y, hotkey: this.hotkey,
+      visible: this.visible, theme: this.theme, reduceMotion: this.reduceMotion, homeTaskId: this.homeTaskId,
+      ...(this.mainBounds ? { mainBounds: this.mainBounds } : {}),
+      ...(this.todoPanelOpen !== undefined ? { todoPanelOpen: this.todoPanelOpen } : {}),
+      ...(this.suggestionDismissed !== undefined ? { suggestionDismissed: this.suggestionDismissed } : {}),
+    };
     const operation = this.writeQueue.catch(() => {}).then(async () => {
       await mkdir(this.options.directory, { recursive: true, mode: 0o700 });
       const path = join(this.options.directory, WINDOW_STATE_FILE);

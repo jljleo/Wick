@@ -14,6 +14,7 @@ import {
 } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { randomUUID } from 'node:crypto';
+import { resolveLegacyUserDataDir } from './profile-paths.ts';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, isAbsolute, resolve, sep } from 'node:path';
 import { z } from 'zod';
@@ -54,29 +55,58 @@ let devRendererUrl: URL | null = null;
 let cspNonce = '';
 let pendingMainNavigation: OpenMainWindowInput | null = null;
 let workspaceSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let appDirectories: { data: string; logs: string } | null = null;
 type DeliveryTask = Pick<TaskSummary, 'id' | 'archivedAt' | 'status' | 'pending' | 'browserOutcomeUncertain' | 'latestRun' | 'browserOutcomeReviewedRunId'>;
 let previousTasks: DeliveryTask[] = [];
 
+function deliveryKeys(item: DeliveryTask) {
+  const review = item.browserOutcomeUncertain && item.latestRun !== null && item.latestRun.id !== item.browserOutcomeReviewedRunId;
+  const pendingKeys = item.pending.flatMap(entry => [
+    entry.plan && `plan:${entry.plan.planId}:${entry.plan.revision}`,
+    entry.request && `request:${entry.request.requestId}`,
+  ].filter((key): key is string => Boolean(key)));
+  return { review, pendingKeys };
+}
+
+export function collectUnreadDeliveryIds(previous: DeliveryTask[], current: DeliveryTask[], homeTaskId: string | null): string[] {
+  const before = new Map(previous.map(task => [task.id, task]));
+  const ids: string[] = [];
+  for (const task of current) {
+    if (task.archivedAt || task.id === homeTaskId) continue;
+    const old = before.get(task.id);
+    const nowKeys = deliveryKeys(task);
+    if (!old) {
+      if (nowKeys.review || nowKeys.pendingKeys.length > 0) ids.push(task.id);
+      continue;
+    }
+    const oldKeys = deliveryKeys(old);
+    const prevPending = new Set(oldKeys.pendingKeys);
+    if ((old.status === 'running' && ['succeeded', 'failed', 'waiting'].includes(task.status))
+      || (!oldKeys.review && nowKeys.review)
+      || nowKeys.pendingKeys.some(key => !prevPending.has(key))) {
+      ids.push(task.id);
+    }
+  }
+  return ids;
+}
+
 export function shouldShowDelivery(previous: DeliveryTask[], current: DeliveryTask[], homeTaskId: string | null, mainVisible: boolean, companionVisible: boolean, mode: string): boolean {
   if (mainVisible || !companionVisible || mode !== 'buddy') return false;
-  const before = new Map(previous.map(task => [task.id, task]));
-  return current.some(task => {
-    if (task.archivedAt || task.id === homeTaskId) return false;
-    const old = before.get(task.id);
-    const review = (item: DeliveryTask) => item.browserOutcomeUncertain && item.latestRun !== null && item.latestRun.id !== item.browserOutcomeReviewedRunId;
-    const pendingKeys = (item: DeliveryTask) => item.pending.flatMap(entry => [entry.plan && `plan:${entry.plan.planId}:${entry.plan.revision}`, entry.request && `request:${entry.request.requestId}`].filter((key): key is string => Boolean(key)));
-    if (!old) return review(task) || pendingKeys(task).length > 0;
-    const previousPending = new Set(pendingKeys(old));
-    return (old.status === 'running' && ['succeeded', 'failed', 'waiting'].includes(task.status))
-      || (!review(old) && review(task)) || pendingKeys(task).some(key => !previousPending.has(key));
-  });
+  return collectUnreadDeliveryIds(previous, current, homeTaskId).length > 0;
 }
 
 function observeWorkspace() {
   if (!lead || !companion) return;
   const tasks = lead.workspace().tasks;
   const state = companion.getState();
-  if (shouldShowDelivery(previousTasks, tasks, state.homeTaskId, Boolean(windows.main && !windows.main.isDestroyed() && windows.main.isVisible()), state.visible, state.mode)) companion.setMode('bubble', { focus: false });
+  const mainVisible = Boolean(windows.main && !windows.main.isDestroyed() && windows.main.isVisible());
+  const activeIds = new Set(tasks.filter(task => !task.archivedAt).map(task => task.id));
+  companion.pruneUnreadTasks(activeIds);
+  if (!mainVisible) {
+    const unreadIds = collectUnreadDeliveryIds(previousTasks, tasks, state.homeTaskId);
+    if (unreadIds.length) companion.markTasksUnread(unreadIds);
+  }
+  if (shouldShowDelivery(previousTasks, tasks, state.homeTaskId, mainVisible, state.visible, state.mode)) companion.setMode('bubble', { focus: false });
   previousTasks = tasks;
 }
 
@@ -141,8 +171,11 @@ function register<T>(
     log?.('ipc.start', { channel, requestId });
     try {
       trusted(event);
-      if (!ready) throw new UserError(closed ? 'WALLA 正在退出。' : 'WALLA 正在恢复，请稍候。', 503);
+      if (!ready) throw new UserError(closing || closed ? 'WALLA 正在退出。' : 'WALLA 正在恢复，请稍候。', 503);
       const value = await operation(schema.parse(raw));
+      if (channel === IPC_CHANNELS.getCompanionState && event.sender === windows.main?.webContents) {
+        companion?.consumePendingNavigation();
+      }
       if (channel === IPC_CHANNELS.sendTaskMessage || channel === IPC_CHANNELS.interveneTask) observeWorkspace();
       log?.('ipc.end', { channel, requestId, durationMs: Date.now() - startedAt, ok: true });
       return { ok: true, value };
@@ -172,6 +205,13 @@ async function registerHandlers() {
     agentRuntime,
     browserBridge,
     openExternal: url => shell.openExternal(url),
+    revealDirectory: async kind => {
+      if (!appDirectories) throw new UserError('应用目录尚未初始化。');
+      const target = kind === 'logs' ? appDirectories.logs : appDirectories.data;
+      await mkdir(target, { recursive: true, mode: 0o700 });
+      if (typeof shell.openPath === 'function') await shell.openPath(target);
+      else shell.showItemInFolder?.(target);
+    },
     reportRendererEvent: (event, errorName) => {
       logger?.warn('renderer.event', { event, errorName });
     },
@@ -181,9 +221,10 @@ async function registerHandlers() {
   });
   register('showCompanionMenu', z.undefined().optional(), () => {
     if (!companion || closed) return;
-    const hotkey = companion.getState().hotkey;
+    const state = companion.getState();
+    const hotkey = !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
     const menu = Menu.buildFromTemplate([
-      { label: '唤出投喂口', ...(hotkey !== 'disabled' ? { accelerator: hotkey } : {}), click: () => summonCompanion() },
+      { label: '唤出投喂口', ...(hotkey ? { accelerator: hotkey } : {}), click: () => summonCompanion() },
       { label: '打开工作台', click: () => companion?.openMainWindow({ view: 'workbench' }) },
       { type: 'separator' },
       { label: '隐藏桌面小方盒', click: () => { void companion?.setVisible(false); } },
@@ -251,15 +292,58 @@ function summonCompanion() {
 
 function updateTrayMenu() {
   if (!tray) return;
-  const visible = companion?.getState().visible ?? true;
+  const state = companion?.getState();
+  const visible = state?.visible ?? true;
+  const summonAccelerator = state && !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '唤出投喂口', click: () => summonCompanion() },
+    { label: '唤出投喂口', ...(summonAccelerator ? { accelerator: summonAccelerator } : {}), click: () => summonCompanion() },
     { label: '打开工作台', click: () => companion?.openMainWindow({ view: 'workbench' }) },
     { label: visible ? '隐藏桌面小方盒' : '显示桌面小方盒', click: () => { void companion?.setVisible(!visible); } },
     { label: '偏好设置', click: () => companion?.openMainWindow({ view: 'settings', settingsSection: 'general' }) },
     { type: 'separator' },
     { label: '退出 WALLA', click: () => app.quit() },
   ]));
+}
+
+function setupApplicationMenu() {
+  const isMac = process.platform === 'darwin';
+  const viewSubmenu: Electron.MenuItemConstructorOptions[] = [
+    ...(!app.isPackaged
+      ? [{ role: 'reload' as const }, { role: 'forceReload' as const }, { role: 'toggleDevTools' as const }, { type: 'separator' as const }]
+      : []),
+    { role: 'resetZoom' },
+    { role: 'zoomIn' },
+    { role: 'zoomOut' },
+    { type: 'separator' },
+    { role: 'togglefullscreen' },
+  ];
+  const template: Electron.MenuItemConstructorOptions[] = [
+    ...(isMac ? [{
+      label: 'WALLA',
+      submenu: [
+        { role: 'about' as const, label: '关于 WALLA' },
+        { type: 'separator' as const },
+        { label: '偏好设置…', accelerator: 'CmdOrCtrl+,', click: () => companion?.openMainWindow({ view: 'settings', settingsSection: 'model-usage' }) },
+        { type: 'separator' as const },
+        { role: 'hide' as const, label: '隐藏 WALLA' },
+        { role: 'hideOthers' as const, label: '隐藏其他' },
+        { role: 'unhide' as const, label: '全部显示' },
+        { type: 'separator' as const },
+        { role: 'quit' as const, label: '退出 WALLA' },
+      ],
+    }] : []),
+    { label: '编辑', submenu: [
+      { role: 'undo' }, { role: 'redo' }, { type: 'separator' },
+      { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+    ] },
+    { label: '视图', submenu: viewSubmenu },
+    { label: '窗口', submenu: [
+      { label: '打开工作台', click: () => companion?.openMainWindow({ view: 'workbench' }) },
+      { role: 'minimize' },
+      { role: 'close' },
+    ] },
+  ];
+  Menu.setApplicationMenu?.(Menu.buildFromTemplate(template));
 }
 
 function setupTray() {
@@ -344,6 +428,12 @@ async function openCompanionWindow() {
   appWindow.on('blur', handleBlur);
   appWindow.webContents.on('blur', handleBlur);
   appWindow.on('moved', () => { if (!appWindow.isDestroyed()) companion?.handleCompanionMoved(appWindow.getBounds()); });
+  appWindow.on('close', event => {
+    if (!closed) {
+      event.preventDefault();
+      companion?.setMode('buddy', { focus: false });
+    }
+  });
   appWindow.on('closed', () => { companion?.detachCompanion(port); if (windows.companion === appWindow) windows.companion = null; });
   await appWindow.loadURL(windowUrl('companion'));
   if (!appWindow.isDestroyed()) companion.attachCompanion(port);
@@ -355,17 +445,36 @@ async function openMainWindowInstance(pendingNav?: OpenMainWindowInput) {
   const appWindow = new BrowserWindow({
     ...companion.getInitialMainBounds(), minWidth: MAIN_WINDOW_MIN_SIZE.width, minHeight: MAIN_WINDOW_MIN_SIZE.height,
     title: 'WALLA', backgroundColor: companion.getState().theme === 'dark' ? '#171719' : '#FAF8F4',
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } } : {}),
     maximizable: true, fullscreenable: true, resizable: true, show: false, webPreferences: webPreferences(),
   });
   windows.main = appWindow;
+  let boundsTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleBoundsSave = () => {
+    if (appWindow.isDestroyed() || appWindow.isMinimized() || appWindow.isMaximized()) return;
+    if (boundsTimer) clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(() => {
+      boundsTimer = null;
+      if (!appWindow.isDestroyed() && !appWindow.isMinimized() && !appWindow.isMaximized()) {
+        void companion?.setMainBounds(appWindow.getBounds()).catch(() => {});
+      }
+    }, 300);
+  };
   const port: MainWindowPort = {
     show: () => appWindow.show(), hide: () => appWindow.hide(), focus: () => appWindow.focus(),
     isMinimized: () => appWindow.isMinimized(), restore: () => appWindow.restore(), isDestroyed: () => appWindow.isDestroyed(),
     sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
   };
   configureWindow(appWindow);
+  appWindow.on('resize', scheduleBoundsSave);
+  appWindow.on('move', scheduleBoundsSave);
   appWindow.on('close', event => { if (companion?.handleMainCloseRequested({ quitting: closed }).preventDefault) event.preventDefault(); });
-  appWindow.on('closed', () => { companion?.detachMain(port); if (windows.main === appWindow) windows.main = null; });
+  appWindow.on('closed', () => {
+    if (boundsTimer) clearTimeout(boundsTimer);
+    boundsTimer = null;
+    companion?.detachMain(port);
+    if (windows.main === appWindow) windows.main = null;
+  });
   await appWindow.loadURL(windowUrl('main'));
   if (!appWindow.isDestroyed()) {
     companion.attachMain(port);
@@ -378,7 +487,12 @@ async function openMainWindowInstance(pendingNav?: OpenMainWindowInput) {
 }
 
 async function start() {
-  app.setName('GoalLead');
+  const isolatedProfile = process.env.GOALLEAD_USER_DATA_DIR;
+  if (!isolatedProfile && typeof app.getPath === 'function') {
+    const legacyDir = resolveLegacyUserDataDir(app.getPath('appData'));
+    if (legacyDir) app.setPath('userData', legacyDir);
+  }
+  app.setName('WALLA');
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
     const url = new URL(process.env.ELECTRON_RENDERER_URL);
     if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) {
@@ -387,15 +501,18 @@ async function start() {
     devRendererUrl = url;
   }
   cspNonce = devRendererUrl ? process.env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : randomUUID();
-  const isolatedProfile = process.env.GOALLEAD_USER_DATA_DIR;
   if (isolatedProfile) {
     if (!isAbsolute(isolatedProfile)) throw new UserError('GOALLEAD_USER_DATA_DIR 必须是绝对路径。');
     await mkdir(isolatedProfile, { recursive: true, mode: 0o700 });
     app.setPath('userData', isolatedProfile);
   }
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
-  app.on('second-instance', () => companion?.openMainWindow({ view: 'workbench' }));
+  app.on('second-instance', () => {
+    if (windows.main && !windows.main.isDestroyed()) companion?.openMainWindow();
+    else companion?.openMainWindow({ view: 'workbench' });
+  });
   await app.whenReady();
+  setupApplicationMenu();
   const logDirectory = join(app.getPath('userData'), 'logs');
   await mkdir(logDirectory, { recursive: true, mode: 0o700 });
   logger = createStructuredLogger({ service: 'main', destination: join(logDirectory, 'main.log') });
@@ -403,6 +520,7 @@ async function start() {
   protocol.handle(scheme, loadAppResource);
   const dataDirectory = join(app.getPath('userData'), 'data');
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+  appDirectories = { data: dataDirectory, logs: logDirectory };
   companion = new DualWindowController({
     directory: dataDirectory,
     screen: {
@@ -417,6 +535,7 @@ async function start() {
     onEnsureCompanionPanel: () => { void openCompanionWindow(); },
     onEnsureMainWindow: nav => { void openMainWindowInstance(nav ?? {}); },
     onVisibilityChanged: () => updateTrayMenu(),
+    onHotkeyChanged: () => updateTrayMenu(),
   });
   await companion.load();
   const hotkeyState = companion.registerHotkey();
@@ -427,7 +546,7 @@ async function start() {
     onChange: () => { if (!closing && !closed) companion?.broadcastSync('agent'); },
     spawn: marker => {
       const child = utilityProcess.fork(join(app.getAppPath(), 'dist', 'electron', 'pi-worker.mjs'), ['--goallead-agent', marker], {
-        stdio: 'pipe', serviceName: 'GoalLead Agent Runtime',
+        stdio: 'pipe', serviceName: 'WALLA Agent Runtime',
         env: { ...process.env, GOALLEAD_LOG_FILE: join(logDirectory, 'pi-worker.log') },
       });
       child.stdout?.resume(); child.stderr?.resume();
@@ -485,7 +604,11 @@ async function start() {
   app.on('did-resign-active', resignActiveListener);
   // Restore the UI from cache first, then check configured providers in the background.
   void agentRuntime!.refresh({ force: false });
-  app.on('activate', () => { if (!closed) companion?.openMainWindow({ view: 'workbench' }); });
+  app.on('activate', () => {
+    if (closed) return;
+    if (windows.main && !windows.main.isDestroyed()) companion?.openMainWindow();
+    else companion?.openMainWindow({ view: 'workbench' });
+  });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('before-quit', event => {
     if (closed) return;

@@ -24,8 +24,8 @@ export function WallaBuddySvg({ mood, reduceMotion }: { mood: BuddyMood; reduceM
     window.addEventListener('mousemove', move);
     return () => window.removeEventListener('mousemove', move);
   }, [reduceMotion, systemReduced]);
-  const color = mood === 'failed' ? '#F06E7B' : mood === 'waiting' ? '#F4B44B' : '#E59F36';
-  const lit = mood === 'running' ? 4 : mood === 'waiting' ? 3 : mood === 'paused' ? 2 : 1;
+  const color = mood === 'failed' ? '#F06E7B' : mood === 'waiting' ? '#F4B44B' : mood === 'paused' ? '#C7923E' : '#E59F36';
+  const lit = mood === 'failed' ? 0 : mood === 'running' ? 4 : mood === 'waiting' ? 3 : mood === 'paused' ? 2 : 1;
   const translation = reduceMotion || systemReduced ? 'translate(0 0)' : `translate(${offset.x} ${offset.y})`;
   return (
     <svg ref={svg} className={`walla-buddy-svg mood-${mood}`} viewBox="0 0 72 76" fill="none" aria-hidden="true" data-testid="walla-buddy-svg">
@@ -59,7 +59,10 @@ export function WallaBuddySvg({ mood, reduceMotion }: { mood: BuddyMood; reduceM
       <rect x="15" y="32" width="42" height="29" rx="8.5" fill="#E59F36" stroke="#9C5C0A" strokeWidth="1.2" />
       <rect x="19.5" y="36" width="33" height="14" rx="4" fill="#F6F2EA" stroke="#C9B89E" strokeWidth="1" />
       {[0, 1, 2, 3].map(index => (
-        <rect className="buddy-energy" key={index} x={22 + index * 7.5} y="39.2" width="5.5" height="7.6" rx="1.2" fill={index < lit ? color : '#D2CAB9'} />
+        <rect className="buddy-energy" key={index} x={22 + index * 7.5} y="39.2" width="5.5" height="7.6" rx="1.2"
+          fill={mood === 'failed' ? '#F06E7B' : index < lit ? color : '#D2CAB9'}
+          opacity={mood === 'failed' ? (index % 2 === 0 ? 0.92 : 0.35) : mood === 'paused' && index < lit ? 0.85 : 1}
+        />
       ))}
       <rect x="24" y="52.6" width="24" height="4.2" rx="2.1" fill="#8E5409" />
       <rect x="26.5" y="53.9" width="19" height="1.6" rx="0.8" fill="#5D3504" />

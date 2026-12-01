@@ -31,6 +31,8 @@ test('IPC channel catalog 只公开任务、用量、诊断、浏览器桥接和
     dismissProviderAuth: 'providers:dismiss',
     disconnectProvider: 'providers:disconnect',
     openProviderAuth: 'providers:open',
+    testProviderConnection: 'providers:test',
+    revealAppDirectory: 'app:reveal-directory',
     getBrowserTree: 'browser:tree',
     getBrowserBridgeInfo: 'browser:bridge-info',
     respondBrowserPairing: 'browser:respond-pairing',
@@ -44,10 +46,12 @@ test('IPC channel catalog 只公开任务、用量、诊断、浏览器桥接和
     setCompanionVisible: 'window:companion-visible',
     resetCompanionPosition: 'window:companion-reset-position',
     moveCompanion: 'window:companion-move',
+    resizeCompanion: 'window:companion-resize',
     showCompanionMenu: 'window:companion-menu',
     setCompanionDraftDirty: 'window:companion-draft-dirty',
     setAppPreferences: 'window:app-preferences',
     openMainWindow: 'window:main-open',
+    openExternalUrl: 'window:open-external',
   };
   const expectedEvents = {
     companionEvent: 'window:companion-event',
@@ -57,7 +61,7 @@ test('IPC channel catalog 只公开任务、用量、诊断、浏览器桥接和
 
   assert.deepEqual(IPC_CHANNELS, expected);
   assert.deepEqual(IPC_EVENTS, expectedEvents);
-  assert.equal(channels.length, 44);
+  assert.equal(channels.length, 48);
   assert.equal(events.length, 1);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.equal(new Set(events).size, events.length, '不同事件不得共享同一 channel');

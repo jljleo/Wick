@@ -16,7 +16,7 @@ import type { Store } from '../storage/store.ts';
 import type { BrowserTargetContext, Workbench } from '../core/workbench.ts';
 import type { DualWindowController } from './window-topology.ts';
 import { setCompanionHotkeyInputSchema, setCompanionModeInputSchema, setCompanionVisibleInputSchema,
-  moveCompanionInputSchema, setCompanionDraftDirtyInputSchema, setAppPreferencesInputSchema, openMainWindowInputSchema } from './window-topology.ts';
+  moveCompanionInputSchema, resizeCompanionInputSchema, setCompanionDraftDirtyInputSchema, setAppPreferencesInputSchema, openMainWindowInputSchema } from './window-topology.ts';
 import type { IpcMethod } from './ipc-channels.ts';
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
@@ -32,13 +32,32 @@ export type RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>
   operation: (input: T) => ApiResult<K> | Promise<ApiResult<K>>,
 ) => void;
 
+export const openExternalUrlInputSchema = z.object({
+  url: z.string().trim().min(1).max(2048).refine(value => {
+    try {
+      const parsed = new URL(value);
+      return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password;
+    } catch { return false; }
+  }, '仅支持打开安全的 HTTP/HTTPS 外部链接。'),
+}).strict();
+
+export const testProviderConnectionInputSchema = z.object({
+  provider: z.string().trim().min(1).max(160),
+  model: z.string().trim().min(1).max(200),
+}).strict();
+
+export const revealAppDirectoryInputSchema = z.object({
+  kind: z.enum(['data', 'logs']),
+}).strict();
+
 export interface IpcActionDependencies {
   lead: Workbench;
-  companion: Pick<DualWindowController, 'getState' | 'setMode' | 'setHotkey' | 'setVisible' | 'resetPosition' | 'moveCompanion' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'broadcastSync'>;
+  companion: Pick<DualWindowController, 'getState' | 'setMode' | 'setHotkey' | 'setVisible' | 'resetPosition' | 'moveCompanion' | 'resizeCompanion' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'broadcastSync'>;
   store: Store;
   agentRuntime: PiHost;
   browserBridge: BrowserBridgeServer;
   openExternal(url: string): Promise<void>;
+  revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
 }
 
@@ -95,6 +114,10 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     const url = new URL(auth.url);
     if (url.protocol !== 'https:' || url.username || url.password) throw new UserError('验证链接无效。');
     await dependencies.openExternal(url.href);
+  });
+  register('testProviderConnection', testProviderConnectionInputSchema, input => agentRuntime.testConnection(input));
+  register('revealAppDirectory', revealAppDirectoryInputSchema, async input => {
+    await dependencies.revealDirectory?.(input.kind);
   });
   register('getWorkspace', empty, () => lead.workspace());
   const title = z.string().trim().min(1).max(160);
@@ -165,12 +188,14 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('focusBrowserTab', focusBrowserTabInputSchema, input => browserBridge.focusTab(input.browserId, input.tabId));
   register('openBrowserTab', openBrowserTabInputSchema, input => browserBridge.openTab(input.browserId, input.url));
   register('getCompanionState', empty, () => companion.getState());
-  register('setCompanionMode', setCompanionModeInputSchema, input => companion.setMode(input.mode, { focus: input.focus, taskId: input.taskId }));
+  register('setCompanionMode', setCompanionModeInputSchema, input => companion.setMode(input.mode, { focus: input.focus, taskId: input.taskId, clearUnreadTaskIds: input.clearUnreadTaskIds }));
   register('setCompanionHotkey', setCompanionHotkeyInputSchema, input => companion.setHotkey(input.hotkey));
   register('setCompanionVisible', setCompanionVisibleInputSchema, input => companion.setVisible(input.visible));
   register('resetCompanionPosition', empty, () => companion.resetPosition());
   register('moveCompanion', moveCompanionInputSchema, input => companion.moveCompanion(input));
+  register('resizeCompanion', resizeCompanionInputSchema, input => companion.resizeCompanion(input));
   register('setCompanionDraftDirty', setCompanionDraftDirtyInputSchema, input => companion.setDraftDirty(input.dirty));
   register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
   register('openMainWindow', openMainWindowInputSchema.optional(), input => companion.openMainWindow(input));
+  register('openExternalUrl', openExternalUrlInputSchema, input => dependencies.openExternal(input.url));
 }

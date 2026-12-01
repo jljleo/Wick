@@ -32,7 +32,7 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
   box-shadow: none;
   display: grid;
   place-items: center;
-  cursor: grab;
+  cursor: pointer;
   user-select: none;
   touch-action: none;
   transition: transform 150ms ease, filter 150ms ease;
@@ -42,9 +42,41 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
   transform: translateY(-2px) scale(1.03);
 }
 
-.buddy-button:active {
+.buddy-button.is-dragging,
+.buddy-button.is-dragging:active {
   cursor: grabbing;
   transform: scale(0.98);
+}
+
+.buddy-hover-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  max-width: 106px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(23, 23, 25, 0.88);
+  color: #F2EFE9;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+[data-theme="light"] .buddy-hover-pill {
+  background: rgba(255, 255, 255, 0.94);
+  color: #1B1814;
+  border-color: rgba(27, 24, 20, 0.14);
+}
+
+.buddy-button:hover .buddy-hover-pill {
+  opacity: 1;
 }
 
 .walla-buddy-svg {
@@ -59,8 +91,14 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
   animation: buddy-blink 5.2s infinite;
 }
 
-.mood-running .buddy-energy {
-  animation: buddy-pulse 1.4s ease-in-out infinite alternate;
+.mood-running .buddy-energy,
+.mood-waiting .buddy-energy {
+  animation: buddy-pulse 1.1s ease-in-out infinite alternate;
+}
+
+.mood-failed .walla-buddy-svg,
+.walla-buddy-svg.mood-failed {
+  filter: drop-shadow(0 4px 10px rgba(240, 110, 123, 0.35));
 }
 
 @keyframes buddy-blink {
@@ -105,7 +143,7 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  opacity: 0;
+  opacity: 0.48;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
   transition: opacity 120ms ease, background-color 120ms ease;
 }
@@ -131,6 +169,10 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
 
 .companion-preview { padding: 6px; }
 .companion-preview-surface { width: 100%; height: 100%; overflow: hidden; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 12px; }
+.companion-preview .quick-look-header { -webkit-app-region: drag; }
+.companion-preview .quick-look-header button,
+.companion-preview .quick-look-header .quick-look-actions,
+.companion-preview .quick-look-header .pill-wait { -webkit-app-region: no-drag; }
 .companion-root .artifact-gallery { margin-top: 20px; }
 .companion-root .artifact-gallery h2 { font-size: 14px; }
 .companion-root .artifact-grid { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -142,16 +184,38 @@ html:has(.companion-root) .artifact-dialog h2 { margin-top: 0; }
 html:has(.companion-root) .artifact-dialog p { color: var(--text-secondary); }
 html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%; max-height: 55vh; margin: auto; }
 html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: 7px; color: var(--text-primary); background: var(--bg-elevated); }
-.bubble-thumbnail { position: absolute; right: 12px; top: 38px; width: 52px; height: 38px; padding: 0; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--bg-elevated); }
-.bubble-thumbnail img { width: 100%; height: 100%; object-fit: cover; }
+.bubble-body {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bubble-thumbnail {
+  flex-shrink: 0;
+  width: 56px;
+  height: 40px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  cursor: pointer;
+}
+.bubble-thumbnail img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .glance-bubble { position: relative; }
 .bubble-status.is-done { color: var(--status-green); }
+.bubble-status.is-failed { color: var(--status-red, #F06E7B); background: rgba(240, 110, 123, 0.14); }
 
 .companion-bubble {
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
   padding: 6px;
+}
+
+.companion-bubble-below {
+  align-items: flex-start;
 }
 
 .companion-card {
@@ -177,7 +241,52 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
 .glance-bubble {
   height: auto;
   max-height: 100%;
-  overflow-y: auto;
+  overflow: hidden;
+}
+
+.glance-bubble header,
+.glance-bubble footer {
+  flex-shrink: 0;
+}
+
+.bubble-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.bubble-queue-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--text-secondary, #ABA59B);
+}
+
+.bubble-queue-count {
+  font-variant-numeric: tabular-nums;
+  padding: 0 2px;
+}
+
+.command-task-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.command-task-trigger {
+  max-width: 320px;
+}
+
+.command-stale-warning {
+  color: var(--accent-text, #F4B44B);
+}
+
+.command-stale-note {
+  font-size: 11px;
+  color: var(--accent-text, #F4B44B);
 }
 
 .companion-card header,
@@ -479,6 +588,20 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   gap: 8px;
 }
 
+.command-error-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .glance-bubble header {
   justify-content: space-between;
 }
@@ -507,35 +630,39 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
 
 .bubble-summary {
   margin: 0;
+  flex: 1;
+  min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   overflow: hidden;
   color: var(--text-secondary, #ABA59B);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
 
-.glance-bubble:has(.bubble-thumbnail) .bubble-summary { padding-right: 64px; }
-
 .bubble-actions-inline {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .glance-bubble footer {
   justify-content: flex-end;
-  flex-wrap: nowrap;
-  gap: 3px;
+  flex-wrap: wrap;
+  gap: 4px;
   padding-top: 2px;
 }
 
-.glance-bubble footer .companion-btn { padding: 0 5px; gap: 2px; font-size: 11px; }
+.glance-bubble footer .companion-btn { padding: 0 6px; gap: 3px; font-size: 11px; }
 
 .bubble-answers {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .bubble-answers form {

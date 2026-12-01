@@ -1,7 +1,7 @@
 import { residentWorker } from './resident-worker.ts';
 import type { ResidentOutput } from '../core/agent-protocol.ts';
 import { net } from 'electron';
-import { createPiRuntime, piCatalog, refreshPiCatalog, piInstallationId, clearOpenAIAccountCache } from './pi-agent.ts';
+import { createPiRuntime, piCatalog, probePiModel, refreshPiCatalog, piInstallationId, clearOpenAIAccountCache } from './pi-agent.ts';
 import type { ProviderRefreshFailure } from './pi-agent.ts';
 import { piWorkerInputSchema } from './pi-contract.ts';
 import type { PiWorkerOutput, PiPrompt } from './pi-contract.ts';
@@ -59,14 +59,14 @@ async function receive(raw: unknown) {
           signal.addEventListener('abort', abort, { once: true });
           post({ kind: 'prompt', prompt: normalized });
         }),
-      }, { agentName: 'GoalLead', ...(deviceId ? { getDeviceId: () => deviceId } : {}) });
+      }, { agentName: 'WALLA', ...(deviceId ? { getDeviceId: () => deviceId } : {}) });
     }
     if (message.kind === 'logout') {
       await runtime.logout(message.provider);
       if (message.provider === 'openai') await clearOpenAIAccountCache(message.directory);
     }
     const onProviderError = (detail: ProviderRefreshFailure) => logger.warn('catalog.provider_failed', detail);
-    const catalog = message.kind === 'login'
+    const catalog = message.kind === 'login' || message.kind === 'probe'
       ? await refreshPiCatalog(runtime, {
           providers: [message.provider], force: true, signal: controller.signal,
           cacheDirectory: message.directory, onProviderError,
@@ -79,11 +79,28 @@ async function receive(raw: unknown) {
         : await piCatalog(runtime, controller.signal, fetch, {
             allowNetwork: false, cacheDirectory: message.directory, onProviderError,
           });
+    let probeResult: { ok: boolean; message: string } | null = null;
+    if (message.kind === 'probe') {
+      const supplier = catalog.find(item => item.id === message.provider);
+      if (!supplier) probeResult = { ok: false, message: '未找到所选供应商。' };
+      else if (!supplier.configured) probeResult = { ok: false, message: '该供应商尚未完成账号或密钥认证。' };
+      else if (supplier.warning) probeResult = { ok: false, message: supplier.warning };
+      else if (!supplier.models.some(item => item.id === message.model)) {
+        probeResult = { ok: false, message: '模型目录中暂未找到所选模型。' };
+      } else {
+        probeResult = await probePiModel(runtime, {
+          provider: message.provider,
+          model: message.model,
+          signal: controller.signal,
+        });
+      }
+    }
     await runtime.settleCredentialWrites().catch(() => {});
     if (message.kind === 'login' && controller.signal.aborted) {
       post({ kind: 'auth_state', provider: message.provider, configured: runtime.hasConfiguredAuth(message.provider) });
     }
     post({ kind: 'catalog', catalog });
+    if (probeResult) post({ kind: 'probe_result', ...probeResult });
     post({ kind: 'done' });
     logger.info('worker.done', { kind: message.kind, providers: catalog.length });
   } catch (error) {

@@ -12,6 +12,8 @@
 - [ ] **WALLA v2 验证快照（2026-11-30）**：`npm run check`、`npm run build`、UI **73/73**、Node/Electron **199/199** 通过，均无跳过；非法首帧主题参数回退 `dark` 已通过构建产物边界测试。隔离配置的真实 Electron 自评覆盖深浅主题、常驻对话与任务选择弹窗、报告及删除弹窗、隐藏主窗后的交付卡和 Quick Look、七个设置分组、`960×640` 窗口；已用真实登记的测试截图验证 Quick Look 缩略图、大图和缺失截图回退，并移除工作台画廊样式规则验证伴侣自有样式。截图证据保存在临时目录 `walla-v2-live-zj3Vre`。真实供应商调用、真实模型驱动的 `@Task` 与追问闭环、人工视觉验收及独立代码审查尚未完成。
 - [ ] **WALLA v2 工单 06 验证快照（2026-11-30）**：完成自动弹卡判定与焦点保护、嵌套预览草稿保护、链接复制、常驻任务卡与提及边界、Home 任务隔离、状态点和设置页禁用态修复。`npm run check`、`npm run build`、UI **87/87**、`node --test test/*.test.ts` **193/193** 通过，均无跳过。基于生产主进程、存储和工作台的隔离集成测试替换 Electron 系统边界与模型进程，验证后台自动非激活弹卡及前台/输入态不切换；隔离真实 Electron 自评覆盖截图弹层 Esc、双窗草稿保护、交付卡缩略图避让、按钮样式、供应商列表和零浏览器状态点。截图证据保存在临时目录 `walla-v2-live-Z9D9xy`。真实模型供应商调用、真实模型驱动的自动弹卡与追问闭环、人工视觉验收及独立代码审查仍待确认。
 
+- [x] **WALLA 体验打磨（Wave 1–3）与 Code Review 收口（2026-12-01）**：完成 macOS 原生菜单与融合顶栏、`window-state.json` v2（补充字段字典）、双窗草稿与按任务未读隔离、旧版 `GoalLead` 用户目录识别、`GlanceBubble` 多待办翻页与直达工作台、`PiHost` 后台刷新配置放开与方案 A 真实模型探针、`ArtifactGallery`/`TaskSidebar`/`SafeMarkdown`/`useCopyFeedback`、`DESIGN.md` 色值与 4px 栅格对齐。`npm run check`（`tsc --noEmit` + `Pi SDK 1.6.0`）、`npm run build`、UI **109/109**（`7` 文件）、Node **207/207** 全通过（无跳过）；真实 Electron 双窗交互 E2E（`10/10` 步骤，0 控制台/页面错误）通过。**待人工抽查与提交确认**：OpenAI `OAuth` 重新连接后「测试连接」真实模型复验、日常 Chrome 扩展弹窗配对联调、macOS 全屏 Space 与深浅主题目视验收；当前工作区改动待用户确认后提交。
+
 ## 下一步：分阶段实施路线图
 
 2. **Phase 2 — L2 核心新能力（看屏 + 本地沙箱 + 技能/MCP）**：

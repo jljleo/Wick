@@ -31,6 +31,23 @@ React Renderer（不可信呈现边界：src/renderer/）
 | `data/pi/settings.json`、`auth.json`、`models*.json` | `PiHost` / `ModelRuntime` | 独立于任务库之外的用户模型与认证状态，严禁清理 |
 | `data/bridge.json`、`data/window-state.json` | 主进程 | `0o600` 每浏览器独立授权凭证与窗口/热键状态 |
 
+### `data/window-state.json`（v2）字段字典
+
+`DualWindowController`（`src/electron/window-topology.ts`）维护的持久化 JSON，通过 `persistedStateSchema` 校验，首次读取 v1 或写入时统一写为 `version: 2`（权限 `0o600`）：
+
+| 字段 | 类型 | 默认值 | 生命周期与语义 |
+| --- | --- | --- | --- |
+| `version` | `2`（字面量） | `2` | 契约版本号；读取旧版或写入时强制写为 `2` |
+| `x`、`y` | `int`（`[-32768, 32768]`，成对可选） | 主屏幕工作区右下角伴侣锚点（边距 `24px`，`124x124`） | 伴侣悬浮头像屏幕坐标；拖拽结束或重置位置后写入 |
+| `hotkey` | `'Alt+Space' \| 'CommandOrControl+Shift+Space' \| 'CommandOrControl+Shift+K' \| 'Alt+Shift+Space' \| 'disabled'` | `'Alt+Space'` | 全局唤起伴侣热键；用户在「快捷键与伴侣」修改时重注册并持久化 |
+| `visible` | `boolean` | `true` | 伴侣窗当前是否展示；用户切换显隐或呼出伴侣时更新 |
+| `theme` | `'dark' \| 'light'` | `'dark'` | 全局主题（深色石墨 / 温润浅色）；主窗与伴侣共享并实时同步 |
+| `reduceMotion` | `boolean` | `false` | 减弱动态效果；开启后关闭伴侣眼神跟随与位移动画 |
+| `homeTaskId` | `string (uuid) \| null`（可选） | `null` | 绑定 WALLA 常驻对话任务 ID（该任务不计入普通工作列表与待办队列） |
+| `mainBounds` | `{ x, y, width, height }`（可选，`width >= 960`、`height >= 640`） | 未设置（初始居中 `1220x780`） | 主工作台窗口正常态尺寸与位置；`resize`/`move` 防抖 `300ms` 后保存，启动时钳位到可见工作区 |
+| `todoPanelOpen` | `boolean`（可选） | 未设置（渲染层默认 `true`） | 工作台右侧任务与待办栏展开/收起偏好；用户点击开关或按 `Cmd+\` 时持久化 |
+| `suggestionDismissed` | `boolean`（可选） | 未设置（等价 `false`） | 工作台空态示例建议胶囊是否已被用户关闭；关闭后跨重启保持隐藏 |
+
 ## 已知安全边界
 
 - **Browser 工具与调试隔离**：浏览器工具经 TypeBox + `peerActionSchema`（Zod `.strict()`）双重校验，仅放行无凭据 `http:` / `https:` URL；`BrowserBridgeServer`（校验 `Origin: chrome-extension://`、4 位核对码与独立凭证）与 `CdpRelay`（随机端口与路径口令）把原始 CDP 严锁在主进程内；断连或退出绝不关闭用户浏览器或标签。

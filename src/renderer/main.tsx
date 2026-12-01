@@ -1,9 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { setNonce } from 'get-nonce';
-import './styles/tokens.css';
-import './styles/base.css';
-import './styles/primitives.css';
+import './styles/app.css';
 import { applyDocumentTheme } from './lib/bridge.ts';
 import { App } from './App.tsx';
 

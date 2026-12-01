@@ -134,6 +134,14 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   dismissProviderAuth() { return this.run('dismissProviderAuth', [], () => { this.agentState.auth = { state: 'idle' }; this.agentState.authProvider = null; this.sync('agent'); return clone(this.agentState); }); }
   disconnectProvider(provider: string) { return this.run('disconnectProvider', [provider], () => { const item = this.agentState.catalog.find(entry => entry.id === provider); if (item) item.configured = false; this.sync('agent'); return clone(this.agentState); }); }
   openProviderAuth(provider: string) { return this.run('openProviderAuth', [provider], () => {}); }
+  testProviderConnection(input: Parameters<GoalLeadApi['testProviderConnection']>[0]) { return this.run('testProviderConnection', [input], () => {
+    const supplier = this.agentState.catalog.find(item => item.id === input.provider);
+    if (!supplier) return { ok: false, latencyMs: 12, message: '未找到所选供应商。' };
+    if (!supplier.configured) return { ok: false, latencyMs: 12, message: '该供应商尚未完成账号或密钥认证。' };
+    if (!supplier.models.some(m => m.id === input.model)) return { ok: false, latencyMs: 12, message: '模型目录中暂未找到所选模型。' };
+    return { ok: true, latencyMs: 18, message: '连接正常，模型配置与认证可用。' };
+  }); }
+  revealAppDirectory(input: Parameters<GoalLeadApi['revealAppDirectory']>[0]) { return this.run('revealAppDirectory', [input], () => {}); }
   getBrowserTree() { return this.run('getBrowserTree', [], () => clone(this.browserTree)); }
   getBrowserBridgeInfo() { return this.run('getBrowserBridgeInfo', [], () => clone(this.browserBridgeInfo)); }
   respondBrowserPairing(input: Parameters<GoalLeadApi['respondBrowserPairing']>[0]) { return this.run('respondBrowserPairing', [input], () => {
@@ -147,7 +155,29 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   focusBrowserTab(input: Parameters<GoalLeadApi['focusBrowserTab']>[0]) { return this.run('focusBrowserTab', [input], () => { this.sync('browser'); }); }
   openBrowserTab(input: Parameters<GoalLeadApi['openBrowserTab']>[0]) { return this.run('openBrowserTab', [input], () => { this.sync('browser'); return { tabId: 1 }; }); }
   getCompanionState() { return this.run('getCompanionState', [], () => clone(this.companionState)); }
-  setCompanionMode(input: Parameters<GoalLeadApi['setCompanionMode']>[0]) { return this.run('setCompanionMode', [input], () => { this.companionState.mode = input.mode; if (input.mode === 'preview') this.companionState.previewTaskId = input.taskId ?? this.companionState.previewTaskId; else if (input.mode === 'buddy') this.companionState.previewTaskId = null; return this.state(); }); }
+  setCompanionMode(input: Parameters<GoalLeadApi['setCompanionMode']>[0]) { return this.run('setCompanionMode', [input], () => {
+    this.companionState.mode = input.mode;
+    if (input.clearUnreadTaskIds?.length && this.companionState.unreadTaskIds?.length) {
+      const clearSet = new Set(input.clearUnreadTaskIds);
+      const next = this.companionState.unreadTaskIds.filter(id => !clearSet.has(id));
+      if (next.length) this.companionState.unreadTaskIds = next;
+      else delete this.companionState.unreadTaskIds;
+    }
+    if (input.mode === 'preview') {
+      this.companionState.previewTaskId = input.taskId ?? this.companionState.previewTaskId;
+      if (this.companionState.previewTaskId && this.companionState.unreadTaskIds?.length) {
+        const next = this.companionState.unreadTaskIds.filter(id => id !== this.companionState.previewTaskId);
+        if (next.length) this.companionState.unreadTaskIds = next;
+        else delete this.companionState.unreadTaskIds;
+      }
+    } else if (input.mode === 'command') {
+      if ('taskId' in input) this.companionState.commandTaskId = input.taskId ?? null;
+    } else if (input.mode === 'buddy') {
+      this.companionState.previewTaskId = null;
+      delete this.companionState.commandTaskId;
+    }
+    return this.state();
+  }); }
   setCompanionHotkey(input: Parameters<GoalLeadApi['setCompanionHotkey']>[0]) { return this.run('setCompanionHotkey', [input], () => { this.companionState.hotkey = input.hotkey; return this.state(); }); }
   setCompanionVisible(input: Parameters<GoalLeadApi['setCompanionVisible']>[0]) { return this.run('setCompanionVisible', [input], () => { this.companionState.visible = input.visible; return this.state(); }); }
   resetCompanionPosition() { return this.run('resetCompanionPosition', [], () => { this.companionState.bounds = { x: 0, y: 0, width: 124, height: 124 }; return this.state(); }); }
@@ -156,10 +186,30 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     if (input.commit) return this.state();
     return clone(this.companionState);
   }); }
+  resizeCompanion(input: Parameters<GoalLeadApi['resizeCompanion']>[0]) { return this.run('resizeCompanion', [input], () => {
+    if (this.companionState.mode !== 'command' && this.companionState.mode !== 'bubble') return clone(this.companionState);
+    this.companionState.bounds = { ...this.companionState.bounds, width: input.width, height: input.height };
+    return this.state();
+  }); }
   showCompanionMenu() { return this.run('showCompanionMenu', [], () => {}); }
   setCompanionDraftDirty(input: Parameters<GoalLeadApi['setCompanionDraftDirty']>[0]) { return this.run('setCompanionDraftDirty', [input], () => {}); }
   setAppPreferences(input: Parameters<GoalLeadApi['setAppPreferences']>[0]) { return this.run('setAppPreferences', [input], () => { Object.assign(this.companionState, input); const state = this.state(); this.sync('preferences'); return state; }); }
-  openMainWindow(input?: Parameters<GoalLeadApi['openMainWindow']>[0]) { return this.run('openMainWindow', input ? [input] : [], () => { if (input) this.emitCompanionEvent({ kind: 'navigate', ...input, view: input.view ?? 'workbench' }); }); }
+  openMainWindow(input?: Parameters<GoalLeadApi['openMainWindow']>[0]) { return this.run('openMainWindow', input ? [input] : [], () => {
+    if (input?.taskId && this.companionState.unreadTaskIds?.length) {
+      const next = this.companionState.unreadTaskIds.filter(id => id !== input.taskId);
+      if (next.length) this.companionState.unreadTaskIds = next;
+      else delete this.companionState.unreadTaskIds;
+    } else if ((!input || input.view === 'workbench') && this.companionState.unreadTaskIds?.length) {
+      delete this.companionState.unreadTaskIds;
+    }
+    if (input) this.emitCompanionEvent({ kind: 'navigate', ...input, view: input.view ?? 'workbench' });
+  }); }
+  openExternalUrl(input: Parameters<GoalLeadApi['openExternalUrl']>[0]) { return this.run('openExternalUrl', [input], () => {
+    const parsed = new URL(input.url);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+      throw Object.assign(new Error('仅支持打开安全的 HTTP/HTTPS 外部链接。'), { code: 'INVALID_INPUT' });
+    }
+  }); }
   onCompanionEvent(listener: (event: CompanionEvent) => void) {
     const calls = this.calls.get('onCompanionEvent') ?? []; calls.push([listener]); this.calls.set('onCompanionEvent', calls);
     const failure = this.errors.get('onCompanionEvent');

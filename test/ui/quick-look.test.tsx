@@ -90,10 +90,11 @@ test('开关可用空格键操作并暴露选中状态', async () => {
   expect(onChange).toHaveBeenCalledWith(true);
 });
 
-test('已归档任务不可发送追问', async () => {
+test('已归档任务不可发送追问且解释原因', async () => {
   const fake = new FakeGoalLeadBridge(); const task = fake.seedTask({ archivedAt: '2026-01-01T00:00:00.000Z' });
   cleanupBridge = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
   render(<QuickLookView taskId={task.id} onClose={() => {}} />);
   expect(screen.getByLabelText('继续微调')).toBeDisabled();
+  expect(screen.getByTestId('quick-look-blocked-reason')).toHaveTextContent('任务已归档');
 });

@@ -5,18 +5,22 @@ import type {
   RespondBrowserPairingInput, RevokeBrowserPairingInput,
 } from '../browser/browser-bridge-contract.ts';
 import type {
-  AppTheme, CompanionEvent, CompanionHotkey, CompanionMode, CompanionWindowState, MainWindowView,
-  MoveCompanionInput, OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput, SetCompanionHotkeyInput,
-  SetCompanionModeInput, SetCompanionVisibleInput, SettingsSection, WindowRole,
+  AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionMode, CompanionWindowState, MainWindowView,
+  MoveCompanionInput, OpenMainWindowInput, ResizeCompanionInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
+  SetCompanionHotkeyInput, SetCompanionModeInput, SetCompanionVisibleInput, SettingsSection, WindowRole,
 } from './window-topology.ts';
 import type {
   TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
 } from '../storage/workspace-contract.ts';
 
-export type { AppTheme, CompanionEvent, CompanionHotkey, CompanionMode, CompanionWindowState, MainWindowView,
-  MoveCompanionInput, OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput, SetCompanionHotkeyInput,
-  SetCompanionModeInput, SetCompanionVisibleInput, SettingsSection, WindowRole };
+export type { AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionMode, CompanionWindowState, MainWindowView,
+  MoveCompanionInput, OpenMainWindowInput, ResizeCompanionInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
+  SetCompanionHotkeyInput, SetCompanionModeInput, SetCompanionVisibleInput, SettingsSection, WindowRole };
 export type BrowserTarget = FocusBrowserTabInput;
+export type OpenExternalUrlInput = { url: string };
+export type TestProviderConnectionInput = { provider: string; model: string };
+export type ConnectionTestResult = { ok: boolean; latencyMs: number; message: string };
+export type RevealAppDirectoryInput = { kind: 'data' | 'logs' };
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledrejection';
 
@@ -52,6 +56,8 @@ export interface GoalLeadApi {
   dismissProviderAuth(): Promise<AgentState>;
   disconnectProvider(provider: string): Promise<AgentState>;
   openProviderAuth(provider: string): Promise<void>;
+  testProviderConnection(input: TestProviderConnectionInput): Promise<ConnectionTestResult>;
+  revealAppDirectory(input: RevealAppDirectoryInput): Promise<void>;
   getBrowserTree(): Promise<BrowserTreeSnapshot>;
   getBrowserBridgeInfo(): Promise<BrowserBridgeInfo>;
   respondBrowserPairing(input: RespondBrowserPairingInput): Promise<void>;
@@ -65,9 +71,11 @@ export interface GoalLeadApi {
   setCompanionVisible(input: SetCompanionVisibleInput): Promise<CompanionWindowState>;
   resetCompanionPosition(): Promise<CompanionWindowState>;
   moveCompanion(input: MoveCompanionInput): Promise<CompanionWindowState>;
+  resizeCompanion(input: ResizeCompanionInput): Promise<CompanionWindowState>;
   showCompanionMenu(): Promise<void>;
   setCompanionDraftDirty(input: SetCompanionDraftDirtyInput): Promise<void>;
   setAppPreferences(input: SetAppPreferencesInput): Promise<CompanionWindowState>;
   openMainWindow(input?: OpenMainWindowInput): Promise<void>;
+  openExternalUrl(input: OpenExternalUrlInput): Promise<void>;
   onCompanionEvent(listener: (event: CompanionEvent) => void): () => void;
 }

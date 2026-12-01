@@ -1,7 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Check, Copy, Globe } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
+import { Badge } from '../components/ui/badge.tsx';
+import { Button } from '../components/ui/button.tsx';
+import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card.tsx';
+import { Input } from '../components/ui/input.tsx';
 import { useAppStore } from '../store/app-store.ts';
+
+function normalizeBrowserUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return trimmed;
+  if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}([/:?#]|$)/.test(trimmed) || /^localhost(:\d+)?([/:?#]|$)/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
 
 export function BrowserSection() {
   const tree = useAppStore(state => state.browserTree);
@@ -10,31 +25,257 @@ export function BrowserSection() {
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  const pendingCount = tree?.pendingPairings.length ?? 0;
+  useEffect(() => {
+    if (!pendingCount) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [pendingCount]);
+
   const run = async (action: () => Promise<unknown>) => {
-    if (busy) return;
-    setBusy(true); setError('');
-    try { await action(); await refresh(); } catch (caught) { setError(formatUiError(caught).message); }
-    finally { setBusy(false); }
+    if (busy) return false;
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+      await refresh();
+      return true;
+    } catch (caught) {
+      setError(formatUiError(caught).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
   };
-  return <section className="settings-section"><h1>日常浏览器</h1>
-    {error && <p role="alert" className="settings-error">{error}</p>}
-    <div className="settings-card"><h2>连接状态</h2><p className={info?.running ? 'browser-live' : undefined}>{info?.running ? `● 已运行 · 端口 ${info.port}` : '未连接'}</p>
-      {info?.error && <p role="alert" className="settings-warning">{info.error}</p>}
-      <button type="button" disabled={busy} onClick={() => void run(() => getDesktopApi().revealBrowserExtension())}>打开扩展目录</button><span className="settings-hint">在浏览器中加载扩展后核对配对码。</span>
-    </div>
-    <div className="settings-card"><h2>配对请求</h2>{tree?.pendingPairings.length ? tree.pendingPairings.map(pairing => <div className="settings-row" key={pairing.requestId}>
-      <span>{pairing.browserName} · 核对码 <strong>{pairing.verificationCode}</strong></span><div className="settings-actions">
-        <button type="button" disabled={busy} onClick={() => void run(() => getDesktopApi().respondBrowserPairing({ requestId: pairing.requestId, approved: true }))}>允许配对</button>
-        <button type="button" disabled={busy} onClick={() => void run(() => getDesktopApi().respondBrowserPairing({ requestId: pairing.requestId, approved: false }))}>拒绝</button>
-      </div></div>) : <p>暂无配对请求</p>}</div>
-    <div className="settings-card"><h2>已配对浏览器</h2>{info?.pairedBrowsers.length ? info.pairedBrowsers.map(browser => <div className="settings-row" key={browser.browserId}><span>{browser.browserName} · {browser.connected ? '已连接' : '离线'}</span><button type="button" disabled={busy} onClick={() => void run(() => getDesktopApi().revokeBrowserPairing({ browserId: browser.browserId }))}>撤销配对</button></div>) : <p>暂无已配对浏览器</p>}</div>
-    <div className="settings-card"><h2>打开的网页</h2>{tree?.browsers.length ? tree.browsers.map(browser => <div key={browser.browserId}><h3>{browser.browserName}</h3>
-      {browser.tabs.map(tab => <div className="settings-row" key={tab.tabId}><span>{tab.title || tab.url}</span><button type="button" disabled={busy} onClick={() => void run(() => getDesktopApi().focusBrowserTab({ browserId: browser.browserId, tabId: tab.tabId }))}>切换至此标签</button></div>)}
-      <form className="settings-actions" onSubmit={event => { event.preventDefault(); const url = urls[browser.browserId]?.trim(); if (url) void run(() => getDesktopApi().openBrowserTab({ browserId: browser.browserId, url })); }}>
-        <input aria-label={`新网页链接 ${browser.browserName}`} value={urls[browser.browserId] ?? ''} onChange={event => setUrls(current => ({ ...current, [browser.browserId]: event.target.value }))} placeholder="输入网页链接" />
-        <button type="submit" disabled={busy || !urls[browser.browserId]?.trim()}>打开网页</button>
-      </form>
-    </div>) : <p>暂无已连接的网页</p>}</div>
-    <p className="settings-note">暂停、停止、归档、删除任务或退出 WALLA 时，不会关闭你的浏览器或已有标签页。</p>
-  </section>;
+
+  const connectedCount = tree?.browsers.length ?? 0;
+  const statusText = !info?.running
+    ? '桥接服务未运行'
+    : connectedCount > 0
+      ? `● 已连接 ${connectedCount} 个浏览器 · 端口 ${info.port}`
+      : `桥接服务就绪（端口 ${info.port}）· 等待浏览器连接`;
+
+  return (
+    <section className="settings-section space-y-5">
+      <h1 className="m-0 text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">日常浏览器</h1>
+      {error && (
+        <p role="alert" className="settings-error m-0 rounded-xl bg-[rgba(240,110,123,0.1)] px-4 py-2.5 text-[12.5px] text-[var(--status-red)]">
+          {error}
+        </p>
+      )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>连接状态与扩展安装</CardTitle>
+          <Badge
+            variant={!info?.running ? 'idle' : connectedCount > 0 ? 'done' : 'accent'}
+            className={info?.running && connectedCount > 0 ? 'browser-live' : undefined}
+          >
+            {statusText}
+          </Badge>
+        </CardHeader>
+        <CardContent className="space-y-3.5">
+          {info?.error && (
+            <p role="alert" className="settings-warning m-0 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-[12.5px] text-[var(--status-amber)]">
+              {info.error}
+            </p>
+          )}
+          <ol className="m-0 space-y-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 py-2.5 pr-3 pl-7 text-[12.5px] text-[var(--text-secondary)]">
+            <li>在 Chrome 或 Edge 地址栏打开 <code className="rounded bg-[var(--bg-card)] px-1 py-0.5 text-[11.5px]">chrome://extensions</code></li>
+            <li>开启右上角「开发者模式」开关</li>
+            <li>点击「加载已解压的扩展程序」，并选择下方扩展目录完成配对</li>
+          </ol>
+          {info?.extensionPath && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-3 py-2 text-[12px]">
+              <code className="min-w-0 flex-1 truncate font-mono text-[var(--text-secondary)]" title={info.extensionPath}>
+                {info.extensionPath}
+              </code>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  void navigator.clipboard
+                    ?.writeText(info.extensionPath)
+                    .then(() => {
+                      setCopiedPath(true);
+                      setTimeout(() => setCopiedPath(false), 2000);
+                    })
+                    .catch(() => setError('复制扩展路径失败，请手动打开目录。'));
+                }}
+              >
+                {copiedPath ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+                <span>{copiedPath ? '已复制路径' : '复制路径'}</span>
+              </Button>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run(() => getDesktopApi().revealBrowserExtension())}
+            >
+              打开扩展目录
+            </Button>
+            <span className="settings-hint text-[12px] text-[var(--text-muted)]">
+              若扩展弹窗提示配对过期或冷却，等待几秒后重新发起配对即可。
+            </span>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>配对请求</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {tree?.pendingPairings.length ? (
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {tree.pendingPairings.map(pairing => {
+                const remainingSeconds = Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000));
+                return (
+                <div className="settings-row flex items-center justify-between gap-3 py-2.5" key={pairing.requestId}>
+                  <span className="text-[13px] text-[var(--text-primary)]">
+                    {pairing.browserName} · 核对码{' '}
+                    <strong className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[var(--accent-text)]">
+                      {pairing.verificationCode}
+                    </strong>
+                    <span className="ml-2 text-[11.5px] text-[var(--text-muted)] tabular-nums">
+                      {remainingSeconds > 0 ? `剩余 ${remainingSeconds}s` : '已过期'}
+                    </span>
+                  </span>
+                  <div className="settings-actions flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => void run(() => getDesktopApi().respondBrowserPairing({ requestId: pairing.requestId, approved: true }))}
+                    >
+                      允许配对
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => void run(() => getDesktopApi().respondBrowserPairing({ requestId: pairing.requestId, approved: false }))}
+                    >
+                      拒绝
+                    </Button>
+                  </div>
+                </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="m-0 text-[13px] text-[var(--text-secondary)]">暂无配对请求</p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>已配对浏览器</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {info?.pairedBrowsers.length ? (
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {info.pairedBrowsers.map(browser => (
+                <div className="settings-row flex items-center justify-between gap-3 py-2.5" key={browser.browserId}>
+                  <div className="flex items-center gap-2 text-[13px] text-[var(--text-primary)]">
+                    <Globe size={14} className="text-[var(--text-muted)]" aria-hidden="true" />
+                    <span>
+                      {browser.browserName} · {browser.connected ? '已连接' : '离线'}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    disabled={busy}
+                    className="text-[var(--status-red)]"
+                    onClick={() => void run(() => getDesktopApi().revokeBrowserPairing({ browserId: browser.browserId }))}
+                  >
+                    撤销配对
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="m-0 text-[13px] text-[var(--text-secondary)]">暂无已配对浏览器</p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>打开的网页</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {tree?.browsers.length ? (
+            <div className="space-y-4">
+              {tree.browsers.map(browser => (
+                <div key={browser.browserId} className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3.5">
+                  <h3 className="m-0 text-[13.5px] font-semibold text-[var(--text-primary)]">{browser.browserName}</h3>
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {browser.tabs.map(tab => (
+                      <div className="settings-row flex items-center justify-between gap-3 py-2" key={tab.tabId}>
+                        <span className="min-w-0 truncate text-[12.5px] text-[var(--text-secondary)]">
+                          {tab.title || tab.url}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="xs"
+                          disabled={busy}
+                          onClick={() => void run(() => getDesktopApi().focusBrowserTab({ browserId: browser.browserId, tabId: tab.tabId }))}
+                        >
+                          切换至此标签
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                  <form
+                    className="settings-actions flex items-center gap-2 pt-1"
+                    onSubmit={event => {
+                      event.preventDefault();
+                      const url = normalizeBrowserUrl(urls[browser.browserId] ?? '');
+                      if (!url) return;
+                      void run(() => getDesktopApi().openBrowserTab({ browserId: browser.browserId, url })).then(ok => {
+                        if (ok) setUrls(current => ({ ...current, [browser.browserId]: '' }));
+                      });
+                    }}
+                  >
+                    <Input
+                      aria-label={`新网页链接 ${browser.browserName}`}
+                      value={urls[browser.browserId] ?? ''}
+                      onChange={event => setUrls(current => ({ ...current, [browser.browserId]: event.target.value }))}
+                      placeholder="输入网址，如 example.com 或 https://..."
+                      className="flex-1"
+                    />
+                    <Button type="submit" variant="primary" size="md" disabled={busy || !urls[browser.browserId]?.trim()}>
+                      打开网页
+                    </Button>
+                  </form>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="m-0 text-[13px] text-[var(--text-secondary)]">暂无已连接的网页</p>
+          )}
+        </CardContent>
+      </Card>
+
+      <p className="settings-note m-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 px-4 py-3 text-[12.5px] text-[var(--text-secondary)]">
+        暂停、停止、归档、删除任务或退出 WALLA 时，不会关闭你的浏览器或已有标签页。
+      </p>
+    </section>
+  );
 }

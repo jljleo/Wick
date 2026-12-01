@@ -40,19 +40,19 @@ function render(state) {
         ? '重新申请连接'
         : status === 'connected'
           ? '重新连接'
-          : '连接 CodeLead';
+          : '连接 WALLA';
 
   statusNote.dataset.tone = BLOCKED_STATUSES.has(status) ? 'error' : status === 'connected' ? 'ok' : '';
   if (state?.lastError) {
     statusNote.textContent = state.lastError;
   } else if (status === 'connected') {
-    statusNote.textContent = '已实时同步标签页至 CodeLead。';
+    statusNote.textContent = '已实时同步标签页至 WALLA。';
   } else if (pending) {
     statusNote.textContent = '核对双端 4 位核对码一致后，在桌面端允许连接。';
   } else if (status === 'connecting') {
-    statusNote.textContent = '正在连接本机 CodeLead…';
+    statusNote.textContent = '正在连接本机 WALLA…';
   } else {
-    statusNote.textContent = '点击「连接 CodeLead」，然后在桌面端允许连接。';
+    statusNote.textContent = '点击「连接 WALLA」，然后在桌面端允许连接。';
   }
 }
 

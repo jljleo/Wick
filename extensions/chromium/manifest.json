@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "CodeLead Bridge",
+  "name": "WALLA Bridge",
   "version": "0.1.0",
-  "description": "Connects Chromium tabs to local CodeLead over 127.0.0.1 without closing your browser or tabs.",
+  "description": "Connects Chromium tabs to local WALLA over 127.0.0.1 without closing your browser or tabs.",
   "permissions": ["tabs", "debugger", "storage", "alarms"],
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
   "action": {
-    "default_title": "CodeLead Bridge",
+    "default_title": "WALLA Bridge",
     "default_popup": "popup.html"
   }
 }

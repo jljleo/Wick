@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../src/electron/ipc-channels.ts';
 import { resolveWindowRole } from '../../src/renderer/lib/window-role.ts';
@@ -203,5 +203,59 @@ describe('WALLA shared renderer store', () => {
     const sent = await fake.sendTaskMessage({ taskId: task.id, text: '一次', requestId });
     expect(await fake.sendTaskMessage({ taskId: task.id, text: '一次', requestId })).toEqual(sent);
     expect((await fake.getTask({ taskId: task.id })).messages).toHaveLength(1);
+  });
+
+  test('workspace sync 跳过未变化任务避免 N+1 重复拉取', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const idleTask = fake.seedTask({ title: '静止任务' });
+    uninstall = fake.installAsWindowGlobal();
+    let cleanup: (() => void) | undefined;
+    await act(async () => { cleanup = await useAppStore.getState().bootstrap(); });
+    await act(async () => { await useAppStore.getState().refreshTask(idleTask.id); });
+    const callsBefore = fake.recordCalls('getTask').length;
+    await act(async () => { fake.emitCompanionEvent({ kind: 'sync', scope: 'workspace' }); });
+    await waitFor(() => expect(fake.recordCalls('getWorkspace').length).toBeGreaterThanOrEqual(2));
+    expect(fake.recordCalls('getTask').length).toBe(callsBefore);
+    cleanup?.();
+  });
+
+  test('records bootstrapFailed on initial load error and reloadAll recovers all snapshots', async () => {
+    const fake = new FakeGoalLeadBridge();
+    fake.setNextCallError('getAgentState', { code: 'GOALLEAD_500', message: '模型服务初始化失败' });
+    uninstall = fake.installAsWindowGlobal();
+
+    await act(async () => {
+      unsubscribe = await useAppStore.getState().bootstrap();
+    });
+    expect(useAppStore.getState().hydrated).toBe(true);
+    expect((useAppStore.getState() as { bootstrapFailed?: boolean }).bootstrapFailed).toBe(true);
+    expect(useAppStore.getState().lastError).toContain('模型服务初始化失败');
+    expect(useAppStore.getState().agentState).toBeNull();
+
+    await act(async () => {
+      await (useAppStore.getState() as { reloadAll?: () => Promise<void> }).reloadAll?.();
+    });
+    expect((useAppStore.getState() as { bootstrapFailed?: boolean }).bootstrapFailed).toBe(false);
+    expect(useAppStore.getState().lastError).toBeNull();
+    expect(useAppStore.getState().agentState).toEqual(fake.agentState);
+    expect(useAppStore.getState().workspace).toEqual(fake.workspace);
+  });
+
+  test('preserves currently inspected archived task across workspace sync while pruning stale archived details', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const inspected = fake.seedTask({ title: '已查看归档', archivedAt: '2026-01-01T00:00:00.000Z' });
+    const otherArchived = fake.seedTask({ title: '未查看归档', archivedAt: '2026-01-01T00:00:00.000Z' });
+    uninstall = fake.installAsWindowGlobal();
+    unsubscribe = await useAppStore.getState().bootstrap();
+
+    await useAppStore.getState().refreshTask(otherArchived.id);
+    await useAppStore.getState().refreshTask(inspected.id);
+    fake.emitCompanionEvent({ kind: 'sync', scope: 'workspace' });
+
+    await waitFor(() => {
+      const keys = Object.keys(useAppStore.getState().taskDetails);
+      expect(keys).toContain(inspected.id);
+      expect(keys).not.toContain(otherArchived.id);
+    });
   });
 });

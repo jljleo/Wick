@@ -30,6 +30,8 @@ export const IPC_CHANNELS = {
   dismissProviderAuth: 'providers:dismiss',
   disconnectProvider: 'providers:disconnect',
   openProviderAuth: 'providers:open',
+  testProviderConnection: 'providers:test',
+  revealAppDirectory: 'app:reveal-directory',
   getBrowserTree: 'browser:tree',
   getBrowserBridgeInfo: 'browser:bridge-info',
   respondBrowserPairing: 'browser:respond-pairing',
@@ -43,10 +45,12 @@ export const IPC_CHANNELS = {
   setCompanionVisible: 'window:companion-visible',
   resetCompanionPosition: 'window:companion-reset-position',
   moveCompanion: 'window:companion-move',
+  resizeCompanion: 'window:companion-resize',
   showCompanionMenu: 'window:companion-menu',
   setCompanionDraftDirty: 'window:companion-draft-dirty',
   setAppPreferences: 'window:app-preferences',
   openMainWindow: 'window:main-open',
+  openExternalUrl: 'window:open-external',
 } as const satisfies Record<GoalLeadInvokeMethod, string>;
 
 export const IPC_EVENTS = {

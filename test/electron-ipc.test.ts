@@ -346,7 +346,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await import(pathToFileURL(bundle).href);
     await until(() => harness.ready || harness.errors.length > 0);
     assert.deepEqual(harness.errors, []);
-    assert.deepEqual(harness.names, ['GoalLead']);
+    assert.deepEqual(harness.names, ['WALLA']);
     assert.equal(harness.paths.userData, undefined);
     const window = harness.windows[0];
     assert.ok(window);
@@ -1217,6 +1217,22 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
       .split('\n')
       .map(line => JSON.parse(line) as { event?: string });
     assert.ok(logs.some(entry => entry.event === 'browser_bridge.start.failed'));
+
+    for (const unsafeUrl of [
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'data:text/html,<script>alert(1)</script>',
+      'https://user:secret@example.org/path',
+    ]) {
+      const blocked = await handlers.get('window:open-external')!(trusted, { url: unsafeUrl });
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.error?.code, 'INVALID_INPUT');
+    }
+    const invalidReveal = await handlers.get('app:reveal-directory')!(trusted, { kind: 'invalid' });
+    assert.equal(invalidReveal.ok, false);
+    assert.equal(invalidReveal.error?.code, 'INVALID_INPUT');
+    const validReveal = await handlers.get('app:reveal-directory')!(trusted, { kind: 'logs' });
+    assert.equal(validReveal.ok, true);
   } finally {
     harness.app.emit('before-quit', { preventDefault() {} });
     await until(() => harness.quit);

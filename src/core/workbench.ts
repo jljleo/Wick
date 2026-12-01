@@ -191,13 +191,13 @@ export class Workbench {
     if (!record) return null;
     const model = input.model ?? this.#settings().agent;
     if (record.title !== input.title || record.modelKey !== this.#createOperationModelKey(model)) {
-      throw new UserError('创建操作标识已用于另一项任务。', 409);
+      throw new UserError('操作状态已变化，请刷新后重试。', 409);
     }
     try {
       return taskSummary(this.#store, record.taskId);
     } catch (error) {
       if (error instanceof UserError && error.status === 404) {
-        throw new UserError('创建操作标识对应的任务已不存在。', 409);
+        throw new UserError('操作状态已变化，请刷新后重试。', 409);
       }
       throw error;
     }
@@ -278,7 +278,7 @@ export class Workbench {
   #existingRequest(sessionId: string, requestId: string | undefined, text: string) {
     if (!requestId) return null;
     const existing = this.#store.agents.turnByRequestId(sessionId, requestId);
-    if (existing && existing.text !== text) throw new UserError('请求标识已用于另一条消息。', 409);
+    if (existing && existing.text !== text) throw new UserError('操作状态已变化，请刷新后重试。', 409);
     return existing;
   }
 
@@ -473,7 +473,7 @@ export class Workbench {
       if (existing.closing) throw new UserError('Agent 正在退出，请稍后重启。', 409);
       return existing;
     }
-    if (this.#residents.size >= 4) throw new UserError('最多同时运行 4 个 Agent，请先退出空闲 Agent。', 409);
+    if (this.#residents.size >= 4) throw new UserError('最多同时保持 4 个后台运行中的任务，请先释放一个已完成任务的后台会话。', 409);
     const settings = this.#settings();
     const cwd = this.#workingDirectory(sessionId);
     const generation = record.generation + 1;
@@ -575,11 +575,15 @@ export class Workbench {
     const runText = input.target ? formatBrowserTargetPrompt(turn.text, input.target) : turn.text;
     const controller = new AbortController();
     const timeout = new AbortController();
+    let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const pause = () => { if (timer) { clearTimeout(timer); timer = null; } };
     const resume = () => {
       pause();
-      timer = setTimeout(() => timeout.abort(), this.#settings().timeoutMinutes * 60_000 + 5_000);
+      timer = setTimeout(() => {
+        timedOut = true;
+        timeout.abort();
+      }, this.#settings().timeoutMinutes * 60_000 + 5_000);
       timer.unref();
     };
     const signal = AbortSignal.any([controller.signal, timeout.signal]);
@@ -683,14 +687,17 @@ export class Workbench {
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'succeeded', value.text, null);
       return value;
     }).catch(error => {
-      this.#rejectWaiting(input.sessionId, new UserError(signal.aborted ? '本次请求已停止。' : '本次请求未完成。'));
-      this.#cancelPending(input.sessionId, turn.id, signal.aborted ? '本次请求已停止。' : '本次请求未完成。');
+      const abortReason = timedOut
+        ? `执行超时（已超过 ${this.#settings().timeoutMinutes} 分钟上限），可尝试拆小任务后重试。`
+        : '任务已停止。';
+      this.#rejectWaiting(input.sessionId, new UserError(signal.aborted ? abortReason : '本次请求未完成。'));
+      this.#cancelPending(input.sessionId, turn.id, signal.aborted ? abortReason : '本次请求未完成。');
       this.#store.agents.finishTurn(
         input.sessionId,
         turn.id,
-        signal.aborted ? 'cancelled' : 'failed',
+        signal.aborted ? (timedOut ? 'failed' : 'cancelled') : 'failed',
         null,
-        signal.aborted ? '本次请求已停止或超时。' : failure(error),
+        signal.aborted ? abortReason : failure(error),
         signal.aborted ? null : failureDetail(error),
       );
       throw error;
@@ -1043,7 +1050,7 @@ export class Workbench {
     const record = this.#store.agents.get(sessionId);
     const entry = this.#residents.get(sessionId);
     if (!entry) {
-      if (record.pid !== null) throw new UserError('Agent 进程退出状态尚未确认，请重新恢复。', 409);
+      if (record.pid !== null) throw new UserError('上一次任务仍在收尾退出中，请稍候几秒再试。', 409);
       return;
     }
     entry.closing = true;

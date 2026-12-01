@@ -1,4 +1,6 @@
 import type { SettingsSection } from '../../electron/contract.ts';
+import { Badge } from '../components/ui/badge.tsx';
+import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card.tsx';
 import { useAppStore } from '../store/app-store.ts';
 
 const copy = {
@@ -7,9 +9,46 @@ const copy = {
   'commands-skills-mcp': { title: '命令、技能与 MCP', text: '未来可在受控审批下使用命令和外部连接。' },
 } as const;
 
-export function UpcomingCapabilitySection({ section }: { section: Extract<SettingsSection, 'screen' | 'local-files' | 'commands-skills-mcp'> }) {
+export function UpcomingCapabilitySection({
+  section,
+}: {
+  section: Extract<SettingsSection, 'screen' | 'local-files' | 'commands-skills-mcp'>;
+}) {
   const workspace = useAppStore(state => state.workspace);
-  return <section className="settings-section"><h1>{copy[section].title}</h1><div className="settings-card"><strong className="preview-badge">Phase 2 即将上线</strong><p>{copy[section].text}</p></div>
-    {section === 'commands-skills-mcp' && <div className="settings-card"><h2>内置 Skill</h2>{workspace?.skills.map(skill => <div className="skill-row" key={skill.id}><strong>{skill.name}</strong><span>{skill.description}</span></div>)}</div>}
-  </section>;
+
+  return (
+    <section className="settings-section space-y-5">
+      <h1 className="m-0 text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">{copy[section].title}</h1>
+      <Card>
+        <CardContent className="space-y-3 pt-5">
+          <Badge variant="accent" className="preview-badge">
+            即将推出
+          </Badge>
+          <p className="m-0 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">{copy[section].text}</p>
+        </CardContent>
+      </Card>
+
+      {section === 'commands-skills-mcp' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>内置 Skill</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {workspace?.skills.length ? (
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {workspace.skills.map(skill => (
+                  <div className="skill-row flex flex-col gap-1 py-2.5" key={skill.id}>
+                    <strong className="text-[13.5px] font-medium text-[var(--text-primary)]">{skill.name}</strong>
+                    <span className="text-[12.5px] text-[var(--text-secondary)]">{skill.description}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="m-0 text-[13px] text-[var(--text-secondary)]">暂无内置 Skill</p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+    </section>
+  );
 }

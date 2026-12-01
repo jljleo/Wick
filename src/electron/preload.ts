@@ -47,6 +47,8 @@ const api: GoalLeadApi & { cspNonce: string; initialTheme: AppTheme } = {
   dismissProviderAuth: () => call(IPC_CHANNELS.dismissProviderAuth),
   disconnectProvider: provider => call(IPC_CHANNELS.disconnectProvider, { provider }),
   openProviderAuth: provider => call(IPC_CHANNELS.openProviderAuth, { provider }),
+  testProviderConnection: input => call(IPC_CHANNELS.testProviderConnection, input),
+  revealAppDirectory: input => call(IPC_CHANNELS.revealAppDirectory, input),
   getBrowserTree: () => call(IPC_CHANNELS.getBrowserTree),
   getBrowserBridgeInfo: () => call(IPC_CHANNELS.getBrowserBridgeInfo),
   respondBrowserPairing: input => call(IPC_CHANNELS.respondBrowserPairing, input),
@@ -60,10 +62,12 @@ const api: GoalLeadApi & { cspNonce: string; initialTheme: AppTheme } = {
   setCompanionVisible: input => call(IPC_CHANNELS.setCompanionVisible, input),
   resetCompanionPosition: () => call(IPC_CHANNELS.resetCompanionPosition),
   moveCompanion: input => call(IPC_CHANNELS.moveCompanion, input),
+  resizeCompanion: input => call(IPC_CHANNELS.resizeCompanion, input),
   showCompanionMenu: () => call(IPC_CHANNELS.showCompanionMenu),
   setCompanionDraftDirty: input => call(IPC_CHANNELS.setCompanionDraftDirty, input),
   setAppPreferences: input => call(IPC_CHANNELS.setAppPreferences, input),
   openMainWindow: input => call(IPC_CHANNELS.openMainWindow, input),
+  openExternalUrl: input => call(IPC_CHANNELS.openExternalUrl, input),
   onCompanionEvent: listener => {
     const wrapped = (_event: IpcRendererEvent, payload: CompanionEvent) => {
       listener(payload);

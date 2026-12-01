@@ -21,15 +21,19 @@ interface DragSession {
   lastY: number;
 }
 
-const DRAG_THRESHOLD_PX = 4;
+const DRAG_THRESHOLD_PX = 7;
 
 export function CompanionRoot(): JSX.Element {
   const state = useAppStore(state => state.companionState);
   const workspace = useAppStore(state => state.workspace);
   const details = useAppStore(state => state.taskDetails);
   const refreshTask = useAppStore(state => state.refreshTask);
+  const lastError = useAppStore(state => state.lastError);
+  const bootstrapFailed = useAppStore(state => state.bootstrapFailed);
+  const reloadAll = useAppStore(state => state.reloadAll);
   const [draft, setDraft] = useState('');
   const [previewDraftDirty, setPreviewDraftDirty] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const mode = state?.mode ?? 'buddy';
   const previousMode = useRef(mode);
   const [target, setTarget] = useState<BrowserTarget | undefined>();
@@ -54,7 +58,7 @@ export function CompanionRoot(): JSX.Element {
   useEffect(() => {
     if (mode !== 'preview') return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !previewDraftDirty) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !previewDraftDirty && !document.querySelector('[role="dialog"]')) {
         void getDesktopApi().setCompanionMode({ mode: 'buddy', focus: false });
       }
     };
@@ -69,9 +73,19 @@ export function CompanionRoot(): JSX.Element {
 
   const tasks = selectWorkTasks(workspace?.tasks ?? [], state?.homeTaskId ?? null).filter(task => task.archivedAt === null);
   const pending = selectPendingInterventions(tasks);
-  const mood: BuddyMood = pending.length ? 'waiting' : tasks.some(task => task.status === 'failed') ? 'failed'
-    : tasks.some(task => task.status === 'running') ? 'running' : tasks.some(task => task.status === 'paused') ? 'paused' : 'idle';
-  const recentReply = tasks.some(task => details[task.id]?.messages.some(message => message.role === 'assistant'));
+  const runningTask = tasks.find(task => task.status === 'running');
+  const firstPending = pending[0];
+  const waitingTask = firstPending ? tasks.find(task => task.id === firstPending.taskId) : undefined;
+  const mood: BuddyMood = pending.length ? 'waiting'
+    : runningTask ? 'running'
+      : tasks.some(task => task.status === 'paused') ? 'paused'
+        : tasks.some(task => task.status === 'failed') ? 'failed'
+          : 'idle';
+  const unreadActiveCount = (state?.unreadTaskIds ?? []).filter(id => tasks.some(task => task.id === id)).length;
+  const hoverLabel = waitingTask ? `待处理: ${waitingTask.title}`
+    : runningTask ? `进行中: ${runningTask.title}`
+      : unreadActiveCount > 0 ? `${unreadActiveCount} 条新进展`
+        : '点击下达任务';
   const fallbackTask = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   const activePreviewTaskId = state?.previewTaskId ?? fallbackTask?.id ?? null;
 
@@ -99,6 +113,7 @@ export function CompanionRoot(): JSX.Element {
     const dx = event.screenX - drag.startX;
     const dy = event.screenY - drag.startY;
     if (!drag.dragged && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+    if (!drag.dragged) setIsDragging(true);
     drag.dragged = true;
     drag.lastX = Math.round(drag.originX + dx);
     drag.lastY = Math.round(drag.originY + dy);
@@ -126,6 +141,7 @@ export function CompanionRoot(): JSX.Element {
       suppressClickRef.current = true;
       void getDesktopApi().moveCompanion({ x: finalX, y: finalY, commit: true }).catch(() => {});
     }
+    setIsDragging(false);
     dragRef.current = null;
   };
 
@@ -134,12 +150,25 @@ export function CompanionRoot(): JSX.Element {
   };
 
   return (
-    <main data-testid="companion-root" className={`companion-root companion-${mode}`} style={{ background: 'transparent' }}>
-      {mode === 'buddy' && (
+    <main data-testid="companion-root" className={`companion-root companion-${mode}${mode === 'bubble' && state?.bubbleBelow ? ' companion-bubble-below' : ''}`} style={{ background: 'transparent' }}>
+      {bootstrapFailed && lastError ? (
+        <div role="alert" className="companion-card flex w-full items-center justify-between gap-2 px-3 py-2 text-[11.5px] text-[var(--status-red)]">
+          <span className="min-w-0 truncate">{lastError}</span>
+          <button
+            type="button"
+            className="companion-btn companion-btn-secondary companion-btn-sm shrink-0"
+            onClick={() => void reloadAll()}
+          >
+            重试
+          </button>
+        </div>
+      ) : (
+        <>
+          {mode === 'buddy' && (
         <>
           <button
             type="button"
-            className="buddy-button"
+            className={`buddy-button${isDragging ? ' is-dragging' : ''}`}
             aria-label="WALLA 桌面伴侣"
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
@@ -151,10 +180,11 @@ export function CompanionRoot(): JSX.Element {
                 suppressClickRef.current = false;
                 return;
               }
-              void getDesktopApi().setCompanionMode(pending.length || recentReply ? { mode: 'bubble', focus: false } : { mode: 'command', focus: true });
+              void getDesktopApi().setCompanionMode(pending.length > 0 || unreadActiveCount > 0 ? { mode: 'bubble', focus: true } : { mode: 'command', focus: true });
             }}
           >
             <WallaBuddySvg mood={mood} reduceMotion={state?.reduceMotion ?? false} />
+            <span className="buddy-hover-pill" aria-hidden="true">{hoverLabel}</span>
             {pending.length > 0 && <span className="buddy-badge" data-testid="companion-pending-badge">{pending.length}</span>}
           </button>
           <button
@@ -170,6 +200,8 @@ export function CompanionRoot(): JSX.Element {
       {mode === 'command' && <CommandBar draft={draft} setDraft={setDraft} target={target} setTarget={setTarget} request={request} />}
       {mode === 'bubble' && <GlanceBubble />}
       {mode === 'preview' && (activePreviewTaskId && tasks.some(task => task.id === activePreviewTaskId) ? <div className="companion-preview-surface"><QuickLookView taskId={activePreviewTaskId} onClose={() => void getDesktopApi().setCompanionMode({ mode: 'buddy', focus: false })} onOpenInWorkbench={taskId => { void getDesktopApi().openMainWindow({ view: 'workbench', taskId }); void getDesktopApi().setCompanionMode({ mode: 'buddy', focus: false }); }} onDraftDirtyChange={dirty => { setPreviewDraftDirty(dirty); void getDesktopApi().setCompanionDraftDirty({ dirty }); }} /></div> : <div className="companion-preview-surface"><p>任务不可用。</p><button type="button" onClick={() => void getDesktopApi().setCompanionMode({ mode: 'buddy', focus: false })}>回到小方盒</button></div>)}
+        </>
+      )}
     </main>
   );
 }

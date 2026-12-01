@@ -50,6 +50,7 @@ async function fixture() {
     onEnsureCompanionPanel: () => calls.push('ensure-panel'),
     onEnsureMainWindow: () => calls.push('ensure-main'),
     onVisibilityChanged: visible => calls.push(`visible:${visible}`),
+    onHotkeyChanged: () => calls.push('hotkey-changed'),
   });
   return { controller, directory, calls, panel, main, companionEvents, mainEvents,
     setArea(value: Rect) { area = value; }, setCursor(value: Rect) { cursor = value; },
@@ -285,5 +286,98 @@ test('moveCompanion clamps, skips disk/events until commit, and ignores non-budd
     const cmdBounds = f.controller.getState().bounds;
     const ignored = await f.controller.moveCompanion({ x: 100, y: 100, commit: true });
     assert.deepEqual(ignored.bounds, cmdBounds);
+  } finally { await f.cleanup(); }
+});
+
+test('mainBounds, todoPanelOpen persistence and cold-start pendingNavigation', async () => {
+  const f = await fixture();
+  try {
+    await f.controller.setMainBounds({ x: 1800, y: 120, width: 1000, height: 700 });
+    await f.controller.setPreferences({ todoPanelOpen: false });
+    await f.controller.load();
+    assert.deepEqual(f.controller.getInitialMainBounds(), { x: 440, y: 120, width: 1000, height: 700 });
+    assert.equal(f.controller.getState().todoPanelOpen, false);
+
+    f.controller.openMainWindow({ view: 'settings', settingsSection: 'browser' });
+    assert.deepEqual(f.controller.getState().pendingNavigation, { view: 'settings', settingsSection: 'browser' });
+    assert.deepEqual(f.controller.consumePendingNavigation(), { view: 'settings', settingsSection: 'browser' });
+    assert.equal(f.controller.getState().pendingNavigation, undefined);
+  } finally { await f.cleanup(); }
+});
+
+test('unreadTaskIds, resizeCompanion, top-edge bubble flip and double-Escape draft collapse', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const taskId = '11111111-1111-4111-8111-111111111111';
+    const taskId2 = '22222222-2222-4222-8222-222222222222';
+    const nextState = f.controller.markTasksUnread([taskId, taskId2]);
+    assert.deepEqual(nextState.unreadTaskIds, [taskId, taskId2]);
+
+    // Top-edge flip: place anchor near top of primary workArea (y = 25).
+    await f.controller.moveCompanion({ x: 500, y: 30, commit: true });
+    const flipped = f.controller.setMode('bubble', { focus: false });
+    assert.equal(flipped.bubbleBelow, true);
+    assert.equal(flipped.bounds.y, 30 + 124);
+    assert.deepEqual(flipped.unreadTaskIds, [taskId, taskId2]);
+
+    const resizedBubble = f.controller.resizeCompanion({ width: 396, height: 340 });
+    assert.deepEqual({ width: resizedBubble.bounds.width, height: resizedBubble.bounds.height }, { width: 396, height: 340 });
+    assert.equal(resizedBubble.bounds.y, 30 + 124);
+
+    // Focusing bubble preserves unread list so renderer selects the target task and clears per viewed task.
+    const focusedBubble = f.controller.setMode('bubble', { focus: true });
+    assert.deepEqual(focusedBubble.unreadTaskIds, [taskId, taskId2]);
+    const clearedOne = f.controller.setMode('buddy', { focus: false, clearUnreadTaskIds: [taskId] });
+    assert.deepEqual(clearedOne.unreadTaskIds, [taskId2]);
+    const clearedRest = f.controller.setMode('buddy', { focus: false, clearUnreadTaskIds: [taskId2] });
+    assert.equal(clearedRest.unreadTaskIds, undefined);
+
+    // Double Escape collapses dirty command mode cleanly while protecting single Escape.
+    const cmdState = f.controller.setMode('command', { focus: true, taskId });
+    assert.equal(cmdState.commandTaskId, taskId);
+    f.controller.setDraftDirty(true);
+    f.companionEvents.length = 0;
+    assert.equal(f.controller.handleCompanionEscape().mode, 'command');
+    assert.equal(f.companionEvents.at(-1)?.kind, 'escape-hint');
+    assert.equal(f.controller.handleCompanionEscape().mode, 'buddy');
+    assert.equal(f.controller.getState().commandTaskId, undefined);
+  } finally { await f.cleanup(); }
+});
+
+test('openMainWindowInputSchema accepts handoff taskId (uuid or null) and rejects invalid taskId', () => {
+  const validId = '22222222-2222-4222-8222-222222222222';
+  assert.equal(
+    openMainWindowInputSchema.safeParse({ view: 'workbench', taskId: validId, handoff: { text: '草稿', taskId: validId } }).success,
+    true,
+  );
+  assert.equal(
+    openMainWindowInputSchema.safeParse({ view: 'workbench', handoff: { text: '新任务草稿', taskId: null } }).success,
+    true,
+  );
+  assert.equal(
+    openMainWindowInputSchema.safeParse({ view: 'workbench', handoff: { text: '非法', taskId: 'not-a-uuid' } }).success,
+    false,
+  );
+});
+
+test('openMainWindow preserves unrelated unread tasks and setHotkey triggers onHotkeyChanged', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachMain(f.main);
+    const taskA = '11111111-1111-4111-8111-111111111111';
+    const taskB = '22222222-2222-4222-8222-222222222222';
+    f.controller.markTasksUnread([taskA, taskB]);
+
+    f.controller.openMainWindow();
+    assert.deepEqual(f.controller.getState().unreadTaskIds, [taskA, taskB]);
+    f.controller.openMainWindow({ view: 'workbench' });
+    assert.deepEqual(f.controller.getState().unreadTaskIds, [taskA, taskB]);
+    f.controller.openMainWindow({ view: 'workbench', taskId: taskA });
+    assert.deepEqual(f.controller.getState().unreadTaskIds, [taskB]);
+
+    f.calls.length = 0;
+    await f.controller.setHotkey('CommandOrControl+Shift+Space');
+    assert.ok(f.calls.includes('hotkey-changed'));
   } finally { await f.cleanup(); }
 });

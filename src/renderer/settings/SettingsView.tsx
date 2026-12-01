@@ -1,25 +1,120 @@
-import type { JSX } from 'react';
-import type { SettingsSection } from '../../electron/contract.ts';
+import { useEffect, useState, type JSX } from 'react';
 import { Box, Command, Folder, Globe, Keyboard, Monitor, Settings } from 'reicon-react';
-import { ModelUsageSection } from './ModelUsageSection.tsx';
+import type { SettingsSection } from '../../electron/contract.ts';
+import type { PiSettings } from '../../pi/pi-contract.ts';
+import { cn } from '../lib/cn.ts';
+import { useAppStore } from '../store/app-store.ts';
+import { ModelUsageSection, type ModelDraftState } from './ModelUsageSection.tsx';
 import { GeneralSection } from './GeneralSection.tsx';
 import { HotkeyCompanionSection } from './HotkeyCompanionSection.tsx';
 import { BrowserSection } from './BrowserSection.tsx';
 import { UpcomingCapabilitySection } from './UpcomingCapabilitySection.tsx';
 
-export interface SettingsViewProps { section: SettingsSection; onSelectSection: (section: SettingsSection) => void }
+export interface SettingsViewProps {
+  section: SettingsSection;
+  onSelectSection: (section: SettingsSection) => void;
+}
+
 const groups = [
-  { title: '基础', items: [
-    { id: 'model-usage', label: '模型与用量', Icon: Box, color: 'ic-amber' }, { id: 'general', label: '通用', Icon: Settings, color: 'ic-slate' },
-    { id: 'hotkey-companion', label: '快捷键与伴侣', Icon: Keyboard, color: 'ic-blue' },
-  ] },
-  { title: 'WALLA 能力', items: [
-    { id: 'browser', label: '日常浏览器', Icon: Globe, color: 'ic-green' }, { id: 'screen', label: '按需看屏', Icon: Monitor, color: 'ic-blue' },
-    { id: 'local-files', label: '本地文件与授权', Icon: Folder, color: 'ic-amber' }, { id: 'commands-skills-mcp', label: '命令、技能与 MCP', Icon: Command, color: 'ic-rose' },
-  ] },
+  {
+    title: '基础',
+    items: [
+      { id: 'model-usage', label: '模型与用量', Icon: Box, colorClass: 'bg-[rgba(224,138,26,0.16)] text-[var(--accent-text)]' },
+      { id: 'general', label: '通用', Icon: Settings, colorClass: 'bg-[rgba(132,146,166,0.16)] text-[#8A9BB0]' },
+      { id: 'hotkey-companion', label: '快捷键与伴侣', Icon: Keyboard, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[#5B93D6]' },
+    ],
+  },
+  {
+    title: 'WALLA 能力',
+    items: [
+      { id: 'browser', label: '日常浏览器', Icon: Globe, colorClass: 'bg-[rgba(60,197,135,0.16)] text-[var(--status-green)]' },
+      { id: 'screen', label: '按需看屏', Icon: Monitor, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[#5B93D6]' },
+      { id: 'local-files', label: '本地文件与授权', Icon: Folder, colorClass: 'bg-[rgba(224,138,26,0.16)] text-[var(--accent-text)]' },
+      { id: 'commands-skills-mcp', label: '命令、技能与 MCP', Icon: Command, colorClass: 'bg-[rgba(240,110,123,0.16)] text-[var(--status-red)]' },
+    ],
+  },
 ] as const;
+
+function toDraftState(source: PiSettings): ModelDraftState {
+  return {
+    settings: source,
+    timeoutInput: String(source.timeoutMinutes),
+    maxTurnsInput: String(source.maxTurns),
+    dirty: false,
+  };
+}
+
 export function SettingsView({ section, onSelectSection }: SettingsViewProps): JSX.Element {
-  return <div className="settings-layout"><nav className="settings-nav" aria-label="设置分组">{groups.map(group => <section key={group.title}><h2>{group.title}</h2>{group.items.map(({ id, label, Icon, color }) => <button type="button" key={id} aria-current={section === id ? 'page' : undefined} onClick={() => onSelectSection(id)}><span className={`settings-icon ${color}`}><Icon aria-hidden="true" /></span>{label}</button>)}</section>)}</nav>
-    <main className="settings-content walla-dot-canvas">{section === 'model-usage' ? <ModelUsageSection /> : section === 'general' ? <GeneralSection /> : section === 'hotkey-companion' ? <HotkeyCompanionSection /> : section === 'browser' ? <BrowserSection /> : <UpcomingCapabilitySection section={section} />}</main>
-  </div>;
+  const agent = useAppStore(state => state.agentState);
+  const [modelDraft, setModelDraft] = useState<ModelDraftState | null>(() =>
+    agent ? toDraftState(agent.settings) : null,
+  );
+  const agentSettingsKey = JSON.stringify(agent?.settings);
+  useEffect(() => {
+    if (!agent) return;
+    setModelDraft(current => (!current || !current.dirty ? toDraftState(agent.settings) : current));
+  }, [agentSettingsKey]);
+
+  return (
+    <div className="settings-layout grid h-full min-h-0 grid-cols-[196px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] md:grid-cols-[236px_minmax(0,1fr)]">
+      <nav
+        className="settings-nav h-full min-h-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-5"
+        aria-label="设置分组"
+      >
+        <div className="flex flex-col gap-5">
+          {groups.map(group => (
+            <section key={group.title} className="space-y-1">
+              <h2 className="m-0 px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                {group.title}
+              </h2>
+              {group.items.map(({ id, label, Icon, colorClass }) => {
+                const active = section === id;
+                return (
+                  <button
+                    type="button"
+                    key={id}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => onSelectSection(id)}
+                    className={cn(
+                      'flex w-full items-center gap-2.5 rounded-xl border border-transparent px-2.5 py-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
+                      active
+                        ? 'border-[var(--accent-solid)]/25 bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]'
+                        : 'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+                    )}
+                  >
+                    <span className={cn('settings-icon inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg', colorClass)}>
+                      <Icon size={15} aria-hidden="true" />
+                    </span>
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </section>
+          ))}
+        </div>
+      </nav>
+
+      <main className="settings-content walla-dot-canvas h-full min-h-0 overflow-y-auto px-6 py-7 md:px-10 md:py-8">
+        <div className="mx-auto w-full max-w-[780px]">
+          {section === 'model-usage' ? (
+            <ModelUsageSection
+              draft={modelDraft}
+              setDraft={setModelDraft}
+              onResetDraft={() => {
+                if (agent) setModelDraft(toDraftState(agent.settings));
+              }}
+            />
+          ) : section === 'general' ? (
+            <GeneralSection />
+          ) : section === 'hotkey-companion' ? (
+            <HotkeyCompanionSection />
+          ) : section === 'browser' ? (
+            <BrowserSection />
+          ) : (
+            <UpcomingCapabilitySection section={section} />
+          )}
+        </div>
+      </main>
+    </div>
+  );
 }

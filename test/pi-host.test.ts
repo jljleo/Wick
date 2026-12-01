@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PiHost } from '../src/pi/pi-host.ts';
+import { probePiModel } from '../src/pi/pi-agent.ts';
 import type { PiChannel } from '../src/pi/pi-host.ts';
 import { defaultPiSettings, piWorkerInputSchema } from '../src/pi/pi-contract.ts';
 import type { PiWorkerInput } from '../src/pi/pi-contract.ts';
@@ -44,7 +45,7 @@ test('BUG-0035：启动恢复、自动检查和手动刷新使用不同 inspect 
  }finally{await h.close();}
 });
 
-test('后台自动刷新不阻塞基于缓存模型开始任务，但仍禁止修改设置',async()=>{
+test('后台自动刷新不阻塞基于缓存模型开始任务，并允许保存模型设置',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-background-refresh-'));
  const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
  const auto:{message?:(raw:unknown)=>void;exit?:(code:number|null)=>void}={};
@@ -72,12 +73,17 @@ test('后台自动刷新不阻塞基于缓存模型开始任务，但仍禁止�
   const snapshot=host.snapshot();
   assert.equal(snapshot.backgroundRefresh,true);
   assert.equal(snapshot.locked,false);
-  assert.equal(snapshot.configurationLocked,true);
+  assert.equal(snapshot.configurationLocked,false);
   assert.deepEqual(host.executionSettings(settings().agent),{...settings().agent,timeoutMinutes:5,maxTurns:16});
-  await assert.rejects(host.configure(settings()),/任务或设置操作进行中/);
+  const updated={...settings(),timeoutMinutes:9,maxTurns:20};
+  const configuredDuringRefresh=await host.configure(updated);
+  assert.equal(configuredDuringRefresh.settings.timeoutMinutes,9);
+  assert.equal(configuredDuringRefresh.settings.maxTurns,20);
   auto.message({kind:'catalog',catalog});auto.message({kind:'done'});auto.exit(0);
   await refreshing;
   assert.equal(host.snapshot().backgroundRefresh,false);
+  assert.equal(host.snapshot().settings.timeoutMinutes,9);
+  assert.equal(host.snapshot().settings.maxTurns,20);
  }finally{
   await host.shutdown().catch(()=>{});
   await rm(directory,{recursive:true,force:true});
@@ -130,7 +136,7 @@ test('shutdown 强杀后仍未确认子进程退出时返回失败', { timeout: 
     };
     const process = host.openAgent(input, () => {});
     await process.ready;
-    await assert.rejects(host.shutdown(), /退出.*确认|未确认/);
+    await assert.rejects(host.shutdown(), /收尾退出中|退出.*确认|未确认/);
     assert.ok(killCount >= 2);
   } finally {
     for (const exit of residentExits) exit(1);
@@ -176,7 +182,7 @@ test('登录 Worker 忽略取消与强杀时，shutdown 有界失败且不误报
   try {
     await host.load();
     host.startLogin('fixture', 'api_key');
-    await assert.rejects(host.shutdown(), /退出.*确认|未确认/);
+    await assert.rejects(host.shutdown(), /收尾退出中|退出.*确认|未确认/);
     assert.ok(killCount >= 2, '应强杀重试而不能无限等待认证 Worker');
   } finally {
     for (const exit of loginExits) exit(1);
@@ -468,5 +474,77 @@ test('异步目录、认证链接、提示和终态发出状态变化通知', as
     host.cancelLogin(); finish(1);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(changes.at(-1), 'cancelled');
+  } finally { await host.shutdown(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('probePiModel 执行轻量模型探测并在权限或调用失败时返回脱敏失败结论', async () => {
+  const fakeModel = { id: 'm1', name: 'M1', provider: 'fixture', api: 'openai-responses' } as never;
+  const okResult = await probePiModel({
+    getModel: () => fakeModel,
+    completeSimple: async () => ({ stopReason: 'stop' } as never),
+  }, { provider: 'fixture', model: 'm1' });
+  assert.equal(okResult.ok, true);
+
+  const deniedResult = await probePiModel({
+    getModel: () => fakeModel,
+    completeSimple: async () => ({ stopReason: 'error', errorMessage: 'HTTP 403 Forbidden: Bearer sk-secret123' } as never),
+  }, { provider: 'fixture', model: 'm1' });
+  assert.equal(deniedResult.ok, false);
+  assert.doesNotMatch(deniedResult.message, /sk-secret123/);
+
+  const missingModel = await probePiModel({
+    getModel: () => undefined,
+    completeSimple: async () => { throw new Error('should not call'); },
+  }, { provider: 'fixture', model: 'missing' });
+  assert.equal(missingModel.ok, false);
+  assert.match(missingModel.message, /未找到所选模型/);
+});
+
+test('testConnection 通过 probe worker 真实探测所选模型权限并脱敏异常', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'walla-host-test-conn-'));
+  let failMode: 'none' | 'probe_denied' | 'worker_error' = 'none';
+  const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const], models: [{ id: 'm1', name: 'M1', thinkingLevels: ['medium' as const] }] }];
+  const host = new PiHost({ directory, busy: () => false, spawn: () => {
+    let message: (raw: unknown) => void = () => {}; let exit: (code: number | null) => void = () => {};
+    return {
+      send(raw) {
+        const input = piWorkerInputSchema.parse(raw);
+        if (input.kind === 'inspect') {
+          queueMicrotask(() => { message({ kind: 'catalog', catalog }); message({ kind: 'done' }); exit(0); });
+          return;
+        }
+        if (input.kind === 'probe') {
+          queueMicrotask(() => {
+            if (failMode === 'worker_error') { message({ kind: 'error', message: 'Authorization=Bearer sk-secret123 failed' }); exit(1); return; }
+            message({ kind: 'catalog', catalog });
+            if (failMode === 'probe_denied') {
+              message({ kind: 'probe_result', ok: false, message: '模型认证失败或已失效：Authorization=Bearer sk-secret123' });
+            } else {
+              message({ kind: 'probe_result', ok: true, message: '连接正常，模型可正常调用。' });
+            }
+            message({ kind: 'done' });
+            exit(0);
+          });
+        }
+      },
+      onMessage(fn) { message = fn; }, onExit(fn) { exit = fn; }, onSpawn() {}, kill() { exit(1); },
+    };
+  } });
+  try {
+    await host.load();
+    const okResult = await host.testConnection({ provider: 'fixture', model: 'm1' });
+    assert.equal(okResult.ok, true);
+    assert.equal(typeof okResult.latencyMs, 'number');
+
+    // 目录里有 m1 但实际探针失败，必须返回 ok: false 并脱敏
+    failMode = 'probe_denied';
+    const denied = await host.testConnection({ provider: 'fixture', model: 'm1' });
+    assert.equal(denied.ok, false);
+    assert.doesNotMatch(denied.message, /sk-secret123/);
+
+    failMode = 'worker_error';
+    const errResult = await host.testConnection({ provider: 'fixture', model: 'm1' });
+    assert.equal(errResult.ok, false);
+    assert.doesNotMatch(errResult.message, /sk-secret123/);
   } finally { await host.shutdown(); await rm(directory, { recursive: true, force: true }); }
 });

@@ -1575,11 +1575,11 @@ test('BrowserBridgeServer onTabUpserted 透传 openerTabId、保留谱系并隔�
   }
 });
 
-test('扩展弹窗与引导文案统一使用 CodeLead 品牌名且不泄漏 GoalLead', async () => {
+test('扩展弹窗与引导文案统一使用 WALLA 品牌名且不泄漏 GoalLead 或 CodeLead', async () => {
   const popupHtml = await readFile(new URL('../extensions/chromium/popup.html', import.meta.url), 'utf8');
   const popupJs = await readFile(new URL('../extensions/chromium/popup.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(popupHtml, /GoalLead/);
-  assert.doesNotMatch(popupJs, /GoalLead/);
-  assert.match(popupHtml, /CodeLead/);
-  assert.match(popupJs, /CodeLead/);
+  assert.doesNotMatch(popupHtml, /GoalLead|CodeLead/);
+  assert.doesNotMatch(popupJs, /GoalLead|CodeLead/);
+  assert.match(popupHtml, /WALLA/);
+  assert.match(popupJs, /WALLA/);
 });

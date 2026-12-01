@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CodeLead Bridge</title>
+  <title>WALLA Bridge</title>
   <style>
     :root {
       color-scheme: light;
@@ -46,11 +46,11 @@
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #a3a3a3; }
     .dot[data-status="connected"] { background: #13794e; }
-    .dot[data-status="connecting"], .dot[data-status="pending_approval"] { background: #7253ec; }
+    .dot[data-status="connecting"], .dot[data-status="pending_approval"] { background: #D98416; }
     .dot[data-status="rejected"], .dot[data-status="expired"], .dot[data-status="revoked"] { background: #b02e40; }
     .verification {
       border-radius: 12px;
-      background: #f3f0ff;
+      background: #fdf3e4;
       padding: 12px 16px;
       text-align: center;
       color: #181818;
@@ -65,7 +65,7 @@
       font-weight: 600;
       letter-spacing: 8px;
       text-indent: 8px;
-      color: #5c40d4;
+      color: #945106;
     }
     .actions button:first-child { flex: 1; }
     button {
@@ -78,8 +78,8 @@
       font-weight: 500;
       cursor: pointer;
     }
-    button.primary { background: #7253ec; border-color: #7253ec; color: #ffffff; }
-    button.primary:hover:not(:disabled) { background: #5c40d4; border-color: #5c40d4; }
+    button.primary { background: #D98416; border-color: #D98416; color: #161411; font-weight: 600; }
+    button.primary:hover:not(:disabled) { background: #BF710E; border-color: #BF710E; }
     button:disabled, button.primary:disabled {
       background: #ededed;
       border-color: #e5e5e5;
@@ -88,7 +88,7 @@
       cursor: default;
     }
     button:focus-visible, summary:focus-visible, input:focus-visible {
-      outline: 2px solid #7253ec;
+      outline: 2px solid #D98416;
       outline-offset: 2px;
     }
     .status-text { margin: 0; font-size: 14px; color: #6a6a6a; min-height: 20px; }
@@ -113,9 +113,9 @@
 </head>
 <body>
   <main>
-    <section class="card" aria-label="CodeLead 浏览器连接">
+    <section class="card" aria-label="WALLA 浏览器连接">
       <div class="header">
-        <span class="title">CodeLead Bridge</span>
+        <span class="title">WALLA Bridge</span>
         <span class="badge">
           <span id="status-dot" class="dot" data-status="unpaired"></span>
           <span id="status-label">检查中…</span>
@@ -123,12 +123,12 @@
       </div>
       <p class="meta">当前浏览器：<span id="browser-name">Chromium</span></p>
       <div id="verification" class="verification" hidden>
-        <p>请在 CodeLead 桌面端核对 4 位核对码并<span class="nowrap">点击「允许」</span></p>
+        <p>请在 WALLA 桌面端核对 4 位核对码并<span class="nowrap">点击「允许」</span></p>
         <span id="verification-code" class="verification-code">----</span>
       </div>
       <p id="status-note" class="status-text" role="status"></p>
       <div class="actions">
-        <button id="connect-btn" class="primary" type="button">连接 CodeLead</button>
+        <button id="connect-btn" class="primary" type="button">连接 WALLA</button>
         <button id="disconnect-btn" type="button">断开</button>
       </div>
       <details id="advanced-options">

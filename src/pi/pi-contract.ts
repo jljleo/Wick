@@ -53,6 +53,7 @@ export type PiSnapshot = { settings: PiSettings; catalog: PiCatalog; locked: boo
 export type AgentState = PiSnapshot;
 export const piWorkerInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('inspect'), directory: z.string(), mode: z.enum(['cache', 'auto', 'force']).optional() }).strict(),
+  z.object({ kind: z.literal('probe'), directory: z.string(), provider: z.string().min(1).max(160), model: z.string().min(1).max(200) }).strict(),
   z.object({ kind: z.literal('login'), directory: z.string(), provider: z.string(), authType: z.enum(['api_key', 'oauth']) }).strict(),
   z.object({ kind: z.literal('logout'), directory: z.string(), provider: z.string().min(1).max(160) }).strict(),
   z.object({ kind: z.literal('auth_reply'), value: z.string().max(16000) }).strict(),
@@ -61,6 +62,7 @@ export const piWorkerInputSchema = z.discriminatedUnion('kind', [
 export type PiWorkerInput = z.infer<typeof piWorkerInputSchema>;
 export const piWorkerOutputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('catalog'), catalog: piCatalogSchema }),
+  z.object({ kind: z.literal('probe_result'), ok: z.boolean(), message: z.string().max(500) }),
   z.object({ kind: z.literal('auth'), message: z.string(), url: z.string().nullable(), code: z.string().nullable() }),
   z.object({ kind: z.literal('prompt'), prompt: piPromptSchema.nullable() }),
   z.object({ kind: z.literal('done') }),

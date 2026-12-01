@@ -19,6 +19,7 @@ function provider(fake: FakeGoalLeadBridge) {
 }
 test('模型范围验证、锁定与保存', async () => {
   const fake = new FakeGoalLeadBridge(); provider(fake); await mount(fake, 'model-usage');
+  await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
   fireEvent.change(screen.getByLabelText('超时（分钟）'), { target: { value: '0' } });
   expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled();
   fireEvent.change(screen.getByLabelText('超时（分钟）'), { target: { value: '31' } });
@@ -53,9 +54,11 @@ test('OAuth 链接、提示、回复和断开，以及已删除任务用量', as
 test('快捷键冲突与伴侣控制', async () => {
   const fake = new FakeGoalLeadBridge(); fake.companionState.hotkeyConflict = true; await mount(fake, 'hotkey-companion');
   expect(screen.getByRole('alert')).toHaveTextContent('快捷键已被占用');
+  await userEvent.click(screen.getByRole('button', { name: '切换为备选快捷键' }));
+  expect(fake.recordCalls('setCompanionHotkey').at(-1)).toEqual([{ hotkey: 'CommandOrControl+Shift+Space' }]);
   await userEvent.click(screen.getByLabelText('快捷键'));
   await userEvent.click(await screen.findByRole('option', { name: '关闭' }));
-  expect(fake.recordCalls('setCompanionHotkey')[0]).toEqual([{ hotkey: 'disabled' }]);
+  expect(fake.recordCalls('setCompanionHotkey').at(-1)).toEqual([{ hotkey: 'disabled' }]);
   await userEvent.click(screen.getByLabelText('在桌面显示 WALLA 小方盒'));
   await userEvent.click(screen.getByRole('button', { name: '重置小方盒位置' }));
   expect(fake.recordCalls('setCompanionVisible')[0]).toEqual([{ visible: false }]); expect(fake.recordCalls('resetCompanionPosition')).toHaveLength(1);
@@ -73,6 +76,10 @@ test('浏览器配对与撤销、扩展目录及打开网页，不显示令牌',
   await userEvent.type(screen.getByLabelText('新网页链接 浏览器'), 'https://example.org');
   await userEvent.click(screen.getByRole('button', { name: '打开网页' }));
   await waitFor(() => expect(fake.recordCalls('openBrowserTab')[0]).toEqual([{ browserId: 'browser', url: 'https://example.org' }]));
+  expect(screen.getByLabelText('新网页链接 浏览器')).toHaveValue('');
+  await userEvent.type(screen.getByLabelText('新网页链接 浏览器'), 'example.com');
+  await userEvent.click(screen.getByRole('button', { name: '打开网页' }));
+  await waitFor(() => expect(fake.recordCalls('openBrowserTab').at(-1)).toEqual([{ browserId: 'browser', url: 'https://example.com' }]));
   await userEvent.click(screen.getByRole('button', { name: '撤销配对' }));
   await waitFor(() => expect(fake.recordCalls('revokeBrowserPairing')[0]).toEqual([{ browserId: 'browser' }]));
   expect(fake.recordCalls('revealBrowserExtension')).toHaveLength(1); expect(document.body.textContent).not.toContain('pairingToken');
@@ -135,8 +142,45 @@ test('供应商目录默认折叠并按名称和 id 搜索', async () => {
 test('三个后续能力无假开关并展示真实内置技能', async () => {
   const fake = new FakeGoalLeadBridge(); await mount(fake, 'screen');
   for (const label of ['按需看屏', '本地文件与授权', '命令、技能与 MCP']) {
-    await userEvent.click(screen.getByRole('button', { name: label })); expect(screen.getByText('Phase 2 即将上线')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: label })); expect(screen.getByText('即将推出')).toBeInTheDocument();
     expect(screen.queryAllByRole('switch')).toHaveLength(0); expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
   }
   for (const skill of fake.workspace.skills) expect(screen.getByText(skill.name, { selector: 'strong' })).toBeInTheDocument();
+});
+
+test('后台目录刷新时不锁定模型设置表单', async () => {
+  const fake = new FakeGoalLeadBridge(); provider(fake);
+  fake.agentState.configurationLocked = true;
+  fake.agentState.backgroundRefresh = true;
+  await mount(fake, 'model-usage');
+  expect(await screen.findByText('正在后台更新模型目录…')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeEnabled();
+});
+
+test('数字输入清零不触发 NaN，未保存更改跨标签保留且支持测试连接与目录打开', async () => {
+  const fake = new FakeGoalLeadBridge(); provider(fake);
+  await mount(fake, 'model-usage');
+  await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
+  const timeoutInput = screen.getByLabelText('超时（分钟）');
+  fireEvent.change(timeoutInput, { target: { value: '' } });
+  expect(timeoutInput).toHaveValue('');
+  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled();
+  fireEvent.change(timeoutInput, { target: { value: '12' } });
+  expect(screen.getByText('有未保存更改')).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: '测试连接' }));
+  expect(await screen.findByText(/连接正常/)).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: '通用' }));
+  await userEvent.click(screen.getByRole('button', { name: '打开数据目录' }));
+  await userEvent.click(screen.getByRole('button', { name: '打开日志目录' }));
+  expect(fake.recordCalls('revealAppDirectory')).toEqual([[{ kind: 'data' }], [{ kind: 'logs' }]]);
+
+  await userEvent.click(screen.getByRole('button', { name: '模型与用量' }));
+  await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
+  expect(screen.getByLabelText('超时（分钟）')).toHaveValue('12');
+  expect(screen.getByText('有未保存更改')).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: '近 7 天' }));
+  await waitFor(() => expect(fake.recordCalls('getUsage').at(-1)?.[0]).toMatchObject({ timeZone: expect.any(String), from: expect.any(String), to: expect.any(String) }));
 });

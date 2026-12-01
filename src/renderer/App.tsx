@@ -1,69 +1,354 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Box, Layout, Moon, Sidebar, Sun } from 'reicon-react';
-import type { MainWindowView, SettingsSection } from '../electron/contract.ts';
+import * as Tooltip from '@radix-ui/react-tooltip';
+import { Box, Layout, Moon, Refresh, Sidebar, Sun, X } from 'reicon-react';
+import type { CompanionHotkey, MainWindowView, SettingsSection } from '../electron/contract.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { QuickLookView } from './components/QuickLookView.tsx';
+import { Button } from './components/ui/button.tsx';
+import { DialogContent, DialogOverlay } from './components/ui/dialog.tsx';
+import { SegmentedTabsList, SegmentedTabsTrigger } from './components/ui/tabs.tsx';
+import { AppTooltip } from './components/ui/tooltip.tsx';
 import { CompanionRoot } from './companion/CompanionRoot.tsx';
 import { getDesktopApi } from './lib/bridge.ts';
+import { cn } from './lib/cn.ts';
 import { resolveWindowRole } from './lib/window-role.ts';
 import { useAppStore } from './store/app-store.ts';
 import { SettingsView } from './settings/SettingsView.tsx';
 import { WorkbenchView } from './workbench/WorkbenchView.tsx';
-import './settings/settings.css';
+
+function formatShortcutLabel(hotkey: CompanionHotkey | undefined): string | undefined {
+  if (!hotkey || hotkey === 'disabled') return undefined;
+  return hotkey
+    .replace('CommandOrControl', '⌘')
+    .replace('Shift', '⇧')
+    .replace('Alt', '⌥')
+    .replace(/\+/g, ' ');
+}
 
 function AppContent() {
   const bootstrap = useAppStore(state => state.bootstrap);
+  const bootstrapFailed = useAppStore(state => state.bootstrapFailed);
   const hydrated = useAppStore(state => state.hydrated);
   const error = useAppStore(state => state.lastError);
+  const clearError = useAppStore(state => state.clearError);
+  const reloadAll = useAppStore(state => state.reloadAll);
+  const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const companion = useAppStore(state => state.companionState);
+  const workspace = useAppStore(state => state.workspace);
   const browser = useAppStore(state => state.browserBridgeInfo);
   const navigation = useAppStore(state => state.activeNavigation);
   const clearNavigation = useAppStore(state => state.clearNavigation);
+
   const [view, setView] = useState<MainWindowView>('workbench');
+  const [settingsVisited, setSettingsVisited] = useState(false);
   const [section, setSection] = useState<SettingsSection>('model-usage');
   const [taskId, setTaskId] = useState<string | null>(null);
   const [quickLookTaskId, setQuickLookTaskId] = useState<string | null>(null);
   const [quickLookDraftDirty, setQuickLookDraftDirty] = useState(false);
   const [todoPanelOpen, setTodoPanelOpen] = useState(true);
   const [startupError, setStartupError] = useState('');
+  const cleanupRef = useRef<(() => void) | undefined>(undefined);
+  const role = resolveWindowRole(window.location.search);
+
+  const runBootstrap = useCallback(async () => {
+    cleanupRef.current?.();
+    setStartupError('');
+    try {
+      const cleanup = await bootstrap();
+      cleanupRef.current = cleanup;
+    } catch {
+      setStartupError('无法连接桌面服务，请重新启动或重连 WALLA。');
+    }
+  }, [bootstrap]);
+
   useEffect(() => {
     let mounted = true;
-    let unsubscribe: (() => void) | undefined;
-    void bootstrap().then(cleanup => { if (mounted) unsubscribe = cleanup; else cleanup(); }).catch(() => { if (mounted) setStartupError('无法连接桌面服务，请重新启动 WALLA。'); });
-    return () => { mounted = false; unsubscribe?.(); };
+    void (async () => {
+      try {
+        const cleanup = await bootstrap();
+        if (mounted) cleanupRef.current = cleanup;
+        else cleanup();
+      } catch {
+        if (mounted) setStartupError('无法连接桌面服务，请重新启动或重连 WALLA。');
+      }
+    })();
+    return () => {
+      mounted = false;
+      cleanupRef.current?.();
+      cleanupRef.current = undefined;
+    };
   }, [bootstrap]);
+
+  useEffect(() => {
+    if (companion?.todoPanelOpen !== undefined) setTodoPanelOpen(companion.todoPanelOpen);
+  }, [companion?.todoPanelOpen]);
+
   useEffect(() => {
     if (!navigation) return;
+    setQuickLookTaskId(null);
+    setQuickLookDraftDirty(false);
     setView(navigation.view);
     if (navigation.taskId) setTaskId(navigation.taskId);
     if (navigation.settingsSection) setSection(navigation.settingsSection);
     clearNavigation();
   }, [navigation, clearNavigation]);
-  if (startupError) return <main role="alert">{startupError}</main>;
-  const role = resolveWindowRole(window.location.search);
+
+  useEffect(() => {
+    if (view === 'settings') setSettingsVisited(true);
+  }, [view]);
+
+  useEffect(() => {
+    if (taskId && workspace && !workspace.tasks.some(task => task.id === taskId)) {
+      setTaskId(null);
+    }
+  }, [taskId, workspace]);
+
+  const toggleTodoPanel = useCallback(() => {
+    setTodoPanelOpen(current => {
+      const next = !current;
+      void getDesktopApi().setAppPreferences({ todoPanelOpen: next }).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (role === 'companion') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || quickLookTaskId !== null) return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (event.key === '1') {
+        event.preventDefault();
+        setView('workbench');
+      } else if (event.key === '2') {
+        event.preventDefault();
+        setView('settings');
+      } else if (event.key === '\\' && view === 'workbench') {
+        event.preventDefault();
+        toggleTodoPanel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [role, view, quickLookTaskId, toggleTodoPanel]);
+
+  if (startupError) {
+    if (role === 'companion') {
+      return (
+        <main role="alert" className="flex h-full w-full flex-col items-center justify-center gap-1 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-2 text-center text-[11px] text-[var(--status-red)]">
+          <span>连接中断</span>
+          <Button type="button" variant="secondary" size="xs" onClick={() => void runBootstrap()}>
+            重连
+          </Button>
+        </main>
+      );
+    }
+    return (
+      <main role="alert" className="flex h-full flex-col items-center justify-center gap-3 bg-[var(--bg-app)] p-6 text-center text-[var(--text-primary)]">
+        <p className="m-0 text-[14px] text-[var(--status-red)]">{startupError}</p>
+        <div className="flex items-center gap-2">
+          <Button type="button" variant="primary" size="sm" onClick={() => void runBootstrap()}>
+            重新连接
+          </Button>
+          <Button type="button" variant="secondary" size="sm" onClick={() => window.location.reload()}>
+            重新加载
+          </Button>
+        </div>
+      </main>
+    );
+  }
+
   if (role === 'companion') return <CompanionRoot />;
-  const openSettings = (next: SettingsSection = 'model-usage') => { setSection(next); setView('settings'); };
-  const closeQuickLook = () => { setQuickLookTaskId(null); setQuickLookDraftDirty(false); };
-  return <div className="app-shell">
-    <header className="app-topbar">
-      <nav aria-label="主导航"><h1 className="app-brand"><Box aria-hidden="true" />WALLA</h1><Tabs.Root value={view} onValueChange={value => setView(value === 'settings' ? 'settings' : 'workbench')}><Tabs.List aria-label="主导航" className="topbar-tabs"><Tabs.Trigger value="workbench" data-testid="nav-workbench">工作台</Tabs.Trigger><Tabs.Trigger value="settings" data-testid="nav-settings">设置</Tabs.Trigger></Tabs.List></Tabs.Root></nav>
-      <div className="topbar-actions">
-        <button type="button" className="btn btn-ghost" onClick={() => openSettings('browser')}><span className={`browser-dot${browser?.running && browser.pairedBrowsers.length > 0 ? ' is-online' : ''}`} />浏览器 {browser?.pairedBrowsers.length ?? 0}</button>
-        <button type="button" className="btn btn-icon" aria-label={companion?.theme === 'light' ? '切换深色主题' : '切换浅色主题'} onClick={() => void getDesktopApi().setAppPreferences({ theme: companion?.theme === 'light' ? 'dark' : 'light' })}>{companion?.theme === 'light' ? <Moon aria-hidden="true" /> : <Sun aria-hidden="true" />}</button>
-        {view === 'workbench' && <button type="button" className="btn btn-icon" aria-label="切换任务面板" aria-pressed={todoPanelOpen} onClick={() => setTodoPanelOpen(value => !value)}><Sidebar aria-hidden="true" /></button>}
-        <button type="button" className="btn btn-icon" aria-label="唤出投喂口" onClick={() => void getDesktopApi().setCompanionMode({ mode: 'command', focus: true })}><Layout aria-hidden="true" /></button>
+
+  const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+  const effectiveTheme = companion?.theme ?? window.goallead?.initialTheme ?? 'dark';
+  const openSettings = (next: SettingsSection = 'model-usage') => {
+    setSection(next);
+    setView('settings');
+  };
+  const closeQuickLook = () => {
+    setQuickLookTaskId(null);
+    setQuickLookDraftDirty(false);
+  };
+  const browserCount = browser?.pairedBrowsers.length ?? 0;
+  const browserOnline = Boolean(browser?.running && browserCount > 0);
+  const summonShortcut = companion?.hotkeyConflict ? undefined : formatShortcutLabel(companion?.hotkey);
+
+  return (
+    <Tooltip.Provider delayDuration={350}>
+      <div className="app-shell flex h-full min-w-0 flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+        <header
+          className={cn(
+            'app-topbar flex h-[44px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] pr-4 select-none',
+            isMac ? 'pl-[76px]' : 'pl-4',
+          )}
+        >
+          <nav aria-label="主导航" className="flex items-center gap-3">
+            <h1 className="app-brand m-0 flex items-center gap-2 text-[14px] font-semibold tracking-[0.06em] text-[var(--text-primary)]">
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                <Box size={14} aria-hidden="true" />
+              </span>
+              <span>WALLA</span>
+            </h1>
+            <Tabs.Root value={view} onValueChange={value => setView(value === 'settings' ? 'settings' : 'workbench')}>
+              <SegmentedTabsList aria-label="视图切换">
+                <SegmentedTabsTrigger value="workbench" data-testid="nav-workbench">
+                  工作台
+                </SegmentedTabsTrigger>
+                <SegmentedTabsTrigger value="settings" data-testid="nav-settings">
+                  设置
+                </SegmentedTabsTrigger>
+              </SegmentedTabsList>
+            </Tabs.Root>
+          </nav>
+
+          <div className="topbar-actions flex items-center gap-1.5">
+            <AppTooltip label={browserOnline ? `已连接 ${browserCount} 个浏览器` : browser?.running ? '浏览器未配对，点击配置' : '浏览器桥接未运行'}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => openSettings('browser')}
+                className="gap-2 tabular-nums"
+              >
+                <span aria-hidden="true" className={`browser-dot${browserOnline ? ' is-online' : ''}`} />
+                <span>浏览器 {browserCount}</span>
+              </Button>
+            </AppTooltip>
+
+            <AppTooltip label={effectiveTheme === 'light' ? '切换深色主题' : '切换浅色主题'}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={effectiveTheme === 'light' ? '切换深色主题' : '切换浅色主题'}
+                onClick={() =>
+                  void getDesktopApi()
+                    .setAppPreferences({ theme: effectiveTheme === 'light' ? 'dark' : 'light' })
+                    .catch(() => {})
+                }
+              >
+                {effectiveTheme === 'light' ? <Moon size={16} aria-hidden="true" /> : <Sun size={16} aria-hidden="true" />}
+              </Button>
+            </AppTooltip>
+
+            {view === 'workbench' && (
+              <AppTooltip label="切换任务面板" shortcut="⌘\">
+                <Button
+                  type="button"
+                  variant={todoPanelOpen ? 'subtle' : 'ghost'}
+                  size="icon-sm"
+                  aria-label="切换任务面板"
+                  aria-pressed={todoPanelOpen}
+                  onClick={toggleTodoPanel}
+                >
+                  <Sidebar size={16} aria-hidden="true" />
+                </Button>
+              </AppTooltip>
+            )}
+
+            <AppTooltip label="唤出投喂口" shortcut={summonShortcut}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="唤出投喂口"
+                onClick={() => void getDesktopApi().setCompanionMode({ mode: 'command', focus: true }).catch(() => {})}
+              >
+                <Layout size={16} aria-hidden="true" />
+              </Button>
+            </AppTooltip>
+          </div>
+        </header>
+
+        {error && (
+          <div
+            role="alert"
+            className="app-error flex items-center justify-between gap-3 border-b border-[rgba(240,110,123,0.25)] bg-[rgba(240,110,123,0.1)] px-4 py-2 text-[12.5px] text-[var(--status-red)]"
+          >
+            <span className="min-w-0 truncate">{error}</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button type="button" variant="secondary" size="xs" onClick={() => void (bootstrapFailed ? reloadAll() : refreshWorkspace().catch(() => {}))}>
+                <Refresh size={11} aria-hidden="true" />
+                <span>重试</span>
+              </Button>
+              <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭错误提示" className="h-6 w-6" onClick={clearError}>
+                <X size={12} aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {!hydrated && (
+          <div role="status" className="flex flex-1 items-center justify-center p-6 text-[var(--text-secondary)]">
+            正在加载 WALLA…
+          </div>
+        )}
+
+        <div className={hydrated ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'} hidden={!hydrated}>
+          <div className={view === 'workbench' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'} hidden={view !== 'workbench'}>
+            <WorkbenchView
+              selectedTaskId={taskId}
+              onSelectTask={setTaskId}
+              onOpenSettings={openSettings}
+              todoPanelOpen={todoPanelOpen}
+              onOpenQuickLook={setQuickLookTaskId}
+            />
+          </div>
+          {settingsVisited && (
+            <div className={view === 'settings' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'} hidden={view !== 'settings'}>
+              <SettingsView section={section} onSelectSection={setSection} />
+            </div>
+          )}
+        </div>
+
+        <Dialog.Root
+          open={quickLookTaskId !== null}
+          onOpenChange={open => {
+            if (!open) closeQuickLook();
+          }}
+        >
+          <Dialog.Portal>
+            <DialogOverlay />
+            <DialogContent
+              className="h-[min(560px,90vh)] w-[min(680px,90vw)] overflow-hidden p-0"
+              onEscapeKeyDown={event => {
+                if (quickLookDraftDirty) event.preventDefault();
+              }}
+              onPointerDownOutside={event => {
+                if (quickLookDraftDirty) event.preventDefault();
+              }}
+              onInteractOutside={event => {
+                if (quickLookDraftDirty) event.preventDefault();
+              }}
+            >
+              <Dialog.Title className="sr-only">任务预览</Dialog.Title>
+              <Dialog.Description className="sr-only">查看任务结果并继续追问</Dialog.Description>
+              {quickLookTaskId && (
+                <QuickLookView
+                  taskId={quickLookTaskId}
+                  onClose={closeQuickLook}
+                  onDraftDirtyChange={setQuickLookDraftDirty}
+                  onOpenInWorkbench={id => {
+                    setTaskId(id);
+                    setView('workbench');
+                    closeQuickLook();
+                  }}
+                />
+              )}
+            </DialogContent>
+          </Dialog.Portal>
+        </Dialog.Root>
       </div>
-    </header>
-    {error && <div role="alert" className="app-error">{error}</div>}
-    {!hydrated && <div role="status" className="app-loading">正在加载 WALLA…</div>}
-    <div className="app-content" hidden={!hydrated}>
-      <div className="app-workbench" hidden={view !== 'workbench'}><WorkbenchView selectedTaskId={taskId} onSelectTask={setTaskId} onOpenSettings={openSettings} todoPanelOpen={todoPanelOpen} onOpenQuickLook={setQuickLookTaskId} /></div>
-      {view === 'settings' && <SettingsView section={section} onSelectSection={setSection} />}
-    </div>
-    <Dialog.Root open={quickLookTaskId !== null} onOpenChange={open => { if (!open) closeQuickLook(); }}><Dialog.Portal><Dialog.Overlay className="quick-look-overlay" /><Dialog.Content className="quick-look-dialog" onEscapeKeyDown={event => { if (quickLookDraftDirty) event.preventDefault(); }}><Dialog.Title className="sr-only">任务预览</Dialog.Title><Dialog.Description className="sr-only">查看任务结果并继续追问</Dialog.Description>{quickLookTaskId && <QuickLookView taskId={quickLookTaskId} onClose={closeQuickLook} onDraftDirtyChange={setQuickLookDraftDirty} onOpenInWorkbench={id => { setTaskId(id); setView('workbench'); closeQuickLook(); }} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
-  </div>;
+    </Tooltip.Provider>
+  );
 }
 
-export function App() { return <ErrorBoundary><AppContent /></ErrorBoundary>; }
+export function App() {
+  return (
+    <ErrorBoundary>
+      <AppContent />
+    </ErrorBoundary>
+  );
+}

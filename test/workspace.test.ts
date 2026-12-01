@@ -116,7 +116,7 @@ test('BUG-0058：恢复保留未确认 PID、全局执行门禁且不终止无�
     assert.throws(() => f.lead.sendTaskMessage({ taskId: other.id, text: '不能启动' }), /旧执行进程/);
     assert.equal(f.runtime.opens.length, 0);
     process.kill(process.pid, 0);
-    await assert.rejects(f.lead.deleteTask(f.task.id), /退出状态尚未确认/);
+    await assert.rejects(f.lead.deleteTask(f.task.id), /收尾退出中/);
     assert.equal(f.store.agents.get(f.sessionId).pid, process.pid);
   } finally {
     f.store.agents.save({ ...f.store.agents.get(f.sessionId), pid: null });
@@ -475,7 +475,7 @@ test('相同请求标识只创建一次 Run', async () => {
     assert.equal(f.lead.getTask(f.task.id).runs.filter(run => run.text === '只执行一次').length, 1);
     assert.throws(
       () => send({ taskId: f.task.id, text: '同一标识但内容不同', requestId }),
-      /请求标识已用于另一条消息/,
+      /操作状态已变化，请刷新后重试/,
     );
     assert.equal(f.runtime.opens.length, 1);
   } finally {
@@ -633,7 +633,7 @@ test('介入请求使用同一标识幂等，并拒绝内容冲突', async () =>
     assert.equal(f.lead.getTask(f.task.id).runs.filter(run => run.requestId === requestId).length, 1);
     assert.throws(
       () => f.lead.interveneTask({ taskId: f.task.id, text: '改走另一条路线', requestId }),
-      /请求标识已用于另一条消息/,
+      /操作状态已变化，请刷新后重试/,
     );
     assert.equal(f.runtime.opens.length, 1);
   } finally {
@@ -1323,7 +1323,7 @@ test('sendTaskMessage 与 interveneTask 支持 target 元数据隔离拼装且�
     assert.equal(f.lead.sendTaskMessage({ taskId: f.task.id, text: sendText, requestId: sendReqId, target }).runId, sent.runId);
     assert.throws(
       () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '冲突正文', requestId: sendReqId, target }),
-      /请求标识已用于另一条消息/,
+      /操作状态已变化，请刷新后重试/,
     );
     assert.equal(f.lead.taskSubmission({
       taskId: f.task.id,
@@ -1379,7 +1379,7 @@ test('createTask 按 operationId 幂等返回同一任务，并在参数冲突�
 
     assert.throws(
       () => f.lead.createTask({ title: '另一任务标题', operationId }),
-      error => error instanceof UserError && error.status === 409 && /操作标识已用于/.test(error.message),
+      error => error instanceof UserError && error.status === 409 && /操作状态已变化/.test(error.message),
     );
     assert.throws(
       () => f.lead.createTask({
@@ -1393,7 +1393,7 @@ test('createTask 按 operationId 幂等返回同一任务，并在参数冲突�
     await f.lead.deleteTask(first.id);
     assert.throws(
       () => f.lead.createTask({ title: '幂等创建任务', operationId }),
-      error => error instanceof UserError && error.status === 409 && /已不存在/.test(error.message),
+      error => error instanceof UserError && error.status === 409 && /操作状态已变化/.test(error.message),
     );
   } finally {
     await f.close();

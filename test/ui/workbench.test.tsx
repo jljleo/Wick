@@ -61,13 +61,13 @@ describe('WALLA workbench', () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const task = fake.seedTask({ title: '指定目标' });
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '新建任务 Todo' }));
+    await userEvent.click(screen.getByRole('button', { name: '作为独立任务' }));
     const input = screen.getByLabelText('WALLA 消息');
     fireEvent.change(input, { target: { value: '前@后', selectionStart: 2, selectionEnd: 2 } });
     expect(await screen.findByRole('option', { name: '指定目标' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('option', { name: '指定目标' }));
     expect(input).toHaveValue('前后');
-    expect(screen.getByRole('button', { name: '新建任务 Todo' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: '作为独立任务' })).toHaveAttribute('aria-pressed', 'false');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: task.id, text: '前后' }));
   });
@@ -137,16 +137,22 @@ describe('WALLA workbench', () => {
     expect(screen.queryByRole('button', { name: /Task 4/ })).not.toBeInTheDocument();
   });
 
-  test('onboarding navigates to model settings and creating is never artificially capped', async () => {
+  test('onboarding navigates to model settings and draft-first creation waits for submit', async () => {
     const fake = new FakeGoalLeadBridge();
     for (let i = 0; i < 6; i++) fake.seedTask({ title: `任务 ${i}` });
     const { onOpenSettings } = await mount(fake);
     await userEvent.click(screen.getByRole('button', { name: '配置模型' }));
     expect(onOpenSettings).toHaveBeenCalledWith('model-usage');
     await userEvent.click(screen.getByTestId('create-task'));
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('新任务');
+    const draftInput = screen.getByLabelText('任务消息');
+    expect(draftInput).toHaveFocus();
+    await userEvent.type(draftInput, '首条真实内容');
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
     expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: '新任务', operationId: expect.any(String) });
-    expect(await screen.findByLabelText('任务标题')).toHaveValue('新任务');
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '首条真实内容' }));
   });
 
   test('rename validates and trims; deletion requires confirmation and retains usage notice', async () => {
@@ -371,12 +377,13 @@ describe('WALLA workbench', () => {
   });
 
 
-  test('quick starter creates a task and places an editable prompt in its composer', async () => {
+  test('quick starter opens an editable draft without creating an empty task until submit', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     await mount(fake);
     await userEvent.click(screen.getByRole('button', { name: '调研网页' }));
-    await waitFor(() => expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: '调研网页' }));
-    expect(await screen.findByLabelText('任务消息')).toHaveValue('请帮我调研：');
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('调研网页');
+    expect(screen.getByLabelText('任务消息')).toHaveValue('请帮我调研：');
   });
 
   test('pending input blocks normal sending until the user answers', async () => {
@@ -427,6 +434,143 @@ describe('WALLA workbench', () => {
     await mount(fake, task.id);
     await userEvent.click(screen.getByRole('button', { name: '暂不确认' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([{ taskId: task.id, sessionId, requestId, answer: { confirmed: false } }]));
+  });
+
+  test('permanent chat preserves draft across task switches and filters @ mentions cleanly', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const research = fake.seedTask({ title: '调研竞品' });
+    fake.seedTask({ title: '整理财报' });
+    await mount(fake);
+
+    const homeInput = screen.getByLabelText('WALLA 消息');
+    fireEvent.change(homeInput, { target: { value: 'test@example.com', selectionStart: 5, selectionEnd: 5 } });
+    expect(screen.queryByRole('listbox', { name: '选择任务' })).not.toBeInTheDocument();
+
+    fireEvent.change(homeInput, { target: { value: '请帮我 @调研', selectionStart: 7, selectionEnd: 7 } });
+    expect(await screen.findByRole('option', { name: '调研竞品' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '整理财报' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('option', { name: '调研竞品' }));
+
+    await userEvent.type(homeInput, '未发草稿');
+    await userEvent.click(screen.getByRole('button', { name: /整理财报/ }));
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('整理财报');
+    await userEvent.click(screen.getByRole('button', { name: '返回 WALLA' }));
+    expect(await screen.findByLabelText('WALLA 消息')).toHaveValue('请帮我 未发草稿');
+    expect(screen.getByText(`@${research.title}`)).toBeInTheDocument();
+  });
+
+  test('localized execution trace renders Chinese labels and archived view hides active alerts', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const sessionId = crypto.randomUUID();
+    fake.seedTask({ title: '活跃待办', primarySessionId: sessionId, latestRun: reviewRun(sessionId), browserOutcomeUncertain: true });
+    const archivedTask = fake.seedTask({ title: '历史执行', archivedAt: at });
+    const detail = await fake.getTask({ taskId: archivedTask.id });
+    detail.events = [{
+      id: 1, agentId: archivedTask.primarySessionId, runId: null, at, kind: 'browser', text: '访问页面', exitCode: 0,
+      browser: { executionId: crypto.randomUUID(), workerId: archivedTask.primarySessionId, session: 'browser', phase: 'finished', outcome: 'completed', screenshots: [], truncated: false },
+    }];
+    vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
+    await mount(fake, archivedTask.id);
+    expect(await screen.findByText('浏览器')).toBeInTheDocument();
+    expect(screen.getByText(/完成 · 已完成/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: '已归档' }));
+    expect(screen.queryByRole('region', { name: '待处理队列' })).not.toBeInTheDocument();
+  });
+
+  test('companion handoff routes draft to explicit target taskId without overwriting active task draft', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const taskA = fake.seedTask({ title: '任务 A', status: 'succeeded' });
+    const taskB = fake.seedTask({ title: '任务 B', status: 'succeeded' });
+    await mount(fake, taskA.id);
+
+    const composerA = await screen.findByLabelText('任务消息');
+    await userEvent.type(composerA, 'A 原草稿');
+
+    // Emit companion handoff targeting taskB even before selectedTaskId switches away from taskA
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate',
+      view: 'workbench',
+      taskId: taskB.id,
+      handoff: { text: 'B 新草稿', taskId: taskB.id },
+    }));
+
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('任务 B');
+    expect(await screen.findByLabelText('任务消息')).toHaveValue('B 新草稿');
+
+    await userEvent.click(screen.getByRole('button', { name: /任务 A/ }));
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('任务 A');
+    expect(await screen.findByLabelText('任务消息')).toHaveValue('A 原草稿');
+  });
+
+  test('ArtifactGallery preserves in-flight screenshot load when newer screenshots arrive', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const task = fake.seedTask({ title: '截图并发任务', status: 'running' });
+    const event1 = {
+      id: 1, agentId: task.primarySessionId, runId: null, at, kind: 'change' as const, text: '首张截图', exitCode: 0,
+      browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'browser', phase: 'finished' as const, outcome: 'completed' as const, screenshots: ['shot-a.png'], truncated: false },
+    };
+    const event2 = {
+      id: 2, agentId: task.primarySessionId, runId: null, at: '2026-01-01T00:01:00.000Z', kind: 'change' as const, text: '新增截图', exitCode: 0,
+      browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'browser', phase: 'finished' as const, outcome: 'completed' as const, screenshots: ['shot-b.png'], truncated: false },
+    };
+    let resolveShotA!: (src: string) => void;
+    const shotAPromise = new Promise<string>(resolve => { resolveShotA = resolve; });
+    vi.spyOn(fake, 'getTaskScreenshot').mockImplementation(({ path }) =>
+      path === 'shot-a.png' ? shotAPromise : Promise.resolve('data:image/png;base64,iVBORw0KGgo='),
+    );
+    const detail1 = await fake.getTask({ taskId: task.id });
+    detail1.events = [event1];
+    const getTaskSpy = vi.spyOn(fake, 'getTask').mockResolvedValue(detail1);
+
+    await mount(fake, task.id);
+    expect(await screen.findByText('加载截图…')).toBeInTheDocument();
+
+    // Update task events while shot-a.png is still in flight
+    const detail2 = { ...detail1, events: [event1, event2] };
+    getTaskSpy.mockResolvedValue(detail2);
+    fake.workspace.tasks[0]!.updatedAt = '2026-01-01T00:01:00.000Z';
+    act(() => fake.emitCompanionEvent({ kind: 'sync', scope: 'workspace' }));
+
+    await waitFor(() => expect(screen.getAllByRole('button', { name: '预览截图' })).toHaveLength(1));
+
+    await act(async () => {
+      resolveShotA('data:image/png;base64,iVBORw0KGgo=');
+      await shotAPromise;
+    });
+
+    await waitFor(() => expect(screen.getAllByRole('button', { name: '预览截图' })).toHaveLength(2));
+    expect(screen.queryByText('加载截图…')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getAllByRole('button', { name: '预览截图' })[0]!);
+    expect(await screen.findByText('1 / 2')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '下一张截图' }));
+    expect(await screen.findByText('2 / 2')).toBeInTheDocument();
+  });
+
+  test('TaskSidebar 行快捷菜单支持重命名、归档与确认删除', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const task = fake.seedTask({ title: '旧名称任务', status: 'succeeded' });
+    await mount(fake);
+
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    await userEvent.click(await screen.findByRole('button', { name: '重命名' }));
+    const renameInput = await screen.findByLabelText('重命名任务');
+    await userEvent.clear(renameInput);
+    await userEvent.type(renameInput, '已重命名任务{Enter}');
+    await waitFor(() => expect(fake.recordCalls('renameTask').at(-1)).toEqual([{ taskId: task.id, title: '已重命名任务' }]));
+    expect(await within(screen.getByLabelText('任务列表')).findByText('已重命名任务')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    await userEvent.click(await screen.findByRole('button', { name: '归档任务' }));
+    await waitFor(() => expect(fake.recordCalls('archiveTask').at(-1)).toEqual([{ taskId: task.id, archived: true }]));
+
+    await userEvent.click(screen.getByRole('tab', { name: '已归档' }));
+    await userEvent.click(await screen.findByRole('button', { name: '更多操作' }));
+    await userEvent.click(await screen.findByRole('button', { name: '删除任务' }));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(fake.recordCalls('deleteTask').at(-1)).toEqual([{ taskId: task.id }]));
+    expect(screen.queryByRole('button', { name: /已重命名任务/ })).not.toBeInTheDocument();
   });
 
 });
