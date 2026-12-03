@@ -16,7 +16,7 @@ export function DialogContent({ className, ...props }: ComponentProps<typeof Dia
   return (
     <Dialog.Content
       className={cn(
-        'fixed top-1/2 left-1/2 z-80 max-h-[88vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-6 text-[var(--text-primary)] shadow-[var(--shadow-popover)] focus:outline-none',
+        'fixed top-1/2 left-1/2 z-80 max-h-[88vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-6 text-[var(--text-primary)] shadow-[var(--shadow-popover)] focus:outline-none',
         className,
       )}
       {...props}
@@ -37,7 +37,7 @@ export function AlertDialogContent({ className, ...props }: ComponentProps<typeo
   return (
     <AlertDialog.Content
       className={cn(
-        'fixed top-1/2 left-1/2 z-80 max-h-[85vh] w-[min(440px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-6 text-[var(--text-primary)] shadow-[var(--shadow-popover)] focus:outline-none',
+        'fixed top-1/2 left-1/2 z-80 max-h-[85vh] w-[min(440px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-6 text-[var(--text-primary)] shadow-[var(--shadow-popover)] focus:outline-none',
         className,
       )}
       {...props}

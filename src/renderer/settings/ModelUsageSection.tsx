@@ -149,8 +149,8 @@ export function ModelUsageSection({
   if (!agent || !activeDraft || !settings) {
     return (
       <section className="settings-section space-y-5">
-        <h1 className="m-0 text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">模型与用量</h1>
-        <p role="status" className="text-[13px] text-[var(--text-secondary)]">
+        <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">模型与用量</h1>
+        <p role="status" className="text-[14px] text-[var(--text-secondary)]">
           正在加载…
         </p>
       </section>
@@ -212,7 +212,7 @@ export function ModelUsageSection({
           {agent.auth.state === 'cancelling' && (
             <Refresh size={13} className="animate-spin text-[var(--accent-text)]" aria-hidden="true" />
           )}
-          <p className="m-0 text-[13px] text-[var(--text-primary)]">{agent.auth.message}</p>
+          <p className="m-0 text-[14px] text-[var(--text-primary)]">{agent.auth.message}</p>
         </div>
         {agent.auth.state === 'running' && (
           <div className="space-y-2.5">
@@ -229,7 +229,7 @@ export function ModelUsageSection({
                 </Button>
               )}
               {agent.auth.code && (
-                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-card)] px-2.5 py-1 text-[12.5px]">
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-card)] px-2.5 py-1 text-[12px]">
                   <span>验证码：</span>
                   <span className="font-mono font-semibold text-[var(--accent-text)]">{agent.auth.code}</span>
                 </span>
@@ -248,11 +248,11 @@ export function ModelUsageSection({
               >
                 <div className="grid min-w-[200px] flex-1 gap-1.5">
                   {agent.auth.prompt.type === 'manual_code' && (
-                    <span className="text-[11.5px] text-[var(--accent-text)]">
+                    <span className="text-[12px] text-[var(--accent-text)]">
                       请复制浏览器授权完成后的完整回调链接或授权码粘贴到下方：
                     </span>
                   )}
-                  <label className="grid gap-1 text-[12.5px] font-medium text-[var(--text-secondary)]">
+                  <label className="grid gap-1 text-[12px] font-medium text-[var(--text-secondary)]">
                     <span>{agent.auth.prompt.message}</span>
                     {agent.auth.prompt.type === 'select' ? (
                       <AppSelect
@@ -322,17 +322,17 @@ export function ModelUsageSection({
 
   return (
     <section className="settings-section space-y-8">
-      <h1 className="m-0 text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">模型与用量</h1>
+      <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">模型与用量</h1>
 
       {error && (
-        <p role="alert" className="settings-error m-0 rounded-lg bg-[rgba(240,110,123,0.1)] px-4 py-2.5 text-[12.5px] text-[var(--status-red)]">
+        <p role="alert" className="settings-error m-0 rounded-lg bg-[var(--danger-soft)] px-4 py-2.5 text-[12px] text-[var(--status-red)]">
           {error}
         </p>
       )}
 
       <section className="space-y-3.5">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">供应商连接</h2>
+          <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">供应商连接</h2>
           <Button
             type="button"
             variant="ghost"
@@ -351,7 +351,7 @@ export function ModelUsageSection({
           </p>
         )}
         {locked && (
-          <p className="settings-warning m-0 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-[12.5px] text-[var(--status-amber)]">
+          <p className="settings-warning m-0 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-[12px] text-[var(--status-amber)]">
             任务运行或认证期间无法修改模型设置。
           </p>
         )}
@@ -382,7 +382,7 @@ export function ModelUsageSection({
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-2">
-                      <strong className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">{item.name}</strong>
+                      <strong className="truncate text-[14px] font-medium text-[var(--text-primary)]">{item.name}</strong>
                       <Badge variant={item.configured ? 'done' : 'idle'}>
                         {item.configured ? '已配置' : '未连接'}
                       </Badge>
@@ -428,7 +428,7 @@ export function ModelUsageSection({
             })}
           </div>
         ) : (
-          <p className="m-0 text-[13px] text-[var(--text-secondary)]">暂无供应商，请刷新目录。</p>
+          <p className="m-0 text-[14px] text-[var(--text-secondary)]">暂无供应商，请刷新目录。</p>
         )}
 
         {(hiddenCount > 0 || (showAllProviders && !providerSearch.trim())) && (
@@ -451,12 +451,12 @@ export function ModelUsageSection({
 
       <section className="space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">默认模型</h2>
+          <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">默认模型</h2>
           {activeDraft.dirty && <Badge variant="wait">有未保存更改</Badge>}
         </div>
 
         <fieldset disabled={busy || locked} className="m-0 grid grid-cols-1 gap-3.5 border-0 p-0 sm:grid-cols-2">
-          <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+          <label className="grid gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
             <span>供应商</span>
             <AppSelect
               label="供应商"
@@ -468,7 +468,7 @@ export function ModelUsageSection({
             />
           </label>
 
-          <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+          <label className="grid gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
             <span>模型</span>
             <AppSelect
               label="模型"
@@ -498,7 +498,7 @@ export function ModelUsageSection({
             />
           </label>
 
-          <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+          <label className="grid gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
             <span>思考强度</span>
             <AppSelect
               label="思考强度"
@@ -531,16 +531,16 @@ export function ModelUsageSection({
               type="button"
               aria-expanded={showAdvanced || !validLimits}
               onClick={() => setShowAdvanced(value => !value)}
-              className="-mx-2 flex w-[calc(100%+16px)] cursor-pointer items-center justify-between rounded-lg border-0 bg-transparent px-2 py-2 text-left text-[12.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]/45 hover:text-[var(--text-primary)]"
+              className="-mx-2 flex w-[calc(100%+16px)] cursor-pointer items-center justify-between rounded-lg border-0 bg-transparent px-2 py-2 text-left text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]/45 hover:text-[var(--text-primary)]"
             >
               <span>高级参数（超时与轮次）</span>
-              <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
+              <span className="text-[12px] text-[var(--text-muted)] tabular-nums">
                 {`${activeDraft.timeoutInput || '—'} 分钟 · ${activeDraft.maxTurnsInput || '—'} 轮`}
               </span>
             </button>
             {(showAdvanced || !validLimits) && (
               <div className="mt-2.5 grid grid-cols-2 gap-3.5">
-                <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+                <label className="grid gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
                   <span>超时（分钟）</span>
                   <Input
                     type="text"
@@ -564,7 +564,7 @@ export function ModelUsageSection({
                   />
                 </label>
 
-                <label className="grid gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+                <label className="grid gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
                   <span>最大轮次</span>
                   <Input
                     type="text"
@@ -601,10 +601,10 @@ export function ModelUsageSection({
         {testResult && (
           <p
             role="status"
-            className={`m-0 rounded-lg px-3 py-2 text-[12.5px] ${
+            className={`m-0 rounded-lg px-3 py-2 text-[12px] ${
               testResult.ok
                 ? 'bg-[rgba(60,197,135,0.1)] text-[var(--status-green)]'
-                : 'bg-[rgba(240,110,123,0.1)] text-[var(--status-red)]'
+                : 'bg-[var(--danger-soft)] text-[var(--status-red)]'
             }`}
           >
             {testResult.message}（{testResult.latencyMs}ms）
@@ -660,7 +660,7 @@ export function ModelUsageSection({
 
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">用量记录</h2>
+          <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">用量记录</h2>
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="快捷日期范围">
             <Button type="button" variant="ghost" size="xs" onClick={() => applyPreset('today')}>今天</Button>
             <Button type="button" variant="ghost" size="xs" onClick={() => applyPreset(7)}>近 7 天</Button>
@@ -710,7 +710,7 @@ export function ModelUsageSection({
         {usage && (
           <div className="space-y-5 pt-1">
             <div>
-              <p className="m-0 text-[15px] font-semibold text-[var(--text-primary)] tabular-nums">
+              <p className="m-0 text-[16px] font-semibold text-[var(--text-primary)] tabular-nums">
                 总计 {usage.totals.totalTokens.toLocaleString()} tokens · {usage.entries} 条记录
               </p>
               <p className="mt-1 mb-0 text-[12px] text-[var(--text-muted)] tabular-nums">
@@ -719,7 +719,7 @@ export function ModelUsageSection({
             </div>
 
             {usage.entries === 0 && !usage.byDay.length && !usage.byTask.length && !usage.byModel.length ? (
-              <p className="m-0 py-4 text-[12.5px] text-[var(--text-muted)]">
+              <p className="m-0 py-4 text-[12px] text-[var(--text-muted)]">
                 暂无符合条件的用量记录
               </p>
             ) : (
@@ -729,14 +729,14 @@ export function ModelUsageSection({
                   {usage.byDay.length ? (
                     <div className="space-y-0.5">
                       {usage.byDay.map(row => (
-                        <div className="-mx-2 flex items-center justify-between rounded-md px-2 py-1.5 text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]/40 tabular-nums" key={row.date}>
+                        <div className="-mx-2 flex items-center justify-between rounded-lg px-2 py-1.5 text-[12px] transition-colors hover:bg-[var(--bg-hover)]/40 tabular-nums" key={row.date}>
                           <span className="text-[var(--text-primary)]">{row.date}</span>
                           <span className="font-mono text-[var(--text-secondary)]">{row.totals.totalTokens.toLocaleString()}</span>
                         </div>
                       ))}
                     </div>
                   ) : (
-                    <p className="m-0 text-[12.5px] text-[var(--text-muted)]">暂无记录</p>
+                    <p className="m-0 text-[12px] text-[var(--text-muted)]">暂无记录</p>
                   )}
                 </div>
 
@@ -745,7 +745,7 @@ export function ModelUsageSection({
                   {usage.byTask.length ? (
                     <div className="space-y-0.5">
                       {usage.byTask.map(row => (
-                        <div className="-mx-2 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]/40 tabular-nums" key={row.taskId}>
+                        <div className="-mx-2 flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[12px] transition-colors hover:bg-[var(--bg-hover)]/40 tabular-nums" key={row.taskId}>
                           <span className="flex min-w-0 items-center gap-2 text-[var(--text-primary)]">
                             <span className="truncate">{row.title}</span>
                             {!row.available && <Badge variant="idle">已删除</Badge>}
@@ -757,7 +757,7 @@ export function ModelUsageSection({
                       ))}
                     </div>
                   ) : (
-                    <p className="m-0 text-[12.5px] text-[var(--text-muted)]">暂无记录</p>
+                    <p className="m-0 text-[12px] text-[var(--text-muted)]">暂无记录</p>
                   )}
                 </div>
 
@@ -766,7 +766,7 @@ export function ModelUsageSection({
                   {usage.byModel.length ? (
                     <div className="space-y-0.5">
                       {usage.byModel.map(row => (
-                        <div className="-mx-2 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]/40 tabular-nums" key={`${row.provider}:${row.model}`}>
+                        <div className="-mx-2 flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[12px] transition-colors hover:bg-[var(--bg-hover)]/40 tabular-nums" key={`${row.provider}:${row.model}`}>
                           <span className="truncate text-[var(--text-primary)]">
                             {row.provider} / {row.model}
                           </span>
@@ -777,7 +777,7 @@ export function ModelUsageSection({
                       ))}
                     </div>
                   ) : (
-                    <p className="m-0 text-[12.5px] text-[var(--text-muted)]">暂无记录</p>
+                    <p className="m-0 text-[12px] text-[var(--text-muted)]">暂无记录</p>
                   )}
                 </div>
               </div>

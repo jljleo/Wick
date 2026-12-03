@@ -9,7 +9,7 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
   background: transparent;
   color: var(--text-primary, #F2EFE9);
   font-family: 'Geist Variable', "PingFang SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.45;
 }
 
@@ -59,7 +59,7 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
   background: rgba(23, 23, 25, 0.88);
   color: #F2EFE9;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.4;
   white-space: nowrap;
   overflow: hidden;
@@ -98,7 +98,7 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
 
 .mood-failed .walla-buddy-svg,
 .walla-buddy-svg.mood-failed {
-  filter: drop-shadow(0 4px 10px rgba(240, 110, 123, 0.35));
+  filter: drop-shadow(0 4px 10px var(--danger-border));
 }
 
 @keyframes buddy-blink {
@@ -123,7 +123,7 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
   border-radius: 999px;
   background: var(--accent-solid, #D98416);
   color: #171719;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.32);
@@ -176,14 +176,14 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
 .companion-root .artifact-gallery { margin-top: 20px; }
 .companion-root .artifact-gallery h2 { font-size: 14px; }
 .companion-root .artifact-grid { display: flex; flex-wrap: wrap; gap: 8px; }
-.companion-root .artifact-grid button { padding: 0; border: 0; border-radius: 6px; background: transparent; }
-.companion-root .artifact-grid img { display: block; width: 130px; height: 85px; object-fit: cover; border-radius: 6px; }
+.companion-root .artifact-grid button { padding: 0; border: 0; border-radius: 8px; background: transparent; }
+.companion-root .artifact-grid img { display: block; width: 130px; height: 85px; object-fit: cover; border-radius: 8px; }
 html:has(.companion-root) .workbench-overlay { position: fixed; inset: 0; z-index: 90; background: rgba(0, 0, 0, .55); }
 html:has(.companion-root) .artifact-dialog { position: fixed; z-index: 91; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(900px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; padding: 24px; color: var(--text-primary); background: var(--bg-card); border-radius: 12px; }
 html:has(.companion-root) .artifact-dialog h2 { margin-top: 0; }
 html:has(.companion-root) .artifact-dialog p { color: var(--text-secondary); }
 html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%; max-height: 55vh; margin: auto; }
-html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: 7px; color: var(--text-primary); background: var(--bg-elevated); }
+html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: 8px; color: var(--text-primary); background: var(--bg-elevated); }
 .bubble-body {
   display: flex;
   align-items: flex-start;
@@ -198,14 +198,14 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--bg-elevated);
   cursor: pointer;
 }
 .bubble-thumbnail img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .glance-bubble { position: relative; }
 .bubble-status.is-done { color: var(--status-green); }
-.bubble-status.is-failed { color: var(--status-red, #F06E7B); background: rgba(240, 110, 123, 0.14); }
+.bubble-status.is-failed { color: var(--status-red, #F06E7B); background: var(--danger-soft); }
 
 .companion-bubble {
   display: flex;
@@ -229,13 +229,13 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   border-radius: 12px;
   background: var(--bg-card, #1F1F23);
   color: var(--text-primary, #F2EFE9);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 [data-theme="light"] .companion-card {
-  box-shadow: 0 10px 26px rgba(27, 24, 20, 0.16), 0 2px 6px rgba(27, 24, 20, 0.08);
+  box-shadow: var(--shadow-card);
 }
 
 .glance-bubble {
@@ -260,7 +260,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-secondary, #ABA59B);
 }
 
@@ -285,7 +285,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
 }
 
 .command-stale-note {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--accent-text, #F4B44B);
 }
 
@@ -309,7 +309,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
 }
 
 .command-brand-group strong {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.05em;
 }
@@ -350,7 +350,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   gap: 5px;
   height: 28px;
   padding: 0 11px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid transparent;
   font-size: 12px;
   font-weight: 500;
@@ -461,7 +461,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   min-width: 0;
   height: 26px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid var(--border-strong, #3C3C44);
   background: var(--bg-elevated, #232328);
   color: var(--text-primary, #F2EFE9);
@@ -512,7 +512,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   display: flex;
   align-items: center;
   padding: 5px 8px 5px 24px;
-  border-radius: 5px;
+  border-radius: 8px;
   font-size: 12px;
   color: var(--text-primary, #F2EFE9);
   cursor: pointer;
@@ -541,7 +541,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   border: 1px solid var(--border-subtle, #2C2C32);
   border-radius: 8px;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .command-bar textarea {
@@ -572,7 +572,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
 
 .command-hint {
   color: var(--text-muted, #847E75);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .command-error,
@@ -607,7 +607,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
 }
 
 .glance-bubble header strong {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -619,7 +619,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   border-radius: 999px;
   background: var(--bg-elevated, #232328);
   color: var(--text-secondary, #ABA59B);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -637,7 +637,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   -webkit-line-clamp: 3;
   overflow: hidden;
   color: var(--text-secondary, #ABA59B);
-  font-size: 13px;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 
@@ -654,7 +654,7 @@ html:has(.companion-root) .artifact-dialog button { margin-top: 12px; padding: 7
   padding-top: 2px;
 }
 
-.glance-bubble footer .companion-btn { padding: 0 6px; gap: 3px; font-size: 11px; }
+.glance-bubble footer .companion-btn { padding: 0 6px; gap: 3px; font-size: 12px; }
 
 .bubble-answers {
   display: flex;

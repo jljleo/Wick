@@ -152,7 +152,7 @@ export function CompanionRoot(): JSX.Element {
   return (
     <main data-testid="companion-root" className={`companion-root companion-${mode}${mode === 'bubble' && state?.bubbleBelow ? ' companion-bubble-below' : ''}`} style={{ background: 'transparent' }}>
       {bootstrapFailed && lastError ? (
-        <div role="alert" className="companion-card flex w-full items-center justify-between gap-2 px-3 py-2 text-[11.5px] text-[var(--status-red)]">
+        <div role="alert" className="companion-card flex w-full items-center justify-between gap-2 px-3 py-2 text-[12px] text-[var(--status-red)]">
           <span className="min-w-0 truncate">{lastError}</span>
           <button
             type="button"

@@ -30,7 +30,7 @@ const groups = [
       { id: 'browser', label: '日常浏览器', Icon: Globe, colorClass: 'bg-[rgba(60,197,135,0.16)] text-[var(--status-green)]' },
       { id: 'screen', label: '按需看屏', Icon: Monitor, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[#5B93D6]' },
       { id: 'local-files', label: '本地文件与授权', Icon: Folder, colorClass: 'bg-[rgba(224,138,26,0.16)] text-[var(--accent-text)]' },
-      { id: 'commands-skills-mcp', label: '命令、技能与 MCP', Icon: Command, colorClass: 'bg-[rgba(240,110,123,0.16)] text-[var(--status-red)]' },
+      { id: 'commands-skills-mcp', label: '命令、技能与 MCP', Icon: Command, colorClass: 'bg-[var(--danger-soft)] text-[var(--status-red)]' },
     ],
   },
 ] as const;
@@ -64,7 +64,7 @@ export function SettingsView({ section, onSelectSection }: SettingsViewProps): J
         <div className="flex flex-col gap-5">
           {groups.map(group => (
             <section key={group.title} className="space-y-1">
-              <h2 className="m-0 px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+              <h2 className="m-0 px-2.5 pb-1 text-[12px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                 {group.title}
               </h2>
               {group.items.map(({ id, label, Icon, colorClass }) => {
@@ -76,7 +76,7 @@ export function SettingsView({ section, onSelectSection }: SettingsViewProps): J
                     aria-current={active ? 'page' : undefined}
                     onClick={() => onSelectSection(id)}
                     className={cn(
-                      'flex w-full items-center gap-2.5 rounded-xl border border-transparent px-2.5 py-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
+                      'flex w-full items-center gap-2.5 rounded-xl border border-transparent px-2.5 py-2 text-left text-[14px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
                       active
                         ? 'border-[var(--accent-solid)]/25 bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]'
                         : 'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',

@@ -5,7 +5,7 @@ import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { needsBrowserOutcomeReview, useAppStore } from '../store/app-store.ts';
 import { SafeMarkdown } from './SafeMarkdown.tsx';
-import { TASK_STATUS_META } from './ai-elements/task-card.tsx';
+import { getTaskStatusMeta } from './ai-elements/task-status.ts';
 import { Badge } from './ui/badge.tsx';
 import { Button } from './ui/button.tsx';
 import { Input } from './ui/input.tsx';
@@ -59,7 +59,7 @@ export function QuickLookView({
 
   const promptQuestion = detail?.messages.findLast(message => message.role === 'user')?.text;
   const reply = detail?.messages.findLast(message => message.role === 'assistant')?.text ?? task?.action ?? '';
-  const statusMeta = task ? TASK_STATUS_META[task.status] : null;
+  const statusMeta = task ? getTaskStatusMeta(task) : null;
   const reviewNeeded = Boolean(task && needsBrowserOutcomeReview(task));
   const pendingCount = task?.pending.length ?? 0;
   const blockedReason = !task
@@ -110,7 +110,7 @@ export function QuickLookView({
     >
       <header className="quick-look-header flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 px-5 py-3">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <h2 className="m-0 truncate text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <h2 className="m-0 truncate text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
             {task?.title ?? '任务不可用'}
           </h2>
           {statusMeta && <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>}
@@ -147,20 +147,20 @@ export function QuickLookView({
       {(promptQuestion || task?.error || blockedReason) && (
         <div className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-5 py-2.5 text-[12px]">
           {promptQuestion && (
-            <p className="m-0 line-clamp-2 text-[var(--text-secondary)]">
-              <strong className="mr-1.5 font-medium text-[var(--text-muted)]">指令:</strong>
-              <span>{promptQuestion}</span>
-            </p>
+            <div className="flex items-start gap-2">
+              <strong className="shrink-0 font-medium text-[var(--text-muted)]">指令</strong>
+              <p className="m-0 min-w-0 line-clamp-2 break-words text-[var(--text-secondary)]">{promptQuestion}</p>
+            </div>
           )}
           {task?.error && (
-            <p className="m-0 text-[var(--status-red)]">
-              <strong className="mr-1.5 font-medium">错误:</strong>
-              <span>{task.error}</span>
-            </p>
+            <div className="flex items-start gap-2 text-[var(--status-red)]">
+              <strong className="shrink-0 font-medium">错误</strong>
+              <p className="m-0 min-w-0 break-words">{task.error}</p>
+            </div>
           )}
           {blockedReason && (
-            <div className="flex items-center justify-between gap-2 text-[var(--accent-text)]" data-testid="quick-look-blocked-reason">
-              <span>{blockedReason}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--accent-text)]" data-testid="quick-look-blocked-reason">
+              <span className="min-w-0 break-words">{blockedReason}</span>
               {onOpenInWorkbench && (reviewNeeded || pendingCount > 0 || workspaceBusy) && (
                 <Button type="button" variant="secondary" size="xs" onClick={() => onOpenInWorkbench(taskId)}>
                   去处理
@@ -175,13 +175,13 @@ export function QuickLookView({
         {reply ? (
           <SafeMarkdown content={reply} />
         ) : (
-          <p className="m-0 text-[13px] text-[var(--text-secondary)]">暂时没有可预览的内容。</p>
+          <p className="m-0 text-[14px] text-[var(--text-secondary)]">暂时没有可预览的内容。</p>
         )}
         {detail && <ArtifactGallery detail={detail} />}
       </div>
 
       {error && (
-        <p role="alert" className="mx-5 mb-2 rounded-lg bg-[rgba(240,110,123,0.12)] px-3 py-1.5 text-[12px] text-[var(--status-red)]">
+        <p role="alert" className="mx-5 mb-2 rounded-lg bg-[var(--danger-soft)] px-3 py-1.5 text-[12px] text-[var(--status-red)]">
           {error}
         </p>
       )}

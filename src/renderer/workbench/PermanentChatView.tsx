@@ -1,21 +1,48 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import * as Popover from '@radix-ui/react-popover';
-import { AtSign, Box, Globe, Plus, Send, Sparkles, TaskSquare, X } from 'reicon-react';
-import type { SettingsSection } from '../../electron/contract.ts';
+import { AtSign, ChevronRight, Globe, Plus, Sparkles, TaskSquare, X } from 'reicon-react';
+import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { needsBrowserOutcomeReview, selectWorkTasks, useAppStore } from '../store/app-store.ts';
 import { Message } from '../components/ai-elements/message.tsx';
-import { PromptInput, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
-import { TaskCard } from '../components/ai-elements/task-card.tsx';
+import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerModelLabel, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
+import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
+import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
-import type { TaskDetail, TaskSummary } from '../../storage/workspace-contract.ts';
+import type { TaskSummary } from '../../storage/workspace-contract.ts';
+
+const STARTERS = [
+  {
+    title: '整理信息',
+    description: '把笔记或会议纪要整理成摘要与行动项',
+    text: '请帮我整理以下信息：',
+    Icon: Sparkles,
+    iconClass: 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
+  },
+  {
+    title: '调研网页',
+    description: '比较多个网页中的方案、价格与结论',
+    text: '请帮我调研：',
+    Icon: Globe,
+    iconClass: 'bg-[rgba(60,197,135,0.14)] text-[var(--status-green)]',
+  },
+  {
+    title: '梳理计划',
+    description: '把目标拆成步骤、优先级与检查清单',
+    text: '请帮我梳理计划：',
+    Icon: TaskSquare,
+    iconClass: 'bg-[var(--bg-card)] text-[var(--text-secondary)]',
+  },
+];
 
 export type PermanentDraftState = {
   text: string;
   targetId: string | null;
   todo: boolean;
+  browserTarget?: BrowserTarget;
 };
 
 export type PermanentOperationState = {
@@ -37,45 +64,30 @@ function findMentionMatch(value: string, cursor: number): { position: number; qu
   return { position: atIndex, query };
 }
 
-function WorkTaskCard({
-  task,
-  detail,
-  onSelectTask,
-  onOpenQuickLook,
-}: {
-  task: TaskSummary;
-  detail?: TaskDetail;
-  onSelectTask: (id: string | null) => void;
-  onOpenQuickLook?: (id: string) => void;
-}) {
-  const [thumbnail, setThumbnail] = useState<string | null>(null);
-  const screenshot = detail?.events.findLast(event => event.browser?.screenshots.length);
-  const path = screenshot?.browser?.screenshots.at(-1);
+function stripMentionText(text: string, span: { position: number; end: number } | null): string {
+  return span !== null && text[span.position] === '@'
+    ? text.slice(0, span.position) + text.slice(span.end)
+    : text;
+}
 
-  useEffect(() => {
-    let active = true;
-    setThumbnail(null);
-    if (screenshot && path) {
-      void getDesktopApi()
-        .getTaskScreenshot({ taskId: task.id, sessionId: screenshot.agentId, eventId: screenshot.id, path })
-        .then(image => {
-          if (active) setThumbnail(image);
-        })
-        .catch(() => {});
-    }
-    return () => {
-      active = false;
-    };
-  }, [task.id, screenshot?.id, path]);
-
+function TaskReference({ task, onSelectTask }: { task: TaskSummary; onSelectTask: (id: string | null) => void }) {
+  const status = getTaskStatusMeta(task);
   return (
-    <TaskCard
-      task={task}
-      detail={detail}
-      thumbnail={thumbnail}
-      onSelectTask={onSelectTask}
-      onOpenQuickLook={onOpenQuickLook}
-    />
+    <button
+      type="button"
+      aria-label={`打开任务 ${task.title}`}
+      onClick={() => onSelectTask(task.id)}
+      className="task-reference flex w-full min-w-0 items-center justify-between gap-3 rounded-xl bg-[var(--bg-card)]/75 px-3 py-2 text-left transition-colors hover:bg-[var(--bg-card)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <TaskSquare size={14} className="shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+        <span className="truncate text-[14px] font-medium text-[var(--text-primary)]">{task.title}</span>
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        <Badge variant={status.variant}>{status.label}</Badge>
+        <ChevronRight size={13} className="text-[var(--text-muted)]" aria-hidden="true" />
+      </span>
+    </button>
   );
 }
 
@@ -86,7 +98,8 @@ export function PermanentChatView({
   unconfigured,
   onOpenSettings,
   onSelectTask,
-  onOpenQuickLook,
+  taskReferenceIds,
+  onTaskCreated,
   onCreateStarter,
 }: {
   draft: PermanentDraftState;
@@ -95,21 +108,28 @@ export function PermanentChatView({
   unconfigured: boolean;
   onOpenSettings: (section?: SettingsSection) => void;
   onSelectTask: (id: string | null) => void;
-  onOpenQuickLook?: (id: string) => void;
-  onCreateStarter: (title: string, text: string) => void;
+  taskReferenceIds: string[];
+  onTaskCreated: (taskId: string) => void;
+  onCreateStarter: (text: string) => void;
 }) {
   const workspace = useAppStore(state => state.workspace);
+  const agent = useAppStore(state => state.agentState);
+  const browserTree = useAppStore(state => state.browserTree);
   const companionState = useAppStore(state => state.companionState);
   const homeTaskId = companionState?.homeTaskId ?? null;
   const details = useAppStore(state => state.taskDetails);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
-  const { text, targetId, todo } = draft;
+  const { text, targetId, todo, browserTarget } = draft;
   const setText = (next: string | ((current: string) => string)) =>
     setDraft(current => ({ ...current, text: typeof next === 'function' ? next(current.text) : next }));
   const setTargetId = (nextId: string | null) => setDraft(current => ({ ...current, targetId: nextId }));
   const setTodo = (next: boolean | ((current: boolean) => boolean)) =>
     setDraft(current => ({ ...current, todo: typeof next === 'function' ? next(current.todo) : next }));
+  const setBrowserTarget = (next?: BrowserTarget) => {
+    setDraft(current => ({ ...current, browserTarget: next }));
+    operation.current = null;
+  };
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
@@ -127,8 +147,24 @@ export function PermanentChatView({
   const safeIndex = filteredTasks.length ? Math.min(index, filteredTasks.length - 1) : 0;
   const target = workTasks.find(task => task.id === targetId);
   const home = tasks.find(task => task.id === homeTaskId && !task.archivedAt);
+  const taskReferences = taskReferenceIds.flatMap(id => {
+    const task = tasks.find(item => item.id === id);
+    return task ? [task] : [];
+  });
   const ids = [home?.id, ...workTasks.map(task => task.id)].filter((id): id is string => Boolean(id));
   const fingerprint = ids.join(',');
+  const browserChoices = browserTree?.browsers.flatMap(browser =>
+    browser.tabs.map(tab => ({
+      target: { browserId: browser.browserId, tabId: tab.tabId },
+      label: `${browser.browserName} · ${tab.title || tab.url}`,
+      active: tab.active,
+    })),
+  ) ?? [];
+  const browserTargetExists = browserChoices.some(choice =>
+    choice.target.browserId === browserTarget?.browserId && choice.target.tabId === browserTarget.tabId,
+  );
+  const staleBrowserTarget = Boolean(browserTarget && browserTree && !browserTargetExists);
+  const activeBrowserChoices = browserChoices.filter(choice => choice.active);
 
   const stream = [
     ...(home
@@ -144,18 +180,10 @@ export function PermanentChatView({
           ),
         }))
       : []),
-    ...workTasks.map(task => ({
-      at: details[task.id]?.messages[0]?.at ?? task.createdAt,
+    ...taskReferences.map(task => ({
+      at: task.createdAt,
       key: task.id,
-      node: (
-        <WorkTaskCard
-          key={task.id}
-          task={task}
-          detail={details[task.id]}
-          onSelectTask={onSelectTask}
-          onOpenQuickLook={onOpenQuickLook}
-        />
-      ),
+      node: <TaskReference key={task.id} task={task} onSelectTask={onSelectTask} />,
     })),
   ].sort((a, b) => a.at.localeCompare(b.at) || a.key.localeCompare(b.key));
 
@@ -171,10 +199,7 @@ export function PermanentChatView({
       ...current,
       targetId: id,
       todo: false,
-      text:
-        span !== null && current.text[span.position] === '@'
-          ? current.text.slice(0, span.position) + current.text.slice(span.end)
-          : current.text,
+      text: stripMentionText(current.text, span),
     }));
     mentionSpan.current = null;
     setMentionQuery('');
@@ -187,6 +212,10 @@ export function PermanentChatView({
     const isTodo = todo || text.startsWith('/task ');
     const content = (text.startsWith('/task ') ? text.slice(6) : text).trim();
     if (!content || sending || workspace?.busy) return;
+    if (staleBrowserTarget) {
+      setError('原附加网页已关闭，请重新选择或移除网页。');
+      return;
+    }
     if (targetId && !target) {
       setError('所选任务已不可用，请重新选择。');
       return;
@@ -196,8 +225,9 @@ export function PermanentChatView({
       return;
     }
     const existing = target ?? (!isTodo ? home : undefined);
-    if (existing?.status === 'paused' && content.length > 4000) {
-      setError('介入内容不能超过 4000 字。');
+    const limit = existing?.status === 'paused' ? 4000 : 20000;
+    if (content.length > limit) {
+      setError(`内容不能超过 ${limit} 字。`);
       return;
     }
     if (
@@ -223,14 +253,21 @@ export function PermanentChatView({
           });
           pending.taskId = destination.id;
         }
+        if (isTodo) onTaskCreated(destination.id);
         if (!isTodo) await getDesktopApi().setAppPreferences({ homeTaskId: destination.id });
       }
-      const input = { taskId: destination.id, text: pending.text, requestId: pending.requestId };
+      const input = {
+        taskId: destination.id,
+        text: pending.text,
+        requestId: pending.requestId,
+        ...(browserTarget ? { target: browserTarget } : {}),
+      };
       if (destination.status === 'paused') await getDesktopApi().interveneTask(input);
       else await getDesktopApi().sendTaskMessage(input);
       setText('');
       setTargetId(null);
       setTodo(false);
+      setBrowserTarget(undefined);
       operation.current = null;
       await refreshWorkspace();
       await refreshTask(destination.id);
@@ -241,7 +278,9 @@ export function PermanentChatView({
     }
   };
 
-  const activeLimit = target?.status === 'paused' ? 4000 : 20000;
+  const activeDestination = target ?? (!todo && !text.startsWith('/task ') ? home : undefined);
+  const activeLimit = activeDestination?.status === 'paused' ? 4000 : 20000;
+  const targetBlocked = Boolean(target && (target.archivedAt || target.status === 'running' || target.pending.length || needsBrowserOutcomeReview(target)));
   const showSuggestion = Boolean(
     !companionState?.suggestionDismissed
       && !todo
@@ -254,11 +293,13 @@ export function PermanentChatView({
   return (
     <div className="permanent-chat walla-dot-canvas flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="permanent-stream min-h-0 flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto flex w-full max-w-[740px] flex-col gap-3.5">
+        <div className="mx-auto flex min-h-full w-full max-w-[768px] flex-col gap-3.5">
           {stream.length === 0 ? (
             unconfigured ? (
-              <div className="mx-auto mt-14 flex w-full max-w-[420px] flex-col items-center gap-4 text-center">
-                <Sparkles size={24} className="text-[var(--accent-text)]" aria-hidden="true" />
+              <div className="mx-auto flex w-full max-w-[420px] flex-1 flex-col items-center justify-center gap-4 py-6 text-center">
+                <div className="h-14 w-14">
+                  <WallaBuddySvg mood="idle" reduceMotion={companionState?.reduceMotion ?? false} />
+                </div>
                 <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
                   尚未配置模型
                 </h2>
@@ -267,45 +308,39 @@ export function PermanentChatView({
                 </Button>
               </div>
             ) : (
-            <div className="flex flex-col items-center pt-12 pb-4 text-center">
-              <Box size={24} className="mb-3 text-[var(--accent-text)]" aria-hidden="true" />
-              <h2 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+            <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
+              <div className="mb-3 h-14 w-14">
+                <WallaBuddySvg mood="idle" reduceMotion={companionState?.reduceMotion ?? false} />
+              </div>
+              <h2 className="m-0 text-[24px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
                 新对话
               </h2>
-              {!tasks.length && (
-                <div className="workbench-starters mt-7 grid w-full max-w-[600px] grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <BrowserContextPicker
+                choices={activeBrowserChoices}
+                value={browserTarget}
+                disabled={!activeBrowserChoices.length}
+                triggerLabel="附加当前浏览器标签页"
+                onChange={target => {
+                  setBrowserTarget(target);
+                  textareaRef.current?.focus();
+                }}
+              />
+              <div className="workbench-starters mt-7 grid w-full max-w-[600px] grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {STARTERS.map(({ title, description, text: starterText, Icon, iconClass }) => (
                   <button
                     type="button"
-                    onClick={() => onCreateStarter('整理信息', '请帮我整理以下信息：')}
+                    key={title}
+                    onClick={() => onCreateStarter(starterText)}
                     className="group flex flex-col items-start gap-2 rounded-xl bg-[var(--bg-elevated)]/65 p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
                   >
-                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
-                      <Sparkles size={14} aria-hidden="true" />
+                    <span className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${iconClass}`}>
+                      <Icon size={14} aria-hidden="true" />
                     </span>
-                    <span className="text-[13px] font-medium text-[var(--text-primary)]">整理信息</span>
+                    <span className="text-[14px] font-medium text-[var(--text-primary)]">{title}</span>
+                    <span className="text-[12px] leading-relaxed text-[var(--text-secondary)]">{description}</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onCreateStarter('调研网页', '请帮我调研：')}
-                    className="group flex flex-col items-start gap-2 rounded-xl bg-[var(--bg-elevated)]/65 p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
-                  >
-                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[rgba(60,197,135,0.14)] text-[var(--status-green)]">
-                      <Globe size={14} aria-hidden="true" />
-                    </span>
-                    <span className="text-[13px] font-medium text-[var(--text-primary)]">调研网页</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onCreateStarter('梳理计划', '请帮我梳理计划：')}
-                    className="group flex flex-col items-start gap-2 rounded-xl bg-[var(--bg-elevated)]/65 p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
-                  >
-                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--bg-card)] text-[var(--text-secondary)]">
-                      <TaskSquare size={14} aria-hidden="true" />
-                    </span>
-                    <span className="text-[13px] font-medium text-[var(--text-primary)]">梳理计划</span>
-                  </button>
-                </div>
-              )}
+                ))}
+              </div>
             </div>
             )
           ) : null}
@@ -313,14 +348,14 @@ export function PermanentChatView({
           {stream.map(item => item.node)}
 
           {thinking && (
-            <div role="status" className="flex items-center gap-2 px-1 text-[12.5px] text-[var(--text-secondary)]">
+            <div role="status" className="flex items-center gap-2 px-1 text-[12px] text-[var(--text-secondary)]">
               <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-solid)]" />
               <span>WALLA 正在思考…</span>
             </div>
           )}
 
           {showSuggestion && (
-            <div className="permanent-suggestion flex items-center justify-between gap-3 rounded-lg bg-[var(--accent-soft)]/45 px-3.5 py-2 text-[12.5px]">
+            <div className="permanent-suggestion flex items-center justify-between gap-3 rounded-lg bg-[var(--accent-soft)]/45 px-3.5 py-2 text-[12px]">
               <div className="flex items-center gap-2 text-[var(--text-primary)]">
                 <Sparkles size={14} className="shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
                 <span>有需要持续跟进的事情？</span>
@@ -355,7 +390,7 @@ export function PermanentChatView({
       </div>
 
       <div className="bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
-        <div className="mx-auto w-full max-w-[740px]">
+        <div className="mx-auto w-full max-w-[768px]">
           <PromptInput
             className="permanent-composer"
           onSubmit={event => {
@@ -363,25 +398,39 @@ export function PermanentChatView({
             void send();
           }}
         >
-          {target && (
-            <div className="mb-2 flex items-center">
-              <button
-                type="button"
-                className="mention-chip inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-solid)]/30 bg-[var(--accent-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--accent-text)] hover:opacity-85"
-                onClick={() => setTargetId(null)}
-              >
-                <span>@{target.title}</span>
-                <X size={11} aria-hidden="true" />
-              </button>
+          {(target || todo || browserTarget) && (
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              {target && (
+                <span className="mention-chip inline-flex max-w-full items-center gap-1.5 rounded-full bg-[var(--accent-soft)] py-0.5 pl-2.5 pr-1 text-[12px] font-medium text-[var(--accent-text)]">
+                  <span className="min-w-0 truncate">@{target.title}</span>
+                  <Button type="button" variant="ghost" size="icon-sm" className="h-6 w-6" aria-label="取消指定任务" onClick={() => { setTargetId(null); operation.current = null; }}>
+                    <X size={11} aria-hidden="true" />
+                  </Button>
+                </span>
+              )}
+              {todo && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] py-0.5 pl-2.5 pr-1 text-[12px] font-medium text-[var(--accent-text)]">
+                  独立任务
+                  <Button type="button" variant="ghost" size="icon-sm" className="h-6 w-6" aria-label="取消独立任务" onClick={() => { setTodo(false); operation.current = null; }}>
+                    <X size={11} aria-hidden="true" />
+                  </Button>
+                </span>
+              )}
+              {browserTarget && (
+                <BrowserContextChip
+                  label={browserChoices.find(choice => choice.target.browserId === browserTarget.browserId && choice.target.tabId === browserTarget.tabId)?.label ?? '已选网页'}
+                  stale={staleBrowserTarget}
+                  onRemove={() => setBrowserTarget(undefined)}
+                />
+              )}
             </div>
           )}
 
-          <textarea
+          <PromptInputTextarea
             ref={textareaRef}
             aria-label="WALLA 消息"
-            placeholder="告诉 WALLA 你想做什么…（输入 @ 指定任务，/task 创建新任务）"
+            placeholder="告诉 WALLA 你想做什么…"
             value={text}
-            rows={2}
             onChange={event => {
               const value = event.target.value;
               const cursor = event.target.selectionStart;
@@ -420,7 +469,7 @@ export function PermanentChatView({
               } else if (pickerOpen && event.key === 'Escape') {
                 event.preventDefault();
                 setPickerOpen(false);
-              } else if (pickerOpen && event.key === 'Enter' && filteredTasks[safeIndex]) {
+              } else if (pickerOpen && event.key === 'Enter' && !event.nativeEvent.isComposing && filteredTasks[safeIndex]) {
                 event.preventDefault();
                 choose(filteredTasks[safeIndex].id);
               } else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -428,11 +477,16 @@ export function PermanentChatView({
                 void send();
               }
             }}
-            className="w-full min-h-[64px] resize-none border-0 bg-transparent p-1 text-[13.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
 
           <PromptInputToolbar className="permanent-actions">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
+              <BrowserContextPicker
+                choices={browserChoices}
+                value={browserTarget}
+                disabled={sending}
+                onChange={setBrowserTarget}
+              />
               <Popover.Root open={pickerOpen} onOpenChange={open => {
                 setPickerOpen(open);
                 if (!open) setMentionQuery('');
@@ -440,16 +494,15 @@ export function PermanentChatView({
                 <Popover.Trigger asChild>
                   <Button
                     type="button"
-                    variant="subtle"
-                    size="sm"
-                    aria-label="@ 指定任务"
+                    variant={todo || target ? 'secondary' : 'ghost'}
+                    size="icon-sm"
+                    aria-label="选择任务目的地"
+                    title="选择任务目的地"
                     onClick={() => {
-                      mentionSpan.current = text.endsWith('@') ? { position: text.length - 1, end: text.length } : null;
                       setMentionQuery('');
                     }}
                   >
-                    <AtSign size={13} aria-hidden="true" />
-                    <span>指定任务</span>
+                    <AtSign size={14} aria-hidden="true" />
                   </Button>
                 </Popover.Trigger>
                 <Popover.Portal>
@@ -460,6 +513,23 @@ export function PermanentChatView({
                     className="mention-picker z-50 min-w-[220px] max-w-[320px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-1.5 text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
                     onOpenAutoFocus={event => event.preventDefault()}
                   >
+                    <button
+                      type="button"
+                      className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] font-medium text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+                      onClick={() => {
+                        const span = mentionSpan.current;
+                        setDraft(current => ({ ...current, text: stripMentionText(current.text, span) }));
+                        mentionSpan.current = null;
+                        setMentionQuery('');
+                        setTodo(true);
+                        setTargetId(null);
+                        setPickerOpen(false);
+                        operation.current = null;
+                      }}
+                    >
+                      <Plus size={13} aria-hidden="true" />
+                      <span>新建独立任务</span>
+                    </button>
                     <div role="listbox" aria-label="选择任务" className="grid max-h-[220px] gap-0.5 overflow-y-auto">
                       {filteredTasks.map((task, i) => (
                         <button
@@ -469,7 +539,7 @@ export function PermanentChatView({
                           key={task.id}
                           onClick={() => choose(task.id)}
                           className={cn(
-                            'flex w-full items-center justify-between truncate rounded-lg border-0 px-2.5 py-2 text-left text-[12.5px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]',
+                            'flex w-full items-center justify-between truncate rounded-lg border-0 px-2.5 py-2 text-left text-[12px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]',
                             i === safeIndex && 'bg-[var(--bg-hover)] font-medium',
                           )}
                         >
@@ -485,41 +555,15 @@ export function PermanentChatView({
                   </Popover.Content>
                 </Popover.Portal>
               </Popover.Root>
-
-              <Button
-                type="button"
-                variant={todo ? 'secondary' : 'subtle'}
-                size="sm"
-                aria-pressed={todo}
-                className={cn(
-                  todo && 'border-[var(--accent-solid)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)]',
-                )}
-                onClick={() => {
-                  setTodo(value => !value);
-                  setTargetId(null);
-                }}
-              >
-                <Plus size={13} aria-hidden="true" />
-                <span>作为独立任务</span>
-              </Button>
             </div>
 
-            <div className="flex items-center gap-2.5">
-              {text.length > 0 && (
-                <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                  {text.length} / {activeLimit}
-                </span>
-              )}
-              <Button
-                type="submit"
-                variant="primary"
-                size="md"
-                className="workbench-primary"
+            <div className="flex min-w-0 items-center gap-2">
+              <ComposerCharacterCount length={text.length} limit={activeLimit} />
+              <ComposerModelLabel model={agent?.settings.agent.model} />
+              <ComposerSendButton
+                variant={unconfigured || targetBlocked ? 'secondary' : 'primary'}
                 disabled={sending || workspace?.busy || !text.trim()}
-              >
-                <Send size={13} aria-hidden="true" />
-                <span>发送</span>
-              </Button>
+              />
             </div>
           </PromptInputToolbar>
 

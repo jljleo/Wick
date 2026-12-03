@@ -2,8 +2,18 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const FROZEN_THEME_TOKENS = ['#171719', '#FAF8F4', '#D98416', '#C87810'];
+const FROZEN_THEME_TOKENS = [
+  '#171719', '#FAF8F4', '#D98416', '#C87810', '#948E84', '#635B50',
+  '--danger-solid', '--danger-soft', '--danger-border',
+  '--shadow-control', '--shadow-card', '--shadow-composer', '--shadow-popover',
+];
 const DRIFTED_COLOR_RE = /#(?:141416|E08A1A)\b/i;
+const FONT_CLASS_RE = /text-\[(\d+(?:\.\d+)?)px\]/g;
+const CSS_FONT_RE = /font-size:\s*(\d+(?:\.\d+)?)px/g;
+const ALLOWED_FONT_SIZES = new Set([12, 14, 16, 20, 24]);
+const HARDCODED_DANGER_RE = /rgba\(240,\s*110,\s*123|#(?:B82E3F|A02333)\b/i;
+const LEGACY_RADIUS_RE = /rounded-(?:md|2xl)\b|border-radius:\s*[567]px\b/;
+const LEGACY_WIDTH_RE = /max-w-\[(?:740|760)px\]/;
 const OFF_GRID_25_RE = /(?:^|[\s'"`])(?:p|px|py|pl|pr|pt|pb|m|mx|my|mt|mb|ml|mr|gap)-2\.5\b/;
 const UNNAMED_GROUP_MODIFIER_RE = /^group-(?:hover|focus-within|focus-visible|active):/;
 const PERSONAL_PATH_RE = new RegExp('(?:/' + 'Users/|/' + 'home/)');
@@ -106,7 +116,31 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
   }
 
-  // 5. Repo-portable files must not hardcode personal home absolute paths
+  // 5. Renderer typography, semantic danger colors, radii and content-width invariants
+  for (const file of await listFiles(join(rootDir, 'src/renderer'), /\.(?:tsx|css)$/)) {
+    const source = await readFile(file, 'utf8');
+    for (const match of source.matchAll(FONT_CLASS_RE)) {
+      if (!ALLOWED_FONT_SIZES.has(Number(match[1]))) {
+        errors.push(`${relative(rootDir, file)} uses off-ramp font size ${match[1]}px; use 12/14/16/20/24.`);
+      }
+    }
+    for (const match of source.matchAll(CSS_FONT_RE)) {
+      if (!ALLOWED_FONT_SIZES.has(Number(match[1]))) {
+        errors.push(`${relative(rootDir, file)} uses off-ramp CSS font size ${match[1]}px; use 12/14/16/20/24.`);
+      }
+    }
+    if (file !== cssPath && HARDCODED_DANGER_RE.test(source)) {
+      errors.push(`${relative(rootDir, file)} contains hardcoded danger color; use semantic danger tokens.`);
+    }
+    if (LEGACY_RADIUS_RE.test(source)) {
+      errors.push(`${relative(rootDir, file)} uses legacy radius; use rounded-lg/rounded-xl/rounded-full or radius tokens.`);
+    }
+    if (LEGACY_WIDTH_RE.test(source)) {
+      errors.push(`${relative(rootDir, file)} uses legacy 740/760px content width; use max-w-[768px].`);
+    }
+  }
+
+  // 6. Repo-portable files must not hardcode personal home absolute paths
   const docCandidates = ['AGENTS.md', 'DESIGN.md', 'README.md', 'CODING_STANDARDS.md']
     .map(name => join(rootDir, name));
   const portabilityFiles = [

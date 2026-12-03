@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { Globe, Pause, Send, Stop } from 'reicon-react';
+import { Pause, Stop } from 'reicon-react';
 import type { BrowserTarget } from '../../electron/contract.ts';
 import type { TaskDetail, TaskSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
-import { PromptInput, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerModelLabel, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { AppSelect } from '../components/ui/select.tsx';
 import { needsBrowserOutcomeReview, useAppStore } from '../store/app-store.ts';
 
 export type ComposerDraft = { text: string; target?: BrowserTarget };
@@ -34,6 +33,7 @@ export function TaskComposer({
   submissions: RefObject<Record<string, PendingSubmission | undefined>>;
 }) {
   const tree = useAppStore(state => state.browserTree);
+  const agent = useAppStore(state => state.agentState);
   const tasks = useAppStore(state => state.workspace?.tasks ?? []);
   const homeTaskId = useAppStore(state => state.companionState?.homeTaskId ?? null);
   const refreshTask = useAppStore(state => state.refreshTask);
@@ -44,6 +44,7 @@ export function TaskComposer({
   const paused = task.status === 'paused';
   const needsReview = needsBrowserOutcomeReview(task);
   const blocked = Boolean(task.archivedAt) || needsReview || task.pending.length > 0;
+  const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
   const limit = paused ? 4000 : 20000;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const choices =
@@ -57,6 +58,8 @@ export function TaskComposer({
     ? choices.some(item => item.target.browserId === draft.target!.browserId && item.target.tabId === draft.target!.tabId)
     : false;
   const staleTarget = Boolean(draft.target && tree && !targetExists);
+  const targetLabel = choices.find(item => item.target.browserId === draft.target?.browserId && item.target.tabId === draft.target.tabId)?.label ?? '已选网页';
+  const participant = task.participants.find(item => item.sessionId === task.primarySessionId);
   const busyTask = busyTaskId ? tasks.find(item => item.id === busyTaskId) : undefined;
 
   useEffect(() => {
@@ -177,60 +180,25 @@ export function TaskComposer({
 
   return (
     <div className="task-composer shrink-0 bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
-      <div className="mx-auto w-full max-w-[760px]">
+      <div className="mx-auto w-full max-w-[768px]">
         <PromptInput
           onSubmit={event => {
             event.preventDefault();
             void send();
           }}
         >
-          <div className="composer-context mb-2 flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-secondary)]">
-            <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
-              <Globe size={13} aria-hidden="true" />
-              <span>网页标签</span>
-            </span>
-            <AppSelect
-              label="任务网页标签"
-              disabled={busy}
-              value={targetExists && draft.target ? JSON.stringify(draft.target) : ''}
-              onChange={value =>
-                update({
-                  ...draft,
-                  target: choices.find(item => JSON.stringify(item.target) === value)?.target,
-                })
-              }
-              options={[
-                { value: '', label: '不附加网页' },
-                ...choices.map(item => ({ value: JSON.stringify(item.target), label: item.label })),
-              ]}
-              className="h-7 max-w-[340px] text-[12px]"
-            />
-            {draft.target && targetExists && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => void control(() => getDesktopApi().focusBrowserTab(draft.target!))}
-              >
-                定位标签页
-              </Button>
-            )}
-            {staleTarget && (
-              <>
-                <span className="text-[11.5px] text-[var(--accent-text)]">原附加网页已关闭</span>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="xs"
-                  onClick={() => update({ ...draft, target: undefined })}
-                >
-                  移除网页
-                </Button>
-              </>
-            )}
-          </div>
+          {draft.target && (
+            <div className="composer-context mb-2 flex flex-wrap gap-2">
+              <BrowserContextChip
+                label={targetLabel}
+                stale={staleTarget}
+                onRemove={() => update({ ...draft, target: undefined })}
+                onFocus={targetExists ? () => void control(() => getDesktopApi().focusBrowserTab(draft.target!)) : undefined}
+              />
+            </div>
+          )}
 
-          <textarea
+          <PromptInputTextarea
             ref={textareaRef}
             aria-label="任务消息"
             placeholder={paused ? '输入介入指令…' : '告诉 WALLA 要做什么…'}
@@ -243,7 +211,6 @@ export function TaskComposer({
                 void send();
               }
             }}
-            className="w-full min-h-[72px] resize-none border-0 bg-transparent p-1 text-[13.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
           />
 
           {task.archivedAt ? (
@@ -267,7 +234,7 @@ export function TaskComposer({
               {busyTask?.status === 'running' && (
                 <Button
                   type="button"
-                  variant="danger"
+                  variant="secondary"
                   size="xs"
                   disabled={busy}
                   onClick={() =>
@@ -284,10 +251,15 @@ export function TaskComposer({
           )}
 
           <PromptInputToolbar className="composer-actions">
-            <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
-              {draft.text.length} / {limit}
-            </span>
-            <div className="flex items-center gap-2">
+            <BrowserContextPicker
+              choices={choices}
+              value={draft.target}
+              disabled={busy}
+              onChange={target => update({ ...draft, target })}
+            />
+            <div className="flex min-w-0 items-center gap-2">
+              <ComposerCharacterCount length={draft.text.length} limit={limit} />
+              <ComposerModelLabel model={participant?.model.model} />
               {task.status === 'running' ? (
                 <>
                   <Button
@@ -302,7 +274,7 @@ export function TaskComposer({
                   </Button>
                   <Button
                     type="button"
-                    variant="danger"
+                    variant="secondary"
                     size="sm"
                     disabled={busy}
                     onClick={() => void control(() => getDesktopApi().cancelTask({ taskId: task.id }))}
@@ -312,16 +284,11 @@ export function TaskComposer({
                   </Button>
                 </>
               ) : (
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  className="workbench-primary"
+                <ComposerSendButton
+                  label={paused ? '发送介入指令' : '发送'}
+                  variant={blocked || unconfigured ? 'secondary' : 'primary'}
                   disabled={busy || blocked || !draft.text.trim()}
-                >
-                  <Send size={13} aria-hidden="true" />
-                  <span>{paused ? '发送介入指令' : '发送'}</span>
-                </Button>
+                />
               )}
             </div>
           </PromptInputToolbar>

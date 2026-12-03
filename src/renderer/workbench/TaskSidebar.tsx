@@ -2,25 +2,15 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import * as Popover from '@radix-ui/react-popover';
 import * as Tabs from '@radix-ui/react-tabs';
-import { Archive, More, Plus, Search, Trash } from 'reicon-react';
+import { Archive, ChatRound, More, Plus, Search, Trash } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
 import { Button } from '../components/ui/button.tsx';
 import { AlertDialogContent, AlertDialogOverlay } from '../components/ui/dialog.tsx';
 import { Input } from '../components/ui/input.tsx';
 import { SegmentedTabsList, SegmentedTabsTrigger } from '../components/ui/tabs.tsx';
+import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
 import { needsBrowserOutcomeReview, selectWorkTasks, useAppStore } from '../store/app-store.ts';
-
-const statusLabels = {
-  idle: '待命',
-  running: '执行中',
-  waiting: '等你点头',
-  paused: '已暂停',
-  succeeded: '已完成',
-  failed: '出错',
-  cancelled: '已停止',
-  interrupted: '已中断',
-} as const;
 
 function relativeTime(value: string, now = Date.now()): string {
   const age = Math.max(0, now - Date.parse(value));
@@ -33,11 +23,15 @@ function relativeTime(value: string, now = Date.now()): string {
 
 export function TaskSidebar({
   selectedTaskId,
+  permanentActive,
+  draftActive = false,
   onSelectTask,
   onCreate,
   creating,
 }: {
   selectedTaskId: string | null;
+  permanentActive: boolean;
+  draftActive?: boolean;
   onSelectTask: (id: string | null) => void;
   onCreate: () => void;
   creating: boolean;
@@ -91,7 +85,7 @@ export function TaskSidebar({
 
   const startResize = (startX: number, startWidth: number) => {
     const onMove = (event: MouseEvent) => {
-      const delta = startX - event.clientX;
+      const delta = event.clientX - startX;
       setWidth(Math.max(240, Math.min(360, startWidth + delta)));
     };
     const onUp = () => {
@@ -121,7 +115,7 @@ export function TaskSidebar({
   return (
     <aside
       style={{ width }}
-      className="task-sidebar relative flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
+      className="task-sidebar relative flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
       aria-label="任务列表"
     >
       <div
@@ -129,14 +123,27 @@ export function TaskSidebar({
         aria-orientation="vertical"
         aria-label="调整任务侧栏宽度"
         onMouseDown={event => startResize(event.clientX, width)}
-        className="absolute top-0 bottom-0 left-0 z-10 w-1 cursor-col-resize hover:bg-[var(--accent-solid)]/35"
+        className="absolute top-0 bottom-0 right-0 z-10 w-1 cursor-col-resize hover:bg-[var(--accent-solid)]/35"
       />
       <div className="shrink-0 space-y-2.5 px-3.5 pt-3.5 pb-2">
         <Button
           type="button"
-          variant="primary"
+          variant={permanentActive ? 'secondary' : 'ghost'}
           size="md"
-          className="workbench-primary create-task w-full"
+          className="w-full justify-start"
+          aria-current={permanentActive ? 'page' : undefined}
+          onClick={() => onSelectTask(null)}
+        >
+          <ChatRound size={14} aria-hidden="true" />
+          <span>常驻对话</span>
+        </Button>
+
+        <Button
+          type="button"
+          variant="secondary"
+          size="md"
+          aria-current={draftActive ? 'page' : undefined}
+          className={cn('create-task w-full', draftActive && 'bg-[var(--bg-card)] text-[var(--accent-text)]')}
           data-testid="create-task"
           disabled={creating}
           onClick={onCreate}
@@ -170,7 +177,7 @@ export function TaskSidebar({
       </div>
 
       <div
-        className="task-list flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5"
+        className="task-list flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3.5"
         onKeyDown={handleListKeyDown}
       >
         {(archived ? (['已完成 / 待命'] as const) : (['等你点头', '进行中', '已完成 / 待命'] as const)).map(group => {
@@ -192,10 +199,10 @@ export function TaskSidebar({
               aria-label={isQueue ? '待处理队列' : undefined}
               className={cn('flex flex-col gap-1', isQueue && 'task-queue')}
             >
-              <h2 className="m-0 flex items-center justify-between px-2 py-1 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+              <h2 className="m-0 flex items-center justify-between px-2 py-1 text-[12px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                 <span>{archived ? '已归档' : group}</span>
                 {isQueue && (
-                  <span className="rounded-full bg-[var(--accent-solid)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent-foreground)] tabular-nums">
+                  <span className="rounded-full bg-[var(--accent-solid)] px-1.5 py-0.5 text-[12px] font-bold text-[var(--accent-foreground)] tabular-nums">
                     {groupTasks.length}
                   </span>
                 )}
@@ -203,6 +210,7 @@ export function TaskSidebar({
               {groupTasks.map(task => {
                 const active = selectedTaskId === task.id;
                 const pendingCount = task.pending.length + Number(needsBrowserOutcomeReview(task));
+                const statusMeta = getTaskStatusMeta(task);
                 if (renamingId === task.id) {
                   return (
                     <form
@@ -250,25 +258,20 @@ export function TaskSidebar({
                           : 'bg-transparent hover:bg-[var(--bg-hover)]/65',
                       )}
                     >
-                      <strong className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-primary)]">
+                      <strong className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium text-[var(--text-primary)]">
                         {active && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-solid)]" />}
                         <span className="truncate">{task.title}</span>
                       </strong>
                       <time
                         dateTime={task.updatedAt}
-                        className="text-right text-[11px] text-[var(--text-muted)] tabular-nums"
+                        className="text-right text-[12px] text-[var(--text-muted)] tabular-nums"
                       >
                         {relativeTime(task.updatedAt, now)}
                       </time>
-                      <span className="truncate text-[11px] text-[var(--text-secondary)]">
-                        {needsBrowserOutcomeReview(task) ? '待核对浏览器结果' : statusLabels[task.status]}
+                      <span className="truncate text-[12px] text-[var(--text-secondary)]">
+                        {statusMeta.label}
                         {pendingCount > 0 && ` · ${pendingCount} 待处理`}
                       </span>
-                      {task.participants[0]?.model.model && (
-                        <small className="max-w-[92px] truncate text-right text-[10.5px] text-[var(--text-muted)]">
-                          {task.participants[0].model.model}
-                        </small>
-                      )}
                     </button>
                     <Popover.Root open={menuTaskId === task.id} onOpenChange={open => setMenuTaskId(open ? task.id : null)}>
                       <Popover.Trigger asChild>
@@ -317,7 +320,7 @@ export function TaskSidebar({
                           </button>
                           <button
                             type="button"
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-[12px] text-[var(--status-red)] hover:bg-[rgba(240,110,123,0.12)]"
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-[12px] text-[var(--status-red)] hover:bg-[var(--danger-soft)]"
                             onClick={() => {
                               setMenuTaskId(null);
                               setConfirmDelete({ id: task.id, title: task.title });
@@ -354,7 +357,7 @@ export function TaskSidebar({
             <AlertDialog.Title className="m-0 text-[16px] font-semibold text-[var(--text-primary)]">
               {`确认删除任务「${confirmDelete?.title ?? ''}」？`}
             </AlertDialog.Title>
-            <AlertDialog.Description className="mt-2 mb-5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+            <AlertDialog.Description className="mt-2 mb-5 text-[14px] leading-relaxed text-[var(--text-secondary)]">
               删除后该任务的对话与执行记录将不可恢复，历史 Token 用量统计仍会保留。
             </AlertDialog.Description>
             <div className="dialog-actions flex justify-end gap-2">

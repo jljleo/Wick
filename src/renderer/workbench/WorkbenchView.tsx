@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type JSX } from 'react';
-import { ArrowLeft, Globe, Send, Sparkles, X } from 'reicon-react';
+import { Sparkles, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
-import { PromptInput, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
-import { Badge } from '../components/ui/badge.tsx';
+import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerModelLabel, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { AppSelect } from '../components/ui/select.tsx';
 import { useAppStore } from '../store/app-store.ts';
 import { TaskSidebar } from './TaskSidebar.tsx';
 import { TaskDetail } from './TaskDetail.tsx';
@@ -16,9 +15,9 @@ import type { ComposerDraft, PendingSubmission } from './TaskComposer.tsx';
 type LocalDraftTask = {
   operationId: string;
   requestId: string;
-  title: string;
   text: string;
   target?: BrowserTarget;
+  taskId?: string;
 };
 
 export interface WorkbenchViewProps {
@@ -41,6 +40,7 @@ export function WorkbenchView({
   const browserTree = useAppStore(state => state.browserTree);
   const companionHandoff = useAppStore(state => state.companionHandoff);
   const consumeCompanionHandoff = useAppStore(state => state.consumeCompanionHandoff);
+  const reduceMotion = useAppStore(state => state.companionState?.reduceMotion ?? false);
   const selected = workspace?.tasks.find(task => task.id === selectedTaskId);
   const refresh = useAppStore(state => state.refreshWorkspace);
   const refreshTask = useAppStore(state => state.refreshTask);
@@ -53,6 +53,7 @@ export function WorkbenchView({
     targetId: null,
     todo: false,
   });
+  const [taskReferenceIds, setTaskReferenceIds] = useState<string[]>([]);
   const [localDraft, setLocalDraft] = useState<LocalDraftTask | null>(null);
   const [creating, setCreating] = useState(false);
   const [mainError, setMainError] = useState('');
@@ -82,24 +83,22 @@ export function WorkbenchView({
       setLocalDraft({
         operationId: crypto.randomUUID(),
         requestId: crypto.randomUUID(),
-        title: handoff.text.trim().slice(0, 60) || '新任务',
         text: handoff.text,
         target: handoff.target,
       });
     } else {
       setLocalDraft(null);
       permanentOperationRef.current = null;
-      setPermanentDraft(current => ({ ...current, text: handoff.text }));
+      setPermanentDraft({ text: handoff.text, targetId: null, todo: false });
     }
   }, [companionHandoff, consumeCompanionHandoff, onSelectTask, selectedTaskId]);
 
-  const openDraftComposer = (title = '新任务', initialText = '') => {
+  const openDraftComposer = (initialText = '') => {
     setMainError('');
     onSelectTask(null);
     setLocalDraft({
       operationId: crypto.randomUUID(),
       requestId: crypto.randomUUID(),
-      title,
       text: initialText,
     });
   };
@@ -133,21 +132,33 @@ export function WorkbenchView({
       setMainError('内容不能超过 20000 字。');
       return;
     }
+    if (
+      localDraft.target
+      && browserTree
+      && !browserChoices.some(choice => choice.target.browserId === localDraft.target?.browserId && choice.target.tabId === localDraft.target?.tabId)
+    ) {
+      setMainError('原附加网页已关闭，请重新选择或移除网页。');
+      return;
+    }
     setCreating(true);
     setMainError('');
     try {
-      const title = localDraft.title.trim().slice(0, 160) || text.slice(0, 60) || '新任务';
-      const task = await getDesktopApi().createTask({ title, operationId: localDraft.operationId });
+      let taskId = localDraft.taskId;
+      if (!taskId) {
+        const task = await getDesktopApi().createTask({ title: text.slice(0, 60), operationId: localDraft.operationId });
+        taskId = task.id;
+        setLocalDraft(current => (current ? { ...current, taskId } : current));
+      }
       await getDesktopApi().sendTaskMessage({
-        taskId: task.id,
+        taskId,
         text,
         requestId: localDraft.requestId,
         ...(localDraft.target ? { target: localDraft.target } : {}),
       });
       setLocalDraft(null);
       await refresh();
-      await refreshTask(task.id).catch(() => {});
-      onSelectTask(task.id);
+      await refreshTask(taskId).catch(() => {});
+      onSelectTask(taskId);
     } catch (caught) {
       setMainError(formatUiError(caught).message);
     } finally {
@@ -160,22 +171,33 @@ export function WorkbenchView({
       browser.tabs.map(tab => ({
         target: { browserId: browser.browserId, tabId: tab.tabId },
         label: `${browser.browserName} · ${tab.title || tab.url}`,
+        active: tab.active,
       })),
     ) ?? [];
 
   return (
     <div className="workbench flex h-full min-h-0 w-full overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+      {todoPanelOpen && (
+        <TaskSidebar
+          selectedTaskId={selectedTaskId}
+          permanentActive={!selected && !localDraft}
+          draftActive={Boolean(localDraft)}
+          onSelectTask={handleSelectTask}
+          onCreate={() => openDraftComposer()}
+          creating={creating}
+        />
+      )}
       <main className="workbench-main flex min-h-0 min-w-0 flex-1 flex-col">
         {unconfigured && (
           <div
             role="status"
-            className="workbench-onboarding flex items-center justify-between gap-3 border-b border-[var(--accent-solid)]/25 bg-[var(--accent-soft)] px-5 py-2.5 text-[12.5px] text-[var(--accent-text)]"
+            className="workbench-onboarding flex items-center justify-between gap-3 border-b border-[var(--accent-solid)]/25 bg-[var(--accent-soft)] px-5 py-2.5 text-[12px] text-[var(--accent-text)]"
           >
             <div className="flex items-center gap-2 font-medium">
               <Sparkles size={15} aria-hidden="true" />
               <span>配置模型后，WALLA 就可以开始工作。</span>
             </div>
-            <Button type="button" variant="primary" size="sm" onClick={() => onOpenSettings('model-usage')}>
+            <Button type="button" variant={localDraft || selected ? 'primary' : 'secondary'} size="sm" onClick={() => onOpenSettings('model-usage')}>
               配置模型
             </Button>
           </div>
@@ -183,7 +205,7 @@ export function WorkbenchView({
         {mainError && (
           <div
             role="alert"
-            className="workbench-error flex items-center justify-between gap-3 border-b border-[rgba(240,110,123,0.25)] bg-[rgba(240,110,123,0.1)] px-5 py-2 text-[12.5px] text-[var(--status-red)]"
+            className="workbench-error flex items-center justify-between gap-3 border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-5 py-2 text-[12px] text-[var(--status-red)]"
           >
             <span>{mainError}</span>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -210,91 +232,66 @@ export function WorkbenchView({
           />
         ) : localDraft ? (
           <div className="task-detail flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-app)]">
-            <div className="px-6 pt-3 pb-3">
-              <div className="mb-2">
-                <Button type="button" variant="ghost" size="xs" className="task-return -ml-2" onClick={() => setLocalDraft(null)}>
-                  <ArrowLeft size={13} aria-hidden="true" />
-                  <span>返回 WALLA</span>
-                </Button>
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <input
-                  aria-label="任务标题"
-                  value={localDraft.title}
-                  onChange={event => setLocalDraft(current => (current ? { ...current, title: event.target.value } : null))}
-                  className="-ml-2 w-[min(100%,520px)] rounded-lg border border-transparent bg-transparent px-2 py-1 text-[18px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]/45 focus:border-[var(--accent-solid)] focus:bg-[var(--bg-app)] focus:outline-none"
-                />
-                <Badge variant="idle">草稿（发送后创建）</Badge>
-              </div>
-            </div>
-
-            <div className="task-content min-h-0 flex-1 overflow-y-auto px-6 py-5" />
-
-            <div className="task-composer bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
-              <div className="mx-auto w-full max-w-[760px]">
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 py-6">
+              <div className="w-full max-w-[768px]">
+                <div className="mb-4 flex flex-col items-center gap-2 text-center">
+                  <div className="h-14 w-14">
+                    <WallaBuddySvg mood="idle" reduceMotion={reduceMotion} />
+                  </div>
+                  <h2 className="m-0 text-[20px] font-semibold tracking-tight">新任务</h2>
+                </div>
                 <PromptInput
                   onSubmit={event => {
                     event.preventDefault();
                     void submitLocalDraft();
                   }}
                 >
-                  <div className="composer-context mb-2 flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-secondary)]">
-                    <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
-                      <Globe size={13} aria-hidden="true" />
-                      <span>网页标签</span>
-                    </span>
-                    <AppSelect
-                      label="任务网页标签"
-                      disabled={creating}
-                      value={localDraft.target ? JSON.stringify(localDraft.target) : ''}
-                      onChange={value =>
-                        setLocalDraft(current =>
-                          current
-                            ? {
-                                ...current,
-                                target: browserChoices.find(item => JSON.stringify(item.target) === value)?.target,
-                              }
-                            : null,
-                        )
-                      }
-                      options={[
-                        { value: '', label: '不附加网页' },
-                        ...browserChoices.map(item => ({ value: JSON.stringify(item.target), label: item.label })),
-                      ]}
-                      className="h-7 max-w-[340px] text-[12px]"
-                    />
-                  </div>
+                  {localDraft.target && (
+                    <div className="composer-context mb-2 flex flex-wrap gap-2">
+                      <BrowserContextChip
+                        label={browserChoices.find(choice => choice.target.browserId === localDraft.target?.browserId && choice.target.tabId === localDraft.target?.tabId)?.label ?? '已选网页'}
+                        stale={Boolean(browserTree && !browserChoices.some(choice => choice.target.browserId === localDraft.target?.browserId && choice.target.tabId === localDraft.target?.tabId))}
+                        onRemove={() => setLocalDraft(current => (current ? { ...current, target: undefined } : null))}
+                      />
+                    </div>
+                  )}
 
-                  <textarea
+                  <PromptInputTextarea
                     ref={localInputRef}
                     aria-label="任务消息"
                     placeholder="告诉 WALLA 要做什么…"
                     value={localDraft.text}
                     disabled={creating}
-                    onChange={event => setLocalDraft(current => (current ? { ...current, text: event.target.value } : null))}
+                    onChange={event => setLocalDraft(current => (current ? {
+                      ...current,
+                      text: event.target.value,
+                      // 任务已创建后编辑正文需要新的请求身份，避免与首次发送的请求冲突
+                      ...(current.taskId ? { requestId: crypto.randomUUID() } : {}),
+                    } : null))}
                     onKeyDown={event => {
                       if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                         event.preventDefault();
                         void submitLocalDraft();
                       }
                     }}
-                    className="w-full min-h-[72px] resize-none border-0 bg-transparent p-1 text-[13.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
                   />
 
                   <PromptInputToolbar className="composer-actions">
-                    <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
-                      {localDraft.text.length} / 20000
-                    </span>
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      size="md"
-                      className="workbench-primary"
-                      disabled={creating || workspace?.busy || !localDraft.text.trim()}
-                    >
-                      <Send size={13} aria-hidden="true" />
-                      <span>{creating ? '创建中' : '发送'}</span>
-                    </Button>
+                    <BrowserContextPicker
+                      choices={browserChoices}
+                      value={localDraft.target}
+                      disabled={creating}
+                      onChange={target => setLocalDraft(current => (current ? { ...current, target } : null))}
+                    />
+                    <div className="flex min-w-0 items-center gap-2">
+                      <ComposerCharacterCount length={localDraft.text.length} limit={20000} />
+                      <ComposerModelLabel model={agent?.settings.agent.model} />
+                      <ComposerSendButton
+                        label={creating ? '创建中' : '发送'}
+                        variant={unconfigured ? 'secondary' : 'primary'}
+                        disabled={creating || workspace?.busy || !localDraft.text.trim()}
+                      />
+                    </div>
                   </PromptInputToolbar>
                 </PromptInput>
               </div>
@@ -308,19 +305,14 @@ export function WorkbenchView({
             unconfigured={unconfigured}
             onOpenSettings={onOpenSettings}
             onSelectTask={handleSelectTask}
-            onOpenQuickLook={onOpenQuickLook}
-            onCreateStarter={(title, text) => openDraftComposer(title, text)}
+            taskReferenceIds={taskReferenceIds}
+            onTaskCreated={taskId =>
+              setTaskReferenceIds(current => (current.includes(taskId) ? current : [...current, taskId]))
+            }
+            onCreateStarter={openDraftComposer}
           />
         )}
       </main>
-      {todoPanelOpen && (
-        <TaskSidebar
-          selectedTaskId={selectedTaskId}
-          onSelectTask={handleSelectTask}
-          onCreate={() => openDraftComposer()}
-          creating={creating}
-        />
-      )}
     </div>
   );
 }

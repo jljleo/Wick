@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type JSX, type ReactNode } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import ReactMarkdown from 'react-markdown';
+import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import { Globe, Copy, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
@@ -76,14 +77,14 @@ function SafeLink({ href, children }: { href: string; children: ReactNode }) {
           className="z-50 flex max-w-[min(460px,calc(100vw-32px))] flex-col gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--text-secondary)]" title={href}>
+            <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--text-secondary)]" title={href}>
               <strong className="mr-1.5 font-sans font-medium text-[var(--text-primary)]">{safeHrefHostname(href)}</strong>
               {href}
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                className="inline-flex h-6 items-center gap-1 rounded-md bg-[var(--accent-solid)] px-2 text-[11px] font-medium text-[var(--accent-foreground)] hover:brightness-105"
+                className="inline-flex h-6 items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-2 text-[12px] font-medium text-[var(--accent-foreground)] hover:brightness-105"
                 onClick={() =>
                   void getDesktopApi()
                     .openExternalUrl({ url: href })
@@ -99,7 +100,7 @@ function SafeLink({ href, children }: { href: string; children: ReactNode }) {
               </button>
               <button
                 type="button"
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className="inline-flex h-6 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 onClick={() =>
                   void navigator.clipboard
                     .writeText(href)
@@ -113,7 +114,7 @@ function SafeLink({ href, children }: { href: string; children: ReactNode }) {
               <button
                 type="button"
                 aria-label="关闭链接菜单"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 onClick={() => setOpen(false)}
               >
                 <X size={11} aria-hidden="true" />
@@ -123,7 +124,7 @@ function SafeLink({ href, children }: { href: string; children: ReactNode }) {
           {notice && (
             <span
               aria-live="polite"
-              className="inline-flex self-start rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+              className="inline-flex self-start rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[12px] text-[var(--text-secondary)]"
             >
               {notice}
             </span>
@@ -140,6 +141,7 @@ export function SafeMarkdown({ content, className }: SafeMarkdownProps): JSX.Ele
       <ReactMarkdown
         skipHtml
         remarkPlugins={[remarkGfm]}
+        rehypePlugins={[[rehypeHighlight, { plainText: ['txt', 'text', 'plain'] }]]}
         urlTransform={url => (/^https?:\/\//i.test(url) ? url : '')}
         components={{
           a: ({ href, children }) =>
@@ -149,7 +151,7 @@ export function SafeMarkdown({ content, className }: SafeMarkdownProps): JSX.Ele
               <span>{children}</span>
             ),
           img: ({ alt }) => (
-            <span className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
+            <span className="inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[12px] text-[var(--text-muted)]">
               {`[图片: ${alt?.trim() || '已隐藏外部图片'}]`}
             </span>
           ),

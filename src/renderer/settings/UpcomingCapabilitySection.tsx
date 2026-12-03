@@ -18,7 +18,7 @@ export function UpcomingCapabilitySection({
   return (
     <section className="settings-section space-y-8">
       <div className="flex items-center gap-3">
-        <h1 className="m-0 text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">{titles[section]}</h1>
+        <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">{titles[section]}</h1>
         <Badge variant="accent" className="preview-badge">
           即将推出
         </Badge>
@@ -26,18 +26,18 @@ export function UpcomingCapabilitySection({
 
       {section === 'commands-skills-mcp' && (
         <section className="space-y-3">
-          <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">内置 Skill</h2>
+          <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">内置 Skill</h2>
           {workspace?.skills.length ? (
             <div className="space-y-0.5">
               {workspace.skills.map(skill => (
                 <div className="skill-row -mx-2 flex flex-col gap-0.5 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--bg-hover)]/45" key={skill.id}>
-                  <strong className="text-[13.5px] font-medium text-[var(--text-primary)]">{skill.name}</strong>
+                  <strong className="text-[14px] font-medium text-[var(--text-primary)]">{skill.name}</strong>
                   <span className="text-[12px] text-[var(--text-secondary)]">{skill.description}</span>
                 </div>
               ))}
             </div>
           ) : (
-            <p className="m-0 text-[13px] text-[var(--text-secondary)]">暂无内置 Skill</p>
+            <p className="m-0 text-[14px] text-[var(--text-secondary)]">暂无内置 Skill</p>
           )}
         </section>
       )}

@@ -28,6 +28,24 @@ test('预览结果并向指定任务发送追问，清除草稿状态', async ()
   await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(false));
 });
 
+test('Quick Look 使用分离的指令与错误标签并允许长内容换行', async () => {
+  const fake = new FakeGoalLeadBridge();
+  const task = fake.seedTask({ title: '长指令预览', error: '浏览器连接失败，请重试' });
+  const detail = await fake.getTask({ taskId: task.id });
+  detail.messages = [{ id: crypto.randomUUID(), role: 'user', text: '请整理超长中文指令与https://example.org/very/long/path', at: '2026-01-01T00:00:00.000Z', senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
+  cleanupBridge = fake.installAsWindowGlobal();
+  await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+  render(<QuickLookView taskId={task.id} onClose={() => {}} />);
+
+  expect(await screen.findByText('指令')).toBeInTheDocument();
+  expect(screen.getByText('错误')).toBeInTheDocument();
+  expect(screen.queryByText('指令:')).not.toBeInTheDocument();
+  expect(screen.queryByText('错误:')).not.toBeInTheDocument();
+  expect(screen.getByText('请整理超长中文指令与https://example.org/very/long/path')).toHaveClass('break-words');
+  expect(screen.getByText('浏览器连接失败，请重试')).toHaveClass('break-words');
+});
+
 test('Quick Look 展示截图并可打开大图，读取失败时给出回退', async () => {
   const fake = new FakeGoalLeadBridge();
   const task = fake.seedTask({ title: '截图报告' });
@@ -55,6 +73,7 @@ test('主窗预览有草稿时 Esc 不关闭，清空后可关闭', async () => 
   const fake = new FakeGoalLeadBridge(); fake.seedTask({ title: '任务报告', action: '结果' });
   cleanupBridge = fake.installAsWindowGlobal();
   render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: /任务报告/ }));
   await userEvent.click(await screen.findByRole('button', { name: '直接预览' }));
   const dialog = await screen.findByRole('dialog', { name: '任务预览' });
   const input = within(dialog).getByLabelText('继续微调');

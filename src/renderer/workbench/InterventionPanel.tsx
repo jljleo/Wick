@@ -14,10 +14,12 @@ function RequestCard({
   request,
   submit,
   busy,
+  primary,
 }: {
   request: UserRequest;
   submit: (answer: UserAnswer) => void;
   busy: boolean;
+  primary: boolean;
 }) {
   const [text, setText] = useState('');
   const [optionId, setOptionId] = useState('');
@@ -25,19 +27,19 @@ function RequestCard({
   const [validationError, setValidationError] = useState('');
 
   return (
-    <div className="intervention-card space-y-3 rounded-xl border border-[var(--accent-solid)]/30 bg-[var(--bg-card)] p-4 shadow-[var(--shadow-card)]">
+    <div className="intervention-card space-y-3 rounded-xl border border-[var(--accent-solid)]/30 bg-[var(--bg-card)] p-4">
       <div className="flex items-start gap-2.5">
         <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
           <AlertCircle size={14} aria-hidden="true" />
         </span>
-        <p className="m-0 text-[13.5px] leading-relaxed font-medium text-[var(--text-primary)] whitespace-pre-wrap">
+        <p className="m-0 text-[14px] leading-relaxed font-medium text-[var(--text-primary)] whitespace-pre-wrap">
           {request.prompt}
         </p>
       </div>
 
       {request.kind === 'confirmation' && (
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="primary" size="sm" disabled={busy} onClick={() => submit({ confirmed: true })}>
+          <Button type="button" variant={primary ? 'primary' : 'secondary'} size="sm" disabled={busy} onClick={() => submit({ confirmed: true })}>
             <Check size={13} aria-hidden="true" />
             <span>确认</span>
           </Button>
@@ -92,7 +94,7 @@ function RequestCard({
               onChange={event => setText(event.target.value)}
             />
             <div className="flex justify-end">
-              <Button type="submit" variant="primary" size="sm" disabled={busy || (!optionId && !text.trim())}>
+              <Button type="submit" variant={primary ? 'primary' : 'secondary'} size="sm" disabled={busy || (!optionId && !text.trim())}>
                 提交回答
               </Button>
             </div>
@@ -134,8 +136,8 @@ function RequestCard({
           }}
         >
           {request.questions.map(question => (
-            <fieldset key={question.id} className="m-0 space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 p-3">
-              <legend className="px-1 text-[12.5px] font-medium text-[var(--text-primary)]">{question.prompt}</legend>
+            <fieldset key={question.id} className="m-0 space-y-2">
+              <legend className="px-0 text-[12px] font-medium text-[var(--text-primary)]">{question.prompt}</legend>
               {question.options.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {question.options.map(option => {
@@ -187,7 +189,7 @@ function RequestCard({
             </p>
           )}
           <div className="flex justify-end">
-            <Button type="submit" variant="primary" size="sm" disabled={busy}>
+            <Button type="submit" variant={primary ? 'primary' : 'secondary'} size="sm" disabled={busy}>
               提交回答
             </Button>
           </div>
@@ -200,9 +202,12 @@ function RequestCard({
 export function InterventionPanel({ task }: { task: TaskSummary }) {
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
+  const agent = useAppStore(state => state.agentState);
+  const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const pendingBlocked = needsBrowserOutcomeReview(task) || Boolean(task.archivedAt);
+  const reviewNeeded = needsBrowserOutcomeReview(task);
+  const pendingBlocked = reviewNeeded || Boolean(task.archivedAt);
 
   const run = async (action: () => Promise<unknown>) => {
     if (busy) return;
@@ -219,28 +224,28 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
     }
   };
 
-  if (!needsBrowserOutcomeReview(task) && !task.pending.length && !error) return null;
+  if (!reviewNeeded && !task.pending.length && !error) return null;
 
   return (
-    <div className="shrink-0 max-h-[34vh] overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-card)]/35 px-6 py-3">
-      <div className="mx-auto w-full max-w-[760px]">
+    <div className="shrink-0 max-h-[34vh] overflow-y-auto px-6 py-3">
+      <div className="mx-auto w-full max-w-[768px]">
         <section className="interventions flex flex-col gap-3" aria-label="待处理事项">
       {error && (
-        <p role="alert" className="workbench-error m-0 rounded-lg bg-[rgba(240,110,123,0.12)] px-3 py-2 text-[12.5px] text-[var(--status-red)]">
+        <p role="alert" className="workbench-error m-0 rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--status-red)]">
           {error}
         </p>
       )}
 
-      {needsBrowserOutcomeReview(task) && (
+      {reviewNeeded && (
         <div className="intervention-card review-card space-y-2.5 rounded-xl border border-[var(--accent-solid)]/35 bg-[var(--accent-soft)]/50 p-4">
           <div className="flex items-center gap-2">
             <ShieldCheck size={16} className="text-[var(--status-amber)]" aria-hidden="true" />
-            <strong className="text-[13.5px] font-semibold text-[var(--status-amber)]">请先核对浏览器执行结果</strong>
+            <strong className="text-[14px] font-semibold text-[var(--status-amber)]">请先核对浏览器执行结果</strong>
           </div>
-          <p className="m-0 text-[12.5px] text-[var(--text-secondary)]">请查看执行记录与截图，确认结果后再继续。</p>
+          <p className="m-0 text-[12px] text-[var(--status-amber)]">请查看执行记录与截图，确认结果后再继续。</p>
           <Button
             type="button"
-            variant="primary"
+            variant={unconfigured ? 'secondary' : 'primary'}
             size="sm"
             disabled={busy}
             onClick={() => void run(() => getDesktopApi().reviewBrowserOutcome({ taskId: task.id }))}
@@ -254,22 +259,22 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
       {task.pending.map((item, index) => (
         <div key={`${item.sessionId}-${item.plan?.planId ?? item.request?.requestId ?? index}`}>
           {item.plan && (
-            <div className="intervention-card space-y-2.5 rounded-xl border border-[var(--accent-solid)]/30 bg-[var(--bg-card)] p-4 shadow-[var(--shadow-card)]">
+            <div className="intervention-card space-y-2.5 rounded-xl border border-[var(--accent-solid)]/30 bg-[var(--bg-card)] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <strong className="text-[14px] font-semibold text-[var(--text-primary)]">{item.plan.summary}</strong>
                 <Badge variant="accent">方案 v{item.plan.revision}</Badge>
               </div>
-              <p className="m-0 text-[13px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap">
+              <p className="m-0 text-[14px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap">
                 {item.plan.details}
               </p>
-              <div className="space-y-1 rounded-lg bg-[var(--bg-elevated)]/65 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
+              <div className="space-y-1 text-[12px] text-[var(--text-secondary)]">
                 <p className="m-0">原因：{item.plan.reason}</p>
                 <p className="m-0">依据：{item.plan.basis}</p>
               </div>
               <div className="flex flex-wrap gap-2 pt-1">
                 <Button
                   type="button"
-                  variant="primary"
+                  variant={!pendingBlocked && !unconfigured && index === 0 ? 'primary' : 'secondary'}
                   size="sm"
                   disabled={busy || pendingBlocked}
                   onClick={() =>
@@ -315,6 +320,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
               key={item.request.requestId}
               request={item.request}
               busy={busy || pendingBlocked}
+              primary={!pendingBlocked && !unconfigured && index === 0}
               submit={answer =>
                 void run(() =>
                   getDesktopApi().respondToTaskRequest({

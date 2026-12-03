@@ -23,7 +23,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
-    if (arg === '--preset' && next && ['workbench', 'settings', 'all'].includes(next)) {
+    if (arg === '--preset' && next && ['workbench', 'settings', 'onboarding', 'all'].includes(next)) {
       opts.preset = next;
       i++;
     } else if (arg === '--size' && next && /^\d+x\d+$/.test(next)) {
@@ -77,7 +77,7 @@ function makeChartPng(width = 120, height = 80) {
   ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8; ihdr[9] = 6;
   return Buffer.concat([
-    Buffer.from([137, 80, 71, 13, 10, 26, 10]),
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
     chunk('IHDR', ihdr),
     chunk('IDAT', deflateSync(raw)),
     chunk('IEND', Buffer.alloc(0)),
@@ -147,7 +147,17 @@ for (let m = 1; m <= 5; m++) {
   }
   store.agents.finishTurn(traceTask.session.id, r.id, 'succeeded', `第 ${m} 轮核对已完成。`, null);
 }
+const activeTask = store.workspace.createTask({ title: '实时运行任务', model });
+const approvalTask = store.workspace.createTask({ title: '等待方案确认', model });
+store.agents.event(approvalTask.session.id, null, {
+  kind: 'status', exitCode: null, text: '请确认执行方案',
+  plan: { planId: randomUUID(), revision: 1, change: 'initial', summary: '整理并输出报告', details: '先核对页面，再整理结论。', reason: '需要确认执行路线', basis: '当前页面内容', phase: 'proposed' },
+});
 store.close();
+if (opts.preset === 'onboarding') {
+  const database = join(dataDir, TASK_DATABASE);
+  await Promise.all([rm(database, { force: true }), rm(`${database}-wal`, { force: true }), rm(`${database}-shm`, { force: true })]);
+}
 
 const themes = opts.theme === 'both' ? ['dark', 'light'] : [opts.theme];
 await writeFile(join(dataDir, 'window-state.json'), JSON.stringify({
@@ -186,9 +196,13 @@ try {
   const pages = app.windows();
   await Promise.all(pages.map(p => p.waitForLoadState('domcontentloaded')));
   const main = pages.find(p => p.url().includes('window=main'));
+  const companion = pages.find(p => p.url().includes('window=companion'));
   assert.ok(main, 'Main Electron window not found');
+  assert.ok(companion, 'Companion Electron window not found');
   main.on('pageerror', err => pageErrors.push(err.message));
   main.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  companion.on('pageerror', err => pageErrors.push(err.message));
+  companion.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
 
   await main.setViewportSize({ width: opts.width, height: opts.height });
   await main.waitForSelector('[data-testid=create-task]', { timeout: 15000 });
@@ -197,17 +211,83 @@ try {
     await main.evaluate(t => window.goallead.setAppPreferences({ theme: t }), theme);
     await main.waitForTimeout(250);
 
-    if (opts.preset === 'workbench' || opts.preset === 'all') {
+    if (opts.preset === 'onboarding') {
       await main.getByTestId('nav-workbench').click();
-      await main.locator('.permanent-card').first().waitFor({ state: 'visible', timeout: 8000 });
+      await main.getByRole('button', { name: '常驻对话' }).click();
+      await main.getByRole('heading', { name: '新对话' }).waitFor({ state: 'visible' });
+      await main.getByTestId('walla-buddy-svg').waitFor({ state: 'visible' });
+      assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
+      const emptyShot = join(opts.outDir, `workbench-empty-${theme}.png`);
+      await main.screenshot({ path: emptyShot });
+      shots.push(emptyShot);
+
+      await main.getByTestId('create-task').click();
+      const composer = main.getByLabel('任务消息');
+      await composer.waitFor({ state: 'visible' });
+      assert.equal(await composer.evaluate(element => element === document.activeElement), true);
+      assert.equal(await main.getByLabel('任务标题').count(), 0);
+      assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
+      const composerShot = join(opts.outDir, `workbench-new-task-${theme}.png`);
+      await main.screenshot({ path: composerShot });
+      shots.push(composerShot);
+      await composer.fill('整理当前页面的重点与行动项');
+      await main.waitForFunction(() => {
+        const button = document.querySelector('.workbench-primary');
+        return button instanceof HTMLButtonElement && !button.disabled;
+      });
+      await main.waitForTimeout(180);
+      const activeShot = join(opts.outDir, `workbench-new-task-active-${theme}.png`);
+      await main.screenshot({ path: activeShot });
+      shots.push(activeShot);
+
+      await main.setViewportSize({ width: 1440, height: 900 });
+      await composer.fill('中文'.repeat(78));
+      await main.setViewportSize({ width: opts.width, height: opts.height });
+      await main.waitForFunction(() => {
+        const element = document.querySelector('textarea[aria-label="任务消息"]');
+        return element instanceof HTMLTextAreaElement
+          && (element.scrollHeight <= element.clientHeight + 1 || getComputedStyle(element).overflowY === 'auto');
+      }, undefined, { timeout: 3000 }).catch(() => {});
+      const draftRemainsScrollable = await composer.evaluate(element =>
+        element.scrollHeight <= element.clientHeight + 1 || getComputedStyle(element).overflowY === 'auto');
+      const draftDimensions = await composer.evaluate(element => ({
+        height: element.clientHeight, scrollHeight: element.scrollHeight, width: element.clientWidth,
+        overflow: getComputedStyle(element).overflowY, length: element.value.length,
+      }));
+      assert.equal(draftRemainsScrollable, true, `Narrowed composer must remeasure and scroll instead of clipping draft: ${JSON.stringify(draftDimensions)}`);
+    }
+
+    if (opts.preset === 'workbench' || opts.preset === 'all') {
+      await companion.evaluate(() => window.goallead.setCompanionMode({ mode: 'buddy', focus: true }));
+      await companion.getByTestId('walla-buddy-svg').waitFor({ state: 'visible' });
+      await companion.waitForTimeout(180);
+      const buddyShot = join(opts.outDir, `companion-buddy-${theme}.png`);
+      await companion.screenshot({ path: buddyShot });
+      shots.push(buddyShot);
+      await companion.evaluate(() => window.goallead.setCompanionMode({ mode: 'command', focus: true }));
+      await companion.getByTestId('companion-command-input').waitFor({ state: 'visible' });
+      await companion.waitForTimeout(180);
+      const commandShot = join(opts.outDir, `companion-command-${theme}.png`);
+      await companion.screenshot({ path: commandShot });
+      shots.push(commandShot);
+      await companion.evaluate(taskId => window.goallead.setCompanionMode({ mode: 'preview', taskId, focus: true }), longTask.task.id);
+      await companion.getByLabel('任务预览').waitFor({ state: 'visible' });
+      await companion.waitForTimeout(180);
+      const previewShot = join(opts.outDir, `companion-preview-${theme}.png`);
+      await companion.screenshot({ path: previewShot });
+      shots.push(previewShot);
+      await companion.evaluate(() => window.goallead.setCompanionMode({ mode: 'buddy', focus: false }));
+
+      await main.getByTestId('nav-workbench').click();
+      await main.locator('.permanent-chat').waitFor({ state: 'visible', timeout: 8000 });
       await main.waitForTimeout(250);
       assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
-      const cardsShot = join(opts.outDir, `workbench-cards-${theme}.png`);
+      const cardsShot = join(opts.outDir, `workbench-permanent-${theme}.png`);
       await main.screenshot({ path: cardsShot });
       shots.push(cardsShot);
 
       await main.locator('.task-sidebar button', { hasText: '长执行记录任务' }).first().click();
-      await main.getByText('执行记录 (55)').waitFor({ state: 'visible', timeout: 8000 });
+      await main.getByText('已执行 55 步').waitFor({ state: 'visible', timeout: 8000 });
       await main.waitForTimeout(200);
       const scrollBefore = await main.evaluate(() => document.querySelector('.task-content').scrollTop);
       const details = main.locator('.execution-trace');
@@ -220,6 +300,93 @@ try {
       const detailShot = join(opts.outDir, `workbench-detail-${theme}.png`);
       await main.screenshot({ path: detailShot });
       shots.push(detailShot);
+
+      await main.locator('.task-sidebar button', { hasText: '双代码块长回复卡' }).first().click();
+      await main.getByRole('button', { name: '直接预览' }).waitFor({ state: 'visible' });
+      await main.getByRole('button', { name: '直接预览' }).click();
+      await main.getByRole('dialog', { name: '任务预览' }).waitFor({ state: 'visible' });
+      await main.waitForTimeout(160);
+      const quickLookShot = join(opts.outDir, `workbench-quicklook-${theme}.png`);
+      await main.screenshot({ path: quickLookShot });
+      shots.push(quickLookShot);
+      await main.getByRole('button', { name: '预览截图' }).click();
+      await main.getByRole('dialog', { name: '截图预览' }).waitFor({ state: 'visible' });
+      await main.waitForTimeout(160);
+      const artifactShot = join(opts.outDir, `workbench-artifact-${theme}.png`);
+      await main.screenshot({ path: artifactShot });
+      shots.push(artifactShot);
+      await main.getByRole('button', { name: '关闭', exact: true }).click();
+      await main.getByRole('dialog', { name: '截图预览' }).waitFor({ state: 'hidden' });
+      await main.getByRole('dialog', { name: '任务预览' }).waitFor({ state: 'visible' });
+      await main.getByRole('button', { name: '关闭预览' }).click();
+
+      const liveStore = new Store(join(dataDir, TASK_DATABASE));
+      const liveRun = liveStore.agents.startTurn(activeTask.session.id, '验证实时进度', null, randomUUID());
+      liveStore.agents.event(activeTask.session.id, liveRun.id, { kind: 'change', exitCode: null, text: '正在整理实时步骤' });
+      liveStore.close();
+      await main.evaluate(taskId => window.goallead.renameTask({ taskId, title: '实时运行任务' }), activeTask.task.id);
+      await main.locator('.task-sidebar button', { hasText: '实时运行任务' }).first().click();
+      await main.getByText('正在执行 · 正在整理实时步骤').waitFor({ state: 'visible', timeout: 8000 });
+      const activeProgress = main.getByRole('progressbar', { name: '当前执行进度' });
+      assert.equal(await activeProgress.getAttribute('aria-valuenow'), null);
+      const movingBar = main.locator('.progress-indeterminate');
+      assert.notEqual(await movingBar.evaluate(element => getComputedStyle(element).animationName), 'none');
+      const runningShot = join(opts.outDir, `workbench-running-${theme}.png`);
+      await main.screenshot({ path: runningShot });
+      shots.push(runningShot);
+      await main.evaluate(() => window.goallead.setAppPreferences({ reduceMotion: true }));
+      await main.waitForFunction(() => getComputedStyle(document.querySelector('.progress-indeterminate')).animationName === 'none');
+      await main.evaluate(() => window.goallead.setAppPreferences({ reduceMotion: false }));
+      const finishedStore = new Store(join(dataDir, TASK_DATABASE));
+      for (const run of finishedStore.agents.runningRuns()) {
+        finishedStore.agents.finishTurn(run.agentId, run.id, 'interrupted', null, '烟测结束');
+      }
+      finishedStore.close();
+      await main.getByRole('button', { name: '返回 WALLA' }).click();
+
+      await main.locator('.task-sidebar button', { hasText: '等待方案确认' }).first().click();
+      const approveButton = main.getByRole('button', { name: '批准执行' });
+      await approveButton.waitFor({ state: 'visible', timeout: 8000 });
+      assert.equal(await approveButton.evaluate(element => element.classList.contains('bg-[var(--accent-solid)]')), true);
+      assert.equal(await main.getByRole('button', { name: '发送' }).evaluate(element => element.classList.contains('bg-[var(--bg-elevated)]')), true);
+      const approvalShot = join(opts.outDir, `workbench-approval-${theme}.png`);
+      await main.screenshot({ path: approvalShot });
+      shots.push(approvalShot);
+
+      const moreButton = main.getByRole('button', { name: '更多任务操作' });
+      await moreButton.click();
+      await main.getByRole('button', { name: '归档' }).waitFor({ state: 'visible' });
+      await main.waitForTimeout(160);
+      const popoverShot = join(opts.outDir, `workbench-actions-popover-${theme}.png`);
+      await main.screenshot({ path: popoverShot });
+      shots.push(popoverShot);
+      await main.getByRole('button', { name: '删除' }).click();
+      await main.getByRole('alertdialog').waitFor({ state: 'visible' });
+      await main.waitForTimeout(160);
+      const dialogShot = join(opts.outDir, `workbench-delete-dialog-${theme}.png`);
+      await main.screenshot({ path: dialogShot });
+      shots.push(dialogShot);
+      await main.keyboard.press('Escape');
+      await main.getByRole('alertdialog').waitFor({ state: 'hidden' });
+      assert.equal(await moreButton.evaluate(element => element === document.activeElement), true);
+      await main.getByRole('button', { name: '返回 WALLA' }).click();
+
+      await app.evaluate(({ ipcMain }) => {
+        ipcMain.removeHandler('tasks:send');
+        ipcMain.handle('tasks:send', () => ({ ok: true, value: { runId: 'smoke-compact-reference' } }));
+      });
+      await main.getByRole('button', { name: '选择任务目的地' }).click();
+      await main.getByRole('button', { name: '新建独立任务' }).click();
+      await main.getByLabel('WALLA 消息').fill(`烟测紧凑引用-${theme}`);
+      await main.getByRole('button', { name: '发送', exact: true }).click();
+      const reference = main.getByRole('button', { name: `打开任务 烟测紧凑引用-${theme}` });
+      await reference.waitFor({ state: 'visible', timeout: 8000 });
+      const referenceShot = join(opts.outDir, `workbench-compact-reference-${theme}.png`);
+      await main.screenshot({ path: referenceShot });
+      shots.push(referenceShot);
+      await reference.click();
+      await main.getByLabel('任务标题').waitFor({ state: 'visible' });
+      assert.equal(await main.getByLabel('任务标题').inputValue(), `烟测紧凑引用-${theme}`);
       await main.getByRole('button', { name: '返回 WALLA' }).click();
     }
 
@@ -229,6 +396,7 @@ try {
         ['模型与用量', 'settings-models'],
         ['日常浏览器', 'settings-browser'],
         ['快捷键与伴侣', 'settings-hotkey'],
+        ['命令、技能与 MCP', 'settings-commands'],
       ]) {
         await main.locator('.settings-nav button', { hasText: label }).click();
         await main.getByRole('heading', { name: label }).waitFor({ state: 'visible', timeout: 5000 });

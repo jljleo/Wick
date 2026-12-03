@@ -8,7 +8,7 @@ import { DialogContent, DialogOverlay } from '../components/ui/dialog.tsx';
 
 type Screenshot = { key: string; sessionId: string; eventId: number; path: string };
 
-export function ArtifactGallery({ detail }: { detail: TaskDetail }) {
+export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; eventIds?: number[] }) {
   const [images, setImages] = useState<Record<string, string | null>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const fetchedRef = useRef<Set<string>>(new Set());
@@ -31,7 +31,8 @@ export function ArtifactGallery({ detail }: { detail: TaskDetail }) {
     setSelected(null);
   }, [detail.task.id]);
 
-  const items: Screenshot[] = detail.events.flatMap(event =>
+  const includedEvents = eventIds ? new Set(eventIds) : null;
+  const items: Screenshot[] = detail.events.filter(event => !includedEvents || includedEvents.has(event.id)).flatMap(event =>
     (event.browser?.screenshots ?? []).map(path => ({
       key: `${event.agentId}:${event.id}:${path}`,
       sessionId: event.agentId,
@@ -74,14 +75,14 @@ export function ArtifactGallery({ detail }: { detail: TaskDetail }) {
 
   return (
     <section className="artifact-gallery mt-1" aria-label="任务截图">
-      <h2 className="mt-0 mb-2.5 text-[13px] font-semibold text-[var(--text-secondary)]">任务截图</h2>
+      {!eventIds && <h2 className="mt-0 mb-2.5 text-[14px] font-semibold text-[var(--text-secondary)]">任务截图</h2>}
       <div className="artifact-grid flex flex-wrap gap-2.5">
         {items.map(item =>
           images[item.key] === null ? (
             <span
               key={item.key}
               role="status"
-              className="inline-flex h-[85px] w-[130px] items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-muted)]"
+              className="inline-flex h-[85px] w-[130px] items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[12px] text-[var(--text-muted)]"
             >
               截图不可用
             </span>
@@ -91,7 +92,7 @@ export function ArtifactGallery({ detail }: { detail: TaskDetail }) {
               key={item.key}
               onClick={() => setSelected(item.key)}
               aria-label="预览截图"
-              className="overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-0 shadow-2xs transition-transform hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
+              className="overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-0 shadow-[var(--shadow-control)] transition-transform hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
             >
               <img
                 src={images[item.key] ?? ''}
@@ -103,7 +104,7 @@ export function ArtifactGallery({ detail }: { detail: TaskDetail }) {
           ) : (
             <span
               key={item.key}
-              className="inline-flex h-[85px] w-[130px] items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-muted)]"
+              className="inline-flex h-[85px] w-[130px] items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[12px] text-[var(--text-muted)]"
             >
               加载截图…
             </span>
@@ -157,7 +158,7 @@ export function ArtifactGallery({ detail }: { detail: TaskDetail }) {
               <img
                 src={images[selected]}
                 alt="截图预览"
-                className="mx-auto block max-h-[65vh] max-w-full rounded-lg border border-[var(--border-subtle)]"
+                className="mx-auto block max-h-[65vh] max-w-full rounded-xl border border-[var(--border-subtle)]"
               />
             )}
             <div className="mt-4 flex justify-end">

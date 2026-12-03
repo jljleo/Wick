@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { Box, Layout, Moon, Refresh, Sidebar, Sun, X } from 'reicon-react';
+import { Box, Command, Moon, Refresh, Sidebar, Sparkles, Sun, X } from 'reicon-react';
 import type { CompanionHotkey, MainWindowView, SettingsSection } from '../electron/contract.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { QuickLookView } from './components/QuickLookView.tsx';
@@ -36,6 +36,7 @@ function AppContent() {
   const reloadAll = useAppStore(state => state.reloadAll);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const companion = useAppStore(state => state.companionState);
+  const agent = useAppStore(state => state.agentState);
   const workspace = useAppStore(state => state.workspace);
   const browser = useAppStore(state => state.browserBridgeInfo);
   const navigation = useAppStore(state => state.activeNavigation);
@@ -136,7 +137,7 @@ function AppContent() {
   if (startupError) {
     if (role === 'companion') {
       return (
-        <main role="alert" className="flex h-full w-full flex-col items-center justify-center gap-1 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-2 text-center text-[11px] text-[var(--status-red)]">
+        <main role="alert" className="flex h-full w-full flex-col items-center justify-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-2 text-center text-[12px] text-[var(--status-red)]">
           <span>连接中断</span>
           <Button type="button" variant="secondary" size="xs" onClick={() => void runBootstrap()}>
             重连
@@ -173,6 +174,8 @@ function AppContent() {
   };
   const browserCount = browser?.pairedBrowsers.length ?? 0;
   const browserOnline = Boolean(browser?.running && browserCount > 0);
+  const defaultModel = agent?.settings.agent.model || '未配置模型';
+  const defaultProvider = agent?.settings.agent.provider;
   const summonShortcut = companion?.hotkeyConflict ? undefined : formatShortcutLabel(companion?.hotkey);
 
   return (
@@ -204,6 +207,20 @@ function AppContent() {
           </nav>
 
           <div className="topbar-actions flex items-center gap-1.5">
+            <AppTooltip label={defaultModel === '未配置模型' ? '未配置模型，点击配置' : `默认模型：${defaultProvider ? `${defaultProvider} / ` : ''}${defaultModel}`}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={defaultModel === '未配置模型' ? '未配置模型' : `默认模型 ${defaultModel}`}
+                onClick={() => openSettings('model-usage')}
+                className="max-w-[176px] gap-1.5"
+              >
+                <Sparkles size={14} className="shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+                <span className="min-w-0 truncate">{defaultModel}</span>
+              </Button>
+            </AppTooltip>
+
             <AppTooltip label={browserOnline ? `已连接 ${browserCount} 个浏览器` : browser?.running ? '浏览器未配对，点击配置' : '浏览器桥接未运行'}>
               <Button
                 type="button"
@@ -256,7 +273,7 @@ function AppContent() {
                 aria-label="唤出投喂口"
                 onClick={() => void getDesktopApi().setCompanionMode({ mode: 'command', focus: true }).catch(() => {})}
               >
-                <Layout size={16} aria-hidden="true" />
+                <Command size={16} aria-hidden="true" />
               </Button>
             </AppTooltip>
           </div>
@@ -265,7 +282,7 @@ function AppContent() {
         {error && (
           <div
             role="alert"
-            className="app-error flex items-center justify-between gap-3 border-b border-[rgba(240,110,123,0.25)] bg-[rgba(240,110,123,0.1)] px-4 py-2 text-[12.5px] text-[var(--status-red)]"
+            className="app-error flex items-center justify-between gap-3 border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2 text-[12px] text-[var(--status-red)]"
           >
             <span className="min-w-0 truncate">{error}</span>
             <div className="flex shrink-0 items-center gap-1.5">

@@ -35,11 +35,11 @@ export function Message({ role, content, label, className, footer }: MessageProp
           >
             {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
           </Button>
-          <span className="text-[11px] font-medium text-[var(--text-muted)]">
+          <span className="text-[12px] font-medium text-[var(--text-muted)]">
             {label ?? '你'}
           </span>
         </div>
-        <div className="max-w-[82%] min-w-0 rounded-2xl rounded-tr-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[var(--text-primary)] shadow-2xs">
+        <div className="max-w-[82%] min-w-0 rounded-xl rounded-tr-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[var(--text-primary)] shadow-[var(--shadow-control)]">
           <SafeMarkdown content={content} />
         </div>
         {footer}
@@ -50,7 +50,7 @@ export function Message({ role, content, label, className, footer }: MessageProp
   return (
     <article className={cn('message group/message flex min-w-0 flex-col items-start gap-2', `message-${role}`, className)}>
       <div className="flex items-center gap-2">
-        <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)]">
+        <span className="inline-flex h-5 w-5 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
           <Box size={12} aria-hidden="true" />
         </span>
         <strong className="text-[12px] font-semibold text-[var(--text-secondary)]">

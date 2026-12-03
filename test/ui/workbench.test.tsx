@@ -25,6 +25,49 @@ async function mount(fake: FakeGoalLeadBridge, initial: string | null = null, on
 }
 
 describe('WALLA workbench', () => {
+  test('左侧栏固定常驻入口、共用状态词典且移除行内模型名', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const task = fake.seedTask({ title: '失败工作', status: 'failed' });
+    await mount(fake, task.id);
+
+    const sidebar = screen.getByLabelText('任务列表');
+    const main = document.querySelector('.workbench-main');
+    expect(sidebar.nextElementSibling).toBe(main);
+    const permanent = within(sidebar).getByRole('button', { name: '常驻对话' });
+    expect(permanent).not.toHaveAttribute('aria-current');
+    expect(within(sidebar).getByRole('button', { name: /失败工作/ })).toHaveTextContent('失败');
+    expect(within(sidebar).queryByText('sample')).not.toBeInTheDocument();
+
+    const resize = screen.getByRole('separator', { name: '调整任务侧栏宽度' });
+    fireEvent.mouseDown(resize, { clientX: 272 });
+    fireEvent.mouseMove(window, { clientX: 292 });
+    fireEvent.mouseUp(window);
+    expect(sidebar).toHaveStyle({ width: '292px' });
+
+    await userEvent.click(permanent);
+    expect(await screen.findByLabelText('WALLA 消息')).toBeInTheDocument();
+    expect(permanent).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(screen.getByTestId('create-task'));
+    expect(permanent).not.toHaveAttribute('aria-current');
+    expect(screen.getByTestId('create-task')).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(permanent);
+    expect(screen.getByTestId('create-task')).not.toHaveAttribute('aria-current');
+    expect(permanent).toHaveAttribute('aria-current', 'page');
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+  });
+
+  test('输入区区分 Task 实际模型与常驻默认模型', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const task = fake.seedTask({ title: '专属模型任务' });
+    fake.workspace.tasks[0]!.participants = [{ sessionId: task.primarySessionId, name: 'WALLA', model: { provider: 'example', model: 'task-special-model', thinkingLevel: 'medium' }, status: 'idle', action: '', error: null, skillIds: ['browser-use'], toolIds: ['list_tabs'] }];
+    await mount(fake, task.id);
+    await waitFor(() => expect(screen.getAllByText('task-special-model')).toHaveLength(2));
+    await userEvent.click(screen.getByRole('button', { name: '返回 WALLA' }));
+    expect(screen.getByText('sample')).toBeInTheDocument();
+    expect(screen.queryByText('task-special-model')).not.toBeInTheDocument();
+  });
+
   test('常驻对话创建并复用独立任务，且不显示在待办列表', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     await mount(fake);
@@ -50,7 +93,7 @@ describe('WALLA workbench', () => {
     const work = fake.seedTask({ title: '工作任务' });
     fake.companionState.homeTaskId = home.id;
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '@ 指定任务' }));
+    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
     await userEvent.click(screen.getByRole('option', { name: '工作任务' }));
     await userEvent.type(screen.getByLabelText('WALLA 消息'), '更新报告');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -61,13 +104,15 @@ describe('WALLA workbench', () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const task = fake.seedTask({ title: '指定目标' });
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '作为独立任务' }));
+    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
+    await userEvent.click(screen.getByRole('button', { name: '新建独立任务' }));
+    expect(screen.getByText('独立任务')).toBeInTheDocument();
     const input = screen.getByLabelText('WALLA 消息');
     fireEvent.change(input, { target: { value: '前@后', selectionStart: 2, selectionEnd: 2 } });
     expect(await screen.findByRole('option', { name: '指定目标' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('option', { name: '指定目标' }));
     expect(input).toHaveValue('前后');
-    expect(screen.getByRole('button', { name: '作为独立任务' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByText('独立任务')).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: task.id, text: '前后' }));
   });
@@ -76,7 +121,7 @@ describe('WALLA workbench', () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const target = fake.seedTask({ title: '暂停工作', status: 'paused', paused: true });
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '@ 指定任务' }));
+    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
     await userEvent.click(screen.getByRole('option', { name: '暂停工作' }));
     const input = screen.getByLabelText('WALLA 消息');
     fireEvent.change(input, { target: { value: '/task 新工作' } });
@@ -90,7 +135,52 @@ describe('WALLA workbench', () => {
     expect(fake.workspace.tasks.some(item => item.id === target.id)).toBe(true);
   });
 
-  test('任务卡同时保留最新提问与答复并显示准确状态', async () => {
+  test('超长独立任务消息在创建前拒绝且不产生空任务', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
+    await userEvent.click(screen.getByRole('button', { name: '新建独立任务' }));
+    fireEvent.change(screen.getByLabelText('WALLA 消息'), { target: { value: '字'.repeat(20001) } });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('20000');
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+  });
+
+  test('@ 选择列表不响应 IME 组合态 Enter', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    fake.seedTask({ title: '调研竞品' });
+    await mount(fake);
+    const input = screen.getByLabelText('WALLA 消息');
+    fireEvent.change(input, { target: { value: '@调研', selectionStart: 3, selectionEnd: 3 } });
+    expect(await screen.findByRole('option', { name: '调研竞品' })).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(screen.queryByRole('button', { name: '取消指定任务' })).not.toBeInTheDocument();
+    expect(input).toHaveValue('@调研');
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+  });
+
+  test('从 @ 搜索新建独立任务会清除查询词', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    const input = screen.getByLabelText('WALLA 消息');
+    fireEvent.change(input, { target: { value: '@不存在', selectionStart: 4, selectionEnd: 4 } });
+    expect(await screen.findAllByText('没有匹配的任务')).not.toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: '新建独立任务' }));
+    expect(input).toHaveValue('');
+    expect(screen.getByText('独立任务')).toBeInTheDocument();
+  });
+
+  test('常驻任务暂停时计数与发送都使用 4000 字上限', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const home = fake.seedTask({ title: 'WALLA 常驻对话', status: 'paused', paused: true });
+    fake.companionState.homeTaskId = home.id;
+    await mount(fake);
+    fireEvent.change(screen.getByLabelText('WALLA 消息'), { target: { value: '字'.repeat(3201) } });
+    expect(screen.getByText('3201 / 4000')).toBeInTheDocument();
+  });
+
+  test('历史 Task 不混排进常驻流，可从左栏进入完整对话', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const task = fake.seedTask({ title: '工作报告', status: 'failed' });
     const detail = await fake.getTask({ taskId: task.id });
@@ -98,12 +188,17 @@ describe('WALLA workbench', () => {
     detail.messages.push({ ...message, id: crypto.randomUUID(), role: 'user', text: '请核对第二区域' }, { ...message, id: crypto.randomUUID(), role: 'assistant', text: '已核对完成' });
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     await mount(fake);
+    expect(screen.queryByText('请核对第二区域')).not.toBeInTheDocument();
+    expect(screen.queryByText('已核对完成')).not.toBeInTheDocument();
+    expect(screen.getByText('失败')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /工作报告/ }));
     expect(await screen.findByText('请核对第二区域')).toBeInTheDocument();
     expect(screen.getByText('已核对完成')).toBeInTheDocument();
-    expect(screen.getByText('失败')).toBeInTheDocument();
+    expect(screen.getAllByText('失败')).toHaveLength(2);
   });
 
-  test('任务卡显示最近步骤和交付截图', async () => {
+  test('常驻流不预载历史执行和截图，Task 详情仍可查看 Artifact', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const task = fake.seedTask({ title: '正在整理', status: 'running' });
     const detail = await fake.getTask({ taskId: task.id });
@@ -112,8 +207,12 @@ describe('WALLA workbench', () => {
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     fake.screenshots.set('image.png', 'data:image/png;base64,iVBORw0KGgo=');
     await mount(fake);
-    expect(await screen.findByText('已收集资料')).toBeInTheDocument();
-    expect(screen.getByRole('progressbar', { name: '任务进度' })).toBeInTheDocument();
+    expect(screen.queryByText('已收集资料')).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar', { name: '任务进度' })).not.toBeInTheDocument();
+    expect(fake.recordCalls('getTaskScreenshot')).toHaveLength(0);
+
+    await userEvent.click(screen.getByRole('button', { name: /正在整理/ }));
+    await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
     expect(await screen.findByRole('img', { name: '任务截图' })).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=');
   });
 
@@ -137,6 +236,27 @@ describe('WALLA workbench', () => {
     expect(screen.queryByRole('button', { name: /Task 4/ })).not.toBeInTheDocument();
   });
 
+  test('冷启动侧栏可按未打开任务的正文搜索', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const task = fake.seedTask({ title: '正文任务', status: 'succeeded' });
+    const detail = await fake.getTask({ taskId: task.id });
+    detail.messages.push({ id: crypto.randomUUID(), role: 'assistant', text: '独特的正文短语', at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null });
+    vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
+    await mount(fake);
+    await userEvent.type(screen.getByLabelText('搜索任务'), '独特的正文短语');
+    expect(await screen.findByRole('button', { name: /正文任务/ })).toBeInTheDocument();
+  });
+
+  test('空态使用 WALLA 品牌并提供具体快捷场景', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    expect(screen.getByTestId('walla-buddy-svg')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '新对话' })).toBeInTheDocument();
+    expect(screen.getByText('把笔记或会议纪要整理成摘要与行动项')).toBeInTheDocument();
+    expect(screen.getByText('比较多个网页中的方案、价格与结论')).toBeInTheDocument();
+    expect(screen.getByText('把目标拆成步骤、优先级与检查清单')).toBeInTheDocument();
+  });
+
   test('onboarding navigates to model settings and draft-first creation waits for submit', async () => {
     const fake = new FakeGoalLeadBridge();
     for (let i = 0; i < 6; i++) fake.seedTask({ title: `任务 ${i}` });
@@ -145,14 +265,61 @@ describe('WALLA workbench', () => {
     expect(onOpenSettings).toHaveBeenCalledWith('model-usage');
     await userEvent.click(screen.getByTestId('create-task'));
     expect(fake.recordCalls('createTask')).toHaveLength(0);
-    expect(await screen.findByLabelText('任务标题')).toHaveValue('新任务');
+    expect(screen.getByRole('heading', { name: '新任务' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('任务标题')).not.toBeInTheDocument();
+    expect(screen.queryByText('草稿（发送后创建）')).not.toBeInTheDocument();
     const draftInput = screen.getByLabelText('任务消息');
     expect(draftInput).toHaveFocus();
     await userEvent.type(draftInput, '首条真实内容');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
-    expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: '新任务', operationId: expect.any(String) });
+    expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: '首条真实内容', operationId: expect.any(String) });
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '首条真实内容' }));
+  });
+
+  test('新 Task 空白提交不落库，发送失败保留草稿和请求身份', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    await userEvent.click(screen.getByTestId('create-task'));
+    const input = screen.getByLabelText('任务消息');
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+
+    fireEvent.change(input, { target: { value: '保留这条新任务草稿' } });
+    fake.setNextCallError('sendTaskMessage', { code: 'GOALLEAD_500', message: '发送失败' });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('发送失败');
+    expect(input).toHaveValue('保留这条新任务草稿');
+    const firstSend = fake.recordCalls('sendTaskMessage')[0];
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
+    expect(fake.recordCalls('createTask')).toHaveLength(1);
+    expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: '保留这条新任务草稿', operationId: expect.any(String) });
+    expect(fake.recordCalls('sendTaskMessage')[1]?.[0]).toEqual(firstSend?.[0]);
+  });
+
+  test('新任务首发失败后编辑正文，重试复用已创建任务', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    await userEvent.click(screen.getByTestId('create-task'));
+    const input = screen.getByLabelText('任务消息');
+    fireEvent.change(input, { target: { value: '原始标题' } });
+    fake.setNextCallError('sendTaskMessage', { code: 'GOALLEAD_500', message: '发送失败' });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('发送失败');
+    expect(fake.recordCalls('createTask')).toHaveLength(1);
+    const firstSend = fake.recordCalls('sendTaskMessage')[0]?.[0] as { taskId: string; requestId: string };
+
+    fireEvent.change(input, { target: { value: '编辑后的正文' } });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
+    expect(fake.recordCalls('createTask')).toHaveLength(1);
+    const retry = fake.recordCalls('sendTaskMessage')[1]?.[0] as { taskId: string; requestId: string; text: string };
+    expect(retry).toMatchObject({ taskId: firstSend.taskId, text: '编辑后的正文' });
+    expect(retry.requestId).not.toBe(firstSend.requestId);
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('原始标题');
   });
 
   test('rename validates and trims; deletion requires confirmation and retains usage notice', async () => {
@@ -166,6 +333,7 @@ describe('WALLA workbench', () => {
     expect(fake.recordCalls('renameTask')).toHaveLength(0);
     fireEvent.change(title, { target: { value: '  新标题  ' } }); fireEvent.submit(title.closest('form')!);
     await waitFor(() => expect(fake.recordCalls('renameTask').at(-1)).toEqual([{ taskId: task.id, title: '新标题' }]));
+    await userEvent.click(screen.getByRole('button', { name: '更多任务操作' }));
     await userEvent.click(screen.getByRole('button', { name: '删除' }));
     const dialog = screen.getByRole('alertdialog');
     expect(dialog).toHaveTextContent('历史用量记录会保留');
@@ -183,6 +351,8 @@ describe('WALLA workbench', () => {
     ] });
     await mount(fake, task.id);
     expect(screen.getByText('计划详情')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '批准执行' })).toHaveClass('bg-[var(--accent-solid)]');
+    expect(screen.getByRole('button', { name: '提交回答' })).toHaveClass('bg-[var(--bg-elevated)]');
     await userEvent.click(screen.getByRole('button', { name: '批准执行' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskPlan').at(-1)).toEqual([{ taskId: task.id, sessionId, planId, revision: 1, accepted: true }]));
     await waitFor(() => expect(screen.queryByText('计划详情')).not.toBeInTheDocument());
@@ -200,6 +370,8 @@ describe('WALLA workbench', () => {
     expect(await screen.findByText('请先核对浏览器执行结果')).toBeInTheDocument();
     const input = await screen.findByLabelText('任务消息');
     expect(input).toBeDisabled();
+    expect(screen.getByRole('button', { name: '发送' })).toHaveClass('bg-[var(--bg-elevated)]');
+    expect(screen.getByRole('button', { name: '我已核对并确认' })).toHaveClass('bg-[var(--accent-solid)]');
     await userEvent.click(screen.getByRole('button', { name: '我已核对并确认' }));
     await waitFor(() => expect(screen.queryByText('请先核对浏览器执行结果')).not.toBeInTheDocument());
     expect(input).not.toBeDisabled();
@@ -220,6 +392,7 @@ describe('WALLA workbench', () => {
     fake.screenshots.set('good.png', 'data:image/png;base64,iVBORw0KGgo=');
     fake.setNextCallError('getTaskScreenshot', { code: 'GOALLEAD_403', message: '禁止访问' });
     await mount(fake, task.id);
+    await userEvent.click(await screen.findByText('已执行 2 步 · 含 2 张截图'));
     expect(await screen.findByText('截图不可用')).toBeInTheDocument();
     await userEvent.click(await screen.findByRole('button', { name: '预览截图' }));
     const dialog = screen.getByRole('dialog');
@@ -314,6 +487,7 @@ describe('WALLA workbench', () => {
     await mount(fake, task.id);
     expect(await screen.findByText('恢复归档后可继续')).toBeInTheDocument();
     expect(await screen.findByLabelText('任务消息')).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: '更多任务操作' }));
     await userEvent.click(screen.getByRole('button', { name: '恢复' }));
     await waitFor(() => expect(fake.recordCalls('archiveTask').at(-1)).toEqual([{ taskId: task.id, archived: false }]));
     await waitFor(() => expect(screen.getByLabelText('任务消息')).not.toBeDisabled());
@@ -333,19 +507,87 @@ describe('WALLA workbench', () => {
     expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
   });
 
+  test('Composer 超过 80% 才显示计数，并按内容增高后限制滚动', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '输入体验' });
+    await mount(fake, task.id);
+    const input = await screen.findByLabelText('任务消息');
+    let scrollHeight = 40;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => scrollHeight });
+
+    fireEvent.change(input, { target: { value: '字'.repeat(16000) } });
+    expect(screen.queryByText('16000 / 20000')).not.toBeInTheDocument();
+    scrollHeight = 120;
+    fireEvent.change(input, { target: { value: '字'.repeat(16001) } });
+    expect(screen.getByText('16001 / 20000')).toBeInTheDocument();
+    expect(input).toHaveStyle({ height: '120px', overflowY: 'hidden' });
+
+    scrollHeight = 220;
+    fireEvent.change(input, { target: { value: '字'.repeat(16002) } });
+    expect(input).toHaveStyle({ height: '160px', overflowY: 'auto' });
+    scrollHeight = 40;
+    fireEvent.change(input, { target: { value: '' } });
+    expect(screen.queryByText('/ 20000')).not.toBeInTheDocument();
+    expect(input).toHaveStyle({ height: '40px', overflowY: 'hidden' });
+  });
+
+  test('常驻对话可附加当前网页，失效时保留草稿且不先创建新 Task', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '日常浏览器', connectedAt: 1,
+      tabs: [{ tabId: 7, windowId: 1, title: '网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
+    await mount(fake);
+    await userEvent.click(screen.getByRole('button', { name: '附加当前浏览器标签页' }));
+    await userEvent.click(screen.getByRole('option', { name: '日常浏览器 · 网页' }));
+    await userEvent.type(screen.getByLabelText('WALLA 消息'), '总结当前页面');
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '总结当前页面', target: { browserId: 'browser-1', tabId: 7 } }));
+    expect(fake.recordCalls('createTask')).toHaveLength(1);
+
+    const homeId = fake.companionState.homeTaskId!;
+    fake.workspace.tasks.find(item => item.id === homeId)!.status = 'succeeded';
+    await act(async () => { await useAppStore.getState().refreshWorkspace(); });
+    await userEvent.click(screen.getByRole('button', { name: '附加网页' }));
+    await userEvent.click(screen.getByRole('option', { name: '日常浏览器 · 网页' }));
+    fake.browserTree.browsers[0]!.tabs = [];
+    act(() => fake.emitCompanionEvent({ kind: 'sync', scope: 'browser' }));
+    expect(await screen.findByText('原附加网页已关闭')).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('WALLA 消息'), '失效时保留');
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('原附加网页已关闭');
+    expect(fake.recordCalls('createTask')).toHaveLength(1);
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1);
+    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('失效时保留');
+
+    await userEvent.click(screen.getByRole('button', { name: '移除网页' }));
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
+    expect(fake.recordCalls('sendTaskMessage')[1]?.[0]).not.toHaveProperty('target');
+  });
+
   test('selected browser context is attached to sends and can be focused', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '网页任务' });
     fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '日常浏览器', connectedAt: 1,
       tabs: [{ tabId: 7, windowId: 1, title: '网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
     await mount(fake, task.id);
     await screen.findByLabelText('任务消息');
-    await userEvent.click(screen.getByLabelText('任务网页标签'));
+    await userEvent.click(screen.getByRole('button', { name: '附加网页' }));
     await userEvent.click(await screen.findByRole('option', { name: '日常浏览器 · 网页' }));
     await userEvent.click(screen.getByRole('button', { name: '定位标签页' }));
     await waitFor(() => expect(fake.recordCalls('focusBrowserTab').at(-1)).toEqual([{ browserId: 'browser-1', tabId: 7 }]));
     await userEvent.type(screen.getByLabelText('任务消息'), '处理网页');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({ taskId: task.id, text: '处理网页', target: { browserId: 'browser-1', tabId: 7 } }));
+  });
+
+  test('未配置模型时设置入口优先于 Intervention 主操作', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const sessionId = crypto.randomUUID(); const planId = crypto.randomUUID();
+    const task = fake.seedTask({ pending: [
+      { sessionId, agentName: 'WALLA', request: null, plan: { planId, revision: 1, change: 'initial', summary: '待批准方案', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' } },
+    ] });
+    await mount(fake, task.id);
+    expect(screen.getByRole('button', { name: '配置模型' })).toHaveClass('bg-[var(--accent-solid)]');
+    expect(await screen.findByRole('button', { name: '批准执行' })).toHaveClass('bg-[var(--bg-elevated)]');
+    expect(screen.getByRole('button', { name: '发送', exact: true })).toHaveClass('bg-[var(--bg-elevated)]');
   });
 
   test('a rejected plan and an option answer preserve exact identities', async () => {
@@ -370,6 +612,7 @@ describe('WALLA workbench', () => {
       browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'browser', phase: 'finished', outcome: 'completed', screenshots: ['bad.png'], truncated: false } }];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail); fake.screenshots.set('bad.png', 'data:image/png;base64,invalid');
     await mount(fake, task.id);
+    await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
     const img = await screen.findByRole('img', { name: '任务截图' });
     fireEvent.error(img);
     expect(await screen.findByText('截图不可用')).toBeInTheDocument();
@@ -380,10 +623,11 @@ describe('WALLA workbench', () => {
   test('quick starter opens an editable draft without creating an empty task until submit', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '调研网页' }));
+    await userEvent.click(screen.getByRole('button', { name: /调研网页/ }));
     expect(fake.recordCalls('createTask')).toHaveLength(0);
-    expect(await screen.findByLabelText('任务标题')).toHaveValue('调研网页');
+    expect(screen.queryByLabelText('任务标题')).not.toBeInTheDocument();
     expect(screen.getByLabelText('任务消息')).toHaveValue('请帮我调研：');
+    expect(screen.getByLabelText('任务消息')).toHaveFocus();
   });
 
   test('pending input blocks normal sending until the user answers', async () => {
@@ -471,6 +715,7 @@ describe('WALLA workbench', () => {
     }];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     await mount(fake, archivedTask.id);
+    await userEvent.click(await screen.findByText('已执行 1 步'));
     expect(await screen.findByText('浏览器')).toBeInTheDocument();
     expect(screen.getByText(/完成 · 已完成/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('tab', { name: '已归档' }));
@@ -502,6 +747,28 @@ describe('WALLA workbench', () => {
     expect(await screen.findByLabelText('任务消息')).toHaveValue('A 原草稿');
   });
 
+  test('伴侣纯文本交接重建常驻草稿，不继承旧目的地和网页', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const home = fake.seedTask({ title: 'WALLA 常驻对话' });
+    fake.companionState.homeTaskId = home.id;
+    fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '日常浏览器', connectedAt: 1,
+      tabs: [{ tabId: 7, windowId: 1, title: '旧网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
+    await mount(fake);
+    await userEvent.click(screen.getByRole('button', { name: '附加网页', exact: true }));
+    await userEvent.click(await screen.findByRole('option', { name: /旧网页/ }));
+    expect(screen.getByText(/旧网页/)).toBeInTheDocument();
+
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench', handoff: { text: '只交接这一条文字', taskId: null },
+    }));
+    expect(await screen.findByLabelText('WALLA 消息')).toHaveValue('只交接这一条文字');
+    expect(screen.queryByText(/旧网页/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '发送', exact: true }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: home.id, text: '只交接这一条文字' });
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).not.toHaveProperty('target');
+  });
+
   test('ArtifactGallery preserves in-flight screenshot load when newer screenshots arrive', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const task = fake.seedTask({ title: '截图并发任务', status: 'running' });
@@ -523,6 +790,7 @@ describe('WALLA workbench', () => {
     const getTaskSpy = vi.spyOn(fake, 'getTask').mockResolvedValue(detail1);
 
     await mount(fake, task.id);
+    await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
     expect(await screen.findByText('加载截图…')).toBeInTheDocument();
 
     // Update task events while shot-a.png is still in flight
@@ -573,51 +841,33 @@ describe('WALLA workbench', () => {
     expect(screen.queryByRole('button', { name: /已重命名任务/ })).not.toBeInTheDocument();
   });
 
-  test('TaskCard 为短卡与长卡预留独立流式操作行且使用命名分组隔离悬停', async () => {
+  test('常驻对话只保留本次新建独立 Task 的紧凑引用并在切换后恢复', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
-    const shortIdle = fake.seedTask({ title: '短标题待命卡', status: 'idle' });
-    const longTask = fake.seedTask({ title: '长回复任务卡', status: 'succeeded' });
-    const longDetail = await fake.getTask({ taskId: longTask.id });
-    const message = { at, senderAgentId: null, runId: null, sessionId: longTask.primarySessionId, agentName: 'WALLA', senderName: null };
-    longDetail.messages.push(
-      { ...message, id: crypto.randomUUID(), role: 'user', text: '请整理多段说明' },
-      { ...message, id: crypto.randomUUID(), role: 'assistant', text: '第一段答复。\n\n第二段答复用于验证长卡布局。' },
-    );
-    vi.spyOn(fake, 'getTask').mockImplementation(async ({ taskId }) =>
-      taskId === longTask.id ? longDetail : { task: shortIdle, messages: [], events: [], messageCursor: 0 },
-    );
+    fake.seedTask({ title: '历史任务', status: 'succeeded' });
+    await mount(fake);
+    const stream = document.querySelector('.permanent-stream') as HTMLElement;
+    expect(within(stream).queryByText('历史任务')).not.toBeInTheDocument();
 
-    const onOpenQuickLook = vi.fn();
-    uninstall = fake.installAsWindowGlobal();
-    await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
-    function Wrapper() {
-      const [selected, setSelected] = useState<string | null>(null);
-      return <WorkbenchView selectedTaskId={selected} onSelectTask={setSelected} onOpenSettings={vi.fn()} onOpenQuickLook={onOpenQuickLook} />;
-    }
-    render(<Wrapper />);
+    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
+    await userEvent.click(screen.getByRole('button', { name: '新建独立任务' }));
+    await userEvent.type(screen.getByLabelText('WALLA 消息'), '整理新的竞品报告');
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    const reference = await screen.findByRole('button', { name: '打开任务 整理新的竞品报告' });
+    expect(reference).toHaveTextContent('执行中');
+    expect(screen.queryByRole('button', { name: '打开任务 历史任务' })).not.toBeInTheDocument();
 
-    const cards = [...document.querySelectorAll('.permanent-card')];
-    expect(cards).toHaveLength(2);
-    for (const card of cards) {
-      expect(card.className).toContain('group/task-card');
-      expect(card.className.split(/\s+/)).not.toContain('group');
-      const actions = card.querySelector('.permanent-card-actions');
-      expect(actions).toBeTruthy();
-      expect(actions!.className.split(/\s+/)).not.toContain('absolute');
-      expect(actions!.className).toContain('opacity-0');
-      expect(actions!.className).toContain('group-hover/task-card:opacity-100');
-      expect(actions!.className).toContain('group-focus-within/task-card:opacity-100');
-    }
+    await userEvent.click(reference);
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('整理新的竞品报告');
+    await userEvent.click(screen.getByRole('button', { name: '返回 WALLA' }));
+    expect(await screen.findByRole('button', { name: '打开任务 整理新的竞品报告' })).toBeInTheDocument();
 
-    const shortCard = cards.find(card => card.textContent?.includes('短标题待命卡')) as HTMLElement;
-    const longCard = cards.find(card => card.textContent?.includes('长回复任务卡')) as HTMLElement;
-    expect(shortCard).toBeTruthy();
-    expect(longCard).toBeTruthy();
-
-    await userEvent.click(within(shortCard).getByRole('button', { name: '直接预览' }));
-    expect(onOpenQuickLook).toHaveBeenCalledWith(shortIdle.id);
-    await userEvent.click(within(longCard).getByRole('button', { name: '完整报告与对话' }));
-    expect(await screen.findByLabelText('任务标题')).toHaveValue(longTask.title);
+    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
+    await userEvent.click(screen.getByRole('option', { name: '历史任务' }));
+    await userEvent.type(screen.getByLabelText('WALLA 消息'), '补充历史任务');
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
+    expect(screen.queryByRole('button', { name: '打开任务 历史任务' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '打开任务 整理新的竞品报告' })).toBeInTheDocument();
   });
 
   test('TaskDetail 手动展开 55 条执行记录保留阅读位置，新消息仅在贴底时自动跟随', async () => {
@@ -668,7 +918,7 @@ describe('WALLA workbench', () => {
     });
     (content as unknown as { scrollTo: typeof scrollToSpy }).scrollTo = scrollToSpy;
 
-    expect(await screen.findByText('执行记录 (55)')).toBeInTheDocument();
+    expect(await screen.findByText('已执行 55 步')).toBeInTheDocument();
     scrollToSpy.mockClear();
 
     const traceDetails = container.querySelector('details.execution-trace') as HTMLDetailsElement;

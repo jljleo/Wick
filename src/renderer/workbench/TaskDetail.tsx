@@ -1,46 +1,19 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { Fragment, useEffect, useRef, useState, type RefObject } from 'react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
-import { Archive, ArrowLeft, ChevronDown, Expand, Stop, Trash } from 'reicon-react';
+import * as Popover from '@radix-ui/react-popover';
+import { Archive, ArrowLeft, ChevronDown, Expand, More, Stop, Trash } from 'reicon-react';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
-import { needsBrowserOutcomeReview, useAppStore } from '../store/app-store.ts';
+import { useAppStore } from '../store/app-store.ts';
 import { Message } from '../components/ai-elements/message.tsx';
-import { TASK_STATUS_META } from '../components/ai-elements/task-card.tsx';
+import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { AlertDialogContent, AlertDialogOverlay } from '../components/ui/dialog.tsx';
 import { InterventionPanel } from './InterventionPanel.tsx';
-import { ArtifactGallery } from './ArtifactGallery.tsx';
+import { ExecutionTimeline } from './ExecutionTimeline.tsx';
 import { TaskComposer, type ComposerDraft, type PendingSubmission } from './TaskComposer.tsx';
-
-const TRACE_KIND_LABELS: Record<string, string> = {
-  status: '状态',
-  message: '消息',
-  command: '命令',
-  change: '进展',
-  error: '异常',
-  step: '步骤',
-  tool: '工具',
-  browser: '浏览器',
-  info: '信息',
-};
-
-const BROWSER_PHASE_LABELS: Record<string, string> = {
-  started: '开始',
-  finished: '完成',
-  failed: '失败',
-  running: '进行中',
-};
-
-const BROWSER_OUTCOME_LABELS: Record<string, string> = {
-  completed: '已完成',
-  blocked: '已拦截',
-  failed: '失败',
-  cancelled: '已取消',
-  timed_out: '已超时',
-  unavailable: '不可用',
-};
 
 export function TaskDetail({
   task,
@@ -65,6 +38,9 @@ export function TaskDetail({
   const renaming = useRef(false);
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const pinnedBottomRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -132,13 +108,27 @@ export function TaskDetail({
 
   const participant = task.participants.find(item => item.sessionId === task.primarySessionId);
   const canExit = participant && !['exited', 'failed', 'interrupted'].includes(participant.status);
-  const statusMeta = needsBrowserOutcomeReview(task)
-    ? { label: '待核对浏览器结果', variant: 'wait' as const }
-    : TASK_STATUS_META[task.status];
+  const statusMeta = getTaskStatusMeta(task);
+  const activeRunId = detail?.runs?.findLast(run => run.status === 'running')?.id
+    ?? (detail?.task.latestRun?.status === 'running' ? detail.task.latestRun.id : undefined);
+  const eventRunIds = [...new Set(detail?.events.flatMap(event => event.runId ? [event.runId] : []) ?? [])];
+  const eventRunIdSet = new Set(eventRunIds);
+  const placedRunIds = new Set(detail?.messages.flatMap(message => message.role !== 'user' && message.runId ? [message.runId] : []) ?? []);
+  const fallbackRunIds = eventRunIds.filter(id => !placedRunIds.has(id) && id !== activeRunId);
+  const hasLegacyEvents = detail?.events.some(event => event.runId === null && event.text.trim()) ?? false;
+  const activeRunHasInstruction = detail?.messages.some(message => message.role === 'user' && message.runId === activeRunId) ?? false;
+  const updateScrollPin = () => {
+    const el = contentRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+    pinnedBottomRef.current = nearBottom;
+    setShowScrollBottom(!nearBottom);
+  };
 
   return (
     <div className="task-detail flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-app)]">
       <div className="group/header shrink-0 px-6 pt-3 pb-3">
+        <div className="mx-auto w-full max-w-[768px]">
         <div className="mb-2">
           <Button type="button" variant="ghost" size="xs" className="task-return -ml-2" onClick={() => onSelectTask(null)}>
             <ArrowLeft size={13} aria-hidden="true" />
@@ -174,69 +164,102 @@ export function TaskDetail({
                     event.currentTarget.blur();
                   }
                 }}
-                className="-ml-2 w-[min(100%,520px)] rounded-lg border border-transparent bg-transparent px-2 py-1 text-[18px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]/45 focus:border-[var(--accent-solid)] focus:bg-[var(--bg-app)] focus:outline-none"
+                className="-ml-2 w-[min(100%,520px)] rounded-lg border border-transparent bg-transparent px-2 py-1 text-[20px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]/45 focus:border-[var(--accent-solid)] focus:bg-[var(--bg-app)] focus:outline-none"
               />
             </form>
             <div className="task-meta flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-secondary)]">
               <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
               {participant?.model.model && (
-                <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[12px] text-[var(--text-secondary)]">
                   {participant.model.model}
                 </span>
               )}
             </div>
           </div>
 
-          <div className="task-actions flex flex-wrap items-center gap-1.5 opacity-0 transition-opacity group-hover/header:opacity-100 group-focus-within/header:opacity-100 focus-within:opacity-100">
+          <div className="task-actions flex shrink-0 items-center gap-1">
             {onOpenQuickLook && (
-              <Button type="button" variant="secondary" size="sm" onClick={() => onOpenQuickLook(task.id)}>
+              <Button type="button" variant="ghost" size="sm" onClick={() => onOpenQuickLook(task.id)}>
                 <Expand size={12} aria-hidden="true" />
                 <span>直接预览</span>
               </Button>
             )}
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={working}
-              onClick={() => void run(() => getDesktopApi().archiveTask({ taskId: task.id, archived: !task.archivedAt }))}
-            >
-              <Archive size={12} aria-hidden="true" />
-              <span>{task.archivedAt ? '恢复' : '归档'}</span>
-            </Button>
-            {canExit && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={working}
-                onClick={() => void run(() => getDesktopApi().exitTask({ taskId: task.id }))}
-              >
-                <Stop size={12} aria-hidden="true" />
-                <span>释放后台会话</span>
-              </Button>
-            )}
-            <AlertDialog.Root>
-              <AlertDialog.Trigger asChild>
-                <Button type="button" variant="secondary" size="sm" disabled={working} className="text-[var(--status-red)]">
-                  <Trash size={12} aria-hidden="true" />
-                  <span>删除</span>
+            <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
+              <Popover.Trigger asChild>
+                <Button ref={moreButtonRef} type="button" variant="ghost" size="icon-sm" aria-label="更多任务操作" title="更多任务操作">
+                  <More size={15} aria-hidden="true" />
                 </Button>
-              </AlertDialog.Trigger>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  side="bottom"
+                  align="end"
+                  sideOffset={4}
+                  className="z-50 grid min-w-[160px] gap-0.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-1 shadow-[var(--shadow-popover)]"
+                >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="w-full justify-start"
+                    disabled={working}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void run(() => getDesktopApi().archiveTask({ taskId: task.id, archived: !task.archivedAt }));
+                    }}
+                  >
+                    <Archive size={12} aria-hidden="true" />
+                    <span>{task.archivedAt ? '恢复' : '归档'}</span>
+                  </Button>
+                  {canExit && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="w-full justify-start"
+                      disabled={working}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void run(() => getDesktopApi().exitTask({ taskId: task.id }));
+                      }}
+                    >
+                      <Stop size={12} aria-hidden="true" />
+                      <span>释放后台会话</span>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="w-full justify-start text-[var(--text-secondary)] hover:text-[var(--status-red)]"
+                    disabled={working}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDeleteOpen(true);
+                    }}
+                  >
+                    <Trash size={12} aria-hidden="true" />
+                    <span>删除</span>
+                  </Button>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+            <AlertDialog.Root open={deleteOpen} onOpenChange={setDeleteOpen}>
               <AlertDialog.Portal>
                 <AlertDialogOverlay />
-                <AlertDialogContent>
+                <AlertDialogContent onCloseAutoFocus={event => {
+                  event.preventDefault();
+                  moreButtonRef.current?.focus();
+                }}>
                   <AlertDialog.Title className="m-0 text-[16px] font-semibold text-[var(--text-primary)]">
                     删除任务？
                   </AlertDialog.Title>
-                  <AlertDialog.Description className="mt-2 mb-5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                  <AlertDialog.Description className="mt-2 mb-5 text-[14px] leading-relaxed text-[var(--text-secondary)]">
                     任务及其对话将被删除，历史用量记录会保留。
                   </AlertDialog.Description>
                   <div className="flex justify-end gap-2">
                     <AlertDialog.Cancel asChild>
-                      <Button type="button" variant="secondary">
-                        取消
-                      </Button>
+                      <Button type="button" variant="secondary">取消</Button>
                     </AlertDialog.Cancel>
                     <AlertDialog.Action asChild>
                       <Button type="button" variant="danger" onClick={() => void run(() => getDesktopApi().deleteTask({ taskId: task.id }), true)}>
@@ -249,37 +272,46 @@ export function TaskDetail({
             </AlertDialog.Root>
           </div>
         </header>
+        </div>
       </div>
 
       {error && (
-        <p role="alert" className="workbench-error mx-6 mt-3 mb-0 rounded-lg bg-[rgba(240,110,123,0.12)] px-3 py-2 text-[12.5px] text-[var(--status-red)]">
+        <p role="alert" className="workbench-error mx-auto mt-3 mb-0 w-[calc(100%-48px)] max-w-[768px] rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--status-red)]">
           {error}
         </p>
       )}
 
       <div
         ref={contentRef}
-        onScroll={() => {
-          const el = contentRef.current;
-          if (!el) return;
-          const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-          pinnedBottomRef.current = nearBottom;
-          setShowScrollBottom(!nearBottom);
-        }}
+        onScroll={updateScrollPin}
         className="task-content relative min-h-0 flex-1 overflow-y-auto px-6 py-4"
       >
-        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 pb-2">
+        <div className="mx-auto flex w-full max-w-[768px] flex-col gap-4 pb-2">
           {!detail ? (
-            <p className="workbench-muted py-6 text-center text-[var(--text-secondary)]">正在加载任务…</p>
+            <div role="status" aria-busy="true" data-testid="task-loading" className="space-y-3 py-4">
+              <span className="sr-only">正在加载任务…</span>
+              <div aria-hidden="true" className="space-y-3 animate-pulse">
+                <div className="h-4 w-24 rounded-lg bg-[var(--bg-elevated)]" />
+                <div className="h-4 w-full rounded-lg bg-[var(--bg-elevated)]" />
+                <div className="h-4 w-3/4 rounded-lg bg-[var(--bg-elevated)]" />
+              </div>
+            </div>
           ) : (
             <>
               <div className="message-stream flex flex-col gap-5" aria-label="对话">
                 {detail.messages.map(message => (
-                  <Message
-                    key={message.id}
-                    role={message.role === 'user' ? 'user' : message.role === 'assistant' ? 'assistant' : 'system'}
-                    content={message.text}
-                  />
+                  <Fragment key={message.id}>
+                    {message.role !== 'user' && message.runId && eventRunIdSet.has(message.runId) && (
+                      <ExecutionTimeline detail={detail} runId={message.runId} onToggle={updateScrollPin} />
+                    )}
+                    <Message
+                      role={message.role === 'user' ? 'user' : message.role === 'assistant' ? 'assistant' : 'system'}
+                      content={message.text}
+                    />
+                    {message.role === 'user' && message.runId === activeRunId && !placedRunIds.has(activeRunId) && (
+                      <ExecutionTimeline detail={detail} runId={activeRunId} onToggle={updateScrollPin} />
+                    )}
+                  </Fragment>
                 ))}
                 {detail.messages.length === 0 && (
                   <p className="workbench-muted py-10 text-center text-[var(--text-muted)]">
@@ -287,49 +319,20 @@ export function TaskDetail({
                   </p>
                 )}
                 {task.status === 'running' && (
-                  <div role="status" className="flex items-center gap-2 px-1 text-[12.5px] text-[var(--text-secondary)]">
+                  <div role="status" className="flex items-center gap-2 px-1 text-[12px] text-[var(--text-secondary)]">
                     <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-solid)]" />
                     <span>WALLA 正在执行…</span>
                   </div>
                 )}
               </div>
 
-              {detail.events.length > 0 && (
-                <details
-                  className="execution-trace text-[12.5px] text-[var(--text-secondary)]"
-                  onToggle={() => {
-                    const el = contentRef.current;
-                    if (!el) return;
-                    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-                    pinnedBottomRef.current = nearBottom;
-                    setShowScrollBottom(!nearBottom);
-                  }}
-                >
-                  <summary className="cursor-pointer font-medium text-[var(--text-primary)] select-none">
-                    执行记录 ({detail.events.length})
-                  </summary>
-                  <div className="mt-2 space-y-1.5 border-l border-[var(--border-subtle)] pl-3.5">
-                    {detail.events.map(event => (
-                      <div key={event.id} className="py-0.5 break-words">
-                        <span className="mr-2 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
-                          {TRACE_KIND_LABELS[event.kind] ?? event.kind}
-                        </span>
-                        <span>{event.text}</span>
-                        {event.browser && (
-                          <small className="ml-2 text-[11px] text-[var(--accent-text)]">
-                            {BROWSER_PHASE_LABELS[event.browser.phase] ?? event.browser.phase} ·{' '}
-                            {event.browser.outcome
-                              ? (BROWSER_OUTCOME_LABELS[event.browser.outcome] ?? event.browser.outcome)
-                              : '进行中'}
-                          </small>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </details>
+              {fallbackRunIds.map(runId => (
+                <ExecutionTimeline key={runId} detail={detail} runId={runId} onToggle={updateScrollPin} />
+              ))}
+              {activeRunId && !placedRunIds.has(activeRunId) && !activeRunHasInstruction && (
+                <ExecutionTimeline detail={detail} runId={activeRunId} onToggle={updateScrollPin} />
               )}
-
-              <ArtifactGallery detail={detail} />
+              {hasLegacyEvents && <ExecutionTimeline detail={detail} runId={null} onToggle={updateScrollPin} />}
             </>
           )}
         </div>
@@ -339,7 +342,6 @@ export function TaskDetail({
               type="button"
               variant="secondary"
               size="xs"
-              className="shadow-sm"
               onClick={() => {
                 const el = contentRef.current;
                 if (!el) return;

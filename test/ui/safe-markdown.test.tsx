@@ -56,6 +56,25 @@ test('渲染表格、图片占位、高亮嵌套代码并拒绝可执行内容�
   expect(copy).toHaveBeenCalledWith('const a = 1;\n');
 });
 
+test('已知语言显示语法 token，未知语言回退且复制保留完整源代码', async () => {
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+  const { container } = render(
+    <SafeMarkdown content={'```ts\nconst answer: number = 42;\n```\n\n```madeuplang\nraw <b>text</b>\n```'} />,
+  );
+
+  expect(container.querySelector('.hljs-keyword')).toHaveTextContent('const');
+  expect(container.querySelector('.hljs-number')).toHaveTextContent('42');
+  const blocks = container.querySelectorAll('pre');
+  expect(blocks).toHaveLength(2);
+  expect(blocks[1]!.querySelector('[class*="hljs-"]')).toBeNull();
+  expect(blocks[1]).toHaveTextContent('raw <b>text</b>');
+  expect(blocks[1]!.querySelector('b')).toBeNull();
+
+  await userEvent.click(screen.getAllByRole('button', { name: '复制代码' })[0]!);
+  expect(copy).toHaveBeenCalledWith('const answer: number = 42;\n');
+  copy.mockRestore();
+});
+
 test('长文顶部外链的操作栏锚定于触发链接的弹层中，而非追加在全文末尾', async () => {
   const user = userEvent.setup();
   const fake = new FakeGoalLeadBridge();

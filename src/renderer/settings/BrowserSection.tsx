@@ -62,7 +62,7 @@ export function BrowserSection() {
   return (
     <section className="settings-section space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="m-0 text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">日常浏览器</h1>
+        <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">日常浏览器</h1>
         <Badge
           variant={!info?.running ? 'idle' : connectedCount > 0 ? 'done' : 'accent'}
           className={info?.running && connectedCount > 0 ? 'browser-live' : undefined}
@@ -71,14 +71,14 @@ export function BrowserSection() {
         </Badge>
       </div>
       {error && (
-        <p role="alert" className="settings-error m-0 rounded-lg bg-[rgba(240,110,123,0.1)] px-4 py-2.5 text-[12.5px] text-[var(--status-red)]">
+        <p role="alert" className="settings-error m-0 rounded-lg bg-[var(--danger-soft)] px-4 py-2.5 text-[12px] text-[var(--status-red)]">
           {error}
         </p>
       )}
 
       <section className="space-y-3.5">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">扩展安装</h2>
+          <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">扩展安装</h2>
           <Button
             type="button"
             variant="secondary"
@@ -90,12 +90,12 @@ export function BrowserSection() {
           </Button>
         </div>
         {info?.error && (
-          <p role="alert" className="settings-warning m-0 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-[12.5px] text-[var(--status-amber)]">
+          <p role="alert" className="settings-warning m-0 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-[12px] text-[var(--status-amber)]">
             {info.error}
           </p>
         )}
-        <ol className="m-0 list-decimal space-y-1 pl-5 text-[12.5px] text-[var(--text-secondary)]">
-          <li>在 Chrome 或 Edge 地址栏打开 <code className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11.5px] text-[var(--text-primary)]">chrome://extensions</code></li>
+        <ol className="m-0 list-decimal space-y-1 pl-5 text-[12px] text-[var(--text-secondary)]">
+          <li>在 Chrome 或 Edge 地址栏打开 <code className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)]">chrome://extensions</code></li>
           <li>开启右上角「开发者模式」开关</li>
           <li>点击「加载已解压的扩展程序」，选择下方扩展目录完成配对</li>
         </ol>
@@ -132,19 +132,19 @@ export function BrowserSection() {
       </section>
 
       <section className="space-y-3">
-        <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">配对请求</h2>
+        <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">配对请求</h2>
         {tree?.pendingPairings.length ? (
           <div className="space-y-1">
             {tree.pendingPairings.map(pairing => {
               const remainingSeconds = Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000));
               return (
                 <div className="settings-row -mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--bg-hover)]/45" key={pairing.requestId}>
-                  <span className="text-[13px] text-[var(--text-primary)]">
+                  <span className="text-[14px] text-[var(--text-primary)]">
                     {pairing.browserName} · 核对码{' '}
                     <strong className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[var(--accent-text)]">
                       {pairing.verificationCode}
                     </strong>
-                    <span className="ml-2 text-[11.5px] text-[var(--text-muted)] tabular-nums">
+                    <span className="ml-2 text-[12px] text-[var(--text-muted)] tabular-nums">
                       {remainingSeconds > 0 ? `剩余 ${remainingSeconds}s` : '已过期'}
                     </span>
                   </span>
@@ -173,7 +173,7 @@ export function BrowserSection() {
             })}
           </div>
         ) : (
-          <p className="m-0 text-[13px] text-[var(--text-muted)]">暂无配对请求</p>
+          <p className="m-0 text-[14px] text-[var(--text-muted)]">暂无配对请求</p>
         )}
         <p className="settings-hint m-0 text-[12px] text-[var(--text-muted)]">
           若配对被拒绝、已过期或处于冷却，冷却结束后请回到浏览器扩展重新申请配对。
@@ -181,12 +181,12 @@ export function BrowserSection() {
       </section>
 
       <section className="space-y-3">
-        <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">已配对浏览器</h2>
+        <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">已配对浏览器</h2>
         {info?.pairedBrowsers.length ? (
           <div className="space-y-1">
             {info.pairedBrowsers.map(browser => (
               <div className="settings-row group -mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--bg-hover)]/45" key={browser.browserId}>
-                <div className="flex items-center gap-2 text-[13px] text-[var(--text-primary)]">
+                <div className="flex items-center gap-2 text-[14px] text-[var(--text-primary)]">
                   <Globe size={14} className="text-[var(--text-muted)]" aria-hidden="true" />
                   <span>
                     {browser.browserName} · {browser.connected ? '已连接' : '离线'}
@@ -206,21 +206,21 @@ export function BrowserSection() {
             ))}
           </div>
         ) : (
-          <p className="m-0 text-[13px] text-[var(--text-muted)]">暂无已配对浏览器</p>
+          <p className="m-0 text-[14px] text-[var(--text-muted)]">暂无已配对浏览器</p>
         )}
       </section>
 
       <section className="space-y-4">
-        <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">打开的网页</h2>
+        <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">打开的网页</h2>
         {tree?.browsers.length ? (
           <div className="space-y-6">
             {tree.browsers.map(browser => (
               <div key={browser.browserId} className="space-y-2.5">
-                <h3 className="m-0 text-[13.5px] font-semibold text-[var(--text-primary)]">{browser.browserName}</h3>
+                <h3 className="m-0 text-[14px] font-semibold text-[var(--text-primary)]">{browser.browserName}</h3>
                 <div className="space-y-0.5">
                   {browser.tabs.map(tab => (
                     <div className="settings-row group -mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--bg-hover)]/45" key={tab.tabId}>
-                      <span className="min-w-0 truncate text-[12.5px] text-[var(--text-secondary)]">
+                      <span className="min-w-0 truncate text-[12px] text-[var(--text-secondary)]">
                         {tab.title || tab.url}
                       </span>
                       <Button
@@ -262,7 +262,7 @@ export function BrowserSection() {
             ))}
           </div>
         ) : (
-          <p className="m-0 text-[13px] text-[var(--text-muted)]">暂无已连接的网页</p>
+          <p className="m-0 text-[14px] text-[var(--text-muted)]">暂无已连接的网页</p>
         )}
       </section>
 

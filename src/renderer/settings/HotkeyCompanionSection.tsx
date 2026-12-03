@@ -29,14 +29,14 @@ export function HotkeyCompanionSection() {
 
   return (
     <section className="settings-section space-y-8">
-      <h1 className="m-0 text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">快捷键与伴侣</h1>
+      <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">快捷键与伴侣</h1>
       {error && (
-        <p role="alert" className="m-0 rounded-lg bg-[rgba(240,110,123,0.1)] px-4 py-2.5 text-[12.5px] text-[var(--status-red)]">
+        <p role="alert" className="m-0 rounded-lg bg-[var(--danger-soft)] px-4 py-2.5 text-[12px] text-[var(--status-red)]">
           {error}
         </p>
       )}
       {state?.hotkeyConflict && (
-        <div role="alert" className="settings-warning flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--accent-soft)] px-4 py-2.5 text-[12.5px] text-[var(--status-amber)]">
+        <div role="alert" className="settings-warning flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--accent-soft)] px-4 py-2.5 text-[12px] text-[var(--status-amber)]">
           <div className="space-y-0.5">
             <p className="m-0 font-medium">{`快捷键已被占用（${state.hotkey}），请选择其他快捷键。`}</p>
             <p className="m-0 text-[12px] text-[var(--text-secondary)]">请检查 macOS 的 Spotlight 或输入法快捷键是否占用该组合键。</p>
@@ -57,9 +57,9 @@ export function HotkeyCompanionSection() {
       )}
 
       <section className="space-y-3.5">
-        <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">唤出快捷键</h2>
+        <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">唤出快捷键</h2>
         <div className="setting-row -mx-2 flex items-center justify-between gap-4 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--bg-hover)]/45">
-          <span className="text-[13.5px] font-medium text-[var(--text-primary)]">快捷键</span>
+          <span className="text-[14px] font-medium text-[var(--text-primary)]">快捷键</span>
           <AppSelect
             label="快捷键"
             value={state?.hotkey ?? 'Alt+Space'}
@@ -74,9 +74,9 @@ export function HotkeyCompanionSection() {
       </section>
 
       <section className="space-y-4">
-        <h2 className="m-0 text-[13px] font-semibold tracking-tight text-[var(--text-secondary)]">桌面伴侣</h2>
+        <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">桌面伴侣</h2>
         <label className="setting-row -mx-2 flex items-center justify-between gap-4 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--bg-hover)]/45">
-          <span className="text-[13.5px] font-medium text-[var(--text-primary)]">在桌面显示 WALLA 小方盒</span>
+          <span className="text-[14px] font-medium text-[var(--text-primary)]">在桌面显示 WALLA 小方盒</span>
           <ToggleSwitch
             ariaLabel="在桌面显示 WALLA 小方盒"
             checked={state?.visible ?? false}

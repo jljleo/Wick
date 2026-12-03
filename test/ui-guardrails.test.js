@@ -20,10 +20,10 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
 
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #141416; --light: #FAF8F4; --accent: #E08A1A; --accent-l: #C87810; }\n',
+      ':root { --bg: #141416; --light: #FAF8F4; --accent: #E08A1A; --accent-l: #C87810; font-size: 13px; }\n',
     );
     await writeFile(join(root, 'src/electron/main.ts'), 'const bg = "#141416";\n');
-    await writeFile(join(root, 'src/renderer/components/ui/bad.tsx'), 'export const Bad = () => <div className="px-2.5" />;\n');
+    await writeFile(join(root, 'src/renderer/components/ui/bad.tsx'), 'export const Bad = () => <div className="px-2.5 text-[13px] rounded-md bg-[rgba(240,110,123,0.12)]" />;\n');
     await writeFile(
       join(root, 'src/renderer/components/ai-elements/bad-card.tsx'),
       'export const Card = () => <div className="group"><button className="group-hover:opacity-100" /></div>;\n',
@@ -43,6 +43,10 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
     assert.match(result.errors.join('\n'), /unnamed Tailwind group class/);
     assert.match(result.errors.join('\n'), /<ol> without explicit list-decimal or list-none/);
     assert.match(result.errors.join('\n'), /machine-specific absolute home path/);
+    assert.match(result.errors.join('\n'), /off-ramp font size 13px/);
+    assert.match(result.errors.join('\n'), /off-ramp CSS font size 13px/);
+    assert.match(result.errors.join('\n'), /hardcoded danger color/);
+    assert.match(result.errors.join('\n'), /legacy radius/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

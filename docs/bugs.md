@@ -4,4 +4,4 @@
 
 当前无未关闭缺陷。
 
-> 最近收口（2026-11-23）：`BUG-0172` 与 `BUG-0173` 已在模块 2（`playwright-driver`）通过 10 个固定原子浏览器工具（替代 `browser_exec` 与 `workers/browser/`）、结构化工作记录（动作/坐标/截图/`[CODE]` 失败摘要）及真实浏览器与真实模型双闭环验证关闭。
+> 最近收口（2026-12-03）：以 `6b81d5e` 为基准的工作台 UI 重构审查发现分三批修复：发送链路 6 项、Run 时间轴与 Artifact 4 项、Primary 层级/对比度/导航选中态/正文搜索/Composer 缩窗裁切等剩余项。验证快照见 [tasks/todo.md](../tasks/todo.md)。

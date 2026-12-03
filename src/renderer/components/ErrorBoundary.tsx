@@ -14,7 +14,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
     if (this.state.failed) {
       return (
         <main role="alert" className="flex h-full w-full flex-col items-center justify-center gap-4 bg-[var(--bg-app)] p-6 text-center text-[var(--text-primary)]">
-          <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[rgba(240,110,123,0.14)] text-[var(--status-red)]">
+          <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--danger-soft)] text-[var(--status-red)]">
             <AlertCircle size={20} aria-hidden="true" />
           </span>
           <p className="m-0 text-[14px] text-[var(--text-secondary)]">界面暂时无法显示。</p>
