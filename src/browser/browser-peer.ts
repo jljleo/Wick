@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { BrowserAction, BrowserResultData } from '../core/agent-contract.ts';
+import type { BrowserAction, BrowserResultData } from './browser-bridge-contract.ts';
 import type { BrowserBridgeServer } from './browser-bridge.ts';
 import { BrowserDriver, StaleRefError } from './browser-driver.ts';
 import { UserError } from '../storage/domain.ts';

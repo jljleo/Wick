@@ -1,9 +1,22 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { BROWSER_KEYS, browserActionSchema, peerResultSchema } from '../core/agent-contract.ts';
-import type { BrowserAction, PeerAction, PeerResult } from '../core/agent-contract.ts';
+import { BROWSER_KEYS, browserActionSchema } from '../browser/browser-bridge-contract.ts';
+import { peerResultSchema } from '../core/agent-contract.ts';
+import type { BrowserAction } from '../browser/browser-bridge-contract.ts';
+import type { PeerAction, PeerResult } from '../core/agent-contract.ts';
 import { UserError } from '../storage/domain.ts';
+import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
+
+/** Capability toolkit: a Pi session composes tools and guidance without knowing which capability it is. */
+export type CapabilityToolkit = { id: string; tools: ToolDefinition[]; systemPrompt: string };
+
+// Capability guidance installed into the base system prompt; each capability owns its own wording.
+export const BROWSER_CAPABILITY_PROMPT = `网页操作与纯对话双态规则：若用户请求属于纯文本问答、改写、推理或整理既有结论且未指定网页目标，可直接回答，无需调用 list_tabs 或浏览器工具。需要操作网页时遵循固定流程：先调用 list_tabs 查看已连接的日常浏览器和标签页；再用 open_tab / focus_tab / navigate（仅支持无凭据的 http 或 https 链接）定位目标标签；每轮新对话、页面跳转、刷新、切换标签或收到 click 返回的 openedTab 后，交互前都必须先对最新目标 tabId 调用 observe 获取最新带 ref 标识的元素快照，切勿跨轮复用旧 ref，随后再凭最新 ref 执行 click、fill、press、scroll 或 wait_for；当 click 返回 openedTab 时，下一步优先对 openedTab.tabId 调用 observe 自动跟进新打开的标签页；遇 STALE_REF 错误时必须重新 observe；需要留存图片证据时调用 observe 并传 screenshot: true。遇到验证码、滑块安全验证、反爬拦截或需要登录时，严禁尝试绕过或反复重试，必须立即调用 request_user_input（kind="confirmation"）请用户在浏览器中手动完成验证或登录后再继续；用户拒绝或无法通过时如实说明并结束。`;
+
+export function browserToolkit(invoke: (action: PeerAction, signal?: AbortSignal) => Promise<PeerResult>): CapabilityToolkit {
+  return { id: 'browser', tools: createBrowserTools(invoke), systemPrompt: BROWSER_CAPABILITY_PROMPT };
+}
 
 const browserId = Type.String({ minLength: 1, maxLength: 120 });
 const tabId = Type.Integer({ minimum: 1 });
@@ -26,8 +39,8 @@ export function createBrowserTools(invoke: (action: PeerAction, signal?: AbortSi
       signal?.throwIfAborted();
       const fields = rawObjectSchema.parse(raw);
       const action = browserActionSchema.parse({ ...fields, name });
-      const result = peerResultSchema.parse(await invoke({ kind: 'browser', action }, signal));
-      if (result.kind !== 'browser') throw new UserError('浏览器协作返回类型无效。');
+      const result = peerResultSchema.parse(await invoke({ kind: 'capability', capability: 'browser', action }, signal));
+      if (result.kind !== 'capability') throw new UserError('浏览器协作返回类型无效。');
       return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], details: {} };
     },
   });

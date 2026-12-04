@@ -246,7 +246,7 @@ export class AgentRecords {
     this.get(agentId);
     const row = this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
       FROM agent_events WHERE agent_id=? AND id=?`).get(agentId, eventId);
-    if (!row) throw new UserError('找不到该任务的浏览器事件。', 404);
+    if (!row) throw new UserError('找不到该任务的事件。', 404);
     return parseStoredEvent(row);
   }
 

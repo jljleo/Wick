@@ -102,12 +102,13 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
     assert.equal(await page.title(), 'Driver fixture');
     const store = new Store(join(directory, 'tasks.sqlite'));
     const runtime = new FakeRuntime(async turn => {
-      const observed = await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', ...target, screenshot: true } });
-      assert.ok(observed.kind === 'browser' && observed.ok);
-      const ref = observed.data?.snapshot?.match(/button "Go"(?: \[[^\]]+\])* \[ref=([^\]]+)\]/)?.[1];
+      const observed = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'observe', ...target, screenshot: true } });
+      assert.ok(observed.kind === 'capability' && observed.ok);
+      const data = observed.data as { snapshot?: string; x?: number } | undefined;
+      const ref = data?.snapshot?.match(/button "Go"(?: \[[^\]]+\])* \[ref=([^\]]+)\]/)?.[1];
       assert.ok(ref);
-      const clicked = await turn.onPeerAction({ kind: 'browser', action: { name: 'click', ...target, ref } });
-      assert.ok(clicked.kind === 'browser' && clicked.ok && clicked.data?.x);
+      const clicked = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'click', ...target, ref } });
+      assert.ok(clicked.kind === 'capability' && clicked.ok && (clicked.data as { x?: number } | undefined)?.x);
       return { text: '完成' };
     });
     const lead = new Workbench({ store, agent: runtime, directory, settings,

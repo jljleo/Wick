@@ -11,7 +11,9 @@ import { residentProcess } from '../src/pi/resident-process.ts';
 import type { PiChannel } from '../src/pi/pi-host.ts';
 import { UserError, planSchema, userRequestSchema } from '../src/storage/domain.ts';
 import { InterventionCoordinator } from '../src/core/intervention-coordinator.ts';
-import { BROWSER_AGENT_TOOL_IDS, browserInterventionPrompt } from '../src/storage/workspace-contract.ts';
+import { CapabilityHub } from '../src/core/capability-hub.ts';
+import type { CapabilityAdapter } from '../src/core/capability-hub.ts';
+import { BROWSER_AGENT_TOOL_IDS, interventionPrompt } from '../src/storage/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 
 const delay = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
@@ -1275,12 +1277,12 @@ test('sendTaskMessage 与 interveneTask 支持 target 元数据隔离拼装且�
     await f.lead.wait(f.task.primarySessionId);
 
     assert.equal(seenPrompts.length, 2);
-    assert.equal(seenPrompts[1]!.endsWith(`\n\n${browserInterventionPrompt(interveneText)}`), true);
+    assert.equal(seenPrompts[1]!.endsWith(`\n\n${interventionPrompt(interveneText)}`), true);
     extractMetadata(seenPrompts[1]!);
     const detail2 = f.lead.getTask(f.task.id);
     assert.equal(detail2.runs[0]?.id, intervened.runId);
-    assert.equal(detail2.runs[0]?.text, browserInterventionPrompt(interveneText));
-    assert.equal(detail2.messages.filter(message => message.role === 'user').at(-1)?.text, browserInterventionPrompt(interveneText));
+    assert.equal(detail2.runs[0]?.text, interventionPrompt(interveneText));
+    assert.equal(detail2.messages.filter(message => message.role === 'user').at(-1)?.text, interventionPrompt(interveneText));
     assert.equal(f.lead.interveneTask({ taskId: f.task.id, text: interveneText, requestId: interveneReqId, target }).runId, intervened.runId);
     assert.equal(f.lead.taskSubmission({
       taskId: f.task.id,
@@ -1462,5 +1464,43 @@ test('崩溃恢复清理不属于任何 Run 的遗留待办，保留可继续的
   } finally {
     await recovered.shutdown();
     await f.close();
+  }
+});
+
+test('CapabilityHub：与浏览器无关的内存 adapter 即可完成分发、上下文与副作用判定', async () => {
+  const root = await fixture();
+  try {
+    const calls: string[] = [];
+    const adapter = (id: string): CapabilityAdapter => ({
+      id,
+      async execute(_run, payload) {
+        calls.push(`${id}:${JSON.stringify(payload)}`);
+        return { event: { kind: 'status', text: `${id} 完成`, exitCode: null }, data: payload };
+      },
+      formatContextPrompt: context => context && (context as { capability?: string }).capability === id
+        ? `[${id} 上下文]\n` : null,
+      async resolveArtifactPath() { return null; },
+      async captureMilestone() { return null; },
+      isOutcomeUncertain: run => run?.status === 'failed',
+      async cleanupSession(sessionId) { calls.push(`cleanup:${sessionId}`); },
+    });
+    const hub = new CapabilityHub().register(adapter('folder')).register(adapter('trash'));
+    const run = {
+      session: { sessionId: root.sessionId, directory: root.root },
+      runId: randomUUID(), signal: new AbortController().signal, active: () => true,
+    };
+    const outcome = await hub.execute(run, 'trash', { path: 'draft.txt' });
+    assert.equal(outcome.event?.text, 'trash 完成');
+    assert.deepEqual(calls, ['trash:{"path":"draft.txt"}']);
+    await assert.rejects(hub.execute(run, 'missing', {}), /不支持的外部能力/);
+    assert.equal(hub.formatContextPrompt({ capability: 'folder' }), '[folder 上下文]\n');
+    assert.equal(hub.formatContextPrompt({ capability: 'unknown' }), null);
+    const failed = { ...root.store.agents.startTurn(root.sessionId, '执行', null), status: 'failed' as const };
+    assert.equal(hub.isOutcomeUncertain(failed, []), true);
+    assert.equal(hub.isOutcomeUncertain({ ...failed, status: 'succeeded' }, []), false);
+    await hub.cleanupSession(root.sessionId);
+    assert.deepEqual(calls.slice(1), [`cleanup:${root.sessionId}`, `cleanup:${root.sessionId}`]);
+  } finally {
+    await root.close();
   }
 });

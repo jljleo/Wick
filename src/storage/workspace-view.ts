@@ -1,8 +1,11 @@
 import type { Store } from './store.ts';
 import type { PendingAction, TaskDetail, TaskStatus, TaskSummary } from './workspace-contract.ts';
-import { browserOutcomeUncertain } from '../browser/browser-outcome.ts';
+import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
 
-export function taskSummary(store: Store, taskId: string): TaskSummary {
+/** Capability-owned judgement of an unconfirmed external side effect; storage stays adapter-agnostic. */
+export type SideEffectReview = (run: AgentTurn | null, events: AgentStoredEvent[] | undefined) => boolean;
+
+export function taskSummary(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview): TaskSummary {
   const task = store.workspace.task(taskId);
   const members = store.workspace.participants(taskId);
   const records = members.map(member => store.agents.get(member.sessionId));
@@ -24,7 +27,7 @@ export function taskSummary(store: Store, taskId: string): TaskSummary {
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
   const latestRunOutcomeUncertain = latestRun
     ? task.browserOutcomeReviewedRunId === latestRun.id
-      || browserOutcomeUncertain(latestRun, store.agents.eventsForRun(latestRun.agentId, latestRun.id))
+      || isSideEffectUncertain(latestRun, store.agents.eventsForRun(latestRun.agentId, latestRun.id))
     : false;
   const active = records.find(record => ['starting', 'running', 'stopping'].includes(record.status));
   const failed = records.find(record => record.status === 'failed'
@@ -66,8 +69,8 @@ export function taskSummary(store: Store, taskId: string): TaskSummary {
   };
 }
 
-export function taskDetail(store: Store, taskId: string): TaskDetail {
-  const task = taskSummary(store, taskId);
+export function taskDetail(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview): TaskDetail {
+  const task = taskSummary(store, taskId, isSideEffectUncertain);
   const names = new Map(task.participants.map(member => [member.sessionId, member.name]));
   const history = store.agents.participantHistory([...names.keys()]);
   const latestRunEvents = task.browserOutcomeUncertain && task.latestRun

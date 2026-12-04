@@ -179,3 +179,39 @@ export function validateHttpUrl(raw: string): string {
   }
   return parsed.href;
 }
+
+// Browser action schemas live with the browser capability, not with the generic host protocol.
+const target = { browserId: browserIdSchema, tabId: z.number().int().positive() };
+const safeUrl = z.string().trim().min(1).max(2048).refine(value => {
+  try { validateHttpUrl(value); return true; } catch { return false; }
+});
+export const BROWSER_KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space'] as const;
+export const browserKeySchema = z.enum(BROWSER_KEYS);
+export const browserActionSchema = z.union([
+  z.object({ name: z.literal('list_tabs') }).strict(),
+  z.object({ name: z.literal('open_tab'), browserId: browserIdSchema, url: safeUrl }).strict(),
+  z.object({ name: z.literal('focus_tab'), ...target }).strict(),
+  z.object({ name: z.literal('navigate'), ...target, url: safeUrl }).strict(),
+  z.object({ name: z.literal('observe'), ...target, screenshot: z.boolean().optional() }).strict(),
+  z.object({ name: z.literal('click'), ...target, ref: z.string().min(1).max(100) }).strict(),
+  z.object({ name: z.literal('fill'), ...target, ref: z.string().min(1).max(100), text: z.string().max(20000), submit: z.boolean().optional() }).strict(),
+  z.object({ name: z.literal('press'), ...target, key: browserKeySchema }).strict(),
+  z.object({ name: z.literal('scroll'), ...target, direction: z.enum(['up', 'down']) }).strict(),
+  z.object({ name: z.literal('wait_for'), ...target, text: z.string().min(1).max(1000) }).strict(),
+  z.object({ name: z.literal('wait_for'), ...target, ms: z.number().int().min(0).max(60000) }).strict(),
+]);
+export type BrowserAction = z.infer<typeof browserActionSchema>;
+export const browserResultDataSchema = z.object({
+  tree: z.object({ running: z.boolean(), port: z.number().nullable(), error: z.string().nullable(),
+    browsers: z.array(z.object({ browserId: browserIdSchema, browserName: z.string(), connectedAt: z.number(), tabs: z.array(browserTabSchema) }).strict()),
+  }).strict().optional(),
+  tabId: z.number().int().positive().optional(),
+  openedTab: z.object({
+    tabId: z.number().int().positive(),
+    title: z.string().max(500),
+    url: z.string().max(4096),
+  }).strict().optional(),
+  title: z.string().optional(), url: z.string().optional(), snapshot: z.string().max(30000).optional(),
+  screenshot: z.string().max(1000).optional(), x: z.number().finite().optional(), y: z.number().finite().optional(),
+}).strict();
+export type BrowserResultData = z.infer<typeof browserResultDataSchema>;

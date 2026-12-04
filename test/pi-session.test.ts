@@ -503,7 +503,7 @@ test('cancel releases a pending browser tool without closing the resident sessio
   const toolStarted = new Promise<void>(resolve => { notifyTool = resolve; });
   try {
     const session = await openPiSession(f.input, async action => {
-      assert.equal(action.kind, 'browser');
+      assert.equal(action.kind, 'capability');
       notifyTool();
       return new Promise<PeerResult>(() => {});
     }, f.runtime);

@@ -15,9 +15,11 @@ import { residentInputSchema, residentOutputSchema } from '../src/core/agent-pro
 import type { PiChannel } from '../src/pi/pi-host.ts';
 import type { AgentOpen, PeerAction, PeerResult } from '../src/core/agent-contract.ts';
 import type { AgentEvent } from '../src/storage/domain.ts';
+import { browserActionSchema } from '../src/browser/browser-bridge-contract.ts';
 import { BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 
-const invokeNoop = async (): Promise<PeerResult> => ({ kind: 'browser', ok: true, data: {} });
+const invokeNoop = async (): Promise<PeerResult> => ({ kind: 'capability', ok: true, data: {} });
+const browserAction = (action: PeerAction) => browserActionSchema.parse(action.kind === 'capability' ? action.action : {});
 const executeTool = (tool: ReturnType<typeof createBrowserTools>[number], params: Record<string, unknown>, signal?: AbortSignal) =>
   tool.execute('call', params, signal, undefined, undefined as never);
 
@@ -46,7 +48,7 @@ test('驻留 Pi 回放依次调用 list_tabs → open_tab → observe → STALE_
   runtime.registerNativeProvider(faux.provider);
   await runtime.refresh({ allowNetwork: false });
 
-  const calls: Array<Extract<PeerAction, { kind: 'browser' }>['action']> = [];
+  const calls: ReturnType<typeof browserAction>[] = [];
   let clicks = 0;
   const input: AgentOpen = {
     agentId: randomUUID(), cwd, directory, sessionDirectory: join(root, 'sessions'),
@@ -55,31 +57,31 @@ test('驻留 Pi 回放依次调用 list_tabs → open_tab → observe → STALE_
   };
   try {
     const session = await openPiSession(input, async action => {
-      assert.equal(action.kind, 'browser');
-      calls.push(action.action);
-      switch (action.action.name) {
+      assert.equal(action.kind, 'capability');
+      calls.push(browserAction(action));
+      switch (browserAction(action).name) {
         case 'list_tabs':
           return {
-            kind: 'browser', ok: true,
+            kind: 'capability', ok: true,
             data: { tree: { running: true, port: 37219, error: null, browsers: [
               { browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1, tabs: [] },
             ] } },
           };
         case 'open_tab':
-          return { kind: 'browser', ok: true, data: { tabId: 42 } };
+          return { kind: 'capability', ok: true, data: { tabId: 42 } };
         case 'observe':
           return {
-            kind: 'browser', ok: true,
+            kind: 'capability', ok: true,
             data: { title: 'Demo', url: 'https://example.com/', snapshot: clicks === 0 ? 'button "Go" [ref=e1]' : 'button "Go" [ref=e2]', screenshot: 'shot.png' },
           };
         case 'click':
           clicks += 1;
           if (clicks === 1) {
-            return { kind: 'browser', ok: false, error: { code: 'STALE_REF', message: '页面引用已失效，请重新 observe。' } };
+            return { kind: 'capability', ok: false, error: { code: 'STALE_REF', message: '页面引用已失效，请重新 observe。' } };
           }
-          return { kind: 'browser', ok: true, data: { x: 120, y: 80 } };
+          return { kind: 'capability', ok: true, data: { x: 120, y: 80 } };
         default:
-          return { kind: 'browser', ok: true, data: {} };
+          return { kind: 'capability', ok: true, data: {} };
       }
     }, runtime);
 
@@ -100,7 +102,7 @@ test('驻留 Pi 回放依次调用 list_tabs → open_tab → observe → STALE_
       context => {
         const message = context.messages.at(-1);
         const text = message?.role === 'toolResult' && message.content[0]?.type === 'text' ? message.content[0].text : '';
-        assert.deepEqual(JSON.parse(text), { kind: 'browser', ok: true, data: { x: 120, y: 80 } });
+        assert.deepEqual(JSON.parse(text), { kind: 'capability', ok: true, data: { x: 120, y: 80 } });
         return fauxAssistantMessage('已完成点击操作。');
       },
     ]);
@@ -208,15 +210,15 @@ test('residentProcess 与 residentWorker 跨进程校验 browser peer_request �
       signal: new AbortController().signal,
       onEvent: () => {},
       onPeerAction: async action => {
-        assert.equal(action.kind, 'browser');
-        seen.push(action.action.name);
-        if (action.action.name === 'list_tabs') {
-          return { kind: 'browser', ok: true, data: { tree: { running: true, port: 37219, error: null, browsers: [
+        assert.equal(action.kind, 'capability');
+        seen.push(browserAction(action).name);
+        if (browserAction(action).name === 'list_tabs') {
+          return { kind: 'capability', ok: true, data: { tree: { running: true, port: 37219, error: null, browsers: [
             { browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1, tabs: [] },
           ] } } };
         }
-        if (action.action.name === 'open_tab') return { kind: 'browser', ok: true, data: { tabId: 7 } };
-        return { kind: 'browser', ok: true, data: { title: 'Example', url: 'https://example.com/', snapshot: 'heading "Example"', screenshot: 'shot.png' } };
+        if (browserAction(action).name === 'open_tab') return { kind: 'capability', ok: true, data: { tabId: 7 } };
+        return { kind: 'capability', ok: true, data: { title: 'Example', url: 'https://example.com/', snapshot: 'heading "Example"', screenshot: 'shot.png' } };
       },
     });
     assert.equal(okResult.text, '真实合成网页步骤完成。');
@@ -228,14 +230,14 @@ test('residentProcess 与 residentWorker 跨进程校验 browser peer_request �
       signal: new AbortController().signal,
       onEvent: () => {},
       onPeerAction: async action => {
-        assert.equal(action.kind, 'browser');
-        if (action.action.name === 'list_tabs') {
-          return { kind: 'browser', ok: true, data: { tree: { running: true, port: 37219, error: null, browsers: [
+        assert.equal(action.kind, 'capability');
+        if (browserAction(action).name === 'list_tabs') {
+          return { kind: 'capability', ok: true, data: { tree: { running: true, port: 37219, error: null, browsers: [
             { browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1, tabs: [] },
           ] } } };
         }
-        if (action.action.name === 'open_tab') return { kind: 'browser', ok: true, data: { tabId: 8 } };
-        return { kind: 'browser', ok: false, error: { code: 'TIMEOUT', message: '页面等待超时' } };
+        if (browserAction(action).name === 'open_tab') return { kind: 'capability', ok: true, data: { tabId: 8 } };
+        return { kind: 'capability', ok: false, error: { code: 'TIMEOUT', message: '页面等待超时' } };
       },
     });
     assert.equal(failResult.text, '观察失败：TIMEOUT');

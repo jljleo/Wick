@@ -4,10 +4,10 @@ import { z } from 'zod';
 import { createAgentSession, createExtensionRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { ModelRuntime, ResourceLoader } from '@earendil-works/pi-coding-agent';
 import { createPiRuntime } from './pi-agent.ts';
-import { createBrowserTools } from './pi-browser.ts';
+import { browserToolkit } from './pi-browser.ts';
 import { createTaskInteractionTools } from '../core/task-interaction.ts';
 import { createSkillTool, listAgentSkills } from './agent-skills.ts';
-import { BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS } from '../storage/workspace-contract.ts';
+import { BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS } from '../storage/workspace-contract.ts';
 import { sessionEntrySchema, sessionHeaderSchema } from '../storage/saved-session-usage.ts';
 import { usageEntrySchema } from '../storage/workspace-contract.ts';
 import type { UsageEntry } from '../storage/workspace-contract.ts';
@@ -105,7 +105,6 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
   }
   const plan = await restoredPlan(manager.getSessionFile() ?? null);
   const boundSkills = BROWSER_AGENT_SKILL_IDS;
-  const browserToolSet = new Set<string>(BROWSER_TOOL_IDS);
   let emitEvent: ((event: AgentEvent) => void) | null = null;
   let pauseTurnTimeout = () => {}; let resumeTurnTimeout = () => {}; let renewTurnBudget = () => {};
   const invoke = async (action: PeerAction, signal?: AbortSignal) => {
@@ -116,7 +115,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     try {
       signal?.throwIfAborted();
       const result = !signal ? await onPeerAction(action) : await Promise.race([Promise.resolve().then(() => onPeerAction(action)), new Promise<never>((_resolve, reject) => {
-        abort = () => reject(new UserError(action.kind === 'browser' ? '浏览器动作已停止。' : '人工请求已停止。'));
+        abort = () => reject(new UserError(action.kind === 'capability' ? '外部能力动作已停止。' : '人工请求已停止。'));
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
       })]);
@@ -124,11 +123,14 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
       return result;
     } finally { if(waiting)resumeTurnTimeout();signal?.removeEventListener('abort', abort); }
   };
+  const toolkits = [browserToolkit(invoke)];
+  const capabilityPrompt = toolkits.map(toolkit => toolkit.systemPrompt).join('\n');
   const tools = [
     ...createTaskInteractionTools(event => emitEvent?.(event), invoke, plan),
-    ...createBrowserTools(invoke),
+    ...toolkits.flatMap(toolkit => toolkit.tools),
     createSkillTool(boundSkills),
   ];
+  const capabilityToolNames = new Set<string>(toolkits.flatMap(toolkit => toolkit.tools.map(tool => tool.name)));
   // Full-control ResourceLoader and explicit noTools prevent automatic repository,
   // extension, skill or builtin-tool discovery from expanding host permissions.
   // Source: https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md
@@ -138,7 +140,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     getThemes: () => ({ themes: [], diagnostics: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
     getSystemPrompt: () => `你是 WALLA 当前任务的${BROWSER_AGENT_NAME}。
 工具权限由宿主固定授予：${BROWSER_AGENT_TOOL_IDS.join('、')}。只能使用实际提供的工具；不创建、请求或委派其他 Agent。
-网页操作与纯对话双态规则：若用户请求属于纯文本问答、改写、推理或整理既有结论且未指定网页目标，可直接回答，无需调用 list_tabs 或浏览器工具。需要操作网页时遵循固定流程：先调用 list_tabs 查看已连接的日常浏览器和标签页；再用 open_tab / focus_tab / navigate（仅支持无凭据的 http 或 https 链接）定位目标标签；每轮新对话、页面跳转、刷新、切换标签或收到 click 返回的 openedTab 后，交互前都必须先对最新目标 tabId 调用 observe 获取最新带 ref 标识的元素快照，切勿跨轮复用旧 ref，随后再凭最新 ref 执行 click、fill、press、scroll 或 wait_for；当 click 返回 openedTab 时，下一步优先对 openedTab.tabId 调用 observe 自动跟进新打开的标签页；遇 STALE_REF 错误时必须重新 observe；需要留存图片证据时调用 observe 并传 screenshot: true。遇到验证码、滑块安全验证、反爬拦截或需要登录时，严禁尝试绕过或反复重试，必须立即调用 request_user_input（kind="confirmation"）请用户在浏览器中手动完成验证或登录后再继续；用户拒绝或无法通过时如实说明并结束。
+${capabilityPrompt}
 已绑定技能：${JSON.stringify(listAgentSkills().filter(skill => boundSkills.includes(skill.id)))}。需要时用 load_skill 读取对应ID的完整说明；技能只指导方法，不授予权限。
 简单明确的新任务可直接执行；用户要求或任务复杂、风险较高时用 submit_plan 先给方案。缺少用户必须提供的信息时先请求补充，再制定或执行方案。方案须根据最新事实修订，minor 记录原因，initial/material 等关键变化需用户确认。
 需要用户确认、选择或补充信息时必须调用 request_user_input，普通聊天提问不能代替结构化待办。把问题放在 prompt 中；单项自由文本也可使用 kind="input"，单项选择也可使用 kind="choice"，同意或拒绝使用 kind="confirmation"。
@@ -186,7 +188,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
         finalText = text;
       }
       if (++count > 3000) return;
-      if (event.type === 'tool_execution_start' && !browserToolSet.has(event.toolName)) request.onEvent({ kind: 'status', text: `Agent 工具：${event.toolName}`, exitCode: null });
+      if (event.type === 'tool_execution_start' && !capabilityToolNames.has(event.toolName)) request.onEvent({ kind: 'status', text: `Agent 工具：${event.toolName}`, exitCode: null });
       if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta' && emitted < 100000) {
         const text = event.assistantMessageEvent.delta.slice(0, Math.min(4000, 100000 - emitted)); emitted += text.length;
         request.onEvent({ kind: 'message', text, exitCode: null });
