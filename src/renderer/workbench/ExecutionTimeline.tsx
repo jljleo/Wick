@@ -6,16 +6,10 @@ import { ArtifactGallery } from './ArtifactGallery.tsx';
 
 const TRACE_KIND_LABELS: Record<string, string> = {
   status: '状态', message: '消息', command: '命令', change: '进展', error: '异常',
-  step: '步骤', tool: '工具', browser: '浏览器', info: '信息',
-};
-
-const BROWSER_PHASE_LABELS: Record<string, string> = {
-  started: '开始', finished: '完成', failed: '失败', running: '进行中',
 };
 
 const BROWSER_OUTCOME_LABELS: Record<string, string> = {
-  completed: '已完成', blocked: '已拦截', failed: '失败', cancelled: '已取消',
-  timed_out: '已超时', unavailable: '不可用',
+  completed: '已完成', failed: '失败',
 };
 
 export function ExecutionTimeline({
@@ -33,7 +27,7 @@ export function ExecutionTimeline({
   const events = detail.events.filter(event => event.runId === runId);
   const steps = events.filter(event => event.text.trim());
   const latest = steps.at(-1);
-  const screenshotCount = events.reduce((count, event) => count + (event.browser?.screenshots.length ?? 0), 0);
+  const screenshotCount = events.filter(event => event.browserAction?.screenshot).length;
   const [open, setOpen] = useState(active);
   const [expandedOnce, setExpandedOnce] = useState(active);
   const wasActive = useRef(active);
@@ -78,12 +72,9 @@ export function ExecutionTimeline({
                     {TRACE_KIND_LABELS[event.kind] ?? event.kind}
                   </span>
                   <span className="min-w-0 flex-1">{event.text}</span>
-                  {event.browser && (
+                  {event.browserAction && (
                     <small className="text-[12px] text-[var(--accent-text)]">
-                      {BROWSER_PHASE_LABELS[event.browser.phase] ?? event.browser.phase} ·{' '}
-                      {event.browser.outcome
-                        ? (BROWSER_OUTCOME_LABELS[event.browser.outcome] ?? event.browser.outcome)
-                        : '进行中'}
+                      浏览器 · {BROWSER_OUTCOME_LABELS[event.browserAction.outcome] ?? event.browserAction.outcome}
                     </small>
                   )}
                 </div>

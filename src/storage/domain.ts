@@ -12,22 +12,6 @@ export const messageSchema = z.object({
 });
 export type Message = z.infer<typeof messageSchema>;
 
-export const browserEventSchema = z.object({
-  executionId: z.uuid(), workerId: z.uuid(), session: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/),
-  phase: z.enum(['started', 'finished']),
-  outcome: z.enum(['completed', 'failed', 'timed_out', 'cancelled', 'unavailable']).nullable(),
-  screenshots: z.array(z.string().min(1).max(1000).refine(value =>
-    !value.startsWith('/') && !value.startsWith('\\') && !/^[A-Za-z]:[\\/]/.test(value) && !value.split(/[\\/]/).includes('..'))).max(4),
-  truncated: z.boolean(),
-}).strict().superRefine((event, context) => {
-  if (event.phase === 'started' && (event.outcome !== null || event.screenshots.length)) {
-    context.addIssue({ code: 'custom', message: '开始事件不能包含结果或截图。' });
-  }
-  if (event.phase === 'finished' && event.outcome === null) {
-    context.addIssue({ code: 'custom', message: '完成事件必须包含结果。' });
-  }
-});
-
 export const planSchema = z.object({
   planId: z.uuid(), revision: z.number().int().min(1), change: z.enum(['initial', 'minor', 'material']),
   summary: z.string().trim().min(1).max(200), details: z.string().trim().min(1).max(12000),
@@ -71,7 +55,6 @@ export const eventSchema = z.object({
   kind: z.enum(['status', 'message', 'command', 'change', 'error']),
   text: z.string(),
   exitCode: z.number().nullable(),
-  browser: browserEventSchema.optional(),
   browserAction: z.object({
     name: z.enum(['list_tabs', 'open_tab', 'focus_tab', 'navigate', 'observe', 'click', 'fill', 'press', 'scroll', 'wait_for']),
     browserId: z.string().min(1).max(120).optional(), tabId: z.number().int().positive().optional(),

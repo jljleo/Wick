@@ -283,14 +283,13 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
                       kind:'change',
                       text:'浏览器执行完成 · research',
                       exitCode:0,
-                      browser:{
-                        executionId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-                        workerId:input.agentId,
-                        session:'research',
-                        phase:'finished',
+                      browserAction:{
+                        name:'click',
+                        browserId:'fixture-browser',
+                        tabId:1,
                         outcome:'completed',
-                        screenshots:['shot.png'],
-                        truncated:false
+                        summary:'已点击 research 页面',
+                        screenshot:'shot.png'
                       }
                     });
                     request.onEvent({kind:'message',text:'流式片段',exitCode:null});
@@ -508,9 +507,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.ok(first.messages.every(message => message.sessionId === task.primarySessionId));
     assert.deepEqual((await detail(other.id)).messages, []);
     assert.ok(first.events.some(event => event.kind === 'message'));
-    const screenshotEvent = first.events.find(event => event.browser?.screenshots.includes('shot.png'));
+    const screenshotEvent = first.events.find(event => event.browserAction?.screenshot === 'shot.png');
     assert.ok(screenshotEvent);
-    assert.equal(screenshotEvent.browser?.workerId, task.primarySessionId);
+    assert.equal(screenshotEvent.agentId, task.primarySessionId);
+    assert.equal(screenshotEvent.browserAction?.name, 'click');
     const taskOpen = harness.opens.find(item => item.agentId === task.primarySessionId);
     assert.deepEqual(taskOpen, {
       agentId: task.primarySessionId,

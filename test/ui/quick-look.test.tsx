@@ -52,8 +52,8 @@ test('Quick Look 展示截图并可打开大图，读取失败时给出回退', 
   const detail = await fake.getTask({ taskId: task.id });
   detail.events = ['good.png', 'missing.png'].map((path, index) => ({ id: index + 1, agentId: task.primarySessionId, runId: null,
     at: '2026-01-01T00:00:00.000Z', kind: 'change' as const, text: '截图', exitCode: 0,
-    browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'browser', phase: 'finished' as const,
-      outcome: 'completed' as const, screenshots: [path], truncated: false } }));
+    browserAction: { name: 'observe' as const, browserId: 'fixture-browser', tabId: 1,
+      outcome: 'completed' as const, summary: '已观察任务页面', screenshot: path } }));
   vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
   fake.screenshots.set('good.png', 'data:image/png;base64,iVBORw0KGgo=');
   cleanupBridge = fake.installAsWindowGlobal();

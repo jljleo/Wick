@@ -203,7 +203,7 @@ describe('WALLA workbench', () => {
     const task = fake.seedTask({ title: '正在整理', status: 'running' });
     const detail = await fake.getTask({ taskId: task.id });
     detail.events = [{ id: 1, agentId: task.primarySessionId, runId: null, at, kind: 'change', text: '已收集资料', exitCode: 0,
-      browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'browser', phase: 'finished', outcome: 'completed', screenshots: ['image.png'], truncated: false } }];
+      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'image.png' } }];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     fake.screenshots.set('image.png', 'data:image/png;base64,iVBORw0KGgo=');
     await mount(fake);
@@ -386,7 +386,7 @@ describe('WALLA workbench', () => {
     const detail = await fake.getTask({ taskId: task.id });
     const makeEvent = (id: number, path: string) => ({ id, agentId: task.primarySessionId, runId: null, at,
       kind: 'change' as const, text: '截图', exitCode: 0,
-      browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'browser', phase: 'finished' as const, outcome: 'completed' as const, screenshots: [path], truncated: false } });
+      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: path } });
     detail.events = [makeEvent(1, 'missing.png'), makeEvent(2, 'good.png')];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     fake.screenshots.set('good.png', 'data:image/png;base64,iVBORw0KGgo=');
@@ -609,7 +609,7 @@ describe('WALLA workbench', () => {
     const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '损坏截图' });
     const detail = await fake.getTask({ taskId: task.id });
     detail.events = [{ id: 1, agentId: task.primarySessionId, runId: null, at, kind: 'change', text: '截图', exitCode: 0,
-      browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'browser', phase: 'finished', outcome: 'completed', screenshots: ['bad.png'], truncated: false } }];
+      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'bad.png' } }];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail); fake.screenshots.set('bad.png', 'data:image/png;base64,invalid');
     await mount(fake, task.id);
     await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
@@ -710,14 +710,13 @@ describe('WALLA workbench', () => {
     const archivedTask = fake.seedTask({ title: '历史执行', archivedAt: at });
     const detail = await fake.getTask({ taskId: archivedTask.id });
     detail.events = [{
-      id: 1, agentId: archivedTask.primarySessionId, runId: null, at, kind: 'browser', text: '访问页面', exitCode: 0,
-      browser: { executionId: crypto.randomUUID(), workerId: archivedTask.primarySessionId, session: 'browser', phase: 'finished', outcome: 'completed', screenshots: [], truncated: false },
+      id: 1, agentId: archivedTask.primarySessionId, runId: null, at, kind: 'status', text: '访问页面', exitCode: 0,
+      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面' },
     }];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     await mount(fake, archivedTask.id);
     await userEvent.click(await screen.findByText('已执行 1 步'));
-    expect(await screen.findByText('浏览器')).toBeInTheDocument();
-    expect(screen.getByText(/完成 · 已完成/)).toBeInTheDocument();
+    expect(await screen.findByText('浏览器 · 已完成')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('tab', { name: '已归档' }));
     expect(screen.queryByRole('region', { name: '待处理队列' })).not.toBeInTheDocument();
   });
@@ -774,11 +773,11 @@ describe('WALLA workbench', () => {
     const task = fake.seedTask({ title: '截图并发任务', status: 'running' });
     const event1 = {
       id: 1, agentId: task.primarySessionId, runId: null, at, kind: 'change' as const, text: '首张截图', exitCode: 0,
-      browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'browser', phase: 'finished' as const, outcome: 'completed' as const, screenshots: ['shot-a.png'], truncated: false },
+      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'shot-a.png' },
     };
     const event2 = {
       id: 2, agentId: task.primarySessionId, runId: null, at: '2026-01-01T00:01:00.000Z', kind: 'change' as const, text: '新增截图', exitCode: 0,
-      browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'browser', phase: 'finished' as const, outcome: 'completed' as const, screenshots: ['shot-b.png'], truncated: false },
+      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'shot-b.png' },
     };
     let resolveShotA!: (src: string) => void;
     const shotAPromise = new Promise<string>(resolve => { resolveShotA = resolve; });
@@ -883,10 +882,9 @@ describe('WALLA workbench', () => {
       agentId: task.primarySessionId,
       runId: null,
       at,
-      kind: 'step' as const,
+      kind: 'status' as const,
       text: `步骤记录 ${i + 1}`,
       exitCode: 0,
-      browser: null,
     }));
     let currentDetail = { task, messages: [...messages], events, messageCursor: 2 };
     vi.spyOn(fake, 'getTask').mockImplementation(async () => currentDetail);

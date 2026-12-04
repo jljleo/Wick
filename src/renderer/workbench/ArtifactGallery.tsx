@@ -32,14 +32,15 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
   }, [detail.task.id]);
 
   const includedEvents = eventIds ? new Set(eventIds) : null;
-  const items: Screenshot[] = detail.events.filter(event => !includedEvents || includedEvents.has(event.id)).flatMap(event =>
-    (event.browser?.screenshots ?? []).map(path => ({
+  const items: Screenshot[] = detail.events.filter(event => !includedEvents || includedEvents.has(event.id)).flatMap(event => {
+    const path = event.browserAction?.screenshot;
+    return path ? [{
       key: `${event.agentId}:${event.id}:${path}`,
       sessionId: event.agentId,
       eventId: event.id,
       path,
-    })),
-  );
+    }] : [];
+  });
   const fingerprint = items.map(item => item.key).join('\n');
 
   useEffect(() => {

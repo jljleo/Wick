@@ -26,6 +26,13 @@ function parse<T>(schema: z.ZodType<T>, row: { data?: unknown } | undefined): T 
   return schema.parse(JSON.parse(z.string().parse(row?.data)));
 }
 
+// Historical rows may still carry the retired `browser` key; read them without failing `.strict()`.
+function parseStoredEvent(row: Record<string, unknown>): AgentStoredEvent {
+  const { data, ...identity } = row;
+  const { browser: _retired, ...event } = JSON.parse(z.string().parse(data)) as Record<string, unknown>;
+  return agentStoredEventSchema.parse({ ...identity, ...event });
+}
+
 export class AgentRecords {
   #db: DatabaseSync;
   constructor(db: DatabaseSync) { this.#db = db; }
@@ -118,10 +125,7 @@ export class AgentRecords {
     this.get(id);
     return this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
       FROM agent_events WHERE agent_id=? AND run_id=? ORDER BY id`).all(id, runId)
-      .map(row => {
-        const { data, ...identity } = row;
-        return agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) });
-      });
+      .map(row => parseStoredEvent(row));
   }
 
   messageCursor(sessionIds: string[]): number {
@@ -211,9 +215,6 @@ export class AgentRecords {
       if (!ownsRun) throw new UserError('事件执行归属不符。', 409);
     }
     const value = eventSchema.parse({ ...event, text: event.text.slice(0, 16000) });
-    if (value.browser && value.browser.workerId !== id) {
-      throw new UserError('浏览器事件的 Worker 身份不符。', 409);
-    }
     this.#db.prepare('INSERT INTO agent_events(agent_id,run_id,at,data) VALUES(?,?,?,?)')
       .run(id, runId, now(), JSON.stringify(value));
   }
@@ -230,8 +231,7 @@ export class AgentRecords {
     const seen = new Set<string>();
     const pending: AgentStoredEvent[] = [];
     for (const row of rows) {
-      const { data, ...identity } = row;
-      const event = agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) });
+      const event = parseStoredEvent(row);
       const key = event.interaction
         ? `request:${event.agentId}:${event.interaction.requestId}`
         : event.plan ? `plan:${event.agentId}:${event.plan.planId}:${event.plan.revision}` : null;
@@ -247,8 +247,7 @@ export class AgentRecords {
     const row = this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
       FROM agent_events WHERE agent_id=? AND id=?`).get(agentId, eventId);
     if (!row) throw new UserError('找不到该任务的浏览器事件。', 404);
-    const { data, ...identity } = row;
-    return agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) });
+    return parseStoredEvent(row);
   }
 
   events(sessionIds: string[], after = 0): AgentStoredEvent[] {
@@ -257,10 +256,7 @@ export class AgentRecords {
     const placeholders = ids.map(() => '?').join(',');
     return this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
       FROM agent_events WHERE agent_id IN (${placeholders}) AND id>? ORDER BY id LIMIT 500`).all(...ids, after)
-      .map(row => {
-        const { data, ...identity } = row;
-        return agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) });
-      });
+      .map(row => parseStoredEvent(row));
   }
 
   participantHistory(sessionIds: string[]) {
@@ -275,10 +271,7 @@ export class AgentRecords {
     const events = this.#db.prepare(
       `SELECT id,agent_id AS agentId,run_id AS runId,at,data FROM agent_events
        WHERE agent_id IN (${placeholders}) ORDER BY id DESC LIMIT 500`,
-    ).all(...ids).map(row => {
-      const { data, ...identity } = row;
-      return agentStoredEventSchema.parse({ ...identity, ...JSON.parse(z.string().parse(data)) });
-    }).reverse();
+    ).all(...ids).map(row => parseStoredEvent(row)).reverse();
     const runs = this.#db.prepare(
       `SELECT data FROM agent_turns WHERE agent_id IN (${placeholders}) ORDER BY rowid DESC LIMIT 100`,
     ).all(...ids).map(row => parse(agentTurnSchema, row));

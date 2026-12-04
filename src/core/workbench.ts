@@ -423,10 +423,10 @@ export class Workbench {
 
   async readScreenshot(input: { sessionId: string; eventId: number; path: string }) {
     const event = this.#store.agents.storedEvent(input.sessionId, input.eventId);
-    if ((!event.browser || event.browser.phase !== 'finished') && !event.browserAction?.screenshot) {
+    if (!event.browserAction?.screenshot) {
       throw new UserError('截图尚未完成，不能读取。', 409);
     }
-    if (!event.browser?.screenshots.includes(input.path) && event.browserAction?.screenshot !== input.path) {
+    if (event.browserAction.screenshot !== input.path) {
       throw new UserError('该截图未登记在当前任务事件中。', 403);
     }
     let root: string;
@@ -665,10 +665,10 @@ export class Workbench {
           if (event.usage) {
             this.#store.workspace.recordUsage(input.sessionId, event.usageHistorical ? null : turn.id, event.usage);
           }
-          if (signal.aborted && !event.browser) return;
+          if (signal.aborted && !event.browserAction) return;
           this.#store.agents.event(input.sessionId, turn.id, event);
           this.#onChange(false);
-          if (event.kind === 'status' && (!signal.aborted || event.browser?.phase === 'finished')) {
+          if (event.kind === 'status' && !signal.aborted) {
             this.#record(input.sessionId, { action: event.text.slice(0, 500) });
           }
         },

@@ -44,9 +44,9 @@ test('多轮 Run 时间轴位于对应回复上方，截图只读取所属事件
     { ...meta, id: crypto.randomUUID(), runId: secondRunId, role: 'assistant', text: '第二次回答' },
   ];
   detail.events = [
-    { id: 1, agentId: task.primarySessionId, runId: firstRunId, at, kind: 'step', text: '第一轮步骤', exitCode: 0, browser: null },
-    { id: 2, agentId: task.primarySessionId, runId: secondRunId, at, kind: 'browser', text: '第二轮步骤', exitCode: 0,
-      browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'main', phase: 'finished', outcome: 'completed', screenshots: ['second.png'], truncated: false } },
+    { id: 1, agentId: task.primarySessionId, runId: firstRunId, at, kind: 'status', text: '第一轮步骤', exitCode: 0 },
+    { id: 2, agentId: task.primarySessionId, runId: secondRunId, at, kind: 'status', text: '第二轮步骤', exitCode: 0,
+      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'second.png' } },
   ];
   vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
   fake.screenshots.set('second.png', 'data:image/png;base64,iVBORw0KGgo=');
@@ -79,9 +79,9 @@ test('空文本截图事件仍计入 Run 并可展开查看', async () => {
     { id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null },
   ];
   detail.events = [
-    { id: 1, agentId: task.primarySessionId, runId, at, kind: 'step', text: '文字步骤', exitCode: 0, browser: null },
-    { id: 2, agentId: task.primarySessionId, runId, at, kind: 'browser', text: '', exitCode: 0,
-      browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'main', phase: 'finished', outcome: 'completed', screenshots: ['only-shot.png'], truncated: false } },
+    { id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '文字步骤', exitCode: 0 },
+    { id: 2, agentId: task.primarySessionId, runId, at, kind: 'status', text: '', exitCode: 0,
+      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'only-shot.png' } },
   ];
   vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
   fake.screenshots.set('only-shot.png', 'data:image/png;base64,iVBORw0KGgo=');
@@ -113,7 +113,7 @@ test('失败 Run 的时间轴位于对应 system 结果上方', async () => {
     { ...meta, id: crypto.randomUUID(), runId: failedRunId, role: 'user', text: '第二轮' },
     { ...meta, id: crypto.randomUUID(), runId: failedRunId, role: 'system', text: '失败结果' },
   ];
-  detail.events = [1, 2].map(id => ({ id, agentId: task.primarySessionId, runId: id === 1 ? firstRunId : failedRunId, at, kind: 'step' as const, text: `步骤 ${id}`, exitCode: 0, browser: null }));
+  detail.events = [1, 2].map(id => ({ id, agentId: task.primarySessionId, runId: id === 1 ? firstRunId : failedRunId, at, kind: 'status' as const, text: `步骤 ${id}`, exitCode: 0 }));
   vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
   await mount(fake, task.id);
 
@@ -148,8 +148,8 @@ test('时间轴折叠后重展开保留截图缓存', async () => {
   const runId = crypto.randomUUID();
   detail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
   detail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
-  detail.events = [{ id: 1, agentId: task.primarySessionId, runId, at, kind: 'browser', text: '采集截图', exitCode: 0,
-    browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'main', phase: 'finished', outcome: 'completed', screenshots: ['cached.png'], truncated: false } }];
+  detail.events = [{ id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '采集截图', exitCode: 0,
+    browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'cached.png' } }];
   vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
   fake.screenshots.set('cached.png', 'data:image/png;base64,iVBORw0KGgo=');
   await mount(fake, task.id);
@@ -171,7 +171,7 @@ test('活跃 Run 跟随用户指令，结束后自动折叠且可手动展开', 
   const meta = { at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null };
   detail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'running', text: '正在请求', result: null, error: null, startedAt: at, finishedAt: null }];
   detail.messages = [{ ...meta, id: crypto.randomUUID(), runId, role: 'user', text: '请执行当前请求' }];
-  detail.events = [1, 2].map(id => ({ id, agentId: task.primarySessionId, runId, at, kind: 'step' as const, text: `步骤 ${id}`, exitCode: 0, browser: null }));
+  detail.events = [1, 2].map(id => ({ id, agentId: task.primarySessionId, runId, at, kind: 'status' as const, text: `步骤 ${id}`, exitCode: 0 }));
   vi.spyOn(fake, 'getTask').mockImplementation(async () => detail);
   await mount(fake, task.id);
 

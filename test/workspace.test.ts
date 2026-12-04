@@ -180,20 +180,12 @@ test('BUG-0159：浏览器动作完成后模型失败时，宿主拒绝重发直
   const f = await fixture();
   try {
     const run = f.store.agents.startTurn(f.task.primarySessionId, '提交后确认结果', null);
-    const browser = {
-      executionId: run.id,
-      workerId: f.task.primarySessionId,
-      session: 'browser',
-      screenshots: ['page.png'],
-      truncated: false,
-    };
-    f.store.agents.event(f.task.primarySessionId, run.id, {
-      kind: 'change', text: '浏览器动作开始', exitCode: null,
-      browser: { ...browser, phase: 'started', outcome: null, screenshots: [] },
-    });
     f.store.agents.event(f.task.primarySessionId, run.id, {
       kind: 'change', text: '浏览器动作完成', exitCode: 0,
-      browser: { ...browser, phase: 'finished', outcome: 'completed' },
+      browserAction: {
+        name: 'navigate', browserId: 'fixture-browser', tabId: 1, outcome: 'completed',
+        summary: '已打开提交结果页', screenshot: 'page.png',
+      },
     });
     for (let index = 0; index < 501; index += 1) {
       f.store.agents.event(f.task.primarySessionId, run.id, {
@@ -207,9 +199,8 @@ test('BUG-0159：浏览器动作完成后模型失败时，宿主拒绝重发直
 
     const detail = f.lead.getTask(f.task.id);
     assert.equal(detail.task.browserOutcomeUncertain, true);
-    assert.ok(detail.events.some(event => event.browser?.phase === 'started'));
-    assert.ok(detail.events.some(event => event.browser?.phase === 'finished'
-      && event.browser.screenshots.includes('page.png')));
+    assert.ok(detail.events.some(event => event.browserAction?.name === 'navigate'
+      && event.browserAction.screenshot === 'page.png'));
 
     assert.throws(
       () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '再次提交' }),
@@ -231,10 +222,10 @@ test('BUG-0159：浏览器不可用时保留普通失败重试', async () => {
   try {
     const run = f.store.agents.startTurn(f.task.primarySessionId, '浏览器不可用', null);
     f.store.agents.event(f.task.primarySessionId, run.id, {
-      kind: 'change', text: '浏览器不可用', exitCode: null,
-      browser: {
-        executionId: run.id, workerId: f.task.primarySessionId, session: 'browser',
-        phase: 'finished', outcome: 'unavailable', screenshots: [], truncated: false,
+      kind: 'error', text: '浏览器不可用', exitCode: null,
+      browserAction: {
+        name: 'click', browserId: 'fixture-browser', tabId: 1,
+        outcome: 'failed', code: 'BRIDGE_UNAVAILABLE', summary: '浏览器驱动不可用',
       },
     });
     f.store.agents.finishTurn(f.task.primarySessionId, run.id, 'failed', null, '模型响应丢失', {
@@ -259,23 +250,19 @@ test('BUG-0162：未成功结束的浏览器 Run 一律要求核对，即使没�
     const f = await fixture();
     try {
       const run = f.store.agents.startTurn(f.task.primarySessionId, scenario.text, null);
-      const browser = {
-        executionId: run.id,
-        workerId: f.task.primarySessionId,
-        session: 'browser',
-        screenshots: ['page.png'],
-        truncated: false,
-      };
-      f.store.agents.event(f.task.primarySessionId, run.id, {
-        kind: 'change', text: '浏览器动作开始', exitCode: null,
-        browser: { ...browser, phase: 'started', outcome: null, screenshots: [] },
+      f.store.agents.event(f.task.primarySessionId, run.id, scenario.finished ? {
+        kind: 'change', text: '浏览器动作完成', exitCode: 0,
+        browserAction: {
+          name: 'navigate', browserId: 'fixture-browser', tabId: 1,
+          outcome: 'completed', summary: '已打开目标页', screenshot: 'page.png',
+        },
+      } : {
+        kind: 'error', text: '浏览器动作失败', exitCode: null,
+        browserAction: {
+          name: 'click', browserId: 'fixture-browser', tabId: 1,
+          outcome: 'failed', code: 'TAB_CLOSED', summary: '目标标签页已关闭',
+        },
       });
-      if (scenario.finished) {
-        f.store.agents.event(f.task.primarySessionId, run.id, {
-          kind: 'change', text: '浏览器动作完成', exitCode: 0,
-          browser: { ...browser, phase: 'finished', outcome: 'completed' },
-        });
-      }
       f.store.agents.finishTurn(
         f.task.primarySessionId,
         run.id,
@@ -302,29 +289,22 @@ test('BUG-0162：未成功结束的浏览器 Run 一律要求核对，即使没�
 
 test('BUG-0162：成功或没有可核对浏览器动作的 Run 不阻塞继续', async () => {
   const scenarios = [
-    { status: 'succeeded' as const, browser: 'completed' as const, text: '任务完成' },
-    { status: 'failed' as const, browser: null, text: '模型请求失败' },
-    { status: 'interrupted' as const, browser: 'unavailable' as const, text: '浏览器不可用' },
+    { status: 'succeeded' as const, action: 'completed' as const, code: null, text: '任务完成' },
+    { status: 'failed' as const, action: null, code: null, text: '模型请求失败' },
+    { status: 'interrupted' as const, action: 'failed' as const, code: 'BRIDGE_UNAVAILABLE', text: '浏览器不可用' },
   ];
   for (const scenario of scenarios) {
     const f = await fixture();
     try {
       const run = f.store.agents.startTurn(f.task.primarySessionId, scenario.text, null);
-      if (scenario.browser) {
-        const browser = {
-          executionId: run.id,
-          workerId: f.task.primarySessionId,
-          session: 'browser',
-          screenshots: [],
-          truncated: false,
-        };
-        f.store.agents.event(f.task.primarySessionId, run.id, {
-          kind: 'change', text: '浏览器动作', exitCode: null,
-          browser: { ...browser, phase: 'started', outcome: null },
-        });
+      if (scenario.action) {
         f.store.agents.event(f.task.primarySessionId, run.id, {
           kind: 'change', text: '浏览器动作结束', exitCode: 0,
-          browser: { ...browser, phase: 'finished', outcome: scenario.browser },
+          browserAction: {
+            name: 'click', browserId: 'fixture-browser', tabId: 1,
+            outcome: scenario.action, ...(scenario.code ? { code: scenario.code } : {}),
+            summary: '浏览器动作结果',
+          },
         });
       }
       f.store.agents.finishTurn(
@@ -353,16 +333,12 @@ test('BUG-0159：浏览器结果未知时，核对门禁覆盖介入和恢复后
   const f = await fixture();
   try {
     const run = f.store.agents.startTurn(f.task.primarySessionId, '结果未知后的人工恢复', null);
-    const browser = {
-      executionId: run.id,
-      workerId: f.task.primarySessionId,
-      session: 'browser',
-      screenshots: [],
-      truncated: false,
-    };
     f.store.agents.event(f.task.primarySessionId, run.id, {
       kind: 'change', text: '浏览器动作完成', exitCode: 0,
-      browser: { ...browser, phase: 'finished', outcome: 'completed' },
+      browserAction: {
+        name: 'press', browserId: 'fixture-browser', tabId: 1,
+        outcome: 'completed', summary: '已提交表单',
+      },
     });
     const request = userRequestSchema.parse({
       requestId: randomUUID(),
@@ -964,36 +940,19 @@ test('取消人工等待会失效旧请求，迟到事件被丢弃但用量快�
   }
 });
 
-test('取消活动浏览器执行时保留 started 与 finished(cancelled) 终态事件', async () => {
-  const executionId = randomUUID();
-  const runtime = new FakeRuntime(async (turn, agent) => {
-    turn.onEvent({
-      kind: 'status',
-      text: '浏览器执行已开始',
-      exitCode: null,
-      browser: {
-        executionId,
-        workerId: agent.agentId,
-        session: 'cancel-evidence',
-        phase: 'started',
-        outcome: null,
-        screenshots: [],
-        truncated: false,
-      },
-    });
+test('取消活动浏览器执行时仍保留规范浏览器动作终态证据', async () => {
+  let running!: () => void;
+  const runningReady = new Promise<void>(resolve => { running = resolve; });
+  const runtime = new FakeRuntime(async turn => {
+    running();
     turn.signal.addEventListener('abort', () => {
       turn.onEvent({
-        kind: 'status',
-        text: '浏览器执行已取消',
+        kind: 'change',
+        text: '点击已取消',
         exitCode: null,
-        browser: {
-          executionId,
-          workerId: agent.agentId,
-          session: 'cancel-evidence',
-          phase: 'finished',
-          outcome: 'cancelled',
-          screenshots: [],
-          truncated: false,
+        browserAction: {
+          name: 'click', browserId: 'fixture-browser', tabId: 1,
+          outcome: 'failed', code: 'CANCELLED', summary: '点击在取消后返回',
         },
       });
     }, { once: true });
@@ -1002,52 +961,31 @@ test('取消活动浏览器执行时保留 started 与 finished(cancelled) 终�
   const f = await fixture(runtime);
   try {
     f.lead.sendTaskMessage({ taskId: f.task.id, text: '开始取消证据任务' });
-    await until(() => f.lead.getTask(f.task.id).events.some(event => event.browser?.phase === 'started'));
+    await runningReady;
     await f.lead.cancelTask(f.task.id);
 
-    const events = f.lead.getTask(f.task.id).events.filter(event => event.browser?.executionId === executionId);
-    assert.deepEqual(events.map(event => [event.browser?.phase, event.browser?.outcome]), [
-      ['started', null],
-      ['finished', 'cancelled'],
-    ]);
+    const detail = f.lead.getTask(f.task.id);
+    assert.equal(detail.runs[0]?.status, 'cancelled');
+    assert.deepEqual(detail.events.filter(event => event.browserAction?.name === 'click')
+      .map(event => [event.browserAction?.outcome, event.browserAction?.code]), [['failed', 'CANCELLED']]);
   } finally {
     await f.close();
   }
 });
 
 test('取消瞬间到达的浏览器完成事件仍进入待核对证据', async () => {
-  const executionId = randomUUID();
   let running!: () => void;
   const runningReady = new Promise<void>(resolve => { running = resolve; });
-  const runtime = new FakeRuntime(async (turn, agent) => {
+  const runtime = new FakeRuntime(async turn => {
     running();
     turn.signal.addEventListener('abort', () => {
       turn.onEvent({
-        kind: 'status',
-        text: '浏览器执行已开始',
-        exitCode: null,
-        browser: {
-          executionId,
-          workerId: agent.agentId,
-          session: 'cancel-race',
-          phase: 'started',
-          outcome: null,
-          screenshots: [],
-          truncated: false,
-        },
-      });
-      turn.onEvent({
         kind: 'change',
-        text: '浏览器执行完成',
+        text: '提交动作已完成',
         exitCode: 0,
-        browser: {
-          executionId,
-          workerId: agent.agentId,
-          session: 'cancel-race',
-          phase: 'finished',
-          outcome: 'completed',
-          screenshots: ['completed.png'],
-          truncated: false,
+        browserAction: {
+          name: 'press', browserId: 'fixture-browser', tabId: 1,
+          outcome: 'completed', summary: '取消瞬间提交返回完成',
         },
       });
     }, { once: true });
@@ -1062,10 +1000,9 @@ test('取消瞬间到达的浏览器完成事件仍进入待核对证据', async
     const detail = f.lead.getTask(f.task.id);
     assert.equal(detail.runs[0]?.status, 'cancelled');
     assert.deepEqual(
-      detail.events
-        .filter(event => event.browser?.executionId === executionId)
-        .map(event => [event.browser?.phase, event.browser?.outcome, ...(event.browser?.screenshots ?? [])]),
-      [['started', null], ['finished', 'completed', 'completed.png']],
+      detail.events.filter(event => event.browserAction?.name === 'press')
+        .map(event => [event.browserAction?.outcome, event.browserAction?.summary]),
+      [['completed', '取消瞬间提交返回完成']],
     );
     assert.equal(detail.task.browserOutcomeUncertain, true);
     assert.throws(
@@ -1133,14 +1070,9 @@ test('截图只读取当前任务登记的普通 PNG，拒绝跨任务、逃逸�
       kind: 'change' as const,
       text: '浏览器完成',
       exitCode: 0,
-      browser: {
-        executionId: randomUUID(),
-        workerId: f.task.primarySessionId,
-        session: 'acceptance',
-        phase: 'finished' as const,
-        outcome: 'completed' as const,
-        screenshots: ['shot.png'],
-        truncated: false,
+      browserAction: {
+        name: 'observe' as const, browserId: 'fixture-browser', tabId: 1,
+        outcome: 'completed' as const, summary: '观察完成', screenshot: 'shot.png',
       },
     };
     f.store.agents.event(f.task.primarySessionId, run.id, event);
@@ -1151,7 +1083,7 @@ test('截图只读取当前任务登记的普通 PNG，拒绝跨任务、逃逸�
 
     f.store.agents.event(f.task.primarySessionId, run.id, {
       ...event,
-      browser: { ...event.browser, phase: 'started', outcome: null, screenshots: [] },
+      browserAction: { ...event.browserAction, screenshot: undefined },
     });
     const startedId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
     await assert.rejects(
@@ -1174,7 +1106,7 @@ test('截图只读取当前任务登记的普通 PNG，拒绝跨任务、逃逸�
     await writeFile(join(workspace, 'bad.png'), 'not a png');
     f.store.agents.event(f.task.primarySessionId, run.id, {
       ...event,
-      browser: { ...event.browser, screenshots: ['bad.png'] },
+      browserAction: { ...event.browserAction, screenshot: 'bad.png' },
     });
     const badId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
     await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: badId, path: 'bad.png' }), /PNG/);
@@ -1184,7 +1116,7 @@ test('截图只读取当前任务登记的普通 PNG，拒绝跨任务、逃逸�
     await symlink(outside, join(workspace, 'link.png'));
     f.store.agents.event(f.task.primarySessionId, run.id, {
       ...event,
-      browser: { ...event.browser, screenshots: ['link.png'] },
+      browserAction: { ...event.browserAction, screenshot: 'link.png' },
     });
     const linkId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
     await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: linkId, path: 'link.png' }), /路径|工作区/);
@@ -1192,7 +1124,7 @@ test('截图只读取当前任务登记的普通 PNG，拒绝跨任务、逃逸�
     await writeFile(join(workspace, 'large.png'), Buffer.alloc(10 * 1024 * 1024 + 1, 1));
     f.store.agents.event(f.task.primarySessionId, run.id, {
       ...event,
-      browser: { ...event.browser, screenshots: ['large.png'] },
+      browserAction: { ...event.browserAction, screenshot: 'large.png' },
     });
     const largeId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
     await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: largeId, path: 'large.png' }), /10|大小|超限/);

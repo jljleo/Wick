@@ -55,7 +55,7 @@ describe('WALLA companion', () => {
     const task = fake.seedTask({ title: '截图任务', status: 'succeeded' });
     const detail = await fake.getTask({ taskId: task.id });
     detail.events = [{ id: 1, agentId: task.primarySessionId, runId: null, at, kind: 'change', text: '截图', exitCode: 0,
-      browser: { executionId: crypto.randomUUID(), workerId: task.primarySessionId, session: 'browser', phase: 'finished', outcome: 'completed', screenshots: ['image.png'], truncated: false } }];
+      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'image.png' } }];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     fake.screenshots.set('image.png', 'data:image/png;base64,iVBORw0KGgo=');
     fake.companionState.mode = 'preview'; fake.companionState.previewTaskId = task.id;
