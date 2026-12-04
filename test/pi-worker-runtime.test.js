@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import electron from 'electron';
 
@@ -12,6 +12,25 @@ const dist = fileURLToPath(new URL('../dist/electron/', import.meta.url));
 
 test('构建产物包含独立的控制面与会话 Worker 入口', async () => {
   for (const entry of ['pi-control-worker.mjs', 'pi-session-worker.mjs']) await access(join(dist, entry));
+});
+
+test('主进程构建产物及其共享 chunk 不包含 Pi SDK 运行时依赖', async () => {
+  const queue = [resolve(dist, 'main.mjs')];
+  const visited = new Set();
+  const relImportRe = /(?:from\s+|import\s*\(\s*|require\s*\(\s*|import\s+)['"](\.\.?\/[^'"]+)['"]/g;
+  const piImportRe = /(?:from\s+|import\s*\(\s*|require\s*\(\s*|import\s+)['"]@earendil-works\/pi-/;
+
+  while (queue.length) {
+    const file = queue.shift();
+    if (!file || visited.has(file)) continue;
+    visited.add(file);
+    const code = await readFile(file, 'utf8');
+    assert.equal(piImportRe.test(code), false, `${file} 不得包含 @earendil-works/pi-* 运行时依赖`);
+    for (const match of code.matchAll(relImportRe)) {
+      queue.push(resolve(dirname(file), match[1]));
+    }
+  }
+  assert.ok(visited.size >= 2, `期望检查 main.mjs 及至少一个共享 chunk，实际仅检查 ${visited.size} 个文件`);
 });
 
 async function runFixture(entry) {

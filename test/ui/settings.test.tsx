@@ -59,7 +59,7 @@ test('快捷键冲突与伴侣控制', async () => {
   expect(alert).toHaveTextContent(/Spotlight.*输入法/);
   await userEvent.click(screen.getByRole('button', { name: '切换为备选快捷键' }));
   expect(fake.recordCalls('setCompanionHotkey').at(-1)).toEqual([{ hotkey: 'CommandOrControl+Shift+Space' }]);
-  act(() => { fake.companionState.hotkeyConflict = false; fake.emitCompanionEvent({ kind: 'sync', scope: 'companion' }); });
+  act(() => { fake.companionState.hotkeyConflict = false; fake.emitCompanionEvent({ kind: 'sync', scope: 'preferences' }); });
   await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   await userEvent.click(screen.getByLabelText('快捷键'));
   await userEvent.click(await screen.findByRole('option', { name: '关闭' }));

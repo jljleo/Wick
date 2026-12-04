@@ -23,7 +23,7 @@ export function redactSecrets(value) {
 }
 
 /**
- * Resolve GoalLead's Electron userData root directory matching src/electron/main.ts.
+ * Resolve GoalLead's Electron userData root directory matching src/electron/profile-paths.ts.
  */
 export function resolveUserDataDir(env = process.env, platform = process.platform, home = homedir()) {
   const override = env.GOALLEAD_USER_DATA_DIR?.trim();

@@ -1,5 +1,5 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FROZEN_THEME_TOKENS = [
@@ -19,6 +19,15 @@ const UNNAMED_GROUP_MODIFIER_RE = /^group-(?:hover|focus-within|focus-visible|ac
 const PERSONAL_PATH_RE = new RegExp('(?:/' + 'Users/|/' + 'home/)');
 const SCAN_EXT_RE = /\.(?:md|ya?ml|[cm]?ts|tsx|[cm]?js|css|html)$/;
 const FORBIDDEN_HOST_MODULE_RE = /^(?:node:|electron(?:\/|$))/;
+const ELECTRON_MODULE_RE = /^electron(?:\/|$)/;
+const ALLOWED_ELECTRON_RUNTIME_FILES = new Set([
+  'src/electron/main.ts',
+  'src/electron/preload.ts',
+  'src/pi/pi-control-worker.ts',
+  'src/pi/pi-session-worker.ts',
+]);
+const IMPORT_META_PATHNAME_RE = /new\s+URL\s*\([^)]*\bimport\.meta\.url\b[^)]*\)\.pathname\b/;
+const CODE_EXT_RE = /\.(?:[cm]?ts|tsx|[cm]?js)$/;
 const CROSS_LAYER_DIR_RE = /^(?:\.\.\/)+(core|electron|storage|browser|pi)\//;
 const COMMENT_OR_STRING_RE = /(['"`])(?:\\.|(?!\1)[\s\S])*\1|(?:^|\s)\/\/[^\n]*|\/\*[\s\S]*?\*\//gm;
 const STATIC_FROM_RE = /(?:^|[;\n])\s*(?:import|export)\s+(type\s+)?(?:\*\s+as\s+[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{([^}]*)\})\s+from\s+(['"])([^'"]+)\3/g;
@@ -67,6 +76,24 @@ function checkRendererTrustBoundary(relPath, source, errors) {
   }
 }
 
+function hasElectronRuntimeImport(source) {
+  const cleaned = stripCommentsPreservingStrings(source);
+  for (const match of cleaned.matchAll(STATIC_FROM_RE)) {
+    if (ELECTRON_MODULE_RE.test(match[4]) && !isTypeOnlyImport(match[1], match[2])) return true;
+  }
+  for (const match of cleaned.matchAll(SIDE_EFFECT_IMPORT_RE)) {
+    if (ELECTRON_MODULE_RE.test(match[2])) return true;
+  }
+  for (const match of cleaned.matchAll(DYNAMIC_IMPORT_RE)) {
+    if (ELECTRON_MODULE_RE.test(match[2])) return true;
+  }
+  return false;
+}
+
+function toPosixRelative(rootDir, file) {
+  return relative(rootDir, file).split(sep).join('/');
+}
+
 async function pathExists(target) {
   try {
     await stat(target);
@@ -108,7 +135,7 @@ function collectClassLiterals(source) {
 export async function checkUiGuardrails(rootDir = process.cwd()) {
   const errors = [];
 
-  // 1. Frozen DESIGN.md color tokens & zero drift in app.css / main.ts
+  // 1. Frozen DESIGN.md color tokens & zero drift in app.css / src/electron/*.ts
   const cssPath = join(rootDir, 'src/renderer/styles/app.css');
   if (await pathExists(cssPath)) {
     const css = await readFile(cssPath, 'utf8');
@@ -122,11 +149,10 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
   }
 
-  const mainTsPath = join(rootDir, 'src/electron/main.ts');
-  if (await pathExists(mainTsPath)) {
-    const mainTs = await readFile(mainTsPath, 'utf8');
-    if (DRIFTED_COLOR_RE.test(mainTs)) {
-      errors.push('src/electron/main.ts contains drifted theme color (#141416 or #E08A1A); use #171719 / #D98416.');
+  for (const file of await listFiles(join(rootDir, 'src/electron'), /\.ts$/)) {
+    const source = await readFile(file, 'utf8');
+    if (DRIFTED_COLOR_RE.test(source)) {
+      errors.push(`${toPosixRelative(rootDir, file)} contains drifted theme color (#141416 or #E08A1A); use #171719 / #D98416.`);
     }
   }
 
@@ -207,7 +233,27 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
   // 7. Renderer trust boundary: disallow Node/Electron and non-type or core cross-layer imports
   for (const file of await listFiles(join(rootDir, 'src/renderer'), /\.tsx?$/)) {
     const source = await readFile(file, 'utf8');
-    checkRendererTrustBoundary(relative(rootDir, file), source, errors);
+    checkRendererTrustBoundary(toPosixRelative(rootDir, file), source, errors);
+  }
+
+  // 8. Electron runtime isolation: only the 4 Electron process entrypoints may import 'electron' at runtime
+  for (const file of await listFiles(join(rootDir, 'src'), /\.tsx?$/)) {
+    const rel = toPosixRelative(rootDir, file);
+    if (rel.startsWith('src/renderer/') || ALLOWED_ELECTRON_RUNTIME_FILES.has(rel)) continue;
+    const source = await readFile(file, 'utf8');
+    if (hasElectronRuntimeImport(source)) {
+      errors.push(`${rel} has runtime import of "electron"; keep Electron runtime primitives in Electron process entrypoints (use "import type" elsewhere).`);
+    }
+  }
+
+  // 9. File URL portability: disallow .pathname on URL constructed from import.meta.url
+  for (const dir of ['src', 'scripts']) {
+    for (const file of await listFiles(join(rootDir, dir), CODE_EXT_RE)) {
+      const source = await readFile(file, 'utf8');
+      if (IMPORT_META_PATHNAME_RE.test(stripCommentsPreservingStrings(source))) {
+        errors.push(`${toPosixRelative(rootDir, file)} reads .pathname on URL(import.meta.url); use fileURLToPath(...) instead.`);
+      }
+    }
   }
 
   return { ok: errors.length === 0, errors };

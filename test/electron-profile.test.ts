@@ -134,7 +134,6 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
 test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', async () => {
   const root = await mkdtemp(join(tmpdir(), 'goallead-absolute-profile-'));
   const profile = join(root, 'isolated');
-  const previousProfile = process.env.GOALLEAD_USER_DATA_DIR;
   const session = await startMain(profile);
   try {
     await until(() => session.harness.ready);

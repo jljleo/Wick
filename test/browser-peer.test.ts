@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium, type CDPSession, type Page } from 'playwright-core';
 import { randomUUID } from 'node:crypto';
-import { peerActionSchema, peerResultSchema } from '../src/core/agent-contract.ts';
+import { peerResultSchema } from '../src/core/agent-contract.ts';
 import { BrowserCapability } from '../src/browser/browser-capability.ts';
 import { browserResultDataSchema } from '../src/browser/browser-bridge-contract.ts';
 import { browserActionSchema } from '../src/browser/browser-bridge-contract.ts';

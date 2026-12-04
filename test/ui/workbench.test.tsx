@@ -386,7 +386,7 @@ describe('WALLA workbench', () => {
     const detail = await fake.getTask({ taskId: task.id });
     const makeEvent = (id: number, path: string) => ({ id, agentId: task.primarySessionId, runId: null, at,
       kind: 'change' as const, text: '截图', exitCode: 0,
-      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: path } });
+      browserAction: { name: 'observe' as const, browserId: 'fixture-browser', tabId: 1, outcome: 'completed' as const, summary: '已观察任务页面', screenshot: path } });
     detail.events = [makeEvent(1, 'missing.png'), makeEvent(2, 'good.png')];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     fake.screenshots.set('good.png', 'data:image/png;base64,iVBORw0KGgo=');
@@ -587,7 +587,7 @@ describe('WALLA workbench', () => {
     await mount(fake, task.id);
     expect(screen.getByRole('button', { name: '配置模型' })).toHaveClass('bg-[var(--accent-solid)]');
     expect(await screen.findByRole('button', { name: '批准执行' })).toHaveClass('bg-[var(--bg-elevated)]');
-    expect(screen.getByRole('button', { name: '发送', exact: true })).toHaveClass('bg-[var(--bg-elevated)]');
+    expect(screen.getByRole('button', { name: /^发送$/ })).toHaveClass('bg-[var(--bg-elevated)]');
   });
 
   test('a rejected plan and an option answer preserve exact identities', async () => {
@@ -753,7 +753,7 @@ describe('WALLA workbench', () => {
     fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '日常浏览器', connectedAt: 1,
       tabs: [{ tabId: 7, windowId: 1, title: '旧网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '附加网页', exact: true }));
+    await userEvent.click(screen.getByRole('button', { name: /^附加网页$/ }));
     await userEvent.click(await screen.findByRole('option', { name: /旧网页/ }));
     expect(screen.getByText(/旧网页/)).toBeInTheDocument();
 
@@ -762,7 +762,7 @@ describe('WALLA workbench', () => {
     }));
     expect(await screen.findByLabelText('WALLA 消息')).toHaveValue('只交接这一条文字');
     expect(screen.queryByText(/旧网页/)).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '发送', exact: true }));
+    await userEvent.click(screen.getByRole('button', { name: /^发送$/ }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
     expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: home.id, text: '只交接这一条文字' });
     expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).not.toHaveProperty('target');
@@ -773,11 +773,11 @@ describe('WALLA workbench', () => {
     const task = fake.seedTask({ title: '截图并发任务', status: 'running' });
     const event1 = {
       id: 1, agentId: task.primarySessionId, runId: null, at, kind: 'change' as const, text: '首张截图', exitCode: 0,
-      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'shot-a.png' },
+      browserAction: { name: 'observe' as const, browserId: 'fixture-browser', tabId: 1, outcome: 'completed' as const, summary: '已观察任务页面', screenshot: 'shot-a.png' },
     };
     const event2 = {
       id: 2, agentId: task.primarySessionId, runId: null, at: '2026-01-01T00:01:00.000Z', kind: 'change' as const, text: '新增截图', exitCode: 0,
-      browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'shot-b.png' },
+      browserAction: { name: 'observe' as const, browserId: 'fixture-browser', tabId: 1, outcome: 'completed' as const, summary: '已观察任务页面', screenshot: 'shot-b.png' },
     };
     let resolveShotA!: (src: string) => void;
     const shotAPromise = new Promise<string>(resolve => { resolveShotA = resolve; });
@@ -886,7 +886,7 @@ describe('WALLA workbench', () => {
       text: `步骤记录 ${i + 1}`,
       exitCode: 0,
     }));
-    let currentDetail = { task, messages: [...messages], events, messageCursor: 2 };
+    let currentDetail = { task, messages: [...messages], events, runs: [], messageCursor: 2 };
     vi.spyOn(fake, 'getTask').mockImplementation(async () => currentDetail);
 
     const { container } = await (async () => {

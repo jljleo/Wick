@@ -1,6 +1,50 @@
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+
+const REQUIRED_DIST_ENTRIES = [
+  'dist/electron/main.mjs',
+  'dist/electron/pi-control-worker.mjs',
+  'dist/electron/pi-session-worker.mjs',
+];
+
+async function latestSourceMtime(dir) {
+  let maxMtime = 0;
+  let newestFile = '';
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (full === join(process.cwd(), 'src', 'renderer')) continue;
+      const nested = await latestSourceMtime(full);
+      if (nested.mtime > maxMtime) { maxMtime = nested.mtime; newestFile = nested.file; }
+    } else if (entry.isFile()) {
+      const mtime = (await stat(full)).mtimeMs;
+      if (mtime > maxMtime) { maxMtime = mtime; newestFile = full; }
+    }
+  }
+  return { mtime: maxMtime, file: newestFile };
+}
+
+async function ensureFreshElectronBuild() {
+  let oldestDistMtime = Infinity;
+  let oldestDistFile = '';
+  for (const rel of REQUIRED_DIST_ENTRIES) {
+    try {
+      const mtime = (await stat(join(process.cwd(), rel))).mtimeMs;
+      if (mtime < oldestDistMtime) { oldestDistMtime = mtime; oldestDistFile = rel; }
+    } catch {
+      console.error(`Missing built artifact "${rel}". Run "npm run build" before "npm run test:headless".`);
+      process.exit(1);
+    }
+  }
+  const latestSrc = await latestSourceMtime(join(process.cwd(), 'src'));
+  if (oldestDistMtime + 1000 < latestSrc.mtime) {
+    console.error(`Built artifact "${oldestDistFile}" is older than "${latestSrc.file}". Run "npm run build" before "npm run test:headless".`);
+    process.exit(1);
+  }
+}
+
+await ensureFreshElectronBuild();
 
 const BROWSER_OR_ELECTRON_TESTS = new Set([
   'browser-driver.test.ts',

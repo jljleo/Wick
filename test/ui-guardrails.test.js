@@ -23,6 +23,7 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
       ':root { --bg: #141416; --light: #FAF8F4; --accent: #E08A1A; --accent-l: #C87810; font-size: 13px; }\n',
     );
     await writeFile(join(root, 'src/electron/main.ts'), 'const bg = "#141416";\n');
+    await writeFile(join(root, 'src/electron/host-app.ts'), 'const accent = "#E08A1A";\n');
     await writeFile(join(root, 'src/renderer/components/ui/bad.tsx'), 'export const Bad = () => <div className="px-2.5 text-[13px] rounded-md max-w-[760px] bg-[rgba(240,110,123,0.12)]" />;\n');
     await writeFile(
       join(root, 'src/renderer/components/ai-elements/bad-card.tsx'),
@@ -39,6 +40,7 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
     assert.match(result.errors.join('\n'), /missing frozen DESIGN\.md token #171719/);
     assert.match(result.errors.join('\n'), /app\.css contains drifted theme color/);
     assert.match(result.errors.join('\n'), /main\.ts contains drifted theme color/);
+    assert.match(result.errors.join('\n'), /host-app\.ts contains drifted theme color/);
     assert.match(result.errors.join('\n'), /off-grid \*-2\.5 spacing/);
     assert.match(result.errors.join('\n'), /unnamed Tailwind group class/);
     assert.match(result.errors.join('\n'), /<ol> without explicit list-decimal or list-none/);
@@ -93,6 +95,67 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
     assert.match(joined, /imports core module type "\.\.\/\.\.\/core\/workbench\.ts"/);
     assert.match(joined, /runtime cross-layer import "\.\.\/\.\.\/storage\/store\.ts"/);
     assert.match(joined, /restricted dynamic import\/require "\.\.\/\.\.\/pi\/pi-host\.ts"/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本隔离 Electron 运行时导入并拦截 import.meta.url.pathname', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-host-guardrails-'));
+  try {
+    await mkdir(join(root, 'src/electron'), { recursive: true });
+    await mkdir(join(root, 'src/pi'), { recursive: true });
+    await mkdir(join(root, 'src/core'), { recursive: true });
+    await mkdir(join(root, 'scripts'), { recursive: true });
+    await writeFile(
+      join(root, 'src/electron/main.ts'),
+      [
+        "import { app } from 'electron';",
+        "import { fileURLToPath } from 'node:url';",
+        "export const workerPath = fileURLToPath(new URL('./worker.mjs', import.meta.url));",
+        'void app;',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'src/electron/preload.ts'),
+      "import { contextBridge } from 'electron';\nvoid contextBridge;\n",
+    );
+    await writeFile(
+      join(root, 'src/pi/pi-control-worker.ts'),
+      "import { net } from 'electron';\nvoid net;\n",
+    );
+    await writeFile(
+      join(root, 'src/electron/host-app.ts'),
+      [
+        "import type { IpcMainInvokeEvent } from 'electron';",
+        "import { shell } from 'electron';",
+        'export type EventAlias = IpcMainInvokeEvent;',
+        'void shell;',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'src/electron/host-type-only.ts'),
+      "import type { IpcMainInvokeEvent } from 'electron';\nexport type OnlyType = IpcMainInvokeEvent;\n",
+    );
+    await writeFile(
+      join(root, 'src/core/bad-electron.ts'),
+      "export async function probe() { return import('electron'); }\n",
+    );
+    await writeFile(
+      join(root, 'scripts/bad-url.mjs'),
+      "export const p = new URL('./pi-worker.mjs', import.meta.url).pathname;\n",
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.equal(result.errors.some(e => e.includes('main.ts')), false, joined);
+    assert.equal(result.errors.some(e => e.includes('preload.ts')), false, joined);
+    assert.equal(result.errors.some(e => e.includes('pi-control-worker.ts')), false, joined);
+    assert.equal(result.errors.some(e => e.includes('host-type-only.ts')), false, joined);
+    assert.match(joined, /src\/electron\/host-app\.ts has runtime import of "electron"/);
+    assert.match(joined, /src\/core\/bad-electron\.ts has runtime import of "electron"/);
+    assert.match(joined, /scripts\/bad-url\.mjs reads \.pathname on URL\(import\.meta\.url\)/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

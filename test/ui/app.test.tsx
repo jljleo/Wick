@@ -42,7 +42,7 @@ test('顶栏展示默认模型并可进入设置，投喂口保留命令调用',
 
 test('顶部错误条可关闭或自动清除，快捷键切换任务面板并持久化，导航自动收起预览', async () => {
   const fake = new FakeGoalLeadBridge();
-  const task = fake.seedTask({ title: '预览任务', action: '摘要' });
+  fake.seedTask({ title: '预览任务', action: '摘要' });
   uninstall = fake.installAsWindowGlobal();
   window.history.replaceState({}, '', '/?window=main');
   render(<App />);
