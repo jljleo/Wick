@@ -7,6 +7,7 @@ import { UserError, userAnswerSchema } from '../storage/domain.ts';
 import type { PlanEvent, UserAnswer, UserRequest } from '../storage/domain.ts';
 import { agentView, peerActionSchema } from './agent-contract.ts';
 import type { AgentProcess, AgentRecord, AgentRuntime, PeerAction, PeerResult } from './agent-contract.ts';
+import type { AgentEvent } from '../storage/domain.ts';
 import type { BrowserPeer } from '../browser/browser-peer.ts';
 import { BrowserCapability, type BrowserTargetContext } from '../browser/browser-capability.ts';
 import { CapabilityHub } from './capability-hub.ts';
@@ -16,6 +17,7 @@ export type BrowserTargetInput = BrowserTargetContext | (() => BrowserTargetCont
 import type { PiModelSelection, PiSettings } from '../pi/pi-contract.ts';
 import { recoverAgentProcess } from './process.ts';
 import { InterventionCoordinator } from './intervention-coordinator.ts';
+import { ExecutionScheduler } from './execution-scheduler.ts';
 import { interventionPrompt } from '../storage/workspace-contract.ts';
 import type { TaskSubmission, TaskSubmissionCheck, TaskSummary, WorkspaceSnapshot } from '../storage/workspace-contract.ts';
 import { taskDetail, taskSummary } from '../storage/workspace-view.ts';
@@ -27,16 +29,7 @@ type Resident = {
   process: AgentProcess;
   ready: Promise<void>;
   generation: number;
-  timer: ReturnType<typeof setTimeout> | null;
   closing: boolean;
-};
-type Request = {
-  controller: AbortController;
-  result: Promise<{ text: string }>;
-  done: Promise<void>;
-  runId: string;
-  pause: () => void;
-  resume: () => void;
 };
 const failure = (error: unknown) => (
   error instanceof Error ? error.message.slice(0, 1000) : '请求未完成。'
@@ -51,7 +44,7 @@ export class Workbench {
   #capabilities: CapabilityHub;
   #onChange: (urgent: boolean) => void;
   #residents = new Map<string, Resident>();
-  #active = new Map<string, Request>();
+  #scheduler: ExecutionScheduler;
   #interventions: InterventionCoordinator;
   #taskMutations = new Set<string>();
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
@@ -72,10 +65,21 @@ export class Workbench {
     this.#settings = input.settings;
     this.#idleMs = input.idleMs ?? 10 * 60_000;
     this.#capabilities = new CapabilityHub().register(new BrowserCapability(input.browser));
+    this.#scheduler = new ExecutionScheduler({
+      settings: this.#settings,
+      isSessionWaiting: sessionId => this.#interventions.isSessionWaiting(sessionId),
+      resident: sessionId => {
+        const entry = this.#ensure(sessionId);
+        return { ready: entry.ready, run: entry.process.run };
+      },
+      releaseResident: sessionId => this.#releaseResident(sessionId),
+      residentIds: () => [...this.#residents.keys()],
+      idleMs: this.#idleMs,
+    });
     this.#onChange = input.onChange ?? (() => {});
     this.#interventions = new InterventionCoordinator({
       agents: this.#store.agents,
-      active: sessionId => this.#active.get(sessionId),
+      active: sessionId => this.#scheduler.runHandle(sessionId),
       taskTarget: (taskId, sessionId) => { this.#taskTarget(taskId, sessionId); },
       assertWritable: taskId => { this.#assertWritable(taskId); },
       hasExecuting: () => this.#hasExecuting(),
@@ -85,14 +89,19 @@ export class Workbench {
     });
   }
 
+  /** Any hidden host work: a real Run, a cached process, or an unconfirmed old process. */
   isBusy() {
-    return this.#residents.size > 0 || this.#active.size > 0
+    return this.#scheduler.hasRunningRun() || this.#residents.size > 0
       || this.#store.agents.runningRuns().length > 0
       || this.#store.agents.all().some(agent => agent.pid !== null);
   }
 
+  hasRunningRun() {
+    return this.#scheduler.hasRunningRun();
+  }
+
   #hasExecuting() {
-    return this.#active.size > 0;
+    return this.#scheduler.hasRunningRun();
   }
 
   #outcomes: SideEffectReview = (run, events) => this.#capabilities.isOutcomeUncertain(run, events);
@@ -202,7 +211,7 @@ export class Workbench {
       const records = members.map(member => this.#store.agents.get(member.sessionId));
       const hasWork = this.#store.agents.runningRuns().some(run =>
         members.some(member => member.sessionId === run.agentId))
-        || members.some(member => this.#active.has(member.sessionId))
+        || members.some(member => this.#scheduler.runId(member.sessionId) !== undefined)
         || this.#store.agents.pending(members.map(member => member.sessionId)).length > 0
         || records.some(record => record.pid !== null
           || ['starting', 'running', 'stopping'].includes(record.status));
@@ -401,7 +410,6 @@ export class Workbench {
   }
 
   #ensure(sessionId: string): Resident {
-    this.#unconfirmed();
     if (!this.#store.workspace.forSession(sessionId)) throw new UserError('找不到该任务会话。', 404);
     const record = this.#store.agents.get(sessionId);
     const existing = this.#residents.get(sessionId);
@@ -409,6 +417,7 @@ export class Workbench {
       if (existing.closing) throw new UserError('Agent 正在退出，请稍后重启。', 409);
       return existing;
     }
+    this.#unconfirmed();
     if (this.#residents.size >= 4) throw new UserError('最多同时保持 4 个后台运行中的任务，请先释放一个已完成任务的后台会话。', 409);
     const settings = this.#settings();
     const cwd = this.#workingDirectory(sessionId);
@@ -435,7 +444,6 @@ export class Workbench {
       }, error => {
         const entry = this.#residents.get(sessionId);
         if (entry?.generation !== generation) return;
-        if (entry.timer) clearTimeout(entry.timer);
         this.#residents.delete(sessionId);
         if (!this.#store.workspace.forSession(sessionId)) return;
         const current = this.#store.agents.get(sessionId);
@@ -456,7 +464,7 @@ export class Workbench {
       this.#record(sessionId, { status: 'failed', action: '启动失败', error: failure(error) });
       throw error;
     }
-    const entry: Resident = { process: handle, generation, timer: null, closing: false, ready: Promise.resolve() };
+    const entry: Resident = { process: handle, generation, closing: false, ready: Promise.resolve() };
     this.#residents.set(sessionId, entry);
     entry.ready = handle.ready.then(({ pid, sessionFile }) => {
       if (this.#residents.get(sessionId) !== entry) throw new UserError('Agent 启动已中断。');
@@ -464,10 +472,10 @@ export class Workbench {
       this.#record(sessionId, {
         pid,
         sessionFile,
-        status: entry.closing ? 'stopping' : this.#active.has(sessionId) ? 'running' : 'idle',
-        action: entry.closing ? '正在退出' : this.#active.has(sessionId) ? '正在处理消息' : '等待消息',
+        status: entry.closing ? 'stopping' : this.#scheduler.runId(sessionId) ? 'running' : 'idle',
+        action: entry.closing ? '正在退出' : this.#scheduler.runId(sessionId) ? '正在处理消息' : '等待消息',
       });
-      if (!this.#active.has(sessionId) && !entry.closing) this.#idle(sessionId, entry);
+      if (!this.#scheduler.runId(sessionId) && !entry.closing) this.#scheduler.armIdle(sessionId);
     }).catch(async error => {
       if (this.#residents.get(sessionId) === entry) {
         if (this.#store.workspace.forSession(sessionId)) {
@@ -487,16 +495,6 @@ export class Workbench {
     return agentView(this.#store.agents.get(sessionId));
   }
 
-  #idle(sessionId: string, entry: Resident) {
-    if (entry.timer) clearTimeout(entry.timer);
-    entry.timer = setTimeout(() => {
-      if (this.#residents.get(sessionId) === entry && !this.#active.has(sessionId)) {
-        void this.#exitAgentForSession(sessionId, 'idle').catch(() => {});
-      }
-    }, this.#idleMs);
-    entry.timer.unref();
-  }
-
   #sendMessage(input: { sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext }) {
     const member = this.#store.workspace.forSession(input.sessionId);
     if (!member) throw new UserError('找不到该任务会话。', 404);
@@ -505,108 +503,95 @@ export class Workbench {
     if (existing) return existing;
     this.#assertTaskMutationIdle(member.taskId);
     if (this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
-    const entry = this.#ensure(input.sessionId);
-    if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+    // Start (or reuse) the resident process before the Run exists, so an unconfirmed old process blocks cleanly.
+    this.#ensure(input.sessionId);
     const turn = this.#store.agents.startTurn(input.sessionId, input.text, null, requestId);
     const contextPrompt = input.target ? this.#capabilities.formatContextPrompt(input.target) : null;
     const runText = contextPrompt ? `${contextPrompt}${turn.text}` : turn.text;
-    const controller = new AbortController();
-    const timeout = new AbortController();
-    let timedOut = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const pause = () => { if (timer) { clearTimeout(timer); timer = null; } };
-    const resume = () => {
-      pause();
-      timer = setTimeout(() => {
-        timedOut = true;
-        timeout.abort();
-      }, this.#settings().timeoutMinutes * 60_000 + 5_000);
-      timer.unref();
-    };
-    const signal = AbortSignal.any([controller.signal, timeout.signal]);
-    const capabilityRun = () => ({
-      session: { sessionId: input.sessionId, directory: this.#workingDirectory(input.sessionId) },
+    // The scheduler owns the single authoritative timeout; the host only reacts to its abort signal.
+    let abortWaiting: () => void = () => {};
+    let captureMilestoneScreenshot: (reason: 'delivery' | 'user_input') => Promise<void> = async () => {};
+    const running = this.#scheduler.start({
+      sessionId: input.sessionId,
       runId: turn.id,
-      signal,
-      active: () => this.#active.get(input.sessionId)?.runId === turn.id
-        && !!this.#store.workspace.forSession(input.sessionId),
+      text: runText,
+      handlers: signal => {
+        const capabilityRun = () => ({
+          session: { sessionId: input.sessionId, directory: this.#workingDirectory(input.sessionId) },
+          runId: turn.id,
+          signal,
+          active: () => this.#scheduler.runId(input.sessionId) === turn.id
+            && !!this.#store.workspace.forSession(input.sessionId),
+        });
+        captureMilestoneScreenshot = async reason => {
+          if (signal.aborted) return;
+          for (const event of await this.#capabilities.captureMilestone(capabilityRun(), reason)) {
+            if (signal.aborted || !capabilityRun().active()) return;
+            this.#store.agents.event(input.sessionId, turn.id, event);
+          }
+        };
+        abortWaiting = () => {
+          this.#interventions.rejectSession(input.sessionId, new UserError('本次请求已停止。'));
+          this.#interventions.cancelPending(input.sessionId, { runId: turn.id });
+          void this.#capabilities.cleanupSession(input.sessionId).catch(() => {});
+        };
+        signal.addEventListener('abort', abortWaiting, { once: true });
+        if (signal.aborted) abortWaiting();
+        return {
+          onEvent: (event: AgentEvent) => {
+            if (this.#scheduler.runId(input.sessionId) !== turn.id) return;
+            if (!this.#store.workspace.forSession(input.sessionId)) return;
+            if (event.usage) {
+              this.#store.workspace.recordUsage(input.sessionId, event.usageHistorical ? null : turn.id, event.usage);
+            }
+            if (signal.aborted && !event.browserAction) return;
+            this.#store.agents.event(input.sessionId, turn.id, event);
+            this.#onChange(false);
+            if (event.kind === 'status' && !signal.aborted) {
+              this.#record(input.sessionId, { action: event.text.slice(0, 500) });
+            }
+          },
+          onPeerAction: (action: PeerAction) => this.#peer(input.sessionId, turn.id, signal, capabilityRun, action, {
+            beforeUserInput: () => captureMilestoneScreenshot('user_input'),
+          }),
+        };
+      },
     });
-    const captureMilestoneScreenshot = async (reason: 'delivery' | 'user_input') => {
-      if (signal.aborted) return;
-      for (const event of await this.#capabilities.captureMilestone(capabilityRun(), reason)) {
-        if (signal.aborted || !capabilityRun().active()) return;
-        this.#store.agents.event(input.sessionId, turn.id, event);
-      }
-    };
-    const abortWaiting = () => {
-      this.#interventions.rejectSession(input.sessionId, new UserError('本次请求已停止。'));
-      this.#interventions.cancelPending(input.sessionId, { runId: turn.id });
-      void this.#capabilities.cleanupSession(input.sessionId).catch(() => {});
-    };
-    signal.addEventListener('abort', abortWaiting, { once: true });
-    if (signal.aborted) abortWaiting();
-    resume();
-    const result = Promise.resolve().then(async () => {
-      await entry.ready;
-      signal.throwIfAborted();
-      return entry.process.run({
-        id: turn.id,
-        text: runText,
-        signal,
-        onEvent: event => {
-          if (this.#active.get(input.sessionId)?.runId !== turn.id) return;
-          if (!this.#store.workspace.forSession(input.sessionId)) return;
-          if (event.usage) {
-            this.#store.workspace.recordUsage(input.sessionId, event.usageHistorical ? null : turn.id, event.usage);
-          }
-          if (signal.aborted && !event.browserAction) return;
-          this.#store.agents.event(input.sessionId, turn.id, event);
-          this.#onChange(false);
-          if (event.kind === 'status' && !signal.aborted) {
-            this.#record(input.sessionId, { action: event.text.slice(0, 500) });
-          }
-        },
-        onPeerAction: action => this.#peer(input.sessionId, turn.id, signal, capabilityRun, action, {
-          beforeUserInput: () => captureMilestoneScreenshot('user_input'),
-        }),
-      });
-    }).then(async value => {
-      signal.throwIfAborted();
+    const settled = running.result.then(async value => {
+      running.signal.throwIfAborted();
       if (!value.text.trim()) throw new UserError('Agent 没有返回有效回复。');
       await captureMilestoneScreenshot('delivery');
-      signal.throwIfAborted();
+      running.signal.throwIfAborted();
       await this.#capabilities.cleanupSession(input.sessionId);
-      signal.throwIfAborted();
+      running.signal.throwIfAborted();
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'succeeded', value.text, null);
       return value;
     }).catch(error => {
-      const abortReason = timedOut
+      const abortReason = running.timedOut()
         ? `执行超时（已超过 ${this.#settings().timeoutMinutes} 分钟上限），可尝试拆小任务后重试。`
         : '任务已停止。';
-      this.#interventions.rejectSession(input.sessionId, new UserError(signal.aborted ? abortReason : '本次请求未完成。'));
+      this.#interventions.rejectSession(input.sessionId,
+        new UserError(running.signal.aborted ? abortReason : '本次请求未完成。'));
       this.#interventions.cancelPending(input.sessionId,
-        { runId: turn.id, reason: signal.aborted ? abortReason : '本次请求未完成。' });
+        { runId: turn.id, reason: running.signal.aborted ? abortReason : '本次请求未完成。' });
       this.#store.agents.finishTurn(
         input.sessionId,
         turn.id,
-        signal.aborted ? (timedOut ? 'failed' : 'cancelled') : 'failed',
+        running.signal.aborted ? (running.timedOut() ? 'failed' : 'cancelled') : 'failed',
         null,
-        signal.aborted ? abortReason : failure(error),
-        signal.aborted ? null : failureDetail(error),
+        running.signal.aborted ? abortReason : failure(error),
+        running.signal.aborted ? null : failureDetail(error),
       );
       throw error;
     }).finally(async () => {
-      pause();
-      signal.removeEventListener('abort', abortWaiting);
-      controller.abort();
+      running.signal.removeEventListener('abort', abortWaiting);
       try { await this.#capabilities.cleanupSession(input.sessionId); } finally {
-        this.#active.delete(input.sessionId);
-        if (this.#residents.get(input.sessionId) === entry && !entry.closing) this.#idle(input.sessionId, entry);
+        running.settle();
         this.#onChange(true);
       }
     });
-    const done = result.then(() => {}, () => {});
-    this.#active.set(input.sessionId, { controller, result, done, runId: turn.id, pause, resume });
+    // The Run outcome is recorded above; the scheduler's mutex is released in `settle`.
+    void settled.catch(() => {});
     return turn;
   }
 
@@ -627,7 +612,7 @@ export class Workbench {
     if (!member) throw new UserError('当前任务已经删除。', 404);
     if (action.kind === 'capability') {
       signal.throwIfAborted();
-      if (this.#active.get(sessionId)?.runId !== runId) throw new UserError('当前任务已结束。', 409);
+      if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);
       const outcome = await this.#capabilities.execute(capabilityRun(), action.capability, action.action);
       if (outcome.event) this.#store.agents.event(sessionId, runId, outcome.event);
       if (outcome.error && signal.aborted) throw new UserError(outcome.error.message);
@@ -640,12 +625,12 @@ export class Workbench {
     }
     await hooks?.beforeUserInput?.();
     signal.throwIfAborted();
-    if (this.#active.get(sessionId)?.runId !== runId) throw new UserError('当前任务已结束。', 409);
+    if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);
     return this.#interventions.awaitUserInput({ taskId: member.taskId, sessionId, runId }, action.request);
   }
 
   intervene(input: { sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext }) {
-    if (this.#active.has(input.sessionId)) throw new UserError('请先暂停并等待当前执行停止。', 409);
+    if (this.#scheduler.runId(input.sessionId)) throw new UserError('请先暂停并等待当前执行停止。', 409);
     const text = input.text.trim();
     if (!text || text.length > 4000) throw new UserError('介入内容不能为空且不能超过 4000 字。');
     return this.#sendMessage({
@@ -659,9 +644,9 @@ export class Workbench {
   async #stopTask(taskId: string, closeProcesses = false) {
     const members = this.#store.workspace.participants(taskId);
     for (const member of members) {
-      if (this.#active.has(member.sessionId)) {
+      if (this.#scheduler.runId(member.sessionId)) {
         this.#interventions.rejectSession(member.sessionId, new UserError('任务已停止。'));
-        this.#active.get(member.sessionId)!.controller.abort();
+        this.#scheduler.abort(member.sessionId);
       }
       this.#interventions.cancelPending(member.sessionId);
     }
@@ -680,12 +665,19 @@ export class Workbench {
       return;
     }
     entry.closing = true;
-    if (entry.timer) clearTimeout(entry.timer);
     this.#record(sessionId, { status: 'stopping', action: '正在退出进程', exitReason: reason });
     this.#interventions.rejectSession(sessionId, new UserError('Agent 正在退出。'));
-    this.#active.get(sessionId)?.controller.abort();
+    this.#scheduler.abort(sessionId);
+    await this.#scheduler.terminateSession(sessionId);
+    await this.#scheduler.wait(sessionId);
+  }
+
+  /** Closes one resident process without touching the user's browser or the task record. */
+  async #releaseResident(sessionId: string) {
+    const entry = this.#residents.get(sessionId);
+    if (!entry) return;
+    entry.closing = true;
     await entry.process.close();
-    await this.#active.get(sessionId)?.done;
   }
 
   async recover() {
@@ -731,7 +723,7 @@ export class Workbench {
   }
 
   async wait(sessionId: string) {
-    await this.#active.get(sessionId)?.done;
+    await this.#scheduler.wait(sessionId);
   }
 
   async shutdown() {
@@ -746,6 +738,6 @@ export class Workbench {
       this.#shuttingDown = false;
       throw failed.reason;
     }
-    await Promise.all([...this.#active.values()].map(active => active.done));
+    await this.#scheduler.shutdown();
   }
 }

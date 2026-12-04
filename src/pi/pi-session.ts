@@ -106,11 +106,9 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
   const plan = await restoredPlan(manager.getSessionFile() ?? null);
   const boundSkills = BROWSER_AGENT_SKILL_IDS;
   let emitEvent: ((event: AgentEvent) => void) | null = null;
-  let pauseTurnTimeout = () => {}; let resumeTurnTimeout = () => {}; let renewTurnBudget = () => {};
+  let renewTurnBudget = () => {};
   const invoke = async (action: PeerAction, signal?: AbortSignal) => {
     const humanWaiting = action.kind==='user_input'||(action.kind==='plan'&&action.plan.change!=='minor');
-    const waiting = humanWaiting;
-    if(waiting)pauseTurnTimeout();
     let abort: () => void = () => {};
     try {
       signal?.throwIfAborted();
@@ -121,7 +119,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
       })]);
       if (humanWaiting) renewTurnBudget();
       return result;
-    } finally { if(waiting)resumeTurnTimeout();signal?.removeEventListener('abort', abort); }
+    } finally { signal?.removeEventListener('abort', abort); }
   };
   const toolkits = [browserToolkit(invoke)];
   const capabilityPrompt = toolkits.map(toolkit => toolkit.systemPrompt).join('\n');
@@ -164,10 +162,8 @@ ${capabilityPrompt}
   let active: Promise<{ text: string }> | null = null;
   const sessionFile = manager.getSessionFile()!;
   async function runTurn(request: { text: string; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
-    const timeout = new AbortController(); let timer: ReturnType<typeof setTimeout> | null = null;
-    pauseTurnTimeout = () => { if(timer){clearTimeout(timer);timer=null;} };
-    resumeTurnTimeout = () => { pauseTurnTimeout();timer=setTimeout(()=>timeout.abort(),input.settings.timeoutMinutes*60000);timer.unref(); };
-    const signal = AbortSignal.any([request.signal, closing.signal, timeout.signal]); resumeTurnTimeout();
+    // The host's ExecutionScheduler owns the only timeout clock; this layer only maps aborts.
+    const signal = AbortSignal.any([request.signal, closing.signal]);
     signal.throwIfAborted();
     emitEvent = request.onEvent;
     let turns = 0; let overBudget = false; let count = 0; let emitted = 0; let providerFailure: ModelFailure | null = null; let finalText = '';
@@ -210,7 +206,7 @@ ${capabilityPrompt}
     } finally {
       try { emitUsage(request.onEvent); }
       finally {
-        pauseTurnTimeout();pauseTurnTimeout=()=>{};resumeTurnTimeout=()=>{};renewTurnBudget=()=>{};
+        renewTurnBudget=()=>{};
         if (emitEvent === request.onEvent) emitEvent = null; signal.removeEventListener('abort', abort); unsubscribe();
       }
     }

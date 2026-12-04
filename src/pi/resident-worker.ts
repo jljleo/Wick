@@ -20,13 +20,10 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
   open: OpenSession = openPiSession) {
   let session: Awaited<ReturnType<typeof openPiSession>> | null = null;
   let opening = false; let closing = false;
-  let active: { id:string; controller:AbortController; done:Promise<void>; timer:ReturnType<typeof setTimeout>|null } | null = null;
+  let active: { id:string; controller:AbortController; done:Promise<void> } | null = null;
   const replies = new Map<string, {runId:string;waiting:boolean;resolve:(value:PeerResult)=>void;reject:(error:Error)=>void}>();
-  let timeoutMinutes = 5;
-  const pause = () => { if(active?.timer){clearTimeout(active.timer);active.timer=null;} };
-  const resume = () => { const turn=active;if(!turn)return;pause();turn.timer=setTimeout(()=>{if(active===turn)turn.controller.abort();},timeoutMinutes*60000);turn.timer.unref(); };
   const close = async () => {
-    closing = true; pause(); active?.controller.abort(); await active?.done;
+    closing = true; active?.controller.abort(); await active?.done;
     await session?.close(); exit();
   };
   const requestPeer = (action:PeerAction) => {
@@ -34,7 +31,6 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
     if(!turn || turn.controller.signal.aborted) return Promise.reject(new UserError('协作请求已停止。'));
     const requestId = randomUUID();
     const waiting = action.kind==='user_input'||(action.kind==='plan'&&action.plan.change!=='minor');
-    if(waiting)pause();
     return new Promise<PeerResult>((resolve,reject)=> {
       const abort = () => { replies.delete(requestId); reject(new UserError('协作请求已停止。')); };
       replies.set(requestId,{runId:turn.id,waiting,
@@ -54,11 +50,11 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
       if(message.kind==='agent_cancel'){if(active?.id===message.runId)active.controller.abort();return;}
       if(message.kind==='peer_result'){
         const reply=replies.get(message.requestId);
-        if(reply?.runId===message.runId){if(reply.waiting)resume();message.result.ok?reply.resolve(message.result.value):reply.reject(new UserError(message.result.error));}return;
+        if(reply?.runId===message.runId){message.result.ok?reply.resolve(message.result.value):reply.reject(new UserError(message.result.error));}return;
       }
       if(message.kind==='agent_open'){
         if(opening || session || closing){post({kind:'agent_error',runId:null,error:'Agent 已绑定。'});return;}
-        opening=true;timeoutMinutes=message.input.settings.timeoutMinutes;
+        opening=true;
         try { session=await open(message.input,requestPeer);if(closing){await session.close();exit();}
           else post({kind:'agent_ready',sessionFile:session.sessionFile});
         } catch(error){post({kind:'agent_error',runId:null,error:error instanceof UserError?error.message:'Agent 会话无法打开，请检查配置或会话文件。'});exit();}
@@ -77,9 +73,9 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
             error:signal.aborted?'请求已停止或超时。':error instanceof UserError?error.message:failure?modelFailureMessage(failure):'Agent 请求未完成。',
             ...(failure ? {failure} : {})});
         }
-        finally { pause(); for(const [id,reply]of replies)if(reply.runId===message.runId){reply.reject(new UserError('本次请求已结束。'));replies.delete(id);}active=null; }
+        finally { for(const [id,reply]of replies)if(reply.runId===message.runId){reply.reject(new UserError('本次请求已结束。'));replies.delete(id);}active=null; }
       });
-      active={id:message.runId,controller,done,timer:null};resume();
+      active={id:message.runId,controller,done};
     },
   };
 }

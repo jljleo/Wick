@@ -1504,3 +1504,59 @@ test('CapabilityHub：与浏览器无关的内存 adapter 即可完成分发、�
     await root.close();
   }
 });
+
+test('ExecutionScheduler：唯一超时在人工等待期间暂停，应答后继续并在超时后中止 Run', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '等待确认范围' });
+  let asked!: () => void;
+  const asking = new Promise<void>(resolve => { asked = resolve; });
+  let aborted = false;
+  const runtime = new FakeRuntime(async turn => {
+    aborted = false;
+    turn.signal.addEventListener('abort', () => { aborted = true; });
+    asked();
+    const result = await turn.onPeerAction({ kind: 'user_input', request });
+    assert.deepEqual(result.kind === 'user_input' && result.answer, { text: '只读页面' });
+    await waitForAbort(turn.signal);
+    return { text: '不应完成' };
+  });
+  const f = await fixture(runtime);
+  try {
+    const started = f.lead.sendTaskMessage({ taskId: f.task.id, text: '需要人工确认' });
+    await asking;
+    // setImmediate polling keeps working while setTimeout is mocked.
+    for (let i = 0; i < 500 && f.lead.getTask(f.task.id).task.pending.length === 0; i++) await tick();
+    // Waiting inside a blocking intervention must not consume the Run deadline.
+    t.mock.timers.tick(10 * 60_000);
+    assert.equal(aborted, false);
+    f.lead.answerTaskRequest({
+      taskId: f.task.id, sessionId: f.sessionId, requestId: request.requestId, answer: { text: '只读页面' },
+    });
+    for (let i = 0; i < 500 && f.lead.getTask(f.task.id).task.pending.length > 0; i++) await tick();
+    for (let i = 0; i < 20; i++) await tick();
+    assert.equal(aborted, false);
+    // After the answer the remaining budget resumes and the Run aborts exactly once.
+    t.mock.timers.tick(5 * 60_000);
+    assert.equal(aborted, true);
+    await f.lead.wait(f.sessionId);
+    const detail = f.lead.getTask(f.task.id);
+    assert.equal(detail.runs.find(run => run.id === started.runId)?.status, 'failed');
+    assert.match(detail.task.error ?? '', /执行超时/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('ExecutionScheduler：常驻进程空闲缓存时不视为执行中，也不阻塞模型配置', async () => {
+  const f = await fixture();
+  try {
+    const task = f.lead.createTask({ title: '保留常驻进程' });
+    f.lead.sendTaskMessage({ taskId: task.id, text: '完成一次' });
+    await f.lead.wait(task.primarySessionId);
+    assert.equal(f.lead.hasRunningRun(), false, 'Run 结束后不得报告执行中');
+    assert.equal(f.lead.isBusy(), true, '常驻缓存进程仍属于宿主真实资源');
+    assert.equal(f.store.agents.get(task.primarySessionId).pid, 40001, '进程应保持复用');
+  } finally {
+    await f.close();
+  }
+});

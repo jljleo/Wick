@@ -223,14 +223,14 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
             const {harness}=globalThis.${harnessKey};
             const settings={version:3,agent:{provider:'mock',model:'test',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16};
             export class PiHost {
-              constructor(options={}){this.busy=options.busy;harness.agentChanged=options.onChange;}
+              constructor(options={}){this.activeExecution=options.hasActiveExecution;harness.agentChanged=options.onChange;}
               async load(){}
               async shutdown(){}
               async refresh(options){harness.refreshes.push(options);return this.snapshot();}
               snapshot(){return {
                 settings,
                 catalog:[{id:'mock',name:'Mock',configured:true,authTypes:['api_key','oauth'],models:[{id:'test',name:'Test',thinkingLevels:['medium','high']}]}],
-                locked:this.busy()||harness.authRunning,
+                locked:this.activeExecution()||harness.authRunning,
                 configurationLocked:harness.authRunning,
                 available:true,
                 detail:'',

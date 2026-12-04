@@ -542,7 +542,7 @@ async function start() {
   if (hotkeyState.hotkeyConflict) {
     logger.warn('companion.hotkey.conflict', { hotkey: hotkeyState.hotkey });
   }
-  agentRuntime = new PiHost({ directory: join(dataDirectory, 'pi'), busy: () => lead?.isBusy() ?? false,
+  agentRuntime = new PiHost({ directory: join(dataDirectory, 'pi'), hasActiveExecution: () => lead?.hasRunningRun() ?? false,
     onChange: () => { if (!closing && !closed) companion?.broadcastSync('agent'); },
     spawn: (marker, entry) => {
       const worker = entry === 'session' ? 'pi-session-worker.mjs' : 'pi-control-worker.mjs';
