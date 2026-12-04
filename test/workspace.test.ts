@@ -9,7 +9,8 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { Workbench } from '../src/core/workbench.ts';
 import { residentProcess } from '../src/pi/resident-process.ts';
 import type { PiChannel } from '../src/pi/pi-host.ts';
-import { UserError, userRequestSchema } from '../src/storage/domain.ts';
+import { UserError, planSchema, userRequestSchema } from '../src/storage/domain.ts';
+import { InterventionCoordinator } from '../src/core/intervention-coordinator.ts';
 import { BROWSER_AGENT_TOOL_IDS, browserInterventionPrompt } from '../src/storage/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 
@@ -1362,4 +1363,104 @@ test('方案与人工输入待办到达时立即发出失效通知', async () =>
     lead.sendTaskMessage({ taskId: f.task.id, text: '方案' }); await until(() => pendingKinds.includes('plan'));
     lead.answerTaskPlan({ taskId: f.task.id, sessionId: f.sessionId, planId: plan.planId, revision: 1, accepted: true }); await lead.wait(f.sessionId);
   } finally { await lead.shutdown(); await f.close(); }
+});
+
+test('InterventionCoordinator：minor 方案不阻塞，阻塞方案与人工请求统一报告等待态', async () => {
+  const f = await fixture();
+  try {
+    const run = f.store.agents.startTurn(f.sessionId, '等待人工', null);
+    const waits = { pause: 0, resume: 0 };
+    const coordinator = new InterventionCoordinator({
+      agents: f.store.agents,
+      active: () => ({ pause: () => { waits.pause += 1; }, resume: () => { waits.resume += 1; } }),
+      taskTarget: (taskId, sessionId) => { f.store.workspace.participant(taskId, sessionId); },
+      assertWritable: () => {},
+      hasExecuting: () => false,
+      markAction: () => {},
+      resume: () => {},
+      onChange: () => {},
+    });
+    const ctx = { taskId: f.task.id, sessionId: f.sessionId, runId: run.id };
+    const plan = (change: 'initial' | 'minor' | 'material', revision: number) => planSchema.parse({
+      planId: randomUUID(), revision, change, summary: '方案摘要', details: '方案详情',
+      reason: '原因', basis: '依据', phase: 'proposed',
+    });
+
+    const minor = await coordinator.awaitPlan(ctx, plan('minor', 2));
+    assert.equal(minor.kind === 'plan' && minor.accepted, true);
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), false);
+    assert.equal(waits.pause, 0, 'minor 方案不暂停权威计时');
+
+    const blocking = plan('initial', 1);
+    const pendingPlan = coordinator.awaitPlan(ctx, blocking);
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), true);
+    assert.equal(waits.pause, 1);
+    assert.throws(() => coordinator.answerPlan({
+      taskId: f.task.id, sessionId: f.sessionId, planId: randomUUID(), revision: 1, accepted: true,
+    }), (error: unknown) => error instanceof UserError && error.status === 409);
+    assert.throws(() => coordinator.answerPlan({
+      taskId: f.task.id, sessionId: randomUUID(), planId: blocking.planId, revision: 1, accepted: true,
+    }), (error: unknown) => error instanceof UserError && error.status === 404);
+    coordinator.answerPlan({
+      taskId: f.task.id, sessionId: f.sessionId, planId: blocking.planId, revision: 1, accepted: true,
+    });
+    assert.deepEqual(await pendingPlan, { kind: 'plan', planId: blocking.planId, revision: 1, accepted: true });
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), false);
+    assert.equal(waits.resume, 1);
+
+    const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '补充范围' });
+    const pendingRequest = coordinator.awaitUserInput({ ...ctx, runId: run.id }, request);
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), true);
+    assert.throws(() => coordinator.answerRequest({
+      taskId: f.task.id, sessionId: f.sessionId, requestId: randomUUID(), answer: { text: 'x' },
+    }), (error: unknown) => error instanceof UserError && error.status === 409);
+    coordinator.answerRequest({
+      taskId: f.task.id, sessionId: f.sessionId, requestId: request.requestId, answer: { text: '只读公开页面' },
+    });
+    assert.deepEqual(await pendingRequest, {
+      kind: 'user_input', requestId: request.requestId, answer: { text: '只读公开页面' },
+    });
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), false);
+
+    const interrupted = coordinator.awaitUserInput({ ...ctx, runId: run.id }, userRequestSchema.parse({
+      requestId: randomUUID(), kind: 'input', prompt: '会被取消',
+    }));
+    coordinator.rejectSession(f.sessionId, new UserError('任务已停止。'));
+    await assert.rejects(interrupted, /任务已停止/);
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), false);
+    const events = f.store.agents.events([f.sessionId]).filter(event => event.interaction?.phase === 'cancelled');
+    assert.ok(events.length >= 1, '取消挂起请求必须写入终态事件');
+  } finally {
+    await f.close();
+  }
+});
+
+test('崩溃恢复清理不属于任何 Run 的遗留待办，保留可继续的待办', async () => {
+  const f = await fixture();
+  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '恢复后补充范围' });
+  const orphan = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '没有执行归属的待办' });
+  const run = f.store.agents.startTurn(f.sessionId, '原请求', null);
+  for (const [runId, item] of [[run.id, request], [null, orphan]] as const) {
+    f.store.agents.event(f.sessionId, runId, {
+      kind: 'status', text: '等待人工', exitCode: null,
+      interaction: { requestId: item.requestId, phase: 'requested', request: item, answer: null, reason: null },
+    });
+  }
+  const recovered = new Workbench({ store: f.store, agent: new FakeRuntime(), directory: join(f.root, 'data'), settings });
+  try {
+    await recovered.recover();
+    const pending = recovered.getTask(f.task.id).task.pending;
+    assert.deepEqual(pending.map(item => item.request?.requestId), [request.requestId]);
+    const cancelled = f.store.agents.events([f.sessionId]).filter(event => event.interaction?.phase === 'cancelled');
+    assert.deepEqual(cancelled.map(event => event.interaction?.requestId), [orphan.requestId]);
+    assert.throws(() => recovered.answerTaskRequest({
+      taskId: f.task.id,
+      sessionId: f.sessionId,
+      requestId: orphan.requestId,
+      answer: { text: '迟到回答' },
+    }), /请求/);
+  } finally {
+    await recovered.shutdown();
+    await f.close();
+  }
 });

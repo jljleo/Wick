@@ -18,6 +18,7 @@ import type {
 import { classifyBrowserError, summarizeBrowserAction, type BrowserPeer } from '../browser/browser-peer.ts';
 import type { PiModelSelection, PiSettings } from '../pi/pi-contract.ts';
 import { recoverAgentProcess } from './process.ts';
+import { InterventionCoordinator } from './intervention-coordinator.ts';
 import { browserInterventionPrompt } from '../storage/workspace-contract.ts';
 import type { TaskSubmission, TaskSubmissionCheck, WorkspaceSnapshot } from '../storage/workspace-contract.ts';
 import { taskDetail, taskSummary } from '../storage/workspace-view.ts';
@@ -39,19 +40,6 @@ type Request = {
   pause: () => void;
   resume: () => void;
 };
-type WaitingInput = (
-  | { kind: 'plan'; plan: PlanEvent }
-  | { kind: 'user_input'; request: UserRequest }
-) & {
-  taskId: string;
-  sessionId: string;
-};
-type Waiting = WaitingInput & {
-  runId: string;
-  resolve: (result: PeerResult) => void;
-  reject: (error: Error) => void;
-};
-
 const failure = (error: unknown) => (
   error instanceof Error ? error.message.slice(0, 1000) : '请求未完成。'
 );
@@ -111,7 +99,7 @@ export class Workbench {
   #onChange: (urgent: boolean) => void;
   #residents = new Map<string, Resident>();
   #active = new Map<string, Request>();
-  #waiting = new Map<string, Waiting>();
+  #interventions: InterventionCoordinator;
   #taskMutations = new Set<string>();
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
   #shuttingDown = false;
@@ -132,6 +120,16 @@ export class Workbench {
     this.#idleMs = input.idleMs ?? 10 * 60_000;
     this.#browser = input.browser;
     this.#onChange = input.onChange ?? (() => {});
+    this.#interventions = new InterventionCoordinator({
+      agents: this.#store.agents,
+      active: sessionId => this.#active.get(sessionId),
+      taskTarget: (taskId, sessionId) => { this.#taskTarget(taskId, sessionId); },
+      assertWritable: taskId => { this.#assertWritable(taskId); },
+      hasExecuting: () => this.#hasExecuting(),
+      markAction: (sessionId, action) => this.#record(sessionId, { action }),
+      resume: ({ sessionId, text }) => { this.#sendMessage({ sessionId, text }); },
+      onChange: urgent => this.#onChange(urgent),
+    });
   }
 
   isBusy() {
@@ -398,9 +396,7 @@ export class Workbench {
 
   answerTaskRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }) {
     this.#assertTaskMutationIdle(input.taskId);
-    this.#taskTarget(input.taskId, input.sessionId);
-    this.#assertWritable(input.taskId);
-    this.respondToRequest(input);
+    this.#interventions.answerRequest(input);
   }
 
   answerTaskPlan(input: {
@@ -411,9 +407,7 @@ export class Workbench {
     accepted: boolean;
   }) {
     this.#assertTaskMutationIdle(input.taskId);
-    this.#taskTarget(input.taskId, input.sessionId);
-    this.#assertWritable(input.taskId);
-    this.respondToPlan(input);
+    this.#interventions.answerPlan(input);
   }
 
   taskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }) {
@@ -645,8 +639,8 @@ export class Workbench {
       }
     };
     const abortWaiting = () => {
-      this.#rejectWaiting(input.sessionId, new UserError('本次请求已停止。'));
-      this.#cancelPending(input.sessionId, turn.id);
+      this.#interventions.rejectSession(input.sessionId, new UserError('本次请求已停止。'));
+      this.#interventions.cancelPending(input.sessionId, { runId: turn.id });
       void closeBrowser().catch(() => {});
     };
     signal.addEventListener('abort', abortWaiting, { once: true });
@@ -690,8 +684,9 @@ export class Workbench {
       const abortReason = timedOut
         ? `执行超时（已超过 ${this.#settings().timeoutMinutes} 分钟上限），可尝试拆小任务后重试。`
         : '任务已停止。';
-      this.#rejectWaiting(input.sessionId, new UserError(signal.aborted ? abortReason : '本次请求未完成。'));
-      this.#cancelPending(input.sessionId, turn.id, signal.aborted ? abortReason : '本次请求未完成。');
+      this.#interventions.rejectSession(input.sessionId, new UserError(signal.aborted ? abortReason : '本次请求未完成。'));
+      this.#interventions.cancelPending(input.sessionId,
+        { runId: turn.id, reason: signal.aborted ? abortReason : '本次请求未完成。' });
       this.#store.agents.finishTurn(
         input.sessionId,
         turn.id,
@@ -718,52 +713,6 @@ export class Workbench {
 
   sendMessage(input: { sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext }) {
     return this.#sendMessage(input);
-  }
-
-  #pending(key: string, waiting: WaitingInput): Promise<PeerResult> {
-    if (this.#waiting.has(key)) throw new UserError('相同人工请求已经存在。', 409);
-    const runId = this.#active.get(waiting.sessionId)?.runId;
-    if (!runId) throw new UserError('当前任务已结束，不能创建人工请求。', 409);
-    this.#record(waiting.sessionId, {
-      action: waiting.kind === 'plan' ? '等待你确认方案' : '等待你处理请求',
-    });
-    const pending = this.#store.agents.pending([waiting.sessionId]);
-    if (waiting.kind === 'plan' && !pending.some(event => {
-      const plan = event.plan;
-      return event.runId === runId && plan?.planId === waiting.plan.planId
-        && plan.revision === waiting.plan.revision;
-    })) {
-      this.#store.agents.event(waiting.sessionId, runId, {
-        kind: 'change',
-        text: `方案 ${waiting.plan.revision} 待确认`,
-        exitCode: null,
-        plan: waiting.plan,
-      });
-    }
-    if (waiting.kind === 'user_input' && !pending.some(event => event.runId === runId
-      && event.interaction?.requestId === waiting.request.requestId)) {
-      this.#store.agents.event(waiting.sessionId, runId, {
-        kind: 'status',
-        text: 'Agent 请求人工处理',
-        exitCode: null,
-        interaction: {
-          requestId: waiting.request.requestId,
-          phase: 'requested',
-          request: waiting.request,
-          answer: null,
-          reason: null,
-        },
-      });
-    }
-    const active = this.#active.get(waiting.sessionId);
-    active?.pause();
-    return new Promise<PeerResult>((resolve, reject) => {
-      this.#waiting.set(key, { ...waiting, runId, resolve, reject });
-      this.#onChange(true);
-    }).finally(() => {
-      this.#waiting.delete(key);
-      this.#active.get(waiting.sessionId)?.resume();
-    });
   }
 
   async #peer(
@@ -819,203 +768,12 @@ export class Workbench {
       }
     }
     if (action.kind === 'plan') {
-      const key = `${sessionId}:${action.plan.planId}:${action.plan.revision}`;
-      if (action.plan.change === 'minor') {
-        const plan = { ...action.plan, phase: 'accepted' as const };
-        this.#store.agents.event(sessionId, this.#active.get(sessionId)?.runId ?? null, {
-          kind: 'change',
-          text: `方案 ${plan.revision} 已记录`,
-          exitCode: null,
-          plan,
-        });
-        return { kind: 'plan', planId: plan.planId, revision: plan.revision, accepted: true };
-      }
-      return this.#pending(key, {
-        kind: 'plan',
-        plan: action.plan,
-        taskId: member.taskId,
-        sessionId,
-      });
+      return this.#interventions.awaitPlan({ taskId: member.taskId, sessionId, runId }, action.plan);
     }
     await hooks?.beforeUserInput?.();
     signal.throwIfAborted();
     if (this.#active.get(sessionId)?.runId !== runId) throw new UserError('当前任务已结束。', 409);
-    return this.#pending(`${sessionId}:${action.request.requestId}`, {
-      kind: 'user_input',
-      request: action.request,
-      taskId: member.taskId,
-      sessionId,
-    });
-  }
-
-  respondToPlan(input: {
-    taskId: string;
-    sessionId: string;
-    planId: string;
-    revision: number;
-    accepted: boolean;
-  }) {
-    this.#taskTarget(input.taskId, input.sessionId);
-    this.#assertWritable(input.taskId);
-    const key = `${input.sessionId}:${input.planId}:${input.revision}`;
-    const live = this.#waiting.get(key);
-    if (live && live.kind !== 'plan') {
-      throw new UserError('找不到等待处理的方案或版本已失效。', 409);
-    }
-    const persisted = live ? undefined : this.#store.agents.pending([input.sessionId]).find(event =>
-      event.agentId === input.sessionId && event.plan?.planId === input.planId
-      && event.plan.revision === input.revision);
-    if (!live && !persisted?.plan) throw new UserError('找不到等待处理的方案或版本已失效。', 409);
-    if (!live && this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
-    const source = live?.kind === 'plan' ? live.plan : persisted!.plan!;
-    const runId = live?.kind === 'plan' ? live.runId : persisted!.runId;
-    const plan = { ...source, phase: input.accepted ? 'accepted' as const : 'rejected' as const };
-    if (!live) {
-      this.#sendMessage({
-        sessionId: input.sessionId,
-        text: `应用恢复后处理此前未确认方案。用户已${input.accepted ? '确认' : '拒绝'} PlanId=${plan.planId} revision=${plan.revision}。\n方案摘要：${plan.summary}\n方案详情：${plan.details}\n请在同一任务中基于保存的会话和当前页面状态继续；若方案被拒绝，不得按旧方案执行。如仍需人工，请生成新的结构化请求。`,
-      });
-    }
-    this.#store.agents.event(input.sessionId, runId, {
-      kind: input.accepted ? 'change' : 'status',
-      text: input.accepted ? `方案 ${plan.revision} 已确认` : `方案 ${plan.revision} 未接受`,
-      exitCode: null,
-      plan,
-    });
-    if (live?.kind === 'plan') {
-      this.#waiting.delete(key);
-      live.resolve({ kind: 'plan', planId: plan.planId, revision: plan.revision, accepted: input.accepted });
-    }
-  }
-
-  respondToRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }) {
-    this.#taskTarget(input.taskId, input.sessionId);
-    this.#assertWritable(input.taskId);
-    const key = `${input.sessionId}:${input.requestId}`;
-    const live = this.#waiting.get(key);
-    if (live && live.kind !== 'user_input') {
-      throw new UserError('找不到等待处理的人工请求或请求已失效。', 409);
-    }
-    const persisted = live ? undefined : this.#store.agents.pending([input.sessionId]).find(event =>
-      event.agentId === input.sessionId && event.interaction?.requestId === input.requestId);
-    if (!live && !persisted?.interaction) {
-      throw new UserError('找不到等待处理的人工请求或请求已失效。', 409);
-    }
-    if (!live && this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
-    const answer = userAnswerSchema.parse(input.answer);
-    const request = live?.kind === 'user_input' ? live.request : persisted!.interaction!.request;
-    if (request.kind === 'questions') {
-      if (!answer.answers || answer.confirmed !== undefined || answer.optionId !== undefined || answer.text !== undefined) {
-        throw new UserError('请逐题回答当前请求。');
-      }
-      const replies = new Map<string, NonNullable<UserAnswer['answers']>[number]>();
-      for (const reply of answer.answers) {
-        const question = request.questions.find(question => question.id === reply.questionId);
-        if (!question || replies.has(reply.questionId)) throw new UserError('回答包含未知或重复的问题。');
-        if (reply.optionId !== undefined && !question.options.some(option => option.id === reply.optionId)) {
-          throw new UserError('请选择当前问题的有效选项。');
-        }
-        replies.set(reply.questionId, reply);
-      }
-      if (!answer.answers.some(reply => reply.optionId || reply.text?.trim())) {
-        throw new UserError('请至少选择或填写一项回答，也可以说明尚未确定。');
-      }
-    } else {
-      if (answer.answers !== undefined) throw new UserError('回答格式与当前请求不符。');
-      if (request.kind === 'confirmation' && typeof answer.confirmed !== 'boolean') {
-        throw new UserError('请选择确认或拒绝。');
-      }
-      if (request.kind === 'choice' && ((answer.optionId !== undefined
-        && !request.options.some(option => option.id === answer.optionId))
-        || (!answer.optionId && !answer.text?.trim()))) {
-        throw new UserError('请选择有效选项或填写回答。');
-      }
-      if (request.kind === 'input' && !answer.text?.trim()) throw new UserError('请输入回答内容。');
-    }
-    const runId = live?.kind === 'user_input' ? live.runId : persisted!.runId;
-    if (!live) {
-      const response = request.kind === 'questions'
-        ? request.questions.flatMap(question => {
-          const reply = answer.answers?.find(reply => reply.questionId === question.id);
-          if (!reply) return [];
-          const option = question.options.find(option => option.id === reply.optionId);
-          return [`问题：${question.prompt}\n问题ID：${question.id}\n选项：${option ? `${option.label} (${option.id})` : '未选择'}\n回答：${reply.text ?? ''}`];
-        }).join('\n\n')
-        : JSON.stringify(answer);
-      this.#sendMessage({
-        sessionId: input.sessionId,
-        text: `应用恢复后继续此前中断的人工请求。原请求：${request.prompt}\n用户已明确回答：${response}\n请在同一任务中基于保存的会话和当前页面状态继续，不要假定中断前未确认的浏览器动作已成功。如仍需人工，请生成新的结构化请求。`,
-      });
-    }
-    this.#store.agents.event(input.sessionId, runId, {
-      kind: 'status',
-      text: '用户已处理人工请求',
-      exitCode: null,
-      interaction: {
-        requestId: request.requestId,
-        phase: 'answered',
-        request,
-        answer,
-        reason: null,
-      },
-    });
-    if (live?.kind === 'user_input') {
-      this.#waiting.delete(key);
-      live.resolve({ kind: 'user_input', requestId: request.requestId, answer });
-    }
-  }
-
-  #rejectWaiting(sessionId: string, error: Error) {
-    for (const [key, waiting] of this.#waiting) {
-      if (waiting.sessionId !== sessionId) continue;
-      this.#waiting.delete(key);
-      try {
-        if (waiting.kind === 'plan') {
-          this.#store.agents.event(waiting.sessionId, waiting.runId, {
-            kind: 'status',
-            text: '方案等待已取消',
-            exitCode: null,
-            plan: { ...waiting.plan, phase: 'rejected' },
-          });
-        } else {
-          this.#store.agents.event(waiting.sessionId, waiting.runId, {
-            kind: 'status',
-            text: '人工请求已取消',
-            exitCode: null,
-            interaction: {
-              requestId: waiting.request.requestId,
-              phase: 'cancelled',
-              request: waiting.request,
-              answer: null,
-              reason: error.message,
-            },
-          });
-        }
-      } finally {
-        waiting.reject(error);
-      }
-    }
-  }
-
-  #cancelPending(sessionId: string, runId?: string, reason = '本次请求已停止。') {
-    for (const event of this.#store.agents.pending([sessionId])) {
-      if (runId && event.runId !== runId) continue;
-      if (event.plan) {
-        this.#store.agents.event(sessionId, event.runId, {
-          kind: 'status',
-          text: '方案等待已取消',
-          exitCode: null,
-          plan: { ...event.plan, phase: 'rejected' },
-        });
-      } else if (event.interaction) {
-        this.#store.agents.event(sessionId, event.runId, {
-          kind: 'status',
-          text: '人工请求已取消',
-          exitCode: null,
-          interaction: { ...event.interaction, phase: 'cancelled', answer: null, reason },
-        });
-      }
-    }
+    return this.#interventions.awaitUserInput({ taskId: member.taskId, sessionId, runId }, action.request);
   }
 
   intervene(input: { sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext }) {
@@ -1034,10 +792,10 @@ export class Workbench {
     const members = this.#store.workspace.participants(taskId);
     for (const member of members) {
       if (this.#active.has(member.sessionId)) {
-        this.#rejectWaiting(member.sessionId, new UserError('任务已停止。'));
+        this.#interventions.rejectSession(member.sessionId, new UserError('任务已停止。'));
         this.#active.get(member.sessionId)!.controller.abort();
       }
-      this.#cancelPending(member.sessionId);
+      this.#interventions.cancelPending(member.sessionId);
     }
     // Closing must reach the bounded exit check even if cancellation never settles.
     await Promise.all(members.map(member => closeProcesses
@@ -1056,13 +814,16 @@ export class Workbench {
     entry.closing = true;
     if (entry.timer) clearTimeout(entry.timer);
     this.#record(sessionId, { status: 'stopping', action: '正在退出进程', exitReason: reason });
-    this.#rejectWaiting(sessionId, new UserError('Agent 正在退出。'));
+    this.#interventions.rejectSession(sessionId, new UserError('Agent 正在退出。'));
     this.#active.get(sessionId)?.controller.abort();
     await entry.process.close();
     await this.#active.get(sessionId)?.done;
   }
 
   async recover() {
+    for (const agent of this.#store.agents.all()) {
+      if (this.#store.workspace.forSession(agent.id)) this.#interventions.cancelRecoveredPending(agent.id);
+    }
     for (const run of this.#store.agents.runningRuns()) {
       this.#store.agents.finishTurn(run.agentId, run.id, 'interrupted', null, '服务中断，未自动重试。');
     }
