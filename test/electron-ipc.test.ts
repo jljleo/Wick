@@ -7,7 +7,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { build } from 'esbuild';
+import { createHostApp } from '../src/electron/host-app.ts';
+import type { HostAgentRuntime, HostMenu, HostOs, HostTray, HostWindow } from '../src/electron/host-app.ts';
+import type { AgentOpen } from '../src/core/agent-contract.ts';
+import type { TurnInput } from './agent-fixture.ts';
 import { BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import type { TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/storage/workspace-contract.ts';
 import { IPC_MANIFEST } from '../src/electron/ipc-manifest.ts';
@@ -78,6 +81,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       mainFrame: { url: 'goallead://app/index.html' },
       setWindowOpenHandler() {},
       isDestroyed: () => this.destroyed,
+      isDevToolsFocused: () => false,
+      focus() {},
       send: (channel: string, payload: unknown) => {
         harness.pushed.push({ channel, payload, window: this });
       },
@@ -112,6 +117,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     isDestroyed() { return this.destroyed; }
     restore() {}
     focus() { this.focusCount += 1; }
+    moveTop() {}
   }
 
   class MockTray extends EventEmitter {
@@ -200,149 +206,128 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     },
   };
 
-  const harnessKey = '__goalleadMainIpcHarness';
-  Reflect.set(globalThis, harnessKey, { electron, harness });
-  const bundle = join(root, 'main.mjs');
-  await build({
-    entryPoints: [resolve('src/electron/main.ts')],
-    outfile: bundle,
-    bundle: true,
-    external: ['pino', 'playwright-core'],
-    platform: 'node',
-    format: 'esm',
-    plugins: [{
-      name: 'os-boundaries',
-      setup(plugin) {
-        plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
-        plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
-          contents: `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,dialog,globalShortcut,ipcMain,Menu,nativeImage,protocol,screen,shell,Tray,utilityProcess}=e;`,
-        }));
-        plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
-        plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({
-          contents: `
-            const {harness}=globalThis.${harnessKey};
-            const settings={version:3,agent:{provider:'mock',model:'test',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16};
-            export class PiHost {
-              constructor(options={}){this.activeExecution=options.hasActiveExecution;harness.agentChanged=options.onChange;}
-              async load(){}
-              async shutdown(){}
-              async refresh(options){harness.refreshes.push(options);return this.snapshot();}
-              snapshot(){return {
-                settings,
-                catalog:[{id:'mock',name:'Mock',configured:true,authTypes:['api_key','oauth'],models:[{id:'test',name:'Test',thinkingLevels:['medium','high']}]}],
-                locked:this.activeExecution()||harness.authRunning,
-                configurationLocked:harness.authRunning,
-                available:true,
-                detail:'',
-                auth:harness.authRunning
-                  ?{state:'running',message:'请在浏览器完成授权。',url:'https://auth.example/authorize',code:null,prompt:null}
-                  :{state:'idle'},
-                authProvider:harness.authRunning?'mock':null
-              };}
-              async configure(input){Object.assign(settings,input);return this.snapshot();}
-              startLogin(){harness.authRunning=true;return this.snapshot();}
-              cancelLogin(){harness.authRunning=false;return this.snapshot();}
-              replyLogin(){return this.snapshot();}
-              dismissAuth(){return this.snapshot();}
-              async disconnect(){return this.snapshot();}
-              openAgent(input,onExit,onSpawn){
-                const pid=43210;
-                let closed=false;
-                harness.opens.push({
-                  agentId:input.agentId,
-                  model:input.settings.model,
-                  thinkingLevel:input.settings.thinkingLevel,
-                  sessionFile:input.sessionFile,
-                  cwd:input.cwd
-                });
-                queueMicrotask(()=>onSpawn?.(pid));
-                return {
-                  ready:Promise.resolve({pid,sessionFile:input.sessionFile||input.sessionDirectory+'/session.jsonl'}),
-                  close:async()=>{
-                    if(closed)return;
-                    if(harness.failClose)throw Error('退出尚未确认');
-                    closed=true;
-                    onExit(null);
-                  },
-                  run:async request=>{
-                    request.onEvent({kind:'status',text:'isolated transport',exitCode:null});
-                    const usage={
-                      entryId:'sdk-entry-'+input.agentId,
-                      timestamp:'2026-11-02T00:00:00.000Z',
-                      provider:'mock',
-                      model:input.settings.model,
-                      input:10,
-                      output:5,
-                      cacheRead:3,
-                      cacheWrite:2,
-                      totalTokens:20
-                    };
-                    request.onEvent({kind:'status',text:'usage',exitCode:null,usage});
-                    request.onEvent({kind:'status',text:'usage duplicate',exitCode:null,usage});
-                    request.onEvent({
-                      kind:'change',
-                      text:'浏览器执行完成 · research',
-                      exitCode:0,
-                      browserAction:{
-                        name:'click',
-                        browserId:'fixture-browser',
-                        tabId:1,
-                        outcome:'completed',
-                        summary:'已点击 research 页面',
-                        screenshot:'shot.png'
-                      }
-                    });
-                    request.onEvent({kind:'message',text:'流式片段',exitCode:null});
-                    if(request.text==='触发人工请求'){
-                      const result=await request.onPeerAction({
-                        kind:'user_input',
-                        request:{
-                          requestId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-                          kind:'input',
-                          prompt:'补充范围',
-                          options:[]
-                        }
-                      });
-                      return {text:'人工结果：'+result.answer.text};
-                    }
-                    if(request.text==='触发方案'){
-                      const plan={
-                        planId:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
-                        revision:1,
-                        change:'initial',
-                        summary:'先核对',
-                        details:'读取后提交',
-                        reason:'开始',
-                        basis:'目标',
-                        phase:'proposed'
-                      };
-                      const result=await request.onPeerAction({kind:'plan',plan});
-                      return {text:result.accepted?'方案已确认':'方案未接受'};
-                    }
-                    if(harness.hold){
-                      harness.holding=true;
-                      try{
-                        await new Promise((resolve,reject)=>{
-                          if(request.signal.aborted)reject(Error('cancelled'));
-                          else request.signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true});
-                        });
-                      }finally{
-                        harness.holding=false;
-                      }
-                    }
-                    return {text:'Agent 回复：'+request.text};
-                  }
-                };
-              }
-            }
-          `,
-        }));
-      },
-    }],
+  // One in-memory OS double replaces the old runtime esbuild bundle: no bundler, real imports.
+  const settings = { version: 3 as const, agent: { provider: 'mock', model: 'test', thinkingLevel: 'medium' as const }, timeoutMinutes: 5, maxTurns: 16 };
+  class FakePiHost {
+    activeExecution: () => boolean;
+    constructor(options: { hasActiveExecution: () => boolean; onChange: () => void }) {
+      this.activeExecution = options.hasActiveExecution;
+      harness.agentChanged = options.onChange;
+    }
+    async load() {}
+    async shutdown() {}
+    async refresh(options: unknown) { harness.refreshes.push(options); return this.snapshot(); }
+    snapshot() {
+      return {
+        settings,
+        catalog: [{ id: 'mock', name: 'Mock', configured: true, authTypes: ['api_key', 'oauth'], models: [{ id: 'test', name: 'Test', thinkingLevels: ['medium', 'high'] }] }],
+        locked: this.activeExecution() || harness.authRunning,
+        configurationLocked: harness.authRunning,
+        available: true,
+        detail: '',
+        auth: harness.authRunning
+          ? { state: 'running', message: '请在浏览器完成授权。', url: 'https://auth.example/authorize', code: null, prompt: null }
+          : { state: 'idle' },
+        authProvider: harness.authRunning ? 'mock' : null,
+      };
+    }
+    async configure(input: Record<string, unknown>) { Object.assign(settings, input); return this.snapshot(); }
+    startLogin() { harness.authRunning = true; return this.snapshot(); }
+    cancelLogin() { harness.authRunning = false; return this.snapshot(); }
+    replyLogin() { return this.snapshot(); }
+    dismissAuth() { return this.snapshot(); }
+    async disconnect() { return this.snapshot(); }
+    async testConnection() { return { ok: true, latencyMs: 1, message: 'ok' }; }
+    openAgent(input: AgentOpen, onExit: (error: string | null) => void, onSpawn?: (pid: number) => void) {
+      const pid = 43210;
+      let closed = false;
+      harness.opens.push({
+        agentId: input.agentId, model: input.settings.model, thinkingLevel: input.settings.thinkingLevel,
+        sessionFile: input.sessionFile, cwd: input.cwd,
+      });
+      queueMicrotask(() => onSpawn?.(pid));
+      return {
+        ready: Promise.resolve({ pid, sessionFile: input.sessionFile || `${input.sessionDirectory}/session.jsonl` }),
+        close: async () => {
+          if (closed) return;
+          if (harness.failClose) throw Error('退出尚未确认');
+          closed = true;
+          onExit(null);
+        },
+        run: async (request: TurnInput) => {
+          request.onEvent({ kind: 'status', text: 'isolated transport', exitCode: null });
+          const usage = {
+            entryId: `sdk-entry-${input.agentId}`, timestamp: '2026-11-02T00:00:00.000Z',
+            provider: 'mock', model: input.settings.model, input: 10, output: 5, cacheRead: 3, cacheWrite: 2, totalTokens: 20,
+          };
+          request.onEvent({ kind: 'status', text: 'usage', exitCode: null, usage });
+          request.onEvent({ kind: 'status', text: 'usage duplicate', exitCode: null, usage });
+          request.onEvent({
+            kind: 'change', text: '浏览器执行完成 · research', exitCode: 0,
+            browserAction: {
+              name: 'click', browserId: 'fixture-browser', tabId: 1, outcome: 'completed',
+              summary: '已点击 research 页面', screenshot: 'shot.png',
+            },
+          });
+          request.onEvent({ kind: 'message', text: '流式片段', exitCode: null });
+          if (request.text === '触发人工请求') {
+            const result = await request.onPeerAction({
+              kind: 'user_input',
+              request: { requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', kind: 'input', prompt: '补充范围', options: [] },
+            });
+            return { text: `人工结果：${result.kind === 'user_input' ? result.answer.text : ''}` };
+          }
+          if (request.text === '触发方案') {
+            const result = await request.onPeerAction({
+              kind: 'plan',
+              plan: {
+                planId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', revision: 1, change: 'initial',
+                summary: '先核对', details: '读取后提交', reason: '开始', basis: '目标', phase: 'proposed',
+              },
+            });
+            return { text: result.kind === 'plan' && result.accepted ? '方案已确认' : '方案未接受' };
+          }
+          if (harness.hold) {
+            harness.holding = true;
+            try {
+              await new Promise((_resolve, reject) => {
+                if (request.signal.aborted) reject(Error('cancelled'));
+                else request.signal.addEventListener('abort', () => reject(Error('cancelled')), { once: true });
+              });
+            } finally { harness.holding = false; }
+          }
+          return { text: `Agent 回复：${request.text}` };
+        },
+      };
+    }
+  }
+
+  const hostOs: HostOs = {
+    platform: process.platform,
+    app: electron.app as unknown as HostOs['app'],
+    protocol: electron.protocol as unknown as HostOs['protocol'],
+    createWindow: options => new MockWindow(options) as unknown as HostWindow,
+    createTray: () => new MockTray() as unknown as HostTray,
+    nativeImage: electron.nativeImage as unknown as HostOs['nativeImage'],
+    menu: {
+      build: template => electron.Menu.buildFromTemplate(template as never) as unknown as HostMenu,
+      setApplicationMenu: () => {},
+    },
+    dialog: electron.dialog,
+    globalShortcut: electron.globalShortcut,
+    ipcMain: electron.ipcMain as unknown as HostOs['ipcMain'],
+    screen: electron.screen as unknown as HostOs['screen'],
+    shell: electron.shell,
+    forkUtilityProcess: () => { throw new Error('测试中不应启动真实 Agent 子进程'); },
+  };
+  const hostApp = createHostApp(hostOs, {
+    env: { ...process.env, GOALLEAD_BRIDGE_PORT: '0', GOALLEAD_USER_DATA_DIR: undefined },
+    createAgentRuntime: input => new FakePiHost(input) as unknown as HostAgentRuntime,
   });
 
   try {
-    await import(pathToFileURL(bundle).href);
+    await hostApp.start();
+    await until(() => harness.ready || harness.errors.length > 0);
     await until(() => harness.ready || harness.errors.length > 0);
     assert.deepEqual(harness.errors, []);
     assert.deepEqual(harness.names, ['WALLA']);
@@ -1160,36 +1145,39 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     utilityProcess: { fork: () => { throw new Error('测试中不应启动真实 Agent 子进程'); } },
     dialog: { showErrorBox: (title: string, message: string) => harness.errors.push(`${title}: ${message}`) },
   };
-  const harnessKey = '__goalleadMainBridgeConflictHarness';
-  Reflect.set(globalThis, harnessKey, { electron });
-  const bundle = join(root, 'main-bridge-conflict.mjs');
-  await build({
-    entryPoints: [resolve('src/electron/main.ts')],
-    outfile: bundle,
-    bundle: true,
-    external: ['pino', 'playwright-core'],
-    platform: 'node',
-    format: 'esm',
-    plugins: [{
-      name: 'os-boundaries',
-      setup(plugin) {
-        plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
-        plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
-          contents: `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,dialog,globalShortcut,ipcMain,Menu,nativeImage,protocol,screen,shell,Tray,utilityProcess}=e;`,
-        }));
-        plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
-        plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({
-          contents: `export class PiHost {
-            async load(){} async shutdown(){} async refresh(){return this.snapshot();}
-            snapshot(){return {settings:{version:3,agent:{provider:'',model:'',thinkingLevel:'medium'},timeoutMinutes:5,maxTurns:16},catalog:[],locked:false,configurationLocked:false,available:false,detail:'',auth:{state:'idle'},authProvider:null};}
-          }`,
-        }));
-      },
-    }],
+  class BridgeConflictPiHost {
+    async load() {}
+    async shutdown() {}
+    async refresh() { return this.snapshot(); }
+    snapshot() {
+      return {
+        settings: { version: 3, agent: { provider: '', model: '', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 },
+        catalog: [], locked: false, configurationLocked: false, available: false, detail: '', auth: { state: 'idle' }, authProvider: null,
+      };
+    }
+  }
+  const hostApp = createHostApp({
+    platform: process.platform,
+    app: electron.app as unknown as HostOs['app'],
+    protocol: electron.protocol as unknown as HostOs['protocol'],
+    createWindow: () => new MockWindow() as unknown as HostWindow,
+    createTray: () => ({ setToolTip() {}, setContextMenu() {}, on() {}, destroy() {} }) as unknown as HostTray,
+    nativeImage: electron.nativeImage as unknown as HostOs['nativeImage'],
+    menu: { build: () => ({}) as HostMenu, setApplicationMenu: () => {} },
+    dialog: electron.dialog,
+    globalShortcut: electron.globalShortcut,
+    ipcMain: electron.ipcMain as unknown as HostOs['ipcMain'],
+    screen: electron.screen as unknown as HostOs['screen'],
+    shell: electron.shell,
+    forkUtilityProcess: () => { throw new Error('测试中不应启动真实 Agent 子进程'); },
+  }, {
+    env: { ...process.env, GOALLEAD_BRIDGE_PORT: String(blockedPort), GOALLEAD_USER_DATA_DIR: undefined },
+    createAgentRuntime: () => new BridgeConflictPiHost() as unknown as HostAgentRuntime,
   });
 
   try {
-    await import(pathToFileURL(bundle).href);
+    await hostApp.start();
+    await until(() => harness.ready || harness.errors.length > 0);
     await until(() => harness.ready || harness.errors.length > 0);
     assert.deepEqual(harness.errors, []);
     assert.equal(harness.ready, true);

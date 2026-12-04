@@ -143,24 +143,17 @@ export class InterventionCoordinator {
     }
   }
 
-  // A crash cannot resume a pending that never belonged to a Run; clearing it beats showing a dead card.
-  cancelRecoveredPending(sessionId: string, reason = '应用重启后无法继续该待办，已清理。') {
-    for (const event of this.#deps.agents.pending([sessionId])) {
-      if (event.runId !== null) continue;
-      if (event.plan) {
-        this.#deps.agents.event(sessionId, null, {
-          kind: 'status', text: '方案等待已取消', exitCode: null, plan: { ...event.plan, phase: 'rejected' },
-        });
-      } else if (event.interaction) {
-        this.#deps.agents.event(sessionId, null, {
-          kind: 'status', text: '人工请求已取消', exitCode: null,
-          interaction: { ...event.interaction, phase: 'cancelled', answer: null, reason },
-        });
-      }
+  // Crash recovery drops live waiters only: the persisted event stays the single source of truth
+  // and remains answerable, so no terminal event is appended here.
+  cancelRecoveredPending(sessionId: string, reason = '应用重启后待办已切回持久化状态。') {
+    for (const [key, waiter] of this.#waiting) {
+      if (waiter.sessionId !== sessionId) continue;
+      this.#waiting.delete(key);
+      waiter.reject(new UserError(reason, 409));
     }
   }
 
-  // A persisted card is answerable only while it still owns a Run and no other Run is executing.
+  // A persisted card stays answerable while no other Run is executing.
   #resumePoint(
     sessionId: string,
     match: (event: ReturnType<AgentRecords['pending']>[number]) => boolean,
@@ -168,7 +161,7 @@ export class InterventionCoordinator {
     present: (event: ReturnType<AgentRecords['pending']>[number]) => boolean,
   ) {
     const found = this.#deps.agents.pending([sessionId]).find(event => event.agentId === sessionId && match(event));
-    if (!found || found.runId === null || !present(found)) throw new UserError(missing, 409);
+    if (!found || !present(found)) throw new UserError(missing, 409);
     if (this.#deps.hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
     return found;
   }

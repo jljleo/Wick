@@ -11,7 +11,8 @@ import {
 import type { BrowserBridgeServer } from '../browser/browser-bridge.ts';
 import type { GoalLeadApi, RendererDiagnosticEvent } from './contract.ts';
 import { usageFilterSchema } from '../storage/workspace-contract.ts';
-import type { PiHost } from '../pi/pi-host.ts';
+import type { AgentState, PiSettings } from '../pi/pi-contract.ts';
+import type { ConnectionTestResult } from './contract.ts';
 import type { Store } from '../storage/store.ts';
 import type { BrowserTargetContext, Workbench } from '../core/workbench.ts';
 import type { DualWindowController } from './window-topology.ts';
@@ -51,11 +52,24 @@ export const revealAppDirectoryInputSchema = z.object({
   kind: z.enum(['data', 'logs']),
 }).strict();
 
+/** Narrow port over the Pi runtime host; the host composition root supplies the real `PiHost`. */
+export type IpcAgentRuntime = {
+  snapshot(): AgentState;
+  configure(input: PiSettings): AgentState | Promise<AgentState>;
+  refresh(options?: { force?: boolean }): AgentState | Promise<AgentState>;
+  startLogin(provider: string, authType: 'api_key' | 'oauth'): AgentState | Promise<AgentState>;
+  replyLogin(value: string): AgentState | Promise<AgentState>;
+  cancelLogin(): AgentState | Promise<AgentState>;
+  dismissAuth(): AgentState | Promise<AgentState>;
+  disconnect(provider: string): AgentState | Promise<AgentState>;
+  testConnection(input: { provider: string; model: string }): Promise<ConnectionTestResult>;
+};
+
 export interface IpcActionDependencies {
   lead: Workbench;
   companion: Pick<DualWindowController, 'getState' | 'setMode' | 'setHotkey' | 'setVisible' | 'resetPosition' | 'moveCompanion' | 'resizeCompanion' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'broadcastSync'>;
   store: Store;
-  agentRuntime: PiHost;
+  agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
   openExternal(url: string): Promise<void>;
   revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;

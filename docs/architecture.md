@@ -5,19 +5,25 @@
 ## 当前模块分层
 
 ```text
-Electron 主进程（可信宿主：src/electron/main.ts）
+Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp，src/electron/host-app.ts）
+  ├─ HostOsAdapter（main.ts）：唯一接触 Electron 原语的薄适配，注入窗口/托盘/菜单/对话框/快捷键/IPC 绑定与 utilityProcess
+  ├─ HostApp（src/electron/host-app.ts）：可注入 OS 端口的组装 seam，无模块级可变状态，start()/shutdown() 生命周期与 IPC 校验路由
+  │    └─ DeliveryObserver（src/electron/delivery-observer.ts）：纯函数投递判定（deliveryKeys / collectUnreadDeliveryIds / shouldShowDelivery / createDeliveryObserver）
   ├─ DualWindowController（src/electron/window-topology.ts）：无框桌面伴侣 Panel 与主工作台双窗生命周期、窗口几何/热键/主题持久化（data/window-state.json v2）
-  ├─ Preload + Typed IPC（contract.ts / ipc-channels.ts / ipc-actions.ts）
-  ├─ Workbench（src/core/workbench.ts）：当前单执行互斥、任务生命周期与停止/归档/删除协调
-  │    └─ BrowserPeerSession（src/browser/browser-peer.ts）→ BrowserDriver（src/browser/browser-driver.ts）→ CdpRelay（src/browser/cdp-relay.ts）
-  ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / domain.ts）：SQLite schema v8
+  ├─ 声明式 IPC（ipc-manifest.ts → preload.ts / ipc-actions.ts）：单一纯数据注册表同时驱动 Preload 暴露、Zod `.strict()` 入参校验与成功后的同步广播作用域
+  ├─ Workbench（src/core/workbench.ts）：任务生命周期、停止/归档/删除协调与能力/协同/调度委托
+  │    ├─ InterventionCoordinator（src/core/intervention-coordinator.ts）：Plan/Input/预留 Approval 的唯一阻塞等待状态机、应答校验与取消清理
+  │    ├─ ExecutionScheduler（src/core/execution-scheduler.ts）：Run 串行互斥、常驻进程池回收与唯一权威 timeoutMinutes 计时器（人工等待期间暂停）
+  │    └─ CapabilityHub（src/core/capability-hub.ts）
+  │         └─ BrowserCapability（src/browser/browser-capability.ts，首个 adapter）→ BrowserPeerSession → BrowserDriver → CdpRelay
+  ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / domain.ts）：SQLite schema v8 + 版本化迁移 runner seam
   ├─ BrowserBridgeServer（127.0.0.1 回环 WS）：src/browser/{browser-bridge-contract,loopback-ws,browser-bridge}.ts ↔ extensions/chromium/
   └─ PiHost（src/pi/pi-host.ts）分别驱动两个独立 utilityProcess 入口
        ├─ 控制面 src/pi/pi-control-worker.ts：登录、目录刷新、模型探测，只接受 piWorkerInputSchema
        └─ 常驻会话 src/pi/pi-session-worker.ts → src/pi/pi-session.ts：只接受 residentInputSchema
-            ├─ 固定原子浏览器工具（src/pi/pi-browser.ts，经 peer_request{kind:'browser'} 调主进程）
+            ├─ 能力工具装配（src/pi/pi-browser.ts browserToolkit，经 peer_request{kind:'capability', capability:'browser'} 调主进程）
             ├─ submit_plan / request_user_input（src/core/task-interaction.ts）
-            └─ load_skill（src/pi/agent-skills.ts，SkillRegistry：静态技能目录 + 工具装配）
+            └─ load_skill（src/pi/agent-skills.ts，SkillRegistry：静态技能目录 + 工具装配，无运行时 Pi SDK 加载）
 
 React Renderer（不可信呈现边界：src/renderer/）
   ├─ companion/：无框桌面 WALLA 伴侣、投喂口 CommandBar 与 GlanceBubble
@@ -56,7 +62,7 @@ React Renderer（不可信呈现边界：src/renderer/）
 
 ## 已知安全边界
 
-- **Browser 工具与调试隔离**：浏览器工具经 TypeBox + `peerActionSchema`（Zod `.strict()`）双重校验，仅放行无凭据 `http:` / `https:` URL；`BrowserBridgeServer`（校验 `Origin: chrome-extension://`、4 位核对码与独立凭证）与 `CdpRelay`（随机端口与路径口令）把原始 CDP 严锁在主进程内；断连或退出绝不关闭用户浏览器或标签。
+- **能力与调试隔离**：跨进程能力动作仅携带通用 `peerActionSchema`（`kind:'capability'` + 能力 ID），浏览器动作 schema 在 `BrowserCapability` adapter 边界按 `.strict()` 校验，仅放行无凭据 `http:` / `https:` URL；`BrowserBridgeServer`（校验 `Origin: chrome-extension://`、4 位核对码与独立凭证）与 `CdpRelay`（随机端口与路径口令）把原始 CDP 严锁在主进程内；断连或退出绝不关闭用户浏览器或标签。
 - **CSP 与文件校验**：`src/electron/csp.mjs` 维持严格 nonce CSP（生产态 `connect-src 'none'`、`img-src 'self' data:`）；静态截图读取校验事件归属、相对路径、`realpath` 边界、`<= 10 MiB` 与 PNG 魔数。
 
 ## Pi SDK 依赖与升级维护

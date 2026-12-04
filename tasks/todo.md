@@ -20,6 +20,18 @@
   - 最新验证快照：`npm run check`、`npm run build`、`npm test` 全通过——UI **138/138**、Node/Electron **209/209**（无跳过）；真实 Electron 双主题 `960×640` 与 `1280×800` 覆盖 Companion buddy/command/preview、常驻/详情/运行/审批/紧凑引用/55 步展开、Quick Look/Artifact、Popover/AlertDialog、四组设置、空态与长草稿缩窗，均无横向溢出或 console/page error。
   - 仍待人工真机抽查项：真实供应商模型调用、OpenAI OAuth 重连「测试连接」、日常 Chrome 扩展配对/冷却联调、macOS 全屏 Space/拖拽、真实窗口焦点与系统快捷键冲突态；骨架瞬时态仅由延迟详情高层测试覆盖。
 
+- [x] **WALLA 宿主与引擎底座深化（Pre-Phase 2/3 Prefactoring，2026-12-04）**：按 [spec](../.scratch/walla-base-deepening/spec.md) 的 8 张依赖票据完成纯内部深化，`GoalLeadApi` 对 Renderer 100% 不变、SQLite 保持 `user_version = 8`、`data/pi/` 与 `usage_records` 全程保留、取消/归档/删除/退出仍只释放本应用资源。
+  - 01 存储：`usage-contract.ts` 合并入 `workspace-contract.ts`；唯一 `readSavedSessionUsage` 真源；`taskUsage` 改为直接 SQL 聚合；`Store(path, { targetVersion, migrations })` 版本化迁移 runner（v8 直开、更高版本 409、注入 `8→9` 事务升级与失败回滚、`usage_records` 100% 保留）。
+  - 02 事件：删除零生产者 `event.browser`，全链路统一 `browserAction`，历史 `agent_events` 行读取时兼容剥离旧键；新写入含 `browser` 键被 `.strict()` 拒绝。
+  - 03 Worker/技能：拆出 `pi-control-worker` / `pi-session-worker` 双显式入口（删除前缀嗅探与 `pi-network.ts`），静态技能目录与工具装配合并为 `SkillRegistry`（主进程零 Pi SDK 运行时加载）。
+  - 04 协同：新增 `InterventionCoordinator`，统一 `Plan`/`Input`/预留 `Approval` 生命周期、幂等校验、取消清理与崩溃恢复待办清理，`isSessionWaiting` 成为唯一等待态真源。
+  - 05 能力：新增 `CapabilityHub` + `BrowserCapability` 首个 adapter（动作分发、上下文提示、Artifact 归属校验、`needs_review` 判定、会话清理），跨进程协议改为通用 `kind:'capability'`，存储投影解除浏览器反向依赖。
+  - 06 调度：新增 `ExecutionScheduler`，统一 Run 串行互斥、常驻进程回收与唯一权威超时（人工等待暂停），删除 worker/session 两套重复计时器；空闲常驻进程不再锁定 `selectModel`/`refreshProviders`/认证。
+  - 07 IPC：`ipc-manifest.ts` 纯数据注册表（48 个方法，channel/packArgs/syncScope）同时驱动 Preload、Zod 校验与同步广播；`ipc-channels.ts` 删除；`revealBrowserExtension`/`showCompanionMenu` 归入统一校验注册。
+  - 08 宿主：`host-app.ts` 组装 seam（可注入 OS 端口，无模块级状态，`start()`/`shutdown()`）+ 纯函数 `DeliveryObserver`；`main.ts` 退化为薄 Electron 适配；`test/electron-ipc.test.ts` 与 `test/companion-window.test.ts` 已移除测试期 esbuild 打包绕路。
+  - 验证快照：`npm run check`（tsc + `check:pi-sdk` + `check:ui`）、`npm run build`、`npm test` 全通过；UI **138/138**、Node/Electron **227/227**（无跳过）；`npm run smoke:ui -- --preset all --theme both --size 960x640` 通过（双主题全预设，零控制台/页面错误）。
+  - 仍待人工真机抽查：真实供应商模型调用、日常 Chrome 扩展配对联调、macOS 全屏 Space 与真实快捷键冲突态。
+
 ## 下一步：分阶段实施路线图
 
 1. **Phase 2 — L2 核心新能力（看屏 + 本地沙箱 + 技能/MCP）**：

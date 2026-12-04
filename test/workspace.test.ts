@@ -1437,7 +1437,7 @@ test('InterventionCoordinator：minor 方案不阻塞，阻塞方案与人工请
   }
 });
 
-test('崩溃恢复清理不属于任何 Run 的遗留待办，保留可继续的待办', async () => {
+test('崩溃恢复保留持久化待办与可继续性，不追加终态事件', async () => {
   const f = await fixture();
   const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '恢复后补充范围' });
   const orphan = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '没有执行归属的待办' });
@@ -1448,19 +1448,24 @@ test('崩溃恢复清理不属于任何 Run 的遗留待办，保留可继续的
       interaction: { requestId: item.requestId, phase: 'requested', request: item, answer: null, reason: null },
     });
   }
-  const recovered = new Workbench({ store: f.store, agent: new FakeRuntime(), directory: join(f.root, 'data'), settings });
+  const seen: string[] = [];
+  const recovered = new Workbench({
+    store: f.store,
+    agent: new FakeRuntime(async turn => { seen.push(turn.text); return { text: '恢复完成' }; }),
+    directory: join(f.root, 'data'),
+    settings,
+  });
   try {
     await recovered.recover();
-    const pending = recovered.getTask(f.task.id).task.pending;
-    assert.deepEqual(pending.map(item => item.request?.requestId), [request.requestId]);
-    const cancelled = f.store.agents.events([f.sessionId]).filter(event => event.interaction?.phase === 'cancelled');
-    assert.deepEqual(cancelled.map(event => event.interaction?.requestId), [orphan.requestId]);
-    assert.throws(() => recovered.answerTaskRequest({
-      taskId: f.task.id,
-      sessionId: f.sessionId,
-      requestId: orphan.requestId,
-      answer: { text: '迟到回答' },
-    }), /请求/);
+    assert.deepEqual(recovered.getTask(f.task.id).task.pending.map(item => item.request?.requestId),
+      [request.requestId, orphan.requestId]);
+    assert.deepEqual(f.store.agents.events([f.sessionId]).filter(event => event.interaction?.phase === 'cancelled'), []);
+    recovered.answerTaskRequest({
+      taskId: f.task.id, sessionId: f.sessionId, requestId: orphan.requestId, answer: { text: '只读公开页面' },
+    });
+    await recovered.wait(f.sessionId);
+    assert.match(seen[0] ?? '', /恢复后继续此前中断的人工请求/);
+    assert.deepEqual(recovered.getTask(f.task.id).task.pending.map(item => item.request?.requestId), [request.requestId]);
   } finally {
     await recovered.shutdown();
     await f.close();

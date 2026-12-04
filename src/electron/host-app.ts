@@ -1,0 +1,792 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile } from 'node:fs/promises';
+import { isAbsolute, join, resolve, sep } from 'node:path';
+import { z } from 'zod';
+import type { IpcMainInvokeEvent } from 'electron';
+import { UserError } from '../storage/domain.ts';
+import { Store, TASK_DATABASE } from '../storage/store.ts';
+import { Workbench } from '../core/workbench.ts';
+import { PiHost } from '../pi/pi-host.ts';
+import type { BridgeResult } from './contract.ts';
+import { createStructuredLogger } from '../core/logging.ts';
+import type { StructuredLogger } from '../core/logging.ts';
+import { registerIpcActions } from './ipc-actions.ts';
+import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
+import type { IpcMethod } from './ipc-manifest.ts';
+import { contentSecurityPolicy } from './csp.mjs';
+import { DEFAULT_BRIDGE_PORT } from '../browser/browser-bridge-contract.ts';
+import { BrowserBridgeServer } from '../browser/browser-bridge.ts';
+import { BrowserPeerSession } from '../browser/browser-peer.ts';
+import { resolveLegacyUserDataDir } from './profile-paths.ts';
+import { MAIN_WINDOW_MIN_SIZE, type CompanionPanelPort, type MainWindowPort, type OpenMainWindowInput, type Rect } from './window-topology.ts';
+import { DualWindowController } from './window-topology.ts';
+import { createDeliveryObserver } from './delivery-observer.ts';
+import type { DeliveryTask } from './delivery-observer.ts';
+import type { AgentRuntime } from '../core/agent-contract.ts';
+import type { IpcAgentRuntime } from './ipc-actions.ts';
+
+const scheme = 'goallead';
+
+/** Narrow port over the OS: window lifecycle, tray/menu, dialogs, shortcuts, IPC routing and process forking. */
+export type HostWindow = {
+  loadURL(url: string): Promise<void>;
+  isDestroyed(): boolean;
+  isVisible(): boolean;
+  isMinimized(): boolean;
+  isMaximized(): boolean;
+  getBounds(): Rect;
+  setBounds(bounds: Rect): void;
+  show(): void;
+  hide(): void;
+  focus(): void;
+  restore(): void;
+  showInactive(): void;
+  moveTop(): void;
+  setAlwaysOnTop(value: boolean, level?: string): void;
+  setVisibleOnAllWorkspaces(value: boolean, options?: Record<string, unknown>): void;
+  on(event: string, listener: (...args: never[]) => void): void;
+  once(event: string, listener: (...args: never[]) => void): void;
+  webContents: {
+    id: number;
+    mainFrame: { url: string };
+    isDestroyed(): boolean;
+    isDevToolsFocused(): boolean;
+    focus(): void;
+    send(channel: string, payload: unknown): void;
+    setWindowOpenHandler(handler: () => { action: 'deny' }): void;
+    session?: {
+      webRequest: {
+        onHeadersReceived(filter: { urls: string[] }, listener: (
+          details: { url: string; responseHeaders?: Record<string, string[]> },
+          callback: (response: { responseHeaders: Record<string, string[]> }) => void,
+        ) => void): void;
+      };
+    };
+    on(event: string, listener: (...args: never[]) => void): void;
+    once(event: string, listener: (...args: never[]) => void): void;
+  };
+};
+
+export type HostMenuItem = {
+  label?: string; type?: string; role?: string; click?: () => void; accelerator?: string;
+  submenu?: HostMenuItem[];
+};
+export type HostMenu = { popup?(options: { window?: HostWindow }): void };
+export type HostTray = {
+  setToolTip(tip: string): void;
+  setContextMenu(menu: unknown): void;
+  on(event: string, listener: () => void): void;
+  destroy(): void;
+};
+export type HostChildProcess = {
+  postMessage(message: unknown): void;
+  on(event: 'message', listener: (message: unknown) => void): void;
+  once(event: 'spawn' | 'exit', listener: (value: never) => void): void;
+  pid?: number;
+  stdout?: { resume(): void } | null;
+  stderr?: { resume(): void } | null;
+  kill(): void;
+};
+export type HostOs = {
+  app: {
+    isPackaged: boolean;
+    setName(name: string): void;
+    getPath(name: string): string;
+    setPath(name: string, value: string): void;
+    getAppPath(): string;
+    requestSingleInstanceLock(): boolean;
+    whenReady(): Promise<void>;
+    quit(): void;
+    on(event: string, listener: (...args: never[]) => void): unknown;
+    removeListener(event: string, listener: (...args: never[]) => void): unknown;
+  };
+  protocol: {
+    registerSchemesAsPrivileged(schemes: unknown[]): void;
+    handle(scheme: string, handler: (request: Request) => Promise<Response> | Response): void;
+  };
+  createWindow(options: Record<string, unknown>): HostWindow;
+  createTray(icon: unknown): HostTray;
+  nativeImage: { createFromBitmap(buffer: Buffer, size: { width: number; height: number }): { setTemplateImage?(value: boolean): void } };
+  menu: { build(template: HostMenuItem[]): HostMenu; setApplicationMenu(menu: unknown): void };
+  dialog: { showErrorBox(title: string, message: string): void };
+  globalShortcut: { register(accelerator: string, callback: () => void): boolean; unregister(accelerator: string): void };
+  ipcMain: { handle(channel: string, handler: (event: IpcMainInvokeEvent, raw: unknown) => Promise<BridgeResult<unknown>>): void; removeHandler(channel: string): void };
+  screen: {
+    on(event: string, listener: () => void): void;
+    removeListener(event: string, listener: () => void): void;
+    getPrimaryDisplay(): { workArea: Rect };
+    getDisplayMatching(bounds: Rect): { workArea: Rect };
+    getCursorScreenPoint(): { x: number; y: number };
+    getDisplayNearestPoint(point: { x: number; y: number }): { workArea: Rect };
+  };
+  shell: { openExternal(url: string): Promise<void>; openPath?(path: string): Promise<string>; showItemInFolder?(path: string): void };
+  forkUtilityProcess(input: { entry: string; args: string[]; env: Record<string, string>; serviceName: string }): HostChildProcess;
+  platform: NodeJS.Platform;
+};
+
+export type HostAgentRuntime = AgentRuntime & IpcAgentRuntime & {
+  load(): Promise<void>;
+  shutdown(): Promise<void>;
+};
+
+export type HostAppOptions = {
+  /** Overrides the Pi runtime factory; production uses the real `PiHost`. */
+  createAgentRuntime?: (input: {
+    directory: string;
+    hasActiveExecution: () => boolean;
+    onChange: () => void;
+    forkWorker: (marker: string, entry: 'control' | 'session') => HostChildProcess;
+    logFile: string;
+  }) => HostAgentRuntime;
+  env?: Record<string, string | undefined>;
+};
+
+function parseBridgePort(raw: string | undefined): number {
+  const trimmed = raw?.trim();
+  if (!trimmed) return DEFAULT_BRIDGE_PORT;
+  if (!/^\d+$/.test(trimmed)) throw new UserError('GOALLEAD_BRIDGE_PORT 必须是 0 到 65535 之间的整数。', 400);
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+    throw new UserError('GOALLEAD_BRIDGE_PORT 必须是 0 到 65535 之间的整数。', 400);
+  }
+  return parsed;
+}
+
+function formatZodError(error: z.ZodError): string {
+  const customIssue = error.issues.find(issue => {
+    if (issue.code !== 'custom') return false;
+    const message = issue.message.trim();
+    return Boolean(message) && message !== 'Invalid input';
+  });
+  return customIssue?.message.trim() || '输入格式无效，请检查后重试。';
+}
+
+function createTrayBitmap(size: number) {
+  const buffer = Buffer.alloc(size * size * 4);
+  const paintPixel = (px: number, py: number, alpha = 0xff) => {
+    if (px < 0 || py < 0 || px >= size || py >= size) return;
+    const offset = (py * size + px) * 4;
+    buffer[offset] = 0x1b;
+    buffer[offset + 1] = 0x18;
+    buffer[offset + 2] = 0x18;
+    buffer[offset + 3] = alpha;
+  };
+  // Draw a crisp outer diamond ring plus center spark dot for the companion tray icon.
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      const dist = Math.abs(px - (size - 1) / 2) + Math.abs(py - (size - 1) / 2);
+      if (dist >= size / 2 - 3.5 && dist <= size / 2 - 1.5) paintPixel(px, py);
+      else if (dist <= 2.2) paintPixel(px, py);
+    }
+  }
+  return buffer;
+}
+
+/**
+ * Host composition seam: every Electron OS primitive arrives through `os`, every piece of
+ * mutable state lives in this instance, and nothing runs at module load.
+ */
+export class HostApp {
+  #os: HostOs;
+  #options: HostAppOptions;
+  #env: Record<string, string | undefined>;
+  #handlers = new Set<string>();
+  #windows: { companion: HostWindow | null; main: HostWindow | null } = { companion: null, main: null };
+  #lead: Workbench | null = null;
+  #companion: DualWindowController | null = null;
+  #tray: HostTray | null = null;
+  #displayChangeListener: (() => void) | null = null;
+  #resignActiveListener: (() => void) | null = null;
+  #store: Store | null = null;
+  #agentRuntime: HostAgentRuntime | null = null;
+  #browserBridge: BrowserBridgeServer | null = null;
+  #ready = false;
+  #closing: Promise<void> | null = null;
+  #closed = false;
+  #logger: StructuredLogger | null = null;
+  #devRendererUrl: URL | null = null;
+  #cspNonce = '';
+  #pendingMainNavigation: OpenMainWindowInput | null = null;
+  #workspaceSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  #appDirectories: { data: string; logs: string } | null = null;
+  #delivery = createDeliveryObserver();
+  #scheme = scheme;
+
+  constructor(os: HostOs, options: HostAppOptions = {}) {
+    this.#os = os;
+    this.#options = options;
+    this.#env = options.env ?? process.env;
+  }
+
+  get lead(): Workbench | null { return this.#lead; }
+  get agentRuntime(): HostAgentRuntime | null { return this.#agentRuntime; }
+  get windowHandles() { return { ...this.#windows }; }
+
+  async start(): Promise<void> {
+    const { app, os } = { app: this.#os.app, os: this.#os };
+    os.protocol.registerSchemesAsPrivileged([{ scheme: this.#scheme, privileges: { standard: true, secure: true } }]);
+    const isolatedProfile = this.#env.GOALLEAD_USER_DATA_DIR;
+    if (!isolatedProfile && typeof app.getPath === 'function') {
+      const legacyDir = resolveLegacyUserDataDir(app.getPath('appData'));
+      if (legacyDir) app.setPath('userData', legacyDir);
+    }
+    app.setName('WALLA');
+    if (!app.isPackaged && this.#env.ELECTRON_RENDERER_URL) {
+      const url = new URL(this.#env.ELECTRON_RENDERER_URL);
+      if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) {
+        throw new UserError('ELECTRON_RENDERER_URL 必须是本机 HTTP 开发服务地址。');
+      }
+      this.#devRendererUrl = url;
+    }
+    this.#cspNonce = this.#devRendererUrl ? this.#env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : randomUUID();
+    if (isolatedProfile) {
+      if (!isAbsolute(isolatedProfile)) throw new UserError('GOALLEAD_USER_DATA_DIR 必须是绝对路径。');
+      await mkdir(isolatedProfile, { recursive: true, mode: 0o700 });
+      app.setPath('userData', isolatedProfile);
+    }
+    if (!app.requestSingleInstanceLock()) { app.quit(); return; }
+    app.on('second-instance', () => {
+      if (this.#windows.main && !this.#windows.main.isDestroyed()) this.#companion?.openMainWindow();
+      else this.#companion?.openMainWindow({ view: 'workbench' });
+    });
+    await app.whenReady();
+    this.setupApplicationMenu();
+    const logDirectory = join(app.getPath('userData'), 'logs');
+    await mkdir(logDirectory, { recursive: true, mode: 0o700 });
+    this.#logger = createStructuredLogger({ service: 'main', destination: join(logDirectory, 'main.log') });
+    this.#logger.info('app.ready', { packaged: app.isPackaged });
+    os.protocol.handle(this.#scheme, request => this.loadAppResource(request));
+    const dataDirectory = join(app.getPath('userData'), 'data');
+    await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+    this.#appDirectories = { data: dataDirectory, logs: logDirectory };
+    this.#companion = new DualWindowController({
+      directory: dataDirectory,
+      screen: {
+        getPrimaryWorkArea: () => os.screen.getPrimaryDisplay().workArea,
+        getWorkAreaForBounds: bounds => os.screen.getDisplayMatching(bounds).workArea,
+        getWorkAreaAtCursor: () => os.screen.getDisplayNearestPoint(os.screen.getCursorScreenPoint()).workArea,
+      },
+      shortcuts: {
+        register: (accelerator, callback) => os.globalShortcut.register(accelerator, callback),
+        unregister: accelerator => { os.globalShortcut.unregister(accelerator); },
+      },
+      onEnsureCompanionPanel: () => { void this.openCompanionWindow(); },
+      onEnsureMainWindow: nav => { void this.openMainWindowInstance(nav ?? {}); },
+      onVisibilityChanged: () => this.updateTrayMenu(),
+      onHotkeyChanged: () => this.updateTrayMenu(),
+    });
+    await this.#companion.load();
+    const hotkeyState = this.#companion.registerHotkey();
+    if (hotkeyState.hotkeyConflict) {
+      this.#logger.warn('companion.hotkey.conflict', { hotkey: hotkeyState.hotkey });
+    }
+    const forkWorker = (marker: string, entry: 'control' | 'session') => os.forkUtilityProcess({
+      entry: entry === 'session' ? 'pi-session-worker.mjs' : 'pi-control-worker.mjs',
+      args: ['--goallead-agent', marker],
+      env: { ...this.#env, GOALLEAD_LOG_FILE: join(logDirectory, 'pi-worker.log') } as Record<string, string>,
+      serviceName: entry === 'session' ? 'WALLA Agent Session' : 'WALLA Agent Runtime',
+    });
+    const createRuntime = this.#options.createAgentRuntime ?? ((input) => new PiHost({
+      directory: input.directory,
+      hasActiveExecution: input.hasActiveExecution,
+      onChange: input.onChange,
+      spawn: (marker, entry) => {
+        const child = input.forkWorker(marker, entry);
+        child.stdout?.resume(); child.stderr?.resume();
+        return {
+          send: message => child.postMessage(message),
+          onMessage: listener => { child.on('message', listener); },
+          onSpawn: listener => { child.once('spawn', () => { this.#logger?.info('agent.spawn', { pid: child.pid }); if (child.pid) listener(child.pid as never); }); },
+          onExit: listener => { child.once('exit', code => { this.#logger?.info('agent.exit', { code }); listener(code as never); }); },
+          kill: () => { child.kill(); },
+        };
+      },
+    }));
+    this.#agentRuntime = createRuntime({
+      directory: join(dataDirectory, 'pi'),
+      hasActiveExecution: () => this.#lead?.hasRunningRun() ?? false,
+      onChange: () => { if (!this.#closing && !this.#closed) this.#companion?.broadcastSync('agent'); },
+      forkWorker,
+      logFile: join(logDirectory, 'pi-worker.log'),
+    });
+    await this.#agentRuntime.load();
+    this.#logger.info('agent.loaded');
+    this.#store = new Store(join(dataDirectory, TASK_DATABASE));
+    const runtime = this.#agentRuntime;
+    this.#lead = new Workbench({
+      store: this.#store,
+      agent: runtime,
+      directory: dataDirectory,
+      settings: () => runtime.snapshot().settings,
+      onChange: urgent => this.syncWorkspace(urgent),
+      browser: directory => {
+        if (!this.#browserBridge) throw new UserError('浏览器桥接服务不可用。', 503);
+        return new BrowserPeerSession(this.#browserBridge, directory);
+      },
+    });
+    await this.#lead.recover();
+    this.#delivery.reset(this.#lead.workspace().tasks);
+    this.#logger.info('workspace.recovered');
+    const resourceRoot = app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath
+      ? process.resourcesPath
+      : app.getAppPath();
+    const extensionPath = join(resourceRoot, 'extensions', 'chromium');
+    this.#browserBridge = new BrowserBridgeServer({
+      directory: dataDirectory,
+      extensionPath,
+      port: parseBridgePort(this.#env.GOALLEAD_BRIDGE_PORT),
+    });
+    try {
+      const bridgePort = await this.#browserBridge.start();
+      this.#logger.info('browser_bridge.started', { port: bridgePort });
+    } catch (error) {
+      this.#logger.warn('browser_bridge.start.failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+    this.#browserBridge.onChange(() => { if (!this.#closing && !this.#closed) this.#companion?.broadcastSync('browser'); });
+    this.#ready = true;
+    await this.registerHandlers();
+    await this.openCompanionWindow();
+    await this.openMainWindowInstance();
+    this.setupTray();
+    this.#displayChangeListener = () => { this.#companion?.reclampToDisplay(); };
+    os.screen.on('display-metrics-changed', this.#displayChangeListener);
+    os.screen.on('display-removed', this.#displayChangeListener);
+    this.#resignActiveListener = () => {
+      const window = this.#windows.companion;
+      if (!this.#closed && window && !window.isDestroyed() && !window.webContents.isDevToolsFocused()) {
+        this.#companion?.handleCompanionBlur();
+      }
+    };
+    app.on('did-resign-active', this.#resignActiveListener);
+    // Restore the UI from cache first, then check configured providers in the background.
+    void runtime.refresh({ force: false });
+    app.on('activate', () => {
+      if (this.#closed) return;
+      if (this.#windows.main && !this.#windows.main.isDestroyed()) this.#companion?.openMainWindow();
+      else this.#companion?.openMainWindow({ view: 'workbench' });
+    });
+    app.on('window-all-closed', () => { if (os.platform !== 'darwin') app.quit(); });
+    app.on('before-quit', event => {
+      if (this.#closed) return;
+      const quitting = event as unknown as { preventDefault?: () => void };
+      quitting.preventDefault?.();
+      if (this.#workspaceSyncTimer) clearTimeout(this.#workspaceSyncTimer);
+      this.#workspaceSyncTimer = null;
+      this.#closing ??= (async () => {
+        this.#logger?.info('app.shutdown.start');
+        this.#ready = false;
+        await this.#lead?.shutdown();
+        if (this.#displayChangeListener) {
+          os.screen.removeListener('display-metrics-changed', this.#displayChangeListener);
+          os.screen.removeListener('display-removed', this.#displayChangeListener);
+          this.#displayChangeListener = null;
+        }
+        if (this.#resignActiveListener) {
+          app.removeListener('did-resign-active', this.#resignActiveListener);
+          this.#resignActiveListener = null;
+        }
+        await this.#companion?.dispose();
+        this.#tray?.destroy();
+        this.#tray = null;
+        await this.#agentRuntime?.shutdown();
+        await this.#browserBridge?.close();
+        for (const channel of this.#handlers) os.ipcMain.removeHandler(channel);
+        this.#handlers.clear();
+        this.#store?.close();
+        this.#logger?.info('app.shutdown.end');
+        await this.#logger?.flush();
+        this.#closed = true;
+        // Let the native quit request unwind before reissuing it after a fast shutdown.
+        setImmediate(() => app.quit());
+      })().catch(error => {
+        this.#closing = null; this.#ready = true;
+        this.#logger?.error('app.shutdown.failed', { errorName: error instanceof Error ? error.name : typeof error });
+        os.dialog.showErrorBox('WALLA 退出尚未确认', error instanceof Error ? error.message : '退出失败，请重试。');
+      });
+      void this.#closing;
+    });
+  }
+
+  /** Startup failure path: log, surface to the OS and release the bridge before quitting. */
+  async startFailure(error: unknown) {
+    this.#logger?.error('app.start.failed', { errorName: error instanceof Error ? error.name : typeof error });
+    this.#os.dialog.showErrorBox('WALLA 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
+    await this.#browserBridge?.close().catch(() => {});
+    this.#os.app.quit();
+  }
+
+  /** Test/host hook: settles the shutdown promise without reissuing quit. */
+  async shutdown(): Promise<void> {
+    const quit = this.#os.app.quit;
+    this.#os.app.quit = () => {};
+    try { await this.#closing; } finally { this.#os.app.quit = quit; }
+  }
+
+  observeWorkspace() {
+    if (!this.#lead || !this.#companion) return;
+    const tasks = this.#lead.workspace().tasks;
+    const state = this.#companion.getState();
+    const mainWindow = this.#windows.main;
+    const mainVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+    this.#companion.pruneUnreadTasks(new Set(tasks.filter(task => !task.archivedAt).map(task => task.id)));
+    const { unreadIds, showBubble } = this.#delivery.observe(tasks as DeliveryTask[], {
+      homeTaskId: state.homeTaskId, mainVisible, companionVisible: state.visible, mode: state.mode,
+    });
+    if (unreadIds.length) this.#companion.markTasksUnread(unreadIds);
+    if (showBubble) this.#companion.setMode('bubble', { focus: false });
+  }
+
+  syncWorkspace(urgent: boolean) {
+    if (!this.#ready || this.#closing || this.#closed) return;
+    this.observeWorkspace();
+    if (this.#workspaceSyncTimer) clearTimeout(this.#workspaceSyncTimer);
+    this.#workspaceSyncTimer = null;
+    if (urgent) this.#companion?.broadcastSync('workspace');
+    else this.#workspaceSyncTimer = setTimeout(() => {
+      this.#workspaceSyncTimer = null;
+      if (!this.#closing && !this.#closed) this.#companion?.broadcastSync('workspace');
+    }, 90);
+  }
+
+  // ---- IPC -----------------------------------------------------------------
+
+  async registerHandlers() {
+    const { lead, companion, store, agentRuntime, browserBridge } = {
+      lead: this.#lead!, companion: this.#companion!, store: this.#store!, agentRuntime: this.#agentRuntime!, browserBridge: this.#browserBridge!,
+    };
+    if (!lead || !companion || !agentRuntime || !store || !browserBridge) throw new Error('应用服务尚未创建。');
+    const os = this.#os;
+    registerIpcActions(
+      (method, schema, operation) => this.register(method, schema, operation as (input: unknown) => unknown),
+      {
+        lead, companion, store, agentRuntime, browserBridge,
+        openExternal: url => os.shell.openExternal(url),
+        revealDirectory: async kind => {
+          if (!this.#appDirectories) throw new UserError('应用目录尚未初始化。');
+          const target = kind === 'logs' ? this.#appDirectories.logs : this.#appDirectories.data;
+          await mkdir(target, { recursive: true, mode: 0o700 });
+          if (typeof os.shell.openPath === 'function') await os.shell.openPath(target);
+          else os.shell.showItemInFolder?.(target);
+        },
+        revealBrowserExtension: async () => {
+          os.shell.showItemInFolder?.(browserBridge.getBridgeInfo().extensionPath);
+        },
+        showCompanionMenu: async () => {
+          if (!companion || this.#closed) return;
+          const state = companion.getState();
+          const hotkey = !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
+          const menu = os.menu.build([
+            { label: '唤出投喂口', ...(hotkey ? { accelerator: hotkey } : {}), click: () => this.summonCompanion() },
+            { label: '打开工作台', click: () => this.#companion?.openMainWindow({ view: 'workbench' }) },
+            { type: 'separator' },
+            { label: '隐藏桌面小方盒', click: () => { void this.#companion?.setVisible(false); } },
+          ]);
+          menu.popup?.({ window: this.#windows.companion ?? undefined });
+        },
+        reportRendererEvent: (event, errorName) => {
+          this.#logger?.warn('renderer.event', { event, errorName });
+        },
+      },
+    );
+  }
+
+  register(method: IpcMethod, schema: z.ZodType, operation: (input: never) => unknown | Promise<unknown>) {
+    const channel = IPC_MANIFEST[method].channel;
+    const os = this.#os;
+    os.ipcMain.handle(channel, async (event, raw): Promise<BridgeResult<unknown>> => {
+      const requestId = randomUUID();
+      const startedAt = Date.now();
+      const log = channel.endsWith(':get') || channel === IPC_MANIFEST.getAgentState.channel || channel === IPC_MANIFEST.getBrowserTree.channel
+        ? this.#logger?.debug : this.#logger?.info;
+      log?.('ipc.start', { channel, requestId });
+      try {
+        this.trusted(event);
+        if (!this.#ready) throw new UserError(this.#closing || this.#closed ? 'WALLA 正在退出。' : 'WALLA 正在恢复，请稍候。', 503);
+        const value = await operation(schema.parse(raw) as never);
+        if (channel === IPC_MANIFEST.getCompanionState.channel && event.sender === this.#windows.main?.webContents as never) {
+          this.#companion?.consumePendingNavigation();
+        }
+        if (channel === IPC_MANIFEST.sendTaskMessage.channel || channel === IPC_MANIFEST.interveneTask.channel) this.observeWorkspace();
+        log?.('ipc.end', { channel, requestId, durationMs: Date.now() - startedAt, ok: true });
+        return { ok: true, value };
+      } catch (error) {
+        const message = error instanceof z.ZodError ? formatZodError(error) : error instanceof Error ? error.message : '请求失败。';
+        const code = error instanceof UserError ? `GOALLEAD_${error.status}` : error instanceof z.ZodError ? 'INVALID_INPUT' : 'INTERNAL_ERROR';
+        this.#logger?.warn('ipc.end', {
+          channel, requestId, durationMs: Date.now() - startedAt, ok: false, code,
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+        return { ok: false, error: { code, message } };
+      }
+    });
+    this.#handlers.add(channel);
+  }
+
+  // ---- OS-bound helpers ----------------------------------------------------
+
+  trusted(event: IpcMainInvokeEvent) {
+    const windows = Object.values(this.#windows).filter((item): item is HostWindow => Boolean(item));
+    const win = windows.find(item => !item.isDestroyed() && event.sender === item.webContents as never);
+    const frame = event.senderFrame as unknown as HostWindow['webContents']['mainFrame'] | null;
+    if (!win || !frame || frame !== win.webContents.mainFrame || !this.isAppUrl(frame.url)) {
+      throw new UserError('拒绝来自未授权窗口或 frame 的请求。', 403);
+    }
+  }
+
+  isAppUrl(value: string) {
+    try {
+      const url = new URL(value);
+      if (url.username || url.password) return false;
+      return this.#devRendererUrl
+        ? url.origin === this.#devRendererUrl.origin
+        : url.protocol === `${this.#scheme}:` && url.host === 'app';
+    } catch { return false; }
+  }
+
+  async loadAppResource(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.protocol !== `${this.#scheme}:` || url.host !== 'app' || !['GET', 'HEAD'].includes(request.method)) {
+      return new Response('Not found', { status: 404 });
+    }
+    const types: Record<string, string> = {
+      '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+      '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2',
+    };
+    let pathname: string;
+    try { pathname = decodeURIComponent(url.pathname); } catch { return new Response('Not found', { status: 404 }); }
+    const root = resolve(this.#os.app.getAppPath(), 'dist', 'renderer');
+    const file = resolve(root, pathname.replace(/^\/+/, '') || 'index.html');
+    const type = types[file.slice(file.lastIndexOf('.'))];
+    if ((file !== root && !file.startsWith(`${root}${sep}`)) || !type) return new Response('Not found', { status: 404 });
+    let content: Buffer;
+    try { content = await readFile(file); } catch { return new Response('Not found', { status: 404 }); }
+    return new Response(request.method === 'HEAD' ? null : new Uint8Array(content), { headers: {
+      'Content-Type': type,
+      'Content-Security-Policy': contentSecurityPolicy(this.#cspNonce),
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    } });
+  }
+
+  createTrayIcon() {
+    const size = 18;
+    const icon = this.#os.nativeImage.createFromBitmap(createTrayBitmap(size), { width: size, height: size });
+    if (this.#os.platform === 'darwin') icon.setTemplateImage?.(true);
+    return icon;
+  }
+
+  summonCompanion() {
+    if (!this.#closed) this.#companion?.summonCommand();
+  }
+
+  updateTrayMenu() {
+    if (!this.#tray) return;
+    const state = this.#companion?.getState();
+    const visible = state?.visible ?? true;
+    const summonAccelerator = state && !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
+    this.#tray.setContextMenu(this.#os.menu.build([
+      { label: '唤出投喂口', ...(summonAccelerator ? { accelerator: summonAccelerator } : {}), click: () => this.summonCompanion() },
+      { label: '打开工作台', click: () => this.#companion?.openMainWindow({ view: 'workbench' }) },
+      { label: visible ? '隐藏桌面小方盒' : '显示桌面小方盒', click: () => { void this.#companion?.setVisible(!visible); } },
+      { label: '偏好设置', click: () => this.#companion?.openMainWindow({ view: 'settings', settingsSection: 'general' }) },
+      { type: 'separator' },
+      { label: '退出 WALLA', click: () => this.#os.app.quit() },
+    ]));
+  }
+
+  setupApplicationMenu() {
+    const isMac = this.#os.platform === 'darwin';
+    const viewSubmenu: HostMenuItem[] = [
+      ...(!this.#os.app.isPackaged
+        ? [{ role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }]
+        : []),
+      { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+      { type: 'separator' }, { role: 'togglefullscreen' },
+    ];
+    const template: HostMenuItem[] = [
+      ...(isMac ? [{
+        label: 'WALLA',
+        submenu: [
+          { role: 'about', label: '关于 WALLA' },
+          { type: 'separator' },
+          { label: '偏好设置…', accelerator: 'CmdOrCtrl+,', click: () => this.#companion?.openMainWindow({ view: 'settings', settingsSection: 'model-usage' }) },
+          { type: 'separator' },
+          { role: 'hide', label: '隐藏 WALLA' },
+          { role: 'hideOthers', label: '隐藏其他' },
+          { role: 'unhide', label: '全部显示' },
+          { type: 'separator' },
+          { role: 'quit', label: '退出 WALLA' },
+        ],
+      }] : []),
+      { label: '编辑', submenu: [
+        { role: 'undo' }, { role: 'redo' }, { type: 'separator' },
+        { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+      ] },
+      { label: '视图', submenu: viewSubmenu },
+      { label: '窗口', submenu: [
+        { label: '打开工作台', click: () => this.#companion?.openMainWindow({ view: 'workbench' }) },
+        { role: 'minimize' },
+        { role: 'close' },
+      ] },
+    ];
+    this.#os.menu.setApplicationMenu(this.#os.menu.build(template));
+  }
+
+  setupTray() {
+    try {
+      this.#tray = this.#os.createTray(this.createTrayIcon());
+      this.#tray.setToolTip('WALLA 桌面助手');
+      this.updateTrayMenu();
+      if (this.#os.platform !== 'darwin') this.#tray.on('click', () => this.summonCompanion());
+    } catch (error) {
+      this.#logger?.warn('tray.init.failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  configureWindow(appWindow: HostWindow) {
+    if (this.#devRendererUrl) {
+      const origin = this.#devRendererUrl.origin;
+      appWindow.webContents.session?.webRequest.onHeadersReceived({ urls: [`${origin}/*`] }, (details, callback) => {
+        const responseHeaders = { ...details.responseHeaders };
+        if (details.url.startsWith(`${origin}/`)) {
+          responseHeaders['Content-Security-Policy'] = [contentSecurityPolicy(this.#cspNonce, origin)];
+          responseHeaders['X-Content-Type-Options'] = ['nosniff'];
+        }
+        callback({ responseHeaders });
+      });
+    }
+    appWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    appWindow.webContents.on('will-navigate', ((event: { preventDefault(): void }, destination: string) => {
+      if (!this.isAppUrl(destination)) event.preventDefault();
+    }) as never);
+  }
+
+  windowUrl(role: 'companion' | 'main') {
+    const url = new URL(this.#devRendererUrl?.href ?? `${this.#scheme}://app/index.html`);
+    url.searchParams.set('window', role);
+    return url.href;
+  }
+
+  webPreferences() {
+    return {
+      preload: join(this.#os.app.getAppPath(), 'dist', 'electron', 'preload.cjs'),
+      additionalArguments: [`--goallead-csp-nonce=${this.#cspNonce}`, `--goallead-initial-theme=${this.#companion?.getState().theme ?? 'dark'}`],
+      nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+    };
+  }
+
+  async openCompanionWindow() {
+    const companion = this.#companion;
+    if (!companion || this.#windows.companion || this.#closed) return;
+    const appWindow = this.#os.createWindow({
+      ...companion.getInitialCompanionBounds(), title: 'WALLA', frame: false, transparent: true,
+      hasShadow: false, backgroundColor: '#00000000', alwaysOnTop: true, maximizable: false,
+      fullscreenable: false, resizable: false, skipTaskbar: true, show: false,
+      ...(this.#os.platform === 'darwin' ? { type: 'panel' as const } : {}), webPreferences: this.webPreferences(),
+    });
+    this.#windows.companion = appWindow;
+    appWindow.setAlwaysOnTop(true, 'screen-saver');
+    appWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    const port: CompanionPanelPort = {
+      getBounds: () => appWindow.getBounds(), setBounds: bounds => appWindow.setBounds(bounds),
+      showInactive: () => appWindow.showInactive(), show: () => appWindow.show(),
+      focus: () => {
+        appWindow.moveTop();
+        appWindow.focus();
+        appWindow.webContents.focus();
+      },
+      hide: () => appWindow.hide(), isVisible: () => appWindow.isVisible(), isDestroyed: () => appWindow.isDestroyed(),
+      sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
+    };
+    this.configureWindow(appWindow);
+    appWindow.webContents.on('before-input-event', ((event: { preventDefault(): void }, input: { type: string; key: string; isComposing: boolean }) => {
+      const mode = this.#companion?.getState().mode;
+      if (input.type === 'keyDown' && input.key === 'Escape' && !input.isComposing && (mode === 'command' || mode === 'bubble')) {
+        event.preventDefault();
+        this.#companion?.handleCompanionEscape();
+      }
+    }) as never);
+    const handleBlur = () => {
+      if (!appWindow.isDestroyed() && !appWindow.webContents.isDevToolsFocused()) this.#companion?.handleCompanionBlur();
+    };
+    appWindow.on('blur', handleBlur);
+    appWindow.webContents.on('blur', handleBlur);
+    appWindow.on('moved', () => { if (!appWindow.isDestroyed()) this.#companion?.handleCompanionMoved(appWindow.getBounds()); });
+    appWindow.on('close', event => {
+      if (!this.#closed) {
+        (event as unknown as { preventDefault(): void }).preventDefault();
+        this.#companion?.setMode('buddy', { focus: false });
+      }
+    });
+    appWindow.on('closed', () => { this.#companion?.detachCompanion(port); if (this.#windows.companion === appWindow) this.#windows.companion = null; });
+    await appWindow.loadURL(this.windowUrl('companion'));
+    if (!appWindow.isDestroyed()) companion.attachCompanion(port);
+  }
+
+  async openMainWindowInstance(pendingNav?: OpenMainWindowInput) {
+    if (pendingNav) this.#pendingMainNavigation = pendingNav;
+    const companion = this.#companion;
+    if (!companion || this.#windows.main || this.#closed) return;
+    const appWindow = this.#os.createWindow({
+      ...companion.getInitialMainBounds(), minWidth: MAIN_WINDOW_MIN_SIZE.width, minHeight: MAIN_WINDOW_MIN_SIZE.height,
+      title: 'WALLA', backgroundColor: companion.getState().theme === 'dark' ? '#171719' : '#FAF8F4',
+      ...(this.#os.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } } : {}),
+      maximizable: true, fullscreenable: true, resizable: true, show: false, webPreferences: this.webPreferences(),
+    });
+    this.#windows.main = appWindow;
+    let boundsTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleBoundsSave = () => {
+      if (appWindow.isDestroyed() || appWindow.isMinimized() || appWindow.isMaximized()) return;
+      if (boundsTimer) clearTimeout(boundsTimer);
+      boundsTimer = setTimeout(() => {
+        boundsTimer = null;
+        if (!appWindow.isDestroyed() && !appWindow.isMinimized() && !appWindow.isMaximized()) {
+          void this.#companion?.setMainBounds(appWindow.getBounds()).catch(() => {});
+        }
+      }, 300);
+    };
+    const port: MainWindowPort = {
+      show: () => appWindow.show(), hide: () => appWindow.hide(), focus: () => appWindow.focus(),
+      isMinimized: () => appWindow.isMinimized(), restore: () => appWindow.restore(), isDestroyed: () => appWindow.isDestroyed(),
+      sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
+    };
+    this.configureWindow(appWindow);
+    appWindow.on('resize', scheduleBoundsSave);
+    appWindow.on('move', scheduleBoundsSave);
+    appWindow.on('close', event => {
+      if (this.#companion?.handleMainCloseRequested({ quitting: this.#closed }).preventDefault) {
+        (event as unknown as { preventDefault(): void }).preventDefault();
+      }
+    });
+    appWindow.on('closed', () => {
+      if (boundsTimer) clearTimeout(boundsTimer);
+      boundsTimer = null;
+      this.#companion?.detachMain(port);
+      if (this.#windows.main === appWindow) this.#windows.main = null;
+    });
+    await appWindow.loadURL(this.windowUrl('main'));
+    if (!appWindow.isDestroyed()) {
+      companion.attachMain(port);
+      if (this.#pendingMainNavigation) {
+        const navigation = this.#pendingMainNavigation;
+        this.#pendingMainNavigation = null;
+        companion.openMainWindow(navigation);
+      } else appWindow.show();
+    }
+  }
+}
+
+export function createHostApp(os: HostOs, options: HostAppOptions = {}) {
+  const app = new HostApp(os, options);
+  return {
+    app,
+    start: () => app.start(),
+    shutdown: () => app.shutdown(),
+  };
+}
