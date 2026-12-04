@@ -7,14 +7,17 @@ import { UserError } from '../storage/domain.ts';
 import { classifyModelFailure, modelFailureMessage } from './model-failure.ts';
 import type { ModelFailure } from './model-failure.ts';
 
-export function failureForTurnError(error: unknown, aborted: boolean): ModelFailure | null {
+type OpenSession = typeof openPiSession;
+
+function failureForTurnError(error: unknown, aborted: boolean): ModelFailure | null {
   if (error instanceof UserError && error.failure) return error.failure;
   if (aborted) return classifyModelFailure('aborted', error instanceof Error ? error.message : null);
   if (error instanceof UserError) return null;
   return classifyModelFailure('error', error instanceof Error ? error.message : null);
 }
 
-export function residentWorker(post: (message: ResidentOutput) => void, exit: () => void) {
+export function residentWorker(post: (message: ResidentOutput) => void, exit: () => void,
+  open: OpenSession = openPiSession) {
   let session: Awaited<ReturnType<typeof openPiSession>> | null = null;
   let opening = false; let closing = false;
   let active: { id:string; controller:AbortController; done:Promise<void>; timer:ReturnType<typeof setTimeout>|null } | null = null;
@@ -43,27 +46,25 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
   };
   return {
     disconnect: () => { void close(); },
-    async receive(raw:unknown):Promise<boolean> {
-      if(!(raw && typeof raw==='object' && 'kind' in raw && typeof raw.kind==='string'
-        && (raw.kind.startsWith('agent_') || raw.kind==='peer_result'))) return false;
+    async receive(raw:unknown):Promise<void> {
       const parsed=residentInputSchema.safeParse(raw);
-      if(!parsed.success) { post({kind:'agent_error',runId:null,error:'Agent 请求格式无效。'});void close();return true; }
+      if(!parsed.success) { post({kind:'agent_error',runId:null,error:'Agent 请求格式无效。'});await close();return; }
       const message=parsed.data;
-      if(message.kind==='agent_close'){void close();return true;}
-      if(message.kind==='agent_cancel'){if(active?.id===message.runId)active.controller.abort();return true;}
+      if(message.kind==='agent_close'){await close();return;}
+      if(message.kind==='agent_cancel'){if(active?.id===message.runId)active.controller.abort();return;}
       if(message.kind==='peer_result'){
         const reply=replies.get(message.requestId);
-        if(reply?.runId===message.runId){if(reply.waiting)resume();message.result.ok?reply.resolve(message.result.value):reply.reject(new UserError(message.result.error));}return true;
+        if(reply?.runId===message.runId){if(reply.waiting)resume();message.result.ok?reply.resolve(message.result.value):reply.reject(new UserError(message.result.error));}return;
       }
       if(message.kind==='agent_open'){
-        if(opening || session || closing){post({kind:'agent_error',runId:null,error:'Agent 已绑定。'});return true;}
+        if(opening || session || closing){post({kind:'agent_error',runId:null,error:'Agent 已绑定。'});return;}
         opening=true;timeoutMinutes=message.input.settings.timeoutMinutes;
-        try { session=await openPiSession(message.input,requestPeer);if(closing){await session.close();exit();}
+        try { session=await open(message.input,requestPeer);if(closing){await session.close();exit();}
           else post({kind:'agent_ready',sessionFile:session.sessionFile});
         } catch(error){post({kind:'agent_error',runId:null,error:error instanceof UserError?error.message:'Agent 会话无法打开，请检查配置或会话文件。'});exit();}
-        return true;
+        return;
       }
-      if(!session || active || closing){post({kind:'agent_error',runId:message.runId,error:'Agent 尚未就绪或正在处理消息。'});return true;}
+      if(!session || active || closing){post({kind:'agent_error',runId:message.runId,error:'Agent 尚未就绪或正在处理消息。'});return;}
       const controller=new AbortController();
       const signal=controller.signal;
       // Defer execution until active is installed: tools always bind to this exact turn.
@@ -79,7 +80,6 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
         finally { pause(); for(const [id,reply]of replies)if(reply.runId===message.runId){reply.reject(new UserError('本次请求已结束。'));replies.delete(id);}active=null; }
       });
       active={id:message.runId,controller,done,timer:null};resume();
-      return true;
     },
   };
 }

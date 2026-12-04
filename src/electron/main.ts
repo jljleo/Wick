@@ -544,9 +544,10 @@ async function start() {
   }
   agentRuntime = new PiHost({ directory: join(dataDirectory, 'pi'), busy: () => lead?.isBusy() ?? false,
     onChange: () => { if (!closing && !closed) companion?.broadcastSync('agent'); },
-    spawn: marker => {
-      const child = utilityProcess.fork(join(app.getAppPath(), 'dist', 'electron', 'pi-worker.mjs'), ['--goallead-agent', marker], {
-        stdio: 'pipe', serviceName: 'WALLA Agent Runtime',
+    spawn: (marker, entry) => {
+      const worker = entry === 'session' ? 'pi-session-worker.mjs' : 'pi-control-worker.mjs';
+      const child = utilityProcess.fork(join(app.getAppPath(), 'dist', 'electron', worker), ['--goallead-agent', marker], {
+        stdio: 'pipe', serviceName: entry === 'session' ? 'WALLA Agent Session' : 'WALLA Agent Runtime',
         env: { ...process.env, GOALLEAD_LOG_FILE: join(logDirectory, 'pi-worker.log') },
       });
       child.stdout?.resume(); child.stderr?.resume();

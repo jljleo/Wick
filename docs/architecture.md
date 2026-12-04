@@ -12,10 +12,12 @@ Electron 主进程（可信宿主：src/electron/main.ts）
   │    └─ BrowserPeerSession（src/browser/browser-peer.ts）→ BrowserDriver（src/browser/browser-driver.ts）→ CdpRelay（src/browser/cdp-relay.ts）
   ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / domain.ts）：SQLite schema v8
   ├─ BrowserBridgeServer（127.0.0.1 回环 WS）：src/browser/{browser-bridge-contract,loopback-ws,browser-bridge}.ts ↔ extensions/chromium/
-  └─ PiHost / PiSession（src/pi/pi-host.ts / pi-session.ts，运行在 utilityProcess）
-       ├─ 固定原子浏览器工具（src/pi/pi-browser.ts，经 peer_request{kind:'browser'} 调主进程）
-       ├─ submit_plan / request_user_input（src/core/task-interaction.ts）
-       └─ load_skill（src/pi/agent-skills.ts）
+  └─ PiHost（src/pi/pi-host.ts）分别驱动两个独立 utilityProcess 入口
+       ├─ 控制面 src/pi/pi-control-worker.ts：登录、目录刷新、模型探测，只接受 piWorkerInputSchema
+       └─ 常驻会话 src/pi/pi-session-worker.ts → src/pi/pi-session.ts：只接受 residentInputSchema
+            ├─ 固定原子浏览器工具（src/pi/pi-browser.ts，经 peer_request{kind:'browser'} 调主进程）
+            ├─ submit_plan / request_user_input（src/core/task-interaction.ts）
+            └─ load_skill（src/pi/agent-skills.ts，SkillRegistry：静态技能目录 + 工具装配）
 
 React Renderer（不可信呈现边界：src/renderer/）
   ├─ companion/：无框桌面 WALLA 伴侣、投喂口 CommandBar 与 GlanceBubble

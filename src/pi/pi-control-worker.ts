@@ -1,5 +1,3 @@
-import { residentWorker } from './resident-worker.ts';
-import type { ResidentOutput } from '../core/agent-protocol.ts';
 import { net } from 'electron';
 import { createPiRuntime, piCatalog, probePiModel, refreshPiCatalog, piInstallationId, clearOpenAIAccountCache } from './pi-agent.ts';
 import type { ProviderRefreshFailure } from './pi-agent.ts';
@@ -7,24 +5,21 @@ import { piWorkerInputSchema } from './pi-contract.ts';
 import type { PiWorkerOutput, PiPrompt } from './pi-contract.ts';
 import { UserError } from '../storage/domain.ts';
 import { authenticationFailure } from './pi-auth.ts';
-import { installPiFetch } from './pi-network.ts';
 import { createStructuredLogger } from '../core/logging.ts';
 
 // Pi SDK uses global fetch. In Electron, route it through Chromium so OAuth/model requests obey the app/system proxy instead of Node's direct network stack.
-installPiFetch(((input, init) => net.fetch(input instanceof URL ? input.toString() : input, init)) as typeof fetch);
+globalThis.fetch = ((input, init) => net.fetch(input instanceof URL ? input.toString() : input, init)) as typeof fetch;
 
-// Electron utilityProcess and the Node integration-test host use the same validated messages.
+// Control-plane only: provider auth, catalog inspection and model probes. Resident Run sessions live in pi-session-worker.
 const port = process.parentPort;
-const logger = createStructuredLogger({ service: 'pi-worker', destination: process.env.GOALLEAD_LOG_FILE });
-const post = (message: PiWorkerOutput | ResidentOutput) => { if (port) port.postMessage(message); else if (process.connected) process.send?.(message); };
+const logger = createStructuredLogger({ service: 'pi-control-worker', destination: process.env.GOALLEAD_LOG_FILE });
+const post = (message: PiWorkerOutput) => { if (port) port.postMessage(message); else if (process.connected) process.send?.(message); };
 const controller = new AbortController();
 let started = false;
 let reply: ((value: string) => void) | null = null;
 const finish = () => { setTimeout(() => process.exit(0), 20); };
-const resident = residentWorker(post, finish);
 async function receive(raw: unknown) {
   logger.debug('worker.receive', { kind: raw && typeof raw === 'object' && 'kind' in raw ? String(raw.kind) : 'unknown' });
-  if (await resident.receive(raw)) return;
   const parsed = piWorkerInputSchema.safeParse(raw);
   if (!parsed.success) { logger.warn('worker.invalid_input'); post({ kind: 'error', message: '模型请求格式无效。' }); finish(); return; }
   const message = parsed.data;
@@ -119,4 +114,4 @@ async function receive(raw: unknown) {
   }
 }
 if (port) { port.on('message', event => { void receive(event.data); }); }
-else { process.on('message', message => { void receive(message); }); process.on('disconnect', () => { controller.abort(); resident.disconnect(); finish(); }); }
+else { process.on('message', message => { void receive(message); }); process.on('disconnect', () => { controller.abort(); finish(); }); }

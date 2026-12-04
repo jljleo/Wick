@@ -17,7 +17,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           main: resolve('src/electron/main.ts'),
-          'pi-worker': resolve('src/pi/pi-worker.ts'),
+          'pi-control-worker': resolve('src/pi/pi-control-worker.ts'),
+          'pi-session-worker': resolve('src/pi/pi-session-worker.ts'),
         },
         output: { entryFileNames: '[name].mjs' },
       },

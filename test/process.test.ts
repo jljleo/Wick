@@ -26,7 +26,7 @@ async function recover(outcomes: Outcome[]) {
         return true;
       },
     },
-    exec: async () => ({ stdout: `node pi-worker.mjs --goallead-pi ${marker}` }),
+    exec: async () => ({ stdout: `node pi-session-worker.mjs --goallead-pi ${marker}` }),
     setTimeout(callback: () => void) { callback(); return 0; },
   });
   vm.runInContext(`${helper}\nglobalThis.recoverAgentProcess = recoverAgentProcess;`, context);

@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSkillTool, listAgentSkills } from '../src/pi/agent-skills.ts';
+import { createSkillTool, listAgentSkills, SKILL_CATALOG, getAgentSkill } from '../src/pi/agent-skills.ts';
 
 test('静态技能只返回摘要，按绑定ID读取且不接受路径或权限参数', async () => {
   const catalog = listAgentSkills();
   assert.deepEqual(catalog.map(skill => skill.id), ['browser-use', 'research', 'review', 'planning']);
+  assert.deepEqual(catalog, SKILL_CATALOG.map(({ id, name, description }) => ({ id, name, description })));
+  assert.deepEqual(getAgentSkill('research')?.id, 'research');
+  assert.equal(getAgentSkill('missing' as never), null);
   assert.ok(catalog.every(skill => !('content' in skill) && !('path' in skill)));
   const tool = createSkillTool(['research']);
   const execute = (input: Record<string, unknown>, signal?: AbortSignal) => tool.execute('skill', input, signal, undefined, undefined as never);

@@ -21,7 +21,7 @@ import { recoverAgentProcess } from './process.ts';
 import { browserInterventionPrompt } from '../storage/workspace-contract.ts';
 import type { TaskSubmission, TaskSubmissionCheck, WorkspaceSnapshot } from '../storage/workspace-contract.ts';
 import { taskDetail, taskSummary } from '../storage/workspace-view.ts';
-import { listAgentSkills } from '../pi/agent-skill-catalog.ts';
+import { listAgentSkills } from '../pi/agent-skills.ts';
 import { readSavedSessionUsage } from '../storage/saved-session-usage.ts';
 
 type Resident = {

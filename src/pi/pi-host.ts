@@ -14,7 +14,8 @@ export interface PiChannel {
   onSpawn(listener: (pid: number) => void): void;
   kill(): void;
 }
-export type SpawnPi = (marker: string) => PiChannel;
+export type PiWorkerEntry = 'control' | 'session';
+export type SpawnPi = (marker: string, entry: PiWorkerEntry) => PiChannel;
 
 function sanitizeConnectionMessage(message: string): string {
   return message
@@ -261,14 +262,14 @@ export class PiHost implements AgentRuntime {
   }
   openAgent(input: AgentOpen, onExit: (error: string | null) => void, onSpawn?: (pid:number)=>void) {
     this.executionSettings(input.settings);
-    const channel = this.#spawn(join(input.sessionDirectory, `process-${input.agentId}`));
+    const channel = this.#spawn(join(input.sessionDirectory, `process-${input.agentId}`), 'session');
     this.#children.add(channel);
     return residentProcess(channel, input, error => { this.#children.delete(channel); onExit(error); }, onSpawn);
   }
   #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput, channel: PiChannel) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
     if (signal.aborted) return Promise.reject(new UserError('模型操作已停止。'));
     let channel: PiChannel;
-    try { channel = this.#spawn(marker); } catch { return Promise.reject(new UserError('无法启动模型服务。')); }
+    try { channel = this.#spawn(marker, 'control'); } catch { return Promise.reject(new UserError('无法启动模型服务。')); }
     this.#children.add(channel); spawned?.(channel);
     return new Promise<void>((resolve, reject) => {
       let settled = false; let done = false; let error: Error | null = null;

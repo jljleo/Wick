@@ -95,9 +95,10 @@ test('shutdown 强杀后仍未确认子进程退出时返回失败', { timeout: 
   let spawnCount = 0;
   let residentMessage: (raw: unknown) => void = () => {};
   const residentExits: Array<(code: number | null) => void> = [];
+  const entries: string[] = [];
   let killCount = 0;
-  const host = new PiHost({ directory, busy: () => false, spawn: () => {
-    spawnCount++;
+  const host = new PiHost({ directory, busy: () => false, spawn: (_marker, entry) => {
+    spawnCount++; entries.push(entry);
     if (spawnCount === 1) {
       let message: (raw: unknown) => void = () => {};
       let exit: (code: number | null) => void = () => {};
@@ -136,6 +137,7 @@ test('shutdown 强杀后仍未确认子进程退出时返回失败', { timeout: 
     };
     const process = host.openAgent(input, () => {});
     await process.ready;
+    assert.deepEqual(entries, ['control', 'session'], '常驻会话必须走独立的会话 Worker 入口');
     await assert.rejects(host.shutdown(), /收尾退出中|退出.*确认|未确认/);
     assert.ok(killCount >= 2);
   } finally {
