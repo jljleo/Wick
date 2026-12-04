@@ -18,7 +18,7 @@ import { UserError } from '../src/storage/domain.ts';
 const settings=()=>({...defaultPiSettings(),agent:{provider:'fixture',model:'model',thinkingLevel:'medium' as const}});
 async function harness(onResident:(input:ResidentInput,emit:(value:ResidentOutput)=>void)=>void){
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-'));const received:ResidentInput[]=[];const workerInputs:PiWorkerInput[]=[];const markers:string[]=[];const channels:PiChannel[]=[];const escaped:unknown[]=[];let residentExited=false;
- const host=new PiHost({directory,busy:()=>false,spawn:marker=>{
+ const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:marker=>{
   markers.push(marker);let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};let closed=false;
   const channel:PiChannel={send(raw){const cloned=structuredClone(raw);
    if(cloned.kind==='inspect'){piWorkerInputSchema.parse(cloned);workerInputs.push(cloned);queueMicrotask(()=>{message({kind:'catalog',catalog:[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key'],models:[{id:'model',name:'Model',thinkingLevels:['medium']}]}]});message({kind:'done'});closed=true;exit(0);});return;}
@@ -50,7 +50,7 @@ test('后台自动刷新不阻塞基于缓存模型开始任务，并允许保�
  const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
  const auto:{message?:(raw:unknown)=>void;exit?:(code:number|null)=>void}={};
  let spawnCount=0;
- const host=new PiHost({directory,busy:()=>false,spawn:()=>{
+ const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>{
   spawnCount+=1;
   const spawned=spawnCount;
   let message:(raw:unknown)=>void=()=>{};
@@ -95,9 +95,10 @@ test('shutdown 强杀后仍未确认子进程退出时返回失败', { timeout: 
   let spawnCount = 0;
   let residentMessage: (raw: unknown) => void = () => {};
   const residentExits: Array<(code: number | null) => void> = [];
+  const entries: string[] = [];
   let killCount = 0;
-  const host = new PiHost({ directory, busy: () => false, spawn: () => {
-    spawnCount++;
+  const host = new PiHost({ directory, hasActiveExecution: () => false, spawn: (_marker, entry) => {
+    spawnCount++; entries.push(entry);
     if (spawnCount === 1) {
       let message: (raw: unknown) => void = () => {};
       let exit: (code: number | null) => void = () => {};
@@ -136,6 +137,7 @@ test('shutdown 强杀后仍未确认子进程退出时返回失败', { timeout: 
     };
     const process = host.openAgent(input, () => {});
     await process.ready;
+    assert.deepEqual(entries, ['control', 'session'], '常驻会话必须走独立的会话 Worker 入口');
     await assert.rejects(host.shutdown(), /收尾退出中|退出.*确认|未确认/);
     assert.ok(killCount >= 2);
   } finally {
@@ -151,7 +153,7 @@ test('登录 Worker 忽略取消与强杀时，shutdown 有界失败且不误报
   let spawnCount = 0;
   let killCount = 0;
   const loginExits: Array<(code: number | null) => void> = [];
-  const host = new PiHost({ directory, busy: () => false, spawn: () => {
+  const host = new PiHost({ directory, hasActiveExecution: () => false, spawn: () => {
     spawnCount++;
     if (spawnCount === 1) {
       let message: (raw: unknown) => void = () => {};
@@ -195,7 +197,7 @@ test('BUG-0035：目录警告不能显示为刷新成功',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-warning-'));
  let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
  const warningCatalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}],warning:'模型目录刷新失败，仍显示当前可用模型。'}];
- const host=new PiHost({directory,busy:()=>false,spawn:()=>({
+ const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>({
   send(){queueMicrotask(()=>{message({kind:'catalog',catalog:warningCatalog});message({kind:'done'});exit(0);});},
   onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
  })});
@@ -209,7 +211,7 @@ test('BUG-0035：目录警告不能显示为刷新成功',async()=>{
 test('BUG-0035：登录已保存但目录警告必须保留在认证结果中',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-login-warning-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
  const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}],warning:'模型目录刷新失败，仍显示当前可用模型。'}];
- const host=new PiHost({directory,busy:()=>false,spawn:()=>({
+ const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>({
   send(){queueMicrotask(()=>{message({kind:'catalog',catalog});message({kind:'done'});exit(0);});},
   onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
  })});
@@ -225,7 +227,7 @@ test('BUG-0072：取消登录后依据 worker 复核结果报告凭证是否已�
  for(const saved of [true,false,null]){
   const directory=await mkdtemp(join(tmpdir(),'goallead-host-login-cancel-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
   const catalog=(configured:boolean)=>[{id:'fixture',name:'Fixture',configured,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
-  const host=new PiHost({directory,busy:()=>false,spawn:()=>({
+  const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>({
    send(raw){const input=piWorkerInputSchema.parse(raw);if(input.kind==='inspect')queueMicrotask(()=>{message({kind:'catalog',catalog:catalog(false)});message({kind:'done'});exit(0);});
     if(input.kind==='stop')queueMicrotask(()=>{if(saved!==null)message({kind:'auth_state',provider:'fixture',configured:saved});message({kind:'error',message:'模型操作已取消。'});exit(1);});},
    onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
@@ -248,7 +250,7 @@ test('取消认证立即禁止提交迟到密钥，仍等待 Worker 确认凭证
   const sent: string[] = [];
   let workerMessage: (message: unknown) => void = () => {};
   let workerExit: (code: number | null) => void = () => {};
-  const host = new PiHost({ directory, busy: () => false, spawn: () => {
+  const host = new PiHost({ directory, hasActiveExecution: () => false, spawn: () => {
     let message: (raw: unknown) => void = () => {};
     let exit: (code: number | null) => void = () => {};
     return {
@@ -308,7 +310,7 @@ test('取消认证立即禁止提交迟到密钥，仍等待 Worker 确认凭证
 test('BUG-0035：worker 刷新异常保留最后可用目录',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-refresh-error-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};let calls=0;
  const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
- const host=new PiHost({directory,busy:()=>false,spawn:()=>({
+ const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>({
   send(){calls++;queueMicrotask(()=>{if(calls===1){message({kind:'catalog',catalog});message({kind:'done'});exit(0);}else exit(1);});},
   onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
  })});
@@ -325,7 +327,7 @@ test('BUG-0039：真实 PiHost resident 通道仅传可克隆 DTO，同一通道
   const events:string[]=[];for(const text of ['第一条','第二条']){const result=await process.run({...turn(text),onEvent:event=>events.push(event.text)});assert.equal(result.text,`回复：${text}`);}
   assert.deepEqual(events,['增量','增量']);assert.deepEqual(exits,[]);assert.equal(h.exited(),false);
   assert.equal(h.received.filter(m=>m.kind==='agent_open').length,1);assert.equal(h.received.filter(m=>m.kind==='agent_turn').length,2);
-  const run=h.received.find(m=>m.kind==='agent_turn');assert.ok(run);assert.deepEqual(Object.keys(run).sort(),['kind','runId','text']);
+  const run=h.received.find(m=>m.kind==='agent_turn');assert.ok(run);assert.deepEqual(Object.keys(run).sort(),['kind','maxTurns','runId','text']);
   assert.equal(h.markers.at(-1),join(h.input.sessionDirectory,`process-${h.input.agentId}`));
   const opened=h.received.find(m=>m.kind==='agent_open');assert.ok(opened?.kind==='agent_open');assert.equal('browserRuntime' in opened.input,false);
   await process.close();assert.equal(h.exited(),true);assert.deepEqual(exits,[null]);
@@ -395,7 +397,7 @@ test('PiHost.shutdown 先发送 stop 等待 inspect worker 优雅落盘并退出
   let forceExit: (code: number | null) => void = () => {};
   const host = new PiHost({
     directory,
-    busy: () => false,
+    hasActiveExecution: () => false,
     spawn: () => {
       spawnCount++;
       let message: (raw: unknown) => void = () => {};
@@ -448,7 +450,7 @@ test('异步目录、认证链接、提示和终态发出状态变化通知', as
   let receive: (raw: unknown) => void = () => {}; let finish: (code: number | null) => void = () => {};
   let host: PiHost;
   const catalog = [{ id: 'fixture', name: 'Fixture', configured: false, authTypes: ['oauth'], models: [] }];
-  host = new PiHost({ directory, busy: () => false, onChange: () => { const state = host.snapshot(); changes.push(state.auth.state === 'running' ? `${state.auth.url ?? ''}|${state.auth.prompt?.message ?? ''}` : state.auth.state); }, spawn: () => {
+  host = new PiHost({ directory, hasActiveExecution: () => false, onChange: () => { const state = host.snapshot(); changes.push(state.auth.state === 'running' ? `${state.auth.url ?? ''}|${state.auth.prompt?.message ?? ''}` : state.auth.state); }, spawn: () => {
     let message: (raw: unknown) => void = () => {}; let exit: (code: number | null) => void = () => {};
     return { send(input) {
       if (input.kind === 'inspect') queueMicrotask(() => { message({ kind: 'catalog', catalog }); message({ kind: 'done' }); exit(0); });
@@ -504,7 +506,7 @@ test('testConnection 通过 probe worker 真实探测所选模型权限并脱敏
   const directory = await mkdtemp(join(tmpdir(), 'walla-host-test-conn-'));
   let failMode: 'none' | 'probe_denied' | 'worker_error' = 'none';
   const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const], models: [{ id: 'm1', name: 'M1', thinkingLevels: ['medium' as const] }] }];
-  const host = new PiHost({ directory, busy: () => false, spawn: () => {
+  const host = new PiHost({ directory, hasActiveExecution: () => false, spawn: () => {
     let message: (raw: unknown) => void = () => {}; let exit: (code: number | null) => void = () => {};
     return {
       send(raw) {
@@ -547,4 +549,48 @@ test('testConnection 通过 probe worker 真实探测所选模型权限并脱敏
     assert.equal(errResult.ok, false);
     assert.doesNotMatch(errResult.message, /sk-secret123/);
   } finally { await host.shutdown(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('空闲常驻会话不阻塞模型配置，真实执行中的 Run 仍然锁定', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-host-idle-lock-'));
+  let hasActiveExecution = false;
+  const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const],
+    models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const] }] }];
+  let spawnCount = 0;
+  const host = new PiHost({
+    directory,
+    hasActiveExecution: () => hasActiveExecution,
+    spawn: () => {
+      spawnCount++;
+      let message: (raw: unknown) => void = () => {};
+      let exit: (code: number | null) => void = () => {};
+      return {
+        send(raw) {
+          const input = piWorkerInputSchema.parse(raw);
+          if (input.kind === 'inspect' || input.kind === 'logout') queueMicrotask(() => {
+            message({ kind: 'catalog', catalog }); message({ kind: 'done' }); exit(0);
+          });
+        },
+        onMessage(fn) { message = fn; },
+        onExit(fn) { exit = fn; },
+        onSpawn() {},
+        kill() { exit(1); },
+      };
+    },
+  });
+  try {
+    await host.load();
+    assert.equal(spawnCount, 1);
+    // A cached resident session process must not look like an executing Run.
+    assert.equal(host.snapshot().locked, false);
+    await host.configure({ ...settings(), timeoutMinutes: 9 });
+    assert.equal(host.snapshot().settings.timeoutMinutes, 9);
+    await host.refresh();
+    hasActiveExecution = true;
+    assert.equal(host.snapshot().locked, true);
+    await assert.rejects(host.configure({ ...settings(), timeoutMinutes: 7 }), /任务或设置操作进行中/);
+  } finally {
+    await host.shutdown();
+    await rm(directory, { recursive: true, force: true });
+  }
 });

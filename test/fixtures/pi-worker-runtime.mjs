@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const directory = process.argv[2];
+const entry = process.argv[3] ?? 'control';
 const provider = 'kimi-coding';
 const k31 = { id: 'k9-synthetic-remote-test', name: 'Kimi Synthetic Remote', api: 'openai-completions', provider,
   baseUrl: 'https://api.kimi.com/coding/v1', reasoning: true, input: ['text'],
@@ -24,19 +25,80 @@ const requestCount = async () => {
   catch { return 0; }
 };
 
+// Keep the bundle under the project so production external packages resolve exactly as they do in dist/.
+async function bundle(source, workerPath) {
+  await build({ entryPoints: [join(root, source)], outfile: workerPath, bundle: true,
+    packages: 'external', platform: 'node', format: 'esm', target: 'node24' });
+}
+
+function forkWorker(workerPath, serviceName, env = {}, stdio = 'pipe') {
+  const child = utilityProcess.fork(workerPath, ['--goallead-catalog-test'], {
+    stdio, serviceName, env: { ...process.env, ...env },
+  });
+  if (stdio === 'pipe') { child.stdout?.resume(); child.stderr?.on('data', chunk => console.error(String(chunk))); }
+  return child;
+}
+
+// One isolated worker process, one raw message: proves the entry rejects foreign protocol input.
+function attempt(workerPath, message) {
+  const child = forkWorker(workerPath, 'GoalLead Worker Protocol Test');
+  return new Promise((resolve, reject) => {
+    const messages = [];
+    const timer = setTimeout(() => { child.kill(); reject(new Error('worker timeout')); }, 10000);
+    child.on('message', output => messages.push(output));
+    child.once('exit', code => { clearTimeout(timer); resolve({ code, messages }); });
+    child.postMessage(message);
+  });
+}
+
 async function main() {
   await app.whenReady();
-  // Keep the bundle under the project so production external packages resolve exactly as they do in dist/.
-  const workerPath = join(root, 'work', `pi-worker-runtime-${process.pid}.mjs`);
-  await build({ entryPoints: [join(root, 'src/pi/pi-worker.ts')], outfile: workerPath, bundle: true,
-    packages: 'external', platform: 'node', format: 'esm', target: 'node24' });
-  async function operation(input, options = {}) {
-    const child = utilityProcess.fork(workerPath, ['--goallead-catalog-test'], {
-      stdio: 'pipe', serviceName: 'GoalLead Catalog Test',
-      env: { ...process.env, NODE_OPTIONS: `--import=${join(root, 'test/fixtures/pi-worker-fetch-stub.mjs')}`,
-        GOALLEAD_CATALOG_FIXTURE: fixturePath, GOALLEAD_CATALOG_LOG: logPath },
+  if (entry.startsWith('session')) return sessionWorker();
+  return controlWorker();
+}
+
+async function sessionWorker() {
+  const workerPath = join(root, 'dist', 'electron', 'pi-session-worker.mjs');
+  try {
+    // One fresh Electron app per case: proves the entry's own protocol boundary without cross-child coupling.
+    if (entry === 'session-foreign') {
+      // Control-plane message must never be sniffed into a Run session.
+      const foreign = await attempt(workerPath, { kind: 'inspect', directory: join(directory, 'pi'), mode: 'cache' });
+      assert.equal(foreign.code, 0, JSON.stringify(foreign));
+      assert.deepEqual(foreign.messages, [{ kind: 'agent_error', runId: null, error: 'Agent 请求格式无效。' }]);
+      console.log(`PI_SESSION_WORKER_RESULT ${JSON.stringify({ foreignMessageRejected: true })}`);
+      return;
+    }
+    // A Run turn before any session bind is a protocol error, not an open; the worker survives it.
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const child = utilityProcess.fork(workerPath, ['--goallead-catalog-test'], { serviceName: 'GoalLead Session Protocol Test' });
+    const messages = [];
+    const exited = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { child.kill(); reject(new Error('session worker timeout')); }, 10000);
+      child.once('exit', code => { clearTimeout(timer); resolve(code); });
     });
-    child.stdout?.resume(); child.stderr?.on('data', chunk => console.error(String(chunk)));
+    child.on('message', message => messages.push(message));
+    child.postMessage({ kind: 'agent_turn', runId, text: '尚未绑定时不得执行', maxTurns: 16 });
+    for (let attempt = 0; attempt < 100 && messages.length === 0; attempt++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual(messages, [{ kind: 'agent_error', runId, error: 'Agent 尚未就绪或正在处理消息。' }]);
+    child.postMessage({ kind: 'agent_close' });
+    assert.equal(await exited, 0);
+    console.log(`PI_SESSION_WORKER_RESULT ${JSON.stringify({ runBeforeBindRejected: true, closedExit: 0 })}`);
+  } finally { app.quit(); }
+}
+
+async function controlWorker() {
+  const workerPath = join(root, 'work', `pi-control-worker-runtime-${process.pid}.mjs`);
+  await bundle('src/pi/pi-control-worker.ts', workerPath);
+  // Resident protocol input must be rejected by the control entry, never routed to a session.
+  const foreign = await attempt(workerPath, { kind: 'agent_close' });
+  assert.equal(foreign.code, 0, JSON.stringify(foreign));
+  assert.deepEqual(foreign.messages, [{ kind: 'error', message: '模型请求格式无效。' }]);
+  async function operation(input, options = {}) {
+    const child = forkWorker(workerPath, 'GoalLead Catalog Test', {
+      NODE_OPTIONS: `--import=${join(root, 'test/fixtures/pi-worker-fetch-stub.mjs')}`,
+      GOALLEAD_CATALOG_FIXTURE: fixturePath, GOALLEAD_CATALOG_LOG: logPath,
+    });
     return new Promise((resolve, reject) => {
       let catalog, authState; const messages = [];
       const poll = options.cancelAfterRequest ? setInterval(() => { void requestCount().then(count => {
@@ -90,9 +152,10 @@ async function main() {
     const cancelled = await operation({ kind: 'login', directory: join(directory, 'pi'), provider, authType: 'api_key' },
       { cancelAfterRequest: nextRequest, allowError: true });
     assert.deepEqual(cancelled.authState, { kind: 'auth_state', provider, configured: true });
-    console.log(`PI_WORKER_RESULT ${JSON.stringify({ loginAutomaticRefresh: true, crossWorkerCache: true,
-      staleAutomaticRefresh: true, freshWindowReused: true, manualForce: true, failureWarning: warning,
-      retainedAfterFailure: true, cancellationRechecked: true, cancellationReported: true, requests: await requestCount() })}`);
+    console.log(`PI_WORKER_RESULT ${JSON.stringify({ foreignMessageRejected: true, loginAutomaticRefresh: true,
+      crossWorkerCache: true, staleAutomaticRefresh: true, freshWindowReused: true, manualForce: true,
+      failureWarning: warning, retainedAfterFailure: true, cancellationRechecked: true,
+      cancellationReported: true, requests: await requestCount() })}`);
   } finally { await rm(workerPath, { force: true }); app.quit(); }
 }
 void main().catch(error => { console.error(error); app.exit(1); });

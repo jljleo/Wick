@@ -19,8 +19,13 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - name: Configure Electron sandbox for headless worker tests
+        run: |
+          node node_modules/electron/install.js
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - run: npm run check
       - run: npm run build
       - run: npm run test:ui
       - name: Run headless Node regression tests
-        run: npm run test:headless
+        run: xvfb-run -a npm run test:headless

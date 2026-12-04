@@ -13,7 +13,7 @@ const marker = 'controlled-agent-marker';
 type Signal = number | NodeJS.Signals | undefined;
 type Outcome = 'ok' | 'ESRCH' | 'EPERM' | 'UNKNOWN';
 
-async function recover(outcomes: Outcome[]) {
+async function recover(outcomes: Outcome[], command = `node pi-session-worker.mjs --goallead-agent ${marker}`) {
   let call = 0;
   const context = vm.createContext({
     process: {
@@ -26,13 +26,28 @@ async function recover(outcomes: Outcome[]) {
         return true;
       },
     },
-    exec: async () => ({ stdout: `node pi-worker.mjs --goallead-pi ${marker}` }),
+    exec: async () => ({ stdout: command }),
     setTimeout(callback: () => void) { callback(); return 0; },
   });
   vm.runInContext(`${helper}\nglobalThis.recoverAgentProcess = recoverAgentProcess;`, context);
   const result = await (context as { recoverAgentProcess(pid: number, marker: string): Promise<boolean> }).recoverAgentProcess(987654321, marker);
   return { result, calls: call };
 }
+
+test('恢复识别旧版与双 Worker 的真实启动参数，但不操作无关进程', async () => {
+  const cases = [
+    { name: '旧版常驻 Worker', command: `node pi-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
+    { name: '新版会话 Worker', command: `node pi-session-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
+    { name: '新版控制 Worker', command: `node pi-control-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
+    { name: '同名参数但无关入口', command: `node unrelated-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok'] as Outcome[], expected: false },
+    { name: '旧入口但身份 marker 不符', command: 'node pi-worker.mjs --goallead-agent another-marker', outcomes: ['ok'] as Outcome[], expected: false },
+  ];
+  for (const scenario of cases) {
+    const actual = await recover(scenario.outcomes, scenario.command);
+    assert.equal(actual.result, scenario.expected, scenario.name);
+    assert.equal(actual.calls, scenario.outcomes.length, scenario.name);
+  }
+});
 
 test('BUG-0058：只有 ESRCH 能确认恢复进程结束', async () => {
   const cases: { name: string; outcomes: Outcome[]; expected: boolean }[] = [

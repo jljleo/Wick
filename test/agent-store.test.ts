@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { newAgent } from '../src/core/agent-contract.ts';
 import { Store } from '../src/storage/store.ts';
@@ -70,29 +71,57 @@ test('运行中的会话不能删除，结束后删除会级联清理消息、�
   }
 });
 
-test('浏览器事件拒绝其他会话的 Worker 身份', async () => {
+test('新写入事件含已退役 browser 键时被严格契约拒绝', async () => {
   const f = await fixture();
   const a = newAgent({ title: '价格任务', model });
-  const b = newAgent({ title: '另一任务', model });
   try {
     f.store.agents.create(a);
-    f.store.agents.create(b);
-    assert.throws(() => f.store.agents.event(b.id, null, {
-      kind: 'change',
-      text: '错误的浏览器证据',
-      exitCode: 0,
-      browser: {
-        executionId: randomUUID(),
-        workerId: a.id,
-        session: 'research',
-        phase: 'finished',
-        outcome: 'completed',
-        screenshots: [],
-        truncated: false,
-      },
-    }), /Worker 身份不符/);
-    assert.deepEqual(f.store.agents.events([b.id]), []);
+    assert.throws(() => f.store.agents.event(a.id, null, {
+      kind: 'status',
+      text: '历史浏览器证据',
+      exitCode: null,
+      browser: { executionId: randomUUID(), phase: 'finished', outcome: 'completed' },
+    } as never));
+    assert.deepEqual(f.store.agents.events([a.id]), []);
   } finally {
     await f.close();
+  }
+});
+
+test('读取历史遗留 browser 键的 agent_events 行时兼容剥离且可正常列出', async () => {
+  const f = await fixture();
+  const a = newAgent({ title: '历史任务', model });
+  try {
+    f.store.agents.create(a);
+    const run = f.store.agents.startTurn(a.id, '历史执行', null);
+    f.store.agents.event(a.id, run.id, {
+      kind: 'change', text: '浏览器动作完成', exitCode: 0,
+      browserAction: {
+        name: 'click', browserId: 'fixture-browser', tabId: 1,
+        outcome: 'completed', summary: '点击完成',
+      },
+    });
+    const eventId = f.store.agents.events([a.id])[0]!.id;
+    f.store.close();
+    // Simulate a row persisted before the legacy `browser` field was retired.
+    const db = new DatabaseSync(f.path);
+    try {
+      db.prepare("UPDATE agent_events SET data=json_set(data,'$.browser',json(?)) WHERE id=?")
+        .run(JSON.stringify({
+          executionId: randomUUID(), workerId: a.id, session: 'legacy',
+          phase: 'finished', outcome: 'completed', screenshots: ['legacy.png'], truncated: false,
+        }), eventId);
+    } finally { db.close(); }
+    const reopened = new Store(f.path);
+    try {
+      const events = reopened.agents.events([a.id]);
+      assert.equal(events.length, 1);
+      assert.equal(events[0]?.browserAction?.name, 'click');
+      assert.equal('browser' in events[0]!, false);
+      assert.equal(reopened.agents.storedEvent(a.id, eventId).text, '浏览器动作完成');
+      assert.deepEqual(reopened.agents.eventsForRun(a.id, run.id).length, 1);
+    } finally { reopened.close(); }
+  } finally {
+    await rm(join(f.path, '..'), { recursive: true, force: true });
   }
 });

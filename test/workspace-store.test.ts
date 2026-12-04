@@ -142,6 +142,32 @@ test('用量按 entry 去重、校验执行归属，删除任务后保留快照'
   }
 });
 
+test('单任务用量直接 SQL 聚合，无记录返回 null 且不经过全量统计', async () => {
+  const f = await fixture();
+  try {
+    const task = f.store.workspace.createTask({ title: '单任务用量', model });
+    assert.equal(f.store.workspace.taskUsage(task.task.id), null);
+    const entry = (entryId: string, input: number, output: number) => ({
+      entryId, timestamp: '2026-11-02T00:00:00.000Z', provider: 'fixture', model: 'browser',
+      input, output, cacheRead: 1, cacheWrite: 2, totalTokens: input + output,
+    });
+    f.store.workspace.recordUsage(task.session.id, null, entry('usage-1', 3, 4));
+    f.store.workspace.recordUsage(task.session.id, null, entry('usage-2', 5, 6));
+    const other = f.store.workspace.createTask({ title: '其他任务', model });
+    f.store.workspace.recordUsage(other.session.id, null, entry('usage-3', 7, 8));
+    const aggregated = f.store.workspace.taskUsage(task.task.id);
+    assert.deepEqual(aggregated, f.store.workspace.usage({ taskId: task.task.id }).totals);
+    assert.deepEqual(aggregated, { input: 8, output: 10, cacheRead: 2, cacheWrite: 4, totalTokens: 18 });
+    const { workspace } = f.store;
+    const original = workspace.usage;
+    workspace.usage = () => { throw new Error('taskUsage 不得调用全量用量统计'); };
+    try { assert.deepEqual(workspace.taskUsage(task.task.id), aggregated); }
+    finally { workspace.usage = original; }
+  } finally {
+    await f.close();
+  }
+});
+
 test('本地日期筛选与聚合使用同一 IANA 时区，原始时间仍按 UTC 保存', async () => {
   const f = await fixture();
   try {

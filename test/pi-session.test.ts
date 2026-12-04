@@ -366,6 +366,8 @@ test('只有成功的人工回应补充额度，minor 和失败请求仍受自�
       f.faux.setResponses([tool, tool, fauxAssistantMessage('不应接受超限结果')]);
       await assert.rejects(session.run(f.runInput('验证自动循环上限')), /轮数上限/);
       assert.equal(hostCalls, 2);
+      f.faux.setResponses([tool, tool, fauxAssistantMessage('本轮三轮回路已允许')]);
+      assert.equal((await session.run({ ...f.runInput('仅提高本轮上限'), maxTurns: 3 })).text, '本轮三轮回路已允许');
     } finally { await session.close(); await f.clean(); }
   }
 });
@@ -503,7 +505,7 @@ test('cancel releases a pending browser tool without closing the resident sessio
   const toolStarted = new Promise<void>(resolve => { notifyTool = resolve; });
   try {
     const session = await openPiSession(f.input, async action => {
-      assert.equal(action.kind, 'browser');
+      assert.equal(action.kind, 'capability');
       notifyTool();
       return new Promise<PeerResult>(() => {});
     }, f.runtime);

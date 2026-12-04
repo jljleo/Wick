@@ -115,7 +115,10 @@ store.agents.event(longTask.session.id, longRun.id, {
   kind: 'status',
   exitCode: null,
   text: '完成截图采集',
-  browser: { executionId: randomUUID(), workerId: longTask.session.id, session: 'main', phase: 'finished', outcome: 'completed', screenshots: ['chart.png'], truncated: false },
+  browserAction: {
+    name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed',
+    summary: '已采集任务页截图', screenshot: 'chart.png',
+  },
 });
 store.agents.finishTurn(
   longTask.session.id,

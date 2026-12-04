@@ -68,7 +68,7 @@ export function residentProcess(channel: PiChannel, input: AgentOpen, onExit: (e
         const abort = () => { safeSend({kind:'agent_cancel',runId:turn.id}); timer = setTimeout(() => channel.kill(),1500); timer.unref(); };
         active = {id:turn.id,input:turn,resolve,reject,cleanup:()=> { turn.signal.removeEventListener('abort',abort); if(timer)clearTimeout(timer); }};
         turn.signal.addEventListener('abort',abort,{once:true});
-        safeSend({kind:'agent_turn',runId:turn.id,text:turn.text});
+        safeSend({kind:'agent_turn',runId:turn.id,text:turn.text,maxTurns:turn.maxTurns??input.settings.maxTurns});
         if(turn.signal.aborted)abort();
       });
     },

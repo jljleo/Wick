@@ -31,7 +31,7 @@ export function GlanceBubble() {
   const pending = allPending[currentPendingIndex];
   const sorted = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const unreadTask = sorted.find(item => companionState?.unreadTaskIds?.includes(item.id));
-  const task = tasks.find(item => item.id === pending?.taskId) ?? unreadTask ?? sorted.find(item => details[item.id]?.messages.some(message => message.role === 'assistant') || details[item.id]?.events.some(event => event.browser?.screenshots.length)) ?? sorted[0];
+  const task = tasks.find(item => item.id === pending?.taskId) ?? unreadTask ?? sorted.find(item => details[item.id]?.messages.some(message => message.role === 'assistant') || details[item.id]?.events.some(event => event.browserAction?.screenshot)) ?? sorted[0];
   const request = pending?.kind === 'input' ? task?.pending.find(item => item.sessionId === pending.sessionId && item.request?.requestId === pending.requestId)?.request : null;
   const requestKey = pending?.requestId ? `${pending.taskId}:${pending.sessionId}:${pending.requestId}` : '';
   const answer = requestKey ? (answerMap[requestKey] ?? '') : '';
@@ -55,8 +55,8 @@ export function GlanceBubble() {
   useEffect(() => {
     if (task && !details[task.id]) void refreshTask(task.id).catch(() => {});
   }, [task?.id, details, refreshTask]);
-  const artifact = task ? [...(details[task.id]?.events ?? [])].reverse().find(event => event.browser?.screenshots.length) : undefined;
-  const imagePath = artifact?.browser?.screenshots.at(-1);
+  const artifact = task ? [...(details[task.id]?.events ?? [])].reverse().find(event => event.browserAction?.screenshot) : undefined;
+  const imagePath = artifact?.browserAction?.screenshot;
   useEffect(() => {
     let active = true; setThumbnail(null);
     if (task && artifact && imagePath) void getDesktopApi().getTaskScreenshot({ taskId: task.id, sessionId: artifact.agentId, eventId: artifact.id, path: imagePath }).then(image => { if (active) setThumbnail(image); }).catch(() => {});

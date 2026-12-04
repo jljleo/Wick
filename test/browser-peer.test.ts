@@ -4,17 +4,21 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium, type CDPSession, type Page } from 'playwright-core';
+import { randomUUID } from 'node:crypto';
 import { peerActionSchema, peerResultSchema } from '../src/core/agent-contract.ts';
+import { BrowserCapability } from '../src/browser/browser-capability.ts';
+import { browserResultDataSchema } from '../src/browser/browser-bridge-contract.ts';
+import { browserActionSchema } from '../src/browser/browser-bridge-contract.ts';
 import { createBrowserTools } from '../src/pi/pi-browser.ts';
 import { Store } from '../src/storage/store.ts';
 import { UserError } from '../src/storage/domain.ts';
 import { Workbench } from '../src/core/workbench.ts';
 import { FakeRuntime, settings } from './agent-fixture.ts';
 import { BrowserBridgeServer } from '../src/browser/browser-bridge.ts';
-import { BrowserPeerSession, summarizeBrowserAction } from '../src/browser/browser-peer.ts';
+import { BrowserPeerSession } from '../src/browser/browser-peer.ts';
 
 test('浏览器 peer 只接受固定动作和无凭据的 HTTP(S) 地址', () => {
-  const parse = (action: unknown) => peerActionSchema.safeParse({ kind: 'browser', action });
+  const parse = (action: unknown) => browserActionSchema.safeParse(action);
   assert.equal(parse({ name: 'list_tabs' }).success, true);
   assert.equal(parse({ name: 'navigate', browserId: 'browser', tabId: 1, url: 'https://example.org/' }).success, true);
   for (const action of [
@@ -46,13 +50,14 @@ test('list_tabs 只向模型返回已授权浏览器和标签，审批信息留�
   const peer = new BrowserPeerSession(bridge, tmpdir());
   try {
     const tools = createBrowserTools(async action => {
-      assert.equal(action.kind, 'browser');
-      return peerResultSchema.parse({ kind: 'browser', ok: true, data: await peer.execute(action.action) });
+      assert.equal(action.kind, 'capability');
+      if (action.kind !== 'capability') throw new Error('unexpected action');
+      return peerResultSchema.parse({ kind: 'capability', ok: true, data: await peer.execute(browserActionSchema.parse(action.action)) });
     });
     const output = await tools.find(tool => tool.name === 'list_tabs')!
       .execute('call', {}, undefined, undefined, undefined as never);
     const text = output.content.map(block => block.type === 'text' ? block.text : '').join('');
-    assert.deepEqual(JSON.parse(text), { kind: 'browser', ok: true, data: { tree: {
+    assert.deepEqual(JSON.parse(text), { kind: 'capability', ok: true, data: { tree: {
       running: tree.running, port: tree.port, error: tree.error,
       browsers: tree.browsers.map(({ focusedWindowId: _focusedWindowId, ...browser }) => browser),
     } } });
@@ -98,15 +103,15 @@ test('浏览器失败码和截图归属被记录，停止时释放驱动', async
   const stopped = new Promise<void>(resolve => { finish = resolve; });
   let closed = 0;
   const runtime = new FakeRuntime(async turn => {
-    const observed = await turn.onPeerAction({ kind: 'browser', action: {
+    const observed = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: {
       name: 'observe', browserId: 'browser', tabId: 1, screenshot: true,
     } });
-    assert.equal(observed.kind === 'browser' && observed.ok, true);
-    const failure = await turn.onPeerAction({ kind: 'browser', action: {
+    assert.equal(observed.kind === 'capability' && observed.ok, true);
+    const failure = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: {
       name: 'click', browserId: 'browser', tabId: 1, ref: 'old',
     } });
-    assert.equal(failure.kind === 'browser' && failure.error?.code, 'STALE_REF');
-    await turn.onPeerAction({ kind: 'browser', action: {
+    assert.equal(failure.kind === 'capability' && failure.error?.code, 'STALE_REF');
+    await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: {
       name: 'wait_for', browserId: 'browser', tabId: 1, ms: 10000,
     } });
     return { text: '不应完成' };
@@ -151,10 +156,10 @@ test('Workbench 记录浏览器动作并在执行结束后释放驱动', async (
   const store = new Store(join(root, 'tasks.sqlite'));
   let closed = 0;
   const runtime = new FakeRuntime(async turn => {
-    const result = await turn.onPeerAction({ kind: 'browser', action: {
+    const result = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: {
       name: 'click', browserId: 'browser', tabId: 1, ref: 'e1',
     } });
-    assert.deepEqual(result, { kind: 'browser', ok: true, data: { x: 42, y: 24 } });
+    assert.deepEqual(result, { kind: 'capability', ok: true, data: { x: 42, y: 24 } });
     return { text: '完成' };
   });
   const lead = new Workbench({ store, agent: runtime, directory: root, settings,
@@ -180,24 +185,45 @@ test('Workbench 记录浏览器动作并在执行结束后释放驱动', async (
   }
 });
 
-test('驱动释放失败时不把执行标为成功', async () => {
+test('驱动释放失败保留当前失败结果，后续纯消息与浏览器动作使用新 peer', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-browser-peer-close-'));
   const store = new Store(join(root, 'tasks.sqlite'));
+  let useBrowser = true;
+  let opened = 0;
+  let closed = 0;
   const runtime = new FakeRuntime(async turn => {
-    await turn.onPeerAction({ kind: 'browser', action: { name: 'list_tabs' } });
+    if (useBrowser) {
+      await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'list_tabs' } });
+    }
     return { text: '完成' };
   });
   const lead = new Workbench({ store, agent: runtime, directory: root, settings,
-    browser: () => ({
-      async execute() { return {}; },
-      async close() { throw new Error('detach failed'); },
-    }),
+    browser: () => {
+      opened++;
+      return {
+        async execute() { return {}; },
+        async close() { if (++closed === 1) throw new Error('detach failed'); },
+      };
+    },
   });
   try {
     const task = lead.createTask({ title: '释放失败' });
     lead.sendTaskMessage({ taskId: task.id, text: '读取标签' });
     await lead.wait(task.primarySessionId);
     assert.equal(lead.getTask(task.id).runs[0]?.status, 'failed');
+
+    useBrowser = false;
+    lead.sendTaskMessage({ taskId: task.id, text: '普通消息' });
+    await lead.wait(task.primarySessionId);
+    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded', JSON.stringify(lead.getTask(task.id).runs[0]));
+    assert.equal(opened, 1, '纯消息不应创建 peer');
+
+    useBrowser = true;
+    lead.sendTaskMessage({ taskId: task.id, text: '再次读取标签' });
+    await lead.wait(task.primarySessionId);
+    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+    assert.equal(opened, 2, '失败后必须重新建立 peer');
+    assert.equal(closed, 2, '每个实际创建的 peer 只释放一次');
   } finally {
     await lead.shutdown();
     store.close();
@@ -341,20 +367,20 @@ test('Workbench 保留浏览器诊断错误码、可读摘要且不泄露 fill �
   const store = new Store(join(root, 'tasks.sqlite'));
   const secretInput = 'top-secret-password-999';
   const runtime = new FakeRuntime(async turn => {
-    const r1 = await turn.onPeerAction({ kind: 'browser', action: { name: 'list_tabs' } });
-    assert.equal(r1.kind === 'browser' && r1.ok, true);
-    const r2 = await turn.onPeerAction({ kind: 'browser', action: { name: 'focus_tab', browserId: 'chrome-1', tabId: 1 } });
-    assert.equal(r2.kind === 'browser' && !r2.ok && r2.error?.code, 'BRIDGE_UNAVAILABLE');
-    const r3 = await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 99 } });
-    assert.equal(r3.kind === 'browser' && !r3.ok && r3.error?.code, 'TAB_NOT_FOUND');
-    const r4 = await turn.onPeerAction({ kind: 'browser', action: { name: 'wait_for', browserId: 'chrome-1', tabId: 1, text: '欢迎' } });
-    assert.equal(r4.kind === 'browser' && !r4.ok && r4.error?.code, 'TIMEOUT');
-    const r5 = await turn.onPeerAction({ kind: 'browser', action: { name: 'fill', browserId: 'chrome-1', tabId: 1, ref: 'e1', text: secretInput } });
-    assert.equal(r5.kind === 'browser' && !r5.ok && r5.error?.code, 'BROWSER_ACTION_FAILED');
-    assert.equal(r5.kind === 'browser' && r5.error?.message.includes(secretInput), false);
-    assert.match(r5.kind === 'browser' ? r5.error?.message ?? '' : '', /元素不可见/);
-    const r6 = await turn.onPeerAction({ kind: 'browser', action: { name: 'fill', browserId: 'chrome-1', tabId: 1, ref: 'e1', text: secretInput } });
-    assert.equal(r6.kind === 'browser' && r6.ok, true);
+    const r1 = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'list_tabs' } });
+    assert.equal(r1.kind === 'capability' && r1.ok, true);
+    const r2 = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'focus_tab', browserId: 'chrome-1', tabId: 1 } });
+    assert.equal(r2.kind === 'capability' && !r2.ok && r2.error?.code, 'BRIDGE_UNAVAILABLE');
+    const r3 = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 99 } });
+    assert.equal(r3.kind === 'capability' && !r3.ok && r3.error?.code, 'TAB_NOT_FOUND');
+    const r4 = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'wait_for', browserId: 'chrome-1', tabId: 1, text: '欢迎' } });
+    assert.equal(r4.kind === 'capability' && !r4.ok && r4.error?.code, 'TIMEOUT');
+    const r5 = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'fill', browserId: 'chrome-1', tabId: 1, ref: 'e1', text: secretInput } });
+    assert.equal(r5.kind === 'capability' && !r5.ok && r5.error?.code, 'BROWSER_ACTION_FAILED');
+    assert.equal(r5.kind === 'capability' && r5.error?.message.includes(secretInput), false);
+    assert.match(r5.kind === 'capability' ? r5.error?.message ?? '' : '', /元素不可见/);
+    const r6 = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'fill', browserId: 'chrome-1', tabId: 1, ref: 'e1', text: secretInput } });
+    assert.equal(r6.kind === 'capability' && r6.ok, true);
     return { text: '完成' };
   });
   let fillAttempts = 0;
@@ -410,14 +436,14 @@ test('browserAction 触发并解除未知结果核对门禁（只读和执行前
   let mode: 'readonly' | 'prefail' | 'mutated-fail' = 'readonly';
   const runtime = new FakeRuntime(async turn => {
     if (mode === 'readonly') {
-      await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', browserId: 'b', tabId: 1 } });
+      await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'observe', browserId: 'b', tabId: 1 } });
       throw new Error('模型响应中断');
     }
     if (mode === 'prefail') {
-      await turn.onPeerAction({ kind: 'browser', action: { name: 'click', browserId: 'b', tabId: 1, ref: 'e1' } });
+      await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'click', browserId: 'b', tabId: 1, ref: 'e1' } });
       throw new Error('模型响应中断');
     }
-    await turn.onPeerAction({ kind: 'browser', action: { name: 'click', browserId: 'b', tabId: 1, ref: 'e1' } });
+    await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'click', browserId: 'b', tabId: 1, ref: 'e1' } });
     throw new Error('网络中断');
   });
   const lead = new Workbench({ store, agent: runtime, directory: root, settings,
@@ -461,42 +487,45 @@ test('browserAction 触发并解除未知结果核对门禁（只读和执行前
   }
 });
 
-test('peerResultSchema 校验 click 返回的 openedTab 与摘要拼接', () => {
-  const valid = peerResultSchema.safeParse({
-    kind: 'browser',
-    ok: true,
-    data: {
-      x: 12,
-      y: 34,
-      openedTab: { tabId: 88, title: '热搜详情', url: 'https://example.com/news' },
-    },
-  });
-  assert.equal(valid.success, true);
-
+test('BrowserCapability 在能力 seam 校验 openedTab 并生成动作摘要', async () => {
   for (const invalidOpenedTab of [
     { tabId: 0, title: 'bad', url: 'https://example.com' },
     { tabId: 8, title: 'bad' },
     { tabId: 8, title: 'bad', url: 'https://example.com', extra: true },
     { tabId: 8, title: 'a'.repeat(501), url: 'https://example.com' },
   ]) {
-    const parsed = peerResultSchema.safeParse({
-      kind: 'browser',
-      ok: true,
-      data: { x: 1, y: 2, openedTab: invalidOpenedTab },
-    });
-    assert.equal(parsed.success, false, JSON.stringify(invalidOpenedTab));
+    assert.equal(browserResultDataSchema.safeParse({ x: 1, y: 2, openedTab: invalidOpenedTab }).success, false,
+      JSON.stringify(invalidOpenedTab));
   }
 
-  const summaryWithTab = summarizeBrowserAction(
-    { name: 'click', browserId: 'chrome-1', tabId: 1, ref: 'e9' },
-    { x: 100, y: 200, openedTab: { tabId: 88, title: '大河奔涌   启新章\n次行忽略', url: 'https://example.com/news' } },
-  );
-  assert.equal(summaryWithTab, '点击 e9 (100, 200) · 新标签 88 (大河奔涌 启新章)');
-  const summaryPlain = summarizeBrowserAction(
-    { name: 'click', browserId: 'chrome-1', tabId: 1, ref: 'e9' },
-    { x: 100, y: 200 },
-  );
-  assert.equal(summaryPlain, '点击 e9 (100, 200)');
+  let data: Record<string, unknown> = {
+    x: 100, y: 200, openedTab: { tabId: 88, title: '大河奔涌   启新章\n次行忽略', url: 'https://example.com/news' },
+  };
+  const capability = new BrowserCapability(() => ({
+    async execute() { return browserResultDataSchema.parse(data); },
+    async close() {},
+  }));
+  const run = () => ({
+    session: { sessionId: randomUUID(), directory: tmpdir() },
+    runId: randomUUID(), signal: new AbortController().signal, active: () => true,
+  });
+  const outcome = await capability.execute(run(), { name: 'click', browserId: 'chrome-1', tabId: 1, ref: 'e9' });
+  assert.equal(outcome.error, undefined);
+  assert.match(outcome.event?.browserAction?.summary ?? '', /点击 e9 \(100, 200\) · 新标签 88 \(大河奔涌 启新章\)/);
+  assert.equal(outcome.event?.browserAction?.openedTabId, 88);
+
+  data = { snapshot: '', screenshot: 'shot.png' };
+  const observed = await capability.execute(run(), { name: 'observe', browserId: 'chrome-1', tabId: 1, screenshot: true });
+  assert.equal(observed.event?.browserAction?.screenshot, 'shot.png');
+  await capability.cleanupSession(run().session.sessionId);
+
+  const failing = new BrowserCapability(() => ({
+    async execute() { throw new UserError('页面等待超时'); },
+    async close() {},
+  }));
+  const failed = await failing.execute(run(), { name: 'wait_for', browserId: 'chrome-1', tabId: 1, ms: 10 });
+  assert.deepEqual(failed.error, { code: 'BROWSER_ACTION_FAILED', message: '页面等待超时' });
+  assert.equal(failed.event?.kind, 'error');
 });
 
 test('BrowserPeerSession click 捕获即时与短异步 openerTabId 新标签，captureScreenshot 仅复用已连接驱动', { timeout: 30000 }, async () => {
@@ -638,10 +667,10 @@ test('Workbench 记录 openedTabId/open_tab tabId，在人工介入与交付前�
       return { text: '纯对话直接答复。' };
     }
     if (mode === 'hitl-then-fresh-observe') {
-      const opened = await turn.onPeerAction({ kind: 'browser', action: { name: 'open_tab', browserId: 'chrome-1', url: 'https://example.com/' } });
-      assert.equal(opened.kind === 'browser' && opened.ok, true);
-      await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 10 } });
-      await turn.onPeerAction({ kind: 'browser', action: { name: 'click', browserId: 'chrome-1', tabId: 10, ref: 'e1' } });
+      const opened = await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'open_tab', browserId: 'chrome-1', url: 'https://example.com/' } });
+      assert.equal(opened.kind === 'capability' && opened.ok, true);
+      await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 10 } });
+      await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'click', browserId: 'chrome-1', tabId: 10, ref: 'e1' } });
       const answer = await turn.onPeerAction({
         kind: 'user_input',
         request: {
@@ -653,11 +682,11 @@ test('Workbench 记录 openedTabId/open_tab tabId，在人工介入与交付前�
       });
       assert.equal(answer.kind === 'user_input' && answer.answer.confirmed, true);
       // 人工确认后先在新页带 screenshot: true observe，交付前不应重复抓拍
-      await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 22, screenshot: true } });
+      await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 22, screenshot: true } });
       return { text: '已跟随新页总结。' };
     }
-    await turn.onPeerAction({ kind: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 10, screenshot: true } });
-    await turn.onPeerAction({ kind: 'browser', action: { name: 'click', browserId: 'chrome-1', tabId: 10, ref: 'e2' } });
+    await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'observe', browserId: 'chrome-1', tabId: 10, screenshot: true } });
+    await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'click', browserId: 'chrome-1', tabId: 10, ref: 'e2' } });
     return { text: '点击后完成交付。' };
   });
 

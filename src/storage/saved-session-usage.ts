@@ -3,9 +3,11 @@
 import { readFile, realpath, lstat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { z } from 'zod';
-import { usageEntrySchema } from './usage-contract.ts';
-import type { UsageEntry } from './usage-contract.ts';
+import { usageEntrySchema } from './workspace-contract.ts';
+import type { UsageEntry } from './workspace-contract.ts';
 
+// Shared Pi v3 JSONL schema: the main process reads persisted metering without the SDK,
+// and the Pi session worker rejects damaged histories before the SDK can skip lines.
 const text = z.object({ type: z.literal('text'), text: z.string() });
 const image = z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() });
 const thinking = z.object({ type: z.literal('thinking'), thinking: z.string() });
@@ -37,6 +39,8 @@ const entry = z.discriminatedUnion('type', [
   entryBase.extend({type:z.literal('custom'),customType:z.string().min(1)}),
 ]);
 const header = z.object({type:z.literal('session'),version:z.literal(3),id:z.uuid(),timestamp:z.iso.datetime(),cwd:z.string().min(1)});
+export const sessionHeaderSchema = header;
+export const sessionEntrySchema = entry;
 
 export async function readSavedSessionUsage(input: {
   agentId:string;cwd:string;sessionDirectory:string;sessionFile:string;
@@ -51,11 +55,11 @@ export async function readSavedSessionUsage(input: {
   const raw=await readFile(file,'utf8');
   const lines=raw.split('\n');
   if(lines.at(-1)==='')lines.pop();
-  const current=header.parse(JSON.parse(lines.shift()??''));
+  const current=sessionHeaderSchema.parse(JSON.parse(lines.shift()??''));
   if (current.id!==input.agentId || await realpath(current.cwd)!==await realpath(input.cwd)) throw Error('foreign session');
   const ids=new Set<string>(), result:UsageEntry[]=[];
   for (const line of lines) {
-    const next=entry.parse(JSON.parse(line));
+    const next=sessionEntrySchema.parse(JSON.parse(line));
     if (ids.has(next.id) || next.parentId!==null && !ids.has(next.parentId)) throw Error('invalid session tree');
     ids.add(next.id);
     const source=next.type==='usage'?next:next.type==='message' && next.message.role==='assistant'?next.message:null;

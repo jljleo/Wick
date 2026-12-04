@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
-import { build } from 'esbuild';
+import { createDeliveryObserver, shouldShowDelivery } from '../src/electron/delivery-observer.ts';
 import { COMPANION_WINDOW_SIZES, WINDOW_STATE_FILE, DualWindowController, type CompanionEvent, type CompanionPanelPort, type CompanionWindowState, type Rect } from '../src/electron/window-topology.ts';
 
 const electronPath = createRequire(import.meta.url)('electron') as string;
@@ -76,7 +76,11 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
       assert.ok(actual.bounds.y + actual.bounds.height <= actual.area.y + actual.area.height);
     }
     const events = await page.evaluate(() => (window as unknown as { __events: CompanionEvent[] }).__events);
-    assert.deepEqual(events.map(event => event.kind), ['state', 'state', 'state']);
+    assert.equal(events.every(event => event.kind === 'state' || event.kind === 'sync'), true);
+    const stateEvents = events.filter(event => event.kind === 'state');
+    assert.deepEqual(stateEvents.map(event => event.state.mode), ['command', 'bubble', 'buddy']);
+    const syncEvents = events.filter(event => event.kind === 'sync');
+    assert.equal(syncEvents.every(event => ['workspace', 'agent', 'browser', 'preferences'].includes(event.scope)), true);
     await page.evaluate(() => window.goallead.setCompanionMode({ mode: 'command', focus: true }));
     await page.locator('button:has-text("去连接")').focus();
     await page.keyboard.press('Escape');
@@ -120,35 +124,31 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
 
 
 test('任务后台状态变化仅在主窗隐藏且伴侣空闲时请求非激活弹卡', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'walla-delivery-decision-'));
-  try {
-    const bundle = join(dir, 'main.mjs');
-    await build({ entryPoints: [join(rootDir, 'src/electron/main.ts')], outfile: bundle, bundle: true, platform: 'node', format: 'esm',
-      external: ['pino', 'playwright-core'], plugins: [{ name: 'electron-boundary', setup(plugin) {
-        plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'test-electron' }));
-        plugin.onLoad({ filter: /.*/, namespace: 'test-electron' }, () => ({ contents: `
-          export const app = { setName(){}, on(){}, requestSingleInstanceLock(){return true}, whenReady(){return new Promise(()=>{})} };
-          export const protocol = { registerSchemesAsPrivileged(){} };
-          export const BrowserWindow={}, dialog={}, globalShortcut={}, ipcMain={}, Menu={}, nativeImage={}, screen={}, shell={}, Tray={}, utilityProcess={};` }));
-      } }] });
-    await symlink(join(rootDir, 'node_modules'), join(dir, 'node_modules'), 'dir');
-    const { shouldShowDelivery } = await import(bundle) as typeof import('../src/electron/main.ts');
-    const running = { id: 'work', archivedAt: null, status: 'running' as const, pending: [], browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null };
-    const failed = { ...running, status: 'failed' as const };
-    assert.equal(shouldShowDelivery([running], [failed], null, true, true, 'buddy'), false);
-    assert.equal(shouldShowDelivery([running], [failed], null, false, true, 'buddy'), true);
-    for (const mode of ['command', 'preview']) assert.equal(shouldShowDelivery([running], [failed], null, false, true, mode), false);
-    assert.equal(shouldShowDelivery([running], [failed], 'work', false, true, 'buddy'), false);
-    assert.equal(shouldShowDelivery([running], [failed], null, false, false, 'buddy'), false);
-    assert.equal(shouldShowDelivery([running], [{ ...running, status: 'waiting' }], null, false, true, 'buddy'), true);
-    const pending = { ...running, pending: [{ sessionId: 'session', agentName: 'WALLA', plan: null, request: { kind: 'input' as const, requestId: 'request', prompt: '需要确认', options: [] } }] };
-    assert.equal(shouldShowDelivery([running], [pending], null, false, true, 'buddy'), true);
-    assert.equal(shouldShowDelivery([], [pending], null, false, true, 'buddy'), true);
-    assert.equal(shouldShowDelivery([pending], [pending], null, false, true, 'buddy'), false);
-    const review = { ...running, browserOutcomeUncertain: true, latestRun: { id: 'run', agentId: 'session', senderAgentId: null, requestId: 'request', status: 'failed' as const, text: '任务', result: null, error: '中断', failure: null, startedAt: '2026-01-01', finishedAt: '2026-01-01' } };
-    assert.equal(shouldShowDelivery([running], [review], null, false, true, 'buddy'), true);
-    assert.equal(shouldShowDelivery([review], [review], null, false, true, 'buddy'), false);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  const running = { id: 'work', archivedAt: null, status: 'running' as const, pending: [], browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null };
+  const failed = { ...running, status: 'failed' as const };
+  assert.equal(shouldShowDelivery([running], [failed], null, true, true, 'buddy'), false);
+  assert.equal(shouldShowDelivery([running], [failed], null, false, true, 'buddy'), true);
+  for (const mode of ['command', 'preview']) assert.equal(shouldShowDelivery([running], [failed], null, false, true, mode), false);
+  assert.equal(shouldShowDelivery([running], [failed], 'work', false, true, 'buddy'), false);
+  assert.equal(shouldShowDelivery([running], [failed], null, false, false, 'buddy'), false);
+  assert.equal(shouldShowDelivery([running], [{ ...running, status: 'waiting' }], null, false, true, 'buddy'), true);
+  const pending = { ...running, pending: [{ sessionId: 'session', agentName: 'WALLA', plan: null, request: { kind: 'input' as const, requestId: 'request', prompt: '需要确认', options: [] } }] };
+  assert.equal(shouldShowDelivery([running], [pending], null, false, true, 'buddy'), true);
+  assert.equal(shouldShowDelivery([], [pending], null, false, true, 'buddy'), true);
+  assert.equal(shouldShowDelivery([pending], [pending], null, false, true, 'buddy'), false);
+  const review = { ...running, browserOutcomeUncertain: true, latestRun: { id: 'run', agentId: 'session', senderAgentId: null, requestId: 'request', status: 'failed' as const, text: '任务', result: null, error: '中断', failure: null, startedAt: '2026-01-01', finishedAt: '2026-01-01' } };
+  assert.equal(shouldShowDelivery([running], [review], null, false, true, 'buddy'), true);
+  assert.equal(shouldShowDelivery([review], [review], null, false, true, 'buddy'), false);
+
+  // The incremental observer owns the previous snapshot instead of module-level state.
+  const observer = createDeliveryObserver();
+  observer.reset([running]);
+  assert.deepEqual(observer.observe([failed], { homeTaskId: null, mainVisible: false, companionVisible: true, mode: 'buddy' }),
+    { unreadIds: ['work'], showBubble: true });
+  assert.deepEqual(observer.observe([failed], { homeTaskId: null, mainVisible: false, companionVisible: true, mode: 'buddy' }),
+    { unreadIds: [], showBubble: false });
+  assert.deepEqual(observer.observe([{ ...failed, status: 'succeeded' }], { homeTaskId: null, mainVisible: true, companionVisible: true, mode: 'buddy' }),
+    { unreadIds: [], showBubble: false });
 });
 
 test('双窗口伴侣模式保持边距、尺寸和无焦点切换', async () => {

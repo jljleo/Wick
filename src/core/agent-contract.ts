@@ -5,7 +5,6 @@ import { piModelSelectionSchema, piExecutionSettingsSchema } from '../pi/pi-cont
 import { modelFailureSchema } from '../pi/model-failure.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
-import { browserIdSchema, browserTabSchema, validateHttpUrl } from '../browser/browser-bridge-contract.ts';
 
 export const agentRecordSchema = z.object({
   id: z.uuid(), title: z.string().trim().min(1).max(160), instructions: z.string().max(4000),
@@ -43,52 +42,19 @@ export const agentStoredEventSchema = eventSchema.extend({
   id: z.number().int(), agentId: z.uuid(), runId: z.uuid().nullable(), at: z.string(),
 });
 export type AgentStoredEvent = z.infer<typeof agentStoredEventSchema>;
-const target = { browserId: browserIdSchema, tabId: z.number().int().positive() };
-const safeUrl = z.string().trim().min(1).max(2048).refine(value => {
-  try { validateHttpUrl(value); return true; } catch { return false; }
-});
-export const BROWSER_KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space'] as const;
-export const browserKeySchema = z.enum(BROWSER_KEYS);
-export const browserActionSchema = z.union([
-  z.object({ name: z.literal('list_tabs') }).strict(),
-  z.object({ name: z.literal('open_tab'), browserId: browserIdSchema, url: safeUrl }).strict(),
-  z.object({ name: z.literal('focus_tab'), ...target }).strict(),
-  z.object({ name: z.literal('navigate'), ...target, url: safeUrl }).strict(),
-  z.object({ name: z.literal('observe'), ...target, screenshot: z.boolean().optional() }).strict(),
-  z.object({ name: z.literal('click'), ...target, ref: z.string().min(1).max(100) }).strict(),
-  z.object({ name: z.literal('fill'), ...target, ref: z.string().min(1).max(100), text: z.string().max(20000), submit: z.boolean().optional() }).strict(),
-  z.object({ name: z.literal('press'), ...target, key: browserKeySchema }).strict(),
-  z.object({ name: z.literal('scroll'), ...target, direction: z.enum(['up', 'down']) }).strict(),
-  z.object({ name: z.literal('wait_for'), ...target, text: z.string().min(1).max(1000) }).strict(),
-  z.object({ name: z.literal('wait_for'), ...target, ms: z.number().int().min(0).max(60000) }).strict(),
-]);
-export type BrowserAction = z.infer<typeof browserActionSchema>;
-const browserResultDataSchema = z.object({
-  tree: z.object({ running: z.boolean(), port: z.number().nullable(), error: z.string().nullable(),
-    browsers: z.array(z.object({ browserId: browserIdSchema, browserName: z.string(), connectedAt: z.number(), tabs: z.array(browserTabSchema) }).strict()),
-  }).strict().optional(),
-  tabId: z.number().int().positive().optional(),
-  openedTab: z.object({
-    tabId: z.number().int().positive(),
-    title: z.string().max(500),
-    url: z.string().max(4096),
-  }).strict().optional(),
-  title: z.string().optional(), url: z.string().optional(), snapshot: z.string().max(30000).optional(),
-  screenshot: z.string().max(1000).optional(), x: z.number().finite().optional(), y: z.number().finite().optional(),
-}).strict();
-export type BrowserResultData = z.infer<typeof browserResultDataSchema>;
 export const peerActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('plan'), plan: planSchema }).strict(),
   z.object({ kind: z.literal('user_input'), request: userRequestSchema }).strict(),
-  z.object({ kind: z.literal('browser'), action: browserActionSchema }).strict(),
+  // Capability payloads are validated by their own adapter at the host boundary.
+  z.object({ kind: z.literal('capability'), capability: z.string().min(1).max(80), action: z.unknown() }).strict(),
 ]);
 export type PeerAction = z.infer<typeof peerActionSchema>;
 export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('plan'), planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }).strict(),
   z.object({ kind: z.literal('user_input'), requestId: z.uuid(), answer: userAnswerSchema }).strict(),
-  z.object({ kind: z.literal('browser'), ok: z.boolean(), data: browserResultDataSchema.optional(),
+  z.object({ kind: z.literal('capability'), ok: z.boolean(), data: z.unknown().optional(),
     error: z.object({ code: z.string().max(100), message: z.string().max(1000) }).strict().optional() }).strict()
-    .refine(value => value.ok ? !!value.data && !value.error : !!value.error && !value.data),
+    .refine(value => value.ok ? value.data !== undefined && !value.error : !!value.error && value.data === undefined),
 ]);
 export type PeerResult = z.infer<typeof peerResultSchema>;
 
@@ -100,7 +66,7 @@ export const agentOpenSchema = z.object({
 export type AgentOpen = z.infer<typeof agentOpenSchema>;
 export interface AgentProcess {
   ready: Promise<{ pid: number; sessionFile: string }>;
-  run(input: { id: string; text: string; signal: AbortSignal; onEvent: (event: AgentEvent) => void;
+  run(input: { id: string; text: string; maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void;
     onPeerAction: (action: PeerAction) => Promise<PeerResult> }): Promise<{ text: string }>;
   close(): Promise<void>;
 }

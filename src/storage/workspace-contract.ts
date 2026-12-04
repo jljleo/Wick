@@ -3,10 +3,19 @@ import type { PlanEvent, UserRequest } from './domain.ts';
 import { piModelSelectionSchema } from '../pi/pi-contract.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 import type { AgentMessage, AgentRecord, AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
-import type { UsageTotals } from './usage-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
-export { usageTotalsSchema, usageEntrySchema } from './usage-contract.ts';
-export type { UsageTotals, UsageEntry } from './usage-contract.ts';
+
+export const usageTotalsSchema = z.object({
+  input: z.number().finite().nonnegative(), output: z.number().finite().nonnegative(),
+  cacheRead: z.number().finite().nonnegative(), cacheWrite: z.number().finite().nonnegative(),
+  totalTokens: z.number().finite().nonnegative(),
+}).strict();
+export type UsageTotals = z.infer<typeof usageTotalsSchema>;
+export const usageEntrySchema = usageTotalsSchema.extend({
+  entryId: z.string().min(1).max(160), timestamp: z.iso.datetime(), provider: z.string().min(1).max(160),
+  model: z.string().min(1).max(200),
+}).strict();
+export type UsageEntry = z.infer<typeof usageEntrySchema>;
 
 export const skillIdSchema = z.enum(['browser-use', 'research', 'review', 'planning']);
 export type SkillId = z.infer<typeof skillIdSchema>;
@@ -23,8 +32,8 @@ export const BROWSER_AGENT_NAME = 'Browser Agent';
 export const BROWSER_AGENT_INSTRUCTIONS = '通过宿主提供的固定原子浏览器工具操作用户已连接的日常浏览器标签页，完成当前网页任务。先用 list_tabs 查看已连接浏览器与标签，再用 observe 获取页面最新 ref 并执行最小必要操作；不执行任意脚本，不关闭用户浏览器或标签页。需要用户确认、选择、补充信息或敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
 export const BROWSER_AGENT_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
 
-export function browserInterventionPrompt(text: string) {
-  return `用户已暂停并介入当前任务。请结合现有行动痕迹、页面状态与以下输入判断：简单、可逆且无敏感副作用的调整可直接继续；复杂或敏感路线先用 submit_plan 与用户讨论，确认前不得执行新的浏览器动作。介入内容：\n${text}`;
+export function interventionPrompt(text: string) {
+  return `用户已暂停并介入当前任务。请结合现有行动痕迹、当前上下文与以下输入判断：简单、可逆且无敏感副作用的调整可直接继续；复杂或敏感路线先用 submit_plan 与用户讨论，确认前不得执行新的外部动作。介入内容：\n${text}`;
 }
 
 export const browserAgentSnapshotSchema = z.object({

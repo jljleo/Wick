@@ -11,13 +11,15 @@ import {
 import type { BrowserBridgeServer } from '../browser/browser-bridge.ts';
 import type { GoalLeadApi, RendererDiagnosticEvent } from './contract.ts';
 import { usageFilterSchema } from '../storage/workspace-contract.ts';
-import type { PiHost } from '../pi/pi-host.ts';
+import type { AgentState, PiSettings } from '../pi/pi-contract.ts';
+import type { ConnectionTestResult } from './contract.ts';
 import type { Store } from '../storage/store.ts';
 import type { BrowserTargetContext, Workbench } from '../core/workbench.ts';
 import type { DualWindowController } from './window-topology.ts';
 import { setCompanionHotkeyInputSchema, setCompanionModeInputSchema, setCompanionVisibleInputSchema,
   moveCompanionInputSchema, resizeCompanionInputSchema, setCompanionDraftDirtyInputSchema, setAppPreferencesInputSchema, openMainWindowInputSchema } from './window-topology.ts';
-import type { IpcMethod } from './ipc-channels.ts';
+import { IPC_MANIFEST } from './ipc-manifest.ts';
+import type { IpcManifestEntry, IpcMethod } from './ipc-manifest.ts';
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
 type IpcWireInput<K extends IpcMethod> =
@@ -50,28 +52,41 @@ export const revealAppDirectoryInputSchema = z.object({
   kind: z.enum(['data', 'logs']),
 }).strict();
 
+/** Narrow port over the Pi runtime host; the host composition root supplies the real `PiHost`. */
+export type IpcAgentRuntime = {
+  snapshot(): AgentState;
+  configure(input: PiSettings): AgentState | Promise<AgentState>;
+  refresh(options?: { force?: boolean }): AgentState | Promise<AgentState>;
+  startLogin(provider: string, authType: 'api_key' | 'oauth'): AgentState | Promise<AgentState>;
+  replyLogin(value: string): AgentState | Promise<AgentState>;
+  cancelLogin(): AgentState | Promise<AgentState>;
+  dismissAuth(): AgentState | Promise<AgentState>;
+  disconnect(provider: string): AgentState | Promise<AgentState>;
+  testConnection(input: { provider: string; model: string }): Promise<ConnectionTestResult>;
+};
+
 export interface IpcActionDependencies {
   lead: Workbench;
   companion: Pick<DualWindowController, 'getState' | 'setMode' | 'setHotkey' | 'setVisible' | 'resetPosition' | 'moveCompanion' | 'resizeCompanion' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'broadcastSync'>;
   store: Store;
-  agentRuntime: PiHost;
+  agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
   openExternal(url: string): Promise<void>;
   revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
+  revealBrowserExtension(): Promise<void>;
+  showCompanionMenu(): Promise<void>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
 }
 
 export function registerIpcActions(registerAction: RegisterIpcAction, dependencies: IpcActionDependencies) {
   const { lead, companion, store, agentRuntime, browserBridge } = dependencies;
-  const scopes: Partial<Record<IpcMethod, 'workspace' | 'agent' | 'browser'>> = {};
-  for (const method of ['createTask', 'renameTask', 'archiveTask', 'sendTaskMessage', 'reviewBrowserOutcome', 'pauseTask', 'cancelTask', 'exitTask', 'deleteTask', 'interveneTask', 'respondToTaskPlan', 'respondToTaskRequest'] as const) scopes[method] = 'workspace';
-  for (const method of ['selectModel', 'refreshProviders', 'connectProvider', 'replyProviderAuth', 'cancelProviderAuth', 'dismissProviderAuth', 'disconnectProvider'] as const) scopes[method] = 'agent';
-  for (const method of ['respondBrowserPairing', 'revokeBrowserPairing', 'focusBrowserTab', 'openBrowserTab'] as const) scopes[method] = 'browser';
+  // The manifest's syncScope drives post-success broadcasts; no per-method bookkeeping here.
   const register: RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>(
     method: K, schema: z.ZodType<T>, operation: (input: T) => ApiResult<K> | Promise<ApiResult<K>>,
   ) => registerAction(method, schema, async (input): Promise<ApiResult<K>> => {
     const result: ApiResult<K> = await operation(input);
-    const scope = scopes[method];
+    const entry: IpcManifestEntry = IPC_MANIFEST[method];
+    const scope = entry.syncScope;
     if (scope) companion.broadcastSync(scope);
     return result;
   });
@@ -185,6 +200,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('getBrowserBridgeInfo', empty, () => browserBridge.getBridgeInfo());
   register('respondBrowserPairing', respondBrowserPairingInputSchema, input => browserBridge.respondPairing(input.requestId, input.approved));
   register('revokeBrowserPairing', revokeBrowserPairingInputSchema, input => browserBridge.revokePairing(input.browserId));
+  register('revealBrowserExtension', empty, () => dependencies.revealBrowserExtension());
   register('focusBrowserTab', focusBrowserTabInputSchema, input => browserBridge.focusTab(input.browserId, input.tabId));
   register('openBrowserTab', openBrowserTabInputSchema, input => browserBridge.openTab(input.browserId, input.url));
   register('getCompanionState', empty, () => companion.getState());
@@ -194,6 +210,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('resetCompanionPosition', empty, () => companion.resetPosition());
   register('moveCompanion', moveCompanionInputSchema, input => companion.moveCompanion(input));
   register('resizeCompanion', resizeCompanionInputSchema, input => companion.resizeCompanion(input));
+  register('showCompanionMenu', empty, () => dependencies.showCompanionMenu());
   register('setCompanionDraftDirty', setCompanionDraftDirtyInputSchema, input => companion.setDraftDirty(input.dirty));
   register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
   register('openMainWindow', openMainWindowInputSchema.optional(), input => companion.openMainWindow(input));

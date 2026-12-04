@@ -1,54 +1,22 @@
 import { mkdir, lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { z } from 'zod';
-import { createAgentSession, createExtensionRuntime, CURRENT_SESSION_VERSION, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { createAgentSession, createExtensionRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { ModelRuntime, ResourceLoader } from '@earendil-works/pi-coding-agent';
 import { createPiRuntime } from './pi-agent.ts';
-import { createBrowserTools } from './pi-browser.ts';
+import { browserToolkit } from './pi-browser.ts';
 import { createTaskInteractionTools } from '../core/task-interaction.ts';
 import { createSkillTool, listAgentSkills } from './agent-skills.ts';
-import { BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS } from '../storage/workspace-contract.ts';
-import { usageEntrySchema } from '../storage/usage-contract.ts';
-import type { UsageEntry } from '../storage/usage-contract.ts';
+import { BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS } from '../storage/workspace-contract.ts';
+import { sessionEntrySchema, sessionHeaderSchema } from '../storage/saved-session-usage.ts';
+import { usageEntrySchema } from '../storage/workspace-contract.ts';
+import type { UsageEntry } from '../storage/workspace-contract.ts';
 import { agentOpenSchema } from '../core/agent-contract.ts';
-import { thinkingLevelSchema } from './pi-contract.ts';
 import type { AgentOpen, PeerAction, PeerResult } from '../core/agent-contract.ts';
 import { UserError } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import { classifyModelFailure, modelFailureMessage } from './model-failure.ts';
 import type { ModelFailure } from './model-failure.ts';
-
-const headerSchema = z.object({ type: z.literal('session'), version: z.literal(CURRENT_SESSION_VERSION),
-  id: z.uuid(), timestamp: z.iso.datetime(), cwd: z.string().min(1) });
-const textContentSchema = z.object({ type: z.literal('text'), text: z.string() });
-const thinkingContentSchema = z.object({ type: z.literal('thinking'), thinking: z.string() });
-const imageContentSchema = z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() });
-const toolCallSchema = z.object({ type: z.literal('toolCall'), id: z.string(), name: z.string(), arguments: z.record(z.string(), z.unknown()) });
-const userContentSchema = z.union([z.string(), z.array(z.discriminatedUnion('type', [textContentSchema, imageContentSchema]))]);
-const assistantContentSchema = z.array(z.discriminatedUnion('type', [textContentSchema, thinkingContentSchema, toolCallSchema]));
-const toolResultContentSchema = z.array(z.discriminatedUnion('type', [textContentSchema, imageContentSchema]));
-const usageSchema = z.object({ input: z.number().finite(), output: z.number().finite(), cacheRead: z.number().finite(), cacheWrite: z.number().finite(),
-  cacheWrite1h: z.number().finite().optional(), reasoning: z.number().finite().optional(), totalTokens: z.number().finite(),
-  cost: z.object({ input: z.number().finite(), output: z.number().finite(), cacheRead: z.number().finite(), cacheWrite: z.number().finite(), total: z.number().finite() }) });
-const messageSchema = z.discriminatedUnion('role', [
-  z.object({ role: z.literal('system'), content: z.union([z.string(), z.array(textContentSchema)]), timestamp: z.number().finite() }),
-  z.object({ role: z.literal('user'), content: userContentSchema, timestamp: z.number().finite() }),
-  z.object({ role: z.literal('assistant'), content: assistantContentSchema, api: z.string(), provider: z.string(), model: z.string(),
-    usage: usageSchema, stopReason: z.enum(['pending', 'stop', 'length', 'toolUse', 'error', 'aborted', 'deferred']), timestamp: z.number().finite() }),
-  z.object({ role: z.literal('toolResult'), toolCallId: z.string(), toolName: z.string(), content: toolResultContentSchema,
-    isError: z.boolean(), timestamp: z.number().finite() }),
-]);
-const entryBase = z.object({ id: z.string().min(1), parentId: z.string().min(1).nullable(), timestamp: z.iso.datetime() });
-const entrySchema = z.discriminatedUnion('type', [
-  entryBase.extend({ type: z.literal('message'), message: messageSchema }),
-  entryBase.extend({ type: z.literal('model_change'), provider: z.string().min(1), modelId: z.string().min(1) }),
-  entryBase.extend({ type: z.literal('thinking_level_change'), thinkingLevel: thinkingLevelSchema }),
-  entryBase.extend({ type: z.literal('session_info'), name: z.string().optional() }),
-  entryBase.extend({ type: z.literal('usage'), kind: z.string().min(1), provider: z.string().min(1), model: z.string().min(1),
-    usage: usageSchema,
-    note: z.string().optional() }),
-  entryBase.extend({ type: z.literal('custom'), customType: z.string().min(1) }),
-]);
 
 type SessionLocation = Pick<AgentOpen, 'agentId' | 'cwd' | 'sessionDirectory' | 'sessionFile'>;
 async function sessionManager(input: SessionLocation): Promise<SessionManager> {
@@ -76,11 +44,11 @@ async function sessionManager(input: SessionLocation): Promise<SessionManager> {
     // a damaged history cannot silently become a shorter or newly initialized one.
     const lines = (await readFile(file, 'utf8')).split('\n');
     if (lines.at(-1) === '') lines.pop();
-    const header = headerSchema.parse(JSON.parse(lines.shift() ?? ''));
+    const header = sessionHeaderSchema.parse(JSON.parse(lines.shift() ?? ''));
     if (header.id !== input.agentId || await realpath(header.cwd) !== await realpath(input.cwd)) throw new Error('foreign session');
     const ids = new Set<string>();
     for (const line of lines) {
-      const raw: unknown = JSON.parse(line); const entry = entrySchema.parse(raw);
+      const raw: unknown = JSON.parse(line); const entry = sessionEntrySchema.parse(raw);
       if (ids.has(entry.id) || (entry.parentId !== null && !ids.has(entry.parentId))) throw new Error('invalid session tree');
       ids.add(entry.id);
     }
@@ -95,11 +63,6 @@ function entryUsage(entry: ReturnType<SessionManager['getEntries']>[number]): Us
   const { input, output, cacheRead, cacheWrite, totalTokens } = source.usage;
   return usageEntrySchema.parse({ entryId: entry.id, timestamp: entry.timestamp,
     provider: source.provider, model: source.model, input, output, cacheRead, cacheWrite, totalTokens });
-}
-
-export async function readSavedSessionUsage(input: SessionLocation & { sessionFile: string }): Promise<UsageEntry[]> {
-  const manager = await sessionManager(input);
-  return manager.getEntries().flatMap(entry => { const usage = entryUsage(entry); return usage ? [usage] : []; });
 }
 
 const planResultSchema = z.object({ kind: z.literal('plan'), planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }).strict();
@@ -142,30 +105,30 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
   }
   const plan = await restoredPlan(manager.getSessionFile() ?? null);
   const boundSkills = BROWSER_AGENT_SKILL_IDS;
-  const browserToolSet = new Set<string>(BROWSER_TOOL_IDS);
   let emitEvent: ((event: AgentEvent) => void) | null = null;
-  let pauseTurnTimeout = () => {}; let resumeTurnTimeout = () => {}; let renewTurnBudget = () => {};
+  let renewTurnBudget = () => {};
   const invoke = async (action: PeerAction, signal?: AbortSignal) => {
     const humanWaiting = action.kind==='user_input'||(action.kind==='plan'&&action.plan.change!=='minor');
-    const waiting = humanWaiting;
-    if(waiting)pauseTurnTimeout();
     let abort: () => void = () => {};
     try {
       signal?.throwIfAborted();
       const result = !signal ? await onPeerAction(action) : await Promise.race([Promise.resolve().then(() => onPeerAction(action)), new Promise<never>((_resolve, reject) => {
-        abort = () => reject(new UserError(action.kind === 'browser' ? '浏览器动作已停止。' : '人工请求已停止。'));
+        abort = () => reject(new UserError(action.kind === 'capability' ? '外部能力动作已停止。' : '人工请求已停止。'));
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
       })]);
       if (humanWaiting) renewTurnBudget();
       return result;
-    } finally { if(waiting)resumeTurnTimeout();signal?.removeEventListener('abort', abort); }
+    } finally { signal?.removeEventListener('abort', abort); }
   };
+  const toolkits = [browserToolkit(invoke)];
+  const capabilityPrompt = toolkits.map(toolkit => toolkit.systemPrompt).join('\n');
   const tools = [
     ...createTaskInteractionTools(event => emitEvent?.(event), invoke, plan),
-    ...createBrowserTools(invoke),
+    ...toolkits.flatMap(toolkit => toolkit.tools),
     createSkillTool(boundSkills),
   ];
+  const capabilityToolNames = new Set<string>(toolkits.flatMap(toolkit => toolkit.tools.map(tool => tool.name)));
   // Full-control ResourceLoader and explicit noTools prevent automatic repository,
   // extension, skill or builtin-tool discovery from expanding host permissions.
   // Source: https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md
@@ -175,7 +138,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     getThemes: () => ({ themes: [], diagnostics: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
     getSystemPrompt: () => `你是 WALLA 当前任务的${BROWSER_AGENT_NAME}。
 工具权限由宿主固定授予：${BROWSER_AGENT_TOOL_IDS.join('、')}。只能使用实际提供的工具；不创建、请求或委派其他 Agent。
-网页操作与纯对话双态规则：若用户请求属于纯文本问答、改写、推理或整理既有结论且未指定网页目标，可直接回答，无需调用 list_tabs 或浏览器工具。需要操作网页时遵循固定流程：先调用 list_tabs 查看已连接的日常浏览器和标签页；再用 open_tab / focus_tab / navigate（仅支持无凭据的 http 或 https 链接）定位目标标签；每轮新对话、页面跳转、刷新、切换标签或收到 click 返回的 openedTab 后，交互前都必须先对最新目标 tabId 调用 observe 获取最新带 ref 标识的元素快照，切勿跨轮复用旧 ref，随后再凭最新 ref 执行 click、fill、press、scroll 或 wait_for；当 click 返回 openedTab 时，下一步优先对 openedTab.tabId 调用 observe 自动跟进新打开的标签页；遇 STALE_REF 错误时必须重新 observe；需要留存图片证据时调用 observe 并传 screenshot: true。遇到验证码、滑块安全验证、反爬拦截或需要登录时，严禁尝试绕过或反复重试，必须立即调用 request_user_input（kind="confirmation"）请用户在浏览器中手动完成验证或登录后再继续；用户拒绝或无法通过时如实说明并结束。
+${capabilityPrompt}
 已绑定技能：${JSON.stringify(listAgentSkills().filter(skill => boundSkills.includes(skill.id)))}。需要时用 load_skill 读取对应ID的完整说明；技能只指导方法，不授予权限。
 简单明确的新任务可直接执行；用户要求或任务复杂、风险较高时用 submit_plan 先给方案。缺少用户必须提供的信息时先请求补充，再制定或执行方案。方案须根据最新事实修订，minor 记录原因，initial/material 等关键变化需用户确认。
 需要用户确认、选择或补充信息时必须调用 request_user_input，普通聊天提问不能代替结构化待办。把问题放在 prompt 中；单项自由文本也可使用 kind="input"，单项选择也可使用 kind="choice"，同意或拒绝使用 kind="confirmation"。
@@ -198,11 +161,10 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
   const closing = new AbortController(); let closed = false; let closePromise: Promise<void> | null = null;
   let active: Promise<{ text: string }> | null = null;
   const sessionFile = manager.getSessionFile()!;
-  async function runTurn(request: { text: string; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
-    const timeout = new AbortController(); let timer: ReturnType<typeof setTimeout> | null = null;
-    pauseTurnTimeout = () => { if(timer){clearTimeout(timer);timer=null;} };
-    resumeTurnTimeout = () => { pauseTurnTimeout();timer=setTimeout(()=>timeout.abort(),input.settings.timeoutMinutes*60000);timer.unref(); };
-    const signal = AbortSignal.any([request.signal, closing.signal, timeout.signal]); resumeTurnTimeout();
+  async function runTurn(request: { text: string; maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
+    // The host's ExecutionScheduler owns the only timeout clock; this layer only maps aborts.
+    const signal = AbortSignal.any([request.signal, closing.signal]);
+    const maxTurns = request.maxTurns ?? input.settings.maxTurns;
     signal.throwIfAborted();
     emitEvent = request.onEvent;
     let turns = 0; let overBudget = false; let count = 0; let emitted = 0; let providerFailure: ModelFailure | null = null; let finalText = '';
@@ -211,7 +173,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     const unsubscribe = session.subscribe(event => {
       // SDK persists message_end after public listeners; these boundaries see the actual entry IDs.
       if (event.type === 'turn_end' || event.type === 'tool_execution_start') emitUsage(request.onEvent);
-      if (event.type === 'turn_start' && ++turns > input.settings.maxTurns) { overBudget = true; abort(); }
+      if (event.type === 'turn_start' && ++turns > maxTurns) { overBudget = true; abort(); }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         if (event.message.stopReason === 'error' || event.message.stopReason === 'aborted') {
           providerFailure = classifyModelFailure(event.message.stopReason, event.message.errorMessage, {
@@ -223,7 +185,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
         finalText = text;
       }
       if (++count > 3000) return;
-      if (event.type === 'tool_execution_start' && !browserToolSet.has(event.toolName)) request.onEvent({ kind: 'status', text: `Agent 工具：${event.toolName}`, exitCode: null });
+      if (event.type === 'tool_execution_start' && !capabilityToolNames.has(event.toolName)) request.onEvent({ kind: 'status', text: `Agent 工具：${event.toolName}`, exitCode: null });
       if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta' && emitted < 100000) {
         const text = event.assistantMessageEvent.delta.slice(0, Math.min(4000, 100000 - emitted)); emitted += text.length;
         request.onEvent({ kind: 'message', text, exitCode: null });
@@ -245,14 +207,14 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     } finally {
       try { emitUsage(request.onEvent); }
       finally {
-        pauseTurnTimeout();pauseTurnTimeout=()=>{};resumeTurnTimeout=()=>{};renewTurnBudget=()=>{};
+        renewTurnBudget=()=>{};
         if (emitEvent === request.onEvent) emitEvent = null; signal.removeEventListener('abort', abort); unsubscribe();
       }
     }
   }
   return {
     sessionFile,
-    async run(request: { text: string; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
+    async run(request: { text: string; maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
       if (closed) throw new UserError('Agent 会话已经关闭。');
       if (active) throw new UserError('Agent 正在处理另一条消息。');
       const operation = runTurn(request); active = operation;

@@ -14,7 +14,8 @@ export interface PiChannel {
   onSpawn(listener: (pid: number) => void): void;
   kill(): void;
 }
-export type SpawnPi = (marker: string) => PiChannel;
+export type PiWorkerEntry = 'control' | 'session';
+export type SpawnPi = (marker: string, entry: PiWorkerEntry) => PiChannel;
 
 function sanitizeConnectionMessage(message: string): string {
   return message
@@ -28,7 +29,7 @@ export class PiHost implements AgentRuntime {
   #directory: string;
   #file: string;
   #spawn: SpawnPi;
-  #busy: () => boolean;
+  #hasActiveExecution: () => boolean;
   #onChange: () => void;
   #settings = defaultPiSettings();
   #catalog: PiCatalog = [];
@@ -42,8 +43,9 @@ export class PiHost implements AgentRuntime {
   #mutating = false;
   #backgroundRefresh = false;
   #children = new Set<PiChannel>();
-  constructor(input: { directory: string; spawn: SpawnPi; busy: () => boolean; onChange?: () => void }) {
-    this.#directory = input.directory; this.#file = join(input.directory, 'settings.json'); this.#spawn = input.spawn; this.#busy = input.busy;
+  constructor(input: { directory: string; spawn: SpawnPi; hasActiveExecution: () => boolean; onChange?: () => void }) {
+    this.#directory = input.directory; this.#file = join(input.directory, 'settings.json'); this.#spawn = input.spawn;
+    this.#hasActiveExecution = input.hasActiveExecution;
     this.#onChange = input.onChange ?? (() => {});
   }
   async load() {
@@ -61,13 +63,13 @@ export class PiHost implements AgentRuntime {
     const selected = this.#settings.agent;
     const provider = this.#catalog.find(item => item.id === selected.provider);
     const modelExists = provider?.models.some(model => model.id === selected.model) ?? false;
-    return structuredClone({ settings: this.#settings, catalog: this.#catalog, locked: this.#busy() || this.#mutating || this.#authDone !== null,
+    return structuredClone({ settings: this.#settings, catalog: this.#catalog, locked: this.#hasActiveExecution() || this.#mutating || this.#authDone !== null,
       configurationLocked: this.#mutating || this.#authDone !== null, backgroundRefresh: this.#backgroundRefresh,
       available: modelExists && !!provider?.configured,
       detail: !this.#catalog.length ? this.#detail : !modelExists ? '请先连接供应商并选择默认 Agent 模型。' : !provider?.configured ? '默认 Agent 模型尚未连接账号。' : this.#detail,
       auth: this.#auth, authProvider: this.#authProvider });
   }
-  #idle() { if (this.#busy() || this.#mutating || this.#authDone) throw new UserError('任务或设置操作进行中，请完成后重试。', 409); }
+  #idle() { if (this.#hasActiveExecution() || this.#mutating || this.#authDone) throw new UserError('任务或设置操作进行中，请完成后重试。', 409); }
   #normalizeSelection(selection: PiModelSelection): PiModelSelection {
     if (!selection.provider && !selection.model) return selection;
     if (!selection.provider || !selection.model) throw new UserError('模型供应商和模型必须同时选择。');
@@ -102,7 +104,7 @@ export class PiHost implements AgentRuntime {
     await this.#inspectDone.catch(() => {});
   }
   async #inspect(mode: 'cache' | 'auto' | 'force') {
-    if (mode === 'auto' && (this.#busy() || this.#mutating || this.#backgroundRefresh || this.#authDone)) return this.snapshot();
+    if (mode === 'auto' && (this.#hasActiveExecution() || this.#mutating || this.#backgroundRefresh || this.#authDone)) return this.snapshot();
     if (mode !== 'auto' && this.#backgroundRefresh) await this.#stopBackgroundRefresh();
     this.#idle();
     if (mode === 'auto') this.#backgroundRefresh = true;
@@ -261,14 +263,14 @@ export class PiHost implements AgentRuntime {
   }
   openAgent(input: AgentOpen, onExit: (error: string | null) => void, onSpawn?: (pid:number)=>void) {
     this.executionSettings(input.settings);
-    const channel = this.#spawn(join(input.sessionDirectory, `process-${input.agentId}`));
+    const channel = this.#spawn(join(input.sessionDirectory, `process-${input.agentId}`), 'session');
     this.#children.add(channel);
     return residentProcess(channel, input, error => { this.#children.delete(channel); onExit(error); }, onSpawn);
   }
   #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput, channel: PiChannel) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
     if (signal.aborted) return Promise.reject(new UserError('模型操作已停止。'));
     let channel: PiChannel;
-    try { channel = this.#spawn(marker); } catch { return Promise.reject(new UserError('无法启动模型服务。')); }
+    try { channel = this.#spawn(marker, 'control'); } catch { return Promise.reject(new UserError('无法启动模型服务。')); }
     this.#children.add(channel); spawned?.(channel);
     return new Promise<void>((resolve, reject) => {
       let settled = false; let done = false; let error: Error | null = null;

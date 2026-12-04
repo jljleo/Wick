@@ -1,0 +1,93 @@
+import { UserError } from '../storage/domain.ts';
+import type { AgentEvent } from '../storage/domain.ts';
+import type { AgentStoredEvent, AgentTurn } from './agent-contract.ts';
+
+export type CapabilitySession = { sessionId: string; directory: string };
+
+export type CapabilityRun = {
+  session: CapabilitySession;
+  runId: string;
+  signal: AbortSignal;
+  /** Still the executing Run of this session: a failing action may persist its terminal evidence. */
+  active: () => boolean;
+};
+
+export type CapabilityError = { code: string; message: string };
+export type CapabilityOutcome = {
+  /** Standardized event persisted by the host for this action. */
+  event: AgentEvent | null;
+  data?: unknown;
+  error?: CapabilityError;
+};
+
+/**
+ * One pluggable capability. Every host-enforced gate (action execution, context prompt,
+ * artifact ownership, unconfirmed side effects, session cleanup) lives behind this interface.
+ */
+export interface CapabilityAdapter {
+  readonly id: string;
+  execute(run: CapabilityRun, payload: unknown): Promise<CapabilityOutcome>;
+  /** Returns null when the context belongs to another capability. */
+  formatContextPrompt(context: unknown): string | null;
+  /** Null when the event belongs to another capability. */
+  resolveArtifactPath(input: { session: CapabilitySession; event: AgentStoredEvent; path: string }): Promise<string | null>;
+  captureMilestone(run: CapabilityRun, reason: 'delivery' | 'user_input'): Promise<AgentEvent | null>;
+  isOutcomeUncertain(run: AgentTurn | null | undefined, events: AgentStoredEvent[] | undefined): boolean;
+  cleanupSession(sessionId: string): Promise<void>;
+}
+
+/** Capability registry shared by task orchestration, storage projections and Pi sessions. */
+export class CapabilityHub {
+  #adapters = new Map<string, CapabilityAdapter>();
+
+  register(adapter: CapabilityAdapter) {
+    if (this.#adapters.has(adapter.id)) throw new UserError(`能力 ${adapter.id} 已注册。`, 409);
+    this.#adapters.set(adapter.id, adapter);
+    return this;
+  }
+
+  async execute(run: CapabilityRun, capability: string, payload: unknown): Promise<CapabilityOutcome> {
+    const adapter = this.#adapters.get(capability);
+    if (!adapter) throw new UserError('不支持的外部能力。', 400);
+    return adapter.execute(run, payload);
+  }
+
+  formatContextPrompt(context: unknown): string | null {
+    for (const adapter of this.#adapters.values()) {
+      const prompt = adapter.formatContextPrompt(context);
+      if (prompt) return prompt;
+    }
+    return null;
+  }
+
+  async resolveArtifactPath(input: { session: CapabilitySession; event: AgentStoredEvent; path: string }) {
+    for (const adapter of this.#adapters.values()) {
+      const file = await adapter.resolveArtifactPath(input);
+      if (file) return file;
+    }
+    throw new UserError('该产物未登记在当前任务事件中。', 403);
+  }
+
+  async captureMilestone(run: CapabilityRun, reason: 'delivery' | 'user_input') {
+    const events: AgentEvent[] = [];
+    for (const adapter of this.#adapters.values()) {
+      const event = await adapter.captureMilestone(run, reason);
+      if (event) events.push(event);
+    }
+    return events;
+  }
+
+  isOutcomeUncertain(run: AgentTurn | null | undefined, events: AgentStoredEvent[] | undefined): boolean {
+    for (const adapter of this.#adapters.values()) {
+      if (adapter.isOutcomeUncertain(run, events)) return true;
+    }
+    return false;
+  }
+
+  // Every adapter gets a release attempt; the first failure is rethrown so a leaked driver is never reported as success.
+  async cleanupSession(sessionId: string) {
+    const results = await Promise.allSettled([...this.#adapters.values()].map(adapter => adapter.cleanupSession(sessionId)));
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed?.status === 'rejected') throw failed.reason;
+  }
+}

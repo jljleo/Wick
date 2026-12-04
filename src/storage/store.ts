@@ -5,9 +5,15 @@ import { UserError } from './domain.ts';
 import { AGENT_SCHEMA, AgentRecords } from './agent-store.ts';
 import { WORKSPACE_SCHEMA, WorkspaceRecords } from './workspace-store.ts';
 
-const CURRENT_SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 8;
 export const TASK_DATABASE = 'tasks.sqlite';
 const SCHEMA = `${AGENT_SCHEMA}\n${WORKSPACE_SCHEMA}`;
+
+export type Migration = (db: DatabaseSync) => void;
+export type StoreOptions = {
+  targetVersion?: number;
+  migrations?: Readonly<Record<number, Migration>>;
+};
 
 function schemaState(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -15,14 +21,11 @@ function schemaState(db: DatabaseSync) {
   return { version, tables };
 }
 
-function rejectUnsupported(existing: ReturnType<typeof schemaState>) {
-  if (existing.version > CURRENT_SCHEMA_VERSION) {
-    throw new UserError('应用数据来自更新版本的 WALLA，当前版本不会覆盖该数据库。', 409);
-  }
-  if (existing.version !== 0 || existing.tables.length) {
-    throw new UserError('当前任务数据库来自旧版无项目改造前结构。原文件已保留；开发数据可删除后重建。', 409);
-  }
-}
+const newerData = () => new UserError('应用数据来自更新版本的 WALLA，当前版本不会覆盖该数据库。', 409);
+const legacyStructure = () => new UserError(
+  '当前任务数据库来自旧版无项目改造前结构。原文件已保留；开发数据可删除后重建。', 409);
+const missingMigration = (version: number) => new UserError(
+  `缺少 v${version} 到 v${version + 1} 的数据库迁移步骤，已拒绝覆盖现有数据。`, 409);
 
 export class Store {
   #db: DatabaseSync;
@@ -30,14 +33,25 @@ export class Store {
   readonly agents: AgentRecords;
   readonly workspace: WorkspaceRecords;
 
-  constructor(path: string) {
+  constructor(path: string, options: StoreOptions = {}) {
+    const targetVersion = options.targetVersion ?? SCHEMA_VERSION;
+    const migrations = options.migrations ?? {};
+    if (targetVersion < SCHEMA_VERSION) {
+      throw new Error(`目标版本 v${targetVersion} 低于基线 v${SCHEMA_VERSION}。`);
+    }
     this.path = path;
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && statSync(path).size > 0) {
       const existing = new DatabaseSync(path, { readOnly: true });
       try {
         const state = schemaState(existing);
-        if (state.version !== CURRENT_SCHEMA_VERSION) rejectUnsupported(state);
+        if (state.version > targetVersion) throw newerData();
+        if (state.version === 0 && state.tables.length) throw legacyStructure();
+        // Fail before touching the file when an upgrade step is missing.
+        const from = state.version === 0 ? SCHEMA_VERSION : state.version;
+        for (let version = from; version < targetVersion; version++) {
+          if (!migrations[version]) throw missingMigration(version);
+        }
       } finally {
         existing.close();
       }
@@ -48,12 +62,22 @@ export class Store {
     try {
       this.#db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
       const state = schemaState(this.#db);
-      if (state.version === CURRENT_SCHEMA_VERSION) return;
-      rejectUnsupported(state);
+      if (state.version === targetVersion) return;
+      let version = state.version;
       this.#db.exec('BEGIN IMMEDIATE');
       try {
-        this.#db.exec(SCHEMA);
-        this.#db.exec(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`);
+        if (version === 0) {
+          if (state.tables.length) throw legacyStructure();
+          this.#db.exec(SCHEMA);
+          this.#db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
+          version = SCHEMA_VERSION;
+        }
+        for (; version < targetVersion; version++) {
+          const migration = migrations[version];
+          if (!migration) throw missingMigration(version);
+          migration(this.#db);
+        }
+        this.#db.exec(`PRAGMA user_version=${targetVersion}`);
         this.#db.exec('COMMIT');
       } catch (error) {
         this.#db.exec('ROLLBACK');
