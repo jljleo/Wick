@@ -61,6 +61,7 @@ test('collectDoctorReport summarizes auth/caches/logs and never leaks credential
       userDataDir: userData,
       env: { HTTPS_PROXY: 'http://alice:topsecret@127.0.0.1:7891' },
       readGlobalPiVersion: () => '1.7.0',
+      readGitHooksPath: () => null,
       now,
     });
     const text = formatDoctorReport(report);
@@ -68,6 +69,8 @@ test('collectDoctorReport summarizes auth/caches/logs and never leaks credential
 
     assert.equal(report.sdk.sdkCheckOk, true);
     assert.equal(report.sdk.versionDrift, true);
+    assert.deepEqual(report.gitHooks, { hooksPath: null, configured: false });
+    assert.match(text, /Git hooks: \(not set\) \[NOT CONFIGURED — run: git config core\.hooksPath \.githooks\]/);
     assert.equal(report.auth.openai.type, 'oauth');
     assert.equal(report.auth.openai.hasAccess, true);
     assert.equal(report.auth.openai.hasRefresh, true);
@@ -105,4 +108,16 @@ test('doctor CLI runs cleanly against isolated missing userData dir with --json'
   assert.equal(parsed.sdk.sdkCheckOk, true);
   assert.equal(parsed.userData.path, missingDir);
   assert.equal(parsed.userData.exists, false);
+});
+
+test('collectDoctorReport reports enabled git hooks when core.hooksPath is .githooks', async () => {
+  const missingDir = join(tmpdir(), `goallead-doctor-hooks-${Date.now()}`);
+  const report = await collectDoctorReport({
+    userDataDir: missingDir,
+    env: {},
+    readGlobalPiVersion: () => null,
+    readGitHooksPath: () => '.githooks',
+  });
+  assert.deepEqual(report.gitHooks, { hooksPath: '.githooks', configured: true });
+  assert.match(formatDoctorReport(report), /Git hooks: \.githooks \(enabled\)/);
 });

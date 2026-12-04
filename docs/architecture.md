@@ -1,16 +1,16 @@
 # WALLA 当前架构与数据结构
 
-> 当前渲染层处于极简空白占位壳状态；下文真实描述仓库现有已验证的宿主与引擎代码结构。未来向双窗形态、并发调度与 SQLite v9+ 演进的设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md) 与 [规划地图](../.scratch/walla-desktop-assistant/map.md)。
+> 双窗伴侣与经典工作台前端已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。未来向 Phase 2–4（按需看屏、本地能力沙箱、不限并发调度与 SQLite v9+）演进的设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md) 与 [规划地图](../.scratch/walla-desktop-assistant/map.md)。
 
 ## 当前模块分层
 
 ```text
 Electron 主进程（可信宿主：src/electron/main.ts）
-  ├─ CompanionWindow（src/electron/companion-window.ts）：当前单悬浮窗几何、位置与热键状态
+  ├─ DualWindowController（src/electron/window-topology.ts）：无框桌面伴侣 Panel 与主工作台双窗生命周期、窗口几何/热键/主题持久化（data/window-state.json v2）
   ├─ Preload + Typed IPC（contract.ts / ipc-channels.ts / ipc-actions.ts）
   ├─ Workbench（src/core/workbench.ts）：当前单执行互斥、任务生命周期与停止/归档/删除协调
   │    └─ BrowserPeerSession（src/browser/browser-peer.ts）→ BrowserDriver（src/browser/browser-driver.ts）→ CdpRelay（src/browser/cdp-relay.ts）
-  ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts）：SQLite schema v8
+  ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / domain.ts）：SQLite schema v8
   ├─ BrowserBridgeServer（127.0.0.1 回环 WS）：src/browser/{browser-bridge-contract,loopback-ws,browser-bridge}.ts ↔ extensions/chromium/
   └─ PiHost / PiSession（src/pi/pi-host.ts / pi-session.ts，运行在 utilityProcess）
        ├─ 固定原子浏览器工具（src/pi/pi-browser.ts，经 peer_request{kind:'browser'} 调主进程）
@@ -18,7 +18,11 @@ Electron 主进程（可信宿主：src/electron/main.ts）
        └─ load_skill（src/pi/agent-skills.ts）
 
 React Renderer（不可信呈现边界：src/renderer/）
-  └─ 极简空白 WALLA 占位壳（App.tsx / main.tsx / index.html）
+  ├─ companion/：无框桌面 WALLA 伴侣、投喂口 CommandBar 与 GlanceBubble
+  ├─ workbench/：左栏导航、常驻对话、Run 执行时间轴、Artifact 画廊与 Intervention 面板
+  ├─ settings/：七分组设置页（4 个可用基础/浏览器分组 + 3 个后续能力预览）
+  ├─ store/app-store.ts：双窗同步 Zustand 状态管理
+  └─ components/：SafeMarkdown、QuickLookView 与共享 UI 原语
 ```
 
 ## SQLite 存储结构（`tasks.sqlite`，`user_version = 8`）与用户数据隔离

@@ -64,6 +64,20 @@ function defaultReadGlobalPiVersion() {
   }
 }
 
+function defaultReadGitHooksPath(rootDir) {
+  try {
+    const out = execFileSync('git', ['config', '--get', 'core.hooksPath'], {
+      cwd: rootDir,
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
 function summarizeAuth(rawAuth, now) {
   if (!rawAuth || typeof rawAuth !== 'object') return null;
   const result = {};
@@ -162,6 +176,7 @@ export async function collectDoctorReport({
   userDataDir,
   env = process.env,
   readGlobalPiVersion = defaultReadGlobalPiVersion,
+  readGitHooksPath = () => defaultReadGitHooksPath(rootDir),
   maxLogEntries = 20,
   now = Date.now(),
 } = {}) {
@@ -169,6 +184,7 @@ export async function collectDoctorReport({
   const exists = await access(resolved.path).then(() => true, () => false);
   const sdkCheck = await checkPiSdk({ rootDir });
   const globalPiVersion = await readGlobalPiVersion();
+  const hooksPath = await readGitHooksPath();
 
   const proxy = {};
   for (const key of PROXY_KEYS) {
@@ -194,6 +210,10 @@ export async function collectDoctorReport({
       globalPiVersion,
       versionDrift: Boolean(globalPiVersion && sdkCheck.version && globalPiVersion !== sdkCheck.version),
     },
+    gitHooks: {
+      hooksPath,
+      configured: hooksPath === '.githooks',
+    },
     userData: { ...resolved, exists },
     proxy,
     auth: summarizeAuth(rawAuth, now),
@@ -212,6 +232,9 @@ export function formatDoctorReport(report) {
     `GoalLead Doctor (${report.generatedAt})`,
     `UserData: ${report.userData.path} [${report.userData.source}, ${report.userData.exists ? 'exists' : 'missing'}]`,
     `Pi SDK: repo=${report.sdk.sdkVersion ?? 'unknown'} (${report.sdk.sdkCheckOk ? 'ok' : 'FAILED'}), global pi=${report.sdk.globalPiVersion ?? 'not installed'}${report.sdk.versionDrift ? ' [VERSION DRIFT]' : ''}`,
+    report.gitHooks.configured
+      ? 'Git hooks: .githooks (enabled)'
+      : `Git hooks: ${report.gitHooks.hooksPath ?? '(not set)'} [NOT CONFIGURED — run: git config core.hooksPath .githooks]`,
   ];
   for (const err of report.sdk.sdkCheckErrors) lines.push(`  ! ${err}`);
 

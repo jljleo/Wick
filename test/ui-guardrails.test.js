@@ -23,7 +23,7 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
       ':root { --bg: #141416; --light: #FAF8F4; --accent: #E08A1A; --accent-l: #C87810; font-size: 13px; }\n',
     );
     await writeFile(join(root, 'src/electron/main.ts'), 'const bg = "#141416";\n');
-    await writeFile(join(root, 'src/renderer/components/ui/bad.tsx'), 'export const Bad = () => <div className="px-2.5 text-[13px] rounded-md bg-[rgba(240,110,123,0.12)]" />;\n');
+    await writeFile(join(root, 'src/renderer/components/ui/bad.tsx'), 'export const Bad = () => <div className="px-2.5 text-[13px] rounded-md max-w-[760px] bg-[rgba(240,110,123,0.12)]" />;\n');
     await writeFile(
       join(root, 'src/renderer/components/ai-elements/bad-card.tsx'),
       'export const Card = () => <div className="group"><button className="group-hover:opacity-100" /></div>;\n',
@@ -47,6 +47,52 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
     assert.match(result.errors.join('\n'), /off-ramp CSS font size 13px/);
     assert.match(result.errors.join('\n'), /hardcoded danger color/);
     assert.match(result.errors.join('\n'), /legacy radius/);
+    assert.match(result.errors.join('\n'), /legacy 740\/760px content width/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导入', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-renderer-boundary-'));
+  try {
+    await mkdir(join(root, 'src/renderer/styles'), { recursive: true });
+    await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/styles/app.css'),
+      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #C87810; --muted-d: #948E84; --muted-l: #635B50; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+    );
+    await writeFile(
+      join(root, 'src/renderer/lib-ok.ts'),
+      [
+        "import type { GoalLeadApi } from '../electron/contract.ts';",
+        'import type {',
+        '  TaskDetail,',
+        '  TaskSummary,',
+        "} from '../../storage/workspace-contract.ts';",
+        'export type { GoalLeadApi, TaskDetail, TaskSummary };',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'src/renderer/workbench/bad-imports.tsx'),
+      [
+        "import fs from 'node:fs';",
+        "import { ipcRenderer } from 'electron';",
+        "import type { Workbench } from '../../core/workbench.ts';",
+        "import { Store } from '../../storage/store.ts';",
+        "export async function loadPi() { return import('../../pi/pi-host.ts'); }",
+      ].join('\n'),
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    assert.equal(result.errors.some(e => e.includes('lib-ok.ts')), false, `unexpected error for valid type imports: ${result.errors.join('\n')}`);
+    const joined = result.errors.join('\n');
+    assert.match(joined, /restricted host\/Node module "node:fs"/);
+    assert.match(joined, /restricted host\/Node module "electron"/);
+    assert.match(joined, /imports core module type "\.\.\/\.\.\/core\/workbench\.ts"/);
+    assert.match(joined, /runtime cross-layer import "\.\.\/\.\.\/storage\/store\.ts"/);
+    assert.match(joined, /restricted dynamic import\/require "\.\.\/\.\.\/pi\/pi-host\.ts"/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -18,6 +18,54 @@ const OFF_GRID_25_RE = /(?:^|[\s'"`])(?:p|px|py|pl|pr|pt|pb|m|mx|my|mt|mb|ml|mr|
 const UNNAMED_GROUP_MODIFIER_RE = /^group-(?:hover|focus-within|focus-visible|active):/;
 const PERSONAL_PATH_RE = new RegExp('(?:/' + 'Users/|/' + 'home/)');
 const SCAN_EXT_RE = /\.(?:md|ya?ml|[cm]?ts|tsx|[cm]?js|css|html)$/;
+const FORBIDDEN_HOST_MODULE_RE = /^(?:node:|electron(?:\/|$))/;
+const CROSS_LAYER_DIR_RE = /^(?:\.\.\/)+(core|electron|storage|browser|pi)\//;
+const COMMENT_OR_STRING_RE = /(['"`])(?:\\.|(?!\1)[\s\S])*\1|(?:^|\s)\/\/[^\n]*|\/\*[\s\S]*?\*\//gm;
+const STATIC_FROM_RE = /(?:^|[;\n])\s*(?:import|export)\s+(type\s+)?(?:\*\s+as\s+[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{([^}]*)\})\s+from\s+(['"])([^'"]+)\3/g;
+const SIDE_EFFECT_IMPORT_RE = /(?:^|[;\n])\s*import\s+(['"])([^'"]+)\1/g;
+const DYNAMIC_IMPORT_RE = /\b(?:import|require)\s*\(\s*(['"])([^'"]+)\1\s*\)/g;
+
+function stripCommentsPreservingStrings(source) {
+  return source.replace(COMMENT_OR_STRING_RE, (match, quote) => (quote ? match : '\n'));
+}
+
+function isTypeOnlyImport(typeKeyword, braceBody) {
+  if (typeKeyword) return true;
+  if (!braceBody) return false;
+  const items = braceBody.split(',').map(s => s.trim()).filter(Boolean);
+  return items.length > 0 && items.every(item => /^type\s+/.test(item));
+}
+
+function checkRendererTrustBoundary(relPath, source, errors) {
+  const cleaned = stripCommentsPreservingStrings(source);
+  for (const match of cleaned.matchAll(STATIC_FROM_RE)) {
+    const isTypeOnly = isTypeOnlyImport(match[1], match[2]);
+    const spec = match[4];
+    if (FORBIDDEN_HOST_MODULE_RE.test(spec)) {
+      errors.push(`${relPath} imports restricted host/Node module "${spec}" inside Renderer.`);
+      continue;
+    }
+    const layer = spec.match(CROSS_LAYER_DIR_RE)?.[1];
+    if (!layer) continue;
+    if (!isTypeOnly) {
+      errors.push(`${relPath} has runtime cross-layer import "${spec}"; Renderer only allows "import type" for shared contracts.`);
+    } else if (layer === 'core') {
+      errors.push(`${relPath} imports core module type "${spec}"; Renderer must not depend on src/core/.`);
+    }
+  }
+  for (const match of cleaned.matchAll(SIDE_EFFECT_IMPORT_RE)) {
+    const spec = match[2];
+    if (FORBIDDEN_HOST_MODULE_RE.test(spec) || CROSS_LAYER_DIR_RE.test(spec)) {
+      errors.push(`${relPath} has restricted side-effect import "${spec}" inside Renderer.`);
+    }
+  }
+  for (const match of cleaned.matchAll(DYNAMIC_IMPORT_RE)) {
+    const spec = match[2];
+    if (FORBIDDEN_HOST_MODULE_RE.test(spec) || CROSS_LAYER_DIR_RE.test(spec)) {
+      errors.push(`${relPath} has restricted dynamic import/require "${spec}" inside Renderer.`);
+    }
+  }
+}
 
 async function pathExists(target) {
   try {
@@ -154,6 +202,12 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     if (PERSONAL_PATH_RE.test(source)) {
       errors.push(`${relative(rootDir, file)} contains a machine-specific absolute home path; keep repo paths relative.`);
     }
+  }
+
+  // 7. Renderer trust boundary: disallow Node/Electron and non-type or core cross-layer imports
+  for (const file of await listFiles(join(rootDir, 'src/renderer'), /\.tsx?$/)) {
+    const source = await readFile(file, 'utf8');
+    checkRendererTrustBoundary(relative(rootDir, file), source, errors);
   }
 
   return { ok: errors.length === 0, errors };
