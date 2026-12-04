@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { usageEntrySchema } from './usage-contract.ts';
+import { usageEntrySchema } from './workspace-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
 export const taskTitleSchema = z.string().trim().min(1).max(160);

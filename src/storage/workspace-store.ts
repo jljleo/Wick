@@ -7,7 +7,7 @@ import type { AgentRecords } from './agent-store.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 import {
   BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS,
-  taskRecordSchema, taskParticipantSchema, usageEntrySchema, usageFilterSchema,
+  taskRecordSchema, taskParticipantSchema, usageEntrySchema, usageFilterSchema, usageTotalsSchema,
 } from './workspace-contract.ts';
 import type {
   TaskRecord, TaskParticipant, UsageEntry, UsageFilter, UsageSummary, UsageTotals,
@@ -192,7 +192,13 @@ export class WorkspaceRecords {
   }
 
   taskUsage(taskId: string): UsageTotals | null {
-    const summary = this.usage({ taskId });
-    return summary.entries ? summary.totals : null;
+    const row = this.#db.prepare(`SELECT COUNT(*) AS entries,
+      SUM(json_extract(data,'$.input')) AS input, SUM(json_extract(data,'$.output')) AS output,
+      SUM(json_extract(data,'$.cacheRead')) AS cacheRead, SUM(json_extract(data,'$.cacheWrite')) AS cacheWrite,
+      SUM(json_extract(data,'$.totalTokens')) AS totalTokens
+      FROM usage_records WHERE task_id=?`).get(taskId) as Record<string, number> | undefined;
+    if (!row || !Number(row.entries)) return null;
+    return usageTotalsSchema.parse({ input: row.input, output: row.output, cacheRead: row.cacheRead,
+      cacheWrite: row.cacheWrite, totalTokens: row.totalTokens });
   }
 }

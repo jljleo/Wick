@@ -3,10 +3,19 @@ import type { PlanEvent, UserRequest } from './domain.ts';
 import { piModelSelectionSchema } from '../pi/pi-contract.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 import type { AgentMessage, AgentRecord, AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
-import type { UsageTotals } from './usage-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
-export { usageTotalsSchema, usageEntrySchema } from './usage-contract.ts';
-export type { UsageTotals, UsageEntry } from './usage-contract.ts';
+
+export const usageTotalsSchema = z.object({
+  input: z.number().finite().nonnegative(), output: z.number().finite().nonnegative(),
+  cacheRead: z.number().finite().nonnegative(), cacheWrite: z.number().finite().nonnegative(),
+  totalTokens: z.number().finite().nonnegative(),
+}).strict();
+export type UsageTotals = z.infer<typeof usageTotalsSchema>;
+export const usageEntrySchema = usageTotalsSchema.extend({
+  entryId: z.string().min(1).max(160), timestamp: z.iso.datetime(), provider: z.string().min(1).max(160),
+  model: z.string().min(1).max(200),
+}).strict();
+export type UsageEntry = z.infer<typeof usageEntrySchema>;
 
 export const skillIdSchema = z.enum(['browser-use', 'research', 'review', 'planning']);
 export type SkillId = z.infer<typeof skillIdSchema>;

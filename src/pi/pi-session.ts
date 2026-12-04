@@ -1,54 +1,22 @@
 import { mkdir, lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { z } from 'zod';
-import { createAgentSession, createExtensionRuntime, CURRENT_SESSION_VERSION, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { createAgentSession, createExtensionRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { ModelRuntime, ResourceLoader } from '@earendil-works/pi-coding-agent';
 import { createPiRuntime } from './pi-agent.ts';
 import { createBrowserTools } from './pi-browser.ts';
 import { createTaskInteractionTools } from '../core/task-interaction.ts';
 import { createSkillTool, listAgentSkills } from './agent-skills.ts';
 import { BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS } from '../storage/workspace-contract.ts';
-import { usageEntrySchema } from '../storage/usage-contract.ts';
-import type { UsageEntry } from '../storage/usage-contract.ts';
+import { sessionEntrySchema, sessionHeaderSchema } from '../storage/saved-session-usage.ts';
+import { usageEntrySchema } from '../storage/workspace-contract.ts';
+import type { UsageEntry } from '../storage/workspace-contract.ts';
 import { agentOpenSchema } from '../core/agent-contract.ts';
-import { thinkingLevelSchema } from './pi-contract.ts';
 import type { AgentOpen, PeerAction, PeerResult } from '../core/agent-contract.ts';
 import { UserError } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import { classifyModelFailure, modelFailureMessage } from './model-failure.ts';
 import type { ModelFailure } from './model-failure.ts';
-
-const headerSchema = z.object({ type: z.literal('session'), version: z.literal(CURRENT_SESSION_VERSION),
-  id: z.uuid(), timestamp: z.iso.datetime(), cwd: z.string().min(1) });
-const textContentSchema = z.object({ type: z.literal('text'), text: z.string() });
-const thinkingContentSchema = z.object({ type: z.literal('thinking'), thinking: z.string() });
-const imageContentSchema = z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() });
-const toolCallSchema = z.object({ type: z.literal('toolCall'), id: z.string(), name: z.string(), arguments: z.record(z.string(), z.unknown()) });
-const userContentSchema = z.union([z.string(), z.array(z.discriminatedUnion('type', [textContentSchema, imageContentSchema]))]);
-const assistantContentSchema = z.array(z.discriminatedUnion('type', [textContentSchema, thinkingContentSchema, toolCallSchema]));
-const toolResultContentSchema = z.array(z.discriminatedUnion('type', [textContentSchema, imageContentSchema]));
-const usageSchema = z.object({ input: z.number().finite(), output: z.number().finite(), cacheRead: z.number().finite(), cacheWrite: z.number().finite(),
-  cacheWrite1h: z.number().finite().optional(), reasoning: z.number().finite().optional(), totalTokens: z.number().finite(),
-  cost: z.object({ input: z.number().finite(), output: z.number().finite(), cacheRead: z.number().finite(), cacheWrite: z.number().finite(), total: z.number().finite() }) });
-const messageSchema = z.discriminatedUnion('role', [
-  z.object({ role: z.literal('system'), content: z.union([z.string(), z.array(textContentSchema)]), timestamp: z.number().finite() }),
-  z.object({ role: z.literal('user'), content: userContentSchema, timestamp: z.number().finite() }),
-  z.object({ role: z.literal('assistant'), content: assistantContentSchema, api: z.string(), provider: z.string(), model: z.string(),
-    usage: usageSchema, stopReason: z.enum(['pending', 'stop', 'length', 'toolUse', 'error', 'aborted', 'deferred']), timestamp: z.number().finite() }),
-  z.object({ role: z.literal('toolResult'), toolCallId: z.string(), toolName: z.string(), content: toolResultContentSchema,
-    isError: z.boolean(), timestamp: z.number().finite() }),
-]);
-const entryBase = z.object({ id: z.string().min(1), parentId: z.string().min(1).nullable(), timestamp: z.iso.datetime() });
-const entrySchema = z.discriminatedUnion('type', [
-  entryBase.extend({ type: z.literal('message'), message: messageSchema }),
-  entryBase.extend({ type: z.literal('model_change'), provider: z.string().min(1), modelId: z.string().min(1) }),
-  entryBase.extend({ type: z.literal('thinking_level_change'), thinkingLevel: thinkingLevelSchema }),
-  entryBase.extend({ type: z.literal('session_info'), name: z.string().optional() }),
-  entryBase.extend({ type: z.literal('usage'), kind: z.string().min(1), provider: z.string().min(1), model: z.string().min(1),
-    usage: usageSchema,
-    note: z.string().optional() }),
-  entryBase.extend({ type: z.literal('custom'), customType: z.string().min(1) }),
-]);
 
 type SessionLocation = Pick<AgentOpen, 'agentId' | 'cwd' | 'sessionDirectory' | 'sessionFile'>;
 async function sessionManager(input: SessionLocation): Promise<SessionManager> {
@@ -76,11 +44,11 @@ async function sessionManager(input: SessionLocation): Promise<SessionManager> {
     // a damaged history cannot silently become a shorter or newly initialized one.
     const lines = (await readFile(file, 'utf8')).split('\n');
     if (lines.at(-1) === '') lines.pop();
-    const header = headerSchema.parse(JSON.parse(lines.shift() ?? ''));
+    const header = sessionHeaderSchema.parse(JSON.parse(lines.shift() ?? ''));
     if (header.id !== input.agentId || await realpath(header.cwd) !== await realpath(input.cwd)) throw new Error('foreign session');
     const ids = new Set<string>();
     for (const line of lines) {
-      const raw: unknown = JSON.parse(line); const entry = entrySchema.parse(raw);
+      const raw: unknown = JSON.parse(line); const entry = sessionEntrySchema.parse(raw);
       if (ids.has(entry.id) || (entry.parentId !== null && !ids.has(entry.parentId))) throw new Error('invalid session tree');
       ids.add(entry.id);
     }
@@ -95,11 +63,6 @@ function entryUsage(entry: ReturnType<SessionManager['getEntries']>[number]): Us
   const { input, output, cacheRead, cacheWrite, totalTokens } = source.usage;
   return usageEntrySchema.parse({ entryId: entry.id, timestamp: entry.timestamp,
     provider: source.provider, model: source.model, input, output, cacheRead, cacheWrite, totalTokens });
-}
-
-export async function readSavedSessionUsage(input: SessionLocation & { sessionFile: string }): Promise<UsageEntry[]> {
-  const manager = await sessionManager(input);
-  return manager.getEntries().flatMap(entry => { const usage = entryUsage(entry); return usage ? [usage] : []; });
 }
 
 const planResultSchema = z.object({ kind: z.literal('plan'), planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }).strict();
