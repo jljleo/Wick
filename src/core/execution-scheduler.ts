@@ -119,13 +119,13 @@ export class ExecutionScheduler {
       controller.abort();
       this.#active.delete(input.sessionId);
       resolveDone();
-      if (this.#deps.residentIds().includes(input.sessionId)) this.armIdle(input.sessionId);
+      if (this.#deps.residentIds().includes(input.sessionId)) this.recycleIdle(input.sessionId);
     };
     return { runId: input.runId, signal, timedOut: () => timedOut, result, done, pause, resume, settle };
   }
 
   /** Remaining work in a Run keeps its cached process; an idle one is released after `idleMs`. */
-  armIdle(sessionId: string) {
+  recycleIdle(sessionId: string) {
     this.#clearIdle(sessionId);
     if (this.#active.has(sessionId)) return;
     const timer = setTimeout(() => {

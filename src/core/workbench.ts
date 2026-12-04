@@ -12,8 +12,6 @@ import type { BrowserPeer } from '../browser/browser-peer.ts';
 import { BrowserCapability, type BrowserTargetContext } from '../browser/browser-capability.ts';
 import { CapabilityHub } from './capability-hub.ts';
 import type { CapabilityRun } from './capability-hub.ts';
-export type { BrowserTargetContext } from '../browser/browser-capability.ts';
-export type BrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
 import type { PiModelSelection, PiSettings } from '../pi/pi-contract.ts';
 import { recoverAgentProcess } from './process.ts';
 import { InterventionCoordinator } from './intervention-coordinator.ts';
@@ -24,6 +22,9 @@ import { taskDetail, taskSummary } from '../storage/workspace-view.ts';
 import type { SideEffectReview } from '../storage/workspace-view.ts';
 import { listAgentSkills } from '../pi/agent-skills.ts';
 import { readSavedSessionUsage } from '../storage/saved-session-usage.ts';
+
+export type { BrowserTargetContext } from '../browser/browser-capability.ts';
+export type BrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
 
 type Resident = {
   process: AgentProcess;
@@ -49,6 +50,7 @@ export class Workbench {
   #taskMutations = new Set<string>();
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
   #shuttingDown = false;
+  #outcomes: SideEffectReview = (run, events) => this.#capabilities.isOutcomeUncertain(run, events);
 
   constructor(input: {
     store: Store;
@@ -69,7 +71,7 @@ export class Workbench {
       settings: this.#settings,
       isSessionWaiting: sessionId => this.#interventions.isSessionWaiting(sessionId),
       resident: sessionId => {
-        const entry = this.#ensure(sessionId);
+        const entry = this.#resident(sessionId);
         return { ready: entry.ready, run: entry.process.run };
       },
       releaseResident: sessionId => this.#releaseResident(sessionId),
@@ -103,8 +105,6 @@ export class Workbench {
   #hasExecuting() {
     return this.#scheduler.hasRunningRun();
   }
-
-  #outcomes: SideEffectReview = (run, events) => this.#capabilities.isOutcomeUncertain(run, events);
 
   #assertTaskMutationIdle(taskId: string) {
     if (this.#taskMutations.has(taskId)) {
@@ -409,7 +409,19 @@ export class Workbench {
     return join(this.#directory, 'sessions', sessionId);
   }
 
+  // Reuses a live resident without re-running the "unconfirmed old process" gate, which the
+  // caller already applied before the Run existed.
+  #resident(sessionId: string): Resident {
+    const existing = this.#residents.get(sessionId);
+    if (existing) {
+      if (existing.closing) throw new UserError('Agent 正在退出，请稍后重启。', 409);
+      return existing;
+    }
+    return this.#ensure(sessionId);
+  }
+
   #ensure(sessionId: string): Resident {
+    this.#unconfirmed();
     if (!this.#store.workspace.forSession(sessionId)) throw new UserError('找不到该任务会话。', 404);
     const record = this.#store.agents.get(sessionId);
     const existing = this.#residents.get(sessionId);
@@ -417,7 +429,6 @@ export class Workbench {
       if (existing.closing) throw new UserError('Agent 正在退出，请稍后重启。', 409);
       return existing;
     }
-    this.#unconfirmed();
     if (this.#residents.size >= 4) throw new UserError('最多同时保持 4 个后台运行中的任务，请先释放一个已完成任务的后台会话。', 409);
     const settings = this.#settings();
     const cwd = this.#workingDirectory(sessionId);
@@ -475,7 +486,7 @@ export class Workbench {
         status: entry.closing ? 'stopping' : this.#scheduler.runId(sessionId) ? 'running' : 'idle',
         action: entry.closing ? '正在退出' : this.#scheduler.runId(sessionId) ? '正在处理消息' : '等待消息',
       });
-      if (!this.#scheduler.runId(sessionId) && !entry.closing) this.#scheduler.armIdle(sessionId);
+      if (!this.#scheduler.runId(sessionId) && !entry.closing) this.#scheduler.recycleIdle(sessionId);
     }).catch(async error => {
       if (this.#residents.get(sessionId) === entry) {
         if (this.#store.workspace.forSession(sessionId)) {

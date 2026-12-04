@@ -13,6 +13,7 @@ import {
   utilityProcess,
 } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
+import { fileURLToPath } from 'node:url';
 import { createHostApp } from './host-app.ts';
 import type { HostChildProcess, HostOs } from './host-app.ts';
 
@@ -68,7 +69,7 @@ const os: HostOs = {
     showItemInFolder: path => { shell.showItemInFolder(path); },
   },
   forkUtilityProcess: ({ entry, args, env, serviceName }) => {
-    const child = utilityProcess.fork(new URL(`./${entry}`, import.meta.url).pathname, args, { stdio: 'pipe', serviceName, env });
+    const child = utilityProcess.fork(fileURLToPath(new URL(`./${entry}`, import.meta.url)), args, { stdio: 'pipe', serviceName, env });
     return child as unknown as HostChildProcess;
   },
 };
@@ -77,4 +78,3 @@ const host = createHostApp(os);
 void host.start().catch(error => host.app.startFailure(error));
 
 export { createHostApp } from './host-app.ts';
-export { collectUnreadDeliveryIds, shouldShowDelivery, deliveryKeys, createDeliveryObserver } from './delivery-observer.ts';

@@ -45,7 +45,6 @@ export type HostWindow = {
   setAlwaysOnTop(value: boolean, level?: string): void;
   setVisibleOnAllWorkspaces(value: boolean, options?: Record<string, unknown>): void;
   on(event: string, listener: (...args: never[]) => void): void;
-  once(event: string, listener: (...args: never[]) => void): void;
   webContents: {
     id: number;
     mainFrame: { url: string };
