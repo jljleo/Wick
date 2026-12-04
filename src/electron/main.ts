@@ -27,7 +27,8 @@ import { createStructuredLogger } from '../core/logging.ts';
 import type { StructuredLogger } from '../core/logging.ts';
 import type { TaskSummary } from '../storage/workspace-contract.ts';
 import { registerIpcActions } from './ipc-actions.ts';
-import { IPC_CHANNELS, IPC_EVENTS, type IpcMethod } from './ipc-channels.ts';
+import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
+import type { IpcMethod } from './ipc-manifest.ts';
 import { contentSecurityPolicy } from './csp.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../browser/browser-bridge-contract.ts';
 import { BrowserBridgeServer } from '../browser/browser-bridge.ts';
@@ -163,7 +164,7 @@ function register<T>(
   schema: z.ZodType<T>,
   operation: (input: T) => unknown | Promise<unknown>,
 ) {
-  const channel = IPC_CHANNELS[method];
+  const channel = IPC_MANIFEST[method].channel;
   ipcMain.handle(channel, async (event, raw): Promise<BridgeResult<unknown>> => {
     const requestId = randomUUID();
     const startedAt = Date.now();
@@ -173,10 +174,10 @@ function register<T>(
       trusted(event);
       if (!ready) throw new UserError(closing || closed ? 'WALLA 正在退出。' : 'WALLA 正在恢复，请稍候。', 503);
       const value = await operation(schema.parse(raw));
-      if (channel === IPC_CHANNELS.getCompanionState && event.sender === windows.main?.webContents) {
+      if (channel === IPC_MANIFEST.getCompanionState.channel && event.sender === windows.main?.webContents) {
         companion?.consumePendingNavigation();
       }
-      if (channel === IPC_CHANNELS.sendTaskMessage || channel === IPC_CHANNELS.interveneTask) observeWorkspace();
+      if (channel === IPC_MANIFEST.sendTaskMessage.channel || channel === IPC_MANIFEST.interveneTask.channel) observeWorkspace();
       log?.('ipc.end', { channel, requestId, durationMs: Date.now() - startedAt, ok: true });
       return { ok: true, value };
     } catch (error) {
@@ -212,24 +213,24 @@ async function registerHandlers() {
       if (typeof shell.openPath === 'function') await shell.openPath(target);
       else shell.showItemInFolder?.(target);
     },
+    revealBrowserExtension: async () => {
+      shell.showItemInFolder(browserBridge!.getBridgeInfo().extensionPath);
+    },
+    showCompanionMenu: async () => {
+      if (!companion || closed) return;
+      const state = companion.getState();
+      const hotkey = !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
+      const menu = Menu.buildFromTemplate([
+        { label: '唤出投喂口', ...(hotkey ? { accelerator: hotkey } : {}), click: () => summonCompanion() },
+        { label: '打开工作台', click: () => companion?.openMainWindow({ view: 'workbench' }) },
+        { type: 'separator' },
+        { label: '隐藏桌面小方盒', click: () => { void companion?.setVisible(false); } },
+      ]);
+      menu.popup?.({ window: windows.companion ?? undefined });
+    },
     reportRendererEvent: (event, errorName) => {
       logger?.warn('renderer.event', { event, errorName });
     },
-  });
-  register('revealBrowserExtension', z.undefined().optional(), () => {
-    shell.showItemInFolder(browserBridge!.getBridgeInfo().extensionPath);
-  });
-  register('showCompanionMenu', z.undefined().optional(), () => {
-    if (!companion || closed) return;
-    const state = companion.getState();
-    const hotkey = !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
-    const menu = Menu.buildFromTemplate([
-      { label: '唤出投喂口', ...(hotkey ? { accelerator: hotkey } : {}), click: () => summonCompanion() },
-      { label: '打开工作台', click: () => companion?.openMainWindow({ view: 'workbench' }) },
-      { type: 'separator' },
-      { label: '隐藏桌面小方盒', click: () => { void companion?.setVisible(false); } },
-    ]);
-    menu.popup?.({ window: windows.companion ?? undefined });
   });
 }
 

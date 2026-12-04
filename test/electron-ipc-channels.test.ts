@@ -1,77 +1,48 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IPC_CHANNELS, IPC_EVENTS } from '../src/electron/ipc-channels.ts';
+import { IPC_EVENTS, IPC_MANIFEST } from '../src/electron/ipc-manifest.ts';
+import type { IpcActionDependencies, RegisterIpcAction } from '../src/electron/ipc-actions.ts';
+import { registerIpcActions } from '../src/electron/ipc-actions.ts';
+import type { GoalLeadApi } from '../src/electron/contract.ts';
 
-test('IPC channel catalog 只公开任务、用量、诊断、浏览器桥接和模型认证动作', () => {
-  const expected = {
-    getWorkspace: 'workspace:get',
-    getTask: 'tasks:get',
-    createTask: 'tasks:create',
-    renameTask: 'tasks:rename',
-    archiveTask: 'tasks:archive',
-    sendTaskMessage: 'tasks:send',
-    getTaskSubmission: 'tasks:submission',
-    reviewBrowserOutcome: 'tasks:review-browser-outcome',
-    pauseTask: 'tasks:pause',
-    cancelTask: 'tasks:cancel',
-    exitTask: 'tasks:exit',
-    deleteTask: 'tasks:delete',
-    interveneTask: 'tasks:intervene',
-    respondToTaskRequest: 'tasks:answer',
-    respondToTaskPlan: 'tasks:plan',
-    getTaskScreenshot: 'tasks:screenshot',
-    getUsage: 'usage:get',
-    reportRendererEvent: 'diagnostics:renderer',
-    getAgentState: 'agent:get',
-    selectModel: 'agent:model',
-    refreshProviders: 'providers:refresh',
-    connectProvider: 'providers:connect',
-    replyProviderAuth: 'providers:reply',
-    cancelProviderAuth: 'providers:cancel',
-    dismissProviderAuth: 'providers:dismiss',
-    disconnectProvider: 'providers:disconnect',
-    openProviderAuth: 'providers:open',
-    testProviderConnection: 'providers:test',
-    revealAppDirectory: 'app:reveal-directory',
-    getBrowserTree: 'browser:tree',
-    getBrowserBridgeInfo: 'browser:bridge-info',
-    respondBrowserPairing: 'browser:respond-pairing',
-    revokeBrowserPairing: 'browser:revoke-pairing',
-    revealBrowserExtension: 'browser:reveal-extension',
-    focusBrowserTab: 'browser:focus-tab',
-    openBrowserTab: 'browser:open-tab',
-    getCompanionState: 'window:companion-state',
-    setCompanionMode: 'window:companion-mode',
-    setCompanionHotkey: 'window:companion-hotkey',
-    setCompanionVisible: 'window:companion-visible',
-    resetCompanionPosition: 'window:companion-reset-position',
-    moveCompanion: 'window:companion-move',
-    resizeCompanion: 'window:companion-resize',
-    showCompanionMenu: 'window:companion-menu',
-    setCompanionDraftDirty: 'window:companion-draft-dirty',
-    setAppPreferences: 'window:app-preferences',
-    openMainWindow: 'window:main-open',
-    openExternalUrl: 'window:open-external',
-  };
-  const expectedEvents = {
-    companionEvent: 'window:companion-event',
-  };
-  const channels = Object.values(IPC_CHANNELS);
-  const events = Object.values(IPC_EVENTS);
+// Keep an explicit list so a removed or renamed GoalLeadApi method fails here, not only at compile time.
+const API_METHODS = [
+  'getWorkspace', 'getTask', 'createTask', 'renameTask', 'archiveTask', 'sendTaskMessage',
+  'getTaskSubmission', 'reviewBrowserOutcome', 'pauseTask', 'cancelTask', 'exitTask', 'deleteTask',
+  'interveneTask', 'respondToTaskRequest', 'respondToTaskPlan', 'getTaskScreenshot', 'getUsage',
+  'reportRendererEvent', 'getAgentState', 'selectModel', 'refreshProviders', 'connectProvider',
+  'replyProviderAuth', 'cancelProviderAuth', 'dismissProviderAuth', 'disconnectProvider', 'openProviderAuth',
+  'testProviderConnection', 'revealAppDirectory', 'getBrowserTree', 'getBrowserBridgeInfo',
+  'respondBrowserPairing', 'revokeBrowserPairing', 'revealBrowserExtension', 'focusBrowserTab',
+  'openBrowserTab', 'getCompanionState', 'setCompanionMode', 'setCompanionHotkey', 'setCompanionVisible',
+  'resetCompanionPosition', 'moveCompanion', 'resizeCompanion', 'showCompanionMenu', 'setCompanionDraftDirty',
+  'setAppPreferences', 'openMainWindow', 'openExternalUrl',
+] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent'>>;
 
-  assert.deepEqual(IPC_CHANNELS, expected);
-  assert.deepEqual(IPC_EVENTS, expectedEvents);
+test('IPC_MANIFEST 与 GoalLeadApi 精确双射，channel 全局唯一且不含危险动作', () => {
+  assert.equal(API_METHODS.length, 48);
+  assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
+  const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
   assert.equal(channels.length, 48);
-  assert.equal(events.length, 1);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
-  assert.equal(new Set(events).size, events.length, '不同事件不得共享同一 channel');
-  for (const eventChannel of events) {
-    assert.equal(channels.includes(eventChannel as never), false, `推送事件不得与 invoke 通道复用: ${eventChannel}`);
+  assert.deepEqual(IPC_EVENTS, { companionEvent: 'window:companion-event' });
+  for (const eventChannel of Object.values(IPC_EVENTS)) {
+    assert.equal((channels as string[]).includes(eventChannel), false, `推送事件不得与 invoke 通道复用: ${eventChannel}`);
   }
-  for (const [key, channel] of [...Object.entries(IPC_CHANNELS), ...Object.entries(IPC_EVENTS)]) {
-    const combined = `${key} ${channel}`.toLowerCase();
+  for (const [method, entry] of Object.entries(IPC_MANIFEST)) {
+    const combined = `${method} ${entry.channel}`.toLowerCase();
     for (const forbidden of ['cdp', 'debugger', 'close', 'remove']) {
-      assert.equal(combined.includes(forbidden), false, `IPC 不得暴露 ${forbidden}: ${key} -> ${channel}`);
+      assert.equal(combined.includes(forbidden), false, `IPC 不得暴露 ${forbidden}: ${method} -> ${entry.channel}`);
     }
+  }
+});
+
+test('registerIpcActions 覆盖 IPC_MANIFEST 全部通道，包含外漏的桌面动作', () => {
+  const registered: string[] = [];
+  const register: RegisterIpcAction = ((method: string) => { registered.push(method); }) as RegisterIpcAction;
+  registerIpcActions(register, {} as IpcActionDependencies);
+  assert.deepEqual(registered.sort(), Object.keys(IPC_MANIFEST).sort());
+  for (const method of ['revealBrowserExtension', 'showCompanionMenu']) {
+    assert.ok(registered.includes(method), `${method} 必须经由统一注册与 Zod 校验`);
   }
 });

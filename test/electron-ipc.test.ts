@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
 import { BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import type { TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/storage/workspace-contract.ts';
-import { IPC_CHANNELS } from '../src/electron/ipc-channels.ts';
+import { IPC_MANIFEST } from '../src/electron/ipc-manifest.ts';
 
 async function until(predicate: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 200; i++) {
@@ -378,7 +378,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const beforeAsyncAgent = harness.pushed.length;
     harness.agentChanged?.();
     for (const target of [window, mainWindow]) assert.ok(harness.pushed.slice(beforeAsyncAgent).some(item => item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'agent' })));
-    assert.deepEqual([...handlers.keys()].sort(), Object.values(IPC_CHANNELS).sort(), 'main 必须注册共享目录中的全部动作');
+    assert.deepEqual([...handlers.keys()].sort(), Object.values(IPC_MANIFEST).map(entry => entry.channel).sort(), 'main 必须注册共享目录中的全部动作');
     for (const forbidden of ['browser:cdp', 'browser:debugger-attach', 'browser:debugger-send', 'browser:debugger-detach']) {
       assert.equal(handlers.has(forbidden), false, forbidden);
     }

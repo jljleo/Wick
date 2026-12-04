@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { IPC_CHANNELS } from '../../src/electron/ipc-channels.ts';
+import { IPC_MANIFEST } from '../../src/electron/ipc-manifest.ts';
 import { resolveWindowRole } from '../../src/renderer/lib/window-role.ts';
 import { ErrorBoundary } from '../../src/renderer/components/ErrorBoundary.tsx';
 import { App } from '../../src/renderer/App.tsx';
@@ -28,7 +28,7 @@ describe('WALLA shared renderer store', () => {
     expect(resolveWindowRole('')).toBe('main');
     expect(resolveWindowRole('?window=other&foo=bar')).toBe('main');
     const fake = new FakeGoalLeadBridge();
-    for (const method of Object.keys(IPC_CHANNELS)) expect(typeof Reflect.get(fake, method), method).toBe('function');
+    for (const method of Object.keys(IPC_MANIFEST)) expect(typeof Reflect.get(fake, method), method).toBe('function');
     expect(fake.cspNonce).toBe('test-nonce');
     expect(typeof fake.onCompanionEvent).toBe('function');
   });
