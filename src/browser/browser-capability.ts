@@ -182,8 +182,10 @@ export class BrowserCapability implements CapabilityAdapter {
     const entry = this.#peers.get(sessionId);
     if (!entry) return;
     entry.closing ??= entry.peer.close();
-    await entry.closing;
-    this.#peers.delete(sessionId);
+    try { await entry.closing; }
+    finally {
+      if (this.#peers.get(sessionId) === entry) this.#peers.delete(sessionId);
+    }
   }
 
   #peer(session: CapabilitySession): BrowserPeer {

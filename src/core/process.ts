@@ -20,7 +20,7 @@ export async function recoverAgentProcess(pid: number, marker: string): Promise<
   let command: string;
   try { command = (await exec('ps', ['-p', String(pid), '-o', 'command='], { timeout: 3000 })).stdout; }
   catch { return false; }
-  if (!command.includes(marker) || !/pi-(?:control|session)-worker\.mjs|--goallead-pi/i.test(command)) return false;
+  if (!command.includes(marker) || !/pi-(?:(?:control|session)-)?worker\.mjs|--goallead-pi/i.test(command)) return false;
 
   try { process.kill(pid, 'SIGTERM'); }
   catch (error) { return isProcessMissing(error); }

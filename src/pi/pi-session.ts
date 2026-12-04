@@ -161,9 +161,10 @@ ${capabilityPrompt}
   const closing = new AbortController(); let closed = false; let closePromise: Promise<void> | null = null;
   let active: Promise<{ text: string }> | null = null;
   const sessionFile = manager.getSessionFile()!;
-  async function runTurn(request: { text: string; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
+  async function runTurn(request: { text: string; maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
     // The host's ExecutionScheduler owns the only timeout clock; this layer only maps aborts.
     const signal = AbortSignal.any([request.signal, closing.signal]);
+    const maxTurns = request.maxTurns ?? input.settings.maxTurns;
     signal.throwIfAborted();
     emitEvent = request.onEvent;
     let turns = 0; let overBudget = false; let count = 0; let emitted = 0; let providerFailure: ModelFailure | null = null; let finalText = '';
@@ -172,7 +173,7 @@ ${capabilityPrompt}
     const unsubscribe = session.subscribe(event => {
       // SDK persists message_end after public listeners; these boundaries see the actual entry IDs.
       if (event.type === 'turn_end' || event.type === 'tool_execution_start') emitUsage(request.onEvent);
-      if (event.type === 'turn_start' && ++turns > input.settings.maxTurns) { overBudget = true; abort(); }
+      if (event.type === 'turn_start' && ++turns > maxTurns) { overBudget = true; abort(); }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         if (event.message.stopReason === 'error' || event.message.stopReason === 'aborted') {
           providerFailure = classifyModelFailure(event.message.stopReason, event.message.errorMessage, {
@@ -213,7 +214,7 @@ ${capabilityPrompt}
   }
   return {
     sessionFile,
-    async run(request: { text: string; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
+    async run(request: { text: string; maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
       if (closed) throw new UserError('Agent 会话已经关闭。');
       if (active) throw new UserError('Agent 正在处理另一条消息。');
       const operation = runTurn(request); active = operation;

@@ -69,6 +69,7 @@ export class Store {
         if (version === 0) {
           if (state.tables.length) throw legacyStructure();
           this.#db.exec(SCHEMA);
+          this.#db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
           version = SCHEMA_VERSION;
         }
         for (; version < targetVersion; version++) {

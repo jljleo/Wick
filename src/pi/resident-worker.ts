@@ -21,7 +21,7 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
   let session: Awaited<ReturnType<typeof openPiSession>> | null = null;
   let opening = false; let closing = false;
   let active: { id:string; controller:AbortController; done:Promise<void> } | null = null;
-  const replies = new Map<string, {runId:string;waiting:boolean;resolve:(value:PeerResult)=>void;reject:(error:Error)=>void}>();
+  const replies = new Map<string, {runId:string;resolve:(value:PeerResult)=>void;reject:(error:Error)=>void}>();
   const close = async () => {
     closing = true; active?.controller.abort(); await active?.done;
     await session?.close(); exit();
@@ -30,10 +30,9 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
     const turn = active;
     if(!turn || turn.controller.signal.aborted) return Promise.reject(new UserError('协作请求已停止。'));
     const requestId = randomUUID();
-    const waiting = action.kind==='user_input'||(action.kind==='plan'&&action.plan.change!=='minor');
     return new Promise<PeerResult>((resolve,reject)=> {
       const abort = () => { replies.delete(requestId); reject(new UserError('协作请求已停止。')); };
-      replies.set(requestId,{runId:turn.id,waiting,
+      replies.set(requestId,{runId:turn.id,
         resolve:value=>{turn.controller.signal.removeEventListener('abort',abort);replies.delete(requestId);resolve(value);},
         reject:error=>{turn.controller.signal.removeEventListener('abort',abort);replies.delete(requestId);reject(error);}});
       turn.controller.signal.addEventListener('abort',abort,{once:true});
@@ -65,7 +64,7 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
       const signal=controller.signal;
       // Defer execution until active is installed: tools always bind to this exact turn.
       const done=Promise.resolve().then(async()=>{
-        try { const result=await session!.run({text:message.text,signal,onEvent:event=>post({kind:'agent_event',runId:message.runId,event})});
+        try { const result=await session!.run({text:message.text,maxTurns:message.maxTurns,signal,onEvent:event=>post({kind:'agent_event',runId:message.runId,event})});
           post({kind:'agent_result',runId:message.runId,text:result.text});
         } catch(error){
           const failure = failureForTurnError(error, signal.aborted);

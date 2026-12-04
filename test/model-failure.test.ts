@@ -102,7 +102,7 @@ async function runTurnThroughWorker(fail: TurnFailure) {
   }));
   await worker.receive({ kind: 'agent_open', input: agentOpen });
   const runId = randomUUID();
-  await worker.receive({ kind: 'agent_turn', runId, text: '验证模型失败分类' });
+  await worker.receive({ kind: 'agent_turn', runId, text: '验证模型失败分类', maxTurns: 16 });
   if ('abort' in fail) await worker.receive({ kind: 'agent_cancel', runId });
   for (let attempt = 0; attempt < 400; attempt++) {
     const error = output.find((message): message is Extract<ResidentOutput, { kind: 'agent_error' }> =>

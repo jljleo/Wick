@@ -78,7 +78,10 @@ export class InterventionCoordinator {
       exitCode: null,
       plan,
     });
-    live?.resolve({ kind: 'plan', planId: plan.planId, revision: plan.revision, accepted: input.accepted });
+    if (live) {
+      this.#waiting.delete(`${input.sessionId}:${input.planId}:${input.revision}`);
+      live.resolve({ kind: 'plan', planId: plan.planId, revision: plan.revision, accepted: input.accepted });
+    }
   }
 
   answerRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }) {
@@ -109,7 +112,10 @@ export class InterventionCoordinator {
       exitCode: null,
       interaction: { requestId: request.requestId, phase: 'answered', request, answer, reason: null },
     });
-    live?.resolve({ kind: 'user_input', requestId: request.requestId, answer });
+    if (live) {
+      this.#waiting.delete(`${input.sessionId}:${input.requestId}`);
+      live.resolve({ kind: 'user_input', requestId: request.requestId, answer });
+    }
   }
 
   // Pause, cancel, exit and Run completion all reject live waiters with one terminal event each.
@@ -214,7 +220,7 @@ export class InterventionCoordinator {
       this.#deps.onChange(true);
     }).finally(() => {
       this.#waiting.delete(key);
-      this.#deps.active(waiter.sessionId)?.resume();
+      if (!this.isSessionWaiting(waiter.sessionId)) this.#deps.active(waiter.sessionId)?.resume();
     });
   }
 }

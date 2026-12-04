@@ -112,6 +112,41 @@ test('全新任务库创建 v8 agent/workspace schema', async () => {
   }
 });
 
+test('全新库直接升级 v9 时迁移内部看到事务内 v8 基线', async () => {
+  const f = await scratch();
+  try {
+    const seen: number[] = [];
+    const store = new Store(f.path, { targetVersion: 9, migrations: { 8: db => {
+      seen.push((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
+      db.exec('CREATE TABLE fresh_upgrade(id TEXT PRIMARY KEY);');
+    } } });
+    store.close();
+    assert.deepEqual(seen, [8]);
+    assert.equal(version(f.path), 9);
+    const db = new DatabaseSync(f.path, { readOnly: true });
+    try {
+      assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='fresh_upgrade'").get()?.name, 'fresh_upgrade');
+      assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='agents'").get()?.name, 'agents');
+    } finally { db.close(); }
+  } finally { await f.close(); }
+});
+
+test('全新库增量迁移失败时基线、版本和增量结构完整回滚', async () => {
+  const f = await scratch();
+  try {
+    assert.throws(() => new Store(f.path, { targetVersion: 9, migrations: { 8: db => {
+      assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 8);
+      db.exec('CREATE TABLE fresh_rollback(id TEXT PRIMARY KEY);');
+      throw new Error('fresh migration failed');
+    } } }), /fresh migration failed/);
+    assert.equal(version(f.path), 0);
+    const db = new DatabaseSync(f.path, { readOnly: true });
+    try {
+      assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all(), []);
+    } finally { db.close(); }
+  } finally { await f.close(); }
+});
+
 test('现有 v8 库默认打开不执行迁移且数据与版本保持原样', async () => {
   const f = await scratch();
   try {

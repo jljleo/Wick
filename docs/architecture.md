@@ -12,7 +12,7 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   ├─ DualWindowController（src/electron/window-topology.ts）：无框桌面伴侣 Panel 与主工作台双窗生命周期、窗口几何/热键/主题持久化（data/window-state.json v2）
   ├─ 声明式 IPC（ipc-manifest.ts → preload.ts / ipc-actions.ts）：单一纯数据注册表同时驱动 Preload 暴露、Zod `.strict()` 入参校验与成功后的同步广播作用域
   ├─ Workbench（src/core/workbench.ts）：任务生命周期、停止/归档/删除协调与能力/协同/调度委托
-  │    ├─ InterventionCoordinator（src/core/intervention-coordinator.ts）：Plan/Input/预留 Approval 的唯一阻塞等待状态机、应答校验与取消清理
+  │    ├─ InterventionCoordinator（src/core/intervention-coordinator.ts）：Plan/Input 的唯一阻塞等待状态机、一次性应答校验与取消清理；Approval 仅内部类型预留，无 producer/IPC
   │    ├─ ExecutionScheduler（src/core/execution-scheduler.ts）：Run 串行互斥、常驻进程池回收与唯一权威 timeoutMinutes 计时器（人工等待期间暂停）
   │    └─ CapabilityHub（src/core/capability-hub.ts）
   │         └─ BrowserCapability（src/browser/browser-capability.ts，首个 adapter）→ BrowserPeerSession → BrowserDriver → CdpRelay
@@ -21,7 +21,7 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   └─ PiHost（src/pi/pi-host.ts）分别驱动两个独立 utilityProcess 入口
        ├─ 控制面 src/pi/pi-control-worker.ts：登录、目录刷新、模型探测，只接受 piWorkerInputSchema
        └─ 常驻会话 src/pi/pi-session-worker.ts → src/pi/pi-session.ts：只接受 residentInputSchema
-            ├─ 能力工具装配（src/pi/pi-browser.ts browserToolkit，经 peer_request{kind:'capability', capability:'browser'} 调主进程）
+            ├─ 能力工具装配（src/pi/pi-browser.ts browserToolkit，经 peer_request{kind:'capability', capability:'browser'} 调主进程；agent_turn 每轮携带当前 maxTurns）
             ├─ submit_plan / request_user_input（src/core/task-interaction.ts）
             └─ load_skill（src/pi/agent-skills.ts，SkillRegistry：静态技能目录 + 工具装配，无运行时 Pi SDK 加载）
 
@@ -33,7 +33,16 @@ React Renderer（不可信呈现边界：src/renderer/）
   └─ components/：SafeMarkdown、QuickLookView 与共享 UI 原语
 ```
 
+### 执行、恢复与宿主关闭契约
+
+- `ExecutionScheduler` 是 `timeoutMinutes` 的唯一 Run 执行计时器。暂停/取消先给正常 abort 1.5 秒交接窗口；Worker 仍不响应时复用常驻进程的有界关闭，无法确认退出返回可重试的 409，保留 PID 与执行门禁，不提前 settle。正常 abort 后仍复用空闲 Worker。
+- Plan/Input 在回答成功落库后同步消费 live waiter；持久化失败保留可重试等待项，同一 Session 仍有其他阻塞等待时不恢复 Run 计时。暂停任务不能通过历史待办隐式启动 Run，须先取消待办再走明确的「调整并继续」。崩溃恢复保留持久化有效待办及其回答能力，不追加伪终态事件。
+- 浏览器 `cleanupSession()` 无论 detach 成败都失效旧 peer 缓存；当前 Run 保留真实释放失败，后续 Run 按需建立新 peer。空闲 Worker 回收与手动退出共享退出记账，自动回收持久化 `exitReason='idle'`。
+- `HostApp.shutdown()` 与 `before-quit` 共用唯一幂等资源关闭流程，清理 IPC、快捷键、托盘、监听器、Workbench、PiHost、BrowserBridge 与 Store；公开 shutdown 不调用 `app.quit()`，失败可重试，原生 before-quit 成功后才继续退出。
+
 ## SQLite 存储结构（`tasks.sqlite`，`user_version = 8`）与用户数据隔离
+
+全新空库在同一事务中建立 v8 schema 与 `PRAGMA user_version=8`，再执行注入的增量迁移；任一步失败均完整回滚。默认实际版本仍为 v8，模拟 v9 仅用于迁移 seam 测试。
 
 | 表名 / 文件 | 所有者 / 位置 | 职责与保留策略 |
 | --- | --- | --- |

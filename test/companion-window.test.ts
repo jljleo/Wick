@@ -76,7 +76,11 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
       assert.ok(actual.bounds.y + actual.bounds.height <= actual.area.y + actual.area.height);
     }
     const events = await page.evaluate(() => (window as unknown as { __events: CompanionEvent[] }).__events);
-    assert.deepEqual(events.map(event => event.kind), ['state', 'state', 'state']);
+    assert.equal(events.every(event => event.kind === 'state' || event.kind === 'sync'), true);
+    const stateEvents = events.filter(event => event.kind === 'state');
+    assert.deepEqual(stateEvents.map(event => event.state.mode), ['command', 'bubble', 'buddy']);
+    const syncEvents = events.filter(event => event.kind === 'sync');
+    assert.equal(syncEvents.every(event => ['workspace', 'agent', 'browser', 'preferences'].includes(event.scope)), true);
     await page.evaluate(() => window.goallead.setCompanionMode({ mode: 'command', focus: true }));
     await page.locator('button:has-text("去连接")').focus();
     await page.keyboard.press('Escape');

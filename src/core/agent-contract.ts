@@ -66,7 +66,7 @@ export const agentOpenSchema = z.object({
 export type AgentOpen = z.infer<typeof agentOpenSchema>;
 export interface AgentProcess {
   ready: Promise<{ pid: number; sessionFile: string }>;
-  run(input: { id: string; text: string; signal: AbortSignal; onEvent: (event: AgentEvent) => void;
+  run(input: { id: string; text: string; maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void;
     onPeerAction: (action: PeerAction) => Promise<PeerResult> }): Promise<{ text: string }>;
   close(): Promise<void>;
 }

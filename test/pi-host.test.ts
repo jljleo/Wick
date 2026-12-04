@@ -327,7 +327,7 @@ test('BUG-0039：真实 PiHost resident 通道仅传可克隆 DTO，同一通道
   const events:string[]=[];for(const text of ['第一条','第二条']){const result=await process.run({...turn(text),onEvent:event=>events.push(event.text)});assert.equal(result.text,`回复：${text}`);}
   assert.deepEqual(events,['增量','增量']);assert.deepEqual(exits,[]);assert.equal(h.exited(),false);
   assert.equal(h.received.filter(m=>m.kind==='agent_open').length,1);assert.equal(h.received.filter(m=>m.kind==='agent_turn').length,2);
-  const run=h.received.find(m=>m.kind==='agent_turn');assert.ok(run);assert.deepEqual(Object.keys(run).sort(),['kind','runId','text']);
+  const run=h.received.find(m=>m.kind==='agent_turn');assert.ok(run);assert.deepEqual(Object.keys(run).sort(),['kind','maxTurns','runId','text']);
   assert.equal(h.markers.at(-1),join(h.input.sessionDirectory,`process-${h.input.agentId}`));
   const opened=h.received.find(m=>m.kind==='agent_open');assert.ok(opened?.kind==='agent_open');assert.equal('browserRuntime' in opened.input,false);
   await process.close();assert.equal(h.exited(),true);assert.deepEqual(exits,[null]);

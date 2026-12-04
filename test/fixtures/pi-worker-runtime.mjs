@@ -78,7 +78,7 @@ async function sessionWorker() {
       child.once('exit', code => { clearTimeout(timer); resolve(code); });
     });
     child.on('message', message => messages.push(message));
-    child.postMessage({ kind: 'agent_turn', runId, text: '尚未绑定时不得执行' });
+    child.postMessage({ kind: 'agent_turn', runId, text: '尚未绑定时不得执行', maxTurns: 16 });
     for (let attempt = 0; attempt < 100 && messages.length === 0; attempt++) await new Promise(resolve => setTimeout(resolve, 50));
     assert.deepEqual(messages, [{ kind: 'agent_error', runId, error: 'Agent 尚未就绪或正在处理消息。' }]);
     child.postMessage({ kind: 'agent_close' });

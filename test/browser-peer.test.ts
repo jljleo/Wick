@@ -185,24 +185,45 @@ test('Workbench 记录浏览器动作并在执行结束后释放驱动', async (
   }
 });
 
-test('驱动释放失败时不把执行标为成功', async () => {
+test('驱动释放失败保留当前失败结果，后续纯消息与浏览器动作使用新 peer', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-browser-peer-close-'));
   const store = new Store(join(root, 'tasks.sqlite'));
+  let useBrowser = true;
+  let opened = 0;
+  let closed = 0;
   const runtime = new FakeRuntime(async turn => {
-    await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'list_tabs' } });
+    if (useBrowser) {
+      await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'list_tabs' } });
+    }
     return { text: '完成' };
   });
   const lead = new Workbench({ store, agent: runtime, directory: root, settings,
-    browser: () => ({
-      async execute() { return {}; },
-      async close() { throw new Error('detach failed'); },
-    }),
+    browser: () => {
+      opened++;
+      return {
+        async execute() { return {}; },
+        async close() { if (++closed === 1) throw new Error('detach failed'); },
+      };
+    },
   });
   try {
     const task = lead.createTask({ title: '释放失败' });
     lead.sendTaskMessage({ taskId: task.id, text: '读取标签' });
     await lead.wait(task.primarySessionId);
     assert.equal(lead.getTask(task.id).runs[0]?.status, 'failed');
+
+    useBrowser = false;
+    lead.sendTaskMessage({ taskId: task.id, text: '普通消息' });
+    await lead.wait(task.primarySessionId);
+    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded', JSON.stringify(lead.getTask(task.id).runs[0]));
+    assert.equal(opened, 1, '纯消息不应创建 peer');
+
+    useBrowser = true;
+    lead.sendTaskMessage({ taskId: task.id, text: '再次读取标签' });
+    await lead.wait(task.primarySessionId);
+    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+    assert.equal(opened, 2, '失败后必须重新建立 peer');
+    assert.equal(closed, 2, '每个实际创建的 peer 只释放一次');
   } finally {
     await lead.shutdown();
     store.close();

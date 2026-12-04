@@ -1081,6 +1081,10 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     ready: false,
     quit: false,
     errors: [] as string[],
+    failRuntimeShutdown: false,
+    runtimeShutdowns: 0,
+    shortcuts: new Set<string>(),
+    trays: [] as Array<{ destroyed: boolean }>,
     windows: [] as Array<{ webContents: EventEmitter & { mainFrame: { url: string } } }>,
   };
   class MockWindow extends EventEmitter {
@@ -1117,15 +1121,16 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     Tray: class { setToolTip() {} setContextMenu() {} destroy() {} },
     Menu: { buildFromTemplate: (items: unknown[]) => items },
     nativeImage: { createFromBitmap: () => ({ setTemplateImage() {} }) },
-    screen: {
-      on() {},
-      removeListener() {},
+    screen: Object.assign(new EventEmitter(), {
       getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
       getDisplayMatching: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
       getCursorScreenPoint: () => ({ x: 0, y: 0 }),
       getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+    }),
+    globalShortcut: {
+      register: (accelerator: string) => { harness.shortcuts.add(accelerator); return true; },
+      unregister: (accelerator: string) => { harness.shortcuts.delete(accelerator); },
     },
-    globalShortcut: { register: () => true, unregister() {} },
     app: Object.assign(app, {
       setName() {},
       setPath() {},
@@ -1146,7 +1151,13 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
   };
   class BridgeConflictPiHost {
     async load() {}
-    async shutdown() {}
+    async shutdown() {
+      harness.runtimeShutdowns++;
+      if (harness.failRuntimeShutdown) {
+        harness.failRuntimeShutdown = false;
+        throw new Error('runtime shutdown failed');
+      }
+    }
     async refresh() { return this.snapshot(); }
     snapshot() {
       return {
@@ -1160,7 +1171,11 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     app: electron.app as unknown as HostOs['app'],
     protocol: electron.protocol as unknown as HostOs['protocol'],
     createWindow: () => new MockWindow() as unknown as HostWindow,
-    createTray: () => ({ setToolTip() {}, setContextMenu() {}, on() {}, destroy() {} }) as unknown as HostTray,
+    createTray: () => {
+      const tray = { destroyed: false };
+      harness.trays.push(tray);
+      return { setToolTip() {}, setContextMenu() {}, on() {}, destroy() { tray.destroyed = true; } } as unknown as HostTray;
+    },
     nativeImage: electron.nativeImage as unknown as HostOs['nativeImage'],
     menu: { build: () => ({}) as HostMenu, setApplicationMenu: () => {} },
     dialog: electron.dialog,
@@ -1220,9 +1235,34 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     assert.equal(invalidReveal.error?.code, 'INVALID_INPUT');
     const validReveal = await handlers.get('app:reveal-directory')!(trusted, { kind: 'logs' });
     assert.equal(validReveal.ok, true);
+
+    assert.ok(handlers.size > 0);
+    assert.equal(harness.shortcuts.size, 1);
+    assert.equal(harness.trays[0]?.destroyed, false);
+    harness.failRuntimeShutdown = true;
+    await assert.rejects(hostApp.shutdown(), /runtime shutdown failed/);
+    assert.equal(harness.quit, false, '公开 shutdown 不得伪造原生退出');
+    assert.equal(app.listenerCount('before-quit'), 1, '失败后必须保留原生退出重试入口');
+
+    await Promise.all([hostApp.shutdown(), hostApp.shutdown()]);
+    await hostApp.shutdown();
+    assert.equal(harness.runtimeShutdowns, 2);
+    assert.equal(handlers.size, 0);
+    assert.equal(harness.shortcuts.size, 0);
+    assert.equal(harness.trays[0]?.destroyed, true);
+    assert.equal(harness.quit, false);
+    for (const event of ['second-instance', 'did-resign-active', 'activate', 'window-all-closed', 'before-quit']) {
+      assert.equal(app.listenerCount(event), 0, event);
+    }
+    assert.equal(electron.screen.listenerCount('display-metrics-changed'), 0);
+    assert.equal(electron.screen.listenerCount('display-removed'), 0);
   } finally {
-    harness.app.emit('before-quit', { preventDefault() {} });
-    await until(() => harness.quit);
+    harness.failRuntimeShutdown = false;
+    if (app.listenerCount('before-quit') > 0) {
+      harness.app.emit('before-quit', { preventDefault() {} });
+      await until(() => harness.quit);
+    }
+    await hostApp.shutdown().catch(() => {});
     await new Promise<void>(resolve => blocker.close(() => resolve()));
     if (previousProfile === undefined) delete process.env.GOALLEAD_USER_DATA_DIR;
     else process.env.GOALLEAD_USER_DATA_DIR = previousProfile;

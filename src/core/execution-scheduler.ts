@@ -28,6 +28,8 @@ export type ExecutionSchedulerDeps = {
   resident: (sessionId: string) => ResidentProcess;
   /** Close one resident process and record its exit. */
   releaseResident: (sessionId: string) => Promise<void>;
+  /** Idle recycling shares the host's exit bookkeeping. */
+  recycleResident: (sessionId: string) => Promise<void>;
   residentIds: () => string[];
   idleMs?: number;
 };
@@ -107,7 +109,8 @@ export class ExecutionScheduler {
     const result = Promise.resolve().then(async () => {
       await resident.ready;
       signal.throwIfAborted();
-      return resident.run({ id: input.runId, text: input.text, signal, onEvent, onPeerAction });
+      return resident.run({ id: input.runId, text: input.text, maxTurns: this.#deps.settings().maxTurns,
+        signal, onEvent, onPeerAction });
     });
     let resolveDone!: () => void;
     const done = new Promise<void>(resolve => { resolveDone = resolve; });
@@ -131,7 +134,7 @@ export class ExecutionScheduler {
     const timer = setTimeout(() => {
       this.#idleTimers.delete(sessionId);
       if (this.#active.has(sessionId)) return;
-      void this.#deps.releaseResident(sessionId).catch(() => {});
+      void this.#deps.recycleResident(sessionId).catch(() => {});
     }, this.#deps.idleMs ?? 10 * 60_000);
     timer.unref();
     this.#idleTimers.set(sessionId, timer);

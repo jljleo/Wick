@@ -195,7 +195,8 @@ export class HostApp {
   #companion: DualWindowController | null = null;
   #tray: HostTray | null = null;
   #displayChangeListener: (() => void) | null = null;
-  #resignActiveListener: (() => void) | null = null;
+  #appListeners: Array<{ event: string; listener: (...args: never[]) => void }> = [];
+  #beforeQuitListener: ((event: unknown) => void) | null = null;
   #store: Store | null = null;
   #agentRuntime: HostAgentRuntime | null = null;
   #browserBridge: BrowserBridgeServer | null = null;
@@ -221,6 +222,11 @@ export class HostApp {
   get agentRuntime(): HostAgentRuntime | null { return this.#agentRuntime; }
   get windowHandles() { return { ...this.#windows }; }
 
+  #listenApp(event: string, listener: (...args: never[]) => void) {
+    this.#os.app.on(event, listener);
+    this.#appListeners.push({ event, listener });
+  }
+
   async start(): Promise<void> {
     const { app, os } = { app: this.#os.app, os: this.#os };
     os.protocol.registerSchemesAsPrivileged([{ scheme: this.#scheme, privileges: { standard: true, secure: true } }]);
@@ -244,7 +250,7 @@ export class HostApp {
       app.setPath('userData', isolatedProfile);
     }
     if (!app.requestSingleInstanceLock()) { app.quit(); return; }
-    app.on('second-instance', () => {
+    this.#listenApp('second-instance', () => {
       if (this.#windows.main && !this.#windows.main.isDestroyed()) this.#companion?.openMainWindow();
       else this.#companion?.openMainWindow({ view: 'workbench' });
     });
@@ -353,60 +359,31 @@ export class HostApp {
     this.#displayChangeListener = () => { this.#companion?.reclampToDisplay(); };
     os.screen.on('display-metrics-changed', this.#displayChangeListener);
     os.screen.on('display-removed', this.#displayChangeListener);
-    this.#resignActiveListener = () => {
+    this.#listenApp('did-resign-active', () => {
       const window = this.#windows.companion;
       if (!this.#closed && window && !window.isDestroyed() && !window.webContents.isDevToolsFocused()) {
         this.#companion?.handleCompanionBlur();
       }
-    };
-    app.on('did-resign-active', this.#resignActiveListener);
+    });
     // Restore the UI from cache first, then check configured providers in the background.
     void runtime.refresh({ force: false });
-    app.on('activate', () => {
+    this.#listenApp('activate', () => {
       if (this.#closed) return;
       if (this.#windows.main && !this.#windows.main.isDestroyed()) this.#companion?.openMainWindow();
       else this.#companion?.openMainWindow({ view: 'workbench' });
     });
-    app.on('window-all-closed', () => { if (os.platform !== 'darwin') app.quit(); });
-    app.on('before-quit', event => {
+    this.#listenApp('window-all-closed', () => { if (os.platform !== 'darwin') app.quit(); });
+    this.#beforeQuitListener = (event: unknown) => {
       if (this.#closed) return;
-      const quitting = event as unknown as { preventDefault?: () => void };
-      quitting.preventDefault?.();
-      if (this.#workspaceSyncTimer) clearTimeout(this.#workspaceSyncTimer);
-      this.#workspaceSyncTimer = null;
-      this.#closing ??= (async () => {
-        this.#logger?.info('app.shutdown.start');
-        this.#ready = false;
-        await this.#lead?.shutdown();
-        if (this.#displayChangeListener) {
-          os.screen.removeListener('display-metrics-changed', this.#displayChangeListener);
-          os.screen.removeListener('display-removed', this.#displayChangeListener);
-          this.#displayChangeListener = null;
-        }
-        if (this.#resignActiveListener) {
-          app.removeListener('did-resign-active', this.#resignActiveListener);
-          this.#resignActiveListener = null;
-        }
-        await this.#companion?.dispose();
-        this.#tray?.destroy();
-        this.#tray = null;
-        await this.#agentRuntime?.shutdown();
-        await this.#browserBridge?.close();
-        for (const channel of this.#handlers) os.ipcMain.removeHandler(channel);
-        this.#handlers.clear();
-        this.#store?.close();
-        this.#logger?.info('app.shutdown.end');
-        await this.#logger?.flush();
-        this.#closed = true;
+      (event as { preventDefault?: () => void }).preventDefault?.();
+      void this.shutdown().then(() => {
         // Let the native quit request unwind before reissuing it after a fast shutdown.
         setImmediate(() => app.quit());
-      })().catch(error => {
-        this.#closing = null; this.#ready = true;
-        this.#logger?.error('app.shutdown.failed', { errorName: error instanceof Error ? error.name : typeof error });
+      }, error => {
         os.dialog.showErrorBox('WALLA 退出尚未确认', error instanceof Error ? error.message : '退出失败，请重试。');
       });
-      void this.#closing;
-    });
+    };
+    app.on('before-quit', this.#beforeQuitListener);
   }
 
   /** Startup failure path: log, surface to the OS and release the bridge before quitting. */
@@ -417,11 +394,48 @@ export class HostApp {
     this.#os.app.quit();
   }
 
-  /** Test/host hook: settles the shutdown promise without reissuing quit. */
-  async shutdown(): Promise<void> {
-    const quit = this.#os.app.quit;
-    this.#os.app.quit = () => {};
-    try { await this.#closing; } finally { this.#os.app.quit = quit; }
+  /** Releases every host-owned resource; native quit is requested only by before-quit. */
+  shutdown(): Promise<void> {
+    if (!this.#closing) {
+      if (this.#workspaceSyncTimer) clearTimeout(this.#workspaceSyncTimer);
+      this.#workspaceSyncTimer = null;
+      this.#closing = this.#closeResources().catch(error => {
+        this.#closing = null;
+        this.#ready = true;
+        this.#logger?.error('app.shutdown.failed', { errorName: error instanceof Error ? error.name : typeof error });
+        throw error;
+      });
+    }
+    return this.#closing;
+  }
+
+  async #closeResources(): Promise<void> {
+    const { app, ...os } = this.#os;
+    this.#logger?.info('app.shutdown.start');
+    this.#ready = false;
+    await this.#lead?.shutdown();
+    if (this.#displayChangeListener) {
+      os.screen.removeListener('display-metrics-changed', this.#displayChangeListener);
+      os.screen.removeListener('display-removed', this.#displayChangeListener);
+      this.#displayChangeListener = null;
+    }
+    for (const { event, listener } of this.#appListeners) app.removeListener(event, listener);
+    this.#appListeners = [];
+    await this.#companion?.dispose();
+    this.#tray?.destroy();
+    this.#tray = null;
+    await this.#agentRuntime?.shutdown();
+    await this.#browserBridge?.close();
+    for (const channel of this.#handlers) os.ipcMain.removeHandler(channel);
+    this.#handlers.clear();
+    this.#store?.close();
+    this.#logger?.info('app.shutdown.end');
+    await this.#logger?.flush();
+    if (this.#beforeQuitListener) {
+      app.removeListener('before-quit', this.#beforeQuitListener);
+      this.#beforeQuitListener = null;
+    }
+    this.#closed = true;
   }
 
   observeWorkspace() {

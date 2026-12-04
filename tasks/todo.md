@@ -32,6 +32,14 @@
   - 验证快照：`npm run check`（tsc + `check:pi-sdk` + `check:ui`）、`npm run build`、`npm test` 全通过；UI **138/138**、Node/Electron **227/227**（无跳过）；`npm run smoke:ui -- --preset all --theme both --size 960x640` 通过（双主题全预设，零控制台/页面错误）。
   - 仍待人工真机抽查：真实供应商模型调用、日常 Chrome 扩展配对联调、macOS 全屏 Space 与真实快捷键冲突态。
 
+- [x] **WALLA 底座深化独立审查修复（2026-12-04）**：逐项核实审查意见并完成 M1–M5、S2–S5；保留用户配置、用量账本、Renderer API、SQLite v8、单任务执行与日常浏览器安全红线。
+  - 浏览器释放失败后清除失效 peer；旧版 `pi-worker.mjs --goallead-agent` 恢复兼容；暂停/取消在正常 abort 无响应时进入有界关闭并允许 409 重试；人工应答一次性消费、暂停保护与多等待计时交接；HostApp 直接/重复/并发 shutdown 与 before-quit 共用资源清理。
+  - 空闲回收恢复 `exitReason='idle'`；全新库事务内先建立 v8 版本再增量迁移；`agent_turn` 每轮携带当前 `maxTurns` 且真实复用 Worker；真实 Electron 模式事件断言与合法后台 sync 分流。删除 resident worker 无消费者的 `waiting` 字段，保留人工应答重置推理预算逻辑。
+  - S1 规格与已验证产品行为冲突：继续保留崩溃后的有效及既有孤立持久化待办，不擅自清空用户历史；Approval 仍仅内部类型预留，无 Phase 2 producer/IPC。
+  - 当前 CapabilityHub 已支持独立 adapter seam，但 Workbench/PiSession 仍装配唯一内置浏览器能力；Scheduler 管执行策略，Workbench 仍管进程身份与持久化。上述字面深化项不冒充通用插件框架或进程池重写，留待对应实际能力/Phase 3 决策。
+  - 验证快照：`npm run check`、`npm run build`、`npm test` 通过（UI **138/138**，Node/Electron **236/236**，无跳过）；`npm run smoke:ui -- --preset all --theme both --size 960x640` 通过（双主题 32 张截图，零 console/page error）；双 Worker 协议互斥 **4/4**，主进程及其引用共享 chunk 无 Pi SDK 运行时依赖，`git diff --check` 通过。
+  - 本轮为审查意见核实、TDD 回归与实现者自审，未另派独立审阅者；真实供应商调用、日常 Chrome 配对联调、macOS 全屏 Space/真实快捷键冲突仍待人工验收。
+
 ## 下一步：分阶段实施路线图
 
 1. **Phase 2 — L2 核心新能力（看屏 + 本地沙箱 + 技能/MCP）**：

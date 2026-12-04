@@ -8,7 +8,8 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { Workbench } from '../src/core/workbench.ts';
 import { residentProcess } from '../src/pi/resident-process.ts';
-import type { PiChannel } from '../src/pi/pi-host.ts';
+import { residentInputSchema } from '../src/core/agent-protocol.ts';
+import { PiHost, type PiChannel } from '../src/pi/pi-host.ts';
 import { UserError, planSchema, userRequestSchema } from '../src/storage/domain.ts';
 import { InterventionCoordinator } from '../src/core/intervention-coordinator.ts';
 import { CapabilityHub } from '../src/core/capability-hub.ts';
@@ -26,7 +27,7 @@ async function until(check: () => boolean, timeout = 1000) {
   }
 }
 
-for (const action of ['archive', 'delete', 'exit'] as const) {
+for (const action of ['archive', 'delete', 'exit', 'pause', 'cancel'] as const) {
   test(`BUG-0129：${action} 在取消无响应时有界失败、保留身份并允许重试`, async t => {
     const runtime = new FakeRuntime();
     let emitMessage: (message: unknown) => void = () => {};
@@ -59,20 +60,28 @@ for (const action of ['archive', 'delete', 'exit'] as const) {
     const other = f.lead.createTask({ title: '其他任务' });
     const operate = () => action === 'archive'
       ? f.lead.archiveTask({ taskId: f.task.id, archived: true })
-      : action === 'delete' ? f.lead.deleteTask(f.task.id) : f.lead.exitTask(f.task.id);
+      : action === 'delete' ? f.lead.deleteTask(f.task.id)
+        : action === 'pause' ? f.lead.pauseTask(f.task.id)
+          : action === 'cancel' ? f.lead.cancelTask(f.task.id) : f.lead.exitTask(f.task.id);
     let operation: Promise<unknown> | undefined;
+    let operationStatus: number | undefined;
     try {
       f.lead.sendTaskMessage({ taskId: f.task.id, text: '忽略取消的执行' });
       await started;
       t.mock.timers.enable({ apis: ['setTimeout'] });
       let outcome = 'pending';
       operation = operate().then(() => { outcome = 'resolved'; }, error => {
+        operationStatus = error instanceof UserError ? error.status : undefined;
         outcome = error instanceof Error ? error.message : String(error);
       });
+      await tick();
+      t.mock.timers.tick(1_500);
       await tick();
       t.mock.timers.tick(20_000);
       await tick();
       assert.match(outcome, /退出尚未确认/);
+      assert.equal(operationStatus, 409);
+      assert.equal(f.lead.hasRunningRun(), true, '未确认退出时不得提前 settle');
       assert.equal(closeRequests, 1);
       assert.ok(killAttempts >= 2);
       const record = f.store.agents.get(f.sessionId);
@@ -83,14 +92,20 @@ for (const action of ['archive', 'delete', 'exit'] as const) {
       assert.equal(f.lead.renameTask({ taskId: f.task.id, title: '失败后操作锁已释放' }).title, '失败后操作锁已释放');
 
       acknowledgeClose = true;
-      await operate();
+      if (action === 'pause' || action === 'cancel') await f.lead.exitTask(f.task.id);
+      else await operate();
       assert.equal(closeRequests, 2);
       if (action === 'delete') {
         assert.throws(() => f.lead.getTask(f.task.id), /找不到/);
       } else {
         assert.equal(f.store.agents.get(f.sessionId).pid, null);
+        assert.equal(f.lead.hasRunningRun(), false);
         assert.equal(f.lead.getTask(f.task.id).runs[0]?.status, 'cancelled');
         assert.equal(!!f.lead.getTask(f.task.id).task.archivedAt, action === 'archive');
+        if (action === 'pause' || action === 'cancel') {
+          await operate();
+          assert.equal(f.lead.getTask(f.task.id).task.paused, action === 'pause');
+        }
       }
       f.lead.sendTaskMessage({ taskId: other.id, text: '退出确认后可启动' });
       // The same controlled channel accepts the next turn; cleanup emits its exit.
@@ -859,8 +874,18 @@ test('人工请求和方案按任务与会话身份响应，迟到响应不会�
       requestId: request.requestId,
       answer: { answers: [{ questionId: 'scope', optionId: 'known' }] },
     });
+    for (const optionId of ['known', 'open']) {
+      assert.throws(() => f.lead.answerTaskRequest({
+        taskId: task.id,
+        sessionId: task.primarySessionId,
+        requestId: request.requestId,
+        answer: { answers: [{ questionId: 'scope', optionId }] },
+      }), /请求/);
+    }
     await f.lead.wait(task.primarySessionId);
     assert.equal(f.lead.getTask(task.id).messages.at(-1)?.text, '已收到比较范围');
+    assert.equal(f.lead.events(task.id).filter(event => event.interaction?.requestId === request.requestId
+      && event.interaction.phase === 'answered').length, 1);
     assert.throws(() => f.lead.answerTaskRequest({
       taskId: task.id,
       sessionId: task.primarySessionId,
@@ -884,9 +909,94 @@ test('人工请求和方案按任务与会话身份响应，迟到响应不会�
       revision: 1,
       accepted: true,
     });
+    for (const accepted of [true, false]) {
+      assert.throws(() => f.lead.answerTaskPlan({
+        taskId: task.id,
+        sessionId: task.primarySessionId,
+        planId: plan.planId,
+        revision: 1,
+        accepted,
+      }), /方案/);
+    }
     await f.lead.wait(task.primarySessionId);
     assert.equal(f.lead.getTask(task.id).messages.at(-1)?.text, '方案已确认');
     assert.equal(f.lead.getTask(task.id).task.pending.length, 0);
+    assert.equal(f.lead.events(task.id).filter(event => event.plan?.planId === plan.planId
+      && event.plan.phase === 'accepted').length, 1);
+    assert.equal(f.lead.events(task.id).some(event => event.plan?.planId === plan.planId
+      && event.plan.phase === 'rejected'), false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('人工应答落库失败保留 live waiter，重试只消费最后一次成功回答', async () => {
+  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '需要补充范围' });
+  const answers: string[] = [];
+  const runtime = new FakeRuntime(async turn => {
+    const result = await turn.onPeerAction({ kind: 'user_input', request });
+    if (result.kind === 'user_input') answers.push(result.answer.text ?? '');
+    return { text: '回答已收到' };
+  });
+  const f = await fixture(runtime);
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '开始' });
+    await until(() => f.lead.getTask(f.task.id).task.pending.length > 0);
+    const originalEvent = f.store.agents.event;
+    let failOnce = true;
+    f.store.agents.event = (sessionId, runId, event) => {
+      if (failOnce && event.interaction?.phase === 'answered') {
+        failOnce = false;
+        throw new Error('disk full');
+      }
+      return originalEvent.call(f.store.agents, sessionId, runId, event);
+    };
+    try {
+      assert.throws(() => f.lead.answerTaskRequest({
+        taskId: f.task.id, sessionId: f.sessionId, requestId: request.requestId, answer: { text: '落库失败' },
+      }), /disk full/);
+      assert.equal(f.lead.getTask(f.task.id).task.pending.length, 1);
+    } finally {
+      f.store.agents.event = originalEvent;
+    }
+    f.lead.answerTaskRequest({
+      taskId: f.task.id, sessionId: f.sessionId, requestId: request.requestId, answer: { text: '重试成功' },
+    });
+    await f.lead.wait(f.sessionId);
+    assert.deepEqual(answers, ['重试成功']);
+    assert.equal(f.lead.events(f.task.id).filter(event => event.interaction?.phase === 'answered').length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('暂停任务的历史待办不得隐式启动 Run，取消后仍可明确恢复', async () => {
+  const f = await fixture();
+  const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '暂停前的问题' });
+  const run = f.store.agents.startTurn(f.sessionId, '暂停前的执行', null);
+  f.store.agents.event(f.sessionId, run.id, {
+    kind: 'status', text: '等待人工', exitCode: null,
+    interaction: { requestId: request.requestId, phase: 'requested', request, answer: null, reason: null },
+  });
+  f.store.agents.finishTurn(f.sessionId, run.id, 'interrupted', null, '服务中断');
+  f.store.workspace.setPaused(f.task.id, true);
+  try {
+    assert.throws(() => f.lead.answerTaskRequest({
+      taskId: f.task.id, sessionId: f.sessionId, requestId: request.requestId, answer: { text: '不应隐式恢复' },
+    }), (error: unknown) => error instanceof UserError && error.status === 409 && /暂停/.test(error.message));
+    assert.equal(f.runtime.opens.length, 0);
+    assert.equal(f.lead.hasRunningRun(), false);
+    assert.equal(f.lead.getTask(f.task.id).task.pending.length, 1);
+    assert.equal(f.lead.getTask(f.task.id).task.paused, true);
+
+    await f.lead.cancelTask(f.task.id);
+    assert.equal(f.lead.getTask(f.task.id).task.pending.length, 0);
+    await f.lead.pauseTask(f.task.id);
+    f.lead.interveneTask({ taskId: f.task.id, text: '明确调整并继续' });
+    await f.lead.wait(f.sessionId);
+    assert.equal(f.runtime.opens.length, 1);
+    assert.equal(f.lead.getTask(f.task.id).task.paused, false);
+    assert.equal(f.lead.getTask(f.task.id).runs[0]?.status, 'succeeded');
   } finally {
     await f.close();
   }
@@ -1395,8 +1505,10 @@ test('InterventionCoordinator：minor 方案不阻塞，阻塞方案与人工请
 
     const blocking = plan('initial', 1);
     const pendingPlan = coordinator.awaitPlan(ctx, blocking);
+    const simultaneousRequest = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '同时等待' });
+    const simultaneous = coordinator.awaitUserInput(ctx, simultaneousRequest);
     assert.equal(coordinator.isSessionWaiting(f.sessionId), true);
-    assert.equal(waits.pause, 1);
+    assert.equal(waits.pause, 2);
     assert.throws(() => coordinator.answerPlan({
       taskId: f.task.id, sessionId: f.sessionId, planId: randomUUID(), revision: 1, accepted: true,
     }), (error: unknown) => error instanceof UserError && error.status === 409);
@@ -1407,6 +1519,14 @@ test('InterventionCoordinator：minor 方案不阻塞，阻塞方案与人工请
       taskId: f.task.id, sessionId: f.sessionId, planId: blocking.planId, revision: 1, accepted: true,
     });
     assert.deepEqual(await pendingPlan, { kind: 'plan', planId: blocking.planId, revision: 1, accepted: true });
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), true);
+    assert.equal(waits.resume, 0, '其他阻塞等待存在时不得提前恢复计时');
+    coordinator.answerRequest({
+      taskId: f.task.id, sessionId: f.sessionId, requestId: simultaneousRequest.requestId, answer: { text: '继续等待后的回答' },
+    });
+    assert.deepEqual(await simultaneous, {
+      kind: 'user_input', requestId: simultaneousRequest.requestId, answer: { text: '继续等待后的回答' },
+    });
     assert.equal(coordinator.isSessionWaiting(f.sessionId), false);
     assert.equal(waits.resume, 1);
 
@@ -1548,6 +1668,85 @@ test('ExecutionScheduler：唯一超时在人工等待期间暂停，应答后�
     assert.equal(detail.runs.find(run => run.id === started.runId)?.status, 'failed');
     assert.match(detail.task.error ?? '', /执行超时/);
   } finally {
+    await f.close();
+  }
+});
+
+test('Workbench/PiHost 复用常驻进程时每轮采用最新 maxTurns', async () => {
+  const f = await fixture();
+  let host: PiHost;
+  let residentChannels = 0;
+  const receivedTurns: unknown[] = [];
+  const spawn = (_marker: string, entry: 'control' | 'session'): PiChannel => {
+    let message: (raw: unknown) => void = () => {};
+    let exit: (code: number | null) => void = () => {};
+    if (entry === 'control') return {
+      send(raw) {
+        const input = raw as { kind: string };
+        if (input.kind === 'inspect') queueMicrotask(() => {
+          message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: true,
+            authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'] }] }] });
+          message({ kind: 'done' }); exit(0);
+        });
+      },
+      onMessage(fn) { message = fn; }, onExit(fn) { exit = fn; }, onSpawn() {}, kill() { exit(1); },
+    };
+    residentChannels++;
+    return {
+      send(raw) {
+        const input = residentInputSchema.parse(raw);
+        queueMicrotask(() => {
+          if (input.kind === 'agent_open') message({ kind: 'agent_ready', sessionFile: join(f.root, 'session.jsonl') });
+          if (input.kind === 'agent_turn') {
+            receivedTurns.push(input.maxTurns);
+            message({ kind: 'agent_result', runId: input.runId, text: `回复：${input.text}` });
+          }
+          if (input.kind === 'agent_close') exit(0);
+        });
+      },
+      onMessage(fn) { message = fn; }, onExit(fn) { exit = fn; },
+      onSpawn(fn) { queueMicrotask(() => fn(46001)); }, kill() { exit(1); },
+    };
+  };
+  host = new PiHost({ directory: join(f.root, 'pi-host'), spawn, hasActiveExecution: () => lead.hasRunningRun() });
+  const lead = new Workbench({
+    store: f.store, agent: host, directory: join(f.root, 'integrated-data'),
+    settings: () => host.snapshot().settings, idleMs: 600_000,
+  });
+  try {
+    await host.load();
+    await host.configure(settings());
+    lead.sendTaskMessage({ taskId: f.task.id, text: '第一轮' });
+    await lead.wait(f.sessionId);
+    assert.equal(lead.hasRunningRun(), false);
+    await host.configure({ ...settings(), maxTurns: 20 });
+    lead.sendTaskMessage({ taskId: f.task.id, text: '第二轮' });
+    await lead.wait(f.sessionId);
+    assert.deepEqual(receivedTurns, [16, 20]);
+    assert.equal(residentChannels, 1, '两轮必须真实复用同一个常驻进程通道');
+    assert.equal(f.store.agents.get(f.sessionId).generation, 1);
+  } finally {
+    await lead.shutdown();
+    await host.shutdown();
+    await f.close();
+  }
+});
+
+test('ExecutionScheduler：空闲回收持久化 exited/idle 并清除 PID', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await fixture(new FakeRuntime(), 1_000);
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '完成后等待空闲回收' });
+    await f.lead.wait(f.sessionId);
+    assert.equal(f.store.agents.get(f.sessionId).pid, 40001);
+    t.mock.timers.tick(1_000);
+    await tick();
+    const record = f.store.agents.get(f.sessionId);
+    assert.equal(record.status, 'exited');
+    assert.equal(record.exitReason, 'idle');
+    assert.equal(record.pid, null);
+  } finally {
+    t.mock.timers.reset();
     await f.close();
   }
 });

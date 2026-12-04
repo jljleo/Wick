@@ -75,6 +75,7 @@ export class Workbench {
         return { ready: entry.ready, run: entry.process.run };
       },
       releaseResident: sessionId => this.#releaseResident(sessionId),
+      recycleResident: sessionId => this.#exitAgentForSession(sessionId, 'idle'),
       residentIds: () => [...this.#residents.keys()],
       idleMs: this.#idleMs,
     });
@@ -229,11 +230,12 @@ export class Workbench {
     return { task, member };
   }
 
-  #assertWritable(taskId: string) {
+  #assertWritable(taskId: string, allowPaused = false) {
     this.#assertTaskMutationIdle(taskId);
     const task = this.#store.workspace.task(taskId);
     if (task.archivedAt) throw new UserError('请先取消归档，再继续任务。', 409);
     this.#assertBrowserOutcomeReviewed(taskId);
+    if (task.paused && !allowPaused) throw new UserError('任务已暂停，请使用「调整并继续」。', 409);
     return task;
   }
 
@@ -344,7 +346,7 @@ export class Workbench {
     const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
     const existing = this.#existingRequest(member.sessionId, input.requestId, interventionPrompt(input.text));
     if (existing) return { runId: existing.id };
-    this.#assertWritable(task.id);
+    this.#assertWritable(task.id, true);
     if (!task.paused) throw new UserError('请先暂停任务，再调整并继续。', 409);
     if (this.#store.agents.pending([member.sessionId]).length) throw new UserError('请先处理当前待办。', 409);
     const target = typeof input.target === 'function' ? input.target() : input.target;
@@ -664,7 +666,22 @@ export class Workbench {
     // Closing must reach the bounded exit check even if cancellation never settles.
     await Promise.all(members.map(member => closeProcesses
       ? this.#exitAgentForSession(member.sessionId, 'manual')
-      : this.wait(member.sessionId)));
+      : this.#stopSession(member.sessionId)));
+  }
+
+  async #stopSession(sessionId: string) {
+    if (!this.#scheduler.runId(sessionId)) return this.wait(sessionId);
+    let grace: ReturnType<typeof setTimeout> | null = null;
+    await Promise.race([
+      this.wait(sessionId),
+      new Promise<void>(resolve => {
+        // Match the resident cancellation grace before escalating to its bounded close.
+        grace = setTimeout(resolve, 1500);
+        grace.unref();
+      }),
+    ]);
+    if (grace) clearTimeout(grace);
+    if (this.#scheduler.runId(sessionId)) await this.#exitAgentForSession(sessionId, 'manual');
   }
 
   async #exitAgentForSession(sessionId: string, reason: 'manual' | 'idle' | 'shutdown') {
