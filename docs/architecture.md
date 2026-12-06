@@ -1,6 +1,6 @@
 # WALLA 当前架构与数据结构
 
-> 双窗伴侣与经典工作台前端已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。未来向 Phase 2–4（按需看屏、本地能力沙箱、不限并发调度与 SQLite v9+）演进的设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md) 与 [规划地图](../.scratch/walla-desktop-assistant/map.md)。
+> 双窗伴侣、经典工作台与 Phase 2A 按需看屏已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。Phase 2B–4 的本地能力沙箱、不限并发调度与 SQLite v9+ 设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md) 与 [规划地图](../.scratch/walla-desktop-assistant/map.md)。
 
 ## 当前模块分层
 
@@ -15,20 +15,22 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   │    ├─ InterventionCoordinator（src/core/intervention-coordinator.ts）：Plan/Input 的唯一阻塞等待状态机、一次性应答校验与取消清理；Approval 仅内部类型预留，无 producer/IPC
   │    ├─ ExecutionScheduler（src/core/execution-scheduler.ts）：Run 串行互斥、常驻进程池回收与唯一权威 timeoutMinutes 计时器（人工等待期间暂停）
   │    └─ CapabilityHub（src/core/capability-hub.ts）
-  │         └─ BrowserCapability（src/browser/browser-capability.ts，首个 adapter）→ BrowserPeerSession → BrowserDriver → CdpRelay
+  │         ├─ BrowserCapability（src/browser/browser-capability.ts）→ BrowserPeerSession → BrowserDriver → CdpRelay
+  │         └─ ScreenCapability（src/screen/screen-capability.ts）→ ScreenOsPort / ScreenPreferences
   ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / domain.ts）：SQLite schema v8 + 版本化迁移 runner seam
   ├─ BrowserBridgeServer（127.0.0.1 回环 WS）：src/browser/{browser-bridge-contract,loopback-ws,browser-bridge}.ts ↔ extensions/chromium/
   └─ PiHost（src/pi/pi-host.ts）分别驱动两个独立 utilityProcess 入口
        ├─ 控制面 src/pi/pi-control-worker.ts：登录、目录刷新、模型探测，只接受 piWorkerInputSchema
        └─ 常驻会话 src/pi/pi-session-worker.ts → src/pi/pi-session.ts：只接受 residentInputSchema
             ├─ 能力工具装配（src/pi/pi-browser.ts browserToolkit，经 peer_request{kind:'capability', capability:'browser'} 调主进程；agent_turn 每轮携带当前 maxTurns）
+            ├─ ImageContent 传图与 ephemeral 会话脱敏（模型视觉能力双检、Pi 内置图片归一化、appendMessage 写入前剥离 + transformContext 当轮投影）
             ├─ submit_plan / request_user_input（src/core/task-interaction.ts）
             └─ load_skill（src/pi/agent-skills.ts，SkillRegistry：静态技能目录 + 工具装配，无运行时 Pi SDK 加载）
 
 React Renderer（不可信呈现边界：src/renderer/）
   ├─ companion/：无框桌面 WALLA 伴侣、投喂口 CommandBar 与 GlanceBubble
   ├─ workbench/：左栏导航、常驻对话、Run 执行时间轴、Artifact 画廊与 Intervention 面板
-  ├─ settings/：七分组设置页（4 个可用基础/浏览器分组 + 3 个后续能力预览）
+  ├─ settings/：七分组设置页（5 个可用分组 + 2 个后续能力预览）
   ├─ store/app-store.ts：双窗同步 Zustand 状态管理
   └─ components/：SafeMarkdown、QuickLookView 与共享 UI 原语
 ```
@@ -51,6 +53,16 @@ React Renderer（不可信呈现边界：src/renderer/）
 | `usage_records` | `WorkspaceRecords` | 无外键快照表，按 `session_id + entry_id` 去重；**任务删除或库迁移时严格保留** |
 | `data/pi/settings.json`、`auth.json`、`models*.json` | `PiHost` / `ModelRuntime` | 独立于任务库之外的用户模型与认证状态，严禁清理 |
 | `data/bridge.json`、`data/window-state.json` | 主进程 | `0o600` 每浏览器独立授权凭证与窗口/热键状态 |
+| `data/screen-settings.json` | `ScreenPreferences` | 独立看屏偏好，`version: 1` + `ephemeral`；首次写入以 `0o600` 原子替换，损坏时保留原文件并报错 |
+
+### 按需看屏与多模态持久化边界
+
+- `ScreenCapability` 只消费用户主动触发的光标所在屏、单窗看屏、粘贴与拖入图片；暂存图片不设人为张数上限，单图经 MIME/魔数与 32 MiB 边界校验后直接交给 Pi SDK `_normalizePromptImages` 完成缩放与格式适配。浏览器 `observe(screenshot: true)` 仍停留在浏览器动作证据链，不自动并入模型上下文。
+- `Workbench` 与 `pi-session.ts` 都以模型 `input.includes('image')` 的 `supportsImage` 结果做发送前校验。非视觉模型在消费 `stagedImageIds` 前返回 `400 UserError`，暂存芯片保留；`agent_events.screenAttachments` 是向后兼容的可选字段。
+- 持久模式把图片以 `screen-<uuid>.<ext>` 写入当前任务会话目录（文件 `0o600`），事件记录相对路径。读取时校验任务/事件归属、普通文件、目录 `realpath` 边界、PNG/JPEG/GIF/WebP 魔数与统一 32 MiB 上限；删除任务先将 `screen-*` 与任务自有会话目录（`data/sessions/<sessionId>/`，含持久化图片 base64）原子移入同盘隔离区再删除 SQLite 记录，失败时回滚还原、成功后彻底清除，始终不触碰 `data/pi/` 配置、认证或 `usage_records`。
+- `agent_turns.data.imageIds` 是可选的有序暂存图片 UUID 数组，用于跨进程/重启后的请求幂等与提交对账；历史 Turn 不含该字段时按无图片处理。原任务显式切换模型时，Workbench 先释放旧 resident，再事务更新 `agents` 与 `task_participants`，不批量改写其他任务。
+- `ephemeral: true` 时 `ScreenCapability` 不写任何图片文件，事件的 `path` 为 `null`。`pi-session.ts` 在公开 `SessionManager.appendMessage()` 写入前把临时图片替换为 `[图片仅当轮内存发送，未落盘保存]`，仅通过 `Agent.transformContext` 在当前 Run 的模型请求投影中补回 SDK 归一化图片；成功、失败、取消、超时及进程强杀均不依赖事后文件清理，且保持 `sessionEntrySchema` 与 `readSavedSessionUsage` 可解析。
+- macOS 屏幕录制权限：`systemPreferences.getMediaAccessStatus('screen')` 对「从未询问」与「已拒绝」均返回 `'denied'`（不会返回 `'not-determined'`），因此首次触发系统 TCC 注册须先调用一次轻量 `desktopCapturer.getSources(...)` 再按需引导至系统设置；开发模式权限绑定宿主终端且关闭主窗仅隐藏至托盘单实例，修改系统权限后需彻底退出并重启宿主终端与旧托盘进程。
 
 ### `data/window-state.json`（v2）字段字典
 
@@ -72,7 +84,7 @@ React Renderer（不可信呈现边界：src/renderer/）
 ## 已知安全边界
 
 - **能力与调试隔离**：跨进程能力动作仅携带通用 `peerActionSchema`（`kind:'capability'` + 能力 ID），浏览器动作 schema 在 `BrowserCapability` adapter 边界按 `.strict()` 校验，仅放行无凭据 `http:` / `https:` URL；`BrowserBridgeServer`（校验 `Origin: chrome-extension://`、4 位核对码与独立凭证）与 `CdpRelay`（随机端口与路径口令）把原始 CDP 严锁在主进程内；断连或退出绝不关闭用户浏览器或标签。
-- **CSP 与文件校验**：`src/electron/csp.mjs` 维持严格 nonce CSP（生产态 `connect-src 'none'`、`img-src 'self' data:`）；静态截图读取校验事件归属、相对路径、`realpath` 边界、`<= 10 MiB` 与 PNG 魔数。
+- **CSP 与文件校验**：`src/electron/csp.mjs` 维持严格 nonce CSP（生产态 `connect-src 'none'`、`img-src 'self' data:`）；浏览器动作截图读取校验事件归属、相对路径、`realpath` 边界、`<= 10 MiB` 与 PNG 魔数；多模态图片附件的 `32 MiB` 多格式校验边界见上文「按需看屏与多模态持久化边界」。
 
 ## Pi SDK 依赖与升级维护
 

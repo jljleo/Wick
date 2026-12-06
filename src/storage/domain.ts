@@ -51,6 +51,18 @@ export const interactionEventSchema = z.object({ requestId: z.uuid(), phase: z.e
   request: userRequestSchema, answer: userAnswerSchema.nullable(), reason: z.string().max(1000).nullable() }).strict();
 export type InteractionEvent = z.infer<typeof interactionEventSchema>;
 
+export const screenAttachmentEventItemSchema = z.object({
+  id: z.uuid(),
+  source: z.enum(['screen', 'window', 'paste', 'drop']),
+  label: z.string().min(1).max(200),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']),
+  path: z.string().min(1).max(1000).refine(value =>
+    !value.startsWith('/') && !value.startsWith('\\') && !/^[A-Za-z]:[\\/]/.test(value)
+      && !value.split(/[\\/]/).includes('..')).nullable(),
+  ephemeral: z.boolean(),
+}).strict();
+export type ScreenAttachmentEventItem = z.infer<typeof screenAttachmentEventItemSchema>;
+
 export const eventSchema = z.object({
   kind: z.enum(['status', 'message', 'command', 'change', 'error']),
   text: z.string(),
@@ -68,6 +80,7 @@ export const eventSchema = z.object({
   interaction: interactionEventSchema.optional(),
   usage: usageEntrySchema.optional(),
   usageHistorical: z.literal(true).optional(),
+  screenAttachments: z.array(screenAttachmentEventItemSchema).min(1).optional(),
 }).strict();
 export type AgentEvent = z.infer<typeof eventSchema>;
 

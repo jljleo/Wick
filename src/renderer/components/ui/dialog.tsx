@@ -1,22 +1,34 @@
-import type { ComponentProps } from 'react';
-import * as Dialog from '@radix-ui/react-dialog';
-import * as AlertDialog from '@radix-ui/react-alert-dialog';
+import type { ComponentProps, HTMLAttributes } from 'react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { cn } from '../../lib/cn.ts';
 
-export function DialogOverlay({ className, ...props }: ComponentProps<typeof Dialog.Overlay>) {
+export const Dialog = DialogPrimitive.Root;
+export const DialogTrigger = DialogPrimitive.Trigger;
+export const DialogPortal = DialogPrimitive.Portal;
+export const DialogClose = DialogPrimitive.Close;
+
+// 默认层用于普通弹窗；嵌套层保证 QuickLook 内再开的媒体预览压暗并盖住下层弹窗。
+export type DialogLayer = 'base' | 'nested';
+const LAYER_CLASSES: Record<DialogLayer, { overlay: string; content: string }> = {
+  base: { overlay: 'z-70', content: 'z-80' },
+  nested: { overlay: 'z-[85]', content: 'z-[90]' },
+};
+
+export function DialogOverlay({ className, layer = 'base', ...props }: ComponentProps<typeof DialogPrimitive.Overlay> & { layer?: DialogLayer }) {
   return (
-    <Dialog.Overlay
-      className={cn('fixed inset-0 z-70 bg-black/55 backdrop-blur-[2px]', className)}
+    <DialogPrimitive.Overlay
+      className={cn('fixed inset-0 bg-black/55 backdrop-blur-[2px]', LAYER_CLASSES[layer].overlay, className)}
       {...props}
     />
   );
 }
 
-export function DialogContent({ className, ...props }: ComponentProps<typeof Dialog.Content>) {
+export function DialogContent({ className, layer = 'base', ...props }: ComponentProps<typeof DialogPrimitive.Content> & { layer?: DialogLayer }) {
   return (
-    <Dialog.Content
+    <DialogPrimitive.Content
       className={cn(
-        'fixed top-1/2 left-1/2 z-80 max-h-[88vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-6 text-[var(--text-primary)] shadow-[var(--shadow-popover)] focus:outline-none',
+        'fixed top-1/2 left-1/2 max-h-[88vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-6 text-[var(--text-primary)] shadow-[var(--shadow-popover)] focus:outline-none',
+        LAYER_CLASSES[layer].content,
         className,
       )}
       {...props}
@@ -24,22 +36,27 @@ export function DialogContent({ className, ...props }: ComponentProps<typeof Dia
   );
 }
 
-export function AlertDialogOverlay({ className, ...props }: ComponentProps<typeof AlertDialog.Overlay>) {
+export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn('flex flex-col gap-2', className)} {...props} />;
+}
+
+export function DialogFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn('mt-5 flex justify-end gap-2', className)} {...props} />;
+}
+
+export function DialogTitle({ className, ...props }: ComponentProps<typeof DialogPrimitive.Title>) {
   return (
-    <AlertDialog.Overlay
-      className={cn('fixed inset-0 z-70 bg-black/55 backdrop-blur-[2px]', className)}
+    <DialogPrimitive.Title
+      className={cn('m-0 text-[16px] font-semibold text-[var(--text-primary)]', className)}
       {...props}
     />
   );
 }
 
-export function AlertDialogContent({ className, ...props }: ComponentProps<typeof AlertDialog.Content>) {
+export function DialogDescription({ className, ...props }: ComponentProps<typeof DialogPrimitive.Description>) {
   return (
-    <AlertDialog.Content
-      className={cn(
-        'fixed top-1/2 left-1/2 z-80 max-h-[85vh] w-[min(440px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-6 text-[var(--text-primary)] shadow-[var(--shadow-popover)] focus:outline-none',
-        className,
-      )}
+    <DialogPrimitive.Description
+      className={cn('m-0 text-[14px] leading-relaxed text-[var(--text-secondary)]', className)}
       {...props}
     />
   );

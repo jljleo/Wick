@@ -4,9 +4,11 @@ import type { BrowserTarget } from '../../electron/contract.ts';
 import type { TaskDetail, TaskSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
-import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerModelLabel, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
+import { ImageContextBar, imageFilesFromDataTransfer } from '../components/ImageContextBar.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { needsBrowserOutcomeReview, useAppStore } from '../store/app-store.ts';
+import { modelSupportsImage, needsBrowserOutcomeReview, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
 
 export type ComposerDraft = { text: string; target?: BrowserTarget };
 export type PendingSubmission = {
@@ -14,6 +16,7 @@ export type PendingSubmission = {
   text: string;
   kind: 'message' | 'intervention';
   messageBaseline: number;
+  stagedImageIds: string[];
   target?: BrowserTarget;
 };
 
@@ -38,6 +41,11 @@ export function TaskComposer({
   const homeTaskId = useAppStore(state => state.companionState?.homeTaskId ?? null);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
+  const scope: ScreenInputScope = `task:${task.id}`;
+  const screenContext = useAppStore(state => state.screenContexts[scope]);
+  const stagedImages = screenContext?.stagedImages ?? [];
+  const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
@@ -60,6 +68,8 @@ export function TaskComposer({
   const staleTarget = Boolean(draft.target && tree && !targetExists);
   const targetLabel = choices.find(item => item.target.browserId === draft.target?.browserId && item.target.tabId === draft.target.tabId)?.label ?? '已选网页';
   const participant = task.participants.find(item => item.sessionId === task.primarySessionId);
+  const model = participant?.model.provider && participant.model.model ? participant.model : agent?.settings.agent;
+  const supportsImage = modelSupportsImage(agent, model);
   const busyTask = busyTaskId ? tasks.find(item => item.id === busyTaskId) : undefined;
 
   useEffect(() => {
@@ -93,7 +103,12 @@ export function TaskComposer({
 
   const send = async () => {
     const text = draft.text.trim();
-    if (busy || blocked || task.status === 'running' || !text) return;
+    const stagedImageIds = stagedImages.map(image => image.id);
+    if (busy || blocked || task.status === 'running' || (!text && !stagedImageIds.length)) return;
+    if (stagedImageIds.length && !supportsImage) {
+      setNotice('当前模型不支持图片输入，请先切换支持视觉的模型。');
+      return;
+    }
     if (staleTarget) {
       setNotice('原附加网页已关闭，请重新选择或移除网页。');
       return;
@@ -102,14 +117,17 @@ export function TaskComposer({
       setNotice(`内容不能超过 ${limit} 字。`);
       return;
     }
-    const kind = paused ? 'intervention' : 'message';
-    const pending = submissions.current[task.id] ?? {
-      requestId: crypto.randomUUID(),
-      text,
-      kind,
-      messageBaseline: detail.messageCursor,
-      ...(draft.target ? { target: draft.target } : {}),
-    };
+    const kind: PendingSubmission['kind'] = paused ? 'intervention' : 'message';
+    const pending = submissions.current[task.id] && sameStagedImageIds(submissions.current[task.id]!.stagedImageIds, stagedImageIds)
+      ? submissions.current[task.id]!
+      : {
+        requestId: crypto.randomUUID(),
+        text,
+        kind,
+        messageBaseline: detail.messageCursor,
+        stagedImageIds,
+        ...(draft.target ? { target: draft.target } : {}),
+      };
     if (pending.kind !== kind) {
       setNotice('任务状态已变化，请核对上次提交后再继续。');
       return;
@@ -125,9 +143,16 @@ export function TaskComposer({
         text: pending.text,
         requestId: pending.requestId,
         ...(pending.target ? { target: pending.target } : {}),
+        ...(pending.stagedImageIds.length ? { stagedImageIds: pending.stagedImageIds } : {}),
       };
-      if (kind === 'intervention') await getDesktopApi().interveneTask(input);
-      else await getDesktopApi().sendTaskMessage(input);
+      const sent = kind === 'intervention'
+        ? await getDesktopApi().interveneTask(input)
+        : await getDesktopApi().sendTaskMessage(input);
+      trackImageSubmission(scope, {
+        taskId: task.id,
+        runId: sent.runId,
+        imageIds: pending.stagedImageIds,
+      });
       committed = true;
       onDraftChange({ text: '' });
       delete submissions.current[task.id];
@@ -144,9 +169,15 @@ export function TaskComposer({
             requestId: pending.requestId,
             kind: pending.kind,
             text: pending.text,
+            stagedImageIds: pending.stagedImageIds,
             messageBaseline: pending.messageBaseline,
           });
           if (result === 'applied') {
+            const appliedDetail = await getDesktopApi().getTask({ taskId: task.id });
+            const appliedRun = appliedDetail.runs.find(run => run.requestId === pending.requestId);
+            if (appliedRun) trackImageSubmission(scope, {
+              taskId: task.id, runId: appliedRun.id, imageIds: pending.stagedImageIds,
+            });
             onDraftChange({ text: '' });
             delete submissions.current[task.id];
             try {
@@ -182,28 +213,56 @@ export function TaskComposer({
     <div className="task-composer shrink-0 bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
       <div className="mx-auto w-full max-w-[768px]">
         <PromptInput
+          onPaste={event => {
+            const hasFiles = event.clipboardData.files.length > 0
+              || Array.from(event.clipboardData.items).some(item => item.kind === 'file');
+            if (!hasFiles) return;
+            event.preventDefault();
+            void imageFilesFromDataTransfer(event.clipboardData).then(files => {
+              if (files.length) void stageImageFiles(scope, files, 'paste');
+            });
+          }}
+          onDragOver={event => {
+            if (Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault();
+          }}
+          onDrop={event => {
+            event.preventDefault();
+            void imageFilesFromDataTransfer(event.dataTransfer).then(files => {
+              if (files.length) void stageImageFiles(scope, files, 'drop');
+            });
+          }}
           onSubmit={event => {
             event.preventDefault();
             void send();
           }}
         >
-          {draft.target && (
-            <div className="composer-context mb-2 flex flex-wrap gap-2">
+          <div className="composer-context mb-2 flex flex-wrap items-center gap-2">
+            <ImageContextBar
+              scope={scope}
+              disabled={busy || blocked}
+              supportsImage={supportsImage}
+              onOpenModelSettings={() => void getDesktopApi().openMainWindow({
+                view: 'settings', settingsSection: 'model-usage', taskId: task.id,
+              })}
+            />
+            {draft.target && (
               <BrowserContextChip
                 label={targetLabel}
                 stale={staleTarget}
                 onRemove={() => update({ ...draft, target: undefined })}
                 onFocus={targetExists ? () => void control(() => getDesktopApi().focusBrowserTab(draft.target!)) : undefined}
               />
-            </div>
-          )}
+            )}
+          </div>
 
           <PromptInputTextarea
             ref={textareaRef}
             aria-label="任务消息"
-            placeholder={paused ? '输入介入指令…' : '告诉 WALLA 要做什么…'}
+            placeholder={paused ? '输入介入指令…' : task.status === 'running' ? '任务正在执行，可暂停或停止后再输入…' : '告诉 WALLA 要做什么…'}
             value={draft.text}
             disabled={busy || blocked}
+            readOnly={task.status === 'running'}
+            aria-readonly={task.status === 'running'}
             onChange={event => update({ ...draft, text: event.target.value })}
             onKeyDown={event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -221,6 +280,8 @@ export function TaskComposer({
             <p className="mt-1 mb-0 text-[12px] text-[var(--status-amber)]">请先处理上方待办。</p>
           ) : paused ? (
             <p className="mt-1 mb-0 text-[12px] text-[var(--text-secondary)]">任务已暂停，可发送介入指令。</p>
+          ) : task.status === 'running' ? (
+            <p className="mt-1 mb-0 text-[12px] text-[var(--text-secondary)]">任务正在执行，可暂停或停止；本轮结束后可继续输入。</p>
           ) : null}
 
           {notice && (
@@ -254,12 +315,12 @@ export function TaskComposer({
             <BrowserContextPicker
               choices={choices}
               value={draft.target}
-              disabled={busy}
+              disabled={busy || blocked}
               onChange={target => update({ ...draft, target })}
             />
             <div className="flex min-w-0 items-center gap-2">
               <ComposerCharacterCount length={draft.text.length} limit={limit} />
-              <ComposerModelLabel model={participant?.model.model} />
+              <ComposerModelPicker taskId={task.id} model={model} align="end" />
               {task.status === 'running' ? (
                 <>
                   <Button
@@ -286,8 +347,8 @@ export function TaskComposer({
               ) : (
                 <ComposerSendButton
                   label={paused ? '发送介入指令' : '发送'}
-                  variant={blocked || unconfigured ? 'secondary' : 'primary'}
-                  disabled={busy || blocked || !draft.text.trim()}
+                  variant={blocked || unconfigured || (stagedImages.length > 0 && !supportsImage) ? 'secondary' : 'primary'}
+                disabled={busy || blocked || (!draft.text.trim() && !stagedImages.length)}
                 />
               )}
             </div>

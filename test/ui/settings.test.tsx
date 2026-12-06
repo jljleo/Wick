@@ -4,17 +4,18 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
 import type { SettingsSection } from '../../src/electron/contract.ts';
 import { SettingsView } from '../../src/renderer/settings/SettingsView.tsx';
+import { App } from '../../src/renderer/App.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
 import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
 let uninstall: (() => void) | undefined; let unsubscribe: (() => void) | undefined;
 afterEach(() => { unsubscribe?.(); uninstall?.(); useAppStore.getState().resetForTest(); });
-async function mount(fake: FakeGoalLeadBridge, initial: SettingsSection) {
+async function mount(fake: FakeGoalLeadBridge, initial: SettingsSection, modelTaskId?: string) {
   uninstall = fake.installAsWindowGlobal(); await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
-  function Wrapper() { const [section, setSection] = useState(initial); return <SettingsView section={section} onSelectSection={setSection} />; }
+  function Wrapper() { const [section, setSection] = useState(initial); return <SettingsView section={section} onSelectSection={setSection} modelTaskId={modelTaskId} />; }
   render(<Wrapper />);
 }
 function provider(fake: FakeGoalLeadBridge) {
-  fake.agentState.catalog = [{ id: 'fixture', name: '测试供应商', configured: true, authTypes: ['api_key', 'oauth'], models: [{ id: 'model', name: '测试模型', thinkingLevels: ['medium', 'high'] }] }];
+  fake.agentState.catalog = [{ id: 'fixture', name: '测试供应商', configured: true, authTypes: ['api_key', 'oauth'], models: [{ id: 'model', name: '测试模型', thinkingLevels: ['medium', 'high'], supportsImage: true }] }];
   fake.agentState.settings.agent = { provider: 'fixture', model: 'model', thinkingLevel: 'medium' };
 }
 test('模型范围验证、锁定与保存', async () => {
@@ -36,6 +37,59 @@ test('模型范围验证、锁定与保存', async () => {
   await waitFor(() => expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled());
   expect(screen.getByText(/无法修改模型设置/)).toBeInTheDocument();
 });
+test('从原任务进入模型设置时仅把当前选择应用到该任务', async () => {
+  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const taskId = crypto.randomUUID();
+  useAppStore.setState({ activeNavigation: { view: 'settings', settingsSection: 'model-usage', taskId } });
+  await mount(fake, 'model-usage', taskId);
+  await userEvent.click(screen.getByRole('button', { name: '保存模型设置' }));
+  await waitFor(() => expect(fake.recordCalls('selectModel')[0]?.[0]).toMatchObject({
+    version: 3,
+    taskId,
+    agent: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' },
+  }));
+});
+
+test('App 在首次设置导航消费后仍保留原任务模型来源', async () => {
+  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const task = fake.seedTask({ title: 'App 原任务' });
+  uninstall = fake.installAsWindowGlobal();
+  render(<App />);
+  await screen.findByText('App 原任务');
+  act(() => {
+    fake.emitCompanionEvent({
+      kind: 'navigate', view: 'settings', settingsSection: 'model-usage', taskId: task.id,
+    });
+  });
+  await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
+  await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({ taskId: task.id }));
+});
+
+test('任务级模型设置目标不会泄漏到后续全局设置入口', async () => {
+  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const task = fake.seedTask({ title: '作用域任务' });
+  uninstall = fake.installAsWindowGlobal();
+  render(<App />);
+  await screen.findByText('作用域任务');
+  act(() => {
+    fake.emitCompanionEvent({ kind: 'navigate', view: 'settings', settingsSection: 'model-usage', taskId: task.id });
+  });
+  await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
+  await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({ taskId: task.id }));
+
+  await userEvent.click(screen.getByTestId('nav-workbench'));
+  await userEvent.click(screen.getByTestId('nav-settings'));
+  await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
+  await waitFor(() => expect(fake.recordCalls('selectModel')).toHaveLength(2));
+  expect(fake.recordCalls('selectModel').at(-1)?.[0]).not.toHaveProperty('taskId');
+
+  await userEvent.click(screen.getByTestId('nav-workbench'));
+  await userEvent.click(screen.getByTestId('nav-settings'));
+  await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
+  await waitFor(() => expect(fake.recordCalls('selectModel')).toHaveLength(3));
+  expect(fake.recordCalls('selectModel').at(-1)?.[0]).not.toHaveProperty('taskId');
+});
+
 test('OAuth 链接、提示、回复和断开，以及已删除任务用量', async () => {
   const fake = new FakeGoalLeadBridge(); provider(fake);
   fake.usage.byTask.push({ taskId: crypto.randomUUID(), title: '旧任务', available: false, totals: fake.usage.totals });
@@ -48,6 +102,8 @@ test('OAuth 链接、提示、回复和断开，以及已删除任务用量', as
   await userEvent.type(await screen.findByLabelText('输入验证码'), 'secret');
   await userEvent.click(screen.getByRole('button', { name: '提交' }));
   await waitFor(() => expect(fake.recordCalls('replyProviderAuth')[0]).toEqual(['secret']));
+  expect(screen.getByRole('button', { name: '断开连接' }).className).not.toContain('opacity-0');
+  expect(screen.getByRole('button', { name: 'OAuth 连接' }).className).not.toContain('opacity-0');
   await userEvent.click(screen.getByRole('button', { name: '断开连接' }));
   await waitFor(() => expect(fake.recordCalls('disconnectProvider')[0]).toEqual(['fixture']));
 });
@@ -85,6 +141,9 @@ test('浏览器配对与撤销、扩展目录及打开网页，不显示令牌',
   await userEvent.type(screen.getByLabelText('新网页链接 浏览器'), 'example.com');
   await userEvent.click(screen.getByRole('button', { name: '打开网页' }));
   await waitFor(() => expect(fake.recordCalls('openBrowserTab').at(-1)).toEqual([{ browserId: 'browser', url: 'https://example.com' }]));
+  expect(screen.getByRole('button', { name: '撤销配对' }).className).not.toContain('opacity-0');
+  expect(screen.getByRole('button', { name: '切换至此标签' }).className).not.toContain('opacity-0');
+  expect(screen.getByRole('button', { name: '复制路径' }).className).not.toContain('opacity-0');
   await userEvent.click(screen.getByRole('button', { name: '撤销配对' }));
   await waitFor(() => expect(fake.recordCalls('revokeBrowserPairing')[0]).toEqual([{ browserId: 'browser' }]));
   expect(fake.recordCalls('revealBrowserExtension')).toHaveLength(1); expect(document.body.textContent).not.toContain('pairingToken');
@@ -144,9 +203,9 @@ test('供应商目录默认折叠并按名称和 id 搜索', async () => {
   expect(screen.queryByText('供应商 0')).not.toBeInTheDocument();
 });
 
-test('三个后续能力无假开关并展示真实内置技能', async () => {
+test('本地文件与命令技能仍展示即将推出及真实内置技能', async () => {
   const fake = new FakeGoalLeadBridge(); await mount(fake, 'screen');
-  for (const label of ['按需看屏', '本地文件与授权', '命令、技能与 MCP']) {
+  for (const label of ['本地文件与授权', '命令、技能与 MCP']) {
     await userEvent.click(screen.getByRole('button', { name: label })); expect(screen.getByText('即将推出')).toBeInTheDocument();
     expect(screen.queryAllByRole('switch')).toHaveLength(0); expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
   }

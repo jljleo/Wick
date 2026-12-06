@@ -36,6 +36,17 @@ export function GlanceBubble() {
   const requestKey = pending?.requestId ? `${pending.taskId}:${pending.sessionId}:${pending.requestId}` : '';
   const answer = requestKey ? (answerMap[requestKey] ?? '') : '';
   const answers = requestKey ? (answersMap[requestKey] ?? {}) : {};
+  const answersDirty = Boolean(answer.trim())
+    || Object.values(answers).some(value => Boolean(value.optionId || value.text?.trim()));
+  // 待办与未读交付属于 active 纸条：失焦时保留，避免切到浏览器后丢失待处理事项。
+  const bubbleProtected = answersDirty || Boolean(pending) || Boolean(unreadTask);
+  useEffect(() => {
+    void getDesktopApi().setCompanionDraftDirty({ dirty: bubbleProtected }).catch(() => {});
+  }, [bubbleProtected]);
+  useEffect(() => () => {
+    // 测试或窗口销毁时桥接可能已移除，清理草稿标记失败不应抛出。
+    try { void getDesktopApi().setCompanionDraftDirty({ dirty: false }).catch(() => {}); } catch { /* bridge torn down */ }
+  }, []);
   const setAnswer = (next: string) => {
     if (!requestKey) return;
     setAnswerMap(current => ({ ...current, [requestKey]: next }));
@@ -64,15 +75,22 @@ export function GlanceBubble() {
   }, [task?.id, artifact?.id, imagePath]);
 
   const questionCount = request?.kind === 'questions' ? request.questions.length : 0;
+  const requestKind = request?.kind;
+  const pendingKind = pending?.kind;
   useEffect(() => {
     const width = questionCount > 0 ? 396 : 368;
-    const height = questionCount > 0
-      ? Math.min(420, Math.max(248, 178 + questionCount * 82 + (error ? 28 : 0)))
-      : 224;
+    const baseHeight = requestKind === 'questions'
+      ? Math.min(420, Math.max(248, 178 + questionCount * 82))
+      : requestKind === 'input' ? 268
+        : requestKind === 'confirmation' ? 252
+          : pendingKind === 'plan' ? 252
+            : pendingKind === 'needs_review' ? 240
+              : 224;
+    const height = Math.min(420, baseHeight + (error ? 28 : 0));
     if (lastSizeRef.current.width === width && lastSizeRef.current.height === height) return;
     lastSizeRef.current = { width, height };
     void getDesktopApi().resizeCompanion?.({ width, height }).catch(() => {});
-  }, [questionCount, error]);
+  }, [questionCount, requestKind, pendingKind, error]);
 
   const unreadIdsToClear = task && companionState?.unreadTaskIds?.includes(task.id) ? [task.id] : undefined;
   const preview = () => { if (task) void getDesktopApi().setCompanionMode({ mode: 'preview', taskId: task.id, focus: true, ...(unreadIdsToClear ? { clearUnreadTaskIds: unreadIdsToClear } : {}) }); };
@@ -96,7 +114,17 @@ export function GlanceBubble() {
   };
 
   return (
-    <section className="companion-card glance-bubble" aria-label="WALLA 纸条">
+    <section
+      className="companion-card glance-bubble"
+      aria-label="WALLA 纸条"
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (document.querySelector('[role="dialog"], [role="listbox"], [data-radix-popper-content-wrapper]')) return;
+        if (answersDirty) return;
+        event.preventDefault();
+        void getDesktopApi().setCompanionMode({ mode: 'buddy', focus: false });
+      }}
+    >
       <header>
         <strong>{task?.title ?? 'WALLA'}</strong>
         <div className="bubble-header-meta">

@@ -2,9 +2,11 @@ import { useState } from 'react';
 import type { CompanionHotkey } from '../../electron/contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
+import { Alert } from '../components/ui/alert.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { AppSelect } from '../components/ui/select.tsx';
-import { ToggleSwitch } from '../components/ToggleSwitch.tsx';
+import { SettingRow, SettingSection } from '../components/ui/setting-row.tsx';
+import { Switch } from '../components/ui/switch.tsx';
 import { useAppStore } from '../store/app-store.ts';
 
 const HOTKEYS: { value: CompanionHotkey; label: string }[] = [
@@ -30,13 +32,9 @@ export function HotkeyCompanionSection() {
   return (
     <section className="settings-section space-y-8">
       <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">快捷键与伴侣</h1>
-      {error && (
-        <p role="alert" className="m-0 rounded-lg bg-[var(--danger-soft)] px-4 py-2.5 text-[12px] text-[var(--status-red)]">
-          {error}
-        </p>
-      )}
+      {error && <Alert as="p">{error}</Alert>}
       {state?.hotkeyConflict && (
-        <div role="alert" className="settings-warning flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--accent-soft)] px-4 py-2.5 text-[12px] text-[var(--status-amber)]">
+        <Alert variant="warning" className="settings-warning flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
             <p className="m-0 font-medium">{`快捷键已被占用（${state.hotkey}），请选择其他快捷键。`}</p>
             <p className="m-0 text-[12px] text-[var(--text-secondary)]">请检查 macOS 的 Spotlight 或输入法快捷键是否占用该组合键。</p>
@@ -53,13 +51,11 @@ export function HotkeyCompanionSection() {
           >
             切换为备选快捷键
           </Button>
-        </div>
+        </Alert>
       )}
 
-      <section className="space-y-3.5">
-        <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">唤出快捷键</h2>
-        <div className="setting-row -mx-2 flex items-center justify-between gap-4 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--bg-hover)]/45">
-          <span className="text-[14px] font-medium text-[var(--text-primary)]">快捷键</span>
+      <SettingSection title="唤出快捷键" className="space-y-3.5">
+        <SettingRow label="快捷键">
           <AppSelect
             label="快捷键"
             value={state?.hotkey ?? 'Alt+Space'}
@@ -70,19 +66,17 @@ export function HotkeyCompanionSection() {
             options={HOTKEYS}
             className="min-w-[200px]"
           />
-        </div>
-      </section>
+        </SettingRow>
+      </SettingSection>
 
-      <section className="space-y-4">
-        <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">桌面伴侣</h2>
-        <label className="setting-row -mx-2 flex items-center justify-between gap-4 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--bg-hover)]/45">
-          <span className="text-[14px] font-medium text-[var(--text-primary)]">在桌面显示 WALLA 小方盒</span>
-          <ToggleSwitch
+      <SettingSection title="桌面伴侣">
+        <SettingRow as="label" label="在桌面显示 WALLA 小方盒">
+          <Switch
             ariaLabel="在桌面显示 WALLA 小方盒"
             checked={state?.visible ?? false}
             onCheckedChange={visible => void run(() => getDesktopApi().setCompanionVisible({ visible }))}
           />
-        </label>
+        </SettingRow>
 
         <div className="settings-actions flex flex-wrap gap-2">
           <Button type="button" variant="secondary" size="sm" onClick={() => void run(() => getDesktopApi().setCompanionMode({ mode: 'command', focus: true }))}>
@@ -92,7 +86,7 @@ export function HotkeyCompanionSection() {
             重置小方盒位置
           </Button>
         </div>
-      </section>
+      </SettingSection>
     </section>
   );
 }

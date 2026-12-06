@@ -1,24 +1,27 @@
-import { mkdir, lstat, readFile, realpath, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { z } from 'zod';
 import { createAgentSession, createExtensionRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import type { ImageContent } from '@earendil-works/pi-ai';
 import type { ModelRuntime, ResourceLoader } from '@earendil-works/pi-coding-agent';
 import { createPiRuntime } from './pi-agent.ts';
 import { browserToolkit } from './pi-browser.ts';
 import { createTaskInteractionTools } from '../core/task-interaction.ts';
 import { createSkillTool, listAgentSkills } from './agent-skills.ts';
 import { BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS } from '../storage/workspace-contract.ts';
-import { sessionEntrySchema, sessionHeaderSchema } from '../storage/saved-session-usage.ts';
+import { readValidatedSessionEntries } from '../storage/saved-session-usage.ts';
 import { usageEntrySchema } from '../storage/workspace-contract.ts';
 import type { UsageEntry } from '../storage/workspace-contract.ts';
 import { agentOpenSchema } from '../core/agent-contract.ts';
-import type { AgentOpen, PeerAction, PeerResult } from '../core/agent-contract.ts';
+import type { AgentOpen, PeerAction, PeerResult, PromptImage } from '../core/agent-contract.ts';
 import { UserError } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import { classifyModelFailure, modelFailureMessage } from './model-failure.ts';
 import type { ModelFailure } from './model-failure.ts';
 
 type SessionLocation = Pick<AgentOpen, 'agentId' | 'cwd' | 'sessionDirectory' | 'sessionFile'>;
+const EPHEMERAL_IMAGE_PLACEHOLDER = '[图片仅当轮内存发送，未落盘保存]';
+
 async function sessionManager(input: SessionLocation): Promise<SessionManager> {
   await mkdir(input.sessionDirectory, { recursive: true, mode: 0o700 });
   const directory = resolve(input.sessionDirectory);
@@ -35,23 +38,13 @@ async function sessionManager(input: SessionLocation): Promise<SessionManager> {
   }
   try {
     const file = resolve(input.sessionFile);
-    if (dirname(file) !== directory) throw new Error('outside session directory');
-    const stat = await lstat(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 32 * 1024 * 1024)
-      throw new Error('invalid session file');
-    if (dirname(await realpath(file)) !== await realpath(directory)) throw new Error('outside session directory');
-    // The SDK intentionally skips malformed JSONL lines. Reject them before open so
-    // a damaged history cannot silently become a shorter or newly initialized one.
-    const lines = (await readFile(file, 'utf8')).split('\n');
-    if (lines.at(-1) === '') lines.pop();
-    const header = sessionHeaderSchema.parse(JSON.parse(lines.shift() ?? ''));
-    if (header.id !== input.agentId || await realpath(header.cwd) !== await realpath(input.cwd)) throw new Error('foreign session');
-    const ids = new Set<string>();
-    for (const line of lines) {
-      const raw: unknown = JSON.parse(line); const entry = sessionEntrySchema.parse(raw);
-      if (ids.has(entry.id) || (entry.parentId !== null && !ids.has(entry.parentId))) throw new Error('invalid session tree');
-      ids.add(entry.id);
-    }
+    // Validate JSONL integrity with the same checks as usage metering so the SDK cannot skip corrupt lines.
+    await readValidatedSessionEntries({
+      agentId: input.agentId,
+      cwd: input.cwd,
+      sessionDirectory: directory,
+      sessionFile: file,
+    });
     return SessionManager.open(file, directory);
   } catch { throw new UserError('Agent 会话文件缺失、损坏或归属不符；原文件已保留，未创建替代会话。'); }
 }
@@ -87,10 +80,22 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
   const input = agentOpenSchema.parse(raw); const runtime = suppliedRuntime ?? await createPiRuntime(input.directory);
   const model = runtime.getModel(input.settings.provider, input.settings.model);
   if (!model) throw new UserError('所选模型不在当前模型目录中，请重新选择。');
+  const supportsImage = model.input.includes('image');
   // Do not rely on the asynchronously rebuilt display snapshot for execution authorization.
   if (!(await runtime.checkAuth(input.settings.provider))) throw new UserError('请先连接所选模型对应的供应商账号。');
   const modelLabel = `${model.provider}/${model.id}`;
   const manager = await sessionManager(input);
+  let ephemeralActive = false;
+  const appendMessage = manager.appendMessage.bind(manager);
+  manager.appendMessage = message => {
+    if (!ephemeralActive || message.role !== 'user' || typeof message.content === 'string'
+      || !message.content.some(block => block.type === 'image')) return appendMessage(message);
+    // Redact before the SDK creates either its in-memory entry or JSONL write.
+    return appendMessage({ ...message, content: [
+      { type: 'text', text: EPHEMERAL_IMAGE_PLACEHOLDER },
+      ...message.content.filter(block => block.type !== 'image'),
+    ] });
+  };
   const historicalEntries = new Set(manager.getEntries().map(entry => entry.id));
   let usageCursor = 0;
   function emitUsage(onEvent: (event: AgentEvent) => void) {
@@ -158,14 +163,35 @@ ${capabilityPrompt}
     settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' }),
   });
   session.agent.toolExecution = 'sequential';
+  let requestImages: ImageContent[] = [];
+  const previousTransformContext = session.agent.transformContext;
+  session.agent.transformContext = async (messages, signal) => {
+    const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;
+    if (!requestImages.length) return transformed;
+    const current = transformed.findLastIndex(message => message.role === 'user'
+      && typeof message.content !== 'string'
+      && message.content.some(block => block.type === 'text' && block.text === EPHEMERAL_IMAGE_PLACEHOLDER));
+    if (current < 0) return transformed;
+    return transformed.map((message, index) => index === current && message.role === 'user'
+      && typeof message.content !== 'string'
+      ? { ...message, content: [...message.content, ...requestImages] }
+      : message);
+  };
   const closing = new AbortController(); let closed = false; let closePromise: Promise<void> | null = null;
   let active: Promise<{ text: string }> | null = null;
   const sessionFile = manager.getSessionFile()!;
-  async function runTurn(request: { text: string; maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
+  async function runTurn(request: { text: string; images?: PromptImage[]; ephemeralImages?: boolean;
+    maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
     // The host's ExecutionScheduler owns the only timeout clock; this layer only maps aborts.
     const signal = AbortSignal.any([request.signal, closing.signal]);
     const maxTurns = request.maxTurns ?? input.settings.maxTurns;
     signal.throwIfAborted();
+    const images = request.images ?? [];
+    if (images.length && !supportsImage) {
+      throw new UserError('当前所选模型不支持图片输入，请先切换支持视觉的模型。', 400);
+    }
+    ephemeralActive = request.ephemeralImages === true && images.length > 0;
+    requestImages = [];
     emitEvent = request.onEvent;
     let turns = 0; let overBudget = false; let count = 0; let emitted = 0; let providerFailure: ModelFailure | null = null; let finalText = '';
     renewTurnBudget = () => { turns = 0; };
@@ -174,6 +200,11 @@ ${capabilityPrompt}
       // SDK persists message_end after public listeners; these boundaries see the actual entry IDs.
       if (event.type === 'turn_end' || event.type === 'tool_execution_start') emitUsage(request.onEvent);
       if (event.type === 'turn_start' && ++turns > maxTurns) { overBudget = true; abort(); }
+      if (event.type === 'message_end' && event.message.role === 'user' && ephemeralActive
+        && typeof event.message.content !== 'string') {
+        // Capture the SDK-normalized blocks for this Run's request projection only.
+        requestImages = event.message.content.filter(block => block.type === 'image');
+      }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         if (event.message.stopReason === 'error' || event.message.stopReason === 'aborted') {
           providerFailure = classifyModelFailure(event.message.stopReason, event.message.errorMessage, {
@@ -196,7 +227,10 @@ ${capabilityPrompt}
       signal.throwIfAborted();
       emitUsage(request.onEvent);
       request.onEvent({ kind: 'status', text: `Agent · ${modelLabel}`, exitCode: null });
-      await session.prompt(z.string().trim().min(1).max(20000).parse(request.text), { expandPromptTemplates: false });
+      await session.prompt(z.string().trim().min(1).max(20000).parse(request.text), {
+        expandPromptTemplates: false,
+        ...(images.length ? { images: images.map(image => ({ type: 'image' as const, ...image })) } : {}),
+      });
       if (signal.aborted) throw new UserError('Agent 运行已停止或超时。');
       if (overBudget) throw new UserError('Agent 达到推理轮数上限，结果未被接受。');
       if (providerFailure) {
@@ -207,6 +241,9 @@ ${capabilityPrompt}
     } finally {
       try { emitUsage(request.onEvent); }
       finally {
+        ephemeralActive = false;
+        requestImages = [];
+        session.refreshContext();
         renewTurnBudget=()=>{};
         if (emitEvent === request.onEvent) emitEvent = null; signal.removeEventListener('abort', abort); unsubscribe();
       }
@@ -214,7 +251,8 @@ ${capabilityPrompt}
   }
   return {
     sessionFile,
-    async run(request: { text: string; maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
+    async run(request: { text: string; images?: PromptImage[]; ephemeralImages?: boolean;
+      maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void }) {
       if (closed) throw new UserError('Agent 会话已经关闭。');
       if (active) throw new UserError('Agent 正在处理另一条消息。');
       const operation = runTurn(request); active = operation;

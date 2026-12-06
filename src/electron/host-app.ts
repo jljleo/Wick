@@ -24,6 +24,9 @@ import { createDeliveryObserver } from './delivery-observer.ts';
 import type { DeliveryTask } from './delivery-observer.ts';
 import type { AgentRuntime } from '../core/agent-contract.ts';
 import type { IpcAgentRuntime } from './ipc-actions.ts';
+import type { ScreenOsPort } from '../screen/screen-contract.ts';
+import { ScreenCapability } from '../screen/screen-capability.ts';
+import { ScreenPreferences } from '../screen/screen-preferences.ts';
 
 const scheme = 'goallead';
 
@@ -110,7 +113,7 @@ export type HostOs = {
   dialog: { showErrorBox(title: string, message: string): void };
   globalShortcut: { register(accelerator: string, callback: () => void): boolean; unregister(accelerator: string): void };
   ipcMain: { handle(channel: string, handler: (event: IpcMainInvokeEvent, raw: unknown) => Promise<BridgeResult<unknown>>): void; removeHandler(channel: string): void };
-  screen: {
+  display: {
     on(event: string, listener: () => void): void;
     removeListener(event: string, listener: () => void): void;
     getPrimaryDisplay(): { workArea: Rect };
@@ -118,6 +121,7 @@ export type HostOs = {
     getCursorScreenPoint(): { x: number; y: number };
     getDisplayNearestPoint(point: { x: number; y: number }): { workArea: Rect };
   };
+  screen: ScreenOsPort;
   shell: { openExternal(url: string): Promise<void>; openPath?(path: string): Promise<string>; showItemInFolder?(path: string): void };
   forkUtilityProcess(input: { entry: string; args: string[]; env: Record<string, string>; serviceName: string }): HostChildProcess;
   platform: NodeJS.Platform;
@@ -195,6 +199,7 @@ export class HostApp {
   #companion: DualWindowController | null = null;
   #tray: HostTray | null = null;
   #displayChangeListener: (() => void) | null = null;
+  #appHidden = false;
   #appListeners: Array<{ event: string; listener: (...args: never[]) => void }> = [];
   #beforeQuitListener: ((event: unknown) => void) | null = null;
   #store: Store | null = null;
@@ -267,9 +272,9 @@ export class HostApp {
     this.#companion = new DualWindowController({
       directory: dataDirectory,
       screen: {
-        getPrimaryWorkArea: () => os.screen.getPrimaryDisplay().workArea,
-        getWorkAreaForBounds: bounds => os.screen.getDisplayMatching(bounds).workArea,
-        getWorkAreaAtCursor: () => os.screen.getDisplayNearestPoint(os.screen.getCursorScreenPoint()).workArea,
+        getPrimaryWorkArea: () => os.display.getPrimaryDisplay().workArea,
+        getWorkAreaForBounds: bounds => os.display.getDisplayMatching(bounds).workArea,
+        getWorkAreaAtCursor: () => os.display.getDisplayNearestPoint(os.display.getCursorScreenPoint()).workArea,
       },
       shortcuts: {
         register: (accelerator, callback) => os.globalShortcut.register(accelerator, callback),
@@ -318,11 +323,19 @@ export class HostApp {
     this.#logger.info('agent.loaded');
     this.#store = new Store(join(dataDirectory, TASK_DATABASE));
     const runtime = this.#agentRuntime;
+    const screen = new ScreenCapability({
+      port: os.screen,
+      preferences: new ScreenPreferences(dataDirectory),
+    });
     this.#lead = new Workbench({
       store: this.#store,
       agent: runtime,
       directory: dataDirectory,
       settings: () => runtime.snapshot().settings,
+      screen,
+      supportsImage: model => runtime.snapshot().catalog.some(provider =>
+        provider.id === model.provider
+        && provider.models.some(item => item.id === model.model && item.supportsImage)),
       onChange: urgent => this.syncWorkspace(urgent),
       browser: directory => {
         if (!this.#browserBridge) throw new UserError('浏览器桥接服务不可用。', 503);
@@ -357,8 +370,8 @@ export class HostApp {
     await this.openMainWindowInstance();
     this.setupTray();
     this.#displayChangeListener = () => { this.#companion?.reclampToDisplay(); };
-    os.screen.on('display-metrics-changed', this.#displayChangeListener);
-    os.screen.on('display-removed', this.#displayChangeListener);
+    os.display.on('display-metrics-changed', this.#displayChangeListener);
+    os.display.on('display-removed', this.#displayChangeListener);
     this.#listenApp('did-resign-active', () => {
       const window = this.#windows.companion;
       if (!this.#closed && window && !window.isDestroyed() && !window.webContents.isDevToolsFocused()) {
@@ -372,6 +385,9 @@ export class HostApp {
       if (this.#windows.main && !this.#windows.main.isDestroyed()) this.#companion?.openMainWindow();
       else this.#companion?.openMainWindow({ view: 'workbench' });
     });
+    // macOS 隐藏应用时不要再把伴侣窗 showInactive 回来，否则会让 Cmd+H 失效。
+    this.#listenApp('hide', () => { this.#appHidden = true; });
+    this.#listenApp('show', () => { this.#appHidden = false; });
     this.#listenApp('window-all-closed', () => { if (os.platform !== 'darwin') app.quit(); });
     this.#beforeQuitListener = (event: unknown) => {
       if (this.#closed) return;
@@ -415,8 +431,8 @@ export class HostApp {
     this.#ready = false;
     await this.#lead?.shutdown();
     if (this.#displayChangeListener) {
-      os.screen.removeListener('display-metrics-changed', this.#displayChangeListener);
-      os.screen.removeListener('display-removed', this.#displayChangeListener);
+      os.display.removeListener('display-metrics-changed', this.#displayChangeListener);
+      os.display.removeListener('display-removed', this.#displayChangeListener);
       this.#displayChangeListener = null;
     }
     for (const { event, listener } of this.#appListeners) app.removeListener(event, listener);
@@ -704,7 +720,7 @@ export class HostApp {
       ...(this.#os.platform === 'darwin' ? { type: 'panel' as const } : {}), webPreferences: this.webPreferences(),
     });
     this.#windows.companion = appWindow;
-    appWindow.setAlwaysOnTop(true, 'screen-saver');
+    appWindow.setAlwaysOnTop(true, 'floating');
     appWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     const port: CompanionPanelPort = {
       getBounds: () => appWindow.getBounds(), setBounds: bounds => appWindow.setBounds(bounds),
@@ -718,13 +734,6 @@ export class HostApp {
       sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
     };
     this.configureWindow(appWindow);
-    appWindow.webContents.on('before-input-event', ((event: { preventDefault(): void }, input: { type: string; key: string; isComposing: boolean }) => {
-      const mode = this.#companion?.getState().mode;
-      if (input.type === 'keyDown' && input.key === 'Escape' && !input.isComposing && (mode === 'command' || mode === 'bubble')) {
-        event.preventDefault();
-        this.#companion?.handleCompanionEscape();
-      }
-    }) as never);
     const handleBlur = () => {
       if (!appWindow.isDestroyed() && !appWindow.webContents.isDevToolsFocused()) this.#companion?.handleCompanionBlur();
     };
@@ -770,6 +779,11 @@ export class HostApp {
       sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
     };
     this.configureWindow(appWindow);
+    const handleMainBlur = () => { if (!this.#appHidden) this.#companion?.handleMainBlur(); };
+    appWindow.on('focus', () => { this.#companion?.handleMainFocus(); });
+    appWindow.on('blur', handleMainBlur);
+    appWindow.on('hide', handleMainBlur);
+    appWindow.on('minimize', handleMainBlur);
     appWindow.on('resize', scheduleBoundsSave);
     appWindow.on('move', scheduleBoundsSave);
     appWindow.on('close', event => {

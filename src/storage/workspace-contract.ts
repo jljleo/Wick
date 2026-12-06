@@ -76,7 +76,7 @@ export type TaskDetail = {
 export type TaskSubmission = 'applied' | 'not-applied' | 'ambiguous';
 export type TaskSubmissionCheck = {
   taskId: string; sessionId: string; requestId: string; kind: 'message' | 'intervention';
-  text: string; messageBaseline: number;
+  text: string; stagedImageIds?: string[]; messageBaseline: number;
 };
 export type SkillSummary = { id: SkillId; name: string; description: string };
 export type WorkspaceSnapshot = { tasks: TaskSummary[]; skills: SkillSummary[]; busy: boolean };

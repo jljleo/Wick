@@ -3,7 +3,6 @@ import { Badge } from '../components/ui/badge.tsx';
 import { useAppStore } from '../store/app-store.ts';
 
 const titles = {
-  screen: '按需看屏',
   'local-files': '本地文件与授权',
   'commands-skills-mcp': '命令、技能与 MCP',
 } as const;
@@ -11,7 +10,7 @@ const titles = {
 export function UpcomingCapabilitySection({
   section,
 }: {
-  section: Extract<SettingsSection, 'screen' | 'local-files' | 'commands-skills-mcp'>;
+  section: Extract<SettingsSection, 'local-files' | 'commands-skills-mcp'>;
 }) {
   const workspace = useAppStore(state => state.workspace);
 

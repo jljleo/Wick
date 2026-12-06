@@ -12,6 +12,10 @@ import type {
 import type {
   TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
 } from '../storage/workspace-contract.ts';
+import type {
+  CaptureScreenInput, ScreenPermissionStatus, ScreenSettings, ScreenWindowSource,
+  StageImageAttachmentInput, StagedImageView,
+} from '../screen/screen-contract.ts';
 
 export type { AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionMode, CompanionWindowState, MainWindowView,
   MoveCompanionInput, OpenMainWindowInput, ResizeCompanionInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
@@ -32,6 +36,7 @@ export interface GoalLeadApi {
   archiveTask(input: { taskId: string; archived: boolean }): Promise<TaskSummary>;
   sendTaskMessage(input: {
     taskId: string; sessionId?: string; text: string; requestId: string; target?: BrowserTarget;
+    stagedImageIds?: string[];
   }): Promise<{ runId: string }>;
   getTaskSubmission(input: TaskSubmissionCheck): Promise<TaskSubmission>;
   reviewBrowserOutcome(input: { taskId: string }): Promise<TaskSummary>;
@@ -41,6 +46,7 @@ export interface GoalLeadApi {
   deleteTask(input: { taskId: string }): Promise<void>;
   interveneTask(input: {
     taskId: string; sessionId?: string; text: string; requestId: string; target?: BrowserTarget;
+    stagedImageIds?: string[];
   }): Promise<{ runId: string }>;
   respondToTaskRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }): Promise<void>;
   respondToTaskPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }): Promise<void>;
@@ -48,7 +54,7 @@ export interface GoalLeadApi {
   getUsage(input?: UsageFilter): Promise<UsageSummary>;
   reportRendererEvent(input: { event: RendererDiagnosticEvent; errorName?: string }): Promise<void>;
   getAgentState(): Promise<AgentState>;
-  selectModel(input: AgentModelSettings): Promise<AgentState>;
+  selectModel(input: AgentModelSettings & { taskId?: string }): Promise<AgentState>;
   refreshProviders(): Promise<AgentState>;
   connectProvider(provider: string, authType: 'api_key' | 'oauth'): Promise<AgentState>;
   replyProviderAuth(value: string): Promise<AgentState>;
@@ -76,6 +82,18 @@ export interface GoalLeadApi {
   setCompanionDraftDirty(input: SetCompanionDraftDirtyInput): Promise<void>;
   setAppPreferences(input: SetAppPreferencesInput): Promise<CompanionWindowState>;
   openMainWindow(input?: OpenMainWindowInput): Promise<void>;
+  acknowledgeCompanionHandoff(input: { handoffId: string; ok?: boolean }): Promise<void>;
   openExternalUrl(input: OpenExternalUrlInput): Promise<void>;
+  getScreenSettings(): Promise<ScreenSettings>;
+  setScreenSettings(input: ScreenSettings): Promise<ScreenSettings>;
+  getScreenPermission(): Promise<ScreenPermissionStatus>;
+  openScreenPermissionSettings(): Promise<void>;
+  listScreenWindows(): Promise<ScreenWindowSource[]>;
+  captureScreen(input: CaptureScreenInput): Promise<StagedImageView>;
+  stageImageAttachment(input: StageImageAttachmentInput): Promise<StagedImageView>;
+  getStagedImages(input: { ids: string[] }): Promise<StagedImageView[]>;
+  adoptStagedImages(input: { ids: string[]; discardIds: string[] }): Promise<StagedImageView[]>;
+  discardStagedImage(input: { id: string }): Promise<void>;
+  getPathForFile(file: File): string;
   onCompanionEvent(listener: (event: CompanionEvent) => void): () => void;
 }

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
@@ -180,6 +180,52 @@ describe('WALLA companion', () => {
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]));
   });
 
+  test('command bar switches model and thinking level in place, Esc closes picker before collapsing', async () => {
+    const fake = new FakeGoalLeadBridge(); fake.companionState.mode = 'command'; configured(fake);
+    fake.agentState.catalog = [{ id: 'example', name: '示例供应商', configured: true, authTypes: ['api_key'], models: [
+      { id: 'sample', name: '示例模型', thinkingLevels: ['medium', 'high'], supportsImage: false },
+      { id: 'vision', name: '视觉模型', thinkingLevels: ['medium', 'high'], supportsImage: true },
+    ] }];
+    const task = fake.seedTask({ title: '追问目标' });
+    fake.companionState.commandTaskId = task.id;
+    await mount(fake);
+
+    await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
+    const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
+    await userEvent.click(within(list).getByRole('option', { name: /视觉模型/ }));
+    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+      taskId: task.id,
+      agent: { provider: 'example', model: 'vision' },
+    }));
+    await userEvent.click(await screen.findByRole('button', { name: '高' }));
+    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+      taskId: task.id,
+      agent: { provider: 'example', model: 'vision', thinkingLevel: 'high' },
+    }));
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: '示例供应商 的模型' })).not.toBeInTheDocument());
+    expect(fake.recordCalls('setCompanionMode')).toHaveLength(0);
+  });
+
+  test('Esc 在内层 Radix 弹层先卸载时仍不收起小窗', async () => {
+    const fake = new FakeGoalLeadBridge(); fake.companionState.mode = 'command'; configured(fake);
+    await mount(fake);
+    const proxy = document.createElement('div');
+    proxy.setAttribute('data-radix-popper-content-wrapper', '');
+    document.body.append(proxy);
+    // 模拟 Radix 在 document 捕获阶段就完成关闭：到冒泡时弹层已不在 DOM。
+    const removeProxy = () => proxy.remove();
+    window.addEventListener('keydown', removeProxy, true);
+    try {
+      fireEvent.keyDown(screen.getByTestId('companion-command-input'), { key: 'Escape' });
+    } finally {
+      window.removeEventListener('keydown', removeProxy, true);
+      proxy.remove();
+    }
+    expect(fake.recordCalls('setCompanionMode')).toHaveLength(0);
+  });
+
   test('attaches a tab and submits a task, while whitespace does not submit', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.mode = 'command'; configured(fake);
     fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '日常浏览器', connectedAt: 1,
@@ -228,6 +274,14 @@ describe('WALLA companion', () => {
     expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'settings', settingsSection: 'model-usage' }]);
   });
 
+  test('未配置模型时发送按钮保持 secondary 而非 Primary', async () => {
+    const fake = new FakeGoalLeadBridge(); fake.companionState.mode = 'command';
+    await mount(fake);
+    const send = screen.getByRole('button', { name: '交给 WALLA' });
+    expect(send.className).toContain('companion-btn-secondary');
+    expect(send.className).not.toContain('companion-btn-primary');
+  });
+
   test('other 409 errors do not claim a task is running', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.mode = 'command'; configured(fake);
     fake.setNextCallError('createTask', { code: 'GOALLEAD_409', message: '最多保留 100 项任务。' });
@@ -248,6 +302,25 @@ describe('WALLA companion', () => {
     await waitFor(() => expect(fake.recordCalls('respondToTaskPlan').at(-1)).toEqual([{ taskId: task.id, sessionId, planId, revision: 2, accepted: true }]));
     await userEvent.click(screen.getByRole('button', { name: '收起' }));
     expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'buddy', focus: false }]);
+  });
+
+  test('bubble 依据 input/plan 状态动态定高，填写中的回答受草稿保护', async () => {
+    const fake = new FakeGoalLeadBridge(); fake.companionState.mode = 'bubble';
+    const sessionId = crypto.randomUUID(); const requestId = crypto.randomUUID();
+    fake.seedTask({ title: '补充信息', pending: [{ sessionId, agentName: 'WALLA', plan: null,
+      request: { kind: 'input', requestId, prompt: '请补充', options: [] } }] });
+    await mount(fake);
+    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 368, height: 268 }]));
+    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
+    await userEvent.type(screen.getByLabelText('快速回复'), '半截回答');
+    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
+    await userEvent.keyboard('{Escape}');
+    expect(fake.recordCalls('setCompanionMode')).toHaveLength(0);
+    await userEvent.clear(screen.getByLabelText('快速回复'));
+    // 待办仍在，草稿保护保持 true，避免切走时丢失待处理事项。
+    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'buddy', focus: false }]));
   });
 
   test('bubble responds to input and verifies browser result', async () => {
@@ -416,6 +489,7 @@ describe('WALLA companion', () => {
       plan: { planId: p2, revision: 1, change: 'minor', summary: '计划二', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' } }] });
     await mount(fake);
     expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 368, height: 252 }]));
     await userEvent.click(screen.getByRole('button', { name: '拒绝' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([{ taskId: t1.id, sessionId: s1, requestId: r1, answer: { confirmed: false } }]));
     await userEvent.click(screen.getByRole('button', { name: '暂不采用' }));
@@ -463,12 +537,24 @@ describe('WALLA companion', () => {
     expect(input).toHaveValue('B 专属草稿');
     expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]);
 
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(2));
+    expect(input).toHaveValue('B 专属草稿');
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    vi.useRealTimers();
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(3));
+    const handoffId = (fake.recordCalls('openMainWindow').at(-1)?.[0] as { handoff?: { handoffId?: string } }).handoff?.handoffId;
+    expect(handoffId).toBeTruthy();
+    if (!handoffId) throw new Error('missing handoffId');
+    expect(input).toHaveValue('B 专属草稿');
+    act(() => { fake.emitCompanionEvent({ kind: 'handoff-ack', handoffId }); });
     await waitFor(() => expect(input).toHaveValue(''));
     expect(fake.recordCalls('openMainWindow').at(-1)?.[0]).toEqual({
       view: 'workbench',
       taskId: taskB.id,
-      handoff: { text: 'B 专属草稿', taskId: taskB.id },
+      handoff: { text: 'B 专属草稿', taskId: taskB.id, handoffId },
     });
   });
 

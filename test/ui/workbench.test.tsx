@@ -16,6 +16,18 @@ function reviewRun(agentId: string) {
 function configure(fake: FakeGoalLeadBridge) {
   fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
 }
+function configureCatalog(fake: FakeGoalLeadBridge) {
+  configure(fake);
+  fake.agentState.catalog = [
+    { id: 'example', name: '示例供应商', configured: true, authTypes: ['api_key'], models: [
+      { id: 'sample', name: '示例模型', thinkingLevels: ['medium', 'high'], supportsImage: false },
+      { id: 'vision-model', name: '视觉模型', thinkingLevels: ['low', 'medium', 'high'], supportsImage: true },
+    ] },
+    { id: 'locked', name: '未配置供应商', configured: false, authTypes: ['api_key'], models: [
+      { id: 'hidden-model', name: '隐藏模型', thinkingLevels: ['medium'], supportsImage: false },
+    ] },
+  ];
+}
 async function mount(fake: FakeGoalLeadBridge, initial: string | null = null, onOpenSettings = vi.fn()) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
@@ -55,6 +67,44 @@ describe('WALLA workbench', () => {
     expect(permanent).toHaveAttribute('aria-current', 'page');
     expect(fake.recordCalls('createTask')).toHaveLength(0);
     expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+  });
+
+  test('Cmd+N 仅在工作台激活且没有打开弹窗时新建任务', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    uninstall = fake.installAsWindowGlobal();
+    await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+    const { rerender } = render(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} active={false} />);
+    fireEvent.keyDown(window, { key: 'n', metaKey: true });
+    expect(screen.queryByRole('heading', { name: '新任务' })).not.toBeInTheDocument();
+
+    rerender(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} active />);
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    document.body.append(dialog);
+    fireEvent.keyDown(window, { key: 'n', metaKey: true });
+    expect(screen.queryByRole('heading', { name: '新任务' })).not.toBeInTheDocument();
+    dialog.remove();
+
+    fireEvent.keyDown(window, { key: 'n', metaKey: true });
+    expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
+  });
+
+  test('@ 菜单点击触发按钮后不闪退，且锚定在输入区上方', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    fake.seedTask({ title: '可提及任务' });
+    await mount(fake);
+    const textarea = screen.getByLabelText('WALLA 消息');
+    await userEvent.click(textarea);
+    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
+    expect(await screen.findByRole('listbox', { name: '选择任务' })).toBeInTheDocument();
+    await new Promise(resolve => setTimeout(resolve, 180));
+    expect(screen.getByRole('listbox', { name: '选择任务' })).toBeInTheDocument();
+    const picker = screen.getByRole('listbox', { name: '选择任务' }).parentElement;
+    expect(picker).toHaveAttribute('data-side', 'top');
+    const anchor = document.querySelector('.permanent-composer > .h-0');
+    expect(anchor).not.toBeNull();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: '选择任务' })).not.toBeInTheDocument());
   });
 
   test('输入区区分 Task 实际模型与常驻默认模型', async () => {
@@ -247,14 +297,15 @@ describe('WALLA workbench', () => {
     expect(await screen.findByRole('button', { name: /正文任务/ })).toBeInTheDocument();
   });
 
-  test('空态使用 WALLA 品牌并提供具体快捷场景', async () => {
+  test('空态使用 WALLA 品牌并保持安静聚焦', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     await mount(fake);
     expect(screen.getByTestId('walla-buddy-svg')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '新对话' })).toBeInTheDocument();
-    expect(screen.getByText('把笔记或会议纪要整理成摘要与行动项')).toBeInTheDocument();
-    expect(screen.getByText('比较多个网页中的方案、价格与结论')).toBeInTheDocument();
-    expect(screen.getByText('把目标拆成步骤、优先级与检查清单')).toBeInTheDocument();
+    expect(screen.queryByText('把笔记或会议纪要整理成摘要与行动项')).not.toBeInTheDocument();
+    expect(screen.queryByText('比较多个网页中的方案、价格与结论')).not.toBeInTheDocument();
+    expect(screen.queryByText('把目标拆成步骤、优先级与检查清单')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '附加当前浏览器标签页' })).not.toBeInTheDocument();
   });
 
   test('onboarding navigates to model settings and draft-first creation waits for submit', async () => {
@@ -535,7 +586,7 @@ describe('WALLA workbench', () => {
     fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '日常浏览器', connectedAt: 1,
       tabs: [{ tabId: 7, windowId: 1, title: '网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '附加当前浏览器标签页' }));
+    await userEvent.click(screen.getByRole('button', { name: '附加网页' }));
     await userEvent.click(screen.getByRole('option', { name: '日常浏览器 · 网页' }));
     await userEvent.type(screen.getByLabelText('WALLA 消息'), '总结当前页面');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -620,14 +671,53 @@ describe('WALLA workbench', () => {
   });
 
 
-  test('quick starter opens an editable draft without creating an empty task until submit', async () => {
+  test('empty permanent state has no starter cards or duplicate browser entry, while new draft still opens', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: /调研网页/ }));
-    expect(fake.recordCalls('createTask')).toHaveLength(0);
-    expect(screen.queryByLabelText('任务标题')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('任务消息')).toHaveValue('请帮我调研：');
+    expect(screen.getByRole('heading', { name: '新对话' })).toBeInTheDocument();
+    expect(screen.queryByText('整理信息')).not.toBeInTheDocument();
+    expect(screen.queryByText('调研网页')).not.toBeInTheDocument();
+    expect(screen.queryByText('梳理计划')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '附加当前浏览器标签页' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('create-task'));
+    expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
+    expect(screen.getByLabelText('任务消息')).toHaveValue('');
     expect(screen.getByLabelText('任务消息')).toHaveFocus();
+  });
+
+  test('常驻输入区可就地切换默认模型与思考强度，并从浮层进入供应商设置', async () => {
+    const fake = new FakeGoalLeadBridge(); configureCatalog(fake);
+    await mount(fake);
+    await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
+    const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
+    expect(within(list).queryByRole('option', { name: /隐藏模型/ })).not.toBeInTheDocument();
+    await userEvent.click(within(list).getByRole('option', { name: /视觉模型/ }));
+    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+      agent: { provider: 'example', model: 'vision-model', thinkingLevel: 'medium' },
+    }));
+    expect(fake.recordCalls('selectModel').at(-1)?.[0]).not.toHaveProperty('taskId');
+
+    await userEvent.click(await screen.findByRole('button', { name: '高' }));
+    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+      agent: { provider: 'example', model: 'vision-model', thinkingLevel: 'high' },
+    }));
+    await userEvent.click(screen.getByRole('button', { name: '管理供应商与认证…' }));
+    await waitFor(() => expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([
+      { view: 'settings', settingsSection: 'model-usage' },
+    ]));
+  });
+
+  test('任务详情输入区切换模型携带当前 taskId', async () => {
+    const fake = new FakeGoalLeadBridge(); configureCatalog(fake);
+    const task = fake.seedTask({ title: '任务级模型' });
+    await mount(fake, task.id);
+    await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
+    const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
+    await userEvent.click(within(list).getByRole('option', { name: /视觉模型/ }));
+    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+      taskId: task.id,
+      agent: { provider: 'example', model: 'vision-model' },
+    }));
   });
 
   test('pending input blocks normal sending until the user answers', async () => {

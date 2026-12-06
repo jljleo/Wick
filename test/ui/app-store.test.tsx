@@ -148,6 +148,31 @@ describe('WALLA shared renderer store', () => {
     await expect(fake.reviewBrowserOutcome({ taskId: clear.id })).rejects.toMatchObject({ code: 'GOALLEAD_409' });
   });
 
+  test('latestRun 变化后仍从历史 Run 对账并清理已提交图片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    fake.completeImagesImmediately = false;
+    const task = fake.seedTask({ title: '连续 Run' });
+    const staged = await fake.stageImageAttachment({
+      source: 'paste', label: 'A 图片', mimeType: 'image/png', dataBase64: 'AA==',
+    });
+    const requestA = crypto.randomUUID();
+    const runA = (await fake.sendTaskMessage({
+      taskId: task.id, text: 'A', requestId: requestA, stagedImageIds: [staged.id],
+    })).runId;
+    fake.setLatestRunStatus(task.id, 'succeeded', false);
+    fake.completeImagesImmediately = true;
+    await fake.sendTaskMessage({ taskId: task.id, text: 'B', requestId: crypto.randomUUID() });
+    uninstall = fake.installAsWindowGlobal();
+    useAppStore.setState({ screenContexts: { [`task:${task.id}`]: {
+      stagedImages: [staged], windows: [], busy: false, error: null, permissionError: false,
+    } } });
+    useAppStore.getState().trackImageSubmission(`task:${task.id}`, {
+      taskId: task.id, runId: runA, imageIds: [staged.id],
+    });
+    await useAppStore.getState().refreshWorkspace();
+    expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toEqual([]);
+  });
+
   test('error boundary reports only the error name and offers retry', async () => {
     const fake = new FakeGoalLeadBridge(); uninstall = fake.installAsWindowGlobal();
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});

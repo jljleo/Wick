@@ -1,10 +1,11 @@
 import { z } from 'zod';
-import { agentOpenSchema, peerActionSchema, peerResultSchema } from './agent-contract.ts';
+import { agentOpenSchema, peerActionSchema, peerResultSchema, promptImageSchema } from './agent-contract.ts';
 import { eventSchema } from '../storage/domain.ts';
 import { modelFailureSchema } from '../pi/model-failure.ts';
 export const residentInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent_open'), input: agentOpenSchema }).strict(),
   z.object({ kind: z.literal('agent_turn'), runId: z.uuid(), text: z.string().min(1).max(20000),
+    images: z.array(promptImageSchema).optional(), ephemeralImages: z.boolean().optional(),
     maxTurns: z.number().int().min(2).max(40) }).strict(),
   z.object({ kind: z.literal('agent_cancel'), runId: z.uuid() }).strict(),
   z.object({ kind: z.literal('agent_close') }).strict(),

@@ -3,10 +3,12 @@ import { Sparkles, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
-import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerModelLabel, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
+import { ImageContextBar, imageFilesFromDataTransfer } from '../components/ImageContextBar.tsx';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { useAppStore } from '../store/app-store.ts';
+import { modelSupportsImage, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
 import { TaskSidebar } from './TaskSidebar.tsx';
 import { TaskDetail } from './TaskDetail.tsx';
 import { PermanentChatView, type PermanentDraftState } from './PermanentChatView.tsx';
@@ -18,6 +20,7 @@ type LocalDraftTask = {
   text: string;
   target?: BrowserTarget;
   taskId?: string;
+  stagedImageIds?: string[];
 };
 
 export interface WorkbenchViewProps {
@@ -26,6 +29,7 @@ export interface WorkbenchViewProps {
   onOpenSettings: (section?: SettingsSection) => void;
   todoPanelOpen?: boolean;
   onOpenQuickLook?: (taskId: string) => void;
+  active?: boolean;
 }
 
 export function WorkbenchView({
@@ -34,20 +38,28 @@ export function WorkbenchView({
   onOpenSettings,
   todoPanelOpen = true,
   onOpenQuickLook,
+  active = true,
 }: WorkbenchViewProps): JSX.Element {
   const agent = useAppStore(state => state.agentState);
   const workspace = useAppStore(state => state.workspace);
   const browserTree = useAppStore(state => state.browserTree);
   const companionHandoff = useAppStore(state => state.companionHandoff);
   const consumeCompanionHandoff = useAppStore(state => state.consumeCompanionHandoff);
+  const adoptStagedImages = useAppStore(state => state.adoptStagedImages);
+  const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const reduceMotion = useAppStore(state => state.companionState?.reduceMotion ?? false);
+  const localScope: ScreenInputScope = 'draft';
+  const localScreenContext = useAppStore(state => state.screenContexts[localScope]);
+  const localImages = localScreenContext?.stagedImages ?? [];
+  const localSupportsImage = modelSupportsImage(agent, agent?.settings.agent);
   const selected = workspace?.tasks.find(task => task.id === selectedTaskId);
   const refresh = useAppStore(state => state.refreshWorkspace);
   const refreshTask = useAppStore(state => state.refreshTask);
 
   const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
   const submissions = useRef<Record<string, PendingSubmission | undefined>>({});
-  const permanentOperationRef = useRef<{ operationId: string; requestId: string; text: string; taskId?: string } | null>(null);
+  const permanentOperationRef = useRef<{ operationId: string; requestId: string; text: string; stagedImageIds: string[]; taskId?: string } | null>(null);
   const [permanentDraft, setPermanentDraft] = useState<PermanentDraftState>({
     text: '',
     targetId: null,
@@ -66,40 +78,51 @@ export function WorkbenchView({
     const handoff = consumeCompanionHandoff();
     if (!handoff) return;
     const explicitTaskId = handoff.taskId !== undefined ? handoff.taskId : selectedTaskId;
+    const apply = async (scope: ScreenInputScope, applyDraft: () => void) => {
+      const adopted = await adoptStagedImages(scope, handoff.stagedImageIds ?? []);
+      if (adopted) applyDraft();
+      if (handoff.handoffId) {
+        await getDesktopApi().acknowledgeCompanionHandoff({ handoffId: handoff.handoffId, ok: adopted });
+      }
+    };
     if (explicitTaskId) {
       setLocalDraft(null);
       if (explicitTaskId !== selectedTaskId) onSelectTask(explicitTaskId);
-      setDrafts(current => ({
-        ...current,
-        [explicitTaskId]: {
-          text: handoff.text,
-          ...(handoff.target ? { target: handoff.target } : {}),
-        },
-      }));
+      void apply(`task:${explicitTaskId}`, () => {
+        setDrafts(current => ({
+          ...current,
+          [explicitTaskId]: {
+            text: handoff.text,
+            ...(handoff.target ? { target: handoff.target } : {}),
+          },
+        }));
+      }).catch(() => {});
       return;
     }
     if (selectedTaskId !== null) onSelectTask(null);
-    if (handoff.target) {
-      setLocalDraft({
-        operationId: crypto.randomUUID(),
-        requestId: crypto.randomUUID(),
-        text: handoff.text,
-        target: handoff.target,
-      });
-    } else {
-      setLocalDraft(null);
+    setLocalDraft(null);
+    void apply('permanent', () => {
       permanentOperationRef.current = null;
-      setPermanentDraft({ text: handoff.text, targetId: null, todo: false });
-    }
-  }, [companionHandoff, consumeCompanionHandoff, onSelectTask, selectedTaskId]);
+      if (handoff.target || handoff.stagedImageIds?.length) {
+        setPermanentDraft({
+          text: handoff.text,
+          targetId: null,
+          todo: true,
+          ...(handoff.target ? { browserTarget: handoff.target } : {}),
+        });
+      } else {
+        setPermanentDraft({ text: handoff.text, targetId: null, todo: false });
+      }
+    }).catch(() => {});
+  }, [companionHandoff, consumeCompanionHandoff, onSelectTask, selectedTaskId, adoptStagedImages]);
 
-  const openDraftComposer = (initialText = '') => {
+  const openDraftComposer = () => {
     setMainError('');
     onSelectTask(null);
     setLocalDraft({
       operationId: crypto.randomUUID(),
       requestId: crypto.randomUUID(),
-      text: initialText,
+      text: '',
     });
   };
 
@@ -108,15 +131,17 @@ export function WorkbenchView({
   }, [localDraft?.operationId]);
 
   useEffect(() => {
+    if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') {
+        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
         event.preventDefault();
         openDraftComposer();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [active, onSelectTask]);
 
   const handleSelectTask = (taskId: string | null) => {
     setLocalDraft(null);
@@ -127,7 +152,12 @@ export function WorkbenchView({
   const submitLocalDraft = async () => {
     if (!localDraft || creating || workspace?.busy) return;
     const text = localDraft.text.trim();
-    if (!text) return;
+    const stagedImageIds = localImages.map(image => image.id);
+    if (!text && !stagedImageIds.length) return;
+    if (stagedImageIds.length && !localSupportsImage) {
+      setMainError('当前模型不支持图片输入，请先切换支持视觉的模型。');
+      return;
+    }
     if (text.length > 20000) {
       setMainError('内容不能超过 20000 字。');
       return;
@@ -140,21 +170,27 @@ export function WorkbenchView({
       setMainError('原附加网页已关闭，请重新选择或移除网页。');
       return;
     }
+    const requestId = !localDraft.stagedImageIds || !sameStagedImageIds(localDraft.stagedImageIds, stagedImageIds)
+      ? crypto.randomUUID()
+      : localDraft.requestId;
+    setLocalDraft(current => (current ? { ...current, requestId, stagedImageIds } : current));
     setCreating(true);
     setMainError('');
     try {
       let taskId = localDraft.taskId;
       if (!taskId) {
-        const task = await getDesktopApi().createTask({ title: text.slice(0, 60), operationId: localDraft.operationId });
+        const task = await getDesktopApi().createTask({ title: text.slice(0, 60) || 'WALLA 新任务', operationId: localDraft.operationId });
         taskId = task.id;
         setLocalDraft(current => (current ? { ...current, taskId } : current));
       }
-      await getDesktopApi().sendTaskMessage({
+      const sent = await getDesktopApi().sendTaskMessage({
         taskId,
         text,
-        requestId: localDraft.requestId,
+        requestId,
         ...(localDraft.target ? { target: localDraft.target } : {}),
+        ...(stagedImageIds.length ? { stagedImageIds } : {}),
       });
+      trackImageSubmission(localScope, { taskId, runId: sent.runId, imageIds: stagedImageIds });
       setLocalDraft(null);
       await refresh();
       await refreshTask(taskId).catch(() => {});
@@ -241,20 +277,46 @@ export function WorkbenchView({
                   <h2 className="m-0 text-[20px] font-semibold tracking-tight">新任务</h2>
                 </div>
                 <PromptInput
+                  onPaste={event => {
+                    if (creating) return;
+                    const hasFiles = event.clipboardData.files.length > 0
+                      || Array.from(event.clipboardData.items).some(item => item.kind === 'file');
+                    if (!hasFiles) return;
+                    event.preventDefault();
+                    void imageFilesFromDataTransfer(event.clipboardData).then(files => {
+                      if (files.length) void stageImageFiles(localScope, files, 'paste');
+                    });
+                  }}
+                  onDragOver={event => {
+                    if (!creating && Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault();
+                  }}
+                  onDrop={event => {
+                    if (creating) return;
+                    event.preventDefault();
+                    void imageFilesFromDataTransfer(event.dataTransfer).then(files => {
+                      if (files.length) void stageImageFiles(localScope, files, 'drop');
+                    });
+                  }}
                   onSubmit={event => {
                     event.preventDefault();
                     void submitLocalDraft();
                   }}
                 >
-                  {localDraft.target && (
-                    <div className="composer-context mb-2 flex flex-wrap gap-2">
+                  <div className="composer-context mb-2 flex flex-wrap items-center gap-2">
+                    <ImageContextBar
+                      scope={localScope}
+                      disabled={creating}
+                      supportsImage={localSupportsImage}
+                      onOpenModelSettings={() => onOpenSettings('model-usage')}
+                    />
+                    {localDraft.target && (
                       <BrowserContextChip
                         label={browserChoices.find(choice => choice.target.browserId === localDraft.target?.browserId && choice.target.tabId === localDraft.target?.tabId)?.label ?? '已选网页'}
                         stale={Boolean(browserTree && !browserChoices.some(choice => choice.target.browserId === localDraft.target?.browserId && choice.target.tabId === localDraft.target?.tabId))}
                         onRemove={() => setLocalDraft(current => (current ? { ...current, target: undefined } : null))}
                       />
-                    </div>
-                  )}
+                    )}
+                  </div>
 
                   <PromptInputTextarea
                     ref={localInputRef}
@@ -285,11 +347,11 @@ export function WorkbenchView({
                     />
                     <div className="flex min-w-0 items-center gap-2">
                       <ComposerCharacterCount length={localDraft.text.length} limit={20000} />
-                      <ComposerModelLabel model={agent?.settings.agent.model} />
+                      <ComposerModelPicker align="end" />
                       <ComposerSendButton
                         label={creating ? '创建中' : '发送'}
-                        variant={unconfigured ? 'secondary' : 'primary'}
-                        disabled={creating || workspace?.busy || !localDraft.text.trim()}
+                        variant={unconfigured || (localImages.length > 0 && !localSupportsImage) ? 'secondary' : 'primary'}
+                        disabled={creating || workspace?.busy || (!localDraft.text.trim() && !localImages.length)}
                       />
                     </div>
                   </PromptInputToolbar>
@@ -309,7 +371,6 @@ export function WorkbenchView({
             onTaskCreated={taskId =>
               setTaskReferenceIds(current => (current.includes(taskId) ? current : [...current, taskId]))
             }
-            onCreateStarter={openDraftComposer}
           />
         )}
       </main>

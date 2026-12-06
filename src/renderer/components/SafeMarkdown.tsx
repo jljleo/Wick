@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type JSX, type ReactNode } from 'react';
-import * as Popover from '@radix-ui/react-popover';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
@@ -7,6 +6,8 @@ import { Globe, Copy, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { CodeBlock } from './ai-elements/code-block.tsx';
+import { Button } from './ui/button.tsx';
+import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.tsx';
 
 export interface SafeMarkdownProps {
   content: string;
@@ -48,14 +49,14 @@ function SafeLink({ href, children }: { href: string; children: ReactNode }) {
   }, []);
 
   return (
-    <Popover.Root
+    <Popover
       open={open}
       onOpenChange={nextOpen => {
         setOpen(nextOpen);
         if (!nextOpen) setNotice('');
       }}
     >
-      <Popover.Trigger asChild>
+      <PopoverTrigger asChild>
         <a
           href={href}
           onClick={event => {
@@ -65,73 +66,75 @@ function SafeLink({ href, children }: { href: string; children: ReactNode }) {
         >
           {children}
         </a>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content
-          side="top"
-          align="start"
-          sideOffset={6}
-          collisionPadding={12}
-          role="region"
-          aria-label="外部链接操作"
-          className="z-50 flex max-w-[min(460px,calc(100vw-32px))] flex-col gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-2 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--text-secondary)]" title={href}>
-              <strong className="mr-1.5 font-sans font-medium text-[var(--text-primary)]">{safeHrefHostname(href)}</strong>
-              {href}
-            </span>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                className="inline-flex h-6 items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-2 text-[12px] font-medium text-[var(--accent-foreground)] hover:brightness-105"
-                onClick={() =>
-                  void getDesktopApi()
-                    .openExternalUrl({ url: href })
-                    .then(() => {
-                      setOpen(false);
-                      setNotice('');
-                    })
-                    .catch(caught => showNotice(formatUiError(caught).message || '打开失败'))
-                }
-              >
-                <Globe size={11} aria-hidden="true" />
-                <span>打开链接</span>
-              </button>
-              <button
-                type="button"
-                className="inline-flex h-6 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                onClick={() =>
-                  void navigator.clipboard
-                    .writeText(href)
-                    .then(() => showNotice('已复制链接'))
-                    .catch(() => showNotice('复制失败'))
-                }
-              >
-                <Copy size={11} aria-hidden="true" />
-                <span>复制链接</span>
-              </button>
-              <button
-                type="button"
-                aria-label="关闭链接菜单"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                onClick={() => setOpen(false)}
-              >
-                <X size={11} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-          {notice && (
-            <span
-              aria-live="polite"
-              className="inline-flex self-start rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[12px] text-[var(--text-secondary)]"
+      </PopoverTrigger>
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={6}
+        collisionPadding={12}
+        role="region"
+        aria-label="外部链接操作"
+        className="z-[95] flex max-w-[min(460px,calc(100vw-32px))] flex-col gap-1.5 px-3 py-2 text-[12px]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--text-secondary)]" title={href}>
+            <strong className="mr-1.5 font-sans font-medium text-[var(--text-primary)]">{safeHrefHostname(href)}</strong>
+            {href}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="primary"
+              size="xs"
+              onClick={() =>
+                void getDesktopApi()
+                  .openExternalUrl({ url: href })
+                  .then(() => {
+                    setOpen(false);
+                    setNotice('');
+                  })
+                  .catch(caught => showNotice(formatUiError(caught).message || '打开失败'))
+              }
             >
-              {notice}
-            </span>
-          )}
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+              <Globe size={11} aria-hidden="true" />
+              <span>打开链接</span>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              onClick={() =>
+                void navigator.clipboard
+                  .writeText(href)
+                  .then(() => showNotice('已复制链接'))
+                  .catch(() => showNotice('复制失败'))
+              }
+            >
+              <Copy size={11} aria-hidden="true" />
+              <span>复制链接</span>
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="h-6 w-6 text-[var(--text-muted)]"
+              aria-label="关闭链接菜单"
+              onClick={() => setOpen(false)}
+            >
+              <X size={11} aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+        {notice && (
+          <span
+            aria-live="polite"
+            className="inline-flex self-start rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[12px] text-[var(--text-secondary)]"
+          >
+            {notice}
+          </span>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 

@@ -1,12 +1,33 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
-import { afterEach, vi } from 'vitest';
+import { afterEach, beforeEach, vi } from 'vitest';
+
+const originalConsoleError = console.error;
+let unexpectedConsoleErrors: string[] = [];
+
+function guardedConsoleError(...args: unknown[]) {
+  unexpectedConsoleErrors.push(
+    args.map(arg => (arg instanceof Error ? arg.stack ?? arg.message : String(arg))).join(' '),
+  );
+  originalConsoleError(...args);
+}
+
+beforeEach(() => {
+  unexpectedConsoleErrors = [];
+  console.error = guardedConsoleError;
+});
 
 afterEach(() => {
   cleanup();
+  console.error = originalConsoleError;
   localStorage.clear();
   document.documentElement.removeAttribute('data-ui-density');
   document.documentElement.removeAttribute('data-reduce-motion');
+  if (unexpectedConsoleErrors.length > 0) {
+    const messages = unexpectedConsoleErrors.join('\n');
+    unexpectedConsoleErrors = [];
+    throw new Error(`Unexpected console.error during UI test:\n${messages}`);
+  }
 });
 
 if (!globalThis.ResizeObserver) {

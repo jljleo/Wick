@@ -69,7 +69,7 @@ test('default bounds, small displays, mode geometry, cursor display, and anchor 
     f.controller.attachCompanion(f.panel);
     assert.deepEqual(f.calls, ['bounds', 'inactive']);
     f.calls.length = 0;
-    assert.deepEqual(f.controller.setMode('command').bounds, { x: 1760, y: 302, width: 560, height: 196 });
+    assert.deepEqual(f.controller.setMode('command').bounds, { x: 1760, y: 266, width: 560, height: 268 });
     const taskId = '6bb098a6-c3d5-4a2f-8a98-b23e55284d91';
     const preview = f.controller.setMode('preview', { taskId });
     assert.deepEqual(preview.bounds, { x: 1700, y: 120, width: 680, height: 560 });
@@ -131,7 +131,11 @@ test('summon, hotkey, blur, escape, visibility and pending attach respect focus 
     f.controller.summonCommand();
     assert.equal(f.controller.handleCompanionEscape().mode, 'buddy');
     f.controller.setMode('bubble');
+    assert.equal(f.controller.handleCompanionBlur().mode, 'buddy');
+    f.controller.setMode('bubble');
+    f.controller.setDraftDirty(true);
     assert.equal(f.controller.handleCompanionBlur().mode, 'bubble');
+    f.controller.setDraftDirty(false);
     assert.equal(f.controller.handleCompanionEscape().mode, 'buddy');
     await f.controller.setVisible(false);
     assert.ok(f.calls.includes('visible:false'));
@@ -190,7 +194,7 @@ test('state persistence, v1 compatibility, corrupt recovery, permissions and pos
     f.controller.attachCompanion(f.panel);
     f.controller.handleCompanionMoved({ x: 250, y: 300, width: 124, height: 124 });
     f.controller.setMode('command');
-    f.controller.handleCompanionMoved({ x: 10, y: 30, width: 560, height: 196 });
+    f.controller.handleCompanionMoved({ x: 10, y: 30, width: 560, height: 268 });
     assert.deepEqual(f.controller.setMode('buddy').bounds, { x: 250, y: 300, width: 124, height: 124 });
     f.companionEvents.length = 0;
     const homeTaskId = '6bb098a6-c3d5-4a2f-8a98-b23e55284d91';
@@ -209,7 +213,8 @@ test('state persistence, v1 compatibility, corrupt recovery, permissions and pos
     assert.equal(f.controller.getState().visible, false);
     f.calls.length = 0;
     f.controller.attachCompanion(f.panel);
-    assert.ok(f.calls.includes('panel-hide'));
+    assert.equal(f.panel.isVisible(), false);
+    assert.ok(!f.calls.includes('panel-show'));
     await f.controller.resetPosition();
     assert.deepEqual(f.controller.getState().bounds, { x: 1292, y: 752, width: 124, height: 124 });
   } finally { await f.cleanup(); }
@@ -303,6 +308,34 @@ test('mainBounds, todoPanelOpen persistence and cold-start pendingNavigation', a
     assert.deepEqual(f.controller.getState().pendingNavigation, { view: 'settings', settingsSection: 'browser' });
     assert.deepEqual(f.controller.consumePendingNavigation(), { view: 'settings', settingsSection: 'browser' });
     assert.equal(f.controller.getState().pendingNavigation, undefined);
+  } finally { await f.cleanup(); }
+});
+
+test('command resize anchors top-left and main focus hides buddy until blur', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.attachMain(f.main);
+    const start = f.controller.setMode('command', { focus: true });
+    const resized = f.controller.resizeCompanion({ width: 560, height: 360 });
+    assert.equal(resized.bounds.y, start.bounds.y);
+    assert.equal(resized.bounds.x, primary.width - 560);
+    assert.equal(resized.bounds.height, 360);
+
+    f.controller.setMode('buddy', { focus: true });
+    assert.equal(f.panel.isVisible(), true);
+    f.controller.handleMainFocus();
+    assert.equal(f.panel.isVisible(), false);
+    f.controller.handleMainBlur();
+    assert.equal(f.panel.isVisible(), true);
+
+    f.controller.setMode('command', { focus: true });
+    f.calls.length = 0;
+    f.controller.handleMainFocus();
+    assert.equal(f.controller.getState().mode, 'buddy');
+    assert.equal(f.panel.isVisible(), false);
+    f.controller.handleMainBlur();
+    assert.equal(f.panel.isVisible(), true);
   } finally { await f.cleanup(); }
 });
 
@@ -431,7 +464,7 @@ test('双窗口伴侣模式保持边距、尺寸和无焦点切换', async () =>
     assert.deepEqual(initial, { x: 1292, y: 752, width: 124, height: 124 });
     assert.equal(initial.y + initial.height, area.y + area.height - 24);
     controller.attachCompanion(panel);
-    assert.deepEqual(controller.setMode('command').bounds, { x: 440, y: 365, width: 560, height: 196 });
+    assert.deepEqual(controller.setMode('command').bounds, { x: 440, y: 329, width: 560, height: 268 });
     assert.deepEqual(controller.setMode('bubble').bounds, { x: 1048, y: 528, width: 368, height: 224 });
     assert.deepEqual(controller.setMode('buddy').bounds, initial);
     assert.equal(focusCount, 0);
@@ -467,7 +500,7 @@ test('跨屏拖动、热键与屏幕拔除保持位置和焦点纪律', async ()
     assert.equal(focusCount, 1);
     assert.equal(showCount, 1);
     assert.deepEqual(events.slice(-2).map(event => event.kind), ['state', 'summon']);
-    assert.deepEqual(controller.getState().bounds, { x: -920, y: 262, width: 560, height: 196 });
+    assert.deepEqual(controller.getState().bounds, { x: -920, y: 226, width: 560, height: 268 });
     controller.toggleFromHotkey();
     assert.deepEqual(controller.getState().bounds, { x: -1275, y: 5, width: 124, height: 124 });
     assert.equal(focusCount, 1);
@@ -503,4 +536,32 @@ test('旧位置恢复、损坏回退与快捷键故障不破坏安全状态', as
     assert.equal(controller.getState().hotkey, 'Alt+Space');
     assert.deepEqual(controller.getInitialCompanionBounds(), { x: 1292, y: 752, width: 124, height: 124 });
   } finally { await controller.dispose(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('切到主窗、聚焦主窗或完成交接时自动收起伴侣展开窗，避免遮挡', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.attachMain(f.main);
+
+    f.controller.setMode('command', { focus: true });
+    f.controller.setDraftDirty(true);
+    f.controller.openMainWindow({ view: 'settings', settingsSection: 'model-usage' });
+    assert.equal(f.controller.getState().mode, 'buddy');
+    assert.equal(f.calls.at(-1), 'main-focus');
+
+    f.controller.setMode('preview', { taskId: '11111111-1111-4111-8111-111111111111', focus: true });
+    assert.equal(f.controller.handleMainFocus().mode, 'buddy');
+
+    const handoffId = '22222222-2222-4222-8222-222222222222';
+    f.controller.setMode('command', { focus: true });
+    f.controller.setDraftDirty(true);
+    f.controller.openMainWindow({ view: 'workbench', handoff: { text: '交接草稿', taskId: null, handoffId } });
+    assert.equal(f.controller.handleMainFocus().mode, 'command');
+    f.controller.acknowledgeHandoff(handoffId, false);
+    assert.equal(f.controller.getState().mode, 'command');
+    f.controller.acknowledgeHandoff(handoffId, true);
+    assert.equal(f.companionEvents.some(event => event.kind === 'handoff-ack' && event.handoffId === handoffId && event.ok), true);
+    assert.equal(f.controller.getState().mode, 'buddy');
+  } finally { await f.cleanup(); }
 });

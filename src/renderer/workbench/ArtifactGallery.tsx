@@ -1,12 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
-import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronLeft, ChevronRight } from 'reicon-react';
 import type { TaskDetail } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { Button } from '../components/ui/button.tsx';
-import { DialogContent, DialogOverlay } from '../components/ui/dialog.tsx';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogOverlay,
+  DialogPortal,
+  DialogTitle,
+} from '../components/ui/dialog.tsx';
 
 type Screenshot = { key: string; sessionId: string; eventId: number; path: string };
+
+// 跨 TaskDetail 挂载复用已加载小图（切换任务/Quick Look 折叠不重复请求）；
+// 失败结果与超过阈值的大图不进入模块级缓存，避免临时故障固化或长期持有大量 base64 文本。
+const SCREENSHOT_CACHE_LIMIT = 40;
+const SCREENSHOT_CACHE_MAX_CHARS = 2 * 1024 * 1024;
+const screenshotCache = new Map<string, string>();
+function rememberScreenshot(key: string, value: string) {
+  if (value.length > SCREENSHOT_CACHE_MAX_CHARS) return;
+  screenshotCache.set(key, value);
+  if (screenshotCache.size <= SCREENSHOT_CACHE_LIMIT) return;
+  const oldest = screenshotCache.keys().next().value;
+  if (oldest !== undefined) screenshotCache.delete(oldest);
+}
 
 export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; eventIds?: number[] }) {
   const [images, setImages] = useState<Record<string, string | null>>({});
@@ -16,7 +36,6 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
   const activeTaskIdRef = useRef(detail.task.id);
   if (activeTaskIdRef.current !== detail.task.id) {
     activeTaskIdRef.current = detail.task.id;
-    fetchedRef.current = new Set();
   }
 
   useEffect(() => {
@@ -27,31 +46,49 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
   }, []);
 
   useEffect(() => {
-    setImages({});
+    fetchedRef.current.clear();
     setSelected(null);
+    setImages({});
   }, [detail.task.id]);
 
   const includedEvents = eventIds ? new Set(eventIds) : null;
-  const items: Screenshot[] = detail.events.filter(event => !includedEvents || includedEvents.has(event.id)).flatMap(event => {
-    const path = event.browserAction?.screenshot;
-    return path ? [{
-      key: `${event.agentId}:${event.id}:${path}`,
-      sessionId: event.agentId,
-      eventId: event.id,
-      path,
-    }] : [];
-  });
+  const items: Screenshot[] = detail.events
+    .filter(event => !includedEvents || includedEvents.has(event.id))
+    .flatMap(event => {
+      const browserPath = event.browserAction?.screenshot;
+      const browserItems: Screenshot[] = browserPath ? [{
+        key: `${event.agentId}:${event.id}:browser:${browserPath}`,
+        sessionId: event.agentId,
+        eventId: event.id,
+        path: browserPath,
+      }] : [];
+      const screenItems: Screenshot[] = (event.screenAttachments ?? []).flatMap(attachment =>
+        attachment.path ? [{
+          key: `${event.agentId}:${event.id}:screen:${attachment.id}:${attachment.path}`,
+          sessionId: event.agentId,
+          eventId: event.id,
+          path: attachment.path,
+        }] : [],
+      );
+      return [...browserItems, ...screenItems];
+    });
   const fingerprint = items.map(item => item.key).join('\n');
 
   useEffect(() => {
     const taskId = detail.task.id;
     for (const item of items) {
       const cacheKey = `${taskId}:${item.key}`;
+      if (screenshotCache.has(cacheKey)) {
+        const cached = screenshotCache.get(cacheKey) ?? null;
+        setImages(current => (current[item.key] === cached ? current : { ...current, [item.key]: cached }));
+        continue;
+      }
       if (fetchedRef.current.has(cacheKey)) continue;
       fetchedRef.current.add(cacheKey);
       void getDesktopApi()
         .getTaskScreenshot({ taskId, sessionId: item.sessionId, eventId: item.eventId, path: item.path })
         .then(src => {
+          rememberScreenshot(cacheKey, src);
           if (mountedRef.current && activeTaskIdRef.current === taskId) {
             setImages(current => ({ ...current, [item.key]: src }));
           }
@@ -113,15 +150,16 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
         )}
       </div>
 
-      <Dialog.Root
+      <Dialog
         open={selected !== null}
         onOpenChange={open => {
           if (!open) setSelected(null);
         }}
       >
-        <Dialog.Portal>
-          <DialogOverlay className="workbench-overlay" />
+        <DialogPortal>
+          <DialogOverlay className="workbench-overlay" layer="nested" />
           <DialogContent
+            layer="nested"
             className="workbench-dialog artifact-dialog w-[min(900px,calc(100vw-32px))]"
             onEscapeKeyDown={event => {
               event.stopPropagation();
@@ -140,8 +178,8 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <Dialog.Title className="m-0 text-[16px] font-semibold text-[var(--text-primary)]">截图预览</Dialog.Title>
-                <Dialog.Description className="sr-only">截图预览</Dialog.Description>
+                <DialogTitle>截图预览</DialogTitle>
+                <DialogDescription className="sr-only">截图预览</DialogDescription>
               </div>
               {navigable.length > 1 && selectedIndex >= 0 && (
                 <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
@@ -163,15 +201,15 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
               />
             )}
             <div className="mt-4 flex justify-end">
-              <Dialog.Close asChild>
+              <DialogClose asChild>
                 <Button type="button" variant="secondary">
                   关闭
                 </Button>
-              </Dialog.Close>
+              </DialogClose>
             </div>
           </DialogContent>
-        </Dialog.Portal>
-      </Dialog.Root>
+        </DialogPortal>
+      </Dialog>
     </section>
   );
 }

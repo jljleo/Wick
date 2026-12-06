@@ -27,16 +27,24 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
   const harness = {
     app, ready: false, quit: false, errors: [] as string[], paths: {} as Record<string, string>,
     windows: [] as MockWindow[], handlers: new Map<string, (event: unknown, input?: unknown) => Promise<BridgeResult<unknown>>>(),
+    captureFails: false,
     headerFilter: null as null | { urls: string[] },
     headerListener: null as null | ((details: { url: string; responseHeaders?: Record<string, string[]> }, callback: (response: { responseHeaders: Record<string, string[]> }) => void) => void),
   };
   class MockWindow extends EventEmitter {
     maximized = false;
+    visible = true;
+    opacity = 1;
+    hideCount = 0;
+    restoreCount = 0;
+    concealCount = 0;
+    revealCount = 0;
     options: Record<string, unknown>;
     bounds: { x: number; y: number; width: number; height: number };
     webContents = Object.assign(new EventEmitter(), {
       mainFrame: { url: 'goallead://app/index.html' },
       setWindowOpenHandler() {},
+      isDevToolsFocused: () => false,
       isDestroyed: () => false,
       send() {},
       session: { webRequest: { onHeadersReceived: (filter: { urls: string[] }, listener: NonNullable<typeof harness.headerListener>) => {
@@ -60,15 +68,22 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     setBounds(next: { x: number; y: number; width: number; height: number }) { this.bounds = { ...next }; }
     setVisibleOnAllWorkspaces() {}
     setAlwaysOnTop() {}
-    showInactive() {}
-    hide() {}
-    isVisible() { return true; }
+    showInactive() { this.visible = true; this.restoreCount++; }
+    hide() { this.visible = false; this.hideCount++; this.emit('blur'); }
+    getOpacity() { return this.opacity; }
+    setOpacity(value: number) {
+      if (this.opacity > 0 && value === 0) this.concealCount++;
+      else if (this.opacity === 0 && value > 0) this.revealCount++;
+      this.opacity = value;
+    }
+    isVisible() { return this.visible; }
     show() {}
     maximize() { this.maximized = true; }
     unmaximize() { this.maximized = false; }
     isMaximized() { return this.maximized; }
     isMinimized() { return false; }
     isDestroyed() { return false; }
+    getMediaSourceId() { return 'window-self'; }
     restore() {} focus() {}
   }
   const electron = {
@@ -76,13 +91,27 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     Tray: class { setToolTip() {} setContextMenu() {} destroy() {} },
     Menu: { buildFromTemplate: (items: unknown[]) => items },
     nativeImage: { createFromBitmap: () => ({ setTemplateImage() {} }) },
+    desktopCapturer: { getSources: async (input: { types: string[] }) => {
+      if (harness.captureFails) throw new Error('capture failed');
+      if (input.types.includes('screen')) return [{
+        id: 'screen-1', display_id: '1',
+        thumbnail: { toPNG: () => Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z9ZkAAAAASUVORK5CYII=', 'base64') },
+      }];
+      return [
+        { id: 'window-self', name: 'WALLA', thumbnail: { toDataURL: () => 'data:image/png;base64,AA==' } },
+        { id: 'window-other', name: '其他应用', thumbnail: { toDataURL: () => 'data:image/png;base64,AA==' } },
+      ];
+    } },
     screen: {
       on() {},
       removeListener() {},
       getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
       getDisplayMatching: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
       getCursorScreenPoint: () => ({ x: 0, y: 0 }),
-      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getDisplayNearestPoint: () => ({
+        id: 1, size: { width: 1440, height: 875 }, scaleFactor: 1,
+        workArea: { x: 0, y: 25, width: 1440, height: 875 },
+      }),
     },
     globalShortcut: { register: () => true, unregister() {} },
     app: Object.assign(app, {
@@ -98,6 +127,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     ipcMain: { handle: (channel: string, handler: (event: unknown, input?: unknown) => Promise<BridgeResult<unknown>>) => harness.handlers.set(channel, handler), removeHandler: (channel: string) => harness.handlers.delete(channel) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     shell: { openExternal: async () => {} },
+    systemPreferences: { getMediaAccessStatus: () => 'granted' },
     utilityProcess: { fork: () => { throw new Error('测试中不应启动真实 Agent 子进程'); } },
     dialog: { showErrorBox: (title: string, message: string) => harness.errors.push(`${title}: ${message}`) },
   };
@@ -108,7 +138,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     platform: 'node', format: 'esm', plugins: [{ name: 'os-boundaries', setup(plugin) {
       plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
       plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents:
-        `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,dialog,globalShortcut,ipcMain,Menu,nativeImage,protocol,screen,shell,Tray,utilityProcess}=e;` }));
+        `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,desktopCapturer,dialog,globalShortcut,ipcMain,Menu,nativeImage,protocol,screen,shell,systemPreferences,Tray,utilityProcess}=e;` }));
       plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
       plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({ contents: `
         export class PiHost {
@@ -151,6 +181,54 @@ test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', 
     const logs = (await readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.ok(logs.some(entry => entry.service === 'main' && entry.event === 'app.ready'));
     assert.equal(process.env.GOALLEAD_USER_DATA_DIR, profile);
+  } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('看屏成功或失败都恢复自有窗口，伴侣草稿失焦不丢失', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-screen-restore-'));
+  const session = await startMain(root);
+  try {
+    await until(() => session.harness.ready);
+    const window = session.harness.windows[0]!;
+    const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+    await session.harness.handlers.get('window:companion-mode')!(event, { mode: 'command' });
+    const capture = session.harness.handlers.get('screen:capture')!;
+    const useOpacity = process.platform === 'darwin' || process.platform === 'win32';
+    const snapshot = () => session.harness.windows.map(item => ({
+      hide: item.hideCount,
+      restore: item.restoreCount,
+      conceal: item.concealCount,
+      reveal: item.revealCount,
+    }));
+    const verifyConcealment = (before: ReturnType<typeof snapshot>) => {
+      assert.ok(session.harness.windows.every((item, index) => {
+        if (useOpacity) {
+          return item.concealCount === before[index]!.conceal + 1
+            && item.revealCount === before[index]!.reveal + 1
+            && item.opacity === 1
+            && item.hideCount === before[index]!.hide
+            && item.restoreCount === before[index]!.restore;
+        }
+        return item.hideCount === before[index]!.hide + 1
+          && item.restoreCount === before[index]!.restore + 1;
+      }));
+    };
+    const before = snapshot();
+    assert.equal((await capture(event, { mode: 'cursor-display' })).ok, true);
+    verifyConcealment(before);
+    const state = await session.harness.handlers.get('window:companion-state')!(event);
+    assert.ok(state.ok && typeof state.value === 'object' && state.value && 'mode' in state.value);
+    assert.equal(state.value.mode, 'command');
+
+    await session.harness.handlers.get('window:companion-draft-dirty')!(event, { dirty: true });
+    session.harness.captureFails = true;
+    const beforeFailure = snapshot();
+    assert.equal((await capture(event, { mode: 'cursor-display' })).ok, false);
+    verifyConcealment(beforeFailure);
+    session.harness.app.emit('did-resign-active');
+    const restored = await session.harness.handlers.get('window:companion-state')!(event);
+    assert.ok(restored.ok && typeof restored.value === 'object' && restored.value && 'mode' in restored.value);
+    assert.equal(restored.value.mode, 'command');
   } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
 });
 

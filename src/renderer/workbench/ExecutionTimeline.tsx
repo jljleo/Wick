@@ -27,7 +27,12 @@ export function ExecutionTimeline({
   const events = detail.events.filter(event => event.runId === runId);
   const steps = events.filter(event => event.text.trim());
   const latest = steps.at(-1);
-  const screenshotCount = events.filter(event => event.browserAction?.screenshot).length;
+  const screenshotCount = events.reduce(
+    (count, event) => count
+      + (event.browserAction?.screenshot ? 1 : 0)
+      + (event.screenAttachments?.filter(attachment => attachment.path !== null).length ?? 0),
+    0,
+  );
   const [open, setOpen] = useState(active);
   const [expandedOnce, setExpandedOnce] = useState(active);
   const wasActive = useRef(active);
@@ -65,21 +70,31 @@ export function ExecutionTimeline({
       {(open || expandedOnce) && (
         <div hidden={!open}>
           <ol className="m-0 list-none space-y-2 px-3 pb-3">
-            {steps.map(event => (
-              <li key={event.id} className="border-l border-[var(--border-subtle)] pl-3 break-words">
-                <div className="flex flex-wrap items-start gap-2 py-0.5">
-                  <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[12px] font-medium text-[var(--text-muted)]">
-                    {TRACE_KIND_LABELS[event.kind] ?? event.kind}
-                  </span>
-                  <span className="min-w-0 flex-1">{event.text}</span>
-                  {event.browserAction && (
-                    <small className="text-[12px] text-[var(--accent-text)]">
-                      浏览器 · {BROWSER_OUTCOME_LABELS[event.browserAction.outcome] ?? event.browserAction.outcome}
-                    </small>
-                  )}
-                </div>
-              </li>
-            ))}
+            {steps.map(event => {
+              const ephemeralScreenCount = event.screenAttachments?.filter(
+                attachment => attachment.ephemeral && attachment.path === null,
+              ).length ?? 0;
+              return (
+                <li key={event.id} className="border-l border-[var(--border-subtle)] pl-3 break-words">
+                  <div className="flex flex-wrap items-start gap-2 py-0.5">
+                    <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[12px] font-medium text-[var(--text-muted)]">
+                      {TRACE_KIND_LABELS[event.kind] ?? event.kind}
+                    </span>
+                    <span className="min-w-0 flex-1">{event.text}</span>
+                    {event.browserAction && (
+                      <small className="text-[12px] text-[var(--accent-text)]">
+                        浏览器 · {BROWSER_OUTCOME_LABELS[event.browserAction.outcome] ?? event.browserAction.outcome}
+                      </small>
+                    )}
+                    {ephemeralScreenCount > 0 && (
+                      <small className="text-[12px] text-[var(--text-muted)]">
+                        已仅当轮发送 {ephemeralScreenCount} 张图片（未落盘）
+                      </small>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ol>
           {screenshotCount > 0 && (
             <div className="px-3 pb-3">

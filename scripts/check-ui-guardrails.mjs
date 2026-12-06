@@ -20,6 +20,7 @@ const PERSONAL_PATH_RE = new RegExp('(?:/' + 'Users/|/' + 'home/)');
 const SCAN_EXT_RE = /\.(?:md|ya?ml|[cm]?ts|tsx|[cm]?js|css|html)$/;
 const FORBIDDEN_HOST_MODULE_RE = /^(?:node:|electron(?:\/|$))/;
 const ELECTRON_MODULE_RE = /^electron(?:\/|$)/;
+const RADIX_UI_MODULE_RE = /^@radix-ui\//;
 const ALLOWED_ELECTRON_RUNTIME_FILES = new Set([
   'src/electron/main.ts',
   'src/electron/preload.ts',
@@ -28,7 +29,7 @@ const ALLOWED_ELECTRON_RUNTIME_FILES = new Set([
 ]);
 const IMPORT_META_PATHNAME_RE = /new\s+URL\s*\([^)]*\bimport\.meta\.url\b[^)]*\)\.pathname\b/;
 const CODE_EXT_RE = /\.(?:[cm]?ts|tsx|[cm]?js)$/;
-const CROSS_LAYER_DIR_RE = /^(?:\.\.\/)+(core|electron|storage|browser|pi)\//;
+const CROSS_LAYER_DIR_RE = /^(?:\.\.\/)+(core|electron|storage|browser|screen|pi)\//;
 const COMMENT_OR_STRING_RE = /(['"`])(?:\\.|(?!\1)[\s\S])*\1|(?:^|\s)\/\/[^\n]*|\/\*[\s\S]*?\*\//gm;
 const STATIC_FROM_RE = /(?:^|[;\n])\s*(?:import|export)\s+(type\s+)?(?:\*\s+as\s+[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{([^}]*)\})\s+from\s+(['"])([^'"]+)\3/g;
 const SIDE_EFFECT_IMPORT_RE = /(?:^|[;\n])\s*import\s+(['"])([^'"]+)\1/g;
@@ -86,6 +87,40 @@ function hasElectronRuntimeImport(source) {
   }
   for (const match of cleaned.matchAll(DYNAMIC_IMPORT_RE)) {
     if (ELECTRON_MODULE_RE.test(match[2])) return true;
+  }
+  return false;
+}
+
+const UI_BARREL_SPEC_RE = /(?:^|\/)(?:components\/ui|ui)(?:\/index(?:\.tsx?)?)?$/;
+
+function isUiBarrelImport(spec) {
+  return UI_BARREL_SPEC_RE.test(spec);
+}
+
+function importsUiBarrel(source) {
+  const cleaned = stripCommentsPreservingStrings(source);
+  for (const match of cleaned.matchAll(STATIC_FROM_RE)) {
+    if (isUiBarrelImport(match[4])) return true;
+  }
+  for (const match of cleaned.matchAll(SIDE_EFFECT_IMPORT_RE)) {
+    if (isUiBarrelImport(match[2])) return true;
+  }
+  for (const match of cleaned.matchAll(DYNAMIC_IMPORT_RE)) {
+    if (isUiBarrelImport(match[2])) return true;
+  }
+  return false;
+}
+
+function hasRadixUiImport(source) {
+  const cleaned = stripCommentsPreservingStrings(source);
+  for (const match of cleaned.matchAll(STATIC_FROM_RE)) {
+    if (RADIX_UI_MODULE_RE.test(match[4])) return true;
+  }
+  for (const match of cleaned.matchAll(SIDE_EFFECT_IMPORT_RE)) {
+    if (RADIX_UI_MODULE_RE.test(match[2])) return true;
+  }
+  for (const match of cleaned.matchAll(DYNAMIC_IMPORT_RE)) {
+    if (RADIX_UI_MODULE_RE.test(match[2])) return true;
   }
   return false;
 }
@@ -253,6 +288,58 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
       if (IMPORT_META_PATHNAME_RE.test(stripCommentsPreservingStrings(source))) {
         errors.push(`${toPosixRelative(rootDir, file)} reads .pathname on URL(import.meta.url); use fileURLToPath(...) instead.`);
       }
+    }
+  }
+
+  // 10. UI primitive boundary: only src/renderer/components/ui/** may import @radix-ui/*
+  for (const file of await listFiles(join(rootDir, 'src/renderer'), /\.tsx?$/)) {
+    const rel = toPosixRelative(rootDir, file);
+    if (rel.startsWith('src/renderer/components/ui/')) continue;
+    const source = await readFile(file, 'utf8');
+    if (hasRadixUiImport(source)) {
+      errors.push(`${rel} directly imports "@radix-ui/*"; wrap primitives in src/renderer/components/ui/ and import from there.`);
+    }
+  }
+
+  // 11. Active settings sections in SettingsView.tsx must be covered by scripts/ui-smoke.mjs
+  const settingsViewPath = join(rootDir, 'src/renderer/settings/SettingsView.tsx');
+  const smokeScriptPath = join(rootDir, 'scripts/ui-smoke.mjs');
+  if ((await pathExists(settingsViewPath)) && (await pathExists(smokeScriptPath))) {
+    const [settingsSource, smokeSource] = await Promise.all([
+      readFile(settingsViewPath, 'utf8'),
+      readFile(smokeScriptPath, 'utf8'),
+    ]);
+    const idToLabel = new Map();
+    for (const match of settingsSource.matchAll(/\{\s*id:\s*['"]([^'"]+)['"]\s*,\s*label:\s*['"]([^'"]+)['"]/g)) {
+      idToLabel.set(match[1], match[2]);
+    }
+    const activeIds = new Set();
+    for (const match of settingsSource.matchAll(/\bsection\s*===\s*['"]([^'"]+)['"]/g)) {
+      activeIds.add(match[1]);
+    }
+    for (const id of activeIds) {
+      const label = idToLabel.get(id);
+      if (!label) continue;
+      if (!smokeSource.includes(`'${label}'`) && !smokeSource.includes(`"${label}"`)) {
+        errors.push(`scripts/ui-smoke.mjs is missing settings smoke coverage for active section "${label}" (${id}) from SettingsView.tsx.`);
+      }
+    }
+  }
+
+  // 12. Disallow unused src/renderer/components/ui/index.{ts,tsx} barrel file
+  for (const relBarrel of ['src/renderer/components/ui/index.ts', 'src/renderer/components/ui/index.tsx']) {
+    if (!(await pathExists(join(rootDir, relBarrel)))) continue;
+    let referenced = false;
+    for (const file of await listFiles(join(rootDir, 'src/renderer'), /\.tsx?$/)) {
+      const rel = toPosixRelative(rootDir, file);
+      if (rel === relBarrel) continue;
+      if (importsUiBarrel(await readFile(file, 'utf8'))) {
+        referenced = true;
+        break;
+      }
+    }
+    if (!referenced) {
+      errors.push(`${relBarrel} is an unused UI barrel file; remove it or import from concrete component files.`);
     }
   }
 

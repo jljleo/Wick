@@ -20,6 +20,11 @@ import { setCompanionHotkeyInputSchema, setCompanionModeInputSchema, setCompanio
   moveCompanionInputSchema, resizeCompanionInputSchema, setCompanionDraftDirtyInputSchema, setAppPreferencesInputSchema, openMainWindowInputSchema } from './window-topology.ts';
 import { IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcManifestEntry, IpcMethod } from './ipc-manifest.ts';
+import {
+  captureScreenInputSchema,
+  screenSettingsSchema,
+  stageImageAttachmentInputSchema,
+} from '../screen/screen-contract.ts';
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
 type IpcWireInput<K extends IpcMethod> =
@@ -67,7 +72,7 @@ export type IpcAgentRuntime = {
 
 export interface IpcActionDependencies {
   lead: Workbench;
-  companion: Pick<DualWindowController, 'getState' | 'setMode' | 'setHotkey' | 'setVisible' | 'resetPosition' | 'moveCompanion' | 'resizeCompanion' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'broadcastSync'>;
+  companion: Pick<DualWindowController, 'getState' | 'setMode' | 'setHotkey' | 'setVisible' | 'resetPosition' | 'moveCompanion' | 'resizeCompanion' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'acknowledgeHandoff' | 'broadcastSync'>;
   store: Store;
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
@@ -94,6 +99,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const providerInput = z.object({ provider: z.string().min(1).max(160) }).strict();
   const taskInput = z.object({ taskId: z.uuid() }).strict();
   const participantInput = taskInput.extend({ sessionId: z.uuid() });
+  const stagedImageIds = z.array(z.uuid()).optional();
   const runtimeIdle = () => {
     if (agentRuntime.snapshot().locked) throw new UserError('任务、设置或认证进行中，请完成后重试。', 409);
   };
@@ -112,7 +118,16 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   };
 
   register('getAgentState', empty, () => agentRuntime.snapshot());
-  register('selectModel', piSettingsSchema, input => { runtimeIdle(); return agentRuntime.configure(input); });
+  register('selectModel', piSettingsSchema.extend({ taskId: z.uuid().optional() }).strict(), async input => {
+    runtimeIdle();
+    const { taskId, ...settings } = input;
+    const result = await agentRuntime.configure(settings);
+    if (taskId) {
+      await lead.selectTaskModel(taskId, settings.agent);
+      companion.broadcastSync('workspace');
+    }
+    return result;
+  });
   register('refreshProviders', empty, () => { runtimeIdle(); return agentRuntime.refresh(); });
   register('connectProvider', providerInput.extend({ authType: z.enum(['api_key', 'oauth']) }), input => {
     runtimeIdle();
@@ -154,12 +169,18 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('getTask', taskInput, input => lead.getTask(input.taskId));
   register('renameTask', taskInput.extend({ title }), input => lead.renameTask(input));
   register('archiveTask', taskInput.extend({ archived: z.boolean() }), input => lead.archiveTask(input));
-  register('sendTaskMessage', taskInput.extend({
+  register('sendTaskMessage', z.object({
+    taskId: z.uuid(),
     sessionId: z.uuid().optional(),
-    text: z.string().trim().min(1).max(20000),
+    text: z.string().max(20000),
     requestId: z.uuid(),
     target: focusBrowserTabInputSchema.optional(),
-  }).strict(), input => lead.sendTaskMessage({
+    stagedImageIds,
+  }).strict().superRefine((input, context) => {
+    if (!input.text.trim() && !input.stagedImageIds?.length) {
+      context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
+    }
+  }), input => lead.sendTaskMessage({
     ...input,
     target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
   }));
@@ -167,22 +188,32 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('getTaskSubmission', participantInput.extend({
     requestId: z.uuid(),
     kind: z.enum(['message', 'intervention']),
-    text: z.string().trim().min(1).max(20000),
+    text: z.string().trim().max(20000),
+    stagedImageIds,
     messageBaseline: z.number().int().nonnegative(),
-  }).strict().refine(
-    input => input.kind !== 'intervention' || input.text.length <= 4000,
-    '介入内容不能超过 4000 字。',
-  ), input => lead.taskSubmission(input));
+  }).strict().superRefine((input, context) => {
+    if (input.kind === 'intervention' && input.text.length > 4000) {
+      context.addIssue({ code: 'custom', message: '介入内容不能超过 4000 字。' });
+    }
+    if (!input.text && !input.stagedImageIds?.length) {
+      context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
+    }
+  }), input => lead.taskSubmission(input));
   register('pauseTask', taskInput, input => lead.pauseTask(input.taskId));
   register('cancelTask', taskInput, input => lead.cancelTask(input.taskId));
   register('exitTask', taskInput, input => lead.exitTask(input.taskId));
   register('deleteTask', taskInput, input => lead.deleteTask(input.taskId));
   register('interveneTask', taskInput.extend({
     sessionId: z.uuid().optional(),
-    text: z.string().trim().min(1).max(4000),
+    text: z.string().max(4000),
     requestId: z.uuid(),
     target: focusBrowserTabInputSchema.optional(),
-  }).strict(), input => lead.interveneTask({
+    stagedImageIds,
+  }).strict().superRefine((input, context) => {
+    if (!input.text.trim() && !input.stagedImageIds?.length) {
+      context.addIssue({ code: 'custom', path: ['text'], message: '介入内容不能为空。' });
+    }
+  }), input => lead.interveneTask({
     ...input,
     target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
   }));
@@ -213,6 +244,23 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('showCompanionMenu', empty, () => dependencies.showCompanionMenu());
   register('setCompanionDraftDirty', setCompanionDraftDirtyInputSchema, input => companion.setDraftDirty(input.dirty));
   register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
-  register('openMainWindow', openMainWindowInputSchema.optional(), input => companion.openMainWindow(input));
+  register('openMainWindow', openMainWindowInputSchema.optional(), async input => {
+    const stagedImageIds = input?.handoff?.stagedImageIds;
+    if (stagedImageIds?.length) lead.getStagedImages(stagedImageIds);
+    await companion.openMainWindow(input);
+  });
+  register('acknowledgeCompanionHandoff', z.object({ handoffId: z.uuid(), ok: z.boolean().optional() }).strict(),
+    input => companion.acknowledgeHandoff(input.handoffId, input.ok));
   register('openExternalUrl', openExternalUrlInputSchema, input => dependencies.openExternal(input.url));
+  register('getScreenSettings', empty, () => lead.getScreenSettings());
+  register('setScreenSettings', screenSettingsSchema, input => lead.setScreenSettings(input));
+  register('getScreenPermission', empty, () => lead.getScreenPermission());
+  register('openScreenPermissionSettings', empty, () => lead.openScreenPermissionSettings());
+  register('listScreenWindows', empty, () => lead.listScreenWindows());
+  register('captureScreen', captureScreenInputSchema, input => lead.captureScreen(input));
+  register('stageImageAttachment', stageImageAttachmentInputSchema, input => lead.stageImageAttachment(input));
+  register('getStagedImages', z.object({ ids: z.array(z.uuid()) }).strict(), input => lead.getStagedImages(input.ids));
+  register('adoptStagedImages', z.object({ ids: z.array(z.uuid()), discardIds: z.array(z.uuid()) }).strict(),
+    input => lead.adoptStagedImages(input.ids, input.discardIds));
+  register('discardStagedImage', z.object({ id: z.uuid() }).strict(), input => lead.discardStagedImage(input));
 }

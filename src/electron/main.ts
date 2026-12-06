@@ -1,14 +1,16 @@
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
   protocol,
-  screen,
+  screen as electronScreen,
   shell,
+  systemPreferences,
   Tray,
   utilityProcess,
 } from 'electron';
@@ -16,6 +18,127 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { createHostApp } from './host-app.ts';
 import type { HostChildProcess, HostOs } from './host-app.ts';
+import type { ScreenPermissionStatus, ScreenOsPort } from '../screen/screen-contract.ts';
+import { UserError } from '../storage/domain.ts';
+
+async function triggerMacScreenRegistration(): Promise<void> {
+  if (process.platform !== 'darwin') return;
+  await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: 1, height: 1 },
+    fetchWindowIcons: false,
+  }).catch(() => []);
+}
+
+async function assertMacScreenPermission(): Promise<void> {
+  if (process.platform !== 'darwin') return;
+  const status = systemPreferences.getMediaAccessStatus('screen');
+  if (status === 'granted') return;
+  if (status === 'restricted') {
+    throw new UserError('系统策略限制了屏幕录制权限，请检查设备管理设置后重试。', 403);
+  }
+  // On macOS, CGPreflightScreenCaptureAccess maps both unprompted and denied to 'denied';
+  // trigger a lightweight capture query once so macOS can prompt or register the app in TCC.
+  await triggerMacScreenRegistration();
+  if (systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
+    throw new UserError(
+      '需要屏幕录制权限。请在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许本应用（开发模式请允许启动终端或 Electron），然后重启 WALLA 重试。',
+      403,
+    );
+  }
+}
+
+function concealOwnWindows(): () => void {
+  const visible = [...ownWindows].filter(window => !window.isDestroyed() && window.isVisible());
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    // Use opacity instead of hide/showInactive so a background workbench window never pops above other apps.
+    const entries = visible
+      .map(window => ({ window, opacity: window.getOpacity() }))
+      .filter(entry => entry.opacity > 0);
+    for (const entry of entries) entry.window.setOpacity(0);
+    return () => {
+      for (const entry of entries) {
+        if (!entry.window.isDestroyed()) entry.window.setOpacity(entry.opacity);
+      }
+    };
+  }
+  for (const window of visible) window.hide();
+  return () => {
+    for (const window of visible) {
+      if (!window.isDestroyed()) window.showInactive();
+    }
+  };
+}
+
+const ownWindows = new Set<BrowserWindow>();
+const ownWindowIds = new Set<string>();
+const refreshOwnWindowIds = () => {
+  ownWindowIds.clear();
+  for (const window of ownWindows) {
+    if (!window.isDestroyed()) ownWindowIds.add(window.getMediaSourceId());
+  }
+};
+
+const screenPort: ScreenOsPort = {
+  getPermissionStatus: () => process.platform === 'darwin'
+    ? systemPreferences.getMediaAccessStatus('screen') as ScreenPermissionStatus
+    : 'unknown',
+  openPermissionSettings: async () => {
+    if (process.platform === 'darwin') {
+      if (systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
+        await triggerMacScreenRegistration();
+      }
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+    }
+  },
+  listWindows: async () => {
+    await assertMacScreenPermission();
+    const sources = await desktopCapturer.getSources({
+      types: ['window'],
+      thumbnailSize: { width: 320, height: 180 },
+      fetchWindowIcons: false,
+    });
+    return sources
+      .filter(source => !ownWindowIds.has(source.id) && !/^(WALLA|GoalLead)$/i.test(source.name))
+      .map(source => ({
+        id: source.id,
+        name: source.name || '未命名窗口',
+        thumbnailDataUrl: source.thumbnail.toDataURL(),
+      }));
+  },
+  captureCursorDisplay: async () => {
+    await assertMacScreenPermission();
+    const restoreWindows = concealOwnWindows();
+    try {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      const display = electronScreen.getDisplayNearestPoint(electronScreen.getCursorScreenPoint());
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: {
+          width: Math.max(1, Math.round(display.size.width * display.scaleFactor)),
+          height: Math.max(1, Math.round(display.size.height * display.scaleFactor)),
+        },
+        fetchWindowIcons: false,
+      });
+      const source = sources.find(item => item.display_id === String(display.id));
+      if (!source) throw new Error('没有找到光标所在屏幕。');
+      return { label: '光标所在屏幕', png: source.thumbnail.toPNG() };
+    } finally {
+      restoreWindows();
+    }
+  },
+  captureWindow: async sourceId => {
+    await assertMacScreenPermission();
+    const sources = await desktopCapturer.getSources({
+      types: ['window'],
+      thumbnailSize: { width: 3840, height: 2160 },
+      fetchWindowIcons: false,
+    });
+    const source = sources.find(item => item.id === sourceId);
+    if (!source || ownWindowIds.has(source.id)) throw new Error('指定窗口已关闭或不可捕获。');
+    return { label: source.name || '指定窗口', png: source.thumbnail.toPNG() };
+  },
+};
 
 // The only Electron-aware module: it maps OS primitives onto the host composition seam
 // and hands startup over to `createHostApp`.
@@ -37,7 +160,16 @@ const os: HostOs = {
     registerSchemesAsPrivileged: schemes => protocol.registerSchemesAsPrivileged(schemes as never[]),
     handle: (schemeName, handler) => protocol.handle(schemeName, handler as never),
   },
-  createWindow: options => new BrowserWindow(options as ConstructorParameters<typeof BrowserWindow>[0]) as never,
+  createWindow: options => {
+    const window = new BrowserWindow(options as ConstructorParameters<typeof BrowserWindow>[0]);
+    ownWindows.add(window);
+    window.once('closed', () => {
+      ownWindows.delete(window);
+      refreshOwnWindowIds();
+    });
+    refreshOwnWindowIds();
+    return window as never;
+  },
   createTray: icon => new Tray(icon as never) as never,
   nativeImage: {
     createFromBitmap: (buffer, size) => nativeImage.createFromBitmap(buffer, size),
@@ -55,14 +187,15 @@ const os: HostOs = {
     handle: (channel, handler) => { ipcMain.handle(channel, handler as (event: IpcMainInvokeEvent, raw: unknown) => Promise<never>); },
     removeHandler: channel => { ipcMain.removeHandler(channel); },
   },
-  screen: {
-    on: (event, listener) => { screen.on(event as never, listener); },
-    removeListener: (event, listener) => { screen.removeListener(event as never, listener); },
-    getPrimaryDisplay: () => screen.getPrimaryDisplay(),
-    getDisplayMatching: bounds => screen.getDisplayMatching(bounds),
-    getCursorScreenPoint: () => screen.getCursorScreenPoint(),
-    getDisplayNearestPoint: point => screen.getDisplayNearestPoint(point),
+  display: {
+    on: (event, listener) => { electronScreen.on(event as never, listener); },
+    removeListener: (event, listener) => { electronScreen.removeListener(event as never, listener); },
+    getPrimaryDisplay: () => electronScreen.getPrimaryDisplay(),
+    getDisplayMatching: bounds => electronScreen.getDisplayMatching(bounds),
+    getCursorScreenPoint: () => electronScreen.getCursorScreenPoint(),
+    getDisplayNearestPoint: point => electronScreen.getDisplayNearestPoint(point),
   },
+  screen: screenPort,
   shell: {
     openExternal: url => shell.openExternal(url),
     openPath: path => shell.openPath(path),

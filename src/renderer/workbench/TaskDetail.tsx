@@ -1,6 +1,4 @@
 import { Fragment, useEffect, useRef, useState, type RefObject } from 'react';
-import * as AlertDialog from '@radix-ui/react-alert-dialog';
-import * as Popover from '@radix-ui/react-popover';
 import { Archive, ArrowLeft, ChevronDown, Expand, More, Stop, Trash } from 'reicon-react';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
@@ -8,9 +6,19 @@ import { formatUiError } from '../lib/errors.ts';
 import { useAppStore } from '../store/app-store.ts';
 import { Message } from '../components/ai-elements/message.tsx';
 import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '../components/ui/alert-dialog.tsx';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { AlertDialogContent, AlertDialogOverlay } from '../components/ui/dialog.tsx';
+import { Popover, PopoverContent, PopoverMenuItem, PopoverTrigger } from '../components/ui/popover.tsx';
 import { InterventionPanel } from './InterventionPanel.tsx';
 import { ExecutionTimeline } from './ExecutionTimeline.tsx';
 import { TaskComposer, type ComposerDraft, type PendingSubmission } from './TaskComposer.tsx';
@@ -184,92 +192,76 @@ export function TaskDetail({
                 <span>直接预览</span>
               </Button>
             )}
-            <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
-              <Popover.Trigger asChild>
+            <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+              <PopoverTrigger asChild>
                 <Button ref={moreButtonRef} type="button" variant="ghost" size="icon-sm" aria-label="更多任务操作" title="更多任务操作">
                   <More size={15} aria-hidden="true" />
                 </Button>
-              </Popover.Trigger>
-              <Popover.Portal>
-                <Popover.Content
-                  side="bottom"
-                  align="end"
-                  sideOffset={4}
-                  className="z-50 grid min-w-[160px] gap-0.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-1 shadow-[var(--shadow-popover)]"
+              </PopoverTrigger>
+              <PopoverContent
+                side="bottom"
+                align="end"
+                sideOffset={4}
+                className="grid min-w-[160px] gap-0.5 p-1"
+              >
+                <PopoverMenuItem
+                  disabled={working}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void run(() => getDesktopApi().archiveTask({ taskId: task.id, archived: !task.archivedAt }));
+                  }}
                 >
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="w-full justify-start"
+                  <Archive size={12} aria-hidden="true" />
+                  <span>{task.archivedAt ? '恢复' : '归档'}</span>
+                </PopoverMenuItem>
+                {canExit && (
+                  <PopoverMenuItem
                     disabled={working}
                     onClick={() => {
                       setMenuOpen(false);
-                      void run(() => getDesktopApi().archiveTask({ taskId: task.id, archived: !task.archivedAt }));
+                      void run(() => getDesktopApi().exitTask({ taskId: task.id }));
                     }}
                   >
-                    <Archive size={12} aria-hidden="true" />
-                    <span>{task.archivedAt ? '恢复' : '归档'}</span>
-                  </Button>
-                  {canExit && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="w-full justify-start"
-                      disabled={working}
-                      onClick={() => {
-                        setMenuOpen(false);
-                        void run(() => getDesktopApi().exitTask({ taskId: task.id }));
-                      }}
-                    >
-                      <Stop size={12} aria-hidden="true" />
-                      <span>释放后台会话</span>
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="w-full justify-start text-[var(--text-secondary)] hover:text-[var(--status-red)]"
-                    disabled={working}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setDeleteOpen(true);
-                    }}
-                  >
-                    <Trash size={12} aria-hidden="true" />
-                    <span>删除</span>
-                  </Button>
-                </Popover.Content>
-              </Popover.Portal>
-            </Popover.Root>
-            <AlertDialog.Root open={deleteOpen} onOpenChange={setDeleteOpen}>
-              <AlertDialog.Portal>
-                <AlertDialogOverlay />
-                <AlertDialogContent onCloseAutoFocus={event => {
-                  event.preventDefault();
-                  moreButtonRef.current?.focus();
-                }}>
-                  <AlertDialog.Title className="m-0 text-[16px] font-semibold text-[var(--text-primary)]">
-                    删除任务？
-                  </AlertDialog.Title>
-                  <AlertDialog.Description className="mt-2 mb-5 text-[14px] leading-relaxed text-[var(--text-secondary)]">
+                    <Stop size={12} aria-hidden="true" />
+                    <span>释放后台会话</span>
+                  </PopoverMenuItem>
+                )}
+                <PopoverMenuItem
+                  tone="danger"
+                  disabled={working}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setDeleteOpen(true);
+                  }}
+                >
+                  <Trash size={12} aria-hidden="true" />
+                  <span>删除</span>
+                </PopoverMenuItem>
+              </PopoverContent>
+            </Popover>
+            <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+              <AlertDialogContent onCloseAutoFocus={event => {
+                event.preventDefault();
+                moreButtonRef.current?.focus();
+              }}>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>删除任务？</AlertDialogTitle>
+                  <AlertDialogDescription>
                     任务及其对话将被删除，历史用量记录会保留。
-                  </AlertDialog.Description>
-                  <div className="flex justify-end gap-2">
-                    <AlertDialog.Cancel asChild>
-                      <Button type="button" variant="secondary">取消</Button>
-                    </AlertDialog.Cancel>
-                    <AlertDialog.Action asChild>
-                      <Button type="button" variant="danger" onClick={() => void run(() => getDesktopApi().deleteTask({ taskId: task.id }), true)}>
-                        确认删除
-                      </Button>
-                    </AlertDialog.Action>
-                  </div>
-                </AlertDialogContent>
-              </AlertDialog.Portal>
-            </AlertDialog.Root>
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel asChild>
+                    <Button type="button" variant="secondary">取消</Button>
+                  </AlertDialogCancel>
+                  <AlertDialogAction asChild>
+                    <Button type="button" variant="danger" onClick={() => void run(() => getDesktopApi().deleteTask({ taskId: task.id }), true)}>
+                      确认删除
+                    </Button>
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </div>
         </header>
         </div>

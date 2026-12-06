@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, symlink, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -10,11 +10,16 @@ import { createPiRuntime } from '../src/pi/pi-agent.ts';
 import { openPiSession } from '../src/pi/pi-session.ts';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { AgentOpen, PeerResult } from '../src/core/agent-contract.ts';
+import { UserError } from '../src/storage/domain.ts';
 import type { AgentEvent } from '../src/storage/domain.ts';
 import { residentOutputSchema } from '../src/core/agent-protocol.ts';
 import { BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
+import { readSavedSessionUsage } from '../src/storage/saved-session-usage.ts';
 
 const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
+const redPixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+const bluePixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
+const image = (data: string) => ({ data, mimeType: 'image/png' as const });
 async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-session-'));
   const cwd = join(root, 'repo'); const directory = join(root, 'pi');
@@ -524,5 +529,237 @@ test('cancel releases a pending browser tool without closing the resident sessio
     assert.equal((await session.run(f.runInput('继续'))).text, '取消后还可以继续');
     await session.close();
     await assert.rejects(session.run(f.runInput('已关闭')), /已经关闭/);
+  } finally { await f.clean(); }
+});
+
+test('非视觉模型在调用 SDK 前以 400 拒绝图片并保留原始错误边界', async () => {
+  const f = await fixture({ models: [{ id: 'faux-1', name: 'Text Faux', input: ['text'] }] });
+  let calls = 0;
+  try {
+    const session = await openPiSession(f.input, f.noPeers, f.runtime);
+    f.faux.setResponses([() => {
+      calls++;
+      return fauxAssistantMessage('不应调用非视觉模型。');
+    }]);
+    await assert.rejects(session.run({
+      ...f.runInput('查看图片'),
+      images: [image(redPixel)],
+    }), (error: unknown) => {
+      assert.ok(error instanceof UserError);
+      assert.equal(error.status, 400);
+      assert.match(error.message, /不支持图片输入.*支持视觉/);
+      return true;
+    });
+    assert.equal(calls, 0);
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('视觉模型支持多张图片，阅后即焚轮次在成功和失败后均剥离当前轮 base64', async () => {
+  const f = await fixture({ models: [{
+    id: 'faux-1', name: 'Vision Faux', input: ['text', 'image'],
+  }] });
+  try {
+    const session = await openPiSession(f.input, f.noPeers, f.runtime);
+    f.faux.setResponses([context => {
+      const last = context.messages.at(-1);
+      assert.equal(last?.role, 'user');
+      assert.equal(last.role === 'user' && Array.isArray(last.content)
+        ? last.content.filter(block => block.type === 'image').length : 0, 1);
+      return fauxAssistantMessage('已保存常规图片。');
+    }]);
+    await session.run({ ...f.runInput('保留这张普通图片'), images: [image(redPixel)] });
+    const baseline = (await readFile(session.sessionFile, 'utf8')).trimEnd().split('\n')
+      .map(line => JSON.parse(line) as { id?: string });
+    const baselineIds = new Set(baseline.flatMap(entry => entry.id ? [entry.id] : []));
+
+    f.faux.setResponses([async context => {
+      const last = context.messages.at(-1);
+      assert.equal(last?.role, 'user');
+      const images = last.role === 'user' && Array.isArray(last.content)
+        ? last.content.filter(block => block.type === 'image') : [];
+      assert.equal(images.length, 5);
+      const persistedDuringResponse = await readFile(session.sessionFile, 'utf8');
+      assert.equal(persistedDuringResponse.includes(bluePixel), false,
+        '模型处理期间 session.jsonl 就不得包含临时图片');
+      return fauxAssistantMessage('已查看五张图片。');
+    }]);
+    await session.run({
+      ...f.runInput('同时查看五张图片'),
+      images: Array.from({ length: 5 }, () => image(bluePixel)),
+      ephemeralImages: true,
+    });
+
+    f.faux.setResponses([fauxAssistantMessage('', {
+      stopReason: 'error', errorMessage: 'controlled image failure',
+    })]);
+    await assert.rejects(session.run({
+      ...f.runInput('失败时也不能留下图片'),
+      images: [image(bluePixel)],
+      ephemeralImages: true,
+    }), /失败/);
+
+    const text = await readFile(session.sessionFile, 'utf8');
+    const entries = text.trimEnd().split('\n').map(line => JSON.parse(line) as {
+      id?: string;
+      type?: string;
+      message?: { role?: string; content?: unknown };
+    });
+    const previous = entries.find(entry => entry.message?.role === 'user'
+      && Array.isArray(entry.message.content)
+      && entry.message.content.some(block => block && typeof block === 'object'
+        && 'type' in block && block.type === 'image' && 'data' in block && block.data === redPixel));
+    assert.ok(previous, '前序非阅后即焚图片应保持不变');
+    assert.ok(text.includes(redPixel));
+    assert.equal(text.includes(bluePixel), false);
+    const ephemeralUsers = entries.filter(entry => entry.id && !baselineIds.has(entry.id)
+      && entry.message?.role === 'user');
+    assert.equal(ephemeralUsers.length, 2);
+    for (const entry of ephemeralUsers) {
+      assert.ok(Array.isArray(entry.message?.content));
+      assert.equal(entry.message!.content.some(block => block && typeof block === 'object'
+        && 'type' in block && block.type === 'image'), false);
+      assert.equal(entry.message!.content.filter(block => block && typeof block === 'object'
+        && 'type' in block && block.type === 'text'
+        && block.text === '[图片仅当轮内存发送，未落盘保存]').length, 1);
+    }
+    await readSavedSessionUsage({
+      agentId: f.input.agentId,
+      cwd: f.input.cwd,
+      sessionDirectory: f.input.sessionDirectory,
+      sessionFile: session.sessionFile,
+    });
+
+    f.faux.setResponses([context => {
+      const contextImages = context.messages.flatMap(message => message.role === 'user' && Array.isArray(message.content)
+        ? message.content.filter(block => block.type === 'image') : []);
+      assert.deepEqual(contextImages.map(block => block.data), [redPixel],
+        '后续纯文本轮次只保留普通图片，临时图片不得进入上下文');
+      return fauxAssistantMessage('下一轮没有临时图片。');
+    }]);
+    await session.run(f.runInput('纯文本继续'));
+    assert.equal((await readFile(session.sessionFile, 'utf8')).includes(bluePixel), false);
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('32 MiB 合法暂存图片可经 Pi SDK 归一化并送达视觉模型', async () => {
+  const f = await fixture({ models: [{ id: 'faux-1', name: 'Vision Faux', input: ['text', 'image'] }] });
+  try {
+    const rawPng = Buffer.from(redPixel, 'base64');
+    const largeBase64 = Buffer.concat([
+      rawPng,
+      Buffer.alloc(32 * 1024 * 1024 - rawPng.length),
+    ]).toString('base64');
+    const session = await openPiSession(f.input, f.noPeers, f.runtime);
+    f.faux.setResponses([context => {
+      const last = context.messages.at(-1);
+      const images = last?.role === 'user' && Array.isArray(last.content)
+        ? last.content.filter(block => block.type === 'image') : [];
+      assert.equal(images.length, 1);
+      assert.ok(images[0]!.data.length > 0);
+      assert.ok(Buffer.from(images[0]!.data, 'base64').length > 0);
+      return fauxAssistantMessage('32 MiB 图片已归一化。');
+    }]);
+    assert.equal((await session.run({
+      ...f.runInput('读取最大合法图片'),
+      images: [image(largeBase64)], ephemeralImages: true,
+    })).text, '32 MiB 图片已归一化。');
+    assert.equal((await readFile(session.sessionFile, 'utf8')).includes(largeBase64), false);
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('超过 32 MiB 的合法图片会话历史仍可恢复并继续纯文本', async () => {
+  const f = await fixture({ models: [{ id: 'faux-1', name: 'Vision Faux', input: ['text', 'image'] }] });
+  try {
+    await mkdir(f.input.sessionDirectory, { recursive: true });
+    const manager = SessionManager.create(f.input.cwd, f.input.sessionDirectory, { id: f.input.agentId });
+    manager.appendMessage({
+      role: 'user',
+      content: [
+        { type: 'text', text: '历史大图' },
+        { type: 'image', data: Buffer.alloc(32 * 1024 * 1024 + 1).toString('base64'), mimeType: 'image/png' },
+      ],
+      timestamp: Date.now(),
+    });
+    const sessionFile = manager.getSessionFile()!;
+    assert.ok((await stat(sessionFile)).size > 32 * 1024 * 1024);
+    const session = await openPiSession({ ...f.input, sessionFile }, f.noPeers, f.runtime);
+    f.faux.setResponses([context => {
+      assert.ok(context.messages.some(message => message.role === 'user' && Array.isArray(message.content)
+        && message.content.some(block => block.type === 'image')));
+      return fauxAssistantMessage('大历史已恢复。');
+    }]);
+    assert.equal((await session.run(f.runInput('继续'))).text, '大历史已恢复。');
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('超过 32 MiB 的合法持久化图片会话可被用量读取器正常解析', async () => {
+  const f = await fixture({ models: [{ id: 'faux-1', name: 'Vision Faux', input: ['text', 'image'] }] });
+  try {
+    await mkdir(f.input.sessionDirectory, { recursive: true });
+    const manager = SessionManager.create(f.input.cwd, f.input.sessionDirectory, { id: f.input.agentId });
+    manager.appendMessage({
+      role: 'user',
+      content: [
+        { type: 'text', text: '32 MiB 持久化图片' },
+        { type: 'image', data: Buffer.alloc(32 * 1024 * 1024).toString('base64'), mimeType: 'image/png' },
+      ],
+      timestamp: Date.now(),
+    });
+    manager.appendMessage({
+      ...fauxAssistantMessage('大图片已处理'),
+      usage: {
+        input: 120,
+        output: 30,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 150,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    });
+    const sessionFile = manager.getSessionFile()!;
+    assert.ok((await stat(sessionFile)).size > 32 * 1024 * 1024);
+
+    const entries = await readSavedSessionUsage({
+      agentId: f.input.agentId,
+      cwd: f.input.cwd,
+      sessionDirectory: f.input.sessionDirectory,
+      sessionFile,
+    });
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]?.totalTokens, 150);
+  } finally { await f.clean(); }
+});
+
+test('阅后即焚在取消与超时 abort 期间及结束后均零落盘，会话可继续使用', async () => {
+  const f = await fixture({ models: [{ id: 'faux-1', name: 'Vision Faux', input: ['text', 'image'] }], tokensPerSecond: 100 });
+  try {
+    const session = await openPiSession(f.input, f.noPeers, f.runtime);
+    for (const reason of ['取消', '超时']) {
+      let started!: () => void;
+      const responding = new Promise<void>(resolve => { started = resolve; });
+      const controller = new AbortController();
+      f.faux.setResponses([async (_context, options) => {
+        started();
+        assert.ok(options?.signal);
+        assert.equal((await readFile(session.sessionFile, 'utf8')).includes(bluePixel), false,
+          `${reason}响应等待期间不得落盘`);
+        return fauxAssistantMessage('等待中止的流式响应。'.repeat(100));
+      }]);
+      const pending = session.run({
+        ...f.runInput(`${reason}临时图片`), signal: controller.signal,
+        images: [image(bluePixel)], ephemeralImages: true,
+      });
+      await responding;
+      controller.abort();
+      await assert.rejects(pending, /停止|中止|取消/);
+      assert.equal((await readFile(session.sessionFile, 'utf8')).includes(bluePixel), false);
+    }
+    f.faux.setResponses([fauxAssistantMessage('会话仍可继续。')]);
+    assert.equal((await session.run(f.runInput('纯文本继续'))).text, '会话仍可继续。');
+    await session.close();
   } finally { await f.clean(); }
 });

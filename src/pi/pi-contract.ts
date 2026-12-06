@@ -38,7 +38,8 @@ export function parseStoredPiSettings(raw: unknown): PiSettings {
 
 export const piCatalogSchema = z.array(z.object({ id: z.string(), name: z.string(),
   authTypes: z.array(z.enum(['api_key', 'oauth'])),
-  models: z.array(z.object({ id: z.string(), name: z.string(), thinkingLevels: z.array(thinkingLevelSchema) })), configured: z.boolean(),
+  models: z.array(z.object({ id: z.string(), name: z.string(), thinkingLevels: z.array(thinkingLevelSchema),
+    supportsImage: z.boolean().default(false) })), configured: z.boolean(),
   warning: z.string().max(500).optional(),
 }));
 export type PiCatalog = z.infer<typeof piCatalogSchema>;

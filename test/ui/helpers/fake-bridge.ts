@@ -3,6 +3,10 @@ import type { AgentState } from '../../../src/pi/pi-contract.ts';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../../src/browser/browser-bridge-contract.ts';
 import type { TaskDetail, TaskSummary, TaskSubmission, UsageSummary, WorkspaceSnapshot } from '../../../src/storage/workspace-contract.ts';
 import { needsBrowserOutcomeReview } from '../../../src/renderer/store/app-store.ts';
+import type {
+  ScreenPermissionStatus, ScreenSettings, ScreenWindowSource, StageImageAttachmentInput, StagedImageView,
+  CaptureScreenInput,
+} from '../../../src/screen/screen-contract.ts';
 
 const clone = <T,>(value: T): T => structuredClone(value);
 const uuid = () => crypto.randomUUID();
@@ -24,8 +28,13 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   companionState: CompanionWindowState = { mode: 'buddy', previewTaskId: null, homeTaskId: null, hotkey: 'Alt+Space', hotkeyConflict: false, visible: true,
     bounds: { x: 0, y: 0, width: 124, height: 124 }, theme: 'dark', reduceMotion: false };
   usage: UsageSummary = { totals: totals(), entries: 0, byDay: [], byTask: [], byAgent: [], byModel: [] };
+  screenSettings: ScreenSettings = { version: 1, ephemeral: false };
+  screenPermission: ScreenPermissionStatus = 'granted';
+  screenWindows: ScreenWindowSource[] = [];
   submission: TaskSubmission = 'not-applied';
   screenshots = new Map<string, string>();
+  stagedImages = new Map<string, StagedImageView>();
+  completeImagesImmediately = true;
   private details = new Map<string, TaskDetail>();
   private listeners = new Set<(event: CompanionEvent) => void>();
   private operations = new Map<string, { taskId: string; input: string }>();
@@ -73,6 +82,38 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
       browserName: pairing.browserName, verificationCode: pairing.code, createdAt: now, expiresAt: now + 60000 });
   }
   setAgentState(patch: Partial<AgentState>): void { Object.assign(this.agentState, clone(patch)); }
+  failLatestRun(taskId: string): void {
+    this.setLatestRunStatus(taskId, 'failed');
+  }
+  commitLatestRunImages(taskId: string): void {
+    const detail = this.detail(taskId);
+    const run = detail.task.latestRun;
+    if (!run?.imageIds?.length) return;
+    for (const id of run.imageIds) this.stagedImages.delete(id);
+    detail.events.push({
+      id: detail.events.length + 1,
+      agentId: detail.task.primarySessionId,
+      runId: run.id,
+      at: new Date().toISOString(),
+      kind: 'status',
+      text: '已附加图片',
+      exitCode: 0,
+      screenAttachments: run.imageIds.map(id => ({
+        id,
+        source: 'paste' as const,
+        label: '已提交.png',
+        mimeType: 'image/png' as const,
+        path: `screen-${id}.png`,
+        ephemeral: false,
+      })),
+    });
+  }
+  setLatestRunStatus(taskId: string, status: 'succeeded' | 'failed', emit = true): void {
+    const detail = this.detail(taskId);
+    if (detail.task.latestRun) detail.task.latestRun.status = status;
+    detail.task.status = status;
+    if (emit) this.sync('workspace');
+  }
   setNextCallError(method: keyof GoalLeadApi, error: { code?: string; message: string }): void { this.errors.set(method, error); }
   recordCalls(method: keyof GoalLeadApi): unknown[][] { return (this.calls.get(method) ?? []).map(args => [...args]); }
 
@@ -100,9 +141,35 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     const detail = this.detail(input.taskId); const runId = uuid(); const task = detail.task;
     detail.messages.push({ id: uuid(), role: 'user', text: input.text, at: new Date().toISOString(), senderAgentId: null, runId,
       sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null });
-    detail.messageCursor = detail.messages.length; task.status = 'running'; this.submissions.set(key, { text: input.text, runId }); this.sync('workspace'); return { runId };
+    detail.messageCursor = detail.messages.length;
+    const status = input.stagedImageIds?.length && this.completeImagesImmediately ? 'succeeded' as const : 'running' as const;
+    const run = {
+      id: runId, agentId: task.primarySessionId, senderAgentId: null, requestId: input.requestId,
+      status, text: input.text, result: status === 'succeeded' ? '已完成' : null, error: null,
+      startedAt: new Date().toISOString(), finishedAt: status === 'succeeded' ? new Date().toISOString() : null,
+      ...(input.stagedImageIds?.length ? { imageIds: input.stagedImageIds } : {}),
+    };
+    task.latestRun = run;
+    task.browserOutcomeUncertain = false;
+    detail.runs.unshift(run);
+    task.status = status; this.submissions.set(key, { text: input.text, runId }); this.sync('workspace'); return { runId };
   }); }
-  getTaskSubmission(input: Parameters<GoalLeadApi['getTaskSubmission']>[0]) { return this.run('getTaskSubmission', [input], () => this.submission); }
+  getTaskSubmission(input: Parameters<GoalLeadApi['getTaskSubmission']>[0]) { return this.run('getTaskSubmission', [input], () => {
+    const key = `${input.taskId}:${input.requestId}`;
+    if (this.submission === 'applied' && !this.submissions.has(key)) {
+      const detail = this.detail(input.taskId); const task = detail.task; const runId = uuid();
+      const run = {
+        id: runId, agentId: task.primarySessionId, senderAgentId: null, requestId: input.requestId,
+        status: 'succeeded' as const, text: input.text, result: '已完成', error: null,
+        startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
+        ...(input.stagedImageIds?.length ? { imageIds: input.stagedImageIds } : {}),
+      };
+      task.latestRun = run; task.status = 'succeeded'; detail.runs.unshift(run);
+      task.browserOutcomeUncertain = false;
+      this.submissions.set(key, { text: input.text, runId });
+    }
+    return this.submission;
+  }); }
   reviewBrowserOutcome(input: Parameters<GoalLeadApi['reviewBrowserOutcome']>[0]) { return this.run('reviewBrowserOutcome', [input], () => {
     const task = this.task(input.taskId);
     if (!task.browserOutcomeUncertain || !task.latestRun) throw Object.assign(new Error('当前没有待核对的浏览器动作结果。'), { code: 'GOALLEAD_409' });
@@ -115,15 +182,91 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   interveneTask(input: Parameters<GoalLeadApi['interveneTask']>[0]) { return this.run('interveneTask', [input], () => {
     const task = this.task(input.taskId);
     if (needsBrowserOutcomeReview(task)) throw Object.assign(new Error('请先核对浏览器执行结果。'), { code: 'GOALLEAD_409' });
-    task.status = 'running'; this.sync('workspace'); return { runId: uuid() };
+    const runId = uuid();
+    if (input.stagedImageIds?.length) {
+      const detail = this.detail(input.taskId);
+      const run = {
+        id: runId, agentId: task.primarySessionId, senderAgentId: null, requestId: input.requestId,
+        status: 'succeeded' as const, text: input.text, result: '已完成', error: null,
+        startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), imageIds: input.stagedImageIds,
+      };
+      task.latestRun = run;
+      task.browserOutcomeUncertain = false;
+      detail.runs.unshift(run);
+      task.status = 'succeeded';
+    } else task.status = 'running';
+    this.sync('workspace'); return { runId };
   }); }
   respondToTaskRequest(input: Parameters<GoalLeadApi['respondToTaskRequest']>[0]) { return this.run('respondToTaskRequest', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.request?.requestId !== input.requestId); this.sync('workspace'); }); }
   respondToTaskPlan(input: Parameters<GoalLeadApi['respondToTaskPlan']>[0]) { return this.run('respondToTaskPlan', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.plan?.planId !== input.planId); this.sync('workspace'); }); }
   getTaskScreenshot(input: Parameters<GoalLeadApi['getTaskScreenshot']>[0]) { return this.run('getTaskScreenshot', [input], () => { const image = this.screenshots.get(input.path); if (!image) throw Object.assign(new Error('截图不可用。'), { code: 'GOALLEAD_404' }); return image; }); }
+  getScreenSettings() { return this.run('getScreenSettings', [], () => clone(this.screenSettings)); }
+  setScreenSettings(input: ScreenSettings) { return this.run('setScreenSettings', [input], () => {
+    this.screenSettings = clone(input);
+    this.sync('preferences');
+    return clone(this.screenSettings);
+  }); }
+  getScreenPermission() { return this.run('getScreenPermission', [], () => this.screenPermission); }
+  openScreenPermissionSettings() { return this.run('openScreenPermissionSettings', [], () => {}); }
+  listScreenWindows() { return this.run('listScreenWindows', [], () => {
+    if (this.screenPermission === 'denied') {
+      throw Object.assign(
+        new Error('需要屏幕录制权限。请在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许本应用（开发模式请允许启动终端或 Electron），然后重启 WALLA 重试。'),
+        { code: 'GOALLEAD_403' },
+      );
+    }
+    return clone(this.screenWindows);
+  }); }
+  captureScreen(input: CaptureScreenInput) { return this.run('captureScreen', [input], () => {
+    if (this.screenPermission === 'denied') {
+      throw Object.assign(
+        new Error('需要屏幕录制权限。请在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许本应用（开发模式请允许启动终端或 Electron），然后重启 WALLA 重试。'),
+        { code: 'GOALLEAD_403' },
+      );
+    }
+    const window = input.mode === 'window' ? this.screenWindows.find(item => item.id === input.sourceId) : undefined;
+    if (input.mode === 'window' && !window) throw Object.assign(new Error('目标窗口已关闭。'), { code: 'GOALLEAD_404' });
+    return this.seedStagedImage({
+      source: window ? 'window' : 'screen',
+      label: window?.name ?? '光标所在屏幕',
+    });
+  }); }
+  stageImageAttachment(input: StageImageAttachmentInput) { return this.run('stageImageAttachment', [input], () => this.seedStagedImage({
+    source: input.source,
+    label: input.label,
+  })); }
+  getStagedImages(input: { ids: string[] }) { return this.run('getStagedImages', [input], () => input.ids.map(id => {
+    const image = this.stagedImages.get(id);
+    if (!image) throw Object.assign(new Error('暂存图片不存在或已被发送。'), { code: 'GOALLEAD_404' });
+    return clone(image);
+  })); }
+  adoptStagedImages(input: { ids: string[]; discardIds: string[] }) {
+    return this.run('adoptStagedImages', [input], () => {
+      const read = (id: string) => {
+        const image = this.stagedImages.get(id);
+        if (!image) throw Object.assign(new Error('暂存图片不存在或已被发送。'), { code: 'GOALLEAD_404' });
+        return image;
+      };
+      const images = input.ids.map(read);
+      const discard = [...new Set(input.discardIds)].filter(id => !input.ids.includes(id));
+      for (const id of discard) this.stagedImages.delete(id);
+      return clone(images);
+    });
+  }
+  discardStagedImage(input: { id: string }) { return this.run('discardStagedImage', [input], () => {
+    this.stagedImages.delete(input.id);
+  }); }
+  getPathForFile(file: File) { return (file as File & { path?: string }).path ?? file.name; }
   getUsage(input?: Parameters<GoalLeadApi['getUsage']>[0]) { return this.run('getUsage', input === undefined ? [] : [input], () => clone(this.usage)); }
   reportRendererEvent(input: Parameters<GoalLeadApi['reportRendererEvent']>[0]) { return this.run('reportRendererEvent', [input], () => {}); }
   getAgentState() { return this.run('getAgentState', [], () => clone(this.agentState)); }
-  selectModel(input: Parameters<GoalLeadApi['selectModel']>[0]) { return this.run('selectModel', [input], () => { this.agentState.settings = clone(input); this.sync('agent'); return clone(this.agentState); }); }
+  selectModel(input: Parameters<GoalLeadApi['selectModel']>[0]) { return this.run('selectModel', [input], () => {
+    const { taskId, ...settings } = input;
+    void taskId;
+    this.agentState.settings = clone(settings);
+    this.sync('agent');
+    return clone(this.agentState);
+  }); }
   refreshProviders() { return this.run('refreshProviders', [], () => { this.sync('agent'); return clone(this.agentState); }); }
   connectProvider(provider: string, authType: 'api_key' | 'oauth') { return this.run('connectProvider', [provider, authType], () => {
     this.agentState.authProvider = provider; this.agentState.auth = { state: 'running', message: '连接中', url: authType === 'oauth' ? 'https://example.org/auth' : null, code: null, prompt: null };
@@ -204,6 +347,11 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     }
     if (input) this.emitCompanionEvent({ kind: 'navigate', ...input, view: input.view ?? 'workbench' });
   }); }
+  acknowledgeCompanionHandoff(input: { handoffId: string; ok?: boolean }) {
+    return this.run('acknowledgeCompanionHandoff', [input], () => {
+      this.emitCompanionEvent({ kind: 'handoff-ack', handoffId: input.handoffId, ok: input.ok });
+    });
+  }
   openExternalUrl(input: Parameters<GoalLeadApi['openExternalUrl']>[0]) { return this.run('openExternalUrl', [input], () => {
     const parsed = new URL(input.url);
     if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
@@ -215,5 +363,17 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     const failure = this.errors.get('onCompanionEvent');
     if (failure) { this.errors.delete('onCompanionEvent'); throw Object.assign(new Error(failure.message), { code: failure.code }); }
     this.listeners.add(listener); return () => this.listeners.delete(listener);
+  }
+  private seedStagedImage(input: Pick<StagedImageView, 'source' | 'label'>): StagedImageView {
+    const image: StagedImageView = {
+      id: uuid(),
+      source: input.source,
+      label: input.label,
+      mimeType: 'image/png',
+      previewDataUrl: 'data:image/png;base64,AA==',
+      byteLength: 1,
+    };
+    this.stagedImages.set(image.id, image);
+    return clone(image);
   }
 }

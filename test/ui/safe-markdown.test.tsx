@@ -17,7 +17,10 @@ test('安全链接支持弹出确认打开默认浏览器或复制到剪贴板',
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   render(<SafeMarkdown content={'[查看资料](https://example.org/report)'} />);
   await user.click(screen.getByRole('link', { name: '查看资料' }));
-  expect(screen.getByRole('region', { name: '外部链接操作' })).toHaveTextContent('https://example.org/report');
+  const region = screen.getByRole('region', { name: '外部链接操作' });
+  expect(region).toHaveTextContent('https://example.org/report');
+  // 高于 QuickLook 的 z-80，链接确认层不会被预览弹窗盖住。
+  expect(region.className).toContain('z-[95]');
 
   await user.click(screen.getByRole('button', { name: '复制链接' }));
   expect(copy).toHaveBeenCalledWith('https://example.org/report');

@@ -9,7 +9,7 @@ export type CompanionMode = z.infer<typeof companionModeSchema>;
 
 export const COMPANION_WINDOW_SIZES: Record<CompanionMode, { width: number; height: number }> = {
   buddy: { width: 124, height: 124 },
-  command: { width: 560, height: 196 },
+  command: { width: 560, height: 268 },
   bubble: { width: 368, height: 224 },
   preview: { width: 680, height: 560 },
 };
@@ -88,6 +88,8 @@ export const companionHandoffSchema = z.object({
   text: z.string().max(20000),
   target: z.object({ browserId: z.string().min(1), tabId: z.number().int().min(1) }).strict().optional(),
   taskId: z.uuid().nullable().optional(),
+  handoffId: z.uuid().optional(),
+  stagedImageIds: z.array(z.uuid()).optional(),
 }).strict();
 export type CompanionHandoff = z.infer<typeof companionHandoffSchema>;
 
@@ -149,6 +151,7 @@ export type CompanionEvent =
   | { kind: 'escape-hint'; mode: 'command' }
   | { kind: 'state'; state: CompanionWindowState }
   | { kind: 'navigate'; view: MainWindowView; taskId?: string; settingsSection?: SettingsSection; handoff?: CompanionHandoff }
+  | { kind: 'handoff-ack'; handoffId: string; ok?: boolean }
   | { kind: 'sync'; scope: 'workspace' | 'agent' | 'browser' | 'preferences' };
 
 export const WINDOW_STATE_FILE = 'window-state.json';
@@ -246,10 +249,12 @@ export class DualWindowController {
   private suggestionDismissed: boolean | undefined = undefined;
   private mainBounds: Rect | null = null;
   private pendingNavigation: OpenMainWindowInput | null = null;
+  private mainFocused = false;
   private draftDirty = false;
   private lastDirtyEscapeAt = 0;
   private applyingBounds = false;
   private pendingSummon = false;
+  private pendingHandoff: { id: string; until: number } | null = null;
   private anchor: Rect;
   private bounds: Rect;
   private writeQueue: Promise<void> = Promise.resolve();
@@ -392,8 +397,7 @@ export class DualWindowController {
       win.show(); win.focus();
       win.sendEvent({ kind: 'state', state: this.getState() });
       win.sendEvent({ kind: 'summon', mode: 'command' });
-    } else if (this.visible) win.showInactive();
-    else win.hide();
+    } else this.syncPanelVisibility();
   }
   detachCompanion(win: CompanionPanelPort): void { if (this.companion === win) this.companion = null; }
   attachMain(win: MainWindowPort): void { this.main = win; }
@@ -403,6 +407,14 @@ export class DualWindowController {
     if (!this.companion || this.companion.isDestroyed()) return;
     this.applyingBounds = true;
     try { this.companion.setBounds(this.bounds); } finally { this.applyingBounds = false; }
+  }
+
+  /** 主窗聚焦时收起小方盒，避免悬浮窗压住主窗右下角动作按钮。 */
+  private syncPanelVisibility(): void {
+    if (!this.companion || this.companion.isDestroyed()) return;
+    const shouldShow = this.visible && !(this.mainFocused && this.mode === 'buddy');
+    if (shouldShow && !this.companion.isVisible()) this.companion.showInactive();
+    else if (!shouldShow && this.companion.isVisible()) this.companion.hide();
   }
 
   private emit(event: CompanionEvent): void {
@@ -426,6 +438,7 @@ export class DualWindowController {
       this.commandTaskId = null;
       this.bubblePlacement = 'above';
       this.draftDirty = false;
+      this.pendingHandoff = null;
       this.anchor = clampBounds({ ...this.anchor, ...COMPANION_WINDOW_SIZES.buddy }, screen.getWorkAreaForBounds(this.anchor));
       this.bounds = { ...this.anchor };
     } else if (mode === 'command' || mode === 'preview') {
@@ -456,8 +469,7 @@ export class DualWindowController {
     this.applyBounds();
     if (this.companion && !this.companion.isDestroyed()) {
       if (options?.focus) { this.companion.show(); this.companion.focus(); }
-      else if (this.visible) this.companion.showInactive();
-      else this.companion.hide();
+      else this.syncPanelVisibility();
     }
     return this.notify();
   }
@@ -467,10 +479,9 @@ export class DualWindowController {
     if (this.mode !== 'command' && this.mode !== 'bubble') return this.getState();
     if (this.bounds.width === size.width && this.bounds.height === size.height) return this.getState();
     if (this.mode === 'command') {
+      // 顶部锚定：高度随内容向下生长，避免每次缩放绕中心跳动。
       const area = this.options.screen.getWorkAreaForBounds(this.bounds);
-      const centerX = this.bounds.x + this.bounds.width / 2;
-      const centerY = this.bounds.y + this.bounds.height / 2;
-      this.bounds = clampBounds({ x: centerX - size.width / 2, y: centerY - size.height / 2, ...size }, area);
+      this.bounds = clampBounds({ x: this.bounds.x, y: this.bounds.y, ...size }, area);
     } else {
       const area = this.options.screen.getWorkAreaForBounds(this.anchor);
       const y = this.bubblePlacement === 'below' ? this.anchor.y + this.anchor.height : this.anchor.y - size.height;
@@ -495,7 +506,9 @@ export class DualWindowController {
     return this.setMode('buddy');
   }
   handleCompanionBlur(): CompanionWindowState {
-    return this.mode === 'command' && !this.draftDirty ? this.setMode('buddy') : this.getState();
+    if (this.companion && !this.companion.isVisible()) return this.getState();
+    if (this.draftDirty) return this.getState();
+    return this.mode === 'command' || this.mode === 'bubble' ? this.setMode('buddy') : this.getState();
   }
   handleCompanionEscape(): CompanionWindowState {
     if (this.mode === 'bubble' || ((this.mode === 'command' || this.mode === 'preview') && !this.draftDirty)) {
@@ -518,10 +531,39 @@ export class DualWindowController {
     if (!dirty) this.lastDirtyEscapeAt = 0;
   }
 
+  private hasActiveHandoff(): boolean {
+    if (!this.pendingHandoff) return false;
+    if (Date.now() < this.pendingHandoff.until) return true;
+    this.pendingHandoff = null;
+    return false;
+  }
+
+  handleMainFocus(): CompanionWindowState {
+    this.mainFocused = true;
+    if (this.mode !== 'buddy' && !this.hasActiveHandoff()) return this.setMode('buddy');
+    this.syncPanelVisibility();
+    return this.getState();
+  }
+
+  handleMainBlur(): CompanionWindowState {
+    if (this.mainFocused) {
+      this.mainFocused = false;
+      // 只恢复小方盒；展开态由 setMode 自己维护显示与焦点，避免 showInactive 抢走焦点。
+      if (this.mode === 'buddy') this.syncPanelVisibility();
+    }
+    return this.getState();
+  }
+
+  acknowledgeHandoff(handoffId: string, ok = true): void {
+    if (this.pendingHandoff?.id === handoffId) this.pendingHandoff = null;
+    this.emit({ kind: 'handoff-ack', handoffId, ok });
+    if (ok && this.mode !== 'buddy') this.setMode('buddy');
+  }
+
   async setVisible(visible: boolean): Promise<CompanionWindowState> {
     this.visible = visible;
     if (!visible) { this.draftDirty = false; this.setMode('buddy'); }
-    else if (this.companion && !this.companion.isDestroyed()) this.companion.showInactive();
+    else if (this.companion && !this.companion.isDestroyed()) this.syncPanelVisibility();
     else this.options.onEnsureCompanionPanel?.();
     this.options.onVisibilityChanged?.(visible);
     const state = this.notify();
@@ -590,6 +632,13 @@ export class DualWindowController {
 
   openMainWindow(input?: OpenMainWindowInput): void {
     const value = input === undefined ? undefined : openMainWindowInputSchema.parse(input);
+    const handoffId = value?.handoff?.handoffId;
+    if (handoffId) {
+      this.pendingHandoff = { id: handoffId, until: Date.now() + 10_000 };
+    } else {
+      this.pendingHandoff = null;
+      if (this.mode !== 'buddy') this.setMode('buddy');
+    }
     let unreadChanged = false;
     if (value?.taskId) unreadChanged = this.removeUnread([value.taskId]);
     if (!this.main || this.main.isDestroyed()) {

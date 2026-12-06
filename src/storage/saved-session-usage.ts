@@ -41,32 +41,67 @@ const entry = z.discriminatedUnion('type', [
 const header = z.object({type:z.literal('session'),version:z.literal(3),id:z.uuid(),timestamp:z.iso.datetime(),cwd:z.string().min(1)});
 export const sessionHeaderSchema = header;
 export const sessionEntrySchema = entry;
+export type ValidatedSessionEntry = z.infer<typeof sessionEntrySchema>;
+
+export async function readValidatedSessionEntries(input: {
+  agentId: string;
+  cwd: string;
+  sessionDirectory: string;
+  sessionFile: string;
+}): Promise<ValidatedSessionEntry[]> {
+  // File identity must remain unchanged; malformed data is never silently migrated.
+  const directory = resolve(input.sessionDirectory);
+  const file = resolve(input.sessionFile);
+  const folderInfo = await lstat(directory);
+  if (!folderInfo.isDirectory() || folderInfo.isSymbolicLink() || dirname(file) !== directory) {
+    throw Error('invalid session directory');
+  }
+  const info = await lstat(file);
+  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw Error('invalid session file');
+  if (dirname(await realpath(file)) !== await realpath(directory)) throw Error('foreign session file');
+  const raw = await readFile(file, 'utf8');
+  const lines = raw.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  const current = sessionHeaderSchema.parse(JSON.parse(lines.shift() ?? ''));
+  if (current.id !== input.agentId || await realpath(current.cwd) !== await realpath(input.cwd)) {
+    throw Error('foreign session');
+  }
+  const ids = new Set<string>();
+  const entries: ValidatedSessionEntry[] = [];
+  for (const line of lines) {
+    const next = sessionEntrySchema.parse(JSON.parse(line));
+    if (ids.has(next.id) || (next.parentId !== null && !ids.has(next.parentId))) {
+      throw Error('invalid session tree');
+    }
+    ids.add(next.id);
+    entries.push(next);
+  }
+  return entries;
+}
 
 export async function readSavedSessionUsage(input: {
-  agentId:string;cwd:string;sessionDirectory:string;sessionFile:string;
+  agentId: string;
+  cwd: string;
+  sessionDirectory: string;
+  sessionFile: string;
 }): Promise<UsageEntry[]> {
-  // File identity must remain unchanged; malformed data is never silently migrated.
-  const directory=resolve(input.sessionDirectory), file=resolve(input.sessionFile);
-  const folderInfo=await lstat(directory);
-  if (!folderInfo.isDirectory() || folderInfo.isSymbolicLink() || dirname(file)!==directory) throw Error('invalid session directory');
-  const info=await lstat(file);
-  if (!info.isFile() || info.isSymbolicLink() || info.nlink!==1 || info.size>32*1024*1024) throw Error('invalid session file');
-  if (dirname(await realpath(file))!==await realpath(directory)) throw Error('foreign session file');
-  const raw=await readFile(file,'utf8');
-  const lines=raw.split('\n');
-  if(lines.at(-1)==='')lines.pop();
-  const current=sessionHeaderSchema.parse(JSON.parse(lines.shift()??''));
-  if (current.id!==input.agentId || await realpath(current.cwd)!==await realpath(input.cwd)) throw Error('foreign session');
-  const ids=new Set<string>(), result:UsageEntry[]=[];
-  for (const line of lines) {
-    const next=sessionEntrySchema.parse(JSON.parse(line));
-    if (ids.has(next.id) || next.parentId!==null && !ids.has(next.parentId)) throw Error('invalid session tree');
-    ids.add(next.id);
-    const source=next.type==='usage'?next:next.type==='message' && next.message.role==='assistant'?next.message:null;
-    if(!source)continue;
-    const {input,output,cacheRead,cacheWrite,totalTokens}=source.usage;
-    result.push(usageEntrySchema.parse({entryId:next.id,timestamp:next.timestamp,provider:source.provider,model:source.model,
-      input,output,cacheRead,cacheWrite,totalTokens}));
+  const entries = await readValidatedSessionEntries(input);
+  const result: UsageEntry[] = [];
+  for (const next of entries) {
+    const source = next.type === 'usage' ? next : next.type === 'message' && next.message.role === 'assistant' ? next.message : null;
+    if (!source) continue;
+    const { input: inputTokens, output, cacheRead, cacheWrite, totalTokens } = source.usage;
+    result.push(usageEntrySchema.parse({
+      entryId: next.id,
+      timestamp: next.timestamp,
+      provider: source.provider,
+      model: source.model,
+      input: inputTokens,
+      output,
+      cacheRead,
+      cacheWrite,
+      totalTokens,
+    }));
   }
   return result;
 }

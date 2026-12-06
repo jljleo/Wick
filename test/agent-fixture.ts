@@ -5,6 +5,9 @@ import { Store } from '../src/storage/store.ts';
 import { Workbench } from '../src/core/workbench.ts';
 import type { AgentOpen, AgentProcess, AgentRuntime } from '../src/core/agent-contract.ts';
 import { defaultPiSettings } from '../src/pi/pi-contract.ts';
+import { ScreenCapability } from '../src/screen/screen-capability.ts';
+import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
+import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
 
 export type TurnInput = Parameters<AgentProcess['run']>[0];
 export type RunHandler = (turn: TurnInput, agent: AgentOpen) => Promise<{ text: string }>;
@@ -48,18 +51,30 @@ export class FakeRuntime implements AgentRuntime {
   }
 }
 
-export async function fixture(runtime = new FakeRuntime(), idleMs = 600000) {
+export async function fixture(
+  runtime = new FakeRuntime(),
+  idleMs = 600000,
+  options: { screenPort?: ScreenOsPort; supportsImage?: () => boolean } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-browser-task-'));
   const repo = join(root, 'repo');
   await mkdir(repo);
   const db = join(root, 'data', 'tasks.sqlite');
   const store = new Store(db);
+  const screen = options.screenPort
+    ? new ScreenCapability({
+      port: options.screenPort,
+      preferences: new ScreenPreferences(join(root, 'data')),
+    })
+    : undefined;
   const lead = new Workbench({
     store,
     agent: runtime,
     directory: join(root, 'data'),
     settings,
     idleMs,
+    screen,
+    supportsImage: options.supportsImage,
   });
   const task = lead.createTask({ title: '浏览器任务' });
   return {
@@ -71,6 +86,7 @@ export async function fixture(runtime = new FakeRuntime(), idleMs = 600000) {
     task,
     sessionId: task.primarySessionId,
     runtime,
+    screen,
     async close() {
       await lead.shutdown();
       store.close();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
@@ -16,8 +16,23 @@ import { CapabilityHub } from '../src/core/capability-hub.ts';
 import type { CapabilityAdapter } from '../src/core/capability-hub.ts';
 import { BROWSER_AGENT_TOOL_IDS, interventionPrompt } from '../src/storage/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
+import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
+import { ScreenCapability } from '../src/screen/screen-capability.ts';
+import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
+import { Store } from '../src/storage/store.ts';
 
 const delay = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+const onePixelPng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=',
+  'base64',
+);
+const screenPort = (): ScreenOsPort => ({
+  getPermissionStatus: () => 'granted',
+  openPermissionSettings: async () => {},
+  listWindows: async () => [],
+  captureCursorDisplay: async () => ({ label: '光标屏', png: onePixelPng }),
+  captureWindow: async (_sourceId: string) => ({ label: '指定窗口', png: onePixelPng }),
+});
 
 async function until(check: () => boolean, timeout = 1000) {
   const startedAt = Date.now();
@@ -26,6 +41,295 @@ async function until(check: () => boolean, timeout = 1000) {
     await delay(5);
   }
 }
+
+test('Phase 2A：Workbench 可一次发送任意多张暂存图片，仅图片轮次自动补全文字', async () => {
+  const turns: Parameters<FakeRuntime['onRun']>[0][] = [];
+  const runtime = new FakeRuntime(async turn => {
+    turns.push(turn);
+    return { text: '已查看五张图片' };
+  });
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  try {
+    const screen = f.screen;
+    assert.ok(screen);
+    const staged = await Promise.all(Array.from({ length: 5 }, (_, index) => screen.stageRawImage({
+      source: 'paste',
+      label: `图片 ${index + 1}`,
+      mimeType: 'image/png',
+      bytes: index === 0
+        ? Buffer.concat([onePixelPng, Buffer.alloc(25 * 1024 * 1024 - onePixelPng.length)])
+        : onePixelPng,
+    })));
+
+    f.lead.sendTaskMessage({
+      taskId: f.task.id,
+      text: '',
+      requestId: randomUUID(),
+      stagedImageIds: staged.map(image => image.id),
+    });
+    await f.lead.wait(f.sessionId);
+
+    assert.equal(turns.length, 1);
+    assert.equal(turns[0]?.images?.length, 5);
+    assert.equal(turns[0]?.ephemeralImages, false);
+    assert.match(turns[0]?.text ?? '', /请结合附带的图片回答/);
+    assert.equal(screen.listStaged().length, 0);
+    const event = f.lead.getTask(f.task.id).events.find(item => item.screenAttachments?.length === 5);
+    assert.ok(event);
+    assert.ok(event.screenAttachments?.every(item => item.path && item.ephemeral === false));
+    const screenshot = await f.lead.taskScreenshot({
+      taskId: f.task.id,
+      sessionId: f.sessionId,
+      eventId: event.id,
+      path: event.screenAttachments![0]!.path!,
+    });
+    assert.match(screenshot, /^data:image\/png;base64,/);
+    assert.equal(Buffer.from(screenshot.split(',')[1]!, 'base64').length, 25 * 1024 * 1024,
+      'Workbench 最终预览必须接受 20–32 MiB 的合法图片');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Phase 2A：非视觉模型在消费前返回 400，切换模型后暂存图片仍可发送', async () => {
+  let supportsImage = false;
+  const turns: Parameters<FakeRuntime['onRun']>[0][] = [];
+  const runtime = new FakeRuntime(async turn => {
+    turns.push(turn);
+    return { text: '视觉模型已收到图片' };
+  });
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => supportsImage });
+  try {
+    const screen = f.screen;
+    assert.ok(screen);
+    const staged = await screen.stageRawImage({
+      source: 'drop',
+      label: '保留图片',
+      mimeType: 'image/png',
+      bytes: onePixelPng,
+    });
+    assert.throws(
+      () => f.lead.sendTaskMessage({
+        taskId: f.task.id,
+        text: '',
+        requestId: randomUUID(),
+        stagedImageIds: [staged.id],
+      }),
+      (error: unknown) => error instanceof UserError && error.status === 400
+        && /不支持图片输入/.test(error.message),
+    );
+    assert.deepEqual(screen.listStaged().map(image => image.id), [staged.id]);
+
+    supportsImage = true;
+    f.lead.sendTaskMessage({
+      taskId: f.task.id,
+      text: '',
+      requestId: randomUUID(),
+      stagedImageIds: [staged.id],
+    });
+    await f.lead.wait(f.sessionId);
+    assert.equal(turns[0]?.images?.length, 1);
+    assert.equal(screen.listStaged().length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Phase 2A：原任务显式切换模型后重建 resident，其他任务与历史不受影响', async () => {
+  let supportsImage = false;
+  const runtime = new FakeRuntime(async () => ({ text: '已完成' }));
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => supportsImage });
+  const vision = { provider: 'fixture', model: 'vision-model', thinkingLevel: 'medium' as const };
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '保留纯文本历史' });
+    await f.lead.wait(f.sessionId);
+    assert.equal(runtime.opens[0]?.settings.model, 'model');
+    const other = f.lead.createTask({ title: '不应跟随切换' });
+    const staged = await f.screen!.stageRawImage({
+      source: 'paste', label: '原任务图片', mimeType: 'image/png', bytes: onePixelPng,
+    });
+    assert.throws(() => f.lead.sendTaskMessage({
+      taskId: f.task.id, text: '图片', requestId: randomUUID(), stagedImageIds: [staged.id],
+    }), /不支持图片输入/);
+
+    supportsImage = true;
+    await f.lead.selectTaskModel(f.task.id, vision);
+    assert.equal(f.store.agents.get(f.sessionId).model.model, 'vision-model');
+    assert.equal(f.store.workspace.participant(f.task.id, f.sessionId).agent.model.model, 'vision-model');
+    assert.equal(f.store.agents.get(other.primarySessionId).model.model, 'model');
+    assert.equal(runtime.closes.includes(f.sessionId), true, '旧模型 resident 必须先退出');
+    assert.equal(f.lead.getTask(f.task.id).messages.some(message => message.text.includes('保留纯文本历史')), true);
+
+    f.lead.sendTaskMessage({
+      taskId: f.task.id, text: '原任务直接重试', requestId: randomUUID(), stagedImageIds: [staged.id],
+    });
+    await f.lead.wait(f.sessionId);
+    assert.equal(runtime.opens.length, 2);
+    assert.equal(runtime.opens[1]?.settings.model, 'vision-model');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Phase 2A：模型切换等待关闭时锁住同任务，关闭后发现新 Run 则拒绝双写', async () => {
+  const runtime = new FakeRuntime(async () => ({ text: '完成' }));
+  const f = await fixture(runtime);
+  let releaseClose!: () => void;
+  const closing = new Promise<void>(resolve => { releaseClose = resolve; });
+  const open = runtime.openAgent.bind(runtime);
+  runtime.openAgent = (input, onExit, onSpawn) => {
+    const process = open(input, onExit, onSpawn);
+    return { ...process, close: async () => { await closing; await process.close(); } };
+  };
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '先建立旧 resident' });
+    await f.lead.wait(f.sessionId);
+    const changing = f.lead.selectTaskModel(f.task.id, {
+      provider: 'fixture', model: 'vision-model', thinkingLevel: 'medium',
+    });
+    assert.throws(() => f.lead.sendTaskMessage({ taskId: f.task.id, text: '不得插入同任务 Run' }), /操作正在进行/);
+    const other = f.lead.createTask({ title: '关闭等待期间的另一任务' });
+    f.lead.sendTaskMessage({ taskId: other.id, text: '另一任务先执行' });
+    releaseClose();
+    await assert.rejects(changing, /任务正在执行/);
+    assert.equal(f.store.agents.get(f.sessionId).model.model, 'model');
+    await f.lead.wait(other.primarySessionId);
+  } finally {
+    releaseClose();
+    await f.close();
+  }
+});
+
+test('Phase 2A：空文本仍拒绝，暂停后的仅图片介入可发送', async () => {
+  const turns: Parameters<FakeRuntime['onRun']>[0][] = [];
+  const runtime = new FakeRuntime(async turn => {
+    turns.push(turn);
+    return { text: '已处理介入图片' };
+  });
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  try {
+    assert.throws(
+      () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '   ', requestId: randomUUID() }),
+      (error: unknown) => error instanceof UserError && error.status === 400
+        && /消息内容不能为空/.test(error.message),
+    );
+    await f.lead.pauseTask(f.task.id);
+    assert.throws(
+      () => f.lead.interveneTask({ taskId: f.task.id, text: '   ', requestId: randomUUID() }),
+      (error: unknown) => error instanceof UserError && error.status === 400
+        && /内容不能为空/.test(error.message),
+    );
+
+    const screen = f.screen;
+    assert.ok(screen);
+    const staged = await screen.stageRawImage({
+      source: 'screen',
+      label: '介入图片',
+      mimeType: 'image/png',
+      bytes: onePixelPng,
+    });
+    f.lead.interveneTask({
+      taskId: f.task.id,
+      text: '',
+      requestId: randomUUID(),
+      stagedImageIds: [staged.id],
+    });
+    await f.lead.wait(f.sessionId);
+
+    assert.equal(turns.length, 1);
+    assert.equal(turns[0]?.images?.length, 1);
+    assert.match(turns[0]?.text ?? '', /请结合附带的图片回答/);
+    assert.equal(screen.listStaged().length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Phase 2A：阅后即焚轮次不落盘任何截图，事件保留可校验的文本占位', async () => {
+  const turns: Parameters<FakeRuntime['onRun']>[0][] = [];
+  const runtime = new FakeRuntime(async turn => {
+    turns.push(turn);
+    return { text: '已处理临时图片' };
+  });
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  try {
+    const screen = f.screen;
+    assert.ok(screen);
+    await screen.preferences.set({ version: 1, ephemeral: true });
+    const staged = await screen.stageRawImage({
+      source: 'paste',
+      label: '临时图片',
+      mimeType: 'image/png',
+      bytes: onePixelPng,
+    });
+    f.lead.sendTaskMessage({
+      taskId: f.task.id,
+      text: '只做一次识别',
+      requestId: randomUUID(),
+      stagedImageIds: [staged.id],
+    });
+    await f.lead.wait(f.sessionId);
+
+    const taskDirectory = join(f.root, 'data', 'browser-tasks', f.sessionId);
+    const files = await readdir(taskDirectory).catch(() => []);
+    assert.equal(files.some(file => file.startsWith('screen-')), false);
+    assert.equal(turns[0]?.ephemeralImages, true);
+    const event = f.lead.getTask(f.task.id).events.find(item => item.screenAttachments?.length);
+    assert.equal(event?.screenAttachments?.[0]?.path, null);
+    assert.equal(event?.screenAttachments?.[0]?.ephemeral, true);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Phase 2A：删除任务仅清理 screen-* 产物，保留 data/pi 配置与 usage_records', async () => {
+  const runtime = new FakeRuntime(async () => ({ text: '图片已保存' }));
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  try {
+    const screen = f.screen;
+    assert.ok(screen);
+    const staged = await screen.stageRawImage({
+      source: 'paste',
+      label: '持久图片',
+      mimeType: 'image/png',
+      bytes: onePixelPng,
+    });
+    const sent = f.lead.sendTaskMessage({
+      taskId: f.task.id,
+      text: '保留图片',
+      requestId: randomUUID(),
+      stagedImageIds: [staged.id],
+    });
+    await f.lead.wait(f.sessionId);
+    const taskDirectory = join(f.root, 'data', 'browser-tasks', f.sessionId);
+    assert.ok((await readdir(taskDirectory)).some(file => file.startsWith('screen-')));
+
+    const piDirectory = join(f.root, 'data', 'pi');
+    await mkdir(piDirectory, { recursive: true });
+    await writeFile(join(piDirectory, 'settings.json'), '{"keep":"settings"}');
+    await writeFile(join(piDirectory, 'auth.json'), '{"keep":"auth"}');
+    f.store.workspace.recordUsage(f.sessionId, sent.runId, {
+      entryId: 'phase2a-usage',
+      timestamp: '2026-12-04T00:00:00.000Z',
+      provider: 'fixture',
+      model: 'model',
+      input: 10,
+      output: 5,
+      cacheRead: 2,
+      cacheWrite: 1,
+      totalTokens: 18,
+    });
+
+    await f.lead.deleteTask(f.task.id);
+    assert.equal((await readdir(taskDirectory).catch(() => []))
+      .some(file => file.startsWith('screen-')), false);
+    assert.equal(await readFile(join(piDirectory, 'settings.json'), 'utf8'), '{"keep":"settings"}');
+    assert.equal(await readFile(join(piDirectory, 'auth.json'), 'utf8'), '{"keep":"auth"}');
+    assert.equal(f.store.workspace.usage().entries, 1);
+  } finally {
+    await f.close();
+  }
+});
 
 for (const action of ['archive', 'delete', 'exit', 'pause', 'cancel'] as const) {
   test(`BUG-0129：${action} 在取消无响应时有界失败、保留身份并允许重试`, async t => {
@@ -472,6 +776,70 @@ test('相同请求标识只创建一次 Run', async () => {
       /操作状态已变化，请刷新后重试/,
     );
     assert.equal(f.runtime.opens.length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Phase 2A：图片参与幂等对账，变化不冒充成功且失败后可保图重试', async () => {
+  let failNext = false;
+  const runtime = new FakeRuntime(async () => {
+    if (failNext) { failNext = false; throw new Error('controlled image failure'); }
+    return { text: '图片处理完成' };
+  });
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  const stage = (label: string) => f.screen!.stageRawImage({
+    source: 'paste', label, mimeType: 'image/png', bytes: onePixelPng,
+  });
+  try {
+    const firstImage = await stage('第一张');
+    const requestId = randomUUID();
+    const first = f.lead.sendTaskMessage({
+      taskId: f.task.id, text: '相同文本', requestId, stagedImageIds: [firstImage.id],
+    });
+    const duplicate = f.lead.sendTaskMessage({
+      taskId: f.task.id, text: '相同文本', requestId, stagedImageIds: [firstImage.id],
+    });
+    await f.lead.wait(f.sessionId);
+    assert.equal(duplicate.runId, first.runId);
+    assert.equal(f.lead.getTask(f.task.id).runs.length, 1);
+
+    const changed = await stage('替换图片');
+    assert.throws(() => f.lead.sendTaskMessage({
+      taskId: f.task.id, text: '相同文本', requestId, stagedImageIds: [changed.id],
+    }), /操作状态已变化/);
+    assert.equal(f.lead.getTask(f.task.id).runs.length, 1);
+    assert.equal(f.lead.taskSubmission({
+      taskId: f.task.id, sessionId: f.sessionId, requestId, kind: 'message',
+      text: '相同文本', stagedImageIds: [changed.id], messageBaseline: 0,
+    }), 'ambiguous');
+
+    const imageOnly = randomUUID();
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '', requestId: imageOnly, stagedImageIds: [changed.id] });
+    await f.lead.wait(f.sessionId);
+    assert.equal(f.lead.getTask(f.task.id).runs.length, 2);
+
+    const failedImage = await stage('失败后重试');
+    failNext = true;
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '失败图片', requestId: randomUUID(), stagedImageIds: [failedImage.id] });
+    await f.lead.wait(f.sessionId);
+    assert.equal(f.lead.getTask(f.task.id).runs[0]?.status, 'failed');
+    assert.deepEqual(f.screen!.listStaged().map(image => image.id), [failedImage.id]);
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '失败图片', requestId: randomUUID(), stagedImageIds: [failedImage.id] });
+    await f.lead.wait(f.sessionId);
+    assert.equal(f.lead.getTask(f.task.id).runs[0]?.status, 'succeeded');
+
+    await f.lead.pauseTask(f.task.id);
+    const interventionImage = await stage('暂停介入图片');
+    const interventionRequest = randomUUID();
+    const intervened = f.lead.interveneTask({
+      taskId: f.task.id, text: '', requestId: interventionRequest, stagedImageIds: [interventionImage.id],
+    });
+    const duplicateIntervention = f.lead.interveneTask({
+      taskId: f.task.id, text: '', requestId: interventionRequest, stagedImageIds: [interventionImage.id],
+    });
+    await f.lead.wait(f.sessionId);
+    assert.equal(duplicateIntervention.runId, intervened.runId);
   } finally {
     await f.close();
   }
@@ -1762,5 +2130,220 @@ test('ExecutionScheduler：常驻进程空闲缓存时不视为执行中，也�
     assert.equal(f.store.agents.get(task.primarySessionId).pid, 40001, '进程应保持复用');
   } finally {
     await f.close();
+  }
+});
+
+test('Phase 2A：adoptStagedImages 对已失效 discardIds 幂等跳过，但对缺失 ids 仍返回 404', async () => {
+  const f = await fixture(new FakeRuntime(), 600000, { screenPort: screenPort(), supportsImage: () => true });
+  try {
+    const screen = f.screen!;
+    const kept = await screen.stageRawImage({ source: 'paste', label: '保留.png', mimeType: 'image/png', bytes: onePixelPng });
+    const obsolete = await screen.stageRawImage({ source: 'paste', label: '旧图.png', mimeType: 'image/png', bytes: onePixelPng });
+    const adopted = f.lead.adoptStagedImages([kept.id], [obsolete.id, randomUUID()]);
+    assert.deepEqual(adopted.map(item => item.id), [kept.id]);
+    assert.deepEqual(screen.listStaged().map(item => item.id), [kept.id]);
+    assert.throws(
+      () => f.lead.adoptStagedImages([randomUUID()], []),
+      (error: unknown) => error instanceof UserError && error.status === 404,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('Phase 2A：模型与交付成功但末尾 cleanupSession 失败时，Run 判失败且已提交图片不回滚', async () => {
+  const f = await fixture();
+  try {
+    const screen = new ScreenCapability({
+      port: screenPort(),
+      preferences: new ScreenPreferences(join(f.root, 'data')),
+    });
+    const store = new Store(join(f.root, 'data', 'cleanup-boundary.sqlite'));
+    const runtime = new FakeRuntime(async turn => {
+      await turn.onPeerAction({
+        kind: 'capability',
+        capability: 'browser',
+        action: { name: 'list_tabs' },
+      });
+      return { text: '模型与交付均已完成' };
+    });
+    const lead = new Workbench({
+      store,
+      agent: runtime,
+      directory: join(f.root, 'data'),
+      settings,
+      idleMs: 600000,
+      screen,
+      supportsImage: () => true,
+      browser: () => ({
+        async execute() { return { tree: { running: false, port: null, error: null, browsers: [] } }; },
+        async close() { throw new Error('browser cleanup failed'); },
+      }),
+    });
+    try {
+      const task = lead.createTask({ title: '提交后清理失败边界' });
+      const staged = await screen.stageRawImage({
+        source: 'screen',
+        label: '已提交截图.png',
+        mimeType: 'image/png',
+        bytes: onePixelPng,
+      });
+      lead.sendTaskMessage({
+        taskId: task.id,
+        text: '保留已提交截图',
+        requestId: randomUUID(),
+        stagedImageIds: [staged.id],
+      });
+      await lead.wait(task.primarySessionId);
+      const detail = lead.getTask(task.id);
+      assert.equal(detail.runs[0]?.status, 'failed');
+      assert.match(detail.runs[0]?.error ?? '', /browser cleanup failed/);
+      assert.equal(screen.listStaged().length, 0);
+      const attachment = detail.events.flatMap(event => event.screenAttachments ?? [])[0];
+      assert.ok(attachment?.path);
+      const screenshot = await lead.taskScreenshot({
+        taskId: task.id,
+        sessionId: task.primarySessionId,
+        eventId: detail.events.find(event => event.screenAttachments?.length)!.id,
+        path: attachment.path,
+      });
+      assert.match(screenshot, /^data:image\/png;base64,/);
+    } finally {
+      await lead.shutdown().catch(() => {});
+      store.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('deleteTask 同步清理 screen-* 与任务自有会话目录（含图片 base64），同时保留 data/pi 与历史用量', async () => {
+  const f = await fixture(undefined, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  try {
+    const taskDirectory = join(f.root, 'data', 'browser-tasks', f.sessionId);
+    const sessionDirectory = join(f.root, 'data', 'sessions', f.sessionId);
+    await mkdir(taskDirectory, { recursive: true });
+    await mkdir(sessionDirectory, { recursive: true });
+    const screenFile = join(taskDirectory, `screen-${randomUUID()}.png`);
+    const sessionFile = join(sessionDirectory, 'session.jsonl');
+    await writeFile(screenFile, onePixelPng);
+    await writeFile(sessionFile, `{"type":"message","message":{"role":"user","content":[{"type":"image","data":"${onePixelPng.toString('base64')}","mimeType":"image/png"}]}}\n`);
+
+    const piDirectory = join(f.root, 'data', 'pi');
+    await mkdir(piDirectory, { recursive: true });
+    await writeFile(join(piDirectory, 'keep.json'), '{"keep":true}\n');
+    f.store.workspace.recordUsage(f.sessionId, null, {
+      entryId: 'delete-task-keep-usage',
+      timestamp: '2026-12-05T00:00:00.000Z',
+      provider: 'fixture',
+      model: 'model',
+      input: 12,
+      output: 8,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 20,
+    });
+
+    await f.lead.deleteTask(f.task.id);
+    assert.deepEqual((await readdir(taskDirectory).catch(() => [])).filter(name => name.startsWith('screen-')), []);
+    await assert.rejects(stat(sessionDirectory), { code: 'ENOENT' });
+    assert.equal(await readFile(join(piDirectory, 'keep.json'), 'utf8'), '{"keep":true}\n');
+    assert.equal(f.store.workspace.usage().totals.totalTokens, 20);
+  } finally {
+    await f.close();
+  }
+});
+
+test('deleteTask 在数据库删除失败时原子回滚 screen-* 与会话目录，重试成功后彻底删除', async () => {
+  const f = await fixture(undefined, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  try {
+    const taskDirectory = join(f.root, 'data', 'browser-tasks', f.sessionId);
+    const sessionDirectory = join(f.root, 'data', 'sessions', f.sessionId);
+    await mkdir(taskDirectory, { recursive: true });
+    await mkdir(sessionDirectory, { recursive: true });
+    const screenFile = join(taskDirectory, `screen-${randomUUID()}.png`);
+    const sessionFile = join(sessionDirectory, 'session.jsonl');
+    const sessionPayload = `{"type":"message","message":{"role":"user","content":[{"type":"image","data":"${onePixelPng.toString('base64')}","mimeType":"image/png"}]}}\n`;
+    await writeFile(screenFile, onePixelPng);
+    await writeFile(sessionFile, sessionPayload);
+
+    const originalDeleteTask = f.store.workspace.deleteTask.bind(f.store.workspace);
+    let failNext = true;
+    f.store.workspace.deleteTask = (taskId: string) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error('sqlite busy');
+      }
+      return originalDeleteTask(taskId);
+    };
+
+    await assert.rejects(f.lead.deleteTask(f.task.id), /sqlite busy/);
+    assert.equal(f.lead.getTask(f.task.id).task.id, f.task.id);
+    assert.deepEqual(await readFile(screenFile), onePixelPng);
+    assert.equal(await readFile(sessionFile, 'utf8'), sessionPayload);
+    await assert.rejects(stat(join(f.root, 'data', '.delete-quarantine')), { code: 'ENOENT' });
+
+    await f.lead.deleteTask(f.task.id);
+    assert.throws(() => f.lead.getTask(f.task.id), /找不到该任务/);
+    await assert.rejects(stat(screenFile), { code: 'ENOENT' });
+    await assert.rejects(stat(sessionDirectory), { code: 'ENOENT' });
+    await assert.rejects(stat(join(f.root, 'data', '.delete-quarantine')), { code: 'ENOENT' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('Workbench.recover 对超过 32 MiB 的持久化图片会话正常恢复用量且不报损坏', async () => {
+  const f = await fixture(undefined, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  const dataDir = join(f.root, 'data');
+  const cwd = join(dataDir, 'browser-tasks', f.sessionId);
+  const sessionDirectory = join(dataDir, 'sessions', f.sessionId);
+  await mkdir(cwd, { recursive: true });
+  await mkdir(sessionDirectory, { recursive: true });
+  const manager = SessionManager.create(cwd, sessionDirectory, { id: f.sessionId });
+  manager.appendMessage({
+    role: 'user',
+    content: [
+      { type: 'text', text: '恢复大图用量' },
+      { type: 'image', data: Buffer.alloc(32 * 1024 * 1024).toString('base64'), mimeType: 'image/png' },
+    ],
+    timestamp: Date.now(),
+  });
+  manager.appendMessage({
+    ...fauxAssistantMessage('大图用量回复'),
+    usage: {
+      input: 200,
+      output: 40,
+      cacheRead: 10,
+      cacheWrite: 0,
+      totalTokens: 250,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  });
+  const sessionFile = manager.getSessionFile()!;
+  assert.ok((await stat(sessionFile)).size > 32 * 1024 * 1024);
+  f.store.agents.save({ ...f.store.agents.get(f.sessionId), sessionFile, pid: null });
+  await f.lead.shutdown();
+  f.store.close();
+
+  const recoveredStore = new Store(f.db);
+  const recoveredLead = new Workbench({
+    store: recoveredStore,
+    agent: new FakeRuntime(),
+    directory: dataDir,
+    settings,
+    idleMs: 600000,
+  });
+  try {
+    await recoveredLead.recover();
+    const usage = recoveredStore.workspace.usage({ taskId: f.task.id });
+    assert.equal(usage.entries, 1);
+    assert.equal(usage.totals.totalTokens, 250);
+    const events = recoveredLead.getTask(f.task.id).events;
+    assert.equal(events.some(event => event.text.includes('历史会话用量暂未采集')), false);
+  } finally {
+    await recoveredLead.shutdown();
+    recoveredStore.close();
+    await rm(f.root, { recursive: true, force: true });
   }
 });

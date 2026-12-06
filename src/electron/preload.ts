@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
 import type { GoalLeadApi, BridgeResult, CompanionEvent, AppTheme } from './contract.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcChannel, IpcMethod, IpcPackArgs } from './ipc-manifest.ts';
@@ -31,13 +31,14 @@ function packArguments(packArgs: IpcPackArgs, args: unknown[]): unknown {
   }
 }
 
-type ApiMethod = Exclude<keyof GoalLeadApi, 'onCompanionEvent'>;
+type ApiMethod = Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'getPathForFile'>;
 const invoke = <T>(method: IpcMethod) => (...args: unknown[]): Promise<T> =>
   call(IPC_MANIFEST[method].channel as IpcChannel, packArguments(IPC_MANIFEST[method].packArgs, args));
 
 const api = {
   cspNonce, initialTheme,
   ...Object.fromEntries((Object.keys(IPC_MANIFEST) as ApiMethod[]).map(method => [method, invoke(method)])),
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
   onCompanionEvent: (listener: (event: CompanionEvent) => void) => {
     const wrapped = (_event: IpcRendererEvent, payload: CompanionEvent) => {
       listener(payload);

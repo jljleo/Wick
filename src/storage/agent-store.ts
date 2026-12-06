@@ -164,12 +164,14 @@ export class AgentRecords {
     }
   }
 
-  startTurn(id: string, text: string, senderAgentId: string | null, requestId: string = randomUUID()): AgentTurn {
+  startTurn(id: string, text: string, senderAgentId: string | null, requestId: string = randomUUID(),
+    imageIds?: string[]): AgentTurn {
     return this.#transaction(() => {
       const agent = this.get(id);
       const existing = this.turnByRequestId(id, requestId);
       if (existing) {
-        if (existing.text !== text || existing.senderAgentId !== senderAgentId) {
+        if (existing.text !== text || existing.senderAgentId !== senderAgentId
+          || JSON.stringify(existing.imageIds ?? []) !== JSON.stringify(imageIds ?? [])) {
           throw new UserError('请求标识已用于另一条消息。', 409);
         }
         return existing;
@@ -177,6 +179,7 @@ export class AgentRecords {
       if (['running', 'stopping'].includes(agent.status)) throw new UserError('Agent 正在处理上一条消息。', 409);
       const run = agentTurnSchema.parse({
         id: randomUUID(), agentId: id, senderAgentId, requestId, status: 'running', text, result: null, error: null,
+        ...(imageIds?.length ? { imageIds: [...imageIds] } : {}),
         failure: null, startedAt: now(), finishedAt: null,
       });
       this.#db.prepare('INSERT INTO agent_turns VALUES(?,?,?)').run(run.id, id, JSON.stringify(run));

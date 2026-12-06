@@ -1,22 +1,22 @@
-import * as Popover from '@radix-ui/react-popover';
-import * as Tooltip from '@radix-ui/react-tooltip';
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type FormEventHandler, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type FormEventHandler, type FormHTMLAttributes, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
 import { ArrowUp, Check, Globe, Plus, X } from 'reicon-react';
 import type { BrowserTarget } from '../../../electron/contract.ts';
 import { cn } from '../../lib/cn.ts';
 import { Button } from '../ui/button.tsx';
-import { AppTooltip } from '../ui/tooltip.tsx';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.tsx';
+import { AppTooltip, TooltipProvider } from '../ui/tooltip.tsx';
 
-export interface PromptInputProps {
+export interface PromptInputProps extends Omit<FormHTMLAttributes<HTMLFormElement>, 'children' | 'onSubmit'> {
   onSubmit: FormEventHandler<HTMLFormElement>;
   children: ReactNode;
   className?: string;
 }
 
-export function PromptInput({ onSubmit, children, className }: PromptInputProps) {
+export function PromptInput({ onSubmit, children, className, ...props }: PromptInputProps) {
   return (
-    <Tooltip.Provider delayDuration={350}>
+    <TooltipProvider delayDuration={350}>
       <form
+        {...props}
         onSubmit={onSubmit}
         className={cn(
           'rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--accent-solid)]/65 focus-within:ring-2 focus-within:ring-[var(--accent-solid)]/15',
@@ -25,7 +25,7 @@ export function PromptInput({ onSubmit, children, className }: PromptInputProps)
       >
         {children}
       </form>
-    </Tooltip.Provider>
+    </TooltipProvider>
   );
 }
 
@@ -96,29 +96,28 @@ export function BrowserContextPicker({
   const [open, setOpen] = useState(false);
   const label = triggerLabel ?? '附加网页';
   return (
-    <Tooltip.Provider delayDuration={350}>
-      <Popover.Root open={open} onOpenChange={setOpen}>
-      <AppTooltip label={label}>
-        <Popover.Trigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size={triggerLabel ? 'sm' : 'icon-sm'}
-            aria-label={label}
-            disabled={disabled}
-            className={triggerLabel ? 'gap-1.5' : 'text-[var(--text-secondary)]'}
-          >
-            <Plus size={15} aria-hidden="true" />
-            {triggerLabel && <span>{triggerLabel}</span>}
-          </Button>
-        </Popover.Trigger>
-      </AppTooltip>
-      <Popover.Portal>
-        <Popover.Content
+    <TooltipProvider delayDuration={350}>
+      <Popover open={open} onOpenChange={setOpen}>
+        <AppTooltip label={label}>
+          <PopoverTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size={triggerLabel ? 'sm' : 'icon-sm'}
+              aria-label={label}
+              disabled={disabled}
+              className={triggerLabel ? 'gap-1.5' : 'text-[var(--text-secondary)]'}
+            >
+              <Plus size={15} aria-hidden="true" />
+              {triggerLabel && <span>{triggerLabel}</span>}
+            </Button>
+          </PopoverTrigger>
+        </AppTooltip>
+        <PopoverContent
           side="top"
           align="start"
           sideOffset={8}
-          className="z-50 max-w-[min(360px,calc(100vw-32px))] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-1.5 shadow-[var(--shadow-popover)]"
+          className="max-w-[min(360px,calc(100vw-32px))]"
         >
           <div role="listbox" aria-label="选择网页" className="grid max-h-[240px] gap-0.5 overflow-y-auto">
             {choices.map(choice => (
@@ -139,10 +138,9 @@ export function BrowserContextPicker({
             ))}
             {!choices.length && <p className="m-0 px-2.5 py-2 text-[12px] text-[var(--text-muted)]">暂无可用网页</p>}
           </div>
-        </Popover.Content>
-      </Popover.Portal>
-      </Popover.Root>
-    </Tooltip.Provider>
+        </PopoverContent>
+      </Popover>
+    </TooltipProvider>
   );
 }
 
@@ -174,14 +172,6 @@ export function BrowserContextChip({
 export function ComposerCharacterCount({ length, limit }: { length: number; limit: number }) {
   if (length <= limit * 0.8) return null;
   return <span aria-live="polite" className="shrink-0 text-[12px] text-[var(--text-muted)] tabular-nums">{length} / {limit}</span>;
-}
-
-export function ComposerModelLabel({ model }: { model?: string }) {
-  return (
-    <span className="max-w-[160px] truncate text-[12px] text-[var(--text-secondary)]" title={model || '未配置模型'}>
-      {model || '未配置模型'}
-    </span>
-  );
 }
 
 export function ComposerSendButton({ label = '发送', disabled, variant = 'primary' }: { label?: string; disabled?: boolean; variant?: 'primary' | 'secondary' }) {

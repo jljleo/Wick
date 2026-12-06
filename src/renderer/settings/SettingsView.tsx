@@ -8,11 +8,13 @@ import { ModelUsageSection, type ModelDraftState } from './ModelUsageSection.tsx
 import { GeneralSection } from './GeneralSection.tsx';
 import { HotkeyCompanionSection } from './HotkeyCompanionSection.tsx';
 import { BrowserSection } from './BrowserSection.tsx';
+import { ScreenSettingsSection } from './ScreenSettingsSection.tsx';
 import { UpcomingCapabilitySection } from './UpcomingCapabilitySection.tsx';
 
 export interface SettingsViewProps {
   section: SettingsSection;
   onSelectSection: (section: SettingsSection) => void;
+  modelTaskId?: string;
 }
 
 const groups = [
@@ -44,7 +46,7 @@ function toDraftState(source: PiSettings): ModelDraftState {
   };
 }
 
-export function SettingsView({ section, onSelectSection }: SettingsViewProps): JSX.Element {
+export function SettingsView({ section, onSelectSection, modelTaskId }: SettingsViewProps): JSX.Element {
   const agent = useAppStore(state => state.agentState);
   const [modelDraft, setModelDraft] = useState<ModelDraftState | null>(() =>
     agent ? toDraftState(agent.settings) : null,
@@ -100,6 +102,7 @@ export function SettingsView({ section, onSelectSection }: SettingsViewProps): J
             <ModelUsageSection
               draft={modelDraft}
               setDraft={setModelDraft}
+              modelTaskId={modelTaskId}
               onResetDraft={() => {
                 if (agent) setModelDraft(toDraftState(agent.settings));
               }}
@@ -110,6 +113,8 @@ export function SettingsView({ section, onSelectSection }: SettingsViewProps): J
             <HotkeyCompanionSection />
           ) : section === 'browser' ? (
             <BrowserSection />
+          ) : section === 'screen' ? (
+            <ScreenSettingsSection />
           ) : (
             <UpcomingCapabilitySection section={section} />
           )}

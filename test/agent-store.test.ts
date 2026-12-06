@@ -125,3 +125,45 @@ test('读取历史遗留 browser 键的 agent_events 行时兼容剥离且可正
     await rm(join(f.path, '..'), { recursive: true, force: true });
   }
 });
+
+test('看屏附件事件向后兼容持久化，并严格拒绝非法路径与未知字段', async () => {
+  const f = await fixture();
+  const agent = newAgent({ title: '看屏任务', model });
+  try {
+    f.store.agents.create(agent);
+    const run = f.store.agents.startTurn(agent.id, '看看当前屏幕', null);
+    const attachment = {
+      id: randomUUID(),
+      source: 'screen' as const,
+      label: '当前屏幕',
+      mimeType: 'image/png' as const,
+      path: `screen-${randomUUID()}.png`,
+      ephemeral: false,
+    };
+    f.store.agents.event(agent.id, run.id, {
+      kind: 'status',
+      text: '已附带 1 张图片。',
+      exitCode: null,
+      screenAttachments: [attachment],
+    });
+    assert.throws(() => f.store.agents.event(agent.id, run.id, {
+      kind: 'status',
+      text: '路径越界',
+      exitCode: null,
+      screenAttachments: [{ ...attachment, path: '../outside.png' }],
+    }));
+    assert.throws(() => f.store.agents.event(agent.id, run.id, {
+      kind: 'status',
+      text: '未知字段',
+      exitCode: null,
+      screenAttachments: [{ ...attachment, extra: true }],
+    } as never));
+
+    f.store.agents.finishTurn(agent.id, run.id, 'succeeded', '已查看', null);
+    f.reopen();
+    const [event] = f.store.agents.events([agent.id]);
+    assert.deepEqual(event?.screenAttachments, [attachment]);
+  } finally {
+    await f.close();
+  }
+});

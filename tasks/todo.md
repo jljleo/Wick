@@ -39,12 +39,55 @@
   - 当前 CapabilityHub 已支持独立 adapter seam，但 Workbench/PiSession 仍装配唯一内置浏览器能力；Scheduler 管执行策略，Workbench 仍管进程身份与持久化。上述字面深化项不冒充通用插件框架或进程池重写，留待对应实际能力/Phase 3 决策。
   - 验证快照：`npm run check`、`npm run build`、`npm test` 通过（UI **138/138**，Node/Electron **236/236**，无跳过）；`npm run smoke:ui -- --preset all --theme both --size 960x640` 通过（双主题 32 张截图，零 console/page error）；双 Worker 协议互斥 **4/4**，主进程及其引用共享 chunk 无 Pi SDK 运行时依赖，`git diff --check` 通过。
   - 本轮为审查意见核实、TDD 回归与实现者自审，未另派独立审阅者；真实供应商调用、日常 Chrome 配对联调、macOS 全屏 Space/真实快捷键冲突仍待人工验收。
+- [x] **WALLA Phase 2A 多模态传图与轻量按需看屏（2026-12-04）**：按 01–06 依赖顺序完成模型视觉能力、宿主看屏服务、Workbench/IPC、Composer 图片芯片、设置/时间轴与全链路验收；SQLite 保持 v8，未实现 Phase 2B/2C、第二全局热键或自动带屏。
+  - 01 模型与协议：目录按 Pi SDK `model.input` 暴露 `supportsImage`；多张 `PromptImage` 透传；`Workbench` 与 `pi-session.ts` 双检先检后发；`ephemeral` 在 `appendMessage` 写入前过滤 base64，仅通过当轮 `transformContext` 投影给模型并保留可解析文本占位。
+  - 02 宿主看屏：新增 `ScreenCapability`、内存端口注入与独立 `data/screen-settings.json`（`0o600` 原子写入）；持久图片以 `screen-*` 写入任务目录，阅后即焚产生零 PNG；事件 `screenAttachments` 为严格可选扩展。
+  - 03 Workbench/IPC：新增看屏 capture/stage/discard/settings/permission/window/preview 通道，全部经 `IPC_MANIFEST` 与 Zod `.strict()`；非视觉发送不消费暂存图片，删任务仅清 `screen-*` 并保留 `data/pi/` 与历史用量。
+  - 04 Composer：工作台常驻/详情与伴侣 CommandBar 支持看屏幕/窗口、粘贴、多图拖入、预览/移除和模型跳转；与 Browser Tab 芯片并存。
+  - 05 设置与产物：真实「按需看屏」设置支持权限刷新/系统设置跳转与阅后即焚；Timeline 展示持久图片，ArtifactGallery 排除 ephemeral 死图。
+  - 06 验证：`npm run check`、`npm run build`、`npm test`、`npm run smoke:ui -- --preset all --theme both --size 960x640` 与 `git diff --check` 全通过；Phase 2A Electron E2E **1/1**，UI **152/152**（10 文件），Node/Electron **255/255**，双主题 32 张截图零 console/page error、零横向溢出、零 skip。
+  - 仍待人工真机抽查：macOS 真实 TCC 屏幕录制授权弹窗、真实视觉供应商多模态调用、真实窗口列表与自身窗口避让观感。
+- [x] **WALLA Phase 2A 审查修复（2026-12-05）**：按独立审查关闭七项——阅后即焚写入前过滤与当轮投影、32 MiB 单源大小与解码校验、原任务切视觉模型重试、权限前置分流、图片幂等/失败保图、跨窗图片交接与空 MIME 拖入；清理改为 inode 代际隔离，临时文件写入与 rename 均记录路径/ino，失败只保留待重试项，成功后先提交再释放会话资源。
+  - **E2E 与残留项收口（2026-12-05）**：修复真实 Electron 烟测中伴侣 `CommandBar` 多图裁切输入框/发送按钮问题（`command` 默认高度 `268px`、紧凑图片条两行限高滚动、固定头部/底部与下拉左分隔线，并新增 `smoke:ui` 视口裁切断言）；权限拒绝/失败时自动收起「选择特定窗口」空列表；修复 macOS `getMediaAccessStatus('screen')` 首次即返回 `denied` 的 TCC 注册死锁（`main.ts` 在放行触发轻量 `desktopCapturer.getSources` 后再按需引导至系统设置并提示开发模式需授权终端/Electron）；macOS/Windows 下截屏避让改用 `setOpacity(0)` 保持原有 Z-order 与焦点（避免后台工作台被 `showInactive()` 顶到前台）；切入主窗/设置、聚焦主窗或完成交接时自动将伴侣展开窗收起为 `buddy`，避免 `alwaysOnTop` 悬浮窗居中遮挡主窗且保留未交接草稿与暂存图；`Workbench` 抽取 `#requireScreen()` 统一空检查，`adoptStagedImages` 对已失效 `discardIds` 幂等跳过，并补充 `cleanupSession` 失败但已提交图片不回滚回归测试。
+  - 验证快照：`npm run check`、`npm run build`、`npm test`、`npm run smoke:ui -- --preset all --theme both --size 960x640`、`git diff --check` 全通过；UI **167/167**（10 文件）、Node/Electron **269/269**（无跳过），双主题 **38** 张截图、零 console/page error，且伴侣窗 0 图与 6 图均无裁切。两个全新只读独立 Standards/Spec 复审上下文均无阻断项；Spec 对 ephemeral 注入时序的疑点由真实 Pi SDK + fauxProvider 用例（模型收到 5 张、磁盘零 base64）反证。
+  - 仍未覆盖：真实 macOS TCC 授权/拒绝/恢复、真实视觉供应商调用、真实窗口列表与避让观感；上述复审为静态审查，不替代真机验收。
+
+- [x] **WALLA 界面遮挡、层级冲突与高频交互修复（Wave A–C，2026-12-05）**：按 P0→P1 三波次收口伴侣浮窗、主窗弹层与设置/Composer 可见性。
+  - **Wave A 伴侣浮窗**：置顶级别由 `screen-saver` 降为 `floating`；主窗聚焦/应用隐藏时收起 `buddy` 小方盒，失焦/最小化后恢复（保留交接保护与展开窗收起）；`CommandBar`/`GlanceBubble` 顶栏支持原生拖拽；移除宿主对 `Escape` 的抢断，改由渲染层在内层 Radix 弹层打开时优先放行；窗口列表 Popover 自适应可用高度并在命令栏打开时临时扩至 `360px`；图片预览在伴侣内临时扩容 `680×520` 后恢复原尺寸并保留草稿与图片；`CommandBar` 命令窗改为顶部锚定，图片/目标条/警告计入高度预算（最高 360px）。
+  - **Wave B 主窗层级**：`SafeMarkdown` 链接确认层升至 `z-[95]`；`DialogOverlay`/`DialogContent` 新增 `layer="nested"`（`z-[85]`/`z-[90]`），QuickLook 内截图预览正确压暗下层且 `Esc` 只关最上层；常驻 `@` 菜单改为锚定 Composer 顶部、放行触发按钮焦点（不再 120ms 闪退）并避免遮挡正在输入的正文。
+  - **Wave C 一致性收口**：`GlanceBubble` 按 `input`/`plan`/`confirmation`/错误态动态定高，填写中的回答写入草稿保护且单次 `Esc` 不丢表单；QuickLook 脏草稿 `Esc`/遮罩给出提示并支持双击 `Esc` 放弃关闭；`ImageContextBar` 改为独立纵向容器、报错行接入 `clearScreenError`，「+ 新建任务」补齐看屏图片、粘贴/拖入与仅图片发送；`Cmd/Ctrl+N` 仅在工作台激活且无弹窗时生效；设置页供应商/浏览器关键次级操作取消 `opacity-0` 盲 hover；`TaskComposer` 在 `blocked` 态禁用网页选择、`running` 态输入框只读并给出提示；小方盒 `...` 按钮与 hover 文案不再重叠并提升浅色静息对比度；主窗 QuickLook 隐藏多余的「在工作台展开」。
+  - 验证快照：`npm run check`（tsc + `check:pi-sdk` + `check:ui`）、`npm run build`、`npm test`、`npm run smoke:ui -- --preset all --theme both --size 960x640`、`git diff --check` 全通过；UI **180/180**（10 文件）、Node/Electron **270/270**（无跳过），双主题 **38** 张截图零 console/page error，新增烟测断言覆盖主窗聚焦隐藏 buddy、`@` 菜单不闪退且位于输入框上方、QuickLook 内截图层级；人工查看 `companion-*`、`workbench-quicklook-*`、`workbench-artifact-*`、`workbench-compact-reference-*`、`workbench-image-handoff-*`、`settings-*` 截图无遮挡/裁切残留。
+  - 未覆盖：真实供应商模型调用、日常 Chrome 扩展配对联调、macOS 全屏 Space/多显示器与真实 TCC 授权仍待人工验收；`handleCompanionEscape` 保留为状态机方法，宿主不再抢断 `Escape`。
+
+- [x] **WALLA Standards / Spec 审查修复（2026-12-05）**：逐项关闭独立审查的 7 项硬性与 4 项 Spec 冲突，并同步冻结文档。
+  - **文档与实现对齐**：DESIGN §2 与 [ADR-0001](../docs/adr/0001-dual-window-companion-topology.md) 正式改为 `floating` 置顶（不压过 Spotlight/通知中心/系统菜单），并记录主窗聚焦隐藏小方盒；DESIGN §4.4 增补设置页供应商连接/断开、浏览器撤销配对/切换标签/复制路径常驻可见的显式例外；PRODUCT 将 Phase 2A 多模态与按需看屏移入已运行基线，只保留 Phase 2B–4 为待实施。
+  - **修复串用与导航**：`App` 在普通 `openSettings()` 与顶栏 Tabs 切换时清空任务级 `settingsTaskId`，避免任务 A 的模型目标泄漏到后续全局保存；新任务草稿图片改用独立 `draft` Context 范围，不再与常驻对话共用暂存图片；`CommandBar` 未配置模型时发送按钮降为 secondary。
+  - **恢复冻结焦点纪律**：待办或未读交付的纸条与填写中的回答一并写入草稿保护，失焦不再收起；无待办/未读的普通纸条仍按新约定失焦收起。
+  - **媒体缓存**：`ArtifactGallery` 增加模块级有界截图缓存（上限 120），切换任务后返回复用已加载图片，不再重复请求。
+  - **独立复核收口**：将 `AppContent` 中清理 `quickLookHintTimer` 的 `useEffect` 移至早退分支之前消除 React Rules of Hooks 违规；为 `.mention-picker[data-state="closed"]` 关闭退场动画并在 `smoke:ui` 断言卸载，消除选择 `@` 项后菜单残影漂移到左上角 `(0, 0)` 的视觉问题。
+  - 未合并项：图片粘贴/拖入 handler 在四个 Composer 仍重复（判断项，后续抽共享 helper）；`handleCompanionEscape` 保留为状态机方法，宿主不抢断 `Escape`。
+  - 验证快照：`npm run check`、`npm run build`、`npm test`、`npm run smoke:ui -- --preset all --theme both --size 960x640`、`git diff --check` 全通过；UI **184/184**（10 文件，无 Hooks 报错）、Node/Electron **270/270**（无跳过），双主题 **38** 张截图零 console/page error。
+
+- [x] **WALLA 主窗顶栏、常驻空态与 Codex 风格模型切换精简（2026-12-06）**：按三项交互工单完成顶栏去重、空态收缩与全 Composer 就地模型/思考强度选择器。
+  - **顶栏精简**：移除默认模型胶囊与「唤出投喂口」按钮及 `formatShortcutLabel` 死代码；右侧仅保留浏览器连接数、主题切换与工作台视图下的任务面板折叠，伴侣唤出回归全局快捷键、托盘与桌面小方盒。
+  - **空态聚焦**：删除常驻空态三张无专属能力的 `STARTERS` 引导卡与重复的「附加当前浏览器标签页」入口（含 `onCreateStarter` 透传与图标导入），空态只留机器人 + 「新对话」+ 输入区；侧栏「+ 新建任务」与 `Cmd+N` 保留。
+  - **就地模型选择器**：新增共享 `ComposerModelPicker`，替换静态 `ComposerModelLabel` 并接入常驻、任务详情（携带 `taskId`）、新建草稿与伴侣 `CommandBar`（携带 `attachedTask?.id`）；Popover 按已配置供应商分组、模型多时提供搜索、标记「视觉」、内联思考强度分段切换（切模型时非法档位回退 `medium` 或首档），`selectModel` 即刻保存并 `refreshAgent()`，任务级同时 `refreshWorkspace()`；执行中锁定、空目录引导与「管理供应商与认证…」设置兜底；伴侣打开时窗口临时扩至 `360px`、内容约束到 Radix 可用高度，`Esc` 只关浮层不收起小窗（新增窗口捕获阶段记录，兼容 Radix 在捕获阶段先卸载弹层的时序）。
+  - **浮层视觉打磨**：思考强度改为 `ui/SegmentedControl` 等宽连通式分段控件（与顶栏/侧栏分段控件同一套本地 UI 组件规范，选中为卡片底 + 琥珀文字），替代一排独立描边胶囊；模型视觉能力改为低对比眼睛图标，底栏加设置图标；打开时自动将当前模型居中并对齐完整行动态滚动，右侧留白避开原生滚动条，搜索框补聚焦环。
+  - 验证快照：`npm run check`（tsc + `check:pi-sdk` + `check:ui`）、`npm run build`、`npm test`、`npm run smoke:ui -- --preset all --theme both --size 960x640`、`git diff --check` 全通过；UI **188/188**（10 文件，无 Hooks 警告）、Node/Electron **270/270**（无跳过），双主题 **42** 张截图零 console/page error；新增 `workbench-model-picker-*` / `companion-model-picker-*` 断言浮层不越界、伴侣窗打开时 `innerHeight = 360`，并人工查看 `workbench-permanent-*`、`workbench-detail-*`、`companion-command-*`、`*-model-picker-*` 无裁切。
+  - **工程护栏加固与截图复核收口（2026-12-06）**：
+    - `test/ui/setup.ts` 接入未预期 `console.error` 自动失败保护；`scripts/check-ui-guardrails.mjs` 与 `test/ui-guardrails.test.js` 将 `screen` 纳入 Renderer 跨层信任边界检查（5/5）；
+    - [ADR-0001](../docs/adr/0001-dual-window-companion-topology.md) 与 [架构与数据](../docs/architecture.md) 补齐 macOS 看屏 `setOpacity(0)` 与首次 `desktopCapturer.getSources` TCC 注册约束；[CODING_STANDARDS.md](../CODING_STANDARDS.md) 新增第 10 条（多入口一致性、无框窗弹层与截图目检）；[AGENTS.md](../AGENTS.md) 单文件 UI 命令改为自带 `CI=1` 的 `npm run test:ui -- <file>`，[README.md](../README.md) 注明 `npm test` 与 `smoke:ui` 在 macOS 上须串行执行。
+    - 子 Agent 目检 16 张烟测截图后捕获 `workbench-model-picker` 在 `960×640` 向上弹出遮挡顶栏状态区问题，已在 [ComposerModelPicker.tsx](../src/renderer/components/ComposerModelPicker.tsx) 约束 `max-h-[min(360px,var(--radix-popover-content-available-height))]` 与顶部碰撞边距、伴侣端传 `side="bottom"`，并在 [scripts/ui-smoke.mjs](../scripts/ui-smoke.mjs) 补齐 `GlanceBubble` 裁切断言与工作台模型选择器不越界顶栏断言。
+    - 最新验证快照：`npm run check`（`tsc --noEmit` + `check:pi-sdk` + `check:ui`）、`npm run build`、`npm test`（UI **191/191**，10 文件零意外 `console.error`；Node/Electron **275/275**，无跳过）、`npm run smoke:ui -- --preset all --theme both --size 960x640`（双主题 **46** 张截图，零 console/page error）及 `git diff --check` 全通过；复检子 Agent 检查全部关键截图确认无顶栏遮挡与裁切。
+    - **UI 组件规范化、9 项审查修复与复盘加固（2026-12-06）**：补全 `src/renderer/components/ui/` 原语（`alert-dialog`、`popover`、`switch`、`alert`、`setting-row`、`dialog`/`tabs`/`tooltip`/`select` 组合原语），全量迁移业务层移除直接 `@radix-ui/*` 导入并删除 `ToggleSwitch.tsx`；完成 `deleteTask` 同盘隔离区原子清理 `screen-*` + `sessions/`（DB 失败完整回滚）、`reconcileImageSubmissions` 提交后清理失败芯片对账、`readSavedSessionUsage` 放开 >32 MiB 会话用量恢复、`ArtifactGallery` 失败不缓存与 2 MiB 大图阈值、共享 `readValidatedSessionEntries` 单一校验真源、`check-ui-guardrails.mjs` 增设 `@radix-ui/*` 边界 / 非预览设置页烟测全覆盖 / 禁止无用 `ui/index` 导出桶三条机械护栏，并同步 `CODING_STANDARDS.md`、`AGENTS.md`、`README.md` 与 `docs/architecture.md`。最终验证：`npm run check`、`npm run build`、UI **191/191**（10 文件）、Node/Electron **276/276**（无跳过）、`npm run smoke:ui`（双主题 **48** 张截图含全部可用设置页，零 console/page error）与 `git diff --check` 全通过。
+  - 未覆盖：真实供应商目录/视觉模型调用、macOS 全屏 Space 与真实快捷键冲突态仍待人工验收。
 
 ## 下一步：分阶段实施路线图
 
-1. **Phase 2 — L2 核心新能力（看屏 + 本地沙箱 + 技能/MCP）**：
-   - 主进程按需看屏（纯视频 `desktopCapturer` 光标屏/单窗 + 阅后即焚开关）与 Pi `ImageContent` 多模态传图；
-   - 默认产出目录 + `Folder Grant` 代理 + 废纸篓删除 + 三档受控 `Command` / 本地 `SKILL.md` / 懒加载 MCP 统一收口 `Approval` 闸门。
+1. **Phase 2 — L2 核心新能力（分 2A / 2B / 2C 三波次推进，保持 SQLite v8）**：
+   - **Phase 2A — 已完成**（[Phase 2A 规格](../.scratch/walla-phase2a-screen-multimodal/spec.md)）：Pi `ImageContent` 传图、粘贴/拖入、一键光标屏/单窗抓取、非视觉模型阻断、阅后即焚与「按需看屏」设置均已落地；
+   - **Phase 2B — 本地文件沙箱、受控命令与统一 `Approval`**：主进程 `CapabilityHub` 独占执行（Worker 保持 `noTools: 'builtin'`）、默认 `Artifact` 目录 + 拖入只读 `Local Path` + `Folder Grant`（已授权目录流畅读写、废纸篓删除逐次审批）、无默认短超时的三档受控 `Command` 与「本地文件与授权」设置页（`Approval` 崩溃作废、免批记忆仅进程内有效）；
+   - **Phase 2C — 本地 `Skill` 与主进程共享懒加载 `MCP`**：`data/skills/` + 手动添加外部技能目录（不覆盖内置 6 项 `Skill`）、主进程引入 `@modelcontextprotocol/sdk` 共享连接池（`deferred` 懒加载、配置指纹重审信任、非明确只读进 `Approval`）与「命令、技能与 MCP」设置页。
 2. **Phase 3 — 不限并发调度、全能力 `needs_review` 与 SQLite v9 迁移**：
    - 解除 `Workbench` 全局单锁与设置锁（不限并发 + 空闲 worker LRU 休眠）、落地 `(browserId, tabId)` 排他租约与独立 Chrome 工作窗、`Folder Grant` 读共享/写互斥、FIFO `Intervention` 队列及保留 `usage_records` 的 v8→v9 平滑迁移。
 3. **Phase 4 — 物理品牌重命名与打包验收**：

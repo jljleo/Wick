@@ -1,42 +1,20 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import * as Popover from '@radix-ui/react-popover';
-import { AtSign, ChevronRight, Globe, Plus, Sparkles, TaskSquare, X } from 'reicon-react';
+import { AtSign, ChevronRight, Plus, Sparkles, TaskSquare, X } from 'reicon-react';
 import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
 import { formatUiError } from '../lib/errors.ts';
-import { needsBrowserOutcomeReview, selectWorkTasks, useAppStore } from '../store/app-store.ts';
+import { modelSupportsImage, needsBrowserOutcomeReview, sameStagedImageIds, selectWorkTasks, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
 import { Message } from '../components/ai-elements/message.tsx';
-import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerModelLabel, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
+import { ImageContextBar, imageFilesFromDataTransfer } from '../components/ImageContextBar.tsx';
 import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '../components/ui/popover.tsx';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
-
-const STARTERS = [
-  {
-    title: '整理信息',
-    description: '把笔记或会议纪要整理成摘要与行动项',
-    text: '请帮我整理以下信息：',
-    Icon: Sparkles,
-    iconClass: 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
-  },
-  {
-    title: '调研网页',
-    description: '比较多个网页中的方案、价格与结论',
-    text: '请帮我调研：',
-    Icon: Globe,
-    iconClass: 'bg-[rgba(60,197,135,0.14)] text-[var(--status-green)]',
-  },
-  {
-    title: '梳理计划',
-    description: '把目标拆成步骤、优先级与检查清单',
-    text: '请帮我梳理计划：',
-    Icon: TaskSquare,
-    iconClass: 'bg-[var(--bg-card)] text-[var(--text-secondary)]',
-  },
-];
 
 export type PermanentDraftState = {
   text: string;
@@ -49,6 +27,7 @@ export type PermanentOperationState = {
   operationId: string;
   requestId: string;
   text: string;
+  stagedImageIds: string[];
   taskId?: string;
 } | null;
 
@@ -100,7 +79,6 @@ export function PermanentChatView({
   onSelectTask,
   taskReferenceIds,
   onTaskCreated,
-  onCreateStarter,
 }: {
   draft: PermanentDraftState;
   setDraft: Dispatch<SetStateAction<PermanentDraftState>>;
@@ -110,7 +88,6 @@ export function PermanentChatView({
   onSelectTask: (id: string | null) => void;
   taskReferenceIds: string[];
   onTaskCreated: (taskId: string) => void;
-  onCreateStarter: (text: string) => void;
 }) {
   const workspace = useAppStore(state => state.workspace);
   const agent = useAppStore(state => state.agentState);
@@ -120,6 +97,11 @@ export function PermanentChatView({
   const details = useAppStore(state => state.taskDetails);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
+  const scope: ScreenInputScope = 'permanent';
+  const screenContext = useAppStore(state => state.screenContexts[scope]);
+  const stagedImages = screenContext?.stagedImages ?? [];
+  const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const { text, targetId, todo, browserTarget } = draft;
   const setText = (next: string | ((current: string) => string)) =>
     setDraft(current => ({ ...current, text: typeof next === 'function' ? next(current.text) : next }));
@@ -164,7 +146,6 @@ export function PermanentChatView({
     choice.target.browserId === browserTarget?.browserId && choice.target.tabId === browserTarget.tabId,
   );
   const staleBrowserTarget = Boolean(browserTarget && browserTree && !browserTargetExists);
-  const activeBrowserChoices = browserChoices.filter(choice => choice.active);
 
   const stream = [
     ...(home
@@ -211,7 +192,8 @@ export function PermanentChatView({
   const send = async () => {
     const isTodo = todo || text.startsWith('/task ');
     const content = (text.startsWith('/task ') ? text.slice(6) : text).trim();
-    if (!content || sending || workspace?.busy) return;
+    const stagedImageIds = stagedImages.map(image => image.id);
+    if ((!content && !stagedImageIds.length) || sending || workspace?.busy) return;
     if (staleBrowserTarget) {
       setError('原附加网页已关闭，请重新选择或移除网页。');
       return;
@@ -225,6 +207,13 @@ export function PermanentChatView({
       return;
     }
     const existing = target ?? (!isTodo ? home : undefined);
+    const destinationModel = existing?.participants.find(
+      participant => participant.sessionId === existing.primarySessionId,
+    )?.model ?? agent?.settings.agent;
+    if (stagedImageIds.length && !modelSupportsImage(agent, destinationModel)) {
+      setError('当前模型不支持图片输入，请先切换支持视觉的模型。');
+      return;
+    }
     const limit = existing?.status === 'paused' ? 4000 : 20000;
     if (content.length > limit) {
       setError(`内容不能超过 ${limit} 字。`);
@@ -237,7 +226,15 @@ export function PermanentChatView({
       setError('请先处理任务当前状态。');
       return;
     }
-    const pending = operation.current ?? { operationId: crypto.randomUUID(), requestId: crypto.randomUUID(), text: content };
+    if (operation.current && !sameStagedImageIds(operation.current.stagedImageIds, stagedImageIds)) {
+      const current = operation.current;
+      operation.current = current.taskId
+        ? { ...current, requestId: crypto.randomUUID(), text: content, stagedImageIds }
+        : null;
+    }
+    const pending = operation.current ?? {
+      operationId: crypto.randomUUID(), requestId: crypto.randomUUID(), text: content, stagedImageIds,
+    };
     operation.current = pending;
     setSending(true);
     setError('');
@@ -248,7 +245,7 @@ export function PermanentChatView({
           destination = (await getDesktopApi().getTask({ taskId: pending.taskId })).task;
         } else {
           destination = await getDesktopApi().createTask({
-            title: isTodo ? content.slice(0, 160) : 'WALLA 常驻对话',
+            title: isTodo ? content.slice(0, 160) || '图片任务' : 'WALLA 常驻对话',
             operationId: pending.operationId,
           });
           pending.taskId = destination.id;
@@ -261,9 +258,14 @@ export function PermanentChatView({
         text: pending.text,
         requestId: pending.requestId,
         ...(browserTarget ? { target: browserTarget } : {}),
+        ...(pending.stagedImageIds.length ? { stagedImageIds: pending.stagedImageIds } : {}),
       };
-      if (destination.status === 'paused') await getDesktopApi().interveneTask(input);
-      else await getDesktopApi().sendTaskMessage(input);
+      const sent = destination.status === 'paused'
+        ? await getDesktopApi().interveneTask(input)
+        : await getDesktopApi().sendTaskMessage(input);
+      trackImageSubmission(scope, {
+        taskId: destination.id, runId: sent.runId, imageIds: pending.stagedImageIds,
+      });
       setText('');
       setTargetId(null);
       setTodo(false);
@@ -272,13 +274,48 @@ export function PermanentChatView({
       await refreshWorkspace();
       await refreshTask(destination.id);
     } catch (caught) {
-      setError(formatUiError(caught).message);
+      const failure = formatUiError(caught);
+      const taskId = existing?.id ?? pending.taskId;
+      if ((failure.code === 'INTERNAL_ERROR' || failure.code === null) && taskId) {
+        try {
+          const destination = existing ?? (await getDesktopApi().getTask({ taskId })).task;
+          const submission = await getDesktopApi().getTaskSubmission({
+            taskId,
+            sessionId: destination.primarySessionId,
+            requestId: pending.requestId,
+            kind: destination.status === 'paused' ? 'intervention' : 'message',
+            text: pending.text,
+            stagedImageIds: pending.stagedImageIds,
+            messageBaseline: 0,
+          });
+          if (submission === 'applied') {
+            const appliedDetail = await getDesktopApi().getTask({ taskId });
+            const appliedRun = appliedDetail.runs.find(run => run.requestId === pending.requestId);
+            if (appliedRun) trackImageSubmission(scope, {
+              taskId, runId: appliedRun.id, imageIds: pending.stagedImageIds,
+            });
+            setText('');
+            setTargetId(null);
+            setTodo(false);
+            setBrowserTarget(undefined);
+            operation.current = null;
+            await refreshWorkspace();
+            await refreshTask(taskId);
+            return;
+          }
+        } catch { /* Keep the original draft when reconciliation is unavailable. */ }
+      }
+      setError(failure.message);
     } finally {
       setSending(false);
     }
   };
 
   const activeDestination = target ?? (!todo && !text.startsWith('/task ') ? home : undefined);
+  const activeModel = activeDestination?.participants.find(
+    participant => participant.sessionId === activeDestination.primarySessionId,
+  )?.model ?? agent?.settings.agent;
+  const supportsImage = modelSupportsImage(agent, activeModel);
   const activeLimit = activeDestination?.status === 'paused' ? 4000 : 20000;
   const targetBlocked = Boolean(target && (target.archivedAt || target.status === 'running' || target.pending.length || needsBrowserOutcomeReview(target)));
   const showSuggestion = Boolean(
@@ -315,32 +352,6 @@ export function PermanentChatView({
               <h2 className="m-0 text-[24px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
                 新对话
               </h2>
-              <BrowserContextPicker
-                choices={activeBrowserChoices}
-                value={browserTarget}
-                disabled={!activeBrowserChoices.length}
-                triggerLabel="附加当前浏览器标签页"
-                onChange={target => {
-                  setBrowserTarget(target);
-                  textareaRef.current?.focus();
-                }}
-              />
-              <div className="workbench-starters mt-7 grid w-full max-w-[600px] grid-cols-1 gap-2.5 sm:grid-cols-3">
-                {STARTERS.map(({ title, description, text: starterText, Icon, iconClass }) => (
-                  <button
-                    type="button"
-                    key={title}
-                    onClick={() => onCreateStarter(starterText)}
-                    className="group flex flex-col items-start gap-2 rounded-xl bg-[var(--bg-elevated)]/65 p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
-                  >
-                    <span className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${iconClass}`}>
-                      <Icon size={14} aria-hidden="true" />
-                    </span>
-                    <span className="text-[14px] font-medium text-[var(--text-primary)]">{title}</span>
-                    <span className="text-[12px] leading-relaxed text-[var(--text-secondary)]">{description}</span>
-                  </button>
-                ))}
-              </div>
             </div>
             )
           ) : null}
@@ -391,15 +402,49 @@ export function PermanentChatView({
 
       <div className="bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
         <div className="mx-auto w-full max-w-[768px]">
+          <Popover open={pickerOpen} onOpenChange={open => {
+            setPickerOpen(open);
+            if (!open) setMentionQuery('');
+          }}>
           <PromptInput
             className="permanent-composer"
-          onSubmit={event => {
-            event.preventDefault();
-            void send();
-          }}
-        >
-          {(target || todo || browserTarget) && (
+            onPaste={event => {
+              const hasFiles = event.clipboardData.files.length > 0
+                || Array.from(event.clipboardData.items).some(item => item.kind === 'file');
+              if (!hasFiles) return;
+              event.preventDefault();
+              void imageFilesFromDataTransfer(event.clipboardData).then(files => {
+                if (files.length) void stageImageFiles(scope, files, 'paste');
+              });
+            }}
+            onDragOver={event => {
+              if (Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault();
+            }}
+            onDrop={event => {
+              event.preventDefault();
+              void imageFilesFromDataTransfer(event.dataTransfer).then(files => {
+                if (files.length) void stageImageFiles(scope, files, 'drop');
+              });
+            }}
+            onSubmit={event => {
+              event.preventDefault();
+              void send();
+            }}
+          >
+            {/* 锚定整个 Composer 顶部，让 @ 列表在输入区上方展开而不是盖住正文。 */}
+            <PopoverAnchor asChild>
+              <div className="h-0 w-full" aria-hidden="true" />
+            </PopoverAnchor>
             <div className="mb-2 flex flex-wrap items-center gap-2">
+              <ImageContextBar
+                scope={scope}
+                disabled={sending || workspace?.busy}
+                supportsImage={supportsImage}
+                onOpenModelSettings={() => void getDesktopApi().openMainWindow({
+                  view: 'settings', settingsSection: 'model-usage',
+                  ...(activeDestination ? { taskId: activeDestination.id } : {}),
+                })}
+              />
               {target && (
                 <span className="mention-chip inline-flex max-w-full items-center gap-1.5 rounded-full bg-[var(--accent-soft)] py-0.5 pl-2.5 pr-1 text-[12px] font-medium text-[var(--accent-text)]">
                   <span className="min-w-0 truncate">@{target.title}</span>
@@ -424,7 +469,6 @@ export function PermanentChatView({
                 />
               )}
             </div>
-          )}
 
           <PromptInputTextarea
             ref={textareaRef}
@@ -435,7 +479,10 @@ export function PermanentChatView({
               const value = event.target.value;
               const cursor = event.target.selectionStart;
               setText(value);
-              operation.current = null;
+              const current = operation.current;
+              operation.current = current?.taskId
+                ? { ...current, requestId: crypto.randomUUID(), text: value }
+                : null;
               const composing = (event.nativeEvent as InputEvent).isComposing;
               if (!composing) {
                 const match = findMentionMatch(value, cursor);
@@ -451,12 +498,16 @@ export function PermanentChatView({
                 }
               }
             }}
-            onBlur={() => {
-              // Close mention popover after blur unless focus moved into popover content
+            onBlur={event => {
+              // 焦点移到 @ 触发按钮或弹层内容时不要靠 120ms 定时器误关。
+              const related = event.relatedTarget;
+              if (related instanceof Element
+                && (related.closest('.mention-picker') || related.closest('[data-mention-trigger]'))) return;
               setTimeout(() => {
-                if (document.activeElement !== textareaRef.current && !document.activeElement?.closest('.mention-picker')) {
-                  setPickerOpen(false);
-                }
+                const active = document.activeElement;
+                if (active !== textareaRef.current
+                  && !active?.closest('.mention-picker')
+                  && !active?.closest('[data-mention-trigger]')) setPickerOpen(false);
               }, 120);
             }}
             onKeyDown={event => {
@@ -487,13 +538,10 @@ export function PermanentChatView({
                 disabled={sending}
                 onChange={setBrowserTarget}
               />
-              <Popover.Root open={pickerOpen} onOpenChange={open => {
-                setPickerOpen(open);
-                if (!open) setMentionQuery('');
-              }}>
-                <Popover.Trigger asChild>
+                <PopoverTrigger asChild>
                   <Button
                     type="button"
+                    data-mention-trigger=""
                     variant={todo || target ? 'secondary' : 'ghost'}
                     size="icon-sm"
                     aria-label="选择任务目的地"
@@ -504,15 +552,14 @@ export function PermanentChatView({
                   >
                     <AtSign size={14} aria-hidden="true" />
                   </Button>
-                </Popover.Trigger>
-                <Popover.Portal>
-                  <Popover.Content
-                    side="top"
-                    align="start"
-                    sideOffset={8}
-                    className="mention-picker z-50 min-w-[220px] max-w-[320px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-1.5 text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
-                    onOpenAutoFocus={event => event.preventDefault()}
-                  >
+                </PopoverTrigger>
+                <PopoverContent
+                  side="top"
+                  align="start"
+                  sideOffset={8}
+                  className="mention-picker min-w-[220px] max-w-[320px]"
+                  onOpenAutoFocus={event => event.preventDefault()}
+                >
                     <button
                       type="button"
                       className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] font-medium text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
@@ -552,17 +599,15 @@ export function PermanentChatView({
                         </p>
                       )}
                     </div>
-                  </Popover.Content>
-                </Popover.Portal>
-              </Popover.Root>
+                </PopoverContent>
             </div>
 
             <div className="flex min-w-0 items-center gap-2">
               <ComposerCharacterCount length={text.length} limit={activeLimit} />
-              <ComposerModelLabel model={agent?.settings.agent.model} />
+              <ComposerModelPicker taskId={activeDestination?.id} model={activeModel} align="end" />
               <ComposerSendButton
-                variant={unconfigured || targetBlocked ? 'secondary' : 'primary'}
-                disabled={sending || workspace?.busy || !text.trim()}
+                variant={unconfigured || targetBlocked || (stagedImages.length > 0 && !supportsImage) ? 'secondary' : 'primary'}
+                disabled={sending || workspace?.busy || (!text.trim() && !stagedImages.length)}
               />
             </div>
           </PromptInputToolbar>
@@ -573,6 +618,7 @@ export function PermanentChatView({
             </p>
           )}
         </PromptInput>
+          </Popover>
         </div>
       </div>
     </div>

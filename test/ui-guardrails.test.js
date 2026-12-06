@@ -68,11 +68,12 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
       join(root, 'src/renderer/lib-ok.ts'),
       [
         "import type { GoalLeadApi } from '../electron/contract.ts';",
+        "import type { ScreenSettings } from '../../screen/screen-contract.ts';",
         'import type {',
         '  TaskDetail,',
         '  TaskSummary,',
         "} from '../../storage/workspace-contract.ts';",
-        'export type { GoalLeadApi, TaskDetail, TaskSummary };',
+        'export type { GoalLeadApi, ScreenSettings, TaskDetail, TaskSummary };',
       ].join('\n'),
     );
     await writeFile(
@@ -82,6 +83,7 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
         "import { ipcRenderer } from 'electron';",
         "import type { Workbench } from '../../core/workbench.ts';",
         "import { Store } from '../../storage/store.ts';",
+        "import { ScreenCapability } from '../../screen/screen-capability.ts';",
         "export async function loadPi() { return import('../../pi/pi-host.ts'); }",
       ].join('\n'),
     );
@@ -94,6 +96,7 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
     assert.match(joined, /restricted host\/Node module "electron"/);
     assert.match(joined, /imports core module type "\.\.\/\.\.\/core\/workbench\.ts"/);
     assert.match(joined, /runtime cross-layer import "\.\.\/\.\.\/storage\/store\.ts"/);
+    assert.match(joined, /runtime cross-layer import "\.\.\/\.\.\/screen\/screen-capability\.ts"/);
     assert.match(joined, /restricted dynamic import\/require "\.\.\/\.\.\/pi\/pi-host\.ts"/);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -156,6 +159,70 @@ test('UI 护栏脚本隔离 Electron 运行时导入并拦截 import.meta.url.pa
     assert.match(joined, /src\/electron\/host-app\.ts has runtime import of "electron"/);
     assert.match(joined, /src\/core\/bad-electron\.ts has runtime import of "electron"/);
     assert.match(joined, /scripts\/bad-url\.mjs reads \.pathname on URL\(import\.meta\.url\)/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本仅允许 src/renderer/components/ui/ 直接导入 @radix-ui/*', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-radix-boundary-'));
+  try {
+    await mkdir(join(root, 'src/renderer/components/ui'), { recursive: true });
+    await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/components/ui/popover.tsx'),
+      "import * as PopoverPrimitive from '@radix-ui/react-popover';\nexport const Popover = PopoverPrimitive.Root;\n",
+    );
+    await writeFile(
+      join(root, 'src/renderer/workbench/bad-radix.tsx'),
+      "import * as Popover from '@radix-ui/react-popover';\nexport const Bad = Popover.Root;\n",
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.equal(result.errors.some(e => e.includes('components/ui/popover.tsx')), false, joined);
+    assert.match(joined, /src\/renderer\/workbench\/bad-radix\.tsx directly imports "@radix-ui\/\*"/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本拦截遗漏非预览设置页烟测与无用 ui/index 导出桶', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-smoke-barrel-guardrails-'));
+  try {
+    await mkdir(join(root, 'src/renderer/settings'), { recursive: true });
+    await mkdir(join(root, 'src/renderer/components/ui'), { recursive: true });
+    await mkdir(join(root, 'scripts'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/settings/SettingsView.tsx'),
+      [
+        "const groups = [{ title: '基础', items: [{ id: 'screen', label: '按需看屏' }] }];",
+        "export function SettingsView(section: string) { return section === 'screen' ? null : null; }",
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'scripts/ui-smoke.mjs'),
+      "export const items = [['模型与用量', 'settings-models']];\n",
+    );
+    await writeFile(
+      join(root, 'src/renderer/components/ui/index.ts'),
+      "export * from './button.tsx';\n",
+    );
+
+    const missing = await checkUiGuardrails(root);
+    assert.equal(missing.ok, false);
+    const joined = missing.errors.join('\n');
+    assert.match(joined, /scripts\/ui-smoke\.mjs is missing settings smoke coverage for active section "按需看屏" \(screen\)/);
+    assert.match(joined, /src\/renderer\/components\/ui\/index\.ts is an unused UI barrel file/);
+
+    await writeFile(
+      join(root, 'scripts/ui-smoke.mjs'),
+      "export const items = [['按需看屏', 'settings-screen']];\n",
+    );
+    await rm(join(root, 'src/renderer/components/ui/index.ts'));
+    const fixed = await checkUiGuardrails(root);
+    assert.deepEqual(fixed, { ok: true, errors: [] });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

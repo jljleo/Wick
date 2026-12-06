@@ -22,22 +22,21 @@ test('主窗口导航、主题和任务选择跨设置切换保留', async () =>
   expect(await screen.findByRole('heading', { name: '日常浏览器' })).toBeInTheDocument();
 });
 
-test('顶栏展示默认模型并可进入设置，投喂口保留命令调用', async () => {
+test('顶栏仅保留浏览器、主题与侧栏切换，不再展示默认模型与唤出投喂口', async () => {
   const fake = new FakeGoalLeadBridge();
-  const model = 'gpt-with-a-very-long-model-name-for-narrow-topbar';
-  fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model, thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
+  fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
   uninstall = fake.installAsWindowGlobal();
   window.history.replaceState({}, '', '/?window=main');
   render(<App />);
 
-  const modelButton = await screen.findByRole('button', { name: `默认模型 ${model}` });
-  expect(modelButton).toHaveTextContent(model);
-  expect(modelButton.firstElementChild?.nextElementSibling).toHaveClass('min-w-0', 'truncate');
-  await userEvent.click(modelButton);
-  expect(await screen.findByRole('heading', { name: '模型与用量' })).toBeInTheDocument();
-  await userEvent.click(screen.getByTestId('nav-workbench'));
-  await userEvent.click(screen.getByRole('button', { name: '唤出投喂口' }));
-  expect(fake.recordCalls('setCompanionMode')).toContainEqual([{ mode: 'command', focus: true }]);
+  await screen.findByTestId('nav-workbench');
+  expect(screen.queryByRole('button', { name: /默认模型/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '唤出投喂口' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '切换浅色主题' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '切换任务面板' })).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: /浏览器 0/ }));
+  expect(await screen.findByRole('heading', { name: '日常浏览器' })).toBeInTheDocument();
 });
 
 test('顶部错误条可关闭或自动清除，快捷键切换任务面板并持久化，导航自动收起预览', async () => {

@@ -47,7 +47,7 @@ test('BUG-0035：启动恢复、自动检查和手动刷新使用不同 inspect 
 
 test('后台自动刷新不阻塞基于缓存模型开始任务，并允许保存模型设置',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-background-refresh-'));
- const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
+ const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const],supportsImage:false}]}];
  const auto:{message?:(raw:unknown)=>void;exit?:(code:number|null)=>void}={};
  let spawnCount=0;
  const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>{
@@ -309,7 +309,7 @@ test('取消认证立即禁止提交迟到密钥，仍等待 Worker 确认凭证
 
 test('BUG-0035：worker 刷新异常保留最后可用目录',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-refresh-error-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};let calls=0;
- const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
+ const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const],supportsImage:false}]}];
  const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>({
   send(){calls++;queueMicrotask(()=>{if(calls===1){message({kind:'catalog',catalog});message({kind:'done'});exit(0);}else exit(1);});},
   onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},

@@ -1,11 +1,11 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 import { Refresh, Search } from 'reicon-react';
 import type { ConnectionTestResult } from '../../electron/contract.ts';
-import type { PiSettings, ThinkingLevel } from '../../pi/pi-contract.ts';
+import type { PiSettings } from '../../pi/pi-contract.ts';
 import type { UsageFilter, UsageSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
-import { cn } from '../lib/cn.ts';
 import { formatUiError } from '../lib/errors.ts';
+import { thinkingLevelLabels } from '../lib/thinking-levels.ts';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { Input } from '../components/ui/input.tsx';
@@ -45,24 +45,16 @@ function parseBoundedInt(raw: string, min: number, max: number): number | null {
   return Number.isInteger(value) && value >= min && value <= max ? value : null;
 }
 
-const thinkingLabels: Record<ThinkingLevel, string> = {
-  off: '关闭',
-  minimal: '极简',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '极高',
-  max: '最高',
-};
-
 export function ModelUsageSection({
   draft,
   setDraft,
   onResetDraft,
+  modelTaskId,
 }: {
   draft?: ModelDraftState | null;
   setDraft?: Dispatch<SetStateAction<ModelDraftState | null>>;
   onResetDraft?: () => void;
+  modelTaskId?: string;
 }) {
   const agent = useAppStore(state => state.agentState);
   const workspace = useAppStore(state => state.workspace);
@@ -374,7 +366,6 @@ export function ModelUsageSection({
         {agent.catalog.length ? (
           <div className="space-y-0.5">
             {visibleProviders.map(item => {
-              const keepActionsVisible = !item.configured || agent.authProvider === item.id;
               return (
                 <div
                   className="provider-card group -mx-2.5 flex flex-col gap-2 rounded-lg px-2.5 py-2 transition-colors hover:bg-[var(--bg-hover)]/45"
@@ -387,12 +378,7 @@ export function ModelUsageSection({
                         {item.configured ? '已配置' : '未连接'}
                       </Badge>
                     </div>
-                    <div
-                      className={cn(
-                        'settings-actions flex flex-wrap items-center gap-1.5 transition-opacity',
-                        !keepActionsVisible && 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100',
-                      )}
-                    >
+                    <div className="settings-actions flex flex-wrap items-center gap-1.5">
                       {item.authTypes.map(type => (
                         <Button
                           type="button"
@@ -520,7 +506,7 @@ export function ModelUsageSection({
               }}
               options={(model?.thinkingLevels ?? [settings.agent.thinkingLevel]).map(level => ({
                 value: level,
-                label: thinkingLabels[level],
+                label: thinkingLevelLabels[level],
               }))}
               className="w-full"
             />
@@ -625,7 +611,10 @@ export function ModelUsageSection({
                     timeoutMinutes: parsedTimeout!,
                     maxTurns: parsedMaxTurns!,
                   };
-                  await getDesktopApi().selectModel(nextSettings);
+                  await getDesktopApi().selectModel({
+                    ...nextSettings,
+                    ...(modelTaskId ? { taskId: modelTaskId } : {}),
+                  });
                   updateDraftState(current => (current ? { ...current, settings: nextSettings, dirty: false } : current));
                 })
               }

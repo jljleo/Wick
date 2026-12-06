@@ -54,8 +54,19 @@ export const IPC_MANIFEST = {
   setCompanionDraftDirty: { channel: 'window:companion-draft-dirty', packArgs: 'single' },
   setAppPreferences: { channel: 'window:app-preferences', packArgs: 'single' },
   openMainWindow: { channel: 'window:main-open', packArgs: 'single' },
+  acknowledgeCompanionHandoff: { channel: 'window:handoff-ack', packArgs: 'single' },
   openExternalUrl: { channel: 'window:open-external', packArgs: 'single' },
-} as const satisfies Record<Exclude<keyof GoalLeadApi, 'onCompanionEvent'>, IpcManifestEntry>;
+  getScreenSettings: { channel: 'screen:get-settings', packArgs: 'none' },
+  setScreenSettings: { channel: 'screen:set-settings', packArgs: 'single', syncScope: 'workspace' },
+  getScreenPermission: { channel: 'screen:get-permission', packArgs: 'none' },
+  openScreenPermissionSettings: { channel: 'screen:open-permission', packArgs: 'none' },
+  listScreenWindows: { channel: 'screen:list-windows', packArgs: 'none' },
+  captureScreen: { channel: 'screen:capture', packArgs: 'single' },
+  stageImageAttachment: { channel: 'screen:stage-image', packArgs: 'single' },
+  getStagedImages: { channel: 'screen:staged-images', packArgs: 'single' },
+  adoptStagedImages: { channel: 'screen:adopt-images', packArgs: 'single' },
+  discardStagedImage: { channel: 'screen:discard-image', packArgs: 'single' },
+} as const satisfies Record<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'getPathForFile'>, IpcManifestEntry>;
 
 export const IPC_EVENTS = {
   companionEvent: 'window:companion-event',

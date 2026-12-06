@@ -37,7 +37,7 @@ export function CompanionRoot(): JSX.Element {
   const mode = state?.mode ?? 'buddy';
   const previousMode = useRef(mode);
   const [target, setTarget] = useState<BrowserTarget | undefined>();
-  const request = useRef<{ operationId: string; requestId: string; taskId?: string } | null>(null);
+  const request = useRef<{ operationId: string; requestId: string; taskId?: string; text: string; stagedImageIds: string[] } | null>(null);
   const dragRef = useRef<DragSession | null>(null);
   const suppressClickRef = useRef(false);
 
@@ -58,7 +58,8 @@ export function CompanionRoot(): JSX.Element {
   useEffect(() => {
     if (mode !== 'preview') return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !previewDraftDirty && !document.querySelector('[role="dialog"]')) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !previewDraftDirty
+        && !document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) {
         void getDesktopApi().setCompanionMode({ mode: 'buddy', focus: false });
       }
     };

@@ -1,0 +1,320 @@
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { UserError } from '../storage/domain.ts';
+import type { AgentEvent } from '../storage/domain.ts';
+import { eventSchema } from '../storage/domain.ts';
+import type { AgentStoredEvent, AgentTurn, PromptImage } from '../core/agent-contract.ts';
+import { MAX_IMAGE_BYTES } from '../core/agent-contract.ts';
+import type { CapabilityAdapter, CapabilityOutcome, CapabilityRun, CapabilitySession } from '../core/capability-hub.ts';
+import {
+  captureScreenInputSchema,
+  stagedImageSourceSchema,
+  stagedImageViewSchema,
+  type CaptureScreenInput,
+  type ScreenOsPort,
+  type ScreenPermissionStatus,
+  type ScreenSettings,
+  type StagedImageSource,
+  type StagedImageView,
+  type ScreenWindowSource,
+} from './screen-contract.ts';
+import type { ScreenPreferences } from './screen-preferences.ts';
+
+type ImageMimeType = StagedImageView['mimeType'];
+type StagedEntry = { view: StagedImageView; bytes: Buffer };
+type PendingConsumption = {
+  sessionId: string;
+  files: Array<{ path: string; ino: number }>;
+  entries: Map<string, StagedEntry>;
+};
+
+const imageTypes = new Set<ImageMimeType>(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+function detectImageMime(bytes: Buffer): ImageMimeType | null {
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 6) {
+    const signature = bytes.subarray(0, 6).toString('ascii');
+    if (signature === 'GIF87a' || signature === 'GIF89a') return 'image/gif';
+  }
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF'
+    && bytes.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+function label(value: string) {
+  const normalized = value.replace(/\s+/g, ' ').trim();
+  if (!normalized) throw new UserError('图片名称不能为空。');
+  return normalized.slice(0, 200);
+}
+
+function extensionFor(mimeType: ImageMimeType) {
+  return {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/gif': 'gif',
+    'image/webp': 'webp',
+  }[mimeType];
+}
+
+async function readMagic(file: string) {
+  const handle = await open(file, 'r');
+  try {
+    const bytes = Buffer.alloc(12);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    return bytes.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+export class ScreenCapability implements CapabilityAdapter {
+  readonly id = 'screen';
+  readonly preferences: ScreenPreferences;
+  readonly #port: ScreenOsPort;
+  readonly #staged = new Map<string, StagedEntry>();
+  readonly #pending = new Map<string, PendingConsumption>();
+
+  constructor(input: { port?: ScreenOsPort; preferences: ScreenPreferences }) {
+    this.#port = input.port ?? {
+      getPermissionStatus: () => 'unknown',
+      openPermissionSettings: async () => {},
+      listWindows: async () => [],
+      captureCursorDisplay: async () => { throw new UserError('屏幕捕获服务不可用。', 503); },
+      captureWindow: async () => { throw new UserError('屏幕捕获服务不可用。', 503); },
+    };
+    this.preferences = input.preferences;
+  }
+
+  async stageCapture(input: CaptureScreenInput): Promise<StagedImageView> {
+    const capture = captureScreenInputSchema.parse(input);
+    const result = capture.mode === 'cursor-display'
+      ? await this.#port.captureCursorDisplay()
+      : await this.#port.captureWindow(capture.sourceId);
+    const mimeType = detectImageMime(result.png);
+    if (mimeType !== 'image/png') throw new UserError('看屏服务没有返回有效 PNG。', 502);
+    return this.#stage(capture.mode === 'cursor-display' ? 'screen' : 'window', result.label, mimeType, result.png);
+  }
+
+  getSettings(): Promise<ScreenSettings> {
+    return this.preferences.get();
+  }
+
+  setSettings(input: ScreenSettings): Promise<ScreenSettings> {
+    return this.preferences.set(input);
+  }
+
+  getPermissionStatus(): ScreenPermissionStatus | Promise<ScreenPermissionStatus> {
+    return this.#port.getPermissionStatus();
+  }
+
+  openPermissionSettings(): Promise<void> {
+    return this.#port.openPermissionSettings();
+  }
+
+  listWindows(): Promise<ScreenWindowSource[]> {
+    return this.#port.listWindows();
+  }
+
+  async stageRawImage(input: {
+    source: StagedImageSource;
+    label: string;
+    mimeType: string;
+    bytes: Buffer;
+  }): Promise<StagedImageView> {
+    const source = stagedImageSourceSchema.parse(input.source);
+    const mimeType = imageTypes.has(input.mimeType as ImageMimeType) ? input.mimeType as ImageMimeType : null;
+    if (!mimeType) throw new UserError('不支持的图片格式。', 415);
+    return this.#stage(source, input.label, mimeType, input.bytes);
+  }
+
+  listStaged(): StagedImageView[] {
+    return [...this.#staged.values()].map(entry => ({ ...entry.view }));
+  }
+
+  discard(id: string): void {
+    if (!this.#staged.delete(id)) throw new UserError('暂存图片不存在或已被发送。', 404);
+  }
+
+  async consumeForRun(
+    run: CapabilityRun,
+    ids: string[],
+    options: { ephemeral: boolean },
+  ): Promise<{ images: PromptImage[]; event: AgentEvent }> {
+    if (run.signal.aborted) throw new UserError('本次请求已停止。', 409);
+    if (!run.active()) throw new UserError('当前任务已结束。', 409);
+    if (!ids.length) throw new UserError('至少需要一张暂存图片。', 400);
+    if (new Set(ids).size !== ids.length) throw new UserError('暂存图片编号不能重复。', 400);
+    if (this.#pending.has(run.runId)) throw new UserError('本轮图片已经消费。', 409);
+
+    const entries = new Map<string, StagedEntry>();
+    for (const id of ids) {
+      const entry = this.#staged.get(id);
+      if (!entry) throw new UserError('有暂存图片不存在或已被发送，请重新添加后重试。', 404);
+      entries.set(id, entry);
+    }
+
+    const attachments = [...entries.values()].map(({ view }) => ({
+      id: view.id,
+      source: view.source,
+      label: view.label,
+      mimeType: view.mimeType,
+      path: options.ephemeral ? null : `screen-${view.id}.${extensionFor(view.mimeType)}`,
+      ephemeral: options.ephemeral,
+    }));
+    const event = eventSchema.parse({
+      kind: 'status',
+      text: `已附带 ${attachments.length} 张图片。`,
+      exitCode: null,
+      screenAttachments: attachments,
+    });
+    const images: PromptImage[] = [...entries.values()].map(({ view, bytes }) => ({
+      data: bytes.toString('base64'),
+      mimeType: view.mimeType,
+    }));
+    const files: Array<{ path: string; ino: number }> = [];
+    this.#pending.set(run.runId, { sessionId: run.session.sessionId, files, entries });
+
+    if (!options.ephemeral) {
+      try {
+        await mkdir(run.session.directory, { recursive: true, mode: 0o700 });
+        for (const attachment of attachments) {
+          const file = join(run.session.directory, attachment.path!);
+          const temporary = `${file}.${randomUUID()}.tmp`;
+          await writeFile(temporary, entries.get(attachment.id)!.bytes, { flag: 'wx', mode: 0o600 });
+          files.push({ path: temporary, ino: (await stat(temporary)).ino });
+          await rename(temporary, file);
+          files.at(-1)!.path = file;
+        }
+      } catch (error) {
+        await this.restoreOnAbort(run.runId);
+        throw error;
+      }
+    }
+
+    for (const id of ids) this.#staged.delete(id);
+    return { images, event };
+  }
+
+  async restoreOnAbort(runId: string): Promise<void> {
+    const pending = this.#pending.get(runId);
+    if (!pending) return;
+    const results = await Promise.allSettled(pending.files.map(async tracked => {
+      let info;
+      try { info = await stat(tracked.path); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+      }
+      // A different regular file at the path means ours is already gone and replaced.
+      if (info.isFile() && info.ino !== tracked.ino) return;
+      await unlink(tracked.path);
+    }));
+    const failed = results.flatMap((result, index) => result.status === 'rejected' ? [pending.files[index]!] : []);
+    if (failed.length) {
+      // Keep only failed files for a later cleanup retry; the user can already retry the images.
+      for (const [id, entry] of pending.entries) this.#staged.set(id, entry);
+      pending.entries.clear();
+      pending.files = failed;
+      throw new UserError('图片文件清理失败，请重试。', 500);
+    }
+    for (const [id, entry] of pending.entries) this.#staged.set(id, entry);
+    this.#pending.delete(runId);
+  }
+
+  async commit(runId: string): Promise<void> {
+    this.#pending.delete(runId);
+  }
+
+  async execute(_run: CapabilityRun, _payload: unknown): Promise<CapabilityOutcome> {
+    throw new UserError('看屏图片由用户主动暂存，不通过 Agent 外部动作执行。', 400);
+  }
+
+  formatContextPrompt(_context: unknown): string | null {
+    return null;
+  }
+
+  async captureMilestone(_run: CapabilityRun, _reason: 'delivery' | 'user_input'): Promise<AgentEvent | null> {
+    return null;
+  }
+
+  async resolveArtifactPath(input: {
+    session: CapabilitySession;
+    event: AgentStoredEvent;
+    path: string;
+  }): Promise<string | null> {
+    if (!input.event.screenAttachments) return null;
+    if (input.event.agentId !== input.session.sessionId) {
+      throw new UserError('该看屏产物不属于当前任务。', 403);
+    }
+    const attachment = input.event.screenAttachments.find(item => item.path === input.path);
+    if (!attachment?.path) throw new UserError('该看屏产物未登记在当前任务事件中。', 403);
+    if (isAbsolute(attachment.path) || attachment.path.split(/[\\/]/).includes('..')
+      || attachment.path !== resolve('/', attachment.path).slice(1)
+      || !/^screen-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(png|jpg|gif|webp)$/i.test(attachment.path)) {
+      throw new UserError('看屏产物路径无效。', 403);
+    }
+
+    let root: string;
+    let fileInfo;
+    try {
+      root = await realpath(input.session.directory);
+      fileInfo = await lstat(join(root, attachment.path));
+    } catch {
+      throw new UserError('看屏产物不存在或不可读取。', 404);
+    }
+    if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) {
+      throw new UserError('看屏产物不是任务目录内的普通文件。', 403);
+    }
+
+    let file: string;
+    try {
+      file = await realpath(join(root, attachment.path));
+    } catch {
+      throw new UserError('看屏产物不存在或不可读取。', 404);
+    }
+    const ownedPath = relative(root, file);
+    if (!ownedPath || ownedPath === '..' || ownedPath.startsWith(`..${'/'}`)
+      || ownedPath.startsWith(`..${'\\'}`) || isAbsolute(ownedPath)) {
+      throw new UserError('看屏产物超出任务目录。', 403);
+    }
+    const info = await stat(file);
+    if (!info.isFile()) throw new UserError('看屏产物不是普通文件。', 403);
+    if (info.size > MAX_IMAGE_BYTES) throw new UserError('看屏产物超过 32 MiB 大小限制。', 413);
+    const detected = detectImageMime(await readMagic(file));
+    if (!detected || detected !== attachment.mimeType) {
+      throw new UserError('看屏产物内容与登记格式不符。', 403);
+    }
+    return file;
+  }
+
+  isOutcomeUncertain(_run: AgentTurn | null | undefined, _events: AgentStoredEvent[] | undefined): boolean {
+    return false;
+  }
+
+  async cleanupSession(sessionId: string): Promise<void> {
+    for (const [runId, pending] of this.#pending) {
+      if (pending.sessionId === sessionId) await this.restoreOnAbort(runId);
+    }
+  }
+
+  #stage(source: StagedImageSource, rawLabel: string, suppliedMimeType: ImageMimeType, bytes: Buffer): StagedImageView {
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new UserError('图片内容为空。', 415);
+    if (bytes.length > MAX_IMAGE_BYTES) throw new UserError('单张图片超过 32 MiB 大小限制。', 413);
+    const detected = detectImageMime(bytes);
+    if (!detected || detected !== suppliedMimeType) throw new UserError('图片内容与声明格式不符。', 415);
+    const view = stagedImageViewSchema.parse({
+      id: randomUUID(),
+      source,
+      label: label(rawLabel),
+      mimeType: detected,
+      previewDataUrl: `data:${detected};base64,${bytes.toString('base64')}`,
+      byteLength: bytes.length,
+    });
+    this.#staged.set(view.id, { view, bytes: Buffer.from(bytes) });
+    return { ...view };
+  }
+}

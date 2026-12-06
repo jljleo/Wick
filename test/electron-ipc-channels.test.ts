@@ -16,14 +16,16 @@ const API_METHODS = [
   'respondBrowserPairing', 'revokeBrowserPairing', 'revealBrowserExtension', 'focusBrowserTab',
   'openBrowserTab', 'getCompanionState', 'setCompanionMode', 'setCompanionHotkey', 'setCompanionVisible',
   'resetCompanionPosition', 'moveCompanion', 'resizeCompanion', 'showCompanionMenu', 'setCompanionDraftDirty',
-  'setAppPreferences', 'openMainWindow', 'openExternalUrl',
-] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent'>>;
+  'setAppPreferences', 'openMainWindow', 'acknowledgeCompanionHandoff', 'openExternalUrl',
+  'getScreenSettings', 'setScreenSettings', 'getScreenPermission', 'openScreenPermissionSettings',
+  'listScreenWindows', 'captureScreen', 'stageImageAttachment', 'getStagedImages', 'adoptStagedImages', 'discardStagedImage',
+] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'getPathForFile'>>;
 
 test('IPC_MANIFEST 与 GoalLeadApi 精确双射，channel 全局唯一且不含危险动作', () => {
-  assert.equal(API_METHODS.length, 48);
+  assert.equal(API_METHODS.length, 59);
   assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
   const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
-  assert.equal(channels.length, 48);
+  assert.equal(channels.length, 59);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.deepEqual(IPC_EVENTS, { companionEvent: 'window:companion-event' });
   for (const eventChannel of Object.values(IPC_EVENTS)) {

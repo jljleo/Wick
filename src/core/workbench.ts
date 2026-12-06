@@ -1,11 +1,11 @@
 import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Store } from '../storage/store.ts';
 import { UserError } from '../storage/domain.ts';
 import type { UserAnswer } from '../storage/domain.ts';
-import { agentView, peerActionSchema } from './agent-contract.ts';
+import { agentView, MAX_IMAGE_BYTES, peerActionSchema } from './agent-contract.ts';
 import type { AgentProcess, AgentRecord, AgentRuntime, PeerAction, PeerResult } from './agent-contract.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { BrowserPeer } from '../browser/browser-peer.ts';
@@ -22,6 +22,15 @@ import { taskDetail, taskSummary } from '../storage/workspace-view.ts';
 import type { SideEffectReview } from '../storage/workspace-view.ts';
 import { listAgentSkills } from '../pi/agent-skills.ts';
 import { readSavedSessionUsage } from '../storage/saved-session-usage.ts';
+import { ScreenCapability } from '../screen/screen-capability.ts';
+import {
+  captureScreenInputSchema,
+  stageImageAttachmentInputSchema,
+  type CaptureScreenInput,
+  type ScreenSettings,
+  type StageImageAttachmentInput,
+  type StagedImageView,
+} from '../screen/screen-contract.ts';
 
 export type { BrowserTargetContext } from '../browser/browser-capability.ts';
 export type BrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
@@ -36,6 +45,9 @@ const failure = (error: unknown) => (
   error instanceof Error ? error.message.slice(0, 1000) : '请求未完成。'
 );
 const failureDetail = (error: unknown) => error instanceof UserError ? error.failure : null;
+const sameImageIds = (left: string[] | undefined, right: string[] | undefined) =>
+  JSON.stringify(left ?? []) === JSON.stringify(right ?? []);
+const IMAGE_ONLY_PROMPT = '请结合附带的图片回答。';
 export class Workbench {
   #store: Store;
   #runtime: AgentRuntime;
@@ -43,8 +55,11 @@ export class Workbench {
   #settings: () => PiSettings;
   #idleMs: number;
   #capabilities: CapabilityHub;
+  #screen: ScreenCapability | null;
+  #supportsImage: (model: PiModelSelection) => boolean;
   #onChange: (urgent: boolean) => void;
   #residents = new Map<string, Resident>();
+  #stagedRuns = new Map<string, string[]>();
   #scheduler: ExecutionScheduler;
   #interventions: InterventionCoordinator;
   #taskMutations = new Set<string>();
@@ -59,6 +74,8 @@ export class Workbench {
     settings: () => PiSettings;
     idleMs?: number;
     browser?: (directory: string) => BrowserPeer;
+    screen?: ScreenCapability;
+    supportsImage?: (model: PiModelSelection) => boolean;
     onChange?: (urgent: boolean) => void;
   }) {
     this.#store = input.store;
@@ -66,13 +83,19 @@ export class Workbench {
     this.#directory = input.directory;
     this.#settings = input.settings;
     this.#idleMs = input.idleMs ?? 10 * 60_000;
+    this.#screen = input.screen ?? null;
+    this.#supportsImage = input.supportsImage ?? (() => false);
     this.#capabilities = new CapabilityHub().register(new BrowserCapability(input.browser));
+    if (this.#screen) this.#capabilities.register(this.#screen);
     this.#scheduler = new ExecutionScheduler({
       settings: this.#settings,
       isSessionWaiting: sessionId => this.#interventions.isSessionWaiting(sessionId),
       resident: sessionId => {
         const entry = this.#resident(sessionId);
-        return { ready: entry.ready, run: entry.process.run };
+        return {
+          ready: entry.ready,
+          run: request => this.#runResident(sessionId, entry, request),
+        };
       },
       releaseResident: sessionId => this.#releaseResident(sessionId),
       recycleResident: sessionId => this.#exitAgentForSession(sessionId, 'idle'),
@@ -199,6 +222,22 @@ export class Workbench {
     return taskSummary(this.#store, input.taskId, this.#outcomes);
   }
 
+  async selectTaskModel(taskId: string, model: PiModelSelection) {
+    const release = this.#beginTaskMutation(taskId);
+    try {
+      const { member } = this.#taskTarget(taskId);
+      if (this.#hasExecuting()) throw new UserError('任务正在执行，请完成后重试。', 409);
+      const current = this.#store.agents.get(member.sessionId).model;
+      if (JSON.stringify(current) === JSON.stringify(model)) return taskSummary(this.#store, taskId, this.#outcomes);
+      await this.#exitAgentForSession(member.sessionId, 'manual');
+      if (this.#hasExecuting()) throw new UserError('任务正在执行，请完成后重试。', 409);
+      this.#store.workspace.updateParticipantModel(taskId, member.sessionId, model);
+      return taskSummary(this.#store, taskId, this.#outcomes);
+    } finally {
+      release();
+    }
+  }
+
   async archiveTask(input: { taskId: string; archived: boolean }) {
     const release = this.#beginTaskMutation(input.taskId);
     try {
@@ -239,10 +278,12 @@ export class Workbench {
     return task;
   }
 
-  #existingRequest(sessionId: string, requestId: string | undefined, text: string) {
+  #existingRequest(sessionId: string, requestId: string | undefined, text: string, imageIds?: string[]) {
     if (!requestId) return null;
     const existing = this.#store.agents.turnByRequestId(sessionId, requestId);
-    if (existing && existing.text !== text) throw new UserError('操作状态已变化，请刷新后重试。', 409);
+    if (existing && (existing.text !== text || !sameImageIds(existing.imageIds, imageIds))) {
+      throw new UserError('操作状态已变化，请刷新后重试。', 409);
+    }
     return existing;
   }
 
@@ -263,11 +304,99 @@ export class Workbench {
     return taskSummary(this.#store, taskId, this.#outcomes);
   }
 
-  sendTaskMessage(input: { taskId: string; sessionId?: string; text: string; requestId?: string; target?: BrowserTargetInput }) {
+  #requireScreen(): ScreenCapability {
+    if (!this.#screen) throw new UserError('屏幕与图片能力暂不可用。', 503);
+    return this.#screen;
+  }
+
+  #stagedIds(ids: string[] | undefined) {
+    if (!ids?.length) return undefined;
+    this.#requireScreen();
+    return ids;
+  }
+
+  #messageText(text: string, stagedImageIds: string[] | undefined, maxLength: number) {
+    const normalized = text.trim();
+    if (normalized.length > maxLength) throw new UserError(`消息不能超过 ${maxLength} 字。`);
+    if (normalized) return normalized;
+    if (stagedImageIds?.length) return IMAGE_ONLY_PROMPT;
+    throw new UserError('消息内容不能为空。');
+  }
+
+  #assertImageSupport(member: { agent: { model: PiModelSelection } }, stagedImageIds: string[] | undefined) {
+    if (stagedImageIds?.length && !this.#supportsImage(member.agent.model)) {
+      throw new UserError('当前所选模型不支持图片输入，请先切换支持视觉的模型。', 400);
+    }
+  }
+
+  getScreenSettings() {
+    return this.#requireScreen().getSettings();
+  }
+
+  setScreenSettings(input: ScreenSettings) {
+    return this.#requireScreen().setSettings(input);
+  }
+
+  getScreenPermission() {
+    return this.#requireScreen().getPermissionStatus();
+  }
+
+  openScreenPermissionSettings() {
+    return this.#requireScreen().openPermissionSettings();
+  }
+
+  listScreenWindows() {
+    return this.#requireScreen().listWindows();
+  }
+
+  captureScreen(input: CaptureScreenInput): Promise<StagedImageView> {
+    return this.#requireScreen().stageCapture(captureScreenInputSchema.parse(input));
+  }
+
+  async stageImageAttachment(input: StageImageAttachmentInput): Promise<StagedImageView> {
+    const screen = this.#requireScreen();
+    const parsed = stageImageAttachmentInputSchema.parse(input);
+    return screen.stageRawImage({
+      source: parsed.source,
+      label: parsed.label,
+      mimeType: parsed.mimeType,
+      bytes: Buffer.from(parsed.dataBase64, 'base64'),
+    });
+  }
+
+  getStagedImages(ids: string[]): StagedImageView[] {
+    const staged = this.#requireScreen().listStaged();
+    return ids.map(id => {
+      const image = staged.find(item => item.id === id);
+      if (!image) throw new UserError('暂存图片不存在或已被发送。', 404);
+      return image;
+    });
+  }
+
+  adoptStagedImages(ids: string[], discardIds: string[]): StagedImageView[] {
+    const screen = this.#requireScreen();
+    const images = this.getStagedImages(ids);
+    const stagedIds = new Set(screen.listStaged().map(image => image.id));
+    const obsolete = [...new Set(discardIds)].filter(id => !ids.includes(id) && stagedIds.has(id));
+    for (const id of obsolete) screen.discard(id);
+    return images;
+  }
+
+  discardStagedImage(input: { id: string }): void {
+    this.#requireScreen().discard(input.id);
+  }
+
+  sendTaskMessage(input: {
+    taskId: string; sessionId?: string; text: string; requestId?: string; target?: BrowserTargetInput;
+    stagedImageIds?: string[];
+  }) {
     this.#assertTaskMutationIdle(input.taskId);
     const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
-    const existing = this.#existingRequest(member.sessionId, input.requestId, input.text);
+    const stagedImageIds = this.#stagedIds(input.stagedImageIds);
+    const text = this.#messageText(input.text, stagedImageIds, 20000);
+    const existing = this.#existingRequest(member.sessionId, input.requestId, text, stagedImageIds);
     if (existing) return { runId: existing.id };
+    this.#assertImageSupport(member, stagedImageIds);
     if (task.archivedAt) throw new UserError('请先取消归档，再继续任务。', 409);
     if (task.paused) throw new UserError('任务已暂停，请使用「调整并继续」。', 409);
     if (this.#store.agents.pending([member.sessionId]).length) throw new UserError('请先处理当前待办。', 409);
@@ -275,19 +404,23 @@ export class Workbench {
     const target = typeof input.target === 'function' ? input.target() : input.target;
     const run = this.sendMessage({
       sessionId: member.sessionId,
-      text: input.text,
+      text,
       requestId: input.requestId,
       target,
+      stagedImageIds,
     });
     return { runId: run.id };
   }
 
   taskSubmission(input: TaskSubmissionCheck): TaskSubmission {
     const { member } = this.#taskTarget(input.taskId, input.sessionId);
-    const text = input.kind === 'intervention' ? interventionPrompt(input.text) : input.text;
+    const normalizedText = input.text.trim()
+      || (input.stagedImageIds?.length ? IMAGE_ONLY_PROMPT : '');
+    const text = input.kind === 'intervention' ? interventionPrompt(normalizedText) : normalizedText;
     const turn = this.#store.agents.turnByRequestId(member.sessionId, input.requestId);
     if (turn) {
-      if (turn.senderAgentId !== null || turn.text !== text) return 'ambiguous';
+      if (turn.senderAgentId !== null || turn.text !== text
+        || !sameImageIds(turn.imageIds, input.stagedImageIds)) return 'ambiguous';
       return this.#store.agents.hasUserMessageByRunAfter(
         member.sessionId,
         turn.id,
@@ -335,26 +468,40 @@ export class Workbench {
     const release = this.#beginTaskMutation(taskId);
     try {
       await this.#stopTask(taskId, true);
-      this.#store.workspace.deleteTask(taskId);
+      const quarantine = await this.#quarantineTaskFiles(taskId);
+      try {
+        this.#store.workspace.deleteTask(taskId);
+      } catch (error) {
+        await quarantine.rollback();
+        throw error;
+      }
+      await quarantine.commit();
     } finally {
       release();
     }
   }
 
-  interveneTask(input: { taskId: string; sessionId?: string; text: string; requestId?: string; target?: BrowserTargetInput }) {
+  interveneTask(input: {
+    taskId: string; sessionId?: string; text: string; requestId?: string; target?: BrowserTargetInput;
+    stagedImageIds?: string[];
+  }) {
     this.#assertTaskMutationIdle(input.taskId);
     const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
-    const existing = this.#existingRequest(member.sessionId, input.requestId, interventionPrompt(input.text));
+    const stagedImageIds = this.#stagedIds(input.stagedImageIds);
+    const text = this.#messageText(input.text, stagedImageIds, 4000);
+    const existing = this.#existingRequest(member.sessionId, input.requestId, interventionPrompt(text), stagedImageIds);
     if (existing) return { runId: existing.id };
+    this.#assertImageSupport(member, stagedImageIds);
     this.#assertWritable(task.id, true);
     if (!task.paused) throw new UserError('请先暂停任务，再调整并继续。', 409);
     if (this.#store.agents.pending([member.sessionId]).length) throw new UserError('请先处理当前待办。', 409);
     const target = typeof input.target === 'function' ? input.target() : input.target;
     const run = this.intervene({
       sessionId: member.sessionId,
-      text: input.text,
+      text,
       requestId: input.requestId,
       target,
+      stagedImageIds,
     });
     this.#store.workspace.setPaused(task.id, false);
     return { runId: run.id };
@@ -390,13 +537,16 @@ export class Workbench {
     });
     const info = await stat(file);
     if (!info.isFile()) throw new UserError('截图不是普通文件。', 403);
-    if (info.size > 10 * 1024 * 1024) throw new UserError('截图超过 10 MiB 大小限制。', 413);
+    const screenAttachment = event.screenAttachments?.find(attachment => attachment.path === input.path);
+    const limit = screenAttachment ? MAX_IMAGE_BYTES : 10 * 1024 * 1024;
+    if (info.size > limit) throw new UserError(`截图超过 ${limit / 1024 / 1024} MiB 大小限制。`, 413);
     const bytes = await readFile(file);
-    if (bytes.length > 10 * 1024 * 1024) throw new UserError('截图超过 10 MiB 大小限制。', 413);
-    if (bytes.length < 8 || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+    if (bytes.length > limit) throw new UserError(`截图超过 ${limit / 1024 / 1024} MiB 大小限制。`, 413);
+    if (!screenAttachment && (bytes.length < 8
+      || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a')) {
       throw new UserError('截图不是有效 PNG 内容。', 415);
     }
-    return `data:image/png;base64,${bytes.toString('base64')}`;
+    return `data:${screenAttachment?.mimeType ?? 'image/png'};base64,${bytes.toString('base64')}`;
   }
 
   #record(sessionId: string, patch: Partial<AgentRecord>) {
@@ -409,6 +559,101 @@ export class Workbench {
 
   #sessionDirectory(sessionId: string) {
     return join(this.#directory, 'sessions', sessionId);
+  }
+
+  async #quarantineTaskFiles(taskId: string) {
+    const quarantineRoot = join(this.#directory, '.delete-quarantine');
+    const quarantineDir = join(quarantineRoot, `${taskId}-${randomUUID()}`);
+    const moved: Array<{ from: string; to: string }> = [];
+    let createdDir = false;
+
+    const ensureDir = async () => {
+      if (createdDir) return;
+      await mkdir(quarantineDir, { recursive: true, mode: 0o700 });
+      createdDir = true;
+    };
+    const moveEntry = async (from: string, label: string) => {
+      await ensureDir();
+      const to = join(quarantineDir, `${moved.length}-${label}`);
+      await rename(from, to);
+      moved.push({ from, to });
+    };
+    const cleanup = async () => {
+      if (!createdDir) return;
+      await rm(quarantineDir, { recursive: true, force: true }).catch(() => {});
+      await rmdir(quarantineRoot).catch(() => {});
+    };
+    const rollback = async () => {
+      try {
+        for (let i = moved.length - 1; i >= 0; i -= 1) {
+          const entry = moved[i]!;
+          await rename(entry.to, entry.from);
+        }
+      } finally {
+        await cleanup();
+      }
+    };
+
+    try {
+      for (const member of this.#store.workspace.participants(taskId)) {
+        const directory = this.#workingDirectory(member.sessionId);
+        const names = await readdir(directory).catch(error => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+          throw error;
+        });
+        for (const name of names) {
+          if (!name.startsWith('screen-')) continue;
+          const file = join(directory, name);
+          const info = await lstat(file);
+          if (info.isFile() || info.isSymbolicLink()) {
+            await moveEntry(file, name);
+          }
+        }
+        const sessionDir = this.#sessionDirectory(member.sessionId);
+        const sessionInfo = await lstat(sessionDir).catch(error => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw error;
+        });
+        if (sessionInfo) {
+          await moveEntry(sessionDir, `session-${member.sessionId}`);
+        }
+      }
+      return { rollback, commit: cleanup };
+    } catch (error) {
+      await rollback().catch(() => {});
+      throw error;
+    }
+  }
+
+  async #runResident(
+    sessionId: string,
+    entry: Resident,
+    input: Parameters<AgentProcess['run']>[0],
+  ): Promise<{ text: string }> {
+    const stagedImageIds = this.#stagedRuns.get(input.id);
+    if (!this.#screen || !stagedImageIds?.length) return entry.process.run(input);
+    try {
+      const preferences = await this.#screen.getSettings();
+      const consumed = await this.#screen.consumeForRun({
+        session: { sessionId, directory: this.#workingDirectory(sessionId) },
+        runId: input.id,
+        signal: input.signal,
+        active: () => this.#scheduler.runId(sessionId) === input.id
+          && Boolean(this.#store.workspace.forSession(sessionId)),
+      }, stagedImageIds, { ephemeral: preferences.ephemeral });
+      const result = await entry.process.run({
+        ...input,
+        images: consumed.images,
+        ephemeralImages: preferences.ephemeral,
+      });
+      this.#store.agents.event(sessionId, input.id, consumed.event);
+      return result;
+    } catch (error) {
+      await this.#screen.restoreOnAbort(input.id).catch(() => {});
+      throw error;
+    } finally {
+      this.#stagedRuns.delete(input.id);
+    }
   }
 
   // Reuses a live resident without re-running the "unconfirmed old process" gate, which the
@@ -508,23 +753,30 @@ export class Workbench {
     return agentView(this.#store.agents.get(sessionId));
   }
 
-  #sendMessage(input: { sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext }) {
+  #sendMessage(input: {
+    sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
+    stagedImageIds?: string[];
+  }) {
     const member = this.#store.workspace.forSession(input.sessionId);
     if (!member) throw new UserError('找不到该任务会话。', 404);
     const requestId = input.requestId ?? randomUUID();
-    const existing = this.#existingRequest(input.sessionId, requestId, input.text);
+    const existing = this.#existingRequest(input.sessionId, requestId, input.text, input.stagedImageIds);
     if (existing) return existing;
+    this.#assertImageSupport(member, input.stagedImageIds);
     this.#assertTaskMutationIdle(member.taskId);
     if (this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
     // Start (or reuse) the resident process before the Run exists, so an unconfirmed old process blocks cleanly.
     this.#ensure(input.sessionId);
-    const turn = this.#store.agents.startTurn(input.sessionId, input.text, null, requestId);
+    const turn = this.#store.agents.startTurn(input.sessionId, input.text, null, requestId, input.stagedImageIds);
+    if (input.stagedImageIds?.length) this.#stagedRuns.set(turn.id, [...input.stagedImageIds]);
     const contextPrompt = input.target ? this.#capabilities.formatContextPrompt(input.target) : null;
     const runText = contextPrompt ? `${contextPrompt}${turn.text}` : turn.text;
     // The scheduler owns the single authoritative timeout; the host only reacts to its abort signal.
     let abortWaiting: () => void = () => {};
     let captureMilestoneScreenshot: (reason: 'delivery' | 'user_input') => Promise<void> = async () => {};
-    const running = this.#scheduler.start({
+    let running: ReturnType<ExecutionScheduler['start']>;
+    try {
+      running = this.#scheduler.start({
       sessionId: input.sessionId,
       runId: turn.id,
       text: runText,
@@ -569,12 +821,18 @@ export class Workbench {
           }),
         };
       },
-    });
+      });
+    } catch (error) {
+      this.#stagedRuns.delete(turn.id);
+      throw error;
+    }
     const settled = running.result.then(async value => {
       running.signal.throwIfAborted();
       if (!value.text.trim()) throw new UserError('Agent 没有返回有效回复。');
       await captureMilestoneScreenshot('delivery');
       running.signal.throwIfAborted();
+      // Commit before session cleanup: a succeeded Run keeps its files instead of being rolled back.
+      await this.#screen?.commit(turn.id);
       await this.#capabilities.cleanupSession(input.sessionId);
       running.signal.throwIfAborted();
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'succeeded', value.text, null);
@@ -598,6 +856,8 @@ export class Workbench {
       throw error;
     }).finally(async () => {
       running.signal.removeEventListener('abort', abortWaiting);
+      this.#stagedRuns.delete(turn.id);
+      await this.#screen?.restoreOnAbort(turn.id).catch(() => {});
       try { await this.#capabilities.cleanupSession(input.sessionId); } finally {
         running.settle();
         this.#onChange(true);
@@ -608,7 +868,10 @@ export class Workbench {
     return turn;
   }
 
-  sendMessage(input: { sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext }) {
+  sendMessage(input: {
+    sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
+    stagedImageIds?: string[];
+  }) {
     return this.#sendMessage(input);
   }
 
@@ -642,7 +905,10 @@ export class Workbench {
     return this.#interventions.awaitUserInput({ taskId: member.taskId, sessionId, runId }, action.request);
   }
 
-  intervene(input: { sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext }) {
+  intervene(input: {
+    sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
+    stagedImageIds?: string[];
+  }) {
     if (this.#scheduler.runId(input.sessionId)) throw new UserError('请先暂停并等待当前执行停止。', 409);
     const text = input.text.trim();
     if (!text || text.length > 4000) throw new UserError('介入内容不能为空且不能超过 4000 字。');
@@ -651,6 +917,7 @@ export class Workbench {
       requestId: input.requestId,
       text: interventionPrompt(text),
       target: input.target,
+      stagedImageIds: input.stagedImageIds,
     });
   }
 

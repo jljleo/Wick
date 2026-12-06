@@ -6,6 +6,17 @@ import { modelFailureSchema } from '../pi/model-failure.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 
+export const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
+export const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
+export const promptImageMimeSchema = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+export const promptImageSchema = z.object({
+  data: z.string().min(1).max(MAX_IMAGE_BASE64_LENGTH),
+  mimeType: promptImageMimeSchema,
+}).strict().refine(image => Buffer.from(image.data, 'base64').length <= MAX_IMAGE_BYTES, {
+  message: '单张图片超过 32 MiB 大小限制。',
+});
+export type PromptImage = z.infer<typeof promptImageSchema>;
+
 export const agentRecordSchema = z.object({
   id: z.uuid(), title: z.string().trim().min(1).max(160), instructions: z.string().max(4000),
   model: piModelSelectionSchema,
@@ -31,6 +42,7 @@ export function newAgent(input: { title: string; model: PiModelSelection; instru
 export const agentTurnSchema = z.object({
   id: z.uuid(), agentId: z.uuid(), senderAgentId: z.uuid().nullable(), requestId: z.uuid().optional(),
   status: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'interrupted']),
+  imageIds: z.array(z.uuid()).optional(),
   text: z.string().min(1).max(20000), result: z.string().max(100000).nullable(),
   error: z.string().max(1000).nullable(), failure: modelFailureSchema.nullable().optional(),
   startedAt: z.string(), finishedAt: z.string().nullable(),
@@ -66,7 +78,8 @@ export const agentOpenSchema = z.object({
 export type AgentOpen = z.infer<typeof agentOpenSchema>;
 export interface AgentProcess {
   ready: Promise<{ pid: number; sessionFile: string }>;
-  run(input: { id: string; text: string; maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void;
+  run(input: { id: string; text: string; images?: PromptImage[]; ephemeralImages?: boolean;
+    maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void;
     onPeerAction: (action: PeerAction) => Promise<PeerResult> }): Promise<{ text: string }>;
   close(): Promise<void>;
 }

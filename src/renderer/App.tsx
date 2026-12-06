@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import * as Tabs from '@radix-ui/react-tabs';
-import * as Dialog from '@radix-ui/react-dialog';
-import * as Tooltip from '@radix-ui/react-tooltip';
-import { Box, Command, Moon, Refresh, Sidebar, Sparkles, Sun, X } from 'reicon-react';
-import type { CompanionHotkey, MainWindowView, SettingsSection } from '../electron/contract.ts';
+import { Box, Moon, Refresh, Sidebar, Sun, X } from 'reicon-react';
+import type { MainWindowView, SettingsSection } from '../electron/contract.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { QuickLookView } from './components/QuickLookView.tsx';
 import { Button } from './components/ui/button.tsx';
-import { DialogContent, DialogOverlay } from './components/ui/dialog.tsx';
-import { SegmentedTabsList, SegmentedTabsTrigger } from './components/ui/tabs.tsx';
-import { AppTooltip } from './components/ui/tooltip.tsx';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogOverlay,
+  DialogPortal,
+  DialogTitle,
+} from './components/ui/dialog.tsx';
+import { SegmentedTabsList, SegmentedTabsTrigger, Tabs } from './components/ui/tabs.tsx';
+import { AppTooltip, TooltipProvider } from './components/ui/tooltip.tsx';
 import { CompanionRoot } from './companion/CompanionRoot.tsx';
 import { getDesktopApi } from './lib/bridge.ts';
 import { cn } from './lib/cn.ts';
@@ -17,15 +21,6 @@ import { resolveWindowRole } from './lib/window-role.ts';
 import { useAppStore } from './store/app-store.ts';
 import { SettingsView } from './settings/SettingsView.tsx';
 import { WorkbenchView } from './workbench/WorkbenchView.tsx';
-
-function formatShortcutLabel(hotkey: CompanionHotkey | undefined): string | undefined {
-  if (!hotkey || hotkey === 'disabled') return undefined;
-  return hotkey
-    .replace('CommandOrControl', '⌘')
-    .replace('Shift', '⇧')
-    .replace('Alt', '⌥')
-    .replace(/\+/g, ' ');
-}
 
 function AppContent() {
   const bootstrap = useAppStore(state => state.bootstrap);
@@ -36,7 +31,6 @@ function AppContent() {
   const reloadAll = useAppStore(state => state.reloadAll);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const companion = useAppStore(state => state.companionState);
-  const agent = useAppStore(state => state.agentState);
   const workspace = useAppStore(state => state.workspace);
   const browser = useAppStore(state => state.browserBridgeInfo);
   const navigation = useAppStore(state => state.activeNavigation);
@@ -44,10 +38,14 @@ function AppContent() {
 
   const [view, setView] = useState<MainWindowView>('workbench');
   const [settingsVisited, setSettingsVisited] = useState(false);
+  const [settingsTaskId, setSettingsTaskId] = useState<string | null>(null);
   const [section, setSection] = useState<SettingsSection>('model-usage');
   const [taskId, setTaskId] = useState<string | null>(null);
   const [quickLookTaskId, setQuickLookTaskId] = useState<string | null>(null);
   const [quickLookDraftDirty, setQuickLookDraftDirty] = useState(false);
+  const [quickLookHint, setQuickLookHint] = useState('');
+  const quickLookEscapeAt = useRef(0);
+  const quickLookHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [todoPanelOpen, setTodoPanelOpen] = useState(true);
   const [startupError, setStartupError] = useState('');
   const cleanupRef = useRef<(() => void) | undefined>(undefined);
@@ -91,6 +89,7 @@ function AppContent() {
     setQuickLookTaskId(null);
     setQuickLookDraftDirty(false);
     setView(navigation.view);
+    setSettingsTaskId(navigation.view === 'settings' ? navigation.taskId ?? null : null);
     if (navigation.taskId) setTaskId(navigation.taskId);
     if (navigation.settingsSection) setSection(navigation.settingsSection);
     clearNavigation();
@@ -134,6 +133,10 @@ function AppContent() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [role, view, quickLookTaskId, toggleTodoPanel]);
 
+  useEffect(() => () => {
+    if (quickLookHintTimer.current) clearTimeout(quickLookHintTimer.current);
+  }, []);
+
   if (startupError) {
     if (role === 'companion') {
       return (
@@ -165,21 +168,29 @@ function AppContent() {
   const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
   const effectiveTheme = companion?.theme ?? window.goallead?.initialTheme ?? 'dark';
   const openSettings = (next: SettingsSection = 'model-usage') => {
+    setSettingsTaskId(null);
     setSection(next);
     setView('settings');
   };
   const closeQuickLook = () => {
     setQuickLookTaskId(null);
     setQuickLookDraftDirty(false);
+    setQuickLookHint('');
+    quickLookEscapeAt.current = 0;
+  };
+  const flashQuickLookHint = (message: string) => {
+    setQuickLookHint(message);
+    if (quickLookHintTimer.current) clearTimeout(quickLookHintTimer.current);
+    quickLookHintTimer.current = setTimeout(() => {
+      quickLookHintTimer.current = null;
+      setQuickLookHint('');
+    }, 2400);
   };
   const browserCount = browser?.pairedBrowsers.length ?? 0;
   const browserOnline = Boolean(browser?.running && browserCount > 0);
-  const defaultModel = agent?.settings.agent.model || '未配置模型';
-  const defaultProvider = agent?.settings.agent.provider;
-  const summonShortcut = companion?.hotkeyConflict ? undefined : formatShortcutLabel(companion?.hotkey);
 
   return (
-    <Tooltip.Provider delayDuration={350}>
+    <TooltipProvider delayDuration={350}>
       <div className="app-shell flex h-full min-w-0 flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
         <header
           className={cn(
@@ -194,7 +205,10 @@ function AppContent() {
               </span>
               <span>WALLA</span>
             </h1>
-            <Tabs.Root value={view} onValueChange={value => setView(value === 'settings' ? 'settings' : 'workbench')}>
+            <Tabs value={view} onValueChange={value => {
+              setSettingsTaskId(null);
+              setView(value === 'settings' ? 'settings' : 'workbench');
+            }}>
               <SegmentedTabsList aria-label="视图切换">
                 <SegmentedTabsTrigger value="workbench" data-testid="nav-workbench">
                   工作台
@@ -203,24 +217,10 @@ function AppContent() {
                   设置
                 </SegmentedTabsTrigger>
               </SegmentedTabsList>
-            </Tabs.Root>
+            </Tabs>
           </nav>
 
           <div className="topbar-actions flex items-center gap-1.5">
-            <AppTooltip label={defaultModel === '未配置模型' ? '未配置模型，点击配置' : `默认模型：${defaultProvider ? `${defaultProvider} / ` : ''}${defaultModel}`}>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label={defaultModel === '未配置模型' ? '未配置模型' : `默认模型 ${defaultModel}`}
-                onClick={() => openSettings('model-usage')}
-                className="max-w-[176px] gap-1.5"
-              >
-                <Sparkles size={14} className="shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
-                <span className="min-w-0 truncate">{defaultModel}</span>
-              </Button>
-            </AppTooltip>
-
             <AppTooltip label={browserOnline ? `已连接 ${browserCount} 个浏览器` : browser?.running ? '浏览器未配对，点击配置' : '浏览器桥接未运行'}>
               <Button
                 type="button"
@@ -264,18 +264,6 @@ function AppContent() {
                 </Button>
               </AppTooltip>
             )}
-
-            <AppTooltip label="唤出投喂口" shortcut={summonShortcut}>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="唤出投喂口"
-                onClick={() => void getDesktopApi().setCompanionMode({ mode: 'command', focus: true }).catch(() => {})}
-              >
-                <Command size={16} aria-hidden="true" />
-              </Button>
-            </AppTooltip>
           </div>
         </header>
 
@@ -311,54 +299,71 @@ function AppContent() {
               onOpenSettings={openSettings}
               todoPanelOpen={todoPanelOpen}
               onOpenQuickLook={setQuickLookTaskId}
+              active={view === 'workbench'}
             />
           </div>
           {settingsVisited && (
             <div className={view === 'settings' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'} hidden={view !== 'settings'}>
-              <SettingsView section={section} onSelectSection={setSection} />
+              <SettingsView section={section} onSelectSection={setSection} modelTaskId={settingsTaskId ?? undefined} />
             </div>
           )}
         </div>
 
-        <Dialog.Root
+        <Dialog
           open={quickLookTaskId !== null}
           onOpenChange={open => {
             if (!open) closeQuickLook();
           }}
         >
-          <Dialog.Portal>
+          <DialogPortal>
             <DialogOverlay />
             <DialogContent
-              className="h-[min(560px,90vh)] w-[min(680px,90vw)] overflow-hidden p-0"
+              className="relative h-[min(560px,90vh)] w-[min(680px,90vw)] overflow-hidden p-0"
               onEscapeKeyDown={event => {
-                if (quickLookDraftDirty) event.preventDefault();
+                if (!quickLookDraftDirty) return;
+                const now = Date.now();
+                if (now - quickLookEscapeAt.current <= 1800) {
+                  quickLookEscapeAt.current = 0;
+                  setQuickLookHint('');
+                  return;
+                }
+                quickLookEscapeAt.current = now;
+                event.preventDefault();
+                flashQuickLookHint('草稿已保留：再按一次 Esc 放弃草稿并关闭');
               }}
               onPointerDownOutside={event => {
-                if (quickLookDraftDirty) event.preventDefault();
+                if (!quickLookDraftDirty) return;
+                event.preventDefault();
+                flashQuickLookHint('草稿已保留：再按一次 Esc 放弃草稿并关闭');
               }}
               onInteractOutside={event => {
-                if (quickLookDraftDirty) event.preventDefault();
+                if (!quickLookDraftDirty) return;
+                event.preventDefault();
+                flashQuickLookHint('草稿已保留：再按一次 Esc 放弃草稿并关闭');
               }}
             >
-              <Dialog.Title className="sr-only">任务预览</Dialog.Title>
-              <Dialog.Description className="sr-only">查看任务结果并继续追问</Dialog.Description>
+              {quickLookHint && (
+                <div
+                  role="status"
+                  className="pointer-events-none absolute inset-x-0 bottom-3 z-[95] mx-auto w-fit max-w-[calc(100%_-_32px)] rounded-lg bg-[var(--bg-elevated)] px-3 py-1.5 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+                >
+                  {quickLookHint}
+                </div>
+              )}
+              <DialogTitle className="sr-only">任务预览</DialogTitle>
+              <DialogDescription className="sr-only">查看任务结果并继续追问</DialogDescription>
               {quickLookTaskId && (
                 <QuickLookView
                   taskId={quickLookTaskId}
                   onClose={closeQuickLook}
                   onDraftDirtyChange={setQuickLookDraftDirty}
-                  onOpenInWorkbench={id => {
-                    setTaskId(id);
-                    setView('workbench');
-                    closeQuickLook();
-                  }}
                 />
               )}
             </DialogContent>
-          </Dialog.Portal>
-        </Dialog.Root>
+          </DialogPortal>
+        </Dialog>
       </div>
-    </Tooltip.Provider>
+    </TooltipProvider>
   );
 }
 

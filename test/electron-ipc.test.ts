@@ -36,6 +36,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
   let completedMainAssertions = false;
   const handlers = new Map<string, (event: unknown, input: unknown) => Promise<BridgeResultLike>>();
   type BridgeResultLike = { ok: boolean; value?: unknown; error?: { code: string; message: string } };
+  const onePixelPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=',
+    'base64',
+  );
   const app = new EventEmitter();
   const harness = {
     app,
@@ -62,6 +66,12 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     agentChanged: undefined as (() => void) | undefined,
     pushed: [] as Array<{ channel: string; payload: unknown; window: MockWindow }>,
     opens: [] as Array<{ agentId: string; model: string; thinkingLevel: string; sessionFile: string | null; cwd: string }>,
+    screenPermission: 'granted' as 'granted' | 'denied' | 'restricted' | 'not-determined' | 'unknown',
+    screenSettingsOpened: 0,
+    screenListCalls: 0,
+    screenCaptureCalls: 0,
+    screenWindowCaptureCalls: [] as string[],
+    supportsImage: true,
   };
 
   class MockWindow extends EventEmitter {
@@ -219,7 +229,9 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     snapshot() {
       return {
         settings,
-        catalog: [{ id: 'mock', name: 'Mock', configured: true, authTypes: ['api_key', 'oauth'], models: [{ id: 'test', name: 'Test', thinkingLevels: ['medium', 'high'] }] }],
+        catalog: [{ id: 'mock', name: 'Mock', configured: true, authTypes: ['api_key', 'oauth'], models: [{
+          id: 'test', name: 'Test', thinkingLevels: ['medium', 'high'], supportsImage: harness.supportsImage,
+        }] }],
         locked: this.activeExecution() || harness.authRunning,
         configurationLocked: harness.authRunning,
         available: true,
@@ -315,7 +327,23 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     dialog: electron.dialog,
     globalShortcut: electron.globalShortcut,
     ipcMain: electron.ipcMain as unknown as HostOs['ipcMain'],
-    screen: electron.screen as unknown as HostOs['screen'],
+    display: electron.screen as unknown as HostOs['display'],
+    screen: {
+      getPermissionStatus: () => harness.screenPermission,
+      openPermissionSettings: async () => { harness.screenSettingsOpened += 1; },
+      listWindows: async () => {
+        harness.screenListCalls += 1;
+        return [{ id: 'window:42:0', name: '设计稿', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
+      },
+      captureCursorDisplay: async () => {
+        harness.screenCaptureCalls += 1;
+        return { label: '光标所在屏幕', png: onePixelPng };
+      },
+      captureWindow: async sourceId => {
+        harness.screenWindowCaptureCalls.push(sourceId);
+        return { label: '已选窗口', png: onePixelPng };
+      },
+    },
     shell: electron.shell,
     forkUtilityProcess: () => { throw new Error('测试中不应启动真实 Agent 子进程'); },
   };
@@ -395,6 +423,128 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.deepEqual(initial.tasks, []);
     assert.equal(initial.busy, false);
     assert.deepEqual(initial.skills.map(skill => skill.id), ['browser-use', 'research', 'review', 'planning']);
+    assert.deepEqual(await value('screen:get-settings'), { version: 1, ephemeral: false });
+    const beforeScreenSettings = harness.pushed.length;
+    assert.deepEqual(await value('screen:set-settings', { version: 1, ephemeral: true }), {
+      version: 1,
+      ephemeral: true,
+    });
+    for (const target of [window, mainWindow]) {
+      assert.ok(harness.pushed.slice(beforeScreenSettings).some(item =>
+        item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'workspace' })));
+    }
+    await rejected('screen:set-settings', { version: 1, ephemeral: false, extra: true }, 'INVALID_INPUT');
+    assert.equal(await value('screen:get-permission'), 'granted');
+    await value('screen:open-permission');
+    assert.equal(harness.screenSettingsOpened, 1);
+    assert.deepEqual(await value('screen:list-windows'), [{
+      id: 'window:42:0',
+      name: '设计稿',
+      thumbnailDataUrl: 'data:image/png;base64,AA==',
+    }]);
+    assert.equal(harness.screenListCalls, 1);
+    const captured = await value('screen:capture', { mode: 'cursor-display' }) as { id: string };
+    assert.equal(harness.screenCaptureCalls, 1);
+    await value('screen:discard-image', { id: captured.id });
+    await rejected('screen:capture', { mode: 'cursor-display', extra: true }, 'INVALID_INPUT');
+    const windowCapture = await value('screen:capture', { mode: 'window', sourceId: 'window:42:0' }) as { id: string };
+    assert.deepEqual(harness.screenWindowCaptureCalls, ['window:42:0']);
+    await value('screen:discard-image', { id: windowCapture.id });
+
+    const inlineImage = await value('screen:stage-image', {
+      source: 'paste',
+      label: '粘贴图片.png',
+      mimeType: 'image/png',
+      dataBase64: onePixelPng.toString('base64'),
+    }) as { id: string; byteLength: number };
+    assert.equal(inlineImage.byteLength, onePixelPng.length);
+    await rejected('screen:stage-image', {
+      source: 'paste',
+      label: '越权字段.png',
+      mimeType: 'image/png',
+      dataBase64: onePixelPng.toString('base64'),
+      extra: true,
+    }, 'INVALID_INPUT');
+    const imageFile = join(root, 'drop-image.png');
+    await writeFile(imageFile, onePixelPng);
+    const pathImage = await value('screen:stage-image', {
+      source: 'drop',
+      label: '拖入图片.png',
+      mimeType: 'image/png',
+      dataBase64: onePixelPng.toString('base64'),
+    }) as { id: string };
+    const linkedImage = join(root, 'linked-image.png');
+    await symlink(imageFile, linkedImage);
+    await rejected('screen:stage-image', {
+      source: 'drop',
+      label: '路径不再接受.png',
+      filePath: linkedImage,
+    }, 'INVALID_INPUT');
+    await rejected('screen:stage-image', {
+      source: 'drop',
+      label: '伪造图片.png',
+      mimeType: 'image/png',
+      dataBase64: Buffer.from('not-a-png').toString('base64'),
+    }, 'GOALLEAD_415');
+    await value('screen:discard-image', { id: inlineImage.id });
+    await value('screen:discard-image', { id: pathImage.id });
+
+    const screenTask = await value('tasks:create', { title: '图片任务' }) as TaskSummary;
+    const stagedForRun = await value('screen:stage-image', {
+      source: 'paste',
+      label: '发送图片.png',
+      mimeType: 'image/png',
+      dataBase64: onePixelPng.toString('base64'),
+    }) as { id: string };
+    const screenRun = await value('tasks:send', {
+      taskId: screenTask.id,
+      text: '',
+      requestId: randomUUID(),
+      stagedImageIds: [stagedForRun.id],
+    }) as { runId: string };
+    await settled(screenTask.id);
+    const screenDetail = await detail(screenTask.id);
+    assert.ok(screenDetail.events.some(event => event.runId === screenRun.runId
+      && JSON.stringify(event.screenAttachments?.map(item => item.mimeType)) === JSON.stringify(['image/png'])));
+
+    await rejected('tasks:send', {
+      taskId: screenTask.id,
+      text: '   ',
+      requestId: randomUUID(),
+    }, 'INVALID_INPUT');
+    const guardedStage = await value('screen:stage-image', {
+      source: 'drop',
+      label: '非视觉模型保留图片.png',
+      mimeType: 'image/png',
+      dataBase64: onePixelPng.toString('base64'),
+    }) as { id: string };
+    const guardedRequestId = randomUUID();
+    await rejected('tasks:send', {
+      taskId: screenTask.id,
+      text: '',
+      requestId: guardedRequestId,
+      stagedImageIds: [guardedStage.id],
+      extra: true,
+    }, 'INVALID_INPUT');
+    harness.supportsImage = false;
+    await rejected('tasks:send', {
+      taskId: screenTask.id,
+      text: '',
+      requestId: guardedRequestId,
+      stagedImageIds: [guardedStage.id],
+    }, 'GOALLEAD_400');
+    harness.supportsImage = true;
+    await value('tasks:send', {
+      taskId: screenTask.id,
+      text: '',
+      requestId: guardedRequestId,
+      stagedImageIds: [guardedStage.id],
+    });
+    await settled(screenTask.id);
+    assert.equal((await detail(screenTask.id)).events
+      .some(event => event.screenAttachments?.some(item => item.label === '非视觉模型保留图片.png')), true);
+    await value('tasks:delete', { taskId: screenTask.id });
+
     const beforeCreate = harness.pushed.length;
     const boundaryTask = await value('tasks:create', { title: '任'.repeat(160) }) as TaskSummary;
     for (const target of [window, mainWindow]) assert.ok(harness.pushed.slice(beforeCreate).some(item => item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'workspace' })));
@@ -464,7 +614,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await value('tasks:delete', { taskId: lostCreate.id });
     await rejected('tasks:get', { taskId: lostCreate.id }, 'GOALLEAD_404');
     const deletedUsage = await value('usage:get', {}) as UsageSummary;
-    assert.equal(deletedUsage.entries, 1);
+    assert.equal(deletedUsage.entries, 2, '任务删除后 usage_records 历史继续保留');
     assert.equal(deletedUsage.byTask[0]?.available, false);
 
     const task = await value('tasks:create', {
@@ -540,7 +690,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
 
     const ipcLogs = (await readFile(join(profile, 'logs', 'main.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     const completedCreate = ipcLogs.find(entry => entry.event === 'ipc.end' && entry.channel === 'tasks:create' && entry.ok === true);
-    const failedSend = ipcLogs.find(entry => entry.event === 'ipc.end' && entry.channel === 'tasks:send' && entry.ok === false);
+    const failedSend = ipcLogs.find(entry =>
+      entry.event === 'ipc.end' && entry.channel === 'tasks:send' && entry.ok === false && entry.code === 'GOALLEAD_404');
     const rendererLog = ipcLogs.find(entry => entry.event === 'ipc.end' && entry.channel === 'diagnostics:renderer' && entry.ok === true);
     assert.ok(completedCreate?.requestId);
     assert.ok(failedSend?.requestId);
@@ -1181,7 +1332,14 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     dialog: electron.dialog,
     globalShortcut: electron.globalShortcut,
     ipcMain: electron.ipcMain as unknown as HostOs['ipcMain'],
-    screen: electron.screen as unknown as HostOs['screen'],
+    display: electron.screen as unknown as HostOs['display'],
+    screen: {
+      getPermissionStatus: () => 'unknown',
+      openPermissionSettings: async () => {},
+      listWindows: async () => [],
+      captureCursorDisplay: async () => ({ label: '屏幕', png: Buffer.from('') }),
+      captureWindow: async () => ({ label: '窗口', png: Buffer.from('') }),
+    },
     shell: electron.shell,
     forkUtilityProcess: () => { throw new Error('测试中不应启动真实 Agent 子进程'); },
   }, {

@@ -1,0 +1,722 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { userEvent } from '@testing-library/user-event';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
+import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
+import { imageFilesFromDataTransfer } from '../../src/renderer/components/ImageContextBar.tsx';
+import { useAppStore } from '../../src/renderer/store/app-store.ts';
+import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import type { OpenMainWindowInput } from '../../src/electron/contract.ts';
+
+let uninstall: (() => void) | undefined;
+let unsubscribe: (() => void) | undefined;
+
+afterEach(() => {
+  unsubscribe?.();
+  uninstall?.();
+  unsubscribe = undefined;
+  uninstall = undefined;
+  useAppStore.getState().resetForTest();
+});
+
+function configure(fake: FakeGoalLeadBridge, supportsImage = true) {
+  fake.setAgentState({
+    available: true,
+    settings: {
+      version: 3,
+      agent: { provider: 'fixture', model: supportsImage ? 'vision-model' : 'text-model', thinkingLevel: 'medium' },
+      timeoutMinutes: 5,
+      maxTurns: 16,
+    },
+    catalog: [{
+      id: 'fixture',
+      name: '测试供应商',
+      configured: true,
+      authTypes: ['api_key'],
+      models: [
+        { id: 'vision-model', name: '视觉模型', thinkingLevels: ['medium'], supportsImage: true },
+        { id: 'text-model', name: '文本模型', thinkingLevels: ['medium'], supportsImage: false },
+      ],
+    }],
+  });
+}
+
+async function mount(fake: FakeGoalLeadBridge, taskId: string | null, bootstrap = true) {
+  uninstall = fake.installAsWindowGlobal();
+  if (bootstrap) {
+    await act(async () => {
+      unsubscribe = await useAppStore.getState().bootstrap();
+    });
+  }
+  render(
+    <WorkbenchView
+      selectedTaskId={taskId}
+      onSelectTask={() => {}}
+      onOpenSettings={vi.fn()}
+    />,
+  );
+}
+
+async function mountCompanion(fake: FakeGoalLeadBridge) {
+  fake.companionState.mode = 'command';
+  uninstall = fake.installAsWindowGlobal();
+  await act(async () => {
+    unsubscribe = await useAppStore.getState().bootstrap();
+  });
+  render(<CompanionRoot />);
+}
+
+function imageFile(name: string, type = 'image/png'): File {
+  return new File([name], name, { type });
+}
+
+function fileTransfer(files: File[]): DataTransfer {
+  return {
+    files,
+    items: files.map(file => ({ kind: 'file', getAsFile: () => file })),
+    types: ['Files'],
+  } as unknown as DataTransfer;
+}
+
+function seedBrowser(fake: FakeGoalLeadBridge) {
+  fake.browserTree.browsers = [{
+    browserId: 'browser',
+    browserName: 'Chrome',
+    connectedAt: 1,
+    tabs: [{
+      tabId: 7,
+      windowId: 1,
+      title: '现有网页',
+      url: 'https://example.org',
+      active: true,
+      pinned: false,
+      debuggerAttached: false,
+    }],
+  }];
+}
+
+describe('WALLA multimodal context', () => {
+  test('任务 Composer 可截取当前屏并显示图片 Context 芯片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const task = fake.seedTask({ title: '看屏任务' });
+    await mount(fake, task.id);
+
+    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+
+    await waitFor(() => expect(fake.recordCalls('captureScreen')).toEqual([[{ mode: 'cursor-display' }]]));
+    expect(await screen.findByText('光标所在屏幕')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '预览图片 光标所在屏幕' })).toBeInTheDocument();
+    expect(fake.stagedImages.size).toBe(1);
+  });
+
+  test('常驻对话与伴侣命令栏复用同一个看屏入口', async () => {
+    const permanentFake = new FakeGoalLeadBridge();
+    configure(permanentFake);
+    await mount(permanentFake, null);
+    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+    await waitFor(() => expect(permanentFake.recordCalls('captureScreen')).toHaveLength(1));
+    expect(screen.getByRole('button', { name: '选择特定窗口' })).toBeInTheDocument();
+
+    unsubscribe?.();
+    uninstall?.();
+    cleanup();
+    useAppStore.getState().resetForTest();
+    unsubscribe = undefined;
+    uninstall = undefined;
+
+    const companionFake = new FakeGoalLeadBridge();
+    configure(companionFake);
+    await mountCompanion(companionFake);
+    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+    await waitFor(() => expect(companionFake.recordCalls('captureScreen')).toHaveLength(1));
+    expect(screen.getByRole('button', { name: '选择特定窗口' })).toBeInTheDocument();
+  });
+
+  test('窗口下拉展示缩略图并按 sourceId 捕获指定窗口', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.screenWindows = [{
+      id: 'window-42',
+      name: '邮件窗口',
+      thumbnailDataUrl: 'data:image/png;base64,AA==',
+    }];
+    const task = fake.seedTask({ title: '窗口任务' });
+    await mount(fake, task.id);
+
+    await userEvent.click(await screen.findByRole('button', { name: '选择特定窗口' }));
+    await waitFor(() => expect(fake.recordCalls('listScreenWindows')).toHaveLength(1));
+    const windowOption = screen.getByRole('option', { name: '邮件窗口' });
+    expect(windowOption.querySelector('img')).toHaveAttribute('src', fake.screenWindows[0]!.thumbnailDataUrl);
+    await userEvent.click(windowOption);
+
+    await waitFor(() => expect(fake.recordCalls('captureScreen').at(-1)).toEqual([
+      { mode: 'window', sourceId: 'window-42' },
+    ]));
+    expect(await screen.findByText('邮件窗口')).toBeInTheDocument();
+  });
+
+  test('任务 Composer 粘贴与一次拖入多张图片时不设数量上限', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const task = fake.seedTask({ title: '多图任务' });
+    await mount(fake, task.id);
+    const textarea = await screen.findByLabelText('任务消息');
+    const pasted = [imageFile('粘贴 1.png'), imageFile('粘贴 2.jpg', 'image/jpeg')];
+    const dropped = Array.from({ length: 5 }, (_, index) => imageFile(`拖入 ${index + 1}.webp`, 'image/webp'));
+
+    fireEvent.paste(textarea, { clipboardData: fileTransfer(pasted) });
+    fireEvent.dragOver(textarea, { dataTransfer: fileTransfer(dropped) });
+    fireEvent.drop(textarea, { dataTransfer: fileTransfer(dropped) });
+
+    await waitFor(() => expect(fake.recordCalls('stageImageAttachment')).toHaveLength(7));
+    expect(fake.recordCalls('stageImageAttachment').map(call => (call[0] as { source: string }).source))
+      .toEqual(['paste', 'paste', 'drop', 'drop', 'drop', 'drop', 'drop']);
+    expect(fake.stagedImages.size).toBe(7);
+    for (const file of [...pasted, ...dropped]) {
+      expect(await screen.findByRole('button', { name: `预览图片 ${file.name}` })).toBeInTheDocument();
+    }
+  });
+
+  test('Browser Tab 与图片芯片并存，图片可放大预览并独立移除', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    seedBrowser(fake);
+    const task = fake.seedTask({ title: '混合上下文' });
+    await mount(fake, task.id);
+    const textarea = await screen.findByLabelText('任务消息');
+
+    await userEvent.click(screen.getByRole('button', { name: '附加网页' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Chrome · 现有网页' }));
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('页面截图.png')]) });
+
+    const preview = await screen.findByRole('button', { name: '预览图片 页面截图.png' });
+    expect(screen.getByText('Chrome · 现有网页')).toBeInTheDocument();
+    await userEvent.click(preview);
+    expect(await screen.findByRole('dialog')).toHaveTextContent('页面截图.png');
+    expect(screen.getByRole('img', { name: '页面截图.png' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '关闭图片预览' }));
+
+    await userEvent.click(screen.getByRole('button', { name: '移除图片 页面截图.png' }));
+    await waitFor(() => expect(fake.recordCalls('discardStagedImage')).toHaveLength(1));
+    expect(screen.queryByRole('button', { name: '预览图片 页面截图.png' })).not.toBeInTheDocument();
+    expect(screen.getByText('Chrome · 现有网页')).toBeInTheDocument();
+  });
+
+  test('非视觉模型发送前阻断并保留图片，提供模型设置入口', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake, false);
+    const task = fake.seedTask({ title: '文本模型任务' });
+    await mount(fake, task.id);
+    const textarea = await screen.findByLabelText('任务消息');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('视觉输入.png')]) });
+    await screen.findByRole('button', { name: '预览图片 视觉输入.png' });
+    await userEvent.type(textarea, '请分析这张图');
+
+    expect(screen.getByText('当前模型不支持图片输入。')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '切换支持视觉的模型' }));
+    expect(textarea).toHaveValue('请分析这张图');
+    expect(screen.getByRole('button', { name: '预览图片 视觉输入.png' })).toBeInTheDocument();
+    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{
+      view: 'settings', settingsSection: 'model-usage', taskId: task.id,
+    }]);
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('当前模型不支持图片输入');
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: '预览图片 视觉输入.png' })).toBeInTheDocument();
+  });
+
+  test('屏幕权限未授权时显示系统设置引导且不阻断文字、浏览器或粘贴图片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    seedBrowser(fake);
+    fake.screenPermission = 'denied';
+    const task = fake.seedTask({ title: '权限降级任务' });
+    await mount(fake, task.id);
+
+    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('需要屏幕录制权限');
+    expect(fake.recordCalls('captureScreen')).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: '前往系统设置' }));
+    expect(fake.recordCalls('openScreenPermissionSettings')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '附加网页' })).toBeEnabled();
+
+    const textarea = screen.getByLabelText('任务消息');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('仍可粘贴.png')]) });
+    await screen.findByRole('button', { name: '预览图片 仍可粘贴.png' });
+    await userEvent.type(textarea, '权限外功能仍可用');
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+  });
+
+  for (const status of ['not-determined', 'unknown'] as const) {
+    test(`${status} 状态允许用户主动触发首次捕获和窗口选择`, async () => {
+      const fake = new FakeGoalLeadBridge();
+      configure(fake);
+      fake.screenPermission = status;
+      fake.screenWindows = [{ id: 'window-first', name: '首次授权窗口', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
+      const task = fake.seedTask({ title: '首次授权任务' });
+      await mount(fake, task.id);
+
+      await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+      await waitFor(() => expect(fake.recordCalls('captureScreen')).toEqual([[{ mode: 'cursor-display' }]]));
+      await userEvent.click(screen.getByRole('button', { name: '选择特定窗口' }));
+      await userEvent.click(await screen.findByRole('option', { name: '首次授权窗口' }));
+      await waitFor(() => expect(fake.recordCalls('captureScreen').at(-1)).toEqual([
+        { mode: 'window', sourceId: 'window-first' },
+      ]));
+      expect(fake.recordCalls('listScreenWindows')).toHaveLength(1);
+    });
+  }
+
+  test('系统限制与普通捕获失败使用不同反馈，失败后可以重试', async () => {
+    const restrictedFake = new FakeGoalLeadBridge();
+    configure(restrictedFake);
+    restrictedFake.screenPermission = 'restricted';
+    const restrictedTask = restrictedFake.seedTask({ title: '系统限制' });
+    await mount(restrictedFake, restrictedTask.id);
+    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('系统策略限制');
+    expect(restrictedFake.recordCalls('captureScreen')).toHaveLength(0);
+    cleanup();
+    uninstall?.(); unsubscribe?.();
+    uninstall = undefined; unsubscribe = undefined;
+    useAppStore.getState().resetForTest();
+
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const task = fake.seedTask({ title: '捕获失败' });
+    await mount(fake, task.id);
+    fake.setNextCallError('captureScreen', { message: '捕获服务暂时不可用' });
+    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('捕获服务暂时不可用');
+    expect(screen.queryByRole('button', { name: '前往系统设置' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '看屏幕' }));
+    await screen.findByRole('button', { name: '预览图片 光标所在屏幕' });
+  });
+
+  test('权限拒绝时选择特定窗口会自动收起空列表并显示系统设置引导', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.screenPermission = 'denied';
+    const task = fake.seedTask({ title: '权限拒绝窗口选择' });
+    await mount(fake, task.id);
+
+    await userEvent.click(await screen.findByRole('button', { name: '选择特定窗口' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('需要屏幕录制权限');
+    expect(fake.recordCalls('listScreenWindows')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '前往系统设置' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: '选择窗口' })).not.toBeInTheDocument());
+  });
+
+  test('常驻对话支持仅图片发送并在成功后清空暂存芯片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mount(fake, null);
+    const textarea = await screen.findByLabelText('WALLA 消息');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('常驻图片.png')]) });
+    await screen.findByRole('button', { name: '预览图片 常驻图片.png' });
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({
+      text: '',
+      stagedImageIds: [expect.any(String)],
+    });
+    expect(useAppStore.getState().screenContexts.permanent?.stagedImages).toEqual([]);
+  });
+
+  test('工作台图片响应丢失时按相同图片对账并清理本次芯片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.submission = 'applied';
+    const task = fake.seedTask({ title: '图片响应丢失' });
+    await mount(fake, task.id);
+    const textarea = await screen.findByLabelText('任务消息');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('对账图片.png')]) });
+    await screen.findByRole('button', { name: '预览图片 对账图片.png' });
+    fake.setNextCallError('sendTaskMessage', { code: 'INTERNAL_ERROR', message: '响应丢失' });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('getTaskSubmission')).toHaveLength(1));
+    const sent = fake.recordCalls('sendTaskMessage')[0]?.[0] as { requestId: string; stagedImageIds: string[] };
+    expect(fake.recordCalls('getTaskSubmission')[0]?.[0]).toMatchObject({
+      requestId: sent.requestId,
+      stagedImageIds: sent.stagedImageIds,
+    });
+    await waitFor(() => expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toEqual([]));
+  });
+
+  test('常驻对话仅图片响应丢失也可对账，不错误重复发送', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.submission = 'applied';
+    await mount(fake, null);
+    const textarea = await screen.findByLabelText('WALLA 消息');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('仅图片对账.png')]) });
+    await screen.findByRole('button', { name: '预览图片 仅图片对账.png' });
+    fake.setNextCallError('sendTaskMessage', { code: 'INTERNAL_ERROR', message: '响应丢失' });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('getTaskSubmission')).toHaveLength(1));
+    expect(fake.recordCalls('getTaskSubmission')[0]?.[0]).toMatchObject({
+      text: '',
+      stagedImageIds: [expect.any(String)],
+    });
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1);
+    await waitFor(() => expect(useAppStore.getState().screenContexts.permanent?.stagedImages).toEqual([]));
+  });
+
+  test('空 MIME 按扩展名处理图片，DataTransfer files/items 不重复暂存', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const task = fake.seedTask({ title: '空 MIME 图片' });
+    await mount(fake, task.id);
+    const textarea = await screen.findByLabelText('任务消息');
+    const emptyMime = new File(['AAAA'], '大小写图片.PNG', { type: '', lastModified: 1 });
+    const duplicate = new File(['AAAA'], '大小写图片.PNG', { type: '', lastModified: 1 });
+    const distinct = new File(['BBBB'], '大小写图片.PNG', { type: '', lastModified: 1 });
+    const otherName = new File(['AAAA'], '另一个名字.PNG', { type: '', lastModified: 1 });
+    for (const file of [emptyMime, duplicate, distinct, otherName]) Object.defineProperty(file, 'path', { value: '' });
+    const transfer = fileTransfer([emptyMime, distinct, otherName]);
+    Object.defineProperty(transfer, 'items', { value: [{ kind: 'file', getAsFile: () => duplicate }] });
+    expect(await imageFilesFromDataTransfer(transfer)).toHaveLength(3);
+    fireEvent.drop(textarea, { dataTransfer: transfer });
+
+    await waitFor(() => expect(fake.recordCalls('stageImageAttachment')).toHaveLength(3));
+    expect(fake.recordCalls('stageImageAttachment')[0]?.[0]).toMatchObject({
+      label: '大小写图片.PNG',
+      mimeType: 'image/png',
+    });
+    expect(await screen.findAllByRole('button', { name: '预览图片 大小写图片.PNG' })).toHaveLength(2);
+    expect(await screen.findByRole('button', { name: '预览图片 另一个名字.PNG' })).toBeInTheDocument();
+  });
+
+  test('正常 MIME、错误扩展名与混合文件反馈均走现有图片处理流程', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const task = fake.seedTask({ title: '混合格式' });
+    await mount(fake, task.id);
+    const textarea = await screen.findByLabelText('任务消息');
+    const plainText = {
+      files: [], items: [{ kind: 'string', getAsFile: () => null }], types: ['text/plain'],
+    } as unknown as DataTransfer;
+    const plainPaste = new Event('paste', { cancelable: true, bubbles: true });
+    Object.defineProperty(plainPaste, 'clipboardData', { value: plainText });
+    expect(textarea.dispatchEvent(plainPaste)).toBe(true);
+    fireEvent.drop(textarea, {
+      dataTransfer: fileTransfer([
+        imageFile('正常图片', 'image/webp'),
+        imageFile('错误扩展名.txt', ''),
+      ]),
+    });
+    expect(await screen.findByRole('button', { name: '预览图片 正常图片' })).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('仅支持 PNG、JPEG、GIF 或 WebP 图片');
+    expect(fake.recordCalls('stageImageAttachment')).toHaveLength(1);
+  });
+
+  test('响应丢失后修改正文会发送新正文并复用已创建任务', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.submission = 'not-applied';
+    await mount(fake, null);
+    const textarea = await screen.findByLabelText('WALLA 消息');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('正文图片.png')]) });
+    await screen.findByRole('button', { name: '预览图片 正文图片.png' });
+    await userEvent.type(textarea, '第一版正文');
+    fake.setNextCallError('sendTaskMessage', { code: 'INTERNAL_ERROR', message: '响应丢失' });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('getTaskSubmission')).toHaveLength(1));
+    fireEvent.change(textarea, { target: { value: '修改后的正文' } });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
+      text: '修改后的正文',
+    }));
+    expect(fake.recordCalls('createTask')).toHaveLength(1);
+  });
+
+  test('供应商失败时图片芯片保留，恢复后可重试且成功才清理', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.completeImagesImmediately = false;
+    const task = fake.seedTask({ title: '供应商失败保图' });
+    await mount(fake, task.id);
+    const textarea = await screen.findByLabelText('任务消息');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('失败保图.png')]) });
+    await screen.findByRole('button', { name: '预览图片 失败保图.png' });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toHaveLength(1);
+    act(() => { fake.failLatestRun(task.id); });
+    await waitFor(() => expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.submitted).toBeUndefined());
+    expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toHaveLength(1);
+
+    fake.completeImagesImmediately = true;
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
+    await waitFor(() => expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toEqual([]));
+  });
+
+  test('图片提交后末尾清理失败时，对账识别 screenAttachments 事件并清除对应芯片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.completeImagesImmediately = false;
+    const task = fake.seedTask({ title: '提交后清理失败' });
+    await mount(fake, task.id);
+    const textarea = await screen.findByLabelText('任务消息');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('已提交截图.png')]) });
+    await screen.findByRole('button', { name: '预览图片 已提交截图.png' });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+
+    act(() => {
+      fake.commitLatestRunImages(task.id);
+      fake.failLatestRun(task.id);
+    });
+    await waitFor(() => expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.submitted).toBeUndefined());
+    expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toEqual([]);
+  });
+
+  test('指定任务跨窗交接保留 Browser Tab 与多图顺序，并替换旧 Context', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    seedBrowser(fake);
+    const task = fake.seedTask({ title: '指定交接任务' });
+    const old = await fake.stageImageAttachment({
+      source: 'paste', label: '旧任务图片.png', mimeType: 'image/png', dataBase64: 'AA==',
+    });
+    useAppStore.setState({
+      screenContexts: { [`task:${task.id}`]: {
+        stagedImages: [old], windows: [], busy: false, error: null, permissionError: false,
+      } },
+    });
+    fake.companionState.commandTaskId = task.id;
+    await mountCompanion(fake);
+    const textarea = screen.getByTestId('companion-command-input');
+    await userEvent.type(textarea, '带网页和两张图片');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('交接一.png'), imageFile('交接二.png')]) });
+    await screen.findByRole('button', { name: '预览图片 交接二.png' });
+    await userEvent.click(screen.getByRole('combobox', { name: '网页标签' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Chrome · 现有网页' }));
+    const staged = fake.stagedImages.size;
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(1));
+    expect(textarea).toHaveValue('带网页和两张图片');
+    const handoff = (fake.recordCalls('openMainWindow').at(-1)?.[0] as OpenMainWindowInput | undefined)?.handoff;
+    expect(handoff).toMatchObject({
+      text: '带网页和两张图片', taskId: task.id,
+      target: { browserId: 'browser', tabId: 7 },
+    });
+    const handoffIds = handoff?.stagedImageIds ?? [];
+    expect(handoffIds).toHaveLength(2);
+    expect(useAppStore.getState().screenContexts.companion?.stagedImages).toHaveLength(2);
+
+    await mount(fake, task.id, false);
+    await waitFor(() => expect(fake.recordCalls('adoptStagedImages').at(-1)).toEqual([{ ids: handoffIds, discardIds: [old.id] }]));
+    const workbench = document.querySelector<HTMLElement>('.workbench');
+    if (!workbench) throw new Error('workbench missing');
+    await within(workbench).findByRole('button', { name: '预览图片 交接二.png' });
+    await waitFor(() => expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]));
+    expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages.map(image => image.id)).toEqual(handoffIds);
+    expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages.some(image => image.id === old.id)).toBe(false);
+    expect(fake.recordCalls('adoptStagedImages').at(-1)?.[0]).toMatchObject({ discardIds: [old.id] });
+    await userEvent.click(within(workbench).getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
+      taskId: task.id,
+      text: '带网页和两张图片',
+      stagedImageIds: handoffIds,
+      target: { browserId: 'browser', tabId: 7 },
+    }));
+    expect(staged).toBeGreaterThanOrEqual(2);
+  });
+
+  test('仅图片交接失败保留原草稿，成功后可作为新独立任务发送且不重复交接', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const old = await fake.stageImageAttachment({
+      source: 'paste', label: '目标原图片.png', mimeType: 'image/png', dataBase64: 'AA==',
+    });
+    useAppStore.setState({ screenContexts: { permanent: {
+      stagedImages: [old], windows: [], busy: false, error: null, permissionError: false,
+    } } });
+    fake.setNextCallError('openMainWindow', { message: '主窗打开失败' });
+    await mountCompanion(fake);
+    const textarea = screen.getByTestId('companion-command-input');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('仅图片交接.png')]) });
+    await screen.findByRole('button', { name: '预览图片 仅图片交接.png' });
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('主窗打开失败');
+    expect(screen.getByRole('button', { name: '预览图片 仅图片交接.png' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(2));
+    expect(useAppStore.getState().screenContexts.companion?.stagedImages).toHaveLength(1);
+    fake.setNextCallError('adoptStagedImages', { message: '读取交接图片失败' });
+
+    await mount(fake, null, false);
+    await waitFor(() => expect(within(screen.getByTestId('companion-root')).getByRole('alert')).toHaveTextContent('图片交接未完成'));
+    expect(useAppStore.getState().screenContexts.companion?.stagedImages).toHaveLength(1);
+    expect(useAppStore.getState().screenContexts.permanent?.stagedImages.map(image => image.id)).toEqual([old.id]);
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(3));
+    const handoff = (fake.recordCalls('openMainWindow').at(-1)?.[0] as OpenMainWindowInput | undefined)?.handoff;
+    expect(handoff).toMatchObject({ text: '', taskId: null });
+    expect(handoff?.stagedImageIds).toHaveLength(1);
+
+    await mount(fake, null, false);
+    await waitFor(() => expect(useAppStore.getState().screenContexts.permanent?.stagedImages).toHaveLength(1));
+    expect(useAppStore.getState().screenContexts.permanent?.stagedImages.some(image => image.id === old.id)).toBe(false);
+    await waitFor(() => expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]));
+    const workbench = document.querySelector<HTMLElement>('.workbench');
+    if (!workbench) throw new Error('workbench missing');
+    await userEvent.click(within(workbench).getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
+    expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
+      text: '',
+      stagedImageIds: handoff?.stagedImageIds,
+    });
+    expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]);
+  });
+
+  test('伴侣图片参与草稿脏标记，仅图片发送失败保图且重试成功清空', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+    const textarea = screen.getByLabelText('告诉 WALLA 要做什么');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('伴侣图片.png')]) });
+    await screen.findByRole('button', { name: '预览图片 伴侣图片.png' });
+    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
+
+    fake.setNextCallError('sendTaskMessage', { message: '发送失败，请重试。' });
+    await userEvent.click(screen.getByRole('button', { name: '交给 WALLA' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('发送失败，请重试。');
+    expect(screen.getByRole('button', { name: '预览图片 伴侣图片.png' })).toBeInTheDocument();
+    const firstRequest = fake.recordCalls('sendTaskMessage')[0]?.[0] as { requestId: string };
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('重试新增.png')]) });
+    await screen.findByRole('button', { name: '预览图片 重试新增.png' });
+
+    await userEvent.click(screen.getByRole('button', { name: '交给 WALLA' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
+    expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
+      text: '',
+      stagedImageIds: [expect.any(String), expect.any(String)],
+    });
+    const retryRequest = fake.recordCalls('sendTaskMessage').at(-1)?.[0] as { requestId: string };
+    expect(retryRequest.requestId).not.toBe(firstRequest.requestId);
+    expect(fake.recordCalls('createTask')).toHaveLength(1);
+    expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]);
+    expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]);
+  });
+});
+
+describe('WALLA companion overlay sizing', () => {
+  test('伴侣窗口列表打开时临时扩容并自适应可用高度', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.screenWindows = [{ id: 'window-1', name: '窗口一', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
+    await mountCompanion(fake);
+    await userEvent.click(await screen.findByRole('button', { name: '选择特定窗口' }));
+    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 560, height: 360 }]));
+    const listbox = await screen.findByRole('listbox', { name: '选择窗口' });
+    const content = listbox.parentElement;
+    expect(content).toHaveAttribute('data-side', 'bottom');
+    expect(content?.className).toContain('--radix-popover-content-available-height');
+    await userEvent.click(screen.getByRole('option', { name: '窗口一' }));
+    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 560, height: 300 }]));
+  });
+
+  test('伴侣图片预览临时扩容，关闭后恢复命令栏尺寸并保留图片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+    const textarea = screen.getByLabelText('告诉 WALLA 要做什么');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('预览大图.png')]) });
+    await userEvent.click(await screen.findByRole('button', { name: '预览图片 预览大图.png' }));
+    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 680, height: 520 }]));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('预览大图.png');
+    await userEvent.click(screen.getByRole('button', { name: '关闭图片预览' }));
+    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 560, height: 300 }]));
+    expect(screen.getByRole('button', { name: '预览图片 预览大图.png' })).toBeInTheDocument();
+  });
+
+  test('内层下拉打开时 Escape 只关闭下拉，不收起伴侣小窗', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.screenWindows = [{ id: 'window-1', name: '窗口一', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
+    await mountCompanion(fake);
+    await userEvent.click(await screen.findByRole('button', { name: '选择特定窗口' }));
+    await screen.findByRole('listbox', { name: '选择窗口' });
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: '选择窗口' })).not.toBeInTheDocument());
+    expect(fake.recordCalls('setCompanionMode')).toHaveLength(0);
+    expect(fake.companionState.mode).toBe('command');
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'buddy', focus: false }]));
+  });
+
+  test('伴侣多图与任务目标条计入命令栏高度预算', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.seedTask({ title: '最近任务' });
+    await mountCompanion(fake);
+    const textarea = await screen.findByTestId('companion-command-input');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer(Array.from({ length: 4 }, (_, index) => imageFile(`伴侣 ${index + 1}.png`))) });
+    await waitFor(() => expect(fake.recordCalls('stageImageAttachment')).toHaveLength(4));
+    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 560, height: 358 }]));
+  });
+
+  test('看屏报错行可独立关闭且不混入动作按钮行', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.setNextCallError('captureScreen', { message: '屏幕捕获失败，请重试。' });
+    const task = fake.seedTask({ title: '看屏报错' });
+    await mount(fake, task.id);
+    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('屏幕捕获失败，请重试。');
+    expect(alert.parentElement?.className).toContain('w-full');
+    await userEvent.click(screen.getByRole('button', { name: '关闭看屏提示' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  });
+});
+
+
+describe('WALLA image context scope isolation', () => {
+  test('常驻对话与新任务草稿的暂存图片相互隔离', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mount(fake, null);
+    fireEvent.paste(screen.getByLabelText('WALLA 消息'), { clipboardData: fileTransfer([imageFile('常驻图.png')]) });
+    await screen.findByRole('button', { name: '预览图片 常驻图.png' });
+
+    await userEvent.click(screen.getByTestId('create-task'));
+    const draftInput = await screen.findByLabelText('任务消息');
+    expect(screen.queryByRole('button', { name: '预览图片 常驻图.png' })).not.toBeInTheDocument();
+    fireEvent.paste(draftInput, { clipboardData: fileTransfer([imageFile('草稿图.png')]) });
+    await screen.findByRole('button', { name: '预览图片 草稿图.png' });
+
+    await userEvent.click(within(screen.getByLabelText('任务列表')).getByRole('button', { name: '常驻对话' }));
+    await userEvent.click(await screen.findByRole('button', { name: '预览图片 常驻图.png' }));
+    expect(screen.queryByRole('button', { name: '预览图片 草稿图.png' })).not.toBeInTheDocument();
+  });
+});
+
+describe('WALLA new-task draft multimodal input', () => {
+  test('新建任务 Composer 支持仅图片发送并携带暂存图片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mount(fake, null);
+    await userEvent.click(screen.getByTestId('create-task'));
+    const textarea = await screen.findByLabelText('任务消息');
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('新任务图.png')]) });
+    await screen.findByRole('button', { name: '预览图片 新任务图.png' });
+    const send = screen.getByRole('button', { name: '发送' });
+    expect(send).toBeEnabled();
+    await userEvent.click(send);
+    await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
+    expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: 'WALLA 新任务' });
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({
+      text: '', stagedImageIds: [expect.any(String)],
+    });
+  });
+});

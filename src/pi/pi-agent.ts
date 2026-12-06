@@ -159,7 +159,7 @@ export async function piCatalog(
     if (provider.auth.apiKey) authTypes.push('api_key'); if (provider.auth.oauth) authTypes.push('oauth');
     return { id: provider.id, name: provider.name, authTypes,
     models: runtime.getModels(provider.id).map(model => ({ id: model.id, name: model.name,
-      thinkingLevels: getSupportedThinkingLevels(model) })),
+      thinkingLevels: getSupportedThinkingLevels(model), supportsImage: model.input.includes('image') })),
     configured: runtime.hasConfiguredAuth(provider.id),
   }; });
   const openai = catalog.find(provider => provider.id === 'openai');

@@ -121,6 +121,19 @@ export class WorkspaceRecords {
     return this.updateTask(taskId, { paused });
   }
 
+  updateParticipantModel(taskId: string, sessionId: string, model: PiModelSelection): void {
+    this.#transaction(() => {
+      const participant = this.participant(taskId, sessionId);
+      const next = taskParticipantSchema.parse({
+        ...participant,
+        agent: { ...participant.agent, model },
+      });
+      this.#db.prepare('UPDATE task_participants SET data=? WHERE task_id=? AND session_id=?')
+        .run(JSON.stringify(next), taskId, sessionId);
+      this.#agents.save({ ...this.#agents.get(sessionId), model });
+    });
+  }
+
   deleteTask(taskId: string): void {
     this.#transaction(() => {
       this.task(taskId);

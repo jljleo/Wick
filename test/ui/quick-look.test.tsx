@@ -3,7 +3,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import { QuickLookView } from '../../src/renderer/components/QuickLookView.tsx';
 import { App } from '../../src/renderer/App.tsx';
-import { ToggleSwitch } from '../../src/renderer/components/ToggleSwitch.tsx';
+import { Switch } from '../../src/renderer/components/ui/switch.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
 import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
 
@@ -69,6 +69,50 @@ test('Quick Look 展示截图并可打开大图，读取失败时给出回退', 
   expect(screen.queryByRole('dialog', { name: '截图预览' })).not.toBeInTheDocument();
 });
 
+test('QuickLook 内截图预览使用更高层级并在 Esc 时只关闭最上层', async () => {
+  const fake = new FakeGoalLeadBridge();
+  const task = fake.seedTask({ title: '嵌套截图', action: '结果' });
+  const detail = await fake.getTask({ taskId: task.id });
+  detail.events = [{ id: 1, agentId: task.primarySessionId, runId: null, at: '2026-01-01T00:00:00.000Z', kind: 'change',
+    text: '截图', exitCode: 0, browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1,
+      outcome: 'completed', summary: '已观察任务页面', screenshot: 'nested.png' } }];
+  vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
+  fake.screenshots.set('nested.png', 'data:image/png;base64,iVBORw0KGgo=');
+  cleanupBridge = fake.installAsWindowGlobal();
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: /嵌套截图/ }));
+  await userEvent.click(await screen.findByRole('button', { name: '直接预览' }));
+  const quickLook = await screen.findByRole('dialog', { name: '任务预览' });
+  expect(quickLook.className).toContain('z-80');
+  await userEvent.click(await screen.findByRole('button', { name: '预览截图' }));
+  const nested = screen.getByRole('dialog', { name: '截图预览' });
+  expect(nested.className).toContain('z-[90]');
+  const nestedOverlay = document.querySelector('.workbench-overlay');
+  expect(nestedOverlay?.className).toContain('z-[85]');
+
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '截图预览' })).not.toBeInTheDocument());
+  expect(screen.getByRole('dialog', { name: '任务预览' })).toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '任务预览' })).not.toBeInTheDocument());
+});
+
+test('主窗预览脏草稿 Esc 给出提示，双击 Escape 放弃草稿并关闭', async () => {
+  const fake = new FakeGoalLeadBridge(); fake.seedTask({ title: '提示任务', action: '结果' });
+  cleanupBridge = fake.installAsWindowGlobal();
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: /提示任务/ }));
+  await userEvent.click(await screen.findByRole('button', { name: '直接预览' }));
+  const dialog = await screen.findByRole('dialog', { name: '任务预览' });
+  expect(within(dialog).queryByRole('button', { name: '在工作台展开' })).not.toBeInTheDocument();
+  await userEvent.type(within(dialog).getByLabelText('继续微调'), '草稿');
+  await userEvent.keyboard('{Escape}');
+  expect(screen.getByRole('dialog', { name: '任务预览' })).toBeInTheDocument();
+  expect(within(dialog).getByRole('status')).toHaveTextContent('再按一次 Esc');
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '任务预览' })).not.toBeInTheDocument());
+});
+
 test('主窗预览有草稿时 Esc 不关闭，清空后可关闭', async () => {
   const fake = new FakeGoalLeadBridge(); fake.seedTask({ title: '任务报告', action: '结果' });
   cleanupBridge = fake.installAsWindowGlobal();
@@ -102,7 +146,7 @@ test('切换预览任务会清除草稿并显示等待状态', async () => {
 
 test('开关可用空格键操作并暴露选中状态', async () => {
   const onChange = vi.fn();
-  render(<ToggleSwitch ariaLabel="减少动态效果" checked={false} onCheckedChange={onChange} />);
+  render(<Switch ariaLabel="减少动态效果" checked={false} onCheckedChange={onChange} />);
   const toggle = screen.getByRole('checkbox', { name: '减少动态效果' });
   toggle.focus();
   await userEvent.keyboard(' ');

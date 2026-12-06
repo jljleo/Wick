@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import * as AlertDialog from '@radix-ui/react-alert-dialog';
-import * as Popover from '@radix-ui/react-popover';
-import * as Tabs from '@radix-ui/react-tabs';
 import { Archive, ChatRound, More, Plus, Search, Trash } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '../components/ui/alert-dialog.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { AlertDialogContent, AlertDialogOverlay } from '../components/ui/dialog.tsx';
 import { Input } from '../components/ui/input.tsx';
-import { SegmentedTabsList, SegmentedTabsTrigger } from '../components/ui/tabs.tsx';
+import { Popover, PopoverContent, PopoverMenuItem, PopoverTrigger } from '../components/ui/popover.tsx';
+import { SegmentedTabsList, SegmentedTabsTrigger, Tabs } from '../components/ui/tabs.tsx';
 import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
 import { needsBrowserOutcomeReview, selectWorkTasks, useAppStore } from '../store/app-store.ts';
 
@@ -168,12 +174,12 @@ export function TaskSidebar({
           />
         </div>
 
-        <Tabs.Root value={archived ? 'archived' : 'active'} onValueChange={value => setArchived(value === 'archived')}>
+        <Tabs value={archived ? 'archived' : 'active'} onValueChange={value => setArchived(value === 'archived')}>
           <SegmentedTabsList className="task-filters grid w-full grid-cols-2" aria-label="任务状态筛选">
             <SegmentedTabsTrigger value="active">活跃</SegmentedTabsTrigger>
             <SegmentedTabsTrigger value="archived">已归档</SegmentedTabsTrigger>
           </SegmentedTabsList>
-        </Tabs.Root>
+        </Tabs>
       </div>
 
       <div
@@ -273,8 +279,8 @@ export function TaskSidebar({
                         {pendingCount > 0 && ` · ${pendingCount} 待处理`}
                       </span>
                     </button>
-                    <Popover.Root open={menuTaskId === task.id} onOpenChange={open => setMenuTaskId(open ? task.id : null)}>
-                      <Popover.Trigger asChild>
+                    <Popover open={menuTaskId === task.id} onOpenChange={open => setMenuTaskId(open ? task.id : null)}>
+                      <PopoverTrigger asChild>
                         <Button
                           type="button"
                           variant="ghost"
@@ -289,49 +295,40 @@ export function TaskSidebar({
                         >
                           <More size={12} aria-hidden="true" />
                         </Button>
-                      </Popover.Trigger>
-                      <Popover.Portal>
-                        <Popover.Content
-                          side="right"
-                          align="start"
-                          sideOffset={4}
-                          className="z-50 grid min-w-[136px] gap-0.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-1 text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side="right"
+                        align="start"
+                        sideOffset={4}
+                        className="grid min-w-[136px] gap-0.5 p-1"
+                      >
+                        <PopoverMenuItem onClick={() => startRename(task.id, task.title)}>
+                          <span>重命名</span>
+                        </PopoverMenuItem>
+                        <PopoverMenuItem
+                          onClick={() => {
+                            setMenuTaskId(null);
+                            void getDesktopApi()
+                              .archiveTask({ taskId: task.id, archived: !task.archivedAt })
+                              .then(() => refreshWorkspace())
+                              .catch(() => {});
+                          }}
                         >
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-[12px] hover:bg-[var(--bg-hover)]"
-                            onClick={() => startRename(task.id, task.title)}
-                          >
-                            <span>重命名</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-[12px] hover:bg-[var(--bg-hover)]"
-                            onClick={() => {
-                              setMenuTaskId(null);
-                              void getDesktopApi()
-                                .archiveTask({ taskId: task.id, archived: !task.archivedAt })
-                                .then(() => refreshWorkspace())
-                                .catch(() => {});
-                            }}
-                          >
-                            <Archive size={12} aria-hidden="true" />
-                            <span>{task.archivedAt ? '恢复任务' : '归档任务'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-[12px] text-[var(--status-red)] hover:bg-[var(--danger-soft)]"
-                            onClick={() => {
-                              setMenuTaskId(null);
-                              setConfirmDelete({ id: task.id, title: task.title });
-                            }}
-                          >
-                            <Trash size={12} aria-hidden="true" />
-                            <span>删除任务</span>
-                          </button>
-                        </Popover.Content>
-                      </Popover.Portal>
-                    </Popover.Root>
+                          <Archive size={12} aria-hidden="true" />
+                          <span>{task.archivedAt ? '恢复任务' : '归档任务'}</span>
+                        </PopoverMenuItem>
+                        <PopoverMenuItem
+                          tone="danger"
+                          onClick={() => {
+                            setMenuTaskId(null);
+                            setConfirmDelete({ id: task.id, title: task.title });
+                          }}
+                        >
+                          <Trash size={12} aria-hidden="true" />
+                          <span>删除任务</span>
+                        </PopoverMenuItem>
+                      </PopoverContent>
+                    </Popover>
                   </div>
                 );
               })}
@@ -345,52 +342,51 @@ export function TaskSidebar({
         )}
       </div>
 
-      <AlertDialog.Root
+      <AlertDialog
         open={confirmDelete !== null}
         onOpenChange={open => {
           if (!open && !deleting) setConfirmDelete(null);
         }}
       >
-        <AlertDialog.Portal>
-          <AlertDialogOverlay className="workbench-overlay" />
-          <AlertDialogContent className="workbench-dialog max-w-[400px]">
-            <AlertDialog.Title className="m-0 text-[16px] font-semibold text-[var(--text-primary)]">
+        <AlertDialogContent overlayClassName="workbench-overlay" className="workbench-dialog max-w-[400px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
               {`确认删除任务「${confirmDelete?.title ?? ''}」？`}
-            </AlertDialog.Title>
-            <AlertDialog.Description className="mt-2 mb-5 text-[14px] leading-relaxed text-[var(--text-secondary)]">
+            </AlertDialogTitle>
+            <AlertDialogDescription>
               删除后该任务的对话与执行记录将不可恢复，历史 Token 用量统计仍会保留。
-            </AlertDialog.Description>
-            <div className="dialog-actions flex justify-end gap-2">
-              <AlertDialog.Cancel asChild>
-                <Button type="button" variant="secondary" disabled={deleting}>
-                  取消
-                </Button>
-              </AlertDialog.Cancel>
-              <Button
-                type="button"
-                variant="danger"
-                disabled={deleting}
-                onClick={() => {
-                  if (!confirmDelete || deleting) return;
-                  const targetId = confirmDelete.id;
-                  setDeleting(true);
-                  void getDesktopApi()
-                    .deleteTask({ taskId: targetId })
-                    .then(async () => {
-                      setConfirmDelete(null);
-                      if (selectedTaskId === targetId) onSelectTask(null);
-                      await refreshWorkspace();
-                    })
-                    .catch(() => {})
-                    .finally(() => setDeleting(false));
-                }}
-              >
-                {deleting ? '正在删除…' : '确认删除'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="dialog-actions">
+            <AlertDialogCancel asChild>
+              <Button type="button" variant="secondary" disabled={deleting}>
+                取消
               </Button>
-            </div>
-          </AlertDialogContent>
-        </AlertDialog.Portal>
-      </AlertDialog.Root>
+            </AlertDialogCancel>
+            <Button
+              type="button"
+              variant="danger"
+              disabled={deleting}
+              onClick={() => {
+                if (!confirmDelete || deleting) return;
+                const targetId = confirmDelete.id;
+                setDeleting(true);
+                void getDesktopApi()
+                  .deleteTask({ taskId: targetId })
+                  .then(async () => {
+                    setConfirmDelete(null);
+                    if (selectedTaskId === targetId) onSelectTask(null);
+                    await refreshWorkspace();
+                  })
+                  .catch(() => {})
+                  .finally(() => setDeleting(false));
+              }}
+            >
+              {deleting ? '正在删除…' : '确认删除'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </aside>
   );
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
@@ -161,6 +161,113 @@ test('时间轴折叠后重展开保留截图缓存', async () => {
   await userEvent.click(summary);
   expect(await screen.findByRole('img', { name: '任务截图' })).toBeInTheDocument();
   expect(fake.recordCalls('getTaskScreenshot')).toHaveLength(1);
+});
+
+test('切换任务后返回复用已加载截图缓存', async () => {
+  const fake = new FakeGoalLeadBridge();
+  const task = fake.seedTask({ title: '缓存截图任务', status: 'succeeded' });
+  const other = fake.seedTask({ title: '无关任务', status: 'succeeded' });
+  const detail = await fake.getTask({ taskId: task.id });
+  const runId = crypto.randomUUID();
+  detail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
+  detail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  detail.events = [{ id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '采集截图', exitCode: 0,
+    browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'switch-cache.png' } }];
+  vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
+  fake.screenshots.set('switch-cache.png', 'data:image/png;base64,iVBORw0KGgo=');
+  await mount(fake, task.id);
+
+  const summary = await screen.findByText('已执行 1 步 · 含 1 张截图');
+  await userEvent.click(summary);
+  expect(await screen.findByRole('img', { name: '任务截图' })).toBeInTheDocument();
+  expect(fake.recordCalls('getTaskScreenshot')).toHaveLength(1);
+
+  const sidebar = screen.getByLabelText('任务列表');
+  await userEvent.click(within(sidebar).getByRole('button', { name: /无关任务/ }));
+  await userEvent.click(within(sidebar).getByRole('button', { name: /缓存截图任务/ }));
+  await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
+  expect(await screen.findByRole('img', { name: '任务截图' })).toBeInTheDocument();
+  expect(fake.recordCalls('getTaskScreenshot')).toHaveLength(1);
+  expect(other.title).toBe('无关任务');
+});
+
+test('截图临时读取失败不进入永久缓存，切换任务后返回可重新加载成功', async () => {
+  const fake = new FakeGoalLeadBridge();
+  const runId = crypto.randomUUID();
+  const task = fake.seedTask({ title: '失败重试截图任务', status: 'succeeded' });
+  const other = fake.seedTask({ title: '其他任务', status: 'succeeded' });
+  const taskDetail = await fake.getTask({ taskId: task.id });
+  taskDetail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
+  taskDetail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  taskDetail.events = [{ id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '采集截图', exitCode: 0,
+    browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'retry-shot.png' } }];
+  const otherDetail = await fake.getTask({ taskId: other.id });
+  vi.spyOn(fake, 'getTask').mockImplementation(async ({ taskId }) => (taskId === task.id ? taskDetail : otherDetail));
+  vi.spyOn(fake, 'getTaskScreenshot')
+    .mockRejectedValueOnce(new Error('temporary read error'))
+    .mockResolvedValue('data:image/png;base64,iVBORw0KGgo=');
+  await mount(fake, task.id);
+
+  await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
+  expect(await screen.findByText('截图不可用')).toBeInTheDocument();
+  expect(fake.getTaskScreenshot).toHaveBeenCalledTimes(1);
+
+  const sidebar = screen.getByLabelText('任务列表');
+  await userEvent.click(within(sidebar).getByRole('button', { name: /其他任务/ }));
+  await userEvent.click(within(sidebar).getByRole('button', { name: /失败重试截图任务/ }));
+  await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
+  expect(await screen.findByRole('img', { name: '任务截图' })).toBeInTheDocument();
+  expect(fake.getTaskScreenshot).toHaveBeenCalledTimes(2);
+});
+
+test('超过阈值的大图不进入跨任务模块缓存，切换返回后重新读取', async () => {
+  const fake = new FakeGoalLeadBridge();
+  const runId = crypto.randomUUID();
+  const task = fake.seedTask({ title: '大图不缓存任务', status: 'succeeded' });
+  const other = fake.seedTask({ title: '切换用任务', status: 'succeeded' });
+  const taskDetail = await fake.getTask({ taskId: task.id });
+  taskDetail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
+  taskDetail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  taskDetail.events = [{ id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '采集截图', exitCode: 0,
+    browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'oversized.png' } }];
+  const otherDetail = await fake.getTask({ taskId: other.id });
+  vi.spyOn(fake, 'getTask').mockImplementation(async ({ taskId }) => (taskId === task.id ? taskDetail : otherDetail));
+  fake.screenshots.set('oversized.png', `data:image/png;base64,${'A'.repeat(2 * 1024 * 1024 + 32)}`);
+  await mount(fake, task.id);
+
+  await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
+  expect(await screen.findByRole('img', { name: '任务截图' })).toBeInTheDocument();
+  expect(fake.recordCalls('getTaskScreenshot')).toHaveLength(1);
+
+  const sidebar = screen.getByLabelText('任务列表');
+  await userEvent.click(within(sidebar).getByRole('button', { name: /切换用任务/ }));
+  await userEvent.click(within(sidebar).getByRole('button', { name: /大图不缓存任务/ }));
+  await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
+  expect(await screen.findByRole('img', { name: '任务截图' })).toBeInTheDocument();
+  expect(fake.recordCalls('getTaskScreenshot')).toHaveLength(2);
+});
+
+test('运行中输入框只读并提示暂停或停止', async () => {
+  const fake = new FakeGoalLeadBridge();
+  fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
+  const running = fake.seedTask({ title: '运行中任务', status: 'running' });
+  await mount(fake, running.id);
+  const textarea = await screen.findByLabelText('任务消息');
+  expect(textarea).toHaveAttribute('readonly');
+  expect(screen.getByText('任务正在执行，可暂停或停止；本轮结束后可继续输入。')).toBeInTheDocument();
+});
+
+test('阻断态禁用网页 Context 选择与输入框', async () => {
+  const fake = new FakeGoalLeadBridge();
+  fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
+  fake.browserTree.browsers = [{ browserId: 'browser', browserName: '浏览器', connectedAt: 1,
+    tabs: [{ tabId: 7, windowId: 1, title: '现有网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] }];
+  const blocked = fake.seedTask({ title: '待办任务', pending: [{ sessionId: crypto.randomUUID(), agentName: 'WALLA', plan: null,
+    request: { kind: 'input', requestId: crypto.randomUUID(), prompt: '请补充', options: [] } }] });
+  await mount(fake, blocked.id);
+  const picker = await screen.findByRole('button', { name: '附加网页' });
+  expect(picker).toBeDisabled();
+  expect(screen.getByLabelText('任务消息')).toBeDisabled();
 });
 
 test('活跃 Run 跟随用户指令，结束后自动折叠且可手动展开', async () => {

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, Globe } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
-import { cn } from '../lib/cn.ts';
 import { formatUiError } from '../lib/errors.ts';
+import { Alert } from '../components/ui/alert.tsx';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { Input } from '../components/ui/input.tsx';
@@ -71,9 +71,9 @@ export function BrowserSection() {
         </Badge>
       </div>
       {error && (
-        <p role="alert" className="settings-error m-0 rounded-lg bg-[var(--danger-soft)] px-4 py-2.5 text-[12px] text-[var(--status-red)]">
+        <Alert as="p" className="settings-error">
           {error}
-        </p>
+        </Alert>
       )}
 
       <section className="space-y-3.5">
@@ -90,9 +90,9 @@ export function BrowserSection() {
           </Button>
         </div>
         {info?.error && (
-          <p role="alert" className="settings-warning m-0 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-[12px] text-[var(--status-amber)]">
+          <Alert variant="warning" as="p" className="settings-warning rounded-lg px-3">
             {info.error}
-          </p>
+          </Alert>
         )}
         <ol className="m-0 list-decimal space-y-1 pl-5 text-[12px] text-[var(--text-secondary)]">
           <li>在 Chrome 或 Edge 地址栏打开 <code className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)]">chrome://extensions</code></li>
@@ -108,12 +108,7 @@ export function BrowserSection() {
               type="button"
               variant="secondary"
               size="xs"
-              className={cn(
-                'shrink-0 transition-opacity',
-                copiedPath
-                  ? 'opacity-100'
-                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100',
-              )}
+              className="shrink-0"
               onClick={() => {
                 void navigator.clipboard
                   ?.writeText(info.extensionPath)
@@ -197,7 +192,7 @@ export function BrowserSection() {
                   variant="ghost"
                   size="xs"
                   disabled={busy}
-                  className="text-[var(--status-red)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+                  className="text-[var(--status-red)]"
                   onClick={() => void run(() => getDesktopApi().revokeBrowserPairing({ browserId: browser.browserId }))}
                 >
                   撤销配对
@@ -228,7 +223,7 @@ export function BrowserSection() {
                         variant="secondary"
                         size="xs"
                         disabled={busy}
-                        className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+                        className="shrink-0"
                         onClick={() => void run(() => getDesktopApi().focusBrowserTab({ browserId: browser.browserId, tabId: tab.tabId }))}
                       >
                         切换至此标签
