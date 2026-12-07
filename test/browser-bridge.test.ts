@@ -848,17 +848,17 @@ test('BrowserBridgeServer 未授权的对象继承键按无效凭证处理', asy
   }
 });
 
-test('BrowserBridgeServer 强制认证超时并拒绝错码、非hello首帧、畸形载荷与重复hello', async () => {
+test('BrowserBridgeServer 认证超时/非hello首帧用可重试 4002，错码仍用 4001，畸形载荷 1008', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-auth-'));
   const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0, authTimeoutMs: 80 });
   const port = await bridge.start();
   try {
     const silent = await connectTestExtension(port);
-    assert.equal((await silent.closePromise).code, 4001);
+    assert.equal((await silent.closePromise).code, 4002, '认证超时是可重试的瞬时错误，不得擦除配对凭证');
 
     const noHello = await connectTestExtension(port);
     noHello.send({ type: 'tabs_snapshot', tabs: [] });
-    assert.equal((await noHello.closePromise).code, 4001);
+    assert.equal((await noHello.closePromise).code, 4002);
 
     const badToken = await connectTestExtension(port);
     badToken.send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken: 'wrong-token-000000' });
@@ -1029,6 +1029,7 @@ test('BrowserBridgeServer 支持单标签 CDP 转发、端口冲突状态上报�
     assert.deepEqual(conflictBridge.getBridgeInfo().pairedBrowsers, []);
 
     const detachedTabIds: number[] = [];
+    let hangCdp = false;
     const chrome = await connectTestExtension(port, {
       onCommand(cmd, send) {
         if (cmd.type === 'debugger_attach') send({ type: 'response', id: cmd.id, ok: true });
@@ -1037,12 +1038,14 @@ test('BrowserBridgeServer 支持单标签 CDP 转发、端口冲突状态上报�
           send({ type: 'response', id: cmd.id, ok: true });
         }
         if (cmd.type === 'debugger_send') {
+          if (hangCdp) return;
           send({ type: 'response', id: cmd.id, ok: true, result: { frameId: 'f1', echoedMethod: cmd.method } });
           send({ type: 'cdp_event', tabId: cmd.tabId, method: 'Page.loadEventFired', params: { timestamp: 42 } });
         }
       },
     });
     await approvePairing(bridge, chrome, 'chrome-1');
+    chrome.send({ type: 'heartbeat' });
     chrome.send({
       type: 'tabs_snapshot',
       tabs: [
@@ -1075,6 +1078,12 @@ test('BrowserBridgeServer 支持单标签 CDP 转发、端口冲突状态上报�
 
     const cdpResult = await bridge.sendCdpCommand('chrome-1', 10, 'Page.navigate', { url: 'https://example.com' });
     assert.deepEqual(cdpResult, { frameId: 'f1', echoedMethod: 'Page.navigate' });
+    hangCdp = true;
+    await assert.rejects(
+      bridge.sendCdpCommand('chrome-1', 10, 'Page.navigate', { url: 'https://example.com' }, undefined, 60),
+      (err: unknown) => err instanceof UserError && err.status === 504,
+    );
+    hangCdp = false;
     await waitUntil(() => events.length === 1);
     assert.deepEqual(events[0], {
       browserId: 'chrome-1',

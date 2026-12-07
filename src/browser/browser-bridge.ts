@@ -79,6 +79,7 @@ export interface BrowserBridgeServerOptions {
   port?: number;
   authTimeoutMs?: number;
   requestTimeoutMs?: number;
+  heartbeatIntervalMs?: number;
   detachTimeoutMs?: number;
   pairTimeoutMs?: number;
   rejectionCooldownMs?: number;
@@ -164,12 +165,13 @@ export class BrowserBridgeServer {
     this.directory = options.directory;
     this.extensionPath = options.extensionPath;
     this.authTimeoutMs = options.authTimeoutMs ?? 5000;
-    this.requestTimeoutMs = options.requestTimeoutMs ?? 10000;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 35000;
     this.detachTimeoutMs = options.detachTimeoutMs ?? 500;
     this.pairTimeoutMs = options.pairTimeoutMs ?? 60000;
     this.rejectionCooldownMs = options.rejectionCooldownMs ?? 5000;
     this.wsServer = new LoopbackWsServer({
       port: options.port ?? DEFAULT_BRIDGE_PORT,
+      heartbeatIntervalMs: options.heartbeatIntervalMs,
       onConnection: conn => this.handleConnection(conn),
     });
   }
@@ -335,7 +337,7 @@ export class BrowserBridgeServer {
     tab.debuggerAttached = true;
   }
 
-  async sendCdpCommand(browserId: string, tabId: number, method: string, params?: unknown, sessionId?: string): Promise<unknown> {
+  async sendCdpCommand(browserId: string, tabId: number, method: string, params?: unknown, sessionId?: string, timeoutMs?: number): Promise<unknown> {
     const trimmed = method.trim();
     if (!trimmed || trimmed.length > 200) throw new UserError('无效的调试命令。', 400);
     const session = this.requireSession(browserId);
@@ -345,7 +347,7 @@ export class BrowserBridgeServer {
       ...(params !== undefined ? { params } : {}),
       ...(sessionId !== undefined ? { sessionId } : {}),
     };
-    return this.sendRequest(session, payload);
+    return this.sendRequest(session, payload, timeoutMs);
   }
 
   async detachDebugger(browserId: string, tabId: number): Promise<void> {
@@ -517,7 +519,7 @@ export class BrowserBridgeServer {
     let pendingRequestId: string | null = null;
     const authTimer = setTimeout(() => {
       this.unauthenticatedTimers.delete(authTimer);
-      conn.close(4001, 'Authentication timeout');
+      conn.close(4002, 'Authentication timeout');
     }, this.authTimeoutMs);
     authTimer.unref();
     this.unauthenticatedTimers.add(authTimer);
@@ -603,7 +605,7 @@ export class BrowserBridgeServer {
           });
           return;
         }
-        if (message.type !== 'hello') { conn.close(4001, 'Expected hello handshake'); return; }
+        if (message.type !== 'hello') { conn.close(4002, 'Expected hello handshake'); return; }
         const credential = Object.hasOwn(this.config.browsers, message.browserId)
           ? this.config.browsers[message.browserId]
           : undefined;
@@ -625,6 +627,7 @@ export class BrowserBridgeServer {
       session.conn.close(1008, 'Unexpected duplicate handshake');
       return;
     }
+    if (message.type === 'heartbeat') return;
     if (message.type === 'tabs_snapshot') {
       if (message.focusedWindowId !== undefined) session.focusedWindowId = message.focusedWindowId;
       const nextTabs = new Map<number, BrowserTab>();

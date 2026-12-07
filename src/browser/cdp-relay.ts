@@ -19,6 +19,8 @@ const commandSchema = z.object({
 const targetInfoSchema = z.object({
   targetInfo: z.object({ targetId: z.string().min(1), type: z.literal('page'), title: z.string(), url: z.string() }).passthrough(),
 });
+// Only lifecycle commands need strict ordering; everything else runs concurrently by id.
+const serializedMethods = new Set(['Target.setAutoAttach', 'Target.attachToTarget', 'Target.detachFromTarget', 'Browser.getVersion', 'Runtime.enable']);
 
 export class CdpRelay {
   private readonly path = `/${randomBytes(24).toString('hex')}`;
@@ -32,6 +34,7 @@ export class CdpRelay {
   private starting: Promise<string> | null = null;
   private closing: Promise<void> | null = null;
   private commandHandling: Promise<void> | undefined;
+  private runtimeEnabling = 0;
   private readonly pending = new Map<number, PendingCommand>();
   private targetInfo: z.infer<typeof targetInfoSchema>['targetInfo'] | null = null;
   private readonly bridge: RelayBridge;
@@ -139,13 +142,12 @@ export class CdpRelay {
       }
       const command: PendingCommand = { ...parsed.data, connection };
       this.pending.set(command.id, command);
-      if ((command.method === 'Runtime.callFunctionOn' || command.method === 'Runtime.evaluate')
-        && command.params?.awaitPromise === true) {
-        void (this.commandHandling ?? Promise.resolve())
-          .then(() => this.handleMessage(command), () => this.handleMessage(command));
-      } else {
+      if (command.method === 'Runtime.enable') this.runtimeEnabling += 1;
+      if (serializedMethods.has(command.method) || (command.method.startsWith('Runtime.') && this.runtimeEnabling > 0)) {
         this.commandHandling = (this.commandHandling ?? Promise.resolve())
           .then(() => this.handleMessage(command), () => this.handleMessage(command));
+      } else {
+        void this.handleMessage(command);
       }
     });
   }
@@ -202,6 +204,7 @@ export class CdpRelay {
         this.send(connection, { id, ...(sessionId ? { sessionId } : {}), error: { code: -32000, message: error instanceof Error ? error.message : 'CDP command failed' } });
       }
     } finally {
+      if (method === 'Runtime.enable') this.runtimeEnabling = Math.max(0, this.runtimeEnabling - 1);
       this.pending.delete(id);
     }
   }

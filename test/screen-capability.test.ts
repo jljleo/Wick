@@ -332,3 +332,92 @@ test('看屏产物拒绝路径穿越、伪造内容、跨事件与跨任务读�
     await f.close();
   }
 });
+
+test('魔数归一化：扩展名/MIME 误标或省略 mimeType 的 WebP 仍按真实格式暂存', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({ port: screenPort(), preferences: new ScreenPreferences(f.dataDirectory) });
+  const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.from('VP8 ')]);
+  try {
+    const misnamed = await capability.stageRawImage({
+      source: 'drop', label: '其实是 webp.jpg', mimeType: 'image/jpeg', bytes: webp,
+    });
+    assert.equal(misnamed.mimeType, 'image/webp');
+    assert.match(misnamed.previewDataUrl, /^data:image\/webp;base64,/);
+
+    const extensionless = await capability.stageRawImage({ source: 'paste', label: '粘贴图片', bytes: webp });
+    assert.equal(extensionless.mimeType, 'image/webp');
+
+    const run = capabilityRun(join(f.dataDirectory, 'browser-tasks', randomUUID()));
+    const consumed = await capability.consumeForRun(run, [misnamed.id], { ephemeral: false });
+    assert.deepEqual(consumed.images, [{ data: webp.toString('base64'), mimeType: 'image/webp' }]);
+    assert.equal(consumed.event.screenAttachments?.[0]?.path?.endsWith('.webp'), true);
+
+    await assert.rejects(capability.stageRawImage({
+      source: 'drop', label: '假图片', mimeType: 'image/png', bytes: Buffer.from('not an image'),
+    }), error => (error as { status?: number }).status === 415);
+  } finally {
+    capability.dispose();
+    await f.close();
+  }
+});
+
+test('createThumbnail 仅压缩预览，消费与持久化仍使用原始全量字节', async () => {
+  const f = await fixture();
+  const calls: Array<{ length: number; mimeType: string }> = [];
+  const capability = new ScreenCapability({
+    port: screenPort(),
+    preferences: new ScreenPreferences(f.dataDirectory),
+    createThumbnail: async (bytes, mimeType) => {
+      calls.push({ length: bytes.length, mimeType });
+      return { bytes: png.subarray(0, 40), mimeType: 'image/png' };
+    },
+  });
+  try {
+    const staged = await capability.stageCapture({ mode: 'cursor-display' });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.mimeType, 'image/png');
+    const preview = Buffer.from(staged.previewDataUrl.split(',')[1]!, 'base64');
+    assert.deepEqual(preview, png.subarray(0, 40));
+    assert.equal(staged.byteLength, png.length);
+    assert.equal(staged.mimeType, 'image/png');
+
+    const run = capabilityRun(join(f.dataDirectory, 'browser-tasks', randomUUID()));
+    const consumed = await capability.consumeForRun(run, [staged.id], { ephemeral: true });
+    assert.equal(consumed.images[0]!.data, png.toString('base64'));
+    await capability.commit(run.runId);
+
+    const invalidThumb = new ScreenCapability({
+      port: screenPort(), preferences: new ScreenPreferences(f.dataDirectory),
+      createThumbnail: async () => ({ bytes: Buffer.from('nope'), mimeType: 'image/png' }),
+    });
+    const fallback = await invalidThumb.stageCapture({ mode: 'cursor-display' });
+    assert.match(fallback.previewDataUrl, /^data:image\/png;base64,/);
+    assert.equal(Buffer.from(fallback.previewDataUrl.split(',')[1]!, 'base64').length, png.length);
+    invalidThumb.dispose();
+  } finally {
+    capability.dispose();
+    await f.close();
+  }
+});
+
+test('未消费的暂存图片超过 stagedTtlMs 后被惰性与定时清理，不设数量上限', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({
+    port: screenPort(), preferences: new ScreenPreferences(f.dataDirectory), stagedTtlMs: 40,
+  });
+  try {
+    const first = await capability.stageRawImage({ source: 'paste', label: '旧图', bytes: png });
+    await new Promise(resolveWait => setTimeout(resolveWait, 70));
+    const second = await capability.stageRawImage({ source: 'paste', label: '新图', bytes: png });
+    assert.deepEqual(capability.listStaged().map(image => image.id), [second.id]);
+    const run = capabilityRun(join(f.dataDirectory, 'browser-tasks', randomUUID()));
+    await assert.rejects(capability.consumeForRun(run, [first.id], { ephemeral: true }),
+      error => (error as { status?: number }).status === 404);
+
+    await new Promise(resolveWait => setTimeout(resolveWait, 90));
+    assert.deepEqual(capability.listStaged(), []);
+  } finally {
+    capability.shutdown();
+    await f.close();
+  }
+});

@@ -46,6 +46,7 @@ export interface LoopbackWsServerOptions {
   port?: number;
   path?: string;
   maxPayloadBytes?: number;
+  heartbeatIntervalMs?: number;
   isOriginAllowed?: (origin: string | undefined) => boolean;
   onConnection: (conn: LoopbackWsConnection) => void;
 }
@@ -85,10 +86,16 @@ export class LoopbackWsServer {
   private readonly requestedPort: number;
   private readonly path: string;
   private readonly maxPayloadBytes: number;
+  private readonly heartbeatIntervalMs: number;
   private readonly isOriginAllowed: (origin: string | undefined) => boolean;
   private readonly onConnection: (conn: LoopbackWsConnection) => void;
-  private readonly connections = new Set<{ close: (code?: number, reason?: string) => void; destroy: () => void }>();
+  private readonly connections = new Set<{
+    close: (code?: number, reason?: string) => void;
+    destroy: () => void;
+    heartbeat: () => void;
+  }>();
   private server: http.Server | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private boundPort: number | null = null;
   private startingPromise: Promise<number> | null = null;
   private closingPromise: Promise<void> | null = null;
@@ -97,6 +104,7 @@ export class LoopbackWsServer {
     this.requestedPort = options.port ?? DEFAULT_BRIDGE_PORT;
     this.path = options.path ?? BRIDGE_WS_PATH;
     this.maxPayloadBytes = options.maxPayloadBytes ?? MAX_BRIDGE_PAYLOAD_BYTES;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
     this.isOriginAllowed = options.isOriginAllowed ?? defaultOriginAllowed;
     this.onConnection = options.onConnection;
   }
@@ -135,6 +143,12 @@ export class LoopbackWsServer {
         }
         this.server = server;
         this.boundPort = address.port;
+        if (this.heartbeatIntervalMs > 0) {
+          this.heartbeatTimer = setInterval(() => {
+            for (const entry of [...this.connections]) entry.heartbeat();
+          }, this.heartbeatIntervalMs);
+          this.heartbeatTimer.unref?.();
+        }
         resolve(address.port);
       });
     }).finally(() => {
@@ -148,6 +162,10 @@ export class LoopbackWsServer {
     this.closingPromise = (async () => {
       try { await this.startingPromise; } catch { /* Start failed; proceed with cleanup. */ }
       try {
+        if (this.heartbeatTimer) {
+          clearInterval(this.heartbeatTimer);
+          this.heartbeatTimer = null;
+        }
         const server = this.server;
         this.server = null;
         this.boundPort = null;
@@ -215,6 +233,7 @@ export class LoopbackWsServer {
     let destroyTimer: ReturnType<typeof setTimeout> | null = null;
     let messageHandler: ((text: string) => void) | null = null;
     let closeHandler: ((code: number, reason: string) => void) | null = null;
+    let lastSeenAt = Date.now();
     const utf8 = new TextDecoder('utf-8', { fatal: true });
 
     const clearBuffers = () => {
@@ -392,6 +411,17 @@ export class LoopbackWsServer {
     const tracker = {
       close: (code?: number, reason?: string) => sendClose(code, reason),
       destroy: () => socket.destroy(),
+      // Ping on each tick; a peer that stays silent for two intervals is half-open (e.g. sleep/wake).
+      heartbeat: () => {
+        if (closeSent || socket.destroyed) return;
+        if (Date.now() - lastSeenAt > this.heartbeatIntervalMs * 2) {
+          fail(1001, 'Heartbeat timeout');
+          socket.destroy();
+          emitClose(1001, 'Heartbeat timeout');
+          return;
+        }
+        socket.write(encodeWsFrame(0x9, Buffer.alloc(0)));
+      },
     };
     this.connections.add(tracker);
 
@@ -399,6 +429,7 @@ export class LoopbackWsServer {
       if (closeSent) return;
       const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
       if (buf.length === 0) return;
+      lastSeenAt = Date.now();
       chunks.push(buf);
       bufferedBytes += buf.length;
       processBuffer();
