@@ -312,3 +312,74 @@ test('UI 护栏脚本拦截 Dialog 定位覆盖、硬编码签名证书、设置
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('UI 护栏脚本允许 Renderer 仅以 import type 引用 voice 契约并拦截运行时越界', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-renderer-voice-boundary-'));
+  try {
+    await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/workbench/bad-voice-imports.tsx'),
+      [
+        "import type { VoiceStateSnapshot } from '../../voice/voice-contract.ts';",
+        "import { VoicePreferences } from '../../voice/voice-preferences.ts';",
+        "export async function loadVoice() { return import('../../voice/voice-service.ts'); }",
+        'export type Snapshot = VoiceStateSnapshot;',
+        'void VoicePreferences;',
+      ].join('\n'),
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.equal(
+      result.errors.some(error => error.includes('voice-contract.ts')),
+      false,
+      `type-only voice contract import must be allowed: ${joined}`,
+    );
+    assert.match(joined, /runtime cross-layer import "\.\.\/\.\.\/voice\/voice-preferences\.ts"/);
+    assert.match(joined, /restricted dynamic import\/require "\.\.\/\.\.\/voice\/voice-service\.ts"/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本仅允许 voice-worker 加载 sherpa-onnx-node 原生运行时', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-sherpa-isolation-'));
+  try {
+    await mkdir(join(root, 'src/electron'), { recursive: true });
+    await mkdir(join(root, 'src/core'), { recursive: true });
+    await mkdir(join(root, 'src/voice'), { recursive: true });
+    await mkdir(join(root, 'dist/electron'), { recursive: true });
+    await writeFile(
+      join(root, 'src/voice/voice-worker.ts'),
+      "const runtime = requireNative('sherpa-onnx-node');\n",
+    );
+    await writeFile(
+      join(root, 'src/core/bad-voice.ts'),
+      "const runtime = require('sherpa-onnx-node');\nvoid runtime;\n",
+    );
+    await writeFile(
+      join(root, 'src/electron/bad-voice.ts'),
+      "export async function loadRuntime() { return import('sherpa-onnx-node'); }\n",
+    );
+    await writeFile(
+      join(root, 'dist/electron/main.mjs'),
+      "import { createRequire } from 'node:module';\ncreateRequire(import.meta.url)('sherpa-onnx-node');\n",
+    );
+    await writeFile(
+      join(root, 'dist/electron/voice-worker.mjs'),
+      "const runtime = requireNative('sherpa-onnx-node');\n",
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.equal(result.errors.some(error => error.startsWith('src/voice/voice-worker.ts')), false, joined);
+    assert.equal(result.errors.some(error => error.startsWith('dist/electron/voice-worker.mjs')), false, joined);
+    assert.match(joined, /src\/core\/bad-voice\.ts imports "sherpa-onnx-node" at runtime/);
+    assert.match(joined, /src\/electron\/bad-voice\.ts imports "sherpa-onnx-node" at runtime/);
+    assert.match(joined, /dist\/electron\/main\.mjs imports "sherpa-onnx-node" at runtime/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

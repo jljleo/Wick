@@ -31,7 +31,9 @@ const ALLOWED_ELECTRON_RUNTIME_FILES = new Set([
 ]);
 const IMPORT_META_PATHNAME_RE = /new\s+URL\s*\([^)]*\bimport\.meta\.url\b[^)]*\)\.pathname\b/;
 const CODE_EXT_RE = /\.(?:[cm]?ts|tsx|[cm]?js)$/;
-const CROSS_LAYER_DIR_RE = /^(?:\.\.\/)+(core|electron|storage|browser|screen|pi)\//;
+const CROSS_LAYER_DIR_RE = /^(?:\.\.\/)+(core|electron|storage|browser|screen|pi|voice)\//;
+const ALLOWED_SHERPA_RUNTIME_FILES = new Set(['src/voice/voice-worker.ts', 'dist/electron/voice-worker.mjs']);
+const SHERPA_SPECIFIER_RE = /(['"`])(sherpa-onnx-node(?:\/[^'"`]*)?)\1/;
 const COMMENT_OR_STRING_RE = /(['"`])(?:\\.|(?!\1)[\s\S])*\1|(?:^|\s)\/\/[^\n]*|\/\*[\s\S]*?\*\//gm;
 const STATIC_FROM_RE = /(?:^|[;\n])\s*(?:import|export)\s+(type\s+)?(?:\*\s+as\s+[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{([^}]*)\})\s+from\s+(['"])([^'"]+)\3/g;
 const SIDE_EFFECT_IMPORT_RE = /(?:^|[;\n])\s*import\s+(['"])([^'"]+)\1/g;
@@ -316,6 +318,10 @@ function findBareEffectCalls(source) {
     }
   }
   return hits;
+}
+
+function hasSherpaRuntimeImport(source) {
+  return SHERPA_SPECIFIER_RE.test(stripCommentsPreservingStrings(source));
 }
 
 function toPosixRelative(rootDir, file) {
@@ -673,6 +679,27 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
       const resolved = resolve(dirname(file), cleanTarget);
       if (!(await pathExists(resolved))) {
         errors.push(`${rel} has broken local markdown link "${rawTarget}".`);
+      }
+    }
+  }
+
+  // 19. Native speech runtime isolation: only src/voice/voice-worker.ts (and its bundled entry) may reference sherpa-onnx-node
+  for (const dir of ['src/electron', 'src/core']) {
+    for (const file of await listFiles(join(rootDir, dir), CODE_EXT_RE)) {
+      const rel = toPosixRelative(rootDir, file);
+      if (ALLOWED_SHERPA_RUNTIME_FILES.has(rel)) continue;
+      if (hasSherpaRuntimeImport(await readFile(file, 'utf8'))) {
+        errors.push(`${rel} imports "sherpa-onnx-node" at runtime; only src/voice/voice-worker.ts may load the native speech runtime.`);
+      }
+    }
+  }
+  const distElectronDir = join(rootDir, 'dist/electron');
+  if (await pathExists(distElectronDir)) {
+    for (const file of await listFiles(distElectronDir, CODE_EXT_RE)) {
+      const rel = toPosixRelative(rootDir, file);
+      if (ALLOWED_SHERPA_RUNTIME_FILES.has(rel)) continue;
+      if (hasSherpaRuntimeImport(await readFile(file, 'utf8'))) {
+        errors.push(`${rel} imports "sherpa-onnx-node" at runtime; only src/voice/voice-worker.ts may load the native speech runtime.`);
       }
     }
   }

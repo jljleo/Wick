@@ -210,3 +210,118 @@ test('formatDoctorReport surfaces swiftc modulemap conflict, stale helper, and r
   assert.equal(text.includes('secret_tok'), false);
   assert.match(text, /Window state: \(not found\)/);
 });
+
+test('collectDoctorReport summarizes voice diagnostics without leaking secrets or raw audio', async () => {
+  const userData = await mkdtemp(join(tmpdir(), 'goallead-doctor-voice-'));
+  try {
+    await mkdir(join(userData, 'data', 'models', 'voice', 'vad-silero'), { recursive: true });
+    await mkdir(join(userData, 'data', 'models', 'voice', 'stt-sensevoice-int8', 'nested'), { recursive: true });
+    await mkdir(join(userData, 'logs'), { recursive: true });
+    await writeFile(join(userData, 'data', 'models', 'voice', 'vad-silero', 'silero_vad.onnx'), Buffer.alloc(2048, 1));
+    await writeFile(join(userData, 'data', 'models', 'voice', 'stt-sensevoice-int8', 'model.int8.onnx'), Buffer.alloc(4096, 2));
+    await writeFile(join(userData, 'data', 'models', 'voice', 'stt-sensevoice-int8', 'nested', 'tokens.txt'), Buffer.alloc(512, 3));
+    await writeFile(join(userData, 'data', 'voice-settings.json'), JSON.stringify({
+      version: 1,
+      voiceHotkey: 'RightOption',
+      sttEngine: 'local',
+      ttsEnabled: true,
+      ttsEngine: 'auto',
+      ttsSpeed: 1.1,
+      autoSendAfterTranscription: false,
+      downloadMirror: 'cn',
+      languageHint: 'zh',
+      secretTranscript: '这是原始录音转写内容',
+      apiKey: 'sk-live-voice-secret-999',
+    }));
+    await writeFile(join(userData, 'logs', 'voice-worker.log'), JSON.stringify({
+      level: 50,
+      time: '2026-12-07T10:00:00.000Z',
+      service: 'voice-worker',
+      event: 'worker.stt_failed',
+      message: 'failed with Bearer voice_secret_tok',
+    }));
+
+    const report = await collectDoctorReport({
+      userDataDir: userData,
+      env: {},
+      readGlobalPiVersion: () => null,
+      readGitHooksPath: () => null,
+      readNativeHelperHealth: () => ({
+        supported: true,
+        swiftcVersion: 'Apple Swift version 6.1.2',
+        swiftcOk: true,
+        swiftcError: null,
+        helperPath: '/repo/dist/native/walla-helper',
+        helperExists: true,
+        helperExecutable: true,
+        helperStale: false,
+      }),
+      readVoiceHelperCapabilities: () => ({ supported: true, nativeSpeech: true }),
+      readVoicePermissions: () => ({ microphone: 'granted', speechRecognition: 'denied' }),
+    });
+    const text = formatDoctorReport(report);
+    const json = JSON.stringify(report);
+
+    assert.equal(report.voice.helperSupported, true);
+    assert.equal(report.voice.helperNativeSpeech, true);
+    assert.deepEqual(report.voice.permissions, { microphone: 'granted', speechRecognition: 'denied' });
+    assert.equal(report.voice.settings.version, 1);
+    assert.equal(report.voice.settings.voiceHotkey, 'RightOption');
+    assert.equal(report.voice.settings.sttEngine, 'local');
+    assert.equal(report.voice.settings.ttsSpeed, 1.1);
+    assert.equal(report.voice.settings.autoSendAfterTranscription, false);
+    assert.equal(report.voice.settings.downloadMirror, 'cn');
+    assert.equal(report.voice.settings.languageHint, 'zh');
+    assert.deepEqual(report.voice.models['vad-silero'], { files: 1, bytes: 2048 });
+    assert.deepEqual(report.voice.models['stt-sensevoice-int8'], { files: 2, bytes: 4608 });
+    assert.equal(report.recentLogs.length, 1);
+    assert.equal(report.recentLogs[0].service, 'voice-worker');
+
+    assert.match(text, /Voice: helper native_speech=yes/);
+    assert.match(text, /Voice permissions: microphone=granted, speechRecognition=denied/);
+    assert.match(text, /Voice settings: hotkey=RightOption, stt=local/);
+    assert.match(text, /Voice models: .*vad-silero\(1 files, 2048 B\)/);
+    assert.match(text, /Voice models: .*stt-sensevoice-int8\(2 files, 4608 B\)/);
+
+    for (const leaked of ['这是原始录音转写内容', 'sk-live-voice-secret-999', 'voice_secret_tok', 'secretTranscript', 'pcm16']) {
+      assert.equal(json.includes(leaked), false, `JSON leaked voice data: ${leaked}`);
+      assert.equal(text.includes(leaked), false, `Text leaked voice data: ${leaked}`);
+    }
+  } finally {
+    await rm(userData, { recursive: true, force: true });
+  }
+});
+
+test('collectDoctorReport reports unsupported voice helper on non-macOS', async () => {
+  const userData = await mkdtemp(join(tmpdir(), 'goallead-doctor-voice-unsupported-'));
+  try {
+    const report = await collectDoctorReport({
+      userDataDir: userData,
+      env: {},
+      platform: 'linux',
+      readGlobalPiVersion: () => null,
+      readGitHooksPath: () => null,
+      readNativeHelperHealth: () => ({
+        supported: false,
+        swiftcVersion: null,
+        swiftcOk: null,
+        swiftcError: null,
+        helperPath: '/repo/dist/native/walla-helper',
+        helperExists: false,
+        helperExecutable: false,
+        helperStale: false,
+      }),
+    });
+    assert.equal(report.voice.helperSupported, false);
+    assert.equal(report.voice.helperNativeSpeech, null);
+    assert.equal(report.voice.settings, null);
+    assert.equal(report.voice.models, null);
+    const text = formatDoctorReport(report);
+    assert.match(text, /Voice: helper native_speech=unsupported/);
+    assert.match(text, /Voice permissions: microphone=unknown, speechRecognition=unknown/);
+    assert.match(text, /Voice settings: \(not found\)/);
+    assert.match(text, /Voice models: \(none installed\)/);
+  } finally {
+    await rm(userData, { recursive: true, force: true });
+  }
+});

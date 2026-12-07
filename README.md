@@ -2,7 +2,7 @@
 
 WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双窗桌面体验：常驻桌面伴侣用于快捷发起任务和处理待办，经典工作台用于管理任务、查看执行结果与配置设置。
 
-工作台接入模型认证、历史用量、日常浏览器连接与按需看屏；当前能力基线、设置分组状态与安全边界见 [PRODUCT.md](PRODUCT.md) 与 [docs/architecture.md](docs/architecture.md)。
+工作台接入模型认证、历史用量、日常浏览器连接、按需看屏与 Wave 2 开源零付费语音链路；当前能力基线、设置分组状态与安全边界见 [PRODUCT.md](PRODUCT.md) 与 [docs/architecture.md](docs/architecture.md)。
 
 ## 核心目录
 
@@ -11,6 +11,7 @@ WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双�
 - `src/core/`：Workbench 任务协调、内部契约、日志与进程管理
 - `src/browser/`：本机回环 `BrowserBridgeServer`、CDP 中转、Playwright 驱动与衍生标签追踪
 - `src/screen/`：按需看屏权限与捕获、多格式图片暂存/落盘与阅后即焚留存策略
+- `src/voice/`：宿主语音状态机、`data/voice-settings.json` 偏好与原子模型下载；隔离 `voice-worker` 是唯一加载 `sherpa-onnx-node` 的运行时（原始录音纯内存零落盘，Renderer 不接触麦克风）
 - `extensions/chromium/`：极薄 Chromium MV3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发）
 - `src/pi/`：Pi SDK `1.6.0` 薄适配层、隔离 `utilityProcess` 会话与工具注册
 - `src/storage/`：SQLite v8 存储、领域记录与历史用量账本
@@ -35,7 +36,7 @@ npm start
 | `npm run check` | TypeScript 类型、`check:pi-sdk` 契约与 `check:ui` 界面护栏检查 |
 | `npm run check:pi-sdk` | 校验 Pi SDK 锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
 | `npm run check:ui` | 校验冻结色值、`ui/` 4px 栅格、命名 `group/<name>`、`<ol>` 列表样式、Renderer 跨层信任边界、`@radix-ui/*` 原语边界、Dialog 定位保护、核心文档相对链接与打包/路径可移植性 |
-| `npm run doctor` | 只读输出脱敏运行态诊断 |
+| `npm run doctor` | 只读输出脱敏运行态诊断（含语音 Helper/权限/模型摘要与 `voice-worker.log` 告警） |
 | `npm run test:ui` | Vitest 前端组件与交互测试（`CI=1`） |
 | `npm run test:headless` | 动态运行全部无头 Node 回归测试（CI 同款） |
 | `npm run smoke:ui` | 在隔离临时目录中启动真实 Electron 并按主题与视口截取界面快照 |
@@ -43,6 +44,8 @@ npm start
 | `npm run package:dir` | 打包本地免安装目录包（默认 `identity: null` 免签名，配合 `npm run package:smoke` 烟测；正式签名打包传 `-c.mac.identity=<cert>`） |
 
 环境变量：`GOALLEAD_USER_DATA_DIR`（隔离用户数据目录）、`GOALLEAD_BRIDGE_PORT`（覆盖扩展回环端口 `37219`）。启用本地提交前护栏：`git config core.hooksPath .githooks`。切勿将真实用户目录中的 `data/pi/auth.json` 复制到临时测试目录（OAuth 刷新令牌为单次有效）。`npm test` 与 `npm run smoke:ui` 均会启动真实 Electron 窗口，在 macOS 上须串行执行，避免焦点互抢导致假失败。
+
+macOS 音频权限：语音采集由 Swift Helper 持有，首次使用须在系统设置授予麦克风（Tier 0 兜底另需语音识别）权限；`build/entitlements.mac.plist` 声明 `com.apple.security.device.audio-input` 与 Electron 硬化运行时所需标志，`electron-builder.yml` 通过 `extendInfo` 写入 `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription`。本地 `npm run package:dir` 仍为 `identity: null` 免签名，正式分发才需替换证书。
 
 ## 文档索引
 

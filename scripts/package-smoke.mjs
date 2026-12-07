@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { access, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -19,6 +19,10 @@ try {
   await access(join(extensionRoot, 'manifest.json'));
   await access(helperBinary);
   assert.notEqual((await stat(helperBinary)).mode & 0o111, 0, 'walla-helper 必须可执行。');
+  const infoPlist = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', join(appBundle, 'Contents/Info.plist')], { encoding: 'utf8' }));
+  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
+    assert.ok(typeof infoPlist[key] === 'string' && infoPlist[key].length > 0, `打包产物 Info.plist 缺少 ${key}`);
+  }
   const helper = spawn(helperBinary, [], { stdio: ['pipe', 'pipe', 'pipe'] });
   const helperExited = new Promise((resolveExit, rejectExit) => {
     const timer = setTimeout(() => rejectExit(new Error('walla-helper 未在 shutdown 后退出。')), 10_000);
@@ -46,6 +50,7 @@ try {
   const ready = await nextMessage(message => message?.kind === 'event' && message?.event === 'ready');
   assert.equal(ready.v, 1);
   assert.ok(ready.capabilities.includes('display_geometry') && ready.capabilities.includes('drag_monitor'));
+  assert.ok(ready.capabilities.includes('native_speech'), 'walla-helper 必须声明 native_speech 能力');
   const pingId = `ping-${randomUUID()}`;
   helper.stdin.write(`${JSON.stringify({ v: 1, id: pingId, cmd: 'ping' })}\n`);
   const ping = await nextMessage(message => message?.kind === 'response' && message?.id === pingId);
@@ -92,6 +97,15 @@ try {
   assert.equal('pairingToken' in bridge, false, 'Renderer 不得暴露任何配对凭证');
   assert.ok(Array.isArray(bridge.pairedBrowsers));
   assert.equal(resolve(bridge.extensionPath), extensionRoot);
+  const voice = await page.evaluate(() => window.goallead.getVoiceState());
+  for (const key of ['phase', 'permissions', 'models', 'settings', 'workerStatus']) {
+    assert.ok(key in voice, `VoiceStateSnapshot 缺少 ${key}`);
+  }
+  assert.equal(typeof voice.audioLevel, 'number');
+  const voiceJson = JSON.stringify(voice);
+  for (const forbidden of ['pcm16', 'audioChunk', 'rawAudio', 'rt_', 'sk-']) {
+    assert.equal(voiceJson.includes(forbidden), false, `VoiceStateSnapshot 不得暴露原始音频或密钥: ${forbidden}`);
+  }
   console.log(`Package smoke passed: ${appBundle}`);
 } finally {
   await app?.close().catch(() => {});

@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
-import { access, readFile, stat } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { access, readFile, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { checkPiSdk } from './check-pi-sdk.mjs';
 
@@ -211,9 +212,82 @@ function summarizeOpenAIAccountCache(rawAccountCache, now) {
   };
 }
 
+function summarizeVoiceSettings(rawSettings) {
+  if (!rawSettings || typeof rawSettings !== 'object') return null;
+  const pick = (key, type) => (typeof rawSettings[key] === type ? rawSettings[key] : null);
+  return {
+    version: pick('version', 'number'),
+    voiceHotkey: pick('voiceHotkey', 'string'),
+    sttEngine: pick('sttEngine', 'string'),
+    ttsEnabled: pick('ttsEnabled', 'boolean'),
+    ttsEngine: pick('ttsEngine', 'string'),
+    ttsSpeed: pick('ttsSpeed', 'number'),
+    autoSendAfterTranscription: pick('autoSendAfterTranscription', 'boolean'),
+    downloadMirror: pick('downloadMirror', 'string'),
+    languageHint: pick('languageHint', 'string'),
+  };
+}
+
+async function measureVoiceModelDir(dir) {
+  let files = 0;
+  let bytes = 0;
+  const pending = [dir];
+  while (pending.length) {
+    const current = pending.pop();
+    const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const fullPath = join(current, entry.name);
+      if (entry.isDirectory()) pending.push(fullPath);
+      else if (entry.isFile()) {
+        files += 1;
+        bytes += (await stat(fullPath).catch(() => null))?.size ?? 0;
+      }
+    }
+  }
+  return { files, bytes };
+}
+
+async function summarizeVoiceModels(modelsDir) {
+  const entries = await readdir(modelsDir, { withFileTypes: true }).catch(() => null);
+  if (!entries) return null;
+  const models = {};
+  for (const entry of entries.slice().sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const { files, bytes } = await measureVoiceModelDir(join(modelsDir, entry.name));
+    models[entry.name] = { files, bytes };
+  }
+  return models;
+}
+
+/** Probe the packaged helper's NDJSON handshake for the native_speech capability without keeping it alive. */
+function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform) {
+  if (platform !== 'darwin') return Promise.resolve({ supported: false, nativeSpeech: null });
+  const helperPath = join(rootDir, 'dist', 'native', 'walla-helper');
+  return new Promise(resolveProbe => {
+    let settled = false;
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.kill();
+      resolveProbe(result);
+    };
+    const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const timer = setTimeout(() => finish({ supported: true, nativeSpeech: null }), 3000);
+    child.once('error', () => finish({ supported: true, nativeSpeech: null }));
+    child.once('exit', () => finish({ supported: true, nativeSpeech: null }));
+    createInterface({ input: child.stdout }).on('line', line => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      if (message?.kind !== 'event' || message?.event !== 'ready') return;
+      finish({ supported: true, nativeSpeech: Array.isArray(message.capabilities) && message.capabilities.includes('native_speech') });
+    });
+  });
+}
+
 async function readRecentWarningLogs(logsDir, maxLogEntries) {
   const collected = [];
-  for (const [fileName, fallbackService] of [['main.log', 'main'], ['pi-worker.log', 'pi-worker']]) {
+  for (const [fileName, fallbackService] of [['main.log', 'main'], ['pi-worker.log', 'pi-worker'], ['voice-worker.log', 'voice-worker']]) {
     let raw;
     try {
       raw = await readFile(join(logsDir, fileName), 'utf8');
@@ -255,6 +329,8 @@ export async function collectDoctorReport({
   readGlobalPiVersion = defaultReadGlobalPiVersion,
   readGitHooksPath = () => defaultReadGitHooksPath(rootDir),
   readNativeHelperHealth = () => defaultReadNativeHelperHealth(rootDir, platform),
+  readVoiceHelperCapabilities = () => defaultReadVoiceHelperCapabilities(rootDir, platform),
+  readVoicePermissions = () => null,
   maxLogEntries = 20,
   now = Date.now(),
 } = {}) {
@@ -264,6 +340,7 @@ export async function collectDoctorReport({
   const globalPiVersion = await readGlobalPiVersion();
   const hooksPath = await readGitHooksPath();
   const nativeHelper = await readNativeHelperHealth();
+  const voiceHelper = await readVoiceHelperCapabilities();
 
   const proxy = {};
   for (const key of PROXY_KEYS) {
@@ -272,12 +349,15 @@ export async function collectDoctorReport({
   }
 
   const piDir = join(resolved.path, 'data', 'pi');
-  const [rawAuth, rawSettings, rawModelsCache, rawOpenAICache, rawWindowState, recentLogs] = await Promise.all([
+  const voiceModelsDir = join(resolved.path, 'data', 'models', 'voice');
+  const [rawAuth, rawSettings, rawModelsCache, rawOpenAICache, rawWindowState, rawVoiceSettings, voiceModels, recentLogs] = await Promise.all([
     readOptionalJson(join(piDir, 'auth.json')),
     readOptionalJson(join(piDir, 'settings.json')),
     readOptionalJson(join(piDir, 'models-cache.json')),
     readOptionalJson(join(piDir, 'openai-account-models.json')),
     readOptionalJson(join(resolved.path, 'data', 'window-state.json')),
+    readOptionalJson(join(resolved.path, 'data', 'voice-settings.json')),
+    summarizeVoiceModels(voiceModelsDir),
     readRecentWarningLogs(join(resolved.path, 'logs'), maxLogEntries),
   ]);
 
@@ -295,6 +375,13 @@ export async function collectDoctorReport({
       configured: hooksPath === '.githooks',
     },
     nativeHelper,
+    voice: {
+      helperNativeSpeech: voiceHelper.nativeSpeech,
+      helperSupported: voiceHelper.supported,
+      permissions: readVoicePermissions(),
+      settings: summarizeVoiceSettings(rawVoiceSettings),
+      models: voiceModels,
+    },
     userData: { ...resolved, exists },
     proxy,
     auth: summarizeAuth(rawAuth, now),
@@ -340,6 +427,29 @@ export function formatDoctorReport(report) {
     if (nh.helperStale) {
       lines.push('  ! dist/native/walla-helper is older than native/macos-helper/main.swift (run: npm run build)');
     }
+  }
+
+  if (report.voice) {
+    const voice = report.voice;
+    const speech = voice.helperNativeSpeech === null ? 'unknown' : voice.helperNativeSpeech ? 'yes' : 'no';
+    lines.push(`Voice: helper native_speech=${voice.helperSupported ? speech : 'unsupported'}`);
+    lines.push(`Voice permissions: microphone=${voice.permissions?.microphone ?? 'unknown'}, speechRecognition=${voice.permissions?.speechRecognition ?? 'unknown'}`);
+    if (voice.settings) {
+      const s = voice.settings;
+      lines.push(`Voice settings: hotkey=${s.voiceHotkey ?? '-'}, stt=${s.sttEngine ?? '-'}, tts=${s.ttsEnabled ?? '-'}/${s.ttsEngine ?? '-'}@${s.ttsSpeed ?? '-'}, autoSend=${s.autoSendAfterTranscription ?? '-'}, mirror=${s.downloadMirror ?? '-'}, language=${s.languageHint ?? '-'}`);
+    } else {
+      lines.push('Voice settings: (not found)');
+    }
+    if (voice.models) {
+      const entries = Object.entries(voice.models);
+      lines.push(entries.length
+        ? `Voice models: ${entries.map(([id, m]) => `${id}(${m.files} files, ${m.bytes} B)`).join(', ')}`
+        : 'Voice models: (none installed)');
+    } else {
+      lines.push('Voice models: (none installed)');
+    }
+  } else {
+    lines.push('Voice: (not collected)');
   }
 
   const proxyEntries = Object.entries(report.proxy);

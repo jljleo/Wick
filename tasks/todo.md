@@ -92,16 +92,23 @@
   - **独立双轴审阅 11 项修复**：审批卡 `Esc`/「收起」抑制当前待办、显式聚焦退出隐身、切换表面清理陈旧拖拽/悬停/预览状态、启动失败统一释放资源；审批草稿单一上报并在卸载时复位、`--text-muted` 统一 `#948E84`、暂停追问 4000 字/普通消息 20000 字前置校验与 80% 计数、交付截图复用有界缓存、清理 v1 死代码与 `.island-icon-button` 冲突、补齐 Effect 依赖并统一遮罩选择器；`smoke:ui` 新增「任务 N」标签截图，PRODUCT / ADR-0001 / DESIGN / architecture 过期表述同步修正。复检补修：抽屉移出鼠标不再触发收起，暂停/取消在慢刷新前先收回抽屉焦点；`summonCommand()` 与任务抽屉切换清理 `previewTaskId` / `dragInWakeZone` / `hovering`，进入隐身清理悬停与拖拽唤醒态。
   - **端到端与 UI/UX 深度复检修复（2026-12-07）**：修复 4 项 P0 缺陷与多项 P1 体验问题——重写灵动岛 Composer 为整宽两行单一表面 + 圆形 `↑` 发送按钮并默认收起网页上下文横幅、「任务 N」标签页隐藏聊天输入框、移除重复目标标签与双层嵌套黑框、封死浅色模式对黑曜岛变量与 Radix Portal 的穿透、优化两翼居中与审批/交付 macOS 按钮顺序；修复主工作台 QuickLook `DialogContent` 被 `relative` 覆盖 `fixed` 导致飞出视口、岛内截图预览透明窗遮罩泄漏与 CSS `translate` 偏移、任务详情顶栏滚穿、模型选择器供应商吸顶与图标列对齐、浅色模式主按钮白字对比度、全仓统一「WALLA · 专属对话」/「灵动岛与快捷键」文案与设置页间距；解除 [electron-builder.yml](../electron-builder.yml) 硬编码个人证书哈希（改默认 `identity: null` 避免非交互打包阻塞）；在 `test/companion-window.test.ts` 与 `scripts/ui-smoke.mjs` 补齐输入框宽度比、任务页隐藏输入框、QuickLook 视口边界、岛内遮罩透明与模型浮层锚点机械断言。
   - 人工真机未覆盖：MacBook 物理刘海精准贴合、外接屏插拔迁移、系统自动隐藏菜单栏 / 原生全屏 Space 顶边、真实 Finder 文件拖近刘海唤醒、系统菜单栏与托盘点击穿透。
+- [x] **WALLA Wave 2 / Ticket 07（2026-12-07）**：macOS 打包与验证收口完成。新增 [build/entitlements.mac.plist](../build/entitlements.mac.plist)（麦克风、JIT、未签名可执行内存、库校验豁免），在 [electron-builder.yml](../electron-builder.yml) 开启 `hardenedRuntime` + 双 entitlements + `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription`，并扩展 `asarUnpack` 覆盖 `*.node` / `*.dylib` / `sherpa-onnx-*`；`identity: null` 保持不变。`scripts/package-smoke.mjs` 新增 `ready.capabilities` 的 `native_speech` 断言、打包 `Info.plist` 双用途说明断言，以及打包渲染进程 `window.goallead.getVoiceState()` 的快照结构与零原始音频校验。
+  - 机械护栏：`scripts/check-ui-guardrails.mjs` 的 `CROSS_LAYER_DIR_RE` 纳入 `voice`，新增「`sherpa-onnx-node` 只允许出现在 `src/voice/voice-worker.ts` 与 `dist/electron/voice-worker.mjs`」静态检查（无 dist 时回退 `src/electron`、`src/core` 源码），设置页烟测覆盖 `语音交互` 且校验「权限状态 / 离线语音模型 / 识别与播报行为」三块与零横向溢出；`test/ui-guardrails.test.js` 补 renderer 运行时导入 `../../voice/*` 拒绝（`import type` 放行）与越界 `sherpa-onnx-node` 拒绝用例。
+  - 只读诊断：`scripts/doctor.mjs` 的 `collectDoctorReport()` 新增脱敏 `voice` 段（helper `native_speech` 就绪、`data/voice-settings.json` 九个字段摘要、`data/models/voice/<modelId>` 文件数与字节数、权限摘要、`voice-worker.log` 告警），`test/doctor.test.js` 断言字段齐全且不含密钥与原始音频。
+  - 双主题 UI 烟测：`GOALLEAD_VOICE_SMOKE_MOCK=1` 假采集驱动 `voice_listening`，机械断言音量条 / 刘海安全区 / 「停止并识别」「取消语音」完整位于视口并零裁切，取消后回到原表面；`settings-voice` 断言三块标题与零横向溢出。缩放动画期间改为等待 `getAnimations()` 收敛后再量尺寸，消除抽屉截图假溢出抖动。
+  - 文档同步（仅核心文档 + ADR）：[docs/architecture.md](../docs/architecture.md) 补 `src/voice/` 分层、`utilityProcess` 边界、helper `native_speech` 与 `data/voice-settings.json` v1 字段字典（SQLite 仍 v8、`csp.mjs` 未改）；[PRODUCT.md](../PRODUCT.md)、[DESIGN.md](../DESIGN.md)、[README.md](../README.md) 与 [ADR-0004](../docs/adr/0004-zero-cost-voice-pipeline-and-audio-privacy.md) 同步 Wave 2 已落地范围与 Wave 3+ 待办。
+  - 验证快照（macOS 本机串行）：`npm run check` 通过（`tsc --noEmit` + `check:pi-sdk` + `check:ui` 护栏含新 `sherpa-onnx-node` 边界）；`npm run build` 通过；`npm test` 通过（UI **256/256**，15 文件；Node/Electron **346/346**，0 failed / 0 skipped）；`npm run smoke:ui -- --preset all --theme both --size 960x640 --out /tmp/walla-wave2-smoke` 通过，双主题 **64** 张截图含 `companion-voice-listening-{dark,light}.png` 与 `settings-voice-{dark,light}.png`，零 console/page error；`npm run package:dir && npm run package:smoke` 通过（`GoalLead.app` 真实启动、双窗 URL、`walla-helper` `ready → ping → shutdown`、`native_speech` 能力、`Info.plist` 双用途说明、打包渲染进程 `getVoiceState` 快照）；`git diff --check` 干净。
+  - 自动化无法替代的人工真机检查：① 物理麦克风在安静/嘈杂环境的采集质量与重采样；② 首次触发时的 macOS 麦克风与语音识别 TCC 弹窗文案及拒绝后回退路径；③ 物理右 `Option` 长按对讲机 / 短按免手按，以及 `Option+C` 与系统/输入法快捷键不互相干扰；④ 真实下载的 SenseVoice / Kokoro 模型识别准确率、语速与音色主观体验；⑤ 发布用 SHA-256 清单需在真实下载产物上记录并与仓库内置值核对。
 
-## v2 分波次实施路线图（共 7 个 Wave；Wave 1 已完成）
+## v2 分波次实施路线图（共 7 个 Wave；Wave 1–2 已完成）
 
-> 下一前沿：Wave 2。
+> 下一前沿：Wave 3。
 
 1. **[已完成] Wave 1 — Shared Swift Helper 与顶部灵动岛窗口闭环**（对标 [ADR-0001](../docs/adr/0001-dual-window-companion-topology.md) / 08 / 09；Ticket 01–06，2026-12-07 验收）：
    - 落地共用签名轻量 Swift Helper（`NSScreen.safeAreaInsets` / `auxiliaryTopLeftArea` / `auxiliaryTopRightArea` 刘海探测、多屏迁移与全局拖拽唤醒）+ 透明 `enableLargerThanScreen` GPU 变形灵动岛窗口；
    - 实现 7 种活态、8 级优先级仲裁、刘海贴合 `[对话 | 任务 N]` 顶部抽屉与三段式底栏、主窗聚焦时顶部灵动岛常驻不隐身与托盘投屏一键隐身，替换 v1 浮窗小方盒并同步清理死代码。
    - 验收证据与未覆盖真机项见上方 Ticket 06 快照。
-2. **Wave 2 — 开源零付费语音链路接入**（对标 [ADR-0004](../docs/adr/0004-zero-cost-voice-pipeline-and-audio-privacy.md) / 03 / 07）：
+2. **[已完成] Wave 2 — 开源零付费语音链路接入**（对标 [ADR-0004](../docs/adr/0004-zero-cost-voice-pipeline-and-audio-privacy.md) / 03 / 07；Ticket 07，2026-12-07 验收，证据见上方快照）：
    - `utilityProcess` 隔离接入 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small` STT + 可选 `Kokoro-82M` TTS，带镜像切换与 SHA-256 原子校验，保持 `connect-src 'none'` 零改动），由 Swift Helper 统一负责 macOS 音频采集/播放与原生语音零下载兜底；
    - 实现独立语音热键（macOS 默认右 `Option`：长按对讲机 / 短按免手按，保留 `Alt+Space` 唤出文字抽屉）、全局默认发往 `Home` 与界面按钮定向发往 `Task`、实时 `×` 取消与 `↑` 提前提交、确定性「以声回声」短句播报及原始录音纯内存零落盘。
 3. **Wave 3 — `Home`（专属对话）、Agent 自动拆分 `Task` 与浏览器重审**（对标 04 / 05）：
