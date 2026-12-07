@@ -45,11 +45,13 @@ function IslandFrame({
   surface,
   form,
   expanded = false,
+  modifier,
   children,
 }: {
   surface: IslandSurface;
   form: IslandDisplayForm;
   expanded?: boolean;
+  modifier?: string;
   children: JSX.Element | Array<JSX.Element | false | null>;
 }): JSX.Element {
   const notch = form === 'notch';
@@ -59,7 +61,7 @@ function IslandFrame({
       data-island-hit="true"
       data-island-surface={surface}
       data-island-form={form}
-      className={`island-shell island-form-${form} island-surface-${surface}${notch && surface !== 'idle' ? ' has-ears' : ''}`}
+      className={`island-shell island-form-${form} island-surface-${surface}${notch && surface !== 'idle' ? ' has-ears' : ''}${modifier ? ` ${modifier}` : ''}`}
       style={expanded ? { paddingTop: 'max(8px, var(--island-safe-top))' } : undefined}
     >
       {notch && <IslandEars />}
@@ -78,6 +80,7 @@ export function CompanionRoot(): JSX.Element {
   const details = useAppStore(state => state.taskDetails);
   const refreshTask = useAppStore(state => state.refreshTask);
   const lastError = useAppStore(state => state.lastError);
+  const voiceState = useAppStore(state => state.voiceState);
   const bootstrapFailed = useAppStore(state => state.bootstrapFailed);
   const reloadAll = useAppStore(state => state.reloadAll);
   const [draft, setDraft] = useState('');
@@ -96,7 +99,8 @@ export function CompanionRoot(): JSX.Element {
   const geometry = state?.displayGeometry ?? FALLBACK_GEOMETRY;
   const reduceMotion = state?.reduceMotion ?? false;
   const tasks = selectWorkTasks(workspace?.tasks ?? [], state?.homeTaskId ?? null).filter(task => task.archivedAt === null);
-  const renderedSurface: IslandSurface = surface;
+  const renderedSurface = surface;
+  const voiceError = renderedSurface === 'voice_listening' && voiceState?.phase === 'error' && Boolean(voiceState.error);
   const quickLookTaskId = state?.previewTaskId ?? null;
   const showQuickLook = renderedSurface === 'input' && Boolean(quickLookTaskId);
   const renderedSurfaceRef = useRef(renderedSurface);
@@ -263,7 +267,7 @@ export function CompanionRoot(): JSX.Element {
           />
         </IslandFrame>
       ) : renderedSurface === 'hover_peek' ? (
-        <IslandFrame surface="hover_peek" form={geometry.form} expanded>
+        <IslandFrame surface="hover_peek" form={geometry.form} expanded={geometry.form === 'notch'}>
           <IslandHoverPeek
             onOpenChat={() => openDrawer('chat')}
             onOpenTasks={() => openDrawer('tasks')}
@@ -275,7 +279,12 @@ export function CompanionRoot(): JSX.Element {
           <IslandLiveWings tasks={tasks} form={geometry.form} onOpenTasks={() => openDrawer('tasks')} />
         </IslandFrame>
       ) : renderedSurface === 'voice_listening' ? (
-        <IslandFrame surface="voice_listening" form={geometry.form}>
+        <IslandFrame
+          surface="voice_listening"
+          form={geometry.form}
+          expanded={voiceError && geometry.form === 'notch'}
+          modifier={voiceError ? 'is-voice-error' : undefined}
+        >
           <IslandVoiceListening form={geometry.form} reduceMotion={reduceMotion} />
         </IslandFrame>
       ) : renderedSurface === 'desktop_control' ? (

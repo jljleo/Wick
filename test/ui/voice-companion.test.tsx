@@ -84,6 +84,9 @@ describe('island voice listening surface', () => {
     expect(grid.children[2]).toHaveClass('island-reserved-right');
     expect(screen.getByText('正在聆听')).toBeInTheDocument();
     expect(screen.getByText('明天下午三点')).toBeInTheDocument();
+    expect(screen.getByTestId('island-voice-meter')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '停止并识别' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '取消语音' })).toBeInTheDocument();
   });
 
   test('pill form hides the safe zone and keeps the compact bar', async () => {
@@ -156,7 +159,9 @@ describe('island voice listening surface', () => {
     render(<IslandVoiceListening form="notch" reduceMotion />);
 
     expect(screen.getByRole('alert')).toHaveTextContent('麦克风权限被拒绝');
-    expect(screen.getByRole('button', { name: '停止并识别' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '停止并识别' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('island-voice-meter')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '取消语音' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '打开麦克风设置' }));
     expect(fake.recordCalls('openVoicePermissionSettings').at(-1)).toEqual([{ kind: 'microphone' }]);
 

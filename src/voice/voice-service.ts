@@ -38,6 +38,7 @@ export type VoiceServiceOptions = {
   initialSilenceTimeoutMs?: number;
   maxCaptureMs?: number;
   holdMs?: number;
+  nativeSpeechRequiresPackagedApp?: boolean;
 };
 
 export type VoiceAudioChunkInput = {
@@ -76,6 +77,7 @@ export class VoiceService {
   readonly #silenceStopMs: number;
   readonly #initialSilenceTimeoutMs: number;
   readonly #maxCaptureMs: number;
+  readonly #nativeSpeechRequiresPackagedApp: boolean;
   readonly #listeners = new Set<(snapshot: VoiceStateSnapshot) => void>();
 
   #settings: VoiceSettings = { ...DEFAULT_VOICE_SETTINGS };
@@ -115,6 +117,7 @@ export class VoiceService {
     this.#initialSilenceTimeoutMs = options.initialSilenceTimeoutMs ?? 8000;
     this.#maxCaptureMs = options.maxCaptureMs ?? 60000;
     this.holdMs = options.holdMs ?? 300;
+    this.#nativeSpeechRequiresPackagedApp = options.nativeSpeechRequiresPackagedApp ?? false;
   }
 
   subscribe(listener: (snapshot: VoiceStateSnapshot) => void): () => void {
@@ -232,6 +235,19 @@ export class VoiceService {
       }
     }
     if (session !== this.#session) return;
+    // Under `npm start` macOS attributes the TCC prompt to the launching terminal and aborts the helper.
+    if (
+      tier === 'native'
+      && this.#nativeSpeechRequiresPackagedApp
+      && this.#permissions.speechRecognition === 'not-determined'
+    ) {
+      this.#fail(
+        'native_speech_requires_packaged_app',
+        '开发模式无法请求系统语音识别，请下载本地模型或运行打包版',
+        'open_voice_settings',
+      );
+      return;
+    }
 
     try {
       await this.#audioPort.startCapture({

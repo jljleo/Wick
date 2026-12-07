@@ -659,6 +659,9 @@ export class HostApp {
       inferencePort: voiceWorker,
       preferences: voicePreferences,
       models: voiceModels,
+      nativeSpeechRequiresPackagedApp: this.#os.platform === 'darwin'
+        && !this.#os.app.isPackaged
+        && this.#env.GOALLEAD_VOICE_SMOKE_MOCK !== '1',
       onTranscriptReady: delivery => this.#handleVoiceTranscript(delivery),
       onStateChanged: snapshot => this.#broadcastVoiceState(snapshot),
     });

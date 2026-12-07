@@ -56,6 +56,31 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
     }).catch(() => {});
   };
 
+  if (error) {
+    return (
+      <div className="island-voice-error-row" aria-label="语音聆听" aria-live="polite">
+        <div className="island-voice-error-main">
+          <span className="island-voice-dot" aria-hidden="true" />
+          <span role="alert" className="island-wing-title island-voice-error">{error.message}</span>
+        </div>
+        <div className="island-reserved-right">
+          {error.action ? (
+            <button type="button" className="island-voice-guide" onClick={guide}>{GUIDANCE[error.action]}</button>
+          ) : null}
+          <button
+            type="button"
+            className="island-voice-action"
+            aria-label="取消语音"
+            title="取消语音"
+            onClick={() => void getDesktopApi().cancelVoiceCapture().catch(() => {})}
+          >
+            <X size={13} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="island-wings-grid" aria-label="语音聆听" aria-live="polite">
       <div className="island-reserved-left">
@@ -69,12 +94,8 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
           ))}
         </span>
         <span className="island-wing-copy">
-          {error ? (
-            <span role="alert" className="island-wing-title island-voice-error">{error.message}</span>
-          ) : (
-            <span className="island-wing-title">{TITLES[phase]}</span>
-          )}
-          {meta && !error ? <span className="island-wing-meta">{meta}</span> : null}
+          <span className="island-wing-title">{TITLES[phase]}</span>
+          {meta ? <span className="island-wing-meta">{meta}</span> : null}
         </span>
       </div>
       <div
@@ -87,9 +108,6 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
         hidden={form === 'pill'}
       />
       <div className="island-reserved-right">
-        {error?.action ? (
-          <button type="button" className="island-voice-guide" onClick={guide}>{GUIDANCE[error.action]}</button>
-        ) : null}
         <button
           type="button"
           className="island-voice-action"
