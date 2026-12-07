@@ -79,15 +79,28 @@ export function BrowserSection() {
       <section className="space-y-3.5">
         <div className="flex items-center justify-between gap-3">
           <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">扩展安装</h2>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => void run(() => getDesktopApi().revealBrowserExtension())}
-          >
-            打开扩展目录
-          </Button>
+          <div className="flex items-center gap-2">
+            {!info?.running && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => void run(() => getDesktopApi().restartBrowserBridge())}
+              >
+                重新启动桥接
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run(() => getDesktopApi().revealBrowserExtension())}
+            >
+              打开扩展目录
+            </Button>
+          </div>
         </div>
         {info?.error && (
           <Alert variant="warning" as="p" className="settings-warning rounded-lg px-3">

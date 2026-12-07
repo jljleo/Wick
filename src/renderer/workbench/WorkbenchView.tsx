@@ -79,7 +79,10 @@ export function WorkbenchView({
     if (!handoff) return;
     const explicitTaskId = handoff.taskId !== undefined ? handoff.taskId : selectedTaskId;
     const apply = async (scope: ScreenInputScope, applyDraft: () => void) => {
-      const adopted = await adoptStagedImages(scope, handoff.stagedImageIds ?? []);
+      // A text-only handoff must never wipe staged images already in this composer.
+      const adopted = handoff.stagedImageIds?.length
+        ? await adoptStagedImages(scope, handoff.stagedImageIds)
+        : true;
       if (adopted) applyDraft();
       if (handoff.handoffId) {
         await getDesktopApi().acknowledgeCompanionHandoff({ handoffId: handoff.handoffId, ok: adopted });

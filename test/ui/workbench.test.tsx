@@ -1050,3 +1050,20 @@ describe('WALLA workbench', () => {
   });
 
 });
+
+test('纯文本伴侣交接不会清空已暂存的截图', async () => {
+  const fake = new FakeGoalLeadBridge(); configure(fake);
+  const task = fake.seedTask({ title: '交接任务' });
+  await mount(fake, task.id);
+
+  await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+  await waitFor(() => expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toHaveLength(1));
+
+  act(() => {
+    useAppStore.setState({ companionHandoff: { text: '继续推进（纯文本）', handoffId: crypto.randomUUID() } });
+  });
+  await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
+    expect.objectContaining({ ok: true }),
+  ]));
+  expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toHaveLength(1);
+});

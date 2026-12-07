@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Archive, ChatRound, More, Plus, Search, Trash } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
+import { formatUiError } from '../lib/errors.ts';
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -55,8 +56,18 @@ export function TaskSidebar({
   const renameSettledRef = useRef(false);
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const tasks = selectWorkTasks(workspace?.tasks ?? [], useAppStore(state => state.companionState?.homeTaskId ?? null));
   const query = search.trim().toLocaleLowerCase();
+  const refreshTask = useAppStore(state => state.refreshTask);
+
+  // Body search loads details only once the user actually searches, never on cold mount.
+  useEffect(() => {
+    if (!query) return;
+    for (const task of tasks) {
+      if (!task.archivedAt && !taskDetails[task.id]) void refreshTask(task.id).catch(() => {});
+    }
+  }, [query, tasks, taskDetails, refreshTask]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
@@ -115,7 +126,10 @@ export function TaskSidebar({
     const trimmed = renameText.trim();
     setRenamingId(null);
     if (!trimmed || trimmed === currentTitle) return;
-    await getDesktopApi().renameTask({ taskId, title: trimmed }).then(() => refreshWorkspace()).catch(() => {});
+    setActionError(null);
+    await getDesktopApi().renameTask({ taskId, title: trimmed })
+      .then(() => refreshWorkspace())
+      .catch(error => setActionError(formatUiError(error).message));
   };
 
   return (
@@ -180,6 +194,11 @@ export function TaskSidebar({
             <SegmentedTabsTrigger value="archived">已归档</SegmentedTabsTrigger>
           </SegmentedTabsList>
         </Tabs>
+        {actionError && (
+          <p role="alert" className="workbench-error m-0 rounded-lg bg-[var(--danger-soft)] px-2.5 py-1.5 text-[12px] text-[var(--status-red)]">
+            {actionError}
+          </p>
+        )}
       </div>
 
       <div
@@ -305,12 +324,13 @@ export function TaskSidebar({
                           <span>重命名</span>
                         </PopoverMenuItem>
                         <PopoverMenuItem
-                          onClick={() => {
+          onClick={() => {
                             setMenuTaskId(null);
+                            setActionError(null);
                             void getDesktopApi()
                               .archiveTask({ taskId: task.id, archived: !task.archivedAt })
                               .then(() => refreshWorkspace())
-                              .catch(() => {});
+                              .catch(error => setActionError(formatUiError(error).message));
                           }}
                         >
                           <Archive size={12} aria-hidden="true" />
@@ -370,6 +390,7 @@ export function TaskSidebar({
                 if (!confirmDelete || deleting) return;
                 const targetId = confirmDelete.id;
                 setDeleting(true);
+                setActionError(null);
                 void getDesktopApi()
                   .deleteTask({ taskId: targetId })
                   .then(async () => {
@@ -377,7 +398,7 @@ export function TaskSidebar({
                     if (selectedTaskId === targetId) onSelectTask(null);
                     await refreshWorkspace();
                   })
-                  .catch(() => {})
+                  .catch(error => setActionError(formatUiError(error).message))
                   .finally(() => setDeleting(false));
               }}
             >

@@ -141,6 +141,19 @@ const screenPort: ScreenOsPort = {
     if (!source || ownWindowIds.has(source.id)) throw new Error('指定窗口已关闭或不可捕获。');
     return { label: source.name || '指定窗口', png: source.thumbnail.toPNG() };
   },
+  createThumbnail: (bytes) => {
+    const image = nativeImage.createFromBuffer(bytes);
+    if (image.isEmpty()) return null;
+    const { width, height } = image.getSize();
+    if (width <= 256 && height <= 256) return null;
+    const scale = 256 / Math.max(width, height);
+    const resized = image.resize({
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale)),
+      quality: 'good',
+    });
+    return { bytes: resized.toJPEG(80), mimeType: 'image/jpeg' };
+  },
 };
 
 // The only Electron-aware module: it maps OS primitives onto the host composition seam

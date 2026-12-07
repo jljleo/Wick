@@ -33,7 +33,13 @@ test('模型范围验证、锁定与保存', async () => {
   fireEvent.change(screen.getByLabelText('最大轮次'), { target: { value: '40' } });
   await userEvent.click(screen.getByRole('button', { name: '保存模型设置' }));
   await waitFor(() => expect(fake.recordCalls('selectModel')[0]?.[0]).toMatchObject({ version: 3, timeoutMinutes: 1, maxTurns: 40 }));
+  // 任务执行不再锁住全局模型配置，只有真正的配置/认证互斥才锁定。
   act(() => { fake.agentState.locked = true; fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' }); });
+  await waitFor(() => expect(screen.getByRole('button', { name: '保存模型设置' })).toBeEnabled());
+  act(() => {
+    fake.agentState.configurationLocked = true;
+    fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' });
+  });
   await waitFor(() => expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled());
   expect(screen.getByText(/无法修改模型设置/)).toBeInTheDocument();
 });
@@ -264,4 +270,21 @@ test('浏览器配对被拒绝或无待配对时显示冷却后回扩展重新�
   await waitFor(() => expect(fake.recordCalls('respondBrowserPairing')[0]).toEqual([{ requestId, approved: false }]));
   expect(screen.getByText('暂无配对请求')).toBeInTheDocument();
   expect(screen.getByText(/冷却.*扩展.*重新/)).toBeInTheDocument();
+});
+
+test('桥接未运行时可从浏览器设置重新启动并刷新状态', async () => {
+  const fake = new FakeGoalLeadBridge();
+  fake.browserBridgeInfo.running = false;
+  await mount(fake, 'browser');
+  const restart = await screen.findByRole('button', { name: '重新启动桥接' });
+  await userEvent.click(restart);
+  await waitFor(() => expect(fake.recordCalls('restartBrowserBridge')).toHaveLength(1));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('桥接运行中不显示重新启动按钮', async () => {
+  const fake = new FakeGoalLeadBridge();
+  await mount(fake, 'browser');
+  await screen.findByRole('heading', { name: '扩展安装' });
+  expect(screen.queryByRole('button', { name: '重新启动桥接' })).not.toBeInTheDocument();
 });

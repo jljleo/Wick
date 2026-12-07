@@ -70,7 +70,7 @@ export function modelSupportsImage(agent: AgentState | null, model: PiModelSelec
 }
 
 type SyncScope = 'workspace' | 'agent' | 'browser' | 'preferences';
-type Navigation = { view: MainWindowView; taskId?: string; settingsSection?: SettingsSection };
+type Navigation = { view: MainWindowView; taskId?: string; settingsSection?: SettingsSection; resetTask?: boolean };
 export type ScreenInputScope = 'companion' | 'permanent' | 'draft' | `task:${string}`;
 
 export interface ScreenContextState {
@@ -98,8 +98,10 @@ interface AppStore {
   voiceDrafts: VoiceTranscriptDraftEvent[];
   voiceDraft: VoiceTranscriptDraftEvent | null;
   lastError: string | null;
+  lastErrorScope: SyncScope | null;
   bootstrap(): Promise<() => void>;
   reloadAll(): Promise<void>;
+  retryLastError(): Promise<void>;
   refreshWorkspace(): Promise<WorkspaceSnapshot>;
   refreshTask(taskId: string): Promise<TaskDetail>;
   refreshAgent(): Promise<AgentState>;
@@ -125,7 +127,7 @@ interface AppStore {
 const initial = () => ({
   hydrated: false, bootstrapFailed: false, companionState: null, workspace: null, agentState: null,
   browserTree: null, browserBridgeInfo: null, screenContexts: {}, taskDetails: {}, activeNavigation: null,
-  companionHandoff: null, voiceState: null, voiceDrafts: [], voiceDraft: null, lastError: null,
+  companionHandoff: null, voiceState: null, voiceDrafts: [], voiceDraft: null, lastError: null, lastErrorScope: null,
 });
 
 const emptyScreenContext = (): ScreenContextState => ({
@@ -203,6 +205,7 @@ function hasTaskChanged(previous: TaskSummary, current: TaskSummary): boolean {
 export const useAppStore = create<AppStore>((set, get) => {
   const inFlightSync = new Set<SyncScope>();
   const queuedSync = new Set<SyncScope>();
+  const inFlightTasks = new Map<string, Promise<TaskDetail>>();
   let inspectedArchivedId: string | null = null;
 
   const patchScreenContext = (
@@ -246,7 +249,9 @@ export const useAppStore = create<AppStore>((set, get) => {
         set({ workspace, taskDetails: nextDetails, lastError: null });
         await reconcileImageSubmissions(workspace);
         if (changedTasks.length) {
-          const details = await Promise.all(changedTasks.map(task => api.getTask({ taskId: task.id })));
+          // One deleted or unreadable task must not drop the whole refresh.
+          const results = await Promise.allSettled(changedTasks.map(task => api.getTask({ taskId: task.id })));
+          const details = results.flatMap(result => (result.status === 'fulfilled' ? [result.value] : []));
           if (isActive()) {
             set(state => ({
               taskDetails: {
@@ -271,7 +276,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         }
       }
     } catch (error) {
-      if (isActive()) set({ lastError: formatUiError(error).message });
+      if (isActive()) set({ lastError: formatUiError(error).message, lastErrorScope: scope });
     } finally {
       inFlightSync.delete(scope);
       if (queuedSync.has(scope) && isActive()) {
@@ -337,7 +342,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           set({ companionState: event.state });
         } else if (event.kind === 'navigate') {
           set({
-            activeNavigation: { view: event.view, taskId: event.taskId, settingsSection: event.settingsSection },
+            activeNavigation: { view: event.view, taskId: event.taskId, settingsSection: event.settingsSection, resetTask: event.resetTask },
             ...(event.handoff ? { companionHandoff: event.handoff } : {}),
           });
         } else if (event.kind === 'sync') {
@@ -372,7 +377,12 @@ export const useAppStore = create<AppStore>((set, get) => {
             voiceState,
             ...(pendingNav && !get().activeNavigation
               ? {
-                activeNavigation: { view: pendingNav.view ?? 'workbench', taskId: pendingNav.taskId, settingsSection: pendingNav.settingsSection },
+                activeNavigation: {
+                  view: pendingNav.view ?? 'workbench',
+                  taskId: pendingNav.taskId,
+                  settingsSection: pendingNav.settingsSection,
+                  resetTask: pendingNav.resetTask,
+                },
                 ...(pendingNav.handoff ? { companionHandoff: pendingNav.handoff } : {}),
               }
               : {}),
@@ -389,8 +399,8 @@ export const useAppStore = create<AppStore>((set, get) => {
     async reloadAll() {
       const api = getDesktopApi();
       try {
-        const [companionState, workspace, agentState, browserTree, browserBridgeInfo] = await Promise.all([
-          api.getCompanionState(), api.getWorkspace(), api.getAgentState(), api.getBrowserTree(), api.getBrowserBridgeInfo(),
+        const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState] = await Promise.all([
+          api.getCompanionState(), api.getWorkspace(), api.getAgentState(), api.getBrowserTree(), api.getBrowserBridgeInfo(), api.getVoiceState(),
         ]);
         applyDocumentTheme(companionState.theme, companionState.reduceMotion);
         const pendingNav = companionState.pendingNavigation;
@@ -400,9 +410,15 @@ export const useAppStore = create<AppStore>((set, get) => {
           agentState,
           browserTree,
           browserBridgeInfo,
+          voiceState,
           ...(pendingNav && !get().activeNavigation
             ? {
-              activeNavigation: { view: pendingNav.view ?? 'workbench', taskId: pendingNav.taskId, settingsSection: pendingNav.settingsSection },
+              activeNavigation: {
+                view: pendingNav.view ?? 'workbench',
+                taskId: pendingNav.taskId,
+                settingsSection: pendingNav.settingsSection,
+                resetTask: pendingNav.resetTask,
+              },
               ...(pendingNav.handoff ? { companionHandoff: pendingNav.handoff } : {}),
             }
             : {}),
@@ -414,6 +430,14 @@ export const useAppStore = create<AppStore>((set, get) => {
         set({ hydrated: true, bootstrapFailed: true, lastError: formatUiError(error).message });
       }
     },
+    async retryLastError() {
+      const scope = get().lastErrorScope;
+      if (scope) {
+        await runScopeSync(scope, () => true);
+        return;
+      }
+      await get().refreshWorkspace();
+    },
     async refreshWorkspace() {
       const workspace = await getDesktopApi().getWorkspace();
       set({ workspace, lastError: null });
@@ -421,10 +445,15 @@ export const useAppStore = create<AppStore>((set, get) => {
       return workspace;
     },
     async refreshTask(taskId) {
-      const detail = await getDesktopApi().getTask({ taskId });
-      inspectedArchivedId = detail.task.archivedAt !== null ? detail.task.id : null;
-      set(state => ({ taskDetails: { ...state.taskDetails, [taskId]: detail }, lastError: null }));
-      return detail;
+      const inFlight = inFlightTasks.get(taskId);
+      if (inFlight) return inFlight;
+      const request = getDesktopApi().getTask({ taskId }).then(detail => {
+        inspectedArchivedId = detail.task.archivedAt !== null ? detail.task.id : null;
+        set(state => ({ taskDetails: { ...state.taskDetails, [taskId]: detail }, lastError: null }));
+        return detail;
+      }).finally(() => { inFlightTasks.delete(taskId); });
+      inFlightTasks.set(taskId, request);
+      return request;
     },
     async refreshAgent() {
       const agentState = await getDesktopApi().getAgentState();
@@ -590,7 +619,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       const drafts = get().voiceDrafts;
       set({ voiceDrafts: drafts.slice(1), voiceDraft: drafts[1] ?? null });
     },
-    clearError() { set({ lastError: null }); },
-    resetForTest() { inFlightSync.clear(); queuedSync.clear(); inspectedArchivedId = null; set(initial()); },
+    clearError() { set({ lastError: null, lastErrorScope: null }); },
+    resetForTest() { inFlightSync.clear(); queuedSync.clear(); inFlightTasks.clear(); inspectedArchivedId = null; set(initial()); },
   };
 });

@@ -83,6 +83,11 @@ export function isInteractiveIslandSurface(surface: IslandSurface): boolean {
     || surface === 'delivery';
 }
 
+/** Only native file drag needs the whole 720×560 canvas; everything else is renderer hit-tested. */
+export function requiresFullCanvasPointerCapture(surface: IslandSurface): boolean {
+  return surface === 'drop_zone';
+}
+
 export function computeFixedCanvasBounds(displayBounds: Rect): Rect {
   const width = Math.min(displayBounds.width, ISLAND_CANVAS_MAX_SIZE.width);
   const height = Math.min(displayBounds.height, ISLAND_CANVAS_MAX_SIZE.height);

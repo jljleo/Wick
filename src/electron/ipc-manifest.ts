@@ -41,6 +41,7 @@ export const IPC_MANIFEST = {
   respondBrowserPairing: { channel: 'browser:respond-pairing', packArgs: 'single', syncScope: 'browser' },
   revokeBrowserPairing: { channel: 'browser:revoke-pairing', packArgs: 'single', syncScope: 'browser' },
   revealBrowserExtension: { channel: 'browser:reveal-extension', packArgs: 'none' },
+  restartBrowserBridge: { channel: 'browser:restart-bridge', packArgs: 'none', syncScope: 'browser' },
   focusBrowserTab: { channel: 'browser:focus-tab', packArgs: 'single', syncScope: 'browser' },
   openBrowserTab: { channel: 'browser:open-tab', packArgs: 'single', syncScope: 'browser' },
   getCompanionState: { channel: 'window:companion-state', packArgs: 'none' },

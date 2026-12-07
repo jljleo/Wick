@@ -371,6 +371,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }); }
   revokeBrowserPairing(input: Parameters<GoalLeadApi['revokeBrowserPairing']>[0]) { return this.run('revokeBrowserPairing', [input], () => { this.browserBridgeInfo.pairedBrowsers = this.browserBridgeInfo.pairedBrowsers.filter(item => item.browserId !== input.browserId); this.browserTree.browsers = this.browserTree.browsers.filter(item => item.browserId !== input.browserId); this.sync('browser'); }); }
   revealBrowserExtension() { return this.run('revealBrowserExtension', [], () => {}); }
+  restartBrowserBridge() { return this.run('restartBrowserBridge', [], () => clone(this.browserBridgeInfo)); }
   focusBrowserTab(input: Parameters<GoalLeadApi['focusBrowserTab']>[0]) { return this.run('focusBrowserTab', [input], () => { this.sync('browser'); }); }
   openBrowserTab(input: Parameters<GoalLeadApi['openBrowserTab']>[0]) { return this.run('openBrowserTab', [input], () => { this.sync('browser'); return { tabId: 1 }; }); }
   getCompanionState() { return this.run('getCompanionState', [], () => clone(this.companionState)); }

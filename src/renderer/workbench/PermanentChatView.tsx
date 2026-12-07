@@ -137,7 +137,7 @@ export function PermanentChatView({
     const task = tasks.find(item => item.id === id);
     return task ? [task] : [];
   });
-  const ids = [home?.id, ...workTasks.map(task => task.id)].filter((id): id is string => Boolean(id));
+  const ids = [home?.id].filter((id): id is string => Boolean(id));
   const fingerprint = ids.join(',');
   const browserChoices = browserTree?.browsers.flatMap(browser =>
     browser.tabs.map(tab => ({

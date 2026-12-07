@@ -13,6 +13,8 @@ export interface IslandApprovalCardProps {
 
 type AnswerState = Record<string, { optionId?: string; text?: string }>;
 
+const ESCAPE_HINT_MS = 1800;
+
 export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardProps): JSX.Element {
   const workspace = useAppStore(state => state.workspace);
   const details = useAppStore(state => state.taskDetails);
@@ -23,6 +25,8 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
   const [answerMap, setAnswerMap] = useState<Record<string, string>>({});
   const [answersMap, setAnswersMap] = useState<Record<string, AnswerState>>({});
   const [error, setError] = useState('');
+  const [escapeHint, setEscapeHint] = useState(false);
+  const escapeArmedUntil = useRef(0);
   const [busy, setBusy] = useState(false);
   const dirtyCallback = useRef(onDraftDirtyChange);
   dirtyCallback.current = onDraftDirtyChange;
@@ -45,13 +49,9 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
     : '';
 
   useEffect(() => {
-    if (!pendingKey) {
-      dirtyCallback.current?.(false);
-      return;
-    }
-    dirtyCallback.current?.(true);
+    dirtyCallback.current?.(draftsDirty);
     return () => dirtyCallback.current?.(false);
-  }, [pendingKey]);
+  }, [draftsDirty]);
 
   useEffect(() => {
     setError('');
@@ -66,7 +66,13 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       if (document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
-      if (draftsDirty) return;
+      if (draftsDirty && Date.now() > escapeArmedUntil.current) {
+        // Escape must never be silently dead while a draft exists.
+        event.preventDefault();
+        escapeArmedUntil.current = Date.now() + ESCAPE_HINT_MS;
+        setEscapeHint(true);
+        return;
+      }
       event.preventDefault();
       void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
     };
@@ -366,6 +372,7 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
         )}
 
         {error && <p role="alert" className="island-card-error">{error}</p>}
+        {escapeHint && <p role="status" className="island-quicklook-fallback-note">再按一次 Esc 收起（草稿已保留）</p>}
       </div>
 
       <footer className="island-card-footer">

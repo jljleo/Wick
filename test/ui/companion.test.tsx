@@ -339,19 +339,20 @@ describe('WALLA companion', () => {
     fake.seedTask({ title: '补充信息', pending: [{ sessionId, agentName: 'WALLA', plan: null,
       request: { kind: 'input', requestId, prompt: '请补充', options: [] } }] });
     await mount(fake);
-    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
+    // 只有真实填写过的回答才算草稿；待办存在本身不再冒充 draft-dirty。
+    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]));
     await userEvent.type(screen.getByLabelText('快速回复'), '半截回答');
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
     await userEvent.keyboard('{Escape}');
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+    expect(await screen.findByText('再按一次 Esc 收起（草稿已保留）')).toBeInTheDocument();
     await userEvent.clear(screen.getByLabelText('快速回复'));
-    // 待办仍在，draft-dirty 保持 true，避免切走时丢失待处理事项。
-    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
+    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]));
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
   });
 
-  test('QuickLook 切换到审批卡时，审批待办保持 draft-dirty', async () => {
+  test('QuickLook 切换到审批卡时，只有填写中的答案才算 draft-dirty', async () => {
     const fake = new FakeGoalLeadBridge();
     const preview = fake.seedTask({ title: '预览任务', status: 'succeeded', action: '预览摘要' });
     const approvalSession = crypto.randomUUID();
@@ -374,6 +375,8 @@ describe('WALLA companion', () => {
 
     await emitCompanionState(fake, { surface: 'approval', drawerOpen: false });
     expect(await screen.findByTestId('island-approval-card')).toBeInTheDocument();
+    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]));
+    await userEvent.type(screen.getByLabelText('快速回复'), '审批中草稿');
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
   });
 
@@ -928,7 +931,7 @@ describe('WALLA dynamic island shell', () => {
     await mount(fake);
 
     expect(await screen.findByTestId('island-approval-card')).toBeInTheDocument();
-    await waitFor(() => expect(fake.draftDirty).toBe(true));
+    await waitFor(() => expect(fake.draftDirty).toBe(false));
 
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'live_tasks'));

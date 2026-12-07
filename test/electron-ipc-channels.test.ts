@@ -13,7 +13,7 @@ const API_METHODS = [
   'reportRendererEvent', 'getAgentState', 'selectModel', 'refreshProviders', 'connectProvider',
   'replyProviderAuth', 'cancelProviderAuth', 'dismissProviderAuth', 'disconnectProvider', 'openProviderAuth',
   'testProviderConnection', 'revealAppDirectory', 'getBrowserTree', 'getBrowserBridgeInfo',
-  'respondBrowserPairing', 'revokeBrowserPairing', 'revealBrowserExtension', 'focusBrowserTab',
+  'respondBrowserPairing', 'revokeBrowserPairing', 'revealBrowserExtension', 'restartBrowserBridge', 'focusBrowserTab',
   'openBrowserTab', 'getCompanionState', 'setCompanionStealth',
   'setCompanionMousePassthrough', 'setCompanionHover', 'setCompanionSurface',
   'setCompanionHotkey', 'setCompanionDraftDirty',
@@ -26,10 +26,10 @@ const API_METHODS = [
 ] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>>;
 
 test('IPC_MANIFEST 与 GoalLeadApi 精确双射，channel 全局唯一且不含危险动作', () => {
-  assert.equal(API_METHODS.length, 68);
+  assert.equal(API_METHODS.length, 69);
   assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
   const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
-  assert.equal(channels.length, 68);
+  assert.equal(channels.length, 69);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.deepEqual(IPC_EVENTS, {
     companionEvent: 'window:companion-event',
@@ -52,7 +52,7 @@ test('registerIpcActions 覆盖 IPC_MANIFEST 全部通道，包含外漏的桌�
   const register: RegisterIpcAction = ((method: string) => { registered.push(method); }) as RegisterIpcAction;
   registerIpcActions(register, {} as IpcActionDependencies);
   assert.deepEqual(registered.sort(), Object.keys(IPC_MANIFEST).sort());
-  for (const method of ['revealBrowserExtension']) {
+  for (const method of ['revealBrowserExtension', 'restartBrowserBridge']) {
     assert.ok(registered.includes(method), `${method} 必须经由统一注册与 Zod 校验`);
   }
 });

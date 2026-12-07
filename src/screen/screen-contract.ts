@@ -59,6 +59,7 @@ export interface ScreenOsPort {
   listWindows(): Promise<ScreenWindowSource[]>;
   captureCursorDisplay(): Promise<{ label: string; png: Buffer }>;
   captureWindow(sourceId: string): Promise<{ label: string; png: Buffer }>;
+  createThumbnail?(bytes: Buffer, mimeType: string): { bytes: Buffer; mimeType: 'image/jpeg' } | null;
 }
 
 

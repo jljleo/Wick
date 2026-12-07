@@ -266,6 +266,63 @@ describe('WALLA shared renderer store', () => {
     expect(useAppStore.getState().workspace).toEqual(fake.workspace);
   });
 
+  test('reloadAll 恢复 voiceState，重试定向到真正失败的 scope', async () => {
+    const fake = new FakeGoalLeadBridge();
+    uninstall = fake.installAsWindowGlobal();
+    unsubscribe = await useAppStore.getState().bootstrap();
+    fake.voiceState.phase = 'listening';
+    useAppStore.setState({ voiceState: null });
+    await act(async () => { await useAppStore.getState().reloadAll(); });
+    expect(useAppStore.getState().voiceState?.phase).toBe('listening');
+
+    const agentReads = fake.recordCalls('getAgentState').length;
+    fake.setNextCallError('getAgentState', { code: 'GOALLEAD_500', message: '模型服务初始化失败' });
+    await act(async () => { fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' }); });
+    await waitFor(() => expect(useAppStore.getState().lastError).toContain('模型服务初始化失败'));
+    expect(useAppStore.getState().lastErrorScope).toBe('agent');
+    await act(async () => { await useAppStore.getState().retryLastError(); });
+    await waitFor(() => expect(useAppStore.getState().lastError).toBeNull());
+    expect(fake.recordCalls('getAgentState')).toHaveLength(agentReads + 2);
+  });
+
+  test('并发 refreshTask 复用一个在途请求', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const task = fake.seedTask({ title: '去重任务' });
+    uninstall = fake.installAsWindowGlobal();
+    await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+    const reads = fake.recordCalls('getTask').length;
+    await act(async () => {
+      await Promise.all([
+        useAppStore.getState().refreshTask(task.id),
+        useAppStore.getState().refreshTask(task.id),
+        useAppStore.getState().refreshTask(task.id),
+      ]);
+    });
+    expect(fake.recordCalls('getTask')).toHaveLength(reads + 1);
+  });
+
+  test('单个任务详情读取失败不会中断 workspace 同步', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const broken = fake.seedTask({ title: '损坏任务', status: 'running' });
+    const healthy = fake.seedTask({ title: '正常任务', status: 'running' });
+    uninstall = fake.installAsWindowGlobal();
+    await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+    await act(async () => { await useAppStore.getState().refreshTask(healthy.id); });
+    // 两个任务都被标记为有变化，确保同步真的会去读取详情。
+    for (const task of [broken, healthy]) {
+      const live = fake.workspace.tasks.find(item => item.id === task.id);
+      if (live) live.updatedAt = new Date(Date.now() + 1000).toISOString();
+    }
+    vi.spyOn(fake, 'getTask').mockImplementation(async ({ taskId }) => {
+      if (taskId === broken.id) throw new Error('任务已删除');
+      return FakeGoalLeadBridge.prototype.getTask.call(fake, { taskId });
+    });
+    await act(async () => { fake.emitCompanionEvent({ kind: 'sync', scope: 'workspace' }); });
+    await waitFor(() => expect(useAppStore.getState().taskDetails[healthy.id]).toBeDefined());
+    expect(useAppStore.getState().taskDetails[broken.id]).toBeUndefined();
+    expect(useAppStore.getState().lastError).toBeNull();
+  });
+
   test('preserves currently inspected archived task across workspace sync while pruning stale archived details', async () => {
     const fake = new FakeGoalLeadBridge();
     const inspected = fake.seedTask({ title: '已查看归档', archivedAt: '2026-01-01T00:00:00.000Z' });
