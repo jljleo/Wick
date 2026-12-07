@@ -259,28 +259,54 @@ async function summarizeVoiceModels(modelsDir) {
   return models;
 }
 
-/** Probe the packaged helper's NDJSON handshake for the native_speech capability without keeping it alive. */
+/** Probe the packaged helper's NDJSON handshake for native_speech and live macOS speech permissions without keeping it alive. */
 function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform) {
-  if (platform !== 'darwin') return Promise.resolve({ supported: false, nativeSpeech: null });
+  if (platform !== 'darwin') return Promise.resolve({ supported: false, nativeSpeech: null, permissions: null });
   const helperPath = join(rootDir, 'dist', 'native', 'walla-helper');
+  const permissionValue = value => (typeof value === 'string' && value ? value : 'unknown');
   return new Promise(resolveProbe => {
     let settled = false;
+    let permissions = null;
+    let timer;
+    let killTimer;
+    const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const rl = createInterface({ input: child.stdout });
+    child.stdin.on('error', () => {});
+    const send = frame => { child.stdin.write(`${JSON.stringify(frame)}\n`); };
     const finish = result => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(killTimer);
+      rl.close();
       child.kill();
       resolveProbe(result);
     };
-    const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'ignore'] });
-    const timer = setTimeout(() => finish({ supported: true, nativeSpeech: null }), 3000);
-    child.once('error', () => finish({ supported: true, nativeSpeech: null }));
-    child.once('exit', () => finish({ supported: true, nativeSpeech: null }));
-    createInterface({ input: child.stdout }).on('line', line => {
+    const unavailable = () => finish({ supported: true, nativeSpeech: null, permissions: null });
+    timer = setTimeout(unavailable, 3000);
+    child.once('error', unavailable);
+    child.once('exit', unavailable);
+    rl.on('line', line => {
       let message;
       try { message = JSON.parse(line); } catch { return; }
-      if (message?.kind !== 'event' || message?.event !== 'ready') return;
-      finish({ supported: true, nativeSpeech: Array.isArray(message.capabilities) && message.capabilities.includes('native_speech') });
+      if (message?.kind === 'event' && message?.event === 'ready') {
+        if (!Array.isArray(message.capabilities) || !message.capabilities.includes('native_speech')) {
+          finish({ supported: true, nativeSpeech: false, permissions: null });
+          return;
+        }
+        send({ v: 1, id: 'doctor-perms', cmd: 'get_speech_permissions' });
+        killTimer = setTimeout(() => finish({ supported: true, nativeSpeech: true, permissions: null }), 1500);
+        return;
+      }
+      if (message?.kind !== 'response' || message?.id !== 'doctor-perms') return;
+      if (message.ok === true) {
+        permissions = {
+          microphone: permissionValue(message.data?.microphone),
+          speechRecognition: permissionValue(message.data?.speechRecognition),
+        };
+      }
+      send({ v: 1, id: 'doctor-shutdown', cmd: 'shutdown' });
+      finish({ supported: true, nativeSpeech: true, permissions });
     });
   });
 }
@@ -330,7 +356,7 @@ export async function collectDoctorReport({
   readGitHooksPath = () => defaultReadGitHooksPath(rootDir),
   readNativeHelperHealth = () => defaultReadNativeHelperHealth(rootDir, platform),
   readVoiceHelperCapabilities = () => defaultReadVoiceHelperCapabilities(rootDir, platform),
-  readVoicePermissions = () => null,
+  readVoicePermissions = null,
   maxLogEntries = 20,
   now = Date.now(),
 } = {}) {
@@ -378,7 +404,7 @@ export async function collectDoctorReport({
     voice: {
       helperNativeSpeech: voiceHelper.nativeSpeech,
       helperSupported: voiceHelper.supported,
-      permissions: readVoicePermissions(),
+      permissions: (readVoicePermissions ? await readVoicePermissions() : null) ?? voiceHelper.permissions ?? null,
       settings: summarizeVoiceSettings(rawVoiceSettings),
       models: voiceModels,
     },

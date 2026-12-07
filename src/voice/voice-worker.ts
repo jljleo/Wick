@@ -50,6 +50,7 @@ type SherpaRecognizer = {
 };
 
 type SherpaTts = {
+  numSpeakers?: number;
   generate(input: { text: string; sid: number; speed: number }): {
     samples: Float32Array;
     sampleRate: number;
@@ -296,6 +297,7 @@ async function synthesizeTts(
     ttsDir = null;
     const lexicon = await findLexicon(directory);
     const dataDir = await existingDirectory(join(directory, 'espeak-ng-data'));
+    const ruleFsts = await findRuleFsts(directory);
     tts = new sherpa.OfflineTts({
       model: {
         kokoro: {
@@ -305,15 +307,32 @@ async function synthesizeTts(
           ...(lexicon ? { lexicon } : {}),
           ...(dataDir ? { dataDir } : {}),
         },
+        numThreads: 2,
+        debug: 0,
+        provider: 'cpu',
       },
+      ...(ruleFsts ? { ruleFsts } : {}),
       maxNumSentences: 1,
-      numThreads: 2,
     });
     ttsDir = directory;
   }
   const speed = Math.min(1.4, Math.max(0.8, request.speed));
-  const audio = tts.generate({ text: request.text, sid: 0, speed });
+  // Kokoro v1.1-zh ships 4 bilingual voices; sid 3 (zf_001) is the Chinese voice.
+  const sid = /[\u4e00-\u9fff]/.test(request.text) && (tts.numSpeakers ?? 0) > 3 ? 3 : 0;
+  const audio = tts.generate({ text: request.text, sid, speed });
   return { sampleRate: audio.sampleRate, pcm16Base64: toPcm16Base64(audio.samples) };
+}
+
+async function findRuleFsts(directory: string): Promise<string | null> {
+  try {
+    const names = (await readdir(directory))
+      .filter(name => name.endsWith('.fst'))
+      .sort();
+    if (names.length === 0) return null;
+    return names.map(name => join(directory, name)).join(',');
+  } catch {
+    return null;
+  }
 }
 
 async function findLexicon(directory: string): Promise<string | null> {

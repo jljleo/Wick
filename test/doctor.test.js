@@ -325,3 +325,61 @@ test('collectDoctorReport reports unsupported voice helper on non-macOS', async 
     await rm(userData, { recursive: true, force: true });
   }
 });
+
+test('collectDoctorReport prefers live helper speech permissions and honours injected overrides', async () => {
+  const userData = await mkdtemp(join(tmpdir(), 'goallead-doctor-voice-perms-'));
+  const base = {
+    userDataDir: userData,
+    env: {},
+    platform: 'darwin',
+    readGlobalPiVersion: () => null,
+    readGitHooksPath: () => null,
+    readNativeHelperHealth: () => ({ supported: true }),
+  };
+  try {
+    const fromHelper = await collectDoctorReport({
+      ...base,
+      readVoiceHelperCapabilities: () => ({
+        supported: true,
+        nativeSpeech: true,
+        permissions: { microphone: 'granted', speechRecognition: 'not-determined' },
+      }),
+    });
+    assert.deepEqual(fromHelper.voice.permissions, {
+      microphone: 'granted',
+      speechRecognition: 'not-determined',
+    });
+    assert.match(
+      formatDoctorReport(fromHelper),
+      /Voice permissions: microphone=granted, speechRecognition=not-determined/,
+    );
+
+    const overridden = await collectDoctorReport({
+      ...base,
+      readVoiceHelperCapabilities: () => ({
+        supported: true,
+        nativeSpeech: true,
+        permissions: { microphone: 'granted', speechRecognition: 'granted' },
+      }),
+      readVoicePermissions: () => ({ microphone: 'denied', speechRecognition: 'unknown' }),
+    });
+    assert.deepEqual(overridden.voice.permissions, { microphone: 'denied', speechRecognition: 'unknown' });
+
+    const noHelperPermissions = await collectDoctorReport({
+      ...base,
+      readVoiceHelperCapabilities: () => ({ supported: true, nativeSpeech: false }),
+    });
+    assert.equal(noHelperPermissions.voice.permissions, null);
+    assert.match(
+      formatDoctorReport(noHelperPermissions),
+      /Voice permissions: microphone=unknown, speechRecognition=unknown/,
+    );
+
+    const json = JSON.stringify(fromHelper);
+    for (const leaked of ['pcm16', 'transcript', 'secretTranscript', 'audio']) {
+      assert.equal(json.includes(leaked), false, `JSON leaked ${leaked}`);
+    }
+  } finally {
+    await rm(userData, { recursive: true, force: true });
+  }
+});
