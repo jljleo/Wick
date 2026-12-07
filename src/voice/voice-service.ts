@@ -39,6 +39,8 @@ export type VoiceServiceOptions = {
   maxCaptureMs?: number;
   holdMs?: number;
   nativeSpeechRequiresPackagedApp?: boolean;
+  transcribingTimeoutMs?: number;
+  errorAutoClearMs?: number;
 };
 
 export type VoiceAudioChunkInput = {
@@ -78,6 +80,8 @@ export class VoiceService {
   readonly #initialSilenceTimeoutMs: number;
   readonly #maxCaptureMs: number;
   readonly #nativeSpeechRequiresPackagedApp: boolean;
+  readonly #transcribingTimeoutMs: number;
+  readonly #errorAutoClearMs: number;
   readonly #listeners = new Set<(snapshot: VoiceStateSnapshot) => void>();
 
   #settings: VoiceSettings = { ...DEFAULT_VOICE_SETTINGS };
@@ -104,6 +108,8 @@ export class VoiceService {
   #initialTimer: unknown = null;
   #silenceTimer: unknown = null;
   #maxTimer: unknown = null;
+  #transcribeTimer: unknown = null;
+  #errorClearTimer: unknown = null;
 
   constructor(options: VoiceServiceOptions) {
     this.#audioPort = options.audioPort;
@@ -118,6 +124,8 @@ export class VoiceService {
     this.#maxCaptureMs = options.maxCaptureMs ?? 60000;
     this.holdMs = options.holdMs ?? 300;
     this.#nativeSpeechRequiresPackagedApp = options.nativeSpeechRequiresPackagedApp ?? false;
+    this.#transcribingTimeoutMs = options.transcribingTimeoutMs ?? 10_000;
+    this.#errorAutoClearMs = options.errorAutoClearMs ?? 2_500;
   }
 
   subscribe(listener: (snapshot: VoiceStateSnapshot) => void): () => void {
@@ -177,6 +185,7 @@ export class VoiceService {
     this.#session += 1;
     const session = this.#session;
     this.#cancelled = false;
+    this.#clearErrorClearTimer();
     this.#phase = 'starting';
     this.#triggerMode = parsed.triggerMode ?? 'push_to_talk';
     this.#target = cloneTarget(parsed.target);
@@ -276,6 +285,7 @@ export class VoiceService {
     this.#elapsedMs = Math.max(0, this.#timers.now() - this.#startedAt);
     this.#audioLevel = 0;
     this.#emit();
+    if (this.#activeSttTier === 'native') this.#scheduleTranscribeTimeout();
 
     await this.#audioPort.stopCapture().catch(() => {});
     if (session !== this.#session || this.#cancelled) return;
@@ -319,6 +329,7 @@ export class VoiceService {
     if (!this.#settings.ttsEnabled) return;
     const text = extractSpokenSummary(markdown);
     if (!text) return;
+    this.#clearErrorClearTimer();
     this.#playbackGeneration += 1;
     await this.#stopPlaybackInternal();
     const gen = this.#playbackGeneration;
@@ -342,6 +353,16 @@ export class VoiceService {
       }
     } catch {
       if (gen !== this.#playbackGeneration || this.#phase !== 'speaking') return;
+      if (tier === 'local' && this.#settings.ttsEngine === 'auto') {
+        this.#activeTtsTier = 'native';
+        this.#emit();
+        try {
+          await this.#audioPort.speakNative({ text, rate: this.#settings.ttsSpeed });
+          return;
+        } catch {
+          if (gen !== this.#playbackGeneration || this.#phase !== 'speaking') return;
+        }
+      }
       this.#fail('tts_failed', '语音播报失败。');
     }
   }
@@ -404,15 +425,20 @@ export class VoiceService {
   async handleAudioChunk(input: VoiceAudioChunkInput): Promise<void> {
     if (this.#phase !== 'listening') return;
     const pcm16 = input.pcm16 ?? (input.pcm16Base64 ? Buffer.from(input.pcm16Base64, 'base64') : null);
-    this.#observeLevel(input.rmsLevel);
-    if (this.#activeSttTier === 'local' && pcm16) {
-      try {
-        const { vadState } = await this.#inferencePort.pushPcm(pcm16);
-        this.#applyVadState(vadState);
-      } catch {
-        this.#fail('inference_failed', '本地语音识别中断，请再试一次。');
-        return;
+    if (this.#activeSttTier === 'local') {
+      // Tier 1 波形只取 RMS 电平；语音/静音判定全权交给 VAD，避免背景噪声触发尾部静音。
+      this.#audioLevel = clamp01(input.rmsLevel);
+      if (pcm16) {
+        try {
+          const { vadState } = await this.#inferencePort.pushPcm(pcm16);
+          this.#applyVadState(vadState);
+        } catch {
+          this.#fail('inference_failed', '本地语音识别中断，请再试一次。');
+          return;
+        }
       }
+    } else {
+      this.#observeLevel(input.rmsLevel);
     }
     this.#emit();
   }
@@ -453,10 +479,12 @@ export class VoiceService {
     this.#clearTimers();
     void this.#audioPort.cancelCapture().catch(() => {});
     void this.#inferencePort.cancelStt().catch(() => {});
-    const action: VoiceErrorAction | undefined = /permission|denied/i.test(error.code)
-      ? 'open_voice_settings'
-      : undefined;
-    this.#fail(error.code || 'native_stt_failed', error.message || '系统语音识别失败。', action);
+    const needsSettings = /permission|denied/i.test(error.code) || error.code === 'native_offline_unavailable';
+    const action: VoiceErrorAction | undefined = needsSettings ? 'open_voice_settings' : undefined;
+    const message = error.code === 'native_offline_unavailable'
+      ? '系统未安装离线听写包，可在「语音交互」中下载本地离线模型。'
+      : error.message || '系统语音识别失败。';
+    this.#fail(error.code || 'native_stt_failed', message, action);
   }
 
   handlePlaybackEnded(reason: 'completed' | 'interrupted' | 'error'): void {
@@ -577,11 +605,12 @@ export class VoiceService {
     this.#cancelled = true;
     this.#clearTimers();
     this.#resetCaptureMetrics();
-    this.#phase = 'idle';
+    this.#phase = 'error';
     this.#triggerMode = null;
     this.#target = null;
     this.#activeSttTier = null;
     this.#error = { code: 'no_speech', message: '没有听到说话，请再试一次。' };
+    this.#scheduleErrorClear();
     await this.#audioPort.cancelCapture().catch(() => {});
     await this.#inferencePort.cancelStt().catch(() => {});
     this.#emit();
@@ -593,11 +622,13 @@ export class VoiceService {
     this.#audioLevel = 0;
     this.#elapsedMs = Math.max(this.#elapsedMs, this.#timers.now() - this.#startedAt);
     if (!trimmed) {
-      this.#phase = 'idle';
+      this.#clearErrorClearTimer();
+      this.#phase = 'error';
       this.#triggerMode = null;
       this.#target = null;
       this.#activeSttTier = null;
       this.#error = { code: 'empty_transcript', message: '没有听清，请再说一次。' };
+      this.#scheduleErrorClear();
       this.#emit();
       return;
     }
@@ -645,16 +676,57 @@ export class VoiceService {
     this.#activeTtsTier = null;
     this.#audioLevel = 0;
     this.#error = { code, message, ...(action ? { action } : {}) };
+    if (!action) this.#scheduleErrorClear();
     this.#emit();
+  }
+
+  #scheduleTranscribeTimeout(): void {
+    this.#clearTranscribeTimer();
+    this.#transcribeTimer = this.#timers.setTimeout(() => {
+      this.#transcribeTimer = null;
+      if (this.#phase !== 'transcribing') return;
+      const text = this.#partialTranscript.trim();
+      if (text) {
+        void this.#deliver(text);
+        return;
+      }
+      this.#fail('transcription_timeout', '语音转写超时，请再试一次。');
+    }, this.#transcribingTimeoutMs);
+  }
+
+  #scheduleErrorClear(): void {
+    this.#clearErrorClearTimer();
+    if (this.#error?.action) return;
+    this.#errorClearTimer = this.#timers.setTimeout(() => {
+      this.#errorClearTimer = null;
+      if (this.#phase !== 'error' || !this.#error || this.#error.action) return;
+      this.#phase = 'idle';
+      this.#error = null;
+      this.#emit();
+    }, this.#errorAutoClearMs);
   }
 
   #clearTimers(): void {
     this.#clearInitialTimer();
     this.#clearSilenceTimer();
+    this.#clearTranscribeTimer();
+    this.#clearErrorClearTimer();
     if (this.#maxTimer !== null) {
       this.#timers.clearTimeout(this.#maxTimer);
       this.#maxTimer = null;
     }
+  }
+
+  #clearTranscribeTimer(): void {
+    if (this.#transcribeTimer === null) return;
+    this.#timers.clearTimeout(this.#transcribeTimer);
+    this.#transcribeTimer = null;
+  }
+
+  #clearErrorClearTimer(): void {
+    if (this.#errorClearTimer === null) return;
+    this.#timers.clearTimeout(this.#errorClearTimer);
+    this.#errorClearTimer = null;
   }
 
   #clearInitialTimer(): void {

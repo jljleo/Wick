@@ -167,6 +167,7 @@ function fixture(overrides: {
   responder?: FakeResponder;
   maxRestarts?: number;
   baseBackoffMs?: number;
+  healthyResetMs?: number;
   requestTimeoutMs?: number;
   shutdownTimeoutMs?: number;
   automateReady?: boolean;
@@ -191,6 +192,7 @@ function fixture(overrides: {
     spawn,
     maxRestarts: overrides.maxRestarts ?? 3,
     baseBackoffMs: overrides.baseBackoffMs ?? 1,
+    ...(overrides.healthyResetMs !== undefined ? { healthyResetMs: overrides.healthyResetMs } : {}),
     requestTimeoutMs: overrides.requestTimeoutMs ?? 200,
     shutdownTimeoutMs: overrides.shutdownTimeoutMs ?? 200,
     onDisplaysChanged: displays => displaysChanged.push(displays),
@@ -906,4 +908,55 @@ test('stopPlayback 中止在途 PCM 分块，旧 TTS 不会继续入队', async 
     await f.supervisor.shutdown();
     f.children.forEach(child => child.destroy());
   }
+});
+
+test('healthy window resets the restart budget so later crashes still restart', async () => {
+  const f = fixture({ maxRestarts: 1, baseBackoffMs: 5, healthyResetMs: 20 });
+  try {
+    assert.equal(await f.supervisor.start(), 'ready');
+    await waitFor(() => f.children.length === 1, 'initial helper was not spawned');
+
+    await new Promise(resolve => setTimeout(resolve, 60));
+    f.children[0]!.exit(1);
+    await waitFor(() => f.children.length === 2 && f.supervisor.getStatus() === 'ready', 'first crash after healthy window did not restart');
+
+    await new Promise(resolve => setTimeout(resolve, 60));
+    f.children[1]!.exit(1);
+    await waitFor(() => f.children.length === 3 && f.supervisor.getStatus() === 'ready', 'second crash after healthy window did not restart');
+    assert.equal(f.logs.some(event => event.message.includes('restart budget exhausted')), false);
+  } finally {
+    await f.supervisor.shutdown();
+  }
+});
+
+test('recover revives the helper after restart budget exhaustion', async () => {
+  const f = fixture({ maxRestarts: 0, baseBackoffMs: 1 });
+  try {
+    assert.equal(await f.supervisor.start(), 'ready');
+    await waitFor(() => f.children.length === 1, 'initial helper was not spawned');
+    f.children[0]!.exit(1);
+    await waitFor(() => f.supervisor.getStatus() === 'degraded', 'exhaustion did not degrade the helper');
+    assert.equal(f.children.length, 1);
+
+    assert.equal(await f.supervisor.recover(), 'ready');
+    await waitFor(() => f.children.length === 2, 'recover did not respawn the helper');
+    assert.equal(f.supervisor.getStatus(), 'ready');
+  } finally {
+    await f.supervisor.shutdown();
+  }
+});
+
+test('recover does not revive a missing binary and is a no-op on unsupported platforms', async () => {
+  const missing = fixture({ exists: false });
+  try {
+    assert.equal(await missing.supervisor.start(), 'degraded');
+    assert.equal(await missing.supervisor.recover(), 'degraded');
+    assert.equal(missing.children.length, 0);
+  } finally {
+    await missing.supervisor.shutdown();
+  }
+
+  const linux = fixture({ platform: 'linux', exists: false });
+  assert.equal(await linux.supervisor.start(), 'unsupported');
+  assert.equal(await linux.supervisor.recover(), 'unsupported');
 });

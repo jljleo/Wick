@@ -78,6 +78,7 @@ type AudioConfig = {
   speechRecognition?: VoicePermissionState;
   requestResult?: VoicePermissionState;
   failStart?: boolean;
+  failPlayPcm?: boolean;
   permissionGate?: Promise<void>;
 };
 
@@ -123,6 +124,7 @@ function createAudio(config: AudioConfig = {}) {
     },
     playPcm: async () => {
       calls.playPcm += 1;
+      if (config.failPlayPcm) throw new Error('pcm playback failed');
     },
     stopPlayback: async () => {
       calls.stopPlayback += 1;
@@ -204,6 +206,9 @@ type SetupOptions = {
   fetchFn?: VoiceFetch;
   extractArchive?: ExtractArchive;
   nativeSpeechRequiresPackagedApp?: boolean;
+  transcribingTimeoutMs?: number;
+  errorAutoClearMs?: number;
+  modelOptions?: { connectTimeoutMs?: number; stallTimeoutMs?: number };
 };
 
 async function setup(options: SetupOptions = {}) {
@@ -220,6 +225,7 @@ async function setup(options: SetupOptions = {}) {
     }),
     ...(options.manifest ? { manifest: options.manifest } : {}),
     ...(options.extractArchive ? { extractArchive: options.extractArchive } : {}),
+    ...(options.modelOptions ?? {}),
   });
   await models.init();
   const deliveries: VoiceTranscriptDelivery[] = [];
@@ -233,6 +239,8 @@ async function setup(options: SetupOptions = {}) {
     },
     timers: clock,
     ...(options.nativeSpeechRequiresPackagedApp ? { nativeSpeechRequiresPackagedApp: true } : {}),
+    ...(options.transcribingTimeoutMs !== undefined ? { transcribingTimeoutMs: options.transcribingTimeoutMs } : {}),
+    ...(options.errorAutoClearMs !== undefined ? { errorAutoClearMs: options.errorAutoClearMs } : {}),
   });
   await service.load();
   return {
@@ -396,11 +404,15 @@ test('hands_free 开口前 8 秒静音与 60 秒硬上限安静回归 idle 不�
     await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
     fixture.clock.advance(8000);
     await settle();
-    assert.equal(fixture.service.getState().phase, 'idle');
+    assert.equal(fixture.service.getState().phase, 'error');
     assert.equal(fixture.service.getState().error?.code, 'no_speech');
     assert.equal(fixture.deliveries.length, 0);
     assert.ok(fixture.audio.calls.cancelCapture >= 1);
     assert.ok(fixture.inference.calls.cancelStt >= 1);
+    fixture.clock.advance(2500);
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'idle');
+    assert.equal(fixture.service.getState().error, null);
 
     await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
     fixture.service.handleAudioLevel(0.6);
@@ -445,9 +457,12 @@ test('空白转写只给轻提示且不触发发送', async () => {
     await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
     await fixture.service.stopCapture();
     await fixture.service.handleNativeSttFinal('   ');
-    assert.equal(fixture.service.getState().phase, 'idle');
+    assert.equal(fixture.service.getState().phase, 'error');
     assert.equal(fixture.service.getState().error?.code, 'empty_transcript');
     assert.equal(fixture.deliveries.length, 0);
+    fixture.clock.advance(2500);
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'idle');
   } finally {
     await fixture.close();
   }
@@ -456,7 +471,7 @@ test('空白转写只给轻提示且不触发发送', async () => {
 test('本地模型齐全且 worker 可用时优先 Tier 1 并走 pcm 推理', async () => {
   const fixture = await setup({
     install: ['vad-silero', 'stt-sensevoice-int8'],
-    inference: { status: 'ready', finishText: '本地结果。', vadState: 'speech_end' },
+    inference: { status: 'ready', finishText: '本地结果。', vadState: 'speech' },
   });
   try {
     await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
@@ -468,6 +483,8 @@ test('本地模型齐全且 worker 可用时优先 Tier 1 并走 pcm 推理', as
 
     await fixture.service.handleAudioChunk({ pcm16: new Uint8Array([1, 2]), sampleRate: 16000, rmsLevel: 0.5 });
     assert.equal(fixture.inference.calls.pcm.length, 1);
+    fixture.inference.config.vadState = 'speech_end';
+    await fixture.service.handleAudioChunk({ pcm16: new Uint8Array([3, 4]), sampleRate: 16000, rmsLevel: 0.0 });
     fixture.clock.advance(1200);
     await settle();
     assert.equal(fixture.inference.calls.finishStt, 1);
@@ -1056,6 +1073,195 @@ test('显式 local 模式本地初始化失败时保持本地错误而不静默�
     assert.equal(state.error?.code, 'local_model_error');
     assert.equal(state.activeSttTier, null);
     assert.equal(fixture.audio.calls.starts.length, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('Tier 0 转写超时且有部分结果时直接投递部分转写', async () => {
+  const fixture = await setup();
+  try {
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
+    fixture.service.handleNativeSttPartial('半句话');
+    await fixture.service.stopCapture();
+    assert.equal(fixture.service.getState().phase, 'transcribing');
+    fixture.clock.advance(10_000);
+    await settle();
+    assert.deepEqual(fixture.deliveries.map(item => item.text), ['半句话']);
+    assert.equal(fixture.service.getState().phase, 'idle');
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('Tier 0 转写超时且无结果时报 transcription_timeout 并自动消失', async () => {
+  const fixture = await setup();
+  try {
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
+    await fixture.service.stopCapture();
+    fixture.clock.advance(10_000);
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'error');
+    assert.equal(fixture.service.getState().error?.code, 'transcription_timeout');
+    assert.equal(fixture.service.getState().error?.action, undefined);
+    assert.ok(fixture.audio.calls.cancelCapture >= 1);
+    fixture.clock.advance(2_500);
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'idle');
+    assert.equal(fixture.service.getState().error, null);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('未安装离线听写包时引导到语音设置且错误常驻', async () => {
+  const fixture = await setup();
+  try {
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
+    fixture.service.handleNativeSttError({ code: 'native_offline_unavailable', message: 'missing' });
+    await settle();
+    const state = fixture.service.getState();
+    assert.equal(state.phase, 'error');
+    assert.equal(state.error?.code, 'native_offline_unavailable');
+    assert.equal(state.error?.action, 'open_voice_settings');
+    assert.equal(state.error?.message, '系统未安装离线听写包，可在「语音交互」中下载本地离线模型。');
+    fixture.clock.advance(10_000);
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'error');
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('Tier 1 背景噪声 RMS 不触发尾部静音，VAD 才是唯一权威', async () => {
+  const fixture = await setup({
+    install: ['vad-silero', 'stt-sensevoice-int8'],
+    inference: { status: 'ready', finishText: '安静结果。', vadState: 'silence' },
+  });
+  try {
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+    assert.equal(fixture.service.getState().activeSttTier, 'local');
+    for (let index = 0; index < 4; index += 1) {
+      await fixture.service.handleAudioChunk({ pcm16: new Uint8Array([1]), sampleRate: 16000, rmsLevel: 0.05 });
+      fixture.clock.advance(1_000);
+      await settle();
+    }
+    assert.equal(fixture.service.getState().phase, 'listening');
+    assert.equal(fixture.audio.calls.stopCapture, 0);
+    assert.equal(fixture.inference.calls.finishStt, 0);
+
+    fixture.inference.config.vadState = 'speech';
+    await fixture.service.handleAudioChunk({ pcm16: new Uint8Array([2]), sampleRate: 16000, rmsLevel: 0.05 });
+    fixture.inference.config.vadState = 'speech_end';
+    await fixture.service.handleAudioChunk({ pcm16: new Uint8Array([3]), sampleRate: 16000, rmsLevel: 0.0 });
+    fixture.clock.advance(1_200);
+    await settle();
+    assert.equal(fixture.inference.calls.finishStt, 1);
+    assert.deepEqual(fixture.deliveries.map(item => item.text), ['安静结果。']);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('auto 模式本地 TTS 失败时回退系统语音，显式 local 仍报错', async () => {
+  const fixture = await setup({
+    install: ['tts-kokoro-zh-en-int8'],
+    inference: { synthesizeError: true },
+  });
+  try {
+    await fixture.service.speakReply('你好。');
+    assert.equal(fixture.service.getState().phase, 'speaking');
+    assert.equal(fixture.service.getState().activeTtsTier, 'native');
+    assert.equal(fixture.service.getState().error, null);
+    assert.deepEqual(fixture.audio.calls.speakNative.map(item => item.text), ['你好。']);
+    fixture.service.handlePlaybackEnded('completed');
+    assert.equal(fixture.service.getState().phase, 'idle');
+
+    await fixture.service.setSettings({ ...DEFAULT_VOICE_SETTINGS, ttsEngine: 'local' });
+    await fixture.service.speakReply('再次播报。');
+    assert.equal(fixture.service.getState().phase, 'error');
+    assert.equal(fixture.service.getState().error?.code, 'tts_failed');
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('helper 不可用错误自动消失但带引导操作的错误常驻', async () => {
+  const fixture = await setup();
+  try {
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
+    fixture.service.handleNativeSttError({ code: 'helper_unavailable', message: 'gone' });
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'error');
+    assert.equal(fixture.service.getState().error?.code, 'helper_unavailable');
+    fixture.clock.advance(2_500);
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'idle');
+  } finally {
+    await fixture.close();
+  }
+});
+
+function manifestEntry(bytes: Buffer): VoiceModelManifestEntry {
+  return {
+    id: 'vad-silero',
+    sizeBytes: bytes.length,
+    requiredFiles: ['silero_vad.onnx'],
+    sha256: sha256(bytes),
+    archive: 'file',
+    globalUrl: 'https://global.example/vad',
+    cnUrl: 'https://cn.example/vad',
+  };
+}
+
+test('主镜像连接超时后自动回退备用镜像', async () => {
+  const bytes = Buffer.from('vad-connect-fallback');
+  const entry = manifestEntry(bytes);
+  const urls: string[] = [];
+  const fixture = await setup({
+    manifest: { 'vad-silero': entry },
+    modelOptions: { connectTimeoutMs: 40 },
+    fetchFn: url => {
+      urls.push(url);
+      if (url === entry.globalUrl) return new Promise<Response>(() => {});
+      return Promise.resolve(new Response(bytes));
+    },
+  });
+  try {
+    const state = await fixture.models.download('vad-silero');
+    assert.deepEqual(urls, [entry.globalUrl, entry.cnUrl]);
+    assert.equal(state.installed, true);
+    assert.equal(state.activeMirror, 'cn');
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('主镜像下载中途卡住时超时并回退备用镜像', async () => {
+  const bytes = Buffer.from('vad-stall-fallback');
+  const entry = manifestEntry(bytes);
+  const urls: string[] = [];
+  const fixture = await setup({
+    manifest: { 'vad-silero': entry },
+    modelOptions: { stallTimeoutMs: 40 },
+    fetchFn: url => {
+      urls.push(url);
+      if (url === entry.globalUrl) {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([1, 2, 3]));
+          },
+        });
+        return Promise.resolve(new Response(body));
+      }
+      return Promise.resolve(new Response(bytes));
+    },
+  });
+  try {
+    const state = await fixture.models.download('vad-silero');
+    assert.deepEqual(urls, [entry.globalUrl, entry.cnUrl]);
+    assert.equal(state.installed, true);
+    assert.equal(state.activeMirror, 'cn');
   } finally {
     await fixture.close();
   }

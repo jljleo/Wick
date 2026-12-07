@@ -31,6 +31,8 @@ private final class WallaHelper: NSObject {
     private var hotkeyMonitor: Any?
     private var keyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
+    private var captureConfigObserver: NSObjectProtocol?
+    private var playbackConfigObserver: NSObjectProtocol?
     private var exiting = false
 
     private var voiceKey = "none"
@@ -70,6 +72,20 @@ private final class WallaHelper: NSObject {
             queue: .main
         ) { [weak self] _ in
             self?.emitDisplaysChanged()
+        }
+        captureConfigObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: audioEngine,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleCaptureConfigurationChange()
+        }
+        playbackConfigObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: playbackEngine,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handlePlaybackConfigurationChange()
         }
         eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) {
             [weak self] event in
@@ -395,6 +411,14 @@ private final class WallaHelper: NSObject {
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
+        }
+        if let captureConfigObserver {
+            NotificationCenter.default.removeObserver(captureConfigObserver)
+            self.captureConfigObserver = nil
+        }
+        if let playbackConfigObserver {
+            NotificationCenter.default.removeObserver(playbackConfigObserver)
+            self.playbackConfigObserver = nil
         }
         exit(code)
     }
@@ -895,6 +919,28 @@ extension WallaHelper {
         }
     }
 
+    // MARK: - Hardware configuration changes
+
+    private func handleCaptureConfigurationChange() {
+        guard captureMode != "none" else { return }
+        stopAudioCapture(finalize: false)
+        audioEngine.reset()
+        emitCaptureError("capture_failed", "音频输入设备已变化，请重试。")
+    }
+
+    private func handlePlaybackConfigurationChange() {
+        guard pcmPlaying else { return }
+        playerNode.stop()
+        if playbackEngine.isRunning {
+            playbackEngine.stop()
+        }
+        playbackEngine.reset()
+        playerAttached = false
+        playbackSampleRate = 0
+        pcmPlaying = false
+        emitPlaybackEnded("error")
+    }
+
     private func stopAudioCapture(finalize: Bool) {
         captureGeneration &+= 1
         let mode = captureMode
@@ -983,6 +1029,7 @@ extension WallaHelper {
             if final {
                 pcmPlaying = false
                 emitPlaybackEnded("completed")
+                stopPlaybackEngineIfIdle()
             }
             return
         }
@@ -1017,6 +1064,7 @@ extension WallaHelper {
                 guard let self, self.pcmPlaying else { return }
                 self.pcmPlaying = false
                 self.emitPlaybackEnded("completed")
+                self.stopPlaybackEngineIfIdle()
             }
         })
         if !playerNode.isPlaying {
@@ -1058,9 +1106,15 @@ extension WallaHelper {
         if wasPcm {
             playerNode.stop()
         }
+        stopPlaybackEngineIfIdle()
         if emitEvent, !stoppedSpeaking {
             emitPlaybackEnded("interrupted")
         }
+    }
+
+    private func stopPlaybackEngineIfIdle() {
+        guard !pcmPlaying, playbackEngine.isRunning else { return }
+        playbackEngine.stop()
     }
 
     private func emitPlaybackEnded(_ reason: String) {

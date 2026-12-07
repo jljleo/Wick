@@ -41,6 +41,8 @@ export type VoiceModelManagerOptions = {
   fetchFn: VoiceFetch;
   extractArchive?: ExtractArchive;
   manifest?: Partial<Record<VoiceModelId, VoiceModelManifestEntry>>;
+  connectTimeoutMs?: number;
+  stallTimeoutMs?: number;
 };
 
 export const VOICE_MODEL_MANIFEST: Record<VoiceModelId, VoiceModelManifestEntry> = {
@@ -153,12 +155,16 @@ export class VoiceModelManager {
   readonly #manifest: Record<VoiceModelId, VoiceModelManifestEntry>;
   readonly #states: Record<VoiceModelId, VoiceModelRuntimeState>;
   readonly #downloads = new Map<VoiceModelId, AbortController>();
+  readonly #connectTimeoutMs: number;
+  readonly #stallTimeoutMs: number;
 
   constructor(options: VoiceModelManagerOptions) {
     this.#root = join(options.userDataDir, 'data', 'models', 'voice');
     this.#fetchFn = options.fetchFn;
     this.#extract = options.extractArchive ?? defaultExtractArchive;
     this.#manifest = { ...VOICE_MODEL_MANIFEST, ...options.manifest };
+    this.#connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
+    this.#stallTimeoutMs = options.stallTimeoutMs ?? 30_000;
     this.#states = {
       'vad-silero': initialState('vad-silero', this.#manifest['vad-silero'].sizeBytes),
       'stt-sensevoice-int8': initialState('stt-sensevoice-int8', this.#manifest['stt-sensevoice-int8'].sizeBytes),
@@ -277,6 +283,16 @@ export class VoiceModelManager {
   ): Promise<void> {
     const tempDir = join(this.#root, `.tmp-${entry.id}-${randomUUID()}`);
     await mkdir(tempDir, { recursive: true, mode: 0o700 });
+    const attempt = new AbortController();
+    const timeout: { message: string | null } = { message: null };
+    const abortForTimeout = (message: string): void => {
+      if (attempt.signal.aborted) return;
+      timeout.message = message;
+      attempt.abort();
+    };
+    const onOuterAbort = () => attempt.abort();
+    if (signal.aborted) attempt.abort();
+    else signal.addEventListener('abort', onOuterAbort, { once: true });
     try {
       this.#update(entry.id, {
         installed: false,
@@ -288,7 +304,18 @@ export class VoiceModelManager {
         error: null,
       }, onProgress);
 
-      const response = await this.#fetchFn(url, { signal });
+      let response: Response;
+      try {
+        response = await this.#withTimeout(
+          this.#fetchFn(url, { signal: attempt.signal }),
+          this.#connectTimeoutMs,
+          () => abortForTimeout('连接超时'),
+        );
+      } catch (error) {
+        if (timeout.message !== null) throw new Error(timeout.message);
+        if (signal.aborted) throw new Error('下载已取消。');
+        throw error;
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const declared = Number(response.headers.get('content-length'));
       const bytesTotal = Number.isFinite(declared) && declared > 0 ? declared : entry.sizeBytes;
@@ -300,10 +327,23 @@ export class VoiceModelManager {
         if (response.body) {
           const reader = response.body.getReader();
           const onAbort = () => { void reader.cancel().catch(() => {}); };
-          signal.addEventListener('abort', onAbort, { once: true });
+          attempt.signal.addEventListener('abort', onAbort, { once: true });
+          const readChunk = async () => {
+            try {
+              return await this.#withTimeout(
+                reader.read(),
+                this.#stallTimeoutMs,
+                () => abortForTimeout('下载超时'),
+              );
+            } catch (error) {
+              if (timeout.message !== null) throw new Error(timeout.message);
+              if (signal.aborted) throw new Error('下载已取消。');
+              throw error;
+            }
+          };
           try {
             for (;;) {
-              const { done, value } = await reader.read();
+              const { done, value } = await readChunk();
               if (done) break;
               if (signal.aborted) throw new Error('下载已取消。');
               if (!value) continue;
@@ -318,7 +358,7 @@ export class VoiceModelManager {
               }, onProgress);
             }
           } finally {
-            signal.removeEventListener('abort', onAbort);
+            attempt.signal.removeEventListener('abort', onAbort);
           }
         } else {
           const chunk = Buffer.from(await response.arrayBuffer());
@@ -365,8 +405,28 @@ export class VoiceModelManager {
       }
       if (movedOld) await rm(oldDir, { recursive: true, force: true });
     } finally {
+      signal.removeEventListener('abort', onOuterAbort);
       await rm(tempDir, { recursive: true, force: true });
     }
+  }
+
+  #withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => void): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        onTimeout();
+        reject(new Error('timeout'));
+      }, ms);
+      promise.then(
+        value => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        error => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
   }
 
   async #requiredFilesPresent(id: VoiceModelId): Promise<boolean> {
