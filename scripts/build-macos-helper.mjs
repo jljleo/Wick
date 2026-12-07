@@ -20,6 +20,8 @@ const result = spawnSync('swiftc', [
   '-O',
   '-framework', 'AppKit',
   '-framework', 'CoreGraphics',
+  '-framework', 'AVFoundation',
+  '-framework', 'Speech',
   source,
   '-o', target,
 ], { stdio: 'inherit' });

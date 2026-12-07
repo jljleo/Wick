@@ -109,6 +109,15 @@ function ready(child: FakeChild): void {
   });
 }
 
+function readyWithSpeech(child: FakeChild): void {
+  child.send({
+    v: HELPER_PROTOCOL_VERSION,
+    kind: 'event',
+    event: 'ready',
+    capabilities: ['display_geometry', 'drag_monitor', 'native_speech'],
+  });
+}
+
 function respondOk(child: FakeChild, request: HelperRequest, data: unknown): void {
   child.respond({ v: HELPER_PROTOCOL_VERSION, kind: 'response', id: request.id, ok: true, data });
 }
@@ -124,6 +133,26 @@ function defaultResponder(displays: HelperDisplayMetrics[] = [notchDisplay]): Fa
         return;
       case 'set_drag_zones':
         respondOk(child, request, { zones: request.zones.length });
+        return;
+      case 'set_voice_hotkey':
+        respondOk(child, request, { key: request.key, holdMs: request.holdMs });
+        return;
+      case 'get_speech_permissions':
+        respondOk(child, request, { microphone: 'granted', speechRecognition: 'granted' });
+        return;
+      case 'start_audio_capture':
+        respondOk(child, request, { started: true });
+        return;
+      case 'stop_audio_capture':
+      case 'cancel_audio_capture':
+      case 'stop_playback':
+        respondOk(child, request, {});
+        return;
+      case 'speak_native':
+        respondOk(child, request, { speaking: true });
+        return;
+      case 'play_pcm':
+        respondOk(child, request, { queued: request.pcmBase64.length });
         return;
       case 'shutdown':
         respondOk(child, request, {});
@@ -141,6 +170,7 @@ function fixture(overrides: {
   requestTimeoutMs?: number;
   shutdownTimeoutMs?: number;
   automateReady?: boolean;
+  voiceReady?: boolean;
 } = {}) {
   const logs: MacosHelperLogEvent[] = [];
   const statuses: string[] = [];
@@ -150,7 +180,8 @@ function fixture(overrides: {
   const spawn: MacosHelperSpawn = () => {
     const child = new FakeChild(overrides.responder ?? defaultResponder());
     children.push(child);
-    if (overrides.automateReady !== false) setImmediate(() => ready(child));
+    const announce = overrides.voiceReady ? readyWithSpeech : ready;
+    if (overrides.automateReady !== false) setImmediate(() => announce(child));
     return child;
   };
   const supervisor = new MacosHelperSupervisor({
@@ -519,6 +550,7 @@ test('real macOS helper satisfies the NDJSON contract and exits cleanly', {
     assert.equal(helperInboundMessageSchema.safeParse(readyMessage).success, true);
     assert.ok(readyMessage.capabilities.includes('display_geometry'));
     assert.ok(readyMessage.capabilities.includes('drag_monitor'));
+    assert.ok(readyMessage.capabilities.includes('native_speech'));
 
     harness.send({ v: 1, id: 'ping-1', cmd: 'ping' });
     const pong = await harness.waitForMessage(message =>
@@ -556,6 +588,25 @@ test('real macOS helper satisfies the NDJSON contract and exits cleanly', {
       message?.kind === 'response' && message?.id === 'zones-1');
     assert.equal(zones.ok, true);
 
+    harness.send({ v: 1, id: 'permissions-1', cmd: 'get_speech_permissions' });
+    const permissions = await harness.waitForMessage(message =>
+      message?.kind === 'response' && message?.id === 'permissions-1');
+    assert.equal(permissions.ok, true);
+    const states = ['not-determined', 'granted', 'denied', 'restricted', 'unknown'];
+    assert.ok(states.includes(permissions.data.microphone));
+    assert.ok(states.includes(permissions.data.speechRecognition));
+
+    harness.send({ v: 1, id: 'hotkey-1', cmd: 'set_voice_hotkey', key: 'right_option', holdMs: 300 });
+    const hotkey = await harness.waitForMessage(message =>
+      message?.kind === 'response' && message?.id === 'hotkey-1');
+    assert.equal(hotkey.ok, true);
+    assert.equal(hotkey.data.key, 'right_option');
+
+    harness.send({ v: 1, id: 'stop-playback-1', cmd: 'stop_playback' });
+    const stoppedPlayback = await harness.waitForMessage(message =>
+      message?.kind === 'response' && message?.id === 'stop-playback-1');
+    assert.equal(stoppedPlayback.ok, true);
+
     harness.sendRaw('{"v":1,"id":"bad",\n');
     const bad = await harness.waitForMessage(message =>
       message?.kind === 'response' && message?.ok === false);
@@ -575,3 +626,247 @@ test('real macOS helper satisfies the NDJSON contract and exits cleanly', {
     if (child.exitCode === null) child.kill('SIGKILL');
   }
 });
+
+test('voice request and event contracts are strict', () => {
+  const request = (value: unknown) => helperRequestSchema.safeParse(value).success;
+  const event = (value: unknown) => helperInboundMessageSchema.safeParse(value).success;
+  const base = { v: 1, id: 'voice' };
+
+  assert.equal(request({ ...base, cmd: 'set_voice_hotkey', key: 'right_option', holdMs: 300 }), true);
+  assert.equal(request({ ...base, cmd: 'set_voice_hotkey', key: 'left_option', holdMs: 0 }), true);
+  assert.equal(request({ ...base, cmd: 'set_voice_hotkey', key: 'fn', holdMs: 5_001 }), false);
+  assert.equal(request({ ...base, cmd: 'set_voice_hotkey', key: 'fn', holdMs: -1 }), false);
+  assert.equal(request({ ...base, cmd: 'set_voice_hotkey', key: 'caps_lock', holdMs: 300 }), false);
+  assert.equal(request({ ...base, cmd: 'get_speech_permissions' }), true);
+  assert.equal(request({ ...base, cmd: 'start_audio_capture', mode: 'pcm_stream', locale: 'zh' }), true);
+  assert.equal(request({ ...base, cmd: 'start_audio_capture', mode: 'native_stt', locale: 'auto' }), true);
+  assert.equal(request({ ...base, cmd: 'start_audio_capture', mode: 'wav', locale: 'auto' }), false);
+  assert.equal(request({ ...base, cmd: 'start_audio_capture', mode: 'pcm_stream', locale: 'fr' }), false);
+  assert.equal(request({ ...base, cmd: 'stop_audio_capture' }), true);
+  assert.equal(request({ ...base, cmd: 'cancel_audio_capture' }), true);
+  assert.equal(request({ ...base, cmd: 'speak_native', text: 'hello', rate: 1.1 }), true);
+  assert.equal(request({ ...base, cmd: 'speak_native', text: '', rate: 1.1 }), false);
+  assert.equal(request({ ...base, cmd: 'plugin_native', text: 'hello', rate: 1.1 }), false);
+  assert.equal(request({ ...base, cmd: 'play_pcm', sampleRate: 16_000, pcmBase64: 'AA==', final: true }), true);
+  assert.equal(request({ ...base, cmd: 'play_pcm', sampleRate: 0, pcmBase64: 'AA==', final: true }), false);
+  assert.equal(request({ ...base, cmd: 'play_pcm', sampleRate: 16_000, pcmBase64: 'AA==', final: true, extra: 1 }), false);
+  assert.equal(request({ ...base, cmd: 'stop_playback' }), true);
+
+  assert.equal(event({ v: 1, kind: 'event', event: 'ready', capabilities: ['native_speech'] }), true);
+  assert.equal(event({ v: 1, kind: 'event', event: 'voice_hotkey', action: 'ptt_start' }), true);
+  assert.equal(event({ v: 1, kind: 'event', event: 'voice_hotkey', action: 'shout' }), false);
+  assert.equal(event({
+    v: 1,
+    kind: 'event',
+    event: 'audio_chunk',
+    pcmBase64: 'AA==',
+    sampleRate: 16_000,
+    rmsLevel: 0.5,
+  }), true);
+  assert.equal(event({
+    v: 1,
+    kind: 'event',
+    event: 'audio_chunk',
+    pcmBase64: 'AA==',
+    sampleRate: 16_000,
+    rmsLevel: 1.5,
+  }), false);
+  assert.equal(event({ v: 1, kind: 'event', event: 'audio_level', rmsLevel: 0.25 }), true);
+  assert.equal(event({ v: 1, kind: 'event', event: 'native_stt_partial', text: '你' }), true);
+  assert.equal(event({ v: 1, kind: 'event', event: 'native_stt_final', text: '' }), true);
+  assert.equal(event({
+    v: 1,
+    kind: 'event',
+    event: 'native_stt_error',
+    code: 'microphone_denied',
+    message: 'denied',
+  }), true);
+  assert.equal(event({
+    v: 1,
+    kind: 'event',
+    event: 'native_stt_error',
+    code: 'disk_full',
+    message: 'denied',
+  }), false);
+  assert.equal(event({ v: 1, kind: 'event', event: 'playback_ended', reason: 'completed' }), true);
+  assert.equal(event({ v: 1, kind: 'event', event: 'playback_ended', reason: 'paused' }), false);
+});
+
+test('supervisor forwards voice events, drops invalid ones, and reports native speech availability', async () => {
+  const f = fixture({ voiceReady: true });
+  const hotkeys: string[] = [];
+  const chunks: Array<{ sampleRate: number; rmsLevel: number; bytes: number }> = [];
+  const levels: number[] = [];
+  const partials: string[] = [];
+  const finals: string[] = [];
+  const errors: Array<{ code: string; message: string }> = [];
+  const playback: string[] = [];
+  f.supervisor.onVoiceHotkey(action => hotkeys.push(action));
+  f.supervisor.onAudioChunk(chunk => chunks.push({
+    sampleRate: chunk.sampleRate,
+    rmsLevel: chunk.rmsLevel,
+    bytes: chunk.pcm16.byteLength,
+  }));
+  f.supervisor.onAudioLevel(level => levels.push(level));
+  f.supervisor.onNativeSttPartial(text => partials.push(text));
+  f.supervisor.onNativeSttFinal(text => finals.push(text));
+  f.supervisor.onNativeSttError(error => errors.push({ code: error.code, message: error.message }));
+  f.supervisor.onPlaybackEnded(reason => playback.push(reason));
+  try {
+    assert.equal(await f.supervisor.start(), 'ready');
+    assert.equal(f.supervisor.hasNativeSpeech(), true);
+    assert.equal(f.supervisor.isAvailable(), true);
+    assert.ok(f.supervisor.getCapabilities().includes('native_speech'));
+    const child = f.children[0]!;
+
+    child.send({ v: 1, kind: 'event', event: 'voice_hotkey', action: 'ptt_start' });
+    child.send({
+      v: 1,
+      kind: 'event',
+      event: 'audio_chunk',
+      pcmBase64: Buffer.from([1, 2, 3, 4]).toString('base64'),
+      sampleRate: 16_000,
+      rmsLevel: 0.42,
+    });
+    child.send({ v: 1, kind: 'event', event: 'audio_level', rmsLevel: 0.3 });
+    child.send({ v: 1, kind: 'event', event: 'native_stt_partial', text: '你好' });
+    child.send({ v: 1, kind: 'event', event: 'native_stt_final', text: '你好，世界' });
+    child.send({
+      v: 1,
+      kind: 'event',
+      event: 'native_stt_error',
+      code: 'native_offline_unavailable',
+      message: 'no dictation pack',
+    });
+    child.send({ v: 1, kind: 'event', event: 'playback_ended', reason: 'completed' });
+    await waitFor(() => playback.length === 1 && finals.length === 1, 'voice events were not forwarded');
+
+    assert.deepEqual(hotkeys, ['ptt_start']);
+    assert.deepEqual(chunks, [{ sampleRate: 16_000, rmsLevel: 0.42, bytes: 4 }]);
+    assert.deepEqual(levels, [0.3]);
+    assert.deepEqual(partials, ['你好']);
+    assert.deepEqual(finals, ['你好，世界']);
+    assert.deepEqual(errors, [{ code: 'native_offline_unavailable', message: 'no dictation pack' }]);
+    assert.deepEqual(playback, ['completed']);
+
+    const warningsBefore = f.logs.filter(log => log.level === 'warn').length;
+    child.send({ v: 1, kind: 'event', event: 'audio_chunk', pcmBase64: 'AA==', sampleRate: 16_000, rmsLevel: 9 });
+    child.send({ v: 1, kind: 'event', event: 'voice_hotkey', action: 'mystery' });
+    child.send({ v: 1, kind: 'event', event: 'playback_ended' });
+    await waitFor(
+      () => f.logs.filter(log => log.level === 'warn').length >= warningsBefore + 3,
+      'invalid voice frames were not dropped with warnings',
+    );
+    assert.equal(chunks.length, 1);
+    assert.deepEqual(hotkeys, ['ptt_start']);
+    assert.deepEqual(playback, ['completed']);
+
+    assert.deepEqual(await f.supervisor.getSpeechPermissions(), {
+      microphone: 'granted',
+      speechRecognition: 'granted',
+    });
+  } finally {
+    await f.supervisor.shutdown();
+    f.children.forEach(child => child.destroy());
+  }
+});
+
+test('supervisor reports native speech unavailable without the capability and off macOS', async () => {
+  const legacy = fixture();
+  try {
+    assert.equal(await legacy.supervisor.start(), 'ready');
+    assert.equal(legacy.supervisor.hasNativeSpeech(), false);
+    assert.equal(legacy.supervisor.isAvailable(), false);
+  } finally {
+    await legacy.supervisor.shutdown();
+    legacy.children.forEach(child => child.destroy());
+  }
+
+  const offMac = fixture({ platform: 'linux', voiceReady: true });
+  assert.equal(await offMac.supervisor.start(), 'unsupported');
+  assert.equal(offMac.supervisor.hasNativeSpeech(), false);
+  assert.equal(offMac.supervisor.isAvailable(), false);
+});
+
+function playPcmFrames(child: FakeChild) {
+  return child.writes
+    .join('')
+    .split('\n')
+    .filter(line => line.includes('"cmd":"play_pcm"'))
+    .map(line => JSON.parse(line) as {
+      cmd: string;
+      sampleRate: number;
+      pcmBase64: string;
+      final: boolean;
+    });
+}
+
+test('playPcm slices PCM into 64 KiB even-aligned frames with a single final frame', async () => {
+  const f = fixture({ voiceReady: true });
+  try {
+    await f.supervisor.start();
+    const child = f.children[0]!;
+    const pcm16 = new Uint8Array(64 * 1024 * 2 + 100);
+    for (let index = 0; index < pcm16.length; index++) pcm16[index] = index % 251;
+    await f.supervisor.playPcm({ sampleRate: 16_000, pcm16 });
+
+    const frames = playPcmFrames(child);
+    assert.equal(frames.length, 3);
+    let reassembled = 0;
+    frames.forEach((frame, index) => {
+      const bytes = Buffer.from(frame.pcmBase64, 'base64');
+      assert.ok(bytes.byteLength <= 64 * 1024, `frame ${index} exceeded 64 KiB`);
+      assert.equal(bytes.byteLength % 2, 0, `frame ${index} was not 16-bit aligned`);
+      assert.equal(frame.sampleRate, 16_000);
+      assert.equal(frame.final, index === frames.length - 1);
+      reassembled += bytes.byteLength;
+    });
+    assert.equal(reassembled, pcm16.length);
+
+    const emptyStart = child.writes.join('').length;
+    await f.supervisor.playPcm({ sampleRate: 24_000, pcm16: new Uint8Array(0) });
+    const emptyFrames = playPcmFrames(child).filter(frame => frame.sampleRate === 24_000);
+    assert.equal(emptyFrames.length, 1);
+    assert.equal(emptyFrames[0]!.pcmBase64, '');
+    assert.equal(emptyFrames[0]!.final, true);
+    assert.ok(child.writes.join('').length > emptyStart);
+  } finally {
+    await f.supervisor.shutdown();
+    f.children.forEach(child => child.destroy());
+  }
+});
+
+test('supervisor re-dispatches the remembered voice hotkey after a crash restart', async () => {
+  const f = fixture({ voiceReady: true, maxRestarts: 1, baseBackoffMs: 5 });
+  try {
+    const starting = f.supervisor.start();
+    await waitFor(() => f.children.length === 1, 'helper was not spawned');
+    assert.equal(await starting, 'ready');
+    await f.supervisor.setVoiceHotkey({ key: 'right_option', holdMs: 300 });
+    const firstHotkeyWrites = playHotkeyFrames(f.children[0]!);
+    assert.equal(firstHotkeyWrites.length, 1);
+
+    f.children[0]!.exit(1);
+    await waitFor(() => f.children.length === 2, 'helper was not restarted');
+    await waitFor(
+      () => playHotkeyFrames(f.children[1]!).length === 1,
+      'voice hotkey was not restored after restart',
+    );
+    assert.deepEqual(playHotkeyFrames(f.children[1]!)[0], { key: 'right_option', holdMs: 300 });
+
+  } finally {
+    await f.supervisor.shutdown();
+    f.children.forEach(child => child.destroy());
+  }
+});
+
+function playHotkeyFrames(child: FakeChild) {
+  return child.writes
+    .join('')
+    .split('\n')
+    .filter(line => line.includes('"cmd":"set_voice_hotkey"'))
+    .map(line => {
+      const parsed = JSON.parse(line) as { key: string; holdMs: number };
+      return { key: parsed.key, holdMs: parsed.holdMs };
+    });
+}
