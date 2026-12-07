@@ -967,3 +967,28 @@ test('recover does not revive a missing binary and is a no-op on unsupported pla
   assert.equal(await linux.supervisor.start(), 'unsupported');
   assert.equal(await linux.supervisor.recover(), 'unsupported');
 });
+
+test('Swift helper keeps dataPlayedBack callback, preserves attachment on engine reset, and cancels recognition unconditionally', () => {
+  const swift = readFileSync(join(process.cwd(), 'native/macos-helper/main.swift'), 'utf8');
+
+  // 1. Every scheduleBuffer call must wait for .dataPlayedBack instead of dataConsumed completionHandler.
+  const scheduleCalls = [...swift.matchAll(/playerNode\.scheduleBuffer\([\s\S]{0,220}\)/g)];
+  assert.ok(scheduleCalls.length >= 1, 'expected at least one playerNode.scheduleBuffer call');
+  for (const call of scheduleCalls) {
+    assert.ok(call[0].includes('completionCallbackType: .dataPlayedBack'), `scheduleBuffer missing .dataPlayedBack: ${call[0]}`);
+    assert.equal(/\bcompletionHandler\s*:/.test(call[0]), false, `scheduleBuffer must not use bare completionHandler: ${call[0]}`);
+  }
+
+  // 2. playbackEngine.reset() does not detach playerNode; clearing playerAttached causes duplicate attach assertion crashes.
+  const playbackConfigBody = swift.match(/private func handlePlaybackConfigurationChange\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(playbackConfigBody, 'handlePlaybackConfigurationChange not found in main.swift');
+  assert.equal(/playerAttached\s*=\s*false/.test(playbackConfigBody), false, 'handlePlaybackConfigurationChange must not reset playerAttached');
+
+  // 3. stopAudioCapture(finalize: false) must cancel any pending recognitionTask even after captureMode became "none".
+  const stopCaptureBody = swift.match(/private func stopAudioCapture\(finalize:\s*Bool\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(stopCaptureBody, 'stopAudioCapture not found in main.swift');
+  const unfinalizedBody = stopCaptureBody.match(/if\s+!finalize\s*\{([\s\S]*?)\n        \}/)?.[1];
+  assert.ok(unfinalizedBody, 'unconditional `if !finalize` branch missing in stopAudioCapture');
+  assert.ok(unfinalizedBody.includes('recognitionTask?.cancel()'), 'if !finalize must cancel recognitionTask');
+  assert.ok(unfinalizedBody.includes('sttSession += 1'), 'if !finalize must advance sttSession');
+});

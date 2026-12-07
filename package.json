@@ -22,6 +22,7 @@
     "package:mac": "npm run build && electron-builder --mac",
     "package:smoke": "node scripts/package-smoke.mjs",
     "smoke:ui": "node scripts/ui-smoke.mjs",
+    "smoke:voice": "node scripts/voice-e2e.mjs",
     "test:ui": "CI=1 vitest run",
     "test:headless": "node scripts/run-headless-tests.mjs",
     "pretest": "npm run build",

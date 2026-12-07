@@ -1,6 +1,6 @@
 # 审阅判断准则（Code Review Reference）
 
-本文件仅记录无法由 `npm run check` 或自动化测试直接拦截的审阅判断项。全 Renderer 色值漂移（含 `#847E75`）、伴侣 CSS 跨文件重名类冲突、裸 `useEffect` / `useLayoutEffect` 缺依赖数组、`DialogContent`/`AlertDialogContent` 覆盖 `fixed` 定位、`electron-builder.yml` 硬编码签名证书、`settings-section` 重复 `space-y-*`、核心文档相对链接校验、色值（含 `src/electron/*.ts`）、4px 栅格、命名 Tailwind `group/<name>`、`<ol>` 列表样式、Renderer 跨层信任边界导入、仅 `src/renderer/components/ui/` 允许直接导入 `@radix-ui/*`、非预览设置分组全覆盖烟测、禁止无人引用的 `ui/index` 导出桶、仅 4 个 Electron 进程入口（`main.ts`/`preload.ts`/`pi-control-worker.ts`/`pi-session-worker.ts`）运行时导入 `electron`、`import.meta.url` 使用 `fileURLToPath` 与本机绝对路径检查统一由 `scripts/check-ui-guardrails.mjs` 机械执行；`test/**/*.tsx` 与 `noUnusedLocals` 由 `tsconfig.json` 强制执行；主进程构建产物零 Pi SDK 运行时依赖由 `test/pi-worker-runtime.test.js` 自动断言。
+本文件仅记录无法由 `npm run check` 或自动化测试直接拦截的审阅判断项；色值、栅格、信任边界、孤立运行时、模型清单校验、文档链接与打包可移植性等机械护栏统一由 `scripts/check-ui-guardrails.mjs`、`scripts/check-pi-sdk.mjs` 与 `test/pi-worker-runtime.test.js` 自动执行，不在此重复。
 
 1. **极端态 UI 矩阵验证**：改动卡片、流式列表或折叠面板时，审阅真实渲染与测试是否同时覆盖「极短/空内容」（例如仅标题待命卡）、「高数量/长内容」（例如 50+ 条记录或长 Markdown）以及「同容器内双内嵌组件」（如双代码块），并在 `960×640` 视口下核查遮挡、排版跳动与滚动定位保持。
 2. **文案删改先核对工单与需求**：精简界面文案前，先对照 [需求基线](docs/requirements.md) 与 `.scratch/` 对应工单验收条件，区分「可删的宣传标语/重复释义」与「不可删的故障排查、恢复指引或安全边界提示」。
@@ -13,3 +13,5 @@
 9. **跨版本兼容与热配置传递**：拆分或重命名 Worker 入口、持久化格式或数据库迁移时，核查旧版本进程恢复与空库/旧库事务升级路径；常驻 Worker 须每轮从当前设置读取可变参数（如 `maxTurns`），而非捕获启动快照。
 10. **多入口一致性、无框窗弹层与全分辨率截图目检**：改动顶部栏或 Composer 控件（如模型选择、Context 芯片、快捷键）时，核查主窗顶栏不与输入区重复，且专属对话（`Home`）、任务详情、新建草稿与灵动岛 `IslandDrawer` 四处行为一致；灵动岛须保持固定透明画布（状态切换零 `setBounds`）、弹层约束在可用高度内，并通过共享 `ISLAND_OVERLAY_SELECTOR` 同步点击穿透与 `Esc` 逐层消费（仅关弹层不收起抽屉）；涉及布局或弹层视觉改动时，须逐张核查 `npm run smoke:ui` 产出的**全分辨率单图**（禁止仅看缩略联系表或凭脚本 `ok: true` 放行；超过 3 张时委派只读子 Agent 审查），并对照 `*-dark.png` 与 `*-light.png` 确认黑曜灵动岛及其挂载在 `document.body` 的 Radix Portal 无浅色主题变量渗透。
 11. **状态机多入口对称与焦点/指针分离**：修改灵动岛或窗口状态机字段（如 `previewTaskId`、`dragInWakeZone`、`hovering`、`stealth`）时，逐一核查全部同源入口（`handleSurface`、`summonCommand`、`setStealth`、`handleMainFocus`）防止陈旧状态残留；仅 `hover_peek` 可随指针移出收起，已展开抽屉只响应 `Esc`、真实失焦或主窗聚焦，不得在 `onPointerLeave` 触发自动收起。
+12. **异步代际与跨进程缓存失效**：音频采集/播报、TCC 权限回调、自动重试与跨窗状态缓存（如 `passthroughRef`）必须持有单调代际或宿主失效契约；取消、超时或重试成功时须同步作废在途旧回调与旧失败态，防止迟到回调串扰新任务或覆盖成功结果。
+13. **禁止关停能力规避适配缺口**：不得以关闭上游 SDK 核心能力（如 `compaction`、`retry`）或提交占位哈希绕过 schema 与错误处理工作；任何有界降级须显式告知用户、保留恢复路径并附回归测试。

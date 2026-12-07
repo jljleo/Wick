@@ -16,8 +16,9 @@ async function createSyntheticRepo(version = '1.6.0') {
     'scripts',
     'src/pi',
     'src/renderer',
+    'src/storage',
     'node_modules/@earendil-works/pi-ai/dist/utils',
-    'node_modules/@earendil-works/pi-coding-agent',
+    'node_modules/@earendil-works/pi-coding-agent/dist/core',
   ]) {
     await mkdir(join(root, dir), { recursive: true });
   }
@@ -39,6 +40,23 @@ async function createSyntheticRepo(version = '1.6.0') {
     `if (version !== '${version}') throw new Error('bad');\nif (hash !== '${UPSTREAM_HASH}' && current !== page) throw new Error('changed');\n`,
   );
   await writeFile(join(root, 'src/pi/pi-agent.ts'), "import { ModelRuntime } from '@earendil-works/pi-coding-agent';\n");
+  await writeFile(
+    join(root, 'node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts'),
+    [
+      'export interface SessionMessageEntry extends SessionEntryBase { type: "message"; }',
+      'export interface CompactionEntry<T = unknown> extends SessionEntryBase { type: "compaction"; }',
+      'export type SessionEntry = SessionMessageEntry | CompactionEntry;',
+    ].join('\n'),
+  );
+  await writeFile(
+    join(root, 'src/storage/saved-session-usage.ts'),
+    [
+      "const entry = z.discriminatedUnion('type', [",
+      "  entryBase.extend({ type: z.literal('message') }),",
+      "  entryBase.extend({ type: z.literal('compaction') }),",
+      ']);',
+    ].join('\n'),
+  );
   return root;
 }
 
@@ -116,7 +134,16 @@ test('checkPiSdk catches pinning, version alignment, OAuth gate, boundary, and r
     });
     assert.equal(runtimeFail.ok, false);
     assert.ok(runtimeFail.errors.some((e) => e.includes('settleCredentialWrites')));
-    assert.ok(runtimeFail.errors.some((e) => e.includes('CURRENT_SESSION_VERSION=4') && e.includes('src/pi/pi-session.ts')));
+    assert.ok(runtimeFail.errors.some((e) => e.includes('CURRENT_SESSION_VERSION=4') && e.includes('src/storage/saved-session-usage.ts')));
+
+    // 5. SessionEntry schema coverage check
+    const usageSchemaPath = join(root, 'src/storage/saved-session-usage.ts');
+    const fullUsageSchema = await readFile(usageSchemaPath, 'utf8');
+    await writeFile(usageSchemaPath, "const entry = z.discriminatedUnion('type', [entryBase.extend({ type: z.literal('message') })]);\n");
+    const schemaDrift = await checkPiSdk({ rootDir: root, checkRuntime: false });
+    assert.equal(schemaDrift.ok, false);
+    assert.ok(schemaDrift.errors.some((e) => e.includes('compaction') && e.includes('src/storage/saved-session-usage.ts')));
+    await writeFile(usageSchemaPath, fullUsageSchema);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -148,6 +148,51 @@ async function checkAdapterBoundary(rootDir, errors) {
   }
 }
 
+async function checkSessionEntrySchemaCoverage(rootDir, errors) {
+  const dtsPath = join(rootDir, 'node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts');
+  const schemaPath = join(rootDir, 'src/storage/saved-session-usage.ts');
+  const [dts, schemaSource] = await Promise.all([
+    readTextSafe(dtsPath, 'node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts', errors),
+    readTextSafe(schemaPath, 'src/storage/saved-session-usage.ts', errors),
+  ]);
+  if (dts === null || schemaSource === null) return;
+
+  const unionMatch = dts.match(/export\s+type\s+SessionEntry\s*=\s*([\s\S]*?);/);
+  const memberNames = unionMatch
+    ? unionMatch[1]
+        .split('|')
+        .map(part => part.trim().replace(/<[^>]*>$/, ''))
+        .filter(Boolean)
+    : [];
+  const expectedTypes = [];
+  for (const name of memberNames) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const ifaceRe = new RegExp(
+      `export\\s+interface\\s+${escaped}(?:\\s*<[^>]*>)?\\s+extends\\s+SessionEntryBase\\s*\\{([\\s\\S]*?)\\}`,
+    );
+    const ifaceBody = dts.match(ifaceRe)?.[1] ?? '';
+    const typeMatch = ifaceBody.match(/\btype\s*:\s*(['"])([^'"]+)\1\s*;/);
+    if (typeMatch?.[2]) expectedTypes.push(typeMatch[2]);
+  }
+  if (!expectedTypes.length) {
+    errors.push(
+      'Unable to extract Pi SDK SessionEntry union variants from node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts.',
+    );
+    return;
+  }
+
+  const supportedTypes = new Set();
+  for (const match of schemaSource.matchAll(/\btype\s*:\s*z\.literal\(\s*(['"])([^'"]+)\1\s*\)/g)) {
+    supportedTypes.add(match[2]);
+  }
+  const missing = expectedTypes.filter(type => !supportedTypes.has(type));
+  if (missing.length) {
+    errors.push(
+      `src/storage/saved-session-usage.ts is missing Pi SDK SessionEntry variants: ${missing.join(', ')}. Update sessionEntrySchema before enabling new SDK features.`,
+    );
+  }
+}
+
 async function checkRuntimeContracts(loadRuntime, errors) {
   let runtime;
   try {
@@ -181,7 +226,7 @@ async function checkRuntimeContracts(loadRuntime, errors) {
   }
   if (piCodingAgent?.CURRENT_SESSION_VERSION !== EXPECTED_SESSION_VERSION) {
     errors.push(
-      `Unexpected CURRENT_SESSION_VERSION=${String(piCodingAgent?.CURRENT_SESSION_VERSION)} (expected ${EXPECTED_SESSION_VERSION}); review and update Zod session schemas in src/pi/pi-session.ts.`,
+      `Unexpected CURRENT_SESSION_VERSION=${String(piCodingAgent?.CURRENT_SESSION_VERSION)} (expected ${EXPECTED_SESSION_VERSION}); review and update Zod session schemas in src/storage/saved-session-usage.ts.`,
     );
   }
 }
@@ -199,6 +244,7 @@ export async function checkPiSdk({
   const { version, declaredAi } = await checkPackageVersions(rootDir, errors);
   await checkOAuthPageGate(rootDir, version ?? declaredAi, errors);
   await checkAdapterBoundary(rootDir, errors);
+  await checkSessionEntrySchemaCoverage(rootDir, errors);
   if (checkRuntime) await checkRuntimeContracts(loadRuntime, errors);
   return { ok: errors.length === 0, version, errors };
 }

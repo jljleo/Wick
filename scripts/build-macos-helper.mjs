@@ -30,8 +30,9 @@ const embedded = embeddedPlist();
 if (!force && current && executable && current.mtimeMs >= sourceMtime
   && privacyKeys.every(key => embedded.includes(key))) process.exit(0);
 
+const swiftcBin = process.env.SWIFTC?.trim() || 'swiftc';
 mkdirSync(dirname(target), { recursive: true });
-const result = spawnSync('swiftc', [
+const result = spawnSync(swiftcBin, [
   '-O',
   '-framework', 'AppKit',
   '-framework', 'CoreGraphics',

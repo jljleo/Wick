@@ -93,13 +93,15 @@ async function defaultReadNativeHelperHealth(rootDir, platform = process.platfor
       helperExists: false,
       helperExecutable: false,
       helperStale: false,
+      helperPrivacyPlistOk: null,
     };
   }
+  const swiftcBin = process.env.SWIFTC?.trim() || 'swiftc';
   let swiftcVersion = null;
   let swiftcOk = false;
   let swiftcError = null;
   try {
-    const versionOut = execFileSync('swiftc', ['--version'], {
+    const versionOut = execFileSync(swiftcBin, ['--version'], {
       encoding: 'utf8',
       timeout: 3000,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -110,7 +112,7 @@ async function defaultReadNativeHelperHealth(rootDir, platform = process.platfor
   }
   if (swiftcVersion) {
     try {
-      execFileSync('swiftc', ['-typecheck', '-'], {
+      execFileSync(swiftcBin, ['-typecheck', '-'], {
         input: 'import AppKit\nimport CoreGraphics\n',
         encoding: 'utf8',
         timeout: 5000,
@@ -137,6 +139,20 @@ async function defaultReadNativeHelperHealth(rootDir, platform = process.platfor
   const helperExecutable = Boolean(helperStat?.isFile() && (helperStat.mode & 0o111) !== 0);
   const sourceMtime = Math.max(sourceStat?.mtimeMs ?? 0, plistStat?.mtimeMs ?? 0);
   const helperStale = Boolean(helperStat && sourceMtime > 0 && helperStat.mtimeMs < sourceMtime);
+  let helperPrivacyPlistOk = null;
+  if (helperExists) {
+    try {
+      const embeddedPlist = execFileSync('otool', ['-P', helperPath], {
+        encoding: 'utf8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      helperPrivacyPlistOk = ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']
+        .every(key => embeddedPlist.includes(key));
+    } catch {
+      helperPrivacyPlistOk = false;
+    }
+  }
   return {
     supported: true,
     swiftcVersion,
@@ -146,6 +162,7 @@ async function defaultReadNativeHelperHealth(rootDir, platform = process.platfor
     helperExists,
     helperExecutable,
     helperStale,
+    helperPrivacyPlistOk,
   };
 }
 
@@ -264,17 +281,24 @@ async function summarizeVoiceModels(modelsDir) {
 
 /** Probe the packaged helper's NDJSON handshake for native_speech and live macOS speech permissions without keeping it alive. */
 function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform) {
-  if (platform !== 'darwin') return Promise.resolve({ supported: false, nativeSpeech: null, permissions: null });
+  if (platform !== 'darwin') {
+    return Promise.resolve({ supported: false, nativeSpeech: null, permissions: null, exitSignal: null, stderrTail: null });
+  }
   const helperPath = join(rootDir, 'dist', 'native', 'walla-helper');
   const permissionValue = value => (typeof value === 'string' && value ? value : 'unknown');
   return new Promise(resolveProbe => {
     let settled = false;
     let permissions = null;
+    let stderrText = '';
     let timer;
     let killTimer;
-    const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
     const rl = createInterface({ input: child.stdout });
     child.stdin.on('error', () => {});
+    child.stderr.on('data', chunk => {
+      if (stderrText.length >= 2048) return;
+      stderrText += chunk.toString('utf8').slice(0, 2048 - stderrText.length);
+    });
     const send = frame => { child.stdin.write(`${JSON.stringify(frame)}\n`); };
     const finish = result => {
       if (settled) return;
@@ -285,20 +309,38 @@ function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform
       child.kill();
       resolveProbe(result);
     };
-    const unavailable = () => finish({ supported: true, nativeSpeech: null, permissions: null });
-    timer = setTimeout(unavailable, 3000);
-    child.once('error', unavailable);
-    child.once('exit', unavailable);
+    const unavailable = (exitSignal = null) => {
+      const cleanedStderr = stderrText.trim();
+      finish({
+        supported: true,
+        nativeSpeech: null,
+        permissions: null,
+        exitSignal,
+        stderrTail: cleanedStderr ? redactSecrets(cleanedStderr) : null,
+      });
+    };
+    timer = setTimeout(() => unavailable(null), 3000);
+    child.once('error', error => {
+      const msg = redactSecrets(error.message);
+      finish({ supported: true, nativeSpeech: null, permissions: null, exitSignal: null, stderrTail: msg });
+    });
+    child.once('close', (code, signal) => {
+      const exitSignal = signal ?? (code !== null && code !== 0 ? `code:${code}` : null);
+      unavailable(exitSignal);
+    });
     rl.on('line', line => {
       let message;
       try { message = JSON.parse(line); } catch { return; }
       if (message?.kind === 'event' && message?.event === 'ready') {
         if (!Array.isArray(message.capabilities) || !message.capabilities.includes('native_speech')) {
-          finish({ supported: true, nativeSpeech: false, permissions: null });
+          finish({ supported: true, nativeSpeech: false, permissions: null, exitSignal: null, stderrTail: null });
           return;
         }
         send({ v: 1, id: 'doctor-perms', cmd: 'get_speech_permissions' });
-        killTimer = setTimeout(() => finish({ supported: true, nativeSpeech: true, permissions: null }), 1500);
+        killTimer = setTimeout(
+          () => finish({ supported: true, nativeSpeech: true, permissions: null, exitSignal: null, stderrTail: null }),
+          1500,
+        );
         return;
       }
       if (message?.kind !== 'response' || message?.id !== 'doctor-perms') return;
@@ -309,7 +351,7 @@ function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform
         };
       }
       send({ v: 1, id: 'doctor-shutdown', cmd: 'shutdown' });
-      finish({ supported: true, nativeSpeech: true, permissions });
+      finish({ supported: true, nativeSpeech: true, permissions, exitSignal: null, stderrTail: null });
     });
   });
 }
@@ -407,6 +449,8 @@ export async function collectDoctorReport({
     voice: {
       helperNativeSpeech: voiceHelper.nativeSpeech,
       helperSupported: voiceHelper.supported,
+      helperExitSignal: voiceHelper.exitSignal ?? null,
+      helperStderr: voiceHelper.stderrTail ? redactSecrets(voiceHelper.stderrTail) : null,
       permissions: (readVoicePermissions ? await readVoicePermissions() : null) ?? voiceHelper.permissions ?? null,
       settings: summarizeVoiceSettings(rawVoiceSettings),
       models: voiceModels,
@@ -456,12 +500,19 @@ export function formatDoctorReport(report) {
     if (nh.helperStale) {
       lines.push('  ! dist/native/walla-helper is older than native/macos-helper/main.swift or Info.plist (run: npm run build)');
     }
+    if (nh.helperPrivacyPlistOk === false) {
+      lines.push('  ! dist/native/walla-helper is missing embedded TCC privacy keys in __TEXT,__info_plist (run: GOALLEAD_FORCE_HELPER_BUILD=1 npm run build)');
+    }
   }
 
   if (report.voice) {
     const voice = report.voice;
     const speech = voice.helperNativeSpeech === null ? 'unknown' : voice.helperNativeSpeech ? 'yes' : 'no';
     lines.push(`Voice: helper native_speech=${voice.helperSupported ? speech : 'unsupported'}`);
+    if (voice.helperExitSignal || voice.helperStderr) {
+      const detail = voice.helperStderr ? `: ${redactSecrets(voice.helperStderr)}` : '';
+      lines.push(`  ! Helper exited (${voice.helperExitSignal ?? 'error'})${detail}`);
+    }
     lines.push(`Voice permissions: microphone=${voice.permissions?.microphone ?? 'unknown'}, speechRecognition=${voice.permissions?.speechRecognition ?? 'unknown'}`);
     if (voice.settings) {
       const s = voice.settings;

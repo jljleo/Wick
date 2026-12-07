@@ -349,6 +349,7 @@ test('UI 护栏脚本仅允许 voice-worker 加载 sherpa-onnx-node 原生运行
     await mkdir(join(root, 'src/electron'), { recursive: true });
     await mkdir(join(root, 'src/core'), { recursive: true });
     await mkdir(join(root, 'src/voice'), { recursive: true });
+    await mkdir(join(root, 'src/screen'), { recursive: true });
     await mkdir(join(root, 'dist/electron'), { recursive: true });
     await writeFile(
       join(root, 'src/voice/voice-worker.ts'),
@@ -361,6 +362,14 @@ test('UI 护栏脚本仅允许 voice-worker 加载 sherpa-onnx-node 原生运行
     await writeFile(
       join(root, 'src/electron/bad-voice.ts'),
       "export async function loadRuntime() { return import('sherpa-onnx-node'); }\n",
+    );
+    await writeFile(
+      join(root, 'src/voice/voice-service.ts'),
+      "import sherpa from 'sherpa-onnx-node';\nvoid sherpa;\n",
+    );
+    await writeFile(
+      join(root, 'src/screen/bad-screen.ts'),
+      "const mod = require('sherpa-onnx-node');\nvoid mod;\n",
     );
     await writeFile(
       join(root, 'dist/electron/main.mjs'),
@@ -378,7 +387,57 @@ test('UI 护栏脚本仅允许 voice-worker 加载 sherpa-onnx-node 原生运行
     assert.equal(result.errors.some(error => error.startsWith('dist/electron/voice-worker.mjs')), false, joined);
     assert.match(joined, /src\/core\/bad-voice\.ts imports "sherpa-onnx-node" at runtime/);
     assert.match(joined, /src\/electron\/bad-voice\.ts imports "sherpa-onnx-node" at runtime/);
+    assert.match(joined, /src\/voice\/voice-service\.ts imports "sherpa-onnx-node" at runtime/);
+    assert.match(joined, /src\/screen\/bad-screen\.ts imports "sherpa-onnx-node" at runtime/);
     assert.match(joined, /dist\/electron\/main\.mjs imports "sherpa-onnx-node" at runtime/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本拦截语音模型清单占位 sha256 或零字节大小', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-voice-manifest-guard-'));
+  try {
+    await mkdir(join(root, 'src/voice'), { recursive: true });
+    await writeFile(
+      join(root, 'src/voice/voice-models.ts'),
+      [
+        'export const VOICE_MODEL_MANIFEST = {',
+        "  'vad-silero': {",
+        "    id: 'vad-silero',",
+        '    sizeBytes: 0,',
+        "    sha256: 'placeholder-sha256',",
+        '  },',
+        "  'stt-sensevoice-int8': {",
+        "    id: 'stt-sensevoice-int8',",
+        '    sizeBytes: 123_456,',
+        `    sha256: '${'0'.repeat(64)}',`,
+        '  },',
+        '};',
+      ].join('\n'),
+    );
+
+    const bad = await checkUiGuardrails(root);
+    assert.equal(bad.ok, false);
+    const joined = bad.errors.join('\n');
+    assert.match(joined, /placeholder sha256 "placeholder-sha256"/);
+    assert.match(joined, /placeholder sha256 "0{64}"/);
+    assert.match(joined, /invalid sizeBytes "0"/);
+
+    await writeFile(
+      join(root, 'src/voice/voice-models.ts'),
+      [
+        'export const VOICE_MODEL_MANIFEST = {',
+        "  'vad-silero': {",
+        "    id: 'vad-silero',",
+        '    sizeBytes: 643_854,',
+        "    sha256: '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6',",
+        '  },',
+        '};',
+      ].join('\n'),
+    );
+    const good = await checkUiGuardrails(root);
+    assert.deepEqual(good, { ok: true, errors: [] });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -383,3 +383,46 @@ test('collectDoctorReport prefers live helper speech permissions and honours inj
     await rm(userData, { recursive: true, force: true });
   }
 });
+
+test('collectDoctorReport surfaces missing helper privacy plist and redacted crash exit details', async () => {
+  const userData = await mkdtemp(join(tmpdir(), 'goallead-doctor-helper-crash-'));
+  try {
+    const report = await collectDoctorReport({
+      userDataDir: userData,
+      env: {},
+      platform: 'darwin',
+      readGlobalPiVersion: () => null,
+      readGitHooksPath: () => '.githooks',
+      readNativeHelperHealth: () => ({
+        supported: true,
+        swiftcVersion: 'Apple Swift version 6.1.2',
+        swiftcOk: true,
+        swiftcError: null,
+        helperPath: '/repo/dist/native/walla-helper',
+        helperExists: true,
+        helperExecutable: true,
+        helperStale: false,
+        helperPrivacyPlistOk: false,
+      }),
+      readVoiceHelperCapabilities: () => ({
+        supported: true,
+        nativeSpeech: null,
+        permissions: null,
+        exitSignal: 'SIGABRT',
+        stderrTail: 'TCC crashed while testing Bearer helper_secret_tok',
+      }),
+    });
+    const text = formatDoctorReport(report);
+    const json = JSON.stringify(report);
+
+    assert.equal(report.nativeHelper.helperPrivacyPlistOk, false);
+    assert.equal(report.voice.helperExitSignal, 'SIGABRT');
+    assert.match(report.voice.helperStderr, /TCC crashed while testing Bearer \[REDACTED\]/);
+    assert.match(text, /missing embedded TCC privacy keys in __TEXT,__info_plist/);
+    assert.match(text, /Helper exited \(SIGABRT\): TCC crashed while testing Bearer \[REDACTED\]/);
+    assert.equal(json.includes('helper_secret_tok'), false);
+    assert.equal(text.includes('helper_secret_tok'), false);
+  } finally {
+    await rm(userData, { recursive: true, force: true });
+  }
+});

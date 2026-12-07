@@ -684,13 +684,11 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
   }
 
   // 19. Native speech runtime isolation: only src/voice/voice-worker.ts (and its bundled entry) may reference sherpa-onnx-node
-  for (const dir of ['src/electron', 'src/core']) {
-    for (const file of await listFiles(join(rootDir, dir), CODE_EXT_RE)) {
-      const rel = toPosixRelative(rootDir, file);
-      if (ALLOWED_SHERPA_RUNTIME_FILES.has(rel)) continue;
-      if (hasSherpaRuntimeImport(await readFile(file, 'utf8'))) {
-        errors.push(`${rel} imports "sherpa-onnx-node" at runtime; only src/voice/voice-worker.ts may load the native speech runtime.`);
-      }
+  for (const file of await listFiles(join(rootDir, 'src'), CODE_EXT_RE)) {
+    const rel = toPosixRelative(rootDir, file);
+    if (ALLOWED_SHERPA_RUNTIME_FILES.has(rel)) continue;
+    if (hasSherpaRuntimeImport(await readFile(file, 'utf8'))) {
+      errors.push(`${rel} imports "sherpa-onnx-node" at runtime; only src/voice/voice-worker.ts may load the native speech runtime.`);
     }
   }
   const distElectronDir = join(rootDir, 'dist/electron');
@@ -700,6 +698,31 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
       if (ALLOWED_SHERPA_RUNTIME_FILES.has(rel)) continue;
       if (hasSherpaRuntimeImport(await readFile(file, 'utf8'))) {
         errors.push(`${rel} imports "sherpa-onnx-node" at runtime; only src/voice/voice-worker.ts may load the native speech runtime.`);
+      }
+    }
+  }
+
+  // 20. Voice model download manifest integrity: require real non-placeholder SHA-256 digests and positive sizeBytes
+  const voiceModelsPath = join(rootDir, 'src/voice/voice-models.ts');
+  if (await pathExists(voiceModelsPath)) {
+    const cleaned = stripCommentsPreservingStrings(await readFile(voiceModelsPath, 'utf8'));
+    const manifestMatch = cleaned.match(/\bexport\s+const\s+VOICE_MODEL_MANIFEST[^=]*=\s*\{([\s\S]*?)\n\};/);
+    const manifestBody = manifestMatch?.[1] ?? '';
+    const digests = [...manifestBody.matchAll(/\bsha256\s*:\s*(['"])([^'"]*)\1/g)];
+    const sizes = [...manifestBody.matchAll(/\bsizeBytes\s*:\s*([0-9_]+)/g)];
+    if (!manifestBody || !digests.length || digests.length !== sizes.length) {
+      errors.push('src/voice/voice-models.ts VOICE_MODEL_MANIFEST must declare matching sha256 and sizeBytes for every model.');
+    }
+    for (const match of digests) {
+      const digest = match[2];
+      if (!/^[0-9a-f]{64}$/.test(digest) || /^(.)\1{63}$/.test(digest)) {
+        errors.push(`src/voice/voice-models.ts has invalid or placeholder sha256 "${digest}"; pin exact 64-char hex release digest.`);
+      }
+    }
+    for (const match of sizes) {
+      const bytes = Number(match[1].replaceAll('_', ''));
+      if (!Number.isSafeInteger(bytes) || bytes <= 0) {
+        errors.push(`src/voice/voice-models.ts has invalid sizeBytes "${match[1]}"; expected positive integer byte size.`);
       }
     }
   }
