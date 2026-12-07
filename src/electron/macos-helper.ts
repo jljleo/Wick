@@ -8,15 +8,35 @@ import {
   helperDisplaysDataSchema,
   helperInboundMessageSchema,
   helperRequestSchema,
+  helperSpeechPermissionsSchema,
 } from './macos-helper-contract.ts';
 import type {
   HelperCapability,
   HelperDisplayMetrics,
   HelperDragState,
   HelperDragZone,
+  HelperPermissionState,
+  HelperPlaybackEndedReason,
   HelperRequest,
+  HelperSpeechPermissions,
   HelperStatus,
+  HelperSttErrorCode,
+  HelperVoiceHotkeyAction,
+  HelperVoiceKey,
 } from './macos-helper-contract.ts';
+import type { VoiceAudioPort } from '../voice/voice-contract.ts';
+
+export type MacosHelperAudioChunk = {
+  pcmBase64: string;
+  pcm16: Uint8Array;
+  sampleRate: 16_000;
+  rmsLevel: number;
+};
+
+export type MacosHelperVoiceOsActions = {
+  requestMicrophonePermission: () => Promise<HelperPermissionState>;
+  openPermissionSettings: (kind: 'microphone' | 'speechRecognition') => Promise<void>;
+};
 
 export type MacosHelperLogEvent = {
   level: 'info' | 'warn' | 'error';
@@ -59,6 +79,13 @@ export interface MacosHelperSupervisorOptions {
   onDisplaysChanged?: (displays: HelperDisplayMetrics[]) => void;
   onDragState?: (state: HelperDragState) => void;
   onStatusChanged?: (status: HelperStatus) => void;
+  onVoiceHotkey?: (action: HelperVoiceHotkeyAction) => void;
+  onAudioChunk?: (chunk: MacosHelperAudioChunk) => void;
+  onAudioLevel?: (rmsLevel: number) => void;
+  onNativeSttPartial?: (text: string) => void;
+  onNativeSttFinal?: (text: string) => void;
+  onNativeSttError?: (error: { code: HelperSttErrorCode; message: string }) => void;
+  onPlaybackEnded?: (reason: HelperPlaybackEndedReason) => void;
   logger?: MacosHelperLogger;
 }
 
@@ -100,6 +127,21 @@ export class MacosHelperSupervisor {
   readonly #onDisplaysChanged?: (displays: HelperDisplayMetrics[]) => void;
   readonly #onDragState?: (state: HelperDragState) => void;
   readonly #onStatusChanged?: (status: HelperStatus) => void;
+  readonly #onVoiceHotkey?: (action: HelperVoiceHotkeyAction) => void;
+  readonly #onAudioChunk?: (chunk: MacosHelperAudioChunk) => void;
+  readonly #onAudioLevel?: (rmsLevel: number) => void;
+  readonly #onNativeSttPartial?: (text: string) => void;
+  readonly #onNativeSttFinal?: (text: string) => void;
+  readonly #onNativeSttError?: (error: { code: HelperSttErrorCode; message: string }) => void;
+  readonly #onPlaybackEnded?: (reason: HelperPlaybackEndedReason) => void;
+  readonly #voiceHotkeyListeners = new Set<(action: HelperVoiceHotkeyAction) => void>();
+  readonly #audioChunkListeners = new Set<(chunk: MacosHelperAudioChunk) => void>();
+  readonly #audioLevelListeners = new Set<(rmsLevel: number) => void>();
+  readonly #nativeSttPartialListeners = new Set<(text: string) => void>();
+  readonly #nativeSttFinalListeners = new Set<(text: string) => void>();
+  readonly #nativeSttErrorListeners = new Set<(error: { code: HelperSttErrorCode; message: string }) => void>();
+  readonly #playbackEndedListeners = new Set<(reason: HelperPlaybackEndedReason) => void>();
+  #voiceHotkey: { key: HelperVoiceKey; holdMs: number } | null = null;
   readonly #logger: MacosHelperLogger;
 
   #status: HelperStatus;
@@ -131,6 +173,13 @@ export class MacosHelperSupervisor {
     this.#onDisplaysChanged = options.onDisplaysChanged;
     this.#onDragState = options.onDragState;
     this.#onStatusChanged = options.onStatusChanged;
+    this.#onVoiceHotkey = options.onVoiceHotkey;
+    this.#onAudioChunk = options.onAudioChunk;
+    this.#onAudioLevel = options.onAudioLevel;
+    this.#onNativeSttPartial = options.onNativeSttPartial;
+    this.#onNativeSttFinal = options.onNativeSttFinal;
+    this.#onNativeSttError = options.onNativeSttError;
+    this.#onPlaybackEnded = options.onPlaybackEnded;
     this.#logger = options.logger ?? defaultLogger;
     this.#status = this.#platform === 'darwin' ? 'degraded' : 'unsupported';
   }
@@ -182,6 +231,153 @@ export class MacosHelperSupervisor {
     } catch {
       return false;
     }
+  }
+
+  hasNativeSpeech(): boolean {
+    return this.#status === 'ready' && this.#capabilities.includes('native_speech');
+  }
+
+  isAvailable(): boolean {
+    return this.#platform === 'darwin' && this.hasNativeSpeech();
+  }
+
+  onVoiceHotkey(listener: (action: HelperVoiceHotkeyAction) => void): () => void {
+    this.#voiceHotkeyListeners.add(listener);
+    return () => { this.#voiceHotkeyListeners.delete(listener); };
+  }
+
+  onAudioChunk(listener: (chunk: MacosHelperAudioChunk) => void): () => void {
+    this.#audioChunkListeners.add(listener);
+    return () => { this.#audioChunkListeners.delete(listener); };
+  }
+
+  onAudioLevel(listener: (rmsLevel: number) => void): () => void {
+    this.#audioLevelListeners.add(listener);
+    return () => { this.#audioLevelListeners.delete(listener); };
+  }
+
+  onNativeSttPartial(listener: (text: string) => void): () => void {
+    this.#nativeSttPartialListeners.add(listener);
+    return () => { this.#nativeSttPartialListeners.delete(listener); };
+  }
+
+  onNativeSttFinal(listener: (text: string) => void): () => void {
+    this.#nativeSttFinalListeners.add(listener);
+    return () => { this.#nativeSttFinalListeners.delete(listener); };
+  }
+
+  onNativeSttError(listener: (error: { code: HelperSttErrorCode; message: string }) => void): () => void {
+    this.#nativeSttErrorListeners.add(listener);
+    return () => { this.#nativeSttErrorListeners.delete(listener); };
+  }
+
+  onPlaybackEnded(listener: (reason: HelperPlaybackEndedReason) => void): () => void {
+    this.#playbackEndedListeners.add(listener);
+    return () => { this.#playbackEndedListeners.delete(listener); };
+  }
+
+  async setVoiceHotkey(input: { key: HelperVoiceKey; holdMs: number }): Promise<void> {
+    await this.#requireReady();
+    await this.#request({
+      v: HELPER_PROTOCOL_VERSION,
+      id: randomUUID(),
+      cmd: 'set_voice_hotkey',
+      key: input.key,
+      holdMs: input.holdMs,
+    });
+    this.#voiceHotkey = { key: input.key, holdMs: input.holdMs };
+  }
+
+  async getSpeechPermissions(): Promise<HelperSpeechPermissions> {
+    await this.#requireReady();
+    const data = await this.#request({
+      v: HELPER_PROTOCOL_VERSION,
+      id: randomUUID(),
+      cmd: 'get_speech_permissions',
+    });
+    const parsed = helperSpeechPermissionsSchema.safeParse(data);
+    if (!parsed.success) throw new Error('macOS helper returned invalid speech permissions');
+    return parsed.data;
+  }
+
+  async startAudioCapture(input: { mode: 'pcm_stream' | 'native_stt'; locale: 'auto' | 'zh' | 'en' }): Promise<void> {
+    await this.#requireReady();
+    await this.#request({
+      v: HELPER_PROTOCOL_VERSION,
+      id: randomUUID(),
+      cmd: 'start_audio_capture',
+      mode: input.mode,
+      locale: input.locale,
+    });
+  }
+
+  async stopAudioCapture(): Promise<void> {
+    await this.#requireReady();
+    await this.#request({ v: HELPER_PROTOCOL_VERSION, id: randomUUID(), cmd: 'stop_audio_capture' });
+  }
+
+  async cancelAudioCapture(): Promise<void> {
+    await this.#requireReady();
+    await this.#request({ v: HELPER_PROTOCOL_VERSION, id: randomUUID(), cmd: 'cancel_audio_capture' });
+  }
+
+  async speakNative(input: { text: string; rate: number }): Promise<void> {
+    await this.#requireReady();
+    await this.#request({
+      v: HELPER_PROTOCOL_VERSION,
+      id: randomUUID(),
+      cmd: 'speak_native',
+      text: input.text,
+      rate: input.rate,
+    });
+  }
+
+  async playPcm(input: { sampleRate: number; pcm16: Uint8Array }): Promise<void> {
+    await this.#requireReady();
+    const chunkBytes = 64 * 1024;
+    if (input.pcm16.length === 0) {
+      await this.#request({
+        v: HELPER_PROTOCOL_VERSION,
+        id: randomUUID(),
+        cmd: 'play_pcm',
+        sampleRate: input.sampleRate,
+        pcmBase64: '',
+        final: true,
+      });
+      return;
+    }
+    for (let offset = 0; offset < input.pcm16.length; offset += chunkBytes) {
+      const end = Math.min(offset + chunkBytes, input.pcm16.length);
+      const chunk = input.pcm16.subarray(offset, end);
+      await this.#request({
+        v: HELPER_PROTOCOL_VERSION,
+        id: randomUUID(),
+        cmd: 'play_pcm',
+        sampleRate: input.sampleRate,
+        pcmBase64: Buffer.from(chunk).toString('base64'),
+        final: end >= input.pcm16.length,
+      });
+    }
+  }
+
+  async stopPlayback(): Promise<void> {
+    await this.#requireReady();
+    await this.#request({ v: HELPER_PROTOCOL_VERSION, id: randomUUID(), cmd: 'stop_playback' });
+  }
+
+  createVoiceAudioPort(osActions: MacosHelperVoiceOsActions): VoiceAudioPort {
+    return {
+      isAvailable: () => this.isAvailable(),
+      getPermissions: () => this.getSpeechPermissions(),
+      requestMicrophonePermission: () => osActions.requestMicrophonePermission(),
+      openPermissionSettings: kind => osActions.openPermissionSettings(kind),
+      startCapture: input => this.startAudioCapture(input),
+      stopCapture: () => this.stopAudioCapture(),
+      cancelCapture: () => this.cancelAudioCapture(),
+      speakNative: input => this.speakNative(input),
+      playPcm: input => this.playPcm(input),
+      stopPlayback: () => this.stopPlayback(),
+    };
   }
 
   shutdown(): Promise<void> {
@@ -345,6 +541,7 @@ export class MacosHelperSupervisor {
       this.#capabilities = [...message.capabilities];
       this.#clearHandshakeTimer();
       this.#setStatus('ready');
+      this.#redispatchVoiceHotkey();
       this.#settleStart('ready');
       return;
     }
@@ -352,12 +549,63 @@ export class MacosHelperSupervisor {
       this.#notify('onDisplaysChanged', this.#onDisplaysChanged, message.displays);
       return;
     }
-    this.#notify('onDragState', this.#onDragState, {
-      active: message.active,
-      hasFiles: message.hasFiles,
-      displayId: message.displayId,
-      cursor: message.cursor,
-      inWakeZone: message.inWakeZone,
+    if (message.event === 'drag_state') {
+      this.#notify('onDragState', this.#onDragState, {
+        active: message.active,
+        hasFiles: message.hasFiles,
+        displayId: message.displayId,
+        cursor: message.cursor,
+        inWakeZone: message.inWakeZone,
+      });
+      return;
+    }
+    if (message.event === 'voice_hotkey') {
+      this.#dispatch('onVoiceHotkey', this.#onVoiceHotkey, this.#voiceHotkeyListeners, message.action);
+      return;
+    }
+    if (message.event === 'audio_chunk') {
+      const pcm16 = new Uint8Array(Buffer.from(message.pcmBase64, 'base64'));
+      this.#dispatch('onAudioChunk', this.#onAudioChunk, this.#audioChunkListeners, {
+        pcmBase64: message.pcmBase64,
+        pcm16,
+        sampleRate: message.sampleRate,
+        rmsLevel: message.rmsLevel,
+      });
+      return;
+    }
+    if (message.event === 'audio_level') {
+      this.#dispatch('onAudioLevel', this.#onAudioLevel, this.#audioLevelListeners, message.rmsLevel);
+      return;
+    }
+    if (message.event === 'native_stt_partial') {
+      this.#dispatch('onNativeSttPartial', this.#onNativeSttPartial, this.#nativeSttPartialListeners, message.text);
+      return;
+    }
+    if (message.event === 'native_stt_final') {
+      this.#dispatch('onNativeSttFinal', this.#onNativeSttFinal, this.#nativeSttFinalListeners, message.text);
+      return;
+    }
+    if (message.event === 'native_stt_error') {
+      this.#dispatch('onNativeSttError', this.#onNativeSttError, this.#nativeSttErrorListeners, {
+        code: message.code,
+        message: message.message,
+      });
+      return;
+    }
+    this.#dispatch('onPlaybackEnded', this.#onPlaybackEnded, this.#playbackEndedListeners, message.reason);
+  }
+
+  #redispatchVoiceHotkey(): void {
+    const config = this.#voiceHotkey;
+    if (!config || !this.#capabilities.includes('native_speech')) return;
+    void this.#request({
+      v: HELPER_PROTOCOL_VERSION,
+      id: randomUUID(),
+      cmd: 'set_voice_hotkey',
+      key: config.key,
+      holdMs: config.holdMs,
+    }).catch(() => {
+      this.#log('warn', 'macOS helper voice hotkey could not be restored', { key: config.key });
     });
   }
 
@@ -569,6 +817,16 @@ export class MacosHelperSupervisor {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  #dispatch<Argument>(
+    name: string,
+    callback: ((argument: Argument) => void) | undefined,
+    listeners: Set<(argument: Argument) => void>,
+    argument: Argument,
+  ): void {
+    this.#notify(name, callback, argument);
+    for (const listener of [...listeners]) this.#notify(name, listener, argument);
   }
 
   #log(level: MacosHelperLogEvent['level'], message: string, details?: Record<string, unknown>): void {
