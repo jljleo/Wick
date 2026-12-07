@@ -87,6 +87,7 @@ export interface MacosHelperSupervisorOptions {
   baseBackoffMs?: number;
   requestTimeoutMs?: number;
   shutdownTimeoutMs?: number;
+  healthyResetMs?: number;
   onDisplaysChanged?: (displays: HelperDisplayMetrics[]) => void;
   onDragState?: (state: HelperDragState) => void;
   onStatusChanged?: (status: HelperStatus) => void;
@@ -135,6 +136,7 @@ export class MacosHelperSupervisor {
   readonly #baseBackoffMs: number;
   readonly #requestTimeoutMs: number;
   readonly #shutdownTimeoutMs: number;
+  readonly #healthyResetMs: number;
   readonly #onDisplaysChanged?: (displays: HelperDisplayMetrics[]) => void;
   readonly #onDragState?: (state: HelperDragState) => void;
   readonly #onStatusChanged?: (status: HelperStatus) => void;
@@ -165,11 +167,13 @@ export class MacosHelperSupervisor {
   #attemptInFlight = false;
   #restartCount = 0;
   #restartTimer: ReturnType<typeof setTimeout> | null = null;
+  #healthyTimer: ReturnType<typeof setTimeout> | null = null;
   #handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   #shutdownPromise: Promise<void> | null = null;
   #shuttingDown = false;
   #playbackGeneration = 0;
   #terminal = false;
+  #recoverable = false;
   #lineBuffer = '';
   #discardingLine = false;
 
@@ -182,6 +186,7 @@ export class MacosHelperSupervisor {
     this.#baseBackoffMs = options.baseBackoffMs ?? 250;
     this.#requestTimeoutMs = options.requestTimeoutMs ?? 2_000;
     this.#shutdownTimeoutMs = options.shutdownTimeoutMs ?? 2_000;
+    this.#healthyResetMs = options.healthyResetMs ?? 30_000;
     this.#onDisplaysChanged = options.onDisplaysChanged;
     this.#onDragState = options.onDragState;
     this.#onStatusChanged = options.onStatusChanged;
@@ -208,6 +213,18 @@ export class MacosHelperSupervisor {
 
   getStatus(): HelperStatus {
     return this.#status;
+  }
+
+  /** Recover from a transient restart-budget exhaustion; missing binaries stay terminal. */
+  async recover(): Promise<HelperStatus> {
+    if (this.#platform !== 'darwin' || this.#shuttingDown) return this.#status;
+    if (!this.#terminal) return this.start();
+    if (!this.#recoverable) return this.#status;
+    this.#terminal = false;
+    this.#recoverable = false;
+    this.#restartCount = 0;
+    this.#setStatus('degraded');
+    return this.start();
   }
 
   getCapabilities(): HelperCapability[] {
@@ -407,6 +424,7 @@ export class MacosHelperSupervisor {
       clearTimeout(this.#restartTimer);
       this.#restartTimer = null;
     }
+    this.#clearHealthyResetTimer();
     this.#clearHandshakeTimer();
     this.#shutdownPromise = this.#performShutdown();
     return this.#shutdownPromise;
@@ -560,6 +578,7 @@ export class MacosHelperSupervisor {
       this.#capabilities = [...message.capabilities];
       this.#clearHandshakeTimer();
       this.#setStatus('ready');
+      this.#armHealthyReset();
       this.#redispatchVoiceHotkey();
       this.#settleStart('ready');
       return;
@@ -698,7 +717,7 @@ export class MacosHelperSupervisor {
     if (this.#shuttingDown || this.#terminal || this.#restartTimer) return;
     const detail = error instanceof Error ? error.message : String(error);
     if (this.#restartCount >= this.#maxRestarts) {
-      this.#failTerminal('macOS helper restart budget exhausted', `${reason}: ${detail}`);
+      this.#failTerminal('macOS helper restart budget exhausted', `${reason}: ${detail}`, true);
       return;
     }
     const restart = this.#restartCount;
@@ -713,10 +732,12 @@ export class MacosHelperSupervisor {
     }, delay);
   }
 
-  #failTerminal(message: string, error: unknown): void {
+  #failTerminal(message: string, error: unknown, recoverable = false): void {
     this.#terminal = true;
+    this.#recoverable = recoverable;
     this.#capabilities = [];
     this.#clearHandshakeTimer();
+    this.#clearHealthyResetTimer();
     if (this.#restartTimer) {
       clearTimeout(this.#restartTimer);
       this.#restartTimer = null;
@@ -821,7 +842,24 @@ export class MacosHelperSupervisor {
   #setStatus(status: HelperStatus): void {
     if (this.#status === status) return;
     this.#status = status;
+    if (status !== 'ready') this.#clearHealthyResetTimer();
     this.#notify('onStatusChanged', this.#onStatusChanged, status);
+  }
+
+  #armHealthyReset(): void {
+    this.#clearHealthyResetTimer();
+    this.#healthyTimer = setTimeout(() => {
+      this.#healthyTimer = null;
+      if (this.#status !== 'ready') return;
+      this.#restartCount = 0;
+    }, this.#healthyResetMs);
+    (this.#healthyTimer as { unref?: () => void }).unref?.();
+  }
+
+  #clearHealthyResetTimer(): void {
+    if (!this.#healthyTimer) return;
+    clearTimeout(this.#healthyTimer);
+    this.#healthyTimer = null;
   }
 
   #notify<Argument>(
