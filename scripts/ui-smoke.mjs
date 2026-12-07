@@ -771,6 +771,7 @@ try {
         ['通用', 'settings-general'],
         ['日常浏览器', 'settings-browser'],
         ['按需看屏', 'settings-screen'],
+        ['语音交互', 'settings-voice'],
         ['灵动岛与快捷键', 'settings-hotkey'],
         ['命令、技能与 MCP', 'settings-commands'],
       ]) {

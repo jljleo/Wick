@@ -5,13 +5,12 @@ import { useAppStore } from '../store/app-store.ts';
 const titles = {
   'local-files': '本地文件与授权',
   'commands-skills-mcp': '命令、技能与 MCP',
-  voice: '语音输入',
 } as const;
 
 export function UpcomingCapabilitySection({
   section,
 }: {
-  section: Extract<SettingsSection, 'local-files' | 'commands-skills-mcp' | 'voice'>;
+  section: Extract<SettingsSection, 'local-files' | 'commands-skills-mcp'>;
 }) {
   const workspace = useAppStore(state => state.workspace);
 

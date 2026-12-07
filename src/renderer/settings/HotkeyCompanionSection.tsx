@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { CompanionHotkey } from '../../electron/contract.ts';
+import type { VoiceHotkey } from '../../voice/voice-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { Alert } from '../components/ui/alert.tsx';
@@ -17,8 +18,18 @@ const HOTKEYS: { value: CompanionHotkey; label: string }[] = [
   { value: 'disabled', label: '关闭' },
 ];
 
-export function HotkeyCompanionSection() {
+const VOICE_HOTKEYS: { value: VoiceHotkey; label: string }[] = [
+  { value: 'RightOption', label: '右 ⌥（推荐，长按对讲 / 短按免手按）' },
+  { value: 'LeftOption', label: '左 ⌥' },
+  { value: 'Fn', label: 'Fn' },
+  { value: 'Alt+Shift+V', label: '⌥ ⇧ V' },
+  { value: 'CommandOrControl+Shift+V', label: '⌘ ⇧ V' },
+  { value: 'disabled', label: '关闭' },
+];
+
+export function HotkeyCompanionSection({ onOpenVoiceSettings }: { onOpenVoiceSettings?: () => void }) {
   const state = useAppStore(store => store.companionState);
+  const voiceState = useAppStore(store => store.voiceState);
   const [error, setError] = useState('');
   const run = async (action: () => Promise<unknown>) => {
     try {
@@ -55,9 +66,9 @@ export function HotkeyCompanionSection() {
       )}
 
       <SettingSection title="唤出快捷键" className="space-y-3.5">
-        <SettingRow label="快捷键">
+        <SettingRow label="文字指令快捷键" description="用于唤出灵动岛并直接输入文字指令，默认 ⌥ Space。">
           <AppSelect
-            label="快捷键"
+            label="文字指令快捷键"
             value={state?.hotkey ?? 'Alt+Space'}
             onChange={value => {
               const hotkey = HOTKEYS.find(item => item.value === value)?.value;
@@ -67,6 +78,28 @@ export function HotkeyCompanionSection() {
             className="min-w-[200px]"
           />
         </SettingRow>
+
+        <SettingRow label="语音快捷键" description="长按对讲、短按免手按；右 Option 靠近方向键，不与其他快捷键冲突。">
+          <AppSelect
+            label="语音快捷键"
+            value={voiceState?.settings.voiceHotkey ?? 'RightOption'}
+            onChange={value => {
+              const voiceHotkey = VOICE_HOTKEYS.find(item => item.value === value)?.value;
+              const settings = voiceState?.settings;
+              if (voiceHotkey && settings) {
+                void run(() => getDesktopApi().setVoiceSettings({ ...settings, voiceHotkey }));
+              }
+            }}
+            options={VOICE_HOTKEYS}
+            className="min-w-[240px]"
+          />
+        </SettingRow>
+
+        <div className="settings-actions flex flex-wrap gap-2">
+          <Button type="button" variant="secondary" size="sm" onClick={() => onOpenVoiceSettings?.()}>
+            前往语音交互设置
+          </Button>
+        </div>
       </SettingSection>
 
       <SettingSection title="顶部灵动岛">

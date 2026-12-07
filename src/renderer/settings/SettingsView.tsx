@@ -1,5 +1,5 @@
 import { useEffect, useState, type JSX } from 'react';
-import { Box, Command, Folder, Globe, Keyboard, Monitor, Settings } from 'reicon-react';
+import { Box, Command, Folder, Globe, Keyboard, Microphone, Monitor, Settings } from 'reicon-react';
 import type { SettingsSection } from '../../electron/contract.ts';
 import type { PiSettings } from '../../pi/pi-contract.ts';
 import { cn } from '../lib/cn.ts';
@@ -9,6 +9,7 @@ import { GeneralSection } from './GeneralSection.tsx';
 import { HotkeyCompanionSection } from './HotkeyCompanionSection.tsx';
 import { BrowserSection } from './BrowserSection.tsx';
 import { ScreenSettingsSection } from './ScreenSettingsSection.tsx';
+import { VoiceSettingsSection } from './VoiceSettingsSection.tsx';
 import { UpcomingCapabilitySection } from './UpcomingCapabilitySection.tsx';
 
 export interface SettingsViewProps {
@@ -31,6 +32,7 @@ const groups = [
     items: [
       { id: 'browser', label: '日常浏览器', Icon: Globe, colorClass: 'bg-[rgba(60,197,135,0.16)] text-[var(--status-green)]' },
       { id: 'screen', label: '按需看屏', Icon: Monitor, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[#5B93D6]' },
+      { id: 'voice', label: '语音交互', Icon: Microphone, colorClass: 'bg-[rgba(217,132,22,0.16)] text-[var(--accent-text)]' },
       { id: 'local-files', label: '本地文件与授权', Icon: Folder, colorClass: 'bg-[rgba(224,138,26,0.16)] text-[var(--accent-text)]' },
       { id: 'commands-skills-mcp', label: '命令、技能与 MCP', Icon: Command, colorClass: 'bg-[var(--danger-soft)] text-[var(--status-red)]' },
     ],
@@ -110,11 +112,13 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
           ) : section === 'general' ? (
             <GeneralSection />
           ) : section === 'hotkey-companion' ? (
-            <HotkeyCompanionSection />
+            <HotkeyCompanionSection onOpenVoiceSettings={() => onSelectSection('voice')} />
           ) : section === 'browser' ? (
             <BrowserSection />
           ) : section === 'screen' ? (
             <ScreenSettingsSection />
+          ) : section === 'voice' ? (
+            <VoiceSettingsSection onOpenHotkeys={() => onSelectSection('hotkey-companion')} />
           ) : (
             <UpcomingCapabilitySection section={section} />
           )}
