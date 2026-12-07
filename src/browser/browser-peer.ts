@@ -92,7 +92,7 @@ export function classifyBrowserError(
   }
   if (error instanceof Error) {
     const message = sanitize(error.message);
-    const timeout = error.name === 'TimeoutError' || /\b(?:timed out|timeout)\b/i.test(message);
+    const timeout = error.name === 'TimeoutError' || /\b(?:timed out|timeout)\b/i.test(message) || message.includes('超时') || message.includes('504');
     return { code: timeout ? 'TIMEOUT' : 'BROWSER_ACTION_FAILED', message };
   }
   return { code: 'BROWSER_ACTION_FAILED', message: fallback };

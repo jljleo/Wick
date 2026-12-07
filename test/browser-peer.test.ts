@@ -16,6 +16,7 @@ import { Workbench } from '../src/core/workbench.ts';
 import { FakeRuntime, settings } from './agent-fixture.ts';
 import { BrowserBridgeServer } from '../src/browser/browser-bridge.ts';
 import { BrowserPeerSession } from '../src/browser/browser-peer.ts';
+import { classifyBrowserError } from '../src/browser/browser-peer.ts';
 
 test('浏览器 peer 只接受固定动作和无凭据的 HTTP(S) 地址', () => {
   const parse = (action: unknown) => browserActionSchema.safeParse(action);
@@ -526,6 +527,14 @@ test('BrowserCapability 在能力 seam 校验 openedTab 并生成动作摘要', 
   const failed = await failing.execute(run(), { name: 'wait_for', browserId: 'chrome-1', tabId: 1, ms: 10 });
   assert.deepEqual(failed.error, { code: 'BROWSER_ACTION_FAILED', message: '页面等待超时' });
   assert.equal(failed.event?.kind, 'error');
+});
+
+test('classifyBrowserError 将中文/504 超时文案归类为 TIMEOUT', () => {
+  const action = { name: 'wait_for', browserId: 'chrome-1', tabId: 1, ms: 10 } as const;
+  for (const message of ['浏览器扩展响应超时。', 'CDP error 504 Gateway Timeout']) {
+    assert.deepEqual(classifyBrowserError(action, new Error(message), false), { code: 'TIMEOUT', message });
+  }
+  assert.equal(classifyBrowserError(action, new UserError('页面等待超时'), false).code, 'BROWSER_ACTION_FAILED');
 });
 
 test('BrowserPeerSession click 捕获即时与短异步 openerTabId 新标签，captureScreenshot 仅复用已连接驱动', { timeout: 30000 }, async () => {

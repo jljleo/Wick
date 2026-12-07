@@ -47,7 +47,7 @@ const imageMimeTypeSchema = z.enum(['image/png', 'image/jpeg', 'image/gif', 'ima
 const inlineStageInputSchema = z.object({
   source: z.enum(['paste', 'drop']),
   label: z.string().trim().min(1).max(200),
-  mimeType: imageMimeTypeSchema,
+  mimeType: imageMimeTypeSchema.optional(),
   dataBase64: z.string().min(1).max(MAX_IMAGE_BASE64_LENGTH),
 }).strict();
 export const stageImageAttachmentInputSchema = inlineStageInputSchema;

@@ -97,6 +97,16 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
     assert.equal(shot.title, 'Driver fixture');
     assert.match(shot.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
     assert.equal(shot.screenshot.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    // scale:'css' 保持视口像素尺寸，避免 Retina 原分辨率把帧撑爆。
+    assert.equal(shot.screenshot.readUInt32BE(16), 1920);
+    assert.equal(shot.screenshot.readUInt32BE(20), 1080);
+    await assert.rejects(
+      bridge.sendCdpCommand(target.browserId, target.tabId, 'Runtime.evaluate', {
+        expression: `'x'.repeat(${16 * 1024 * 1024})`, returnByValue: true,
+      }),
+      (error: unknown) => error instanceof Error && error.message.includes('传输上限'),
+      '超大 CDP 响应必须回退为小型错误帧而不是 1009 断连',
+    );
     await driver.close();
     assert.equal(page.isClosed(), false);
     assert.equal(await page.title(), 'Driver fixture');

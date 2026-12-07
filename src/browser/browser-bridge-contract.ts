@@ -129,6 +129,9 @@ export const extensionMessageSchema = z.discriminatedUnion('type', [
     params: z.unknown().optional(),
   }).strict(),
   z.object({
+    type: z.literal('heartbeat'),
+  }).strict(),
+  z.object({
     type: z.literal('cdp_detached'),
     tabId: z.number().int().positive(),
     reason: z.string().max(200).optional(),

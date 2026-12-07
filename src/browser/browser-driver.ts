@@ -66,7 +66,7 @@ export class BrowserDriver {
       title: await this.page.title(),
       url: this.page.url(),
       snapshot,
-      ...(screenshot ? { screenshot: await this.page.screenshot({ type: 'png', timeout: actionTimeout }) } : {}),
+      ...(screenshot ? { screenshot: await this.page.screenshot({ type: 'png', scale: 'css', timeout: actionTimeout }) } : {}),
     };
   }
 
@@ -75,7 +75,7 @@ export class BrowserDriver {
     return {
       title: await this.page.title(),
       url: this.page.url(),
-      screenshot: await this.page.screenshot({ type: 'png', timeout: actionTimeout }),
+      screenshot: await this.page.screenshot({ type: 'png', scale: 'css', timeout: actionTimeout }),
     };
   }
 
