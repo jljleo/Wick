@@ -6,6 +6,7 @@ import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
+import { appendVoiceTranscript, VoiceInputButton } from '../components/VoiceInputButton.tsx';
 import { ImageContextBar, imageFilesFromDataTransfer } from '../components/ImageContextBar.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { modelSupportsImage, needsBrowserOutcomeReview, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
@@ -41,6 +42,8 @@ export function TaskComposer({
   const homeTaskId = useAppStore(state => state.companionState?.homeTaskId ?? null);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
+  const voiceDraft = useAppStore(state => state.voiceDraft);
+  const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const scope: ScreenInputScope = `task:${task.id}`;
   const screenContext = useAppStore(state => state.screenContexts[scope]);
   const stagedImages = screenContext?.stagedImages ?? [];
@@ -48,6 +51,7 @@ export function TaskComposer({
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [voiceHint, setVoiceHint] = useState('');
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const paused = task.status === 'paused';
   const needsReview = needsBrowserOutcomeReview(task);
@@ -75,6 +79,17 @@ export function TaskComposer({
   useEffect(() => {
     if (!blocked && !busy && task.status !== 'running') textareaRef.current?.focus();
   }, [task.id]);
+
+  useEffect(() => {
+    if (!voiceDraft || voiceDraft.target.kind !== 'task' || voiceDraft.target.taskId !== task.id) return;
+    const consumed = consumeVoiceDraft();
+    if (!consumed) return;
+    onDraftChange({ ...draft, text: appendVoiceTranscript(draft.text, consumed.text) });
+    setVoiceHint(consumed.reason === 'send_failed'
+      ? consumed.error || '语音转写填入失败，请手动输入。'
+      : '已填入语音转写，请核对后发送。');
+    textareaRef.current?.focus();
+  }, [consumeVoiceDraft, draft, onDraftChange, task.id, voiceDraft]);
 
   const update = (next: ComposerDraft) => {
     onDraftChange(next);
@@ -290,6 +305,10 @@ export function TaskComposer({
             <p className="mt-1 mb-0 text-[12px] text-[var(--text-secondary)]">任务已暂停，可发送介入指令。</p>
           ) : null}
 
+          {voiceHint && (
+            <p role="status" className="mt-1 mb-0 text-[12px] text-[var(--text-secondary)]">{voiceHint}</p>
+          )}
+
           {notice && (
             <p role="alert" className="workbench-error mt-1.5 mb-0 flex flex-wrap items-center gap-2 text-[12px] text-[var(--status-red)]">
               <span>{notice}</span>
@@ -326,6 +345,12 @@ export function TaskComposer({
             />
             <div className="flex min-w-0 items-center gap-2">
               <ComposerCharacterCount length={draft.text.length} limit={limit} />
+              <VoiceInputButton
+                target={{ kind: 'task', taskId: task.id }}
+                stagedImageIds={stagedImages.map(image => image.id)}
+                browserTarget={draft.target}
+                disabled={busy || blocked}
+              />
               <ComposerModelPicker taskId={task.id} model={model} align="end" />
               {task.status === 'running' ? (
                 <>

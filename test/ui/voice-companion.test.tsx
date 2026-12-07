@@ -1,0 +1,324 @@
+import { useState } from 'react';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { userEvent } from '@testing-library/user-event';
+import { afterEach, describe, expect, test } from 'vitest';
+import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
+import { IslandVoiceListening } from '../../src/renderer/companion/IslandVoiceListening.tsx';
+import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
+import { useAppStore } from '../../src/renderer/store/app-store.ts';
+import type { VoiceStateSnapshot } from '../../src/voice/voice-contract.ts';
+import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+
+let uninstall: (() => void) | undefined;
+let unsubscribe: (() => void) | undefined;
+
+afterEach(() => {
+  unsubscribe?.();
+  uninstall?.();
+  unsubscribe = undefined;
+  uninstall = undefined;
+  useAppStore.getState().resetForTest();
+});
+
+async function boot(fake: FakeGoalLeadBridge) {
+  uninstall = fake.installAsWindowGlobal();
+  await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+}
+
+async function setVoice(fake: FakeGoalLeadBridge, patch: Partial<VoiceStateSnapshot>) {
+  await act(async () => {
+    (fake as unknown as { patchVoiceState(next: Partial<VoiceStateSnapshot>): void }).patchVoiceState(patch);
+  });
+}
+
+async function emitDraft(fake: FakeGoalLeadBridge, draft: Parameters<FakeGoalLeadBridge['emitVoiceDraft']>[0]) {
+  await act(async () => { fake.emitVoiceDraft(draft); });
+}
+
+function configure(fake: FakeGoalLeadBridge) {
+  fake.setAgentState({
+    available: true,
+    settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 },
+  });
+}
+
+async function mountCompanion(fake: FakeGoalLeadBridge) {
+  if (fake.companionState.surface === 'idle') {
+    fake.companionState.surface = 'input';
+    fake.companionState.drawerOpen = true;
+  }
+  await boot(fake);
+  render(<CompanionRoot />);
+}
+
+async function mountWorkbench(fake: FakeGoalLeadBridge, initial: string | null = null) {
+  await boot(fake);
+  function Wrapper() {
+    const [selected, setSelected] = useState(initial);
+    return <WorkbenchView selectedTaskId={selected} onSelectTask={setSelected} onOpenSettings={() => {}} />;
+  }
+  render(<Wrapper />);
+}
+
+function barHeights(): string[] {
+  return Array.from(screen.getByTestId('island-voice-meter').children)
+    .map(bar => (bar as HTMLElement).style.height);
+}
+
+describe('island voice listening surface', () => {
+  test('notch form keeps the hardware safe zone centred between symmetric wings', async () => {
+    const fake = new FakeGoalLeadBridge();
+    await boot(fake);
+    await setVoice(fake, { phase: 'listening', partialTranscript: '明天下午三点' });
+    render(<IslandVoiceListening form="notch" reduceMotion={false} />);
+
+    const grid = screen.getByLabelText('语音聆听');
+    const zone = screen.getByTestId('island-notch-safe-zone');
+    expect(zone.style.width).toBe('var(--island-notch-width)');
+    expect(zone.style.pointerEvents).toBe('none');
+    expect(zone).not.toHaveAttribute('hidden');
+    expect(grid.children[0]).toHaveClass('island-reserved-left');
+    expect(grid.children[1]).toBe(zone);
+    expect(grid.children[2]).toHaveClass('island-reserved-right');
+    expect(screen.getByText('正在聆听')).toBeInTheDocument();
+    expect(screen.getByText('明天下午三点')).toBeInTheDocument();
+  });
+
+  test('pill form hides the safe zone and keeps the compact bar', async () => {
+    const fake = new FakeGoalLeadBridge();
+    await boot(fake);
+    await setVoice(fake, { phase: 'starting' });
+    render(<IslandVoiceListening form="pill" reduceMotion={false} />);
+
+    expect(screen.getByTestId('island-notch-safe-zone')).toHaveAttribute('hidden');
+    expect(screen.getByText('正在准备麦克风')).toBeInTheDocument();
+    expect(screen.getByText('说完即可松开')).toBeInTheDocument();
+  });
+
+  test('waveform bars follow audioLevel and freeze when reduced motion or transcribing', async () => {
+    const fake = new FakeGoalLeadBridge();
+    await boot(fake);
+    await setVoice(fake, { phase: 'listening', audioLevel: 0.9 });
+    render(<IslandVoiceListening form="notch" reduceMotion={false} />);
+    const loud = barHeights();
+    expect(loud).toHaveLength(5);
+
+    await setVoice(fake, { audioLevel: 0.1 });
+    const quiet = barHeights();
+    expect(quiet).not.toEqual(loud);
+    expect(parseInt(quiet[2]!, 10)).toBeLessThan(parseInt(loud[2]!, 10));
+
+    await setVoice(fake, { audioLevel: 0.9, phase: 'transcribing' });
+    const transcribing = barHeights();
+    await setVoice(fake, { audioLevel: 0.2 });
+    expect(barHeights()).toEqual(transcribing);
+
+    cleanup();
+    await setVoice(fake, { phase: 'listening', audioLevel: 0.9 });
+    render(<IslandVoiceListening form="notch" reduceMotion />);
+    const staticLoud = barHeights();
+    await setVoice(fake, { audioLevel: 0.1 });
+    expect(barHeights()).toEqual(staticLoud);
+  });
+
+  test('submit and cancel wings call the capture controls and Esc cancels immediately', async () => {
+    const fake = new FakeGoalLeadBridge();
+    await boot(fake);
+    await setVoice(fake, { phase: 'listening' });
+    render(<IslandVoiceListening form="notch" reduceMotion />);
+
+    await userEvent.click(screen.getByRole('button', { name: '停止并识别' }));
+    expect(fake.recordCalls('stopVoiceCapture')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '停止并识别' })).toBeDisabled();
+
+    await userEvent.click(screen.getByRole('button', { name: '取消语音' }));
+    expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1);
+
+    await setVoice(fake, { phase: 'listening' });
+    const blocked = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    blocked.preventDefault();
+    window.dispatchEvent(blocked);
+    expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(2);
+  });
+
+  test('error banner routes each guidance action to its exact destination', async () => {
+    const fake = new FakeGoalLeadBridge();
+    await boot(fake);
+    await setVoice(fake, {
+      phase: 'error',
+      error: { code: 'permission_denied', message: '麦克风权限被拒绝', action: 'open_mic_settings' },
+    });
+    render(<IslandVoiceListening form="notch" reduceMotion />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('麦克风权限被拒绝');
+    expect(screen.getByRole('button', { name: '停止并识别' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: '打开麦克风设置' }));
+    expect(fake.recordCalls('openVoicePermissionSettings').at(-1)).toEqual([{ kind: 'microphone' }]);
+
+    await setVoice(fake, {
+      error: { code: 'speech_unavailable', message: '语音识别不可用', action: 'open_speech_settings' },
+    });
+    await userEvent.click(screen.getByRole('button', { name: '打开语音识别设置' }));
+    expect(fake.recordCalls('openVoicePermissionSettings').at(-1)).toEqual([{ kind: 'speechRecognition' }]);
+
+    await setVoice(fake, {
+      error: { code: 'not_configured', message: '请先完成语音设置', action: 'open_voice_settings' },
+    });
+    await userEvent.click(screen.getByRole('button', { name: '打开语音设置' }));
+    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'settings', settingsSection: 'voice' }]);
+  });
+});
+
+describe('voice entrypoints outside the island wings', () => {
+  test('hover peek microphone starts a home capture', async () => {
+    const fake = new FakeGoalLeadBridge();
+    fake.companionState.surface = 'hover_peek';
+    await boot(fake);
+    render(<CompanionRoot />);
+
+    await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
+    expect(fake.recordCalls('startVoiceCapture').at(-1)).toEqual([{ target: { kind: 'home' }, triggerMode: 'hands_free' }]);
+  });
+
+  test('island drawer microphone targets home or the attached task and the Wave 1 notice is gone', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+    expect(screen.queryByText('语音交互将在 Wave 2 接入')).not.toBeInTheDocument();
+    expect(screen.queryByText('语音播报将在 Wave 2 接入')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
+    expect(fake.recordCalls('startVoiceCapture').at(-1)).toEqual([{ target: { kind: 'home' }, triggerMode: 'hands_free' }]);
+
+    await remount(fake);
+    const task = fake.seedTask({ title: '语音任务' });
+    fake.companionState.commandTaskId = task.id;
+    fake.companionState.surface = 'input';
+    fake.companionState.drawerOpen = true;
+    await mountCompanion(fake);
+
+    await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
+    expect(fake.recordCalls('startVoiceCapture').at(-1)).toEqual([
+      { target: { kind: 'task', taskId: task.id }, triggerMode: 'hands_free' },
+    ]);
+  });
+
+  test('island drawer speaker interrupts playback while speaking and toggles ttsEnabled when idle', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+
+    const speaker = screen.getByRole('button', { name: '语音播报' });
+    expect(speaker).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(speaker);
+    expect(fake.recordCalls('setVoiceSettings').at(-1)).toEqual([{ ...fake.voiceState.settings, ttsEnabled: false }]);
+
+    await setVoice(fake, { phase: 'speaking', activeTtsTier: 'local' });
+    const interrupt = screen.getByRole('button', { name: '停止播报' });
+    expect(interrupt).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(interrupt);
+    expect(fake.recordCalls('stopVoicePlayback')).toHaveLength(1);
+  });
+
+  test('island drawer fills matching voice drafts and keeps unrelated destinations untouched', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const task = fake.seedTask({ title: '别的任务' });
+    fake.companionState.commandTaskId = task.id;
+    await mountCompanion(fake);
+    const input = screen.getByTestId('companion-command-input');
+    await userEvent.type(input, '已有草稿');
+
+    await emitDraft(fake, { text: '首页转写', target: { kind: 'home' }, reason: 'review' });
+    expect(input).toHaveValue('已有草稿');
+    expect(useAppStore.getState().voiceDraft).not.toBeNull();
+
+    await emitDraft(fake, { text: '任务转写', target: { kind: 'task', taskId: task.id }, reason: 'review' });
+    expect(input).toHaveValue('已有草稿 任务转写');
+    expect(screen.getByText('已填入语音转写，请核对后发送。')).toBeInTheDocument();
+    expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]);
+
+    await emitDraft(fake, {
+      text: '任务转写失败',
+      target: { kind: 'task', taskId: task.id },
+      reason: 'send_failed',
+      error: '语音消息发送失败',
+    });
+    expect(input).toHaveValue('已有草稿 任务转写 任务转写失败');
+    expect(screen.getByText('语音消息发送失败')).toBeInTheDocument();
+  });
+});
+
+describe('workbench voice entrypoints', () => {
+  test('home and task composers route capture to their own targets', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountWorkbench(fake);
+    await userEvent.click(await screen.findByRole('button', { name: '语音输入' }));
+    expect(fake.recordCalls('startVoiceCapture').at(-1)).toEqual([{ target: { kind: 'home' }, triggerMode: 'hands_free' }]);
+
+    await remount(fake);
+    const task = fake.seedTask({ title: '语音工作' });
+    await mountWorkbench(fake, task.id);
+    await userEvent.click(await screen.findByRole('button', { name: '语音输入' }));
+    expect(fake.recordCalls('startVoiceCapture').at(-1)).toEqual([
+      { target: { kind: 'task', taskId: task.id }, triggerMode: 'hands_free' },
+    ]);
+  });
+
+  test('speaking turns the composer microphone into an interrupt control', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountWorkbench(fake);
+    await setVoice(fake, { phase: 'speaking', activeTtsTier: 'local' });
+
+    const interrupt = await screen.findByRole('button', { name: '停止播报' });
+    expect(interrupt).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(interrupt);
+    expect(fake.recordCalls('stopVoicePlayback')).toHaveLength(1);
+  });
+
+  test('composers append review and send_failed drafts without crossing tasks', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const task = fake.seedTask({ title: '目标工作' });
+    const other = fake.seedTask({ title: '无关工作' });
+    await mountWorkbench(fake, task.id);
+    const input = await screen.findByLabelText('任务消息');
+    await userEvent.type(input, '已有内容');
+
+    await emitDraft(fake, { text: '别人家的转写', target: { kind: 'task', taskId: other.id }, reason: 'review' });
+    expect(input).toHaveValue('已有内容');
+    expect(useAppStore.getState().voiceDraft).not.toBeNull();
+
+    await emitDraft(fake, { text: '任务语音', target: { kind: 'task', taskId: task.id }, reason: 'review' });
+    expect(input).toHaveValue('已有内容 任务语音');
+    expect(screen.getByText('已填入语音转写，请核对后发送。')).toBeInTheDocument();
+
+    await emitDraft(fake, {
+      text: '补发的语音',
+      target: { kind: 'task', taskId: task.id },
+      reason: 'send_failed',
+      error: '语音发送失败',
+    });
+    expect(input).toHaveValue('已有内容 任务语音 补发的语音');
+    expect(screen.getByText('语音发送失败')).toBeInTheDocument();
+
+    await remount(fake);
+    await mountWorkbench(fake);
+    const home = await screen.findByLabelText('WALLA 消息');
+    await userEvent.type(home, '首页已有');
+    await emitDraft(fake, { text: '首页语音', target: { kind: 'home' }, reason: 'review' });
+    expect(home).toHaveValue('首页已有 首页语音');
+  });
+});
+
+async function remount(fake: FakeGoalLeadBridge) {
+  cleanup();
+  unsubscribe?.();
+  unsubscribe = undefined;
+  await setVoice(fake, { phase: 'idle', error: null });
+}
