@@ -82,6 +82,7 @@ function defaultReadGitHooksPath(rootDir) {
 async function defaultReadNativeHelperHealth(rootDir, platform = process.platform) {
   const helperPath = join(rootDir, 'dist', 'native', 'walla-helper');
   const sourcePath = join(rootDir, 'native', 'macos-helper', 'main.swift');
+  const plistPath = join(rootDir, 'native', 'macos-helper', 'Info.plist');
   if (platform !== 'darwin') {
     return {
       supported: false,
@@ -127,13 +128,15 @@ async function defaultReadNativeHelperHealth(rootDir, platform = process.platfor
       swiftcError = redactSecrets(errorLine);
     }
   }
-  const [helperStat, sourceStat] = await Promise.all([
+  const [helperStat, sourceStat, plistStat] = await Promise.all([
     stat(helperPath).catch(() => null),
     stat(sourcePath).catch(() => null),
+    stat(plistPath).catch(() => null),
   ]);
   const helperExists = Boolean(helperStat?.isFile());
   const helperExecutable = Boolean(helperStat?.isFile() && (helperStat.mode & 0o111) !== 0);
-  const helperStale = Boolean(helperStat && sourceStat && helperStat.mtimeMs < sourceStat.mtimeMs);
+  const sourceMtime = Math.max(sourceStat?.mtimeMs ?? 0, plistStat?.mtimeMs ?? 0);
+  const helperStale = Boolean(helperStat && sourceMtime > 0 && helperStat.mtimeMs < sourceMtime);
   return {
     supported: true,
     swiftcVersion,
@@ -451,7 +454,7 @@ export function formatDoctorReport(report) {
       lines.push('  ! macOS CommandLineTools modulemap conflict — reinstall CommandLineTools (sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install)');
     }
     if (nh.helperStale) {
-      lines.push('  ! dist/native/walla-helper is older than native/macos-helper/main.swift (run: npm run build)');
+      lines.push('  ! dist/native/walla-helper is older than native/macos-helper/main.swift or Info.plist (run: npm run build)');
     }
   }
 

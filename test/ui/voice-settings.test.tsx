@@ -150,6 +150,9 @@ test('语音交互与灵动岛双向交叉链接，语音快捷键保存并提�
   await mount(fake, 'hotkey-companion');
 
   expect(screen.getByText('文字指令快捷键')).toBeInTheDocument();
+  for (const label of ['文字指令快捷键', '语音快捷键']) {
+    expect(screen.getByLabelText(label).className).toContain('w-[220px] shrink-0');
+  }
   await userEvent.click(screen.getByRole('button', { name: '前往语音交互设置' }));
   expect(screen.getByRole('heading', { name: '语音交互' })).toBeInTheDocument();
 
@@ -157,6 +160,7 @@ test('语音交互与灵动岛双向交叉链接，语音快捷键保存并提�
   expect(screen.getByRole('heading', { name: '灵动岛与快捷键' })).toBeInTheDocument();
 
   await userEvent.click(screen.getByLabelText('语音快捷键'));
+  expect(await screen.findByRole('option', { name: '右 ⌥（推荐，长按/短按）' })).toBeInTheDocument();
   await userEvent.click(await screen.findByRole('option', { name: '关闭' }));
   await waitFor(() => expect(fake.recordCalls('setVoiceSettings').at(-1)?.[0]).toMatchObject({ voiceHotkey: 'disabled' }));
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -481,6 +481,16 @@ function startRealHelper() {
   assert.equal(stat.mode & 0o777, 0o755, `${binary} must be executable with mode 0755`);
   return binary;
 }
+
+test('helper binary embeds its own TCC privacy usage descriptions', {
+  skip: process.platform !== 'darwin',
+}, () => {
+  const binary = startRealHelper();
+  const embedded = execFileSync('otool', ['-P', binary], { encoding: 'utf8' });
+  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
+    assert.ok(embedded.includes(key), `${binary} 的 __TEXT,__info_plist 缺少 ${key}`);
+  }
+});
 
 function realHelperHarness(child: import('node:child_process').ChildProcessWithoutNullStreams) {
   let buffer = '';
