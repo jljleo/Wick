@@ -171,9 +171,18 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     const drawer = await page.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat' }));
     assert.equal(drawer.drawerOpen, true);
     assert.equal(drawer.surface, 'input');
-    const mouseEvents = await app.evaluate(() =>
+    // Opening the drawer without the pointer over the card keeps transparent canvas areas click-through.
+    const mouseEventsAfterOpen = await app.evaluate(() =>
       (globalThis as typeof globalThis & { __wallaMouseEvents: Array<{ ignore: boolean; forward?: boolean }> }).__wallaMouseEvents);
-    assert.deepEqual(mouseEvents.at(-1), { ignore: false });
+    assert.deepEqual(mouseEventsAfterOpen.at(-1), { ignore: true, forward: true });
+    // Moving the pointer onto the visible island card turns click-through off so the card stays interactive.
+    const cardBox = await page.locator('[data-testid="island-shell"]').boundingBox();
+    assert.ok(cardBox && cardBox.width > 0 && cardBox.height > 0, 'drawer island shell should have visible bounds');
+    await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
+    await page.waitForTimeout(50);
+    const mouseEventsOnCard = await app.evaluate(() =>
+      (globalThis as typeof globalThis & { __wallaMouseEvents: Array<{ ignore: boolean; forward?: boolean }> }).__wallaMouseEvents);
+    assert.deepEqual(mouseEventsOnCard.at(-1), { ignore: false });
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.focus();
     });
