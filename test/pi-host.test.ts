@@ -608,7 +608,7 @@ test('testConnection 通过 probe worker 真实探测所选模型权限并脱敏
   } finally { await host.shutdown(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test('空闲常驻会话不阻塞模型配置，真实执行中的 Run 仍然锁定', async () => {
+test('模型配置只受设置/认证操作锁定，真实执行中的 Run 只影响 locked', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-host-idle-lock-'));
   let hasActiveExecution = false;
   const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const],
@@ -646,8 +646,11 @@ test('空闲常驻会话不阻塞模型配置，真实执行中的 Run 仍然锁
     assert.equal(host.snapshot().settings.timeoutMinutes, 9);
     await host.refresh();
     hasActiveExecution = true;
+    // A running task already owns its resolved model; default settings stay configurable.
     assert.equal(host.snapshot().locked, true);
-    await assert.rejects(host.configure({ ...settings(), timeoutMinutes: 7 }), /任务或设置操作进行中/);
+    assert.equal(host.snapshot().configurationLocked, false);
+    await host.configure({ ...settings(), timeoutMinutes: 7 });
+    assert.equal(host.snapshot().settings.timeoutMinutes, 7);
     // Read-only probes and catalog refreshes stay available while a task executes.
     assert.equal((await host.testConnection({ provider: 'fixture', model: 'model' })).ok, true);
     await host.refresh();

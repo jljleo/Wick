@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
@@ -11,6 +11,7 @@ let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
 
 afterEach(() => {
+  cleanup();
   unsubscribe?.();
   uninstall?.();
   unsubscribe = undefined;

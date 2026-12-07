@@ -34,6 +34,13 @@ export function IslandQuickLook({
   }, [taskId]);
 
   useEffect(() => {
+    if (!escapeHint) return;
+    if (!draftDirty) { setEscapeHint(false); return; }
+    const timer = setTimeout(() => setEscapeHint(false), ESCAPE_HINT_MS);
+    return () => clearTimeout(timer);
+  }, [escapeHint, draftDirty]);
+
+  useEffect(() => {
     if (!valid) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
@@ -70,7 +77,7 @@ export function IslandQuickLook({
   return (
     <section className="island-quicklook" data-testid="island-quicklook" aria-label="岛内预览">
       <div className="island-quicklook-body">
-        {escapeHint && <p role="status" className="island-quicklook-fallback-note">再按一次 Esc 收起（草稿已保留）</p>}
+        {escapeHint && <p role="status" className="island-quicklook-fallback-note">再按一次 Esc 放弃草稿并收起</p>}
         <QuickLookView
           taskId={taskId}
           onClose={onClose}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
@@ -492,6 +492,13 @@ test('helper binary embeds its own TCC privacy usage descriptions', {
   for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
     assert.ok(embedded.includes(key), `${binary} 的 __TEXT,__info_plist 缺少 ${key}`);
   }
+});
+
+test('原生 helper 播放等待真实播出，且输出设备变更不伪造 player 已摘除', () => {
+  const source = readFileSync(join(import.meta.dirname, '..', 'native', 'macos-helper', 'main.swift'), 'utf8');
+  assert.match(source, /completionCallbackType: \.dataPlayedBack/);
+  const configurationChange = source.slice(source.indexOf('func handlePlaybackConfigurationChange()'));
+  assert.doesNotMatch(configurationChange.slice(0, configurationChange.indexOf('emitPlaybackEnded("error")')), /playerAttached = false/);
 });
 
 function realHelperHarness(child: import('node:child_process').ChildProcessWithoutNullStreams) {

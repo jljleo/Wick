@@ -153,6 +153,25 @@ export function CompanionRoot(): JSX.Element {
     schedulePassthroughRestore();
   };
 
+  // Host-driven changes can flip passthrough out of band; never trust the cached value across them.
+  useEffect(() => {
+    passthroughRef.current = null;
+    if (renderedSurface === 'drop_zone' || overIslandRef.current || document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
+    clearTimer(leaveTimerRef);
+    setPassthrough(true);
+  }, [renderedSurface, state?.drawerOpen, state?.previewTaskId]);
+
+  useEffect(() => {
+    const unsubscribe = getDesktopApi().onCompanionEvent(event => {
+      if (event.kind !== 'summon') return;
+      passthroughRef.current = null;
+      if (renderedSurfaceRef.current === 'drop_zone' || overIslandRef.current || document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
+      clearTimer(leaveTimerRef);
+      setPassthrough(true);
+    });
+    return unsubscribe;
+  }, []);
+
   // Only the surface currently on screen needs its detail; approval/delivery cards fetch their own.
   const activeTaskId = showQuickLook ? quickLookTaskId : renderedSurface === 'input' ? state?.homeTaskId ?? null : null;
   useEffect(() => {

@@ -232,6 +232,9 @@ ${capabilityPrompt}
             rawStopReason: event.message.rawStopReason,
             diagnostics: event.message.diagnostics,
           });
+        } else {
+          // Pi SDK auto-retry may recover a transient failure; a later clean finish clears it.
+          providerFailure = null;
         }
         const text = event.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
         finalText = text;

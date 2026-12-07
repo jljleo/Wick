@@ -71,7 +71,6 @@ export class PiHost implements AgentRuntime {
       detail: !this.#catalog.length ? this.#detail : !modelExists ? '请先连接供应商并选择默认 Agent 模型。' : !provider?.configured ? '默认 Agent 模型尚未连接账号。' : this.#detail,
       auth: this.#auth, authProvider: this.#authProvider });
   }
-  #idle() { if (this.#hasActiveExecution() || this.#mutating || this.#authDone) throw new UserError('任务或设置操作进行中，请完成后重试。', 409); }
   /** Mutating/auth-only lock: read-only probes and catalog refreshes must not wait for a running task. */
   #configIdle() { if (this.#mutating || this.#authDone) throw new UserError('设置操作进行中，请完成后重试。', 409); }
   #claimCatalog(): number { return ++this.#catalogEpoch; }
@@ -95,7 +94,7 @@ export class PiHost implements AgentRuntime {
     this.#settings = settings;
   }
   async configure(raw: PiSettings) {
-    this.#idle();
+    this.#configIdle();
     let settings = piSettingsSchema.parse(raw);
     settings = {
       ...settings,

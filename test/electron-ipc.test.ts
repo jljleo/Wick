@@ -1901,3 +1901,44 @@ test('restartBrowserBridge 注册且模型配置锁只按 configurationLocked �
   );
   await assert.rejects(async () => handlers.get('disconnectProvider')?.({ provider: 'anthropic' }), /正在被运行中的任务使用/);
 });
+
+test('selectModel 在其它任务执行时仍可切换空闲任务，只有执行中的任务本身返回 409', async () => {
+  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const registerAction = (<T,>(method: string, _schema: unknown, operation: (input: T) => unknown) => {
+    handlers.set(method, operation as (input: unknown) => Promise<unknown>);
+  }) as unknown as RegisterIpcAction;
+  const runningTaskId = randomUUID(), idleTaskId = randomUUID();
+  const settings = {
+    version: 3 as const,
+    agent: { provider: 'anthropic', model: 'x', thinkingLevel: 'off' as const },
+    timeoutMinutes: 5,
+    maxTurns: 16,
+  };
+  let configured = 0;
+  const dependencies = {
+    lead: {
+      workspace: () => ({ tasks: [], skills: [], busy: true }),
+      selectTaskModel: async (taskId: string) => {
+        if (taskId === runningTaskId) throw Object.assign(new Error('任务正在执行，不能切换模型。'), { statusCode: 409 });
+      },
+    },
+    companion: { broadcastSync: () => {} },
+    store: {},
+    agentRuntime: {
+      snapshot: () => ({ configurationLocked: false }),
+      configure: async () => { configured += 1; return { settings, locked: true, configurationLocked: false }; },
+    },
+    browserBridge: {},
+    openExternal: async () => {},
+    revealBrowserExtension: async () => {},
+    reportRendererEvent: () => {},
+  } as unknown as IpcActionDependencies;
+  registerIpcActions(registerAction, dependencies);
+
+  await handlers.get('selectModel')?.({ ...settings, taskId: idleTaskId });
+  assert.equal(configured, 1);
+  await assert.rejects(
+    async () => handlers.get('selectModel')?.({ ...settings, taskId: runningTaskId }),
+    /任务正在执行，不能切换模型/,
+  );
+});

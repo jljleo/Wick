@@ -118,6 +118,19 @@ test('BUG-0147：SDK 模型错误保留分类并带入用户可见消息', async
     await session.close();
   } finally { await f.clean(); }
 });
+test('自动重试成功后清除首次失败的 providerFailure，不丢弃成功回复', async () => {
+  const f = await fixture();
+  try {
+    const session = await openPiSession(f.input, f.noPeers, f.runtime);
+    f.faux.setResponses([
+      fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'HTTP 503 Service Unavailable' }),
+      fauxAssistantMessage('重试后成功。'),
+    ]);
+    const result = await session.run(f.runInput('触发自动重试'));
+    assert.equal(result.text, '重试后成功。');
+    await session.close();
+  } finally { await f.clean(); }
+});
 test('模型失败读取 SDK diagnostics 的 HTTP 状态，而不是只匹配错误文本', async () => {
   const f = await fixture();
   try {

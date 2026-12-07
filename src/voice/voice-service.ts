@@ -450,6 +450,7 @@ export class VoiceService {
   }
 
   handleNativeSttPartial(text: string): void {
+    if (this.#activeSttTier !== 'native') return;
     if (this.#phase !== 'listening' && this.#phase !== 'transcribing') return;
     this.#partialTranscript = text;
     if (text.trim()) {
@@ -462,6 +463,7 @@ export class VoiceService {
   }
 
   async handleNativeSttFinal(text: string): Promise<void> {
+    if (this.#activeSttTier !== 'native') return;
     if (this.#phase !== 'listening' && this.#phase !== 'transcribing') return;
     const session = this.#session;
     this.#clearTimers();
@@ -687,6 +689,10 @@ export class VoiceService {
       if (this.#phase !== 'transcribing') return;
       const text = this.#partialTranscript.trim();
       if (text) {
+        // Abandon the still-running native/local recognition so a late final cannot hit the next task.
+        this.#session += 1;
+        void this.#audioPort.cancelCapture().catch(() => {});
+        void this.#inferencePort.cancelStt().catch(() => {});
         void this.#deliver(text);
         return;
       }
