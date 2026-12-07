@@ -1,0 +1,36 @@
+---
+status: accepted
+---
+
+# Zero-Cost Offline Voice Pipeline, Unified Host Audio, and Dual-Hotkey Routing
+
+> **Implementation status**: This ADR defines the **frozen Wave 2 target architecture** scheduled in [tasks/todo.md](../../tasks/todo.md). Production code in `src/` has not yet implemented Wave 2 voice capture, inference, or TTS playback.
+
+To deliver zero-cost, offline-first voice interaction for WALLA without loosening Renderer CSP (`connect-src 'none'`), exposing microphone APIs to the Renderer, or requiring macOS Accessibility/Input Monitoring permissions just to speak, Wave 2 adopts a **host-owned 3-tier voice pipeline** with **unified Swift Helper audio I/O**, **isolated `utilityProcess` local inference (`sherpa-onnx-node`)**, **split text vs. voice hotkeys**, and **strict zero-disk raw audio retention**.
+
+## Considered Options
+
+- **Single `Alt+Space` key handling text drawer + hands-free voice + push-to-talk (rejected)**: Supersedes the early unified-hotkey note in [ADR-0003](./0003-auto-context-and-desktop-control-boundary.md). Short-pressing one key cannot unambiguously mean both "open text drawer" and "toggle hands-free listening", and Electron's `globalShortcut` emits key-down only (no key-up), whereas listening for arbitrary combo key-up in macOS requires Accessibility/Input Monitoring permission.
+- **Renderer `AudioWorklet` (`getUserMedia`) + `AudioContext` for Tier 1 alongside Swift `AVAudioEngine` for Tier 0 (rejected)**: Splits macOS microphone capture and playback across two runtimes and two permission subjects, forces `goallead://` to enable `supportFetchAPI: true` and Chromium session audio permission handlers, and risks background/non-focused transparent window audio throttling on the Dynamic Island.
+- **Renderer WASM VAD / STT (`onnxruntime-web`) or reverse-engineered online TTS (`edge-tts`) (rejected)**: WASM requires loosening `src/electron/csp.mjs` (`'wasm-unsafe-eval'`, `blob:` workers, `connect-src`), while unofficial online TTS violates TOS, breaks offline use, and leaks user text/audio.
+- **Bundling model weights inside `.dmg` or requiring paid cloud STT/TTS APIs (rejected)**: Inflates installer size by ~370 MB or breaks WALLA's zero-cost open-source onboarding.
+- **Calling a second LLM turn to summarize replies for TTS (rejected)**: Adds token cost and latency before speech begins; deterministic host-side summary extraction keeps "echo voice with voice" instant and free.
+
+## Consequences
+
+- **Split hotkeys & permission-free Push-to-Talk**:
+  - `Alt+Space` remains the global text drawer hotkey (`Home` / `Task` drawer).
+  - A dedicated **voice hotkey** (macOS default: **Right `Option`** monitored by Swift Helper via `NSEvent.flagsChanged`, requiring no Accessibility/Input Monitoring permission) handles both **hold ≥ 300 ms = Push-to-Talk** (release to commit) and **short press = hands-free toggle** (1.2 s post-speech silence auto-stop, 60 s hard cap; `↑` commit early, `×`/`Esc` cancel).
+  - Global voice hotkey always routes to **`Home`（WALLA · 专属对话）** so background context never hijacks casual requests; clicking the microphone button inside an explicitly targeted `Task` drawer or Main Workbench `Task` detail composer routes to that `Task`.
+- **Unified macOS host audio I/O & zero `csp.mjs` relaxation**:
+  - Swift Helper owns macOS microphone capture (`AVAudioEngine`, 16 kHz mono PCM) and audio playback (`AVSpeechSynthesizer` for Tier 0, `AVAudioPlayerNode` for Tier 1 PCM) behind `AudioCapturePort` / `AudioPlaybackPort` seams (injectable in headless/non-macOS tests).
+  - `src/electron/csp.mjs` keeps `connect-src 'none'` and `script-src 'self'` unchanged; Renderer never calls `getUserMedia`.
+  - Raw microphone PCM exists solely in memory during an active turn and is discarded immediately after transcription—never written to disk.
+- **3-tier zero-cost engine & atomic model downloads**:
+  - **Tier 0 (zero-download day-one fallback)**: macOS native `SpeechTranscriber` (macOS 26+) → `SFSpeechRecognizer` (on-device) + `AVSpeechSynthesizer`. First-run voice works immediately without blocking download modals.
+  - **Tier 1 (Wave 2 primary offline engine)**: Dedicated Electron `utilityProcess` running `sherpa-onnx-node` (`Silero VAD` + `SenseVoice-small int8` STT + optional `Kokoro-82M v1.1-zh` TTS). Only the native runtime is unpacked via `asarUnpack`; model weights are downloaded on demand by the main process via `net.fetch` into `userData/data/models/voice/<modelId>/` with pinned SHA-256 verification, atomic temp-dir swap, automatic mirror fallback (`hf-mirror`/ModelScope), cancellation, and one-click cleanup.
+  - **Deferred seams**: `Paraformer` streaming STT and Tier 2 optional cloud audio bypass (`data/pi/auth.json`) stay out of Wave 2 implementation scope with clean manifest/adapter extension points.
+- **Deterministic "echo voice with voice" & isolated settings**:
+  - Only voice-initiated turns trigger TTS on completion; the host deterministically extracts 1–2 spoken sentences (~120 CJK chars, stripping code blocks/Markdown/URLs, falling back to a brief pointer for pure code/long reports). Any new voice press, island/mute click, or text submit interrupts playback immediately.
+  - Preferences persist in `data/voice-settings.json` (`0o600` atomic write) under a new **「语音交互」** capability section in Settings (cross-linked with **「灵动岛与快捷键」**); SQLite stays at `user_version = 8` and `data/pi/` / `usage_records` remain untouched.
+  - `electron-builder.yml` adds `NSMicrophoneUsageDescription`, `NSSpeechRecognitionUsageDescription`, and macOS hardened-runtime entitlements (`com.apple.security.device.audio-input` plus Electron/native addon flags) while keeping local `package:dir` ad-hoc (`identity: null`) unblocked.

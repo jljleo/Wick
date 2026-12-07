@@ -101,9 +101,9 @@
    - 落地共用签名轻量 Swift Helper（`NSScreen.safeAreaInsets` / `auxiliaryTopLeftArea` / `auxiliaryTopRightArea` 刘海探测、多屏迁移与全局拖拽唤醒）+ 透明 `enableLargerThanScreen` GPU 变形灵动岛窗口；
    - 实现 7 种活态、8 级优先级仲裁、刘海贴合 `[对话 | 任务 N]` 顶部抽屉与三段式底栏、主窗聚焦时顶部灵动岛常驻不隐身与托盘投屏一键隐身，替换 v1 浮窗小方盒并同步清理死代码。
    - 验收证据与未覆盖真机项见上方 Ticket 06 快照。
-2. **Wave 2 — 开源零付费语音链路接入**（对标 03 / 07）：
-   - `utilityProcess` 隔离接入 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small` STT + 可选 `Kokoro-82M` TTS，带镜像切换与模型校验，保持 `connect-src 'none'`），叠加 macOS 原生语音零下载兜底；
-   - 实现 `Alt+Space` 长按对讲机 / 短按免手按统一入口、实时 `×` 取消与 `↑` 提前提交、「以声回声」短句播报及原始录音纯内存零落盘。
+2. **Wave 2 — 开源零付费语音链路接入**（对标 [ADR-0004](../docs/adr/0004-zero-cost-voice-pipeline-and-audio-privacy.md) / 03 / 07）：
+   - `utilityProcess` 隔离接入 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small` STT + 可选 `Kokoro-82M` TTS，带镜像切换与 SHA-256 原子校验，保持 `connect-src 'none'` 零改动），由 Swift Helper 统一负责 macOS 音频采集/播放与原生语音零下载兜底；
+   - 实现独立语音热键（macOS 默认右 `Option`：长按对讲机 / 短按免手按，保留 `Alt+Space` 唤出文字抽屉）、全局默认发往 `Home` 与界面按钮定向发往 `Task`、实时 `×` 取消与 `↑` 提前提交、确定性「以声回声」短句播报及原始录音纯内存零落盘。
 3. **Wave 3 — `Home`（专属对话）、Agent 自动拆分 `Task` 与浏览器重审**（对标 04 / 05）：
    - 实现 `Home`（中文界面「WALLA · 专属对话」：简单问答直答 / 明确复合目标自动拆出并发 `Task` / 近期主题智能续接与一键覆盖兜底），主工作台单 `Task` 详情输入框保持上下文隔离；
    - 解耦无扩展只读公开网页抓取，将已连接 Chrome 扩展保留为隐身后台 `WALLA` 标签组加速器（仅关闭自建临时标签，永不关用户浏览器与既有标签），自动路由 `只读抓取 > Chrome 扩展 > 桌面操控`。
