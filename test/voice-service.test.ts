@@ -451,6 +451,43 @@ test('cancelCapture 丢弃内存缓冲、取消识别且绝不投递', async () 
   }
 });
 
+test('转写超时投递部分文本时取消旧识别，迟到的原生结果不得污染下一个任务', async () => {
+  const fixture = await setup({
+    install: ['vad-silero', 'stt-sensevoice-int8'],
+    inference: { status: 'unsupported' },
+    transcribingTimeoutMs: 500,
+  });
+  try {
+    await fixture.service.startCapture({ target: { kind: 'task', taskId: 'task-1' }, triggerMode: 'push_to_talk' });
+    assert.equal(fixture.service.getState().activeSttTier, 'native');
+    fixture.service.handleNativeSttPartial('旧任务片段');
+    await fixture.service.stopCapture();
+
+    fixture.clock.advance(500);
+    await settle();
+    assert.deepEqual(fixture.deliveries, [{ text: '旧任务片段', target: { kind: 'task', taskId: 'task-1' }, autoSend: true }]);
+    assert.equal(fixture.audio.calls.cancelCapture, 1);
+    assert.equal(fixture.inference.calls.cancelStt, 1);
+
+    // 新任务走本地 Tier 1，旧的原生识别回调必须被彻底忽略。
+    fixture.inference.config.status = 'ready';
+    await fixture.service.startCapture({ target: { kind: 'task', taskId: 'task-2' }, triggerMode: 'hands_free' });
+    assert.equal(fixture.service.getState().activeSttTier, 'local');
+    fixture.service.handleNativeSttPartial('残留片段');
+    assert.equal(fixture.service.getState().partialTranscript, '');
+    await fixture.service.handleNativeSttFinal('残留转写。');
+    assert.deepEqual(fixture.deliveries.map(item => item.text), ['旧任务片段']);
+    assert.equal(fixture.service.getState().phase, 'listening');
+
+    await fixture.service.stopCapture();
+    await settle();
+    assert.deepEqual(fixture.deliveries.map(item => item.text), ['旧任务片段', '默认转写。']);
+    assert.deepEqual(fixture.deliveries[1]!.target, { kind: 'task', taskId: 'task-2' });
+  } finally {
+    await fixture.close();
+  }
+});
+
 test('空白转写只给轻提示且不触发发送', async () => {
   const fixture = await setup();
   try {

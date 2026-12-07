@@ -352,15 +352,64 @@ test('普通 CDP 命令按 id 并发分发，慢命令不得头阻塞无关命�
     }
     assert.ok(messages.some(m => m.id === 2));
     assert.ok(messages.some(m => m.id === 3));
-    assert.deepEqual(serverOrder, [
-      'dispatch:Page.getFrameTree',
+    // Page.getFrameTree is ordered against Runtime.enable, but it must never hold back unrelated commands.
+    assert.deepEqual(serverOrder.filter(entry => entry.startsWith('dispatch:')).sort(), [
       'dispatch:DOM.getDocument',
-      'resolve:DOM.getDocument',
-      'resolve:Page.getFrameTree',
+      'dispatch:Page.getFrameTree',
     ]);
-    assert.deepEqual(recvOrder, [
+    assert.ok(serverOrder.indexOf('resolve:DOM.getDocument') < serverOrder.indexOf('resolve:Page.getFrameTree'));
+    assert.deepEqual(recvOrder.sort(), [
       'recv:DOM.getDocument',
       'recv:Page.getFrameTree',
+    ]);
+  } finally {
+    socket.close();
+    await relay.close();
+  }
+});
+
+test('Page.getFrameTree 先于 Runtime.enable 完成，避免丢失执行上下文创建事件', async () => {
+  const serverOrder: string[] = [];
+  const relay = new CdpRelay({
+    async attachDebugger() {},
+    async detachDebugger() {},
+    async sendCdpCommand(_browserId, _tabId, method) {
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'tab', type: 'page', title: '', url: '' } };
+      serverOrder.push(`dispatch:${method}`);
+      if (method === 'Page.getFrameTree') {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        serverOrder.push('resolve:Page.getFrameTree');
+        return { frameTree: { frame: { id: 'tab' } } };
+      }
+      serverOrder.push(`resolve:${method}`);
+      return {};
+    },
+    onCdpEvent() { return () => {}; },
+  }, 'fixture', 1);
+  const endpoint = await relay.start();
+  const socket = new WebSocket(endpoint);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener('open', () => resolve(), { once: true });
+      socket.addEventListener('error', reject, { once: true });
+    });
+    const messages: Record<string, unknown>[] = [];
+    socket.addEventListener('message', event => messages.push(JSON.parse(String(event.data)) as Record<string, unknown>));
+    socket.send(JSON.stringify({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } }));
+    for (let attempt = 0; attempt < 100 && !messages.some(m => m.id === 1); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    const rootSession = (messages.find(m => m.method === 'Target.attachedToTarget')?.params as { sessionId: string }).sessionId;
+    socket.send(JSON.stringify({ id: 2, method: 'Page.getFrameTree', sessionId: rootSession }));
+    socket.send(JSON.stringify({ id: 3, method: 'Runtime.enable', sessionId: rootSession }));
+    for (let attempt = 0; attempt < 200 && !(messages.some(m => m.id === 2) && messages.some(m => m.id === 3)); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.deepEqual(serverOrder, [
+      'dispatch:Page.getFrameTree',
+      'resolve:Page.getFrameTree',
+      'dispatch:Runtime.enable',
+      'resolve:Runtime.enable',
     ]);
   } finally {
     socket.close();

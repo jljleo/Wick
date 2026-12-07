@@ -20,7 +20,7 @@ const targetInfoSchema = z.object({
   targetInfo: z.object({ targetId: z.string().min(1), type: z.literal('page'), title: z.string(), url: z.string() }).passthrough(),
 });
 // Only lifecycle commands need strict ordering; everything else runs concurrently by id.
-const serializedMethods = new Set(['Target.setAutoAttach', 'Target.attachToTarget', 'Target.detachFromTarget', 'Browser.getVersion', 'Runtime.enable']);
+const serializedMethods = new Set(['Target.setAutoAttach', 'Target.attachToTarget', 'Target.detachFromTarget', 'Browser.getVersion', 'Page.getFrameTree', 'Runtime.enable']);
 
 export class CdpRelay {
   private readonly path = `/${randomBytes(24).toString('hex')}`;

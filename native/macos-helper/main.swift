@@ -60,6 +60,9 @@ private final class WallaHelper: NSObject {
     private var playerAttached = false
     private var playbackSampleRate: Double = 0
     private var pcmPlaying = false
+    private var playbackGeneration: UInt64 = 0
+    private var pendingPlayBuffers = 0
+    private var finalPlaybackScheduled = false
     private var sttSession = 0
     private var captureGeneration: UInt64 = 0
 
@@ -935,9 +938,12 @@ extension WallaHelper {
             playbackEngine.stop()
         }
         playbackEngine.reset()
-        playerAttached = false
+        // `reset()` keeps the player attached; clearing this flag would re-attach and trip AVAudioEngine.
         playbackSampleRate = 0
         pcmPlaying = false
+        pendingPlayBuffers = 0
+        finalPlaybackScheduled = false
+        playbackGeneration &+= 1
         emitPlaybackEnded("error")
     }
 
@@ -956,17 +962,16 @@ extension WallaHelper {
         pendingPcm.removeAll()
         audioLock.unlock()
         audioConverter = nil
-        if mode == "native_stt" {
-            if finalize {
-                recognitionRequest?.endAudio()
-                // Keep the task alive until the final callback lands.
-                recognitionRequest = nil
-            } else {
-                sttSession += 1
-                recognitionTask?.cancel()
-                recognitionRequest = nil
-                recognitionTask = nil
-            }
+        if !finalize {
+            // cancel_capture must invalidate recognition even when a prior stop_capture set mode to "none".
+            sttSession += 1
+            recognitionTask?.cancel()
+            recognitionRequest = nil
+            recognitionTask = nil
+        } else if mode == "native_stt" {
+            recognitionRequest?.endAudio()
+            // Keep the task alive until the final callback lands.
+            recognitionRequest = nil
         } else {
             recognitionRequest = nil
             recognitionTask = nil
@@ -1027,9 +1032,13 @@ extension WallaHelper {
     private func playPcm(data: Data, sampleRate: Double, final: Bool) {
         if data.isEmpty {
             if final {
-                pcmPlaying = false
-                emitPlaybackEnded("completed")
-                stopPlaybackEngineIfIdle()
+                finalPlaybackScheduled = true
+                if pendingPlayBuffers == 0 {
+                    pcmPlaying = false
+                    finalPlaybackScheduled = false
+                    emitPlaybackEnded("completed")
+                    stopPlaybackEngineIfIdle()
+                }
             }
             return
         }
@@ -1057,16 +1066,22 @@ extension WallaHelper {
             let hi = UInt16(bytes[index * 2 + 1])
             channel[index] = Float(Int16(bitPattern: lo | (hi << 8))) / 32_768.0
         }
+        let generation = playbackGeneration
+        pendingPlayBuffers += 1
+        if final { finalPlaybackScheduled = true }
         pcmPlaying = true
-        playerNode.scheduleBuffer(buffer, at: nil, options: [], completionHandler: { [weak self] in
-            guard final else { return }
+        // `.dataPlayedBack` fires after the buffer leaves the speaker, so the tail is not cut off.
+        playerNode.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
             DispatchQueue.main.async {
-                guard let self, self.pcmPlaying else { return }
+                guard let self, self.playbackGeneration == generation else { return }
+                self.pendingPlayBuffers = max(0, self.pendingPlayBuffers - 1)
+                guard self.pcmPlaying, self.finalPlaybackScheduled, self.pendingPlayBuffers == 0 else { return }
                 self.pcmPlaying = false
+                self.finalPlaybackScheduled = false
                 self.emitPlaybackEnded("completed")
                 self.stopPlaybackEngineIfIdle()
             }
-        })
+        }
         if !playerNode.isPlaying {
             playerNode.play()
         }
@@ -1079,6 +1094,9 @@ extension WallaHelper {
         }
         if playbackSampleRate != sampleRate || !playbackEngine.isRunning {
             playerNode.stop()
+            pendingPlayBuffers = 0
+            finalPlaybackScheduled = false
+            playbackGeneration &+= 1
             if playbackEngine.isRunning {
                 playbackEngine.stop()
             }
@@ -1103,6 +1121,9 @@ extension WallaHelper {
         let stoppedSpeaking = wasSpeaking && speechSynthesizer.stopSpeaking(at: .immediate)
         let wasPcm = pcmPlaying
         pcmPlaying = false
+        pendingPlayBuffers = 0
+        finalPlaybackScheduled = false
+        playbackGeneration &+= 1
         if wasPcm {
             playerNode.stop()
         }

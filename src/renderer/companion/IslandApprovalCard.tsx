@@ -63,6 +63,13 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
   }, [task?.id, details, refreshTask]);
 
   useEffect(() => {
+    if (!escapeHint) return;
+    if (!draftsDirty) { setEscapeHint(false); return; }
+    const timer = setTimeout(() => setEscapeHint(false), ESCAPE_HINT_MS);
+    return () => clearTimeout(timer);
+  }, [escapeHint, draftsDirty]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       if (document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
@@ -372,7 +379,7 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
         )}
 
         {error && <p role="alert" className="island-card-error">{error}</p>}
-        {escapeHint && <p role="status" className="island-quicklook-fallback-note">再按一次 Esc 收起（草稿已保留）</p>}
+        {escapeHint && <p role="status" className="island-quicklook-fallback-note">再按一次 Esc 放弃草稿并收起</p>}
       </div>
 
       <footer className="island-card-footer">

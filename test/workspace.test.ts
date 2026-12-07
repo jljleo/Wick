@@ -20,6 +20,7 @@ import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
 import { ScreenCapability } from '../src/screen/screen-capability.ts';
 import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
 import { Store } from '../src/storage/store.ts';
+import { readSavedSessionUsage } from '../src/storage/saved-session-usage.ts';
 
 const delay = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 const onePixelPng = Buffer.from(
@@ -2291,6 +2292,57 @@ test('deleteTask 在数据库删除失败时原子回滚 screen-* 与会话目�
     await assert.rejects(stat(join(f.root, 'data', '.delete-quarantine')), { code: 'ENOENT' });
   } finally {
     await f.close();
+  }
+});
+
+test('recover 只为干净退出的会话跳过用量重放，失败/崩溃会话幂等补录 JSONL 用量', async () => {
+  const f = await fixture();
+  const dataDir = join(f.root, 'data');
+  const cwd = join(dataDir, 'browser-tasks', f.sessionId);
+  const sessionDirectory = join(dataDir, 'sessions', f.sessionId);
+  await mkdir(cwd, { recursive: true });
+  await mkdir(sessionDirectory, { recursive: true });
+  const manager = SessionManager.create(cwd, sessionDirectory, { id: f.sessionId });
+  const usage = (tokens: number) => ({
+    input: tokens, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: tokens,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  });
+  const turn = (text: string, tokens: number) => {
+    manager.appendMessage({ role: 'user', content: [{ type: 'text', text: `${text}提问` }], timestamp: Date.now() });
+    manager.appendMessage({ ...fauxAssistantMessage(text), usage: usage(tokens) });
+  };
+  turn('第一轮', 10);
+  turn('第二轮', 20);
+  const sessionFile = manager.getSessionFile()!;
+  const entries = await readSavedSessionUsage({ agentId: f.sessionId, cwd, sessionDirectory, sessionFile });
+  assert.equal(entries.length, 2);
+  // Turn #2 usage reached the JSONL but never the host: only turn #1 is recorded.
+  f.store.workspace.recordUsage(f.sessionId, null, entries[0]!);
+  f.store.agents.save({ ...f.store.agents.get(f.sessionId), sessionFile, pid: null, status: 'failed', exitReason: 'crash' });
+  await f.lead.shutdown();
+  f.store.close();
+
+  const reopen = async () => {
+    const store = new Store(f.db);
+    const lead = new Workbench({ store, agent: new FakeRuntime(), directory: dataDir, settings, idleMs: 600000 });
+    await lead.recover();
+    return { store, lead };
+  };
+  try {
+    const first = await reopen();
+    assert.equal(first.store.workspace.usage({ taskId: f.task.id }).entries, 2);
+    turn('第三轮', 30);
+    first.store.agents.save({ ...first.store.agents.get(f.sessionId), status: 'exited', exitReason: 'manual' });
+    await first.lead.shutdown();
+    first.store.close();
+
+    // A cleanly settled session trusts its recorded usage and skips the now-stale JSONL.
+    const second = await reopen();
+    assert.equal(second.store.workspace.usage({ taskId: f.task.id }).entries, 2);
+    await second.lead.shutdown();
+    second.store.close();
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
   }
 });
 

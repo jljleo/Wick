@@ -12,6 +12,7 @@ let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
 
 afterEach(() => {
+  cleanup();
   unsubscribe?.();
   uninstall?.();
   unsubscribe = undefined;

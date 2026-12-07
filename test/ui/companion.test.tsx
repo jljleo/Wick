@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
@@ -24,7 +24,7 @@ function reviewSummary() {
 
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
-afterEach(() => { unsubscribe?.(); uninstall?.(); unsubscribe = undefined; uninstall = undefined; useAppStore.getState().resetForTest(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); unsubscribe?.(); uninstall?.(); unsubscribe = undefined; uninstall = undefined; useAppStore.getState().resetForTest(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 async function mount(fake: FakeGoalLeadBridge) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
@@ -345,7 +345,7 @@ describe('WALLA companion', () => {
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
     await userEvent.keyboard('{Escape}');
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
-    expect(await screen.findByText('再按一次 Esc 收起（草稿已保留）')).toBeInTheDocument();
+    expect(await screen.findByText('再按一次 Esc 放弃草稿并收起')).toBeInTheDocument();
     await userEvent.clear(screen.getByLabelText('快速回复'));
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]));
     await userEvent.keyboard('{Escape}');
@@ -894,6 +894,24 @@ describe('WALLA dynamic island shell', () => {
     await waitFor(() => expect(fake.recordCalls('setCompanionMousePassthrough').at(-1)).toEqual([{ ignore: false }]));
     overlay.remove();
     await waitFor(() => expect(fake.recordCalls('setCompanionMousePassthrough').at(-1)).toEqual([{ ignore: true }]));
+  });
+
+  test('hotkey summon while the pointer is outside the island restores passthrough for the transparent canvas', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configured(fake);
+    await mount(fake);
+    await waitFor(() => expect(fake.recordCalls('setCompanionMousePassthrough').at(-1)).toEqual([{ ignore: true }]));
+    const before = fake.recordCalls('setCompanionMousePassthrough').length;
+
+    await act(async () => { fake.emitCompanionEvent({ kind: 'summon' }); });
+    await emitCompanionState(fake, { surface: 'input', drawerOpen: true });
+
+    // The host flipped passthrough off for the summoned card; the renderer must re-send ignore:true, not trust its cache.
+    await waitFor(() => {
+      const calls = fake.recordCalls('setCompanionMousePassthrough');
+      expect(calls.length).toBeGreaterThan(before);
+      expect(calls.at(-1)).toEqual([{ ignore: true }]);
+    });
   });
 
   test('voice surface mounts live controls while desktop control and stealth stay inert', async () => {

@@ -1066,8 +1066,8 @@ export class Workbench {
     }
     for (const agent of this.#store.agents.all()) {
       if (!agent.sessionFile || agent.pid !== null || !this.#store.workspace.forSession(agent.id)) continue;
-      // Settled sessions whose metering is already recorded need no JSONL re-parse on every startup.
-      if (agent.status !== 'interrupted' && this.#store.workspace.hasUsage(agent.id)) continue;
+      // Only cleanly settled sessions can trust their recorded usage; failed/crashed turns re-parse idempotently.
+      if (agent.status === 'exited' && agent.exitReason !== 'crash' && this.#store.workspace.hasUsage(agent.id)) continue;
       try {
         const entries = await readSavedSessionUsage({
           agentId: agent.id,

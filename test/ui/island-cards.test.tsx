@@ -246,7 +246,9 @@ describe('IslandApprovalCard', () => {
     await userEvent.type(quickReply, '半截回答');
     await userEvent.keyboard('{Escape}');
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+    expect(screen.getByText('再按一次 Esc 放弃草稿并收起')).toBeInTheDocument();
     await userEvent.clear(quickReply);
+    await waitFor(() => expect(screen.queryByText('再按一次 Esc 放弃草稿并收起')).not.toBeInTheDocument());
     await userEvent.type(quickReply, '完整回答');
     await userEvent.click(screen.getByRole('button', { name: '回复' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([{
@@ -618,9 +620,11 @@ describe('IslandQuickLook', () => {
     expect(onDraftDirtyChange).toHaveBeenLastCalledWith(true);
     await userEvent.keyboard('{Escape}');
     expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText('再按一次 Esc 放弃草稿并收起')).toBeInTheDocument();
 
     await userEvent.clear(input);
     expect(onDraftDirtyChange).toHaveBeenLastCalledWith(false);
+    await waitFor(() => expect(screen.queryByText('再按一次 Esc 放弃草稿并收起')).not.toBeInTheDocument());
     await userEvent.click(await screen.findByRole('button', { name: '预览截图' }));
     expect(screen.getByRole('dialog', { name: '截图预览' })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
@@ -629,6 +633,22 @@ describe('IslandQuickLook', () => {
 
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  test('草稿存在时首次 Esc 只提示放弃草稿，第二次 Esc 才收起', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const task = fake.seedTask({ title: '草稿拦截', status: 'succeeded' });
+    const onClose = vi.fn();
+    await mount(fake, (
+      <IslandQuickLook taskId={task.id} onClose={onClose} onOpenInWorkbench={() => {}} onDraftDirtyChange={() => {}} />
+    ));
+    const input = await screen.findByLabelText('继续微调');
+    await userEvent.type(input, '未发送草稿');
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText('再按一次 Esc 放弃草稿并收起')).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   test('任务不存在或已归档时显示恢复入口并允许收起', async () => {
