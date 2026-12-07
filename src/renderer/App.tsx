@@ -35,6 +35,7 @@ function AppContent() {
   const browser = useAppStore(state => state.browserBridgeInfo);
   const navigation = useAppStore(state => state.activeNavigation);
   const clearNavigation = useAppStore(state => state.clearNavigation);
+  const voiceState = useAppStore(state => state.voiceState);
 
   const [view, setView] = useState<MainWindowView>('workbench');
   const [settingsVisited, setSettingsVisited] = useState(false);
@@ -91,6 +92,7 @@ function AppContent() {
     setView(navigation.view);
     setSettingsTaskId(navigation.view === 'settings' ? navigation.taskId ?? null : null);
     if (navigation.taskId) setTaskId(navigation.taskId);
+    else if (navigation.view === 'workbench') setTaskId(null);
     if (navigation.settingsSection) setSection(navigation.settingsSection);
     clearNavigation();
   }, [navigation, clearNavigation]);
@@ -112,6 +114,21 @@ function AppContent() {
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    if (role === 'companion') return;
+    const cancelVoiceOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      const phase = voiceState?.phase;
+      if (phase === 'starting' || phase === 'listening' || phase === 'transcribing'
+        || (phase === 'error' && Boolean(voiceState?.error?.action))) {
+        event.preventDefault();
+        void getDesktopApi().cancelVoiceCapture().catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', cancelVoiceOnEscape);
+    return () => window.removeEventListener('keydown', cancelVoiceOnEscape);
+  }, [role, voiceState?.error?.action, voiceState?.phase]);
 
   useEffect(() => {
     if (role === 'companion') return;

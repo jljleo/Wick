@@ -79,7 +79,7 @@ test('模型下载显示实时进度，可取消、错误后重试，删除需�
   await userEvent.click(screen.getAllByRole('button', { name: '下载模型' })[0]!);
   await waitFor(() => expect(fake.recordCalls('downloadVoiceModel')).toEqual([[{ modelId: 'stt-sensevoice-int8' }]]));
   await waitFor(() => expect(screen.getByText(/50%/)).toBeInTheDocument());
-  expect(screen.getByText(/0 MB \/ 约 232 MB/)).toBeInTheDocument();
+  expect(screen.getByText(/0 MB \/ 约 156 MB/)).toBeInTheDocument();
   expect(screen.getByRole('progressbar', { name: '本地语音识别包下载进度' })).toHaveAttribute('aria-valuenow', '50');
 
   await userEvent.click(screen.getByRole('button', { name: '取消下载' }));

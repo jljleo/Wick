@@ -170,7 +170,14 @@ export type CompanionEvent =
   | { kind: 'state'; state: CompanionWindowState }
   | { kind: 'navigate'; view: MainWindowView; taskId?: string; settingsSection?: SettingsSection; handoff?: CompanionHandoff }
   | { kind: 'handoff-ack'; handoffId: string; ok?: boolean }
-  | { kind: 'sync'; scope: 'workspace' | 'agent' | 'browser' | 'preferences' };
+  | { kind: 'sync'; scope: 'workspace' | 'agent' | 'browser' | 'preferences' }
+  | {
+    kind: 'voice-submitted';
+    scope: 'companion' | 'permanent' | 'draft' | `task:${string}`;
+    taskId: string;
+    runId: string;
+    imageIds: string[];
+  };
 
 export const WINDOW_STATE_FILE = 'window-state.json';
 

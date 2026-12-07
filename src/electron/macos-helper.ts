@@ -157,6 +157,7 @@ export class MacosHelperSupervisor {
   #handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   #shutdownPromise: Promise<void> | null = null;
   #shuttingDown = false;
+  #playbackGeneration = 0;
   #terminal = false;
   #lineBuffer = '';
   #discardingLine = false;
@@ -334,8 +335,11 @@ export class MacosHelperSupervisor {
 
   async playPcm(input: { sampleRate: number; pcm16: Uint8Array }): Promise<void> {
     await this.#requireReady();
+    this.#playbackGeneration += 1;
+    const gen = this.#playbackGeneration;
     const chunkBytes = 64 * 1024;
     if (input.pcm16.length === 0) {
+      if (gen !== this.#playbackGeneration) return;
       await this.#request({
         v: HELPER_PROTOCOL_VERSION,
         id: randomUUID(),
@@ -347,6 +351,7 @@ export class MacosHelperSupervisor {
       return;
     }
     for (let offset = 0; offset < input.pcm16.length; offset += chunkBytes) {
+      if (gen !== this.#playbackGeneration) return;
       const end = Math.min(offset + chunkBytes, input.pcm16.length);
       const chunk = input.pcm16.subarray(offset, end);
       await this.#request({
@@ -357,10 +362,12 @@ export class MacosHelperSupervisor {
         pcmBase64: Buffer.from(chunk).toString('base64'),
         final: end >= input.pcm16.length,
       });
+      if (gen !== this.#playbackGeneration) return;
     }
   }
 
   async stopPlayback(): Promise<void> {
+    this.#playbackGeneration += 1;
     await this.#requireReady();
     await this.#request({ v: HELPER_PROTOCOL_VERSION, id: randomUUID(), cmd: 'stop_playback' });
   }
@@ -382,6 +389,7 @@ export class MacosHelperSupervisor {
 
   shutdown(): Promise<void> {
     if (this.#shutdownPromise) return this.#shutdownPromise;
+    this.#playbackGeneration += 1;
     this.#shuttingDown = true;
     this.#terminal = true;
     if (this.#restartTimer) {

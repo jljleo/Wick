@@ -39,6 +39,8 @@ private final class WallaHelper: NSObject {
     private var hotkeyPressed = false
     private var hotkeyCancelled = false
     private var pttStarted = false
+    private var hotkeyPressUptime: TimeInterval = 0
+    private var hotkeyPressSinceKeyDown: TimeInterval = 0
 
     private let audioEngine = AVAudioEngine()
     private let playbackEngine = AVAudioEngine()
@@ -57,6 +59,7 @@ private final class WallaHelper: NSObject {
     private var playbackSampleRate: Double = 0
     private var pcmPlaying = false
     private var sttSession = 0
+    private var captureGeneration: UInt64 = 0
 
     func run() {
         let application = NSApplication.shared
@@ -510,13 +513,34 @@ extension WallaHelper {
         hotkeyPressed = true
         hotkeyCancelled = false
         pttStarted = false
+        hotkeyPressUptime = ProcessInfo.processInfo.systemUptime
+        hotkeyPressSinceKeyDown = CGEventSource.secondsSinceLastEventType(
+            .combinedSessionState,
+            eventType: .keyDown
+        )
         holdTimer?.invalidate()
         holdTimer = Timer.scheduledTimer(withTimeInterval: Double(holdMs) / 1_000, repeats: false) {
             [weak self] _ in
             guard let self, self.hotkeyPressed, !self.hotkeyCancelled else { return }
+            if self.otherKeyPressedSinceHotkeyDown() {
+                self.cancelHotkey()
+                return
+            }
             self.pttStarted = true
             self.emitVoiceHotkey("ptt_start")
         }
+    }
+
+    // No Accessibility trust needed: a keyDown newer than the hotkey press means another key was typed.
+    private func otherKeyPressedSinceHotkeyDown() -> Bool {
+        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - hotkeyPressUptime)
+        let sinceKeyDown = CGEventSource.secondsSinceLastEventType(
+            .combinedSessionState,
+            eventType: .keyDown
+        )
+        guard sinceKeyDown.isFinite, sinceKeyDown >= 0 else { return false }
+        return sinceKeyDown < elapsed
+            && (!hotkeyPressSinceKeyDown.isFinite || sinceKeyDown < hotkeyPressSinceKeyDown + elapsed - 0.015)
     }
 
     private func endHotkeyPress() {
@@ -534,6 +558,7 @@ extension WallaHelper {
         if wasPtt {
             emitVoiceHotkey("ptt_end")
         } else if !wasCancelled {
+            if otherKeyPressedSinceHotkeyDown() { return }
             emitVoiceHotkey("hands_free_toggle")
         }
     }
@@ -623,8 +648,11 @@ extension WallaHelper {
         }
         stopAudioCapture(finalize: false)
         respond(id: id, data: ["started": true])
+        captureGeneration &+= 1
+        let generation = captureGeneration
         requestMicrophoneAccess { [weak self] granted in
             guard let self else { return }
+            guard self.captureGeneration == generation else { return }
             if !granted {
                 self.emitCaptureError("microphone_denied", "microphone access was denied")
                 return
@@ -634,6 +662,7 @@ extension WallaHelper {
                 return
             }
             self.requestSpeechAccess { speechGranted in
+                guard self.captureGeneration == generation else { return }
                 if !speechGranted {
                     self.emitCaptureError("speech_recognition_denied", "speech recognition access was denied")
                     return
@@ -867,6 +896,7 @@ extension WallaHelper {
     }
 
     private func stopAudioCapture(finalize: Bool) {
+        captureGeneration &+= 1
         let mode = captureMode
         captureMode = "none"
         if tapInstalled {

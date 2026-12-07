@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -77,6 +78,7 @@ type AudioConfig = {
   speechRecognition?: VoicePermissionState;
   requestResult?: VoicePermissionState;
   failStart?: boolean;
+  permissionGate?: Promise<void>;
 };
 
 function createAudio(config: AudioConfig = {}) {
@@ -92,10 +94,13 @@ function createAudio(config: AudioConfig = {}) {
   };
   const port: VoiceAudioPort = {
     isAvailable: () => config.available ?? true,
-    getPermissions: async () => ({
-      microphone: config.microphone ?? 'granted',
-      speechRecognition: config.speechRecognition ?? 'granted',
-    }),
+    getPermissions: async () => {
+      await config.permissionGate;
+      return {
+        microphone: config.microphone ?? 'granted',
+        speechRecognition: config.speechRecognition ?? 'granted',
+      };
+    },
     requestMicrophonePermission: async () => {
       calls.requestMicrophonePermission += 1;
       return config.requestResult ?? 'granted';
@@ -131,6 +136,8 @@ type InferenceConfig = {
   finishText?: string;
   vadState?: 'silence' | 'speech' | 'speech_end';
   synthesizeError?: boolean;
+  initSttError?: boolean;
+  synthesizeGate?: Promise<void>;
 };
 
 function createInference(config: InferenceConfig = {}) {
@@ -147,6 +154,7 @@ function createInference(config: InferenceConfig = {}) {
     getStatus: () => config.status ?? 'ready',
     initStt: async input => {
       calls.initStt.push(input);
+      if (config.initSttError) throw new Error('local model failed');
     },
     pushPcm: async pcm16 => {
       calls.pcm.push(pcm16);
@@ -161,6 +169,7 @@ function createInference(config: InferenceConfig = {}) {
     },
     synthesizeTts: async input => {
       calls.synthesizeTts.push(input);
+      await config.synthesizeGate;
       if (config.synthesizeError) throw new Error('tts failed');
       return { sampleRate: 24000, pcm16: new Uint8Array([1, 2, 3]) };
     },
@@ -181,7 +190,7 @@ async function installModelFiles(root: string, ids: VoiceModelId[]): Promise<voi
     const files: Record<VoiceModelId, string[]> = {
       'vad-silero': ['silero_vad.onnx'],
       'stt-sensevoice-int8': ['model.int8.onnx', 'tokens.txt'],
-      'tts-kokoro-zh-en-int8': ['model.onnx', 'voices.bin', 'tokens.txt'],
+      'tts-kokoro-zh-en-int8': ['model.int8.onnx', 'voices.bin', 'tokens.txt'],
     };
     for (const file of files[id]) await writeFile(join(directory, file), 'model');
   }
@@ -881,4 +890,127 @@ test('模型运行时状态保留尺寸与下载进度字段', () => {
     error: null,
   };
   assert.equal(state.progress, 0.5);
+});
+
+test('默认解压器把单根目录归档摊平到模型根目录', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'codelead-tar-'));
+  const wrapper = 'kokoro-int8-multi-lang-v1_1';
+  const files = ['model.int8.onnx', 'voices.bin', 'tokens.txt'];
+  const source = join(work, 'source', wrapper);
+  await mkdir(source, { recursive: true });
+  for (const file of files) await writeFile(join(source, file), `payload-${file}`);
+  const archivePath = join(work, 'kokoro.tar');
+  execFileSync('tar', ['-cf', archivePath, '-C', join(work, 'source'), wrapper]);
+  const archive = await readFile(archivePath);
+  const fixture = await setup({
+    manifest: {
+      'tts-kokoro-zh-en-int8': {
+        id: 'tts-kokoro-zh-en-int8',
+        sizeBytes: archive.length,
+        requiredFiles: files,
+        sha256: sha256(archive),
+        archive: 'tar',
+        globalUrl: 'https://global.example/kokoro',
+        cnUrl: 'https://cn.example/kokoro',
+      },
+    },
+    fetchFn: async () => new Response(archive),
+  });
+  try {
+    const state = await fixture.models.download('tts-kokoro-zh-en-int8');
+    assert.equal(state.installed, true);
+    const directory = join(fixture.root, 'data', 'models', 'voice', 'tts-kokoro-zh-en-int8');
+    assert.deepEqual((await readdir(directory)).sort(), [...files].sort());
+    assert.equal(await readFile(join(directory, 'voices.bin'), 'utf8'), 'payload-voices.bin');
+    await assert.rejects(stat(join(directory, wrapper)));
+  } finally {
+    await fixture.close();
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test('按住说话在 starting 阶段松手会立即取消而不打开麦克风', async () => {
+  let release!: () => void;
+  const fixture = await setup();
+  fixture.audio.config.permissionGate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const starting = fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
+    await settle(2);
+    assert.equal(fixture.service.getState().phase, 'starting');
+    await fixture.service.handleVoiceHotkey('ptt_end');
+    release();
+    await starting;
+    assert.equal(fixture.service.getState().phase, 'idle');
+    assert.equal(fixture.audio.calls.starts.length, 0);
+    assert.equal(fixture.audio.calls.cancelCapture, 1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('播报合成中取消后旧 TTS 结果与错误都不再落到播放或状态', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const fixture = await setup({ install: ['tts-kokoro-zh-en-int8'], inference: { synthesizeGate: gate } });
+  try {
+    const speaking = fixture.service.speakReply('第一段播报。');
+    await settle(2);
+    assert.equal(fixture.service.getState().phase, 'speaking');
+    await fixture.service.cancelCapture();
+    release();
+    await speaking;
+    assert.equal(fixture.audio.calls.playPcm, 0);
+    assert.equal(fixture.service.getState().phase, 'idle');
+    assert.equal(fixture.service.getState().error, null);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('播报在采集进行中直接跳过，不打断正在进行的识别', async () => {
+  const fixture = await setup();
+  try {
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+    await fixture.service.speakReply('旧任务播报。');
+    assert.equal(fixture.service.getState().phase, 'listening');
+    assert.equal(fixture.audio.calls.speakNative.length, 0);
+    assert.equal(fixture.audio.calls.playPcm, 0);
+    assert.equal(fixture.service.getState().error, null);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('auto 模式本地初始化失败时自动回退系统语音识别', async () => {
+  const fixture = await setup({
+    install: ['vad-silero', 'stt-sensevoice-int8'],
+    inference: { status: 'ready', initSttError: true },
+  });
+  try {
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+    const state = fixture.service.getState();
+    assert.equal(state.phase, 'listening');
+    assert.equal(state.activeSttTier, 'native');
+    assert.deepEqual(fixture.audio.calls.starts, [{ mode: 'native_stt', locale: 'auto' }]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('显式 local 模式本地初始化失败时保持本地错误而不静默改走系统识别', async () => {
+  const fixture = await setup({
+    install: ['vad-silero', 'stt-sensevoice-int8'],
+    inference: { status: 'ready', initSttError: true },
+  });
+  try {
+    await fixture.service.setSettings({ ...DEFAULT_VOICE_SETTINGS, sttEngine: 'local' });
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+    const state = fixture.service.getState();
+    assert.equal(state.phase, 'error');
+    assert.equal(state.error?.code, 'local_model_error');
+    assert.equal(state.activeSttTier, null);
+    assert.equal(fixture.audio.calls.starts.length, 0);
+  } finally {
+    await fixture.close();
+  }
 });

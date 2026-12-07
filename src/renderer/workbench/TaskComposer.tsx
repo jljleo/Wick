@@ -42,7 +42,7 @@ export function TaskComposer({
   const homeTaskId = useAppStore(state => state.companionState?.homeTaskId ?? null);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
-  const voiceDraft = useAppStore(state => state.voiceDraft);
+  const voiceDrafts = useAppStore(state => state.voiceDrafts);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const scope: ScreenInputScope = `task:${task.id}`;
   const screenContext = useAppStore(state => state.screenContexts[scope]);
@@ -81,15 +81,15 @@ export function TaskComposer({
   }, [task.id]);
 
   useEffect(() => {
-    if (!voiceDraft || voiceDraft.target.kind !== 'task' || voiceDraft.target.taskId !== task.id) return;
-    const consumed = consumeVoiceDraft();
+    if (!voiceDrafts.some(draft => draft.target.kind === 'task' && draft.target.taskId === task.id)) return;
+    const consumed = consumeVoiceDraft(draft => draft.target.kind === 'task' && draft.target.taskId === task.id);
     if (!consumed) return;
     onDraftChange({ ...draft, text: appendVoiceTranscript(draft.text, consumed.text) });
     setVoiceHint(consumed.reason === 'send_failed'
       ? consumed.error || '语音转写填入失败，请手动输入。'
       : '已填入语音转写，请核对后发送。');
     textareaRef.current?.focus();
-  }, [consumeVoiceDraft, draft, onDraftChange, task.id, voiceDraft]);
+  }, [consumeVoiceDraft, draft, onDraftChange, task.id, voiceDrafts]);
 
   const update = (next: ComposerDraft) => {
     onDraftChange(next);

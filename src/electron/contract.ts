@@ -32,6 +32,7 @@ export type StartVoiceCaptureRequest = StartVoiceCaptureInput & {
   browserTarget?: BrowserTarget;
 };
 export type VoiceTranscriptDraftEvent = {
+  draftId: string;
   text: string;
   target: VoiceTarget;
   reason: 'review' | 'send_failed';

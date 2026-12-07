@@ -120,7 +120,7 @@ export function PermanentChatView({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [voiceHint, setVoiceHint] = useState('');
-  const voiceDraft = useAppStore(state => state.voiceDraft);
+  const voiceDrafts = useAppStore(state => state.voiceDrafts);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const mentionSpan = useRef<{ position: number; end: number } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -179,17 +179,23 @@ export function PermanentChatView({
   }, [fingerprint, refreshTask]);
 
   useEffect(() => {
-    if (!voiceDraft || voiceDraft.target.kind !== 'home') return;
-    const consumed = consumeVoiceDraft();
+    if (!voiceDrafts.some(draft => draft.target.kind === 'home')) return;
+    const consumed = consumeVoiceDraft(draft => draft.target.kind === 'home');
     if (!consumed) return;
-    setDraft(current => ({ ...current, text: appendVoiceTranscript(current.text, consumed.text) }));
+    // A Home draft must never inherit a stale task/mention/new-task destination.
+    setDraft(current => ({
+      ...current,
+      text: appendVoiceTranscript(current.text, consumed.text),
+      targetId: null,
+      todo: false,
+    }));
     operation.current = null;
     setError('');
     setVoiceHint(consumed.reason === 'send_failed'
       ? consumed.error || '语音转写填入失败，请手动输入。'
       : '已填入语音转写，请核对后发送。');
     textareaRef.current?.focus();
-  }, [consumeVoiceDraft, setDraft, voiceDraft]);
+  }, [consumeVoiceDraft, setDraft, voiceDrafts]);
 
   const choose = (id: string) => {
     const span = mentionSpan.current;

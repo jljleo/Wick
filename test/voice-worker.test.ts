@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -280,6 +280,102 @@ test('真实 voice-worker 进程按协议返回结构化错误并在 shutdown �
       child.once('exit', code => resolvePromise(code));
     });
     assert.equal(exitCode, 0, `voice-worker 退出码异常\n${stdout}\n${stderr}`);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise<void>(resolvePromise => { child.once('exit', () => resolvePromise()); });
+      child.kill('SIGKILL');
+      await exited;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('尾随静音不会覆盖已经弹出的语音段', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-voice-segment-'));
+  const fakeModule = join(directory, 'sherpa-fake.cjs');
+  const hook = join(directory, 'redirect.cjs');
+  await writeFile(hook, `
+const Module = require('node:module');
+const original = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  if (request === 'sherpa-onnx-node') return ${JSON.stringify(fakeModule)};
+  return original.call(this, request, ...rest);
+};
+`);
+  await writeFile(fakeModule, `
+class Vad {
+  constructor() { this.queue = []; this.detected = false; }
+  acceptWaveform(samples) {
+    if (samples.length > 0 && samples[0] > 0.4) this.queue.push(Float32Array.from(samples));
+    this.detected = false;
+  }
+  isEmpty() { return this.queue.length === 0; }
+  isDetected() { return this.detected; }
+  front() { return this.queue.length > 0 ? { samples: this.queue[0] } : undefined; }
+  pop() { this.queue.shift(); }
+  flush() {}
+  clear() { this.queue.length = 0; }
+}
+class Stream {
+  constructor() { this.samples = new Float32Array(0); }
+  acceptWaveform(input) { this.samples = input.samples; }
+}
+class OfflineRecognizer {
+  createStream() { return new Stream(); }
+  decode() {}
+  getResult(stream) {
+    return { text: Array.from(stream.samples).some(sample => sample > 0.1) ? '第一段语音' : '' };
+  }
+}
+class OfflineTts {
+  generate() { return { samples: new Float32Array(0), sampleRate: 24000 }; }
+}
+module.exports = { Vad, OfflineRecognizer, OfflineTts };
+`);
+  const vad = join(directory, 'vad.onnx');
+  await writeFile(vad, 'vad');
+  const stt = join(directory, 'stt');
+  await mkdir(stt, { recursive: true });
+  await writeFile(join(stt, 'model.int8.onnx'), 'model');
+  await writeFile(join(stt, 'tokens.txt'), 'tokens');
+
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: `--require ${hook}` };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = fork(join(dist, 'voice-worker.mjs'), [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  let stderr = '';
+  child.stderr?.setEncoding('utf8').on('data', chunk => { stderr += String(chunk); });
+  const messages: Frame[] = [];
+  child.on('message', message => { messages.push(message as Frame); });
+  let counter = 0;
+  const request = async (frame: Frame): Promise<Frame> => {
+    const id = `seg-${++counter}`;
+    child.send({ ...frame, id });
+    const started = Date.now();
+    while (Date.now() - started < 20000) {
+      const found = messages.find(message => message['id'] === id);
+      if (found) return found;
+      await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 20));
+    }
+    throw new Error(`voice-worker 未响应 ${id}\n${stderr}`);
+  };
+  const pcm = (value: number): string => {
+    const bytes = Buffer.alloc(320);
+    bytes.writeInt16LE(value, 0);
+    return bytes.toString('base64');
+  };
+  try {
+    const init = await request({ type: 'init_stt', vadModelPath: vad, sttModelDir: stt, languageHint: 'auto' });
+    assert.equal(init['ok'], true, stderr);
+
+    const speech = await request({ type: 'push_pcm', pcm16Base64: pcm(20_000), sampleRate: 16_000 });
+    assert.deepEqual(speech['data'], { vadState: 'speech_end' });
+
+    const silence = await request({ type: 'push_pcm', pcm16Base64: pcm(0), sampleRate: 16_000 });
+    assert.deepEqual(silence['data'], { vadState: 'silence' });
+
+    const finish = await request({ type: 'finish_stt' });
+    assert.equal(finish['ok'], true);
+    assert.deepEqual(finish['data'], { text: '第一段语音' });
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise<void>(resolvePromise => { child.once('exit', () => resolvePromise()); });

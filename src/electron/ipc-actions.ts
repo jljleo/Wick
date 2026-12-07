@@ -87,7 +87,7 @@ export type IpcAgentRuntime = {
 
 /** Narrow port over the host-owned voice pipeline; the composition root supplies the real `VoiceService`. */
 export type VoiceIpcPort = {
-  getState(): VoiceStateSnapshot;
+  getState(): VoiceStateSnapshot | Promise<VoiceStateSnapshot>;
   setSettings(settings: VoiceSettings): Promise<VoiceStateSnapshot>;
   startCapture(input: StartVoiceCaptureRequest): Promise<VoiceStateSnapshot>;
   stopCapture(): Promise<VoiceStateSnapshot>;
@@ -276,8 +276,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('setCompanionMousePassthrough', setCompanionMousePassthroughInputSchema, input => companion.setMousePassthrough(input));
   register('setCompanionHover', setCompanionHoverInputSchema, input => companion.setHover(input.hovering));
   register('setCompanionSurface', setCompanionSurfaceInputSchema, input => companion.handleSurface(input));
-  register('setCompanionHotkey', setCompanionHotkeyInputSchema, input => {
-    const voiceHotkey: string | undefined = dependencies.voice?.getState().settings.voiceHotkey;
+  register('setCompanionHotkey', setCompanionHotkeyInputSchema, async input => {
+    const voiceHotkey: string | undefined = (await dependencies.voice?.getState())?.settings.voiceHotkey;
     if (input.hotkey !== 'disabled' && voiceHotkey && voiceHotkey !== 'disabled' && voiceHotkey === input.hotkey) {
       throw new UserError('该快捷键已被语音输入占用，请更换。', 409);
     }

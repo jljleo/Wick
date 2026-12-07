@@ -870,3 +870,30 @@ function playHotkeyFrames(child: FakeChild) {
       return { key: parsed.key, holdMs: parsed.holdMs };
     });
 }
+
+test('stopPlayback 中止在途 PCM 分块，旧 TTS 不会继续入队', async () => {
+  const held: Array<{ child: FakeChild; request: HelperRequest }> = [];
+  const responder: FakeResponder = (request, child) => {
+    if (request.cmd === 'play_pcm' && held.length === 0) {
+      held.push({ child, request });
+      return;
+    }
+    defaultResponder()(request, child);
+  };
+  const f = fixture({ voiceReady: true, responder });
+  try {
+    await f.supervisor.start();
+    const child = f.children[0]!;
+    const pcm16 = new Uint8Array(200_000);
+    const playing = f.supervisor.playPcm({ sampleRate: 16_000, pcm16 });
+    await waitFor(() => held.length === 1, 'first PCM chunk was not sent');
+    await f.supervisor.stopPlayback();
+    const pending = held[0]!;
+    respondOk(pending.child, pending.request, { queued: 1 });
+    await playing;
+    assert.equal(playPcmFrames(child).length, 1);
+  } finally {
+    await f.supervisor.shutdown();
+    f.children.forEach(child => child.destroy());
+  }
+});
