@@ -27,6 +27,19 @@ import {
   screenSettingsSchema,
   stageImageAttachmentInputSchema,
 } from '../screen/screen-contract.ts';
+import {
+  openVoicePermissionSettingsInputSchema,
+  voiceModelIdInputSchema,
+  voiceSettingsSchema,
+  voiceTargetSchema,
+  voiceTriggerModeSchema,
+} from '../voice/voice-contract.ts';
+import type {
+  VoiceModelId,
+  VoiceSettings,
+  VoiceStateSnapshot,
+} from '../voice/voice-contract.ts';
+import type { StartVoiceCaptureRequest } from './contract.ts';
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
 type IpcWireInput<K extends IpcMethod> =
@@ -72,12 +85,29 @@ export type IpcAgentRuntime = {
   testConnection(input: { provider: string; model: string }): Promise<ConnectionTestResult>;
 };
 
+/** Narrow port over the host-owned voice pipeline; the composition root supplies the real `VoiceService`. */
+export type VoiceIpcPort = {
+  getState(): VoiceStateSnapshot;
+  setSettings(settings: VoiceSettings): Promise<VoiceStateSnapshot>;
+  startCapture(input: StartVoiceCaptureRequest): Promise<VoiceStateSnapshot>;
+  stopCapture(): Promise<VoiceStateSnapshot>;
+  cancelCapture(): Promise<VoiceStateSnapshot>;
+  stopPlayback(): Promise<VoiceStateSnapshot>;
+  downloadModel(modelId: VoiceModelId): Promise<VoiceStateSnapshot>;
+  cancelModelDownload(modelId: VoiceModelId): Promise<VoiceStateSnapshot>;
+  deleteModel(modelId: VoiceModelId): Promise<VoiceStateSnapshot>;
+  requestPermission(): Promise<VoiceStateSnapshot>;
+  openPermissionSettings(kind: 'microphone' | 'speechRecognition'): Promise<VoiceStateSnapshot>;
+  interruptPlayback(): void | Promise<void>;
+};
+
 export interface IpcActionDependencies {
   lead: Workbench;
   companion: Pick<DualWindowController, 'getState' | 'setHotkey' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'acknowledgeHandoff' | 'broadcastSync' | 'setStealth' | 'setMousePassthrough' | 'setHover' | 'handleSurface'>;
   store: Store;
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
+  voice?: VoiceIpcPort;
   openExternal(url: string): Promise<void>;
   revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
   revealBrowserExtension(): Promise<void>;
@@ -181,10 +211,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!input.text.trim() && !input.stagedImageIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
-  }), input => lead.sendTaskMessage({
-    ...input,
-    target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
-  }));
+  }), input => {
+    void dependencies.voice?.interruptPlayback();
+    return lead.sendTaskMessage({
+      ...input,
+      target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
+    });
+  });
   register('reviewBrowserOutcome', taskInput, input => lead.reviewBrowserOutcome(input.taskId));
   register('getTaskSubmission', participantInput.extend({
     requestId: z.uuid(),
@@ -214,10 +247,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!input.text.trim() && !input.stagedImageIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '介入内容不能为空。' });
     }
-  }), input => lead.interveneTask({
-    ...input,
-    target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
-  }));
+  }), input => {
+    void dependencies.voice?.interruptPlayback();
+    return lead.interveneTask({
+      ...input,
+      target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
+    });
+  });
   register('respondToTaskPlan', participantInput.extend({ planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }), input => lead.answerTaskPlan(input));
   register('respondToTaskRequest', participantInput.extend({ requestId: z.uuid(), answer: userAnswerSchema }), input => lead.answerTaskRequest(input));
   register('getTaskScreenshot', participantInput.extend({ eventId: z.number().int().positive(), path: z.string().min(1).max(1000) }), input => lead.taskScreenshot(input));
@@ -240,7 +276,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('setCompanionMousePassthrough', setCompanionMousePassthroughInputSchema, input => companion.setMousePassthrough(input));
   register('setCompanionHover', setCompanionHoverInputSchema, input => companion.setHover(input.hovering));
   register('setCompanionSurface', setCompanionSurfaceInputSchema, input => companion.handleSurface(input));
-  register('setCompanionHotkey', setCompanionHotkeyInputSchema, input => companion.setHotkey(input.hotkey));
+  register('setCompanionHotkey', setCompanionHotkeyInputSchema, input => {
+    const voiceHotkey: string | undefined = dependencies.voice?.getState().settings.voiceHotkey;
+    if (input.hotkey !== 'disabled' && voiceHotkey && voiceHotkey !== 'disabled' && voiceHotkey === input.hotkey) {
+      throw new UserError('该快捷键已被语音输入占用，请更换。', 409);
+    }
+    return companion.setHotkey(input.hotkey);
+  });
   register('setCompanionDraftDirty', setCompanionDraftDirtyInputSchema, input => companion.setDraftDirty(input.dirty));
   register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
   register('openMainWindow', openMainWindowInputSchema.optional(), async input => {
@@ -262,4 +304,32 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('adoptStagedImages', z.object({ ids: z.array(z.uuid()), discardIds: z.array(z.uuid()) }).strict(),
     input => lead.adoptStagedImages(input.ids, input.discardIds));
   register('discardStagedImage', z.object({ id: z.uuid() }).strict(), input => lead.discardStagedImage(input));
+  const requireVoice = (): VoiceIpcPort => {
+    const voice = dependencies.voice;
+    if (!voice) throw new UserError('语音服务尚未就绪。', 503);
+    return voice;
+  };
+  register('getVoiceState', empty, () => requireVoice().getState());
+  register('setVoiceSettings', voiceSettingsSchema, input => {
+    const companionHotkey: string = companion.getState().hotkey;
+    if (input.voiceHotkey !== 'disabled' && companionHotkey !== 'disabled' && input.voiceHotkey === companionHotkey) {
+      throw new UserError('语音快捷键与伴侣窗快捷键冲突，请更换其中一个。', 409);
+    }
+    return requireVoice().setSettings(input);
+  });
+  register('startVoiceCapture', z.object({
+    target: voiceTargetSchema,
+    triggerMode: voiceTriggerModeSchema.optional(),
+    stagedImageIds,
+    browserTarget: focusBrowserTabInputSchema.optional(),
+  }).strict(), input => requireVoice().startCapture(input));
+  register('stopVoiceCapture', empty, () => requireVoice().stopCapture());
+  register('cancelVoiceCapture', empty, () => requireVoice().cancelCapture());
+  register('stopVoicePlayback', empty, () => requireVoice().stopPlayback());
+  register('downloadVoiceModel', voiceModelIdInputSchema, input => requireVoice().downloadModel(input.modelId));
+  register('cancelVoiceModelDownload', voiceModelIdInputSchema, input => requireVoice().cancelModelDownload(input.modelId));
+  register('deleteVoiceModel', voiceModelIdInputSchema, input => requireVoice().deleteModel(input.modelId));
+  register('requestVoicePermission', empty, () => requireVoice().requestPermission());
+  register('openVoicePermissionSettings', openVoicePermissionSettingsInputSchema,
+    input => requireVoice().openPermissionSettings(input.kind));
 }

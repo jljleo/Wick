@@ -1323,6 +1323,60 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await until(() => harness.windows.length === 3 && harness.windows[2]!.focusCount === 1);
     assert.equal(harness.windows[2]?.webContents.mainFrame.url, 'goallead://app/index.html?window=main');
     assert.ok(harness.pushed.some(item => item.window === harness.windows[2] && JSON.stringify(item.payload) === JSON.stringify({ kind: 'navigate', view: 'settings', settingsSection: 'browser' })));
+    // Ticket 04 语音链路：IPC 严格校验、状态广播、失败降级与双向快捷键冲突保护。
+    type VoiceSnapshot = {
+      phase: string;
+      settings: { voiceHotkey: string; ttsEnabled: boolean; autoSendAfterTranscription: boolean };
+      models: Record<string, { id: string }>;
+      error: { code: string; message: string } | null;
+    };
+    const voice = await value('voice:get-state') as VoiceSnapshot;
+    assert.equal(voice.phase, 'idle');
+    assert.equal(voice.settings.voiceHotkey, 'RightOption');
+    assert.equal(voice.settings.autoSendAfterTranscription, true);
+    assert.deepEqual(Object.keys(voice.models).sort(), ['stt-sensevoice-int8', 'tts-kokoro-zh-en-int8', 'vad-silero']);
+    const voiceSettings = { ...voice.settings, version: 1 };
+    await rejected('voice:set-settings', { ...voiceSettings, ttsSpeed: 9 }, 'INVALID_INPUT');
+    await rejected('voice:set-settings', { ...voiceSettings, extra: true }, 'INVALID_INPUT');
+    await rejected('voice:start-capture', { target: { kind: 'task', taskId: '  ' } }, 'INVALID_INPUT');
+    await rejected('voice:start-capture', { target: { kind: 'home' }, extra: true }, 'INVALID_INPUT');
+    await rejected('voice:download-model', { modelId: 'nope' }, 'INVALID_INPUT');
+    await rejected('voice:open-permission-settings', { kind: 'camera' }, 'INVALID_INPUT');
+
+    const pushedBeforeVoice = harness.pushed.length;
+    const updatedVoice = await value('voice:set-settings', {
+      ...voiceSettings, voiceHotkey: 'Alt+Shift+V', ttsEnabled: false,
+    }) as VoiceSnapshot;
+    assert.equal(updatedVoice.settings.voiceHotkey, 'Alt+Shift+V');
+    assert.equal(updatedVoice.settings.ttsEnabled, false);
+    assert.equal(harness.shortcuts.has('Alt+Shift+V'), true, '组合键语音快捷键必须注册为全局快捷键');
+    const voiceStateTargets = new Set(
+      harness.pushed.slice(pushedBeforeVoice).filter(item => item.channel === 'voice:state').map(item => item.window),
+    );
+    assert.equal(voiceStateTargets.size, 2, '语音状态必须广播到两个窗口');
+
+    // 双快捷键互不覆盖：伴侣窗换键后语音组合键仍在，反之亦然（两侧组合互斥，冲突守卫只在越界时兜底）。
+    await value('window:companion-hotkey', { hotkey: 'CommandOrControl+Shift+K' });
+    assert.equal(harness.shortcuts.has('CommandOrControl+Shift+K'), true);
+    assert.equal(harness.shortcuts.has('Alt+Shift+V'), true, '伴侣窗快捷键不得覆盖语音快捷键');
+    assert.equal((await value('voice:get-state') as VoiceSnapshot).settings.voiceHotkey, 'Alt+Shift+V');
+    assert.equal((await value('window:companion-state') as { hotkey: string }).hotkey, 'CommandOrControl+Shift+K');
+    await value('window:companion-hotkey', { hotkey: 'Alt+Shift+Space' });
+
+    const failedCapture = await value('voice:start-capture', { target: { kind: 'home' } }) as VoiceSnapshot;
+    assert.equal(failedCapture.phase, 'error', '无麦克风授权时必须降级为可见错误而不是抛出异常');
+    assert.equal(failedCapture.error?.code, 'microphone_denied');
+    const cancelledVoice = await value('voice:cancel-capture') as VoiceSnapshot;
+    assert.equal(cancelledVoice.phase, 'idle');
+    assert.equal(cancelledVoice.error, null);
+    assert.equal((await value('voice:stop-capture') as VoiceSnapshot).phase, 'idle');
+    assert.equal((await value('voice:stop-playback') as VoiceSnapshot).phase, 'idle');
+    const restoredVoice = await value('voice:set-settings', {
+      ...voiceSettings, voiceHotkey: 'RightOption', ttsEnabled: true,
+    }) as VoiceSnapshot;
+    assert.equal(restoredVoice.settings.voiceHotkey, 'RightOption');
+    assert.equal(harness.shortcuts.has('Alt+Shift+V'), false, '切换回系统语音键时必须注销组合键全局快捷键');
+
     window.webContents.emit('destroyed');
     completedMainAssertions = true;
   } catch (error) {

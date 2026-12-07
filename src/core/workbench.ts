@@ -58,6 +58,8 @@ export class Workbench {
   #screen: ScreenCapability | null;
   #supportsImage: (model: PiModelSelection) => boolean;
   #onChange: (urgent: boolean) => void;
+  #onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
+  #onRunSettled?: (event: { runId: string; status: 'succeeded' | 'failed' | 'cancelled' }) => void;
   #residents = new Map<string, Resident>();
   #stagedRuns = new Map<string, string[]>();
   #scheduler: ExecutionScheduler;
@@ -77,6 +79,8 @@ export class Workbench {
     screen?: ScreenCapability;
     supportsImage?: (model: PiModelSelection) => boolean;
     onChange?: (urgent: boolean) => void;
+    onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
+    onRunSettled?: (event: { runId: string; status: 'succeeded' | 'failed' | 'cancelled' }) => void;
   }) {
     this.#store = input.store;
     this.#runtime = input.agent;
@@ -103,6 +107,8 @@ export class Workbench {
       idleMs: this.#idleMs,
     });
     this.#onChange = input.onChange ?? (() => {});
+    this.#onRunCompleted = input.onRunCompleted;
+    this.#onRunSettled = input.onRunSettled;
     this.#interventions = new InterventionCoordinator({
       agents: this.#store.agents,
       active: sessionId => this.#scheduler.runHandle(sessionId),
@@ -826,6 +832,7 @@ export class Workbench {
       this.#stagedRuns.delete(turn.id);
       throw error;
     }
+    let runStatus: 'succeeded' | 'failed' | 'cancelled' = 'failed';
     const settled = running.result.then(async value => {
       running.signal.throwIfAborted();
       if (!value.text.trim()) throw new UserError('Agent 没有返回有效回复。');
@@ -836,6 +843,8 @@ export class Workbench {
       await this.#capabilities.cleanupSession(input.sessionId);
       running.signal.throwIfAborted();
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'succeeded', value.text, null);
+      runStatus = 'succeeded';
+      this.#onRunCompleted?.({ taskId: member.taskId, sessionId: input.sessionId, runId: turn.id, text: value.text });
       return value;
     }).catch(error => {
       const abortReason = running.timedOut()
@@ -845,10 +854,11 @@ export class Workbench {
         new UserError(running.signal.aborted ? abortReason : '本次请求未完成。'));
       this.#interventions.cancelPending(input.sessionId,
         { runId: turn.id, reason: running.signal.aborted ? abortReason : '本次请求未完成。' });
+      runStatus = running.signal.aborted ? (running.timedOut() ? 'failed' : 'cancelled') : 'failed';
       this.#store.agents.finishTurn(
         input.sessionId,
         turn.id,
-        running.signal.aborted ? (running.timedOut() ? 'failed' : 'cancelled') : 'failed',
+        runStatus,
         null,
         running.signal.aborted ? abortReason : failure(error),
         running.signal.aborted ? null : failureDetail(error),
@@ -859,6 +869,7 @@ export class Workbench {
       this.#stagedRuns.delete(turn.id);
       await this.#screen?.restoreOnAbort(turn.id).catch(() => {});
       try { await this.#capabilities.cleanupSession(input.sessionId); } finally {
+        this.#onRunSettled?.({ runId: turn.id, status: runStatus });
         running.settle();
         this.#onChange(true);
       }

@@ -76,6 +76,7 @@ export function resolveIslandSurface(input: IslandSurfaceInputs): { surface: Isl
 
 export function isInteractiveIslandSurface(surface: IslandSurface): boolean {
   return surface === 'desktop_control'
+    || surface === 'voice_listening'
     || surface === 'drop_zone'
     || surface === 'input'
     || surface === 'approval'

@@ -64,10 +64,24 @@ export const IPC_MANIFEST = {
   getStagedImages: { channel: 'screen:staged-images', packArgs: 'single' },
   adoptStagedImages: { channel: 'screen:adopt-images', packArgs: 'single' },
   discardStagedImage: { channel: 'screen:discard-image', packArgs: 'single' },
-} as const satisfies Record<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'getPathForFile'>, IpcManifestEntry>;
+  getVoiceState: { channel: 'voice:get-state', packArgs: 'none' },
+  setVoiceSettings: { channel: 'voice:set-settings', packArgs: 'single' },
+  startVoiceCapture: { channel: 'voice:start-capture', packArgs: 'single' },
+  stopVoiceCapture: { channel: 'voice:stop-capture', packArgs: 'none' },
+  cancelVoiceCapture: { channel: 'voice:cancel-capture', packArgs: 'none' },
+  stopVoicePlayback: { channel: 'voice:stop-playback', packArgs: 'none' },
+  downloadVoiceModel: { channel: 'voice:download-model', packArgs: 'single' },
+  cancelVoiceModelDownload: { channel: 'voice:cancel-model-download', packArgs: 'single' },
+  deleteVoiceModel: { channel: 'voice:delete-model', packArgs: 'single' },
+  requestVoicePermission: { channel: 'voice:request-permission', packArgs: 'none' },
+  openVoicePermissionSettings: { channel: 'voice:open-permission-settings', packArgs: 'single' },
+} as const satisfies Record<Exclude<keyof GoalLeadApi,
+  'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>, IpcManifestEntry>;
 
 export const IPC_EVENTS = {
   companionEvent: 'window:companion-event',
+  voiceState: 'voice:state',
+  voiceTranscriptDraft: 'voice:transcript-draft',
 } as const;
 
 export type IpcMethod = keyof typeof IPC_MANIFEST;

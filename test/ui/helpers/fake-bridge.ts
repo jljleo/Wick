@@ -1,4 +1,6 @@
-import type { AppTheme, GoalLeadApi, CompanionEvent, CompanionWindowState } from '../../../src/electron/contract.ts';
+import type { AppTheme, GoalLeadApi, CompanionEvent, CompanionWindowState, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from '../../../src/electron/contract.ts';
+import { DEFAULT_VOICE_SETTINGS } from '../../../src/voice/voice-contract.ts';
+import type { VoiceModelId, VoiceModelRuntimeState } from '../../../src/voice/voice-contract.ts';
 import { summarizeIslandEnvironment } from '../../../src/electron/delivery-observer.ts';
 import { resolveIslandSurface } from '../../../src/electron/island-machine.ts';
 import type { AgentState } from '../../../src/pi/pi-contract.ts';
@@ -13,6 +15,21 @@ import type {
 const clone = <T,>(value: T): T => structuredClone(value);
 const uuid = () => crypto.randomUUID();
 const totals = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 });
+const voiceModel = (id: VoiceModelId): VoiceModelRuntimeState => ({ id, installed: false, status: 'not_installed',
+  progress: 0, bytesDownloaded: 0, bytesTotal: 0, sizeBytes: 0, activeMirror: null, error: null });
+const defaultVoiceState = (): VoiceStateSnapshot => ({
+  phase: 'idle', triggerMode: null, target: null, activeSttTier: null, activeTtsTier: null,
+  audioLevel: 0, elapsedMs: 0, partialTranscript: '', lastTranscript: '', error: null,
+  permissions: { microphone: 'granted', speechRecognition: 'granted' },
+  models: {
+    'vad-silero': voiceModel('vad-silero'),
+    'stt-sensevoice-int8': voiceModel('stt-sensevoice-int8'),
+    'tts-kokoro-zh-en-int8': voiceModel('tts-kokoro-zh-en-int8'),
+  },
+  settings: { ...DEFAULT_VOICE_SETTINGS },
+  helperSpeechAvailable: true,
+  workerStatus: 'ready',
+});
 
 export class FakeGoalLeadBridge implements GoalLeadApi {
   readonly cspNonce = 'test-nonce';
@@ -40,12 +57,16 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   stagedImages = new Map<string, StagedImageView>();
   completeImagesImmediately = true;
   draftDirty = false;
+  voiceState: VoiceStateSnapshot = defaultVoiceState();
+  private voiceListeningActive = false;
   private hovering = false;
   private dragInWakeZone = false;
   private dismissedPendingKey: string | null = null;
   private lastPendingKey: string | null = null;
   private details = new Map<string, TaskDetail>();
   private listeners = new Set<(event: CompanionEvent) => void>();
+  private voiceListeners = new Set<(state: VoiceStateSnapshot) => void>();
+  private draftListeners = new Set<(draft: VoiceTranscriptDraftEvent) => void>();
   private operations = new Map<string, { taskId: string; input: string }>();
   private submissions = new Map<string, { text: string; runId: string }>();
   private calls = new Map<keyof GoalLeadApi, unknown[][]>();
@@ -79,7 +100,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     this.companionState.surface = resolveIslandSurface({
       stealth: this.companionState.stealth,
       desktopControlActive: false,
-      voiceListeningActive: false,
+      voiceListeningActive: this.voiceListeningActive,
       dragInWakeZone: this.dragInWakeZone,
       drawerOpen: this.companionState.drawerOpen,
       hasPendingIntervention: env.hasPendingIntervention && env.pendingInterventionKey !== this.dismissedPendingKey,
@@ -93,6 +114,28 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     this.dragInWakeZone = active;
     this.syncCompanionSurface();
     this.state();
+  }
+
+  setVoiceListeningActive(active: boolean): void {
+    if (this.voiceListeningActive === active) return;
+    this.voiceListeningActive = active;
+    if (active) this.companionState.stealth = false;
+    this.syncCompanionSurface();
+    this.state();
+  }
+
+  private emitVoiceState(): VoiceStateSnapshot {
+    const snapshot = clone(this.voiceState);
+    for (const listener of [...this.voiceListeners]) listener(clone(snapshot));
+    return snapshot;
+  }
+  private patchVoiceState(patch: Partial<VoiceStateSnapshot>): VoiceStateSnapshot {
+    Object.assign(this.voiceState, clone(patch));
+    this.setVoiceListeningActive(['starting', 'listening', 'transcribing'].includes(this.voiceState.phase));
+    return this.emitVoiceState();
+  }
+  emitVoiceDraft(draft: VoiceTranscriptDraftEvent): void {
+    for (const listener of [...this.draftListeners]) listener(clone(draft));
   }
 
   installAsWindowGlobal(): () => void {
@@ -447,6 +490,39 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     const failure = this.errors.get('onCompanionEvent');
     if (failure) { this.errors.delete('onCompanionEvent'); throw Object.assign(new Error(failure.message), { code: failure.code }); }
     this.listeners.add(listener); return () => this.listeners.delete(listener);
+  }
+  getVoiceState() { return this.run('getVoiceState', [], () => clone(this.voiceState)); }
+  setVoiceSettings(input: Parameters<GoalLeadApi['setVoiceSettings']>[0]) { return this.run('setVoiceSettings', [input], () => this.patchVoiceState({ settings: clone(input) })); }
+  startVoiceCapture(input: Parameters<GoalLeadApi['startVoiceCapture']>[0]) { return this.run('startVoiceCapture', [input], () => this.patchVoiceState({
+    phase: 'listening', target: clone(input.target), triggerMode: input.triggerMode ?? 'push_to_talk', error: null,
+  })); }
+  stopVoiceCapture() { return this.run('stopVoiceCapture', [], () => this.patchVoiceState({ phase: 'transcribing' })); }
+  cancelVoiceCapture() { return this.run('cancelVoiceCapture', [], () => this.patchVoiceState({ phase: 'idle', target: null, triggerMode: null, partialTranscript: '', audioLevel: 0 })); }
+  stopVoicePlayback() { return this.run('stopVoicePlayback', [], () => this.patchVoiceState({ phase: 'idle', activeTtsTier: null })); }
+  downloadVoiceModel(input: Parameters<GoalLeadApi['downloadVoiceModel']>[0]) { return this.run('downloadVoiceModel', [input], () => {
+    this.voiceState.models[input.modelId] = { ...this.voiceState.models[input.modelId], status: 'downloading', progress: 0.5 };
+    return this.emitVoiceState();
+  }); }
+  cancelVoiceModelDownload(input: Parameters<GoalLeadApi['cancelVoiceModelDownload']>[0]) { return this.run('cancelVoiceModelDownload', [input], () => {
+    this.voiceState.models[input.modelId] = { ...voiceModel(input.modelId) };
+    return this.emitVoiceState();
+  }); }
+  deleteVoiceModel(input: Parameters<GoalLeadApi['deleteVoiceModel']>[0]) { return this.run('deleteVoiceModel', [input], () => {
+    this.voiceState.models[input.modelId] = { ...voiceModel(input.modelId) };
+    return this.emitVoiceState();
+  }); }
+  requestVoicePermission() { return this.run('requestVoicePermission', [], () => {
+    this.voiceState.permissions = { microphone: 'granted', speechRecognition: 'granted' };
+    return this.emitVoiceState();
+  }); }
+  openVoicePermissionSettings(input: Parameters<GoalLeadApi['openVoicePermissionSettings']>[0]) { return this.run('openVoicePermissionSettings', [input], () => this.emitVoiceState()); }
+  onVoiceState(listener: (state: VoiceStateSnapshot) => void) {
+    const calls = this.calls.get('onVoiceState') ?? []; calls.push([listener]); this.calls.set('onVoiceState', calls);
+    this.voiceListeners.add(listener); return () => this.voiceListeners.delete(listener);
+  }
+  onVoiceTranscriptDraft(listener: (draft: VoiceTranscriptDraftEvent) => void) {
+    const calls = this.calls.get('onVoiceTranscriptDraft') ?? []; calls.push([listener]); this.calls.set('onVoiceTranscriptDraft', calls);
+    this.draftListeners.add(listener); return () => this.draftListeners.delete(listener);
   }
   private seedStagedImage(input: Pick<StagedImageView, 'source' | 'label'>): StagedImageView {
     const image: StagedImageView = {

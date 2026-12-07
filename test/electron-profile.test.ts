@@ -134,6 +134,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     shell: { openExternal: async () => {} },
     systemPreferences: { getMediaAccessStatus: () => 'granted' },
+    net: { fetch: async () => new Response(null, { status: 503 }) },
     utilityProcess: { fork: () => { throw new Error('测试中不应启动真实 Agent 子进程'); } },
     dialog: { showErrorBox: (title: string, message: string) => harness.errors.push(`${title}: ${message}`) },
   };
@@ -144,7 +145,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     platform: 'node', format: 'esm', plugins: [{ name: 'os-boundaries', setup(plugin) {
       plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
       plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents:
-        `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,desktopCapturer,dialog,globalShortcut,ipcMain,Menu,nativeImage,protocol,screen,shell,systemPreferences,Tray,utilityProcess}=e;` }));
+        `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,desktopCapturer,dialog,globalShortcut,ipcMain,Menu,nativeImage,net,protocol,screen,shell,systemPreferences,Tray,utilityProcess}=e;` }));
       plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
       plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({ contents: `
         export class PiHost {
