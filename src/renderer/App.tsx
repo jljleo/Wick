@@ -29,7 +29,7 @@ function AppContent() {
   const error = useAppStore(state => state.lastError);
   const clearError = useAppStore(state => state.clearError);
   const reloadAll = useAppStore(state => state.reloadAll);
-  const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
+  const retryLastError = useAppStore(state => state.retryLastError);
   const companion = useAppStore(state => state.companionState);
   const workspace = useAppStore(state => state.workspace);
   const browser = useAppStore(state => state.browserBridgeInfo);
@@ -87,15 +87,18 @@ function AppContent() {
 
   useEffect(() => {
     if (!navigation) return;
-    setQuickLookTaskId(null);
-    setQuickLookDraftDirty(false);
+    // A dirty QuickLook survives unrelated navigation; only an explicit other view/task discards it.
+    if (navigation.view !== view || (navigation.taskId !== undefined && navigation.taskId !== quickLookTaskId)) {
+      setQuickLookTaskId(null);
+      setQuickLookDraftDirty(false);
+    }
     setView(navigation.view);
     setSettingsTaskId(navigation.view === 'settings' ? navigation.taskId ?? null : null);
     if (navigation.taskId) setTaskId(navigation.taskId);
-    else if (navigation.view === 'workbench') setTaskId(null);
+    else if (navigation.resetTask) setTaskId(null);
     if (navigation.settingsSection) setSection(navigation.settingsSection);
     clearNavigation();
-  }, [navigation, clearNavigation]);
+  }, [navigation, clearNavigation, quickLookTaskId, view]);
 
   useEffect(() => {
     if (view === 'settings') setSettingsVisited(true);
@@ -291,7 +294,7 @@ function AppContent() {
           >
             <span className="min-w-0 truncate">{error}</span>
             <div className="flex shrink-0 items-center gap-1.5">
-              <Button type="button" variant="secondary" size="xs" onClick={() => void (bootstrapFailed ? reloadAll() : refreshWorkspace().catch(() => {}))}>
+              <Button type="button" variant="secondary" size="xs" onClick={() => void (bootstrapFailed ? reloadAll() : retryLastError())}>
                 <Refresh size={11} aria-hidden="true" />
                 <span>重试</span>
               </Button>

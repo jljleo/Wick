@@ -92,6 +92,7 @@ export interface GoalLeadApi {
   respondBrowserPairing(input: RespondBrowserPairingInput): Promise<void>;
   revokeBrowserPairing(input: RevokeBrowserPairingInput): Promise<void>;
   revealBrowserExtension(): Promise<void>;
+  restartBrowserBridge(): Promise<BrowserBridgeInfo>;
   focusBrowserTab(input: FocusBrowserTabInput): Promise<void>;
   openBrowserTab(input: OpenBrowserTabInput): Promise<{ tabId: number }>;
   getCompanionState(): Promise<CompanionWindowState>;

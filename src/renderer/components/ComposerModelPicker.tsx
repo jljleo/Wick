@@ -46,7 +46,8 @@ export function ComposerModelPicker({
 
   const current: PiModelSelection = (model?.provider && model.model ? model : agent?.settings.agent)
     ?? { provider: '', model: '', thinkingLevel: 'medium' };
-  const locked = agent?.configurationLocked === true && agent.backgroundRefresh !== true;
+  const taskRunning = useAppStore(state => (taskId ? state.workspace?.tasks.find(task => task.id === taskId)?.status === 'running' : false));
+  const locked = (agent?.configurationLocked === true && agent.backgroundRefresh !== true) || taskRunning;
   const unconfigured = !current.provider || !current.model;
   const providers = (agent?.catalog ?? []).filter(provider => provider.configured && provider.models.length);
   const totalModels = providers.reduce((count, provider) => count + provider.models.length, 0);

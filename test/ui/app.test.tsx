@@ -100,3 +100,38 @@ test('切换顶层工作台与设置视图时保留未保存的模型设置草�
   expect(await screen.findByText('有未保存更改')).toBeInTheDocument();
   expect(screen.getByLabelText('超时（分钟）')).toHaveValue('9');
 });
+
+test('workbench 导航按显式意图选择或保留任务，resetTask 回到新对话', async () => {
+  const fake = new FakeGoalLeadBridge();
+  fake.seedTask({ title: '第一个任务' });
+  const second = fake.seedTask({ title: '第二个任务' });
+  uninstall = fake.installAsWindowGlobal();
+  window.history.replaceState({}, '', '/?window=main');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: /第一个任务/ }));
+  expect(screen.getByLabelText('任务标题')).toHaveValue('第一个任务');
+
+  act(() => fake.emitCompanionEvent({ kind: 'navigate', view: 'workbench' }));
+  await waitFor(() => expect(screen.getByLabelText('任务标题')).toHaveValue('第一个任务'));
+
+  act(() => fake.emitCompanionEvent({ kind: 'navigate', view: 'workbench', taskId: second.id }));
+  await waitFor(() => expect(screen.getByLabelText('任务标题')).toHaveValue('第二个任务'));
+
+  act(() => fake.emitCompanionEvent({ kind: 'navigate', view: 'workbench', resetTask: true }));
+  await waitFor(() => expect(screen.getByTestId('create-task')).toBeInTheDocument());
+  expect(screen.queryByLabelText('任务标题')).not.toBeInTheDocument();
+});
+
+test('无关的 workbench 导航不会丢弃未保存的任务预览', async () => {
+  const fake = new FakeGoalLeadBridge();
+  fake.seedTask({ title: '预览任务', action: '摘要' });
+  uninstall = fake.installAsWindowGlobal();
+  window.history.replaceState({}, '', '/?window=main');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: /预览任务/ }));
+  await userEvent.click(await screen.findByRole('button', { name: '直接预览' }));
+  expect(await screen.findByRole('dialog', { name: '任务预览' })).toBeInTheDocument();
+
+  act(() => fake.emitCompanionEvent({ kind: 'navigate', view: 'workbench' }));
+  await waitFor(() => expect(screen.getByRole('dialog', { name: '任务预览' })).toBeInTheDocument());
+});

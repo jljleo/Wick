@@ -6,6 +6,7 @@ import {
   openBrowserTabInputSchema,
   respondBrowserPairingInputSchema,
   revokeBrowserPairingInputSchema,
+  type BrowserBridgeInfo,
   type FocusBrowserTabInput,
 } from '../browser/browser-bridge-contract.ts';
 import type { BrowserBridgeServer } from '../browser/browser-bridge.ts';
@@ -111,6 +112,7 @@ export interface IpcActionDependencies {
   openExternal(url: string): Promise<void>;
   revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
   revealBrowserExtension(): Promise<void>;
+  restartBrowserBridge(): Promise<BrowserBridgeInfo>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
 }
 
@@ -131,9 +133,11 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const taskInput = z.object({ taskId: z.uuid() }).strict();
   const participantInput = taskInput.extend({ sessionId: z.uuid() });
   const stagedImageIds = z.array(z.uuid()).optional();
-  const runtimeIdle = () => {
-    if (agentRuntime.snapshot().locked) throw new UserError('任务、设置或认证进行中，请完成后重试。', 409);
+  const configIdle = () => {
+    if (agentRuntime.snapshot().configurationLocked) throw new UserError('设置或认证进行中，请完成后重试。', 409);
   };
+  const providerInUse = (provider: string) => lead.workspace().tasks.some(task =>
+    task.status === 'running' && task.participants.some(participant => participant.model.provider === provider));
   const resolveBrowserTarget = (target: FocusBrowserTabInput | undefined): BrowserTargetContext | undefined => {
     if (!target) return undefined;
     const browser = browserBridge.getTree().browsers.find(item => item.browserId === target.browserId);
@@ -150,7 +154,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
 
   register('getAgentState', empty, () => agentRuntime.snapshot());
   register('selectModel', piSettingsSchema.extend({ taskId: z.uuid().optional() }).strict(), async input => {
-    runtimeIdle();
+    configIdle();
     const { taskId, ...settings } = input;
     const result = await agentRuntime.configure(settings);
     if (taskId) {
@@ -159,15 +163,19 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     }
     return result;
   });
-  register('refreshProviders', empty, () => { runtimeIdle(); return agentRuntime.refresh(); });
+  register('refreshProviders', empty, () => { configIdle(); return agentRuntime.refresh(); });
   register('connectProvider', providerInput.extend({ authType: z.enum(['api_key', 'oauth']) }), input => {
-    runtimeIdle();
+    configIdle();
     return agentRuntime.startLogin(input.provider, input.authType);
   });
   register('replyProviderAuth', z.object({ value: z.string().max(16000) }).strict(), input => agentRuntime.replyLogin(input.value));
   register('cancelProviderAuth', empty, () => agentRuntime.cancelLogin());
   register('dismissProviderAuth', empty, () => agentRuntime.dismissAuth());
-  register('disconnectProvider', providerInput, input => { runtimeIdle(); return agentRuntime.disconnect(input.provider); });
+  register('disconnectProvider', providerInput, input => {
+    configIdle();
+    if (providerInUse(input.provider)) throw new UserError('该供应商正在被运行中的任务使用，请先停止任务。', 409);
+    return agentRuntime.disconnect(input.provider);
+  });
   register('openProviderAuth', providerInput, async input => {
     const state = agentRuntime.snapshot();
     const auth = state.auth;
@@ -176,7 +184,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (url.protocol !== 'https:' || url.username || url.password) throw new UserError('验证链接无效。');
     await dependencies.openExternal(url.href);
   });
-  register('testProviderConnection', testProviderConnectionInputSchema, input => agentRuntime.testConnection(input));
+  register('testProviderConnection', testProviderConnectionInputSchema, input => { configIdle(); return agentRuntime.testConnection(input); });
   register('revealAppDirectory', revealAppDirectoryInputSchema, async input => {
     await dependencies.revealDirectory?.(input.kind);
   });
@@ -269,6 +277,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('respondBrowserPairing', respondBrowserPairingInputSchema, input => browserBridge.respondPairing(input.requestId, input.approved));
   register('revokeBrowserPairing', revokeBrowserPairingInputSchema, input => browserBridge.revokePairing(input.browserId));
   register('revealBrowserExtension', empty, () => dependencies.revealBrowserExtension());
+  register('restartBrowserBridge', empty, () => dependencies.restartBrowserBridge());
   register('focusBrowserTab', focusBrowserTabInputSchema, input => browserBridge.focusTab(input.browserId, input.tabId));
   register('openBrowserTab', openBrowserTabInputSchema, input => browserBridge.openTab(input.browserId, input.url));
   register('getCompanionState', empty, () => companion.getState());

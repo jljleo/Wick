@@ -153,11 +153,12 @@ export function CompanionRoot(): JSX.Element {
     schedulePassthroughRestore();
   };
 
+  // Only the surface currently on screen needs its detail; approval/delivery cards fetch their own.
+  const activeTaskId = showQuickLook ? quickLookTaskId : renderedSurface === 'input' ? state?.homeTaskId ?? null : null;
   useEffect(() => {
-    for (const task of workspace?.tasks ?? []) {
-      if (task.archivedAt === null && !details[task.id]) void refreshTask(task.id).catch(() => {});
-    }
-  }, [workspace, details, refreshTask]);
+    if (!activeTaskId || details[activeTaskId]) return;
+    void refreshTask(activeTaskId).catch(() => {});
+  }, [activeTaskId, details, refreshTask]);
 
   useEffect(() => {
     if (showQuickLook) {

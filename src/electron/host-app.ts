@@ -16,10 +16,11 @@ import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcMethod } from './ipc-manifest.ts';
 import { contentSecurityPolicy } from './csp.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../browser/browser-bridge-contract.ts';
+import type { BrowserBridgeInfo } from '../browser/browser-bridge-contract.ts';
 import { BrowserBridgeServer } from '../browser/browser-bridge.ts';
 import { BrowserPeerSession } from '../browser/browser-peer.ts';
 import { resolveLegacyUserDataDir } from './profile-paths.ts';
-import { MAIN_WINDOW_MIN_SIZE, type CompanionPanelPort, type MainWindowPort, type OpenMainWindowInput, type Rect } from './window-topology.ts';
+import { MAIN_WINDOW_MIN_SIZE, type CompanionPanelPort, type MainWindowPort, type Rect } from './window-topology.ts';
 import { DualWindowController } from './window-topology.ts';
 import { createDeliveryObserver, summarizeIslandEnvironment } from './delivery-observer.ts';
 import type { DeliveryTask } from './delivery-observer.ts';
@@ -255,7 +256,6 @@ export class HostApp {
   #logger: StructuredLogger | null = null;
   #devRendererUrl: URL | null = null;
   #cspNonce = '';
-  #pendingMainNavigation: OpenMainWindowInput | null = null;
   #workspaceSyncTimer: ReturnType<typeof setTimeout> | null = null;
   #appDirectories: { data: string; logs: string } | null = null;
   #delivery = createDeliveryObserver();
@@ -342,7 +342,7 @@ export class HostApp {
         unregister: accelerator => { os.globalShortcut.unregister(accelerator); },
       },
       onEnsureCompanionPanel: () => { void this.openCompanionWindow(); },
-      onEnsureMainWindow: nav => { void this.openMainWindowInstance(nav ?? {}); },
+      onEnsureMainWindow: () => { void this.openMainWindowInstance({ focusMain: true }); },
       onVisibilityChanged: () => this.updateTrayMenu(),
       onHotkeyChanged: () => this.updateTrayMenu(),
     });
@@ -430,6 +430,7 @@ export class HostApp {
     const screen = new ScreenCapability({
       port: os.screen,
       preferences: new ScreenPreferences(dataDirectory),
+      createThumbnail: async (bytes, mimeType) => os.screen.createThumbnail?.(bytes, mimeType) ?? null,
     });
     this.#lead = new Workbench({
       store: this.#store,
@@ -505,8 +506,8 @@ export class HostApp {
       else this.#companion?.openMainWindow({ view: 'workbench' });
     });
     // macOS 隐藏应用时不要再把伴侣窗 showInactive 回来，否则会让 Cmd+H 失效。
-    this.#listenApp('hide', () => { this.#appHidden = true; });
-    this.#listenApp('show', () => { this.#appHidden = false; });
+    this.#listenApp('hide', () => { this.#appHidden = true; this.#companion?.setAppHidden(true); });
+    this.#listenApp('show', () => { this.#appHidden = false; this.#companion?.setAppHidden(false); });
     this.#listenApp('window-all-closed', () => { if (os.platform !== 'darwin') app.quit(); });
     this.#beforeQuitListener = (event: unknown) => {
       if (this.#closed) return;
@@ -770,6 +771,9 @@ export class HostApp {
           : { window: 'companion', scope: 'companion' };
         this.#voiceActiveRunId = null;
         this.#wakeForVoice();
+        if (this.#helper && this.#helper.getStatus() !== 'ready') {
+          await this.#helper.recover().catch(() => {});
+        }
         await voice.startCapture({ target: input.target, triggerMode: input.triggerMode });
         return snapshot();
       },
@@ -850,12 +854,14 @@ export class HostApp {
   }
 
   #broadcastVoiceState(snapshot: VoiceStateSnapshot): void {
-    const active = snapshot.phase === 'starting'
+    // Short voice errors still own the island for a moment, but must never hijack global Escape.
+    const islandActive = snapshot.phase === 'starting'
       || snapshot.phase === 'listening'
       || snapshot.phase === 'transcribing'
-      || (snapshot.phase === 'error' && Boolean(snapshot.error?.action));
-    this.#companion?.setVoiceListeningActive(active);
-    this.#syncVoiceEscapeShortcut(active);
+      || (snapshot.phase === 'error' && Boolean(snapshot.error));
+    const escapeCaptureActive = snapshot.phase === 'starting' || snapshot.phase === 'listening';
+    this.#companion?.setVoiceListeningActive(islandActive);
+    this.#syncVoiceEscapeShortcut(escapeCaptureActive);
     for (const window of [this.#windows.companion, this.#windows.main]) {
       if (window && !window.isDestroyed()) window.webContents.send(IPC_EVENTS.voiceState, snapshot);
     }
@@ -936,7 +942,7 @@ export class HostApp {
       this.#companion?.openMainWindow(
         draft.target.kind === 'task'
           ? { view: 'workbench', taskId: draft.target.taskId }
-          : { view: 'workbench' },
+          : { view: 'workbench', resetTask: true },
       );
       main.webContents.send(IPC_EVENTS.voiceTranscriptDraft, draft);
       return;
@@ -960,12 +966,19 @@ export class HostApp {
     return created.id;
   }
 
+  async restartBrowserBridge(): Promise<BrowserBridgeInfo> {
+    const bridge = this.#browserBridge;
+    if (!bridge) throw new UserError('浏览器桥接尚未就绪。', 503);
+    await bridge.close().catch(() => {});
+    await bridge.start();
+    return bridge.getBridgeInfo();
+  }
+
   observeWorkspace() {
     if (!this.#lead || !this.#companion) return;
     const tasks = this.#lead.workspace().tasks;
     const state = this.#companion.getState();
-    const mainWindow = this.#windows.main;
-    const mainVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+    const mainVisible = this.#companion.isMainFocused();
     this.#companion.pruneUnreadTasks(new Set(tasks.filter(task => !task.archivedAt).map(task => task.id)));
     const { unreadIds } = this.#delivery.observe(tasks as DeliveryTask[], {
       homeTaskId: state.homeTaskId, mainVisible,
@@ -1010,6 +1023,7 @@ export class HostApp {
         revealBrowserExtension: async () => {
           os.shell.showItemInFolder?.(browserBridge.getBridgeInfo().extensionPath);
         },
+        restartBrowserBridge: () => this.restartBrowserBridge(),
         reportRendererEvent: (event, errorName) => {
           this.#logger?.warn('renderer.event', { event, errorName });
         },
@@ -1222,7 +1236,7 @@ export class HostApp {
     appWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     const port: CompanionPanelPort = {
       getBounds: () => appWindow.getBounds(), setBounds: bounds => appWindow.setBounds(bounds),
-      showInactive: () => appWindow.showInactive(), show: () => appWindow.show(),
+      showInactive: () => { if (!this.#appHidden) appWindow.showInactive(); }, show: () => appWindow.show(),
       focus: () => {
         appWindow.moveTop();
         appWindow.focus();
@@ -1249,8 +1263,7 @@ export class HostApp {
     if (!appWindow.isDestroyed()) companion.attachCompanion(port);
   }
 
-  async openMainWindowInstance(pendingNav?: OpenMainWindowInput) {
-    if (pendingNav) this.#pendingMainNavigation = pendingNav;
+  async openMainWindowInstance(options: { focusMain?: boolean } = {}) {
     const companion = this.#companion;
     if (!companion || this.#windows.main || this.#closed) return;
     const appWindow = this.#os.createWindow({
@@ -1277,7 +1290,7 @@ export class HostApp {
       sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
     };
     this.configureWindow(appWindow);
-    const handleMainBlur = () => { if (!this.#appHidden) this.#companion?.handleMainBlur(); };
+    const handleMainBlur = () => { this.#companion?.handleMainBlur(); };
     appWindow.on('focus', () => { this.#companion?.handleMainFocus(); });
     appWindow.on('blur', handleMainBlur);
     appWindow.on('hide', handleMainBlur);
@@ -1298,11 +1311,9 @@ export class HostApp {
     await appWindow.loadURL(this.windowUrl('main'));
     if (!appWindow.isDestroyed()) {
       companion.attachMain(port);
-      if (this.#pendingMainNavigation) {
-        const navigation = this.#pendingMainNavigation;
-        this.#pendingMainNavigation = null;
-        companion.openMainWindow(navigation);
-      } else appWindow.show();
+      appWindow.show();
+      // Cold start must not steal focus; only an explicit open request focuses the main window.
+      if (options.focusMain) appWindow.focus();
     }
   }
 }

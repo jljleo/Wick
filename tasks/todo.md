@@ -104,6 +104,11 @@
   - 验证快照：`npm run check`（`tsc --noEmit` + `check:pi-sdk` + `check:ui`）、`PATH="/private/tmp/walla-tc/bin:$PATH" npm run build`、`npm test`（UI **258/258**，15 文件；Node/Electron **354/354**，0 failed / 0 skipped）与 `git diff --check` 全通过。
   - 仍需人工真机验证（未在自动化中冒充已通过）：① 真实下载上述三个官方模型并跑通本地识别/播报；② 物理麦克风与 macOS 麦克风/语音识别 TCC 弹窗及拒绝回退；③ 物理右 `Option` 长按对讲、短按免手按与 `Option+C` 同系统/输入法快捷键的真实冲突表现。
 
+- [x] **加固轨道 D / 宿主拓扑、点击穿透、投递与 Cmd+H、IPC 对齐与渲染层收口（2026-12-08）**：`DualWindowController` 在 helper 降级时保留物理刘海几何、仅在显示器边界变化时重建；`applyMousePassthrough` 只对 `drop_zone` 强制整画布捕获（新增 `requiresFullCanvasPointerCapture`），其余表面由渲染层命中测试（`{ forward: true }`）决定点击穿透，消除 720×400 死区；`followCursor()` 加 450ms 多屏驻留迟滞（可注入 `now`）并在悬停/语音/`appHidden`/草稿脏/交互表面下跳过、`moveToDisplay` 复位 `hovering`；新增 `isMainFocused()` / `setAppHidden()` / `restartBrowserBridge` IPC（69 个方法双射）与 `ScreenCapability.createThumbnail`（`nativeImage` 缩放至 256px JPEG）；`observeWorkspace` 改用 `isMainFocused()` 让主窗被遮挡时也投递完成卡；`Cmd+H` 期间 `showInactive` 被抑制且 `handleMainBlur` 不再被 `#appHidden` 短路；全局 `Escape` 只在 `starting|listening` 注册而错误横幅只点亮 island（helper 未 ready 时先 `recover()`）；`pendingNavigation` 收敛为单一来源并支持 `resetTask`；`ipc-actions` 用 `configIdle()` 取代 `runtimeIdle()` 并按运行中供应商判定 `disconnectProvider`；渲染层去掉了 O(N²) `getTask` 扇出（`refreshTask` 在途去重、`allSettled`、按需取详情）、`reloadAll()` 补 `getVoiceState()`、新增 `lastErrorScope` + `retryLastError()`，审批/QuickLook 只按真实草稿置脏并加双击 `Esc` 提示，`App` 导航区分 `taskId`/`resetTask` 且不误关未保存预览，`WorkbenchView` 纯文本交接不再清空暂存截图，模型选择器与设置页按 `configurationLocked`（+ 任务自有运行态）禁用，侧栏操作错误可见，浏览器设置新增「重新启动桥接」。
+  - 验证快照：`npm run check`（`tsc --noEmit` + `check:pi-sdk` + `check:ui`）、`PATH="/private/tmp/walla-tc/bin:$PATH" npm run build`、`node --test test/window-topology.test.ts test/electron-ipc.test.ts test/electron-ipc-channels.test.ts`（**39/39**）、`npm run test:ui`（**266/266**，15 文件）、`git diff --check` 全部通过。
+  - 自动化未覆盖（需真机）：多显示器 + 物理刘海下的真实点击穿透与 `dragover` 文件投递手感、`Cmd+H` 后从 Dock 恢复的窗口层级、256px 缩略图在真实 Retina 屏的清晰度主观评价。
+
+
 ## v2 分波次实施路线图（共 7 个 Wave；Wave 1–2 已完成）
 
 > 下一前沿：Wave 3。

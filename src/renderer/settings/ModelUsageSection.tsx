@@ -149,7 +149,10 @@ export function ModelUsageSection({
     );
   }
 
-  const locked = agent.locked || (agent.configurationLocked === true && !agent.backgroundRefresh);
+  const locked = agent.configurationLocked === true && !agent.backgroundRefresh;
+  const runningProviders = new Set((workspace?.tasks ?? [])
+    .filter(task => task.status === 'running')
+    .flatMap(task => task.participants.map(participant => participant.model.provider)));
   const provider = agent.catalog.find(item => item.id === settings.agent.provider);
   const model = provider?.models.find(item => item.id === settings.agent.model);
   const matches = agent.catalog.filter(item =>
@@ -344,7 +347,7 @@ export function ModelUsageSection({
         )}
         {locked && (
           <p className="settings-warning m-0 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-[12px] text-[var(--status-amber)]">
-            任务运行或认证期间无法修改模型设置。
+            认证或配置保存期间无法修改模型设置。
           </p>
         )}
         <div className="relative">
@@ -396,7 +399,7 @@ export function ModelUsageSection({
                           type="button"
                           variant="ghost"
                           size="xs"
-                          disabled={busy || locked}
+                          disabled={busy || locked || runningProviders.has(item.id)}
                           className="text-[var(--status-red)]"
                           onClick={() => void run(() => getDesktopApi().disconnectProvider(item.id))}
                         >

@@ -6,6 +6,7 @@ import {
   computeDragWakeZones,
   computeFixedCanvasBounds,
   isInteractiveIslandSurface,
+  requiresFullCanvasPointerCapture,
   resolveDisplayGeometry,
   resolveIslandSurface,
 } from './island-machine.ts';
@@ -159,6 +160,7 @@ export type SetAppPreferencesInput = z.infer<typeof setAppPreferencesInputSchema
 export const openMainWindowInputSchema = z.object({
   view: mainWindowViewSchema.optional(),
   taskId: z.uuid().optional(),
+  resetTask: z.boolean().optional(),
   settingsSection: settingsSectionSchema.optional(),
   handoff: companionHandoffSchema.optional(),
 }).strict();
@@ -168,7 +170,7 @@ export type CompanionEvent =
   | { kind: 'summon' }
   | { kind: 'escape-hint' }
   | { kind: 'state'; state: CompanionWindowState }
-  | { kind: 'navigate'; view: MainWindowView; taskId?: string; settingsSection?: SettingsSection; handoff?: CompanionHandoff }
+  | { kind: 'navigate'; view: MainWindowView; taskId?: string; resetTask?: boolean; settingsSection?: SettingsSection; handoff?: CompanionHandoff }
   | { kind: 'handoff-ack'; handoffId: string; ok?: boolean }
   | { kind: 'sync'; scope: 'workspace' | 'agent' | 'browser' | 'preferences' }
   | {
@@ -224,7 +226,10 @@ export interface DualWindowControllerOptions {
   onEnsureMainWindow?: (pendingNav?: OpenMainWindowInput) => void;
   onVisibilityChanged?: (visible: boolean) => void;
   onHotkeyChanged?: () => void;
+  now?: () => number;
 }
+
+const CURSOR_DWELL_MS = 450;
 
 const legacyPosition = {
   x: z.number().int().min(-32768).max(32768).optional(),
@@ -294,6 +299,9 @@ export class DualWindowController {
   private mainBounds: Rect | null = null;
   private pendingNavigation: OpenMainWindowInput | null = null;
   private mainFocused = false;
+  private appHidden = false;
+  private cursorDwell: { displayId: number; since: number };
+  private readonly now: () => number;
   private draftDirty = false;
   private lastDirtyEscapeAt = 0;
   private pendingSummon = false;
@@ -308,6 +316,8 @@ export class DualWindowController {
     this.displayId = display.id;
     this.displayGeometry = resolveDisplayGeometry(display, null);
     this.bounds = computeFixedCanvasBounds(display.bounds);
+    this.now = options.now ?? Date.now;
+    this.cursorDwell = { displayId: display.id, since: 0 };
   }
 
   async load(): Promise<void> {
@@ -492,15 +502,23 @@ export class DualWindowController {
 
   private syncPanelVisibility(): void {
     if (!this.companion || this.companion.isDestroyed()) return;
-    const shouldShow = !this.stealth;
+    const shouldShow = !this.stealth && !this.appHidden;
     if (shouldShow && !this.companion.isVisible()) this.companion.showInactive();
     else if (!shouldShow && this.companion.isVisible()) this.companion.hide();
   }
 
-  /** Host-owned click-through: interactive surfaces always win over renderer passthrough requests. */
+  setAppHidden(hidden: boolean): void {
+    if (this.appHidden === hidden) return;
+    this.appHidden = hidden;
+    this.syncPanelVisibility();
+  }
+
+  isMainFocused(): boolean { return this.mainFocused; }
+
+  /** Host-owned click-through: only native drag needs the full canvas; every other surface is renderer hit-tested. */
   private applyMousePassthrough(): void {
     if (!this.companion || this.companion.isDestroyed() || !this.companion.setIgnoreMouseEvents) return;
-    const ignore = this.stealth || (!isInteractiveIslandSurface(this.currentSurface()) && this.passthroughRequested);
+    const ignore = this.stealth || (!requiresFullCanvasPointerCapture(this.currentSurface()) && this.passthroughRequested);
     if (this.lastIgnoreMouseEvents === ignore) return;
     this.companion.setIgnoreMouseEvents(ignore, ignore ? { forward: true } : undefined);
     this.lastIgnoreMouseEvents = ignore;
@@ -525,6 +543,9 @@ export class DualWindowController {
     const explicitFocus = (value.action === 'open_drawer' || value.action === 'open_preview') && value.focus === true;
     if (explicitFocus) {
       this.dismissedPendingKey = null;
+      // Explicit focus makes the freshly opened surface immediately clickable; the renderer re-enables
+      // pass-through as soon as the pointer leaves the real cards.
+      this.passthroughRequested = false;
       if (this.stealth) {
         this.stealth = false;
         this.options.onVisibilityChanged?.(true);
@@ -625,10 +646,6 @@ export class DualWindowController {
       this.dragInWakeZone = false;
       this.passthroughRequested = true;
     }
-    if (status !== 'ready' && this.helperDisplays.length) {
-      this.helperDisplays = [];
-      this.displayGeometry = resolveDisplayGeometry(this.currentDisplay(), null);
-    }
     this.applyMousePassthrough();
     return this.notify();
   }
@@ -684,6 +701,7 @@ export class DualWindowController {
   private moveToDisplay(display: DisplayDescriptor): boolean {
     if (display.id === this.displayId) return false;
     this.displayId = display.id;
+    this.hovering = false;
     this.displayGeometry = resolveDisplayGeometry(display,
       this.helperDisplays.find(item => item.displayId === display.id) ?? null);
     this.bounds = computeFixedCanvasBounds(display.bounds);
@@ -692,16 +710,33 @@ export class DualWindowController {
   }
 
   followCursor(): CompanionWindowState {
-    if (this.stealth || this.drawerOpen || this.draftDirty || this.dragInWakeZone) return this.getState();
+    if (this.stealth || this.drawerOpen || this.draftDirty || this.dragInWakeZone
+      || this.hovering || this.voiceListeningActive || this.appHidden
+      || isInteractiveIslandSurface(this.currentSurface())) return this.getState();
     const display = this.options.screen.getDisplayAtCursor();
-    if (!this.moveToDisplay(display)) return this.getState();
-    this.applyMousePassthrough();
-    return this.notify();
+    const now = this.now();
+    if (display.id === this.cursorDwell.displayId && display.id !== this.displayId) {
+      if (now - this.cursorDwell.since >= CURSOR_DWELL_MS) {
+        this.cursorDwell = { displayId: display.id, since: now };
+        if (this.moveToDisplay(display)) {
+          this.applyMousePassthrough();
+          return this.notify();
+        }
+      }
+      return this.getState();
+    }
+    this.cursorDwell = { displayId: display.id, since: now };
+    return this.getState();
   }
 
   handleDisplayChange(displays?: DisplayDescriptor[]): CompanionWindowState {
     const next = displays ?? this.options.screen.getAllDisplays();
     if (next.length) this.displays = next;
+    const byId = new Map(next.map(display => [display.id, display]));
+    this.helperDisplays = this.helperDisplays.filter(helper => {
+      const display = byId.get(helper.displayId);
+      return Boolean(display) && sameRect(display!.bounds, helper.bounds);
+    });
     const current = this.displays.find(display => display.id === this.displayId)
       ?? this.options.screen.getDisplayMatching(this.bounds);
     const bounds = computeFixedCanvasBounds(current.bounds);
@@ -729,6 +764,7 @@ export class DualWindowController {
     this.previewTaskId = null;
     this.dragInWakeZone = false;
     this.hovering = false;
+    this.passthroughRequested = false;
     if (detached) this.pendingSummon = true;
     this.options.onVisibilityChanged?.(true);
     if (detached) this.options.onEnsureCompanionPanel?.();

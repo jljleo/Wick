@@ -259,6 +259,7 @@ async function fixture(initialDisplays: DisplayDescriptor[] = [PRIMARY_DISPLAY])
   let mainDestroyed = false;
   let panelVisible = false;
   let bounds: Rect = { x: 0, y: 0, width: 1, height: 1 };
+  let clock = 0;
   const setBoundsCalls: Rect[] = [];
   const ignoreCalls: Array<{ ignore: boolean; options?: { forward?: boolean } }> = [];
   const companionEvents: CompanionEvent[] = [];
@@ -304,6 +305,7 @@ async function fixture(initialDisplays: DisplayDescriptor[] = [PRIMARY_DISPLAY])
     onEnsureMainWindow: () => calls.push('ensure-main'),
     onVisibilityChanged: visible => calls.push(`visible:${visible}`),
     onHotkeyChanged: () => calls.push('hotkey-changed'),
+    now: () => clock,
   });
   return {
     controller, directory, calls, panel, main, companionEvents, mainEvents, setBoundsCalls, ignoreCalls,
@@ -312,6 +314,7 @@ async function fixture(initialDisplays: DisplayDescriptor[] = [PRIMARY_DISPLAY])
       if (!displays.some(display => display.id === cursorDisplayId)) cursorDisplayId = displays[0]!.id;
     },
     setCursorDisplay(id: number) { cursorDisplayId = id; },
+    advance(ms: number) { clock += ms; },
     setRegistered(value: boolean) { registered = value; },
     setThrowRegister(value: boolean) { throwRegister = value; },
     setMinimized(value: boolean) { minimized = value; },
@@ -414,7 +417,8 @@ test('host arbitrates every surface and click-through cannot be unlocked by the 
     assert.ok(f.calls.includes('panel-focus'));
 
     f.controller.setMousePassthrough({ ignore: true });
-    assert.equal(f.ignoreCalls.at(-1)?.ignore, false, 'renderer must not re-enable passthrough over an input surface');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } },
+      'renderer hit-testing governs every surface except native drag');
 
     f.controller.handleSurface({ action: 'collapse' });
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
@@ -431,12 +435,18 @@ test('host arbitrates every surface and click-through cannot be unlocked by the 
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
     f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: true, pendingInterventionKey: 'task:request' });
     assert.equal(f.controller.getState().surface, 'approval');
-    assert.equal(f.ignoreCalls.at(-1)?.ignore, false);
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, true, 'approval cards stay click-through until the pointer is over them');
+    f.controller.setMousePassthrough({ ignore: false });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+    f.controller.setMousePassthrough({ ignore: true });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
     f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: false, pendingInterventionKey: null });
 
     const taskId = '11111111-1111-4111-8111-111111111111';
     const unread = f.controller.markTasksUnread([taskId]);
     assert.equal(unread.surface, 'delivery');
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, true);
+    f.controller.setMousePassthrough({ ignore: false });
     assert.equal(f.ignoreCalls.at(-1)?.ignore, false);
     f.controller.handleSurface({ action: 'dismiss_delivery' });
     assert.equal(f.controller.getState().surface, 'idle');
@@ -510,7 +520,7 @@ test('helper displays update notch geometry, status and drag wake zones without 
   } finally { await f.cleanup(); }
 });
 
-test('multi-display follow moves only between displays and locks while interacting', async () => {
+test('multi-display follow needs a 450ms dwell on the other display and respects interaction guards', async () => {
   const f = await fixture([PRIMARY_DISPLAY, SECONDARY_DISPLAY]);
   try {
     f.controller.attachCompanion(f.panel);
@@ -520,6 +530,10 @@ test('multi-display follow moves only between displays and locks while interacti
     });
 
     f.setCursorDisplay(2);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1, '光标刚进入另一块屏时不移动');
+    f.advance(449);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1, '不足 450ms 停留不移动');
+    f.advance(1);
     const moved = f.controller.followCursor();
     assert.deepEqual(moved.bounds, SECONDARY_CANVAS);
     assert.equal(moved.displayGeometry.displayId, 2);
@@ -528,32 +542,50 @@ test('multi-display follow moves only between displays and locks while interacti
 
     f.controller.handleSurface({ action: 'open_drawer', tab: 'chat' });
     f.setCursorDisplay(1);
+    f.advance(900);
     assert.equal(f.controller.followCursor().displayGeometry.displayId, 2);
     f.controller.handleSurface({ action: 'collapse' });
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2, '切回光标屏仍需重新停留');
+    f.advance(450);
     assert.equal(f.controller.followCursor().displayGeometry.displayId, 1);
     assert.equal(f.setBoundsCalls.length, 3);
 
     f.controller.setDraftDirty(true);
     f.setCursorDisplay(2);
+    f.advance(900);
     assert.equal(f.controller.followCursor().displayGeometry.displayId, 1);
     f.controller.setDraftDirty(false);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1);
+    f.advance(450);
     assert.equal(f.controller.followCursor().displayGeometry.displayId, 2);
     assert.equal(f.setBoundsCalls.length, 4);
 
-    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true });
+    f.controller.setHover(true);
     f.setCursorDisplay(1);
-    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2);
-    f.controller.setDragState({ active: false, hasFiles: true, inWakeZone: true });
-    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1);
-    assert.equal(f.setBoundsCalls.length, 5);
+    f.advance(900);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2, 'hover_peek 不跟随光标');
+    f.controller.setHover(false);
+    f.controller.setVoiceListeningActive(true);
+    f.advance(900);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2, '录音时不跟随光标');
+    f.controller.setVoiceListeningActive(false);
+    f.controller.setAppHidden(true);
+    f.advance(900);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2, 'Cmd+H 隐藏时不跟随光标');
+    f.controller.setAppHidden(false);
 
+    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: false });
+    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true });
+    assert.equal(f.controller.getState().displayGeometry.displayId, 1, '进入拖拽唤醒带时切到光标所在屏');
     f.setCursorDisplay(2);
-    f.controller.followCursor();
+    f.advance(900);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1, '拖拽唤醒带锁定当前屏');
+    f.controller.setDragState({ active: false, hasFiles: true, inWakeZone: true });
+
     f.setDisplays([PRIMARY_DISPLAY]);
     const removed = f.controller.handleDisplayChange();
     assert.deepEqual(removed.bounds, PRIMARY_CANVAS);
     assert.equal(removed.displayGeometry.displayId, 1);
-    assert.equal(f.setBoundsCalls.length, 7);
 
     const callsBeforeSameTopology = f.setBoundsCalls.length;
     f.controller.handleDisplayChange();
@@ -832,7 +864,7 @@ test('main focus derives and broadcasts a stable idle or live-tasks surface', as
   } finally { await f.cleanup(); }
 });
 
-test('helper loss clears drag interaction and display geometry', async () => {
+test('helper loss clears drag interaction but keeps physical notch geometry until display bounds change', async () => {
   const f = await fixture();
   try {
     f.controller.attachCompanion(f.panel);
@@ -852,8 +884,49 @@ test('helper loss clears drag interaction and display geometry', async () => {
 
     const degraded = f.controller.setHelperStatus('degraded');
     assert.equal(degraded.surface, 'idle');
-    assert.equal(degraded.displayGeometry.form, 'pill');
+    assert.equal(degraded.displayGeometry.form, 'notch');
+    assert.equal(degraded.displayGeometry.notchWidth, 188);
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+
+    const resized = { ...PRIMARY_DISPLAY, bounds: { x: 0, y: 0, width: 1280, height: 800 } };
+    f.setDisplays([resized]);
+    const changed = f.controller.handleDisplayChange();
+    assert.equal(changed.displayGeometry.form, 'pill');
+    assert.deepEqual(f.controller.getDragWakeZones(), []);
+  } finally { await f.cleanup(); }
+});
+
+test('application hiding keeps the island down and main focus stays observable', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.attachMain(f.main);
+    assert.equal(f.controller.isMainFocused(), false);
+    f.controller.handleMainFocus();
+    assert.equal(f.controller.isMainFocused(), true);
+    f.controller.handleMainBlur();
+    assert.equal(f.controller.isMainFocused(), false, 'Cmd+H 模糊主窗后不得再认为主窗在前台');
+
+    f.controller.setAppHidden(true);
+    const calls = f.calls.length;
+    f.controller.handleDisplayChange();
+    assert.equal(f.calls.slice(calls).includes('inactive'), false, 'Cmd+H 隐藏后不得 showInactive');
+    f.controller.setAppHidden(false);
+    assert.equal(f.calls.slice(calls).includes('inactive'), true);
+  } finally { await f.cleanup(); }
+});
+
+test('cold-start navigation carries only explicit resetTask intent', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.openMainWindow({ view: 'workbench', resetTask: true });
+    assert.deepEqual(f.controller.getState().pendingNavigation, { view: 'workbench', resetTask: true });
+    assert.deepEqual(f.controller.consumePendingNavigation(), { view: 'workbench', resetTask: true });
+    assert.equal(f.controller.getState().pendingNavigation, undefined);
+
+    f.controller.openMainWindow({ view: 'workbench' });
+    assert.deepEqual(f.controller.getState().pendingNavigation, { view: 'workbench' });
   } finally { await f.cleanup(); }
 });
 
