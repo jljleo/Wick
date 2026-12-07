@@ -13,13 +13,14 @@
 - **日常浏览器自动化引擎**：`BrowserBridgeServer`（4 位核对码应用内授权、`data/bridge.json` 每浏览器独立凭证）+ Chromium MV3 扩展 + `CdpRelay` + `BrowserDriver`（10 个固定原子浏览器工具与衍生标签追踪）；断连或退出 100% 保留用户浏览器与标签页。
 - **Pi 运行时与账户账本**：Pi SDK `1.6.0` 隔离 `utilityProcess` 会话、多供应商 API Key / OAuth 认证（`data/pi/`）与按 `sessionId + entryId` 去重的真实历史用量账本（`usage_records`）。
 - **宿主机安全边界**：全部 IPC 经 Zod `.strict()` 校验，Renderer 不直接接触文件系统、Shell 或原始 CDP，严格 nonce CSP。
+- **开源零付费语音链路（Wave 2 已落地）**：Swift Helper `native_speech` 零下载兜底 + 隔离 `utilityProcess` 运行 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small int8` STT + 可选 `Kokoro TTS`），独立语音热键长短按一体、`×`/`↑` 即时收口与确定性「以声回声」；原始录音纯内存零落盘，`connect-src 'none'` 与 SQLite v8 均未改动。
 
-## WALLA v2 7 波次路线（Wave 1 已落地，Wave 2–7 待实施）
+## WALLA v2 7 波次路线（Wave 1–2 已落地，Wave 3–7 待实施）
 
-以下 v2 改版与 L2 本地能力规划均已完成拍板冻结。**Wave 1 已写入并验证于 `src/`**，Wave 2–7 将按 [tasks/todo.md](tasks/todo.md) 顺序推进：
+以下 v2 改版与 L2 本地能力规划均已完成拍板冻结。**Wave 1–2 已写入并验证于 `src/`**，Wave 3–7 将按 [tasks/todo.md](tasks/todo.md) 顺序推进：
 
 - **Wave 1 — 顶部灵动岛与 Shared Swift Helper（[ADR-0001](docs/adr/0001-dual-window-companion-topology.md)，已落地）**：固定透明 GPU 变形画布顶部灵动岛 + 共用轻量签名 Swift Helper 取代 v1 浮窗；刘海屏静息无痕融入硬件刘海、无刘海/外接屏顶边细胶囊、光标跟随换屏与托盘投屏隐身；提供 7 种活态、8 级优先级仲裁、`[对话 | 任务 N]` 顶部统一抽屉（支持岛内直聊与工作台联动）且主工作台聚焦时灵动岛常驻不隐身。
-- **Wave 2 — 开源零付费语音链路**：Tier 0 macOS 原生零下载兜底 + Tier 1 `utilityProcess` 隔离 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small` STT + 可选 `Kokoro-82M` TTS，带镜像切换、禁用逆向语音接口、绝不强制付费 API），通过 `Alt+Space` 长短按一体入口与「以声回声」实现原始录音纯内存零落盘的语音交互。
+- **Wave 2 — 开源零付费语音链路（[ADR-0004](docs/adr/0004-zero-cost-voice-pipeline-and-audio-privacy.md)，已落地 2026-12-07）**：Tier 0 macOS 原生零下载兜底 + Tier 1 `utilityProcess` 隔离 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small` STT + 可选 `Kokoro-82M` TTS，带镜像切换、禁用逆向语音接口、绝不强制付费 API），独立语音热键（macOS 默认右 `Option`，长按对讲/短按免手按）与 `×`/`↑` 即时收口，「以声回声」确定性短句播报与原始录音纯内存零落盘已实现；Wave 2 未包含 `Paraformer` 流式识别与 Tier 2 可选云端语音。
 - **Wave 3 — `Home`（专属对话）、Agent 自动拆分 `Task` 与浏览器重审**：确立全局 `Home`（中文界面「WALLA · 专属对话」）+ 单层扁平 `Task`（简单问题直答、明确复合目标自动拆出并发后台 `Task` 并行执行、近期主题自动续接并保留覆盖兜底）；解耦无扩展只读公开网页抓取，将日常 Chrome 扩展保留为已登录后台隐身加速器（仅清理自身临时标签，绝不关用户浏览器与既有标签），自动路由 `只读抓取 > Chrome 扩展 > 桌面操控`。
 - **Wave 4 — 静默自动看屏、L2.5/L3 混合桌面操控与统一审批（[ADR-0003](docs/adr/0003-auto-context-and-desktop-control-boundary.md)）**：发送/停麦触发 `ScreenCaptureKit` 零闪烁单帧抓取与 `AXUIElement` 感知（绝不在岛挂「看屏中」提示、敏感窗口尽最大努力遮蔽、阅后即焚不落盘）；`AXUIElement`/URL 优先 + `CGEvent`/中文剪贴板保存还原兜底 + 前台桌面互斥锁；简化 2 档 `Approval`（常规可逆免弹窗、对外发送/付款/删除/系统安全变更逐次确认）与三层急停（显眼急停条 + `Option+Esc` 动态热键 + 人类鼠键接管立即挂起 `needs_review`）。
 - **Wave 5–7 — 本地能力沙箱（原 Phase 2B/2C，[ADR-0002](docs/adr/0002-local-capability-sandbox-and-approval.md)）、不限并发（原 Phase 3）与品牌重命名（原 Phase 4）**：主进程 `CapabilityHub` + `Folder Grant` + 废纸篓唯一删除 + 三档受控 `Command` + `data/skills/` 与主进程共享懒加载 `@modelcontextprotocol/sdk`；解除全局单锁并接入 `(browserId, tabId)` 排他租约与保留 `usage_records` 的 SQLite `v8→v9` 迁移；末期统一迁移 `CodeLead` / `goallead` → `WALLA` / `walla` 与多系统权限渐进引导。

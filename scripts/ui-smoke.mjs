@@ -214,6 +214,8 @@ const env = Object.fromEntries(
   Object.entries(process.env).filter(([k, v]) => k !== 'ELECTRON_RUN_AS_NODE' && typeof v === 'string'),
 );
 env.GOALLEAD_USER_DATA_DIR = profile;
+// 确定性假采集：避免烟测触发 macOS 麦克风 TCC 弹窗。
+env.GOALLEAD_VOICE_SMOKE_MOCK = '1';
 env.GOALLEAD_BRIDGE_PORT = '0';
 delete env.ELECTRON_RENDERER_URL;
 
@@ -305,7 +307,12 @@ try {
     if (opts.preset === 'workbench' || opts.preset === 'all') {
       const imageBase64 = makeChartPng().toString('base64');
       const saveIslandShot = async name => {
-        await companion.waitForTimeout(180);
+        // 等展开动画结束再量尺寸，避免 rect 处于 translate/scale 过渡中造成假溢出。
+        await companion.waitForFunction(
+          () => document.getAnimations().every(animation => animation.playState !== 'running'),
+          undefined, { timeout: 2000 },
+        ).catch(() => {});
+        await companion.waitForTimeout(60);
         const metrics = await companion.evaluate(() => {
           const shell = document.querySelector('[data-testid="island-shell"]')?.getBoundingClientRect();
           return {
@@ -762,6 +769,49 @@ try {
           .find(task => task.title === `烟测紧凑引用-${theme}`);
         if (compact) await window.goallead.deleteTask({ taskId: compact.id });
       }, { id: workbenchApproval.task.id, theme });
+
+      // 语音聆听态：依赖 GOALLEAD_VOICE_SMOKE_MOCK=1 的确定性假采集，不触发 TCC。
+      // 关闭自动发送，避免 mock 周期性 final 在长截图期间派生真实 Home 轮次干扰后续步骤。
+      const surfaceBeforeVoice = await companion.evaluate(async () =>
+        (await window.goallead.getCompanionState()).surface);
+      await companion.evaluate(async () => {
+        const state = await window.goallead.getVoiceState();
+        await window.goallead.setVoiceSettings({ ...state.settings, autoSendAfterTranscription: false });
+        await window.goallead.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+      });
+      await waitForSurface('voice_listening');
+      const voiceLayout = await companion.evaluate(() => {
+        const rectOf = selector => {
+          const element = document.querySelector(selector);
+          if (!element || element.hidden || getComputedStyle(element).visibility === 'hidden') return null;
+          const rect = element.getBoundingClientRect();
+          return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+        };
+        return {
+          width: window.innerWidth,
+          height: window.innerHeight,
+          surface: document.querySelector('[data-surface]')?.getAttribute('data-surface') ?? null,
+          meter: rectOf('[data-testid="island-voice-meter"]'),
+          notch: rectOf('[data-testid="island-notch-safe-zone"]'),
+          stop: rectOf('button[aria-label="停止并识别"]'),
+          cancel: rectOf('button[aria-label="取消语音"]'),
+        };
+      });
+      const inside = (rect, minWidth = 1, minHeight = 1) => Boolean(rect)
+        && rect.width >= minWidth && rect.height >= minHeight
+        && rect.x >= 0 && rect.y >= 0
+        && rect.x + rect.width <= voiceLayout.width + 1 && rect.y + rect.height <= voiceLayout.height + 1;
+      assert.equal(voiceLayout.surface, 'voice_listening', `语音聆听态表面错误: ${JSON.stringify(voiceLayout)}`);
+      assert.ok(inside(voiceLayout.meter, 12, 6), `语音音量条必须完整可见: ${JSON.stringify(voiceLayout)}`);
+      if (voiceLayout.notch) {
+        assert.ok(inside(voiceLayout.notch), `刘海安全区必须完整位于视口内: ${JSON.stringify(voiceLayout)}`);
+      }
+      assert.ok(inside(voiceLayout.stop), `「停止并识别」按钮必须完整位于视口内: ${JSON.stringify(voiceLayout)}`);
+      assert.ok(inside(voiceLayout.cancel), `「取消语音」按钮必须完整位于视口内: ${JSON.stringify(voiceLayout)}`);
+      await saveIslandShot('companion-voice-listening');
+      await companion.evaluate(() => window.goallead.cancelVoiceCapture());
+      await waitForSurface(surfaceBeforeVoice);
+      assert.equal(await companion.locator('[data-surface="voice_listening"]').count(), 0, '取消语音后必须退出聆听态');
     }
 
     if (opts.preset === 'settings' || opts.preset === 'all') {
@@ -779,6 +829,19 @@ try {
         await main.getByRole('heading', { name: label }).waitFor({ state: 'visible', timeout: 5000 });
         await main.waitForTimeout(200);
         assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
+        if (slug === 'settings-voice') {
+          for (const section of ['权限状态', '离线语音模型', '识别与播报行为']) {
+            await main.getByRole('heading', { name: section }).waitFor({ state: 'visible', timeout: 5000 });
+          }
+          const voiceOverflow = await main.evaluate(() => ({
+            docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+            overflowElements: Array.from(document.querySelectorAll('.settings-content'))
+              .filter(element => element.scrollWidth > element.clientWidth + 1)
+              .map(element => `${element.tagName.toLowerCase()} ${element.scrollWidth}/${element.clientWidth}`),
+          }));
+          assert.deepEqual(voiceOverflow, { docOverflow: false, overflowElements: [] },
+            `settings-voice 横向溢出: ${JSON.stringify(voiceOverflow)}`);
+        }
         const shot = join(opts.outDir, `${slug}-${theme}.png`);
         await main.screenshot({ path: shot });
         shots.push(shot);

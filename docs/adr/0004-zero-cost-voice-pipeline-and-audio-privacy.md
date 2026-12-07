@@ -4,7 +4,7 @@ status: accepted
 
 # Zero-Cost Offline Voice Pipeline, Unified Host Audio, and Dual-Hotkey Routing
 
-> **Implementation status**: This ADR defines the **frozen Wave 2 target architecture** scheduled in [tasks/todo.md](../../tasks/todo.md). Production code in `src/` has not yet implemented Wave 2 voice capture, inference, or TTS playback.
+> **Implementation status (2026-12-07)**: Wave 2 landed in `src/`. The host-owned `VoiceService`, isolated `utilityProcess` `voice-worker` (`sherpa-onnx-node`), Swift Helper `native_speech` Tier 0 fallback, `data/voice-settings.json`, the「语音交互」settings page, macOS entitlements/usage descriptions, redacted `doctor` voice diagnostics and dual-theme `voice_listening` smoke coverage are implemented and verified. **Not yet implemented (deferred, seams kept)**: `Paraformer` streaming STT, Tier 2 optional cloud audio bypass, signed/notarized distribution, and real-model accuracy/audio-quality acceptance on physical devices (see [tasks/todo.md](../../tasks/todo.md)).
 
 To deliver zero-cost, offline-first voice interaction for WALLA without loosening Renderer CSP (`connect-src 'none'`), exposing microphone APIs to the Renderer, or requiring macOS Accessibility/Input Monitoring permissions just to speak, Wave 2 adopts a **host-owned 3-tier voice pipeline** with **unified Swift Helper audio I/O**, **isolated `utilityProcess` local inference (`sherpa-onnx-node`)**, **split text vs. voice hotkeys**, and **strict zero-disk raw audio retention**.
 
