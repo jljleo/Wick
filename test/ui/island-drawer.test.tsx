@@ -378,7 +378,7 @@ describe('WALLA island drawer', () => {
     ]);
   });
 
-  test('语音槽位显示 Wave 2 提示且不破坏草稿', async () => {
+  test('语音槽位启动捕获并保留草稿', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     await mountCompanion(fake);
@@ -386,12 +386,11 @@ describe('WALLA island drawer', () => {
     await userEvent.type(input, '保留草稿');
 
     await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
-    expect(screen.getByRole('status')).toHaveTextContent('语音交互将在 Wave 2 接入');
-    expect(input).toHaveValue('保留草稿');
+    expect(fake.recordCalls('startVoiceCapture').at(-1)).toEqual([{ target: { kind: 'home' }, triggerMode: 'hands_free' }]);
+    expect(fake.companionState.surface).toBe('voice_listening');
 
-    await userEvent.click(screen.getByRole('button', { name: '语音播报' }));
-    expect(screen.getByRole('status')).toHaveTextContent('语音播报将在 Wave 2 接入');
-    expect(input).toHaveValue('保留草稿');
+    await act(async () => { await fake.cancelVoiceCapture(); });
+    await waitFor(() => expect(screen.getByTestId('companion-command-input')).toHaveValue('保留草稿'));
   });
 
   test('非图片投喂提示显示在抽屉中且可关闭', async () => {

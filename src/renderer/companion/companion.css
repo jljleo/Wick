@@ -531,6 +531,89 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   outline-offset: 1px;
 }
 
+.island-hover-voice {
+  flex: 0 0 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.island-voice-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: #F4B44B;
+  box-shadow: 0 0 10px rgba(244, 180, 75, 0.7);
+}
+
+.island-voice-meter {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.island-voice-meter i {
+  width: 2px;
+  border-radius: 999px;
+  background: #F4B44B;
+  transition: height 120ms ease-out;
+}
+
+.island-voice-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #F5F2EC;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.island-voice-action:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.island-voice-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.island-voice-action:focus-visible {
+  outline: 2px solid #F4B44B;
+  outline-offset: 1px;
+}
+
+.island-voice-guide {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #F4B44B;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.island-voice-guide:focus-visible {
+  outline: 2px solid #F4B44B;
+  outline-offset: 1px;
+}
+
+.island-voice-error {
+  color: #F4B44B;
+}
+
 .island-drop-zone {
   display: flex;
   flex-direction: column;
@@ -624,6 +707,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 [data-reduce-motion="true"] .island-shell,
 [data-reduce-motion="true"] .island-pulse-dot,
 [data-reduce-motion="true"] .island-voice-bars i,
+[data-reduce-motion="true"] .island-voice-meter i,
 [data-reduce-motion="true"] .island-ear {
   animation: none !important;
   transition: none !important;

@@ -8,6 +8,7 @@ import { modelSupportsImage, needsBrowserOutcomeReview, sameStagedImageIds, sele
 import { Message } from '../components/ai-elements/message.tsx';
 import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
+import { appendVoiceTranscript, VoiceInputButton } from '../components/VoiceInputButton.tsx';
 import { ImageContextBar, imageFilesFromDataTransfer } from '../components/ImageContextBar.tsx';
 import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
@@ -118,6 +119,9 @@ export function PermanentChatView({
   const [index, setIndex] = useState(0);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const [voiceHint, setVoiceHint] = useState('');
+  const voiceDraft = useAppStore(state => state.voiceDraft);
+  const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const mentionSpan = useRef<{ position: number; end: number } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -173,6 +177,19 @@ export function PermanentChatView({
       if (!details[id]) void refreshTask(id).catch(() => {});
     }
   }, [fingerprint, refreshTask]);
+
+  useEffect(() => {
+    if (!voiceDraft || voiceDraft.target.kind !== 'home') return;
+    const consumed = consumeVoiceDraft();
+    if (!consumed) return;
+    setDraft(current => ({ ...current, text: appendVoiceTranscript(current.text, consumed.text) }));
+    operation.current = null;
+    setError('');
+    setVoiceHint(consumed.reason === 'send_failed'
+      ? consumed.error || '语音转写填入失败，请手动输入。'
+      : '已填入语音转写，请核对后发送。');
+    textareaRef.current?.focus();
+  }, [consumeVoiceDraft, setDraft, voiceDraft]);
 
   const choose = (id: string) => {
     const span = mentionSpan.current;
@@ -604,6 +621,12 @@ export function PermanentChatView({
 
             <div className="flex min-w-0 items-center gap-2">
               <ComposerCharacterCount length={text.length} limit={activeLimit} />
+              <VoiceInputButton
+                target={{ kind: 'home' }}
+                stagedImageIds={stagedImages.map(image => image.id)}
+                browserTarget={browserTarget}
+                disabled={sending || workspace?.busy}
+              />
               <ComposerModelPicker taskId={activeDestination?.id} model={activeModel} align="end" />
               <ComposerSendButton
                 variant={unconfigured || targetBlocked || (stagedImages.length > 0 && !supportsImage) ? 'secondary' : 'primary'}
@@ -616,6 +639,9 @@ export function PermanentChatView({
             <p role="alert" className="workbench-error mt-2 mb-0 text-[12px] text-[var(--status-red)]">
               {error}
             </p>
+          )}
+          {voiceHint && (
+            <p role="status" className="mt-2 mb-0 text-[12px] text-[var(--text-muted)]">{voiceHint}</p>
           )}
         </PromptInput>
           </Popover>

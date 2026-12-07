@@ -24,7 +24,7 @@ import {
   VolumeHigh,
   X,
 } from 'reicon-react';
-import type { BrowserTarget } from '../../electron/contract.ts';
+import type { BrowserTarget, VoiceTarget } from '../../electron/contract.ts';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
 import { Badge } from '../components/ui/badge.tsx';
@@ -42,6 +42,7 @@ import {
   SelectViewport,
 } from '../components/ui/select.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
+import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
 import { ImageContextBar, imageFilesFromDataTransfer } from '../components/ImageContextBar.tsx';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
@@ -142,6 +143,9 @@ export function IslandDrawer({
   const pointerInside = useRef(false);
 
   const companionState = useAppStore(state => state.companionState);
+  const voiceState = useAppStore(state => state.voiceState);
+  const voiceDraft = useAppStore(state => state.voiceDraft);
+  const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const workspace = useAppStore(state => state.workspace);
   const taskDetails = useAppStore(state => state.taskDetails);
   const browserTree = useAppStore(state => state.browserTree);
@@ -202,6 +206,11 @@ export function IslandDrawer({
     ? tabs.some(item => item.target.browserId === target.browserId && item.target.tabId === target.tabId)
     : false;
   const staleTarget = Boolean(target && browserTree && !targetExists);
+  const voicePhase = voiceState?.phase ?? 'idle';
+  const voiceListening = voicePhase === 'starting' || voicePhase === 'listening';
+  const voiceTranscribing = voicePhase === 'transcribing';
+  const voiceSpeaking = voicePhase === 'speaking';
+  const voiceTarget: VoiceTarget = selectedTask ? { kind: 'task', taskId: selectedTask.id } : { kind: 'home' };
   const selectValue = target && targetExists ? JSON.stringify(target) : NO_TAB_VALUE;
   const homeMessages = homeTask
     ? (taskDetails[homeTask.id]?.messages ?? []).filter(message => message.text.trim()).slice(-3)
@@ -225,6 +234,50 @@ export function IslandDrawer({
     if (destination === HOME_VALUE || destination === NEW_TASK_VALUE) return;
     if (!tasks.some(task => task.id === destination)) setDestination(HOME_VALUE);
   }, [destination, tasks]);
+
+  useEffect(() => {
+    if (!voiceDraft) return;
+    const matches = voiceDraft.target.kind === 'home'
+      ? destination === HOME_VALUE || destination === NEW_TASK_VALUE
+      : destination === voiceDraft.target.taskId;
+    if (!matches) return;
+    const consumed = consumeVoiceDraft();
+    if (!consumed) return;
+    setDraft(current => appendVoiceTranscript(current, consumed.text));
+    request.current = null;
+    setError(null);
+    void getDesktopApi().setCompanionDraftDirty({ dirty: true }).catch(() => {});
+    setVoiceNotice(consumed.reason === 'send_failed'
+      ? consumed.error || '语音转写填入失败，请手动输入。'
+      : '已填入语音转写，请核对后发送。');
+    inputRef.current?.focus();
+  }, [consumeVoiceDraft, destination, request, setDraft, voiceDraft]);
+
+  const toggleVoice = () => {
+    if (voiceListening) {
+      void getDesktopApi().stopVoiceCapture().catch(caught =>
+        setError({ message: formatUiError(caught).message, settings: false }));
+      return;
+    }
+    if (voiceTranscribing) return;
+    const imageIds = stagedImages.map(image => image.id);
+    void getDesktopApi().startVoiceCapture({
+      target: voiceTarget,
+      triggerMode: 'hands_free',
+      ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
+      ...(target && targetExists ? { browserTarget: target } : {}),
+    }).catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
+  };
+
+  const toggleSpeech = () => {
+    if (voiceSpeaking) {
+      void getDesktopApi().stopVoicePlayback().catch(() => {});
+      return;
+    }
+    if (!voiceState) return;
+    void getDesktopApi().setVoiceSettings({ ...voiceState.settings, ttsEnabled: !voiceState.settings.ttsEnabled })
+      .catch(caught => setError({ message: formatUiError(caught).message, settings: true }));
+  };
 
   const clearEscapeTimer = useCallback(() => {
     if (escapeTimer.current) clearTimeout(escapeTimer.current);
@@ -842,11 +895,15 @@ export function IslandDrawer({
           <button
             type="button"
             className="island-slot-button"
-            aria-label="语音输入"
-            title="语音交互将在 Wave 2 接入"
-            onClick={() => setVoiceNotice('语音交互将在 Wave 2 接入')}
+            aria-label={voiceListening ? '停止并识别' : voiceTranscribing ? '正在转写' : '语音输入'}
+            title={voiceListening ? '停止并识别' : voiceTranscribing ? '正在转写…' : '语音输入'}
+            aria-pressed={voiceListening}
+            disabled={voiceTranscribing}
+            onClick={toggleVoice}
           >
-            <Mic size={15} strokeWidth={1.7} aria-hidden="true" />
+            {voiceListening
+              ? <Pause size={15} strokeWidth={1.8} aria-hidden="true" />
+              : <Mic size={15} strokeWidth={1.7} aria-hidden="true" />}
           </button>
 
           <div className="island-composer">
@@ -1011,9 +1068,10 @@ export function IslandDrawer({
                 <button
                   type="button"
                   className="island-slot-button island-slot-button-sm"
-                  aria-label="语音播报"
-                  title="语音播报将在 Wave 2 接入"
-                  onClick={() => setVoiceNotice('语音播报将在 Wave 2 接入')}
+                  aria-label={voiceSpeaking ? '停止播报' : '语音播报'}
+                  title={voiceSpeaking ? '停止播报' : '语音播报'}
+                  aria-pressed={voiceSpeaking || Boolean(voiceState?.settings.ttsEnabled)}
+                  onClick={toggleSpeech}
                 >
                   <VolumeHigh size={13} strokeWidth={1.7} aria-hidden="true" />
                 </button>

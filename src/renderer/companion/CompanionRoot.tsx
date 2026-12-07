@@ -11,6 +11,7 @@ import { IslandHoverPeek } from './IslandHoverPeek.tsx';
 import { IslandLiveWings } from './IslandLiveWings.tsx';
 import { IslandQuickLook } from './IslandQuickLook.tsx';
 import { IslandReservedSlots } from './IslandReservedSlots.tsx';
+import { IslandVoiceListening } from './IslandVoiceListening.tsx';
 import { ISLAND_HIT_SELECTOR, ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './companion.css';
 
@@ -273,9 +274,13 @@ export function CompanionRoot(): JSX.Element {
         <IslandFrame surface="live_tasks" form={geometry.form}>
           <IslandLiveWings tasks={tasks} form={geometry.form} onOpenTasks={() => openDrawer('tasks')} />
         </IslandFrame>
-      ) : renderedSurface === 'desktop_control' || renderedSurface === 'voice_listening' ? (
-        <IslandFrame surface={renderedSurface} form={geometry.form}>
-          <IslandReservedSlots surface={renderedSurface} form={geometry.form} />
+      ) : renderedSurface === 'voice_listening' ? (
+        <IslandFrame surface="voice_listening" form={geometry.form}>
+          <IslandVoiceListening form={geometry.form} reduceMotion={reduceMotion} />
+        </IslandFrame>
+      ) : renderedSurface === 'desktop_control' ? (
+        <IslandFrame surface="desktop_control" form={geometry.form}>
+          <IslandReservedSlots surface="desktop_control" form={geometry.form} />
         </IslandFrame>
       ) : renderedSurface === 'drop_zone' ? (
         <IslandFrame surface="drop_zone" form={geometry.form} expanded>

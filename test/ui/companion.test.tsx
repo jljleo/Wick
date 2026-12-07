@@ -799,7 +799,7 @@ describe('WALLA dynamic island shell', () => {
     expect(screen.queryByTestId('island-ear')).not.toBeInTheDocument();
   });
 
-  test('hover peek ignores a quick sweep, opens after a stable hover without focus, and dispatches all three actions', async () => {
+  test('hover peek ignores a quick sweep, opens after a stable hover without focus, and dispatches all four actions', async () => {
     const fake = new FakeGoalLeadBridge();
     await mount(fake);
     const idle = screen.getByRole('button', { name: 'WALLA 灵动岛' });
@@ -824,6 +824,9 @@ describe('WALLA dynamic island shell', () => {
     await emitCompanionState(fake, { surface: 'hover_peek' });
     await userEvent.click(screen.getByRole('button', { name: '打开工作台' }));
     expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench' }]);
+    await emitCompanionState(fake, { surface: 'hover_peek' });
+    await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
+    expect(fake.recordCalls('startVoiceCapture').at(-1)).toEqual([{ target: { kind: 'home' }, triggerMode: 'hands_free' }]);
   });
 
   test('image-only drop stages every image and opens the chat drawer', async () => {
@@ -890,12 +893,13 @@ describe('WALLA dynamic island shell', () => {
     await waitFor(() => expect(fake.recordCalls('setCompanionMousePassthrough').at(-1)).toEqual([{ ignore: true }]));
   });
 
-  test('reserved voice and desktop surfaces stay inert while stealth renders an empty container', async () => {
+  test('voice surface mounts live controls while desktop control and stealth stay inert', async () => {
     const fake = new FakeGoalLeadBridge();
     fake.companionState.surface = 'voice_listening';
     await mount(fake);
-    expect(screen.getByLabelText('语音聆听预留')).toHaveTextContent('Wave 2 接入');
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('语音聆听')).toBeInTheDocument();
+    expect(screen.getByLabelText('取消语音')).toBeInTheDocument();
+    expect(screen.queryByLabelText('语音聆听预留')).not.toBeInTheDocument();
 
     await emitCompanionState(fake, { surface: 'desktop_control' });
     expect(screen.getByLabelText('桌面操控预留')).toHaveTextContent('Wave 4 接入');
