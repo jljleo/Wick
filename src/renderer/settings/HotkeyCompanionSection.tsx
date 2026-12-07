@@ -10,7 +10,7 @@ import { Switch } from '../components/ui/switch.tsx';
 import { useAppStore } from '../store/app-store.ts';
 
 const HOTKEYS: { value: CompanionHotkey; label: string }[] = [
-  { value: 'Alt+Space', label: '⌥ Space (Alt+Space)' },
+  { value: 'Alt+Space', label: '⌥ Space' },
   { value: 'CommandOrControl+Shift+Space', label: '⌘ ⇧ Space' },
   { value: 'CommandOrControl+Shift+K', label: '⌘ ⇧ K' },
   { value: 'Alt+Shift+Space', label: '⌥ ⇧ Space' },
@@ -30,8 +30,8 @@ export function HotkeyCompanionSection() {
   };
 
   return (
-    <section className="settings-section space-y-8">
-      <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">快捷键与伴侣</h1>
+    <section className="settings-section">
+      <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">灵动岛与快捷键</h1>
       {error && <Alert as="p">{error}</Alert>}
       {state?.hotkeyConflict && (
         <Alert variant="warning" className="settings-warning flex flex-wrap items-center justify-between gap-3">
@@ -69,21 +69,27 @@ export function HotkeyCompanionSection() {
         </SettingRow>
       </SettingSection>
 
-      <SettingSection title="桌面伴侣">
-        <SettingRow as="label" label="在桌面显示 WALLA 小方盒">
+      <SettingSection title="顶部灵动岛">
+        <SettingRow
+          as="label"
+          label="专注/投屏隐身"
+          description="开启后在共享屏幕或演示时完全隐藏顶部灵动岛，可随时通过托盘菜单恢复。"
+        >
           <Switch
-            ariaLabel="在桌面显示 WALLA 小方盒"
-            checked={state?.visible ?? false}
-            onCheckedChange={visible => void run(() => getDesktopApi().setCompanionVisible({ visible }))}
+            ariaLabel="专注/投屏隐身"
+            checked={state?.stealth ?? false}
+            onCheckedChange={stealth => void run(() => getDesktopApi().setCompanionStealth({ stealth }))}
           />
         </SettingRow>
 
         <div className="settings-actions flex flex-wrap gap-2">
-          <Button type="button" variant="secondary" size="sm" onClick={() => void run(() => getDesktopApi().setCompanionMode({ mode: 'command', focus: true }))}>
-            唤出投喂口
-          </Button>
-          <Button type="button" variant="secondary" size="sm" onClick={() => void run(() => getDesktopApi().resetCompanionPosition())}>
-            重置小方盒位置
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => void run(() => getDesktopApi().setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }))}
+          >
+            唤出灵动岛
           </Button>
         </div>
       </SettingSection>

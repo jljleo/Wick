@@ -23,7 +23,7 @@ const groups = [
     items: [
       { id: 'model-usage', label: '模型与用量', Icon: Box, colorClass: 'bg-[rgba(224,138,26,0.16)] text-[var(--accent-text)]' },
       { id: 'general', label: '通用', Icon: Settings, colorClass: 'bg-[rgba(132,146,166,0.16)] text-[#8A9BB0]' },
-      { id: 'hotkey-companion', label: '快捷键与伴侣', Icon: Keyboard, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[#5B93D6]' },
+      { id: 'hotkey-companion', label: '灵动岛与快捷键', Icon: Keyboard, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[#5B93D6]' },
     ],
   },
   {

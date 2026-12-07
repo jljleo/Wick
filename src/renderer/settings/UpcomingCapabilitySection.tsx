@@ -15,7 +15,7 @@ export function UpcomingCapabilitySection({
   const workspace = useAppStore(state => state.workspace);
 
   return (
-    <section className="settings-section space-y-8">
+    <section className="settings-section">
       <div className="flex items-center gap-3">
         <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">{titles[section]}</h1>
         <Badge variant="accent" className="preview-badge">

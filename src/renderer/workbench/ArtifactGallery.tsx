@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'reicon-react';
+import { ChevronLeft, ChevronRight, X } from 'reicon-react';
 import type { TaskDetail } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { Button } from '../components/ui/button.tsx';
+import { getCachedScreenshot, rememberScreenshot } from '../lib/screenshot-cache.ts';
 import {
   Dialog,
   DialogClose,
@@ -14,19 +15,6 @@ import {
 } from '../components/ui/dialog.tsx';
 
 type Screenshot = { key: string; sessionId: string; eventId: number; path: string };
-
-// 跨 TaskDetail 挂载复用已加载小图（切换任务/Quick Look 折叠不重复请求）；
-// 失败结果与超过阈值的大图不进入模块级缓存，避免临时故障固化或长期持有大量 base64 文本。
-const SCREENSHOT_CACHE_LIMIT = 40;
-const SCREENSHOT_CACHE_MAX_CHARS = 2 * 1024 * 1024;
-const screenshotCache = new Map<string, string>();
-function rememberScreenshot(key: string, value: string) {
-  if (value.length > SCREENSHOT_CACHE_MAX_CHARS) return;
-  screenshotCache.set(key, value);
-  if (screenshotCache.size <= SCREENSHOT_CACHE_LIMIT) return;
-  const oldest = screenshotCache.keys().next().value;
-  if (oldest !== undefined) screenshotCache.delete(oldest);
-}
 
 export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; eventIds?: number[] }) {
   const [images, setImages] = useState<Record<string, string | null>>({});
@@ -78,8 +66,8 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
     const taskId = detail.task.id;
     for (const item of items) {
       const cacheKey = `${taskId}:${item.key}`;
-      if (screenshotCache.has(cacheKey)) {
-        const cached = screenshotCache.get(cacheKey) ?? null;
+      const cached = getCachedScreenshot(cacheKey);
+      if (cached !== undefined) {
         setImages(current => (current[item.key] === cached ? current : { ...current, [item.key]: cached }));
         continue;
       }
@@ -176,33 +164,42 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
               }
             }}
           >
-            <div className="flex items-start justify-between gap-3">
+            <div className="mb-3 flex items-center justify-between gap-3">
               <div>
                 <DialogTitle>截图预览</DialogTitle>
                 <DialogDescription className="sr-only">截图预览</DialogDescription>
               </div>
-              {navigable.length > 1 && selectedIndex >= 0 && (
-                <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
-                  <Button type="button" variant="secondary" size="icon-sm" aria-label="上一张截图" onClick={() => moveSelection(-1)}>
-                    <ChevronLeft size={14} aria-hidden="true" />
+              <div className="flex items-center gap-2">
+                {navigable.length > 1 && selectedIndex >= 0 && (
+                  <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
+                    <Button type="button" variant="secondary" size="icon-sm" aria-label="上一张截图" onClick={() => moveSelection(-1)}>
+                      <ChevronLeft size={14} aria-hidden="true" />
+                    </Button>
+                    <span className="min-w-[40px] text-center tabular-nums">{`${selectedIndex + 1} / ${navigable.length}`}</span>
+                    <Button type="button" variant="secondary" size="icon-sm" aria-label="下一张截图" onClick={() => moveSelection(1)}>
+                      <ChevronRight size={14} aria-hidden="true" />
+                    </Button>
+                  </div>
+                )}
+                <DialogClose asChild>
+                  <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭截图预览" title="关闭">
+                    <X size={14} aria-hidden="true" />
                   </Button>
-                  <span className="min-w-[40px] text-center tabular-nums">{`${selectedIndex + 1} / ${navigable.length}`}</span>
-                  <Button type="button" variant="secondary" size="icon-sm" aria-label="下一张截图" onClick={() => moveSelection(1)}>
-                    <ChevronRight size={14} aria-hidden="true" />
-                  </Button>
-                </div>
-              )}
+                </DialogClose>
+              </div>
             </div>
             {selected && images[selected] && (
-              <img
-                src={images[selected]}
-                alt="截图预览"
-                className="mx-auto block max-h-[65vh] max-w-full rounded-xl border border-[var(--border-subtle)]"
-              />
+              <div className="flex min-h-[200px] items-center justify-center rounded-xl bg-[var(--bg-app)]/70 p-2">
+                <img
+                  src={images[selected]}
+                  alt="截图预览"
+                  className="mx-auto block max-h-[60vh] min-h-[160px] max-w-full rounded-lg border border-[var(--border-subtle)] object-contain"
+                />
+              </div>
             )}
             <div className="mt-4 flex justify-end">
               <DialogClose asChild>
-                <Button type="button" variant="secondary">
+                <Button type="button" variant="secondary" size="sm">
                   关闭
                 </Button>
               </DialogClose>

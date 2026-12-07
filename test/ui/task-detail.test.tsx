@@ -254,7 +254,7 @@ test('运行中输入框只读并提示暂停或停止', async () => {
   await mount(fake, running.id);
   const textarea = await screen.findByLabelText('任务消息');
   expect(textarea).toHaveAttribute('readonly');
-  expect(screen.getByText('任务正在执行，可暂停或停止；本轮结束后可继续输入。')).toBeInTheDocument();
+  expect(textarea).toHaveAttribute('placeholder', '任务正在执行，可暂停或停止后再输入…');
 });
 
 test('阻断态禁用网页 Context 选择与输入框', async () => {

@@ -15,9 +15,11 @@ import {
   utilityProcess,
 } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHostApp } from './host-app.ts';
 import type { HostChildProcess, HostOs } from './host-app.ts';
+import type { MacosHelperChildProcess } from './macos-helper.ts';
 import type { ScreenPermissionStatus, ScreenOsPort } from '../screen/screen-contract.ts';
 import { UserError } from '../storage/domain.ts';
 
@@ -150,6 +152,7 @@ const os: HostOs = {
     getPath: name => app.getPath(name as Parameters<typeof app.getPath>[0]),
     setPath: (name, value) => app.setPath(name as Parameters<typeof app.setPath>[0], value),
     getAppPath: () => app.getAppPath(),
+    resourcesPath: process.resourcesPath,
     requestSingleInstanceLock: () => app.requestSingleInstanceLock(),
     whenReady: () => app.whenReady(),
     quit: () => app.quit(),
@@ -194,6 +197,7 @@ const os: HostOs = {
     getDisplayMatching: bounds => electronScreen.getDisplayMatching(bounds),
     getCursorScreenPoint: () => electronScreen.getCursorScreenPoint(),
     getDisplayNearestPoint: point => electronScreen.getDisplayNearestPoint(point),
+    getAllDisplays: () => electronScreen.getAllDisplays(),
   },
   screen: screenPort,
   shell: {
@@ -205,6 +209,8 @@ const os: HostOs = {
     const child = utilityProcess.fork(fileURLToPath(new URL(`./${entry}`, import.meta.url)), args, { stdio: 'pipe', serviceName, env });
     return child as unknown as HostChildProcess;
   },
+  spawnNativeHelper: binaryPath =>
+    spawn(binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }) as unknown as MacosHelperChildProcess,
 };
 
 const host = createHostApp(os);

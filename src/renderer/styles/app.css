@@ -2,7 +2,9 @@
 @import "tailwindcss";
 
 :root,
-[data-theme="dark"] {
+[data-theme="dark"],
+.island-root,
+html[data-theme="light"]:has(.companion-root) {
   --bg-app: #171719;
   --bg-sidebar: #131315;
   --bg-card: #1F1F23;
@@ -58,8 +60,8 @@
   --text-secondary: #544D43;
   --text-muted: #635B50;
   --accent-solid: #C87810;
-  --accent-hover: #BD6F0D;
-  --accent-foreground: #161411;
+  --accent-hover: #AD650A;
+  --accent-foreground: #FFFFFF;
   --accent-text: #854C04;
   --accent-soft: rgba(200, 120, 16, 0.13);
   --status-green: #166844;
@@ -178,6 +180,12 @@
 .walla-dot-canvas {
   background-image: radial-gradient(var(--dot-matrix-color) 1px, transparent 1px);
   background-size: 16px 16px;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
 }
 
 .app-topbar {

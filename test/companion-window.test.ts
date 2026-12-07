@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -6,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
-import { COMPANION_WINDOW_SIZES, WINDOW_STATE_FILE, type CompanionEvent, type CompanionWindowState, type Rect } from '../src/electron/window-topology.ts';
+import { WINDOW_STATE_FILE, type CompanionEvent, type CompanionWindowState, type Rect } from '../src/electron/window-topology.ts';
 
 const electronPath = createRequire(import.meta.url)('electron') as string;
 const rootDir = fileURLToPath(new URL('../', import.meta.url));
@@ -42,79 +43,240 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     await main.waitForFunction(() => document.readyState === 'complete');
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.isVisible()), true);
     await page.waitForFunction(() => Boolean(window.goallead?.getCompanionState));
-    assert.equal((await main.evaluate(() => window.goallead.getCompanionState())).mode, 'buddy');
+    assert.equal((await main.evaluate(() => window.goallead.getCompanionState())).surface, 'idle');
     const initialMeta = await app.evaluate(({ BrowserWindow, screen }) => {
       const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().endsWith('?window=companion'))!;
-      return { maximized: win.isMaximized(), alwaysOnTop: win.isAlwaysOnTop(), bounds: win.getBounds(), workArea: screen.getDisplayMatching(win.getBounds()).workArea };
+      const display = screen.getDisplayMatching(win.getBounds());
+      return { maximized: win.isMaximized(), alwaysOnTop: win.isAlwaysOnTop(), hiddenInMissionControl: win.isHiddenInMissionControl(),
+        bounds: win.getBounds(), displayBounds: display.bounds };
     });
     assert.equal(initialMeta.maximized, false);
     assert.equal(initialMeta.alwaysOnTop, true);
-    assert.deepEqual({ width: initialMeta.bounds.width, height: initialMeta.bounds.height }, COMPANION_WINDOW_SIZES.buddy);
-    assert.ok(initialMeta.bounds.x >= initialMeta.workArea.x);
-    assert.ok(initialMeta.bounds.y >= initialMeta.workArea.y);
+    assert.equal(initialMeta.hiddenInMissionControl, true);
+    if (process.platform === 'darwin') {
+      const cgWindowId = await app.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().endsWith('?window=companion'))!;
+        return Number(win.getMediaSourceId().split(':')[1]);
+      });
+      assert.ok(Number.isInteger(cgWindowId) && cgWindowId > 0);
+      const layerSource = join(dir, 'window-layer.c');
+      const layerBinary = join(dir, 'window-layer');
+      await writeFile(layerSource, [
+        '#include <CoreGraphics/CoreGraphics.h>',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        'int main(int argc, char **argv) {',
+        '  if (argc < 2) return 2;',
+        '  CGWindowID target = (CGWindowID)strtoul(argv[1], NULL, 10);',
+        '  CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);',
+        '  if (!list) return 3;',
+        '  for (CFIndex i = 0; i < CFArrayGetCount(list); i++) {',
+        '    CFDictionaryRef info = (CFDictionaryRef)CFArrayGetValueAtIndex(list, i);',
+        '    int number = 0;',
+        '    CFNumberRef numberRef = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowNumber);',
+        '    if (!numberRef || !CFNumberGetValue(numberRef, kCFNumberIntType, &number)) continue;',
+        '    if ((CGWindowID)number != target) continue;',
+        '    int layer = 0;',
+        '    CFNumberRef layerRef = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowLayer);',
+        '    if (layerRef) CFNumberGetValue(layerRef, kCFNumberIntType, &layer);',
+        '    printf("%d\\n", layer);',
+        '    break;',
+        '  }',
+        '  CFRelease(list);',
+        '  return 0;',
+        '}',
+      ].join('\n'));
+      execFileSync('clang', ['-framework', 'CoreGraphics', '-framework', 'CoreFoundation', layerSource, '-o', layerBinary]);
+      const layer = execFileSync(layerBinary, [String(cgWindowId)], { encoding: 'utf8' }).trim();
+      assert.equal(Number(layer), 25, '伴侣窗必须位于 NSStatusWindowLevel（CGWindowLayer 25）');
+    }
+    const expectedCanvas = {
+      x: Math.round(initialMeta.displayBounds.x + (initialMeta.displayBounds.width - Math.min(initialMeta.displayBounds.width, 720)) / 2),
+      y: initialMeta.displayBounds.y,
+      width: Math.min(initialMeta.displayBounds.width, 720),
+      height: Math.min(initialMeta.displayBounds.height, 560),
+    };
+    assert.deepEqual(initialMeta.bounds, expectedCanvas);
     const initial = await page.evaluate(() => window.goallead.getCompanionState());
-    assert.equal(initial.mode, 'buddy');
+    assert.equal(initial.surface, 'idle');
+    assert.equal(initial.drawerOpen, false);
+    assert.ok(['notch', 'pill'].includes(initial.displayGeometry.form));
+    if (initial.displayGeometry.form === 'notch') {
+      assert.ok(initial.displayGeometry.notchWidth > 0);
+      assert.ok(initial.displayGeometry.notchHeight > 0);
+    } else {
+      assert.deepEqual({
+        notchWidth: initial.displayGeometry.notchWidth,
+        notchHeight: initial.displayGeometry.notchHeight,
+        safeAreaTop: initial.displayGeometry.safeAreaTop,
+      }, { notchWidth: 0, notchHeight: 0, safeAreaTop: 0 });
+    }
+    assert.deepEqual(initial.bounds, expectedCanvas);
     assert.equal(typeof initial.hotkeyConflict, 'boolean');
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().endsWith('?window=companion'))!;
+      const state = globalThis as typeof globalThis & {
+        __wallaBoundsWrites: number;
+        __wallaMouseEvents: Array<{ ignore: boolean; forward?: boolean }>;
+      };
+      state.__wallaBoundsWrites = 0;
+      state.__wallaMouseEvents = [];
+      const setBounds = win.setBounds.bind(win);
+      win.setBounds = bounds => {
+        state.__wallaBoundsWrites += 1;
+        setBounds(bounds);
+      };
+      const setIgnoreMouseEvents = win.setIgnoreMouseEvents.bind(win);
+      win.setIgnoreMouseEvents = (ignore, options) => {
+        state.__wallaMouseEvents.push({ ignore, ...(options?.forward ? { forward: true } : {}) });
+        setIgnoreMouseEvents(ignore, options);
+      };
+    });
     await page.evaluate(() => {
       const recorded: CompanionEvent[] = [];
       (window as unknown as { __events: CompanionEvent[] }).__events = recorded;
       window.goallead.onCompanionEvent(event => recorded.push(event));
     });
-    for (const mode of ['command', 'bubble', 'buddy'] as const) {
-      const next: CompanionWindowState = await page.evaluate(m => window.goallead.setCompanionMode({ mode: m }), mode);
-      assert.equal(next.mode, mode);
-      const actual: { maximized: boolean; bounds: Rect; area: Rect } = await app.evaluate(({ BrowserWindow, screen }) => {
+    for (const surface of [
+      { action: 'open_drawer', tab: 'chat', focus: true },
+      { action: 'open_drawer', tab: 'tasks', focus: true },
+      { action: 'collapse' },
+    ] as const) {
+      const next: CompanionWindowState = await page.evaluate(input => window.goallead.setCompanionSurface(input), surface);
+      const actual: { maximized: boolean; bounds: Rect; displayBounds: Rect; boundsWrites: number } = await app.evaluate(({ BrowserWindow, screen }) => {
         const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().endsWith('?window=companion'))!;
         const bounds = win.getBounds();
-        return { maximized: win.isMaximized(), bounds, area: screen.getDisplayMatching(bounds).workArea };
+        return {
+          maximized: win.isMaximized(), bounds, displayBounds: screen.getDisplayMatching(bounds).bounds,
+          boundsWrites: (globalThis as typeof globalThis & { __wallaBoundsWrites: number }).__wallaBoundsWrites,
+        };
       });
       assert.equal(actual.maximized, false);
       assert.deepEqual(actual.bounds, next.bounds);
-      assert.ok(actual.bounds.x >= actual.area.x && actual.bounds.y >= actual.area.y);
-      assert.ok(actual.bounds.x + actual.bounds.width <= actual.area.x + actual.area.width);
-      assert.ok(actual.bounds.y + actual.bounds.height <= actual.area.y + actual.area.height);
+      assert.deepEqual(actual.bounds, expectedCanvas);
+      assert.equal(actual.bounds.y, actual.displayBounds.y);
+      assert.equal(actual.boundsWrites, 0, '活态切换不得改变 OS 窗口边界');
     }
+    const drawerState = await page.evaluate(() => window.goallead.getCompanionState());
+    assert.equal(drawerState.surface, 'idle');
+    assert.equal(drawerState.drawerOpen, false);
+    assert.equal(drawerState.drawerTab, 'tasks');
     const events = await page.evaluate(() => (window as unknown as { __events: CompanionEvent[] }).__events);
     assert.equal(events.every(event => event.kind === 'state' || event.kind === 'sync'), true);
     const stateEvents = events.filter(event => event.kind === 'state');
-    assert.deepEqual(stateEvents.map(event => event.state.mode), ['command', 'bubble', 'buddy']);
+    assert.deepEqual(stateEvents.map(event => event.state.surface).slice(-3), ['input', 'input', 'idle']);
+    assert.deepEqual(stateEvents.map(event => event.state.drawerOpen).slice(-3), [true, true, false]);
     const syncEvents = events.filter(event => event.kind === 'sync');
     assert.equal(syncEvents.every(event => ['workspace', 'agent', 'browser', 'preferences'].includes(event.scope)), true);
-    await page.evaluate(() => window.goallead.setCompanionMode({ mode: 'command', focus: true }));
-    await page.locator('button:has-text("去连接")').focus();
+    const drawer = await page.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat' }));
+    assert.equal(drawer.drawerOpen, true);
+    assert.equal(drawer.surface, 'input');
+    const mouseEvents = await app.evaluate(() =>
+      (globalThis as typeof globalThis & { __wallaMouseEvents: Array<{ ignore: boolean; forward?: boolean }> }).__wallaMouseEvents);
+    assert.deepEqual(mouseEvents.at(-1), { ignore: false });
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.focus();
+    });
+    await page.waitForFunction(async () => !(await window.goallead.getCompanionState()).drawerOpen);
+    assert.equal(await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=companion'))!.isVisible()), true);
+    const [companionBounds, mainBounds, islandRect, topbarRects] = await Promise.all([
+      app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=companion'))!.getContentBounds()),
+      app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.getContentBounds()),
+      page.evaluate(() => {
+        const rect = document.querySelector('[data-testid="island-shell"]')!.getBoundingClientRect();
+        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+      }),
+      main.evaluate(() => {
+        const header = document.querySelector('.app-topbar');
+        if (!header) throw new Error('main topbar missing');
+        return [...header.querySelectorAll('h1, [role="tablist"], .topbar-actions button')].map(element => {
+          const rect = element.getBoundingClientRect();
+          return {
+            label: element.getAttribute('aria-label') ?? element.textContent?.trim() ?? element.tagName,
+            left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+          };
+        });
+      }),
+    ]);
+    const islandScreen = {
+      left: companionBounds.x + islandRect.left, top: companionBounds.y + islandRect.top,
+      right: companionBounds.x + islandRect.right, bottom: companionBounds.y + islandRect.bottom,
+    };
+    for (const rect of topbarRects) {
+      const topbarScreen = {
+        left: mainBounds.x + rect.left, top: mainBounds.y + rect.top,
+        right: mainBounds.x + rect.right, bottom: mainBounds.y + rect.bottom,
+      };
+      const overlaps = islandScreen.left < topbarScreen.right && islandScreen.right > topbarScreen.left
+        && islandScreen.top < topbarScreen.bottom && islandScreen.bottom > topbarScreen.top;
+      assert.equal(overlaps, false, `灵动岛不得遮挡工作台顶栏: ${rect.label} ${JSON.stringify({ islandScreen, topbarScreen })}`);
+    }
+    const hidden = await page.evaluate(() => window.goallead.setCompanionStealth({ stealth: true }));
+    assert.equal(hidden.stealth, true);
+    assert.equal(await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=companion'))!.isVisible()), false);
+    await page.evaluate(() => window.goallead.setCompanionStealth({ stealth: false }));
+    assert.equal(await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=companion'))!.isVisible()), true);
+    await page.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
+    await page.waitForFunction(() => (document.querySelector('.island-composer')?.getBoundingClientRect().width ?? 0) >= 350);
+    const drawerGeometry = await page.evaluate(() => {
+      const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
+      const composer = document.querySelector('.island-composer')?.getBoundingClientRect();
+      return {
+        inputWidth: input?.width ?? 0,
+        composerWidth: composer?.width ?? 0,
+        hasBrowserNag: document.body.textContent?.includes('连接日常浏览器后可附加网页') ?? false,
+      };
+    });
+    assert.ok(drawerGeometry.inputWidth >= 320 && drawerGeometry.inputWidth >= drawerGeometry.composerWidth * 0.85,
+      `灵动岛输入框不得被挤压成窄条: ${JSON.stringify(drawerGeometry)}`);
+    assert.equal(drawerGeometry.hasBrowserNag, false, '未点击添加网页上下文前不得默认展示浏览器连接横幅');
+    await page.locator('button[aria-label="添加上下文"]').click();
+    await page.locator('button:has-text("去连接")').waitFor({ state: 'visible' });
+    await page.locator('button[aria-label="添加上下文"]').click();
+    await page.locator('button[aria-label="在工作台展开"]').focus();
     await page.keyboard.press('Escape');
-    await page.waitForFunction(async () => (await window.goallead.getCompanionState()).mode === 'buddy');
-    await page.evaluate(() => window.goallead.setCompanionMode({ mode: 'command', focus: true }));
-    await page.locator('button[aria-label="收起投喂口"]').focus();
+    await page.waitForFunction(async () => !(await window.goallead.getCompanionState()).drawerOpen);
+    await page.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'tasks', focus: true }));
+    await page.locator('button:has-text("回到对话派单")').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-testid="companion-command-input"]').count(), 0, '任务标签页不得继续占用底部聊天输入框');
+    await page.locator('button:has-text("回到对话派单")').click();
+    await page.locator('[data-testid="companion-command-input"]').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="companion-command-input"]').focus();
     await page.keyboard.press('Escape');
-    await page.waitForFunction(async () => (await window.goallead.getCompanionState()).mode === 'buddy');
-    await page.evaluate(() => window.goallead.setCompanionMode({ mode: 'bubble', focus: true }));
-    await page.locator('.glance-bubble button').first().focus();
-    await page.keyboard.press('Escape');
-    await page.waitForFunction(async () => (await window.goallead.getCompanionState()).mode === 'buddy');
-    await page.evaluate(() => window.goallead.setCompanionMode({ mode: 'command', focus: true }));
+    await page.waitForFunction(async () => !(await window.goallead.getCompanionState()).drawerOpen);
+    await page.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
     const commandInput = page.locator('[data-testid="companion-command-input"]');
     await commandInput.fill('保留草稿');
-    await page.locator('button:has-text("去连接")').focus();
+    await page.locator('button[aria-label="在工作台展开"]').focus();
     await page.keyboard.press('Escape');
-    assert.equal((await page.evaluate(() => window.goallead.getCompanionState())).mode, 'command');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal((await page.evaluate(() => window.goallead.getCompanionState())).drawerOpen, true);
     assert.equal(await commandInput.inputValue(), '保留草稿');
     await commandInput.fill('');
-    const composingPrevented = await app.evaluate(({ BrowserWindow }) => {
-      const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().endsWith('?window=companion'))!;
-      let prevented = false;
-      win.webContents.emit('before-input-event', { preventDefault: () => { prevented = true; } } as Electron.Event,
-        { type: 'keyDown', key: 'Escape', isComposing: true } as Electron.Input);
-      return prevented;
+    const composingPrevented = await commandInput.evaluate(element => {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true });
+      element.dispatchEvent(event);
+      return event.defaultPrevented;
     });
     assert.equal(composingPrevented, false);
-    assert.equal((await page.evaluate(() => window.goallead.getCompanionState())).mode, 'command');
+    assert.equal((await page.evaluate(() => window.goallead.getCompanionState())).drawerOpen, true);
     const hotkey = await page.evaluate(() => window.goallead.setCompanionHotkey({ hotkey: 'disabled' }));
     assert.equal(hotkey.hotkey, 'disabled');
     assert.equal(hotkey.hotkeyConflict, false);
     const persistedPath = join(data, WINDOW_STATE_FILE);
     if (process.platform !== 'win32') assert.equal((await stat(persistedPath)).mode & 0o777, 0o600);
-    assert.equal(JSON.parse(await readFile(persistedPath, 'utf8')).hotkey, 'disabled');
+    const persisted = JSON.parse(await readFile(persistedPath, 'utf8'));
+    assert.equal(persisted.version, 3);
+    assert.equal(persisted.hotkey, 'disabled');
+    assert.equal(persisted.stealth, false);
+    assert.equal(persisted.theme, 'light');
+    assert.equal('x' in persisted, false);
+    assert.equal('y' in persisted, false);
   } finally {
     await app?.close();
     await rm(dir, { recursive: true, force: true });

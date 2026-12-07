@@ -318,7 +318,7 @@ function AppContent() {
           <DialogPortal>
             <DialogOverlay />
             <DialogContent
-              className="relative h-[min(560px,90vh)] w-[min(680px,90vw)] overflow-hidden p-0"
+              className="h-[min(560px,90vh)] w-[min(680px,90vw)] overflow-hidden p-0"
               onEscapeKeyDown={event => {
                 if (!quickLookDraftDirty) return;
                 const now = Date.now();

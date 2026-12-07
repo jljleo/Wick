@@ -2,28 +2,36 @@
 
 ## 产品定位
 
-**WALLA**（取意电影 *WALL-E* 的小弟弟：踏实、温暖、低调在桌边搭把手的伙伴）面向通用知识/办公效率型个人用户为主、轻度技术能力为辅，定位为 **L2 多能力受控桌面个人助手**。产品定位、领域模型、安全边界、双窗拓扑与交互原型已完成规划签收（详见 [规划地图](.scratch/walla-desktop-assistant/map.md)）。
+**WALLA**（取意电影 *WALL-E* 的小弟弟：踏实、温暖、低调在桌边搭把手的伙伴）面向通用知识/办公效率型个人用户为主、轻度技术能力为辅，由早期 L2 定位演进为 **L2.5 混合桌面协同、零摩擦自动感知与开源语音个人桌面助手**。v1 与 v2 两阶段产品规划、领域模型、安全边界、双窗拓扑与双形态交互原型均已完成签收（详见 [v1 规划地图](.scratch/walla-desktop-assistant/map.md) 与 [v2 灵动岛改版规划地图](.scratch/walla-island-pivot/map.md)）。
 
 ## 当前已运行的代码底座
 
 当前代码层面真实保留并可运行的基线为：
 
-- **WALLA 双窗桌面形态**：常驻透明无外框桌面 WALLA 伴侣 Panel（光标眼神跟随、拖拽投喂、胸口太阳能能量条、全局热键唤起）+ 经典左栏工作台（常驻对话、Run 执行时间轴、Artifact 预览与 Intervention 审批）及分组设置与深色石墨/温润浅色双主题。当前仍受单任务并发执行限制；Phase 2A 多模态传图与按需看屏已落地，本地文件授权与受控命令等 L2 新能力尚未实施。
+- **WALLA 双窗桌面形态（Wave 1 已落地）**：顶部透明无外框灵动岛（物理刘海/顶边贴合、8 级表面仲裁、`[对话 | 任务 N]` 抽屉、拖拽投喂与全局热键唤起）+ 经典左栏工作台（常驻对话、Run 执行时间轴、Artifact 预览与 Intervention 审批）及分组设置与深色石墨/温润浅色双主题。当前仍受单任务并发执行限制；Phase 2A 多模态传图与按需看屏已落地，本地文件授权与受控命令等 L2 新能力尚未实施。
 - **多模态与轻量按需看屏（Phase 2A，已落地）**：支持任意数量图片粘贴/拖入与一键截取光标所在屏或显式单选窗口（绝不静默截屏，不做第二全局热键与自动带屏），与 `Browser Tab` 统一为 `Context`，支持发送前放大预览、非视觉模型阻断提示与阅后即焚零落盘。
 - **日常浏览器自动化引擎**：`BrowserBridgeServer`（4 位核对码应用内授权、`data/bridge.json` 每浏览器独立凭证）+ Chromium MV3 扩展 + `CdpRelay` + `BrowserDriver`（10 个固定原子浏览器工具与衍生标签追踪）；断连或退出 100% 保留用户浏览器与标签页。
 - **Pi 运行时与账户账本**：Pi SDK `1.6.0` 隔离 `utilityProcess` 会话、多供应商 API Key / OAuth 认证（`data/pi/`）与按 `sessionId + entryId` 去重的真实历史用量账本（`usage_records`）。
 - **宿主机安全边界**：全部 IPC 经 Zod `.strict()` 校验，Renderer 不直接接触文件系统、Shell 或原始 CDP，严格 nonce CSP。
 
-## WALLA 已冻结规划目标（待分阶段实施）
+## WALLA v2 7 波次路线（Wave 1 已落地，Wave 2–7 待实施）
 
-以下 Phase 2B–4 规划目标已完成拍板冻结，尚未写入业务代码：
+以下 v2 改版与 L2 本地能力规划均已完成拍板冻结。**Wave 1 已写入并验证于 `src/`**，Wave 2–7 将按 [tasks/todo.md](tasks/todo.md) 顺序推进：
 
-- **本地能力沙箱与统一审批（Phase 2B / 2C，[ADR-0002](docs/adr/0002-local-capability-sandbox-and-approval.md)）**：主进程 `CapabilityHub` 独占执行代理、专属默认 `Artifact` 目录 + 拖入只读 `Local Path` + 显式 `Folder Grant` 白名单（已授权目录流畅读写、禁用不可逆硬删且废纸篓必审批）、无默认短超时的 `Command` 三档守门、内置/本地 `Skill`（`data/skills/` + 手动添加外部目录）与主进程共享懒加载 MCP（`@modelcontextprotocol/sdk`）全链路收口 `Approval` 闸门（Phase 2 保持 SQLite v8）。
-- **不限数量并发与温和协作**（Phase 3）：**产品层不设任务并发数量上限**（`waiting_intervention`/`paused` 不占槽）；底层维持 `(browserId, tabId)` 排他租约、独立 Chrome 工作窗、`Folder Grant` 读共享/写互斥、空闲 worker LRU 休眠、FIFO `Intervention` 队列及全能力外部副作用 `needs_review` 门禁。
-- **工程标识重命名**（Phase 4）：实施末期统一将 `CodeLead` / `goallead` 迁移为 `WALLA` / `walla`，完整兼容既有用户配置与历史用量数据。
+- **Wave 1 — 顶部灵动岛与 Shared Swift Helper（[ADR-0001](docs/adr/0001-dual-window-companion-topology.md)，已落地）**：固定透明 GPU 变形画布顶部灵动岛 + 共用轻量签名 Swift Helper 取代 v1 浮窗；刘海屏静息无痕融入硬件刘海、无刘海/外接屏顶边细胶囊、光标跟随换屏与托盘投屏隐身；提供 7 种活态、8 级优先级仲裁、`[对话 | 任务 N]` 顶部统一抽屉（支持岛内直聊与工作台联动）且主工作台聚焦时灵动岛常驻不隐身。
+- **Wave 2 — 开源零付费语音链路**：Tier 0 macOS 原生零下载兜底 + Tier 1 `utilityProcess` 隔离 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small` STT + 可选 `Kokoro-82M` TTS，带镜像切换、禁用逆向语音接口、绝不强制付费 API），通过 `Alt+Space` 长短按一体入口与「以声回声」实现原始录音纯内存零落盘的语音交互。
+- **Wave 3 — `Home`（专属对话）、Agent 自动拆分 `Task` 与浏览器重审**：确立全局 `Home`（中文界面「WALLA · 专属对话」）+ 单层扁平 `Task`（简单问题直答、明确复合目标自动拆出并发后台 `Task` 并行执行、近期主题自动续接并保留覆盖兜底）；解耦无扩展只读公开网页抓取，将日常 Chrome 扩展保留为已登录后台隐身加速器（仅清理自身临时标签，绝不关用户浏览器与既有标签），自动路由 `只读抓取 > Chrome 扩展 > 桌面操控`。
+- **Wave 4 — 静默自动看屏、L2.5/L3 混合桌面操控与统一审批（[ADR-0003](docs/adr/0003-auto-context-and-desktop-control-boundary.md)）**：发送/停麦触发 `ScreenCaptureKit` 零闪烁单帧抓取与 `AXUIElement` 感知（绝不在岛挂「看屏中」提示、敏感窗口尽最大努力遮蔽、阅后即焚不落盘）；`AXUIElement`/URL 优先 + `CGEvent`/中文剪贴板保存还原兜底 + 前台桌面互斥锁；简化 2 档 `Approval`（常规可逆免弹窗、对外发送/付款/删除/系统安全变更逐次确认）与三层急停（显眼急停条 + `Option+Esc` 动态热键 + 人类鼠键接管立即挂起 `needs_review`）。
+- **Wave 5–7 — 本地能力沙箱（原 Phase 2B/2C，[ADR-0002](docs/adr/0002-local-capability-sandbox-and-approval.md)）、不限并发（原 Phase 3）与品牌重命名（原 Phase 4）**：主进程 `CapabilityHub` + `Folder Grant` + 废纸篓唯一删除 + 三档受控 `Command` + `data/skills/` 与主进程共享懒加载 `@modelcontextprotocol/sdk`；解除全局单锁并接入 `(browserId, tabId)` 排他租约与保留 `usage_records` 的 SQLite `v8→v9` 迁移；末期统一迁移 `CodeLead` / `goallead` → `WALLA` / `walla` 与多系统权限渐进引导。
 
 ## 明确不做（Out of scope）
 
-- L3 跨应用 GUI 键鼠操控（不模拟点击第三方桌面软件界面）
-- 语音优先交互（按住说话、语音播报、全时监听）与全屏透明教学覆盖层
-- 长期个人记忆系统（Memory）与定时/触发式后台自动化（Schedules / Cron）
+- 永久后台连续录屏或全时语音监听（仅用户主动触发单次捕获；原始音频纯内存处理不落盘）
+- 逆向未授权在线语音接口或强制付费商业语音 API 订阅
+- 静默自动外发邮件/消息、付款下单、系统安全变更或绕过废纸篓的不可逆硬删除
+- 长期个人记忆系统（Memory）
+- 关闭或接管用户日常浏览器进程与既有工作标签页
+
+## 暂缓至未来版本（v2 暂不做，后续演进保留）
+
+- **定时/触发式后台自动化（Schedules / Cron）**：当前 v2（Wave 1–7）聚焦响应用户即时交互与多任务并发，暂不引入定期调度器；未来版本计划补齐定时运行能力，领域与执行架构均保留演进空间。

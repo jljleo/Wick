@@ -14,6 +14,14 @@ export function deliveryKeys(item: DeliveryTask): DeliveryKeys {
   return { review, pendingKeys };
 }
 
+export function interventionKeys(item: DeliveryTask): string[] {
+  const keys = deliveryKeys(item);
+  return [
+    ...(keys.review && item.latestRun ? [`review:${item.latestRun.id}`] : []),
+    ...keys.pendingKeys,
+  ].map(key => `${item.id}:${key}`);
+}
+
 export function collectUnreadDeliveryIds(previous: DeliveryTask[], current: DeliveryTask[], homeTaskId: string | null): string[] {
   const before = new Map(previous.map(task => [task.id, task]));
   const ids: string[] = [];
@@ -36,29 +44,38 @@ export function collectUnreadDeliveryIds(previous: DeliveryTask[], current: Deli
   return ids;
 }
 
-export function shouldShowDelivery(previous: DeliveryTask[], current: DeliveryTask[], homeTaskId: string | null, mainVisible: boolean, companionVisible: boolean, mode: string): boolean {
-  if (mainVisible || !companionVisible || mode !== 'buddy') return false;
-  return collectUnreadDeliveryIds(previous, current, homeTaskId).length > 0;
-}
+export type DeliveryObservationOptions = {
+  homeTaskId: string | null;
+  mainVisible: boolean;
+};
 
 export type DeliveryObservation = {
   unreadIds: string[];
-  showBubble: boolean;
 };
+
+export function summarizeIslandEnvironment(tasks: DeliveryTask[], homeTaskId: string | null): {
+  hasActiveTasks: boolean;
+  hasPendingIntervention: boolean;
+  pendingInterventionKey: string | null;
+} {
+  const workTasks = tasks.filter(task => !task.archivedAt && task.id !== homeTaskId);
+  const pendingKeys = [...new Set(workTasks.flatMap(interventionKeys))].sort();
+  return {
+    hasActiveTasks: workTasks.some(task => task.status === 'running' || task.status === 'waiting'),
+    hasPendingIntervention: pendingKeys.length > 0,
+    pendingInterventionKey: pendingKeys.length ? pendingKeys.join('\n') : null,
+  };
+}
 
 /** Incremental observer: keeps the previous snapshot so callers never hold module state. */
 export function createDeliveryObserver() {
   let previous: DeliveryTask[] = [];
   return {
     reset(tasks: DeliveryTask[] = []) { previous = tasks; },
-    observe(current: DeliveryTask[], options: {
-      homeTaskId: string | null; mainVisible: boolean; companionVisible: boolean; mode: string;
-    }): DeliveryObservation {
+    observe(current: DeliveryTask[], options: DeliveryObservationOptions): DeliveryObservation {
       const unreadIds = options.mainVisible ? [] : collectUnreadDeliveryIds(previous, current, options.homeTaskId);
-      const showBubble = shouldShowDelivery(previous, current, options.homeTaskId,
-        options.mainVisible, options.companionVisible, options.mode);
       previous = current;
-      return { unreadIds, showBubble };
+      return { unreadIds };
     },
   };
 }

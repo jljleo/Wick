@@ -21,6 +21,7 @@ export function ComposerModelPicker({
   taskId,
   model,
   triggerVariant = 'inline',
+  triggerClassName,
   align = 'start',
   side = 'top',
   onOpenChange,
@@ -28,6 +29,7 @@ export function ComposerModelPicker({
   taskId?: string;
   model?: PiModelSelection;
   triggerVariant?: 'inline' | 'pill';
+  triggerClassName?: string;
   align?: 'start' | 'end';
   side?: 'top' | 'bottom';
   onOpenChange?: (open: boolean) => void;
@@ -109,10 +111,12 @@ export function ComposerModelPicker({
   };
 
   const triggerClass = triggerVariant === 'pill'
-    ? cn('command-model', unconfigured && 'is-warning')
+    ? cn('command-model', unconfigured && 'is-warning', locked && 'opacity-55', triggerClassName)
     : cn(
-      'inline-flex h-7 max-w-[200px] items-center gap-1 rounded-lg border border-transparent px-2 text-[12px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
+      'inline-flex h-7 max-w-[180px] items-center gap-1 rounded-lg border border-transparent px-2 text-[12px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
       unconfigured ? 'text-[var(--status-amber)]' : 'text-[var(--text-secondary)]',
+      locked && 'opacity-55',
+      triggerClassName,
     );
 
   return (
@@ -137,7 +141,7 @@ export function ComposerModelPicker({
         sideOffset={8}
         collisionPadding={side === 'top' ? { top: 56, right: 12, bottom: 12, left: 12 } : 12}
         aria-label="模型选择"
-        className="flex max-h-[min(360px,var(--radix-popover-content-available-height))] w-[min(340px,calc(100vw-32px))] flex-col"
+        className="flex max-h-[min(344px,var(--radix-popover-content-available-height))] w-[min(332px,calc(100vw-32px))] flex-col"
       >
           {totalModels > SEARCH_THRESHOLD && (
             <div className="mb-1 flex items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-2 transition-shadow focus-within:ring-2 focus-within:ring-[var(--accent-solid)]/20">
@@ -152,11 +156,11 @@ export function ComposerModelPicker({
             </div>
           )}
 
-          <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto pr-1.5">
             {groups.length ? (
               groups.map(({ provider, models }) => (
                 <div key={provider.id} role="group" aria-label={provider.name} className="mb-1 last:mb-0">
-                  <p className="m-0 truncate px-2 py-1 text-[12px] font-medium text-[var(--text-muted)]">{provider.name}</p>
+                  <p className="sticky top-0 z-10 m-0 truncate bg-[var(--bg-card)] px-2 py-1 text-[12px] font-medium text-[var(--text-muted)]">{provider.name}</p>
                   <div role="listbox" aria-label={`${provider.name} 的模型`} className="grid gap-0.5">
                     {models.map(item => {
                       const selected = current.provider === provider.id && current.model === item.id;
@@ -174,18 +178,22 @@ export function ComposerModelPicker({
                             thinkingLevel: nextThinkingLevel(item.thinkingLevels, current.thinkingLevel),
                           })}
                           className={cn(
-                            'flex w-full items-center gap-2 rounded-lg py-1.5 pl-2 pr-3 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
+                            'flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
                             selected && 'bg-[var(--bg-hover)] font-medium',
                           )}
                         >
                           <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                          {item.supportsImage && (
-                            <span className="shrink-0 text-[var(--text-muted)]" title="支持图片输入">
-                              <Eye size={12} aria-hidden="true" />
-                              <span className="sr-only">支持图片输入</span>
-                            </span>
-                          )}
-                          {selected && <Check size={12} className="shrink-0 text-[var(--accent-text)]" aria-hidden="true" />}
+                          <span className="inline-flex w-4 shrink-0 items-center justify-center text-[var(--text-muted)]">
+                            {item.supportsImage && (
+                              <span title="支持图片输入" className="inline-flex items-center">
+                                <Eye size={12} aria-hidden="true" />
+                                <span className="sr-only">支持图片输入</span>
+                              </span>
+                            )}
+                          </span>
+                          <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                            {selected && <Check size={12} className="text-[var(--accent-text)]" aria-hidden="true" />}
+                          </span>
                         </button>
                       );
                     })}

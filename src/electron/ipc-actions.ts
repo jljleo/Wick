@@ -16,8 +16,10 @@ import type { ConnectionTestResult } from './contract.ts';
 import type { Store } from '../storage/store.ts';
 import type { BrowserTargetContext, Workbench } from '../core/workbench.ts';
 import type { DualWindowController } from './window-topology.ts';
-import { setCompanionHotkeyInputSchema, setCompanionModeInputSchema, setCompanionVisibleInputSchema,
-  moveCompanionInputSchema, resizeCompanionInputSchema, setCompanionDraftDirtyInputSchema, setAppPreferencesInputSchema, openMainWindowInputSchema } from './window-topology.ts';
+import { setCompanionHotkeyInputSchema,
+  setCompanionDraftDirtyInputSchema, setAppPreferencesInputSchema,
+  openMainWindowInputSchema, setCompanionStealthInputSchema, setCompanionMousePassthroughInputSchema,
+  setCompanionHoverInputSchema, setCompanionSurfaceInputSchema } from './window-topology.ts';
 import { IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcManifestEntry, IpcMethod } from './ipc-manifest.ts';
 import {
@@ -72,14 +74,13 @@ export type IpcAgentRuntime = {
 
 export interface IpcActionDependencies {
   lead: Workbench;
-  companion: Pick<DualWindowController, 'getState' | 'setMode' | 'setHotkey' | 'setVisible' | 'resetPosition' | 'moveCompanion' | 'resizeCompanion' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'acknowledgeHandoff' | 'broadcastSync'>;
+  companion: Pick<DualWindowController, 'getState' | 'setHotkey' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'acknowledgeHandoff' | 'broadcastSync' | 'setStealth' | 'setMousePassthrough' | 'setHover' | 'handleSurface'>;
   store: Store;
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
   openExternal(url: string): Promise<void>;
   revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
   revealBrowserExtension(): Promise<void>;
-  showCompanionMenu(): Promise<void>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
 }
 
@@ -235,13 +236,11 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('focusBrowserTab', focusBrowserTabInputSchema, input => browserBridge.focusTab(input.browserId, input.tabId));
   register('openBrowserTab', openBrowserTabInputSchema, input => browserBridge.openTab(input.browserId, input.url));
   register('getCompanionState', empty, () => companion.getState());
-  register('setCompanionMode', setCompanionModeInputSchema, input => companion.setMode(input.mode, { focus: input.focus, taskId: input.taskId, clearUnreadTaskIds: input.clearUnreadTaskIds }));
+  register('setCompanionStealth', setCompanionStealthInputSchema, input => companion.setStealth(input.stealth));
+  register('setCompanionMousePassthrough', setCompanionMousePassthroughInputSchema, input => companion.setMousePassthrough(input));
+  register('setCompanionHover', setCompanionHoverInputSchema, input => companion.setHover(input.hovering));
+  register('setCompanionSurface', setCompanionSurfaceInputSchema, input => companion.handleSurface(input));
   register('setCompanionHotkey', setCompanionHotkeyInputSchema, input => companion.setHotkey(input.hotkey));
-  register('setCompanionVisible', setCompanionVisibleInputSchema, input => companion.setVisible(input.visible));
-  register('resetCompanionPosition', empty, () => companion.resetPosition());
-  register('moveCompanion', moveCompanionInputSchema, input => companion.moveCompanion(input));
-  register('resizeCompanion', resizeCompanionInputSchema, input => companion.resizeCompanion(input));
-  register('showCompanionMenu', empty, () => dependencies.showCompanionMenu());
   register('setCompanionDraftDirty', setCompanionDraftDirtyInputSchema, input => companion.setDraftDirty(input.dirty));
   register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
   register('openMainWindow', openMainWindowInputSchema.optional(), async input => {

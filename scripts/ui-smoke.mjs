@@ -163,11 +163,7 @@ for (let m = 1; m <= 5; m++) {
   store.agents.finishTurn(traceTask.session.id, r.id, 'succeeded', `第 ${m} 轮核对已完成。`, null);
 }
 const activeTask = store.workspace.createTask({ title: '实时运行任务', model });
-const approvalTask = store.workspace.createTask({ title: '等待方案确认', model });
-store.agents.event(approvalTask.session.id, null, {
-  kind: 'status', exitCode: null, text: '请确认执行方案',
-  plan: { planId: randomUUID(), revision: 1, change: 'initial', summary: '整理并输出报告', details: '先核对页面，再整理结论。', reason: '需要确认执行路线', basis: '当前页面内容', phase: 'proposed' },
-});
+const secondLiveTask = store.workspace.createTask({ title: '第二条实时任务', model });
 store.close();
 if (opts.preset === 'onboarding') {
   const database = join(dataDir, TASK_DATABASE);
@@ -176,9 +172,9 @@ if (opts.preset === 'onboarding') {
 
 const themes = opts.theme === 'both' ? ['dark', 'light'] : [opts.theme];
 await writeFile(join(dataDir, 'window-state.json'), JSON.stringify({
-  version: 2,
+  version: 3,
   hotkey: 'Alt+Space',
-  visible: false,
+  stealth: false,
   theme: themes[0],
   reduceMotion: false,
   homeTaskId: home.task.id,
@@ -223,13 +219,15 @@ try {
   await main.waitForSelector('[data-testid=create-task]', { timeout: 15000 });
   await main.bringToFront();
   await main.waitForTimeout(250);
-  if (await main.evaluate(() => document.hasFocus())) {
-    const companionVisible = await app.evaluate(({ BrowserWindow }) => {
-      const companion = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('window=companion'));
-      return companion ? companion.isVisible() : null;
-    });
-    assert.equal(companionVisible, false, 'Main window focus must hide the buddy overlay');
-  }
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('window=main'))?.focus();
+  });
+  await companion.waitForFunction(async () => (await window.goallead.getCompanionState()).surface === 'idle');
+  const companionVisible = await app.evaluate(({ BrowserWindow }) => {
+    const companion = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('window=companion'));
+    return companion ? companion.isVisible() : null;
+  });
+  assert.equal(companionVisible, true, 'Main window focus must keep the island visible without blocking it');
 
   for (const theme of themes) {
     await main.evaluate(t => window.goallead.setAppPreferences({ theme: t }), theme);
@@ -237,7 +235,7 @@ try {
 
     if (opts.preset === 'onboarding') {
       await main.getByTestId('nav-workbench').click();
-      await main.getByRole('button', { name: '常驻对话' }).click();
+      await main.getByRole('button', { name: 'WALLA · 专属对话' }).click();
       await main.getByRole('heading', { name: '新对话' }).waitFor({ state: 'visible' });
       await main.getByTestId('walla-buddy-svg').waitFor({ state: 'visible' });
       assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
@@ -282,79 +280,254 @@ try {
     }
 
     if (opts.preset === 'workbench' || opts.preset === 'all') {
-      // 主窗隐藏时小方盒才应常驻；也保证 playwright 能截取伴侣隐藏以外的真实窗口。
+      const imageBase64 = makeChartPng().toString('base64');
+      const saveIslandShot = async name => {
+        await companion.waitForTimeout(180);
+        const metrics = await companion.evaluate(() => {
+          const shell = document.querySelector('[data-testid="island-shell"]')?.getBoundingClientRect();
+          return {
+            innerWidth: window.innerWidth,
+            innerHeight: window.innerHeight,
+            scrollWidth: document.documentElement.scrollWidth,
+            clientWidth: document.documentElement.clientWidth,
+            left: shell?.left ?? 0,
+            top: shell?.top ?? 0,
+            right: shell?.right ?? 0,
+            bottom: shell?.bottom ?? 0,
+          };
+        });
+        assert.ok(metrics.scrollWidth <= metrics.clientWidth + 1, `${name} horizontal overflow: ${JSON.stringify(metrics)}`);
+        assert.ok(metrics.left >= -1 && metrics.right <= metrics.innerWidth + 1, `${name} horizontal clipping: ${JSON.stringify(metrics)}`);
+        assert.ok(metrics.top >= -1 && metrics.bottom <= metrics.innerHeight + 1, `${name} vertical clipping: ${JSON.stringify(metrics)}`);
+        const path = join(opts.outDir, `${name}-${theme}.png`);
+        await companion.screenshot({ path });
+        shots.push(path);
+      };
+      const waitForSurface = async surface => {
+        const deadline = Date.now() + 10_000;
+        while (Date.now() < deadline) {
+          if (await companion.evaluate(async expected =>
+            (await window.goallead.getCompanionState()).surface === expected, surface)) return;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw new Error(`岛表面未进入 ${surface}: ${JSON.stringify(await companion.evaluate(async () => ({
+          state: await window.goallead.getCompanionState(),
+          tasks: (await window.goallead.getWorkspace()).tasks.map(task => ({
+            title: task.title, status: task.status, archivedAt: task.archivedAt,
+          })),
+        })))}`);
+      };
+
+      await saveIslandShot('island-idle');
+
+      // 隐藏主窗后启动两条真实运行，验证两翼实况。
       await app.evaluate(({ BrowserWindow }) => {
         BrowserWindow.getAllWindows()
           .find(win => win.webContents.getURL().includes('window=main'))
           ?.hide();
       });
-      await companion.waitForTimeout(150);
-      await companion.evaluate(() => window.goallead.setCompanionMode({ mode: 'buddy', focus: true }));
-      await companion.getByTestId('walla-buddy-svg').waitFor({ state: 'visible' });
-      await companion.waitForTimeout(180);
-      const buddyShot = join(opts.outDir, `companion-buddy-${theme}.png`);
-      await companion.screenshot({ path: buddyShot });
-      shots.push(buddyShot);
-      await companion.evaluate(() => window.goallead.setCompanionMode({ mode: 'command', focus: true }));
+      const liveStore = new Store(join(dataDir, TASK_DATABASE));
+      const liveRun = liveStore.agents.startTurn(activeTask.session.id, '实时读取页面', null, randomUUID());
+      liveStore.agents.event(activeTask.session.id, liveRun.id, { kind: 'change', exitCode: null, text: '正在整理实时步骤' });
+      const secondRun = liveStore.agents.startTurn(secondLiveTask.session.id, '等待网页结果', null, randomUUID());
+      liveStore.agents.event(secondLiveTask.session.id, secondRun.id, { kind: 'change', exitCode: null, text: '等待网页返回' });
+      liveStore.close();
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '实时运行任务' }), activeTask.task.id);
+      await waitForSurface('live_tasks');
+      await companion.locator('.island-wings-grid[aria-label="后台任务实况"]').waitFor({ state: 'visible' });
+      assert.equal(await companion.locator('.island-wings-grid .island-wing').count(), 2);
+      assert.equal(await companion.getByRole('button', { name: /^实时运行任务：/ }).count(), 1);
+      assert.equal(await companion.getByRole('button', { name: /^第二条实时任务：/ }).count(), 1);
+      await saveIslandShot('island-live-tasks');
+
+      await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
       await companion.getByTestId('companion-command-input').waitFor({ state: 'visible' });
-      await companion.waitForTimeout(180);
       const commandClip = await companion.evaluate(() => {
         const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
-        const send = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.includes('交给 WALLA'))?.getBoundingClientRect();
+        const composer = document.querySelector('.island-composer')?.getBoundingClientRect();
+        const send = document.querySelector('button[aria-label="发送"]')?.getBoundingClientRect();
         return {
           innerHeight: window.innerHeight,
+          inputWidth: input?.width ?? 0,
+          composerWidth: composer?.width ?? 0,
           inputHeight: input?.height ?? 0,
           inputBottom: input?.bottom ?? Infinity,
           sendTop: send?.top ?? -1,
           sendBottom: send?.bottom ?? Infinity,
         };
       });
+      assert.ok(commandClip.inputWidth >= 260 && commandClip.inputWidth >= commandClip.composerWidth * 0.8,
+        `灵动岛输入框宽度不足，可能被挤成竖条: ${JSON.stringify(commandClip)}`);
       assert.ok(commandClip.inputHeight >= 28 && commandClip.inputBottom <= commandClip.innerHeight, JSON.stringify(commandClip));
       assert.ok(commandClip.sendTop >= 0 && commandClip.sendBottom <= commandClip.innerHeight, JSON.stringify(commandClip));
-      const commandShot = join(opts.outDir, `companion-command-${theme}.png`);
-      await companion.screenshot({ path: commandShot });
-      shots.push(commandShot);
+      await saveIslandShot('island-drawer-chat');
+
+      const islandTabs = companion.getByRole('group', { name: '灵动岛视图' });
+      const tasksTab = islandTabs.getByRole('button', { name: /^任务 \d+$/ });
+      await tasksTab.click();
+      assert.equal(await tasksTab.getAttribute('aria-pressed'), 'true');
+      assert.equal(await islandTabs.getByRole('button', { name: '对话' }).getAttribute('aria-pressed'), 'false');
+      await companion.locator('.island-task-list[aria-label="工作任务"]').waitFor({ state: 'visible' });
+      assert.ok(await companion.locator('.island-task-card').count() > 0);
+      assert.equal(await companion.getByTestId('companion-command-input').count(), 0, '任务标签页应隐藏聊天输入框');
+      await saveIslandShot('island-drawer-tasks');
+      await islandTabs.getByRole('button', { name: '对话' }).click();
+      assert.equal(await islandTabs.getByRole('button', { name: '对话' }).getAttribute('aria-pressed'), 'true');
+
       await companion.getByRole('button', { name: '选择模型' }).click();
       await companion.getByRole('option').first().waitFor({ state: 'visible' });
       await companion.waitForTimeout(200);
       const companionModelClip = await companion.evaluate(() => {
         const popover = document.querySelector('[data-radix-popper-content-wrapper]')?.getBoundingClientRect();
-        return { innerHeight: window.innerHeight, top: popover?.top ?? -1, bottom: popover?.bottom ?? Infinity };
+        const trigger = document.querySelector('button[aria-label="选择模型"]')?.getBoundingClientRect();
+        return {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          left: popover?.left ?? -1,
+          right: popover?.right ?? Infinity,
+          top: popover?.top ?? -1,
+          bottom: popover?.bottom ?? Infinity,
+          triggerRight: trigger?.right ?? -1,
+        };
       });
-      assert.ok(companionModelClip.top >= 0 && companionModelClip.bottom <= companionModelClip.innerHeight,
-        `companion model picker must not be clipped: ${JSON.stringify(companionModelClip)}`);
-      assert.equal(companionModelClip.innerHeight, 360, 'command bar must expand while the model picker is open');
-      const companionModelShot = join(opts.outDir, `companion-model-picker-${theme}.png`);
-      await companion.screenshot({ path: companionModelShot });
-      shots.push(companionModelShot);
+      assert.ok(
+        companionModelClip.left >= 0 && companionModelClip.right <= companionModelClip.innerWidth
+          && companionModelClip.top >= 0 && companionModelClip.bottom <= companionModelClip.innerHeight
+          && Math.abs(companionModelClip.right - companionModelClip.triggerRight) <= 90,
+        `companion model picker must anchor cleanly inside viewport: ${JSON.stringify(companionModelClip)}`,
+      );
+      await saveIslandShot('island-model-picker');
       await companion.keyboard.press('Escape');
       await companion.getByRole('option').first().waitFor({ state: 'hidden' });
       await companion.getByTestId('companion-command-input').waitFor({ state: 'visible' });
-      await companion.evaluate(() => window.goallead.setCompanionMode({ mode: 'bubble', focus: true }));
-      await companion.getByLabel('WALLA 纸条').waitFor({ state: 'visible' });
-      await companion.waitForTimeout(200);
-      const bubbleClip = await companion.evaluate(() => {
-        const footer = document.querySelector('.glance-bubble footer')?.getBoundingClientRect();
+
+      const companionImages = Array.from({ length: 6 }, (_, index) => ({
+        name: index === 0 ? `长文件名-${'截图-'.repeat(24)}${index + 1}.png` : `伴侣图片-${index + 1}.png`,
+        type: index % 2 ? '' : 'image/png',
+        base64: imageBase64,
+      }));
+      await pasteImages(companion, '告诉 WALLA 你想做什么', companionImages);
+      await companion.getByRole('button', { name: `预览图片 ${companionImages[5].name}` }).waitFor({ state: 'visible' });
+      const companionImagesClip = await companion.evaluate(() => {
+        const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
+        const composer = document.querySelector('.island-composer')?.getBoundingClientRect();
+        const send = document.querySelector('button[aria-label="发送"]')?.getBoundingClientRect();
         return {
           innerHeight: window.innerHeight,
-          overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          footerTop: footer?.top ?? -1,
-          footerBottom: footer?.bottom ?? Infinity,
+          inputWidth: input?.width ?? 0,
+          composerWidth: composer?.width ?? 0,
+          inputHeight: input?.height ?? 0,
+          inputBottom: input?.bottom ?? Infinity,
+          sendTop: send?.top ?? -1,
+          sendBottom: send?.bottom ?? Infinity,
         };
       });
-      assert.equal(bubbleClip.overflowX, false, `companion bubble horizontal overflow: ${JSON.stringify(bubbleClip)}`);
-      assert.ok(bubbleClip.footerTop >= 0 && bubbleClip.footerBottom <= bubbleClip.innerHeight,
-        `companion bubble footer must not be clipped: ${JSON.stringify(bubbleClip)}`);
-      const bubbleShot = join(opts.outDir, `companion-bubble-${theme}.png`);
-      await companion.screenshot({ path: bubbleShot });
-      shots.push(bubbleShot);
-      await companion.evaluate(taskId => window.goallead.setCompanionMode({ mode: 'preview', taskId, focus: true }), longTask.task.id);
-      await companion.getByLabel('任务预览').waitFor({ state: 'visible' });
-      await companion.waitForTimeout(180);
-      const previewShot = join(opts.outDir, `companion-preview-${theme}.png`);
-      await companion.screenshot({ path: previewShot });
-      shots.push(previewShot);
-      await companion.evaluate(() => window.goallead.setCompanionMode({ mode: 'buddy', focus: false }));
+      assert.ok(companionImagesClip.inputWidth >= 260 && companionImagesClip.inputWidth >= companionImagesClip.composerWidth * 0.8,
+        JSON.stringify(companionImagesClip));
+      assert.ok(companionImagesClip.inputHeight >= 28 && companionImagesClip.inputBottom <= companionImagesClip.innerHeight,
+        JSON.stringify(companionImagesClip));
+      assert.ok(companionImagesClip.sendTop >= 0 && companionImagesClip.sendBottom <= companionImagesClip.innerHeight,
+        JSON.stringify(companionImagesClip));
+      await saveIslandShot('island-image-context');
+
+      await companion.getByRole('button', { name: '在工作台展开' }).click();
+      await main.getByRole('button', { name: `预览图片 ${companionImages[5].name}` }).waitFor({ state: 'visible' });
+      assert.equal(await companion.getByRole('button', { name: /预览图片/ }).count(), 0, '交接成功后原窗图片芯片应清空');
+      assert.equal(await main.getByRole('button', { name: '预览图片 普通图片.png' }).count(), 0, '交接不得混入旧 Context');
+      const handoffShot = join(opts.outDir, `island-handoff-${theme}.png`);
+      await main.waitForTimeout(160);
+      await main.screenshot({ path: handoffShot });
+      shots.push(handoffShot);
+
+      await app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('window=main'))?.hide();
+      });
+      const approvalStore = new Store(join(dataDir, TASK_DATABASE));
+      const approval = approvalStore.workspace.createTask({ title: '等待方案确认', model });
+      const approvalPlanId = randomUUID();
+      approvalStore.agents.event(approval.session.id, null, {
+        kind: 'status', exitCode: null, text: '请确认执行方案',
+        plan: { planId: approvalPlanId, revision: 1, change: 'initial', summary: '整理并输出报告', details: '先核对页面，再整理结论。', reason: '需要确认执行路线', basis: '当前页面内容', phase: 'proposed' },
+      });
+      approvalStore.close();
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '等待方案确认' }), approval.task.id);
+      await waitForSurface('approval');
+      await companion.getByTestId('island-approval-card').waitFor({ state: 'visible' });
+      assert.equal(await companion.getByTestId('island-approval-card').count(), 1);
+      assert.equal(await companion.getByText('整理并输出报告').count(), 1);
+      assert.equal(await companion.getByLabel('待处理队列切换').count(), 0);
+      await saveIslandShot('island-approval');
+
+      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), approval.task.id);
+      const finishStore = new Store(join(dataDir, TASK_DATABASE));
+      finishStore.agents.finishTurn(activeTask.session.id, liveRun.id, 'succeeded', '已整理 3 条要点。', null);
+      finishStore.agents.finishTurn(secondLiveTask.session.id, secondRun.id, 'succeeded', '网页结果已核对。', null);
+      finishStore.close();
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '实时运行任务' }), activeTask.task.id);
+      await waitForSurface('delivery');
+      await companion.getByTestId('island-delivery-card').waitFor({ state: 'visible' });
+      assert.equal(await companion.getByTestId('island-delivery-card').count(), 1);
+      await saveIslandShot('island-delivery');
+      const deliveryUnread = await companion.evaluate(async () =>
+        (await window.goallead.getCompanionState()).unreadTaskIds ?? []);
+      assert.ok(deliveryUnread.length > 0);
+      await companion.evaluate(ids => window.goallead.setCompanionSurface({
+        action: 'dismiss_delivery', clearUnreadTaskIds: ids,
+      }), deliveryUnread);
+
+      await companion.evaluate(taskId => window.goallead.setCompanionSurface({ action: 'open_preview', taskId, focus: true }), longTask.task.id);
+      await companion.getByLabel('岛内预览').waitFor({ state: 'visible' });
+      await saveIslandShot('island-quicklook');
+      await companion.getByRole('button', { name: '预览截图' }).click();
+      await companion.getByRole('dialog', { name: '截图预览' }).waitFor({ state: 'visible' });
+      const artifactMetrics = await companion.evaluate(() => {
+        const dialog = document.querySelector('.artifact-dialog');
+        const rect = dialog?.getBoundingClientRect();
+        const ancestors = [];
+        for (let node = dialog?.parentElement; node && ancestors.length < 8; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          const box = node.getBoundingClientRect();
+          ancestors.push({
+            tag: node.tagName, className: node.className?.toString().slice(0, 80),
+            width: box.width, height: box.height, position: style.position,
+            transform: style.transform, contain: style.contain, filter: style.filter,
+          });
+        }
+        return {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          left: rect?.left ?? -1,
+          right: rect?.right ?? -1,
+          top: rect?.top ?? -1,
+          bottom: rect?.bottom ?? -1,
+          position: dialog ? getComputedStyle(dialog).position : '',
+          width: dialog ? getComputedStyle(dialog).width : '',
+          transform: dialog ? getComputedStyle(dialog).transform : '',
+          ancestors,
+          bodyTransform: getComputedStyle(document.body).transform,
+          rootTransform: getComputedStyle(document.querySelector('#root')).transform,
+        };
+      });
+      assert.ok(
+        artifactMetrics.left >= 0 && artifactMetrics.right <= artifactMetrics.innerWidth
+          && artifactMetrics.top >= 0 && artifactMetrics.bottom <= artifactMetrics.innerHeight,
+        `岛内截图预览不得超出视口: ${JSON.stringify(artifactMetrics)}`,
+      );
+      const islandOverlayCheck = await companion.evaluate(() => {
+        const overlay = document.querySelector('.workbench-overlay');
+        const img = document.querySelector('.artifact-dialog img')?.getBoundingClientRect();
+        return {
+          overlayBg: overlay ? getComputedStyle(overlay).backgroundColor : '',
+          imgHeight: img?.height ?? 0,
+        };
+      });
+      assert.equal(islandOverlayCheck.overlayBg, 'rgba(0, 0, 0, 0)', `岛内遮罩不得污染透明窗体背景: ${JSON.stringify(islandOverlayCheck)}`);
+      assert.ok(islandOverlayCheck.imgHeight >= 140, `岛内预览图尺寸过小: ${JSON.stringify(islandOverlayCheck)}`);
+      await saveIslandShot('island-artifact');
+      await companion.keyboard.press('Escape');
+      await companion.getByRole('dialog', { name: '截图预览' }).waitFor({ state: 'hidden' });
+      await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'collapse' }));
+
       await app.evaluate(({ BrowserWindow }) => {
         const mainWindow = BrowserWindow.getAllWindows()
           .find(win => win.webContents.getURL().includes('window=main'));
@@ -362,6 +535,12 @@ try {
         mainWindow?.focus();
       });
       await main.bringToFront();
+      await waitForSurface('idle');
+      assert.equal(await app.evaluate(({ BrowserWindow }) => {
+        const island = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('window=companion'));
+        return island?.isVisible() ?? false;
+      }), true, '主窗聚焦时灵动岛必须保持可见');
+      await saveIslandShot('island-main-coexistence');
 
       await main.getByTestId('nav-workbench').click();
       await main.locator('.permanent-chat').waitFor({ state: 'visible', timeout: 8000 });
@@ -404,7 +583,6 @@ try {
         `@ picker must sit above the textarea: ${JSON.stringify(mentionLayout)}`);
       await main.keyboard.press('Escape');
 
-      const imageBase64 = makeChartPng().toString('base64');
       await pasteImages(main, 'WALLA 消息', [
         { name: '普通图片.png', type: 'image/png', base64: imageBase64 },
         { name: '空-MIME-图片.PNG', type: '', base64: imageBase64 },
@@ -418,42 +596,12 @@ try {
       await main.getByRole('button', { name: '关闭图片预览' }).click();
       await main.getByRole('dialog', { name: '空-MIME-图片.PNG' }).waitFor({ state: 'hidden' });
 
-      await companion.evaluate(() => window.goallead.setCompanionMode({ mode: 'command', focus: true }));
-      const companionImages = Array.from({ length: 6 }, (_, index) => ({
-        name: index === 0 ? `长文件名-${'截图-'.repeat(24)}${index + 1}.png` : `伴侣图片-${index + 1}.png`,
-        type: index % 2 ? '' : 'image/png',
-        base64: imageBase64,
-      }));
-      await pasteImages(companion, '告诉 WALLA 要做什么', companionImages);
-      await companion.getByRole('button', { name: `预览图片 ${companionImages[5].name}` }).waitFor({ state: 'visible' });
-      await companion.waitForTimeout(120);
-      const companionImagesClip = await companion.evaluate(() => {
-        const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
-        const send = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.includes('交给 WALLA'))?.getBoundingClientRect();
-        return {
-          innerHeight: window.innerHeight,
-          inputHeight: input?.height ?? 0,
-          inputBottom: input?.bottom ?? Infinity,
-          sendTop: send?.top ?? -1,
-          sendBottom: send?.bottom ?? Infinity,
-        };
-      });
-      assert.ok(companionImagesClip.inputHeight >= 28 && companionImagesClip.inputBottom <= companionImagesClip.innerHeight, JSON.stringify(companionImagesClip));
-      assert.ok(companionImagesClip.sendTop >= 0 && companionImagesClip.sendBottom <= companionImagesClip.innerHeight, JSON.stringify(companionImagesClip));
-      const companionImagesShot = join(opts.outDir, `companion-image-context-${theme}.png`);
-      await companion.screenshot({ path: companionImagesShot });
-      shots.push(companionImagesShot);
-
-      await companion.getByRole('button', { name: '在工作台展开' }).click();
-      await main.getByRole('button', { name: `预览图片 ${companionImages[5].name}` }).waitFor({ state: 'visible' });
-      assert.equal(await companion.getByRole('button', { name: /预览图片/ }).count(), 0, '交接成功后原窗图片芯片应清空');
-      assert.equal(await main.getByRole('button', { name: '预览图片 普通图片.png' }).count(), 0, '交接不得混入旧 Context');
       await pasteImages(main, 'WALLA 消息', [{ name: '不支持的文件.txt', type: '', base64: imageBase64 }]);
       await main.getByRole('alert').filter({ hasText: '仅支持 PNG、JPEG、GIF 或 WebP 图片' }).waitFor({ state: 'visible' });
       assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
-      const handoffShot = join(opts.outDir, `workbench-image-handoff-${theme}.png`);
-      await main.screenshot({ path: handoffShot });
-      shots.push(handoffShot);
+      const imageHandoffShot = join(opts.outDir, `workbench-image-handoff-${theme}.png`);
+      await main.screenshot({ path: imageHandoffShot });
+      shots.push(imageHandoffShot);
 
       await main.locator('.task-sidebar button', { hasText: '长执行记录任务' }).first().click();
       await main.getByText('已执行 55 步').waitFor({ state: 'visible', timeout: 8000 });
@@ -475,6 +623,25 @@ try {
       await main.getByRole('button', { name: '直接预览' }).click();
       await main.getByRole('dialog', { name: '任务预览' }).waitFor({ state: 'visible' });
       await main.waitForTimeout(160);
+      const quickLookMetrics = await main.evaluate(() => {
+        const dialog = document.querySelector('[role="dialog"]')?.getBoundingClientRect();
+        return {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          left: dialog?.left ?? -1,
+          right: dialog?.right ?? Infinity,
+          top: dialog?.top ?? -1,
+          bottom: dialog?.bottom ?? Infinity,
+          width: dialog?.width ?? 0,
+          height: dialog?.height ?? 0,
+        };
+      });
+      assert.ok(
+        quickLookMetrics.left >= 0 && quickLookMetrics.right <= quickLookMetrics.innerWidth
+          && quickLookMetrics.top >= 0 && quickLookMetrics.bottom <= quickLookMetrics.innerHeight
+          && quickLookMetrics.width >= 300 && quickLookMetrics.height >= 240,
+        `主工作台 QuickLook 弹窗必须完整位于视口内: ${JSON.stringify(quickLookMetrics)}`,
+      );
       const quickLookShot = join(opts.outDir, `workbench-quicklook-${theme}.png`);
       await main.screenshot({ path: quickLookShot });
       shots.push(quickLookShot);
@@ -502,10 +669,10 @@ try {
       await main.getByRole('dialog', { name: '任务预览' }).waitFor({ state: 'visible' });
       await main.getByRole('button', { name: '关闭预览' }).click();
 
-      const liveStore = new Store(join(dataDir, TASK_DATABASE));
-      const liveRun = liveStore.agents.startTurn(activeTask.session.id, '验证实时进度', null, randomUUID());
-      liveStore.agents.event(activeTask.session.id, liveRun.id, { kind: 'change', exitCode: null, text: '正在整理实时步骤' });
-      liveStore.close();
+      const workbenchLiveStore = new Store(join(dataDir, TASK_DATABASE));
+      const workbenchLiveRun = workbenchLiveStore.agents.startTurn(activeTask.session.id, '验证实时进度', null, randomUUID());
+      workbenchLiveStore.agents.event(activeTask.session.id, workbenchLiveRun.id, { kind: 'change', exitCode: null, text: '正在整理实时步骤' });
+      workbenchLiveStore.close();
       await main.evaluate(taskId => window.goallead.renameTask({ taskId, title: '实时运行任务' }), activeTask.task.id);
       await main.locator('.task-sidebar button', { hasText: '实时运行任务' }).first().click();
       await main.getByText('正在执行 · 正在整理实时步骤').waitFor({ state: 'visible', timeout: 8000 });
@@ -524,9 +691,17 @@ try {
         finishedStore.agents.finishTurn(run.agentId, run.id, 'interrupted', null, '烟测结束');
       }
       finishedStore.close();
-      await main.getByRole('button', { name: '返回 WALLA' }).click();
+      await main.getByRole('button', { name: '返回专属对话' }).click();
 
-      await main.locator('.task-sidebar button', { hasText: '等待方案确认' }).first().click();
+      const workbenchApprovalStore = new Store(join(dataDir, TASK_DATABASE));
+      const workbenchApproval = workbenchApprovalStore.workspace.createTask({ title: '工作台方案确认', model });
+      workbenchApprovalStore.agents.event(workbenchApproval.session.id, null, {
+        kind: 'status', exitCode: null, text: '请确认执行方案',
+        plan: { planId: randomUUID(), revision: 1, change: 'initial', summary: '整理并输出报告', details: '先核对页面，再整理结论。', reason: '需要确认执行路线', basis: '当前页面内容', phase: 'proposed' },
+      });
+      workbenchApprovalStore.close();
+      await main.evaluate(id => window.goallead.renameTask({ taskId: id, title: '工作台方案确认' }), workbenchApproval.task.id);
+      await main.locator('.task-sidebar button', { hasText: '工作台方案确认' }).first().click();
       const approveButton = main.getByRole('button', { name: '批准执行' });
       await approveButton.waitFor({ state: 'visible', timeout: 8000 });
       assert.equal(await approveButton.evaluate(element => element.classList.contains('bg-[var(--accent-solid)]')), true);
@@ -551,7 +726,7 @@ try {
       await main.keyboard.press('Escape');
       await main.getByRole('alertdialog').waitFor({ state: 'hidden' });
       assert.equal(await moreButton.evaluate(element => element === document.activeElement), true);
-      await main.getByRole('button', { name: '返回 WALLA' }).click();
+      await main.getByRole('button', { name: '返回专属对话' }).click();
 
       await app.evaluate(({ ipcMain }) => {
         ipcMain.removeHandler('tasks:send');
@@ -570,7 +745,13 @@ try {
       await reference.click();
       await main.getByLabel('任务标题').waitFor({ state: 'visible' });
       assert.equal(await main.getByLabel('任务标题').inputValue(), `烟测紧凑引用-${theme}`);
-      await main.getByRole('button', { name: '返回 WALLA' }).click();
+      await main.getByRole('button', { name: '返回专属对话' }).click();
+      await main.evaluate(async ({ id, theme }) => {
+        await window.goallead.deleteTask({ taskId: id });
+        const compact = (await window.goallead.getWorkspace()).tasks
+          .find(task => task.title === `烟测紧凑引用-${theme}`);
+        if (compact) await window.goallead.deleteTask({ taskId: compact.id });
+      }, { id: workbenchApproval.task.id, theme });
     }
 
     if (opts.preset === 'settings' || opts.preset === 'all') {
@@ -580,7 +761,7 @@ try {
         ['通用', 'settings-general'],
         ['日常浏览器', 'settings-browser'],
         ['按需看屏', 'settings-screen'],
-        ['快捷键与伴侣', 'settings-hotkey'],
+        ['灵动岛与快捷键', 'settings-hotkey'],
         ['命令、技能与 MCP', 'settings-commands'],
       ]) {
         await main.locator('.settings-nav button', { hasText: label }).click();

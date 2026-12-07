@@ -5,9 +5,10 @@ import type {
   RespondBrowserPairingInput, RevokeBrowserPairingInput,
 } from '../browser/browser-bridge-contract.ts';
 import type {
-  AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionMode, CompanionWindowState, MainWindowView,
-  MoveCompanionInput, OpenMainWindowInput, ResizeCompanionInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
-  SetCompanionHotkeyInput, SetCompanionModeInput, SetCompanionVisibleInput, SettingsSection, WindowRole,
+  AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionWindowState, MainWindowView,
+  OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
+  SetCompanionHoverInput, SetCompanionHotkeyInput, SetCompanionMousePassthroughInput,
+  SetCompanionStealthInput, SetCompanionSurfaceInput, SettingsSection, WindowRole,
 } from './window-topology.ts';
 import type {
   TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
@@ -17,9 +18,10 @@ import type {
   StageImageAttachmentInput, StagedImageView,
 } from '../screen/screen-contract.ts';
 
-export type { AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionMode, CompanionWindowState, MainWindowView,
-  MoveCompanionInput, OpenMainWindowInput, ResizeCompanionInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
-  SetCompanionHotkeyInput, SetCompanionModeInput, SetCompanionVisibleInput, SettingsSection, WindowRole };
+export type { AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionWindowState, MainWindowView,
+  OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
+  SetCompanionHoverInput, SetCompanionHotkeyInput, SetCompanionMousePassthroughInput,
+  SetCompanionStealthInput, SetCompanionSurfaceInput, SettingsSection, WindowRole };
 export type BrowserTarget = FocusBrowserTabInput;
 export type OpenExternalUrlInput = { url: string };
 export type TestProviderConnectionInput = { provider: string; model: string };
@@ -72,13 +74,11 @@ export interface GoalLeadApi {
   focusBrowserTab(input: FocusBrowserTabInput): Promise<void>;
   openBrowserTab(input: OpenBrowserTabInput): Promise<{ tabId: number }>;
   getCompanionState(): Promise<CompanionWindowState>;
-  setCompanionMode(input: SetCompanionModeInput): Promise<CompanionWindowState>;
+  setCompanionStealth(input: SetCompanionStealthInput): Promise<CompanionWindowState>;
+  setCompanionMousePassthrough(input: SetCompanionMousePassthroughInput): Promise<CompanionWindowState>;
+  setCompanionHover(input: SetCompanionHoverInput): Promise<CompanionWindowState>;
+  setCompanionSurface(input: SetCompanionSurfaceInput): Promise<CompanionWindowState>;
   setCompanionHotkey(input: SetCompanionHotkeyInput): Promise<CompanionWindowState>;
-  setCompanionVisible(input: SetCompanionVisibleInput): Promise<CompanionWindowState>;
-  resetCompanionPosition(): Promise<CompanionWindowState>;
-  moveCompanion(input: MoveCompanionInput): Promise<CompanionWindowState>;
-  resizeCompanion(input: ResizeCompanionInput): Promise<CompanionWindowState>;
-  showCompanionMenu(): Promise<void>;
   setCompanionDraftDirty(input: SetCompanionDraftDirtyInput): Promise<void>;
   setAppPreferences(input: SetAppPreferencesInput): Promise<CompanionWindowState>;
   openMainWindow(input?: OpenMainWindowInput): Promise<void>;

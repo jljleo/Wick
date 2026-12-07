@@ -11,7 +11,7 @@
   },
   "scripts": {
     "postinstall": "node scripts/install-oauth-page.mjs",
-    "build": "node scripts/install-oauth-page.mjs && electron-vite build",
+    "build": "node scripts/install-oauth-page.mjs && electron-vite build && node scripts/build-macos-helper.mjs",
     "start": "npm run build && electron .",
     "dev": "electron-vite dev",
     "check": "tsc --noEmit && npm run check:pi-sdk && npm run check:ui",

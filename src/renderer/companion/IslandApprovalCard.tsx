@@ -1,0 +1,379 @@
+import { useEffect, useRef, useState } from 'react';
+import type { JSX } from 'react';
+import { Check, ChevronLeft, ChevronRight, Expand, X } from 'reicon-react';
+import { getDesktopApi } from '../lib/bridge.ts';
+import { formatUiError } from '../lib/errors.ts';
+import { selectPendingInterventions, useAppStore } from '../store/app-store.ts';
+import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
+import './island-cards.css';
+
+export interface IslandApprovalCardProps {
+  onDraftDirtyChange?: (dirty: boolean) => void;
+}
+
+type AnswerState = Record<string, { optionId?: string; text?: string }>;
+
+export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardProps): JSX.Element {
+  const workspace = useAppStore(state => state.workspace);
+  const details = useAppStore(state => state.taskDetails);
+  const companionState = useAppStore(state => state.companionState);
+  const refreshTask = useAppStore(state => state.refreshTask);
+  const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
+  const [pendingIndex, setPendingIndex] = useState(0);
+  const [answerMap, setAnswerMap] = useState<Record<string, string>>({});
+  const [answersMap, setAnswersMap] = useState<Record<string, AnswerState>>({});
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const dirtyCallback = useRef(onDraftDirtyChange);
+  dirtyCallback.current = onDraftDirtyChange;
+
+  const tasks = workspace?.tasks ?? [];
+  const allPending = selectPendingInterventions(tasks, companionState?.homeTaskId ?? null);
+  const currentIndex = allPending.length ? Math.min(pendingIndex, allPending.length - 1) : 0;
+  const pending = allPending[currentIndex];
+  const task = tasks.find(item => item.id === pending?.taskId);
+  const request = pending?.kind === 'input'
+    ? task?.pending.find(item => item.sessionId === pending.sessionId && item.request?.requestId === pending.requestId)?.request
+    : undefined;
+  const requestKey = pending?.requestId ? `${pending.taskId}:${pending.sessionId}:${pending.requestId}` : '';
+  const answer = requestKey ? answerMap[requestKey] ?? '' : '';
+  const answers = requestKey ? answersMap[requestKey] ?? {} : {};
+  const draftsDirty = Boolean(answer.trim())
+    || Object.values(answers).some(value => Boolean(value.optionId || value.text?.trim()));
+  const pendingKey = pending
+    ? `${pending.taskId}:${pending.sessionId}:${pending.requestId ?? pending.planId ?? pending.kind}`
+    : '';
+
+  useEffect(() => {
+    if (!pendingKey) {
+      dirtyCallback.current?.(false);
+      return;
+    }
+    dirtyCallback.current?.(true);
+    return () => dirtyCallback.current?.(false);
+  }, [pendingKey]);
+
+  useEffect(() => {
+    setError('');
+  }, [pendingKey]);
+
+  useEffect(() => {
+    if (!task || details[task.id]) return;
+    void refreshTask(task.id).catch(() => {});
+  }, [task?.id, details, refreshTask]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
+      if (draftsDirty) return;
+      event.preventDefault();
+      void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [draftsDirty]);
+
+  const setAnswer = (value: string) => {
+    if (!requestKey) return;
+    setAnswerMap(current => ({ ...current, [requestKey]: value }));
+  };
+  const setAnswers = (updater: (current: AnswerState) => AnswerState) => {
+    if (!requestKey) return;
+    setAnswersMap(current => ({ ...current, [requestKey]: updater(current[requestKey] ?? {}) }));
+  };
+
+  const perform = async (operation: () => Promise<unknown>) => {
+    if (busy) return;
+    const submittedKey = requestKey;
+    setBusy(true);
+    setError('');
+    try {
+      await operation();
+      await refreshWorkspace();
+      if (task) await refreshTask(task.id);
+      if (submittedKey) {
+        setAnswerMap(current => {
+          const next = { ...current };
+          delete next[submittedKey];
+          return next;
+        });
+        setAnswersMap(current => {
+          const next = { ...current };
+          delete next[submittedKey];
+          return next;
+        });
+      }
+    } catch (caught) {
+      setError(formatUiError(caught).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openWorkbench = () => {
+    void getDesktopApi().openMainWindow({ view: 'workbench', ...(task ? { taskId: task.id } : {}) }).catch(() => {});
+  };
+
+  const submitQuestions = () => {
+    if (!request || request.kind !== 'questions' || !pending) return;
+    if (request.questions.some(question => question.required && !answers[question.id]?.optionId && !answers[question.id]?.text?.trim())) {
+      setError('请先完成必填问题。');
+      return;
+    }
+    const values = request.questions.flatMap(question => {
+      const value = answers[question.id];
+      if (!value?.optionId && !value?.text?.trim()) return [];
+      return [{
+        questionId: question.id,
+        ...(value.optionId ? { optionId: value.optionId } : {}),
+        ...(value.text?.trim() ? { text: value.text.trim() } : {}),
+      }];
+    });
+    if (!values.length) {
+      setError('请先填写至少一项答复。');
+      return;
+    }
+    void perform(() => getDesktopApi().respondToTaskRequest({
+      taskId: pending.taskId,
+      sessionId: pending.sessionId,
+      requestId: request.requestId,
+      answer: { answers: values },
+    }));
+  };
+
+  return (
+    <section className="island-card island-approval-card" data-testid="island-approval-card" aria-label="待处理事项">
+      <header className="island-card-header">
+        <div className="island-card-heading">
+          <strong className="island-card-title">{pending?.taskTitle ?? '待处理'}</strong>
+          {pending && <span className="island-card-status">等你处理</span>}
+        </div>
+        <div className="island-queue-nav">
+          {allPending.length > 1 && (
+            <div className="island-queue-nav" aria-label="待处理队列切换">
+              <button
+                type="button"
+                className="island-queue-button"
+                aria-label="上一条待处理"
+                onClick={() => setPendingIndex(current => (current - 1 + allPending.length) % allPending.length)}
+              >
+                <ChevronLeft size={12} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+              <span className="island-queue-count">{currentIndex + 1} / {allPending.length}</span>
+              <button
+                type="button"
+                className="island-queue-button"
+                aria-label="下一条待处理"
+                onClick={() => setPendingIndex(current => (current + 1) % allPending.length)}
+              >
+                <ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className="island-queue-button"
+            aria-label="收起"
+            title="收起"
+            onClick={() => void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {})}
+          >
+            <X size={13} strokeWidth={1.7} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      <div className="island-card-body">
+        <p className="island-card-summary">{pending?.summary ?? '当前没有待处理事项。'}</p>
+
+        {pending?.kind === 'plan' && pending.planId && pending.revision !== undefined && (
+          <div className="island-card-actions">
+            <button
+              type="button"
+              className="island-button"
+              disabled={busy}
+              onClick={() => void perform(() => getDesktopApi().respondToTaskPlan({
+                taskId: pending.taskId,
+                sessionId: pending.sessionId,
+                planId: pending.planId!,
+                revision: pending.revision!,
+                accepted: false,
+              }))}
+            >
+              暂不采用
+            </button>
+            <button
+              type="button"
+              className="island-button is-primary"
+              disabled={busy}
+              onClick={() => void perform(() => getDesktopApi().respondToTaskPlan({
+                taskId: pending.taskId,
+                sessionId: pending.sessionId,
+                planId: pending.planId!,
+                revision: pending.revision!,
+                accepted: true,
+              }))}
+            >
+              <Check size={12} strokeWidth={1.8} aria-hidden="true" />
+              <span>接受方案</span>
+            </button>
+          </div>
+        )}
+
+        {pending?.kind === 'needs_review' && (
+          <div className="island-card-actions">
+            <button
+              type="button"
+              className="island-button is-primary"
+              disabled={busy}
+              onClick={() => void perform(() => getDesktopApi().reviewBrowserOutcome({ taskId: pending.taskId }))}
+            >
+              <Check size={12} strokeWidth={1.8} aria-hidden="true" />
+              <span>确认结果</span>
+            </button>
+          </div>
+        )}
+
+        {request && pending && (
+          <div className="island-approval-form">
+            {request.kind === 'confirmation' && (
+              <div className="island-card-actions">
+                <button
+                  type="button"
+                  className="island-button"
+                  disabled={busy}
+                  onClick={() => void perform(() => getDesktopApi().respondToTaskRequest({
+                    taskId: pending.taskId,
+                    sessionId: pending.sessionId,
+                    requestId: request.requestId,
+                    answer: { confirmed: false },
+                  }))}
+                >
+                  拒绝
+                </button>
+                <button
+                  type="button"
+                  className="island-button is-primary"
+                  disabled={busy}
+                  onClick={() => void perform(() => getDesktopApi().respondToTaskRequest({
+                    taskId: pending.taskId,
+                    sessionId: pending.sessionId,
+                    requestId: request.requestId,
+                    answer: { confirmed: true },
+                  }))}
+                >
+                  确认
+                </button>
+              </div>
+            )}
+
+            {request.kind !== 'questions' && request.options.map(option => (
+              <button
+                type="button"
+                className="island-button"
+                key={option.id}
+                disabled={busy}
+                onClick={() => void perform(() => getDesktopApi().respondToTaskRequest({
+                  taskId: pending.taskId,
+                  sessionId: pending.sessionId,
+                  requestId: request.requestId,
+                  answer: { optionId: option.id },
+                }))}
+              >
+                {option.label}
+              </button>
+            ))}
+
+            {request.kind === 'input' && (
+              <form
+                className="island-inline-form"
+                onSubmit={event => {
+                  event.preventDefault();
+                  if (answer.trim()) {
+                    void perform(() => getDesktopApi().respondToTaskRequest({
+                      taskId: pending.taskId,
+                      sessionId: pending.sessionId,
+                      requestId: request.requestId,
+                      answer: { text: answer.trim() },
+                    }));
+                  }
+                }}
+              >
+                <input
+                  className="island-input"
+                  aria-label="快速回复"
+                  value={answer}
+                  onChange={event => setAnswer(event.target.value)}
+                />
+                <button type="submit" className="island-button is-primary" disabled={busy || !answer.trim()}>
+                  回复
+                </button>
+              </form>
+            )}
+
+            {request.kind === 'questions' && (
+              <form
+                className="island-questions"
+                onSubmit={event => {
+                  event.preventDefault();
+                  submitQuestions();
+                }}
+              >
+                {request.questions.map(question => (
+                  <fieldset key={question.id} className="island-question">
+                    <legend>{question.prompt}</legend>
+                    {question.options.length > 0 && (
+                      <div className="island-question-options">
+                        {question.options.map(option => (
+                          <button
+                            type="button"
+                            className="island-button is-compact"
+                            key={option.id}
+                            aria-pressed={answers[question.id]?.optionId === option.id}
+                            onClick={() => {
+                              setError('');
+                              setAnswers(current => ({ ...current, [question.id]: { ...current[question.id], optionId: option.id } }));
+                            }}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <input
+                      className="island-input"
+                      aria-label={question.prompt}
+                      placeholder={question.placeholder}
+                      value={answers[question.id]?.text ?? ''}
+                      onChange={event => {
+                        setError('');
+                        setAnswers(current => ({ ...current, [question.id]: { ...current[question.id], text: event.target.value } }));
+                      }}
+                    />
+                  </fieldset>
+                ))}
+                <div className="island-card-actions">
+                  <button type="submit" className="island-button is-primary" disabled={busy}>回复</button>
+                  {request.questions.length >= 2 && (
+                    <button type="button" className="island-button" onClick={openWorkbench}>
+                      在工作台完整填写
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+
+        {error && <p role="alert" className="island-card-error">{error}</p>}
+      </div>
+
+      <footer className="island-card-footer">
+        <button type="button" className="island-button is-ghost" onClick={openWorkbench}>
+          <Expand size={12} strokeWidth={1.6} aria-hidden="true" />
+          <span>在工作台展开</span>
+        </button>
+      </footer>
+    </section>
+  );
+}

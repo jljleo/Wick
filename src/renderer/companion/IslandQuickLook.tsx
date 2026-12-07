@@ -1,0 +1,75 @@
+import { useEffect, useRef, useState } from 'react';
+import type { JSX } from 'react';
+import { QuickLookView } from '../components/QuickLookView.tsx';
+import { useAppStore } from '../store/app-store.ts';
+import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
+import './island-cards.css';
+
+export interface IslandQuickLookProps {
+  taskId: string;
+  onClose: () => void;
+  onOpenInWorkbench: (taskId: string) => void;
+  onDraftDirtyChange: (dirty: boolean) => void;
+}
+
+export function IslandQuickLook({
+  taskId,
+  onClose,
+  onOpenInWorkbench,
+  onDraftDirtyChange,
+}: IslandQuickLookProps): JSX.Element {
+  const task = useAppStore(state => state.workspace?.tasks.find(item => item.id === taskId));
+  const [draftDirty, setDraftDirty] = useState(false);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const valid = Boolean(task && task.archivedAt === null);
+
+  useEffect(() => {
+    setDraftDirty(false);
+  }, [taskId]);
+
+  useEffect(() => {
+    if (!valid) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
+      if (draftDirty) return;
+      event.preventDefault();
+      closeRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [draftDirty, valid]);
+
+  if (!valid) {
+    return (
+      <section
+        className="island-quicklook island-quicklook-fallback"
+        data-testid="island-quicklook"
+        aria-label="岛内预览"
+      >
+        <p className="island-quicklook-fallback-title">任务不存在或已归档</p>
+        <p className="island-quicklook-fallback-note">返回工作台刷新任务列表，或收起预览继续对话。</p>
+        <button type="button" className="island-button is-primary" onClick={onClose}>
+          收起预览
+        </button>
+      </section>
+    );
+  }
+
+  return (
+    <section className="island-quicklook" data-testid="island-quicklook" aria-label="岛内预览">
+      <div className="island-quicklook-body">
+        <QuickLookView
+          taskId={taskId}
+          onClose={onClose}
+          onOpenInWorkbench={onOpenInWorkbench}
+          onDraftDirtyChange={dirty => {
+            setDraftDirty(dirty);
+            onDraftDirtyChange(dirty);
+          }}
+        />
+      </div>
+    </section>
+  );
+}

@@ -25,6 +25,11 @@ const testPixelPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC',
   'base64',
 );
+const testDisplay = {
+  id: 1,
+  bounds: { x: 0, y: 0, width: 1440, height: 900 },
+  workArea: { x: 0, y: 25, width: 1440, height: 875 },
+};
 const visionSettings: PiSettings = {
   version: 3,
   agent: { provider: 'fixture', model: 'vision-model', thinkingLevel: 'medium' },
@@ -123,6 +128,7 @@ async function createHarness() {
     isMaximized() { return this.maximized; }
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces() {}
+    setIgnoreMouseEvents() {}
     show() { this.visible = true; }
     hide() { this.visible = false; }
     focus() {}
@@ -173,10 +179,11 @@ async function createHarness() {
     display: {
       on() {},
       removeListener() {},
-      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
-      getDisplayMatching: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getPrimaryDisplay: () => testDisplay,
+      getDisplayMatching: () => testDisplay,
       getCursorScreenPoint: () => ({ x: 10, y: 10 }),
-      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getDisplayNearestPoint: () => testDisplay,
+      getAllDisplays: () => [testDisplay],
     },
     screen: {
       getPermissionStatus: () => 'granted',

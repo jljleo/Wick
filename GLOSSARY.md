@@ -11,7 +11,7 @@ WALLA 是一个面向个人用户的受控桌面个人助手，取意踏实、�
 _Avoid_: CodeLead, GoalLead, Browser Agent, File Agent, Bot, 代理角色
 
 **Capability**:
-WALLA 面向用户可见、可按需授权或开关的粗粒度能力域，例如日常浏览器、按需看屏、本地文件、受控命令与外部扩展连接。
+WALLA 面向用户可见、可按需授权或开关的粗粒度能力域，例如语音交互、自动感知与桌面操控、公开网页只读获取、可选日常浏览器后台加速、本地文件、受控命令与外部扩展连接。
 _Avoid_: Tool, Feature, Plugin, Module
 
 **Skill**:
@@ -24,8 +24,12 @@ _Avoid_: Capability, Skill
 
 ### Work & Lifecycle
 
+**Home**:
+用户与 WALLA 本人唯一的顶层专属对话入口（中文界面称「WALLA · 专属对话」或「专属对话」，灵动岛窄抽屉简写「对话」），承接灵动岛与工作台的语音及文字输入、即时直答，以及 WALLA 自动孵化或续接后台 `Task` 的进度与结果卡片；`Home` 是独立于 `Task` 之上的全局主入口，不再伪装为特殊 `Task`。
+_Avoid_: Home Task, Stream, Permanent Chat, Lobby, Inbox, Feed
+
 **Task**:
-WALLA 中唯一顶层的持久工作容器，承载围绕同一目标的多轮对话、上下文、执行轮次与最终产物；顶层仅区分活跃（`active`）与已归档（`archived`）。
+WALLA 中的单层扁平持久工作容器，默认由 WALLA 根据 `Home` 中的实质性请求自动创建或续接（亦支持用户手动新建与管理），承载围绕同一目标的多轮交互、上下文、执行轮次与最终产物；顶层仅区分活跃（`active`）与已归档（`archived`）。
 _Avoid_: Project, Workspace, Space, Thread, Chat
 
 **Run**:
@@ -35,7 +39,7 @@ _Avoid_: Turn, Job, Execution, Session
 ### Context, Artifacts & Collaboration
 
 **Context**:
-用户在发起或推进 Task 时向 WALLA 提供的外部参考信息，统一涵盖三种来源：屏幕快照（`Screen`）、浏览器标签页（`Browser Tab`）与本地文件或目录（`Local Path`）。
+用户在发起或推进交互时 WALLA 获得的外部参考信息，涵盖两类来源：触发交互瞬间自动感知的活跃上下文（前台应用、活跃窗口或选中文本、按需屏幕快照、已连接的前台浏览器标签页）与用户显式附带的本地文件、目录或图片。
 _Avoid_: Attachment, Input, Reference, Target
 
 **Folder Grant**:

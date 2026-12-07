@@ -171,7 +171,7 @@ export function QuickLookView({
         </div>
       )}
 
-      <div className="quick-look-body min-h-0 flex-1 overflow-y-auto px-5 py-3.5">
+      <div className="quick-look-body min-h-0 flex-1 overflow-y-auto px-5 pt-3.5 pb-6">
         {reply ? (
           <SafeMarkdown content={reply} />
         ) : (

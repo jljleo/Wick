@@ -14,18 +14,19 @@ const API_METHODS = [
   'replyProviderAuth', 'cancelProviderAuth', 'dismissProviderAuth', 'disconnectProvider', 'openProviderAuth',
   'testProviderConnection', 'revealAppDirectory', 'getBrowserTree', 'getBrowserBridgeInfo',
   'respondBrowserPairing', 'revokeBrowserPairing', 'revealBrowserExtension', 'focusBrowserTab',
-  'openBrowserTab', 'getCompanionState', 'setCompanionMode', 'setCompanionHotkey', 'setCompanionVisible',
-  'resetCompanionPosition', 'moveCompanion', 'resizeCompanion', 'showCompanionMenu', 'setCompanionDraftDirty',
+  'openBrowserTab', 'getCompanionState', 'setCompanionStealth',
+  'setCompanionMousePassthrough', 'setCompanionHover', 'setCompanionSurface',
+  'setCompanionHotkey', 'setCompanionDraftDirty',
   'setAppPreferences', 'openMainWindow', 'acknowledgeCompanionHandoff', 'openExternalUrl',
   'getScreenSettings', 'setScreenSettings', 'getScreenPermission', 'openScreenPermissionSettings',
   'listScreenWindows', 'captureScreen', 'stageImageAttachment', 'getStagedImages', 'adoptStagedImages', 'discardStagedImage',
 ] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'getPathForFile'>>;
 
 test('IPC_MANIFEST 与 GoalLeadApi 精确双射，channel 全局唯一且不含危险动作', () => {
-  assert.equal(API_METHODS.length, 59);
+  assert.equal(API_METHODS.length, 57);
   assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
   const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
-  assert.equal(channels.length, 59);
+  assert.equal(channels.length, 57);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.deepEqual(IPC_EVENTS, { companionEvent: 'window:companion-event' });
   for (const eventChannel of Object.values(IPC_EVENTS)) {
@@ -44,7 +45,7 @@ test('registerIpcActions 覆盖 IPC_MANIFEST 全部通道，包含外漏的桌�
   const register: RegisterIpcAction = ((method: string) => { registered.push(method); }) as RegisterIpcAction;
   registerIpcActions(register, {} as IpcActionDependencies);
   assert.deepEqual(registered.sort(), Object.keys(IPC_MANIFEST).sort());
-  for (const method of ['revealBrowserExtension', 'showCompanionMenu']) {
+  for (const method of ['revealBrowserExtension']) {
     assert.ok(registered.includes(method), `${method} 必须经由统一注册与 Zod 校验`);
   }
 });

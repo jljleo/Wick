@@ -313,7 +313,7 @@ export function ModelUsageSection({
   };
 
   return (
-    <section className="settings-section space-y-8">
+    <section className="settings-section">
       <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">模型与用量</h1>
 
       {error && (

@@ -24,6 +24,13 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
   if (options.rendererUrl) process.env.ELECTRON_RENDERER_URL = options.rendererUrl;
   else delete process.env.ELECTRON_RENDERER_URL;
   const app = new EventEmitter();
+  const display = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1440, height: 900 },
+    workArea: { x: 0, y: 25, width: 1440, height: 875 },
+    size: { width: 1440, height: 900 },
+    scaleFactor: 1,
+  };
   const harness = {
     app, ready: false, quit: false, errors: [] as string[], paths: {} as Record<string, string>,
     windows: [] as MockWindow[], handlers: new Map<string, (event: unknown, input?: unknown) => Promise<BridgeResult<unknown>>>(),
@@ -68,6 +75,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     setBounds(next: { x: number; y: number; width: number; height: number }) { this.bounds = { ...next }; }
     setVisibleOnAllWorkspaces() {}
     setAlwaysOnTop() {}
+    setIgnoreMouseEvents() {}
     showInactive() { this.visible = true; this.restoreCount++; }
     hide() { this.visible = false; this.hideCount++; this.emit('blur'); }
     getOpacity() { return this.opacity; }
@@ -105,13 +113,11 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     screen: {
       on() {},
       removeListener() {},
-      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
-      getDisplayMatching: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getPrimaryDisplay: () => display,
+      getDisplayMatching: () => display,
       getCursorScreenPoint: () => ({ x: 0, y: 0 }),
-      getDisplayNearestPoint: () => ({
-        id: 1, size: { width: 1440, height: 875 }, scaleFactor: 1,
-        workArea: { x: 0, y: 25, width: 1440, height: 875 },
-      }),
+      getDisplayNearestPoint: () => display,
+      getAllDisplays: () => [display],
     },
     globalShortcut: { register: () => true, unregister() {} },
     app: Object.assign(app, {
@@ -172,8 +178,7 @@ test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', 
     assert.equal(session.harness.windows[0]?.maximized, false);
     assert.equal(session.harness.windows[0]?.options.alwaysOnTop, true);
     assert.equal(session.harness.windows[0]?.options.frame, false);
-    assert.equal(session.harness.windows[0]?.bounds.width, 124);
-    assert.equal(session.harness.windows[0]?.bounds.height, 124);
+    assert.deepEqual(session.harness.windows[0]?.bounds, { x: 360, y: 0, width: 720, height: 560 });
     assert.equal(session.harness.headerListener, null);
     assert.equal(existsSync(join(profile, 'data', 'tasks.sqlite')), true);
     const logFile = join(profile, 'logs', 'main.log');
@@ -191,7 +196,7 @@ test('看屏成功或失败都恢复自有窗口，伴侣草稿失焦不丢失',
     await until(() => session.harness.ready);
     const window = session.harness.windows[0]!;
     const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
-    await session.harness.handlers.get('window:companion-mode')!(event, { mode: 'command' });
+    await session.harness.handlers.get('window:companion-surface')!(event, { action: 'open_drawer', tab: 'chat', focus: true });
     const capture = session.harness.handlers.get('screen:capture')!;
     const useOpacity = process.platform === 'darwin' || process.platform === 'win32';
     const snapshot = () => session.harness.windows.map(item => ({
@@ -217,8 +222,10 @@ test('看屏成功或失败都恢复自有窗口，伴侣草稿失焦不丢失',
     assert.equal((await capture(event, { mode: 'cursor-display' })).ok, true);
     verifyConcealment(before);
     const state = await session.harness.handlers.get('window:companion-state')!(event);
-    assert.ok(state.ok && typeof state.value === 'object' && state.value && 'mode' in state.value);
-    assert.equal(state.value.mode, 'command');
+    assert.ok(state.ok && typeof state.value === 'object' && state.value && 'surface' in state.value);
+    const stateValue = state.value as { surface: string; drawerOpen: boolean };
+    assert.equal(stateValue.surface, 'input');
+    assert.equal(stateValue.drawerOpen, true);
 
     await session.harness.handlers.get('window:companion-draft-dirty')!(event, { dirty: true });
     session.harness.captureFails = true;
@@ -227,8 +234,10 @@ test('看屏成功或失败都恢复自有窗口，伴侣草稿失焦不丢失',
     verifyConcealment(beforeFailure);
     session.harness.app.emit('did-resign-active');
     const restored = await session.harness.handlers.get('window:companion-state')!(event);
-    assert.ok(restored.ok && typeof restored.value === 'object' && restored.value && 'mode' in restored.value);
-    assert.equal(restored.value.mode, 'command');
+    assert.ok(restored.ok && typeof restored.value === 'object' && restored.value && 'surface' in restored.value);
+    const restoredValue = restored.value as { surface: string; drawerOpen: boolean };
+    assert.equal(restoredValue.surface, 'input');
+    assert.equal(restoredValue.drawerOpen, true);
   } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -271,7 +280,7 @@ test('开发窗口加载配置的服务，IPC 和导航只信任该来源及主 
     assert.equal(session.harness.handlers.has('browser:live-unsubscribe'), false);
     for (const [channel, input] of [
       ['window:companion-state', undefined],
-      ['window:companion-mode', { mode: 'command' }],
+      ['window:companion-surface', { action: 'open_drawer', tab: 'chat', focus: true }],
       ['window:companion-hotkey', { hotkey: 'disabled' }],
     ] as const) {
       const chHandler = session.harness.handlers.get(channel);

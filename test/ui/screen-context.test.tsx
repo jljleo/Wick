@@ -58,7 +58,10 @@ async function mount(fake: FakeGoalLeadBridge, taskId: string | null, bootstrap 
 }
 
 async function mountCompanion(fake: FakeGoalLeadBridge) {
-  fake.companionState.mode = 'command';
+  if (fake.companionState.surface === 'idle') {
+    fake.companionState.surface = 'input';
+    fake.companionState.drawerOpen = true;
+  }
   uninstall = fake.installAsWindowGlobal();
   await act(async () => {
     unsubscribe = await useAppStore.getState().bootstrap();
@@ -495,6 +498,7 @@ describe('WALLA multimodal context', () => {
     await userEvent.type(textarea, '带网页和两张图片');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('交接一.png'), imageFile('交接二.png')]) });
     await screen.findByRole('button', { name: '预览图片 交接二.png' });
+    await userEvent.click(screen.getByRole('button', { name: '添加上下文' }));
     await userEvent.click(screen.getByRole('combobox', { name: '网页标签' }));
     await userEvent.click(screen.getByRole('option', { name: 'Chrome · 现有网页' }));
     const staged = fake.stagedImages.size;
@@ -553,7 +557,8 @@ describe('WALLA multimodal context', () => {
     fake.setNextCallError('adoptStagedImages', { message: '读取交接图片失败' });
 
     await mount(fake, null, false);
-    await waitFor(() => expect(within(screen.getByTestId('companion-root')).getByRole('alert')).toHaveTextContent('图片交接未完成'));
+    await waitFor(() => expect(within(screen.getByTestId('companion-root')).getByRole('alert'))
+      .toHaveTextContent('交接未完成，草稿已保留，请重试。'));
     expect(useAppStore.getState().screenContexts.companion?.stagedImages).toHaveLength(1);
     expect(useAppStore.getState().screenContexts.permanent?.stagedImages.map(image => image.id)).toEqual([old.id]);
     await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
@@ -581,20 +586,20 @@ describe('WALLA multimodal context', () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     await mountCompanion(fake);
-    const textarea = screen.getByLabelText('告诉 WALLA 要做什么');
+    const textarea = screen.getByLabelText('告诉 WALLA 你想做什么');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('伴侣图片.png')]) });
     await screen.findByRole('button', { name: '预览图片 伴侣图片.png' });
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
 
     fake.setNextCallError('sendTaskMessage', { message: '发送失败，请重试。' });
-    await userEvent.click(screen.getByRole('button', { name: '交给 WALLA' }));
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('发送失败，请重试。');
     expect(screen.getByRole('button', { name: '预览图片 伴侣图片.png' })).toBeInTheDocument();
     const firstRequest = fake.recordCalls('sendTaskMessage')[0]?.[0] as { requestId: string };
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('重试新增.png')]) });
     await screen.findByRole('button', { name: '预览图片 重试新增.png' });
 
-    await userEvent.click(screen.getByRole('button', { name: '交给 WALLA' }));
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
     expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
       text: '',
@@ -608,33 +613,30 @@ describe('WALLA multimodal context', () => {
   });
 });
 
-describe('WALLA companion overlay sizing', () => {
-  test('伴侣窗口列表打开时临时扩容并自适应可用高度', async () => {
+describe('WALLA companion fixed canvas', () => {
+  test('伴侣窗口列表在固定画布内打开且不改变 OS 窗口尺寸', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     fake.screenWindows = [{ id: 'window-1', name: '窗口一', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
     await mountCompanion(fake);
     await userEvent.click(await screen.findByRole('button', { name: '选择特定窗口' }));
-    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 560, height: 360 }]));
     const listbox = await screen.findByRole('listbox', { name: '选择窗口' });
     const content = listbox.parentElement;
     expect(content).toHaveAttribute('data-side', 'bottom');
     expect(content?.className).toContain('--radix-popover-content-available-height');
     await userEvent.click(screen.getByRole('option', { name: '窗口一' }));
-    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 560, height: 300 }]));
+    await screen.findByRole('button', { name: '预览图片 窗口一' });
   });
 
-  test('伴侣图片预览临时扩容，关闭后恢复命令栏尺寸并保留图片', async () => {
+  test('伴侣图片预览在固定画布内打开，关闭后保留图片', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     await mountCompanion(fake);
-    const textarea = screen.getByLabelText('告诉 WALLA 要做什么');
+    const textarea = screen.getByLabelText('告诉 WALLA 你想做什么');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('预览大图.png')]) });
     await userEvent.click(await screen.findByRole('button', { name: '预览图片 预览大图.png' }));
-    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 680, height: 520 }]));
     expect(await screen.findByRole('dialog')).toHaveTextContent('预览大图.png');
     await userEvent.click(screen.getByRole('button', { name: '关闭图片预览' }));
-    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 560, height: 300 }]));
     expect(screen.getByRole('button', { name: '预览图片 预览大图.png' })).toBeInTheDocument();
   });
 
@@ -647,14 +649,14 @@ describe('WALLA companion overlay sizing', () => {
     await screen.findByRole('listbox', { name: '选择窗口' });
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('listbox', { name: '选择窗口' })).not.toBeInTheDocument());
-    expect(fake.recordCalls('setCompanionMode')).toHaveLength(0);
-    expect(fake.companionState.mode).toBe('command');
+    expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+    expect(fake.companionState.drawerOpen).toBe(true);
 
     await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(fake.recordCalls('setCompanionMode').at(-1)).toEqual([{ mode: 'buddy', focus: false }]));
+    await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
   });
 
-  test('伴侣多图与任务目标条计入命令栏高度预算', async () => {
+  test('伴侣多图与任务目标条不改变固定画布尺寸', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     fake.seedTask({ title: '最近任务' });
@@ -662,7 +664,9 @@ describe('WALLA companion overlay sizing', () => {
     const textarea = await screen.findByTestId('companion-command-input');
     fireEvent.paste(textarea, { clipboardData: fileTransfer(Array.from({ length: 4 }, (_, index) => imageFile(`伴侣 ${index + 1}.png`))) });
     await waitFor(() => expect(fake.recordCalls('stageImageAttachment')).toHaveLength(4));
-    await waitFor(() => expect(fake.recordCalls('resizeCompanion').at(-1)).toEqual([{ width: 560, height: 358 }]));
+    expect(screen.getByRole('combobox', { name: '发送目标' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /预览图片 伴侣/ })).toHaveLength(4);
+    expect(fake.companionState.bounds).toEqual({ x: 0, y: 0, width: 720, height: 560 });
   });
 
   test('看屏报错行可独立关闭且不混入动作按钮行', async () => {
@@ -695,7 +699,7 @@ describe('WALLA image context scope isolation', () => {
     fireEvent.paste(draftInput, { clipboardData: fileTransfer([imageFile('草稿图.png')]) });
     await screen.findByRole('button', { name: '预览图片 草稿图.png' });
 
-    await userEvent.click(within(screen.getByLabelText('任务列表')).getByRole('button', { name: '常驻对话' }));
+    await userEvent.click(within(screen.getByLabelText('任务列表')).getByRole('button', { name: 'WALLA · 专属对话' }));
     await userEvent.click(await screen.findByRole('button', { name: '预览图片 常驻图.png' }));
     expect(screen.queryByRole('button', { name: '预览图片 草稿图.png' })).not.toBeInTheDocument();
   });

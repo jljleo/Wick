@@ -1,6 +1,6 @@
 # WALLA 需求基线
 
-> 本文件已清除旧版大画布与废弃路线冗余规格。产品标准词汇见 [GLOSSARY.md](../GLOSSARY.md)，转型期详细决策见 [规划地图](../.scratch/walla-desktop-assistant/map.md)。
+> 本文件已清除旧版大画布与废弃路线冗余规格。产品标准词汇见 [GLOSSARY.md](../GLOSSARY.md)，两阶段转型详细决策见 [v1 规划地图](../.scratch/walla-desktop-assistant/map.md) 与 [v2 灵动岛改版规划地图](../.scratch/walla-island-pivot/map.md)。
 
 ## 一、当前代码已验证底座（保留生效）
 
@@ -16,16 +16,17 @@
    - 所有 IPC 与扩展 WebSocket 消息在宿主边界用 Zod `.strict()` 校验；原始 CDP 严禁进入 Renderer 与 `utilityProcess`；
    - 严格保持 `src/electron/csp.mjs` nonce CSP（生产态 `connect-src 'none'`、仅放行 `img-src 'self' data:`）；截图读取校验归属、路径边界与 PNG 魔数。
 
-## 二、WALLA L2 目标需求（规格已冻结，待分阶段实施）
+## 二、WALLA 目标需求（v2 规格已冻结，待按 7 波次实施）
 
-- **唯一助手与标准领域模型**（[03-领域模型](../.scratch/walla-desktop-assistant/issues/03-core-domain-model-and-glossary.md)）：以单一 `WALLA` 替代旧 `Browser Agent`，构建 `Task` → 串行 `Run` → `Artifact` / `Intervention`（`Approval` / `Plan` / `Input`）及统一 `Context`（`Screen` / `Browser Tab` / `Local Path`）+ `Folder Grant`。
-- **无框桌面小方盒 + 经典工作台**（[ADR-0001](./adr/0001-dual-window-companion-topology.md)、[08-交互原型](../.scratch/walla-desktop-assistant/issues/08-new-product-form-interactive-prototype.md)）：常驻透明无外框桌面 WALLA 伴侣 + 经典左栏工作台与 7 分组设置页（深色石墨与温润浅色双主题）。
-- **本地能力沙箱与统一审批**（[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)）：主进程 `CapabilityHub` 独占代理执行（Worker 保持 `noTools: 'builtin'`）、专属默认 `Artifact` 目录 + 拖入只读 `Local Path` + 显式 `Folder Grant`（已授权目录流畅读写、无文件数上限）、废纸篓唯一删除（逐次审批）、无默认短超时的三档受控 `Command`、内置/本地 `Skill`（`data/skills/` + 手动添加外部目录）与主进程 `@modelcontextprotocol/sdk` 共享懒加载 MCP 全链路统一收口 `Approval`（Phase 2 保持 SQLite v8 与独立 `0o600` JSON 配置）。
-- **不限并发与温和协作**（[07-并发与待办](../.scratch/walla-desktop-assistant/issues/07-concurrent-tasks-and-human-in-the-loop.md)）：**产品层不设任务并发数量上限**（`waiting_intervention`/`paused` 不占槽）；底层维持 `(browserId, tabId)` 排他租约与独立 Chrome 工作窗、`Folder Grant` 读共享/写互斥、空闲 worker LRU 休眠、FIFO `Intervention` 队列及全能力外部副作用 `needs_review` 门禁。
-- **轻量按需看屏与多模态感知**（[04-看屏感知](../.scratch/walla-desktop-assistant/issues/04-on-demand-screen-context-boundary.md)）：默认显式一键触发（绝不静默截屏，不做第二全局热键与自动带屏开关），支持光标屏或显式单窗抓取及任意数量图片粘贴/拖入（复用 Pi 自动缩图），提供非视觉模型发送前阻断与阅后即焚零落盘（临时图片在 `SessionManager.appendMessage()` 前过滤，仅存在当前 Run 的模型请求投影，不写入 `session.jsonl`）。
+- **唯一助手、`Home`（专属对话）与单层扁平自动 `Task`**（[GLOSSARY.md](../GLOSSARY.md)、[05-领域模型与任务拆解](../.scratch/walla-island-pivot/issues/05-redesign-domain-model-and-agent-task-splitting.md)）：以单一 `WALLA` 形成全局 `Home`（中文界面「WALLA · 专属对话」）+ 单层扁平 `Task` → 串行 `Run` → `Artifact` / `Intervention`（`Approval` / `Plan` / `Input`）+ 统一 `Context` + `Folder Grant`。简单问题在 `Home` 直接作答；明确复合目标由 Agent 自动拆立并运行 1~N 个并发 `Task`；连续追问智能判断并自动续接近期关联 `Task`（支持用户一键覆盖改开新任务）；在主工作台单 `Task` 详情页内发送的消息天然绑定当前 `Task`。
+- **顶部灵动岛与工作台双窗演进**（[ADR-0001](./adr/0001-dual-window-companion-topology.md)、[08-灵动岛交互拓扑](../.scratch/walla-island-pivot/issues/08-design-dynamic-island-topology-and-state-machine.md)、[09-交互原型定稿](../.scratch/walla-island-pivot/issues/09-prototype-dynamic-island-and-auto-task-flow.md)）：Wave 1 起用固定透明 `enableLargerThanScreen` GPU 变形画布 + 共用轻量签名 Swift Helper 替代旧版浮窗小方盒，实现刘海屏无痕融合、无刘海/外接屏细胶囊、光标跟屏、7 种活态、8 级优先级仲裁、刘海贴合 `[对话 | 任务 N]` 顶部统一抽屉与三段式底栏，以及「主窗聚焦时顶部灵动岛保持可见 + 托盘投屏隐身」。
+- **触发即拍隐身看屏、混合桌面操控与防误伤护栏**（[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md)、[06-看屏与操控边界](../.scratch/walla-island-pivot/issues/06-decide-auto-screen-and-desktop-control-boundary.md)）：Wave 3–4 实现仅在发送或语音停麦瞬间由 `ScreenCaptureKit` 零闪烁抓取前台活动窗口/上下文（敏感窗口与密码框尽最大努力遮蔽、绝不在岛常驻挂「看屏中」提示、临时截图仅投影当轮模型请求后即焚不写 `session.jsonl`，保留非视觉模型阻断与设置开关）；`CapabilityRouter` 按 `只读抓取 > 已连接 Chrome 扩展后台 WALLA 标签组 > L2.5 AXUIElement/URL > L3 CGEvent（含中文剪贴板保存/粘贴/还原）` 自动路由并加前台桌面互斥锁；实行简化 2 档 `Approval`（对外发送/付款/删除/系统安全始终逐次审批）与三层急停（显眼急停条 + `Option+Esc` 动态热键 + 鼠键接管挂起 `needs_review`）。
+- **开源零付费语音链路与统一入口**（[03-开源语音调研](../.scratch/walla-island-pivot/research/03-zero-cost-opensource-voice-stack.md)、[07-语音交互策略](../.scratch/walla-island-pivot/issues/07-decide-voice-workflow-and-opensource-engine.md)）：Wave 2 提供 macOS 原生语音零下载兜底 + `utilityProcess` `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small` STT + 可选 `Kokoro-82M` TTS，带国内镜像、禁用逆向在线接口、保持 `connect-src 'none'`），统一 `Alt+Space` 长短按双用入口、瞬时 `×`/`↑`、「以声回声」短句播报与原始录音纯内存不落盘。
+- **本地能力沙箱（Wave 5 / 原 Phase 2B–2C）**（[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)）：主进程 `CapabilityHub` 独占代理执行（Worker 保持 `noTools: 'builtin'`）、专属默认 `Artifact` 目录 + 拖入只读 `Local Path` + 显式 `Folder Grant`、废纸篓唯一删除（逐次审批）、无默认短超时的三档受控 `Command`、`data/skills/` + 手动添加外部技能目录与主进程 `@modelcontextprotocol/sdk` 共享懒加载 MCP（保持 SQLite v8 与 `0o600` 独立 JSON 配置）。
+- **不限并发、排他租约与品牌重命名（Wave 6–7 / 原 Phase 3–4）**：产品层不设任务并发数量上限（`waiting_intervention`/`paused` 不占槽）、`(browserId, tabId)` 排他租约与独立 Chrome 工作窗、`Folder Grant` 读共享/写互斥、空闲 worker LRU 休眠、FIFO `Intervention` 队列、保留 `usage_records` 的 SQLite `v8→v9` 平滑迁移、物理重命名 `WALLA` 及多系统权限渐进式引导（`Schedules / Cron` 定时任务留待 v2 之后演进）。
 
 ## 三、工程边界
 
-- **Always**：宿主边界 Zod `.strict()` 校验；替换旧实现时同步删除死代码并实跑 `npm run check && npm run build && npm test`；保持文档诚实反映当前真实状态。
-- **Ask first**：引入新的第三方运行时依赖（`@modelcontextprotocol/sdk` 已批准用于 Phase 2C 主进程共享连接池，其余新依赖仍需先问）；修改 `src/electron/csp.mjs`；执行 SQLite schema 迁移（v8 → v9+）；新增核心文档外的长期文件。
+- **Always**：宿主边界 Zod `.strict()` 校验；替换旧实现时同步删除死代码并实跑 `npm run check && npm run build && npm test`；保持文档诚实反映当前真实状态（区分已运行底座与待实施波次）。
+- **Ask first**：引入尚未批准的新第三方运行时依赖（已拍板路线包含 `@modelcontextprotocol/sdk` 用于 Wave 5、共用签名 Swift Helper 与隔离在 `utilityProcess` 的 `sherpa-onnx-node` 用于 Wave 1–2，其余新依赖仍需先问）；修改 `src/electron/csp.mjs`；执行 SQLite schema 迁移（v8 → v9+）；新增核心文档外的长期文件。
 - **Never**：向 Renderer 暴露原始 CDP、文件系统或 Shell 能力；关闭用户日常浏览器或标签；覆盖或删除 `data/pi/` 或历史 `usage_records`；未经用户指示执行 `git commit` / `git push`。

@@ -3,157 +3,921 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createDeliveryObserver, shouldShowDelivery } from '../src/electron/delivery-observer.ts';
+import { collectUnreadDeliveryIds, createDeliveryObserver, summarizeIslandEnvironment } from '../src/electron/delivery-observer.ts';
+import type { DeliveryTask } from '../src/electron/delivery-observer.ts';
 import {
-  DualWindowController, moveCompanionInputSchema, setAppPreferencesInputSchema, setCompanionDraftDirtyInputSchema,
-  setCompanionHotkeyInputSchema, setCompanionModeInputSchema, setCompanionVisibleInputSchema,
-  openMainWindowInputSchema, WINDOW_STATE_FILE,
+  ISLAND_CANVAS_MAX_SIZE,
+  computeDragWakeZones,
+  computeFixedCanvasBounds,
+  isInteractiveIslandSurface,
+  resolveDisplayGeometry,
+  resolveIslandSurface,
+} from '../src/electron/island-machine.ts';
+import type { IslandSurfaceInputs } from '../src/electron/island-machine.ts';
+import {
+  DualWindowController, setAppPreferencesInputSchema, setCompanionDraftDirtyInputSchema,
+  setCompanionHotkeyInputSchema,
+  setCompanionStealthInputSchema, setCompanionMousePassthroughInputSchema, setCompanionHoverInputSchema,
+  setCompanionSurfaceInputSchema, openMainWindowInputSchema, WINDOW_STATE_FILE,
 } from '../src/electron/window-topology.ts';
-import type { CompanionEvent, CompanionPanelPort, MainWindowPort, Rect } from '../src/electron/window-topology.ts';
+import type {
+  CompanionEvent, CompanionPanelPort, DisplayDescriptor, MainWindowPort, Rect,
+} from '../src/electron/window-topology.ts';
 
-const primary = { x: 0, y: 25, width: 1440, height: 875 };
+const PRIMARY_DISPLAY: DisplayDescriptor = {
+  id: 1,
+  bounds: { x: 0, y: 0, width: 1440, height: 900 },
+  workArea: { x: 0, y: 25, width: 1440, height: 875 },
+};
+const SECONDARY_DISPLAY: DisplayDescriptor = {
+  id: 2,
+  bounds: { x: -1280, y: 0, width: 1280, height: 720 },
+  workArea: { x: -1280, y: 25, width: 1280, height: 695 },
+};
+const PRIMARY_CANVAS: Rect = { x: 360, y: 0, width: 720, height: 560 };
+const SECONDARY_CANVAS: Rect = { x: -1000, y: 0, width: 720, height: 560 };
 
-async function fixture() {
+const idleInputs: IslandSurfaceInputs = {
+  stealth: false,
+  desktopControlActive: false,
+  voiceListeningActive: false,
+  dragInWakeZone: false,
+  drawerOpen: false,
+  hasPendingIntervention: false,
+  hasUnreadDelivery: false,
+  hasActiveTasks: false,
+  hovering: false,
+};
+
+test('island surface arbitration keeps all eight levels and stealth semantics', () => {
+  assert.deepEqual(resolveIslandSurface({ ...idleInputs, stealth: true, desktopControlActive: true }), {
+    surface: 'desktop_control',
+    priority: 1,
+  });
+  assert.deepEqual(resolveIslandSurface({
+    ...idleInputs,
+    stealth: true,
+    voiceListeningActive: true,
+    dragInWakeZone: true,
+    drawerOpen: true,
+    hasPendingIntervention: true,
+  }), { surface: 'stealth', priority: 9 });
+  assert.deepEqual(resolveIslandSurface({ ...idleInputs, voiceListeningActive: true, dragInWakeZone: true, drawerOpen: true }), {
+    surface: 'voice_listening',
+    priority: 2,
+  });
+  assert.deepEqual(resolveIslandSurface({ ...idleInputs, dragInWakeZone: true, drawerOpen: true }), {
+    surface: 'drop_zone',
+    priority: 2,
+  });
+  assert.deepEqual(resolveIslandSurface({ ...idleInputs, drawerOpen: true, hasPendingIntervention: true }), {
+    surface: 'input',
+    priority: 3,
+  });
+  assert.deepEqual(resolveIslandSurface({ ...idleInputs, hasPendingIntervention: true, hasUnreadDelivery: true }), {
+    surface: 'approval',
+    priority: 4,
+  });
+  assert.deepEqual(resolveIslandSurface({ ...idleInputs, hasUnreadDelivery: true, hasActiveTasks: true }), {
+    surface: 'delivery',
+    priority: 5,
+  });
+  assert.deepEqual(resolveIslandSurface({ ...idleInputs, hasActiveTasks: true, hovering: true }), {
+    surface: 'live_tasks',
+    priority: 6,
+  });
+  assert.deepEqual(resolveIslandSurface({ ...idleInputs, hovering: true }), { surface: 'hover_peek', priority: 7 });
+  assert.deepEqual(resolveIslandSurface(idleInputs), { surface: 'idle', priority: 8 });
+
+  for (const surface of ['desktop_control', 'drop_zone', 'input', 'approval', 'delivery'] as const) {
+    assert.equal(isInteractiveIslandSurface(surface), true, surface);
+  }
+  for (const surface of ['voice_listening', 'live_tasks', 'hover_peek', 'idle', 'stealth'] as const) {
+    assert.equal(isInteractiveIslandSurface(surface), false, surface);
+  }
+});
+
+test('fixed island canvas stays centered on the physical display top edge', () => {
+  assert.deepEqual(computeFixedCanvasBounds({ x: -1280, y: -40, width: 2560, height: 1440 }), {
+    x: -360,
+    y: -40,
+    width: ISLAND_CANVAS_MAX_SIZE.width,
+    height: ISLAND_CANVAS_MAX_SIZE.height,
+  });
+  assert.deepEqual(computeFixedCanvasBounds({ x: 100, y: 0, width: 640, height: 480 }), {
+    x: 100,
+    y: 0,
+    width: 640,
+    height: 480,
+  });
+  assert.deepEqual(computeFixedCanvasBounds({ x: 0, y: 25, width: 1441, height: 561 }), {
+    x: 361,
+    y: 25,
+    width: 720,
+    height: 560,
+  });
+});
+
+test('display geometry uses a real helper notch and falls back to a pill', () => {
+  const display = { id: 7, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 38, width: 1512, height: 944 } };
+  const notch = {
+    displayId: 7,
+    bounds: display.bounds,
+    safeAreaTop: 38.4,
+    hasNotch: true,
+    notchRect: { x: 662, y: 0, width: 188.2, height: 38.4 },
+    auxiliaryTopLeft: { x: 0, y: 0, width: 662, height: 38 },
+    auxiliaryTopRight: { x: 850, y: 0, width: 662, height: 38 },
+  };
+  assert.deepEqual(resolveDisplayGeometry(display, notch), {
+    form: 'notch',
+    displayId: 7,
+    notchWidth: 188,
+    notchHeight: 38,
+    safeAreaTop: 38,
+    canvasWidth: 720,
+    canvasHeight: 560,
+  });
+  assert.deepEqual(resolveDisplayGeometry(display, null), {
+    form: 'pill',
+    displayId: 7,
+    notchWidth: 0,
+    notchHeight: 0,
+    safeAreaTop: 0,
+    canvasWidth: 720,
+    canvasHeight: 560,
+  });
+  assert.equal(resolveDisplayGeometry(display, { ...notch, hasNotch: false, notchRect: null }).form, 'pill');
+  assert.equal(resolveDisplayGeometry({ ...display, id: 8 }, notch).form, 'pill');
+});
+
+test('drag wake zones cover only helper-known displays with a 48px minimum height', () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1512, height: 982 } },
+    { id: 2, bounds: { x: 1512, y: 0, width: 1200, height: 800 } },
+    { id: 3, bounds: { x: -1280, y: 0, width: 1280, height: 720 } },
+  ];
+  const helperDisplays = [
+    {
+      displayId: 1,
+      bounds: displays[0]!.bounds,
+      safeAreaTop: 38,
+      hasNotch: true,
+      notchRect: { x: 662, y: 0, width: 188, height: 38 },
+      auxiliaryTopLeft: null,
+      auxiliaryTopRight: null,
+    },
+    {
+      displayId: 2,
+      bounds: displays[1]!.bounds,
+      safeAreaTop: 0,
+      hasNotch: false,
+      notchRect: null,
+      auxiliaryTopLeft: null,
+      auxiliaryTopRight: null,
+    },
+    {
+      displayId: 99,
+      bounds: { x: 0, y: 0, width: 100, height: 100 },
+      safeAreaTop: 0,
+      hasNotch: false,
+      notchRect: null,
+      auxiliaryTopLeft: null,
+      auxiliaryTopRight: null,
+    },
+  ];
+  assert.deepEqual(computeDragWakeZones(displays, helperDisplays), [
+    { displayId: 1, rect: { x: 396, y: 0, width: 720, height: 48 } },
+    { displayId: 2, rect: { x: 1752, y: 0, width: 720, height: 48 } },
+  ]);
+});
+
+const cloneRect = (value: Rect): Rect => ({ ...value });
+const cloneDisplay = (display: DisplayDescriptor): DisplayDescriptor => ({
+  ...display, bounds: cloneRect(display.bounds), workArea: cloneRect(display.workArea),
+});
+
+function displayContaining(displays: DisplayDescriptor[], bounds: Rect): DisplayDescriptor {
+  const centerX = bounds.x + bounds.width / 2;
+  const centerY = bounds.y + bounds.height / 2;
+  return displays.find(display =>
+    centerX >= display.bounds.x && centerX < display.bounds.x + display.bounds.width
+    && centerY >= display.bounds.y && centerY < display.bounds.y + display.bounds.height)
+    ?? displays[0]!;
+}
+
+async function fixture(initialDisplays: DisplayDescriptor[] = [PRIMARY_DISPLAY]) {
   const directory = await mkdtemp(join(tmpdir(), 'walla-topology-'));
-  let area: Rect = { ...primary };
-  let cursor: Rect = { x: 1440, y: 0, width: 1200, height: 800 };
+  let displays = initialDisplays.map(cloneDisplay);
+  let cursorDisplayId = displays[0]!.id;
   const calls: string[] = [];
   let registered = true;
   let throwRegister = false;
   let minimized = false;
-  let destroyed = false;
+  let panelDestroyed = false;
+  let mainDestroyed = false;
   let panelVisible = false;
   let bounds: Rect = { x: 0, y: 0, width: 1, height: 1 };
+  const setBoundsCalls: Rect[] = [];
+  const ignoreCalls: Array<{ ignore: boolean; options?: { forward?: boolean } }> = [];
   const companionEvents: CompanionEvent[] = [];
   const mainEvents: CompanionEvent[] = [];
-  let controller: DualWindowController;
   const panel: CompanionPanelPort = {
-    getBounds: () => bounds,
-    setBounds(value) { bounds = value; calls.push('bounds'); controller.handleCompanionMoved(value); },
+    getBounds: () => ({ ...bounds }),
+    setBounds(value) { bounds = { ...value }; setBoundsCalls.push({ ...value }); calls.push('bounds'); },
     showInactive() { panelVisible = true; calls.push('inactive'); },
     show() { panelVisible = true; calls.push('panel-show'); },
     focus() { calls.push('panel-focus'); },
     hide() { panelVisible = false; calls.push('panel-hide'); },
     isVisible: () => panelVisible,
-    isDestroyed: () => destroyed,
+    isDestroyed: () => panelDestroyed,
+    setIgnoreMouseEvents(ignore, options) {
+      ignoreCalls.push({ ignore, ...(options ? { options } : {}) });
+      calls.push(ignore ? 'passthrough-on' : 'passthrough-off');
+    },
     sendEvent(event) { companionEvents.push(event); },
   };
   const main: MainWindowPort = {
     show() { calls.push('main-show'); }, hide() { calls.push('main-hide'); },
     focus() { calls.push('main-focus'); }, isMinimized: () => minimized,
-    restore() { calls.push('main-restore'); }, isDestroyed: () => destroyed,
+    restore() { calls.push('main-restore'); }, isDestroyed: () => mainDestroyed,
     sendEvent(event) { mainEvents.push(event); },
   };
-  controller = new DualWindowController({ directory,
-    screen: { getPrimaryWorkArea: () => area, getWorkAreaForBounds: () => area, getWorkAreaAtCursor: () => cursor },
-    shortcuts: { register(accelerator) { calls.push(`register:${accelerator}`); if (throwRegister) throw new Error('conflict'); return registered; },
-      unregister(accelerator) { calls.push(`unregister:${accelerator}`); } },
+  const controller = new DualWindowController({
+    directory,
+    screen: {
+      getPrimaryDisplay: () => cloneDisplay(displays[0]!),
+      getDisplayMatching: value => cloneDisplay(displayContaining(displays, value)),
+      getDisplayAtCursor: () => cloneDisplay(displays.find(display => display.id === cursorDisplayId) ?? displays[0]!),
+      getAllDisplays: () => displays.map(cloneDisplay),
+    },
+    shortcuts: {
+      register(accelerator) {
+        calls.push(`register:${accelerator}`);
+        if (throwRegister) throw new Error('conflict');
+        return registered;
+      },
+      unregister(accelerator) { calls.push(`unregister:${accelerator}`); },
+    },
     onEnsureCompanionPanel: () => calls.push('ensure-panel'),
     onEnsureMainWindow: () => calls.push('ensure-main'),
     onVisibilityChanged: visible => calls.push(`visible:${visible}`),
     onHotkeyChanged: () => calls.push('hotkey-changed'),
   });
-  return { controller, directory, calls, panel, main, companionEvents, mainEvents,
-    setArea(value: Rect) { area = value; }, setCursor(value: Rect) { cursor = value; },
-    setRegistered(value: boolean) { registered = value; }, setThrowRegister(value: boolean) { throwRegister = value; },
-    setMinimized(value: boolean) { minimized = value; }, setDestroyed(value: boolean) { destroyed = value; },
+  return {
+    controller, directory, calls, panel, main, companionEvents, mainEvents, setBoundsCalls, ignoreCalls,
+    setDisplays(value: DisplayDescriptor[]) {
+      displays = value.map(cloneDisplay);
+      if (!displays.some(display => display.id === cursorDisplayId)) cursorDisplayId = displays[0]!.id;
+    },
+    setCursorDisplay(id: number) { cursorDisplayId = id; },
+    setRegistered(value: boolean) { registered = value; },
+    setThrowRegister(value: boolean) { throwRegister = value; },
+    setMinimized(value: boolean) { minimized = value; },
+    setPanelDestroyed(value: boolean) { panelDestroyed = value; },
+    setMainDestroyed(value: boolean) { mainDestroyed = value; },
     async cleanup() { await controller.dispose(); await rm(directory, { recursive: true, force: true }); },
   };
 }
 
-test('default bounds, small displays, mode geometry, cursor display, and anchor restoration', async () => {
+test('fixed transparent canvas anchors the physical top edge and live mode switches never move it', async () => {
   const f = await fixture();
   try {
-    assert.deepEqual(f.controller.getInitialCompanionBounds(), { x: 1292, y: 752, width: 124, height: 124 });
+    assert.deepEqual(f.controller.getInitialCompanionBounds(), PRIMARY_CANVAS);
     assert.deepEqual(f.controller.getInitialMainBounds(), { x: 110, y: 73, width: 1220, height: 780 });
+    const initial = f.controller.getState();
+    assert.equal(initial.surface, 'idle');
+    assert.deepEqual(initial.displayGeometry, {
+      form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560,
+    });
+    assert.equal(initial.helperStatus, 'unsupported');
+
     f.controller.attachCompanion(f.panel);
-    assert.deepEqual(f.calls, ['bounds', 'inactive']);
+    assert.deepEqual(f.panel.getBounds(), PRIMARY_CANVAS);
+    assert.equal(f.setBoundsCalls.length, 1);
     f.calls.length = 0;
-    assert.deepEqual(f.controller.setMode('command').bounds, { x: 1760, y: 266, width: 560, height: 268 });
+
     const taskId = '6bb098a6-c3d5-4a2f-8a98-b23e55284d91';
-    const preview = f.controller.setMode('preview', { taskId });
-    assert.deepEqual(preview.bounds, { x: 1700, y: 120, width: 680, height: 560 });
+    const chat = f.controller.handleSurface({ action: 'open_drawer', tab: 'chat' });
+    assert.equal(chat.surface, 'input');
+    assert.deepEqual(chat.bounds, PRIMARY_CANVAS);
+    const tasks = f.controller.handleSurface({ action: 'open_drawer', tab: 'tasks' });
+    assert.equal(tasks.surface, 'input');
+    assert.deepEqual(tasks.bounds, PRIMARY_CANVAS);
+    const preview = f.controller.handleSurface({ action: 'open_preview', taskId });
+    assert.equal(preview.surface, 'input');
     assert.equal(preview.previewTaskId, taskId);
-    assert.equal(f.controller.handleCompanionBlur().mode, 'preview');
-    f.controller.setDraftDirty(true);
-    assert.equal(f.controller.handleCompanionEscape().mode, 'preview');
-    f.controller.setMode('buddy');
-    assert.equal(f.controller.getState().previewTaskId, null);
-    f.controller.setMode('preview');
-    assert.equal(f.controller.handleCompanionEscape().mode, 'buddy');
-    assert.deepEqual(f.controller.setMode('bubble').bounds, { x: 1048, y: 528, width: 368, height: 224 });
-    assert.deepEqual(f.controller.setMode('buddy').bounds, { x: 1292, y: 752, width: 124, height: 124 });
-    assert.ok(!f.calls.includes('panel-focus'));
-    for (const mode of ['pill', 'expanded', 'wide', 'maximized']) assert.throws(() => f.controller.setMode(mode as never));
-    f.setArea({ x: 0, y: 0, width: 100, height: 100 });
-    assert.deepEqual(f.controller.reclampToDisplay().bounds, { x: 0, y: 0, width: 100, height: 100 });
+    assert.equal(preview.drawerTab, 'tasks');
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).previewTaskId, null);
+    for (const action of ['pill', 'expanded', 'wide', 'maximized']) {
+      assert.throws(() => f.controller.handleSurface({ action } as never));
+    }
+
+    assert.equal(f.setBoundsCalls.length, 1);
+    assert.equal(f.calls.includes('bounds'), false);
+    assert.deepEqual(f.panel.getBounds(), PRIMARY_CANVAS);
+    assert.equal(f.setBoundsCalls.length, 1);
+
+    const small = { id: 3, bounds: { x: 0, y: 0, width: 100, height: 100 }, workArea: { x: 0, y: 0, width: 100, height: 100 } };
+    f.setDisplays([small]);
+    assert.deepEqual(f.controller.handleDisplayChange().bounds, { x: 0, y: 0, width: 100, height: 100 });
+    assert.deepEqual(f.panel.getBounds(), { x: 0, y: 0, width: 100, height: 100 });
+    assert.equal(f.setBoundsCalls.length, 2);
     assert.deepEqual(f.controller.getInitialMainBounds(), { x: 0, y: 0, width: 100, height: 100 });
-    f.setCursor({ x: 0, y: 0, width: 100, height: 100 });
-    assert.deepEqual(f.controller.setMode('command').bounds, { x: 0, y: 0, width: 100, height: 100 });
-    assert.deepEqual(f.controller.setMode('preview').bounds, { x: 0, y: 0, width: 100, height: 100 });
-    assert.deepEqual(f.controller.setMode('bubble').bounds, { x: 0, y: 0, width: 100, height: 100 });
   } finally { await f.cleanup(); }
 });
 
-test('strict input schemas reject extra fields, old modes, invalid UUIDs and preferences', () => {
-  for (const schema of [setCompanionModeInputSchema, setCompanionHotkeyInputSchema, setCompanionVisibleInputSchema,
-    setCompanionDraftDirtyInputSchema, moveCompanionInputSchema, setAppPreferencesInputSchema, openMainWindowInputSchema]) {
+test('strict input schemas reject extra fields, wrong actions, invalid UUIDs and preferences', () => {
+  for (const schema of [setCompanionHotkeyInputSchema,
+    setCompanionStealthInputSchema, setCompanionMousePassthroughInputSchema, setCompanionHoverInputSchema,
+    setCompanionSurfaceInputSchema, setCompanionDraftDirtyInputSchema,
+    setAppPreferencesInputSchema, openMainWindowInputSchema]) {
     assert.equal(schema.safeParse({ extra: true }).success, false);
   }
-  assert.equal(moveCompanionInputSchema.safeParse({ x: 1.5, y: 10 }).success, false);
-  assert.equal(moveCompanionInputSchema.safeParse({ x: 40000, y: 10 }).success, false);
-  assert.equal(setCompanionModeInputSchema.safeParse({ mode: 'pill' }).success, false);
   assert.equal(openMainWindowInputSchema.safeParse({ taskId: 'wrong' }).success, false);
   assert.equal(setAppPreferencesInputSchema.safeParse({ theme: 'other' }).success, false);
-  assert.equal(setCompanionModeInputSchema.safeParse({ mode: 'preview', taskId: 'wrong' }).success, false);
   assert.equal(setAppPreferencesInputSchema.safeParse({ homeTaskId: 'wrong' }).success, false);
+  assert.equal(setCompanionStealthInputSchema.safeParse({ stealth: 'yes' }).success, false);
+  assert.equal(setCompanionMousePassthroughInputSchema.safeParse({ ignore: 1 }).success, false);
+  assert.equal(setCompanionHoverInputSchema.safeParse({ hovering: 'yes' }).success, false);
+  assert.equal(setCompanionSurfaceInputSchema.safeParse({ action: 'open_preview' }).success, false);
+  assert.equal(setCompanionSurfaceInputSchema.safeParse({ action: 'open_preview', taskId: 'wrong' }).success, false);
+  assert.equal(setCompanionSurfaceInputSchema.safeParse({ action: 'open_drawer', tab: 'other' }).success, false);
+  assert.equal(setCompanionSurfaceInputSchema.safeParse({ action: 'open_drawer', extra: true }).success, false);
+  assert.equal(setCompanionSurfaceInputSchema.safeParse({ action: 'collapse', clearUnreadTaskIds: ['wrong'] }).success, false);
+  assert.equal(setCompanionSurfaceInputSchema.safeParse({ action: 'dismiss_delivery', clearUnreadTaskIds: [] }).success, true);
+  assert.equal(setCompanionSurfaceInputSchema.safeParse({
+    action: 'open_drawer', tab: 'tasks', taskId: null, focus: true,
+  }).success, true);
 });
 
-test('summon, hotkey, blur, escape, visibility and pending attach respect focus and drafts', async () => {
+test('host arbitrates every surface and click-through cannot be unlocked by the renderer', async () => {
   const f = await fixture();
   try {
-    f.controller.attachCompanion(f.panel); f.controller.attachMain(f.main);
-    f.calls.length = 0;
-    f.controller.summonCommand();
-    assert.deepEqual(f.calls.slice(-2), ['panel-show', 'panel-focus']);
-    assert.deepEqual(f.companionEvents.slice(-2).map(e => e.kind), ['state', 'summon']);
-    assert.deepEqual(f.mainEvents.slice(-2).map(e => e.kind), ['state', 'summon']);
+    f.controller.attachCompanion(f.panel);
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+    assert.equal(f.controller.getState().surface, 'idle');
+
+    f.controller.setMousePassthrough({ ignore: false });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+    f.controller.setMousePassthrough({ ignore: true });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    const input = f.controller.getState();
+    assert.equal(input.surface, 'input');
+    assert.equal(input.drawerOpen, true);
+    assert.equal(input.drawerTab, 'chat');
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, false);
+    assert.ok(f.calls.includes('panel-show'));
+    assert.ok(f.calls.includes('panel-focus'));
+
+    f.controller.setMousePassthrough({ ignore: true });
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, false, 'renderer must not re-enable passthrough over an input surface');
+
+    f.controller.handleSurface({ action: 'collapse' });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+    assert.equal(f.controller.getState().surface, 'idle');
+
+    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true });
+    assert.equal(f.controller.getState().surface, 'drop_zone');
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, false);
+    f.controller.setDragState({ active: false, hasFiles: true, inWakeZone: true });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+
+    f.controller.setEnvironment({ hasActiveTasks: true, hasPendingIntervention: false });
+    assert.equal(f.controller.getState().surface, 'live_tasks');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+    f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: true, pendingInterventionKey: 'task:request' });
+    assert.equal(f.controller.getState().surface, 'approval');
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, false);
+    f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: false, pendingInterventionKey: null });
+
+    const taskId = '11111111-1111-4111-8111-111111111111';
+    const unread = f.controller.markTasksUnread([taskId]);
+    assert.equal(unread.surface, 'delivery');
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, false);
+    f.controller.handleSurface({ action: 'dismiss_delivery' });
+    assert.equal(f.controller.getState().surface, 'idle');
+    assert.equal(f.controller.getState().unreadTaskIds, undefined);
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+
+    f.controller.setHover(true);
+    assert.equal(f.controller.getState().surface, 'hover_peek');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+    f.controller.setMousePassthrough({ ignore: false });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+    f.controller.setHover(false);
+
+    await f.controller.setStealth(true);
+    const hidden = f.controller.getState();
+    assert.equal(hidden.stealth, true);
+    assert.equal(hidden.surface, 'stealth');
+    assert.equal(f.panel.isVisible(), false);
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+    await f.controller.setStealth(false);
+    assert.equal(f.controller.getState().stealth, false);
+    assert.equal(f.panel.isVisible(), true);
+  } finally { await f.cleanup(); }
+});
+
+test('helper displays update notch geometry, status and drag wake zones without moving the canvas', async () => {
+  const f = await fixture([PRIMARY_DISPLAY, SECONDARY_DISPLAY]);
+  try {
+    f.controller.attachCompanion(f.panel);
+    const notch = {
+      displayId: 1,
+      bounds: PRIMARY_DISPLAY.bounds,
+      safeAreaTop: 38.4,
+      hasNotch: true,
+      notchRect: { x: 626, y: 0, width: 188.2, height: 38.4 },
+      auxiliaryTopLeft: { x: 0, y: 0, width: 626, height: 38 },
+      auxiliaryTopRight: { x: 814, y: 0, width: 626, height: 38 },
+    };
+    const external = {
+      displayId: 2,
+      bounds: SECONDARY_DISPLAY.bounds,
+      safeAreaTop: 0,
+      hasNotch: false,
+      notchRect: null,
+      auxiliaryTopLeft: null,
+      auxiliaryTopRight: null,
+    };
+    f.controller.setHelperDisplays([notch]);
+    assert.deepEqual(f.controller.getState().displayGeometry, {
+      form: 'notch', displayId: 1, notchWidth: 188, notchHeight: 38, safeAreaTop: 38, canvasWidth: 720, canvasHeight: 560,
+    });
+    assert.equal(f.controller.setHelperStatus('ready').helperStatus, 'ready');
+    assert.deepEqual(f.controller.getDragWakeZones(), [
+      { displayId: 1, rect: { x: 360, y: 0, width: 720, height: 48 } },
+    ]);
+    assert.deepEqual(f.panel.getBounds(), PRIMARY_CANVAS);
+    assert.equal(f.setBoundsCalls.length, 1);
+
+    f.controller.setHelperDisplays([notch, external]);
+    assert.deepEqual(f.controller.getDragWakeZones(), [
+      { displayId: 1, rect: { x: 360, y: 0, width: 720, height: 48 } },
+      { displayId: 2, rect: { x: -1000, y: 0, width: 720, height: 48 } },
+    ]);
+    f.controller.setHelperDisplays([external]);
+    assert.equal(f.controller.getState().displayGeometry.form, 'pill');
+    assert.deepEqual(f.controller.getDragWakeZones(), [
+      { displayId: 2, rect: { x: -1000, y: 0, width: 720, height: 48 } },
+    ]);
+    assert.deepEqual(f.panel.getBounds(), PRIMARY_CANVAS);
+    assert.equal(f.setBoundsCalls.length, 1);
+  } finally { await f.cleanup(); }
+});
+
+test('multi-display follow moves only between displays and locks while interacting', async () => {
+  const f = await fixture([PRIMARY_DISPLAY, SECONDARY_DISPLAY]);
+  try {
+    f.controller.attachCompanion(f.panel);
+    assert.equal(f.setBoundsCalls.length, 1);
+    assert.deepEqual(f.controller.getState().displayGeometry, {
+      form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560,
+    });
+
+    f.setCursorDisplay(2);
+    const moved = f.controller.followCursor();
+    assert.deepEqual(moved.bounds, SECONDARY_CANVAS);
+    assert.equal(moved.displayGeometry.displayId, 2);
+    assert.deepEqual(f.panel.getBounds(), SECONDARY_CANVAS);
+    assert.equal(f.setBoundsCalls.length, 2);
+
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat' });
+    f.setCursorDisplay(1);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2);
+    f.controller.handleSurface({ action: 'collapse' });
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1);
+    assert.equal(f.setBoundsCalls.length, 3);
+
     f.controller.setDraftDirty(true);
-    const before = f.controller.getState();
-    f.calls.length = 0;
-    assert.deepEqual(f.controller.handleCompanionBlur(), before);
-    assert.deepEqual(f.controller.handleCompanionEscape(), before);
-    assert.equal(f.calls.length, 0);
-    assert.equal(f.controller.toggleFromHotkey().mode, 'buddy');
-    assert.ok(!f.calls.includes('panel-focus'));
-    f.controller.summonCommand();
-    assert.equal(f.controller.handleCompanionBlur().mode, 'buddy');
-    f.controller.summonCommand();
-    assert.equal(f.controller.handleCompanionEscape().mode, 'buddy');
-    f.controller.setMode('bubble');
-    assert.equal(f.controller.handleCompanionBlur().mode, 'buddy');
-    f.controller.setMode('bubble');
-    f.controller.setDraftDirty(true);
-    assert.equal(f.controller.handleCompanionBlur().mode, 'bubble');
+    f.setCursorDisplay(2);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1);
     f.controller.setDraftDirty(false);
-    assert.equal(f.controller.handleCompanionEscape().mode, 'buddy');
-    await f.controller.setVisible(false);
-    assert.ok(f.calls.includes('visible:false'));
-    assert.equal(f.controller.getState().visible, false);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2);
+    assert.equal(f.setBoundsCalls.length, 4);
+
+    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true });
+    f.setCursorDisplay(1);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2);
+    f.controller.setDragState({ active: false, hasFiles: true, inWakeZone: true });
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1);
+    assert.equal(f.setBoundsCalls.length, 5);
+
+    f.setCursorDisplay(2);
+    f.controller.followCursor();
+    f.setDisplays([PRIMARY_DISPLAY]);
+    const removed = f.controller.handleDisplayChange();
+    assert.deepEqual(removed.bounds, PRIMARY_CANVAS);
+    assert.equal(removed.displayGeometry.displayId, 1);
+    assert.equal(f.setBoundsCalls.length, 7);
+
+    const callsBeforeSameTopology = f.setBoundsCalls.length;
+    f.controller.handleDisplayChange();
+    assert.equal(f.setBoundsCalls.length, callsBeforeSameTopology);
+  } finally { await f.cleanup(); }
+});
+
+test('explicit wake and helper drag use the target display before locking interaction', async () => {
+  const f = await fixture([PRIMARY_DISPLAY, SECONDARY_DISPLAY]);
+  try {
+    f.controller.attachCompanion(f.panel);
+    await f.controller.setStealth(true);
+    f.setCursorDisplay(2);
+    const summoned = f.controller.toggleFromHotkey();
+    assert.equal(summoned.displayGeometry.displayId, 2);
+    assert.deepEqual(summoned.bounds, SECONDARY_CANVAS);
+    assert.equal(f.setBoundsCalls.at(-1)?.x, SECONDARY_CANVAS.x);
+
+    f.controller.handleSurface({ action: 'collapse' });
+    f.controller.setHelperStatus('ready');
+    f.setCursorDisplay(1);
+    const dragged = f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true, displayId: 2 });
+    assert.equal(dragged.surface, 'drop_zone');
+    assert.equal(dragged.displayGeometry.displayId, 2);
+    assert.deepEqual(dragged.bounds, SECONDARY_CANVAS);
+    f.setCursorDisplay(1);
+    const stillDragging = f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true, displayId: 1 });
+    assert.equal(stillDragging.displayGeometry.displayId, 2, '拖拽唤醒带保持进入时的屏幕');
+  } finally { await f.cleanup(); }
+});
+
+test('stealth persists, hotkey or tray summon exits it and opens the chat drawer', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.attachMain(f.main);
+    const path = join(f.directory, WINDOW_STATE_FILE);
+    await f.controller.setStealth(true);
+    assert.deepEqual(f.controller.getState(), {
+      previewTaskId: null, homeTaskId: null, hotkey: 'Alt+Space', hotkeyConflict: false,
+      bounds: PRIMARY_CANVAS, surface: 'stealth', drawerOpen: false, drawerTab: 'chat',
+      stealth: true, displayGeometry: {
+        form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560,
+      },
+      helperStatus: 'unsupported', theme: 'dark', reduceMotion: false,
+    });
+    assert.equal(f.panel.isVisible(), false);
+    assert.ok(f.calls.includes('panel-hide'));
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), {
+      version: 3, hotkey: 'Alt+Space', stealth: true, theme: 'dark', reduceMotion: false, homeTaskId: null,
+    });
+
+    f.calls.length = 0;
+    f.companionEvents.length = 0;
+    f.mainEvents.length = 0;
+    const summoned = f.controller.toggleFromHotkey();
+    assert.equal(summoned.stealth, false);
+    assert.equal(summoned.drawerOpen, true);
+    assert.equal(summoned.drawerTab, 'chat');
+    assert.equal(summoned.surface, 'input');
+    assert.ok(f.calls.includes('panel-show'));
+    assert.ok(f.calls.includes('panel-focus'));
+    assert.deepEqual(f.companionEvents.map(event => event.kind), ['state', 'summon']);
+    assert.deepEqual(f.mainEvents.map(event => event.kind), ['state', 'summon']);
+    await f.controller.flush();
+    assert.equal(JSON.parse(await readFile(path, 'utf8')).stealth, false);
+
+    const collapsed = f.controller.toggleFromHotkey();
+    assert.equal(collapsed.drawerOpen, false);
+    assert.equal(collapsed.surface, 'idle');
+    assert.equal(f.panel.isVisible(), true, 'the idle island remains visible over the desktop');
+
+    await f.controller.setStealth(true);
+    assert.equal(f.controller.getState().stealth, true);
+    await f.controller.setStealth(false);
+    assert.equal(f.controller.getState().stealth, false);
+
     f.controller.detachCompanion(f.panel);
     f.calls.length = 0;
-    f.controller.toggleFromHotkey();
+    const pending = f.controller.summonCommand();
+    assert.equal(pending.surface, 'input');
     assert.ok(f.calls.includes('ensure-panel'));
-    f.calls.length = 0;
     f.controller.attachCompanion(f.panel);
-    assert.deepEqual(f.calls.slice(-2), ['panel-show', 'panel-focus']);
-    assert.deepEqual(f.companionEvents.slice(-2).map(e => e.kind), ['state', 'summon']);
-    f.controller.toggleFromHotkey();
-    assert.equal(f.controller.getState().mode, 'buddy');
-    assert.equal(f.calls.at(-1), 'panel-hide');
-    await f.controller.setVisible(true);
-    assert.equal(f.controller.getState().visible, true);
-    assert.ok(f.calls.includes('visible:true'));
+    assert.ok(f.calls.includes('panel-show'));
+    assert.ok(f.calls.includes('panel-focus'));
+    assert.deepEqual(f.companionEvents.slice(-2).map(event => event.kind), ['state', 'summon']);
+  } finally { await f.cleanup(); }
+});
+
+test('stealth ignores passive requests but explicit focus wakes and persists the island', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    await f.controller.setStealth(true);
+    const focusCalls = f.calls.filter(call => call === 'panel-focus').length;
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: false });
+    assert.equal(f.panel.isVisible(), false);
+    assert.equal(f.calls.filter(call => call === 'panel-focus').length, focusCalls);
+    assert.equal(f.controller.getState().surface, 'stealth');
+
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    assert.equal(f.controller.getState().stealth, false);
+    assert.equal(f.panel.isVisible(), true);
+    assert.equal(f.calls.filter(call => call === 'panel-focus').length, focusCalls + 1);
+    await f.controller.flush();
+    assert.equal(JSON.parse(await readFile(join(f.directory, WINDOW_STATE_FILE), 'utf8')).stealth, false);
+
+    await f.controller.setStealth(true);
+    f.controller.handleSurface({
+      action: 'open_preview',
+      taskId: '11111111-1111-4111-8111-111111111111',
+      focus: true,
+    });
+    assert.equal(f.controller.getState().stealth, false);
+    assert.equal(f.panel.isVisible(), true);
+  } finally { await f.cleanup(); }
+});
+
+test('collapsing approval suppresses only the current intervention set', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: true, pendingInterventionKey: 'task:request-a' });
+    assert.equal(f.controller.getState().surface, 'approval');
+
+    const collapsed = f.controller.handleSurface({ action: 'collapse' });
+    assert.equal(collapsed.surface, 'idle');
+    assert.equal(collapsed.drawerOpen, false);
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+
+    f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: true, pendingInterventionKey: 'task:request-a' });
+    assert.equal(f.controller.getState().surface, 'idle');
+
+    f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: true, pendingInterventionKey: 'task:request-b' });
+    assert.equal(f.controller.getState().surface, 'approval');
+    f.controller.handleSurface({ action: 'collapse' });
+    assert.equal(f.controller.getState().surface, 'idle');
+
+    f.controller.summonCommand();
+    assert.equal(f.controller.getState().surface, 'input');
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'approval');
+  } finally { await f.cleanup(); }
+});
+
+test('surface transitions clear stale drag, hover, preview and drawer state', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const taskId = '11111111-1111-4111-8111-111111111111';
+
+    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true });
+    assert.equal(f.controller.getState().surface, 'drop_zone');
+    const chat = f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    assert.equal(chat.surface, 'input');
+    assert.equal(chat.drawerOpen, true);
+
+    f.controller.handleSurface({ action: 'open_preview', taskId, focus: true });
+    assert.equal(f.controller.getState().previewTaskId, taskId);
+    const chatAfterPreview = f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    assert.equal(chatAfterPreview.previewTaskId, null);
+    f.controller.handleSurface({ action: 'collapse' });
+
+    f.controller.setHover(true);
+    assert.equal(f.controller.getState().surface, 'hover_peek');
+    const collapsed = f.controller.handleSurface({ action: 'collapse' });
+    assert.equal(collapsed.surface, 'idle');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+
+    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true });
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+
+    f.controller.setHover(true);
+    f.controller.markTasksUnread([taskId]);
+    assert.equal(f.controller.getState().surface, 'delivery');
+    const dismissed = f.controller.handleSurface({ action: 'dismiss_delivery' });
+    assert.equal(dismissed.surface, 'idle');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+  } finally { await f.cleanup(); }
+});
+
+test('summon and tasks drawer clear stale preview, drag and hover state', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const taskId = '11111111-1111-4111-8111-111111111111';
+
+    f.controller.handleSurface({ action: 'open_preview', taskId, focus: true });
+    const tasks = f.controller.handleSurface({ action: 'open_drawer', tab: 'tasks', focus: true });
+    assert.equal(tasks.drawerTab, 'tasks');
+    assert.equal(tasks.previewTaskId, null);
+
+    f.controller.handleSurface({ action: 'open_preview', taskId, focus: true });
+    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true });
+    f.controller.setHover(true);
+    const summoned = f.controller.summonCommand();
+    assert.equal(summoned.surface, 'input');
+    assert.equal(summoned.drawerTab, 'chat');
+    assert.equal(summoned.previewTaskId, null);
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+  } finally { await f.cleanup(); }
+});
+
+test('entering stealth clears stale hover and drag wake state', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.setHover(true);
+    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true });
+
+    assert.equal((await f.controller.setStealth(true)).surface, 'stealth');
+    assert.equal((await f.controller.setStealth(false)).surface, 'idle');
+  } finally { await f.cleanup(); }
+});
+
+test('main focus keeps the island visible, collapses unhanded drawers and respects handoff', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.attachMain(f.main);
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    f.controller.setDraftDirty(true);
+    f.calls.length = 0;
+    const focused = f.controller.handleMainFocus();
+    assert.equal(focused.drawerOpen, false);
+    assert.equal(f.panel.isVisible(), true);
+    assert.equal(f.calls.includes('panel-hide'), false);
+
+    f.controller.handleSurface({ action: 'open_preview', taskId: '11111111-1111-4111-8111-111111111111', focus: true });
+    assert.equal(f.controller.handleMainFocus().drawerOpen, false);
+    assert.equal(f.panel.isVisible(), true);
+
+    const handoffId = '22222222-2222-4222-8222-222222222222';
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    f.controller.setDraftDirty(true);
+    f.controller.openMainWindow({ view: 'workbench', handoff: { text: '交接草稿', taskId: null, handoffId } });
+    assert.equal(f.controller.handleMainFocus().surface, 'input');
+    f.companionEvents.length = 0;
+    f.controller.acknowledgeHandoff(handoffId, false);
+    assert.equal(f.controller.getState().surface, 'input');
+    f.controller.acknowledgeHandoff(handoffId, true);
+    assert.equal(f.companionEvents.some(event => event.kind === 'handoff-ack' && event.handoffId === handoffId && event.ok), true);
+    assert.equal(f.controller.getState().drawerOpen, false);
+    assert.equal(f.panel.isVisible(), true);
+
+    const firstHandoff = '33333333-3333-4333-8333-333333333333';
+    const secondHandoff = '44444444-4444-4444-8444-444444444444';
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    f.controller.openMainWindow({ view: 'workbench', handoff: { text: '第一次', taskId: null, handoffId: firstHandoff } });
+    f.controller.openMainWindow({ view: 'workbench', handoff: { text: '第二次', taskId: null, handoffId: secondHandoff } });
+    f.controller.acknowledgeHandoff(firstHandoff, true);
+    assert.equal(f.controller.getState().drawerOpen, true, '迟到的旧交接确认不得收起新抽屉');
+    f.controller.acknowledgeHandoff(secondHandoff, true);
+    assert.equal(f.controller.getState().drawerOpen, false);
+  } finally { await f.cleanup(); }
+});
+
+test('main focus derives and broadcasts a stable idle or live-tasks surface', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const taskId = '55555555-5555-4555-8555-555555555555';
+    f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: true, pendingInterventionKey: 'task:request' });
+    f.controller.markTasksUnread([taskId]);
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    f.companionEvents.length = 0;
+    const idle = f.controller.handleMainFocus();
+    assert.equal(idle.surface, 'idle');
+    assert.deepEqual(f.companionEvents.map(event => event.kind), ['state']);
+    assert.equal(f.companionEvents[0]?.kind === 'state' ? f.companionEvents[0].state.surface : null, 'idle');
+
+    f.controller.setEnvironment({ hasActiveTasks: true, hasPendingIntervention: true, pendingInterventionKey: 'task:request' });
+    f.controller.handleMainBlur();
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    const live = f.controller.handleMainFocus();
+    assert.equal(live.surface, 'live_tasks');
+  } finally { await f.cleanup(); }
+});
+
+test('helper loss clears drag interaction and display geometry', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.setHelperDisplays([{
+      displayId: 1,
+      bounds: PRIMARY_DISPLAY.bounds,
+      safeAreaTop: 38,
+      hasNotch: true,
+      notchRect: { x: 626, y: 0, width: 188, height: 38 },
+      auxiliaryTopLeft: { x: 0, y: 0, width: 626, height: 38 },
+      auxiliaryTopRight: { x: 814, y: 0, width: 626, height: 38 },
+    }]);
+    f.controller.setHelperStatus('ready');
+    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true, displayId: 1 });
+    assert.equal(f.controller.getState().surface, 'drop_zone');
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, false);
+
+    const degraded = f.controller.setHelperStatus('degraded');
+    assert.equal(degraded.surface, 'idle');
+    assert.equal(degraded.displayGeometry.form, 'pill');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+  } finally { await f.cleanup(); }
+});
+
+test('window-state v1/v2 migrates to v3, drops coordinates and keeps private permissions', async () => {
+  const f = await fixture();
+  try {
+    const path = join(f.directory, WINDOW_STATE_FILE);
+    await f.controller.load();
+    for (const data of ['{', JSON.stringify({ version: 1, x: 1 }), JSON.stringify({ version: 2, hotkey: 'disabled', visible: true, theme: 'dark', reduceMotion: false, extra: 1 })]) {
+      await writeFile(path, data);
+      await f.controller.load();
+      assert.deepEqual(f.controller.getInitialCompanionBounds(), PRIMARY_CANVAS);
+      assert.equal(f.controller.getState().hotkey, 'Alt+Space');
+      assert.equal(f.controller.getState().stealth, false);
+    }
+
+    await writeFile(path, JSON.stringify({ version: 1, x: 100, y: 200, hotkey: 'Alt+Shift+Space' }));
+    await f.controller.load();
+    const migratedV1 = f.controller.getState();
+    assert.equal(migratedV1.hotkey, 'Alt+Shift+Space');
+    assert.equal(migratedV1.stealth, false);
+    assert.deepEqual({ ...migratedV1.bounds }, PRIMARY_CANVAS);
+    assert.equal(JSON.stringify(migratedV1).includes('"x":100'), false);
+
+    const homeTaskId = '6bb098a6-c3d5-4a2f-8a98-b23e55284d91';
+    await writeFile(path, JSON.stringify({
+      version: 2, x: 250, y: 300, hotkey: 'CommandOrControl+Shift+K', visible: false,
+      theme: 'light', reduceMotion: true, homeTaskId,
+      mainBounds: { x: 1800, y: 120, width: 1000, height: 700 },
+      todoPanelOpen: false, suggestionDismissed: true,
+    }));
+    await f.controller.load();
+    const migratedV2 = f.controller.getState();
+    assert.equal(migratedV2.stealth, true);
+    assert.equal(migratedV2.theme, 'light');
+    assert.equal(migratedV2.reduceMotion, true);
+    assert.equal(migratedV2.homeTaskId, homeTaskId);
+    assert.equal(migratedV2.todoPanelOpen, false);
+    assert.equal(migratedV2.suggestionDismissed, true);
+    assert.deepEqual(f.controller.getInitialMainBounds(), { x: 440, y: 120, width: 1000, height: 700 });
+
+    await f.controller.setPreferences({ theme: 'dark', reduceMotion: false });
+    await f.controller.setStealth(false);
+    await f.controller.flush();
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), {
+      version: 3, hotkey: 'CommandOrControl+Shift+K', stealth: false, theme: 'dark', reduceMotion: false,
+      homeTaskId, mainBounds: { x: 440, y: 120, width: 1000, height: 700 },
+      todoPanelOpen: false, suggestionDismissed: true,
+    });
+    if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
+
+    await writeFile(path, JSON.stringify({
+      version: 3, hotkey: 'Alt+Space', stealth: false, theme: 'dark', reduceMotion: false, homeTaskId: null, extra: true,
+    }));
+    await f.controller.load();
+    const reset = f.controller.getState();
+    assert.equal(reset.hotkey, 'Alt+Space');
+    assert.equal(reset.homeTaskId, null);
+    assert.equal(reset.todoPanelOpen, undefined);
+    assert.equal(reset.suggestionDismissed, undefined);
+
+    await writeFile(path, JSON.stringify({ version: 1, x: 100 }));
+    await f.controller.load();
+    assert.equal(f.controller.getState().hotkey, 'Alt+Space');
+    await writeFile(path, JSON.stringify({ version: 1, y: 200 }));
+    await f.controller.load();
+    assert.equal(f.controller.getState().hotkey, 'Alt+Space');
+    await writeFile(path, JSON.stringify({ version: 1, y: 200, hotkey: 'Alt+Shift+Space' }));
+    await f.controller.load();
+    assert.equal(f.controller.getState().hotkey, 'Alt+Space');
+  } finally { await f.cleanup(); }
+});
+
+test('preferences, main bounds and cold-start navigation survive a reload', async () => {
+  const f = await fixture();
+  try {
+    await f.controller.setMainBounds({ x: 1800, y: 120, width: 1000, height: 700 });
+    await f.controller.setPreferences({ todoPanelOpen: false, suggestionDismissed: true });
+    await f.controller.load();
+    assert.deepEqual(f.controller.getInitialMainBounds(), { x: 440, y: 120, width: 1000, height: 700 });
+    assert.equal(f.controller.getState().todoPanelOpen, false);
+    assert.equal(f.controller.getState().suggestionDismissed, true);
+
+    f.controller.openMainWindow({ view: 'settings', settingsSection: 'browser' });
+    assert.deepEqual(f.controller.getState().pendingNavigation, { view: 'settings', settingsSection: 'browser' });
+    assert.deepEqual(f.controller.consumePendingNavigation(), { view: 'settings', settingsSection: 'browser' });
+    assert.equal(f.controller.getState().pendingNavigation, undefined);
+  } finally { await f.cleanup(); }
+});
+
+test('shortcut conflicts, exceptions, disabled hotkeys and dispose cleanup', async () => {
+  const f = await fixture();
+  try {
+    f.setRegistered(false);
+    assert.equal(f.controller.registerHotkey().hotkeyConflict, true);
+    f.setThrowRegister(true);
+    assert.equal((await f.controller.setHotkey('Alt+Shift+Space')).hotkeyConflict, true);
+    f.setThrowRegister(false);
+    f.setRegistered(true);
+    assert.equal((await f.controller.setHotkey('Alt+Space')).hotkeyConflict, false);
+    assert.equal((await f.controller.setHotkey('disabled')).hotkeyConflict, false);
+    assert.ok(f.calls.includes('unregister:Alt+Space'));
+    await f.controller.setHotkey('Alt+Space');
+    await f.controller.dispose();
+    assert.ok(f.calls.includes('unregister:Alt+Space'));
   } finally { await f.cleanup(); }
 });
 
@@ -163,7 +927,8 @@ test('main routing, close, cross-window events and detached windows', async () =
     f.controller.openMainWindow({ view: 'settings', settingsSection: 'browser' });
     assert.deepEqual(f.calls, ['ensure-main']);
     f.controller.attachMain(f.main);
-    f.setMinimized(true); f.calls.length = 0;
+    f.setMinimized(true);
+    f.calls.length = 0;
     f.controller.openMainWindow({ view: 'settings', settingsSection: 'browser' });
     assert.deepEqual(f.calls, ['main-restore', 'main-show', 'main-focus']);
     assert.deepEqual(f.mainEvents.at(-1), { kind: 'navigate', view: 'settings', settingsSection: 'browser' });
@@ -172,174 +937,13 @@ test('main routing, close, cross-window events and detached windows', async () =
     assert.deepEqual(f.controller.handleMainCloseRequested({ quitting: false }), { preventDefault: true });
     assert.equal(f.calls.at(-1), 'main-hide');
     assert.deepEqual(f.controller.handleMainCloseRequested({ quitting: true }), { preventDefault: false });
-    f.setDestroyed(true); f.controller.openMainWindow();
+    f.setMainDestroyed(true);
+    f.controller.openMainWindow();
     assert.equal(f.calls.at(-1), 'ensure-main');
   } finally { await f.cleanup(); }
 });
 
-test('state persistence, v1 compatibility, corrupt recovery, permissions and position handling', async () => {
-  const f = await fixture();
-  try {
-    const path = join(f.directory, WINDOW_STATE_FILE);
-    await f.controller.load();
-    for (const data of ['{', JSON.stringify({ version: 1, x: 1 }), JSON.stringify({ version: 2, hotkey: 'disabled', visible: true, theme: 'dark', reduceMotion: false, extra: 1 })]) {
-      await writeFile(path, data);
-      await f.controller.load();
-      assert.deepEqual(f.controller.getInitialCompanionBounds(), { x: 1292, y: 752, width: 124, height: 124 });
-      assert.equal(f.controller.getState().hotkey, 'Alt+Space');
-    }
-    await writeFile(path, JSON.stringify({ version: 1, x: 100, y: 200, hotkey: 'Alt+Shift+Space' }));
-    await f.controller.load();
-    assert.deepEqual(f.controller.getState(), { mode: 'buddy', previewTaskId: null, homeTaskId: null, bounds: { x: 100, y: 200, width: 124, height: 124 }, hotkey: 'Alt+Shift+Space', hotkeyConflict: false, visible: true, theme: 'dark', reduceMotion: false });
-    f.controller.attachCompanion(f.panel);
-    f.controller.handleCompanionMoved({ x: 250, y: 300, width: 124, height: 124 });
-    f.controller.setMode('command');
-    f.controller.handleCompanionMoved({ x: 10, y: 30, width: 560, height: 268 });
-    assert.deepEqual(f.controller.setMode('buddy').bounds, { x: 250, y: 300, width: 124, height: 124 });
-    f.companionEvents.length = 0;
-    const homeTaskId = '6bb098a6-c3d5-4a2f-8a98-b23e55284d91';
-    await f.controller.setPreferences({ theme: 'light', reduceMotion: true, homeTaskId });
-    assert.deepEqual(f.companionEvents.map(event => event.kind), ['state']);
-    await f.controller.setVisible(false);
-    await f.controller.flush();
-    const data = JSON.parse(await readFile(path, 'utf8'));
-    assert.deepEqual(data, { version: 2, x: 250, y: 300, hotkey: 'Alt+Shift+Space', visible: false, theme: 'light', reduceMotion: true, homeTaskId });
-    if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
-    await f.controller.load();
-    assert.equal(f.controller.getState().theme, 'light');
-    assert.equal(f.controller.getState().homeTaskId, homeTaskId);
-    await f.controller.setPreferences({ homeTaskId: null });
-    assert.equal(f.controller.getState().homeTaskId, null);
-    assert.equal(f.controller.getState().visible, false);
-    f.calls.length = 0;
-    f.controller.attachCompanion(f.panel);
-    assert.equal(f.panel.isVisible(), false);
-    assert.ok(!f.calls.includes('panel-show'));
-    await f.controller.resetPosition();
-    assert.deepEqual(f.controller.getState().bounds, { x: 1292, y: 752, width: 124, height: 124 });
-  } finally { await f.cleanup(); }
-});
-
-test('shortcut conflicts, exceptions, disabled and unregister on change', async () => {
-  const f = await fixture();
-  try {
-    f.setRegistered(false);
-    assert.equal(f.controller.registerHotkey().hotkeyConflict, true);
-    f.setThrowRegister(true);
-    assert.equal((await f.controller.setHotkey('Alt+Shift+Space')).hotkeyConflict, true);
-    f.setThrowRegister(false); f.setRegistered(true);
-    assert.equal((await f.controller.setHotkey('Alt+Space')).hotkeyConflict, false);
-    assert.equal((await f.controller.setHotkey('disabled')).hotkeyConflict, false);
-    assert.ok(f.calls.includes('unregister:Alt+Space'));
-  } finally { await f.cleanup(); }
-});
-
-test('display changes clamp each mode without focusing, and bubble summons command', async () => {
-  const f = await fixture();
-  try {
-    f.controller.attachCompanion(f.panel);
-    for (const mode of ['buddy', 'command', 'bubble'] as const) {
-      f.setArea(primary);
-      f.setCursor(primary);
-      f.controller.setMode(mode);
-      f.calls.length = 0;
-      f.setArea({ x: 0, y: 0, width: 200, height: 150 });
-      const bounds = f.controller.reclampToDisplay().bounds;
-      assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 200 && bounds.y + bounds.height <= 150);
-      assert.ok(!f.calls.includes('panel-focus'));
-    }
-    f.calls.length = 0;
-    assert.equal(f.controller.toggleFromHotkey().mode, 'command');
-    assert.ok(f.calls.includes('panel-show'));
-    assert.ok(f.calls.includes('panel-focus'));
-  } finally { await f.cleanup(); }
-});
-
-test('new state directory is private and the controller never hides the application', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'walla-topology-parent-'));
-  const stateDirectory = join(directory, 'state');
-  const controller = new DualWindowController({ directory: stateDirectory,
-    screen: { getPrimaryWorkArea: () => primary, getWorkAreaForBounds: () => primary, getWorkAreaAtCursor: () => primary },
-    shortcuts: { register: () => true, unregister: () => {} },
-  });
-  try {
-    await controller.setHotkey('disabled');
-    if (process.platform !== 'win32') assert.equal((await stat(stateDirectory)).mode & 0o777, 0o700);
-    const source = await readFile(new URL('../src/electron/window-topology.ts', import.meta.url), 'utf8');
-    assert.doesNotMatch(source, /app\.hide/);
-  } finally { await controller.dispose(); await rm(directory, { recursive: true, force: true }); }
-});
-
-test('moveCompanion clamps, skips disk/events until commit, and ignores non-buddy mode', async () => {
-  const f = await fixture();
-  try {
-    const path = join(f.directory, WINDOW_STATE_FILE);
-    f.controller.attachCompanion(f.panel);
-    f.companionEvents.length = 0;
-    const preview = await f.controller.moveCompanion({ x: 2000, y: -50, commit: false });
-    assert.deepEqual(preview.bounds, { x: 1316, y: 25, width: 124, height: 124 });
-    assert.equal(f.companionEvents.length, 0);
-    await assert.rejects(() => readFile(path, 'utf8'));
-
-    const committed = await f.controller.moveCompanion({ x: 320, y: 180, commit: true });
-    assert.deepEqual(committed.bounds, { x: 320, y: 180, width: 124, height: 124 });
-    assert.equal(f.companionEvents.at(-1)?.kind, 'state');
-    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), {
-      version: 2, x: 320, y: 180, hotkey: 'Alt+Space', visible: true, theme: 'dark', reduceMotion: false, homeTaskId: null,
-    });
-
-    f.controller.setMode('command');
-    const cmdBounds = f.controller.getState().bounds;
-    const ignored = await f.controller.moveCompanion({ x: 100, y: 100, commit: true });
-    assert.deepEqual(ignored.bounds, cmdBounds);
-  } finally { await f.cleanup(); }
-});
-
-test('mainBounds, todoPanelOpen persistence and cold-start pendingNavigation', async () => {
-  const f = await fixture();
-  try {
-    await f.controller.setMainBounds({ x: 1800, y: 120, width: 1000, height: 700 });
-    await f.controller.setPreferences({ todoPanelOpen: false });
-    await f.controller.load();
-    assert.deepEqual(f.controller.getInitialMainBounds(), { x: 440, y: 120, width: 1000, height: 700 });
-    assert.equal(f.controller.getState().todoPanelOpen, false);
-
-    f.controller.openMainWindow({ view: 'settings', settingsSection: 'browser' });
-    assert.deepEqual(f.controller.getState().pendingNavigation, { view: 'settings', settingsSection: 'browser' });
-    assert.deepEqual(f.controller.consumePendingNavigation(), { view: 'settings', settingsSection: 'browser' });
-    assert.equal(f.controller.getState().pendingNavigation, undefined);
-  } finally { await f.cleanup(); }
-});
-
-test('command resize anchors top-left and main focus hides buddy until blur', async () => {
-  const f = await fixture();
-  try {
-    f.controller.attachCompanion(f.panel);
-    f.controller.attachMain(f.main);
-    const start = f.controller.setMode('command', { focus: true });
-    const resized = f.controller.resizeCompanion({ width: 560, height: 360 });
-    assert.equal(resized.bounds.y, start.bounds.y);
-    assert.equal(resized.bounds.x, primary.width - 560);
-    assert.equal(resized.bounds.height, 360);
-
-    f.controller.setMode('buddy', { focus: true });
-    assert.equal(f.panel.isVisible(), true);
-    f.controller.handleMainFocus();
-    assert.equal(f.panel.isVisible(), false);
-    f.controller.handleMainBlur();
-    assert.equal(f.panel.isVisible(), true);
-
-    f.controller.setMode('command', { focus: true });
-    f.calls.length = 0;
-    f.controller.handleMainFocus();
-    assert.equal(f.controller.getState().mode, 'buddy');
-    assert.equal(f.panel.isVisible(), false);
-    f.controller.handleMainBlur();
-    assert.equal(f.panel.isVisible(), true);
-  } finally { await f.cleanup(); }
-});
-
-test('unreadTaskIds, resizeCompanion, top-edge bubble flip and double-Escape draft collapse', async () => {
+test('drawer, unread delivery and draft-protected Escape use surface state', async () => {
   const f = await fixture();
   try {
     f.controller.attachCompanion(f.panel);
@@ -347,55 +951,53 @@ test('unreadTaskIds, resizeCompanion, top-edge bubble flip and double-Escape dra
     const taskId2 = '22222222-2222-4222-8222-222222222222';
     const nextState = f.controller.markTasksUnread([taskId, taskId2]);
     assert.deepEqual(nextState.unreadTaskIds, [taskId, taskId2]);
+    assert.equal(nextState.surface, 'delivery');
 
-    // Top-edge flip: place anchor near top of primary workArea (y = 25).
-    await f.controller.moveCompanion({ x: 500, y: 30, commit: true });
-    const flipped = f.controller.setMode('bubble', { focus: false });
-    assert.equal(flipped.bubbleBelow, true);
-    assert.equal(flipped.bounds.y, 30 + 124);
-    assert.deepEqual(flipped.unreadTaskIds, [taskId, taskId2]);
+    const dismissed = f.controller.handleCompanionEscape();
+    assert.equal(dismissed.surface, 'idle');
+    assert.equal(dismissed.unreadTaskIds, undefined);
 
-    const resizedBubble = f.controller.resizeCompanion({ width: 396, height: 340 });
-    assert.deepEqual({ width: resizedBubble.bounds.width, height: resizedBubble.bounds.height }, { width: 396, height: 340 });
-    assert.equal(resizedBubble.bounds.y, 30 + 124);
+    const preview = f.controller.handleSurface({ action: 'open_preview', taskId });
+    assert.equal(preview.surface, 'input');
+    assert.equal(preview.previewTaskId, taskId);
+    assert.equal(f.controller.handleCompanionBlur().surface, 'input');
+    f.controller.setDraftDirty(true);
+    assert.equal(f.controller.handleCompanionEscape().surface, 'input');
+    f.controller.setDraftDirty(false);
+    assert.equal(f.controller.handleCompanionEscape().surface, 'idle');
+    assert.equal(f.controller.getState().previewTaskId, null);
 
-    // Focusing bubble preserves unread list so renderer selects the target task and clears per viewed task.
-    const focusedBubble = f.controller.setMode('bubble', { focus: true });
-    assert.deepEqual(focusedBubble.unreadTaskIds, [taskId, taskId2]);
-    const clearedOne = f.controller.setMode('buddy', { focus: false, clearUnreadTaskIds: [taskId] });
-    assert.deepEqual(clearedOne.unreadTaskIds, [taskId2]);
-    const clearedRest = f.controller.setMode('buddy', { focus: false, clearUnreadTaskIds: [taskId2] });
-    assert.equal(clearedRest.unreadTaskIds, undefined);
-
-    // Double Escape collapses dirty command mode cleanly while protecting single Escape.
-    const cmdState = f.controller.setMode('command', { focus: true, taskId });
-    assert.equal(cmdState.commandTaskId, taskId);
+    const command = f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true, taskId });
+    assert.equal(command.commandTaskId, taskId);
     f.controller.setDraftDirty(true);
     f.companionEvents.length = 0;
-    assert.equal(f.controller.handleCompanionEscape().mode, 'command');
+    assert.equal(f.controller.handleCompanionEscape().surface, 'input');
     assert.equal(f.companionEvents.at(-1)?.kind, 'escape-hint');
-    assert.equal(f.controller.handleCompanionEscape().mode, 'buddy');
+    assert.equal(f.controller.handleCompanionEscape().surface, 'idle');
     assert.equal(f.controller.getState().commandTaskId, undefined);
+
+    const tasksDrawer = f.controller.handleSurface({ action: 'open_drawer', tab: 'tasks', taskId: null });
+    assert.equal(tasksDrawer.surface, 'input');
+    assert.equal(tasksDrawer.drawerTab, 'tasks');
+    assert.equal(tasksDrawer.previewTaskId, null);
+    f.calls.length = 0;
+    const chatDrawer = f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    assert.equal(chatDrawer.surface, 'input');
+    assert.equal(chatDrawer.drawerTab, 'chat');
+    assert.ok(f.calls.includes('panel-focus'));
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+
+    f.controller.markTasksUnread([taskId, taskId2]);
+    assert.deepEqual(f.controller.handleSurface({
+      action: 'open_drawer', tab: 'chat', clearUnreadTaskIds: [taskId],
+    }).unreadTaskIds, [taskId2]);
+    assert.equal(f.controller.handleSurface({
+      action: 'dismiss_delivery', clearUnreadTaskIds: [taskId2],
+    }).unreadTaskIds, undefined);
   } finally { await f.cleanup(); }
 });
 
-test('openMainWindowInputSchema accepts handoff taskId (uuid or null) and rejects invalid taskId', () => {
-  const validId = '22222222-2222-4222-8222-222222222222';
-  assert.equal(
-    openMainWindowInputSchema.safeParse({ view: 'workbench', taskId: validId, handoff: { text: '草稿', taskId: validId } }).success,
-    true,
-  );
-  assert.equal(
-    openMainWindowInputSchema.safeParse({ view: 'workbench', handoff: { text: '新任务草稿', taskId: null } }).success,
-    true,
-  );
-  assert.equal(
-    openMainWindowInputSchema.safeParse({ view: 'workbench', handoff: { text: '非法', taskId: 'not-a-uuid' } }).success,
-    false,
-  );
-});
-
-test('openMainWindow preserves unrelated unread tasks and setHotkey triggers onHotkeyChanged', async () => {
+test('opening the workbench preserves unrelated unread tasks and hotkey changes notify', async () => {
   const f = await fixture();
   try {
     f.controller.attachMain(f.main);
@@ -416,152 +1018,81 @@ test('openMainWindow preserves unrelated unread tasks and setHotkey triggers onH
   } finally { await f.cleanup(); }
 });
 
-test('任务后台状态变化仅在主窗隐藏且伴侣空闲时请求非激活弹卡', async () => {
+test('new state directory is private and the controller never hides the application', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'walla-topology-parent-'));
+  const stateDirectory = join(directory, 'state');
+  const controller = new DualWindowController({
+    directory: stateDirectory,
+    screen: {
+      getPrimaryDisplay: () => cloneDisplay(PRIMARY_DISPLAY),
+      getDisplayMatching: () => cloneDisplay(PRIMARY_DISPLAY),
+      getDisplayAtCursor: () => cloneDisplay(PRIMARY_DISPLAY),
+      getAllDisplays: () => [cloneDisplay(PRIMARY_DISPLAY)],
+    },
+    shortcuts: { register: () => true, unregister: () => {} },
+  });
+  try {
+    await controller.setHotkey('disabled');
+    if (process.platform !== 'win32') assert.equal((await stat(stateDirectory)).mode & 0o777, 0o700);
+    const source = await readFile(new URL('../src/electron/window-topology.ts', import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /app\.hide/);
+  } finally { await controller.dispose(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('delivery observation tracks unread ids without a legacy bubble output', async () => {
   const running = { id: 'work', archivedAt: null, status: 'running' as const, pending: [], browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null };
   const failed = { ...running, status: 'failed' as const };
-  assert.equal(shouldShowDelivery([running], [failed], null, true, true, 'buddy'), false);
-  assert.equal(shouldShowDelivery([running], [failed], null, false, true, 'buddy'), true);
-  for (const mode of ['command', 'preview']) assert.equal(shouldShowDelivery([running], [failed], null, false, true, mode), false);
-  assert.equal(shouldShowDelivery([running], [failed], 'work', false, true, 'buddy'), false);
-  assert.equal(shouldShowDelivery([running], [failed], null, false, false, 'buddy'), false);
-  assert.equal(shouldShowDelivery([running], [{ ...running, status: 'waiting' }], null, false, true, 'buddy'), true);
+  const base = { homeTaskId: null, mainVisible: false };
+  assert.deepEqual(collectUnreadDeliveryIds([running], [failed], null), ['work']);
+  assert.deepEqual(collectUnreadDeliveryIds([running], [failed], 'work'), []);
+  assert.deepEqual(collectUnreadDeliveryIds([running], [{ ...running, status: 'waiting' }], null), ['work']);
   const pending = { ...running, pending: [{ sessionId: 'session', agentName: 'WALLA', plan: null, request: { kind: 'input' as const, requestId: 'request', prompt: '需要确认', options: [] } }] };
-  assert.equal(shouldShowDelivery([running], [pending], null, false, true, 'buddy'), true);
-  assert.equal(shouldShowDelivery([], [pending], null, false, true, 'buddy'), true);
-  assert.equal(shouldShowDelivery([pending], [pending], null, false, true, 'buddy'), false);
+  assert.deepEqual(collectUnreadDeliveryIds([running], [pending], null), ['work']);
+  assert.deepEqual(collectUnreadDeliveryIds([], [pending], null), ['work']);
+  assert.deepEqual(collectUnreadDeliveryIds([pending], [pending], null), []);
   const review = { ...running, browserOutcomeUncertain: true, latestRun: { id: 'run', agentId: 'session', senderAgentId: null, requestId: 'request', status: 'failed' as const, text: '任务', result: null, error: '中断', failure: null, startedAt: '2026-01-01', finishedAt: '2026-01-01' } };
-  assert.equal(shouldShowDelivery([running], [review], null, false, true, 'buddy'), true);
-  assert.equal(shouldShowDelivery([review], [review], null, false, true, 'buddy'), false);
+  assert.deepEqual(collectUnreadDeliveryIds([running], [review], null), ['work']);
+  assert.deepEqual(collectUnreadDeliveryIds([review], [review], null), []);
 
-  // The incremental observer owns the previous snapshot instead of module-level state.
   const observer = createDeliveryObserver();
   observer.reset([running]);
-  assert.deepEqual(observer.observe([failed], { homeTaskId: null, mainVisible: false, companionVisible: true, mode: 'buddy' }),
-    { unreadIds: ['work'], showBubble: true });
-  assert.deepEqual(observer.observe([failed], { homeTaskId: null, mainVisible: false, companionVisible: true, mode: 'buddy' }),
-    { unreadIds: [], showBubble: false });
-  assert.deepEqual(observer.observe([{ ...failed, status: 'succeeded' }], { homeTaskId: null, mainVisible: true, companionVisible: true, mode: 'buddy' }),
-    { unreadIds: [], showBubble: false });
+  assert.deepEqual(observer.observe([failed], base), { unreadIds: ['work'] });
+  assert.deepEqual(observer.observe([failed], base), { unreadIds: [] });
+  assert.deepEqual(observer.observe([{ ...failed, status: 'succeeded' }], { ...base, mainVisible: true }),
+    { unreadIds: [] });
 });
 
-test('双窗口伴侣模式保持边距、尺寸和无焦点切换', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'walla-bounds-'));
-  const area = { x: 0, y: 25, width: 1440, height: 875 };
-  const events: CompanionEvent[] = [];
-  let bounds: Rect = { x: 0, y: 0, width: 1, height: 1 };
-  let focusCount = 0;
-  const panel: CompanionPanelPort = {
-    getBounds: () => bounds, setBounds: value => { bounds = value; }, showInactive() {}, show() {},
-    focus() { focusCount++; }, hide() {}, isVisible: () => true, isDestroyed: () => false,
-    sendEvent: event => events.push(event),
+test('island environment counts review and pending work but excludes home and archived tasks', () => {
+  const running: DeliveryTask = {
+    id: 'running', archivedAt: null, status: 'running', pending: [], browserOutcomeUncertain: false,
+    latestRun: null, browserOutcomeReviewedRunId: null,
   };
-  const controller = new DualWindowController({ directory: dir,
-    screen: { getPrimaryWorkArea: () => area, getWorkAreaForBounds: () => area, getWorkAreaAtCursor: () => area },
-    shortcuts: { register: () => true, unregister() {} },
-  });
-  try {
-    const initial = controller.getInitialCompanionBounds();
-    assert.deepEqual(initial, { x: 1292, y: 752, width: 124, height: 124 });
-    assert.equal(initial.y + initial.height, area.y + area.height - 24);
-    controller.attachCompanion(panel);
-    assert.deepEqual(controller.setMode('command').bounds, { x: 440, y: 329, width: 560, height: 268 });
-    assert.deepEqual(controller.setMode('bubble').bounds, { x: 1048, y: 528, width: 368, height: 224 });
-    assert.deepEqual(controller.setMode('buddy').bounds, initial);
-    assert.equal(focusCount, 0);
-    assert.deepEqual(events.map(event => event.kind), ['state', 'state', 'state']);
-  } finally { await controller.dispose(); await rm(dir, { recursive: true, force: true }); }
-});
-
-test('跨屏拖动、热键与屏幕拔除保持位置和焦点纪律', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'walla-multiscreen-'));
-  const primary = { x: 0, y: 0, width: 1440, height: 900 };
-  const secondary = { x: -1280, y: 0, width: 1280, height: 720 };
-  let secondaryAvailable = true;
-  let focusCount = 0;
-  let showCount = 0;
-  let bounds: Rect = { x: 0, y: 0, width: 1, height: 1 };
-  const events: CompanionEvent[] = [];
-  const panel: CompanionPanelPort = {
-    getBounds: () => bounds, setBounds: value => { bounds = value; }, showInactive() {},
-    show() { showCount++; }, focus() { focusCount++; }, hide() {}, isVisible: () => true,
-    isDestroyed: () => false, sendEvent: event => events.push(event),
+  const pending: DeliveryTask = {
+    ...running,
+    id: 'pending',
+    status: 'waiting',
+    pending: [{ sessionId: 'session', agentName: 'WALLA', plan: null,
+      request: { kind: 'input', requestId: 'request', prompt: '需要确认', options: [] } }],
   };
-  const controller = new DualWindowController({ directory: dir,
-    screen: { getPrimaryWorkArea: () => primary,
-      getWorkAreaForBounds: value => secondaryAvailable && value.x < 0 ? secondary : primary,
-      getWorkAreaAtCursor: () => secondary },
-    shortcuts: { register: () => true, unregister() {} },
+  const review: DeliveryTask = {
+    ...running,
+    id: 'review',
+    status: 'failed',
+    browserOutcomeUncertain: true,
+    latestRun: { id: 'run', agentId: 'session', senderAgentId: null, requestId: 'request', status: 'failed',
+      text: '任务', result: null, error: '中断', failure: null, startedAt: '2026-01-01', finishedAt: '2026-01-01' },
+  };
+  const home: DeliveryTask = { ...pending, id: 'home' };
+  const archived: DeliveryTask = { ...pending, id: 'archived', archivedAt: '2026-01-01' };
+  const environment = summarizeIslandEnvironment([running, pending, review, home, archived], 'home');
+  assert.equal(environment.hasActiveTasks, true);
+  assert.equal(environment.hasPendingIntervention, true);
+  assert.match(environment.pendingInterventionKey ?? '', /pending:request:request/);
+  assert.match(environment.pendingInterventionKey ?? '', /review:run/);
+  assert.equal(environment.pendingInterventionKey?.includes('home'), false);
+  assert.deepEqual(summarizeIslandEnvironment([home, archived], 'home'), {
+    hasActiveTasks: false,
+    hasPendingIntervention: false,
+    pendingInterventionKey: null,
   });
-  try {
-    controller.attachCompanion(panel);
-    controller.handleCompanionMoved({ x: -1275, y: 5, width: 124, height: 124 });
-    controller.toggleFromHotkey();
-    assert.equal(controller.getState().mode, 'command');
-    assert.equal(focusCount, 1);
-    assert.equal(showCount, 1);
-    assert.deepEqual(events.slice(-2).map(event => event.kind), ['state', 'summon']);
-    assert.deepEqual(controller.getState().bounds, { x: -920, y: 226, width: 560, height: 268 });
-    controller.toggleFromHotkey();
-    assert.deepEqual(controller.getState().bounds, { x: -1275, y: 5, width: 124, height: 124 });
-    assert.equal(focusCount, 1);
-    secondaryAvailable = false;
-    const clamped = controller.reclampToDisplay().bounds;
-    assert.ok(clamped.x >= primary.x && clamped.y >= primary.y);
-    assert.ok(clamped.x + clamped.width <= primary.x + primary.width);
-    assert.equal(focusCount, 1);
-  } finally { await controller.dispose(); await rm(dir, { recursive: true, force: true }); }
-});
-
-test('旧位置恢复、损坏回退与快捷键故障不破坏安全状态', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'walla-persist-'));
-  const area = { x: 0, y: 25, width: 1440, height: 875 };
-  const controller = new DualWindowController({ directory: dir,
-    screen: { getPrimaryWorkArea: () => area, getWorkAreaForBounds: () => area, getWorkAreaAtCursor: () => area },
-    shortcuts: { register: () => { throw new Error('busy'); }, unregister() {} },
-  });
-  try {
-    const path = join(dir, WINDOW_STATE_FILE);
-    await writeFile(path, JSON.stringify({ version: 1, x: 900, y: 700, hotkey: 'CommandOrControl+Shift+K' }));
-    await controller.load();
-    assert.deepEqual(controller.getInitialCompanionBounds(), { x: 900, y: 700, width: 124, height: 124 });
-    assert.equal(controller.getState().hotkey, 'CommandOrControl+Shift+K');
-    assert.equal(controller.registerHotkey().hotkeyConflict, true);
-    await assert.rejects(() => controller.setHotkey('F12' as never));
-    assert.throws(() => controller.setMode('fullscreen' as never));
-    assert.equal((await controller.setHotkey('disabled')).hotkeyConflict, false);
-    assert.equal(JSON.parse(await readFile(path, 'utf8')).hotkey, 'disabled');
-    if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
-    await writeFile(path, '{');
-    await controller.load();
-    assert.equal(controller.getState().hotkey, 'Alt+Space');
-    assert.deepEqual(controller.getInitialCompanionBounds(), { x: 1292, y: 752, width: 124, height: 124 });
-  } finally { await controller.dispose(); await rm(dir, { recursive: true, force: true }); }
-});
-
-test('切到主窗、聚焦主窗或完成交接时自动收起伴侣展开窗，避免遮挡', async () => {
-  const f = await fixture();
-  try {
-    f.controller.attachCompanion(f.panel);
-    f.controller.attachMain(f.main);
-
-    f.controller.setMode('command', { focus: true });
-    f.controller.setDraftDirty(true);
-    f.controller.openMainWindow({ view: 'settings', settingsSection: 'model-usage' });
-    assert.equal(f.controller.getState().mode, 'buddy');
-    assert.equal(f.calls.at(-1), 'main-focus');
-
-    f.controller.setMode('preview', { taskId: '11111111-1111-4111-8111-111111111111', focus: true });
-    assert.equal(f.controller.handleMainFocus().mode, 'buddy');
-
-    const handoffId = '22222222-2222-4222-8222-222222222222';
-    f.controller.setMode('command', { focus: true });
-    f.controller.setDraftDirty(true);
-    f.controller.openMainWindow({ view: 'workbench', handoff: { text: '交接草稿', taskId: null, handoffId } });
-    assert.equal(f.controller.handleMainFocus().mode, 'command');
-    f.controller.acknowledgeHandoff(handoffId, false);
-    assert.equal(f.controller.getState().mode, 'command');
-    f.controller.acknowledgeHandoff(handoffId, true);
-    assert.equal(f.companionEvents.some(event => event.kind === 'handoff-ack' && event.handoffId === handoffId && event.ok), true);
-    assert.equal(f.controller.getState().mode, 'buddy');
-  } finally { await f.cleanup(); }
 });

@@ -1,0 +1,581 @@
+import { spawn as nodeSpawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  HELPER_MAX_LINE_BYTES,
+  HELPER_PROTOCOL_VERSION,
+  helperDisplaysDataSchema,
+  helperInboundMessageSchema,
+  helperRequestSchema,
+} from './macos-helper-contract.ts';
+import type {
+  HelperCapability,
+  HelperDisplayMetrics,
+  HelperDragState,
+  HelperDragZone,
+  HelperRequest,
+  HelperStatus,
+} from './macos-helper-contract.ts';
+
+export type MacosHelperLogEvent = {
+  level: 'info' | 'warn' | 'error';
+  message: string;
+  details?: Record<string, unknown>;
+};
+
+export type MacosHelperLogger = (event: MacosHelperLogEvent) => void;
+
+export type MacosHelperSpawnOptions = {
+  stdio: ['pipe', 'pipe', 'pipe'];
+  windowsHide: boolean;
+};
+
+export interface MacosHelperChildProcess {
+  stdin: NodeJS.WritableStream | null;
+  stdout: NodeJS.ReadableStream | null;
+  stderr: NodeJS.ReadableStream | null;
+  on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  on(event: 'error', listener: (error: Error) => void): unknown;
+  removeAllListeners?(event?: string): unknown;
+  kill(signal?: NodeJS.Signals | number): boolean;
+}
+
+export type MacosHelperSpawn = (
+  command: string,
+  args: string[],
+  options: MacosHelperSpawnOptions,
+) => MacosHelperChildProcess;
+
+export interface MacosHelperSupervisorOptions {
+  binaryPath: string;
+  platform?: NodeJS.Platform;
+  exists?: (path: string) => boolean | Promise<boolean>;
+  spawn?: MacosHelperSpawn;
+  maxRestarts?: number;
+  baseBackoffMs?: number;
+  requestTimeoutMs?: number;
+  shutdownTimeoutMs?: number;
+  onDisplaysChanged?: (displays: HelperDisplayMetrics[]) => void;
+  onDragState?: (state: HelperDragState) => void;
+  onStatusChanged?: (status: HelperStatus) => void;
+  logger?: MacosHelperLogger;
+}
+
+type PendingRequest = {
+  resolve: (data: unknown) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+const defaultSpawn: MacosHelperSpawn = (command, args, options) =>
+  nodeSpawn(command, args, options) as unknown as MacosHelperChildProcess;
+
+function defaultLogger(event: MacosHelperLogEvent): void {
+  if (event.level === 'info') return;
+  const method = event.level === 'error' ? console.error : console.warn;
+  method(`[macos-helper] ${event.message}`, event.details ?? '');
+}
+
+export function resolveMacosHelperBinaryPath(input: {
+  isPackaged: boolean;
+  resourcesPath?: string;
+  appPath: string;
+}): string {
+  if (input.isPackaged) {
+    return join(input.resourcesPath ?? input.appPath, 'native', 'walla-helper');
+  }
+  return join(input.appPath, 'dist', 'native', 'walla-helper');
+}
+
+export class MacosHelperSupervisor {
+  readonly #binaryPath: string;
+  readonly #platform: NodeJS.Platform;
+  readonly #exists: (path: string) => boolean | Promise<boolean>;
+  readonly #spawn: MacosHelperSpawn;
+  readonly #maxRestarts: number;
+  readonly #baseBackoffMs: number;
+  readonly #requestTimeoutMs: number;
+  readonly #shutdownTimeoutMs: number;
+  readonly #onDisplaysChanged?: (displays: HelperDisplayMetrics[]) => void;
+  readonly #onDragState?: (state: HelperDragState) => void;
+  readonly #onStatusChanged?: (status: HelperStatus) => void;
+  readonly #logger: MacosHelperLogger;
+
+  #status: HelperStatus;
+  #capabilities: HelperCapability[] = [];
+  #child: MacosHelperChildProcess | null = null;
+  #childExitResolve: (() => void) | null = null;
+  #pending = new Map<string, PendingRequest>();
+  #startPromise: Promise<HelperStatus> | null = null;
+  #startResolve: ((status: HelperStatus) => void) | null = null;
+  #attemptInFlight = false;
+  #restartCount = 0;
+  #restartTimer: ReturnType<typeof setTimeout> | null = null;
+  #handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+  #shutdownPromise: Promise<void> | null = null;
+  #shuttingDown = false;
+  #terminal = false;
+  #lineBuffer = '';
+  #discardingLine = false;
+
+  constructor(options: MacosHelperSupervisorOptions) {
+    this.#binaryPath = options.binaryPath;
+    this.#platform = options.platform ?? process.platform;
+    this.#exists = options.exists ?? existsSync;
+    this.#spawn = options.spawn ?? defaultSpawn;
+    this.#maxRestarts = options.maxRestarts ?? 3;
+    this.#baseBackoffMs = options.baseBackoffMs ?? 250;
+    this.#requestTimeoutMs = options.requestTimeoutMs ?? 2_000;
+    this.#shutdownTimeoutMs = options.shutdownTimeoutMs ?? 2_000;
+    this.#onDisplaysChanged = options.onDisplaysChanged;
+    this.#onDragState = options.onDragState;
+    this.#onStatusChanged = options.onStatusChanged;
+    this.#logger = options.logger ?? defaultLogger;
+    this.#status = this.#platform === 'darwin' ? 'degraded' : 'unsupported';
+  }
+
+  start(): Promise<HelperStatus> {
+    if (this.#status === 'ready') return Promise.resolve('ready');
+    if (this.#status === 'unsupported') return Promise.resolve('unsupported');
+    if (this.#startPromise) return this.#startPromise;
+    if (this.#terminal) return Promise.resolve('degraded');
+    this.#openStartRequest();
+    void this.#beginStartAttempt();
+    return this.#startPromise!;
+  }
+
+  getStatus(): HelperStatus {
+    return this.#status;
+  }
+
+  getCapabilities(): HelperCapability[] {
+    return [...this.#capabilities];
+  }
+
+  async getDisplays(): Promise<HelperDisplayMetrics[]> {
+    await this.#requireReady();
+    const data = await this.#request(this.#requestWithId('get_displays'));
+    const parsed = helperDisplaysDataSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new Error('macOS helper returned invalid display geometry');
+    }
+    return parsed.data;
+  }
+
+  async setDragZones(zones: HelperDragZone[]): Promise<void> {
+    await this.#requireReady();
+    const request: HelperRequest = {
+      v: HELPER_PROTOCOL_VERSION,
+      id: randomUUID(),
+      cmd: 'set_drag_zones',
+      zones,
+    };
+    await this.#request(request);
+  }
+
+  async ping(): Promise<boolean> {
+    try {
+      await this.#requireReady();
+      await this.#request(this.#requestWithId('ping'));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  shutdown(): Promise<void> {
+    if (this.#shutdownPromise) return this.#shutdownPromise;
+    this.#shuttingDown = true;
+    this.#terminal = true;
+    if (this.#restartTimer) {
+      clearTimeout(this.#restartTimer);
+      this.#restartTimer = null;
+    }
+    this.#clearHandshakeTimer();
+    this.#shutdownPromise = this.#performShutdown();
+    return this.#shutdownPromise;
+  }
+
+  #openStartRequest(): void {
+    if (this.#startPromise || this.#terminal || this.#shuttingDown || this.#status === 'ready') return;
+    this.#startPromise = new Promise(resolve => {
+      this.#startResolve = resolve;
+    });
+  }
+
+  #settleStart(status: HelperStatus): void {
+    const resolve = this.#startResolve;
+    this.#startResolve = null;
+    this.#startPromise = null;
+    resolve?.(status);
+  }
+
+  async #beginStartAttempt(): Promise<void> {
+    if (this.#attemptInFlight || this.#child || this.#restartTimer || this.#terminal || this.#shuttingDown) return;
+    this.#attemptInFlight = true;
+    try {
+      let exists: boolean;
+      try {
+        exists = await this.#exists(this.#binaryPath);
+      } catch (error) {
+        this.#failTerminal('macOS helper binary could not be inspected', error);
+        return;
+      }
+      if (!exists) {
+        this.#failTerminal('macOS helper binary is missing', { binaryPath: this.#binaryPath });
+        return;
+      }
+      if (this.#terminal || this.#shuttingDown) return;
+
+      let child: MacosHelperChildProcess;
+      try {
+        child = this.#spawn(this.#binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      } catch (error) {
+        this.#scheduleRestart('macOS helper failed to spawn', error);
+        return;
+      }
+      this.#child = child;
+      this.#lineBuffer = '';
+      this.#discardingLine = false;
+      this.#attachChild(child);
+      this.#handshakeTimer = setTimeout(() => {
+        this.#handshakeTimer = null;
+        this.#handleChildFailure(child, new Error('macOS helper handshake timed out'), true);
+      }, this.#requestTimeoutMs);
+    } finally {
+      this.#attemptInFlight = false;
+    }
+  }
+
+  #attachChild(child: MacosHelperChildProcess): void {
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', chunk => this.#consumeStdout(child, chunk));
+    child.stderr?.on('data', chunk => {
+      if (this.#child !== child) return;
+      const message = String(chunk).trim();
+      if (message) this.#log('info', 'macOS helper stderr', { message: message.slice(0, 500) });
+    });
+    child.stdin?.on?.('error', error => {
+      if (this.#child === child) this.#handleChildFailure(child, error as Error, true);
+    });
+    child.stdout?.on('error', error => {
+      if (this.#child === child) this.#handleChildFailure(child, error as Error, true);
+    });
+    child.on('error', error => {
+      if (this.#child === child) this.#handleChildFailure(child, error, true);
+    });
+    child.on('exit', (code, signal) => {
+      if (this.#child !== child) return;
+      const exit = new Error(`macOS helper exited (code ${code ?? 'null'}, signal ${signal ?? 'null'})`);
+      this.#child = null;
+      this.#capabilities = [];
+      this.#childExitResolve?.();
+      this.#childExitResolve = null;
+      this.#clearHandshakeTimer();
+      this.#detachChild(child);
+      this.#rejectPending(exit);
+      if (this.#shuttingDown) return;
+      this.#scheduleRestart('macOS helper exited unexpectedly', exit);
+    });
+  }
+
+  #consumeStdout(child: MacosHelperChildProcess, chunk: string | Uint8Array): void {
+    if (this.#child !== child) return;
+    const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+    let offset = 0;
+    while (offset < text.length) {
+      const newline = text.indexOf('\n', offset);
+      if (this.#discardingLine) {
+        if (newline < 0) return;
+        this.#discardingLine = false;
+        offset = newline + 1;
+        continue;
+      }
+      if (newline < 0) {
+        this.#appendLinePart(text.slice(offset));
+        return;
+      }
+      this.#appendLinePart(text.slice(offset, newline));
+      if (this.#discardingLine) {
+        this.#discardingLine = false;
+      } else {
+        const line = this.#lineBuffer.endsWith('\r') ? this.#lineBuffer.slice(0, -1) : this.#lineBuffer;
+        this.#lineBuffer = '';
+        if (line.trim()) this.#handleLine(line);
+      }
+      offset = newline + 1;
+    }
+  }
+
+  #appendLinePart(part: string): void {
+    if (this.#discardingLine) return;
+    if (Buffer.byteLength(this.#lineBuffer) + Buffer.byteLength(part) > HELPER_MAX_LINE_BYTES) {
+      this.#lineBuffer = '';
+      this.#discardingLine = true;
+      this.#log('warn', 'macOS helper emitted an oversized NDJSON line', { limit: HELPER_MAX_LINE_BYTES });
+      return;
+    }
+    this.#lineBuffer += part;
+  }
+
+  #handleLine(line: string): void {
+    if (this.#shuttingDown || this.#terminal) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      this.#log('warn', 'macOS helper emitted invalid NDJSON', { line: line.slice(0, 200) });
+      return;
+    }
+    const result = helperInboundMessageSchema.safeParse(parsed);
+    if (!result.success) {
+      this.#log('warn', 'macOS helper emitted an invalid protocol message', {
+        issues: result.error.issues.map(issue => issue.message),
+      });
+      return;
+    }
+    const message = result.data;
+    if (message.kind === 'response') {
+      this.#handleResponse(message);
+      return;
+    }
+    if (message.event === 'ready') {
+      this.#capabilities = [...message.capabilities];
+      this.#clearHandshakeTimer();
+      this.#setStatus('ready');
+      this.#settleStart('ready');
+      return;
+    }
+    if (message.event === 'displays_changed') {
+      this.#notify('onDisplaysChanged', this.#onDisplaysChanged, message.displays);
+      return;
+    }
+    this.#notify('onDragState', this.#onDragState, {
+      active: message.active,
+      hasFiles: message.hasFiles,
+      displayId: message.displayId,
+      cursor: message.cursor,
+      inWakeZone: message.inWakeZone,
+    });
+  }
+
+  #handleResponse(message: Extract<import('./macos-helper-contract.ts').HelperInboundMessage, { kind: 'response' }>): void {
+    const pending = this.#pending.get(message.id);
+    if (!pending) {
+      this.#log('warn', 'macOS helper returned a response for an unknown request', { id: message.id });
+      return;
+    }
+    this.#pending.delete(message.id);
+    clearTimeout(pending.timer);
+    if (message.ok) pending.resolve(message.data);
+    else pending.reject(new Error(`${message.error.code}: ${message.error.message}`));
+  }
+
+  async #requireReady(): Promise<void> {
+    const status = await this.start();
+    if (status !== 'ready' || !this.#child) {
+      throw new Error(`macOS helper is ${status}`);
+    }
+  }
+
+  #requestWithId(cmd: 'ping' | 'get_displays'): HelperRequest {
+    return { v: HELPER_PROTOCOL_VERSION, id: randomUUID(), cmd };
+  }
+
+  #request(request: HelperRequest): Promise<unknown> {
+    const child = this.#child;
+    if (!child?.stdin || this.#status !== 'ready') {
+      return Promise.reject(new Error('macOS helper is unavailable'));
+    }
+    const validated = helperRequestSchema.parse(request);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!this.#pending.delete(request.id)) return;
+        this.#log('warn', 'macOS helper request timed out', { id: request.id, cmd: request.cmd });
+        reject(new Error(`macOS helper request timed out: ${request.cmd}`));
+      }, this.#requestTimeoutMs);
+      this.#pending.set(request.id, { resolve, reject, timer });
+      try {
+        child.stdin!.write(`${JSON.stringify(validated)}\n`);
+      } catch (error) {
+        this.#pending.delete(request.id);
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  #handleChildFailure(child: MacosHelperChildProcess, error: unknown, kill: boolean): void {
+    if (this.#child !== child) return;
+    this.#child = null;
+    this.#capabilities = [];
+    this.#clearHandshakeTimer();
+    if (kill) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // The process may already be gone.
+      }
+    }
+    this.#detachChild(child);
+    this.#childExitResolve?.();
+    this.#childExitResolve = null;
+    this.#rejectPending(error);
+    if (this.#shuttingDown) return;
+    this.#scheduleRestart('macOS helper failed', error);
+  }
+
+  #scheduleRestart(reason: string, error: unknown): void {
+    if (this.#shuttingDown || this.#terminal || this.#restartTimer) return;
+    const detail = error instanceof Error ? error.message : String(error);
+    if (this.#restartCount >= this.#maxRestarts) {
+      this.#failTerminal('macOS helper restart budget exhausted', { reason, error: detail });
+      return;
+    }
+    const restart = this.#restartCount;
+    this.#restartCount += 1;
+    const delay = this.#baseBackoffMs * (2 ** restart);
+    this.#setStatus('degraded');
+    this.#openStartRequest();
+    this.#log('warn', 'macOS helper restart scheduled', { attempt: restart + 1, delay, reason, error: detail });
+    this.#restartTimer = setTimeout(() => {
+      this.#restartTimer = null;
+      void this.#beginStartAttempt();
+    }, delay);
+  }
+
+  #failTerminal(message: string, error: unknown): void {
+    this.#terminal = true;
+    this.#capabilities = [];
+    this.#clearHandshakeTimer();
+    if (this.#restartTimer) {
+      clearTimeout(this.#restartTimer);
+      this.#restartTimer = null;
+    }
+    this.#setStatus(this.#platform === 'darwin' ? 'degraded' : 'unsupported');
+    this.#rejectPending(error instanceof Error ? error : new Error(String(error)));
+    this.#log('error', message, { error: error instanceof Error ? error.message : String(error) });
+    this.#settleStart(this.#status);
+  }
+
+  #rejectPending(error: unknown): void {
+    const reason = error instanceof Error ? error : new Error(String(error));
+    for (const pending of this.#pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(reason);
+    }
+    this.#pending.clear();
+  }
+
+  async #performShutdown(): Promise<void> {
+    const child = this.#child;
+    if (!child) {
+      this.#rejectPending(new Error('macOS helper shut down'));
+      this.#finishShutdown();
+      return;
+    }
+    const exited = new Promise<void>(resolve => {
+      this.#childExitResolve = resolve;
+    });
+    try {
+      child.stdin?.write(`${JSON.stringify({
+        v: HELPER_PROTOCOL_VERSION,
+        id: randomUUID(),
+        cmd: 'shutdown',
+      } satisfies HelperRequest)}\n`);
+    } catch (error) {
+      this.#log('warn', 'macOS helper shutdown request could not be written', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    if (!await this.#waitForExit(exited, this.#shutdownTimeoutMs)) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // It exited between the timeout and the kill.
+      }
+      await this.#waitForExit(exited, Math.min(this.#shutdownTimeoutMs, 1_000));
+    }
+    if (this.#child === child) {
+      this.#child = null;
+      this.#clearHandshakeTimer();
+      this.#detachChild(child);
+      this.#rejectPending(new Error('macOS helper shut down'));
+    }
+    this.#finishShutdown();
+  }
+
+  async #waitForExit(exited: Promise<void>, timeoutMs: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        exited.then(() => true),
+        new Promise<boolean>(resolve => {
+          timer = setTimeout(() => resolve(false), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  #finishShutdown(): void {
+    this.#childExitResolve = null;
+    this.#capabilities = [];
+    if (this.#restartTimer) {
+      clearTimeout(this.#restartTimer);
+      this.#restartTimer = null;
+    }
+    this.#clearHandshakeTimer();
+    this.#rejectPending(new Error('macOS helper shut down'));
+    this.#setStatus(this.#platform === 'darwin' ? 'degraded' : 'unsupported');
+    this.#settleStart(this.#status);
+  }
+
+  #clearHandshakeTimer(): void {
+    if (!this.#handshakeTimer) return;
+    clearTimeout(this.#handshakeTimer);
+    this.#handshakeTimer = null;
+  }
+
+  #detachChild(child: MacosHelperChildProcess): void {
+    child.stdout?.removeAllListeners('data');
+    child.stdout?.removeAllListeners('error');
+    child.stderr?.removeAllListeners('data');
+    child.stderr?.removeAllListeners('error');
+    child.stdin?.removeAllListeners('error');
+    child.removeAllListeners?.('exit');
+    child.removeAllListeners?.('error');
+  }
+
+  #setStatus(status: HelperStatus): void {
+    if (this.#status === status) return;
+    this.#status = status;
+    this.#notify('onStatusChanged', this.#onStatusChanged, status);
+  }
+
+  #notify<Argument>(
+    name: string,
+    callback: ((argument: Argument) => void) | undefined,
+    argument: Argument,
+  ): void {
+    if (!callback) return;
+    try {
+      callback(argument);
+    } catch (error) {
+      this.#log('warn', `macOS helper ${name} callback failed`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  #log(level: MacosHelperLogEvent['level'], message: string, details?: Record<string, unknown>): void {
+    try {
+      this.#logger({ level, message, ...(details ? { details } : {}) });
+    } catch {
+      // Logging must never break process supervision.
+    }
+  }
+}

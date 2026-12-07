@@ -72,7 +72,7 @@ export function ScreenSettingsSection() {
   };
 
   return (
-    <section className="settings-section space-y-8">
+    <section className="settings-section">
       <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">按需看屏</h1>
       {error && <Alert as="p">{error}</Alert>}
 
@@ -105,12 +105,12 @@ export function ScreenSettingsSection() {
             {permissionLabels[permission]}
           </span>
         }
-        className="space-y-3.5"
+        className="space-y-4"
       >
-        <p className="m-0 max-w-[620px] text-[12px] text-[var(--text-secondary)]">
-          仅在你主动点击「看屏幕」或选择窗口时请求截图。在 macOS 系统设置中允许后需重启 WALLA 生效；开发模式（npm start）下请允许启动它的终端应用或 Electron。
+        <p className="m-0 max-w-[620px] text-[12px] leading-relaxed text-[var(--text-secondary)]">
+          仅在你主动点击「看屏幕」或选择窗口时请求截图。在 macOS 系统设置中授权后需重启 WALLA 生效。
         </p>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 pt-0.5">
           <Button type="button" variant="secondary" size="sm" disabled={loading} onClick={() => void refresh()}>
             刷新状态
           </Button>

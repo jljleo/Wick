@@ -120,9 +120,13 @@ test('快捷键冲突与伴侣控制', async () => {
   await userEvent.click(screen.getByLabelText('快捷键'));
   await userEvent.click(await screen.findByRole('option', { name: '关闭' }));
   expect(fake.recordCalls('setCompanionHotkey').at(-1)).toEqual([{ hotkey: 'disabled' }]);
-  await userEvent.click(screen.getByLabelText('在桌面显示 WALLA 小方盒'));
-  await userEvent.click(screen.getByRole('button', { name: '重置小方盒位置' }));
-  expect(fake.recordCalls('setCompanionVisible')[0]).toEqual([{ visible: false }]); expect(fake.recordCalls('resetCompanionPosition')).toHaveLength(1);
+  await userEvent.click(screen.getByLabelText('专注/投屏隐身'));
+  await userEvent.click(screen.getByRole('button', { name: '唤出灵动岛' }));
+  expect(fake.recordCalls('setCompanionStealth')).toContainEqual([{ stealth: true }]);
+  expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([
+    { action: 'open_drawer', tab: 'chat', focus: true },
+  ]);
+  expect(screen.queryByText(/小方盒|投喂口/)).not.toBeInTheDocument();
 });
 test('浏览器配对与撤销、扩展目录及打开网页，不显示令牌', async () => {
   const fake = new FakeGoalLeadBridge(); const requestId = crypto.randomUUID(); fake.seedPendingPairing({ requestId, browserId: 'browser', browserName: '浏览器', code: '0123' });

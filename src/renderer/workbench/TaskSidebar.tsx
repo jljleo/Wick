@@ -141,7 +141,7 @@ export function TaskSidebar({
           onClick={() => onSelectTask(null)}
         >
           <ChatRound size={14} aria-hidden="true" />
-          <span>常驻对话</span>
+          <span>WALLA · 专属对话</span>
         </Button>
 
         <Button
@@ -260,12 +260,11 @@ export function TaskSidebar({
                       className={cn(
                         'task-list-item grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 rounded-xl px-3 py-2 pr-8 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
                         active
-                          ? 'bg-[var(--bg-card)]'
+                          ? 'bg-[var(--bg-card)] shadow-[var(--shadow-control)] ring-1 ring-[var(--border-subtle)]'
                           : 'bg-transparent hover:bg-[var(--bg-hover)]/65',
                       )}
                     >
-                      <strong className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium text-[var(--text-primary)]">
-                        {active && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-solid)]" />}
+                      <strong className="flex min-w-0 items-center text-[14px] font-medium text-[var(--text-primary)]">
                         <span className="truncate">{task.title}</span>
                       </strong>
                       <time
@@ -288,8 +287,8 @@ export function TaskSidebar({
                           aria-label="更多操作"
                           title="更多操作"
                           className={cn(
-                            'absolute right-1 h-6 w-6 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100',
-                            menuTaskId === task.id && 'opacity-100 bg-[var(--bg-hover)]',
+                            'pointer-events-none absolute right-1 h-6 w-6 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100',
+                            menuTaskId === task.id && 'pointer-events-auto opacity-100 bg-[var(--bg-hover)]',
                           )}
                           onClick={event => event.stopPropagation()}
                         >

@@ -20,8 +20,10 @@ import { BrowserPeerSession } from '../browser/browser-peer.ts';
 import { resolveLegacyUserDataDir } from './profile-paths.ts';
 import { MAIN_WINDOW_MIN_SIZE, type CompanionPanelPort, type MainWindowPort, type OpenMainWindowInput, type Rect } from './window-topology.ts';
 import { DualWindowController } from './window-topology.ts';
-import { createDeliveryObserver } from './delivery-observer.ts';
+import { createDeliveryObserver, summarizeIslandEnvironment } from './delivery-observer.ts';
 import type { DeliveryTask } from './delivery-observer.ts';
+import { MacosHelperSupervisor, resolveMacosHelperBinaryPath } from './macos-helper.ts';
+import type { MacosHelperChildProcess } from './macos-helper.ts';
 import type { AgentRuntime } from '../core/agent-contract.ts';
 import type { IpcAgentRuntime } from './ipc-actions.ts';
 import type { ScreenOsPort } from '../screen/screen-contract.ts';
@@ -47,6 +49,8 @@ export type HostWindow = {
   moveTop(): void;
   setAlwaysOnTop(value: boolean, level?: string): void;
   setVisibleOnAllWorkspaces(value: boolean, options?: Record<string, unknown>): void;
+  setIgnoreMouseEvents(ignore: boolean, options?: { forward?: boolean }): void;
+  setHiddenInMissionControl?(hidden: boolean): void;
   on(event: string, listener: (...args: never[]) => void): void;
   webContents: {
     id: number;
@@ -101,6 +105,7 @@ export type HostOs = {
     quit(): void;
     on(event: string, listener: (...args: never[]) => void): unknown;
     removeListener(event: string, listener: (...args: never[]) => void): unknown;
+    resourcesPath?: string;
   };
   protocol: {
     registerSchemesAsPrivileged(schemes: unknown[]): void;
@@ -116,14 +121,16 @@ export type HostOs = {
   display: {
     on(event: string, listener: () => void): void;
     removeListener(event: string, listener: () => void): void;
-    getPrimaryDisplay(): { workArea: Rect };
-    getDisplayMatching(bounds: Rect): { workArea: Rect };
+    getPrimaryDisplay(): { id: number; bounds: Rect; workArea: Rect };
+    getDisplayMatching(bounds: Rect): { id: number; bounds: Rect; workArea: Rect };
     getCursorScreenPoint(): { x: number; y: number };
-    getDisplayNearestPoint(point: { x: number; y: number }): { workArea: Rect };
+    getDisplayNearestPoint(point: { x: number; y: number }): { id: number; bounds: Rect; workArea: Rect };
+    getAllDisplays(): Array<{ id: number; bounds: Rect; workArea: Rect }>;
   };
   screen: ScreenOsPort;
   shell: { openExternal(url: string): Promise<void>; openPath?(path: string): Promise<string>; showItemInFolder?(path: string): void };
   forkUtilityProcess(input: { entry: string; args: string[]; env: Record<string, string>; serviceName: string }): HostChildProcess;
+  spawnNativeHelper?(binaryPath: string): MacosHelperChildProcess;
   platform: NodeJS.Platform;
 };
 
@@ -197,8 +204,10 @@ export class HostApp {
   #windows: { companion: HostWindow | null; main: HostWindow | null } = { companion: null, main: null };
   #lead: Workbench | null = null;
   #companion: DualWindowController | null = null;
+  #helper: MacosHelperSupervisor | null = null;
   #tray: HostTray | null = null;
   #displayChangeListener: (() => void) | null = null;
+  #cursorTimer: ReturnType<typeof setInterval> | null = null;
   #appHidden = false;
   #appListeners: Array<{ event: string; listener: (...args: never[]) => void }> = [];
   #beforeQuitListener: ((event: unknown) => void) | null = null;
@@ -272,9 +281,10 @@ export class HostApp {
     this.#companion = new DualWindowController({
       directory: dataDirectory,
       screen: {
-        getPrimaryWorkArea: () => os.display.getPrimaryDisplay().workArea,
-        getWorkAreaForBounds: bounds => os.display.getDisplayMatching(bounds).workArea,
-        getWorkAreaAtCursor: () => os.display.getDisplayNearestPoint(os.display.getCursorScreenPoint()).workArea,
+        getPrimaryDisplay: () => os.display.getPrimaryDisplay(),
+        getDisplayMatching: bounds => os.display.getDisplayMatching(bounds),
+        getDisplayAtCursor: () => os.display.getDisplayNearestPoint(os.display.getCursorScreenPoint()),
+        getAllDisplays: () => os.display.getAllDisplays(),
       },
       shortcuts: {
         register: (accelerator, callback) => os.globalShortcut.register(accelerator, callback),
@@ -290,6 +300,44 @@ export class HostApp {
     if (hotkeyState.hotkeyConflict) {
       this.#logger.warn('companion.hotkey.conflict', { hotkey: hotkeyState.hotkey });
     }
+    const controller = this.#companion;
+    const refreshHelperGeometry = async () => {
+      if (!this.#helper || !this.#companion) return;
+      const displays = await this.#helper.getDisplays();
+      this.#companion.setHelperDisplays(displays);
+      await this.#helper.setDragZones(this.#companion.getDragWakeZones());
+    };
+    this.#helper = new MacosHelperSupervisor({
+      binaryPath: resolveMacosHelperBinaryPath({
+        isPackaged: app.isPackaged,
+        resourcesPath: app.resourcesPath,
+        appPath: app.getAppPath(),
+      }),
+      ...(os.spawnNativeHelper
+        ? { spawn: binaryPath => os.spawnNativeHelper!(binaryPath) }
+        : {}),
+      onDisplaysChanged: displays => {
+        this.#companion?.setHelperDisplays(displays);
+        void this.#helper?.setDragZones(this.#companion?.getDragWakeZones() ?? []).catch(() => {});
+      },
+      onDragState: state => { this.#companion?.setDragState(state); },
+      onStatusChanged: status => {
+        this.#companion?.setHelperStatus(status);
+        if (status === 'ready') void refreshHelperGeometry().catch(() => {});
+      },
+      logger: event => {
+        const details = { message: event.message, ...event.details };
+        if (event.level === 'error') this.#logger?.error('macos_helper', details);
+        else if (event.level === 'warn') this.#logger?.warn('macos_helper', details);
+        else this.#logger?.info('macos_helper', details);
+      },
+    });
+    controller.setHelperStatus(this.#helper.getStatus());
+    void this.#helper.start().catch(error => {
+      this.#logger?.warn('macos_helper.start.failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    });
     const forkWorker = (marker: string, entry: 'control' | 'session') => os.forkUtilityProcess({
       entry: entry === 'session' ? 'pi-session-worker.mjs' : 'pi-control-worker.mjs',
       args: ['--goallead-agent', marker],
@@ -344,6 +392,7 @@ export class HostApp {
     });
     await this.#lead.recover();
     this.#delivery.reset(this.#lead.workspace().tasks);
+    this.observeWorkspace();
     this.#logger.info('workspace.recovered');
     const resourceRoot = app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath
       ? process.resourcesPath
@@ -369,9 +418,15 @@ export class HostApp {
     await this.openCompanionWindow();
     await this.openMainWindowInstance();
     this.setupTray();
-    this.#displayChangeListener = () => { this.#companion?.reclampToDisplay(); };
+    this.#displayChangeListener = () => {
+      this.#companion?.handleDisplayChange(this.#os.display.getAllDisplays());
+      this.#syncCursorTimer();
+      this.#syncDragZones();
+    };
     os.display.on('display-metrics-changed', this.#displayChangeListener);
+    os.display.on('display-added', this.#displayChangeListener);
     os.display.on('display-removed', this.#displayChangeListener);
+    this.#syncCursorTimer();
     this.#listenApp('did-resign-active', () => {
       const window = this.#windows.companion;
       if (!this.#closed && window && !window.isDestroyed() && !window.webContents.isDevToolsFocused()) {
@@ -406,7 +461,7 @@ export class HostApp {
   async startFailure(error: unknown) {
     this.#logger?.error('app.start.failed', { errorName: error instanceof Error ? error.name : typeof error });
     this.#os.dialog.showErrorBox('WALLA 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
-    await this.#browserBridge?.close().catch(() => {});
+    await this.#closeResources(true);
     this.#os.app.quit();
   }
 
@@ -425,33 +480,75 @@ export class HostApp {
     return this.#closing;
   }
 
-  async #closeResources(): Promise<void> {
+  async #closeResources(bestEffort = false): Promise<void> {
     const { app, ...os } = this.#os;
     this.#logger?.info('app.shutdown.start');
     this.#ready = false;
-    await this.#lead?.shutdown();
+    const attempt = async (resource: string, operation: () => Promise<void> | void) => {
+      try {
+        await operation();
+      } catch (error) {
+        if (!bestEffort) throw error;
+        this.#logger?.warn('app.shutdown.resource.failed', {
+          resource,
+          errorName: error instanceof Error ? error.name : typeof error,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+    await attempt('workbench', () => this.#lead?.shutdown());
+    const helper = this.#helper;
+    this.#helper = null;
+    this.#clearCursorTimer();
     if (this.#displayChangeListener) {
       os.display.removeListener('display-metrics-changed', this.#displayChangeListener);
+      os.display.removeListener('display-added', this.#displayChangeListener);
       os.display.removeListener('display-removed', this.#displayChangeListener);
       this.#displayChangeListener = null;
     }
+    await helper?.shutdown().catch(error => {
+      this.#logger?.warn('macos_helper.shutdown.failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    });
     for (const { event, listener } of this.#appListeners) app.removeListener(event, listener);
     this.#appListeners = [];
-    await this.#companion?.dispose();
+    await attempt('companion', () => this.#companion?.dispose());
     this.#tray?.destroy();
     this.#tray = null;
-    await this.#agentRuntime?.shutdown();
-    await this.#browserBridge?.close();
+    await attempt('agent_runtime', () => this.#agentRuntime?.shutdown());
+    await attempt('browser_bridge', () => this.#browserBridge?.close());
     for (const channel of this.#handlers) os.ipcMain.removeHandler(channel);
     this.#handlers.clear();
-    this.#store?.close();
+    await attempt('store', () => this.#store?.close());
     this.#logger?.info('app.shutdown.end');
-    await this.#logger?.flush();
+    await attempt('logger', () => this.#logger?.flush());
     if (this.#beforeQuitListener) {
       app.removeListener('before-quit', this.#beforeQuitListener);
       this.#beforeQuitListener = null;
     }
     this.#closed = true;
+  }
+
+  #clearCursorTimer(): void {
+    if (!this.#cursorTimer) return;
+    clearInterval(this.#cursorTimer);
+    this.#cursorTimer = null;
+  }
+
+  #syncCursorTimer(): void {
+    if (this.#os.display.getAllDisplays().length < 2) {
+      this.#clearCursorTimer();
+      return;
+    }
+    if (this.#cursorTimer) return;
+    this.#cursorTimer = setInterval(() => { this.#companion?.followCursor(); }, 300);
+    this.#cursorTimer.unref?.();
+  }
+
+  #syncDragZones(): void {
+    if (!this.#helper || !this.#companion) return;
+    void this.#helper.setDragZones(this.#companion.getDragWakeZones()).catch(() => {});
   }
 
   observeWorkspace() {
@@ -461,11 +558,11 @@ export class HostApp {
     const mainWindow = this.#windows.main;
     const mainVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
     this.#companion.pruneUnreadTasks(new Set(tasks.filter(task => !task.archivedAt).map(task => task.id)));
-    const { unreadIds, showBubble } = this.#delivery.observe(tasks as DeliveryTask[], {
-      homeTaskId: state.homeTaskId, mainVisible, companionVisible: state.visible, mode: state.mode,
+    const { unreadIds } = this.#delivery.observe(tasks as DeliveryTask[], {
+      homeTaskId: state.homeTaskId, mainVisible,
     });
+    this.#companion.setEnvironment(summarizeIslandEnvironment(tasks as DeliveryTask[], state.homeTaskId));
     if (unreadIds.length) this.#companion.markTasksUnread(unreadIds);
-    if (showBubble) this.#companion.setMode('bubble', { focus: false });
   }
 
   syncWorkspace(urgent: boolean) {
@@ -503,18 +600,6 @@ export class HostApp {
         revealBrowserExtension: async () => {
           os.shell.showItemInFolder?.(browserBridge.getBridgeInfo().extensionPath);
         },
-        showCompanionMenu: async () => {
-          if (!companion || this.#closed) return;
-          const state = companion.getState();
-          const hotkey = !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
-          const menu = os.menu.build([
-            { label: '唤出投喂口', ...(hotkey ? { accelerator: hotkey } : {}), click: () => this.summonCompanion() },
-            { label: '打开工作台', click: () => this.#companion?.openMainWindow({ view: 'workbench' }) },
-            { type: 'separator' },
-            { label: '隐藏桌面小方盒', click: () => { void this.#companion?.setVisible(false); } },
-          ]);
-          menu.popup?.({ window: this.#windows.companion ?? undefined });
-        },
         reportRendererEvent: (event, errorName) => {
           this.#logger?.warn('renderer.event', { event, errorName });
         },
@@ -538,7 +623,7 @@ export class HostApp {
         if (channel === IPC_MANIFEST.getCompanionState.channel && event.sender === this.#windows.main?.webContents as never) {
           this.#companion?.consumePendingNavigation();
         }
-        if (channel === IPC_MANIFEST.sendTaskMessage.channel || channel === IPC_MANIFEST.interveneTask.channel) this.observeWorkspace();
+        if ('syncScope' in IPC_MANIFEST[method] && IPC_MANIFEST[method].syncScope === 'workspace') this.observeWorkspace();
         log?.('ipc.end', { channel, requestId, durationMs: Date.now() - startedAt, ok: true });
         return { ok: true, value };
       } catch (error) {
@@ -614,12 +699,12 @@ export class HostApp {
   updateTrayMenu() {
     if (!this.#tray) return;
     const state = this.#companion?.getState();
-    const visible = state?.visible ?? true;
+    const stealth = state?.stealth ?? false;
     const summonAccelerator = state && !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
     this.#tray.setContextMenu(this.#os.menu.build([
-      { label: '唤出投喂口', ...(summonAccelerator ? { accelerator: summonAccelerator } : {}), click: () => this.summonCompanion() },
+      { label: '唤出灵动岛', ...(summonAccelerator ? { accelerator: summonAccelerator } : {}), click: () => this.summonCompanion() },
       { label: '打开工作台', click: () => this.#companion?.openMainWindow({ view: 'workbench' }) },
-      { label: visible ? '隐藏桌面小方盒' : '显示桌面小方盒', click: () => { void this.#companion?.setVisible(!visible); } },
+      { label: stealth ? '退出专注/投屏隐身' : '专注/投屏隐身', click: () => { void this.#companion?.setStealth(!stealth); } },
       { label: '偏好设置', click: () => this.#companion?.openMainWindow({ view: 'settings', settingsSection: 'general' }) },
       { type: 'separator' },
       { label: '退出 WALLA', click: () => this.#os.app.quit() },
@@ -715,12 +800,12 @@ export class HostApp {
     if (!companion || this.#windows.companion || this.#closed) return;
     const appWindow = this.#os.createWindow({
       ...companion.getInitialCompanionBounds(), title: 'WALLA', frame: false, transparent: true,
-      hasShadow: false, backgroundColor: '#00000000', alwaysOnTop: true, maximizable: false,
-      fullscreenable: false, resizable: false, skipTaskbar: true, show: false,
+      hasShadow: false, backgroundColor: '#00000000', enableLargerThanScreen: true, hiddenInMissionControl: true,
+      alwaysOnTop: true, maximizable: false, fullscreenable: false, resizable: false, skipTaskbar: true, show: false,
       ...(this.#os.platform === 'darwin' ? { type: 'panel' as const } : {}), webPreferences: this.webPreferences(),
     });
     this.#windows.companion = appWindow;
-    appWindow.setAlwaysOnTop(true, 'floating');
+    appWindow.setAlwaysOnTop(true, 'status');
     appWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     const port: CompanionPanelPort = {
       getBounds: () => appWindow.getBounds(), setBounds: bounds => appWindow.setBounds(bounds),
@@ -731,6 +816,7 @@ export class HostApp {
         appWindow.webContents.focus();
       },
       hide: () => appWindow.hide(), isVisible: () => appWindow.isVisible(), isDestroyed: () => appWindow.isDestroyed(),
+      setIgnoreMouseEvents: (ignore, options) => appWindow.setIgnoreMouseEvents(ignore, options),
       sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
     };
     this.configureWindow(appWindow);
@@ -739,11 +825,10 @@ export class HostApp {
     };
     appWindow.on('blur', handleBlur);
     appWindow.webContents.on('blur', handleBlur);
-    appWindow.on('moved', () => { if (!appWindow.isDestroyed()) this.#companion?.handleCompanionMoved(appWindow.getBounds()); });
     appWindow.on('close', event => {
       if (!this.#closed) {
         (event as unknown as { preventDefault(): void }).preventDefault();
-        this.#companion?.setMode('buddy', { focus: false });
+        this.#companion?.handleSurface({ action: 'collapse' });
       }
     });
     appWindow.on('closed', () => { this.#companion?.detachCompanion(port); if (this.#windows.companion === appWindow) this.#windows.companion = null; });

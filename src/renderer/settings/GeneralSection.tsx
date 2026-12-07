@@ -23,7 +23,7 @@ export function GeneralSection() {
   const isLight = state?.theme === 'light';
 
   return (
-    <section className="settings-section space-y-8">
+    <section className="settings-section">
       <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">通用</h1>
       {error && <Alert as="p">{error}</Alert>}
 
@@ -34,10 +34,10 @@ export function GeneralSection() {
             aria-pressed={!isLight}
             onClick={() => void apply({ theme: 'dark' })}
             className={cn(
-              'flex items-center gap-3 rounded-xl px-3.5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
+              'flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
               !isLight
-                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium ring-1 ring-[var(--accent-solid)]/60'
-                : 'bg-[var(--bg-elevated)]/55 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+                ? 'border-[var(--accent-solid)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-card)]/70 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
             )}
           >
             <span aria-hidden="true" className="inline-flex h-8 w-10 shrink-0 items-end justify-end rounded-lg border border-white/15 bg-[#171719] p-1">
@@ -51,10 +51,10 @@ export function GeneralSection() {
             aria-pressed={isLight}
             onClick={() => void apply({ theme: 'light' })}
             className={cn(
-              'flex items-center gap-3 rounded-xl px-3.5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
+              'flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
               isLight
-                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium ring-1 ring-[var(--accent-solid)]/60'
-                : 'bg-[var(--bg-elevated)]/55 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+                ? 'border-[var(--accent-solid)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-card)]/70 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
             )}
           >
             <span aria-hidden="true" className="inline-flex h-8 w-10 shrink-0 items-end justify-end rounded-lg border border-black/15 bg-[#FAF8F4] p-1">

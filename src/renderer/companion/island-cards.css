@@ -1,0 +1,345 @@
+.island-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  max-height: min(420px, calc(100vh - var(--island-safe-top, 0px) - 24px));
+  padding: 2px 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #F5F2EC;
+}
+
+.island-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.island-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.island-card-title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.island-card-status {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border: 1px solid rgba(244, 180, 75, 0.32);
+  border-radius: 999px;
+  background: rgba(217, 132, 22, 0.16);
+  color: #F4B44B;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.island-queue-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.island-queue-count {
+  min-width: 32px;
+  color: #A19B91;
+  font-size: 12px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.island-queue-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #A19B91;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.island-queue-button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: #F5F2EC;
+}
+
+.island-queue-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.island-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+
+.island-card-summary {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: #A19B91;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.island-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.island-card-footer-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.island-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.island-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: #070709;
+  color: #F5F2EC;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.island-button:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: #1F1F23;
+}
+
+.island-button.is-primary {
+  border-color: #D98416;
+  background: #D98416;
+  color: #070709;
+  font-weight: 600;
+}
+
+.island-button.is-primary:hover:not(:disabled) {
+  border-color: #F4B44B;
+  background: #F4B44B;
+}
+
+.island-button.is-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: #A19B91;
+}
+
+.island-button.is-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: #F5F2EC;
+}
+
+.island-button.is-compact {
+  min-height: 24px;
+  padding: 0 8px;
+}
+
+.island-button[aria-pressed="true"] {
+  border-color: rgba(244, 180, 75, 0.45);
+  background: rgba(217, 132, 22, 0.16);
+  color: #F4B44B;
+}
+
+.island-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.island-button:focus-visible,
+.island-queue-button:focus-visible,
+.island-delivery-thumbnail:focus-visible,
+.island-input:focus-visible {
+  outline: 2px solid #F4B44B;
+  outline-offset: 1px;
+}
+
+.island-approval-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.island-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.island-input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: #070709;
+  color: #F5F2EC;
+  font-size: 12px;
+}
+
+.island-input::placeholder {
+  color: #948E84;
+}
+
+.island-input:focus {
+  border-color: rgba(244, 180, 75, 0.6);
+}
+
+.island-questions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.island-question {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.island-question legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: #A19B91;
+  font-size: 12px;
+}
+
+.island-question-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.island-card-error {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--danger-border);
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--status-red);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.island-delivery-thumbnail {
+  width: 100%;
+  max-height: 148px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 8px;
+  background: #070709;
+  cursor: zoom-in;
+}
+
+.island-delivery-thumbnail img {
+  display: block;
+  width: 100%;
+  max-height: 148px;
+  object-fit: cover;
+}
+
+.island-quicklook {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-height: calc(100vh - var(--island-safe-top, 0px) - 24px);
+}
+
+.island-quicklook-fallback {
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 12px;
+  background: #171719;
+  color: #F5F2EC;
+}
+
+.island-quicklook-fallback-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.island-quicklook-fallback-note {
+  margin: 0;
+  color: #A19B91;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+[data-reduce-motion="true"] .island-card,
+[data-reduce-motion="true"] .island-button,
+[data-reduce-motion="true"] .island-queue-button {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .island-card,
+  .island-button,
+  .island-queue-button {
+    transition: none;
+  }
+}

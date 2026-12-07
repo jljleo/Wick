@@ -135,12 +135,12 @@ export function TaskDetail({
 
   return (
     <div className="task-detail flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-app)]">
-      <div className="group/header shrink-0 px-6 pt-3 pb-3">
+      <div className="group/header relative z-10 shrink-0 border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-6 pt-3 pb-3">
         <div className="mx-auto w-full max-w-[768px]">
         <div className="mb-2">
           <Button type="button" variant="ghost" size="xs" className="task-return -ml-2" onClick={() => onSelectTask(null)}>
             <ArrowLeft size={13} aria-hidden="true" />
-            <span>返回 WALLA</span>
+            <span>返回专属对话</span>
           </Button>
         </div>
 
@@ -276,7 +276,7 @@ export function TaskDetail({
       <div
         ref={contentRef}
         onScroll={updateScrollPin}
-        className="task-content relative min-h-0 flex-1 overflow-y-auto px-6 py-4"
+        className="task-content relative min-h-0 flex-1 overflow-y-auto px-6 pt-4 pb-6"
       >
         <div className="mx-auto flex w-full max-w-[768px] flex-col gap-4 pb-2">
           {!detail ? (

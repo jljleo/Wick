@@ -56,15 +56,15 @@ export function BrowserSection() {
   const statusText = !info?.running
     ? '桥接服务未运行'
     : connectedCount > 0
-      ? `● 已连接 ${connectedCount} 个浏览器 · 端口 ${info.port}`
-      : `桥接服务就绪（端口 ${info.port}）· 等待浏览器连接`;
+      ? `● 已连接 ${connectedCount} 个浏览器`
+      : '桥接服务就绪 · 等待浏览器连接';
 
   return (
-    <section className="settings-section space-y-8">
+    <section className="settings-section">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">日常浏览器</h1>
         <Badge
-          variant={!info?.running ? 'idle' : connectedCount > 0 ? 'done' : 'accent'}
+          variant={!info?.running ? 'idle' : connectedCount > 0 ? 'done' : 'idle'}
           className={info?.running && connectedCount > 0 ? 'browser-live' : undefined}
         >
           {statusText}

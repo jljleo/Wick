@@ -1,27 +1,75 @@
-import { useEffect, useRef, useState, type JSX, type PointerEvent } from 'react';
-import { More } from 'reicon-react';
+import { useEffect, useRef, useState, type CSSProperties, type JSX, type PointerEvent } from 'react';
 import type { BrowserTarget } from '../../electron/contract.ts';
+import type { IslandDisplayForm, IslandDisplayGeometry, IslandSurface } from '../../electron/island-machine.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
-import { selectPendingInterventions, selectWorkTasks, useAppStore } from '../store/app-store.ts';
-import { QuickLookView } from '../components/QuickLookView.tsx';
-import { WallaBuddySvg, type BuddyMood } from './WallaBuddySvg.tsx';
-import { CommandBar } from './CommandBar.tsx';
-import { GlanceBubble } from './GlanceBubble.tsx';
+import { selectWorkTasks, useAppStore } from '../store/app-store.ts';
+import { IslandApprovalCard } from './IslandApprovalCard.tsx';
+import { IslandDeliveryCard } from './IslandDeliveryCard.tsx';
+import { IslandDrawer } from './IslandDrawer.tsx';
+import { IslandDropZone } from './IslandDropZone.tsx';
+import { IslandHoverPeek } from './IslandHoverPeek.tsx';
+import { IslandLiveWings } from './IslandLiveWings.tsx';
+import { IslandQuickLook } from './IslandQuickLook.tsx';
+import { IslandReservedSlots } from './IslandReservedSlots.tsx';
+import { ISLAND_HIT_SELECTOR, ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './companion.css';
 
-interface DragSession {
-  pointerId: number;
-  startX: number;
-  startY: number;
-  originX: number;
-  originY: number;
-  dragged: boolean;
-  rafId: number | null;
-  lastX: number;
-  lastY: number;
+const HOVER_OPEN_DELAY_MS = 170;
+const HOVER_LEAVE_DELAY_MS = 140;
+
+const FALLBACK_GEOMETRY: IslandDisplayGeometry = {
+  form: 'pill',
+  displayId: 0,
+  notchWidth: 0,
+  notchHeight: 0,
+  safeAreaTop: 0,
+  canvasWidth: 720,
+  canvasHeight: 560,
+};
+
+function IslandEars(): JSX.Element {
+  return (
+    <>
+      <svg className="island-ear island-ear-left" data-testid="island-ear" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+        <path d="M12 0H0C6.6 0 12 5.4 12 12V0Z" />
+      </svg>
+      <svg className="island-ear island-ear-right" data-testid="island-ear" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+        <path d="M12 0H0C6.6 0 12 5.4 12 12V0Z" />
+      </svg>
+    </>
+  );
 }
 
-const DRAG_THRESHOLD_PX = 7;
+function IslandFrame({
+  surface,
+  form,
+  expanded = false,
+  children,
+}: {
+  surface: IslandSurface;
+  form: IslandDisplayForm;
+  expanded?: boolean;
+  children: JSX.Element | Array<JSX.Element | false | null>;
+}): JSX.Element {
+  const notch = form === 'notch';
+  return (
+    <section
+      data-testid="island-shell"
+      data-island-hit="true"
+      data-island-surface={surface}
+      data-island-form={form}
+      className={`island-shell island-form-${form} island-surface-${surface}${notch && surface !== 'idle' ? ' has-ears' : ''}`}
+      style={expanded ? { paddingTop: 'max(8px, var(--island-safe-top))' } : undefined}
+    >
+      {notch && <IslandEars />}
+      {children}
+    </section>
+  );
+}
+
+function hitTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest(ISLAND_HIT_SELECTOR));
+}
 
 export function CompanionRoot(): JSX.Element {
   const state = useAppStore(state => state.companionState);
@@ -32,14 +80,73 @@ export function CompanionRoot(): JSX.Element {
   const bootstrapFailed = useAppStore(state => state.bootstrapFailed);
   const reloadAll = useAppStore(state => state.reloadAll);
   const [draft, setDraft] = useState('');
-  const [previewDraftDirty, setPreviewDraftDirty] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
-  const mode = state?.mode ?? 'buddy';
-  const previousMode = useRef(mode);
   const [target, setTarget] = useState<BrowserTarget | undefined>();
+  const [dropNotice, setDropNotice] = useState<string | null>(null);
+  const [previewDraftDirty, setPreviewDraftDirty] = useState(false);
   const request = useRef<{ operationId: string; requestId: string; taskId?: string; text: string; stagedImageIds: string[] } | null>(null);
-  const dragRef = useRef<DragSession | null>(null);
-  const suppressClickRef = useRef(false);
+  const passthroughRef = useRef<boolean | null>(null);
+  const overIslandRef = useRef(false);
+  const previewWasOpenRef = useRef(false);
+  const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoveringRef = useRef(false);
+
+  const surface = state?.surface ?? 'idle';
+  const geometry = state?.displayGeometry ?? FALLBACK_GEOMETRY;
+  const reduceMotion = state?.reduceMotion ?? false;
+  const tasks = selectWorkTasks(workspace?.tasks ?? [], state?.homeTaskId ?? null).filter(task => task.archivedAt === null);
+  const renderedSurface: IslandSurface = surface;
+  const quickLookTaskId = state?.previewTaskId ?? null;
+  const showQuickLook = renderedSurface === 'input' && Boolean(quickLookTaskId);
+  const renderedSurfaceRef = useRef(renderedSurface);
+  renderedSurfaceRef.current = renderedSurface;
+
+  const clearTimer = (timer: { current: ReturnType<typeof setTimeout> | null }) => {
+    if (timer.current !== null) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+  };
+
+  const setPassthrough = (ignore: boolean) => {
+    if (passthroughRef.current === ignore) return;
+    passthroughRef.current = ignore;
+    void getDesktopApi().setCompanionMousePassthrough({ ignore }).catch(() => {
+      if (passthroughRef.current === ignore) passthroughRef.current = null;
+    });
+  };
+
+  const schedulePassthroughRestore = () => {
+    clearTimer(leaveTimerRef);
+    leaveTimerRef.current = setTimeout(() => {
+      leaveTimerRef.current = null;
+      setPassthrough(true);
+      if (hoveringRef.current) {
+        hoveringRef.current = false;
+        void getDesktopApi().setCompanionHover({ hovering: false }).catch(() => {});
+      }
+    }, HOVER_LEAVE_DELAY_MS);
+  };
+
+  const onPointerActivity = (event: PointerEvent<HTMLElement>, leaving = false) => {
+    const over = !leaving && hitTarget(event.target);
+    overIslandRef.current = over;
+    if (over) {
+      clearTimer(leaveTimerRef);
+      setPassthrough(false);
+      if (renderedSurfaceRef.current === 'idle' && !hoveringRef.current && hoverOpenTimerRef.current === null) {
+        hoverOpenTimerRef.current = setTimeout(() => {
+          hoverOpenTimerRef.current = null;
+          if (renderedSurfaceRef.current !== 'idle' || hoveringRef.current) return;
+          hoveringRef.current = true;
+          void getDesktopApi().setCompanionHover({ hovering: true }).catch(() => { hoveringRef.current = false; });
+        }, HOVER_OPEN_DELAY_MS);
+      }
+      return;
+    }
+    clearTimer(hoverOpenTimerRef);
+    schedulePassthroughRestore();
+  };
 
   useEffect(() => {
     for (const task of workspace?.tasks ?? []) {
@@ -48,160 +155,173 @@ export function CompanionRoot(): JSX.Element {
   }, [workspace, details, refreshTask]);
 
   useEffect(() => {
-    if (previousMode.current === 'preview' && mode !== 'preview') {
-      setPreviewDraftDirty(false);
-      void window.goallead?.setCompanionDraftDirty({ dirty: false });
+    if (showQuickLook) {
+      previewWasOpenRef.current = true;
+      return;
     }
-    previousMode.current = mode;
-  }, [mode]);
+    if (!previewWasOpenRef.current) return;
+    previewWasOpenRef.current = false;
+    setPreviewDraftDirty(false);
+    if (renderedSurfaceRef.current === 'approval') return;
+    try {
+      void getDesktopApi().setCompanionDraftDirty({ dirty: false }).catch(() => {});
+    } catch { /* bridge torn down */ }
+  }, [showQuickLook]);
+
+  useEffect(() => () => {
+    if (!previewWasOpenRef.current) return;
+    try {
+      void getDesktopApi().setCompanionDraftDirty({ dirty: false }).catch(() => {});
+    } catch { /* bridge torn down */ }
+  }, []);
 
   useEffect(() => {
-    if (mode !== 'preview') return;
+    if (!showQuickLook) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !previewDraftDirty
-        && !document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) {
-        void getDesktopApi().setCompanionMode({ mode: 'buddy', focus: false });
+        && !document.querySelector(ISLAND_OVERLAY_SELECTOR)) {
+        void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, previewDraftDirty]);
+  }, [showQuickLook, previewDraftDirty]);
 
-  useEffect(() => () => {
-    const active = dragRef.current;
-    if (active?.rafId !== null && active?.rafId !== undefined) cancelAnimationFrame(active.rafId);
+  useEffect(() => {
+    const hasOverlay = () => Boolean(document.querySelector(ISLAND_OVERLAY_SELECTOR));
+    const sync = () => {
+      if (hasOverlay()) {
+        clearTimer(leaveTimerRef);
+        setPassthrough(false);
+      } else if (!overIslandRef.current) {
+        schedulePassthroughRestore();
+      }
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['role', 'data-radix-popper-content-wrapper'],
+    });
+    return () => observer.disconnect();
   }, []);
 
-  const tasks = selectWorkTasks(workspace?.tasks ?? [], state?.homeTaskId ?? null).filter(task => task.archivedAt === null);
-  const pending = selectPendingInterventions(tasks);
-  const runningTask = tasks.find(task => task.status === 'running');
-  const firstPending = pending[0];
-  const waitingTask = firstPending ? tasks.find(task => task.id === firstPending.taskId) : undefined;
-  const mood: BuddyMood = pending.length ? 'waiting'
-    : runningTask ? 'running'
-      : tasks.some(task => task.status === 'paused') ? 'paused'
-        : tasks.some(task => task.status === 'failed') ? 'failed'
-          : 'idle';
-  const unreadActiveCount = (state?.unreadTaskIds ?? []).filter(id => tasks.some(task => task.id === id)).length;
-  const hoverLabel = waitingTask ? `待处理: ${waitingTask.title}`
-    : runningTask ? `进行中: ${runningTask.title}`
-      : unreadActiveCount > 0 ? `${unreadActiveCount} 条新进展`
-        : '点击下达任务';
-  const fallbackTask = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-  const activePreviewTaskId = state?.previewTaskId ?? fallbackTask?.id ?? null;
+  useEffect(() => () => {
+    clearTimer(leaveTimerRef);
+    clearTimer(hoverOpenTimerRef);
+  }, []);
 
-  const onPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
-    if (event.button !== 0) return;
-    const originX = state?.bounds.x ?? 0;
-    const originY = state?.bounds.y ?? 0;
-    dragRef.current = {
-      pointerId: event.pointerId,
-      startX: event.screenX,
-      startY: event.screenY,
-      originX,
-      originY,
-      dragged: false,
-      rafId: null,
-      lastX: originX,
-      lastY: originY,
-    };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+  const openDrawer = (tab: 'chat' | 'tasks') => {
+    void getDesktopApi().setCompanionSurface({ action: 'open_drawer', tab, focus: true }).catch(() => {});
   };
-
-  const onPointerMove = (event: PointerEvent<HTMLButtonElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const dx = event.screenX - drag.startX;
-    const dy = event.screenY - drag.startY;
-    if (!drag.dragged && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
-    if (!drag.dragged) setIsDragging(true);
-    drag.dragged = true;
-    drag.lastX = Math.round(drag.originX + dx);
-    drag.lastY = Math.round(drag.originY + dy);
-    if (drag.rafId === null) {
-      drag.rafId = requestAnimationFrame(() => {
-        const current = dragRef.current;
-        if (!current) return;
-        current.rafId = null;
-        void getDesktopApi().moveCompanion({ x: current.lastX, y: current.lastY, commit: false }).catch(() => {});
-      });
-    }
+  const openWorkbench = () => {
+    void getDesktopApi().openMainWindow({ view: 'workbench' }).catch(() => {});
   };
-
-  const finishDrag = (event: PointerEvent<HTMLButtonElement>, commitFromEvent: boolean) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    if (drag.rafId !== null) {
-      cancelAnimationFrame(drag.rafId);
-      drag.rafId = null;
-    }
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-    if (drag.dragged) {
-      const finalX = commitFromEvent ? Math.round(drag.originX + (event.screenX - drag.startX)) : drag.lastX;
-      const finalY = commitFromEvent ? Math.round(drag.originY + (event.screenY - drag.startY)) : drag.lastY;
-      suppressClickRef.current = true;
-      void getDesktopApi().moveCompanion({ x: finalX, y: finalY, commit: true }).catch(() => {});
-    }
-    setIsDragging(false);
-    dragRef.current = null;
-  };
-
-  const openMenu = () => {
-    void getDesktopApi().showCompanionMenu().catch(() => {});
-  };
+  const rootStyle = {
+    background: 'transparent',
+    '--island-notch-width': `${geometry.notchWidth}px`,
+    '--island-notch-height': `${geometry.notchHeight}px`,
+    '--island-safe-top': `${Math.max(geometry.notchHeight, geometry.safeAreaTop)}px`,
+  } as CSSProperties;
 
   return (
-    <main data-testid="companion-root" className={`companion-root companion-${mode}${mode === 'bubble' && state?.bubbleBelow ? ' companion-bubble-below' : ''}`} style={{ background: 'transparent' }}>
+    <main
+      data-testid="companion-root"
+      data-display-form={geometry.form}
+      data-surface={surface}
+      data-reduce-motion={String(reduceMotion)}
+      className="companion-root island-root"
+      style={rootStyle}
+      onPointerMove={event => onPointerActivity(event)}
+      onPointerLeave={event => onPointerActivity(event, true)}
+    >
       {bootstrapFailed && lastError ? (
-        <div role="alert" className="companion-card flex w-full items-center justify-between gap-2 px-3 py-2 text-[12px] text-[var(--status-red)]">
-          <span className="min-w-0 truncate">{lastError}</span>
+        <section data-testid="island-shell" data-island-hit="true" className="island-shell island-form-pill island-bootstrap">
+          <div role="alert" className="companion-card island-bootstrap-card">
+            <span>{lastError}</span>
+            <button type="button" className="companion-btn companion-btn-secondary companion-btn-sm" onClick={() => void reloadAll()}>
+              重试
+            </button>
+          </div>
+        </section>
+      ) : renderedSurface === 'stealth' ? null : renderedSurface === 'idle' ? (
+        <IslandFrame surface="idle" form={geometry.form}>
+          {geometry.form === 'pill' && (
+            <span className="island-idle-pill" aria-hidden="true">
+              <i className="island-idle-dot" />
+              WALLA
+            </span>
+          )}
           <button
             type="button"
-            className="companion-btn companion-btn-secondary companion-btn-sm shrink-0"
-            onClick={() => void reloadAll()}
-          >
-            重试
-          </button>
-        </div>
-      ) : (
-        <>
-          {mode === 'buddy' && (
-        <>
-          <button
-            type="button"
-            className={`buddy-button${isDragging ? ' is-dragging' : ''}`}
-            aria-label="WALLA 桌面伴侣"
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={event => finishDrag(event, true)}
-            onPointerCancel={event => finishDrag(event, false)}
-            onContextMenu={event => { event.preventDefault(); openMenu(); }}
-            onClick={() => {
-              if (suppressClickRef.current) {
-                suppressClickRef.current = false;
-                return;
-              }
-              void getDesktopApi().setCompanionMode(pending.length > 0 || unreadActiveCount > 0 ? { mode: 'bubble', focus: true } : { mode: 'command', focus: true });
+            className="island-idle-trigger"
+            aria-label="WALLA 灵动岛"
+            onClick={() => openDrawer('chat')}
+          />
+        </IslandFrame>
+      ) : renderedSurface === 'hover_peek' ? (
+        <IslandFrame surface="hover_peek" form={geometry.form} expanded>
+          <IslandHoverPeek
+            onOpenChat={() => openDrawer('chat')}
+            onOpenTasks={() => openDrawer('tasks')}
+            onOpenWorkbench={openWorkbench}
+          />
+        </IslandFrame>
+      ) : renderedSurface === 'live_tasks' ? (
+        <IslandFrame surface="live_tasks" form={geometry.form}>
+          <IslandLiveWings tasks={tasks} form={geometry.form} onOpenTasks={() => openDrawer('tasks')} />
+        </IslandFrame>
+      ) : renderedSurface === 'desktop_control' || renderedSurface === 'voice_listening' ? (
+        <IslandFrame surface={renderedSurface} form={geometry.form}>
+          <IslandReservedSlots surface={renderedSurface} form={geometry.form} />
+        </IslandFrame>
+      ) : renderedSurface === 'drop_zone' ? (
+        <IslandFrame surface="drop_zone" form={geometry.form} expanded>
+          <IslandDropZone onDropNotice={setDropNotice} onOpenDrawer={() => openDrawer('chat')} />
+        </IslandFrame>
+      ) : renderedSurface === 'approval' ? (
+        <IslandFrame surface="approval" form={geometry.form} expanded>
+          <IslandApprovalCard onDraftDirtyChange={dirty => {
+            try {
+              void getDesktopApi().setCompanionDraftDirty({ dirty }).catch(() => {});
+            } catch { /* bridge torn down */ }
+          }} />
+        </IslandFrame>
+      ) : renderedSurface === 'delivery' ? (
+        <IslandFrame surface="delivery" form={geometry.form} expanded>
+          <IslandDeliveryCard />
+        </IslandFrame>
+      ) : showQuickLook && quickLookTaskId ? (
+        <IslandFrame surface="input" form={geometry.form} expanded>
+          <IslandQuickLook
+            taskId={quickLookTaskId}
+            onClose={() => void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {})}
+            onOpenInWorkbench={taskId => {
+              void getDesktopApi().openMainWindow({ view: 'workbench', taskId }).catch(() => {});
+              void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
             }}
-          >
-            <WallaBuddySvg mood={mood} reduceMotion={state?.reduceMotion ?? false} />
-            <span className="buddy-hover-pill" aria-hidden="true">{hoverLabel}</span>
-            {pending.length > 0 && <span className="buddy-badge" data-testid="companion-pending-badge">{pending.length}</span>}
-          </button>
-          <button
-            type="button"
-            className="buddy-menu-trigger"
-            aria-label="伴侣快捷操作"
-            onClick={openMenu}
-          >
-            <More size={14} strokeWidth={1.6} aria-hidden="true" />
-          </button>
-        </>
-      )}
-      {mode === 'command' && <CommandBar draft={draft} setDraft={setDraft} target={target} setTarget={setTarget} request={request} />}
-      {mode === 'bubble' && <GlanceBubble />}
-      {mode === 'preview' && (activePreviewTaskId && tasks.some(task => task.id === activePreviewTaskId) ? <div className="companion-preview-surface"><QuickLookView taskId={activePreviewTaskId} onClose={() => void getDesktopApi().setCompanionMode({ mode: 'buddy', focus: false })} onOpenInWorkbench={taskId => { void getDesktopApi().openMainWindow({ view: 'workbench', taskId }); void getDesktopApi().setCompanionMode({ mode: 'buddy', focus: false }); }} onDraftDirtyChange={dirty => { setPreviewDraftDirty(dirty); void getDesktopApi().setCompanionDraftDirty({ dirty }); }} /></div> : <div className="companion-preview-surface"><p>任务不可用。</p><button type="button" onClick={() => void getDesktopApi().setCompanionMode({ mode: 'buddy', focus: false })}>回到小方盒</button></div>)}
-        </>
+            onDraftDirtyChange={dirty => {
+              setPreviewDraftDirty(dirty);
+              try {
+                void getDesktopApi().setCompanionDraftDirty({ dirty }).catch(() => {});
+              } catch { /* bridge torn down */ }
+            }}
+          />
+        </IslandFrame>
+      ) : (
+        <IslandFrame surface="input" form={geometry.form} expanded>
+          <IslandDrawer
+            draft={draft}
+            setDraft={setDraft}
+            target={target}
+            setTarget={setTarget}
+            request={request}
+            dropNotice={dropNotice}
+            onClearDropNotice={() => setDropNotice(null)}
+          />
+        </IslandFrame>
       )}
     </main>
   );

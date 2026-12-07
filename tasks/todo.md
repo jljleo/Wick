@@ -81,14 +81,38 @@
     - 最新验证快照：`npm run check`（`tsc --noEmit` + `check:pi-sdk` + `check:ui`）、`npm run build`、`npm test`（UI **191/191**，10 文件零意外 `console.error`；Node/Electron **275/275**，无跳过）、`npm run smoke:ui -- --preset all --theme both --size 960x640`（双主题 **46** 张截图，零 console/page error）及 `git diff --check` 全通过；复检子 Agent 检查全部关键截图确认无顶栏遮挡与裁切。
     - **UI 组件规范化、9 项审查修复与复盘加固（2026-12-06）**：补全 `src/renderer/components/ui/` 原语（`alert-dialog`、`popover`、`switch`、`alert`、`setting-row`、`dialog`/`tabs`/`tooltip`/`select` 组合原语），全量迁移业务层移除直接 `@radix-ui/*` 导入并删除 `ToggleSwitch.tsx`；完成 `deleteTask` 同盘隔离区原子清理 `screen-*` + `sessions/`（DB 失败完整回滚）、`reconcileImageSubmissions` 提交后清理失败芯片对账、`readSavedSessionUsage` 放开 >32 MiB 会话用量恢复、`ArtifactGallery` 失败不缓存与 2 MiB 大图阈值、共享 `readValidatedSessionEntries` 单一校验真源、`check-ui-guardrails.mjs` 增设 `@radix-ui/*` 边界 / 非预览设置页烟测全覆盖 / 禁止无用 `ui/index` 导出桶三条机械护栏，并同步 `CODING_STANDARDS.md`、`AGENTS.md`、`README.md` 与 `docs/architecture.md`。最终验证：`npm run check`、`npm run build`、UI **191/191**（10 文件）、Node/Electron **276/276**（无跳过）、`npm run smoke:ui`（双主题 **48** 张截图含全部可用设置页，零 console/page error）与 `git diff --check` 全通过。
   - 未覆盖：真实供应商目录/视觉模型调用、macOS 全屏 Space 与真实快捷键冲突态仍待人工验收。
+- [x] **WALLA v2 灵动岛、主动操控与语音改版 Wayfinder 规划与双形态原型签收（2026-12-06）**：完成 [v2 规划地图](../.scratch/walla-island-pivot/map.md) 全部调研与决策（技术调研 01–03、核心决策 04–08、原型验真 [09](../.scratch/walla-island-pivot/issues/09-prototype-dynamic-island-and-auto-task-flow.md)），本轮**未修改 `src/` 业务代码**：
+  - 交付离线状态机原型 [walla-island-prototype.html](../.scratch/walla-island-pivot/prototype/walla-island-prototype.html) 与高保真 Figma 设计稿 [`WALLA v2 — Dynamic Island & Workbench`](https://www.figma.com/design/lTDzP4Fb3lo3jV80oWIBOB)（覆盖 7 大灵动岛活态、刘海贴合 `[对话 | 任务 N]` 顶部统一抽屉、三段式底栏与暗/浅双主题主工作台共存校验）；
+  - 同步更新 [GLOSSARY.md](../GLOSSARY.md)、修订 [ADR-0001](../docs/adr/0001-dual-window-companion-topology.md)、新增 [ADR-0003](../docs/adr/0003-auto-context-and-desktop-control-boundary.md)，并将现行代码底座、v2 冻结规格与 7 波次重排路线同步回写 [PRODUCT.md](../PRODUCT.md)、[DESIGN.md](../DESIGN.md)、[docs/requirements.md](../docs/requirements.md) 与本文档。
+- [x] **WALLA Wave 1 / Ticket 01–04（2026-12-06）**：Shared Swift Helper 监管、固定透明画布、8 级表面仲裁、多屏跟随与点击穿透、刘海贴合 `[对话 | 任务 N]` 抽屉及三段式底栏已完成。Ticket 04 定向 UI **48/48**，全量 `npm run check`、`npm run build`、`npm test` 通过（UI **217/217**，Node/Electron **291/291**）；真实 Electron 固定画布、共存、隐身与 v3 持久化用例通过。
+- [x] **WALLA Wave 1 / Ticket 05（2026-12-06）**：单卡 FIFO 待办、短结果交付、岛内 QuickLook 与「快捷键与伴侣」设置同步完成。新增 `island-cards.css` 与 `island-cards.test.tsx`；交付/待办卡全部迁移到 `setCompanionSurface` / `openMainWindow`，零 `resizeCompanion`；设置页改为「顶部灵动岛」，仅保留「专注/投屏隐身」与「唤出灵动岛」，无 v1 小方盒文案。
+  - 验证快照：`npm run check`、`npm run build` 通过；UI **229/229**（12 文件）、Node/Electron **291/291**（无跳过）；定向 `island-cards` + `settings` **28/28**、`companion` **43/43**、真实 Electron 伴侣窗 **1/1**。未运行 `smoke:ui` 与 `package:smoke`（归 Ticket 06）；真实 Finder 拖放与物理双屏迁移待真机验收。
+- [x] **WALLA Wave 1 / Ticket 06（2026-12-07）**：v1 死代码与 6 个过渡 IPC 清理完成，`CommandBar.tsx` / `GlanceBubble.tsx` 已删除，`WallaBuddySvg` 保留并继续用于主工作台；57 个 invoke 精确双射；真实 Electron 补强 `CGWindowLayer === 25` 与主窗聚焦时灵动岛不遮挡顶栏的 OS 坐标断言。
+  - 验证快照：`npm run check`、`npm run build`、`npm test`、`git diff --check` 通过；UI **238/238**（13 文件）、Node/Electron **296/296**（0 skipped、0 failed）；`npm run smoke:ui -- --preset all --theme both --size 960x640` 生成双主题 **60** 张截图、零 console/page error，10 张联系表已实际目检；`npm run package:dir && npm run package:smoke` 通过，`walla-helper` 可执行并完成 `ready → ping → shutdown` 真实握手（未配置 macOS 公证）。
+  - **独立双轴审阅 11 项修复**：审批卡 `Esc`/「收起」抑制当前待办、显式聚焦退出隐身、切换表面清理陈旧拖拽/悬停/预览状态、启动失败统一释放资源；审批草稿单一上报并在卸载时复位、`--text-muted` 统一 `#948E84`、暂停追问 4000 字/普通消息 20000 字前置校验与 80% 计数、交付截图复用有界缓存、清理 v1 死代码与 `.island-icon-button` 冲突、补齐 Effect 依赖并统一遮罩选择器；`smoke:ui` 新增「任务 N」标签截图，PRODUCT / ADR-0001 / DESIGN / architecture 过期表述同步修正。复检补修：抽屉移出鼠标不再触发收起，暂停/取消在慢刷新前先收回抽屉焦点；`summonCommand()` 与任务抽屉切换清理 `previewTaskId` / `dragInWakeZone` / `hovering`，进入隐身清理悬停与拖拽唤醒态。
+  - **端到端与 UI/UX 深度复检修复（2026-12-07）**：修复 4 项 P0 缺陷与多项 P1 体验问题——重写灵动岛 Composer 为整宽两行单一表面 + 圆形 `↑` 发送按钮并默认收起网页上下文横幅、「任务 N」标签页隐藏聊天输入框、移除重复目标标签与双层嵌套黑框、封死浅色模式对黑曜岛变量与 Radix Portal 的穿透、优化两翼居中与审批/交付 macOS 按钮顺序；修复主工作台 QuickLook `DialogContent` 被 `relative` 覆盖 `fixed` 导致飞出视口、岛内截图预览透明窗遮罩泄漏与 CSS `translate` 偏移、任务详情顶栏滚穿、模型选择器供应商吸顶与图标列对齐、浅色模式主按钮白字对比度、全仓统一「WALLA · 专属对话」/「灵动岛与快捷键」文案与设置页间距；解除 [electron-builder.yml](../electron-builder.yml) 硬编码个人证书哈希（改默认 `identity: null` 避免非交互打包阻塞）；在 `test/companion-window.test.ts` 与 `scripts/ui-smoke.mjs` 补齐输入框宽度比、任务页隐藏输入框、QuickLook 视口边界、岛内遮罩透明与模型浮层锚点机械断言。
+  - 人工真机未覆盖：MacBook 物理刘海精准贴合、外接屏插拔迁移、系统自动隐藏菜单栏 / 原生全屏 Space 顶边、真实 Finder 文件拖近刘海唤醒、系统菜单栏与托盘点击穿透。
 
-## 下一步：分阶段实施路线图
+## v2 分波次实施路线图（共 7 个 Wave；Wave 1 已完成）
 
-1. **Phase 2 — L2 核心新能力（分 2A / 2B / 2C 三波次推进，保持 SQLite v8）**：
-   - **Phase 2A — 已完成**（[Phase 2A 规格](../.scratch/walla-phase2a-screen-multimodal/spec.md)）：Pi `ImageContent` 传图、粘贴/拖入、一键光标屏/单窗抓取、非视觉模型阻断、阅后即焚与「按需看屏」设置均已落地；
-   - **Phase 2B — 本地文件沙箱、受控命令与统一 `Approval`**：主进程 `CapabilityHub` 独占执行（Worker 保持 `noTools: 'builtin'`）、默认 `Artifact` 目录 + 拖入只读 `Local Path` + `Folder Grant`（已授权目录流畅读写、废纸篓删除逐次审批）、无默认短超时的三档受控 `Command` 与「本地文件与授权」设置页（`Approval` 崩溃作废、免批记忆仅进程内有效）；
-   - **Phase 2C — 本地 `Skill` 与主进程共享懒加载 `MCP`**：`data/skills/` + 手动添加外部技能目录（不覆盖内置 6 项 `Skill`）、主进程引入 `@modelcontextprotocol/sdk` 共享连接池（`deferred` 懒加载、配置指纹重审信任、非明确只读进 `Approval`）与「命令、技能与 MCP」设置页。
-2. **Phase 3 — 不限并发调度、全能力 `needs_review` 与 SQLite v9 迁移**：
-   - 解除 `Workbench` 全局单锁与设置锁（不限并发 + 空闲 worker LRU 休眠）、落地 `(browserId, tabId)` 排他租约与独立 Chrome 工作窗、`Folder Grant` 读共享/写互斥、FIFO `Intervention` 队列及保留 `usage_records` 的 v8→v9 平滑迁移。
-3. **Phase 4 — 物理品牌重命名与打包验收**：
-   - 统一将 `CodeLead` / `goallead` 迁移为 `WALLA` / `walla`（兼容用户配置与历史数据目录），清理 `.scratch/walla-desktop-assistant/`，跑通全量测试与 macOS 打包烟测。
+> 下一前沿：Wave 2。
+
+1. **[已完成] Wave 1 — Shared Swift Helper 与顶部灵动岛窗口闭环**（对标 [ADR-0001](../docs/adr/0001-dual-window-companion-topology.md) / 08 / 09；Ticket 01–06，2026-12-07 验收）：
+   - 落地共用签名轻量 Swift Helper（`NSScreen.safeAreaInsets` / `auxiliaryTopLeftArea` / `auxiliaryTopRightArea` 刘海探测、多屏迁移与全局拖拽唤醒）+ 透明 `enableLargerThanScreen` GPU 变形灵动岛窗口；
+   - 实现 7 种活态、8 级优先级仲裁、刘海贴合 `[对话 | 任务 N]` 顶部抽屉与三段式底栏、主窗聚焦时顶部灵动岛常驻不隐身与托盘投屏一键隐身，替换 v1 浮窗小方盒并同步清理死代码。
+   - 验收证据与未覆盖真机项见上方 Ticket 06 快照。
+2. **Wave 2 — 开源零付费语音链路接入**（对标 03 / 07）：
+   - `utilityProcess` 隔离接入 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small` STT + 可选 `Kokoro-82M` TTS，带镜像切换与模型校验，保持 `connect-src 'none'`），叠加 macOS 原生语音零下载兜底；
+   - 实现 `Alt+Space` 长按对讲机 / 短按免手按统一入口、实时 `×` 取消与 `↑` 提前提交、「以声回声」短句播报及原始录音纯内存零落盘。
+3. **Wave 3 — `Home`（专属对话）、Agent 自动拆分 `Task` 与浏览器重审**（对标 04 / 05）：
+   - 实现 `Home`（中文界面「WALLA · 专属对话」：简单问答直答 / 明确复合目标自动拆出并发 `Task` / 近期主题智能续接与一键覆盖兜底），主工作台单 `Task` 详情输入框保持上下文隔离；
+   - 解耦无扩展只读公开网页抓取，将已连接 Chrome 扩展保留为隐身后台 `WALLA` 标签组加速器（仅关闭自建临时标签，永不关用户浏览器与既有标签），自动路由 `只读抓取 > Chrome 扩展 > 桌面操控`。
+4. **Wave 4 — 静默自动看屏、L2.5/L3 混合桌面操控与统一审批**（对标 [ADR-0003](../docs/adr/0003-auto-context-and-desktop-control-boundary.md) / 06）：
+   - 实现发送/停麦触发的 `ScreenCaptureKit` 零闪烁单帧隐身抓取 + `NSWorkspace`/`AXUIElement` 感知（绝不在岛常驻挂「看屏中」提示、敏感窗口遮蔽与 `session.jsonl` 过滤，保留非视觉模型阻断与设置关闭开关）；
+   - 实现 `AXUIElement`/URL 优先 + `CGEvent`/中文剪贴板保存还原兜底 + 前台桌面互斥锁、简化 2 档 `Approval` 与三层急停（显眼急停条 + `Option+Esc` 动态 `.defaultTap` 热键 + 人类鼠键接管立即挂起 `needs_review`）。
+5. **Wave 5 — 本地文件沙箱、受控命令、`Skill` 与懒加载共享 `MCP`（原 Phase 2B / 2C，保持 SQLite v8）**：
+   - 主进程 `CapabilityHub` 独占执行（`Artifact` 默认目录 + 拖入只读 `Local Path` + `Folder Grant` 流畅读写 + 废纸篓逐次审批 + 无默认短超时三档受控 `Command`）+ `data/skills/`/外部技能目录 + `@modelcontextprotocol/sdk` 共享懒加载连接池（配置指纹重审）。
+6. **Wave 6 — 不限并发调度、排他租约与 SQLite `v8→v9` 平滑迁移（原 Phase 3）**：
+   - 解除 `Workbench` 全局单锁与设置锁（不限并发 + 空闲 worker LRU 休眠）、`(browserId, tabId)` 排他租约与独立 Chrome 工作窗、`Folder Grant` 读共享/写互斥、FIFO `Intervention` 队列及完整保留 `data/pi/` 与 `usage_records` 的 `v8→v9` 事务迁移。
+7. **Wave 7 — 物理品牌重命名、权限引导与打包验收（原 Phase 4）**：
+   - 统一迁移 `CodeLead` / `goallead` → `WALLA` / `walla`（兼容既有用户配置与历史用量目录）、多系统权限（屏幕录制 + 麦克风 + 辅助功能）渐进式引导、清理历史规划临时目录并跑通全量检查与 macOS 打包签名烟测。（定时/周期任务 `Schedules / Cron` 暂缓至 v2 之后演进）

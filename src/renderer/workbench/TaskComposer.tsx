@@ -258,7 +258,15 @@ export function TaskComposer({
           <PromptInputTextarea
             ref={textareaRef}
             aria-label="任务消息"
-            placeholder={paused ? '输入介入指令…' : task.status === 'running' ? '任务正在执行，可暂停或停止后再输入…' : '告诉 WALLA 要做什么…'}
+            placeholder={
+              blocked
+                ? ''
+                : paused
+                  ? '输入介入指令…'
+                  : task.status === 'running'
+                    ? '任务正在执行，可暂停或停止后再输入…'
+                    : '告诉 WALLA 你想做什么…'
+            }
             value={draft.text}
             disabled={busy || blocked}
             readOnly={task.status === 'running'}
@@ -280,8 +288,6 @@ export function TaskComposer({
             <p className="mt-1 mb-0 text-[12px] text-[var(--status-amber)]">请先处理上方待办。</p>
           ) : paused ? (
             <p className="mt-1 mb-0 text-[12px] text-[var(--text-secondary)]">任务已暂停，可发送介入指令。</p>
-          ) : task.status === 'running' ? (
-            <p className="mt-1 mb-0 text-[12px] text-[var(--text-secondary)]">任务正在执行，可暂停或停止；本轮结束后可继续输入。</p>
           ) : null}
 
           {notice && (

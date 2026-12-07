@@ -45,7 +45,7 @@ describe('WALLA workbench', () => {
     const sidebar = screen.getByLabelText('任务列表');
     const main = document.querySelector('.workbench-main');
     expect(sidebar.nextElementSibling).toBe(main);
-    const permanent = within(sidebar).getByRole('button', { name: '常驻对话' });
+    const permanent = within(sidebar).getByRole('button', { name: 'WALLA · 专属对话' });
     expect(permanent).not.toHaveAttribute('aria-current');
     expect(within(sidebar).getByRole('button', { name: /失败工作/ })).toHaveTextContent('失败');
     expect(within(sidebar).queryByText('sample')).not.toBeInTheDocument();
@@ -113,7 +113,7 @@ describe('WALLA workbench', () => {
     fake.workspace.tasks[0]!.participants = [{ sessionId: task.primarySessionId, name: 'WALLA', model: { provider: 'example', model: 'task-special-model', thinkingLevel: 'medium' }, status: 'idle', action: '', error: null, skillIds: ['browser-use'], toolIds: ['list_tabs'] }];
     await mount(fake, task.id);
     await waitFor(() => expect(screen.getAllByText('task-special-model')).toHaveLength(2));
-    await userEvent.click(screen.getByRole('button', { name: '返回 WALLA' }));
+    await userEvent.click(screen.getByRole('button', { name: '返回专属对话' }));
     expect(screen.getByText('sample')).toBeInTheDocument();
     expect(screen.queryByText('task-special-model')).not.toBeInTheDocument();
   });
@@ -788,7 +788,7 @@ describe('WALLA workbench', () => {
     await userEvent.type(homeInput, '未发草稿');
     await userEvent.click(screen.getByRole('button', { name: /整理财报/ }));
     expect(await screen.findByLabelText('任务标题')).toHaveValue('整理财报');
-    await userEvent.click(screen.getByRole('button', { name: '返回 WALLA' }));
+    await userEvent.click(screen.getByRole('button', { name: '返回专属对话' }));
     expect(await screen.findByLabelText('WALLA 消息')).toHaveValue('请帮我 未发草稿');
     expect(screen.getByText(`@${research.title}`)).toBeInTheDocument();
   });
@@ -947,7 +947,7 @@ describe('WALLA workbench', () => {
 
     await userEvent.click(reference);
     expect(await screen.findByLabelText('任务标题')).toHaveValue('整理新的竞品报告');
-    await userEvent.click(screen.getByRole('button', { name: '返回 WALLA' }));
+    await userEvent.click(screen.getByRole('button', { name: '返回专属对话' }));
     expect(await screen.findByRole('button', { name: '打开任务 整理新的竞品报告' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));

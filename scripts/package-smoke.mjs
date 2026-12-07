@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { access, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { _electron as electron } from 'playwright';
 
 if (process.platform !== 'darwin') throw new Error('package:smoke 目前只验证 macOS 产物。');
@@ -9,10 +12,52 @@ if (process.platform !== 'darwin') throw new Error('package:smoke 目前只验�
 const appBundle = process.env.GOALLEAD_APP ?? join(process.cwd(), 'release/mac-arm64/GoalLead.app');
 const resources = join(appBundle, 'Contents/Resources');
 const extensionRoot = resolve(resources, 'extensions/chromium');
+const helperBinary = resolve(resources, 'native/walla-helper');
 const userData = await mkdtemp(join(tmpdir(), 'goallead-package-smoke-'));
 let app;
 try {
   await access(join(extensionRoot, 'manifest.json'));
+  await access(helperBinary);
+  assert.notEqual((await stat(helperBinary)).mode & 0o111, 0, 'walla-helper 必须可执行。');
+  const helper = spawn(helperBinary, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const helperExited = new Promise((resolveExit, rejectExit) => {
+    const timer = setTimeout(() => rejectExit(new Error('walla-helper 未在 shutdown 后退出。')), 10_000);
+    helper.once('error', error => { clearTimeout(timer); rejectExit(error); });
+    helper.once('exit', code => { clearTimeout(timer); resolveExit(code); });
+  });
+  const lines = createInterface({ input: helper.stdout });
+  const mailbox = [];
+  const waiters = [];
+  lines.on('line', line => {
+    let message;
+    try { message = JSON.parse(line); } catch { message = null; }
+    const waiter = waiters.findIndex(item => item.predicate(message));
+    if (waiter >= 0) waiters.splice(waiter, 1)[0].resolve(message);
+    else mailbox.push(message);
+  });
+  const nextMessage = predicate => {
+    const index = mailbox.findIndex(predicate);
+    if (index >= 0) return Promise.resolve(mailbox.splice(index, 1)[0]);
+    return new Promise((resolveMessage, reject) => {
+      const timer = setTimeout(() => reject(new Error('walla-helper 握手超时。')), 10_000);
+      waiters.push({ predicate, resolve: message => { clearTimeout(timer); resolveMessage(message); } });
+    });
+  };
+  const ready = await nextMessage(message => message?.kind === 'event' && message?.event === 'ready');
+  assert.equal(ready.v, 1);
+  assert.ok(ready.capabilities.includes('display_geometry') && ready.capabilities.includes('drag_monitor'));
+  const pingId = `ping-${randomUUID()}`;
+  helper.stdin.write(`${JSON.stringify({ v: 1, id: pingId, cmd: 'ping' })}\n`);
+  const ping = await nextMessage(message => message?.kind === 'response' && message?.id === pingId);
+  assert.equal(ping.ok, true);
+  assert.equal(ping.data.pong, true);
+  const shutdownId = `shutdown-${randomUUID()}`;
+  helper.stdin.write(`${JSON.stringify({ v: 1, id: shutdownId, cmd: 'shutdown' })}\n`);
+  const shutdown = await nextMessage(message => message?.kind === 'response' && message?.id === shutdownId);
+  assert.equal(shutdown.ok, true);
+  const exitCode = await helperExited;
+  lines.close();
+  assert.equal(exitCode, 0);
   const env = { ...process.env, GOALLEAD_USER_DATA_DIR: userData, GOALLEAD_BRIDGE_PORT: '0' };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.ELECTRON_RENDERER_URL;
