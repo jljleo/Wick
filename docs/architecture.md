@@ -69,7 +69,7 @@ React Renderer（不可信呈现边界：src/renderer/）
 
 ### `data/voice-settings.json`（v1）字段字典与语音边界
 
-Wave 2 语音链路全部归宿主所有：`src/electron/csp.mjs` 保持 `connect-src 'none'`，Renderer 从不调用 `getUserMedia`；原始 PCM 仅在活动轮次内存中流转，转写完成后立即丢弃，绝不写入磁盘。Tier 0 由 Swift Helper `native_speech` 提供零下载兜底（`SpeechTranscriber` / `SFSpeechRecognizer` + `AVSpeechSynthesizer`），Tier 1 由隔离 `utilityProcess` 执行本地模型推理；模型按 `data/models/voice/<modelId>/` 原子下载、SHA-256 校验与镜像回退，SQLite 仍为 v8。
+Wave 2 语音链路全部归宿主所有：`src/electron/csp.mjs` 保持 `connect-src 'none'`，Renderer 从不调用 `getUserMedia`；原始 PCM 仅在活动轮次内存中流转，转写完成后立即丢弃，绝不写入磁盘。`VoiceStateSnapshot` 里的 `partialTranscript` / `lastTranscript` 只是宿主内存中的瞬时展示字段（供灵动岛实时字幕与最近一次结果使用），同样不落盘、不进入诊断报告；`scripts/doctor.mjs` 仅输出脱敏的模型文件数/字节数、权限摘要与 `voice-worker.log` 告警，绝不打印转写文本或原始音频。Tier 0 由 Swift Helper `native_speech` 提供零下载兜底（`SpeechTranscriber` / `SFSpeechRecognizer` + `AVSpeechSynthesizer`），Tier 1 由隔离 `utilityProcess` 执行本地模型推理；模型按 `data/models/voice/<modelId>/` 原子下载、SHA-256 校验与镜像回退，SQLite 仍为 v8。
 
 `VoicePreferences`（`src/voice/voice-preferences.ts`）以 `0o600` 同目录临时文件 + `rename` 原子替换写入，校验失败时保留原文件并回退默认值：
 
@@ -107,7 +107,7 @@ v3 明确移除 `x` / `y` 与 `visible`：灵动岛位置由当前屏幕的物�
 
 - **能力与调试隔离**：跨进程能力动作仅携带通用 `peerActionSchema`（`kind:'capability'` + 能力 ID），浏览器动作 schema 在 `BrowserCapability` adapter 边界按 `.strict()` 校验，仅放行无凭据 `http:` / `https:` URL；`BrowserBridgeServer`（校验 `Origin: chrome-extension://`、4 位核对码与独立凭证）与 `CdpRelay`（随机端口与路径口令）把原始 CDP 严锁在主进程内；断连或退出绝不关闭用户浏览器或标签。
 - **CSP 与文件校验**：`src/electron/csp.mjs` 维持严格 nonce CSP（生产态 `connect-src 'none'`、`img-src 'self' data:`）；浏览器动作截图读取校验事件归属、相对路径、`realpath` 边界、`<= 10 MiB` 与 PNG 魔数；多模态图片附件的 `32 MiB` 多格式校验边界见上文「按需看屏与多模态持久化边界」。
-- **语音信任边界**：麦克风与播报只经宿主 `VoiceService` 与 Swift Helper/隔离语音 Worker；`sherpa-onnx-node` 仅允许 `src/voice/voice-worker.ts`（构建为 `dist/electron/voice-worker.mjs`）加载，机械护栏会拒绝 `src/electron/`、`src/core/` 与主进程 bundle 的运行时导入；语音设置与状态快照不含原始音频、转写全文或凭据，诊断报告同样脱敏。
+- **语音信任边界**：麦克风与播报只经宿主 `VoiceService` 与 Swift Helper/隔离语音 Worker；`sherpa-onnx-node` 仅允许 `src/voice/voice-worker.ts`（构建为 `dist/electron/voice-worker.mjs`）加载，机械护栏会拒绝 `src/electron/`、`src/core/` 与主进程 bundle 的运行时导入；语音设置不含原始音频、转写全文或凭据；状态快照仅携带内存态瞬时的 `partialTranscript` / `lastTranscript`，不含原始音频或凭据，诊断报告同样脱敏且不打印转写文本或音频。
 
 ## Pi SDK 依赖与升级维护
 

@@ -93,6 +93,7 @@ export class VoiceService {
   #permissions: VoiceStateSnapshot['permissions'] = { microphone: 'unknown', speechRecognition: 'unknown' };
   #helperSpeechAvailable = false;
   #workerStatus: VoiceStateSnapshot['workerStatus'] = 'idle';
+  #playbackGeneration = 0;
   #speechDetected = false;
   #lastSpeechAt = 0;
   #session = 0;
@@ -190,7 +191,8 @@ export class VoiceService {
       return;
     }
 
-    const tier = this.#selectSttTier();
+    this.#workerStatus = this.#safeWorkerStatus();
+    let tier = this.#selectSttTier();
     if (tier === 'native' && (this.#permissions.speechRecognition === 'denied' || this.#permissions.speechRecognition === 'restricted')) {
       this.#fail(
         'speech_recognition_denied',
@@ -213,8 +215,20 @@ export class VoiceService {
         });
       } catch {
         if (session !== this.#session) return;
-        this.#fail('local_model_error', '本地语音模型加载失败，可稍后重试或切换到系统语音识别。', 'open_voice_settings');
-        return;
+        this.#workerStatus = this.#safeWorkerStatus();
+        if (this.#settings.sttEngine !== 'auto') {
+          this.#fail('local_model_error', '本地语音模型加载失败，可稍后重试或切换到系统语音识别。', 'open_voice_settings');
+          return;
+        }
+        if (this.#permissions.speechRecognition === 'denied' || this.#permissions.speechRecognition === 'restricted') {
+          this.#fail(
+            'speech_recognition_denied',
+            '系统语音识别权限被拒绝。可在「语音交互」设置中下载本地语音模型（Tier 1），无需系统语音识别权限。',
+            'open_voice_settings',
+          );
+          return;
+        }
+        tier = 'native';
       }
     }
     if (session !== this.#session) return;
@@ -285,10 +299,13 @@ export class VoiceService {
   }
 
   async speakReply(markdown: string): Promise<void> {
+    if (this.#phase === 'starting' || this.#phase === 'listening' || this.#phase === 'transcribing') return;
     if (!this.#settings.ttsEnabled) return;
     const text = extractSpokenSummary(markdown);
     if (!text) return;
+    this.#playbackGeneration += 1;
     await this.#stopPlaybackInternal();
+    const gen = this.#playbackGeneration;
     const tier = this.#selectTtsTier();
     this.#activeTtsTier = tier;
     this.#phase = 'speaking';
@@ -301,11 +318,14 @@ export class VoiceService {
           text,
           speed: this.#settings.ttsSpeed,
         });
+        if (gen !== this.#playbackGeneration || this.#phase !== 'speaking') return;
         await this.#audioPort.playPcm({ sampleRate, pcm16 });
       } else {
+        if (gen !== this.#playbackGeneration || this.#phase !== 'speaking') return;
         await this.#audioPort.speakNative({ text, rate: this.#settings.ttsSpeed });
       }
     } catch {
+      if (gen !== this.#playbackGeneration || this.#phase !== 'speaking') return;
       this.#fail('tts_failed', '语音播报失败。');
     }
   }
@@ -350,7 +370,12 @@ export class VoiceService {
       return;
     }
     if (action === 'ptt_end') {
-      if (this.#phase === 'listening' && this.#triggerMode === 'push_to_talk') void this.stopCapture();
+      if (this.#triggerMode !== 'push_to_talk') return;
+      if (this.#phase === 'listening') {
+        void this.stopCapture();
+      } else if (this.#phase === 'starting') {
+        void this.cancelCapture();
+      }
       return;
     }
     if (this.#phase === 'listening') {
@@ -582,6 +607,7 @@ export class VoiceService {
   }
 
   async #stopPlaybackInternal(): Promise<void> {
+    this.#playbackGeneration += 1;
     if (this.#phase === 'speaking') {
       this.#phase = 'idle';
       this.#activeTtsTier = null;

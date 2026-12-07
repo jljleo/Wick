@@ -270,8 +270,8 @@ function finishStt(): string {
   const state = requireStt();
   try {
     state.vad.flush();
-    const popped = popSegments(state);
-    const segments = popped > 0
+    popSegments(state);
+    const segments = state.segments.length > 0
       ? [...state.segments]
       : state.pendingSamples > 0 ? [concatSamples(state.pending)] : [];
     return transcribe(state, segments);

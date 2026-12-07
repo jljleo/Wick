@@ -95,6 +95,7 @@ interface AppStore {
   activeNavigation: Navigation | null;
   companionHandoff: CompanionHandoff | null;
   voiceState: VoiceStateSnapshot | null;
+  voiceDrafts: VoiceTranscriptDraftEvent[];
   voiceDraft: VoiceTranscriptDraftEvent | null;
   lastError: string | null;
   bootstrap(): Promise<() => void>;
@@ -115,7 +116,7 @@ interface AppStore {
   clearNavigation(): void;
   consumeCompanionHandoff(): CompanionHandoff | null;
   refreshVoice(): Promise<VoiceStateSnapshot>;
-  consumeVoiceDraft(): VoiceTranscriptDraftEvent | null;
+  consumeVoiceDraft(match?: (draft: VoiceTranscriptDraftEvent) => boolean): VoiceTranscriptDraftEvent | null;
   clearVoiceDraft(): void;
   clearError(): void;
   resetForTest(): void;
@@ -124,7 +125,7 @@ interface AppStore {
 const initial = () => ({
   hydrated: false, bootstrapFailed: false, companionState: null, workspace: null, agentState: null,
   browserTree: null, browserBridgeInfo: null, screenContexts: {}, taskDetails: {}, activeNavigation: null,
-  companionHandoff: null, voiceState: null, voiceDraft: null, lastError: null,
+  companionHandoff: null, voiceState: null, voiceDrafts: [], voiceDraft: null, lastError: null,
 });
 
 const emptyScreenContext = (): ScreenContextState => ({
@@ -342,10 +343,20 @@ export const useAppStore = create<AppStore>((set, get) => {
         } else if (event.kind === 'sync') {
           changed.add(event.scope);
           void runScopeSync(event.scope, () => active);
+        } else if (event.kind === 'voice-submitted') {
+          get().trackImageSubmission(event.scope, {
+            taskId: event.taskId,
+            runId: event.runId,
+            imageIds: event.imageIds,
+          });
         }
       });
       const unsubscribeVoice = api.onVoiceState(state => { if (active) set({ voiceState: state }); });
-      const unsubscribeDraft = api.onVoiceTranscriptDraft(draft => { if (active) set({ voiceDraft: draft }); });
+      const unsubscribeDraft = api.onVoiceTranscriptDraft(draft => {
+        if (!active) return;
+        const voiceDrafts = [...get().voiceDrafts, draft].slice(-20);
+        set({ voiceDrafts, voiceDraft: voiceDrafts[0] ?? null });
+      });
       try {
         const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState] = await Promise.all([
           api.getCompanionState(), api.getWorkspace(), api.getAgentState(), api.getBrowserTree(), api.getBrowserBridgeInfo(), api.getVoiceState(),
@@ -565,12 +576,20 @@ export const useAppStore = create<AppStore>((set, get) => {
         throw error;
       }
     },
-    consumeVoiceDraft() {
-      const next = get().voiceDraft;
-      if (next) set({ voiceDraft: null });
+    consumeVoiceDraft(match) {
+      const drafts = get().voiceDrafts;
+      const index = match ? drafts.findIndex(match) : 0;
+      if (index < 0 || index >= drafts.length) return null;
+      const next = drafts[index];
+      if (!next) return null;
+      const voiceDrafts = drafts.filter((_, current) => current !== index);
+      set({ voiceDrafts, voiceDraft: voiceDrafts[0] ?? null });
       return next;
     },
-    clearVoiceDraft() { set({ voiceDraft: null }); },
+    clearVoiceDraft() {
+      const drafts = get().voiceDrafts;
+      set({ voiceDrafts: drafts.slice(1), voiceDraft: drafts[1] ?? null });
+    },
     clearError() { set({ lastError: null }); },
     resetForTest() { inFlightSync.clear(); queuedSync.clear(); inspectedArchivedId = null; set(initial()); },
   };

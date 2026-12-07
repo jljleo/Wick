@@ -144,7 +144,7 @@ export function IslandDrawer({
 
   const companionState = useAppStore(state => state.companionState);
   const voiceState = useAppStore(state => state.voiceState);
-  const voiceDraft = useAppStore(state => state.voiceDraft);
+  const voiceDrafts = useAppStore(state => state.voiceDrafts);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const workspace = useAppStore(state => state.workspace);
   const taskDetails = useAppStore(state => state.taskDetails);
@@ -236,12 +236,18 @@ export function IslandDrawer({
   }, [destination, tasks]);
 
   useEffect(() => {
-    if (!voiceDraft) return;
-    const matches = voiceDraft.target.kind === 'home'
-      ? destination === HOME_VALUE || destination === NEW_TASK_VALUE
-      : destination === voiceDraft.target.taskId;
-    if (!matches) return;
-    const consumed = consumeVoiceDraft();
+    const nextDraft = voiceDrafts[0];
+    if (!nextDraft) return;
+    const draftTarget = nextDraft.target;
+    if (draftTarget.kind === 'home') {
+      setDestination(HOME_VALUE);
+    } else {
+      if (!tasks.some(task => task.id === draftTarget.taskId)) return;
+      setDestination(draftTarget.taskId);
+    }
+    setTab('chat');
+    const consumed = consumeVoiceDraft(draft =>
+      draftTarget.kind === 'home' ? draft.target.kind === 'home' : draft.target.kind === 'task' && draft.target.taskId === draftTarget.taskId);
     if (!consumed) return;
     setDraft(current => appendVoiceTranscript(current, consumed.text));
     request.current = null;
@@ -251,7 +257,7 @@ export function IslandDrawer({
       ? consumed.error || '语音转写填入失败，请手动输入。'
       : '已填入语音转写，请核对后发送。');
     inputRef.current?.focus();
-  }, [consumeVoiceDraft, destination, request, setDraft, voiceDraft]);
+  }, [consumeVoiceDraft, setDraft, tasks, voiceDrafts]);
 
   const toggleVoice = () => {
     if (voiceListening) {

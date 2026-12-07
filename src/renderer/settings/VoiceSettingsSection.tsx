@@ -44,7 +44,7 @@ const MODELS: { id: VoiceModelId; title: string; description: string; fallbackSi
     id: 'stt-sensevoice-int8',
     title: '本地语音识别包',
     description: 'Silero VAD + SenseVoice-small int8，含自动打包的 vad-silero，离线完成识别，无需 Apple 语音识别。',
-    fallbackSize: '约 232 MB',
+    fallbackSize: '约 156 MB',
   },
   {
     id: 'tts-kokoro-zh-en-int8',

@@ -1366,6 +1366,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const failedCapture = await value('voice:start-capture', { target: { kind: 'home' } }) as VoiceSnapshot;
     assert.equal(failedCapture.phase, 'error', '无麦克风授权时必须降级为可见错误而不是抛出异常');
     assert.equal(failedCapture.error?.code, 'microphone_denied');
+    assert.equal(harness.shortcuts.has('Escape'), true, '语音可重试错误态必须注册 Escape 取消快捷键');
+    harness.shortcuts.get('Escape')?.();
+    await until(() => !harness.shortcuts.has('Escape'));
+    assert.equal((await value('voice:get-state') as VoiceSnapshot).phase, 'idle');
     const cancelledVoice = await value('voice:cancel-capture') as VoiceSnapshot;
     assert.equal(cancelledVoice.phase, 'idle');
     assert.equal(cancelledVoice.error, null);

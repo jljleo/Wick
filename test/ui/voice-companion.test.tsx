@@ -6,6 +6,7 @@ import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
 import { IslandVoiceListening } from '../../src/renderer/companion/IslandVoiceListening.tsx';
 import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
+import type { VoiceTranscriptDraftEvent } from '../../src/electron/contract.ts';
 import type { VoiceStateSnapshot } from '../../src/voice/voice-contract.ts';
 import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
 
@@ -31,8 +32,9 @@ async function setVoice(fake: FakeGoalLeadBridge, patch: Partial<VoiceStateSnaps
   });
 }
 
-async function emitDraft(fake: FakeGoalLeadBridge, draft: Parameters<FakeGoalLeadBridge['emitVoiceDraft']>[0]) {
-  await act(async () => { fake.emitVoiceDraft(draft); });
+let draftSeq = 0;
+async function emitDraft(fake: FakeGoalLeadBridge, draft: Omit<VoiceTranscriptDraftEvent, 'draftId'>) {
+  await act(async () => { fake.emitVoiceDraft({ draftId: `draft-${++draftSeq}`, ...draft }); });
 }
 
 function configure(fake: FakeGoalLeadBridge) {
@@ -232,12 +234,13 @@ describe('voice entrypoints outside the island wings', () => {
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '已有草稿');
 
+    // V11: 首页转写必须把目的地切回首页，绝不沿用之前选中的任务。
     await emitDraft(fake, { text: '首页转写', target: { kind: 'home' }, reason: 'review' });
-    expect(input).toHaveValue('已有草稿');
-    expect(useAppStore.getState().voiceDraft).not.toBeNull();
+    expect(input).toHaveValue('已有草稿 首页转写');
+    expect(useAppStore.getState().voiceDraft).toBeNull();
 
     await emitDraft(fake, { text: '任务转写', target: { kind: 'task', taskId: task.id }, reason: 'review' });
-    expect(input).toHaveValue('已有草稿 任务转写');
+    expect(input).toHaveValue('已有草稿 首页转写 任务转写');
     expect(screen.getByText('已填入语音转写，请核对后发送。')).toBeInTheDocument();
     expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]);
 
@@ -247,7 +250,7 @@ describe('voice entrypoints outside the island wings', () => {
       reason: 'send_failed',
       error: '语音消息发送失败',
     });
-    expect(input).toHaveValue('已有草稿 任务转写 任务转写失败');
+    expect(input).toHaveValue('已有草稿 首页转写 任务转写 任务转写失败');
     expect(screen.getByText('语音消息发送失败')).toBeInTheDocument();
   });
 });
@@ -322,3 +325,40 @@ async function remount(fake: FakeGoalLeadBridge) {
   unsubscribe = undefined;
   await setVoice(fake, { phase: 'idle', error: null });
 }
+
+describe('voice draft delivery', () => {
+  test('多个语音草稿按序排队，只消费匹配项且保留其余草稿（V10）', async () => {
+    const fake = new FakeGoalLeadBridge();
+    await boot(fake);
+    const task = fake.seedTask({ title: '目标语音任务' });
+
+    await emitDraft(fake, { text: '首页语音', target: { kind: 'home' }, reason: 'review' });
+    await emitDraft(fake, { text: '任务语音', target: { kind: 'task', taskId: task.id }, reason: 'review' });
+    expect(useAppStore.getState().voiceDrafts.map(draft => draft.text)).toEqual(['首页语音', '任务语音']);
+    expect(useAppStore.getState().voiceDraft?.text).toBe('首页语音');
+
+    const consumed = useAppStore.getState().consumeVoiceDraft(draft => draft.target.kind === 'task');
+    expect(consumed?.text).toBe('任务语音');
+    expect(useAppStore.getState().voiceDrafts.map(draft => draft.text)).toEqual(['首页语音']);
+    expect(useAppStore.getState().voiceDraft?.text).toBe('首页语音');
+  });
+
+  test('voice-submitted 事件把图片提交归属写回对应屏幕上下文（V13）', async () => {
+    const fake = new FakeGoalLeadBridge();
+    await boot(fake);
+    await act(async () => {
+      fake.emitCompanionEvent({
+        kind: 'voice-submitted',
+        scope: 'companion',
+        taskId: 'task-voice',
+        runId: 'run-voice',
+        imageIds: ['image-1', 'image-2'],
+      });
+    });
+    expect(useAppStore.getState().screenContexts.companion?.submitted).toEqual({
+      taskId: 'task-voice',
+      runId: 'run-voice',
+      imageIds: ['image-1', 'image-2'],
+    });
+  });
+});

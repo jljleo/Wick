@@ -247,6 +247,13 @@ export class HostApp {
   #voiceGlobalHotkey: string | null = null;
   #voiceHotkeyApplied: string | null = null;
   #voiceRunIds = new Set<string>();
+  #voiceActiveRunId: string | null = null;
+  #pendingVoiceOrigin: {
+    window: 'companion' | 'main';
+    scope: 'companion' | 'permanent' | 'draft' | `task:${string}`;
+  } = { window: 'companion', scope: 'companion' };
+  #voiceCaptureSenderIsMain = false;
+  #voiceEscapeShortcutActive = false;
   #pendingVoiceContext: {
     stagedImageIds?: string[];
     browserTarget?: BrowserTargetContext;
@@ -418,6 +425,8 @@ export class HostApp {
       onChange: urgent => this.syncWorkspace(urgent),
       onRunCompleted: event => {
         if (!this.#voiceRunIds.delete(event.runId)) return;
+        if (event.runId !== this.#voiceActiveRunId) return;
+        this.#voiceActiveRunId = null;
         void this.#voice?.speakReply(event.text).catch(() => {});
       },
       onRunSettled: event => { this.#voiceRunIds.delete(event.runId); },
@@ -549,6 +558,10 @@ export class HostApp {
         this.#voiceGlobalHotkey = null;
       }
       this.#voiceHotkeyApplied = null;
+      if (this.#voiceEscapeShortcutActive) {
+        try { this.#os.globalShortcut.unregister('Escape'); } catch { /* best effort */ }
+        this.#voiceEscapeShortcutActive = false;
+      }
       for (const unsubscribe of this.#voiceUnsubscribers) unsubscribe();
       this.#voiceUnsubscribers = [];
       this.#voiceRunIds.clear();
@@ -640,11 +653,17 @@ export class HostApp {
     if (helper) {
       this.#voiceUnsubscribers.push(
         helper.onVoiceHotkey(action => {
-          if (action === 'ptt_start' || action === 'hands_free_toggle') {
+          const phase = voice.getState().phase;
+          const capturing = phase === 'starting' || phase === 'listening' || phase === 'transcribing';
+          if (action === 'cancel') {
             this.#pendingVoiceContext = null;
+          } else if (action === 'ptt_start' || action === 'hands_free_toggle') {
+            if (!capturing) {
+              this.#pendingVoiceContext = null;
+              this.#pendingVoiceOrigin = { window: 'companion', scope: 'companion' };
+              this.#voiceActiveRunId = null;
+            }
             this.#wakeForVoice();
-          } else if (action === 'cancel') {
-            this.#pendingVoiceContext = null;
           }
           voice.handleVoiceHotkey(action);
         }),
@@ -712,7 +731,10 @@ export class HostApp {
     if (!voice) throw new UserError('语音服务尚未就绪。', 503);
     const snapshot = () => voice.getState();
     return {
-      getState: snapshot,
+      getState: async () => {
+        await voice.getPermissions().catch(() => {});
+        return snapshot();
+      },
       setSettings: async (settings: Parameters<VoiceService['setSettings']>[0]) => {
         await voice.setSettings(settings);
         return snapshot();
@@ -722,6 +744,10 @@ export class HostApp {
           ...(input.stagedImageIds?.length ? { stagedImageIds: input.stagedImageIds } : {}),
           ...(input.browserTarget ? { browserTarget: this.#resolveVoiceBrowserTarget(input.browserTarget) } : {}),
         };
+        this.#pendingVoiceOrigin = this.#voiceCaptureSenderIsMain
+          ? { window: 'main', scope: input.target.kind === 'home' ? 'permanent' : `task:${input.target.taskId}` }
+          : { window: 'companion', scope: 'companion' };
+        this.#voiceActiveRunId = null;
         this.#wakeForVoice();
         await voice.startCapture({ target: input.target, triggerMode: input.triggerMode });
         return snapshot();
@@ -769,10 +795,15 @@ export class HostApp {
     if (this.#closed || this.#closing) return;
     const voice = this.#voice;
     if (!voice) return;
-    this.#pendingVoiceContext = null;
-    this.#wakeForVoice();
     const phase = voice.getState().phase;
-    if (phase === 'listening' || phase === 'starting' || phase === 'transcribing') void voice.stopCapture();
+    const capturing = phase === 'starting' || phase === 'listening' || phase === 'transcribing';
+    if (!capturing) {
+      this.#pendingVoiceContext = null;
+      this.#pendingVoiceOrigin = { window: 'companion', scope: 'companion' };
+      this.#voiceActiveRunId = null;
+    }
+    this.#wakeForVoice();
+    if (capturing) void voice.stopCapture();
     else void voice.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
   }
 
@@ -803,41 +834,72 @@ export class HostApp {
       || snapshot.phase === 'transcribing'
       || (snapshot.phase === 'error' && Boolean(snapshot.error?.action));
     this.#companion?.setVoiceListeningActive(active);
+    this.#syncVoiceEscapeShortcut(active);
     for (const window of [this.#windows.companion, this.#windows.main]) {
       if (window && !window.isDestroyed()) window.webContents.send(IPC_EVENTS.voiceState, snapshot);
     }
     this.#syncVoiceHotkey();
   }
 
-  #broadcastVoiceDraft(draft: VoiceTranscriptDraftEvent): void {
-    for (const window of [this.#windows.companion, this.#windows.main]) {
-      if (window && !window.isDestroyed()) window.webContents.send(IPC_EVENTS.voiceTranscriptDraft, draft);
+  #syncVoiceEscapeShortcut(active: boolean): void {
+    if (active && !this.#voiceEscapeShortcutActive) {
+      try {
+        this.#voiceEscapeShortcutActive = this.#os.globalShortcut.register('Escape', () => {
+          void this.#voice?.cancelCapture();
+        });
+      } catch {
+        this.#voiceEscapeShortcutActive = false;
+      }
+    } else if (!active && this.#voiceEscapeShortcutActive) {
+      try { this.#os.globalShortcut.unregister('Escape'); } catch { /* best effort */ }
+      this.#voiceEscapeShortcutActive = false;
     }
   }
 
   async #handleVoiceTranscript(delivery: VoiceTranscriptDelivery): Promise<void> {
     const lead = this.#lead;
     const context = this.#pendingVoiceContext;
+    const origin = this.#pendingVoiceOrigin;
     this.#pendingVoiceContext = null;
     if (!delivery.autoSend || !lead) {
-      this.#deliverVoiceDraft({ text: delivery.text, target: delivery.target, reason: 'review' });
+      this.#deliverVoiceDraft({
+        draftId: randomUUID(),
+        text: delivery.text,
+        target: delivery.target,
+        reason: 'review',
+      });
       return;
     }
     try {
+      const taskId = this.#resolveVoiceTask(delivery.target);
       const result = lead.sendTaskMessage({
-        taskId: this.#resolveVoiceTask(delivery.target),
+        taskId,
         text: delivery.text,
         requestId: randomUUID(),
         ...(context?.stagedImageIds?.length ? { stagedImageIds: context.stagedImageIds } : {}),
         ...(context?.browserTarget ? { target: () => context.browserTarget! } : {}),
       });
+      this.#voiceActiveRunId = result.runId;
       this.#voiceRunIds.add(result.runId);
       if (this.#voiceRunIds.size > 200) {
         const oldest = this.#voiceRunIds.values().next().value;
         if (oldest) this.#voiceRunIds.delete(oldest);
       }
+      if (context?.stagedImageIds?.length) {
+        const owner = origin.window === 'main' ? this.#windows.main : this.#windows.companion;
+        if (owner && !owner.isDestroyed()) {
+          owner.webContents.send(IPC_EVENTS.companionEvent, {
+            kind: 'voice-submitted',
+            scope: origin.scope,
+            taskId,
+            runId: result.runId,
+            imageIds: context.stagedImageIds,
+          });
+        }
+      }
     } catch (error) {
       this.#deliverVoiceDraft({
+        draftId: randomUUID(),
         text: delivery.text,
         target: delivery.target,
         reason: 'send_failed',
@@ -847,10 +909,22 @@ export class HostApp {
   }
 
   #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent): void {
-    this.#broadcastVoiceDraft(draft);
+    const origin = this.#pendingVoiceOrigin;
     const main = this.#windows.main;
-    if (main && !main.isDestroyed() && main.isVisible()) return;
-    this.#companion?.handleSurface({ action: 'open_drawer', tab: 'chat' });
+    if (origin.window === 'main' && main && !main.isDestroyed()) {
+      this.#companion?.openMainWindow(
+        draft.target.kind === 'task'
+          ? { view: 'workbench', taskId: draft.target.taskId }
+          : { view: 'workbench' },
+      );
+      main.webContents.send(IPC_EVENTS.voiceTranscriptDraft, draft);
+      return;
+    }
+    this.#companion?.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    const companion = this.#windows.companion;
+    if (companion && !companion.isDestroyed()) {
+      companion.webContents.send(IPC_EVENTS.voiceTranscriptDraft, draft);
+    }
   }
 
   #resolveVoiceTask(target: VoiceTarget): string {
@@ -934,6 +1008,9 @@ export class HostApp {
       try {
         this.trusted(event);
         if (!this.#ready) throw new UserError(this.#closing || this.#closed ? 'WALLA 正在退出。' : 'WALLA 正在恢复，请稍候。', 503);
+        if (channel === IPC_MANIFEST.startVoiceCapture.channel) {
+          this.#voiceCaptureSenderIsMain = event.sender === this.#windows.main?.webContents;
+        }
         const value = await operation(schema.parse(raw) as never);
         if (channel === IPC_MANIFEST.getCompanionState.channel && event.sender === this.#windows.main?.webContents as never) {
           this.#companion?.consumePendingNavigation();

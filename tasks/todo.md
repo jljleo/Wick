@@ -100,6 +100,10 @@
   - 验证快照（macOS 本机串行）：`npm run check` 通过（`tsc --noEmit` + `check:pi-sdk` + `check:ui` 护栏含新 `sherpa-onnx-node` 边界）；`npm run build` 通过；`npm test` 通过（UI **256/256**，15 文件；Node/Electron **346/346**，0 failed / 0 skipped）；`npm run smoke:ui -- --preset all --theme both --size 960x640 --out /tmp/walla-wave2-smoke` 通过，双主题 **64** 张截图含 `companion-voice-listening-{dark,light}.png` 与 `settings-voice-{dark,light}.png`，零 console/page error；`npm run package:dir && npm run package:smoke` 通过（`GoalLead.app` 真实启动、双窗 URL、`walla-helper` `ready → ping → shutdown`、`native_speech` 能力、`Info.plist` 双用途说明、打包渲染进程 `getVoiceState` 快照）；`git diff --check` 干净。
   - 自动化无法替代的人工真机检查：① 物理麦克风在安静/嘈杂环境的采集质量与重采样；② 首次触发时的 macOS 麦克风与语音识别 TCC 弹窗文案及拒绝后回退路径；③ 物理右 `Option` 长按对讲机 / 短按免手按，以及 `Option+C` 与系统/输入法快捷键不互相干扰；④ 真实下载的 SenseVoice / Kokoro 模型识别准确率、语速与音色主观体验；⑤ 发布用 SHA-256 清单需在真实下载产物上记录并与仓库内置值核对。
 
+- [x] **WALLA Wave 2 / Codex 预审修复 V01–V15（2026-12-07）**：按 Codex 预审逐项关闭——模型清单改为官方 `k2-fsa/sherpa-onnx` 发布件并固定真实字节数与 SHA-256（`vad-silero` `643_854` / `9e2449e1…`，`stt-sensevoice-int8` `163_002_883` / `7d1efa21…`，`tts-kokoro-zh-en-int8` `147_052_523` / `259c9c8b…`，CN 走 `gh-proxy.com` 字节一致镜像），默认解压器摊平单根目录归档；修复尾随静音丢弃已弹出语音段；Swift Helper 以 `secondsSinceLastEventType` 实现免辅助功能权限的组合键判定并新增采集代际防陈旧权限回调重开麦克风；`starting` 阶段松开按住说话立即取消；TTS 合成期间取消/停止用播放代际与 PCM 分块逐块中止；旧回复播报不得抢占进行中的采集；`auto` 在本地 `initStt()` 失败时实时刷新 Worker 状态并回退 `native`（显式 `local` 仍报 `local_model_error`）；全局热键提前停止保留 `#pendingVoiceContext`；语音草稿按单一归属窗口投递并导航、主窗/任务/首页草稿严格隔离且支持队列消费；聆听期注册 `Escape` 全局取消并在主窗补齐窗口级 Esc；语音自动发送后以 `voice-submitted` 事件回写图片提交归属；`getVoiceState` 每次实时探测 TCC 权限。
+  - 验证快照：`npm run check`（`tsc --noEmit` + `check:pi-sdk` + `check:ui`）、`PATH="/private/tmp/walla-tc/bin:$PATH" npm run build`、`npm test`（UI **258/258**，15 文件；Node/Electron **354/354**，0 failed / 0 skipped）与 `git diff --check` 全通过。
+  - 仍需人工真机验证（未在自动化中冒充已通过）：① 真实下载上述三个官方模型并跑通本地识别/播报；② 物理麦克风与 macOS 麦克风/语音识别 TCC 弹窗及拒绝回退；③ 物理右 `Option` 长按对讲、短按免手按与 `Option+C` 同系统/输入法快捷键的真实冲突表现。
+
 ## v2 分波次实施路线图（共 7 个 Wave；Wave 1–2 已完成）
 
 > 下一前沿：Wave 3。

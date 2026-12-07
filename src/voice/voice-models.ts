@@ -43,34 +43,39 @@ export type VoiceModelManagerOptions = {
   manifest?: Partial<Record<VoiceModelId, VoiceModelManifestEntry>>;
 };
 
-// shortcut: pinned digests are placeholders until the release artifacts are published; replace before enabling production downloads.
 export const VOICE_MODEL_MANIFEST: Record<VoiceModelId, VoiceModelManifestEntry> = {
   'vad-silero': {
     id: 'vad-silero',
-    sizeBytes: 2_200_000,
+    sizeBytes: 643_854,
     requiredFiles: ['silero_vad.onnx'],
-    sha256: '0f4b2a6d8e1c3f5a7b9d0e2c4a6f8b1d3e5c7a9f0b2d4e6c8a1f3b5d7e9c0a2f',
+    sha256: '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6',
     archive: 'file',
-    globalUrl: 'https://github.com/snakers4/silero-vad/releases/download/v5.1.2/silero_vad.onnx',
-    cnUrl: 'https://hf-mirror.com/onnx-community/silero-vad/resolve/main/silero_vad.onnx',
+    globalUrl:
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
+    cnUrl:
+      'https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
   },
   'stt-sensevoice-int8': {
     id: 'stt-sensevoice-int8',
-    sizeBytes: 232_000_000,
+    sizeBytes: 163_002_883,
     requiredFiles: ['model.int8.onnx', 'tokens.txt'],
-    sha256: '1a3c5e7b9d0f2a4c6e8b0d1f3a5c7e9b2d4f6a8c0e1b3d5f7a9c2e4b6d8f0a1c',
+    sha256: '7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e',
     archive: 'tar',
-    globalUrl: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2',
-    cnUrl: 'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.tar.bz2',
+    globalUrl:
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2',
+    cnUrl:
+      'https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2',
   },
   'tts-kokoro-zh-en-int8': {
     id: 'tts-kokoro-zh-en-int8',
-    sizeBytes: 141_000_000,
-    requiredFiles: ['model.onnx', 'voices.bin', 'tokens.txt'],
-    sha256: '2b4d6f8a0c1e3b5d7f9a1c3e5b7d9f0a2c4e6b8d1f3a5c7e9b0d2f4a6c8e1b3d',
+    sizeBytes: 147_052_523,
+    requiredFiles: ['model.int8.onnx', 'voices.bin', 'tokens.txt'],
+    sha256: '259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c',
     archive: 'tar',
-    globalUrl: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2',
-    cnUrl: 'https://hf-mirror.com/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/main/model.tar.bz2',
+    globalUrl:
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2',
+    cnUrl:
+      'https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2',
   },
 };
 
@@ -114,6 +119,16 @@ async function defaultExtractArchive({ archivePath, destinationDir, entry }: Ext
   // shortcut: relies on the system tar binary; swap for a bundled extractor if Windows support is ever required.
   await runTar(['-xf', archivePath, '-C', destinationDir]);
   const realRoot = await realpath(destinationDir);
+  await assertSafeTree(realRoot, destinationDir);
+  const topLevel = await readdir(destinationDir, { withFileTypes: true });
+  const only = topLevel[0];
+  const wrapper = topLevel.length === 1 && only?.isDirectory() ? only.name : null;
+  if (!wrapper) return;
+  const wrapperDir = join(destinationDir, wrapper);
+  for (const name of await readdir(wrapperDir)) {
+    await rename(join(wrapperDir, name), join(destinationDir, name));
+  }
+  await rm(wrapperDir, { recursive: true, force: true });
   await assertSafeTree(realRoot, destinationDir);
 }
 
