@@ -19,7 +19,7 @@ const HOTKEYS: { value: CompanionHotkey; label: string }[] = [
 ];
 
 const VOICE_HOTKEYS: { value: VoiceHotkey; label: string }[] = [
-  { value: 'RightOption', label: '右 ⌥（推荐，长按对讲 / 短按免手按）' },
+  { value: 'RightOption', label: '右 ⌥（推荐，长按/短按）' },
   { value: 'LeftOption', label: '左 ⌥' },
   { value: 'Fn', label: 'Fn' },
   { value: 'Alt+Shift+V', label: '⌥ ⇧ V' },
@@ -75,7 +75,7 @@ export function HotkeyCompanionSection({ onOpenVoiceSettings }: { onOpenVoiceSet
               if (hotkey) void run(() => getDesktopApi().setCompanionHotkey({ hotkey }));
             }}
             options={HOTKEYS}
-            className="min-w-[200px]"
+            className="w-[220px] shrink-0"
           />
         </SettingRow>
 
@@ -91,7 +91,7 @@ export function HotkeyCompanionSection({ onOpenVoiceSettings }: { onOpenVoiceSet
               }
             }}
             options={VOICE_HOTKEYS}
-            className="min-w-[240px]"
+            className="w-[220px] shrink-0"
           />
         </SettingRow>
 

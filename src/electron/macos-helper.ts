@@ -26,6 +26,17 @@ import type {
 } from './macos-helper-contract.ts';
 import type { VoiceAudioPort } from '../voice/voice-contract.ts';
 
+/** Plain-object failures must never reach main.log as "[object Object]". */
+function describeFailure(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
+  }
+}
+
 export type MacosHelperAudioChunk = {
   pcmBase64: string;
   pcm16: Uint8Array;
@@ -687,7 +698,7 @@ export class MacosHelperSupervisor {
     if (this.#shuttingDown || this.#terminal || this.#restartTimer) return;
     const detail = error instanceof Error ? error.message : String(error);
     if (this.#restartCount >= this.#maxRestarts) {
-      this.#failTerminal('macOS helper restart budget exhausted', { reason, error: detail });
+      this.#failTerminal('macOS helper restart budget exhausted', `${reason}: ${detail}`);
       return;
     }
     const restart = this.#restartCount;
@@ -711,8 +722,9 @@ export class MacosHelperSupervisor {
       this.#restartTimer = null;
     }
     this.#setStatus(this.#platform === 'darwin' ? 'degraded' : 'unsupported');
-    this.#rejectPending(error instanceof Error ? error : new Error(String(error)));
-    this.#log('error', message, { error: error instanceof Error ? error.message : String(error) });
+    const failure = error instanceof Error ? error : new Error(describeFailure(error));
+    this.#rejectPending(failure);
+    this.#log('error', message, { error: failure.message });
     this.#settleStart(this.#status);
   }
 

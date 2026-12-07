@@ -7,7 +7,8 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createHostApp } from '../src/electron/host-app.ts';
+import { applyHelperStatusToVoice, createHostApp } from '../src/electron/host-app.ts';
+import type { VoiceStateSnapshot } from '../src/voice/voice-contract.ts';
 import type { HostAgentRuntime, HostMenu, HostOs, HostTray, HostWindow } from '../src/electron/host-app.ts';
 import type { AgentOpen } from '../src/core/agent-contract.ts';
 import type { TurnInput } from './agent-fixture.ts';
@@ -1783,4 +1784,54 @@ test('启动失败会释放 helper、全局热键、运行时、桥接和 IPC �
     await hostApp.shutdown().catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
+});
+
+// LIVE-2：walla-helper 崩溃/降级时，聆听与播报状态必须干净退出，绝不挂在 listening 上。
+test('helper 降级或退出时把语音从聆听/播报中干净释放', () => {
+  const makeVoice = (phase: string) => {
+    let current = phase;
+    const stt: string[] = [];
+    const playback: string[] = [];
+    return {
+      stt,
+      playback,
+      get phase() { return current; },
+      getState: () => ({ phase: current }) as unknown as VoiceStateSnapshot,
+      handleNativeSttError(error: { code: string }) {
+        if (current === 'idle') return;
+        stt.push(error.code);
+        current = 'error';
+      },
+      handlePlaybackEnded(reason: 'completed' | 'interrupted' | 'error') {
+        if (current !== 'speaking') return;
+        playback.push(reason);
+        current = 'error';
+      },
+    };
+  };
+
+  for (const phase of ['starting', 'listening', 'transcribing']) {
+    const voice = makeVoice(phase);
+    applyHelperStatusToVoice('degraded', voice);
+    assert.equal(voice.phase, 'error', `${phase} 必须离开聆听链路`);
+    assert.deepEqual(voice.stt, ['helper_unavailable']);
+    assert.deepEqual(voice.playback, []);
+  }
+
+  const speaking = makeVoice('speaking');
+  applyHelperStatusToVoice('unsupported', speaking);
+  assert.equal(speaking.phase, 'error');
+  assert.deepEqual(speaking.playback, ['error']);
+  assert.deepEqual(speaking.stt, []);
+
+  const idle = makeVoice('idle');
+  applyHelperStatusToVoice('degraded', idle);
+  assert.equal(idle.phase, 'idle');
+  assert.deepEqual(idle.stt, []);
+
+  const ready = makeVoice('listening');
+  applyHelperStatusToVoice('ready', ready);
+  assert.equal(ready.phase, 'listening');
+
+  applyHelperStatusToVoice('degraded', null);
 });

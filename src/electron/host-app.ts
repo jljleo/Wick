@@ -41,7 +41,7 @@ import type {
   VoiceTarget,
 } from '../voice/voice-contract.ts';
 import type { BrowserTargetContext } from '../browser/browser-capability.ts';
-import type { HelperVoiceKey } from './macos-helper-contract.ts';
+import type { HelperVoiceKey, HelperStatus } from './macos-helper-contract.ts';
 
 const scheme = 'goallead';
 
@@ -211,6 +211,23 @@ function createTrayBitmap(size: number) {
 }
 
 /**
+ * A crashed or missing helper must never leave the island stuck in listening or speaking.
+ * Exported for the electron-ipc regression test.
+ */
+export function applyHelperStatusToVoice(
+  status: HelperStatus,
+  voice: Pick<VoiceService, 'getState' | 'handleNativeSttError' | 'handlePlaybackEnded'> | null,
+): void {
+  if (!voice || status === 'ready') return;
+  const { phase } = voice.getState();
+  if (phase === 'starting' || phase === 'listening' || phase === 'transcribing') {
+    voice.handleNativeSttError({ code: 'helper_unavailable', message: '本地语音助手意外断开，请重试。' });
+  } else if (phase === 'speaking') {
+    voice.handlePlaybackEnded('error');
+  }
+}
+
+/**
  * Host composition seam: every Electron OS primitive arrives through `os`, every piece of
  * mutable state lives in this instance, and nothing runs at module load.
  */
@@ -362,6 +379,7 @@ export class HostApp {
           this.#syncVoiceHotkey();
           void refreshHelperGeometry().catch(() => {});
         }
+        applyHelperStatusToVoice(status, this.#voice);
       },
       logger: event => {
         const details = { message: event.message, ...event.details };

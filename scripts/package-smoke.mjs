@@ -19,6 +19,10 @@ try {
   await access(join(extensionRoot, 'manifest.json'));
   await access(helperBinary);
   assert.notEqual((await stat(helperBinary)).mode & 0o111, 0, 'walla-helper 必须可执行。');
+  const helperPlist = execFileSync('otool', ['-P', helperBinary], { encoding: 'utf8' });
+  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
+    assert.ok(helperPlist.includes(key), `walla-helper 二进制缺少内嵌 ${key}（tccd 只读取 helper 自身的 __TEXT,__info_plist）`);
+  }
   const infoPlist = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', join(appBundle, 'Contents/Info.plist')], { encoding: 'utf8' }));
   for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
     assert.ok(typeof infoPlist[key] === 'string' && infoPlist[key].length > 0, `打包产物 Info.plist 缺少 ${key}`);
