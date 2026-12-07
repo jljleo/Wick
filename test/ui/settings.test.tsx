@@ -117,7 +117,7 @@ test('快捷键冲突与伴侣控制', async () => {
   expect(fake.recordCalls('setCompanionHotkey').at(-1)).toEqual([{ hotkey: 'CommandOrControl+Shift+Space' }]);
   act(() => { fake.companionState.hotkeyConflict = false; fake.emitCompanionEvent({ kind: 'sync', scope: 'preferences' }); });
   await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
-  await userEvent.click(screen.getByLabelText('快捷键'));
+  await userEvent.click(screen.getByLabelText('文字指令快捷键'));
   await userEvent.click(await screen.findByRole('option', { name: '关闭' }));
   expect(fake.recordCalls('setCompanionHotkey').at(-1)).toEqual([{ hotkey: 'disabled' }]);
   await userEvent.click(screen.getByLabelText('专注/投屏隐身'));
