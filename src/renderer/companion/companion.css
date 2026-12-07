@@ -312,6 +312,18 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   padding: 8px 12px;
 }
 
+.island-form-pill.island-surface-hover_peek {
+  width: min(352px, calc(100vw - 24px));
+  min-height: 40px;
+  padding: 6px 10px;
+  justify-content: center;
+  border-radius: 999px;
+}
+
+.island-form-notch.island-surface-hover_peek {
+  padding: 8px 12px 10px;
+}
+
 .island-surface-input {
   width: min(528px, calc(100vw - 24px));
   min-height: 176px;
@@ -344,9 +356,18 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 .island-form-pill.island-surface-desktop_control,
 .island-form-pill.island-surface-voice_listening {
   width: min(368px, calc(100vw - 24px));
-  min-height: 38px;
-  padding: 3px 12px;
+  min-height: 40px;
+  padding: 5px 12px;
   border-radius: 999px;
+}
+
+.island-form-pill.island-surface-voice_listening.is-voice-error {
+  width: min(460px, calc(100vw - 24px));
+  padding: 6px 12px;
+}
+
+.island-form-notch.island-surface-voice_listening.is-voice-error {
+  padding: 8px 14px 10px;
 }
 
 .island-surface-desktop_control {
@@ -367,8 +388,29 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-form-pill .island-wings-grid {
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+
+.island-voice-error-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+}
+
+.island-voice-error-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.island-voice-error-row .island-reserved-right {
+  flex-shrink: 0;
+  padding-right: 0;
 }
 
 .island-notch-safe-zone {
@@ -596,13 +638,19 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 
 .island-voice-guide {
   flex-shrink: 0;
-  padding: 0;
-  border: 0;
-  background: none;
+  padding: 3px 9px;
+  border: 1px solid rgba(244, 180, 75, 0.28);
+  border-radius: 999px;
+  background: rgba(244, 180, 75, 0.14);
   color: #F4B44B;
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.island-voice-guide:hover {
+  background: rgba(244, 180, 75, 0.22);
+  border-color: rgba(244, 180, 75, 0.42);
 }
 
 .island-voice-guide:focus-visible {

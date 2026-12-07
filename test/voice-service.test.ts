@@ -203,6 +203,7 @@ type SetupOptions = {
   manifest?: Partial<Record<VoiceModelId, VoiceModelManifestEntry>>;
   fetchFn?: VoiceFetch;
   extractArchive?: ExtractArchive;
+  nativeSpeechRequiresPackagedApp?: boolean;
 };
 
 async function setup(options: SetupOptions = {}) {
@@ -231,6 +232,7 @@ async function setup(options: SetupOptions = {}) {
       deliveries.push(delivery);
     },
     timers: clock,
+    ...(options.nativeSpeechRequiresPackagedApp ? { nativeSpeechRequiresPackagedApp: true } : {}),
   });
   await service.load();
   return {
@@ -531,6 +533,50 @@ test('Tier 0 遇系统语音识别拒权时引导切换到本地 Tier 1', async 
     assert.equal(fixture.audio.calls.starts.length, 0);
   } finally {
     await fixture.close();
+  }
+});
+
+test('开发模式未决定系统语音权限时拒绝 Tier 0 且不启动原生采集', async () => {
+  const fixture = await setup({
+    audio: { microphone: 'granted', speechRecognition: 'not-determined' },
+    nativeSpeechRequiresPackagedApp: true,
+  });
+  try {
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
+    assert.equal(fixture.service.getState().phase, 'error');
+    assert.equal(fixture.service.getState().error?.code, 'native_speech_requires_packaged_app');
+    assert.equal(fixture.service.getState().error?.action, 'open_voice_settings');
+    assert.equal(fixture.audio.calls.starts.length, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('开发模式已授权系统语音或本地模型就绪时仍可正常采集', async () => {
+  const granted = await setup({
+    audio: { microphone: 'granted', speechRecognition: 'granted' },
+    nativeSpeechRequiresPackagedApp: true,
+  });
+  try {
+    await granted.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
+    assert.equal(granted.service.getState().phase, 'listening');
+    assert.deepEqual(granted.audio.calls.starts, [{ mode: 'native_stt', locale: 'auto' }]);
+  } finally {
+    await granted.close();
+  }
+
+  const local = await setup({
+    audio: { microphone: 'granted', speechRecognition: 'not-determined' },
+    install: ['vad-silero', 'stt-sensevoice-int8'],
+    inference: { status: 'ready' },
+    nativeSpeechRequiresPackagedApp: true,
+  });
+  try {
+    await local.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
+    assert.equal(local.service.getState().activeSttTier, 'local');
+    assert.deepEqual(local.audio.calls.starts, [{ mode: 'pcm_stream', locale: 'auto' }]);
+  } finally {
+    await local.close();
   }
 });
 
