@@ -341,7 +341,7 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
           <SegmentedControl
             label="播报语速"
             value={String(settings?.ttsSpeed ?? 1)}
-            options={SPEEDS.map(speed => ({ value: speed, label: `${speed}x` }))}
+            options={SPEEDS.map(speed => ({ value: speed, label: `${Number(speed).toFixed(1)}x` }))}
             onChange={value => saveSettings({ ttsSpeed: Number(value) })}
             className="w-[240px]"
           />

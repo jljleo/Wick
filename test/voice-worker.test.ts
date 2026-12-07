@@ -385,3 +385,123 @@ module.exports = { Vad, OfflineRecognizer, OfflineTts };
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('Kokoro TTS 使用官方 OfflineTtsConfig 结构、FST 规则与中文音色', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-voice-tts-'));
+  const fakeModule = join(directory, 'sherpa-fake.cjs');
+  const hook = join(directory, 'redirect.cjs');
+  const capture = join(directory, 'capture.jsonl');
+  await writeFile(hook, `
+const Module = require('node:module');
+const original = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  if (request === 'sherpa-onnx-node') return ${JSON.stringify(fakeModule)};
+  return original.call(this, request, ...rest);
+};
+`);
+  await writeFile(fakeModule, `
+const fs = require('node:fs');
+const capture = process.env.VOICE_CAPTURE;
+const record = value => fs.appendFileSync(capture, JSON.stringify(value) + '\\n');
+class Vad {
+  constructor() {}
+  acceptWaveform() {}
+  isEmpty() { return true; }
+  isDetected() { return false; }
+  front() { return undefined; }
+  pop() {}
+  flush() {}
+  clear() {}
+}
+class OfflineRecognizer {
+  createStream() { return { acceptWaveform() {} }; }
+  decode() {}
+  getResult() { return { text: '' }; }
+}
+class OfflineTts {
+  constructor(config) {
+    this.numSpeakers = Number(process.env.FAKE_NUM_SPEAKERS || 4);
+    record({ event: 'config', config });
+  }
+  generate(input) {
+    record({ event: 'generate', input });
+    return { samples: new Float32Array(0), sampleRate: 24000 };
+  }
+}
+module.exports = { Vad, OfflineRecognizer, OfflineTts };
+`);
+  const tts = join(directory, 'tts');
+  await mkdir(tts, { recursive: true });
+  for (const name of ['model.onnx', 'voices.bin', 'tokens.txt', 'number-zh.fst', 'date-zh.fst', 'notes.txt']) {
+    await writeFile(join(tts, name), name);
+  }
+
+  const run = async (text: string, speakers: number): Promise<Frame[]> => {
+    await writeFile(capture, '');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_OPTIONS: `--require ${hook}`,
+      VOICE_CAPTURE: capture,
+      FAKE_NUM_SPEAKERS: String(speakers),
+    };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const child = fork(join(dist, 'voice-worker.mjs'), [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    let stderr = '';
+    child.stderr?.setEncoding('utf8').on('data', chunk => { stderr += String(chunk); });
+    const messages: Frame[] = [];
+    child.on('message', message => { messages.push(message as Frame); });
+    const request = async (frame: Frame): Promise<Frame> => {
+      const id = `tts-${Date.now()}`;
+      child.send({ ...frame, id });
+      const started = Date.now();
+      while (Date.now() - started < 20000) {
+        const found = messages.find(message => message['id'] === id);
+        if (found) return found;
+        await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 20));
+      }
+      throw new Error(`voice-worker 未响应 ${id}\n${stderr}`);
+    };
+    try {
+      const result = await request({ type: 'synthesize_tts', ttsModelDir: tts, text, speed: 1 });
+      assert.equal(result['ok'], true, stderr);
+      return (await readFile(capture, 'utf8'))
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line) as Frame);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>(resolvePromise => { child.once('exit', () => resolvePromise()); });
+        child.kill('SIGKILL');
+        await exited;
+      }
+    }
+  };
+
+  try {
+    const chinese = await run('你好，欢迎使用。', 4);
+    const config = chinese.find(entry => entry['event'] === 'config')?.['config'] as Frame;
+    const model = config['model'] as Frame;
+    assert.equal(model['numThreads'], 2);
+    assert.equal(model['provider'], 'cpu');
+    assert.equal(model['debug'], 0);
+    assert.equal(config['numThreads'], undefined, 'numThreads 不得放在 OfflineTtsConfig 顶层');
+    assert.equal(config['maxNumSentences'], 1);
+    assert.equal(
+      config['ruleFsts'],
+      [join(tts, 'date-zh.fst'), join(tts, 'number-zh.fst')].join(','),
+      'ruleFsts 应为排序后的 *.fst 完整路径',
+    );
+    const chineseSid = chinese.find(entry => entry['event'] === 'generate')?.['input'] as Frame;
+    assert.equal(chineseSid['sid'], 3, '中文文本在 4 音色模型上应使用 zf_001');
+
+    const english = await run('hello world', 4);
+    const englishSid = english.find(entry => entry['event'] === 'generate')?.['input'] as Frame;
+    assert.equal(englishSid['sid'], 0);
+
+    const small = await run('你好', 3);
+    const smallSid = small.find(entry => entry['event'] === 'generate')?.['input'] as Frame;
+    assert.equal(smallSid['sid'], 0, '音色数不足时回退到 sid 0');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
