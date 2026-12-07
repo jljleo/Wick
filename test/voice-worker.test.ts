@@ -1,0 +1,291 @@
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import type { HostChildProcess } from '../src/electron/host-app.ts';
+import {
+  voiceWorkerRequestSchema,
+  voiceWorkerResponseSchema,
+} from '../src/voice/voice-worker-contract.ts';
+import { VoiceWorkerClient } from '../src/voice/voice-worker-client.ts';
+
+const dist = fileURLToPath(new URL('../dist/electron/', import.meta.url));
+
+type Frame = Record<string, unknown>;
+type WorkerControl = {
+  emitMessage(message: unknown): void;
+  exit(): void;
+  readonly killed: boolean;
+  readonly sent: Frame[];
+};
+
+type FakeWorker = WorkerControl & { child: HostChildProcess };
+
+function createFakeWorker(options: {
+  reply?: (message: Frame) => Frame | null;
+  onPost?: (message: Frame, control: WorkerControl) => void;
+} = {}): FakeWorker {
+  const sent: Frame[] = [];
+  const messageListeners: Array<(message: unknown) => void> = [];
+  const exitListeners: Array<() => void> = [];
+  let killed = false;
+  const control: WorkerControl = {
+    emitMessage(message) { for (const listener of [...messageListeners]) listener(message); },
+    exit() { for (const listener of [...exitListeners]) listener(); },
+    get killed() { return killed; },
+    get sent() { return sent; },
+  };
+  const child: HostChildProcess = {
+    postMessage(message) {
+      const frame = message as Frame;
+      sent.push(frame);
+      if (options.onPost) {
+        options.onPost(frame, control);
+        return;
+      }
+      const response = options.reply
+        ? options.reply(frame)
+        : { id: frame['id'], ok: true, data: {} };
+      if (response) queueMicrotask(() => control.emitMessage(response));
+    },
+    on(event: 'message', listener: (message: unknown) => void) {
+      if (event === 'message') messageListeners.push(listener);
+    },
+    once(event: 'spawn' | 'exit', listener: (value: never) => void) {
+      if (event === 'exit') exitListeners.push(() => listener(undefined as never));
+    },
+    pid: 4242,
+    stdout: { resume() {} },
+    stderr: { resume() {} },
+    kill() { killed = true; },
+  };
+  return {
+    child,
+    emitMessage: control.emitMessage,
+    exit: control.exit,
+    get killed() { return control.killed; },
+    get sent() { return control.sent; },
+  };
+}
+
+function createClient(options: {
+  idleTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  reply?: (message: Frame) => Frame | null;
+  onPost?: (message: Frame, control: WorkerControl, forkCount: number) => void;
+}) {
+  const workers: FakeWorker[] = [];
+  const client = new VoiceWorkerClient({
+    forkWorker: () => {
+      const forkCount = workers.length + 1;
+      const worker = createFakeWorker({
+        ...(options.reply ? { reply: options.reply } : {}),
+        ...(options.onPost
+          ? { onPost: (message, control) => options.onPost?.(message, control, forkCount) }
+          : {}),
+      });
+      workers.push(worker);
+      return worker.child;
+    },
+    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+    ...(options.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: options.requestTimeoutMs }),
+  });
+  return { client, workers };
+}
+
+async function settle(rounds = 6): Promise<void> {
+  for (let index = 0; index < rounds; index += 1) {
+    await new Promise<void>(resolvePromise => setImmediate(resolvePromise));
+  }
+}
+
+const initInput = { vadModelPath: '/models/vad.onnx', sttModelDir: '/models/stt', languageHint: 'auto' as const };
+
+test('语音 Worker 协议严格拒绝额外字段与非法帧', () => {
+  assert.equal(voiceWorkerRequestSchema.safeParse({ id: 'a', type: 'cancel_stt' }).success, true);
+  assert.equal(voiceWorkerRequestSchema.safeParse({ id: 'a', type: 'cancel_stt', extra: true }).success, false);
+  assert.equal(
+    voiceWorkerRequestSchema.safeParse({ id: 'a', type: 'cancel_stt', id2: 'b' }).success,
+    false,
+  );
+  assert.equal(
+    voiceWorkerRequestSchema.safeParse({ id: 'a', type: 'push_pcm', pcm16Base64: 'AAA=', sampleRate: 8000 }).success,
+    false,
+  );
+  assert.equal(
+    voiceWorkerRequestSchema.safeParse({ id: 'a', type: 'push_pcm', pcm16Base64: 'not base64!', sampleRate: 16000 }).success,
+    false,
+  );
+  assert.equal(
+    voiceWorkerRequestSchema.safeParse({ id: 'a', type: 'synthesize_tts', ttsModelDir: '/tts', text: '你好', speed: Number.NaN }).success,
+    false,
+  );
+  assert.equal(voiceWorkerResponseSchema.safeParse({ id: 'a', ok: true, data: {}, extra: 1 }).success, false);
+  assert.equal(voiceWorkerResponseSchema.safeParse({ id: 'a', ok: false, code: 'boom', message: 'x' }).success, false);
+  assert.equal(voiceWorkerResponseSchema.safeParse({ id: 'a', ok: true, data: {} }).success, true);
+});
+
+test('客户端空闲不拉起 Worker，首次推理才 fork，空闲超时后回收', async () => {
+  const { client, workers } = createClient({ idleTimeoutMs: 40, requestTimeoutMs: 500 });
+  assert.equal(client.getStatus(), 'idle');
+  await client.cancelStt();
+  await client.releaseModels();
+  await client.shutdown();
+  assert.equal(workers.length, 0);
+  assert.equal(client.getStatus(), 'idle');
+
+  await client.initStt(initInput);
+  assert.equal(workers.length, 1);
+  assert.equal(client.getStatus(), 'ready');
+  assert.ok(workers[0]?.sent.some(frame => frame['type'] === 'init_stt'));
+
+  await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 120));
+  assert.ok(workers[0]?.sent.some(frame => frame['type'] === 'shutdown'), '空闲后应发送 shutdown');
+  assert.equal(client.getStatus(), 'idle');
+  assert.equal(workers[0]?.killed, true);
+});
+
+test('请求超时后拒绝并回收挂起的 Worker', async () => {
+  const { client, workers } = createClient({ requestTimeoutMs: 40, reply: () => null });
+  await assert.rejects(client.initStt(initInput), /超时|重启/);
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0]?.killed, true);
+  assert.equal(client.getStatus(), 'degraded');
+});
+
+test('Worker 崩溃时拒绝进行中的请求，并在下次请求时重建', async () => {
+  const { client, workers } = createClient({
+    requestTimeoutMs: 500,
+    onPost: (message, control, forkCount) => {
+      if (forkCount === 1 && message['type'] === 'init_stt') return;
+      control.emitMessage({ id: message['id'], ok: true, data: {} });
+    },
+  });
+  const pending = client.initStt(initInput);
+  await settle();
+  workers[0]?.exit();
+  await assert.rejects(pending, /意外退出/);
+  assert.equal(client.getStatus(), 'degraded');
+
+  await client.initStt(initInput);
+  assert.equal(workers.length, 2);
+  assert.equal(client.getStatus(), 'ready');
+});
+
+test('Worker 返回非法响应时会话被拒绝并回收', async () => {
+  const { client, workers } = createClient({
+    reply: message => ({ id: message['id'], ok: true, data: {}, extra: true }),
+  });
+  await assert.rejects(client.initStt(initInput), /无效响应/);
+  assert.equal(workers[0]?.killed, true);
+  assert.equal(client.getStatus(), 'degraded');
+});
+
+test('runtime_unavailable 后客户端进入 unsupported 且不再拉起 Worker', async () => {
+  const { client, workers } = createClient({
+    reply: message => ({
+      id: message['id'],
+      ok: false,
+      code: 'runtime_unavailable',
+      message: '当前环境不支持本地语音推理。',
+    }),
+  });
+  await assert.rejects(client.initStt(initInput), /不支持|不可用/);
+  assert.equal(client.getStatus(), 'unsupported');
+  await assert.rejects(client.initStt(initInput), /不可用/);
+  assert.equal(workers.length, 1);
+});
+
+test('构建产物包含独立的 voice-worker 入口', async () => {
+  await access(join(dist, 'voice-worker.mjs'));
+});
+
+test('主进程构建产物及其共享 chunk 不包含 sherpa-onnx-node 运行时依赖', async () => {
+  const queue = [resolve(dist, 'main.mjs')];
+  const visited = new Set<string>();
+  const relImportRe = /(?:from\s+|import\s*\(\s*|require\s*\(\s*|import\s+)['"](\.\.?\/[^'"]+)['"]/g;
+  const inferenceImportRe = /(?:from\s+|import\s*\(\s*|require\s*\(\s*|import\s+)['"](?:sherpa-onnx-node|sherpa-onnx-[^'"]+)['"]/;
+
+  while (queue.length > 0) {
+    const file = queue.shift();
+    if (!file || visited.has(file)) continue;
+    visited.add(file);
+    const code = await readFile(file, 'utf8');
+    assert.equal(inferenceImportRe.test(code), false, `${file} 不得包含 sherpa-onnx 运行时依赖`);
+    for (const match of code.matchAll(relImportRe)) {
+      queue.push(resolve(dirname(file), match[1] as string));
+    }
+  }
+  assert.ok(visited.size >= 2, `期望检查 main.mjs 及至少一个共享 chunk，实际仅检查 ${visited.size} 个文件`);
+});
+
+test('真实 voice-worker 进程按协议返回结构化错误并在 shutdown 后退出 0', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-voice-worker-'));
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = fork(join(dist, 'voice-worker.mjs'), [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout?.setEncoding('utf8').on('data', chunk => { stdout += String(chunk); });
+  child.stderr?.setEncoding('utf8').on('data', chunk => { stderr += String(chunk); });
+  const messages: Frame[] = [];
+  child.on('message', message => { messages.push(message as Frame); });
+  const waitFor = async (id: string): Promise<Frame> => {
+    const started = Date.now();
+    while (Date.now() - started < 20000) {
+      const found = messages.find(message => message['id'] === id);
+      if (found) return found;
+      await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 20));
+    }
+    throw new Error(`voice-worker 未响应 ${id}\n${stdout}\n${stderr}`);
+  };
+  try {
+    child.send({ id: 'bad', type: 'unknown_message', extra: true });
+    const invalid = await waitFor('bad');
+    assert.equal(invalid['ok'], false);
+    assert.equal(invalid['code'], 'invalid_request');
+
+    child.send({ id: 'early', type: 'push_pcm', pcm16Base64: 'AAA=', sampleRate: 16000 });
+    const early = await waitFor('early');
+    assert.equal(early['code'], 'invalid_request');
+
+    child.send({
+      id: 'missing',
+      type: 'init_stt',
+      vadModelPath: join(directory, 'vad.onnx'),
+      sttModelDir: join(directory, 'stt'),
+      languageHint: 'auto',
+    });
+    const missing = await waitFor('missing');
+    assert.equal(missing['ok'], false);
+    assert.equal(missing['code'], 'model_missing');
+
+    child.send({
+      id: 'tts',
+      type: 'synthesize_tts',
+      ttsModelDir: join(directory, 'tts'),
+      text: '你好',
+      speed: 1,
+    });
+    const tts = await waitFor('tts');
+    assert.equal(tts['code'], 'model_missing');
+
+    child.send({ id: 'bye', type: 'shutdown' });
+    const bye = await waitFor('bye');
+    assert.equal(bye['ok'], true);
+    const exitCode = await new Promise<number | null>(resolvePromise => {
+      child.once('exit', code => resolvePromise(code));
+    });
+    assert.equal(exitCode, 0, `voice-worker 退出码异常\n${stdout}\n${stderr}`);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise<void>(resolvePromise => { child.once('exit', () => resolvePromise()); });
+      child.kill('SIGKILL');
+      await exited;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
