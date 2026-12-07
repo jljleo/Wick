@@ -49,13 +49,18 @@ async function sessionManager(input: SessionLocation): Promise<SessionManager> {
   } catch { throw new UserError('Agent 会话文件缺失、损坏或归属不符；原文件已保留，未创建替代会话。'); }
 }
 
-function entryUsage(entry: ReturnType<SessionManager['getEntries']>[number]): UsageEntry | null {
+function entryUsage(entry: ReturnType<SessionManager['getEntries']>[number],
+  attribution: { provider: string; model: string }): UsageEntry | null {
   const message = entry.type === 'message' && entry.message.role === 'assistant' ? entry.message : null;
   const source = entry.type === 'usage' ? entry : message;
-  if (!source) return null;
-  const { input, output, cacheRead, cacheWrite, totalTokens } = source.usage;
+  // Compaction and branch summaries bill their own summary call against the model in force.
+  const billed = source ? { usage: source.usage, provider: source.provider, model: source.model }
+    : (entry.type === 'compaction' || entry.type === 'branch_summary') && entry.usage
+      ? { usage: entry.usage, ...attribution } : null;
+  if (!billed?.provider || !billed.model) return null;
+  const { input, output, cacheRead, cacheWrite, totalTokens } = billed.usage;
   return usageEntrySchema.parse({ entryId: entry.id, timestamp: entry.timestamp,
-    provider: source.provider, model: source.model, input, output, cacheRead, cacheWrite, totalTokens });
+    provider: billed.provider, model: billed.model, input, output, cacheRead, cacheWrite, totalTokens });
 }
 
 const planResultSchema = z.object({ kind: z.literal('plan'), planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }).strict();
@@ -97,12 +102,13 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     ] });
   };
   const historicalEntries = new Set(manager.getEntries().map(entry => entry.id));
-  let usageCursor = 0;
+  let usageCursor = 0; let attribution = { provider: input.settings.provider, model: input.settings.model };
   function emitUsage(onEvent: (event: AgentEvent) => void) {
     const entries = manager.getEntries();
     for (; usageCursor < entries.length; usageCursor++) {
       const entry = entries[usageCursor]!;
-      const usage = entryUsage(entry);
+      if (entry.type === 'model_change') attribution = { provider: entry.provider, model: entry.modelId };
+      const usage = entryUsage(entry, attribution);
       if (!usage) continue;
       onEvent({ kind: 'status', text: '模型用量', exitCode: null, usage,
         ...(historicalEntries.has(entry.id) ? { usageHistorical: true as const } : {}) });
@@ -160,7 +166,7 @@ ${capabilityPrompt}
   const { session } = await createAgentSession({ cwd: input.cwd, agentDir: input.directory, model, modelRuntime: runtime,
     thinkingLevel: input.settings.thinkingLevel, resourceLoader, tools: tools.map(tool => tool.name), customTools: tools,
     noTools: 'builtin', sessionManager: manager,
-    settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' }),
+    settingsManager: SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 }, cacheWarming: 'off' }),
   });
   session.agent.toolExecution = 'sequential';
   let requestImages: ImageContent[] = [];
@@ -193,19 +199,34 @@ ${capabilityPrompt}
     ephemeralActive = request.ephemeralImages === true && images.length > 0;
     requestImages = [];
     emitEvent = request.onEvent;
-    let turns = 0; let overBudget = false; let count = 0; let emitted = 0; let providerFailure: ModelFailure | null = null; let finalText = '';
-    renewTurnBudget = () => { turns = 0; };
+    let turns = 0; let overBudget = false; let count = 0; let emitted = 0; let pending = '';
+    let flushTimer: ReturnType<typeof setTimeout> | null = null; let providerFailure: ModelFailure | null = null; let finalText = '';
+    // One row per SDK token floods SQLite and the 500-row event window; coalesce streamed text.
+    const flush = () => {
+      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+      if (!pending) return;
+      const text = pending; pending = ''; emitted += text.length;
+      if (++count <= 3000) request.onEvent({ kind: 'message', text, exitCode: null });
+    };
+    const stream = (delta: string) => {
+      const room = 100000 - emitted - pending.length;
+      if (room <= 0 || count > 3000) return;
+      pending += delta.slice(0, room);
+      if (pending.length >= 120) flush(); else flushTimer ??= setTimeout(flush, 120);
+    };
+    renewTurnBudget = () => { turns = 0; count = 0; };
     const abort = () => { void session.abort(); };
     const unsubscribe = session.subscribe(event => {
       // SDK persists message_end after public listeners; these boundaries see the actual entry IDs.
-      if (event.type === 'turn_end' || event.type === 'tool_execution_start') emitUsage(request.onEvent);
-      if (event.type === 'turn_start' && ++turns > maxTurns) { overBudget = true; abort(); }
+      if (event.type === 'turn_end' || event.type === 'tool_execution_start') { flush(); emitUsage(request.onEvent); }
+      if (event.type === 'turn_start') { count = 0; if (++turns > maxTurns) { overBudget = true; abort(); } }
       if (event.type === 'message_end' && event.message.role === 'user' && ephemeralActive
         && typeof event.message.content !== 'string') {
         // Capture the SDK-normalized blocks for this Run's request projection only.
         requestImages = event.message.content.filter(block => block.type === 'image');
       }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
+        flush();
         if (event.message.stopReason === 'error' || event.message.stopReason === 'aborted') {
           providerFailure = classifyModelFailure(event.message.stopReason, event.message.errorMessage, {
             rawStopReason: event.message.rawStopReason,
@@ -215,12 +236,9 @@ ${capabilityPrompt}
         const text = event.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
         finalText = text;
       }
-      if (++count > 3000) return;
-      if (event.type === 'tool_execution_start' && !capabilityToolNames.has(event.toolName)) request.onEvent({ kind: 'status', text: `Agent 工具：${event.toolName}`, exitCode: null });
-      if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta' && emitted < 100000) {
-        const text = event.assistantMessageEvent.delta.slice(0, Math.min(4000, 100000 - emitted)); emitted += text.length;
-        request.onEvent({ kind: 'message', text, exitCode: null });
-      }
+      if (event.type === 'tool_execution_start' && !capabilityToolNames.has(event.toolName)
+        && ++count <= 3000) request.onEvent({ kind: 'status', text: `Agent 工具：${event.toolName}`, exitCode: null });
+      if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') stream(event.assistantMessageEvent.delta);
     });
     signal.addEventListener('abort', abort, { once: true });
     try {
@@ -239,8 +257,9 @@ ${capabilityPrompt}
       if (!finalText || finalText.length > 100000) throw new UserError('Agent 没有返回有效回复。');
       return { text: finalText };
     } finally {
-      try { emitUsage(request.onEvent); }
+      try { flush(); emitUsage(request.onEvent); }
       finally {
+        if (flushTimer) clearTimeout(flushTimer);
         ephemeralActive = false;
         requestImages = [];
         session.refreshContext();

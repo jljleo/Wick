@@ -388,6 +388,63 @@ test('旧 runId 的文本与工具请求不污染当前轮，取消确认后进�
  }finally{await h.close();}
 });
 
+test('BUG-0152：迟到的后台刷新结果不会覆盖登录后的模型目录', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-host-catalog-epoch-'));
+  const stale = [{ id: 'fixture', name: 'Fixture', configured: false, authTypes: ['api_key' as const],
+    models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const] }] }];
+  const fresh = [{ ...stale[0]!, configured: true }];
+  let spawnCount = 0;
+  const auto: { message: (raw: unknown) => void; exit: (code: number | null) => void } = { message: () => {}, exit: () => {} };
+  const host = new PiHost({ directory, hasActiveExecution: () => false, spawn: () => {
+    spawnCount += 1;
+    const spawned = spawnCount;
+    let message: (raw: unknown) => void = () => {};
+    let exit: (code: number | null) => void = () => {};
+    return {
+      send(raw) {
+        const input = piWorkerInputSchema.parse(raw);
+        if (input.kind === 'stop') { auto.message = message; auto.exit = exit; queueMicrotask(() => { message({ kind: 'done' }); exit(0); }); return; }
+        if (input.kind === 'inspect' && input.mode === 'auto' && spawned !== 1) { auto.message = message; auto.exit = exit; return; }
+        if (input.kind === 'inspect') {
+          const catalog = spawned === 1 ? stale : fresh;
+          queueMicrotask(() => { message({ kind: 'catalog', catalog }); message({ kind: 'done' }); exit(0); });
+          return;
+        }
+        if (input.kind === 'login') {
+          queueMicrotask(() => {
+            message({ kind: 'catalog', catalog: fresh });
+            message({ kind: 'auth_state', provider: 'fixture', configured: true });
+            message({ kind: 'done' }); exit(0);
+          });
+        }
+      },
+      onMessage(fn) { message = fn; }, onExit(fn) { exit = fn; }, onSpawn() {}, kill() { exit(1); },
+    };
+  } });
+  try {
+    await host.load();
+    assert.equal(host.snapshot().catalog[0]?.configured, false);
+    const refreshing = host.refresh({ force: false });
+    const kicked = await host.startLogin('fixture', 'api_key');
+    assert.equal(kicked.auth.state, 'running');
+    const startedAt = Date.now();
+    while (host.snapshot().auth.state !== 'succeeded') {
+      if (Date.now() - startedAt > 2000) throw new Error('等待登录完成超时');
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    await refreshing;
+    assert.equal(host.snapshot().catalog[0]?.configured, true);
+    // A probe worker that answers long after being told to stop must not resurrect the old catalog.
+    auto.message({ kind: 'catalog', catalog: stale });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.snapshot().catalog[0]?.configured, true);
+    assert.equal(host.snapshot().auth.state, 'succeeded');
+  } finally {
+    await host.shutdown().catch(() => {});
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('PiHost.shutdown 先发送 stop 等待 inspect worker 优雅落盘并退出，不强杀', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-host-inspect-shutdown-'));
   const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const] }] }];
@@ -567,8 +624,10 @@ test('空闲常驻会话不阻塞模型配置，真实执行中的 Run 仍然锁
       return {
         send(raw) {
           const input = piWorkerInputSchema.parse(raw);
-          if (input.kind === 'inspect' || input.kind === 'logout') queueMicrotask(() => {
-            message({ kind: 'catalog', catalog }); message({ kind: 'done' }); exit(0);
+          if (input.kind === 'inspect' || input.kind === 'logout' || input.kind === 'probe') queueMicrotask(() => {
+            message({ kind: 'catalog', catalog });
+            if (input.kind === 'probe') message({ kind: 'probe_result', ok: true, message: '连接正常。' });
+            message({ kind: 'done' }); exit(0);
           });
         },
         onMessage(fn) { message = fn; },
@@ -589,6 +648,9 @@ test('空闲常驻会话不阻塞模型配置，真实执行中的 Run 仍然锁
     hasActiveExecution = true;
     assert.equal(host.snapshot().locked, true);
     await assert.rejects(host.configure({ ...settings(), timeoutMinutes: 7 }), /任务或设置操作进行中/);
+    // Read-only probes and catalog refreshes stay available while a task executes.
+    assert.equal((await host.testConnection({ provider: 'fixture', model: 'model' })).ok, true);
+    await host.refresh();
   } finally {
     await host.shutdown();
     await rm(directory, { recursive: true, force: true });

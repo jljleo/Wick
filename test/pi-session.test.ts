@@ -139,15 +139,19 @@ test('模型失败读取 SDK diagnostics 的 HTTP 状态，而不是只匹配错
     await session.close();
   } finally { await f.clean(); }
 });
-test('文本事件达到上限后仍结算实际SDK用量', async () => {
+test('流式文本按块合并后仍完整送达并只结算一次实际SDK用量', async () => {
   const f = await fixture({ tokenSize: { min: 1, max: 1 } });
   try {
     const session = await openPiSession(f.input, f.noPeers, f.runtime);
     const events: AgentEvent[] = [], text = '测试'.repeat(10000);
     f.faux.setResponses([fauxAssistantMessage(text)]);
     assert.equal((await session.run({ ...f.runInput('长回复'), onEvent: event => events.push(event) })).text, text);
-    assert.ok(events.filter(event => event.kind === 'message').length < 3000);
-    assert.ok(events.filter(event => event.kind === 'message').length > 2900);
+    const chunks = events.filter(event => event.kind === 'message').map(event => event.text ?? '');
+    // One SQLite row per SDK token flooded the 500-row event window; chunks must stay bounded...
+    assert.ok(chunks.length < 300, `chunk count ${chunks.length}`);
+    assert.ok(chunks.every(chunk => chunk.length <= 4000));
+    // ...without losing or duplicating a single streamed character.
+    assert.equal(chunks.join(''), text);
     assert.equal(events.filter(event => event.usage).length, 1);
     await session.close();
   } finally { await f.clean(); }
@@ -760,6 +764,49 @@ test('阅后即焚在取消与超时 abort 期间及结束后均零落盘，会�
     }
     f.faux.setResponses([fauxAssistantMessage('会话仍可继续。')]);
     assert.equal((await session.run(f.runInput('纯文本继续'))).text, '会话仍可继续。');
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('BUG-0150：完整 Pi v3 entry 联合与压缩用量均可恢复并计入历史', async () => {
+  const f = await fixture();
+  try {
+    await mkdir(f.input.sessionDirectory, { recursive: true });
+    const now = new Date().toISOString();
+    const billed = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const assistant = { ...fauxAssistantMessage('已压缩的历史'), provider: 'faux', model: 'faux-1', usage: billed };
+    const entries: Array<Record<string, unknown>> = [
+      { type: 'message', message: { role: 'user', content: '摘要请求', timestamp: Date.now() } },
+      { type: 'message', message: assistant },
+      { type: 'model_change', provider: 'faux', modelId: 'faux-2' },
+      { type: 'thinking_level_change', thinkingLevel: 'low' },
+      { type: 'session_info', name: '压缩会话' },
+      { type: 'custom', customType: 'goallead.probe', data: { kept: true } },
+      { type: 'compaction', summary: '历史摘要', firstKeptEntryId: 'x', tokensBefore: 900, usage: billed },
+      { type: 'branch_summary', fromId: 'x', summary: '分支摘要', usage: billed },
+      { type: 'custom_message', customType: 'goallead.notice', content: '扩展消息', display: true },
+      { type: 'context_edit', targetId: 'x', replacement: { content: '替换上下文' } },
+      { type: 'label', targetId: 'x', label: '保留点' },
+      { type: 'usage', kind: 'cache-warm', provider: 'faux', model: 'faux-2', usage: billed },
+    ];
+    const lines = entries.map((entry, index) => JSON.stringify({
+      id: `e${index}`, parentId: index === 0 ? null : `e${index - 1}`, timestamp: now, ...entry,
+    }));
+    const sessionFile = join(f.input.sessionDirectory, `${f.input.agentId}.jsonl`);
+    await writeFile(sessionFile, `${JSON.stringify({ type: 'session', version: 3, id: f.input.agentId, timestamp: now, cwd: f.input.cwd })}
+${lines.join('\n')}
+`);
+    const read = () => readSavedSessionUsage({ agentId: f.input.agentId, cwd: f.input.cwd,
+      sessionDirectory: f.input.sessionDirectory, sessionFile });
+    const usage = await read();
+    assert.deepEqual(usage.map(entry => `${entry.provider}/${entry.model}:${entry.totalTokens}`), [
+      'faux/faux-1:15', 'faux/faux-2:15', 'faux/faux-2:15', 'faux/faux-2:15',
+    ]);
+    assert.deepEqual(usage.map(entry => entry.entryId), ['e1', 'e6', 'e7', 'e11']);
+    const session = await openPiSession({ ...f.input, sessionFile }, f.noPeers, f.runtime);
+    f.faux.setResponses([fauxAssistantMessage('压缩后的会话仍可继续。')]);
+    assert.equal((await session.run(f.runInput('继续'))).text, '压缩后的会话仍可继续。');
     await session.close();
   } finally { await f.clean(); }
 });

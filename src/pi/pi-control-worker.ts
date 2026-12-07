@@ -61,25 +61,34 @@ async function receive(raw: unknown) {
       if (message.provider === 'openai') await clearOpenAIAccountCache(message.directory);
     }
     const onProviderError = (detail: ProviderRefreshFailure) => logger.warn('catalog.provider_failed', detail);
-    const catalog = message.kind === 'login' || message.kind === 'probe'
-      ? await refreshPiCatalog(runtime, {
-          providers: [message.provider], force: true, signal: controller.signal,
-          cacheDirectory: message.directory, onProviderError,
-        })
-      : message.kind === 'inspect' && message.mode && message.mode !== 'cache'
-        ? await refreshPiCatalog(runtime, {
-            force: message.mode === 'force', signal: controller.signal,
-            cacheDirectory: message.directory, onProviderError,
-          })
-        : await piCatalog(runtime, controller.signal, fetch, {
-            allowNetwork: false, cacheDirectory: message.directory, onProviderError,
-          });
+    const cachedCatalog = () => piCatalog(runtime, controller.signal, fetch, {
+      allowNetwork: false, cacheDirectory: message.directory, onProviderError,
+    });
+    let catalog: Awaited<ReturnType<typeof cachedCatalog>>;
+    if (message.kind === 'probe') {
+      // A provider refresh failure must not skip a probe of an already selected model.
+      catalog = await refreshPiCatalog(runtime, {
+        providers: [message.provider], force: true, signal: controller.signal,
+        cacheDirectory: message.directory, onProviderError,
+      }).catch(cachedCatalog);
+    } else if (message.kind === 'login') {
+      catalog = await refreshPiCatalog(runtime, {
+        providers: [message.provider], force: true, signal: controller.signal,
+        cacheDirectory: message.directory, onProviderError,
+      });
+    } else if (message.kind === 'inspect' && message.mode && message.mode !== 'cache') {
+      catalog = await refreshPiCatalog(runtime, {
+        force: message.mode === 'force', signal: controller.signal,
+        cacheDirectory: message.directory, onProviderError,
+      });
+    } else {
+      catalog = await cachedCatalog();
+    }
     let probeResult: { ok: boolean; message: string } | null = null;
     if (message.kind === 'probe') {
       const supplier = catalog.find(item => item.id === message.provider);
       if (!supplier) probeResult = { ok: false, message: '未找到所选供应商。' };
       else if (!supplier.configured) probeResult = { ok: false, message: '该供应商尚未完成账号或密钥认证。' };
-      else if (supplier.warning) probeResult = { ok: false, message: supplier.warning };
       else if (!supplier.models.some(item => item.id === message.model)) {
         probeResult = { ok: false, message: '模型目录中暂未找到所选模型。' };
       } else {

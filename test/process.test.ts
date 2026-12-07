@@ -41,6 +41,7 @@ test('恢复识别旧版与双 Worker 的真实启动参数，但不操作无关
     { name: '新版控制 Worker', command: `node pi-control-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
     { name: '同名参数但无关入口', command: `node unrelated-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok'] as Outcome[], expected: false },
     { name: '旧入口但身份 marker 不符', command: 'node pi-worker.mjs --goallead-agent another-marker', outcomes: ['ok'] as Outcome[], expected: false },
+    { name: 'PID 已被系统回收给无关进程', command: 'node /usr/local/bin/vim notes.md', outcomes: ['ok'] as Outcome[], expected: true },
   ];
   for (const scenario of cases) {
     const actual = await recover(scenario.outcomes, scenario.command);
