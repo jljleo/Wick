@@ -62,6 +62,16 @@ test('collectDoctorReport summarizes auth/caches/logs and never leaks credential
       env: { HTTPS_PROXY: 'http://alice:topsecret@127.0.0.1:7891' },
       readGlobalPiVersion: () => '1.7.0',
       readGitHooksPath: () => null,
+      readNativeHelperHealth: () => ({
+        supported: true,
+        swiftcVersion: 'Apple Swift version 6.1.2',
+        swiftcOk: true,
+        swiftcError: null,
+        helperPath: '/repo/dist/native/walla-helper',
+        helperExists: true,
+        helperExecutable: true,
+        helperStale: false,
+      }),
       now,
     });
     const text = formatDoctorReport(report);
@@ -108,6 +118,8 @@ test('doctor CLI runs cleanly against isolated missing userData dir with --json'
   assert.equal(parsed.sdk.sdkCheckOk, true);
   assert.equal(parsed.userData.path, missingDir);
   assert.equal(parsed.userData.exists, false);
+  assert.equal(parsed.nativeHelper.supported, process.platform === 'darwin');
+  assert.equal('windowState' in parsed, true);
 });
 
 test('collectDoctorReport reports enabled git hooks when core.hooksPath is .githooks', async () => {
@@ -117,7 +129,84 @@ test('collectDoctorReport reports enabled git hooks when core.hooksPath is .gith
     env: {},
     readGlobalPiVersion: () => null,
     readGitHooksPath: () => '.githooks',
+    readNativeHelperHealth: () => ({
+      supported: false,
+      swiftcVersion: null,
+      swiftcOk: null,
+      swiftcError: null,
+      helperPath: '/repo/dist/native/walla-helper',
+      helperExists: false,
+      helperExecutable: false,
+      helperStale: false,
+    }),
   });
   assert.deepEqual(report.gitHooks, { hooksPath: '.githooks', configured: true });
   assert.match(formatDoctorReport(report), /Git hooks: \.githooks \(enabled\)/);
+  assert.match(formatDoctorReport(report), /Native helper: unsupported \(non-macOS; pill fallback\)/);
+});
+
+test('collectDoctorReport summarizes window-state v3 and healthy macOS helper', async () => {
+  const userData = await mkdtemp(join(tmpdir(), 'goallead-doctor-winstate-'));
+  try {
+    await mkdir(join(userData, 'data'), { recursive: true });
+    await writeFile(join(userData, 'data', 'window-state.json'), JSON.stringify({
+      version: 3,
+      stealth: false,
+      hotkey: 'Alt+Space',
+    }));
+
+    const report = await collectDoctorReport({
+      userDataDir: userData,
+      env: {},
+      readGlobalPiVersion: () => null,
+      readGitHooksPath: () => '.githooks',
+      readNativeHelperHealth: () => ({
+        supported: true,
+        swiftcVersion: 'Apple Swift version 6.1.2',
+        swiftcOk: true,
+        swiftcError: null,
+        helperPath: '/repo/dist/native/walla-helper',
+        helperExists: true,
+        helperExecutable: true,
+        helperStale: false,
+      }),
+    });
+    const text = formatDoctorReport(report);
+    assert.deepEqual(report.windowState, { version: 3, stealth: false, hotkey: 'Alt+Space' });
+    assert.match(text, /Native helper: swiftc=ok \(Apple Swift version 6\.1\.2\), binary=ready/);
+    assert.match(text, /Window state: version=3, stealth=false, hotkey=Alt\+Space/);
+  } finally {
+    await rm(userData, { recursive: true, force: true });
+  }
+});
+
+test('formatDoctorReport surfaces swiftc modulemap conflict, stale helper, and redacted errors', () => {
+  const text = formatDoctorReport({
+    generatedAt: '2026-12-07T00:00:00.000Z',
+    sdk: { sdkVersion: '1.6.0', sdkCheckOk: true, sdkCheckErrors: [], globalPiVersion: null, versionDrift: false },
+    gitHooks: { hooksPath: '.githooks', configured: true },
+    nativeHelper: {
+      supported: true,
+      swiftcVersion: 'Apple Swift version 6.1.2',
+      swiftcOk: false,
+      swiftcError: redactSecrets("module.modulemap:13:8: error: redefinition of module 'SwiftBridging' Bearer secret_tok"),
+      helperPath: '/repo/dist/native/walla-helper',
+      helperExists: true,
+      helperExecutable: true,
+      helperStale: true,
+    },
+    userData: { path: '/tmp/user', source: 'override', exists: false },
+    proxy: {},
+    auth: null,
+    settings: null,
+    windowState: null,
+    caches: { modelsCache: null, openaiAccountModels: { present: false, modelCount: 0, updatedAt: null, ageMinutes: null } },
+    recentLogs: [],
+  });
+  assert.match(text, /Native helper: swiftc=FAILED \(Apple Swift version 6\.1\.2\), binary=stale/);
+  assert.match(text, /redefinition of module 'SwiftBridging'/);
+  assert.match(text, /CommandLineTools modulemap conflict/);
+  assert.match(text, /dist\/native\/walla-helper is older than native\/macos-helper\/main\.swift/);
+  assert.equal(text.includes('secret_tok'), false);
+  assert.match(text, /Window state: \(not found\)/);
 });

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,6 +76,82 @@ function defaultReadGitHooksPath(rootDir) {
   } catch {
     return null;
   }
+}
+
+async function defaultReadNativeHelperHealth(rootDir, platform = process.platform) {
+  const helperPath = join(rootDir, 'dist', 'native', 'walla-helper');
+  const sourcePath = join(rootDir, 'native', 'macos-helper', 'main.swift');
+  if (platform !== 'darwin') {
+    return {
+      supported: false,
+      swiftcVersion: null,
+      swiftcOk: null,
+      swiftcError: null,
+      helperPath,
+      helperExists: false,
+      helperExecutable: false,
+      helperStale: false,
+    };
+  }
+  let swiftcVersion = null;
+  let swiftcOk = false;
+  let swiftcError = null;
+  try {
+    const versionOut = execFileSync('swiftc', ['--version'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    swiftcVersion = versionOut.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? null;
+  } catch (error) {
+    swiftcError = redactSecrets(error instanceof Error ? error.message.split(/\r?\n/)[0] ?? error.message : String(error));
+  }
+  if (swiftcVersion) {
+    try {
+      execFileSync('swiftc', ['-typecheck', '-'], {
+        input: 'import AppKit\nimport CoreGraphics\n',
+        encoding: 'utf8',
+        timeout: 5000,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      swiftcOk = true;
+    } catch (error) {
+      const rawOutput = [
+        error && typeof error === 'object' && 'stderr' in error ? String(error.stderr ?? '') : '',
+        error && typeof error === 'object' && 'stdout' in error ? String(error.stdout ?? '') : '',
+        error instanceof Error ? error.message : String(error),
+      ].join('\n');
+      const lines = rawOutput.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const errorLine = lines.find(line => /\berror:/.test(line)) ?? lines[0] ?? 'swiftc typecheck failed';
+      swiftcError = redactSecrets(errorLine);
+    }
+  }
+  const [helperStat, sourceStat] = await Promise.all([
+    stat(helperPath).catch(() => null),
+    stat(sourcePath).catch(() => null),
+  ]);
+  const helperExists = Boolean(helperStat?.isFile());
+  const helperExecutable = Boolean(helperStat?.isFile() && (helperStat.mode & 0o111) !== 0);
+  const helperStale = Boolean(helperStat && sourceStat && helperStat.mtimeMs < sourceStat.mtimeMs);
+  return {
+    supported: true,
+    swiftcVersion,
+    swiftcOk,
+    swiftcError,
+    helperPath,
+    helperExists,
+    helperExecutable,
+    helperStale,
+  };
+}
+
+function summarizeWindowState(rawWindowState) {
+  if (!rawWindowState || typeof rawWindowState !== 'object') return null;
+  return {
+    version: typeof rawWindowState.version === 'number' ? rawWindowState.version : null,
+    stealth: typeof rawWindowState.stealth === 'boolean' ? rawWindowState.stealth : null,
+    hotkey: typeof rawWindowState.hotkey === 'string' ? rawWindowState.hotkey : null,
+  };
 }
 
 function summarizeAuth(rawAuth, now) {
@@ -175,8 +251,10 @@ export async function collectDoctorReport({
   rootDir = DEFAULT_ROOT,
   userDataDir,
   env = process.env,
+  platform = process.platform,
   readGlobalPiVersion = defaultReadGlobalPiVersion,
   readGitHooksPath = () => defaultReadGitHooksPath(rootDir),
+  readNativeHelperHealth = () => defaultReadNativeHelperHealth(rootDir, platform),
   maxLogEntries = 20,
   now = Date.now(),
 } = {}) {
@@ -185,6 +263,7 @@ export async function collectDoctorReport({
   const sdkCheck = await checkPiSdk({ rootDir });
   const globalPiVersion = await readGlobalPiVersion();
   const hooksPath = await readGitHooksPath();
+  const nativeHelper = await readNativeHelperHealth();
 
   const proxy = {};
   for (const key of PROXY_KEYS) {
@@ -193,11 +272,12 @@ export async function collectDoctorReport({
   }
 
   const piDir = join(resolved.path, 'data', 'pi');
-  const [rawAuth, rawSettings, rawModelsCache, rawOpenAICache, recentLogs] = await Promise.all([
+  const [rawAuth, rawSettings, rawModelsCache, rawOpenAICache, rawWindowState, recentLogs] = await Promise.all([
     readOptionalJson(join(piDir, 'auth.json')),
     readOptionalJson(join(piDir, 'settings.json')),
     readOptionalJson(join(piDir, 'models-cache.json')),
     readOptionalJson(join(piDir, 'openai-account-models.json')),
+    readOptionalJson(join(resolved.path, 'data', 'window-state.json')),
     readRecentWarningLogs(join(resolved.path, 'logs'), maxLogEntries),
   ]);
 
@@ -214,10 +294,12 @@ export async function collectDoctorReport({
       hooksPath,
       configured: hooksPath === '.githooks',
     },
+    nativeHelper,
     userData: { ...resolved, exists },
     proxy,
     auth: summarizeAuth(rawAuth, now),
     settings: summarizeSettings(rawSettings),
+    windowState: summarizeWindowState(rawWindowState),
     caches: {
       modelsCache: summarizeModelsCache(rawModelsCache),
       openaiAccountModels: summarizeOpenAIAccountCache(rawOpenAICache, now),
@@ -238,6 +320,28 @@ export function formatDoctorReport(report) {
   ];
   for (const err of report.sdk.sdkCheckErrors) lines.push(`  ! ${err}`);
 
+  if (!report.nativeHelper.supported) {
+    lines.push('Native helper: unsupported (non-macOS; pill fallback)');
+  } else {
+    const nh = report.nativeHelper;
+    const binaryState = !nh.helperExists
+      ? 'missing'
+      : !nh.helperExecutable
+        ? 'not-executable'
+        : nh.helperStale
+          ? 'stale'
+          : 'ready';
+    const swiftState = !nh.swiftcVersion ? 'missing' : nh.swiftcOk ? 'ok' : 'FAILED';
+    lines.push(`Native helper: swiftc=${swiftState}${nh.swiftcVersion ? ` (${nh.swiftcVersion})` : ''}, binary=${binaryState}`);
+    if (nh.swiftcError) lines.push(`  ! ${nh.swiftcError}`);
+    if (nh.swiftcOk === false && /redefinition of module/i.test(nh.swiftcError ?? '')) {
+      lines.push('  ! macOS CommandLineTools modulemap conflict — reinstall CommandLineTools (sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install)');
+    }
+    if (nh.helperStale) {
+      lines.push('  ! dist/native/walla-helper is older than native/macos-helper/main.swift (run: npm run build)');
+    }
+  }
+
   const proxyEntries = Object.entries(report.proxy);
   lines.push(`Proxy env: ${proxyEntries.length ? proxyEntries.map(([k, v]) => `${k}=${v}`).join(', ') : '(none)'}`);
 
@@ -245,6 +349,12 @@ export function formatDoctorReport(report) {
     lines.push(`Settings: provider=${report.settings.provider ?? '-'}, model=${report.settings.model ?? '-'}, thinking=${report.settings.thinkingLevel ?? '-'}`);
   } else {
     lines.push('Settings: (not found)');
+  }
+
+  if (report.windowState) {
+    lines.push(`Window state: version=${report.windowState.version ?? '-'}, stealth=${report.windowState.stealth ?? '-'}, hotkey=${report.windowState.hotkey ?? '-'}`);
+  } else {
+    lines.push('Window state: (not found)');
   }
 
   lines.push('Auth providers:');

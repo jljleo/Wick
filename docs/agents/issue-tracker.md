@@ -33,3 +33,4 @@ Used by `/wayfinder`. The **map** is a file with one **child** file per ticket.
 
 - Write acceptance criteria as checkable boundary conditions (invalid inputs/error codes, failure fallbacks, invariants, and exact verification commands).
 - Inline shared cross-ticket contracts (core types, Zod/IPC schemas, exported signatures, and file ownership) so independent or parallel execution agents never drift; omit internal implementation code.
+- Commit frozen planning/ADR docs (`docs/adr/`, `.scratch/<pivot>/`) separately from feature-wave branches and commit completed slices before `$code-review`, so `git diff <base>...HEAD` cleanly bounds the reviewed diff.

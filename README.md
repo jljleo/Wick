@@ -7,6 +7,7 @@ WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双�
 ## 核心目录
 
 - `src/electron/`：Electron 主进程、Preload 桥接、严格 nonce CSP 与 Typed IPC 注册
+- `native/macos-helper/`：macOS 轻量 Swift Helper（`main.swift`，提供刘海几何探测、多屏指标与全局拖拽唤醒；由 `scripts/build-macos-helper.mjs` 编译至 `dist/native/walla-helper`）
 - `src/core/`：Workbench 任务协调、内部契约、日志与进程管理
 - `src/browser/`：本机回环 `BrowserBridgeServer`、CDP 中转、Playwright 驱动与衍生标签追踪
 - `src/screen/`：按需看屏权限与捕获、多格式图片暂存/落盘与阅后即焚留存策略
@@ -33,13 +34,13 @@ npm start
 | `npm run build` | 安装 OAuth 回调页并构建主进程、preload 与前端到 `dist/` |
 | `npm run check` | TypeScript 类型、`check:pi-sdk` 契约与 `check:ui` 界面护栏检查 |
 | `npm run check:pi-sdk` | 校验 Pi SDK 锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
-| `npm run check:ui` | 校验冻结色值、`ui/` 4px 栅格、命名 `group/<name>`、`<ol>` 列表样式、Renderer 跨层信任边界、`@radix-ui/*` 原语边界与路径可移植性 |
+| `npm run check:ui` | 校验冻结色值、`ui/` 4px 栅格、命名 `group/<name>`、`<ol>` 列表样式、Renderer 跨层信任边界、`@radix-ui/*` 原语边界、Dialog 定位保护、核心文档相对链接与打包/路径可移植性 |
 | `npm run doctor` | 只读输出脱敏运行态诊断 |
 | `npm run test:ui` | Vitest 前端组件与交互测试（`CI=1`） |
 | `npm run test:headless` | 动态运行全部无头 Node 回归测试（CI 同款） |
 | `npm run smoke:ui` | 在隔离临时目录中启动真实 Electron 并按主题与视口截取界面快照 |
 | `npm test` | 构建后运行 Vitest 与全量 Node/Electron 引擎测试 |
-| `npm run package:dir` | 打包本地免安装目录包（可配合 `npm run package:smoke` 烟测） |
+| `npm run package:dir` | 打包本地免安装目录包（默认 `identity: null` 免签名，配合 `npm run package:smoke` 烟测；正式签名打包传 `-c.mac.identity=<cert>`） |
 
 环境变量：`GOALLEAD_USER_DATA_DIR`（隔离用户数据目录）、`GOALLEAD_BRIDGE_PORT`（覆盖扩展回环端口 `37219`）。启用本地提交前护栏：`git config core.hooksPath .githooks`。切勿将真实用户目录中的 `data/pi/auth.json` 复制到临时测试目录（OAuth 刷新令牌为单次有效）。`npm test` 与 `npm run smoke:ui` 均会启动真实 Electron 窗口，在 macOS 上须串行执行，避免焦点互抢导致假失败。
 

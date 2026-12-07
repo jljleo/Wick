@@ -906,4 +906,53 @@ describe('WALLA dynamic island shell', () => {
     expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'stealth');
     expect(screen.queryByTestId('island-shell')).not.toBeInTheDocument();
   });
+
+  test('bridge state machine mirrors host arbitration for approval Esc, stealth wake, and preview reset', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const sessionId = crypto.randomUUID();
+    const pendingTask = fake.seedTask({
+      title: '需要方案确认',
+      status: 'waiting',
+      pending: [{
+        sessionId,
+        agentName: 'WALLA',
+        request: null,
+        plan: { planId: crypto.randomUUID(), revision: 1, change: 'minor', summary: '确认步骤', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' },
+      }],
+    });
+    fake.companionState.surface = 'approval';
+    await mount(fake);
+
+    expect(await screen.findByTestId('island-approval-card')).toBeInTheDocument();
+    await waitFor(() => expect(fake.draftDirty).toBe(true));
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'live_tasks'));
+    expect(fake.draftDirty).toBe(false);
+
+    await act(async () => {
+      await fake.setCompanionStealth({ stealth: true });
+    });
+    expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'stealth');
+    expect(screen.queryByTestId('island-shell')).not.toBeInTheDocument();
+
+    await act(async () => {
+      await fake.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    });
+    expect(fake.companionState.stealth).toBe(false);
+    expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'input');
+    expect(screen.getByTestId('companion-command-input')).toBeInTheDocument();
+
+    await act(async () => {
+      await fake.setCompanionSurface({ action: 'open_preview', taskId: pendingTask.id, focus: true });
+    });
+    expect(screen.getByTestId('island-quicklook')).toBeInTheDocument();
+
+    await act(async () => {
+      await fake.setCompanionSurface({ action: 'open_drawer', tab: 'tasks', focus: true });
+    });
+    expect(fake.companionState.previewTaskId).toBeNull();
+    expect(screen.queryByTestId('island-quicklook')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('工作任务')).toBeInTheDocument();
+  });
 });

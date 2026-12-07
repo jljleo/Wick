@@ -140,7 +140,7 @@ export function ModelUsageSection({
 
   if (!agent || !activeDraft || !settings) {
     return (
-      <section className="settings-section space-y-5">
+      <section className="settings-section">
         <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">模型与用量</h1>
         <p role="status" className="text-[14px] text-[var(--text-secondary)]">
           正在加载…

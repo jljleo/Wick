@@ -1,6 +1,6 @@
 # WALLA 当前架构与数据结构
 
-> 顶部灵动岛、主工作台与 Phase 2A 按需看屏已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。Phase 2B–4 的本地能力沙箱、不限并发调度与 SQLite v9+ 设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md) 与 [规划地图](../.scratch/walla-desktop-assistant/map.md)。
+> 顶部灵动岛、主工作台与 Phase 2A 按需看屏已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。v2 后续波次与本地能力沙箱、不限并发调度及 SQLite v9+ 设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md) 与 [v2 规划地图](../.scratch/walla-island-pivot/map.md)。
 
 ## 当前模块分层
 
@@ -9,7 +9,7 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   ├─ HostOsAdapter（main.ts）：唯一接触 Electron 原语的薄适配，注入窗口/托盘/菜单/对话框/快捷键/IPC 绑定与 utilityProcess
   ├─ HostApp（src/electron/host-app.ts）：可注入 OS 端口的组装 seam，无模块级可变状态，start()/shutdown() 生命周期与 IPC 校验路由
   │    └─ DeliveryObserver（src/electron/delivery-observer.ts）：纯函数投递判定（deliveryKeys / collectUnreadDeliveryIds / summarizeIslandEnvironment / createDeliveryObserver）
-  ├─ MacosHelperSupervisor（src/electron/macos-helper.ts）：监管 `native/walla-helper` 子进程的 NDJSON 生命周期、刘海/多屏指标与全局拖拽唤醒事件，按指数退避重启并在不支持平台降级
+  ├─ MacosHelperSupervisor（src/electron/macos-helper.ts）：监管 `native/macos-helper/main.swift`（由 `scripts/build-macos-helper.mjs` 编译至 `dist/native/walla-helper`）子进程的 NDJSON 生命周期、刘海/多屏指标与全局拖拽唤醒事件，按指数退避重启并在不支持平台降级
   ├─ DualWindowController（src/electron/window-topology.ts）：顶部灵动岛 Panel 与主工作台双窗生命周期、表面投影/窗口几何/热键/主题持久化（data/window-state.json v3）
   ├─ Island 表面状态机（src/electron/island-machine.ts）：8 级表面优先级、固定透明画布、刘海/胶囊几何与拖拽唤醒带纯函数
   ├─ 声明式 IPC（ipc-manifest.ts → preload.ts / ipc-actions.ts）：单一纯数据注册表（57 个 invoke 方法 + `companionEvent`）同时驱动 Preload 暴露、Zod `.strict()` 入参校验与成功后的同步广播作用域
@@ -31,7 +31,7 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
 
 React Renderer（不可信呈现边界：src/renderer/）
   ├─ companion/：顶部灵动岛（静息/两翼实况/[对话 | 任务 N] 抽屉/待办/交付/QuickLook）、投掷区、跨窗交接与设置同步
-  ├─ workbench/：左栏导航、常驻对话、Run 执行时间轴、Artifact 画廊与 Intervention 面板
+  ├─ workbench/：左栏导航、`WALLA · 专属对话`（`Home`）、Run 执行时间轴、Artifact 画廊与 Intervention 面板
   ├─ settings/：七分组设置页（5 个可用分组 + 2 个后续能力预览）
   ├─ store/app-store.ts：双窗同步 Zustand 状态管理
   └─ components/：SafeMarkdown、QuickLookView 与共享 UI 原语
@@ -73,11 +73,11 @@ React Renderer（不可信呈现边界：src/renderer/）
 | 字段 | 类型 | 默认值 | 生命周期与语义 |
 | --- | --- | --- | --- |
 | `version` | `3`（字面量） | `3` | 契约版本号；v1/v2 读取后迁移，写入时强制写为 `3` |
-| `hotkey` | `'Alt+Space' \| 'CommandOrControl+Shift+Space' \| 'CommandOrControl+Shift+K' \| 'Alt+Shift+Space' \| 'disabled'` | `'Alt+Space'` | 全局唤出灵动岛热键；用户在「快捷键与伴侣」修改时重注册并持久化 |
+| `hotkey` | `'Alt+Space' \| 'CommandOrControl+Shift+Space' \| 'CommandOrControl+Shift+K' \| 'Alt+Shift+Space' \| 'disabled'` | `'Alt+Space'` | 全局唤出灵动岛热键；用户在「灵动岛与快捷键」修改时重注册并持久化 |
 | `stealth` | `boolean` | `false` | 专注/投屏隐身；为 `true` 时岛不显示且不拦截点击。v2 的 `visible` 按 `stealth = !visible` 迁移 |
 | `theme` | `'dark' \| 'light'` | `'dark'` | 全局主题（深色石墨 / 温润浅色）；主窗与灵动岛共享并实时同步 |
 | `reduceMotion` | `boolean` | `false` | 减弱动态效果；开启后关闭岛内非必要动画与过渡 |
-| `homeTaskId` | `string (uuid) \| null`（可选） | `null` | 绑定 WALLA 常驻对话任务 ID（该任务不计入普通工作列表与待办队列） |
+| `homeTaskId` | `string (uuid) \| null`（可选） | `null` | 绑定 `WALLA · 专属对话`（`Home`）任务 ID（该任务不计入普通工作列表与待办队列） |
 | `mainBounds` | `{ x, y, width, height }`（可选，`width >= 960`、`height >= 640`） | 未设置（初始居中 `1220x780`） | 主工作台窗口正常态尺寸与位置；`resize`/`move` 防抖 `300ms` 后保存，启动时钳位到可见工作区 |
 | `todoPanelOpen` | `boolean`（可选） | 未设置（渲染层默认 `true`） | 工作台右侧任务与待办栏展开/收起偏好；用户点击开关或按 `Cmd+\` 时持久化 |
 | `suggestionDismissed` | `boolean`（可选） | 未设置（等价 `false`） | 工作台空态示例建议胶囊是否已被用户关闭；关闭后跨重启保持隐藏 |

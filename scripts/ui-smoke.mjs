@@ -96,6 +96,29 @@ async function pasteImages(page, label, images) {
   }, images);
 }
 
+async function assertVisibleInViewport(page, selector, label, { minWidth = 1, minHeight = 1 } = {}) {
+  const metrics = await page.evaluate(sel => {
+    const rect = document.querySelector(sel)?.getBoundingClientRect();
+    return {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      left: rect?.left ?? -1,
+      right: rect?.right ?? Infinity,
+      top: rect?.top ?? -1,
+      bottom: rect?.bottom ?? Infinity,
+      width: rect?.width ?? 0,
+      height: rect?.height ?? 0,
+    };
+  }, selector);
+  assert.ok(
+    metrics.left >= 0 && metrics.right <= metrics.innerWidth
+      && metrics.top >= 0 && metrics.bottom <= metrics.innerHeight
+      && metrics.width >= minWidth && metrics.height >= minHeight,
+    `${label} 必须完整位于视口内且尺寸合理: ${JSON.stringify(metrics)}`,
+  );
+  return metrics;
+}
+
 const opts = parseArgs(process.argv.slice(2));
 const model = { provider: 'openai', model: 'gpt-5.4-mini', thinkingLevel: 'medium' };
 try {
@@ -345,11 +368,13 @@ try {
       const commandClip = await companion.evaluate(() => {
         const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
         const composer = document.querySelector('.island-composer')?.getBoundingClientRect();
+        const modelBtn = document.querySelector('button[aria-label="选择模型"]')?.getBoundingClientRect();
         const send = document.querySelector('button[aria-label="发送"]')?.getBoundingClientRect();
         return {
           innerHeight: window.innerHeight,
           inputWidth: input?.width ?? 0,
           composerWidth: composer?.width ?? 0,
+          modelWidth: modelBtn?.width ?? 0,
           inputHeight: input?.height ?? 0,
           inputBottom: input?.bottom ?? Infinity,
           sendTop: send?.top ?? -1,
@@ -358,8 +383,11 @@ try {
       });
       assert.ok(commandClip.inputWidth >= 260 && commandClip.inputWidth >= commandClip.composerWidth * 0.8,
         `灵动岛输入框宽度不足，可能被挤成竖条: ${JSON.stringify(commandClip)}`);
+      assert.ok(commandClip.modelWidth > 0 && commandClip.modelWidth <= 160,
+        `灵动岛模型选择触发器宽度须有上限避免挤压工具栏: ${JSON.stringify(commandClip)}`);
       assert.ok(commandClip.inputHeight >= 28 && commandClip.inputBottom <= commandClip.innerHeight, JSON.stringify(commandClip));
       assert.ok(commandClip.sendTop >= 0 && commandClip.sendBottom <= commandClip.innerHeight, JSON.stringify(commandClip));
+      await assertVisibleInViewport(companion, '[data-testid="companion-command-input"]', '灵动岛输入框', { minWidth: 260, minHeight: 28 });
       await saveIslandShot('island-drawer-chat');
 
       const islandTabs = companion.getByRole('group', { name: '灵动岛视图' });
@@ -623,25 +651,7 @@ try {
       await main.getByRole('button', { name: '直接预览' }).click();
       await main.getByRole('dialog', { name: '任务预览' }).waitFor({ state: 'visible' });
       await main.waitForTimeout(160);
-      const quickLookMetrics = await main.evaluate(() => {
-        const dialog = document.querySelector('[role="dialog"]')?.getBoundingClientRect();
-        return {
-          innerWidth: window.innerWidth,
-          innerHeight: window.innerHeight,
-          left: dialog?.left ?? -1,
-          right: dialog?.right ?? Infinity,
-          top: dialog?.top ?? -1,
-          bottom: dialog?.bottom ?? Infinity,
-          width: dialog?.width ?? 0,
-          height: dialog?.height ?? 0,
-        };
-      });
-      assert.ok(
-        quickLookMetrics.left >= 0 && quickLookMetrics.right <= quickLookMetrics.innerWidth
-          && quickLookMetrics.top >= 0 && quickLookMetrics.bottom <= quickLookMetrics.innerHeight
-          && quickLookMetrics.width >= 300 && quickLookMetrics.height >= 240,
-        `主工作台 QuickLook 弹窗必须完整位于视口内: ${JSON.stringify(quickLookMetrics)}`,
-      );
+      await assertVisibleInViewport(main, '[role="dialog"]', '主工作台 QuickLook 弹窗', { minWidth: 300, minHeight: 240 });
       const quickLookShot = join(opts.outDir, `workbench-quicklook-${theme}.png`);
       await main.screenshot({ path: quickLookShot });
       shots.push(quickLookShot);

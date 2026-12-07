@@ -29,3 +29,15 @@ jobs:
       - run: npm run test:ui
       - name: Run headless Node regression tests
         run: xvfb-run -a npm run test:headless
+
+  macos-helper:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: node scripts/build-macos-helper.mjs
+      - run: node --test test/macos-helper.test.ts

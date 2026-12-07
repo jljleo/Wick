@@ -227,3 +227,88 @@ test('UI 护栏脚本拦截遗漏非预览设置页烟测与无用 ui/index 导�
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('UI 护栏脚本拦截全 Renderer 色值漂移、伴侣 CSS 重名类与无依赖数组 Effect', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-wave1-guardrails-'));
+  try {
+    await mkdir(join(root, 'src/renderer/companion'), { recursive: true });
+    await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
+    await writeFile(join(root, 'src/renderer/companion/a.css'), '.island-icon-button { width: 28px; }\n');
+    await writeFile(join(root, 'src/renderer/companion/b.css'), '.island-icon-button { width: 24px; color: #847E75; }\n');
+    await writeFile(
+      join(root, 'src/renderer/workbench/bad-effects.tsx'),
+      [
+        "import { useEffect, useLayoutEffect } from 'react';",
+        'export function Bad({ value }: { value: string }) {',
+        "  useEffect(() => { const re = /['\"`(]/; void re; });",
+        '  useLayoutEffect(() => { const slash = /\\//; void slash; });',
+        '  useEffect(() => { const fence = /```[^\\n]*\\n?/g; void fence; }, []);',
+        '  useEffect(() => { void value; }, [value]);',
+        '  return <div className="bg-[#141416]">{value}</div>;',
+        '}',
+      ].join('\n'),
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.match(joined, /src\/renderer\/companion\/b\.css contains drifted theme color/);
+    assert.match(joined, /src\/renderer\/workbench\/bad-effects\.tsx contains drifted theme color/);
+    assert.match(joined, /Duplicate companion CSS class "\.island-icon-button" defined across multiple stylesheets/);
+    assert.match(joined, /src\/renderer\/workbench\/bad-effects\.tsx:3 calls useEffect\(\.\.\.\) without a dependency array/);
+    assert.match(joined, /src\/renderer\/workbench\/bad-effects\.tsx:4 calls useLayoutEffect\(\.\.\.\) without a dependency array/);
+    assert.doesNotMatch(joined, /bad-effects\.tsx:5/);
+    assert.doesNotMatch(joined, /bad-effects\.tsx:6/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本拦截 Dialog 定位覆盖、硬编码签名证书、设置页重复 space-y 与核心文档死链', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-retro-guardrails-'));
+  try {
+    await mkdir(join(root, 'src/renderer/settings'), { recursive: true });
+    await mkdir(join(root, 'docs'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/App.tsx'),
+      'export function App() { return <DialogContent className="relative h-80" onEscapeKeyDown={e => e.preventDefault()} />; }\n',
+    );
+    await writeFile(
+      join(root, 'src/renderer/settings/BadSection.tsx'),
+      'export function BadSection() { return <section className="settings-section space-y-8"><h1 className="m-0">设置</h1></section>; }\n',
+    );
+    await writeFile(
+      join(root, 'electron-builder.yml'),
+      'mac:\n  identity: B5255F8173CB8F16E46BE173A0F783B6E473E9A6\n',
+    );
+    await writeFile(
+      join(root, 'docs/requirements.md'),
+      '参见 [不存在的文档](./missing-doc.md) 与 [外链](https://example.com)。\n',
+    );
+
+    const bad = await checkUiGuardrails(root);
+    assert.equal(bad.ok, false);
+    const joined = bad.errors.join('\n');
+    assert.match(joined, /src\/renderer\/App\.tsx overrides DialogContent fixed positioning with "relative"/);
+    assert.match(joined, /electron-builder\.yml hardcodes macOS signing identity/);
+    assert.match(joined, /src\/renderer\/settings\/BadSection\.tsx combines "settings-section" with "space-y-\*"/);
+    assert.match(joined, /docs\/requirements\.md has broken local markdown link "\.\/missing-doc\.md"/);
+
+    await writeFile(
+      join(root, 'src/renderer/App.tsx'),
+      'export function App() { return <DialogContent className="h-80 w-96" onEscapeKeyDown={e => e.preventDefault()} />; }\n',
+    );
+    await writeFile(
+      join(root, 'src/renderer/settings/BadSection.tsx'),
+      'export function BadSection() { return <section className="settings-section"><h1 className="m-0">设置</h1></section>; }\n',
+    );
+    await writeFile(join(root, 'electron-builder.yml'), 'mac:\n  identity: null\n');
+    await writeFile(join(root, 'docs/existing.md'), '# ok\n');
+    await writeFile(join(root, 'docs/requirements.md'), '参见 [有效文档](./existing.md#section)。\n');
+
+    const good = await checkUiGuardrails(root);
+    assert.deepEqual(good, { ok: true, errors: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

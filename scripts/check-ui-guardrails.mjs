@@ -1,5 +1,5 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FROZEN_THEME_TOKENS = [
@@ -7,13 +7,15 @@ const FROZEN_THEME_TOKENS = [
   '--danger-solid', '--danger-soft', '--danger-border',
   '--shadow-control', '--shadow-card', '--shadow-composer', '--shadow-popover',
 ];
-const DRIFTED_COLOR_RE = /#(?:141416|E08A1A)\b/i;
+const DRIFTED_COLOR_RE = /#(?:141416|E08A1A|847E75)\b/i;
 const FONT_CLASS_RE = /text-\[(\d+(?:\.\d+)?)px\]/g;
 const CSS_FONT_RE = /font-size:\s*(\d+(?:\.\d+)?)px/g;
 const ALLOWED_FONT_SIZES = new Set([12, 14, 16, 20, 24]);
 const HARDCODED_DANGER_RE = /rgba\(240,\s*110,\s*123|#(?:B82E3F|A02333)\b/i;
 const LEGACY_RADIUS_RE = /rounded-(?:md|2xl)\b|border-radius:\s*[567]px\b/;
 const LEGACY_WIDTH_RE = /max-w-\[(?:740|760)px\]/;
+const DIALOG_POSITION_OVERRIDE_RE = /\b(relative|static|absolute|sticky)\b/;
+const SETTINGS_SECTION_SPACE_Y_RE = /className\s*=\s*["'][^"']*\bsettings-section\b[^"']*\bspace-y-[\w.[\]-]+|className\s*=\s*["'][^"']*\bspace-y-[\w.[\]-]+[^"']*\bsettings-section\b/;
 const OFF_GRID_25_RE = /(?:^|[\s'"`])(?:p|px|py|pl|pr|pt|pb|m|mx|my|mt|mb|ml|mr|gap)-2\.5\b/;
 const UNNAMED_GROUP_MODIFIER_RE = /^group-(?:hover|focus-within|focus-visible|active):/;
 const PERSONAL_PATH_RE = new RegExp('(?:/' + 'Users/|/' + 'home/)');
@@ -125,6 +127,197 @@ function hasRadixUiImport(source) {
   return false;
 }
 
+const REGEX_PREV_CHAR_RE = /[(\[,=:!&|?;+\-*%^~\n]/;
+const REGEX_PREV_WORD_RE = /\b(?:return|case|throw|typeof|void|delete|yield|await|else|do|in|of|new)$/;
+
+function isRegexLiteralStart(source, idx) {
+  let k = idx - 1;
+  while (k >= 0 && (source[k] === ' ' || source[k] === '\t' || source[k] === '\r')) k -= 1;
+  if (k < 0) return true;
+  const ch = source[k];
+  if (ch === '<') return false;
+  if (REGEX_PREV_CHAR_RE.test(ch)) {
+    if ((ch === '+' || ch === '-') && k > 0 && source[k - 1] === ch) return false;
+    return true;
+  }
+  if (/[A-Za-z_$0-9]/.test(ch)) {
+    return REGEX_PREV_WORD_RE.test(source.slice(Math.max(0, k - 12), k + 1));
+  }
+  return false;
+}
+
+function maskJsLikeSource(source) {
+  const n = source.length;
+  const out = new Array(n);
+  const templateBraceDepths = [];
+  let braceDepth = 0;
+
+  const consumeTemplateBody = (startIdx) => {
+    let i = startIdx;
+    while (i < n && source[i] !== '`') {
+      if (source[i] === '\\') {
+        out[i] = ' ';
+        i += 1;
+        if (i < n) {
+          out[i] = source[i] === '\n' ? '\n' : ' ';
+          i += 1;
+        }
+        continue;
+      }
+      if (source[i] === '$' && source[i + 1] === '{') {
+        out[i] = ' ';
+        out[i + 1] = '{';
+        braceDepth += 1;
+        templateBraceDepths.push(braceDepth);
+        return i + 1;
+      }
+      out[i] = source[i] === '\n' ? '\n' : ' ';
+      i += 1;
+    }
+    if (i < n && source[i] === '`') out[i] = ' ';
+    return i;
+  };
+
+  for (let i = 0; i < n; i += 1) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === '/' && next === '/') {
+      while (i < n && source[i] !== '\n') {
+        out[i] = ' ';
+        i += 1;
+      }
+      if (i < n) out[i] = '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out[i] = ' ';
+      out[i + 1] = ' ';
+      i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) {
+        out[i] = source[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      if (i < n) {
+        out[i] = ' ';
+        out[i + 1] = ' ';
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      const quote = ch;
+      out[i] = ' ';
+      i += 1;
+      while (i < n && source[i] !== quote) {
+        if (source[i] === '\\') {
+          out[i] = ' ';
+          i += 1;
+          if (i < n) {
+            out[i] = source[i] === '\n' ? '\n' : ' ';
+            i += 1;
+          }
+          continue;
+        }
+        out[i] = source[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      if (i < n) out[i] = ' ';
+      continue;
+    }
+    if (ch === '`') {
+      out[i] = ' ';
+      i = consumeTemplateBody(i + 1);
+      continue;
+    }
+    if (ch === '/' && next !== '/' && next !== '*' && isRegexLiteralStart(source, i)) {
+      out[i] = ' ';
+      i += 1;
+      let inCharClass = false;
+      while (i < n && source[i] !== '\n') {
+        if (source[i] === '\\') {
+          out[i] = ' ';
+          i += 1;
+          if (i < n && source[i] !== '\n') {
+            out[i] = ' ';
+            i += 1;
+          }
+          continue;
+        }
+        if (source[i] === '[') inCharClass = true;
+        else if (source[i] === ']' && inCharClass) inCharClass = false;
+        else if (source[i] === '/' && !inCharClass) {
+          out[i] = ' ';
+          break;
+        }
+        out[i] = ' ';
+        i += 1;
+      }
+      if (i < n && source[i] === '\n') out[i] = '\n';
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+      out[i] = ch;
+      continue;
+    }
+    if (ch === '}') {
+      if (templateBraceDepths.length && templateBraceDepths[templateBraceDepths.length - 1] === braceDepth) {
+        templateBraceDepths.pop();
+        braceDepth -= 1;
+        out[i] = '}';
+        i = consumeTemplateBody(i + 1);
+        continue;
+      }
+      braceDepth -= 1;
+      out[i] = ch;
+      continue;
+    }
+    out[i] = ch;
+  }
+  return out.join('');
+}
+
+function findBareEffectCalls(source) {
+  const masked = maskJsLikeSource(source);
+  const hits = [];
+  for (const match of masked.matchAll(/\b(useEffect|useLayoutEffect)\s*\(/g)) {
+    const start = match.index;
+    const before = masked.slice(Math.max(0, start - 20), start);
+    if (/\bfunction\s+$/.test(before)) continue;
+    if (/\.\s*$/.test(before) && !/\bReact\.\s*$/.test(before)) continue;
+    const openIdx = start + match[0].length - 1;
+    let parens = 0;
+    let brackets = 0;
+    let braces = 0;
+    let commas = 0;
+    let hasSecondArg = false;
+    let closed = false;
+    for (let j = openIdx; j < masked.length; j += 1) {
+      const ch = masked[j];
+      if (commas > 0 && parens === 1 && brackets === 0 && braces === 0 && ch !== ')' && !/\s/.test(ch)) {
+        hasSecondArg = true;
+      }
+      if (ch === '(') parens += 1;
+      else if (ch === ')') {
+        parens -= 1;
+        if (parens === 0) {
+          closed = true;
+          break;
+        }
+      } else if (ch === '[') brackets += 1;
+      else if (ch === ']') brackets -= 1;
+      else if (ch === '{') braces += 1;
+      else if (ch === '}') braces -= 1;
+      else if (ch === ',' && parens === 1 && brackets === 0 && braces === 0) commas += 1;
+    }
+    if (closed && !hasSecondArg) {
+      const line = masked.slice(0, start).split('\n').length;
+      hits.push({ hook: match[1], line });
+    }
+  }
+  return hits;
+}
+
 function toPosixRelative(rootDir, file) {
   return relative(rootDir, file).split(sep).join('/');
 }
@@ -167,10 +360,52 @@ function collectClassLiterals(source) {
   return tokens;
 }
 
+function findDialogPositionOverrides(source) {
+  const hits = [];
+  const tagRe = /<(?:Alert)?DialogContent\b/g;
+  for (const match of tagRe[Symbol.matchAll](source)) {
+    let i = match.index + match[0].length;
+    let braceDepth = 0;
+    let quote = null;
+    while (i < source.length) {
+      const ch = source[i];
+      if (quote) {
+        if (ch === '\\') { i += 2; continue; }
+        if (ch === quote) quote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === '\'' || ch === '`') { quote = ch; i += 1; continue; }
+      if (ch === '{') { braceDepth += 1; i += 1; continue; }
+      if (ch === '}') { braceDepth = Math.max(0, braceDepth - 1); i += 1; continue; }
+      if (ch === '>' && braceDepth === 0) break;
+      i += 1;
+    }
+    const openingTag = source.slice(match.index, i + 1);
+    const classMatch = openingTag.match(/\bclassName\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*`([^`]*)`\s*\})/);
+    const classValue = classMatch?.[1] ?? classMatch?.[2] ?? classMatch?.[3] ?? '';
+    const bad = classValue.match(DIALOG_POSITION_OVERRIDE_RE);
+    if (bad) hits.push(bad[1]);
+  }
+  return hits;
+}
+
+function findLocalMarkdownLinks(source) {
+  const withoutFences = source.replace(/```[\s\S]*?```/g, '');
+  const withoutCode = withoutFences.replace(/`[^`\n]*`/g, '');
+  const links = [];
+  for (const match of withoutCode.matchAll(/(?<!!)\[[^\]]+\]\(([^)\s]+)\)/g)) {
+    const raw = match[1];
+    if (/^(?:https?:|mailto:|file:|chrome:|conversation:|#)/i.test(raw)) continue;
+    links.push(raw);
+  }
+  return links;
+}
+
 export async function checkUiGuardrails(rootDir = process.cwd()) {
   const errors = [];
 
-  // 1. Frozen DESIGN.md color tokens & zero drift in app.css / src/electron/*.ts
+  // 1. Frozen DESIGN.md color tokens in app.css & drifted colors in src/electron/*.ts
   const cssPath = join(rootDir, 'src/renderer/styles/app.css');
   if (await pathExists(cssPath)) {
     const css = await readFile(cssPath, 'utf8');
@@ -179,15 +414,12 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
         errors.push(`src/renderer/styles/app.css is missing frozen DESIGN.md token ${token}.`);
       }
     }
-    if (DRIFTED_COLOR_RE.test(css)) {
-      errors.push('src/renderer/styles/app.css contains drifted theme color (#141416 or #E08A1A); use #171719 / #D98416.');
-    }
   }
 
   for (const file of await listFiles(join(rootDir, 'src/electron'), /\.ts$/)) {
     const source = await readFile(file, 'utf8');
     if (DRIFTED_COLOR_RE.test(source)) {
-      errors.push(`${toPosixRelative(rootDir, file)} contains drifted theme color (#141416 or #E08A1A); use #171719 / #D98416.`);
+      errors.push(`${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75); use #171719 / #D98416 / #948E84.`);
     }
   }
 
@@ -237,6 +469,11 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
       if (!ALLOWED_FONT_SIZES.has(Number(match[1]))) {
         errors.push(`${relative(rootDir, file)} uses off-ramp CSS font size ${match[1]}px; use 12/14/16/20/24.`);
       }
+    }
+    if (DRIFTED_COLOR_RE.test(source)) {
+      errors.push(
+        `${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75); use #171719 / #D98416 / #948E84.`,
+      );
     }
     if (file !== cssPath && HARDCODED_DANGER_RE.test(source)) {
       errors.push(`${relative(rootDir, file)} contains hardcoded danger color; use semantic danger tokens.`);
@@ -340,6 +577,103 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
     if (!referenced) {
       errors.push(`${relBarrel} is an unused UI barrel file; remove it or import from concrete component files.`);
+    }
+  }
+
+  // 13. Disallow duplicate companion CSS class definitions across sibling stylesheets
+  const companionClassOwners = new Map();
+  for (const file of await listFiles(join(rootDir, 'src/renderer/companion'), /\.css$/)) {
+    const rel = toPosixRelative(rootDir, file);
+    const cleanedCss = (await readFile(file, 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const match of cleanedCss.matchAll(/(?:^|\n)\s*(\.(?:island|companion)-[a-z0-9-]+)\s*(?:,|(?=\{))/g)) {
+      const cls = match[1];
+      if (!companionClassOwners.has(cls)) companionClassOwners.set(cls, new Set());
+      companionClassOwners.get(cls).add(rel);
+    }
+  }
+  for (const [cls, owners] of companionClassOwners) {
+    if (owners.size > 1) {
+      errors.push(
+        `Duplicate companion CSS class "${cls}" defined across multiple stylesheets (${[...owners].sort().join(', ')}); use distinct class names to avoid bundle override.`,
+      );
+    }
+  }
+
+  // 14. Require explicit dependency arrays on useEffect / useLayoutEffect in src/renderer
+  for (const file of await listFiles(join(rootDir, 'src/renderer'), /\.tsx?$/)) {
+    const rel = toPosixRelative(rootDir, file);
+    const source = await readFile(file, 'utf8');
+    for (const hit of findBareEffectCalls(source)) {
+      errors.push(
+        `${rel}:${hit.line} calls ${hit.hook}(...) without a dependency array; pass explicit dependencies (or [] for mount-only).`,
+      );
+    }
+  }
+
+  // 15. Disallow overriding fixed positioning on DialogContent / AlertDialogContent
+  for (const file of await listFiles(join(rootDir, 'src/renderer'), /\.tsx$/)) {
+    const rel = toPosixRelative(rootDir, file);
+    if (rel.startsWith('src/renderer/components/ui/')) continue;
+    const source = await readFile(file, 'utf8');
+    for (const pos of findDialogPositionOverrides(source)) {
+      errors.push(
+        `${rel} overrides DialogContent fixed positioning with "${pos}"; keep built-in fixed centering so modals cannot fall off-screen.`,
+      );
+    }
+  }
+
+  // 16. Disallow hardcoded personal macOS signing identity in electron-builder.yml
+  const builderConfigPath = join(rootDir, 'electron-builder.yml');
+  if (await pathExists(builderConfigPath)) {
+    const rawBuilder = await readFile(builderConfigPath, 'utf8');
+    const withoutComments = rawBuilder.replace(/#[^\n]*/g, '');
+    const idMatch = withoutComments.match(/^\s*identity:\s*(.+?)\s*$/m);
+    if (idMatch) {
+      const value = idMatch[1].replace(/^['"]|['"]$/g, '').trim();
+      if (value && value !== 'null' && value !== '~') {
+        errors.push(
+          `electron-builder.yml hardcodes macOS signing identity "${value}"; set "identity: null" and pass -c.mac.identity=... for signed releases.`,
+        );
+      }
+    }
+  }
+
+  // 17. Disallow combining .settings-section with space-y-* (app.css owns vertical flex gap)
+  for (const file of await listFiles(join(rootDir, 'src/renderer/settings'), /\.tsx$/)) {
+    const rel = toPosixRelative(rootDir, file);
+    const source = await readFile(file, 'utf8');
+    if (SETTINGS_SECTION_SPACE_Y_RE.test(source)) {
+      errors.push(
+        `${rel} combines "settings-section" with "space-y-*"; .settings-section in app.css already owns vertical gap.`,
+      );
+    }
+  }
+
+  // 18. Core markdown docs must not contain broken relative local links
+  const coreDocPaths = [
+    'AGENTS.md',
+    'README.md',
+    'PRODUCT.md',
+    'DESIGN.md',
+    'GLOSSARY.md',
+    'CODING_STANDARDS.md',
+    'tasks/todo.md',
+    'docs/bugs.md',
+    'docs/requirements.md',
+    'docs/architecture.md',
+  ].map(rel => join(rootDir, rel));
+  const adrDocPaths = await listFiles(join(rootDir, 'docs/adr'), /\.md$/);
+  for (const file of [...coreDocPaths, ...adrDocPaths]) {
+    if (!(await pathExists(file))) continue;
+    const rel = toPosixRelative(rootDir, file);
+    const source = await readFile(file, 'utf8');
+    for (const rawTarget of findLocalMarkdownLinks(source)) {
+      const cleanTarget = rawTarget.split(/[?#]/)[0];
+      if (!cleanTarget) continue;
+      const resolved = resolve(dirname(file), cleanTarget);
+      if (!(await pathExists(resolved))) {
+        errors.push(`${rel} has broken local markdown link "${rawTarget}".`);
+      }
     }
   }
 
