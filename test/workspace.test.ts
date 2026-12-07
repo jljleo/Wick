@@ -171,7 +171,7 @@ test('Phase 2A：原任务显式切换模型后重建 resident，其他任务与
   }
 });
 
-test('Phase 2A：模型切换等待关闭时锁住同任务，关闭后发现新 Run 则拒绝双写', async () => {
+test('Phase 2A：模型切换等待关闭时锁住同任务，且不阻塞已在执行的其他任务', async () => {
   const runtime = new FakeRuntime(async () => ({ text: '完成' }));
   const f = await fixture(runtime);
   let releaseClose!: () => void;
@@ -190,10 +190,12 @@ test('Phase 2A：模型切换等待关闭时锁住同任务，关闭后发现新
     assert.throws(() => f.lead.sendTaskMessage({ taskId: f.task.id, text: '不得插入同任务 Run' }), /操作正在进行/);
     const other = f.lead.createTask({ title: '关闭等待期间的另一任务' });
     f.lead.sendTaskMessage({ taskId: other.id, text: '另一任务先执行' });
+    // The switch only waits for this task's own close; another task may keep executing.
     releaseClose();
-    await assert.rejects(changing, /任务正在执行/);
-    assert.equal(f.store.agents.get(f.sessionId).model.model, 'model');
+    await changing;
+    assert.equal(f.store.agents.get(f.sessionId).model.model, 'vision-model');
     await f.lead.wait(other.primarySessionId);
+    assert.equal(f.store.agents.get(other.primarySessionId).lastRunId !== null, true);
   } finally {
     releaseClose();
     await f.close();
@@ -379,9 +381,10 @@ for (const action of ['archive', 'delete', 'exit', 'pause', 'cancel'] as const) 
         outcome = error instanceof Error ? error.message : String(error);
       });
       await tick();
-      t.mock.timers.tick(1_500);
+      // 2.5s cancel grace, then the resident's own 20s bounded close confirmation.
+      t.mock.timers.tick(2_500);
       await tick();
-      t.mock.timers.tick(20_000);
+      t.mock.timers.tick(21_000);
       await tick();
       assert.match(outcome, /退出尚未确认/);
       assert.equal(operationStatus, 409);
@@ -423,23 +426,21 @@ for (const action of ['archive', 'delete', 'exit', 'pause', 'cancel'] as const) 
   });
 }
 
-test('BUG-0058：恢复保留未确认 PID、全局执行门禁且不终止无关进程', async () => {
+test('BUG-0058：恢复确认旧 PID 已被系统回收时解除门禁且不终止无关进程', async () => {
   const f = await fixture();
-  const other = f.lead.createTask({ title: '恢复后也不得并发' });
+  const other = f.lead.createTask({ title: '恢复后继续执行' });
   const run = f.store.agents.startTurn(f.sessionId, '中断的执行', null);
   f.store.agents.save({ ...f.store.agents.get(f.sessionId), pid: process.pid });
   try {
     await f.lead.recover();
-    assert.equal(f.store.agents.get(f.sessionId).pid, process.pid);
+    // This pid belongs to the test runner, not to our worker: the worker is gone, the pid is released.
+    assert.equal(f.store.agents.get(f.sessionId).pid, null);
     assert.equal(f.lead.getTask(f.task.id).runs.find(item => item.id === run.id)?.status, 'interrupted');
-    assert.equal(f.lead.isBusy(), true);
-    assert.throws(() => f.lead.createTask({ title: '不能创建' }), /旧执行进程/);
-    await assert.rejects(f.lead.startAgent(other.id, other.primarySessionId), /旧执行进程/);
-    assert.throws(() => f.lead.sendTaskMessage({ taskId: other.id, text: '不能启动' }), /旧执行进程/);
-    assert.equal(f.runtime.opens.length, 0);
     process.kill(process.pid, 0);
-    await assert.rejects(f.lead.deleteTask(f.task.id), /收尾退出中/);
-    assert.equal(f.store.agents.get(f.sessionId).pid, process.pid);
+    assert.equal(f.lead.createTask({ title: '恢复后可创建' }).title, '恢复后可创建');
+    f.lead.sendTaskMessage({ taskId: other.id, text: '恢复后继续' });
+    await f.lead.wait(other.primarySessionId);
+    assert.equal(f.lead.getTask(other.id).messages.at(-1)?.text, '回复：恢复后继续');
   } finally {
     f.store.agents.save({ ...f.store.agents.get(f.sessionId), pid: null });
     await f.close();
@@ -2345,5 +2346,73 @@ test('Workbench.recover 对超过 32 MiB 的持久化图片会话正常恢复用
     await recoveredLead.shutdown();
     recoveredStore.close();
     await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test('BUG-0130：执行中的任务不再阻塞新建任务，被拒的发送不留悬空 Run', async () => {
+  let release!: () => void;
+  const holding = new Promise<void>(resolve => { release = resolve; });
+  const runtime = new FakeRuntime(async () => { await holding; return { text: '完成' }; });
+  const f = await fixture(runtime);
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '第一项任务占用执行权' });
+    await until(() => f.store.agents.runningRuns().length === 1);
+    const other = f.lead.createTask({ title: '第二项任务' });
+    assert.throws(
+      () => f.lead.sendTaskMessage({ taskId: other.id, text: '第二项任务' }),
+      /已有另一项任务正在执行|旧执行进程/,
+    );
+    assert.equal(f.store.agents.runningRuns().some(run => run.agentId === other.primarySessionId), false);
+    assert.equal(f.store.agents.latestRun(other.primarySessionId), null);
+    release();
+    await f.lead.wait(f.sessionId);
+  } finally {
+    release();
+    await f.close();
+  }
+});
+
+test('BUG-0131：空闲 resident 达到上限时淘汰最久未用者而不是锁定用户', async () => {
+  const runtime = new FakeRuntime(async turn => ({ text: `完成：${turn.text}` }));
+  const f = await fixture(runtime);
+  try {
+    const tasks = [f.task];
+    for (let index = 0; index < 4; index += 1) {
+      tasks.push(f.lead.createTask({ title: `任务 ${index + 2}` }));
+    }
+    for (const task of tasks.slice(0, 4)) {
+      f.lead.sendTaskMessage({ taskId: task.id, text: '建立 resident' });
+      await f.lead.wait(task.primarySessionId);
+    }
+    // The fifth spawn must evict the oldest idle resident instead of rejecting with 409.
+    f.lead.sendTaskMessage({ taskId: tasks[4]!.id, text: '第五个 resident' });
+    await f.lead.wait(tasks[4]!.primarySessionId);
+    assert.equal(runtime.opens.length, 5);
+    assert.equal(runtime.closes.includes(f.sessionId), true);
+    assert.equal(f.store.agents.get(f.sessionId).pid, null);
+  } finally {
+    await f.close();
+  }
+});
+
+test('BUG-0151：已记录用量的已结束会话不会在启动时重复解析历史文件', async () => {
+  const f = await fixture();
+  try {
+    const sessionDirectory = join(f.root, 'data', 'sessions', f.task.primarySessionId);
+    const cwd = join(f.root, 'data', 'browser-tasks', f.task.primarySessionId);
+    await mkdir(cwd, { recursive: true });
+    const saved = SessionManager.create(cwd, sessionDirectory, { id: f.task.primarySessionId });
+    saved.appendMessage(fauxAssistantMessage('历史回复'));
+    const file = saved.getSessionFile()!;
+    f.store.agents.save({ ...f.store.agents.get(f.task.primarySessionId), sessionFile: file });
+    await f.lead.recover();
+    assert.equal(f.store.workspace.usage({ taskId: f.task.id }).entries, 1);
+    // A settled session with recorded usage is skipped, so a later damaged file stays silent.
+    await writeFile(file, '{ 不是有效的 JSONL');
+    await f.lead.recover();
+    assert.equal(f.store.workspace.usage({ taskId: f.task.id }).entries, 1);
+    assert.equal(f.lead.getTask(f.task.id).events.some(event => event.text.includes('历史会话用量暂未采集')), false);
+  } finally {
+    await f.close();
   }
 });

@@ -30,13 +30,26 @@ const message = z.discriminatedUnion('role', [
     content:z.array(z.discriminatedUnion('type',[text,image])), isError:z.boolean(), timestamp:z.number().finite() }),
 ]);
 const entryBase = z.object({id:z.string().min(1),parentId:z.string().min(1).nullable(),timestamp:z.iso.datetime()});
+const content = z.union([z.string(), z.array(z.discriminatedUnion('type',[text,image]))]);
+// All 11 Pi v3 SessionEntry variants (dist/core/session-manager.d.ts). Extension payloads stay
+// opaque: the host validates identity, metering and tree structure, not extension internals.
 const entry = z.discriminatedUnion('type', [
   entryBase.extend({type:z.literal('message'),message}),
   entryBase.extend({type:z.literal('usage'),kind:z.string().min(1),provider:z.string().min(1),model:z.string().min(1),usage,note:z.string().optional()}),
   entryBase.extend({type:z.literal('model_change'),provider:z.string().min(1),modelId:z.string().min(1)}),
   entryBase.extend({type:z.literal('thinking_level_change'),thinkingLevel:z.enum(['off','minimal','low','medium','high','xhigh','max'])}),
   entryBase.extend({type:z.literal('session_info'),name:z.string().optional()}),
-  entryBase.extend({type:z.literal('custom'),customType:z.string().min(1)}),
+  entryBase.extend({type:z.literal('custom'),customType:z.string().min(1),data:z.unknown().optional()}),
+  entryBase.extend({type:z.literal('compaction'),summary:z.string(),firstKeptEntryId:z.string().min(1),
+    tokensBefore:z.number().finite(),details:z.unknown().optional(),usage:usage.optional(),
+    fromHook:z.boolean().optional(),systemMessage:z.unknown().optional()}),
+  entryBase.extend({type:z.literal('branch_summary'),fromId:z.string().min(1),summary:z.string(),
+    details:z.unknown().optional(),usage:usage.optional(),fromHook:z.boolean().optional()}),
+  entryBase.extend({type:z.literal('custom_message'),customType:z.string().min(1),content,
+    details:z.unknown().optional(),display:z.boolean()}),
+  entryBase.extend({type:z.literal('context_edit'),targetId:z.string().min(1),
+    replacement:z.object({content:z.unknown()}).nullable()}),
+  entryBase.extend({type:z.literal('label'),targetId:z.string().min(1),label:z.string().optional()}),
 ]);
 const header = z.object({type:z.literal('session'),version:z.literal(3),id:z.uuid(),timestamp:z.iso.datetime(),cwd:z.string().min(1)});
 export const sessionHeaderSchema = header;
@@ -87,15 +100,22 @@ export async function readSavedSessionUsage(input: {
 }): Promise<UsageEntry[]> {
   const entries = await readValidatedSessionEntries(input);
   const result: UsageEntry[] = [];
+  // Compaction / branch_summary entries bill their own summary call against the model in force.
+  let attribution = { provider: '', model: '' };
   for (const next of entries) {
-    const source = next.type === 'usage' ? next : next.type === 'message' && next.message.role === 'assistant' ? next.message : null;
-    if (!source) continue;
-    const { input: inputTokens, output, cacheRead, cacheWrite, totalTokens } = source.usage;
+    if (next.type === 'model_change') { attribution = { provider: next.provider, model: next.modelId }; continue; }
+    const billed = next.type === 'usage' ? { usage: next.usage, provider: next.provider, model: next.model }
+      : next.type === 'message' && next.message.role === 'assistant'
+        ? { usage: next.message.usage, provider: next.message.provider || attribution.provider, model: next.message.model || attribution.model }
+      : (next.type === 'compaction' || next.type === 'branch_summary') && next.usage ? { usage: next.usage, ...attribution }
+      : null;
+    if (!billed || !billed.provider || !billed.model) continue;
+    const { input: inputTokens, output, cacheRead, cacheWrite, totalTokens } = billed.usage;
     result.push(usageEntrySchema.parse({
       entryId: next.id,
       timestamp: next.timestamp,
-      provider: source.provider,
-      model: source.model,
+      provider: billed.provider,
+      model: billed.model,
       input: inputTokens,
       output,
       cacheRead,

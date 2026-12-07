@@ -1,12 +1,13 @@
 import type { Store } from './store.ts';
-import type { PendingAction, TaskDetail, TaskStatus, TaskSummary } from './workspace-contract.ts';
+import type { PendingAction, TaskDetail, TaskRecord, TaskStatus, TaskSummary, UsageTotals } from './workspace-contract.ts';
 import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
 
 /** Capability-owned judgement of an unconfirmed external side effect; storage stays adapter-agnostic. */
 export type SideEffectReview = (run: AgentTurn | null, events: AgentStoredEvent[] | undefined) => boolean;
 
-export function taskSummary(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview): TaskSummary {
-  const task = store.workspace.task(taskId);
+export function taskSummary(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview,
+  preload?: { task?: TaskRecord; usage?: UsageTotals | null }): TaskSummary {
+  const task = preload?.task ?? store.workspace.task(taskId);
   const members = store.workspace.participants(taskId);
   const records = members.map(member => store.agents.get(member.sessionId));
   const identity = new Map(members.map(member => [member.sessionId, member]));
@@ -25,9 +26,11 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
     return run ? [run] : [];
   }).filter(run => run.senderAgentId === null)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
+  // A settled Run can only be outcome-uncertain when it failed or was interrupted; skip the parse.
+  const latestRunEvents = latestRun && ['failed', 'cancelled', 'interrupted'].includes(latestRun.status)
+    ? store.agents.eventsForRun(latestRun.agentId, latestRun.id) : undefined;
   const latestRunOutcomeUncertain = latestRun
-    ? task.browserOutcomeReviewedRunId === latestRun.id
-      || isSideEffectUncertain(latestRun, store.agents.eventsForRun(latestRun.agentId, latestRun.id))
+    ? task.browserOutcomeReviewedRunId === latestRun.id || isSideEffectUncertain(latestRun, latestRunEvents)
     : false;
   const active = records.find(record => ['starting', 'running', 'stopping'].includes(record.status));
   const failed = records.find(record => record.status === 'failed'
@@ -65,7 +68,7 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
       };
     }),
     pending,
-    usage: store.workspace.taskUsage(task.id),
+    usage: preload?.usage !== undefined ? preload.usage : store.workspace.taskUsage(task.id),
   };
 }
 

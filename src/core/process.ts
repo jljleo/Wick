@@ -20,7 +20,12 @@ export async function recoverAgentProcess(pid: number, marker: string): Promise<
   let command: string;
   try { command = (await exec('ps', ['-p', String(pid), '-o', 'command='], { timeout: 3000 })).stdout; }
   catch { return false; }
-  if (!command.includes(marker) || !/pi-(?:(?:control|session)-)?worker\.mjs|--goallead-pi/i.test(command)) return false;
+  if (!/pi-(?:(?:control|session)-)?worker\.mjs|--goallead-pi/i.test(command)) {
+    // A foreign command line that mentions none of our markers means the OS recycled this PID to
+    // an unrelated process: never kill it, and report our old worker as confirmed gone.
+    return !command.includes(marker);
+  }
+  if (!command.includes(marker)) return false;
 
   try { process.kill(pid, 'SIGTERM'); }
   catch (error) { return isProcessMissing(error); }

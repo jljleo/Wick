@@ -65,7 +65,7 @@ export function residentProcess(channel: PiChannel, input: AgentOpen, onExit: (e
       turn.signal.throwIfAborted();
       return new Promise<{text:string}>((resolve,reject) => {
         let timer: ReturnType<typeof setTimeout> | null = null;
-        const abort = () => { safeSend({kind:'agent_cancel',runId:turn.id}); timer = setTimeout(() => channel.kill(),1500); timer.unref(); };
+        const abort = () => { safeSend({kind:'agent_cancel',runId:turn.id}); timer = setTimeout(() => channel.kill(),5000); timer.unref(); };
         active = {id:turn.id,input:turn,resolve,reject,cleanup:()=> { turn.signal.removeEventListener('abort',abort); if(timer)clearTimeout(timer); }};
         turn.signal.addEventListener('abort',abort,{once:true});
         safeSend({kind:'agent_turn',runId:turn.id,text:turn.text,

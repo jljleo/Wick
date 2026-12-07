@@ -40,6 +40,7 @@ type Resident = {
   ready: Promise<void>;
   generation: number;
   closing: boolean;
+  lastUsedAt: number;
 };
 const failure = (error: unknown) => (
   error instanceof Error ? error.message.slice(0, 1000) : '请求未完成。'
@@ -61,6 +62,8 @@ export class Workbench {
   #onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
   #onRunSettled?: (event: { runId: string; status: 'succeeded' | 'failed' | 'cancelled' }) => void;
   #residents = new Map<string, Resident>();
+  #maxResidents = 4;
+  #probing = false;
   #stagedRuns = new Map<string, string[]>();
   #scheduler: ExecutionScheduler;
   #interventions: InterventionCoordinator;
@@ -136,6 +139,13 @@ export class Workbench {
     return this.#scheduler.hasRunningRun();
   }
 
+  /** Only this task's own session is a reason to refuse a model change; other tasks may keep running. */
+  #taskExecuting(taskId: string) {
+    const members = this.#store.workspace.participants(taskId).map(member => member.sessionId);
+    return this.#store.agents.runningRuns().some(run => members.includes(run.agentId))
+      || members.some(sessionId => this.#scheduler.runId(sessionId) !== undefined);
+  }
+
   #assertTaskMutationIdle(taskId: string) {
     if (this.#taskMutations.has(taskId)) {
       throw new UserError('该任务操作正在进行，请稍后重试。', 409);
@@ -149,17 +159,36 @@ export class Workbench {
     return () => { this.#taskMutations.delete(taskId); };
   }
 
-  #unconfirmed() {
+  #unconfirmed(execution = true) {
     if (this.#shuttingDown) throw new UserError('应用正在退出。', 409);
-    if (this.#store.agents.runningRuns().length
-      || this.#store.agents.all().some(agent => agent.pid !== null && !this.#residents.has(agent.id))) {
+    const lingering = this.#store.agents.all().filter(agent => agent.pid !== null && !this.#residents.has(agent.id));
+    // A pid left behind by a slow startup exit must not lock the app until restart: re-probe it.
+    if (lingering.length) void this.#probeLingering();
+    if ((execution && this.#store.agents.runningRuns().length) || lingering.length) {
       throw new UserError('旧执行进程的停止状态尚未确认，暂时禁止启动新请求。', 409);
     }
   }
 
+  async #probeLingering() {
+    if (this.#probing) return;
+    this.#probing = true;
+    try {
+      for (const agent of this.#store.agents.all()) {
+        if (agent.pid === null || this.#residents.has(agent.id)) continue;
+        const stopped = await recoverAgentProcess(agent.pid, join(this.#sessionDirectory(agent.id), `process-${agent.id}`)).catch(() => false);
+        if (!stopped || this.#residents.has(agent.id)) continue;
+        this.#record(agent.id, { pid: null, status: 'interrupted', action: '已中断，可重新启动', error: null });
+        this.#onChange(true);
+      }
+    } finally { this.#probing = false; }
+  }
+
   workspace(): WorkspaceSnapshot {
+    // One aggregate for every task instead of one query per task.
+    const usage = this.#store.workspace.taskUsageAll();
     return {
-      tasks: this.#store.workspace.tasks().map(task => taskSummary(this.#store, task.id, this.#outcomes)),
+      tasks: this.#store.workspace.tasks().map(task => taskSummary(this.#store, task.id, this.#outcomes,
+        { task, usage: usage.get(task.id) ?? null })),
       skills: listAgentSkills(),
       busy: this.#hasExecuting(),
     };
@@ -200,8 +229,8 @@ export class Workbench {
       const existing = this.findCreateOperation(input.operationId, input);
       if (existing) return existing;
     }
-    this.#unconfirmed();
-    if (this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
+    // SQLite-only: another task executing is not a reason to refuse a new task.
+    this.#unconfirmed(false);
     const model = input.model ?? this.#settings().agent;
     if (!model.provider || !model.model) throw new UserError('请先选择默认 Agent 模型。', 409);
     if (this.#store.workspace.tasks().length >= 100) {
@@ -232,11 +261,11 @@ export class Workbench {
     const release = this.#beginTaskMutation(taskId);
     try {
       const { member } = this.#taskTarget(taskId);
-      if (this.#hasExecuting()) throw new UserError('任务正在执行，请完成后重试。', 409);
+      if (this.#taskExecuting(taskId)) throw new UserError('任务正在执行，请完成后重试。', 409);
       const current = this.#store.agents.get(member.sessionId).model;
       if (JSON.stringify(current) === JSON.stringify(model)) return taskSummary(this.#store, taskId, this.#outcomes);
       await this.#exitAgentForSession(member.sessionId, 'manual');
-      if (this.#hasExecuting()) throw new UserError('任务正在执行，请完成后重试。', 409);
+      if (this.#taskExecuting(taskId)) throw new UserError('任务正在执行，请完成后重试。', 409);
       this.#store.workspace.updateParticipantModel(taskId, member.sessionId, model);
       return taskSummary(this.#store, taskId, this.#outcomes);
     } finally {
@@ -668,6 +697,7 @@ export class Workbench {
     const existing = this.#residents.get(sessionId);
     if (existing) {
       if (existing.closing) throw new UserError('Agent 正在退出，请稍后重启。', 409);
+      existing.lastUsedAt = Date.now();
       return existing;
     }
     return this.#ensure(sessionId);
@@ -680,9 +710,10 @@ export class Workbench {
     const existing = this.#residents.get(sessionId);
     if (existing) {
       if (existing.closing) throw new UserError('Agent 正在退出，请稍后重启。', 409);
+      existing.lastUsedAt = Date.now();
       return existing;
     }
-    if (this.#residents.size >= 4) throw new UserError('最多同时保持 4 个后台运行中的任务，请先释放一个已完成任务的后台会话。', 409);
+    if (this.#residents.size >= this.#maxResidents) this.#evictOldestIdle();
     const settings = this.#settings();
     const cwd = this.#workingDirectory(sessionId);
     const generation = record.generation + 1;
@@ -728,7 +759,7 @@ export class Workbench {
       this.#record(sessionId, { status: 'failed', action: '启动失败', error: failure(error) });
       throw error;
     }
-    const entry: Resident = { process: handle, generation, closing: false, ready: Promise.resolve() };
+    const entry: Resident = { process: handle, generation, closing: false, lastUsedAt: Date.now(), ready: Promise.resolve() };
     this.#residents.set(sessionId, entry);
     entry.ready = handle.ready.then(({ pid, sessionFile }) => {
       if (this.#residents.get(sessionId) !== entry) throw new UserError('Agent 启动已中断。');
@@ -773,15 +804,16 @@ export class Workbench {
     if (this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
     // Start (or reuse) the resident process before the Run exists, so an unconfirmed old process blocks cleanly.
     this.#ensure(input.sessionId);
-    const turn = this.#store.agents.startTurn(input.sessionId, input.text, null, requestId, input.stagedImageIds);
-    if (input.stagedImageIds?.length) this.#stagedRuns.set(turn.id, [...input.stagedImageIds]);
+    // Everything that can fail is prepared before the Run row exists.
     const contextPrompt = input.target ? this.#capabilities.formatContextPrompt(input.target) : null;
-    const runText = contextPrompt ? `${contextPrompt}${turn.text}` : turn.text;
-    // The scheduler owns the single authoritative timeout; the host only reacts to its abort signal.
+    let running!: ReturnType<ExecutionScheduler['start']>;
     let abortWaiting: () => void = () => {};
     let captureMilestoneScreenshot: (reason: 'delivery' | 'user_input') => Promise<void> = async () => {};
-    let running: ReturnType<ExecutionScheduler['start']>;
+    const turn = this.#store.agents.startTurn(input.sessionId, input.text, null, requestId, input.stagedImageIds);
     try {
+      if (input.stagedImageIds?.length) this.#stagedRuns.set(turn.id, [...input.stagedImageIds]);
+      const runText = contextPrompt ? `${contextPrompt}${turn.text}` : turn.text;
+      // The scheduler owns the single authoritative timeout; the host only reacts to its abort signal.
       running = this.#scheduler.start({
       sessionId: input.sessionId,
       runId: turn.id,
@@ -829,7 +861,9 @@ export class Workbench {
       },
       });
     } catch (error) {
+      // A Run row must never outlive a failed start as a phantom `running` execution.
       this.#stagedRuns.delete(turn.id);
+      this.#store.agents.finishTurn(input.sessionId, turn.id, 'failed', null, failure(error));
       throw error;
     }
     let runStatus: 'succeeded' | 'failed' | 'cancelled' = 'failed';
@@ -947,14 +981,30 @@ export class Workbench {
       : this.#stopSession(member.sessionId)));
   }
 
+  /** Releases the least recently used resident that is neither executing nor closing. */
+  #evictOldestIdle() {
+    const idle = [...this.#residents.entries()]
+      .filter(([id, resident]) => !resident.closing && !this.#scheduler.runId(id))
+      .sort(([, left], [, right]) => left.lastUsedAt - right.lastUsedAt)[0];
+    if (!idle) throw new UserError('最多同时保持 4 个后台运行中的任务，请先释放一个已完成任务的后台会话。', 409);
+    const [sessionId, resident] = idle;
+    resident.closing = true;
+    this.#residents.delete(sessionId);
+    this.#interventions.rejectSession(sessionId, new UserError('Agent 正在退出。'));
+    void resident.process.close().then(() => {
+      if (this.#residents.has(sessionId) || !this.#store.workspace.forSession(sessionId)) return;
+      this.#record(sessionId, { pid: null, status: 'exited', action: '已释放后台会话', error: null, exitReason: 'idle' });
+    }).catch(() => {}).finally(() => this.#onChange(true));
+  }
+
   async #stopSession(sessionId: string) {
     if (!this.#scheduler.runId(sessionId)) return this.wait(sessionId);
     let grace: ReturnType<typeof setTimeout> | null = null;
     await Promise.race([
       this.wait(sessionId),
       new Promise<void>(resolve => {
-        // Match the resident cancellation grace before escalating to its bounded close.
-        grace = setTimeout(resolve, 1500);
+        // Outlive the worker's 5s cancel unwind before escalating to its bounded close.
+        grace = setTimeout(resolve, 2500);
         grace.unref();
       }),
     ]);
@@ -967,7 +1017,13 @@ export class Workbench {
     const record = this.#store.agents.get(sessionId);
     const entry = this.#residents.get(sessionId);
     if (!entry) {
-      if (record.pid !== null) throw new UserError('上一次任务仍在收尾退出中，请稍候几秒再试。', 409);
+      if (record.pid !== null) {
+        // Re-probe before rejecting: a slow exit during startup may already be gone.
+        const stopped = await recoverAgentProcess(record.pid,
+          join(this.#sessionDirectory(sessionId), `process-${sessionId}`)).catch(() => false);
+        if (stopped) { this.#record(sessionId, { pid: null }); return; }
+        throw new UserError('上一次任务仍在收尾退出中，请稍候几秒再试。', 409);
+      }
       return;
     }
     entry.closing = true;
@@ -1010,6 +1066,8 @@ export class Workbench {
     }
     for (const agent of this.#store.agents.all()) {
       if (!agent.sessionFile || agent.pid !== null || !this.#store.workspace.forSession(agent.id)) continue;
+      // Settled sessions whose metering is already recorded need no JSONL re-parse on every startup.
+      if (agent.status !== 'interrupted' && this.#store.workspace.hasUsage(agent.id)) continue;
       try {
         const entries = await readSavedSessionUsage({
           agentId: agent.id,
