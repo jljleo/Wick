@@ -1,5 +1,8 @@
 import { create } from 'zustand';
-import type { CompanionEvent, CompanionHandoff, CompanionWindowState, MainWindowView, SettingsSection } from '../../electron/contract.ts';
+import type {
+  CompanionEvent, CompanionHandoff, CompanionWindowState, MainWindowView, SettingsSection,
+  VoiceStateSnapshot, VoiceTranscriptDraftEvent,
+} from '../../electron/contract.ts';
 import type { AgentState } from '../../pi/pi-contract.ts';
 import type { PiModelSelection } from '../../pi/pi-contract.ts';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../browser/browser-bridge-contract.ts';
@@ -91,6 +94,8 @@ interface AppStore {
   taskDetails: Record<string, TaskDetail>;
   activeNavigation: Navigation | null;
   companionHandoff: CompanionHandoff | null;
+  voiceState: VoiceStateSnapshot | null;
+  voiceDraft: VoiceTranscriptDraftEvent | null;
   lastError: string | null;
   bootstrap(): Promise<() => void>;
   reloadAll(): Promise<void>;
@@ -109,6 +114,9 @@ interface AppStore {
   clearScreenError(scope: ScreenInputScope): void;
   clearNavigation(): void;
   consumeCompanionHandoff(): CompanionHandoff | null;
+  refreshVoice(): Promise<VoiceStateSnapshot>;
+  consumeVoiceDraft(): VoiceTranscriptDraftEvent | null;
+  clearVoiceDraft(): void;
   clearError(): void;
   resetForTest(): void;
 }
@@ -116,7 +124,7 @@ interface AppStore {
 const initial = () => ({
   hydrated: false, bootstrapFailed: false, companionState: null, workspace: null, agentState: null,
   browserTree: null, browserBridgeInfo: null, screenContexts: {}, taskDetails: {}, activeNavigation: null,
-  companionHandoff: null, lastError: null,
+  companionHandoff: null, voiceState: null, voiceDraft: null, lastError: null,
 });
 
 const emptyScreenContext = (): ScreenContextState => ({
@@ -336,9 +344,11 @@ export const useAppStore = create<AppStore>((set, get) => {
           void runScopeSync(event.scope, () => active);
         }
       });
+      const unsubscribeVoice = api.onVoiceState(state => { if (active) set({ voiceState: state }); });
+      const unsubscribeDraft = api.onVoiceTranscriptDraft(draft => { if (active) set({ voiceDraft: draft }); });
       try {
-        const [companionState, workspace, agentState, browserTree, browserBridgeInfo] = await Promise.all([
-          api.getCompanionState(), api.getWorkspace(), api.getAgentState(), api.getBrowserTree(), api.getBrowserBridgeInfo(),
+        const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState] = await Promise.all([
+          api.getCompanionState(), api.getWorkspace(), api.getAgentState(), api.getBrowserTree(), api.getBrowserBridgeInfo(), api.getVoiceState(),
         ]);
         if (active) {
           if (!changed.has('state') && !changed.has('preferences')) applyDocumentTheme(companionState.theme, companionState.reduceMotion);
@@ -348,6 +358,7 @@ export const useAppStore = create<AppStore>((set, get) => {
             ...(!changed.has('workspace') ? { workspace } : {}),
             ...(!changed.has('agent') ? { agentState } : {}),
             ...(!changed.has('browser') ? { browserTree, browserBridgeInfo } : {}),
+            voiceState,
             ...(pendingNav && !get().activeNavigation
               ? {
                 activeNavigation: { view: pendingNav.view ?? 'workbench', taskId: pendingNav.taskId, settingsSection: pendingNav.settingsSection },
@@ -362,7 +373,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       } catch (error) {
         if (active) set({ hydrated: true, bootstrapFailed: true, lastError: formatUiError(error).message });
       }
-      return () => { active = false; unsubscribe(); };
+      return () => { active = false; unsubscribe(); unsubscribeVoice(); unsubscribeDraft(); };
     },
     async reloadAll() {
       const api = getDesktopApi();
@@ -544,6 +555,22 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (next) set({ companionHandoff: null });
       return next;
     },
+    async refreshVoice() {
+      try {
+        const voiceState = await getDesktopApi().getVoiceState();
+        set({ voiceState, lastError: null });
+        return voiceState;
+      } catch (error) {
+        set({ lastError: formatUiError(error).message });
+        throw error;
+      }
+    },
+    consumeVoiceDraft() {
+      const next = get().voiceDraft;
+      if (next) set({ voiceDraft: null });
+      return next;
+    },
+    clearVoiceDraft() { set({ voiceDraft: null }); },
     clearError() { set({ lastError: null }); },
     resetForTest() { inFlightSync.clear(); queuedSync.clear(); inspectedArchivedId = null; set(initial()); },
   };

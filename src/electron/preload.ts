@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
-import type { GoalLeadApi, BridgeResult, CompanionEvent, AppTheme } from './contract.ts';
+import type { GoalLeadApi, BridgeResult, CompanionEvent, AppTheme, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from './contract.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcChannel, IpcMethod, IpcPackArgs } from './ipc-manifest.ts';
 
@@ -31,7 +31,7 @@ function packArguments(packArgs: IpcPackArgs, args: unknown[]): unknown {
   }
 }
 
-type ApiMethod = Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'getPathForFile'>;
+type ApiMethod = Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>;
 const invoke = <T>(method: IpcMethod) => (...args: unknown[]): Promise<T> =>
   call(IPC_MANIFEST[method].channel as IpcChannel, packArguments(IPC_MANIFEST[method].packArgs, args));
 
@@ -46,6 +46,24 @@ const api = {
     ipcRenderer.on(IPC_EVENTS.companionEvent, wrapped);
     return () => {
       ipcRenderer.removeListener(IPC_EVENTS.companionEvent, wrapped);
+    };
+  },
+  onVoiceState: (listener: (state: VoiceStateSnapshot) => void) => {
+    const wrapped = (_event: IpcRendererEvent, payload: VoiceStateSnapshot) => {
+      listener(payload);
+    };
+    ipcRenderer.on(IPC_EVENTS.voiceState, wrapped);
+    return () => {
+      ipcRenderer.removeListener(IPC_EVENTS.voiceState, wrapped);
+    };
+  },
+  onVoiceTranscriptDraft: (listener: (draft: VoiceTranscriptDraftEvent) => void) => {
+    const wrapped = (_event: IpcRendererEvent, payload: VoiceTranscriptDraftEvent) => {
+      listener(payload);
+    };
+    ipcRenderer.on(IPC_EVENTS.voiceTranscriptDraft, wrapped);
+    return () => {
+      ipcRenderer.removeListener(IPC_EVENTS.voiceTranscriptDraft, wrapped);
     };
   },
 } as GoalLeadApi & { cspNonce: string; initialTheme: AppTheme };

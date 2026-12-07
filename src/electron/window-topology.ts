@@ -40,6 +40,7 @@ export const SETTINGS_SECTIONS = [
   'hotkey-companion',
   'browser',
   'screen',
+  'voice',
   'local-files',
   'commands-skills-mcp',
 ] as const;
@@ -262,6 +263,7 @@ export class DualWindowController {
   private drawerOpen = false;
   private drawerTab: IslandDrawerTab = 'chat';
   private stealth = false;
+  private voiceListeningActive = false;
   private hovering = false;
   private dragInWakeZone = false;
   private hasActiveTasks = false;
@@ -374,7 +376,7 @@ export class DualWindowController {
     return resolveIslandSurface({
       stealth: this.stealth,
       desktopControlActive: false,
-      voiceListeningActive: false,
+      voiceListeningActive: this.voiceListeningActive,
       dragInWakeZone: this.dragInWakeZone,
       drawerOpen: this.drawerOpen,
       hasPendingIntervention: !this.mainFocused
@@ -650,6 +652,26 @@ export class DualWindowController {
 
   getDragWakeZones(): HelperDragZone[] {
     return computeDragWakeZones(this.displays, this.helperDisplays);
+  }
+
+  /** Voice capture always wins over ambient pass-through: wake the island and keep its controls clickable. */
+  setVoiceListeningActive(active: boolean): CompanionWindowState {
+    if (this.voiceListeningActive === active) return this.getState();
+    this.voiceListeningActive = active;
+    if (active) {
+      const wasStealth = this.stealth;
+      this.stealth = false;
+      this.hovering = false;
+      this.dragInWakeZone = false;
+      if (wasStealth) {
+        this.options.onVisibilityChanged?.(true);
+        void this.persist().catch(() => {});
+      }
+      this.passthroughRequested = false;
+      this.syncPanelVisibility();
+    }
+    this.applyMousePassthrough();
+    return this.notify();
   }
 
   private moveToDisplay(display: DisplayDescriptor): boolean {

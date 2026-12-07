@@ -89,12 +89,53 @@ test('island surface arbitration keeps all eight levels and stealth semantics', 
   assert.deepEqual(resolveIslandSurface({ ...idleInputs, hovering: true }), { surface: 'hover_peek', priority: 7 });
   assert.deepEqual(resolveIslandSurface(idleInputs), { surface: 'idle', priority: 8 });
 
-  for (const surface of ['desktop_control', 'drop_zone', 'input', 'approval', 'delivery'] as const) {
+  for (const surface of ['desktop_control', 'voice_listening', 'drop_zone', 'input', 'approval', 'delivery'] as const) {
     assert.equal(isInteractiveIslandSurface(surface), true, surface);
   }
-  for (const surface of ['voice_listening', 'live_tasks', 'hover_peek', 'idle', 'stealth'] as const) {
+  for (const surface of ['live_tasks', 'hover_peek', 'idle', 'stealth'] as const) {
     assert.equal(isInteractiveIslandSurface(surface), false, surface);
   }
+});
+
+test('voice_listening wins priority 2, stays clickable and releases the previous surface', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.setEnvironment({ hasActiveTasks: true, hasPendingIntervention: false });
+    assert.equal(f.controller.getState().surface, 'live_tasks');
+
+    const listening = f.controller.setVoiceListeningActive(true);
+    assert.equal(listening.surface, 'voice_listening');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+    assert.equal(f.controller.setEnvironment({ hasActiveTasks: true, hasPendingIntervention: true, pendingInterventionKey: 'task:r2' }).surface,
+      'voice_listening');
+    assert.equal(f.controller.handleSurface({ action: 'open_preview', taskId: '11111111-1111-4111-8111-111111111111' }).surface,
+      'voice_listening');
+
+    assert.equal(f.controller.setVoiceListeningActive(false).surface, 'input');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+  } finally { await f.cleanup(); }
+});
+
+test('voice hotkey wake exits stealth, shows the island and persists the wake', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    await f.controller.setStealth(true);
+    assert.equal(f.controller.getState().surface, 'stealth');
+    assert.equal(f.panel.isVisible(), false);
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+
+    const woken = f.controller.setVoiceListeningActive(true);
+    assert.equal(woken.stealth, false);
+    assert.equal(woken.surface, 'voice_listening');
+    assert.equal(f.panel.isVisible(), true);
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+    await f.controller.flush();
+    assert.equal(JSON.parse(await readFile(join(f.directory, WINDOW_STATE_FILE), 'utf8')).stealth, false);
+
+    assert.equal(f.controller.setVoiceListeningActive(false).surface, 'idle');
+  } finally { await f.cleanup(); }
 });
 
 test('fixed island canvas stays centered on the physical display top edge', () => {

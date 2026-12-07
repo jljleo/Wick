@@ -7,6 +7,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  net,
   protocol,
   screen as electronScreen,
   shell,
@@ -200,6 +201,18 @@ const os: HostOs = {
     getAllDisplays: () => electronScreen.getAllDisplays(),
   },
   screen: screenPort,
+  fetchFn: (url, init) => net.fetch(url, init),
+  voicePermission: {
+    requestMicrophonePermission: async () => {
+      if (process.platform !== 'darwin') return 'granted';
+      return (await systemPreferences.askForMediaAccess('microphone')) ? 'granted' : 'denied';
+    },
+    openPermissionSettings: async kind => {
+      if (process.platform !== 'darwin') return;
+      const anchor = kind === 'microphone' ? 'Privacy_Microphone' : 'Privacy_SpeechRecognition';
+      await shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${anchor}`);
+    },
+  },
   shell: {
     openExternal: url => shell.openExternal(url),
     openPath: path => shell.openPath(path),

@@ -7,10 +7,11 @@ import { UserError } from '../storage/domain.ts';
 import { Store, TASK_DATABASE } from '../storage/store.ts';
 import { Workbench } from '../core/workbench.ts';
 import { PiHost } from '../pi/pi-host.ts';
-import type { BridgeResult } from './contract.ts';
+import type { BridgeResult, StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
 import { createStructuredLogger } from '../core/logging.ts';
 import type { StructuredLogger } from '../core/logging.ts';
 import { registerIpcActions } from './ipc-actions.ts';
+import type { VoiceIpcPort } from './ipc-actions.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcMethod } from './ipc-manifest.ts';
 import { contentSecurityPolicy } from './csp.mjs';
@@ -29,6 +30,18 @@ import type { IpcAgentRuntime } from './ipc-actions.ts';
 import type { ScreenOsPort } from '../screen/screen-contract.ts';
 import { ScreenCapability } from '../screen/screen-capability.ts';
 import { ScreenPreferences } from '../screen/screen-preferences.ts';
+import { VoicePreferences } from '../voice/voice-preferences.ts';
+import { VoiceModelManager } from '../voice/voice-models.ts';
+import { VoiceWorkerClient } from '../voice/voice-worker-client.ts';
+import { VoiceService } from '../voice/voice-service.ts';
+import type {
+  VoiceAudioPort,
+  VoiceStateSnapshot,
+  VoiceTranscriptDelivery,
+  VoiceTarget,
+} from '../voice/voice-contract.ts';
+import type { BrowserTargetContext } from '../browser/browser-capability.ts';
+import type { HelperVoiceKey } from './macos-helper-contract.ts';
 
 const scheme = 'goallead';
 
@@ -131,6 +144,11 @@ export type HostOs = {
   shell: { openExternal(url: string): Promise<void>; openPath?(path: string): Promise<string>; showItemInFolder?(path: string): void };
   forkUtilityProcess(input: { entry: string; args: string[]; env: Record<string, string>; serviceName: string }): HostChildProcess;
   spawnNativeHelper?(binaryPath: string): MacosHelperChildProcess;
+  fetchFn?(url: string, init?: { signal?: AbortSignal }): Promise<Response>;
+  voicePermission?: {
+    requestMicrophonePermission(): Promise<'granted' | 'denied' | 'unknown'>;
+    openPermissionSettings(kind: 'microphone' | 'speechRecognition'): Promise<void>;
+  };
   platform: NodeJS.Platform;
 };
 
@@ -224,6 +242,15 @@ export class HostApp {
   #workspaceSyncTimer: ReturnType<typeof setTimeout> | null = null;
   #appDirectories: { data: string; logs: string } | null = null;
   #delivery = createDeliveryObserver();
+  #voice: VoiceService | null = null;
+  #voiceUnsubscribers: Array<() => void> = [];
+  #voiceGlobalHotkey: string | null = null;
+  #voiceHotkeyApplied: string | null = null;
+  #voiceRunIds = new Set<string>();
+  #pendingVoiceContext: {
+    stagedImageIds?: string[];
+    browserTarget?: BrowserTargetContext;
+  } | null = null;
   #scheme = scheme;
 
   constructor(os: HostOs, options: HostAppOptions = {}) {
@@ -323,7 +350,11 @@ export class HostApp {
       onDragState: state => { this.#companion?.setDragState(state); },
       onStatusChanged: status => {
         this.#companion?.setHelperStatus(status);
-        if (status === 'ready') void refreshHelperGeometry().catch(() => {});
+        if (status === 'ready') {
+          this.#voiceHotkeyApplied = null;
+          this.#syncVoiceHotkey();
+          void refreshHelperGeometry().catch(() => {});
+        }
       },
       logger: event => {
         const details = { message: event.message, ...event.details };
@@ -385,6 +416,11 @@ export class HostApp {
         provider.id === model.provider
         && provider.models.some(item => item.id === model.model && item.supportsImage)),
       onChange: urgent => this.syncWorkspace(urgent),
+      onRunCompleted: event => {
+        if (!this.#voiceRunIds.delete(event.runId)) return;
+        void this.#voice?.speakReply(event.text).catch(() => {});
+      },
+      onRunSettled: event => { this.#voiceRunIds.delete(event.runId); },
       browser: directory => {
         if (!this.#browserBridge) throw new UserError('浏览器桥接服务不可用。', 503);
         return new BrowserPeerSession(this.#browserBridge, directory);
@@ -392,6 +428,7 @@ export class HostApp {
     });
     await this.#lead.recover();
     this.#delivery.reset(this.#lead.workspace().tasks);
+    await this.#initVoice(dataDirectory, logDirectory);
     this.observeWorkspace();
     this.#logger.info('workspace.recovered');
     const resourceRoot = app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath
@@ -497,8 +534,32 @@ export class HostApp {
       }
     };
     await attempt('workbench', () => this.#lead?.shutdown());
+    // The helper must go down before voice teardown: its pending requests would otherwise
+    // wait out the handshake timeout and keep restarting the helper mid-rollback.
     const helper = this.#helper;
     this.#helper = null;
+    await helper?.shutdown().catch(error => {
+      this.#logger?.warn('macos_helper.shutdown.failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    });
+    await attempt('voice', async () => {
+      if (this.#voiceGlobalHotkey) {
+        this.#os.globalShortcut.unregister(this.#voiceGlobalHotkey);
+        this.#voiceGlobalHotkey = null;
+      }
+      this.#voiceHotkeyApplied = null;
+      for (const unsubscribe of this.#voiceUnsubscribers) unsubscribe();
+      this.#voiceUnsubscribers = [];
+      this.#voiceRunIds.clear();
+      const voice = this.#voice;
+      this.#voice = null;
+      await voice?.shutdown().catch(error => {
+        this.#logger?.warn('voice.shutdown.failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      });
+    });
     this.#clearCursorTimer();
     if (this.#displayChangeListener) {
       os.display.removeListener('display-metrics-changed', this.#displayChangeListener);
@@ -506,11 +567,6 @@ export class HostApp {
       os.display.removeListener('display-removed', this.#displayChangeListener);
       this.#displayChangeListener = null;
     }
-    await helper?.shutdown().catch(error => {
-      this.#logger?.warn('macos_helper.shutdown.failed', {
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
-    });
     for (const { event, listener } of this.#appListeners) app.removeListener(event, listener);
     this.#appListeners = [];
     await attempt('companion', () => this.#companion?.dispose());
@@ -551,6 +607,264 @@ export class HostApp {
     void this.#helper.setDragZones(this.#companion.getDragWakeZones()).catch(() => {});
   }
 
+  // ---- Voice -----------------------------------------------
+
+  async #initVoice(dataDirectory: string, logDirectory: string): Promise<void> {
+    const voicePreferences = new VoicePreferences(dataDirectory);
+    const voiceModels = new VoiceModelManager({
+      userDataDir: this.#os.app.getPath('userData'),
+      fetchFn: this.#os.fetchFn ?? ((url, init) => fetch(url, init)),
+    });
+    const voiceWorker = new VoiceWorkerClient({
+      forkWorker: () => this.#os.forkUtilityProcess({
+        entry: 'voice-worker.mjs',
+        args: [],
+        env: { ...this.#env, GOALLEAD_LOG_FILE: join(logDirectory, 'voice-worker.log') } as Record<string, string>,
+        serviceName: 'WALLA Voice Worker',
+      }),
+    });
+    const voice = new VoiceService({
+      audioPort: this.#createVoiceAudioPort(),
+      inferencePort: voiceWorker,
+      preferences: voicePreferences,
+      models: voiceModels,
+      onTranscriptReady: delivery => this.#handleVoiceTranscript(delivery),
+      onStateChanged: snapshot => this.#broadcastVoiceState(snapshot),
+    });
+    this.#voice = voice;
+    // Helper permission probing waits for the native handshake; never block app startup on it.
+    void voice.load().catch(error => {
+      this.#logger?.warn('voice.load.failed', { errorName: error instanceof Error ? error.name : typeof error });
+    });
+    const helper = this.#helper;
+    if (helper) {
+      this.#voiceUnsubscribers.push(
+        helper.onVoiceHotkey(action => {
+          if (action === 'ptt_start' || action === 'hands_free_toggle') {
+            this.#pendingVoiceContext = null;
+            this.#wakeForVoice();
+          } else if (action === 'cancel') {
+            this.#pendingVoiceContext = null;
+          }
+          voice.handleVoiceHotkey(action);
+        }),
+        helper.onAudioChunk(chunk => {
+          void voice.handleAudioChunk({
+            pcm16: chunk.pcm16, sampleRate: chunk.sampleRate, rmsLevel: chunk.rmsLevel,
+          }).catch(() => {});
+        }),
+        helper.onAudioLevel(level => { voice.handleAudioLevel(level); }),
+        helper.onNativeSttPartial(text => { voice.handleNativeSttPartial(text); }),
+        helper.onNativeSttFinal(text => { void voice.handleNativeSttFinal(text).catch(() => {}); }),
+        helper.onNativeSttError(error => { voice.handleNativeSttError(error); }),
+        helper.onPlaybackEnded(reason => { voice.handlePlaybackEnded(reason); }),
+      );
+    }
+    this.#syncVoiceHotkey();
+  }
+
+  #createVoiceAudioPort(): VoiceAudioPort {
+    if (this.#env.GOALLEAD_VOICE_SMOKE_MOCK === '1' && this.#env.GOALLEAD_USER_DATA_DIR) {
+      return this.#createSmokeVoiceAudioPort();
+    }
+    const helper = this.#helper;
+    if (!helper) throw new UserError('语音输入组件尚未就绪。', 503);
+    return helper.createVoiceAudioPort({
+      requestMicrophonePermission: () => this.#os.voicePermission?.requestMicrophonePermission() ?? Promise.resolve('unknown'),
+      openPermissionSettings: kind => this.#os.voicePermission?.openPermissionSettings(kind) ?? Promise.resolve(),
+    });
+  }
+
+  /** Deterministic in-memory capture used only by the isolated UI smoke run (no TCC prompts). */
+  #createSmokeVoiceAudioPort(): VoiceAudioPort {
+    const voice = () => this.#voice;
+    let fakeAudio: ReturnType<typeof setInterval> | null = null;
+    const stopFake = () => { if (fakeAudio) clearInterval(fakeAudio); fakeAudio = null; };
+    return {
+      isAvailable: () => true,
+      getPermissions: async () => ({ microphone: 'granted', speechRecognition: 'granted' }),
+      requestMicrophonePermission: async () => 'granted' as const,
+      openPermissionSettings: async () => {},
+      startCapture: async () => {
+        stopFake();
+        let tick = 0;
+        fakeAudio = setInterval(() => {
+          tick += 1;
+          voice()?.handleAudioLevel(0.42);
+          voice()?.handleNativeSttPartial('你好，WALLA，这是语音输入的冒烟测试。');
+          if (tick > 3) voice()?.handleNativeSttFinal('你好，WALLA，这是语音输入的冒烟测试。');
+        }, 400);
+        fakeAudio.unref?.();
+      },
+      stopCapture: async () => {
+        stopFake();
+        voice()?.handleNativeSttFinal('你好，WALLA，这是语音输入的冒烟测试。');
+      },
+      cancelCapture: async () => { stopFake(); },
+      speakNative: async () => {},
+      playPcm: async () => {},
+      stopPlayback: async () => {},
+    };
+  }
+
+  #voicePort(): VoiceIpcPort {
+    const voice = this.#voice;
+    if (!voice) throw new UserError('语音服务尚未就绪。', 503);
+    const snapshot = () => voice.getState();
+    return {
+      getState: snapshot,
+      setSettings: async (settings: Parameters<VoiceService['setSettings']>[0]) => {
+        await voice.setSettings(settings);
+        return snapshot();
+      },
+      startCapture: async (input: StartVoiceCaptureRequest) => {
+        this.#pendingVoiceContext = {
+          ...(input.stagedImageIds?.length ? { stagedImageIds: input.stagedImageIds } : {}),
+          ...(input.browserTarget ? { browserTarget: this.#resolveVoiceBrowserTarget(input.browserTarget) } : {}),
+        };
+        this.#wakeForVoice();
+        await voice.startCapture({ target: input.target, triggerMode: input.triggerMode });
+        return snapshot();
+      },
+      stopCapture: async () => { await voice.stopCapture(); return snapshot(); },
+      cancelCapture: async () => {
+        this.#pendingVoiceContext = null;
+        await voice.cancelCapture();
+        return snapshot();
+      },
+      stopPlayback: async () => { await voice.stopPlayback(); return snapshot(); },
+      downloadModel: async (modelId: Parameters<VoiceService['downloadModel']>[0]) => {
+        await voice.downloadModel(modelId);
+        return snapshot();
+      },
+      cancelModelDownload: async (modelId: Parameters<VoiceService['cancelModelDownload']>[0]) => {
+        await voice.cancelModelDownload(modelId);
+        return snapshot();
+      },
+      deleteModel: async (modelId: Parameters<VoiceService['deleteModel']>[0]) => {
+        await voice.deleteModel(modelId);
+        return snapshot();
+      },
+      requestPermission: async () => { await voice.requestPermission(); return snapshot(); },
+      openPermissionSettings: async (kind: Parameters<VoiceService['openPermissionSettings']>[0]) => {
+        await voice.openPermissionSettings(kind);
+        return snapshot();
+      },
+      interruptPlayback: () => voice.stopPlayback(),
+    };
+  }
+
+  #resolveVoiceBrowserTarget(target: { browserId: string; tabId: number }): BrowserTargetContext {
+    const browser = this.#browserBridge?.getTree().browsers.find(item => item.browserId === target.browserId);
+    const tab = browser?.tabs.find(item => item.tabId === target.tabId);
+    if (!browser || !tab) throw new UserError('目标标签页不存在或已关闭。', 404);
+    return { browserId: browser.browserId, browserName: browser.browserName, tabId: tab.tabId, title: tab.title, url: tab.url };
+  }
+
+  #wakeForVoice(): void {
+    this.#companion?.setVoiceListeningActive(true);
+  }
+
+  #handleVoiceHotkey(): void {
+    if (this.#closed || this.#closing) return;
+    const voice = this.#voice;
+    if (!voice) return;
+    this.#pendingVoiceContext = null;
+    this.#wakeForVoice();
+    const phase = voice.getState().phase;
+    if (phase === 'listening' || phase === 'starting' || phase === 'transcribing') void voice.stopCapture();
+    else void voice.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+  }
+
+  #syncVoiceHotkey(): void {
+    const voice = this.#voice;
+    if (!voice) return;
+    const key = voice.getState().settings.voiceHotkey;
+    const globalKey = key === 'Alt+Shift+V' || key === 'CommandOrControl+Shift+V' ? key : null;
+    if (this.#voiceGlobalHotkey !== globalKey) {
+      if (this.#voiceGlobalHotkey) this.#os.globalShortcut.unregister(this.#voiceGlobalHotkey);
+      this.#voiceGlobalHotkey = globalKey && this.#os.globalShortcut.register(globalKey, () => this.#handleVoiceHotkey())
+        ? globalKey
+        : null;
+    }
+    const helper = this.#helper;
+    if (!helper || helper.getStatus() !== 'ready') { this.#voiceHotkeyApplied = null; return; }
+    if (this.#voiceHotkeyApplied === key) return;
+    this.#voiceHotkeyApplied = key;
+    const helperKey: HelperVoiceKey = key === 'RightOption' ? 'right_option'
+      : key === 'LeftOption' ? 'left_option'
+        : key === 'Fn' ? 'fn' : 'none';
+    void helper.setVoiceHotkey({ key: helperKey, holdMs: 300 }).catch(() => { this.#voiceHotkeyApplied = null; });
+  }
+
+  #broadcastVoiceState(snapshot: VoiceStateSnapshot): void {
+    const active = snapshot.phase === 'starting'
+      || snapshot.phase === 'listening'
+      || snapshot.phase === 'transcribing'
+      || (snapshot.phase === 'error' && Boolean(snapshot.error?.action));
+    this.#companion?.setVoiceListeningActive(active);
+    for (const window of [this.#windows.companion, this.#windows.main]) {
+      if (window && !window.isDestroyed()) window.webContents.send(IPC_EVENTS.voiceState, snapshot);
+    }
+    this.#syncVoiceHotkey();
+  }
+
+  #broadcastVoiceDraft(draft: VoiceTranscriptDraftEvent): void {
+    for (const window of [this.#windows.companion, this.#windows.main]) {
+      if (window && !window.isDestroyed()) window.webContents.send(IPC_EVENTS.voiceTranscriptDraft, draft);
+    }
+  }
+
+  async #handleVoiceTranscript(delivery: VoiceTranscriptDelivery): Promise<void> {
+    const lead = this.#lead;
+    const context = this.#pendingVoiceContext;
+    this.#pendingVoiceContext = null;
+    if (!delivery.autoSend || !lead) {
+      this.#deliverVoiceDraft({ text: delivery.text, target: delivery.target, reason: 'review' });
+      return;
+    }
+    try {
+      const result = lead.sendTaskMessage({
+        taskId: this.#resolveVoiceTask(delivery.target),
+        text: delivery.text,
+        requestId: randomUUID(),
+        ...(context?.stagedImageIds?.length ? { stagedImageIds: context.stagedImageIds } : {}),
+        ...(context?.browserTarget ? { target: () => context.browserTarget! } : {}),
+      });
+      this.#voiceRunIds.add(result.runId);
+      if (this.#voiceRunIds.size > 200) {
+        const oldest = this.#voiceRunIds.values().next().value;
+        if (oldest) this.#voiceRunIds.delete(oldest);
+      }
+    } catch (error) {
+      this.#deliverVoiceDraft({
+        text: delivery.text,
+        target: delivery.target,
+        reason: 'send_failed',
+        error: error instanceof Error ? error.message : '发送失败，请重试。',
+      });
+    }
+  }
+
+  #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent): void {
+    this.#broadcastVoiceDraft(draft);
+    const main = this.#windows.main;
+    if (main && !main.isDestroyed() && main.isVisible()) return;
+    this.#companion?.handleSurface({ action: 'open_drawer', tab: 'chat' });
+  }
+
+  #resolveVoiceTask(target: VoiceTarget): string {
+    const lead = this.#lead;
+    const companion = this.#companion;
+    if (!lead || !companion) throw new UserError('应用服务尚未就绪。', 503);
+    if (target.kind === 'task') return target.taskId;
+    const homeTaskId = companion.getState().homeTaskId;
+    if (homeTaskId && lead.workspace().tasks.some(task => task.id === homeTaskId && !task.archivedAt)) return homeTaskId;
+    const created = lead.createTask({ title: '新对话' });
+    void companion.setPreferences({ homeTaskId: created.id }).catch(() => {});
+    return created.id;
+  }
+
   observeWorkspace() {
     if (!this.#lead || !this.#companion) return;
     const tasks = this.#lead.workspace().tasks;
@@ -589,6 +903,7 @@ export class HostApp {
       (method, schema, operation) => this.register(method, schema, operation as (input: unknown) => unknown),
       {
         lead, companion, store, agentRuntime, browserBridge,
+        voice: this.#voicePort(),
         openExternal: url => os.shell.openExternal(url),
         revealDirectory: async kind => {
           if (!this.#appDirectories) throw new UserError('应用目录尚未初始化。');
