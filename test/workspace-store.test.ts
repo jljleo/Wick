@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
+import { BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS, WALLA_AGENT_NAME } from '../src/storage/workspace-contract.ts';
 import { Store } from '../src/storage/store.ts';
 import { taskSummary } from '../src/storage/workspace-view.ts';
 
@@ -35,8 +35,8 @@ test('任务与固定 Browser Agent 会话原子创建，身份和工具权限�
     assert.notEqual(a.session.id, b.session.id);
 
     const participant = f.store.workspace.participant(a.task.id, a.session.id);
-    assert.equal(participant.agent.name, 'Browser Agent');
-    assert.deepEqual(participant.agent.toolIds, BROWSER_AGENT_TOOL_IDS);
+    assert.equal(participant.agent.name, WALLA_AGENT_NAME);
+    assert.deepEqual(participant.agent.toolIds, TASK_AGENT_TOOL_IDS);
     assert.deepEqual(participant.agent.skillIds, BROWSER_AGENT_SKILL_IDS);
     assert.equal(f.store.workspace.forSession(a.session.id)?.taskId, a.task.id);
     assert.throws(() => f.store.workspace.participant(b.task.id, a.session.id), /参与会话|找不到/);

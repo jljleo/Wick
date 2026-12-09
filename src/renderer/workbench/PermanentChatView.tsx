@@ -61,16 +61,24 @@ export function PermanentChatView({
   const stageImageFiles = useAppStore(state => state.stageImageFiles);
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const { text } = draft;
-  const setText = (next: string | ((current: string) => string)) =>
+  const setText = (next: string | ((current: string) => string)) => {
+    draftGeneration.current += 1;
     setDraft(current => ({ ...current, text: typeof next === 'function' ? next(current.text) : next }));
+  };
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [voiceHint, setVoiceHint] = useState('');
   const voiceDrafts = useAppStore(state => state.voiceDrafts);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const draftGeneration = useRef(0);
   const home = homeDetail?.home;
-  const homeRunId = homeDetail?.runs.at(-1)?.id ?? null;
+  const browserTree = useAppStore(state => state.browserTree);
+  const pairingPattern = /目标浏览器尚未连接|浏览器扩展连接已断开|重新发起配对|login_required|anti_bot|dynamic_spa_empty|需要登录|人机验证/;
+  const needsBrowserPairing = !browserTree?.browsers.length && (
+    pairingPattern.test(error)
+    || (homeDetail?.events.some(event => pairingPattern.test(event.text)) ?? false));
+  const homeRunId = homeDetail?.runs[0]?.id ?? null;
   const imageDrop = useImagePasteDrop({
     disabled: sending,
     stage: (files, source) => { void stageImageFiles(scope, files, source); },
@@ -142,6 +150,7 @@ export function PermanentChatView({
       setError('内容不能超过 20000 字。');
       return;
     }
+    const generation = draftGeneration.current;
     const pending = operation.current ?? {
       operationId: crypto.randomUUID(), requestId: crypto.randomUUID(), text: content, stagedImageIds,
     };
@@ -155,11 +164,11 @@ export function PermanentChatView({
         ...(pending.stagedImageIds.length ? { stagedImageIds: pending.stagedImageIds } : {}),
       });
       if (pending.stagedImageIds.length) {
-        const runId = detail.runs.at(-1)?.id;
+        const runId = detail.runs[0]?.id;
         if (runId) trackImageSubmission(scope, { taskId: detail.home.id, runId, imageIds: pending.stagedImageIds });
       }
-      setText('');
-      operation.current = null;
+      if (draftGeneration.current === generation) setText('');
+      if (operation.current === pending) operation.current = null;
       await Promise.all([refreshHome(), refreshWorkspace()]);
     } catch (caught) {
       setError(formatUiError(caught).message);
@@ -258,10 +267,8 @@ export function PermanentChatView({
               placeholder="告诉 WALLA 你想做什么…"
               value={text}
               onChange={event => {
-                const value = event.target.value;
-                setText(value);
-                const current = operation.current;
-                operation.current = current ? { ...current, requestId: crypto.randomUUID(), text: value } : null;
+                setText(event.target.value);
+                operation.current = null;
               }}
               onKeyDown={event => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -283,7 +290,7 @@ export function PermanentChatView({
                 <ComposerModelPicker taskId={home?.id} model={destinationModel} align="end" />
                 <ComposerSendButton
                   variant={unconfigured || (stagedImages.length > 0 && !supportsImage) ? 'secondary' : 'primary'}
-                  disabled={sending || (!text.trim() && !stagedImages.length)}
+                  disabled={sending || home?.status === 'running' || (!text.trim() && !stagedImages.length)}
                 />
               </div>
             </PromptInputToolbar>
@@ -292,6 +299,14 @@ export function PermanentChatView({
               <p role="alert" className="workbench-error mt-2 mb-0 text-[12px] text-[var(--status-red)]">
                 {error}
               </p>
+            )}
+            {needsBrowserPairing && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--accent-soft)]/40 px-3 py-2 text-[12px] text-[var(--accent-text)]">
+                <span>需要连接日常浏览器才能继续操作网页。</span>
+                <Button type="button" variant="secondary" size="xs" onClick={() => void getDesktopApi().openMainWindow({ view: 'settings', settingsSection: 'browser' })}>
+                  前往设置配对浏览器扩展
+                </Button>
+              </div>
             )}
             {voiceHint && (
               <p role="status" className="mt-2 mb-0 text-[12px] text-[var(--text-muted)]">{voiceHint}</p>

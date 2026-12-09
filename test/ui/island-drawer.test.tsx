@@ -367,9 +367,9 @@ describe('WALLA island drawer', () => {
     expect(screen.getByRole('button', { name: '预览图片 视觉输入.png' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '切换支持视觉的模型' }));
-    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([
-      { view: 'settings', settingsSection: 'model-usage' },
-    ]);
+    expect(fake.recordCalls('openMainWindow').at(-1)?.[0]).toMatchObject({
+      view: 'settings', settingsSection: 'model-usage', taskId: fake.workspace.home!.id,
+    });
   });
 
   test('语音槽位启动捕获并保留草稿', async () => {
@@ -429,7 +429,8 @@ describe('WALLA island drawer', () => {
     await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
     const models = await screen.findByRole('listbox', { name: '测试供应商 的模型' });
     await userEvent.click(within(models).getByRole('option', { name: /视觉模型/ }));
-    await waitFor(() => expect(fake.recordCalls('selectModel')).toHaveLength(1));
+    await waitFor(() => expect(fake.recordCalls('selectTaskModel')).toHaveLength(1));
+    expect(fake.recordCalls('selectTaskModel')[0]?.[0]).toMatchObject({ taskId: fake.workspace.home!.id });
 
     await userEvent.click(screen.getByRole('button', { name: '预览图片 固定 1.png' }));
     expect(await screen.findByRole('dialog')).toHaveTextContent('固定 1.png');

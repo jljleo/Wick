@@ -55,10 +55,15 @@ export function TaskDetail({
   const contentRef = useRef<HTMLDivElement>(null);
   const pinnedBottomRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const needsBrowserPairing = Boolean(
-    (detail?.events.some(event => /目标浏览器尚未连接|浏览器扩展连接已断开|重新发起配对/.test(event.text)) ?? false)
-    || /目标浏览器尚未连接|浏览器扩展连接已断开|重新发起配对/.test(error),
-  );
+  const browserTree = useAppStore(state => state.browserTree);
+  const pairingPattern = /目标浏览器尚未连接|浏览器扩展连接已断开|重新发起配对|login_required|anti_bot|dynamic_spa_empty|需要登录|人机验证/;
+  const needsBrowserPairing = !browserTree?.browsers.length && (pairingPattern.test(error)
+    || pairingPattern.test(task.error ?? '')
+    || pairingPattern.test(task.latestRun?.error ?? '')
+    || (detail?.events.some(event => pairingPattern.test(event.text)) ?? false)
+    || (detail?.events.some(event => pairingPattern.test(
+      [event.plan?.summary, event.plan?.details, event.plan?.reason].filter(Boolean).join(' '))) ?? false)
+    || task.pending.some(item => pairingPattern.test(item.request?.prompt ?? item.plan?.summary ?? '')));
 
   useEffect(() => {
     setTitle(task.title);

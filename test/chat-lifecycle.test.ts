@@ -92,9 +92,69 @@ test('S05-2：Home 与后台任务分道执行，派发事件持久化且 Home �
     assert.equal(contexts[0], '当前没有后台任务。');
     await lead.sendHomeMessage({ text: '再看一眼' });
     assert.ok(contexts[1]?.includes('后台甲'));
+    assert.match(contexts[1] ?? '', new RegExp(work[0]!.id));
+    assert.match(contexts[1] ?? '', /\d{4}-\d{2}-\d{2}T/);
 
     const runtimeContext = lead.getHome()!.events.find(event => event.taskDispatch)?.taskDispatch;
     assert.ok(runtimeContext?.sourceText === '帮我查两件事');
+    await assert.rejects(lead.archiveTask({ taskId: home.id, archived: true }), /专属对话不能归档/);
+    await assert.rejects(lead.deleteTask(home.id), /专属对话不能删除/);
+  } finally {
+    await lead.shutdown();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('S05-2：Home 角色不能调用浏览器能力', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-home-role-'));
+  const store = new Store(join(root, 'tasks.sqlite'));
+  const runtime = new FakeRuntime(async (turn, agent) => {
+    assert.equal(agent.role, 'home');
+    await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'list_tabs' } });
+    return { text: '不应到达' };
+  });
+  const lead = new Workbench({ store, agent: runtime, directory: root, settings });
+  try {
+    lead.ensureHome();
+    await assert.rejects(lead.sendHomeMessage({ text: '列标签' }), /当前角色无权使用该能力/);
+  } finally {
+    await lead.shutdown();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('S05-2：Home 运行失败时 sendHomeMessage 明确拒绝而不是静默成功', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-home-failure-'));
+  const store = new Store(join(root, 'tasks.sqlite'));
+  const runtime = new FakeRuntime(async () => { throw new Error('Home 供应商失败'); });
+  const lead = new Workbench({ store, agent: runtime, directory: root, settings });
+  try {
+    lead.ensureHome();
+    await assert.rejects(lead.sendHomeMessage({ text: '你好' }), /Home 供应商失败/);
+    assert.equal(lead.getHome()!.home.status, 'failed');
+  } finally {
+    await lead.shutdown();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('S05-2：后台任务不能调度其他后台任务', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-home-role-'));
+  const store = new Store(join(root, 'tasks.sqlite'));
+  const runtime = new FakeRuntime(async turn => {
+    await turn.onPeerAction({ kind: 'dispatch_tasks', tasks: [{ title: '越权任务', prompt: '不应创建' }] });
+    return { text: '不应成功' };
+  });
+  const lead = new Workbench({ store, agent: runtime, directory: root, settings });
+  try {
+    const task = lead.createTask({ title: '普通任务' });
+    lead.sendTaskMessage({ taskId: task.id, text: '尝试调度' });
+    await lead.wait(task.primarySessionId);
+    assert.equal(lead.getTask(task.id).runs[0]?.status, 'failed');
+    assert.equal(lead.workspace().tasks.length, 1);
   } finally {
     await lead.shutdown();
     store.close();
@@ -147,7 +207,12 @@ test('S05-2：Home 续接后台任务并可在记录上改派生成独立任务'
     const continued = lead.getHome()!.taskRefs.find(ref => ref.kind === 'continued');
     assert.equal(continued?.targetTaskId, target.id);
     assert.equal(continued?.canReassign, true);
-    const reassigned = await lead.reassignContinuedTask({ dispatchId: continued!.dispatchId });
+    const pendingReassign = lead.reassignContinuedTask({ dispatchId: continued!.dispatchId });
+    await assert.rejects(
+      lead.reassignContinuedTask({ dispatchId: continued!.dispatchId }),
+      /正在改派/,
+    );
+    const reassigned = await pendingReassign;
     assert.notEqual(reassigned.task.id, target.id);
     assert.equal(reassigned.task.title, '原任务（改派）');
     const refs = lead.getHome()!.taskRefs;
@@ -198,6 +263,51 @@ test('S05-2：后台任务单槽串行，排队任务在成功或取消后按 FI
   }
 });
 
+
+test('S05-2：活跃任务进入人工等待时队首排队任务自动启动', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-waiting-fifo-'));
+  const store = new Store(join(root, 'tasks.sqlite'));
+  const runtime = new FakeRuntime(async turn => {
+    if (turn.text === '等待确认') {
+      await turn.onPeerAction({
+        kind: 'user_input',
+        request: { requestId: crypto.randomUUID(), kind: 'input', prompt: '请确认', options: [] },
+      });
+      return { text: '确认后完成' };
+    }
+    return { text: `完成：${turn.text}` };
+  });
+  const lead = new Workbench({ store, agent: runtime, directory: root, settings });
+  try {
+    const waiting = lead.createTask({ title: '等待任务' });
+    const queued = lead.createTask({ title: '排队任务' });
+    lead.sendTaskMessage({ taskId: waiting.id, text: '等待确认' });
+    lead.sendTaskMessage({ taskId: queued.id, text: '排队执行' });
+    assert.equal(lead.getTask(queued.id).task.status, 'queued');
+    for (let i = 0; i < 100 && lead.getTask(waiting.id).task.pending.length === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.equal(lead.getTask(waiting.id).task.pending.length, 1);
+    for (let i = 0; i < 100 && lead.getTask(queued.id).task.status !== 'succeeded'; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.equal(lead.getTask(queued.id).task.status, 'succeeded');
+    assert.equal(lead.getTask(waiting.id).task.status, 'waiting');
+    const pending = lead.getTask(waiting.id).task.pending[0]!;
+    lead.answerTaskRequest({
+      taskId: waiting.id,
+      sessionId: waiting.primarySessionId,
+      requestId: pending.request!.requestId,
+      answer: { text: '确认' },
+    });
+    await lead.wait(waiting.primarySessionId);
+    assert.equal(lead.getTask(waiting.id).task.status, 'succeeded');
+  } finally {
+    await lead.shutdown();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('S05-2：任务成功且结果确定时关闭自建临时标签，失败或不确定时保持用户标签', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-home-tabs-'));

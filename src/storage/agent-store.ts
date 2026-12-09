@@ -251,6 +251,13 @@ export class AgentRecords {
     return parseStoredEvent(row);
   }
 
+  taskDispatchEvents(agentId: string, limit = 1000): AgentStoredEvent[] {
+    this.get(agentId);
+    return this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
+      FROM agent_events WHERE agent_id=? AND json_extract(data,'$.taskDispatch') IS NOT NULL
+      ORDER BY id DESC LIMIT ?`).all(agentId, limit).map(row => parseStoredEvent(row)).reverse();
+  }
+
   events(sessionIds: string[], after = 0): AgentStoredEvent[] {
     const ids = [...new Set(sessionIds)];
     if (!ids.length) return [];

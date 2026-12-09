@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import { agentStoredEventSchema, peerResultSchema } from '../src/core/agent-contract.ts';
 import { CapabilityHub } from '../src/core/capability-hub.ts';
 import { createWebFetchTool } from '../src/pi/pi-web-fetch.ts';
 import { UserError } from '../src/storage/domain.ts';
-import { WebFetchCapability, extractReadableHtml, isBlockedIpAddress } from '../src/web/web-fetch-capability.ts';
+import { WebFetchCapability, extractReadableHtml, isBlockedIpAddress, pinnedFetch } from '../src/web/web-fetch-capability.ts';
 import { webFetchActionSchema } from '../src/web/web-fetch-contract.ts';
 import type { WebFetchTransport } from '../src/web/web-fetch-contract.ts';
 
@@ -113,6 +114,67 @@ test('域名解析到内网地址时拒绝，并逐跳校验重定向目标', as
   assert.equal(dnsOutcome.error?.code, 'BLOCKED_HOST');
 });
 
+test('生产 transport 把 TCP 连接固定到已校验地址，同时保留原始 Host', async () => {
+  let host = '';
+  const server = createServer((request, response) => {
+    host = request.headers.host ?? '';
+    response.setHeader('content-type', 'text/plain');
+    response.end('pinned');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const response = await pinnedFetch(`http://example.test:${address.port}/`, {
+      addresses: [{ address: '127.0.0.1', family: 4 }],
+    });
+    assert.equal(await response.text(), 'pinned');
+    assert.equal(host, `example.test:${address.port}`);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('204/304 无响应体状态不构造非法 Response', async () => {
+  let status = 204;
+  const server = createServer((_request, response) => {
+    response.statusCode = status;
+    response.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const url = `http://example.test:${address.port}/`;
+    for (status of [204, 304]) {
+      const response = await pinnedFetch(url, { addresses: [{ address: '127.0.0.1', family: 4 }] });
+      assert.equal(response.status, status);
+      assert.equal(await response.text(), '');
+    }
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('SSRF 校验结果作为唯一连接地址交给 transport，避免二次解析', async () => {
+  const seen: Array<{ url: string; addresses?: Array<{ address: string; family: 4 | 6 }> }> = [];
+  const capability = new WebFetchCapability({
+    transport: transport((url, init) => {
+      seen.push({ url, addresses: (init as { addresses?: Array<{ address: string; family: 4 | 6 }> }).addresses });
+      return html('<title>Pinned</title>');
+    }, async () => [
+      { address: '93.184.216.34', family: 4 as const },
+      { address: '8.8.8.8', family: 4 as const },
+    ]),
+  });
+  const outcome = await capability.execute(capabilityRun(), { name: 'web_fetch', url: 'https://public.example/' });
+  assert.equal(outcome.error, undefined);
+  assert.deepEqual(seen, [{
+    url: 'https://public.example/',
+    addresses: [{ address: '93.184.216.34', family: 4 }, { address: '8.8.8.8', family: 4 }],
+  }]);
+});
+
 test('相对重定向在每一跳重新校验后跟随，最终返回 finalUrl', async () => {
   const capability = new WebFetchCapability({
     transport: transport(url => {
@@ -153,6 +215,17 @@ test('请求超时与外部取消分别返回 TIMEOUT 和 ABORTED', async () => 
   const aborted = await hanging.execute(cancelled, { name: 'web_fetch', url: 'https://public.example/slow' });
   assert.equal(aborted.error?.code, 'ABORTED');
   assert.equal(aborted.event, null);
+});
+
+test('DNS 解析等待可被取消，停止操作不必等系统解析超时', async () => {
+  const controller = new AbortController();
+  const capability = new WebFetchCapability({
+    transport: transport(() => html('<title>x</title>'), () => new Promise(() => {})),
+  });
+  const pending = capability.execute(capabilityRun(controller.signal), { name: 'web_fetch', url: 'https://slow.example/' });
+  controller.abort();
+  const outcome = await pending;
+  assert.equal(outcome.error?.code, 'ABORTED');
 });
 
 test('响应超过 5 MiB 字节上限时中途终止并返回 RESPONSE_TOO_LARGE', async () => {

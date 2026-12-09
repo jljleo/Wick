@@ -33,8 +33,13 @@ export type WebFetchResult = {
   escalationHint?: WebFetchEscalationHint;
 };
 
-export type WebFetchLookup = (hostname: string) => Promise<Array<{ address: string; family: 4 | 6 }>>;
+export type WebFetchAddress = { address: string; family: 4 | 6 };
+export type WebFetchLookup = (hostname: string) => Promise<WebFetchAddress[]>;
+export type WebFetchRequestInit = RequestInit & {
+  /** The exact addresses validated for this hop; transports must connect to one of them. */
+  addresses?: WebFetchAddress[];
+};
 export type WebFetchTransport = {
   lookup: WebFetchLookup;
-  fetch: typeof globalThis.fetch;
+  fetch: (input: string, init?: WebFetchRequestInit) => Promise<Response>;
 };

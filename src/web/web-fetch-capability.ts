@@ -1,5 +1,8 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
+import { Readable } from 'node:stream';
 import type { CapabilityAdapter, CapabilityOutcome, CapabilityRun, CapabilitySession } from '../core/capability-hub.ts';
 import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
 import { ZodError } from 'zod';
@@ -12,6 +15,8 @@ import {
   WEB_FETCH_TIMEOUT_MS,
   webFetchActionSchema,
   type WebFetchAction,
+  type WebFetchAddress,
+  type WebFetchRequestInit,
   type WebFetchResult,
   type WebFetchTransport,
 } from './web-fetch-contract.ts';
@@ -194,6 +199,7 @@ export function extractReadableHtml(html: string, baseUrl: string, maxChars: num
       continue;
     }
     if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') continue;
+    if (resolved.username || resolved.password) continue;
     const url = resolved.toString();
     if (seen.has(url)) continue;
     seen.add(url);
@@ -260,11 +266,75 @@ function isTextual(mime: string): boolean {
   return mime === '' || mime.startsWith('text/') || textualTypes.has(mime);
 }
 
+export function pinnedFetch(input: string, init: WebFetchRequestInit = {}): Promise<Response> {
+  const url = new URL(input);
+  const addresses = init.addresses ?? [];
+  if (!addresses.length) return Promise.reject(new Error('未提供已验证的连接地址。'));
+  const hostname = url.hostname.replace(/^\[|\]$/g, '');
+  const headers = Object.fromEntries(new Headers(init.headers).entries());
+  headers.host = url.host;
+  const noBody = new Set([101, 204, 205, 304]);
+  return new Promise<Response>((resolve, reject) => {
+    let index = 0;
+    const attempt = () => {
+      const target = addresses[index];
+      if (!target) { reject(new Error('已验证的连接地址均不可用。')); return; }
+      const options = {
+        hostname: target.address,
+        family: target.family,
+        port: url.port ? Number(url.port) : undefined,
+        path: `${url.pathname}${url.search}`,
+        method: 'GET',
+        headers,
+        signal: init.signal ?? undefined,
+      };
+      // Bind the socket to the validated address; TLS still verifies the original hostname.
+      const request = url.protocol === 'https:'
+        ? httpsRequest({ ...options, ...(isIP(hostname) ? {} : { servername: hostname }) })
+        : httpRequest(options);
+      let responded = false;
+      request.once('response', response => {
+        responded = true;
+        try {
+          const responseHeaders = new Headers();
+          for (const [name, value] of Object.entries(response.headers)) {
+            if (Array.isArray(value)) for (const item of value) responseHeaders.append(name, item);
+            else if (value !== undefined) responseHeaders.set(name, value);
+          }
+          const status = response.statusCode ?? 502;
+          if (status === 101) {
+            response.resume();
+            reject(new Error('服务器返回不支持的协议升级。'));
+            return;
+          }
+          if (noBody.has(status)) {
+            response.resume();
+            resolve(new Response(null, { status, headers: responseHeaders }));
+            return;
+          }
+          resolve(new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, {
+            status, headers: responseHeaders,
+          }));
+        } catch (error) {
+          response.resume();
+          reject(error);
+        }
+      });
+      request.once('error', error => {
+        if (!responded && index + 1 < addresses.length) { index += 1; attempt(); return; }
+        reject(error);
+      });
+      request.end();
+    };
+    attempt();
+  });
+}
+
 function defaultTransport(): WebFetchTransport {
   return {
     lookup: async hostname => (await dnsLookup(hostname, { all: true, verbatim: true }))
       .map(entry => ({ address: entry.address, family: entry.family as 4 | 6 })),
-    fetch: (input, init) => globalThis.fetch(input, init),
+    fetch: pinnedFetch,
   };
 }
 
@@ -339,14 +409,23 @@ export class WebFetchCapability implements CapabilityAdapter {
     return { code: 'FETCH_FAILED', message: error instanceof Error ? error.message.slice(0, 500) : '网页读取失败。' };
   }
 
-  async #assertPublicHost(url: URL): Promise<void> {
+  async #assertPublicHost(url: URL, signal: AbortSignal): Promise<WebFetchAddress[]> {
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
     const literal = isIP(hostname);
-    const addresses = literal ? [{ address: hostname, family: literal as 4 | 6 }] : await this.#transport.lookup(hostname);
+    const addresses: WebFetchAddress[] = literal
+      ? [{ address: hostname, family: literal as 4 | 6 }]
+      : await new Promise<WebFetchAddress[]>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason ?? new DOMException('网页读取已取消。', 'AbortError'));
+        if (signal.aborted) { onAbort(); return; }
+        signal.addEventListener('abort', onAbort, { once: true });
+        this.#transport.lookup(hostname).then(resolve, reject)
+          .finally(() => signal.removeEventListener('abort', onAbort));
+      });
     if (addresses.length === 0) throw new FetchFailure('BLOCKED_HOST', '网页域名无法解析。');
     if (addresses.some(entry => isBlockedIpAddress(entry.address))) {
       throw new FetchFailure('BLOCKED_HOST', '网页地址指向本机或内网，已拒绝访问。');
     }
+    return addresses;
   }
 
   async #fetchPage(run: CapabilityRun, action: WebFetchAction): Promise<WebFetchResult> {
@@ -358,9 +437,10 @@ export class WebFetchCapability implements CapabilityAdapter {
     const timer = setTimeout(() => controller.abort(new DOMException('网页读取超时。', 'TimeoutError')), this.#timeoutMs);
     try {
       for (let hop = 0; hop <= this.#maxRedirects; hop += 1) {
-        await this.#assertPublicHost(current);
+        const addresses = await this.#assertPublicHost(current, controller.signal);
         const response = await this.#transport.fetch(current.toString(), {
           method: 'GET',
+          addresses,
           redirect: 'manual',
           signal: controller.signal,
           headers: {

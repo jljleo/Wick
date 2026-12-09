@@ -47,7 +47,7 @@ React Renderer（不可信呈现边界：src/renderer/）
 - Plan/Input 在回答成功落库后同步消费 live waiter；持久化失败保留可重试等待项，同一 Session 仍有其他阻塞等待时不恢复 Run 计时。暂停任务不能通过历史待办隐式启动 Run，须先取消待办再走明确的「调整并继续」。崩溃恢复保留持久化有效待办及其回答能力，不追加伪终态事件。
 - 浏览器 `cleanupSession()` 无论 detach 成败都失效旧 peer 缓存；当前 Run 保留真实释放失败，后续 Run 按需建立新 peer。空闲 Worker 回收与手动退出共享退出记账，自动回收持久化 `exitReason='idle'`。
 - **Wave 3 双通道与 `Home` 边界**：`Home` 是独立领域投影（`workspace_tasks.home=1`，不进入 `workspace().tasks`），`Home ↔ Task` 引用以 `agent_events.taskDispatch`（`spawned|continued|reassigned`）严格写入、宽松读取历史行；`Home` 通道与 Task 单槽彼此独立，Task 槽被占用时新发送标记 `queued` 并在成功/失败/取消/暂停/等待人工时按 FIFO 自动出队。模型每轮看到的 `<runtime_context>` 由 `transformContext` 仅注入最新用户消息、绝不写入 `session.jsonl`；Home 系统提示词静态且不含浏览器工具名。
-- **浏览器临时标签清理**：扩展 `tabGroups` 仅在 `web_fetch` 不足时以后台标签加入 `WALLA` 橙色组；`BrowserPeerSession.createdTabIds` 记录 `open_tab` 与 click 自建标签，只有 Run `succeeded` 且结果确定时才经 `cleanupTempTabs` detach 后关闭，停止/取消/失败/待核对/删除/退出只释放调试连接，绝不关闭用户浏览器或既有标签。
+- **浏览器临时标签清理**：扩展 `tabGroups` 仅在 `web_fetch` 不足时以后台标签加入 `WALLA` 橙色组；`BrowserPeerSession.createdTabIds` 只记录 `open_tab` 明确创建的后台标签（`click` 打开的标签可能由用户或页面创建，不纳入自动关闭），只有 Run `succeeded` 且结果确定时才经 `cleanupTempTabs` detach 后关闭，停止/取消/失败/待核对/删除/退出只释放调试连接，绝不关闭用户浏览器或既有标签。
 - `HostApp.shutdown()` 与 `before-quit` 共用唯一幂等资源关闭流程，清理 IPC、快捷键、托盘、监听器、Workbench、PiHost、BrowserBridge 与 Store；公开 shutdown 不调用 `app.quit()`，失败可重试，原生 before-quit 成功后才继续退出。
 
 ## SQLite 存储结构（`tasks.sqlite`，`user_version = 8`）与用户数据隔离

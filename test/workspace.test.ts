@@ -16,7 +16,7 @@ import { InterventionCoordinator } from '../src/core/intervention-coordinator.ts
 import { createTaskInteractionTools } from '../src/core/task-interaction.ts';
 import { CapabilityHub } from '../src/core/capability-hub.ts';
 import type { CapabilityAdapter } from '../src/core/capability-hub.ts';
-import { BROWSER_AGENT_TOOL_IDS, interventionPrompt } from '../src/storage/workspace-contract.ts';
+import { TASK_AGENT_TOOL_IDS, interventionPrompt } from '../src/storage/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
 import { ScreenCapability } from '../src/screen/screen-capability.ts';
@@ -89,6 +89,69 @@ test('Phase 2A：Workbench 可一次发送任意多张暂存图片，仅图片�
     assert.match(screenshot, /^data:image\/png;base64,/);
     assert.equal(Buffer.from(screenshot.split(',')[1]!, 'base64').length, 25 * 1024 * 1024,
       'Workbench 最终预览必须接受 20–32 MiB 的合法图片');
+  } finally {
+    await f.close();
+  }
+});
+
+test('S05-2：改派复用原任务持久图片并交给新任务', async () => {
+  const turns: Array<{ text: string; images: number }> = [];
+  let homeTarget: ReturnType<Workbench['createTask']> | undefined;
+  const runtime = new FakeRuntime(async (turn, agent) => {
+    if (agent.role === 'home') {
+      await turn.onPeerAction({ kind: 'continue_task', taskId: homeTarget!.id, prompt: '带图改派' });
+      return { text: '已续接' };
+    }
+    turns.push({ text: turn.text, images: turn.images?.length ?? 0 });
+    return { text: '完成' };
+  });
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  homeTarget = f.task;
+  try {
+    f.lead.ensureHome();
+    const image = await f.screen!.stageRawImage({
+      source: 'paste', label: '可复用.png', mimeType: 'image/png', bytes: onePixelPng,
+    });
+    await f.lead.sendHomeMessage({ text: '带图续接', stagedImageIds: [image.id] });
+    const continued = f.lead.getHome()!.taskRefs.find(ref => ref.kind === 'continued');
+    const reassigned = await f.lead.reassignContinuedTask({ dispatchId: continued!.dispatchId });
+    await f.lead.wait(reassigned.task.primarySessionId);
+    const turn = turns.find(item => item.text.includes('带图续接'));
+    assert.equal(turn?.images, 1, '改派任务必须收到原图');
+  } finally {
+    await f.close();
+  }
+});
+
+test('S05-2：改派遇阅后即焚图片时保留原任务且不创建改派任务', async () => {
+  const runtime = new FakeRuntime(async (turn, agent) => {
+    if (agent.role === 'home') {
+      await turn.onPeerAction({ kind: 'continue_task', taskId: agentHomeTarget!.id, prompt: '看图改派' });
+      return { text: '已续接' };
+    }
+    return { text: '原任务完成' };
+  });
+  let agentHomeTarget: ReturnType<Workbench['createTask']> | undefined;
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  agentHomeTarget = f.task;
+  try {
+    await writeFile(join(f.root, 'data', 'screen-settings.json'), '{"version":1,"ephemeral":true}\n');
+    const home = f.lead.ensureHome();
+    const image = await f.screen!.stageRawImage({
+      source: 'paste', label: '阅后即焚.png', mimeType: 'image/png', bytes: onePixelPng,
+    });
+    await f.lead.sendHomeMessage({ text: '带图续接', stagedImageIds: [image.id] });
+    const continued = f.lead.getHome()!.taskRefs.find(ref => ref.kind === 'continued');
+    assert.ok(continued?.canReassign);
+    const before = f.lead.workspace().tasks.length;
+    await assert.rejects(
+      f.lead.reassignContinuedTask({ dispatchId: continued!.dispatchId }),
+      /原任务图片已不可用/,
+    );
+    assert.equal(f.lead.workspace().tasks.length, before, '失败不得留下改派任务');
+    assert.equal(f.lead.getTask(f.task.id).task.status, 'succeeded', '原任务不得被取消');
+    assert.equal(f.lead.getHome()!.taskRefs.find(ref => ref.dispatchId === continued!.dispatchId)?.canReassign, true);
+    assert.equal(home.id, f.lead.getHome()!.home.id);
   } finally {
     await f.close();
   }
@@ -455,7 +518,7 @@ test('任务无需项目，固定创建 Browser Agent，支持重命名、归档
   try {
     assert.equal('projectId' in f.task, false);
     assert.equal(f.task.participants.length, 1);
-    assert.deepEqual(f.task.participants[0]?.toolIds, [...BROWSER_AGENT_TOOL_IDS]);
+    assert.deepEqual(f.task.participants[0]?.toolIds, [...TASK_AGENT_TOOL_IDS]);
 
     f.lead.sendTaskMessage({ taskId: f.task.id, text: '查询公开价格' });
     await f.lead.wait(f.task.primarySessionId);
@@ -2160,7 +2223,7 @@ test('Phase 2A：adoptStagedImages 对已失效 discardIds 幂等跳过，但对
   }
 });
 
-test('Phase 2A：模型与交付成功但末尾 cleanupSession 失败时，Run 判失败且已提交图片不回滚', async () => {
+test('Phase 2A：模型与交付成功但末尾 cleanupSession 失败时不篡改成功终态且已提交图片不回滚', async () => {
   const f = await fixture();
   try {
     const screen = new ScreenCapability({
@@ -2205,8 +2268,8 @@ test('Phase 2A：模型与交付成功但末尾 cleanupSession 失败时，Run �
       });
       await lead.wait(task.primarySessionId);
       const detail = lead.getTask(task.id);
-      assert.equal(detail.runs[0]?.status, 'failed');
-      assert.match(detail.runs[0]?.error ?? '', /browser cleanup failed/);
+      assert.equal(detail.runs[0]?.status, 'succeeded');
+      assert.equal(detail.runs[0]?.error ?? null, null);
       assert.equal(screen.listStaged().length, 0);
       const attachment = detail.events.flatMap(event => event.screenAttachments ?? [])[0];
       assert.ok(attachment?.path);

@@ -14,7 +14,6 @@ import {
   Check,
   ChevronDown,
   Expand,
-  Globe,
   Message,
   Mic,
   Pause,
@@ -128,8 +127,6 @@ export function IslandDrawer({
   const voiceDrafts = useAppStore(state => state.voiceDrafts);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const workspace = useAppStore(state => state.workspace);
-  // 工作台正在落盘/恢复时发送会被宿主拒绝，按钮必须先禁用而不是让用户撞 409。
-  const workspaceBusy = workspace?.busy === true;
   const browserTree = useAppStore(state => state.browserTree);
   const agent = useAppStore(state => state.agentState);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
@@ -151,15 +148,14 @@ export function IslandDrawer({
   const tasks = selectWorkTasks(workspace?.tasks ?? [], homeTaskId)
     .filter(task => task.archivedAt === null)
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  const homeTask = homeTaskId
-    ? workspace?.tasks.find(task => task.id === homeTaskId && task.archivedAt === null)
-    : undefined;
+  const homeTask = workspace?.home ?? homeDetail?.home;
   const commandTask = companionState?.commandTaskId
     ? tasks.find(task => task.id === companionState.commandTaskId)
     : undefined;
 
   const [tab, setTab] = useState<DrawerTab>(companionState?.drawerTab ?? 'chat');
   const [destination, setDestination] = useState<ChatDestination>(() => commandTask?.id ?? HOME_VALUE);
+  const homeRunning = destination === HOME_VALUE && homeTask?.status === 'running';
   const [error, setError] = useState<DrawerError | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const imageDrop = useImagePasteDrop({
@@ -170,7 +166,6 @@ export function IslandDrawer({
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   // 自动发送失败必须按错误播报（role=alert），普通“已填入”只是状态提示。
   const [voiceNoticeFailed, setVoiceNoticeFailed] = useState(false);
-  const [contextOpen, setContextOpen] = useState(false);
   const [windowPickerOpen, setWindowPickerOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -489,7 +484,7 @@ export function IslandDrawer({
           requestId: current.requestId,
           ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
         });
-        await finishSubmission(detail.home.id, imageIds, detail.runs.at(-1)?.id);
+        await finishSubmission(detail.home.id, imageIds, detail.runs[0]?.id);
         return;
       } else if (destination === NEW_TASK_VALUE) {
         if (!current.taskId) {
@@ -765,7 +760,6 @@ export function IslandDrawer({
               {destination === HOME_VALUE && (homeDetail?.taskRefs ?? []).slice(-3).map(item => (
                 <HomeTaskRefCard
                   key={item.dispatchId}
-                  compact
                   item={item}
                   onOpenTask={taskId => openInWorkbench(taskId)}
                   onPauseTask={taskId => void getDesktopApi().pauseTask({ taskId }).then(() => refreshHome()).catch(() => {})}
@@ -775,7 +769,7 @@ export function IslandDrawer({
               ))}
               {destination === NEW_TASK_VALUE ? (
                 <p className="island-empty-copy">这条消息会作为新的独立任务发送，不进入 Home。</p>
-              ) : (
+              ) : destination === HOME_VALUE ? null : (
                 <p className="island-empty-copy">正在追问「{selectedTask?.title ?? '任务'}」。暂停中的任务会通过介入继续执行。</p>
               )}
             </div>
@@ -906,17 +900,6 @@ export function IslandDrawer({
             />
 
             <div className="island-composer-toolbar">
-              <button
-                type="button"
-                className="island-context-toggle"
-                aria-label="添加上下文"
-                aria-expanded={contextOpen}
-                onClick={() => setContextOpen(open => !open)}
-              >
-                <Globe size={12} strokeWidth={1.6} aria-hidden="true" />
-                <span>{target ? '已附网页' : '网页'}</span>
-              </button>
-
               <div className="island-composer-actions">
                 <ComposerCharacterCount length={draft.length} limit={draftLimit} />
                 <ComposerModelPicker
@@ -943,8 +926,8 @@ export function IslandDrawer({
                     ? 'island-send-button is-secondary'
                     : 'island-send-button'}
                   aria-label="发送"
-                  title={submitting ? '发送中' : '发送（Enter）'}
-                  disabled={submitting || workspaceBusy || (!draft.trim() && !stagedImages.length)}
+                  title={submitting ? '发送中' : homeRunning ? '专属对话正在回复' : '发送（Enter）'}
+                  disabled={submitting || homeRunning || (!draft.trim() && !stagedImages.length)}
                   onClick={() => void submit()}
                 >
                   <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />

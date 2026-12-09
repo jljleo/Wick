@@ -142,8 +142,12 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const configIdle = () => {
     if (agentRuntime.snapshot().configurationLocked) throw new UserError('设置或认证进行中，请完成后重试。', 409);
   };
-  const providerInUse = (provider: string) => lead.workspace().tasks.some(task =>
-    task.status === 'running' && task.participants.some(participant => participant.model.provider === provider));
+  const providerInUse = (provider: string) => {
+    const workspace = lead.workspace();
+    const tasks = [...workspace.tasks, ...(workspace.home ? [workspace.home] : [])];
+    return tasks.some(task => task.status === 'running'
+      && task.participants.some(participant => participant.model.provider === provider));
+  };
   const resolveBrowserTarget = (target: FocusBrowserTabInput | undefined): BrowserTargetContext | undefined => {
     if (!target) return undefined;
     const browser = browserBridge.getTree().browsers.find(item => item.browserId === target.browserId);

@@ -92,7 +92,7 @@ interface AppStore {
   companionState: CompanionWindowState | null;
   workspace: WorkspaceSnapshot | null;
   homeDetail: HomeDetail | null;
-  submittedByRun: Record<string, { taskId: string; runId: string; imageIds: string[] }>;
+  submittedByRun: Record<string, { scope: ScreenInputScope; taskId: string; runId: string; imageIds: string[] }>;
   agentState: AgentState | null;
   browserTree: BrowserTreeSnapshot | null;
   browserBridgeInfo: BrowserBridgeInfo | null;
@@ -258,7 +258,10 @@ let retrying = false;
     try {
       const api = getDesktopApi();
       if (scope === 'workspace') {
-        const workspace = await api.getWorkspace();
+        const [workspace, homeDetail] = await Promise.all([
+          api.getWorkspace(),
+          api.getHome().catch(() => null),
+        ]);
         if (!isActive()) return;
         const currentDetails = get().taskDetails;
         const allIds = new Set(workspace.tasks.map(task => task.id));
@@ -272,7 +275,7 @@ let retrying = false;
           const cached = nextDetails[task.id];
           return cached ? (task.status === 'running' || hasTaskChanged(cached.task, task)) : false;
         });
-        set({ workspace, taskDetails: trimTaskDetails(nextDetails), ...clearedError });
+        set(state => ({ workspace, ...(homeDetail ? { homeDetail } : {}), taskDetails: trimTaskDetails(nextDetails), ...clearedError }));
         await reconcileImageSubmissions(workspace);
         if (changedTasks.length) {
           // One deleted or unreadable task must not drop the whole refresh.
@@ -322,20 +325,21 @@ let retrying = false;
   };
 
   const reconcileImageSubmissions = async (workspace: WorkspaceSnapshot) => {
-    const home = get().homeDetail?.home;
+    const home = workspace.home ?? get().homeDetail?.home;
     const allTasks = [...workspace.tasks, ...(home ? [home] : [])];
     for (const task of allTasks) seenTaskIds.add(task.id);
     for (const [runId, submitted] of Object.entries(get().submittedByRun)) {
       const task = allTasks.find(candidate => candidate.id === submitted.taskId);
-      const scope = Object.entries(get().screenContexts)
-        .find(([, context]) => context.submitted?.runId === submitted.runId)?.[0];
+      const scope = submitted.scope;
       if (!task && seenTaskIds.delete(submitted.taskId)) {
         // 任务确实存在过又被删除：提交记录必须立即清掉，否则每次同步都会重试一个不存在的任务。
         set(state => {
           const { [runId]: _removed, ...rest } = state.submittedByRun;
           return { submittedByRun: rest };
         });
-        if (scope) patchScreenContext(scope as ScreenInputScope, () => ({ submitted: undefined }));
+        patchScreenContext(scope, current => ({
+          submitted: current.submitted?.runId === submitted.runId ? undefined : current.submitted,
+        }));
         continue;
       }
       if (!task) continue;
@@ -362,12 +366,18 @@ let retrying = false;
         committed = detail.events.some(event =>
           event.runId === submitted.runId && Boolean(event.screenAttachments?.length));
       }
-      patchScreenContext(scope as ScreenInputScope, current => ({
-        stagedImages: committed
-          ? current.stagedImages.filter(image => !submitted.imageIds.includes(image.id))
-          : current.stagedImages,
-        submitted: undefined,
-      }));
+      if (scope) {
+        patchScreenContext(scope as ScreenInputScope, current => ({
+          stagedImages: committed
+            ? current.stagedImages.filter(image => !submitted.imageIds.includes(image.id))
+            : current.stagedImages,
+          submitted: current.submitted?.runId === submitted.runId ? undefined : current.submitted,
+        }));
+      }
+      set(state => {
+        const { [runId]: _removed, ...rest } = state.submittedByRun;
+        return { submittedByRun: rest };
+      });
     }
   };
 
@@ -562,7 +572,7 @@ let retrying = false;
     trackImageSubmission(scope, submitted) {
       patchScreenContext(scope, { submitted });
       set(state => ({
-        submittedByRun: { ...state.submittedByRun, [submitted.runId]: submitted },
+        submittedByRun: { ...state.submittedByRun, [submitted.runId]: { ...submitted, scope } },
       }));
       const workspace = get().workspace;
       if (workspace) void reconcileImageSubmissions(workspace);

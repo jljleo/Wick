@@ -186,7 +186,7 @@ for (let m = 1; m <= 5; m++) {
   store.agents.finishTurn(traceTask.session.id, r.id, 'succeeded', `第 ${m} 轮核对已完成。`, null);
 }
 const continuedTask = store.workspace.createTask({ title: '可改派的后台任务', model });
-const queuedTask = store.workspace.createTask({ title: '可续接的后台任务', model });
+const secondDispatchTask = store.workspace.createTask({ title: '第二条后台任务', model });
 const continuedDispatch = randomUUID();
 store.agents.event(home.session.id, null, {
   kind: 'message', exitCode: null, text: '继续处理后台任务',
@@ -195,11 +195,11 @@ store.agents.event(home.session.id, null, {
     sourceText: '继续处理后台任务', targetTaskId: continuedTask.task.id,
   },
 });
-const queuedDispatch = randomUUID();
+const secondDispatchId = randomUUID();
 store.agents.event(home.session.id, null, {
-  kind: 'message', exitCode: null, text: '启动排队任务',
+  kind: 'message', exitCode: null, text: '派发第二条任务',
   taskDispatch: {
-    dispatchId: queuedDispatch, kind: 'spawned', taskIds: [queuedTask.task.id], sourceText: '启动排队任务',
+    dispatchId: secondDispatchId, kind: 'spawned', taskIds: [secondDispatchTask.task.id], sourceText: '派发第二条任务',
   },
 });
 const activeTask = store.workspace.createTask({ title: '实时运行任务', model });
@@ -285,7 +285,7 @@ try {
       await main.getByRole('button', { name: 'WALLA · 专属对话' }).click();
       await main.locator(`[data-dispatch-id="${continuedDispatch}"]`).waitFor({ state: 'visible' });
       await main.getByRole('button', { name: '改为新任务' }).first().waitFor({ state: 'visible' });
-      await main.locator(`[data-dispatch-id="${queuedDispatch}"]`).waitFor({ state: 'visible' });
+      await main.locator(`[data-dispatch-id="${secondDispatchId}"]`).waitFor({ state: 'visible' });
       const homeRefClip = await main.evaluate(() => {
         const cards = [...document.querySelectorAll('[data-dispatch-id]')].map(card => card.getBoundingClientRect());
         return {

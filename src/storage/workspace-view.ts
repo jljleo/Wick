@@ -104,17 +104,19 @@ export function taskDetail(store: Store, taskId: string, isSideEffectUncertain: 
 }
 
 export function homeDetail(store: Store, homeTaskId: string, isSideEffectUncertain: SideEffectReview,
-  options: { queued?: boolean } = {}): HomeDetail {
+  options: { queued?: boolean; queuedTaskIds?: Set<string> } = {}): HomeDetail {
   const detail = taskDetail(store, homeTaskId, isSideEffectUncertain, options);
   const tasks = new Map(store.workspace.tasks().map(task => [task.id, task]));
   const summaries = new Map<string, TaskSummary>();
   const summaryFor = (taskId: string) => {
-    if (!summaries.has(taskId)) summaries.set(taskId, taskSummary(store, taskId, isSideEffectUncertain));
+    if (!summaries.has(taskId)) summaries.set(taskId, taskSummary(store, taskId, isSideEffectUncertain,
+      options.queuedTaskIds ? { queued: options.queuedTaskIds.has(taskId) } : undefined));
     return summaries.get(taskId)!;
   };
-  const reassigned = new Set(detail.events.flatMap(event => event.taskDispatch?.kind === 'reassigned'
+  const dispatchEvents = store.agents.taskDispatchEvents(store.workspace.task(homeTaskId).primarySessionId);
+  const reassigned = new Set(dispatchEvents.flatMap(event => event.taskDispatch?.kind === 'reassigned'
     && event.taskDispatch.targetRunId ? [event.taskDispatch.targetRunId] : []));
-  const refs: HomeTaskRef[] = detail.events.flatMap(event => {
+  const refs: HomeTaskRef[] = dispatchEvents.flatMap(event => {
     const dispatch = event.taskDispatch;
     if (!dispatch) return [];
     const refs = dispatch.taskIds.map(taskId => {

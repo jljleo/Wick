@@ -187,7 +187,7 @@ test('Workbench 记录浏览器动作并在执行结束后释放驱动', async (
   }
 });
 
-test('驱动释放失败保留当前失败结果，后续纯消息与浏览器动作使用新 peer', async () => {
+test('驱动释放失败不篡改成功终态，后续纯消息与浏览器动作使用新 peer', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-browser-peer-close-'));
   const store = new Store(join(root, 'tasks.sqlite'));
   let useBrowser = true;
@@ -212,7 +212,7 @@ test('驱动释放失败保留当前失败结果，后续纯消息与浏览器�
     const task = lead.createTask({ title: '释放失败' });
     lead.sendTaskMessage({ taskId: task.id, text: '读取标签' });
     await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).runs[0]?.status, 'failed');
+    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
 
     useBrowser = false;
     lead.sendTaskMessage({ taskId: task.id, text: '普通消息' });
@@ -704,10 +704,7 @@ test('BrowserPeerSession click 捕获即时与短异步 openerTabId 新标签，
     const delayedClick = await peer.execute({ name: 'click', browserId: 'chrome-1', tabId: 1, ref: spawnRef });
     clearTimeout(delayedTimer);
     assert.deepEqual(delayedClick.openedTab, { tabId: 3, title: 'Derived Delayed', url: 'https://example.com/3' });
-    assert.deepEqual(peer.createdTabs(), [
-      { browserId: 'chrome-1', tabId: 2 },
-      { browserId: 'chrome-1', tabId: 3 },
-    ], 'click 派生的 openedTab 必须登记为会话自建标签');
+    assert.deepEqual(peer.createdTabs(), [], '点击打开的新标签可能由用户创建，不能登记为可关闭的临时标签');
 
     // 已连接驱动时捕获高清 PNG，且不再额外调用 debugger_attach
     const attachBeforeShot = attachCalls;

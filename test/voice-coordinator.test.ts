@@ -80,3 +80,41 @@ test('S05-5：语音复核草稿按来源窗口回填，主窗不再打开灵动
     { window: 'companion', scope: 'companion' },
   ]);
 });
+
+
+test('S05-5：全局快捷键与取消会清空上次待发图片和来源窗口', async () => {
+  const sent: Array<{ stagedImageIds?: string[] }> = [];
+  const origins: string[] = [];
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      isCapturing: () => false,
+      startCapture: async () => {},
+      getState: () => ({}),
+      speakReply: async () => {},
+    }) as never,
+    home: {
+      ensureMigrated: () => { throw new Error('unused'); },
+      getHomeDetail: () => { throw new Error('unused'); },
+      sendHomeMessage: async input => {
+        sent.push(input);
+        return {
+          detail: { home: { id: 'home' }, messages: [], events: [], runs: [{ id: 'run' }], taskRefs: [], messageCursor: 0 },
+          dispatchedTaskIds: [], continuedTaskId: null,
+        } as never;
+      },
+      reassignContinuedTask: async () => { throw new Error('unused'); },
+    },
+    lead: { getHome: () => null, getTask: () => null, sendTaskMessage: () => ({ runId: 'run' }) } as never,
+    wake: () => {},
+    draft: (_draft, origin) => { origins.push(origin.scope); },
+    submitted: () => {},
+  });
+  await coordinator.startCapture({ target: 'home', source: 'workbench', stagedImageIds: ['stale-image'] });
+  coordinator.clearPendingContext();
+  await coordinator.handleTranscript({ autoSend: true, text: '新录音', target: { kind: 'home' } } as never);
+  assert.equal(sent[0]?.stagedImageIds, undefined, '取消后的新录音不得带走旧图');
+  coordinator.clearPendingContext();
+  await coordinator.handleTranscript({ autoSend: false, text: '复核草稿', target: { kind: 'home' } } as never);
+  assert.deepEqual(origins, ['companion'], '取消后草稿回到灵动岛来源');
+  coordinator.dispose();
+});

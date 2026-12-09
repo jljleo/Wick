@@ -454,3 +454,14 @@ test('⑫：语音错误后点击重试会重新请求语音状态，而不是�
   expect(fake.recordCalls('getCompanionState').length).toBe(before.companion);
   await waitFor(() => expect(useAppStore.getState().lastError).toBeNull());
 });
+
+test('S05-2：workspace 同步同时刷新已加载的 Home 详情', async () => {
+  const fake = new FakeGoalLeadBridge();
+  uninstall = fake.installAsWindowGlobal();
+  unsubscribe = await useAppStore.getState().bootstrap();
+  await useAppStore.getState().refreshHome();
+  const home = fake.workspace.home!;
+  fake.workspace.home = { ...home, title: 'WALLA · 已更新' };
+  fake.emitCompanionEvent({ kind: 'sync', scope: 'workspace' });
+  await waitFor(() => expect(useAppStore.getState().homeDetail?.home.title).toBe('WALLA · 已更新'));
+});

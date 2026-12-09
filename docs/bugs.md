@@ -25,6 +25,6 @@
 - **`[S09-9]`**（`src/renderer/settings/ScreenSettingsSection.tsx`）：`refresh()` 缺序列/卸载守卫且 `saving` 时可刷新覆盖 — **触发时机**：Wave 4 看屏设置改版前。
 - **`[S09-10]`**（`src/renderer/components/{SafeMarkdown,ai-elements/message}.tsx`、`src/renderer/settings/BrowserSection.tsx`）：`navigator.clipboard?.writeText` 守卫与定时器清理、空消息复制按钮禁用 — **触发时机**：Markdown/消息组件打磨时。
 - **`[S09-12]`**（`src/renderer/settings/SettingsView.tsx`）：浅色模式图标色（`#8A9BB0`/`#5B93D6`）对比度打磨（漂移色 `rgba(224,138,26,0.16)` 已替换为 `--accent-soft` 并纳入 `DRIFTED_COLOR_RE` 护栏） — **触发时机**：设置页视觉走查或对比度护栏扩展时。
-- **`[S09-13]`**（`src/renderer/components/{ui/*,ai-elements/prompt-input.tsx}`）：`ui/*` 15 个未用导出、`Alert` 圆角与 `--danger-border` 一致性、`Progress` ARIA 钳位、`BrowserContextPicker` `focus-visible` 环 — **触发时机**：UI 原语清理专项时。
+- **`[S09-13]`**（`src/renderer/components/{ui/*,ai-elements/prompt-input.tsx}`）：`ui/*` 15 个未用导出、`Alert` 圆角与 `--danger-border` 一致性、`Progress` ARIA 钳位 — **触发时机**：UI 原语清理专项时。
 - **`[S10-7]`**（`package.json`）：移除未用 `@tanstack/react-query`、精确锁定 `playwright` 与 `playwright-core` 小版本、更新产品描述 — **触发时机**：Wave 7 打包收口或依赖升级批。
 - **`[S10-11]`**（`scripts/run-headless-tests.mjs`）：`test/` 子目录（如 `test/ui/` 外层若新增非 UI 测试）仍依赖非递归扫描（`scripts/*.mjs` 已接入 `tsconfig.scripts.json` + `npm run check`） — **触发时机**：新增测试子目录或 CI 工具链扩展时。

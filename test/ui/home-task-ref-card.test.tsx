@@ -25,4 +25,22 @@ describe('HomeTaskRefCard', () => {
     expect(onCancel).toHaveBeenCalledWith('task-1');
     expect(onReassign).toHaveBeenCalledWith('dispatch-1');
   });
+
+  test('已删除任务显示独立徽标且不可打开', () => {
+    render(
+      <HomeTaskRefCard
+        item={{
+          dispatchId: 'dispatch-2', eventId: 2, at: '2026-01-01T00:00:00.000Z', kind: 'spawned',
+          tasks: [{ taskId: 'task-2', title: '已清理任务', status: 'deleted', archived: false }],
+          canReassign: false,
+        }}
+        onOpenTask={() => { throw new Error('不应打开已删除任务'); }}
+        onPauseTask={() => {}}
+        onCancelTask={() => {}}
+        onReassignTask={() => {}}
+      />,
+    );
+    expect(screen.getByText('已删除')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '打开任务 已清理任务' })).toBeDisabled();
+  });
 });

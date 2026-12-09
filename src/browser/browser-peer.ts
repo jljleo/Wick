@@ -178,11 +178,7 @@ export class BrowserPeerSession implements BrowserPeer {
       try {
         switch (action.name) {
           case 'navigate': await driver.navigate(action.url); return {};
-          case 'click': {
-            const result = await this.executeClick(driver, action.browserId, action.tabId, action.ref);
-            if (result.openedTab) this.trackCreatedTab(action.browserId, result.openedTab.tabId);
-            return result;
-          }
+          case 'click': return await this.executeClick(driver, action.browserId, action.tabId, action.ref);
           case 'fill': return await driver.fill(action.ref, action.text, action.submit);
           case 'press': await driver.press(action.key); return {};
           case 'scroll': await driver.scroll(action.direction); return {};

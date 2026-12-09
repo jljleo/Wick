@@ -72,6 +72,7 @@ export class Workbench {
   #scheduler: ExecutionScheduler;
   #browserCapability: BrowserCapability;
   #queued: Array<{ taskId: string; sessionId: string; runId: string; start: () => void }> = [];
+  #reassigning = new Set<string>();
   #homeInputs = new Map<string, { text: string; stagedImageIds?: string[] }>();
   #homeDispatched = new Map<string, { taskIds: string[]; continuedTaskId: string | null }>();
   #interventions: InterventionCoordinator;
@@ -128,7 +129,7 @@ export class Workbench {
       active: sessionId => this.#scheduler.runHandle(sessionId),
       taskTarget: (taskId, sessionId) => { this.#taskTarget(taskId, sessionId); },
       assertWritable: taskId => { this.#assertWritable(taskId); },
-      hasExecuting: () => this.#hasExecuting(),
+      hasExecuting: sessionId => this.#hasExecuting(sessionId),
       onWaiting: sessionId => {
         const member = this.#store.workspace.forSession(sessionId);
         if (!member) return;
@@ -152,8 +153,13 @@ export class Workbench {
     return this.#scheduler.hasRunningRun();
   }
 
-  #hasExecuting() {
-    return this.#scheduler.hasRunningRun();
+  #hasExecuting(sessionId?: string) {
+    if (!sessionId) return this.#scheduler.hasTaskRun() || this.#scheduler.hasHomeRun();
+    const member = this.#store.workspace.forSession(sessionId);
+    if (!member) return false;
+    return this.#store.workspace.task(member.taskId).home
+      ? this.#scheduler.hasHomeRun()
+      : this.#scheduler.hasTaskRun();
   }
 
   /** Only this task's own session is a reason to refuse a model change; other tasks may keep running. */
@@ -221,7 +227,7 @@ export class Workbench {
       home: home ? taskSummary(this.#store, home.id, this.#outcomes,
         { task: home, usage: usage.get(home.id) ?? null }) : null,
       skills: listAgentSkills(),
-      busy: this.#hasExecuting(),
+      busy: this.#scheduler.hasTaskRun(),
     };
   }
 
@@ -233,7 +239,7 @@ export class Workbench {
   getHome(): HomeDetail | null {
     const home = this.#store.workspace.home();
     return home ? homeDetail(this.#store, home.id, this.#outcomes,
-      { queued: false }) : null;
+      { queuedTaskIds: new Set(this.#queued.map(entry => entry.taskId)) }) : null;
   }
 
   async #homeRuntimeContext(): Promise<string> {
@@ -241,18 +247,25 @@ export class Workbench {
     if (!home) return '';
     const usage = this.#store.workspace.taskUsageAll();
     const recent = this.#store.workspace.workTasks()
+      .filter(task => !task.archivedAt)
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
       .slice(0, 5)
       .map(task => {
         const summary = taskSummary(this.#store, task.id, this.#outcomes,
-          { task, usage: usage.get(task.id) ?? null });
-        return `- ${task.title}（${summary.status}）`;
+          { task, usage: usage.get(task.id) ?? null,
+            queued: this.#queued.some(entry => entry.taskId === task.id) });
+        return `- ${task.id} | ${task.title} | ${summary.status} | ${task.updatedAt}`;
       });
     const tab = await this.#browserCapability.activeForegroundTab(home.primarySessionId,
       this.#workingDirectory(home.primarySessionId));
     const lines = [recent.length ? `最近后台任务：\n${recent.join('\n')}` : '当前没有后台任务。'];
     if (tab) lines.push(`当前 Chrome 前台标签页：${tab.title.slice(0, 120)} — ${tab.url.slice(0, 512)}`);
     return lines.join('\n');
+  }
+
+  async #taskRuntimeContext(sessionId: string): Promise<string> {
+    const tab = await this.#browserCapability.activeForegroundTab(sessionId, this.#workingDirectory(sessionId));
+    return tab ? `当前 Chrome 前台标签页：${tab.title.slice(0, 120)} — ${tab.url.slice(0, 512)}` : '';
   }
 
   ensureHome(legacyHomeTaskId?: string | null): TaskSummary {
@@ -359,6 +372,7 @@ export class Workbench {
     const release = this.#beginTaskMutation(input.taskId);
     try {
       const task = this.#store.workspace.task(input.taskId);
+      if (task.home) throw new UserError('专属对话不能归档。', 409);
       if (!input.archived) {
         if (task.archivedAt) this.#store.workspace.updateTask(input.taskId, { archivedAt: null });
         return taskSummary(this.#store, input.taskId, this.#outcomes);
@@ -430,6 +444,42 @@ export class Workbench {
     if (!ids?.length) return undefined;
     this.#requireScreen();
     return ids;
+  }
+
+  async #restageImages(home: { primarySessionId: string }, sourceImageIds: string[] | undefined, eventId: number) {
+    if (!sourceImageIds?.length) return [];
+    const source = this.#store.agents.storedEvent(home.primarySessionId, eventId);
+    const attachmentEvent = source.screenAttachments?.length
+      ? source
+      : (source.runId
+        ? this.#store.agents.eventsForRun(home.primarySessionId, source.runId)
+          .find(event => event.screenAttachments?.length)
+        : undefined);
+    if (!attachmentEvent?.screenAttachments?.length) {
+      throw new UserError('原任务图片已不可用，请重新添加图片后再改派。', 409);
+    }
+    const staged: string[] = [];
+    try {
+      for (const id of sourceImageIds) {
+        const attachment = attachmentEvent.screenAttachments.find(item => item.id === id);
+        if (!attachment?.path) throw new UserError('原任务图片已不可用，请重新添加图片后再改派。', 409);
+        const path = await this.#capabilities.resolveArtifactPath({
+          session: { sessionId: home.primarySessionId, directory: this.#workingDirectory(home.primarySessionId) },
+          event: attachmentEvent,
+          path: attachment.path,
+        });
+        const bytes = await readFile(path);
+        const view = await this.#requireScreen().stageRawImage({
+          source: attachment.source, label: attachment.label, mimeType: attachment.mimeType, bytes,
+        });
+        staged.push(view.id);
+      }
+      if (staged.length !== sourceImageIds.length) throw new UserError('原任务图片已不可用，请重新添加图片后再改派。', 409);
+    } catch (error) {
+      for (const id of staged) this.#screen?.discard(id);
+      throw error instanceof UserError ? error : new UserError('原任务图片无法复用，请重新添加图片后再改派。', 409);
+    }
+    return staged;
   }
 
   #messageText(text: string, stagedImageIds: string[] | undefined, maxLength: number) {
@@ -539,6 +589,10 @@ export class Workbench {
     this.#assertBrowserOutcomeReviewed(home.id);
     const run = this.sendMessage({ sessionId: home.primarySessionId, text, requestId: input.requestId, stagedImageIds });
     await this.wait(home.primarySessionId);
+    const finished = this.#store.agents.runs(home.primarySessionId).find(item => item.id === run.id);
+    if (finished?.status !== 'succeeded') {
+      throw new UserError(finished?.error ?? '本次请求未完成。');
+    }
     const dispatched = this.#homeDispatched.get(run.id);
     return {
       home: this.getHome()!.home,
@@ -549,27 +603,42 @@ export class Workbench {
   }
 
   async reassignContinuedTask(input: { dispatchId: string }) {
-    const home = this.#store.workspace.home();
-    if (!home) throw new UserError('专属对话尚未建立。', 404);
-    const detail = homeDetail(this.#store, home.id, this.#outcomes);
-    const ref = detail.taskRefs.find(item => item.dispatchId === input.dispatchId);
-    if (!ref) throw new UserError('找不到对应的派发记录。', 404);
-    if (!ref.canReassign || !ref.targetTaskId) throw new UserError('该任务已改派或不可重复改派。', 409);
-    const target = this.#store.workspace.task(ref.targetTaskId);
-    const source = detail.events.find(event => event.id === ref.eventId)?.taskDispatch;
-    if (ref.targetRunId && this.#scheduler.runId(target.primarySessionId) === ref.targetRunId) {
-      await this.cancelTask(target.id);
-    } else if (this.#queued.some(entry => entry.runId === ref.targetRunId)) {
-      await this.cancelTask(target.id);
-    }
-    const created = this.createTask({ title: `${target.title}（改派）` });
+    if (this.#reassigning.has(input.dispatchId)) throw new UserError('该任务正在改派，请稍候。', 409);
+    this.#reassigning.add(input.dispatchId);
     try {
-      this.sendTaskMessage({ taskId: created.id, text: source?.sourceText ?? target.title });
-    } catch (error) {
-      await this.deleteTask(created.id).catch(() => {});
-      throw error;
-    }
-    const homeRun = this.#store.agents.latestRun(home.primarySessionId);
+      const home = this.#store.workspace.home();
+      if (!home) throw new UserError('专属对话尚未建立。', 404);
+      const detail = homeDetail(this.#store, home.id, this.#outcomes);
+      const ref = detail.taskRefs.find(item => item.dispatchId === input.dispatchId);
+      if (!ref) throw new UserError('找不到对应的派发记录。', 404);
+      if (!ref.canReassign || !ref.targetTaskId) throw new UserError('该任务已改派或不可重复改派。', 409);
+      const target = this.#store.workspace.task(ref.targetTaskId);
+      const source = this.#store.agents.storedEvent(home.primarySessionId, ref.eventId).taskDispatch;
+      const restaged = await this.#restageImages(home, source?.sourceImageIds, ref.eventId);
+      const suffix = '（改派）';
+      const title = `${target.title.slice(0, 160 - suffix.length)}${suffix}`;
+      const created = this.createTask({ title });
+      try {
+        const member = this.#store.workspace.forSession(created.primarySessionId);
+        if (!member) throw new UserError('改派任务创建失败。', 500);
+        const text = this.#messageText(source?.sourceText ?? target.title,
+          restaged.length ? restaged : undefined, 20000);
+        this.#assertImageSupport(member, restaged);
+        if (ref.targetRunId && (this.#scheduler.runId(target.primarySessionId) === ref.targetRunId
+          || this.#queued.some(entry => entry.runId === ref.targetRunId))) {
+          await this.cancelTask(target.id);
+        }
+        this.sendTaskMessage({
+          taskId: created.id,
+          text,
+          ...(restaged.length ? { stagedImageIds: restaged } : {}),
+        });
+      } catch (error) {
+        for (const id of restaged) this.#screen?.discard(id);
+        await this.deleteTask(created.id).catch(() => {});
+        throw error;
+      }
+      const homeRun = this.#store.agents.latestRun(home.primarySessionId);
     const event = this.#store.agents.event(home.primarySessionId, homeRun?.id ?? null, {
       kind: 'change', text: '已改派任务', exitCode: null,
       taskDispatch: {
@@ -581,8 +650,11 @@ export class Workbench {
         supersededByTaskId: created.id,
       },
     });
-    void event;
-    return { task: this.getTask(created.id).task, home: this.getHome()! };
+      void event;
+      return { task: this.getTask(created.id).task, home: this.getHome()! };
+    } finally {
+      this.#reassigning.delete(input.dispatchId);
+    }
   }
 
   taskSubmission(input: TaskSubmissionCheck): TaskSubmission {
@@ -640,6 +712,9 @@ export class Workbench {
   async deleteTask(taskId: string) {
     const release = this.#beginTaskMutation(taskId);
     try {
+      if (this.#store.workspace.task(taskId).home) {
+        throw new UserError('专属对话不能删除。', 409);
+      }
       await this.#stopTask(taskId, true);
       const quarantine = await this.#quarantineTaskFiles(taskId);
       try {
@@ -990,7 +1065,8 @@ export class Workbench {
         lane: home ? 'home' : 'task',
         runId: turn.id,
         text: turn.text,
-        runtimeContext: home ? () => this.#homeRuntimeContext() : undefined,
+        runtimeContext: home ? () => this.#homeRuntimeContext()
+          : (contextPrompt ? () => this.#taskRuntimeContext(input.sessionId) : undefined),
         contextPrompt: contextPrompt ?? undefined,
         handlers: signal => {
         const capabilityRun = () => ({
@@ -1049,8 +1125,6 @@ export class Workbench {
       await this.#screen?.commit(turn.id);
       const screenEvent = this.#screenEvents.get(turn.id);
       if (screenEvent) this.#store.agents.event(input.sessionId, turn.id, screenEvent);
-      await this.#browserCapability.cleanupTempTabs(input.sessionId, { allowCloseTempTabs: true });
-      await this.#capabilities.cleanupSession(input.sessionId);
       running.signal.throwIfAborted();
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'succeeded', value.text, null);
       runStatus = 'succeeded';
@@ -1084,17 +1158,16 @@ export class Workbench {
       await this.#browserCapability.cleanupTempTabs(input.sessionId, {
         allowCloseTempTabs: runStatus === 'succeeded' && !this.#capabilities.isOutcomeUncertain(latest, events),
       }).catch(() => {});
-      try { await this.#capabilities.cleanupSession(input.sessionId); } finally {
-        this.#onRunSettled?.({ runId: turn.id, status: runStatus });
-        running.settle();
-        if (!home) this.#drainQueue();
-        this.#homeInputs.delete(turn.id);
-        if (this.#homeDispatched.size > 500) {
-          const oldest = this.#homeDispatched.keys().next().value;
-          if (oldest !== undefined) this.#homeDispatched.delete(oldest);
-        }
-        this.#onChange(true);
+      await this.#capabilities.cleanupSession(input.sessionId).catch(() => {});
+      this.#onRunSettled?.({ runId: turn.id, status: runStatus });
+      running.settle();
+      if (!home) this.#drainQueue();
+      this.#homeInputs.delete(turn.id);
+      if (this.#homeDispatched.size > 500) {
+        const oldest = this.#homeDispatched.keys().next().value;
+        if (oldest !== undefined) this.#homeDispatched.delete(oldest);
       }
+      this.#onChange(true);
     });
     // Nothing is scheduled until the caller commits: the Run row exists but no process has started.
     schedule = () => {
@@ -1124,25 +1197,37 @@ export class Workbench {
 
   #dispatchTasks(sessionId: string, runId: string, tasks: Array<{ title: string; prompt: string }>) {
     const home = this.#homeInputs.get(runId);
-    const created = tasks.map(task => {
-      const summary = this.createTask({ title: task.title });
-      const run = this.sendTaskMessage({ taskId: summary.id, text: task.prompt });
-      return { taskId: summary.id, title: summary.title, status: this.getTask(summary.id).task.status, runId: run.runId };
+    const created = this.#store.workspace.transaction(() => {
+      const rows = tasks.map(task => ({ summary: this.createTask({ title: task.title }), prompt: task.prompt }));
+      this.#store.agents.event(sessionId, runId, {
+        kind: 'change', text: `已派发 ${rows.length} 项后台任务`, exitCode: null,
+        taskDispatch: {
+          dispatchId: randomUUID(), kind: 'spawned', taskIds: rows.map(task => task.summary.id),
+          ...(home?.text ? { sourceText: home.text } : {}),
+          ...(home?.stagedImageIds?.length ? { sourceImageIds: home.stagedImageIds } : {}),
+        },
+      });
+      return rows;
     });
-    this.#store.agents.event(sessionId, runId, {
-      kind: 'change', text: `已派发 ${created.length} 项后台任务`, exitCode: null,
-      taskDispatch: {
-        dispatchId: randomUUID(), kind: 'spawned', taskIds: created.map(task => task.taskId),
-        ...(home?.text ? { sourceText: home.text } : {}),
-        ...(home?.stagedImageIds?.length ? { sourceImageIds: home.stagedImageIds } : {}),
-      },
+    const started = created.map(({ summary, prompt }) => {
+      let status = 'idle';
+      try {
+        this.sendTaskMessage({ taskId: summary.id, text: prompt });
+        status = this.getTask(summary.id).task.status;
+      } catch (error) {
+        this.#store.agents.event(summary.primarySessionId, null, {
+          kind: 'status', text: `启动失败：${failure(error)}`, exitCode: null,
+        });
+        status = this.getTask(summary.id).task.status;
+      }
+      return { taskId: summary.id, title: summary.title, status };
     });
     const previous = this.#homeDispatched.get(runId);
     this.#homeDispatched.set(runId, {
-      taskIds: [...(previous?.taskIds ?? []), ...created.map(task => task.taskId)],
+      taskIds: [...(previous?.taskIds ?? []), ...started.map(task => task.taskId)],
       continuedTaskId: previous?.continuedTaskId ?? null,
     });
-    return { kind: 'dispatch_tasks' as const, tasks: created.map(({ taskId, title, status }) => ({ taskId, title, status })) };
+    return { kind: 'dispatch_tasks' as const, tasks: started.map(({ taskId, title, status }) => ({ taskId, title, status })) };
   }
 
   #continueTask(sessionId: string, runId: string, action: { taskId: string; prompt: string }) {
@@ -1180,7 +1265,19 @@ export class Workbench {
     const action = peerActionSchema.parse(raw);
     const member = this.#store.workspace.forSession(sessionId);
     if (!member) throw new UserError('当前任务已经删除。', 404);
+    const home = this.#store.workspace.task(member.taskId).home;
+    if (['dispatch_tasks', 'continue_task', 'list_tasks'].includes(action.kind) && !home) {
+      throw new UserError('只有专属对话可以调度后台任务。', 403);
+    }
+    if (action.kind !== 'plan' && action.kind !== 'user_input') {
+      signal.throwIfAborted();
+      if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);
+    }
     if (action.kind === 'capability') {
+      const allowed = home ? ['web_fetch'] : ['browser', 'web_fetch'];
+      if (!allowed.includes(action.capability)) {
+        throw new UserError('当前角色无权使用该能力。', 403);
+      }
       signal.throwIfAborted();
       if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);
       const outcome = await this.#capabilities.execute(capabilityRun(), action.capability, action.action);

@@ -84,6 +84,16 @@ export class VoiceCoordinator {
     return voice.getState();
   }
 
+  /** Global hotkeys bypass startCapture; drop any stale images/origin before a fresh capture. */
+  prepareHotkeyCapture(): void {
+    this.#pendingContext = null;
+    this.#pendingOrigin = { window: 'companion', scope: 'companion' };
+  }
+
+  clearPendingContext(): void {
+    this.prepareHotkeyCapture();
+  }
+
   async handleTranscript(delivery: VoiceTranscriptDelivery): Promise<void> {
     if (this.#disposed) return;
     const context = this.#pendingContext;
@@ -109,7 +119,7 @@ export class VoiceCoordinator {
         const homeId = result.detail.home.id;
         this.#speakReceipt(result, homeId);
         if (context?.stagedImageIds?.length) {
-          this.#submitted({ scope: 'permanent', taskId: homeId, runId: result.detail.runs.at(-1)?.id ?? '', imageIds: context.stagedImageIds });
+          this.#submitted({ scope: origin.scope, taskId: homeId, runId: result.detail.runs[0]?.id ?? '', imageIds: context.stagedImageIds });
         }
         return;
       }

@@ -6,7 +6,7 @@ import { newAgent } from '../core/agent-contract.ts';
 import type { AgentRecords } from './agent-store.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 import {
-  BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS,
+  BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_SKILL_IDS, TASK_AGENT_TOOL_IDS,
   HOME_AGENT_INSTRUCTIONS, HOME_AGENT_TOOL_IDS, WALLA_AGENT_NAME,
   taskRecordSchema, taskParticipantSchema, usageEntrySchema, usageFilterSchema, usageTotalsSchema,
 } from './workspace-contract.ts';
@@ -45,6 +45,8 @@ export class WorkspaceRecords {
     return this.#db.prepare('SELECT data FROM workspace_tasks ORDER BY rowid').all()
       .map(row => parseJsonRow(taskRecordSchema, row));
   }
+
+  transaction<T>(action: () => T): T { return runTransaction(this.#db, action); }
 
   task(id: string): TaskRecord {
     const row = this.#db.prepare('SELECT data FROM workspace_tasks WHERE id=?').get(id);
@@ -85,10 +87,10 @@ export class WorkspaceRecords {
       const participant = taskParticipantSchema.parse({
         taskId: task.id, sessionId: session.id,
         agent: {
-          name: home ? WALLA_AGENT_NAME : BROWSER_AGENT_NAME,
+          name: WALLA_AGENT_NAME,
           instructions: home ? HOME_AGENT_INSTRUCTIONS : BROWSER_AGENT_INSTRUCTIONS,
           model: input.model,
-          toolIds: home ? HOME_AGENT_TOOL_IDS : BROWSER_AGENT_TOOL_IDS,
+          toolIds: home ? HOME_AGENT_TOOL_IDS : TASK_AGENT_TOOL_IDS,
           skillIds: home ? [] : BROWSER_AGENT_SKILL_IDS,
         },
       });

@@ -711,7 +711,10 @@ export class HostApp {
     if (helper) {
       this.#voiceUnsubscribers.push(
         helper.onVoiceHotkey(action => {
-          if (action === 'ptt_start' || action === 'hands_free_toggle') this.#wakeForVoice();
+          if (action === 'ptt_start' || action === 'hands_free_toggle') {
+            this.#voiceCoordinator?.prepareHotkeyCapture();
+            this.#wakeForVoice();
+          }
           voice.handleVoiceHotkey(action);
         }),
         helper.onAudioChunk(chunk => {
@@ -801,6 +804,7 @@ export class HostApp {
       },
       stopCapture: async () => { await voice.stopCapture(); return snapshot(); },
       cancelCapture: async () => {
+        this.#voiceCoordinator?.clearPendingContext();
         await voice.cancelCapture();
         return snapshot();
       },
@@ -845,7 +849,10 @@ export class HostApp {
     const capturing = phase === 'starting' || phase === 'listening' || phase === 'transcribing';
     this.#wakeForVoice();
     if (capturing) void voice.stopCapture();
-    else void voice.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+    else {
+      this.#voiceCoordinator?.prepareHotkeyCapture();
+      void voice.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+    }
   }
 
   #syncVoiceHotkey(): void {

@@ -20,7 +20,7 @@ export type InterventionDeps = {
   active: (sessionId: string) => { pause(): void; resume(): void } | undefined;
   taskTarget: (taskId: string, sessionId: string) => void;
   assertWritable: (taskId: string) => void;
-  hasExecuting: () => boolean;
+  hasExecuting: (sessionId: string) => boolean;
   markAction: (sessionId: string, action: string) => void;
   /** Prepares the resumed Run inside the caller's transaction and returns the deferred scheduler kick. */
   resume: (input: { sessionId: string; text: string }) => () => void;
@@ -187,7 +187,7 @@ export class InterventionCoordinator {
   ) {
     const found = this.#deps.agents.pending([sessionId]).find(event => event.agentId === sessionId && match(event));
     if (!found || !present(found)) throw new UserError(missing, 409);
-    if (this.#deps.hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
+    if (this.#deps.hasExecuting(sessionId)) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
     return found;
   }
 
@@ -234,9 +234,9 @@ export class InterventionCoordinator {
       });
     }
     active.pause();
-    this.#deps.onWaiting?.(waiter.sessionId);
     return new Promise<PeerResult>((resolve, reject) => {
       this.#waiting.set(key, { ...waiter, resolve, reject });
+      this.#deps.onWaiting?.(waiter.sessionId);
       this.#deps.onChange(true);
     }).finally(() => {
       this.#waiting.delete(key);
