@@ -22,6 +22,7 @@ import type {
   VoiceModelRuntimeState, VoicePermissionState, VoiceSettings, VoiceStateSnapshot, VoiceTarget,
   VoiceTriggerMode,
 } from '../voice/voice-contract.ts';
+import type { DesktopPermissions } from '../desktop/desktop-contract.ts';
 
 export type {
   VoiceErrorAction, VoiceHotkey, VoiceLanguageHint, VoiceModelId, VoiceModelRuntimeState,
@@ -120,6 +121,9 @@ export interface GoalLeadApi {
   stageImageAttachment(input: StageImageAttachmentInput): Promise<StagedImageView>;
   adoptStagedImages(input: { ids: string[]; discardIds: string[] }): Promise<StagedImageView[]>;
   discardStagedImage(input: { id: string }): Promise<void>;
+  getDesktopPermissions(): Promise<DesktopPermissions>;
+  openAccessibilitySettings(): Promise<void>;
+  stopDesktopControl(): Promise<boolean>;
   getVoiceState(): Promise<VoiceStateSnapshot>;
   setVoiceSettings(input: VoiceSettings): Promise<VoiceStateSnapshot>;
   startVoiceCapture(input: StartVoiceCaptureRequest): Promise<VoiceStateSnapshot>;

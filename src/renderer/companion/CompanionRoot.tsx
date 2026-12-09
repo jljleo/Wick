@@ -9,7 +9,7 @@ import { IslandDropZone } from './IslandDropZone.tsx';
 import { IslandHoverPeek } from './IslandHoverPeek.tsx';
 import { IslandLiveWings } from './IslandLiveWings.tsx';
 import { IslandQuickLook } from './IslandQuickLook.tsx';
-import { IslandReservedSlots } from './IslandReservedSlots.tsx';
+import { IslandDesktopControlBanner } from './IslandDesktopControlBanner.tsx';
 import { IslandVoiceListening } from './IslandVoiceListening.tsx';
 import { ISLAND_HIT_SELECTOR, ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './companion.css';
@@ -317,7 +317,7 @@ export function CompanionRoot(): JSX.Element {
         </IslandFrame>
       ) : renderedSurface === 'desktop_control' ? (
         <IslandFrame surface="desktop_control" form={geometry.form}>
-          <IslandReservedSlots surface="desktop_control" form={geometry.form} />
+          <IslandDesktopControlBanner form={geometry.form} />
         </IslandFrame>
       ) : renderedSurface === 'drop_zone' ? (
         <IslandFrame surface="drop_zone" form={geometry.form} expanded>

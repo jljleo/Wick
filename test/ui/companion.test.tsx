@@ -872,7 +872,7 @@ describe('WALLA dynamic island shell', () => {
     });
   });
 
-  test('voice surface mounts live controls while desktop control and stealth stay inert', async () => {
+  test('voice surface mounts live controls while desktop control shows the emergency banner and stealth stays inert', async () => {
     const fake = new FakeGoalLeadBridge();
     fake.companionState.surface = 'voice_listening';
     await mount(fake);
@@ -880,10 +880,20 @@ describe('WALLA dynamic island shell', () => {
     expect(screen.getByLabelText('取消语音')).toBeInTheDocument();
     expect(screen.queryByLabelText('语音聆听预留')).not.toBeInTheDocument();
 
-    await emitCompanionState(fake, { surface: 'desktop_control' });
-    expect(screen.getByLabelText('桌面操控预留')).toHaveTextContent('Wave 4 接入');
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    await emitCompanionState(fake, {
+      surface: 'desktop_control',
+      desktopControl: { taskId: 't-desktop', targetApp: 'Keynote', actionSummary: '点击「导出」', stopShortcutLabel: '⌥Esc' },
+    });
+    expect(screen.getByLabelText('桌面操控')).toHaveTextContent('Keynote');
+    expect(screen.getByLabelText('桌面操控')).toHaveTextContent('点击「导出」');
+    expect(screen.getByRole('button', { name: '急停 ⌥Esc' })).toBeInTheDocument();
     expect(screen.getByTestId('island-notch-safe-zone')).toBeEmptyDOMElement();
+
+    await act(async () => {
+      screen.getByRole('button', { name: '急停 ⌥Esc' }).click();
+    });
+    expect(fake.stopDesktopControlCalls).toBe(1);
+    expect(fake.companionState.desktopControl).toBeNull();
 
     await emitCompanionState(fake, { surface: 'stealth' });
     expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'stealth');

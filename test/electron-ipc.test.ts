@@ -1253,7 +1253,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.boundsWrites, boundsWritesBeforeSurfaces);
     assert.ok(tray.menu.some(item => item.label === '退出专注/投屏隐身'));
     // 急停条接入：隐身中仍要可见可点，急停键随操控时长退，急停后回到隐身。
-    hostApp.app.updateDesktopControl({ taskId: 'task-1', targetApp: 'Finder', actionSummary: '整理桌面文件', stopShortcutLabel: '点击急停' });
+    hostApp.app.updateDesktopControl({ taskId: 'task-1', targetApp: 'Finder', actionSummary: '整理桌面文件' });
     const controlled = await value('window:companion-state') as typeof initialCompanion;
     assert.equal(controlled.surface, 'desktop_control');
     assert.deepEqual(controlled.desktopControl, {
@@ -2105,8 +2105,8 @@ test('HostApp 将注入的 os.platform 透传给 MacosHelperSupervisor（非 dar
 
 test('S05-12：Home IPC 三通道精确校验并以独立协调器读写', async () => {
   const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
-  const registerAction = (<T,>(method: string, schema: { parse(value: unknown): T }, operation: (input: T) => unknown) => {
-    handlers.set(method, async (input: unknown) => operation(schema.parse(input)));
+  const registerAction = (<T,>(method: string, schema: { parse(value: unknown): T }, operation: (input: T, meta: { senderIsMain: boolean }) => unknown) => {
+    handlers.set(method, async (input: unknown) => operation(schema.parse(input), { senderIsMain: true }));
   }) as unknown as RegisterIpcAction;
   const calls: string[] = [];
   const home = {

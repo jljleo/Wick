@@ -351,3 +351,17 @@
     transition: none;
   }
 }
+
+/* 急停条：Priority 1 的可点击出口，禁用时仍显示热键提示。 */
+.island-stop-chip {
+  font: inherit;
+  cursor: pointer;
+  color: #F4D9D2;
+  border-color: rgba(255, 120, 90, 0.45);
+  background: rgba(255, 92, 64, 0.18);
+}
+
+.island-stop-chip:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}

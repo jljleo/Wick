@@ -30,6 +30,7 @@ import {
   stageImageAttachmentInputSchema,
 } from '../screen/screen-contract.ts';
 import type { ScreenCapability } from '../screen/screen-capability.ts';
+import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
   openVoicePermissionSettingsInputSchema,
@@ -116,6 +117,7 @@ export interface IpcActionDependencies {
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
   screen?: ScreenCapability;
+  desktop?: DesktopOsPort;
   autoContext?: AutoContextSubmitter;
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
@@ -129,9 +131,15 @@ export interface IpcActionDependencies {
 export function registerIpcActions(registerAction: RegisterIpcAction, dependencies: IpcActionDependencies) {
   const { lead, companion, store, agentRuntime, browserBridge } = dependencies;
   const screen = dependencies.screen;
+  const desktop = dependencies.desktop;
   const requireScreen = (): ScreenCapability => {
     if (!screen) throw new UserError('屏幕与图片能力暂不可用。', 503);
     return screen;
+  };
+  // The bridge must expose the same three desktop channels the island banner and settings page use.
+  const requireDesktop = (): DesktopOsPort => {
+    if (!desktop) throw new UserError('桌面操控能力暂不可用。', 503);
+    return desktop;
   };
   // The manifest's syncScope drives post-success broadcasts; no per-method bookkeeping here.
   const register: RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>(
@@ -348,8 +356,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('acknowledgeCompanionHandoff', z.object({ handoffId: z.uuid(), ok: z.boolean().optional() }).strict(),
     input => companion.acknowledgeHandoff(input.handoffId, input.ok));
   register('openExternalUrl', openExternalUrlInputSchema, input => dependencies.openExternal(input.url));
-  register('getScreenSettings', empty, () => requireScreen().getSettings());
-  register('setScreenSettings', screenSettingsPatchSchema, input => requireScreen().setSettings(input));
+  register('getScreenSettings', empty, () => requireScreen().getSettings());  register('setScreenSettings', screenSettingsPatchSchema, input => requireScreen().setSettings(input));
   register('getScreenPermission', empty, () => requireScreen().getPermissionStatus());
   register('openScreenPermissionSettings', empty, () => requireScreen().openPermissionSettings());
   register('listScreenWindows', empty, () => requireScreen().listWindows());
@@ -367,6 +374,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('adoptStagedImages', z.object({ ids: z.array(z.uuid()), discardIds: z.array(z.uuid()) }).strict(),
     input => requireScreen().adopt(input.ids, input.discardIds));
   register('discardStagedImage', z.object({ id: z.uuid() }).strict(), input => requireScreen().discard(input.id));
+  register('getDesktopPermissions', empty, () => requireDesktop().getPermissions());
+  register('openAccessibilitySettings', empty, () => requireDesktop().openAccessibilitySettings());
+  register('stopDesktopControl', empty, () => lead.emergencyStopDesktopControl('user_request'));
   const requireVoice = (): VoiceIpcPort => {
     const voice = dependencies.voice;
     if (!voice) throw new UserError('语音服务尚未就绪。', 503);

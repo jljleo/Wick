@@ -149,3 +149,84 @@ export const desktopFrontmostContextDataSchema = frontmostAppContextSchema.nulla
 export const desktopAxObservationDataSchema = desktopAxObservationSchema;
 export const desktopCaptureDataSchema = desktopCaptureResultSchema;
 export const desktopTakeoverSentinelResultSchema = z.object({ active: z.boolean() }).strict();
+
+/** The six atomic desktop tools exposed to background Tasks only. */
+export const desktopToolNameSchema = z.enum([
+  'desktop_observe',
+  'desktop_open',
+  'desktop_ax_action',
+  'desktop_click',
+  'desktop_type',
+  'desktop_scroll',
+]);
+export type DesktopToolName = z.infer<typeof desktopToolNameSchema>;
+
+const approvalFields = {
+  requiresApproval: z.boolean().optional(),
+  riskReason: z.string().trim().min(1).max(300).optional(),
+};
+
+export const desktopToolInputSchema = z.discriminatedUnion('tool', [
+  z.object({
+    tool: z.literal('desktop_observe'),
+    pid: z.number().int().positive().optional(),
+    includeScreenshot: z.boolean().optional(),
+  }).strict(),
+  z.object({
+    tool: z.literal('desktop_open'),
+    appName: z.string().trim().min(1).max(200).optional(),
+    bundleId: z.string().trim().min(1).max(200).optional(),
+    url: z.string().trim().min(1).max(2048).optional(),
+    ...approvalFields,
+  }).strict().refine(input => Boolean(input.appName || input.bundleId || input.url), {
+    message: 'desktop_open 需要 appName、bundleId 或 url',
+  }),
+  z.object({
+    tool: z.literal('desktop_ax_action'),
+    pid: z.number().int().positive(),
+    ref: z.string().trim().min(1).max(40),
+    action: desktopAxActionSchema,
+    value: z.string().max(4000).optional(),
+    ...approvalFields,
+  }).strict(),
+  z.object({
+    tool: z.literal('desktop_click'),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    button: z.enum(['left', 'right']).optional(),
+    clickCount: z.union([z.literal(1), z.literal(2)]).optional(),
+    ...approvalFields,
+  }).strict(),
+  z.object({
+    tool: z.literal('desktop_type'),
+    text: z.string().max(8000).optional(),
+    key: z.string().trim().min(1).max(40).optional(),
+    modifiers: z.array(desktopModifierSchema).max(4).optional(),
+    ...approvalFields,
+  }).strict().refine(input => Boolean(input.text || input.key), {
+    message: 'desktop_type 需要 text 或 key',
+  }),
+  z.object({
+    tool: z.literal('desktop_scroll'),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    deltaX: z.number().finite().optional(),
+    deltaY: z.number().finite(),
+  }).strict(),
+]);
+export type DesktopToolInput = z.infer<typeof desktopToolInputSchema>;
+
+/** Standardized desktop-action evidence; never carries pixels or typed text. */
+export const desktopActionSchema = z.object({
+  tool: desktopToolNameSchema,
+  targetApp: z.string().min(1).max(120),
+  outcome: z.enum(['completed', 'failed']),
+  code: z.string().max(100).optional(),
+  summary: z.string().min(1).max(1000),
+  mutating: z.boolean(),
+}).strict();
+export type DesktopAction = z.infer<typeof desktopActionSchema>;
+
+export const DESKTOP_MUTATING_TOOLS: ReadonlySet<DesktopToolName> = new Set([
+  'desktop_open', 'desktop_ax_action', 'desktop_click', 'desktop_type', 'desktop_scroll',
+]);

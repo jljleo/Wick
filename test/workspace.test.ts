@@ -19,6 +19,7 @@ import type { CapabilityAdapter } from '../src/core/capability-hub.ts';
 import { TASK_AGENT_TOOL_IDS, interventionPrompt } from '../src/storage/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
+import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
 import { ScreenCapability } from '../src/screen/screen-capability.ts';
 import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
 import { Store } from '../src/storage/store.ts';
@@ -3119,6 +3120,60 @@ test('⑬：shutdown 必须等在途进程探测收尾，探测返回后复查�
     assert.equal(record.status, 'interrupted');
   } finally {
     try { process.kill(stubborn.pid!, 'SIGKILL'); } catch { /* already gone */ }
+    await f.close();
+  }
+});
+
+test('W06：急停中止当前 Run，保留 desktopAction 事件并把结果标为待复核', async () => {
+  const clicks: Array<{ x: number; y: number }> = [];
+  let clickDone!: () => void;
+  const clicked = new Promise<void>(resolve => { clickDone = resolve; });
+  const desktopPort = (): DesktopOsPort => ({
+    async getPermissions() { return { screenRecording: 'granted' as const, accessibility: 'granted' as const }; },
+    async openAccessibilitySettings() {},
+    async getFrontmostContext() { return null; },
+    async captureScreen() {
+      return {
+        mimeType: 'image/png' as const, dataBase64: onePixelPng.toString('base64'),
+        imageWidth: 1600, imageHeight: 1000,
+        logicalBounds: { x: 0, y: 0, width: 800, height: 500 }, scaleFactor: 2,
+        appName: 'Keynote', bundleId: 'com.apple.iWork.Keynote', windowTitle: 'Deck', windowId: null,
+      };
+    },
+    async observeAx() {
+      return {
+        appName: 'Keynote', bundleId: 'com.apple.iWork.Keynote', pid: 42, windowTitle: 'Deck',
+        logicalBounds: { x: 0, y: 0, width: 800, height: 500 }, elements: [],
+      };
+    },
+    async openTarget() { return { opened: true, appName: 'Keynote' }; },
+    async performAxAction() {},
+    async click(input) { clicks.push({ x: input.x, y: input.y }); },
+    async type() { return { method: 'cgevent' as const }; },
+    async scroll() {},
+    async setTakeoverSentinel() {},
+    async abortControl() {},
+    onUserTakeover() { return () => {}; },
+  });
+  const runtime = new FakeRuntime(async turn => {
+    await turn.onPeerAction({ kind: 'capability', capability: 'desktop', action: { tool: 'desktop_observe' } });
+    await turn.onPeerAction({ kind: 'capability', capability: 'desktop', action: { tool: 'desktop_click', x: 10, y: 20 } });
+    clickDone();
+    await waitForAbort(turn.signal);
+    return { text: '不应完成' };
+  });
+  const f = await fixture(runtime, 600000, { desktopPort: desktopPort() });
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '点击导出' });
+    await clicked;
+    assert.deepEqual(clicks, [{ x: 5, y: 10 }]);
+    assert.equal(await f.lead.emergencyStopDesktopControl('user_takeover'), true);
+    await f.lead.wait(f.sessionId);
+    const detail = f.lead.getTask(f.task.id);
+    assert.ok(detail.events.some(event =>
+      event.desktopAction?.tool === 'desktop_click' && event.desktopAction.outcome === 'completed'));
+    assert.equal(detail.task.browserOutcomeUncertain, true, '中止的变更多 Run 应交人工复核而不是静默重试');
+  } finally {
     await f.close();
   }
 });

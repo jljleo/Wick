@@ -25,6 +25,12 @@ import type { SideEffectReview } from '../storage/workspace-view.ts';
 import { listAgentSkills } from '../pi/agent-skills.ts';
 import { readSavedSessionUsage } from '../storage/saved-session-usage.ts';
 import { ScreenCapability } from '../screen/screen-capability.ts';
+import type { ScreenPreferences } from '../screen/screen-preferences.ts';
+import { DesktopCapability } from '../desktop/desktop-capability.ts';
+import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
+import { InMemoryForegroundDesktopMutex } from '../desktop/desktop-mutex.ts';
+import type { DesktopMutexHolder, ForegroundDesktopMutex } from '../desktop/desktop-mutex.ts';
+import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 
 export type { BrowserTargetContext } from '../browser/browser-capability.ts';
 export type BrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
@@ -63,6 +69,8 @@ export class Workbench {
   #homeInputs = new Map<string, { text: string; stagedImageIds?: string[] }>();
   #homeDispatched = new Map<string, { taskIds: string[]; continuedTaskId: string | null }>();
   #interventions: InterventionCoordinator;
+  #desktop?: DesktopCapability;
+  #desktopMutex?: ForegroundDesktopMutex;
   #taskMutations = new Set<string>();
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
   #shuttingDown = false;
@@ -77,6 +85,7 @@ export class Workbench {
     browser?: (directory: string) => BrowserPeer;
     activeForegroundTab?: () => ActiveForegroundTab | null | Promise<ActiveForegroundTab | null>;
     screen?: ScreenCapability;
+    desktop?: { port: DesktopOsPort; preferences: ScreenPreferences; onChange?: (holder: DesktopMutexHolder | null) => void };
     supportsImage?: (model: PiModelSelection) => boolean;
     onChange?: (urgent: boolean) => void;
     onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
@@ -92,6 +101,19 @@ export class Workbench {
       .register(new BrowserCapability(input.browser, input.activeForegroundTab))
       .register(new WebFetchCapability());
     if (input.screen) this.#capabilities.register(input.screen);
+    if (input.desktop) {
+      const mutex = new InMemoryForegroundDesktopMutex();
+      this.#desktopMutex = mutex;
+      this.#desktop = new DesktopCapability({
+        port: input.desktop.port, preferences: input.desktop.preferences, mutex,
+        awaitApproval: (run, request) => this.#interventions.awaitApproval(
+          { taskId: run.taskId ?? run.session.sessionId, sessionId: run.session.sessionId, runId: run.runId },
+          { approvalId: randomUUID(), capability: 'desktop', ...request },
+        ),
+        ...(input.desktop.onChange ? { onChange: input.desktop.onChange } : {}),
+      });
+      this.#capabilities.register(this.#desktop);
+    }
     this.#scheduler = new ExecutionScheduler({
       settings: this.#settings,
       isSessionWaiting: sessionId => this.#interventions.isSessionWaiting(sessionId),
@@ -117,6 +139,8 @@ export class Workbench {
       assertWritable: taskId => { this.#assertWritable(taskId); },
       hasExecuting: sessionId => this.#hasExecuting(sessionId),
       onWaiting: sessionId => {
+        // 等人工时让出桌面锁：别的 Task 仍可用 web_fetch 与自己的浏览器标签。
+        this.#desktopMutex?.release(sessionId);
         const member = this.#store.workspace.forSession(sessionId);
         if (!member) return;
         const task = this.#store.workspace.task(member.taskId);
@@ -604,6 +628,16 @@ export class Workbench {
     return this.#store.agents.hasUserMessageAfter(member.sessionId, text, input.messageBaseline)
       ? 'ambiguous'
       : 'not-applied';
+  }
+
+  /** Island banner, hotkey and the user-takeover sentinel all funnel here. */
+  async emergencyStopDesktopControl(reason: DesktopStopReason = 'user_request'): Promise<boolean> {
+    const stopped = await this.#desktop?.emergencyStop(reason);
+    if (!stopped) return false;
+    // preserved desktopAction event on this cancelled Run turns it into needs_review instead of a silent retry.
+    this.#scheduler.abort(stopped.sessionId);
+    this.#onChange(true);
+    return true;
   }
 
   async cancelTask(taskId: string) {
@@ -1203,7 +1237,7 @@ export class Workbench {
       if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);
     }
     if (action.kind === 'capability') {
-      const allowed = home ? ['web_fetch'] : ['browser', 'web_fetch'];
+      const allowed = home ? ['web_fetch'] : ['browser', 'web_fetch', 'desktop'];
       if (!allowed.includes(action.capability)) {
         throw new UserError('当前角色无权使用该能力。', 403);
       }

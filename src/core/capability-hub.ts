@@ -7,6 +7,8 @@ export type CapabilitySession = { sessionId: string; directory: string };
 export type CapabilityRun = {
   session: CapabilitySession;
   runId: string;
+  /** Workspace Task that owns the session; optional for host-only attachment staging. */
+  taskId?: string;
   signal: AbortSignal;
   /** Still the executing Run of this session: a failing action may persist its terminal evidence. */
   active: () => boolean;

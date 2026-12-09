@@ -32,6 +32,7 @@ import { createDeliveryObserver, summarizeIslandEnvironment } from './delivery-o
 import type { DeliveryTask } from './delivery-observer.ts';
 import { MacosHelperSupervisor, resolveMacosHelperBinaryPath } from './macos-helper.ts';
 import { MacosHelperDesktopOsPort, type DesktopOsPort } from '../desktop/desktop-os-port.ts';
+import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
 import { AutoContextCoordinator, createAutoContextSubmitter, type AutoContextSubmitter } from '../screen/auto-context.ts';
 import type { MacosHelperChildProcess } from './macos-helper.ts';
 import type { AgentRuntime } from '../core/agent-contract.ts';
@@ -240,6 +241,8 @@ export class HostApp {
   #store: Store | null = null;
   #agentRuntime: HostAgentRuntime | null = null;
   #screen: ScreenCapability | null = null;
+  #desktopPort: DesktopOsPort | null = null;
+  #desktopTakeoverOff: (() => void) | null = null;
   #autoContext: AutoContextSubmitter | null = null;
   #browserBridge: BrowserBridgeServer | null = null;
   #ready = false;
@@ -440,10 +443,12 @@ export class HostApp {
     this.#store = new Store(join(dataDirectory, TASK_DATABASE));
     const runtime = this.#agentRuntime;
     const desktop = this.#os.desktop ?? (this.#helper ? new MacosHelperDesktopOsPort(this.#helper) : null);
+    this.#desktopPort = desktop;
+    const screenPreferences = new ScreenPreferences(dataDirectory);
     const screen = new ScreenCapability({
       port: os.screen,
       desktop,
-      preferences: new ScreenPreferences(dataDirectory),
+      preferences: screenPreferences,
       createThumbnail: async (bytes, mimeType) => os.screen.createThumbnail?.(bytes, mimeType) ?? null,
     });
     this.#screen = screen;
@@ -453,6 +458,15 @@ export class HostApp {
       directory: dataDirectory,
       settings: () => runtime.snapshot().settings,
       screen,
+      ...(desktop ? {
+        desktop: {
+          port: desktop,
+          preferences: screenPreferences,
+          onChange: holder => this.updateDesktopControl(holder && {
+            taskId: holder.taskId, targetApp: holder.targetApp, actionSummary: holder.actionSummary,
+          }),
+        },
+      } : {}),
       supportsImage: model => runtime.snapshot().catalog.some(provider =>
         provider.id === model.provider
         && provider.models.some(item => item.id === model.model && item.supportsImage)),
@@ -470,6 +484,10 @@ export class HostApp {
       activeForegroundTab: () => this.#browserBridge?.getActiveForegroundTab() ?? null,
     });
     await this.#lead.recover();
+    // Partial desktop ports in tests/older helpers may omit the takeover feed.
+    this.#desktopTakeoverOff = desktop?.onUserTakeover?.(() => {
+      void this.emergencyStopDesktopControl('user_takeover');
+    }) ?? null;
     this.#autoContext = createAutoContextSubmitter({
       coordinator: new AutoContextCoordinator({
         preferences: screen.preferences,
@@ -618,6 +636,8 @@ export class HostApp {
     // wait out the handshake timeout and keep restarting the helper mid-rollback.
     const helper = this.#helper;
     this.#helper = null;
+    this.#desktopTakeoverOff?.();
+    this.#desktopTakeoverOff = null;
     await helper?.shutdown().catch(error => {
       this.#logger?.warn('macos_helper.shutdown.failed', {
         errorName: error instanceof Error ? error.name : typeof error,
@@ -977,6 +997,7 @@ export class HostApp {
       {
         lead, companion, store, agentRuntime, browserBridge,
         screen: this.#screen ?? undefined,
+        desktop: this.#desktopPort ?? undefined,
         autoContext: this.#autoContext ?? undefined,
         voice: this.#voicePort(),
         home: this.#home ?? undefined,
@@ -1105,11 +1126,25 @@ export class HostApp {
   }
 
   /** Single funnel for the desktop-control banner: island state and the emergency-stop accelerator move together. */
-  updateDesktopControl(banner: DesktopControlBanner | null): void {
+  updateDesktopControl(banner: Omit<DesktopControlBanner, 'stopShortcutLabel'> | null): void {
     const companion = this.#companion;
     if (!companion) return;
-    const stop = this.#arbiter.setDesktopControlActive(banner !== null, () => companion.setDesktopControl(null));
+    const stop = this.#arbiter.setDesktopControlActive(banner !== null, () => {
+      // 先同步收起横幅再异步停 Run：键盘输入必须先看到急停生效。
+      this.updateDesktopControl(null);
+      void this.emergencyStopDesktopControl('hotkey');
+    });
     companion.setDesktopControl(banner ? { ...banner, stopShortcutLabel: stop.label } : null);
+  }
+
+  async emergencyStopDesktopControl(reason: DesktopStopReason = 'user_request'): Promise<boolean> {
+    const stopped = await this.#lead?.emergencyStopDesktopControl(reason).catch(error => {
+      this.#logger?.warn('desktop.stop.failed', { errorName: error instanceof Error ? error.name : typeof error });
+      return false;
+    }) ?? false;
+    // 没有活跃操控段时也要收起横幅，避免急停按钮看起来没反应。
+    if (!stopped) this.updateDesktopControl(null);
+    return stopped;
   }
 }
 

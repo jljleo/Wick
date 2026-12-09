@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { taskTitleSchema, usageEntrySchema } from './workspace-contract.ts';
+import { desktopActionSchema } from '../desktop/desktop-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
 export { taskTitleSchema };
@@ -110,6 +111,7 @@ export const eventSchema = z.object({
   usageHistorical: z.literal(true).optional(),
   screenAttachments: z.array(screenAttachmentEventItemSchema).min(1).optional(),
   taskDispatch: taskDispatchEventSchema.optional(),
+  desktopAction: desktopActionSchema.optional(),
 }).strict();
 export type AgentEvent = z.infer<typeof eventSchema>;
 

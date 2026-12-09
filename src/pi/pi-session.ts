@@ -8,6 +8,7 @@ import { createPiRuntime } from './pi-agent.ts';
 import { redact } from './model-failure.ts';
 import { browserToolkit, BROWSER_CAPABILITY_PROMPT } from './pi-browser.ts';
 import { webFetchToolkit, WEB_FETCH_PROMPT } from './pi-web-fetch.ts';
+import { desktopToolkit, DESKTOP_PROMPT } from './pi-desktop.ts';
 import { createTaskInteractionTools } from '../core/task-interaction.ts';
 import { createHomeOrchestrationTools } from '../core/home-orchestration-tools.ts';
 import { createSkillTool } from './agent-skills.ts';
@@ -34,6 +35,7 @@ export const HOME_SYSTEM_PROMPT = `你是 WALLA 的 Home 伙伴，与用户澄�
 export const TASK_SYSTEM_PROMPT = `你是 WALLA 的后台任务执行体，独立推进交给你的单一目标，并在受阻时请求用户处理。
 使用宿主实际提供的工具；不创建、请求或委派其他 Agent，也不声称拥有未授予的权限。工具说明是操作与澄清的唯一规范。
 ${BROWSER_CAPABILITY_PROMPT}
+${DESKTOP_PROMPT}
 ${WEB_FETCH_PROMPT}`;
 
 async function sessionManager(input: SessionLocation): Promise<SessionManager> {
@@ -150,7 +152,9 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
       return result;
     } finally { signal?.removeEventListener('abort', abort); }
   };
-  const toolkits = input.role === 'home' ? [webFetchToolkit(invoke)] : [browserToolkit(invoke), webFetchToolkit(invoke)];
+  const toolkits = input.role === 'home'
+    ? [webFetchToolkit(invoke)]
+    : [browserToolkit(invoke), webFetchToolkit(invoke), desktopToolkit(invoke)];
   const tools = [
     ...createTaskInteractionTools(event => emitEvent?.(event), invoke, plan),
     ...toolkits.flatMap(toolkit => toolkit.tools),

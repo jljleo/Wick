@@ -30,16 +30,19 @@ export const BROWSER_AGENT_TOOL_IDS = [
 export const HOME_AGENT_TOOL_IDS = [
   WEB_FETCH_TOOL_ID, 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input',
 ] as const;
-export const TASK_AGENT_TOOL_IDS = [
-  WEB_FETCH_TOOL_ID, ...BROWSER_TOOL_IDS, 'submit_plan', 'request_user_input', 'load_skill',
+export const DESKTOP_TOOL_IDS = [
+  'desktop_observe', 'desktop_open', 'desktop_ax_action', 'desktop_click', 'desktop_type', 'desktop_scroll',
 ] as const;
-export const AGENT_TOOL_IDS = [...new Set([...BROWSER_AGENT_TOOL_IDS, ...HOME_AGENT_TOOL_IDS])] as const;
+export const TASK_AGENT_TOOL_IDS = [
+  WEB_FETCH_TOOL_ID, ...BROWSER_TOOL_IDS, ...DESKTOP_TOOL_IDS, 'submit_plan', 'request_user_input', 'load_skill',
+] as const;
+export const AGENT_TOOL_IDS = [...new Set([...BROWSER_AGENT_TOOL_IDS, ...HOME_AGENT_TOOL_IDS, ...DESKTOP_TOOL_IDS])] as const;
 export const toolIdSchema = z.enum(AGENT_TOOL_IDS);
 export type ToolId = z.infer<typeof toolIdSchema>;
 export const WALLA_AGENT_NAME = 'WALLA';
 export const HOME_TASK_TITLE = 'WALLA · 专属对话';
 export const HOME_AGENT_INSTRUCTIONS = '与用户澄清目标、处理轻量资料需求，并把已经明确的较大目标交给后台任务。';
-export const TASK_AGENT_INSTRUCTIONS = '作为 WALLA 后台任务执行体，按宿主授予的能力与工具独立推进当前目标，遵循最小必要操作与安全边界；需要用户确认、选择、补充信息或涉及敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
+export const TASK_AGENT_INSTRUCTIONS = '作为 WALLA 后台任务执行体，按宿主授予的能力与工具独立推进当前目标，遵循最小必要操作与安全边界：取用外部信息时按 web_fetch > 已连接的 Chrome 扩展标签页 > 桌面可访问性动作（L2.5）> 桌面像素点击/输入（L3）的顺序选择最轻的手段；L3 只在可访问性动作无法完成时使用，先 desktop_observe 拿到元素 ref 与截图，再按截图像素坐标定位，绝不猜坐标或重复点击；操控期间用户能看到急停条并可能随时接管键鼠，收到停止或接管后立即停手、如实说明当前状态且不静默重试；对外部应用的不可逆写入必须带 requiresApproval 与 riskReason 交用户批准；需要用户确认、选择、补充信息或涉及敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
 export const BROWSER_AGENT_NAME = 'Browser Agent';
 export const BROWSER_AGENT_INSTRUCTIONS = '通过宿主提供的固定原子浏览器工具操作用户已连接的日常浏览器标签页，完成当前网页任务。先用 list_tabs 查看已连接浏览器与标签，再用 observe 获取页面最新 ref 并执行最小必要操作；不执行任意脚本，不关闭用户浏览器或标签页。需要用户确认、选择、补充信息或敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
 export const TASK_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
