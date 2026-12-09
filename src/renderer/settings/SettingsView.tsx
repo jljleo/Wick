@@ -22,7 +22,7 @@ const groups = [
   {
     title: '基础',
     items: [
-      { id: 'model-usage', label: '模型与用量', Icon: Box, colorClass: 'bg-[rgba(224,138,26,0.16)] text-[var(--accent-text)]' },
+      { id: 'model-usage', label: '模型与用量', Icon: Box, colorClass: 'bg-[var(--accent-soft)] text-[var(--accent-text)]' },
       { id: 'general', label: '通用', Icon: Settings, colorClass: 'bg-[rgba(132,146,166,0.16)] text-[#8A9BB0]' },
       { id: 'hotkey-companion', label: '灵动岛与快捷键', Icon: Keyboard, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[#5B93D6]' },
     ],
@@ -32,8 +32,8 @@ const groups = [
     items: [
       { id: 'browser', label: '日常浏览器', Icon: Globe, colorClass: 'bg-[rgba(60,197,135,0.16)] text-[var(--status-green)]' },
       { id: 'screen', label: '按需看屏', Icon: Monitor, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[#5B93D6]' },
-      { id: 'voice', label: '语音交互', Icon: Microphone, colorClass: 'bg-[rgba(217,132,22,0.16)] text-[var(--accent-text)]' },
-      { id: 'local-files', label: '本地文件与授权', Icon: Folder, colorClass: 'bg-[rgba(224,138,26,0.16)] text-[var(--accent-text)]' },
+      { id: 'voice', label: '语音交互', Icon: Microphone, colorClass: 'bg-[var(--accent-soft)] text-[var(--accent-text)]' },
+      { id: 'local-files', label: '本地文件与授权', Icon: Folder, colorClass: 'bg-[var(--accent-soft)] text-[var(--accent-text)]' },
       { id: 'commands-skills-mcp', label: '命令、技能与 MCP', Icon: Command, colorClass: 'bg-[var(--danger-soft)] text-[var(--status-red)]' },
     ],
   },

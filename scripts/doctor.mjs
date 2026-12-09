@@ -414,7 +414,7 @@ async function readRecentWarningLogs(logsDir, maxLogEntries) {
  */
 export async function collectDoctorReport({
   rootDir = DEFAULT_ROOT,
-  userDataDir,
+  userDataDir = undefined,
   env = process.env,
   platform = process.platform,
   readGlobalPiVersion = defaultReadGlobalPiVersion,

@@ -15,7 +15,7 @@ import { deflateSync } from 'node:zlib';
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(rootDir, 'package.json'));
 const { _electron: electron } = require('playwright');
-const electronPath = require('electron');
+const electronPath = String(require('electron'));
 const { Store, TASK_DATABASE } = await import(join(rootDir, 'src/storage/store.ts'));
 
 function parseArgs(argv) {

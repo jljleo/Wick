@@ -71,9 +71,13 @@ try {
   const exitCode = await helperExited;
   lines.close();
   assert.equal(exitCode, 0);
-  const env = { ...process.env, GOALLEAD_USER_DATA_DIR: userData, GOALLEAD_BRIDGE_PORT: '0' };
-  delete env.ELECTRON_RUN_AS_NODE;
-  delete env.ELECTRON_RENDERER_URL;
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([k, v]) => k !== 'ELECTRON_RUN_AS_NODE' && k !== 'ELECTRON_RENDERER_URL' && typeof v === 'string',
+    ),
+  );
+  env.GOALLEAD_USER_DATA_DIR = userData;
+  env.GOALLEAD_BRIDGE_PORT = '0';
   app = await electron.launch({
     executablePath: join(appBundle, 'Contents/MacOS/GoalLead'),
     env,

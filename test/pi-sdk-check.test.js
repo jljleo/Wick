@@ -266,3 +266,41 @@ test('checkPiSdk catches pinning, version alignment, OAuth gate, boundary, and r
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('checkPiSdk recognizes all reviewed hashes in multi-hash oauth installer guard', async () => {
+  const root = await createSyntheticRepo();
+  try {
+    const stubA = '// reviewed upstream oauth-page A\n';
+    const stubB = '// reviewed upstream oauth-page B\n';
+    const hashA = createHash('sha256').update(stubA).digest('hex');
+    const hashB = createHash('sha256').update(stubB).digest('hex');
+    await writeFile(
+      join(root, 'scripts/install-oauth-page.mjs'),
+      [
+        "if (version !== '1.6.0') throw new Error('bad');",
+        `if (hash !== '${hashA}'`,
+        `    && hash !== '${hashB}'`,
+        "    && current !== page) {",
+        "  throw new Error('changed');",
+        '}',
+      ].join('\n'),
+    );
+
+    const oauthTarget = join(root, 'node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js');
+    await writeFile(oauthTarget, stubB);
+    const secondHashFail = await checkPiSdk({ rootDir: root, checkRuntime: false });
+    assert.equal(secondHashFail.ok, false);
+    assert.ok(
+      secondHashFail.errors.some(e => e.includes('not yet installed')),
+      `expected second reviewed hash to report uninstalled, got ${JSON.stringify(secondHashFail.errors)}`,
+    );
+    assert.equal(secondHashFail.errors.some(e => e.includes('Unreviewed upstream')), false);
+
+    await writeFile(oauthTarget, '// unknown third variant\n');
+    const unknownFail = await checkPiSdk({ rootDir: root, checkRuntime: false });
+    assert.equal(unknownFail.ok, false);
+    assert.ok(unknownFail.errors.some(e => e.includes('Unreviewed upstream oauth-page.js')));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

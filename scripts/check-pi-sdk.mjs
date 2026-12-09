@@ -91,9 +91,9 @@ async function checkOAuthPageGate(rootDir, declaredAiVersion, errors) {
   if (installer === null) return;
 
   const installerVersion = installer.match(/version\s*!==\s*['"]([^'"]+)['"]/)?.[1] ?? null;
-  const reviewedHash = installer.match(/hash\s*!==\s*['"]([a-f0-9]{64})['"]/)?.[1] ?? null;
+  const reviewedHashes = [...installer.matchAll(/hash\s*!==\s*['"]([a-f0-9]{64})['"]/g)].map(match => match[1]);
   if (!installerVersion) errors.push('scripts/install-oauth-page.mjs is missing exact pi-ai version guard.');
-  if (!reviewedHash) errors.push('scripts/install-oauth-page.mjs is missing reviewed upstream sha256 guard.');
+  if (!reviewedHashes.length) errors.push('scripts/install-oauth-page.mjs is missing reviewed upstream sha256 guard.');
   if (installerVersion && declaredAiVersion && installerVersion !== declaredAiVersion) {
     errors.push(
       `scripts/install-oauth-page.mjs guards "${installerVersion}", expected "${declaredAiVersion}". Review oauth-page.js and update installer + test/oauth-page.test.js.`,
@@ -102,7 +102,7 @@ async function checkOAuthPageGate(rootDir, declaredAiVersion, errors) {
   if (adapter === null || installed === null || installed === adapter) return;
 
   const actualHash = createHash('sha256').update(installed).digest('hex');
-  if (reviewedHash && actualHash === reviewedHash) {
+  if (reviewedHashes.includes(actualHash)) {
     errors.push(
       'GoalLead OAuth page adapter is not yet installed in node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js; run "node scripts/install-oauth-page.mjs" or "npm run build".',
     );
@@ -274,7 +274,7 @@ async function checkRuntimeContracts(loadRuntime, errors) {
 export async function checkPiSdk({
   rootDir = fileURLToPath(new URL('../', import.meta.url)),
   checkRuntime = true,
-  loadRuntime,
+  loadRuntime = undefined,
 } = {}) {
   const errors = [];
   const { version, declaredAi } = await checkPackageVersions(rootDir, errors);

@@ -1,6 +1,6 @@
 # WALLA
 
-WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双窗桌面体验：常驻桌面伴侣用于快捷发起任务和处理待办，经典工作台用于管理任务、查看执行结果与配置设置。
+WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双窗桌面体验：顶部灵动岛用于快捷发起任务、语音输入与处理待处理事项，经典工作台用于管理任务、查看执行结果与配置设置。
 
 工作台接入模型认证、历史用量、日常浏览器连接、按需看屏与 Wave 2 开源零付费语音链路；当前能力基线、设置分组状态与安全边界见 [PRODUCT.md](PRODUCT.md) 与 [docs/architecture.md](docs/architecture.md)。
 
@@ -33,9 +33,9 @@ npm start
 | `npm start` | 构建并启动 Electron 应用 |
 | `npm run dev` | 以 `electron-vite` 启动开发模式 |
 | `npm run build` | 安装 OAuth 回调页并构建主进程、preload 与前端到 `dist/` |
-| `npm run check` | TypeScript 类型、`check:pi-sdk` 契约与 `check:ui` 界面护栏检查 |
+| `npm run check` | TypeScript 类型（含 `scripts/*.mjs`）、`check:pi-sdk` 契约与 `check:ui` 界面护栏检查 |
 | `npm run check:pi-sdk` | 校验 Pi SDK 锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
-| `npm run check:ui` | 校验冻结色值、`ui/` 4px 栅格、命名 `group/<name>`、`<ol>` 列表样式、Renderer 跨层信任边界、`@radix-ui/*` 原语边界、Dialog 定位保护、核心文档相对链接与打包/路径可移植性 |
+| `npm run check:ui` | 校验冻结色值（含 rgb/rgba）、`ui/` 4px 栅格、命名 `group/<name>`、`<ol>` 列表样式、Renderer 跨层信任边界、`@radix-ui/*` 原语边界、Dialog 定位保护、核心文档相对链接、未声明裸包导入、核心护栏测试防回归与 macOS 权限三分/打包可移植性 |
 | `npm run doctor` | 只读输出脱敏运行态诊断（含语音 Helper/权限/模型摘要与 `voice-worker.log` 告警） |
 | `npm run test:ui` | Vitest 前端组件与交互测试（`CI=1`） |
 | `npm run test:headless` | 动态运行全部无头 Node 回归测试（CI 同款；不含真机/网络类 4 个套件：`browser-driver`、`browser-peer`、`cdp-relay`、`companion-window`，改相关模块请单跑或执行 `npm test`） |
@@ -46,7 +46,7 @@ npm start
 
 环境变量：`GOALLEAD_USER_DATA_DIR`（隔离用户数据目录）、`GOALLEAD_BRIDGE_PORT`（覆盖扩展回环端口 `37219`）、`SWIFTC`（在本机 Xcode CommandLineTools 存在 modulemap 冲突时覆盖默认 `swiftc` 编译器路径）。启用本地提交前护栏：`git config core.hooksPath .githooks`。切勿将真实用户目录中的 `data/pi/auth.json` 复制到临时测试目录（OAuth 刷新令牌为单次有效）。`npm test`、`npm run smoke:ui` 与 `npm run smoke:voice` 均会启动真实 Electron 窗口，在 macOS 上须串行执行，避免焦点互抢导致假失败。
 
-macOS 音频权限：语音采集由 Swift Helper 持有，首次使用须在系统设置授予麦克风（Tier 0 兜底另需语音识别）权限；`build/entitlements.mac.plist` 声明 `com.apple.security.device.audio-input` 与 Electron 硬化运行时所需标志，`electron-builder.yml` 通过 `extendInfo` 写入 `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription`。本地 `npm run package:dir` 仍为 `identity: null` 免签名，正式分发才需替换证书。
+macOS 音频权限：语音采集由 Swift Helper 持有，首次使用须在系统设置授予麦克风（Tier 0 兜底另需语音识别）权限；macOS 打包执行权限三分——`build/entitlements.mac.plist`（主应用）、`build/entitlements.mac.inherit.plist`（Electron 子进程剥离麦克风且不含 `allow-unsigned-executable-memory`）、`build/entitlements.helper.plist`（原生 `walla-helper` 仅保留麦克风，由 `scripts/mac-sign.mjs` 单独注入），`electron-builder.yml` 通过 `extendInfo` 写入 `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription`。本地 `npm run package:dir` 仍为 `identity: null` 免签名，正式分发才需替换证书。
 
 ## 文档索引
 

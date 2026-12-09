@@ -1,4 +1,5 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
+import { isBuiltin } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,7 +8,7 @@ const FROZEN_THEME_TOKENS = [
   '--danger-solid', '--danger-soft', '--danger-border',
   '--shadow-control', '--shadow-card', '--shadow-composer', '--shadow-popover',
 ];
-const DRIFTED_COLOR_RE = /#(?:141416|E08A1A|847E75)\b/i;
+const DRIFTED_COLOR_RE = /#(?:141416|E08A1A|847E75)\b|rgba?\(\s*(?:20\s*,\s*20\s*,\s*22|224\s*,\s*138\s*,\s*26|132\s*,\s*126\s*,\s*117)\b/i;
 const FONT_CLASS_RE = /text-\[(\d+(?:\.\d+)?)px\]/g;
 const CSS_FONT_RE = /font-size:\s*(\d+(?:\.\d+)?)px/g;
 const ALLOWED_FONT_SIZES = new Set([12, 14, 16, 20, 24]);
@@ -36,6 +37,23 @@ const CROSS_LAYER_DIR_RE = /^(?:\.\.?\/)*(?:\.\.\/)+(core|electron|storage|brows
 const ALLOWED_SHERPA_RUNTIME_FILES = new Set(['src/voice/voice-worker.ts', 'dist/electron/voice-worker.mjs']);
 // 原生推理包有多个平台分包，直接写 sherpa-onnx-darwin-arm64 也能绕过运行时边界。
 const SHERPA_SPECIFIER_RE = /(['"`])(sherpa-onnx-(?:node|darwin|linux|win)(?:\/[^'"`]*)?)\1/;
+const CORE_GUARDRAIL_TEST_SPECS = [
+  {
+    file: 'test/pi-sdk-check.test.js',
+    minTests: 8,
+    anchors: ['checkPiSdk', 'settleCredentialWrites', 'CURRENT_SESSION_VERSION', 'oauth-page.js', 'SessionEntry', 'Direct @earendil-works/pi-* import'],
+  },
+  {
+    file: 'test/ui-guardrails.test.js',
+    minTests: 17,
+    anchors: ['checkUiGuardrails', 'sherpa-onnx-node', 'VOICE_MODEL_MANIFEST', 'entitlements.mac.inherit.plist', '@radix-ui/', 'useEffect', 'DialogContent', 'wrapOptionsForFile'],
+  },
+  {
+    file: 'test/electron-ipc-channels.test.ts',
+    minTests: 2,
+    anchors: ['IPC_MANIFEST', 'GoalLeadApi', 'registerIpcActions', 'IPC_EVENTS', 'debugger'],
+  },
+];
 const COMMENT_OR_STRING_RE = /(['"`])(?:\\.|(?!\1)[\s\S])*\1|(?:^|\s)\/\/[^\n]*|\/\*[\s\S]*?\*\//gm;
 // `export * from '...'` 不带 `as` 也必须在边界扫描里被匹配到。
 const STATIC_FROM_RE = /(?:^|[;\n])\s*(?:import|export)\s+(type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{([^}]*)\})\s+from\s+(['"])([^'"]+)\3/g;
@@ -393,6 +411,40 @@ function hasSherpaRuntimeImport(source) {
   return SHERPA_SPECIFIER_RE.test(stripCommentsPreservingStrings(source));
 }
 
+function collectDeclaredPackages(pkg) {
+  const runtime = new Set([
+    ...Object.keys(pkg?.dependencies ?? {}),
+    ...Object.keys(pkg?.optionalDependencies ?? {}),
+    ...Object.keys(pkg?.peerDependencies ?? {}),
+  ]);
+  const dev = new Set(Object.keys(pkg?.devDependencies ?? {}));
+  // Electron 运行时由宿主二进制注入，按打包约定声明在 devDependencies 中。
+  if (dev.has('electron')) runtime.add('electron');
+  return {
+    runtime,
+    dev,
+    all: new Set([...runtime, ...dev]),
+  };
+}
+
+function extractBarePackageName(spec) {
+  if (/^(?:\.|\/|@\/|node:|file:|data:|https?:)/.test(spec) || isBuiltin(spec)) return null;
+  return spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
+}
+
+function findUndeclaredBareImports(source, declaredPackages) {
+  const cleaned = stripCommentsPreservingStrings(source);
+  const undeclared = new Set();
+  const checkSpec = spec => {
+    const pkgName = extractBarePackageName(spec);
+    if (pkgName && !declaredPackages.has(pkgName)) undeclared.add(pkgName);
+  };
+  for (const match of cleaned.matchAll(STATIC_FROM_RE)) checkSpec(match[4]);
+  for (const match of cleaned.matchAll(SIDE_EFFECT_IMPORT_RE)) checkSpec(match[2]);
+  for (const match of cleaned.matchAll(DYNAMIC_IMPORT_RE)) checkSpec(match[2]);
+  return [...undeclared].sort();
+}
+
 function toPosixRelative(rootDir, file) {
   return relative(rootDir, file).split(sep).join('/');
 }
@@ -494,7 +546,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
   for (const file of await listFiles(join(rootDir, 'src/electron'), /\.ts$/)) {
     const source = await readFile(file, 'utf8');
     if (DRIFTED_COLOR_RE.test(source)) {
-      errors.push(`${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75); use #171719 / #D98416 / #948E84.`);
+      errors.push(`${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75 / rgb/rgba); use #171719 / #D98416 / #948E84.`);
     }
   }
 
@@ -547,7 +599,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
     if (DRIFTED_COLOR_RE.test(source)) {
       errors.push(
-        `${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75); use #171719 / #D98416 / #948E84.`,
+        `${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75 / rgb/rgba); use #171719 / #D98416 / #948E84.`,
       );
     }
     if (file !== cssPath && HARDCODED_DANGER_RE.test(source)) {
@@ -840,6 +892,62 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
   }
   if (hasNativeHelper && !(await pathExists(join(rootDir, 'scripts/mac-sign.mjs')))) {
     errors.push('scripts/mac-sign.mjs is missing; the native helper cannot be signed with its own entitlements.');
+  }
+
+  // 22. Declared dependencies: every non-builtin bare import in src/ and scripts/ must exist in package.json
+  // (`src/` only allows runtime dependencies plus `electron`; `scripts/` may also use devDependencies)
+  const packageJsonPath = join(rootDir, 'package.json');
+  if (await pathExists(packageJsonPath)) {
+    const pkg = JSON.parse(await readFile(packageJsonPath, 'utf8'));
+    const declared = collectDeclaredPackages(pkg);
+    const scopes = [
+      { dir: 'src', allowed: declared.runtime, allowDevDeps: false },
+      { dir: 'scripts', allowed: declared.all, allowDevDeps: true },
+    ];
+    for (const { dir, allowed, allowDevDeps } of scopes) {
+      for (const file of await listFiles(join(rootDir, dir), CODE_EXT_RE)) {
+        const rel = toPosixRelative(rootDir, file);
+        const source = await readFile(file, 'utf8');
+        for (const pkgName of findUndeclaredBareImports(source, allowed)) {
+          if (!allowDevDeps && declared.dev.has(pkgName)) {
+            errors.push(
+              `${rel} imports devDependency "${pkgName}" in src/; move it to dependencies or keep dev tooling in scripts/ and test/.`,
+            );
+          } else {
+            errors.push(
+              `${rel} imports undeclared package "${pkgName}"; declare it in package.json or resolve through an explicit declared dependency.`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 23. Core guardrail test-suite anti-regression lock: prevent silent deletion of contract tests or anchors
+  const isFullRepo = (await pathExists(join(rootDir, 'scripts/check-ui-guardrails.mjs')))
+    && (await pathExists(join(rootDir, 'scripts/check-pi-sdk.mjs')));
+  for (const spec of CORE_GUARDRAIL_TEST_SPECS) {
+    const fullPath = join(rootDir, spec.file);
+    if (!(await pathExists(fullPath))) {
+      if (isFullRepo) {
+        errors.push(`${spec.file} is missing; core guardrail test suites cannot be deleted.`);
+      }
+      continue;
+    }
+    const cleaned = stripCommentsPreservingStrings(await readFile(fullPath, 'utf8'));
+    const testCount = [...cleaned.matchAll(/(?:^|\n)\s*test\s*\(/g)].length;
+    if (testCount < spec.minTests) {
+      errors.push(
+        `${spec.file} declares only ${testCount} test cases (minimum ${spec.minTests}); do not delete core guardrail tests.`,
+      );
+    }
+    for (const anchor of spec.anchors) {
+      if (!cleaned.includes(anchor)) {
+        errors.push(
+          `${spec.file} is missing required guardrail regression coverage for "${anchor}"; do not delete core contract assertions.`,
+        );
+      }
+    }
   }
 
   return { ok: errors.length === 0, errors };

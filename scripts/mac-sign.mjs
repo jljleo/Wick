@@ -1,7 +1,18 @@
-import { signAsync } from '@electron/osx-sign';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const helperEntitlements = fileURLToPath(new URL('../build/entitlements.helper.plist', import.meta.url));
+const requireFromRepo = createRequire(import.meta.url);
+
+export function resolveSignAsync() {
+  const builderPkg = requireFromRepo.resolve('electron-builder/package.json');
+  const appBuilderPkg = createRequire(builderPkg).resolve('app-builder-lib/package.json');
+  const { signAsync } = createRequire(appBuilderPkg)('@electron/osx-sign');
+  if (typeof signAsync !== 'function') {
+    throw new Error('Unable to resolve signAsync from electron-builder -> app-builder-lib -> @electron/osx-sign.');
+  }
+  return signAsync;
+}
 
 /**
  * macOS 权限三分：主应用与 Electron 子进程共用 entitlements，但原生 helper 只保留麦克风。
@@ -18,6 +29,7 @@ export function wrapOptionsForFile(previous, entitlementsPath = helperEntitlemen
 }
 
 export default async function sign(configuration) {
+  const signAsync = resolveSignAsync();
   await signAsync({
     ...configuration,
     optionsForFile: wrapOptionsForFile(configuration.optionsForFile),

@@ -179,10 +179,15 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     const cardBox = await page.locator('[data-testid="island-shell"]').boundingBox();
     assert.ok(cardBox && cardBox.width > 0 && cardBox.height > 0, 'drawer island shell should have visible bounds');
     await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
-    await page.waitForTimeout(50);
-    const mouseEventsOnCard = await app.evaluate(() =>
-      (globalThis as typeof globalThis & { __wallaMouseEvents: Array<{ ignore: boolean; forward?: boolean }> }).__wallaMouseEvents);
-    assert.deepEqual(mouseEventsOnCard.at(-1), { ignore: false });
+    let lastMouseEvent: { ignore: boolean; forward?: boolean } | undefined;
+    const pollDeadline = Date.now() + 2_000;
+    while (true) {
+      lastMouseEvent = await app.evaluate(() =>
+        (globalThis as typeof globalThis & { __wallaMouseEvents: Array<{ ignore: boolean; forward?: boolean }> }).__wallaMouseEvents.at(-1));
+      if ((lastMouseEvent && !lastMouseEvent.ignore) || Date.now() >= pollDeadline) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.deepEqual(lastMouseEvent, { ignore: false });
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.focus();
     });

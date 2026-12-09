@@ -14,7 +14,7 @@
     "build": "node scripts/install-oauth-page.mjs && electron-vite build && node scripts/build-macos-helper.mjs",
     "start": "npm run build && electron .",
     "dev": "electron-vite dev",
-    "check": "tsc --noEmit && npm run check:pi-sdk && npm run check:ui",
+    "check": "tsc --noEmit && tsc -p tsconfig.scripts.json --noEmit && npm run check:pi-sdk && npm run check:ui",
     "check:pi-sdk": "node scripts/check-pi-sdk.mjs",
     "check:ui": "node scripts/check-ui-guardrails.mjs",
     "doctor": "node scripts/doctor.mjs",

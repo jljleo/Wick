@@ -18,7 +18,7 @@ const withNetwork = process.argv.includes('--with-network');
 const rootDir = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(join(rootDir, 'package.json'));
 const { _electron: electron } = require('playwright');
-const electronPath = require('electron');
+const electronPath = String(require('electron'));
 
 // dist 里的 helper/worker 必须比源码新，否则跑的是上一次构建的旧逻辑。
 async function newestMtime(dir) {
@@ -69,14 +69,14 @@ try {
   });
   seedStore.close();
 
-  const env = {
-    ...process.env,
-    GOALLEAD_USER_DATA_DIR: userData,
-    GOALLEAD_BRIDGE_PORT: '0',
-    GOALLEAD_VOICE_SMOKE_MOCK: '1',
-  };
-  delete env.ELECTRON_RUN_AS_NODE;
-  delete env.ELECTRON_RENDERER_URL;
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([k, v]) => k !== 'ELECTRON_RUN_AS_NODE' && k !== 'ELECTRON_RENDERER_URL' && typeof v === 'string',
+    ),
+  );
+  env.GOALLEAD_USER_DATA_DIR = userData;
+  env.GOALLEAD_BRIDGE_PORT = '0';
+  env.GOALLEAD_VOICE_SMOKE_MOCK = '1';
 
   app = await electron.launch({
     executablePath: electronPath,
@@ -163,7 +163,7 @@ try {
   await companion.getByRole('button', { name: '停止并识别' }).click();
   await main.waitForFunction(() => {
     const el = document.querySelector('textarea[aria-label="WALLA 消息"]');
-    return Boolean(el && el.value.includes('你好，WALLA'));
+    return el instanceof HTMLTextAreaElement && el.value.includes('你好，WALLA');
   }, null, { timeout: 8000 });
   const homeVal = await main.getByLabel('WALLA 消息').inputValue();
   assert.ok(homeVal.includes('你好，WALLA'), `Expected Home draft transcript, got: ${homeVal}`);

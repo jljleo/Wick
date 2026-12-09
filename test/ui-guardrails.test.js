@@ -478,3 +478,125 @@ test('S10-2：wrapOptionsForFile 只为原生 helper 注入麦克风权限', asy
   const withHelper = wrapOptionsForFile(undefined, '/tmp/helper.plist')(helper);
   assert.deepEqual(withHelper, { entitlements: '/tmp/helper.plist', hardenedRuntime: true });
 });
+
+test('D4：mac-sign 从显式声明依赖解析 signAsync 且不依赖隐式顶层 import', async () => {
+  const { resolveSignAsync } = await import('../scripts/mac-sign.mjs');
+  assert.equal(typeof resolveSignAsync, 'function');
+  assert.equal(typeof resolveSignAsync(), 'function');
+});
+
+test('Rule 22：UI 护栏拦截 src/ 与 scripts/ 中未在 package.json 声明的裸包导入', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-undeclared-import-'));
+  try {
+    await mkdir(join(root, 'src/electron'), { recursive: true });
+    await mkdir(join(root, 'scripts'), { recursive: true });
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'fixture',
+        dependencies: { zod: '^4.0.0' },
+        devDependencies: { electron: '^44.0.0', vitest: '^5.0.0' },
+      }),
+    );
+    await writeFile(
+      join(root, 'src/ok.ts'),
+      [
+        "import { z } from 'zod';",
+        "import { readFile } from 'node:fs/promises';",
+        "import { join } from 'path';",
+        "import { local } from './local.ts';",
+        "import { alias } from '@/foo';",
+        'export const ok = [z, readFile, join, local, alias];',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'src/electron/main.ts'),
+      "import { app } from 'electron';\nexport { app };\n",
+    );
+    await writeFile(
+      join(root, 'scripts/ok-dev.mjs'),
+      "import { defineConfig } from 'vitest/config';\nexport { defineConfig };\n",
+    );
+    await writeFile(
+      join(root, 'scripts/bad.mjs'),
+      "import { signAsync } from '@electron/osx-sign';\nexport { signAsync };\n",
+    );
+    await writeFile(
+      join(root, 'src/bad.ts'),
+      "export const loadGhost = () => import('ghost-pkg/subpath');\n",
+    );
+    await writeFile(
+      join(root, 'src/bad-dev.ts'),
+      "import { describe } from 'vitest';\nexport { describe };\n",
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.match(joined, /scripts\/bad\.mjs imports undeclared package "@electron\/osx-sign"/);
+    assert.match(joined, /src\/bad\.ts imports undeclared package "ghost-pkg"/);
+    assert.match(joined, /src\/bad-dev\.ts imports devDependency "vitest" in src\//);
+    assert.doesNotMatch(joined, /src\/ok\.ts/);
+    assert.doesNotMatch(joined, /src\/electron\/main\.ts/);
+    assert.doesNotMatch(joined, /scripts\/ok-dev\.mjs/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本拦截 rgb/rgba 形式漂移色值并放行冻结令牌与 --accent-soft', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-drifted-rgba-'));
+  try {
+    await mkdir(join(root, 'src/renderer/settings'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/settings/BadColor.tsx'),
+      'export const Bad = () => <div className="bg-[rgba(224,138,26,0.16)] text-[rgb(20, 20, 22)]" />;\n',
+    );
+    await writeFile(
+      join(root, 'src/renderer/settings/GoodColor.tsx'),
+      'export const Good = () => <div className="bg-[var(--accent-soft)] border-[rgba(217,132,22,0.16)]" />;\n',
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.match(joined, /BadColor\.tsx contains drifted theme color/);
+    assert.doesNotMatch(joined, /GoodColor\.tsx/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('A1 / Rule 23：UI 护栏防止核心护栏测试套件被删改或通过注释绕过锚点', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-guardrail-test-lock-'));
+  try {
+    await mkdir(join(root, 'test'), { recursive: true });
+    await writeFile(
+      join(root, 'test/pi-sdk-check.test.js'),
+      [
+        "import { test } from 'node:test';",
+        '// settleCredentialWrites CURRENT_SESSION_VERSION',
+        "test('one', () => {});",
+        "test('two', () => {});",
+      ].join('\n'),
+    );
+
+    const truncated = await checkUiGuardrails(root);
+    assert.equal(truncated.ok, false);
+    const joined = truncated.errors.join('\n');
+    assert.match(joined, /test\/pi-sdk-check\.test\.js declares only 2 test cases \(minimum 8\)/);
+    assert.match(joined, /missing required guardrail regression coverage for "settleCredentialWrites"/);
+    assert.match(joined, /missing required guardrail regression coverage for "CURRENT_SESSION_VERSION"/);
+
+    // 完整仓库布局下，整个核心护栏测试文件被删也必须报错。
+    await rm(join(root, 'test/pi-sdk-check.test.js'));
+    await mkdir(join(root, 'scripts'), { recursive: true });
+    await writeFile(join(root, 'scripts/check-ui-guardrails.mjs'), 'export {};\n');
+    await writeFile(join(root, 'scripts/check-pi-sdk.mjs'), 'export {};\n');
+    const missingSuite = await checkUiGuardrails(root);
+    assert.equal(missingSuite.ok, false);
+    assert.match(missingSuite.errors.join('\n'), /test\/pi-sdk-check\.test\.js is missing; core guardrail test suites cannot be deleted/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

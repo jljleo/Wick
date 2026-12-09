@@ -7,6 +7,9 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 - One feature per directory: `.scratch/<feature-slug>/`
 - The spec is `.scratch/<feature-slug>/spec.md`
 - Implementation issues are one file per ticket at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
+- Codebase audit research slices live under `.scratch/<feature-slug>/research/<NN>-<slice>.md`, synthesized in `.scratch/<feature-slug>/summary.md`
+- Triage and design rulings are recorded in `.scratch/<feature-slug>/decisions.md`
+- Pre-merge code review findings and remediation logs live in `.scratch/<feature-slug>/review-findings.md`
 - Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
 
@@ -32,5 +35,7 @@ Used by `/wayfinder`. The **map** is a file with one **child** file per ticket.
 ## Ticket quality bar (cross-agent handoff)
 
 - Write acceptance criteria as checkable boundary conditions (invalid inputs/error codes, failure fallbacks, invariants, and exact verification commands).
+- Map every file in `Owned files` and every `Item ID` to at least one standalone `- [ ]` acceptance checkbox (never bundle multiple requirements into one compound bullet); before marking a ticket `Status: done`, append an `ID → automated test / verification evidence` table.
 - Inline shared cross-ticket contracts (core types, Zod/IPC schemas, exported signatures, and file ownership) so independent or parallel execution agents never drift; omit internal implementation code.
+- For multi-track or multi-ticket specs, run one fresh session per ticket or track and commit each verified slice before `/code-review`, rather than accumulating 100+ uncommitted files in a single diff.
 - Commit frozen planning/ADR docs (`docs/adr/`, `.scratch/<pivot>/`) separately from feature-wave branches and commit completed slices before `$code-review`, so `git diff <base>...HEAD` cleanly bounds the reviewed diff.
