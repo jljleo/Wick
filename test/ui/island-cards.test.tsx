@@ -430,6 +430,48 @@ describe('IslandDeliveryCard', () => {
     }]));
   });
 
+  test('非浏览器持久化看屏附件也能作为交付缩略图预览', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const sessionId = crypto.randomUUID();
+    const task = fake.seedTask({
+      title: '看屏交付',
+      updatedAt: at(6),
+      primarySessionId: sessionId,
+      status: 'succeeded',
+    }, {
+      events: [{
+        id: 11,
+        agentId: sessionId,
+        runId: null,
+        at: at(6),
+        kind: 'change',
+        text: '已分析桌面截图',
+        exitCode: 0,
+        screenAttachments: [{
+          id: crypto.randomUUID(),
+          source: 'screen',
+          label: '主屏幕',
+          mimeType: 'image/png',
+          ephemeral: false,
+          path: 'screen-demo.png',
+        }],
+      }],
+    });
+    fake.companionState.unreadTaskIds = [task.id];
+    fake.screenshots.set('screen-demo.png', 'data:image/png;base64,iVBORw0KGgo=');
+
+    await mount(fake, <IslandDeliveryCard />);
+
+    expect(await screen.findByText('看屏交付')).toBeInTheDocument();
+    expect(await screen.findByRole('img', { name: '交付截图' })).toBeInTheDocument();
+    await waitFor(() => expect(fake.recordCalls('getTaskScreenshot').at(-1)).toEqual([{
+      taskId: task.id,
+      sessionId,
+      eventId: 11,
+      path: 'screen-demo.png',
+    }]));
+  });
+
   test('四个动作与 Esc 使用 surface 契约，并在未读时清理当前任务', async () => {
     const fake = new FakeGoalLeadBridge();
     const task = fake.seedTask({ title: '交付动作', status: 'succeeded' });

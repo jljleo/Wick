@@ -186,18 +186,12 @@ describe('WALLA shared renderer store', () => {
     log.mockRestore();
   });
 
-  test('浏览器状态点跟随桥接和配对状态', async () => {
+  test('顶栏不再展示浏览器连接计数', async () => {
     const fake = new FakeGoalLeadBridge(); uninstall = fake.installAsWindowGlobal();
     const { container } = render(<App />);
     await screen.findByTestId('nav-workbench');
-    const dot = container.querySelector('.browser-dot');
-    expect(dot).not.toHaveClass('is-online');
-    fake.browserBridgeInfo.pairedBrowsers.push({ browserId: 'test', browserName: '浏览器', approvedAt: Date.now(), connected: true });
-    fake.emitCompanionEvent({ kind: 'sync', scope: 'browser' });
-    await waitFor(() => expect(dot).toHaveClass('is-online'));
-    fake.browserBridgeInfo.running = false;
-    fake.emitCompanionEvent({ kind: 'sync', scope: 'browser' });
-    await waitFor(() => expect(dot).not.toHaveClass('is-online'));
+    expect(container.querySelector('.browser-dot')).toBeNull();
+    expect(screen.queryByRole('button', { name: /浏览器 \d/ })).not.toBeInTheDocument();
   });
 
   test('实际界面的线性图标隐藏于无障碍树', async () => {
@@ -459,4 +453,15 @@ test('⑫：语音错误后点击重试会重新请求语音状态，而不是�
   expect(fake.recordCalls('getVoiceState').length).toBe(before.voice + 1);
   expect(fake.recordCalls('getCompanionState').length).toBe(before.companion);
   await waitFor(() => expect(useAppStore.getState().lastError).toBeNull());
+});
+
+test('S05-2：workspace 同步同时刷新已加载的 Home 详情', async () => {
+  const fake = new FakeGoalLeadBridge();
+  uninstall = fake.installAsWindowGlobal();
+  unsubscribe = await useAppStore.getState().bootstrap();
+  await useAppStore.getState().refreshHome();
+  const home = fake.workspace.home!;
+  fake.workspace.home = { ...home, title: 'WALLA · 已更新' };
+  fake.emitCompanionEvent({ kind: 'sync', scope: 'workspace' });
+  await waitFor(() => expect(useAppStore.getState().homeDetail?.home.title).toBe('WALLA · 已更新'));
 });

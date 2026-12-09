@@ -55,7 +55,7 @@ export function residentProcess(channel: PiChannel, input: AgentOpen, onExit: (e
       });
     }
   });
-  try { channel.send({kind:'agent_open',input}); } catch { channel.kill(); rejectReady(new UserError('Agent 无法启动。')); }
+  try { channel.send({kind:'agent_open',input:{...input,role:input.role ?? 'task'}}); } catch { channel.kill(); rejectReady(new UserError('Agent 无法启动。')); }
   return {
     ready,
     async run(turn) {
@@ -70,6 +70,7 @@ export function residentProcess(channel: PiChannel, input: AgentOpen, onExit: (e
         turn.signal.addEventListener('abort',abort,{once:true});
         safeSend({kind:'agent_turn',runId:turn.id,text:turn.text,
           ...(turn.contextPrompt ? {contextPrompt:turn.contextPrompt} : {}),
+          ...(turn.runtimeContext ? {runtimeContext:turn.runtimeContext} : {}),
           ...(turn.images?.length ? {images:turn.images} : {}),
           ...(turn.ephemeralImages ? {ephemeralImages:true} : {}),
           maxTurns:turn.maxTurns??input.settings.maxTurns});

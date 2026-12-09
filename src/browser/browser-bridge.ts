@@ -10,6 +10,7 @@ import {
   respondBrowserPairingInputSchema,
   revokeBrowserPairingInputSchema,
   validateHttpUrl,
+  type ActiveBrowserTabContext,
   type BrowserBridgeInfo,
   type BrowserCdpEvent,
   type BrowserTab,
@@ -40,7 +41,8 @@ const emptyBridgeConfig = (): BridgeConfig => ({ version: 2, browsers: {} });
 
 type RequestCommandPayload =
   | { type: 'focus_tab'; tabId: number }
-  | { type: 'open_tab'; url: string }
+  | { type: 'open_tab'; url: string; background?: boolean; groupTitle?: string }
+  | { type: 'close_tab'; tabId: number }
   | { type: 'debugger_attach'; tabId: number }
   | { type: 'debugger_detach'; tabId: number }
   | { type: 'debugger_send'; tabId: number; method: string; params?: unknown; sessionId?: string };
@@ -321,13 +323,55 @@ export class BrowserBridgeServer {
     await this.sendRequest(session, { type: 'focus_tab', tabId: parsed.data.tabId });
   }
 
-  async openTab(browserId: string, rawUrl: string): Promise<{ tabId: number }> {
+  async openTab(browserId: string, rawUrl: string, options?: { background?: boolean; groupTitle?: string }): Promise<{ tabId: number }> {
     const url = validateHttpUrl(rawUrl.trim());
     const session = this.requireSession(browserId.trim());
-    const result = await this.sendRequest(session, { type: 'open_tab', url });
+    const groupTitle = options?.groupTitle?.trim().slice(0, 64);
+    const result = await this.sendRequest(session, {
+      type: 'open_tab', url,
+      ...(options?.background !== undefined ? { background: options.background } : {}),
+      ...(groupTitle ? { groupTitle } : {}),
+    });
     const parsed = openTabResultSchema.safeParse(result);
     if (!parsed.success) throw new UserError('浏览器扩展未返回有效的标签页编号。', 502);
     return { tabId: parsed.data.tabId };
+  }
+
+  async closeTab(browserId: string, tabId: number): Promise<void> {
+    const parsed = focusBrowserTabInputSchema.safeParse({ browserId, tabId });
+    if (!parsed.success) throw new UserError('标签页参数无效。', 400);
+    const session = this.requireSession(parsed.data.browserId);
+    await this.sendRequest(session, { type: 'close_tab', tabId: parsed.data.tabId });
+  }
+
+  getActiveForegroundTab(): ActiveBrowserTabContext | null {
+    const valid = (tab: BrowserTab) => {
+      if (!tab.active) return false;
+      try {
+        const url = new URL(tab.url);
+        return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
+      } catch {
+        return false;
+      }
+    };
+    const sessions = [...this.browsers.values()];
+    const toContext = (session: BrowserSession, tab: BrowserTab): ActiveBrowserTabContext => ({
+      browserId: session.browserId,
+      browserName: session.browserName,
+      tabId: tab.tabId,
+      title: tab.title,
+      url: tab.url,
+    });
+    for (const session of sessions) {
+      if (session.focusedWindowId === undefined) continue;
+      const tab = [...session.tabs.values()].find(item => item.windowId === session.focusedWindowId && valid(item));
+      if (tab) return toContext(session, tab);
+    }
+    for (const session of sessions) {
+      const tab = [...session.tabs.values()].find(valid);
+      if (tab) return toContext(session, tab);
+    }
+    return null;
   }
 
   async attachDebugger(browserId: string, tabId: number): Promise<void> {

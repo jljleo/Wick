@@ -175,3 +175,25 @@ test('S09-7：暂停中的任务只接受 4,000 字干预，提交前拦截超�
   await userEvent.click(screen.getByRole('button', { name: '发送' }));
   await waitFor(() => expect(fake.recordCalls('interveneTask')[0]?.[0]).toMatchObject({ taskId: task.id, text: '补充一句' }));
 });
+
+test('其他后台任务运行中时 QuickLook 仍可发送追问排队，已排队任务则禁止重复发送', async () => {
+  const fake = new FakeGoalLeadBridge();
+  fake.seedTask({ title: '正在运行的任务', status: 'running' });
+  const idle = fake.seedTask({ title: '可排队追问的任务', status: 'succeeded', action: '上次结果' });
+  const queued = fake.seedTask({ title: '已在排队的任务', status: 'queued', action: '等待执行' });
+  cleanupBridge = fake.installAsWindowGlobal();
+  await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+  expect(useAppStore.getState().workspace?.busy).toBe(true);
+
+  const { rerender } = render(<QuickLookView taskId={idle.id} onClose={() => {}} />);
+  const input = await screen.findByLabelText('继续微调');
+  expect(input).not.toBeDisabled();
+  await userEvent.type(input, '排队追问内容');
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: idle.id, text: '排队追问内容' }));
+  await waitFor(() => expect(useAppStore.getState().workspace?.tasks.find(item => item.id === idle.id)?.status).toBe('queued'));
+
+  rerender(<QuickLookView taskId={queued.id} onClose={() => {}} />);
+  expect(screen.getByLabelText('继续微调')).toBeDisabled();
+  expect(screen.getByTestId('quick-look-blocked-reason')).toHaveTextContent('任务正在排队中');
+});

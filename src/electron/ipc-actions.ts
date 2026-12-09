@@ -16,6 +16,7 @@ import type { AgentState, PiSettings } from '../pi/pi-contract.ts';
 import type { ConnectionTestResult } from './contract.ts';
 import type { Store } from '../storage/store.ts';
 import type { BrowserTargetContext, Workbench } from '../core/workbench.ts';
+import type { HomeCoordinatorPort } from './home-coordinator.ts';
 import type { DualWindowController } from './window-topology.ts';
 import { setCompanionHotkeyInputSchema,
   setCompanionDraftDirtyInputSchema, setAppPreferencesInputSchema,
@@ -113,6 +114,7 @@ export interface IpcActionDependencies {
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
   voice?: VoiceIpcPort;
+  home?: HomeCoordinatorPort;
   openExternal(url: string): Promise<void>;
   revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
   revealBrowserExtension(): Promise<void>;
@@ -140,8 +142,12 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const configIdle = () => {
     if (agentRuntime.snapshot().configurationLocked) throw new UserError('设置或认证进行中，请完成后重试。', 409);
   };
-  const providerInUse = (provider: string) => lead.workspace().tasks.some(task =>
-    task.status === 'running' && task.participants.some(participant => participant.model.provider === provider));
+  const providerInUse = (provider: string) => {
+    const workspace = lead.workspace();
+    const tasks = [...workspace.tasks, ...(workspace.home ? [workspace.home] : [])];
+    return tasks.some(task => task.status === 'running'
+      && task.participants.some(participant => participant.model.provider === provider));
+  };
   const resolveBrowserTarget = (target: FocusBrowserTabInput | undefined): BrowserTargetContext | undefined => {
     if (!target) return undefined;
     const browser = browserBridge.getTree().browsers.find(item => item.browserId === target.browserId);
@@ -189,6 +195,25 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     await dependencies.revealDirectory?.(input.kind);
   });
   register('getWorkspace', empty, () => lead.workspace());
+  const requireHome = (): HomeCoordinatorPort => {
+    if (!dependencies.home) throw new UserError('专属对话尚未就绪。', 503);
+    return dependencies.home;
+  };
+  register('getHome', empty, () => requireHome().getHomeDetail());
+  register('sendHomeMessage', z.object({
+    text: z.string().max(20000),
+    requestId: z.uuid().optional(),
+    stagedImageIds,
+  }).strict().superRefine((input, context) => {
+    if (!input.text.trim() && !input.stagedImageIds?.length) {
+      context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
+    }
+  }), async input => {
+    void dependencies.voice?.interruptPlayback();
+    return (await requireHome().sendHomeMessage(input)).detail;
+  });
+  register('reassignContinuedTask', z.object({ dispatchId: z.uuid() }).strict(),
+    input => requireHome().reassignContinuedTask(input));
   register('createTask', z.object({
     title: taskTitleSchema,
     model: piModelSelectionSchema.optional(),

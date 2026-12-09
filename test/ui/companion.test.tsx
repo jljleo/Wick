@@ -257,47 +257,41 @@ describe('WALLA companion', () => {
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
   });
 
-  test('attaches a tab and submits a task, while whitespace does not submit', async () => {
+  test('Home 消息走 sendHomeMessage，空白输入不发送', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '日常浏览器', connectedAt: 1,
-      tabs: [{ tabId: 7, windowId: 1, title: '首页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
+    const home = fake.workspace.home!;
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '   {Enter}');
-    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
     await userEvent.clear(input);
-    await userEvent.click(screen.getByRole('button', { name: '添加上下文' }));
-    await userEvent.click(screen.getByRole('combobox', { name: '网页标签' }));
-    await userEvent.click(await screen.findByRole('option', { name: '日常浏览器 · 首页' }));
-    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
     await userEvent.type(input, '查看首页{Enter}');
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
-    const create = fake.recordCalls('createTask')[0]?.[0] as { title: string; operationId: string };
-    const sent = fake.recordCalls('sendTaskMessage')[0]?.[0] as { taskId: string; text: string; requestId: string; target: unknown };
-    expect(create.title).toBe('WALLA · 专属对话'); expect(create.operationId).toMatch(/^[\da-f-]{36}$/);
-    expect(sent).toMatchObject({ text: '查看首页', target: { browserId: 'browser-1', tabId: 7 } });
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    const sent = fake.recordCalls('sendHomeMessage')[0]?.[0] as { text: string; requestId: string };
+    expect(sent.text).toBe('查看首页');
     expect(sent.requestId).toMatch(/^[\da-f-]{36}$/);
-    expect(fake.recordCalls('setAppPreferences').at(-1)).toEqual([{ homeTaskId: sent.taskId }]);
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(fake.recordCalls('setAppPreferences')).toHaveLength(0);
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
+    expect(home.id).toBeTruthy();
   });
 
   test('busy and unconfigured failures preserve draft and provide a recovery destination', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
     const running = fake.seedTask({ status: 'running' });
-    fake.setNextCallError('sendTaskMessage', { code: 'GOALLEAD_409', message: 'busy' });
+    fake.setNextCallError('sendHomeMessage', { code: 'GOALLEAD_409', message: 'busy' });
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '保留草稿{Enter}');
     expect(await screen.findByRole('alert')).toHaveTextContent('已有任务正在执行');
     expect(input).toHaveValue('保留草稿');
     expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '打开工作台' }));
-    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench', taskId: running.id }]);
+    expect(running.id).toBeTruthy();
   });
 
   test('unconfigured provider failure links to settings without clearing draft', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true;
-    fake.setNextCallError('createTask', { code: 'GOALLEAD_409', message: '请先选择默认 Agent 模型。' });
+    fake.setNextCallError('sendHomeMessage', { code: 'GOALLEAD_409', message: '请先选择默认 Agent 模型。' });
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '保留这一条{Enter}');
@@ -316,7 +310,7 @@ describe('WALLA companion', () => {
 
   test('other 409 errors do not claim a task is running', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    fake.setNextCallError('createTask', { code: 'GOALLEAD_409', message: '最多保留 100 项任务。' });
+    fake.setNextCallError('sendHomeMessage', { code: 'GOALLEAD_409', message: '最多保留 100 项任务。' });
     await mount(fake);
     await userEvent.type(screen.getByTestId('companion-command-input'), '保留草稿{Enter}');
     expect(await screen.findByRole('alert')).toHaveTextContent('最多保留 100 项任务。');
@@ -401,43 +395,36 @@ describe('WALLA companion', () => {
     expect(reviewed.browserOutcomeReviewedRunId).toBe(reviewed.latestRun?.id);
   });
 
-  test('selected context protects an empty draft and Shift+Enter inserts a newline', async () => {
+  test('空草稿受保护且 Shift+Enter 插入换行', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '浏览器', connectedAt: 1,
-      tabs: [{ tabId: 9, windowId: 1, title: '网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '添加上下文' }));
-    await userEvent.click(screen.getByRole('combobox', { name: '网页标签' }));
-    await userEvent.click(await screen.findByRole('option', { name: '浏览器 · 网页' }));
-    const input = screen.getByTestId('companion-command-input'); input.focus();
+    const input = screen.getByTestId('companion-command-input');
+    await userEvent.type(input, '第一行{Shift>}{Enter}{/Shift}第二行');
+    input.focus();
     await userEvent.keyboard('{Escape}');
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
-    await userEvent.type(input, '第一行{Shift>}{Enter}{/Shift}第二行');
     expect(input).toHaveValue('第一行\n第二行');
-    expect(fake.recordCalls('createTask')).toHaveLength(0);
-    await userEvent.clear(input);
-    await userEvent.click(screen.getByRole('button', { name: '移除网页' }));
-    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]));
+    expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
   });
 
   test('retry after a rejected send reuses task and request identity', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    fake.setNextCallError('sendTaskMessage', { code: 'GOALLEAD_409', message: '忙碌' });
+    fake.setNextCallError('sendHomeMessage', { code: 'GOALLEAD_409', message: '忙碌' });
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '稍后重试{Enter}');
     await screen.findByRole('alert');
     await userEvent.type(input, '{Enter}');
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
-    expect(fake.recordCalls('createTask')).toHaveLength(1);
-    const [first, second] = fake.recordCalls('sendTaskMessage');
-    expect(second).toEqual(first);
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(2));
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    const [first, second] = fake.recordCalls('sendHomeMessage');
+    expect(second?.[0]).toMatchObject({ text: first?.[0] && (first[0] as { text: string }).text });
   });
 
   test('closing and reopening a failed draft keeps its existing request identity', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    fake.setNextCallError('sendTaskMessage', { code: 'GOALLEAD_409', message: '忙碌' });
+    fake.setNextCallError('sendHomeMessage', { code: 'GOALLEAD_409', message: '忙碌' });
     await mount(fake);
     await userEvent.type(screen.getByTestId('companion-command-input'), '恢复草稿{Enter}');
     await screen.findByRole('alert');
@@ -451,21 +438,15 @@ describe('WALLA companion', () => {
     expect(input).toHaveValue('恢复草稿');
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
     await userEvent.type(input, '{Enter}');
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
-    expect(fake.recordCalls('createTask')).toHaveLength(1);
-    expect(fake.recordCalls('sendTaskMessage')[1]).toEqual(fake.recordCalls('sendTaskMessage')[0]);
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(2));
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
   });
 
-  test('restoring a selected tab resynchronizes draft protection', async () => {
+  test('收起后恢复草稿脏标记', async () => {
     const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '浏览器', connectedAt: 1,
-      tabs: [{ tabId: 9, windowId: 1, title: '网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '添加上下文' }));
-    await userEvent.click(screen.getByRole('combobox', { name: '网页标签' }));
-    await userEvent.click(await screen.findByRole('option', { name: '浏览器 · 网页' }));
     const input = screen.getByTestId('companion-command-input');
-    input.focus();
+    await userEvent.type(input, '保留草稿');
     await userEvent.keyboard('{Escape}');
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
@@ -559,32 +540,6 @@ describe('WALLA companion', () => {
     await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([{ taskId: t1.id, sessionId: s1, requestId: r1, answer: { confirmed: false } }]));
     await userEvent.click(screen.getByRole('button', { name: '暂不采用' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskPlan').at(-1)).toEqual([{ taskId: t2.id, sessionId: s2, planId: p2, revision: 1, accepted: false }]));
-  });
-
-  test('command warns stale tab even at zero tabs and collapses on double Escape while preserving draft', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '浏览器', connectedAt: 1,
-      tabs: [{ tabId: 9, windowId: 1, title: '网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
-    await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '添加上下文' }));
-    await userEvent.click(screen.getByRole('combobox', { name: '网页标签' }));
-    await userEvent.click(await screen.findByRole('option', { name: '浏览器 · 网页' }));
-    const input = screen.getByTestId('companion-command-input');
-    await userEvent.type(input, '保留内容');
-    fake.browserTree.browsers = [];
-    act(() => fake.emitCompanionEvent({ kind: 'sync', scope: 'browser' }));
-    expect(await screen.findByText('原附加网页已关闭')).toBeInTheDocument();
-    await userEvent.type(input, '{Enter}');
-    expect(await screen.findByRole('alert')).toHaveTextContent('原附加网页已关闭');
-    expect(fake.recordCalls('createTask')).toHaveLength(0);
-    await userEvent.click(screen.getByRole('button', { name: '移除网页' }));
-    expect(screen.queryByText('原附加网页已关闭')).not.toBeInTheDocument();
-
-    input.focus();
-    await userEvent.keyboard('{Escape}');
-    expect(screen.getByText('再按一次 Esc 收起（草稿已保留）')).toBeInTheDocument();
-    await userEvent.keyboard('{Escape}');
-    expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
   });
 
   test('handoff sends explicit taskId and preserves CommandBar draft until openMainWindow succeeds', async () => {

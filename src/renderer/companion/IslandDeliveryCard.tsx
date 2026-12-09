@@ -6,6 +6,7 @@ import { selectWorkTasks, useAppStore } from '../store/app-store.ts';
 import { Badge } from '../components/ui/badge.tsx';
 import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
 import { getCachedScreenshot, rememberScreenshot } from '../lib/screenshot-cache.ts';
+import { findLatestEventScreenshot } from '../lib/event-artifacts.ts';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-cards.css';
 
@@ -31,7 +32,7 @@ export function IslandDeliveryCard(_props: IslandDeliveryCardProps): JSX.Element
   const unreadTask = tasks.find(task => unreadIds.includes(task.id));
   const recentTask = tasks.find(task => task.status === 'succeeded'
     || details[task.id]?.messages.some(message => message.role === 'assistant')
-    || details[task.id]?.events.some(event => event.browserAction?.screenshot));
+    || Boolean(findLatestEventScreenshot(details[task.id]?.events ?? [])));
   const task = unreadTask ?? recentTask ?? null;
   const unread = Boolean(task && unreadIds.includes(task.id));
   const detail = task ? details[task.id] : undefined;
@@ -44,18 +45,13 @@ export function IslandDeliveryCard(_props: IslandDeliveryCardProps): JSX.Element
     void refreshTask(task.id).catch(() => {});
   }, [task?.id, detail, refreshTask]);
 
-  const artifact = task
-    ? [...(detail?.events ?? [])].reverse().find(event => event.browserAction?.screenshot)
-    : undefined;
-  const imagePath = artifact?.browserAction?.screenshot;
-  const cacheKey = task && artifact && imagePath
-    ? `${task.id}:${artifact.agentId}:${artifact.id}:browser:${imagePath}`
-    : null;
+  const artifact = task ? findLatestEventScreenshot(detail?.events ?? []) : null;
+  const cacheKey = task && artifact ? `${task.id}:${artifact.key}` : null;
 
   useEffect(() => {
     let active = true;
     setThumbnail(null);
-    if (!task || !artifact || !imagePath || !cacheKey) return () => { active = false; };
+    if (!task || !artifact || !cacheKey) return () => { active = false; };
     const cached = getCachedScreenshot(cacheKey);
     if (cached !== undefined) {
       setThumbnail(cached);
@@ -63,15 +59,15 @@ export function IslandDeliveryCard(_props: IslandDeliveryCardProps): JSX.Element
     }
     void getDesktopApi().getTaskScreenshot({
       taskId: task.id,
-      sessionId: artifact.agentId,
-      eventId: artifact.id,
-      path: imagePath,
+      sessionId: artifact.sessionId,
+      eventId: artifact.eventId,
+      path: artifact.path,
     }).then(image => {
       rememberScreenshot(cacheKey, image);
       if (active) setThumbnail(image);
     }).catch(() => {});
     return () => { active = false; };
-  }, [task?.id, artifact?.id, imagePath, cacheKey]);
+  }, [task?.id, artifact?.eventId, artifact?.path, cacheKey]);
 
   const clearUnread = unread && task ? { clearUnreadTaskIds: [task.id] } : {};
   const preview = () => {

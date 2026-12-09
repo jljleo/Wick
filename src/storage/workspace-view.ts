@@ -1,12 +1,12 @@
 import type { Store } from './store.ts';
-import type { PendingAction, TaskDetail, TaskRecord, TaskStatus, TaskSummary, UsageTotals } from './workspace-contract.ts';
+import type { HomeDetail, HomeTaskRef, PendingAction, TaskDetail, TaskRecord, TaskStatus, TaskSummary, UsageTotals } from './workspace-contract.ts';
 import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
 
 /** Capability-owned judgement of an unconfirmed external side effect; storage stays adapter-agnostic. */
 export type SideEffectReview = (run: AgentTurn | null, events: AgentStoredEvent[] | undefined) => boolean;
 
 export function taskSummary(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview,
-  preload?: { task?: TaskRecord; usage?: UsageTotals | null }): TaskSummary {
+  preload?: { task?: TaskRecord; usage?: UsageTotals | null; queued?: boolean }): TaskSummary {
   const task = preload?.task ?? store.workspace.task(taskId);
   const members = store.workspace.participants(taskId);
   const records = members.map(member => store.agents.get(member.sessionId));
@@ -44,6 +44,7 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
     : undefined;
   let status: TaskStatus = 'idle';
   if (task.paused) status = 'paused';
+  else if (preload?.queued) status = 'queued';
   else if (pending.length) status = 'waiting';
   else if (active) status = 'running';
   else if (failed) status = 'failed';
@@ -79,8 +80,9 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
   };
 }
 
-export function taskDetail(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview): TaskDetail {
-  const task = taskSummary(store, taskId, isSideEffectUncertain);
+export function taskDetail(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview,
+  options: { queued?: boolean } = {}): TaskDetail {
+  const task = taskSummary(store, taskId, isSideEffectUncertain, { queued: options.queued });
   const names = new Map(task.participants.map(member => [member.sessionId, member.name]));
   const history = store.agents.participantHistory([...names.keys()]);
   const latestRunEvents = task.browserOutcomeUncertain && task.latestRun
@@ -99,4 +101,40 @@ export function taskDetail(store: Store, taskId: string, isSideEffectUncertain: 
     events: [...events.values()].sort((a, b) => a.id - b.id),
     runs: history.runs,
   };
+}
+
+export function homeDetail(store: Store, homeTaskId: string, isSideEffectUncertain: SideEffectReview,
+  options: { queued?: boolean; queuedTaskIds?: Set<string> } = {}): HomeDetail {
+  const detail = taskDetail(store, homeTaskId, isSideEffectUncertain, options);
+  const tasks = new Map(store.workspace.tasks().map(task => [task.id, task]));
+  const summaries = new Map<string, TaskSummary>();
+  const summaryFor = (taskId: string) => {
+    if (!summaries.has(taskId)) summaries.set(taskId, taskSummary(store, taskId, isSideEffectUncertain,
+      options.queuedTaskIds ? { queued: options.queuedTaskIds.has(taskId) } : undefined));
+    return summaries.get(taskId)!;
+  };
+  const dispatchEvents = store.agents.taskDispatchEvents(store.workspace.task(homeTaskId).primarySessionId);
+  const reassigned = new Set(dispatchEvents.flatMap(event => event.taskDispatch?.kind === 'reassigned'
+    && event.taskDispatch.targetRunId ? [event.taskDispatch.targetRunId] : []));
+  const refs: HomeTaskRef[] = dispatchEvents.flatMap(event => {
+    const dispatch = event.taskDispatch;
+    if (!dispatch) return [];
+    const refs = dispatch.taskIds.map(taskId => {
+      const task = tasks.get(taskId);
+      return task
+        ? { taskId, title: task.title, status: summaryFor(taskId).status, archived: task.archivedAt !== null }
+        : { taskId, title: '已删除的任务', status: 'deleted' as const, archived: false };
+    });
+    const target = dispatch.targetTaskId ? tasks.get(dispatch.targetTaskId) : undefined;
+    const canReassign = dispatch.kind === 'continued' && Boolean(target) && !target!.home
+      && !reassigned.has(dispatch.targetRunId ?? '');
+    return [{
+      dispatchId: dispatch.dispatchId, eventId: event.id, at: event.at, kind: dispatch.kind,
+      tasks: refs, canReassign,
+      ...(dispatch.targetTaskId ? { targetTaskId: dispatch.targetTaskId } : {}),
+      ...(dispatch.targetRunId ? { targetRunId: dispatch.targetRunId } : {}),
+      ...(dispatch.supersededByTaskId ? { supersededByTaskId: dispatch.supersededByTaskId } : {}),
+    }];
+  });
+  return { ...detail, home: detail.task, taskRefs: refs };
 }

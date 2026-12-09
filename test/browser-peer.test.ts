@@ -7,6 +7,7 @@ import { chromium, type CDPSession, type Page } from 'playwright-core';
 import { randomUUID } from 'node:crypto';
 import { agentStoredEventSchema, peerResultSchema } from '../src/core/agent-contract.ts';
 import { BrowserCapability } from '../src/browser/browser-capability.ts';
+import { CapabilityHub } from '../src/core/capability-hub.ts';
 import { browserResultDataSchema } from '../src/browser/browser-bridge-contract.ts';
 import { browserActionSchema } from '../src/browser/browser-bridge-contract.ts';
 import { createBrowserTools } from '../src/pi/pi-browser.ts';
@@ -59,10 +60,10 @@ test('list_tabs 只向模型返回已授权浏览器和标签，审批信息留�
       .execute('call', {}, undefined, undefined, undefined as never);
     const text = output.content.map(block => block.type === 'text' ? block.text : '').join('');
     assert.deepEqual(JSON.parse(text), { kind: 'capability', ok: true, data: { tree: {
-      running: tree.running, port: tree.port, error: tree.error,
-      browsers: tree.browsers.map(({ focusedWindowId: _focusedWindowId, ...browser }) => browser),
+      running: tree.running, port: tree.port, error: tree.error, browsers: tree.browsers,
     } } });
-    for (const field of ['pendingPairings', 'requestId', 'verificationCode', 'createdAt', 'expiresAt', 'focusedWindowId']) {
+    assert.match(text, /"focusedWindowId":1/, 'list_tabs 必须保留聚焦窗口信息以判断前台活跃标签');
+    for (const field of ['pendingPairings', 'requestId', 'verificationCode', 'createdAt', 'expiresAt']) {
       assert.equal(text.includes(`"${field}"`), false, `模型输出不得包含 ${field}`);
     }
     assert.match(text, /chrome-1/);
@@ -187,7 +188,7 @@ test('Workbench 记录浏览器动作并在执行结束后释放驱动', async (
   }
 });
 
-test('驱动释放失败保留当前失败结果，后续纯消息与浏览器动作使用新 peer', async () => {
+test('驱动释放失败不篡改成功终态，后续纯消息与浏览器动作使用新 peer', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-browser-peer-close-'));
   const store = new Store(join(root, 'tasks.sqlite'));
   let useBrowser = true;
@@ -212,7 +213,7 @@ test('驱动释放失败保留当前失败结果，后续纯消息与浏览器�
     const task = lead.createTask({ title: '释放失败' });
     lead.sendTaskMessage({ taskId: task.id, text: '读取标签' });
     await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).runs[0]?.status, 'failed');
+    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
 
     useBrowser = false;
     lead.sendTaskMessage({ taskId: task.id, text: '普通消息' });
@@ -489,6 +490,102 @@ test('browserAction 触发并解除未知结果核对门禁（只读和执行前
   }
 });
 
+test('S04-9：open_tab 默认后台创建并逐票登记，closeCreatedTabs 只关闭自建标签', async () => {
+  const bridge = new BrowserBridgeServer({ directory: tmpdir(), extensionPath: '/fixture', port: 0 });
+  const options: Array<{ background?: boolean } | undefined> = [];
+  const closed: Array<{ browserId: string; tabId: number }> = [];
+  bridge.openTab = async (_browserId, _url, next) => {
+    options.push(next);
+    return { tabId: 40 + options.length };
+  };
+  bridge.closeTab = async (browserId, tabId) => {
+    closed.push({ browserId, tabId });
+    if (tabId === 42) throw new UserError('目标标签页不存在', 404);
+  };
+  const peer = new BrowserPeerSession(bridge, tmpdir());
+  try {
+    await peer.execute({ name: 'open_tab', browserId: 'chrome-1', url: 'https://example.org/a' });
+    await peer.execute({ name: 'open_tab', browserId: 'chrome-1', url: 'https://example.org/b', background: false });
+    assert.deepEqual(options, [{ background: true }, { background: false }]);
+    assert.deepEqual(peer.createdTabs(), [
+      { browserId: 'chrome-1', tabId: 41 },
+      { browserId: 'chrome-1', tabId: 42 },
+    ]);
+    await peer.closeCreatedTabs();
+    assert.deepEqual(closed, [
+      { browserId: 'chrome-1', tabId: 41 },
+      { browserId: 'chrome-1', tabId: 42 },
+    ], '单个标签关闭失败不得阻断其余自建标签清理');
+    assert.deepEqual(peer.createdTabs(), []);
+  } finally {
+    await peer.close();
+    await bridge.close();
+  }
+});
+
+test('S04-9：cleanupTempTabs 仅在允许时关闭自建标签，常规清理与禁止模式零关闭', async () => {
+  const closed: Array<{ browserId: string; tabId: number }> = [];
+  let peerClosed = 0;
+  const capability = new BrowserCapability(() => ({
+    async execute() { return {}; },
+    async close() { peerClosed += 1; },
+    createdTabs() { return [{ browserId: 'chrome-1', tabId: 77 }]; },
+    async closeCreatedTabs() { closed.push({ browserId: 'chrome-1', tabId: 77 }); },
+  }));
+  const session = { sessionId: randomUUID(), directory: tmpdir() };
+  const run = () => ({ session, runId: randomUUID(), signal: new AbortController().signal, active: () => true });
+
+  await capability.execute(run(), { name: 'list_tabs' });
+  assert.deepEqual(capability.getCreatedTabs(session.sessionId), [{ browserId: 'chrome-1', tabId: 77 }]);
+  await capability.cleanupTempTabs(session.sessionId, { allowCloseTempTabs: false });
+  assert.deepEqual(closed, [], '禁止清理时绝不关闭任何标签');
+  assert.equal(peerClosed, 1, '仍须释放调试连接');
+
+  await capability.execute(run(), { name: 'list_tabs' });
+  await capability.cleanupSession(session.sessionId);
+  assert.deepEqual(closed, [], '常规停止/取消/失败清理绝不关闭标签');
+  assert.equal(peerClosed, 2);
+
+  await capability.execute(run(), { name: 'list_tabs' });
+  await capability.cleanupTempTabs(session.sessionId, { allowCloseTempTabs: true });
+  assert.deepEqual(closed, [{ browserId: 'chrome-1', tabId: 77 }]);
+  assert.equal(peerClosed, 3);
+});
+
+test('S02-14：CapabilityHub 统一聚合 runtimeContext、abort 事件保留与 onRunSettled 清理', async () => {
+  const closed: Array<{ browserId: string; tabId: number }> = [];
+  const browser = new BrowserCapability(
+    () => ({
+      async execute() { return {}; },
+      async close() {},
+      createdTabs() { return [{ browserId: 'chrome-1', tabId: 91 }]; },
+      async closeCreatedTabs() { closed.push({ browserId: 'chrome-1', tabId: 91 }); },
+    }),
+    () => ({ browserId: 'chrome-1', browserName: 'Chrome', tabId: 12, title: '示例页', url: 'https://example.org/a' }),
+  );
+  const hub = new CapabilityHub().register(browser);
+  const session = { sessionId: randomUUID(), directory: tmpdir() };
+  const run = () => ({ session, runId: randomUUID(), signal: new AbortController().signal, active: () => true });
+
+  const lines = await hub.collectRuntimeContext(session.sessionId);
+  assert.deepEqual(lines, ['当前 Chrome 前台标签页：示例页 — https://example.org/a']);
+  assert.equal(hub.preservesEventOnAbort({ kind: 'status', text: '普通状态', exitCode: null }), false);
+  assert.equal(hub.preservesEventOnAbort({
+    kind: 'status',
+    text: '浏览器动作 click',
+    exitCode: null,
+    browserAction: { name: 'click', browserId: 'chrome-1', tabId: 12, outcome: 'completed', summary: '已点击' },
+  }), true);
+
+  await hub.execute(run(), 'browser', { name: 'list_tabs' });
+  await hub.onRunSettled(session.sessionId, { status: 'succeeded', outcomeUncertain: true });
+  assert.deepEqual(closed, [], '结果不确定时 onRunSettled 不关闭自建标签');
+
+  await hub.execute(run(), 'browser', { name: 'list_tabs' });
+  await hub.onRunSettled(session.sessionId, { status: 'succeeded', outcomeUncertain: false });
+  assert.deepEqual(closed, [{ browserId: 'chrome-1', tabId: 91 }], '确定成功时 onRunSettled 关闭自建标签');
+});
+
 test('BrowserCapability 在能力 seam 校验 openedTab 并生成动作摘要', async () => {
   for (const invalidOpenedTab of [
     { tabId: 0, title: 'bad', url: 'https://example.com' },
@@ -642,6 +739,7 @@ test('BrowserPeerSession click 捕获即时与短异步 openerTabId 新标签，
     const delayedClick = await peer.execute({ name: 'click', browserId: 'chrome-1', tabId: 1, ref: spawnRef });
     clearTimeout(delayedTimer);
     assert.deepEqual(delayedClick.openedTab, { tabId: 3, title: 'Derived Delayed', url: 'https://example.com/3' });
+    assert.deepEqual(peer.createdTabs(), [], '点击打开的新标签可能由用户创建，不能登记为可关闭的临时标签');
 
     // 已连接驱动时捕获高清 PNG，且不再额外调用 debugger_attach
     const attachBeforeShot = attachCalls;

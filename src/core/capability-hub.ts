@@ -13,6 +13,7 @@ export type CapabilityRun = {
 };
 
 export type CapabilityError = { code: string; message: string };
+export type CapabilityRunSettlement = { status: 'succeeded' | 'failed' | 'cancelled'; outcomeUncertain: boolean };
 export type CapabilityOutcome = {
   /** Standardized event persisted by the host for this action. */
   event: AgentEvent | null;
@@ -33,6 +34,12 @@ export interface CapabilityAdapter {
   resolveArtifactPath(input: { session: CapabilitySession; event: AgentStoredEvent; path: string }): Promise<string | null>;
   captureMilestone(run: CapabilityRun, reason: 'delivery' | 'user_input'): Promise<AgentEvent | null>;
   isOutcomeUncertain(run: AgentTurn | null | undefined, events: AgentStoredEvent[] | undefined): boolean;
+  /** Optional dynamic per-turn runtime context line injected into the latest user message. */
+  runtimeContext?(sessionId: string): Promise<string | null> | string | null;
+  /** Whether an event emitted after run abort still carries terminal external-action evidence worth persisting. */
+  preservesEventOnAbort?(event: AgentEvent): boolean;
+  /** Optional post-run lifecycle hook called before generic session cleanup. */
+  onRunSettled?(sessionId: string, outcome: CapabilityRunSettlement): Promise<void>;
   cleanupSession(sessionId: string): Promise<void>;
 }
 
@@ -82,6 +89,30 @@ export class CapabilityHub {
       if (adapter.isOutcomeUncertain(run, events)) return true;
     }
     return false;
+  }
+
+  async collectRuntimeContext(sessionId: string): Promise<string[]> {
+    const lines: string[] = [];
+    for (const adapter of this.#adapters.values()) {
+      const line = await adapter.runtimeContext?.(sessionId);
+      if (line?.trim()) lines.push(line.trim());
+    }
+    return lines;
+  }
+
+  preservesEventOnAbort(event: AgentEvent): boolean {
+    for (const adapter of this.#adapters.values()) {
+      if (adapter.preservesEventOnAbort?.(event)) return true;
+    }
+    return false;
+  }
+
+  async onRunSettled(sessionId: string, outcome: CapabilityRunSettlement): Promise<void> {
+    const results = await Promise.allSettled(
+      [...this.#adapters.values()].map(adapter => adapter.onRunSettled?.(sessionId, outcome)),
+    );
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed?.status === 'rejected') throw failed.reason;
   }
 
   // Every adapter gets a release attempt; the first failure is rethrown so a leaked driver is never reported as success.

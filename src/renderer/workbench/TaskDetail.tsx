@@ -55,6 +55,15 @@ export function TaskDetail({
   const contentRef = useRef<HTMLDivElement>(null);
   const pinnedBottomRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const browserTree = useAppStore(state => state.browserTree);
+  const pairingPattern = /目标浏览器尚未连接|浏览器扩展连接已断开|重新发起配对|login_required|anti_bot|dynamic_spa_empty|需要登录|人机验证/;
+  const needsBrowserPairing = !browserTree?.browsers.length && (pairingPattern.test(error)
+    || pairingPattern.test(task.error ?? '')
+    || pairingPattern.test(task.latestRun?.error ?? '')
+    || (detail?.events.some(event => pairingPattern.test(event.text)) ?? false)
+    || (detail?.events.some(event => pairingPattern.test(
+      [event.plan?.summary, event.plan?.details, event.plan?.reason].filter(Boolean).join(' '))) ?? false)
+    || task.pending.some(item => pairingPattern.test(item.request?.prompt ?? item.plan?.summary ?? '')));
 
   useEffect(() => {
     setTitle(task.title);
@@ -217,6 +226,18 @@ export function TaskDetail({
                 sideOffset={4}
                 className="grid min-w-[160px] gap-0.5 p-1"
               >
+                {(task.status === 'running' || task.status === 'queued') && (
+                  <PopoverMenuItem
+                    disabled={working}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void run(() => getDesktopApi().cancelTask({ taskId: task.id }));
+                    }}
+                  >
+                    <Stop size={12} aria-hidden="true" />
+                    <span>{task.status === 'queued' ? '取消排队' : '停止任务'}</span>
+                  </PopoverMenuItem>
+                )}
                 <PopoverMenuItem
                   disabled={working}
                   onClick={() => {
@@ -296,6 +317,14 @@ export function TaskDetail({
         <p role="alert" className="workbench-error mx-auto mt-3 mb-0 w-[calc(100%-48px)] max-w-[768px] rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--status-red)]">
           {error}
         </p>
+      )}
+      {needsBrowserPairing && (
+        <div className="mx-auto mt-2 flex w-[calc(100%-48px)] max-w-[768px] flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--accent-soft)]/40 px-3 py-2 text-[12px] text-[var(--accent-text)]">
+          <span>需要连接日常浏览器才能继续操作网页。</span>
+          <Button type="button" variant="secondary" size="xs" onClick={() => void getDesktopApi().openMainWindow({ view: 'settings', settingsSection: 'browser' })}>
+            前往设置配对浏览器扩展
+          </Button>
+        </div>
       )}
 
       <div

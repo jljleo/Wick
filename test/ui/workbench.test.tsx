@@ -89,24 +89,6 @@ describe('WALLA workbench', () => {
     expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
   });
 
-  test('@ 菜单点击触发按钮后不闪退，且锚定在输入区上方', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    fake.seedTask({ title: '可提及任务' });
-    await mount(fake);
-    const textarea = screen.getByLabelText('WALLA 消息');
-    await userEvent.click(textarea);
-    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
-    expect(await screen.findByRole('listbox', { name: '选择任务' })).toBeInTheDocument();
-    await new Promise(resolve => setTimeout(resolve, 180));
-    expect(screen.getByRole('listbox', { name: '选择任务' })).toBeInTheDocument();
-    const picker = screen.getByRole('listbox', { name: '选择任务' }).parentElement;
-    expect(picker).toHaveAttribute('data-side', 'top');
-    const anchor = document.querySelector('.permanent-composer > .h-0');
-    expect(anchor).not.toBeNull();
-    await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('listbox', { name: '选择任务' })).not.toBeInTheDocument());
-  });
-
   test('输入区区分 Task 实际模型与常驻默认模型', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const task = fake.seedTask({ title: '专属模型任务' });
@@ -118,46 +100,7 @@ describe('WALLA workbench', () => {
     expect(screen.queryByText('task-special-model')).not.toBeInTheDocument();
   });
 
-  test('[X-2]：语音入口跟随所选目的地，独立任务模式给出禁用提示而不劫持 Home', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    const home = fake.seedTask({ title: 'WALLA · 专属对话' });
-    const work = fake.seedTask({ title: '语音目标' });
-    fake.companionState.homeTaskId = home.id;
-    await mount(fake);
-
-    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
-    await userEvent.click(screen.getByRole('option', { name: '语音目标' }));
-    await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
-    await waitFor(() => expect(fake.recordCalls('startVoiceCapture').at(-1)?.[0]).toMatchObject({
-      target: { kind: 'task', taskId: work.id },
-    }));
-
-    await userEvent.click(screen.getByRole('button', { name: '取消指定任务' }));
-    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
-    await userEvent.click(screen.getByRole('button', { name: '新建独立任务' }));
-    // 语音按钮的文案会随语音阶段变化，这里按图标按钮的可访问名范围断言禁用态。
-    const voice = screen.getByRole('button', { name: /语音输入|停止并识别/ });
-    expect(voice).toBeDisabled();
-  });
-
-  test('S08-1：专属对话直接渲染待处理事项，并能停止正在执行的 Home', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    const home = fake.seedTask({ title: 'WALLA · 专属对话', status: 'running' });
-    fake.companionState.homeTaskId = home.id;
-    fake.workspace.tasks[0]!.pending = [{
-      sessionId: home.primarySessionId,
-      agentName: 'WALLA',
-      plan: null,
-      request: { kind: 'input', requestId: crypto.randomUUID(), prompt: '补充一下目标', options: [] },
-    }];
-    await mount(fake);
-    expect(await screen.findByLabelText('待处理事项')).toBeInTheDocument();
-    expect(screen.getByText('补充一下目标')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '停止' }));
-    await waitFor(() => expect(fake.recordCalls('cancelTask').at(-1)?.[0]).toMatchObject({ taskId: home.id }));
-  });
-
-  test('S08-4：工作台同步中按 Enter 会明确提示而不是静默吞掉', async () => {
+  test('S08-4：工作台同步中 Home 仍可发送', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     await mount(fake);
     fake.workspace.busy = true;
@@ -165,135 +108,8 @@ describe('WALLA workbench', () => {
     const input = screen.getByLabelText('WALLA 消息');
     await userEvent.type(input, '同步期间发送');
     await userEvent.keyboard('{Enter}');
-    expect(await screen.findByText(/工作台正在同步/)).toBeInTheDocument();
-    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
-    expect(input).toHaveValue('同步期间发送');
-  });
-
-  test('S08-7：@ 列表无匹配时回车只关列表，不跌落成发送', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    fake.seedTask({ title: '已有任务' });
-    await mount(fake);
-    const input = screen.getByLabelText('WALLA 消息');
-    fireEvent.change(input, { target: { value: '看看 @不存在', selectionStart: 8, selectionEnd: 8 } });
-    expect(await screen.findByText('没有匹配的任务')).toBeInTheDocument();
-    fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(screen.queryByRole('listbox', { name: '选择任务' })).not.toBeInTheDocument());
-    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
-    expect(fake.recordCalls('createTask')).toHaveLength(0);
-    expect(input).toHaveValue('看看 @不存在');
-  });
-
-  test('常驻对话创建并复用独立任务，且不显示在待办列表', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    await mount(fake);
-    await userEvent.type(screen.getByLabelText('WALLA 消息'), '你好');
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
-    const homeTaskId = fake.companionState.homeTaskId;
-    expect(homeTaskId).toBeTruthy();
-    expect(fake.recordCalls('setAppPreferences')).toContainEqual([{ homeTaskId }]);
-    expect(within(screen.getByLabelText('任务列表')).queryByText('WALLA 常驻对话')).not.toBeInTheDocument();
-    const home = fake.workspace.tasks.find(task => task.id === homeTaskId)!; home.status = 'succeeded';
-    await act(async () => { await useAppStore.getState().refreshWorkspace(); });
-    await userEvent.type(screen.getByLabelText('WALLA 消息'), '再来一次');
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
-    expect(fake.recordCalls('createTask')).toHaveLength(1);
-    expect(fake.recordCalls('sendTaskMessage')[1]?.[0]).toMatchObject({ taskId: homeTaskId, text: '再来一次' });
-  });
-
-  test('指定任务将消息发送到所选任务而非常驻对话', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    const home = fake.seedTask({ title: 'WALLA 常驻对话' });
-    const work = fake.seedTask({ title: '工作任务' });
-    fake.companionState.homeTaskId = home.id;
-    await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
-    await userEvent.click(screen.getByRole('option', { name: '工作任务' }));
-    await userEvent.type(screen.getByLabelText('WALLA 消息'), '更新报告');
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: work.id, text: '更新报告' }));
-    expect((await fake.getTask({ taskId: home.id })).messages).toHaveLength(0);
-  });
-  test('在光标位置输入提及并选择任务会清除新建任务选项', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    const task = fake.seedTask({ title: '指定目标' });
-    await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
-    await userEvent.click(screen.getByRole('button', { name: '新建独立任务' }));
-    expect(screen.getByText('独立任务')).toBeInTheDocument();
-    const input = screen.getByLabelText('WALLA 消息');
-    fireEvent.change(input, { target: { value: '前@后', selectionStart: 2, selectionEnd: 2 } });
-    expect(await screen.findByRole('option', { name: '指定目标' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('option', { name: '指定目标' }));
-    expect(input).toHaveValue('前后');
-    expect(screen.queryByText('独立任务')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: task.id, text: '前后' }));
-  });
-
-  test('指定暂停任务时拒绝过长介入和任务命令冲突', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    const target = fake.seedTask({ title: '暂停工作', status: 'paused', paused: true });
-    await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
-    await userEvent.click(screen.getByRole('option', { name: '暂停工作' }));
-    const input = screen.getByLabelText('WALLA 消息');
-    fireEvent.change(input, { target: { value: '/task 新工作' } });
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('指定任务');
-    expect(fake.recordCalls('interveneTask')).toHaveLength(0);
-    fireEvent.change(input, { target: { value: '字'.repeat(4001) } });
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('4000');
-    expect(fake.recordCalls('interveneTask')).toHaveLength(0);
-    expect(fake.workspace.tasks.some(item => item.id === target.id)).toBe(true);
-  });
-
-  test('超长独立任务消息在创建前拒绝且不产生空任务', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
-    await userEvent.click(screen.getByRole('button', { name: '新建独立任务' }));
-    fireEvent.change(screen.getByLabelText('WALLA 消息'), { target: { value: '字'.repeat(20001) } });
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('20000');
-    expect(fake.recordCalls('createTask')).toHaveLength(0);
-    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
-  });
-
-  test('@ 选择列表不响应 IME 组合态 Enter', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    fake.seedTask({ title: '调研竞品' });
-    await mount(fake);
-    const input = screen.getByLabelText('WALLA 消息');
-    fireEvent.change(input, { target: { value: '@调研', selectionStart: 3, selectionEnd: 3 } });
-    expect(await screen.findByRole('option', { name: '调研竞品' })).toBeInTheDocument();
-    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
-    expect(screen.queryByRole('button', { name: '取消指定任务' })).not.toBeInTheDocument();
-    expect(input).toHaveValue('@调研');
-    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
-  });
-
-  test('从 @ 搜索新建独立任务会清除查询词', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    await mount(fake);
-    const input = screen.getByLabelText('WALLA 消息');
-    fireEvent.change(input, { target: { value: '@不存在', selectionStart: 4, selectionEnd: 4 } });
-    expect(await screen.findAllByText('没有匹配的任务')).not.toHaveLength(0);
-    await userEvent.click(screen.getByRole('button', { name: '新建独立任务' }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
     expect(input).toHaveValue('');
-    expect(screen.getByText('独立任务')).toBeInTheDocument();
-  });
-
-  test('常驻任务暂停时计数与发送都使用 4000 字上限', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    const home = fake.seedTask({ title: 'WALLA 常驻对话', status: 'paused', paused: true });
-    fake.companionState.homeTaskId = home.id;
-    await mount(fake);
-    fireEvent.change(screen.getByLabelText('WALLA 消息'), { target: { value: '字'.repeat(3201) } });
-    expect(screen.getByText('3201 / 4000')).toBeInTheDocument();
   });
 
   test('历史 Task 不混排进常驻流，可从左栏进入完整对话', async () => {
@@ -484,13 +300,13 @@ describe('WALLA workbench', () => {
     const sessionId = crypto.randomUUID(); const run = reviewRun(sessionId);
     const task = fake.seedTask({ title: '核对结果', primarySessionId: sessionId, latestRun: run, browserOutcomeUncertain: true });
     await mount(fake, task.id);
-    expect(await screen.findByText('请先核对浏览器执行结果')).toBeInTheDocument();
+    expect(await screen.findByText('请先核对外部执行结果')).toBeInTheDocument();
     const input = await screen.findByLabelText('任务消息');
     expect(input).toBeDisabled();
     expect(screen.getByRole('button', { name: '发送' })).toHaveClass('bg-[var(--bg-elevated)]');
     expect(screen.getByRole('button', { name: '我已核对并确认' })).toHaveClass('bg-[var(--accent-solid)]');
     await userEvent.click(screen.getByRole('button', { name: '我已核对并确认' }));
-    await waitFor(() => expect(screen.queryByText('请先核对浏览器执行结果')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('请先核对外部执行结果')).not.toBeInTheDocument());
     expect(input).not.toBeDisabled();
     const refreshed = (await fake.getTask({ taskId: task.id })).task;
     expect(refreshed.browserOutcomeUncertain).toBe(true);
@@ -554,7 +370,7 @@ describe('WALLA workbench', () => {
   test('busy response retains draft after navigating to active task and back', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const running = fake.seedTask({ title: '正在执行的任务', status: 'running' });
-    const task = fake.seedTask({ title: '稍后执行' }); fake.workspace.busy = true;
+    const task = fake.seedTask({ title: '稍后执行' }); fake.workspace.busy = true; fake.rejectWhenBusy = true;
     await mount(fake, task.id);
     const input = await screen.findByLabelText('任务消息');
     await userEvent.type(input, '不能丢的草稿');
@@ -571,7 +387,7 @@ describe('WALLA workbench', () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const home = fake.seedTask({ title: '常驻对话', status: 'running' });
     const task = fake.seedTask({ title: '工作任务' });
-    fake.companionState.homeTaskId = home.id; fake.workspace.busy = true;
+    fake.companionState.homeTaskId = home.id; fake.workspace.busy = true; fake.rejectWhenBusy = true;
     await mount(fake, task.id);
     await userEvent.type(await screen.findByLabelText('任务消息'), '继续');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -582,7 +398,7 @@ describe('WALLA workbench', () => {
   test('busy response links to a waiting task', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const waiting = fake.seedTask({ title: '等待处理的任务', status: 'waiting' });
-    const task = fake.seedTask({ title: '稍后执行' }); fake.workspace.busy = true;
+    const task = fake.seedTask({ title: '稍后执行' }); fake.workspace.busy = true; fake.rejectWhenBusy = true;
     await mount(fake, task.id);
     await userEvent.type(await screen.findByLabelText('任务消息'), '保留草稿');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -647,54 +463,6 @@ describe('WALLA workbench', () => {
     expect(input).toHaveStyle({ height: '40px', overflowY: 'hidden' });
   });
 
-  test('常驻对话可附加当前网页，失效时保留草稿且不先创建新 Task', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '日常浏览器', connectedAt: 1,
-      tabs: [{ tabId: 7, windowId: 1, title: '网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
-    await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '附加网页' }));
-    await userEvent.click(screen.getByRole('option', { name: '日常浏览器 · 网页' }));
-    await userEvent.type(screen.getByLabelText('WALLA 消息'), '总结当前页面');
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '总结当前页面', target: { browserId: 'browser-1', tabId: 7 } }));
-    expect(fake.recordCalls('createTask')).toHaveLength(1);
-
-    const homeId = fake.companionState.homeTaskId!;
-    fake.workspace.tasks.find(item => item.id === homeId)!.status = 'succeeded';
-    await act(async () => { await useAppStore.getState().refreshWorkspace(); });
-    await userEvent.click(screen.getByRole('button', { name: '附加网页' }));
-    await userEvent.click(screen.getByRole('option', { name: '日常浏览器 · 网页' }));
-    fake.browserTree.browsers[0]!.tabs = [];
-    act(() => fake.emitCompanionEvent({ kind: 'sync', scope: 'browser' }));
-    expect(await screen.findByText('原附加网页已关闭')).toBeInTheDocument();
-    await userEvent.type(screen.getByLabelText('WALLA 消息'), '失效时保留');
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('原附加网页已关闭');
-    expect(fake.recordCalls('createTask')).toHaveLength(1);
-    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1);
-    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('失效时保留');
-
-    await userEvent.click(screen.getByRole('button', { name: '移除网页' }));
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
-    expect(fake.recordCalls('sendTaskMessage')[1]?.[0]).not.toHaveProperty('target');
-  });
-
-  test('selected browser context is attached to sends and can be focused', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '网页任务' });
-    fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '日常浏览器', connectedAt: 1,
-      tabs: [{ tabId: 7, windowId: 1, title: '网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
-    await mount(fake, task.id);
-    await screen.findByLabelText('任务消息');
-    await userEvent.click(screen.getByRole('button', { name: '附加网页' }));
-    await userEvent.click(await screen.findByRole('option', { name: '日常浏览器 · 网页' }));
-    await userEvent.click(screen.getByRole('button', { name: '定位标签页' }));
-    await waitFor(() => expect(fake.recordCalls('focusBrowserTab').at(-1)).toEqual([{ browserId: 'browser-1', tabId: 7 }]));
-    await userEvent.type(screen.getByLabelText('任务消息'), '处理网页');
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({ taskId: task.id, text: '处理网页', target: { browserId: 'browser-1', tabId: 7 } }));
-  });
-
   test('未配置模型时设置入口优先于 Intervention 主操作', async () => {
     const fake = new FakeGoalLeadBridge();
     const sessionId = crypto.randomUUID(); const planId = crypto.randomUUID();
@@ -749,28 +517,6 @@ describe('WALLA workbench', () => {
     expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
     expect(screen.getByLabelText('任务消息')).toHaveValue('');
     expect(screen.getByLabelText('任务消息')).toHaveFocus();
-  });
-
-  test('常驻输入区可就地切换默认模型与思考强度，并从浮层进入供应商设置', async () => {
-    const fake = new FakeGoalLeadBridge(); configureCatalog(fake);
-    await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
-    const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
-    expect(within(list).queryByRole('option', { name: /隐藏模型/ })).not.toBeInTheDocument();
-    await userEvent.click(within(list).getByRole('option', { name: /视觉模型/ }));
-    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
-      agent: { provider: 'example', model: 'vision-model', thinkingLevel: 'medium' },
-    }));
-    expect(fake.recordCalls('selectModel').at(-1)?.[0]).not.toHaveProperty('taskId');
-
-    await userEvent.click(await screen.findByRole('button', { name: '高' }));
-    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
-      agent: { provider: 'example', model: 'vision-model', thinkingLevel: 'high' },
-    }));
-    await userEvent.click(screen.getByRole('button', { name: '管理供应商与认证…' }));
-    await waitFor(() => expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([
-      { view: 'settings', settingsSection: 'model-usage' },
-    ]));
   });
 
   test('任务详情输入区切换模型携带当前 taskId', async () => {
@@ -837,29 +583,6 @@ describe('WALLA workbench', () => {
     await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([{ taskId: task.id, sessionId, requestId, answer: { confirmed: false } }]));
   });
 
-  test('permanent chat preserves draft across task switches and filters @ mentions cleanly', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    const research = fake.seedTask({ title: '调研竞品' });
-    fake.seedTask({ title: '整理财报' });
-    await mount(fake);
-
-    const homeInput = screen.getByLabelText('WALLA 消息');
-    fireEvent.change(homeInput, { target: { value: 'test@example.com', selectionStart: 5, selectionEnd: 5 } });
-    expect(screen.queryByRole('listbox', { name: '选择任务' })).not.toBeInTheDocument();
-
-    fireEvent.change(homeInput, { target: { value: '请帮我 @调研', selectionStart: 7, selectionEnd: 7 } });
-    expect(await screen.findByRole('option', { name: '调研竞品' })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: '整理财报' })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('option', { name: '调研竞品' }));
-
-    await userEvent.type(homeInput, '未发草稿');
-    await userEvent.click(screen.getByRole('button', { name: /整理财报/ }));
-    expect(await screen.findByLabelText('任务标题')).toHaveValue('整理财报');
-    await userEvent.click(screen.getByRole('button', { name: '返回专属对话' }));
-    expect(await screen.findByLabelText('WALLA 消息')).toHaveValue('请帮我 未发草稿');
-    expect(screen.getByText(`@${research.title}`)).toBeInTheDocument();
-  });
-
   test('localized execution trace renders Chinese labels and archived view hides active alerts', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const sessionId = crypto.randomUUID();
@@ -903,26 +626,18 @@ describe('WALLA workbench', () => {
     expect(await screen.findByLabelText('任务消息')).toHaveValue('A 原草稿');
   });
 
-  test('伴侣纯文本交接重建常驻草稿，不继承旧目的地和网页', async () => {
+  test('伴侣纯文本交接重建常驻草稿', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
-    const home = fake.seedTask({ title: 'WALLA 常驻对话' });
-    fake.companionState.homeTaskId = home.id;
-    fake.browserTree.browsers.push({ browserId: 'browser-1', browserName: '日常浏览器', connectedAt: 1,
-      tabs: [{ tabId: 7, windowId: 1, title: '旧网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] });
+    const home = fake.workspace.home!;
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: /^附加网页$/ }));
-    await userEvent.click(await screen.findByRole('option', { name: /旧网页/ }));
-    expect(screen.getByText(/旧网页/)).toBeInTheDocument();
-
     act(() => fake.emitCompanionEvent({
       kind: 'navigate', view: 'workbench', handoff: { text: '只交接这一条文字', taskId: null },
     }));
     expect(await screen.findByLabelText('WALLA 消息')).toHaveValue('只交接这一条文字');
-    expect(screen.queryByText(/旧网页/)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /^发送$/ }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
-    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: home.id, text: '只交接这一条文字' });
-    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).not.toHaveProperty('target');
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({ text: '只交接这一条文字' });
+    expect(home.id).toBeTruthy();
   });
 
   test('ArtifactGallery preserves in-flight screenshot load when newer screenshots arrive', async () => {
@@ -995,35 +710,6 @@ describe('WALLA workbench', () => {
     await userEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(fake.recordCalls('deleteTask').at(-1)).toEqual([{ taskId: task.id }]));
     expect(screen.queryByRole('button', { name: /已重命名任务/ })).not.toBeInTheDocument();
-  });
-
-  test('常驻对话只保留本次新建独立 Task 的紧凑引用并在切换后恢复', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    fake.seedTask({ title: '历史任务', status: 'succeeded' });
-    await mount(fake);
-    const stream = document.querySelector('.permanent-stream') as HTMLElement;
-    expect(within(stream).queryByText('历史任务')).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
-    await userEvent.click(screen.getByRole('button', { name: '新建独立任务' }));
-    await userEvent.type(screen.getByLabelText('WALLA 消息'), '整理新的竞品报告');
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    const reference = await screen.findByRole('button', { name: '打开任务 整理新的竞品报告' });
-    expect(reference).toHaveTextContent('执行中');
-    expect(screen.queryByRole('button', { name: '打开任务 历史任务' })).not.toBeInTheDocument();
-
-    await userEvent.click(reference);
-    expect(await screen.findByLabelText('任务标题')).toHaveValue('整理新的竞品报告');
-    await userEvent.click(screen.getByRole('button', { name: '返回专属对话' }));
-    expect(await screen.findByRole('button', { name: '打开任务 整理新的竞品报告' })).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
-    await userEvent.click(screen.getByRole('option', { name: '历史任务' }));
-    await userEvent.type(screen.getByLabelText('WALLA 消息'), '补充历史任务');
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
-    expect(screen.queryByRole('button', { name: '打开任务 历史任务' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '打开任务 整理新的竞品报告' })).toBeInTheDocument();
   });
 
   test('TaskDetail 手动展开 55 条执行记录保留阅读位置，新消息仅在贴底时自动跟随', async () => {
@@ -1174,4 +860,22 @@ test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId �
   expect(reconcile.taskId).not.toBeUndefined();
 
   fake.sendTaskMessage = original;
+});
+
+test('后台有任务运行时，工作台新建草稿仍可提交并进入队列', async () => {
+  const fake = new FakeGoalLeadBridge(); configure(fake);
+  fake.seedTask({ title: '运行中的后台任务', status: 'running' });
+  await mount(fake);
+  expect(useAppStore.getState().workspace?.busy).toBe(true);
+
+  await userEvent.click(screen.getByTestId('create-task'));
+  fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '排队执行的新草稿任务' } });
+  const sendButton = screen.getByRole('button', { name: '发送' });
+  expect(sendButton).not.toBeDisabled();
+  await userEvent.click(sendButton);
+
+  await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
+  await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+  expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '排队执行的新草稿任务' });
+  await waitFor(() => expect(useAppStore.getState().workspace?.tasks.find(item => item.title === '排队执行的新草稿任务')?.status).toBe('queued'));
 });

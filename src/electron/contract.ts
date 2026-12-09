@@ -11,7 +11,7 @@ import type {
   SetCompanionStealthInput, SetCompanionSurfaceInput, SettingsSection, WindowRole,
 } from './window-topology.ts';
 import type {
-  TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
+  HomeDetail, TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
 } from '../storage/workspace-contract.ts';
 import type {
   CaptureScreenInput, ScreenPermissionStatus, ScreenSettings, ScreenWindowSource,
@@ -53,6 +53,9 @@ export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledreje
 
 export interface GoalLeadApi {
   getWorkspace(): Promise<WorkspaceSnapshot>;
+  getHome(): Promise<HomeDetail>;
+  sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[] }): Promise<HomeDetail>;
+  reassignContinuedTask(input: { dispatchId: string }): Promise<{ task: TaskSummary; home: HomeDetail }>;
   getTask(input: { taskId: string }): Promise<TaskDetail>;
   createTask(input: { title: string; model?: PiModelSelection; operationId?: string }): Promise<TaskSummary>;
   renameTask(input: { taskId: string; title: string }): Promise<TaskSummary>;

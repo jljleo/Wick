@@ -48,6 +48,8 @@ export function TaskSidebar({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
   const renameSettledRef = useRef(false);
+  const renameComposingRef = useRef(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -58,10 +60,18 @@ export function TaskSidebar({
   // Body search loads details only once the user actually searches, never on cold mount.
   useEffect(() => {
     if (!query) return;
-    for (const task of tasks) {
-      if (!task.archivedAt && !taskDetails[task.id]) void refreshTask(task.id).catch(() => {});
-    }
+    let cancelled = false;
+    const missing = tasks.filter(task => !taskDetails[task.id]);
+    const load = async () => {
+      for (let index = 0; index < missing.length && !cancelled; index += 4) {
+        await Promise.all(missing.slice(index, index + 4).map(task => refreshTask(task.id).catch(() => {})));
+      }
+    };
+    void load();
+    return () => { cancelled = true; };
   }, [query, tasks, taskDetails, refreshTask]);
+
+  useEffect(() => () => { resizeCleanupRef.current?.(); }, []);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
@@ -81,9 +91,17 @@ export function TaskSidebar({
     return haystacks.some(item => item.toLocaleLowerCase().includes(query));
   });
 
-  const orderedIds = visible.map(task => task.id);
+  const groupOf = (task: (typeof tasks)[number]): string => needsBrowserOutcomeReview(task) || task.pending.length > 0 || task.status === 'waiting'
+    ? '等你点头'
+    : task.status === 'running' || task.status === 'queued'
+      ? '进行中'
+      : '已完成 / 待命';
+  const groupOrder = ['等你点头', '进行中', '已完成 / 待命'];
+  const ordered = [...visible].sort((a, b) => groupOrder.indexOf(groupOf(a)) - groupOrder.indexOf(groupOf(b)) || b.updatedAt.localeCompare(a.updatedAt));
+  const orderedIds = ordered.map(task => task.id);
   const handleListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    if (renamingId || event.target instanceof HTMLInputElement || (event.target as HTMLElement).isContentEditable) return;
     if (!orderedIds.length) return;
     event.preventDefault();
     const currentIdx = selectedTaskId ? orderedIds.indexOf(selectedTaskId) : -1;
@@ -99,12 +117,14 @@ export function TaskSidebar({
       const delta = event.clientX - startX;
       setWidth(Math.max(240, Math.min(360, startWidth + delta)));
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('mouseup', cleanup);
+      resizeCleanupRef.current = null;
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('mouseup', cleanup);
   };
 
   const startRename = (taskId: string, currentTitle: string) => {
@@ -115,7 +135,7 @@ export function TaskSidebar({
   };
 
   const commitRename = async (taskId: string, currentTitle: string) => {
-    if (renameSettledRef.current) return;
+    if (renameSettledRef.current || renameComposingRef.current) return;
     renameSettledRef.current = true;
     const trimmed = renameText.trim();
     setRenamingId(null);
@@ -200,16 +220,7 @@ export function TaskSidebar({
         onKeyDown={handleListKeyDown}
       >
         {(archived ? (['已完成 / 待命'] as const) : (['等你点头', '进行中', '已完成 / 待命'] as const)).map(group => {
-          const groupTasks = archived
-            ? visible
-            : visible.filter(
-                task =>
-                  (needsBrowserOutcomeReview(task) || task.pending.length > 0 || task.status === 'waiting'
-                    ? '等你点头'
-                    : task.status === 'running'
-                      ? '进行中'
-                      : '已完成 / 待命') === group,
-              );
+          const groupTasks = archived ? ordered : ordered.filter(task => groupOf(task) === group);
           if (!groupTasks.length) return null;
           const isQueue = !archived && group === '等你点头';
           return (
@@ -243,13 +254,20 @@ export function TaskSidebar({
                       <Input
                         aria-label="重命名任务"
                         autoFocus
+                        maxLength={160}
                         value={renameText}
                         onChange={event => setRenameText(event.target.value)}
+                        onCompositionStart={() => { renameComposingRef.current = true; }}
+                        onCompositionEnd={() => { renameComposingRef.current = false; }}
                         onKeyDown={event => {
+                          if (event.nativeEvent.isComposing) return;
                           if (event.key === 'Escape') {
                             event.preventDefault();
                             renameSettledRef.current = true;
                             setRenamingId(null);
+                          } else if (event.key === 'Enter') {
+                            event.preventDefault();
+                            void commitRename(task.id, task.title);
                           }
                         }}
                         onBlur={() => void commitRename(task.id, task.title)}
@@ -334,6 +352,7 @@ export function TaskSidebar({
                           tone="danger"
                           onClick={() => {
                             setMenuTaskId(null);
+                            setActionError(null);
                             setConfirmDelete({ id: task.id, title: task.title });
                           }}
                         >
@@ -370,6 +389,11 @@ export function TaskSidebar({
               删除后该任务的对话与执行记录将不可恢复，历史 Token 用量统计仍会保留。
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {actionError && (
+            <p role="alert" className="workbench-error m-0 rounded-lg bg-[var(--danger-soft)] px-2.5 py-1.5 text-[12px] text-[var(--status-red)]">
+              {actionError}
+            </p>
+          )}
           <AlertDialogFooter className="dialog-actions">
             <AlertDialogCancel asChild>
               <Button type="button" variant="secondary" disabled={deleting}>

@@ -12,7 +12,7 @@ import type { VoiceStateSnapshot } from '../src/voice/voice-contract.ts';
 import type { HostAgentRuntime, HostMenu, HostOs, HostTray, HostWindow } from '../src/electron/host-app.ts';
 import type { AgentOpen } from '../src/core/agent-contract.ts';
 import type { TurnInput } from './agent-fixture.ts';
-import { BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
+import { TASK_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import type { TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/storage/workspace-contract.ts';
 import { IPC_MANIFEST } from '../src/electron/ipc-manifest.ts';
 import { registerIpcActions } from '../src/electron/ipc-actions.ts';
@@ -684,8 +684,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal('projectId' in task, false);
     assert.notEqual(task.id, task.primarySessionId);
     assert.equal(task.participants.length, 1);
-    assert.equal(task.participants[0]?.name, 'Browser Agent');
-    assert.deepEqual(task.participants[0]?.toolIds, [...BROWSER_AGENT_TOOL_IDS]);
+    assert.equal(task.participants[0]?.name, 'WALLA');
+    assert.deepEqual(task.participants[0]?.toolIds, [...TASK_AGENT_TOOL_IDS]);
     assert.equal(task.participants[0]?.model.model, 'task-only');
     assert.equal(task.participants[0]?.model.thinkingLevel, 'high');
     assert.equal(other.participants[0]?.model.model, 'test');
@@ -2081,4 +2081,37 @@ test('HostApp 将注入的 os.platform 透传给 MacosHelperSupervisor（非 dar
     await hostApp.shutdown().catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
+});
+
+
+test('S05-12：Home IPC 三通道精确校验并以独立协调器读写', async () => {
+  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const registerAction = (<T,>(method: string, schema: { parse(value: unknown): T }, operation: (input: T) => unknown) => {
+    handlers.set(method, async (input: unknown) => operation(schema.parse(input)));
+  }) as unknown as RegisterIpcAction;
+  const calls: string[] = [];
+  const home = {
+    ensureMigrated: () => ({ id: 'home-1' }),
+    getHomeDetail: () => ({ home: { id: 'home-1' }, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 }),
+    sendHomeMessage: async (input: { text: string }) => {
+      calls.push(`send:${input.text}`);
+      return { detail: { home: { id: 'home-1' }, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 }, dispatchedTaskIds: [], continuedTaskId: null };
+    },
+    reassignContinuedTask: async (input: { dispatchId: string }) => {
+      calls.push(`reassign:${input.dispatchId}`);
+      return { task: { id: 'task-1' }, home: { home: { id: 'home-1' } } };
+    },
+  };
+  registerIpcActions(registerAction, {
+    lead: {}, companion: { broadcastSync: () => {} }, store: {}, agentRuntime: {}, browserBridge: {}, home,
+    openExternal: async () => {}, revealBrowserExtension: async () => {}, reportRendererEvent: () => {},
+  } as unknown as IpcActionDependencies);
+  assert.deepEqual((await handlers.get('getHome')?.(undefined) as { home: { id: string } }).home.id, 'home-1');
+  await handlers.get('sendHomeMessage')?.({ text: '你好' });
+  const dispatchId = randomUUID();
+  await handlers.get('reassignContinuedTask')?.({ dispatchId });
+  assert.deepEqual(calls, ['send:你好', `reassign:${dispatchId}`]);
+  await assert.rejects(async () => handlers.get('sendHomeMessage')?.({ text: 'x', extra: true }), /Unrecognized|unrecognized|Invalid/i);
+  await assert.rejects(async () => handlers.get('reassignContinuedTask')?.({ dispatchId: 'not-a-uuid' }), /UUID|uuid|Invalid/i);
+  await assert.rejects(async () => handlers.get('sendHomeMessage')?.({ text: 'x'.repeat(20001) }), /20000|too_big|too large/i);
 });

@@ -4,6 +4,7 @@ import type { TaskDetail } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { Button } from '../components/ui/button.tsx';
 import { getCachedScreenshot, rememberScreenshot } from '../lib/screenshot-cache.ts';
+import { extractEventScreenshots, type EventScreenshot } from '../lib/event-artifacts.ts';
 import {
   Dialog,
   DialogClose,
@@ -13,8 +14,6 @@ import {
   DialogPortal,
   DialogTitle,
 } from '../components/ui/dialog.tsx';
-
-type Screenshot = { key: string; sessionId: string; eventId: number; path: string };
 
 export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; eventIds?: number[] }) {
   const [images, setImages] = useState<Record<string, string | null>>({});
@@ -40,26 +39,9 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
   }, [detail.task.id]);
 
   const includedEvents = eventIds ? new Set(eventIds) : null;
-  const items: Screenshot[] = detail.events
+  const items: EventScreenshot[] = detail.events
     .filter(event => !includedEvents || includedEvents.has(event.id))
-    .flatMap(event => {
-      const browserPath = event.browserAction?.screenshot;
-      const browserItems: Screenshot[] = browserPath ? [{
-        key: `${event.agentId}:${event.id}:browser:${browserPath}`,
-        sessionId: event.agentId,
-        eventId: event.id,
-        path: browserPath,
-      }] : [];
-      const screenItems: Screenshot[] = (event.screenAttachments ?? []).flatMap(attachment =>
-        attachment.path ? [{
-          key: `${event.agentId}:${event.id}:screen:${attachment.id}:${attachment.path}`,
-          sessionId: event.agentId,
-          eventId: event.id,
-          path: attachment.path,
-        }] : [],
-      );
-      return [...browserItems, ...screenItems];
-    });
+    .flatMap(extractEventScreenshots);
   const fingerprint = items.map(item => item.key).join('\n');
 
   useEffect(() => {

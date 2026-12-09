@@ -981,11 +981,12 @@ test('BrowserBridgeServer focusTab 与 openTab 执行安全校验、转发与超
         }
         if (cmd.type === 'focus_tab') send({ type: 'response', id: cmd.id, ok: true });
         if (cmd.type === 'open_tab') send({ type: 'response', id: cmd.id, ok: true, result: { tabId: 99 } });
+        if (cmd.type === 'close_tab') send({ type: 'response', id: cmd.id, ok: true });
       },
     });
     await approvePairing(bridge, chrome, 'chrome-1');
     chrome.send({
-      type: 'tabs_snapshot',
+      type: 'tabs_snapshot', focusedWindowId: 1,
       tabs: [{ tabId: 10, windowId: 1, title: '百度', url: 'https://www.baidu.com/', active: true, pinned: false }],
     });
     await waitUntil(() => bridge.getTree().browsers[0]?.tabs.length === 1);
@@ -993,6 +994,27 @@ test('BrowserBridgeServer focusTab 与 openTab 执行安全校验、转发与超
     await bridge.focusTab('chrome-1', 10);
     const opened = await bridge.openTab('chrome-1', 'https://www.baidu.com/s?wd=weather');
     assert.deepEqual(opened, { tabId: 99 });
+    assert.deepEqual(bridge.getActiveForegroundTab(), {
+      browserId: 'chrome-1', browserName: 'Chrome', tabId: 10, title: '百度', url: 'https://www.baidu.com/',
+    });
+    await bridge.openTab('chrome-1', 'https://example.com/background', { background: false });
+    assert.equal((chrome.received.at(-1) as { background?: boolean }).background, false);
+    await bridge.openTab('chrome-1', 'https://example.com/background', { background: true, groupTitle: 'WALLA' });
+    assert.deepEqual(
+      { background: (chrome.received.at(-1) as { background?: boolean }).background, groupTitle: (chrome.received.at(-1) as { groupTitle?: string }).groupTitle },
+      { background: true, groupTitle: 'WALLA' },
+    );
+    await bridge.closeTab('chrome-1', 99);
+    assert.equal((chrome.received.at(-1) as { type: string }).type, 'close_tab');
+    await assert.rejects(bridge.closeTab('chrome-1', 0), (err: unknown) => err instanceof UserError && err.status === 400);
+    await assert.rejects(bridge.closeTab('missing-browser', 99), (err: unknown) => err instanceof UserError && err.status === 404);
+
+    chrome.send({
+      type: 'tabs_snapshot', focusedWindowId: 1,
+      tabs: [{ tabId: 10, windowId: 1, title: '凭据页', url: 'https://user:pass@example.org/', active: true, pinned: false }],
+    });
+    await waitUntil(() => Boolean(bridge.getTree().browsers[0]?.tabs[0]?.url.includes('user:pass')));
+    assert.equal(bridge.getActiveForegroundTab(), null, '前台标签含凭据时必须拒绝返回');
 
     const countBeforeDangerous = chrome.received.length;
     for (const badUrl of ['javascript:alert(1)', 'file:///etc/passwd', 'chrome://settings']) {
@@ -1128,7 +1150,7 @@ test('BrowserBridgeServer 支持单标签 CDP 转发、端口冲突状态上报�
     assert.equal((await chrome.closePromise).code, 1001);
     assert.deepEqual(detachedTabIds.sort((a, b) => a - b), [10, 11]);
 
-    const allowedTypes = new Set(['welcome', 'pair_pending', 'pair_approved', 'focus_tab', 'open_tab', 'debugger_attach', 'debugger_detach', 'debugger_send']);
+    const allowedTypes = new Set(['welcome', 'pair_pending', 'pair_approved', 'focus_tab', 'open_tab', 'close_tab', 'debugger_attach', 'debugger_detach', 'debugger_send']);
     for (const cmd of chrome.received) {
       assert.ok(allowedTypes.has(cmd.type), `出现禁止下发的指令类型: ${cmd.type}`);
     }
@@ -1150,7 +1172,7 @@ test('MV3 扩展 Manifest 与静态安全边界校验（零关闭标签/窗口�
     action?: { default_popup?: string };
   };
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual([...manifest.permissions].sort(), ['alarms', 'debugger', 'storage', 'tabs']);
+  assert.deepEqual([...manifest.permissions].sort(), ['alarms', 'debugger', 'storage', 'tabGroups', 'tabs']);
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.background?.service_worker, 'background.js');
   assert.equal(manifest.action?.default_popup, 'popup.html');
@@ -1160,8 +1182,10 @@ test('MV3 扩展 Manifest 与静态安全边界校验（零关闭标签/窗口�
   const popupHtml = await readFile(new URL('../extensions/chromium/popup.html', import.meta.url), 'utf8');
 
   for (const [name, source] of [['background.js', backgroundCode], ['popup.js', popupJs], ['popup.html', popupHtml]] as const) {
-    assert.equal(/tabs\.remove|windows\.remove|eval\s*\(|new\s+Function/.test(source), false, `${name} 包含禁止调用`);
+    assert.equal(/windows\.remove|eval\s*\(|new\s+Function/.test(source), false, `${name} 包含禁止调用`);
+    assert.equal((source.match(/tabs\.remove/g) ?? []).length, name === 'background.js' ? 1 : 0, `${name} 只允许 close_tab 单标签关闭`);
   }
+  assert.match(backgroundCode, /cmd\.type === 'close_tab'[\s\S]{0,500}chrome\.tabs\.remove\(cmd\.tabId\)/);
   assert.match(backgroundCode, /ws:\/\/127\.0\.0\.1:\$\{config\.port\}\/bridge/);
   assert.match(backgroundCode, /isAllowedHttpUrl/);
   assert.match(backgroundCode, /type:\s*['"]pair_request['"]/);
@@ -1200,10 +1224,16 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
     tabUpdates: [] as Array<{ tabId: number; props: Record<string, unknown> }>,
     windowUpdates: [] as Array<{ windowId: number; props: Record<string, unknown> }>,
     tabCreates: [] as Array<Record<string, unknown>>,
+    tabRemoves: [] as number[],
+    groupMoves: [] as Array<{ tabIds: number[]; groupId: number }>,
+    groupCreates: [] as Array<{ id: number; title?: string; color?: string }>,
     debuggerAttaches: [] as number[],
     debuggerDetaches: [] as number[],
     debuggerCommands: [] as Array<{ tabId: number; sessionId?: string; method: string; params: unknown }>,
   };
+  const tabGroups: Array<{ id: number; windowId: number; title: string; color: string }> = [];
+  let nextTabId = 103;
+  let nextGroupId = 1;
 
   const onInstalled = createEvent<[]>();
   const onStartup = createEvent<[]>();
@@ -1219,7 +1249,7 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
   const onMessage = createEvent<[unknown, unknown, (resp: unknown) => void]>();
 
   const previousChrome = Reflect.get(globalThis, 'chrome');
-  Reflect.set(globalThis, 'chrome', {
+  const chromeMock = {
     storage: {
       local: {
         async get(keys: string[]) {
@@ -1255,6 +1285,19 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
         if (!found) throw new Error('Tab not found');
         return { ...found };
       },
+      async remove(tabId: number) {
+        calls.tabRemoves.push(tabId);
+        const index = tabsList.findIndex(t => t.id === tabId);
+        if (index < 0) throw new Error(`No tab with id: ${tabId}.`);
+        tabsList.splice(index, 1);
+        await onRemoved.emit(tabId);
+      },
+      async group(options: { tabIds: number[]; groupId?: number }) {
+        const groupId = options.groupId ?? nextGroupId++;
+        if (options.groupId === undefined) tabGroups.push({ id: groupId, windowId: 1, title: '', color: 'grey' });
+        calls.groupMoves.push({ tabIds: [...options.tabIds], groupId });
+        return groupId;
+      },
       async update(tabId: number, props: Record<string, unknown>) {
         calls.tabUpdates.push({ tabId, props });
         const found = tabsList.find(t => t.id === tabId);
@@ -1265,7 +1308,7 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
       },
       async create(props: Record<string, unknown>) {
         calls.tabCreates.push(props);
-        const created = { id: 103, windowId: 1, title: 'New', url: String(props.url), active: true, pinned: false };
+        const created = { id: nextTabId++, windowId: 1, title: 'New', url: String(props.url), active: props.active !== false, pinned: false };
         tabsList.push(created);
         return { ...created };
       },
@@ -1273,6 +1316,19 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
       onUpdated,
       onActivated,
       onRemoved,
+    },
+    tabGroups: {
+      async query(query: { windowId?: number } = {}) {
+        return tabGroups.filter(group => query.windowId === undefined || group.windowId === query.windowId).map(group => ({ ...group }));
+      },
+      async update(groupId: number, props: { title?: string; color?: string }) {
+        const group = tabGroups.find(item => item.id === groupId);
+        if (!group) throw new Error('No group with id');
+        if (props.title !== undefined) group.title = props.title;
+        if (props.color !== undefined) group.color = props.color;
+        calls.groupCreates.push({ id: groupId, ...props });
+        return { ...group };
+      },
     },
     windows: {
       async getLastFocused() { return { id: focusedWindowId }; },
@@ -1291,7 +1347,8 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
       onEvent: onDebuggerEvent,
       onDetach: onDebuggerDetach,
     },
-  });
+  };
+  Reflect.set(globalThis, 'chrome', chromeMock);
 
   const chromeSend = async (msg: unknown) => {
     const chromeObj = Reflect.get(globalThis, 'chrome') as { runtime: { sendMessage: (m: unknown) => Promise<Record<string, unknown>> } };
@@ -1360,6 +1417,34 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
     const opened = await bridge.openTab(browserId, 'https://www.baidu.com/s?wd=weather');
     assert.deepEqual(opened, { tabId: 103 });
     assert.equal(calls.tabCreates[0]?.url, 'https://www.baidu.com/s?wd=weather');
+    assert.equal(calls.tabCreates[0]?.active, true, '未传 background 的历史调用保持前台打开');
+
+    // S04-9：后台建标签不抢焦点，并归入同窗口彩色 WALLA 标签组；同组复用而非重复创建
+    const background = await bridge.openTab(browserId, 'https://example.com/background', { background: true, groupTitle: 'WALLA' });
+    assert.equal(calls.tabCreates.at(-1)?.active, false);
+    assert.deepEqual(tabGroups, [{ id: 1, windowId: 1, title: 'WALLA', color: 'orange' }]);
+    assert.deepEqual(calls.groupMoves, [{ tabIds: [background.tabId], groupId: 1 }]);
+    const background2 = await bridge.openTab(browserId, 'https://example.com/background-2', { background: true, groupTitle: 'WALLA' });
+    assert.deepEqual(calls.groupMoves.at(-1), { tabIds: [background2.tabId], groupId: 1 });
+    assert.equal(tabGroups.length, 1, '同窗口已有 WALLA 组时必须复用');
+
+    // tabGroups 不可用时静默降级为普通后台标签，不失败
+    const tabGroupsMock = (chromeMock as { tabGroups?: unknown }).tabGroups;
+    delete (chromeMock as { tabGroups?: unknown }).tabGroups;
+    const degraded = await bridge.openTab(browserId, 'https://example.com/degraded', { background: true });
+    assert.equal(calls.tabCreates.at(-1)?.active, false);
+    assert.equal(tabGroups.length, 1);
+    (chromeMock as { tabGroups?: unknown }).tabGroups = tabGroupsMock;
+
+    // 只关闭自建标签，且重复关闭幂等；用户原有标签 101/102 不受影响
+    for (const tabId of [background.tabId, background2.tabId, degraded.tabId]) {
+      await bridge.closeTab(browserId, tabId);
+      await bridge.closeTab(browserId, tabId);
+    }
+    await waitUntil(() => !bridge.getTree().browsers[0]!.tabs.some(tab => tab.tabId !== 101 && tab.tabId !== 102 && tab.tabId !== opened.tabId));
+    assert.deepEqual(bridge.getTree().browsers[0]!.tabs.map(tab => tab.tabId).sort((a, b) => a - b), [101, 102, 103]);
+    assert.deepEqual([...new Set(calls.tabRemoves)].sort((a, b) => a - b), [background.tabId, background2.tabId, degraded.tabId].sort((a, b) => a - b));
+    assert.ok(!calls.tabRemoves.includes(101) && !calls.tabRemoves.includes(102), '用户原有标签绝不可关闭');
 
     await bridge.attachDebugger(browserId, opened.tabId);
     await bridge.detachDebugger(browserId, opened.tabId);
@@ -1768,7 +1853,7 @@ test('S04-5：扩展冷启动配置单飞、手动断开不自动重连、端口
   const detaches: number[] = [];
   const onMessage = createEvent();
   const previousChrome = Reflect.get(globalThis, 'chrome');
-  Reflect.set(globalThis, 'chrome', {
+  const chromeMock = {
     storage: {
       local: {
         async get(keys: string[]) {
@@ -1811,7 +1896,8 @@ test('S04-5：扩展冷启动配置单飞、手动断开不自动重连、端口
       async sendCommand() { return {}; },
       onEvent: createEvent(), onDetach: createEvent(),
     },
-  });
+  };
+  Reflect.set(globalThis, 'chrome', chromeMock);
   const chromeSend = async (message: unknown) => {
     const chromeApi = Reflect.get(globalThis, 'chrome') as { runtime: { sendMessage: (m: unknown) => Promise<Record<string, unknown>> } };
     return chromeApi.runtime.sendMessage(message);

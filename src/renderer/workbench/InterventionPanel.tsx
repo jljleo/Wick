@@ -274,7 +274,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
         <div className="intervention-card review-card space-y-2.5 rounded-xl border border-[var(--accent-solid)]/35 bg-[var(--accent-soft)]/50 p-4">
           <div className="flex items-center gap-2">
             <ShieldCheck size={16} className="text-[var(--status-amber)]" aria-hidden="true" />
-            <strong className="text-[14px] font-semibold text-[var(--status-amber)]">请先核对浏览器执行结果</strong>
+            <strong className="text-[14px] font-semibold text-[var(--status-amber)]">请先核对外部执行结果</strong>
           </div>
           <p className="m-0 text-[12px] text-[var(--status-amber)]">请查看执行记录与截图，确认结果后再继续。</p>
           <Button

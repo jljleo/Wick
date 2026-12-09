@@ -257,7 +257,7 @@ test('运行中输入框只读并提示暂停或停止', async () => {
   expect(textarea).toHaveAttribute('placeholder', '任务正在执行，可暂停或停止后再输入…');
 });
 
-test('阻断态禁用网页 Context 选择与输入框', async () => {
+test('阻断态不再展示网页 Context 选择且禁用输入框', async () => {
   const fake = new FakeGoalLeadBridge();
   fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
   fake.browserTree.browsers = [{ browserId: 'browser', browserName: '浏览器', connectedAt: 1,
@@ -265,9 +265,8 @@ test('阻断态禁用网页 Context 选择与输入框', async () => {
   const blocked = fake.seedTask({ title: '待办任务', pending: [{ sessionId: crypto.randomUUID(), agentName: 'WALLA', plan: null,
     request: { kind: 'input', requestId: crypto.randomUUID(), prompt: '请补充', options: [] } }] });
   await mount(fake, blocked.id);
-  const picker = await screen.findByRole('button', { name: '附加网页' });
-  expect(picker).toBeDisabled();
-  expect(screen.getByLabelText('任务消息')).toBeDisabled();
+  expect(screen.queryByRole('button', { name: '附加网页' })).not.toBeInTheDocument();
+  expect(await screen.findByLabelText('任务消息')).toBeDisabled();
 });
 
 test('活跃 Run 跟随用户指令，结束后自动折叠且可手动展开', async () => {

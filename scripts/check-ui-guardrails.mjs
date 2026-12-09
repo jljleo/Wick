@@ -33,7 +33,7 @@ const ALLOWED_ELECTRON_RUNTIME_FILES = new Set([
 const IMPORT_META_PATHNAME_RE = /new\s+URL\s*\([^)]*\bimport\.meta\.url\b[^)]*\)\.pathname\b/;
 const CODE_EXT_RE = /\.(?:[cm]?ts|tsx|[cm]?js)$/;
 // `./../core/...` 与 `../core/...` 等价：先抹平开头的 `./`，否则换个写法就能绕过分层。
-const CROSS_LAYER_DIR_RE = /^(?:\.\.?\/)*(?:\.\.\/)+(core|electron|storage|browser|screen|pi|voice)\//;
+const CROSS_LAYER_DIR_RE = /^(?:\.\.?\/)*(?:\.\.\/)+(core|electron|storage|browser|screen|pi|voice|web)\//;
 const ALLOWED_SHERPA_RUNTIME_FILES = new Set(['src/voice/voice-worker.ts', 'dist/electron/voice-worker.mjs']);
 // 原生推理包有多个平台分包，直接写 sherpa-onnx-darwin-arm64 也能绕过运行时边界。
 const SHERPA_SPECIFIER_RE = /(['"`])(sherpa-onnx-(?:node|darwin|linux|win)(?:\/[^'"`]*)?)\1/;
@@ -45,8 +45,12 @@ const CORE_GUARDRAIL_TEST_SPECS = [
   },
   {
     file: 'test/ui-guardrails.test.js',
-    minTests: 17,
-    anchors: ['checkUiGuardrails', 'sherpa-onnx-node', 'VOICE_MODEL_MANIFEST', 'entitlements.mac.inherit.plist', '@radix-ui/', 'useEffect', 'DialogContent', 'wrapOptionsForFile'],
+    minTests: 20,
+    anchors: [
+      'checkUiGuardrails', 'sherpa-onnx-node', 'VOICE_MODEL_MANIFEST', 'entitlements.mac.inherit.plist',
+      '@radix-ui/', 'useEffect', 'DialogContent', 'wrapOptionsForFile', 'web', 'Browser Agent',
+      'workspace-store.ts', 'runs.at(-1)', 'globalThis.fetch',
+    ],
   },
   {
     file: 'test/electron-ipc-channels.test.ts',
@@ -54,6 +58,8 @@ const CORE_GUARDRAIL_TEST_SPECS = [
     anchors: ['IPC_MANIFEST', 'GoalLeadApi', 'registerIpcActions', 'IPC_EVENTS', 'debugger'],
   },
 ];
+const RUNS_AT_LAST_RE = /\.\s*runs\s*\??\.\s*at\s*\(\s*-\s*1\s*\)/;
+const RAW_WEB_FETCH_RE = /\bglobalThis\s*\.\s*fetch\b|(?<![.\w$])fetch\s*\(/;
 const COMMENT_OR_STRING_RE = /(['"`])(?:\\.|(?!\1)[\s\S])*\1|(?:^|\s)\/\/[^\n]*|\/\*[\s\S]*?\*\//gm;
 // `export * from '...'` 不带 `as` 也必须在边界扫描里被匹配到。
 const STATIC_FROM_RE = /(?:^|[;\n])\s*(?:import|export)\s+(type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{([^}]*)\})\s+from\s+(['"])([^'"]+)\3/g;
@@ -923,7 +929,43 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
   }
 
-  // 23. Core guardrail test-suite anti-regression lock: prevent silent deletion of contract tests or anchors
+  // 23. Wave 3: production prompts and storage write path must not reintroduce the retired Browser Agent identity.
+  for (const dir of ['src/renderer', 'src/pi', 'src/core', 'src/electron']) {
+    for (const file of await listFiles(join(rootDir, dir), CODE_EXT_RE)) {
+      const source = await readFile(file, 'utf8');
+      const cleaned = stripCommentsPreservingStrings(source);
+      if (/Browser Agent/.test(cleaned)) {
+        errors.push(`${toPosixRelative(rootDir, file)} hardcodes the retired "Browser Agent" identity; only the storage layer may read it for legacy snapshots.`);
+      }
+    }
+  }
+  const workspaceStorePath = join(rootDir, 'src/storage/workspace-store.ts');
+  if (await pathExists(workspaceStorePath)) {
+    const cleaned = stripCommentsPreservingStrings(await readFile(workspaceStorePath, 'utf8'));
+    if (/\b(?:BROWSER_AGENT_NAME|BROWSER_AGENT_TOOL_IDS|BROWSER_AGENT_INSTRUCTIONS|BROWSER_AGENT_SKILL_IDS)\b/.test(cleaned) || /Browser Agent/.test(cleaned)) {
+      errors.push('src/storage/workspace-store.ts writes retired Browser Agent identity/tools/instructions; use WALLA_AGENT_NAME, TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS and TASK_SKILL_IDS (keep legacy names read-only in workspace-contract.ts).');
+    }
+  }
+
+  // 24. Wave 3: TaskDetail/HomeDetail runs are newest-first (ORDER BY rowid DESC); disallow .runs.at(-1).
+  for (const file of await listFiles(join(rootDir, 'src'), CODE_EXT_RE)) {
+    const rel = toPosixRelative(rootDir, file);
+    const masked = maskJsLikeSource(await readFile(file, 'utf8'));
+    if (RUNS_AT_LAST_RE.test(masked)) {
+      errors.push(`${rel} reads .runs.at(-1); runs are newest-first (ORDER BY rowid DESC), so use runs[0] for the latest run.`);
+    }
+  }
+
+  // 25. Wave 3: src/web/ must route outbound HTTP through the SSRF-pinned transport, never raw globalThis.fetch or bare fetch(...).
+  for (const file of await listFiles(join(rootDir, 'src/web'), CODE_EXT_RE)) {
+    const rel = toPosixRelative(rootDir, file);
+    const masked = maskJsLikeSource(await readFile(file, 'utf8'));
+    if (RAW_WEB_FETCH_RE.test(masked)) {
+      errors.push(`${rel} calls raw globalThis.fetch / bare fetch(...); route outbound web requests through the SSRF-pinned transport.`);
+    }
+  }
+
+  // 26. Core guardrail test-suite anti-regression lock: prevent silent deletion of contract tests or anchors
   const isFullRepo = (await pathExists(join(rootDir, 'scripts/check-ui-guardrails.mjs')))
     && (await pathExists(join(rootDir, 'scripts/check-pi-sdk.mjs')));
   for (const spec of CORE_GUARDRAIL_TEST_SPECS) {

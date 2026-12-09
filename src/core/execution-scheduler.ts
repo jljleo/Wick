@@ -34,8 +34,12 @@ export type ExecutionSchedulerDeps = {
   idleMs?: number;
 };
 
+export type ExecutionLane = 'home' | 'task';
+
 type ActiveRun = {
   runId: string;
+  lane: ExecutionLane;
+  sessionId: string;
   controller: AbortController;
   pause: () => void;
   resume: () => void;
@@ -61,6 +65,19 @@ export class ExecutionScheduler {
     return this.#active.size > 0;
   }
 
+  hasHomeRun(): boolean {
+    return [...this.#active.values()].some(active => active.lane === 'home');
+  }
+
+  hasTaskRun(): boolean {
+    return [...this.#active.values()].some(active => active.lane === 'task'
+      && !this.#deps.isSessionWaiting(active.sessionId));
+  }
+
+  hasTaskSlot(): boolean {
+    return !this.hasTaskRun();
+  }
+
   runId(sessionId: string): string | undefined {
     return this.#active.get(sessionId)?.runId;
   }
@@ -79,15 +96,19 @@ export class ExecutionScheduler {
 
   start(input: {
     sessionId: string;
+    lane: ExecutionLane;
     runId: string;
     text: string;
+    runtimeContext?: string | (() => Promise<string | undefined>);
     contextPrompt?: string;
     handlers: (signal: AbortSignal) => {
       onEvent: (event: AgentEvent) => void;
       onPeerAction: (action: PeerAction) => Promise<PeerResult>;
     };
   }): ScheduledRun {
-    if (this.#active.size) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
+    if (input.lane === 'home' ? this.hasHomeRun() : this.hasTaskRun()) {
+      throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
+    }
     const resident = this.#deps.resident(input.sessionId);
     this.#clearIdle(input.sessionId);
     const controller = new AbortController();
@@ -110,12 +131,18 @@ export class ExecutionScheduler {
     const result = Promise.resolve().then(async () => {
       await resident.ready;
       signal.throwIfAborted();
+      const runtimeContext = typeof input.runtimeContext === 'function'
+        ? await input.runtimeContext() : input.runtimeContext;
       return resident.run({ id: input.runId, text: input.text, contextPrompt: input.contextPrompt,
+        runtimeContext,
         maxTurns: this.#deps.settings().maxTurns, signal, onEvent, onPeerAction });
     });
     let resolveDone!: () => void;
     const done = new Promise<void>(resolve => { resolveDone = resolve; });
-    const active: ActiveRun = { runId: input.runId, controller, pause, resume, timedOut: () => timedOut, done };
+    const active: ActiveRun = {
+      runId: input.runId, lane: input.lane, sessionId: input.sessionId,
+      controller, pause, resume, timedOut: () => timedOut, done,
+    };
     this.#active.set(input.sessionId, active);
     const settle = () => {
       if (this.#active.get(input.sessionId) !== active) return;

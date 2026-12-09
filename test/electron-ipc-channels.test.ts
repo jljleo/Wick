@@ -7,7 +7,7 @@ import type { GoalLeadApi } from '../src/electron/contract.ts';
 
 // Keep an explicit list so a removed or renamed GoalLeadApi method fails here, not only at compile time.
 const API_METHODS = [
-  'getWorkspace', 'getTask', 'createTask', 'renameTask', 'archiveTask', 'sendTaskMessage',
+  'getWorkspace', 'getHome', 'sendHomeMessage', 'reassignContinuedTask', 'getTask', 'createTask', 'renameTask', 'archiveTask', 'sendTaskMessage',
   'getTaskSubmission', 'reviewBrowserOutcome', 'pauseTask', 'cancelTask', 'exitTask', 'deleteTask',
   'interveneTask', 'respondToTaskRequest', 'respondToTaskPlan', 'getTaskScreenshot', 'getUsage',
   'reportRendererEvent', 'getAgentState', 'selectModel', 'selectTaskModel', 'refreshProviders', 'connectProvider',
@@ -26,10 +26,10 @@ const API_METHODS = [
 ] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>>;
 
 test('IPC_MANIFEST 与 GoalLeadApi 精确双射，channel 全局唯一且不含危险动作', () => {
-  assert.equal(API_METHODS.length, 70);
+  assert.equal(API_METHODS.length, 73);
   assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
   const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
-  assert.equal(channels.length, 70);
+  assert.equal(channels.length, 73);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.deepEqual(IPC_EVENTS, {
     companionEvent: 'window:companion-event',

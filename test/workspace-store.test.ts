@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
+import { BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS, TASK_SKILL_IDS, WALLA_AGENT_NAME } from '../src/storage/workspace-contract.ts';
 import { Store } from '../src/storage/store.ts';
 import { taskSummary } from '../src/storage/workspace-view.ts';
 
@@ -35,8 +35,8 @@ test('任务与固定 Browser Agent 会话原子创建，身份和工具权限�
     assert.notEqual(a.session.id, b.session.id);
 
     const participant = f.store.workspace.participant(a.task.id, a.session.id);
-    assert.equal(participant.agent.name, 'Browser Agent');
-    assert.deepEqual(participant.agent.toolIds, BROWSER_AGENT_TOOL_IDS);
+    assert.equal(participant.agent.name, WALLA_AGENT_NAME);
+    assert.deepEqual(participant.agent.toolIds, TASK_AGENT_TOOL_IDS);
     assert.deepEqual(participant.agent.skillIds, BROWSER_AGENT_SKILL_IDS);
     assert.equal(f.store.workspace.forSession(a.session.id)?.taskId, a.task.id);
     assert.throws(() => f.store.workspace.participant(b.task.id, a.session.id), /参与会话|找不到/);
@@ -285,6 +285,49 @@ test('S03-3：失败、取消与恢复中断任务的 taskSummary.action 展示�
     const interruptedSummary = taskSummary(f.store, interruptedTask.task.id, review);
     assert.equal(interruptedSummary.status, 'interrupted');
     assert.equal(interruptedSummary.action, '已中断，可重新启动');
+  } finally {
+    await f.close();
+  }
+});
+
+test('S05-2：Home 以持久化标记隔离于工作区任务，重启后恢复且不计入普通任务', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-home-store-'));
+  const path = join(root, 'tasks.sqlite');
+  const first = new Store(path);
+  let homeId = '';
+  try {
+    const home = first.workspace.createTask({ title: 'WALLA · 专属对话', model, home: true });
+    assert.equal(home.task.home, true);
+    assert.equal(first.workspace.home()?.id, home.task.id);
+    assert.deepEqual(first.workspace.workTasks(), []);
+    assert.throws(() => first.workspace.createTask({ title: '第二个 Home', model, home: true }), /专属对话/);
+    assert.equal(first.workspace.participants(home.task.id)[0]?.agent.name, 'WALLA');
+    assert.deepEqual(first.workspace.participants(home.task.id)[0]?.agent.toolIds,
+      ['web_fetch', 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input']);
+    homeId = home.task.id;
+  } finally {
+    first.close();
+  }
+  const second = new Store(path);
+  try {
+    assert.equal(second.workspace.home()?.id, homeId);
+    assert.equal(second.workspace.workTasks().length, 0);
+  } finally {
+    second.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('新建后台任务写入通用 TASK_AGENT_INSTRUCTIONS 与 TASK_SKILL_IDS，而非旧浏览器人设', async () => {
+  const f = await fixture();
+  try {
+    const created = f.store.workspace.createTask({ title: '通用任务', model });
+    const participant = f.store.workspace.participants(created.task.id)[0]!;
+    assert.equal(created.session.instructions, TASK_AGENT_INSTRUCTIONS);
+    assert.equal(participant.agent.name, WALLA_AGENT_NAME);
+    assert.equal(participant.agent.instructions, TASK_AGENT_INSTRUCTIONS);
+    assert.notEqual(participant.agent.instructions, BROWSER_AGENT_INSTRUCTIONS);
+    assert.deepEqual(participant.agent.skillIds, [...TASK_SKILL_IDS]);
   } finally {
     await f.close();
   }

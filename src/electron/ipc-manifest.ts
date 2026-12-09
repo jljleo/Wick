@@ -8,6 +8,9 @@ export type IpcManifestEntry = { channel: string; packArgs: IpcPackArgs; syncSco
 
 export const IPC_MANIFEST = {
   getWorkspace: { channel: 'workspace:get', packArgs: 'none' },
+  getHome: { channel: 'home:get', packArgs: 'none' },
+  sendHomeMessage: { channel: 'home:send', packArgs: 'single', syncScope: 'workspace' },
+  reassignContinuedTask: { channel: 'home:reassign-task', packArgs: 'single', syncScope: 'workspace' },
   getTask: { channel: 'tasks:get', packArgs: 'single' },
   createTask: { channel: 'tasks:create', packArgs: 'single', syncScope: 'workspace' },
   renameTask: { channel: 'tasks:rename', packArgs: 'single', syncScope: 'workspace' },

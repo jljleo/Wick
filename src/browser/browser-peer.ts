@@ -103,6 +103,9 @@ export interface BrowserPeer {
   close(): Promise<void>;
   currentTarget?(): { browserId: string; tabId: number } | undefined;
   captureScreenshot?(): Promise<{ browserId: string; tabId: number; title?: string; url?: string; screenshot: string } | null>;
+  createdTabs?(): Array<{ browserId: string; tabId: number }>;
+  closeCreatedTabs?(): Promise<void>;
+  activeForegroundTab?(): Promise<{ browserId: string; browserName: string; tabId: number; title: string; url: string } | null>;
 }
 
 export class BrowserPeerSession implements BrowserPeer {
@@ -113,6 +116,7 @@ export class BrowserPeerSession implements BrowserPeer {
   private readonly bridge: BrowserBridgeServer;
   private readonly directory: string;
   private readonly openedTabWaitMs: number;
+  private readonly createdTabIds = new Map<string, Set<number>>();
 
   constructor(bridge: BrowserBridgeServer, directory: string, options?: { openedTabWaitMs?: number }) {
     this.bridge = bridge;
@@ -125,6 +129,10 @@ export class BrowserPeerSession implements BrowserPeer {
     return current ? { browserId: current.browserId, tabId: current.tabId } : undefined;
   }
 
+  async activeForegroundTab(): Promise<{ browserId: string; browserName: string; tabId: number; title: string; url: string } | null> {
+    return this.bridge.getActiveForegroundTab();
+  }
+
   async execute(action: BrowserAction): Promise<BrowserResultData> {
     if (this.closing) throw new Error('浏览器会话已关闭。');
     if (this.busy) throw new Error('浏览器动作正在执行。');
@@ -132,9 +140,13 @@ export class BrowserPeerSession implements BrowserPeer {
     try {
       if (action.name === 'list_tabs') {
         const { running, port, error, browsers } = this.bridge.getTree();
-        return { tree: { running, port, error, browsers: browsers.map(({ focusedWindowId: _focusedWindowId, ...browser }) => browser) } };
+        return { tree: { running, port, error, browsers } };
       }
-      if (action.name === 'open_tab') return await this.bridge.openTab(action.browserId, action.url);
+      if (action.name === 'open_tab') {
+        const result = await this.bridge.openTab(action.browserId, action.url, { background: action.background ?? true });
+        this.trackCreatedTab(action.browserId, result.tabId);
+        return result;
+      }
       if (action.name === 'focus_tab') {
         await this.bridge.focusTab(action.browserId, action.tabId);
         return {};
@@ -212,6 +224,20 @@ export class BrowserPeerSession implements BrowserPeer {
     }
   }
 
+  createdTabs(): Array<{ browserId: string; tabId: number }> {
+    return [...this.createdTabIds.entries()].flatMap(([browserId, tabIds]) => [...tabIds].map(tabId => ({ browserId, tabId })));
+  }
+
+  async closeCreatedTabs(): Promise<void> {
+    const entries = [...this.createdTabIds.entries()];
+    this.createdTabIds.clear();
+    for (const [browserId, tabIds] of entries) {
+      for (const tabId of tabIds) {
+        await this.bridge.closeTab(browserId, tabId).catch(() => {});
+      }
+    }
+  }
+
   close(): Promise<void> {
     return this.closing ??= (async () => {
       for (const wake of [...this.abortWaits]) wake();
@@ -223,6 +249,15 @@ export class BrowserPeerSession implements BrowserPeer {
         await driver?.close();
       }
     })();
+  }
+
+  private trackCreatedTab(browserId: string, tabId: number) {
+    let tabIds = this.createdTabIds.get(browserId);
+    if (!tabIds) {
+      tabIds = new Set();
+      this.createdTabIds.set(browserId, tabIds);
+    }
+    tabIds.add(tabId);
   }
 
   private async saveScreenshot(buffer: Buffer): Promise<string> {

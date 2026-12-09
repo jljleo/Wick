@@ -19,6 +19,7 @@ export type UsageEntry = z.infer<typeof usageEntrySchema>;
 
 export const skillIdSchema = z.enum(['browser-use', 'research', 'review', 'planning']);
 export type SkillId = z.infer<typeof skillIdSchema>;
+export const WEB_FETCH_TOOL_ID = 'web_fetch';
 export const BROWSER_TOOL_IDS = [
   'list_tabs', 'open_tab', 'focus_tab', 'navigate', 'observe',
   'click', 'fill', 'press', 'scroll', 'wait_for',
@@ -26,25 +27,43 @@ export const BROWSER_TOOL_IDS = [
 export const BROWSER_AGENT_TOOL_IDS = [
   ...BROWSER_TOOL_IDS, 'submit_plan', 'request_user_input', 'load_skill',
 ] as const;
-export const toolIdSchema = z.enum(BROWSER_AGENT_TOOL_IDS);
+export const HOME_AGENT_TOOL_IDS = [
+  WEB_FETCH_TOOL_ID, 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input',
+] as const;
+export const TASK_AGENT_TOOL_IDS = [
+  WEB_FETCH_TOOL_ID, ...BROWSER_TOOL_IDS, 'submit_plan', 'request_user_input', 'load_skill',
+] as const;
+export const AGENT_TOOL_IDS = [...new Set([...BROWSER_AGENT_TOOL_IDS, ...HOME_AGENT_TOOL_IDS])] as const;
+export const toolIdSchema = z.enum(AGENT_TOOL_IDS);
 export type ToolId = z.infer<typeof toolIdSchema>;
+export const WALLA_AGENT_NAME = 'WALLA';
+export const HOME_TASK_TITLE = 'WALLA · 专属对话';
+export const HOME_AGENT_INSTRUCTIONS = '与用户澄清目标、处理轻量资料需求，并把已经明确的较大目标交给后台任务。';
+export const TASK_AGENT_INSTRUCTIONS = '作为 WALLA 后台任务执行体，按宿主授予的能力与工具独立推进当前目标，遵循最小必要操作与安全边界；需要用户确认、选择、补充信息或涉及敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
 export const BROWSER_AGENT_NAME = 'Browser Agent';
 export const BROWSER_AGENT_INSTRUCTIONS = '通过宿主提供的固定原子浏览器工具操作用户已连接的日常浏览器标签页，完成当前网页任务。先用 list_tabs 查看已连接浏览器与标签，再用 observe 获取页面最新 ref 并执行最小必要操作；不执行任意脚本，不关闭用户浏览器或标签页。需要用户确认、选择、补充信息或敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
-export const BROWSER_AGENT_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
+export const TASK_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
+export const BROWSER_AGENT_SKILL_IDS = TASK_SKILL_IDS;
 
 export function interventionPrompt(text: string) {
   return `用户已暂停并介入当前任务。请结合现有行动痕迹、当前上下文与以下输入判断：简单、可逆且无敏感副作用的调整可直接继续；复杂或敏感路线先用 submit_plan 与用户讨论，确认前不得执行新的外部动作。介入内容：\n${text}`;
 }
 
 export const browserAgentSnapshotSchema = z.object({
-  name: z.literal(BROWSER_AGENT_NAME),
+  name: z.enum([WALLA_AGENT_NAME, BROWSER_AGENT_NAME]),
   instructions: z.string().trim().min(1).max(4000),
   model: piModelSelectionSchema,
-  toolIds: z.array(z.string().min(1).max(80)).min(1).max(20).transform(() => [...BROWSER_AGENT_TOOL_IDS] as ToolId[]),
-  skillIds: z.tuple([
-    z.literal('browser-use'), z.literal('research'), z.literal('review'), z.literal('planning'),
-  ]),
-}).strict();
+  toolIds: z.array(z.string().min(1).max(80)).min(1).max(24),
+  skillIds: z.array(skillIdSchema).max(4),
+}).strict().transform(value => {
+  // Strict write, loose read: legacy Browser Agent snapshots always normalize to the fixed set.
+  const known = new Set<string>(AGENT_TOOL_IDS);
+  const filtered = value.toolIds.filter(id => known.has(id)) as ToolId[];
+  const toolIds = value.name === BROWSER_AGENT_NAME
+    ? [...BROWSER_AGENT_TOOL_IDS] as ToolId[]
+    : filtered.length ? filtered : [...HOME_AGENT_TOOL_IDS] as ToolId[];
+  return { ...value, toolIds };
+});
 export type BrowserAgentSnapshot = z.infer<typeof browserAgentSnapshotSchema>;
 
 export const taskTitleSchema = z.string().trim().min(1).max(160);
@@ -52,6 +71,7 @@ export const taskRecordSchema = z.object({
   id: z.uuid(), title: taskTitleSchema,
   primarySessionId: z.uuid(), paused: z.boolean(), archivedAt: z.iso.datetime().nullable(), createdAt: z.string(), updatedAt: z.string(),
   browserOutcomeReviewedRunId: z.uuid().nullable().default(null),
+  home: z.boolean().default(false),
 }).strict();
 export type TaskRecord = z.infer<typeof taskRecordSchema>;
 export const taskParticipantSchema = z.object({
@@ -64,15 +84,36 @@ export type ParticipantView = {
 };
 export type PendingAction = { sessionId: string; agentName: string; request: UserRequest | null; plan: PlanEvent | null };
 export type TaskMessage = AgentMessage & { sessionId: string; agentName: string; senderName: string | null };
-export type TaskStatus = 'idle' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+export type TaskStatus = 'idle' | 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
 export type TaskSummary = TaskRecord & {
   status: TaskStatus; action: string; error: string | null; failure: ModelFailure | null;
   latestRun: AgentTurn | null; browserOutcomeUncertain: boolean;
   participants: ParticipantView[]; pending: PendingAction[]; usage: UsageTotals | null;
 };
 export type TaskDetail = {
-  task: TaskSummary; messages: TaskMessage[]; events: AgentStoredEvent[]; runs: AgentTurn[];
+  task: TaskSummary;
+  /** Oldest-first (chronological). */
+  messages: TaskMessage[];
+  /** Oldest-first (chronological). */
+  events: AgentStoredEvent[];
+  /** Newest-first (`ORDER BY rowid DESC`): use `runs[0]` for the latest run, never `runs.at(-1)`. */
+  runs: AgentTurn[];
   messageCursor: number;
+};
+export type HomeTaskRef = {
+  dispatchId: string; eventId: number; at: string; kind: 'spawned' | 'continued' | 'reassigned';
+  tasks: Array<{ taskId: string; title: string; status: TaskStatus | 'deleted'; archived: boolean }>;
+  canReassign: boolean; targetTaskId?: string; targetRunId?: string; supersededByTaskId?: string;
+};
+export type HomeDetail = {
+  home: TaskSummary;
+  /** Oldest-first (chronological). */
+  messages: TaskMessage[];
+  /** Oldest-first (chronological). */
+  events: AgentStoredEvent[];
+  /** Newest-first (`ORDER BY rowid DESC`): use `runs[0]` for the latest run, never `runs.at(-1)`. */
+  runs: AgentTurn[];
+  taskRefs: HomeTaskRef[]; messageCursor: number;
 };
 export type TaskSubmission = 'applied' | 'not-applied' | 'ambiguous';
 export type TaskSubmissionCheck = {
@@ -80,7 +121,9 @@ export type TaskSubmissionCheck = {
   text: string; stagedImageIds?: string[]; messageBaseline: number;
 };
 export type SkillSummary = { id: SkillId; name: string; description: string };
-export type WorkspaceSnapshot = { tasks: TaskSummary[]; skills: SkillSummary[]; busy: boolean };
+export type WorkspaceSnapshot = {
+  tasks: TaskSummary[]; home: TaskSummary | null; skills: SkillSummary[]; busy: boolean;
+};
 export const usageFilterSchema = z.object({
   taskId: z.uuid().optional(),
   provider: z.string().min(1).max(160).optional(), model: z.string().min(1).max(200).optional(),

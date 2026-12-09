@@ -10,20 +10,17 @@ import {
   type SetStateAction,
 } from 'react';
 import {
-  AlertTriangle,
   ArrowUp,
   Check,
   ChevronDown,
   Expand,
-  Globe,
   Message,
   Mic,
   Pause,
-  Refresh,
   VolumeHigh,
   X,
 } from 'reicon-react';
-import type { BrowserTarget, VoiceTarget } from '../../electron/contract.ts';
+import type { VoiceTarget } from '../../electron/contract.ts';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { SegmentedControl } from '../components/ui/segmented-control.tsx';
 import {
@@ -41,11 +38,11 @@ import {
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
 import { ImageContextBar } from '../components/ImageContextBar.tsx';
+import { HomeTaskRefCard } from '../workbench/HomeTaskRefCard.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { IslandTaskList } from './IslandTaskList.tsx';
-import { HOME_TITLE } from '../store/app-store.ts';
 import {
   modelSupportsImage,
   sameStagedImageIds,
@@ -56,7 +53,6 @@ import { ComposerCharacterCount } from '../components/ai-elements/prompt-input.t
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-drawer.css';
 
-const NO_TAB_VALUE = '__none__';
 const HOME_VALUE = '__home__';
 const NEW_TASK_VALUE = '__new_task__';
 const ESCAPE_HINT_MS = 1800;
@@ -73,7 +69,6 @@ type PendingHandoff = {
   text: string;
   imageIds: string[];
   destination: ChatDestination;
-  target?: BrowserTarget;
   timeout: ReturnType<typeof setTimeout>;
 };
 
@@ -94,24 +89,14 @@ export type DrawerRequestRef = {
 export interface IslandDrawerProps {
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
-  target: BrowserTarget | undefined;
-  setTarget: Dispatch<SetStateAction<BrowserTarget | undefined>>;
   request: RefObject<DrawerRequestRef>;
   dropNotice: string | null;
   onClearDropNotice: () => void;
 }
 
-function targetMatches(current: BrowserTarget | undefined, pending: BrowserTarget | undefined): boolean {
-  return pending
-    ? current?.browserId === pending.browserId && current.tabId === pending.tabId
-    : current === undefined;
-}
-
 export function IslandDrawer({
   draft,
   setDraft,
-  target,
-  setTarget,
   request,
   dropNotice,
   onClearDropNotice,
@@ -131,12 +116,7 @@ export function IslandDrawer({
   const voiceDrafts = useAppStore(state => state.voiceDrafts);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const workspace = useAppStore(state => state.workspace);
-  // 工作台正在落盘/恢复时发送会被宿主拒绝，按钮必须先禁用而不是让用户撞 409。
-  const workspaceBusy = workspace?.busy === true;
-  const taskDetails = useAppStore(state => state.taskDetails);
-  const browserTree = useAppStore(state => state.browserTree);
   const agent = useAppStore(state => state.agentState);
-  const refreshBrowser = useAppStore(state => state.refreshBrowser);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const refreshTask = useAppStore(state => state.refreshTask);
   const scope = 'companion' as const;
@@ -149,18 +129,21 @@ export function IslandDrawer({
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
 
   const homeTaskId = companionState?.homeTaskId ?? null;
+  const homeDetail = useAppStore(state => state.homeDetail);
+  const refreshHome = useAppStore(state => state.refreshHome);
+  const sendHomeMessage = useAppStore(state => state.sendHomeMessage);
+  const reassignContinuedTask = useAppStore(state => state.reassignContinuedTask);
   const tasks = selectWorkTasks(workspace?.tasks ?? [], homeTaskId)
     .filter(task => task.archivedAt === null)
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  const homeTask = homeTaskId
-    ? workspace?.tasks.find(task => task.id === homeTaskId && task.archivedAt === null)
-    : undefined;
+  const homeTask = workspace?.home ?? homeDetail?.home;
   const commandTask = companionState?.commandTaskId
     ? tasks.find(task => task.id === companionState.commandTaskId)
     : undefined;
 
   const [tab, setTab] = useState<DrawerTab>(companionState?.drawerTab ?? 'chat');
   const [destination, setDestination] = useState<ChatDestination>(() => commandTask?.id ?? HOME_VALUE);
+  const homeRunning = destination === HOME_VALUE && homeTask?.status === 'running';
   const [error, setError] = useState<DrawerError | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const imageDrop = useImagePasteDrop({
@@ -171,7 +154,6 @@ export function IslandDrawer({
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   // 自动发送失败必须按错误播报（role=alert），普通“已填入”只是状态提示。
   const [voiceNoticeFailed, setVoiceNoticeFailed] = useState(false);
-  const [contextOpen, setContextOpen] = useState(false);
   const [windowPickerOpen, setWindowPickerOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -187,32 +169,19 @@ export function IslandDrawer({
   const activeModel = attachedModel?.provider && attachedModel.model ? attachedModel : agent?.settings.agent;
   const supportsImage = modelSupportsImage(agent, activeModel);
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
-  const dirty = Boolean(draft.length || target || stagedImages.length);
+  const dirty = Boolean(draft.length || stagedImages.length);
   dirtyRef.current = dirty;
   const draftLimit = selectedTask?.status === 'paused' ? PAUSED_INTERVENTION_LIMIT : MESSAGE_LIMIT;
 
-  const tabs = browserTree?.browsers.flatMap(browser =>
-    browser.tabs.map(tabItem => ({
-      target: { browserId: browser.browserId, tabId: tabItem.tabId },
-      label: `${browser.browserName} · ${tabItem.title || tabItem.url}`,
-    })),
-  ) ?? [];
-  const targetExists = target
-    ? tabs.some(item => item.target.browserId === target.browserId && item.target.tabId === target.tabId)
-    : false;
-  const staleTarget = Boolean(target && browserTree && !targetExists);
   const voicePhase = voiceState?.phase ?? 'idle';
   const voiceListening = voicePhase === 'starting' || voicePhase === 'listening';
   const voiceTranscribing = voicePhase === 'transcribing';
   const voiceSpeaking = voicePhase === 'speaking';
   const voiceTarget: VoiceTarget = selectedTask ? { kind: 'task', taskId: selectedTask.id } : { kind: 'home' };
-  const selectValue = target && targetExists ? JSON.stringify(target) : NO_TAB_VALUE;
-  const homeMessages = homeTask
-    ? (taskDetails[homeTask.id]?.messages ?? []).filter(message => message.text.trim()).slice(-3)
-    : [];
+  const homeMessages = (homeDetail?.messages ?? []).filter(message => message.text.trim()).slice(-3);
 
-  const stateRef = useRef({ draft, target, destination, imageIds: stagedImages.map(image => image.id) });
-  stateRef.current = { draft, target, destination, imageIds: stagedImages.map(image => image.id) };
+  const stateRef = useRef({ draft, destination, imageIds: stagedImages.map(image => image.id) });
+  stateRef.current = { draft, destination, imageIds: stagedImages.map(image => image.id) };
 
   useEffect(() => {
     if (companionState?.drawerTab) setTab(companionState.drawerTab);
@@ -271,7 +240,6 @@ export function IslandDrawer({
       target: voiceTarget,
       triggerMode: 'hands_free',
       ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
-      ...(target && targetExists ? { browserTarget: target } : {}),
     }).catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
   };
 
@@ -346,11 +314,9 @@ export function IslandDrawer({
         }
         const current = stateRef.current;
         const exactContent = current.draft === pending.text
-          && targetMatches(current.target, pending.target)
           && sameStagedImageIds(current.imageIds, pending.imageIds)
           && current.destination === pending.destination;
         setDraft(value => value === pending.text ? '' : value);
-        setTarget(value => targetMatches(value, pending.target) ? undefined : value);
         setDestination(value => value === pending.destination ? HOME_VALUE : value);
         clearStagedImagesForScope(scope, pending.imageIds);
         if (exactContent) request.current = null;
@@ -358,7 +324,6 @@ export function IslandDrawer({
         void api.setCompanionDraftDirty({
           dirty: Boolean(
             (current.draft === pending.text ? '' : current.draft)
-            || (targetMatches(current.target, pending.target) ? undefined : current.target)
             || remaining.length,
           ),
         }).catch(() => {});
@@ -378,7 +343,6 @@ export function IslandDrawer({
     resetPendingHandoff,
     scope,
     setDraft,
-    setTarget,
   ]);
 
   useEffect(() => {
@@ -439,27 +403,15 @@ export function IslandDrawer({
     return selectedTask;
   };
 
-  const ensureHomeTask = async (current: NonNullable<DrawerRequestRef>): Promise<string> => {
-    const api = getDesktopApi();
-    if (homeTask) return homeTask.id;
-    if (!current.taskId) {
-      const created = await api.createTask({ title: HOME_TITLE, operationId: current.operationId });
-      current.taskId = created.id;
-    }
-    await api.setAppPreferences({ homeTaskId: current.taskId });
-    return current.taskId;
-  };
-
   const finishSubmission = async (taskId: string, imageIds: string[], runId?: string) => {
     const api = getDesktopApi();
     if (imageIds.length > 0 && runId) trackImageSubmission(scope, { taskId, runId, imageIds });
     await api.setCompanionDraftDirty({ dirty: false }).catch(() => {});
     setDraft('');
-    setTarget(undefined);
     setDestination(HOME_VALUE);
     request.current = null;
     setError(null);
-    await Promise.allSettled([refreshWorkspace(), refreshTask(taskId)]);
+    await Promise.allSettled([refreshWorkspace(), refreshTask(taskId), refreshHome()]);
     void api.setCompanionSurface({ action: 'collapse' }).catch(() => {});
   };
 
@@ -473,10 +425,6 @@ export function IslandDrawer({
     }
     if (imageIds.length && !supportsImage) {
       setError({ message: '当前模型不支持图片输入，请先切换支持视觉的模型。', settings: true });
-      return;
-    }
-    if (staleTarget) {
-      setError({ message: '原附加网页已关闭，请重新选择或移除网页。', settings: false });
       return;
     }
 
@@ -499,8 +447,13 @@ export function IslandDrawer({
 
     try {
       if (destination === HOME_VALUE) {
-        taskId = await ensureHomeTask(current);
-        kind = 'message';
+        const detail = await sendHomeMessage({
+          text,
+          requestId: current.requestId,
+          ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
+        });
+        await finishSubmission(detail.home.id, imageIds, detail.runs[0]?.id);
+        return;
       } else if (destination === NEW_TASK_VALUE) {
         if (!current.taskId) {
           current.taskId = (await api.createTask({
@@ -519,7 +472,6 @@ export function IslandDrawer({
         taskId,
         text,
         requestId: current.requestId,
-        ...(target ? { target } : {}),
         ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
       };
       const sent = kind === 'intervention'
@@ -527,7 +479,7 @@ export function IslandDrawer({
         : await api.sendTaskMessage(payload);
       await finishSubmission(taskId, imageIds, sent.runId);
     } catch (caught) {
-      void api.setCompanionDraftDirty({ dirty: Boolean(draft.length || target || imageIds.length) }).catch(() => {});
+      void api.setCompanionDraftDirty({ dirty: Boolean(draft.length || imageIds.length) }).catch(() => {});
       const failure = formatUiError(caught);
       if ((failure.code === 'INTERNAL_ERROR' || failure.code === null) && taskId) {
         try {
@@ -586,8 +538,7 @@ export function IslandDrawer({
 
   const openHandoff = () => {
     if (pendingHandoff.current) return;
-    const hasHandoff = Boolean(draft.trim() || stagedImages.length || (target && !staleTarget));
-    const pendingTarget = target && !staleTarget ? target : undefined;
+    const hasHandoff = Boolean(draft.trim() || stagedImages.length);
     const handoffId = hasHandoff ? crypto.randomUUID() : null;
     if (!hasHandoff) {
       void getDesktopApi().openMainWindow({
@@ -607,7 +558,6 @@ export function IslandDrawer({
         text: draft,
         imageIds: stagedImages.map(image => image.id),
         destination,
-        ...(pendingTarget ? { target: pendingTarget } : {}),
         timeout,
       };
     }
@@ -618,19 +568,12 @@ export function IslandDrawer({
         text: draft,
         taskId: selectedTask?.id ?? null,
         ...(handoffId ? { handoffId } : {}),
-        ...(pendingTarget ? { target: pendingTarget } : {}),
         ...(stagedImages.length ? { stagedImageIds: stagedImages.map(image => image.id) } : {}),
       },
     }).catch(caught => {
       if (pendingHandoff.current?.id === handoffId) resetPendingHandoff();
       setError({ message: formatUiError(caught).message, settings: false });
     });
-  };
-
-  const removeTarget = () => {
-    setTarget(undefined);
-    request.current = null;
-    setError(null);
   };
 
   const pauseOrCancel = async (taskId: string, action: 'pause' | 'cancel') => {
@@ -777,9 +720,20 @@ export function IslandDrawer({
                     {homeTask ? '专属对话还没有消息，直接输入即可继续。' : '直接与 WALLA 对话，发送首条消息时自动开启专属对话。'}
                   </p>
                 )
-              ) : destination === NEW_TASK_VALUE ? (
+              ) : null}
+              {destination === HOME_VALUE && (homeDetail?.taskRefs ?? []).slice(-3).map(item => (
+                <HomeTaskRefCard
+                  key={item.dispatchId}
+                  item={item}
+                  onOpenTask={taskId => openInWorkbench(taskId)}
+                  onPauseTask={taskId => void getDesktopApi().pauseTask({ taskId }).then(() => refreshHome()).catch(() => {})}
+                  onCancelTask={taskId => void getDesktopApi().cancelTask({ taskId }).then(() => refreshHome()).catch(() => {})}
+                  onReassignTask={dispatchId => void reassignContinuedTask(dispatchId).then(() => refreshHome()).catch(() => {})}
+                />
+              ))}
+              {destination === NEW_TASK_VALUE ? (
                 <p className="island-empty-copy">这条消息会作为新的独立任务发送，不进入 Home。</p>
-              ) : (
+              ) : destination === HOME_VALUE ? null : (
                 <p className="island-empty-copy">正在追问「{selectedTask?.title ?? '任务'}」。暂停中的任务会通过介入继续执行。</p>
               )}
             </div>
@@ -876,106 +830,6 @@ export function IslandDrawer({
                   ...(modelTask ? { taskId: modelTask.id } : {}),
                 })}
               />
-              {(contextOpen || Boolean(target) || staleTarget) && (
-                tabs.length > 0 ? (
-                  <>
-                  <div className="island-web-context">
-                    <span className="island-context-label">
-                      <Globe size={13} strokeWidth={1.5} aria-hidden="true" />
-                      <span>网页</span>
-                    </span>
-                    <Select
-                      disabled={submitting}
-                      value={selectValue}
-                      onValueChange={value => {
-                        const next = value === NO_TAB_VALUE
-                          ? undefined
-                          : tabs.find(item => JSON.stringify(item.target) === value)?.target;
-                        setTarget(next);
-                        request.current = null;
-                        setError(null);
-                      }}
-                    >
-                      <SelectTrigger unstyled className="island-select-trigger" aria-label="网页标签">
-                        <SelectValue />
-                        <SelectIcon className="island-select-chevron">
-                          <ChevronDown size={13} strokeWidth={1.6} aria-hidden="true" />
-                        </SelectIcon>
-                      </SelectTrigger>
-                      <SelectPortal>
-                        <SelectContent unstyled className="island-select-content" position="popper" sideOffset={4}>
-                          <SelectViewport className="island-select-viewport">
-                            <SelectItem unstyled className="island-select-item" value={NO_TAB_VALUE}>
-                              <SelectItemIndicator className="island-select-check">
-                                <Check size={12} strokeWidth={1.8} aria-hidden="true" />
-                              </SelectItemIndicator>
-                              <SelectItemText>不附加网页</SelectItemText>
-                            </SelectItem>
-                            {tabs.map(item => {
-                              const serialized = JSON.stringify(item.target);
-                              return (
-                                <SelectItem unstyled className="island-select-item" key={serialized} value={serialized}>
-                                  <SelectItemIndicator className="island-select-check">
-                                    <Check size={12} strokeWidth={1.8} aria-hidden="true" />
-                                  </SelectItemIndicator>
-                                  <SelectItemText>{item.label}</SelectItemText>
-                                </SelectItem>
-                              );
-                            })}
-                          </SelectViewport>
-                        </SelectContent>
-                      </SelectPortal>
-                    </Select>
-                    <button
-                      type="button"
-                      className="island-icon-button"
-                      aria-label="刷新网页标签"
-                      onClick={() => void refreshBrowser().catch(caught =>
-                        setError({ message: formatUiError(caught).message, settings: false }))}
-                    >
-                      <Refresh size={13} strokeWidth={1.6} aria-hidden="true" />
-                    </button>
-                    {target && (
-                      <button type="button" className="island-text-button" onClick={removeTarget}>
-                        移除网页
-                      </button>
-                    )}
-                  </div>
-                  {staleTarget && (
-                    // 有其它标签可选时也要保留失效提示，否则用户以为附加的网页还在。
-                    <div className="island-web-context island-stale-context">
-                      <span className="island-context-label">
-                        <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
-                        <span>原附加网页已关闭</span>
-                      </span>
-                      <button type="button" className="island-text-button" onClick={removeTarget}>移除网页</button>
-                    </div>
-                  )}
-                  </>
-                ) : staleTarget ? (
-                  <div className="island-web-context island-stale-context">
-                    <span className="island-context-label">
-                      <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
-                      <span>原附加网页已关闭</span>
-                    </span>
-                    <button type="button" className="island-text-button" onClick={removeTarget}>移除网页</button>
-                  </div>
-                ) : (
-                  <div className="island-web-context island-web-empty">
-                    <span className="island-context-label">
-                      <Globe size={13} strokeWidth={1.5} aria-hidden="true" />
-                      <span>连接日常浏览器后可附加网页</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="island-text-button"
-                      onClick={() => void getDesktopApi().openMainWindow({ view: 'settings', settingsSection: 'browser' })}
-                    >
-                      去连接
-                    </button>
-                  </div>
-                )
-              )}
             </div>
 
             <textarea
@@ -1010,17 +864,6 @@ export function IslandDrawer({
             />
 
             <div className="island-composer-toolbar">
-              <button
-                type="button"
-                className="island-context-toggle"
-                aria-label="添加上下文"
-                aria-expanded={contextOpen}
-                onClick={() => setContextOpen(open => !open)}
-              >
-                <Globe size={12} strokeWidth={1.6} aria-hidden="true" />
-                <span>{target ? '已附网页' : '网页'}</span>
-              </button>
-
               <div className="island-composer-actions">
                 <ComposerCharacterCount length={draft.length} limit={draftLimit} />
                 <ComposerModelPicker
@@ -1047,8 +890,8 @@ export function IslandDrawer({
                     ? 'island-send-button is-secondary'
                     : 'island-send-button'}
                   aria-label="发送"
-                  title={submitting ? '发送中' : '发送（Enter）'}
-                  disabled={submitting || workspaceBusy || (!draft.trim() && !stagedImages.length)}
+                  title={submitting ? '发送中' : homeRunning ? '专属对话正在回复' : '发送（Enter）'}
+                  disabled={submitting || homeRunning || (!draft.trim() && !stagedImages.length)}
                   onClick={() => void submit()}
                 >
                   <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />

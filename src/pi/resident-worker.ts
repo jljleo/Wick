@@ -82,7 +82,7 @@ export function residentWorker(post: (message: ResidentOutput) => void, exit: ()
       const signal=controller.signal;
       // Defer execution until active is installed: tools always bind to this exact turn.
       const done=Promise.resolve().then(async()=>{
-        try { const result=await session!.run({text:message.text,contextPrompt:message.contextPrompt,images:message.images,ephemeralImages:message.ephemeralImages,
+        try { const result=await session!.run({text:message.text,contextPrompt:message.contextPrompt,runtimeContext:message.runtimeContext,images:message.images,ephemeralImages:message.ephemeralImages,
           maxTurns:message.maxTurns,signal,onEvent:event=>post({kind:'agent_event',runId:message.runId,event})});
           post({kind:'agent_result',runId:message.runId,text:result.text});
         } catch(error){

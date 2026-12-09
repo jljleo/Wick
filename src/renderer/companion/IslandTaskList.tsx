@@ -3,11 +3,11 @@ import { Expand, Eye, Message, Pause, X } from 'reicon-react';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { Badge } from '../components/ui/badge.tsx';
 import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
-import { needsBrowserOutcomeReview } from '../store/app-store.ts';
+import { needsOutcomeReview } from '../store/app-store.ts';
 import { formatRelativeTime } from '../lib/format-time.ts';
 
 function taskSummaryText(task: TaskSummary, fallback: string): string {
-  if (needsBrowserOutcomeReview(task)) return '请核对浏览器执行结果';
+  if (needsOutcomeReview(task)) return '请核对外部执行结果';
   if (task.pending.length) return `${task.pending.length} 项待处理`;
   return task.failure?.detail || task.error || task.action || fallback;
 }
@@ -40,15 +40,17 @@ export function IslandTaskList({
             <div className="island-task-meta">
               <span>{formatRelativeTime(task.updatedAt)}</span>
               <div className="island-task-actions">
-                {task.status === 'running' && (
+                {(task.status === 'running' || task.status === 'queued') && (
                   <>
-                    <button type="button" className="island-text-button island-task-secondary" onClick={() => onIntervene(task.id, 'pause')}>
-                      <Pause size={12} aria-hidden="true" />
-                      <span>暂停</span>
-                    </button>
+                    {task.status === 'running' && (
+                      <button type="button" className="island-text-button island-task-secondary" onClick={() => onIntervene(task.id, 'pause')}>
+                        <Pause size={12} aria-hidden="true" />
+                        <span>暂停</span>
+                      </button>
+                    )}
                     <button type="button" className="island-text-button island-task-secondary" onClick={() => onIntervene(task.id, 'cancel')}>
                       <X size={12} aria-hidden="true" />
-                      <span>取消</span>
+                      <span>{task.status === 'queued' ? '取消排队' : '取消'}</span>
                     </button>
                   </>
                 )}

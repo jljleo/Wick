@@ -5,7 +5,7 @@ import { summarizeIslandEnvironment } from '../../../src/electron/delivery-obser
 import { resolveIslandSurface } from '../../../src/electron/island-machine.ts';
 import type { AgentState } from '../../../src/pi/pi-contract.ts';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../../src/browser/browser-bridge-contract.ts';
-import type { TaskDetail, TaskSummary, TaskSubmission, UsageSummary, WorkspaceSnapshot } from '../../../src/storage/workspace-contract.ts';
+import type { HomeDetail, TaskDetail, TaskSummary, TaskSubmission, UsageSummary, WorkspaceSnapshot } from '../../../src/storage/workspace-contract.ts';
 import { needsBrowserOutcomeReview } from '../../../src/renderer/store/app-store.ts';
 import type {
   ScreenPermissionStatus, ScreenSettings, ScreenWindowSource, StageImageAttachmentInput, StagedImageView,
@@ -34,7 +34,7 @@ const defaultVoiceState = (): VoiceStateSnapshot => ({
 export class FakeGoalLeadBridge implements GoalLeadApi {
   readonly cspNonce = 'test-nonce';
   initialTheme: AppTheme = 'dark';
-  workspace: WorkspaceSnapshot = { tasks: [], busy: false, skills: [
+  workspace: WorkspaceSnapshot = { tasks: [], home: null, busy: false, skills: [
     { id: 'browser-use', name: '日常浏览器', description: '使用已连接的浏览器' },
     { id: 'research', name: '调研', description: '收集和整理信息' },
     { id: 'review', name: '审阅', description: '检查已有内容' },
@@ -56,6 +56,8 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   screenshots = new Map<string, string>();
   stagedImages = new Map<string, StagedImageView>();
   completeImagesImmediately = true;
+  /** Opt-in legacy 409 busy rejection for tests verifying busy-error UI recovery. */
+  rejectWhenBusy = false;
   draftDirty = false;
   voiceState: VoiceStateSnapshot = defaultVoiceState();
   private voiceListeningActive = false;
@@ -64,6 +66,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   private dismissedPendingKey: string | null = null;
   private lastPendingKey: string | null = null;
   private details = new Map<string, TaskDetail>();
+  private homeDetails = new Map<string, HomeDetail>();
   private listeners = new Set<(event: CompanionEvent) => void>();
   private voiceListeners = new Set<(state: VoiceStateSnapshot) => void>();
   private draftListeners = new Set<(draft: VoiceTranscriptDraftEvent) => void>();
@@ -71,6 +74,8 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   private submissions = new Map<string, { text: string; runId: string }>();
   private calls = new Map<keyof GoalLeadApi, unknown[][]>();
   private errors = new Map<keyof GoalLeadApi, { code?: string; message: string }>();
+
+  constructor() { this.seedHome(); }
 
   private async run<T>(method: keyof GoalLeadApi, args: unknown[], action: () => T | Promise<T>): Promise<T> {
     const calls = this.calls.get(method) ?? []; calls.push(clone(args)); this.calls.set(method, calls);
@@ -147,7 +152,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   seedTask(summary: Partial<TaskSummary>, detail?: Partial<TaskDetail>): TaskSummary {
     const id = summary.id ?? uuid(); const sessionId = summary.primarySessionId ?? uuid(); const at = new Date().toISOString();
     const task: TaskSummary = { id, primarySessionId: sessionId, title: '新任务', paused: false, archivedAt: null,
-      createdAt: at, updatedAt: at, browserOutcomeReviewedRunId: null, status: 'idle', action: '', error: null, failure: null,
+      createdAt: at, updatedAt: at, browserOutcomeReviewedRunId: null, home: false, status: 'idle', action: '', error: null, failure: null,
       latestRun: null, browserOutcomeUncertain: false, participants: [], pending: [], usage: null, ...clone(summary) };
     this.workspace.tasks.push(task);
     this.details.set(id, { task, messages: [], events: [], runs: [], messageCursor: 0, ...clone(detail ?? {}) });
@@ -193,7 +198,64 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   setNextCallError(method: keyof GoalLeadApi, error: { code?: string; message: string }): void { this.errors.set(method, error); }
   recordCalls(method: keyof GoalLeadApi): unknown[][] { return (this.calls.get(method) ?? []).map(args => [...args]); }
 
-  getWorkspace() { return this.run('getWorkspace', [], () => clone(this.workspace)); }
+  private hasRunningWorkTask(): boolean {
+    return this.workspace.tasks.some(task => !task.home && task.id !== this.companionState.homeTaskId && task.status === 'running');
+  }
+  getWorkspace() {
+    return this.run('getWorkspace', [], () => {
+      const snapshot = clone(this.workspace);
+      snapshot.busy = snapshot.busy || this.hasRunningWorkTask();
+      return snapshot;
+    });
+  }
+  seedHome(summary: Partial<TaskSummary> = {}): TaskSummary {
+    const id = summary.id ?? uuid(); const sessionId = summary.primarySessionId ?? uuid(); const at = new Date().toISOString();
+    const home: TaskSummary = { id, primarySessionId: sessionId, title: 'WALLA · 专属对话', paused: false, archivedAt: null,
+      createdAt: at, updatedAt: at, browserOutcomeReviewedRunId: null, home: true, status: 'idle', action: '', error: null, failure: null,
+      latestRun: null, browserOutcomeUncertain: false, participants: [], pending: [], usage: null, ...clone(summary) };
+    this.workspace.home = home;
+    this.homeDetails.set(id, { home, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 });
+    return clone(home);
+  }
+  private homeDetail(): HomeDetail {
+    const home = this.workspace.home;
+    if (!home) throw Object.assign(new Error('Home 尚未创建。'), { code: 'GOALLEAD_404' });
+    const detail = this.homeDetails.get(home.id);
+    if (!detail) {
+      const created: HomeDetail = { home, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 };
+      this.homeDetails.set(home.id, created);
+      return created;
+    }
+    detail.home = home;
+    return detail;
+  }
+  getHome(): Promise<HomeDetail> {
+    try { return Promise.resolve(clone(this.homeDetail())); } catch (error) { return Promise.reject(error); }
+  }
+  sendHomeMessage(input: Parameters<GoalLeadApi['sendHomeMessage']>[0]) {
+    return this.run('sendHomeMessage', [input], () => {
+      const detail = this.homeDetail();
+      const at = new Date().toISOString();
+      const sessionId = detail.home.primarySessionId;
+      const existing = detail.runs.find(run => run.requestId === input.requestId);
+      if (existing) return clone(detail);
+      const run = { id: uuid(), agentId: sessionId, senderAgentId: null, status: 'succeeded' as const,
+        text: input.text, requestId: input.requestId, result: '完成', error: null, startedAt: at, finishedAt: at,
+        ...(input.stagedImageIds?.length ? { imageIds: input.stagedImageIds } : {}) };
+      detail.runs.unshift(run);
+      detail.home.latestRun = { ...run };
+      detail.home.status = 'succeeded';
+      detail.home.updatedAt = at;
+      detail.messages.push({ id: uuid(), role: 'user', text: input.text, at, senderAgentId: null, runId: run.id,
+        sessionId, agentName: 'WALLA', senderName: null });
+      detail.events.push({ id: detail.events.length + 1, agentId: sessionId, runId: run.id, at, kind: 'status', text: '完成', exitCode: 0 });
+      this.sync('workspace');
+      return clone(detail);
+    });
+  }
+  reassignContinuedTask(input: Parameters<GoalLeadApi['reassignContinuedTask']>[0]) {
+    return this.run('reassignContinuedTask', [input], () => { throw Object.assign(new Error('没有可改派的任务。'), { code: 'GOALLEAD_404' }); });
+  }
   getTask(input: Parameters<GoalLeadApi['getTask']>[0]) { return this.run('getTask', [input], () => clone(this.detail(input.taskId))); }
   createTask(input: Parameters<GoalLeadApi['createTask']>[0]) { return this.run('createTask', [input], () => {
     const existing = input.operationId && this.operations.get(input.operationId);
@@ -213,22 +275,24 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     const existing = this.submissions.get(key);
     if (existing) { if (existing.text !== input.text) throw Object.assign(new Error('请求内容不一致。'), { code: 'GOALLEAD_409' }); return { runId: existing.runId }; }
     if (needsBrowserOutcomeReview(this.task(input.taskId))) throw Object.assign(new Error('请先核对浏览器执行结果。'), { code: 'GOALLEAD_409' });
-    if (this.workspace.busy) throw Object.assign(new Error('当前有任务正在执行。'), { code: 'GOALLEAD_409' });
+    const busy = this.workspace.busy || this.hasRunningWorkTask();
+    if (busy && this.rejectWhenBusy) throw Object.assign(new Error('当前有任务正在执行。'), { code: 'GOALLEAD_409' });
     const detail = this.detail(input.taskId); const runId = uuid(); const task = detail.task;
     detail.messages.push({ id: uuid(), role: 'user', text: input.text, at: new Date().toISOString(), senderAgentId: null, runId,
       sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null });
     detail.messageCursor = detail.messages.length;
-    const status = input.stagedImageIds?.length && this.completeImagesImmediately ? 'succeeded' as const : 'running' as const;
+    const queued = busy && !(input.stagedImageIds?.length && this.completeImagesImmediately);
+    const runStatus = input.stagedImageIds?.length && this.completeImagesImmediately ? 'succeeded' as const : 'running' as const;
     const run = {
       id: runId, agentId: task.primarySessionId, senderAgentId: null, requestId: input.requestId,
-      status, text: input.text, result: status === 'succeeded' ? '已完成' : null, error: null,
-      startedAt: new Date().toISOString(), finishedAt: status === 'succeeded' ? new Date().toISOString() : null,
+      status: runStatus, text: input.text, result: runStatus === 'succeeded' ? '已完成' : null, error: null,
+      startedAt: new Date().toISOString(), finishedAt: runStatus === 'succeeded' ? new Date().toISOString() : null,
       ...(input.stagedImageIds?.length ? { imageIds: input.stagedImageIds } : {}),
     };
     task.latestRun = run;
     task.browserOutcomeUncertain = false;
     detail.runs.unshift(run);
-    task.status = status; this.submissions.set(key, { text: input.text, runId }); this.sync('workspace'); return { runId };
+    task.status = queued ? 'queued' : runStatus; this.submissions.set(key, { text: input.text, runId }); this.sync('workspace'); return { runId };
   }); }
   getTaskSubmission(input: Parameters<GoalLeadApi['getTaskSubmission']>[0]) { return this.run('getTaskSubmission', [input], () => {
     const key = `${input.taskId}:${input.requestId}`;
