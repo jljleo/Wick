@@ -93,7 +93,7 @@ final class DesktopControl: NSObject {
             let active = request["active"] as? Bool ?? false
             setSentinel(active: active, threshold: request["moveThresholdPt"] as? Double)
             if active && !sentinelActive {
-                respondError(id, "sentinel_unavailable", "接管保护不可用：无法安装系统输入事件监听（需辅助功能权限）")
+                respondError(id, "sentinel_unavailable", "takeover sentinel unavailable: failed to install CGEvent tap")
             } else {
                 respond(id, ["active": sentinelActive])
             }
@@ -376,7 +376,7 @@ final class DesktopControl: NSObject {
     }
 
     private func scaleFactor(for rect: CGRect) -> CGFloat {
-        // NSScreen.frame 是 AppKit 坐标（原点在左下），捕获矩形是 Quartz 坐标（原点在左上）。
+        // NSScreen.frame uses AppKit coordinates (bottom-left origin), while capture rects use Quartz coordinates (top-left origin).
         let primaryHeight = primaryScreenHeight()
         let match = NSScreen.screens.first { screen in
             let frame = screen.frame
@@ -719,7 +719,7 @@ final class DesktopControl: NSObject {
         let up = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: false)
         up?.flags = .maskCommand
         up?.post(tap: .cghidEventTap)
-        // 急停时别等满 150ms，尽快把用户剪贴板还回去。
+        // During an emergency stop, skip waiting the full 150ms and restore the user's clipboard immediately.
         for _ in 0..<5 {
             if isAborted { break }
             usleep(30_000)

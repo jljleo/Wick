@@ -8,11 +8,11 @@ const FROZEN_THEME_TOKENS = [
   '--danger-solid', '--danger-soft', '--danger-border',
   '--shadow-control', '--shadow-card', '--shadow-composer', '--shadow-popover',
 ];
-const DRIFTED_COLOR_RE = /#(?:141416|E08A1A|847E75)\b|rgba?\(\s*(?:20\s*,\s*20\s*,\s*22|224\s*,\s*138\s*,\s*26|132\s*,\s*126\s*,\s*117)\b/i;
+const DRIFTED_COLOR_RE = /#(?:141416|E08A1A|847E75|7B756B)\b|rgba?\(\s*(?:20\s*,\s*20\s*,\s*22|224\s*,\s*138\s*,\s*26|132\s*,\s*126\s*,\s*117|123\s*,\s*117\s*,\s*107)\b/i;
 const FONT_CLASS_RE = /text-\[(\d+(?:\.\d+)?)px\]/g;
 const CSS_FONT_RE = /font-size:\s*(\d+(?:\.\d+)?)px/g;
 const ALLOWED_FONT_SIZES = new Set([12, 14, 16, 20, 24]);
-const HARDCODED_DANGER_RE = /rgba\(240,\s*110,\s*123|#(?:B82E3F|A02333)\b/i;
+const HARDCODED_DANGER_RE = /rgba?\(\s*(?:240\s*,\s*110\s*,\s*123|255\s*,\s*(?:[01]?\d\d|2[0-3]\d)\s*,)|#(?:B82E3F|A02333)\b/i;
 const LEGACY_RADIUS_RE = /rounded-(?:md|2xl)\b|border-radius:\s*[567]px\b/;
 const LEGACY_WIDTH_RE = /max-w-\[(?:740|760)px\]/;
 const DIALOG_POSITION_OVERRIDE_RE = /\b(relative|static|absolute|sticky)\b/;
@@ -45,11 +45,11 @@ const CORE_GUARDRAIL_TEST_SPECS = [
   },
   {
     file: 'test/ui-guardrails.test.js',
-    minTests: 20,
+    minTests: 22,
     anchors: [
       'checkUiGuardrails', 'sherpa-onnx-node', 'VOICE_MODEL_MANIFEST', 'entitlements.mac.inherit.plist',
-      '@radix-ui/', 'useEffect', 'DialogContent', 'wrapOptionsForFile', 'web', 'Browser Agent',
-      'workspace-store.ts', 'runs.at(-1)', 'globalThis.fetch',
+      '@radix-ui/', 'useEffect', 'DialogContent', 'wrapOptionsForFile', 'web', 'desktop', 'Browser Agent',
+      'workspace-store.ts', 'runs.at(-1)', 'globalThis.fetch', 'native/macos-helper',
     ],
   },
   {
@@ -989,6 +989,15 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
           `${spec.file} is missing required guardrail regression coverage for "${anchor}"; do not delete core contract assertions.`,
         );
       }
+    }
+  }
+
+  // 27. Native Swift helper sources must remain pure ASCII to avoid swiftc 6.2 chained-fixups failures on non-ASCII strings/comments.
+  for (const file of await listFiles(join(rootDir, 'native/macos-helper'), /\.swift$/)) {
+    const rel = toPosixRelative(rootDir, file);
+    const source = await readFile(file, 'utf8');
+    if (/[^\x00-\x7f]/.test(source)) {
+      errors.push(`${rel} contains non-ASCII characters; keep native/macos-helper/*.swift pure ASCII and localize user messages in TypeScript.`);
     }
   }
 

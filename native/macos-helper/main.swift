@@ -120,7 +120,7 @@ private final class WallaHelper: NSObject {
 
     private func readRequests() {
         while let line = readLine(strippingNewline: true) {
-            // 先置取消标记，再排队；否则主线程正忙在长点击/打字时急停永远进不来。
+            // Set the abort flag before enqueuing; otherwise an emergency stop cannot preempt a busy click/type loop on the main thread.
             desktopControl.preempt(line)
             DispatchQueue.main.async { [weak self] in
                 self?.handleLine(line)
@@ -539,7 +539,7 @@ extension WallaHelper {
         pttStarted = false
     }
 
-    /// AppKit 的 `.option` 会同时匹配左右 Option；设备掩码才能区分是哪一颗物理键。
+    /// AppKit `.option` matches both Option keys; device-dependent flags distinguish left vs right physical key.
     private static let leftOptionMask = NSEvent.ModifierFlags(rawValue: 0x20)
     private static let rightOptionMask = NSEvent.ModifierFlags(rawValue: 0x40)
 
@@ -916,7 +916,7 @@ extension WallaHelper {
             audioEngine.prepare()
             try audioEngine.start()
         } catch {
-            // 引擎没起来时识别任务还挂着，必须先取消，否则它会继续等待一个不存在的音频流。
+            // Cancel any pending recognition task even when the engine failed to start so it does not hang on a missing stream.
             recognitionTask?.cancel()
             finishNativeStt()
             emitCaptureError("capture_failed", "audio engine could not start")
@@ -937,7 +937,7 @@ extension WallaHelper {
 
     private func emitAudioLevel(from buffer: AVAudioPCMBuffer) {
         let now = Date()
-        // Tap 线程与主线程都会打电平，节流时间戳必须在锁内读写。
+        // Both the audio tap thread and main thread emit RMS levels; guard the throttle timestamp under the lock.
         audioLock.lock()
         let tooSoon = now.timeIntervalSince(lastLevelEmit) < 0.1
         if !tooSoon { lastLevelEmit = now }
@@ -977,10 +977,10 @@ extension WallaHelper {
         if wasCapturing {
             stopAudioCapture(finalize: false)
         }
-        // 即使是空闲状态也要重建引擎，否则下一次开麦会拿到失效的 inputNode。
+        // Reset the engine even while idle so the next mic start does not see a stale inputNode.
         audioEngine.reset()
         if wasCapturing {
-            emitCaptureError("capture_failed", "音频输入设备已变化，请重试。")
+            emitCaptureError("capture_failed", "audio input device changed; please retry")
         }
     }
 
@@ -1016,8 +1016,8 @@ extension WallaHelper {
         pendingPcm.removeAll()
         audioLock.unlock()
         if !tail.isEmpty {
-            // 尾音不足一个 chunk 也要投递，且必须先于 stop_capture 的响应写出：
-            // 主机的推理顺序依赖这个先后（异步写会让响应插队，尾帧就丢了）。
+            // Flush even a short tail chunk before emitting the stop_capture response:
+            // host inference depends on ordering (an async write could reorder after the response and drop the tail).
             emit([
                 "v": protocolVersion,
                 "kind": "event",
@@ -1056,7 +1056,7 @@ extension WallaHelper {
     }
 
     private func speak(text: String, rate: Double) {
-        // 两种引擎互斥：系统 TTS 开始前必须先停掉 PCM 播放，避免叠音。
+        // Keep both speech engines mutually exclusive: stop PCM playback before starting system TTS.
         if pcmPlaying {
             stopPlayback(emitEvent: false)
         }

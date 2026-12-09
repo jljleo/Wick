@@ -81,6 +81,9 @@ export function mapDesktopError(error: unknown): DesktopPortError {
   const helperCode = /^([a-z_]+):/.exec(message)?.[1] ?? '';
   if (PERMISSION_DENIED.has(helperCode)) return new DesktopPortError('permission_denied', message);
   if (UNSUPPORTED.has(helperCode)) return new DesktopPortError('unsupported_os', message);
+  if (helperCode === 'sentinel_unavailable') {
+    return new DesktopPortError('helper_takeover_unavailable', '接管保护不可用：无法安装系统输入事件监听（需辅助功能权限）');
+  }
   if (message.includes('macOS helper is unavailable') || message.includes('macOS helper is degraded')) {
     return new DesktopPortError('helper_unavailable', message);
   }

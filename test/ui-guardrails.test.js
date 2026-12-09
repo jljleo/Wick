@@ -707,3 +707,50 @@ test('Rule 24 & 25：拦截 .runs.at(-1) 倒序误读与 src/web/ 裸 fetch / gl
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('Wave 4：拦截 Renderer 越界导入 desktop、岛硬编码红橙危险色/低对比灰字与非 ASCII Swift 源码', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-wave4-guardrails-'));
+  try {
+    await mkdir(join(root, 'src/renderer/companion'), { recursive: true });
+    await mkdir(join(root, 'native/macos-helper'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/companion/bad-desktop.tsx'),
+      "import { DesktopCapability } from '../../desktop/desktop-capability.ts';\nexport const x = DesktopCapability;\n",
+    );
+    await writeFile(
+      join(root, 'src/renderer/companion/good-desktop-type.tsx'),
+      "import type { DesktopPermissions } from '../../desktop/desktop-contract.ts';\nexport type P = DesktopPermissions;\n",
+    );
+    await writeFile(
+      join(root, 'src/renderer/companion/bad-colors.css'),
+      '.island-detail { color: #7B756B; background: rgba(255, 92, 64, 0.18); border-color: rgba(255, 255, 255, 0.12); }\n',
+    );
+    await writeFile(
+      join(root, 'native/macos-helper/Bad.swift'),
+      '// 中文注释会触发本地 swiftc 6.2 异常\nlet ok = true\n',
+    );
+
+    const bad = await checkUiGuardrails(root);
+    assert.equal(bad.ok, false);
+    const joined = bad.errors.join('\n');
+    assert.match(joined, /src\/renderer\/companion\/bad-desktop\.tsx has runtime cross-layer import "\.\.\/\.\.\/desktop\/desktop-capability\.ts"/);
+    assert.doesNotMatch(joined, /good-desktop-type\.tsx/);
+    assert.match(joined, /src\/renderer\/companion\/bad-colors\.css contains drifted theme color/);
+    assert.match(joined, /src\/renderer\/companion\/bad-colors\.css contains hardcoded danger color/);
+    assert.match(joined, /native\/macos-helper\/Bad\.swift contains non-ASCII characters/);
+
+    await rm(join(root, 'src/renderer/companion/bad-desktop.tsx'));
+    await writeFile(
+      join(root, 'src/renderer/companion/bad-colors.css'),
+      '.island-detail { color: var(--text-muted); background: var(--danger-soft); border-color: rgba(255, 255, 255, 0.12); }\n',
+    );
+    await writeFile(
+      join(root, 'native/macos-helper/Bad.swift'),
+      '// Pure ASCII comment\nlet ok = true\n',
+    );
+    const good = await checkUiGuardrails(root);
+    assert.deepEqual(good, { ok: true, errors: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

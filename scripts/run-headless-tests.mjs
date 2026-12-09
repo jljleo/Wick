@@ -45,17 +45,14 @@ async function ensureFreshElectronBuild() {
   }
   if (process.platform === 'darwin') {
     const helperPath = join(process.cwd(), 'dist/native/walla-helper');
-    const helperSourcePath = join(process.cwd(), 'native/macos-helper/main.swift');
-    const helperPlistPath = join(process.cwd(), 'native/macos-helper/Info.plist');
+    const helperDir = join(process.cwd(), 'native/macos-helper');
     try {
-      const [helperStat, sourceStat, plistStat] = await Promise.all([
+      const [helperStat, latestHelperSrc] = await Promise.all([
         stat(helperPath),
-        stat(helperSourcePath),
-        stat(helperPlistPath),
+        latestSourceMtime(helperDir),
       ]);
-      const newestSourceMtime = Math.max(sourceStat.mtimeMs, plistStat.mtimeMs);
-      if (helperStat.mtimeMs + 1000 < newestSourceMtime) {
-        console.error('Built helper "dist/native/walla-helper" is older than "native/macos-helper/main.swift" or "native/macos-helper/Info.plist". Run "npm run build" before "npm run test:headless".');
+      if (helperStat.mtimeMs + 1000 < latestHelperSrc.mtime) {
+        console.error(`Built helper "dist/native/walla-helper" is older than "${latestHelperSrc.file}". Run "npm run build" before "npm run test:headless".`);
         process.exit(1);
       }
     } catch {
