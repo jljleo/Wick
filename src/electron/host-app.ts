@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import type { IpcMainInvokeEvent } from 'electron';
 import { UserError } from '../storage/domain.ts';
@@ -17,17 +17,22 @@ import type { VoiceOrigin } from './voice-coordinator.ts';
 import type { IpcInvokeMeta, VoiceIpcPort } from './ipc-actions.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcMethod } from './ipc-manifest.ts';
-import { contentSecurityPolicy } from './csp.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../browser/browser-bridge-contract.ts';
 import type { BrowserBridgeInfo } from '../browser/browser-bridge-contract.ts';
 import { BrowserBridgeServer } from '../browser/browser-bridge.ts';
 import { BrowserPeerSession } from '../browser/browser-peer.ts';
 import { resolveLegacyUserDataDir } from './profile-paths.ts';
-import { MAIN_WINDOW_MIN_SIZE, type CompanionPanelPort, type MainWindowPort, type Rect } from './window-topology.ts';
+import type { Rect } from './window-topology.ts';
 import { DualWindowController } from './window-topology.ts';
+import { WindowShell } from './window-shell.ts';
+import { HotkeyArbiter } from './hotkey-arbiter.ts';
+import type { DesktopControlBanner } from './companion-state.ts';
 import { createDeliveryObserver, summarizeIslandEnvironment } from './delivery-observer.ts';
 import type { DeliveryTask } from './delivery-observer.ts';
 import { MacosHelperSupervisor, resolveMacosHelperBinaryPath } from './macos-helper.ts';
+import { MacosHelperDesktopOsPort, type DesktopOsPort } from '../desktop/desktop-os-port.ts';
+import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
+import { AutoContextCoordinator, createAutoContextSubmitter, type AutoContextSubmitter } from '../screen/auto-context.ts';
 import type { MacosHelperChildProcess } from './macos-helper.ts';
 import type { AgentRuntime } from '../core/agent-contract.ts';
 import type { IpcAgentRuntime } from './ipc-actions.ts';
@@ -43,7 +48,7 @@ import type {
   VoiceStateSnapshot,
 } from '../voice/voice-contract.ts';
 import type { BrowserTargetContext } from '../browser/browser-capability.ts';
-import type { HelperVoiceKey, HelperStatus } from './macos-helper-contract.ts';
+import type { HelperStatus } from './macos-helper-contract.ts';
 
 const scheme = 'goallead';
 /** Delay before coalesced workspace syncs reach the renderer. */
@@ -146,6 +151,8 @@ export type HostOs = {
     getAllDisplays(): Array<{ id: number; bounds: Rect; workArea: Rect }>;
   };
   screen: ScreenOsPort;
+  /** Optional native desktop port override; production uses the macOS helper when ready. */
+  desktop?: DesktopOsPort;
   shell: { openExternal(url: string): Promise<void>; openPath?(path: string): Promise<string>; showItemInFolder?(path: string): void };
   forkUtilityProcess(input: { entry: string; args: string[]; env: Record<string, string>; serviceName: string }): HostChildProcess;
   spawnNativeHelper?(binaryPath: string): MacosHelperChildProcess;
@@ -194,27 +201,6 @@ function formatZodError(error: z.ZodError): string {
   return customIssue?.message.trim() || '输入格式无效，请检查后重试。';
 }
 
-function createTrayBitmap(size: number) {
-  const buffer = Buffer.alloc(size * size * 4);
-  const paintPixel = (px: number, py: number, alpha = 0xff) => {
-    if (px < 0 || py < 0 || px >= size || py >= size) return;
-    const offset = (py * size + px) * 4;
-    buffer[offset] = 0x1b;
-    buffer[offset + 1] = 0x18;
-    buffer[offset + 2] = 0x18;
-    buffer[offset + 3] = alpha;
-  };
-  // Draw a crisp outer diamond ring plus center spark dot for the companion tray icon.
-  for (let py = 0; py < size; py++) {
-    for (let px = 0; px < size; px++) {
-      const dist = Math.abs(px - (size - 1) / 2) + Math.abs(py - (size - 1) / 2);
-      if (dist >= size / 2 - 3.5 && dist <= size / 2 - 1.5) paintPixel(px, py);
-      else if (dist <= 2.2) paintPixel(px, py);
-    }
-  }
-  return buffer;
-}
-
 /**
  * A crashed or missing helper must never leave the island stuck in listening or speaking.
  * Exported for the electron-ipc regression test.
@@ -242,10 +228,10 @@ export class HostApp {
   #env: Record<string, string | undefined>;
   #handlers = new Set<string>();
   #windows: { companion: HostWindow | null; main: HostWindow | null } = { companion: null, main: null };
+  #shell: WindowShell;
   #lead: Workbench | null = null;
   #companion: DualWindowController | null = null;
   #helper: MacosHelperSupervisor | null = null;
-  #tray: HostTray | null = null;
   #displayChangeListener: (() => void) | null = null;
   #cursorTimer: ReturnType<typeof setInterval> | null = null;
   #appHidden = false;
@@ -253,6 +239,10 @@ export class HostApp {
   #beforeQuitListener: ((event: unknown) => void) | null = null;
   #store: Store | null = null;
   #agentRuntime: HostAgentRuntime | null = null;
+  #screen: ScreenCapability | null = null;
+  #desktopPort: DesktopOsPort | null = null;
+  #desktopTakeoverOff: (() => void) | null = null;
+  #autoContext: AutoContextSubmitter | null = null;
   #browserBridge: BrowserBridgeServer | null = null;
   #ready = false;
   #closing: Promise<void> | null = null;
@@ -267,9 +257,8 @@ export class HostApp {
   #voice: VoiceService | null = null;
   #voiceModels: VoiceModelManager | null = null;
   #voiceUnsubscribers: Array<() => void> = [];
-  #voiceGlobalHotkey: string | null = null;
   #voiceHotkeyApplied: string | null = null;
-  #voiceEscapeShortcutActive = false;
+  #arbiter: HotkeyArbiter;
   #home: HomeCoordinator | null = null;
   #voiceCoordinator: VoiceCoordinator | null = null;
   #scheme = scheme;
@@ -278,6 +267,29 @@ export class HostApp {
     this.#os = os;
     this.#options = options;
     this.#env = options.env ?? process.env;
+    this.#shell = new WindowShell({
+      os,
+      scheme,
+      windows: this.#windows,
+      companion: () => this.#companion,
+      cspNonce: () => this.#cspNonce,
+      devRendererUrl: () => this.#devRendererUrl,
+      isAppUrl: url => this.isAppUrl(url),
+      isClosed: () => this.#closed,
+      isAppHidden: () => this.#appHidden,
+      warn: detail => this.#logger?.warn('tray.init.failed', detail),
+    });
+    this.#arbiter = new HotkeyArbiter({
+      globalShortcut: {
+        register: (accelerator, callback) => os.globalShortcut.register(accelerator, callback),
+        unregister: accelerator => { os.globalShortcut.unregister(accelerator); },
+      },
+      setHelperVoiceHotkey: async input => {
+        const helper = this.#helper;
+        if (!helper || helper.getStatus() !== 'ready') return;
+        await helper.setVoiceHotkey(input);
+      },
+    });
   }
 
   get lead(): Workbench | null { return this.#lead; }
@@ -317,12 +329,12 @@ export class HostApp {
       else this.#companion?.openMainWindow({ view: 'workbench' });
     });
     await app.whenReady();
-    this.setupApplicationMenu();
+    this.#shell.setupApplicationMenu();
     const logDirectory = join(app.getPath('userData'), 'logs');
     await mkdir(logDirectory, { recursive: true, mode: 0o700 });
     this.#logger = createStructuredLogger({ service: 'main', destination: join(logDirectory, 'main.log') });
     this.#logger.info('app.ready', { packaged: app.isPackaged });
-    os.protocol.handle(this.#scheme, request => this.loadAppResource(request));
+    os.protocol.handle(this.#scheme, request => this.#shell.loadAppResource(request));
     const dataDirectory = join(app.getPath('userData'), 'data');
     await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
     this.#appDirectories = { data: dataDirectory, logs: logDirectory };
@@ -334,21 +346,22 @@ export class HostApp {
         getDisplayAtCursor: () => os.display.getDisplayNearestPoint(os.display.getCursorScreenPoint()),
         getAllDisplays: () => os.display.getAllDisplays(),
       },
-      shortcuts: {
-        register: (accelerator, callback) => os.globalShortcut.register(accelerator, callback),
-        unregister: accelerator => { os.globalShortcut.unregister(accelerator); },
-      },
-      onEnsureCompanionPanel: () => { void this.openCompanionWindow(); },
+      shortcuts: this.#arbiter.shortcutsPort(),
+      onEnsureCompanionPanel: () => { void this.#shell.openCompanionWindow(); },
       onEnsureMainWindow: () => {
-        void this.openMainWindowInstance({ focusMain: true }).catch(error => {
+        void this.#shell.openMainWindowInstance({ focusMain: true }).catch(error => {
           this.#logger?.warn('main_window.open.failed', {
             errorName: error instanceof Error ? error.name : typeof error,
             message: error instanceof Error ? error.message : String(error),
           });
         });
       },
-      onVisibilityChanged: () => this.updateTrayMenu(),
-      onHotkeyChanged: () => this.updateTrayMenu(),
+      onVisibilityChanged: () => this.#shell.updateTrayMenu(),
+      onHotkeyChanged: () => this.#shell.updateTrayMenu(),
+      onSummonTarget: active => {
+        if (active) void this.#autoContext?.noteSummonTarget?.();
+        else this.#autoContext?.clearSummonTarget?.();
+      },
     });
     await this.#companion.load();
     const hotkeyState = this.#companion.registerHotkey();
@@ -394,6 +407,14 @@ export class HostApp {
       },
     });
     controller.setHelperStatus(this.#helper.getStatus());
+    // 烟测专用的急停条：必须同时给出独立数据目录，避免污染真实用户状态的观察。
+    if (this.#env.GOALLEAD_DESKTOP_SMOKE_MOCK === '1' && this.#env.GOALLEAD_USER_DATA_DIR) {
+      this.updateDesktopControl({
+        taskId: 'smoke-desktop',
+        targetApp: 'Keynote',
+        actionSummary: '点击「导出」并选择 PDF',
+      });
+    }
     void this.#helper.start().catch(error => {
       this.#logger?.warn('macos_helper.start.failed', {
         errorName: error instanceof Error ? error.name : typeof error,
@@ -432,17 +453,31 @@ export class HostApp {
     this.#logger.info('agent.loaded');
     this.#store = new Store(join(dataDirectory, TASK_DATABASE));
     const runtime = this.#agentRuntime;
+    const desktop = this.#os.desktop ?? (this.#helper ? new MacosHelperDesktopOsPort(this.#helper) : null);
+    this.#desktopPort = desktop;
+    const screenPreferences = new ScreenPreferences(dataDirectory);
     const screen = new ScreenCapability({
       port: os.screen,
-      preferences: new ScreenPreferences(dataDirectory),
+      desktop,
+      preferences: screenPreferences,
       createThumbnail: async (bytes, mimeType) => os.screen.createThumbnail?.(bytes, mimeType) ?? null,
     });
+    this.#screen = screen;
     this.#lead = new Workbench({
       store: this.#store,
       agent: runtime,
       directory: dataDirectory,
       settings: () => runtime.snapshot().settings,
       screen,
+      ...(desktop ? {
+        desktop: {
+          port: desktop,
+          preferences: screenPreferences,
+          onChange: holder => this.updateDesktopControl(holder && {
+            taskId: holder.taskId, targetApp: holder.targetApp, actionSummary: holder.actionSummary,
+          }),
+        },
+      } : {}),
       supportsImage: model => runtime.snapshot().catalog.some(provider =>
         provider.id === model.provider
         && provider.models.some(item => item.id === model.model && item.supportsImage)),
@@ -460,8 +495,22 @@ export class HostApp {
       activeForegroundTab: () => this.#browserBridge?.getActiveForegroundTab() ?? null,
     });
     await this.#lead.recover();
+    // Partial desktop ports in tests/older helpers may omit the takeover feed.
+    this.#desktopTakeoverOff = desktop?.onUserTakeover?.(() => {
+      void this.emergencyStopDesktopControl('user_takeover');
+    }) ?? null;
+    this.#autoContext = createAutoContextSubmitter({
+      coordinator: new AutoContextCoordinator({
+        preferences: screen.preferences,
+        desktop,
+        selfPid: process.pid,
+        captureFrame: ({ excludePid }) => screen.captureSingleFrame({ excludePid }),
+      }),
+      stageFrame: image => screen.stageEphemeralAutoFrame(image),
+    });
     this.#home = new HomeCoordinator({
       lead: this.#lead,
+      autoContext: this.#autoContext,
       legacyHomeTaskId: () => this.#companion?.getState().homeTaskId ?? null,
       onMigrated: taskId => { void this.#companion?.setPreferences({ homeTaskId: taskId }).catch(() => {}); },
     });
@@ -478,6 +527,7 @@ export class HostApp {
       wake: () => this.#wakeForVoice(),
       draft: (draft, origin) => this.#deliverVoiceDraft(draft, origin),
       submitted: event => this.#dispatchVoiceSubmitted(event),
+      autoContext: this.#autoContext ?? undefined,
     });
     this.#delivery.reset(this.#lead.workspace().tasks);
     await this.#initVoice(dataDirectory, logDirectory);
@@ -504,9 +554,9 @@ export class HostApp {
     this.#browserBridge.onChange(() => { if (!this.#closing && !this.#closed) this.#companion?.broadcastSync('browser'); });
     this.#ready = true;
     await this.registerHandlers();
-    await this.openCompanionWindow();
-    await this.openMainWindowInstance();
-    this.setupTray();
+    await this.#shell.openCompanionWindow();
+    await this.#shell.openMainWindowInstance();
+    this.#shell.setupTray();
     this.#displayChangeListener = () => {
       this.#companion?.handleDisplayChange(this.#os.display.getAllDisplays());
       this.#syncCursorTimer();
@@ -597,21 +647,15 @@ export class HostApp {
     // wait out the handshake timeout and keep restarting the helper mid-rollback.
     const helper = this.#helper;
     this.#helper = null;
+    this.#desktopTakeoverOff?.();
+    this.#desktopTakeoverOff = null;
     await helper?.shutdown().catch(error => {
       this.#logger?.warn('macos_helper.shutdown.failed', {
         errorName: error instanceof Error ? error.name : typeof error,
       });
     });
     await attempt('voice', async () => {
-      if (this.#voiceGlobalHotkey) {
-        this.#os.globalShortcut.unregister(this.#voiceGlobalHotkey);
-        this.#voiceGlobalHotkey = null;
-      }
       this.#voiceHotkeyApplied = null;
-      if (this.#voiceEscapeShortcutActive) {
-        try { this.#os.globalShortcut.unregister('Escape'); } catch { /* best effort */ }
-        this.#voiceEscapeShortcutActive = false;
-      }
       for (const unsubscribe of this.#voiceUnsubscribers) unsubscribe();
       this.#voiceUnsubscribers = [];
       this.#voiceCoordinator?.dispose();
@@ -641,8 +685,8 @@ export class HostApp {
     for (const { event, listener } of this.#appListeners) app.removeListener(event, listener);
     this.#appListeners = [];
     await attempt('companion', () => this.#companion?.dispose());
-    this.#tray?.destroy();
-    this.#tray = null;
+    this.#arbiter.dispose();
+    this.#shell.dispose();
     for (const channel of this.#handlers) os.ipcMain.removeHandler(channel);
     this.#handlers.clear();
     this.#logger?.info('app.shutdown.end');
@@ -860,21 +904,9 @@ export class HostApp {
     const voice = this.#voice;
     if (!voice) return;
     const key = voice.getState().settings.voiceHotkey;
-    const globalKey = key === 'Alt+Shift+V' || key === 'CommandOrControl+Shift+V' ? key : null;
-    if (this.#voiceGlobalHotkey !== globalKey) {
-      if (this.#voiceGlobalHotkey) this.#os.globalShortcut.unregister(this.#voiceGlobalHotkey);
-      this.#voiceGlobalHotkey = globalKey && this.#os.globalShortcut.register(globalKey, () => this.#handleVoiceHotkey())
-        ? globalKey
-        : null;
-    }
-    const helper = this.#helper;
-    if (!helper || helper.getStatus() !== 'ready') { this.#voiceHotkeyApplied = null; return; }
     if (this.#voiceHotkeyApplied === key) return;
     this.#voiceHotkeyApplied = key;
-    const helperKey: HelperVoiceKey = key === 'RightOption' ? 'right_option'
-      : key === 'LeftOption' ? 'left_option'
-        : key === 'Fn' ? 'fn' : 'none';
-    void helper.setVoiceHotkey({ key: helperKey, holdMs: 300 }).catch(() => { this.#voiceHotkeyApplied = null; });
+    void this.#arbiter.setVoiceHotkey(key, () => this.#handleVoiceHotkey()).catch(() => { this.#voiceHotkeyApplied = null; });
   }
 
   #broadcastVoiceState(snapshot: VoiceStateSnapshot): void {
@@ -896,18 +928,7 @@ export class HostApp {
   }
 
   #syncVoiceEscapeShortcut(active: boolean): void {
-    if (active && !this.#voiceEscapeShortcutActive) {
-      try {
-        this.#voiceEscapeShortcutActive = this.#os.globalShortcut.register('Escape', () => {
-          void this.#voice?.cancelCapture();
-        });
-      } catch {
-        this.#voiceEscapeShortcutActive = false;
-      }
-    } else if (!active && this.#voiceEscapeShortcutActive) {
-      try { this.#os.globalShortcut.unregister('Escape'); } catch { /* best effort */ }
-      this.#voiceEscapeShortcutActive = false;
-    }
+    this.#arbiter.setEscapeLayer('voice_capture', active, () => { void this.#voice?.cancelCapture(); });
   }
 
   #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin): void {
@@ -986,6 +1007,10 @@ export class HostApp {
       (method, schema, operation) => this.register(method, schema, operation as (input: unknown) => unknown),
       {
         lead, companion, store, agentRuntime, browserBridge,
+        screen: this.#screen ?? undefined,
+        desktop: this.#desktopPort ?? undefined,
+        stopDesktopControl: reason => this.emergencyStopDesktopControl(reason),
+        autoContext: this.#autoContext ?? undefined,
         voice: this.#voicePort(),
         home: this.#home ?? undefined,
         openExternal: url => os.shell.openExternal(url),
@@ -1061,261 +1086,27 @@ export class HostApp {
     } catch { return false; }
   }
 
-  async loadAppResource(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    if (url.protocol !== `${this.#scheme}:` || url.host !== 'app' || !['GET', 'HEAD'].includes(request.method)) {
-      return new Response('Not found', { status: 404 });
-    }
-    const types: Record<string, string> = {
-      '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-      '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2',
-    };
-    let pathname: string;
-    try { pathname = decodeURIComponent(url.pathname); } catch { return new Response('Not found', { status: 404 }); }
-    const root = resolve(this.#os.app.getAppPath(), 'dist', 'renderer');
-    const file = resolve(root, pathname.replace(/^\/+/, '') || 'index.html');
-    const type = types[file.slice(file.lastIndexOf('.'))];
-    if ((file !== root && !file.startsWith(`${root}${sep}`)) || !type) return new Response('Not found', { status: 404 });
-    let content: Buffer;
-    try { content = await readFile(file); } catch { return new Response('Not found', { status: 404 }); }
-    return new Response(request.method === 'HEAD' ? null : new Uint8Array(content), { headers: {
-      'Content-Type': type,
-      'Content-Security-Policy': contentSecurityPolicy(this.#cspNonce),
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'no-store',
-    } });
-  }
+  // ---- Window and tray construction ---------------------------------------
 
-  createTrayIcon() {
-    const size = 18;
-    const icon = this.#os.nativeImage.createFromBitmap(createTrayBitmap(size), { width: size, height: size });
-    if (this.#os.platform === 'darwin') icon.setTemplateImage?.(true);
-    return icon;
-  }
-
-  summonCompanion() {
-    if (!this.#closed) this.#companion?.summonCommand();
-  }
-
-  updateTrayMenu() {
-    if (!this.#tray) return;
-    const state = this.#companion?.getState();
-    const stealth = state?.stealth ?? false;
-    const summonAccelerator = state && !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
-    this.#tray.setContextMenu(this.#os.menu.build([
-      { label: '唤出灵动岛', ...(summonAccelerator ? { accelerator: summonAccelerator } : {}), click: () => this.summonCompanion() },
-      { label: '打开工作台', click: () => this.#companion?.openMainWindow({ view: 'workbench' }) },
-      { label: stealth ? '退出专注/投屏隐身' : '专注/投屏隐身', click: () => { void this.#companion?.setStealth(!stealth); } },
-      { label: '偏好设置', click: () => this.#companion?.openMainWindow({ view: 'settings', settingsSection: 'general' }) },
-      { type: 'separator' },
-      { label: '退出 WALLA', click: () => this.#os.app.quit() },
-    ]));
-  }
-
-  setupApplicationMenu() {
-    const isMac = this.#os.platform === 'darwin';
-    const viewSubmenu: HostMenuItem[] = [
-      ...(!this.#os.app.isPackaged
-        ? [{ role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }]
-        : []),
-      { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
-      { type: 'separator' }, { role: 'togglefullscreen' },
-    ];
-    const template: HostMenuItem[] = [
-      ...(isMac ? [{
-        label: 'WALLA',
-        submenu: [
-          { role: 'about', label: '关于 WALLA' },
-          { type: 'separator' },
-          { label: '偏好设置…', accelerator: 'CmdOrCtrl+,', click: () => this.#companion?.openMainWindow({ view: 'settings', settingsSection: 'model-usage' }) },
-          { type: 'separator' },
-          { role: 'hide', label: '隐藏 WALLA' },
-          { role: 'hideOthers', label: '隐藏其他' },
-          { role: 'unhide', label: '全部显示' },
-          { type: 'separator' },
-          { role: 'quit', label: '退出 WALLA' },
-        ],
-      }] : []),
-      { label: '编辑', submenu: [
-        { role: 'undo' }, { role: 'redo' }, { type: 'separator' },
-        { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
-      ] },
-      { label: '视图', submenu: viewSubmenu },
-      { label: '窗口', submenu: [
-        { label: '打开工作台', click: () => this.#companion?.openMainWindow({ view: 'workbench' }) },
-        { role: 'minimize' },
-        { role: 'close' },
-      ] },
-    ];
-    this.#os.menu.setApplicationMenu(this.#os.menu.build(template));
-  }
-
-  setupTray() {
-    try {
-      this.#tray = this.#os.createTray(this.createTrayIcon());
-      this.#tray.setToolTip('WALLA 桌面助手');
-      this.updateTrayMenu();
-      if (this.#os.platform !== 'darwin') this.#tray.on('click', () => this.summonCompanion());
-    } catch (error) {
-      this.#logger?.warn('tray.init.failed', {
-        errorName: error instanceof Error ? error.name : typeof error,
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  configureWindow(appWindow: HostWindow) {
-    if (this.#devRendererUrl) {
-      const origin = this.#devRendererUrl.origin;
-      appWindow.webContents.session?.webRequest.onHeadersReceived({ urls: [`${origin}/*`] }, (details, callback) => {
-        const responseHeaders = { ...details.responseHeaders };
-        if (details.url.startsWith(`${origin}/`)) {
-          responseHeaders['Content-Security-Policy'] = [contentSecurityPolicy(this.#cspNonce, origin)];
-          responseHeaders['X-Content-Type-Options'] = ['nosniff'];
-        }
-        callback({ responseHeaders });
-      });
-    }
-    appWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    appWindow.webContents.on('will-navigate', ((event: { preventDefault(): void }, destination: string) => {
-      if (!this.isAppUrl(destination)) event.preventDefault();
-    }) as never);
-  }
-
-  windowUrl(role: 'companion' | 'main') {
-    const url = new URL(this.#devRendererUrl?.href ?? `${this.#scheme}://app/index.html`);
-    url.searchParams.set('window', role);
-    return url.href;
-  }
-
-  webPreferences() {
-    return {
-      preload: join(this.#os.app.getAppPath(), 'dist', 'electron', 'preload.cjs'),
-      additionalArguments: [`--goallead-csp-nonce=${this.#cspNonce}`, `--goallead-initial-theme=${this.#companion?.getState().theme ?? 'dark'}`],
-      nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
-    };
-  }
-
-  async openCompanionWindow() {
-    const companion = this.#companion;
-    if (!companion || this.#windows.companion || this.#closed) return;
-    const appWindow = this.#os.createWindow({
-      ...companion.getInitialCompanionBounds(), title: 'WALLA', frame: false, transparent: true,
-      hasShadow: false, backgroundColor: '#00000000', enableLargerThanScreen: true, hiddenInMissionControl: true,
-      alwaysOnTop: true, maximizable: false, fullscreenable: false, resizable: false, skipTaskbar: true, show: false,
-      ...(this.#os.platform === 'darwin' ? { type: 'panel' as const } : {}), webPreferences: this.webPreferences(),
+  /** Single funnel for the desktop-control banner: island state and the emergency-stop accelerator move together. */
+  updateDesktopControl(banner: Omit<DesktopControlBanner, 'stopShortcutLabel'> | null): void {
+    // 注册急停键必须先于灵动岛挂载：审批可能在任何窗口就绪前到达。
+    const stop = this.#arbiter.setDesktopControlActive(banner !== null, () => {
+      // 先同步收起横幅再异步停 Run：键盘输入必须先看到急停生效。
+      this.updateDesktopControl(null);
+      void this.emergencyStopDesktopControl('hotkey');
     });
-    this.#windows.companion = appWindow;
-    appWindow.setAlwaysOnTop(true, 'status');
-    appWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    const port: CompanionPanelPort = {
-      getBounds: () => appWindow.getBounds(), setBounds: bounds => appWindow.setBounds(bounds),
-      showInactive: () => { if (!this.#appHidden) appWindow.showInactive(); }, show: () => appWindow.show(),
-      focus: () => {
-        appWindow.moveTop();
-        appWindow.focus();
-        appWindow.webContents.focus();
-      },
-      hide: () => appWindow.hide(), isVisible: () => appWindow.isVisible(), isDestroyed: () => appWindow.isDestroyed(),
-      setIgnoreMouseEvents: (ignore, options) => appWindow.setIgnoreMouseEvents(ignore, options),
-      sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
-    };
-    this.configureWindow(appWindow);
-    const handleBlur = () => {
-      if (!appWindow.isDestroyed() && !appWindow.webContents.isDevToolsFocused()) this.#companion?.handleCompanionBlur();
-    };
-    appWindow.on('blur', handleBlur);
-    appWindow.webContents.on('blur', handleBlur);
-    appWindow.on('close', event => {
-      if (!this.#closed) {
-        (event as unknown as { preventDefault(): void }).preventDefault();
-        this.#companion?.handleSurface({ action: 'collapse' });
-      }
-    });
-    appWindow.on('closed', () => { this.#companion?.detachCompanion(port); if (this.#windows.companion === appWindow) this.#windows.companion = null; });
-    try {
-      await appWindow.loadURL(this.windowUrl('companion'));
-    } catch (error) {
-      if (this.#windows.companion === appWindow) this.#windows.companion = null;
-      companion.detachCompanion(port);
-      if (!appWindow.isDestroyed()) appWindow.destroy?.();
-      throw error;
-    }
-    appWindow.webContents.on?.('render-process-gone', () => {
-      if (this.#windows.companion === appWindow) this.#windows.companion = null;
-      companion.detachCompanion(port);
-    });
-    if (!appWindow.isDestroyed()) companion.attachCompanion(port);
+    this.#companion?.setDesktopControl(banner ? { ...banner, stopShortcutLabel: stop.label } : null);
   }
 
-  async openMainWindowInstance(options: { focusMain?: boolean } = {}) {
-    const companion = this.#companion;
-    if (!companion || this.#windows.main || this.#closed) return;
-    const appWindow = this.#os.createWindow({
-      ...companion.getInitialMainBounds(), minWidth: MAIN_WINDOW_MIN_SIZE.width, minHeight: MAIN_WINDOW_MIN_SIZE.height,
-      title: 'WALLA', backgroundColor: companion.getState().theme === 'dark' ? '#171719' : '#FAF8F4',
-      ...(this.#os.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } } : {}),
-      maximizable: true, fullscreenable: true, resizable: true, show: false, webPreferences: this.webPreferences(),
-    });
-    this.#windows.main = appWindow;
-    let boundsTimer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleBoundsSave = () => {
-      if (appWindow.isDestroyed() || appWindow.isMinimized() || appWindow.isMaximized()) return;
-      if (boundsTimer) clearTimeout(boundsTimer);
-      boundsTimer = setTimeout(() => {
-        boundsTimer = null;
-        if (!appWindow.isDestroyed() && !appWindow.isMinimized() && !appWindow.isMaximized()) {
-          void this.#companion?.setMainBounds(appWindow.getBounds()).catch(() => {});
-        }
-      }, 300);
-    };
-    const port: MainWindowPort = {
-      show: () => appWindow.show(), hide: () => appWindow.hide(), focus: () => appWindow.focus(),
-      isMinimized: () => appWindow.isMinimized(), restore: () => appWindow.restore(), isDestroyed: () => appWindow.isDestroyed(),
-      sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
-    };
-    this.configureWindow(appWindow);
-    const handleMainBlur = () => { this.#companion?.handleMainBlur(); };
-    appWindow.on('focus', () => { this.#companion?.handleMainFocus(); });
-    appWindow.on('blur', handleMainBlur);
-    appWindow.on('hide', handleMainBlur);
-    appWindow.on('minimize', handleMainBlur);
-    appWindow.on('resize', scheduleBoundsSave);
-    appWindow.on('move', scheduleBoundsSave);
-    appWindow.on('close', event => {
-      if (this.#companion?.handleMainCloseRequested({ quitting: this.#closed }).preventDefault) {
-        (event as unknown as { preventDefault(): void }).preventDefault();
-      }
-    });
-    appWindow.on('closed', () => {
-      if (boundsTimer) clearTimeout(boundsTimer);
-      boundsTimer = null;
-      this.#companion?.detachMain(port);
-      if (this.#windows.main === appWindow) this.#windows.main = null;
-    });
-    try {
-      await appWindow.loadURL(this.windowUrl('main'));
-    } catch (error) {
-      if (this.#windows.main === appWindow) this.#windows.main = null;
-      companion.detachMain(port);
-      if (!appWindow.isDestroyed()) appWindow.destroy?.();
-      throw error;
-    }
-    appWindow.webContents.on?.('render-process-gone', () => {
-      if (boundsTimer) clearTimeout(boundsTimer);
-      boundsTimer = null;
-      if (this.#windows.main === appWindow) this.#windows.main = null;
-      companion.detachMain(port);
-      // A crashed workbench must hand the island back to click-through instead of trapping clicks.
-      companion.handleMainBlur();
-    });
-    if (!appWindow.isDestroyed()) {
-      companion.attachMain(port);
-      if (options.focusMain) appWindow.show();
-      else appWindow.showInactive();
-      // Cold start must not steal focus; only an explicit open request focuses the main window.
-      if (options.focusMain) appWindow.focus();
-    }
+  async emergencyStopDesktopControl(reason: DesktopStopReason = 'user_request'): Promise<boolean> {
+    const stopped = await this.#lead?.emergencyStopDesktopControl(reason).catch(error => {
+      this.#logger?.warn('desktop.stop.failed', { errorName: error instanceof Error ? error.name : typeof error });
+      return false;
+    }) ?? false;
+    // 没有活跃操控段时也要收起横幅，避免急停按钮看起来没反应。
+    if (!stopped) this.updateDesktopControl(null);
+    return stopped;
   }
 }
 

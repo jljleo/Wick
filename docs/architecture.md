@@ -1,6 +1,6 @@
 # WALLA 当前架构与数据结构
 
-> 顶部灵动岛、主工作台、Phase 2A 按需看屏、Wave 2 语音链路与 Wave 3 `Home`/双通道 FIFO/只读 `web_fetch` 已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。v2 后续波次与本地能力沙箱、不限并发调度及 SQLite v9+ 设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md) 与 [v2 规划地图](../.scratch/walla-island-pivot/map.md)。
+> 顶部灵动岛、主工作台、Phase 2A 按需看屏、Wave 2 语音链路、Wave 3 `Home`/双通道 FIFO/只读 `web_fetch` 与 Wave 4 静默自动看屏/混合桌面操控/统一 `Approval` 已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。v2 后续波次与本地能力沙箱、不限并发调度及 SQLite v9+ 设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md) 与 [v2 规划地图](../.scratch/walla-island-pivot/map.md)。
 
 ## 当前模块分层
 
@@ -11,7 +11,7 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   │    ├─ HomeCoordinator（src/electron/home-coordinator.ts）：`ensureHome(legacyHomeTaskId)` 迁移、Home 详情/发送/改派，零窗口原语
   │    ├─ VoiceCoordinator（src/electron/voice-coordinator.ts）：Home/Task 目标归一、按 `{scope,taskId,runId}` 跟踪语音轮次与确定性回执
   │    └─ DeliveryObserver（src/electron/delivery-observer.ts）：纯函数投递判定（deliveryKeys / collectUnreadDeliveryIds / summarizeIslandEnvironment / createDeliveryObserver）
-  ├─ MacosHelperSupervisor（src/electron/macos-helper.ts）：监管 `native/macos-helper/main.swift`（由 `scripts/build-macos-helper.mjs` 编译至 `dist/native/walla-helper`）子进程的 NDJSON 生命周期、刘海/多屏指标、全局拖拽唤醒事件与 macOS 音频采集/播放（`ready` 声明 `display_geometry`、`drag_monitor`、`native_speech` 能力），按指数退避重启并在不支持平台降级
+  ├─ MacosHelperSupervisor（src/electron/macos-helper.ts）：监管 `native/macos-helper/main.swift`（由 `scripts/build-macos-helper.mjs` 编译至 `dist/native/walla-helper`）子进程的 NDJSON 生命周期、刘海/多屏指标、全局拖拽唤醒事件、macOS 音频采集/播放（`ready` 声明 `display_geometry`、`drag_monitor`、`native_speech` 能力）与 Wave 4 桌面操控请求（`desktop_control`/`screen_capture` 能力、隐藏 helper 截图进程与人类鼠键接管事件），按指数退避重启并在不支持平台降级
   ├─ VoiceService（src/voice/voice-service.ts）：宿主独占的语音状态机（权限、Tier 路由、VAD 自动停止、60s 硬上限、`×`/`↑` 收口与确定性「以声回声」）；经 VoiceWorkerClient 驱动隔离 `utilityProcess` 入口 `dist/electron/voice-worker.mjs`（日志 `logs/voice-worker.log`），仅该入口加载 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small int8` + `Kokoro TTS`），主进程与 Pi Worker 运行时零原生语音依赖
   ├─ DualWindowController（src/electron/window-topology.ts）：顶部灵动岛 Panel 与主工作台双窗生命周期、表面投影/窗口几何/热键/主题持久化（data/window-state.json v3）
   ├─ Island 表面状态机（src/electron/island-machine.ts）：8 级表面优先级、固定透明画布、刘海/胶囊几何与拖拽唤醒带纯函数
@@ -62,7 +62,7 @@ React Renderer（不可信呈现边界：src/renderer/）
 | `usage_records` | `WorkspaceRecords` | 无外键快照表，按 `session_id + entry_id` 去重；**任务删除或库迁移时严格保留** |
 | `data/pi/settings.json`、`auth.json`、`models*.json` | `PiHost` / `ModelRuntime` | 独立于任务库之外的用户模型与认证状态，严禁清理 |
 | `data/bridge.json`、`data/window-state.json` | 主进程 | `0o600` 每浏览器独立授权凭证与窗口/热键状态 |
-| `data/screen-settings.json` | `ScreenPreferences` | 独立看屏偏好，`version: 1` + `ephemeral`；首次写入以 `0o600` 原子替换，损坏时保留原文件并报错 |
+| `data/screen-settings.json` | `ScreenPreferences` | 独立看屏偏好，`version: 2`（`autoContextEnabled` / `desktopControlEnabled` / `ephemeral`，读取 v1 时补默认值）；首次写入以 `0o600` 原子替换，损坏时保留原文件并报错 |
 
 ### 按需看屏与多模态持久化边界
 
@@ -71,6 +71,8 @@ React Renderer（不可信呈现边界：src/renderer/）
 - 持久模式把图片以 `screen-<uuid>.<ext>` 写入当前任务会话目录（文件 `0o600`），事件记录相对路径。读取时校验任务/事件归属、普通文件、目录 `realpath` 边界、PNG/JPEG/GIF/WebP 魔数与统一 32 MiB 上限；删除任务先将 `screen-*` 与任务自有会话目录（`data/sessions/<sessionId>/`，含持久化图片 base64）原子移入同盘隔离区再删除 SQLite 记录，失败时回滚还原、成功后彻底清除，始终不触碰 `data/pi/` 配置、认证或 `usage_records`。
 - `agent_turns.data.imageIds` 是可选的有序暂存图片 UUID 数组，用于跨进程/重启后的请求幂等与提交对账；历史 Turn 不含该字段时按无图片处理。原任务显式切换模型时，Workbench 先释放旧 resident，再事务更新 `agents` 与 `task_participants`，不批量改写其他任务。
 - `ephemeral: true` 时 `ScreenCapability` 不写任何图片文件，事件的 `path` 为 `null`。`pi-session.ts` 在公开 `SessionManager.appendMessage()` 写入前把临时图片替换为 `[图片仅当轮内存发送，未落盘保存]`，仅通过 `Agent.transformContext` 在当前 Run 的模型请求投影中补回 SDK 归一化图片；成功、失败、取消、超时及进程强杀均不依赖事后文件清理，且保持 `sessionEntrySchema` 与 `readSavedSessionUsage` 可解析。
+- 自动看屏（Wave 4）：发送或语音停麦时 `AutoContextCoordinator` 经注入的 `ScreenCaptureKit` 单帧抓取生成暂存图，并附 `AXUIElement` 前台窗口摘要；失败/无权限/敏感窗口直接跳过且不打断发送，非视觉模型在 `pi-host.ts#normalizeSelection` 与 `Workbench` 两处被拒；开关为 `screenSettings.autoContextEnabled`，岛面不新增常驻提示。
+- 桌面操控（Wave 4）：`DesktopCapability` 只在 `desktopControlEnabled` 且辅助功能授权时接受任务，按 `AXUIElement`/URL 优先、`CGEvent`（中文剪贴板保存还原）兜底，`DesktopMutex` 保证同一时刻只有一个前台操控段；`approval.phase` 事件是唯一审批源，`Approval` 只有「批准本次/拒绝」两个动作；`desktop_control` 岛面急停条、`Option+Esc` 与鼠键接管共用 `HostApp.emergencyStopDesktopControl` 这一漏斗，只中止本应用的 Run，绝不关闭用户浏览器或标签页。
 - macOS 屏幕录制权限：`systemPreferences.getMediaAccessStatus('screen')` 对「从未询问」与「已拒绝」均返回 `'denied'`（不会返回 `'not-determined'`），因此首次触发系统 TCC 注册须先调用一次轻量 `desktopCapturer.getSources(...)` 再按需引导至系统设置；开发模式权限绑定宿主终端且关闭主窗仅隐藏至托盘单实例，修改系统权限后需彻底退出并重启宿主终端与旧托盘进程。
 
 ### `data/voice-settings.json`（v1）字段字典与语音边界

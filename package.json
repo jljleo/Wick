@@ -23,6 +23,7 @@
     "package:smoke": "node scripts/package-smoke.mjs",
     "smoke:ui": "node scripts/ui-smoke.mjs",
     "smoke:voice": "node scripts/voice-e2e.mjs",
+    "smoke:desktop": "node scripts/desktop-smoke.mjs",
     "test:ui": "CI=1 VITEST_SKIP_INSTALL_CHECKS=1 vitest run",
     "test:headless": "node scripts/run-headless-tests.mjs",
     "pretest": "npm run build",

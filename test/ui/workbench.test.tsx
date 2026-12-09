@@ -475,6 +475,23 @@ describe('WALLA workbench', () => {
     expect(screen.getByRole('button', { name: /^发送$/ })).toHaveClass('bg-[var(--bg-elevated)]');
   });
 
+  test('高危审批在工作台展示目标与风险，批准不再提供永久免批', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const sessionId = crypto.randomUUID(); const approvalId = crypto.randomUUID();
+    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'WALLA', request: null, plan: null,
+      approval: { approvalId, phase: 'requested', capability: 'desktop_click', actionSummary: '点击「发送」',
+        targetApp: 'Safari', targetElement: '发送按钮', riskReason: '会提交表单' } }] });
+    await mount(fake, task.id);
+    expect(await screen.findByText('目标应用：Safari')).toBeInTheDocument();
+    expect(screen.getByText('目标元素：发送按钮')).toBeInTheDocument();
+    expect(screen.getByText('风险：会提交表单')).toBeInTheDocument();
+    expect(screen.queryByText(/永久/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '批准本次' }));
+    await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
+      { taskId: task.id, sessionId, approvalId, approved: true },
+    ]));
+  });
+
   test('a rejected plan and an option answer preserve exact identities', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const sessionId = crypto.randomUUID(); const planId = crypto.randomUUID(); const requestId = crypto.randomUUID();

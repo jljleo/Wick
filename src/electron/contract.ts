@@ -14,7 +14,7 @@ import type {
   HomeDetail, TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
 } from '../storage/workspace-contract.ts';
 import type {
-  CaptureScreenInput, ScreenPermissionStatus, ScreenSettings, ScreenWindowSource,
+  CaptureScreenInput, ScreenPermissionStatus, ScreenSettings, ScreenSettingsPatch, ScreenWindowSource,
   StageImageAttachmentInput, StagedImageView,
 } from '../screen/screen-contract.ts';
 import type {
@@ -22,6 +22,7 @@ import type {
   VoiceModelRuntimeState, VoicePermissionState, VoiceSettings, VoiceStateSnapshot, VoiceTarget,
   VoiceTriggerMode,
 } from '../voice/voice-contract.ts';
+import type { DesktopPermissions } from '../desktop/desktop-contract.ts';
 
 export type {
   VoiceErrorAction, VoiceHotkey, VoiceLanguageHint, VoiceModelId, VoiceModelRuntimeState,
@@ -76,6 +77,7 @@ export interface GoalLeadApi {
   }): Promise<{ runId: string }>;
   respondToTaskRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }): Promise<void>;
   respondToTaskPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }): Promise<void>;
+  respondToTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean }): Promise<void>;
   getTaskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }): Promise<string>;
   getUsage(input?: UsageFilter): Promise<UsageSummary>;
   reportRendererEvent(input: { event: RendererDiagnosticEvent; errorName?: string }): Promise<void>;
@@ -111,15 +113,17 @@ export interface GoalLeadApi {
   acknowledgeCompanionHandoff(input: { handoffId: string; ok?: boolean }): Promise<void>;
   openExternalUrl(input: OpenExternalUrlInput): Promise<void>;
   getScreenSettings(): Promise<ScreenSettings>;
-  setScreenSettings(input: ScreenSettings): Promise<ScreenSettings>;
+  setScreenSettings(input: ScreenSettingsPatch): Promise<ScreenSettings>;
   getScreenPermission(): Promise<ScreenPermissionStatus>;
   openScreenPermissionSettings(): Promise<void>;
   listScreenWindows(): Promise<ScreenWindowSource[]>;
   captureScreen(input: CaptureScreenInput): Promise<StagedImageView>;
   stageImageAttachment(input: StageImageAttachmentInput): Promise<StagedImageView>;
-  getStagedImages(input: { ids: string[] }): Promise<StagedImageView[]>;
   adoptStagedImages(input: { ids: string[]; discardIds: string[] }): Promise<StagedImageView[]>;
   discardStagedImage(input: { id: string }): Promise<void>;
+  getDesktopPermissions(): Promise<DesktopPermissions>;
+  openAccessibilitySettings(): Promise<void>;
+  stopDesktopControl(): Promise<boolean>;
   getVoiceState(): Promise<VoiceStateSnapshot>;
   setVoiceSettings(input: VoiceSettings): Promise<VoiceStateSnapshot>;
   startVoiceCapture(input: StartVoiceCaptureRequest): Promise<VoiceStateSnapshot>;

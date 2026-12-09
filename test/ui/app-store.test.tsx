@@ -126,6 +126,17 @@ describe('WALLA shared renderer store', () => {
     expect(selectPendingInterventions(fake.workspace.tasks)[0]?.taskId).toBe(tied.id);
   });
 
+  test('selects desktop approvals as first-class interventions with target details', () => {
+    const fake = new FakeGoalLeadBridge();
+    const approvalId = crypto.randomUUID();
+    const task = fake.seedTask({ title: '审批', pending: [{ sessionId: crypto.randomUUID(), agentName: 'WALLA',
+      request: null, plan: null, approval: { approvalId, phase: 'requested', capability: 'desktop_click',
+        actionSummary: '点击「发送」', targetApp: 'Safari', targetElement: '发送按钮', riskReason: '会提交表单' } }] });
+    expect(selectPendingInterventions(fake.workspace.tasks)).toEqual([expect.objectContaining({
+      taskId: task.id, kind: 'approval', approvalId, targetApp: 'Safari', summary: '点击「发送」',
+    })]);
+  });
+
   test('review predicate and fake bridge match historical backend review semantics', async () => {
     const fake = new FakeGoalLeadBridge();
     const sessionId = crypto.randomUUID(); const run = reviewRun(sessionId);

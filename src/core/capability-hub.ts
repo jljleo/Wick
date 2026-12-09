@@ -1,18 +1,27 @@
 import { UserError } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
-import type { AgentStoredEvent, AgentTurn } from './agent-contract.ts';
+import type { AgentStoredEvent, AgentTurn, PromptImage } from './agent-contract.ts';
 
 export type CapabilitySession = { sessionId: string; directory: string };
 
 export type CapabilityRun = {
   session: CapabilitySession;
   runId: string;
+  /** Workspace Task that owns the session; optional for host-only attachment staging. */
+  taskId?: string;
   signal: AbortSignal;
   /** Still the executing Run of this session: a failing action may persist its terminal evidence. */
   active: () => boolean;
 };
 
 export type CapabilityError = { code: string; message: string };
+export type CapabilityPreparedAttachments = {
+  images: PromptImage[];
+  /** Persisted by the host once the Run's delivery is settled, never before. */
+  event: AgentEvent | null;
+  ephemeral: boolean;
+  consumedIds: string[];
+};
 export type CapabilityRunSettlement = { status: 'succeeded' | 'failed' | 'cancelled'; outcomeUncertain: boolean };
 export type CapabilityOutcome = {
   /** Standardized event persisted by the host for this action. */
@@ -41,6 +50,16 @@ export interface CapabilityAdapter {
   /** Optional post-run lifecycle hook called before generic session cleanup. */
   onRunSettled?(sessionId: string, outcome: CapabilityRunSettlement): Promise<void>;
   cleanupSession(sessionId: string): Promise<void>;
+  /** Optional user-attachment staging; null when the ids belong to another capability. */
+  prepareRunAttachments?(
+    run: CapabilityRun,
+    attachmentIds: string[],
+    options?: { ephemeral?: boolean },
+  ): Promise<CapabilityPreparedAttachments | null>;
+  /** Settlement of prepared attachments: the returned event is persisted for a succeeded Run. */
+  commitRunAttachments?(runId: string): AgentEvent | null | Promise<AgentEvent | null>;
+  rollbackRunAttachments?(runId: string): Promise<void>;
+  shutdown?(): Promise<void> | void;
 }
 
 /** Capability registry shared by task orchestration, storage projections and Pi sessions. */
@@ -51,6 +70,47 @@ export class CapabilityHub {
     if (this.#adapters.has(adapter.id)) throw new UserError(`能力 ${adapter.id} 已注册。`, 409);
     this.#adapters.set(adapter.id, adapter);
     return this;
+  }
+
+  /** Typed lookup for capability-owned user gestures that no Run owns (e.g. staging images). */
+  adapter<T extends CapabilityAdapter>(id: string): T | null {
+    return (this.#adapters.get(id) as T | undefined) ?? null;
+  }
+
+  async prepareRunAttachments(
+    run: CapabilityRun,
+    attachmentIds: string[],
+    options?: { ephemeral?: boolean },
+  ): Promise<CapabilityPreparedAttachments | null> {
+    for (const adapter of this.#adapters.values()) {
+      if (!adapter.prepareRunAttachments) continue;
+      const prepared = await adapter.prepareRunAttachments(run, attachmentIds, options);
+      if (prepared) return prepared;
+    }
+    return null;
+  }
+
+  async commitRunAttachments(runId: string): Promise<AgentEvent[]> {
+    const events: AgentEvent[] = [];
+    for (const adapter of this.#adapters.values()) {
+      const event = await adapter.commitRunAttachments?.(runId);
+      if (event) events.push(event);
+    }
+    return events;
+  }
+
+  async rollbackRunAttachments(runId: string): Promise<void> {
+    const results = await Promise.allSettled(
+      [...this.#adapters.values()].map(async adapter => adapter.rollbackRunAttachments?.(runId)),
+    );
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed?.status === 'rejected') throw failed.reason;
+  }
+
+  async shutdown(): Promise<void> {
+    const results = await Promise.allSettled([...this.#adapters.values()].map(async adapter => adapter.shutdown?.()));
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed?.status === 'rejected') throw failed.reason;
   }
 
   async execute(run: CapabilityRun, capability: string, payload: unknown): Promise<CapabilityOutcome> {

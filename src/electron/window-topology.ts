@@ -10,6 +10,7 @@ import {
   resolveDisplayGeometry,
   resolveIslandSurface,
 } from './island-machine.ts';
+import { desktopControlBannerSchema, type DesktopControlBanner } from './companion-state.ts';
 import type { IslandDisplayGeometry, IslandDrawerTab, IslandSurface } from './island-machine.ts';
 import type { HelperDisplayMetrics, HelperDragState, HelperDragZone, HelperStatus } from './macos-helper-contract.ts';
 
@@ -92,6 +93,7 @@ export interface CompanionWindowState {
   pendingNavigation?: OpenMainWindowInput;
   theme: AppTheme;
   reduceMotion: boolean;
+  desktopControl: DesktopControlBanner | null;
 }
 
 export const companionHandoffSchema = z.object({
@@ -224,6 +226,8 @@ export interface DualWindowControllerOptions {
   onEnsureCompanionPanel?: () => void;
   onEnsureMainWindow?: (pendingNav?: OpenMainWindowInput) => void;
   onVisibilityChanged?: (visible: boolean) => void;
+  /** A summon remembers the frontmost external window; any dismissal forgets it. */
+  onSummonTarget?: (active: boolean) => void;
   onHotkeyChanged?: () => void;
   now?: () => number;
 }
@@ -275,6 +279,7 @@ export class DualWindowController {
   private drawerTab: IslandDrawerTab = 'chat';
   private stealth = false;
   private voiceListeningActive = false;
+  private desktopControl: DesktopControlBanner | null = null;
   private hovering = false;
   private dragInWakeZone = false;
   private hasActiveTasks = false;
@@ -389,7 +394,7 @@ export class DualWindowController {
   private currentSurface(): IslandSurface {
     return resolveIslandSurface({
       stealth: this.stealth,
-      desktopControlActive: false,
+      desktopControlActive: this.desktopControl !== null,
       voiceListeningActive: this.voiceListeningActive,
       dragInWakeZone: this.dragInWakeZone,
       drawerOpen: this.drawerOpen,
@@ -408,7 +413,7 @@ export class DualWindowController {
       bounds: { ...this.bounds }, surface: this.currentSurface(),
       drawerOpen: this.drawerOpen, drawerTab: this.drawerTab, stealth: this.stealth,
       displayGeometry: { ...this.displayGeometry }, helperStatus: this.helperStatus,
-      theme: this.theme, reduceMotion: this.reduceMotion,
+      theme: this.theme, reduceMotion: this.reduceMotion, desktopControl: this.desktopControl && { ...this.desktopControl },
       ...(this.commandTaskId ? { commandTaskId: this.commandTaskId } : {}),
       ...(this.unreadTaskIds.length ? { unreadTaskIds: [...this.unreadTaskIds] } : {}),
       ...(this.mainBounds ? { mainBounds: { ...this.mainBounds } } : {}),
@@ -499,7 +504,8 @@ export class DualWindowController {
 
   private syncPanelVisibility(): void {
     if (!this.companion || this.companion.isDestroyed()) return;
-    const shouldShow = !this.stealth && !this.appHidden;
+    // 急停条在投屏/专注隐身时也必须可见，否则用户失去唯一的就地中止入口。
+    const shouldShow = (!this.stealth || this.desktopControl !== null) && !this.appHidden;
     if (shouldShow && !this.companion.isVisible()) this.companion.showInactive();
     else if (!shouldShow && this.companion.isVisible()) this.companion.hide();
   }
@@ -515,7 +521,10 @@ export class DualWindowController {
   /** Host-owned click-through: only native drag needs the full canvas; every other surface is renderer hit-tested. */
   private applyMousePassthrough(): void {
     if (!this.companion || this.companion.isDestroyed() || !this.companion.setIgnoreMouseEvents) return;
-    const ignore = this.stealth || (!requiresFullCanvasPointerCapture(this.currentSurface()) && this.passthroughRequested);
+    // The emergency-stop banner must stay clickable even in stealth, so it wins over every click-through reason.
+    const ignore = this.desktopControl !== null
+      ? false
+      : this.stealth || (!requiresFullCanvasPointerCapture(this.currentSurface()) && this.passthroughRequested);
     if (this.lastIgnoreMouseEvents === ignore) return;
     this.companion.setIgnoreMouseEvents(ignore, ignore ? { forward: true } : undefined);
     this.lastIgnoreMouseEvents = ignore;
@@ -560,6 +569,7 @@ export class DualWindowController {
       this.pendingHandoff = null;
       this.hovering = false;
       this.dragInWakeZone = false;
+      this.options.onSummonTarget?.(false);
     } else if (value.action === 'open_drawer') {
       this.drawerOpen = true;
       this.drawerTab = value.tab ?? 'chat';
@@ -587,6 +597,7 @@ export class DualWindowController {
       this.hovering = false;
       this.dragInWakeZone = false;
       if (!value.clearUnreadTaskIds) this.removeUnread();
+      this.options.onSummonTarget?.(false);
     }
     this.syncPanelVisibility();
     this.applyMousePassthrough();
@@ -599,6 +610,15 @@ export class DualWindowController {
       }
     }
     return this.notify();
+  }
+
+  setDesktopControl(banner: DesktopControlBanner | null): void {
+    const next = banner === null ? null : desktopControlBannerSchema.parse(banner);
+    if (JSON.stringify(next) === JSON.stringify(this.desktopControl)) return;
+    this.desktopControl = next;
+    this.syncPanelVisibility();
+    this.applyMousePassthrough();
+    this.notify();
   }
 
   setMousePassthrough(input: { ignore: boolean }): CompanionWindowState {
@@ -768,6 +788,7 @@ export class DualWindowController {
     this.passthroughRequested = false;
     if (detached) this.pendingSummon = true;
     this.options.onVisibilityChanged?.(true);
+    this.options.onSummonTarget?.(true);
     if (detached) this.options.onEnsureCompanionPanel?.();
     else {
       this.syncPanelVisibility();
@@ -822,6 +843,7 @@ export class DualWindowController {
   handleMainBlur(): CompanionWindowState {
     if (!this.mainFocused) return this.getState();
     this.mainFocused = false;
+    this.options.onSummonTarget?.(false);
     this.applyMousePassthrough();
     return this.notify();
   }

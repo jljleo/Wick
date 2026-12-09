@@ -227,6 +227,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
   const reviewNeeded = needsBrowserOutcomeReview(task);
   const paused = task.paused === true || task.status === 'paused';
   const pendingBlocked = reviewNeeded || Boolean(task.archivedAt) || paused;
+  const respondToTaskApproval = useAppStore(state => state.respondToTaskApproval);
 
   const run = async (action: () => Promise<unknown>) => {
     if (busy) return;
@@ -291,7 +292,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
       )}
 
       {task.pending.map((item, index) => (
-        <div key={`${item.sessionId}-${item.plan?.planId ?? item.request?.requestId ?? index}`}>
+        <div key={`${item.sessionId}-${item.plan?.planId ?? item.request?.requestId ?? item.approval?.approvalId ?? index}`}>
           {item.plan && (
             <div className="intervention-card space-y-2.5 rounded-xl border border-[var(--accent-solid)]/30 bg-[var(--bg-card)] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -344,6 +345,59 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
                   }
                 >
                   暂不采用
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {item.approval && (
+            <div className="intervention-card space-y-2.5 rounded-xl border border-[var(--status-red)]/30 bg-[var(--bg-card)] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong className="text-[14px] font-semibold text-[var(--text-primary)]">{item.approval.actionSummary}</strong>
+                <Badge variant="accent">需要批准</Badge>
+              </div>
+              <div className="space-y-1 text-[12px] text-[var(--text-secondary)]">
+                <p className="m-0">目标应用：{item.approval.targetApp}</p>
+                {item.approval.targetElement && <p className="m-0">目标元素：{item.approval.targetElement}</p>}
+                <p className="m-0">风险：{item.approval.riskReason}</p>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant={!pendingBlocked && index === 0 ? 'primary' : 'secondary'}
+                  size="sm"
+                  disabled={busy || pendingBlocked}
+                  onClick={() =>
+                    void run(() =>
+                      respondToTaskApproval({
+                        taskId: task.id,
+                        sessionId: item.sessionId,
+                        approvalId: item.approval!.approvalId,
+                        approved: true,
+                      }),
+                    )
+                  }
+                >
+                  <Check size={13} aria-hidden="true" />
+                  <span>批准本次</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy || pendingBlocked}
+                  onClick={() =>
+                    void run(() =>
+                      respondToTaskApproval({
+                        taskId: task.id,
+                        sessionId: item.sessionId,
+                        approvalId: item.approval!.approvalId,
+                        approved: false,
+                      }),
+                    )
+                  }
+                >
+                  拒绝
                 </Button>
               </div>
             </div>

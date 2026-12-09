@@ -13,10 +13,10 @@ test('ChatGPT model picker uses account availability and ordering instead of the
     { slug: 'gpt-6-sol', display_name: '隐藏模型', visibility: 'hide' },
     { slug: 'unknown-new-model', display_name: 'SDK 尚不支持', visibility: 'list' },
     { slug: 'gpt-6-luna', display_name: '账号次选', visibility: 'list' },
-  ] }, ['gpt-5.4-mini', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol'].map(id => ({ id, name: id, thinkingLevels: ['off', 'low', 'medium'] as const, supportsImage: false })));
+  ] }, ['gpt-5.4-mini', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol'].map(id => ({ id, name: id, thinkingLevels: ['off', 'low', 'medium'] as const, supportsImage: true })));
   assert.deepEqual(models, [
-    { id: 'gpt-6.1-sol', name: '账号首选', thinkingLevels: ['off', 'low', 'medium'], supportsImage: false },
-    { id: 'gpt-6-luna', name: '账号次选', thinkingLevels: ['off', 'low', 'medium'], supportsImage: false },
+    { id: 'gpt-6.1-sol', name: '账号首选', thinkingLevels: ['off', 'low', 'medium'], supportsImage: true },
+    { id: 'gpt-6-luna', name: '账号次选', thinkingLevels: ['off', 'low', 'medium'], supportsImage: true },
   ]);
   assert.throws(() => selectChatGPTModels({ data: [{ id: 'gpt-5.4-mini' }] }, []));
 });
@@ -28,8 +28,8 @@ test('OpenAI OAuth 模型发现失败只影响 OpenAI，不清空其他供应商
       { id: 'anthropic', name: 'Anthropic', auth: { apiKey: true, oauth: false } },
     ],
     getModels: (provider: string) => provider === 'openai'
-      ? [{ id: 'gpt-6-sol', name: 'GPT', api: 'openai-responses', input: ['text'] }]
-      : [{ id: 'claude-sonnet', name: 'Claude', api: 'anthropic-messages', input: ['text'] }],
+      ? [{ id: 'gpt-6-sol', name: 'GPT', api: 'openai-responses', input: ['text', 'image'] }]
+      : [{ id: 'claude-sonnet', name: 'Claude', api: 'anthropic-messages', input: ['text', 'image'] }],
     hasConfiguredAuth: (provider: string) => provider === 'openai',
     isUsingOAuth: (provider: string) => provider === 'openai',
     getAuth: async () => ({ auth: { apiKey: 'fixture-token-not-real' } }),
@@ -54,7 +54,7 @@ test('OpenAI OAuth 模型发现失败只影响 OpenAI，不清空其他供应商
 test('OpenAI API Key 配置不强制检查 ChatGPT 订阅模型列表', async () => {
   const runtime = {
     getProviders: () => [{ id: 'openai', name: 'OpenAI', auth: { apiKey: true, oauth: true } }],
-    getModels: () => [{ id: 'gpt-6-sol', name: 'SDK 模型', input: ['text'] }],
+    getModels: () => [{ id: 'gpt-6-sol', name: 'SDK 模型', input: ['text', 'image'] }],
     hasConfiguredAuth: () => true,
     isUsingOAuth: () => false,
   } as unknown as Parameters<typeof piCatalog>[0];
@@ -79,8 +79,8 @@ test('OpenAI OAuth 目录支持本地缓存、离线恢复、失败保留与退�
     const runtime = {
       getProviders: () => [{ id: 'openai', name: 'OpenAI', auth: { apiKey: true, oauth: true } }],
       getModels: () => [
-        { id: 'gpt-6-luna', name: 'GPT-6 Luna', api: 'openai-responses', input: ['text'] },
-        { id: 'gpt-6-sol', name: 'GPT-6 Sol', api: 'openai-responses', input: ['text'] },
+        { id: 'gpt-6-luna', name: 'GPT-6 Luna', api: 'openai-responses', input: ['text', 'image'] },
+        { id: 'gpt-6-sol', name: 'GPT-6 Sol', api: 'openai-responses', input: ['text', 'image'] },
       ],
       hasConfiguredAuth: () => true,
       isUsingOAuth: () => true,
@@ -151,8 +151,8 @@ test('OpenAI 与 refreshPiCatalog 区分 OAuth 失效与网络错误，且非强
         { id: 'kimi-coding', name: 'Kimi For Coding', auth: { apiKey: true, oauth: true } },
       ],
       getModels: (provider: string) => provider === 'openai'
-        ? [{ id: 'gpt-6-luna', name: 'GPT-6 Luna', api: 'openai-responses', input: ['text'] }]
-        : [{ id: 'kimi-for-coding', name: 'Kimi', api: 'openai-completions', input: ['text'] }],
+        ? [{ id: 'gpt-6-luna', name: 'GPT-6 Luna', api: 'openai-responses', input: ['text', 'image'] }]
+        : [{ id: 'kimi-for-coding', name: 'Kimi', api: 'openai-completions', input: ['text', 'image'] }],
       hasConfiguredAuth: () => true,
       isUsingOAuth: (provider: string) => provider === 'openai',
       getAuth: async () => {

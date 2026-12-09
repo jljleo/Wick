@@ -8,6 +8,7 @@ import { defaultPiSettings } from '../src/pi/pi-contract.ts';
 import { ScreenCapability } from '../src/screen/screen-capability.ts';
 import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
 import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
+import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
 
 export type TurnInput = Parameters<AgentProcess['run']>[0];
 export type RunHandler = (turn: TurnInput, agent: AgentOpen) => Promise<{ text: string }>;
@@ -54,7 +55,7 @@ export class FakeRuntime implements AgentRuntime {
 export async function fixture(
   runtime = new FakeRuntime(),
   idleMs = 600000,
-  options: { screenPort?: ScreenOsPort; supportsImage?: () => boolean } = {},
+  options: { screenPort?: ScreenOsPort; supportsImage?: () => boolean; desktopPort?: DesktopOsPort } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-browser-task-'));
   const repo = join(root, 'repo');
@@ -75,6 +76,9 @@ export async function fixture(
     idleMs,
     screen,
     supportsImage: options.supportsImage,
+    ...(options.desktopPort ? {
+      desktop: { port: options.desktopPort, preferences: new ScreenPreferences(join(root, 'data')) },
+    } : {}),
   });
   const task = lead.createTask({ title: '浏览器任务' });
   return {

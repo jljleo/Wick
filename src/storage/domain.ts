@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { taskTitleSchema, usageEntrySchema } from './workspace-contract.ts';
+import { desktopActionSchema } from '../desktop/desktop-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
 export { taskTitleSchema };
@@ -51,6 +52,19 @@ export const interactionEventSchema = z.object({ requestId: z.uuid(), phase: z.e
   request: userRequestSchema, answer: userAnswerSchema.nullable(), reason: z.string().max(1000).nullable() }).strict();
 export type InteractionEvent = z.infer<typeof interactionEventSchema>;
 
+/** One approval gate shared by every risky capability; the latest phase for an id wins. */
+export const approvalEventSchema = z.object({
+  approvalId: z.string().min(1).max(120),
+  phase: z.enum(['requested', 'approved', 'rejected', 'cancelled']),
+  capability: z.string().min(1).max(60),
+  actionSummary: z.string().min(1).max(300),
+  targetApp: z.string().min(1).max(120),
+  targetElement: z.string().min(1).max(200).optional(),
+  riskReason: z.string().min(1).max(300),
+  reason: z.string().min(1).max(300).optional(),
+}).strict();
+export type ApprovalEvent = z.infer<typeof approvalEventSchema>;
+
 export const screenAttachmentEventItemSchema = z.object({
   id: z.uuid(),
   source: z.enum(['screen', 'window', 'paste', 'drop']),
@@ -92,10 +106,12 @@ export const eventSchema = z.object({
   }).strict().optional(),
   plan: planSchema.optional(),
   interaction: interactionEventSchema.optional(),
+  approval: approvalEventSchema.optional(),
   usage: usageEntrySchema.optional(),
   usageHistorical: z.literal(true).optional(),
   screenAttachments: z.array(screenAttachmentEventItemSchema).min(1).optional(),
   taskDispatch: taskDispatchEventSchema.optional(),
+  desktopAction: desktopActionSchema.optional(),
 }).strict();
 export type AgentEvent = z.infer<typeof eventSchema>;
 

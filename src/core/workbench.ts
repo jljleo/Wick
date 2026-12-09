@@ -25,14 +25,12 @@ import type { SideEffectReview } from '../storage/workspace-view.ts';
 import { listAgentSkills } from '../pi/agent-skills.ts';
 import { readSavedSessionUsage } from '../storage/saved-session-usage.ts';
 import { ScreenCapability } from '../screen/screen-capability.ts';
-import {
-  captureScreenInputSchema,
-  stageImageAttachmentInputSchema,
-  type CaptureScreenInput,
-  type ScreenSettings,
-  type StageImageAttachmentInput,
-  type StagedImageView,
-} from '../screen/screen-contract.ts';
+import type { ScreenPreferences } from '../screen/screen-preferences.ts';
+import { DesktopCapability } from '../desktop/desktop-capability.ts';
+import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
+import { InMemoryForegroundDesktopMutex } from '../desktop/desktop-mutex.ts';
+import type { DesktopMutexHolder } from '../desktop/desktop-mutex.ts';
+import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 
 export type { BrowserTargetContext } from '../browser/browser-capability.ts';
 export type BrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
@@ -58,7 +56,6 @@ export class Workbench {
   #settings: () => PiSettings;
   #idleMs: number;
   #capabilities: CapabilityHub;
-  #screen: ScreenCapability | null;
   #supportsImage: (model: PiModelSelection) => boolean;
   #onChange: (urgent: boolean) => void;
   #onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
@@ -66,15 +63,13 @@ export class Workbench {
   #residents = new Map<string, Resident>();
   #maxResidents = 4;
   #probePromise: Promise<void> | null = null;
-  #stagedRuns = new Map<string, string[]>();
-  // Held until the Run commits, so an aborted delivery never persists images that were rolled back.
-  #screenEvents = new Map<string, AgentEvent>();
   #scheduler: ExecutionScheduler;
   #queued: Array<{ taskId: string; sessionId: string; runId: string; start: () => void }> = [];
   #reassigning = new Set<string>();
   #homeInputs = new Map<string, { text: string; stagedImageIds?: string[] }>();
   #homeDispatched = new Map<string, { taskIds: string[]; continuedTaskId: string | null }>();
   #interventions: InterventionCoordinator;
+  #desktop?: DesktopCapability;
   #taskMutations = new Set<string>();
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
   #shuttingDown = false;
@@ -89,6 +84,7 @@ export class Workbench {
     browser?: (directory: string) => BrowserPeer;
     activeForegroundTab?: () => ActiveForegroundTab | null | Promise<ActiveForegroundTab | null>;
     screen?: ScreenCapability;
+    desktop?: { port: DesktopOsPort; preferences: ScreenPreferences; onChange?: (holder: DesktopMutexHolder | null) => void };
     supportsImage?: (model: PiModelSelection) => boolean;
     onChange?: (urgent: boolean) => void;
     onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
@@ -99,12 +95,23 @@ export class Workbench {
     this.#directory = input.directory;
     this.#settings = input.settings;
     this.#idleMs = input.idleMs ?? 10 * 60_000;
-    this.#screen = input.screen ?? null;
     this.#supportsImage = input.supportsImage ?? (() => false);
     this.#capabilities = new CapabilityHub()
       .register(new BrowserCapability(input.browser, input.activeForegroundTab))
       .register(new WebFetchCapability());
-    if (this.#screen) this.#capabilities.register(this.#screen);
+    if (input.screen) this.#capabilities.register(input.screen);
+    if (input.desktop) {
+      const mutex = new InMemoryForegroundDesktopMutex();
+      this.#desktop = new DesktopCapability({
+        port: input.desktop.port, preferences: input.desktop.preferences, mutex,
+        awaitApproval: (run, request) => this.#interventions.awaitApproval(
+          { taskId: run.taskId ?? run.session.sessionId, sessionId: run.session.sessionId, runId: run.runId },
+          { approvalId: randomUUID(), capability: 'desktop', ...request },
+        ),
+        ...(input.desktop.onChange ? { onChange: input.desktop.onChange } : {}),
+      });
+      this.#capabilities.register(this.#desktop);
+    }
     this.#scheduler = new ExecutionScheduler({
       settings: this.#settings,
       isSessionWaiting: sessionId => this.#interventions.isSessionWaiting(sessionId),
@@ -130,6 +137,8 @@ export class Workbench {
       assertWritable: taskId => { this.#assertWritable(taskId); },
       hasExecuting: sessionId => this.#hasExecuting(sessionId),
       onWaiting: sessionId => {
+        // 等人工时让出桌面：中止注入、关掉接管哨兵再释放锁；别的 Task 仍可用 web_fetch 与自己的浏览器标签。
+        void this.#desktop?.releaseHold(sessionId).catch(() => {});
         const member = this.#store.workspace.forSession(sessionId);
         if (!member) return;
         const task = this.#store.workspace.task(member.taskId);
@@ -432,8 +441,9 @@ export class Workbench {
   }
 
   #requireScreen(): ScreenCapability {
-    if (!this.#screen) throw new UserError('屏幕与图片能力暂不可用。', 503);
-    return this.#screen;
+    const screen = this.#capabilities.adapter<ScreenCapability>('screen');
+    if (!screen) throw new UserError('屏幕与图片能力暂不可用。', 503);
+    return screen;
   }
 
   #stagedIds(ids: string[] | undefined) {
@@ -472,7 +482,9 @@ export class Workbench {
       }
       if (staged.length !== sourceImageIds.length) throw new UserError('原任务图片已不可用，请重新添加图片后再改派。', 409);
     } catch (error) {
-      for (const id of staged) this.#screen?.discard(id);
+      for (const id of staged) {
+        try { this.#requireScreen().discard(id); } catch { /* rollback is best-effort, keep the original error */ }
+      }
       throw error instanceof UserError ? error : new UserError('原任务图片无法复用，请重新添加图片后再改派。', 409);
     }
     return staged;
@@ -492,66 +504,9 @@ export class Workbench {
     }
   }
 
-  getScreenSettings() {
-    return this.#requireScreen().getSettings();
-  }
-
-  setScreenSettings(input: ScreenSettings) {
-    return this.#requireScreen().setSettings(input);
-  }
-
-  getScreenPermission() {
-    return this.#requireScreen().getPermissionStatus();
-  }
-
-  openScreenPermissionSettings() {
-    return this.#requireScreen().openPermissionSettings();
-  }
-
-  listScreenWindows() {
-    return this.#requireScreen().listWindows();
-  }
-
-  captureScreen(input: CaptureScreenInput): Promise<StagedImageView> {
-    return this.#requireScreen().stageCapture(captureScreenInputSchema.parse(input));
-  }
-
-  async stageImageAttachment(input: StageImageAttachmentInput): Promise<StagedImageView> {
-    const screen = this.#requireScreen();
-    const parsed = stageImageAttachmentInputSchema.parse(input);
-    return screen.stageRawImage({
-      source: parsed.source,
-      label: parsed.label,
-      mimeType: parsed.mimeType,
-      bytes: Buffer.from(parsed.dataBase64, 'base64'),
-    });
-  }
-
-  getStagedImages(ids: string[]): StagedImageView[] {
-    const staged = this.#requireScreen().listStaged();
-    return ids.map(id => {
-      const image = staged.find(item => item.id === id);
-      if (!image) throw new UserError('暂存图片不存在或已被发送。', 404);
-      return image;
-    });
-  }
-
-  adoptStagedImages(ids: string[], discardIds: string[]): StagedImageView[] {
-    const screen = this.#requireScreen();
-    const images = this.getStagedImages(ids);
-    const stagedIds = new Set(screen.listStaged().map(image => image.id));
-    const obsolete = [...new Set(discardIds)].filter(id => !ids.includes(id) && stagedIds.has(id));
-    for (const id of obsolete) screen.discard(id);
-    return images;
-  }
-
-  discardStagedImage(input: { id: string }): void {
-    this.#requireScreen().discard(input.id);
-  }
-
   sendTaskMessage(input: {
     taskId: string; sessionId?: string; text: string; requestId?: string; target?: BrowserTargetInput;
-    stagedImageIds?: string[];
+    stagedImageIds?: string[]; autoRuntimeContext?: string;
   }) {
     this.#assertTaskMutationIdle(input.taskId);
     const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
@@ -571,11 +526,12 @@ export class Workbench {
       requestId: input.requestId,
       target,
       stagedImageIds,
+      autoRuntimeContext: input.autoRuntimeContext,
     });
     return { runId: run.id };
   }
 
-  async sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[] }) {
+  async sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[]; autoRuntimeContext?: string }) {
     const home = this.ensureHome();
     const stagedImageIds = this.#stagedIds(input.stagedImageIds);
     const text = this.#messageText(input.text, stagedImageIds, 20000);
@@ -583,7 +539,7 @@ export class Workbench {
     if (task.archivedAt) throw new UserError('请先取消归档，再继续任务。', 409);
     if (task.paused) throw new UserError('任务已暂停，请使用「调整并继续」。', 409);
     this.#assertBrowserOutcomeReviewed(home.id);
-    const run = this.sendMessage({ sessionId: home.primarySessionId, text, requestId: input.requestId, stagedImageIds });
+    const run = this.sendMessage({ sessionId: home.primarySessionId, text, requestId: input.requestId, stagedImageIds, autoRuntimeContext: input.autoRuntimeContext });
     await this.wait(home.primarySessionId);
     const finished = this.#store.agents.runs(home.primarySessionId).find(item => item.id === run.id);
     if (finished?.status !== 'succeeded') {
@@ -630,7 +586,9 @@ export class Workbench {
           ...(restaged.length ? { stagedImageIds: restaged } : {}),
         });
       } catch (error) {
-        for (const id of restaged) this.#screen?.discard(id);
+        for (const id of restaged) {
+          try { this.#requireScreen().discard(id); } catch { /* rollback is best-effort, keep the original error */ }
+        }
         await this.deleteTask(created.id).catch(() => {});
         throw error;
       }
@@ -672,6 +630,16 @@ export class Workbench {
     return this.#store.agents.hasUserMessageAfter(member.sessionId, text, input.messageBaseline)
       ? 'ambiguous'
       : 'not-applied';
+  }
+
+  /** Island banner, hotkey and the user-takeover sentinel all funnel here. */
+  async emergencyStopDesktopControl(reason: DesktopStopReason = 'user_request'): Promise<boolean> {
+    const stopped = await this.#desktop?.emergencyStop(reason);
+    if (!stopped) return false;
+    // preserved desktopAction event on this cancelled Run turns it into needs_review instead of a silent retry.
+    this.#scheduler.abort(stopped.sessionId);
+    this.#onChange(true);
+    return true;
   }
 
   async cancelTask(taskId: string) {
@@ -765,6 +733,11 @@ export class Workbench {
   }) {
     this.#assertTaskMutationIdle(input.taskId);
     this.#interventions.answerPlan(input);
+  }
+
+  answerTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean }) {
+    this.#assertTaskMutationIdle(input.taskId);
+    this.#interventions.answerApproval(input);
   }
 
   taskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }) {
@@ -869,30 +842,26 @@ export class Workbench {
     entry: Resident,
     input: Parameters<AgentProcess['run']>[0],
   ): Promise<{ text: string }> {
-    const stagedImageIds = this.#stagedRuns.get(input.id);
-    if (!this.#screen || !stagedImageIds?.length) return entry.process.run(input);
-    try {
-      const preferences = await this.#screen.getSettings();
-      const consumed = await this.#screen.consumeForRun({
+    const imageIds = this.#store.agents.turn(sessionId, input.id)?.imageIds;
+    const prepared = imageIds?.length
+      ? await this.#capabilities.prepareRunAttachments({
         session: { sessionId, directory: this.#workingDirectory(sessionId) },
         runId: input.id,
         signal: input.signal,
         active: () => this.#scheduler.runId(sessionId) === input.id
           && Boolean(this.#store.workspace.forSession(sessionId)),
-      }, stagedImageIds, { ephemeral: preferences.ephemeral });
-      const result = await entry.process.run({
+      }, imageIds)
+      : null;
+    if (!prepared) return entry.process.run(input);
+    try {
+      return await entry.process.run({
         ...input,
-        images: consumed.images,
-        ephemeralImages: preferences.ephemeral,
+        images: prepared.images,
+        ephemeralImages: prepared.ephemeral,
       });
-      const deliverySettled = !input.signal.aborted && this.#store.workspace.forSession(sessionId);
-      if (deliverySettled) this.#screenEvents.set(input.id, consumed.event);
-      return result;
     } catch (error) {
-      await this.#screen.restoreOnAbort(input.id).catch(() => {});
+      await this.#capabilities.rollbackRunAttachments(input.id).catch(() => {});
       throw error;
-    } finally {
-      this.#stagedRuns.delete(input.id);
     }
   }
 
@@ -1003,7 +972,7 @@ export class Workbench {
 
   #sendMessage(input: {
     sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
-    stagedImageIds?: string[];
+    stagedImageIds?: string[]; autoRuntimeContext?: string;
   }) {
     const { result, schedule } = this.#prepareMessage(input);
     schedule();
@@ -1016,7 +985,7 @@ export class Workbench {
    */
   #prepareMessage(input: {
     sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
-    stagedImageIds?: string[];
+    stagedImageIds?: string[]; autoRuntimeContext?: string;
   }) {
     const member = this.#store.workspace.forSession(input.sessionId);
     if (!member) throw new UserError('找不到该任务会话。', 404);
@@ -1045,24 +1014,25 @@ export class Workbench {
     let abortWaiting: () => void = () => {};
     let captureMilestoneScreenshot: (reason: 'delivery' | 'user_input') => Promise<void> = async () => {};
     const turn = this.#store.agents.startTurn(input.sessionId, input.text, null, requestId, input.stagedImageIds);
+    const autoRuntimeContext = input.autoRuntimeContext?.trim() || null;
+    const withAutoContext = (base: string) => !autoRuntimeContext ? base
+      : base ? `${base}\n\n${autoRuntimeContext}` : autoRuntimeContext;
     // 启动失败必须同时回滚暂存图片并把 Run 收敛到终态：否则会留下永久 running 的幽灵执行。
     const failStart = (error: unknown) => {
-      this.#stagedRuns.delete(turn.id);
       const message = failure(error);
       this.#store.agents.event(input.sessionId, turn.id, { kind: 'status', text: `启动失败：${message}`, exitCode: null });
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'failed', null, message, failureDetail(error));
       this.#onChange(true);
     };
     try {
-      if (input.stagedImageIds?.length) this.#stagedRuns.set(turn.id, [...input.stagedImageIds]);
       // The scheduler owns the single authoritative timeout; the host only reacts to its abort signal.
       start = () => this.#scheduler.start({
         sessionId: input.sessionId,
         lane: home ? 'home' : 'task',
         runId: turn.id,
         text: turn.text,
-        runtimeContext: home ? () => this.#homeRuntimeContext()
-          : () => this.#taskRuntimeContext(input.sessionId),
+        runtimeContext: home ? async () => withAutoContext(await this.#homeRuntimeContext())
+          : async () => withAutoContext(await this.#taskRuntimeContext(input.sessionId)),
         contextPrompt: contextPrompt ?? undefined,
         handlers: signal => {
         const capabilityRun = () => ({
@@ -1118,9 +1088,9 @@ export class Workbench {
       await captureMilestoneScreenshot('delivery');
       running.signal.throwIfAborted();
       // Commit before session cleanup: a succeeded Run keeps its files instead of being rolled back.
-      await this.#screen?.commit(turn.id);
-      const screenEvent = this.#screenEvents.get(turn.id);
-      if (screenEvent) this.#store.agents.event(input.sessionId, turn.id, screenEvent);
+      for (const event of await this.#capabilities.commitRunAttachments(turn.id)) {
+        this.#store.agents.event(input.sessionId, turn.id, event);
+      }
       running.signal.throwIfAborted();
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'succeeded', value.text, null);
       runStatus = 'succeeded';
@@ -1146,9 +1116,7 @@ export class Workbench {
       throw error;
     }).finally(async () => {
       running.signal.removeEventListener('abort', abortWaiting);
-      this.#stagedRuns.delete(turn.id);
-      this.#screenEvents.delete(turn.id);
-      await this.#screen?.restoreOnAbort(turn.id).catch(() => {});
+      await this.#capabilities.rollbackRunAttachments(turn.id).catch(() => {});
       const latest = this.#store.agents.runs(input.sessionId).find(run => run.id === turn.id) ?? null;
       const events = this.#store.agents.eventsForRun(input.sessionId, turn.id);
       await this.#capabilities.onRunSettled(input.sessionId, {
@@ -1187,7 +1155,7 @@ export class Workbench {
 
   sendMessage(input: {
     sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
-    stagedImageIds?: string[];
+    stagedImageIds?: string[]; autoRuntimeContext?: string;
   }) {
     return this.#sendMessage(input);
   }
@@ -1271,7 +1239,7 @@ export class Workbench {
       if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);
     }
     if (action.kind === 'capability') {
-      const allowed = home ? ['web_fetch'] : ['browser', 'web_fetch'];
+      const allowed = home ? ['web_fetch'] : ['browser', 'web_fetch', 'desktop'];
       if (!allowed.includes(action.capability)) {
         throw new UserError('当前角色无权使用该能力。', 403);
       }
@@ -1332,8 +1300,7 @@ export class Workbench {
     if (!cancelled.length) return;
     this.#queued = this.#queued.filter(entry => entry.taskId !== taskId);
     for (const entry of cancelled) {
-      this.#stagedRuns.delete(entry.runId);
-      await this.#screen?.restoreOnAbort(entry.runId).catch(() => {});
+      await this.#capabilities.rollbackRunAttachments(entry.runId).catch(() => {});
       this.#store.agents.event(entry.sessionId, entry.runId,
         { kind: 'status', text: reason, exitCode: null });
       this.#store.agents.finishTurn(entry.sessionId, entry.runId, 'cancelled', null, reason);
@@ -1487,7 +1454,10 @@ export class Workbench {
   async recover() {
     await this.#recoverQuarantine();
     for (const agent of this.#store.agents.all()) {
-      if (this.#store.workspace.forSession(agent.id)) this.#interventions.cancelRecoveredPending(agent.id);
+      if (this.#store.workspace.forSession(agent.id)) {
+        this.#interventions.cancelRecoveredPending(agent.id);
+        this.#interventions.cancelRecoveredApprovals(agent.id);
+      }
     }
     for (const run of this.#store.agents.runningRuns()) {
       this.#store.agents.finishTurn(run.agentId, run.id, 'interrupted', null, '服务中断，未自动重试。');
@@ -1548,6 +1518,6 @@ export class Workbench {
       throw failed.reason;
     }
     await this.#scheduler.shutdown();
-    this.#screen?.shutdown();
+    await this.#capabilities.shutdown();
   }
 }

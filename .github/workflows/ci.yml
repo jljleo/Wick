@@ -47,6 +47,8 @@ jobs:
       - run: npm run check:ui
       - name: macOS-only regression tests
         run: node --test --test-concurrency=1 test/macos-helper.test.ts test/voice-worker.test.ts test/companion-window.test.ts
+      - name: Native desktop helper capability smoke
+        run: npm run smoke:desktop
       - name: Package the app directory
         run: npm run package:dir
       - name: Smoke the packaged app

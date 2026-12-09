@@ -10,6 +10,7 @@ export function deliveryKeys(item: DeliveryTask): DeliveryKeys {
   const pendingKeys = item.pending.flatMap(entry => [
     entry.plan && `plan:${entry.plan.planId}:${entry.plan.revision}`,
     entry.request && `request:${entry.request.requestId}`,
+    entry.approval && `approval:${entry.approval.approvalId}`,
   ].filter((key): key is string => Boolean(key)));
   return { review, pendingKeys };
 }

@@ -90,6 +90,11 @@ export class AgentRecords {
       .map(row => parseJsonRow(agentTurnSchema, row));
   }
 
+  turn(id: string, runId: string): AgentTurn | null {
+    const row = this.#db.prepare('SELECT data FROM agent_turns WHERE id=? AND agent_id=?').get(runId, id);
+    return row ? parseJsonRow(agentTurnSchema, row) : null;
+  }
+
   turnByRequestId(id: string, requestId: string): AgentTurn | null {
     this.get(id);
     const row = this.#db.prepare(
@@ -227,7 +232,8 @@ export class AgentRecords {
     const rows = this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
       FROM agent_events
       WHERE ${ids ? `agent_id IN (${placeholders}) AND ` : ''}
-      (json_type(data,'$.interaction') IS NOT NULL OR json_type(data,'$.plan') IS NOT NULL)
+      (json_type(data,'$.interaction') IS NOT NULL OR json_type(data,'$.plan') IS NOT NULL
+       OR json_type(data,'$.approval') IS NOT NULL)
       ORDER BY id DESC`).all(...(ids ?? []));
     const seen = new Set<string>();
     const pending: AgentStoredEvent[] = [];
@@ -235,10 +241,12 @@ export class AgentRecords {
       const event = parseStoredEvent(row);
       const key = event.interaction
         ? `request:${event.agentId}:${event.interaction.requestId}`
-        : event.plan ? `plan:${event.agentId}:${event.plan.planId}:${event.plan.revision}` : null;
+        : event.plan ? `plan:${event.agentId}:${event.plan.planId}:${event.plan.revision}`
+        : event.approval ? `approval:${event.agentId}:${event.approval.approvalId}` : null;
       if (!key || seen.has(key)) continue;
       seen.add(key);
-      if (event.interaction?.phase === 'requested' || event.plan?.phase === 'proposed') pending.push(event);
+      if (event.interaction?.phase === 'requested' || event.plan?.phase === 'proposed'
+        || event.approval?.phase === 'requested') pending.push(event);
     }
     return pending.reverse();
   }

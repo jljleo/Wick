@@ -12,7 +12,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership:**
 - **Owned files**:
@@ -86,14 +86,31 @@ export interface DesktopOsPort {
 
 ## Acceptance Criteria
 
-- [ ] `native/macos-helper/main.swift` 与 `scripts/build-macos-helper.mjs`：在 macOS 上成功编译 `dist/native/walla-helper`（使用 `@available(macOS 14.0, *)` 保护 `ScreenCaptureKit`）；静态与运行态校验 `ready.capabilities` 包含 `screen_capture` 与 `desktop_control`（macOS 14+），且保留原有 `display_geometry`、`drag_monitor`、`native_speech` 全绿。
-- [ ] `native/macos-helper/main.swift`：`capture_screen` 使用 `SCScreenshotManager.captureImage` 排除 `excludePid` 并纯内存编码返回（零磁盘临时文件）；`AXUIElement` 调用均配置 `AXUIElementSetMessagingTimeout` 并尝试设置 `AXManualAccessibility` / `AXEnhancedUserInterface`；所有合成 `CGEvent` 使用 `CGEventSource(.privateState)` 与随机 64-bit `eventSourceUserData`；中文/非 ASCII 文本输入先快照通用剪贴板再粘贴并还原；物理接管哨兵使用 `.defaultTap`（禁用 `.listenOnly`），检测到非私有标签点击/按键/`>16pt` 移动即本地清空待发队列、关闭 tap 并发送 `user_takeover`。
-- [ ] `src/electron/macos-helper-contract.ts` 与 `src/electron/macos-helper.ts`：所有新增指令与 `user_takeover` 事件经 Zod `.strict()` 校验；`response` 帧放宽至 `8 MiB`（超限返回协议错误而非崩溃进程），非响应事件行仍受 `256 KiB` 保护。
-- [ ] `src/desktop/desktop-contract.ts`：定义 `FrontmostAppContext`、`DesktopAxElement`、`DesktopAxObservation`、`DesktopCaptureResult` 等全部跨票共享 Zod 契约。
-- [ ] `src/desktop/coordinates.ts` 与 `test/desktop-coordinates.test.ts`：覆盖 `1x` / Retina `2x`、缩放图（如 `3456×2234 -> 1920×1241`）、左侧/上方外接屏负坐标偏移、AppKit 左下角原点到 Quartz 左上角原点转换，以及越界坐标钳位/校验边界。
-- [ ] `src/desktop/desktop-os-port.ts`：封装 `MacosHelperDesktopOsPort` 实现 `DesktopOsPort`，Helper 离线或返回错误码时规范映射为可判定的 `UserError`（含权限缺失码与 macOS <14 不支持 `ScreenCaptureKit` 判定码供 Ticket 05 回退）。
-- [ ] `test/macos-helper.test.ts`：新增 Swift 静态安全断言（`.defaultTap`、禁止 `.listenOnly`、`CGEventSource(.privateState)`、`AXUIElementSetMessagingTimeout`、`SCScreenshotManager`）以及编译后 `walla-helper` 真实 `ready → ping → get_desktop_permissions → shutdown` 握手断言。
-- [ ] Verification commands pass:
+- [x] `native/macos-helper/main.swift` 与 `scripts/build-macos-helper.mjs`：在 macOS 上成功编译 `dist/native/walla-helper`（使用 `@available(macOS 14.0, *)` 保护 `ScreenCaptureKit`）；静态与运行态校验 `ready.capabilities` 包含 `screen_capture` 与 `desktop_control`（macOS 14+），且保留原有 `display_geometry`、`drag_monitor`、`native_speech` 全绿。
+- [x] `native/macos-helper/main.swift`：`capture_screen` 使用 `SCScreenshotManager.captureImage` 排除 `excludePid` 并纯内存编码返回（零磁盘临时文件）；`AXUIElement` 调用均配置 `AXUIElementSetMessagingTimeout` 并尝试设置 `AXManualAccessibility` / `AXEnhancedUserInterface`；所有合成 `CGEvent` 使用 `CGEventSource(.privateState)` 与随机 64-bit `eventSourceUserData`；中文/非 ASCII 文本输入先快照通用剪贴板再粘贴并还原；物理接管哨兵使用 `.defaultTap`（禁用 `.listenOnly`），检测到非私有标签点击/按键/`>16pt` 移动即本地清空待发队列、关闭 tap 并发送 `user_takeover`。
+- [x] `src/electron/macos-helper-contract.ts` 与 `src/electron/macos-helper.ts`：所有新增指令与 `user_takeover` 事件经 Zod `.strict()` 校验；`response` 帧放宽至 `8 MiB`（超限返回协议错误而非崩溃进程），非响应事件行仍受 `256 KiB` 保护。
+- [x] `src/desktop/desktop-contract.ts`：定义 `FrontmostAppContext`、`DesktopAxElement`、`DesktopAxObservation`、`DesktopCaptureResult` 等全部跨票共享 Zod 契约。
+- [x] `src/desktop/coordinates.ts` 与 `test/desktop-coordinates.test.ts`：覆盖 `1x` / Retina `2x`、缩放图（如 `3456×2234 -> 1920×1241`）、左侧/上方外接屏负坐标偏移、AppKit 左下角原点到 Quartz 左上角原点转换，以及越界坐标钳位/校验边界。
+- [x] `src/desktop/desktop-os-port.ts`：封装 `MacosHelperDesktopOsPort` 实现 `DesktopOsPort`，Helper 离线或返回错误码时规范映射为可判定的 `UserError`（含权限缺失码与 macOS <14 不支持 `ScreenCaptureKit` 判定码供 Ticket 05 回退）。
+- [x] `test/macos-helper.test.ts`：新增 Swift 静态安全断言（`.defaultTap`、禁止 `.listenOnly`、`CGEventSource(.privateState)`、`AXUIElementSetMessagingTimeout`、`SCScreenshotManager`）以及编译后 `walla-helper` 真实 `ready → ping → get_desktop_permissions → shutdown` 握手断言。
+- [x] Verification commands pass:
   - `npm run check`
   - `GOALLEAD_FORCE_HELPER_BUILD=1 npm run build`
   - `node --test test/macos-helper.test.ts test/desktop-coordinates.test.ts`
+
+## Evidence
+
+| AC | 证据 |
+| --- | --- |
+| AC1 编译与 capabilities | `SWIFTC=/tmp/swiftc-compat.sh GOALLEAD_FORCE_HELPER_BUILD=1 npm run build` → `Built .../dist/native/walla-helper`（`scripts/build-macos-helper.mjs` 现全量编译 `DesktopControl.swift` 并链接 `ScreenCaptureKit`/`ApplicationServices`）；`test/macos-helper.test.ts:575-576` 真实握手断言 `ready.capabilities` 含 `desktop_control` 与 `screen_capture`（本机 macOS 27.0.1），既有 `display_geometry`/`drag_monitor`/`native_speech` 断言未改全绿 |
+| AC2 抓屏/AX/CGEvent/剪贴板/接管哨兵 | `native/macos-helper/DesktopControl.swift`：`SCScreenshotManager.captureImage` + `SCContentFilter(desktopIndependentWindow:)` + `excludePid`，纯内存编码返回；`AXUIElementSetMessagingTimeout` 每调用设置并尝试 `AXManualAccessibility`；`CGEventSource(stateID: .privateState)` + 随机 64-bit `sentinelUserData` 过滤；非 ASCII 走 `snapshotPasteboard`→`Cmd+V`→`restorePasteboard`；`startSentinel()` 用 `.defaultTap`（无 `.listenOnly`），`>16pt` 移动/非私有事件 `stopSentinel()` 后 `emitAsync(user_takeover)`。`test/macos-helper.test.ts`「desktop Swift code keeps takeover-shutoff, private input tagging and single-frame capture」静态断言上述全部源码事实 |
+| AC3 协议放宽与严格校验 | `src/electron/macos-helper-contract.ts`：`HELPER_MAX_RESPONSE_LINE_BYTES = 8*1024*1024`、`HELPER_MAX_EVENT_LINE_BYTES = 256*1024`；11 条 desktop 指令全部 Zod `.strict()`（capture 额外 `.refine` 要求 `windowId`），`helperUserTakeoverEventSchema` 在 inbound union 内；测试「desktop control contract rejects unknown keys…」与「supervisor routes desktop requests and rejects oversized helper responses」（>8 MiB 返回 `oversized_response` 不崩进程） |
+| AC4 共享契约 | `src/desktop/desktop-contract.ts` 定义并导出 `FrontmostAppContext`、`DesktopAxElement`、`DesktopAxObservation`、`DesktopCaptureRequest/Result`、`DesktopPermissions`、`DesktopTypeRequest`、`desktopTakeoverReasonSchema` 等全部跨票契约 |
+| AC5 坐标换算 | `src/desktop/coordinates.ts` + `test/desktop-coordinates.test.ts` 7/7：1x/2x、`3456×2234 → 1920×1250` 缩放、负偏移外接屏、AppKit→Quartz Y 翻转、越界钳位与非法帧校验 |
+| AC6 端口与错误映射 | `src/desktop/desktop-os-port.ts`：`DesktopPortErrorCode = helper_unavailable\|unsupported_os\|permission_denied\|desktop_failed`（403/501/502/503）；`mapDesktopError` 把 helper `code:` 前缀（`screen_recording_denied`/`accessibility_denied` → `permission_denied`；`screen_capture_unavailable`/`unsupported_os` → `unsupported_os`）规范为 `UserError` 子类；`MacosHelperDesktopOsPort` 经 `requestDesktop` 走完整信封 |
+| AC7 真实握手与静态安全断言 | `test/macos-helper.test.ts` 26/26：真实 `walla-helper` `ready → ping → get_desktop_permissions → shutdown`；静态测试断言 `.defaultTap`/`.listenOnly` 缺席/`privateState`/`AXUIElementSetMessagingTimeout`/`SCScreenshotManager` |
+| AC8 验证命令 | `npm run check` ✅（tsc ×2 + `check:pi-sdk` 1.6.0 + `check:ui`）；`GOALLEAD_FORCE_HELPER_BUILD=1 npm run build` ✅（原生编译 + 渲染层构建）；`node --test test/macos-helper.test.ts test/desktop-coordinates.test.ts` ✅ 33/33 |
+
+红线核对：`src/electron/csp.mjs`、`electron-builder.yml`、`src/storage/store.ts`（`SCHEMA_VERSION = 8`）、`data/pi/*`、`pi-session-worker`/`check-pi-sdk` 白名单零改动；无关闭用户浏览器/标签路径。
+工具链限制：本机仅 Command Line Tools，`swiftc` 26.1.2 存在 `SwiftBridging` 重复 modulemap，仓库新增 `/tmp/swiftc-compat.sh`（拷 Swift include、删 `bridging.modulemap`、`-resource-dir` 指向 symlink lib）作为 `SWIFTC` 覆盖后编译成功；该 workaround 不入库，完整 Xcode 环境无需它。
+未覆盖：真实屏幕录制/点击/键盘合成未纳入自动化（需系统权限与真实显示器），由票据 07 的 `smoke:desktop` 烟测覆盖。

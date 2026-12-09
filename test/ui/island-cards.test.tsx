@@ -356,6 +356,37 @@ describe('IslandApprovalCard', () => {
     }]));
   });
 
+  test('高危审批卡展示目标与风险，只提供本次批准或拒绝', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const approval = (summary: string) => ({
+      approvalId: crypto.randomUUID(), phase: 'requested' as const, capability: 'desktop_click',
+      actionSummary: summary, targetApp: 'Safari', targetElement: '发送按钮', riskReason: '会提交表单',
+    });
+    fake.seedTask({ title: '高危甲', updatedAt: at(0), pending: [
+      { sessionId: crypto.randomUUID(), agentName: 'WALLA', request: null, plan: null, approval: approval('点击「发送」') },
+    ] });
+    fake.seedTask({ title: '高危乙', updatedAt: at(1), pending: [
+      { sessionId: crypto.randomUUID(), agentName: 'WALLA', request: null, plan: null, approval: approval('关闭窗口') },
+    ] });
+
+    await mount(fake, <IslandApprovalCard />);
+    expect(screen.getByText('点击「发送」')).toBeInTheDocument();
+    expect(screen.getByText(/目标应用：Safari/)).toBeInTheDocument();
+    expect(screen.getByText(/目标元素：发送按钮/)).toBeInTheDocument();
+    expect(screen.getByText(/风险：会提交表单/)).toBeInTheDocument();
+    expect(screen.queryByText(/永久/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '批准本次' }));
+    await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
+      expect.objectContaining({ approved: true, approvalId: expect.any(String) }),
+    ]));
+
+    await waitFor(() => expect(screen.getByText('关闭窗口')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: '拒绝' }));
+    await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
+      expect.objectContaining({ approved: false }),
+    ]));
+  });
+
   test('needs_review 调用浏览器结果确认并保持单卡 FIFO', async () => {
     const fake = new FakeGoalLeadBridge();
     const task = fake.seedTask({ title: '待核对', ...reviewSummary() });

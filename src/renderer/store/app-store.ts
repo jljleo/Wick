@@ -4,7 +4,6 @@ import type {
   VoiceStateSnapshot, VoiceTranscriptDraftEvent,
 } from '../../electron/contract.ts';
 import type { AgentState } from '../../pi/pi-contract.ts';
-import type { PiModelSelection } from '../../pi/pi-contract.ts';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../browser/browser-bridge-contract.ts';
 import type { HomeDetail, TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../storage/workspace-contract.ts';
 import type {
@@ -25,12 +24,16 @@ export interface PendingInterventionItem {
   taskId: string;
   taskTitle: string;
   sessionId: string;
-  kind: 'plan' | 'input' | 'needs_review';
+  kind: 'plan' | 'input' | 'approval' | 'needs_review';
   updatedAt: string;
   summary: string;
   requestId?: string;
   planId?: string;
   revision?: number;
+  approvalId?: string;
+  targetApp?: string;
+  targetElement?: string;
+  riskReason?: string;
 }
 
 export function needsBrowserOutcomeReview(
@@ -57,6 +60,10 @@ export function selectPendingInterventions(tasks: TaskSummary[], homeTaskId: str
           planId: pending.plan.planId, revision: pending.plan.revision });
         if (pending.request) items.push({ ...base, sessionId: pending.sessionId, kind: 'input', summary: pending.request.prompt,
           requestId: pending.request.requestId });
+        if (pending.approval) items.push({ ...base, sessionId: pending.sessionId, kind: 'approval',
+          summary: pending.approval.actionSummary, approvalId: pending.approval.approvalId,
+          targetApp: pending.approval.targetApp, targetElement: pending.approval.targetElement,
+          riskReason: pending.approval.riskReason });
       }
       if (needsOutcomeReview(task)) items.push({ ...base, sessionId: task.primarySessionId, kind: 'needs_review', summary: '请核对外部执行结果' });
       return items;
@@ -65,14 +72,6 @@ export function selectPendingInterventions(tasks: TaskSummary[], homeTaskId: str
 
 export function sameStagedImageIds(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((id, index) => id === right[index]);
-}
-
-export function modelSupportsImage(agent: AgentState | null, model: PiModelSelection | undefined): boolean {
-  if (!agent || !model?.provider || !model.model) return false;
-  return agent.catalog
-    .find(provider => provider.id === model.provider)
-    ?.models.find(candidate => candidate.id === model.model)
-    ?.supportsImage ?? false;
 }
 
 type SyncScope = 'workspace' | 'agent' | 'browser' | 'preferences' | 'voice';
@@ -116,6 +115,7 @@ interface AppStore {
   sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[] }): Promise<HomeDetail>;
   reassignContinuedTask(dispatchId: string): Promise<{ task: TaskSummary; home: HomeDetail }>;
   refreshTask(taskId: string): Promise<TaskDetail>;
+  respondToTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean }): Promise<void>;
   refreshAgent(): Promise<AgentState>;
   refreshBrowser(): Promise<void>;
   refreshCompanion(): Promise<CompanionWindowState>;
@@ -555,6 +555,9 @@ let retrying = false;
       }).finally(() => { if (taskGenerations.get(taskId) === generation) inFlightTasks.delete(taskId); });
       inFlightTasks.set(taskId, request);
       return request;
+    },
+    async respondToTaskApproval(input) {
+      await getDesktopApi().respondToTaskApproval(input);
     },
     async refreshAgent() {
       const agentState = await getDesktopApi().getAgentState();

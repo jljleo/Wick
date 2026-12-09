@@ -10,7 +10,7 @@ const directory = process.argv[2];
 const entry = process.argv[3] ?? 'control';
 const provider = 'kimi-coding';
 const k31 = { id: 'k9-synthetic-remote-test', name: 'Kimi Synthetic Remote', api: 'openai-completions', provider,
-  baseUrl: 'https://api.kimi.com/coding/v1', reasoning: true, input: ['text'],
+  baseUrl: 'https://api.kimi.com/coding/v1', reasoning: true, input: ['text', 'image'],
   cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0 }, contextWindow: 1048576, maxTokens: 131072,
   thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
   compat: { supportsReasoningEffort: true, thinkingFormat: 'openai' }, type: 'chat' };

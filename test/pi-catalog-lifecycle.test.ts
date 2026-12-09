@@ -14,7 +14,7 @@ const provider = 'kimi-coding';
 const lastModified = new Date(Date.now() + 86_400_000).toUTCString();
 const k31 = {
   id: 'k9-synthetic-remote-test', name: 'Kimi Synthetic Remote', api: 'openai-completions', provider,
-  baseUrl: 'https://api.kimi.com/coding/v1', reasoning: true, input: ['text'],
+  baseUrl: 'https://api.kimi.com/coding/v1', reasoning: true, input: ['text', 'image'],
   cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0 },
   contextWindow: 1048576, maxTokens: 131072,
   thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },

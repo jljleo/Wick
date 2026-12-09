@@ -8,9 +8,10 @@ import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../../src/browse
 import type { HomeDetail, TaskDetail, TaskSummary, TaskSubmission, UsageSummary, WorkspaceSnapshot } from '../../../src/storage/workspace-contract.ts';
 import { needsBrowserOutcomeReview } from '../../../src/renderer/store/app-store.ts';
 import type {
-  ScreenPermissionStatus, ScreenSettings, ScreenWindowSource, StageImageAttachmentInput, StagedImageView,
+  ScreenPermissionStatus, ScreenSettings, ScreenSettingsPatch, ScreenWindowSource, StageImageAttachmentInput, StagedImageView,
   CaptureScreenInput,
 } from '../../../src/screen/screen-contract.ts';
+import type { DesktopPermissions } from '../../../src/desktop/desktop-contract.ts';
 
 const clone = <T,>(value: T): T => structuredClone(value);
 const uuid = () => crypto.randomUUID();
@@ -47,11 +48,12 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   companionState: CompanionWindowState = { previewTaskId: null, homeTaskId: null, hotkey: 'Alt+Space', hotkeyConflict: false,
     bounds: { x: 0, y: 0, width: 720, height: 560 }, surface: 'idle', drawerOpen: false, drawerTab: 'chat', stealth: false,
     displayGeometry: { form: 'notch', displayId: 1, notchWidth: 188, notchHeight: 38, safeAreaTop: 38, canvasWidth: 720, canvasHeight: 560 },
-    helperStatus: 'ready', theme: 'dark', reduceMotion: false };
+    helperStatus: 'ready', theme: 'dark', reduceMotion: false, desktopControl: null };
   usage: UsageSummary = { totals: totals(), entries: 0, byDay: [], byTask: [], byAgent: [], byModel: [] };
-  screenSettings: ScreenSettings = { version: 1, ephemeral: false };
-  screenPermission: ScreenPermissionStatus = 'granted';
-  screenWindows: ScreenWindowSource[] = [];
+  screenSettings: ScreenSettings = { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: false };
+  screenPermission: ScreenPermissionStatus = 'granted';  screenWindows: ScreenWindowSource[] = [];
+  desktopPermissions: DesktopPermissions = { screenRecording: 'granted', accessibility: 'granted' };
+  stopDesktopControlCalls = 0;
   submission: TaskSubmission = 'not-applied';
   screenshots = new Map<string, string>();
   stagedImages = new Map<string, StagedImageView>();
@@ -104,7 +106,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     }
     this.companionState.surface = resolveIslandSurface({
       stealth: this.companionState.stealth,
-      desktopControlActive: false,
+      desktopControlActive: this.companionState.desktopControl !== null,
       voiceListeningActive: this.voiceListeningActive,
       dragInWakeZone: this.dragInWakeZone,
       drawerOpen: this.companionState.drawerOpen,
@@ -339,10 +341,11 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }); }
   respondToTaskRequest(input: Parameters<GoalLeadApi['respondToTaskRequest']>[0]) { return this.run('respondToTaskRequest', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.request?.requestId !== input.requestId); this.sync('workspace'); }); }
   respondToTaskPlan(input: Parameters<GoalLeadApi['respondToTaskPlan']>[0]) { return this.run('respondToTaskPlan', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.plan?.planId !== input.planId); this.sync('workspace'); }); }
+  respondToTaskApproval(input: Parameters<GoalLeadApi['respondToTaskApproval']>[0]) { return this.run('respondToTaskApproval', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.approval?.approvalId !== input.approvalId); this.sync('workspace'); }); }
   getTaskScreenshot(input: Parameters<GoalLeadApi['getTaskScreenshot']>[0]) { return this.run('getTaskScreenshot', [input], () => { const image = this.screenshots.get(input.path); if (!image) throw Object.assign(new Error('截图不可用。'), { code: 'GOALLEAD_404' }); return image; }); }
   getScreenSettings() { return this.run('getScreenSettings', [], () => clone(this.screenSettings)); }
-  setScreenSettings(input: ScreenSettings) { return this.run('setScreenSettings', [input], () => {
-    this.screenSettings = clone(input);
+  setScreenSettings(input: ScreenSettingsPatch) { return this.run('setScreenSettings', [input], () => {
+    this.screenSettings = clone({ ...this.screenSettings, ...input });
     this.sync('preferences');
     return clone(this.screenSettings);
   }); }
@@ -375,11 +378,6 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     source: input.source,
     label: input.label,
   })); }
-  getStagedImages(input: { ids: string[] }) { return this.run('getStagedImages', [input], () => input.ids.map(id => {
-    const image = this.stagedImages.get(id);
-    if (!image) throw Object.assign(new Error('暂存图片不存在或已被发送。'), { code: 'GOALLEAD_404' });
-    return clone(image);
-  })); }
   adoptStagedImages(input: { ids: string[]; discardIds: string[] }) {
     return this.run('adoptStagedImages', [input], () => {
       const read = (id: string) => {
@@ -395,6 +393,15 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }
   discardStagedImage(input: { id: string }) { return this.run('discardStagedImage', [input], () => {
     this.stagedImages.delete(input.id);
+  }); }
+  getDesktopPermissions() { return this.run('getDesktopPermissions', [], () => clone(this.desktopPermissions)); }
+  openAccessibilitySettings() { return this.run('openAccessibilitySettings', [], () => {}); }
+  stopDesktopControl() { return this.run('stopDesktopControl', [], () => {
+    this.stopDesktopControlCalls += 1;
+    this.companionState.desktopControl = null;
+    this.syncCompanionSurface();
+    this.state();
+    return true;
   }); }
   getPathForFile(file: File) { return (file as File & { path?: string }).path ?? file.name; }
   getUsage(input?: Parameters<GoalLeadApi['getUsage']>[0]) { return this.run('getUsage', input === undefined ? [] : [input], () => clone(this.usage)); }

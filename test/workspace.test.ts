@@ -19,6 +19,7 @@ import type { CapabilityAdapter } from '../src/core/capability-hub.ts';
 import { TASK_AGENT_TOOL_IDS, interventionPrompt } from '../src/storage/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
+import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
 import { ScreenCapability } from '../src/screen/screen-capability.ts';
 import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
 import { Store } from '../src/storage/store.ts';
@@ -323,7 +324,7 @@ test('Phase 2A：阅后即焚轮次不落盘任何截图，事件保留可校验
   try {
     const screen = f.screen;
     assert.ok(screen);
-    await screen.preferences.set({ version: 1, ephemeral: true });
+    await screen.preferences.set({ ephemeral: true });
     const staged = await screen.stageRawImage({
       source: 'paste',
       label: '临时图片',
@@ -1997,6 +1998,93 @@ test('InterventionCoordinator：minor 方案不阻塞，阻塞方案与人工请
   }
 });
 
+test('InterventionCoordinator：高危审批统一等待，批准与拒绝都向模型回传结构化结果', async () => {
+  const f = await fixture();
+  try {
+    const run = f.store.agents.startTurn(f.sessionId, '等待审批', null);
+    const waits = { pause: 0, resume: 0 };
+    const coordinator = new InterventionCoordinator({
+      agents: f.store.agents,
+      active: () => ({ pause: () => { waits.pause += 1; }, resume: () => { waits.resume += 1; } }),
+      taskTarget: (taskId, sessionId) => { f.store.workspace.participant(taskId, sessionId); },
+      assertWritable: () => {},
+      hasExecuting: () => false,
+      markAction: () => {},
+      resume: () => () => {},
+      onChange: () => {},
+    });
+    const ctx = { taskId: f.task.id, sessionId: f.sessionId, runId: run.id };
+    const approval = {
+      approvalId: randomUUID(), capability: 'desktop_click', actionSummary: '点击「发送」',
+      targetApp: 'Safari', targetElement: '发送按钮', riskReason: '会提交表单',
+    };
+    const waiting = coordinator.awaitApproval(ctx, approval);
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), true);
+    assert.equal(waits.pause, 1);
+    assert.deepEqual(f.store.agents.pending([f.sessionId]).map(event => event.approval?.phase), ['requested'],
+      '审批先落盘，重启后可见但不可恢复执行');
+    coordinator.answerApproval({ taskId: f.task.id, sessionId: f.sessionId, approvalId: approval.approvalId, approved: true });
+    assert.deepEqual(await waiting, { approved: true });
+    assert.equal(waits.resume, 1);
+    assert.deepEqual(f.store.agents.pending([f.sessionId]), [], '已批准事件的审批不再阻塞待办');
+
+    const rejectedId = randomUUID();
+    const rejected = coordinator.awaitApproval(ctx, { ...approval, approvalId: rejectedId, actionSummary: '关闭窗口' });
+    coordinator.answerApproval({ taskId: f.task.id, sessionId: f.sessionId, approvalId: rejectedId, approved: false });
+    assert.deepEqual(await rejected, { approved: false });
+    assert.equal(f.store.agents.events([f.sessionId]).filter(event => event.approval?.phase === 'rejected').length, 1);
+
+    const cancellable = coordinator.awaitApproval(ctx, { ...approval, approvalId: randomUUID(), actionSummary: '删除文件' });
+    coordinator.cancelPending(f.sessionId, { reason: '任务已停止。' });
+    assert.deepEqual(await cancellable, { approved: false, cancelled: true, reason: '任务已停止。' }, '停止任务不得留下悬挂 Promise');
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), false);
+
+    const staleId = randomUUID();
+    f.store.agents.event(f.sessionId, run.id, { kind: 'status', text: '待批准', exitCode: null,
+      approval: { ...approval, approvalId: staleId, phase: 'requested' } });
+    assert.throws(() => coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: staleId, approved: true,
+    }), (error: unknown) => error instanceof UserError && error.status === 409, '重启前的审批不得再批准');
+    assert.throws(() => coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: randomUUID(), approved: true,
+    }), (error: unknown) => error instanceof UserError && error.status === 404);
+    assert.equal(coordinator.cancelRecoveredApprovals(f.sessionId), 1);
+    assert.deepEqual(f.store.agents.pending([f.sessionId]), []);
+    assert.equal(f.store.agents.events([f.sessionId]).filter(event => event.approval?.approvalId === staleId).at(-1)?.approval?.phase,
+      'cancelled');
+  } finally {
+    await f.close();
+  }
+});
+
+test('重启后未决审批一律取消且不能再批准', async () => {
+  const f = await fixture();
+  const approvalId = randomUUID();
+  const run = f.store.agents.startTurn(f.sessionId, '原请求', null);
+  f.store.agents.event(f.sessionId, run.id, { kind: 'status', text: '等待批准', exitCode: null,
+    approval: { approvalId, phase: 'requested', capability: 'desktop_click', actionSummary: '点击「发送」',
+      targetApp: 'Safari', targetElement: '发送按钮', riskReason: '会提交表单' } });
+  assert.equal(f.lead.getTask(f.task.id).task.pending[0]?.approval?.targetApp, 'Safari');
+  const recovered = new Workbench({
+    store: f.store,
+    agent: new FakeRuntime(async () => ({ text: '恢复完成' })),
+    directory: join(f.root, 'data'),
+    settings,
+  });
+  try {
+    await recovered.recover();
+    assert.deepEqual(recovered.getTask(f.task.id).task.pending, []);
+    assert.equal(f.store.agents.events([f.sessionId]).filter(event => event.approval?.approvalId === approvalId).at(-1)?.approval?.phase,
+      'cancelled');
+    assert.throws(() => recovered.answerTaskApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId, approved: true,
+    }), (error: unknown) => error instanceof UserError && error.status === 404, '已取消的审批按已消费处理');
+  } finally {
+    await recovered.shutdown();
+    await f.close();
+  }
+});
+
 test('崩溃恢复保留持久化待办与可继续性，不追加终态事件', async () => {
   const f = await fixture();
   const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '恢复后补充范围' });
@@ -2065,6 +2153,30 @@ test('CapabilityHub：与浏览器无关的内存 adapter 即可完成分发、�
     assert.equal(hub.isOutcomeUncertain({ ...failed, status: 'succeeded' }, []), false);
     await hub.cleanupSession(root.sessionId);
     assert.deepEqual(calls.slice(1), [`cleanup:${root.sessionId}`, `cleanup:${root.sessionId}`]);
+    const order: string[] = [];
+    const withHooks = (id: string, failShutdown: boolean): CapabilityAdapter => ({
+      ...adapter(id),
+      async prepareRunAttachments(_run, ids) {
+        order.push(`prepare:${id}:${ids.join(',')}`);
+        return { images: [], event: null, ephemeral: false, consumedIds: [...ids] };
+      },
+      async commitRunAttachments(runId) { order.push(`commit:${id}:${runId}`); return null; },
+      async rollbackRunAttachments(runId) { order.push(`rollback:${id}:${runId}`); },
+      shutdown() { order.push(`shutdown:${id}`); if (failShutdown) throw new Error(`${id} 停机失败`); },
+    });
+    const hooked = new CapabilityHub().register(withHooks('screen', true)).register(withHooks('folder', false));
+    assert.deepEqual(await hooked.prepareRunAttachments(run, ['a']), {
+      images: [], event: null, ephemeral: false, consumedIds: ['a'],
+    });
+    await hooked.commitRunAttachments(run.runId);
+    await hooked.rollbackRunAttachments(run.runId);
+    await assert.rejects(hooked.shutdown(), /screen 停机失败/);
+    assert.deepEqual(order, [
+      'prepare:screen:a',
+      `commit:screen:${run.runId}`, `commit:folder:${run.runId}`,
+      `rollback:screen:${run.runId}`, `rollback:folder:${run.runId}`,
+      'shutdown:screen', 'shutdown:folder',
+    ]);
   } finally {
     await root.close();
   }
@@ -2125,7 +2237,7 @@ test('Workbench/PiHost 复用常驻进程时每轮采用最新 maxTurns', async 
         const input = raw as { kind: string };
         if (input.kind === 'inspect') queueMicrotask(() => {
           message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: true,
-            authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'] }] }] });
+            authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'], supportsImage: true }] }] });
           message({ kind: 'done' }); exit(0);
         });
       },
@@ -2211,11 +2323,11 @@ test('Phase 2A：adoptStagedImages 对已失效 discardIds 幂等跳过，但对
     const screen = f.screen!;
     const kept = await screen.stageRawImage({ source: 'paste', label: '保留.png', mimeType: 'image/png', bytes: onePixelPng });
     const obsolete = await screen.stageRawImage({ source: 'paste', label: '旧图.png', mimeType: 'image/png', bytes: onePixelPng });
-    const adopted = f.lead.adoptStagedImages([kept.id], [obsolete.id, randomUUID()]);
+    const adopted = screen.adopt([kept.id], [obsolete.id, randomUUID()]);
     assert.deepEqual(adopted.map(item => item.id), [kept.id]);
     assert.deepEqual(screen.listStaged().map(item => item.id), [kept.id]);
     assert.throws(
-      () => f.lead.adoptStagedImages([randomUUID()], []),
+      () => screen.adopt([randomUUID()], []),
       (error: unknown) => error instanceof UserError && error.status === 404,
     );
   } finally {
@@ -3008,6 +3120,60 @@ test('⑬：shutdown 必须等在途进程探测收尾，探测返回后复查�
     assert.equal(record.status, 'interrupted');
   } finally {
     try { process.kill(stubborn.pid!, 'SIGKILL'); } catch { /* already gone */ }
+    await f.close();
+  }
+});
+
+test('W06：急停中止当前 Run，保留 desktopAction 事件并把结果标为待复核', async () => {
+  const clicks: Array<{ x: number; y: number }> = [];
+  let clickDone!: () => void;
+  const clicked = new Promise<void>(resolve => { clickDone = resolve; });
+  const desktopPort = (): DesktopOsPort => ({
+    async getPermissions() { return { screenRecording: 'granted' as const, accessibility: 'granted' as const }; },
+    async openAccessibilitySettings() {},
+    async getFrontmostContext() { return null; },
+    async captureScreen() {
+      return {
+        mimeType: 'image/png' as const, dataBase64: onePixelPng.toString('base64'),
+        imageWidth: 1600, imageHeight: 1000,
+        logicalBounds: { x: 0, y: 0, width: 800, height: 500 }, scaleFactor: 2,
+        appName: 'Keynote', bundleId: 'com.apple.iWork.Keynote', windowTitle: 'Deck', windowId: null,
+      };
+    },
+    async observeAx() {
+      return {
+        appName: 'Keynote', bundleId: 'com.apple.iWork.Keynote', pid: 42, windowTitle: 'Deck',
+        logicalBounds: { x: 0, y: 0, width: 800, height: 500 }, elements: [],
+      };
+    },
+    async openTarget() { return { opened: true, appName: 'Keynote' }; },
+    async performAxAction() {},
+    async click(input) { clicks.push({ x: input.x, y: input.y }); },
+    async type() { return { method: 'cgevent' as const }; },
+    async scroll() {},
+    async setTakeoverSentinel() {},
+    async abortControl() {},
+    onUserTakeover() { return () => {}; },
+  });
+  const runtime = new FakeRuntime(async turn => {
+    await turn.onPeerAction({ kind: 'capability', capability: 'desktop', action: { tool: 'desktop_observe' } });
+    await turn.onPeerAction({ kind: 'capability', capability: 'desktop', action: { tool: 'desktop_click', x: 10, y: 20 } });
+    clickDone();
+    await waitForAbort(turn.signal);
+    return { text: '不应完成' };
+  });
+  const f = await fixture(runtime, 600000, { desktopPort: desktopPort() });
+  try {
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '点击导出' });
+    await clicked;
+    assert.deepEqual(clicks, [{ x: 5, y: 10 }]);
+    assert.equal(await f.lead.emergencyStopDesktopControl('user_takeover'), true);
+    await f.lead.wait(f.sessionId);
+    const detail = f.lead.getTask(f.task.id);
+    assert.ok(detail.events.some(event =>
+      event.desktopAction?.tool === 'desktop_click' && event.desktopAction.outcome === 'completed'));
+    assert.equal(detail.task.browserOutcomeUncertain, true, '中止的变更多 Run 应交人工复核而不是静默重试');
+  } finally {
     await f.close();
   }
 });

@@ -26,9 +26,13 @@ import { IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcManifestEntry, IpcMethod } from './ipc-manifest.ts';
 import {
   captureScreenInputSchema,
-  screenSettingsSchema,
+  screenSettingsPatchSchema,
   stageImageAttachmentInputSchema,
 } from '../screen/screen-contract.ts';
+import type { ScreenCapability } from '../screen/screen-capability.ts';
+import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
+import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
+import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
   openVoicePermissionSettingsInputSchema,
   voiceModelIdInputSchema,
@@ -113,6 +117,11 @@ export interface IpcActionDependencies {
   store: Store;
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
+  screen?: ScreenCapability;
+  desktop?: DesktopOsPort;
+  /** Host-owned funnel: also retracts the island banner when no Run is active. */
+  stopDesktopControl?: (reason: DesktopStopReason) => Promise<boolean>;
+  autoContext?: AutoContextSubmitter;
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
   openExternal(url: string): Promise<void>;
@@ -124,6 +133,17 @@ export interface IpcActionDependencies {
 
 export function registerIpcActions(registerAction: RegisterIpcAction, dependencies: IpcActionDependencies) {
   const { lead, companion, store, agentRuntime, browserBridge } = dependencies;
+  const screen = dependencies.screen;
+  const desktop = dependencies.desktop;
+  const requireScreen = (): ScreenCapability => {
+    if (!screen) throw new UserError('屏幕与图片能力暂不可用。', 503);
+    return screen;
+  };
+  // The bridge must expose the same three desktop channels the island banner and settings page use.
+  const requireDesktop = (): DesktopOsPort => {
+    if (!desktop) throw new UserError('桌面操控能力暂不可用。', 503);
+    return desktop;
+  };
   // The manifest's syncScope drives post-success broadcasts; no per-method bookkeeping here.
   const register: RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>(
     method: K, schema: z.ZodType<T>, operation: (input: T, meta: IpcInvokeMeta) => ApiResult<K> | Promise<ApiResult<K>>,
@@ -208,9 +228,10 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!input.text.trim() && !input.stagedImageIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
-  }), async input => {
+  }), async (input, meta) => {
     void dependencies.voice?.interruptPlayback();
-    return (await requireHome().sendHomeMessage(input)).detail;
+    const surface = meta.senderIsMain ? 'workbench' : 'island_text';
+    return (await requireHome().sendHomeMessage({ ...input, surface })).detail;
   });
   register('reassignContinuedTask', z.object({ dispatchId: z.uuid() }).strict(),
     input => requireHome().reassignContinuedTask(input));
@@ -243,10 +264,14 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!input.text.trim() && !input.stagedImageIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
-  }), input => {
+  }), async (input, meta) => {
     void dependencies.voice?.interruptPlayback();
+    const surface = meta.senderIsMain ? 'workbench' : 'island_text';
+    const auto = await dependencies.autoContext?.apply({ surface, stagedImageIds: input.stagedImageIds });
     return lead.sendTaskMessage({
       ...input,
+      stagedImageIds: auto?.stagedImageIds ?? input.stagedImageIds,
+      autoRuntimeContext: auto?.runtimeContextBlock ?? undefined,
       target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
     });
   });
@@ -287,6 +312,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     });
   });
   register('respondToTaskPlan', participantInput.extend({ planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }), input => lead.answerTaskPlan(input));
+  register('respondToTaskApproval', participantInput.extend({ approvalId: z.string().min(1).max(120), approved: z.boolean() }), input => lead.answerTaskApproval(input));
   register('respondToTaskRequest', participantInput.extend({ requestId: z.uuid(), answer: userAnswerSchema }), input => lead.answerTaskRequest(input));
   register('getTaskScreenshot', participantInput.extend({ eventId: z.number().int().positive(), path: z.string().min(1).max(1000) }), input => lead.taskScreenshot(input));
   register('getUsage', usageFilterSchema, input => store.workspace.usage(input));
@@ -308,7 +334,14 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('setCompanionStealth', setCompanionStealthInputSchema, input => companion.setStealth(input.stealth));
   register('setCompanionMousePassthrough', setCompanionMousePassthroughInputSchema, input => companion.setMousePassthrough(input));
   register('setCompanionHover', setCompanionHoverInputSchema, input => companion.setHover(input.hovering));
-  register('setCompanionSurface', setCompanionSurfaceInputSchema, input => companion.handleSurface(input));
+  register('setCompanionSurface', setCompanionSurfaceInputSchema, input => {
+    if (input.action === 'open_drawer') {
+      // Island text entry: remember the frontmost app now, capture only when the user submits.
+      dependencies.autoContext?.clearSummonTarget?.();
+      void dependencies.autoContext?.noteSummonTarget?.();
+    }
+    return companion.handleSurface(input);
+  });
   register('setCompanionHotkey', setCompanionHotkeyInputSchema, async input => {
     const voiceHotkey: string | undefined = (await dependencies.voice?.getState())?.settings.voiceHotkey;
     if (input.hotkey !== 'disabled' && voiceHotkey && voiceHotkey !== 'disabled' && voiceHotkey === input.hotkey) {
@@ -320,23 +353,31 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
   register('openMainWindow', openMainWindowInputSchema.optional(), async input => {
     const stagedImageIds = input?.handoff?.stagedImageIds;
-    if (stagedImageIds?.length) lead.getStagedImages(stagedImageIds);
+    if (stagedImageIds?.length) requireScreen().getStaged(stagedImageIds);
     await companion.openMainWindow(input);
   });
   register('acknowledgeCompanionHandoff', z.object({ handoffId: z.uuid(), ok: z.boolean().optional() }).strict(),
     input => companion.acknowledgeHandoff(input.handoffId, input.ok));
   register('openExternalUrl', openExternalUrlInputSchema, input => dependencies.openExternal(input.url));
-  register('getScreenSettings', empty, () => lead.getScreenSettings());
-  register('setScreenSettings', screenSettingsSchema, input => lead.setScreenSettings(input));
-  register('getScreenPermission', empty, () => lead.getScreenPermission());
-  register('openScreenPermissionSettings', empty, () => lead.openScreenPermissionSettings());
-  register('listScreenWindows', empty, () => lead.listScreenWindows());
-  register('captureScreen', captureScreenInputSchema, input => lead.captureScreen(input));
-  register('stageImageAttachment', stageImageAttachmentInputSchema, input => lead.stageImageAttachment(input));
-  register('getStagedImages', z.object({ ids: z.array(z.uuid()) }).strict(), input => lead.getStagedImages(input.ids));
+  register('getScreenSettings', empty, () => requireScreen().getSettings());  register('setScreenSettings', screenSettingsPatchSchema, input => requireScreen().setSettings(input));
+  register('getScreenPermission', empty, () => requireScreen().getPermissionStatus());
+  register('openScreenPermissionSettings', empty, () => requireScreen().openPermissionSettings());
+  register('listScreenWindows', empty, () => requireScreen().listWindows());
+  register('captureScreen', captureScreenInputSchema, input => requireScreen().stageCapture(input));
+  register('stageImageAttachment', stageImageAttachmentInputSchema, input => {
+    return requireScreen().stageRawImage({
+      source: input.source,
+      label: input.label,
+      mimeType: input.mimeType,
+      bytes: Buffer.from(input.dataBase64, 'base64'),
+    });
+  });
   register('adoptStagedImages', z.object({ ids: z.array(z.uuid()), discardIds: z.array(z.uuid()) }).strict(),
-    input => lead.adoptStagedImages(input.ids, input.discardIds));
-  register('discardStagedImage', z.object({ id: z.uuid() }).strict(), input => lead.discardStagedImage(input));
+    input => requireScreen().adopt(input.ids, input.discardIds));
+  register('discardStagedImage', z.object({ id: z.uuid() }).strict(), input => requireScreen().discard(input.id));
+  register('getDesktopPermissions', empty, () => requireDesktop().getPermissions());
+  register('openAccessibilitySettings', empty, () => requireDesktop().openAccessibilitySettings());
+  register('stopDesktopControl', empty, () => (dependencies.stopDesktopControl ?? (reason => lead.emergencyStopDesktopControl(reason)))('user_request'));
   const requireVoice = (): VoiceIpcPort => {
     const voice = dependencies.voice;
     if (!voice) throw new UserError('语音服务尚未就绪。', 503);

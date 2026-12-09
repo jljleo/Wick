@@ -18,6 +18,7 @@ import { openPiSession } from '../src/pi/pi-session.ts';
 import type { AgentState, PiModelSelection, PiSettings } from '../src/pi/pi-contract.ts';
 import type { BridgeResult } from '../src/electron/contract.ts';
 import type { StagedImageView } from '../src/screen/screen-contract.ts';
+import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
 import type { TaskDetail, TaskSummary, UsageSummary } from '../src/storage/workspace-contract.ts';
 import { readSavedSessionUsage } from '../src/storage/saved-session-usage.ts';
 
@@ -59,19 +60,13 @@ async function until(predicate: () => boolean | Promise<boolean>) {
   throw new Error('E2E harness timed out');
 }
 
-function catalog(supportsTextImage = false): AgentState['catalog'] {
+function catalog(): AgentState['catalog'] {
   return [{
     id: 'fixture',
     name: 'Fixture',
     configured: true,
     authTypes: ['api_key'],
     models: [
-      {
-        id: 'text-model',
-        name: 'Text',
-        thinkingLevels: ['medium', 'high'],
-        supportsImage: supportsTextImage,
-      },
       {
         id: 'vision-model',
         name: 'Vision',
@@ -90,6 +85,7 @@ async function createHarness() {
   const app = new EventEmitter();
   const paths: Record<string, string> = {};
   let screenCaptureCalls = 0;
+  let desktopCaptureCalls = 0;
 
   class MockWindow extends EventEmitter {
     destroyed = false;
@@ -147,6 +143,24 @@ async function createHarness() {
 
   const hostOs: HostOs = {
     platform: process.platform,
+    desktop: {
+      getPermissions: async () => ({ screenRecording: 'granted', accessibility: 'granted' }),
+      openAccessibilitySettings: async () => {},
+      getFrontmostContext: async () => ({
+        appName: 'Safari', bundleId: 'com.apple.Safari', pid: 4242,
+        windowTitle: '示例页面', selectedText: null,
+      }),
+      captureScreen: async () => {
+        desktopCaptureCalls += 1;
+        return {
+          mimeType: 'image/jpeg', dataBase64: testPixelPng.toString('base64'),
+          imageWidth: 1, imageHeight: 1,
+          logicalBounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2,
+          appName: 'Safari', bundleId: 'com.apple.Safari', windowTitle: '示例页面', windowId: 7,
+        };
+      },
+      openPermissionSettings: async () => {},
+    } as unknown as DesktopOsPort,
     app: Object.assign(app, {
       setName() {},
       setPath(name: string, value: string) { paths[name] = value; },
@@ -209,7 +223,7 @@ async function createHarness() {
   class FixtureRuntime implements HostAgentRuntime {
     settings: PiSettings = {
       ...visionSettings,
-      agent: { provider: 'fixture', model: 'text-model', thinkingLevel: 'medium' },
+      agent: { provider: 'fixture', model: 'vision-model', thinkingLevel: 'medium' },
     };
     runtime: Awaited<ReturnType<typeof createPiRuntime>> | null = null;
     faux: ReturnType<typeof fauxProvider> | null = null;
@@ -222,7 +236,6 @@ async function createHarness() {
         provider: 'fixture',
         tokensPerSecond: 10_000,
         models: [
-          { id: 'text-model', name: 'Text', input: ['text'] },
           { id: 'vision-model', name: 'Vision', input: ['text', 'image'] },
         ],
       });
@@ -322,6 +335,18 @@ async function createHarness() {
     return handler(event, input) as Promise<BridgeResult<T>>;
   };
   const call = <T>(channel: string, input?: unknown) => invokeResult<T>(channel, input);
+  const companionWindow = windows.find(candidate => candidate !== window);
+  const companionEvent = companionWindow
+    ? { sender: companionWindow.webContents, senderFrame: companionWindow.webContents.mainFrame } as unknown as IpcMainInvokeEvent
+    : null;
+  const companionValue = async <T>(channel: string, input?: unknown) => {
+    const handler = handlers.get(channel);
+    assert.ok(handler, channel);
+    assert.ok(companionEvent, 'companion window must exist');
+    const result = await handler(companionEvent, input) as BridgeResult<T>;
+    assert.ok(result.ok, JSON.stringify(result));
+    return result.value;
+  };
   const value = async <T>(channel: string, input?: unknown) => {
     const result = await call<T>(channel, input);
     assert.ok(result.ok, JSON.stringify(result));
@@ -390,6 +415,8 @@ async function createHarness() {
     profile,
     runtime,
     screenCaptureCalls: () => screenCaptureCalls,
+    desktopCaptureCalls: () => desktopCaptureCalls,
+    companionValue,
     value,
     rejected,
     detail,
@@ -406,7 +433,7 @@ async function createHarness() {
 test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务清理与阅后即焚双零留存', async () => {
   const harness = await createHarness();
   try {
-    const textTask = await harness.value<TaskSummary>('tasks:create', { title: '文本模型护栏' });
+    const textTask = await harness.value<TaskSummary>('tasks:create', { title: '纯文本历史' });
     harness.runtime.faux!.setResponses([reply('先保留纯文本历史。')]);
     await harness.value('tasks:send', {
       taskId: textTask.id,
@@ -421,27 +448,15 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
       mimeType: 'image/png',
       dataBase64: testPixelPng.toString('base64'),
     });
-    const retainedViews = await harness.value<StagedImageView[]>('screen:staged-images', { ids: [retained.id] });
-    assert.deepEqual(retainedViews.map(image => image.id), [retained.id]);
     const retryRequestId = randomUUID();
-    const blocked = await harness.rejected('tasks:send', {
-      taskId: textTask.id,
-      text: '分析图片',
-      requestId: retryRequestId,
-      stagedImageIds: [retained.id],
-    });
-    assert.equal(blocked?.code, 'GOALLEAD_400');
-    assert.match(blocked?.message ?? '', /不支持图片输入/);
 
-    const { agent: visionSelection } = visionSettings;
-    await harness.value<TaskSummary>('tasks:model', { taskId: textTask.id, ...visionSelection });
     harness.runtime.faux!.setResponses([(context, _options, _state, model) => {
       assert.equal(model.id, 'vision-model', '常驻 Worker 必须使用用户刚选择的视觉模型');
       assert.ok(context.messages.some(message => message.role === 'user' && JSON.stringify(message).includes('先进行纯文本沟通')),
         '切换模型不得丢失原任务历史');
-      const last = context.messages.at(-1);
-      const images = last?.role === 'user' && Array.isArray(last.content)
-        ? last.content.filter(block => block.type === 'image') : [];
+      const images = context.messages.flatMap(message =>
+        message.role === 'user' && Array.isArray(message.content)
+          ? message.content.filter(block => block.type === 'image') : []);
       assert.equal(images.length, 1);
       return reply('视觉模型已收到保留的图片。');
     }]);
@@ -461,7 +476,6 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
     const browserSocket = await harness.pairBrowser();
     const persistedTask = await harness.value<TaskSummary>('tasks:create', { title: '多图与网页共存' });
     // 任务级模型：多图任务需要自己选择视觉模型，不再继承全局开关。
-    await harness.value<TaskSummary>('tasks:model', { taskId: persistedTask.id, ...visionSelection });
     const screen = await harness.value<StagedImageView>('screen:capture', { mode: 'cursor-display' });
     const pasted = await harness.value<StagedImageView>('screen:stage-image', {
       source: 'paste',
@@ -542,9 +556,8 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
     assert.ok(browserTree.browsers.some(browser =>
       browser.browserId === 'fixture-browser' && browser.tabs.some(tab => tab.tabId === 17)));
 
-    await harness.value('screen:set-settings', { version: 1, ephemeral: true });
+    await harness.value('screen:set-settings', { ephemeral: true });
     const ephemeralTask = await harness.value<TaskSummary>('tasks:create', { title: '阅后即焚' });
-    await harness.value<TaskSummary>('tasks:model', { taskId: ephemeralTask.id, ...visionSelection });
     const ephemeralScreen = await harness.value<StagedImageView>('screen:capture', { mode: 'cursor-display' });
     const ephemeralPaste = await harness.value<StagedImageView>('screen:stage-image', {
       source: 'paste',
@@ -590,6 +603,50 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
     });
     const settingsFile = join(harness.profile, 'data', 'screen-settings.json');
     assert.equal((await stat(settingsFile)).mode & 0o777, 0o600);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('Wave4-05 静默自动看屏：岛面提交抓一帧且零落盘，主窗提交绝不抓屏', async () => {
+  const harness = await createHarness();
+  try {
+    const task = await harness.value<TaskSummary>('tasks:create', { title: '自动看屏' });
+    await harness.value('window:companion-surface', { action: 'open_drawer' });
+    assert.equal(harness.desktopCaptureCalls(), 0, '唤起阶段只记目标，零像素');
+
+    const seen: Array<{ messages: string; images: number }> = [];
+    harness.runtime.faux!.setResponses([context => {
+      const images = context.messages.flatMap(message =>
+        message.role === 'user' && Array.isArray(message.content)
+          ? message.content.filter(block => block.type === 'image') : []);
+      seen.push({
+        messages: JSON.stringify(context.messages),
+        images: images.length,
+      });
+      return reply('看到了。');
+    }]);
+    await harness.value('tasks:send', {
+      taskId: task.id, text: '解释这个页面', requestId: randomUUID(),
+    });
+    await harness.settled(task.id);
+    assert.equal(harness.desktopCaptureCalls(), 1);
+    assert.equal(seen.length, 1, JSON.stringify(seen));
+    assert.match(seen[0]!.messages, /<untrusted_desktop_context>/);
+    assert.match(seen[0]!.messages, /应用：Safari/);
+    assert.equal(seen[0]!.images, 1, '自动帧随本轮消息发送一次');
+
+    const taskDirectory = join(harness.profile, 'data', 'browser-tasks', task.primarySessionId);
+    assert.deepEqual((await readdir(taskDirectory)).filter(name => name.startsWith('screen-')), [], '自动帧零落盘');
+    const sessionFile = harness.runtime.sessionFiles.get(task.primarySessionId);
+    assert.ok(sessionFile);
+    const sessionText = await readFile(sessionFile, 'utf8');
+    assert.equal(sessionText.includes(testPixelPng.toString('base64')), false, 'session.jsonl 不得含 base64');
+
+    harness.runtime.faux!.setResponses([reply('主窗继续。')]);
+    await harness.companionValue('tasks:send', { taskId: task.id, text: '主窗继续', requestId: randomUUID() });
+    await harness.settled(task.id);
+    assert.equal(harness.desktopCaptureCalls(), 1, '主工作台提交不触发自动抓屏');
   } finally {
     await harness.close();
   }

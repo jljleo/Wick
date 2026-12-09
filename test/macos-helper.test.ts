@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import {
   HELPER_MAX_LINE_BYTES,
+  HELPER_MAX_RESPONSE_LINE_BYTES,
   HELPER_PROTOCOL_VERSION,
   convertAppKitRectToElectron,
   deriveNotchGeometry,
@@ -19,6 +20,19 @@ import type {
   HelperDragState,
   HelperRequest,
 } from '../src/electron/macos-helper-contract.ts';
+import { MacosHelperDesktopOsPort } from '../src/desktop/desktop-os-port.ts';
+import {
+  desktopAbortResultSchema,
+  desktopAxObservationSchema,
+  desktopCaptureResultSchema,
+  desktopOpenResultSchema,
+  desktopPerformedResultSchema,
+  desktopPermissionsSchema,
+  desktopTakeoverSentinelResultSchema,
+  desktopTypeResultSchema,
+  desktopUserTakeoverEventSchema,
+  frontmostAppContextSchema,
+} from '../src/desktop/desktop-contract.ts';
 import {
   MacosHelperSupervisor,
   resolveMacosHelperBinaryPath,
@@ -570,11 +584,20 @@ test('real macOS helper satisfies the NDJSON contract and exits cleanly', {
     assert.ok(readyMessage.capabilities.includes('display_geometry'));
     assert.ok(readyMessage.capabilities.includes('drag_monitor'));
     assert.ok(readyMessage.capabilities.includes('native_speech'));
+    assert.ok(readyMessage.capabilities.includes('desktop_control'));
+    assert.ok(readyMessage.capabilities.includes('screen_capture'));
 
     harness.send({ v: 1, id: 'ping-1', cmd: 'ping' });
     const pong = await harness.waitForMessage(message =>
       message?.kind === 'response' && message?.id === 'ping-1');
     assert.equal(pong.ok, true);
+
+    harness.send({ v: 1, id: 'desktop-permissions-1', cmd: 'get_desktop_permissions' });
+    const desktopPermissions = await harness.waitForMessage(message =>
+      message?.kind === 'response' && message?.id === 'desktop-permissions-1');
+    assert.equal(desktopPermissions.ok, true);
+    assert.ok(['granted', 'denied'].includes(desktopPermissions.data.screenRecording));
+    assert.ok(['granted', 'denied'].includes(desktopPermissions.data.accessibility));
 
     harness.send({ v: 1, id: 'displays-1', cmd: 'get_displays' });
     const displaysResponse = await harness.waitForMessage(message =>
@@ -1026,4 +1049,262 @@ test('S06-6~S06-9：TTS 归属校验、空闲静默、无条件 reset、左右 O
   const stopCapture = swift.match(/private func stopAudioCapture\(finalize:\s*Bool\)\s*\{([\s\S]*?)\n    \}/)?.[1];
   assert.ok(stopCapture, 'stopAudioCapture not found');
   assert.ok(stopCapture.includes('let tail = finalize && mode == "pcm_stream"'), '正常停麦必须 flush 尾音');
+});
+
+test('desktop control contract rejects unknown keys and only accepts real takeover reasons', () => {
+  assert.equal(HELPER_MAX_LINE_BYTES, 256 * 1024);
+  assert.equal(HELPER_MAX_RESPONSE_LINE_BYTES, 8 * 1024 * 1024);
+
+  const click = { v: 1, id: 'click-1', cmd: 'desktop_click', x: 10, y: 20, button: 'left', clickCount: 1 };
+  assert.equal(helperRequestSchema.safeParse(click).success, true);
+  assert.equal(helperRequestSchema.safeParse({ ...click, extra: true }).success, false);
+  assert.equal(helperRequestSchema.safeParse({ ...click, button: 'middle' }).success, false);
+  assert.equal(helperRequestSchema.safeParse({ ...click, command: 'desktop_click' }).success, false);
+  assert.equal(helperRequestSchema.safeParse({ v: 1, id: 's-1', cmd: 'set_takeover_sentinel', active: true, moveThresholdPt: 0 }).success, false);
+  assert.equal(helperRequestSchema.safeParse({ v: 1, id: 'c-1', cmd: 'capture_screen', target: 'window' }).success, false);
+  assert.equal(helperRequestSchema.safeParse({ v: 1, id: 'c-2', cmd: 'capture_screen', target: 'cursor_display', maxLongEdge: 3840 }).success, true);
+  assert.equal(helperRequestSchema.safeParse({ v: 1, id: 't-1', cmd: 'desktop_type', text: 'hello', modifiers: ['hack'] }).success, false);
+
+  const takeover = { v: 1, kind: 'event', event: 'user_takeover', data: { reason: 'key_down', ts: 1 } };
+  assert.equal(helperInboundMessageSchema.safeParse(takeover).success, true);
+  assert.equal(helperInboundMessageSchema.safeParse({ ...takeover, data: { ...takeover.data, reason: 'scroll' } }).success, false);
+});
+
+test('desktop Swift code keeps takeover-shutoff, private input tagging and single-frame capture', () => {
+  const swift = readFileSync(join(process.cwd(), 'native/macos-helper/DesktopControl.swift'), 'utf8');
+
+  // 1. Only an active tap can swallow the user's physical input; a listen-only tap would let
+  //    synthetic clicks race a real user takeover.
+  assert.ok(swift.includes('options: .defaultTap'), 'takeover sentinel must use an active event tap');
+  assert.equal(/listenOnly/.test(swift), false, 'takeover sentinel must never be listen-only');
+  assert.ok(swift.includes('CGEventSource(stateID: .privateState)'), 'synthetic events need a private event source');
+  assert.ok(swift.includes('event.getIntegerValueField(.eventSourceUserData) == sentinelUserData'), 'sentinel must ignore its own events');
+  assert.ok(swift.includes('Int64.random(in:'), 'the sentinel tag must be generated, not zero');
+  assert.ok(swift.includes('AXUIElementSetMessagingTimeout'), 'AX queries need a bounded messaging timeout');
+
+  // 2. Takeover tears the tap down before it reports, so queued synthetic input cannot continue.
+  const takeoverBody = swift.match(/private func reportTakeover\(_ reason: String\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(takeoverBody, 'reportTakeover not found');
+  assert.ok(takeoverBody.indexOf('stopSentinel()') < takeoverBody.indexOf('emitAsync('), 'takeover must stop the tap before reporting');
+
+  // 3. One screenshot per request through SCK, and the clipboard is restored after non-ASCII typing.
+  assert.ok(swift.includes('SCScreenshotManager.captureImage'), 'capture must use SCScreenshotManager');
+  assert.ok(swift.includes('SCContentFilter(desktopIndependentWindow:'), 'window captures must exclude the rest of the desktop');
+  assert.ok(swift.includes('snapshotPasteboard') && swift.includes('restorePasteboard'), 'clipboard paste must restore the previous clipboard');
+  assert.ok(swift.includes('CGPreflightScreenCaptureAccess()'), 'screen recording permission must be preflighted without prompting');
+
+  const main = readFileSync(join(process.cwd(), 'native/macos-helper/main.swift'), 'utf8');
+  assert.ok(main.includes('+ desktopControl.capabilities()'), 'ready capabilities must announce desktop control');
+  assert.ok(main.includes('desktopControl.shutdown()'), 'finish() must tear down the event tap');
+  assert.ok(main.includes('desktopControl.preempt(line)'), 'every helper line must be able to preempt a running input loop');
+
+  // 4. Takeover must never swallow the user's physical input, and must cancel the loop in flight.
+  assert.ok((swift.match(/return Unmanaged\.passUnretained\(event\)/g) ?? []).length >= 3, 'takeover tap must pass the real event through');
+  assert.equal(/reportTakeover\("mouse_down"\)\s*\n\s*return nil/.test(swift), false, 'takeover must not return nil on physical clicks');
+  assert.equal(/reportTakeover\("key_down"\)\s*\n\s*return nil/.test(swift), false, 'takeover must not return nil on physical keys');
+  assert.ok(takeoverBody.includes('markAborted()'), 'takeover must cancel the running input loop');
+
+  // 5. One process-wide sentinel tag; re-arming the tap must not rotate it.
+  assert.match(swift, /private let sentinelUserData: Int64/, 'sentinel tag must be a process constant');
+  const sourceBody = swift.match(/private func makeEventSource\(\)[\s\S]*?\n    \}/)?.[0];
+  assert.ok(sourceBody, 'makeEventSource not found');
+  assert.equal(sourceBody.includes('sentinelUserData ='), false, 're-arming must not rotate the sentinel tag');
+  assert.ok(swift.includes('sentinel_unavailable'), 'a failed tap install must be reported, not swallowed');
+
+  // 6. Newlines cannot be typed as key events; they need the clipboard path.
+  assert.match(swift, /text\.contains\("\\n"\)/, 'multi-line text must take the clipboard path');
+});
+
+test('desktop results carry the helper aborted flag through the strict contract', async () => {
+  const f = fixture({
+    responder: (request, child) => {
+      if (request.cmd === 'desktop_click') {
+        child.respond({ v: HELPER_PROTOCOL_VERSION, kind: 'response', id: request.id, ok: true, data: { performed: true, aborted: false } });
+      }
+      if (request.cmd === 'desktop_type') {
+        child.respond({ v: HELPER_PROTOCOL_VERSION, kind: 'response', id: request.id, ok: true, data: { performed: false, method: 'cgevent', aborted: true } });
+      }
+    },
+  });
+  try {
+    assert.equal(await f.supervisor.start(), 'ready');
+    const click = await f.supervisor.requestDesktop(
+      { v: 1, id: 'click-2', cmd: 'desktop_click', x: 1, y: 2, button: 'left', clickCount: 1 } as HelperRequest,
+      desktopPerformedResultSchema,
+    );
+    assert.deepEqual(click, { performed: true, aborted: false });
+    const typed = await f.supervisor.requestDesktop(
+      { v: 1, id: 'type-2', cmd: 'desktop_type', text: 'hi' } as HelperRequest,
+      desktopTypeResultSchema,
+    );
+    assert.deepEqual(typed, { performed: false, method: 'cgevent', aborted: true });
+  } finally {
+    await f.supervisor.shutdown();
+  }
+});
+
+test('takeover sentinel fails closed when the helper cannot install the tap', async () => {
+  const supervisor = {
+    start: async () => 'ready',
+    requestDesktop: async (_request: unknown, schema: { parse(value: unknown): unknown }) => schema.parse({ active: false }),
+  };
+  const port = new MacosHelperDesktopOsPort(supervisor as never);
+  await assert.rejects(port.setTakeoverSentinel(true), /接管保护/);
+});
+
+test('supervisor routes desktop requests and rejects oversized helper responses', async () => {
+  let pendingId = '';
+  const f = fixture({
+    responder: (request, child) => {
+      if (request.cmd === 'desktop_click') {
+        pendingId = request.id;
+        child.stdout.write(`{"id":"${request.id}","pad":"${'x'.repeat(HELPER_MAX_RESPONSE_LINE_BYTES)}"}\n`);
+      }
+    },
+  });
+  try {
+    assert.equal(await f.supervisor.start(), 'ready');
+    await assert.rejects(
+      f.supervisor.requestDesktop({ v: 1, id: 'click-1', cmd: 'desktop_click', x: 1, y: 2, button: 'left', clickCount: 1 } as HelperRequest, desktopPerformedResultSchema),
+      /oversized_response/,
+    );
+    assert.ok(pendingId.length > 0, 'desktop request never reached the helper');
+  } finally {
+    await f.supervisor.shutdown();
+  }
+});
+
+function extractTopLevelSwiftDictKeys(source: string, openBracketIndex: number): string[] {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let end = -1;
+  for (let i = openBracketIndex; i < source.length; i++) {
+    const ch = source[i]!;
+    if (inString) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '[' || ch === '(') depth += 1;
+    else if (ch === ']' || ch === ')') {
+      depth -= 1;
+      if (depth === 0) { end = i; break; }
+    }
+  }
+  assert.ok(end > openBracketIndex, 'unterminated Swift dictionary literal');
+  const inner = source.slice(openBracketIndex + 1, end);
+  const keys: string[] = [];
+  depth = 0;
+  inString = false;
+  escaped = false;
+  let atEntryStart = true;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (inString) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '/' && inner[i + 1] === '/') {
+      const nl = inner.indexOf('\n', i);
+      i = nl === -1 ? inner.length : nl;
+      continue;
+    }
+    if (depth === 0 && atEntryStart && ch === '"') {
+      const close = inner.indexOf('"', i + 1);
+      if (close > i) {
+        const after = inner.slice(close + 1).trimStart();
+        if (after.startsWith(':')) {
+          keys.push(inner.slice(i + 1, close));
+          atEntryStart = false;
+          i = close;
+          continue;
+        }
+      }
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '[' || ch === '(' || ch === '{') depth += 1;
+    else if (ch === ']' || ch === ')' || ch === '}') depth -= 1;
+    else if (depth === 0 && ch === ',') atEntryStart = true;
+  }
+  return keys;
+}
+
+test('DesktopControl.swift response and event literal keys stay in lockstep with strict TS schemas', () => {
+  const swift = readFileSync(join(process.cwd(), 'native/macos-helper/DesktopControl.swift'), 'utf8');
+  const funcSchemaByName: Array<{ name: string; schema: { shape: Record<string, unknown> } }> = [
+    { name: 'permissionsPayload', schema: desktopPermissionsSchema },
+    { name: 'frontmostContext', schema: frontmostAppContextSchema },
+    { name: 'handleCapture', schema: desktopCaptureResultSchema },
+    { name: 'capture', schema: desktopCaptureResultSchema },
+    { name: 'handleObserve', schema: desktopAxObservationSchema },
+    { name: 'handleAxAction', schema: desktopPerformedResultSchema },
+    { name: 'handleOpen', schema: desktopOpenResultSchema },
+    { name: 'handleClick', schema: desktopPerformedResultSchema },
+    { name: 'handleType', schema: desktopTypeResultSchema },
+    { name: 'handleScroll', schema: desktopPerformedResultSchema },
+  ];
+
+  // Collect every `respond(id, [` call and check its keys against the enclosing handler's strict Zod schema.
+  const funcStarts = [...swift.matchAll(/^\s*(?:private\s+|fileprivate\s+)?func\s+([A-Za-z0-9_]+)\s*\(/gm)]
+    .map(match => ({ name: match[1]!, index: match.index! }));
+  const schemaMap = new Map(funcSchemaByName.map(entry => [entry.name, entry.schema]));
+  let checkedRespondCalls = 0;
+
+  for (const match of swift.matchAll(/(?:self\.)?respond\(id,\s*\[/g)) {
+    const openIndex = match.index! + match[0].length - 1;
+    const keys = extractTopLevelSwiftDictKeys(swift, openIndex);
+    assert.ok(keys.length > 0, `expected dictionary keys in ${match[0]}`);
+    const owner = [...funcStarts].reverse().find(fn => fn.index < match.index!)?.name ?? '';
+    let schema = schemaMap.get(owner);
+    if (!schema && owner === 'handle') {
+      const before = swift.slice(Math.max(0, match.index! - 600), match.index!);
+      const sentinelPos = before.lastIndexOf('case "set_takeover_sentinel"');
+      const abortPos = before.lastIndexOf('case "abort_desktop_control"');
+      if (abortPos > sentinelPos) schema = desktopAbortResultSchema;
+      else if (sentinelPos >= 0) schema = desktopTakeoverSentinelResultSchema;
+    }
+    assert.ok(schema, `no strict Zod schema registered for respond() in ${owner}`);
+    const allowedKeys = new Set(Object.keys(schema.shape));
+    for (const key of keys) {
+      assert.ok(
+        allowedKeys.has(key),
+        `DesktopControl.swift ${owner}() emits key "${key}" not allowed by strict TS schema (${[...allowedKeys].join(', ')})`,
+      );
+    }
+    checkedRespondCalls += 1;
+  }
+  assert.ok(checkedRespondCalls >= 10, `expected >=10 literal respond() calls in DesktopControl.swift, saw ${checkedRespondCalls}`);
+
+  // Also verify helper payload builder functions (`permissionsPayload`, `frontmostContext`) and `reportTakeover` event keys.
+  for (const builder of ['permissionsPayload', 'frontmostContext'] as const) {
+    const start = swift.indexOf(`private func ${builder}(`);
+    assert.ok(start >= 0, `${builder} not found`);
+    const nextFunc = swift.indexOf('\n    private func ', start + 1);
+    const body = swift.slice(start, nextFunc > start ? nextFunc : undefined);
+    const dictStart = body.indexOf('return [') >= 0 ? body.indexOf('return [') + 'return '.length : body.indexOf('= [') + '= '.length;
+    const keys = extractTopLevelSwiftDictKeys(body, dictStart);
+    const allowedKeys = new Set(Object.keys(schemaMap.get(builder)!.shape));
+    for (const key of keys) {
+      assert.ok(allowedKeys.has(key), `DesktopControl.swift ${builder}() emits unknown key "${key}"`);
+    }
+  }
+
+  const takeoverStart = swift.indexOf('private func reportTakeover(');
+  assert.ok(takeoverStart >= 0, 'reportTakeover not found');
+  const emitStart = swift.indexOf('emitAsync([', takeoverStart);
+  assert.ok(emitStart >= 0, 'reportTakeover emitAsync not found');
+  const eventKeys = extractTopLevelSwiftDictKeys(swift, emitStart + 'emitAsync('.length);
+  assert.deepEqual([...eventKeys].sort(), ['data', 'event', 'kind', 'v']);
+  const dataStart = swift.indexOf('"data": [', emitStart);
+  assert.ok(dataStart >= 0, 'reportTakeover data payload not found');
+  const dataKeys = extractTopLevelSwiftDictKeys(swift, dataStart + '"data": '.length);
+  const allowedDataKeys = new Set(Object.keys(desktopUserTakeoverEventSchema.shape));
+  for (const key of dataKeys) {
+    assert.ok(allowedDataKeys.has(key), `reportTakeover() emits unknown data key "${key}"`);
+  }
 });

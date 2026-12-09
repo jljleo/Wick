@@ -113,6 +113,14 @@
   -webkit-line-clamp: 3;
 }
 
+.island-card-detail {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .island-card-footer {
   display: flex;
   flex-wrap: wrap;
@@ -342,4 +350,18 @@
   .island-queue-button {
     transition: none;
   }
+}
+
+/* 急停条：Priority 1 的可点击出口，禁用时仍显示热键提示。 */
+.island-stop-chip {
+  font: inherit;
+  cursor: pointer;
+  color: #F4D9D2;
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+
+.island-stop-chip:disabled {
+  cursor: progress;
+  opacity: 0.7;
 }

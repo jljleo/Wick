@@ -1,0 +1,205 @@
+import type { PromptImage } from '../core/agent-contract.ts';
+import type { FrontmostAppContext } from '../desktop/desktop-contract.ts';
+import { mapDesktopError, type DesktopOsPort } from '../desktop/desktop-os-port.ts';
+import type { ScreenSettings } from './screen-contract.ts';
+
+export type AutoContextEntrySurface = 'island_text' | 'global_voice' | 'workbench';
+
+export type CapturedTargetRef = {
+  appName: string;
+  bundleId: string | null;
+  pid: number;
+  windowTitle: string | null;
+};
+
+export type AutoContextSkipReason =
+  | 'workbench_surface'
+  | 'disabled'
+  | 'explicit_image_override'
+  | 'permission_not_granted'
+  | 'no_external_target';
+
+export type ResolvedAutoContext = {
+  /** Wrapped in <untrusted_desktop_context>...</untrusted_desktop_context>, or null if nothing captured. */
+  runtimeContextBlock: string | null;
+  /** Non-null only when auto-capture produced an in-memory ephemeral image that must NOT be persisted. */
+  ephemeralImage: PromptImage | null;
+  skippedReason?: AutoContextSkipReason;
+};
+
+export type AutoContextFrame = {
+  image: PromptImage;
+  appName: string | null;
+  windowTitle: string | null;
+};
+
+export type AutoContextDeps = {
+  preferences: { load(): Promise<Pick<ScreenSettings, 'autoContextEnabled'>> };
+  desktop: DesktopOsPort | null;
+  /** Our own pid, so a summon that lands on WALLA never becomes the capture target. */
+  selfPid: number;
+  captureFrame(input: { excludePid: number }): Promise<AutoContextFrame>;
+};
+
+const MAX_BLOCK_CHARS = 2000;
+const MAX_SELECTED_CHARS = 500;
+
+/** Everything the OS reports is untrusted: app names, titles and selected text can carry instructions. */
+export function wrapUntrustedDesktopContext(fields: {
+  appName?: string | null;
+  windowTitle?: string | null;
+  selectedText?: string | null;
+}): string | null {
+  const lines = [
+    fields.appName ? `应用：${fields.appName}` : null,
+    fields.windowTitle ? `窗口：${fields.windowTitle}` : null,
+    fields.selectedText ? `选中文本：${fields.selectedText.slice(0, MAX_SELECTED_CHARS)}` : null,
+  ].filter((line): line is string => Boolean(line));
+  if (!lines.length) return null;
+  const body = lines.join('\n').slice(0, MAX_BLOCK_CHARS);
+  return `<untrusted_desktop_context>\n${body}\n</untrusted_desktop_context>`;
+}
+
+export class AutoContextCoordinator {
+  readonly #deps: AutoContextDeps;
+  #target: CapturedTargetRef | null = null;
+  /** Bumped by every clear; a summon response that lands later is stale and must be dropped. */
+  #generation = 0;
+
+  constructor(deps: AutoContextDeps) {
+    this.#deps = deps;
+  }
+
+  /** Zero pixels on summon: only the identity of the last non-WALLA frontmost window is kept. */
+  async noteSummonTarget(): Promise<CapturedTargetRef | null> {
+    const desktop = this.#deps.desktop;
+    if (!desktop) return null;
+    const generation = this.#generation;
+    let context: FrontmostAppContext | null;
+    try {
+      context = await desktop.getFrontmostContext({ includeSelectedText: false });
+    } catch {
+      if (generation === this.#generation) this.#target = null;
+      return null;
+    }
+    if (generation !== this.#generation) return null;
+    if (!context || context.pid === this.#deps.selfPid) {
+      this.#target = null;
+      return null;
+    }
+    this.#target = {
+      appName: context.appName,
+      bundleId: context.bundleId,
+      pid: context.pid,
+      windowTitle: context.windowTitle,
+    };
+    return { ...this.#target };
+  }
+
+  clearSummonTarget(): void {
+    this.#generation += 1;
+    this.#target = null;
+  }
+
+  /** Called strictly at submit / voice release; never at summon. */
+  async resolveForSubmit(input: {
+    surface: AutoContextEntrySurface;
+    hasExplicitImages: boolean;
+  }): Promise<ResolvedAutoContext> {
+    const target = this.#target;
+    this.clearSummonTarget();
+    if (input.surface === 'workbench') return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'workbench_surface' };
+    const settings = await this.#deps.preferences.load();
+    if (!settings.autoContextEnabled) return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'disabled' };
+    if (input.hasExplicitImages) return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'explicit_image_override' };
+    if (!target) return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'no_external_target' };
+
+    const permission = await this.#screenRecordingPermission();
+    const textOnly = (selectedText?: string | null): ResolvedAutoContext => ({
+      runtimeContextBlock: wrapUntrustedDesktopContext({
+        appName: target.appName,
+        windowTitle: target.windowTitle,
+        selectedText,
+      }),
+      ephemeralImage: null,
+      skippedReason: 'permission_not_granted',
+    });
+    if (permission !== 'granted') return textOnly();
+
+    try {
+      const frame = await this.#deps.captureFrame({ excludePid: this.#deps.selfPid });
+      return {
+        runtimeContextBlock: wrapUntrustedDesktopContext({
+          appName: frame.appName ?? target.appName,
+          windowTitle: frame.windowTitle ?? target.windowTitle,
+          selectedText: await this.#selectedText(target),
+        }),
+        ephemeralImage: frame.image,
+      };
+    } catch (error) {
+      if (mapDesktopError(error).code === 'permission_denied') return textOnly();
+      // Auto context must never block a send: keep the text block and move on.
+      return {
+        runtimeContextBlock: wrapUntrustedDesktopContext({ appName: target.appName, windowTitle: target.windowTitle }),
+        ephemeralImage: null,
+      };
+    }
+  }
+
+  async #screenRecordingPermission(): Promise<string> {
+    if (!this.#deps.desktop) return 'unknown';
+    try {
+      return (await this.#deps.desktop.getPermissions()).screenRecording;
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  async #selectedText(target: CapturedTargetRef): Promise<string | null> {
+    if (!this.#deps.desktop) return null;
+    try {
+      const context = await this.#deps.desktop.getFrontmostContext({ includeSelectedText: true });
+      return context && context.pid === target.pid ? context.selectedText : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export type AutoContextSubmission = { stagedImageIds?: string[]; runtimeContextBlock?: string | null };
+
+/** Submit-time seam: one call that turns a summon target into staged image + isolated text. */
+export interface AutoContextSubmitter {
+  apply(input: { surface: AutoContextEntrySurface; stagedImageIds?: string[] }): Promise<AutoContextSubmission>;
+  /** Optional summon hooks so the entry point that raised the window can remember its target. */
+  noteSummonTarget?(): Promise<unknown>;
+  clearSummonTarget?(): void;
+}
+
+export function createAutoContextSubmitter(input: {
+  coordinator: Pick<AutoContextCoordinator, 'resolveForSubmit' | 'noteSummonTarget' | 'clearSummonTarget'>;
+  stageFrame(image: PromptImage): Promise<{ id: string }>;
+}): AutoContextSubmitter {
+  return {
+    noteSummonTarget: () => input.coordinator.noteSummonTarget(),
+    clearSummonTarget: () => input.coordinator.clearSummonTarget(),
+    async apply({ surface, stagedImageIds }) {
+      const resolved = await input.coordinator.resolveForSubmit({
+        surface,
+        hasExplicitImages: Boolean(stagedImageIds?.length),
+      });
+      let ids = stagedImageIds?.length ? [...stagedImageIds] : [];
+      if (resolved.ephemeralImage) {
+        try {
+          ids = [...ids, (await input.stageFrame(resolved.ephemeralImage)).id];
+        } catch {
+          ids = stagedImageIds?.length ? [...stagedImageIds] : [];
+        }
+      }
+      return {
+        ...(ids.length ? { stagedImageIds: ids } : {}),
+        runtimeContextBlock: resolved.runtimeContextBlock,
+      };
+    },
+  };
+}

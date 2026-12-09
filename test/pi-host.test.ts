@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -21,7 +21,7 @@ async function harness(onResident:(input:ResidentInput,emit:(value:ResidentOutpu
  const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:marker=>{
   markers.push(marker);let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};let closed=false;
   const channel:PiChannel={send(raw){const cloned=structuredClone(raw);
-   if(cloned.kind==='inspect'){piWorkerInputSchema.parse(cloned);workerInputs.push(cloned);queueMicrotask(()=>{message({kind:'catalog',catalog:[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key'],models:[{id:'model',name:'Model',thinkingLevels:['medium']}]}]});message({kind:'done'});closed=true;exit(0);});return;}
+   if(cloned.kind==='inspect'){piWorkerInputSchema.parse(cloned);workerInputs.push(cloned);queueMicrotask(()=>{message({kind:'catalog',catalog:[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key'],models:[{id:'model',name:'Model',thinkingLevels:['medium'], supportsImage: true}]}]});message({kind:'done'});closed=true;exit(0);});return;}
    const input=residentInputSchema.parse(cloned);received.push(input);queueMicrotask(()=>{
     if(input.kind==='agent_open'){message({kind:'agent_ready',sessionFile:input.input.sessionFile??join(input.input.sessionDirectory,'session.jsonl')});return;}
     if(input.kind==='agent_close'){closed=true;residentExited=true;exit(0);return;}
@@ -47,7 +47,7 @@ test('BUG-0035：启动恢复、自动检查和手动刷新使用不同 inspect 
 
 test('后台自动刷新不阻塞基于缓存模型开始任务，并允许保存模型设置',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-background-refresh-'));
- const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const],supportsImage:false}]}];
+ const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const],supportsImage:true}]}];
  const auto:{message?:(raw:unknown)=>void;exit?:(code:number|null)=>void}={};
  let spawnCount=0;
  const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>{
@@ -106,7 +106,7 @@ test('shutdown 强杀后仍未确认子进程退出时返回失败', { timeout: 
         send(raw) {
           const input = piWorkerInputSchema.parse(raw);
           if (input.kind === 'inspect') queueMicrotask(() => {
-            message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'] }] }] });
+            message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'], supportsImage: true }] }] });
             message({ kind: 'done' });
             exit(0);
           });
@@ -162,7 +162,7 @@ test('登录 Worker 忽略取消与强杀时，shutdown 有界失败且不误报
         send(raw) {
           const input = piWorkerInputSchema.parse(raw);
           if (input.kind === 'inspect') queueMicrotask(() => {
-            message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'] }] }] });
+            message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'], supportsImage: true }] }] });
             message({ kind: 'done' });
             exit(0);
           });
@@ -196,7 +196,7 @@ test('登录 Worker 忽略取消与强杀时，shutdown 有界失败且不误报
 test('BUG-0035：目录警告不能显示为刷新成功',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-warning-'));
  let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
- const warningCatalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}],warning:'模型目录刷新失败，仍显示当前可用模型。'}];
+ const warningCatalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const],supportsImage:true}],warning:'模型目录刷新失败，仍显示当前可用模型。'}];
  const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>({
   send(){queueMicrotask(()=>{message({kind:'catalog',catalog:warningCatalog});message({kind:'done'});exit(0);});},
   onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
@@ -208,9 +208,25 @@ test('BUG-0035：目录警告不能显示为刷新成功',async()=>{
  }finally{await host.shutdown();await rm(directory,{recursive:true,force:true});}
 });
 
+test('视觉目录收口：非视觉模型被 400 拒绝且不写坏 pi 配置',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'goallead-host-vision-'));
+ const textCatalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
+ const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>({
+  send(){queueMicrotask(()=>{message({kind:'catalog',catalog:textCatalog});message({kind:'done'});exit(0);});},
+  onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
+ })});
+ let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
+ try{
+  await host.load();
+  await assert.rejects(host.configure(settings()),error=>error instanceof UserError&&error.status===400&&/支持视觉输入/.test(error.message));
+  assert.throws(()=>host.normalizeModelSelection({provider:'fixture',model:'model',thinkingLevel:'medium'}),error=>error instanceof UserError&&error.status===400);
+  await assert.rejects(stat(join(directory,'settings.json')),{code:'ENOENT'});
+ }finally{await host.shutdown();await rm(directory,{recursive:true,force:true});}
+});
+
 test('BUG-0035：登录已保存但目录警告必须保留在认证结果中',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-login-warning-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
- const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}],warning:'模型目录刷新失败，仍显示当前可用模型。'}];
+ const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const], supportsImage: true}],warning:'模型目录刷新失败，仍显示当前可用模型。'}];
  const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>({
   send(){queueMicrotask(()=>{message({kind:'catalog',catalog});message({kind:'done'});exit(0);});},
   onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
@@ -226,7 +242,7 @@ test('BUG-0035：登录已保存但目录警告必须保留在认证结果中',a
 test('BUG-0072：取消登录后依据 worker 复核结果报告凭证是否已保存',async()=>{
  for(const saved of [true,false,null]){
   const directory=await mkdtemp(join(tmpdir(),'goallead-host-login-cancel-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};
-  const catalog=(configured:boolean)=>[{id:'fixture',name:'Fixture',configured,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const]}]}];
+  const catalog=(configured:boolean)=>[{id:'fixture',name:'Fixture',configured,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const], supportsImage: true}]}];
   const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>({
    send(raw){const input=piWorkerInputSchema.parse(raw);if(input.kind==='inspect')queueMicrotask(()=>{message({kind:'catalog',catalog:catalog(false)});message({kind:'done'});exit(0);});
     if(input.kind==='stop')queueMicrotask(()=>{if(saved!==null)message({kind:'auth_state',provider:'fixture',configured:saved});message({kind:'error',message:'模型操作已取消。'});exit(1);});},
@@ -257,7 +273,7 @@ test('取消认证立即禁止提交迟到密钥，仍等待 Worker 确认凭证
       send(raw) {
         const input = piWorkerInputSchema.parse(raw);
         if (input.kind === 'inspect') queueMicrotask(() => {
-          message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: false, authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'] }] }] });
+          message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: false, authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'], supportsImage: true }] }] });
           message({ kind: 'done' });
           exit(0);
         });
@@ -309,7 +325,7 @@ test('取消认证立即禁止提交迟到密钥，仍等待 Worker 确认凭证
 
 test('BUG-0035：worker 刷新异常保留最后可用目录',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'goallead-host-refresh-error-'));let message:(raw:unknown)=>void=()=>{};let exit:(code:number|null)=>void=()=>{};let calls=0;
- const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const],supportsImage:false}]}];
+ const catalog=[{id:'fixture',name:'Fixture',configured:true,authTypes:['api_key' as const],models:[{id:'model',name:'Model',thinkingLevels:['medium' as const],supportsImage:true}]}];
  const host=new PiHost({directory,hasActiveExecution:()=>false,spawn:()=>({
   send(){calls++;queueMicrotask(()=>{if(calls===1){message({kind:'catalog',catalog});message({kind:'done'});exit(0);}else exit(1);});},
   onMessage(fn){message=fn;},onExit(fn){exit=fn;},onSpawn(){},kill(){exit(1);},
@@ -391,7 +407,7 @@ test('旧 runId 的文本与工具请求不污染当前轮，取消确认后进�
 test('BUG-0152：迟到的后台刷新结果不会覆盖登录后的模型目录', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-host-catalog-epoch-'));
   const stale = [{ id: 'fixture', name: 'Fixture', configured: false, authTypes: ['api_key' as const],
-    models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const] }] }];
+    models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const], supportsImage: true }] }];
   const fresh = [{ ...stale[0]!, configured: true }];
   let spawnCount = 0;
   const auto: { message: (raw: unknown) => void; exit: (code: number | null) => void } = { message: () => {}, exit: () => {} };
@@ -447,7 +463,7 @@ test('BUG-0152：迟到的后台刷新结果不会覆盖登录后的模型目录
 
 test('PiHost.shutdown 先发送 stop 等待 inspect worker 优雅落盘并退出，不强杀', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-host-inspect-shutdown-'));
-  const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const] }] }];
+  const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const], supportsImage: true }] }];
   let spawnCount = 0;
   let killCount = 0;
   const sent: string[] = [];
@@ -562,7 +578,7 @@ test('probePiModel 执行轻量模型探测并在权限或调用失败时返回�
 test('testConnection 通过 probe worker 真实探测所选模型权限并脱敏异常', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'walla-host-test-conn-'));
   let failMode: 'none' | 'probe_denied' | 'worker_error' = 'none';
-  const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const], models: [{ id: 'm1', name: 'M1', thinkingLevels: ['medium' as const] }] }];
+  const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const], models: [{ id: 'm1', name: 'M1', thinkingLevels: ['medium' as const], supportsImage: true }] }];
   const host = new PiHost({ directory, hasActiveExecution: () => false, spawn: () => {
     let message: (raw: unknown) => void = () => {}; let exit: (code: number | null) => void = () => {};
     return {
@@ -612,7 +628,7 @@ test('模型配置只受设置/认证操作锁定，真实执行中的 Run 只�
   const directory = await mkdtemp(join(tmpdir(), 'goallead-host-idle-lock-'));
   let hasActiveExecution = false;
   const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['api_key' as const],
-    models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const] }] }];
+    models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const], supportsImage: true }] }];
   let spawnCount = 0;
   const host = new PiHost({
     directory,
