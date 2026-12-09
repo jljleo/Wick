@@ -61,7 +61,7 @@ export function summarizeIslandEnvironment(tasks: DeliveryTask[], homeTaskId: st
   const workTasks = tasks.filter(task => !task.archivedAt && task.id !== homeTaskId);
   const pendingKeys = [...new Set(workTasks.flatMap(interventionKeys))].sort();
   return {
-    hasActiveTasks: workTasks.some(task => task.status === 'running' || task.status === 'waiting'),
+    hasActiveTasks: workTasks.some(task => task.status === 'running' || task.status === 'waiting' || task.status === 'queued'),
     hasPendingIntervention: pendingKeys.length > 0,
     pendingInterventionKey: pendingKeys.length ? pendingKeys.join('\n') : null,
   };

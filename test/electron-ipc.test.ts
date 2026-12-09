@@ -2082,3 +2082,36 @@ test('HostApp 将注入的 os.platform 透传给 MacosHelperSupervisor（非 dar
     await rm(root, { recursive: true, force: true });
   }
 });
+
+
+test('S05-12：Home IPC 三通道精确校验并以独立协调器读写', async () => {
+  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const registerAction = (<T,>(method: string, schema: { parse(value: unknown): T }, operation: (input: T) => unknown) => {
+    handlers.set(method, async (input: unknown) => operation(schema.parse(input)));
+  }) as unknown as RegisterIpcAction;
+  const calls: string[] = [];
+  const home = {
+    ensureMigrated: () => ({ id: 'home-1' }),
+    getHomeDetail: () => ({ home: { id: 'home-1' }, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 }),
+    sendHomeMessage: async (input: { text: string }) => {
+      calls.push(`send:${input.text}`);
+      return { detail: { home: { id: 'home-1' }, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 }, dispatchedTaskIds: [], continuedTaskId: null };
+    },
+    reassignContinuedTask: async (input: { dispatchId: string }) => {
+      calls.push(`reassign:${input.dispatchId}`);
+      return { task: { id: 'task-1' }, home: { home: { id: 'home-1' } } };
+    },
+  };
+  registerIpcActions(registerAction, {
+    lead: {}, companion: { broadcastSync: () => {} }, store: {}, agentRuntime: {}, browserBridge: {}, home,
+    openExternal: async () => {}, revealBrowserExtension: async () => {}, reportRendererEvent: () => {},
+  } as unknown as IpcActionDependencies);
+  assert.deepEqual((await handlers.get('getHome')?.(undefined) as { home: { id: string } }).home.id, 'home-1');
+  await handlers.get('sendHomeMessage')?.({ text: '你好' });
+  const dispatchId = randomUUID();
+  await handlers.get('reassignContinuedTask')?.({ dispatchId });
+  assert.deepEqual(calls, ['send:你好', `reassign:${dispatchId}`]);
+  await assert.rejects(async () => handlers.get('sendHomeMessage')?.({ text: 'x', extra: true }), /Unrecognized|unrecognized|Invalid/i);
+  await assert.rejects(async () => handlers.get('reassignContinuedTask')?.({ dispatchId: 'not-a-uuid' }), /UUID|uuid|Invalid/i);
+  await assert.rejects(async () => handlers.get('sendHomeMessage')?.({ text: 'x'.repeat(20001) }), /20000|too_big|too large/i);
+});

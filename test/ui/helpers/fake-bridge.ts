@@ -5,7 +5,7 @@ import { summarizeIslandEnvironment } from '../../../src/electron/delivery-obser
 import { resolveIslandSurface } from '../../../src/electron/island-machine.ts';
 import type { AgentState } from '../../../src/pi/pi-contract.ts';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../../src/browser/browser-bridge-contract.ts';
-import type { TaskDetail, TaskSummary, TaskSubmission, UsageSummary, WorkspaceSnapshot } from '../../../src/storage/workspace-contract.ts';
+import type { HomeDetail, TaskDetail, TaskSummary, TaskSubmission, UsageSummary, WorkspaceSnapshot } from '../../../src/storage/workspace-contract.ts';
 import { needsBrowserOutcomeReview } from '../../../src/renderer/store/app-store.ts';
 import type {
   ScreenPermissionStatus, ScreenSettings, ScreenWindowSource, StageImageAttachmentInput, StagedImageView,
@@ -194,6 +194,17 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   recordCalls(method: keyof GoalLeadApi): unknown[][] { return (this.calls.get(method) ?? []).map(args => [...args]); }
 
   getWorkspace() { return this.run('getWorkspace', [], () => clone(this.workspace)); }
+  getHome(): Promise<HomeDetail> {
+    const home = this.workspace.home;
+    if (!home) return Promise.reject(Object.assign(new Error('Home 尚未创建。'), { code: 'GOALLEAD_404' }));
+    return Promise.resolve({ home, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 });
+  }
+  sendHomeMessage(input: Parameters<GoalLeadApi['sendHomeMessage']>[0]) {
+    return this.run('sendHomeMessage', [input], () => this.getHome());
+  }
+  reassignContinuedTask(input: Parameters<GoalLeadApi['reassignContinuedTask']>[0]) {
+    return this.run('reassignContinuedTask', [input], () => { throw Object.assign(new Error('没有可改派的任务。'), { code: 'GOALLEAD_404' }); });
+  }
   getTask(input: Parameters<GoalLeadApi['getTask']>[0]) { return this.run('getTask', [input], () => clone(this.detail(input.taskId))); }
   createTask(input: Parameters<GoalLeadApi['createTask']>[0]) { return this.run('createTask', [input], () => {
     const existing = input.operationId && this.operations.get(input.operationId);

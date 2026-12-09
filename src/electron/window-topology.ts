@@ -915,9 +915,6 @@ export class DualWindowController {
     if (this.main && !this.main.isDestroyed()) this.main.hide();
     return { preventDefault: true };
   }
-  reclampToDisplay(): CompanionWindowState {
-    return this.handleDisplayChange();
-  }
   broadcastSync(scope: 'workspace' | 'agent' | 'browser' | 'preferences'): void { this.emit({ kind: 'sync', scope }); }
 
   private persist(): Promise<void> {

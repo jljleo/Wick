@@ -11,6 +11,8 @@ import type { BridgeResult, StartVoiceCaptureRequest, VoiceTranscriptDraftEvent 
 import { createStructuredLogger } from '../core/logging.ts';
 import type { StructuredLogger } from '../core/logging.ts';
 import { registerIpcActions } from './ipc-actions.ts';
+import { HomeCoordinator } from './home-coordinator.ts';
+import { VoiceCoordinator } from './voice-coordinator.ts';
 import type { IpcInvokeMeta, VoiceIpcPort } from './ipc-actions.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcMethod } from './ipc-manifest.ts';
@@ -38,8 +40,6 @@ import { VoiceService } from '../voice/voice-service.ts';
 import type {
   VoiceAudioPort,
   VoiceStateSnapshot,
-  VoiceTranscriptDelivery,
-  VoiceTarget,
 } from '../voice/voice-contract.ts';
 import type { BrowserTargetContext } from '../browser/browser-capability.ts';
 import type { HelperVoiceKey, HelperStatus } from './macos-helper-contract.ts';
@@ -268,17 +268,9 @@ export class HostApp {
   #voiceUnsubscribers: Array<() => void> = [];
   #voiceGlobalHotkey: string | null = null;
   #voiceHotkeyApplied: string | null = null;
-  #voiceRunIds = new Set<string>();
-  #voiceActiveRunId: string | null = null;
-  #pendingVoiceOrigin: {
-    window: 'companion' | 'main';
-    scope: 'companion' | 'permanent' | 'draft' | `task:${string}`;
-  } = { window: 'companion', scope: 'companion' };
   #voiceEscapeShortcutActive = false;
-  #pendingVoiceContext: {
-    stagedImageIds?: string[];
-    browserTarget?: BrowserTargetContext;
-  } | null = null;
+  #home: HomeCoordinator | null = null;
+  #voiceCoordinator: VoiceCoordinator | null = null;
   #scheme = scheme;
 
   constructor(os: HostOs, options: HostAppOptions = {}) {
@@ -455,18 +447,36 @@ export class HostApp {
         && provider.models.some(item => item.id === model.model && item.supportsImage)),
       onChange: urgent => this.syncWorkspace(urgent),
       onRunCompleted: event => {
-        if (!this.#voiceRunIds.delete(event.runId)) return;
-        if (event.runId !== this.#voiceActiveRunId) return;
-        this.#voiceActiveRunId = null;
-        void this.#voice?.speakReply(event.text).catch(() => {});
+        this.#voiceCoordinator?.handleCompletedTurn({
+          scope: 'task', taskId: event.taskId, runId: event.runId, text: event.text,
+        });
       },
-      onRunSettled: event => { this.#voiceRunIds.delete(event.runId); },
+      onRunSettled: event => { this.#voiceCoordinator?.forgetRun(event.runId); },
       browser: directory => {
         if (!this.#browserBridge) throw new UserError('浏览器桥接服务不可用。', 503);
         return new BrowserPeerSession(this.#browserBridge, directory);
       },
     });
     await this.#lead.recover();
+    this.#home = new HomeCoordinator({
+      lead: this.#lead,
+      legacyHomeTaskId: () => this.#companion?.getState().homeTaskId ?? null,
+      onMigrated: taskId => { void this.#companion?.setPreferences({ homeTaskId: taskId }).catch(() => {}); },
+    });
+    try { this.#home.ensureMigrated(); } catch (error) {
+      // No default model yet: Home is created lazily on the first visit or voice turn.
+      this.#logger?.warn('home.migrate.deferred', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
+    this.#voiceCoordinator = new VoiceCoordinator({
+      voice: () => this.#voice,
+      home: this.#home,
+      lead: this.#lead,
+      wake: () => this.#wakeForVoice(),
+      draft: draft => this.#deliverVoiceDraft(draft),
+      submitted: event => this.#dispatchVoiceSubmitted(event),
+    });
     this.#delivery.reset(this.#lead.workspace().tasks);
     await this.#initVoice(dataDirectory, logDirectory);
     this.observeWorkspace();
@@ -602,7 +612,7 @@ export class HostApp {
       }
       for (const unsubscribe of this.#voiceUnsubscribers) unsubscribe();
       this.#voiceUnsubscribers = [];
-      this.#voiceRunIds.clear();
+      this.#voiceCoordinator?.dispose();
       const voice = this.#voice;
       this.#voice = null;
       await voice?.shutdown().catch(error => {
@@ -687,7 +697,7 @@ export class HostApp {
       nativeSpeechRequiresPackagedApp: this.#os.platform === 'darwin'
         && !this.#os.app.isPackaged
         && this.#env.GOALLEAD_VOICE_SMOKE_MOCK !== '1',
-      onTranscriptReady: delivery => this.#handleVoiceTranscript(delivery),
+      onTranscriptReady: delivery => { void this.#voiceCoordinator?.handleTranscript(delivery); },
       onStateChanged: snapshot => this.#broadcastVoiceState(snapshot),
     });
     this.#voice = voice;
@@ -700,18 +710,7 @@ export class HostApp {
     if (helper) {
       this.#voiceUnsubscribers.push(
         helper.onVoiceHotkey(action => {
-          const phase = voice.getState().phase;
-          const capturing = phase === 'starting' || phase === 'listening' || phase === 'transcribing';
-          if (action === 'cancel') {
-            this.#pendingVoiceContext = null;
-          } else if (action === 'ptt_start' || action === 'hands_free_toggle') {
-            if (!capturing) {
-              this.#pendingVoiceContext = null;
-              this.#pendingVoiceOrigin = { window: 'companion', scope: 'companion' };
-              this.#voiceActiveRunId = null;
-            }
-            this.#wakeForVoice();
-          }
+          if (action === 'ptt_start' || action === 'hands_free_toggle') this.#wakeForVoice();
           voice.handleVoiceHotkey(action);
         }),
         helper.onAudioChunk(chunk => {
@@ -787,26 +786,20 @@ export class HostApp {
         return snapshot();
       },
       startCapture: async (input: StartVoiceCaptureRequest, meta: IpcInvokeMeta) => {
-        // 录音进行中拒绝覆写本轮上下文/来源，避免迟到请求把字幕投递到错误的窗口。
-        if (voice.isCapturing()) throw new UserError('语音正在录入，请先结束当前录音。', 409);
-        this.#pendingVoiceContext = {
-          ...(input.stagedImageIds?.length ? { stagedImageIds: input.stagedImageIds } : {}),
-          ...(input.browserTarget ? { browserTarget: this.#resolveVoiceBrowserTarget(input.browserTarget) } : {}),
-        };
-        this.#pendingVoiceOrigin = meta.senderIsMain
-          ? { window: 'main', scope: input.target.kind === 'home' ? 'permanent' : `task:${input.target.taskId}` }
-          : { window: 'companion', scope: 'companion' };
-        this.#voiceActiveRunId = null;
-        this.#wakeForVoice();
         if (this.#helper && this.#helper.getStatus() !== 'ready') {
           await this.#helper.recover().catch(() => {});
         }
-        await voice.startCapture({ target: input.target, triggerMode: input.triggerMode });
-        return snapshot();
+        const coordinator = this.#voiceCoordinator;
+        if (!coordinator) throw new UserError('语音服务尚未就绪。', 503);
+        const browserTarget = input.browserTarget ? this.#resolveVoiceBrowserTarget(input.browserTarget) : undefined;
+        return coordinator.startCapture({
+          ...input,
+          ...(browserTarget ? { browserTarget } : {}),
+          source: meta.senderIsMain ? 'workbench' : 'companion',
+        }, meta);
       },
       stopCapture: async () => { await voice.stopCapture(); return snapshot(); },
       cancelCapture: async () => {
-        this.#pendingVoiceContext = null;
         await voice.cancelCapture();
         return snapshot();
       },
@@ -849,11 +842,6 @@ export class HostApp {
     if (!voice) return;
     const phase = voice.getState().phase;
     const capturing = phase === 'starting' || phase === 'listening' || phase === 'transcribing';
-    if (!capturing) {
-      this.#pendingVoiceContext = null;
-      this.#pendingVoiceOrigin = { window: 'companion', scope: 'companion' };
-      this.#voiceActiveRunId = null;
-    }
     this.#wakeForVoice();
     if (capturing) void voice.stopCapture();
     else void voice.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
@@ -913,70 +901,7 @@ export class HostApp {
     }
   }
 
-  async #handleVoiceTranscript(delivery: VoiceTranscriptDelivery): Promise<void> {
-    const lead = this.#lead;
-    const context = this.#pendingVoiceContext;
-    const origin = this.#pendingVoiceOrigin;
-    this.#pendingVoiceContext = null;
-    if (!delivery.autoSend || !lead) {
-      this.#deliverVoiceDraft({
-        draftId: randomUUID(),
-        text: delivery.text,
-        target: delivery.target,
-        reason: 'review',
-      });
-      return;
-    }
-    try {
-      const taskId = this.#resolveVoiceTask(delivery.target);
-      const result = lead.sendTaskMessage({
-        taskId,
-        text: delivery.text,
-        requestId: randomUUID(),
-        ...(context?.stagedImageIds?.length ? { stagedImageIds: context.stagedImageIds } : {}),
-        ...(context?.browserTarget ? { target: () => context.browserTarget! } : {}),
-      });
-      this.#voiceActiveRunId = result.runId;
-      this.#voiceRunIds.add(result.runId);
-      if (this.#voiceRunIds.size > 200) {
-        const oldest = this.#voiceRunIds.values().next().value;
-        if (oldest) this.#voiceRunIds.delete(oldest);
-      }
-      if (context?.stagedImageIds?.length) {
-        const owner = origin.window === 'main' ? this.#windows.main : this.#windows.companion;
-        if (owner && !owner.isDestroyed()) {
-          owner.webContents.send(IPC_EVENTS.companionEvent, {
-            kind: 'voice-submitted',
-            scope: origin.scope,
-            taskId,
-            runId: result.runId,
-            imageIds: context.stagedImageIds,
-          });
-        }
-      }
-    } catch (error) {
-      this.#deliverVoiceDraft({
-        draftId: randomUUID(),
-        text: delivery.text,
-        target: delivery.target,
-        reason: 'send_failed',
-        error: error instanceof Error ? error.message : '发送失败，请重试。',
-      });
-    }
-  }
-
   #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent): void {
-    const origin = this.#pendingVoiceOrigin;
-    const main = this.#windows.main;
-    if (origin.window === 'main' && main && !main.isDestroyed()) {
-      this.#companion?.openMainWindow(
-        draft.target.kind === 'task'
-          ? { view: 'workbench', taskId: draft.target.taskId }
-          : { view: 'workbench', resetTask: true },
-      );
-      main.webContents.send(IPC_EVENTS.voiceTranscriptDraft, draft);
-      return;
-    }
     this.#companion?.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
     const companion = this.#windows.companion;
     if (companion && !companion.isDestroyed()) {
@@ -984,16 +909,18 @@ export class HostApp {
     }
   }
 
-  #resolveVoiceTask(target: VoiceTarget): string {
-    const lead = this.#lead;
-    const companion = this.#companion;
-    if (!lead || !companion) throw new UserError('应用服务尚未就绪。', 503);
-    if (target.kind === 'task') return target.taskId;
-    const homeTaskId = companion.getState().homeTaskId;
-    if (homeTaskId && lead.workspace().tasks.some(task => task.id === homeTaskId && !task.archivedAt)) return homeTaskId;
-    const created = lead.createTask({ title: 'WALLA · 专属对话' });
-    void companion.setPreferences({ homeTaskId: created.id }).catch(() => {});
-    return created.id;
+  #dispatchVoiceSubmitted(event: { scope: string; taskId: string; runId: string; imageIds: string[] }): void {
+    if (!event.imageIds.length) return;
+    const main = event.scope === 'permanent' || event.scope.startsWith('task:');
+    const owner = main ? this.#windows.main : this.#windows.companion;
+    if (!owner || owner.isDestroyed()) return;
+    owner.webContents.send(IPC_EVENTS.companionEvent, {
+      kind: 'voice-submitted',
+      scope: event.scope,
+      taskId: event.taskId,
+      runId: event.runId,
+      imageIds: event.imageIds,
+    });
   }
 
   async restartBrowserBridge(): Promise<BrowserBridgeInfo> {
@@ -1010,10 +937,11 @@ export class HostApp {
     const state = this.#companion.getState();
     const mainVisible = this.#companion.isMainFocused();
     this.#companion.pruneUnreadTasks(new Set(tasks.filter(task => !task.archivedAt).map(task => task.id)));
+    const homeTaskId = this.#lead.getHome()?.home.id ?? state.homeTaskId;
     const { unreadIds } = this.#delivery.observe(tasks as DeliveryTask[], {
-      homeTaskId: state.homeTaskId, mainVisible,
+      homeTaskId, mainVisible,
     });
-    this.#companion.setEnvironment(summarizeIslandEnvironment(tasks as DeliveryTask[], state.homeTaskId));
+    this.#companion.setEnvironment(summarizeIslandEnvironment(tasks as DeliveryTask[], homeTaskId));
     if (unreadIds.length) this.#companion.markTasksUnread(unreadIds);
   }
 
@@ -1050,6 +978,7 @@ export class HostApp {
       {
         lead, companion, store, agentRuntime, browserBridge,
         voice: this.#voicePort(),
+        home: this.#home ?? undefined,
         openExternal: url => os.shell.openExternal(url),
         revealDirectory: async kind => {
           if (!this.#appDirectories) throw new UserError('应用目录尚未初始化。');

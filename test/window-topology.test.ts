@@ -1273,4 +1273,8 @@ test('island environment counts review and pending work but excludes home and ar
     hasPendingIntervention: false,
     pendingInterventionKey: null,
   });
+  assert.equal(summarizeIslandEnvironment([{ ...running, id: 'queued', status: 'queued' }], null).hasActiveTasks, true);
+  assert.equal(summarizeIslandEnvironment([queuedHome()], 'home').hasActiveTasks, false);
+
+  function queuedHome(): DeliveryTask { return { ...running, id: 'home', status: 'queued' }; }
 });

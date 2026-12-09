@@ -1,0 +1,186 @@
+import type { Workbench } from '../core/workbench.ts';
+import type { VoiceService } from '../voice/voice-service.ts';
+import type {
+  VoiceStateSnapshot, VoiceTarget, VoiceTranscriptDelivery,
+} from '../voice/voice-contract.ts';
+import type { BrowserTargetContext } from '../core/workbench.ts';
+import type { HomeCoordinatorPort } from './home-coordinator.ts';
+import type { StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
+
+type VoiceOrigin = {
+  window: 'companion' | 'main';
+  scope: 'companion' | 'permanent' | 'draft' | `task:${string}`;
+};
+
+type CompletedTurn = {
+  scope: 'home' | 'task';
+  taskId: string;
+  runId: string;
+  text: string;
+  dispatchedCount?: number;
+  continuedTitle?: string | null;
+};
+
+/** Owns per-run voice state so a background Task can never overwrite Home's receipt. */
+export class VoiceCoordinator {
+  readonly #voice: () => VoiceService | null;
+  readonly #home: HomeCoordinatorPort;
+  readonly #lead: Workbench;
+  readonly #wake: () => void;
+  readonly #draft: (draft: VoiceTranscriptDraftEvent) => void;
+  readonly #submitted: (input: { scope: string; taskId: string; runId: string; imageIds: string[] }) => void;
+  readonly #runs = new Map<string, { scope: 'home' | 'task'; taskId: string }>();
+  #pendingContext: { stagedImageIds?: string[]; browserTarget?: BrowserTargetContext } | null = null;
+  #pendingOrigin: VoiceOrigin = { window: 'companion', scope: 'companion' };
+  #disposed = false;
+
+  constructor(input: {
+    voice: () => VoiceService | null;
+    home: HomeCoordinatorPort;
+    lead: Workbench;
+    wake: () => void;
+    draft: (draft: VoiceTranscriptDraftEvent) => void;
+    submitted: (input: { scope: string; taskId: string; runId: string; imageIds: string[] }) => void;
+  }) {
+    this.#voice = input.voice;
+    this.#home = input.home;
+    this.#lead = input.lead;
+    this.#wake = input.wake;
+    this.#draft = input.draft;
+    this.#submitted = input.submitted;
+  }
+
+  async startCapture(input: {
+    target: VoiceTarget | 'home' | 'task';
+    taskId?: string;
+    source: 'hotkey' | 'companion' | 'workbench';
+    stagedImageIds?: string[];
+    triggerMode?: StartVoiceCaptureRequest['triggerMode'];
+    browserTarget?: StartVoiceCaptureRequest['browserTarget'];
+  }, meta?: { senderIsMain: boolean }): Promise<VoiceStateSnapshot> {
+    const voice = this.#voice();
+    if (!voice) throw new Error('语音服务尚未就绪。');
+    if (voice.isCapturing()) throw new Error('语音正在录入，请先结束当前录音。');
+    const target: VoiceTarget = input.target === 'home'
+      ? { kind: 'home' }
+      : input.target === 'task'
+        ? { kind: 'task', taskId: input.taskId ?? '' }
+        : input.target;
+    this.#pendingContext = {
+      ...(input.stagedImageIds?.length ? { stagedImageIds: input.stagedImageIds } : {}),
+      ...(input.browserTarget ? { browserTarget: input.browserTarget as BrowserTargetContext } : {}),
+    };
+    const senderIsMain = meta?.senderIsMain ?? input.source === 'workbench';
+    this.#pendingOrigin = senderIsMain
+      ? { window: 'main', scope: target.kind === 'home' ? 'permanent' : `task:${target.taskId}` }
+      : { window: 'companion', scope: 'companion' };
+    this.#wake();
+    try {
+      await voice.startCapture({ target, triggerMode: input.triggerMode });
+    } catch (error) {
+      this.#pendingContext = null;
+      throw error;
+    }
+    return voice.getState();
+  }
+
+  async handleTranscript(delivery: VoiceTranscriptDelivery): Promise<void> {
+    if (this.#disposed) return;
+    const context = this.#pendingContext;
+    const origin = this.#pendingOrigin;
+    this.#pendingContext = null;
+    const voice = this.#voice();
+    if (!delivery.autoSend || !voice) {
+      this.#draft({
+        draftId: crypto.randomUUID(),
+        text: delivery.text,
+        target: delivery.target,
+        reason: 'review',
+      });
+      return;
+    }
+    try {
+      if (delivery.target.kind === 'home') {
+        const result = await this.#home.sendHomeMessage({
+          text: delivery.text,
+          requestId: crypto.randomUUID(),
+          ...(context?.stagedImageIds?.length ? { stagedImageIds: context.stagedImageIds } : {}),
+        });
+        const homeId = result.detail.home.id;
+        this.#speakReceipt(result, homeId);
+        if (context?.stagedImageIds?.length) {
+          this.#submitted({ scope: 'permanent', taskId: homeId, runId: result.detail.runs.at(-1)?.id ?? '', imageIds: context.stagedImageIds });
+        }
+        return;
+      }
+      const taskId = delivery.target.taskId;
+      const result = this.#lead.sendTaskMessage({
+        taskId,
+        text: delivery.text,
+        requestId: crypto.randomUUID(),
+        ...(context?.stagedImageIds?.length ? { stagedImageIds: context.stagedImageIds } : {}),
+        ...(context?.browserTarget ? { target: () => context.browserTarget! } : {}),
+      });
+      this.#runs.set(result.runId, { scope: 'task', taskId });
+      if (this.#runs.size > 200) {
+        const oldest = this.#runs.keys().next().value;
+        if (oldest) this.#runs.delete(oldest);
+      }
+      if (context?.stagedImageIds?.length) {
+        this.#submitted({ scope: origin.scope, taskId, runId: result.runId, imageIds: context.stagedImageIds });
+      }
+    } catch (error) {
+      this.#draft({
+        draftId: crypto.randomUUID(),
+        text: delivery.text,
+        target: delivery.target,
+        reason: 'send_failed',
+        error: error instanceof Error ? error.message : '发送失败，请重试。',
+      });
+    }
+  }
+
+  handleCompletedTurn(turn: CompletedTurn): void {
+    const tracked = this.#runs.get(turn.runId);
+    if (tracked) this.#runs.delete(turn.runId);
+    if (this.#disposed) return;
+    const text = turn.scope === 'home'
+      ? (turn.dispatchedCount
+        ? `已为你启动 ${turn.dispatchedCount} 个后台任务`
+        : turn.continuedTitle
+          ? `已续接到任务：${turn.continuedTitle}`
+          : turn.text)
+      : tracked ? turn.text : null;
+    if (text) void this.#voice()?.speakReply(text).catch(() => {});
+  }
+
+  forgetRun(runId: string): void {
+    this.#runs.delete(runId);
+  }
+
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.#runs.clear();
+    this.#pendingContext = null;
+  }
+
+  #speakReceipt(result: { dispatchedTaskIds: string[]; continuedTaskId: string | null }, homeId: string): void {
+    const last = this.#lead.getHome()?.messages.at(-1);
+    if (!result.dispatchedTaskIds.length && !result.continuedTaskId && last?.text) {
+      this.handleCompletedTurn({ scope: 'home', taskId: homeId, runId: '', text: last.text });
+      return;
+    }
+    const continuedTitle = result.continuedTaskId
+      ? (() => { try { return this.#lead.getTask(result.continuedTaskId).task.title; } catch { return null; } })()
+      : null;
+    this.handleCompletedTurn({
+      scope: 'home',
+      taskId: homeId,
+      runId: '',
+      text: last?.text ?? '',
+      dispatchedCount: result.dispatchedTaskIds.length,
+      continuedTitle,
+    });
+  }
+}
