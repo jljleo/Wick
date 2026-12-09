@@ -66,6 +66,15 @@ private final class WallaHelper: NSObject {
     private var sttSession = 0
     private var captureGeneration: UInt64 = 0
 
+    /// Screen capture, accessibility and synthetic input live in their own file; they share
+    /// this helper's NDJSON writing so both halves answer on the same protocol.
+    private lazy var desktopControl = DesktopControl(
+        emit: { [weak self] in self?.emit($0) },
+        emitAsync: { [weak self] in self?.emitAsync($0) },
+        respond: { [weak self] id, data in self?.respond(id: id, data: data) },
+        respondError: { [weak self] id, code, message in self?.respondError(id: id, code: code, message: message) }
+    )
+
     func run() {
         let application = NSApplication.shared
         application.setActivationPolicy(.prohibited)
@@ -101,7 +110,7 @@ private final class WallaHelper: NSObject {
             "v": protocolVersion,
             "kind": "event",
             "event": "ready",
-            "capabilities": ["display_geometry", "drag_monitor", "native_speech"],
+            "capabilities": ["display_geometry", "drag_monitor", "native_speech"] + desktopControl.capabilities(),
         ])
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             self?.readRequests()
@@ -181,6 +190,9 @@ private final class WallaHelper: NSObject {
             stopPlayback()
             respond(id: id, data: ["stopped": true])
         default:
+            if desktopControl.handle(command, request, id: id) {
+                return
+            }
             respondError(id: id, code: "unknown_command", message: "unknown command")
         }
     }
@@ -413,6 +425,7 @@ private final class WallaHelper: NSObject {
         holdTimer = nil
         stopAudioCapture(finalize: false)
         stopPlayback(emitEvent: false)
+        desktopControl.shutdown()
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)
             self.eventMonitor = nil

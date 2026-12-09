@@ -1,7 +1,20 @@
 import { z } from 'zod';
+import {
+  desktopAxActionSchema,
+  desktopCaptureRequestSchema,
+  desktopClickRequestSchema,
+  desktopOpenRequestSchema,
+  desktopScrollRequestSchema,
+  desktopTakeoverReasonSchema,
+  desktopTypeRequestSchema,
+} from '../desktop/desktop-contract.ts';
 
 export const HELPER_PROTOCOL_VERSION = 1;
-export const HELPER_MAX_LINE_BYTES = 256 * 1024;
+/** Non-response event frames stay small so a runaway stream cannot exhaust host memory. */
+export const HELPER_MAX_EVENT_LINE_BYTES = 256 * 1024;
+/** Single-frame screen captures travel as base64 inside one response line. */
+export const HELPER_MAX_RESPONSE_LINE_BYTES = 8 * 1024 * 1024;
+export const HELPER_MAX_LINE_BYTES = HELPER_MAX_EVENT_LINE_BYTES;
 
 export const HELPER_CAPABILITIES = [
   'display_geometry',
@@ -120,6 +133,65 @@ export const helperRequestSchema = z.discriminatedUnion('cmd', [
     final: z.boolean(),
   }).strict(),
   z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('stop_playback') }).strict(),
+  z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('get_desktop_permissions') }).strict(),
+  z.object({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('get_frontmost_context'),
+    includeSelectedText: z.boolean().optional(),
+  }).strict(),
+  desktopCaptureRequestSchema.extend({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('capture_screen'),
+  }),
+  z.object({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('observe_ax'),
+    pid: z.number().int().positive().optional(),
+    windowId: z.number().int().positive().optional(),
+    maxDepth: z.number().int().min(1).max(12).optional(),
+    maxNodes: z.number().int().min(1).max(2_000).optional(),
+    timeoutMs: z.number().int().min(100).max(10_000).optional(),
+  }).strict(),
+  desktopOpenRequestSchema.extend({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('desktop_open'),
+  }),
+  z.object({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('desktop_ax_action'),
+    pid: z.number().int().positive(),
+    ref: z.string().min(1),
+    action: desktopAxActionSchema,
+    value: z.string().optional(),
+  }).strict(),
+  desktopClickRequestSchema.extend({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('desktop_click'),
+  }),
+  desktopTypeRequestSchema.extend({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('desktop_type'),
+  }),
+  desktopScrollRequestSchema.extend({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('desktop_scroll'),
+  }),
+  z.object({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('set_takeover_sentinel'),
+    active: z.boolean(),
+    moveThresholdPt: z.number().finite().min(1).max(64).optional(),
+  }).strict(),
+  z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('abort_desktop_control') }).strict(),
 ]);
 export type HelperRequest = z.infer<typeof helperRequestSchema>;
 
@@ -224,6 +296,17 @@ export const helperPlaybackEndedEventSchema = z.object({
 
 export type HelperAudioChunkEvent = z.infer<typeof helperAudioChunkEventSchema>;
 
+export const helperUserTakeoverEventSchema = z.object({
+  v: protocolVersion,
+  kind: z.literal('event'),
+  event: z.literal('user_takeover'),
+  data: z.object({
+    reason: desktopTakeoverReasonSchema,
+    ts: z.number().finite(),
+  }).strict(),
+}).strict();
+export type HelperUserTakeoverEvent = z.infer<typeof helperUserTakeoverEventSchema>;
+
 export const helperInboundMessageSchema = z.union([
   helperReadyEventSchema,
   helperDisplaysChangedEventSchema,
@@ -235,6 +318,7 @@ export const helperInboundMessageSchema = z.union([
   helperNativeSttFinalEventSchema,
   helperNativeSttErrorEventSchema,
   helperPlaybackEndedEventSchema,
+  helperUserTakeoverEventSchema,
   helperResponseSchema,
 ]);
 export type HelperInboundMessage = z.infer<typeof helperInboundMessageSchema>;

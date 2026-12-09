@@ -14,5 +14,7 @@
 	<string>WALLA 需要麦克风权限来执行你主动触发的语音输入；原始录音只在内存中处理，不会写入磁盘。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>WALLA 使用 macOS 语音识别在设备上转写你的语音；没有本地模型时作为零下载兜底，录音不会上传。</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>WALLA 在你看屏任务中截取当前屏幕的一帧来理解画面；画面只在内存里处理，不会写入磁盘或上传。</string>
 </dict>
 </plist>

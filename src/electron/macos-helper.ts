@@ -2,8 +2,10 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { z } from 'zod';
 import {
-  HELPER_MAX_LINE_BYTES,
+  HELPER_MAX_EVENT_LINE_BYTES,
+  HELPER_MAX_RESPONSE_LINE_BYTES,
   HELPER_PROTOCOL_VERSION,
   helperDisplaysDataSchema,
   helperInboundMessageSchema,
@@ -17,6 +19,7 @@ import type {
   HelperDragZone,
   HelperPermissionState,
   HelperPlaybackEndedReason,
+  HelperUserTakeoverEvent,
   HelperRequest,
   HelperSpeechPermissions,
   HelperStatus,
@@ -98,6 +101,7 @@ export interface MacosHelperSupervisorOptions {
   onNativeSttFinal?: (text: string) => void;
   onNativeSttError?: (error: { code: HelperSttErrorCode; message: string }) => void;
   onPlaybackEnded?: (reason: HelperPlaybackEndedReason) => void;
+  onUserTakeover?: (event: HelperUserTakeoverEvent['data']) => void;
   logger?: MacosHelperLogger;
 }
 
@@ -147,6 +151,7 @@ export class MacosHelperSupervisor {
   readonly #onNativeSttFinal?: (text: string) => void;
   readonly #onNativeSttError?: (error: { code: HelperSttErrorCode; message: string }) => void;
   readonly #onPlaybackEnded?: (reason: HelperPlaybackEndedReason) => void;
+  readonly #onUserTakeover?: (event: HelperUserTakeoverEvent['data']) => void;
   readonly #voiceHotkeyListeners = new Set<(action: HelperVoiceHotkeyAction) => void>();
   readonly #audioChunkListeners = new Set<(chunk: MacosHelperAudioChunk) => void>();
   readonly #audioLevelListeners = new Set<(rmsLevel: number) => void>();
@@ -154,6 +159,7 @@ export class MacosHelperSupervisor {
   readonly #nativeSttFinalListeners = new Set<(text: string) => void>();
   readonly #nativeSttErrorListeners = new Set<(error: { code: HelperSttErrorCode; message: string }) => void>();
   readonly #playbackEndedListeners = new Set<(reason: HelperPlaybackEndedReason) => void>();
+  readonly #userTakeoverListeners = new Set<(event: HelperUserTakeoverEvent['data']) => void>();
   #voiceHotkey: { key: HelperVoiceKey; holdMs: number } | null = null;
   readonly #logger: MacosHelperLogger;
 
@@ -197,6 +203,7 @@ export class MacosHelperSupervisor {
     this.#onNativeSttFinal = options.onNativeSttFinal;
     this.#onNativeSttError = options.onNativeSttError;
     this.#onPlaybackEnded = options.onPlaybackEnded;
+    this.#onUserTakeover = options.onUserTakeover;
     this.#logger = options.logger ?? defaultLogger;
     this.#status = this.#platform === 'darwin' ? 'degraded' : 'unsupported';
   }
@@ -303,6 +310,22 @@ export class MacosHelperSupervisor {
   onPlaybackEnded(listener: (reason: HelperPlaybackEndedReason) => void): () => void {
     this.#playbackEndedListeners.add(listener);
     return () => { this.#playbackEndedListeners.delete(listener); };
+  }
+
+  onUserTakeover(listener: (event: HelperUserTakeoverEvent['data']) => void): () => void {
+    this.#userTakeoverListeners.add(listener);
+    return () => { this.#userTakeoverListeners.delete(listener); };
+  }
+
+  /** Sends one desktop-control command and enforces the reply shape at the trust boundary. */
+  async requestDesktop<T>(request: HelperRequest, schema: z.ZodType<T>): Promise<T> {
+    await this.#requireReady();
+    const data = await this.#request(request);
+    const parsed = schema.safeParse(data);
+    if (!parsed.success) {
+      throw new Error(`macOS helper returned an invalid ${request.cmd} payload`);
+    }
+    return parsed.data;
   }
 
   async setVoiceHotkey(input: { key: HelperVoiceKey; holdMs: number }): Promise<void> {
@@ -547,13 +570,27 @@ export class MacosHelperSupervisor {
 
   #appendLinePart(part: string): void {
     if (this.#discardingLine) return;
-    if (Buffer.byteLength(this.#lineBuffer) + Buffer.byteLength(part) > HELPER_MAX_LINE_BYTES) {
+    const line = this.#lineBuffer + part;
+    if (Buffer.byteLength(line) > HELPER_MAX_RESPONSE_LINE_BYTES) {
+      // A reply that cannot fit the frame budget must fail its caller with a protocol
+      // error: truncating it would hand back a corrupt screen capture instead.
+      this.#rejectOversizedResponse(line);
       this.#lineBuffer = '';
       this.#discardingLine = true;
-      this.#log('warn', 'macOS helper emitted an oversized NDJSON line', { limit: HELPER_MAX_LINE_BYTES });
+      this.#log('warn', 'macOS helper emitted an oversized NDJSON line', { limit: HELPER_MAX_RESPONSE_LINE_BYTES });
       return;
     }
-    this.#lineBuffer += part;
+    this.#lineBuffer = line;
+  }
+
+  #rejectOversizedResponse(line: string): void {
+    const id = /"id"\s*:\s*"([^"]+)"/.exec(line)?.[1];
+    if (!id) return;
+    const pending = this.#pending.get(id);
+    if (!pending) return;
+    this.#pending.delete(id);
+    clearTimeout(pending.timer);
+    pending.reject(new Error(`oversized_response: macOS helper response exceeds ${HELPER_MAX_RESPONSE_LINE_BYTES} bytes`));
   }
 
   #handleLine(line: string): void {
@@ -563,6 +600,13 @@ export class MacosHelperSupervisor {
       parsed = JSON.parse(line);
     } catch {
       this.#log('warn', 'macOS helper emitted invalid NDJSON', { line: line.slice(0, 200) });
+      return;
+    }
+    if (
+      Buffer.byteLength(line) > HELPER_MAX_EVENT_LINE_BYTES
+      && (parsed as { kind?: unknown } | null)?.kind !== 'response'
+    ) {
+      this.#log('warn', 'macOS helper emitted an oversized event frame', { limit: HELPER_MAX_EVENT_LINE_BYTES });
       return;
     }
     const result = helperInboundMessageSchema.safeParse(parsed);
@@ -631,6 +675,10 @@ export class MacosHelperSupervisor {
         code: message.code,
         message: message.message,
       });
+      return;
+    }
+    if (message.event === 'user_takeover') {
+      this.#dispatch('onUserTakeover', this.#onUserTakeover, this.#userTakeoverListeners, message.data);
       return;
     }
     this.#dispatch('onPlaybackEnded', this.#onPlaybackEnded, this.#playbackEndedListeners, message.reason);

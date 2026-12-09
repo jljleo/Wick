@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import {
   HELPER_MAX_LINE_BYTES,
+  HELPER_MAX_RESPONSE_LINE_BYTES,
   HELPER_PROTOCOL_VERSION,
   convertAppKitRectToElectron,
   deriveNotchGeometry,
@@ -19,6 +20,7 @@ import type {
   HelperDragState,
   HelperRequest,
 } from '../src/electron/macos-helper-contract.ts';
+import { desktopPerformedResultSchema } from '../src/desktop/desktop-contract.ts';
 import {
   MacosHelperSupervisor,
   resolveMacosHelperBinaryPath,
@@ -570,11 +572,20 @@ test('real macOS helper satisfies the NDJSON contract and exits cleanly', {
     assert.ok(readyMessage.capabilities.includes('display_geometry'));
     assert.ok(readyMessage.capabilities.includes('drag_monitor'));
     assert.ok(readyMessage.capabilities.includes('native_speech'));
+    assert.ok(readyMessage.capabilities.includes('desktop_control'));
+    assert.ok(readyMessage.capabilities.includes('screen_capture'));
 
     harness.send({ v: 1, id: 'ping-1', cmd: 'ping' });
     const pong = await harness.waitForMessage(message =>
       message?.kind === 'response' && message?.id === 'ping-1');
     assert.equal(pong.ok, true);
+
+    harness.send({ v: 1, id: 'desktop-permissions-1', cmd: 'get_desktop_permissions' });
+    const desktopPermissions = await harness.waitForMessage(message =>
+      message?.kind === 'response' && message?.id === 'desktop-permissions-1');
+    assert.equal(desktopPermissions.ok, true);
+    assert.ok(['granted', 'denied'].includes(desktopPermissions.data.screenRecording));
+    assert.ok(['granted', 'denied'].includes(desktopPermissions.data.accessibility));
 
     harness.send({ v: 1, id: 'displays-1', cmd: 'get_displays' });
     const displaysResponse = await harness.waitForMessage(message =>
@@ -1026,4 +1037,73 @@ test('S06-6~S06-9：TTS 归属校验、空闲静默、无条件 reset、左右 O
   const stopCapture = swift.match(/private func stopAudioCapture\(finalize:\s*Bool\)\s*\{([\s\S]*?)\n    \}/)?.[1];
   assert.ok(stopCapture, 'stopAudioCapture not found');
   assert.ok(stopCapture.includes('let tail = finalize && mode == "pcm_stream"'), '正常停麦必须 flush 尾音');
+});
+
+test('desktop control contract rejects unknown keys and only accepts real takeover reasons', () => {
+  assert.equal(HELPER_MAX_LINE_BYTES, 256 * 1024);
+  assert.equal(HELPER_MAX_RESPONSE_LINE_BYTES, 8 * 1024 * 1024);
+
+  const click = { v: 1, id: 'click-1', cmd: 'desktop_click', x: 10, y: 20, button: 'left', clickCount: 1 };
+  assert.equal(helperRequestSchema.safeParse(click).success, true);
+  assert.equal(helperRequestSchema.safeParse({ ...click, extra: true }).success, false);
+  assert.equal(helperRequestSchema.safeParse({ ...click, button: 'middle' }).success, false);
+  assert.equal(helperRequestSchema.safeParse({ ...click, command: 'desktop_click' }).success, false);
+  assert.equal(helperRequestSchema.safeParse({ v: 1, id: 's-1', cmd: 'set_takeover_sentinel', active: true, moveThresholdPt: 0 }).success, false);
+  assert.equal(helperRequestSchema.safeParse({ v: 1, id: 'c-1', cmd: 'capture_screen', target: 'window' }).success, false);
+  assert.equal(helperRequestSchema.safeParse({ v: 1, id: 'c-2', cmd: 'capture_screen', target: 'cursor_display', maxLongEdge: 3840 }).success, true);
+  assert.equal(helperRequestSchema.safeParse({ v: 1, id: 't-1', cmd: 'desktop_type', text: 'hello', modifiers: ['hack'] }).success, false);
+
+  const takeover = { v: 1, kind: 'event', event: 'user_takeover', data: { reason: 'key_down', ts: 1 } };
+  assert.equal(helperInboundMessageSchema.safeParse(takeover).success, true);
+  assert.equal(helperInboundMessageSchema.safeParse({ ...takeover, data: { ...takeover.data, reason: 'scroll' } }).success, false);
+});
+
+test('desktop Swift code keeps takeover-shutoff, private input tagging and single-frame capture', () => {
+  const swift = readFileSync(join(process.cwd(), 'native/macos-helper/DesktopControl.swift'), 'utf8');
+
+  // 1. Only an active tap can swallow the user's physical input; a listen-only tap would let
+  //    synthetic clicks race a real user takeover.
+  assert.ok(swift.includes('options: .defaultTap'), 'takeover sentinel must use an active event tap');
+  assert.equal(/listenOnly/.test(swift), false, 'takeover sentinel must never be listen-only');
+  assert.ok(swift.includes('CGEventSource(stateID: .privateState)'), 'synthetic events need a private event source');
+  assert.ok(swift.includes('event.getIntegerValueField(.eventSourceUserData) == sentinelUserData'), 'sentinel must ignore its own events');
+  assert.ok(swift.includes('Int64.random(in:'), 'the sentinel tag must be random per session');
+  assert.ok(swift.includes('AXUIElementSetMessagingTimeout'), 'AX queries need a bounded messaging timeout');
+
+  // 2. Takeover tears the tap down before it reports, so queued synthetic input cannot continue.
+  const takeoverBody = swift.match(/private func reportTakeover\(_ reason: String\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(takeoverBody, 'reportTakeover not found');
+  assert.ok(takeoverBody.indexOf('stopSentinel()') < takeoverBody.indexOf('emitAsync('), 'takeover must stop the tap before reporting');
+
+  // 3. One screenshot per request through SCK, and the clipboard is restored after non-ASCII typing.
+  assert.ok(swift.includes('SCScreenshotManager.captureImage'), 'capture must use SCScreenshotManager');
+  assert.ok(swift.includes('SCContentFilter(desktopIndependentWindow:'), 'window captures must exclude the rest of the desktop');
+  assert.ok(swift.includes('snapshotPasteboard') && swift.includes('restorePasteboard'), 'clipboard paste must restore the previous clipboard');
+  assert.ok(swift.includes('CGPreflightScreenCaptureAccess()'), 'screen recording permission must be preflighted without prompting');
+
+  const main = readFileSync(join(process.cwd(), 'native/macos-helper/main.swift'), 'utf8');
+  assert.ok(main.includes('+ desktopControl.capabilities()'), 'ready capabilities must announce desktop control');
+  assert.ok(main.includes('desktopControl.shutdown()'), 'finish() must tear down the event tap');
+});
+
+test('supervisor routes desktop requests and rejects oversized helper responses', async () => {
+  let pendingId = '';
+  const f = fixture({
+    responder: (request, child) => {
+      if (request.cmd === 'desktop_click') {
+        pendingId = request.id;
+        child.stdout.write(`{"id":"${request.id}","pad":"${'x'.repeat(HELPER_MAX_RESPONSE_LINE_BYTES)}"}\n`);
+      }
+    },
+  });
+  try {
+    assert.equal(await f.supervisor.start(), 'ready');
+    await assert.rejects(
+      f.supervisor.requestDesktop({ v: 1, id: 'click-1', cmd: 'desktop_click', x: 1, y: 2, button: 'left', clickCount: 1 } as HelperRequest, desktopPerformedResultSchema),
+      /oversized_response/,
+    );
+    assert.ok(pendingId.length > 0, 'desktop request never reached the helper');
+  } finally {
+    await f.supervisor.shutdown();
+  }
 });

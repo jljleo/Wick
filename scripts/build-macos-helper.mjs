@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -6,15 +6,18 @@ import { fileURLToPath } from 'node:url';
 if (process.platform !== 'darwin') process.exit(0);
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const source = resolve(root, 'native/macos-helper/main.swift');
+const sourceDir = resolve(root, 'native/macos-helper');
+const sources = readdirSync(sourceDir)
+  .filter(name => name.endsWith('.swift'))
+  .sort()
+  .map(name => resolve(sourceDir, name));
 // tccd checks the helper binary's own __TEXT,__info_plist section, not the .app's.
 const infoPlist = resolve(root, 'native/macos-helper/Info.plist');
 const target = resolve(root, 'dist/native/walla-helper');
 const force = process.env.GOALLEAD_FORCE_HELPER_BUILD === '1';
 const current = existsSync(target) ? statSync(target) : null;
-const sourceStat = statSync(source);
 const plistStat = statSync(infoPlist);
-const sourceMtime = Math.max(sourceStat.mtimeMs, plistStat.mtimeMs);
+const sourceMtime = Math.max(...sources.map(file => statSync(file).mtimeMs), plistStat.mtimeMs);
 const executable = current !== null && (current.mode & 0o777) === 0o755;
 const embeddedPlist = () => {
   if (!current) return '';
@@ -24,7 +27,7 @@ const embeddedPlist = () => {
     return '';
   }
 };
-const privacyKeys = ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'];
+const privacyKeys = ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription', 'NSScreenCaptureUsageDescription'];
 const embedded = embeddedPlist();
 
 if (!force && current && executable && current.mtimeMs >= sourceMtime
@@ -38,11 +41,13 @@ const result = spawnSync(swiftcBin, [
   '-framework', 'CoreGraphics',
   '-framework', 'AVFoundation',
   '-framework', 'Speech',
+  '-framework', 'ScreenCaptureKit',
+  '-framework', 'ApplicationServices',
   '-Xlinker', '-sectcreate',
   '-Xlinker', '__TEXT',
   '-Xlinker', '__info_plist',
   '-Xlinker', infoPlist,
-  source,
+  ...sources,
   '-o', target,
 ], { stdio: 'inherit' });
 if (result.error) throw result.error;
