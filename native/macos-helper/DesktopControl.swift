@@ -26,6 +26,8 @@ final class DesktopControl: NSObject {
     private var takeoverThreshold: CGFloat = 16
     private var lastPointer: CGPoint?
     private var sentinelActive = false
+    private let abortLock = NSLock()
+    private var actionAborted = false
 
     private static let interactiveRoles: Set<String> = [
         "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXComboBox", "AXMenuButton",
@@ -86,12 +88,36 @@ final class DesktopControl: NSObject {
             setSentinel(active: request["active"] as? Bool ?? false, threshold: request["moveThresholdPt"] as? Double)
             respond(id, ["active": sentinelActive])
         case "abort_desktop_control":
+            markAborted()
             stopSentinel()
             respond(id, ["flushed": 0])
         default:
             return false
         }
         return true
+    }
+
+    /// Called from the read loop (not the main queue) so a long typing/click sequence can be stopped.
+    func preempt(_ line: String) {
+        if line.contains("abort_desktop_control") { markAborted() }
+    }
+
+    private func markAborted() {
+        abortLock.lock()
+        actionAborted = true
+        abortLock.unlock()
+    }
+
+    private var isAborted: Bool {
+        abortLock.lock()
+        defer { abortLock.unlock() }
+        return actionAborted
+    }
+
+    private func clearAbort() {
+        abortLock.lock()
+        actionAborted = false
+        abortLock.unlock()
     }
 
     /// Called from `finish()` so quitting never leaves a live event tap behind.
@@ -340,7 +366,19 @@ final class DesktopControl: NSObject {
     }
 
     private func scaleFactor(for rect: CGRect) -> CGFloat {
-        NSScreen.screens.first { $0.frame.intersects(rect) }?.backingScaleFactor ?? 2
+        // NSScreen.frame 是 AppKit 坐标（原点在左下），捕获矩形是 Quartz 坐标（原点在左上）。
+        let primaryHeight = primaryScreenHeight()
+        let match = NSScreen.screens.first { screen in
+            let frame = screen.frame
+            let quartz = CGRect(
+                x: frame.origin.x,
+                y: primaryHeight - frame.origin.y - frame.height,
+                width: frame.width,
+                height: frame.height
+            )
+            return quartz.intersects(rect)
+        }
+        return match?.backingScaleFactor ?? 2
     }
 
     private func encode(_ image: CGImage, format: String) -> Data? {
@@ -587,11 +625,14 @@ final class DesktopControl: NSObject {
             return
         }
         let source = makeEventSource()
+        clearAbort()
         let mouseButton: CGMouseButton = button == "right" ? .right : .left
         let downType: CGEventType = button == "right" ? .rightMouseDown : .leftMouseDown
         let upType: CGEventType = button == "right" ? .rightMouseUp : .leftMouseUp
         let point = CGPoint(x: x, y: y)
+        var aborted = false
         for click in 1...max(1, min(2, clickCount)) {
+            if isAborted { aborted = true; break }
             let down = CGEvent(mouseEventSource: source, mouseType: downType, mouseCursorPosition: point, mouseButton: mouseButton)
             down?.setIntegerValueField(.mouseEventClickState, value: Int64(click))
             down?.post(tap: .cghidEventTap)
@@ -600,10 +641,11 @@ final class DesktopControl: NSObject {
             up?.post(tap: .cghidEventTap)
             usleep(20_000)
         }
-        respond(id, ["performed": true])
+        respond(id, ["performed": !aborted, "aborted": aborted])
     }
 
     private func handleType(_ request: [String: Any], id: String) {
+        clearAbort()
         let modifiers = (request["modifiers"] as? [String]) ?? []
         if let key = request["key"] as? String {
             guard let code = Self.keyCodes[key.lowercased()] else {
@@ -626,21 +668,22 @@ final class DesktopControl: NSObject {
             return
         }
         if isAscii(text) {
-            typeUnicode(text)
-            respond(id, ["performed": true, "method": "cgevent"])
+            let aborted = typeUnicode(text)
+            respond(id, ["performed": true, "method": "cgevent", "aborted": aborted])
             return
         }
-        pasteWithClipboardRestore(text)
-        respond(id, ["performed": true, "method": "clipboard_paste"])
+        let aborted = pasteWithClipboardRestore(text)
+        respond(id, ["performed": true, "method": "clipboard_paste", "aborted": aborted])
     }
 
     private func isAscii(_ text: String) -> Bool {
         text.unicodeScalars.allSatisfy { $0.isASCII }
     }
 
-    private func typeUnicode(_ text: String) {
+    private func typeUnicode(_ text: String) -> Bool {
         let source = makeEventSource()
         for scalar in text.unicodeScalars {
+            if isAborted { return true }
             var unit = UniChar(scalar.value)
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true) else { continue }
             down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
@@ -649,11 +692,12 @@ final class DesktopControl: NSObject {
             up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
             up.post(tap: .cghidEventTap)
         }
+        return isAborted
     }
 
     /// Non-ASCII text can drop glyphs when typed as key events, so paste it and put the
     /// user's clipboard back exactly as it was.
-    private func pasteWithClipboardRestore(_ text: String) {
+    private func pasteWithClipboardRestore(_ text: String) -> Bool {
         let pasteboard = NSPasteboard.general
         let snapshot = snapshotPasteboard(pasteboard)
         pasteboard.clearContents()
@@ -666,8 +710,13 @@ final class DesktopControl: NSObject {
         let up = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: false)
         up?.flags = .maskCommand
         up?.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.15)
+        // 急停时别等满 150ms，尽快把用户剪贴板还回去。
+        for _ in 0..<5 {
+            if isAborted { break }
+            usleep(30_000)
+        }
         restorePasteboard(pasteboard, snapshot: snapshot)
+        return isAborted
     }
 
     private func snapshotPasteboard(_ pasteboard: NSPasteboard) -> [[String: Any]] {

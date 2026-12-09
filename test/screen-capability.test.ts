@@ -89,6 +89,22 @@ test('屏幕偏好从 v1 平滑升级并在缺字段时回退默认开关', asyn
   }
 });
 
+test('并发补丁不会互相覆盖', async () => {
+  const f = await fixture();
+  const preferences = new ScreenPreferences(f.dataDirectory);
+  try {
+    await Promise.all([
+      preferences.set({ ephemeral: true }),
+      preferences.set({ autoContextEnabled: false }),
+    ]);
+    const settings = await preferences.load();
+    assert.equal(settings.ephemeral, true);
+    assert.equal(settings.autoContextEnabled, false);
+  } finally {
+    await f.close();
+  }
+});
+
 test('屏幕偏好损坏时明确报错且绝不静默覆盖原文件', async () => {  const f = await fixture();
   const preferences = new ScreenPreferences(f.dataDirectory);
   try {

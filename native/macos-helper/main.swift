@@ -120,6 +120,8 @@ private final class WallaHelper: NSObject {
 
     private func readRequests() {
         while let line = readLine(strippingNewline: true) {
+            // 先置取消标记，再排队；否则主线程正忙在长点击/打字时急停永远进不来。
+            desktopControl.preempt(line)
             DispatchQueue.main.async { [weak self] in
                 self?.handleLine(line)
             }

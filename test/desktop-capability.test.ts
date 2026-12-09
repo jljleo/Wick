@@ -197,6 +197,43 @@ test('哨兵写入按序落地：释放不会盖掉下一次占用的开启', as
   assert.deepEqual(writes, [true, false, true]);
 });
 
+test('哨兵开启失败时不注入：报错并释放前台锁', async () => {
+  const recorder: Recorder = { clicks: [], sentinel: [], aborted: 0, types: [] };
+  const holders: Array<DesktopMutexHolder | null> = [];
+  const desktop = capability({
+    recorder, holders,
+    portOverrides: {
+      async setTakeoverSentinel(active) {
+        if (active) throw new Error('helper set_sentinel failed');
+        recorder.sentinel.push(active);
+      },
+    },
+  });
+  const outcome = await desktop.execute(run(), { tool: 'desktop_type', text: 'a', requiresApproval: true });
+  assert.equal(outcome.event?.desktopAction?.code, 'desktop_failed');
+  assert.match(outcome.event?.desktopAction?.summary ?? '', /接管保护/);
+  assert.deepEqual(recorder.types, []);
+  assert.equal(holders.at(-1), null);
+});
+
+test('观察后台 App 不出坐标帧，点击被拒绝而不是打到别的窗口', async () => {
+  const recorder: Recorder = { clicks: [], sentinel: [], aborted: 0, types: [] };
+  const desktop = capability({
+    recorder,
+    portOverrides: {
+      async getFrontmostContext() {
+        return { appName: 'Notes', bundleId: 'com.apple.Notes', pid: 7, windowTitle: 'n', selectedText: null };
+      },
+    },
+  });
+  const pending = run();
+  const observed = await desktop.execute(pending, { tool: 'desktop_observe', pid: 42 });
+  assert.equal((observed.data as { screenshotError?: { code?: string } }).screenshotError?.code, 'capture_target_mismatch');
+  const clicked = await desktop.execute(pending, { tool: 'desktop_click', x: 10, y: 10 });
+  assert.equal(clicked.event?.desktopAction?.code, 'observation_required');
+  assert.deepEqual(recorder.clicks, []);
+});
+
 test('只有变更动作可能不确定：观察失败、审批拒绝和执行前失败都不算', async () => {
   const recorder: Recorder = { clicks: [], sentinel: [], aborted: 0, types: [] };
   const desktop = capability({ recorder });

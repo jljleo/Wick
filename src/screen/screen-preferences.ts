@@ -15,6 +15,8 @@ const defaultSettings: ScreenSettings = {
 export class ScreenPreferences {
   readonly #directory: string;
   readonly #file: string;
+  /** Serialises read-modify-write so concurrent patches cannot overwrite each other. */
+  #writes: Promise<unknown> = Promise.resolve();
 
   constructor(dataDirectory: string) {
     this.#directory = dataDirectory;
@@ -50,11 +52,17 @@ export class ScreenPreferences {
     return migrated;
   }
 
-  async set(patch: ScreenSettingsPatch): Promise<ScreenSettings> {
-    const current = await this.load();
-    const settings = screenSettingsSchema.parse({ ...current, ...patch });
-    await this.#write(settings);
-    return settings;
+  set(patch: ScreenSettingsPatch): Promise<ScreenSettings> {
+    const next = this.#writes
+      .catch(() => {})
+      .then(async () => {
+        const current = await this.load();
+        const settings = screenSettingsSchema.parse({ ...current, ...patch });
+        await this.#write(settings);
+        return settings;
+      });
+    this.#writes = next;
+    return next;
   }
 
   async #write(settings: ScreenSettings) {

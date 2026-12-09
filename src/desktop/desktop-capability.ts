@@ -200,6 +200,20 @@ export class DesktopCapability implements CapabilityAdapter {
     this.#targetApp.set(sessionId, observation.appName);
     const includeScreenshot = input.includeScreenshot ?? true;
     if (!includeScreenshot) return { observation };
+    // 截帧只能来自前台窗口：盯后台 App 时宁可不给坐标帧，也不能让点击落到别的窗口。
+    if (input.pid) {
+      const front = await this.#port.getFrontmostContext().catch(() => null);
+      if (front?.pid !== observation.pid) {
+        this.#frames.delete(sessionId);
+        return {
+          observation,
+          screenshotError: {
+            code: 'capture_target_mismatch',
+            message: '截图只支持前台窗口；请先激活目标应用再观察和点击。',
+          },
+        };
+      }
+    }
     try {
       const capture = await this.#port.captureScreen({
         target: 'frontmost_window',
@@ -260,7 +274,12 @@ export class DesktopCapability implements CapabilityAdapter {
     await this.#mutex.acquire(holder, run.signal);
     if (!this.#sentinel.has(holder.sessionId)) {
       this.#sentinel.add(holder.sessionId);
-      await this.#writeSentinel(true);
+      // 开哨兵失败就不能注入：否则合成输入会与用户鼠标键盘直接抢焦点。
+      if (!(await this.#writeSentinel(true))) {
+        this.#sentinel.delete(holder.sessionId);
+        this.#mutex.release(holder.sessionId);
+        throw new UserError('无法启用接管保护（系统输入监控不可用），已停止本次桌面操作。', 503);
+      }
       // 等哨兵写入期间任务可能已被停止：双向核对后再继续注入。
       if (!run.active() || this.#mutex.current()?.sessionId !== holder.sessionId) {
         this.#release(holder.sessionId);
@@ -271,11 +290,13 @@ export class DesktopCapability implements CapabilityAdapter {
   }
 
   /** Sentinel writes are chained so a release can never land after the next acquirer's claim. */
-  #writeSentinel(on: boolean): Promise<void> {
+  async #writeSentinel(on: boolean): Promise<boolean> {
+    let ok = true;
     this.#sentinelWrites = this.#sentinelWrites
       .then(() => this.#port.setTakeoverSentinel(on))
-      .catch(() => { /* helper missing: actions still fail fast below */ });
-    return this.#sentinelWrites;
+      .catch(() => { ok = false; });
+    await this.#sentinelWrites;
+    return ok;
   }
 
   /** A Run that still owns the foreground lock is aborted before the lock is handed on. */
