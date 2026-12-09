@@ -682,6 +682,39 @@ test('explicit wake and helper drag use the target display before locking intera
   } finally { await f.cleanup(); }
 });
 
+test('desktop control banner owns the island in stealth and lifts click-through until it clears', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    await f.controller.setStealth(true);
+    assert.equal(f.panel.isVisible(), false);
+    const banner = { taskId: 'task-1', targetApp: 'Finder', actionSummary: '整理桌面文件', stopShortcutLabel: '⌥Esc' };
+    f.controller.setDesktopControl(banner);
+    assert.equal(f.panel.isVisible(), true, '急停条在隐身/投屏时必须可见');
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, false, '急停条必须可点，否则用户无法中断');
+    const state = f.controller.getState();
+    assert.deepEqual(state.desktopControl, banner);
+    assert.equal(state.surface, 'desktop_control');
+    f.controller.setDesktopControl(null);
+    assert.equal(f.controller.getState().desktopControl, null);
+    assert.equal(f.panel.isVisible(), false);
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, true);
+  } finally { await f.cleanup(); }
+});
+
+test('desktop control banner rejects malformed metadata and ignores repeated updates', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    assert.throws(() => f.controller.setDesktopControl({ taskId: '', targetApp: 'Finder', actionSummary: 'x', stopShortcutLabel: '⌥Esc' }));
+    const banner = { taskId: 'task-1', targetApp: 'Finder', actionSummary: '整理桌面文件', stopShortcutLabel: '⌥Esc' };
+    f.controller.setDesktopControl(banner);
+    const events = f.companionEvents.length;
+    f.controller.setDesktopControl({ ...banner });
+    assert.equal(f.companionEvents.length, events, '相同急停元数据不重复广播');
+  } finally { await f.cleanup(); }
+});
+
 test('stealth persists, hotkey or tray summon exits it and opens the chat drawer', async () => {
   const f = await fixture();
   try {
@@ -695,7 +728,7 @@ test('stealth persists, hotkey or tray summon exits it and opens the chat drawer
       stealth: true, displayGeometry: {
         form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560,
       },
-      helperStatus: 'unsupported', theme: 'dark', reduceMotion: false,
+      helperStatus: 'unsupported', theme: 'dark', reduceMotion: false, desktopControl: null,
     });
     assert.equal(f.panel.isVisible(), false);
     assert.ok(f.calls.includes('panel-hide'));

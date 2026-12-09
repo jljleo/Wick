@@ -23,8 +23,11 @@ import type { BrowserBridgeInfo } from '../browser/browser-bridge-contract.ts';
 import { BrowserBridgeServer } from '../browser/browser-bridge.ts';
 import { BrowserPeerSession } from '../browser/browser-peer.ts';
 import { resolveLegacyUserDataDir } from './profile-paths.ts';
-import { MAIN_WINDOW_MIN_SIZE, type CompanionPanelPort, type MainWindowPort, type Rect } from './window-topology.ts';
+import type { Rect } from './window-topology.ts';
 import { DualWindowController } from './window-topology.ts';
+import { WindowShell } from './window-shell.ts';
+import { HotkeyArbiter } from './hotkey-arbiter.ts';
+import type { DesktopControlBanner } from './companion-state.ts';
 import { createDeliveryObserver, summarizeIslandEnvironment } from './delivery-observer.ts';
 import type { DeliveryTask } from './delivery-observer.ts';
 import { MacosHelperSupervisor, resolveMacosHelperBinaryPath } from './macos-helper.ts';
@@ -43,7 +46,7 @@ import type {
   VoiceStateSnapshot,
 } from '../voice/voice-contract.ts';
 import type { BrowserTargetContext } from '../browser/browser-capability.ts';
-import type { HelperVoiceKey, HelperStatus } from './macos-helper-contract.ts';
+import type { HelperStatus } from './macos-helper-contract.ts';
 
 const scheme = 'goallead';
 /** Delay before coalesced workspace syncs reach the renderer. */
@@ -194,27 +197,6 @@ function formatZodError(error: z.ZodError): string {
   return customIssue?.message.trim() || '输入格式无效，请检查后重试。';
 }
 
-function createTrayBitmap(size: number) {
-  const buffer = Buffer.alloc(size * size * 4);
-  const paintPixel = (px: number, py: number, alpha = 0xff) => {
-    if (px < 0 || py < 0 || px >= size || py >= size) return;
-    const offset = (py * size + px) * 4;
-    buffer[offset] = 0x1b;
-    buffer[offset + 1] = 0x18;
-    buffer[offset + 2] = 0x18;
-    buffer[offset + 3] = alpha;
-  };
-  // Draw a crisp outer diamond ring plus center spark dot for the companion tray icon.
-  for (let py = 0; py < size; py++) {
-    for (let px = 0; px < size; px++) {
-      const dist = Math.abs(px - (size - 1) / 2) + Math.abs(py - (size - 1) / 2);
-      if (dist >= size / 2 - 3.5 && dist <= size / 2 - 1.5) paintPixel(px, py);
-      else if (dist <= 2.2) paintPixel(px, py);
-    }
-  }
-  return buffer;
-}
-
 /**
  * A crashed or missing helper must never leave the island stuck in listening or speaking.
  * Exported for the electron-ipc regression test.
@@ -242,10 +224,10 @@ export class HostApp {
   #env: Record<string, string | undefined>;
   #handlers = new Set<string>();
   #windows: { companion: HostWindow | null; main: HostWindow | null } = { companion: null, main: null };
+  #shell: WindowShell;
   #lead: Workbench | null = null;
   #companion: DualWindowController | null = null;
   #helper: MacosHelperSupervisor | null = null;
-  #tray: HostTray | null = null;
   #displayChangeListener: (() => void) | null = null;
   #cursorTimer: ReturnType<typeof setInterval> | null = null;
   #appHidden = false;
@@ -268,9 +250,8 @@ export class HostApp {
   #voice: VoiceService | null = null;
   #voiceModels: VoiceModelManager | null = null;
   #voiceUnsubscribers: Array<() => void> = [];
-  #voiceGlobalHotkey: string | null = null;
   #voiceHotkeyApplied: string | null = null;
-  #voiceEscapeShortcutActive = false;
+  #arbiter: HotkeyArbiter;
   #home: HomeCoordinator | null = null;
   #voiceCoordinator: VoiceCoordinator | null = null;
   #scheme = scheme;
@@ -279,6 +260,29 @@ export class HostApp {
     this.#os = os;
     this.#options = options;
     this.#env = options.env ?? process.env;
+    this.#shell = new WindowShell({
+      os,
+      scheme,
+      windows: this.#windows,
+      companion: () => this.#companion,
+      cspNonce: () => this.#cspNonce,
+      devRendererUrl: () => this.#devRendererUrl,
+      isAppUrl: url => this.isAppUrl(url),
+      isClosed: () => this.#closed,
+      isAppHidden: () => this.#appHidden,
+      warn: detail => this.#logger?.warn('tray.init.failed', detail),
+    });
+    this.#arbiter = new HotkeyArbiter({
+      globalShortcut: {
+        register: (accelerator, callback) => os.globalShortcut.register(accelerator, callback),
+        unregister: accelerator => { os.globalShortcut.unregister(accelerator); },
+      },
+      setHelperVoiceHotkey: async input => {
+        const helper = this.#helper;
+        if (!helper || helper.getStatus() !== 'ready') return;
+        await helper.setVoiceHotkey(input);
+      },
+    });
   }
 
   get lead(): Workbench | null { return this.#lead; }
@@ -335,10 +339,7 @@ export class HostApp {
         getDisplayAtCursor: () => os.display.getDisplayNearestPoint(os.display.getCursorScreenPoint()),
         getAllDisplays: () => os.display.getAllDisplays(),
       },
-      shortcuts: {
-        register: (accelerator, callback) => os.globalShortcut.register(accelerator, callback),
-        unregister: accelerator => { os.globalShortcut.unregister(accelerator); },
-      },
+      shortcuts: this.#arbiter.shortcutsPort(),
       onEnsureCompanionPanel: () => { void this.openCompanionWindow(); },
       onEnsureMainWindow: () => {
         void this.openMainWindowInstance({ focusMain: true }).catch(error => {
@@ -605,15 +606,7 @@ export class HostApp {
       });
     });
     await attempt('voice', async () => {
-      if (this.#voiceGlobalHotkey) {
-        this.#os.globalShortcut.unregister(this.#voiceGlobalHotkey);
-        this.#voiceGlobalHotkey = null;
-      }
       this.#voiceHotkeyApplied = null;
-      if (this.#voiceEscapeShortcutActive) {
-        try { this.#os.globalShortcut.unregister('Escape'); } catch { /* best effort */ }
-        this.#voiceEscapeShortcutActive = false;
-      }
       for (const unsubscribe of this.#voiceUnsubscribers) unsubscribe();
       this.#voiceUnsubscribers = [];
       this.#voiceCoordinator?.dispose();
@@ -643,8 +636,8 @@ export class HostApp {
     for (const { event, listener } of this.#appListeners) app.removeListener(event, listener);
     this.#appListeners = [];
     await attempt('companion', () => this.#companion?.dispose());
-    this.#tray?.destroy();
-    this.#tray = null;
+    this.#arbiter.dispose();
+    this.#shell.dispose();
     for (const channel of this.#handlers) os.ipcMain.removeHandler(channel);
     this.#handlers.clear();
     this.#logger?.info('app.shutdown.end');
@@ -862,21 +855,9 @@ export class HostApp {
     const voice = this.#voice;
     if (!voice) return;
     const key = voice.getState().settings.voiceHotkey;
-    const globalKey = key === 'Alt+Shift+V' || key === 'CommandOrControl+Shift+V' ? key : null;
-    if (this.#voiceGlobalHotkey !== globalKey) {
-      if (this.#voiceGlobalHotkey) this.#os.globalShortcut.unregister(this.#voiceGlobalHotkey);
-      this.#voiceGlobalHotkey = globalKey && this.#os.globalShortcut.register(globalKey, () => this.#handleVoiceHotkey())
-        ? globalKey
-        : null;
-    }
-    const helper = this.#helper;
-    if (!helper || helper.getStatus() !== 'ready') { this.#voiceHotkeyApplied = null; return; }
     if (this.#voiceHotkeyApplied === key) return;
     this.#voiceHotkeyApplied = key;
-    const helperKey: HelperVoiceKey = key === 'RightOption' ? 'right_option'
-      : key === 'LeftOption' ? 'left_option'
-        : key === 'Fn' ? 'fn' : 'none';
-    void helper.setVoiceHotkey({ key: helperKey, holdMs: 300 }).catch(() => { this.#voiceHotkeyApplied = null; });
+    void this.#arbiter.setVoiceHotkey(key, () => this.#handleVoiceHotkey()).catch(() => { this.#voiceHotkeyApplied = null; });
   }
 
   #broadcastVoiceState(snapshot: VoiceStateSnapshot): void {
@@ -898,18 +879,7 @@ export class HostApp {
   }
 
   #syncVoiceEscapeShortcut(active: boolean): void {
-    if (active && !this.#voiceEscapeShortcutActive) {
-      try {
-        this.#voiceEscapeShortcutActive = this.#os.globalShortcut.register('Escape', () => {
-          void this.#voice?.cancelCapture();
-        });
-      } catch {
-        this.#voiceEscapeShortcutActive = false;
-      }
-    } else if (!active && this.#voiceEscapeShortcutActive) {
-      try { this.#os.globalShortcut.unregister('Escape'); } catch { /* best effort */ }
-      this.#voiceEscapeShortcutActive = false;
-    }
+    this.#arbiter.setEscapeLayer('voice_capture', active, () => { void this.#voice?.cancelCapture(); });
   }
 
   #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin): void {
@@ -1089,236 +1059,38 @@ export class HostApp {
     } });
   }
 
-  createTrayIcon() {
-    const size = 18;
-    const icon = this.#os.nativeImage.createFromBitmap(createTrayBitmap(size), { width: size, height: size });
-    if (this.#os.platform === 'darwin') icon.setTemplateImage?.(true);
-    return icon;
-  }
+  // ---- Window and tray construction ---------------------------------------
 
   summonCompanion() {
-    if (!this.#closed) this.#companion?.summonCommand();
+    this.#shell.summonCompanion();
   }
 
   updateTrayMenu() {
-    if (!this.#tray) return;
-    const state = this.#companion?.getState();
-    const stealth = state?.stealth ?? false;
-    const summonAccelerator = state && !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
-    this.#tray.setContextMenu(this.#os.menu.build([
-      { label: '唤出灵动岛', ...(summonAccelerator ? { accelerator: summonAccelerator } : {}), click: () => this.summonCompanion() },
-      { label: '打开工作台', click: () => this.#companion?.openMainWindow({ view: 'workbench' }) },
-      { label: stealth ? '退出专注/投屏隐身' : '专注/投屏隐身', click: () => { void this.#companion?.setStealth(!stealth); } },
-      { label: '偏好设置', click: () => this.#companion?.openMainWindow({ view: 'settings', settingsSection: 'general' }) },
-      { type: 'separator' },
-      { label: '退出 WALLA', click: () => this.#os.app.quit() },
-    ]));
+    this.#shell.updateTrayMenu();
   }
 
   setupApplicationMenu() {
-    const isMac = this.#os.platform === 'darwin';
-    const viewSubmenu: HostMenuItem[] = [
-      ...(!this.#os.app.isPackaged
-        ? [{ role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }]
-        : []),
-      { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
-      { type: 'separator' }, { role: 'togglefullscreen' },
-    ];
-    const template: HostMenuItem[] = [
-      ...(isMac ? [{
-        label: 'WALLA',
-        submenu: [
-          { role: 'about', label: '关于 WALLA' },
-          { type: 'separator' },
-          { label: '偏好设置…', accelerator: 'CmdOrCtrl+,', click: () => this.#companion?.openMainWindow({ view: 'settings', settingsSection: 'model-usage' }) },
-          { type: 'separator' },
-          { role: 'hide', label: '隐藏 WALLA' },
-          { role: 'hideOthers', label: '隐藏其他' },
-          { role: 'unhide', label: '全部显示' },
-          { type: 'separator' },
-          { role: 'quit', label: '退出 WALLA' },
-        ],
-      }] : []),
-      { label: '编辑', submenu: [
-        { role: 'undo' }, { role: 'redo' }, { type: 'separator' },
-        { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
-      ] },
-      { label: '视图', submenu: viewSubmenu },
-      { label: '窗口', submenu: [
-        { label: '打开工作台', click: () => this.#companion?.openMainWindow({ view: 'workbench' }) },
-        { role: 'minimize' },
-        { role: 'close' },
-      ] },
-    ];
-    this.#os.menu.setApplicationMenu(this.#os.menu.build(template));
+    this.#shell.setupApplicationMenu();
   }
 
   setupTray() {
-    try {
-      this.#tray = this.#os.createTray(this.createTrayIcon());
-      this.#tray.setToolTip('WALLA 桌面助手');
-      this.updateTrayMenu();
-      if (this.#os.platform !== 'darwin') this.#tray.on('click', () => this.summonCompanion());
-    } catch (error) {
-      this.#logger?.warn('tray.init.failed', {
-        errorName: error instanceof Error ? error.name : typeof error,
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
+    this.#shell.setupTray();
   }
 
-  configureWindow(appWindow: HostWindow) {
-    if (this.#devRendererUrl) {
-      const origin = this.#devRendererUrl.origin;
-      appWindow.webContents.session?.webRequest.onHeadersReceived({ urls: [`${origin}/*`] }, (details, callback) => {
-        const responseHeaders = { ...details.responseHeaders };
-        if (details.url.startsWith(`${origin}/`)) {
-          responseHeaders['Content-Security-Policy'] = [contentSecurityPolicy(this.#cspNonce, origin)];
-          responseHeaders['X-Content-Type-Options'] = ['nosniff'];
-        }
-        callback({ responseHeaders });
-      });
-    }
-    appWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    appWindow.webContents.on('will-navigate', ((event: { preventDefault(): void }, destination: string) => {
-      if (!this.isAppUrl(destination)) event.preventDefault();
-    }) as never);
+  openCompanionWindow() {
+    return this.#shell.openCompanionWindow();
   }
 
-  windowUrl(role: 'companion' | 'main') {
-    const url = new URL(this.#devRendererUrl?.href ?? `${this.#scheme}://app/index.html`);
-    url.searchParams.set('window', role);
-    return url.href;
+  openMainWindowInstance(options: { focusMain?: boolean } = {}) {
+    return this.#shell.openMainWindowInstance(options);
   }
 
-  webPreferences() {
-    return {
-      preload: join(this.#os.app.getAppPath(), 'dist', 'electron', 'preload.cjs'),
-      additionalArguments: [`--goallead-csp-nonce=${this.#cspNonce}`, `--goallead-initial-theme=${this.#companion?.getState().theme ?? 'dark'}`],
-      nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
-    };
-  }
-
-  async openCompanionWindow() {
+  /** Single funnel for the desktop-control banner: island state and the emergency-stop accelerator move together. */
+  updateDesktopControl(banner: DesktopControlBanner | null): void {
     const companion = this.#companion;
-    if (!companion || this.#windows.companion || this.#closed) return;
-    const appWindow = this.#os.createWindow({
-      ...companion.getInitialCompanionBounds(), title: 'WALLA', frame: false, transparent: true,
-      hasShadow: false, backgroundColor: '#00000000', enableLargerThanScreen: true, hiddenInMissionControl: true,
-      alwaysOnTop: true, maximizable: false, fullscreenable: false, resizable: false, skipTaskbar: true, show: false,
-      ...(this.#os.platform === 'darwin' ? { type: 'panel' as const } : {}), webPreferences: this.webPreferences(),
-    });
-    this.#windows.companion = appWindow;
-    appWindow.setAlwaysOnTop(true, 'status');
-    appWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    const port: CompanionPanelPort = {
-      getBounds: () => appWindow.getBounds(), setBounds: bounds => appWindow.setBounds(bounds),
-      showInactive: () => { if (!this.#appHidden) appWindow.showInactive(); }, show: () => appWindow.show(),
-      focus: () => {
-        appWindow.moveTop();
-        appWindow.focus();
-        appWindow.webContents.focus();
-      },
-      hide: () => appWindow.hide(), isVisible: () => appWindow.isVisible(), isDestroyed: () => appWindow.isDestroyed(),
-      setIgnoreMouseEvents: (ignore, options) => appWindow.setIgnoreMouseEvents(ignore, options),
-      sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
-    };
-    this.configureWindow(appWindow);
-    const handleBlur = () => {
-      if (!appWindow.isDestroyed() && !appWindow.webContents.isDevToolsFocused()) this.#companion?.handleCompanionBlur();
-    };
-    appWindow.on('blur', handleBlur);
-    appWindow.webContents.on('blur', handleBlur);
-    appWindow.on('close', event => {
-      if (!this.#closed) {
-        (event as unknown as { preventDefault(): void }).preventDefault();
-        this.#companion?.handleSurface({ action: 'collapse' });
-      }
-    });
-    appWindow.on('closed', () => { this.#companion?.detachCompanion(port); if (this.#windows.companion === appWindow) this.#windows.companion = null; });
-    try {
-      await appWindow.loadURL(this.windowUrl('companion'));
-    } catch (error) {
-      if (this.#windows.companion === appWindow) this.#windows.companion = null;
-      companion.detachCompanion(port);
-      if (!appWindow.isDestroyed()) appWindow.destroy?.();
-      throw error;
-    }
-    appWindow.webContents.on?.('render-process-gone', () => {
-      if (this.#windows.companion === appWindow) this.#windows.companion = null;
-      companion.detachCompanion(port);
-    });
-    if (!appWindow.isDestroyed()) companion.attachCompanion(port);
-  }
-
-  async openMainWindowInstance(options: { focusMain?: boolean } = {}) {
-    const companion = this.#companion;
-    if (!companion || this.#windows.main || this.#closed) return;
-    const appWindow = this.#os.createWindow({
-      ...companion.getInitialMainBounds(), minWidth: MAIN_WINDOW_MIN_SIZE.width, minHeight: MAIN_WINDOW_MIN_SIZE.height,
-      title: 'WALLA', backgroundColor: companion.getState().theme === 'dark' ? '#171719' : '#FAF8F4',
-      ...(this.#os.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } } : {}),
-      maximizable: true, fullscreenable: true, resizable: true, show: false, webPreferences: this.webPreferences(),
-    });
-    this.#windows.main = appWindow;
-    let boundsTimer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleBoundsSave = () => {
-      if (appWindow.isDestroyed() || appWindow.isMinimized() || appWindow.isMaximized()) return;
-      if (boundsTimer) clearTimeout(boundsTimer);
-      boundsTimer = setTimeout(() => {
-        boundsTimer = null;
-        if (!appWindow.isDestroyed() && !appWindow.isMinimized() && !appWindow.isMaximized()) {
-          void this.#companion?.setMainBounds(appWindow.getBounds()).catch(() => {});
-        }
-      }, 300);
-    };
-    const port: MainWindowPort = {
-      show: () => appWindow.show(), hide: () => appWindow.hide(), focus: () => appWindow.focus(),
-      isMinimized: () => appWindow.isMinimized(), restore: () => appWindow.restore(), isDestroyed: () => appWindow.isDestroyed(),
-      sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
-    };
-    this.configureWindow(appWindow);
-    const handleMainBlur = () => { this.#companion?.handleMainBlur(); };
-    appWindow.on('focus', () => { this.#companion?.handleMainFocus(); });
-    appWindow.on('blur', handleMainBlur);
-    appWindow.on('hide', handleMainBlur);
-    appWindow.on('minimize', handleMainBlur);
-    appWindow.on('resize', scheduleBoundsSave);
-    appWindow.on('move', scheduleBoundsSave);
-    appWindow.on('close', event => {
-      if (this.#companion?.handleMainCloseRequested({ quitting: this.#closed }).preventDefault) {
-        (event as unknown as { preventDefault(): void }).preventDefault();
-      }
-    });
-    appWindow.on('closed', () => {
-      if (boundsTimer) clearTimeout(boundsTimer);
-      boundsTimer = null;
-      this.#companion?.detachMain(port);
-      if (this.#windows.main === appWindow) this.#windows.main = null;
-    });
-    try {
-      await appWindow.loadURL(this.windowUrl('main'));
-    } catch (error) {
-      if (this.#windows.main === appWindow) this.#windows.main = null;
-      companion.detachMain(port);
-      if (!appWindow.isDestroyed()) appWindow.destroy?.();
-      throw error;
-    }
-    appWindow.webContents.on?.('render-process-gone', () => {
-      if (boundsTimer) clearTimeout(boundsTimer);
-      boundsTimer = null;
-      if (this.#windows.main === appWindow) this.#windows.main = null;
-      companion.detachMain(port);
-      // A crashed workbench must hand the island back to click-through instead of trapping clicks.
-      companion.handleMainBlur();
-    });
-    if (!appWindow.isDestroyed()) {
-      companion.attachMain(port);
-      if (options.focusMain) appWindow.show();
-      else appWindow.showInactive();
-      // Cold start must not steal focus; only an explicit open request focuses the main window.
-      if (options.focusMain) appWindow.focus();
-    }
+    if (!companion) return;
+    const stop = this.#arbiter.setDesktopControlActive(banner !== null, () => companion.setDesktopControl(null));
+    companion.setDesktopControl(banner ? { ...banner, stopShortcutLabel: stop.label } : null);
   }
 }
 

@@ -1119,6 +1119,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const initialCompanion = await value('window:companion-state') as {
       surface: string; drawerOpen: boolean; drawerTab: string; stealth: boolean;
       hotkey: string; hotkeyConflict: boolean;
+      desktopControl: { taskId: string; targetApp: string; actionSummary: string; stopShortcutLabel: string } | null;
       bounds: { x: number; y: number; width: number; height: number };
       displayGeometry: {
         form: string; displayId: number; notchWidth: number; notchHeight: number; safeAreaTop: number;
@@ -1251,6 +1252,22 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.hideCount, 1);
     assert.equal(window.boundsWrites, boundsWritesBeforeSurfaces);
     assert.ok(tray.menu.some(item => item.label === '退出专注/投屏隐身'));
+    // 急停条接入：隐身中仍要可见可点，急停键随操控时长退，急停后回到隐身。
+    hostApp.app.updateDesktopControl({ taskId: 'task-1', targetApp: 'Finder', actionSummary: '整理桌面文件', stopShortcutLabel: '点击急停' });
+    const controlled = await value('window:companion-state') as typeof initialCompanion;
+    assert.equal(controlled.surface, 'desktop_control');
+    assert.deepEqual(controlled.desktopControl, {
+      taskId: 'task-1', targetApp: 'Finder', actionSummary: '整理桌面文件', stopShortcutLabel: '⌥Esc',
+    });
+    assert.equal(window.visible, true, '隐身/投屏时急停条必须可见');
+    assert.deepEqual(window.ignoreMouseEvents.at(-1), { ignore: false }, '急停条必须可点');
+    assert.equal(harness.shortcuts.has('Option+Esc'), true);
+    harness.shortcuts.get('Option+Esc')?.();
+    const stoppedByShortcut = await value('window:companion-state') as typeof initialCompanion;
+    assert.equal(stoppedByShortcut.desktopControl, null);
+    assert.equal(stoppedByShortcut.surface, 'stealth');
+    assert.equal(harness.shortcuts.has('Option+Esc'), false);
+    assert.equal(window.visible, false);
     const focusBeforeStealthBypass = window.focusCount;
     await value('window:companion-surface', { action: 'open_drawer', tab: 'chat', focus: false });
     assert.equal(window.visible, false, '隐身时被动表面请求不得显示窗口');

@@ -47,7 +47,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   companionState: CompanionWindowState = { previewTaskId: null, homeTaskId: null, hotkey: 'Alt+Space', hotkeyConflict: false,
     bounds: { x: 0, y: 0, width: 720, height: 560 }, surface: 'idle', drawerOpen: false, drawerTab: 'chat', stealth: false,
     displayGeometry: { form: 'notch', displayId: 1, notchWidth: 188, notchHeight: 38, safeAreaTop: 38, canvasWidth: 720, canvasHeight: 560 },
-    helperStatus: 'ready', theme: 'dark', reduceMotion: false };
+    helperStatus: 'ready', theme: 'dark', reduceMotion: false, desktopControl: null };
   usage: UsageSummary = { totals: totals(), entries: 0, byDay: [], byTask: [], byAgent: [], byModel: [] };
   screenSettings: ScreenSettings = { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: false };
   screenPermission: ScreenPermissionStatus = 'granted';

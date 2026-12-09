@@ -10,6 +10,7 @@ import {
   resolveDisplayGeometry,
   resolveIslandSurface,
 } from './island-machine.ts';
+import { desktopControlBannerSchema, type DesktopControlBanner } from './companion-state.ts';
 import type { IslandDisplayGeometry, IslandDrawerTab, IslandSurface } from './island-machine.ts';
 import type { HelperDisplayMetrics, HelperDragState, HelperDragZone, HelperStatus } from './macos-helper-contract.ts';
 
@@ -92,6 +93,7 @@ export interface CompanionWindowState {
   pendingNavigation?: OpenMainWindowInput;
   theme: AppTheme;
   reduceMotion: boolean;
+  desktopControl: DesktopControlBanner | null;
 }
 
 export const companionHandoffSchema = z.object({
@@ -275,6 +277,7 @@ export class DualWindowController {
   private drawerTab: IslandDrawerTab = 'chat';
   private stealth = false;
   private voiceListeningActive = false;
+  private desktopControl: DesktopControlBanner | null = null;
   private hovering = false;
   private dragInWakeZone = false;
   private hasActiveTasks = false;
@@ -389,7 +392,7 @@ export class DualWindowController {
   private currentSurface(): IslandSurface {
     return resolveIslandSurface({
       stealth: this.stealth,
-      desktopControlActive: false,
+      desktopControlActive: this.desktopControl !== null,
       voiceListeningActive: this.voiceListeningActive,
       dragInWakeZone: this.dragInWakeZone,
       drawerOpen: this.drawerOpen,
@@ -408,7 +411,7 @@ export class DualWindowController {
       bounds: { ...this.bounds }, surface: this.currentSurface(),
       drawerOpen: this.drawerOpen, drawerTab: this.drawerTab, stealth: this.stealth,
       displayGeometry: { ...this.displayGeometry }, helperStatus: this.helperStatus,
-      theme: this.theme, reduceMotion: this.reduceMotion,
+      theme: this.theme, reduceMotion: this.reduceMotion, desktopControl: this.desktopControl && { ...this.desktopControl },
       ...(this.commandTaskId ? { commandTaskId: this.commandTaskId } : {}),
       ...(this.unreadTaskIds.length ? { unreadTaskIds: [...this.unreadTaskIds] } : {}),
       ...(this.mainBounds ? { mainBounds: { ...this.mainBounds } } : {}),
@@ -499,7 +502,8 @@ export class DualWindowController {
 
   private syncPanelVisibility(): void {
     if (!this.companion || this.companion.isDestroyed()) return;
-    const shouldShow = !this.stealth && !this.appHidden;
+    // 急停条在投屏/专注隐身时也必须可见，否则用户失去唯一的就地中止入口。
+    const shouldShow = (!this.stealth || this.desktopControl !== null) && !this.appHidden;
     if (shouldShow && !this.companion.isVisible()) this.companion.showInactive();
     else if (!shouldShow && this.companion.isVisible()) this.companion.hide();
   }
@@ -515,7 +519,10 @@ export class DualWindowController {
   /** Host-owned click-through: only native drag needs the full canvas; every other surface is renderer hit-tested. */
   private applyMousePassthrough(): void {
     if (!this.companion || this.companion.isDestroyed() || !this.companion.setIgnoreMouseEvents) return;
-    const ignore = this.stealth || (!requiresFullCanvasPointerCapture(this.currentSurface()) && this.passthroughRequested);
+    // The emergency-stop banner must stay clickable even in stealth, so it wins over every click-through reason.
+    const ignore = this.desktopControl !== null
+      ? false
+      : this.stealth || (!requiresFullCanvasPointerCapture(this.currentSurface()) && this.passthroughRequested);
     if (this.lastIgnoreMouseEvents === ignore) return;
     this.companion.setIgnoreMouseEvents(ignore, ignore ? { forward: true } : undefined);
     this.lastIgnoreMouseEvents = ignore;
@@ -599,6 +606,15 @@ export class DualWindowController {
       }
     }
     return this.notify();
+  }
+
+  setDesktopControl(banner: DesktopControlBanner | null): void {
+    const next = banner === null ? null : desktopControlBannerSchema.parse(banner);
+    if (JSON.stringify(next) === JSON.stringify(this.desktopControl)) return;
+    this.desktopControl = next;
+    this.syncPanelVisibility();
+    this.applyMousePassthrough();
+    this.notify();
   }
 
   setMousePassthrough(input: { ignore: boolean }): CompanionWindowState {
