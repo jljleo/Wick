@@ -482,7 +482,7 @@ export class Workbench {
 
   sendTaskMessage(input: {
     taskId: string; sessionId?: string; text: string; requestId?: string; target?: BrowserTargetInput;
-    stagedImageIds?: string[];
+    stagedImageIds?: string[]; autoRuntimeContext?: string;
   }) {
     this.#assertTaskMutationIdle(input.taskId);
     const { task, member } = this.#taskTarget(input.taskId, input.sessionId);
@@ -502,11 +502,12 @@ export class Workbench {
       requestId: input.requestId,
       target,
       stagedImageIds,
+      autoRuntimeContext: input.autoRuntimeContext,
     });
     return { runId: run.id };
   }
 
-  async sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[] }) {
+  async sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[]; autoRuntimeContext?: string }) {
     const home = this.ensureHome();
     const stagedImageIds = this.#stagedIds(input.stagedImageIds);
     const text = this.#messageText(input.text, stagedImageIds, 20000);
@@ -514,7 +515,7 @@ export class Workbench {
     if (task.archivedAt) throw new UserError('请先取消归档，再继续任务。', 409);
     if (task.paused) throw new UserError('任务已暂停，请使用「调整并继续」。', 409);
     this.#assertBrowserOutcomeReviewed(home.id);
-    const run = this.sendMessage({ sessionId: home.primarySessionId, text, requestId: input.requestId, stagedImageIds });
+    const run = this.sendMessage({ sessionId: home.primarySessionId, text, requestId: input.requestId, stagedImageIds, autoRuntimeContext: input.autoRuntimeContext });
     await this.wait(home.primarySessionId);
     const finished = this.#store.agents.runs(home.primarySessionId).find(item => item.id === run.id);
     if (finished?.status !== 'succeeded') {
@@ -935,7 +936,7 @@ export class Workbench {
 
   #sendMessage(input: {
     sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
-    stagedImageIds?: string[];
+    stagedImageIds?: string[]; autoRuntimeContext?: string;
   }) {
     const { result, schedule } = this.#prepareMessage(input);
     schedule();
@@ -948,7 +949,7 @@ export class Workbench {
    */
   #prepareMessage(input: {
     sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
-    stagedImageIds?: string[];
+    stagedImageIds?: string[]; autoRuntimeContext?: string;
   }) {
     const member = this.#store.workspace.forSession(input.sessionId);
     if (!member) throw new UserError('找不到该任务会话。', 404);
@@ -977,6 +978,9 @@ export class Workbench {
     let abortWaiting: () => void = () => {};
     let captureMilestoneScreenshot: (reason: 'delivery' | 'user_input') => Promise<void> = async () => {};
     const turn = this.#store.agents.startTurn(input.sessionId, input.text, null, requestId, input.stagedImageIds);
+    const autoRuntimeContext = input.autoRuntimeContext?.trim() || null;
+    const withAutoContext = (base: string) => !autoRuntimeContext ? base
+      : base ? `${base}\n\n${autoRuntimeContext}` : autoRuntimeContext;
     // 启动失败必须同时回滚暂存图片并把 Run 收敛到终态：否则会留下永久 running 的幽灵执行。
     const failStart = (error: unknown) => {
       const message = failure(error);
@@ -991,8 +995,8 @@ export class Workbench {
         lane: home ? 'home' : 'task',
         runId: turn.id,
         text: turn.text,
-        runtimeContext: home ? () => this.#homeRuntimeContext()
-          : () => this.#taskRuntimeContext(input.sessionId),
+        runtimeContext: home ? async () => withAutoContext(await this.#homeRuntimeContext())
+          : async () => withAutoContext(await this.#taskRuntimeContext(input.sessionId)),
         contextPrompt: contextPrompt ?? undefined,
         handlers: signal => {
         const capabilityRun = () => ({
@@ -1115,7 +1119,7 @@ export class Workbench {
 
   sendMessage(input: {
     sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
-    stagedImageIds?: string[];
+    stagedImageIds?: string[]; autoRuntimeContext?: string;
   }) {
     return this.#sendMessage(input);
   }

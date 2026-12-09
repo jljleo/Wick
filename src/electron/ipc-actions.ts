@@ -30,6 +30,7 @@ import {
   stageImageAttachmentInputSchema,
 } from '../screen/screen-contract.ts';
 import type { ScreenCapability } from '../screen/screen-capability.ts';
+import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
   openVoicePermissionSettingsInputSchema,
   voiceModelIdInputSchema,
@@ -115,6 +116,7 @@ export interface IpcActionDependencies {
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
   screen?: ScreenCapability;
+  autoContext?: AutoContextSubmitter;
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
   openExternal(url: string): Promise<void>;
@@ -215,9 +217,10 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!input.text.trim() && !input.stagedImageIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
-  }), async input => {
+  }), async (input, meta) => {
     void dependencies.voice?.interruptPlayback();
-    return (await requireHome().sendHomeMessage(input)).detail;
+    const surface = meta.senderIsMain ? 'workbench' : 'island_text';
+    return (await requireHome().sendHomeMessage({ ...input, surface })).detail;
   });
   register('reassignContinuedTask', z.object({ dispatchId: z.uuid() }).strict(),
     input => requireHome().reassignContinuedTask(input));
@@ -250,10 +253,14 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!input.text.trim() && !input.stagedImageIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
-  }), input => {
+  }), async (input, meta) => {
     void dependencies.voice?.interruptPlayback();
+    const surface = meta.senderIsMain ? 'workbench' : 'island_text';
+    const auto = await dependencies.autoContext?.apply({ surface, stagedImageIds: input.stagedImageIds });
     return lead.sendTaskMessage({
       ...input,
+      stagedImageIds: auto?.stagedImageIds ?? input.stagedImageIds,
+      autoRuntimeContext: auto?.runtimeContextBlock ?? undefined,
       target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
     });
   });
@@ -316,7 +323,14 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('setCompanionStealth', setCompanionStealthInputSchema, input => companion.setStealth(input.stealth));
   register('setCompanionMousePassthrough', setCompanionMousePassthroughInputSchema, input => companion.setMousePassthrough(input));
   register('setCompanionHover', setCompanionHoverInputSchema, input => companion.setHover(input.hovering));
-  register('setCompanionSurface', setCompanionSurfaceInputSchema, input => companion.handleSurface(input));
+  register('setCompanionSurface', setCompanionSurfaceInputSchema, input => {
+    if (input.action === 'open_drawer') {
+      // Island text entry: remember the frontmost app now, capture only when the user submits.
+      dependencies.autoContext?.clearSummonTarget?.();
+      void dependencies.autoContext?.noteSummonTarget?.();
+    }
+    return companion.handleSurface(input);
+  });
   register('setCompanionHotkey', setCompanionHotkeyInputSchema, async input => {
     const voiceHotkey: string | undefined = (await dependencies.voice?.getState())?.settings.voiceHotkey;
     if (input.hotkey !== 'disabled' && voiceHotkey && voiceHotkey !== 'disabled' && voiceHotkey === input.hotkey) {

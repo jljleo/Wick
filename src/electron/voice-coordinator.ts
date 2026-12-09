@@ -5,6 +5,7 @@ import type {
 } from '../voice/voice-contract.ts';
 import type { BrowserTargetContext } from '../core/workbench.ts';
 import type { HomeCoordinatorPort } from './home-coordinator.ts';
+import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import type { StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
 
 export type VoiceOrigin = {
@@ -29,6 +30,7 @@ export class VoiceCoordinator {
   readonly #wake: () => void;
   readonly #draft: (draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin) => void;
   readonly #submitted: (input: { scope: string; taskId: string; runId: string; imageIds: string[] }) => void;
+  readonly #autoContext: AutoContextSubmitter | undefined;
   readonly #runs = new Map<string, { scope: 'home' | 'task'; taskId: string }>();
   #pendingContext: { stagedImageIds?: string[]; browserTarget?: BrowserTargetContext } | null = null;
   #pendingOrigin: VoiceOrigin = { window: 'companion', scope: 'companion' };
@@ -41,6 +43,7 @@ export class VoiceCoordinator {
     wake: () => void;
     draft: (draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin) => void;
     submitted: (input: { scope: string; taskId: string; runId: string; imageIds: string[] }) => void;
+    autoContext?: AutoContextSubmitter;
   }) {
     this.#voice = input.voice;
     this.#home = input.home;
@@ -48,6 +51,7 @@ export class VoiceCoordinator {
     this.#wake = input.wake;
     this.#draft = input.draft;
     this.#submitted = input.submitted;
+    this.#autoContext = input.autoContext;
   }
 
   async startCapture(input: {
@@ -88,6 +92,9 @@ export class VoiceCoordinator {
   prepareHotkeyCapture(): void {
     this.#pendingContext = null;
     this.#pendingOrigin = { window: 'companion', scope: 'companion' };
+    // Hotkey press is the summon: remember the target app now, capture pixels only at submit.
+    this.#autoContext?.clearSummonTarget?.();
+    void this.#autoContext?.noteSummonTarget?.();
   }
 
   clearPendingContext(): void {
@@ -114,6 +121,7 @@ export class VoiceCoordinator {
         const result = await this.#home.sendHomeMessage({
           text: delivery.text,
           requestId: crypto.randomUUID(),
+          surface: 'global_voice',
           ...(context?.stagedImageIds?.length ? { stagedImageIds: context.stagedImageIds } : {}),
         });
         const homeId = result.detail.home.id;
@@ -124,11 +132,14 @@ export class VoiceCoordinator {
         return;
       }
       const taskId = delivery.target.taskId;
+      const auto = await this.#autoContext?.apply({ surface: 'global_voice', stagedImageIds: context?.stagedImageIds });
+      const stagedImageIds = auto?.stagedImageIds ?? context?.stagedImageIds;
       const result = this.#lead.sendTaskMessage({
         taskId,
         text: delivery.text,
         requestId: crypto.randomUUID(),
-        ...(context?.stagedImageIds?.length ? { stagedImageIds: context.stagedImageIds } : {}),
+        ...(stagedImageIds?.length ? { stagedImageIds } : {}),
+        ...(auto?.runtimeContextBlock ? { autoRuntimeContext: auto.runtimeContextBlock } : {}),
         ...(context?.browserTarget ? { target: () => context.browserTarget! } : {}),
       });
       this.#runs.set(result.runId, { scope: 'task', taskId });
@@ -136,8 +147,8 @@ export class VoiceCoordinator {
         const oldest = this.#runs.keys().next().value;
         if (oldest) this.#runs.delete(oldest);
       }
-      if (context?.stagedImageIds?.length) {
-        this.#submitted({ scope: origin.scope, taskId, runId: result.runId, imageIds: context.stagedImageIds });
+      if (stagedImageIds?.length) {
+        this.#submitted({ scope: origin.scope, taskId, runId: result.runId, imageIds: stagedImageIds });
       }
     } catch (error) {
       this.#draft({

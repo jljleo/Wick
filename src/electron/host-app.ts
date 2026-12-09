@@ -31,6 +31,8 @@ import type { DesktopControlBanner } from './companion-state.ts';
 import { createDeliveryObserver, summarizeIslandEnvironment } from './delivery-observer.ts';
 import type { DeliveryTask } from './delivery-observer.ts';
 import { MacosHelperSupervisor, resolveMacosHelperBinaryPath } from './macos-helper.ts';
+import { MacosHelperDesktopOsPort, type DesktopOsPort } from '../desktop/desktop-os-port.ts';
+import { AutoContextCoordinator, createAutoContextSubmitter, type AutoContextSubmitter } from '../screen/auto-context.ts';
 import type { MacosHelperChildProcess } from './macos-helper.ts';
 import type { AgentRuntime } from '../core/agent-contract.ts';
 import type { IpcAgentRuntime } from './ipc-actions.ts';
@@ -149,6 +151,8 @@ export type HostOs = {
     getAllDisplays(): Array<{ id: number; bounds: Rect; workArea: Rect }>;
   };
   screen: ScreenOsPort;
+  /** Optional native desktop port override; production uses the macOS helper when ready. */
+  desktop?: DesktopOsPort;
   shell: { openExternal(url: string): Promise<void>; openPath?(path: string): Promise<string>; showItemInFolder?(path: string): void };
   forkUtilityProcess(input: { entry: string; args: string[]; env: Record<string, string>; serviceName: string }): HostChildProcess;
   spawnNativeHelper?(binaryPath: string): MacosHelperChildProcess;
@@ -236,6 +240,7 @@ export class HostApp {
   #store: Store | null = null;
   #agentRuntime: HostAgentRuntime | null = null;
   #screen: ScreenCapability | null = null;
+  #autoContext: AutoContextSubmitter | null = null;
   #browserBridge: BrowserBridgeServer | null = null;
   #ready = false;
   #closing: Promise<void> | null = null;
@@ -434,8 +439,10 @@ export class HostApp {
     this.#logger.info('agent.loaded');
     this.#store = new Store(join(dataDirectory, TASK_DATABASE));
     const runtime = this.#agentRuntime;
+    const desktop = this.#os.desktop ?? (this.#helper ? new MacosHelperDesktopOsPort(this.#helper) : null);
     const screen = new ScreenCapability({
       port: os.screen,
+      desktop,
       preferences: new ScreenPreferences(dataDirectory),
       createThumbnail: async (bytes, mimeType) => os.screen.createThumbnail?.(bytes, mimeType) ?? null,
     });
@@ -463,8 +470,18 @@ export class HostApp {
       activeForegroundTab: () => this.#browserBridge?.getActiveForegroundTab() ?? null,
     });
     await this.#lead.recover();
+    this.#autoContext = createAutoContextSubmitter({
+      coordinator: new AutoContextCoordinator({
+        preferences: screen.preferences,
+        desktop,
+        selfPid: process.pid,
+        captureFrame: ({ excludePid }) => screen.captureSingleFrame({ excludePid }),
+      }),
+      stageFrame: image => screen.stageEphemeralAutoFrame(image),
+    });
     this.#home = new HomeCoordinator({
       lead: this.#lead,
+      autoContext: this.#autoContext,
       legacyHomeTaskId: () => this.#companion?.getState().homeTaskId ?? null,
       onMigrated: taskId => { void this.#companion?.setPreferences({ homeTaskId: taskId }).catch(() => {}); },
     });
@@ -481,6 +498,7 @@ export class HostApp {
       wake: () => this.#wakeForVoice(),
       draft: (draft, origin) => this.#deliverVoiceDraft(draft, origin),
       submitted: event => this.#dispatchVoiceSubmitted(event),
+      autoContext: this.#autoContext ?? undefined,
     });
     this.#delivery.reset(this.#lead.workspace().tasks);
     await this.#initVoice(dataDirectory, logDirectory);
@@ -959,6 +977,7 @@ export class HostApp {
       {
         lead, companion, store, agentRuntime, browserBridge,
         screen: this.#screen ?? undefined,
+        autoContext: this.#autoContext ?? undefined,
         voice: this.#voicePort(),
         home: this.#home ?? undefined,
         openExternal: url => os.shell.openExternal(url),

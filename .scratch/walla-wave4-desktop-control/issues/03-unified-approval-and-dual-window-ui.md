@@ -7,7 +7,7 @@
 
 **Blocked by:** 01 (Vision-Only 模型目录收口与 `CapabilityHub` 看屏接管)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership:**
 - **Owned files**:

@@ -21,10 +21,11 @@ import {
   type ScreenWindowSource,
 } from './screen-contract.ts';
 import type { ScreenPreferences } from './screen-preferences.ts';
+import { mapDesktopError, type DesktopOsPort } from '../desktop/desktop-os-port.ts';
 
 type ImageMimeType = StagedImageView['mimeType'];
 type ImageThumbnail = { bytes: Buffer; mimeType: ImageMimeType };
-type StagedEntry = { view: StagedImageView; bytes: Buffer; stagedAt: number };
+type StagedEntry = { view: StagedImageView; bytes: Buffer; stagedAt: number; auto?: true };
 type PendingConsumption = {
   sessionId: string;
   files: Array<{ path: string; ino: bigint; ctimeNs: bigint }>;
@@ -75,6 +76,8 @@ async function readMagic(file: string) {
 
 export interface ScreenCapabilityOptions {
   port?: ScreenOsPort;
+  /** ScreenCaptureKit-first desktop port; absent on hosts without the native helper. */
+  desktop?: DesktopOsPort | null;
   preferences: ScreenPreferences;
   createThumbnail?: (bytes: Buffer, mimeType: ImageMimeType) => Promise<ImageThumbnail | null>;
   stagedTtlMs?: number;
@@ -86,6 +89,7 @@ export class ScreenCapability implements CapabilityAdapter {
   readonly id = 'screen';
   readonly preferences: ScreenPreferences;
   readonly #port: ScreenOsPort;
+  readonly #desktop: DesktopOsPort | null;
   readonly #staged = new Map<string, StagedEntry>();
   readonly #pending = new Map<string, PendingConsumption>();
   // Run 已消费但尚未结算的附件事件：只有 succeeded 的 Run 才能把它落库。
@@ -106,6 +110,7 @@ export class ScreenCapability implements CapabilityAdapter {
       captureWindow: async () => { throw new UserError('屏幕捕获服务不可用。', 503); },
     };
     this.preferences = input.preferences;
+    this.#desktop = input.desktop ?? null;
     this.#createThumbnail = input.createThumbnail;
     this.#stagedTtlMs = input.stagedTtlMs ?? defaultStagedTtlMs;
     if (this.#stagedTtlMs > 0) {
@@ -122,6 +127,46 @@ export class ScreenCapability implements CapabilityAdapter {
     const mimeType = detectImageMime(result.png);
     if (mimeType !== 'image/png') throw new UserError('看屏服务没有返回有效 PNG。', 502);
     return this.#stage(capture.mode === 'cursor-display' ? 'screen' : 'window', result.label, result.png);
+  }
+
+  /**
+   * One independent frame grab, decoupled from submit callbacks so the future voice
+   * annotation canvas can reuse it. ScreenCaptureKit first, Electron captive path otherwise.
+   */
+  async captureSingleFrame(input: { excludePid?: number; maxLongEdge?: number } = {}): Promise<{
+    image: PromptImage;
+    appName: string | null;
+    windowTitle: string | null;
+  }> {
+    if (this.#desktop) {
+      try {
+        const shot = await this.#desktop.captureScreen({
+          target: 'frontmost_window',
+          ...(input.excludePid ? { excludePid: input.excludePid } : {}),
+          maxLongEdge: input.maxLongEdge ?? 1600,
+          format: 'jpeg',
+        });
+        return {
+          image: { data: shot.dataBase64, mimeType: shot.mimeType },
+          appName: shot.appName,
+          windowTitle: shot.windowTitle,
+        };
+      } catch (error) {
+        const mapped = mapDesktopError(error);
+        // macOS <14 or a sleeping helper falls back; permission and real failures must not.
+        if (mapped.code !== 'unsupported_os' && mapped.code !== 'helper_unavailable') throw mapped;
+      }
+    }
+    const fallback = await this.#port.captureCursorDisplay();
+    const mimeType = detectImageMime(fallback.png);
+    if (mimeType !== 'image/png') throw new UserError('看屏服务没有返回有效 PNG。', 502);
+    return { image: { data: fallback.png.toString('base64'), mimeType }, appName: null, windowTitle: null };
+  }
+
+  /** Auto-capture frames live only in memory: never staged as a task file, never persisted. */
+  async stageEphemeralAutoFrame(image: PromptImage): Promise<StagedImageView> {
+    const bytes = Buffer.from(image.data, 'base64');
+    return this.#stage('screen', '自动看屏', bytes, true);
   }
 
   getSettings(): Promise<ScreenSettings> {
@@ -188,7 +233,7 @@ export class ScreenCapability implements CapabilityAdapter {
     run: CapabilityRun,
     ids: string[],
     options: { ephemeral: boolean },
-  ): Promise<{ images: PromptImage[]; event: AgentEvent }> {
+  ): Promise<{ images: PromptImage[]; event: AgentEvent; ephemeral: boolean }> {
     return this.#serialize(run.runId, () => this.#consume(run, ids, options));
   }
 
@@ -196,7 +241,7 @@ export class ScreenCapability implements CapabilityAdapter {
     run: CapabilityRun,
     ids: string[],
     options: { ephemeral: boolean },
-  ): Promise<{ images: PromptImage[]; event: AgentEvent }> {
+  ): Promise<{ images: PromptImage[]; event: AgentEvent; ephemeral: boolean }> {
     if (run.signal.aborted) throw new UserError('本次请求已停止。', 409);
     this.#evictExpired();
     if (!run.active()) throw new UserError('当前任务已结束。', 409);
@@ -210,14 +255,16 @@ export class ScreenCapability implements CapabilityAdapter {
       if (!entry) throw new UserError('有暂存图片不存在或已被发送，请重新添加后重试。', 404);
       entries.set(id, entry);
     }
+    // 自动看屏帧强制整轮纯内存，无论用户是否开启 ephemeral 设置。
+    const ephemeral = options.ephemeral || [...entries.values()].some(entry => entry.auto === true);
 
     const attachments = [...entries.values()].map(({ view }) => ({
       id: view.id,
       source: view.source,
       label: view.label,
       mimeType: view.mimeType,
-      path: options.ephemeral ? null : `screen-${view.id}.${extensionFor(view.mimeType)}`,
-      ephemeral: options.ephemeral,
+      path: ephemeral ? null : `screen-${view.id}.${extensionFor(view.mimeType)}`,
+      ephemeral,
     }));
     const event = eventSchema.parse({
       kind: 'status',
@@ -232,7 +279,7 @@ export class ScreenCapability implements CapabilityAdapter {
     const files: Array<{ path: string; ino: bigint; ctimeNs: bigint }> = [];
     this.#pending.set(run.runId, { sessionId: run.session.sessionId, files, entries });
 
-    if (!options.ephemeral) {
+    if (!ephemeral) {
       try {
         await mkdir(run.session.directory, { recursive: true, mode: 0o700 });
         for (const attachment of attachments) {
@@ -263,7 +310,7 @@ export class ScreenCapability implements CapabilityAdapter {
 
     for (const id of ids) this.#staged.delete(id);
     this.#runEvents.set(run.runId, { sessionId: run.session.sessionId, event });
-    return { images, event };
+    return { images, event, ephemeral };
   }
 
   async prepareRunAttachments(
@@ -273,7 +320,7 @@ export class ScreenCapability implements CapabilityAdapter {
   ): Promise<CapabilityPreparedAttachments | null> {
     const ephemeral = options.ephemeral ?? (await this.preferences.load()).ephemeral;
     const consumed = await this.consumeForRun(run, attachmentIds, { ephemeral });
-    return { images: consumed.images, event: consumed.event, ephemeral, consumedIds: [...attachmentIds] };
+    return { images: consumed.images, event: consumed.event, ephemeral: consumed.ephemeral, consumedIds: [...attachmentIds] };
   }
 
   commitRunAttachments(runId: string): AgentEvent | null {
@@ -408,7 +455,7 @@ export class ScreenCapability implements CapabilityAdapter {
     }
   }
 
-  async #stage(source: StagedImageSource, rawLabel: string, bytes: Buffer): Promise<StagedImageView> {
+  async #stage(source: StagedImageSource, rawLabel: string, bytes: Buffer, auto = false): Promise<StagedImageView> {
     this.#evictExpired();
     if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new UserError('图片内容为空。', 415);
     if (bytes.length > MAX_IMAGE_BYTES) throw new UserError('单张图片超过 32 MiB 大小限制。', 413);
@@ -432,7 +479,7 @@ export class ScreenCapability implements CapabilityAdapter {
       previewDataUrl: `data:${previewMime};base64,${previewBytes.toString('base64')}`,
       byteLength: bytes.length,
     });
-    this.#staged.set(view.id, { view, bytes: Buffer.from(bytes), stagedAt: Date.now() });
+    this.#staged.set(view.id, { view, bytes: Buffer.from(bytes), stagedAt: Date.now(), ...(auto ? { auto: true as const } : {}) });
     return { ...view };
   }
 
