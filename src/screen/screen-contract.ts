@@ -1,12 +1,26 @@
 import { z } from 'zod';
 import { MAX_IMAGE_BASE64_LENGTH } from '../core/agent-contract.ts';
 
-export const screenSettingsSchema = z.object({
+export const screenSettingsV1Schema = z.object({
   version: z.literal(1),
   ephemeral: z.boolean(),
 }).strict();
 
+export const screenSettingsSchema = z.object({
+  version: z.literal(2),
+  autoContextEnabled: z.boolean(),
+  desktopControlEnabled: z.boolean(),
+  ephemeral: z.boolean(),
+}).strict();
+
+export const screenSettingsPatchSchema = z.object({
+  autoContextEnabled: z.boolean().optional(),
+  desktopControlEnabled: z.boolean().optional(),
+  ephemeral: z.boolean().optional(),
+}).strict();
+
 export type ScreenSettings = z.infer<typeof screenSettingsSchema>;
+export type ScreenSettingsPatch = z.infer<typeof screenSettingsPatchSchema>;
 
 export const screenPermissionStatusSchema = z.enum([
   'granted',

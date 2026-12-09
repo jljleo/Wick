@@ -158,10 +158,11 @@ export async function piCatalog(
     const authTypes: PiCatalog[number]['authTypes'] = [];
     if (provider.auth.apiKey) authTypes.push('api_key'); if (provider.auth.oauth) authTypes.push('oauth');
     return { id: provider.id, name: provider.name, authTypes,
-    models: runtime.getModels(provider.id).map(model => ({ id: model.id, name: model.name,
-      thinkingLevels: getSupportedThinkingLevels(model), supportsImage: model.input.includes('image') })),
+    // 静默看屏默认开启，目录里只留能读图的模型；supportsImage 恒为 true 供前缀缓存指纹使用。
+    models: runtime.getModels(provider.id).filter(model => model.input.includes('image')).map(model => ({ id: model.id, name: model.name,
+      thinkingLevels: getSupportedThinkingLevels(model), supportsImage: true })),
     configured: runtime.hasConfiguredAuth(provider.id),
-  }; });
+  }; }).filter(provider => provider.models.length > 0);
   const openai = catalog.find(provider => provider.id === 'openai');
   if (openai && runtime.isUsingOAuth('openai')) {
     const cached = options.cacheDirectory ? await readOpenAIAccountCache(options.cacheDirectory, openai.models) : null;

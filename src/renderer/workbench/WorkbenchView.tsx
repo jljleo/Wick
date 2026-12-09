@@ -9,7 +9,7 @@ import { ImageContextBar } from '../components/ImageContextBar.tsx';
 import { VoiceInputButton } from '../components/VoiceInputButton.tsx';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { modelSupportsImage, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
+import { sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { TaskSidebar } from './TaskSidebar.tsx';
 import { TaskDetail } from './TaskDetail.tsx';
@@ -52,7 +52,6 @@ export function WorkbenchView({
   const localScope: ScreenInputScope = 'draft';
   const localScreenContext = useAppStore(state => state.screenContexts[localScope]);
   const localImages = localScreenContext?.stagedImages ?? [];
-  const localSupportsImage = modelSupportsImage(agent, agent?.settings.agent);
   const selected = workspace?.tasks.find(task => task.id === selectedTaskId);
   const refresh = useAppStore(state => state.refreshWorkspace);
   const refreshTask = useAppStore(state => state.refreshTask);
@@ -160,10 +159,6 @@ export function WorkbenchView({
     const text = localDraft.text.trim();
     const stagedImageIds = localImages.map(image => image.id);
     if (!text && !stagedImageIds.length) return;
-    if (stagedImageIds.length && !localSupportsImage) {
-      setMainError('当前模型不支持图片输入，请先切换支持视觉的模型。');
-      return;
-    }
     if (text.length > 20000) {
       setMainError('内容不能超过 20000 字。');
       return;
@@ -307,8 +302,6 @@ export function WorkbenchView({
                     <ImageContextBar
                       scope={localScope}
                       disabled={creating}
-                      supportsImage={localSupportsImage}
-                      onOpenModelSettings={() => onOpenSettings('model-usage')}
                     />
                   </div>
 
@@ -342,7 +335,7 @@ export function WorkbenchView({
                       <ComposerModelPicker align="end" />
                       <ComposerSendButton
                         label={creating ? '创建中' : '发送'}
-                        variant={unconfigured || (localImages.length > 0 && !localSupportsImage) ? 'secondary' : 'primary'}
+                        variant={unconfigured ? 'secondary' : 'primary'}
                         disabled={creating || (!localDraft.text.trim() && !localImages.length)}
                       />
                     </div>

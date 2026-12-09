@@ -83,6 +83,7 @@ export class PiHost implements AgentRuntime {
     if (!selection.provider || !selection.model) throw new UserError('模型供应商和模型必须同时选择。');
     const model = this.#catalog.find(provider => provider.id === selection.provider)?.models.find(item => item.id === selection.model);
     if (!model) throw new UserError('请选择模型目录中的提供商和模型。');
+    if (!model.supportsImage) throw new UserError('请选择支持视觉输入的模型。', 400);
     if (model.thinkingLevels.includes(selection.thinkingLevel)) return selection;
     return { ...selection, thinkingLevel: model.thinkingLevels.includes('medium') ? 'medium' : model.thinkingLevels[0] ?? 'off' };
   }

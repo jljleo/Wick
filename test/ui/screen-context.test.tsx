@@ -203,28 +203,25 @@ describe('WALLA multimodal context', () => {
     expect(screen.queryByRole('button', { name: '预览图片 页面截图.png' })).not.toBeInTheDocument();
   });
 
-  test('非视觉模型发送前阻断并保留图片，提供模型设置入口', async () => {
+  test('目录内模型统一支持看图：粘贴图片直接随消息发送且无设置跳转提示', async () => {
     const fake = new FakeGoalLeadBridge();
-    configure(fake, false);
-    const task = fake.seedTask({ title: '文本模型任务' });
+    configure(fake);
+    const task = fake.seedTask({ title: '视觉模型任务' });
     await mount(fake, task.id);
     const textarea = await screen.findByLabelText('任务消息');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('视觉输入.png')]) });
     await screen.findByRole('button', { name: '预览图片 视觉输入.png' });
     await userEvent.type(textarea, '请分析这张图');
 
-    expect(screen.getByText('当前模型不支持图片输入。')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '切换支持视觉的模型' }));
-    expect(textarea).toHaveValue('请分析这张图');
-    expect(screen.getByRole('button', { name: '预览图片 视觉输入.png' })).toBeInTheDocument();
-    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{
-      view: 'settings', settingsSection: 'model-usage', taskId: task.id,
-    }]);
+    expect(screen.queryByText('当前模型不支持图片输入。')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '切换支持视觉的模型' })).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('当前模型不支持图片输入');
-    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
-    expect(screen.getByRole('button', { name: '预览图片 视觉输入.png' })).toBeInTheDocument();
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({
+      text: '请分析这张图',
+      stagedImageIds: [expect.any(String)],
+    });
   });
 
   test('屏幕权限未授权时显示系统设置引导且不阻断文字、浏览器或粘贴图片', async () => {
@@ -716,7 +713,6 @@ test('S09-1：图片条卸载与外部删除都会释放浮层状态，避免锁
   const view = render(
     <ImageContextBar
       scope="permanent"
-      supportsImage
       onPreviewOpenChange={open => previewChanges.push(open)}
       onWindowPickerOpenChange={open => pickerChanges.push(open)}
     />,

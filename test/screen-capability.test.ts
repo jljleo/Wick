@@ -56,12 +56,14 @@ test('屏幕偏好缺失时使用默认值，首次写入以 0600 权限原子�
   const f = await fixture();
   const preferences = new ScreenPreferences(f.dataDirectory);
   try {
-    assert.deepEqual(await preferences.get(), { version: 1, ephemeral: false });
-    assert.deepEqual(await preferences.set({ version: 1, ephemeral: true }), {
-      version: 1,
+    assert.deepEqual(await preferences.load(), { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: false });
+    assert.deepEqual(await preferences.set({ ephemeral: true }), {
+      version: 2,
+      autoContextEnabled: true,
+      desktopControlEnabled: true,
       ephemeral: true,
     });
-    assert.deepEqual(await preferences.get(), { version: 1, ephemeral: true });
+    assert.deepEqual(await preferences.load(), { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: true });
     const file = join(f.dataDirectory, 'screen-settings.json');
     assert.equal((await stat(file)).mode & 0o777, 0o600);
   } finally {
@@ -69,15 +71,32 @@ test('屏幕偏好缺失时使用默认值，首次写入以 0600 权限原子�
   }
 });
 
-test('屏幕偏好损坏时明确报错且绝不静默覆盖原文件', async () => {
+test('屏幕偏好从 v1 平滑升级并在缺字段时回退默认开关', async () => {
   const f = await fixture();
+  const preferences = new ScreenPreferences(f.dataDirectory);
+  try {
+    await mkdir(f.dataDirectory, { recursive: true });
+    const file = join(f.dataDirectory, 'screen-settings.json');
+    await writeFile(file, '{"version":1,"ephemeral":true}\n');
+    assert.deepEqual(await preferences.load(), {
+      version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: true,
+    });
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
+      version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: true,
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+test('屏幕偏好损坏时明确报错且绝不静默覆盖原文件', async () => {  const f = await fixture();
   const preferences = new ScreenPreferences(f.dataDirectory);
   try {
     await mkdir(f.dataDirectory, { recursive: true });
     const file = join(f.dataDirectory, 'screen-settings.json');
     const corrupt = '{"version":1,"ephemeral":true,"unknown":true}\n';
     await writeFile(file, corrupt);
-    await assert.rejects(preferences.get(), error => {
+    await assert.rejects(preferences.load(), error => {
       assert.equal((error as { status?: number }).status, 500);
       assert.match((error as Error).message, /设置文件无效.*原文件已保留/);
       return true;

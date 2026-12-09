@@ -59,19 +59,13 @@ async function until(predicate: () => boolean | Promise<boolean>) {
   throw new Error('E2E harness timed out');
 }
 
-function catalog(supportsTextImage = false): AgentState['catalog'] {
+function catalog(): AgentState['catalog'] {
   return [{
     id: 'fixture',
     name: 'Fixture',
     configured: true,
     authTypes: ['api_key'],
     models: [
-      {
-        id: 'text-model',
-        name: 'Text',
-        thinkingLevels: ['medium', 'high'],
-        supportsImage: supportsTextImage,
-      },
       {
         id: 'vision-model',
         name: 'Vision',
@@ -209,7 +203,7 @@ async function createHarness() {
   class FixtureRuntime implements HostAgentRuntime {
     settings: PiSettings = {
       ...visionSettings,
-      agent: { provider: 'fixture', model: 'text-model', thinkingLevel: 'medium' },
+      agent: { provider: 'fixture', model: 'vision-model', thinkingLevel: 'medium' },
     };
     runtime: Awaited<ReturnType<typeof createPiRuntime>> | null = null;
     faux: ReturnType<typeof fauxProvider> | null = null;
@@ -222,7 +216,6 @@ async function createHarness() {
         provider: 'fixture',
         tokensPerSecond: 10_000,
         models: [
-          { id: 'text-model', name: 'Text', input: ['text'] },
           { id: 'vision-model', name: 'Vision', input: ['text', 'image'] },
         ],
       });
@@ -406,7 +399,7 @@ async function createHarness() {
 test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务清理与阅后即焚双零留存', async () => {
   const harness = await createHarness();
   try {
-    const textTask = await harness.value<TaskSummary>('tasks:create', { title: '文本模型护栏' });
+    const textTask = await harness.value<TaskSummary>('tasks:create', { title: '纯文本历史' });
     harness.runtime.faux!.setResponses([reply('先保留纯文本历史。')]);
     await harness.value('tasks:send', {
       taskId: textTask.id,
@@ -421,20 +414,8 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
       mimeType: 'image/png',
       dataBase64: testPixelPng.toString('base64'),
     });
-    const retainedViews = await harness.value<StagedImageView[]>('screen:staged-images', { ids: [retained.id] });
-    assert.deepEqual(retainedViews.map(image => image.id), [retained.id]);
     const retryRequestId = randomUUID();
-    const blocked = await harness.rejected('tasks:send', {
-      taskId: textTask.id,
-      text: '分析图片',
-      requestId: retryRequestId,
-      stagedImageIds: [retained.id],
-    });
-    assert.equal(blocked?.code, 'GOALLEAD_400');
-    assert.match(blocked?.message ?? '', /不支持图片输入/);
 
-    const { agent: visionSelection } = visionSettings;
-    await harness.value<TaskSummary>('tasks:model', { taskId: textTask.id, ...visionSelection });
     harness.runtime.faux!.setResponses([(context, _options, _state, model) => {
       assert.equal(model.id, 'vision-model', '常驻 Worker 必须使用用户刚选择的视觉模型');
       assert.ok(context.messages.some(message => message.role === 'user' && JSON.stringify(message).includes('先进行纯文本沟通')),
@@ -461,7 +442,6 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
     const browserSocket = await harness.pairBrowser();
     const persistedTask = await harness.value<TaskSummary>('tasks:create', { title: '多图与网页共存' });
     // 任务级模型：多图任务需要自己选择视觉模型，不再继承全局开关。
-    await harness.value<TaskSummary>('tasks:model', { taskId: persistedTask.id, ...visionSelection });
     const screen = await harness.value<StagedImageView>('screen:capture', { mode: 'cursor-display' });
     const pasted = await harness.value<StagedImageView>('screen:stage-image', {
       source: 'paste',
@@ -542,9 +522,8 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
     assert.ok(browserTree.browsers.some(browser =>
       browser.browserId === 'fixture-browser' && browser.tabs.some(tab => tab.tabId === 17)));
 
-    await harness.value('screen:set-settings', { version: 1, ephemeral: true });
+    await harness.value('screen:set-settings', { ephemeral: true });
     const ephemeralTask = await harness.value<TaskSummary>('tasks:create', { title: '阅后即焚' });
-    await harness.value<TaskSummary>('tasks:model', { taskId: ephemeralTask.id, ...visionSelection });
     const ephemeralScreen = await harness.value<StagedImageView>('screen:capture', { mode: 'cursor-display' });
     const ephemeralPaste = await harness.value<StagedImageView>('screen:stage-image', {
       source: 'paste',

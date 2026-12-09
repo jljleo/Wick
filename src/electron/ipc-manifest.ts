@@ -66,7 +66,6 @@ export const IPC_MANIFEST = {
   listScreenWindows: { channel: 'screen:list-windows', packArgs: 'none' },
   captureScreen: { channel: 'screen:capture', packArgs: 'single' },
   stageImageAttachment: { channel: 'screen:stage-image', packArgs: 'single' },
-  getStagedImages: { channel: 'screen:staged-images', packArgs: 'single' },
   adoptStagedImages: { channel: 'screen:adopt-images', packArgs: 'single' },
   discardStagedImage: { channel: 'screen:discard-image', packArgs: 'single' },
   getVoiceState: { channel: 'voice:get-state', packArgs: 'none' },

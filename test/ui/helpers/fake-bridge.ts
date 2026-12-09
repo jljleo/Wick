@@ -8,7 +8,7 @@ import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../../src/browse
 import type { HomeDetail, TaskDetail, TaskSummary, TaskSubmission, UsageSummary, WorkspaceSnapshot } from '../../../src/storage/workspace-contract.ts';
 import { needsBrowserOutcomeReview } from '../../../src/renderer/store/app-store.ts';
 import type {
-  ScreenPermissionStatus, ScreenSettings, ScreenWindowSource, StageImageAttachmentInput, StagedImageView,
+  ScreenPermissionStatus, ScreenSettings, ScreenSettingsPatch, ScreenWindowSource, StageImageAttachmentInput, StagedImageView,
   CaptureScreenInput,
 } from '../../../src/screen/screen-contract.ts';
 
@@ -49,7 +49,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     displayGeometry: { form: 'notch', displayId: 1, notchWidth: 188, notchHeight: 38, safeAreaTop: 38, canvasWidth: 720, canvasHeight: 560 },
     helperStatus: 'ready', theme: 'dark', reduceMotion: false };
   usage: UsageSummary = { totals: totals(), entries: 0, byDay: [], byTask: [], byAgent: [], byModel: [] };
-  screenSettings: ScreenSettings = { version: 1, ephemeral: false };
+  screenSettings: ScreenSettings = { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: false };
   screenPermission: ScreenPermissionStatus = 'granted';
   screenWindows: ScreenWindowSource[] = [];
   submission: TaskSubmission = 'not-applied';
@@ -341,8 +341,8 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   respondToTaskPlan(input: Parameters<GoalLeadApi['respondToTaskPlan']>[0]) { return this.run('respondToTaskPlan', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.plan?.planId !== input.planId); this.sync('workspace'); }); }
   getTaskScreenshot(input: Parameters<GoalLeadApi['getTaskScreenshot']>[0]) { return this.run('getTaskScreenshot', [input], () => { const image = this.screenshots.get(input.path); if (!image) throw Object.assign(new Error('截图不可用。'), { code: 'GOALLEAD_404' }); return image; }); }
   getScreenSettings() { return this.run('getScreenSettings', [], () => clone(this.screenSettings)); }
-  setScreenSettings(input: ScreenSettings) { return this.run('setScreenSettings', [input], () => {
-    this.screenSettings = clone(input);
+  setScreenSettings(input: ScreenSettingsPatch) { return this.run('setScreenSettings', [input], () => {
+    this.screenSettings = clone({ ...this.screenSettings, ...input });
     this.sync('preferences');
     return clone(this.screenSettings);
   }); }
@@ -374,11 +374,6 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   stageImageAttachment(input: StageImageAttachmentInput) { return this.run('stageImageAttachment', [input], () => this.seedStagedImage({
     source: input.source,
     label: input.label,
-  })); }
-  getStagedImages(input: { ids: string[] }) { return this.run('getStagedImages', [input], () => input.ids.map(id => {
-    const image = this.stagedImages.get(id);
-    if (!image) throw Object.assign(new Error('暂存图片不存在或已被发送。'), { code: 'GOALLEAD_404' });
-    return clone(image);
   })); }
   adoptStagedImages(input: { ids: string[]; discardIds: string[] }) {
     return this.run('adoptStagedImages', [input], () => {

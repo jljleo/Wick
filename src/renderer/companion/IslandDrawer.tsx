@@ -44,7 +44,6 @@ import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { IslandTaskList } from './IslandTaskList.tsx';
 import {
-  modelSupportsImage,
   sameStagedImageIds,
   selectWorkTasks,
   useAppStore,
@@ -167,7 +166,6 @@ export function IslandDrawer({
     participant => participant.sessionId === modelTask.primarySessionId,
   )?.model;
   const activeModel = attachedModel?.provider && attachedModel.model ? attachedModel : agent?.settings.agent;
-  const supportsImage = modelSupportsImage(agent, activeModel);
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
   const dirty = Boolean(draft.length || stagedImages.length);
   dirtyRef.current = dirty;
@@ -421,10 +419,6 @@ export function IslandDrawer({
     if ((!text && !imageIds.length) || submitting) return;
     if (text.length > draftLimit) {
       setError({ message: `内容不能超过 ${draftLimit} 字。`, settings: false });
-      return;
-    }
-    if (imageIds.length && !supportsImage) {
-      setError({ message: '当前模型不支持图片输入，请先切换支持视觉的模型。', settings: true });
       return;
     }
 
@@ -821,14 +815,8 @@ export function IslandDrawer({
                 scope={scope}
                 compact
                 disabled={submitting}
-                supportsImage={supportsImage}
                 onWindowPickerOpenChange={setWindowPickerOpen}
                 onPreviewOpenChange={setPreviewOpen}
-                onOpenModelSettings={() => void getDesktopApi().openMainWindow({
-                  view: 'settings',
-                  settingsSection: 'model-usage',
-                  ...(modelTask ? { taskId: modelTask.id } : {}),
-                })}
               />
             </div>
 
@@ -886,7 +874,7 @@ export function IslandDrawer({
                 </button>
                 <button
                   type="button"
-                  className={unconfigured || (stagedImages.length > 0 && !supportsImage)
+                  className={unconfigured
                     ? 'island-send-button is-secondary'
                     : 'island-send-button'}
                   aria-label="发送"

@@ -9,7 +9,7 @@ import { appendVoiceTranscript, VoiceInputButton } from '../components/VoiceInpu
 import { ImageContextBar } from '../components/ImageContextBar.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { Button } from '../components/ui/button.tsx';
-import { modelSupportsImage, needsBrowserOutcomeReview, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
+import { needsBrowserOutcomeReview, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
 
 export type ComposerDraft = { text: string };
 export type PendingSubmission = {
@@ -62,7 +62,6 @@ export function TaskComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const participant = task.participants.find(item => item.sessionId === task.primarySessionId);
   const model = participant?.model.provider && participant.model.model ? participant.model : agent?.settings.agent;
-  const supportsImage = modelSupportsImage(agent, model);
   const busyTask = busyTaskId ? tasks.find(item => item.id === busyTaskId) : undefined;
 
   useEffect(() => {
@@ -111,10 +110,6 @@ export function TaskComposer({
     const text = draft.text.trim();
     const stagedImageIds = stagedImages.map(image => image.id);
     if (busy || blocked || task.status === 'running' || (!text && !stagedImageIds.length)) return;
-    if (stagedImageIds.length && !supportsImage) {
-      setNotice('当前模型不支持图片输入，请先切换支持视觉的模型。');
-      return;
-    }
     if (text.length > limit) {
       setNotice(`内容不能超过 ${limit} 字。`);
       return;
@@ -225,10 +220,6 @@ export function TaskComposer({
             <ImageContextBar
               scope={scope}
               disabled={busy || blocked}
-              supportsImage={supportsImage}
-              onOpenModelSettings={() => void getDesktopApi().openMainWindow({
-                view: 'settings', settingsSection: 'model-usage', taskId: task.id,
-              })}
             />
           </div>
 
@@ -333,7 +324,7 @@ export function TaskComposer({
               ) : (
                 <ComposerSendButton
                   label={paused ? '发送介入指令' : '发送'}
-                  variant={blocked || unconfigured || (stagedImages.length > 0 && !supportsImage) ? 'secondary' : 'primary'}
+                  variant={blocked || unconfigured ? 'secondary' : 'primary'}
                 disabled={busy || blocked || (!draft.text.trim() && !stagedImages.length)}
                 />
               )}

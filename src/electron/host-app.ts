@@ -253,6 +253,7 @@ export class HostApp {
   #beforeQuitListener: ((event: unknown) => void) | null = null;
   #store: Store | null = null;
   #agentRuntime: HostAgentRuntime | null = null;
+  #screen: ScreenCapability | null = null;
   #browserBridge: BrowserBridgeServer | null = null;
   #ready = false;
   #closing: Promise<void> | null = null;
@@ -437,6 +438,7 @@ export class HostApp {
       preferences: new ScreenPreferences(dataDirectory),
       createThumbnail: async (bytes, mimeType) => os.screen.createThumbnail?.(bytes, mimeType) ?? null,
     });
+    this.#screen = screen;
     this.#lead = new Workbench({
       store: this.#store,
       agent: runtime,
@@ -986,6 +988,7 @@ export class HostApp {
       (method, schema, operation) => this.register(method, schema, operation as (input: unknown) => unknown),
       {
         lead, companion, store, agentRuntime, browserBridge,
+        screen: this.#screen ?? undefined,
         voice: this.#voicePort(),
         home: this.#home ?? undefined,
         openExternal: url => os.shell.openExternal(url),

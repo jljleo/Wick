@@ -350,25 +350,22 @@ describe('WALLA island drawer', () => {
     expect(fake.recordCalls('createTask')).toHaveLength(0);
   });
 
-  test('非视觉模型发送前阻断并保留暂存图，可跳转模型设置', async () => {
+  test('目录内模型统一支持看图：不再出现非视觉阻断或切换模型入口', async () => {
     const fake = new FakeGoalLeadBridge();
-    configure(fake, false);
+    configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
     fireEvent.paste(input, { clipboardData: fileTransfer([imageFile('视觉输入.png')]) });
     await screen.findByRole('button', { name: '预览图片 视觉输入.png' });
-    expect(screen.getByText('当前模型不支持图片输入。')).toBeInTheDocument();
+    expect(screen.queryByText('当前模型不支持图片输入。')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '切换支持视觉的模型' })).not.toBeInTheDocument();
     await userEvent.type(input, '请分析');
 
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('当前模型不支持图片输入');
-    expect(fake.recordCalls('createTask')).toHaveLength(0);
-    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
-    expect(screen.getByRole('button', { name: '预览图片 视觉输入.png' })).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: '切换支持视觉的模型' }));
-    expect(fake.recordCalls('openMainWindow').at(-1)?.[0]).toMatchObject({
-      view: 'settings', settingsSection: 'model-usage', taskId: fake.workspace.home!.id,
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({
+      text: '请分析',
+      stagedImageIds: [expect.any(String)],
     });
   });
 

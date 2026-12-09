@@ -90,6 +90,11 @@ export class AgentRecords {
       .map(row => parseJsonRow(agentTurnSchema, row));
   }
 
+  turn(id: string, runId: string): AgentTurn | null {
+    const row = this.#db.prepare('SELECT data FROM agent_turns WHERE id=? AND agent_id=?').get(runId, id);
+    return row ? parseJsonRow(agentTurnSchema, row) : null;
+  }
+
   turnByRequestId(id: string, requestId: string): AgentTurn | null {
     this.get(id);
     const row = this.#db.prepare(

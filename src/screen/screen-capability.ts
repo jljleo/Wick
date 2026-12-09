@@ -6,7 +6,7 @@ import type { AgentEvent } from '../storage/domain.ts';
 import { eventSchema } from '../storage/domain.ts';
 import type { AgentStoredEvent, AgentTurn, PromptImage } from '../core/agent-contract.ts';
 import { MAX_IMAGE_BYTES } from '../core/agent-contract.ts';
-import type { CapabilityAdapter, CapabilityOutcome, CapabilityRun, CapabilitySession } from '../core/capability-hub.ts';
+import type { CapabilityAdapter, CapabilityOutcome, CapabilityPreparedAttachments, CapabilityRun, CapabilitySession } from '../core/capability-hub.ts';
 import {
   captureScreenInputSchema,
   stagedImageSourceSchema,
@@ -15,6 +15,7 @@ import {
   type ScreenOsPort,
   type ScreenPermissionStatus,
   type ScreenSettings,
+  type ScreenSettingsPatch,
   type StagedImageSource,
   type StagedImageView,
   type ScreenWindowSource,
@@ -87,6 +88,8 @@ export class ScreenCapability implements CapabilityAdapter {
   readonly #port: ScreenOsPort;
   readonly #staged = new Map<string, StagedEntry>();
   readonly #pending = new Map<string, PendingConsumption>();
+  // Run 已消费但尚未结算的附件事件：只有 succeeded 的 Run 才能把它落库。
+  readonly #runEvents = new Map<string, { sessionId: string; event: AgentEvent }>();
   // One lock per Run: consume/restore must never interleave their disk writes.
   // 队列锁按 Run 串行化；测试也要能确认队尾会被回收，因此保持 TS private。
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -122,10 +125,10 @@ export class ScreenCapability implements CapabilityAdapter {
   }
 
   getSettings(): Promise<ScreenSettings> {
-    return this.preferences.get();
+    return this.preferences.load();
   }
 
-  setSettings(input: ScreenSettings): Promise<ScreenSettings> {
+  setSettings(input: ScreenSettingsPatch): Promise<ScreenSettings> {
     return this.preferences.set(input);
   }
 
@@ -157,6 +160,24 @@ export class ScreenCapability implements CapabilityAdapter {
   listStaged(): StagedImageView[] {
     this.#evictExpired();
     return [...this.#staged.values()].map(entry => ({ ...entry.view }));
+  }
+
+  getStaged(ids: string[]): StagedImageView[] {
+    const staged = this.listStaged();
+    return ids.map(id => {
+      const image = staged.find(item => item.id === id);
+      if (!image) throw new UserError('暂存图片不存在或已被发送。', 404);
+      return image;
+    });
+  }
+
+  /** Handoff adoption: keep the requested ids, discard the caller's obsolete ones. */
+  adopt(ids: string[], discardIds: string[]): StagedImageView[] {
+    const images = this.getStaged(ids);
+    const stagedIds = new Set(this.listStaged().map(image => image.id));
+    const obsolete = [...new Set(discardIds)].filter(id => !ids.includes(id) && stagedIds.has(id));
+    for (const id of obsolete) this.discard(id);
+    return images;
   }
 
   discard(id: string): void {
@@ -241,7 +262,30 @@ export class ScreenCapability implements CapabilityAdapter {
     }
 
     for (const id of ids) this.#staged.delete(id);
+    this.#runEvents.set(run.runId, { sessionId: run.session.sessionId, event });
     return { images, event };
+  }
+
+  async prepareRunAttachments(
+    run: CapabilityRun,
+    attachmentIds: string[],
+    options: { ephemeral?: boolean } = {},
+  ): Promise<CapabilityPreparedAttachments | null> {
+    const ephemeral = options.ephemeral ?? (await this.preferences.load()).ephemeral;
+    const consumed = await this.consumeForRun(run, attachmentIds, { ephemeral });
+    return { images: consumed.images, event: consumed.event, ephemeral, consumedIds: [...attachmentIds] };
+  }
+
+  commitRunAttachments(runId: string): AgentEvent | null {
+    this.#pending.delete(runId);
+    const settled = this.#runEvents.get(runId) ?? null;
+    this.#runEvents.delete(runId);
+    return settled?.event ?? null;
+  }
+
+  async rollbackRunAttachments(runId: string): Promise<void> {
+    this.#runEvents.delete(runId);
+    await this.restoreOnAbort(runId);
   }
 
   restoreOnAbort(runId: string): Promise<void> {
@@ -359,6 +403,9 @@ export class ScreenCapability implements CapabilityAdapter {
     for (const [runId, pending] of this.#pending) {
       if (pending.sessionId === sessionId) await this.restoreOnAbort(runId);
     }
+    for (const [runId, settled] of this.#runEvents) {
+      if (settled.sessionId === sessionId) this.#runEvents.delete(runId);
+    }
   }
 
   async #stage(source: StagedImageSource, rawLabel: string, bytes: Buffer): Promise<StagedImageView> {
@@ -415,6 +462,7 @@ export class ScreenCapability implements CapabilityAdapter {
 
   shutdown(): void {
     this.dispose();
+    this.#runEvents.clear();
     for (const pending of this.#pending.values()) {
       for (const file of pending.files) void unlink(file.path).catch(() => {});
     }

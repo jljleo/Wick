@@ -4,7 +4,6 @@ import type {
   VoiceStateSnapshot, VoiceTranscriptDraftEvent,
 } from '../../electron/contract.ts';
 import type { AgentState } from '../../pi/pi-contract.ts';
-import type { PiModelSelection } from '../../pi/pi-contract.ts';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../browser/browser-bridge-contract.ts';
 import type { HomeDetail, TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../storage/workspace-contract.ts';
 import type {
@@ -65,14 +64,6 @@ export function selectPendingInterventions(tasks: TaskSummary[], homeTaskId: str
 
 export function sameStagedImageIds(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((id, index) => id === right[index]);
-}
-
-export function modelSupportsImage(agent: AgentState | null, model: PiModelSelection | undefined): boolean {
-  if (!agent || !model?.provider || !model.model) return false;
-  return agent.catalog
-    .find(provider => provider.id === model.provider)
-    ?.models.find(candidate => candidate.id === model.model)
-    ?.supportsImage ?? false;
 }
 
 type SyncScope = 'workspace' | 'agent' | 'browser' | 'preferences' | 'voice';

@@ -323,7 +323,7 @@ test('Phase 2A：阅后即焚轮次不落盘任何截图，事件保留可校验
   try {
     const screen = f.screen;
     assert.ok(screen);
-    await screen.preferences.set({ version: 1, ephemeral: true });
+    await screen.preferences.set({ ephemeral: true });
     const staged = await screen.stageRawImage({
       source: 'paste',
       label: '临时图片',
@@ -2065,6 +2065,30 @@ test('CapabilityHub：与浏览器无关的内存 adapter 即可完成分发、�
     assert.equal(hub.isOutcomeUncertain({ ...failed, status: 'succeeded' }, []), false);
     await hub.cleanupSession(root.sessionId);
     assert.deepEqual(calls.slice(1), [`cleanup:${root.sessionId}`, `cleanup:${root.sessionId}`]);
+    const order: string[] = [];
+    const withHooks = (id: string, failShutdown: boolean): CapabilityAdapter => ({
+      ...adapter(id),
+      async prepareRunAttachments(_run, ids) {
+        order.push(`prepare:${id}:${ids.join(',')}`);
+        return { images: [], event: null, ephemeral: false, consumedIds: [...ids] };
+      },
+      async commitRunAttachments(runId) { order.push(`commit:${id}:${runId}`); return null; },
+      async rollbackRunAttachments(runId) { order.push(`rollback:${id}:${runId}`); },
+      shutdown() { order.push(`shutdown:${id}`); if (failShutdown) throw new Error(`${id} 停机失败`); },
+    });
+    const hooked = new CapabilityHub().register(withHooks('screen', true)).register(withHooks('folder', false));
+    assert.deepEqual(await hooked.prepareRunAttachments(run, ['a']), {
+      images: [], event: null, ephemeral: false, consumedIds: ['a'],
+    });
+    await hooked.commitRunAttachments(run.runId);
+    await hooked.rollbackRunAttachments(run.runId);
+    await assert.rejects(hooked.shutdown(), /screen 停机失败/);
+    assert.deepEqual(order, [
+      'prepare:screen:a',
+      `commit:screen:${run.runId}`, `commit:folder:${run.runId}`,
+      `rollback:screen:${run.runId}`, `rollback:folder:${run.runId}`,
+      'shutdown:screen', 'shutdown:folder',
+    ]);
   } finally {
     await root.close();
   }
@@ -2125,7 +2149,7 @@ test('Workbench/PiHost 复用常驻进程时每轮采用最新 maxTurns', async 
         const input = raw as { kind: string };
         if (input.kind === 'inspect') queueMicrotask(() => {
           message({ kind: 'catalog', catalog: [{ id: 'fixture', name: 'Fixture', configured: true,
-            authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'] }] }] });
+            authTypes: ['api_key'], models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium'], supportsImage: true }] }] });
           message({ kind: 'done' }); exit(0);
         });
       },
@@ -2211,11 +2235,11 @@ test('Phase 2A：adoptStagedImages 对已失效 discardIds 幂等跳过，但对
     const screen = f.screen!;
     const kept = await screen.stageRawImage({ source: 'paste', label: '保留.png', mimeType: 'image/png', bytes: onePixelPng });
     const obsolete = await screen.stageRawImage({ source: 'paste', label: '旧图.png', mimeType: 'image/png', bytes: onePixelPng });
-    const adopted = f.lead.adoptStagedImages([kept.id], [obsolete.id, randomUUID()]);
+    const adopted = screen.adopt([kept.id], [obsolete.id, randomUUID()]);
     assert.deepEqual(adopted.map(item => item.id), [kept.id]);
     assert.deepEqual(screen.listStaged().map(item => item.id), [kept.id]);
     assert.throws(
-      () => f.lead.adoptStagedImages([randomUUID()], []),
+      () => screen.adopt([randomUUID()], []),
       (error: unknown) => error instanceof UserError && error.status === 404,
     );
   } finally {

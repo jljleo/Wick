@@ -34,16 +34,12 @@ export function ImageContextBar({
   scope,
   compact = false,
   disabled = false,
-  supportsImage = true,
-  onOpenModelSettings,
   onWindowPickerOpenChange,
   onPreviewOpenChange,
 }: {
   scope: ScreenInputScope;
   compact?: boolean;
   disabled?: boolean;
-  supportsImage?: boolean;
-  onOpenModelSettings?: () => void;
   onWindowPickerOpenChange?: (open: boolean) => void;
   onPreviewOpenChange?: (open: boolean) => void;
 }) {
@@ -56,7 +52,6 @@ export function ImageContextBar({
   const [previewId, setPreviewId] = useState<string | null>(null);
   const images = context?.stagedImages ?? [];
   const preview = images.find(image => image.id === previewId);
-  const unsupported = images.length > 0 && !supportsImage;
 
   const openWindowPicker = (open: boolean) => {
     setWindowPickerOpen(open);
@@ -162,7 +157,6 @@ export function ImageContextBar({
             key={image.id}
             className={cn(
               'inline-flex max-w-full items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-0.5 pl-1 pr-0.5 text-[12px] text-[var(--text-secondary)]',
-              unsupported && 'border-[var(--status-amber)]/45',
             )}
           >
             <button
@@ -192,15 +186,6 @@ export function ImageContextBar({
           </div>
         ))}
       </div>
-
-      {unsupported && (
-        <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--status-amber)]">
-          <span>当前模型不支持图片输入。</span>
-          <Button type="button" variant="secondary" size="xs" onClick={onOpenModelSettings}>
-            切换支持视觉的模型
-          </Button>
-        </div>
-      )}
 
       {context?.error && (
         <div

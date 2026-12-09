@@ -482,17 +482,19 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     settleStore.close();
     await value('tasks:delete', { taskId: liveTask.id });
     assert.equal((await value('window:companion-state') as { surface: string }).surface, 'idle');
-    assert.deepEqual(await value('screen:get-settings'), { version: 1, ephemeral: false });
+    assert.deepEqual(await value('screen:get-settings'), { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: false });
     const beforeScreenSettings = harness.pushed.length;
-    assert.deepEqual(await value('screen:set-settings', { version: 1, ephemeral: true }), {
-      version: 1,
+    assert.deepEqual(await value('screen:set-settings', { ephemeral: true }), {
+      version: 2,
+      autoContextEnabled: true,
+      desktopControlEnabled: true,
       ephemeral: true,
     });
     for (const target of [window, mainWindow]) {
       assert.ok(harness.pushed.slice(beforeScreenSettings).some(item =>
         item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'workspace' })));
     }
-    await rejected('screen:set-settings', { version: 1, ephemeral: false, extra: true }, 'INVALID_INPUT');
+    await rejected('screen:set-settings', { ephemeral: false, extra: true }, 'INVALID_INPUT');
     assert.equal(await value('screen:get-permission'), 'granted');
     await value('screen:open-permission');
     assert.equal(harness.screenSettingsOpened, 1);

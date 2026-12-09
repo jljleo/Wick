@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetSta
 import type { SettingsSection } from '../../electron/contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
-import { modelSupportsImage, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
+import { useAppStore, type ScreenInputScope } from '../store/app-store.ts';
 import { Message } from '../components/ai-elements/message.tsx';
 import {
   ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar,
@@ -85,7 +85,6 @@ export function PermanentChatView({
   const destinationModel = home?.participants.find(
     participant => participant.sessionId === home.primarySessionId,
   )?.model ?? agent?.settings.agent;
-  const supportsImage = modelSupportsImage(agent, destinationModel);
   const thinking = sending || home?.status === 'running';
 
   const stream = [
@@ -139,10 +138,6 @@ export function PermanentChatView({
     if ((!content && !stagedImageIds.length) || sending) return;
     if (!home) {
       setError('专属对话尚未就绪，请稍后再试。');
-      return;
-    }
-    if (stagedImageIds.length && !supportsImage) {
-      setError('当前模型不支持图片输入，请先切换支持视觉的模型。');
       return;
     }
     if (content.length > 20000) {
@@ -252,11 +247,6 @@ export function PermanentChatView({
               <ImageContextBar
                 scope={scope}
                 disabled={sending}
-                supportsImage={supportsImage}
-                onOpenModelSettings={() => void getDesktopApi().openMainWindow({
-                  view: 'settings', settingsSection: 'model-usage',
-                  ...(home ? { taskId: home.id } : {}),
-                })}
               />
             </div>
 
@@ -288,7 +278,7 @@ export function PermanentChatView({
                 />
                 <ComposerModelPicker taskId={home?.id} model={destinationModel} align="end" />
                 <ComposerSendButton
-                  variant={unconfigured || (stagedImages.length > 0 && !supportsImage) ? 'secondary' : 'primary'}
+                  variant={unconfigured ? 'secondary' : 'primary'}
                   disabled={sending || home?.status === 'running' || (!text.trim() && !stagedImages.length)}
                 />
               </div>

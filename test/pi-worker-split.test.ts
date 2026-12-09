@@ -18,7 +18,7 @@ import type { AgentOpen, PromptImage } from '../src/core/agent-contract.ts';
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
 const images = Array.from({ length: 5 }, () => ({ data: png, mimeType: 'image/png' as const }));
 
-test('模型目录从 pi-ai 原生 input 计算视觉能力并保留账号目录字段', async () => {
+test('模型目录只保留支持视觉输入的模型并保留账号目录字段', async () => {
   const root = await mkdtemp(join(tmpdir(), 'goallead-catalog-image-'));
   const directory = join(root, 'pi');
   try {
@@ -35,7 +35,6 @@ test('模型目录从 pi-ai 原生 input 计算视觉能力并保留账号目录
     const catalog = await piCatalog(runtime, AbortSignal.timeout(5000), fetch, { allowNetwork: false });
     const models = catalog.find(provider => provider.id === 'fixture')?.models;
     assert.deepEqual(models?.map(model => [model.id, model.supportsImage]), [
-      ['text-model', false],
       ['vision-model', true],
     ]);
 

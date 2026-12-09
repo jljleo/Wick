@@ -54,7 +54,7 @@ export function ScreenSettingsSection() {
     setSaving(true);
     setError('');
     try {
-      setSettings(await getDesktopApi().setScreenSettings({ ...settings, ephemeral }));
+      setSettings(await getDesktopApi().setScreenSettings({ ephemeral }));
     } catch (caught) {
       setError(formatUiError(caught).message);
     } finally {

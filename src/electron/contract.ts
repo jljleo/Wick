@@ -14,7 +14,7 @@ import type {
   HomeDetail, TaskDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, UsageFilter, UsageSummary, WorkspaceSnapshot,
 } from '../storage/workspace-contract.ts';
 import type {
-  CaptureScreenInput, ScreenPermissionStatus, ScreenSettings, ScreenWindowSource,
+  CaptureScreenInput, ScreenPermissionStatus, ScreenSettings, ScreenSettingsPatch, ScreenWindowSource,
   StageImageAttachmentInput, StagedImageView,
 } from '../screen/screen-contract.ts';
 import type {
@@ -111,13 +111,12 @@ export interface GoalLeadApi {
   acknowledgeCompanionHandoff(input: { handoffId: string; ok?: boolean }): Promise<void>;
   openExternalUrl(input: OpenExternalUrlInput): Promise<void>;
   getScreenSettings(): Promise<ScreenSettings>;
-  setScreenSettings(input: ScreenSettings): Promise<ScreenSettings>;
+  setScreenSettings(input: ScreenSettingsPatch): Promise<ScreenSettings>;
   getScreenPermission(): Promise<ScreenPermissionStatus>;
   openScreenPermissionSettings(): Promise<void>;
   listScreenWindows(): Promise<ScreenWindowSource[]>;
   captureScreen(input: CaptureScreenInput): Promise<StagedImageView>;
   stageImageAttachment(input: StageImageAttachmentInput): Promise<StagedImageView>;
-  getStagedImages(input: { ids: string[] }): Promise<StagedImageView[]>;
   adoptStagedImages(input: { ids: string[]; discardIds: string[] }): Promise<StagedImageView[]>;
   discardStagedImage(input: { id: string }): Promise<void>;
   getVoiceState(): Promise<VoiceStateSnapshot>;

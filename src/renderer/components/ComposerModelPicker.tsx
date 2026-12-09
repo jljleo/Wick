@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowDown2, Check, Eye, Search, Setting2 } from 'reicon-react';
+import { AlertTriangle, ArrowDown2, Check, Search, Setting2 } from 'reicon-react';
 import type { PiModelSelection, ThinkingLevel } from '../../pi/pi-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
@@ -192,14 +192,6 @@ export function ComposerModelPicker({
                           )}
                         >
                           <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                          <span className="inline-flex w-4 shrink-0 items-center justify-center text-[var(--text-muted)]">
-                            {item.supportsImage && (
-                              <span title="支持图片输入" className="inline-flex items-center">
-                                <Eye size={12} aria-hidden="true" />
-                                <span className="sr-only">支持图片输入</span>
-                              </span>
-                            )}
-                          </span>
                           <span className="inline-flex w-4 shrink-0 items-center justify-center">
                             {selected && <Check size={12} className="text-[var(--accent-text)]" aria-hidden="true" />}
                           </span>

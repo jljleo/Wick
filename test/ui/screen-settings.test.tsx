@@ -23,7 +23,7 @@ function mountScreenSettings(fake: FakeGoalLeadBridge) {
 
 test('按需看屏读取真实留存设置与权限状态，不再显示即将推出', async () => {
   const fake = new FakeGoalLeadBridge();
-  fake.screenSettings = { version: 1, ephemeral: true };
+  fake.screenSettings = { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: true };
   fake.screenPermission = 'denied';
   mountScreenSettings(fake);
 
@@ -43,9 +43,9 @@ test('按需看屏开关保存独立设置', async () => {
   expect(toggle).not.toBeChecked();
   await userEvent.click(toggle);
 
-  await waitFor(() => expect(fake.recordCalls('setScreenSettings')).toEqual([[{ version: 1, ephemeral: true }]]));
+  await waitFor(() => expect(fake.recordCalls('setScreenSettings')).toEqual([[{ ephemeral: true }]]));
   expect(toggle).toBeChecked();
-  expect(fake.screenSettings).toEqual({ version: 1, ephemeral: true });
+  expect(fake.screenSettings).toEqual({ version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: true });
 });
 
 test('按需看屏可刷新权限并打开系统设置', async () => {
