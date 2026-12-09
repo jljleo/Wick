@@ -48,6 +48,7 @@ export class DesktopCapability implements CapabilityAdapter {
   readonly #targetApp = new Map<string, string>();
   readonly #runs = new Map<string, string>();
   readonly #sentinel = new Set<string>();
+  #sentinelWrites: Promise<void> = Promise.resolve();
 
   constructor(options: DesktopCapabilityOptions) {
     this.#port = options.port;
@@ -135,6 +136,7 @@ export class DesktopCapability implements CapabilityAdapter {
     this.#frames.delete(sessionId);
     this.#targetApp.delete(sessionId);
     this.#runs.delete(sessionId);
+    await this.#abortIfHolder(sessionId);
     this.#release(sessionId);
   }
 
@@ -142,11 +144,15 @@ export class DesktopCapability implements CapabilityAdapter {
     this.#frames.delete(sessionId);
     this.#targetApp.delete(sessionId);
     this.#runs.delete(sessionId);
+    await this.#abortIfHolder(sessionId);
     this.#release(sessionId);
   }
 
   async shutdown(): Promise<void> {
     for (const sessionId of [...this.#sentinel]) this.#release(sessionId);
+    this.#frames.clear();
+    this.#targetApp.clear();
+    this.#runs.clear();
   }
 
   async #perform(input: DesktopToolInput, sessionId: string): Promise<unknown> {
@@ -254,14 +260,34 @@ export class DesktopCapability implements CapabilityAdapter {
     await this.#mutex.acquire(holder, run.signal);
     if (!this.#sentinel.has(holder.sessionId)) {
       this.#sentinel.add(holder.sessionId);
-      try { await this.#port.setTakeoverSentinel(true); } catch { /* helper missing: actions still fail fast below */ }
+      await this.#writeSentinel(true);
+      // 等哨兵写入期间任务可能已被停止：双向核对后再继续注入。
+      if (!run.active() || this.#mutex.current()?.sessionId !== holder.sessionId) {
+        this.#release(holder.sessionId);
+        run.signal.throwIfAborted();
+        throw new UserError('当前任务已结束。', 409);
+      }
     }
+  }
+
+  /** Sentinel writes are chained so a release can never land after the next acquirer's claim. */
+  #writeSentinel(on: boolean): Promise<void> {
+    this.#sentinelWrites = this.#sentinelWrites
+      .then(() => this.#port.setTakeoverSentinel(on))
+      .catch(() => { /* helper missing: actions still fail fast below */ });
+    return this.#sentinelWrites;
+  }
+
+  /** A Run that still owns the foreground lock is aborted before the lock is handed on. */
+  async #abortIfHolder(sessionId: string): Promise<void> {
+    if (this.#mutex.current()?.sessionId !== sessionId) return;
+    try { await this.#port.abortControl(); } catch { /* the helper may already be gone */ }
   }
 
   #release(sessionId: string): void {
     this.#mutex.release(sessionId);
     if (!this.#sentinel.delete(sessionId)) return;
-    void this.#port.setTakeoverSentinel(false).catch(() => {});
+    void this.#writeSentinel(false);
   }
 
   #describeTarget(input: DesktopToolInput, sessionId: string): string {

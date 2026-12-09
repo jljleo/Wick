@@ -1136,14 +1136,13 @@ export class HostApp {
 
   /** Single funnel for the desktop-control banner: island state and the emergency-stop accelerator move together. */
   updateDesktopControl(banner: Omit<DesktopControlBanner, 'stopShortcutLabel'> | null): void {
-    const companion = this.#companion;
-    if (!companion) return;
+    // 注册急停键必须先于灵动岛挂载：审批可能在任何窗口就绪前到达。
     const stop = this.#arbiter.setDesktopControlActive(banner !== null, () => {
       // 先同步收起横幅再异步停 Run：键盘输入必须先看到急停生效。
       this.updateDesktopControl(null);
       void this.emergencyStopDesktopControl('hotkey');
     });
-    companion.setDesktopControl(banner ? { ...banner, stopShortcutLabel: stop.label } : null);
+    this.#companion?.setDesktopControl(banner ? { ...banner, stopShortcutLabel: stop.label } : null);
   }
 
   async emergencyStopDesktopControl(reason: DesktopStopReason = 'user_request'): Promise<boolean> {

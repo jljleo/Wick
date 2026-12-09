@@ -162,6 +162,41 @@ test('急停先中止底层注入再释放锁，并交回需要 abort 的 Run', 
   assert.equal(await desktop.emergencyStop('user_request'), null);
 });
 
+test('Run 结束时若仍持前台锁，先中止注入再释放', async () => {
+  const recorder: Recorder = { clicks: [], sentinel: [], aborted: 0, types: [] };
+  const holders: Array<DesktopMutexHolder | null> = [];
+  const desktop = capability({ recorder, holders });
+  const sessionId = randomUUID();
+  const pending = run(sessionId);
+  await desktop.execute(pending, { tool: 'desktop_observe' });
+  await desktop.execute(pending, { tool: 'desktop_click', x: 10, y: 10 });
+  assert.equal(holders.at(-1)?.sessionId, sessionId);
+
+  await desktop.onRunSettled(sessionId, { status: 'succeeded' } as never);
+  assert.equal(recorder.aborted, 1);
+  assert.equal(holders.at(-1), null);
+  assert.deepEqual(recorder.sentinel, [true, false]);
+});
+
+test('哨兵写入按序落地：释放不会盖掉下一次占用的开启', async () => {
+  const writes: boolean[] = [];
+  const desktop = capability({
+    recorder: { clicks: [], sentinel: [], aborted: 0, types: [] },
+    portOverrides: {
+      async setTakeoverSentinel(active) {
+        await new Promise(resolve => setTimeout(resolve, active ? 1 : 20));
+        writes.push(active);
+      },
+    },
+  });
+  const first = run();
+  const second = run();
+  await desktop.execute(first, { tool: 'desktop_type', text: 'a', requiresApproval: true });
+  await desktop.onRunSettled(first.session.sessionId, { status: 'succeeded' } as never);
+  await desktop.execute(second, { tool: 'desktop_type', text: 'b', requiresApproval: true });
+  assert.deepEqual(writes, [true, false, true]);
+});
+
 test('只有变更动作可能不确定：观察失败、审批拒绝和执行前失败都不算', async () => {
   const recorder: Recorder = { clicks: [], sentinel: [], aborted: 0, types: [] };
   const desktop = capability({ recorder });

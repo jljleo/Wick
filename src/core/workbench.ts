@@ -484,7 +484,9 @@ export class Workbench {
       }
       if (staged.length !== sourceImageIds.length) throw new UserError('原任务图片已不可用，请重新添加图片后再改派。', 409);
     } catch (error) {
-      for (const id of staged) this.#requireScreen().discard(id);
+      for (const id of staged) {
+        try { this.#requireScreen().discard(id); } catch { /* rollback is best-effort, keep the original error */ }
+      }
       throw error instanceof UserError ? error : new UserError('原任务图片无法复用，请重新添加图片后再改派。', 409);
     }
     return staged;
@@ -586,7 +588,9 @@ export class Workbench {
           ...(restaged.length ? { stagedImageIds: restaged } : {}),
         });
       } catch (error) {
-        for (const id of restaged) this.#requireScreen().discard(id);
+        for (const id of restaged) {
+          try { this.#requireScreen().discard(id); } catch { /* rollback is best-effort, keep the original error */ }
+        }
         await this.deleteTask(created.id).catch(() => {});
         throw error;
       }

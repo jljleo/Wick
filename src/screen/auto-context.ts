@@ -9,9 +9,7 @@ export type CapturedTargetRef = {
   appName: string;
   bundleId: string | null;
   pid: number;
-  windowId: number | null;
   windowTitle: string | null;
-  capturedAt: number;
 };
 
 export type AutoContextSkipReason =
@@ -89,9 +87,7 @@ export class AutoContextCoordinator {
       appName: context.appName,
       bundleId: context.bundleId,
       pid: context.pid,
-      windowId: null,
       windowTitle: context.windowTitle,
-      capturedAt: Date.now(),
     };
     return { ...this.#target };
   }
