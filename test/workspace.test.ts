@@ -1997,6 +1997,93 @@ test('InterventionCoordinator：minor 方案不阻塞，阻塞方案与人工请
   }
 });
 
+test('InterventionCoordinator：高危审批统一等待，批准与拒绝都向模型回传结构化结果', async () => {
+  const f = await fixture();
+  try {
+    const run = f.store.agents.startTurn(f.sessionId, '等待审批', null);
+    const waits = { pause: 0, resume: 0 };
+    const coordinator = new InterventionCoordinator({
+      agents: f.store.agents,
+      active: () => ({ pause: () => { waits.pause += 1; }, resume: () => { waits.resume += 1; } }),
+      taskTarget: (taskId, sessionId) => { f.store.workspace.participant(taskId, sessionId); },
+      assertWritable: () => {},
+      hasExecuting: () => false,
+      markAction: () => {},
+      resume: () => () => {},
+      onChange: () => {},
+    });
+    const ctx = { taskId: f.task.id, sessionId: f.sessionId, runId: run.id };
+    const approval = {
+      approvalId: randomUUID(), capability: 'desktop_click', actionSummary: '点击「发送」',
+      targetApp: 'Safari', targetElement: '发送按钮', riskReason: '会提交表单',
+    };
+    const waiting = coordinator.awaitApproval(ctx, approval);
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), true);
+    assert.equal(waits.pause, 1);
+    assert.deepEqual(f.store.agents.pending([f.sessionId]).map(event => event.approval?.phase), ['requested'],
+      '审批先落盘，重启后可见但不可恢复执行');
+    coordinator.answerApproval({ taskId: f.task.id, sessionId: f.sessionId, approvalId: approval.approvalId, approved: true });
+    assert.deepEqual(await waiting, { approved: true });
+    assert.equal(waits.resume, 1);
+    assert.deepEqual(f.store.agents.pending([f.sessionId]), [], '已批准事件的审批不再阻塞待办');
+
+    const rejectedId = randomUUID();
+    const rejected = coordinator.awaitApproval(ctx, { ...approval, approvalId: rejectedId, actionSummary: '关闭窗口' });
+    coordinator.answerApproval({ taskId: f.task.id, sessionId: f.sessionId, approvalId: rejectedId, approved: false });
+    assert.deepEqual(await rejected, { approved: false });
+    assert.equal(f.store.agents.events([f.sessionId]).filter(event => event.approval?.phase === 'rejected').length, 1);
+
+    const cancellable = coordinator.awaitApproval(ctx, { ...approval, approvalId: randomUUID(), actionSummary: '删除文件' });
+    coordinator.cancelPending(f.sessionId, { reason: '任务已停止。' });
+    assert.deepEqual(await cancellable, { approved: false, cancelled: true, reason: '任务已停止。' }, '停止任务不得留下悬挂 Promise');
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), false);
+
+    const staleId = randomUUID();
+    f.store.agents.event(f.sessionId, run.id, { kind: 'status', text: '待批准', exitCode: null,
+      approval: { ...approval, approvalId: staleId, phase: 'requested' } });
+    assert.throws(() => coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: staleId, approved: true,
+    }), (error: unknown) => error instanceof UserError && error.status === 409, '重启前的审批不得再批准');
+    assert.throws(() => coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: randomUUID(), approved: true,
+    }), (error: unknown) => error instanceof UserError && error.status === 404);
+    assert.equal(coordinator.cancelRecoveredApprovals(f.sessionId), 1);
+    assert.deepEqual(f.store.agents.pending([f.sessionId]), []);
+    assert.equal(f.store.agents.events([f.sessionId]).filter(event => event.approval?.approvalId === staleId).at(-1)?.approval?.phase,
+      'cancelled');
+  } finally {
+    await f.close();
+  }
+});
+
+test('重启后未决审批一律取消且不能再批准', async () => {
+  const f = await fixture();
+  const approvalId = randomUUID();
+  const run = f.store.agents.startTurn(f.sessionId, '原请求', null);
+  f.store.agents.event(f.sessionId, run.id, { kind: 'status', text: '等待批准', exitCode: null,
+    approval: { approvalId, phase: 'requested', capability: 'desktop_click', actionSummary: '点击「发送」',
+      targetApp: 'Safari', targetElement: '发送按钮', riskReason: '会提交表单' } });
+  assert.equal(f.lead.getTask(f.task.id).task.pending[0]?.approval?.targetApp, 'Safari');
+  const recovered = new Workbench({
+    store: f.store,
+    agent: new FakeRuntime(async () => ({ text: '恢复完成' })),
+    directory: join(f.root, 'data'),
+    settings,
+  });
+  try {
+    await recovered.recover();
+    assert.deepEqual(recovered.getTask(f.task.id).task.pending, []);
+    assert.equal(f.store.agents.events([f.sessionId]).filter(event => event.approval?.approvalId === approvalId).at(-1)?.approval?.phase,
+      'cancelled');
+    assert.throws(() => recovered.answerTaskApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId, approved: true,
+    }), (error: unknown) => error instanceof UserError && error.status === 404, '已取消的审批按已消费处理');
+  } finally {
+    await recovered.shutdown();
+    await f.close();
+  }
+});
+
 test('崩溃恢复保留持久化待办与可继续性，不追加终态事件', async () => {
   const f = await fixture();
   const request = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '恢复后补充范围' });

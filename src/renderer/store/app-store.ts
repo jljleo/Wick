@@ -24,12 +24,16 @@ export interface PendingInterventionItem {
   taskId: string;
   taskTitle: string;
   sessionId: string;
-  kind: 'plan' | 'input' | 'needs_review';
+  kind: 'plan' | 'input' | 'approval' | 'needs_review';
   updatedAt: string;
   summary: string;
   requestId?: string;
   planId?: string;
   revision?: number;
+  approvalId?: string;
+  targetApp?: string;
+  targetElement?: string;
+  riskReason?: string;
 }
 
 export function needsBrowserOutcomeReview(
@@ -56,6 +60,10 @@ export function selectPendingInterventions(tasks: TaskSummary[], homeTaskId: str
           planId: pending.plan.planId, revision: pending.plan.revision });
         if (pending.request) items.push({ ...base, sessionId: pending.sessionId, kind: 'input', summary: pending.request.prompt,
           requestId: pending.request.requestId });
+        if (pending.approval) items.push({ ...base, sessionId: pending.sessionId, kind: 'approval',
+          summary: pending.approval.actionSummary, approvalId: pending.approval.approvalId,
+          targetApp: pending.approval.targetApp, targetElement: pending.approval.targetElement,
+          riskReason: pending.approval.riskReason });
       }
       if (needsOutcomeReview(task)) items.push({ ...base, sessionId: task.primarySessionId, kind: 'needs_review', summary: '请核对外部执行结果' });
       return items;
@@ -107,6 +115,7 @@ interface AppStore {
   sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[] }): Promise<HomeDetail>;
   reassignContinuedTask(dispatchId: string): Promise<{ task: TaskSummary; home: HomeDetail }>;
   refreshTask(taskId: string): Promise<TaskDetail>;
+  respondToTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean }): Promise<void>;
   refreshAgent(): Promise<AgentState>;
   refreshBrowser(): Promise<void>;
   refreshCompanion(): Promise<CompanionWindowState>;
@@ -546,6 +555,9 @@ let retrying = false;
       }).finally(() => { if (taskGenerations.get(taskId) === generation) inFlightTasks.delete(taskId); });
       inFlightTasks.set(taskId, request);
       return request;
+    },
+    async respondToTaskApproval(input) {
+      await getDesktopApi().respondToTaskApproval(input);
     },
     async refreshAgent() {
       const agentState = await getDesktopApi().getAgentState();

@@ -339,6 +339,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }); }
   respondToTaskRequest(input: Parameters<GoalLeadApi['respondToTaskRequest']>[0]) { return this.run('respondToTaskRequest', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.request?.requestId !== input.requestId); this.sync('workspace'); }); }
   respondToTaskPlan(input: Parameters<GoalLeadApi['respondToTaskPlan']>[0]) { return this.run('respondToTaskPlan', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.plan?.planId !== input.planId); this.sync('workspace'); }); }
+  respondToTaskApproval(input: Parameters<GoalLeadApi['respondToTaskApproval']>[0]) { return this.run('respondToTaskApproval', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.approval?.approvalId !== input.approvalId); this.sync('workspace'); }); }
   getTaskScreenshot(input: Parameters<GoalLeadApi['getTaskScreenshot']>[0]) { return this.run('getTaskScreenshot', [input], () => { const image = this.screenshots.get(input.path); if (!image) throw Object.assign(new Error('截图不可用。'), { code: 'GOALLEAD_404' }); return image; }); }
   getScreenSettings() { return this.run('getScreenSettings', [], () => clone(this.screenSettings)); }
   setScreenSettings(input: ScreenSettingsPatch) { return this.run('setScreenSettings', [input], () => {

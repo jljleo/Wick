@@ -698,6 +698,11 @@ export class Workbench {
     this.#interventions.answerPlan(input);
   }
 
+  answerTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean }) {
+    this.#assertTaskMutationIdle(input.taskId);
+    this.#interventions.answerApproval(input);
+  }
+
   taskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }) {
     const { member } = this.#taskTarget(input.taskId, input.sessionId);
     return this.readScreenshot({ sessionId: member.sessionId, eventId: input.eventId, path: input.path });
@@ -1409,7 +1414,10 @@ export class Workbench {
   async recover() {
     await this.#recoverQuarantine();
     for (const agent of this.#store.agents.all()) {
-      if (this.#store.workspace.forSession(agent.id)) this.#interventions.cancelRecoveredPending(agent.id);
+      if (this.#store.workspace.forSession(agent.id)) {
+        this.#interventions.cancelRecoveredPending(agent.id);
+        this.#interventions.cancelRecoveredApprovals(agent.id);
+      }
     }
     for (const run of this.#store.agents.runningRuns()) {
       this.#store.agents.finishTurn(run.agentId, run.id, 'interrupted', null, '服务中断，未自动重试。');

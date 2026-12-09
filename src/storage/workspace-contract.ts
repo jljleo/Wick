@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { PlanEvent, UserRequest } from './domain.ts';
+import type { ApprovalEvent, PlanEvent, UserRequest } from './domain.ts';
 import { piModelSelectionSchema } from '../pi/pi-contract.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 import type { AgentMessage, AgentRecord, AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
@@ -82,7 +82,8 @@ export type ParticipantView = {
   sessionId: string; name: string; model: PiModelSelection; skillIds: SkillId[]; toolIds: ToolId[];
   status: AgentRecord['status']; action: string; error: string | null;
 };
-export type PendingAction = { sessionId: string; agentName: string; request: UserRequest | null; plan: PlanEvent | null };
+export type PendingAction = { sessionId: string; agentName: string; request: UserRequest | null; plan: PlanEvent | null;
+  approval?: ApprovalEvent | null };
 export type TaskMessage = AgentMessage & { sessionId: string; agentName: string; senderName: string | null };
 export type TaskStatus = 'idle' | 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
 export type TaskSummary = TaskRecord & {

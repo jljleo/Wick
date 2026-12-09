@@ -19,6 +19,7 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
       agentName: member.agent.name,
       request: event.interaction?.request ?? null,
       plan: event.plan ?? null,
+      approval: event.approval ?? null,
     }] : [];
   });
   const latestRun = records.flatMap(record => {
@@ -56,7 +57,7 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
     ...task,
     updatedAt: records.reduce((at, record) => record.updatedAt > at ? record.updatedAt : at, task.updatedAt),
     status,
-    action: pending[0]?.request?.prompt ?? pending[0]?.plan?.summary
+    action: pending[0]?.request?.prompt ?? pending[0]?.plan?.summary ?? pending[0]?.approval?.actionSummary
       ?? active?.action ?? failed?.action ?? latestRunAction ?? interruptedRecord?.action ?? '尚未执行',
     error: failed?.error ?? latestRun?.error ?? null,
     failure: latestRun?.failure ?? null,

@@ -1,17 +1,22 @@
 import { UserError, userAnswerSchema } from '../storage/domain.ts';
-import type { PlanEvent, UserAnswer, UserRequest } from '../storage/domain.ts';
+import type { ApprovalEvent, PlanEvent, UserAnswer, UserRequest } from '../storage/domain.ts';
 import type { AgentRecords } from '../storage/agent-store.ts';
 import type { PeerResult } from './agent-contract.ts';
 
-// `approval` is modelled for the Phase 2 ADR-0002 gate; no IPC or producer exposes it yet.
+// `approval` gates risky desktop/file actions inside a Run; it never resumes a crashed Turn.
 export type InterventionKind = 'plan' | 'user_input' | 'approval';
 export type InterventionContext = { taskId: string; sessionId: string; runId: string };
+
+export type ApprovalDecision = { approved: boolean; cancelled?: boolean; reason?: string };
+
+type WaiterResult = PeerResult | ApprovalDecision;
 
 type Waiter = InterventionContext & {
   kind: InterventionKind;
   plan: PlanEvent | null;
   request: UserRequest | null;
-  resolve: (result: PeerResult) => void;
+  approval: ApprovalEvent | null;
+  resolve: (result: WaiterResult) => void;
   reject: (error: Error) => void;
 };
 
@@ -55,11 +60,18 @@ export class InterventionCoordinator {
       });
       return Promise.resolve({ kind: 'plan', planId: accepted.planId, revision: accepted.revision, accepted: true });
     }
-    return this.#wait(`${ctx.sessionId}:${plan.planId}:${plan.revision}`, { ...ctx, kind: 'plan', plan, request: null });
+    return this.#wait<PeerResult>(`${ctx.sessionId}:${plan.planId}:${plan.revision}`, { ...ctx, kind: 'plan', plan, request: null, approval: null });
   }
 
   awaitUserInput(ctx: InterventionContext, request: UserRequest): Promise<PeerResult> {
-    return this.#wait(`${ctx.sessionId}:${request.requestId}`, { ...ctx, kind: 'user_input', plan: null, request });
+    return this.#wait<PeerResult>(`${ctx.sessionId}:${request.requestId}`, { ...ctx, kind: 'user_input', plan: null, request, approval: null });
+  }
+
+  /** Blocks the current action on a human decision; rejection returns to the model instead of killing the Task. */
+  awaitApproval(ctx: InterventionContext, approval: Omit<ApprovalEvent, 'phase'>): Promise<ApprovalDecision> {
+    return this.#wait<ApprovalDecision>(`${ctx.sessionId}:approval:${approval.approvalId}`, {
+      ...ctx, kind: 'approval', plan: null, request: null, approval: { ...approval, phase: 'requested' },
+    });
   }
 
   /** 调度失败时 Run 已由 Workbench 收敛为 failed 并发出事件，调用方不应再收到半提交错误。 */
@@ -95,6 +107,28 @@ export class InterventionCoordinator {
       this.#waiting.delete(`${input.sessionId}:${input.planId}:${input.revision}`);
       live.resolve({ kind: 'plan', planId: plan.planId, revision: plan.revision, accepted: input.accepted });
     }
+  }
+
+  // Approvals only resolve the live gate: a persisted request from a crashed Turn is never resumable.
+  answerApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean }) {
+    this.#deps.taskTarget(input.taskId, input.sessionId);
+    this.#deps.assertWritable(input.taskId);
+    const key = `${input.sessionId}:approval:${input.approvalId}`;
+    const live = this.#waiting.get(key);
+    if (!live?.approval) {
+      const persisted = this.#deps.agents.pending([input.sessionId])
+        .some(event => event.agentId === input.sessionId && event.approval?.approvalId === input.approvalId);
+      throw new UserError(persisted ? '该审批已随应用重启失效，请重新发起。' : '找不到等待处理的审批或审批已失效。', persisted ? 409 : 404);
+    }
+    const phase = input.approved ? 'approved' as const : 'rejected' as const;
+    this.#deps.agents.event(input.sessionId, live.runId, {
+      kind: 'status',
+      text: input.approved ? '高危操作已批准' : '高危操作已拒绝',
+      exitCode: null,
+      approval: { ...live.approval, phase },
+    });
+    this.#waiting.delete(key);
+    live.resolve({ approved: input.approved });
   }
 
   answerRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }) {
@@ -164,8 +198,33 @@ export class InterventionCoordinator {
           kind: 'status', text: '人工请求已取消', exitCode: null,
           interaction: { ...event.interaction, phase: 'cancelled', answer: null, reason },
         });
+      } else if (event.approval) {
+        this.#deps.agents.event(sessionId, event.runId, {
+          kind: 'status', text: '审批等待已取消', exitCode: null,
+          approval: { ...event.approval, phase: 'cancelled', reason },
+        });
       }
     }
+    for (const [key, waiter] of this.#waiting) {
+      if (waiter.sessionId !== sessionId || !waiter.approval) continue;
+      if (options.runId && waiter.runId !== options.runId) continue;
+      this.#waiting.delete(key);
+      waiter.resolve({ approved: false, cancelled: true, reason });
+    }
+  }
+
+  // Crash recovery cancels every unresolved approval instead of leaving a gate that could resume work.
+  cancelRecoveredApprovals(sessionId: string, reason = '应用重启后未决审批已取消。'): number {
+    let cancelled = 0;
+    for (const event of this.#deps.agents.pending([sessionId])) {
+      if (!event.approval) continue;
+      this.#deps.agents.event(sessionId, event.runId, {
+        kind: 'status', text: '审批已因应用重启取消', exitCode: null,
+        approval: { ...event.approval, phase: 'cancelled', reason },
+      });
+      cancelled++;
+    }
+    return cancelled;
   }
 
   // Crash recovery drops live waiters only: the persisted event stays the single source of truth
@@ -202,6 +261,13 @@ export class InterventionCoordinator {
       });
       return;
     }
+    if (waiter.approval) {
+      this.#deps.agents.event(waiter.sessionId, waiter.runId, {
+        kind: 'status', text: '审批等待已取消', exitCode: null,
+        approval: { ...waiter.approval, phase: 'cancelled', reason },
+      });
+      return;
+    }
     if (waiter.request) {
       this.#deps.agents.event(waiter.sessionId, waiter.runId, {
         kind: 'status', text: '人工请求已取消', exitCode: null,
@@ -212,11 +278,12 @@ export class InterventionCoordinator {
     }
   }
 
-  #wait(key: string, waiter: Omit<Waiter, 'resolve' | 'reject'>): Promise<PeerResult> {
+  #wait<T>(key: string, waiter: Omit<Waiter, 'resolve' | 'reject'>): Promise<T> {
     if (this.#waiting.has(key)) throw new UserError('相同人工请求已经存在。', 409);
     const active = this.#deps.active(waiter.sessionId);
     if (!active) throw new UserError('当前任务已结束，不能创建人工请求。', 409);
-    this.#deps.markAction(waiter.sessionId, waiter.plan ? '等待你确认方案' : '等待你处理请求');
+    this.#deps.markAction(waiter.sessionId, waiter.plan ? '等待你确认方案'
+      : waiter.approval ? '等待你批准高危操作' : '等待你处理请求');
     const pending = this.#deps.agents.pending([waiter.sessionId]);
     if (waiter.plan && !pending.some(event => event.runId === waiter.runId && event.plan?.planId === waiter.plan!.planId
       && event.plan.revision === waiter.plan!.revision)) {
@@ -233,9 +300,15 @@ export class InterventionCoordinator {
         },
       });
     }
+    if (waiter.approval && !pending.some(event => event.runId === waiter.runId
+      && event.approval?.approvalId === waiter.approval!.approvalId)) {
+      this.#deps.agents.event(waiter.sessionId, waiter.runId, {
+        kind: 'status', text: '高危操作待批准', exitCode: null, approval: waiter.approval,
+      });
+    }
     active.pause();
-    return new Promise<PeerResult>((resolve, reject) => {
-      this.#waiting.set(key, { ...waiter, resolve, reject });
+    return new Promise<T>((resolve, reject) => {
+      this.#waiting.set(key, { ...waiter, resolve: resolve as unknown as (result: WaiterResult) => void, reject });
       this.#deps.onWaiting?.(waiter.sessionId);
       this.#deps.onChange(true);
     }).finally(() => {

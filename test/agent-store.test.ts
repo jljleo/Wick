@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { newAgent } from '../src/core/agent-contract.ts';
-import { Store } from '../src/storage/store.ts';
+import { SCHEMA_VERSION, Store } from '../src/storage/store.ts';
 import { UserError, eventSchema, messageSchema } from '../src/storage/domain.ts';
 
 const model = { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' as const };
@@ -164,6 +164,30 @@ test('看屏附件事件向后兼容持久化，并严格拒绝非法路径与�
     f.reopen();
     const [event] = f.store.agents.events([agent.id]);
     assert.deepEqual(event?.screenAttachments, [attachment]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('审批事件严格校验，仅 requested 相位进入待办且 SCHEMA_VERSION 保持 8', async () => {
+  const f = await fixture();
+  const agent = newAgent({ title: '审批待办', model });
+  try {
+    assert.equal(SCHEMA_VERSION, 8);
+    f.store.agents.create(agent);
+    const run = f.store.agents.startTurn(agent.id, '等待批准', null);
+    const approval = { approvalId: randomUUID(), phase: 'requested' as const, capability: 'desktop_click',
+      actionSummary: '点击「发送」', targetApp: 'Safari', riskReason: '会提交表单' };
+    f.store.agents.event(agent.id, run.id, { kind: 'status', text: '待批准', exitCode: null, approval });
+    assert.deepEqual(f.store.agents.pending([agent.id]).map(event => event.approval?.phase), ['requested']);
+    f.store.agents.event(agent.id, run.id, { kind: 'status', text: '已批准', exitCode: null,
+      approval: { ...approval, phase: 'approved' } });
+    assert.deepEqual(f.store.agents.pending([agent.id]), [], '终态解除待处理');
+    assert.throws(() => f.store.agents.event(agent.id, run.id, { kind: 'status', text: '非法状态', exitCode: null,
+      approval: { ...approval, phase: 'ready' } } as never));
+    assert.throws(() => eventSchema.parse({ kind: 'status', text: '未知字段', exitCode: null,
+      approval: { ...approval, extra: true } }));
+    assert.equal(eventSchema.parse({ kind: 'status', text: '历史事件无审批', exitCode: null }).approval, undefined);
   } finally {
     await f.close();
   }

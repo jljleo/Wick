@@ -294,6 +294,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     });
   });
   register('respondToTaskPlan', participantInput.extend({ planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }), input => lead.answerTaskPlan(input));
+  register('respondToTaskApproval', participantInput.extend({ approvalId: z.string().min(1).max(120), approved: z.boolean() }), input => lead.answerTaskApproval(input));
   register('respondToTaskRequest', participantInput.extend({ requestId: z.uuid(), answer: userAnswerSchema }), input => lead.answerTaskRequest(input));
   register('getTaskScreenshot', participantInput.extend({ eventId: z.number().int().positive(), path: z.string().min(1).max(1000) }), input => lead.taskScreenshot(input));
   register('getUsage', usageFilterSchema, input => store.workspace.usage(input));

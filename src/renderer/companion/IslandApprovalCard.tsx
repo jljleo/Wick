@@ -25,6 +25,7 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
   const companionState = useAppStore(state => state.companionState);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
+  const respondToTaskApproval = useAppStore(state => state.respondToTaskApproval);
   const [pendingIndex, setPendingIndex] = useState(0);
   const [answerMap, setAnswerMap] = useState<Record<string, string>>({});
   const [answersMap, setAnswersMap] = useState<Record<string, AnswerState>>({});
@@ -229,6 +230,43 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
               <Check size={12} strokeWidth={1.8} aria-hidden="true" />
               <span>接受方案</span>
             </button>
+          </div>
+        )}
+
+        {pending?.kind === 'approval' && pending.approvalId && (
+          <div className="island-approval-details">
+            <p className="island-card-detail">目标应用：{pending.targetApp}</p>
+            {pending.targetElement && <p className="island-card-detail">目标元素：{pending.targetElement}</p>}
+            <p className="island-card-detail">风险：{pending.riskReason}</p>
+            <div className="island-card-actions">
+              <button
+                type="button"
+                className="island-button"
+                disabled={busy}
+                onClick={() => void perform(() => respondToTaskApproval({
+                  taskId: pending.taskId,
+                  sessionId: pending.sessionId,
+                  approvalId: pending.approvalId!,
+                  approved: false,
+                }))}
+              >
+                拒绝
+              </button>
+              <button
+                type="button"
+                className="island-button is-primary"
+                disabled={busy}
+                onClick={() => void perform(() => respondToTaskApproval({
+                  taskId: pending.taskId,
+                  sessionId: pending.sessionId,
+                  approvalId: pending.approvalId!,
+                  approved: true,
+                }))}
+              >
+                <Check size={12} strokeWidth={1.8} aria-hidden="true" />
+                <span>批准本次</span>
+              </button>
+            </div>
           </div>
         )}
 

@@ -25,6 +25,7 @@ export const IPC_MANIFEST = {
   interveneTask: { channel: 'tasks:intervene', packArgs: 'single', syncScope: 'workspace' },
   respondToTaskRequest: { channel: 'tasks:answer', packArgs: 'single', syncScope: 'workspace' },
   respondToTaskPlan: { channel: 'tasks:plan', packArgs: 'single', syncScope: 'workspace' },
+  respondToTaskApproval: { channel: 'tasks:approval', packArgs: 'single', syncScope: 'workspace' },
   getTaskScreenshot: { channel: 'tasks:screenshot', packArgs: 'single' },
   getUsage: { channel: 'usage:get', packArgs: 'optionalEmptyObject' },
   reportRendererEvent: { channel: 'diagnostics:renderer', packArgs: 'single' },

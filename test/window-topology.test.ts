@@ -1261,6 +1261,11 @@ test('delivery observation tracks unread ids without a legacy bubble output', as
   assert.deepEqual(collectUnreadDeliveryIds([running], [pending], null), ['work']);
   assert.deepEqual(collectUnreadDeliveryIds([], [pending], null), ['work']);
   assert.deepEqual(collectUnreadDeliveryIds([pending], [pending], null), []);
+  const approvalPending = { ...running, id: 'approval', status: 'waiting' as const,
+    pending: [{ sessionId: 'session', agentName: 'WALLA', request: null, plan: null,
+      approval: { approvalId: 'approval-1', phase: 'requested' as const, capability: 'desktop_click',
+        actionSummary: '点击「发送」', targetApp: 'Safari', riskReason: '会提交表单' } }] };
+  assert.deepEqual(collectUnreadDeliveryIds([running], [approvalPending], null), ['approval'], '高危审批同样触发预警');
   const review = { ...running, browserOutcomeUncertain: true, latestRun: { id: 'run', agentId: 'session', senderAgentId: null, requestId: 'request', status: 'failed' as const, text: '任务', result: null, error: '中断', failure: null, startedAt: '2026-01-01', finishedAt: '2026-01-01' } };
   assert.deepEqual(collectUnreadDeliveryIds([running], [review], null), ['work']);
   assert.deepEqual(collectUnreadDeliveryIds([review], [review], null), []);
@@ -1299,6 +1304,11 @@ test('island environment counts review and pending work but excludes home and ar
   assert.equal(environment.hasActiveTasks, true);
   assert.equal(environment.hasPendingIntervention, true);
   assert.match(environment.pendingInterventionKey ?? '', /pending:request:request/);
+  const approvalEnvironment = summarizeIslandEnvironment([{ ...pending, id: 'approval', pending: [{ sessionId: 'session',
+    agentName: 'WALLA', request: null, plan: null, approval: { approvalId: 'approval-1', phase: 'requested',
+      capability: 'desktop_click', actionSummary: '点击「发送」', targetApp: 'Safari', riskReason: '会提交表单' } }] }], null);
+  assert.equal(approvalEnvironment.hasPendingIntervention, true);
+  assert.equal(approvalEnvironment.pendingInterventionKey, 'approval:approval:approval-1');
   assert.match(environment.pendingInterventionKey ?? '', /review:run/);
   assert.equal(environment.pendingInterventionKey?.includes('home'), false);
   assert.deepEqual(summarizeIslandEnvironment([home, archived], 'home'), {
