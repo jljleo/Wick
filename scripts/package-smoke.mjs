@@ -24,11 +24,11 @@ try {
   assert.equal(asarContents.includes('dist/native/walla-helper'), false, 'app.asar 不得包含 dist/native/walla-helper 副本');
   assert.notEqual((await stat(helperBinary)).mode & 0o111, 0, 'walla-helper 必须可执行。');
   const helperPlist = execFileSync('otool', ['-P', helperBinary], { encoding: 'utf8' });
-  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
+  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription', 'NSScreenCaptureUsageDescription']) {
     assert.ok(helperPlist.includes(key), `walla-helper 二进制缺少内嵌 ${key}（tccd 只读取 helper 自身的 __TEXT,__info_plist）`);
   }
   const infoPlist = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', join(appBundle, 'Contents/Info.plist')], { encoding: 'utf8' }));
-  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
+  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription', 'NSScreenCaptureUsageDescription']) {
     assert.ok(typeof infoPlist[key] === 'string' && infoPlist[key].length > 0, `打包产物 Info.plist 缺少 ${key}`);
   }
   const helper = spawn(helperBinary, [], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -59,6 +59,7 @@ try {
   assert.equal(ready.v, 1);
   assert.ok(ready.capabilities.includes('display_geometry') && ready.capabilities.includes('drag_monitor'));
   assert.ok(ready.capabilities.includes('native_speech'), 'walla-helper 必须声明 native_speech 能力');
+  assert.ok(ready.capabilities.includes('desktop_control'), '打包产物的 walla-helper 必须声明 desktop_control 能力');
   const pingId = `ping-${randomUUID()}`;
   helper.stdin.write(`${JSON.stringify({ v: 1, id: pingId, cmd: 'ping' })}\n`);
   const ping = await nextMessage(message => message?.kind === 'response' && message?.id === pingId);
@@ -125,6 +126,13 @@ try {
   }
   assert.equal(typeof voice.audioLevel, 'number');
   assert.equal(voice.helperSpeechAvailable, true, '打包产物里的 walla-helper 必须声明原生语音能力');
+  const screenSettings = await page.evaluate(() => window.goallead.getScreenSettings());
+  for (const key of ['autoContextEnabled', 'desktopControlEnabled', 'ephemeral']) {
+    assert.ok(key in screenSettings, `ScreenSettings 缺少 ${key}`);
+  }
+  const permission = await page.evaluate(() => window.goallead.getScreenPermission());
+  assert.ok(['granted', 'denied', 'unknown', 'restricted', 'not-determined'].includes(permission),
+    `ScreenPermissionStatus 非法: ${String(permission)}`);
   const voiceJson = JSON.stringify(voice);
   for (const forbidden of ['pcm16', 'audioChunk', 'rawAudio', 'rt_', 'sk-']) {
     assert.equal(voiceJson.includes(forbidden), false, `VoiceStateSnapshot 不得暴露原始音频或密钥: ${forbidden}`);

@@ -33,7 +33,7 @@ const ALLOWED_ELECTRON_RUNTIME_FILES = new Set([
 const IMPORT_META_PATHNAME_RE = /new\s+URL\s*\([^)]*\bimport\.meta\.url\b[^)]*\)\.pathname\b/;
 const CODE_EXT_RE = /\.(?:[cm]?ts|tsx|[cm]?js)$/;
 // `./../core/...` 与 `../core/...` 等价：先抹平开头的 `./`，否则换个写法就能绕过分层。
-const CROSS_LAYER_DIR_RE = /^(?:\.\.?\/)*(?:\.\.\/)+(core|electron|storage|browser|screen|pi|voice|web)\//;
+const CROSS_LAYER_DIR_RE = /^(?:\.\.?\/)*(?:\.\.\/)+(core|electron|storage|browser|screen|pi|voice|web|desktop)\//;
 const ALLOWED_SHERPA_RUNTIME_FILES = new Set(['src/voice/voice-worker.ts', 'dist/electron/voice-worker.mjs']);
 // 原生推理包有多个平台分包，直接写 sherpa-onnx-darwin-arm64 也能绕过运行时边界。
 const SHERPA_SPECIFIER_RE = /(['"`])(sherpa-onnx-(?:node|darwin|linux|win)(?:\/[^'"`]*)?)\1/;

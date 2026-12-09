@@ -41,10 +41,11 @@ npm start
 | `npm run test:headless` | 动态运行全部无头 Node 回归测试（CI 同款；不含真机/网络类 4 个套件：`browser-driver`、`browser-peer`、`cdp-relay`、`companion-window`，改相关模块请单跑或执行 `npm test`） |
 | `npm run smoke:ui` | 在隔离临时目录中启动真实 Electron 并按主题与视口截取界面快照 |
 | `npm run smoke:voice` | 在隔离目录跑 14 场景语音端到端验证（默认离线校验 `doctor` 与 `voice-worker`；传 `-- --with-network` 额外验证真实 CN 镜像下载） |
+| `npm run smoke:desktop` | macOS 桌面操控/看屏烟测：复用 `smoke:ui` 的隔离环境，校验急停条、统一 `Approval` 卡与「看屏与桌面操控」设置页快照（非 macOS 输出 `skipped`） |
 | `npm test` | 构建后运行 Vitest 与全量 Node/Electron 引擎测试 |
 | `npm run package:dir` | 打包本地免安装目录包（默认 `identity: null` 免签名，配合 `npm run package:smoke` 烟测；正式签名打包传 `-c.mac.identity=<cert>`） |
 
-环境变量：`GOALLEAD_USER_DATA_DIR`（隔离用户数据目录）、`GOALLEAD_BRIDGE_PORT`（覆盖扩展回环端口 `37219`）、`SWIFTC`（在本机 Xcode CommandLineTools 存在 modulemap 冲突时覆盖默认 `swiftc` 编译器路径）。启用本地提交前护栏：`git config core.hooksPath .githooks`。切勿将真实用户目录中的 `data/pi/auth.json` 复制到临时测试目录（OAuth 刷新令牌为单次有效）。`npm test`、`npm run smoke:ui` 与 `npm run smoke:voice` 均会启动真实 Electron 窗口，在 macOS 上须串行执行，避免焦点互抢导致假失败。受限沙箱内，访问宿主机 PID / 本机回环端口 / 真实 Electron 窗口的测试（`test/workspace.test.ts` PID 回收用例、`test/browser-*.test.ts`、`test/cdp-relay.test.ts`、`test/companion-window.test.ts`）会因权限报错；排查时优先仅将受影响单文件放到沙箱外重跑，不必直接升级为全量 `npm test`。
+环境变量：`GOALLEAD_USER_DATA_DIR`（隔离用户数据目录）、`GOALLEAD_BRIDGE_PORT`（覆盖扩展回环端口 `37219`）、`SWIFTC`（在本机 Xcode CommandLineTools 存在 modulemap 冲突时覆盖默认 `swiftc` 编译器路径）。启用本地提交前护栏：`git config core.hooksPath .githooks`。切勿将真实用户目录中的 `data/pi/auth.json` 复制到临时测试目录（OAuth 刷新令牌为单次有效）。`npm test`、`npm run smoke:ui`、`npm run smoke:voice` 与 `npm run smoke:desktop` 均会启动真实 Electron 窗口，在 macOS 上须串行执行，避免焦点互抢导致假失败。受限沙箱内，访问宿主机 PID / 本机回环端口 / 真实 Electron 窗口的测试（`test/workspace.test.ts` PID 回收用例、`test/browser-*.test.ts`、`test/cdp-relay.test.ts`、`test/companion-window.test.ts`）会因权限报错；排查时优先仅将受影响单文件放到沙箱外重跑，不必直接升级为全量 `npm test`。
 
 macOS 音频权限：语音采集由 Swift Helper 持有，首次使用须在系统设置授予麦克风（Tier 0 兜底另需语音识别）权限；macOS 打包执行权限三分——`build/entitlements.mac.plist`（主应用）、`build/entitlements.mac.inherit.plist`（Electron 子进程剥离麦克风且不含 `allow-unsigned-executable-memory`）、`build/entitlements.helper.plist`（原生 `walla-helper` 仅保留麦克风，由 `scripts/mac-sign.mjs` 单独注入），`electron-builder.yml` 通过 `extendInfo` 写入 `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription`。本地 `npm run package:dir` 仍为 `identity: null` 免签名，正式分发才需替换证书。
 

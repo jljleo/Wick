@@ -84,6 +84,7 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
         "import type { Workbench } from '../../core/workbench.ts';",
         "import { Store } from '../../storage/store.ts';",
         "import { ScreenCapability } from '../../screen/screen-capability.ts';",
+        "import { DesktopCapability } from '../../desktop/desktop-capability.ts';",
         "export async function loadPi() { return import('../../pi/pi-host.ts'); }",
       ].join('\n'),
     );
@@ -98,6 +99,7 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
     assert.match(joined, /runtime cross-layer import "\.\.\/\.\.\/storage\/store\.ts"/);
     assert.match(joined, /runtime cross-layer import "\.\.\/\.\.\/screen\/screen-capability\.ts"/);
     assert.match(joined, /restricted dynamic import\/require "\.\.\/\.\.\/pi\/pi-host\.ts"/);
+    assert.match(joined, /runtime cross-layer import "\.\.\/\.\.\/desktop\/desktop-capability\.ts"/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

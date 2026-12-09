@@ -21,18 +21,38 @@ function mountScreenSettings(fake: FakeGoalLeadBridge) {
   render(<SettingsView section="screen" onSelectSection={() => {}} />);
 }
 
-test('按需看屏读取真实留存设置与权限状态，不再显示即将推出', async () => {
+test('看屏与桌面操控读取三开关与双权限状态，不再显示即将推出', async () => {
   const fake = new FakeGoalLeadBridge();
-  fake.screenSettings = { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: true };
+  fake.screenSettings = { version: 2, autoContextEnabled: true, desktopControlEnabled: false, ephemeral: true };
   fake.screenPermission = 'denied';
+  fake.desktopPermissions = { screenRecording: 'granted', accessibility: 'restricted' };
   mountScreenSettings(fake);
 
-  expect(await screen.findByRole('checkbox', { name: '仅当轮内存发送、不落盘保存' })).toBeChecked();
-  expect(screen.getByText('未授权')).toBeInTheDocument();
+  expect(await screen.findByRole('checkbox', { name: '发送时自动附带当前窗口画面' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '仅当轮内存发送、不落盘保存' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '允许后台任务在你看得见的前提下操控桌面' })).not.toBeChecked();
+  for (const title of ['自动看屏', '手动看屏', '桌面操控', '系统权限']) expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
+  expect(screen.getByText('屏幕录制：未授权')).toBeInTheDocument();
+  expect(screen.getByText('辅助功能：受系统限制')).toBeInTheDocument();
   expect(screen.queryByText('即将推出')).not.toBeInTheDocument();
   expect(screen.queryByText(/第二全局热键|热键呼出自动/)).not.toBeInTheDocument();
   expect(fake.recordCalls('getScreenSettings')).toHaveLength(1);
   expect(fake.recordCalls('getScreenPermission')).toHaveLength(1);
+  expect(fake.recordCalls('getDesktopPermissions')).toHaveLength(1);
+});
+
+test('看屏与桌面操控三开关各自保存，且发送自动看屏与桌面操控互不影响', async () => {
+  const fake = new FakeGoalLeadBridge();
+  mountScreenSettings(fake);
+
+  await userEvent.click(await screen.findByRole('checkbox', { name: '发送时自动附带当前窗口画面' }));
+  await waitFor(() => expect(fake.recordCalls('setScreenSettings')).toEqual([[{ autoContextEnabled: false }]]));
+  const desktop = screen.getByRole('checkbox', { name: '允许后台任务在你看得见的前提下操控桌面' });
+  await userEvent.click(desktop);
+  await waitFor(() => expect(fake.recordCalls('setScreenSettings')).toEqual([
+    [{ autoContextEnabled: false }], [{ desktopControlEnabled: false }],
+  ]));
+  expect(desktop).not.toBeChecked();
 });
 
 test('按需看屏开关保存独立设置', async () => {
@@ -48,23 +68,62 @@ test('按需看屏开关保存独立设置', async () => {
   expect(fake.screenSettings).toEqual({ version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: true });
 });
 
-test('按需看屏可刷新权限并打开系统设置', async () => {
+test('按需看屏可刷新权限并打开两类系统设置', async () => {
   const fake = new FakeGoalLeadBridge();
   fake.screenPermission = 'denied';
   mountScreenSettings(fake);
 
-  expect(await screen.findByText('未授权')).toBeInTheDocument();
+  expect(await screen.findByText('屏幕录制：未授权')).toBeInTheDocument();
   fake.screenPermission = 'granted';
   await userEvent.click(screen.getByRole('button', { name: '刷新状态' }));
-  expect(await screen.findByText('已授权')).toBeInTheDocument();
+  expect(await screen.findByText('屏幕录制：已授权')).toBeInTheDocument();
   for (const [status, label] of [['restricted', '受系统限制'], ['not-determined', '待首次授权'], ['unknown', '未知']] as const) {
     fake.screenPermission = status;
     await userEvent.click(screen.getByRole('button', { name: '刷新状态' }));
-    expect(await screen.findByText(label)).toBeInTheDocument();
+    expect(await screen.findByText(`屏幕录制：${label}`)).toBeInTheDocument();
   }
 
-  await userEvent.click(screen.getByRole('button', { name: '打开系统设置' }));
+  await userEvent.click(screen.getByRole('button', { name: '打开屏幕录制设置' }));
   expect(fake.recordCalls('openScreenPermissionSettings')).toHaveLength(1);
+  await userEvent.click(screen.getByRole('button', { name: '打开辅助功能设置' }));
+  expect(fake.recordCalls('openAccessibilitySettings')).toHaveLength(1);
+});
+
+test('S09-9：保存进行中禁用刷新，保存成功后仍以最新保存为准', async () => {
+  const fake = new FakeGoalLeadBridge();
+  mountScreenSettings(fake);
+  const ephemeralToggle = await screen.findByRole('checkbox', { name: '仅当轮内存发送、不落盘保存' });
+  let finishSave: () => void = () => {};
+  const original = fake.setScreenSettings.bind(fake);
+  fake.setScreenSettings = input => new Promise(resolve => {
+    finishSave = () => void original(input).then(resolve);
+  });
+
+  await userEvent.click(ephemeralToggle);
+  expect(screen.getByRole('button', { name: '刷新状态' })).toBeDisabled();
+  finishSave();
+  await waitFor(() => expect(screen.getByRole('button', { name: '刷新状态' })).toBeEnabled());
+  expect(ephemeralToggle).toBeChecked();
+  expect(fake.recordCalls('setScreenSettings')).toEqual([[{ ephemeral: true }]]);
+});
+
+test('组件卸载后晚到的探测结果不再写入状态', async () => {
+  const fake = new FakeGoalLeadBridge();
+  let resolvePermission: (status: 'granted' | 'denied') => void = () => {};
+  fake.getScreenPermission = () => new Promise(resolve => { resolvePermission = resolve; });
+  mountScreenSettings(fake);
+  const errors: unknown[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args); };
+  try {
+    uninstall?.();
+    uninstall = undefined;
+    resolvePermission('granted');
+    await new Promise(resolve => setTimeout(resolve, 0));
+  } finally {
+    console.error = original;
+  }
+  expect(errors).toEqual([]);
 });
 
 test('ExecutionTimeline 区分已落盘屏幕附件与阅后即焚记录并可预览', async () => {

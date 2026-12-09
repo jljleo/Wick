@@ -44,6 +44,12 @@ test('collectDoctorReport summarizes auth/caches/logs and never leaks credential
       models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna', thinkingLevels: ['low'] }],
       updatedAt: now - 15 * 60_000,
     }));
+    await writeFile(join(userData, 'data', 'screen-settings.json'), JSON.stringify({
+      version: 2,
+      autoContextEnabled: true,
+      desktopControlEnabled: false,
+      ephemeral: true,
+    }));
     await writeFile(join(userData, 'logs', 'pi-worker.log'), [
       JSON.stringify({ level: 30, time: '2026-11-25T11:50:00.000Z', service: 'pi-worker', event: 'ignored.info' }),
       JSON.stringify({
@@ -87,6 +93,14 @@ test('collectDoctorReport summarizes auth/caches/logs and never leaks credential
     assert.equal(report.auth.openai.expired, true);
     assert.equal(report.auth['kimi-coding'].hasApiKey, true);
     assert.equal(report.caches.modelsCache.openai.modelCount, 2);
+    assert.deepEqual(report.desktop.settings, {
+      version: 2,
+      autoContextEnabled: true,
+      desktopControlEnabled: false,
+      ephemeral: true,
+    });
+    assert.match(text, /Desktop control: autoContext=true, desktopControl=false, ephemeral=true/);
+    assert.doesNotMatch(text, /png|base64/i);
     assert.equal(report.caches.openaiAccountModels.ageMinutes, 15);
     assert.equal(report.recentLogs.length, 1);
     assert.equal(report.recentLogs[0].provider, 'openai');

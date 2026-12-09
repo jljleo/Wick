@@ -404,6 +404,14 @@ export class HostApp {
       },
     });
     controller.setHelperStatus(this.#helper.getStatus());
+    // 烟测专用的急停条：必须同时给出独立数据目录，避免污染真实用户状态的观察。
+    if (this.#env.GOALLEAD_DESKTOP_SMOKE_MOCK === '1' && this.#env.GOALLEAD_USER_DATA_DIR) {
+      this.updateDesktopControl({
+        taskId: 'smoke-desktop',
+        targetApp: 'Keynote',
+        actionSummary: '点击「导出」并选择 PDF',
+      });
+    }
     void this.#helper.start().catch(error => {
       this.#logger?.warn('macos_helper.start.failed', {
         errorName: error instanceof Error ? error.name : typeof error,
@@ -998,6 +1006,7 @@ export class HostApp {
         lead, companion, store, agentRuntime, browserBridge,
         screen: this.#screen ?? undefined,
         desktop: this.#desktopPort ?? undefined,
+        stopDesktopControl: reason => this.emergencyStopDesktopControl(reason),
         autoContext: this.#autoContext ?? undefined,
         voice: this.#voicePort(),
         home: this.#home ?? undefined,

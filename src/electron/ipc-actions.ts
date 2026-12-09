@@ -31,6 +31,7 @@ import {
 } from '../screen/screen-contract.ts';
 import type { ScreenCapability } from '../screen/screen-capability.ts';
 import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
+import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
 import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
   openVoicePermissionSettingsInputSchema,
@@ -118,6 +119,8 @@ export interface IpcActionDependencies {
   browserBridge: BrowserBridgeServer;
   screen?: ScreenCapability;
   desktop?: DesktopOsPort;
+  /** Host-owned funnel: also retracts the island banner when no Run is active. */
+  stopDesktopControl?: (reason: DesktopStopReason) => Promise<boolean>;
   autoContext?: AutoContextSubmitter;
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
@@ -376,7 +379,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('discardStagedImage', z.object({ id: z.uuid() }).strict(), input => requireScreen().discard(input.id));
   register('getDesktopPermissions', empty, () => requireDesktop().getPermissions());
   register('openAccessibilitySettings', empty, () => requireDesktop().openAccessibilitySettings());
-  register('stopDesktopControl', empty, () => lead.emergencyStopDesktopControl('user_request'));
+  register('stopDesktopControl', empty, () => (dependencies.stopDesktopControl ?? (reason => lead.emergencyStopDesktopControl(reason)))('user_request'));
   const requireVoice = (): VoiceIpcPort => {
     const voice = dependencies.voice;
     if (!voice) throw new UserError('语音服务尚未就绪。', 503);

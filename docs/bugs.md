@@ -8,8 +8,8 @@
 
 ### 1. 挂靠 Wave 3–7 的结构拆分与跨波次债务（4 项 `P2-C` + 2 项跨平台余项）
 
-- **`[S05-12]`（Wave 4）**：`src/electron/host-app.ts` 第一阶段已完成——`HomeCoordinator`/`VoiceCoordinator` 已拆出且 `reclampToDisplay` 已删除；仅剩第二阶段窗口/权限职责拆分挂靠 Wave 4。
-- **`[S02-14]`（Wave 4 / Wave 5）**：`src/core/workbench.ts`（1,107 行）绕过 `CapabilityHub` 硬耦合 `#screen` 与 `BrowserTargetContext`。
+- **`[S05-12]`（Wave 5）**：`host-app.ts` 第二阶段已完成——窗口生命周期/几何/热键已拆入 `WindowTopology` + `WindowShell`；仅剩权限探针与系统设置跳转仍由宿主直接持有，随 Wave 5 本地能力权限门禁一并收口。
+- **`[S02-14]`（Wave 5）**：`#screen` 已收口到 `CapabilityHub`（`screen` adapter 惰性注册与显式 `#requireScreen`），`BrowserTargetContext` 仍由 Workbench 直接注入，随 Wave 5 浏览器租约改造处理。
 - **`[S03-5]`（Wave 6）**：`src/storage/{workspace-view,agent-store,workspace-store}.ts` 的 `workspace()`/`taskSummary()`/`taskDetail()` N+1 SQLite 查询与重复 `eventsForRun` 批量化。
 - **`[S10-8]`（Wave 7）**：`scripts/oauth-page.mjs` 品牌文案 `CodeLead → WALLA` 与 `escapeHtml` 字符串强转（`check-pi-sdk.mjs` 多哈希匹配已修复并加锁）。
 - **`[S02-7]` / `[S06-15]` 跨平台余项（Wave 7+）**：Windows/非 POSIX 下的 `recoverAgentProcess` 进程探测与 `ScreenCapability` 路径归一化（macOS/POSIX 部分已进 Pre-Wave 3 Track 1）。
@@ -22,7 +22,6 @@
 - **`[S03-7]`**（`src/storage/workspace-store.ts`）：`usage().byTask` 对已重命名活跃任务仍展示插入时旧 `task_title` — **触发时机**：用量统计或存储层调整时。
 - **`[S05-8]`**（`src/electron/{host-app,ipc-actions}.ts`）：`#syncVoiceHotkey()` 冲突高频重试注册、保存伴侣快捷键阻塞等待 2s Helper 权限探针 — **触发时机**：热键/设置交互专项打磨时。
 - **`[S09-6]`**（`src/renderer/settings/ModelUsageSection.tsx`）：拆分 782 行单文件为供应商目录/默认模型/用量三块，补齐 `testProviderConnection`/`loadUsage` 并发竞态与快捷日期预设禁用 — **触发时机**：设置页重构或 Wave 6 用量账本改版时。
-- **`[S09-9]`**（`src/renderer/settings/ScreenSettingsSection.tsx`）：`refresh()` 缺序列/卸载守卫且 `saving` 时可刷新覆盖 — **触发时机**：Wave 4 看屏设置改版前。
 - **`[S09-10]`**（`src/renderer/components/{SafeMarkdown,ai-elements/message}.tsx`、`src/renderer/settings/BrowserSection.tsx`）：`navigator.clipboard?.writeText` 守卫与定时器清理、空消息复制按钮禁用 — **触发时机**：Markdown/消息组件打磨时。
 - **`[S09-12]`**（`src/renderer/settings/SettingsView.tsx`）：浅色模式图标色（`#8A9BB0`/`#5B93D6`）对比度打磨（漂移色 `rgba(224,138,26,0.16)` 已替换为 `--accent-soft` 并纳入 `DRIFTED_COLOR_RE` 护栏） — **触发时机**：设置页视觉走查或对比度护栏扩展时。
 - **`[S09-13]`**（`src/renderer/components/{ui/*,ai-elements/prompt-input.tsx}`）：`ui/*` 15 个未用导出、`Alert` 圆角与 `--danger-border` 一致性、`Progress` ARIA 钳位 — **触发时机**：UI 原语清理专项时。

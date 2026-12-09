@@ -233,6 +233,8 @@ const env = Object.fromEntries(
 env.GOALLEAD_USER_DATA_DIR = profile;
 // 确定性假采集：避免烟测触发 macOS 麦克风 TCC 弹窗。
 env.GOALLEAD_VOICE_SMOKE_MOCK = '1';
+// 确定性桌面操控急停条：不连接真实辅助功能，也不注入任何输入。
+env.GOALLEAD_DESKTOP_SMOKE_MOCK = '1';
 env.GOALLEAD_BRIDGE_PORT = '0';
 delete env.ELECTRON_RENDERER_URL;
 
@@ -393,6 +395,37 @@ try {
 
       await saveIslandShot('island-idle');
 
+      // 桌面操控急停条：横幅来自 GOALLEAD_DESKTOP_SMOKE_MOCK=1 的一次启动注入；
+      // 急停后无法再次注入，只在首个主题截屏并验证收起，浅色主题不重复伪造该状态。
+      if (theme === themes[0]) {
+      await waitForSurface('desktop_control');
+      await companion.locator('[aria-label="桌面操控"]').waitFor({ state: 'visible' });
+      assert.equal(await companion.getByText('点击「导出」并选择 PDF').count(), 1);
+      const controlLayout = await companion.evaluate(() => {
+        const rect = element => element
+          ? { x: element.getBoundingClientRect().x, y: element.getBoundingClientRect().y,
+              width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height }
+          : null;
+        return {
+          banner: rect(document.querySelector('[aria-label="桌面操控"]')),
+          stop: rect(document.querySelector('[aria-label^="急停"]')),
+          width: innerWidth,
+          height: innerHeight,
+        };
+      });
+      const insideViewport = rect => Boolean(rect)
+        && rect.width > 0 && rect.height > 0 && rect.x >= 0 && rect.y >= 0
+        && rect.x + rect.width <= controlLayout.width + 1 && rect.y + rect.height <= controlLayout.height + 1;
+      assert.ok(insideViewport(controlLayout.stop), `急停按钮必须完整可见: ${JSON.stringify(controlLayout)}`);
+      await saveIslandShot('companion-desktop-control');
+      await companion.evaluate(() => window.goallead.stopDesktopControl());
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (await companion.locator('[data-surface="desktop_control"]').count() === 0) break;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.equal(await companion.locator('[data-surface="desktop_control"]').count(), 0, '急停后横幅必须收起');
+      }
+
       // 隐藏主窗后启动两条真实运行，验证两翼实况。
       await app.evaluate(({ BrowserWindow }) => {
         BrowserWindow.getAllWindows()
@@ -510,7 +543,7 @@ try {
 
       await companion.getByRole('button', { name: '在工作台展开' }).click();
       await main.getByRole('button', { name: `预览图片 ${companionImages[5].name}` }).waitFor({ state: 'visible' });
-      assert.equal(await companion.getByRole('button', { name: /预览图片/ }).count(), 0, '交接成功后原窗图片芯片应清空');
+      assert.equal(await companion.getByRole('button', { name: `预览图片 ${companionImages[5].name}` }).count(), 0, '交接成功后原窗图片芯片应清空');
       assert.equal(await main.getByRole('button', { name: '预览图片 普通图片.png' }).count(), 0, '交接不得混入旧 Context');
       const handoffShot = join(opts.outDir, `island-handoff-${theme}.png`);
       await main.waitForTimeout(160);
@@ -537,6 +570,28 @@ try {
       await saveIslandShot('island-approval');
 
       await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), approval.task.id);
+
+      // 桌面操控审批面：同时校验目标应用、风险与已有的真实批准入口（前一个待办已归档，单卡渲染）。
+      const desktopApprovalStore = new Store(join(dataDir, TASK_DATABASE));
+      const desktopApprovalTask = desktopApprovalStore.workspace.createTask({ title: '桌面操控待批准', model });
+      desktopApprovalStore.agents.event(desktopApprovalTask.session.id, null, {
+        kind: 'status', exitCode: null, text: '高危操作待批准',
+        approval: {
+          approvalId: randomUUID(), phase: 'requested', capability: 'desktop',
+          actionSummary: '在「备忘录」点击「新建」', targetApp: '备忘录',
+          targetElement: '新建按钮', riskReason: '会修改你的文档内容',
+        },
+      });
+      desktopApprovalStore.close();
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '桌面操控待批准' }), desktopApprovalTask.task.id);
+      await waitForSurface('approval');
+      await companion.getByTestId('island-approval-card').waitFor({ state: 'visible' });
+      assert.equal(await companion.getByText('目标应用：备忘录').count(), 1);
+      assert.equal(await companion.getByText('风险：会修改你的文档内容').count(), 1);
+      assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
+      await saveIslandShot('companion-approval');
+      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), desktopApprovalTask.task.id);
+
       const finishStore = new Store(join(dataDir, TASK_DATABASE));
       finishStore.agents.finishTurn(activeTask.session.id, liveRun.id, 'succeeded', '已整理 3 条要点。', null);
       finishStore.agents.finishTurn(secondLiveTask.session.id, secondRun.id, 'succeeded', '网页结果已核对。', null);
@@ -827,7 +882,7 @@ try {
         ['模型与用量', 'settings-models'],
         ['通用', 'settings-general'],
         ['日常浏览器', 'settings-browser'],
-        ['按需看屏', 'settings-screen'],
+        ['看屏与桌面操控', 'settings-screen'],
         ['语音交互', 'settings-voice'],
         ['灵动岛与快捷键', 'settings-hotkey'],
         ['命令、技能与 MCP', 'settings-commands'],

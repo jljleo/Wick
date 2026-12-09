@@ -252,6 +252,17 @@ function summarizeOpenAIAccountCache(rawAccountCache, now) {
   };
 }
 
+function summarizeScreenSettings(rawSettings) {
+  if (!rawSettings || typeof rawSettings !== 'object') return null;
+  const pick = (key, type) => (typeof rawSettings[key] === type ? rawSettings[key] : null);
+  return {
+    version: pick('version', 'number'),
+    autoContextEnabled: pick('autoContextEnabled', 'boolean'),
+    desktopControlEnabled: pick('desktopControlEnabled', 'boolean'),
+    ephemeral: pick('ephemeral', 'boolean'),
+  };
+}
+
 function summarizeVoiceSettings(rawSettings) {
   if (!rawSettings || typeof rawSettings !== 'object') return null;
   const pick = (key, type) => (typeof rawSettings[key] === type ? rawSettings[key] : null);
@@ -441,13 +452,14 @@ export async function collectDoctorReport({
 
   const piDir = join(resolved.path, 'data', 'pi');
   const voiceModelsDir = join(resolved.path, 'data', 'models', 'voice');
-  const [rawAuth, rawSettings, rawModelsCache, rawOpenAICache, rawWindowState, rawVoiceSettings, voiceModels, recentLogs] = await Promise.all([
+  const [rawAuth, rawSettings, rawModelsCache, rawOpenAICache, rawWindowState, rawVoiceSettings, rawScreenSettings, voiceModels, recentLogs] = await Promise.all([
     readOptionalJson(join(piDir, 'auth.json')),
     readOptionalJson(join(piDir, 'settings.json')),
     readOptionalJson(join(piDir, 'models-cache.json')),
     readOptionalJson(join(piDir, 'openai-account-models.json')),
     readOptionalJson(join(resolved.path, 'data', 'window-state.json')),
     readOptionalJson(join(resolved.path, 'data', 'voice-settings.json')),
+    readOptionalJson(join(resolved.path, 'data', 'screen-settings.json')),
     summarizeVoiceModels(voiceModelsDir),
     readRecentWarningLogs(join(resolved.path, 'logs'), maxLogEntries),
   ]);
@@ -476,6 +488,10 @@ export async function collectDoctorReport({
       models: voiceModels,
     },
     userData: { ...resolved, exists },
+    desktop: {
+      settings: summarizeScreenSettings(rawScreenSettings),
+      helperPrivacyPlistOk: nativeHelper.helperPrivacyPlistOk ?? null,
+    },
     proxy,
     auth: summarizeAuth(rawAuth, now),
     settings: summarizeSettings(rawSettings),
@@ -552,8 +568,14 @@ export function formatDoctorReport(report) {
     lines.push('Voice: (not collected)');
   }
 
-  const proxyEntries = Object.entries(report.proxy);
-  lines.push(`Proxy env: ${proxyEntries.length ? proxyEntries.map(([k, v]) => `${k}=${v}`).join(', ') : '(none)'}`);
+  if (report.desktop) {
+    const desktop = report.desktop;
+    lines.push(`Desktop control: autoContext=${desktop.settings?.autoContextEnabled ?? '-'}, desktopControl=${desktop.settings?.desktopControlEnabled ?? '-'}, ephemeral=${desktop.settings?.ephemeral ?? '-'}, helperPrivacyKeys=${desktop.helperPrivacyPlistOk ?? 'unknown'}`);
+  } else {
+    lines.push('Desktop control: (not collected)');
+  }
+
+  const proxyEntries = Object.entries(report.proxy);  lines.push(`Proxy env: ${proxyEntries.length ? proxyEntries.map(([k, v]) => `${k}=${v}`).join(', ') : '(none)'}`);
 
   if (report.settings) {
     lines.push(`Settings: provider=${report.settings.provider ?? '-'}, model=${report.settings.model ?? '-'}, thinking=${report.settings.thinkingLevel ?? '-'}`);
