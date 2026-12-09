@@ -2417,14 +2417,12 @@ test('BUG-0130：执行中的任务不再阻塞新建任务，被拒的发送不
     f.lead.sendTaskMessage({ taskId: f.task.id, text: '第一项任务占用执行权' });
     await until(() => f.store.agents.runningRuns().length === 1);
     const other = f.lead.createTask({ title: '第二项任务' });
-    assert.throws(
-      () => f.lead.sendTaskMessage({ taskId: other.id, text: '第二项任务' }),
-      /已有另一项任务正在执行|旧执行进程/,
-    );
-    assert.equal(f.store.agents.runningRuns().some(run => run.agentId === other.primarySessionId), false);
-    assert.equal(f.store.agents.latestRun(other.primarySessionId), null);
+    f.lead.sendTaskMessage({ taskId: other.id, text: '第二项任务' });
+    assert.equal(f.lead.getTask(other.id).task.status, 'queued');
+    assert.equal(f.store.agents.latestRun(other.primarySessionId)?.status, 'running');
     release();
     await f.lead.wait(f.sessionId);
+    await until(() => f.lead.getTask(other.id).task.status === 'succeeded');
   } finally {
     release();
     await f.close();

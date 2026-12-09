@@ -65,6 +65,18 @@ export type ScreenAttachmentEventItem = z.infer<typeof screenAttachmentEventItem
 
 export const EVENT_TEXT_MAX_CHARS = 16000;
 
+export const taskDispatchEventSchema = z.object({
+  dispatchId: z.uuid(),
+  kind: z.enum(['spawned', 'continued', 'reassigned']),
+  taskIds: z.array(z.uuid()).min(1).max(8),
+  sourceText: z.string().min(1).max(20000).optional(),
+  sourceImageIds: z.array(z.uuid()).optional(),
+  targetTaskId: z.uuid().optional(),
+  targetRunId: z.uuid().optional(),
+  supersededByTaskId: z.uuid().optional(),
+}).strict();
+export type TaskDispatchEvent = z.infer<typeof taskDispatchEventSchema>;
+
 export const eventSchema = z.object({
   kind: z.enum(['status', 'message', 'command', 'change', 'error']),
   text: z.string().max(EVENT_TEXT_MAX_CHARS),
@@ -83,6 +95,7 @@ export const eventSchema = z.object({
   usage: usageEntrySchema.optional(),
   usageHistorical: z.literal(true).optional(),
   screenAttachments: z.array(screenAttachmentEventItemSchema).min(1).optional(),
+  taskDispatch: taskDispatchEventSchema.optional(),
 }).strict();
 export type AgentEvent = z.infer<typeof eventSchema>;
 

@@ -105,6 +105,7 @@ export interface BrowserPeer {
   captureScreenshot?(): Promise<{ browserId: string; tabId: number; title?: string; url?: string; screenshot: string } | null>;
   createdTabs?(): Array<{ browserId: string; tabId: number }>;
   closeCreatedTabs?(): Promise<void>;
+  activeForegroundTab?(): Promise<{ browserId: string; browserName: string; tabId: number; title: string; url: string } | null>;
 }
 
 export class BrowserPeerSession implements BrowserPeer {
@@ -126,6 +127,10 @@ export class BrowserPeerSession implements BrowserPeer {
   currentTarget(): { browserId: string; tabId: number } | undefined {
     const current = this.current;
     return current ? { browserId: current.browserId, tabId: current.tabId } : undefined;
+  }
+
+  async activeForegroundTab(): Promise<{ browserId: string; browserName: string; tabId: number; title: string; url: string } | null> {
+    return this.bridge.getActiveForegroundTab();
   }
 
   async execute(action: BrowserAction): Promise<BrowserResultData> {

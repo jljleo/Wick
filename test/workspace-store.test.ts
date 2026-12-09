@@ -289,3 +289,31 @@ test('S03-3：失败、取消与恢复中断任务的 taskSummary.action 展示�
     await f.close();
   }
 });
+
+test('S05-2：Home 以持久化标记隔离于工作区任务，重启后恢复且不计入普通任务', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-home-store-'));
+  const path = join(root, 'tasks.sqlite');
+  const first = new Store(path);
+  let homeId = '';
+  try {
+    const home = first.workspace.createTask({ title: 'WALLA · 专属对话', model, home: true });
+    assert.equal(home.task.home, true);
+    assert.equal(first.workspace.home()?.id, home.task.id);
+    assert.deepEqual(first.workspace.workTasks(), []);
+    assert.throws(() => first.workspace.createTask({ title: '第二个 Home', model, home: true }), /专属对话/);
+    assert.equal(first.workspace.participants(home.task.id)[0]?.agent.name, 'WALLA');
+    assert.deepEqual(first.workspace.participants(home.task.id)[0]?.agent.toolIds,
+      ['web_fetch', 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input']);
+    homeId = home.task.id;
+  } finally {
+    first.close();
+  }
+  const second = new Store(path);
+  try {
+    assert.equal(second.workspace.home()?.id, homeId);
+    assert.equal(second.workspace.workTasks().length, 0);
+  } finally {
+    second.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

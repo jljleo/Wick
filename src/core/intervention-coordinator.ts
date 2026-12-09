@@ -25,6 +25,8 @@ export type InterventionDeps = {
   /** Prepares the resumed Run inside the caller's transaction and returns the deferred scheduler kick. */
   resume: (input: { sessionId: string; text: string }) => () => void;
   onChange: (urgent: boolean) => void;
+  /** A Run entered a blocking wait and releases its execution lane. */
+  onWaiting?: (sessionId: string) => void;
 };
 
 /**
@@ -232,6 +234,7 @@ export class InterventionCoordinator {
       });
     }
     active.pause();
+    this.#deps.onWaiting?.(waiter.sessionId);
     return new Promise<PeerResult>((resolve, reject) => {
       this.#waiting.set(key, { ...waiter, resolve, reject });
       this.#deps.onChange(true);

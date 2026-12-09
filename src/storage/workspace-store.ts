@@ -7,6 +7,7 @@ import type { AgentRecords } from './agent-store.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 import {
   BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS,
+  HOME_AGENT_INSTRUCTIONS, HOME_AGENT_TOOL_IDS, WALLA_AGENT_NAME,
   taskRecordSchema, taskParticipantSchema, usageEntrySchema, usageFilterSchema, usageTotalsSchema,
 } from './workspace-contract.ts';
 import { nowIso, parseJsonRow, runTransaction } from './db-helpers.ts';
@@ -68,27 +69,52 @@ export class WorkspaceRecords {
     return row ? parseJsonRow(taskParticipantSchema, row) : null;
   }
 
-  createTask(input: { title: string; model: PiModelSelection }): { task: TaskRecord; session: ReturnType<typeof newAgent> } {
+  createTask(input: { title: string; model: PiModelSelection; home?: boolean }): { task: TaskRecord; session: ReturnType<typeof newAgent> } {
+    if (input.home === true && this.home()) throw new UserError('专属对话已经存在。', 409);
     return runTransaction(this.#db, () => {
+      const home = input.home === true;
       const session = this.#agents.create(newAgent({
-        title: input.title, model: input.model, instructions: BROWSER_AGENT_INSTRUCTIONS,
+        title: input.title, model: input.model,
+        instructions: home ? HOME_AGENT_INSTRUCTIONS : BROWSER_AGENT_INSTRUCTIONS,
       }));
       const task = taskRecordSchema.parse({
         id: randomUUID(), title: input.title, primarySessionId: session.id, paused: false, archivedAt: null,
-        browserOutcomeReviewedRunId: null,
+        browserOutcomeReviewedRunId: null, home,
         createdAt: session.createdAt, updatedAt: session.updatedAt,
       });
       const participant = taskParticipantSchema.parse({
         taskId: task.id, sessionId: session.id,
         agent: {
-          name: BROWSER_AGENT_NAME, instructions: BROWSER_AGENT_INSTRUCTIONS, model: input.model,
-          toolIds: BROWSER_AGENT_TOOL_IDS, skillIds: BROWSER_AGENT_SKILL_IDS,
+          name: home ? WALLA_AGENT_NAME : BROWSER_AGENT_NAME,
+          instructions: home ? HOME_AGENT_INSTRUCTIONS : BROWSER_AGENT_INSTRUCTIONS,
+          model: input.model,
+          toolIds: home ? HOME_AGENT_TOOL_IDS : BROWSER_AGENT_TOOL_IDS,
+          skillIds: home ? [] : BROWSER_AGENT_SKILL_IDS,
         },
       });
       this.#db.prepare('INSERT INTO workspace_tasks VALUES(?,?)').run(task.id, JSON.stringify(task));
       this.#db.prepare('INSERT INTO task_participants VALUES(?,?,?)')
         .run(task.id, session.id, JSON.stringify(participant));
       return { task, session };
+    });
+  }
+
+  home(): TaskRecord | null {
+    return this.tasks().find(task => task.home) ?? null;
+  }
+
+  workTasks(): TaskRecord[] {
+    return this.tasks().filter(task => !task.home);
+  }
+
+  markHome(taskId: string): TaskRecord {
+    return runTransaction(this.#db, () => {
+      const task = this.task(taskId);
+      const current = this.home();
+      if (current && current.id !== taskId) throw new UserError('专属对话已经存在。', 409);
+      const next = taskRecordSchema.parse({ ...task, home: true, updatedAt: nowIso() });
+      this.#db.prepare('UPDATE workspace_tasks SET data=? WHERE id=?').run(JSON.stringify(next), taskId);
+      return next;
     });
   }
 

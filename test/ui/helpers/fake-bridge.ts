@@ -34,7 +34,7 @@ const defaultVoiceState = (): VoiceStateSnapshot => ({
 export class FakeGoalLeadBridge implements GoalLeadApi {
   readonly cspNonce = 'test-nonce';
   initialTheme: AppTheme = 'dark';
-  workspace: WorkspaceSnapshot = { tasks: [], busy: false, skills: [
+  workspace: WorkspaceSnapshot = { tasks: [], home: null, busy: false, skills: [
     { id: 'browser-use', name: '日常浏览器', description: '使用已连接的浏览器' },
     { id: 'research', name: '调研', description: '收集和整理信息' },
     { id: 'review', name: '审阅', description: '检查已有内容' },
@@ -147,7 +147,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   seedTask(summary: Partial<TaskSummary>, detail?: Partial<TaskDetail>): TaskSummary {
     const id = summary.id ?? uuid(); const sessionId = summary.primarySessionId ?? uuid(); const at = new Date().toISOString();
     const task: TaskSummary = { id, primarySessionId: sessionId, title: '新任务', paused: false, archivedAt: null,
-      createdAt: at, updatedAt: at, browserOutcomeReviewedRunId: null, status: 'idle', action: '', error: null, failure: null,
+      createdAt: at, updatedAt: at, browserOutcomeReviewedRunId: null, home: false, status: 'idle', action: '', error: null, failure: null,
       latestRun: null, browserOutcomeUncertain: false, participants: [], pending: [], usage: null, ...clone(summary) };
     this.workspace.tasks.push(task);
     this.details.set(id, { task, messages: [], events: [], runs: [], messageCursor: 0, ...clone(detail ?? {}) });

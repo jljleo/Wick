@@ -37,6 +37,8 @@ export const AGENT_TOOL_IDS = [...new Set([...BROWSER_AGENT_TOOL_IDS, ...HOME_AG
 export const toolIdSchema = z.enum(AGENT_TOOL_IDS);
 export type ToolId = z.infer<typeof toolIdSchema>;
 export const WALLA_AGENT_NAME = 'WALLA';
+export const HOME_TASK_TITLE = 'WALLA · 专属对话';
+export const HOME_AGENT_INSTRUCTIONS = '与用户澄清目标、处理轻量资料需求，并把已经明确的较大目标交给后台任务。';
 export const BROWSER_AGENT_NAME = 'Browser Agent';
 export const BROWSER_AGENT_INSTRUCTIONS = '通过宿主提供的固定原子浏览器工具操作用户已连接的日常浏览器标签页，完成当前网页任务。先用 list_tabs 查看已连接浏览器与标签，再用 observe 获取页面最新 ref 并执行最小必要操作；不执行任意脚本，不关闭用户浏览器或标签页。需要用户确认、选择、补充信息或敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
 export const TASK_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
@@ -50,14 +52,17 @@ export const browserAgentSnapshotSchema = z.object({
   name: z.enum([WALLA_AGENT_NAME, BROWSER_AGENT_NAME]),
   instructions: z.string().trim().min(1).max(4000),
   model: piModelSelectionSchema,
-  // Strict write, loose read: known ids survive, unknown historical ids are ignored.
-  toolIds: z.array(z.string().min(1).max(80)).min(1).max(24).transform(value => {
-    const known = new Set<string>(AGENT_TOOL_IDS);
-    const filtered = value.filter(id => known.has(id)) as ToolId[];
-    return filtered.length ? filtered : [...BROWSER_AGENT_TOOL_IDS] as ToolId[];
-  }),
+  toolIds: z.array(z.string().min(1).max(80)).min(1).max(24),
   skillIds: z.array(skillIdSchema).max(4),
-}).strict();
+}).strict().transform(value => {
+  // Strict write, loose read: legacy Browser Agent snapshots always normalize to the fixed set.
+  const known = new Set<string>(AGENT_TOOL_IDS);
+  const filtered = value.toolIds.filter(id => known.has(id)) as ToolId[];
+  const toolIds = value.name === BROWSER_AGENT_NAME
+    ? [...BROWSER_AGENT_TOOL_IDS] as ToolId[]
+    : filtered.length ? filtered : [...HOME_AGENT_TOOL_IDS] as ToolId[];
+  return { ...value, toolIds };
+});
 export type BrowserAgentSnapshot = z.infer<typeof browserAgentSnapshotSchema>;
 
 export const taskTitleSchema = z.string().trim().min(1).max(160);
@@ -65,6 +70,7 @@ export const taskRecordSchema = z.object({
   id: z.uuid(), title: taskTitleSchema,
   primarySessionId: z.uuid(), paused: z.boolean(), archivedAt: z.iso.datetime().nullable(), createdAt: z.string(), updatedAt: z.string(),
   browserOutcomeReviewedRunId: z.uuid().nullable().default(null),
+  home: z.boolean().default(false),
 }).strict();
 export type TaskRecord = z.infer<typeof taskRecordSchema>;
 export const taskParticipantSchema = z.object({
@@ -87,13 +93,24 @@ export type TaskDetail = {
   task: TaskSummary; messages: TaskMessage[]; events: AgentStoredEvent[]; runs: AgentTurn[];
   messageCursor: number;
 };
+export type HomeTaskRef = {
+  dispatchId: string; eventId: number; at: string; kind: 'spawned' | 'continued' | 'reassigned';
+  tasks: Array<{ taskId: string; title: string; status: TaskStatus | 'deleted'; archived: boolean }>;
+  canReassign: boolean; targetTaskId?: string; targetRunId?: string; supersededByTaskId?: string;
+};
+export type HomeDetail = {
+  home: TaskSummary; messages: TaskMessage[]; events: AgentStoredEvent[]; runs: AgentTurn[];
+  taskRefs: HomeTaskRef[]; messageCursor: number;
+};
 export type TaskSubmission = 'applied' | 'not-applied' | 'ambiguous';
 export type TaskSubmissionCheck = {
   taskId: string; sessionId: string; requestId: string; kind: 'message' | 'intervention';
   text: string; stagedImageIds?: string[]; messageBaseline: number;
 };
 export type SkillSummary = { id: SkillId; name: string; description: string };
-export type WorkspaceSnapshot = { tasks: TaskSummary[]; skills: SkillSummary[]; busy: boolean };
+export type WorkspaceSnapshot = {
+  tasks: TaskSummary[]; home: TaskSummary | null; skills: SkillSummary[]; busy: boolean;
+};
 export const usageFilterSchema = z.object({
   taskId: z.uuid().optional(),
   provider: z.string().min(1).max(160).optional(), model: z.string().min(1).max(200).optional(),

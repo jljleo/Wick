@@ -196,6 +196,15 @@ export class BrowserCapability implements CapabilityAdapter {
     }
   }
 
+  async activeForegroundTab(sessionId: string, directory: string): Promise<{ browserId: string; browserName: string; tabId: number; title: string; url: string } | null> {
+    const existing = this.#peers.get(sessionId)?.peer;
+    if (existing) return existing.activeForegroundTab?.() ?? null;
+    if (!this.#open) return null;
+    const peer = this.#open(directory);
+    try { return await peer.activeForegroundTab?.() ?? null; }
+    finally { await peer.close().catch(() => {}); }
+  }
+
   getCreatedTabs(sessionId: string): Array<{ browserId: string; tabId: number }> {
     return this.#peers.get(sessionId)?.peer.createdTabs?.() ?? [];
   }

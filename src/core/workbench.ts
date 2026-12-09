@@ -10,6 +10,7 @@ import type { AgentProcess, AgentRecord, AgentRuntime, PeerAction, PeerResult } 
 import type { AgentEvent } from '../storage/domain.ts';
 import type { BrowserPeer } from '../browser/browser-peer.ts';
 import { BrowserCapability, type BrowserTargetContext } from '../browser/browser-capability.ts';
+import { WebFetchCapability } from '../web/web-fetch-capability.ts';
 import { CapabilityHub } from './capability-hub.ts';
 import type { CapabilityRun } from './capability-hub.ts';
 import type { PiModelSelection, PiSettings } from '../pi/pi-contract.ts';
@@ -17,8 +18,9 @@ import { recoverAgentProcess } from './process.ts';
 import { InterventionCoordinator } from './intervention-coordinator.ts';
 import { ExecutionScheduler } from './execution-scheduler.ts';
 import { interventionPrompt } from '../storage/workspace-contract.ts';
-import type { TaskSubmission, TaskSubmissionCheck, TaskSummary, WorkspaceSnapshot } from '../storage/workspace-contract.ts';
-import { taskDetail, taskSummary } from '../storage/workspace-view.ts';
+import { HOME_TASK_TITLE } from '../storage/workspace-contract.ts';
+import type { HomeDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, WorkspaceSnapshot } from '../storage/workspace-contract.ts';
+import { homeDetail, taskDetail, taskSummary } from '../storage/workspace-view.ts';
 import type { SideEffectReview } from '../storage/workspace-view.ts';
 import { listAgentSkills } from '../pi/agent-skills.ts';
 import { readSavedSessionUsage } from '../storage/saved-session-usage.ts';
@@ -68,6 +70,10 @@ export class Workbench {
   // Held until the Run commits, so an aborted delivery never persists images that were rolled back.
   #screenEvents = new Map<string, AgentEvent>();
   #scheduler: ExecutionScheduler;
+  #browserCapability: BrowserCapability;
+  #queued: Array<{ taskId: string; sessionId: string; runId: string; start: () => void }> = [];
+  #homeInputs = new Map<string, { text: string; stagedImageIds?: string[] }>();
+  #homeDispatched = new Map<string, { taskIds: string[]; continuedTaskId: string | null }>();
   #interventions: InterventionCoordinator;
   #taskMutations = new Set<string>();
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
@@ -94,7 +100,10 @@ export class Workbench {
     this.#idleMs = input.idleMs ?? 10 * 60_000;
     this.#screen = input.screen ?? null;
     this.#supportsImage = input.supportsImage ?? (() => false);
-    this.#capabilities = new CapabilityHub().register(new BrowserCapability(input.browser));
+    this.#browserCapability = new BrowserCapability(input.browser);
+    this.#capabilities = new CapabilityHub()
+      .register(this.#browserCapability)
+      .register(new WebFetchCapability());
     if (this.#screen) this.#capabilities.register(this.#screen);
     this.#scheduler = new ExecutionScheduler({
       settings: this.#settings,
@@ -120,6 +129,12 @@ export class Workbench {
       taskTarget: (taskId, sessionId) => { this.#taskTarget(taskId, sessionId); },
       assertWritable: taskId => { this.#assertWritable(taskId); },
       hasExecuting: () => this.#hasExecuting(),
+      onWaiting: sessionId => {
+        const member = this.#store.workspace.forSession(sessionId);
+        if (!member) return;
+        const task = this.#store.workspace.task(member.taskId);
+        if (!task.home) this.#drainQueue();
+      },
       markAction: (sessionId, action) => this.#record(sessionId, { action }),
       resume: ({ sessionId, text }) => this.#prepareMessage({ sessionId, text }).schedule,
       onChange: urgent => this.#onChange(urgent),
@@ -166,7 +181,9 @@ export class Workbench {
     const lingering = this.#store.agents.all().filter(agent => agent.pid !== null && !this.#residents.has(agent.id));
     // A pid left behind by a slow startup exit must not lock the app until restart: re-probe it.
     if (lingering.length) void this.#probeLingering();
-    if ((execution && this.#store.agents.runningRuns().length) || lingering.length) {
+    const stopping = execution && this.#store.agents.all().some(agent =>
+      agent.status === 'stopping' && this.#scheduler.runId(agent.id) !== undefined);
+    if (lingering.length || stopping) {
       throw new UserError('旧执行进程的停止状态尚未确认，暂时禁止启动新请求。', 409);
     }
   }
@@ -195,16 +212,72 @@ export class Workbench {
   workspace(): WorkspaceSnapshot {
     // One aggregate for every task instead of one query per task.
     const usage = this.#store.workspace.taskUsageAll();
+    const queued = new Set(this.#queued.map(entry => entry.taskId));
+    const records = this.#store.workspace.tasks();
+    const home = records.find(task => task.home);
     return {
-      tasks: this.#store.workspace.tasks().map(task => taskSummary(this.#store, task.id, this.#outcomes,
-        { task, usage: usage.get(task.id) ?? null })),
+      tasks: records.filter(task => !task.home).map(task => taskSummary(this.#store, task.id, this.#outcomes,
+        { task, usage: usage.get(task.id) ?? null, queued: queued.has(task.id) })),
+      home: home ? taskSummary(this.#store, home.id, this.#outcomes,
+        { task: home, usage: usage.get(home.id) ?? null }) : null,
       skills: listAgentSkills(),
       busy: this.#hasExecuting(),
     };
   }
 
   getTask(taskId: string) {
-    return taskDetail(this.#store, taskId, this.#outcomes);
+    return taskDetail(this.#store, taskId, this.#outcomes,
+      { queued: this.#queued.some(entry => entry.taskId === taskId) });
+  }
+
+  getHome(): HomeDetail | null {
+    const home = this.#store.workspace.home();
+    return home ? homeDetail(this.#store, home.id, this.#outcomes,
+      { queued: false }) : null;
+  }
+
+  async #homeRuntimeContext(): Promise<string> {
+    const home = this.#store.workspace.home();
+    if (!home) return '';
+    const usage = this.#store.workspace.taskUsageAll();
+    const recent = this.#store.workspace.workTasks()
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+      .slice(0, 5)
+      .map(task => {
+        const summary = taskSummary(this.#store, task.id, this.#outcomes,
+          { task, usage: usage.get(task.id) ?? null });
+        return `- ${task.title}（${summary.status}）`;
+      });
+    const tab = await this.#browserCapability.activeForegroundTab(home.primarySessionId,
+      this.#workingDirectory(home.primarySessionId));
+    const lines = [recent.length ? `最近后台任务：\n${recent.join('\n')}` : '当前没有后台任务。'];
+    if (tab) lines.push(`当前 Chrome 前台标签页：${tab.title.slice(0, 120)} — ${tab.url.slice(0, 512)}`);
+    return lines.join('\n');
+  }
+
+  ensureHome(legacyHomeTaskId?: string | null): TaskSummary {
+    const existing = this.#store.workspace.home();
+    if (existing) return taskSummary(this.#store, existing.id, this.#outcomes);
+    if (legacyHomeTaskId) {
+      const legacy = this.#store.workspace.tasks().find(task => task.id === legacyHomeTaskId);
+      if (legacy) {
+        this.#store.workspace.markHome(legacy.id);
+        return taskSummary(this.#store, legacy.id, this.#outcomes);
+      }
+    }
+    return this.createTask({ title: HOME_TASK_TITLE, home: true });
+  }
+
+  #drainQueue() {
+    while (this.#queued.length && this.#scheduler.hasTaskSlot()) {
+      const entry = this.#queued.shift()!;
+      try {
+        entry.start();
+      } catch {
+        // failStart已把该 Run 收敛为 failed；继续拉起下一项。
+      }
+    }
+    this.#onChange(true);
   }
 
   events(taskId: string, after = 0) {
@@ -233,7 +306,7 @@ export class Workbench {
     }
   }
 
-  createTask(input: { title: string; model?: PiModelSelection; operationId?: string }) {
+  createTask(input: { title: string; model?: PiModelSelection; operationId?: string; home?: boolean }) {
     if (input.operationId) {
       const existing = this.findCreateOperation(input.operationId, input);
       if (existing) return existing;
@@ -245,7 +318,7 @@ export class Workbench {
     if (this.#store.workspace.tasks().length >= 100) {
       throw new UserError('最多保留 100 项任务，请删除不再需要的任务后重试。', 409);
     }
-    const created = this.#store.workspace.createTask({ title: input.title, model });
+    const created = this.#store.workspace.createTask({ title: input.title, model, home: input.home });
     if (input.operationId) {
       if (this.#createOperations.size >= 500) {
         const oldest = this.#createOperations.keys().next().value;
@@ -454,6 +527,62 @@ export class Workbench {
       stagedImageIds,
     });
     return { runId: run.id };
+  }
+
+  async sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[] }) {
+    const home = this.ensureHome();
+    const stagedImageIds = this.#stagedIds(input.stagedImageIds);
+    const text = this.#messageText(input.text, stagedImageIds, 20000);
+    const task = this.#store.workspace.task(home.id);
+    if (task.archivedAt) throw new UserError('请先取消归档，再继续任务。', 409);
+    if (task.paused) throw new UserError('任务已暂停，请使用「调整并继续」。', 409);
+    this.#assertBrowserOutcomeReviewed(home.id);
+    const run = this.sendMessage({ sessionId: home.primarySessionId, text, requestId: input.requestId, stagedImageIds });
+    await this.wait(home.primarySessionId);
+    const dispatched = this.#homeDispatched.get(run.id);
+    return {
+      home: this.getHome()!.home,
+      run,
+      dispatchedTaskIds: dispatched?.taskIds ?? [],
+      continuedTaskId: dispatched?.continuedTaskId ?? null,
+    };
+  }
+
+  async reassignContinuedTask(input: { dispatchId: string }) {
+    const home = this.#store.workspace.home();
+    if (!home) throw new UserError('专属对话尚未建立。', 404);
+    const detail = homeDetail(this.#store, home.id, this.#outcomes);
+    const ref = detail.taskRefs.find(item => item.dispatchId === input.dispatchId);
+    if (!ref) throw new UserError('找不到对应的派发记录。', 404);
+    if (!ref.canReassign || !ref.targetTaskId) throw new UserError('该任务已改派或不可重复改派。', 409);
+    const target = this.#store.workspace.task(ref.targetTaskId);
+    const source = detail.events.find(event => event.id === ref.eventId)?.taskDispatch;
+    if (ref.targetRunId && this.#scheduler.runId(target.primarySessionId) === ref.targetRunId) {
+      await this.cancelTask(target.id);
+    } else if (this.#queued.some(entry => entry.runId === ref.targetRunId)) {
+      await this.cancelTask(target.id);
+    }
+    const created = this.createTask({ title: `${target.title}（改派）` });
+    try {
+      this.sendTaskMessage({ taskId: created.id, text: source?.sourceText ?? target.title });
+    } catch (error) {
+      await this.deleteTask(created.id).catch(() => {});
+      throw error;
+    }
+    const homeRun = this.#store.agents.latestRun(home.primarySessionId);
+    const event = this.#store.agents.event(home.primarySessionId, homeRun?.id ?? null, {
+      kind: 'change', text: '已改派任务', exitCode: null,
+      taskDispatch: {
+        dispatchId: randomUUID(), kind: 'reassigned', taskIds: [created.id],
+        ...(source?.sourceText ? { sourceText: source.sourceText } : {}),
+        ...(source?.sourceImageIds?.length ? { sourceImageIds: source.sourceImageIds } : {}),
+        targetTaskId: target.id,
+        ...(ref.targetRunId ? { targetRunId: ref.targetRunId } : {}),
+        supersededByTaskId: created.id,
+      },
+    });
+    void event;
+    return { task: this.getTask(created.id).task, home: this.getHome()! };
   }
 
   taskSubmission(input: TaskSubmissionCheck): TaskSubmission {
@@ -720,6 +849,8 @@ export class Workbench {
     }
     if (this.#residents.size >= this.#maxResidents) this.#evictOldestIdle();
     const settings = this.#settings();
+    const member = this.#store.workspace.forSession(sessionId);
+    const role = member && this.#store.workspace.task(member.taskId).home ? 'home' : 'task';
     const cwd = this.#workingDirectory(sessionId);
     const generation = record.generation + 1;
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -736,6 +867,7 @@ export class Workbench {
         sessionDirectory,
         sessionFile: record.sessionFile,
         instructions: record.instructions,
+        role,
         settings: {
           ...record.model,
           timeoutMinutes: settings.timeoutMinutes,
@@ -822,9 +954,18 @@ export class Workbench {
     if (existing) return { result: existing, schedule: () => {} };
     this.#assertImageSupport(member, input.stagedImageIds);
     this.#assertTaskMutationIdle(member.taskId);
-    if (this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
-    // Start (or reuse) the resident process before the Run exists, so an unconfirmed old process blocks cleanly.
-    this.#ensure(input.sessionId);
+    const task = this.#store.workspace.task(member.taskId);
+    const home = task.home;
+    if (home && this.#scheduler.hasHomeRun()) {
+      throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
+    }
+    if (!home && this.#store.agents.all().some(agent =>
+      agent.status === 'stopping' && this.#scheduler.runId(agent.id) !== undefined)) {
+      throw new UserError('当前任务正在执行，停止尚未确认。', 409);
+    }
+    const queued = !home && (!this.#scheduler.hasTaskSlot() || this.#queued.length > 0);
+    // A queued Run must not start a resident process before the task lane is free.
+    if (!queued) this.#ensure(input.sessionId);
     // Everything that can fail is prepared before the Run row exists.
     const contextPrompt = input.target ? this.#capabilities.formatContextPrompt(input.target) : null;
     let running!: ReturnType<ExecutionScheduler['start']>;
@@ -846,8 +987,10 @@ export class Workbench {
       // The scheduler owns the single authoritative timeout; the host only reacts to its abort signal.
       start = () => this.#scheduler.start({
         sessionId: input.sessionId,
+        lane: home ? 'home' : 'task',
         runId: turn.id,
         text: turn.text,
+        runtimeContext: home ? () => this.#homeRuntimeContext() : undefined,
         contextPrompt: contextPrompt ?? undefined,
         handlers: signal => {
         const capabilityRun = () => ({
@@ -895,6 +1038,7 @@ export class Workbench {
       failStart(error);
       throw error;
     }
+    if (home) this.#homeInputs.set(turn.id, { text: turn.text, stagedImageIds: input.stagedImageIds });
     let runStatus: 'succeeded' | 'failed' | 'cancelled' = 'failed';
     const settled = () => running.result.then(async value => {
       running.signal.throwIfAborted();
@@ -905,6 +1049,7 @@ export class Workbench {
       await this.#screen?.commit(turn.id);
       const screenEvent = this.#screenEvents.get(turn.id);
       if (screenEvent) this.#store.agents.event(input.sessionId, turn.id, screenEvent);
+      await this.#browserCapability.cleanupTempTabs(input.sessionId, { allowCloseTempTabs: true });
       await this.#capabilities.cleanupSession(input.sessionId);
       running.signal.throwIfAborted();
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'succeeded', value.text, null);
@@ -934,22 +1079,38 @@ export class Workbench {
       this.#stagedRuns.delete(turn.id);
       this.#screenEvents.delete(turn.id);
       await this.#screen?.restoreOnAbort(turn.id).catch(() => {});
+      const latest = this.#store.agents.runs(input.sessionId).find(run => run.id === turn.id) ?? null;
+      const events = this.#store.agents.eventsForRun(input.sessionId, turn.id);
+      await this.#browserCapability.cleanupTempTabs(input.sessionId, {
+        allowCloseTempTabs: runStatus === 'succeeded' && !this.#capabilities.isOutcomeUncertain(latest, events),
+      }).catch(() => {});
       try { await this.#capabilities.cleanupSession(input.sessionId); } finally {
         this.#onRunSettled?.({ runId: turn.id, status: runStatus });
         running.settle();
+        if (!home) this.#drainQueue();
+        this.#homeInputs.delete(turn.id);
+        if (this.#homeDispatched.size > 500) {
+          const oldest = this.#homeDispatched.keys().next().value;
+          if (oldest !== undefined) this.#homeDispatched.delete(oldest);
+        }
         this.#onChange(true);
       }
     });
     // Nothing is scheduled until the caller commits: the Run row exists but no process has started.
     schedule = () => {
-      try {
-        running = start();
-      } catch (error) {
-        // start() 在提交 Run 之后才可能抛错（调度占位、配置读取等）。
-        failStart(error);
-        throw error;
-      }
-      void settled().catch(() => {});
+      const kick = () => {
+        try {
+          running = start();
+        } catch (error) {
+          // start() 在提交 Run 之后才可能抛错（调度占位、配置读取等）。
+          failStart(error);
+          throw error;
+        }
+        void settled().catch(() => {});
+      };
+      if (!queued) { kick(); return; }
+      this.#queued.push({ taskId: task.id, sessionId: input.sessionId, runId: turn.id, start: kick });
+      this.#onChange(true);
     };
     return { result: turn, schedule };
   }
@@ -959,6 +1120,53 @@ export class Workbench {
     stagedImageIds?: string[];
   }) {
     return this.#sendMessage(input);
+  }
+
+  #dispatchTasks(sessionId: string, runId: string, tasks: Array<{ title: string; prompt: string }>) {
+    const home = this.#homeInputs.get(runId);
+    const created = tasks.map(task => {
+      const summary = this.createTask({ title: task.title });
+      const run = this.sendTaskMessage({ taskId: summary.id, text: task.prompt });
+      return { taskId: summary.id, title: summary.title, status: this.getTask(summary.id).task.status, runId: run.runId };
+    });
+    this.#store.agents.event(sessionId, runId, {
+      kind: 'change', text: `已派发 ${created.length} 项后台任务`, exitCode: null,
+      taskDispatch: {
+        dispatchId: randomUUID(), kind: 'spawned', taskIds: created.map(task => task.taskId),
+        ...(home?.text ? { sourceText: home.text } : {}),
+        ...(home?.stagedImageIds?.length ? { sourceImageIds: home.stagedImageIds } : {}),
+      },
+    });
+    const previous = this.#homeDispatched.get(runId);
+    this.#homeDispatched.set(runId, {
+      taskIds: [...(previous?.taskIds ?? []), ...created.map(task => task.taskId)],
+      continuedTaskId: previous?.continuedTaskId ?? null,
+    });
+    return { kind: 'dispatch_tasks' as const, tasks: created.map(({ taskId, title, status }) => ({ taskId, title, status })) };
+  }
+
+  #continueTask(sessionId: string, runId: string, action: { taskId: string; prompt: string }) {
+    const target = this.#store.workspace.task(action.taskId);
+    if (target.home) throw new UserError('不能把后台任务续接到专属对话。', 400);
+    if (target.archivedAt) throw new UserError('请先取消归档，再继续任务。', 409);
+    const run = this.sendTaskMessage({ taskId: target.id, text: action.prompt });
+    const home = this.#homeInputs.get(runId);
+    this.#store.agents.event(sessionId, runId, {
+      kind: 'change', text: '已续接后台任务：' + target.title, exitCode: null,
+      taskDispatch: {
+        dispatchId: randomUUID(), kind: 'continued', taskIds: [target.id],
+        ...(home?.text ? { sourceText: home.text } : {}),
+        ...(home?.stagedImageIds?.length ? { sourceImageIds: home.stagedImageIds } : {}),
+        targetTaskId: target.id, targetRunId: run.runId,
+      },
+    });
+    const previous = this.#homeDispatched.get(runId);
+    this.#homeDispatched.set(runId, {
+      taskIds: previous?.taskIds ?? [],
+      continuedTaskId: target.id,
+    });
+    return { kind: 'continue_task' as const, taskId: target.id, title: target.title,
+      runId: run.runId, status: this.getTask(target.id).task.status };
   }
 
   async #peer(
@@ -981,6 +1189,23 @@ export class Workbench {
       return outcome.error
         ? { kind: 'capability', ok: false, error: outcome.error }
         : { kind: 'capability', ok: true, data: outcome.data };
+    }
+    if (action.kind === 'dispatch_tasks') {
+      signal.throwIfAborted();
+      return this.#dispatchTasks(sessionId, runId, action.tasks);
+    }
+    if (action.kind === 'continue_task') {
+      signal.throwIfAborted();
+      return this.#continueTask(sessionId, runId, action);
+    }
+    if (action.kind === 'list_tasks') {
+      const tasks = this.#store.workspace.workTasks()
+        .filter(task => action.includeArchived || task.archivedAt === null)
+        .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+        .slice(0, action.limit ?? 10)
+        .map(task => ({ taskId: task.id, title: task.title, status: this.getTask(task.id).task.status,
+          updatedAt: task.updatedAt }));
+      return { kind: 'list_tasks', tasks };
     }
     if (action.kind === 'plan') {
       return this.#interventions.awaitPlan({ taskId: member.taskId, sessionId, runId }, action.plan);
@@ -1008,7 +1233,23 @@ export class Workbench {
     });
   }
 
+  async #cancelQueued(taskId: string, reason: string) {
+    const cancelled = this.#queued.filter(entry => entry.taskId === taskId);
+    if (!cancelled.length) return;
+    this.#queued = this.#queued.filter(entry => entry.taskId !== taskId);
+    for (const entry of cancelled) {
+      this.#stagedRuns.delete(entry.runId);
+      await this.#screen?.restoreOnAbort(entry.runId).catch(() => {});
+      this.#store.agents.event(entry.sessionId, entry.runId,
+        { kind: 'status', text: reason, exitCode: null });
+      this.#store.agents.finishTurn(entry.sessionId, entry.runId, 'cancelled', null, reason);
+      this.#onRunSettled?.({ runId: entry.runId, status: 'cancelled' });
+    }
+    this.#onChange(true);
+  }
+
   async #stopTask(taskId: string, closeProcesses = false) {
+    await this.#cancelQueued(taskId, '任务已取消。');
     const members = this.#store.workspace.participants(taskId);
     for (const member of members) {
       if (this.#scheduler.runId(member.sessionId)) {
@@ -1021,6 +1262,7 @@ export class Workbench {
     await Promise.all(members.map(member => closeProcesses
       ? this.#exitAgentForSession(member.sessionId, 'manual')
       : this.#stopSession(member.sessionId)));
+    this.#drainQueue();
   }
 
   /** Releases the least recently used resident that is neither executing nor closing. */
