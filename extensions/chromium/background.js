@@ -6,6 +6,23 @@ const HEARTBEAT_MS = 20000;
 // Kept under the bridge's 16 MiB WebSocket frame ceiling so one huge response cannot kill the socket.
 const MAX_FRAME_BYTES = 15 * 1024 * 1024;
 const BLOCKED_STATUSES = new Set(['rejected', 'expired', 'revoked']);
+const DEFAULT_GROUP_TITLE = 'WALLA';
+const GROUP_COLOR = 'orange';
+
+async function addTabToGroup(tabId, windowId, rawTitle) {
+  const title = typeof rawTitle === 'string' && rawTitle.trim()
+    ? rawTitle.trim().slice(0, 64)
+    : DEFAULT_GROUP_TITLE;
+  try {
+    const groups = chrome.tabGroups;
+    if (!groups?.query || typeof chrome.tabs.group !== 'function') return;
+    const existing = (await groups.query({ windowId })).find(group => group.title === title);
+    const groupId = await chrome.tabs.group({ tabIds: [tabId], ...(existing ? { groupId: existing.id } : {}) });
+    if (!existing && groups.update) await groups.update(groupId, { title, color: GROUP_COLOR });
+  } catch {
+    // tabGroups 不可用或受限时静默降级为普通后台标签。
+  }
+}
 
 let ws = null;
 let authenticated = false;
@@ -263,14 +280,34 @@ async function handleHostCommand(cmd) {
         sendJson({ type: 'response', id, ok: false, error: '仅支持打开不带凭据的 http 或 https 链接。' });
         return;
       }
-      const created = await chrome.tabs.create({ url: cmd.url, active: true });
+      const background = cmd.background === true;
+      const created = await chrome.tabs.create({ url: cmd.url, active: !background });
       if (!created || typeof created.id !== 'number' || created.id <= 0) {
         sendJson({ type: 'response', id, ok: false, error: '无法创建浏览器标签页。' });
         return;
       }
+      if (background) await addTabToGroup(created.id, created.windowId, cmd.groupTitle);
       const item = sanitizeTab(created);
       if (item) sendIfAuthenticated({ type: 'tab_upserted', tab: item });
       sendJson({ type: 'response', id, ok: true, result: { tabId: created.id } });
+      return;
+    }
+    if (cmd.type === 'close_tab') {
+      if (!Number.isInteger(cmd.tabId) || cmd.tabId <= 0) {
+        sendJson({ type: 'response', id, ok: false, error: '标签页编号无效。' });
+        return;
+      }
+      if (attachedTabs.has(cmd.tabId)) {
+        await chrome.debugger.detach({ tabId: cmd.tabId }).catch(() => {});
+        attachedTabs.delete(cmd.tabId);
+      }
+      try {
+        await chrome.tabs.remove(cmd.tabId);
+      } catch (error) {
+        // 标签页已不存在时幂等成功；绝不因清理失败而关闭窗口或其他标签。
+        if (!/No tab with id|Invalid tab ID|not found/i.test(errorMessage(error))) throw error;
+      }
+      sendJson({ type: 'response', id, ok: true });
       return;
     }
     if (cmd.type === 'debugger_attach') {

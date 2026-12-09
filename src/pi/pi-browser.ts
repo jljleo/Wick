@@ -59,8 +59,8 @@ export function createBrowserTools(invoke: (action: PeerAction, signal?: AbortSi
     browserTool(
       'open_tab',
       '打开新标签页',
-      '在指定浏览器中打开新的 http 或 https 标签页（禁止凭据及非 http/https 协议），返回新 tabId。',
-      Type.Object({ browserId, url }, { additionalProperties: false }),
+      '在指定浏览器中打开新的 http 或 https 标签页（禁止凭据及非 http/https 协议），默认后台打开不抢焦点，background: false 才切到前台；返回新 tabId。',
+      Type.Object({ browserId, url, background: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
     ),
     browserTool(
       'focus_tab',

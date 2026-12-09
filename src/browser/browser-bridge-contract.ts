@@ -21,6 +21,14 @@ export const browserTabSchema = z.object({
 }).strict();
 export type BrowserTab = z.infer<typeof browserTabSchema>;
 
+export type ActiveBrowserTabContext = {
+  browserId: string;
+  browserName: string;
+  tabId: number;
+  title: string;
+  url: string;
+};
+
 export interface BrowserInstance {
   browserId: string;
   browserName: string;
@@ -139,7 +147,8 @@ export type HostCommand =
   | { type: 'pair_approved'; browserId: string; pairingToken: string }
   | { type: 'pair_rejected'; reason: 'denied' | 'expired' | 'busy' }
   | { type: 'focus_tab'; id: string; tabId: number }
-  | { type: 'open_tab'; id: string; url: string }
+  | { type: 'open_tab'; id: string; url: string; background?: boolean; groupTitle?: string }
+  | { type: 'close_tab'; id: string; tabId: number }
   | { type: 'debugger_attach'; id: string; tabId: number }
   | { type: 'debugger_detach'; id: string; tabId: number }
   | { type: 'debugger_send'; id: string; tabId: number; method: string; params?: unknown; sessionId?: string };
@@ -192,7 +201,7 @@ export const BROWSER_KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'A
 export const browserKeySchema = z.enum(BROWSER_KEYS);
 export const browserActionSchema = z.union([
   z.object({ name: z.literal('list_tabs') }).strict(),
-  z.object({ name: z.literal('open_tab'), browserId: browserIdSchema, url: safeUrl }).strict(),
+  z.object({ name: z.literal('open_tab'), browserId: browserIdSchema, url: safeUrl, background: z.boolean().optional() }).strict(),
   z.object({ name: z.literal('focus_tab'), ...target }).strict(),
   z.object({ name: z.literal('navigate'), ...target, url: safeUrl }).strict(),
   z.object({ name: z.literal('observe'), ...target, screenshot: z.boolean().optional() }).strict(),
@@ -206,7 +215,7 @@ export const browserActionSchema = z.union([
 export type BrowserAction = z.infer<typeof browserActionSchema>;
 export const browserResultDataSchema = z.object({
   tree: z.object({ running: z.boolean(), port: z.number().nullable(), error: z.string().nullable(),
-    browsers: z.array(z.object({ browserId: browserIdSchema, browserName: z.string(), connectedAt: z.number(), tabs: z.array(browserTabSchema) }).strict()),
+    browsers: z.array(z.object({ browserId: browserIdSchema, browserName: z.string(), connectedAt: z.number(), focusedWindowId: z.number().int().nonnegative().optional(), tabs: z.array(browserTabSchema) }).strict()),
   }).strict().optional(),
   tabId: z.number().int().positive().optional(),
   openedTab: z.object({

@@ -3,7 +3,7 @@
   "name": "WALLA Bridge",
   "version": "0.1.0",
   "description": "Connects Chromium tabs to local WALLA over 127.0.0.1 without closing your browser or tabs.",
-  "permissions": ["tabs", "debugger", "storage", "alarms"],
+  "permissions": ["tabs", "debugger", "storage", "alarms", "tabGroups"],
   "background": {
     "service_worker": "background.js",
     "type": "module"

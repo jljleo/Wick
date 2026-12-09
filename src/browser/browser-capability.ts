@@ -185,10 +185,29 @@ export class BrowserCapability implements CapabilityAdapter {
     return browserOutcomeUncertain(run, events);
   }
 
+  async cleanupTempTabs(sessionId: string, options: { allowCloseTempTabs: boolean }): Promise<void> {
+    this.#lastScreenshot.delete(sessionId);
+    const entry = this.#peers.get(sessionId);
+    if (!entry) return;
+    try {
+      if (options.allowCloseTempTabs) await entry.peer.closeCreatedTabs?.();
+    } finally {
+      await this.#release(sessionId, entry);
+    }
+  }
+
+  getCreatedTabs(sessionId: string): Array<{ browserId: string; tabId: number }> {
+    return this.#peers.get(sessionId)?.peer.createdTabs?.() ?? [];
+  }
+
   async cleanupSession(sessionId: string) {
     this.#lastScreenshot.delete(sessionId);
     const entry = this.#peers.get(sessionId);
     if (!entry) return;
+    await this.#release(sessionId, entry);
+  }
+
+  async #release(sessionId: string, entry: { peer: BrowserPeer; closing?: Promise<void> }) {
     entry.closing ??= entry.peer.close();
     try { await entry.closing; }
     finally {
