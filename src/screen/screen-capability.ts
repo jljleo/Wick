@@ -26,7 +26,7 @@ type ImageThumbnail = { bytes: Buffer; mimeType: ImageMimeType };
 type StagedEntry = { view: StagedImageView; bytes: Buffer; stagedAt: number };
 type PendingConsumption = {
   sessionId: string;
-  files: Array<{ path: string; ino: number }>;
+  files: Array<{ path: string; ino: bigint; ctimeNs: bigint }>;
   entries: Map<string, StagedEntry>;
 };
 
@@ -208,7 +208,7 @@ export class ScreenCapability implements CapabilityAdapter {
       data: bytes.toString('base64'),
       mimeType: view.mimeType,
     }));
-    const files: Array<{ path: string; ino: number }> = [];
+    const files: Array<{ path: string; ino: bigint; ctimeNs: bigint }> = [];
     this.#pending.set(run.runId, { sessionId: run.session.sessionId, files, entries });
 
     if (!options.ephemeral) {
@@ -218,9 +218,15 @@ export class ScreenCapability implements CapabilityAdapter {
           const file = join(run.session.directory, attachment.path!);
           const temporary = `${file}.${randomUUID()}.tmp`;
           await writeFile(temporary, entries.get(attachment.id)!.bytes, { flag: 'wx', mode: 0o600 });
-          files.push({ path: temporary, ino: (await stat(temporary)).ino });
+          const tempInfo = await stat(temporary, { bigint: true });
+          files.push({ path: temporary, ino: tempInfo.ino, ctimeNs: tempInfo.ctimeNs });
           await rename(temporary, file);
-          files.at(-1)!.path = file;
+          const finalInfo = await stat(file, { bigint: true });
+          const tracked = files.at(-1)!;
+          tracked.path = file;
+          tracked.ino = finalInfo.ino;
+          tracked.ctimeNs = finalInfo.ctimeNs;
+          this.#supersedePendingPath(run.runId, file);
         }
       } catch (error) {
         await this.#restorePending(run.runId);
@@ -242,18 +248,29 @@ export class ScreenCapability implements CapabilityAdapter {
     return this.#serialize(runId, () => this.#restorePending(runId));
   }
 
+  #supersedePendingPath(ownerRunId: string, file: string): void {
+    for (const [otherRunId, other] of this.#pending) {
+      if (otherRunId === ownerRunId) continue;
+      const remaining = other.files.filter(tracked => tracked.path !== file);
+      if (remaining.length === other.files.length) continue;
+      other.files = remaining;
+      if (!other.files.length && !other.entries.size) this.#pending.delete(otherRunId);
+    }
+  }
+
   async #restorePending(runId: string): Promise<void> {
     const pending = this.#pending.get(runId);
     if (!pending) return;
     const results = await Promise.allSettled(pending.files.map(async tracked => {
       let info;
-      try { info = await stat(tracked.path); }
+      try { info = await stat(tracked.path, { bigint: true }); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
         throw error;
       }
-      // A different regular file at the path means ours is already gone and replaced.
-      if (info.isFile() && info.ino !== tracked.ino) return;
+      // A different regular file (even if the filesystem reused the same inode, e.g. ext4)
+      // means ours is already gone and replaced.
+      if (info.isFile() && (info.ino !== tracked.ino || info.ctimeNs !== tracked.ctimeNs)) return;
       await unlink(tracked.path);
     }));
     const failed = results.flatMap((result, index) => result.status === 'rejected' ? [pending.files[index]!] : []);

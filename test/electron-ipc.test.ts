@@ -2008,3 +2008,77 @@ test('selectTaskModel 只切换目标任务模型且不写全局配置，执行�
     /任务正在执行，不能切换模型/,
   );
 });
+
+test('HostApp 将注入的 os.platform 透传给 MacosHelperSupervisor（非 darwin 不拉起原生 helper）', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-platform-helper-'));
+  await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
+  await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
+  await mkdir(join(root, 'dist', 'native'), { recursive: true });
+  await writeFile(join(root, 'dist', 'native', 'walla-helper'), '#!/bin/sh\n');
+  const profile = join(root, 'profile');
+  const app = new EventEmitter();
+  let helperSpawned = 0;
+
+  const hostApp = createHostApp({
+    platform: 'linux',
+    app: Object.assign(app, {
+      setName() {},
+      setPath() {},
+      getPath: () => profile,
+      getAppPath: () => root,
+      requestSingleInstanceLock: () => true,
+      whenReady: async () => {},
+      quit() {},
+    }) as unknown as HostOs['app'],
+    protocol: { registerSchemesAsPrivileged() {}, handle() {} } as unknown as HostOs['protocol'],
+    createWindow: () => { throw new Error('window creation stopped after helper init'); },
+    createTray: () => { throw new Error('tray should not be created'); },
+    nativeImage: { createFromBitmap: () => ({ setTemplateImage() {} }) } as unknown as HostOs['nativeImage'],
+    menu: { build: () => ({}), setApplicationMenu() {} } as unknown as HostOs['menu'],
+    dialog: { showErrorBox() {} } as unknown as HostOs['dialog'],
+    globalShortcut: { register: () => true, unregister() {} } as unknown as HostOs['globalShortcut'],
+    ipcMain: { handle() {}, removeHandler() {} } as unknown as HostOs['ipcMain'],
+    display: Object.assign(new EventEmitter(), {
+      getPrimaryDisplay: () => testDisplay,
+      getDisplayMatching: () => testDisplay,
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+      getDisplayNearestPoint: () => testDisplay,
+      getAllDisplays: () => [testDisplay],
+    }) as unknown as HostOs['display'],
+    screen: {
+      getPermissionStatus: () => 'unknown',
+      openPermissionSettings: async () => {},
+      listWindows: async () => [],
+      captureCursorDisplay: async () => ({ label: '屏幕', png: Buffer.from('') }),
+      captureWindow: async () => ({ label: '窗口', png: Buffer.from('') }),
+    } as unknown as HostOs['screen'],
+    shell: { openExternal: async () => {} } as unknown as HostOs['shell'],
+    forkUtilityProcess: () => { throw new Error('测试中不应启动真实 Agent 子进程'); },
+    spawnNativeHelper: () => {
+      helperSpawned += 1;
+      throw new Error('non-darwin should never spawn walla-helper');
+    },
+  }, {
+    env: { ...process.env, GOALLEAD_BRIDGE_PORT: '0', GOALLEAD_USER_DATA_DIR: undefined },
+    createAgentRuntime: () => ({
+      load: async () => {},
+      shutdown: async () => {},
+      refresh: async () => ({
+        settings: { version: 3, agent: { provider: '', model: '', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 },
+        catalog: [], locked: false, configurationLocked: false, available: false, detail: '', auth: { state: 'idle' }, authProvider: null,
+      }),
+      snapshot: () => ({
+        settings: { version: 3, agent: { provider: '', model: '', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 },
+        catalog: [], locked: false, configurationLocked: false, available: false, detail: '', auth: { state: 'idle' }, authProvider: null,
+      }),
+    }) as unknown as HostAgentRuntime,
+  });
+
+  try {
+    await assert.rejects(hostApp.start(), /window creation stopped after helper init/);
+    assert.equal(helperSpawned, 0, 'os.platform 为 linux 时不得按宿主 process.platform 拉起 macOS helper');
+  } finally {
+    await hostApp.shutdown().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});

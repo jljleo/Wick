@@ -370,6 +370,7 @@ export class HostApp {
       await this.#helper.setDragZones(this.#companion.getDragWakeZones());
     };
     this.#helper = new MacosHelperSupervisor({
+      platform: os.platform,
       binaryPath: resolveMacosHelperBinaryPath({
         isPackaged: app.isPackaged,
         resourcesPath: app.resourcesPath,
