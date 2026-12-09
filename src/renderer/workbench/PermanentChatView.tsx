@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
+import type { SettingsSection } from '../../electron/contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { modelSupportsImage, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
@@ -22,7 +22,6 @@ export type PermanentDraftState = {
   text: string;
   targetId: string | null;
   todo: boolean;
-  browserTarget?: BrowserTarget;
 };
 
 export type PermanentOperationState = {

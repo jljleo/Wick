@@ -39,6 +39,7 @@ export type ToolId = z.infer<typeof toolIdSchema>;
 export const WALLA_AGENT_NAME = 'WALLA';
 export const HOME_TASK_TITLE = 'WALLA · 专属对话';
 export const HOME_AGENT_INSTRUCTIONS = '与用户澄清目标、处理轻量资料需求，并把已经明确的较大目标交给后台任务。';
+export const TASK_AGENT_INSTRUCTIONS = '作为 WALLA 后台任务执行体，按宿主授予的能力与工具独立推进当前目标，遵循最小必要操作与安全边界；需要用户确认、选择、补充信息或涉及敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
 export const BROWSER_AGENT_NAME = 'Browser Agent';
 export const BROWSER_AGENT_INSTRUCTIONS = '通过宿主提供的固定原子浏览器工具操作用户已连接的日常浏览器标签页，完成当前网页任务。先用 list_tabs 查看已连接浏览器与标签，再用 observe 获取页面最新 ref 并执行最小必要操作；不执行任意脚本，不关闭用户浏览器或标签页。需要用户确认、选择、补充信息或敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
 export const TASK_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
@@ -90,7 +91,13 @@ export type TaskSummary = TaskRecord & {
   participants: ParticipantView[]; pending: PendingAction[]; usage: UsageTotals | null;
 };
 export type TaskDetail = {
-  task: TaskSummary; messages: TaskMessage[]; events: AgentStoredEvent[]; runs: AgentTurn[];
+  task: TaskSummary;
+  /** Oldest-first (chronological). */
+  messages: TaskMessage[];
+  /** Oldest-first (chronological). */
+  events: AgentStoredEvent[];
+  /** Newest-first (`ORDER BY rowid DESC`): use `runs[0]` for the latest run, never `runs.at(-1)`. */
+  runs: AgentTurn[];
   messageCursor: number;
 };
 export type HomeTaskRef = {
@@ -99,7 +106,13 @@ export type HomeTaskRef = {
   canReassign: boolean; targetTaskId?: string; targetRunId?: string; supersededByTaskId?: string;
 };
 export type HomeDetail = {
-  home: TaskSummary; messages: TaskMessage[]; events: AgentStoredEvent[]; runs: AgentTurn[];
+  home: TaskSummary;
+  /** Oldest-first (chronological). */
+  messages: TaskMessage[];
+  /** Oldest-first (chronological). */
+  events: AgentStoredEvent[];
+  /** Newest-first (`ORDER BY rowid DESC`): use `runs[0]` for the latest run, never `runs.at(-1)`. */
+  runs: AgentTurn[];
   taskRefs: HomeTaskRef[]; messageCursor: number;
 };
 export type TaskSubmission = 'applied' | 'not-applied' | 'ambiguous';

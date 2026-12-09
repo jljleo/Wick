@@ -9,7 +9,7 @@ import { agentView, MAX_IMAGE_BYTES, peerActionSchema } from './agent-contract.t
 import type { AgentProcess, AgentRecord, AgentRuntime, PeerAction, PeerResult } from './agent-contract.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { BrowserPeer } from '../browser/browser-peer.ts';
-import { BrowserCapability, type BrowserTargetContext } from '../browser/browser-capability.ts';
+import { BrowserCapability, type ActiveForegroundTab, type BrowserTargetContext } from '../browser/browser-capability.ts';
 import { WebFetchCapability } from '../web/web-fetch-capability.ts';
 import { CapabilityHub } from './capability-hub.ts';
 import type { CapabilityRun } from './capability-hub.ts';
@@ -70,7 +70,6 @@ export class Workbench {
   // Held until the Run commits, so an aborted delivery never persists images that were rolled back.
   #screenEvents = new Map<string, AgentEvent>();
   #scheduler: ExecutionScheduler;
-  #browserCapability: BrowserCapability;
   #queued: Array<{ taskId: string; sessionId: string; runId: string; start: () => void }> = [];
   #reassigning = new Set<string>();
   #homeInputs = new Map<string, { text: string; stagedImageIds?: string[] }>();
@@ -88,6 +87,7 @@ export class Workbench {
     settings: () => PiSettings;
     idleMs?: number;
     browser?: (directory: string) => BrowserPeer;
+    activeForegroundTab?: () => ActiveForegroundTab | null | Promise<ActiveForegroundTab | null>;
     screen?: ScreenCapability;
     supportsImage?: (model: PiModelSelection) => boolean;
     onChange?: (urgent: boolean) => void;
@@ -101,9 +101,8 @@ export class Workbench {
     this.#idleMs = input.idleMs ?? 10 * 60_000;
     this.#screen = input.screen ?? null;
     this.#supportsImage = input.supportsImage ?? (() => false);
-    this.#browserCapability = new BrowserCapability(input.browser);
     this.#capabilities = new CapabilityHub()
-      .register(this.#browserCapability)
+      .register(new BrowserCapability(input.browser, input.activeForegroundTab))
       .register(new WebFetchCapability());
     if (this.#screen) this.#capabilities.register(this.#screen);
     this.#scheduler = new ExecutionScheduler({
@@ -256,16 +255,13 @@ export class Workbench {
             queued: this.#queued.some(entry => entry.taskId === task.id) });
         return `- ${task.id} | ${task.title} | ${summary.status} | ${task.updatedAt}`;
       });
-    const tab = await this.#browserCapability.activeForegroundTab(home.primarySessionId,
-      this.#workingDirectory(home.primarySessionId));
-    const lines = [recent.length ? `最近后台任务：\n${recent.join('\n')}` : '当前没有后台任务。'];
-    if (tab) lines.push(`当前 Chrome 前台标签页：${tab.title.slice(0, 120)} — ${tab.url.slice(0, 512)}`);
+    const capabilityLines = await this.#capabilities.collectRuntimeContext(home.primarySessionId);
+    const lines = [recent.length ? `最近后台任务：\n${recent.join('\n')}` : '当前没有后台任务。', ...capabilityLines];
     return lines.join('\n');
   }
 
   async #taskRuntimeContext(sessionId: string): Promise<string> {
-    const tab = await this.#browserCapability.activeForegroundTab(sessionId, this.#workingDirectory(sessionId));
-    return tab ? `当前 Chrome 前台标签页：${tab.title.slice(0, 120)} — ${tab.url.slice(0, 512)}` : '';
+    return (await this.#capabilities.collectRuntimeContext(sessionId)).join('\n');
   }
 
   ensureHome(legacyHomeTaskId?: string | null): TaskSummary {
@@ -1066,7 +1062,7 @@ export class Workbench {
         runId: turn.id,
         text: turn.text,
         runtimeContext: home ? () => this.#homeRuntimeContext()
-          : (contextPrompt ? () => this.#taskRuntimeContext(input.sessionId) : undefined),
+          : () => this.#taskRuntimeContext(input.sessionId),
         contextPrompt: contextPrompt ?? undefined,
         handlers: signal => {
         const capabilityRun = () => ({
@@ -1097,7 +1093,7 @@ export class Workbench {
             if (event.usage) {
               this.#store.workspace.recordUsage(input.sessionId, event.usageHistorical ? null : turn.id, event.usage);
             }
-            if (signal.aborted && !event.browserAction) return;
+            if (signal.aborted && !this.#capabilities.preservesEventOnAbort(event)) return;
             this.#store.agents.event(input.sessionId, turn.id, event);
             this.#onChange(false);
             if (event.kind === 'status' && !signal.aborted) {
@@ -1155,8 +1151,9 @@ export class Workbench {
       await this.#screen?.restoreOnAbort(turn.id).catch(() => {});
       const latest = this.#store.agents.runs(input.sessionId).find(run => run.id === turn.id) ?? null;
       const events = this.#store.agents.eventsForRun(input.sessionId, turn.id);
-      await this.#browserCapability.cleanupTempTabs(input.sessionId, {
-        allowCloseTempTabs: runStatus === 'succeeded' && !this.#capabilities.isOutcomeUncertain(latest, events),
+      await this.#capabilities.onRunSettled(input.sessionId, {
+        status: runStatus,
+        outcomeUncertain: this.#capabilities.isOutcomeUncertain(latest, events),
       }).catch(() => {});
       await this.#capabilities.cleanupSession(input.sessionId).catch(() => {});
       this.#onRunSettled?.({ runId: turn.id, status: runStatus });

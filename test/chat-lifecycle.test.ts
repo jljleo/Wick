@@ -342,3 +342,42 @@ test('S05-2：任务成功且结果确定时关闭自建临时标签，失败或
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('S05-2：未手动选页的后台任务也能在 runtimeContext 中获得当前 Chrome 前台标签页且不提前创建 peer', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-task-runtime-ctx-'));
+  const store = new Store(join(root, 'tasks.sqlite'));
+  const contexts: Array<string | undefined> = [];
+  let peerCreated = 0;
+  const browser = () => {
+    peerCreated += 1;
+    return {
+      async execute() { return { tree: { running: true, port: 1, error: null, browsers: [] } }; },
+      async close() {},
+    } as unknown as BrowserPeer;
+  };
+  const activeForegroundTab = () => ({
+    browserId: 'chrome-1',
+    browserName: 'Google Chrome',
+    tabId: 42,
+    title: 'Example Docs',
+    url: 'https://docs.example.com/guide',
+  });
+  const runtime = new FakeRuntime(async turn => {
+    contexts.push(turn.runtimeContext);
+    return { text: '已读取上下文' };
+  });
+  const lead = new Workbench({ store, agent: runtime, directory: root, settings, browser, activeForegroundTab });
+  try {
+    const task = lead.createTask({ title: '普通后台任务' });
+    lead.sendTaskMessage({ taskId: task.id, text: '总结我当前看的页面' });
+    await lead.wait(task.primarySessionId);
+    assert.equal(peerCreated, 0);
+    assert.equal(contexts.length, 1);
+    assert.match(contexts[0] ?? '', /Example Docs/);
+    assert.match(contexts[0] ?? '', /https:\/\/docs\.example\.com\/guide/);
+  } finally {
+    await lead.shutdown();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

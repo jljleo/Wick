@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { UserError } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
-import type { CapabilityAdapter, CapabilityOutcome, CapabilityRun, CapabilitySession } from '../core/capability-hub.ts';
+import type { CapabilityAdapter, CapabilityOutcome, CapabilityRun, CapabilityRunSettlement, CapabilitySession } from '../core/capability-hub.ts';
 import { browserActionSchema } from './browser-bridge-contract.ts';
 import { classifyBrowserError, summarizeBrowserAction, type BrowserPeer } from './browser-peer.ts';
 import type { BrowserAction, BrowserResultData } from './browser-bridge-contract.ts';
@@ -70,15 +70,28 @@ export function browserOutcomeUncertain(run: AgentTurn | null | undefined, event
   });
 }
 
+export interface ActiveForegroundTab {
+  browserId: string;
+  browserName: string;
+  tabId: number;
+  title: string;
+  url: string;
+}
+
 /** First capability adapter: the user's daily browser. Never closes the user's browser or tabs. */
 export class BrowserCapability implements CapabilityAdapter {
   readonly id = 'browser';
   #open: ((directory: string) => BrowserPeer) | undefined;
+  #activeForegroundTab: (() => ActiveForegroundTab | null | Promise<ActiveForegroundTab | null>) | undefined;
   #peers = new Map<string, { peer: BrowserPeer; closing?: Promise<void> }>();
   #lastScreenshot = new Map<string, string | null>();
 
-  constructor(open?: (directory: string) => BrowserPeer) {
+  constructor(
+    open?: (directory: string) => BrowserPeer,
+    activeForegroundTab?: () => ActiveForegroundTab | null | Promise<ActiveForegroundTab | null>,
+  ) {
     this.#open = open;
+    this.#activeForegroundTab = activeForegroundTab;
   }
 
   formatContextPrompt(context: unknown): string | null {
@@ -185,6 +198,21 @@ export class BrowserCapability implements CapabilityAdapter {
     return browserOutcomeUncertain(run, events);
   }
 
+  async runtimeContext(sessionId: string): Promise<string | null> {
+    const tab = await this.activeForegroundTab(sessionId);
+    return tab ? `当前 Chrome 前台标签页：${tab.title.slice(0, 120)} — ${tab.url.slice(0, 512)}` : null;
+  }
+
+  preservesEventOnAbort(event: AgentEvent): boolean {
+    return Boolean(event.browserAction);
+  }
+
+  async onRunSettled(sessionId: string, outcome: CapabilityRunSettlement): Promise<void> {
+    await this.cleanupTempTabs(sessionId, {
+      allowCloseTempTabs: outcome.status === 'succeeded' && !outcome.outcomeUncertain,
+    });
+  }
+
   async cleanupTempTabs(sessionId: string, options: { allowCloseTempTabs: boolean }): Promise<void> {
     this.#lastScreenshot.delete(sessionId);
     const entry = this.#peers.get(sessionId);
@@ -196,13 +224,10 @@ export class BrowserCapability implements CapabilityAdapter {
     }
   }
 
-  async activeForegroundTab(sessionId: string, directory: string): Promise<{ browserId: string; browserName: string; tabId: number; title: string; url: string } | null> {
+  async activeForegroundTab(sessionId: string): Promise<ActiveForegroundTab | null> {
+    if (this.#activeForegroundTab) return await this.#activeForegroundTab();
     const existing = this.#peers.get(sessionId)?.peer;
-    if (existing) return existing.activeForegroundTab?.() ?? null;
-    if (!this.#open) return null;
-    const peer = this.#open(directory);
-    try { return await peer.activeForegroundTab?.() ?? null; }
-    finally { await peer.close().catch(() => {}); }
+    return existing ? (await existing.activeForegroundTab?.()) ?? null : null;
   }
 
   getCreatedTabs(sessionId: string): Array<{ browserId: string; tabId: number }> {

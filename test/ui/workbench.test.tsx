@@ -300,13 +300,13 @@ describe('WALLA workbench', () => {
     const sessionId = crypto.randomUUID(); const run = reviewRun(sessionId);
     const task = fake.seedTask({ title: '核对结果', primarySessionId: sessionId, latestRun: run, browserOutcomeUncertain: true });
     await mount(fake, task.id);
-    expect(await screen.findByText('请先核对浏览器执行结果')).toBeInTheDocument();
+    expect(await screen.findByText('请先核对外部执行结果')).toBeInTheDocument();
     const input = await screen.findByLabelText('任务消息');
     expect(input).toBeDisabled();
     expect(screen.getByRole('button', { name: '发送' })).toHaveClass('bg-[var(--bg-elevated)]');
     expect(screen.getByRole('button', { name: '我已核对并确认' })).toHaveClass('bg-[var(--accent-solid)]');
     await userEvent.click(screen.getByRole('button', { name: '我已核对并确认' }));
-    await waitFor(() => expect(screen.queryByText('请先核对浏览器执行结果')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('请先核对外部执行结果')).not.toBeInTheDocument());
     expect(input).not.toBeDisabled();
     const refreshed = (await fake.getTask({ taskId: task.id })).task;
     expect(refreshed.browserOutcomeUncertain).toBe(true);
@@ -370,7 +370,7 @@ describe('WALLA workbench', () => {
   test('busy response retains draft after navigating to active task and back', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const running = fake.seedTask({ title: '正在执行的任务', status: 'running' });
-    const task = fake.seedTask({ title: '稍后执行' }); fake.workspace.busy = true;
+    const task = fake.seedTask({ title: '稍后执行' }); fake.workspace.busy = true; fake.rejectWhenBusy = true;
     await mount(fake, task.id);
     const input = await screen.findByLabelText('任务消息');
     await userEvent.type(input, '不能丢的草稿');
@@ -387,7 +387,7 @@ describe('WALLA workbench', () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const home = fake.seedTask({ title: '常驻对话', status: 'running' });
     const task = fake.seedTask({ title: '工作任务' });
-    fake.companionState.homeTaskId = home.id; fake.workspace.busy = true;
+    fake.companionState.homeTaskId = home.id; fake.workspace.busy = true; fake.rejectWhenBusy = true;
     await mount(fake, task.id);
     await userEvent.type(await screen.findByLabelText('任务消息'), '继续');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -398,7 +398,7 @@ describe('WALLA workbench', () => {
   test('busy response links to a waiting task', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     const waiting = fake.seedTask({ title: '等待处理的任务', status: 'waiting' });
-    const task = fake.seedTask({ title: '稍后执行' }); fake.workspace.busy = true;
+    const task = fake.seedTask({ title: '稍后执行' }); fake.workspace.busy = true; fake.rejectWhenBusy = true;
     await mount(fake, task.id);
     await userEvent.type(await screen.findByLabelText('任务消息'), '保留草稿');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -860,4 +860,22 @@ test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId �
   expect(reconcile.taskId).not.toBeUndefined();
 
   fake.sendTaskMessage = original;
+});
+
+test('后台有任务运行时，工作台新建草稿仍可提交并进入队列', async () => {
+  const fake = new FakeGoalLeadBridge(); configure(fake);
+  fake.seedTask({ title: '运行中的后台任务', status: 'running' });
+  await mount(fake);
+  expect(useAppStore.getState().workspace?.busy).toBe(true);
+
+  await userEvent.click(screen.getByTestId('create-task'));
+  fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '排队执行的新草稿任务' } });
+  const sendButton = screen.getByRole('button', { name: '发送' });
+  expect(sendButton).not.toBeDisabled();
+  await userEvent.click(sendButton);
+
+  await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
+  await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+  expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '排队执行的新草稿任务' });
+  await waitFor(() => expect(useAppStore.getState().workspace?.tasks.find(item => item.title === '排队执行的新草稿任务')?.status).toBe('queued'));
 });

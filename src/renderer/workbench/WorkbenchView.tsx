@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type JSX } from 'react';
 import { Sparkles, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
-import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
+import type { SettingsSection } from '../../electron/contract.ts';
 import { ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { ImageContextBar } from '../components/ImageContextBar.tsx';
@@ -20,7 +20,6 @@ type LocalDraftTask = {
   operationId: string;
   requestId: string;
   text: string;
-  target?: BrowserTarget;
   taskId?: string;
   stagedImageIds?: string[];
 };
@@ -44,7 +43,6 @@ export function WorkbenchView({
 }: WorkbenchViewProps): JSX.Element {
   const agent = useAppStore(state => state.agentState);
   const workspace = useAppStore(state => state.workspace);
-  const browserTree = useAppStore(state => state.browserTree);
   const companionHandoff = useAppStore(state => state.companionHandoff);
   const consumeCompanionHandoff = useAppStore(state => state.consumeCompanionHandoff);
   const adoptStagedImages = useAppStore(state => state.adoptStagedImages);
@@ -99,7 +97,6 @@ export function WorkbenchView({
           ...current,
           [explicitTaskId]: {
             text: handoff.text,
-            ...(handoff.target ? { target: handoff.target } : {}),
           },
         }));
       }).catch(() => {});
@@ -109,16 +106,11 @@ export function WorkbenchView({
     setLocalDraft(null);
     void apply('permanent', () => {
       permanentOperationRef.current = null;
-      if (handoff.target || handoff.stagedImageIds?.length) {
-        setPermanentDraft({
-          text: handoff.text,
-          targetId: null,
-          todo: true,
-          ...(handoff.target ? { browserTarget: handoff.target } : {}),
-        });
-      } else {
-        setPermanentDraft({ text: handoff.text, targetId: null, todo: false });
-      }
+      setPermanentDraft({
+        text: handoff.text,
+        targetId: null,
+        todo: Boolean(handoff.stagedImageIds?.length),
+      });
     }).catch(() => {});
   }, [companionHandoff, consumeCompanionHandoff, onSelectTask, selectedTaskId, adoptStagedImages]);
 
@@ -164,7 +156,7 @@ export function WorkbenchView({
   };
 
   const submitLocalDraft = async () => {
-    if (!localDraft || creating || workspace?.busy) return;
+    if (!localDraft || creating) return;
     const text = localDraft.text.trim();
     const stagedImageIds = localImages.map(image => image.id);
     if (!text && !stagedImageIds.length) return;
@@ -174,10 +166,6 @@ export function WorkbenchView({
     }
     if (text.length > 20000) {
       setMainError('内容不能超过 20000 字。');
-      return;
-    }
-    if (localDraft.target && browserTree) {
-      setMainError('原附加网页已关闭，请重新选择或移除网页。');
       return;
     }
     const requestId = !localDraft.stagedImageIds || !sameStagedImageIds(localDraft.stagedImageIds, stagedImageIds)
@@ -198,7 +186,6 @@ export function WorkbenchView({
         taskId,
         text,
         requestId,
-        ...(localDraft.target ? { target: localDraft.target } : {}),
         ...(stagedImageIds.length ? { stagedImageIds } : {}),
       });
       trackImageSubmission(localScope, { taskId, runId: sent.runId, imageIds: stagedImageIds });
@@ -356,7 +343,7 @@ export function WorkbenchView({
                       <ComposerSendButton
                         label={creating ? '创建中' : '发送'}
                         variant={unconfigured || (localImages.length > 0 && !localSupportsImage) ? 'secondary' : 'primary'}
-                        disabled={creating || workspace?.busy || (!localDraft.text.trim() && !localImages.length)}
+                        disabled={creating || (!localDraft.text.trim() && !localImages.length)}
                       />
                     </div>
                   </PromptInputToolbar>

@@ -6,7 +6,7 @@ import { newAgent } from '../core/agent-contract.ts';
 import type { AgentRecords } from './agent-store.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 import {
-  BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_SKILL_IDS, TASK_AGENT_TOOL_IDS,
+  TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS, TASK_SKILL_IDS,
   HOME_AGENT_INSTRUCTIONS, HOME_AGENT_TOOL_IDS, WALLA_AGENT_NAME,
   taskRecordSchema, taskParticipantSchema, usageEntrySchema, usageFilterSchema, usageTotalsSchema,
 } from './workspace-contract.ts';
@@ -77,7 +77,7 @@ export class WorkspaceRecords {
       const home = input.home === true;
       const session = this.#agents.create(newAgent({
         title: input.title, model: input.model,
-        instructions: home ? HOME_AGENT_INSTRUCTIONS : BROWSER_AGENT_INSTRUCTIONS,
+        instructions: home ? HOME_AGENT_INSTRUCTIONS : TASK_AGENT_INSTRUCTIONS,
       }));
       const task = taskRecordSchema.parse({
         id: randomUUID(), title: input.title, primarySessionId: session.id, paused: false, archivedAt: null,
@@ -88,10 +88,10 @@ export class WorkspaceRecords {
         taskId: task.id, sessionId: session.id,
         agent: {
           name: WALLA_AGENT_NAME,
-          instructions: home ? HOME_AGENT_INSTRUCTIONS : BROWSER_AGENT_INSTRUCTIONS,
+          instructions: home ? HOME_AGENT_INSTRUCTIONS : TASK_AGENT_INSTRUCTIONS,
           model: input.model,
           toolIds: home ? HOME_AGENT_TOOL_IDS : TASK_AGENT_TOOL_IDS,
-          skillIds: home ? [] : BROWSER_AGENT_SKILL_IDS,
+          skillIds: home ? [] : TASK_SKILL_IDS,
         },
       });
       this.#db.prepare('INSERT INTO workspace_tasks VALUES(?,?)').run(task.id, JSON.stringify(task));

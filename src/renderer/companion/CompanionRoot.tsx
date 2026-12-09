@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type CSSProperties, type JSX, type PointerEvent } from 'react';
-import type { BrowserTarget } from '../../electron/contract.ts';
 import type { IslandDisplayForm, IslandDisplayGeometry, IslandSurface } from '../../electron/island-machine.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { selectWorkTasks, useAppStore } from '../store/app-store.ts';
@@ -84,7 +83,6 @@ export function CompanionRoot(): JSX.Element {
   const bootstrapFailed = useAppStore(state => state.bootstrapFailed);
   const reloadAll = useAppStore(state => state.reloadAll);
   const [draft, setDraft] = useState('');
-  const [target, setTarget] = useState<BrowserTarget | undefined>();
   const [dropNotice, setDropNotice] = useState<string | null>(null);
   const [previewDraftDirty, setPreviewDraftDirty] = useState(false);
   const request = useRef<{ operationId: string; requestId: string; taskId?: string; text: string; stagedImageIds: string[] } | null>(null);
@@ -359,8 +357,6 @@ export function CompanionRoot(): JSX.Element {
           <IslandDrawer
             draft={draft}
             setDraft={setDraft}
-            target={target}
-            setTarget={setTarget}
             request={request}
             dropNotice={dropNotice}
             onClearDropNotice={() => setDropNotice(null)}

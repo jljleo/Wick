@@ -2,14 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, ChevronRight, Minus } from 'reicon-react';
 import type { TaskDetail } from '../../storage/workspace-contract.ts';
 import { Progress } from '../components/ui/progress.tsx';
+import { countEventScreenshots, formatEventActionBadge, hasRenderableEventTrace } from '../lib/event-artifacts.ts';
 import { ArtifactGallery } from './ArtifactGallery.tsx';
 
 const TRACE_KIND_LABELS: Record<string, string> = {
   status: '状态', message: '消息', command: '命令', change: '进展', error: '异常',
-};
-
-const BROWSER_OUTCOME_LABELS: Record<string, string> = {
-  completed: '已完成', failed: '失败',
 };
 
 /** 只有成功才配绿勾；失败/取消/中断必须显式中断形态。 */
@@ -32,15 +29,9 @@ export function ExecutionTimeline({
   const active = running || waiting;
   const events = detail.events.filter(event => event.runId === runId);
   const steps = events.filter(event => event.text.trim());
-  // 空文本事件也可能带截图或临时图片，只按 text 过滤会静默丢掉这些证据。
-  const traces = events.filter(event => event.text.trim() || event.browserAction || event.screenAttachments?.length);
+  const traces = events.filter(hasRenderableEventTrace);
   const latest = steps.at(-1);
-  const screenshotCount = events.reduce(
-    (count, event) => count
-      + (event.browserAction?.screenshot ? 1 : 0)
-      + (event.screenAttachments?.filter(attachment => attachment.path !== null).length ?? 0),
-    0,
-  );
+  const screenshotCount = countEventScreenshots(events);
   const [open, setOpen] = useState(active);
   const [expandedOnce, setExpandedOnce] = useState(active);
   const wasActive = useRef(active);
@@ -88,6 +79,7 @@ export function ExecutionTimeline({
         <div hidden={!open}>
           <ol className="m-0 list-none space-y-2 px-3 pb-3">
             {traces.map(event => {
+              const actionBadge = formatEventActionBadge(event);
               const ephemeralScreenCount = event.screenAttachments?.filter(
                 attachment => attachment.ephemeral && attachment.path === null,
               ).length ?? 0;
@@ -98,9 +90,9 @@ export function ExecutionTimeline({
                       {TRACE_KIND_LABELS[event.kind] ?? event.kind}
                     </span>
                     <span className="min-w-0 flex-1">{event.text || '（无文字进展）'}</span>
-                    {event.browserAction && (
+                    {actionBadge && (
                       <small className="text-[12px] text-[var(--accent-text)]">
-                        浏览器 · {BROWSER_OUTCOME_LABELS[event.browserAction.outcome] ?? event.browserAction.outcome}
+                        {actionBadge}
                       </small>
                     )}
                     {ephemeralScreenCount > 0 && (

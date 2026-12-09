@@ -622,3 +622,79 @@ test('A1 / Rule 23：UI 护栏防止核心护栏测试套件被删改或通过�
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('Rule 23 扩展：拦截 workspace-store.ts 写入已退役 Browser Agent 身份/工具表，放行 workspace-contract.ts 宽读层', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-storage-write-guard-'));
+  try {
+    await mkdir(join(root, 'src/storage'), { recursive: true });
+    await writeFile(
+      join(root, 'src/storage/workspace-contract.ts'),
+      "export const BROWSER_AGENT_NAME = 'Browser Agent';\nexport const BROWSER_AGENT_TOOL_IDS = ['list_tabs'];\n",
+    );
+    await writeFile(
+      join(root, 'src/storage/workspace-store.ts'),
+      [
+        "import { BROWSER_AGENT_NAME, BROWSER_AGENT_TOOL_IDS } from './workspace-contract.ts';",
+        'export const snapshot = { name: BROWSER_AGENT_NAME, toolIds: BROWSER_AGENT_TOOL_IDS };',
+      ].join('\n'),
+    );
+
+    const bad = await checkUiGuardrails(root);
+    assert.equal(bad.ok, false);
+    const joined = bad.errors.join('\n');
+    assert.match(joined, /src\/storage\/workspace-store\.ts writes retired Browser Agent identity\/tools/);
+    assert.equal(bad.errors.some(error => error.startsWith('src/storage/workspace-contract.ts')), false, joined);
+
+    await writeFile(
+      join(root, 'src/storage/workspace-store.ts'),
+      "import { WALLA_AGENT_NAME, TASK_AGENT_TOOL_IDS } from './workspace-contract.ts';\nexport const snapshot = { name: WALLA_AGENT_NAME, toolIds: TASK_AGENT_TOOL_IDS };\n",
+    );
+    const good = await checkUiGuardrails(root);
+    assert.deepEqual(good, { ok: true, errors: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Rule 24 & 25：拦截 .runs.at(-1) 倒序误读与 src/web/ 裸 fetch / globalThis.fetch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-runs-and-fetch-guard-'));
+  try {
+    await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
+    await mkdir(join(root, 'src/web'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/workbench/bad-runs.tsx'),
+      [
+        '// 注释里的 detail.runs.at(-1) 不应误报',
+        'export const latest = (detail: { runs: Array<{ id: string }> }) => detail?.runs.at(-1)?.id ?? null;',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'src/web/bad-fetch.ts'),
+      [
+        'export const a = (url: string) => globalThis.fetch(url);',
+        'export const b = (url: string) => fetch(url);',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'src/web/good-fetch.ts'),
+      'export const ok = (transport: { fetch: (u: string) => Promise<Response> }, u: string) => transport.fetch(u);\n',
+    );
+
+    const bad = await checkUiGuardrails(root);
+    assert.equal(bad.ok, false);
+    const joined = bad.errors.join('\n');
+    assert.match(joined, /src\/renderer\/workbench\/bad-runs\.tsx reads \.runs\.at\(-1\)/);
+    assert.match(joined, /src\/web\/bad-fetch\.ts calls raw globalThis\.fetch \/ bare fetch/);
+    assert.doesNotMatch(joined, /good-fetch\.ts/);
+
+    await writeFile(
+      join(root, 'src/renderer/workbench/bad-runs.tsx'),
+      'export const latest = (detail: { runs: Array<{ id: string }> }) => detail.runs[0]?.id ?? null;\n',
+    );
+    await rm(join(root, 'src/web/bad-fetch.ts'));
+    const good = await checkUiGuardrails(root);
+    assert.deepEqual(good, { ok: true, errors: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -28,7 +28,6 @@ export function QuickLookView({
 }: QuickLookViewProps): JSX.Element {
   const task = useAppStore(state => state.workspace?.tasks.find(item => item.id === taskId));
   const detail = useAppStore(state => state.taskDetails[taskId]);
-  const workspaceBusy = useAppStore(state => state.workspace?.busy ?? false);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const [draft, setDraft] = useState('');
@@ -72,8 +71,8 @@ export function QuickLookView({
           ? '当前有待确认事项，处理后可继续追问。'
           : task.status === 'running'
             ? '任务正在执行中，请等待本轮完成。'
-            : workspaceBusy
-              ? '当前有其他任务正在执行，请稍后再试。'
+            : task.status === 'queued'
+              ? '任务正在排队中，请等待执行或先取消排队。'
               : '';
   const blocked = Boolean(blockedReason);
 
@@ -179,7 +178,7 @@ export function QuickLookView({
           {blockedReason && (
             <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--accent-text)]" data-testid="quick-look-blocked-reason">
               <span className="min-w-0 break-words">{blockedReason}</span>
-              {onOpenInWorkbench && (reviewNeeded || pendingCount > 0 || workspaceBusy) && (
+              {onOpenInWorkbench && (reviewNeeded || pendingCount > 0) && (
                 <Button type="button" variant="secondary" size="xs" onClick={() => onOpenInWorkbench(taskId)}>
                   去处理
                 </Button>

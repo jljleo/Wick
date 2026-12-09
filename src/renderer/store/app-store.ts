@@ -40,6 +40,8 @@ export function needsBrowserOutcomeReview(
     && task.browserOutcomeReviewedRunId !== task.latestRun.id;
 }
 
+export const needsOutcomeReview = needsBrowserOutcomeReview;
+
 export function selectWorkTasks(tasks: TaskSummary[], homeTaskId: string | null): TaskSummary[] {
   return tasks.filter(task => task.id !== homeTaskId);
 }
@@ -56,7 +58,7 @@ export function selectPendingInterventions(tasks: TaskSummary[], homeTaskId: str
         if (pending.request) items.push({ ...base, sessionId: pending.sessionId, kind: 'input', summary: pending.request.prompt,
           requestId: pending.request.requestId });
       }
-      if (needsBrowserOutcomeReview(task)) items.push({ ...base, sessionId: task.primarySessionId, kind: 'needs_review', summary: '请核对浏览器执行结果' });
+      if (needsOutcomeReview(task)) items.push({ ...base, sessionId: task.primarySessionId, kind: 'needs_review', summary: '请核对外部执行结果' });
       return items;
     });
 }

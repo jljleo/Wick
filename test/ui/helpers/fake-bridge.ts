@@ -56,6 +56,8 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   screenshots = new Map<string, string>();
   stagedImages = new Map<string, StagedImageView>();
   completeImagesImmediately = true;
+  /** Opt-in legacy 409 busy rejection for tests verifying busy-error UI recovery. */
+  rejectWhenBusy = false;
   draftDirty = false;
   voiceState: VoiceStateSnapshot = defaultVoiceState();
   private voiceListeningActive = false;
@@ -196,7 +198,16 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   setNextCallError(method: keyof GoalLeadApi, error: { code?: string; message: string }): void { this.errors.set(method, error); }
   recordCalls(method: keyof GoalLeadApi): unknown[][] { return (this.calls.get(method) ?? []).map(args => [...args]); }
 
-  getWorkspace() { return this.run('getWorkspace', [], () => clone(this.workspace)); }
+  private hasRunningWorkTask(): boolean {
+    return this.workspace.tasks.some(task => !task.home && task.id !== this.companionState.homeTaskId && task.status === 'running');
+  }
+  getWorkspace() {
+    return this.run('getWorkspace', [], () => {
+      const snapshot = clone(this.workspace);
+      snapshot.busy = snapshot.busy || this.hasRunningWorkTask();
+      return snapshot;
+    });
+  }
   seedHome(summary: Partial<TaskSummary> = {}): TaskSummary {
     const id = summary.id ?? uuid(); const sessionId = summary.primarySessionId ?? uuid(); const at = new Date().toISOString();
     const home: TaskSummary = { id, primarySessionId: sessionId, title: 'WALLA · 专属对话', paused: false, archivedAt: null,
@@ -264,22 +275,24 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     const existing = this.submissions.get(key);
     if (existing) { if (existing.text !== input.text) throw Object.assign(new Error('请求内容不一致。'), { code: 'GOALLEAD_409' }); return { runId: existing.runId }; }
     if (needsBrowserOutcomeReview(this.task(input.taskId))) throw Object.assign(new Error('请先核对浏览器执行结果。'), { code: 'GOALLEAD_409' });
-    if (this.workspace.busy) throw Object.assign(new Error('当前有任务正在执行。'), { code: 'GOALLEAD_409' });
+    const busy = this.workspace.busy || this.hasRunningWorkTask();
+    if (busy && this.rejectWhenBusy) throw Object.assign(new Error('当前有任务正在执行。'), { code: 'GOALLEAD_409' });
     const detail = this.detail(input.taskId); const runId = uuid(); const task = detail.task;
     detail.messages.push({ id: uuid(), role: 'user', text: input.text, at: new Date().toISOString(), senderAgentId: null, runId,
       sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null });
     detail.messageCursor = detail.messages.length;
-    const status = input.stagedImageIds?.length && this.completeImagesImmediately ? 'succeeded' as const : 'running' as const;
+    const queued = busy && !(input.stagedImageIds?.length && this.completeImagesImmediately);
+    const runStatus = input.stagedImageIds?.length && this.completeImagesImmediately ? 'succeeded' as const : 'running' as const;
     const run = {
       id: runId, agentId: task.primarySessionId, senderAgentId: null, requestId: input.requestId,
-      status, text: input.text, result: status === 'succeeded' ? '已完成' : null, error: null,
-      startedAt: new Date().toISOString(), finishedAt: status === 'succeeded' ? new Date().toISOString() : null,
+      status: runStatus, text: input.text, result: runStatus === 'succeeded' ? '已完成' : null, error: null,
+      startedAt: new Date().toISOString(), finishedAt: runStatus === 'succeeded' ? new Date().toISOString() : null,
       ...(input.stagedImageIds?.length ? { imageIds: input.stagedImageIds } : {}),
     };
     task.latestRun = run;
     task.browserOutcomeUncertain = false;
     detail.runs.unshift(run);
-    task.status = status; this.submissions.set(key, { text: input.text, runId }); this.sync('workspace'); return { runId };
+    task.status = queued ? 'queued' : runStatus; this.submissions.set(key, { text: input.text, runId }); this.sync('workspace'); return { runId };
   }); }
   getTaskSubmission(input: Parameters<GoalLeadApi['getTaskSubmission']>[0]) { return this.run('getTaskSubmission', [input], () => {
     const key = `${input.taskId}:${input.requestId}`;

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Pause, Stop } from 'reicon-react';
-import type { BrowserTarget } from '../../electron/contract.ts';
 import type { TaskDetail, TaskSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
@@ -12,14 +11,13 @@ import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { Button } from '../components/ui/button.tsx';
 import { modelSupportsImage, needsBrowserOutcomeReview, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
 
-export type ComposerDraft = { text: string; target?: BrowserTarget };
+export type ComposerDraft = { text: string };
 export type PendingSubmission = {
   requestId: string;
   text: string;
   kind: 'message' | 'intervention';
   messageBaseline: number;
   stagedImageIds: string[];
-  target?: BrowserTarget;
 };
 
 export function TaskComposer({
@@ -37,7 +35,6 @@ export function TaskComposer({
   onDraftChange: (draft: ComposerDraft) => void;
   submissions: RefObject<Record<string, PendingSubmission | undefined>>;
 }) {
-  const tree = useAppStore(state => state.browserTree);
   const agent = useAppStore(state => state.agentState);
   const tasks = useAppStore(state => state.workspace?.tasks ?? []);
   const homeTaskId = useAppStore(state => state.companionState?.homeTaskId ?? null);
@@ -63,17 +60,6 @@ export function TaskComposer({
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
   const limit = paused ? 4000 : 20000;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const choices =
-    tree?.browsers.flatMap(browser =>
-      browser.tabs.map(tab => ({
-        target: { browserId: browser.browserId, tabId: tab.tabId },
-        label: `${browser.browserName} · ${tab.title || tab.url}`,
-      })),
-    ) ?? [];
-  const targetExists = draft.target
-    ? choices.some(item => item.target.browserId === draft.target!.browserId && item.target.tabId === draft.target!.tabId)
-    : false;
-  const staleTarget = Boolean(draft.target && tree && !targetExists);
   const participant = task.participants.find(item => item.sessionId === task.primarySessionId);
   const model = participant?.model.provider && participant.model.model ? participant.model : agent?.settings.agent;
   const supportsImage = modelSupportsImage(agent, model);
@@ -129,10 +115,6 @@ export function TaskComposer({
       setNotice('当前模型不支持图片输入，请先切换支持视觉的模型。');
       return;
     }
-    if (staleTarget) {
-      setNotice('原附加网页已关闭，请重新选择或移除网页。');
-      return;
-    }
     if (text.length > limit) {
       setNotice(`内容不能超过 ${limit} 字。`);
       return;
@@ -146,7 +128,6 @@ export function TaskComposer({
         kind,
         messageBaseline: detail.messageCursor,
         stagedImageIds,
-        ...(draft.target ? { target: draft.target } : {}),
       };
     if (pending.kind !== kind) {
       setNotice('任务状态已变化，请核对上次提交后再继续。');
@@ -162,7 +143,6 @@ export function TaskComposer({
         taskId: task.id,
         text: pending.text,
         requestId: pending.requestId,
-        ...(pending.target ? { target: pending.target } : {}),
         ...(pending.stagedImageIds.length ? { stagedImageIds: pending.stagedImageIds } : {}),
       };
       const sent = kind === 'intervention'
@@ -280,7 +260,7 @@ export function TaskComposer({
           {task.archivedAt ? (
             <p className="mt-1 mb-0 text-[12px] text-[var(--text-muted)]">恢复归档后可继续</p>
           ) : needsReview ? (
-            <p className="mt-1 mb-0 text-[12px] text-[var(--status-amber)]">请先确认上方浏览器结果</p>
+            <p className="mt-1 mb-0 text-[12px] text-[var(--status-amber)]">请先确认上方执行结果</p>
           ) : task.pending.length > 0 ? (
             <p className="mt-1 mb-0 text-[12px] text-[var(--status-amber)]">请先处理上方待办。</p>
           ) : paused ? (
@@ -324,7 +304,6 @@ export function TaskComposer({
               <VoiceInputButton
                 target={{ kind: 'task', taskId: task.id }}
                 stagedImageIds={stagedImages.map(image => image.id)}
-                browserTarget={draft.target}
                 disabled={busy || blocked}
               />
               <ComposerModelPicker taskId={task.id} model={model} align="end" />

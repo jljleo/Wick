@@ -20,7 +20,7 @@ import {
   VolumeHigh,
   X,
 } from 'reicon-react';
-import type { BrowserTarget, VoiceTarget } from '../../electron/contract.ts';
+import type { VoiceTarget } from '../../electron/contract.ts';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { SegmentedControl } from '../components/ui/segmented-control.tsx';
 import {
@@ -69,7 +69,6 @@ type PendingHandoff = {
   text: string;
   imageIds: string[];
   destination: ChatDestination;
-  target?: BrowserTarget;
   timeout: ReturnType<typeof setTimeout>;
 };
 
@@ -90,24 +89,14 @@ export type DrawerRequestRef = {
 export interface IslandDrawerProps {
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
-  target: BrowserTarget | undefined;
-  setTarget: Dispatch<SetStateAction<BrowserTarget | undefined>>;
   request: RefObject<DrawerRequestRef>;
   dropNotice: string | null;
   onClearDropNotice: () => void;
 }
 
-function targetMatches(current: BrowserTarget | undefined, pending: BrowserTarget | undefined): boolean {
-  return pending
-    ? current?.browserId === pending.browserId && current.tabId === pending.tabId
-    : current === undefined;
-}
-
 export function IslandDrawer({
   draft,
   setDraft,
-  target,
-  setTarget,
   request,
   dropNotice,
   onClearDropNotice,
@@ -127,7 +116,6 @@ export function IslandDrawer({
   const voiceDrafts = useAppStore(state => state.voiceDrafts);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const workspace = useAppStore(state => state.workspace);
-  const browserTree = useAppStore(state => state.browserTree);
   const agent = useAppStore(state => state.agentState);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const refreshTask = useAppStore(state => state.refreshTask);
@@ -181,20 +169,10 @@ export function IslandDrawer({
   const activeModel = attachedModel?.provider && attachedModel.model ? attachedModel : agent?.settings.agent;
   const supportsImage = modelSupportsImage(agent, activeModel);
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
-  const dirty = Boolean(draft.length || target || stagedImages.length);
+  const dirty = Boolean(draft.length || stagedImages.length);
   dirtyRef.current = dirty;
   const draftLimit = selectedTask?.status === 'paused' ? PAUSED_INTERVENTION_LIMIT : MESSAGE_LIMIT;
 
-  const tabs = browserTree?.browsers.flatMap(browser =>
-    browser.tabs.map(tabItem => ({
-      target: { browserId: browser.browserId, tabId: tabItem.tabId },
-      label: `${browser.browserName} · ${tabItem.title || tabItem.url}`,
-    })),
-  ) ?? [];
-  const targetExists = target
-    ? tabs.some(item => item.target.browserId === target.browserId && item.target.tabId === target.tabId)
-    : false;
-  const staleTarget = Boolean(target && browserTree && !targetExists);
   const voicePhase = voiceState?.phase ?? 'idle';
   const voiceListening = voicePhase === 'starting' || voicePhase === 'listening';
   const voiceTranscribing = voicePhase === 'transcribing';
@@ -202,8 +180,8 @@ export function IslandDrawer({
   const voiceTarget: VoiceTarget = selectedTask ? { kind: 'task', taskId: selectedTask.id } : { kind: 'home' };
   const homeMessages = (homeDetail?.messages ?? []).filter(message => message.text.trim()).slice(-3);
 
-  const stateRef = useRef({ draft, target, destination, imageIds: stagedImages.map(image => image.id) });
-  stateRef.current = { draft, target, destination, imageIds: stagedImages.map(image => image.id) };
+  const stateRef = useRef({ draft, destination, imageIds: stagedImages.map(image => image.id) });
+  stateRef.current = { draft, destination, imageIds: stagedImages.map(image => image.id) };
 
   useEffect(() => {
     if (companionState?.drawerTab) setTab(companionState.drawerTab);
@@ -262,7 +240,6 @@ export function IslandDrawer({
       target: voiceTarget,
       triggerMode: 'hands_free',
       ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
-      ...(target && targetExists ? { browserTarget: target } : {}),
     }).catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
   };
 
@@ -337,11 +314,9 @@ export function IslandDrawer({
         }
         const current = stateRef.current;
         const exactContent = current.draft === pending.text
-          && targetMatches(current.target, pending.target)
           && sameStagedImageIds(current.imageIds, pending.imageIds)
           && current.destination === pending.destination;
         setDraft(value => value === pending.text ? '' : value);
-        setTarget(value => targetMatches(value, pending.target) ? undefined : value);
         setDestination(value => value === pending.destination ? HOME_VALUE : value);
         clearStagedImagesForScope(scope, pending.imageIds);
         if (exactContent) request.current = null;
@@ -349,7 +324,6 @@ export function IslandDrawer({
         void api.setCompanionDraftDirty({
           dirty: Boolean(
             (current.draft === pending.text ? '' : current.draft)
-            || (targetMatches(current.target, pending.target) ? undefined : current.target)
             || remaining.length,
           ),
         }).catch(() => {});
@@ -369,7 +343,6 @@ export function IslandDrawer({
     resetPendingHandoff,
     scope,
     setDraft,
-    setTarget,
   ]);
 
   useEffect(() => {
@@ -435,7 +408,6 @@ export function IslandDrawer({
     if (imageIds.length > 0 && runId) trackImageSubmission(scope, { taskId, runId, imageIds });
     await api.setCompanionDraftDirty({ dirty: false }).catch(() => {});
     setDraft('');
-    setTarget(undefined);
     setDestination(HOME_VALUE);
     request.current = null;
     setError(null);
@@ -453,10 +425,6 @@ export function IslandDrawer({
     }
     if (imageIds.length && !supportsImage) {
       setError({ message: '当前模型不支持图片输入，请先切换支持视觉的模型。', settings: true });
-      return;
-    }
-    if (staleTarget) {
-      setError({ message: '原附加网页已关闭，请重新选择或移除网页。', settings: false });
       return;
     }
 
@@ -504,7 +472,6 @@ export function IslandDrawer({
         taskId,
         text,
         requestId: current.requestId,
-        ...(target ? { target } : {}),
         ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
       };
       const sent = kind === 'intervention'
@@ -512,7 +479,7 @@ export function IslandDrawer({
         : await api.sendTaskMessage(payload);
       await finishSubmission(taskId, imageIds, sent.runId);
     } catch (caught) {
-      void api.setCompanionDraftDirty({ dirty: Boolean(draft.length || target || imageIds.length) }).catch(() => {});
+      void api.setCompanionDraftDirty({ dirty: Boolean(draft.length || imageIds.length) }).catch(() => {});
       const failure = formatUiError(caught);
       if ((failure.code === 'INTERNAL_ERROR' || failure.code === null) && taskId) {
         try {
@@ -571,8 +538,7 @@ export function IslandDrawer({
 
   const openHandoff = () => {
     if (pendingHandoff.current) return;
-    const hasHandoff = Boolean(draft.trim() || stagedImages.length || (target && !staleTarget));
-    const pendingTarget = target && !staleTarget ? target : undefined;
+    const hasHandoff = Boolean(draft.trim() || stagedImages.length);
     const handoffId = hasHandoff ? crypto.randomUUID() : null;
     if (!hasHandoff) {
       void getDesktopApi().openMainWindow({
@@ -592,7 +558,6 @@ export function IslandDrawer({
         text: draft,
         imageIds: stagedImages.map(image => image.id),
         destination,
-        ...(pendingTarget ? { target: pendingTarget } : {}),
         timeout,
       };
     }
@@ -603,7 +568,6 @@ export function IslandDrawer({
         text: draft,
         taskId: selectedTask?.id ?? null,
         ...(handoffId ? { handoffId } : {}),
-        ...(pendingTarget ? { target: pendingTarget } : {}),
         ...(stagedImages.length ? { stagedImageIds: stagedImages.map(image => image.id) } : {}),
       },
     }).catch(caught => {

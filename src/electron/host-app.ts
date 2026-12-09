@@ -457,6 +457,7 @@ export class HostApp {
         if (!this.#browserBridge) throw new UserError('浏览器桥接服务不可用。', 503);
         return new BrowserPeerSession(this.#browserBridge, directory);
       },
+      activeForegroundTab: () => this.#browserBridge?.getActiveForegroundTab() ?? null,
     });
     await this.#lead.recover();
     this.#home = new HomeCoordinator({

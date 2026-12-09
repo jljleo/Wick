@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS, WALLA_AGENT_NAME } from '../src/storage/workspace-contract.ts';
+import { BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS, TASK_SKILL_IDS, WALLA_AGENT_NAME } from '../src/storage/workspace-contract.ts';
 import { Store } from '../src/storage/store.ts';
 import { taskSummary } from '../src/storage/workspace-view.ts';
 
@@ -315,5 +315,20 @@ test('S05-2：Home 以持久化标记隔离于工作区任务，重启后恢复�
   } finally {
     second.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('新建后台任务写入通用 TASK_AGENT_INSTRUCTIONS 与 TASK_SKILL_IDS，而非旧浏览器人设', async () => {
+  const f = await fixture();
+  try {
+    const created = f.store.workspace.createTask({ title: '通用任务', model });
+    const participant = f.store.workspace.participants(created.task.id)[0]!;
+    assert.equal(created.session.instructions, TASK_AGENT_INSTRUCTIONS);
+    assert.equal(participant.agent.name, WALLA_AGENT_NAME);
+    assert.equal(participant.agent.instructions, TASK_AGENT_INSTRUCTIONS);
+    assert.notEqual(participant.agent.instructions, BROWSER_AGENT_INSTRUCTIONS);
+    assert.deepEqual(participant.agent.skillIds, [...TASK_SKILL_IDS]);
+  } finally {
+    await f.close();
   }
 });

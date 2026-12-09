@@ -7,6 +7,7 @@ import { chromium, type CDPSession, type Page } from 'playwright-core';
 import { randomUUID } from 'node:crypto';
 import { agentStoredEventSchema, peerResultSchema } from '../src/core/agent-contract.ts';
 import { BrowserCapability } from '../src/browser/browser-capability.ts';
+import { CapabilityHub } from '../src/core/capability-hub.ts';
 import { browserResultDataSchema } from '../src/browser/browser-bridge-contract.ts';
 import { browserActionSchema } from '../src/browser/browser-bridge-contract.ts';
 import { createBrowserTools } from '../src/pi/pi-browser.ts';
@@ -549,6 +550,40 @@ test('S04-9：cleanupTempTabs 仅在允许时关闭自建标签，常规清理�
   await capability.cleanupTempTabs(session.sessionId, { allowCloseTempTabs: true });
   assert.deepEqual(closed, [{ browserId: 'chrome-1', tabId: 77 }]);
   assert.equal(peerClosed, 3);
+});
+
+test('S02-14：CapabilityHub 统一聚合 runtimeContext、abort 事件保留与 onRunSettled 清理', async () => {
+  const closed: Array<{ browserId: string; tabId: number }> = [];
+  const browser = new BrowserCapability(
+    () => ({
+      async execute() { return {}; },
+      async close() {},
+      createdTabs() { return [{ browserId: 'chrome-1', tabId: 91 }]; },
+      async closeCreatedTabs() { closed.push({ browserId: 'chrome-1', tabId: 91 }); },
+    }),
+    () => ({ browserId: 'chrome-1', browserName: 'Chrome', tabId: 12, title: '示例页', url: 'https://example.org/a' }),
+  );
+  const hub = new CapabilityHub().register(browser);
+  const session = { sessionId: randomUUID(), directory: tmpdir() };
+  const run = () => ({ session, runId: randomUUID(), signal: new AbortController().signal, active: () => true });
+
+  const lines = await hub.collectRuntimeContext(session.sessionId);
+  assert.deepEqual(lines, ['当前 Chrome 前台标签页：示例页 — https://example.org/a']);
+  assert.equal(hub.preservesEventOnAbort({ kind: 'status', text: '普通状态', exitCode: null }), false);
+  assert.equal(hub.preservesEventOnAbort({
+    kind: 'status',
+    text: '浏览器动作 click',
+    exitCode: null,
+    browserAction: { name: 'click', browserId: 'chrome-1', tabId: 12, outcome: 'completed', summary: '已点击' },
+  }), true);
+
+  await hub.execute(run(), 'browser', { name: 'list_tabs' });
+  await hub.onRunSettled(session.sessionId, { status: 'succeeded', outcomeUncertain: true });
+  assert.deepEqual(closed, [], '结果不确定时 onRunSettled 不关闭自建标签');
+
+  await hub.execute(run(), 'browser', { name: 'list_tabs' });
+  await hub.onRunSettled(session.sessionId, { status: 'succeeded', outcomeUncertain: false });
+  assert.deepEqual(closed, [{ browserId: 'chrome-1', tabId: 91 }], '确定成功时 onRunSettled 关闭自建标签');
 });
 
 test('BrowserCapability 在能力 seam 校验 openedTab 并生成动作摘要', async () => {
