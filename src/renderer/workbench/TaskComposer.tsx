@@ -4,7 +4,7 @@ import type { BrowserTarget } from '../../electron/contract.ts';
 import type { TaskDetail, TaskSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
-import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript, VoiceInputButton } from '../components/VoiceInputButton.tsx';
 import { ImageContextBar } from '../components/ImageContextBar.tsx';
@@ -74,7 +74,6 @@ export function TaskComposer({
     ? choices.some(item => item.target.browserId === draft.target!.browserId && item.target.tabId === draft.target!.tabId)
     : false;
   const staleTarget = Boolean(draft.target && tree && !targetExists);
-  const targetLabel = choices.find(item => item.target.browserId === draft.target?.browserId && item.target.tabId === draft.target.tabId)?.label ?? '已选网页';
   const participant = task.participants.find(item => item.sessionId === task.primarySessionId);
   const model = participant?.model.provider && participant.model.model ? participant.model : agent?.settings.agent;
   const supportsImage = modelSupportsImage(agent, model);
@@ -251,14 +250,6 @@ export function TaskComposer({
                 view: 'settings', settingsSection: 'model-usage', taskId: task.id,
               })}
             />
-            {draft.target && (
-              <BrowserContextChip
-                label={targetLabel}
-                stale={staleTarget}
-                onRemove={() => update({ ...draft, target: undefined })}
-                onFocus={targetExists ? () => void control(() => getDesktopApi().focusBrowserTab(draft.target!)) : undefined}
-              />
-            )}
           </div>
 
           <PromptInputTextarea
@@ -328,12 +319,6 @@ export function TaskComposer({
           )}
 
           <PromptInputToolbar className="composer-actions">
-            <BrowserContextPicker
-              choices={choices}
-              value={draft.target}
-              disabled={busy || blocked}
-              onChange={target => update({ ...draft, target })}
-            />
             <div className="flex min-w-0 items-center gap-2">
               <ComposerCharacterCount length={draft.text.length} limit={limit} />
               <VoiceInputButton

@@ -64,6 +64,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   private dismissedPendingKey: string | null = null;
   private lastPendingKey: string | null = null;
   private details = new Map<string, TaskDetail>();
+  private homeDetails = new Map<string, HomeDetail>();
   private listeners = new Set<(event: CompanionEvent) => void>();
   private voiceListeners = new Set<(state: VoiceStateSnapshot) => void>();
   private draftListeners = new Set<(draft: VoiceTranscriptDraftEvent) => void>();
@@ -71,6 +72,8 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   private submissions = new Map<string, { text: string; runId: string }>();
   private calls = new Map<keyof GoalLeadApi, unknown[][]>();
   private errors = new Map<keyof GoalLeadApi, { code?: string; message: string }>();
+
+  constructor() { this.seedHome(); }
 
   private async run<T>(method: keyof GoalLeadApi, args: unknown[], action: () => T | Promise<T>): Promise<T> {
     const calls = this.calls.get(method) ?? []; calls.push(clone(args)); this.calls.set(method, calls);
@@ -194,13 +197,50 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   recordCalls(method: keyof GoalLeadApi): unknown[][] { return (this.calls.get(method) ?? []).map(args => [...args]); }
 
   getWorkspace() { return this.run('getWorkspace', [], () => clone(this.workspace)); }
-  getHome(): Promise<HomeDetail> {
+  seedHome(summary: Partial<TaskSummary> = {}): TaskSummary {
+    const id = summary.id ?? uuid(); const sessionId = summary.primarySessionId ?? uuid(); const at = new Date().toISOString();
+    const home: TaskSummary = { id, primarySessionId: sessionId, title: 'WALLA · 专属对话', paused: false, archivedAt: null,
+      createdAt: at, updatedAt: at, browserOutcomeReviewedRunId: null, home: true, status: 'idle', action: '', error: null, failure: null,
+      latestRun: null, browserOutcomeUncertain: false, participants: [], pending: [], usage: null, ...clone(summary) };
+    this.workspace.home = home;
+    this.homeDetails.set(id, { home, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 });
+    return clone(home);
+  }
+  private homeDetail(): HomeDetail {
     const home = this.workspace.home;
-    if (!home) return Promise.reject(Object.assign(new Error('Home 尚未创建。'), { code: 'GOALLEAD_404' }));
-    return Promise.resolve({ home, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 });
+    if (!home) throw Object.assign(new Error('Home 尚未创建。'), { code: 'GOALLEAD_404' });
+    const detail = this.homeDetails.get(home.id);
+    if (!detail) {
+      const created: HomeDetail = { home, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 };
+      this.homeDetails.set(home.id, created);
+      return created;
+    }
+    detail.home = home;
+    return detail;
+  }
+  getHome(): Promise<HomeDetail> {
+    try { return Promise.resolve(clone(this.homeDetail())); } catch (error) { return Promise.reject(error); }
   }
   sendHomeMessage(input: Parameters<GoalLeadApi['sendHomeMessage']>[0]) {
-    return this.run('sendHomeMessage', [input], () => this.getHome());
+    return this.run('sendHomeMessage', [input], () => {
+      const detail = this.homeDetail();
+      const at = new Date().toISOString();
+      const sessionId = detail.home.primarySessionId;
+      const existing = detail.runs.find(run => run.requestId === input.requestId);
+      if (existing) return clone(detail);
+      const run = { id: uuid(), agentId: sessionId, senderAgentId: null, status: 'succeeded' as const,
+        text: input.text, requestId: input.requestId, result: '完成', error: null, startedAt: at, finishedAt: at,
+        ...(input.stagedImageIds?.length ? { imageIds: input.stagedImageIds } : {}) };
+      detail.runs.unshift(run);
+      detail.home.latestRun = { ...run };
+      detail.home.status = 'succeeded';
+      detail.home.updatedAt = at;
+      detail.messages.push({ id: uuid(), role: 'user', text: input.text, at, senderAgentId: null, runId: run.id,
+        sessionId, agentName: 'WALLA', senderName: null });
+      detail.events.push({ id: detail.events.length + 1, agentId: sessionId, runId: run.id, at, kind: 'status', text: '完成', exitCode: 0 });
+      this.sync('workspace');
+      return clone(detail);
+    });
   }
   reassignContinuedTask(input: Parameters<GoalLeadApi['reassignContinuedTask']>[0]) {
     return this.run('reassignContinuedTask', [input], () => { throw Object.assign(new Error('没有可改派的任务。'), { code: 'GOALLEAD_404' }); });

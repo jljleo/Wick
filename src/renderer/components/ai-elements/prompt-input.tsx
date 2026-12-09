@@ -1,9 +1,7 @@
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type FormEventHandler, type FormHTMLAttributes, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
-import { ArrowUp, Check, Globe, Plus, X } from 'reicon-react';
-import type { BrowserTarget } from '../../../electron/contract.ts';
+import { useImperativeHandle, useLayoutEffect, useRef, type FormEventHandler, type FormHTMLAttributes, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
+import { ArrowUp } from 'reicon-react';
 import { cn } from '../../lib/cn.ts';
 import { Button } from '../ui/button.tsx';
-import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.tsx';
 import { AppTooltip, TooltipProvider } from '../ui/tooltip.tsx';
 
 export interface PromptInputProps extends Omit<FormHTMLAttributes<HTMLFormElement>, 'children' | 'onSubmit'> {
@@ -71,101 +69,6 @@ export function PromptInputTextarea({ ref, className, value, ...props }: PromptI
         className,
       )}
     />
-  );
-}
-
-export type BrowserChoice = { target: BrowserTarget; label: string; active?: boolean };
-
-function sameTarget(a: BrowserTarget | undefined, b: BrowserTarget): boolean {
-  return a?.browserId === b.browserId && a.tabId === b.tabId;
-}
-
-export function BrowserContextPicker({
-  choices,
-  value,
-  onChange,
-  disabled = false,
-  triggerLabel,
-}: {
-  choices: BrowserChoice[];
-  value?: BrowserTarget;
-  onChange: (target: BrowserTarget) => void;
-  disabled?: boolean;
-  triggerLabel?: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const label = triggerLabel ?? '附加网页';
-  return (
-    <TooltipProvider delayDuration={350}>
-      <Popover open={open} onOpenChange={setOpen}>
-        <AppTooltip label={label}>
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size={triggerLabel ? 'sm' : 'icon-sm'}
-              aria-label={label}
-              disabled={disabled}
-              className={triggerLabel ? 'gap-1.5' : 'text-[var(--text-secondary)]'}
-            >
-              <Plus size={15} aria-hidden="true" />
-              {triggerLabel && <span>{triggerLabel}</span>}
-            </Button>
-          </PopoverTrigger>
-        </AppTooltip>
-        <PopoverContent
-          side="top"
-          align="start"
-          sideOffset={8}
-          className="max-w-[min(360px,calc(100vw-32px))]"
-        >
-          <div role="listbox" aria-label="选择网页" className="grid max-h-[240px] gap-0.5 overflow-y-auto">
-            {choices.map(choice => (
-              <button
-                type="button"
-                role="option"
-                aria-selected={sameTarget(value, choice.target)}
-                key={`${choice.target.browserId}:${choice.target.tabId}`}
-                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                onClick={() => {
-                  onChange(choice.target);
-                  setOpen(false);
-                }}
-              >
-                <span className="min-w-0 truncate">{choice.label}</span>
-                {sameTarget(value, choice.target) && <Check size={13} className="shrink-0 text-[var(--accent-text)]" aria-hidden="true" />}
-              </button>
-            ))}
-            {!choices.length && <p className="m-0 px-2.5 py-2 text-[12px] text-[var(--text-muted)]">暂无可用网页</p>}
-          </div>
-        </PopoverContent>
-      </Popover>
-    </TooltipProvider>
-  );
-}
-
-export function BrowserContextChip({
-  label,
-  stale = false,
-  onRemove,
-  onFocus,
-}: {
-  label: string;
-  stale?: boolean;
-  onRemove: () => void;
-  onFocus?: () => void;
-}) {
-  return (
-    <div className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-[var(--bg-elevated)] py-0.5 pl-2.5 pr-1 text-[12px] text-[var(--text-secondary)]">
-      <Globe size={12} className="shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
-      <span className="min-w-0 truncate" title={label}>{stale ? '原附加网页已关闭' : label}</span>
-      {onFocus && !stale && (
-        <Button type="button" variant="ghost" size="xs" onClick={onFocus}>定位标签页</Button>
-      )}
-      <Button type="button" variant="ghost" size="icon-sm" className="h-6 w-6" aria-label="移除网页" onClick={onRemove}>
-        <X size={11} aria-hidden="true" />
-      </Button>
-    </div>
   );
 }
 

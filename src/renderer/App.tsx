@@ -32,7 +32,6 @@ function AppContent() {
   const retryLastError = useAppStore(state => state.retryLastError);
   const companion = useAppStore(state => state.companionState);
   const workspace = useAppStore(state => state.workspace);
-  const browser = useAppStore(state => state.browserBridgeInfo);
   const navigation = useAppStore(state => state.activeNavigation);
   const clearNavigation = useAppStore(state => state.clearNavigation);
   const voiceState = useAppStore(state => state.voiceState);
@@ -221,8 +220,6 @@ function AppContent() {
       setQuickLookHint('');
     }, 2400);
   };
-  const browserCount = browser?.pairedBrowsers.length ?? 0;
-  const browserOnline = Boolean(browser?.running && browserCount > 0);
 
   return (
     <TooltipProvider delayDuration={350}>
@@ -256,19 +253,6 @@ function AppContent() {
           </nav>
 
           <div className="topbar-actions flex items-center gap-1.5">
-            <AppTooltip label={browserOnline ? `已连接 ${browserCount} 个浏览器` : browser?.running ? '浏览器未配对，点击配置' : '浏览器桥接未运行'}>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => openSettings('browser')}
-                className="gap-2 tabular-nums"
-              >
-                <span aria-hidden="true" className={`browser-dot${browserOnline ? ' is-online' : ''}`} />
-                <span>浏览器 {browserCount}</span>
-              </Button>
-            </AppTooltip>
-
             <AppTooltip label={effectiveTheme === 'light' ? '切换深色主题' : '切换浅色主题'}>
               <Button
                 type="button"

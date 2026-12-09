@@ -6,7 +6,7 @@ import type {
 import type { AgentState } from '../../pi/pi-contract.ts';
 import type { PiModelSelection } from '../../pi/pi-contract.ts';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../browser/browser-bridge-contract.ts';
-import type { TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../storage/workspace-contract.ts';
+import type { HomeDetail, TaskDetail, TaskSummary, WorkspaceSnapshot } from '../../storage/workspace-contract.ts';
 import type {
   CaptureScreenInput,
   ScreenPermissionStatus,
@@ -91,6 +91,8 @@ interface AppStore {
   bootstrapFailed: boolean;
   companionState: CompanionWindowState | null;
   workspace: WorkspaceSnapshot | null;
+  homeDetail: HomeDetail | null;
+  submittedByRun: Record<string, { taskId: string; runId: string; imageIds: string[] }>;
   agentState: AgentState | null;
   browserTree: BrowserTreeSnapshot | null;
   browserBridgeInfo: BrowserBridgeInfo | null;
@@ -108,6 +110,9 @@ interface AppStore {
   retryLastError(): Promise<void>;
   reportError(scope: SyncScope, error: unknown): void;
   refreshWorkspace(): Promise<WorkspaceSnapshot>;
+  refreshHome(): Promise<HomeDetail>;
+  sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[] }): Promise<HomeDetail>;
+  reassignContinuedTask(dispatchId: string): Promise<{ task: TaskSummary; home: HomeDetail }>;
   refreshTask(taskId: string): Promise<TaskDetail>;
   refreshAgent(): Promise<AgentState>;
   refreshBrowser(): Promise<void>;
@@ -130,7 +135,7 @@ interface AppStore {
 }
 
 const initial = () => ({
-  hydrated: false, bootstrapFailed: false, companionState: null, workspace: null, agentState: null,
+  hydrated: false, bootstrapFailed: false, companionState: null, workspace: null, homeDetail: null, submittedByRun: {}, agentState: null,
   browserTree: null, browserBridgeInfo: null, screenContexts: {}, taskDetails: {}, activeNavigation: null,
   companionHandoff: null, voiceState: null, voiceDrafts: [], voiceDraft: null, ...clearedError,
 });
@@ -317,14 +322,20 @@ let retrying = false;
   };
 
   const reconcileImageSubmissions = async (workspace: WorkspaceSnapshot) => {
-    for (const task of workspace.tasks) seenTaskIds.add(task.id);
-    for (const [scope, context] of Object.entries(get().screenContexts)) {
-      const submitted = context.submitted;
-      if (!submitted) continue;
-      const task = workspace.tasks.find(task => task.id === submitted.taskId);
+    const home = get().homeDetail?.home;
+    const allTasks = [...workspace.tasks, ...(home ? [home] : [])];
+    for (const task of allTasks) seenTaskIds.add(task.id);
+    for (const [runId, submitted] of Object.entries(get().submittedByRun)) {
+      const task = allTasks.find(candidate => candidate.id === submitted.taskId);
+      const scope = Object.entries(get().screenContexts)
+        .find(([, context]) => context.submitted?.runId === submitted.runId)?.[0];
       if (!task && seenTaskIds.delete(submitted.taskId)) {
         // 任务确实存在过又被删除：提交记录必须立即清掉，否则每次同步都会重试一个不存在的任务。
-        patchScreenContext(scope as ScreenInputScope, () => ({ submitted: undefined }));
+        set(state => {
+          const { [runId]: _removed, ...rest } = state.submittedByRun;
+          return { submittedByRun: rest };
+        });
+        if (scope) patchScreenContext(scope as ScreenInputScope, () => ({ submitted: undefined }));
         continue;
       }
       if (!task) continue;
@@ -398,8 +409,9 @@ let retrying = false;
         set({ voiceDrafts, voiceDraft: voiceDrafts[0] ?? null });
       });
       try {
-        const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState] = await Promise.all([
+        const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState, homeDetail] = await Promise.all([
           api.getCompanionState(), api.getWorkspace(), api.getAgentState(), api.getBrowserTree(), api.getBrowserBridgeInfo(), api.getVoiceState(),
+          api.getHome().catch(() => null),
         ]);
         if (active) {
           if (!changed.has('state') && !changed.has('preferences')) applyDocumentTheme(companionState.theme, companionState.reduceMotion);
@@ -410,6 +422,7 @@ let retrying = false;
             ...(!changed.has('agent') ? { agentState } : {}),
             ...(!changed.has('browser') ? { browserTree, browserBridgeInfo } : {}),
             voiceState,
+            ...(homeDetail ? { homeDetail } : {}),
             ...(pendingNav && !get().activeNavigation
               ? {
                 activeNavigation: {
@@ -436,8 +449,9 @@ let retrying = false;
       // 只让最新一次 reloadAll 落地：手动刷新与重试可能并发，旧快照不得覆盖新快照。
       const generation = ++reloadGeneration;
       try {
-        const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState] = await Promise.all([
+        const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState, homeDetail] = await Promise.all([
           api.getCompanionState(), api.getWorkspace(), api.getAgentState(), api.getBrowserTree(), api.getBrowserBridgeInfo(), api.getVoiceState(),
+          api.getHome().catch(() => null),
         ]);
         if (generation !== reloadGeneration) return;
         applyDocumentTheme(companionState.theme, companionState.reduceMotion);
@@ -449,6 +463,7 @@ let retrying = false;
           browserTree,
           browserBridgeInfo,
           voiceState,
+          ...(homeDetail ? { homeDetail } : {}),
           ...(pendingNav && !get().activeNavigation
             ? {
               activeNavigation: {
@@ -497,6 +512,23 @@ let retrying = false;
       await reconcileImageSubmissions(workspace);
       return workspace;
     },
+    async refreshHome() {
+      const homeDetail = await getDesktopApi().getHome();
+      set({ homeDetail, ...clearedError });
+      return homeDetail;
+    },
+    async sendHomeMessage(input) {
+      const homeDetail = await getDesktopApi().sendHomeMessage(input);
+      set({ homeDetail, ...clearedError });
+      await get().refreshWorkspace();
+      return homeDetail;
+    },
+    async reassignContinuedTask(dispatchId) {
+      const result = await getDesktopApi().reassignContinuedTask({ dispatchId });
+      set({ homeDetail: result.home, ...clearedError });
+      await get().refreshWorkspace();
+      return result;
+    },
     async refreshTask(taskId) {
       const inFlight = inFlightTasks.get(taskId);
       if (inFlight) return inFlight;
@@ -529,6 +561,9 @@ let retrying = false;
     },
     trackImageSubmission(scope, submitted) {
       patchScreenContext(scope, { submitted });
+      set(state => ({
+        submittedByRun: { ...state.submittedByRun, [submitted.runId]: submitted },
+      }));
       const workspace = get().workspace;
       if (workspace) void reconcileImageSubmissions(workspace);
     },

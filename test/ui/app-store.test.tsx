@@ -186,18 +186,12 @@ describe('WALLA shared renderer store', () => {
     log.mockRestore();
   });
 
-  test('浏览器状态点跟随桥接和配对状态', async () => {
+  test('顶栏不再展示浏览器连接计数', async () => {
     const fake = new FakeGoalLeadBridge(); uninstall = fake.installAsWindowGlobal();
     const { container } = render(<App />);
     await screen.findByTestId('nav-workbench');
-    const dot = container.querySelector('.browser-dot');
-    expect(dot).not.toHaveClass('is-online');
-    fake.browserBridgeInfo.pairedBrowsers.push({ browserId: 'test', browserName: '浏览器', approvedAt: Date.now(), connected: true });
-    fake.emitCompanionEvent({ kind: 'sync', scope: 'browser' });
-    await waitFor(() => expect(dot).toHaveClass('is-online'));
-    fake.browserBridgeInfo.running = false;
-    fake.emitCompanionEvent({ kind: 'sync', scope: 'browser' });
-    await waitFor(() => expect(dot).not.toHaveClass('is-online'));
+    expect(container.querySelector('.browser-dot')).toBeNull();
+    expect(screen.queryByRole('button', { name: /浏览器 \d/ })).not.toBeInTheDocument();
   });
 
   test('实际界面的线性图标隐藏于无障碍树', async () => {

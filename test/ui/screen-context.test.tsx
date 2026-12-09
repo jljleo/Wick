@@ -182,7 +182,7 @@ describe('WALLA multimodal context', () => {
     }
   });
 
-  test('Browser Tab 与图片芯片并存，图片可放大预览并独立移除', async () => {
+  test('图片芯片可放大预览并独立移除', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     seedBrowser(fake);
@@ -190,12 +190,9 @@ describe('WALLA multimodal context', () => {
     await mount(fake, task.id);
     const textarea = await screen.findByLabelText('任务消息');
 
-    await userEvent.click(screen.getByRole('button', { name: '附加网页' }));
-    await userEvent.click(await screen.findByRole('option', { name: 'Chrome · 现有网页' }));
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('页面截图.png')]) });
 
     const preview = await screen.findByRole('button', { name: '预览图片 页面截图.png' });
-    expect(screen.getByText('Chrome · 现有网页')).toBeInTheDocument();
     await userEvent.click(preview);
     expect(await screen.findByRole('dialog')).toHaveTextContent('页面截图.png');
     expect(screen.getByRole('img', { name: '页面截图.png' })).toBeInTheDocument();
@@ -204,7 +201,6 @@ describe('WALLA multimodal context', () => {
     await userEvent.click(screen.getByRole('button', { name: '移除图片 页面截图.png' }));
     await waitFor(() => expect(fake.recordCalls('discardStagedImage')).toHaveLength(1));
     expect(screen.queryByRole('button', { name: '预览图片 页面截图.png' })).not.toBeInTheDocument();
-    expect(screen.getByText('Chrome · 现有网页')).toBeInTheDocument();
   });
 
   test('非视觉模型发送前阻断并保留图片，提供模型设置入口', async () => {
@@ -244,8 +240,6 @@ describe('WALLA multimodal context', () => {
     expect(fake.recordCalls('captureScreen')).toHaveLength(1);
     await userEvent.click(screen.getByRole('button', { name: '前往系统设置' }));
     expect(fake.recordCalls('openScreenPermissionSettings')).toHaveLength(1);
-    expect(screen.getByRole('button', { name: '附加网页' })).toBeEnabled();
-
     const textarea = screen.getByLabelText('任务消息');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('仍可粘贴.png')]) });
     await screen.findByRole('button', { name: '预览图片 仍可粘贴.png' });
@@ -323,8 +317,8 @@ describe('WALLA multimodal context', () => {
     await screen.findByRole('button', { name: '预览图片 常驻图片.png' });
 
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
-    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({
       text: '',
       stagedImageIds: [expect.any(String)],
     });
@@ -351,7 +345,7 @@ describe('WALLA multimodal context', () => {
     await waitFor(() => expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toEqual([]));
   });
 
-  test('常驻对话仅图片响应丢失也可对账，不错误重复发送', async () => {
+  test('常驻对话仅图片发送可独立归因', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     fake.submission = 'applied';
@@ -359,15 +353,9 @@ describe('WALLA multimodal context', () => {
     const textarea = await screen.findByLabelText('WALLA 消息');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('仅图片对账.png')]) });
     await screen.findByRole('button', { name: '预览图片 仅图片对账.png' });
-    fake.setNextCallError('sendTaskMessage', { code: 'INTERNAL_ERROR', message: '响应丢失' });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('getTaskSubmission')).toHaveLength(1));
-    expect(fake.recordCalls('getTaskSubmission')[0]?.[0]).toMatchObject({
-      text: '',
-      stagedImageIds: [expect.any(String)],
-    });
-    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1);
-    await waitFor(() => expect(useAppStore.getState().screenContexts.permanent?.stagedImages).toEqual([]));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    expect(useAppStore.getState().screenContexts.permanent?.stagedImages).toEqual([]);
   });
 
   test('空 MIME 按扩展名处理图片，DataTransfer files/items 不重复暂存', async () => {
@@ -421,21 +409,19 @@ describe('WALLA multimodal context', () => {
   test('响应丢失后修改正文会发送新正文并复用已创建任务', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
-    fake.submission = 'not-applied';
     await mount(fake, null);
     const textarea = await screen.findByLabelText('WALLA 消息');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('正文图片.png')]) });
     await screen.findByRole('button', { name: '预览图片 正文图片.png' });
     await userEvent.type(textarea, '第一版正文');
-    fake.setNextCallError('sendTaskMessage', { code: 'INTERNAL_ERROR', message: '响应丢失' });
+    fake.setNextCallError('sendHomeMessage', { code: 'INTERNAL_ERROR', message: '响应丢失' });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('getTaskSubmission')).toHaveLength(1));
+    expect(await screen.findByRole('alert')).toHaveTextContent('响应丢失');
     fireEvent.change(textarea, { target: { value: '修改后的正文' } });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage').at(-1)?.[0]).toMatchObject({
       text: '修改后的正文',
     }));
-    expect(fake.recordCalls('createTask')).toHaveLength(1);
   });
 
   test('供应商失败时图片芯片保留，恢复后可重试且成功才清理', async () => {
@@ -499,9 +485,6 @@ describe('WALLA multimodal context', () => {
     await userEvent.type(textarea, '带网页和两张图片');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('交接一.png'), imageFile('交接二.png')]) });
     await screen.findByRole('button', { name: '预览图片 交接二.png' });
-    await userEvent.click(screen.getByRole('button', { name: '添加上下文' }));
-    await userEvent.click(screen.getByRole('combobox', { name: '网页标签' }));
-    await userEvent.click(screen.getByRole('option', { name: 'Chrome · 现有网页' }));
     const staged = fake.stagedImages.size;
     await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
     await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(1));
@@ -509,7 +492,6 @@ describe('WALLA multimodal context', () => {
     const handoff = (fake.recordCalls('openMainWindow').at(-1)?.[0] as OpenMainWindowInput | undefined)?.handoff;
     expect(handoff).toMatchObject({
       text: '带网页和两张图片', taskId: task.id,
-      target: { browserId: 'browser', tabId: 7 },
     });
     const handoffIds = handoff?.stagedImageIds ?? [];
     expect(handoffIds).toHaveLength(2);
@@ -529,7 +511,6 @@ describe('WALLA multimodal context', () => {
       taskId: task.id,
       text: '带网页和两张图片',
       stagedImageIds: handoffIds,
-      target: { browserId: 'browser', tabId: 7 },
     }));
     expect(staged).toBeGreaterThanOrEqual(2);
   });
@@ -575,11 +556,10 @@ describe('WALLA multimodal context', () => {
     const workbench = document.querySelector<HTMLElement>('.workbench');
     if (!workbench) throw new Error('workbench missing');
     await userEvent.click(within(workbench).getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
-    expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage').at(-1)?.[0]).toMatchObject({
       text: '',
       stagedImageIds: handoff?.stagedImageIds,
-    });
+    }));
     expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]);
   });
 
@@ -592,23 +572,22 @@ describe('WALLA multimodal context', () => {
     await screen.findByRole('button', { name: '预览图片 伴侣图片.png' });
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
 
-    fake.setNextCallError('sendTaskMessage', { message: '发送失败，请重试。' });
+    fake.setNextCallError('sendHomeMessage', { message: '发送失败，请重试。' });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('发送失败，请重试。');
     expect(screen.getByRole('button', { name: '预览图片 伴侣图片.png' })).toBeInTheDocument();
-    const firstRequest = fake.recordCalls('sendTaskMessage')[0]?.[0] as { requestId: string };
+    const firstRequest = fake.recordCalls('sendHomeMessage')[0]?.[0] as { requestId: string };
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('重试新增.png')]) });
     await screen.findByRole('button', { name: '预览图片 重试新增.png' });
 
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
-    expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(2));
+    expect(fake.recordCalls('sendHomeMessage').at(-1)?.[0]).toMatchObject({
       text: '',
       stagedImageIds: [expect.any(String), expect.any(String)],
     });
-    const retryRequest = fake.recordCalls('sendTaskMessage').at(-1)?.[0] as { requestId: string };
+    const retryRequest = fake.recordCalls('sendHomeMessage').at(-1)?.[0] as { requestId: string };
     expect(retryRequest.requestId).not.toBe(firstRequest.requestId);
-    expect(fake.recordCalls('createTask')).toHaveLength(1);
     expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]);
     expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]);
   });

@@ -3,14 +3,13 @@ import { Sparkles, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
-import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
+import { ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { ImageContextBar } from '../components/ImageContextBar.tsx';
 import { VoiceInputButton } from '../components/VoiceInputButton.tsx';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { modelSupportsImage, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
-import { useBrowserChoices } from '../hooks/use-browser-choices.ts';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { TaskSidebar } from './TaskSidebar.tsx';
 import { TaskDetail } from './TaskDetail.tsx';
@@ -68,7 +67,6 @@ export function WorkbenchView({
     targetId: null,
     todo: false,
   });
-  const [taskReferenceIds, setTaskReferenceIds] = useState<string[]>([]);
   const [localDraft, setLocalDraft] = useState<LocalDraftTask | null>(null);
   const [creating, setCreating] = useState(false);
   const [mainError, setMainError] = useState('');
@@ -178,7 +176,7 @@ export function WorkbenchView({
       setMainError('内容不能超过 20000 字。');
       return;
     }
-    if (localDraft.target && browserTree && !browserChoiceState.exists(localDraft.target)) {
+    if (localDraft.target && browserTree) {
       setMainError('原附加网页已关闭，请重新选择或移除网页。');
       return;
     }
@@ -239,8 +237,6 @@ export function WorkbenchView({
     }
   };
 
-  const browserChoiceState = useBrowserChoices(browserTree);
-  const browserChoices = browserChoiceState.choices;
   const localDrop = useImagePasteDrop({
     disabled: creating,
     stage: (files, source) => { void stageImageFiles(localScope, files, source); },
@@ -327,13 +323,6 @@ export function WorkbenchView({
                       supportsImage={localSupportsImage}
                       onOpenModelSettings={() => onOpenSettings('model-usage')}
                     />
-                    {localDraft.target && (
-                      <BrowserContextChip
-                        label={browserChoiceState.labelFor(localDraft.target)}
-                        stale={browserChoiceState.stale(localDraft.target)}
-                        onRemove={() => setLocalDraft(current => (current ? { ...current, target: undefined } : null))}
-                      />
-                    )}
                   </div>
 
                   <PromptInputTextarea
@@ -357,19 +346,6 @@ export function WorkbenchView({
                   />
 
                   <PromptInputToolbar className="composer-actions">
-                    <BrowserContextPicker
-                      choices={browserChoices}
-                      value={localDraft.target}
-                      disabled={creating}
-                      onChange={target => setLocalDraft(current => (current ? {
-                      ...current,
-                      target,
-                      // 换网页等于换请求内容；已建任务时要换 requestId，未建任务时 operationId 也要换。
-                      ...(current.taskId
-                        ? { requestId: crypto.randomUUID() }
-                        : { operationId: crypto.randomUUID(), requestId: crypto.randomUUID() }),
-                    } : null))}
-                    />
                     <div className="flex min-w-0 items-center gap-2">
                       <ComposerCharacterCount length={localDraft.text.length} limit={20000} />
                       <VoiceInputButton
@@ -396,10 +372,6 @@ export function WorkbenchView({
             unconfigured={unconfigured}
             onOpenSettings={onOpenSettings}
             onSelectTask={handleSelectTask}
-            taskReferenceIds={taskReferenceIds}
-            onTaskCreated={taskId =>
-              setTaskReferenceIds(current => (current.includes(taskId) ? current : [...current, taskId]))
-            }
           />
         )}
       </main>

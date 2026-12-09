@@ -22,7 +22,7 @@ test('主窗口导航、主题和任务选择跨设置切换保留', async () =>
   expect(await screen.findByRole('heading', { name: '日常浏览器' })).toBeInTheDocument();
 });
 
-test('顶栏仅保留浏览器、主题与侧栏切换，不再展示默认模型与唤出投喂口', async () => {
+test('顶栏仅保留主题与侧栏切换，不再展示浏览器状态或默认模型', async () => {
   const fake = new FakeGoalLeadBridge();
   fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
   uninstall = fake.installAsWindowGlobal();
@@ -35,8 +35,7 @@ test('顶栏仅保留浏览器、主题与侧栏切换，不再展示默认模�
   expect(screen.getByRole('button', { name: '切换浅色主题' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '切换任务面板' })).toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole('button', { name: /浏览器 0/ }));
-  expect(await screen.findByRole('heading', { name: '日常浏览器' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /浏览器 0/ })).not.toBeInTheDocument();
 });
 
 test('顶部错误条可关闭或自动清除，快捷键切换任务面板并持久化，导航自动收起预览', async () => {

@@ -6,7 +6,6 @@ import { useAppStore } from '../../src/renderer/store/app-store.ts';
 import type { OpenMainWindowInput } from '../../src/electron/contract.ts';
 import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
 
-const HOME_TITLE = 'WALLA · 专属对话';
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
 
@@ -219,7 +218,7 @@ describe('WALLA island drawer', () => {
     await waitFor(() => expect(within(taskCard('暂停对象')).getByText('已暂停')).toBeInTheDocument());
   });
 
-  test('Home 首条消息懒创建专属对话并持久化 homeTaskId', async () => {
+  test('Home 消息走 sendHomeMessage 并持久化 Home 详情', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     await mountCompanion(fake);
@@ -227,32 +226,27 @@ describe('WALLA island drawer', () => {
     await userEvent.type(screen.getByTestId('companion-command-input'), '你好 WALLA');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
 
-    await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
-    const created = fake.recordCalls('createTask')[0]?.[0] as { title: string; operationId: string };
-    const home = fake.workspace.tasks.find(task => task.title === HOME_TITLE);
-    expect(created.title).toBe(HOME_TITLE);
-    expect(created.operationId).toMatch(/^[\da-f-]{36}$/);
-    if (!home) throw new Error('Home 任务未创建');
-    await waitFor(() => expect(fake.recordCalls('setAppPreferences').at(-1)).toEqual([{ homeTaskId: home.id }]));
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
-      taskId: home.id,
-      text: '你好 WALLA',
-    }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    const sent = fake.recordCalls('sendHomeMessage')[0]?.[0] as { text: string; requestId: string };
+    expect(sent.text).toBe('你好 WALLA');
+    expect(sent.requestId).toMatch(/^[\da-f-]{36}$/);
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
     expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]);
   });
 
-  test('暂停中的 Home 仍走消息发送而不是介入指定任务', async () => {
+  test('暂停中的 Home 仍走 sendHomeMessage 而不是介入指定任务', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
-    const home = fake.seedTask({ title: 'Home', status: 'paused', paused: true });
+    const home = fake.seedHome({ status: 'paused', paused: true });
     fake.companionState.homeTaskId = home.id;
     await mountCompanion(fake);
 
     await userEvent.type(screen.getByTestId('companion-command-input'), '继续 Home{Enter}');
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
-    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: home.id, text: '继续 Home' });
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({ text: '继续 Home' });
     expect(fake.recordCalls('interveneTask')).toHaveLength(0);
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
   });
 
   test('指定暂停任务默认进入追问并使用 interveneTask', async () => {
@@ -339,7 +333,7 @@ describe('WALLA island drawer', () => {
     expect(fake.recordCalls('setAppPreferences')).toHaveLength(0);
   });
 
-  test('仅图片发送会懒创建 Home 并携带暂存图片', async () => {
+  test('仅图片发送会通过 Home 携带暂存图片', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     await mountCompanion(fake);
@@ -348,13 +342,12 @@ describe('WALLA island drawer', () => {
     await screen.findByRole('button', { name: '预览图片 仅图片.png' });
 
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
-    expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: HOME_TITLE });
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({
       text: '',
       stagedImageIds: [expect.any(String)],
-    }));
-    expect(fake.recordCalls('setAppPreferences')).toHaveLength(1);
+    });
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
   });
 
   test('非视觉模型发送前阻断并保留暂存图，可跳转模型设置', async () => {
@@ -466,16 +459,11 @@ describe('WALLA island drawer', () => {
     await userEvent.type(input, '交接草稿');
     fireEvent.paste(input, { clipboardData: fileTransfer([imageFile('交接图片.png')]) });
     await screen.findByRole('button', { name: '预览图片 交接图片.png' });
-    await userEvent.click(screen.getByRole('button', { name: '添加上下文' }));
-    await userEvent.click(screen.getByRole('combobox', { name: '网页标签' }));
-    await userEvent.click(await screen.findByRole('option', { name: 'Chrome · 现有网页' }));
-
     await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
     await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(1));
     expect((fake.recordCalls('openMainWindow')[0]?.[0] as OpenMainWindowInput).handoff).toMatchObject({
       text: '交接草稿',
       taskId: task.id,
-      target: { browserId: 'browser', tabId: 7 },
       stagedImageIds: [expect.any(String)],
     });
     const first = handoffId(fake);
@@ -483,7 +471,6 @@ describe('WALLA island drawer', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('交接未完成，草稿已保留，请重试。');
     expect(input).toHaveValue('交接草稿');
     expect(screen.getByRole('button', { name: '预览图片 交接图片.png' })).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: '网页标签' })).toHaveTextContent('Chrome · 现有网页');
 
     await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
     await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(2));
@@ -493,7 +480,6 @@ describe('WALLA island drawer', () => {
     await waitFor(() => expect(input).toHaveValue(''));
     expect(screen.queryByRole('button', { name: '预览图片 交接图片.png' })).not.toBeInTheDocument();
     expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]);
-    expect(screen.getByRole('combobox', { name: '网页标签' })).toHaveTextContent('不附加网页');
     expect(screen.getByRole('combobox', { name: '发送目标' })).toHaveTextContent('Home 专属对话');
     expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]);
   });

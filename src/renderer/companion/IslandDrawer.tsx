@@ -10,7 +10,6 @@ import {
   type SetStateAction,
 } from 'react';
 import {
-  AlertTriangle,
   ArrowUp,
   Check,
   ChevronDown,
@@ -19,7 +18,6 @@ import {
   Message,
   Mic,
   Pause,
-  Refresh,
   VolumeHigh,
   X,
 } from 'reicon-react';
@@ -41,11 +39,11 @@ import {
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
 import { ImageContextBar } from '../components/ImageContextBar.tsx';
+import { HomeTaskRefCard } from '../workbench/HomeTaskRefCard.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { IslandTaskList } from './IslandTaskList.tsx';
-import { HOME_TITLE } from '../store/app-store.ts';
 import {
   modelSupportsImage,
   sameStagedImageIds,
@@ -56,7 +54,6 @@ import { ComposerCharacterCount } from '../components/ai-elements/prompt-input.t
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-drawer.css';
 
-const NO_TAB_VALUE = '__none__';
 const HOME_VALUE = '__home__';
 const NEW_TASK_VALUE = '__new_task__';
 const ESCAPE_HINT_MS = 1800;
@@ -133,10 +130,8 @@ export function IslandDrawer({
   const workspace = useAppStore(state => state.workspace);
   // 工作台正在落盘/恢复时发送会被宿主拒绝，按钮必须先禁用而不是让用户撞 409。
   const workspaceBusy = workspace?.busy === true;
-  const taskDetails = useAppStore(state => state.taskDetails);
   const browserTree = useAppStore(state => state.browserTree);
   const agent = useAppStore(state => state.agentState);
-  const refreshBrowser = useAppStore(state => state.refreshBrowser);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const refreshTask = useAppStore(state => state.refreshTask);
   const scope = 'companion' as const;
@@ -149,6 +144,10 @@ export function IslandDrawer({
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
 
   const homeTaskId = companionState?.homeTaskId ?? null;
+  const homeDetail = useAppStore(state => state.homeDetail);
+  const refreshHome = useAppStore(state => state.refreshHome);
+  const sendHomeMessage = useAppStore(state => state.sendHomeMessage);
+  const reassignContinuedTask = useAppStore(state => state.reassignContinuedTask);
   const tasks = selectWorkTasks(workspace?.tasks ?? [], homeTaskId)
     .filter(task => task.archivedAt === null)
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
@@ -206,10 +205,7 @@ export function IslandDrawer({
   const voiceTranscribing = voicePhase === 'transcribing';
   const voiceSpeaking = voicePhase === 'speaking';
   const voiceTarget: VoiceTarget = selectedTask ? { kind: 'task', taskId: selectedTask.id } : { kind: 'home' };
-  const selectValue = target && targetExists ? JSON.stringify(target) : NO_TAB_VALUE;
-  const homeMessages = homeTask
-    ? (taskDetails[homeTask.id]?.messages ?? []).filter(message => message.text.trim()).slice(-3)
-    : [];
+  const homeMessages = (homeDetail?.messages ?? []).filter(message => message.text.trim()).slice(-3);
 
   const stateRef = useRef({ draft, target, destination, imageIds: stagedImages.map(image => image.id) });
   stateRef.current = { draft, target, destination, imageIds: stagedImages.map(image => image.id) };
@@ -439,17 +435,6 @@ export function IslandDrawer({
     return selectedTask;
   };
 
-  const ensureHomeTask = async (current: NonNullable<DrawerRequestRef>): Promise<string> => {
-    const api = getDesktopApi();
-    if (homeTask) return homeTask.id;
-    if (!current.taskId) {
-      const created = await api.createTask({ title: HOME_TITLE, operationId: current.operationId });
-      current.taskId = created.id;
-    }
-    await api.setAppPreferences({ homeTaskId: current.taskId });
-    return current.taskId;
-  };
-
   const finishSubmission = async (taskId: string, imageIds: string[], runId?: string) => {
     const api = getDesktopApi();
     if (imageIds.length > 0 && runId) trackImageSubmission(scope, { taskId, runId, imageIds });
@@ -459,7 +444,7 @@ export function IslandDrawer({
     setDestination(HOME_VALUE);
     request.current = null;
     setError(null);
-    await Promise.allSettled([refreshWorkspace(), refreshTask(taskId)]);
+    await Promise.allSettled([refreshWorkspace(), refreshTask(taskId), refreshHome()]);
     void api.setCompanionSurface({ action: 'collapse' }).catch(() => {});
   };
 
@@ -499,8 +484,13 @@ export function IslandDrawer({
 
     try {
       if (destination === HOME_VALUE) {
-        taskId = await ensureHomeTask(current);
-        kind = 'message';
+        const detail = await sendHomeMessage({
+          text,
+          requestId: current.requestId,
+          ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
+        });
+        await finishSubmission(detail.home.id, imageIds, detail.runs.at(-1)?.id);
+        return;
       } else if (destination === NEW_TASK_VALUE) {
         if (!current.taskId) {
           current.taskId = (await api.createTask({
@@ -625,12 +615,6 @@ export function IslandDrawer({
       if (pendingHandoff.current?.id === handoffId) resetPendingHandoff();
       setError({ message: formatUiError(caught).message, settings: false });
     });
-  };
-
-  const removeTarget = () => {
-    setTarget(undefined);
-    request.current = null;
-    setError(null);
   };
 
   const pauseOrCancel = async (taskId: string, action: 'pause' | 'cancel') => {
@@ -777,7 +761,19 @@ export function IslandDrawer({
                     {homeTask ? '专属对话还没有消息，直接输入即可继续。' : '直接与 WALLA 对话，发送首条消息时自动开启专属对话。'}
                   </p>
                 )
-              ) : destination === NEW_TASK_VALUE ? (
+              ) : null}
+              {destination === HOME_VALUE && (homeDetail?.taskRefs ?? []).slice(-3).map(item => (
+                <HomeTaskRefCard
+                  key={item.dispatchId}
+                  compact
+                  item={item}
+                  onOpenTask={taskId => openInWorkbench(taskId)}
+                  onPauseTask={taskId => void getDesktopApi().pauseTask({ taskId }).then(() => refreshHome()).catch(() => {})}
+                  onCancelTask={taskId => void getDesktopApi().cancelTask({ taskId }).then(() => refreshHome()).catch(() => {})}
+                  onReassignTask={dispatchId => void reassignContinuedTask(dispatchId).then(() => refreshHome()).catch(() => {})}
+                />
+              ))}
+              {destination === NEW_TASK_VALUE ? (
                 <p className="island-empty-copy">这条消息会作为新的独立任务发送，不进入 Home。</p>
               ) : (
                 <p className="island-empty-copy">正在追问「{selectedTask?.title ?? '任务'}」。暂停中的任务会通过介入继续执行。</p>
@@ -876,106 +872,6 @@ export function IslandDrawer({
                   ...(modelTask ? { taskId: modelTask.id } : {}),
                 })}
               />
-              {(contextOpen || Boolean(target) || staleTarget) && (
-                tabs.length > 0 ? (
-                  <>
-                  <div className="island-web-context">
-                    <span className="island-context-label">
-                      <Globe size={13} strokeWidth={1.5} aria-hidden="true" />
-                      <span>网页</span>
-                    </span>
-                    <Select
-                      disabled={submitting}
-                      value={selectValue}
-                      onValueChange={value => {
-                        const next = value === NO_TAB_VALUE
-                          ? undefined
-                          : tabs.find(item => JSON.stringify(item.target) === value)?.target;
-                        setTarget(next);
-                        request.current = null;
-                        setError(null);
-                      }}
-                    >
-                      <SelectTrigger unstyled className="island-select-trigger" aria-label="网页标签">
-                        <SelectValue />
-                        <SelectIcon className="island-select-chevron">
-                          <ChevronDown size={13} strokeWidth={1.6} aria-hidden="true" />
-                        </SelectIcon>
-                      </SelectTrigger>
-                      <SelectPortal>
-                        <SelectContent unstyled className="island-select-content" position="popper" sideOffset={4}>
-                          <SelectViewport className="island-select-viewport">
-                            <SelectItem unstyled className="island-select-item" value={NO_TAB_VALUE}>
-                              <SelectItemIndicator className="island-select-check">
-                                <Check size={12} strokeWidth={1.8} aria-hidden="true" />
-                              </SelectItemIndicator>
-                              <SelectItemText>不附加网页</SelectItemText>
-                            </SelectItem>
-                            {tabs.map(item => {
-                              const serialized = JSON.stringify(item.target);
-                              return (
-                                <SelectItem unstyled className="island-select-item" key={serialized} value={serialized}>
-                                  <SelectItemIndicator className="island-select-check">
-                                    <Check size={12} strokeWidth={1.8} aria-hidden="true" />
-                                  </SelectItemIndicator>
-                                  <SelectItemText>{item.label}</SelectItemText>
-                                </SelectItem>
-                              );
-                            })}
-                          </SelectViewport>
-                        </SelectContent>
-                      </SelectPortal>
-                    </Select>
-                    <button
-                      type="button"
-                      className="island-icon-button"
-                      aria-label="刷新网页标签"
-                      onClick={() => void refreshBrowser().catch(caught =>
-                        setError({ message: formatUiError(caught).message, settings: false }))}
-                    >
-                      <Refresh size={13} strokeWidth={1.6} aria-hidden="true" />
-                    </button>
-                    {target && (
-                      <button type="button" className="island-text-button" onClick={removeTarget}>
-                        移除网页
-                      </button>
-                    )}
-                  </div>
-                  {staleTarget && (
-                    // 有其它标签可选时也要保留失效提示，否则用户以为附加的网页还在。
-                    <div className="island-web-context island-stale-context">
-                      <span className="island-context-label">
-                        <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
-                        <span>原附加网页已关闭</span>
-                      </span>
-                      <button type="button" className="island-text-button" onClick={removeTarget}>移除网页</button>
-                    </div>
-                  )}
-                  </>
-                ) : staleTarget ? (
-                  <div className="island-web-context island-stale-context">
-                    <span className="island-context-label">
-                      <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
-                      <span>原附加网页已关闭</span>
-                    </span>
-                    <button type="button" className="island-text-button" onClick={removeTarget}>移除网页</button>
-                  </div>
-                ) : (
-                  <div className="island-web-context island-web-empty">
-                    <span className="island-context-label">
-                      <Globe size={13} strokeWidth={1.5} aria-hidden="true" />
-                      <span>连接日常浏览器后可附加网页</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="island-text-button"
-                      onClick={() => void getDesktopApi().openMainWindow({ view: 'settings', settingsSection: 'browser' })}
-                    >
-                      去连接
-                    </button>
-                  </div>
-                )
-              )}
             </div>
 
             <textarea

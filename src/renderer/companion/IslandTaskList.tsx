@@ -40,15 +40,17 @@ export function IslandTaskList({
             <div className="island-task-meta">
               <span>{formatRelativeTime(task.updatedAt)}</span>
               <div className="island-task-actions">
-                {task.status === 'running' && (
+                {(task.status === 'running' || task.status === 'queued') && (
                   <>
-                    <button type="button" className="island-text-button island-task-secondary" onClick={() => onIntervene(task.id, 'pause')}>
-                      <Pause size={12} aria-hidden="true" />
-                      <span>暂停</span>
-                    </button>
+                    {task.status === 'running' && (
+                      <button type="button" className="island-text-button island-task-secondary" onClick={() => onIntervene(task.id, 'pause')}>
+                        <Pause size={12} aria-hidden="true" />
+                        <span>暂停</span>
+                      </button>
+                    )}
                     <button type="button" className="island-text-button island-task-secondary" onClick={() => onIntervene(task.id, 'cancel')}>
                       <X size={12} aria-hidden="true" />
-                      <span>取消</span>
+                      <span>{task.status === 'queued' ? '取消排队' : '取消'}</span>
                     </button>
                   </>
                 )}
