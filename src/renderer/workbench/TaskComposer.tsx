@@ -7,7 +7,8 @@ import { formatUiError } from '../lib/errors.ts';
 import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript, VoiceInputButton } from '../components/VoiceInputButton.tsx';
-import { ImageContextBar, imageFilesFromDataTransfer } from '../components/ImageContextBar.tsx';
+import { ImageContextBar } from '../components/ImageContextBar.tsx';
+import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { Button } from '../components/ui/button.tsx';
 import { modelSupportsImage, needsBrowserOutcomeReview, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
 
@@ -48,6 +49,9 @@ export function TaskComposer({
   const screenContext = useAppStore(state => state.screenContexts[scope]);
   const stagedImages = screenContext?.stagedImages ?? [];
   const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const imageDrop = useImagePasteDrop({
+    stage: (files, source) => { void stageImageFiles(scope, files, source); },
+  });
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -85,6 +89,8 @@ export function TaskComposer({
     const consumed = consumeVoiceDraft(draft => draft.target.kind === 'task' && draft.target.taskId === task.id);
     if (!consumed) return;
     onDraftChange({ ...draft, text: appendVoiceTranscript(draft.text, consumed.text) });
+    // 语音改写草稿后，上一次提交的幂等身份必须作废，否则会用旧正文重放。
+    delete submissions.current[task.id];
     setVoiceHint(consumed.reason === 'send_failed'
       ? consumed.error || '语音转写填入失败，请手动输入。'
       : '已填入语音转写，请核对后发送。');
@@ -228,24 +234,9 @@ export function TaskComposer({
     <div className="task-composer shrink-0 bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
       <div className="mx-auto w-full max-w-[768px]">
         <PromptInput
-          onPaste={event => {
-            const hasFiles = event.clipboardData.files.length > 0
-              || Array.from(event.clipboardData.items).some(item => item.kind === 'file');
-            if (!hasFiles) return;
-            event.preventDefault();
-            void imageFilesFromDataTransfer(event.clipboardData).then(files => {
-              if (files.length) void stageImageFiles(scope, files, 'paste');
-            });
-          }}
-          onDragOver={event => {
-            if (Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault();
-          }}
-          onDrop={event => {
-            event.preventDefault();
-            void imageFilesFromDataTransfer(event.dataTransfer).then(files => {
-              if (files.length) void stageImageFiles(scope, files, 'drop');
-            });
-          }}
+          onPaste={imageDrop.onPaste}
+          onDragOver={imageDrop.onDragOver}
+          onDrop={imageDrop.onDrop}
           onSubmit={event => {
             event.preventDefault();
             void send();

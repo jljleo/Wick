@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collectDoctorReport, formatDoctorReport, redactSecrets } from '../scripts/doctor.mjs';
+import { collectDoctorReport, formatDoctorReport, redactSecrets, resolveUserDataDir } from '../scripts/doctor.mjs';
 
 test('redactSecrets masks tokens, JWTs, API keys, and URL credentials', () => {
   const raw = 'Authorization: Bearer tok_abc.123 key=sk-live-secret-999 jwt=eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0.secret_sig proxy=http://alice:topsecret@127.0.0.1:7891';
@@ -424,5 +424,34 @@ test('collectDoctorReport surfaces missing helper privacy plist and redacted cra
     assert.equal(text.includes('helper_secret_tok'), false);
   } finally {
     await rm(userData, { recursive: true, force: true });
+  }
+});
+
+test('S10-1：诊断默认读取 WALLA 目录，只有旧版 GoalLead 存有数据时才回退', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'goallead-doctor-home-'));
+  try {
+    const appSupport = join(home, 'Library', 'Application Support');
+    assert.deepEqual(resolveUserDataDir({}, 'darwin', home), {
+      path: join(appSupport, 'WALLA'),
+      source: 'default',
+    });
+
+    const legacy = join(appSupport, 'GoalLead');
+    await mkdir(join(legacy, 'data', 'pi'), { recursive: true });
+    await writeFile(join(legacy, 'data', 'pi', 'settings.json'), '{}');
+    assert.deepEqual(resolveUserDataDir({}, 'darwin', home), { path: legacy, source: 'legacy:GoalLead' });
+
+    // 新目录一旦写入数据就必须优先，不能因为旧目录也在而被覆盖。
+    const walla = join(appSupport, 'WALLA');
+    await mkdir(join(walla, 'data', 'pi'), { recursive: true });
+    await writeFile(join(walla, 'data', 'pi', 'auth.json'), '{}');
+    assert.deepEqual(resolveUserDataDir({}, 'darwin', home), { path: walla, source: 'default' });
+
+    assert.deepEqual(resolveUserDataDir({ GOALLEAD_USER_DATA_DIR: '/tmp/custom' }, 'darwin', home), {
+      path: '/tmp/custom',
+      source: 'env:GOALLEAD_USER_DATA_DIR',
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
   }
 });

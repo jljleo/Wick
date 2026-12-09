@@ -35,6 +35,13 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
   const active = records.find(record => ['starting', 'running', 'stopping'].includes(record.status));
   const failed = records.find(record => record.status === 'failed'
     && (!latestRun || record.id === latestRun.agentId));
+  const latestRunRecord = latestRun ? records.find(record => record.id === latestRun.agentId) : undefined;
+  const interruptedRecord = records.find(record => record.status === 'interrupted');
+  const latestRunAction = latestRun
+    ? (latestRun.status === 'succeeded'
+      ? latestRun.result?.slice(0, 200)
+      : (latestRun.error?.slice(0, 200) ?? latestRunRecord?.action ?? latestRun.result?.slice(0, 200)))
+    : undefined;
   let status: TaskStatus = 'idle';
   if (task.paused) status = 'paused';
   else if (pending.length) status = 'waiting';
@@ -43,13 +50,13 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
   else if (latestRun) {
     status = latestRun.status === 'succeeded' ? 'succeeded'
       : latestRun.status === 'running' ? 'running' : latestRun.status;
-  } else if (records.some(record => record.status === 'interrupted')) status = 'interrupted';
+  } else if (interruptedRecord) status = 'interrupted';
   return {
     ...task,
     updatedAt: records.reduce((at, record) => record.updatedAt > at ? record.updatedAt : at, task.updatedAt),
     status,
     action: pending[0]?.request?.prompt ?? pending[0]?.plan?.summary
-      ?? active?.action ?? failed?.action ?? latestRun?.result?.slice(0, 200) ?? '尚未执行',
+      ?? active?.action ?? failed?.action ?? latestRunAction ?? interruptedRecord?.action ?? '尚未执行',
     error: failed?.error ?? latestRun?.error ?? null,
     failure: latestRun?.failure ?? null,
     latestRun,

@@ -15,7 +15,6 @@ import {
   Check,
   ChevronDown,
   Expand,
-  Eye,
   Globe,
   Message,
   Mic,
@@ -26,8 +25,6 @@ import {
 } from 'reicon-react';
 import type { BrowserTarget, VoiceTarget } from '../../electron/contract.ts';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
-import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
-import { Badge } from '../components/ui/badge.tsx';
 import { SegmentedControl } from '../components/ui/segmented-control.tsx';
 import {
   Select,
@@ -43,12 +40,14 @@ import {
 } from '../components/ui/select.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
-import { ImageContextBar, imageFilesFromDataTransfer } from '../components/ImageContextBar.tsx';
+import { ImageContextBar } from '../components/ImageContextBar.tsx';
+import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
+import { IslandTaskList } from './IslandTaskList.tsx';
+import { HOME_TITLE } from '../store/app-store.ts';
 import {
   modelSupportsImage,
-  needsBrowserOutcomeReview,
   sameStagedImageIds,
   selectWorkTasks,
   useAppStore,
@@ -57,7 +56,6 @@ import { ComposerCharacterCount } from '../components/ai-elements/prompt-input.t
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-drawer.css';
 
-const HOME_TITLE = 'WALLA · 专属对话';
 const NO_TAB_VALUE = '__none__';
 const HOME_VALUE = '__home__';
 const NEW_TASK_VALUE = '__new_task__';
@@ -103,21 +101,6 @@ export interface IslandDrawerProps {
   onClearDropNotice: () => void;
 }
 
-function relativeTime(value: string, now = Date.now()): string {
-  const age = Math.max(0, now - Date.parse(value));
-  if (!Number.isFinite(age)) return '';
-  if (age < 60_000) return '刚刚';
-  if (age < 3_600_000) return `${Math.floor(age / 60_000)} 分钟前`;
-  if (age < 86_400_000) return `${Math.floor(age / 3_600_000)} 小时前`;
-  return `${Math.floor(age / 86_400_000)} 天前`;
-}
-
-function taskSummaryText(task: TaskSummary, fallback: string): string {
-  if (needsBrowserOutcomeReview(task)) return '请核对浏览器执行结果';
-  if (task.pending.length) return `${task.pending.length} 项待处理`;
-  return task.failure?.detail || task.error || task.action || fallback;
-}
-
 function targetMatches(current: BrowserTarget | undefined, pending: BrowserTarget | undefined): boolean {
   return pending
     ? current?.browserId === pending.browserId && current.tabId === pending.tabId
@@ -140,6 +123,7 @@ export function IslandDrawer({
   const escapeFromLayer = useRef(false);
   const pendingHandoff = useRef<PendingHandoff | null>(null);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirtyRef = useRef(false);
   const pointerInside = useRef(false);
 
   const companionState = useAppStore(state => state.companionState);
@@ -147,6 +131,8 @@ export function IslandDrawer({
   const voiceDrafts = useAppStore(state => state.voiceDrafts);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const workspace = useAppStore(state => state.workspace);
+  // 工作台正在落盘/恢复时发送会被宿主拒绝，按钮必须先禁用而不是让用户撞 409。
+  const workspaceBusy = workspace?.busy === true;
   const taskDetails = useAppStore(state => state.taskDetails);
   const browserTree = useAppStore(state => state.browserTree);
   const agent = useAppStore(state => state.agentState);
@@ -155,7 +141,9 @@ export function IslandDrawer({
   const refreshTask = useAppStore(state => state.refreshTask);
   const scope = 'companion' as const;
   const screenContext = useAppStore(state => state.screenContexts[scope]);
-  const stagedImages = screenContext?.stagedImages ?? [];
+  const submittedImageIds = screenContext?.submitted?.imageIds ?? [];
+  // 已随某次提交发出的图片不再算“可编辑草稿”，否则芯片会一直挂着占位。
+  const stagedImages = (screenContext?.stagedImages ?? []).filter(image => !submittedImageIds.includes(image.id));
   const stageImageFiles = useAppStore(state => state.stageImageFiles);
   const clearStagedImagesForScope = useAppStore(state => state.clearStagedImagesForScope);
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
@@ -175,8 +163,14 @@ export function IslandDrawer({
   const [destination, setDestination] = useState<ChatDestination>(() => commandTask?.id ?? HOME_VALUE);
   const [error, setError] = useState<DrawerError | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const imageDrop = useImagePasteDrop({
+    disabled: submitting,
+    stage: (files, source) => { void stageImageFiles(scope, files, source); },
+  });
   const [escapeHint, setEscapeHint] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  // 自动发送失败必须按错误播报（role=alert），普通“已填入”只是状态提示。
+  const [voiceNoticeFailed, setVoiceNoticeFailed] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [windowPickerOpen, setWindowPickerOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -194,6 +188,7 @@ export function IslandDrawer({
   const supportsImage = modelSupportsImage(agent, activeModel);
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
   const dirty = Boolean(draft.length || target || stagedImages.length);
+  dirtyRef.current = dirty;
   const draftLimit = selectedTask?.status === 'paused' ? PAUSED_INTERVENTION_LIMIT : MESSAGE_LIMIT;
 
   const tabs = browserTree?.browsers.flatMap(browser =>
@@ -236,8 +231,12 @@ export function IslandDrawer({
   }, [destination, tasks]);
 
   useEffect(() => {
-    const nextDraft = voiceDrafts[0];
-    if (!nextDraft) return;
+    if (!voiceDrafts.length) return;
+    // 队头草稿若指向已删除任务就永远消费不掉，必须跳过它，否则后面的转写全被堵在队列里。
+    const index = voiceDrafts.findIndex(({ target: draftTarget }) => draftTarget.kind === 'home'
+      || (draftTarget.kind === 'task' && tasks.some(task => task.id === draftTarget.taskId)));
+    if (index < 0) return;
+    const nextDraft = voiceDrafts[index]!;
     const draftTarget = nextDraft.target;
     if (draftTarget.kind === 'home') {
       setDestination(HOME_VALUE);
@@ -253,6 +252,7 @@ export function IslandDrawer({
     request.current = null;
     setError(null);
     void getDesktopApi().setCompanionDraftDirty({ dirty: true }).catch(() => {});
+    setVoiceNoticeFailed(consumed.reason === 'send_failed');
     setVoiceNotice(consumed.reason === 'send_failed'
       ? consumed.error || '语音转写填入失败，请手动输入。'
       : '已填入语音转写，请核对后发送。');
@@ -308,11 +308,12 @@ export function IslandDrawer({
     blurTimer.current = setTimeout(() => {
       blurTimer.current = null;
       const active = document.activeElement;
-      if (dirty || pointerInside.current || (active instanceof Node && section.contains(active))) return;
+      // 定时器里必须读最新的草稿状态，否则 blur 之后才输入的草稿会被直接收起。
+      if (dirtyRef.current || pointerInside.current || (active instanceof Node && section.contains(active))) return;
       if (document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
       collapse();
     }, BLUR_COLLAPSE_DELAY_MS);
-  }, [collapse, dirty]);
+  }, [collapse]);
 
   const armEscapeHint = useCallback(() => {
     escapeArmedUntil.current = Date.now() + ESCAPE_HINT_MS;
@@ -335,7 +336,6 @@ export function IslandDrawer({
     const api = getDesktopApi();
     const unsubscribe = api.onCompanionEvent(event => {
       if (event.kind === 'summon') inputRef.current?.focus();
-      else if (event.kind === 'escape-hint') armEscapeHint();
       else if (event.kind === 'handoff-ack') {
         const pending = pendingHandoff.current;
         if (!pending || event.handoffId !== pending.id) return;
@@ -401,6 +401,11 @@ export function IslandDrawer({
     void getDesktopApi().setCompanionDraftDirty({ dirty })
       .catch(() => setError({ message: '无法保护草稿，请重试。', settings: false }));
   }, [dirty]);
+
+  // 抽屉卸载时宿主仍记着 draftDirty 就会永久拒绝收起与穿透，离开前必须清零。
+  useEffect(() => () => {
+    void getDesktopApi().setCompanionDraftDirty({ dirty: false }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!voiceNotice) return;
@@ -545,11 +550,14 @@ export function IslandDrawer({
           }
         } catch { /* Keep the draft when reconciliation is unavailable. */ }
       }
-      const runningTask = tasks.find(task => task.status === 'running');
-      const waitingTask = tasks.find(task => task.status === 'waiting');
+      // 专属对话本身也可能占着执行槽，归因范围要包含 homeTask。
+      const allTasks = homeTask && !tasks.some(task => task.id === homeTask.id) ? [homeTask, ...tasks] : tasks;
+      const runningTask = allTasks.find(task => task.status === 'running');
+      const waitingTask = allTasks.find(task => task.status === 'waiting');
       const authOrConfigLock = unconfigured
         || (failure.code === 'GOALLEAD_409' && !runningTask && !waitingTask && /模型|提供商|配置|登录|认证/.test(failure.message));
-      const busyTask = !authOrConfigLock && failure.code === 'GOALLEAD_409' ? (runningTask ?? waitingTask) : undefined;
+      // 只有 running 才是“正在执行”；waiting 的任务不该被说成占用执行槽。
+      const busyTask = !authOrConfigLock && failure.code === 'GOALLEAD_409' ? runningTask : undefined;
       setError({
         message: busyTask ? '已有任务正在执行，请在工作台查看。' : failure.message,
         settings: authOrConfigLock,
@@ -682,26 +690,9 @@ export function IslandDrawer({
       onPointerLeave={() => {
         pointerInside.current = false;
       }}
-      onPaste={event => {
-        if (submitting) return;
-        const hasFiles = event.clipboardData.files.length > 0
-          || Array.from(event.clipboardData.items).some(item => item.kind === 'file');
-        if (!hasFiles) return;
-        event.preventDefault();
-        void imageFilesFromDataTransfer(event.clipboardData).then(files => {
-          if (files.length) void stageImageFiles(scope, files, 'paste');
-        });
-      }}
-      onDragOver={event => {
-        if (!submitting && Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault();
-      }}
-      onDrop={event => {
-        if (submitting) return;
-        event.preventDefault();
-        void imageFilesFromDataTransfer(event.dataTransfer).then(files => {
-          if (files.length) void stageImageFiles(scope, files, 'drop');
-        });
-      }}
+      onPaste={tab === 'chat' ? imageDrop.onPaste : undefined}
+      onDragOver={tab === 'chat' ? imageDrop.onDragOver : undefined}
+      onDrop={tab === 'chat' ? imageDrop.onDrop : undefined}
     >
       <header className="island-drawer-header">
         <SegmentedControl
@@ -794,55 +785,13 @@ export function IslandDrawer({
             </div>
           </>
         ) : (
-          <div className="island-task-list" aria-label="工作任务">
-            {tasks.length ? tasks.map(task => {
-              const status = getTaskStatusMeta(task);
-              const summary = taskSummaryText(task, status.label);
-              return (
-                <article className="island-task-card" key={task.id}>
-                  <div className="island-task-heading">
-                    <strong className="island-task-title">{task.title}</strong>
-                    <Badge variant={status.variant}>{status.label}</Badge>
-                  </div>
-                  <p className="island-task-summary">{summary}</p>
-                  <div className="island-task-meta">
-                    <span>{relativeTime(task.updatedAt)}</span>
-                    <div className="island-task-actions">
-                      {task.status === 'running' && (
-                        <>
-                          <button type="button" className="island-text-button island-task-secondary" onClick={() => void pauseOrCancel(task.id, 'pause')}>
-                            <Pause size={12} aria-hidden="true" />
-                            <span>暂停</span>
-                          </button>
-                          <button type="button" className="island-text-button island-task-secondary" onClick={() => void pauseOrCancel(task.id, 'cancel')}>
-                            <X size={12} aria-hidden="true" />
-                            <span>取消</span>
-                          </button>
-                        </>
-                      )}
-                      <button type="button" className="island-text-button island-task-secondary" onClick={() => askTask(task.id)}>
-                        <Message size={12} aria-hidden="true" />
-                        <span>追问</span>
-                      </button>
-                      <button type="button" className="island-text-button island-task-secondary" onClick={() => openPreview(task.id)}>
-                        <Eye size={12} aria-hidden="true" />
-                        <span>预览</span>
-                      </button>
-                      <button type="button" className="island-text-button" onClick={() => openInWorkbench(task.id)}>
-                        <Expand size={12} aria-hidden="true" />
-                        <span>在工作台展开</span>
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            }) : (
-              <div className="island-task-empty">
-                <strong>还没有工作任务</strong>
-                <span>在「对话」里向 WALLA 派单，进度会实时出现在这里。</span>
-              </div>
-            )}
-          </div>
+          <IslandTaskList
+            tasks={tasks}
+            onIntervene={pauseOrCancel}
+            onAsk={askTask}
+            onPreview={openPreview}
+            onOpenWorkbench={openInWorkbench}
+          />
         )}
       </div>
 
@@ -878,7 +827,7 @@ export function IslandDrawer({
               </div>
             </div>
           ) : voiceNotice ? (
-            <span role="status">{voiceNotice}</span>
+            <span role={voiceNoticeFailed ? 'alert' : 'status'}>{voiceNotice}</span>
           ) : (
             <span role="status">再按一次 Esc 收起（草稿已保留）</span>
           )}
@@ -929,6 +878,7 @@ export function IslandDrawer({
               />
               {(contextOpen || Boolean(target) || staleTarget) && (
                 tabs.length > 0 ? (
+                  <>
                   <div className="island-web-context">
                     <span className="island-context-label">
                       <Globe size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -991,6 +941,17 @@ export function IslandDrawer({
                       </button>
                     )}
                   </div>
+                  {staleTarget && (
+                    // 有其它标签可选时也要保留失效提示，否则用户以为附加的网页还在。
+                    <div className="island-web-context island-stale-context">
+                      <span className="island-context-label">
+                        <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
+                        <span>原附加网页已关闭</span>
+                      </span>
+                      <button type="button" className="island-text-button" onClick={removeTarget}>移除网页</button>
+                    </div>
+                  )}
+                  </>
                 ) : staleTarget ? (
                   <div className="island-web-context island-stale-context">
                     <span className="island-context-label">
@@ -1065,7 +1026,6 @@ export function IslandDrawer({
                 <ComposerModelPicker
                   taskId={modelTask?.id}
                   model={activeModel}
-                  triggerVariant="inline"
                   triggerClassName="max-w-[152px]"
                   align="end"
                   side="top"
@@ -1088,7 +1048,7 @@ export function IslandDrawer({
                     : 'island-send-button'}
                   aria-label="发送"
                   title={submitting ? '发送中' : '发送（Enter）'}
-                  disabled={submitting || (!draft.trim() && !stagedImages.length)}
+                  disabled={submitting || workspaceBusy || (!draft.trim() && !stagedImages.length)}
                   onClick={() => void submit()}
                 >
                   <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />

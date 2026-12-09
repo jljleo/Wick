@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
@@ -12,6 +13,7 @@ import { residentInputSchema } from '../src/core/agent-protocol.ts';
 import { PiHost, type PiChannel } from '../src/pi/pi-host.ts';
 import { UserError, planSchema, userRequestSchema } from '../src/storage/domain.ts';
 import { InterventionCoordinator } from '../src/core/intervention-coordinator.ts';
+import { createTaskInteractionTools } from '../src/core/task-interaction.ts';
 import { CapabilityHub } from '../src/core/capability-hub.ts';
 import type { CapabilityAdapter } from '../src/core/capability-hub.ts';
 import { BROWSER_AGENT_TOOL_IDS, interventionPrompt } from '../src/storage/workspace-contract.ts';
@@ -20,7 +22,7 @@ import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
 import { ScreenCapability } from '../src/screen/screen-capability.ts';
 import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
 import { Store } from '../src/storage/store.ts';
-import { readSavedSessionUsage } from '../src/storage/saved-session-usage.ts';
+import { readSavedSessionUsage, readValidatedSessionEntries } from '../src/storage/saved-session-usage.ts';
 
 const delay = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 const onePixelPng = Buffer.from(
@@ -1544,10 +1546,14 @@ test('截图只读取当前任务登记的普通 PNG，拒绝跨任务、逃逸�
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64',
   );
+  const shot = `browser-${randomUUID()}.png`;
+  const bad = `browser-${randomUUID()}.png`;
+  const link = `browser-${randomUUID()}.png`;
+  const large = `browser-${randomUUID()}.png`;
   const workspace = join(f.root, 'data', 'browser-tasks', f.task.primarySessionId);
   await mkdir(workspace, { recursive: true });
   try {
-    await writeFile(join(workspace, 'shot.png'), png);
+    await writeFile(join(workspace, shot), png);
     const run = f.store.agents.startTurn(f.task.primarySessionId, '截图', null);
     const event = {
       kind: 'change' as const,
@@ -1555,14 +1561,14 @@ test('截图只读取当前任务登记的普通 PNG，拒绝跨任务、逃逸�
       exitCode: 0,
       browserAction: {
         name: 'observe' as const, browserId: 'fixture-browser', tabId: 1,
-        outcome: 'completed' as const, summary: '观察完成', screenshot: 'shot.png',
+        outcome: 'completed' as const, summary: '观察完成', screenshot: shot,
       },
     };
     f.store.agents.event(f.task.primarySessionId, run.id, event);
     f.store.agents.finishTurn(f.task.primarySessionId, run.id, 'succeeded', '完成', null);
     const eventId = f.store.agents.events([f.task.primarySessionId])[0]!.id;
     const base = { taskId: f.task.id, sessionId: f.task.primarySessionId, eventId };
-    assert.match(await f.lead.taskScreenshot({ ...base, path: 'shot.png' }), /^data:image\/png;base64,/);
+    assert.match(await f.lead.taskScreenshot({ ...base, path: shot }), /^data:image\/png;base64,/);
 
     f.store.agents.event(f.task.primarySessionId, run.id, {
       ...event,
@@ -1570,7 +1576,7 @@ test('截图只读取当前任务登记的普通 PNG，拒绝跨任务、逃逸�
     });
     const startedId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
     await assert.rejects(
-      f.lead.taskScreenshot({ ...base, eventId: startedId, path: 'shot.png' }),
+      f.lead.taskScreenshot({ ...base, eventId: startedId, path: shot }),
       /完成|结束/,
     );
 
@@ -1583,34 +1589,34 @@ test('截图只读取当前任务登记的普通 PNG，拒绝跨任务、逃逸�
       taskId: other.id,
       sessionId: other.primarySessionId,
       eventId,
-      path: 'shot.png',
+      path: shot,
     }), /截图|任务/);
 
-    await writeFile(join(workspace, 'bad.png'), 'not a png');
+    await writeFile(join(workspace, bad), 'not a png');
     f.store.agents.event(f.task.primarySessionId, run.id, {
       ...event,
-      browserAction: { ...event.browserAction, screenshot: 'bad.png' },
+      browserAction: { ...event.browserAction, screenshot: bad },
     });
     const badId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
-    await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: badId, path: 'bad.png' }), /PNG/);
+    await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: badId, path: bad }), /PNG/);
 
     const outside = join(f.root, 'outside.png');
     await writeFile(outside, png);
-    await symlink(outside, join(workspace, 'link.png'));
+    await symlink(outside, join(workspace, link));
     f.store.agents.event(f.task.primarySessionId, run.id, {
       ...event,
-      browserAction: { ...event.browserAction, screenshot: 'link.png' },
+      browserAction: { ...event.browserAction, screenshot: link },
     });
     const linkId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
-    await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: linkId, path: 'link.png' }), /路径|工作区/);
+    await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: linkId, path: link }), /路径|工作区/);
 
-    await writeFile(join(workspace, 'large.png'), Buffer.alloc(10 * 1024 * 1024 + 1, 1));
+    await writeFile(join(workspace, large), Buffer.alloc(10 * 1024 * 1024 + 1, 1));
     f.store.agents.event(f.task.primarySessionId, run.id, {
       ...event,
-      browserAction: { ...event.browserAction, screenshot: 'large.png' },
+      browserAction: { ...event.browserAction, screenshot: large },
     });
     const largeId = f.store.agents.events([f.task.primarySessionId]).at(-1)!.id;
-    await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: largeId, path: 'large.png' }), /10|大小|超限/);
+    await assert.rejects(f.lead.taskScreenshot({ ...base, eventId: largeId, path: large }), /10|大小|超限/);
   } finally {
     await f.close();
   }
@@ -1686,7 +1692,8 @@ test('恢复历史 SDK 会话用量，重复恢复不重复累计且不打开模
 test('sendTaskMessage 与 interveneTask 支持 target 元数据隔离拼装且不污染原文与幂等检查', async () => {
   const seenPrompts: string[] = [];
   const runtime = new FakeRuntime(async turn => {
-    seenPrompts.push(turn.text);
+    // Ticket 02：页面元数据走独立的 contextPrompt，这里按模型实际看到的顺序拼回。
+    seenPrompts.push(`${turn.contextPrompt ?? ''}${turn.text}`);
     return { text: `完成：${seenPrompts.length}` };
   });
   const f = await fixture(runtime);
@@ -1859,7 +1866,7 @@ test('InterventionCoordinator：minor 方案不阻塞，阻塞方案与人工请
       assertWritable: () => {},
       hasExecuting: () => false,
       markAction: () => {},
-      resume: () => {},
+      resume: () => () => {},
       onChange: () => {},
     });
     const ctx = { taskId: f.task.id, sessionId: f.sessionId, runId: run.id };
@@ -2424,6 +2431,65 @@ test('BUG-0130：执行中的任务不再阻塞新建任务，被拒的发送不
   }
 });
 
+test('B1：调度启动失败时 Run 必须标记 failed 并留下可见事件', async () => {
+  const runtime = new FakeRuntime(async () => ({ text: '完成' }));
+  const f = await fixture(runtime);
+  const lead = new Workbench({
+    store: f.store,
+    agent: runtime,
+    directory: join(f.root, 'data'),
+    // 首次读取供 resident 打开使用，随后在调度启动阶段失败。
+    settings: (() => { let calls = 0; return () => { calls += 1; if (calls > 1) throw new UserError('配置读取失败。', 500); return settings(); }; })(),
+  });
+  try {
+    assert.throws(
+      () => lead.sendTaskMessage({ taskId: f.task.id, text: '无法启动' }),
+      /配置读取失败/,
+    );
+    const run = f.store.agents.latestRun(f.sessionId);
+    assert.equal(run?.status, 'failed');
+    assert.equal(f.store.agents.runningRuns().length, 0, '失败的启动不得留下 running Run');
+    assert.equal(
+      lead.getTask(f.task.id).events.some(event => event.runId === run?.id && /配置读取失败/.test(event.text)),
+      true,
+      '启动失败必须发出可见事件',
+    );
+  } finally {
+    await lead.shutdown();
+    await f.close();
+  }
+});
+
+test('B1：人工回答后调度被拒时不丢回答也不向外抛错', async () => {
+  const f = await fixture();
+  try {
+    const plan = planSchema.parse({
+      planId: randomUUID(), revision: 1, change: 'initial' as const, phase: 'proposed' as const,
+      summary: '方案摘要', details: '方案详情', reason: '原因', basis: '依据',
+    });
+    const run = f.store.agents.startTurn(f.sessionId, '等待方案确认', null);
+    f.store.agents.finishTurn(f.sessionId, run.id, 'interrupted', null, null);
+    f.store.agents.event(f.sessionId, run.id, { kind: 'status', text: '等待方案确认', exitCode: null, plan });
+    const coordinator = new InterventionCoordinator({
+      agents: f.store.agents,
+      active: () => undefined,
+      taskTarget: (taskId, sessionId) => { f.store.workspace.participant(taskId, sessionId); },
+      assertWritable: () => {},
+      hasExecuting: () => false,
+      markAction: () => {},
+      resume: () => () => { throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409); },
+      onChange: () => {},
+    });
+    assert.doesNotThrow(() => coordinator.answerPlan({
+      taskId: f.task.id, sessionId: f.sessionId, planId: plan.planId, revision: 1, accepted: true,
+    }));
+    const events = f.store.agents.events([f.sessionId]);
+    assert.equal(events.some(event => event.plan?.phase === 'accepted'), true, '回答必须保留');
+  } finally {
+    await f.close();
+  }
+});
+
 test('BUG-0131：空闲 resident 达到上限时淘汰最久未用者而不是锁定用户', async () => {
   const runtime = new FakeRuntime(async turn => ({ text: `完成：${turn.text}` }));
   const f = await fixture(runtime);
@@ -2465,6 +2531,422 @@ test('BUG-0151：已记录用量的已结束会话不会在启动时重复解析
     assert.equal(f.store.workspace.usage({ taskId: f.task.id }).entries, 1);
     assert.equal(f.lead.getTask(f.task.id).events.some(event => event.text.includes('历史会话用量暂未采集')), false);
   } finally {
+    await f.close();
+  }
+});
+
+test('[S01-3+S02-5]：20,000 字消息携带 browserTarget 时独立透传 contextPrompt，不撑爆 text 上限', async () => {
+  const turns: Parameters<FakeRuntime['onRun']>[0][] = [];
+  const runtime = new FakeRuntime(async turn => {
+    turns.push(turn);
+    return { text: '独立透传成功' };
+  });
+  const f = await fixture(runtime);
+  try {
+    const maxText = '字'.repeat(20000);
+    f.lead.sendTaskMessage({
+      taskId: f.task.id,
+      text: maxText,
+      target: {
+        browserId: 'chrome-1',
+        browserName: 'Chrome',
+        tabId: 12,
+        title: '测试页',
+        url: 'https://example.com/path',
+      },
+    });
+    await f.lead.wait(f.sessionId);
+    assert.equal(turns.length, 1);
+    assert.equal(turns[0]!.text, maxText);
+    assert.equal(turns[0]!.text.length, 20000);
+    assert.match(turns[0]!.contextPrompt ?? '', /<untrusted_browser_target_metadata>/);
+    assert.doesNotThrow(() => residentInputSchema.parse({
+      kind: 'agent_turn',
+      runId: turns[0]!.id,
+      text: turns[0]!.text,
+      contextPrompt: turns[0]!.contextPrompt,
+      maxTurns: 16,
+    }));
+  } finally {
+    await f.close();
+  }
+});
+
+test('S02-4 & S01-4(3) & S06-15：交付截屏中止不写入死图事件、截断保留部分助手回复且 shutdown 释放 ScreenCapability', async () => {
+  const runtime = new FakeRuntime(async turn => {
+    if (turn.text.includes('截断测试')) {
+      throw new UserError('回复超出单次长度上限已被截断，可让 WALLA 继续。', 400, null, { partialText: '已生成的半截答案' });
+    }
+    return { text: '完整回复' };
+  });
+  let abortDelivery!: () => void;
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => true });
+  try {
+    // 1) Truncated UserError preserves partialText as assistant + system error
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '截断测试' });
+    await f.lead.wait(f.sessionId);
+    const afterTruncate = f.lead.getTask(f.task.id);
+    assert.equal(afterTruncate.task.status, 'failed');
+    assert.equal(afterTruncate.runs[0]?.result, '已生成的半截答案');
+    assert.deepEqual(
+      afterTruncate.messages.slice(-2).map(m => ({ role: m.role, text: m.text })),
+      [
+        { role: 'assistant', text: '已生成的半截答案' },
+        { role: 'system', text: '回复超出单次长度上限已被截断，可让 WALLA 继续。' },
+      ],
+    );
+
+    // 2) Abort before screen commit must NOT persist screenAttachments into SQLite
+    const screen = f.screen!;
+    const staged = await screen.stageRawImage({ source: 'paste', label: '待提交图', bytes: onePixelPng });
+    const store2 = new Store(join(f.root, 'data', 'delivery-abort.sqlite'));
+    const lead2 = new Workbench({
+      store: store2,
+      agent: runtime,
+      directory: join(f.root, 'data'),
+      settings,
+      idleMs: 600000,
+      screen,
+      supportsImage: () => true,
+      browser: () => ({
+        async execute() { return { tree: { running: false, port: null, error: null, browsers: [] } }; },
+        currentTarget: () => ({ browserId: 'c1', tabId: 1 }),
+        captureScreenshot: async () => {
+          abortDelivery();
+          return { browserId: 'c1', tabId: 1, title: 'T', screenshot: 'browser-x.png' };
+        },
+        async close() {},
+      }),
+    });
+    const t2 = lead2.createTask({ title: '交付中止防死图' });
+    abortDelivery = () => { void lead2.cancelTask(t2.id).catch(() => {}); };
+    // First drive a browser call so browser peer is registered on session
+    runtime.onRun = async turn => {
+      await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'list_tabs' } });
+      return { text: '模型已返回' };
+    };
+    lead2.sendTaskMessage({ taskId: t2.id, text: '带图发送', stagedImageIds: [staged.id] });
+    await lead2.wait(t2.primarySessionId);
+    const events2 = lead2.getTask(t2.id).events;
+    assert.equal(events2.some(e => e.screenAttachments?.length), false, '中止时不得持久化 screenAttachments');
+    assert.deepEqual(screen.listStaged().map(i => i.id), [staged.id]);
+
+    // 3) S06-15: Workbench.shutdown calls screen.shutdown()
+    await lead2.shutdown();
+    store2.close();
+    assert.deepEqual(screen.listStaged(), []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('S02-1：deleteTask 隔离清理 browser-tasks/<sessionId>/（含 browser-*.png），recover 清扫遗留 .delete-quarantine/', async () => {
+  const f = await fixture();
+  try {
+    const workDir = join(f.root, 'data', 'browser-tasks', f.sessionId);
+    const sessDir = join(f.root, 'data', 'sessions', f.sessionId);
+    await mkdir(workDir, { recursive: true });
+    await mkdir(sessDir, { recursive: true });
+    const browserShot = join(workDir, `browser-${randomUUID()}.png`);
+    await writeFile(browserShot, onePixelPng);
+    await writeFile(join(sessDir, 'session.jsonl'), '{}');
+
+    await f.lead.deleteTask(f.task.id);
+    await assert.rejects(stat(workDir), { code: 'ENOENT' });
+    await assert.rejects(stat(sessDir), { code: 'ENOENT' });
+
+    const orphanQuarantine = join(f.root, 'data', '.delete-quarantine', `${randomUUID()}-${randomUUID()}`);
+    await mkdir(orphanQuarantine, { recursive: true });
+    await writeFile(join(orphanQuarantine, 'leftover.png'), onePixelPng);
+    await f.lead.recover();
+    await assert.rejects(stat(join(f.root, 'data', '.delete-quarantine')), { code: 'ENOENT' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('①：recover 按数据库归属还原被中断的删除，还原失败时保留隔离副本', async () => {
+  const f = await fixture();
+  try {
+    const workDir = join(f.root, 'data', 'browser-tasks', f.sessionId);
+    const sessDir = join(f.root, 'data', 'sessions', f.sessionId);
+    await mkdir(workDir, { recursive: true });
+    await mkdir(sessDir, { recursive: true });
+    const shot = join(workDir, `browser-${randomUUID()}.png`);
+    await writeFile(shot, onePixelPng);
+    await writeFile(join(sessDir, 'session.jsonl'), '{"t":1}');
+    // 故障点一：重命名已完成，数据库删除还没提交就崩溃。
+    const quarantineRoot = join(f.root, 'data', '.delete-quarantine');
+    const crashed = join(quarantineRoot, `${f.task.id}-${randomUUID()}`);
+    await mkdir(crashed, { recursive: true });
+    await rename(workDir, join(crashed, `0-work-${f.sessionId}`));
+    await rename(sessDir, join(crashed, `1-session-${f.sessionId}`));
+
+    await f.lead.recover();
+
+    assert.equal((await readFile(shot)).length, onePixelPng.length);
+    assert.equal(await readFile(join(sessDir, 'session.jsonl'), 'utf8'), '{"t":1}');
+    await assert.rejects(stat(quarantineRoot), { code: 'ENOENT' });
+
+    // 故障点二：还原目标被占用时不能删掉唯一副本。
+    await rm(workDir, { recursive: true, force: true });
+    await mkdir(quarantineRoot, { recursive: true });
+    const blocked = join(quarantineRoot, `${f.task.id}-${randomUUID()}`);
+    await mkdir(join(blocked, `0-work-${f.sessionId}`), { recursive: true });
+    await writeFile(join(blocked, `0-work-${f.sessionId}`, 'browser-keep.png'), onePixelPng);
+    await writeFile(workDir, 'occupied');
+
+    await f.lead.recover();
+
+    assert.deepEqual(await readdir(join(blocked, `0-work-${f.sessionId}`)), ['browser-keep.png']);
+    assert.equal(await readFile(workDir, 'utf8'), 'occupied');
+  } finally {
+    await f.close();
+  }
+});
+
+test('S02-2：#evictOldestIdle 走 #exitAgentForSession，慢退出期间受 #residents 跟踪并被 shutdown 等待', async () => {
+  let releaseFirstClose!: () => void;
+  const firstCloseGate = new Promise<void>(resolve => { releaseFirstClose = resolve; });
+  const runtime = new FakeRuntime(async () => ({ text: 'ok' }));
+  let openIndex = 0;
+  const baseOpen = runtime.openAgent.bind(runtime);
+  runtime.openAgent = (input, onExit, onSpawn) => {
+    const idx = ++openIndex;
+    const proc = baseOpen(input, onExit, onSpawn);
+    if (idx !== 1) return proc;
+    return {
+      ...proc,
+      close: async () => {
+        await firstCloseGate;
+        await proc.close();
+      },
+    };
+  };
+  const f = await fixture(runtime);
+  try {
+    const tasks = [f.task];
+    for (let i = 0; i < 4; i++) tasks.push(f.lead.createTask({ title: `T${i + 2}` }));
+    for (const task of tasks.slice(0, 4)) {
+      f.lead.sendTaskMessage({ taskId: task.id, text: 'run' });
+      await f.lead.wait(task.primarySessionId);
+    }
+    // Evict #1 while its close() is blocked
+    f.lead.sendTaskMessage({ taskId: tasks[4]!.id, text: 'trigger evict' });
+    await f.lead.wait(tasks[4]!.primarySessionId);
+    assert.equal(f.store.agents.get(f.sessionId).status, 'stopping');
+
+    let shutdownDone = false;
+    const shutdownPromise = f.lead.shutdown().then(() => { shutdownDone = true; });
+    await tick();
+    assert.equal(shutdownDone, false, 'shutdown 必须等待仍在退出中的被淘汰 resident');
+    releaseFirstClose();
+    await shutdownPromise;
+    assert.equal(shutdownDone, true);
+    assert.equal(f.store.agents.get(f.sessionId).pid, null);
+  } finally {
+    releaseFirstClose();
+    await f.close();
+  }
+});
+
+test('S02-6：!live 恢复回答将终态协同事件与 startTurn 放在同一事务中，startTurn 失败时完整回滚', async () => {
+  const f = await fixture();
+  try {
+    const run = f.store.agents.startTurn(f.sessionId, '请求人工', null);
+    const req = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '补充路径' });
+    f.store.agents.event(f.sessionId, run.id, {
+      kind: 'status',
+      text: 'Agent 请求人工处理',
+      exitCode: null,
+      interaction: { requestId: req.requestId, phase: 'requested', request: req, answer: null, reason: null },
+    });
+    f.store.agents.finishTurn(f.sessionId, run.id, 'interrupted', null, '中断');
+    await f.lead.recover();
+
+    const db = new DatabaseSync(f.db);
+    try {
+      db.exec(`CREATE TRIGGER fail_resume_turn BEFORE INSERT ON agent_turns
+        BEGIN SELECT RAISE(ABORT, 'turn insert failed'); END;`);
+    } finally { db.close(); }
+
+    assert.throws(() => f.lead.answerTaskRequest({
+      taskId: f.task.id,
+      sessionId: f.sessionId,
+      requestId: req.requestId,
+      answer: { text: '回答内容' },
+    }), /turn insert failed/);
+
+    assert.equal(f.store.agents.pending([f.sessionId]).length, 1, '事务回滚后待办必须保留');
+    assert.equal(f.store.agents.events([f.sessionId]).some(e => e.interaction?.phase === 'answered'), false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('⑥：恢复回答的第二段写入失败时，终态事件与 startTurn 必须整体回滚且不调度执行', async () => {
+  const f = await fixture();
+  try {
+    const run = f.store.agents.startTurn(f.sessionId, '请求人工', null);
+    const req = userRequestSchema.parse({ requestId: randomUUID(), kind: 'input', prompt: '补充路径' });
+    f.store.agents.event(f.sessionId, run.id, {
+      kind: 'status',
+      text: 'Agent 请求人工处理',
+      exitCode: null,
+      interaction: { requestId: req.requestId, phase: 'requested', request: req, answer: null, reason: null },
+    });
+    f.store.agents.finishTurn(f.sessionId, run.id, 'interrupted', null, '中断');
+    await f.lead.recover();
+    const turnsBefore = f.store.agents.runs(f.sessionId).length;
+
+    const db = new DatabaseSync(f.db);
+    try {
+      db.exec(`CREATE TRIGGER fail_answered_event BEFORE INSERT ON agent_events
+        BEGIN SELECT RAISE(ABORT, 'event insert failed'); END;`);
+    } finally { db.close(); }
+
+    assert.throws(() => f.lead.answerTaskRequest({
+      taskId: f.task.id,
+      sessionId: f.sessionId,
+      requestId: req.requestId,
+      answer: { text: '回答内容' },
+    }), /event insert failed/);
+
+    assert.equal(f.store.agents.runs(f.sessionId).length, turnsBefore, 'startTurn 必须随终态事件一起回滚');
+    assert.equal(f.store.agents.runningRuns().length, 0, '回滚后不得留下已调度的执行');
+    assert.equal(f.lead.hasRunningRun(), false, '回滚后不得真的开始执行');
+    assert.equal(f.store.agents.pending([f.sessionId]).length, 1, '待办必须仍可回答');
+  } finally {
+    await f.close();
+  }
+});
+
+test('S02-8 & S02-9：minor 方案不提前发射 proposed，invoke 失败不提前推进 planId/revision', async () => {
+  const emitted: Array<{ plan?: { phase: string; change: string } }> = [];
+  let shouldFail = true;
+  const tools = createTaskInteractionTools(
+    event => emitted.push(event),
+    async action => {
+      if (shouldFail) throw new UserError('发送中断', 409);
+      if (action.kind !== 'plan') throw new Error('expected plan');
+      return { kind: 'plan', planId: action.plan.planId, revision: action.plan.revision, accepted: true };
+    },
+  );
+  const submitPlan = tools.find(t => t.name === 'submit_plan')!;
+
+  await assert.rejects(submitPlan.execute('c1', {
+    change: 'initial', summary: '方案1', details: '详情', reason: '原因', basis: '依据',
+  }, undefined, undefined, undefined as never), /发送中断/);
+  // Because initial failed, another initial call must STILL be allowed (planId was not mutated)
+  shouldFail = false;
+  await submitPlan.execute('c2', {
+    change: 'initial', summary: '方案1重试', details: '详情', reason: '原因', basis: '依据',
+  }, undefined, undefined, undefined as never);
+  emitted.length = 0;
+
+  await submitPlan.execute('c3', {
+    change: 'minor', summary: '微调', details: '微调详情', reason: '原因', basis: '依据',
+  }, undefined, undefined, undefined as never);
+  assert.equal(emitted.some(e => e.plan?.phase === 'proposed'), false, 'minor 不得在 invoke 前发出 proposed');
+});
+
+test('S02-11 & S02-12：#ensure 启动失败且关闭未确认时标 closing=true，#probeLingering 忽略已删除任务并在 shutdown 等待', async () => {
+  let rejectReady!: (err: Error) => void;
+  const runtime = new FakeRuntime();
+  runtime.openAgent = (input, onExit, onSpawn) => {
+    queueMicrotask(() => onSpawn?.(48881));
+    return {
+      ready: new Promise((_, reject) => { rejectReady = reject; }),
+      run: async () => ({ text: 'never' }),
+      close: async () => { throw new Error('close unconfirmed'); },
+    };
+  };
+  const f = await fixture(runtime);
+  try {
+    const pendingSend = f.lead.sendTaskMessage({ taskId: f.task.id, text: '触发启动失败' });
+    assert.ok(pendingSend.runId);
+    rejectReady(new Error('boot failed'));
+    await f.lead.wait(f.sessionId);
+    assert.throws(
+      () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '重试应被 409 拒绝' }),
+      (err: unknown) => err instanceof UserError && err.status === 409 && /正在退出/.test(err.message),
+    );
+  } finally {
+    await f.close().catch(() => {});
+  }
+});
+
+test('S03-1 & S03-2 & S03-9：流式 JSONL 兼容 CRLF/空行、拒绝负用量并在 assistant 切模型后正确归属 compaction', async () => {
+  const f = await fixture();
+  const cwd = join(f.root, 'repo');
+  const sessDir = join(f.root, 'data', 'sessions', f.sessionId);
+  const file = join(sessDir, `${f.sessionId}.jsonl`);
+  await mkdir(sessDir, { recursive: true });
+  const now = new Date().toISOString();
+  const billed = {
+    input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  const header = JSON.stringify({ type: 'session', version: 3, id: f.sessionId, timestamp: now, cwd });
+  const lines = [
+    header,
+    JSON.stringify({ id: 'e1', parentId: null, timestamp: now, type: 'model_change', provider: 'faux', modelId: 'm1' }),
+    '',
+    JSON.stringify({
+      id: 'e2', parentId: 'e1', timestamp: now, type: 'message',
+      message: {
+        role: 'assistant', api: 'faux', provider: 'faux', model: 'm2',
+        content: [{ type: 'text', text: 'switched' }], usage: billed, stopReason: 'stop', timestamp: Date.now(),
+      },
+    }),
+    JSON.stringify({
+      id: 'e3', parentId: 'e2', timestamp: now, type: 'compaction',
+      summary: 'sum', firstKeptEntryId: 'e1', tokensBefore: 100, usage: billed,
+    }),
+  ];
+  await writeFile(file, `${lines.join('\r\n')}\r\n`);
+  try {
+    const usage = await readSavedSessionUsage({ agentId: f.sessionId, cwd, sessionDirectory: sessDir, sessionFile: file });
+    assert.deepEqual(usage.map(u => `${u.entryId}:${u.model}`), ['e2:m2', 'e3:m2']);
+    assert.equal((await readValidatedSessionEntries({ agentId: f.sessionId, cwd, sessionDirectory: sessDir, sessionFile: file })).length, 3);
+
+    // Negative usage must be rejected by readValidatedSessionEntries
+    const badFile = join(sessDir, 'neg.jsonl');
+    await writeFile(badFile, [
+      header,
+      JSON.stringify({ id: 'n1', parentId: null, timestamp: now, type: 'usage', kind: 'k', provider: 'faux', model: 'm1', usage: { ...billed, input: -1 } }),
+    ].join('\n') + '\n');
+    await assert.rejects(readValidatedSessionEntries({ agentId: f.sessionId, cwd, sessionDirectory: sessDir, sessionFile: badFile }));
+  } finally {
+    await f.close();
+  }
+});
+
+test('⑬：shutdown 必须等在途进程探测收尾，探测返回后复查任务归属再写库', async () => {
+  const f = await fixture();
+  const marker = join(f.root, 'data', 'sessions', f.sessionId, `process-${f.sessionId}`);
+  const workerScript = join(f.root, 'pi-worker.mjs');
+  await writeFile(workerScript, "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);\n");
+  // 命令行必须同时带上 worker 名与 marker，才是本应用自己的旧进程。
+  const stubborn = spawn(process.execPath, [workerScript, '--goallead-agent', marker], { stdio: 'ignore' });
+  await new Promise(resolve => setTimeout(resolve, 120));
+  try {
+    f.store.agents.save({ ...f.store.agents.get(f.sessionId), pid: stubborn.pid! });
+    // 触发 #unconfirmed 的探针（fire-and-forget），随后立刻退出。
+    await assert.rejects(
+      async () => { f.lead.sendTaskMessage({ taskId: f.lead.createTask({ title: '探针期间的新任务' }).id, text: '触发探针' }); },
+      /旧执行进程/,
+    );
+    const startedAt = Date.now();
+    await f.lead.shutdown();
+
+    assert.throws(() => process.kill(stubborn.pid!, 0), '退出前必须确认旧进程已停止');
+    assert.ok(Date.now() - startedAt >= 300, 'shutdown 不能早于探针的停止窗口');
+    const record = f.store.agents.get(f.sessionId);
+    assert.equal(record.pid, null, '探针必须在 store 仍可写时落地');
+    assert.equal(record.status, 'interrupted');
+  } finally {
+    try { process.kill(stubborn.pid!, 'SIGKILL'); } catch { /* already gone */ }
     await f.close();
   }
 });

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowUp, X } from 'reicon-react';
 import type { IslandDisplayForm } from '../../electron/island-machine.ts';
 import type { VoiceErrorAction, VoicePhase } from '../../voice/voice-contract.ts';
@@ -27,11 +27,18 @@ export interface IslandVoiceListeningProps {
 
 export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListeningProps) {
   const voiceState = useAppStore(state => state.voiceState);
+  // 系统级 reduce-motion 与应用设置同等对待，否则关掉动画偏好仍在跑电平条。
+  const [systemReduced, setSystemReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const changed = () => setSystemReduced(media?.matches ?? false);
+    media?.addEventListener('change', changed);
+    return () => media?.removeEventListener('change', changed);
+  }, []);
   const phase = voiceState?.phase ?? 'starting';
   const level = Math.max(0, Math.min(1, voiceState?.audioLevel ?? 0));
   const error = phase === 'error' ? voiceState?.error ?? null : null;
-  const listening = phase === 'starting' || phase === 'listening';
-  const staticBars = reduceMotion || phase === 'transcribing' || phase === 'error';
+  const staticBars = reduceMotion || systemReduced || phase === 'transcribing' || phase === 'error';
   const meta = phase === 'listening' && voiceState?.partialTranscript
     ? voiceState.partialTranscript
     : phase === 'starting' ? '说完即可松开' : '';
@@ -113,7 +120,8 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
           className="island-voice-action"
           aria-label="停止并识别"
           title="停止并识别"
-          disabled={!listening}
+          // 麦克风还没就绪时不能提前收尾，否则会拿到空录音。
+          disabled={phase !== 'listening'}
           onClick={() => void getDesktopApi().stopVoiceCapture().catch(() => {})}
         >
           <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />

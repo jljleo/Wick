@@ -24,7 +24,11 @@ function taskLabel(task: TaskSummary): string {
 }
 
 export function IslandLiveWings({ tasks, form, onOpenTasks }: IslandLiveWingsProps): JSX.Element {
-  const liveTasks = tasks.filter(task => task.status === 'running' || task.status === 'waiting');
+  // 最近更新的任务优先占左翼，否则两边会长期停在最早的旧任务上。
+  const liveTasks = tasks
+    .filter(task => task.status === 'running' || task.status === 'waiting')
+    .slice()
+    .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
   const [primary, secondary] = liveTasks;
   return (
     <div className="island-wings-grid" aria-label="后台任务实况">
@@ -34,7 +38,7 @@ export function IslandLiveWings({ tasks, form, onOpenTasks }: IslandLiveWingsPro
         aria-label={primary ? taskLabel(primary) : '后台任务'}
         onClick={onOpenTasks}
       >
-        <span className="island-pulse-dot" aria-hidden="true" />
+        <span className={primary?.status === 'waiting' ? 'island-glow-dot' : 'island-pulse-dot'} aria-hidden="true" />
         <span className="island-wing-copy">
           <span className="island-wing-title">{primary?.title ?? '后台任务'}</span>
           <span className="island-wing-meta">{primary?.action || (primary ? statusLabel[primary.status] : '暂无进行中的任务')}</span>

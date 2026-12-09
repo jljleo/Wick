@@ -13,7 +13,7 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   ├─ VoiceService（src/voice/voice-service.ts）：宿主独占的语音状态机（权限、Tier 路由、VAD 自动停止、60s 硬上限、`×`/`↑` 收口与确定性「以声回声」）；经 VoiceWorkerClient 驱动隔离 `utilityProcess` 入口 `dist/electron/voice-worker.mjs`（日志 `logs/voice-worker.log`），仅该入口加载 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small int8` + `Kokoro TTS`），主进程与 Pi Worker 运行时零原生语音依赖
   ├─ DualWindowController（src/electron/window-topology.ts）：顶部灵动岛 Panel 与主工作台双窗生命周期、表面投影/窗口几何/热键/主题持久化（data/window-state.json v3）
   ├─ Island 表面状态机（src/electron/island-machine.ts）：8 级表面优先级、固定透明画布、刘海/胶囊几何与拖拽唤醒带纯函数
-  ├─ 声明式 IPC（ipc-manifest.ts → preload.ts / ipc-actions.ts）：单一纯数据注册表（68 个 invoke 方法、`companionEvent` 与语音 `voice:state` / `voice:transcript-draft` 事件）同时驱动 Preload 暴露、Zod `.strict()` 入参校验与成功后的同步广播作用域
+  ├─ 声明式 IPC（ipc-manifest.ts → preload.ts / ipc-actions.ts）：单一纯数据注册表（70 个 invoke 方法、`companionEvent` 与语音 `voice:state` / `voice:transcript-draft` 事件）同时驱动 Preload 暴露、Zod `.strict()` 入参校验与成功后的同步广播作用域；模型选择按作用域拆成 `selectModel`（`agent:model`，仅写全局 `data/pi/settings.json`）与 `selectTaskModel`（`tasks:model`，只改目标任务参与者模型，经 `PiHost.normalizeModelSelection` 只读归一化）
   ├─ Workbench（src/core/workbench.ts）：任务生命周期、停止/归档/删除协调与能力/协同/调度委托
   │    ├─ InterventionCoordinator（src/core/intervention-coordinator.ts）：Plan/Input 的唯一阻塞等待状态机、一次性应答校验与取消清理；Approval 仅内部类型预留，无 producer/IPC
   │    ├─ ExecutionScheduler（src/core/execution-scheduler.ts）：Run 串行互斥、常驻进程池回收与唯一权威 timeoutMinutes 计时器（人工等待期间暂停）
@@ -47,11 +47,11 @@ React Renderer（不可信呈现边界：src/renderer/）
 
 ## SQLite 存储结构（`tasks.sqlite`，`user_version = 8`）与用户数据隔离
 
-全新空库在同一事务中建立 v8 schema 与 `PRAGMA user_version=8`，再执行注入的增量迁移；任一步失败均完整回滚。默认实际版本仍为 v8，模拟 v9 仅用于迁移 seam 测试。
+全新空库在同一事务中建立 v8 schema 与 `PRAGMA user_version=8`，再执行注入的增量迁移；任一步失败均完整回滚。默认实际版本仍为 v8，模拟 v9 仅用于迁移 seam 测试。注意：`Store` 打开时已开启 `PRAGMA foreign_keys=ON`（且 SQLite 在活动事务内会静默忽略 `PRAGMA foreign_keys=OFF`），未来 Wave 6 实施 `v8→v9` 重建表时，**必须在开启 `BEGIN IMMEDIATE` 事务前关闭外键**、完成新表迁移并跑通 `PRAGMA foreign_key_check` 后再重新开启，严防 `ON DELETE CASCADE` 静默清空历史任务或事件记录。
 
 | 表名 / 文件 | 所有者 / 位置 | 职责与保留策略 |
 | --- | --- | --- |
-| `agents` / `agent_messages` / `agent_turns` / `agent_events` | `AgentRecords` | 会话、消息、执行轮次与结构化动作/截图事件 |
+| `agents` / `agent_messages` / `agent_turns` / `agent_events` | `AgentRecords` | 会话、消息、执行轮次与结构化动作/截图事件；写入按严格 schema 校验（事件 text 上限 `EVENT_TEXT_MAX_CHARS=16000`），读取对历史行宽松解析并截断超长 text |
 | `workspace_tasks` / `task_participants` | `WorkspaceRecords` | 当前任务记录与参与者快照（待 v9+ 解耦固定 `Browser Agent`） |
 | `usage_records` | `WorkspaceRecords` | 无外键快照表，按 `session_id + entry_id` 去重；**任务删除或库迁移时严格保留** |
 | `data/pi/settings.json`、`auth.json`、`models*.json` | `PiHost` / `ModelRuntime` | 独立于任务库之外的用户模型与认证状态，严禁清理 |
@@ -69,7 +69,7 @@ React Renderer（不可信呈现边界：src/renderer/）
 
 ### `data/voice-settings.json`（v1）字段字典与语音边界
 
-Wave 2 语音链路全部归宿主所有：`src/electron/csp.mjs` 保持 `connect-src 'none'`，Renderer 从不调用 `getUserMedia`；原始 PCM 仅在活动轮次内存中流转，转写完成后立即丢弃，绝不写入磁盘。`VoiceStateSnapshot` 里的 `partialTranscript` / `lastTranscript` 只是宿主内存中的瞬时展示字段（供灵动岛实时字幕与最近一次结果使用），同样不落盘、不进入诊断报告；`scripts/doctor.mjs` 仅输出脱敏的模型文件数/字节数、权限摘要与 `voice-worker.log` 告警，绝不打印转写文本或原始音频。Tier 0 由 Swift Helper `native_speech` 提供零下载兜底（`SpeechTranscriber` / `SFSpeechRecognizer` + `AVSpeechSynthesizer`），Tier 1 由隔离 `utilityProcess` 执行本地模型推理；模型按 `data/models/voice/<modelId>/` 原子下载、SHA-256 校验与镜像回退，SQLite 仍为 v8。
+Wave 2 语音链路全部归宿主所有：`src/electron/csp.mjs` 保持 `connect-src 'none'`，Renderer 从不调用 `getUserMedia`；原始 PCM 仅在活动轮次内存中流转，转写完成后立即丢弃，绝不写入磁盘。`VoiceStateSnapshot` 里的 `partialTranscript` / `lastTranscript` 只是宿主内存中的瞬时展示字段（供灵动岛实时字幕与最近一次结果使用），同样不落盘、不进入诊断报告；`scripts/doctor.mjs` 仅输出脱敏的模型文件数/字节数、权限摘要与 `voice-worker.log` 告警，绝不打印转写文本或原始音频。Tier 0 由 Swift Helper `native_speech` 提供零下载兜底（`SpeechTranscriber` / `SFSpeechRecognizer` + `AVSpeechSynthesizer`），Tier 1 由隔离 `utilityProcess` 执行本地模型推理；模型按 `data/models/voice/<modelId>/` 原子下载、SHA-256 校验与镜像回退，SQLite 仍为 v8。macOS 打包按最小权限三分签名：主应用 `build/entitlements.mac.plist`（麦克风 + JIT + 关闭库校验，已去掉 `allow-unsigned-executable-memory`）、Electron 子进程 `build/entitlements.mac.inherit.plist`（仅 JIT + 关闭库校验）、原生 Helper `build/entitlements.helper.plist`（仅麦克风），由 `scripts/mac-sign.mjs` 的 `wrapOptionsForFile` 只对 `Contents/Resources/native/walla-helper` 应用 helper plist；`npm run package:smoke` 会在打包产物里实测 helper 握手、`sherpa-onnx-node` 加载与双窗控制台零错误。
 
 `VoicePreferences`（`src/voice/voice-preferences.ts`）以 `0o600` 同目录临时文件 + `rename` 原子替换写入，校验失败时保留原文件并回退默认值：
 
@@ -82,7 +82,7 @@ Wave 2 语音链路全部归宿主所有：`src/electron/csp.mjs` 保持 `connec
 | `ttsEngine` | `'auto' \| 'local' \| 'native'` | `'auto'` | 播报引擎偏好（`Kokoro` 本地 PCM 或 `AVSpeechSynthesizer`） |
 | `ttsSpeed` | `number`（`0.8`–`1.4`） | `1` | 播报语速 |
 | `autoSendAfterTranscription` | `boolean` | `true` | 转写完成后自动发送，关闭则仅回填草稿 |
-| `downloadMirror` | `'auto' \| 'global' \| 'cn'` | `'auto'` | 模型下载源（`hf-mirror` / ModelScope 国内镜像） |
+| `downloadMirror` | `'auto' \| 'global' \| 'cn'` | `'auto'` | 模型下载源（官方 `k2-fsa/sherpa-onnx` GitHub Releases 与 `gh-proxy.com` 国内镜像） |
 | `languageHint` | `'auto' \| 'zh' \| 'en'` | `'auto'` | 识别语言提示 |
 
 ### `data/window-state.json`（v3）字段字典

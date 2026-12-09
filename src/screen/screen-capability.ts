@@ -87,6 +87,9 @@ export class ScreenCapability implements CapabilityAdapter {
   readonly #port: ScreenOsPort;
   readonly #staged = new Map<string, StagedEntry>();
   readonly #pending = new Map<string, PendingConsumption>();
+  // One lock per Run: consume/restore must never interleave their disk writes.
+  // 队列锁按 Run 串行化；测试也要能确认队尾会被回收，因此保持 TS private。
+  private readonly locks = new Map<string, Promise<unknown>>();
   readonly #createThumbnail?: ScreenCapabilityOptions['createThumbnail'];
   readonly #stagedTtlMs: number;
   #cleanupTimer: ReturnType<typeof setInterval> | null = null;
@@ -165,6 +168,14 @@ export class ScreenCapability implements CapabilityAdapter {
     ids: string[],
     options: { ephemeral: boolean },
   ): Promise<{ images: PromptImage[]; event: AgentEvent }> {
+    return this.#serialize(run.runId, () => this.#consume(run, ids, options));
+  }
+
+  async #consume(
+    run: CapabilityRun,
+    ids: string[],
+    options: { ephemeral: boolean },
+  ): Promise<{ images: PromptImage[]; event: AgentEvent }> {
     if (run.signal.aborted) throw new UserError('本次请求已停止。', 409);
     this.#evictExpired();
     if (!run.active()) throw new UserError('当前任务已结束。', 409);
@@ -212,16 +223,26 @@ export class ScreenCapability implements CapabilityAdapter {
           files.at(-1)!.path = file;
         }
       } catch (error) {
-        await this.restoreOnAbort(run.runId);
+        await this.#restorePending(run.runId);
         throw error;
       }
+    }
+
+    if (run.signal.aborted || !run.active()) {
+      // Aborted while writing: undo this Run's files here, inside the lock, so nothing is orphaned.
+      await this.#restorePending(run.runId);
+      throw new UserError('本次请求已停止。', 409);
     }
 
     for (const id of ids) this.#staged.delete(id);
     return { images, event };
   }
 
-  async restoreOnAbort(runId: string): Promise<void> {
+  restoreOnAbort(runId: string): Promise<void> {
+    return this.#serialize(runId, () => this.#restorePending(runId));
+  }
+
+  async #restorePending(runId: string): Promise<void> {
     const pending = this.#pending.get(runId);
     if (!pending) return;
     const results = await Promise.allSettled(pending.files.map(async tracked => {
@@ -358,12 +379,29 @@ export class ScreenCapability implements CapabilityAdapter {
     }
   }
 
+  #serialize<T>(runId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.locks.get(runId) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    const tail = next.catch(() => {});
+    this.locks.set(runId, tail);
+    // 队尾按身份回收：若期间已有后继任务把同一个 Run 重新入队，就不能删掉它的锁。
+    void tail.then(() => {
+      if (this.locks.get(runId) === tail) this.locks.delete(runId);
+    });
+    return next;
+  }
+
   dispose(): void {
     this.#stopCleanupTimer();
+    this.#staged.clear();
   }
 
   shutdown(): void {
     this.dispose();
+    for (const pending of this.#pending.values()) {
+      for (const file of pending.files) void unlink(file.path).catch(() => {});
+    }
+    this.#pending.clear();
   }
 
   #stopCleanupTimer(): void {

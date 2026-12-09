@@ -36,6 +36,15 @@ test('createBrowserTools 注册 10 个固定工具并双重校验参数边界', 
   await assert.rejects(executeTool(byName.get('wait_for')!, { browserId: 'chrome-1', tabId: 1 }));
   await assert.rejects(executeTool(byName.get('wait_for')!, { browserId: 'chrome-1', tabId: 1, text: 'ok', ms: 100 }));
   await assert.rejects(executeTool(byName.get('click')!, { browserId: 'chrome-1', tabId: 1, ref: 'e1', extra: 1 }));
+
+  // S01-9: capability failure must set isError: true
+  const failTools = createBrowserTools(async () => ({
+    kind: 'capability',
+    ok: false,
+    error: { code: 'STALE_REF', message: '失效' },
+  }));
+  const failResult = await executeTool(failTools[0]!, {});
+  assert.equal((failResult as { isError?: boolean }).isError, true);
 });
 
 test('驻留 Pi 回放依次调用 list_tabs → open_tab → observe → STALE_REF → observe → click', async () => {

@@ -37,6 +37,8 @@ export class VoiceWorkerClient implements VoiceInferencePort {
   #status: VoiceWorkerStatus = 'idle';
   #idleTimer: ReturnType<typeof setTimeout> | null = null;
   #requestSeq = 0;
+  #shutdownPromise: Promise<void> | null = null;
+  #closingWorker: HostChildProcess | null = null;
 
   constructor(input: VoiceWorkerClientOptions) {
     this.#forkWorker = input.forkWorker;
@@ -53,7 +55,7 @@ export class VoiceWorkerClient implements VoiceInferencePort {
     sttModelDir: string;
     languageHint: VoiceLanguageHint;
   }): Promise<void> {
-    const worker = this.#ensureWorker();
+    const worker = await this.#ensureWorker();
     await this.#send(worker, {
       type: 'init_stt',
       vadModelPath: input.vadModelPath,
@@ -95,7 +97,7 @@ export class VoiceWorkerClient implements VoiceInferencePort {
     text: string;
     speed: number;
   }): Promise<{ sampleRate: number; pcm16: Uint8Array }> {
-    const worker = this.#ensureWorker();
+    const worker = await this.#ensureWorker();
     const data = await this.#send(worker, {
       type: 'synthesize_tts',
       ttsModelDir: input.ttsModelDir,
@@ -117,26 +119,29 @@ export class VoiceWorkerClient implements VoiceInferencePort {
   }
 
   async shutdown(): Promise<void> {
+    this.#shutdownPromise ??= this.#shutdownWorker().finally(() => { this.#shutdownPromise = null; });
+    await this.#shutdownPromise;
+  }
+
+  async #shutdownWorker(): Promise<void> {
     this.#clearIdle();
     const worker = this.#worker;
-    if (!worker) {
-      this.#status = 'idle';
-      return;
-    }
+    // 立刻摘掉句柄：关闭期间的新请求必须等收尾完成后再 fork 新 worker。
+    this.#worker = null;
+    this.#status = 'idle';
+    if (!worker) return;
+    this.#closingWorker = worker;
     try {
       await this.#send(worker, { type: 'shutdown' });
     } catch {
       // The worker may exit before answering shutdown; releasing the handle is enough.
     } finally {
-      if (this.#worker === worker) {
-        this.#worker = null;
-        try {
-          worker.kill();
-        } catch {
-          // Already exited.
-        }
+      try {
+        worker.kill();
+      } catch {
+        // Already exited.
       }
-      this.#status = 'idle';
+      if (this.#closingWorker === worker) this.#closingWorker = null;
       this.#clearIdle();
     }
   }
@@ -147,8 +152,11 @@ export class VoiceWorkerClient implements VoiceInferencePort {
     throw new Error(this.#status === 'unsupported' ? '本地语音推理在当前环境不可用。' : '语音引擎尚未启动。');
   }
 
-  #ensureWorker(): HostChildProcess {
+  async #ensureWorker(): Promise<HostChildProcess> {
     if (this.#status === 'unsupported') throw new Error('本地语音推理在当前环境不可用。');
+    if (this.#worker) return this.#worker;
+    // 关闭收尾期间到达的请求排队等待，收尾结束后重新 fork，而不是让调用方失败。
+    if (this.#shutdownPromise) await this.#shutdownPromise;
     if (this.#worker) return this.#worker;
     const worker = this.#forkWorker();
     this.#worker = worker;
@@ -183,6 +191,8 @@ export class VoiceWorkerClient implements VoiceInferencePort {
   }
 
   #onMessage(worker: HostChildProcess, raw: unknown): void {
+    // 已被替换/回收的旧 worker 迟到的消息必须丢弃，不能改写当前状态或解决别人的请求。
+    if (this.#worker !== worker && this.#closingWorker !== worker) return;
     const parsed = voiceWorkerResponseSchema.safeParse(raw);
     if (!parsed.success) {
       this.#recycle(worker, 'degraded', '语音引擎返回了无效响应，已重启。');

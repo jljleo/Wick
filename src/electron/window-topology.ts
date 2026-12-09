@@ -168,7 +168,6 @@ export type OpenMainWindowInput = z.infer<typeof openMainWindowInputSchema>;
 
 export type CompanionEvent =
   | { kind: 'summon' }
-  | { kind: 'escape-hint' }
   | { kind: 'state'; state: CompanionWindowState }
   | { kind: 'navigate'; view: MainWindowView; taskId?: string; resetTask?: boolean; settingsSection?: SettingsSection; handoff?: CompanionHandoff }
   | { kind: 'handoff-ack'; handoffId: string; ok?: boolean }
@@ -303,7 +302,6 @@ export class DualWindowController {
   private cursorDwell: { displayId: number; since: number };
   private readonly now: () => number;
   private draftDirty = false;
-  private lastDirtyEscapeAt = 0;
   private pendingSummon = false;
   private pendingHandoff: { id: string; until: number } | null = null;
   private lastIgnoreMouseEvents: boolean | null = null;
@@ -328,7 +326,6 @@ export class DualWindowController {
     this.drawerTab = 'chat';
     this.homeTaskId = null;
     this.draftDirty = false;
-    this.lastDirtyEscapeAt = 0;
     this.hotkey = DEFAULT_COMPANION_HOTKEY;
     this.stealth = false;
     this.hovering = false;
@@ -538,7 +535,6 @@ export class DualWindowController {
   handleSurface(input: SetCompanionSurfaceInput): CompanionWindowState {
     const value = setCompanionSurfaceInputSchema.parse(input);
     if (value.clearUnreadTaskIds?.length) this.removeUnread(value.clearUnreadTaskIds);
-    this.lastDirtyEscapeAt = 0;
     const surfaceBefore = this.currentSurface();
     const explicitFocus = (value.action === 'open_drawer' || value.action === 'open_preview') && value.focus === true;
     if (explicitFocus) {
@@ -675,7 +671,7 @@ export class DualWindowController {
   }
 
   getDragWakeZones(): HelperDragZone[] {
-    return computeDragWakeZones(this.displays, this.helperDisplays);
+    return computeDragWakeZones(this.displays, this.helperDisplays, this.dragInWakeZone ? this.displayId : null);
   }
 
   /** Voice capture always wins over ambient pass-through: wake the island and keep its controls clickable. */
@@ -692,7 +688,12 @@ export class DualWindowController {
         void this.persist().catch(() => {});
       }
       this.passthroughRequested = false;
+      // 录音开始必须出现在用户注视的屏幕上，而不是上一次停留的屏。
+      this.moveToDisplay(this.options.screen.getDisplayAtCursor());
       this.syncPanelVisibility();
+    } else if (!this.drawerOpen) {
+      // 语音结束且抽屉未展开时主动回到穿透，避免岛体吞掉桌面点击。
+      this.passthroughRequested = true;
     }
     this.applyMousePassthrough();
     return this.notify();
@@ -710,7 +711,7 @@ export class DualWindowController {
   }
 
   followCursor(): CompanionWindowState {
-    if (this.stealth || this.drawerOpen || this.draftDirty || this.dragInWakeZone
+    if (this.reduceMotion || this.stealth || this.drawerOpen || this.draftDirty || this.dragInWakeZone
       || this.hovering || this.voiceListeningActive || this.appHidden
       || isInteractiveIslandSurface(this.currentSurface())) return this.getState();
     const display = this.options.screen.getDisplayAtCursor();
@@ -790,35 +791,8 @@ export class DualWindowController {
     if (this.drawerOpen && this.drawerTab === 'chat') return this.handleSurface({ action: 'collapse' });
     return this.getState();
   }
-  handleCompanionEscape(): CompanionWindowState {
-    if (this.drawerOpen) {
-      if (this.drawerTab !== 'chat') {
-        if (this.draftDirty) return this.getState();
-        return this.handleSurface({ action: 'collapse' });
-      }
-      if (!this.draftDirty) {
-        this.lastDirtyEscapeAt = 0;
-        return this.handleSurface({ action: 'collapse' });
-      }
-      const now = Date.now();
-      if (now - this.lastDirtyEscapeAt <= 1800) {
-        this.lastDirtyEscapeAt = 0;
-        return this.handleSurface({ action: 'collapse' });
-      }
-      this.lastDirtyEscapeAt = now;
-      this.emit({ kind: 'escape-hint' });
-      return this.getState();
-    }
-    if (this.unreadTaskIds.length) {
-      this.removeUnread();
-      this.applyMousePassthrough();
-      return this.notify();
-    }
-    return this.getState();
-  }
   setDraftDirty(dirty: boolean): void {
     this.draftDirty = dirty;
-    if (!dirty) this.lastDirtyEscapeAt = 0;
   }
 
   private hasActiveHandoff(): boolean {

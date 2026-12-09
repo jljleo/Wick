@@ -49,13 +49,13 @@ private final class WallaHelper: NSObject {
     private let playerNode = AVAudioPlayerNode()
     private let speechSynthesizer = AVSpeechSynthesizer()
     private let audioLock = NSLock()
-    private var audioConverter: AVAudioConverter?
     private var pendingPcm = Data()
     private var captureMode = "none"
     private var tapInstalled = false
     private var lastLevelEmit = Date.distantPast
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
+    private var activeUtterance: AVSpeechUtterance?
     private var recognizer: SFSpeechRecognizer?
     private var playerAttached = false
     private var playbackSampleRate: Double = 0
@@ -392,6 +392,20 @@ private final class WallaHelper: NSObject {
         }
     }
 
+    /// Realtime audio callbacks must never block on stdout; hop to the output queue instead.
+    private func emitAsync(_ object: [String: Any]) {
+        guard JSONSerialization.isValidJSONObject(object) else { return }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: object, options: [])
+            outputQueue.async {
+                FileHandle.standardOutput.write(data)
+                FileHandle.standardOutput.write(Data([0x0A]))
+            }
+        } catch {
+            FileHandle.standardError.write(Data("encode failed: \(error)\n".utf8))
+        }
+    }
+
     private func finish(_ code: Int32) {
         guard !exiting else { return }
         exiting = true
@@ -432,10 +446,14 @@ helper.run()
 
 extension WallaHelper: AVSpeechSynthesizerDelegate {
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        guard utterance === activeUtterance else { return }
+        activeUtterance = nil
         emitPlaybackEnded("completed")
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        guard utterance === activeUtterance else { return }
+        activeUtterance = nil
         emitPlaybackEnded("interrupted")
     }
 }
@@ -506,11 +524,21 @@ extension WallaHelper {
         pttStarted = false
     }
 
+    /// AppKit 的 `.option` 会同时匹配左右 Option；设备掩码才能区分是哪一颗物理键。
+    private static let leftOptionMask = NSEvent.ModifierFlags(rawValue: 0x20)
+    private static let rightOptionMask = NSEvent.ModifierFlags(rawValue: 0x40)
+
     private func handleFlagsChanged(_ event: NSEvent) {
         guard voiceKey != "none" else { return }
         let flags = event.modifierFlags
         if event.keyCode == configuredKeyCode {
-            let isDown = voiceKey == "fn" ? flags.contains(.function) : flags.contains(.option)
+            let isDown: Bool
+            switch voiceKey {
+            case "fn": isDown = flags.contains(.function)
+            case "left_option": isDown = flags.contains(Self.leftOptionMask)
+            case "right_option": isDown = flags.contains(Self.rightOptionMask)
+            default: isDown = flags.contains(.option)
+            }
             if isDown {
                 let extra: NSEvent.ModifierFlags = [.command, .control, .shift]
                 if !flags.intersection(extra).isEmpty {
@@ -716,7 +744,6 @@ extension WallaHelper {
             emitCaptureError("capture_failed", "microphone format is unavailable")
             return
         }
-        audioConverter = converter
         pendingPcm.removeAll()
         captureMode = "pcm_stream"
         installCaptureTap(format: inputFormat) { [weak self] buffer in
@@ -781,7 +808,7 @@ extension WallaHelper {
             let chunk = Data(pendingPcm.prefix(pcmChunkBytes))
             pendingPcm.removeFirst(pcmChunkBytes)
             audioLock.unlock()
-            emit([
+            emitAsync([
                 "v": protocolVersion,
                 "kind": "event",
                 "event": "audio_chunk",
@@ -874,6 +901,8 @@ extension WallaHelper {
             audioEngine.prepare()
             try audioEngine.start()
         } catch {
+            // 引擎没起来时识别任务还挂着，必须先取消，否则它会继续等待一个不存在的音频流。
+            recognitionTask?.cancel()
             finishNativeStt()
             emitCaptureError("capture_failed", "audio engine could not start")
         }
@@ -893,8 +922,12 @@ extension WallaHelper {
 
     private func emitAudioLevel(from buffer: AVAudioPCMBuffer) {
         let now = Date()
-        if now.timeIntervalSince(lastLevelEmit) < 0.1 { return }
-        lastLevelEmit = now
+        // Tap 线程与主线程都会打电平，节流时间戳必须在锁内读写。
+        audioLock.lock()
+        let tooSoon = now.timeIntervalSince(lastLevelEmit) < 0.1
+        if !tooSoon { lastLevelEmit = now }
+        audioLock.unlock()
+        if tooSoon { return }
         guard let channel = buffer.floatChannelData?[0] else { return }
         let count = Int(buffer.frameLength)
         guard count > 0 else { return }
@@ -904,7 +937,7 @@ extension WallaHelper {
             sum += value * value
         }
         let level = min(1.0, max(0.0, (sum / Double(count)).squareRoot() * 3.0))
-        emit(["v": protocolVersion, "kind": "event", "event": "audio_level", "rmsLevel": level])
+        emitAsync(["v": protocolVersion, "kind": "event", "event": "audio_level", "rmsLevel": level])
     }
 
     private func finishNativeStt() {
@@ -925,10 +958,15 @@ extension WallaHelper {
     // MARK: - Hardware configuration changes
 
     private func handleCaptureConfigurationChange() {
-        guard captureMode != "none" else { return }
-        stopAudioCapture(finalize: false)
+        let wasCapturing = captureMode != "none"
+        if wasCapturing {
+            stopAudioCapture(finalize: false)
+        }
+        // 即使是空闲状态也要重建引擎，否则下一次开麦会拿到失效的 inputNode。
         audioEngine.reset()
-        emitCaptureError("capture_failed", "音频输入设备已变化，请重试。")
+        if wasCapturing {
+            emitCaptureError("capture_failed", "音频输入设备已变化，请重试。")
+        }
     }
 
     private func handlePlaybackConfigurationChange() {
@@ -959,9 +997,21 @@ extension WallaHelper {
             audioEngine.stop()
         }
         audioLock.lock()
+        let tail = finalize && mode == "pcm_stream" ? pendingPcm : Data()
         pendingPcm.removeAll()
         audioLock.unlock()
-        audioConverter = nil
+        if !tail.isEmpty {
+            // 尾音不足一个 chunk 也要投递，且必须先于 stop_capture 的响应写出：
+            // 主机的推理顺序依赖这个先后（异步写会让响应插队，尾帧就丢了）。
+            emit([
+                "v": protocolVersion,
+                "kind": "event",
+                "event": "audio_chunk",
+                "pcmBase64": tail.base64EncodedString(),
+                "sampleRate": pcmSampleRate,
+                "rmsLevel": rmsLevel(of: tail),
+            ])
+        }
         if !finalize {
             // cancel_capture must invalidate recognition even when a prior stop_capture set mode to "none".
             sttSession += 1
@@ -991,6 +1041,10 @@ extension WallaHelper {
     }
 
     private func speak(text: String, rate: Double) {
+        // 两种引擎互斥：系统 TTS 开始前必须先停掉 PCM 播放，避免叠音。
+        if pcmPlaying {
+            stopPlayback(emitEvent: false)
+        }
         if speechSynthesizer.isSpeaking {
             speechSynthesizer.stopSpeaking(at: .immediate)
         }
@@ -1002,6 +1056,7 @@ extension WallaHelper {
             Double(AVSpeechUtteranceMaximumSpeechRate),
             max(Double(AVSpeechUtteranceMinimumSpeechRate), scaled)
         ))
+        activeUtterance = utterance
         speechSynthesizer.speak(utterance)
     }
 
@@ -1117,6 +1172,7 @@ extension WallaHelper {
     }
 
     private func stopPlayback(emitEvent: Bool = true) {
+        activeUtterance = nil
         let wasSpeaking = speechSynthesizer.isSpeaking
         let stoppedSpeaking = wasSpeaking && speechSynthesizer.stopSpeaking(at: .immediate)
         let wasPcm = pcmPlaying
@@ -1128,7 +1184,7 @@ extension WallaHelper {
             playerNode.stop()
         }
         stopPlaybackEngineIfIdle()
-        if emitEvent, !stoppedSpeaking {
+        if emitEvent, wasSpeaking || wasPcm, !stoppedSpeaking {
             emitPlaybackEnded("interrupted")
         }
     }

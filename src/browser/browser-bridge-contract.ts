@@ -68,12 +68,6 @@ export const focusBrowserTabInputSchema = z.object({
 }).strict();
 export type FocusBrowserTabInput = z.infer<typeof focusBrowserTabInputSchema>;
 
-export const openBrowserTabInputSchema = z.object({
-  browserId: browserIdSchema,
-  url: z.string().trim().min(1).max(2048),
-}).strict();
-export type OpenBrowserTabInput = z.infer<typeof openBrowserTabInputSchema>;
-
 export const respondBrowserPairingInputSchema = z.object({
   requestId: z.uuid(),
   approved: z.boolean(),
@@ -188,6 +182,12 @@ const target = { browserId: browserIdSchema, tabId: z.number().int().positive() 
 const safeUrl = z.string().trim().min(1).max(2048).refine(value => {
   try { validateHttpUrl(value); return true; } catch { return false; }
 });
+
+export const openBrowserTabInputSchema = z.object({
+  browserId: browserIdSchema,
+  url: safeUrl,
+}).strict();
+export type OpenBrowserTabInput = z.infer<typeof openBrowserTabInputSchema>;
 export const BROWSER_KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space'] as const;
 export const browserKeySchema = z.enum(BROWSER_KEYS);
 export const browserActionSchema = z.union([

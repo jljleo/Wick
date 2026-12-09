@@ -26,6 +26,7 @@ export function DialogOverlay({ className, layer = 'base', ...props }: Component
 export function DialogContent({ className, layer = 'base', ...props }: ComponentProps<typeof DialogPrimitive.Content> & { layer?: DialogLayer }) {
   return (
     <DialogPrimitive.Content
+      data-dialog-content="true"
       className={cn(
         'fixed top-1/2 left-1/2 max-h-[88vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-6 text-[var(--text-primary)] shadow-[var(--shadow-popover)] focus:outline-none',
         LAYER_CLASSES[layer].content,

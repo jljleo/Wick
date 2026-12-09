@@ -659,3 +659,140 @@ test('模型配置只受设置/认证操作锁定，真实执行中的 Run 只�
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('S01-1：force/login/testConnection 在等待后台刷新停止前抢占锁与 epoch', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-host-s01-1-'));
+  const stale = [{ id: 'fixture', name: 'Fixture', configured: false, authTypes: ['api_key' as const],
+    models: [{ id: 'model', name: 'Model', thinkingLevels: ['medium' as const], supportsImage: false }] }];
+  const fresh = [{ ...stale[0]!, configured: true }];
+  let spawnCount = 0;
+  let releaseAutoStop!: () => void;
+  const autoStopped = new Promise<void>(resolve => { releaseAutoStop = resolve; });
+  let autoMessage: (raw: unknown) => void = () => {};
+  let autoExit: (code: number | null) => void = () => {};
+  const host = new PiHost({
+    directory,
+    hasActiveExecution: () => false,
+    spawn: () => {
+      spawnCount++;
+      const current = spawnCount;
+      let message: (raw: unknown) => void = () => {};
+      let exit: (code: number | null) => void = () => {};
+      return {
+        send(raw) {
+          const input = piWorkerInputSchema.parse(raw);
+          if (input.kind === 'inspect' && current === 1) {
+            queueMicrotask(() => { message({ kind: 'catalog', catalog: stale }); message({ kind: 'done' }); exit(0); });
+            return;
+          }
+          if (input.kind === 'inspect' && input.mode === 'auto') {
+            autoMessage = message;
+            autoExit = exit;
+            return;
+          }
+          if (input.kind === 'stop') {
+            void autoStopped.then(() => {
+              autoMessage({ kind: 'catalog', catalog: [{ ...stale[0]!, warning: '不应覆盖的新目录警告' }] });
+              autoMessage({ kind: 'done' });
+              autoExit(0);
+            });
+            return;
+          }
+          if (input.kind === 'inspect' && input.mode === 'force') {
+            queueMicrotask(() => { message({ kind: 'catalog', catalog: fresh }); message({ kind: 'done' }); exit(0); });
+          }
+        },
+        onMessage(fn) { message = fn; },
+        onExit(fn) { exit = fn; },
+        onSpawn() {},
+        kill() { exit(1); },
+      };
+    },
+  });
+  try {
+    await host.load();
+    const bg = host.refresh({ force: false });
+    const forced = host.refresh({ force: true });
+    // Concurrent caller must fail immediately while force refresh is waiting for background stop.
+    await assert.rejects(host.testConnection({ provider: 'fixture', model: 'model' }), /进行中/);
+    releaseAutoStop();
+    await Promise.all([bg, forced]);
+    assert.equal(host.snapshot().catalog[0]?.configured, true);
+    assert.equal(host.snapshot().catalog[0]?.warning, undefined);
+  } finally {
+    await host.shutdown().catch(() => {});
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('S01-2 & S01-7 & S01-12：空白 text 提示允许跳过，cancelling 不可 dismiss，testConnection 隐藏查询参数密钥且 shutdown 保留单槽 onExit', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-host-s01-2-7-12-'));
+  let loginPrompt: (prompt: unknown) => void = () => {};
+  let loginFinish: (code: number | null) => void = () => {};
+  let loginReplyValues: string[] = [];
+  let spawnCount = 0;
+  const catalog = [{ id: 'fixture', name: 'Fixture', configured: true, authTypes: ['oauth' as const],
+    models: [{ id: 'm1', name: 'M1', thinkingLevels: ['medium' as const], supportsImage: false }] }];
+  const host = new PiHost({
+    directory,
+    hasActiveExecution: () => false,
+    spawn: () => {
+      spawnCount++;
+      let message: (raw: unknown) => void = () => {};
+      let exit: (code: number | null) => void = () => {};
+      return {
+        send(raw) {
+          const input = piWorkerInputSchema.parse(raw);
+          if (input.kind === 'inspect') {
+            queueMicrotask(() => { message({ kind: 'catalog', catalog }); message({ kind: 'done' }); exit(0); });
+          } else if (input.kind === 'login') {
+            loginPrompt = message;
+            loginFinish = exit;
+          } else if (input.kind === 'auth_reply') {
+            loginReplyValues.push(input.value);
+          } else if (input.kind === 'probe') {
+            queueMicrotask(() => {
+              message({ kind: 'catalog', catalog });
+              message({ kind: 'probe_result', ok: false, message: 'https://example.test/api?access_token=secret-query-999' });
+              message({ kind: 'done' });
+              exit(0);
+            });
+          }
+        },
+        // Single-slot onExit mock: second call would overwrite prior listener!
+        onMessage(fn) { message = fn; },
+        onExit(fn) { exit = fn; },
+        onSpawn() {},
+        kill() { exit(1); },
+      };
+    },
+  });
+  try {
+    await host.load();
+    // S01-12: query token redaction
+    const probe = await host.testConnection({ provider: 'fixture', model: 'm1' });
+    assert.equal(probe.ok, false);
+    assert.doesNotMatch(probe.message, /secret-query-999/);
+
+    // S01-2: blank text prompt allowed, blank secret prompt rejected
+    await host.startLogin('fixture', 'oauth');
+    loginPrompt({ kind: 'prompt', prompt: { type: 'text', message: 'Press Enter or leave blank for github.com', options: [] } });
+    host.replyLogin('');
+    assert.deepEqual(loginReplyValues, ['']);
+    loginPrompt({ kind: 'prompt', prompt: { type: 'secret', message: 'API Key', options: [] } });
+    assert.throws(() => host.replyLogin('   '), /非空/);
+
+    // S01-7: cancelling rejects dismissAuth, and shutdown waits without overwriting single-slot onExit
+    host.cancelLogin();
+    assert.equal(host.snapshot().auth.state, 'cancelling');
+    assert.throws(() => host.dismissAuth(), /完成或取消|409/);
+    loginFinish(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.snapshot().auth.state, 'cancelled');
+    assert.equal(spawnCount >= 2, true);
+  } finally {
+    loginFinish(1);
+    await host.shutdown().catch(() => {});
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -52,13 +52,18 @@ function AppContent() {
   const cleanupRef = useRef<(() => void) | undefined>(undefined);
   const role = resolveWindowRole(window.location.search);
 
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
   const runBootstrap = useCallback(async () => {
     cleanupRef.current?.();
     setStartupError('');
     try {
       const cleanup = await bootstrap();
+      if (!mountedRef.current) { cleanup(); return; }
       cleanupRef.current = cleanup;
     } catch {
+      // 卸载后到达的失败不得把状态写回，否则会覆盖下一次真实结果。
+      if (!mountedRef.current) return;
       setStartupError('无法连接桌面服务，请重新启动或重连 WALLA。');
     }
   }, [bootstrap]);
@@ -95,7 +100,11 @@ function AppContent() {
     setView(navigation.view);
     setSettingsTaskId(navigation.view === 'settings' ? navigation.taskId ?? null : null);
     if (navigation.taskId) setTaskId(navigation.taskId);
-    else if (navigation.resetTask) setTaskId(null);
+    if (navigation.resetTask) {
+      setTaskId(null);
+      setQuickLookTaskId(null);
+      setQuickLookDraftDirty(false);
+    }
     if (navigation.settingsSection) setSection(navigation.settingsSection);
     clearNavigation();
   }, [navigation, clearNavigation, quickLookTaskId, view]);
@@ -123,20 +132,22 @@ function AppContent() {
     const cancelVoiceOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       const phase = voiceState?.phase;
-      if (phase === 'starting' || phase === 'listening' || phase === 'transcribing'
-        || (phase === 'error' && Boolean(voiceState?.error?.action))) {
+      // 任何语音错误都必须能被 Esc 收起，不能只看 error 是否自带动作。
+      if (phase === 'starting' || phase === 'listening' || phase === 'transcribing' || phase === 'error') {
         event.preventDefault();
         void getDesktopApi().cancelVoiceCapture().catch(() => {});
       }
     };
     window.addEventListener('keydown', cancelVoiceOnEscape);
     return () => window.removeEventListener('keydown', cancelVoiceOnEscape);
-  }, [role, voiceState?.error?.action, voiceState?.phase]);
+  }, [role, voiceState?.phase]);
 
   useEffect(() => {
     if (role === 'companion') return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || quickLookTaskId !== null) return;
+      // 弹窗打开时快捷键必须让位，否则 Cmd+1/2 会在确认框后面偷偷切视图。
+      if (document.querySelector('[role="dialog"]')) return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
       if (event.key === '1') {
         event.preventDefault();
@@ -160,11 +171,15 @@ function AppContent() {
   if (startupError) {
     if (role === 'companion') {
       return (
-        <main role="alert" className="flex h-full w-full flex-col items-center justify-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-2 text-center text-[12px] text-[var(--status-red)]">
-          <span>连接中断</span>
-          <Button type="button" variant="secondary" size="xs" onClick={() => void runBootstrap()}>
-            重连
-          </Button>
+        <main data-island-hit="true" className="companion-root island-root items-center">
+          <section className="island-shell island-form-pill island-bootstrap">
+            <div role="alert" className="companion-card island-bootstrap-card">
+              <span>连接中断</span>
+              <Button type="button" variant="secondary" size="xs" onClick={() => void runBootstrap()}>
+                重连
+              </Button>
+            </div>
+          </section>
         </main>
       );
     }
@@ -388,8 +403,9 @@ function AppContent() {
 }
 
 export function App() {
+  const island = /[?&]window=companion/.test(window.location.search);
   return (
-    <ErrorBoundary>
+    <ErrorBoundary variant={island ? 'island' : 'app'}>
       <AppContent />
     </ErrorBoundary>
   );

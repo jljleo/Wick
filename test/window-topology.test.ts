@@ -117,6 +117,22 @@ test('voice_listening wins priority 2, stays clickable and releases the previous
   } finally { await f.cleanup(); }
 });
 
+test('voice end without an open drawer returns the island to click-through', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.setVoiceListeningActive(true);
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+    f.controller.setVoiceListeningActive(false);
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } }, 'S05-3：语音结束必须主动恢复穿透');
+
+    f.controller.setVoiceListeningActive(true);
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat' });
+    f.controller.setVoiceListeningActive(false);
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false }, 'S05-3：抽屉展开时保持可点击');
+  } finally { await f.cleanup(); }
+});
+
 test('voice hotkey wake exits stealth, shows the island and persists the wake', async () => {
   const f = await fixture();
   try {
@@ -231,6 +247,12 @@ test('drag wake zones cover only helper-known displays with a 48px minimum heigh
     { displayId: 1, rect: { x: 396, y: 0, width: 720, height: 48 } },
     { displayId: 2, rect: { x: 1752, y: 0, width: 720, height: 48 } },
   ]);
+  // S05-2：拖拽进入唤醒带时只有活跃屏抬高到能覆盖投放卡片（safeAreaTop + 100），其它屏保持 48px。
+  assert.deepEqual(computeDragWakeZones(displays, helperDisplays, 1), [
+    { displayId: 1, rect: { x: 396, y: 0, width: 720, height: 138 } },
+    { displayId: 2, rect: { x: 1752, y: 0, width: 720, height: 48 } },
+  ]);
+  assert.equal(computeDragWakeZones(displays, helperDisplays, 2)[1]!.rect.height, 136, '无刘海屏也至少抬高到 136px');
 });
 
 const cloneRect = (value: Rect): Rect => ({ ...value });
@@ -510,6 +532,17 @@ test('helper displays update notch geometry, status and drag wake zones without 
       { displayId: 1, rect: { x: 360, y: 0, width: 720, height: 48 } },
       { displayId: 2, rect: { x: -1000, y: 0, width: 720, height: 48 } },
     ]);
+    f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true, displayId: 1 });
+    assert.deepEqual(f.controller.getDragWakeZones(), [
+      { displayId: 1, rect: { x: 360, y: 0, width: 720, height: 138 } },
+      { displayId: 2, rect: { x: -1000, y: 0, width: 720, height: 48 } },
+    ], 'S05-2：进入唤醒带的活跃屏抬高投放区，其余屏保持 48px');
+    f.controller.setDragState({ active: false, hasFiles: true, inWakeZone: true });
+    assert.deepEqual(f.controller.getDragWakeZones(), [
+      { displayId: 1, rect: { x: 360, y: 0, width: 720, height: 48 } },
+      { displayId: 2, rect: { x: -1000, y: 0, width: 720, height: 48 } },
+    ], 'S05-2：松手后立即收回 48px');
+
     f.controller.setHelperDisplays([external]);
     assert.equal(f.controller.getState().displayGeometry.form, 'pill');
     assert.deepEqual(f.controller.getDragWakeZones(), [
@@ -517,6 +550,36 @@ test('helper displays update notch geometry, status and drag wake zones without 
     ]);
     assert.deepEqual(f.panel.getBounds(), PRIMARY_CANVAS);
     assert.equal(f.setBoundsCalls.length, 1);
+  } finally { await f.cleanup(); }
+});
+
+test('S05-4: starting a voice capture migrates the island to the cursor display', async () => {
+  const f = await fixture([PRIMARY_DISPLAY, SECONDARY_DISPLAY]);
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.setCursorDisplay(2);
+    assert.equal(f.controller.setVoiceListeningActive(true).displayGeometry.displayId, 2);
+    assert.deepEqual(f.panel.getBounds(), SECONDARY_CANVAS);
+    f.controller.setVoiceListeningActive(false);
+    f.setCursorDisplay(1);
+    f.controller.setVoiceListeningActive(true);
+    assert.equal(f.controller.getState().displayGeometry.displayId, 1);
+  } finally { await f.cleanup(); }
+});
+
+test('S05-6: reduce-motion keeps the island on its display instead of chasing the cursor', async () => {
+  const f = await fixture([PRIMARY_DISPLAY, SECONDARY_DISPLAY]);
+  try {
+    f.controller.attachCompanion(f.panel);
+    await f.controller.setPreferences({ reduceMotion: true });
+    f.setCursorDisplay(2);
+    f.advance(900);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1, '减弱动效时不跟随光标换屏');
+    assert.equal(f.setBoundsCalls.length, 1);
+    await f.controller.setPreferences({ reduceMotion: false });
+    f.controller.followCursor();
+    f.advance(900);
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2, '关闭减弱动效后恢复跟随');
   } finally { await f.cleanup(); }
 });
 
@@ -566,20 +629,22 @@ test('multi-display follow needs a 450ms dwell on the other display and respects
     assert.equal(f.controller.followCursor().displayGeometry.displayId, 2, 'hover_peek 不跟随光标');
     f.controller.setHover(false);
     f.controller.setVoiceListeningActive(true);
+    assert.equal(f.controller.getState().displayGeometry.displayId, 1, 'S05-4：录音开始时迁移到光标所在屏');
     f.advance(900);
-    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2, '录音时不跟随光标');
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1, '录音期间不跟随光标');
     f.controller.setVoiceListeningActive(false);
     f.controller.setAppHidden(true);
+    f.setCursorDisplay(2);
     f.advance(900);
-    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2, 'Cmd+H 隐藏时不跟随光标');
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1, 'Cmd+H 隐藏时不跟随光标');
     f.controller.setAppHidden(false);
 
     f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: false });
     f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true });
-    assert.equal(f.controller.getState().displayGeometry.displayId, 1, '进入拖拽唤醒带时切到光标所在屏');
-    f.setCursorDisplay(2);
+    assert.equal(f.controller.getState().displayGeometry.displayId, 2, '进入拖拽唤醒带时切到光标所在屏');
+    f.setCursorDisplay(1);
     f.advance(900);
-    assert.equal(f.controller.followCursor().displayGeometry.displayId, 1, '拖拽唤醒带锁定当前屏');
+    assert.equal(f.controller.followCursor().displayGeometry.displayId, 2, '拖拽唤醒带锁定当前屏');
     f.controller.setDragState({ active: false, hasFiles: true, inWakeZone: true });
 
     f.setDisplays([PRIMARY_DISPLAY]);
@@ -1057,7 +1122,7 @@ test('main routing, close, cross-window events and detached windows', async () =
   } finally { await f.cleanup(); }
 });
 
-test('drawer, unread delivery and draft-protected Escape use surface state', async () => {
+test('drawer, unread delivery and draft-protected collapse use surface state', async () => {
   const f = await fixture();
   try {
     f.controller.attachCompanion(f.panel);
@@ -1067,7 +1132,7 @@ test('drawer, unread delivery and draft-protected Escape use surface state', asy
     assert.deepEqual(nextState.unreadTaskIds, [taskId, taskId2]);
     assert.equal(nextState.surface, 'delivery');
 
-    const dismissed = f.controller.handleCompanionEscape();
+    const dismissed = f.controller.handleSurface({ action: 'dismiss_delivery', clearUnreadTaskIds: [taskId, taskId2] });
     assert.equal(dismissed.surface, 'idle');
     assert.equal(dismissed.unreadTaskIds, undefined);
 
@@ -1076,18 +1141,17 @@ test('drawer, unread delivery and draft-protected Escape use surface state', asy
     assert.equal(preview.previewTaskId, taskId);
     assert.equal(f.controller.handleCompanionBlur().surface, 'input');
     f.controller.setDraftDirty(true);
-    assert.equal(f.controller.handleCompanionEscape().surface, 'input');
+    assert.equal(f.controller.handleCompanionBlur().surface, 'input');
     f.controller.setDraftDirty(false);
-    assert.equal(f.controller.handleCompanionEscape().surface, 'idle');
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
     assert.equal(f.controller.getState().previewTaskId, null);
 
     const command = f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true, taskId });
     assert.equal(command.commandTaskId, taskId);
     f.controller.setDraftDirty(true);
-    f.companionEvents.length = 0;
-    assert.equal(f.controller.handleCompanionEscape().surface, 'input');
-    assert.equal(f.companionEvents.at(-1)?.kind, 'escape-hint');
-    assert.equal(f.controller.handleCompanionEscape().surface, 'idle');
+    assert.equal(f.controller.handleCompanionBlur().surface, 'input');
+    f.controller.setDraftDirty(false);
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
     assert.equal(f.controller.getState().commandTaskId, undefined);
 
     const tasksDrawer = f.controller.handleSurface({ action: 'open_drawer', tab: 'tasks', taskId: null });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { BrowserAction, BrowserResultData } from './browser-bridge-contract.ts';
 import type { BrowserBridgeServer } from './browser-bridge.ts';
@@ -227,7 +227,12 @@ export class BrowserPeerSession implements BrowserPeer {
 
   private async saveScreenshot(buffer: Buffer): Promise<string> {
     if (buffer.length > 10 * 1024 * 1024) throw new Error('截图超过 10 MiB 大小限制。');
+    // 只落地真实 PNG：驱动异常时不要写入无法解码的字节。
+    if (buffer.length < 8 || buffer.readUInt32BE(0) !== 0x89504e47 || buffer.readUInt32BE(4) !== 0x0d0a1a0a) {
+      throw new Error('截图数据不是有效的 PNG 图片。');
+    }
     const path = `browser-${randomUUID()}.png`;
+    await mkdir(this.directory, { recursive: true, mode: 0o700 });
     await writeFile(join(this.directory, path), buffer, { flag: 'wx', mode: 0o600 });
     return path;
   }

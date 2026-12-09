@@ -33,13 +33,15 @@ export function VoiceInputButton({
   const listening = phase === 'starting' || phase === 'listening';
   const label = speaking ? '停止播报' : transcribing ? '正在转写' : listening ? '停止并识别' : '语音输入';
 
+  const report = (error: unknown) => useAppStore.getState().reportError('voice', error);
+
   const activate = () => {
     if (speaking) {
-      void getDesktopApi().stopVoicePlayback().catch(() => {});
+      void getDesktopApi().stopVoicePlayback().catch(report);
       return;
     }
     if (listening) {
-      void getDesktopApi().stopVoiceCapture().catch(() => {});
+      void getDesktopApi().stopVoiceCapture().catch(report);
       return;
     }
     if (transcribing) return;
@@ -48,7 +50,7 @@ export function VoiceInputButton({
       triggerMode: 'hands_free',
       ...(stagedImageIds?.length ? { stagedImageIds } : {}),
       ...(browserTarget ? { browserTarget } : {}),
-    }).catch(() => {});
+    }).catch(report);
   };
 
   return (

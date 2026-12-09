@@ -1,7 +1,9 @@
-import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile, writeFile, rename, mkdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { piSettingsSchema, defaultPiSettings, parseStoredPiSettings, piWorkerOutputSchema } from './pi-contract.ts';
 import type { PiSettings, PiSnapshot, PiWorkerInput, PiWorkerOutput, PiAuthState, PiCatalog, PiModelSelection } from './pi-contract.ts';
+import { redact } from './model-failure.ts';
 import { residentProcess } from './resident-process.ts';
 import type { ResidentInput } from '../core/agent-protocol.ts';
 import type { AgentOpen, AgentRuntime } from '../core/agent-contract.ts';
@@ -16,14 +18,6 @@ export interface PiChannel {
 }
 export type PiWorkerEntry = 'control' | 'session';
 export type SpawnPi = (marker: string, entry: PiWorkerEntry) => PiChannel;
-
-function sanitizeConnectionMessage(message: string): string {
-  return message
-    .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [已隐藏]')
-    .replace(/\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password)\s*[:=]\s*['"]?[^\s,;'"&]+/gi, '$1=[已隐藏]')
-    .replace(/\bsk-[A-Za-z0-9_-]+/g, '[已隐藏]')
-    .slice(0, 300);
-}
 
 export class PiHost implements AgentRuntime {
   #directory: string;
@@ -45,6 +39,7 @@ export class PiHost implements AgentRuntime {
   // Bumped whenever a newer catalog owner starts, so a late reply can never resurrect stale state.
   #catalogEpoch = 0;
   #children = new Set<PiChannel>();
+  #channelExits = new WeakMap<PiChannel, Promise<void>>();
   constructor(input: { directory: string; spawn: SpawnPi; hasActiveExecution: () => boolean; onChange?: () => void }) {
     this.#directory = input.directory; this.#file = join(input.directory, 'settings.json'); this.#spawn = input.spawn;
     this.#hasActiveExecution = input.hasActiveExecution;
@@ -79,6 +74,10 @@ export class PiHost implements AgentRuntime {
     this.#catalog = catalog;
     this.#onChange();
   }
+  /** 只读归一化：按当前目录校验供应商/模型并夹取思考等级，不改动全局设置。 */
+  normalizeModelSelection(selection: PiModelSelection): PiModelSelection {
+    return this.#normalizeSelection(selection);
+  }
   #normalizeSelection(selection: PiModelSelection): PiModelSelection {
     if (!selection.provider && !selection.model) return selection;
     if (!selection.provider || !selection.model) throw new UserError('模型供应商和模型必须同时选择。');
@@ -89,8 +88,14 @@ export class PiHost implements AgentRuntime {
   }
   async #saveSettings(settings: PiSettings) {
     await mkdir(dirname(this.#file), { recursive: true, mode: 0o700 });
-    await writeFile(`${this.#file}.tmp`, JSON.stringify(settings, null, 2), { mode: 0o600 });
-    await rename(`${this.#file}.tmp`, this.#file);
+    const temporary = `${this.#file}.${randomUUID()}.tmp`;
+    await writeFile(temporary, JSON.stringify(settings, null, 2), { flag: 'wx', mode: 0o600 });
+    try {
+      await rename(temporary, this.#file);
+    } catch (error) {
+      await unlink(temporary).catch(() => {});
+      throw error;
+    }
     this.#settings = settings;
   }
   async configure(raw: PiSettings) {
@@ -114,25 +119,29 @@ export class PiHost implements AgentRuntime {
   }
   async #inspect(mode: 'cache' | 'auto' | 'force') {
     if (mode === 'auto' && (this.#hasActiveExecution() || this.#mutating || this.#backgroundRefresh || this.#authDone)) return this.snapshot();
-    if (mode !== 'auto' && this.#backgroundRefresh) await this.#stopBackgroundRefresh();
     this.#configIdle();
-    const epoch = this.#claimCatalog();
     if (mode === 'auto') this.#backgroundRefresh = true;
     else this.#mutating = true;
+    const epoch = this.#claimCatalog();
     let inspectPromise: Promise<void> | null = null;
     try {
+      if (mode !== 'auto' && this.#backgroundRefresh) await this.#stopBackgroundRefresh();
       inspectPromise = this.#perform({ kind: 'inspect', directory: this.#directory, mode }, this.#directory, message => {
         if (message.kind === 'catalog') this.#applyCatalog(epoch, message.catalog);
       }, AbortSignal.timeout(40000), channel => { this.#inspectChannel = channel; });
       this.#inspectDone = inspectPromise;
       await inspectPromise;
-      this.#detail = this.#catalog.some(provider => provider.warning)
-        ? '部分模型目录不可用或未更新，请查看供应商提示。'
-        : '模型目录和认证配置可用。模型访问及额度将在任务中验证。';
+      if (epoch === this.#catalogEpoch) {
+        this.#detail = this.#catalog.some(provider => provider.warning)
+          ? '部分模型目录不可用或未更新，请查看供应商提示。'
+          : '模型目录和认证配置可用。模型访问及额度将在任务中验证。';
+      }
     } catch (error) {
       // A failed manual refresh must not discard the last usable catalog.
-      this.#detail = mode !== 'cache' ? '模型目录未更新，已保留当前可用模型；请检查网络后重试。'
-        : error instanceof UserError ? error.message : '模型服务无法加载，请检查应用安装后重新检测。';
+      if (epoch === this.#catalogEpoch) {
+        this.#detail = mode !== 'cache' ? '模型目录未更新，已保留当前可用模型；请检查网络后重试。'
+          : error instanceof UserError ? error.message : '模型服务无法加载，请检查应用安装后重新检测。';
+      }
     } finally {
       if (this.#inspectDone === inspectPromise) this.#inspectDone = null;
       this.#inspectChannel = null;
@@ -144,7 +153,6 @@ export class PiHost implements AgentRuntime {
   }
   async refresh(options: { force?: boolean } = {}) { return this.#inspect(options.force === false ? 'auto' : 'force'); }
   async testConnection(input: { provider: string; model: string }): Promise<{ ok: boolean; latencyMs: number; message: string }> {
-    if (this.#backgroundRefresh) await this.#stopBackgroundRefresh();
     this.#configIdle();
     const epoch = this.#claimCatalog();
     const startedAt = Date.now();
@@ -152,6 +160,7 @@ export class PiHost implements AgentRuntime {
     let probeResult = null as { ok: boolean; message: string } | null;
     let probeDone: Promise<void> | null = null;
     try {
+      if (this.#backgroundRefresh) await this.#stopBackgroundRefresh();
       probeDone = this.#perform(
         { kind: 'probe', directory: this.#directory, provider: input.provider, model: input.model },
         this.#directory,
@@ -169,7 +178,7 @@ export class PiHost implements AgentRuntime {
       return {
         ok: false,
         latencyMs: Math.max(0, Date.now() - startedAt),
-        message: sanitizeConnectionMessage(caught instanceof Error ? caught.message : '连接检测失败，请重试。'),
+        message: redact(caught instanceof Error ? caught.message : '连接检测失败，请重试。').slice(0, 300),
       };
     } finally {
       if (this.#inspectDone === probeDone) this.#inspectDone = null;
@@ -181,54 +190,57 @@ export class PiHost implements AgentRuntime {
     if (!probeResult) {
       return { ok: false, latencyMs, message: '未能获取模型连接探测结果，请重试。' };
     }
-    return { ok: probeResult.ok, latencyMs, message: sanitizeConnectionMessage(probeResult.message) };
+    return { ok: probeResult.ok, latencyMs, message: redact(probeResult.message).slice(0, 300) };
   }
   async startLogin(providerId: string, authType: 'api_key' | 'oauth') {
-    // A finishing background refresh must not race the post-login catalog.
-    if (this.#backgroundRefresh) await this.#stopBackgroundRefresh();
     this.#configIdle();
     const epoch = this.#claimCatalog();
-    const provider = this.#catalog.find(provider => provider.id === providerId);
-    if (!provider?.authTypes.includes(authType)) throw new UserError('请先选择支持该认证方式的提供商。');
-    const controller = new AbortController();
-    this.#authProvider = provider.id;
-    this.#auth = { state: 'running', message: '正在启动供应商认证…', url: null, code: null, prompt: null };
-    controller.signal.addEventListener('abort', () => {
-      if (this.#auth.state === 'running') this.#auth = { state: 'cancelling', message: '正在取消认证，等待确认凭证状态。' };
-    }, { once: true });
-    let cancelledConfigured: boolean | null = null;
-    const done = this.#perform({ kind: 'login', directory: this.#directory, provider: provider.id, authType }, this.#directory, message => {
-      if (message.kind === 'catalog') this.#applyCatalog(epoch, message.catalog);
-      if (message.kind === 'auth_state' && message.provider === provider.id) {
-        cancelledConfigured = message.configured;
-        if (epoch === this.#catalogEpoch) this.#catalog = this.#catalog.map(item => item.id === provider.id ? { ...item, configured: message.configured } : item);
-      }
-      if (this.#auth.state !== 'running') { if (message.kind === 'catalog' || message.kind === 'auth_state') this.#onChange(); return; }
-      if (message.kind === 'auth') this.#auth = { ...this.#auth, message: message.message, url: message.url, code: message.code };
-      if (message.kind === 'prompt') this.#auth = { ...this.#auth, prompt: message.prompt };
-      if (['catalog', 'auth_state', 'auth', 'prompt'].includes(message.kind)) this.#onChange();
-    }, controller.signal, channel => { this.#authChannel = channel; })
-      .then(() => {
-        const configured = this.#catalog.some(item => item.id === provider.id && item.configured);
-        const warning = this.#catalog.find(item => item.id === provider.id)?.warning;
-        this.#auth = configured
-          ? { state: 'succeeded', message: warning
-            ? '凭证已保存，但模型目录未更新；请查看供应商提示并刷新重试。'
-            : '凭证已保存。实际可用性将在首次模型请求时验证。' }
-          : { state: 'failed', message: '没有发现已保存的认证配置，请重新填写有效的 API Key 或完成账号授权。' };
-      })
-      .catch(error => {
-        const message = !controller.signal.aborted ? error instanceof UserError ? error.message : '认证未完成，请重新连接。'
-          : cancelledConfigured === true ? '已取消认证，但凭证已保存，账号仍处于已配置状态。'
-            : cancelledConfigured === false ? '已取消认证，账号配置未变更。'
-              : '已取消认证，未能确认账号配置状态，请刷新供应商后检查。';
-        this.#auth = { state: controller.signal.aborted ? 'cancelled' : 'failed', message };
-      })
-      .finally(() => { this.#authDone = null; this.#authChannel = null; this.#cancelAuth = null; this.#onChange(); });
-    const timeout = setTimeout(() => controller.abort(), 10 * 60_000); timeout.unref();
-    this.#authDone = done.finally(() => clearTimeout(timeout));
-    this.#cancelAuth = () => controller.abort();
-    return this.snapshot();
+    this.#mutating = true;
+    try {
+      // A finishing background refresh must not race the post-login catalog.
+      if (this.#backgroundRefresh) await this.#stopBackgroundRefresh();
+      const provider = this.#catalog.find(provider => provider.id === providerId);
+      if (!provider?.authTypes.includes(authType)) throw new UserError('请先选择支持该认证方式的提供商。');
+      const controller = new AbortController();
+      this.#authProvider = provider.id;
+      this.#auth = { state: 'running', message: '正在启动供应商认证…', url: null, code: null, prompt: null };
+      controller.signal.addEventListener('abort', () => {
+        if (this.#auth.state === 'running') this.#auth = { state: 'cancelling', message: '正在取消认证，等待确认凭证状态。' };
+      }, { once: true });
+      let cancelledConfigured: boolean | null = null;
+      const done = this.#perform({ kind: 'login', directory: this.#directory, provider: provider.id, authType }, this.#directory, message => {
+        if (message.kind === 'catalog') this.#applyCatalog(epoch, message.catalog);
+        if (message.kind === 'auth_state' && message.provider === provider.id) {
+          cancelledConfigured = message.configured;
+          if (epoch === this.#catalogEpoch) this.#catalog = this.#catalog.map(item => item.id === provider.id ? { ...item, configured: message.configured } : item);
+        }
+        if (this.#auth.state !== 'running') { if (message.kind === 'catalog' || message.kind === 'auth_state') this.#onChange(); return; }
+        if (message.kind === 'auth') this.#auth = { ...this.#auth, message: message.message, url: message.url, code: message.code };
+        if (message.kind === 'prompt') this.#auth = { ...this.#auth, prompt: message.prompt };
+        if (['catalog', 'auth_state', 'auth', 'prompt'].includes(message.kind)) this.#onChange();
+      }, controller.signal, channel => { this.#authChannel = channel; })
+        .then(() => {
+          const configured = this.#catalog.some(item => item.id === provider.id && item.configured);
+          const warning = this.#catalog.find(item => item.id === provider.id)?.warning;
+          this.#auth = configured
+            ? { state: 'succeeded', message: warning
+              ? '凭证已保存，但模型目录未更新；请查看供应商提示并刷新重试。'
+              : '凭证已保存。实际可用性将在首次模型请求时验证。' }
+            : { state: 'failed', message: '没有发现已保存的认证配置，请重新填写有效的 API Key 或完成账号授权。' };
+        })
+        .catch(error => {
+          const message = !controller.signal.aborted ? error instanceof UserError ? error.message : '认证未完成，请重新连接。'
+            : cancelledConfigured === true ? '已取消认证，但凭证已保存，账号仍处于已配置状态。'
+              : cancelledConfigured === false ? '已取消认证，账号配置未变更。'
+                : '已取消认证，未能确认账号配置状态，请刷新供应商后检查。';
+          this.#auth = { state: controller.signal.aborted ? 'cancelled' : 'failed', message };
+        })
+        .finally(() => { this.#authDone = null; this.#authChannel = null; this.#cancelAuth = null; this.#onChange(); });
+      const timeout = setTimeout(() => controller.abort(), 10 * 60_000); timeout.unref();
+      this.#authDone = done.finally(() => clearTimeout(timeout));
+      this.#cancelAuth = () => controller.abort();
+      return this.snapshot();
+    } finally { this.#mutating = false; }
   }
   #cancelAuth: (() => void) | null = null;
   cancelLogin() { this.#cancelAuth?.(); return this.snapshot(); }
@@ -236,23 +248,27 @@ export class PiHost implements AgentRuntime {
     if (this.#auth.state === 'cancelling') throw new UserError('认证正在取消，不能继续提交。', 409);
     if (this.#auth.state !== 'running' || !this.#auth.prompt || !this.#authChannel) throw new UserError('当前没有待填写的供应商认证信息。');
     if (this.#auth.prompt.type === 'select' && !this.#auth.prompt.options.some(option => option.id === value)) throw new UserError('请选择有效认证选项。');
-    if (this.#auth.prompt.type !== 'select' && !value.trim()) throw new UserError('请输入非空的认证信息，不能直接跳过 API Key。');
+    if ((this.#auth.prompt.type === 'secret' || this.#auth.prompt.type === 'manual_code') && !value.trim()) {
+      throw new UserError('请输入非空的认证信息，不能直接跳过 API Key。');
+    }
     this.#authChannel.send({ kind: 'auth_reply', value }); this.#auth = { ...this.#auth, prompt: null }; return this.snapshot();
   }
   dismissAuth() {
-    if (this.#auth.state === 'running') throw new UserError('请先完成或取消认证。', 409);
+    if (this.#auth.state === 'running' || this.#auth.state === 'cancelling' || this.#authDone !== null) {
+      throw new UserError('请先完成或取消认证。', 409);
+    }
     this.#auth = { state: 'idle' };
     this.#authProvider = null;
     return this.snapshot();
   }
   async disconnect(providerId: string) {
-    if (this.#backgroundRefresh) await this.#stopBackgroundRefresh();
     this.#configIdle();
     const epoch = this.#claimCatalog();
-    const provider = this.#catalog.find(item => item.id === providerId);
-    if (!provider?.configured) throw new UserError('该供应商未配置认证，无需断开。');
     this.#mutating = true;
     try {
+      if (this.#backgroundRefresh) await this.#stopBackgroundRefresh();
+      const provider = this.#catalog.find(item => item.id === providerId);
+      if (!provider?.configured) throw new UserError('该供应商未配置认证，无需断开。');
       let nextCatalog: PiCatalog | null = null;
       await this.#perform({ kind: 'logout', directory: this.#directory, provider: providerId }, this.#directory, message => {
         if (message.kind === 'catalog') nextCatalog = message.catalog;
@@ -281,16 +297,44 @@ export class PiHost implements AgentRuntime {
       throw new UserError('Agent 模型或认证不可用，请检查设置。', 409);
     return { ...selection, timeoutMinutes: this.#settings.timeoutMinutes, maxTurns: this.#settings.maxTurns };
   }
+  #trackChannel(marker: string, entry: PiWorkerEntry): PiChannel {
+    const raw = this.#spawn(marker, entry);
+    const listeners: Array<(code: number | null) => void> = [];
+    let resolved = false;
+    let exitCode: number | null = null;
+    let resolveExit!: () => void;
+    const exited = new Promise<void>(resolve => { resolveExit = resolve; });
+    const wrapper: PiChannel = {
+      send: message => raw.send(message),
+      onMessage: listener => raw.onMessage(listener),
+      onExit: listener => {
+        if (resolved) listener(exitCode);
+        else listeners.push(listener);
+      },
+      onSpawn: listener => raw.onSpawn(listener),
+      kill: () => raw.kill(),
+    };
+    this.#channelExits.set(wrapper, exited);
+    raw.onExit(code => {
+      if (resolved) return;
+      resolved = true;
+      exitCode = code;
+      this.#children.delete(wrapper);
+      resolveExit();
+      for (const listener of [...listeners]) listener(code);
+    });
+    return wrapper;
+  }
   openAgent(input: AgentOpen, onExit: (error: string | null) => void, onSpawn?: (pid:number)=>void) {
     this.executionSettings(input.settings);
-    const channel = this.#spawn(join(input.sessionDirectory, `process-${input.agentId}`), 'session');
+    const channel = this.#trackChannel(join(input.sessionDirectory, `process-${input.agentId}`), 'session');
     this.#children.add(channel);
     return residentProcess(channel, input, error => { this.#children.delete(channel); onExit(error); }, onSpawn);
   }
   #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput, channel: PiChannel) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
     if (signal.aborted) return Promise.reject(new UserError('模型操作已停止。'));
     let channel: PiChannel;
-    try { channel = this.#spawn(marker, 'control'); } catch { return Promise.reject(new UserError('无法启动模型服务。')); }
+    try { channel = this.#trackChannel(marker, 'control'); } catch { return Promise.reject(new UserError('无法启动模型服务。')); }
     this.#children.add(channel); spawned?.(channel);
     return new Promise<void>((resolve, reject) => {
       let settled = false; let done = false; let error: Error | null = null;
@@ -317,7 +361,7 @@ export class PiHost implements AgentRuntime {
       });
       channel.onExit(finish);
       signal.addEventListener('abort', abort, { once: true });
-      if (signal.aborted) abort();
+      if (signal.aborted) { abort(); return; }
       try { channel.send(input); } catch { error = new UserError('无法启动模型服务。'); channel.kill(); }
     });
   }
@@ -334,7 +378,7 @@ export class PiHost implements AgentRuntime {
     }
     const children = [...this.#children];
     if (!children.length) return;
-    const exited = Promise.all(children.map(channel => new Promise<void>(resolve => channel.onExit(() => resolve()))));
+    const exited = Promise.all(children.map(channel => this.#channelExits.get(channel) ?? Promise.resolve()));
     for (const channel of children) channel.kill();
     if (await settleWithin(exited, 5000)) return;
     for (const channel of this.#children) channel.kill();

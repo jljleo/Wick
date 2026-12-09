@@ -567,7 +567,10 @@ describe('WALLA island drawer', () => {
     expect(input).toHaveValue('组合输入');
     await userEvent.keyboard('{Escape}');
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
-    expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]);
+    const dirtyCalls = fake.recordCalls('setCompanionDraftDirty').map(call => call[0]);
+    expect(dirtyCalls).toContainEqual({ dirty: true });
+    // S07-2：抽屉随收起卸载，必须把宿主的草稿保护归还，否则写穿透会被永久拒绝。
+    expect(dirtyCalls.at(-1)).toEqual({ dirty: false });
   });
 
   test('内层弹层优先消费 Esc，空草稿下一次 Esc 收拢抽屉', async () => {

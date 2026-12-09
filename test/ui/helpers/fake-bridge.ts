@@ -337,11 +337,14 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   reportRendererEvent(input: Parameters<GoalLeadApi['reportRendererEvent']>[0]) { return this.run('reportRendererEvent', [input], () => {}); }
   getAgentState() { return this.run('getAgentState', [], () => clone(this.agentState)); }
   selectModel(input: Parameters<GoalLeadApi['selectModel']>[0]) { return this.run('selectModel', [input], () => {
-    const { taskId, ...settings } = input;
-    void taskId;
-    this.agentState.settings = clone(settings);
+    this.agentState.settings = clone(input);
     this.sync('agent');
     return clone(this.agentState);
+  }); }
+  selectTaskModel(input: Parameters<GoalLeadApi['selectTaskModel']>[0]) { return this.run('selectTaskModel', [input], () => {
+    const task = this.task(input.taskId);
+    this.sync('workspace');
+    return clone(task);
   }); }
   refreshProviders() { return this.run('refreshProviders', [], () => { this.sync('agent'); return clone(this.agentState); }); }
   connectProvider(provider: string, authType: 'api_key' | 'oauth') { return this.run('connectProvider', [provider, authType], () => {

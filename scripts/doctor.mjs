@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { access, readFile, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -23,15 +24,34 @@ export function redactSecrets(value) {
     .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED]@');
 }
 
+const PROFILE_DATA_FILES = [
+  join('data', 'tasks.sqlite'),
+  join('data', 'pi', 'settings.json'),
+  join('data', 'pi', 'auth.json'),
+  join('data', 'window-state.json'),
+  join('data', 'bridge.json'),
+];
+
+function hasProfileData(directory) {
+  return PROFILE_DATA_FILES.some(relativePath => existsSync(join(directory, relativePath)));
+}
+
 /**
- * Resolve GoalLead's Electron userData root directory matching src/electron/profile-paths.ts.
+ * Resolve WALLA's Electron userData root matching src/electron/profile-paths.ts.
+ * WALLA wins; the Wave 7 GoalLead directory is used only when it holds data and WALLA does not.
  */
 export function resolveUserDataDir(env = process.env, platform = process.platform, home = homedir()) {
   const override = env.GOALLEAD_USER_DATA_DIR?.trim();
   if (override) return { path: override, source: 'env:GOALLEAD_USER_DATA_DIR' };
-  if (platform === 'darwin') return { path: join(home, 'Library', 'Application Support', 'GoalLead'), source: 'default' };
-  if (platform === 'win32') return { path: join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'GoalLead'), source: 'default' };
-  return { path: join(env.XDG_CONFIG_HOME || join(home, '.config'), 'GoalLead'), source: 'default' };
+  const appData = platform === 'darwin'
+    ? join(home, 'Library', 'Application Support')
+    : platform === 'win32'
+      ? (env.APPDATA || join(home, 'AppData', 'Roaming'))
+      : (env.XDG_CONFIG_HOME || join(home, '.config'));
+  const walla = join(appData, 'WALLA');
+  const legacy = join(appData, 'GoalLead');
+  if (!hasProfileData(walla) && hasProfileData(legacy)) return { path: legacy, source: 'legacy:GoalLead' };
+  return { path: walla, source: 'default' };
 }
 
 function parseTimestampMs(value) {
@@ -405,7 +425,7 @@ export async function collectDoctorReport({
   maxLogEntries = 20,
   now = Date.now(),
 } = {}) {
-  const resolved = userDataDir ? { path: userDataDir, source: 'override' } : resolveUserDataDir(env);
+  const resolved = userDataDir ? { path: userDataDir, source: 'override' } : resolveUserDataDir(env, platform);
   const exists = await access(resolved.path).then(() => true, () => false);
   const sdkCheck = await checkPiSdk({ rootDir });
   const globalPiVersion = await readGlobalPiVersion();

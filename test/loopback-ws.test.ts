@@ -28,14 +28,14 @@ function decodeServerFrame(buffer: Buffer): { opcode: number; payload: Buffer; t
   return { opcode, payload: buffer.subarray(offset, offset + len), totalBytes: offset + len };
 }
 
-async function openSocket(port: number): Promise<{
+async function openSocket(port: number, options: { allowHalfOpen?: boolean } = {}): Promise<{
   socket: net.Socket;
   readFrame: () => Promise<{ opcode: number; payload: Buffer }>;
   closed: Promise<void>;
 }> {
   const key = randomBytes(16).toString('base64');
   const expectedAccept = computeWsAcceptKey(key);
-  const socket = net.createConnection({ host: '127.0.0.1', port });
+  const socket = net.createConnection({ host: '127.0.0.1', port, allowHalfOpen: options.allowHalfOpen ?? false });
   let buffer: Buffer = Buffer.alloc(0);
   const waiters: Array<() => void> = [];
   socket.on('data', (chunk: string | Buffer) => {
@@ -146,6 +146,72 @@ test('heartbeatIntervalMs 设为 0 时不发送任何 Ping', async () => {
       new Promise<null>(resolve => setTimeout(() => resolve(null), 120)),
     ]);
     assert.equal(frame, null);
+  } finally {
+    client.socket.destroy();
+    await server.close();
+  }
+});
+
+function encodeClientDataFrame(opcode: number, fin: boolean, payload: Buffer): Buffer {
+  const first = (fin ? 0x80 : 0) | (opcode & 0x0f);
+  const len = payload.length;
+  assert.ok(len < 126, 'test payload stays short');
+  const mask = randomBytes(4);
+  const masked = Buffer.allocUnsafe(len);
+  for (let i = 0; i < len; i++) masked.writeUInt8(payload.readUInt8(i) ^ mask.readUInt8(i & 3), i);
+  return Buffer.concat([Buffer.from([first, 0x80 | len]), mask, masked]);
+}
+
+function encodeClientHeader(opcode: number, fin: boolean, len: number): Buffer {
+  const first = (fin ? 0x80 : 0) | (opcode & 0x0f);
+  assert.ok(len < 65536, 'test header stays under 16-bit length');
+  const head = len < 126
+    ? Buffer.from([first, 0x80 | len])
+    : Buffer.from([first, 0x80 | 126, len >> 8, len & 0xff]);
+  return Buffer.concat([head, randomBytes(4)]);
+}
+
+test('S04-2：对端只发关闭帧不关 TCP 时 close() 仍在有界时间内结束', async () => {
+  const server = new LoopbackWsServer({ port: 0, heartbeatIntervalMs: 0, onConnection: () => {} });
+  const port = await server.start();
+  // allowHalfOpen：对端收到 FIN 也不自动关自己的写端，模拟真实的半关闭悬挂连接。
+  const client = await openSocket(port, { allowHalfOpen: true });
+  try {
+    client.socket.write(encodeClientFrame(0x8, Buffer.from([0x03, 0xe8])));
+    const echoed = await client.readFrame();
+    assert.equal(echoed.opcode, 0x8, '服务端已处理关闭帧并把连接从活动集摘除');
+    const started = Date.now();
+    await Promise.race([
+      server.close(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('close 未在有界时间内结束')), 2000)),
+    ]);
+    assert.ok(Date.now() - started < 1500, '关闭必须依赖自身销毁计时器，而不是等待对端关 TCP');
+    client.socket.destroy();
+  } finally {
+    client.socket.destroy();
+    await server.close();
+  }
+});
+
+test('S04-7：续帧声明长度超限时在解帧头即以 1009 拒绝，不等待完整 payload', async () => {
+  const server = new LoopbackWsServer({ port: 0, maxPayloadBytes: 64, heartbeatIntervalMs: 0, onConnection: () => {} });
+  const port = await server.start();
+  const client = await openSocket(port);
+  try {
+    client.socket.write(encodeClientDataFrame(0x1, false, Buffer.alloc(40, 0x61)));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    // 只发续帧头：两帧各自 40 字节不超限，累计 80 > 64，服务端不得等到续帧 payload 到齐。
+    client.socket.write(encodeClientHeader(0x0, false, 40));
+    let code: number | null = null;
+    const deadline = Date.now() + 500;
+    while (Date.now() < deadline && code === null) {
+      const frame = await Promise.race([
+        client.readFrame(),
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 200)),
+      ]);
+      if (frame && frame.opcode === 0x8) code = frame.payload.length >= 2 ? frame.payload.readUInt16BE(0) : 1005;
+    }
+    assert.equal(code, 1009);
   } finally {
     client.socket.destroy();
     await server.close();

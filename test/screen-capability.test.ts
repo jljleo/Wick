@@ -421,3 +421,83 @@ test('未消费的暂存图片超过 stagedTtlMs 后被惰性与定时清理，�
     await f.close();
   }
 });
+
+test('C7：dispose 也必须清空暂存池，避免停机后图片常驻内存', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({
+    port: screenPort(), preferences: new ScreenPreferences(f.dataDirectory),
+  });
+  try {
+    await capability.stageRawImage({ source: 'paste', label: '图', bytes: png });
+    capability.dispose();
+    assert.deepEqual(capability.listStaged(), []);
+  } finally {
+    capability.shutdown();
+    await f.close();
+  }
+});
+
+test('S06-5 & S06-15：consumeForRun 与 restoreOnAbort 串行互斥防丢图与孤儿文件，shutdown 清理暂存池', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({
+    port: screenPort(),
+    preferences: new ScreenPreferences(f.dataDirectory),
+  });
+  const sessionDir = join(f.dataDirectory, 'browser-tasks', randomUUID());
+  const controller = new AbortController();
+  const run = {
+    session: { sessionId: randomUUID(), directory: sessionDir },
+    runId: randomUUID(),
+    signal: controller.signal,
+    active: () => !controller.signal.aborted,
+  };
+  try {
+    const first = await capability.stageRawImage({ source: 'paste', label: '图1', bytes: png });
+    const second = await capability.stageRawImage({ source: 'paste', label: '图2', bytes: png });
+    const consumePromise = capability.consumeForRun(run, [first.id, second.id], { ephemeral: false });
+    // Abort concurrently while consumeForRun is awaiting disk I/O
+    controller.abort();
+    const restorePromise = capability.restoreOnAbort(run.runId);
+    await assert.rejects(consumePromise, /停止/);
+    await restorePromise;
+    assert.deepEqual(
+      capability.listStaged().map(i => i.id).sort(),
+      [first.id, second.id].sort(),
+      '并发中止不得丢失暂存图片',
+    );
+    assert.deepEqual(await readdir(sessionDir).catch(() => []), [], '并发中止不得遗留孤儿文件');
+
+    capability.shutdown();
+    assert.deepEqual(capability.listStaged(), []);
+  } finally {
+    capability.shutdown();
+    await f.close();
+  }
+});
+
+test('⑤：Run 串行锁在队尾按身份清理，不残留也不误删后继锁', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({
+    port: screenPort(),
+    preferences: new ScreenPreferences(f.dataDirectory),
+  });
+  const sessionDir = join(f.dataDirectory, 'browser-tasks', randomUUID());
+  const run = capabilityRun(sessionDir);
+  const locks = capability as unknown as { locks: Map<string, Promise<unknown>> };
+  try {
+    for (let index = 0; index < 3; index += 1) {
+      const current = index === 0 ? run : capabilityRun(sessionDir);
+      const image = await capability.stageRawImage({ source: 'paste', label: `图${index}`, bytes: png });
+      await capability.consumeForRun(current, [image.id], { ephemeral: true });
+      // 同一个 Run 上并发排队：队尾清理必须按身份判定，不能把后继链一起删掉。
+      await Promise.all([
+        capability.restoreOnAbort(current.runId),
+        capability.restoreOnAbort(current.runId),
+      ]);
+      assert.equal(locks.locks.size, 0, '队列跑完必须按身份回收锁，否则每个 run 都会留下一条悬挂的 Promise 链');
+    }
+  } finally {
+    capability.shutdown();
+    await f.close();
+  }
+});

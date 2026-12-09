@@ -49,7 +49,15 @@ function isAllowedHttpUrl(raw) {
   }
 }
 
-async function loadConfig() {
+let configLoading = null;
+
+function loadConfig() {
+  // MV3 冷启动会并发调用：共享同一次读取，避免两次都生成 browserId 互相覆盖。
+  configLoading ??= loadConfigOnce().finally(() => { configLoading = null; });
+  return configLoading;
+}
+
+async function loadConfigOnce() {
   const stored = await chrome.storage.local.get(['browserId', 'pairingToken', 'pairingBlocked', 'port', 'manualDisconnect']);
   const browserName = detectBrowserName();
   let browserId = typeof stored.browserId === 'string' ? stored.browserId.trim() : '';
@@ -208,7 +216,7 @@ async function handleHostCommand(cmd) {
     if (typeof cmd.pairingToken !== 'string' || !cmd.pairingToken) return;
     await chrome.storage.local.set({ pairingToken: cmd.pairingToken, pairingBlocked: '', manualDisconnect: false });
     manualDisconnect = false;
-    ensureKeepAliveAlarm();
+    await ensureKeepAliveAlarm();
     authenticated = true;
     status = 'connected';
     lastError = '';
@@ -266,9 +274,19 @@ async function handleHostCommand(cmd) {
       return;
     }
     if (cmd.type === 'debugger_attach') {
+      const socket = ws;
       if (!attachedTabs.has(cmd.tabId)) {
         await chrome.debugger.attach({ tabId: cmd.tabId }, '1.3');
         attachedTabs.add(cmd.tabId);
+        // 附加后自检归属：标签页关闭或发起命令的连接已断开时立刻解除，避免调试器长期挂在幽灵标签上。
+        try {
+          await chrome.tabs.get(cmd.tabId);
+          if (!authenticated || ws !== socket) throw new Error('调试连接已断开，已解除附加。');
+        } catch (error) {
+          attachedTabs.delete(cmd.tabId);
+          await chrome.debugger.detach({ tabId: cmd.tabId }).catch(() => {});
+          throw error;
+        }
       }
       sendJson({ type: 'response', id, ok: true });
       return;
@@ -422,8 +440,8 @@ async function reconnectNow(reason) {
   closeActiveSocket(1000, reason);
   manualDisconnect = false;
   reconnectAttempt = 0;
-  ensureKeepAliveAlarm();
   await chrome.storage.local.set({ pairingBlocked: '', manualDisconnect: false });
+  await ensureKeepAliveAlarm();
   await connect();
   return getStatus();
 }
@@ -432,7 +450,13 @@ async function handlePopupMessage(message) {
   if (!message || typeof message.type !== 'string') return getStatus();
   if (message.type === 'get_status') return getStatus();
   if (message.type === 'save_port') {
-    await chrome.storage.local.set({ port: normalizePort(message.port) });
+    const nextPort = Number(message.port);
+    if (!Number.isInteger(nextPort) || nextPort < 1 || nextPort > 65535) {
+      lastError = '端口必须是 1 到 65535 之间的整数。';
+      notifyPopup();
+      return getStatus();
+    }
+    await chrome.storage.local.set({ port: nextPort });
     return reconnectNow('Reconfiguring bridge');
   }
   if (message.type === 'reconnect') return reconnectNow('Manual reconnect');
@@ -443,19 +467,24 @@ async function handlePopupMessage(message) {
   return getStatus();
 }
 
-function ensureKeepAliveAlarm() {
-  Promise.resolve(chrome.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 })).catch(() => {});
+async function ensureKeepAliveAlarm() {
+  if (manualDisconnect) return;
+  // 被吊销/拒绝/过期阻断的扩展不得保活重连：闹钟只服务于仍持有授权的会话。
+  const { pairingBlocked } = await chrome.storage.local.get(['pairingBlocked']).catch(() => ({}));
+  if (manualDisconnect || (typeof pairingBlocked === 'string' && pairingBlocked)) return;
+  await Promise.resolve(chrome.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 })).catch(() => {});
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  ensureKeepAliveAlarm();
-  void connect();
-});
+async function startBridge() {
+  const stored = await chrome.storage.local.get(['manualDisconnect']).catch(() => ({}));
+  if (stored.manualDisconnect === true) return;
+  await ensureKeepAliveAlarm();
+  await connect();
+}
 
-chrome.runtime.onStartup.addListener(() => {
-  ensureKeepAliveAlarm();
-  void connect();
-});
+chrome.runtime.onInstalled.addListener(() => { void startBridge(); });
+
+chrome.runtime.onStartup.addListener(() => { void startBridge(); });
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm?.name !== ALARM_NAME) return;
@@ -537,5 +566,4 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return true;
 });
 
-ensureKeepAliveAlarm();
-void connect();
+void startBridge();

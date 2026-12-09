@@ -46,6 +46,28 @@ test('模型目录从 pi-ai 原生 input 计算视觉能力并保留账号目录
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('B3：打开失败后关闭只触发一次退出', async () => {
+  const outputs: Array<{ kind: string }> = [];
+  let exits = 0;
+  const worker = residentWorker(
+    message => outputs.push(message as { kind: string }),
+    () => { exits += 1; },
+    async () => { throw new Error('open failed'); },
+  );
+  await worker.receive({
+    kind: 'agent_open',
+    input: {
+      agentId: randomUUID(), cwd: tmpdir(), directory: tmpdir(), sessionDirectory: tmpdir(),
+      sessionFile: null, instructions: '',
+      settings: { provider: 'fixture', model: 'text', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 },
+    },
+  });
+  assert.equal(outputs.some(message => message.kind === 'agent_error'), true);
+  assert.equal(exits, 1);
+  await worker.receive({ kind: 'agent_close' });
+  assert.equal(exits, 1, '关闭幂等：已经退出的 worker 不得重复退出');
+});
+
 test('residentProcess 与 residentWorker 完整透传五张图片、阅后即焚标记和纯文本轮次', async () => {
   const runs: Array<{ text: string; images?: PromptImage[]; ephemeralImages?: boolean }> = [];
   let listener: ((message: unknown) => void) | undefined;

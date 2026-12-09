@@ -39,14 +39,14 @@ export function parseStoredPiSettings(raw: unknown): PiSettings {
 export const piCatalogSchema = z.array(z.object({ id: z.string(), name: z.string(),
   authTypes: z.array(z.enum(['api_key', 'oauth'])),
   models: z.array(z.object({ id: z.string(), name: z.string(), thinkingLevels: z.array(thinkingLevelSchema),
-    supportsImage: z.boolean().default(false) })), configured: z.boolean(),
+    supportsImage: z.boolean().default(false) }).strict()), configured: z.boolean(),
   warning: z.string().max(500).optional(),
-}));
+}).strict());
 export type PiCatalog = z.infer<typeof piCatalogSchema>;
 export const piPromptSchema = z.object({
   type: z.enum(['text', 'secret', 'select', 'manual_code']), message: z.string(),
-  options: z.array(z.object({ id: z.string(), label: z.string() })),
-});
+  options: z.array(z.object({ id: z.string(), label: z.string() }).strict()),
+}).strict();
 export type PiPrompt = z.infer<typeof piPromptSchema>;
 export type PiAuthState = { state: 'idle' } | { state: 'running'; message: string; url: string | null; code: string | null; prompt: PiPrompt | null }
   | { state: 'cancelling' | 'succeeded' | 'failed' | 'cancelled'; message: string };
@@ -62,12 +62,12 @@ export const piWorkerInputSchema = z.discriminatedUnion('kind', [
 ]);
 export type PiWorkerInput = z.infer<typeof piWorkerInputSchema>;
 export const piWorkerOutputSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('catalog'), catalog: piCatalogSchema }),
-  z.object({ kind: z.literal('probe_result'), ok: z.boolean(), message: z.string().max(500) }),
-  z.object({ kind: z.literal('auth'), message: z.string(), url: z.string().nullable(), code: z.string().nullable() }),
-  z.object({ kind: z.literal('prompt'), prompt: piPromptSchema.nullable() }),
-  z.object({ kind: z.literal('done') }),
-  z.object({ kind: z.literal('auth_state'), provider: z.string(), configured: z.boolean() }),
-  z.object({ kind: z.literal('error'), message: z.string() }),
+  z.object({ kind: z.literal('catalog'), catalog: piCatalogSchema }).strict(),
+  z.object({ kind: z.literal('probe_result'), ok: z.boolean(), message: z.string().max(500) }).strict(),
+  z.object({ kind: z.literal('auth'), message: z.string(), url: z.string().nullable(), code: z.string().nullable() }).strict(),
+  z.object({ kind: z.literal('prompt'), prompt: piPromptSchema.nullable() }).strict(),
+  z.object({ kind: z.literal('done') }).strict(),
+  z.object({ kind: z.literal('auth_state'), provider: z.string(), configured: z.boolean() }).strict(),
+  z.object({ kind: z.literal('error'), message: z.string() }).strict(),
 ]);
 export type PiWorkerOutput = z.infer<typeof piWorkerOutputSchema>;

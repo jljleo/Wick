@@ -24,7 +24,7 @@ const messages: Record<ModelFailure['code'], string> = {
   unknown: '模型请求失败。请查看技术详情并重试；如持续失败，请检查模型配置。',
 };
 
-function redact(detail: string) {
+export function redact(detail: string) {
   return detail
     .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [已隐藏]')
     .replace(/\b(authorization)\s*[:=]\s*(?:bearer|basic|digest|token)?\s*[^\s,;]+/gi, '$1=[已隐藏]')

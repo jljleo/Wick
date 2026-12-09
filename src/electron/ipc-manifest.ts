@@ -27,6 +27,7 @@ export const IPC_MANIFEST = {
   reportRendererEvent: { channel: 'diagnostics:renderer', packArgs: 'single' },
   getAgentState: { channel: 'agent:get', packArgs: 'none' },
   selectModel: { channel: 'agent:model', packArgs: 'single', syncScope: 'agent' },
+  selectTaskModel: { channel: 'tasks:model', packArgs: 'single', syncScope: 'workspace' },
   refreshProviders: { channel: 'providers:refresh', packArgs: 'none', syncScope: 'agent' },
   connectProvider: { channel: 'providers:connect', packArgs: 'providerAuthType', syncScope: 'agent' },
   replyProviderAuth: { channel: 'providers:reply', packArgs: 'authReply', syncScope: 'agent' },

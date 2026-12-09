@@ -22,7 +22,8 @@ export type InterventionDeps = {
   assertWritable: (taskId: string) => void;
   hasExecuting: () => boolean;
   markAction: (sessionId: string, action: string) => void;
-  resume: (input: { sessionId: string; text: string }) => void;
+  /** Prepares the resumed Run inside the caller's transaction and returns the deferred scheduler kick. */
+  resume: (input: { sessionId: string; text: string }) => () => void;
   onChange: (urgent: boolean) => void;
 };
 
@@ -59,6 +60,13 @@ export class InterventionCoordinator {
     return this.#wait(`${ctx.sessionId}:${request.requestId}`, { ...ctx, kind: 'user_input', plan: null, request });
   }
 
+  /** 调度失败时 Run 已由 Workbench 收敛为 failed 并发出事件，调用方不应再收到半提交错误。 */
+  #kick(schedule: (() => void) | null | undefined) {
+    try {
+      schedule?.();
+    } catch { /* failure already recorded on the Run */ }
+  }
+
   answerPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }) {
     this.#deps.taskTarget(input.taskId, input.sessionId);
     this.#deps.assertWritable(input.taskId);
@@ -68,16 +76,19 @@ export class InterventionCoordinator {
       '找不到等待处理的方案或版本已失效。', event => event.plan !== undefined);
     const source = live?.plan ?? persisted!.plan!;
     const plan = { ...source, phase: input.accepted ? 'accepted' as const : 'rejected' as const };
-    if (!live) {
-      this.#resume(input.sessionId,
-        `应用恢复后处理此前未确认方案。用户已${input.accepted ? '确认' : '拒绝'} PlanId=${plan.planId} revision=${plan.revision}。\n方案摘要：${plan.summary}\n方案详情：${plan.details}\n请在同一任务中基于保存的会话和当前页面状态继续；若方案被拒绝，不得按旧方案执行。如仍需人工，请生成新的结构化请求。`);
-    }
-    this.#deps.agents.event(input.sessionId, live?.runId ?? persisted!.runId, {
-      kind: input.accepted ? 'change' : 'status',
-      text: input.accepted ? `方案 ${plan.revision} 已确认` : `方案 ${plan.revision} 未接受`,
-      exitCode: null,
-      plan,
+    const resumeText = `应用恢复后处理此前未确认方案。用户已${input.accepted ? '确认' : '拒绝'} PlanId=${plan.planId} revision=${plan.revision}。\n方案摘要：${plan.summary}\n方案详情：${plan.details}\n请在同一任务中基于保存的会话和当前页面状态继续；若方案被拒绝，不得按旧方案执行。如仍需人工，请生成新的结构化请求。`;
+    // 终态事件与接续 Run 的 startTurn 必须一起提交：只写一半就会出现“回答已记录但没有执行”或“执行了但回答丢失”。
+    const schedule = this.#deps.agents.transaction(() => {
+      const kick = live ? null : this.#resume(input.sessionId, resumeText);
+      this.#deps.agents.event(input.sessionId, live?.runId ?? persisted!.runId, {
+        kind: input.accepted ? 'change' : 'status',
+        text: input.accepted ? `方案 ${plan.revision} 已确认` : `方案 ${plan.revision} 未接受`,
+        exitCode: null,
+        plan,
+      });
+      return kick;
     });
+    this.#kick(schedule);
     if (live) {
       this.#waiting.delete(`${input.sessionId}:${input.planId}:${input.revision}`);
       live.resolve({ kind: 'plan', planId: plan.planId, revision: plan.revision, accepted: input.accepted });
@@ -94,6 +105,7 @@ export class InterventionCoordinator {
     const answer = userAnswerSchema.parse(input.answer);
     const request = live?.request ?? persisted!.interaction!.request;
     validateAnswer(request, answer);
+    let resumeText: string | null = null;
     if (!live) {
       const response = request.kind === 'questions'
         ? request.questions.flatMap(question => {
@@ -103,15 +115,20 @@ export class InterventionCoordinator {
           return [`问题：${question.prompt}\n问题ID：${question.id}\n选项：${option ? `${option.label} (${option.id})` : '未选择'}\n回答：${reply.text ?? ''}`];
         }).join('\n\n')
         : JSON.stringify(answer);
-      this.#resume(input.sessionId,
-        `应用恢复后继续此前中断的人工请求。原请求：${request.prompt}\n用户已明确回答：${response}\n请在同一任务中基于保存的会话和当前页面状态继续，不要假定中断前未确认的浏览器动作已成功。如仍需人工，请生成新的结构化请求。`);
+      resumeText = `应用恢复后继续此前中断的人工请求。原请求：${request.prompt}\n用户已明确回答：${response}\n请在同一任务中基于保存的会话和当前页面状态继续，不要假定中断前未确认的浏览器动作已成功。如仍需人工，请生成新的结构化请求。`;
     }
-    this.#deps.agents.event(input.sessionId, live?.runId ?? persisted!.runId, {
-      kind: 'status',
-      text: '用户已处理人工请求',
-      exitCode: null,
-      interaction: { requestId: request.requestId, phase: 'answered', request, answer, reason: null },
+    // 同上：终态事件与接续 startTurn 在同一事务提交后才调度，避免半写状态触发重复执行。
+    const schedule = this.#deps.agents.transaction(() => {
+      const kick = resumeText ? this.#resume(input.sessionId, resumeText) : null;
+      this.#deps.agents.event(input.sessionId, live?.runId ?? persisted!.runId, {
+        kind: 'status',
+        text: '用户已处理人工请求',
+        exitCode: null,
+        interaction: { requestId: request.requestId, phase: 'answered', request, answer, reason: null },
+      });
+      return kick;
     });
+    this.#kick(schedule);
     if (live) {
       this.#waiting.delete(`${input.sessionId}:${input.requestId}`);
       live.resolve({ kind: 'user_input', requestId: request.requestId, answer });
@@ -172,8 +189,8 @@ export class InterventionCoordinator {
     return found;
   }
 
-  #resume(sessionId: string, text: string) {
-    this.#deps.resume({ sessionId, text });
+  #resume(sessionId: string, text: string): () => void {
+    return this.#deps.resume({ sessionId, text });
   }
 
   #terminate(waiter: Waiter, reason: string) {

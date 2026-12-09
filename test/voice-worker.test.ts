@@ -222,6 +222,129 @@ test('主进程构建产物及其共享 chunk 不包含 sherpa-onnx-node 运行�
   assert.ok(visited.size >= 2, `期望检查 main.mjs 及至少一个共享 chunk，实际仅检查 ${visited.size} 个文件`);
 });
 
+test('S06-13：旧 Worker 的迟到消息不污染状态，关闭期间的新请求必须等待收尾', async () => {
+  let releaseShutdown: (() => void) | undefined;
+  const { client, workers } = createClient({
+    requestTimeoutMs: 400,
+    reply: message => ({ id: message['id'], ok: true, data: {} }),
+    onPost: (message, control) => {
+      if (message['type'] === 'shutdown') {
+        releaseShutdown = () => control.emitMessage({ id: message['id'], ok: true, data: {} });
+        return;
+      }
+      queueMicrotask(() => control.emitMessage({ id: message['id'], ok: true, data: {} }));
+    },
+  });
+  await client.initStt(initInput);
+  const stale = workers[0]!;
+  const closing = client.shutdown();
+  const pending = client.initStt(initInput);
+  await settle();
+  assert.equal(workers.length, 1, '收尾期间不得同时 fork 新 Worker');
+  releaseShutdown?.();
+  await closing;
+  await pending;
+  assert.equal(stale.killed, true);
+  assert.equal(workers.length, 2, '收尾完成后新请求必须重启 Worker 而不是报错');
+
+  await client.initStt(initInput);
+  assert.equal(workers.length, 2);
+  assert.equal(client.getStatus(), 'ready');
+  stale.emitMessage({ id: 'voice-1', ok: false, code: 'boom', message: 'stale' });
+  assert.equal(client.getStatus(), 'ready', '旧 Worker 的迟到错误不得改写当前状态');
+});
+
+test('S06-12：重复初始化识别引擎不会驱逐已缓存的 Kokoro TTS', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-voice-reuse-'));
+  const fakeModule = join(directory, 'sherpa-fake.cjs');
+  const hook = join(directory, 'redirect.cjs');
+  const capture = join(directory, 'capture.jsonl');
+  await writeFile(hook, `
+const Module = require('node:module');
+const original = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  if (request === 'sherpa-onnx-node') return ${JSON.stringify(fakeModule)};
+  return original.call(this, request, ...rest);
+};
+`);
+  await writeFile(fakeModule, `
+const fs = require('node:fs');
+const capture = process.env.VOICE_CAPTURE;
+const record = value => fs.appendFileSync(capture, JSON.stringify(value) + '\\n');
+class Vad {
+  constructor() { record({ event: 'vad_init' }); }
+  acceptWaveform() {}
+  isEmpty() { return true; }
+  isDetected() { return false; }
+  front() { return undefined; }
+  pop() {}
+  flush() {}
+  clear() {}
+}
+class OfflineRecognizer {
+  constructor() { record({ event: 'stt_init' }); }
+  createStream() { return { acceptWaveform() {} }; }
+  decode() {}
+  getResult() { return { text: '' }; }
+}
+class OfflineTts {
+  constructor() { record({ event: 'tts_init' }); this.numSpeakers = 4; }
+  generate() { return { samples: new Float32Array(0), sampleRate: 24000 }; }
+}
+module.exports = { Vad, OfflineRecognizer, OfflineTts };
+`);
+  const stt = join(directory, 'stt');
+  const tts = join(directory, 'tts');
+  await mkdir(stt, { recursive: true });
+  await mkdir(tts, { recursive: true });
+  for (const name of ['model.int8.onnx', 'tokens.txt']) await writeFile(join(stt, name), name);
+  for (const name of ['model.onnx', 'voices.bin', 'tokens.txt']) await writeFile(join(tts, name), name);
+  const vadModel = join(directory, 'silero_vad.onnx');
+  await writeFile(vadModel, 'vad');
+
+  await writeFile(capture, '');
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_OPTIONS: `--require ${hook}`,
+    VOICE_CAPTURE: capture,
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = fork(join(dist, 'voice-worker.mjs'), [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  let stderr = '';
+  child.stderr?.setEncoding('utf8').on('data', chunk => { stderr += String(chunk); });
+  const messages: Frame[] = [];
+  child.on('message', message => { messages.push(message as Frame); });
+  let seq = 0;
+  const request = async (frame: Frame): Promise<Frame> => {
+    const id = `reuse-${(seq += 1)}`;
+    child.send({ ...frame, id });
+    const started = Date.now();
+    while (Date.now() - started < 20000) {
+      const found = messages.find(message => message['id'] === id);
+      if (found) return found;
+      await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 20));
+    }
+    throw new Error(`voice-worker 未响应 ${id}\n${stderr}`);
+  };
+  try {
+    const first = await request({ type: 'init_stt', vadModelPath: vadModel, sttModelDir: stt, languageHint: 'auto' });
+    assert.equal(first['ok'], true, stderr);
+    assert.equal((await request({ type: 'synthesize_tts', ttsModelDir: tts, text: '你好', speed: 1 }))['ok'], true, stderr);
+    assert.equal((await request({ type: 'init_stt', vadModelPath: vadModel, sttModelDir: stt, languageHint: 'auto' }))['ok'], true, stderr);
+    assert.equal((await request({ type: 'synthesize_tts', ttsModelDir: tts, text: '再见', speed: 1 }))['ok'], true, stderr);
+    const records = (await readFile(capture, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as Frame);
+    assert.equal(records.filter(entry => entry['event'] === 'tts_init').length, 1, 'TTS 必须复用，不得被 initStt 驱逐');
+    assert.equal(records.filter(entry => entry['event'] === 'stt_init').length, 2);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise<void>(resolvePromise => { child.once('exit', () => resolvePromise()); });
+      child.kill('SIGKILL');
+      await exited;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('真实 voice-worker 进程按协议返回结构化错误并在 shutdown 后退出 0', { timeout: 30000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-voice-worker-'));
   const env = { ...process.env };

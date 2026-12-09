@@ -463,3 +463,60 @@ test('生命周期命令仍严格串行，不得与 attach 抢跑', async () => 
     await relay.close();
   }
 });
+
+async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('waitFor timed out');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
+test('S04-6：断开连接归还 Runtime.enable 计数，且拒绝 disposeBrowserContext', async () => {
+  const relay = new CdpRelay({
+    async attachDebugger() {},
+    async detachDebugger() {},
+    async sendCdpCommand(_browserId, _tabId, method, params) {
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'tab', type: 'page', title: '', url: '' } };
+      const delay = Number((params as { delay?: number } | undefined)?.delay ?? 0);
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      return {};
+    },
+    onCdpEvent() { return () => {}; },
+  }, 'fixture', 1);
+  const endpoint = await relay.start();
+  const open = (socket: WebSocket) => new Promise<void>((resolve, reject) => {
+    socket.addEventListener('open', () => resolve(), { once: true });
+    socket.addEventListener('error', () => reject(new Error('WS open failed')), { once: true });
+  });
+  const stale = new WebSocket(endpoint);
+  let fresh: WebSocket | undefined;
+  try {
+    await open(stale);
+    // 旧连接：Runtime.enable 长时间挂起，同时排入一条 Runtime.evaluate 后立即断开。
+    stale.send(JSON.stringify({ id: 1, method: 'Runtime.enable', params: { delay: 400 } }));
+    stale.send(JSON.stringify({ id: 2, method: 'Runtime.evaluate', params: { delay: 400 } }));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    stale.close();
+    await new Promise(resolve => setTimeout(resolve, 60));
+
+    fresh = new WebSocket(endpoint);
+    await open(fresh);
+    // 新连接：慢命令与快命令并发时应由快命令先返回；只有残留的 runtimeEnabling 才会把两者串行化。
+    const responses: Array<{ id: number; error?: unknown }> = [];
+    fresh.addEventListener('message', event => responses.push(JSON.parse(String(event.data)) as { id: number }));
+    fresh.send(JSON.stringify({ id: 10, method: 'Runtime.evaluate', params: { delay: 150 } }));
+    fresh.send(JSON.stringify({ id: 11, method: 'Runtime.evaluate', params: {} }));
+    await waitFor(() => responses.some(response => response.id === 10) && responses.some(response => response.id === 11));
+    assert.deepEqual(responses.map(response => response.id), [11, 10], '取消的 Runtime.enable 不得让后续 Runtime 命令永久串行');
+
+    fresh.send(JSON.stringify({ id: 12, method: 'Target.disposeBrowserContext', params: { browserContextId: 'ctx' } }));
+    await waitFor(() => responses.some(response => response.id === 12));
+    const dispose = responses.find(response => response.id === 12);
+    assert.ok(dispose?.error, '中转不得允许外部销毁浏览器上下文');
+  } finally {
+    stale.close();
+    fresh?.close();
+    await relay.close();
+  }
+});

@@ -221,14 +221,17 @@ describe('WALLA companion', () => {
     await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
     const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
     await userEvent.click(within(list).getByRole('option', { name: /视觉模型/ }));
-    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+    await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toMatchObject({
       taskId: task.id,
-      agent: { provider: 'example', model: 'vision' },
+      provider: 'example',
+      model: 'vision',
     }));
     await userEvent.click(await screen.findByRole('button', { name: '高' }));
-    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+    await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toMatchObject({
       taskId: task.id,
-      agent: { provider: 'example', model: 'vision', thinkingLevel: 'high' },
+      provider: 'example',
+      model: 'vision',
+      thinkingLevel: 'high',
     }));
 
     await userEvent.keyboard('{Escape}');

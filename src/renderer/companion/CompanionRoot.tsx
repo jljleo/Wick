@@ -104,7 +104,12 @@ export function CompanionRoot(): JSX.Element {
   const quickLookTaskId = state?.previewTaskId ?? null;
   const showQuickLook = renderedSurface === 'input' && Boolean(quickLookTaskId);
   const renderedSurfaceRef = useRef(renderedSurface);
-  renderedSurfaceRef.current = renderedSurface;
+  // 表面切换会重排命中区域：残留的 hover/over 标记会让新表面误判鼠标仍在岛上。
+  if (renderedSurfaceRef.current !== renderedSurface) {
+    renderedSurfaceRef.current = renderedSurface;
+    hoveringRef.current = false;
+    overIslandRef.current = false;
+  }
 
   const clearTimer = (timer: { current: ReturnType<typeof setTimeout> | null }) => {
     if (timer.current !== null) {
@@ -292,6 +297,11 @@ export function CompanionRoot(): JSX.Element {
             onOpenChat={() => openDrawer('chat')}
             onOpenTasks={() => openDrawer('tasks')}
             onOpenWorkbench={openWorkbench}
+            onError={message => {
+              // 悬停胶囊里没有提示位，失败必须把抽屉叫出来才看得见。
+              setDropNotice(message);
+              openDrawer('chat');
+            }}
           />
         </IslandFrame>
       ) : renderedSurface === 'live_tasks' ? (

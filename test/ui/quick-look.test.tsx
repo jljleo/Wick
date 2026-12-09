@@ -161,3 +161,17 @@ test('已归档任务不可发送追问且解释原因', async () => {
   expect(screen.getByLabelText('继续微调')).toBeDisabled();
   expect(screen.getByTestId('quick-look-blocked-reason')).toHaveTextContent('任务已归档');
 });
+
+test('S09-7：暂停中的任务只接受 4,000 字干预，提交前拦截超长内容', async () => {
+  const fake = new FakeGoalLeadBridge();
+  const task = fake.seedTask({ title: '暂停中的追问', status: 'paused' });
+  cleanupBridge = fake.installAsWindowGlobal();
+  await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+  render(<QuickLookView taskId={task.id} onClose={() => {}} />);
+
+  const input = await screen.findByLabelText('继续微调');
+  expect(input).toHaveAttribute('maxLength', '4000');
+  await userEvent.type(input, '补充一句');
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => expect(fake.recordCalls('interveneTask')[0]?.[0]).toMatchObject({ taskId: task.id, text: '补充一句' }));
+});

@@ -16,7 +16,7 @@ import { BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import type { TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/storage/workspace-contract.ts';
 import { IPC_MANIFEST } from '../src/electron/ipc-manifest.ts';
 import { registerIpcActions } from '../src/electron/ipc-actions.ts';
-import type { IpcActionDependencies, RegisterIpcAction } from '../src/electron/ipc-actions.ts';
+import type { IpcActionDependencies, IpcInvokeMeta, RegisterIpcAction } from '../src/electron/ipc-actions.ts';
 import { Store, TASK_DATABASE } from '../src/storage/store.ts';
 
 const testDisplay = {
@@ -35,6 +35,8 @@ async function until(predicate: () => boolean | Promise<boolean>) {
 
 // Production main/Store/Workbench run unchanged. Electron OS surfaces and the Pi transport are the only test doubles.
 test('production Browser Agent IPC：无项目任务主链、任务管理和安全边界', async () => {
+  // 截图文件名必须符合 browser-<id>.png 契约。
+  const shot = `browser-${randomUUID()}.png`;
   const root = await mkdtemp(join(tmpdir(), 'goallead-main-ipc-'));
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   const profile = join(root, 'profile');
@@ -64,6 +66,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     authRunning: false,
     ready: false,
     loadMainGate: null as Promise<void> | null,
+    failMainLoads: 0,
     quit: false,
     failClose: false,
     hotkeyConflict: false,
@@ -122,7 +125,15 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       };
       harness.windows.push(this);
     }
-    async loadURL(url: string) { this.webContents.mainFrame.url = url; if (harness.windows.length === 2) harness.ready = true; if (harness.windows.length > 2 && harness.loadMainGate) await harness.loadMainGate; }
+    async loadURL(url: string) {
+      if (harness.failMainLoads > 0 && url.includes('window=main')) {
+        harness.failMainLoads -= 1;
+        throw new Error('main load failed');
+      }
+      this.webContents.mainFrame.url = url;
+      if (harness.windows.length === 2) harness.ready = true;
+      if (harness.windows.length > 2 && harness.loadMainGate) await harness.loadMainGate;
+    }
     getBounds() { return { ...this.bounds }; }
     setBounds(next: { x: number; y: number; width: number; height: number }) {
       this.boundsWrites += 1;
@@ -148,6 +159,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       return false;
     }
     isDestroyed() { return this.destroyed; }
+    destroy() { if (this.destroyed) return; this.destroyed = true; this.emit('closed'); }
     restore() {}
     focus() { this.focusCount += 1; }
     moveTop() {}
@@ -308,7 +320,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
             kind: 'change', text: '浏览器执行完成 · research', exitCode: 0,
             browserAction: {
               name: 'click', browserId: 'fixture-browser', tabId: 1, outcome: 'completed',
-              summary: '已点击 research 页面', screenshot: 'shot.png',
+              summary: '已点击 research 页面', screenshot: shot,
             },
           });
           request.onEvent({ kind: 'message', text: '流式片段', exitCode: null });
@@ -338,7 +350,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
               });
             } finally { harness.holding = false; }
           }
-          return { text: `Agent 回复：${request.text}` };
+          // Ticket 02：页面元数据走独立 contextPrompt，模型看到的仍是「元数据 + 用户原文」。
+          return { text: `Agent 回复：${request.contextPrompt ?? ''}${request.text}` };
         },
       };
     }
@@ -416,7 +429,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.showCount, 0);
     assert.equal(window.focusCount, 0);
     assert.equal(mainWindow.isVisible(), true);
-    assert.equal(mainWindow.showCount, 1);
+    // S05-11：冷启动不得抢焦点，只能用 showInactive 显示工作台。
+    assert.equal(mainWindow.showCount, 0);
+    assert.equal(mainWindow.inactiveCount, 1);
+    assert.equal(mainWindow.focusCount, 0);
     assert.deepEqual(harness.refreshes, [{ force: false }], '窗口打开后应后台执行常规自动检查');
     const beforeAsyncAgent = harness.pushed.length;
     harness.agentChanged?.();
@@ -684,7 +700,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.ok(first.messages.every(message => message.sessionId === task.primarySessionId));
     assert.deepEqual((await detail(other.id)).messages, []);
     assert.ok(first.events.some(event => event.kind === 'message'));
-    const screenshotEvent = first.events.find(event => event.browserAction?.screenshot === 'shot.png');
+    const screenshotEvent = first.events.find(event => event.browserAction?.screenshot === shot);
     assert.ok(screenshotEvent);
     assert.equal(screenshotEvent.agentId, task.primarySessionId);
     assert.equal(screenshotEvent.browserAction?.name, 'click');
@@ -704,10 +720,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const browserDirectory = join(profile, 'data', 'browser-tasks', task.primarySessionId);
     await mkdir(browserDirectory, { recursive: true });
     await writeFile(
-      join(browserDirectory, 'shot.png'),
+      join(browserDirectory, shot),
       Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
     );
-    const screenshot = { taskId: task.id, sessionId: task.primarySessionId, eventId: screenshotEvent.id, path: 'shot.png' };
+    const screenshot = { taskId: task.id, sessionId: task.primarySessionId, eventId: screenshotEvent.id, path: shot };
     assert.match(await value('tasks:screenshot', screenshot) as string, /^data:image\/png;base64,/);
     await rejected('tasks:screenshot', { ...screenshot, path: '../outside.png' }, 'GOALLEAD_403');
     await rejected('tasks:screenshot', { ...screenshot, path: 'unregistered.png' }, 'GOALLEAD_403');
@@ -1075,7 +1091,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       taskId: task.id, text: '关闭标签后的新发送', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 8 },
     }, 'GOALLEAD_404');
 
-    await rejected('browser:open-tab', { browserId: 'chrome-1', url: 'javascript:alert(1)' }, 'GOALLEAD_400');
+    // Ticket 02（S04-8）：打开标签页在 IPC 边界就用 safeUrl 拒绝非 HTTP(S) 链接。
+    await rejected('browser:open-tab', { browserId: 'chrome-1', url: 'javascript:alert(1)' }, 'INVALID_INPUT');
     await rejected('browser:open-tab', { browserId: 'chrome-1', url: 'https://example.com/', extra: true }, 'INVALID_INPUT');
     await rejected('browser:focus-tab', { browserId: 'chrome-1', tabId: -1 }, 'INVALID_INPUT');
     const untrustedTree = await call('browser:tree', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
@@ -1264,12 +1281,13 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.destroyed, false);
     const focusBeforeMain = window.focusCount;
     await value('window:main-open', { view: 'settings', settingsSection: 'browser' });
-    assert.equal(mainWindow.showCount, 2);
+    // 冷启动走 showInactive，所以这里计数从 1 开始（S05-11）。
+    assert.equal(mainWindow.showCount, 1);
     assert.equal(mainWindow.focusCount, 1);
     assert.equal(window.focusCount, focusBeforeMain);
     assert.ok(harness.pushed.some(item => JSON.stringify(item.payload) === JSON.stringify({ kind: 'navigate', view: 'settings', settingsSection: 'browser' })));
     harness.app.emit('activate');
-    assert.equal(mainWindow.showCount, 3);
+    assert.equal(mainWindow.showCount, 2);
     assert.equal(window.focusCount, focusBeforeMain);
     await value('window:companion-surface', { action: 'open_drawer', tab: 'chat' });
     mainWindow.emit('focus');
@@ -1323,16 +1341,21 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
 
     mainWindow.destroyed = true;
     mainWindow.emit('closed');
+    // S05-10：主窗加载失败必须销毁半成品窗口并允许重试，而不是留下死窗口。
+    harness.failMainLoads = 1;
+    await call('window:main-open', { view: 'workbench' });
+    await until(() => harness.windows.at(-1)?.destroyed === true);
+    assert.equal(harness.windows.at(-1)?.destroyed, true, '加载失败的主窗必须销毁并允许重试');
     let releaseMain: (() => void) | undefined;
     harness.loadMainGate = new Promise<void>(resolve => { releaseMain = resolve; });
     await value('window:main-open', { view: 'workbench' });
     await value('window:main-open', { view: 'settings', settingsSection: 'browser' });
     assert.ok(releaseMain);
     releaseMain();
-    await until(() => harness.windows.length === 3 && harness.windows[2]!.focusCount === 1);
-    assert.equal(harness.windows[2]?.webContents.mainFrame.url, 'goallead://app/index.html?window=main');
+    await until(() => harness.windows.length === 4 && harness.windows[3]!.focusCount === 1);
+    assert.equal(harness.windows[3]?.webContents.mainFrame.url, 'goallead://app/index.html?window=main');
     // 冷启动导航只有单一来源：新主窗调用 getCompanionState 时取走 pendingNavigation
-    const reopenedMain = harness.windows[2]!;
+    const reopenedMain = harness.windows[3]!;
     const reopenedEvent = { sender: reopenedMain.webContents, senderFrame: reopenedMain.webContents.mainFrame };
     const firstRead = await call('window:companion-state', undefined, reopenedEvent);
     assert.ok(firstRead.ok);
@@ -1624,6 +1647,10 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     await assert.rejects(hostApp.shutdown(), /runtime shutdown failed/);
     assert.equal(harness.quit, false, '公开 shutdown 不得伪造原生退出');
     assert.equal(app.listenerCount('before-quit'), 1, '失败后必须保留原生退出重试入口');
+    // S05-1：可重试收尾失败时，宿主不可逆资源必须全部存活，才能原地重试。
+    assert.equal(harness.trays[0]?.destroyed, false, '可重试收尾失败后不得销毁托盘');
+    assert.equal(harness.shortcuts.size, 1, '可重试收尾失败后必须保留全局热键');
+    assert.equal(handlers.size > 0, true, '可重试收尾失败后必须保留 IPC 处理器');
 
     await Promise.all([hostApp.shutdown(), hostApp.shutdown()]);
     await hostApp.shutdown();
@@ -1902,7 +1929,38 @@ test('restartBrowserBridge 注册且模型配置锁只按 configurationLocked �
   await assert.rejects(async () => handlers.get('disconnectProvider')?.({ provider: 'anthropic' }), /正在被运行中的任务使用/);
 });
 
-test('selectModel 在其它任务执行时仍可切换空闲任务，只有执行中的任务本身返回 409', async () => {
+test('S05-4：[X-3] 语音采集的发送方来源按每次调用传入，不落在共享字段上', async () => {
+  const operations = new Map<string, (input: unknown, meta: { senderIsMain: boolean }) => Promise<unknown>>();
+  const registerAction = (<T,>(method: string, _schema: unknown, operation: (input: T, meta: IpcInvokeMeta) => unknown) => {
+    operations.set(method, operation as (input: unknown, meta: { senderIsMain: boolean }) => Promise<unknown>);
+  }) as unknown as RegisterIpcAction;
+  const seen: Array<{ target: unknown; senderIsMain: boolean }> = [];
+  const voice = {
+    getState: async () => ({ settings: { voiceHotkey: 'RightOption' } }),
+    startCapture: async (input: { target: unknown }, meta: IpcInvokeMeta) => {
+      seen.push({ target: input.target, senderIsMain: meta.senderIsMain });
+      return { phase: 'listening' };
+    },
+  };
+  registerIpcActions(registerAction, {
+    lead: { workspace: () => ({ tasks: [], skills: [], busy: false }) },
+    companion: { broadcastSync: () => {} },
+    store: {},
+    agentRuntime: { snapshot: () => ({ configurationLocked: false }) },
+    browserBridge: {},
+    openExternal: async () => {},
+    revealBrowserExtension: async () => {},
+    reportRendererEvent: () => {},
+    voice,
+  } as unknown as IpcActionDependencies);
+  const start = operations.get('startVoiceCapture');
+  assert.ok(start);
+  await start({ target: { kind: 'home' } }, { senderIsMain: true });
+  await start({ target: { kind: 'home' } }, { senderIsMain: false });
+  assert.deepEqual(seen.map(item => item.senderIsMain), [true, false], 'senderIsMain 必须按调用传递');
+});
+
+test('selectTaskModel 只切换目标任务模型且不写全局配置，执行中的任务本身返回 409', async () => {
   const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
   const registerAction = (<T,>(method: string, _schema: unknown, operation: (input: T) => unknown) => {
     handlers.set(method, operation as (input: unknown) => Promise<unknown>);
@@ -1914,18 +1972,22 @@ test('selectModel 在其它任务执行时仍可切换空闲任务，只有执�
     timeoutMinutes: 5,
     maxTurns: 16,
   };
-  let configured = 0;
+  let configured = 0, synced = 0;
+  const calls: Array<{ taskId: string; model: unknown }> = [];
   const dependencies = {
     lead: {
       workspace: () => ({ tasks: [], skills: [], busy: true }),
-      selectTaskModel: async (taskId: string) => {
+      selectTaskModel: async (taskId: string, model: unknown) => {
+        calls.push({ taskId, model });
         if (taskId === runningTaskId) throw Object.assign(new Error('任务正在执行，不能切换模型。'), { statusCode: 409 });
+        return { id: taskId, title: '空闲任务' };
       },
     },
-    companion: { broadcastSync: () => {} },
+    companion: { broadcastSync: (scope: string) => { synced += 1; assert.equal(scope, 'workspace'); } },
     store: {},
     agentRuntime: {
       snapshot: () => ({ configurationLocked: false }),
+      normalizeModelSelection: (model: unknown) => ({ ...(model as Record<string, unknown>), thinkingLevel: 'off' }),
       configure: async () => { configured += 1; return { settings, locked: true, configurationLocked: false }; },
     },
     browserBridge: {},
@@ -1935,10 +1997,14 @@ test('selectModel 在其它任务执行时仍可切换空闲任务，只有执�
   } as unknown as IpcActionDependencies;
   registerIpcActions(registerAction, dependencies);
 
-  await handlers.get('selectModel')?.({ ...settings, taskId: idleTaskId });
-  assert.equal(configured, 1);
+  const model = { provider: 'anthropic', model: 'x', thinkingLevel: 'high' as const };
+  const summary = await handlers.get('selectTaskModel')?.({ taskId: idleTaskId, ...model });
+  assert.deepEqual(calls[0], { taskId: idleTaskId, model: { ...model, thinkingLevel: 'off' } }, '任务模型必须先按模型目录归一化');
+  assert.deepEqual(summary, { id: idleTaskId, title: '空闲任务' });
+  assert.equal(configured, 0, '切换任务模型不得写全局 settings.json');
+  assert.equal(synced, 1, '任务模型变更只广播 workspace 同步');
   await assert.rejects(
-    async () => handlers.get('selectModel')?.({ ...settings, taskId: runningTaskId }),
+    async () => handlers.get('selectTaskModel')?.({ taskId: runningTaskId, ...model }),
     /任务正在执行，不能切换模型/,
   );
 });

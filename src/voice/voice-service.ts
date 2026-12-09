@@ -103,6 +103,8 @@ export class VoiceService {
   #speechDetected = false;
   #lastSpeechAt = 0;
   #session = 0;
+  /** Serializes local PCM pushes so a stop can wait for the tail frames of this run. */
+  #pcmQueue: Promise<unknown> = Promise.resolve();
   #cancelled = false;
   #shutdown = false;
   #initialTimer: unknown = null;
@@ -177,11 +179,15 @@ export class VoiceService {
     await this.#audioPort.openPermissionSettings(input.kind);
   }
 
+  /** Single source of truth for "a capture owns the microphone right now". */
+  isCapturing(): boolean {
+    return this.#phase === 'starting' || this.#phase === 'listening' || this.#phase === 'transcribing';
+  }
+
   async startCapture(input: { target: VoiceTarget; triggerMode?: VoiceTriggerMode }): Promise<void> {
     const parsed = parseVoiceInput(startVoiceCaptureInputSchema, input, '语音采集参数无效。');
-    if (this.#phase === 'starting' || this.#phase === 'listening' || this.#phase === 'transcribing') return;
-    await this.#stopPlaybackInternal();
-
+    if (this.isCapturing()) return;
+    // 先进代际与状态再 await：并发调用与取消都能在第一个挂起点之前看到新会话。
     this.#session += 1;
     const session = this.#session;
     this.#cancelled = false;
@@ -195,6 +201,9 @@ export class VoiceService {
     this.#lastTranscript = '';
     this.#resetCaptureMetrics();
     this.#emit();
+
+    await this.#stopPlaybackInternal();
+    if (session !== this.#session) return;
 
     const microphone = await this.#ensureMicrophone();
     if (session !== this.#session) return;
@@ -288,6 +297,10 @@ export class VoiceService {
     if (this.#activeSttTier === 'native') this.#scheduleTranscribeTimeout();
 
     await this.#audioPort.stopCapture().catch(() => {});
+    if (this.#activeSttTier === 'local') {
+      // 停麦响应可能晚于尾帧事件：先等本轮所有分块送达推理，再收口转写。
+      await this.#pcmQueue;
+    }
     if (session !== this.#session || this.#cancelled) return;
     if (this.#activeSttTier !== 'local') return;
 
@@ -302,22 +315,24 @@ export class VoiceService {
   }
 
   async cancelCapture(): Promise<void> {
-    const wasActive = this.#phase === 'listening' || this.#phase === 'starting' || this.#phase === 'transcribing';
+    const wasActive = this.isCapturing();
+    const wasSpeaking = this.#phase === 'speaking';
+    // 同步复位状态与错误横幅，再等待端口收尾：调用者立刻能看到「已取消」。
     this.#session += 1;
     this.#cancelled = true;
     this.#clearTimers();
     this.#resetCaptureMetrics();
     this.#activeSttTier = null;
-    if (this.#phase === 'speaking') await this.#stopPlaybackInternal();
-    if (wasActive) {
-      await this.#audioPort.cancelCapture().catch(() => {});
-      await this.#inferencePort.cancelStt().catch(() => {});
-    }
     this.#phase = 'idle';
     this.#triggerMode = null;
     this.#target = null;
     this.#error = null;
     this.#emit();
+    if (wasSpeaking) await this.#stopPlaybackInternal();
+    if (wasActive) {
+      await this.#audioPort.cancelCapture().catch(() => {});
+      await this.#inferencePort.cancelStt().catch(() => {});
+    }
   }
 
   async stopPlayback(): Promise<void> {
@@ -325,14 +340,15 @@ export class VoiceService {
   }
 
   async speakReply(markdown: string): Promise<void> {
-    if (this.#phase === 'starting' || this.#phase === 'listening' || this.#phase === 'transcribing') return;
+    if (this.isCapturing()) return;
     if (!this.#settings.ttsEnabled) return;
     const text = extractSpokenSummary(markdown);
     if (!text) return;
     this.#clearErrorClearTimer();
-    this.#playbackGeneration += 1;
-    await this.#stopPlaybackInternal();
-    const gen = this.#playbackGeneration;
+    // 守住本次播报的代号：等待 stopPlayback 期间可能已经有新录音/新播报接管。
+    const gen = ++this.#playbackGeneration;
+    await this.#stopPlaybackInternal(false);
+    if (gen !== this.#playbackGeneration || this.isCapturing()) return;
     const tier = this.#selectTtsTier();
     this.#activeTtsTier = tier;
     this.#phase = 'speaking';
@@ -378,16 +394,17 @@ export class VoiceService {
   async cancelModelDownload(id: VoiceModelId): Promise<void> {
     const modelId = parseVoiceInput(voiceModelIdSchema, id, '未知的语音模型。');
     await this.#models.cancelDownload(modelId);
+    // STT 与它依赖的 VAD 是同一份下载进度，取消一个必须停下另一个。
+    if (modelId === 'stt-sensevoice-int8') await this.#models.cancelDownload('vad-silero');
     this.#emit();
   }
 
   async deleteModel(id: VoiceModelId): Promise<void> {
     const modelId = parseVoiceInput(voiceModelIdSchema, id, '未知的语音模型。');
     const reliedOnLocal = this.#activeSttTier === 'local' || this.#activeTtsTier === 'local';
+    // 先停采集再卸载模型：反序会让正在用的 worker 在释放后继续收尾。
+    if (this.isCapturing()) await this.cancelCapture();
     await this.#inferencePort.releaseModels().catch(() => {});
-    if (this.#phase === 'listening' || this.#phase === 'transcribing' || this.#phase === 'starting') {
-      await this.cancelCapture();
-    }
     await this.#models.deleteModel(modelId);
     if (reliedOnLocal) {
       this.#activeSttTier = null;
@@ -419,20 +436,35 @@ export class VoiceService {
       void this.stopCapture();
       return;
     }
+    if (this.#phase === 'starting' || this.#phase === 'transcribing') {
+      void this.cancelCapture();
+      return;
+    }
     void this.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
   }
 
   async handleAudioChunk(input: VoiceAudioChunkInput): Promise<void> {
-    if (this.#phase !== 'listening') return;
+    // helper 在 stop_capture 响应前吐出尾帧；转写阶段仍属于本次录音，不能直接丢掉。
+    const tailFrame = this.#phase === 'transcribing' && this.#activeSttTier === 'local';
+    if (this.#phase !== 'listening' && !tailFrame) return;
     const pcm16 = input.pcm16 ?? (input.pcm16Base64 ? Buffer.from(input.pcm16Base64, 'base64') : null);
+    const session = this.#session;
     if (this.#activeSttTier === 'local') {
       // Tier 1 波形只取 RMS 电平；语音/静音判定全权交给 VAD，避免背景噪声触发尾部静音。
       this.#audioLevel = clamp01(input.rmsLevel);
       if (pcm16) {
         try {
-          const { vadState } = await this.#inferencePort.pushPcm(pcm16);
+          // 顺序队列：尾帧可能与 stopCapture 并发抵达，finishStt 前必须先等它落完。
+          const push = this.#pcmQueue.then(() => this.#inferencePort.pushPcm(pcm16));
+          this.#pcmQueue = push.catch(() => {});
+          const { vadState } = await push;
+          // 迟到分块属于已结束的会话，不能改写新一轮的 VAD 状态。
+          if (session !== this.#session) return;
+          if (this.#phase !== 'listening') return;
           this.#applyVadState(vadState);
         } catch {
+          // 上一轮会话被取消/替换后，迟到的推理失败属于旧录音，不能把新录音打成错误态。
+          if (session !== this.#session || this.#phase !== 'listening') return;
           this.#fail('inference_failed', '本地语音识别中断，请再试一次。');
           return;
         }
@@ -477,7 +509,9 @@ export class VoiceService {
   }
 
   handleNativeSttError(error: { code: string; message: string }): void {
-    if (this.#phase === 'idle') return;
+    // 只处理仍在进行的原生识别：播报中/空闲时的迟到错误不能打断 TTS 或清空状态。
+    if (this.#activeSttTier !== 'native') return;
+    if (this.#phase !== 'listening' && this.#phase !== 'transcribing') return;
     this.#clearTimers();
     void this.#audioPort.cancelCapture().catch(() => {});
     void this.#inferencePort.cancelStt().catch(() => {});
@@ -587,7 +621,13 @@ export class VoiceService {
       this.#clearSilenceTimer();
       return;
     }
-    if (vadState !== 'speech_end' || !this.#speechDetected || this.#triggerMode !== 'hands_free') return;
+    // 单块短促语音也可能直接给出 speech_end；它本身就是一次有效检测。
+    if (vadState === 'speech_end' && !this.#speechDetected) {
+      this.#speechDetected = true;
+      this.#lastSpeechAt = this.#timers.now();
+      this.#clearInitialTimer();
+    }
+    if (!this.#speechDetected || this.#triggerMode !== 'hands_free') return;
     if (this.#silenceTimer !== null) return;
     this.#silenceTimer = this.#timers.setTimeout(() => {
       this.#silenceTimer = null;
@@ -655,8 +695,8 @@ export class VoiceService {
     }
   }
 
-  async #stopPlaybackInternal(): Promise<void> {
-    this.#playbackGeneration += 1;
+  async #stopPlaybackInternal(bumpGeneration = true): Promise<void> {
+    if (bumpGeneration) this.#playbackGeneration += 1;
     if (this.#phase === 'speaking') {
       this.#phase = 'idle';
       this.#activeTtsTier = null;

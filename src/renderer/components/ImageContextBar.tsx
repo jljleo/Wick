@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowDown2, Monitor, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
@@ -74,6 +74,21 @@ export function ImageContextBar({
     setPreviewId(next);
     onPreviewOpenChange?.(next !== null);
   };
+
+  // 卸载时必须把两个弹层的开启状态交回去，否则岛窗会以为还有浮层开着而拒绝 Esc。
+  const callbacksRef = useRef({ onPreviewOpenChange, onWindowPickerOpenChange });
+  callbacksRef.current = { onPreviewOpenChange, onWindowPickerOpenChange };
+  useEffect(() => () => {
+    callbacksRef.current.onPreviewOpenChange?.(false);
+    callbacksRef.current.onWindowPickerOpenChange?.(false);
+  }, []);
+  useEffect(() => {
+    // 预览中的图片被外部删除时，弹层已经不可见，状态也必须同步复位。
+    if (previewId && !preview) {
+      setPreviewId(null);
+      onPreviewOpenChange?.(false);
+    }
+  }, [onPreviewOpenChange, preview, previewId]);
 
   return (
     <div className="w-full space-y-1.5">

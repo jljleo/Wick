@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink, stat } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai';
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { createPiRuntime } from '../src/pi/pi-agent.ts';
 import { openPiSession } from '../src/pi/pi-session.ts';
@@ -278,7 +278,8 @@ test('plan and human request tools generate stable identities, revisions and str
     const firstPlan = actions[0]?.plan as { planId: string; revision: number };
     const secondPlan = actions[2]?.plan as { planId: string; revision: number };
     assert.equal(secondPlan.planId, firstPlan.planId); assert.equal(firstPlan.revision, 1); assert.equal(secondPlan.revision, 2);
-    assert.ok(events.some(event => event.plan));
+    // Ticket 02（S02-8）：工具层不再提前发射 proposed，方案事件统一由人工介入协调器落库。
+    assert.equal(events.some(event => (event.plan as { phase?: string } | undefined)?.phase === 'proposed'), false);
     assert.ok(events.some(event => event.interaction));
     await session.close();
   } finally { await f.clean(); }
@@ -820,6 +821,157 @@ ${lines.join('\n')}
     const session = await openPiSession({ ...f.input, sessionFile }, f.noPeers, f.runtime);
     f.faux.setResponses([fauxAssistantMessage('压缩后的会话仍可继续。')]);
     assert.equal((await session.run(f.runInput('继续'))).text, '压缩后的会话仍可继续。');
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('③：自动重试与压缩错误在入库前先脱敏再截断', async () => {
+  const f = await fixture();
+  try {
+    const session = await openPiSession(f.input, f.noPeers, f.runtime);
+    const secret = 'sk-live-abcdef1234567890';
+    const failed = () => fauxAssistantMessage('', {
+      stopReason: 'error',
+      errorMessage: `HTTP 503 Service Unavailable ${secret} ${'x'.repeat(400)}`,
+    });
+    f.faux.setResponses([failed(), failed(), failed(), failed(), failed(), failed()]);
+    const events: AgentEvent[] = [];
+    await assert.rejects(session.run({ ...f.runInput('触发重试失败信息'), onEvent: event => events.push(event) }));
+    await session.close();
+
+    const retryTexts = events.filter(event => event.kind === 'status' && /重试/.test(event.text)).map(event => event.text);
+    assert.ok(retryTexts.length > 0, '必须发出自动重试状态');
+    const joined = retryTexts.join('\n');
+    assert.equal(joined.includes(secret), false, '凭证不得原样入库');
+    assert.ok(joined.includes('[已隐藏]'), '必须复用已有的脱敏实现');
+    const longest = retryTexts.reduce((max, text) => Math.max(max, text.length), 0);
+    assert.ok(longest <= 220, `错误正文必须仍被截断，实际 ${longest}`);
+  } finally {
+    await f.clean();
+  }
+});
+
+test('S01-3 & S01-4 & S03-2：contextPrompt 独立传递、auto_retry 不占 maxTurns、length 截断保部分正文与切换模型 compaction 记账', async () => {
+  const f = await fixture({
+    models: [
+      { id: 'faux-1', name: 'Faux 1', input: ['text', 'image'] },
+      { id: 'faux-2', name: 'Faux 2', input: ['text', 'image'] },
+    ],
+  });
+  try {
+    let session = await openPiSession({ ...f.input, settings: { ...f.input.settings, maxTurns: 2 } }, f.noPeers, f.runtime);
+    const events: AgentEvent[] = [];
+    // S01-3: 20,000-char user text + contextPrompt
+    const maxText = '字'.repeat(20000);
+    f.faux.setResponses([context => {
+      const user = context.messages.findLast(m => m.role === 'user');
+      assert.ok(user && Array.isArray(user.content));
+      const full = user.content.filter(b => b.type === 'text').map(b => b.text).join('');
+      assert.ok(full.startsWith('<context>tag</context>\n'));
+      assert.ok(full.endsWith(maxText));
+      return fauxAssistantMessage('超长消息加上下文成功。');
+    }]);
+    const longRes = await session.run({
+      ...f.runInput(maxText),
+      contextPrompt: '<context>tag</context>\n',
+    });
+    assert.equal(longRes.text, '超长消息加上下文成功。');
+
+    // S01-4(2) & S01-5: 2 retries on turn 1 + 1 tool call must still succeed under maxTurns=2
+    f.faux.setResponses([
+      fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'HTTP 503 Service Unavailable' }),
+      fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'HTTP 503 Service Unavailable' }),
+      call('load_skill', { skillId: 'research' }),
+      fauxAssistantMessage('重试与工具轮次完成。'),
+    ]);
+    const retryRes = await session.run({
+      ...f.runInput('触发两次重试加一次工具调用'),
+      onEvent: event => events.push(event),
+    });
+    assert.equal(retryRes.text, '重试与工具轮次完成。');
+    assert.ok(events.some(e => e.kind === 'status' && /重试/.test(e.text)), '应发出重试进度状态');
+
+    // S01-4(3): unrecoverable stopReason === 'length' fails while preserving partialText
+    f.faux.setResponses([
+      fauxAssistantMessage('未完待续的部分正文', { stopReason: 'length' }),
+    ]);
+    await assert.rejects(session.run(f.runInput('超长输出测试')), (error: unknown) => {
+      assert.ok(error instanceof UserError);
+      assert.match(error.message, /长度上限.*截断/);
+      assert.equal(error.partialText, '未完待续的部分正文');
+      return true;
+    });
+
+    const sessionFile = session.sessionFile;
+    await session.close();
+
+    // S03-2: switching model on resume + appending compaction bills to the new model
+    session = await openPiSession({
+      ...f.input,
+      sessionFile,
+      settings: { ...f.input.settings, model: 'faux-2' },
+    }, f.noPeers, f.runtime);
+    const mgr = SessionManager.open(sessionFile, f.input.sessionDirectory);
+    const billed = {
+      input: 20, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 30,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    };
+    mgr.appendCompaction('切换模型后的摘要', mgr.getEntries()[0]!.id, 500, undefined, false, billed);
+    const usageAfterSwitch = await readSavedSessionUsage({
+      agentId: f.input.agentId,
+      cwd: f.input.cwd,
+      sessionDirectory: f.input.sessionDirectory,
+      sessionFile,
+    });
+    const lastCompaction = usageAfterSwitch.at(-1);
+    assert.equal(lastCompaction?.model, 'faux-2');
+    assert.equal(lastCompaction?.totalTokens, 30);
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('S01-4(1)：阅后即焚临时图在历史压缩后不丢失也不错挂到旧历史轮', async () => {
+  const f = await fixture({ models: [{ id: 'faux-1', name: 'Vision Faux', input: ['text', 'image'] }] });
+  try {
+    const session = await openPiSession(f.input, f.noPeers, f.runtime);
+    // Turn 1: old ephemeral image (persisted only as placeholder)
+    f.faux.setResponses([fauxAssistantMessage('第一轮完成。')]);
+    await session.run({ ...f.runInput('旧临时图'), images: [image(redPixel)], ephemeralImages: true });
+
+    // Turn 2: new ephemeral image, where real SDK overflow compaction trims the active user message behind compactionSummary
+    let sawCompactionSummary = false;
+    const events: AgentEvent[] = [];
+    f.faux.setResponses([
+      fauxAssistantMessage([fauxText('垫长输出'.repeat(25000)), fauxToolCall('load_skill', { skillId: 'research' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'prompt is too long: 120000 tokens > 100000 maximum' }),
+      fauxAssistantMessage('历史压缩摘要。'),
+      fauxAssistantMessage('当前轮前缀压缩摘要。'),
+      context => {
+        const summaryIndex = context.messages.findLastIndex(m => m.role === 'user'
+          && JSON.stringify(m.content).includes('历史压缩摘要。'));
+        assert.ok(summaryIndex >= 0, '应触发真实 compactionSummary');
+        sawCompactionSummary = true;
+        const userWithImages = context.messages.filter(m => m.role === 'user' && Array.isArray(m.content)
+          && m.content.some(b => b.type === 'image'));
+        assert.equal(userWithImages.length, 1);
+        assert.equal(context.messages[summaryIndex + 1], userWithImages[0], '临时图保底投影应紧接在 compactionSummary 之后');
+        assert.ok(JSON.stringify(userWithImages[0]).includes(bluePixel));
+        assert.ok(!JSON.stringify(userWithImages[0]).includes('新临时图'));
+        assert.ok(!JSON.stringify(userWithImages[0]).includes('旧临时图'));
+        return fauxAssistantMessage('第二轮完成。');
+      },
+    ]);
+    const res = await session.run({
+      ...f.runInput('新临时图'),
+      images: [image(bluePixel)],
+      ephemeralImages: true,
+      onEvent: event => events.push(event),
+    });
+    assert.equal(res.text, '第二轮完成。');
+    assert.equal(sawCompactionSummary, true);
+    assert.ok(events.some(e => e.kind === 'status' && /压缩/.test(e.text)));
+    const disk = await readFile(session.sessionFile, 'utf8');
+    assert.ok(!disk.includes(redPixel) && !disk.includes(bluePixel));
     await session.close();
   } finally { await f.clean(); }
 });

@@ -8,6 +8,8 @@ type RelayBridge = Pick<BrowserBridgeServer, 'attachDebugger' | 'detachDebugger'
 
 type PendingCommand = z.infer<typeof commandSchema> & {
   connection: LoopbackWsConnection;
+  // Runtime.enable 的串行计数由「取消」或「完成」任一方归还一次，避免两边都减造成计数漂移。
+  enablingCounted?: boolean;
 };
 
 const commandSchema = z.object({
@@ -140,9 +142,9 @@ export class CdpRelay {
         this.closeConnection(connection, 1008, 'Invalid CDP command');
         return;
       }
-      const command: PendingCommand = { ...parsed.data, connection };
+      const command: PendingCommand = { ...parsed.data, connection, enablingCounted: parsed.data.method === 'Runtime.enable' };
       this.pending.set(command.id, command);
-      if (command.method === 'Runtime.enable') this.runtimeEnabling += 1;
+      if (command.enablingCounted) this.runtimeEnabling += 1;
       if (serializedMethods.has(command.method) || (command.method.startsWith('Runtime.') && this.runtimeEnabling > 0)) {
         this.commandHandling = (this.commandHandling ?? Promise.resolve())
           .then(() => this.handleMessage(command), () => this.handleMessage(command));
@@ -163,6 +165,10 @@ export class CdpRelay {
     }
     for (const [id, command] of this.pending) {
       if (command.connection !== connection) continue;
+      if (command.enablingCounted) {
+        command.enablingCounted = false;
+        this.runtimeEnabling = Math.max(0, this.runtimeEnabling - 1);
+      }
       this.send(connection, { id, ...(command.sessionId ? { sessionId: command.sessionId } : {}),
         error: { code: -32000, message: reason } });
       this.pending.delete(id);
@@ -174,7 +180,7 @@ export class CdpRelay {
     const { id, method, params, sessionId, connection } = command;
     if (!this.pending.has(id)) return;
     try {
-      if (['Browser.close', 'Target.closeTarget', 'Target.createTarget', 'Page.close'].includes(method)) {
+      if (['Browser.close', 'Target.closeTarget', 'Target.createTarget', 'Target.disposeBrowserContext', 'Page.close'].includes(method)) {
         throw new Error('Command is not supported by the single-tab relay');
       }
       let result: unknown;
@@ -204,7 +210,10 @@ export class CdpRelay {
         this.send(connection, { id, ...(sessionId ? { sessionId } : {}), error: { code: -32000, message: error instanceof Error ? error.message : 'CDP command failed' } });
       }
     } finally {
-      if (method === 'Runtime.enable') this.runtimeEnabling = Math.max(0, this.runtimeEnabling - 1);
+      if (command.enablingCounted) {
+        command.enablingCounted = false;
+        this.runtimeEnabling = Math.max(0, this.runtimeEnabling - 1);
+      }
       this.pending.delete(id);
     }
   }

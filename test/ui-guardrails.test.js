@@ -442,3 +442,39 @@ test('UI 护栏脚本拦截语音模型清单占位 sha256 或零字节大小', 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('S10-2 & S10-6：macOS 权限三分、helper 单独签名与 asar 去重', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const plistKeys = async file => [...(await readFile(join(process.cwd(), file), 'utf8')).matchAll(/<key>([^<]+)<\/key>/g)].map(match => match[1]);
+  assert.deepEqual(await plistKeys('build/entitlements.mac.plist'), [
+    'com.apple.security.device.audio-input',
+    'com.apple.security.cs.allow-jit',
+    'com.apple.security.cs.disable-library-validation',
+  ]);
+  assert.deepEqual(await plistKeys('build/entitlements.mac.inherit.plist'), [
+    'com.apple.security.cs.allow-jit',
+    'com.apple.security.cs.disable-library-validation',
+  ]);
+  assert.deepEqual(await plistKeys('build/entitlements.helper.plist'), ['com.apple.security.device.audio-input']);
+
+  const builder = await readFile(join(process.cwd(), 'electron-builder.yml'), 'utf8');
+  assert.match(builder, /entitlements: build\/entitlements\.mac\.plist/);
+  assert.match(builder, /entitlementsInherit: build\/entitlements\.mac\.inherit\.plist/);
+  assert.match(builder, /sign: \.\/scripts\/mac-sign\.mjs/);
+  assert.match(builder, /identity: null/);
+  assert.match(builder, /!dist\/native\/\*\*/);
+  assert.match(builder, /!\*\*\/\.DS_Store/);
+});
+
+test('S10-2：wrapOptionsForFile 只为原生 helper 注入麦克风权限', async () => {
+  const { wrapOptionsForFile } = await import('../scripts/mac-sign.mjs');
+  const optionsForFile = wrapOptionsForFile(filePath => ({ entitlements: `base:${filePath}` }), '/tmp/helper.plist');
+  const app = 'release/mac-arm64/GoalLead.app/Contents/MacOS/GoalLead';
+  const framework = 'release/mac-arm64/GoalLead.app/Contents/Frameworks/Electron Framework.framework/Electron Framework';
+  const helper = 'release/mac-arm64/GoalLead.app/Contents/Resources/native/walla-helper';
+  assert.deepEqual(optionsForFile(app), { entitlements: `base:${app}` });
+  assert.deepEqual(optionsForFile(framework), { entitlements: `base:${framework}` });
+  assert.deepEqual(optionsForFile(helper), { entitlements: '/tmp/helper.plist', hardenedRuntime: true });
+  const withHelper = wrapOptionsForFile(undefined, '/tmp/helper.plist')(helper);
+  assert.deepEqual(withHelper, { entitlements: '/tmp/helper.plist', hardenedRuntime: true });
+});

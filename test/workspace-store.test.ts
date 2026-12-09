@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import { Store } from '../src/storage/store.ts';
+import { taskSummary } from '../src/storage/workspace-view.ts';
 
 const model = { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' as const };
 
@@ -40,6 +41,34 @@ test('任务与固定 Browser Agent 会话原子创建，身份和工具权限�
     assert.equal(f.store.workspace.forSession(a.session.id)?.taskId, a.task.id);
     assert.throws(() => f.store.workspace.participant(b.task.id, a.session.id), /参与会话|找不到/);
     assert.equal(f.store.workspace.forSession(randomUUID()), null);
+  } finally {
+    await f.close();
+  }
+});
+
+test('D6：历史行含额外字段或超长 text 时读取不得失败', async () => {
+  const f = await fixture();
+  try {
+    const { session } = f.store.workspace.createTask({ title: '历史兼容', model });
+    const raw = new DatabaseSync(f.path);
+    try {
+      raw.prepare('INSERT INTO agent_messages(id,agent_id,data) VALUES(?,?,?)').run(
+        randomUUID(), session.id,
+        JSON.stringify({ id: randomUUID(), role: 'user', text: '旧消息', at: '2024-01-01T00:00:00.000Z', legacyField: true }),
+      );
+      raw.prepare('INSERT INTO agent_events(agent_id,run_id,at,data) VALUES(?,?,?,?)').run(
+        session.id, null, '2024-01-01T00:00:00.000Z',
+        JSON.stringify({ kind: 'message', text: 'x'.repeat(20000), exitCode: null, legacyField: true }),
+      );
+    } finally {
+      raw.close();
+    }
+    const messages = f.store.agents.messages(session.id);
+    assert.equal(messages.length, 1, '含额外字段的历史消息必须仍可读取');
+    assert.equal(messages[0]?.text, '旧消息');
+    const events = f.store.agents.events([session.id]);
+    assert.equal(events.length, 1, '含额外字段与超长 text 的历史事件必须仍可读取');
+    assert.equal(events[0]?.text.length, 16000, '超长历史事件文本读取时截断到上限');
   } finally {
     await f.close();
   }
@@ -221,6 +250,41 @@ test('旧版 SQLite task_participants 快照向下兼容并规范化为固定原
     }
     const [participant] = f.store.workspace.participants(created.task.id);
     assert.deepEqual(participant?.agent.toolIds, [...BROWSER_AGENT_TOOL_IDS]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('S03-3：失败、取消与恢复中断任务的 taskSummary.action 展示真实状态而非「尚未执行」', async () => {
+  const f = await fixture();
+  const review = () => false;
+  try {
+    const failedTask = f.store.workspace.createTask({ title: '失败任务', model });
+    const failedRun = f.store.agents.startTurn(failedTask.session.id, '触发失败', null);
+    f.store.agents.finishTurn(failedTask.session.id, failedRun.id, 'failed', null, '模型连接超时');
+    const failedSummary = taskSummary(f.store, failedTask.task.id, review);
+    assert.equal(failedSummary.status, 'failed');
+    assert.notEqual(failedSummary.action, '尚未执行');
+    assert.match(failedSummary.action, /模型连接超时|请求未完成/);
+
+    const cancelledTask = f.store.workspace.createTask({ title: '取消任务', model });
+    const cancelledRun = f.store.agents.startTurn(cancelledTask.session.id, '触发取消', null);
+    f.store.agents.finishTurn(cancelledTask.session.id, cancelledRun.id, 'cancelled', null, '任务已停止。');
+    const cancelledSummary = taskSummary(f.store, cancelledTask.task.id, review);
+    assert.equal(cancelledSummary.status, 'cancelled');
+    assert.notEqual(cancelledSummary.action, '尚未执行');
+    assert.match(cancelledSummary.action, /任务已停止|本次请求已停止/);
+
+    const interruptedTask = f.store.workspace.createTask({ title: '崩溃恢复任务', model });
+    f.store.agents.save({
+      ...f.store.agents.get(interruptedTask.session.id),
+      status: 'interrupted',
+      action: '已中断，可重新启动',
+      exitReason: 'crash',
+    });
+    const interruptedSummary = taskSummary(f.store, interruptedTask.task.id, review);
+    assert.equal(interruptedSummary.status, 'interrupted');
+    assert.equal(interruptedSummary.action, '已中断，可重新启动');
   } finally {
     await f.close();
   }

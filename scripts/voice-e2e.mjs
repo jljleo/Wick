@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, fork, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +20,25 @@ const require = createRequire(join(rootDir, 'package.json'));
 const { _electron: electron } = require('playwright');
 const electronPath = require('electron');
 
+// dist 里的 helper/worker 必须比源码新，否则跑的是上一次构建的旧逻辑。
+async function newestMtime(dir) {
+  let newest = 0;
+  for (const file of await listAllFiles(dir)) newest = Math.max(newest, (await stat(file)).mtimeMs);
+  return newest;
+}
+for (const [artifact, sourceDir] of [
+  [join(rootDir, 'dist/native/walla-helper'), join(rootDir, 'native/macos-helper')],
+  [join(rootDir, 'dist/electron/voice-worker.mjs'), join(rootDir, 'src/voice')],
+]) {
+  const info = await stat(artifact).catch(() => null);
+  assert.ok(info, `${artifact} 不存在，请先运行 npm run build。`);
+  assert.ok(info.mtimeMs >= await newestMtime(sourceDir),
+    `${artifact} 早于 ${sourceDir} 的最新改动，请重新构建后再跑 smoke:voice。`);
+}
+
 const results = [];
+let helperProcess = null;
+let workerProcess = null;
 function record(name, ok, detail = '') {
   results.push({ name, ok, detail });
   console.log(`${ok ? 'PASS' : 'FAIL'} | ${name}${detail ? ` — ${detail}` : ''}`);
@@ -238,7 +256,11 @@ try {
     const el = document.querySelector('textarea');
     return Boolean(el && el.value.includes('你好，WALLA'));
   }, null, { timeout: 8000 });
-  record('S8: Auto-Send Failure Preserves Transcript in Draft (Zero Lost Speech)', true);
+  const alertText = await companion.evaluate(() => document.querySelector('[role="alert"]')?.textContent?.trim() ?? '');
+  const failureState = await companion.evaluate(() => window.goallead.getVoiceState());
+  const visibleFailure = alertText || (failureState.phase === 'error' ? failureState.error?.message ?? 'error' : '');
+  assert.ok(visibleFailure, `自动发送失败必须给用户可见的错误提示，当前 phase=${failureState.phase}`);
+  record('S8: Auto-Send Failure Preserves Transcript in Draft (Zero Lost Speech)', true, `visibleError=${visibleFailure.slice(0, 40)}`);
 
   // --- Scenario 9: IslandDrawer Speaker Toggle Persists ttsEnabled ---
   const ttsBefore = (await companion.evaluate(() => window.goallead.getVoiceState())).settings.ttsEnabled;
@@ -274,6 +296,7 @@ try {
   // --- Scenario 11: Real walla-helper Binary Live Voice Protocol E2E ---
   const helperBin = join(rootDir, 'dist/native/walla-helper');
   const helper = spawn(helperBin, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+  helperProcess = helper;
   const helperExit = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('helper exit timeout')), 8000);
     helper.once('exit', code => { clearTimeout(timer); resolve(code); });
@@ -378,6 +401,7 @@ try {
   // --- Scenario 13: Real Compiled dist/electron/voice-worker.mjs Fork & IPC Protocol E2E ---
   const workerPath = join(rootDir, 'dist/electron/voice-worker.mjs');
   const worker = fork(workerPath, [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  workerProcess = worker;
   const workerMsgs = [];
   const workerWaiters = [];
   worker.on('message', msg => {
@@ -408,6 +432,24 @@ try {
   const missingRes = await nextWorkerMsg(msg => msg?.id === missingId);
   assert.equal(missingRes.ok, false);
   assert.equal(missingRes.code, 'model_missing');
+  // 模型文件齐全但内容非法：失败码既不能是 model_missing 也不能是 runtime_unavailable，
+  // 说明 sherpa-onnx-node 在编译产物里真的加载过。
+  const probeDir = join(userData, 'stt-probe');
+  await mkdir(probeDir, { recursive: true });
+  await writeFile(join(probeDir, 'tokens.txt'), 'x 0\n');
+  await writeFile(join(probeDir, 'model.int8.onnx'), 'not-an-onnx-model');
+  const loadId = randomUUID();
+  worker.send({
+    id: loadId,
+    type: 'init_stt',
+    vadModelPath: join(mgr.getModelDir('vad-silero'), 'silero_vad.onnx'),
+    sttModelDir: probeDir,
+    languageHint: 'auto',
+  });
+  const loadRes = await nextWorkerMsg(msg => msg?.id === loadId);
+  assert.equal(loadRes.ok, false, `残缺模型必须初始化失败: ${JSON.stringify(loadRes)}`);
+  assert.notEqual(loadRes.code, 'model_missing', '模型文件齐全时不应报 model_missing');
+  assert.notEqual(loadRes.code, 'runtime_unavailable', 'sherpa-onnx-node 必须能在打包产物内加载');
   const cancelId = randomUUID();
   worker.send({ id: cancelId, type: 'cancel_stt' });
   const cancelRes = await nextWorkerMsg(msg => msg?.id === cancelId);
@@ -429,5 +471,7 @@ try {
   process.exitCode = 1;
 } finally {
   await app?.close().catch(() => {});
+  helperProcess?.kill('SIGKILL');
+  workerProcess?.kill('SIGKILL');
   await rm(userData, { recursive: true, force: true });
 }

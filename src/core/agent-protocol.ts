@@ -5,6 +5,7 @@ import { modelFailureSchema } from '../pi/model-failure.ts';
 export const residentInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent_open'), input: agentOpenSchema }).strict(),
   z.object({ kind: z.literal('agent_turn'), runId: z.uuid(), text: z.string().min(1).max(20000),
+    contextPrompt: z.string().max(4000).optional(),
     images: z.array(promptImageSchema).optional(), ephemeralImages: z.boolean().optional(),
     maxTurns: z.number().int().min(2).max(40) }).strict(),
   z.object({ kind: z.literal('agent_cancel'), runId: z.uuid() }).strict(),
@@ -21,6 +22,7 @@ export const residentOutputSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('agent_error'), runId: z.uuid().nullable(), error: z.string().max(1000),
     failure: modelFailureSchema.nullable().optional(),
+    partialText: z.string().max(100000).optional(),
   }).strict(),
   z.object({ kind: z.literal('peer_request'), runId: z.uuid(), requestId: z.uuid(), action: peerActionSchema }).strict(),
 ]);

@@ -64,6 +64,12 @@ export function ModelUsageSection({
   const updateDraftState = setDraft ?? setLocalDraft;
 
   const [reply, setReply] = useState('');
+  const prompt = agent?.auth.state === 'running' ? agent.auth.prompt : null;
+  const authIdentity = `${agent?.auth.state ?? 'idle'}:${agent?.authProvider ?? ''}:${prompt?.type ?? ''}:${prompt?.message ?? ''}`;
+  useEffect(() => {
+    // 换了认证步骤就必须丢掉上一步的明文回复，否则会把旧密钥提交给新流程。
+    setReply('');
+  }, [authIdentity]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -106,6 +112,14 @@ export function ModelUsageSection({
     setTestResult(null);
   };
 
+  const useGlobalDefault = () => {
+    if (!agent) return;
+    setTestResult(null);
+    updateDraftState(current =>
+      current ? { ...current, dirty: true, settings: { ...current.settings, agent: agent.settings.agent } } : current,
+    );
+  };
+
   const loadUsage = async (override?: { taskId?: string; from?: string; to?: string }) => {
     const nextTaskId = override?.taskId !== undefined ? override.taskId : taskId;
     const nextFrom = override?.from !== undefined ? override.from : from;
@@ -124,12 +138,14 @@ export function ModelUsageSection({
     void loadUsage().catch(caught => setError(formatUiError(caught).message));
   }, []);
 
-  const run = async (action: () => Promise<unknown>, refreshAgent = true) => {
+  const run = async (action: () => Promise<unknown>, options: { refreshAgent?: boolean; after?: () => void } = {}) => {
+    const { refreshAgent = true, after } = options;
     if (busy) return;
     setBusy(true);
     setError('');
     try {
       await action();
+      after?.();
       if (refreshAgent) await refresh();
     } catch (caught) {
       setError(formatUiError(caught).message);
@@ -218,7 +234,7 @@ export function ModelUsageSection({
                   variant="primary"
                   size="sm"
                   disabled={busy}
-                  onClick={() => void run(() => getDesktopApi().openProviderAuth(agent.authProvider!), false)}
+                  onClick={() => void run(() => getDesktopApi().openProviderAuth(agent.authProvider!), { refreshAgent: false })}
                 >
                   打开授权页面
                 </Button>
@@ -230,11 +246,15 @@ export function ModelUsageSection({
                 </span>
               )}
             </div>
-            {agent.auth.prompt && (
+            {agent.auth.prompt && (() => {
+              // 只有密钥与授权码不可能是空串；文本提示允许留空提交。
+              const requiresReply = agent.auth.prompt.type === 'secret' || agent.auth.prompt.type === 'manual_code';
+              return (
               <form
                 className="flex flex-wrap items-end gap-2"
                 onSubmit={event => {
                   event.preventDefault();
+                  if (requiresReply && !reply.trim()) return;
                   void run(async () => {
                     await getDesktopApi().replyProviderAuth(reply);
                     setReply('');
@@ -268,11 +288,17 @@ export function ModelUsageSection({
                     )}
                   </label>
                 </div>
-                <Button type="submit" variant="primary" size="md" disabled={busy || !reply}>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  disabled={busy || (requiresReply && !reply.trim())}
+                >
                   提交
                 </Button>
               </form>
-            )}
+              );
+            })()}
             <Button
               type="button"
               variant="secondary"
@@ -302,7 +328,7 @@ export function ModelUsageSection({
     if (days === 'all') {
       setFrom('');
       setTo('');
-      void run(() => loadUsage({ from: '', to: '' }), false);
+      void run(() => loadUsage({ from: '', to: '' }), { refreshAgent: false });
       return;
     }
     const nowDate = new Date();
@@ -312,7 +338,7 @@ export function ModelUsageSection({
     const start = localDateInputValue(startDate);
     setFrom(start);
     setTo(end);
-    void run(() => loadUsage({ from: start, to: end }), false);
+    void run(() => loadUsage({ from: start, to: end }), { refreshAgent: false });
   };
 
   return (
@@ -401,7 +427,10 @@ export function ModelUsageSection({
                           size="xs"
                           disabled={busy || locked || runningProviders.has(item.id)}
                           className="text-[var(--status-red)]"
-                          onClick={() => void run(() => getDesktopApi().disconnectProvider(item.id))}
+                          onClick={() => void run(() => getDesktopApi().disconnectProvider(item.id), {
+                            // 断开后目录里的默认模型可能已失效：无论草稿是否改动都要回到已保存快照。
+                            after: () => resetToSaved(),
+                          })}
                         >
                           断开连接
                         </Button>
@@ -443,6 +472,15 @@ export function ModelUsageSection({
           <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">默认模型</h2>
           {activeDraft.dirty && <Badge variant="wait">有未保存更改</Badge>}
         </div>
+
+        {modelTaskId && (
+          <p className="m-0 flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
+            <span>模型设置仅作用于该任务。</span>
+            <Button type="button" variant="ghost" size="xs" onClick={useGlobalDefault}>
+              改用全局默认
+            </Button>
+          </p>
+        )}
 
         <fieldset disabled={busy || locked} className="m-0 grid grid-cols-1 gap-3.5 border-0 p-0 sm:grid-cols-2">
           <label className="grid gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
@@ -614,10 +652,8 @@ export function ModelUsageSection({
                     timeoutMinutes: parsedTimeout!,
                     maxTurns: parsedMaxTurns!,
                   };
-                  await getDesktopApi().selectModel({
-                    ...nextSettings,
-                    ...(modelTaskId ? { taskId: modelTaskId } : {}),
-                  });
+                  if (modelTaskId) await getDesktopApi().selectTaskModel({ taskId: modelTaskId, ...nextSettings.agent });
+                  else await getDesktopApi().selectModel(nextSettings);
                   updateDraftState(current => (current ? { ...current, settings: nextSettings, dirty: false } : current));
                 })
               }
@@ -665,7 +701,7 @@ export function ModelUsageSection({
           className="flex flex-wrap items-end gap-2.5"
           onSubmit={event => {
             event.preventDefault();
-            void run(loadUsage, false);
+            void run(loadUsage, { refreshAgent: false });
           }}
         >
           <label className="grid min-w-[150px] flex-1 gap-1 text-[12px] font-medium text-[var(--text-secondary)]">

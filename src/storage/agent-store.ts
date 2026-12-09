@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { UserError, eventSchema } from './domain.ts';
+import { EVENT_TEXT_MAX_CHARS, UserError, eventSchema } from './domain.ts';
 import type { AgentEvent } from './domain.ts';
-import { agentRecordSchema, agentTurnSchema, agentMessageSchema, agentStoredEventSchema } from '../core/agent-contract.ts';
+import {
+  agentMessageSchema, agentRecordSchema, agentStoredEventSchema, agentTurnSchema, storedAgentMessageSchema,
+} from '../core/agent-contract.ts';
 import type { AgentRecord, AgentTurn, AgentMessage, AgentStoredEvent } from '../core/agent-contract.ts';
+import { nowIso, parseJsonRow, runTransaction } from './db-helpers.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
 export const AGENT_SCHEMA = `
@@ -21,16 +24,13 @@ CREATE TABLE IF NOT EXISTS agent_events(id INTEGER PRIMARY KEY AUTOINCREMENT, ag
 CREATE INDEX IF NOT EXISTS agent_events_agent ON agent_events(agent_id,id);
 `;
 
-const now = () => new Date().toISOString();
-function parse<T>(schema: z.ZodType<T>, row: { data?: unknown } | undefined): T {
-  return schema.parse(JSON.parse(z.string().parse(row?.data)));
-}
-
 // Historical rows may still carry the retired `browser` key; read them without failing `.strict()`.
 function parseStoredEvent(row: Record<string, unknown>): AgentStoredEvent {
   const { data, ...identity } = row;
   const { browser: _retired, ...event } = JSON.parse(z.string().parse(data)) as Record<string, unknown>;
-  return agentStoredEventSchema.parse({ ...identity, ...event });
+  // 旧版本事件可能超过当前写入上限，读取侧截断而不是让整条历史不可读。
+  if (typeof event.text === 'string') event.text = event.text.slice(0, EVENT_TEXT_MAX_CHARS);
+  return agentStoredEventSchema.loose().parse({ ...identity, ...event });
 }
 
 export class AgentRecords {
@@ -45,24 +45,24 @@ export class AgentRecords {
 
   all(): AgentRecord[] {
     return this.#db.prepare('SELECT data FROM agents ORDER BY rowid').all()
-      .map(row => parse(agentRecordSchema, row));
+      .map(row => parseJsonRow(agentRecordSchema, row));
   }
 
   get(id: string): AgentRecord {
     const row = this.#db.prepare('SELECT data FROM agents WHERE id=?').get(id);
     if (!row) throw new UserError('找不到该任务会话。', 404);
-    return parse(agentRecordSchema, row);
+    return parseJsonRow(agentRecordSchema, row);
   }
 
   save(agent: AgentRecord) {
-    const value = agentRecordSchema.parse({ ...agent, updatedAt: now() });
+    const value = agentRecordSchema.parse({ ...agent, updatedAt: nowIso() });
     const updated = this.#db.prepare('UPDATE agents SET data=? WHERE id=?').run(JSON.stringify(value), value.id);
     if (updated.changes !== 1) throw new UserError('任务会话已经删除。', 409);
     return value;
   }
 
   delete(id: string) {
-    this.#transaction(() => {
+    this.transaction(() => {
       this.get(id);
       const running = this.#db.prepare(
         "SELECT 1 FROM agent_turns WHERE agent_id=? AND json_extract(data,'$.status')='running' LIMIT 1",
@@ -75,19 +75,19 @@ export class AgentRecords {
   messages(id: string): AgentMessage[] {
     this.get(id);
     return this.#db.prepare('SELECT data FROM agent_messages WHERE agent_id=? ORDER BY rowid DESC LIMIT 500').all(id)
-      .map(row => parse(agentMessageSchema, row)).reverse();
+      .map(row => parseJsonRow(storedAgentMessageSchema, row)).reverse();
   }
 
   latestRun(id: string): AgentTurn | null {
     this.get(id);
     const row = this.#db.prepare('SELECT data FROM agent_turns WHERE agent_id=? ORDER BY rowid DESC LIMIT 1').get(id);
-    return row ? parse(agentTurnSchema, row) : null;
+    return row ? parseJsonRow(agentTurnSchema, row) : null;
   }
 
   runs(id: string): AgentTurn[] {
     this.get(id);
     return this.#db.prepare('SELECT data FROM agent_turns WHERE agent_id=? ORDER BY rowid DESC LIMIT 100').all(id)
-      .map(row => parse(agentTurnSchema, row));
+      .map(row => parseJsonRow(agentTurnSchema, row));
   }
 
   turnByRequestId(id: string, requestId: string): AgentTurn | null {
@@ -95,7 +95,7 @@ export class AgentRecords {
     const row = this.#db.prepare(
       "SELECT data FROM agent_turns WHERE agent_id=? AND json_extract(data,'$.requestId')=? ORDER BY rowid LIMIT 1",
     ).get(id, requestId);
-    return row ? parse(agentTurnSchema, row) : null;
+    return row ? parseJsonRow(agentTurnSchema, row) : null;
   }
 
   hasUserMessageByRunAfter(id: string, runId: string, text: string, messageBaseline: number): boolean {
@@ -141,32 +141,23 @@ export class AgentRecords {
 
   runningRuns(): AgentTurn[] {
     return this.#db.prepare("SELECT data FROM agent_turns WHERE json_extract(data,'$.status')='running' ORDER BY rowid")
-      .all().map(row => parse(agentTurnSchema, row));
+      .all().map(row => parseJsonRow(agentTurnSchema, row));
   }
 
   #message(agent: AgentRecord, run: AgentTurn, role: AgentMessage['role'], text: string) {
     const message = agentMessageSchema.parse({
-      id: randomUUID(), role, text, at: now(), senderAgentId: run.senderAgentId, runId: run.id,
+      id: randomUUID(), role, text, at: nowIso(), senderAgentId: run.senderAgentId, runId: run.id,
     });
     this.#db.prepare('INSERT INTO agent_messages VALUES(?,?,?)').run(message.id, agent.id, JSON.stringify(message));
   }
 
-  #transaction<T>(action: () => T): T {
-    if (this.#db.isTransaction) return action();
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const value = action();
-      this.#db.exec('COMMIT');
-      return value;
-    } catch (error) {
-      this.#db.exec('ROLLBACK');
-      throw error;
-    }
+  transaction<T>(action: () => T): T {
+    return runTransaction(this.#db, action);
   }
 
   startTurn(id: string, text: string, senderAgentId: string | null, requestId: string = randomUUID(),
     imageIds?: string[]): AgentTurn {
-    return this.#transaction(() => {
+    return this.transaction(() => {
       const agent = this.get(id);
       const existing = this.turnByRequestId(id, requestId);
       if (existing) {
@@ -180,7 +171,7 @@ export class AgentRecords {
       const run = agentTurnSchema.parse({
         id: randomUUID(), agentId: id, senderAgentId, requestId, status: 'running', text, result: null, error: null,
         ...(imageIds?.length ? { imageIds: [...imageIds] } : {}),
-        failure: null, startedAt: now(), finishedAt: null,
+        failure: null, startedAt: nowIso(), finishedAt: null,
       });
       this.#db.prepare('INSERT INTO agent_turns VALUES(?,?,?)').run(run.id, id, JSON.stringify(run));
       this.#message(agent, run, 'user', run.text);
@@ -191,16 +182,23 @@ export class AgentRecords {
 
   finishTurn(id: string, runId: string, status: Exclude<AgentTurn['status'], 'running'>, text: string | null,
     error: string | null, failure: ModelFailure | null = null) {
-    return this.#transaction(() => {
+    return this.transaction(() => {
       const agent = this.get(id);
-      const run = parse(agentTurnSchema, this.#db.prepare('SELECT data FROM agent_turns WHERE id=? AND agent_id=?').get(runId, id));
+      const row = this.#db.prepare('SELECT data FROM agent_turns WHERE id=? AND agent_id=?').get(runId, id);
+      if (!row) throw new UserError('找不到该执行轮次。', 404);
+      const run = parseJsonRow(agentTurnSchema, row);
       if (run.status !== 'running') return run;
       const updated = agentTurnSchema.parse({
         ...run, status, result: text, error: error?.slice(0, 1000) ?? null, failure,
-        finishedAt: now(),
+        finishedAt: nowIso(),
       });
       this.#db.prepare('UPDATE agent_turns SET data=? WHERE id=?').run(JSON.stringify(updated), runId);
-      this.#message(agent, run, status === 'succeeded' ? 'assistant' : 'system', text ?? updated.error ?? '请求已结束。');
+      if (status === 'succeeded') {
+        this.#message(agent, run, 'assistant', text ?? updated.error ?? '请求已结束。');
+      } else {
+        if (text) this.#message(agent, run, 'assistant', text);
+        this.#message(agent, run, 'system', updated.error ?? '请求已结束。');
+      }
       if (agent.lastRunId === runId) this.save({
         ...agent,
         status: ['stopping', 'failed', 'interrupted'].includes(agent.status) ? agent.status : agent.pid ? 'idle' : 'exited',
@@ -217,9 +215,9 @@ export class AgentRecords {
       const ownsRun = this.#db.prepare('SELECT 1 FROM agent_turns WHERE id=? AND agent_id=?').get(runId, id);
       if (!ownsRun) throw new UserError('事件执行归属不符。', 409);
     }
-    const value = eventSchema.parse({ ...event, text: event.text.slice(0, 16000) });
+    const value = eventSchema.parse({ ...event, text: event.text.slice(0, EVENT_TEXT_MAX_CHARS) });
     this.#db.prepare('INSERT INTO agent_events(agent_id,run_id,at,data) VALUES(?,?,?,?)')
-      .run(id, runId, now(), JSON.stringify(value));
+      .run(id, runId, nowIso(), JSON.stringify(value));
   }
 
   pending(sessionIds?: string[]): AgentStoredEvent[] {
@@ -269,7 +267,7 @@ export class AgentRecords {
     const messages = this.#db.prepare(
       `SELECT agent_id AS sessionId,data FROM agent_messages WHERE agent_id IN (${placeholders}) ORDER BY rowid DESC LIMIT 500`,
     ).all(...ids).map(row => ({
-      ...parse(agentMessageSchema, row), sessionId: z.string().parse(row.sessionId),
+      ...parseJsonRow(storedAgentMessageSchema, row), sessionId: z.string().parse(row.sessionId),
     })).reverse();
     const events = this.#db.prepare(
       `SELECT id,agent_id AS agentId,run_id AS runId,at,data FROM agent_events
@@ -277,7 +275,7 @@ export class AgentRecords {
     ).all(...ids).map(row => parseStoredEvent(row)).reverse();
     const runs = this.#db.prepare(
       `SELECT data FROM agent_turns WHERE agent_id IN (${placeholders}) ORDER BY rowid DESC LIMIT 100`,
-    ).all(...ids).map(row => parse(agentTurnSchema, row));
+    ).all(...ids).map(row => parseJsonRow(agentTurnSchema, row));
     return { messages, events, runs };
   }
 }

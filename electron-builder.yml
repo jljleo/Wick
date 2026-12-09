@@ -6,6 +6,8 @@ directories:
 electronDist: node_modules/electron/dist
 files:
   - dist/**/*
+  - "!dist/native/**"
+  - "!**/.DS_Store"
   - "!**/*.map"
   - "!**/*.d.ts"
   - "!**/*.d.mts"
@@ -28,7 +30,8 @@ mac:
   identity: null
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
-  entitlementsInherit: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
+  sign: ./scripts/mac-sign.mjs
   extendInfo:
     NSMicrophoneUsageDescription: WALLA 需要麦克风权限来执行你主动触发的语音输入；原始录音只在内存中处理，不会写入磁盘。
     NSSpeechRecognitionUsageDescription: WALLA 使用 macOS 语音识别在设备上转写你的语音；没有本地模型时作为零下载兜底，录音不会上传。

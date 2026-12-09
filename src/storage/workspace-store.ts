@@ -9,18 +9,15 @@ import {
   BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS,
   taskRecordSchema, taskParticipantSchema, usageEntrySchema, usageFilterSchema, usageTotalsSchema,
 } from './workspace-contract.ts';
+import { nowIso, parseJsonRow, runTransaction } from './db-helpers.ts';
 import type {
   TaskRecord, TaskParticipant, UsageEntry, UsageFilter, UsageSummary, UsageTotals,
 } from './workspace-contract.ts';
 
-const now = () => new Date().toISOString();
 const emptyTotals = (): UsageTotals => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 });
 function addTotals(target: UsageTotals, entry: UsageTotals) {
   target.input += entry.input; target.output += entry.output; target.cacheRead += entry.cacheRead;
   target.cacheWrite += entry.cacheWrite; target.totalTokens += entry.totalTokens;
-}
-function parse<T>(schema: z.ZodType<T>, row: { data?: unknown }): T {
-  return schema.parse(JSON.parse(z.string().parse(row.data)));
 }
 
 export const WORKSPACE_SCHEMA = `
@@ -43,34 +40,21 @@ export class WorkspaceRecords {
   #agents: AgentRecords;
   constructor(db: DatabaseSync, agents: AgentRecords) { this.#db = db; this.#agents = agents; }
 
-  #transaction<T>(action: () => T): T {
-    if (this.#db.isTransaction) return action();
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const value = action();
-      this.#db.exec('COMMIT');
-      return value;
-    } catch (error) {
-      this.#db.exec('ROLLBACK');
-      throw error;
-    }
-  }
-
   tasks(): TaskRecord[] {
     return this.#db.prepare('SELECT data FROM workspace_tasks ORDER BY rowid').all()
-      .map(row => parse(taskRecordSchema, row));
+      .map(row => parseJsonRow(taskRecordSchema, row));
   }
 
   task(id: string): TaskRecord {
     const row = this.#db.prepare('SELECT data FROM workspace_tasks WHERE id=?').get(id);
     if (!row) throw new UserError('找不到该任务。', 404);
-    return parse(taskRecordSchema, row);
+    return parseJsonRow(taskRecordSchema, row);
   }
 
   participants(taskId: string): TaskParticipant[] {
     this.task(taskId);
     return this.#db.prepare('SELECT data FROM task_participants WHERE task_id=? ORDER BY rowid').all(taskId)
-      .map(row => parse(taskParticipantSchema, row));
+      .map(row => parseJsonRow(taskParticipantSchema, row));
   }
 
   participant(taskId: string, sessionId: string): TaskParticipant {
@@ -81,11 +65,11 @@ export class WorkspaceRecords {
 
   forSession(sessionId: string): TaskParticipant | null {
     const row = this.#db.prepare('SELECT data FROM task_participants WHERE session_id=?').get(sessionId);
-    return row ? parse(taskParticipantSchema, row) : null;
+    return row ? parseJsonRow(taskParticipantSchema, row) : null;
   }
 
   createTask(input: { title: string; model: PiModelSelection }): { task: TaskRecord; session: ReturnType<typeof newAgent> } {
-    return this.#transaction(() => {
+    return runTransaction(this.#db, () => {
       const session = this.#agents.create(newAgent({
         title: input.title, model: input.model, instructions: BROWSER_AGENT_INSTRUCTIONS,
       }));
@@ -112,7 +96,7 @@ export class WorkspaceRecords {
     title?: string; paused?: boolean; archivedAt?: string | null; browserOutcomeReviewedRunId?: string | null;
   }): TaskRecord {
     const task = this.task(taskId);
-    const next = taskRecordSchema.parse({ ...task, ...patch, updatedAt: now() });
+    const next = taskRecordSchema.parse({ ...task, ...patch, updatedAt: nowIso() });
     this.#db.prepare('UPDATE workspace_tasks SET data=? WHERE id=?').run(JSON.stringify(next), taskId);
     return next;
   }
@@ -122,7 +106,7 @@ export class WorkspaceRecords {
   }
 
   updateParticipantModel(taskId: string, sessionId: string, model: PiModelSelection): void {
-    this.#transaction(() => {
+    runTransaction(this.#db, () => {
       const participant = this.participant(taskId, sessionId);
       const next = taskParticipantSchema.parse({
         ...participant,
@@ -135,7 +119,7 @@ export class WorkspaceRecords {
   }
 
   deleteTask(taskId: string): void {
-    this.#transaction(() => {
+    runTransaction(this.#db, () => {
       this.task(taskId);
       const participants = this.participants(taskId);
       for (const participant of participants) this.#agents.delete(participant.sessionId);
@@ -147,7 +131,9 @@ export class WorkspaceRecords {
     return this.#db.prepare('SELECT 1 FROM usage_records WHERE session_id=? LIMIT 1').get(sessionId) !== undefined;
   }
 
-  recordUsage(sessionId: string, runId: string | null, entry: UsageEntry): void {    const value = usageEntrySchema.parse(entry), participant = this.forSession(sessionId);
+  recordUsage(sessionId: string, runId: string | null, entry: UsageEntry): void {
+    const value = usageEntrySchema.parse(entry);
+    const participant = this.forSession(sessionId);
     if (!participant) throw new UserError('找不到用量对应的任务会话。', 404);
     const task = this.task(participant.taskId);
     if (runId && !this.#db.prepare('SELECT 1 FROM agent_turns WHERE id=? AND agent_id=?').get(runId, sessionId)) {
@@ -186,7 +172,7 @@ export class WorkspaceRecords {
       return item;
     };
     for (const row of rows) {
-      const entry = parse(usageEntrySchema, row);
+      const entry = parseJsonRow(usageEntrySchema, row);
       addTotals(summary.totals, entry);
       const date = localDay ? (() => {
         const parts = Object.fromEntries(localDay.formatToParts(new Date(entry.timestamp)).map(part => [part.type, part.value]));

@@ -223,6 +223,7 @@ const consoleErrors = [];
 const pageErrors = [];
 const shots = [];
 let app;
+let stubbedSend = false;
 
 try {
   app = await electron.launch({ executablePath: electronPath, args: [appDir], env });
@@ -745,10 +746,14 @@ try {
       assert.equal(await moreButton.evaluate(element => element === document.activeElement), true);
       await main.getByRole('button', { name: '返回专属对话' }).click();
 
-      await app.evaluate(({ ipcMain }) => {
-        ipcMain.removeHandler('tasks:send');
-        ipcMain.handle('tasks:send', () => ({ ok: true, value: { runId: 'smoke-compact-reference' } }));
-      });
+      // 每个主题都会走到这里：只装一次桩，收尾时统一移除，避免中途反复覆盖真实 handler。
+      if (!stubbedSend) {
+        await app.evaluate(({ ipcMain }) => {
+          ipcMain.removeHandler('tasks:send');
+          ipcMain.handle('tasks:send', () => ({ ok: true, value: { runId: 'smoke-compact-reference' } }));
+        });
+        stubbedSend = true;
+      }
       await main.getByRole('button', { name: '选择任务目的地' }).click();
       await main.getByRole('button', { name: '新建独立任务' }).click();
       await main.locator('.mention-picker').waitFor({ state: 'hidden' });
@@ -828,20 +833,20 @@ try {
         await main.locator('.settings-nav button', { hasText: label }).click();
         await main.getByRole('heading', { name: label }).waitFor({ state: 'visible', timeout: 5000 });
         await main.waitForTimeout(200);
-        assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
         if (slug === 'settings-voice') {
           for (const section of ['权限状态', '离线语音模型', '识别与播报行为']) {
             await main.getByRole('heading', { name: section }).waitFor({ state: 'visible', timeout: 5000 });
           }
-          const voiceOverflow = await main.evaluate(() => ({
-            docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-            overflowElements: Array.from(document.querySelectorAll('.settings-content'))
-              .filter(element => element.scrollWidth > element.clientWidth + 1)
-              .map(element => `${element.tagName.toLowerCase()} ${element.scrollWidth}/${element.clientWidth}`),
-          }));
-          assert.deepEqual(voiceOverflow, { docOverflow: false, overflowElements: [] },
-            `settings-voice 横向溢出: ${JSON.stringify(voiceOverflow)}`);
         }
+        // 文档级不溢出还不够：`.settings-content` 自己滚动时面板内部可能已经横向溢出。
+        const overflow = await main.evaluate(() => ({
+          docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          overflowElements: Array.from(document.querySelectorAll('.settings-content'))
+            .filter(element => element.scrollWidth > element.clientWidth + 1)
+            .map(element => `${element.tagName.toLowerCase()} ${element.scrollWidth}/${element.clientWidth}`),
+        }));
+        assert.deepEqual(overflow, { docOverflow: false, overflowElements: [] },
+          `${slug} 横向溢出: ${JSON.stringify(overflow)}`);
         const shot = join(opts.outDir, `${slug}-${theme}.png`);
         await main.screenshot({ path: shot });
         shots.push(shot);
@@ -851,7 +856,6 @@ try {
 
   assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
-  await app.close();
   console.log(JSON.stringify({
     ok: true,
     outDir: opts.outDir,
@@ -862,5 +866,10 @@ try {
     pageErrors,
   }, null, 2));
 } finally {
+  // 断言失败时也必须收掉 Electron / helper / worker：它们持有 workRoot 里的 profile。
+  if (stubbedSend && app) {
+    await app.evaluate(({ ipcMain }) => ipcMain.removeHandler('tasks:send')).catch(() => {});
+  }
+  await app?.close().catch(() => {});
   await rm(workRoot, { recursive: true, force: true });
 }

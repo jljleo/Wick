@@ -106,6 +106,32 @@ test('模型下载显示实时进度，可取消、错误后重试，删除需�
   await waitFor(() => expect(fake.recordCalls('deleteVoiceModel')).toEqual([[{ modelId: 'stt-sensevoice-int8' }]]));
 });
 
+test('S09-3：VAD 组件缺失时提示补齐，识别包进度合并 vad 并在缺快照时禁用下载', async () => {
+  const fake = new FakeGoalLeadBridge();
+  fake.voiceState.permissions = { microphone: 'granted', speechRecognition: 'denied' };
+  fake.voiceState.models['stt-sensevoice-int8'] = { ...fake.voiceState.models['stt-sensevoice-int8'], installed: true, status: 'installed', progress: 1 } as never;
+  fake.voiceState.models['vad-silero'] = { ...fake.voiceState.models['vad-silero'], installed: false, status: 'not_installed', progress: 0 } as never;
+  await mount(fake, 'voice');
+
+  expect(await screen.findByRole('button', { name: '补齐 VAD 组件' })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '补齐 VAD 组件' }));
+  await waitFor(() => expect(fake.recordCalls('downloadVoiceModel').at(-1)).toEqual([{ modelId: 'stt-sensevoice-int8' }]));
+
+  // vad 在后台单独推进：识别包这一行也要跟着动，否则用户会以为下载卡住。
+  await act(async () => {
+    fake.voiceState.models['stt-sensevoice-int8'] = { ...fake.voiceState.models['stt-sensevoice-int8'], installed: false, status: 'downloading', progress: 0 } as never;
+    fake.voiceState.models['vad-silero'] = { ...fake.voiceState.models['vad-silero'], status: 'downloading', progress: 0.5 } as never;
+    await useAppStore.getState().refreshVoice();
+  });
+  expect(await screen.findByText(/50%/)).toBeInTheDocument();
+
+  // 没有语音快照时不能留一个能点的下载按钮。
+  act(() => { useAppStore.setState({ voiceState: null }); });
+  for (const button of screen.queryAllByRole('button', { name: /下载模型|补齐 VAD 组件/ })) {
+    expect(button).toBeDisabled();
+  }
+});
+
 test('识别与播报设置可保存，API 失败时展示错误并可恢复', async () => {
   const fake = new FakeGoalLeadBridge();
   await mount(fake, 'voice');

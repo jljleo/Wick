@@ -100,8 +100,12 @@ async function receive(raw: unknown) {
       }
     }
     await runtime.settleCredentialWrites().catch(() => {});
-    if (message.kind === 'login' && controller.signal.aborted) {
-      post({ kind: 'auth_state', provider: message.provider, configured: runtime.hasConfiguredAuth(message.provider) });
+    if (controller.signal.aborted) {
+      if (message.kind === 'login') {
+        post({ kind: 'auth_state', provider: message.provider, configured: runtime.hasConfiguredAuth(message.provider) });
+      }
+      post({ kind: 'error', message: '模型操作已取消。' });
+      return;
     }
     post({ kind: 'catalog', catalog });
     if (probeResult) post({ kind: 'probe_result', ...probeResult });

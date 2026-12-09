@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { JSX } from 'react';
+import type { JSX, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Check, ChevronLeft, ChevronRight, Expand, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
@@ -15,9 +15,13 @@ type AnswerState = Record<string, { optionId?: string; text?: string }>;
 
 const ESCAPE_HINT_MS = 1800;
 
+// 中文输入法用 Enter 上屏时会顺带触发表单提交，这里必须拦住。
+const blockComposingEnter = (event: ReactKeyboardEvent<HTMLFormElement>) => {
+  if (event.key === 'Enter' && (event.nativeEvent as { isComposing?: boolean }).isComposing) event.preventDefault();
+};
+
 export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardProps): JSX.Element {
   const workspace = useAppStore(state => state.workspace);
-  const details = useAppStore(state => state.taskDetails);
   const companionState = useAppStore(state => state.companionState);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
@@ -56,11 +60,6 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
   useEffect(() => {
     setError('');
   }, [pendingKey]);
-
-  useEffect(() => {
-    if (!task || details[task.id]) return;
-    void refreshTask(task.id).catch(() => {});
-  }, [task?.id, details, refreshTask]);
 
   useEffect(() => {
     if (!escapeHint) return;
@@ -327,6 +326,7 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
             {request.kind === 'questions' && (
               <form
                 className="island-questions"
+                onKeyDown={blockComposingEnter}
                 onSubmit={event => {
                   event.preventDefault();
                   submitQuestions();

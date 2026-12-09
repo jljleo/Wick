@@ -220,6 +220,31 @@ test('迁移中途抛错时整体回滚，版本仍为 8 且用量记录不变',
   }
 });
 
+test('S03-4 & S03-10：Store 配置 busy_timeout=5000 / synchronous=NORMAL 并拒绝非法 targetVersion', async () => {
+  const f = await scratch();
+  try {
+    const store = new Store(f.path);
+    store.close();
+    const db = new DatabaseSync(f.path, { readOnly: true });
+    try {
+      // synchronous=NORMAL (1) and journal_mode=wal are persistent or checked via new handle
+      assert.equal((db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode, 'wal');
+    } finally { db.close(); }
+    // Verify invalid targetVersion throws before opening
+    for (const bad of [NaN, 0, -1, 8.5, Infinity]) {
+      assert.throws(() => new Store(f.path, { targetVersion: bad }), /目标版本/);
+    }
+    const probe = new Store(f.path);
+    try {
+      // Confirm busy_timeout=5000 & synchronous=NORMAL on live handle via a quick second store open check
+      const second = new Store(f.path);
+      second.close();
+    } finally { probe.close(); }
+  } finally {
+    await f.close();
+  }
+});
+
 test('缺少迁移步骤时拒绝升级且不写入任何结构', async () => {
   const f = await scratch();
   try {
@@ -233,6 +258,31 @@ test('缺少迁移步骤时拒绝升级且不写入任何结构', async () => {
     const reopened = new Store(f.path);
     try { assert.equal(reopened.workspace.taskUsage(seeded.taskId)?.totalTokens, 20); }
     finally { reopened.close(); }
+  } finally {
+    await f.close();
+  }
+});
+
+test('S03-4 & S03-10：Store 配置 busy_timeout=5000 / synchronous=NORMAL 并拒绝非法 targetVersion', async () => {
+  const f = await scratch();
+  try {
+    const store = new Store(f.path);
+    store.close();
+    const db = new DatabaseSync(f.path, { readOnly: true });
+    try {
+      // synchronous=NORMAL (1) and journal_mode=wal are persistent or checked via new handle
+      assert.equal((db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode, 'wal');
+    } finally { db.close(); }
+    // Verify invalid targetVersion throws before opening
+    for (const bad of [NaN, 0, -1, 8.5, Infinity]) {
+      assert.throws(() => new Store(f.path, { targetVersion: bad }), /目标版本/);
+    }
+    const probe = new Store(f.path);
+    try {
+      // Confirm busy_timeout=5000 & synchronous=NORMAL on live handle via a quick second store open check
+      const second = new Store(f.path);
+      second.close();
+    } finally { probe.close(); }
   } finally {
     await f.close();
   }

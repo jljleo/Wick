@@ -65,7 +65,12 @@ async function sendAction(payload) {
 connectBtn.addEventListener('click', () => { void sendAction({ type: 'reconnect' }); });
 disconnectBtn.addEventListener('click', () => { void sendAction({ type: 'disconnect' }); });
 savePortBtn.addEventListener('click', () => {
-  void sendAction({ type: 'save_port', port: Number(portInput.value) || 37219 });
+  const port = Number(portInput.value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    statusNote.textContent = '端口必须是 1 到 65535 之间的整数。';
+    return;
+  }
+  void sendAction({ type: 'save_port', port });
 });
 
 chrome.runtime.onMessage.addListener(message => {

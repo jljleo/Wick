@@ -39,9 +39,9 @@ const groups = [
   },
 ] as const;
 
-function toDraftState(source: PiSettings): ModelDraftState {
+function toDraftState(source: PiSettings, agentOverride?: PiSettings['agent']): ModelDraftState {
   return {
-    settings: source,
+    settings: agentOverride ? { ...source, agent: agentOverride } : source,
     timeoutInput: String(source.timeoutMinutes),
     maxTurnsInput: String(source.maxTurns),
     dirty: false,
@@ -50,14 +50,20 @@ function toDraftState(source: PiSettings): ModelDraftState {
 
 export function SettingsView({ section, onSelectSection, modelTaskId }: SettingsViewProps): JSX.Element {
   const agent = useAppStore(state => state.agentState);
+  const workspace = useAppStore(state => state.workspace);
+  // 任务级模型设置回显目标任务当前模型，而不是全局默认。
+  const taskModel = modelTaskId
+    ? workspace?.tasks.find(task => task.id === modelTaskId)?.participants[0]?.model
+    : undefined;
   const [modelDraft, setModelDraft] = useState<ModelDraftState | null>(() =>
-    agent ? toDraftState(agent.settings) : null,
+    agent ? toDraftState(agent.settings, taskModel) : null,
   );
   const agentSettingsKey = JSON.stringify(agent?.settings);
+  const taskModelKey = JSON.stringify(taskModel ?? null);
   useEffect(() => {
     if (!agent) return;
-    setModelDraft(current => (!current || !current.dirty ? toDraftState(agent.settings) : current));
-  }, [agentSettingsKey]);
+    setModelDraft(current => (!current || !current.dirty ? toDraftState(agent.settings, taskModel) : current));
+  }, [agentSettingsKey, taskModelKey]);
 
   return (
     <div className="settings-layout grid h-full min-h-0 grid-cols-[196px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] md:grid-cols-[236px_minmax(0,1fr)]">
@@ -106,7 +112,7 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
               setDraft={setModelDraft}
               modelTaskId={modelTaskId}
               onResetDraft={() => {
-                if (agent) setModelDraft(toDraftState(agent.settings));
+                if (agent) setModelDraft(toDraftState(agent.settings, taskModel));
               }}
             />
           ) : section === 'general' ? (

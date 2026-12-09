@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { UserError, userAnswerSchema } from '../storage/domain.ts';
-import { piModelSelectionSchema, piSettingsSchema } from '../pi/pi-contract.ts';
+import { UserError, taskTitleSchema, userAnswerSchema } from '../storage/domain.ts';
+import { piModelSelectionSchema, piSettingsSchema, type PiModelSelection } from '../pi/pi-contract.ts';
 import {
   focusBrowserTabInputSchema,
   openBrowserTabInputSchema,
@@ -49,10 +49,13 @@ type IpcWireInput<K extends IpcMethod> =
   K extends 'disconnectProvider' | 'openProviderAuth' ? { provider: string } :
   Parameters<GoalLeadApi[K]> extends [] ? undefined : Parameters<GoalLeadApi[K]>[0];
 
+/** Per-invocation metadata known at the IPC boundary; never read from request bodies. */
+export type IpcInvokeMeta = { senderIsMain: boolean };
+
 export type RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>(
   method: K,
   schema: z.ZodType<T>,
-  operation: (input: T) => ApiResult<K> | Promise<ApiResult<K>>,
+  operation: (input: T, meta: IpcInvokeMeta) => ApiResult<K> | Promise<ApiResult<K>>,
 ) => void;
 
 export const openExternalUrlInputSchema = z.object({
@@ -77,6 +80,7 @@ export const revealAppDirectoryInputSchema = z.object({
 export type IpcAgentRuntime = {
   snapshot(): AgentState;
   configure(input: PiSettings): AgentState | Promise<AgentState>;
+  normalizeModelSelection(model: PiModelSelection): PiModelSelection;
   refresh(options?: { force?: boolean }): AgentState | Promise<AgentState>;
   startLogin(provider: string, authType: 'api_key' | 'oauth'): AgentState | Promise<AgentState>;
   replyLogin(value: string): AgentState | Promise<AgentState>;
@@ -90,7 +94,7 @@ export type IpcAgentRuntime = {
 export type VoiceIpcPort = {
   getState(): VoiceStateSnapshot | Promise<VoiceStateSnapshot>;
   setSettings(settings: VoiceSettings): Promise<VoiceStateSnapshot>;
-  startCapture(input: StartVoiceCaptureRequest): Promise<VoiceStateSnapshot>;
+  startCapture(input: StartVoiceCaptureRequest, meta: IpcInvokeMeta): Promise<VoiceStateSnapshot>;
   stopCapture(): Promise<VoiceStateSnapshot>;
   cancelCapture(): Promise<VoiceStateSnapshot>;
   stopPlayback(): Promise<VoiceStateSnapshot>;
@@ -120,9 +124,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const { lead, companion, store, agentRuntime, browserBridge } = dependencies;
   // The manifest's syncScope drives post-success broadcasts; no per-method bookkeeping here.
   const register: RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>(
-    method: K, schema: z.ZodType<T>, operation: (input: T) => ApiResult<K> | Promise<ApiResult<K>>,
-  ) => registerAction(method, schema, async (input): Promise<ApiResult<K>> => {
-    const result: ApiResult<K> = await operation(input);
+    method: K, schema: z.ZodType<T>, operation: (input: T, meta: IpcInvokeMeta) => ApiResult<K> | Promise<ApiResult<K>>,
+  ) => registerAction(method, schema, async (input, meta): Promise<ApiResult<K>> => {
+    const result: ApiResult<K> = await operation(input, meta);
     const entry: IpcManifestEntry = IPC_MANIFEST[method];
     const scope = entry.syncScope;
     if (scope) companion.broadcastSync(scope);
@@ -153,15 +157,11 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   };
 
   register('getAgentState', empty, () => agentRuntime.snapshot());
-  register('selectModel', piSettingsSchema.extend({ taskId: z.uuid().optional() }).strict(), async input => {
-    configIdle();
-    const { taskId, ...settings } = input;
-    const result = await agentRuntime.configure(settings);
-    if (taskId) {
-      await lead.selectTaskModel(taskId, settings.agent);
-      companion.broadcastSync('workspace');
-    }
-    return result;
+  register('selectModel', piSettingsSchema, input => { configIdle(); return agentRuntime.configure(input); });
+  // 任务级模型只改目标任务，绝不写全局 data/pi/settings.json。
+  register('selectTaskModel', piModelSelectionSchema.extend({ taskId: z.uuid() }).strict(), input => {
+    const { taskId, ...model } = input;
+    return lead.selectTaskModel(taskId, agentRuntime.normalizeModelSelection(model));
   });
   register('refreshProviders', empty, () => { configIdle(); return agentRuntime.refresh(); });
   register('connectProvider', providerInput.extend({ authType: z.enum(['api_key', 'oauth']) }), input => {
@@ -189,9 +189,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     await dependencies.revealDirectory?.(input.kind);
   });
   register('getWorkspace', empty, () => lead.workspace());
-  const title = z.string().trim().min(1).max(160);
   register('createTask', z.object({
-    title,
+    title: taskTitleSchema,
     model: piModelSelectionSchema.optional(),
     operationId: z.uuid().optional(),
   }).strict(), input => {
@@ -206,7 +205,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     return lead.createTask(input);
   });
   register('getTask', taskInput, input => lead.getTask(input.taskId));
-  register('renameTask', taskInput.extend({ title }), input => lead.renameTask(input));
+  register('renameTask', taskInput.extend({ title: taskTitleSchema }), input => lead.renameTask(input));
   register('archiveTask', taskInput.extend({ archived: z.boolean() }), input => lead.archiveTask(input));
   register('sendTaskMessage', z.object({
     taskId: z.uuid(),
@@ -331,7 +330,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     triggerMode: voiceTriggerModeSchema.optional(),
     stagedImageIds,
     browserTarget: focusBrowserTabInputSchema.optional(),
-  }).strict(), input => requireVoice().startCapture(input));
+  }).strict(), (input, meta) => requireVoice().startCapture(input, meta));
   register('stopVoiceCapture', empty, () => requireVoice().stopCapture());
   register('cancelVoiceCapture', empty, () => requireVoice().cancelCapture());
   register('stopVoicePlayback', empty, () => requireVoice().stopPlayback());

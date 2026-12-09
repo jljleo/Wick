@@ -94,10 +94,15 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
   const speech = voice?.permissions.speechRecognition ?? 'unknown';
   const needsLocalBypass = microphone === 'granted' && (speech === 'denied' || speech === 'restricted');
   const localModel = voice?.models['stt-sensevoice-int8'];
+  // vad-silero 是识别包的一部分，但下载进度单独回报，两者必须合并展示。
+  const vadModel = voice?.models['vad-silero'];
+  const localMissingVad = Boolean(localModel?.installed) && Boolean(vadModel) && !vadModel?.installed;
 
   const saveSettings = (patch: Partial<VoiceSettings>) => {
-    if (!settings) return;
-    void run(() => getDesktopApi().setVoiceSettings({ ...settings, ...patch }));
+    // 快速连续切换时以 store 最新快照为基底，避免用上一帧的旧值覆盖。
+    const latest = useAppStore.getState().voiceState?.settings ?? settings;
+    if (!latest) return;
+    void run(() => getDesktopApi().setVoiceSettings({ ...latest, ...patch }));
   };
 
   const downloadModel = (modelId: VoiceModelId) => void run(() => getDesktopApi().downloadVoiceModel({ modelId }));
@@ -165,15 +170,19 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
                 下载 SenseVoice-small int8 本地模型后，识别全部在本机完成，不再需要系统语音识别权限。
               </p>
             </div>
-            {localModel?.installed ? (
+            {localModel?.installed && !localMissingVad ? (
               <Badge variant="done">本地模型已安装</Badge>
+            ) : localMissingVad ? (
+              <Button type="button" variant="secondary" size="xs" disabled={!settings} onClick={() => downloadModel('stt-sensevoice-int8')}>
+                补齐 VAD 组件
+              </Button>
             ) : (
               <Button
                 type="button"
                 variant="secondary"
                 size="xs"
                 onClick={() => downloadModel('stt-sensevoice-int8')}
-                disabled={localModel?.status === 'downloading' || localModel?.status === 'verifying'}
+                disabled={!settings || localModel?.status === 'downloading' || localModel?.status === 'verifying'}
               >
                 下载本地模型
               </Button>
@@ -199,7 +208,9 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
           {MODELS.map(model => {
             const runtime = voice?.models[model.id];
             const status = runtime?.status ?? 'not_installed';
-            const percent = Math.round(Math.min(1, Math.max(0, runtime?.progress ?? 0)) * 100);
+            // vad 在识别包内静默下载：它的进度要算进这一行，否则用户会看到 0% 卡住。
+            const vadProgress = model.id === 'stt-sensevoice-int8' ? vadModel?.progress ?? 0 : 0;
+            const percent = Math.round(Math.min(1, Math.max(0, Math.max(runtime?.progress ?? 0, vadProgress))) * 100);
             const total = runtime?.bytesTotal || runtime?.sizeBytes || 0;
             return (
               <div key={model.id} className="space-y-3 py-4 first:pt-0 last:pb-0">
@@ -218,7 +229,7 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {status === 'not_installed' && (
-                      <Button type="button" variant="secondary" size="xs" onClick={() => downloadModel(model.id)}>
+                      <Button type="button" variant="secondary" size="xs" disabled={!settings} onClick={() => downloadModel(model.id)}>
                         下载模型
                       </Button>
                     )}

@@ -1,0 +1,25 @@
+import { signAsync } from '@electron/osx-sign';
+import { fileURLToPath } from 'node:url';
+
+const helperEntitlements = fileURLToPath(new URL('../build/entitlements.helper.plist', import.meta.url));
+
+/**
+ * macOS 权限三分：主应用与 Electron 子进程共用 entitlements，但原生 helper 只保留麦克风。
+ * helper 不在 asar 内，electron-builder 的默认 optionsForFile 只会给它继承权限。
+ */
+export function wrapOptionsForFile(previous, entitlementsPath = helperEntitlements) {
+  return filePath => {
+    const options = previous?.(filePath) ?? {};
+    const segments = filePath.split('/');
+    const isHelper = segments.at(-1) === 'walla-helper'
+      && segments.slice(-4).join('/') === 'Contents/Resources/native/walla-helper';
+    return isHelper ? { ...options, entitlements: entitlementsPath, hardenedRuntime: true } : options;
+  };
+}
+
+export default async function sign(configuration) {
+  await signAsync({
+    ...configuration,
+    optionsForFile: wrapOptionsForFile(configuration.optionsForFile),
+  });
+}

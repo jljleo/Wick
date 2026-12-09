@@ -11,7 +11,7 @@ import type { BridgeResult, StartVoiceCaptureRequest, VoiceTranscriptDraftEvent 
 import { createStructuredLogger } from '../core/logging.ts';
 import type { StructuredLogger } from '../core/logging.ts';
 import { registerIpcActions } from './ipc-actions.ts';
-import type { VoiceIpcPort } from './ipc-actions.ts';
+import type { IpcInvokeMeta, VoiceIpcPort } from './ipc-actions.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcMethod } from './ipc-manifest.ts';
 import { contentSecurityPolicy } from './csp.mjs';
@@ -45,6 +45,8 @@ import type { BrowserTargetContext } from '../browser/browser-capability.ts';
 import type { HelperVoiceKey, HelperStatus } from './macos-helper-contract.ts';
 
 const scheme = 'goallead';
+/** Delay before coalesced workspace syncs reach the renderer. */
+const WORKSPACE_SYNC_INTERVAL_MS = 90;
 
 /** Narrow port over the OS: window lifecycle, tray/menu, dialogs, shortcuts, IPC routing and process forking. */
 export type HostWindow = {
@@ -65,6 +67,7 @@ export type HostWindow = {
   setVisibleOnAllWorkspaces(value: boolean, options?: Record<string, unknown>): void;
   setIgnoreMouseEvents(ignore: boolean, options?: { forward?: boolean }): void;
   setHiddenInMissionControl?(hidden: boolean): void;
+  destroy?(): void;
   on(event: string, listener: (...args: never[]) => void): void;
   webContents: {
     id: number;
@@ -257,9 +260,11 @@ export class HostApp {
   #devRendererUrl: URL | null = null;
   #cspNonce = '';
   #workspaceSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  #workspaceSyncedAt = 0;
   #appDirectories: { data: string; logs: string } | null = null;
   #delivery = createDeliveryObserver();
   #voice: VoiceService | null = null;
+  #voiceModels: VoiceModelManager | null = null;
   #voiceUnsubscribers: Array<() => void> = [];
   #voiceGlobalHotkey: string | null = null;
   #voiceHotkeyApplied: string | null = null;
@@ -269,7 +274,6 @@ export class HostApp {
     window: 'companion' | 'main';
     scope: 'companion' | 'permanent' | 'draft' | `task:${string}`;
   } = { window: 'companion', scope: 'companion' };
-  #voiceCaptureSenderIsMain = false;
   #voiceEscapeShortcutActive = false;
   #pendingVoiceContext: {
     stagedImageIds?: string[];
@@ -308,7 +312,7 @@ export class HostApp {
       }
       this.#devRendererUrl = url;
     }
-    this.#cspNonce = this.#devRendererUrl ? this.#env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : randomUUID();
+    this.#cspNonce = this.#devRendererUrl ? this.#env.GOALLEAD_DEV_CSP_NONCE || randomUUID() : randomUUID();
     if (isolatedProfile) {
       if (!isAbsolute(isolatedProfile)) throw new UserError('GOALLEAD_USER_DATA_DIR 必须是绝对路径。');
       await mkdir(isolatedProfile, { recursive: true, mode: 0o700 });
@@ -342,7 +346,14 @@ export class HostApp {
         unregister: accelerator => { os.globalShortcut.unregister(accelerator); },
       },
       onEnsureCompanionPanel: () => { void this.openCompanionWindow(); },
-      onEnsureMainWindow: () => { void this.openMainWindowInstance({ focusMain: true }); },
+      onEnsureMainWindow: () => {
+        void this.openMainWindowInstance({ focusMain: true }).catch(error => {
+          this.#logger?.warn('main_window.open.failed', {
+            errorName: error instanceof Error ? error.name : typeof error,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        });
+      },
       onVisibilityChanged: () => this.updateTrayMenu(),
       onHotkeyChanged: () => this.updateTrayMenu(),
     });
@@ -371,7 +382,7 @@ export class HostApp {
         this.#companion?.setHelperDisplays(displays);
         void this.#helper?.setDragZones(this.#companion?.getDragWakeZones() ?? []).catch(() => {});
       },
-      onDragState: state => { this.#companion?.setDragState(state); },
+      onDragState: state => { this.#companion?.setDragState(state); this.#syncDragZones(); },
       onStatusChanged: status => {
         this.#companion?.setHelperStatus(status);
         if (status === 'ready') {
@@ -561,7 +572,14 @@ export class HostApp {
         });
       }
     };
+    // Phase 1 — retryable teardown. Everything here may fail transiently, so nothing irreversible
+    // (voice/helper/tray/hotkeys/listeners) is released until all of it has succeeded.
     await attempt('workbench', () => this.#lead?.shutdown());
+    await attempt('agent_runtime', () => this.#agentRuntime?.shutdown());
+    await attempt('browser_bridge', () => this.#browserBridge?.close());
+    await attempt('store', () => this.#store?.close());
+
+    // Phase 2 — irreversible disposal; the host cannot serve IPC afterwards.
     // The helper must go down before voice teardown: its pending requests would otherwise
     // wait out the handshake timeout and keep restarting the helper mid-rollback.
     const helper = this.#helper;
@@ -591,6 +609,14 @@ export class HostApp {
           errorName: error instanceof Error ? error.name : typeof error,
         });
       });
+      const models = this.#voiceModels;
+      this.#voiceModels = null;
+      // 下载中的模型包也要随宿主退出收干净，否则下次启动会看到半成品目录。
+      await models?.shutdown().catch(error => {
+        this.#logger?.warn('voice.models.shutdown.failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      });
     });
     this.#clearCursorTimer();
     if (this.#displayChangeListener) {
@@ -604,11 +630,8 @@ export class HostApp {
     await attempt('companion', () => this.#companion?.dispose());
     this.#tray?.destroy();
     this.#tray = null;
-    await attempt('agent_runtime', () => this.#agentRuntime?.shutdown());
-    await attempt('browser_bridge', () => this.#browserBridge?.close());
     for (const channel of this.#handlers) os.ipcMain.removeHandler(channel);
     this.#handlers.clear();
-    await attempt('store', () => this.#store?.close());
     this.#logger?.info('app.shutdown.end');
     await attempt('logger', () => this.#logger?.flush());
     if (this.#beforeQuitListener) {
@@ -667,6 +690,7 @@ export class HostApp {
       onStateChanged: snapshot => this.#broadcastVoiceState(snapshot),
     });
     this.#voice = voice;
+    this.#voiceModels = voiceModels;
     // Helper permission probing waits for the native handshake; never block app startup on it.
     void voice.load().catch(error => {
       this.#logger?.warn('voice.load.failed', { errorName: error instanceof Error ? error.name : typeof error });
@@ -761,12 +785,14 @@ export class HostApp {
         await voice.setSettings(settings);
         return snapshot();
       },
-      startCapture: async (input: StartVoiceCaptureRequest) => {
+      startCapture: async (input: StartVoiceCaptureRequest, meta: IpcInvokeMeta) => {
+        // 录音进行中拒绝覆写本轮上下文/来源，避免迟到请求把字幕投递到错误的窗口。
+        if (voice.isCapturing()) throw new UserError('语音正在录入，请先结束当前录音。', 409);
         this.#pendingVoiceContext = {
           ...(input.stagedImageIds?.length ? { stagedImageIds: input.stagedImageIds } : {}),
           ...(input.browserTarget ? { browserTarget: this.#resolveVoiceBrowserTarget(input.browserTarget) } : {}),
         };
-        this.#pendingVoiceOrigin = this.#voiceCaptureSenderIsMain
+        this.#pendingVoiceOrigin = meta.senderIsMain
           ? { window: 'main', scope: input.target.kind === 'home' ? 'permanent' : `task:${input.target.taskId}` }
           : { window: 'companion', scope: 'companion' };
         this.#voiceActiveRunId = null;
@@ -859,7 +885,10 @@ export class HostApp {
       || snapshot.phase === 'listening'
       || snapshot.phase === 'transcribing'
       || (snapshot.phase === 'error' && Boolean(snapshot.error));
-    const escapeCaptureActive = snapshot.phase === 'starting' || snapshot.phase === 'listening';
+    const mainFocused = this.#companion?.isMainFocused() ?? false;
+    const escapeCaptureActive = snapshot.phase === 'starting' || snapshot.phase === 'listening'
+      || snapshot.phase === 'transcribing'
+      || (snapshot.phase === 'error' && Boolean(snapshot.error) && !mainFocused);
     this.#companion?.setVoiceListeningActive(islandActive);
     this.#syncVoiceEscapeShortcut(escapeCaptureActive);
     for (const window of [this.#windows.companion, this.#windows.main]) {
@@ -961,7 +990,7 @@ export class HostApp {
     if (target.kind === 'task') return target.taskId;
     const homeTaskId = companion.getState().homeTaskId;
     if (homeTaskId && lead.workspace().tasks.some(task => task.id === homeTaskId && !task.archivedAt)) return homeTaskId;
-    const created = lead.createTask({ title: '新对话' });
+    const created = lead.createTask({ title: 'WALLA · 专属对话' });
     void companion.setPreferences({ homeTaskId: created.id }).catch(() => {});
     return created.id;
   }
@@ -990,13 +1019,21 @@ export class HostApp {
   syncWorkspace(urgent: boolean) {
     if (!this.#ready || this.#closing || this.#closed) return;
     this.observeWorkspace();
-    if (this.#workspaceSyncTimer) clearTimeout(this.#workspaceSyncTimer);
-    this.#workspaceSyncTimer = null;
-    if (urgent) this.#companion?.broadcastSync('workspace');
-    else this.#workspaceSyncTimer = setTimeout(() => {
+    if (urgent) {
+      if (this.#workspaceSyncTimer) clearTimeout(this.#workspaceSyncTimer);
       this.#workspaceSyncTimer = null;
+      this.#workspaceSyncedAt = Date.now();
+      this.#companion?.broadcastSync('workspace');
+      return;
+    }
+    // Trailing throttle: a busy run cannot postpone the first sync forever.
+    if (this.#workspaceSyncTimer) return;
+    const wait = Math.max(0, WORKSPACE_SYNC_INTERVAL_MS - (Date.now() - this.#workspaceSyncedAt));
+    this.#workspaceSyncTimer = setTimeout(() => {
+      this.#workspaceSyncTimer = null;
+      this.#workspaceSyncedAt = Date.now();
       if (!this.#closing && !this.#closed) this.#companion?.broadcastSync('workspace');
-    }, 90);
+    }, wait);
   }
 
   // ---- IPC -----------------------------------------------------------------
@@ -1031,10 +1068,11 @@ export class HostApp {
     );
   }
 
-  register(method: IpcMethod, schema: z.ZodType, operation: (input: never) => unknown | Promise<unknown>) {
+  register(method: IpcMethod, schema: z.ZodType, operation: (input: never, meta: IpcInvokeMeta) => unknown | Promise<unknown>) {
     const channel = IPC_MANIFEST[method].channel;
     const os = this.#os;
     os.ipcMain.handle(channel, async (event, raw): Promise<BridgeResult<unknown>> => {
+      const senderIsMain = event.sender === this.#windows.main?.webContents;
       const requestId = randomUUID();
       const startedAt = Date.now();
       const log = channel.endsWith(':get') || channel === IPC_MANIFEST.getAgentState.channel || channel === IPC_MANIFEST.getBrowserTree.channel
@@ -1043,10 +1081,7 @@ export class HostApp {
       try {
         this.trusted(event);
         if (!this.#ready) throw new UserError(this.#closing || this.#closed ? 'WALLA 正在退出。' : 'WALLA 正在恢复，请稍候。', 503);
-        if (channel === IPC_MANIFEST.startVoiceCapture.channel) {
-          this.#voiceCaptureSenderIsMain = event.sender === this.#windows.main?.webContents;
-        }
-        const value = await operation(schema.parse(raw) as never);
+        const value = await operation(schema.parse(raw) as never, { senderIsMain });
         if (channel === IPC_MANIFEST.getCompanionState.channel && event.sender === this.#windows.main?.webContents as never) {
           this.#companion?.consumePendingNavigation();
         }
@@ -1259,7 +1294,18 @@ export class HostApp {
       }
     });
     appWindow.on('closed', () => { this.#companion?.detachCompanion(port); if (this.#windows.companion === appWindow) this.#windows.companion = null; });
-    await appWindow.loadURL(this.windowUrl('companion'));
+    try {
+      await appWindow.loadURL(this.windowUrl('companion'));
+    } catch (error) {
+      if (this.#windows.companion === appWindow) this.#windows.companion = null;
+      companion.detachCompanion(port);
+      if (!appWindow.isDestroyed()) appWindow.destroy?.();
+      throw error;
+    }
+    appWindow.webContents.on?.('render-process-gone', () => {
+      if (this.#windows.companion === appWindow) this.#windows.companion = null;
+      companion.detachCompanion(port);
+    });
     if (!appWindow.isDestroyed()) companion.attachCompanion(port);
   }
 
@@ -1308,10 +1354,26 @@ export class HostApp {
       this.#companion?.detachMain(port);
       if (this.#windows.main === appWindow) this.#windows.main = null;
     });
-    await appWindow.loadURL(this.windowUrl('main'));
+    try {
+      await appWindow.loadURL(this.windowUrl('main'));
+    } catch (error) {
+      if (this.#windows.main === appWindow) this.#windows.main = null;
+      companion.detachMain(port);
+      if (!appWindow.isDestroyed()) appWindow.destroy?.();
+      throw error;
+    }
+    appWindow.webContents.on?.('render-process-gone', () => {
+      if (boundsTimer) clearTimeout(boundsTimer);
+      boundsTimer = null;
+      if (this.#windows.main === appWindow) this.#windows.main = null;
+      companion.detachMain(port);
+      // A crashed workbench must hand the island back to click-through instead of trapping clicks.
+      companion.handleMainBlur();
+    });
     if (!appWindow.isDestroyed()) {
       companion.attachMain(port);
-      appWindow.show();
+      if (options.focusMain) appWindow.show();
+      else appWindow.showInactive();
       // Cold start must not steal focus; only an explicit open request focuses the main window.
       if (options.focusMain) appWindow.focus();
     }

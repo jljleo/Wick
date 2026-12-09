@@ -228,16 +228,20 @@ export async function refreshPiCatalog(
   const openaiError = result.errors.get('openai');
   const openaiErrorInfo = openaiError ? classifyProviderError(openaiError) : null;
   const openaiOAuthFailed = openaiErrorInfo?.kind === 'oauth';
+  const callerCancelled = Boolean(
+    options.signal?.aborted
+    && !(options.signal.reason instanceof Error && options.signal.reason.name === 'TimeoutError'),
+  );
   const discoverySignal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000);
   const catalog = await piCatalog(runtime, discoverySignal, fetch, {
-    allowNetwork: true,
+    allowNetwork: !callerCancelled,
     force: options.force ?? true,
     cacheDirectory: options.cacheDirectory,
     skipOpenAIOnOAuthFailure: openaiOAuthFailed,
     onProviderError: options.onProviderError,
   });
   const abortedProviders = new Set<string>();
-  if (result.aborted) {
+  if (result.aborted && !callerCancelled) {
     for (const provider of catalog) {
       if (provider.configured && (!options.providers || options.providers.includes(provider.id))) abortedProviders.add(provider.id);
     }

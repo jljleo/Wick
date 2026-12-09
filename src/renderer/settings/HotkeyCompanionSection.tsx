@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { CompanionHotkey } from '../../electron/contract.ts';
 import type { VoiceHotkey } from '../../voice/voice-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
@@ -31,13 +31,17 @@ export function HotkeyCompanionSection({ onOpenVoiceSettings }: { onOpenVoiceSet
   const state = useAppStore(store => store.companionState);
   const voiceState = useAppStore(store => store.voiceState);
   const [error, setError] = useState('');
-  const run = async (action: () => Promise<unknown>) => {
-    try {
-      setError('');
-      await action();
-    } catch (caught) {
-      setError(formatUiError(caught).message);
-    }
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  // 快捷键写入会重注册全局热键：串行执行，避免快速连续修改互相覆盖。
+  const run = (action: () => Promise<unknown>) => {
+    queue.current = queue.current.then(async () => {
+      try {
+        setError('');
+        await action();
+      } catch (caught) {
+        setError(formatUiError(caught).message);
+      }
+    });
   };
 
   return (
@@ -70,6 +74,7 @@ export function HotkeyCompanionSection({ onOpenVoiceSettings }: { onOpenVoiceSet
           <AppSelect
             label="文字指令快捷键"
             value={state?.hotkey ?? 'Alt+Space'}
+            disabled={!state}
             onChange={value => {
               const hotkey = HOTKEYS.find(item => item.value === value)?.value;
               if (hotkey) void run(() => getDesktopApi().setCompanionHotkey({ hotkey }));
@@ -83,6 +88,7 @@ export function HotkeyCompanionSection({ onOpenVoiceSettings }: { onOpenVoiceSet
           <AppSelect
             label="语音快捷键"
             value={voiceState?.settings.voiceHotkey ?? 'RightOption'}
+            disabled={!voiceState}
             onChange={value => {
               const voiceHotkey = VOICE_HOTKEYS.find(item => item.value === value)?.value;
               const settings = voiceState?.settings;
@@ -111,6 +117,7 @@ export function HotkeyCompanionSection({ onOpenVoiceSettings }: { onOpenVoiceSet
           <Switch
             ariaLabel="专注/投屏隐身"
             checked={state?.stealth ?? false}
+            disabled={!state}
             onCheckedChange={stealth => void run(() => getDesktopApi().setCompanionStealth({ stealth }))}
           />
         </SettingRow>

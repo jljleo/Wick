@@ -31,16 +31,85 @@ const ALLOWED_ELECTRON_RUNTIME_FILES = new Set([
 ]);
 const IMPORT_META_PATHNAME_RE = /new\s+URL\s*\([^)]*\bimport\.meta\.url\b[^)]*\)\.pathname\b/;
 const CODE_EXT_RE = /\.(?:[cm]?ts|tsx|[cm]?js)$/;
-const CROSS_LAYER_DIR_RE = /^(?:\.\.\/)+(core|electron|storage|browser|screen|pi|voice)\//;
+// `./../core/...` 与 `../core/...` 等价：先抹平开头的 `./`，否则换个写法就能绕过分层。
+const CROSS_LAYER_DIR_RE = /^(?:\.\.?\/)*(?:\.\.\/)+(core|electron|storage|browser|screen|pi|voice)\//;
 const ALLOWED_SHERPA_RUNTIME_FILES = new Set(['src/voice/voice-worker.ts', 'dist/electron/voice-worker.mjs']);
-const SHERPA_SPECIFIER_RE = /(['"`])(sherpa-onnx-node(?:\/[^'"`]*)?)\1/;
+// 原生推理包有多个平台分包，直接写 sherpa-onnx-darwin-arm64 也能绕过运行时边界。
+const SHERPA_SPECIFIER_RE = /(['"`])(sherpa-onnx-(?:node|darwin|linux|win)(?:\/[^'"`]*)?)\1/;
 const COMMENT_OR_STRING_RE = /(['"`])(?:\\.|(?!\1)[\s\S])*\1|(?:^|\s)\/\/[^\n]*|\/\*[\s\S]*?\*\//gm;
-const STATIC_FROM_RE = /(?:^|[;\n])\s*(?:import|export)\s+(type\s+)?(?:\*\s+as\s+[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{([^}]*)\})\s+from\s+(['"])([^'"]+)\3/g;
+// `export * from '...'` 不带 `as` 也必须在边界扫描里被匹配到。
+const STATIC_FROM_RE = /(?:^|[;\n])\s*(?:import|export)\s+(type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{([^}]*)\})\s+from\s+(['"])([^'"]+)\3/g;
 const SIDE_EFFECT_IMPORT_RE = /(?:^|[;\n])\s*import\s+(['"])([^'"]+)\1/g;
 const DYNAMIC_IMPORT_RE = /\b(?:import|require)\s*\(\s*(['"])([^'"]+)\1\s*\)/g;
 
+const REGEX_PRECEDING_CHARS = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '~', '^', '<', '>']);
+const REGEX_PRECEDING_WORDS = new Set(['return', 'typeof', 'case', 'in', 'of', 'delete', 'void', 'instanceof', 'new']);
+
+// 保留字符串、清空注释与正则字面量：`/['"]/` 这类正则会让纯正则版扫描器把后面的代码当成字符串。
 function stripCommentsPreservingStrings(source) {
-  return source.replace(COMMENT_OR_STRING_RE, (match, quote) => (quote ? match : '\n'));
+  const out = source.split('');
+  const n = source.length;
+  let i = 0;
+  let prev = '';
+  const blank = (from, to) => {
+    for (let index = from; index < to; index += 1) {
+      if (out[index] !== '\n') out[index] = ' ';
+    }
+  };
+  while (i < n) {
+    const char = source[i];
+    if (char === '/' && source[i + 1] === '/') {
+      const end = source.indexOf('\n', i);
+      const stop = end === -1 ? n : end;
+      blank(i, stop);
+      i = stop;
+      continue;
+    }
+    if (char === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2);
+      const stop = end === -1 ? n : end + 2;
+      blank(i, stop);
+      i = stop;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      let cursor = i + 1;
+      while (cursor < n) {
+        if (source[cursor] === '\\') { cursor += 2; continue; }
+        if (source[cursor] === char) { cursor += 1; break; }
+        cursor += 1;
+      }
+      prev = char;
+      i = cursor;
+      continue;
+    }
+    if (char === '/' && (prev === '' || REGEX_PRECEDING_CHARS.has(prev) || REGEX_PRECEDING_WORDS.has(prev))) {
+      let cursor = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (cursor < n) {
+        const inner = source[cursor];
+        if (inner === '\\') { cursor += 2; continue; }
+        if (inner === '[') inClass = true;
+        else if (inner === ']') inClass = false;
+        else if (inner === '/' && !inClass) { closed = true; cursor += 1; break; }
+        else if (inner === '\n') break;
+        cursor += 1;
+      }
+      if (closed) {
+        while (cursor < n && /[a-z]/.test(source[cursor])) cursor += 1;
+        blank(i, cursor);
+        prev = '/';
+        i = cursor;
+        continue;
+      }
+    }
+    if (!/\s/.test(char)) {
+      prev = /[\w$]/.test(char) ? source.slice(Math.max(0, i - 20), i + 1).match(/[\w$]+$/)?.[0] ?? char : char;
+    }
+    i += 1;
+  }
+  return out.join('');
 }
 
 function isTypeOnlyImport(typeKeyword, braceBody) {
@@ -455,7 +524,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
   const rendererFiles = await listFiles(join(rootDir, 'src/renderer'), /\.tsx$/);
   for (const file of rendererFiles) {
     const source = await readFile(file, 'utf8');
-    for (const match of source.matchAll(/<ol\b[^>]*>/g)) {
+    for (const match of source.matchAll(/<ol(?:\s[^>]*)?>/g)) {
       const tag = match[0];
       if (!/\blist-(?:decimal|none|disc|\[)/.test(tag)) {
         errors.push(`${relative(rootDir, file)} has <ol> without explicit list-decimal or list-none (stripped by Tailwind v4 Preflight).`);
@@ -692,7 +761,10 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
   }
   const distElectronDir = join(rootDir, 'dist/electron');
-  if (await pathExists(distElectronDir)) {
+  if (!(await pathExists(distElectronDir))) {
+    // 构建前 dist/ 还不存在：显式说明跳过，而不是静默通过。
+    console.log('dist/electron 尚未构建，跳过产物级 sherpa 运行时扫描（npm run build 后会再校验）');
+  } else {
     for (const file of await listFiles(distElectronDir, CODE_EXT_RE)) {
       const rel = toPosixRelative(rootDir, file);
       if (ALLOWED_SHERPA_RUNTIME_FILES.has(rel)) continue;
@@ -725,6 +797,49 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
         errors.push(`src/voice/voice-models.ts has invalid sizeBytes "${match[1]}"; expected positive integer byte size.`);
       }
     }
+  }
+
+  // 21. macOS entitlements 权限三分：主应用/子进程/原生 helper 各自最小化，且 helper 单独签名
+  // 仅在真实工程（含 Swift helper 源码）中生效，避免临时夹具目录被误判。
+  const entitlementsSpec = [
+    { file: 'build/entitlements.mac.plist', required: ['com.apple.security.device.audio-input', 'com.apple.security.cs.allow-jit', 'com.apple.security.cs.disable-library-validation'] },
+    { file: 'build/entitlements.mac.inherit.plist', required: ['com.apple.security.cs.allow-jit', 'com.apple.security.cs.disable-library-validation'] },
+    { file: 'build/entitlements.helper.plist', required: ['com.apple.security.device.audio-input'] },
+  ];
+  const hasNativeHelper = await pathExists(join(rootDir, 'native/macos-helper/main.swift'));
+  for (const spec of hasNativeHelper ? entitlementsSpec : []) {
+    const path = join(rootDir, spec.file);
+    if (!(await pathExists(path))) {
+      errors.push(`${spec.file} is missing; macOS packaging needs the three-way entitlements split.`);
+      continue;
+    }
+    const source = await readFile(path, 'utf8');
+    if (source.includes('com.apple.security.cs.allow-unsigned-executable-memory')) {
+      errors.push(`${spec.file} grants allow-unsigned-executable-memory; the app ships hardened runtime without it.`);
+    }
+    const keys = [...source.matchAll(/<key>([^<]+)<\/key>/g)].map(match => match[1]).sort();
+    const required = [...spec.required].sort();
+    if (keys.join(',') !== required.join(',')) {
+      errors.push(`${spec.file} must declare exactly ${required.join(', ')}; found ${keys.join(', ') || 'none'}.`);
+    }
+  }
+  if (hasNativeHelper && await pathExists(builderConfigPath)) {
+    const rawBuilder = await readFile(builderConfigPath, 'utf8');
+    const withoutComments = rawBuilder.replace(/#[^\n]*/g, '');
+    if (!/^\s*entitlementsInherit:\s*build\/entitlements\.mac\.inherit\.plist\s*$/m.test(withoutComments)) {
+      errors.push('electron-builder.yml must point entitlementsInherit at build/entitlements.mac.inherit.plist.');
+    }
+    if (!/^\s*sign:\s*\.?\/?scripts\/mac-sign\.mjs\s*$/m.test(withoutComments)) {
+      errors.push('electron-builder.yml must route macOS signing through scripts/mac-sign.mjs so the native helper gets its own entitlements.');
+    }
+    for (const pattern of ['!dist/native/**', '!**/.DS_Store']) {
+      if (!withoutComments.includes(pattern)) {
+        errors.push(`electron-builder.yml files must exclude "${pattern}" from the asar payload.`);
+      }
+    }
+  }
+  if (hasNativeHelper && !(await pathExists(join(rootDir, 'scripts/mac-sign.mjs')))) {
+    errors.push('scripts/mac-sign.mjs is missing; the native helper cannot be signed with its own entitlements.');
   }
 
   return { ok: errors.length === 0, errors };

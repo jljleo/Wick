@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium, type CDPSession, type Page } from 'playwright-core';
 import { randomUUID } from 'node:crypto';
-import { peerResultSchema } from '../src/core/agent-contract.ts';
+import { agentStoredEventSchema, peerResultSchema } from '../src/core/agent-contract.ts';
 import { BrowserCapability } from '../src/browser/browser-capability.ts';
 import { browserResultDataSchema } from '../src/browser/browser-bridge-contract.ts';
 import { browserActionSchema } from '../src/browser/browser-bridge-contract.ts';
@@ -117,12 +117,13 @@ test('浏览器失败码和截图归属被记录，停止时释放驱动', async
     } });
     return { text: '不应完成' };
   });
+  const shot = `browser-${randomUUID()}.png`;
   const lead = new Workbench({ store, agent: runtime, directory: root, settings,
     browser: directory => ({
       async execute(action) {
         if (action.name === 'observe') {
-          await writeFile(join(directory, 'test.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
-          return { screenshot: 'test.png', title: '标题', url: 'https://example.org/', snapshot: '' };
+          await writeFile(join(directory, shot), Buffer.from('89504e470d0a1a0a', 'hex'));
+          return { screenshot: shot, title: '标题', url: 'https://example.org/', snapshot: '' };
         }
         if (action.name === 'click') throw Object.assign(new Error('stale'), { code: 'STALE_REF' });
         begin();
@@ -140,7 +141,7 @@ test('浏览器失败码和截图归属被记录，停止时释放驱动', async
     const events = lead.events(task.id);
     const screenshot = events.find(event => event.browserAction?.screenshot);
     assert.ok(screenshot);
-    assert.match(await lead.taskScreenshot({ taskId: task.id, sessionId: task.primarySessionId, eventId: screenshot.id, path: 'test.png' }), /^data:image\/png;base64,/);
+    assert.match(await lead.taskScreenshot({ taskId: task.id, sessionId: task.primarySessionId, eventId: screenshot.id, path: shot }), /^data:image\/png;base64,/);
     await assert.rejects(lead.taskScreenshot({ taskId: task.id, sessionId: task.primarySessionId, eventId: screenshot.id, path: 'other.png' }));
     assert.ok(events.some(event => event.browserAction?.code === 'STALE_REF'));
     assert.ok(events.some(event => event.browserAction?.code === 'CANCELLED'));
@@ -515,9 +516,10 @@ test('BrowserCapability 在能力 seam 校验 openedTab 并生成动作摘要', 
   assert.match(outcome.event?.browserAction?.summary ?? '', /点击 e9 \(100, 200\) · 新标签 88 \(大河奔涌 启新章\)/);
   assert.equal(outcome.event?.browserAction?.openedTabId, 88);
 
-  data = { snapshot: '', screenshot: 'shot.png' };
+  const shot = `browser-${randomUUID()}.png`;
+  data = { snapshot: '', screenshot: shot };
   const observed = await capability.execute(run(), { name: 'observe', browserId: 'chrome-1', tabId: 1, screenshot: true });
-  assert.equal(observed.event?.browserAction?.screenshot, 'shot.png');
+  assert.equal(observed.event?.browserAction?.screenshot, shot);
   await capability.cleanupSession(run().session.sessionId);
 
   const failing = new BrowserCapability(() => ({
@@ -714,8 +716,9 @@ test('Workbench 记录 openedTabId/open_tab tabId，在人工介入与交付前�
           if (action.name === 'observe') {
             target = { browserId: action.browserId, tabId: action.tabId };
             if (action.screenshot) {
-              await writeFile(join(directory, 'obs.png'), Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
-              return { title: 'Observed', url: 'https://example.com/22', snapshot: '', screenshot: 'obs.png' };
+              const observedShot = `browser-${randomUUID()}.png`;
+              await writeFile(join(directory, observedShot), Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+              return { title: 'Observed', url: 'https://example.com/22', snapshot: '', screenshot: observedShot };
             }
             return { title: 'Observed', url: 'https://example.com/', snapshot: '' };
           }
@@ -731,7 +734,7 @@ test('Workbench 记录 openedTabId/open_tab tabId，在人工介入与交付前�
         async captureScreenshot() {
           captureCalls += 1;
           if (mode === 'shot-fails') throw new Error('capture failed');
-          const file = `auto-${captureCalls}.png`;
+          const file = `browser-${randomUUID()}.png`;
           await writeFile(join(directory, file), Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
           return { browserId: target!.browserId, tabId: target!.tabId, title: 'Auto Shot', url: 'https://example.com/', screenshot: file };
         },
@@ -807,6 +810,60 @@ test('Workbench 记录 openedTabId/open_tab tabId，在人工介入与交付前�
   } finally {
     await lead.shutdown();
     store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('S04-7：模型上下文严格校验、截图归属与符号链接越界一律拒绝', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-browser-artifact-'));
+  const capability = new BrowserCapability(() => ({ async execute() { return {}; }, async close() {} }));
+  const session = { sessionId: randomUUID(), directory: root };
+  const screenshot = `browser-${randomUUID()}.png`;
+  const storedEvent = (agentId: string, file: string) => agentStoredEventSchema.parse({
+    id: 1, agentId, runId: randomUUID(), at: new Date().toISOString(), kind: 'message', text: '', exitCode: null,
+    browserAction: { name: 'observe', browserId: 'chrome-1', tabId: 1, outcome: 'completed', summary: '', screenshot: file },
+  });
+  try {
+    assert.equal(capability.formatContextPrompt({
+      browserId: 'chrome-1', tabId: 1, title: '标题', url: 'https://example.com/', injected: 'x',
+    }), null, '未声明字段必须让目标元数据整体失效');
+    assert.notEqual(capability.formatContextPrompt({
+      browserId: 'chrome-1', tabId: 1, title: '标题', url: 'https://example.com/',
+    }), null);
+    // D2：bridge 树补出的 browserName 必须被 schema 接受，不能被当作额外字段丢弃。
+    assert.notEqual(capability.formatContextPrompt({
+      browserId: 'chrome-1', browserName: 'Chrome', tabId: 1, title: '标题', url: 'https://example.com/',
+    }), null);
+
+    await writeFile(join(root, screenshot), Buffer.from('png'));
+    const own = storedEvent(session.sessionId, screenshot);
+    assert.equal(await capability.resolveArtifactPath({ session, event: own, path: screenshot }), await realpath(join(root, screenshot)));
+    await assert.rejects(
+      capability.resolveArtifactPath({ session, event: storedEvent(randomUUID(), screenshot), path: screenshot }),
+      /不属于当前任务/,
+    );
+    await symlink(join(root, screenshot), join(root, 'shot-escape.png'));
+    await assert.rejects(
+      capability.resolveArtifactPath({ session, event: storedEvent(session.sessionId, 'shot-escape.png'), path: 'shot-escape.png' }),
+      /截图/,
+      '符号链接指向工作区内的真实文件也必须拒绝',
+    );
+    await assert.rejects(
+      capability.resolveArtifactPath({ session, event: own, path: '../etc/passwd' }),
+      /未登记|超出任务工作区|文件名不合法/,
+    );
+    await writeFile(join(root, 'evil.png'), Buffer.from('png'));
+    await assert.rejects(
+      capability.resolveArtifactPath({ session, event: storedEvent(session.sessionId, 'evil.png'), path: 'evil.png' }),
+      /截图文件名不合法/,
+      '只接受 browser-<id>.png 形式的截图文件名',
+    );
+    await writeFile(join(root, 'browser-ABCD.png'), Buffer.from('png'));
+    await assert.rejects(
+      capability.resolveArtifactPath({ session, event: storedEvent(session.sessionId, 'browser-ABCD.png'), path: 'browser-ABCD.png' }),
+      /截图文件名不合法/,
+    );
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

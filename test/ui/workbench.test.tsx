@@ -118,6 +118,72 @@ describe('WALLA workbench', () => {
     expect(screen.queryByText('task-special-model')).not.toBeInTheDocument();
   });
 
+  test('[X-2]：语音入口跟随所选目的地，独立任务模式给出禁用提示而不劫持 Home', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const home = fake.seedTask({ title: 'WALLA · 专属对话' });
+    const work = fake.seedTask({ title: '语音目标' });
+    fake.companionState.homeTaskId = home.id;
+    await mount(fake);
+
+    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
+    await userEvent.click(screen.getByRole('option', { name: '语音目标' }));
+    await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
+    await waitFor(() => expect(fake.recordCalls('startVoiceCapture').at(-1)?.[0]).toMatchObject({
+      target: { kind: 'task', taskId: work.id },
+    }));
+
+    await userEvent.click(screen.getByRole('button', { name: '取消指定任务' }));
+    await userEvent.click(screen.getByRole('button', { name: '选择任务目的地' }));
+    await userEvent.click(screen.getByRole('button', { name: '新建独立任务' }));
+    // 语音按钮的文案会随语音阶段变化，这里按图标按钮的可访问名范围断言禁用态。
+    const voice = screen.getByRole('button', { name: /语音输入|停止并识别/ });
+    expect(voice).toBeDisabled();
+  });
+
+  test('S08-1：专属对话直接渲染待处理事项，并能停止正在执行的 Home', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const home = fake.seedTask({ title: 'WALLA · 专属对话', status: 'running' });
+    fake.companionState.homeTaskId = home.id;
+    fake.workspace.tasks[0]!.pending = [{
+      sessionId: home.primarySessionId,
+      agentName: 'WALLA',
+      plan: null,
+      request: { kind: 'input', requestId: crypto.randomUUID(), prompt: '补充一下目标', options: [] },
+    }];
+    await mount(fake);
+    expect(await screen.findByLabelText('待处理事项')).toBeInTheDocument();
+    expect(screen.getByText('补充一下目标')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '停止' }));
+    await waitFor(() => expect(fake.recordCalls('cancelTask').at(-1)?.[0]).toMatchObject({ taskId: home.id }));
+  });
+
+  test('S08-4：工作台同步中按 Enter 会明确提示而不是静默吞掉', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    fake.workspace.busy = true;
+    await act(async () => { await useAppStore.getState().refreshWorkspace(); });
+    const input = screen.getByLabelText('WALLA 消息');
+    await userEvent.type(input, '同步期间发送');
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText(/工作台正在同步/)).toBeInTheDocument();
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+    expect(input).toHaveValue('同步期间发送');
+  });
+
+  test('S08-7：@ 列表无匹配时回车只关列表，不跌落成发送', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    fake.seedTask({ title: '已有任务' });
+    await mount(fake);
+    const input = screen.getByLabelText('WALLA 消息');
+    fireEvent.change(input, { target: { value: '看看 @不存在', selectionStart: 8, selectionEnd: 8 } });
+    expect(await screen.findByText('没有匹配的任务')).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: '选择任务' })).not.toBeInTheDocument());
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(input).toHaveValue('看看 @不存在');
+  });
+
   test('常驻对话创建并复用独立任务，且不显示在待办列表', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     await mount(fake);
@@ -301,7 +367,7 @@ describe('WALLA workbench', () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     await mount(fake);
     expect(screen.getByTestId('walla-buddy-svg')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '新对话' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'WALLA · 专属对话' })).toBeInTheDocument();
     expect(screen.queryByText('把笔记或会议纪要整理成摘要与行动项')).not.toBeInTheDocument();
     expect(screen.queryByText('比较多个网页中的方案、价格与结论')).not.toBeInTheDocument();
     expect(screen.queryByText('把目标拆成步骤、优先级与检查清单')).not.toBeInTheDocument();
@@ -674,7 +740,7 @@ describe('WALLA workbench', () => {
   test('empty permanent state has no starter cards or duplicate browser entry, while new draft still opens', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     await mount(fake);
-    expect(screen.getByRole('heading', { name: '新对话' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'WALLA · 专属对话' })).toBeInTheDocument();
     expect(screen.queryByText('整理信息')).not.toBeInTheDocument();
     expect(screen.queryByText('调研网页')).not.toBeInTheDocument();
     expect(screen.queryByText('梳理计划')).not.toBeInTheDocument();
@@ -714,9 +780,10 @@ describe('WALLA workbench', () => {
     await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
     const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
     await userEvent.click(within(list).getByRole('option', { name: /视觉模型/ }));
-    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+    await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toMatchObject({
       taskId: task.id,
-      agent: { provider: 'example', model: 'vision-model' },
+      provider: 'example',
+      model: 'vision-model',
     }));
   });
 
@@ -1066,4 +1133,45 @@ test('纯文本伴侣交接不会清空已暂存的截图', async () => {
     expect.objectContaining({ ok: true }),
   ]));
   expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toHaveLength(1);
+});
+
+test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId 对账，换图也不串号', async () => {
+  const fake = new FakeGoalLeadBridge(); configureCatalog(fake);
+  fake.agentState.settings.agent = { provider: 'example', model: 'vision-model', thinkingLevel: 'medium' };
+  await mount(fake);
+  await userEvent.click(screen.getByTestId('create-task'));
+
+  // 首发前先暂存一张图，让 requestId 在发送瞬间才被轮换（草稿快照里的还是旧值）。
+  act(() => {
+    const scope = useAppStore.getState().screenContexts['draft'] ?? { stagedImages: [], windows: [], busy: false, error: null, permissionError: false };
+    useAppStore.setState({
+      screenContexts: {
+        ...useAppStore.getState().screenContexts,
+        draft: { ...scope, stagedImages: [{ id: 'img-first', source: 'paste', label: '首图.png', mimeType: 'image/png', previewDataUrl: 'data:image/png;base64,AA', byteLength: 2 }] },
+      },
+    });
+  });
+
+  const sent: Parameters<FakeGoalLeadBridge['sendTaskMessage']>[0][] = [];
+  const original = fake.sendTaskMessage.bind(fake);
+  fake.sendTaskMessage = async (input) => {
+    sent.push(input);
+    throw Object.assign(new Error('bridge dropped'), { code: 'INTERNAL_ERROR' });
+  };
+  fake.submission = 'applied';
+
+  fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '首发失败也要对账' } });
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+
+  await waitFor(() => expect(fake.recordCalls('getTaskSubmission')).toHaveLength(1));
+  const created = fake.recordCalls('createTask')[0]?.[0] as { operationId: string };
+  const sendCall = sent[0]!;
+  const reconcile = fake.recordCalls('getTaskSubmission')[0]?.[0] as { taskId: string; requestId: string; stagedImageIds?: string[] };
+  expect(created.operationId).toBeTruthy();
+  expect(reconcile.taskId).toBe(sendCall.taskId);
+  expect(reconcile.requestId).toBe(sendCall.requestId);
+  expect(reconcile.stagedImageIds).toEqual(['img-first']);
+  expect(reconcile.taskId).not.toBeUndefined();
+
+  fake.sendTaskMessage = original;
 });

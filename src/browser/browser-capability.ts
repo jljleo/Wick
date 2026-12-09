@@ -1,4 +1,4 @@
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { UserError } from '../storage/domain.ts';
@@ -54,7 +54,7 @@ export function formatBrowserTargetPrompt(baseText: string, target: BrowserTarge
 const targetSchema = z.object({
   browserId: z.string(), browserName: z.string().optional(), tabId: z.number().int(),
   title: z.string(), url: z.string(),
-}).passthrough();
+}).strict();
 
 // Unconfirmed external side effects: a mutating action that may have reached the page.
 const preExecutionErrorCodes = new Set(['BRIDGE_UNAVAILABLE', 'TAB_NOT_FOUND', 'STALE_REF']);
@@ -154,6 +154,9 @@ export class BrowserCapability implements CapabilityAdapter {
 
   async resolveArtifactPath(input: { session: CapabilitySession; event: AgentStoredEvent; path: string }): Promise<string | null> {
     if (!input.event.browserAction) return null;
+    // 归属与文件名在读取前校验：事件必须属于当前会话，路径只能是工作区内的单个文件名。
+    if (input.event.agentId !== input.session.sessionId) throw new UserError('该截图不属于当前任务。', 403);
+    if (!/^browser-[0-9a-f-]+\.png$/.test(input.path)) throw new UserError('截图文件名不合法。', 403);
     if (!input.event.browserAction.screenshot) throw new UserError('截图尚未完成，不能读取。', 409);
     if (input.event.browserAction.screenshot !== input.path) {
       throw new UserError('该截图未登记在当前任务事件中。', 403);
@@ -162,8 +165,13 @@ export class BrowserCapability implements CapabilityAdapter {
     let file: string;
     try {
       root = await realpath(input.session.directory);
+      // 符号链接即使指向工作区内也拒绝，避免截图入口被当作任意文件读取。
+      if ((await lstat(resolve(root, input.path))).isSymbolicLink()) {
+        throw new UserError('截图路径必须指向任务工作区内的普通文件。', 403);
+      }
       file = await realpath(resolve(root, input.path));
-    } catch {
+    } catch (error) {
+      if (error instanceof UserError) throw error;
       throw new UserError('截图文件不存在或不可读取。', 404);
     }
     const path = relative(root, file);

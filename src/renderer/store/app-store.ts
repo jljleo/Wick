@@ -16,6 +16,10 @@ import type {
 } from '../../screen/screen-contract.ts';
 import { applyDocumentTheme, getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
+import { evictTaskScreenshots } from '../lib/screenshot-cache.ts';
+
+const clearedError = { lastError: null, lastErrorScope: null } as const;
+export const HOME_TITLE = 'WALLA · 专属对话';
 
 export interface PendingInterventionItem {
   taskId: string;
@@ -69,7 +73,7 @@ export function modelSupportsImage(agent: AgentState | null, model: PiModelSelec
     ?.supportsImage ?? false;
 }
 
-type SyncScope = 'workspace' | 'agent' | 'browser' | 'preferences';
+type SyncScope = 'workspace' | 'agent' | 'browser' | 'preferences' | 'voice';
 type Navigation = { view: MainWindowView; taskId?: string; settingsSection?: SettingsSection; resetTask?: boolean };
 export type ScreenInputScope = 'companion' | 'permanent' | 'draft' | `task:${string}`;
 
@@ -102,6 +106,7 @@ interface AppStore {
   bootstrap(): Promise<() => void>;
   reloadAll(): Promise<void>;
   retryLastError(): Promise<void>;
+  reportError(scope: SyncScope, error: unknown): void;
   refreshWorkspace(): Promise<WorkspaceSnapshot>;
   refreshTask(taskId: string): Promise<TaskDetail>;
   refreshAgent(): Promise<AgentState>;
@@ -119,7 +124,7 @@ interface AppStore {
   consumeCompanionHandoff(): CompanionHandoff | null;
   refreshVoice(): Promise<VoiceStateSnapshot>;
   consumeVoiceDraft(match?: (draft: VoiceTranscriptDraftEvent) => boolean): VoiceTranscriptDraftEvent | null;
-  clearVoiceDraft(): void;
+  forgetTask(taskId: string): void;
   clearError(): void;
   resetForTest(): void;
 }
@@ -127,7 +132,7 @@ interface AppStore {
 const initial = () => ({
   hydrated: false, bootstrapFailed: false, companionState: null, workspace: null, agentState: null,
   browserTree: null, browserBridgeInfo: null, screenContexts: {}, taskDetails: {}, activeNavigation: null,
-  companionHandoff: null, voiceState: null, voiceDrafts: [], voiceDraft: null, lastError: null, lastErrorScope: null,
+  companionHandoff: null, voiceState: null, voiceDrafts: [], voiceDraft: null, ...clearedError,
 });
 
 const emptyScreenContext = (): ScreenContextState => ({
@@ -202,11 +207,27 @@ function hasTaskChanged(previous: TaskSummary, current: TaskSummary): boolean {
     || previous.browserOutcomeReviewedRunId !== current.browserOutcomeReviewedRunId;
 }
 
+const TASK_DETAIL_LIMIT = 12;
+
 export const useAppStore = create<AppStore>((set, get) => {
   const inFlightSync = new Set<SyncScope>();
   const queuedSync = new Set<SyncScope>();
   const inFlightTasks = new Map<string, Promise<TaskDetail>>();
   let inspectedArchivedId: string | null = null;
+  // 同一个任务先后两次拉取可能乱序返回，只允许最新一次写回。
+  const taskGenerations = new Map<string, number>();
+  // 只有真正在快照里出现过、随后又消失的任务才算“已删除”，否则新提交会在落库前被误清。
+  const seenTaskIds = new Set<string>();
+  let reloadGeneration = 0;
+let retrying = false;
+
+  /** 详情上限：按写入顺序淘汰最早的条目，长期不关窗口不会无限增长。 */
+  const trimTaskDetails = (details: Record<string, TaskDetail>): Record<string, TaskDetail> => {
+    const ids = Object.keys(details);
+    if (ids.length <= TASK_DETAIL_LIMIT) return details;
+    const keep = new Set(ids.slice(-TASK_DETAIL_LIMIT));
+    return Object.fromEntries(Object.entries(details).filter(([id]) => keep.has(id)));
+  };
 
   const patchScreenContext = (
     scope: ScreenInputScope,
@@ -246,7 +267,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           const cached = nextDetails[task.id];
           return cached ? (task.status === 'running' || hasTaskChanged(cached.task, task)) : false;
         });
-        set({ workspace, taskDetails: nextDetails, lastError: null });
+        set({ workspace, taskDetails: trimTaskDetails(nextDetails), ...clearedError });
         await reconcileImageSubmissions(workspace);
         if (changedTasks.length) {
           // One deleted or unreadable task must not drop the whole refresh.
@@ -254,25 +275,32 @@ export const useAppStore = create<AppStore>((set, get) => {
           const details = results.flatMap(result => (result.status === 'fulfilled' ? [result.value] : []));
           if (isActive()) {
             set(state => ({
-              taskDetails: {
+              taskDetails: trimTaskDetails({
                 ...state.taskDetails,
-                ...Object.fromEntries(details.map(detail => [detail.task.id, detail])),
-              },
+                ...Object.fromEntries(details
+                  .filter(detail => allIds.has(detail.task.id))
+                  .map(detail => [detail.task.id, detail])),
+              }),
               lastError: null,
+              lastErrorScope: null,
             }));
           }
         }
       } else if (scope === 'agent') {
         const agentState = await api.getAgentState();
-        if (isActive()) set({ agentState, lastError: null });
+        if (isActive()) set({ agentState, ...clearedError });
       } else if (scope === 'browser') {
         const [browserTree, browserBridgeInfo] = await Promise.all([api.getBrowserTree(), api.getBrowserBridgeInfo()]);
-        if (isActive()) set({ browserTree, browserBridgeInfo, lastError: null });
+        if (isActive()) set({ browserTree, browserBridgeInfo, ...clearedError });
+      } else if (scope === 'voice') {
+        // 语音失败的重试必须重新问语音状态；伴侣状态里没有 phase/error 字段。
+        const voiceState = await api.getVoiceState();
+        if (isActive()) set({ voiceState, ...clearedError });
       } else {
         const companionState = await api.getCompanionState();
         if (isActive()) {
           applyDocumentTheme(companionState.theme, companionState.reduceMotion);
-          set({ companionState, lastError: null });
+          set({ companionState, ...clearedError });
         }
       }
     } catch (error) {
@@ -289,13 +317,20 @@ export const useAppStore = create<AppStore>((set, get) => {
   };
 
   const reconcileImageSubmissions = async (workspace: WorkspaceSnapshot) => {
+    for (const task of workspace.tasks) seenTaskIds.add(task.id);
     for (const [scope, context] of Object.entries(get().screenContexts)) {
       const submitted = context.submitted;
       if (!submitted) continue;
       const task = workspace.tasks.find(task => task.id === submitted.taskId);
+      if (!task && seenTaskIds.delete(submitted.taskId)) {
+        // 任务确实存在过又被删除：提交记录必须立即清掉，否则每次同步都会重试一个不存在的任务。
+        patchScreenContext(scope as ScreenInputScope, () => ({ submitted: undefined }));
+        continue;
+      }
+      if (!task) continue;
       let detail: TaskDetail | null = null;
-      let run = task?.latestRun;
-      if (task && run?.id !== submitted.runId) {
+      let run = task.latestRun;
+      if (run?.id !== submitted.runId) {
         try {
           detail = await getDesktopApi().getTask({ taskId: task.id });
           run = detail.runs.find(candidate => candidate.id === submitted.runId) ?? null;
@@ -305,7 +340,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
       if (!run || run.id !== submitted.runId || run.status === 'running') continue;
       let committed = run.status === 'succeeded';
-      if (!committed && task) {
+      if (!committed) {
         if (!detail) {
           try {
             detail = await getDesktopApi().getTask({ taskId: task.id });
@@ -398,10 +433,13 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
     async reloadAll() {
       const api = getDesktopApi();
+      // 只让最新一次 reloadAll 落地：手动刷新与重试可能并发，旧快照不得覆盖新快照。
+      const generation = ++reloadGeneration;
       try {
         const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState] = await Promise.all([
           api.getCompanionState(), api.getWorkspace(), api.getAgentState(), api.getBrowserTree(), api.getBrowserBridgeInfo(), api.getVoiceState(),
         ]);
+        if (generation !== reloadGeneration) return;
         applyDocumentTheme(companionState.theme, companionState.reduceMotion);
         const pendingNav = companionState.pendingNavigation;
         set({
@@ -425,49 +463,68 @@ export const useAppStore = create<AppStore>((set, get) => {
           hydrated: true,
           bootstrapFailed: false,
           lastError: null,
+          lastErrorScope: null,
         });
+        await reconcileImageSubmissions(workspace);
       } catch (error) {
-        set({ hydrated: true, bootstrapFailed: true, lastError: formatUiError(error).message });
+        if (generation !== reloadGeneration) return;
+        set({ hydrated: true, bootstrapFailed: true, lastError: formatUiError(error).message, lastErrorScope: null });
       }
     },
+    reportError(scope, error) {
+      set({ lastError: formatUiError(error).message, lastErrorScope: scope });
+    },
     async retryLastError() {
-      const scope = get().lastErrorScope;
-      if (scope) {
-        await runScopeSync(scope, () => true);
-        return;
+      // 连点“重试”不该堆叠请求；上一轮收尾前直接返回。
+      if (retrying) return;
+      retrying = true;
+      // 重试结果的写入只对发起时的快照有效，用户已经在别处刷新过就别再覆盖。
+      const generation = reloadGeneration;
+      try {
+        const scope = get().lastErrorScope;
+        if (scope) {
+          await runScopeSync(scope, () => generation === reloadGeneration);
+          return;
+        }
+        await get().refreshWorkspace();
+      } finally {
+        retrying = false;
       }
-      await get().refreshWorkspace();
     },
     async refreshWorkspace() {
       const workspace = await getDesktopApi().getWorkspace();
-      set({ workspace, lastError: null });
+      set({ workspace, ...clearedError });
       await reconcileImageSubmissions(workspace);
       return workspace;
     },
     async refreshTask(taskId) {
       const inFlight = inFlightTasks.get(taskId);
       if (inFlight) return inFlight;
+      const generation = (taskGenerations.get(taskId) ?? 0) + 1;
+      taskGenerations.set(taskId, generation);
       const request = getDesktopApi().getTask({ taskId }).then(detail => {
-        inspectedArchivedId = detail.task.archivedAt !== null ? detail.task.id : null;
-        set(state => ({ taskDetails: { ...state.taskDetails, [taskId]: detail }, lastError: null }));
+        if (taskGenerations.get(taskId) !== generation) return detail;
+        // 只有归档任务才更新“正在查看的归档”；普通任务刷新不得把它清空。
+        if (detail.task.archivedAt !== null) inspectedArchivedId = detail.task.id;
+        set(state => ({ taskDetails: trimTaskDetails({ ...state.taskDetails, [taskId]: detail }), ...clearedError }));
         return detail;
-      }).finally(() => { inFlightTasks.delete(taskId); });
+      }).finally(() => { if (taskGenerations.get(taskId) === generation) inFlightTasks.delete(taskId); });
       inFlightTasks.set(taskId, request);
       return request;
     },
     async refreshAgent() {
       const agentState = await getDesktopApi().getAgentState();
-      set({ agentState, lastError: null });
+      set({ agentState, ...clearedError });
       return agentState;
     },
     async refreshBrowser() {
       const [browserTree, browserBridgeInfo] = await Promise.all([getDesktopApi().getBrowserTree(), getDesktopApi().getBrowserBridgeInfo()]);
-      set({ browserTree, browserBridgeInfo, lastError: null });
+      set({ browserTree, browserBridgeInfo, ...clearedError });
     },
     async refreshCompanion() {
       const companionState = await getDesktopApi().getCompanionState();
       applyDocumentTheme(companionState.theme, companionState.reduceMotion);
-      set({ companionState, lastError: null });
+      set({ companionState, ...clearedError });
       return companionState;
     },
     trackImageSubmission(scope, submitted) {
@@ -561,7 +618,17 @@ export const useAppStore = create<AppStore>((set, get) => {
           permissionError: false,
         }));
       } catch (error) {
-        patchScreenContext(scope, { error: formatUiError(error).message, permissionError: false });
+        const failure = formatUiError(error);
+        if (failure.code === 'GOALLEAD_404') {
+          // 暂存已被宿主回收：芯片必须立刻消失，否则用户只能反复点到同一个 404。
+          patchScreenContext(scope, current => ({
+            stagedImages: current.stagedImages.filter(image => image.id !== id),
+            error: null,
+            permissionError: false,
+          }));
+          return;
+        }
+        patchScreenContext(scope, { error: failure.message, permissionError: false });
       }
     },
     async adoptStagedImages(scope, imageIds) {
@@ -598,10 +665,10 @@ export const useAppStore = create<AppStore>((set, get) => {
     async refreshVoice() {
       try {
         const voiceState = await getDesktopApi().getVoiceState();
-        set({ voiceState, lastError: null });
+        set({ voiceState, ...clearedError });
         return voiceState;
       } catch (error) {
-        set({ lastError: formatUiError(error).message });
+        set({ lastError: formatUiError(error).message, lastErrorScope: 'voice' });
         throw error;
       }
     },
@@ -615,11 +682,19 @@ export const useAppStore = create<AppStore>((set, get) => {
       set({ voiceDrafts, voiceDraft: voiceDrafts[0] ?? null });
       return next;
     },
-    clearVoiceDraft() {
-      const drafts = get().voiceDrafts;
-      set({ voiceDrafts: drafts.slice(1), voiceDraft: drafts[1] ?? null });
+    forgetTask(taskId) {
+      evictTaskScreenshots(taskId);
+      if (inspectedArchivedId === taskId) inspectedArchivedId = null;
+      taskGenerations.delete(taskId);
+      inFlightTasks.delete(taskId);
+      set(state => {
+        if (!(taskId in state.taskDetails)) return state;
+        const rest = { ...state.taskDetails };
+        delete rest[taskId];
+        return { taskDetails: rest };
+      });
     },
-    clearError() { set({ lastError: null, lastErrorScope: null }); },
+    clearError() { set({ ...clearedError }); },
     resetForTest() { inFlightSync.clear(); queuedSync.clear(); inFlightTasks.clear(); inspectedArchivedId = null; set(initial()); },
   };
 });

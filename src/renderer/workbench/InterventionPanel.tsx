@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { AlertCircle, Check, ShieldCheck } from 'reicon-react';
+import { useEffect, useState } from 'react';
+import { AlertCircle, Check, ShieldCheck, X } from 'reicon-react';
 import type { UserAnswer, UserRequest } from '../../storage/domain.ts';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
@@ -25,6 +25,7 @@ function RequestCard({
   const [optionId, setOptionId] = useState('');
   const [answers, setAnswers] = useState<Record<string, { optionId?: string; text?: string }>>({});
   const [validationError, setValidationError] = useState('');
+  const [composing, setComposing] = useState(false);
 
   return (
     <div className="intervention-card space-y-3 rounded-xl border border-[var(--accent-solid)]/30 bg-[var(--bg-card)] p-4">
@@ -49,7 +50,7 @@ function RequestCard({
         </div>
       )}
 
-      {request.kind !== 'questions' && request.kind !== 'confirmation' && (
+      {request.kind === 'choice' && (
         <div className="space-y-3">
           {request.options.length > 0 && (
             <div className="intervention-options flex flex-wrap gap-2">
@@ -65,7 +66,8 @@ function RequestCard({
                     optionId === option.id &&
                       'border-[var(--accent-solid)] bg-[var(--accent-soft)] text-[var(--accent-text)]',
                   )}
-                  onClick={() => setOptionId(option.id)}
+                  // 再点一次已选项等于撤回，避免误点后无法改回自由输入。
+                  onClick={() => setOptionId(current => (current === option.id ? '' : option.id))}
                 >
                   {option.label}
                 </Button>
@@ -77,29 +79,45 @@ function RequestCard({
             className="space-y-2.5"
             onSubmit={event => {
               event.preventDefault();
-              if (optionId || text.trim()) {
-                submit({
-                  ...(optionId ? { optionId } : {}),
-                  ...(text.trim() ? { text: text.trim() } : {}),
-                });
-              }
+              if (composing) return;
+              if (optionId) submit({ optionId });
             }}
           >
-            <Textarea
-              disabled={busy}
-              aria-label="补充回答"
-              placeholder="输入补充说明…"
-              rows={2}
-              value={text}
-              onChange={event => setText(event.target.value)}
-            />
             <div className="flex justify-end">
-              <Button type="submit" variant={primary ? 'primary' : 'secondary'} size="sm" disabled={busy || (!optionId && !text.trim())}>
+              <Button type="submit" variant={primary ? 'primary' : 'secondary'} size="sm" disabled={busy || !optionId}>
                 提交回答
               </Button>
             </div>
           </form>
         </div>
+      )}
+
+      {request.kind === 'input' && (
+        <form
+          className="space-y-2.5"
+          onSubmit={event => {
+            event.preventDefault();
+            if (composing) return;
+            if (text.trim()) submit({ text: text.trim() });
+          }}
+        >
+          <Textarea
+            disabled={busy}
+            aria-label="补充回答"
+            placeholder="输入补充说明…"
+            rows={2}
+            maxLength={4000}
+            value={text}
+            onChange={event => setText(event.target.value)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+          />
+          <div className="flex justify-end">
+            <Button type="submit" variant={primary ? 'primary' : 'secondary'} size="sm" disabled={busy || !text.trim()}>
+              提交回答
+            </Button>
+          </div>
+        </form>
       )}
 
       {request.kind === 'questions' && (
@@ -207,7 +225,8 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const reviewNeeded = needsBrowserOutcomeReview(task);
-  const pendingBlocked = reviewNeeded || Boolean(task.archivedAt);
+  const paused = task.paused === true || task.status === 'paused';
+  const pendingBlocked = reviewNeeded || Boolean(task.archivedAt) || paused;
 
   const run = async (action: () => Promise<unknown>) => {
     if (busy) return;
@@ -224,16 +243,31 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
     }
   };
 
-  if (!reviewNeeded && !task.pending.length && !error) return null;
+  useEffect(() => {
+    if (!reviewNeeded && !task.pending.length) setError('');
+  }, [reviewNeeded, task.pending.length]);
+
+  if (!reviewNeeded && !task.pending.length) {
+    // 没有待办时只允许错误提示停留，所以这里直接不渲染外壳。
+    if (!error) return null;
+  }
 
   return (
     <div className="shrink-0 max-h-[34vh] overflow-y-auto px-6 py-3">
       <div className="mx-auto w-full max-w-[768px]">
         <section className="interventions flex flex-col gap-3" aria-label="待处理事项">
-      {error && (
-        <p role="alert" className="workbench-error m-0 rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--status-red)]">
-          {error}
+      {paused && task.pending.length > 0 && (
+        <p className="m-0 rounded-lg bg-[var(--bg-elevated)] px-3 py-2 text-[12px] text-[var(--text-secondary)]">
+          任务已暂停，继续后才能处理待办事项。
         </p>
+      )}
+      {error && (
+        <div role="alert" className="workbench-error m-0 flex items-start justify-between gap-2 rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--status-red)]">
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭提示" onClick={() => setError('')}>
+            <X size={12} aria-hidden="true" />
+          </Button>
+        </div>
       )}
 
       {reviewNeeded && (

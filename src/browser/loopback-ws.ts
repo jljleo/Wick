@@ -36,6 +36,8 @@ export function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
 
 export interface LoopbackWsConnection {
   readonly origin?: string;
+  /** False once the socket is gone; callers must not register work on a closed peer. */
+  isOpen(): boolean;
   sendText(text: string): void;
   close(code?: number, reason?: string): void;
   onMessage(handler: (text: string) => void): void;
@@ -247,12 +249,9 @@ export class LoopbackWsServer {
     const emitClose = (code: number, reason: string) => {
       if (closeEmitted) return;
       closeEmitted = true;
-      if (destroyTimer) {
-        clearTimeout(destroyTimer);
-        destroyTimer = null;
-      }
+      // 收到对端关闭帧不代表 TCP 已结束：保留销毁计时器并在 socket 真正 close 时再摘除跟踪，
+      // 否则半关闭连接会让 close() 永久等待。
       clearBuffers();
-      this.connections.delete(tracker);
       closeHandler?.(code, reason);
     };
 
@@ -327,6 +326,8 @@ export class LoopbackWsServer {
         }
         if (opcode >= 0x8 && (!fin || len > 125)) { fail(1002, 'Invalid control frame'); return; }
         if (len > this.maxPayloadBytes) { fail(1009, 'Payload too large'); return; }
+        // 分片累计长度可在帧头阶段判定，避免为超限消息继续缓冲 payload 或等待对端发送。
+        if (opcode === 0x0 && inFragment && fragmentTotal + len > this.maxPayloadBytes) { fail(1009, 'Payload too large'); return; }
         const totalFrameBytes = offset + 4 + len;
         if (bufferedBytes < totalFrameBytes) return;
 
@@ -399,6 +400,7 @@ export class LoopbackWsServer {
 
     const conn: LoopbackWsConnection = {
       ...(origin !== undefined ? { origin } : {}),
+      isOpen: () => !socket.destroyed && !closeSent && socket.writable,
       sendText(text) {
         if (!closeSent && !socket.destroyed && socket.writable) {
           socket.write(encodeWsFrame(0x1, Buffer.from(text, 'utf8')));
@@ -434,7 +436,14 @@ export class LoopbackWsServer {
       bufferedBytes += buf.length;
       processBuffer();
     });
-    socket.on('close', () => emitClose(closeCode, closeReason));
+    socket.on('close', () => {
+      emitClose(closeCode, closeReason);
+      if (destroyTimer) {
+        clearTimeout(destroyTimer);
+        destroyTimer = null;
+      }
+      this.connections.delete(tracker);
+    });
     socket.on('error', () => {
       socket.destroy();
       emitClose(closeCode, closeReason);

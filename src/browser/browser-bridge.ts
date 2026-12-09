@@ -257,23 +257,33 @@ export class BrowserBridgeServer {
       return;
     }
     const token = randomBytes(24).toString('base64url');
-    await this.updateConfig(current => {
-      if (this.pendingPairings.get(pending.requestId) !== pending) throw new UserError('浏览器授权请求不存在或已失效。', 404);
-      return {
-        version: 2,
-        browsers: {
-          ...current.browsers,
-          [pending.browserId]: {
-            browserName: pending.browserName,
-            token,
-            ...(pending.conn.origin !== undefined ? { extensionOrigin: pending.conn.origin } : {}),
-            approvedAt: Date.now(),
-          },
-        },
-      };
-    });
-    if (this.closingPromise || this.pendingPairings.get(pending.requestId) !== pending) return;
+    const previousCredential = this.config.browsers[pending.browserId];
+    // 先取走待审批记录再落盘：关闭或断线期间完成的写入必须回滚，否则会留下无人使用的永久凭证。
     this.clearPendingPairing(pending);
+    await this.updateConfig(current => ({
+      version: 2,
+      browsers: {
+        ...current.browsers,
+        [pending.browserId]: {
+          browserName: pending.browserName,
+          token,
+          ...(pending.conn.origin !== undefined ? { extensionOrigin: pending.conn.origin } : {}),
+          approvedAt: Date.now(),
+        },
+      },
+    }));
+    const connLost = !pending.conn.isOpen();
+    if (this.closingPromise || connLost) {
+      await this.updateConfig(current => {
+        const browsers = { ...current.browsers };
+        if (previousCredential) browsers[pending.browserId] = previousCredential;
+        else delete browsers[pending.browserId];
+        return { version: 2, browsers };
+      }).catch(() => {});
+      throw connLost
+        ? new UserError('浏览器连接已断开，请重新发起配对。', 409)
+        : new UserError('浏览器桥接正在关闭，请重新发起配对。', 503);
+    }
     this.activateSession(pending.conn, pending.browserId, pending.browserName);
     this.sendCommand(pending.conn, {
       type: 'pair_approved',
@@ -406,6 +416,8 @@ export class BrowserBridgeServer {
   }
 
   private finishPairing(pending: PendingPairing, reason: 'denied' | 'expired' | 'busy', code: number) {
+    // 过期/替换同样进入冷却，避免扩展在 4004/4000 之后立刻重连刷配对。
+    if (code === 4004) this.rejectedUntil.set(pending.browserId, Date.now() + this.rejectionCooldownMs);
     this.clearPendingPairing(pending);
     this.sendCommand(pending.conn, { type: 'pair_rejected', reason });
     pending.conn.close(code, `Pairing ${reason}`);
@@ -516,7 +528,7 @@ export class BrowserBridgeServer {
       return;
     }
     let session: BrowserSession | null = null;
-    let pendingRequestId: string | null = null;
+    const pendingRequestIds = new Set<string>();
     const authTimer = setTimeout(() => {
       this.unauthenticatedTimers.delete(authTimer);
       conn.close(4002, 'Authentication timeout');
@@ -531,10 +543,11 @@ export class BrowserBridgeServer {
     conn.onClose(() => {
       clearAuthTimer();
       session ??= [...this.browsers.values()].find(item => item.conn === conn) ?? null;
-      if (pendingRequestId) {
-        const pending = this.pendingPairings.get(pendingRequestId);
+      for (const requestId of pendingRequestIds) {
+        const pending = this.pendingPairings.get(requestId);
         if (pending?.conn === conn) this.clearPendingPairing(pending);
       }
+      pendingRequestIds.clear();
       if (!session) return;
       rejectPending(session.pending, '浏览器扩展连接已断开。', 503);
       const detachedTabs = [...session.attachedTabs];
@@ -569,10 +582,16 @@ export class BrowserBridgeServer {
             conn.close(4008, 'Pairing cooldown');
             return;
           }
-          const previous = [...this.pendingPairings.values()].find(item => item.browserId === message.browserId);
+          const previous = [...this.pendingPairings.values()]
+            .find(item => item.browserId === message.browserId || item.conn === conn);
           if (previous) {
+            pendingRequestIds.delete(previous.requestId);
             this.clearPendingPairing(previous);
-            previous.conn.close(4000, 'Replaced by new pairing request');
+            // 同一连接重复请求只替换记录；换了连接才需要关闭旧连接。
+            if (previous.conn !== conn) {
+              previous.conn.close(4000, 'Replaced by new pairing request');
+              this.rejectedUntil.set(previous.browserId, Date.now() + this.rejectionCooldownMs);
+            }
           }
           if (this.pendingPairings.size >= 5) {
             this.sendCommand(conn, { type: 'pair_rejected', reason: 'busy' });
@@ -597,7 +616,7 @@ export class BrowserBridgeServer {
           pending.timer.unref();
           this.pendingPairings.set(requestId, pending);
           this.changed();
-          pendingRequestId = requestId;
+          pendingRequestIds.add(requestId);
           this.sendCommand(conn, {
             type: 'pair_pending', requestId,
             verificationCode: pending.verificationCode,
@@ -610,7 +629,7 @@ export class BrowserBridgeServer {
           ? this.config.browsers[message.browserId]
           : undefined;
         if (!credential || !tokensMatch(credential.token, message.pairingToken)
-          || (conn.origin !== undefined && conn.origin !== credential.extensionOrigin)) {
+          || conn.origin !== credential.extensionOrigin) {
           conn.close(4001, 'Invalid pairing token');
           return;
         }

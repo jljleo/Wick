@@ -20,7 +20,6 @@ function nextThinkingLevel(levels: ThinkingLevel[], current: ThinkingLevel): Thi
 export function ComposerModelPicker({
   taskId,
   model,
-  triggerVariant = 'inline',
   triggerClassName,
   align = 'start',
   side = 'top',
@@ -28,7 +27,6 @@ export function ComposerModelPicker({
 }: {
   taskId?: string;
   model?: PiModelSelection;
-  triggerVariant?: 'inline' | 'pill';
   triggerClassName?: string;
   align?: 'start' | 'end';
   side?: 'top' | 'bottom';
@@ -41,11 +39,14 @@ export function ComposerModelPicker({
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // 任务级切换不会写全局设置，浮层需要自己记住刚选的模型，否则紧接着调思考强度会退回旧值。
+  const [applied, setApplied] = useState<PiModelSelection | null>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const current: PiModelSelection = (model?.provider && model.model ? model : agent?.settings.agent)
+  const fallback: PiModelSelection = (model?.provider && model.model ? model : agent?.settings.agent)
     ?? { provider: '', model: '', thinkingLevel: 'medium' };
+  const current: PiModelSelection = applied ?? fallback;
   const taskRunning = useAppStore(state => (taskId ? state.workspace?.tasks.find(task => task.id === taskId)?.status === 'running' : false));
   const locked = (agent?.configurationLocked === true && agent.backgroundRefresh !== true) || taskRunning;
   const unconfigured = !current.provider || !current.model;
@@ -60,6 +61,11 @@ export function ComposerModelPicker({
   const currentLevels = providers
     .find(provider => provider.id === current.provider)
     ?.models.find(item => item.id === current.model)?.thinkingLevels ?? [];
+
+  // 卸载时释放浮层开关：岛窗把“有浮层”当作禁止收起与穿透的依据。
+  const openChangeRef = useRef(onOpenChange);
+  openChangeRef.current = onOpenChange;
+  useEffect(() => () => { openChangeRef.current?.(false); }, []);
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
@@ -92,10 +98,14 @@ export function ComposerModelPicker({
     setError('');
     try {
       const settings = { ...agent.settings, agent: next };
-      await getDesktopApi().selectModel({ ...settings, ...(taskId ? { taskId } : {}) });
+      if (taskId) {
+        setApplied(next);
+        await getDesktopApi().selectTaskModel({ taskId, ...next });
+      } else await getDesktopApi().selectModel(settings);
       await refreshAgent();
       if (taskId) await refreshWorkspace();
     } catch (caught) {
+      if (taskId) setApplied(null);
       setError(formatUiError(caught).message);
     } finally {
       setBusy(false);
@@ -111,14 +121,12 @@ export function ComposerModelPicker({
     }).catch(() => {});
   };
 
-  const triggerClass = triggerVariant === 'pill'
-    ? cn('command-model', unconfigured && 'is-warning', locked && 'opacity-55', triggerClassName)
-    : cn(
-      'inline-flex h-7 max-w-[180px] items-center gap-1 rounded-lg border border-transparent px-2 text-[12px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
-      unconfigured ? 'text-[var(--status-amber)]' : 'text-[var(--text-secondary)]',
-      locked && 'opacity-55',
-      triggerClassName,
-    );
+  const triggerClass = cn(
+    'inline-flex h-7 max-w-[180px] items-center gap-1 rounded-lg border border-transparent px-2 text-[12px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
+    unconfigured ? 'text-[var(--status-amber)]' : 'text-[var(--text-secondary)]',
+    locked && 'opacity-55',
+    triggerClassName,
+  );
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -130,7 +138,7 @@ export function ComposerModelPicker({
           className={triggerClass}
         >
           {unconfigured && <AlertTriangle size={12} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />}
-          <span className={cn('min-w-0 truncate', triggerVariant === 'pill' && 'max-w-[150px]')}>
+          <span className="min-w-0 truncate">
             {current.model || '未配置模型'}
           </span>
           <ArrowDown2 size={12} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />

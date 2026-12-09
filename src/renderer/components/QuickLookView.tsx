@@ -77,6 +77,9 @@ export function QuickLookView({
               : '';
   const blocked = Boolean(blockedReason);
 
+  // 暂停中的任务只接受 4,000 字干预，运行中的追问上限 20,000 字。
+  const limit = task?.status === 'paused' ? 4000 : 20000;
+
   const updateDraft = (value: string) => {
     setDraft(value);
     requestId.current = null;
@@ -86,6 +89,10 @@ export function QuickLookView({
   const send = async () => {
     const text = draft.trim();
     if (!task || !text || blocked || busy) return;
+    if (text.length > limit) {
+      setError(`内容不能超过 ${limit} 字。`);
+      return;
+    }
     const id = requestId.current ?? crypto.randomUUID();
     requestId.current = id;
     setBusy(true);
@@ -197,6 +204,7 @@ export function QuickLookView({
           aria-label="继续微调"
           placeholder="继续微调…"
           value={draft}
+          maxLength={limit}
           disabled={busy || blocked}
           onChange={event => updateDraft(event.target.value)}
           className="h-9 flex-1"

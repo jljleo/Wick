@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Store } from '../storage/store.ts';
 import { UserError } from '../storage/domain.ts';
@@ -63,8 +63,10 @@ export class Workbench {
   #onRunSettled?: (event: { runId: string; status: 'succeeded' | 'failed' | 'cancelled' }) => void;
   #residents = new Map<string, Resident>();
   #maxResidents = 4;
-  #probing = false;
+  #probePromise: Promise<void> | null = null;
   #stagedRuns = new Map<string, string[]>();
+  // Held until the Run commits, so an aborted delivery never persists images that were rolled back.
+  #screenEvents = new Map<string, AgentEvent>();
   #scheduler: ExecutionScheduler;
   #interventions: InterventionCoordinator;
   #taskMutations = new Set<string>();
@@ -119,7 +121,7 @@ export class Workbench {
       assertWritable: taskId => { this.#assertWritable(taskId); },
       hasExecuting: () => this.#hasExecuting(),
       markAction: (sessionId, action) => this.#record(sessionId, { action }),
-      resume: ({ sessionId, text }) => { this.#sendMessage({ sessionId, text }); },
+      resume: ({ sessionId, text }) => this.#prepareMessage({ sessionId, text }).schedule,
       onChange: urgent => this.#onChange(urgent),
     });
   }
@@ -169,18 +171,25 @@ export class Workbench {
     }
   }
 
-  async #probeLingering() {
-    if (this.#probing) return;
-    this.#probing = true;
-    try {
-      for (const agent of this.#store.agents.all()) {
-        if (agent.pid === null || this.#residents.has(agent.id)) continue;
-        const stopped = await recoverAgentProcess(agent.pid, join(this.#sessionDirectory(agent.id), `process-${agent.id}`)).catch(() => false);
-        if (!stopped || this.#residents.has(agent.id)) continue;
-        this.#record(agent.id, { pid: null, status: 'interrupted', action: '已中断，可重新启动', error: null });
-        this.#onChange(true);
-      }
-    } finally { this.#probing = false; }
+  #probeLingering(): Promise<void> {
+    // 探针会在 await 之后写库：保留句柄，退出时才能等它收尾，避免关库后写入。
+    this.#probePromise ??= this.#runProbe().finally(() => { this.#probePromise = null; });
+    return this.#probePromise;
+  }
+
+  async #runProbe() {
+    for (const agent of this.#store.agents.all()) {
+      if (agent.pid === null || this.#residents.has(agent.id)) continue;
+      const stopped = await recoverAgentProcess(agent.pid, join(this.#sessionDirectory(agent.id), `process-${agent.id}`)).catch(() => false);
+      if (!stopped || this.#residents.has(agent.id)) continue;
+      // 探测是异步的：任务可能已被删除、pid 已被改写或已被新会话接管。
+      const current = (() => {
+        try { return this.#store.agents.get(agent.id); } catch { return null; }
+      })();
+      if (!current || current.pid !== agent.pid) continue;
+      this.#record(agent.id, { pid: null, status: 'interrupted', action: '已中断，可重新启动', error: null });
+      this.#onChange(true);
+    }
   }
 
   workspace(): WorkspaceSnapshot {
@@ -619,30 +628,25 @@ export class Workbench {
       await rmdir(quarantineRoot).catch(() => {});
     };
     const rollback = async () => {
-      try {
-        for (let i = moved.length - 1; i >= 0; i -= 1) {
-          const entry = moved[i]!;
-          await rename(entry.to, entry.from);
-        }
-      } finally {
-        await cleanup();
+      let restored = true;
+      for (let i = moved.length - 1; i >= 0; i -= 1) {
+        const entry = moved[i]!;
+        if (!await this.#restoreQuarantine(entry.to, entry.from)) restored = false;
       }
+      // 还原失败时隔离目录是唯一副本，删除等于丢用户数据。
+      if (restored) await cleanup();
     };
 
     try {
       for (const member of this.#store.workspace.participants(taskId)) {
+        // The whole work directory goes with the task: it holds its browser and screen files.
         const directory = this.#workingDirectory(member.sessionId);
-        const names = await readdir(directory).catch(error => {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        const directoryInfo = await lstat(directory).catch(error => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
           throw error;
         });
-        for (const name of names) {
-          if (!name.startsWith('screen-')) continue;
-          const file = join(directory, name);
-          const info = await lstat(file);
-          if (info.isFile() || info.isSymbolicLink()) {
-            await moveEntry(file, name);
-          }
+        if (directoryInfo) {
+          await moveEntry(directory, `work-${member.sessionId}`);
         }
         const sessionDir = this.#sessionDirectory(member.sessionId);
         const sessionInfo = await lstat(sessionDir).catch(error => {
@@ -681,7 +685,8 @@ export class Workbench {
         images: consumed.images,
         ephemeralImages: preferences.ephemeral,
       });
-      this.#store.agents.event(sessionId, input.id, consumed.event);
+      const deliverySettled = !input.signal.aborted && this.#store.workspace.forSession(sessionId);
+      if (deliverySettled) this.#screenEvents.set(input.id, consumed.event);
       return result;
     } catch (error) {
       await this.#screen.restoreOnAbort(input.id).catch(() => {});
@@ -773,6 +778,9 @@ export class Workbench {
       if (!this.#scheduler.runId(sessionId) && !entry.closing) this.#scheduler.recycleIdle(sessionId);
     }).catch(async error => {
       if (this.#residents.get(sessionId) === entry) {
+        // A start that failed with an unconfirmed close must not be reused: keep the entry
+        // (and its pid) so the next request is refused until the exit is confirmed.
+        entry.closing = true;
         if (this.#store.workspace.forSession(sessionId)) {
           this.#record(sessionId, { status: 'failed', action: '启动失败', error: failure(error) });
         }
@@ -794,11 +802,24 @@ export class Workbench {
     sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
     stagedImageIds?: string[];
   }) {
+    const { result, schedule } = this.#prepareMessage(input);
+    schedule();
+    return result;
+  }
+
+  /**
+   * Everything up to and including the Run row, without kicking the scheduler.
+   * Callers that must commit other writes in the same transaction pass the returned `schedule`.
+   */
+  #prepareMessage(input: {
+    sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
+    stagedImageIds?: string[];
+  }) {
     const member = this.#store.workspace.forSession(input.sessionId);
     if (!member) throw new UserError('找不到该任务会话。', 404);
     const requestId = input.requestId ?? randomUUID();
     const existing = this.#existingRequest(input.sessionId, requestId, input.text, input.stagedImageIds);
-    if (existing) return existing;
+    if (existing) return { result: existing, schedule: () => {} };
     this.#assertImageSupport(member, input.stagedImageIds);
     this.#assertTaskMutationIdle(member.taskId);
     if (this.#hasExecuting()) throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
@@ -807,18 +828,28 @@ export class Workbench {
     // Everything that can fail is prepared before the Run row exists.
     const contextPrompt = input.target ? this.#capabilities.formatContextPrompt(input.target) : null;
     let running!: ReturnType<ExecutionScheduler['start']>;
+    let start!: () => ReturnType<ExecutionScheduler['start']>;
+    let schedule: () => void = () => {};
     let abortWaiting: () => void = () => {};
     let captureMilestoneScreenshot: (reason: 'delivery' | 'user_input') => Promise<void> = async () => {};
     const turn = this.#store.agents.startTurn(input.sessionId, input.text, null, requestId, input.stagedImageIds);
+    // 启动失败必须同时回滚暂存图片并把 Run 收敛到终态：否则会留下永久 running 的幽灵执行。
+    const failStart = (error: unknown) => {
+      this.#stagedRuns.delete(turn.id);
+      const message = failure(error);
+      this.#store.agents.event(input.sessionId, turn.id, { kind: 'status', text: `启动失败：${message}`, exitCode: null });
+      this.#store.agents.finishTurn(input.sessionId, turn.id, 'failed', null, message, failureDetail(error));
+      this.#onChange(true);
+    };
     try {
       if (input.stagedImageIds?.length) this.#stagedRuns.set(turn.id, [...input.stagedImageIds]);
-      const runText = contextPrompt ? `${contextPrompt}${turn.text}` : turn.text;
       // The scheduler owns the single authoritative timeout; the host only reacts to its abort signal.
-      running = this.#scheduler.start({
-      sessionId: input.sessionId,
-      runId: turn.id,
-      text: runText,
-      handlers: signal => {
+      start = () => this.#scheduler.start({
+        sessionId: input.sessionId,
+        runId: turn.id,
+        text: turn.text,
+        contextPrompt: contextPrompt ?? undefined,
+        handlers: signal => {
         const capabilityRun = () => ({
           session: { sessionId: input.sessionId, directory: this.#workingDirectory(input.sessionId) },
           runId: turn.id,
@@ -861,19 +892,19 @@ export class Workbench {
       },
       });
     } catch (error) {
-      // A Run row must never outlive a failed start as a phantom `running` execution.
-      this.#stagedRuns.delete(turn.id);
-      this.#store.agents.finishTurn(input.sessionId, turn.id, 'failed', null, failure(error));
+      failStart(error);
       throw error;
     }
     let runStatus: 'succeeded' | 'failed' | 'cancelled' = 'failed';
-    const settled = running.result.then(async value => {
+    const settled = () => running.result.then(async value => {
       running.signal.throwIfAborted();
       if (!value.text.trim()) throw new UserError('Agent 没有返回有效回复。');
       await captureMilestoneScreenshot('delivery');
       running.signal.throwIfAborted();
       // Commit before session cleanup: a succeeded Run keeps its files instead of being rolled back.
       await this.#screen?.commit(turn.id);
+      const screenEvent = this.#screenEvents.get(turn.id);
+      if (screenEvent) this.#store.agents.event(input.sessionId, turn.id, screenEvent);
       await this.#capabilities.cleanupSession(input.sessionId);
       running.signal.throwIfAborted();
       this.#store.agents.finishTurn(input.sessionId, turn.id, 'succeeded', value.text, null);
@@ -893,7 +924,7 @@ export class Workbench {
         input.sessionId,
         turn.id,
         runStatus,
-        null,
+        error instanceof UserError ? error.partialText ?? null : null,
         running.signal.aborted ? abortReason : failure(error),
         running.signal.aborted ? null : failureDetail(error),
       );
@@ -901,6 +932,7 @@ export class Workbench {
     }).finally(async () => {
       running.signal.removeEventListener('abort', abortWaiting);
       this.#stagedRuns.delete(turn.id);
+      this.#screenEvents.delete(turn.id);
       await this.#screen?.restoreOnAbort(turn.id).catch(() => {});
       try { await this.#capabilities.cleanupSession(input.sessionId); } finally {
         this.#onRunSettled?.({ runId: turn.id, status: runStatus });
@@ -908,9 +940,18 @@ export class Workbench {
         this.#onChange(true);
       }
     });
-    // The Run outcome is recorded above; the scheduler's mutex is released in `settle`.
-    void settled.catch(() => {});
-    return turn;
+    // Nothing is scheduled until the caller commits: the Run row exists but no process has started.
+    schedule = () => {
+      try {
+        running = start();
+      } catch (error) {
+        // start() 在提交 Run 之后才可能抛错（调度占位、配置读取等）。
+        failStart(error);
+        throw error;
+      }
+      void settled().catch(() => {});
+    };
+    return { result: turn, schedule };
   }
 
   sendMessage(input: {
@@ -988,11 +1029,12 @@ export class Workbench {
       .sort(([, left], [, right]) => left.lastUsedAt - right.lastUsedAt)[0];
     if (!idle) throw new UserError('最多同时保持 4 个后台运行中的任务，请先释放一个已完成任务的后台会话。', 409);
     const [sessionId, resident] = idle;
-    resident.closing = true;
-    this.#residents.delete(sessionId);
+    // Same exit path as every other close, so the resident stays tracked (and awaited by
+    // shutdown) until its exit is confirmed instead of vanishing mid-close.
     this.#interventions.rejectSession(sessionId, new UserError('Agent 正在退出。'));
-    void resident.process.close().then(() => {
-      if (this.#residents.has(sessionId) || !this.#store.workspace.forSession(sessionId)) return;
+    void this.#exitAgentForSession(sessionId, 'idle').then(() => {
+      if (this.#residents.get(sessionId) !== resident) return;
+      this.#residents.delete(sessionId);
       this.#record(sessionId, { pid: null, status: 'exited', action: '已释放后台会话', error: null, exitReason: 'idle' });
     }).catch(() => {}).finally(() => this.#onChange(true));
   }
@@ -1042,7 +1084,71 @@ export class Workbench {
     await entry.process.close();
   }
 
+  /** Moves a quarantined entry back; merges into an existing directory so no copy is dropped. */
+  async #restoreQuarantine(from: string, to: string): Promise<boolean> {
+    try {
+      const existing = await lstat(to).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!existing) {
+        await rename(from, to);
+        return true;
+      }
+      if (!existing.isDirectory()) return false;
+      await cp(from, to, { recursive: true, force: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * A crash can land between the quarantine rename and the database delete. Files of a task that
+   * still exists belong to the user, so they go back; only files of committed deletions are dropped.
+   */
+  async #recoverQuarantine() {
+    const root = join(this.#directory, '.delete-quarantine');
+    const names = await readdir(root).catch(() => [] as string[]);
+    if (!names.length) {
+      await rmdir(root).catch(() => {});
+      return;
+    }
+    const tasks = (() => {
+      try {
+        return this.#store.workspace.tasks().map(task => task.id);
+      } catch {
+        return [];
+      }
+    })();
+    for (const name of names) {
+      const directory = join(root, name);
+      const taskId = tasks.find(id => name.startsWith(`${id}-`));
+      if (!taskId) {
+        await rm(directory, { recursive: true, force: true }).catch(() => {});
+        continue;
+      }
+      const sessionIds = this.#store.workspace.participants(taskId).map(member => member.sessionId);
+      const entries = (await readdir(directory).catch(() => [] as string[]))
+        .sort((left, right) => Number(left.split('-')[0]) - Number(right.split('-')[0]));
+      let restored = 0;
+      for (const entry of entries) {
+        const label = entry.replace(/^\d+-/, '');
+        const sessionId = label.replace(/^(?:work|session)-/, '');
+        if (!sessionIds.includes(sessionId)) continue;
+        const target = label.startsWith('work-')
+          ? this.#workingDirectory(sessionId)
+          : label.startsWith('session-') ? this.#sessionDirectory(sessionId) : null;
+        if (!target) continue;
+        if (await this.#restoreQuarantine(join(directory, entry), target)) restored += 1;
+      }
+      if (restored === entries.length) await rm(directory, { recursive: true, force: true }).catch(() => {});
+    }
+    await rmdir(root).catch(() => {});
+  }
+
   async recover() {
+    await this.#recoverQuarantine();
     for (const agent of this.#store.agents.all()) {
       if (this.#store.workspace.forSession(agent.id)) this.#interventions.cancelRecoveredPending(agent.id);
     }
@@ -1092,6 +1198,8 @@ export class Workbench {
 
   async shutdown() {
     this.#shuttingDown = true;
+    // 等在途探针落地再退出：它稍后还会写库，宿主随后就会关闭 SQLite。
+    await this.#probePromise?.catch(() => {});
     const results = await Promise.allSettled(
       this.#store.agents.all()
         .filter(agent => this.#residents.has(agent.id))
@@ -1103,5 +1211,6 @@ export class Workbench {
       throw failed.reason;
     }
     await this.#scheduler.shutdown();
+    this.#screen?.shutdown();
   }
 }

@@ -40,13 +40,19 @@ export function IslandQuickLook({
     return () => clearTimeout(timer);
   }, [escapeHint, draftDirty]);
 
+  // 任务消失时必须主动放弃草稿态，否则父级的 draftDirty 会把岛体永久钉在“有草稿”状态。
   useEffect(() => {
-    if (!valid) return;
+    if (valid) return;
+    setDraftDirty(false);
+    onDraftDirtyChange(false);
+  }, [valid, onDraftDirtyChange]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       if (document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
       event.preventDefault();
-      if (draftDirty && Date.now() > escapeArmedUntil.current) {
+      if (valid && draftDirty && Date.now() > escapeArmedUntil.current) {
         // Escape must never be silently dead while a draft exists.
         escapeArmedUntil.current = Date.now() + ESCAPE_HINT_MS;
         setEscapeHint(true);

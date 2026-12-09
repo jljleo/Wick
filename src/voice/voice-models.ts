@@ -22,12 +22,13 @@ export type VoiceModelManifestEntry = {
   cnUrl: string;
 };
 
-export type VoiceFetch = (url: string, init?: { signal?: AbortSignal }) => Promise<Response>;
+export type VoiceFetch = (url: string, init?: { signal?: AbortSignal; redirect?: RequestRedirect }) => Promise<Response>;
 
 export type ExtractArchiveInput = {
   archivePath: string;
   destinationDir: string;
   entry: VoiceModelManifestEntry;
+  signal?: AbortSignal;
 };
 export type ExtractArchive = (input: ExtractArchiveInput) => Promise<void>;
 
@@ -85,10 +86,32 @@ function mirrorOrder(preference: VoiceMirrorPreference): Array<'global' | 'cn'> 
   return preference === 'cn' ? ['cn', 'global'] : ['global', 'cn'];
 }
 
-function runTar(args: string[]): Promise<void> {
+function runTar(args: string[], signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('tar', args, error => (error ? reject(error) : resolve()));
+    execFile('tar', args, { signal, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
   });
+}
+
+function isPrivateHostname(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host === '0.0.0.0' || host === '::' || host === '::1') return true;
+  if (/^(?:127\.|10\.|192\.168\.|169\.254\.)/.test(host)) return true;
+  if (/^172\.(?:1[6-9]|2\d|3[01])\./.test(host)) return true;
+  return host.includes(':') && /^(?:fc|fd|fe8)/.test(host);
+}
+
+/** Downloads must be public HTTPS: no downgrade, no literal private/loopback host. */
+function assertSafeDownloadUrl(raw: string): void {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error('下载地址无效。');
+  }
+  if (url.protocol !== 'https:') throw new Error('下载地址必须使用 HTTPS。');
+  if (isPrivateHostname(url.hostname)) throw new Error('下载地址指向内网，已拒绝。');
 }
 
 async function assertSafeTree(realRoot: string, directory: string): Promise<void> {
@@ -108,7 +131,8 @@ async function assertSafeTree(realRoot: string, directory: string): Promise<void
   }
 }
 
-async function defaultExtractArchive({ archivePath, destinationDir, entry }: ExtractArchiveInput): Promise<void> {
+async function defaultExtractArchive({ archivePath, destinationDir, entry, signal }: ExtractArchiveInput): Promise<void> {
+  if (signal?.aborted) throw new Error('下载已取消。');
   await mkdir(destinationDir, { recursive: true, mode: 0o700 });
   if (entry.archive === 'file') {
     const file = entry.requiredFiles[0];
@@ -118,19 +142,41 @@ async function defaultExtractArchive({ archivePath, destinationDir, entry }: Ext
     await copyFile(archivePath, target);
     return;
   }
+  // List first: tar itself would happily follow a crafted hardlink out of the sandbox.
+  const verbose = await runTar(['-tvf', archivePath], signal);
+  for (const line of verbose.split('\n')) {
+    if (!line.trim()) continue;
+    const name = line.slice(line.search(/\S+\s+\S+\s+\S+\s+\S+\s+/) + 1).trim() || line.trim();
+    if (/ link to /i.test(line) || /^-*h/.test(line)) throw new Error('模型包包含不允许的硬链接。');
+    if (!name) continue;
+    if (name.startsWith('/') || name.split('/').includes('..') || name.includes('\\')) {
+      throw new Error('模型包包含越界路径。');
+    }
+  }
   // shortcut: relies on the system tar binary; swap for a bundled extractor if Windows support is ever required.
-  await runTar(['-xf', archivePath, '-C', destinationDir]);
+  await runTar(['-xf', archivePath, '-C', destinationDir], signal);
   const realRoot = await realpath(destinationDir);
   await assertSafeTree(realRoot, destinationDir);
-  const topLevel = await readdir(destinationDir, { withFileTypes: true });
-  const only = topLevel[0];
-  const wrapper = topLevel.length === 1 && only?.isDirectory() ? only.name : null;
-  if (!wrapper) return;
-  const wrapperDir = join(destinationDir, wrapper);
-  for (const name of await readdir(wrapperDir)) {
-    await rename(join(wrapperDir, name), join(destinationDir, name));
+  // Releases sometimes wrap the payload twice (`pkg/pkg/*`); unwrap until the top level is real content.
+  for (;;) {
+    const topLevel = await readdir(destinationDir, { withFileTypes: true });
+    const only = topLevel[0];
+    if (topLevel.length !== 1 || !only?.isDirectory()) break;
+    const wrapperDir = join(destinationDir, only.name);
+    const children = await readdir(wrapperDir);
+    if (children.length === 1 && children[0] === only.name) {
+      // `pkg/pkg/...`：同名目录无法原地 rename，先把内层提出去再删空壳。
+      const lifted = join(destinationDir, `.lift-${only.name}`);
+      await rename(join(wrapperDir, only.name), lifted);
+      await rm(wrapperDir, { recursive: true, force: true });
+      await rename(lifted, join(destinationDir, only.name));
+      continue;
+    }
+    for (const name of children) {
+      await rename(join(wrapperDir, name), join(destinationDir, name));
+    }
+    await rm(wrapperDir, { recursive: true, force: true });
   }
-  await rm(wrapperDir, { recursive: true, force: true });
   await assertSafeTree(realRoot, destinationDir);
 }
 
@@ -148,6 +194,9 @@ function initialState(id: VoiceModelId, sizeBytes: number): VoiceModelRuntimeSta
   };
 }
 
+/** 跳转上限：镜像偶尔会连跳，但绝不允许无限跟。 */
+const MAX_DOWNLOAD_REDIRECTS = 5;
+
 export class VoiceModelManager {
   readonly #root: string;
   readonly #fetchFn: VoiceFetch;
@@ -155,6 +204,7 @@ export class VoiceModelManager {
   readonly #manifest: Record<VoiceModelId, VoiceModelManifestEntry>;
   readonly #states: Record<VoiceModelId, VoiceModelRuntimeState>;
   readonly #downloads = new Map<VoiceModelId, AbortController>();
+  readonly #inflight = new Map<VoiceModelId, Promise<unknown>>();
   readonly #connectTimeoutMs: number;
   readonly #stallTimeoutMs: number;
 
@@ -194,6 +244,8 @@ export class VoiceModelManager {
 
   async init(): Promise<void> {
     for (const id of VOICE_MODEL_IDS) {
+      // 上次异常退出留下的半成品目录必须先清掉，否则会被误判成已安装或撑爆磁盘。
+      await this.#cleanupTemps(id, ['.tmp-', '.old-']);
       if (this.#states[id].status === 'downloading' || this.#states[id].status === 'verifying') continue;
       const installed = await this.#requiredFilesPresent(id);
       this.#states[id] = {
@@ -212,58 +264,78 @@ export class VoiceModelManager {
 
     const entry = this.#manifest[modelId];
     const controller = new AbortController();
+    const task = this.#runDownload(modelId, entry, controller, options);
     this.#downloads.set(modelId, controller);
+    this.#inflight.set(modelId, task);
+    try {
+      return await task;
+    } finally {
+      this.#inflight.delete(modelId);
+      this.#downloads.delete(modelId);
+    }
+  }
+
+  async #runDownload(
+    modelId: VoiceModelId,
+    entry: VoiceModelManifestEntry,
+    controller: AbortController,
+    options: VoiceModelDownloadOptions,
+  ): Promise<VoiceModelRuntimeState> {
     const sources = mirrorOrder(options.mirror ?? 'auto').map(label => ({
       label,
       url: label === 'cn' ? entry.cnUrl : entry.globalUrl,
     }));
     let lastError = '未知错误';
-    try {
-      for (const source of sources) {
-        try {
-          await this.#attempt(entry, source.label, source.url, controller.signal, options.onProgress);
-          const state: VoiceModelRuntimeState = {
-            ...this.#states[modelId],
-            installed: true,
-            status: 'installed',
-            progress: 1,
-            bytesDownloaded: this.#states[modelId].bytesTotal,
-            activeMirror: source.label,
-            error: null,
-          };
-          this.#states[modelId] = state;
-          options.onProgress?.({ ...state });
-          return { ...state };
-        } catch (error) {
-          await this.#cleanupTemps(modelId);
-          if (controller.signal.aborted) break;
-          lastError = error instanceof Error ? error.message : String(error);
-        }
+    for (const source of sources) {
+      try {
+        await this.#attempt(entry, source.label, source.url, controller.signal, options.onProgress);
+        const state: VoiceModelRuntimeState = {
+          ...this.#states[modelId],
+          installed: true,
+          status: 'installed',
+          progress: 1,
+          bytesDownloaded: this.#states[modelId].bytesTotal,
+          activeMirror: source.label,
+          error: null,
+        };
+        this.#states[modelId] = state;
+        options.onProgress?.({ ...state });
+        return { ...state };
+      } catch (error) {
+        await this.#cleanupTemps(modelId);
+        if (controller.signal.aborted) break;
+        lastError = error instanceof Error ? error.message : String(error);
       }
-      if (controller.signal.aborted) {
-        this.#reset(modelId);
-        throw new UserError('模型下载已取消。', 409);
-      }
-      this.#states[modelId] = {
-        ...this.#states[modelId],
-        installed: false,
-        status: 'error',
-        progress: 0,
-        error: lastError,
-        activeMirror: null,
-      };
-      throw new UserError(`模型下载失败：${lastError}`, 502);
-    } finally {
-      this.#downloads.delete(modelId);
     }
+    if (controller.signal.aborted) {
+      this.#reset(modelId);
+      throw new UserError('模型下载已取消。', 409);
+    }
+    this.#states[modelId] = {
+      ...this.#states[modelId],
+      installed: false,
+      status: 'error',
+      progress: 0,
+      error: lastError,
+      activeMirror: null,
+    };
+    throw new UserError(`模型下载失败：${lastError}`, 502);
   }
 
   async cancelDownload(id: VoiceModelId): Promise<void> {
     const modelId = parseVoiceInput(voiceModelIdSchema, id, '未知的语音模型。');
-    const controller = this.#downloads.get(modelId);
-    controller?.abort();
+    this.#downloads.get(modelId)?.abort();
+    // 先等下载链路（含 tar/extract）真正退出，再删临时目录，否则会被重新写回。
+    await this.#inflight.get(modelId)?.catch(() => {});
     await this.#cleanupTemps(modelId);
     if (!this.#states[modelId].installed) this.#reset(modelId);
+  }
+
+  /** Host shutdown: stop every download, let the extractors exit, then drop leftovers. */
+  async shutdown(): Promise<void> {
+    for (const controller of this.#downloads.values()) controller.abort();
+    await Promise.all([...this.#inflight.values()].map(task => task.catch(() => {})));
+    for (const id of VOICE_MODEL_IDS) await this.#cleanupTemps(id, ['.tmp-', '.old-']);
   }
 
   async deleteModel(id: VoiceModelId): Promise<void> {
@@ -281,6 +353,9 @@ export class VoiceModelManager {
     signal: AbortSignal,
     onProgress?: (state: VoiceModelRuntimeState) => void,
   ): Promise<void> {
+    assertSafeDownloadUrl(url);
+    // Hard ceiling: a compressed payload can never legitimately be twice its declared size.
+    const maxBytes = entry.sizeBytes * 2;
     const tempDir = join(this.#root, `.tmp-${entry.id}-${randomUUID()}`);
     await mkdir(tempDir, { recursive: true, mode: 0o700 });
     const attempt = new AbortController();
@@ -305,19 +380,44 @@ export class VoiceModelManager {
       }, onProgress);
 
       let response: Response;
+      let target = url;
       try {
-        response = await this.#withTimeout(
-          this.#fetchFn(url, { signal: attempt.signal }),
-          this.#connectTimeoutMs,
-          () => abortForTimeout('连接超时'),
-        );
+        for (let hop = 0; ; hop += 1) {
+          response = await this.#withTimeout(
+            // 重定向必须自己跟：交给运行时跳转就等于先请求了未校验的目标。
+            this.#fetchFn(target, { signal: attempt.signal, redirect: 'manual' }),
+            this.#connectTimeoutMs,
+            () => abortForTimeout('连接超时'),
+          );
+          const location = response.headers.get('location');
+          const redirecting = response.type === 'opaqueredirect'
+            || [301, 302, 303, 307, 308].includes(response.status);
+          if (!redirecting || !location) break;
+          if (hop >= MAX_DOWNLOAD_REDIRECTS) throw new Error('下载重定向次数过多，已拒绝。');
+          let next: string;
+          try {
+            next = new URL(location, target).toString();
+            assertSafeDownloadUrl(next);
+          } catch {
+            throw new Error('重定向后的下载地址不安全，已拒绝。');
+          }
+          target = next;
+        }
       } catch (error) {
         if (timeout.message !== null) throw new Error(timeout.message);
         if (signal.aborted) throw new Error('下载已取消。');
         throw error;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (response.url && response.url !== target) {
+        try {
+          assertSafeDownloadUrl(response.url);
+        } catch {
+          throw new Error('重定向后的下载地址不安全，已拒绝。');
+        }
+      }
       const declared = Number(response.headers.get('content-length'));
+      if (Number.isFinite(declared) && declared > maxBytes) throw new Error('模型包大小超出预期。');
       const bytesTotal = Number.isFinite(declared) && declared > 0 ? declared : entry.sizeBytes;
       const archivePath = join(tempDir, 'download.bin');
       const handle = await open(archivePath, 'wx', 0o600);
@@ -348,6 +448,7 @@ export class VoiceModelManager {
               if (signal.aborted) throw new Error('下载已取消。');
               if (!value) continue;
               const chunk = Buffer.from(value);
+              if (bytesDownloaded + chunk.length > maxBytes) throw new Error('模型包大小超出预期。');
               hash.update(chunk);
               await handle.write(chunk);
               bytesDownloaded += chunk.length;
@@ -362,6 +463,7 @@ export class VoiceModelManager {
           }
         } else {
           const chunk = Buffer.from(await response.arrayBuffer());
+          if (chunk.length > maxBytes) throw new Error('模型包大小超出预期。');
           hash.update(chunk);
           await handle.write(chunk);
           bytesDownloaded = chunk.length;
@@ -382,12 +484,13 @@ export class VoiceModelManager {
 
       const staging = join(tempDir, 'staging');
       await mkdir(staging, { recursive: true, mode: 0o700 });
-      await this.#extract({ archivePath, destinationDir: staging, entry });
+      await this.#extract({ archivePath, destinationDir: staging, entry, signal: attempt.signal });
       for (const file of entry.requiredFiles) {
         const info = await lstat(join(staging, file));
         if (!info.isFile()) throw new Error(`缺少模型文件：${file}`);
       }
 
+      if (signal.aborted) throw new Error('下载已取消。');
       const modelDir = this.getModelDir(entry.id);
       const oldDir = join(this.#root, `.old-${entry.id}-${randomUUID()}`);
       let movedOld = false;

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, test } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
@@ -181,6 +181,19 @@ describe('island voice listening surface', () => {
 });
 
 describe('voice entrypoints outside the island wings', () => {
+  test('S09-3：语音启动失败会把错误抛给宿主，不再静默吞掉', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await boot(fake);
+    render(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} />);
+    fake.startVoiceCapture = () => Promise.reject(Object.assign(new Error('麦克风被系统禁用。'), { code: 'GOALLEAD_409' }));
+
+    const mic = await screen.findByRole('button', { name: '语音输入' });
+    await userEvent.click(mic);
+    await waitFor(() => expect(useAppStore.getState().lastError).toBe('麦克风被系统禁用。'));
+    expect(useAppStore.getState().lastErrorScope).toBe('voice');
+  });
+
   test('hover peek microphone starts a home capture', async () => {
     const fake = new FakeGoalLeadBridge();
     fake.companionState.surface = 'hover_peek';

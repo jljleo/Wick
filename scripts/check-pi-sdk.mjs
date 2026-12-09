@@ -16,7 +16,8 @@ const PI_AI_PKG = '@earendil-works/pi-ai';
 const PI_CODING_AGENT_PKG = '@earendil-works/pi-coding-agent';
 const EXACT_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SOURCE_FILE_RE = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
-const PI_IMPORT_RE = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"]@earendil-works\/pi-/;
+// 允许动态 import 里的注释（\`import(/* webpackIgnore */ '@earendil-works/pi-ai')\`）与整段模板字面量。
+const PI_IMPORT_RE = /(?:from\s+|import\s*\(\s*(?:\/[/*][\s\S]*?\*\/\s*)?|require\s*\(\s*)['"`]@earendil-works\/pi-/;
 
 async function readTextSafe(filePath, label, errors) {
   try {
@@ -148,6 +149,33 @@ async function checkAdapterBoundary(rootDir, errors) {
   }
 }
 
+// 顶层 `|` 才算联合成员：泛型参数与内联对象里也会出现 `|`。
+function splitUnionMembers(source) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (const char of source) {
+    if (char === '<' || char === '{' || char === '(' || char === '[') depth += 1;
+    else if (char === '>' || char === '}' || char === ')' || char === ']') depth = Math.max(0, depth - 1);
+    if (char === '|' && depth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  // 内联对象变体（如 `{ type: "branch_summary" }`）没有名字，直接用它的 type 字面量参与覆盖检查，避免静默丢弃。
+  return parts.map(raw => {
+    const part = raw.trim();
+    if (!part) return null;
+    const name = part.replace(/<[\s\S]*$/, '').replace(/^\{|[{}]/g, '').trim();
+    if (/^[A-Za-z_$][\w$]*$/.test(name)) return { name };
+    const inlineType = part.match(/\btype\s*:\s*(['"])([^'"]+)\1/);
+    return inlineType ? { name, inlineType: inlineType[2] } : { name };
+  }).filter(Boolean);
+}
+
 async function checkSessionEntrySchemaCoverage(rootDir, errors) {
   const dtsPath = join(rootDir, 'node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts');
   const schemaPath = join(rootDir, 'src/storage/saved-session-usage.ts');
@@ -158,27 +186,35 @@ async function checkSessionEntrySchemaCoverage(rootDir, errors) {
   if (dts === null || schemaSource === null) return;
 
   const unionMatch = dts.match(/export\s+type\s+SessionEntry\s*=\s*([\s\S]*?);/);
-  const memberNames = unionMatch
-    ? unionMatch[1]
-        .split('|')
-        .map(part => part.trim().replace(/<[^>]*>$/, ''))
-        .filter(Boolean)
-    : [];
+  const memberNames = unionMatch ? splitUnionMembers(unionMatch[1]) : [];
   const expectedTypes = [];
-  for (const name of memberNames) {
+  const unparsed = [];
+  for (const member of memberNames) {
+    if (member.inlineType) {
+      expectedTypes.push(member.inlineType);
+      continue;
+    }
+    const name = member.name;
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // 变体不一定 extends SessionEntryBase，type 字面量也可能出现在对象字面量内部且不带分号。
     const ifaceRe = new RegExp(
-      `export\\s+interface\\s+${escaped}(?:\\s*<[^>]*>)?\\s+extends\\s+SessionEntryBase\\s*\\{([\\s\\S]*?)\\}`,
+      `export\\s+interface\\s+${escaped}(?:\\s*<[^>]*>)?(?:\\s+extends\\s+[^{]+)?\\s*\\{([\\s\\S]*?)\\}`,
     );
     const ifaceBody = dts.match(ifaceRe)?.[1] ?? '';
-    const typeMatch = ifaceBody.match(/\btype\s*:\s*(['"])([^'"]+)\1\s*;/);
+    const typeMatch = ifaceBody.match(/\btype\s*:\s*(['"])([^'"]+)\1/);
     if (typeMatch?.[2]) expectedTypes.push(typeMatch[2]);
+    else unparsed.push(name);
   }
-  if (!expectedTypes.length) {
+  if (!memberNames.length) {
     errors.push(
       'Unable to extract Pi SDK SessionEntry union variants from node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts.',
     );
     return;
+  }
+  if (unparsed.length) {
+    errors.push(
+      `Unable to parse Pi SDK SessionEntry variants: ${unparsed.join(', ')}. The .d.ts shape changed; update the session schema extractor before trusting this gate.`,
+    );
   }
 
   const supportedTypes = new Set();

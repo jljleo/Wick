@@ -11,8 +11,14 @@ import { useAppStore } from '../store/app-store.ts';
 function normalizeBrowserUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return trimmed;
-  if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}([/:?#]|$)/.test(trimmed) || /^localhost(:\d+)?([/:?#]|$)/i.test(trimmed)) {
+  // `example.com:8080` 也形如 scheme，只有 `:` 后不是纯端口时才当作协议。
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d)/.test(trimmed)) return trimmed;
+  if (
+    /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}([/:?#]|$)/.test(trimmed)
+    || /^localhost(:\d+)?([/:?#]|$)/i.test(trimmed)
+    // 局域网 IP（含端口）同样需要补全协议。
+    || /^(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?([/:?#]|$)/.test(trimmed)
+  ) {
     return `https://${trimmed}`;
   }
   return trimmed;

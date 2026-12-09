@@ -362,9 +362,12 @@ export class MacosHelperSupervisor {
   }
 
   async playPcm(input: { sampleRate: number; pcm16: Uint8Array }): Promise<void> {
-    await this.#requireReady();
+    // Claim the generation before waiting for readiness: a stopPlayback() issued while we wait
+    // must invalidate this utterance instead of being swallowed by a later bump.
     this.#playbackGeneration += 1;
     const gen = this.#playbackGeneration;
+    await this.#requireReady();
+    if (gen !== this.#playbackGeneration) return;
     const chunkBytes = 64 * 1024;
     if (input.pcm16.length === 0) {
       if (gen !== this.#playbackGeneration) return;
@@ -830,13 +833,19 @@ export class MacosHelperSupervisor {
   }
 
   #detachChild(child: MacosHelperChildProcess): void {
+    // Detached children may still emit EPIPE/EBADF after we stop reading; a no-op sink keeps
+    // those events from becoming uncaught exceptions on the main process.
+    const sink = () => {};
     child.stdout?.removeAllListeners('data');
-    child.stdout?.removeAllListeners('error');
     child.stderr?.removeAllListeners('data');
-    child.stderr?.removeAllListeners('error');
-    child.stdin?.removeAllListeners('error');
     child.removeAllListeners?.('exit');
+    for (const stream of [child.stdout, child.stderr, child.stdin]) {
+      if (!stream) continue;
+      stream.removeAllListeners('error');
+      stream.on('error', sink);
+    }
     child.removeAllListeners?.('error');
+    child.on?.('error', sink);
   }
 
   #setStatus(status: HelperStatus): void {

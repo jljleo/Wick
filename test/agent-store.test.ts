@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { newAgent } from '../src/core/agent-contract.ts';
 import { Store } from '../src/storage/store.ts';
+import { UserError, eventSchema, messageSchema } from '../src/storage/domain.ts';
 
 const model = { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' as const };
 
@@ -163,6 +164,37 @@ test('看屏附件事件向后兼容持久化，并严格拒绝非法路径与�
     f.reopen();
     const [event] = f.store.agents.events([agent.id]);
     assert.deepEqual(event?.screenAttachments, [attachment]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('S03-8 & S03-9 & S01-4(3)：finishTurn 缺失轮次抛 404、截断保留部分助手正文与系统错误、Schema 严格校验', async () => {
+  const f = await fixture();
+  const agent = newAgent({ title: '截断与边界', model });
+  try {
+    f.store.agents.create(agent);
+    assert.throws(
+      () => f.store.agents.finishTurn(agent.id, randomUUID(), 'failed', null, '缺失'),
+      (error: unknown) => error instanceof UserError && error.status === 404,
+    );
+    const run = f.store.agents.startTurn(agent.id, '生成长文', null);
+    f.store.agents.finishTurn(agent.id, run.id, 'failed', '未完待续正文', '回复超出单次长度上限已被截断，可让 WALLA 继续。');
+    const msgs = f.store.agents.messages(agent.id);
+    assert.deepEqual(
+      msgs.map(m => ({ role: m.role, text: m.text })),
+      [
+        { role: 'user', text: '生成长文' },
+        { role: 'assistant', text: '未完待续正文' },
+        { role: 'system', text: '回复超出单次长度上限已被截断，可让 WALLA 继续。' },
+      ],
+    );
+    assert.throws(() => messageSchema.parse({
+      id: randomUUID(), role: 'user', text: 'ok', at: new Date().toISOString(), extra: true,
+    }));
+    assert.throws(() => eventSchema.parse({
+      kind: 'status', text: 'a'.repeat(16001), exitCode: null,
+    }));
   } finally {
     await f.close();
   }

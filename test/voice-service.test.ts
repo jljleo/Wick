@@ -80,6 +80,8 @@ type AudioConfig = {
   failStart?: boolean;
   failPlayPcm?: boolean;
   permissionGate?: Promise<void>;
+  stopPlaybackGate?: Promise<void>;
+  stopCaptureGate?: Promise<void>;
 };
 
 function createAudio(config: AudioConfig = {}) {
@@ -115,6 +117,7 @@ function createAudio(config: AudioConfig = {}) {
     },
     stopCapture: async () => {
       calls.stopCapture += 1;
+      if (config.stopCaptureGate) await config.stopCaptureGate;
     },
     cancelCapture: async () => {
       calls.cancelCapture += 1;
@@ -128,6 +131,7 @@ function createAudio(config: AudioConfig = {}) {
     },
     stopPlayback: async () => {
       calls.stopPlayback += 1;
+      if (config.stopPlaybackGate) await config.stopPlaybackGate;
     },
   };
   return { port, calls, config };
@@ -140,12 +144,14 @@ type InferenceConfig = {
   synthesizeError?: boolean;
   initSttError?: boolean;
   synthesizeGate?: Promise<void>;
+  pushPcmGate?: Promise<void>;
 };
 
 function createInference(config: InferenceConfig = {}) {
   const calls = {
     initStt: [] as Array<{ vadModelPath: string; sttModelDir: string; languageHint: VoiceLanguageHint }>,
     pcm: [] as Uint8Array[],
+    order: [] as string[],
     finishStt: 0,
     cancelStt: 0,
     synthesizeTts: [] as Array<{ ttsModelDir: string; text: string; speed: number }>,
@@ -160,10 +166,13 @@ function createInference(config: InferenceConfig = {}) {
     },
     pushPcm: async pcm16 => {
       calls.pcm.push(pcm16);
+      calls.order.push('pcm');
+      if (config.pushPcmGate) await config.pushPcmGate;
       return { vadState: config.vadState ?? 'speech' };
     },
     finishStt: async () => {
       calls.finishStt += 1;
+      calls.order.push(`finish:${calls.pcm.length}`);
       return { text: config.finishText ?? '默认转写。' };
     },
     cancelStt: async () => {
@@ -1029,6 +1038,168 @@ test('默认解压器把单根目录归档摊平到模型根目录', async () =>
   }
 });
 
+test('S06-3 & S06-14：下载只接受公共 HTTPS、超限即中止，连续包装目录逐层摊平', async () => {
+  const bytes = Buffer.from('vad-model-bytes');
+  const digest = sha256(bytes);
+  const unsafe = await setup({
+    manifest: {
+      'vad-silero': {
+        id: 'vad-silero',
+        sizeBytes: bytes.length,
+        requiredFiles: ['silero_vad.onnx'],
+        sha256: digest,
+        archive: 'file',
+        globalUrl: 'http://insecure.example/vad',
+        cnUrl: 'https://192.168.1.9/vad',
+      },
+    },
+    fetchFn: async () => {
+      throw new Error('不得发起请求');
+    },
+  });
+  try {
+    await assert.rejects(unsafe.models.download('vad-silero'), /下载失败/);
+    assert.equal(unsafe.models.getStates()['vad-silero'].status, 'error');
+  } finally {
+    await unsafe.close();
+  }
+
+  const oversized = await setup({
+    manifest: {
+      'vad-silero': {
+        id: 'vad-silero',
+        sizeBytes: 8,
+        requiredFiles: ['silero_vad.onnx'],
+        sha256: digest,
+        archive: 'file',
+        globalUrl: 'https://global.example/vad',
+        cnUrl: 'https://cn.example/vad',
+      },
+    },
+    fetchFn: async () => new Response(new Uint8Array(64)),
+  });
+  try {
+    await assert.rejects(oversized.models.download('vad-silero'), /大小超出预期/);
+    const leftovers = (await readdir(join(oversized.root, 'data', 'models', 'voice'))).filter(name => name.startsWith('.tmp-'));
+    assert.deepEqual(leftovers, []);
+  } finally {
+    await oversized.close();
+  }
+
+  const work = await mkdtemp(join(tmpdir(), 'codelead-tar-'));
+  const files = ['model.int8.onnx', 'tokens.txt'];
+  const nested = join(work, 'source', 'pkg', 'pkg');
+  await mkdir(nested, { recursive: true });
+  for (const file of files) await writeFile(join(nested, file), `payload-${file}`);
+  const archivePath = join(work, 'nested.tar');
+  execFileSync('tar', ['-cf', archivePath, '-C', join(work, 'source'), 'pkg']);
+  const archive = await readFile(archivePath);
+  const nestedSetup = await setup({
+    manifest: {
+      'stt-sensevoice-int8': {
+        id: 'stt-sensevoice-int8',
+        sizeBytes: archive.length,
+        requiredFiles: files,
+        sha256: sha256(archive),
+        archive: 'tar',
+        globalUrl: 'https://global.example/stt',
+        cnUrl: 'https://cn.example/stt',
+      },
+    },
+    fetchFn: async () => new Response(archive),
+  });
+  try {
+    const state = await nestedSetup.models.download('stt-sensevoice-int8');
+    assert.equal(state.installed, true);
+    const directory = join(nestedSetup.root, 'data', 'models', 'voice', 'stt-sensevoice-int8');
+    assert.deepEqual((await readdir(directory)).sort(), [...files].sort());
+  } finally {
+    await nestedSetup.close();
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test('⑦：下载重定向逐跳校验目标后再请求，并限制跳转次数', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'codelead-redirect-'));
+  await writeFile(join(work, 'silero_vad.onnx'), 'vad-payload');
+  const archivePath = join(work, 'vad.tar');
+  execFileSync('tar', ['-cf', archivePath, '-C', work, 'silero_vad.onnx']);
+  const archive = await readFile(archivePath);
+  const entry = {
+    id: 'vad-silero' as const,
+    sizeBytes: archive.length,
+    requiredFiles: ['silero_vad.onnx'],
+    sha256: sha256(archive),
+    archive: 'tar' as const,
+    globalUrl: 'https://global.example/vad',
+    cnUrl: 'https://cn.example/vad',
+  };
+  const requested: string[] = [];
+  const unsafe = await setup({
+    manifest: { 'vad-silero': entry },
+    fetchFn: async url => {
+      requested.push(url);
+      return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/secret.tar' } });
+    },
+  });
+  try {
+    await assert.rejects(unsafe.models.download('vad-silero'), error => /不安全/.test((error as Error).message));
+    // 全局镜像被拒后会退到镜像二，但内网目标一次都不能被请求。
+    assert.deepEqual(requested, [entry.globalUrl, entry.cnUrl], '内网跳转目标绝不能被真正请求');
+  } finally {
+    await unsafe.close();
+  }
+
+  const looped: string[] = [];
+  const looping = await setup({
+    manifest: { 'vad-silero': entry },
+    fetchFn: async url => {
+      looped.push(url);
+      return new Response(null, { status: 302, headers: { location: `https://global.example/hop-${looped.length}` } });
+    },
+  });
+  try {
+    await assert.rejects(looping.models.download('vad-silero'), error => /次数/.test((error as Error).message));
+    // 每个镜像最多跟 5 跳（两个镜像合计 10），再多就说明上限失效了。
+    const hops = looped.filter(url => url.includes('/hop-')).length;
+    assert.ok(hops <= 10, `跳转必须被限制，实际跟了 ${hops} 跳`);
+  } finally {
+    await looping.close();
+  }
+});
+
+test('S06-14：启动清理半成品目录，shutdown 中止下载并清空临时文件', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-voice-init-'));
+  try {
+    const modelRoot = join(root, 'data', 'models', 'voice');
+    await mkdir(join(modelRoot, '.tmp-vad-silero-stale'), { recursive: true });
+    await mkdir(join(modelRoot, '.old-tts-kokoro-zh-en-int8-stale'), { recursive: true });
+    let release!: () => void;
+    const models = new VoiceModelManager({
+      userDataDir: root,
+      fetchFn: async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+          release = () => { try { controller.close(); } catch {} };
+        },
+      })),
+    });
+    await models.init();
+    assert.deepEqual((await readdir(modelRoot)).filter(name => name.startsWith('.')), []);
+    const download = models.download('vad-silero').then(() => null, error => error);
+    for (let index = 0; index < 50 && models.getStates()['vad-silero'].bytesDownloaded === 0; index += 1) {
+      await settle(1);
+    }
+    await models.shutdown();
+    const error = await download;
+    assert.equal((error as { status?: number } | null)?.status, 409);
+    assert.deepEqual((await readdir(modelRoot)).filter(name => !name.startsWith('.')), []);
+    release?.();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('按住说话在 starting 阶段松手会立即取消而不打开麦克风', async () => {
   let release!: () => void;
   const fixture = await setup();
@@ -1301,5 +1472,81 @@ test('主镜像下载中途卡住时超时并回退备用镜像', async () => {
     assert.equal(state.activeMirror, 'cn');
   } finally {
     await fixture.close();
+  }
+});
+
+test('⑧：上一轮 pushPcm 的迟到拒绝不得取消新一轮录音', async () => {
+  let rejectFirst: (error: Error) => void = () => {};
+  const gate = new Promise<void>((_resolve, reject) => { rejectFirst = reject; });
+  const f = await setup({ install: ['stt-sensevoice-int8', 'vad-silero'], inference: { pushPcmGate: gate } });
+  try {
+    await f.service.startCapture({ target: { kind: 'home' } });
+    const first = f.service.handleAudioChunk({ rmsLevel: 0.4, pcm16: Buffer.from([1, 2]), sampleRate: 16000 });
+    await settle();
+    assert.equal(f.inference.calls.pcm.length, 1, '必须走本地识别档才会经过 pushPcm');
+    await f.service.cancelCapture();
+    await f.service.startCapture({ target: { kind: 'home' } });
+    assert.equal(f.service.getState().phase, 'listening');
+
+    rejectFirst(new Error('inference died'));
+    await first;
+    await settle();
+
+    const state = f.service.getState();
+    assert.equal(state.phase, 'listening', '新录音不能被上一轮的推理失败打断');
+    assert.equal(state.error, null);
+  } finally {
+    await f.service.cancelCapture();
+    await f.close();
+  }
+});
+
+test('⑨：旧播报在等待 stopPlayback 期间不得覆盖新录音', async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const f = await setup({ audio: { stopPlaybackGate: gate } });
+  try {
+    const speaking = f.service.speakReply('# 你好，正在播报。');
+    await settle();
+    const capturing = f.service.startCapture({ target: { kind: 'home' } });
+    await settle();
+
+    release();
+    await Promise.all([speaking, capturing]);
+    await settle();
+
+    const state = f.service.getState();
+    assert.equal(state.phase, 'listening', '新录音已经占住麦克风，旧播报不得把状态改回去');
+    assert.equal(f.audio.calls.speakNative.length + f.audio.calls.playPcm, 0, '旧播报不得在新录音开始后发出声音');
+  } finally {
+    await f.service.cancelCapture();
+    await f.close();
+  }
+});
+
+test('⑩：停麦尾帧必须按本轮顺序送进推理后才结束转写', async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const f = await setup({ install: ['stt-sensevoice-int8', 'vad-silero'], audio: { stopCaptureGate: gate } });
+  try {
+    await f.service.startCapture({ target: { kind: 'home' } });
+    await f.service.handleAudioChunk({ rmsLevel: 0.5, pcm16: Buffer.from([1, 2]), sampleRate: 16000 });
+    assert.equal(f.inference.calls.pcm.length, 1);
+
+    const stopping = f.service.stopCapture();
+    await settle();
+    assert.equal(f.service.getState().phase, 'transcribing');
+    // helper 在 stop_capture 响应之前吐出的最后一帧，必须仍然进入本轮推理。
+    const tail = f.service.handleAudioChunk({ rmsLevel: 0.5, pcm16: Buffer.from([3, 4]), sampleRate: 16000 });
+    release();
+    await Promise.all([stopping, tail]);
+    await settle();
+
+    assert.equal(f.inference.calls.pcm.length, 2, '尾帧不得因进入转写阶段被丢弃');
+    assert.equal(f.inference.calls.finishStt, 1);
+    assert.deepEqual(f.inference.calls.order, ['pcm', 'pcm', 'finish:2'], 'finishStt 必须在尾帧之后');
+  } finally {
+    await f.service.cancelCapture();
+    await f.close();
   }
 });

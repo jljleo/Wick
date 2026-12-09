@@ -992,3 +992,38 @@ test('Swift helper keeps dataPlayedBack callback, preserves attachment on engine
   assert.ok(unfinalizedBody.includes('recognitionTask?.cancel()'), 'if !finalize must cancel recognitionTask');
   assert.ok(unfinalizedBody.includes('sttSession += 1'), 'if !finalize must advance sttSession');
 });
+
+test('S06-6~S06-9：TTS 归属校验、空闲静默、无条件 reset、左右 Option 掩码与尾音 flush', () => {
+  const swift = readFileSync(join(process.cwd(), 'native/macos-helper/main.swift'), 'utf8');
+
+  // S06-6：跨引擎互停 + 只承认自己的 utterance
+  assert.ok(/if pcmPlaying \{\s*stopPlayback\(emitEvent: false\)/.test(swift), 'speak 必须先停 PCM 再合成');
+  assert.ok(swift.includes('private var activeUtterance: AVSpeechUtterance?'), '缺少 activeUtterance 字段');
+  for (const selector of ['didFinish', 'didCancel']) {
+    const body = swift.match(new RegExp(`func speechSynthesizer\\(_ synthesizer: AVSpeechSynthesizer, ${selector} utterance: AVSpeechUtterance\\)\\s*\\{([\\s\\S]*?)\\n    \\}`))?.[1];
+    assert.ok(body, `${selector} delegate missing`);
+    assert.ok(body.includes('guard utterance === activeUtterance'), `${selector} 必须校验 utterance 归属`);
+  }
+
+  // S06-7：空闲 stopPlayback 不发 interrupted
+  const stopPlaybackBody = swift.match(/private func stopPlayback\(emitEvent: Bool = true\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(stopPlaybackBody, 'stopPlayback not found');
+  assert.ok(/if emitEvent, wasSpeaking \|\| wasPcm, !stoppedSpeaking/.test(stopPlaybackBody), '只有在真正播放过时才允许发 interrupted');
+
+  // S06-8：配置变化无条件 reset
+  const configBody = swift.match(/private func handleCaptureConfigurationChange\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(configBody, 'handleCaptureConfigurationChange not found');
+  assert.ok(configBody.includes('audioEngine.reset()'), '必须 reset 引擎');
+  assert.equal(/guard captureMode != "none" else \{ return \}/.test(configBody), false, '不得在 reset 之前提前返回');
+
+  // S06-9：设备掩码区分左右 Option，tap 异步写 stdout，正常停麦 flush 尾音，死字段已删
+  assert.ok(swift.includes('NSEvent.ModifierFlags(rawValue: 0x20)'), '缺少左 Option 设备掩码');
+  assert.ok(swift.includes('NSEvent.ModifierFlags(rawValue: 0x40)'), '缺少右 Option 设备掩码');
+  assert.equal(/audioConverter/.test(swift), false, '死字段 audioConverter 必须删除');
+  const drainBody = swift.match(/private func drainPcm\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(drainBody, 'drainPcm not found');
+  assert.ok(drainBody.includes('emitAsync('), 'Realtime tap 必须异步写 stdout');
+  const stopCapture = swift.match(/private func stopAudioCapture\(finalize:\s*Bool\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(stopCapture, 'stopAudioCapture not found');
+  assert.ok(stopCapture.includes('let tail = finalize && mode == "pcm_stream"'), '正常停麦必须 flush 尾音');
+});

@@ -77,7 +77,8 @@ export interface GoalLeadApi {
   getUsage(input?: UsageFilter): Promise<UsageSummary>;
   reportRendererEvent(input: { event: RendererDiagnosticEvent; errorName?: string }): Promise<void>;
   getAgentState(): Promise<AgentState>;
-  selectModel(input: AgentModelSettings & { taskId?: string }): Promise<AgentState>;
+  selectModel(input: AgentModelSettings): Promise<AgentState>;
+  selectTaskModel(input: PiModelSelection & { taskId: string }): Promise<TaskSummary>;
   refreshProviders(): Promise<AgentState>;
   connectProvider(provider: string, authType: 'api_key' | 'oauth'): Promise<AgentState>;
   replyProviderAuth(value: string): Promise<AgentState>;

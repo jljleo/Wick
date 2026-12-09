@@ -65,6 +65,16 @@ export async function createPiRuntime(directory: string) {
     const toolResult = context.messages.at(-1)?.role === 'toolResult' ? context.messages.at(-1) : undefined;
     if (toolResult?.role === 'toolResult') {
       const result = toolResult.content.map(block => block.type === 'text' ? block.text : '').join('');
+      if (toolResult.toolName === 'observe') {
+        const parsed = JSON.parse(result) as { ok: boolean; data?: { screenshot?: string }; error?: { code?: string } };
+        if (!parsed.ok) {
+          if (toolResult.isError !== true) throw new Error(`observe 失败结果未标记 isError: true：${result}`);
+          return fauxAssistantMessage(`观察失败：${parsed.error?.code ?? 'UNKNOWN'}`);
+        }
+        if (toolResult.isError) throw new Error(`${toolResult.toolName} 返回错误：${result}`);
+        if (!parsed.data?.screenshot) throw new Error(`真实浏览器未返回截图：${result}`);
+        return fauxAssistantMessage('真实合成网页步骤完成。');
+      }
       if (toolResult.isError) throw new Error(`${toolResult.toolName} 返回错误：${result}`);
       if (toolResult.toolName === 'list_tabs') {
         const parsed = JSON.parse(result) as { ok: boolean; data?: { tree?: { browsers?: Array<{ browserId: string }> } } };
@@ -93,12 +103,6 @@ export async function createPiRuntime(directory: string) {
           tabId: parsed.data.tabId,
           screenshot: true,
         }), { stopReason: 'toolUse' });
-      }
-      if (toolResult.toolName === 'observe') {
-        const parsed = JSON.parse(result) as { ok: boolean; data?: { screenshot?: string }; error?: { code?: string } };
-        if (!parsed.ok) return fauxAssistantMessage(`观察失败：${parsed.error?.code ?? 'UNKNOWN'}`);
-        if (!parsed.data?.screenshot) throw new Error(`真实浏览器未返回截图：${result}`);
-        return fauxAssistantMessage('真实合成网页步骤完成。');
       }
       if (toolResult.toolName === 'request_user_input') {
         if (!result.includes('"confirmed":true')) throw new Error('人工确认未返回真值');

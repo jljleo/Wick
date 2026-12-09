@@ -167,9 +167,13 @@ function clearAudio(): void {
   state.vad.clear();
 }
 
-function releaseModels(): void {
+function releaseStt(): void {
   clearAudio();
   stt = null;
+}
+
+function releaseModels(): void {
+  releaseStt();
   tts = null;
   ttsDir = null;
 }
@@ -221,7 +225,8 @@ async function initStt(request: Extract<VoiceWorkerRequest, { type: 'init_stt' }
     throw new WorkerFailure('model_missing', '本地语音模型文件不完整，请在设置中重新下载语音模型。');
   }
   const sherpa = loadRuntime();
-  releaseModels();
+  // 只换识别引擎：已缓存的 Kokoro TTS 继续复用，避免每次开麦都重加载上百 MB。
+  releaseStt();
   stt = {
     vad: new sherpa.Vad({
       sileroVad: {

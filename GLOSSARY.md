@@ -51,5 +51,5 @@ _Avoid_: Workspace, Project Root, Mount
 _Avoid_: Output, Message, Log, Evidence
 
 **Intervention**:
-Run 执行过程中必须等待用户点头或手动操作后才能继续的阻塞节点，统一归口三类子型：`Approval`（目录授权、废纸篓删除、受控命令或外部写调用等高风险操作审批）、`Plan`（执行方案确认）与 `Input`（补充问答或手动处理登录与验证码）。
-_Avoid_: Prompt, Alert, Blocker, Popup
+Run 执行过程中必须等待用户点头或手动操作后才能继续的阻塞节点（中文界面称「待处理事项」，不与任务列表混称「待办」），统一归口三类子型：`Approval`（目录授权、废纸篓删除、受控命令或外部写调用等高风险操作审批）、`Plan`（执行方案确认）与 `Input`（补充问答或手动处理登录与验证码）。
+_Avoid_: Prompt, Alert, Blocker, Popup, 待办

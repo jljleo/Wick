@@ -50,6 +50,10 @@ export const agentTurnSchema = z.object({
 export type AgentTurn = z.infer<typeof agentTurnSchema>;
 export const agentMessageSchema = messageSchema.extend({ senderAgentId: z.uuid().nullable(), runId: z.uuid().nullable() });
 export type AgentMessage = z.infer<typeof agentMessageSchema>;
+// 历史消息可能缺少后续新增的归属字段或带有已弃用字段：读取侧补默认值并忽略未知键。
+export const storedAgentMessageSchema = agentMessageSchema.extend({
+  senderAgentId: z.uuid().nullable().default(null), runId: z.uuid().nullable().default(null),
+}).loose();
 export const agentStoredEventSchema = eventSchema.extend({
   id: z.number().int(), agentId: z.uuid(), runId: z.uuid().nullable(), at: z.string(),
 });
@@ -78,7 +82,7 @@ export const agentOpenSchema = z.object({
 export type AgentOpen = z.infer<typeof agentOpenSchema>;
 export interface AgentProcess {
   ready: Promise<{ pid: number; sessionFile: string }>;
-  run(input: { id: string; text: string; images?: PromptImage[]; ephemeralImages?: boolean;
+  run(input: { id: string; text: string; contextPrompt?: string; images?: PromptImage[]; ephemeralImages?: boolean;
     maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void;
     onPeerAction: (action: PeerAction) => Promise<PeerResult> }): Promise<{ text: string }>;
   close(): Promise<void>;

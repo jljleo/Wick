@@ -19,13 +19,22 @@ export async function recoverAgentProcess(pid: number, marker: string): Promise<
 
   let command: string;
   try { command = (await exec('ps', ['-p', String(pid), '-o', 'command='], { timeout: 3000 })).stdout; }
-  catch { return false; }
-  if (!/pi-(?:(?:control|session)-)?worker\.mjs|--goallead-pi/i.test(command)) {
-    // A foreign command line that mentions none of our markers means the OS recycled this PID to
-    // an unrelated process: never kill it, and report our old worker as confirmed gone.
-    return !command.includes(marker);
+  catch {
+    // `ps` failing is not proof of exit either; re-probe the pid before locking the session.
+    try { process.kill(pid, 0); return false; }
+    catch (error) { return isProcessMissing(error); }
   }
-  if (!command.includes(marker)) return false;
+  const marked = command.includes(marker);
+  if (/Electron Helper/i.test(command)) {
+    // Helper command lines can be truncated by the OS, so only our agent flag proves identity.
+    if (!marked || !/--goallead-(?:agent|pi)\b/.test(command)) return false;
+  } else if (/pi-(?:(?:control|session)-)?worker\.mjs|--goallead-pi/i.test(command)) {
+    if (!marked) return false;
+  } else {
+    // A foreign command line without our marker means the OS recycled this PID to an unrelated
+    // process: never kill it, and report our old worker as confirmed gone.
+    return !marked;
+  }
 
   try { process.kill(pid, 'SIGTERM'); }
   catch (error) { return isProcessMissing(error); }
