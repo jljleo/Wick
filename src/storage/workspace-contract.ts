@@ -19,6 +19,7 @@ export type UsageEntry = z.infer<typeof usageEntrySchema>;
 
 export const skillIdSchema = z.enum(['browser-use', 'research', 'review', 'planning']);
 export type SkillId = z.infer<typeof skillIdSchema>;
+export const WEB_FETCH_TOOL_ID = 'web_fetch';
 export const BROWSER_TOOL_IDS = [
   'list_tabs', 'open_tab', 'focus_tab', 'navigate', 'observe',
   'click', 'fill', 'press', 'scroll', 'wait_for',
@@ -26,24 +27,36 @@ export const BROWSER_TOOL_IDS = [
 export const BROWSER_AGENT_TOOL_IDS = [
   ...BROWSER_TOOL_IDS, 'submit_plan', 'request_user_input', 'load_skill',
 ] as const;
-export const toolIdSchema = z.enum(BROWSER_AGENT_TOOL_IDS);
+export const HOME_AGENT_TOOL_IDS = [
+  WEB_FETCH_TOOL_ID, 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input',
+] as const;
+export const TASK_AGENT_TOOL_IDS = [
+  WEB_FETCH_TOOL_ID, ...BROWSER_TOOL_IDS, 'submit_plan', 'request_user_input', 'load_skill',
+] as const;
+export const AGENT_TOOL_IDS = [...new Set([...BROWSER_AGENT_TOOL_IDS, ...HOME_AGENT_TOOL_IDS])] as const;
+export const toolIdSchema = z.enum(AGENT_TOOL_IDS);
 export type ToolId = z.infer<typeof toolIdSchema>;
+export const WALLA_AGENT_NAME = 'WALLA';
 export const BROWSER_AGENT_NAME = 'Browser Agent';
 export const BROWSER_AGENT_INSTRUCTIONS = '通过宿主提供的固定原子浏览器工具操作用户已连接的日常浏览器标签页，完成当前网页任务。先用 list_tabs 查看已连接浏览器与标签，再用 observe 获取页面最新 ref 并执行最小必要操作；不执行任意脚本，不关闭用户浏览器或标签页。需要用户确认、选择、补充信息或敏感/不可逆操作前创建结构化人工请求；方案有实质变化时先确认，也不委派其他 Agent。';
-export const BROWSER_AGENT_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
+export const TASK_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
+export const BROWSER_AGENT_SKILL_IDS = TASK_SKILL_IDS;
 
 export function interventionPrompt(text: string) {
   return `用户已暂停并介入当前任务。请结合现有行动痕迹、当前上下文与以下输入判断：简单、可逆且无敏感副作用的调整可直接继续；复杂或敏感路线先用 submit_plan 与用户讨论，确认前不得执行新的外部动作。介入内容：\n${text}`;
 }
 
 export const browserAgentSnapshotSchema = z.object({
-  name: z.literal(BROWSER_AGENT_NAME),
+  name: z.enum([WALLA_AGENT_NAME, BROWSER_AGENT_NAME]),
   instructions: z.string().trim().min(1).max(4000),
   model: piModelSelectionSchema,
-  toolIds: z.array(z.string().min(1).max(80)).min(1).max(20).transform(() => [...BROWSER_AGENT_TOOL_IDS] as ToolId[]),
-  skillIds: z.tuple([
-    z.literal('browser-use'), z.literal('research'), z.literal('review'), z.literal('planning'),
-  ]),
+  // Strict write, loose read: known ids survive, unknown historical ids are ignored.
+  toolIds: z.array(z.string().min(1).max(80)).min(1).max(24).transform(value => {
+    const known = new Set<string>(AGENT_TOOL_IDS);
+    const filtered = value.filter(id => known.has(id)) as ToolId[];
+    return filtered.length ? filtered : [...BROWSER_AGENT_TOOL_IDS] as ToolId[];
+  }),
+  skillIds: z.array(skillIdSchema).max(4),
 }).strict();
 export type BrowserAgentSnapshot = z.infer<typeof browserAgentSnapshotSchema>;
 
@@ -64,7 +77,7 @@ export type ParticipantView = {
 };
 export type PendingAction = { sessionId: string; agentName: string; request: UserRequest | null; plan: PlanEvent | null };
 export type TaskMessage = AgentMessage & { sessionId: string; agentName: string; senderName: string | null };
-export type TaskStatus = 'idle' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+export type TaskStatus = 'idle' | 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
 export type TaskSummary = TaskRecord & {
   status: TaskStatus; action: string; error: string | null; failure: ModelFailure | null;
   latestRun: AgentTurn | null; browserOutcomeUncertain: boolean;

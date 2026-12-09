@@ -9,6 +9,7 @@ test('静态技能只返回摘要，按绑定ID读取且不接受路径或权限
   assert.deepEqual(getAgentSkill('research')?.id, 'research');
   assert.equal(getAgentSkill('missing' as never), null);
   assert.ok(catalog.every(skill => !('content' in skill) && !('path' in skill)));
+  assert.ok(SKILL_CATALOG.every(skill => !skill.content.includes('Browser Agent')));
   const tool = createSkillTool(['research']);
   const execute = (input: Record<string, unknown>, signal?: AbortSignal) => tool.execute('skill', input, signal, undefined, undefined as never);
   const result = await execute({ skillId: 'research' });

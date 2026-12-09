@@ -69,7 +69,7 @@ test('B3：打开失败后关闭只触发一次退出', async () => {
 });
 
 test('residentProcess 与 residentWorker 完整透传五张图片、阅后即焚标记和纯文本轮次', async () => {
-  const runs: Array<{ text: string; images?: PromptImage[]; ephemeralImages?: boolean }> = [];
+  const runs: Array<{ text: string; runtimeContext?: string; images?: PromptImage[]; ephemeralImages?: boolean }> = [];
   let listener: ((message: unknown) => void) | undefined;
   let exitListener: ((code: number | null) => void) | undefined;
   let spawnListener: ((pid: number) => void) | undefined;
@@ -77,7 +77,7 @@ test('residentProcess 与 residentWorker 完整透传五张图片、阅后即焚
   const worker = residentWorker(message => listener?.(structuredClone(message)), () => exitListener?.(0), async () => ({
     sessionFile: join(tmpdir(), 'loopback-session.jsonl'),
     async run(request) {
-      runs.push({ text: request.text, images: request.images, ephemeralImages: request.ephemeralImages });
+      runs.push({ text: request.text, runtimeContext: request.runtimeContext, images: request.images, ephemeralImages: request.ephemeralImages });
       return { text: 'loopback-ok' };
     },
     async close() {},
@@ -98,7 +98,7 @@ test('residentProcess 与 residentWorker 完整透传五张图片、阅后即焚
   queueMicrotask(() => spawnListener?.(4242));
   await process.ready;
   const multi = await process.run({
-    id: randomUUID(), text: '五张图片', images, ephemeralImages: true,
+    id: randomUUID(), text: '五张图片', runtimeContext: '<runtime_context>状态</runtime_context>', images, ephemeralImages: true,
     signal: new AbortController().signal, onEvent: () => {},
     onPeerAction: async () => { throw new Error('unexpected peer request'); },
   });
@@ -120,9 +120,9 @@ test('residentProcess 与 residentWorker 完整透传五张图片、阅后即焚
   });
   assert.equal(plain.text, 'loopback-ok');
   assert.deepEqual(runs, [
-    { text: '五张图片', images, ephemeralImages: true },
-    { text: '32 MiB 原图', images: [largestImage], ephemeralImages: true },
-    { text: '纯文本', images: undefined, ephemeralImages: undefined },
+    { text: '五张图片', runtimeContext: '<runtime_context>状态</runtime_context>', images, ephemeralImages: true },
+    { text: '32 MiB 原图', runtimeContext: undefined, images: [largestImage], ephemeralImages: true },
+    { text: '纯文本', runtimeContext: undefined, images: undefined, ephemeralImages: undefined },
   ]);
   assert.equal(residentInputSchema.safeParse({
     kind: 'agent_turn', runId: randomUUID(), text: '超长 base64', maxTurns: 16,

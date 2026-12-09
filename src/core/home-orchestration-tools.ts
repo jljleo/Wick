@@ -1,0 +1,69 @@
+import { Type } from 'typebox';
+import { z } from 'zod';
+import { peerResultSchema } from './agent-contract.ts';
+import type { PeerAction, PeerResult } from './agent-contract.ts';
+import type { CapabilityTool } from '../pi/pi-browser.ts';
+
+const taskSchema = z.object({
+  title: z.string().trim().min(1).max(160), prompt: z.string().trim().min(1).max(20000),
+}).strict();
+const dispatchInput = z.object({ tasks: z.array(taskSchema).min(1).max(8) }).strict();
+const continueInput = z.object({
+  taskId: z.uuid(), prompt: z.string().trim().min(1).max(20000), summary: z.string().max(4000).optional(),
+}).strict();
+const listInput = z.object({
+  limit: z.number().int().min(1).max(20).optional(), includeArchived: z.boolean().optional(),
+}).strict();
+
+function reply(result: PeerResult) {
+  return { content: [{ type: 'text' as const, text: JSON.stringify(peerResultSchema.parse(result)) }], details: {} };
+}
+
+// Home-only orchestration surface: creates and follows up Tasks without exposing browser control.
+export function createHomeOrchestrationTools(
+  invoke: (action: PeerAction, signal?: AbortSignal) => Promise<PeerResult>,
+): CapabilityTool[] {
+  return [
+    {
+      name: 'dispatch_tasks', label: '派发后台任务',
+      description: '把已经明确的较大目标拆成 1–8 个相互独立的后台任务；每项写清目标、边界与交付标准。',
+      parameters: Type.Object({
+        tasks: Type.Array(Type.Object({
+          title: Type.String({ minLength: 1, maxLength: 160 }),
+          prompt: Type.String({ minLength: 1, maxLength: 20000 }),
+        }, { additionalProperties: false }), { minItems: 1, maxItems: 8 }),
+      }, { additionalProperties: false }),
+      execute: async (_id, raw, signal) => {
+        signal?.throwIfAborted();
+        const input = dispatchInput.parse(raw);
+        return reply(await invoke({ kind: 'dispatch_tasks', tasks: input.tasks }, signal));
+      },
+    },
+    {
+      name: 'continue_task', label: '续接后台任务',
+      description: '在已有后台任务上继续对话或补充要求，不新建任务。',
+      parameters: Type.Object({
+        taskId: Type.String({ format: 'uuid' }),
+        prompt: Type.String({ minLength: 1, maxLength: 20000 }),
+        summary: Type.Optional(Type.String({ maxLength: 4000 })),
+      }, { additionalProperties: false }),
+      execute: async (_id, raw, signal) => {
+        signal?.throwIfAborted();
+        const input = continueInput.parse(raw);
+        return reply(await invoke({ kind: 'continue_task', ...input }, signal));
+      },
+    },
+    {
+      name: 'list_tasks', label: '查看后台任务',
+      description: '按最近更新查看后台任务及其当前状态。',
+      parameters: Type.Object({
+        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
+        includeArchived: Type.Optional(Type.Boolean()),
+      }, { additionalProperties: false }),
+      execute: async (_id, raw, signal) => {
+        signal?.throwIfAborted();
+        return reply(await invoke({ kind: 'list_tasks', ...listInput.parse(raw) }, signal));
+      },
+    },
+  ];
+}

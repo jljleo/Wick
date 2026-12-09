@@ -5,21 +5,27 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai';
-import type { JsonObject } from '@earendil-works/pi-ai';
+import type { JsonObject, TranscriptContext } from '@earendil-works/pi-ai';
 import { createPiRuntime } from '../src/pi/pi-agent.ts';
-import { openPiSession } from '../src/pi/pi-session.ts';
+import { HOME_SYSTEM_PROMPT, openPiSession, TASK_SYSTEM_PROMPT } from '../src/pi/pi-session.ts';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import type { AgentOpen, PeerResult } from '../src/core/agent-contract.ts';
+import type { AgentOpen, PeerAction, PeerResult } from '../src/core/agent-contract.ts';
 import { UserError } from '../src/storage/domain.ts';
 import type { AgentEvent } from '../src/storage/domain.ts';
 import { residentOutputSchema } from '../src/core/agent-protocol.ts';
-import { BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
+import { HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import { readSavedSessionUsage } from '../src/storage/saved-session-usage.ts';
 
 const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
 const redPixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
 const bluePixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
 const image = (data: string) => ({ data, mimeType: 'image/png' as const });
+const systemPromptOf = (context: TranscriptContext) => {
+  const system = context.messages.find(message => message.role === 'system');
+  if (!system) return '';
+  if (typeof system.content === 'string' && system.content) return system.content;
+  return Object.values(system.sections ?? {}).filter((value): value is string => typeof value === 'string').join('\n');
+};
 async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-session-'));
   const cwd = join(root, 'repo'); const directory = join(root, 'pi');
@@ -33,8 +39,8 @@ async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   return { root, input, runtime, faux, noPeers, runInput, clean: () => rm(root, { recursive: true, force: true }) };
 }
 
-test('Browser Agent 只暴露固定工具并按需加载已绑定技能', async () => {
-  const f = await fixture(); const requested: unknown[] = [];
+test('Task 角色只暴露固定工具，系统提示词跨轮静态且可按需加载已绑定技能', async () => {
+  const f = await fixture(); const requested: unknown[] = []; const systems: string[] = [];
   try {
     const session = await openPiSession(f.input, async action => {
       requested.push(action);
@@ -42,21 +48,102 @@ test('Browser Agent 只暴露固定工具并按需加载已绑定技能', async 
     }, f.runtime);
     f.faux.setResponses([
       context => {
+        systems.push(systemPromptOf(context));
         const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
-        assert.deepEqual(names.sort(), [...BROWSER_AGENT_TOOL_IDS].sort());
+        assert.deepEqual(names.sort(), [...TASK_AGENT_TOOL_IDS].sort());
         const serialized = JSON.stringify(context);
-        assert.match(serialized, /Browser Agent/);
-        assert.match(serialized, /纯文本问答/);
+        assert.match(serialized, /WALLA/);
+        assert.doesNotMatch(serialized, /Browser Agent/);
+        assert.match(serialized, /网页操作规则/);
         assert.match(serialized, /openedTab/);
         assert.match(serialized, /切勿跨轮复用旧 ref/);
+        assert.match(serialized, /web_fetch/);
         return call('load_skill', { skillId: 'browser-use' });
       },
-      context => { assert.match(JSON.stringify(context), /observe.*ref/); return fauxAssistantMessage('浏览器技能已加载。'); },
+      context => {
+        systems.push(systemPromptOf(context));
+        assert.match(JSON.stringify(context), /observe.*ref/);
+        return fauxAssistantMessage('浏览器技能已加载。');
+      },
     ]);
     assert.equal((await session.run(f.runInput('读取浏览器技能'))).text, '浏览器技能已加载。');
+    assert.equal(systems.length, 2);
+    assert.ok(systems[0]?.startsWith(TASK_SYSTEM_PROMPT));
+    assert.equal(systems[1], systems[0], '同一会话的系统提示词必须字节级静态');
     assert.deepEqual(requested, []);
     await session.close();
     await assert.rejects(openPiSession({ ...f.input, toolIds: ['delegate'] } as unknown as AgentOpen, f.noPeers, f.runtime));
+  } finally { await f.clean(); }
+});
+
+test('Home 角色只暴露网页与编排工具，系统提示词静态且不含浏览器或技能工具', async () => {
+  const f = await fixture(); const requested: PeerAction[] = []; const systems: string[] = [];
+  const taskId = randomUUID();
+  try {
+    const session = await openPiSession({ ...f.input, role: 'home' }, async action => {
+      requested.push(action);
+      if (action.kind === 'dispatch_tasks') return { kind: 'dispatch_tasks', tasks: [{ taskId, title: '资料核对', status: 'running' }] };
+      if (action.kind === 'continue_task') return { kind: 'continue_task', taskId, title: '资料核对', runId: randomUUID(), status: 'running' };
+      if (action.kind === 'list_tasks') return { kind: 'list_tasks', tasks: [{ taskId, title: '资料核对', status: 'running', updatedAt: new Date().toISOString() }] };
+      throw new Error('unexpected peer request');
+    }, f.runtime);
+    f.faux.setResponses([
+      context => {
+        systems.push(systemPromptOf(context));
+        const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
+        assert.deepEqual(names.sort(), [...HOME_AGENT_TOOL_IDS].sort());
+        const serialized = JSON.stringify(context);
+        assert.match(serialized, /WALLA 的 Home 伙伴/);
+        assert.doesNotMatch(serialized, /Browser Agent/);
+        assert.doesNotMatch(serialized, /list_tabs/);
+        return call('dispatch_tasks', { tasks: [{ title: '资料核对', prompt: '核对三个来源' }] });
+      },
+      context => {
+        systems.push(systemPromptOf(context));
+        return call('continue_task', { taskId, prompt: '补充第二个来源', summary: '已派发' });
+      },
+      () => call('list_tasks', { limit: 5 }),
+      () => fauxAssistantMessage('已派发并跟进。'),
+    ]);
+    assert.equal((await session.run(f.runInput('拆成后台任务'))).text, '已派发并跟进。');
+    assert.deepEqual(requested.map(action => action.kind), ['dispatch_tasks', 'continue_task', 'list_tasks']);
+    assert.ok(systems.length >= 2);
+    assert.ok(systems[0]?.startsWith(HOME_SYSTEM_PROMPT));
+    assert.ok(systems.every(prompt => prompt === systems[0]), 'Home 系统提示词跨轮必须字节级静态');
+    await session.close();
+  } finally { await f.clean(); }
+});
+
+test('runtimeContext 仅投影到最新用户消息，不落盘且不改变历史前缀', async () => {
+  const f = await fixture(); const contexts: TranscriptContext[] = [];
+  try {
+    const session = await openPiSession({ ...f.input, instructions: '' }, f.noPeers, f.runtime);
+    f.faux.setResponses([
+      context => { contexts.push(structuredClone(context)); return fauxAssistantMessage('第一轮完成。'); },
+      context => { contexts.push(structuredClone(context)); return fauxAssistantMessage('第二轮完成。'); },
+      context => { contexts.push(structuredClone(context)); return fauxAssistantMessage('第三轮完成。'); },
+    ]);
+    await session.run(f.runInput('第一轮'));
+    await session.run({ ...f.runInput('第二轮'), runtimeContext: '状态甲：Home 有两个后台任务。' });
+    await session.run({ ...f.runInput('第三轮'), runtimeContext: '状态乙：Home 只有一个后台任务。' });
+
+    const serialized = contexts.map(context => JSON.stringify(context.messages));
+    const latestUser = contexts[2]!.messages.findLast(message => message.role === 'user');
+    const earlierUser = contexts[2]!.messages.filter(message => message.role === 'user').at(-2);
+    assert.match(JSON.stringify(latestUser), /状态乙/);
+    assert.doesNotMatch(JSON.stringify(earlierUser), /状态甲/);
+    assert.doesNotMatch(systemPromptOf(contexts[2]!), /状态甲|状态乙/);
+    assert.deepEqual(contexts[1]!.messages.slice(0, contexts[0]!.messages.length), contexts[0]!.messages,
+      '第二轮请求必须保留第一轮历史前缀的字节级一致');
+    assert.deepEqual(contexts[2]!.messages.slice(0, contexts[0]!.messages.length), contexts[0]!.messages,
+      '第三轮请求必须保留第一轮历史前缀的字节级一致');
+    assert.match(serialized[1]!, /状态甲/);
+    assert.match(serialized[2]!, /状态乙/);
+    assert.doesNotMatch(serialized[2]!, /状态甲/);
+    const disk = await readFile(session.sessionFile, 'utf8');
+    assert.ok(!disk.includes('<runtime_context>'));
+    assert.ok(!disk.includes('状态甲') && !disk.includes('状态乙'));
+    await session.close();
   } finally { await f.clean(); }
 });
 test('实际SDK用量按entry发送一次，重开补历史，失败仍结算且不累计重复', async () => {
@@ -232,7 +319,7 @@ test('BUG-0029：输入请求策略到达模型上下文，提问通过有身份
     f.faux.setResponses([context => {
       calls++;
       const system = context.messages.filter(message => message.role === 'system');
-      const prompt = JSON.stringify(system.map(message => message.sections));
+      const prompt = JSON.stringify(system.map(message => [message.content, message.sections, message.toolsAdded]));
       assert.match(prompt, /普通聊天提问不能代替/);
       assert.doesNotMatch(prompt, /直接用纯文本回复；/);
       const tool = system.flatMap(message => message.toolsAdded ?? []).find(tool => tool.name === 'request_user_input');

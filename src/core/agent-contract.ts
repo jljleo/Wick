@@ -6,6 +6,10 @@ import { modelFailureSchema } from '../pi/model-failure.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 
+export const agentRoleSchema = z.enum(['home', 'task']);
+export type AgentRole = z.infer<typeof agentRoleSchema>;
+export const HOME_ORCHESTRATION_TOOL_IDS = ['dispatch_tasks', 'continue_task', 'list_tasks'] as const;
+
 export const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 export const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
 export const promptImageMimeSchema = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -63,6 +67,13 @@ export const peerActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('user_input'), request: userRequestSchema }).strict(),
   // Capability payloads are validated by their own adapter at the host boundary.
   z.object({ kind: z.literal('capability'), capability: z.string().min(1).max(80), action: z.unknown() }).strict(),
+  z.object({ kind: z.literal('dispatch_tasks'), tasks: z.array(z.object({
+    title: z.string().trim().min(1).max(160), prompt: z.string().trim().min(1).max(20000),
+  }).strict()).min(1).max(8) }).strict(),
+  z.object({ kind: z.literal('continue_task'), taskId: z.uuid(),
+    prompt: z.string().trim().min(1).max(20000), summary: z.string().max(4000).optional() }).strict(),
+  z.object({ kind: z.literal('list_tasks'), limit: z.number().int().min(1).max(20).optional(),
+    includeArchived: z.boolean().optional() }).strict(),
 ]);
 export type PeerAction = z.infer<typeof peerActionSchema>;
 export const peerResultSchema = z.discriminatedUnion('kind', [
@@ -71,18 +82,28 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('capability'), ok: z.boolean(), data: z.unknown().optional(),
     error: z.object({ code: z.string().max(100), message: z.string().max(1000) }).strict().optional() }).strict()
     .refine(value => value.ok ? value.data !== undefined && !value.error : !!value.error && value.data === undefined),
+  z.object({ kind: z.literal('dispatch_tasks'), tasks: z.array(z.object({
+    taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),
+  }).strict()).min(1).max(8) }).strict(),
+  z.object({ kind: z.literal('continue_task'), taskId: z.uuid(), title: z.string().min(1).max(160),
+    runId: z.uuid(), status: z.string().min(1).max(40) }).strict(),
+  z.object({ kind: z.literal('list_tasks'), tasks: z.array(z.object({
+    taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),
+    updatedAt: z.string(),
+  }).strict()).max(20) }).strict(),
 ]);
 export type PeerResult = z.infer<typeof peerResultSchema>;
 
 export const agentOpenSchema = z.object({
   agentId: z.uuid(), cwd: z.string().min(1), directory: z.string().min(1),
   sessionDirectory: z.string().min(1), sessionFile: z.string().nullable(), instructions: z.string().max(4000),
-  settings: piExecutionSettingsSchema,
+  settings: piExecutionSettingsSchema, role: agentRoleSchema.default('task'),
 }).strict();
-export type AgentOpen = z.infer<typeof agentOpenSchema>;
+// role has a default, so callers may omit it; parsed values always carry it.
+export type AgentOpen = Omit<z.infer<typeof agentOpenSchema>, 'role'> & { role?: AgentRole };
 export interface AgentProcess {
   ready: Promise<{ pid: number; sessionFile: string }>;
-  run(input: { id: string; text: string; contextPrompt?: string; images?: PromptImage[]; ephemeralImages?: boolean;
+  run(input: { id: string; text: string; contextPrompt?: string; runtimeContext?: string; images?: PromptImage[]; ephemeralImages?: boolean;
     maxTurns?: number; signal: AbortSignal; onEvent: (event: AgentEvent) => void;
     onPeerAction: (action: PeerAction) => Promise<PeerResult> }): Promise<{ text: string }>;
   close(): Promise<void>;

@@ -985,6 +985,7 @@ export class Workbench {
     if (action.kind === 'plan') {
       return this.#interventions.awaitPlan({ taskId: member.taskId, sessionId, runId }, action.plan);
     }
+    if (action.kind !== 'user_input') throw new UserError('当前 Agent 不支持该协作请求。');
     await hooks?.beforeUserInput?.();
     signal.throwIfAborted();
     if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);

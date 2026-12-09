@@ -6,6 +6,7 @@ export type TaskStatusMeta = { label: string; variant: BadgeVariant };
 
 export const TASK_STATUS_META: Record<TaskSummary['status'], TaskStatusMeta> = {
   idle: { label: '待命', variant: 'idle' },
+  queued: { label: '排队中', variant: 'wait' },
   running: { label: '执行中', variant: 'run' },
   waiting: { label: '等待处理', variant: 'wait' },
   paused: { label: '已暂停', variant: 'wait' },
