@@ -29,7 +29,7 @@ import type { ScreenPreferences } from '../screen/screen-preferences.ts';
 import { DesktopCapability } from '../desktop/desktop-capability.ts';
 import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
 import { InMemoryForegroundDesktopMutex } from '../desktop/desktop-mutex.ts';
-import type { DesktopMutexHolder, ForegroundDesktopMutex } from '../desktop/desktop-mutex.ts';
+import type { DesktopMutexHolder } from '../desktop/desktop-mutex.ts';
 import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 
 export type { BrowserTargetContext } from '../browser/browser-capability.ts';
@@ -70,7 +70,6 @@ export class Workbench {
   #homeDispatched = new Map<string, { taskIds: string[]; continuedTaskId: string | null }>();
   #interventions: InterventionCoordinator;
   #desktop?: DesktopCapability;
-  #desktopMutex?: ForegroundDesktopMutex;
   #taskMutations = new Set<string>();
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
   #shuttingDown = false;
@@ -103,7 +102,6 @@ export class Workbench {
     if (input.screen) this.#capabilities.register(input.screen);
     if (input.desktop) {
       const mutex = new InMemoryForegroundDesktopMutex();
-      this.#desktopMutex = mutex;
       this.#desktop = new DesktopCapability({
         port: input.desktop.port, preferences: input.desktop.preferences, mutex,
         awaitApproval: (run, request) => this.#interventions.awaitApproval(
@@ -139,8 +137,8 @@ export class Workbench {
       assertWritable: taskId => { this.#assertWritable(taskId); },
       hasExecuting: sessionId => this.#hasExecuting(sessionId),
       onWaiting: sessionId => {
-        // 等人工时让出桌面锁：别的 Task 仍可用 web_fetch 与自己的浏览器标签。
-        this.#desktopMutex?.release(sessionId);
+        // 等人工时让出桌面：中止注入、关掉接管哨兵再释放锁；别的 Task 仍可用 web_fetch 与自己的浏览器标签。
+        void this.#desktop?.releaseHold(sessionId).catch(() => {});
         const member = this.#store.workspace.forSession(sessionId);
         if (!member) return;
         const task = this.#store.workspace.task(member.taskId);

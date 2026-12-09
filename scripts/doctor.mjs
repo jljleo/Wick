@@ -320,6 +320,8 @@ function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform
   return new Promise(resolveProbe => {
     let settled = false;
     let permissions = null;
+    let desktopPermissions = null;
+    let capabilities = null;
     let stderrText = '';
     let timer;
     let killTimer;
@@ -346,6 +348,8 @@ function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform
         supported: true,
         nativeSpeech: null,
         permissions: null,
+        desktopPermissions,
+        capabilities,
         exitSignal,
         stderrTail: cleanedStderr ? redactSecrets(cleanedStderr) : null,
       });
@@ -353,7 +357,7 @@ function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform
     timer = setTimeout(() => unavailable(null), 3000);
     child.once('error', error => {
       const msg = redactSecrets(error.message);
-      finish({ supported: true, nativeSpeech: null, permissions: null, exitSignal: null, stderrTail: msg });
+      finish({ supported: true, nativeSpeech: null, permissions: null, desktopPermissions, capabilities, exitSignal: null, stderrTail: msg });
     });
     child.once('close', (code, signal) => {
       const exitSignal = signal ?? (code !== null && code !== 0 ? `code:${code}` : null);
@@ -363,26 +367,38 @@ function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform
       let message;
       try { message = JSON.parse(line); } catch { return; }
       if (message?.kind === 'event' && message?.event === 'ready') {
-        if (!Array.isArray(message.capabilities) || !message.capabilities.includes('native_speech')) {
-          finish({ supported: true, nativeSpeech: false, permissions: null, exitSignal: null, stderrTail: null });
+        capabilities = Array.isArray(message.capabilities) ? message.capabilities : [];
+        if (!capabilities.includes('native_speech')) {
+          send({ v: 1, id: 'doctor-desktop-perms', cmd: 'get_desktop_permissions' });
           return;
         }
         send({ v: 1, id: 'doctor-perms', cmd: 'get_speech_permissions' });
         killTimer = setTimeout(
-          () => finish({ supported: true, nativeSpeech: true, permissions: null, exitSignal: null, stderrTail: null }),
+          () => finish({ supported: true, nativeSpeech: true, permissions: null, desktopPermissions, capabilities, exitSignal: null, stderrTail: null }),
           1500,
         );
         return;
       }
-      if (message?.kind !== 'response' || message?.id !== 'doctor-perms') return;
+      if (message?.kind !== 'response') return;
+      if (message.id === 'doctor-desktop-perms') {
+        if (message.ok === true) {
+          desktopPermissions = {
+            screenRecording: permissionValue(message.data?.screenRecording),
+            accessibility: permissionValue(message.data?.accessibility),
+          };
+        }
+        send({ v: 1, id: 'doctor-shutdown', cmd: 'shutdown' });
+        finish({ supported: true, nativeSpeech: capabilities.includes('native_speech'), permissions, desktopPermissions, capabilities, exitSignal: null, stderrTail: null });
+        return;
+      }
+      if (message.id !== 'doctor-perms') return;
       if (message.ok === true) {
         permissions = {
           microphone: permissionValue(message.data?.microphone),
           speechRecognition: permissionValue(message.data?.speechRecognition),
         };
       }
-      send({ v: 1, id: 'doctor-shutdown', cmd: 'shutdown' });
-      finish({ supported: true, nativeSpeech: true, permissions, exitSignal: null, stderrTail: null });
+      send({ v: 1, id: 'doctor-desktop-perms', cmd: 'get_desktop_permissions' });
     });
   });
 }
@@ -491,6 +507,10 @@ export async function collectDoctorReport({
     desktop: {
       settings: summarizeScreenSettings(rawScreenSettings),
       helperPrivacyPlistOk: nativeHelper.helperPrivacyPlistOk ?? null,
+      helperScreenCaptureReady: voiceHelper.capabilities?.includes('screen_capture') ?? null,
+      helperDesktopControlReady: voiceHelper.capabilities?.includes('desktop_control') ?? null,
+      screenRecordingPermission: voiceHelper.desktopPermissions?.screenRecording ?? null,
+      accessibilityPermission: voiceHelper.desktopPermissions?.accessibility ?? null,
     },
     proxy,
     auth: summarizeAuth(rawAuth, now),
@@ -570,7 +590,7 @@ export function formatDoctorReport(report) {
 
   if (report.desktop) {
     const desktop = report.desktop;
-    lines.push(`Desktop control: autoContext=${desktop.settings?.autoContextEnabled ?? '-'}, desktopControl=${desktop.settings?.desktopControlEnabled ?? '-'}, ephemeral=${desktop.settings?.ephemeral ?? '-'}, helperPrivacyKeys=${desktop.helperPrivacyPlistOk ?? 'unknown'}`);
+    lines.push(`Desktop control: autoContext=${desktop.settings?.autoContextEnabled ?? '-'}, desktopControl=${desktop.settings?.desktopControlEnabled ?? '-'}, ephemeral=${desktop.settings?.ephemeral ?? '-'}, helperPrivacyKeys=${desktop.helperPrivacyPlistOk ?? 'unknown'}, screenCapture=${desktop.helperScreenCaptureReady ?? 'unknown'}, desktopInput=${desktop.helperDesktopControlReady ?? 'unknown'}, screenRecordingPermission=${desktop.screenRecordingPermission ?? 'unknown'}, accessibilityPermission=${desktop.accessibilityPermission ?? 'unknown'}`);
   } else {
     lines.push('Desktop control: (not collected)');
   }

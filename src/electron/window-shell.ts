@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { contentSecurityPolicy } from './csp.mjs';
 import { IPC_EVENTS } from './ipc-manifest.ts';
 import { MAIN_WINDOW_MIN_SIZE } from './window-topology.ts';
@@ -48,6 +49,33 @@ export class WindowShell {
 
   constructor(host: WindowShellHost) {
     this.#host = host;
+  }
+
+  /** Serve packaged renderer assets behind the app scheme; the OS protocol handler delegates here. */
+  async loadAppResource(request: Request): Promise<Response> {
+    const scheme = this.#host.scheme;
+    const url = new URL(request.url);
+    if (url.protocol !== `${scheme}:` || url.host !== 'app' || !['GET', 'HEAD'].includes(request.method)) {
+      return new Response('Not found', { status: 404 });
+    }
+    const types: Record<string, string> = {
+      '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+      '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2',
+    };
+    let pathname: string;
+    try { pathname = decodeURIComponent(url.pathname); } catch { return new Response('Not found', { status: 404 }); }
+    const root = resolve(this.#host.os.app.getAppPath(), 'dist', 'renderer');
+    const file = resolve(root, pathname.replace(/^\/+/, '') || 'index.html');
+    const type = types[file.slice(file.lastIndexOf('.'))];
+    if ((file !== root && !file.startsWith(`${root}${sep}`)) || !type) return new Response('Not found', { status: 404 });
+    let content: Buffer;
+    try { content = await readFile(file); } catch { return new Response('Not found', { status: 404 }); }
+    return new Response(request.method === 'HEAD' ? null : new Uint8Array(content), { headers: {
+      'Content-Type': type,
+      'Content-Security-Policy': contentSecurityPolicy(this.#host.cspNonce()),
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    } });
   }
 
   createTrayIcon() {

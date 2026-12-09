@@ -22,7 +22,12 @@ final class DesktopControl: NSObject {
     private var elementStore: [Int: [String: AXUIElement]] = [:]
     private var sentinelTap: CFMachPort?
     private var sentinelSource: CFRunLoopSource?
-    private var sentinelUserData: Int64 = 0
+    /// Process-unique tag; generated once so a re-armed tap keeps ignoring its own synthetic events.
+    private let sentinelUserData: Int64 = {
+        var value: Int64 = 0
+        while value == 0 { value = Int64.random(in: Int64.min...Int64.max) }
+        return value
+    }()
     private var takeoverThreshold: CGFloat = 16
     private var lastPointer: CGPoint?
     private var sentinelActive = false
@@ -85,8 +90,13 @@ final class DesktopControl: NSObject {
         case "desktop_scroll":
             handleScroll(request, id: id)
         case "set_takeover_sentinel":
-            setSentinel(active: request["active"] as? Bool ?? false, threshold: request["moveThresholdPt"] as? Double)
-            respond(id, ["active": sentinelActive])
+            let active = request["active"] as? Bool ?? false
+            setSentinel(active: active, threshold: request["moveThresholdPt"] as? Double)
+            if active && !sentinelActive {
+                respondError(id, "sentinel_unavailable", "接管保护不可用：无法安装系统输入事件监听（需辅助功能权限）")
+            } else {
+                respond(id, ["active": sentinelActive])
+            }
         case "abort_desktop_control":
             markAborted()
             stopSentinel()
@@ -609,7 +619,6 @@ final class DesktopControl: NSObject {
 
     private func makeEventSource() -> CGEventSource? {
         let source = CGEventSource(stateID: .privateState)
-        sentinelUserData = Int64.random(in: 1...Int64.max)
         source?.userData = sentinelUserData
         return source
     }
@@ -667,13 +676,13 @@ final class DesktopControl: NSObject {
             respondError(id, "desktop_type_invalid", "desktop_type needs text or key")
             return
         }
-        if isAscii(text) {
+        if isAscii(text) && !text.contains("\n") && !text.contains("\r") {
             let aborted = typeUnicode(text)
-            respond(id, ["performed": true, "method": "cgevent", "aborted": aborted])
+            respond(id, ["performed": !aborted, "method": "cgevent", "aborted": aborted])
             return
         }
         let aborted = pasteWithClipboardRestore(text)
-        respond(id, ["performed": true, "method": "clipboard_paste", "aborted": aborted])
+        respond(id, ["performed": !aborted, "method": "clipboard_paste", "aborted": aborted])
     }
 
     private func isAscii(_ text: String) -> Bool {
@@ -859,15 +868,15 @@ final class DesktopControl: NSObject {
         switch type {
         case .leftMouseDown, .rightMouseDown:
             reportTakeover("mouse_down")
-            return nil
+            return Unmanaged.passUnretained(event)
         case .keyDown:
             reportTakeover("key_down")
-            return nil
+            return Unmanaged.passUnretained(event)
         case .mouseMoved:
             let point = event.location
             if let previous = lastPointer, hypot(point.x - previous.x, point.y - previous.y) > takeoverThreshold {
                 reportTakeover("mouse_move")
-                return nil
+                return Unmanaged.passUnretained(event)
             }
             lastPointer = point
             return Unmanaged.passUnretained(event)
@@ -879,6 +888,7 @@ final class DesktopControl: NSObject {
     /// Anything the user physically does stops synthetic input immediately: the tap is torn
     /// down and the host learns about the takeover so it can pause the task.
     private func reportTakeover(_ reason: String) {
+        markAborted()
         stopSentinel()
         emitAsync([
             "v": 1,

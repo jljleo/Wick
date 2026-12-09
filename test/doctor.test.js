@@ -78,6 +78,15 @@ test('collectDoctorReport summarizes auth/caches/logs and never leaks credential
         helperExecutable: true,
         helperStale: false,
       }),
+      readVoiceHelperCapabilities: () => ({
+        supported: true,
+        nativeSpeech: true,
+        permissions: { microphone: 'granted', speechRecognition: 'granted' },
+        desktopPermissions: { screenRecording: 'granted', accessibility: 'denied' },
+        capabilities: ['native_speech', 'screen_capture', 'desktop_control'],
+        exitSignal: null,
+        stderrTail: null,
+      }),
       now,
     });
     const text = formatDoctorReport(report);
@@ -100,6 +109,10 @@ test('collectDoctorReport summarizes auth/caches/logs and never leaks credential
       ephemeral: true,
     });
     assert.match(text, /Desktop control: autoContext=true, desktopControl=false, ephemeral=true/);
+    assert.equal(report.desktop.helperScreenCaptureReady, true);
+    assert.equal(report.desktop.helperDesktopControlReady, true);
+    assert.equal(report.desktop.screenRecordingPermission, 'granted');
+    assert.equal(report.desktop.accessibilityPermission, 'denied');
     assert.doesNotMatch(text, /png|base64/i);
     assert.equal(report.caches.openaiAccountModels.ageMinutes, 15);
     assert.equal(report.recentLogs.length, 1);

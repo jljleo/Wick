@@ -363,15 +363,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('getScreenPermission', empty, () => requireScreen().getPermissionStatus());
   register('openScreenPermissionSettings', empty, () => requireScreen().openPermissionSettings());
   register('listScreenWindows', empty, () => requireScreen().listWindows());
-  register('captureScreen', captureScreenInputSchema,
-    input => requireScreen().stageCapture(captureScreenInputSchema.parse(input)));
+  register('captureScreen', captureScreenInputSchema, input => requireScreen().stageCapture(input));
   register('stageImageAttachment', stageImageAttachmentInputSchema, input => {
-    const parsed = stageImageAttachmentInputSchema.parse(input);
     return requireScreen().stageRawImage({
-      source: parsed.source,
-      label: parsed.label,
-      mimeType: parsed.mimeType,
-      bytes: Buffer.from(parsed.dataBase64, 'base64'),
+      source: input.source,
+      label: input.label,
+      mimeType: input.mimeType,
+      bytes: Buffer.from(input.dataBase64, 'base64'),
     });
   });
   register('adoptStagedImages', z.object({ ids: z.array(z.uuid()), discardIds: z.array(z.uuid()) }).strict(),

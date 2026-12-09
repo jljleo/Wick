@@ -20,7 +20,8 @@ import type {
   HelperDragState,
   HelperRequest,
 } from '../src/electron/macos-helper-contract.ts';
-import { desktopPerformedResultSchema } from '../src/desktop/desktop-contract.ts';
+import { MacosHelperDesktopOsPort } from '../src/desktop/desktop-os-port.ts';
+import { desktopPerformedResultSchema, desktopTypeResultSchema } from '../src/desktop/desktop-contract.ts';
 import {
   MacosHelperSupervisor,
   resolveMacosHelperBinaryPath,
@@ -1067,7 +1068,7 @@ test('desktop Swift code keeps takeover-shutoff, private input tagging and singl
   assert.equal(/listenOnly/.test(swift), false, 'takeover sentinel must never be listen-only');
   assert.ok(swift.includes('CGEventSource(stateID: .privateState)'), 'synthetic events need a private event source');
   assert.ok(swift.includes('event.getIntegerValueField(.eventSourceUserData) == sentinelUserData'), 'sentinel must ignore its own events');
-  assert.ok(swift.includes('Int64.random(in:'), 'the sentinel tag must be random per session');
+  assert.ok(swift.includes('Int64.random(in:'), 'the sentinel tag must be generated, not zero');
   assert.ok(swift.includes('AXUIElementSetMessagingTimeout'), 'AX queries need a bounded messaging timeout');
 
   // 2. Takeover tears the tap down before it reports, so queued synthetic input cannot continue.
@@ -1084,6 +1085,60 @@ test('desktop Swift code keeps takeover-shutoff, private input tagging and singl
   const main = readFileSync(join(process.cwd(), 'native/macos-helper/main.swift'), 'utf8');
   assert.ok(main.includes('+ desktopControl.capabilities()'), 'ready capabilities must announce desktop control');
   assert.ok(main.includes('desktopControl.shutdown()'), 'finish() must tear down the event tap');
+  assert.ok(main.includes('desktopControl.preempt(line)'), 'every helper line must be able to preempt a running input loop');
+
+  // 4. Takeover must never swallow the user's physical input, and must cancel the loop in flight.
+  assert.ok((swift.match(/return Unmanaged\.passUnretained\(event\)/g) ?? []).length >= 3, 'takeover tap must pass the real event through');
+  assert.equal(/reportTakeover\("mouse_down"\)\s*\n\s*return nil/.test(swift), false, 'takeover must not return nil on physical clicks');
+  assert.equal(/reportTakeover\("key_down"\)\s*\n\s*return nil/.test(swift), false, 'takeover must not return nil on physical keys');
+  assert.ok(takeoverBody.includes('markAborted()'), 'takeover must cancel the running input loop');
+
+  // 5. One process-wide sentinel tag; re-arming the tap must not rotate it.
+  assert.match(swift, /private let sentinelUserData: Int64/, 'sentinel tag must be a process constant');
+  const sourceBody = swift.match(/private func makeEventSource\(\)[\s\S]*?\n    \}/)?.[0];
+  assert.ok(sourceBody, 'makeEventSource not found');
+  assert.equal(sourceBody.includes('sentinelUserData ='), false, 're-arming must not rotate the sentinel tag');
+  assert.ok(swift.includes('sentinel_unavailable'), 'a failed tap install must be reported, not swallowed');
+
+  // 6. Newlines cannot be typed as key events; they need the clipboard path.
+  assert.match(swift, /text\.contains\("\\n"\)/, 'multi-line text must take the clipboard path');
+});
+
+test('desktop results carry the helper aborted flag through the strict contract', async () => {
+  const f = fixture({
+    responder: (request, child) => {
+      if (request.cmd === 'desktop_click') {
+        child.respond({ v: HELPER_PROTOCOL_VERSION, kind: 'response', id: request.id, ok: true, data: { performed: true, aborted: false } });
+      }
+      if (request.cmd === 'desktop_type') {
+        child.respond({ v: HELPER_PROTOCOL_VERSION, kind: 'response', id: request.id, ok: true, data: { performed: false, method: 'cgevent', aborted: true } });
+      }
+    },
+  });
+  try {
+    assert.equal(await f.supervisor.start(), 'ready');
+    const click = await f.supervisor.requestDesktop(
+      { v: 1, id: 'click-2', cmd: 'desktop_click', x: 1, y: 2, button: 'left', clickCount: 1 } as HelperRequest,
+      desktopPerformedResultSchema,
+    );
+    assert.deepEqual(click, { performed: true, aborted: false });
+    const typed = await f.supervisor.requestDesktop(
+      { v: 1, id: 'type-2', cmd: 'desktop_type', text: 'hi' } as HelperRequest,
+      desktopTypeResultSchema,
+    );
+    assert.deepEqual(typed, { performed: false, method: 'cgevent', aborted: true });
+  } finally {
+    await f.supervisor.shutdown();
+  }
+});
+
+test('takeover sentinel fails closed when the helper cannot install the tap', async () => {
+  const supervisor = {
+    start: async () => 'ready',
+    requestDesktop: async (_request: unknown, schema: { parse(value: unknown): unknown }) => schema.parse({ active: false }),
+  };
+  const port = new MacosHelperDesktopOsPort(supervisor as never);
+  await assert.rejects(port.setTakeoverSentinel(true), /接管保护/);
 });
 
 test('supervisor routes desktop requests and rejects oversized helper responses', async () => {

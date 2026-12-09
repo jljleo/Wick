@@ -34,12 +34,14 @@ export type DesktopPortErrorCode =
   | 'helper_unavailable'
   | 'unsupported_os'
   | 'permission_denied'
+  | 'helper_takeover_unavailable'
   | 'desktop_failed';
 
 const STATUS_BY_CODE: Record<DesktopPortErrorCode, number> = {
   helper_unavailable: 503,
   unsupported_os: 501,
   permission_denied: 403,
+  helper_takeover_unavailable: 503,
   desktop_failed: 502,
 };
 
@@ -159,7 +161,10 @@ export class MacosHelperDesktopOsPort implements DesktopOsPort {
   }
 
   async setTakeoverSentinel(active: boolean): Promise<void> {
-    await this.#call({ cmd: 'set_takeover_sentinel', active }, desktopTakeoverSentinelResultSchema);
+    const result = await this.#call({ cmd: 'set_takeover_sentinel', active }, desktopTakeoverSentinelResultSchema);
+    if (active && result.active !== true) {
+      throw new DesktopPortError('helper_takeover_unavailable', '接管保护不可用：无法安装系统输入事件监听');
+    }
   }
 
   async abortControl(): Promise<void> {

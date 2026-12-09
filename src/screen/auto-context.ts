@@ -63,6 +63,8 @@ export function wrapUntrustedDesktopContext(fields: {
 export class AutoContextCoordinator {
   readonly #deps: AutoContextDeps;
   #target: CapturedTargetRef | null = null;
+  /** Bumped by every clear; a summon response that lands later is stale and must be dropped. */
+  #generation = 0;
 
   constructor(deps: AutoContextDeps) {
     this.#deps = deps;
@@ -72,13 +74,15 @@ export class AutoContextCoordinator {
   async noteSummonTarget(): Promise<CapturedTargetRef | null> {
     const desktop = this.#deps.desktop;
     if (!desktop) return null;
+    const generation = this.#generation;
     let context: FrontmostAppContext | null;
     try {
       context = await desktop.getFrontmostContext({ includeSelectedText: false });
     } catch {
-      this.#target = null;
+      if (generation === this.#generation) this.#target = null;
       return null;
     }
+    if (generation !== this.#generation) return null;
     if (!context || context.pid === this.#deps.selfPid) {
       this.#target = null;
       return null;
@@ -93,6 +97,7 @@ export class AutoContextCoordinator {
   }
 
   clearSummonTarget(): void {
+    this.#generation += 1;
     this.#target = null;
   }
 

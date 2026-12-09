@@ -235,3 +235,18 @@ test('不可信文本块长度受限并保留定界标签', () => {
   assert.ok(block.endsWith('\n</untrusted_desktop_context>'));
   assert.equal(wrapUntrustedDesktopContext({}), null);
 });
+
+test('R3 晚到的唤起响应不得复活已清除的目标', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const { port } = desktopPort({
+    getFrontmostContext: async () => { await gate; return frontmostContext(); },
+  });
+  const { instance } = coordinator({ desktop: port });
+  const pending = instance.noteSummonTarget();
+  instance.clearSummonTarget();
+  release();
+  assert.equal(await pending, null, '被清除后的唤起响应必须丢弃');
+  const resolved = await instance.resolveForSubmit({ surface: 'island_text', hasExplicitImages: false });
+  assert.equal(resolved.skippedReason, 'no_external_target');
+});

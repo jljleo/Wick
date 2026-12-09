@@ -116,7 +116,7 @@
 .island-card-detail {
   margin: 0;
   overflow-wrap: anywhere;
-  color: #7B756B;
+  color: var(--text-muted);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -357,8 +357,8 @@
   font: inherit;
   cursor: pointer;
   color: #F4D9D2;
-  border-color: rgba(255, 120, 90, 0.45);
-  background: rgba(255, 92, 64, 0.18);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
 }
 
 .island-stop-chip:disabled {

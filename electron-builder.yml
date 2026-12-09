@@ -35,4 +35,4 @@ mac:
   extendInfo:
     NSMicrophoneUsageDescription: WALLA 需要麦克风权限来执行你主动触发的语音输入；原始录音只在内存中处理，不会写入磁盘。
     NSSpeechRecognitionUsageDescription: WALLA 使用 macOS 语音识别在设备上转写你的语音；没有本地模型时作为零下载兜底，录音不会上传。
-    NSScreenCaptureUsageDescription: WALLA 只在你开启自动看屏或手动看屏时截取窗口画面，并把压缩后的画面作为上下文交给当前会话；截图保存在本地任务库。
+    NSScreenCaptureUsageDescription: WALLA 只在你开启自动看屏或手动看屏时截取窗口画面，并把压缩后的画面作为上下文交给当前会话；截图只在当轮请求内存中处理，不写入磁盘。

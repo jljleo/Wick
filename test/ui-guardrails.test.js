@@ -1,9 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkUiGuardrails } from '../scripts/check-ui-guardrails.mjs';
+
+test('灵动岛详情与急停片使用可读性主题令牌', () => {
+  const css = readFileSync('src/renderer/companion/island-cards.css', 'utf8');
+  assert.match(css, /\.island-card-detail\s*\{[^}]*color: var\(--text-muted\)/);
+  assert.match(css, /\.island-stop-chip\s*\{[^}]*border-color: var\(--danger-border\)[^}]*background: var\(--danger-soft\)/);
+});
 
 test('当前仓库通过 UI 护栏与可移植性检查', async () => {
   const result = await checkUiGuardrails(process.cwd());

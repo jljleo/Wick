@@ -418,6 +418,19 @@ try {
         && rect.x + rect.width <= controlLayout.width + 1 && rect.y + rect.height <= controlLayout.height + 1;
       assert.ok(insideViewport(controlLayout.stop), `急停按钮必须完整可见: ${JSON.stringify(controlLayout)}`);
       await saveIslandShot('companion-desktop-control');
+      if (themes.length > 1) {
+        // 急停横幅只注入一次，切到另一主题补一张真实渲染的浅色文案，再恢复主题继续。
+        const otherTheme = themes.find(t => t !== theme);
+        await main.evaluate(t => window.goallead.setAppPreferences({ theme: t }), otherTheme);
+        await companion.waitForFunction(t => document.documentElement.dataset.theme === t, otherTheme, { timeout: 3000 });
+        await companion.waitForTimeout(120);
+        const themedPath = join(opts.outDir, `companion-desktop-control-${otherTheme}.png`);
+        await companion.screenshot({ path: themedPath });
+        shots.push(themedPath);
+        await main.evaluate(t => window.goallead.setAppPreferences({ theme: t }), theme);
+        await companion.waitForFunction(t => document.documentElement.dataset.theme === t, theme, { timeout: 3000 });
+        await companion.waitForTimeout(120);
+      }
       await companion.evaluate(() => window.goallead.stopDesktopControl());
       for (let attempt = 0; attempt < 100; attempt += 1) {
         if (await companion.locator('[data-surface="desktop_control"]').count() === 0) break;

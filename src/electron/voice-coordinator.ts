@@ -5,7 +5,7 @@ import type {
 } from '../voice/voice-contract.ts';
 import type { BrowserTargetContext } from '../core/workbench.ts';
 import type { HomeCoordinatorPort } from './home-coordinator.ts';
-import type { AutoContextSubmitter } from '../screen/auto-context.ts';
+import type { AutoContextEntrySurface, AutoContextSubmitter } from '../screen/auto-context.ts';
 import type { StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
 
 export type VoiceOrigin = {
@@ -97,8 +97,11 @@ export class VoiceCoordinator {
     void this.#autoContext?.noteSummonTarget?.();
   }
 
+  /** Cancel drops the pending turn only; the summon target was already cleared when it was recorded. */
   clearPendingContext(): void {
-    this.prepareHotkeyCapture();
+    this.#pendingContext = null;
+    this.#pendingOrigin = { window: 'companion', scope: 'companion' };
+    this.#autoContext?.clearSummonTarget?.();
   }
 
   async handleTranscript(delivery: VoiceTranscriptDelivery): Promise<void> {
@@ -116,12 +119,13 @@ export class VoiceCoordinator {
       }, origin);
       return;
     }
+    const surface: AutoContextEntrySurface = origin.window === 'main' ? 'workbench' : 'global_voice';
     try {
       if (delivery.target.kind === 'home') {
         const result = await this.#home.sendHomeMessage({
           text: delivery.text,
           requestId: crypto.randomUUID(),
-          surface: 'global_voice',
+          surface,
           ...(context?.stagedImageIds?.length ? { stagedImageIds: context.stagedImageIds } : {}),
         });
         const homeId = result.detail.home.id;
@@ -132,7 +136,7 @@ export class VoiceCoordinator {
         return;
       }
       const taskId = delivery.target.taskId;
-      const auto = await this.#autoContext?.apply({ surface: 'global_voice', stagedImageIds: context?.stagedImageIds });
+      const auto = await this.#autoContext?.apply({ surface, stagedImageIds: context?.stagedImageIds });
       const stagedImageIds = auto?.stagedImageIds ?? context?.stagedImageIds;
       const result = this.#lead.sendTaskMessage({
         taskId,

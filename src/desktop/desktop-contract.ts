@@ -135,19 +135,21 @@ export const desktopOpenResultSchema = z.object({
   appName: z.string().optional(),
 }).strict();
 
-export const desktopPerformedResultSchema = z.object({ performed: z.boolean() }).strict();
+export const desktopPerformedResultSchema = z.object({
+  performed: z.boolean(),
+  // Present on click; a helper that stopped mid-way reports performed:false + aborted:true.
+  aborted: z.boolean().optional(),
+}).strict();
 
 export const desktopTypeResultSchema = z.object({
   performed: z.boolean(),
   method: z.enum(['cgevent', 'clipboard_paste']),
+  aborted: z.boolean().optional(),
 }).strict();
 
 export const desktopAbortResultSchema = z.object({ flushed: z.number().int().nonnegative() }).strict();
 
-export const desktopPermissionsDataSchema = desktopPermissionsSchema;
 export const desktopFrontmostContextDataSchema = frontmostAppContextSchema.nullable();
-export const desktopAxObservationDataSchema = desktopAxObservationSchema;
-export const desktopCaptureDataSchema = desktopCaptureResultSchema;
 export const desktopTakeoverSentinelResultSchema = z.object({ active: z.boolean() }).strict();
 
 /** The six atomic desktop tools exposed to background Tasks only. */

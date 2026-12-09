@@ -175,3 +175,73 @@ test('S05-5：全局快捷键与取消会清空上次待发图片和来源窗口
   assert.deepEqual(origins, ['companion'], '取消后草稿回到灵动岛来源');
   coordinator.dispose();
 });
+
+test('R3 取消只清空待发上下文，不再重录唤起目标', async () => {
+  const events: string[] = [];
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      isCapturing: () => false,
+      startCapture: async () => {},
+      getState: () => ({}),
+      speakReply: async () => {},
+    }) as never,
+    home: {
+      ensureMigrated: () => { throw new Error('unused'); },
+      getHomeDetail: () => { throw new Error('unused'); },
+      sendHomeMessage: async () => { throw new Error('unused'); },
+      reassignContinuedTask: async () => { throw new Error('unused'); },
+    },
+    lead: { getHome: () => null, getTask: () => null, sendTaskMessage: () => ({ runId: 'run' }) } as never,
+    wake: () => {},
+    draft: () => {},
+    submitted: () => {},
+    autoContext: {
+      noteSummonTarget: async () => { events.push('note'); },
+      clearSummonTarget: () => { events.push('clear'); },
+      apply: async () => ({ stagedImageIds: [], runtimeContextBlock: null }),
+    },
+  });
+  coordinator.prepareHotkeyCapture();
+  await new Promise(resolve => setImmediate(resolve));
+  events.length = 0;
+  coordinator.clearPendingContext();
+  assert.deepEqual(events, ['clear'], '取消只清状态，不得重录目标');
+  coordinator.dispose();
+});
+
+test('R3 主工作台发起的语音按 workbench 表面提交', async () => {
+  const surfaces: string[] = [];
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      isCapturing: () => false,
+      startCapture: async () => {},
+      getState: () => ({}),
+      speakReply: async () => {},
+    }) as never,
+    home: {
+      ensureMigrated: () => { throw new Error('unused'); },
+      getHomeDetail: () => { throw new Error('unused'); },
+      sendHomeMessage: async () => ({
+        detail: { home: { id: 'home' }, messages: [], events: [], runs: [{ id: 'run' }], taskRefs: [], messageCursor: 0 },
+        dispatchedTaskIds: [], continuedTaskId: null,
+      }) as never,
+      reassignContinuedTask: async () => { throw new Error('unused'); },
+    },
+    lead: { getHome: () => null, getTask: () => null, sendTaskMessage: () => ({ runId: 'run' }) } as never,
+    wake: () => {},
+    draft: () => {},
+    submitted: () => {},
+    autoContext: {
+      noteSummonTarget: async () => {},
+      clearSummonTarget: () => {},
+      apply: async input => {
+        surfaces.push(input.surface);
+        return { stagedImageIds: [], runtimeContextBlock: null };
+      },
+    },
+  });
+  await coordinator.startCapture({ target: 'task', taskId: 'task-1', source: 'workbench' });
+  await coordinator.handleTranscript({ autoSend: true, text: '解释这个', target: { kind: 'task', taskId: 'task-1' } } as never);
+  assert.deepEqual(surfaces, ['workbench']);
+  coordinator.dispose();
+});

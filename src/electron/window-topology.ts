@@ -226,6 +226,8 @@ export interface DualWindowControllerOptions {
   onEnsureCompanionPanel?: () => void;
   onEnsureMainWindow?: (pendingNav?: OpenMainWindowInput) => void;
   onVisibilityChanged?: (visible: boolean) => void;
+  /** A summon remembers the frontmost external window; any dismissal forgets it. */
+  onSummonTarget?: (active: boolean) => void;
   onHotkeyChanged?: () => void;
   now?: () => number;
 }
@@ -567,6 +569,7 @@ export class DualWindowController {
       this.pendingHandoff = null;
       this.hovering = false;
       this.dragInWakeZone = false;
+      this.options.onSummonTarget?.(false);
     } else if (value.action === 'open_drawer') {
       this.drawerOpen = true;
       this.drawerTab = value.tab ?? 'chat';
@@ -594,6 +597,7 @@ export class DualWindowController {
       this.hovering = false;
       this.dragInWakeZone = false;
       if (!value.clearUnreadTaskIds) this.removeUnread();
+      this.options.onSummonTarget?.(false);
     }
     this.syncPanelVisibility();
     this.applyMousePassthrough();
@@ -784,6 +788,7 @@ export class DualWindowController {
     this.passthroughRequested = false;
     if (detached) this.pendingSummon = true;
     this.options.onVisibilityChanged?.(true);
+    this.options.onSummonTarget?.(true);
     if (detached) this.options.onEnsureCompanionPanel?.();
     else {
       this.syncPanelVisibility();
@@ -838,6 +843,7 @@ export class DualWindowController {
   handleMainBlur(): CompanionWindowState {
     if (!this.mainFocused) return this.getState();
     this.mainFocused = false;
+    this.options.onSummonTarget?.(false);
     this.applyMousePassthrough();
     return this.notify();
   }

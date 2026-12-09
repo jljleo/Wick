@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import type { IpcMainInvokeEvent } from 'electron';
 import { UserError } from '../storage/domain.ts';
@@ -17,7 +17,6 @@ import type { VoiceOrigin } from './voice-coordinator.ts';
 import type { IpcInvokeMeta, VoiceIpcPort } from './ipc-actions.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcMethod } from './ipc-manifest.ts';
-import { contentSecurityPolicy } from './csp.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../browser/browser-bridge-contract.ts';
 import type { BrowserBridgeInfo } from '../browser/browser-bridge-contract.ts';
 import { BrowserBridgeServer } from '../browser/browser-bridge.ts';
@@ -330,12 +329,12 @@ export class HostApp {
       else this.#companion?.openMainWindow({ view: 'workbench' });
     });
     await app.whenReady();
-    this.setupApplicationMenu();
+    this.#shell.setupApplicationMenu();
     const logDirectory = join(app.getPath('userData'), 'logs');
     await mkdir(logDirectory, { recursive: true, mode: 0o700 });
     this.#logger = createStructuredLogger({ service: 'main', destination: join(logDirectory, 'main.log') });
     this.#logger.info('app.ready', { packaged: app.isPackaged });
-    os.protocol.handle(this.#scheme, request => this.loadAppResource(request));
+    os.protocol.handle(this.#scheme, request => this.#shell.loadAppResource(request));
     const dataDirectory = join(app.getPath('userData'), 'data');
     await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
     this.#appDirectories = { data: dataDirectory, logs: logDirectory };
@@ -348,17 +347,21 @@ export class HostApp {
         getAllDisplays: () => os.display.getAllDisplays(),
       },
       shortcuts: this.#arbiter.shortcutsPort(),
-      onEnsureCompanionPanel: () => { void this.openCompanionWindow(); },
+      onEnsureCompanionPanel: () => { void this.#shell.openCompanionWindow(); },
       onEnsureMainWindow: () => {
-        void this.openMainWindowInstance({ focusMain: true }).catch(error => {
+        void this.#shell.openMainWindowInstance({ focusMain: true }).catch(error => {
           this.#logger?.warn('main_window.open.failed', {
             errorName: error instanceof Error ? error.name : typeof error,
             message: error instanceof Error ? error.message : String(error),
           });
         });
       },
-      onVisibilityChanged: () => this.updateTrayMenu(),
-      onHotkeyChanged: () => this.updateTrayMenu(),
+      onVisibilityChanged: () => this.#shell.updateTrayMenu(),
+      onHotkeyChanged: () => this.#shell.updateTrayMenu(),
+      onSummonTarget: active => {
+        if (active) void this.#autoContext?.noteSummonTarget?.();
+        else this.#autoContext?.clearSummonTarget?.();
+      },
     });
     await this.#companion.load();
     const hotkeyState = this.#companion.registerHotkey();
@@ -551,9 +554,9 @@ export class HostApp {
     this.#browserBridge.onChange(() => { if (!this.#closing && !this.#closed) this.#companion?.broadcastSync('browser'); });
     this.#ready = true;
     await this.registerHandlers();
-    await this.openCompanionWindow();
-    await this.openMainWindowInstance();
-    this.setupTray();
+    await this.#shell.openCompanionWindow();
+    await this.#shell.openMainWindowInstance();
+    this.#shell.setupTray();
     this.#displayChangeListener = () => {
       this.#companion?.handleDisplayChange(this.#os.display.getAllDisplays());
       this.#syncCursorTimer();
@@ -1083,56 +1086,7 @@ export class HostApp {
     } catch { return false; }
   }
 
-  async loadAppResource(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    if (url.protocol !== `${this.#scheme}:` || url.host !== 'app' || !['GET', 'HEAD'].includes(request.method)) {
-      return new Response('Not found', { status: 404 });
-    }
-    const types: Record<string, string> = {
-      '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-      '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2',
-    };
-    let pathname: string;
-    try { pathname = decodeURIComponent(url.pathname); } catch { return new Response('Not found', { status: 404 }); }
-    const root = resolve(this.#os.app.getAppPath(), 'dist', 'renderer');
-    const file = resolve(root, pathname.replace(/^\/+/, '') || 'index.html');
-    const type = types[file.slice(file.lastIndexOf('.'))];
-    if ((file !== root && !file.startsWith(`${root}${sep}`)) || !type) return new Response('Not found', { status: 404 });
-    let content: Buffer;
-    try { content = await readFile(file); } catch { return new Response('Not found', { status: 404 }); }
-    return new Response(request.method === 'HEAD' ? null : new Uint8Array(content), { headers: {
-      'Content-Type': type,
-      'Content-Security-Policy': contentSecurityPolicy(this.#cspNonce),
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'no-store',
-    } });
-  }
-
   // ---- Window and tray construction ---------------------------------------
-
-  summonCompanion() {
-    this.#shell.summonCompanion();
-  }
-
-  updateTrayMenu() {
-    this.#shell.updateTrayMenu();
-  }
-
-  setupApplicationMenu() {
-    this.#shell.setupApplicationMenu();
-  }
-
-  setupTray() {
-    this.#shell.setupTray();
-  }
-
-  openCompanionWindow() {
-    return this.#shell.openCompanionWindow();
-  }
-
-  openMainWindowInstance(options: { focusMain?: boolean } = {}) {
-    return this.#shell.openMainWindowInstance(options);
-  }
 
   /** Single funnel for the desktop-control banner: island state and the emergency-stop accelerator move together. */
   updateDesktopControl(banner: Omit<DesktopControlBanner, 'stopShortcutLabel'> | null): void {

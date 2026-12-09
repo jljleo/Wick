@@ -65,17 +65,22 @@ export class DesktopCapability implements CapabilityAdapter {
     run.signal.throwIfAborted();
     if (!run.active()) throw new UserError('当前任务已结束。', 409);
     const sessionId = run.session.sessionId;
-    this.#runs.set(sessionId, run.runId);
-    const settings = await this.#preferences.load();
-    if (!settings.desktopControlEnabled) {
-      return this.#failure(input, 'desktop_control_disabled', '桌面操控已在设置中关闭；可改用 web_fetch 或已连接的 Chrome 扩展。', sessionId);
-    }
-    const mutating = DESKTOP_MUTATING_TOOLS.has(input.tool);
     const targetApp = this.#describeTarget(input, sessionId);
+    const mutating = DESKTOP_MUTATING_TOOLS.has(input.tool);
     try {
+      this.#runs.set(sessionId, run.runId);
+      const settings = await this.#preferences.load();
+      run.signal.throwIfAborted();
+      if (!run.active()) throw new UserError('当前任务已结束。', 409);
+      if (!settings.desktopControlEnabled) {
+        return this.#failure(input, 'desktop_control_disabled', '桌面操控已在设置中关闭；可改用 web_fetch 或已连接的 Chrome 扩展。', sessionId);
+      }
       await this.#requireAccessibility();
+      run.signal.throwIfAborted();
+      if (!run.active()) throw new UserError('当前任务已结束。', 409);
       if (mutating && 'requiresApproval' in input && input.requiresApproval) {
         const decision = await this.#requestApproval(run, input, targetApp, sessionId);
+        run.signal.throwIfAborted();
         if (!decision.approved) {
           return this.#failure(input, 'approval_rejected',
             decision.reason ?? '用户拒绝了这次桌面操作，请换一种方式或先询问用户。', sessionId);
@@ -132,20 +137,26 @@ export class DesktopCapability implements CapabilityAdapter {
     return Boolean(event.desktopAction);
   }
 
-  async onRunSettled(sessionId: string, _outcome: CapabilityRunSettlement): Promise<void> {
+  async #releaseHold(sessionId: string): Promise<void> {
     this.#frames.delete(sessionId);
     this.#targetApp.delete(sessionId);
-    this.#runs.delete(sessionId);
     await this.#abortIfHolder(sessionId);
     this.#release(sessionId);
   }
 
-  async cleanupSession(sessionId: string): Promise<void> {
-    this.#frames.delete(sessionId);
-    this.#targetApp.delete(sessionId);
+  async onRunSettled(sessionId: string, _outcome: CapabilityRunSettlement): Promise<void> {
+    await this.#releaseHold(sessionId);
     this.#runs.delete(sessionId);
-    await this.#abortIfHolder(sessionId);
-    this.#release(sessionId);
+  }
+
+  async cleanupSession(sessionId: string): Promise<void> {
+    await this.#releaseHold(sessionId);
+    this.#runs.delete(sessionId);
+  }
+
+  /** Waiting on a human yields the desktop: cancel injection, drop the sentinel, free the lock. */
+  async releaseHold(sessionId: string): Promise<void> {
+    await this.#releaseHold(sessionId);
   }
 
   async shutdown(): Promise<void> {

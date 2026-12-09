@@ -216,6 +216,41 @@ test('哨兵开启失败时不注入：报错并释放前台锁', async () => {
   assert.equal(holders.at(-1), null);
 });
 
+test('R4 关闭桌面操控的调用不登记 Run，急停只交回真正的持锁者', async () => {
+  const recorder: Recorder = { clicks: [], sentinel: [], aborted: 0, types: [] };
+  const mutex = new InMemoryForegroundDesktopMutex();
+  await mutex.acquire({
+    taskId: 'task-holder', sessionId: '11111111-1111-4111-8111-111111111111', runId: 'run-holder',
+    targetApp: 'Finder', actionSummary: 'desktop_type',
+  }, new AbortController().signal);
+  const desktop = capability({ recorder, settings: { desktopControlEnabled: false }, mutex });
+  const ghost = run('11111111-1111-4111-8111-111111111111');
+  await desktop.execute(ghost, { tool: 'desktop_click', x: 1, y: 1 });
+  const stopped = await desktop.emergencyStop('hotkey');
+  assert.equal(stopped?.runId, 'run-holder');
+});
+
+test('R4 设置读取期间被中止时不再继续注入', async () => {
+  const recorder: Recorder = { clicks: [], sentinel: [], aborted: 0, types: [] };
+  const controller = new AbortController();
+  const desktop = new DesktopCapability({
+    port: port(recorder),
+    preferences: {
+      load: async () => {
+        controller.abort();
+        return { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: false };
+      },
+    },
+    mutex: new InMemoryForegroundDesktopMutex(),
+    awaitApproval: async () => ({ approved: true }),
+  });
+  const aborted = { ...run(), signal: controller.signal };
+  const outcome = await desktop.execute(aborted, { tool: 'desktop_type', text: 'a', requiresApproval: true });
+  assert.equal(outcome.event?.desktopAction?.code, 'desktop_failed');
+  assert.match(outcome.event?.desktopAction?.summary ?? '', /已停止/);
+  assert.deepEqual(recorder.types, []);
+});
+
 test('观察后台 App 不出坐标帧，点击被拒绝而不是打到别的窗口', async () => {
   const recorder: Recorder = { clicks: [], sentinel: [], aborted: 0, types: [] };
   const desktop = capability({
