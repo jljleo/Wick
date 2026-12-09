@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { UserError, userAnswerSchema } from '../storage/domain.ts';
-import { piModelSelectionSchema, piSettingsSchema } from '../pi/pi-contract.ts';
+import { UserError, taskTitleSchema, userAnswerSchema } from '../storage/domain.ts';
+import { piModelSelectionSchema, piSettingsSchema, type PiModelSelection } from '../pi/pi-contract.ts';
 import {
   focusBrowserTabInputSchema,
   openBrowserTabInputSchema,
   respondBrowserPairingInputSchema,
   revokeBrowserPairingInputSchema,
+  type BrowserBridgeInfo,
   type FocusBrowserTabInput,
 } from '../browser/browser-bridge-contract.ts';
 import type { BrowserBridgeServer } from '../browser/browser-bridge.ts';
@@ -27,6 +28,19 @@ import {
   screenSettingsSchema,
   stageImageAttachmentInputSchema,
 } from '../screen/screen-contract.ts';
+import {
+  openVoicePermissionSettingsInputSchema,
+  voiceModelIdInputSchema,
+  voiceSettingsSchema,
+  voiceTargetSchema,
+  voiceTriggerModeSchema,
+} from '../voice/voice-contract.ts';
+import type {
+  VoiceModelId,
+  VoiceSettings,
+  VoiceStateSnapshot,
+} from '../voice/voice-contract.ts';
+import type { StartVoiceCaptureRequest } from './contract.ts';
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
 type IpcWireInput<K extends IpcMethod> =
@@ -35,10 +49,13 @@ type IpcWireInput<K extends IpcMethod> =
   K extends 'disconnectProvider' | 'openProviderAuth' ? { provider: string } :
   Parameters<GoalLeadApi[K]> extends [] ? undefined : Parameters<GoalLeadApi[K]>[0];
 
+/** Per-invocation metadata known at the IPC boundary; never read from request bodies. */
+export type IpcInvokeMeta = { senderIsMain: boolean };
+
 export type RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>(
   method: K,
   schema: z.ZodType<T>,
-  operation: (input: T) => ApiResult<K> | Promise<ApiResult<K>>,
+  operation: (input: T, meta: IpcInvokeMeta) => ApiResult<K> | Promise<ApiResult<K>>,
 ) => void;
 
 export const openExternalUrlInputSchema = z.object({
@@ -63,6 +80,7 @@ export const revealAppDirectoryInputSchema = z.object({
 export type IpcAgentRuntime = {
   snapshot(): AgentState;
   configure(input: PiSettings): AgentState | Promise<AgentState>;
+  normalizeModelSelection(model: PiModelSelection): PiModelSelection;
   refresh(options?: { force?: boolean }): AgentState | Promise<AgentState>;
   startLogin(provider: string, authType: 'api_key' | 'oauth'): AgentState | Promise<AgentState>;
   replyLogin(value: string): AgentState | Promise<AgentState>;
@@ -72,15 +90,33 @@ export type IpcAgentRuntime = {
   testConnection(input: { provider: string; model: string }): Promise<ConnectionTestResult>;
 };
 
+/** Narrow port over the host-owned voice pipeline; the composition root supplies the real `VoiceService`. */
+export type VoiceIpcPort = {
+  getState(): VoiceStateSnapshot | Promise<VoiceStateSnapshot>;
+  setSettings(settings: VoiceSettings): Promise<VoiceStateSnapshot>;
+  startCapture(input: StartVoiceCaptureRequest, meta: IpcInvokeMeta): Promise<VoiceStateSnapshot>;
+  stopCapture(): Promise<VoiceStateSnapshot>;
+  cancelCapture(): Promise<VoiceStateSnapshot>;
+  stopPlayback(): Promise<VoiceStateSnapshot>;
+  downloadModel(modelId: VoiceModelId): Promise<VoiceStateSnapshot>;
+  cancelModelDownload(modelId: VoiceModelId): Promise<VoiceStateSnapshot>;
+  deleteModel(modelId: VoiceModelId): Promise<VoiceStateSnapshot>;
+  requestPermission(): Promise<VoiceStateSnapshot>;
+  openPermissionSettings(kind: 'microphone' | 'speechRecognition'): Promise<VoiceStateSnapshot>;
+  interruptPlayback(): void | Promise<void>;
+};
+
 export interface IpcActionDependencies {
   lead: Workbench;
   companion: Pick<DualWindowController, 'getState' | 'setHotkey' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'acknowledgeHandoff' | 'broadcastSync' | 'setStealth' | 'setMousePassthrough' | 'setHover' | 'handleSurface'>;
   store: Store;
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
+  voice?: VoiceIpcPort;
   openExternal(url: string): Promise<void>;
   revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
   revealBrowserExtension(): Promise<void>;
+  restartBrowserBridge(): Promise<BrowserBridgeInfo>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
 }
 
@@ -88,9 +124,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const { lead, companion, store, agentRuntime, browserBridge } = dependencies;
   // The manifest's syncScope drives post-success broadcasts; no per-method bookkeeping here.
   const register: RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>(
-    method: K, schema: z.ZodType<T>, operation: (input: T) => ApiResult<K> | Promise<ApiResult<K>>,
-  ) => registerAction(method, schema, async (input): Promise<ApiResult<K>> => {
-    const result: ApiResult<K> = await operation(input);
+    method: K, schema: z.ZodType<T>, operation: (input: T, meta: IpcInvokeMeta) => ApiResult<K> | Promise<ApiResult<K>>,
+  ) => registerAction(method, schema, async (input, meta): Promise<ApiResult<K>> => {
+    const result: ApiResult<K> = await operation(input, meta);
     const entry: IpcManifestEntry = IPC_MANIFEST[method];
     const scope = entry.syncScope;
     if (scope) companion.broadcastSync(scope);
@@ -101,9 +137,11 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const taskInput = z.object({ taskId: z.uuid() }).strict();
   const participantInput = taskInput.extend({ sessionId: z.uuid() });
   const stagedImageIds = z.array(z.uuid()).optional();
-  const runtimeIdle = () => {
-    if (agentRuntime.snapshot().locked) throw new UserError('任务、设置或认证进行中，请完成后重试。', 409);
+  const configIdle = () => {
+    if (agentRuntime.snapshot().configurationLocked) throw new UserError('设置或认证进行中，请完成后重试。', 409);
   };
+  const providerInUse = (provider: string) => lead.workspace().tasks.some(task =>
+    task.status === 'running' && task.participants.some(participant => participant.model.provider === provider));
   const resolveBrowserTarget = (target: FocusBrowserTabInput | undefined): BrowserTargetContext | undefined => {
     if (!target) return undefined;
     const browser = browserBridge.getTree().browsers.find(item => item.browserId === target.browserId);
@@ -119,25 +157,25 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   };
 
   register('getAgentState', empty, () => agentRuntime.snapshot());
-  register('selectModel', piSettingsSchema.extend({ taskId: z.uuid().optional() }).strict(), async input => {
-    runtimeIdle();
-    const { taskId, ...settings } = input;
-    const result = await agentRuntime.configure(settings);
-    if (taskId) {
-      await lead.selectTaskModel(taskId, settings.agent);
-      companion.broadcastSync('workspace');
-    }
-    return result;
+  register('selectModel', piSettingsSchema, input => { configIdle(); return agentRuntime.configure(input); });
+  // 任务级模型只改目标任务，绝不写全局 data/pi/settings.json。
+  register('selectTaskModel', piModelSelectionSchema.extend({ taskId: z.uuid() }).strict(), input => {
+    const { taskId, ...model } = input;
+    return lead.selectTaskModel(taskId, agentRuntime.normalizeModelSelection(model));
   });
-  register('refreshProviders', empty, () => { runtimeIdle(); return agentRuntime.refresh(); });
+  register('refreshProviders', empty, () => { configIdle(); return agentRuntime.refresh(); });
   register('connectProvider', providerInput.extend({ authType: z.enum(['api_key', 'oauth']) }), input => {
-    runtimeIdle();
+    configIdle();
     return agentRuntime.startLogin(input.provider, input.authType);
   });
   register('replyProviderAuth', z.object({ value: z.string().max(16000) }).strict(), input => agentRuntime.replyLogin(input.value));
   register('cancelProviderAuth', empty, () => agentRuntime.cancelLogin());
   register('dismissProviderAuth', empty, () => agentRuntime.dismissAuth());
-  register('disconnectProvider', providerInput, input => { runtimeIdle(); return agentRuntime.disconnect(input.provider); });
+  register('disconnectProvider', providerInput, input => {
+    configIdle();
+    if (providerInUse(input.provider)) throw new UserError('该供应商正在被运行中的任务使用，请先停止任务。', 409);
+    return agentRuntime.disconnect(input.provider);
+  });
   register('openProviderAuth', providerInput, async input => {
     const state = agentRuntime.snapshot();
     const auth = state.auth;
@@ -146,14 +184,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (url.protocol !== 'https:' || url.username || url.password) throw new UserError('验证链接无效。');
     await dependencies.openExternal(url.href);
   });
-  register('testProviderConnection', testProviderConnectionInputSchema, input => agentRuntime.testConnection(input));
+  register('testProviderConnection', testProviderConnectionInputSchema, input => { configIdle(); return agentRuntime.testConnection(input); });
   register('revealAppDirectory', revealAppDirectoryInputSchema, async input => {
     await dependencies.revealDirectory?.(input.kind);
   });
   register('getWorkspace', empty, () => lead.workspace());
-  const title = z.string().trim().min(1).max(160);
   register('createTask', z.object({
-    title,
+    title: taskTitleSchema,
     model: piModelSelectionSchema.optional(),
     operationId: z.uuid().optional(),
   }).strict(), input => {
@@ -168,7 +205,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     return lead.createTask(input);
   });
   register('getTask', taskInput, input => lead.getTask(input.taskId));
-  register('renameTask', taskInput.extend({ title }), input => lead.renameTask(input));
+  register('renameTask', taskInput.extend({ title: taskTitleSchema }), input => lead.renameTask(input));
   register('archiveTask', taskInput.extend({ archived: z.boolean() }), input => lead.archiveTask(input));
   register('sendTaskMessage', z.object({
     taskId: z.uuid(),
@@ -181,10 +218,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!input.text.trim() && !input.stagedImageIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
-  }), input => lead.sendTaskMessage({
-    ...input,
-    target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
-  }));
+  }), input => {
+    void dependencies.voice?.interruptPlayback();
+    return lead.sendTaskMessage({
+      ...input,
+      target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
+    });
+  });
   register('reviewBrowserOutcome', taskInput, input => lead.reviewBrowserOutcome(input.taskId));
   register('getTaskSubmission', participantInput.extend({
     requestId: z.uuid(),
@@ -214,10 +254,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!input.text.trim() && !input.stagedImageIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '介入内容不能为空。' });
     }
-  }), input => lead.interveneTask({
-    ...input,
-    target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
-  }));
+  }), input => {
+    void dependencies.voice?.interruptPlayback();
+    return lead.interveneTask({
+      ...input,
+      target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
+    });
+  });
   register('respondToTaskPlan', participantInput.extend({ planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }), input => lead.answerTaskPlan(input));
   register('respondToTaskRequest', participantInput.extend({ requestId: z.uuid(), answer: userAnswerSchema }), input => lead.answerTaskRequest(input));
   register('getTaskScreenshot', participantInput.extend({ eventId: z.number().int().positive(), path: z.string().min(1).max(1000) }), input => lead.taskScreenshot(input));
@@ -233,6 +276,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('respondBrowserPairing', respondBrowserPairingInputSchema, input => browserBridge.respondPairing(input.requestId, input.approved));
   register('revokeBrowserPairing', revokeBrowserPairingInputSchema, input => browserBridge.revokePairing(input.browserId));
   register('revealBrowserExtension', empty, () => dependencies.revealBrowserExtension());
+  register('restartBrowserBridge', empty, () => dependencies.restartBrowserBridge());
   register('focusBrowserTab', focusBrowserTabInputSchema, input => browserBridge.focusTab(input.browserId, input.tabId));
   register('openBrowserTab', openBrowserTabInputSchema, input => browserBridge.openTab(input.browserId, input.url));
   register('getCompanionState', empty, () => companion.getState());
@@ -240,7 +284,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('setCompanionMousePassthrough', setCompanionMousePassthroughInputSchema, input => companion.setMousePassthrough(input));
   register('setCompanionHover', setCompanionHoverInputSchema, input => companion.setHover(input.hovering));
   register('setCompanionSurface', setCompanionSurfaceInputSchema, input => companion.handleSurface(input));
-  register('setCompanionHotkey', setCompanionHotkeyInputSchema, input => companion.setHotkey(input.hotkey));
+  register('setCompanionHotkey', setCompanionHotkeyInputSchema, async input => {
+    const voiceHotkey: string | undefined = (await dependencies.voice?.getState())?.settings.voiceHotkey;
+    if (input.hotkey !== 'disabled' && voiceHotkey && voiceHotkey !== 'disabled' && voiceHotkey === input.hotkey) {
+      throw new UserError('该快捷键已被语音输入占用，请更换。', 409);
+    }
+    return companion.setHotkey(input.hotkey);
+  });
   register('setCompanionDraftDirty', setCompanionDraftDirtyInputSchema, input => companion.setDraftDirty(input.dirty));
   register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
   register('openMainWindow', openMainWindowInputSchema.optional(), async input => {
@@ -262,4 +312,32 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('adoptStagedImages', z.object({ ids: z.array(z.uuid()), discardIds: z.array(z.uuid()) }).strict(),
     input => lead.adoptStagedImages(input.ids, input.discardIds));
   register('discardStagedImage', z.object({ id: z.uuid() }).strict(), input => lead.discardStagedImage(input));
+  const requireVoice = (): VoiceIpcPort => {
+    const voice = dependencies.voice;
+    if (!voice) throw new UserError('语音服务尚未就绪。', 503);
+    return voice;
+  };
+  register('getVoiceState', empty, () => requireVoice().getState());
+  register('setVoiceSettings', voiceSettingsSchema, input => {
+    const companionHotkey: string = companion.getState().hotkey;
+    if (input.voiceHotkey !== 'disabled' && companionHotkey !== 'disabled' && input.voiceHotkey === companionHotkey) {
+      throw new UserError('语音快捷键与伴侣窗快捷键冲突，请更换其中一个。', 409);
+    }
+    return requireVoice().setSettings(input);
+  });
+  register('startVoiceCapture', z.object({
+    target: voiceTargetSchema,
+    triggerMode: voiceTriggerModeSchema.optional(),
+    stagedImageIds,
+    browserTarget: focusBrowserTabInputSchema.optional(),
+  }).strict(), (input, meta) => requireVoice().startCapture(input, meta));
+  register('stopVoiceCapture', empty, () => requireVoice().stopCapture());
+  register('cancelVoiceCapture', empty, () => requireVoice().cancelCapture());
+  register('stopVoicePlayback', empty, () => requireVoice().stopPlayback());
+  register('downloadVoiceModel', voiceModelIdInputSchema, input => requireVoice().downloadModel(input.modelId));
+  register('cancelVoiceModelDownload', voiceModelIdInputSchema, input => requireVoice().cancelModelDownload(input.modelId));
+  register('deleteVoiceModel', voiceModelIdInputSchema, input => requireVoice().deleteModel(input.modelId));
+  register('requestVoicePermission', empty, () => requireVoice().requestPermission());
+  register('openVoicePermissionSettings', openVoicePermissionSettingsInputSchema,
+    input => requireVoice().openPermissionSettings(input.kind));
 }

@@ -17,6 +17,27 @@ import type {
   CaptureScreenInput, ScreenPermissionStatus, ScreenSettings, ScreenWindowSource,
   StageImageAttachmentInput, StagedImageView,
 } from '../screen/screen-contract.ts';
+import type {
+  StartVoiceCaptureInput, VoiceErrorAction, VoiceHotkey, VoiceLanguageHint, VoiceModelId,
+  VoiceModelRuntimeState, VoicePermissionState, VoiceSettings, VoiceStateSnapshot, VoiceTarget,
+  VoiceTriggerMode,
+} from '../voice/voice-contract.ts';
+
+export type {
+  VoiceErrorAction, VoiceHotkey, VoiceLanguageHint, VoiceModelId, VoiceModelRuntimeState,
+  VoicePermissionState, VoiceSettings, VoiceStateSnapshot, VoiceTarget, VoiceTriggerMode,
+};
+export type StartVoiceCaptureRequest = StartVoiceCaptureInput & {
+  stagedImageIds?: string[];
+  browserTarget?: BrowserTarget;
+};
+export type VoiceTranscriptDraftEvent = {
+  draftId: string;
+  text: string;
+  target: VoiceTarget;
+  reason: 'review' | 'send_failed';
+  error?: string;
+};
 
 export type { AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionWindowState, MainWindowView,
   OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
@@ -56,7 +77,8 @@ export interface GoalLeadApi {
   getUsage(input?: UsageFilter): Promise<UsageSummary>;
   reportRendererEvent(input: { event: RendererDiagnosticEvent; errorName?: string }): Promise<void>;
   getAgentState(): Promise<AgentState>;
-  selectModel(input: AgentModelSettings & { taskId?: string }): Promise<AgentState>;
+  selectModel(input: AgentModelSettings): Promise<AgentState>;
+  selectTaskModel(input: PiModelSelection & { taskId: string }): Promise<TaskSummary>;
   refreshProviders(): Promise<AgentState>;
   connectProvider(provider: string, authType: 'api_key' | 'oauth'): Promise<AgentState>;
   replyProviderAuth(value: string): Promise<AgentState>;
@@ -71,6 +93,7 @@ export interface GoalLeadApi {
   respondBrowserPairing(input: RespondBrowserPairingInput): Promise<void>;
   revokeBrowserPairing(input: RevokeBrowserPairingInput): Promise<void>;
   revealBrowserExtension(): Promise<void>;
+  restartBrowserBridge(): Promise<BrowserBridgeInfo>;
   focusBrowserTab(input: FocusBrowserTabInput): Promise<void>;
   openBrowserTab(input: OpenBrowserTabInput): Promise<{ tabId: number }>;
   getCompanionState(): Promise<CompanionWindowState>;
@@ -94,6 +117,19 @@ export interface GoalLeadApi {
   getStagedImages(input: { ids: string[] }): Promise<StagedImageView[]>;
   adoptStagedImages(input: { ids: string[]; discardIds: string[] }): Promise<StagedImageView[]>;
   discardStagedImage(input: { id: string }): Promise<void>;
+  getVoiceState(): Promise<VoiceStateSnapshot>;
+  setVoiceSettings(input: VoiceSettings): Promise<VoiceStateSnapshot>;
+  startVoiceCapture(input: StartVoiceCaptureRequest): Promise<VoiceStateSnapshot>;
+  stopVoiceCapture(): Promise<VoiceStateSnapshot>;
+  cancelVoiceCapture(): Promise<VoiceStateSnapshot>;
+  stopVoicePlayback(): Promise<VoiceStateSnapshot>;
+  downloadVoiceModel(input: { modelId: VoiceModelId }): Promise<VoiceStateSnapshot>;
+  cancelVoiceModelDownload(input: { modelId: VoiceModelId }): Promise<VoiceStateSnapshot>;
+  deleteVoiceModel(input: { modelId: VoiceModelId }): Promise<VoiceStateSnapshot>;
+  requestVoicePermission(): Promise<VoiceStateSnapshot>;
+  openVoicePermissionSettings(input: { kind: 'microphone' | 'speechRecognition' }): Promise<VoiceStateSnapshot>;
   getPathForFile(file: File): string;
   onCompanionEvent(listener: (event: CompanionEvent) => void): () => void;
+  onVoiceState(listener: (state: VoiceStateSnapshot) => void): () => void;
+  onVoiceTranscriptDraft(listener: (draft: VoiceTranscriptDraftEvent) => void): () => void;
 }

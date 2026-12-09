@@ -8,6 +8,8 @@ type RelayBridge = Pick<BrowserBridgeServer, 'attachDebugger' | 'detachDebugger'
 
 type PendingCommand = z.infer<typeof commandSchema> & {
   connection: LoopbackWsConnection;
+  // Runtime.enable 的串行计数由「取消」或「完成」任一方归还一次，避免两边都减造成计数漂移。
+  enablingCounted?: boolean;
 };
 
 const commandSchema = z.object({
@@ -19,6 +21,8 @@ const commandSchema = z.object({
 const targetInfoSchema = z.object({
   targetInfo: z.object({ targetId: z.string().min(1), type: z.literal('page'), title: z.string(), url: z.string() }).passthrough(),
 });
+// Only lifecycle commands need strict ordering; everything else runs concurrently by id.
+const serializedMethods = new Set(['Target.setAutoAttach', 'Target.attachToTarget', 'Target.detachFromTarget', 'Browser.getVersion', 'Page.getFrameTree', 'Runtime.enable']);
 
 export class CdpRelay {
   private readonly path = `/${randomBytes(24).toString('hex')}`;
@@ -32,6 +36,7 @@ export class CdpRelay {
   private starting: Promise<string> | null = null;
   private closing: Promise<void> | null = null;
   private commandHandling: Promise<void> | undefined;
+  private runtimeEnabling = 0;
   private readonly pending = new Map<number, PendingCommand>();
   private targetInfo: z.infer<typeof targetInfoSchema>['targetInfo'] | null = null;
   private readonly bridge: RelayBridge;
@@ -137,15 +142,14 @@ export class CdpRelay {
         this.closeConnection(connection, 1008, 'Invalid CDP command');
         return;
       }
-      const command: PendingCommand = { ...parsed.data, connection };
+      const command: PendingCommand = { ...parsed.data, connection, enablingCounted: parsed.data.method === 'Runtime.enable' };
       this.pending.set(command.id, command);
-      if ((command.method === 'Runtime.callFunctionOn' || command.method === 'Runtime.evaluate')
-        && command.params?.awaitPromise === true) {
-        void (this.commandHandling ?? Promise.resolve())
-          .then(() => this.handleMessage(command), () => this.handleMessage(command));
-      } else {
+      if (command.enablingCounted) this.runtimeEnabling += 1;
+      if (serializedMethods.has(command.method) || (command.method.startsWith('Runtime.') && this.runtimeEnabling > 0)) {
         this.commandHandling = (this.commandHandling ?? Promise.resolve())
           .then(() => this.handleMessage(command), () => this.handleMessage(command));
+      } else {
+        void this.handleMessage(command);
       }
     });
   }
@@ -161,6 +165,10 @@ export class CdpRelay {
     }
     for (const [id, command] of this.pending) {
       if (command.connection !== connection) continue;
+      if (command.enablingCounted) {
+        command.enablingCounted = false;
+        this.runtimeEnabling = Math.max(0, this.runtimeEnabling - 1);
+      }
       this.send(connection, { id, ...(command.sessionId ? { sessionId: command.sessionId } : {}),
         error: { code: -32000, message: reason } });
       this.pending.delete(id);
@@ -172,7 +180,7 @@ export class CdpRelay {
     const { id, method, params, sessionId, connection } = command;
     if (!this.pending.has(id)) return;
     try {
-      if (['Browser.close', 'Target.closeTarget', 'Target.createTarget', 'Page.close'].includes(method)) {
+      if (['Browser.close', 'Target.closeTarget', 'Target.createTarget', 'Target.disposeBrowserContext', 'Page.close'].includes(method)) {
         throw new Error('Command is not supported by the single-tab relay');
       }
       let result: unknown;
@@ -202,6 +210,10 @@ export class CdpRelay {
         this.send(connection, { id, ...(sessionId ? { sessionId } : {}), error: { code: -32000, message: error instanceof Error ? error.message : 'CDP command failed' } });
       }
     } finally {
+      if (command.enablingCounted) {
+        command.enablingCounted = false;
+        this.runtimeEnabling = Math.max(0, this.runtimeEnabling - 1);
+      }
       this.pending.delete(id);
     }
   }

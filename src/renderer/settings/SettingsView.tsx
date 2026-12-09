@@ -1,5 +1,5 @@
 import { useEffect, useState, type JSX } from 'react';
-import { Box, Command, Folder, Globe, Keyboard, Monitor, Settings } from 'reicon-react';
+import { Box, Command, Folder, Globe, Keyboard, Microphone, Monitor, Settings } from 'reicon-react';
 import type { SettingsSection } from '../../electron/contract.ts';
 import type { PiSettings } from '../../pi/pi-contract.ts';
 import { cn } from '../lib/cn.ts';
@@ -9,6 +9,7 @@ import { GeneralSection } from './GeneralSection.tsx';
 import { HotkeyCompanionSection } from './HotkeyCompanionSection.tsx';
 import { BrowserSection } from './BrowserSection.tsx';
 import { ScreenSettingsSection } from './ScreenSettingsSection.tsx';
+import { VoiceSettingsSection } from './VoiceSettingsSection.tsx';
 import { UpcomingCapabilitySection } from './UpcomingCapabilitySection.tsx';
 
 export interface SettingsViewProps {
@@ -21,7 +22,7 @@ const groups = [
   {
     title: '基础',
     items: [
-      { id: 'model-usage', label: '模型与用量', Icon: Box, colorClass: 'bg-[rgba(224,138,26,0.16)] text-[var(--accent-text)]' },
+      { id: 'model-usage', label: '模型与用量', Icon: Box, colorClass: 'bg-[var(--accent-soft)] text-[var(--accent-text)]' },
       { id: 'general', label: '通用', Icon: Settings, colorClass: 'bg-[rgba(132,146,166,0.16)] text-[#8A9BB0]' },
       { id: 'hotkey-companion', label: '灵动岛与快捷键', Icon: Keyboard, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[#5B93D6]' },
     ],
@@ -31,15 +32,16 @@ const groups = [
     items: [
       { id: 'browser', label: '日常浏览器', Icon: Globe, colorClass: 'bg-[rgba(60,197,135,0.16)] text-[var(--status-green)]' },
       { id: 'screen', label: '按需看屏', Icon: Monitor, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[#5B93D6]' },
-      { id: 'local-files', label: '本地文件与授权', Icon: Folder, colorClass: 'bg-[rgba(224,138,26,0.16)] text-[var(--accent-text)]' },
+      { id: 'voice', label: '语音交互', Icon: Microphone, colorClass: 'bg-[var(--accent-soft)] text-[var(--accent-text)]' },
+      { id: 'local-files', label: '本地文件与授权', Icon: Folder, colorClass: 'bg-[var(--accent-soft)] text-[var(--accent-text)]' },
       { id: 'commands-skills-mcp', label: '命令、技能与 MCP', Icon: Command, colorClass: 'bg-[var(--danger-soft)] text-[var(--status-red)]' },
     ],
   },
 ] as const;
 
-function toDraftState(source: PiSettings): ModelDraftState {
+function toDraftState(source: PiSettings, agentOverride?: PiSettings['agent']): ModelDraftState {
   return {
-    settings: source,
+    settings: agentOverride ? { ...source, agent: agentOverride } : source,
     timeoutInput: String(source.timeoutMinutes),
     maxTurnsInput: String(source.maxTurns),
     dirty: false,
@@ -48,14 +50,20 @@ function toDraftState(source: PiSettings): ModelDraftState {
 
 export function SettingsView({ section, onSelectSection, modelTaskId }: SettingsViewProps): JSX.Element {
   const agent = useAppStore(state => state.agentState);
+  const workspace = useAppStore(state => state.workspace);
+  // 任务级模型设置回显目标任务当前模型，而不是全局默认。
+  const taskModel = modelTaskId
+    ? workspace?.tasks.find(task => task.id === modelTaskId)?.participants[0]?.model
+    : undefined;
   const [modelDraft, setModelDraft] = useState<ModelDraftState | null>(() =>
-    agent ? toDraftState(agent.settings) : null,
+    agent ? toDraftState(agent.settings, taskModel) : null,
   );
   const agentSettingsKey = JSON.stringify(agent?.settings);
+  const taskModelKey = JSON.stringify(taskModel ?? null);
   useEffect(() => {
     if (!agent) return;
-    setModelDraft(current => (!current || !current.dirty ? toDraftState(agent.settings) : current));
-  }, [agentSettingsKey]);
+    setModelDraft(current => (!current || !current.dirty ? toDraftState(agent.settings, taskModel) : current));
+  }, [agentSettingsKey, taskModelKey]);
 
   return (
     <div className="settings-layout grid h-full min-h-0 grid-cols-[196px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] md:grid-cols-[236px_minmax(0,1fr)]">
@@ -104,17 +112,19 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
               setDraft={setModelDraft}
               modelTaskId={modelTaskId}
               onResetDraft={() => {
-                if (agent) setModelDraft(toDraftState(agent.settings));
+                if (agent) setModelDraft(toDraftState(agent.settings, taskModel));
               }}
             />
           ) : section === 'general' ? (
             <GeneralSection />
           ) : section === 'hotkey-companion' ? (
-            <HotkeyCompanionSection />
+            <HotkeyCompanionSection onOpenVoiceSettings={() => onSelectSection('voice')} />
           ) : section === 'browser' ? (
             <BrowserSection />
           ) : section === 'screen' ? (
             <ScreenSettingsSection />
+          ) : section === 'voice' ? (
+            <VoiceSettingsSection onOpenHotkeys={() => onSelectSection('hotkey-companion')} />
           ) : (
             <UpcomingCapabilitySection section={section} />
           )}

@@ -47,8 +47,9 @@ export const browserAgentSnapshotSchema = z.object({
 }).strict();
 export type BrowserAgentSnapshot = z.infer<typeof browserAgentSnapshotSchema>;
 
+export const taskTitleSchema = z.string().trim().min(1).max(160);
 export const taskRecordSchema = z.object({
-  id: z.uuid(), title: z.string().trim().min(1).max(160),
+  id: z.uuid(), title: taskTitleSchema,
   primarySessionId: z.uuid(), paused: z.boolean(), archivedAt: z.iso.datetime().nullable(), createdAt: z.string(), updatedAt: z.string(),
   browserOutcomeReviewedRunId: z.uuid().nullable().default(null),
 }).strict();

@@ -332,3 +332,172 @@ test('看屏产物拒绝路径穿越、伪造内容、跨事件与跨任务读�
     await f.close();
   }
 });
+
+test('魔数归一化：扩展名/MIME 误标或省略 mimeType 的 WebP 仍按真实格式暂存', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({ port: screenPort(), preferences: new ScreenPreferences(f.dataDirectory) });
+  const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.from('VP8 ')]);
+  try {
+    const misnamed = await capability.stageRawImage({
+      source: 'drop', label: '其实是 webp.jpg', mimeType: 'image/jpeg', bytes: webp,
+    });
+    assert.equal(misnamed.mimeType, 'image/webp');
+    assert.match(misnamed.previewDataUrl, /^data:image\/webp;base64,/);
+
+    const extensionless = await capability.stageRawImage({ source: 'paste', label: '粘贴图片', bytes: webp });
+    assert.equal(extensionless.mimeType, 'image/webp');
+
+    const run = capabilityRun(join(f.dataDirectory, 'browser-tasks', randomUUID()));
+    const consumed = await capability.consumeForRun(run, [misnamed.id], { ephemeral: false });
+    assert.deepEqual(consumed.images, [{ data: webp.toString('base64'), mimeType: 'image/webp' }]);
+    assert.equal(consumed.event.screenAttachments?.[0]?.path?.endsWith('.webp'), true);
+
+    await assert.rejects(capability.stageRawImage({
+      source: 'drop', label: '假图片', mimeType: 'image/png', bytes: Buffer.from('not an image'),
+    }), error => (error as { status?: number }).status === 415);
+  } finally {
+    capability.dispose();
+    await f.close();
+  }
+});
+
+test('createThumbnail 仅压缩预览，消费与持久化仍使用原始全量字节', async () => {
+  const f = await fixture();
+  const calls: Array<{ length: number; mimeType: string }> = [];
+  const capability = new ScreenCapability({
+    port: screenPort(),
+    preferences: new ScreenPreferences(f.dataDirectory),
+    createThumbnail: async (bytes, mimeType) => {
+      calls.push({ length: bytes.length, mimeType });
+      return { bytes: png.subarray(0, 40), mimeType: 'image/png' };
+    },
+  });
+  try {
+    const staged = await capability.stageCapture({ mode: 'cursor-display' });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.mimeType, 'image/png');
+    const preview = Buffer.from(staged.previewDataUrl.split(',')[1]!, 'base64');
+    assert.deepEqual(preview, png.subarray(0, 40));
+    assert.equal(staged.byteLength, png.length);
+    assert.equal(staged.mimeType, 'image/png');
+
+    const run = capabilityRun(join(f.dataDirectory, 'browser-tasks', randomUUID()));
+    const consumed = await capability.consumeForRun(run, [staged.id], { ephemeral: true });
+    assert.equal(consumed.images[0]!.data, png.toString('base64'));
+    await capability.commit(run.runId);
+
+    const invalidThumb = new ScreenCapability({
+      port: screenPort(), preferences: new ScreenPreferences(f.dataDirectory),
+      createThumbnail: async () => ({ bytes: Buffer.from('nope'), mimeType: 'image/png' }),
+    });
+    const fallback = await invalidThumb.stageCapture({ mode: 'cursor-display' });
+    assert.match(fallback.previewDataUrl, /^data:image\/png;base64,/);
+    assert.equal(Buffer.from(fallback.previewDataUrl.split(',')[1]!, 'base64').length, png.length);
+    invalidThumb.dispose();
+  } finally {
+    capability.dispose();
+    await f.close();
+  }
+});
+
+test('未消费的暂存图片超过 stagedTtlMs 后被惰性与定时清理，不设数量上限', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({
+    port: screenPort(), preferences: new ScreenPreferences(f.dataDirectory), stagedTtlMs: 40,
+  });
+  try {
+    const first = await capability.stageRawImage({ source: 'paste', label: '旧图', bytes: png });
+    await new Promise(resolveWait => setTimeout(resolveWait, 70));
+    const second = await capability.stageRawImage({ source: 'paste', label: '新图', bytes: png });
+    assert.deepEqual(capability.listStaged().map(image => image.id), [second.id]);
+    const run = capabilityRun(join(f.dataDirectory, 'browser-tasks', randomUUID()));
+    await assert.rejects(capability.consumeForRun(run, [first.id], { ephemeral: true }),
+      error => (error as { status?: number }).status === 404);
+
+    await new Promise(resolveWait => setTimeout(resolveWait, 90));
+    assert.deepEqual(capability.listStaged(), []);
+  } finally {
+    capability.shutdown();
+    await f.close();
+  }
+});
+
+test('C7：dispose 也必须清空暂存池，避免停机后图片常驻内存', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({
+    port: screenPort(), preferences: new ScreenPreferences(f.dataDirectory),
+  });
+  try {
+    await capability.stageRawImage({ source: 'paste', label: '图', bytes: png });
+    capability.dispose();
+    assert.deepEqual(capability.listStaged(), []);
+  } finally {
+    capability.shutdown();
+    await f.close();
+  }
+});
+
+test('S06-5 & S06-15：consumeForRun 与 restoreOnAbort 串行互斥防丢图与孤儿文件，shutdown 清理暂存池', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({
+    port: screenPort(),
+    preferences: new ScreenPreferences(f.dataDirectory),
+  });
+  const sessionDir = join(f.dataDirectory, 'browser-tasks', randomUUID());
+  const controller = new AbortController();
+  const run = {
+    session: { sessionId: randomUUID(), directory: sessionDir },
+    runId: randomUUID(),
+    signal: controller.signal,
+    active: () => !controller.signal.aborted,
+  };
+  try {
+    const first = await capability.stageRawImage({ source: 'paste', label: '图1', bytes: png });
+    const second = await capability.stageRawImage({ source: 'paste', label: '图2', bytes: png });
+    const consumePromise = capability.consumeForRun(run, [first.id, second.id], { ephemeral: false });
+    // Abort concurrently while consumeForRun is awaiting disk I/O
+    controller.abort();
+    const restorePromise = capability.restoreOnAbort(run.runId);
+    await assert.rejects(consumePromise, /停止/);
+    await restorePromise;
+    assert.deepEqual(
+      capability.listStaged().map(i => i.id).sort(),
+      [first.id, second.id].sort(),
+      '并发中止不得丢失暂存图片',
+    );
+    assert.deepEqual(await readdir(sessionDir).catch(() => []), [], '并发中止不得遗留孤儿文件');
+
+    capability.shutdown();
+    assert.deepEqual(capability.listStaged(), []);
+  } finally {
+    capability.shutdown();
+    await f.close();
+  }
+});
+
+test('⑤：Run 串行锁在队尾按身份清理，不残留也不误删后继锁', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({
+    port: screenPort(),
+    preferences: new ScreenPreferences(f.dataDirectory),
+  });
+  const sessionDir = join(f.dataDirectory, 'browser-tasks', randomUUID());
+  const run = capabilityRun(sessionDir);
+  const locks = capability as unknown as { locks: Map<string, Promise<unknown>> };
+  try {
+    for (let index = 0; index < 3; index += 1) {
+      const current = index === 0 ? run : capabilityRun(sessionDir);
+      const image = await capability.stageRawImage({ source: 'paste', label: `图${index}`, bytes: png });
+      await capability.consumeForRun(current, [image.id], { ephemeral: true });
+      // 同一个 Run 上并发排队：队尾清理必须按身份判定，不能把后继链一起删掉。
+      await Promise.all([
+        capability.restoreOnAbort(current.runId),
+        capability.restoreOnAbort(current.runId),
+      ]);
+      assert.equal(locks.locks.size, 0, '队列跑完必须按身份回收锁，否则每个 run 都会留下一条悬挂的 Promise 链');
+    }
+  } finally {
+    capability.shutdown();
+    await f.close();
+  }
+});

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, mkdtemp, rm, stat } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,7 +9,8 @@ import { _electron as electron } from 'playwright';
 
 if (process.platform !== 'darwin') throw new Error('package:smoke 目前只验证 macOS 产物。');
 
-const appBundle = process.env.GOALLEAD_APP ?? join(process.cwd(), 'release/mac-arm64/GoalLead.app');
+const archDir = process.arch === 'arm64' ? 'mac-arm64' : 'mac';
+const appBundle = process.env.GOALLEAD_APP ?? join(process.cwd(), 'release', archDir, 'GoalLead.app');
 const resources = join(appBundle, 'Contents/Resources');
 const extensionRoot = resolve(resources, 'extensions/chromium');
 const helperBinary = resolve(resources, 'native/walla-helper');
@@ -18,7 +19,18 @@ let app;
 try {
   await access(join(extensionRoot, 'manifest.json'));
   await access(helperBinary);
+  // helper 只能以 extraResources 形式存在；asar 里再出现一份会让签名与权限判定各说各话。
+  const asarContents = await readFile(join(resources, 'app.asar'));
+  assert.equal(asarContents.includes('dist/native/walla-helper'), false, 'app.asar 不得包含 dist/native/walla-helper 副本');
   assert.notEqual((await stat(helperBinary)).mode & 0o111, 0, 'walla-helper 必须可执行。');
+  const helperPlist = execFileSync('otool', ['-P', helperBinary], { encoding: 'utf8' });
+  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
+    assert.ok(helperPlist.includes(key), `walla-helper 二进制缺少内嵌 ${key}（tccd 只读取 helper 自身的 __TEXT,__info_plist）`);
+  }
+  const infoPlist = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', join(appBundle, 'Contents/Info.plist')], { encoding: 'utf8' }));
+  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
+    assert.ok(typeof infoPlist[key] === 'string' && infoPlist[key].length > 0, `打包产物 Info.plist 缺少 ${key}`);
+  }
   const helper = spawn(helperBinary, [], { stdio: ['pipe', 'pipe', 'pipe'] });
   const helperExited = new Promise((resolveExit, rejectExit) => {
     const timer = setTimeout(() => rejectExit(new Error('walla-helper 未在 shutdown 后退出。')), 10_000);
@@ -46,6 +58,7 @@ try {
   const ready = await nextMessage(message => message?.kind === 'event' && message?.event === 'ready');
   assert.equal(ready.v, 1);
   assert.ok(ready.capabilities.includes('display_geometry') && ready.capabilities.includes('drag_monitor'));
+  assert.ok(ready.capabilities.includes('native_speech'), 'walla-helper 必须声明 native_speech 能力');
   const pingId = `ping-${randomUUID()}`;
   helper.stdin.write(`${JSON.stringify({ v: 1, id: pingId, cmd: 'ping' })}\n`);
   const ping = await nextMessage(message => message?.kind === 'response' && message?.id === pingId);
@@ -58,9 +71,13 @@ try {
   const exitCode = await helperExited;
   lines.close();
   assert.equal(exitCode, 0);
-  const env = { ...process.env, GOALLEAD_USER_DATA_DIR: userData, GOALLEAD_BRIDGE_PORT: '0' };
-  delete env.ELECTRON_RUN_AS_NODE;
-  delete env.ELECTRON_RENDERER_URL;
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([k, v]) => k !== 'ELECTRON_RUN_AS_NODE' && k !== 'ELECTRON_RENDERER_URL' && typeof v === 'string',
+    ),
+  );
+  env.GOALLEAD_USER_DATA_DIR = userData;
+  env.GOALLEAD_BRIDGE_PORT = '0';
   app = await electron.launch({
     executablePath: join(appBundle, 'Contents/MacOS/GoalLead'),
     env,
@@ -78,6 +95,14 @@ try {
   ]);
   const page = pages.find(page => page.url().endsWith('?window=main'));
   assert.ok(page);
+  // 渲染进程的报错在打包产物里最容易静默消失：两个窗口都要盯着。
+  const pageErrors = [];
+  for (const window of pages) {
+    window.on('pageerror', error => pageErrors.push(`pageerror: ${error.message}`));
+    window.on('console', message => {
+      if (message.type() === 'error') pageErrors.push(`console: ${message.text()}`);
+    });
+  }
   await page.waitForTimeout(2_000);
   const state = await page.evaluate(() => ({
     title: document.title,
@@ -92,6 +117,28 @@ try {
   assert.equal('pairingToken' in bridge, false, 'Renderer 不得暴露任何配对凭证');
   assert.ok(Array.isArray(bridge.pairedBrowsers));
   assert.equal(resolve(bridge.extensionPath), extensionRoot);
+  const companion = await page.evaluate(async () => window.goallead.getCompanionState());
+  assert.equal(companion.helperStatus, 'ready', '打包产物里的 walla-helper 必须握手成功');
+  const voice = await page.evaluate(() => window.goallead.getVoiceState());
+  for (const key of ['phase', 'permissions', 'models', 'settings', 'workerStatus']) {
+    assert.ok(key in voice, `VoiceStateSnapshot 缺少 ${key}`);
+  }
+  assert.equal(typeof voice.audioLevel, 'number');
+  assert.equal(voice.helperSpeechAvailable, true, '打包产物里的 walla-helper 必须声明原生语音能力');
+  const voiceJson = JSON.stringify(voice);
+  for (const forbidden of ['pcm16', 'audioChunk', 'rawAudio', 'rt_', 'sk-']) {
+    assert.equal(voiceJson.includes(forbidden), false, `VoiceStateSnapshot 不得暴露原始音频或密钥: ${forbidden}`);
+  }
+  assert.deepEqual(pageErrors, [], '打包产物的渲染进程不得出现 console/page 错误');
+  // sherpa-onnx 是 asarUnpack 的原生模块：必须在打包后的资源路径里也能加载。
+  // 打包后的原生模块用产物自带的二进制以 ELECTRON_RUN_AS_NODE 加载：这才是真实运行时路径。
+  const sherpaProbe = spawnSync(
+    join(appBundle, 'Contents/MacOS/GoalLead'),
+    ['-e', 'try { process.stdout.write(String(Object.keys(require(process.argv[1])).length)); } catch (error) { process.stdout.write(`ERR ${error.code ?? error.message}`); }', join(resources, 'app.asar.unpacked/node_modules/sherpa-onnx-node')],
+    { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8' },
+  );
+  const sherpaLoadable = Number(sherpaProbe.stdout) > 0;
+  assert.equal(sherpaLoadable, true, `打包产物必须能加载 sherpa-onnx-node: ${sherpaProbe.stdout || sherpaProbe.stderr}`);
   console.log(`Package smoke passed: ${appBundle}`);
 } finally {
   await app?.close().catch(() => {});

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
@@ -11,6 +11,7 @@ let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
 
 afterEach(() => {
+  cleanup();
   unsubscribe?.();
   uninstall?.();
   unsubscribe = undefined;
@@ -378,7 +379,7 @@ describe('WALLA island drawer', () => {
     ]);
   });
 
-  test('语音槽位显示 Wave 2 提示且不破坏草稿', async () => {
+  test('语音槽位启动捕获并保留草稿', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     await mountCompanion(fake);
@@ -386,12 +387,11 @@ describe('WALLA island drawer', () => {
     await userEvent.type(input, '保留草稿');
 
     await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
-    expect(screen.getByRole('status')).toHaveTextContent('语音交互将在 Wave 2 接入');
-    expect(input).toHaveValue('保留草稿');
+    expect(fake.recordCalls('startVoiceCapture').at(-1)).toEqual([{ target: { kind: 'home' }, triggerMode: 'hands_free' }]);
+    expect(fake.companionState.surface).toBe('voice_listening');
 
-    await userEvent.click(screen.getByRole('button', { name: '语音播报' }));
-    expect(screen.getByRole('status')).toHaveTextContent('语音播报将在 Wave 2 接入');
-    expect(input).toHaveValue('保留草稿');
+    await act(async () => { await fake.cancelVoiceCapture(); });
+    await waitFor(() => expect(screen.getByTestId('companion-command-input')).toHaveValue('保留草稿'));
   });
 
   test('非图片投喂提示显示在抽屉中且可关闭', async () => {
@@ -567,7 +567,10 @@ describe('WALLA island drawer', () => {
     expect(input).toHaveValue('组合输入');
     await userEvent.keyboard('{Escape}');
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
-    expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]);
+    const dirtyCalls = fake.recordCalls('setCompanionDraftDirty').map(call => call[0]);
+    expect(dirtyCalls).toContainEqual({ dirty: true });
+    // S07-2：抽屉随收起卸载，必须把宿主的草稿保护归还，否则写穿透会被永久拒绝。
+    expect(dirtyCalls.at(-1)).toEqual({ dirty: false });
   });
 
   test('内层弹层优先消费 Esc，空草稿下一次 Esc 收拢抽屉', async () => {

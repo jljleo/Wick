@@ -138,3 +138,48 @@ test('BUG-0147：常驻会话 worker 将认证、额度与网络异常分类后�
     assert.equal(output.error, modelFailureMessage(output.failure!));
   }
 });
+
+test('S01-6 & S01-10：residentWorker close() 等待打开中的会话且截断超长 error，Pi 控制协议拒绝未知字段', async () => {
+  const { piWorkerOutputSchema } = await import('../src/pi/pi-contract.ts');
+  assert.equal(piWorkerOutputSchema.safeParse({ kind: 'done', extra: 1 }).success, false);
+  assert.equal(piWorkerOutputSchema.safeParse({
+    kind: 'catalog',
+    catalog: [{ id: 'p', name: 'P', authTypes: [], models: [], configured: true, extra: 1 }],
+  }).success, false);
+
+  const output: ResidentOutput[] = [];
+  let exited = false;
+  let closedSession = false;
+  let releaseOpen!: () => void;
+  const openGate = new Promise<void>(resolve => { releaseOpen = resolve; });
+  const worker = residentWorker(
+    message => output.push(message),
+    () => { exited = true; },
+    async () => {
+      await openGate;
+      return {
+        sessionFile: '/tmp/sessions/session.jsonl',
+        async run() { return { text: 'ok' }; },
+        async close() { closedSession = true; },
+      };
+    },
+  );
+  const openReq = worker.receive({
+    kind: 'agent_open',
+    input: {
+      agentId: randomUUID(), cwd: '/tmp/cwd', directory: '/tmp/agent', sessionDirectory: '/tmp/sessions',
+      sessionFile: null, instructions: '',
+      settings: { provider: 'fixture', model: 'model', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 },
+    },
+  });
+  const closeReq = worker.receive({ kind: 'agent_close' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(exited, false, '打开会话未落定前不得提前 exit');
+  releaseOpen();
+  await Promise.all([openReq, closeReq]);
+  assert.equal(closedSession, true);
+  assert.equal(exited, true);
+
+  const longErrorOutput = await runTurnThroughWorker(new UserError('x'.repeat(1500)));
+  assert.equal(longErrorOutput.error.length, 1000);
+});

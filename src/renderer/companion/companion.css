@@ -21,6 +21,8 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
 }
 
 .buddy-eye-lid {
+  /* view-box 原点会让眨眼沿画布中心缩放，眼睛看起来会平移；必须以自身盒为原点。 */
+  transform-box: fill-box;
   transform-origin: center;
   animation: buddy-blink 5.2s infinite;
 }
@@ -95,35 +97,6 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   box-shadow: var(--shadow-card);
   overflow: hidden;
   font-size: 14px;
-}
-
-.command-model {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--border-subtle, #2C2C32);
-  border-radius: 999px;
-  background: var(--bg-elevated, #232328);
-  color: var(--text-secondary, #ABA59B);
-  font-size: 12px;
-  font-weight: 500;
-  max-width: 190px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.command-model:hover {
-  background: var(--bg-hover, #26262B);
-  color: var(--text-primary, #F2EFE9);
-}
-
-.command-model.is-warning {
-  border-color: rgba(217, 132, 22, 0.38);
-  background: var(--accent-soft, rgba(217, 132, 22, 0.16));
-  color: var(--accent-text, #F4B44B);
 }
 
 .companion-btn {
@@ -312,6 +285,18 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   padding: 8px 12px;
 }
 
+.island-form-pill.island-surface-hover_peek {
+  width: min(352px, calc(100vw - 24px));
+  min-height: 40px;
+  padding: 6px 10px;
+  justify-content: center;
+  border-radius: 999px;
+}
+
+.island-form-notch.island-surface-hover_peek {
+  padding: 8px 12px 10px;
+}
+
 .island-surface-input {
   width: min(528px, calc(100vw - 24px));
   min-height: 176px;
@@ -344,9 +329,18 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 .island-form-pill.island-surface-desktop_control,
 .island-form-pill.island-surface-voice_listening {
   width: min(368px, calc(100vw - 24px));
-  min-height: 38px;
-  padding: 3px 12px;
+  min-height: 40px;
+  padding: 5px 12px;
   border-radius: 999px;
+}
+
+.island-form-pill.island-surface-voice_listening.is-voice-error {
+  width: min(460px, calc(100vw - 24px));
+  padding: 6px 12px;
+}
+
+.island-form-notch.island-surface-voice_listening.is-voice-error {
+  padding: 8px 14px 10px;
 }
 
 .island-surface-desktop_control {
@@ -367,8 +361,29 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-form-pill .island-wings-grid {
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+
+.island-voice-error-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+}
+
+.island-voice-error-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.island-voice-error-row .island-reserved-right {
+  flex-shrink: 0;
+  padding-right: 0;
 }
 
 .island-notch-safe-zone {
@@ -480,28 +495,6 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 .island-reserved-left { padding-left: 4px; }
 .island-reserved-right { justify-content: flex-end; padding-right: 4px; }
 
-.island-voice-bars {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 16px;
-  flex-shrink: 0;
-}
-
-.island-voice-bars i {
-  display: block;
-  width: 2px;
-  border-radius: 999px;
-  background: #F4B44B;
-  animation: island-voice 900ms ease-in-out infinite alternate;
-}
-
-.island-voice-bars i:nth-child(1) { height: 6px; }
-.island-voice-bars i:nth-child(2) { height: 12px; animation-delay: 90ms; }
-.island-voice-bars i:nth-child(3) { height: 16px; animation-delay: 180ms; }
-.island-voice-bars i:nth-child(4) { height: 10px; animation-delay: 270ms; }
-.island-voice-bars i:nth-child(5) { height: 5px; animation-delay: 360ms; }
-
 .island-hover-actions {
   display: flex;
   align-items: center;
@@ -529,6 +522,95 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 .island-hover-action:focus-visible {
   outline: 2px solid #F4B44B;
   outline-offset: 1px;
+}
+
+.island-hover-voice {
+  flex: 0 0 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.island-voice-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: #F4B44B;
+  box-shadow: 0 0 10px rgba(244, 180, 75, 0.7);
+}
+
+.island-voice-meter {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.island-voice-meter i {
+  width: 2px;
+  border-radius: 999px;
+  background: #F4B44B;
+  transition: height 120ms ease-out;
+}
+
+.island-voice-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #F5F2EC;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.island-voice-action:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.island-voice-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.island-voice-action:focus-visible {
+  outline: 2px solid #F4B44B;
+  outline-offset: 1px;
+}
+
+.island-voice-guide {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border: 1px solid rgba(244, 180, 75, 0.28);
+  border-radius: 999px;
+  background: rgba(244, 180, 75, 0.14);
+  color: #F4B44B;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.island-voice-guide:hover {
+  background: rgba(244, 180, 75, 0.22);
+  border-color: rgba(244, 180, 75, 0.42);
+}
+
+.island-voice-guide:focus-visible {
+  outline: 2px solid #F4B44B;
+  outline-offset: 1px;
+}
+
+.island-voice-error {
+  color: #F4B44B;
 }
 
 .island-drop-zone {
@@ -584,12 +666,27 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-quicklook-body {
+  display: flex;
+  flex-direction: column;
   width: 100%;
   height: min(460px, calc(100vh - var(--island-safe-top) - 24px));
-  overflow: hidden;
+  /* 预览体内部有输入框，裁切会把最后一行压掉 8px。 */
+  overflow: visible;
   border: 0;
   border-radius: 10px;
   background: #171719;
+}
+
+/* 岛窗里的弹窗不能铺满整块透明窗口：遮罩透明，内容贴顶并让出安全区。 */
+html:has(.companion-root) :where(.fixed.inset-0)[data-state="open"] {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+/* 只处理应用对话框；Radix 的 popover 也是 role=dialog，绝不能改写它的定位。 */
+html:has(.companion-root) [data-dialog-content="true"] {
+  top: max(12px, var(--island-safe-top, 12px));
+  max-height: calc(100vh - var(--island-safe-top, 0px) - 24px);
 }
 
 .island-surface-input:has(.island-quicklook-body) {
@@ -623,7 +720,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 
 [data-reduce-motion="true"] .island-shell,
 [data-reduce-motion="true"] .island-pulse-dot,
-[data-reduce-motion="true"] .island-voice-bars i,
+[data-reduce-motion="true"] .island-voice-meter i,
 [data-reduce-motion="true"] .island-ear {
   animation: none !important;
   transition: none !important;
@@ -632,7 +729,6 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 @media (prefers-reduced-motion: reduce) {
   .island-shell,
   .island-pulse-dot,
-  .island-voice-bars i,
   .island-ear {
     animation: none !important;
     transition: none !important;

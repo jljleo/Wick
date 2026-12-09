@@ -41,13 +41,16 @@ export function TaskDetail({
   const detail = useAppStore(state => state.taskDetails[task.id]);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
+  const forgetTask = useAppStore(state => state.forgetTask);
   const [title, setTitle] = useState(task.title);
   const skipBlur = useRef(false);
   const renaming = useRef(false);
+  const composing = useRef(false);
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const pinnedBottomRef = useRef(true);
@@ -67,14 +70,15 @@ export function TaskDetail({
   }, [task.id, refreshTask]);
 
   const messageCount = detail?.messages.length ?? 0;
+  const eventCount = detail?.events.length ?? 0;
   useEffect(() => {
     const el = contentRef.current;
     if (!el || !pinnedBottomRef.current) return;
     el.scrollTo?.({ top: el.scrollHeight });
-  }, [task.id, messageCount]);
+  }, [task.id, messageCount, eventCount]);
 
   const rename = async () => {
-    if (renaming.current) return;
+    if (renaming.current || composing.current) return;
     const next = title.trim();
     if (!next || next.length > 160) {
       setTitle(task.title);
@@ -105,8 +109,11 @@ export function TaskDetail({
     try {
       await action();
       await refreshWorkspace();
-      if (deleted) onSelectTask(null);
-      else await refreshTask(task.id);
+      if (deleted) {
+        setDeleteOpen(false);
+        forgetTask(task.id);
+        onSelectTask(null);
+      } else await refreshTask(task.id);
     } catch (caught) {
       setError(formatUiError(caught).message);
     } finally {
@@ -157,6 +164,8 @@ export function TaskDetail({
                 title="点击编辑任务标题"
                 value={title}
                 onChange={event => setTitle(event.target.value)}
+                onCompositionStart={() => { composing.current = true; }}
+                onCompositionEnd={() => { composing.current = false; }}
                 onBlur={() => {
                   if (skipBlur.current) {
                     skipBlur.current = false;
@@ -165,6 +174,10 @@ export function TaskDetail({
                   void rename();
                 }}
                 onKeyDown={event => {
+                  if (event.key === 'Enter' && event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    return;
+                  }
                   if (event.key === 'Escape') {
                     skipBlur.current = true;
                     setTitle(task.title);
@@ -239,7 +252,11 @@ export function TaskDetail({
                 </PopoverMenuItem>
               </PopoverContent>
             </Popover>
-            <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+            <AlertDialog open={deleteOpen} onOpenChange={next => {
+              // 删除确认框必须等异步删除落定再关：失败时要留在原地看错误。
+              if (!next && deleting) return;
+              setDeleteOpen(next);
+            }}>
               <AlertDialogContent onCloseAutoFocus={event => {
                 event.preventDefault();
                 moreButtonRef.current?.focus();
@@ -255,7 +272,15 @@ export function TaskDetail({
                     <Button type="button" variant="secondary">取消</Button>
                   </AlertDialogCancel>
                   <AlertDialogAction asChild>
-                    <Button type="button" variant="danger" onClick={() => void run(() => getDesktopApi().deleteTask({ taskId: task.id }), true)}>
+                    <Button
+                      type="button"
+                      variant="danger"
+                      disabled={working}
+                      onClick={() => {
+                        setDeleting(true);
+                        void run(() => getDesktopApi().deleteTask({ taskId: task.id }), true).finally(() => setDeleting(false));
+                      }}
+                    >
                       确认删除
                     </Button>
                   </AlertDialogAction>

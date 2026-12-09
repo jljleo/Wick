@@ -7,13 +7,16 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createHostApp } from '../src/electron/host-app.ts';
+import { applyHelperStatusToVoice, createHostApp } from '../src/electron/host-app.ts';
+import type { VoiceStateSnapshot } from '../src/voice/voice-contract.ts';
 import type { HostAgentRuntime, HostMenu, HostOs, HostTray, HostWindow } from '../src/electron/host-app.ts';
 import type { AgentOpen } from '../src/core/agent-contract.ts';
 import type { TurnInput } from './agent-fixture.ts';
 import { BROWSER_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import type { TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/storage/workspace-contract.ts';
 import { IPC_MANIFEST } from '../src/electron/ipc-manifest.ts';
+import { registerIpcActions } from '../src/electron/ipc-actions.ts';
+import type { IpcActionDependencies, IpcInvokeMeta, RegisterIpcAction } from '../src/electron/ipc-actions.ts';
 import { Store, TASK_DATABASE } from '../src/storage/store.ts';
 
 const testDisplay = {
@@ -32,6 +35,8 @@ async function until(predicate: () => boolean | Promise<boolean>) {
 
 // Production main/Store/Workbench run unchanged. Electron OS surfaces and the Pi transport are the only test doubles.
 test('production Browser Agent IPC：无项目任务主链、任务管理和安全边界', async () => {
+  // 截图文件名必须符合 browser-<id>.png 契约。
+  const shot = `browser-${randomUUID()}.png`;
   const root = await mkdtemp(join(tmpdir(), 'goallead-main-ipc-'));
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   const profile = join(root, 'profile');
@@ -61,6 +66,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     authRunning: false,
     ready: false,
     loadMainGate: null as Promise<void> | null,
+    failMainLoads: 0,
     quit: false,
     failClose: false,
     hotkeyConflict: false,
@@ -119,7 +125,15 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       };
       harness.windows.push(this);
     }
-    async loadURL(url: string) { this.webContents.mainFrame.url = url; if (harness.windows.length === 2) harness.ready = true; if (harness.windows.length > 2 && harness.loadMainGate) await harness.loadMainGate; }
+    async loadURL(url: string) {
+      if (harness.failMainLoads > 0 && url.includes('window=main')) {
+        harness.failMainLoads -= 1;
+        throw new Error('main load failed');
+      }
+      this.webContents.mainFrame.url = url;
+      if (harness.windows.length === 2) harness.ready = true;
+      if (harness.windows.length > 2 && harness.loadMainGate) await harness.loadMainGate;
+    }
     getBounds() { return { ...this.bounds }; }
     setBounds(next: { x: number; y: number; width: number; height: number }) {
       this.boundsWrites += 1;
@@ -145,6 +159,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       return false;
     }
     isDestroyed() { return this.destroyed; }
+    destroy() { if (this.destroyed) return; this.destroyed = true; this.emit('closed'); }
     restore() {}
     focus() { this.focusCount += 1; }
     moveTop() {}
@@ -305,7 +320,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
             kind: 'change', text: '浏览器执行完成 · research', exitCode: 0,
             browserAction: {
               name: 'click', browserId: 'fixture-browser', tabId: 1, outcome: 'completed',
-              summary: '已点击 research 页面', screenshot: 'shot.png',
+              summary: '已点击 research 页面', screenshot: shot,
             },
           });
           request.onEvent({ kind: 'message', text: '流式片段', exitCode: null });
@@ -335,7 +350,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
               });
             } finally { harness.holding = false; }
           }
-          return { text: `Agent 回复：${request.text}` };
+          // Ticket 02：页面元数据走独立 contextPrompt，模型看到的仍是「元数据 + 用户原文」。
+          return { text: `Agent 回复：${request.contextPrompt ?? ''}${request.text}` };
         },
       };
     }
@@ -413,7 +429,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.showCount, 0);
     assert.equal(window.focusCount, 0);
     assert.equal(mainWindow.isVisible(), true);
-    assert.equal(mainWindow.showCount, 1);
+    // S05-11：冷启动不得抢焦点，只能用 showInactive 显示工作台。
+    assert.equal(mainWindow.showCount, 0);
+    assert.equal(mainWindow.inactiveCount, 1);
+    assert.equal(mainWindow.focusCount, 0);
     assert.deepEqual(harness.refreshes, [{ force: false }], '窗口打开后应后台执行常规自动检查');
     const beforeAsyncAgent = harness.pushed.length;
     harness.agentChanged?.();
@@ -681,7 +700,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.ok(first.messages.every(message => message.sessionId === task.primarySessionId));
     assert.deepEqual((await detail(other.id)).messages, []);
     assert.ok(first.events.some(event => event.kind === 'message'));
-    const screenshotEvent = first.events.find(event => event.browserAction?.screenshot === 'shot.png');
+    const screenshotEvent = first.events.find(event => event.browserAction?.screenshot === shot);
     assert.ok(screenshotEvent);
     assert.equal(screenshotEvent.agentId, task.primarySessionId);
     assert.equal(screenshotEvent.browserAction?.name, 'click');
@@ -701,10 +720,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const browserDirectory = join(profile, 'data', 'browser-tasks', task.primarySessionId);
     await mkdir(browserDirectory, { recursive: true });
     await writeFile(
-      join(browserDirectory, 'shot.png'),
+      join(browserDirectory, shot),
       Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
     );
-    const screenshot = { taskId: task.id, sessionId: task.primarySessionId, eventId: screenshotEvent.id, path: 'shot.png' };
+    const screenshot = { taskId: task.id, sessionId: task.primarySessionId, eventId: screenshotEvent.id, path: shot };
     assert.match(await value('tasks:screenshot', screenshot) as string, /^data:image\/png;base64,/);
     await rejected('tasks:screenshot', { ...screenshot, path: '../outside.png' }, 'GOALLEAD_403');
     await rejected('tasks:screenshot', { ...screenshot, path: 'unregistered.png' }, 'GOALLEAD_403');
@@ -1072,7 +1091,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       taskId: task.id, text: '关闭标签后的新发送', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 8 },
     }, 'GOALLEAD_404');
 
-    await rejected('browser:open-tab', { browserId: 'chrome-1', url: 'javascript:alert(1)' }, 'GOALLEAD_400');
+    // Ticket 02（S04-8）：打开标签页在 IPC 边界就用 safeUrl 拒绝非 HTTP(S) 链接。
+    await rejected('browser:open-tab', { browserId: 'chrome-1', url: 'javascript:alert(1)' }, 'INVALID_INPUT');
     await rejected('browser:open-tab', { browserId: 'chrome-1', url: 'https://example.com/', extra: true }, 'INVALID_INPUT');
     await rejected('browser:focus-tab', { browserId: 'chrome-1', tabId: -1 }, 'INVALID_INPUT');
     const untrustedTree = await call('browser:tree', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
@@ -1091,6 +1111,9 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       'window:companion-move', 'window:companion-resize', 'window:companion-menu']) {
       assert.equal(harness.handlers.has(legacy), false, `${legacy} 必须已从 IPC 合约删除`);
     }
+    // 主窗打开但未聚焦（用户在其它应用）时，后台完成的任务必须以投递卡出现
+    const backgroundCompanion = await value('window:companion-state') as { surface: string };
+    assert.equal(backgroundCompanion.surface, 'delivery', '主窗未聚焦时后台完成必须在灵动岛投递');
     const initialCompanion = await value('window:companion-state') as {
       surface: string; drawerOpen: boolean; drawerTab: string; stealth: boolean;
       hotkey: string; hotkeyConflict: boolean;
@@ -1100,7 +1123,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
         canvasWidth: number; canvasHeight: number;
       };
     };
-    assert.equal(initialCompanion.surface, 'idle');
+    assert.equal(initialCompanion.surface, 'delivery');
     assert.equal(initialCompanion.drawerOpen, false);
     assert.equal(initialCompanion.drawerTab, 'chat');
     assert.equal(initialCompanion.stealth, false);
@@ -1136,7 +1159,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.focusCount, 0, 'IPC 表面切换不得强抢焦点');
     const idleAgain = await value('window:companion-surface', { action: 'collapse' }) as typeof initialCompanion;
     assert.equal(idleAgain.drawerOpen, false);
-    assert.equal(idleAgain.surface, 'idle');
+    assert.equal(idleAgain.surface, 'delivery', '未读投递仍在时收起抽屉应回到投递卡');
     await rejected('window:companion-surface', { action: 'open_preview', taskId: 'invalid' }, 'INVALID_INPUT');
     await rejected('window:companion-surface', { action: 'open_drawer', tab: 'bogus' }, 'INVALID_INPUT');
     await rejected('window:companion-surface', { action: 'open_drawer', taskId: 'invalid' }, 'INVALID_INPUT');
@@ -1155,6 +1178,9 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await rejected('window:companion-hover', { hovering: 'yes' }, 'INVALID_INPUT');
     await rejected('window:companion-surface', { action: 'open_preview', taskId: 'not-uuid' }, 'INVALID_INPUT');
     await rejected('window:companion-surface', { action: 'collapse', extra: true }, 'INVALID_INPUT');
+    const unreadNow = (await value('window:companion-state') as { unreadTaskIds?: string[] }).unreadTaskIds ?? [];
+    assert.ok(unreadNow.length > 0);
+    await value('window:companion-surface', { action: 'dismiss_delivery', clearUnreadTaskIds: unreadNow });
     const hovered = await value('window:companion-hover', { hovering: true }) as typeof initialCompanion;
     assert.equal(hovered.surface, 'hover_peek');
     await value('window:companion-hover', { hovering: false });
@@ -1165,9 +1191,9 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(drawer.drawerOpen, true);
     assert.equal(drawer.drawerTab, 'chat');
     assert.equal(drawer.surface, 'input');
-    assert.deepEqual(window.ignoreMouseEvents.at(-1), { ignore: false });
+    assert.deepEqual(window.ignoreMouseEvents.at(-1), { ignore: false }, '渲染层命中卡片时保持可点击');
     await value('window:companion-mouse-passthrough', { ignore: true });
-    assert.deepEqual(window.ignoreMouseEvents.at(-1), { ignore: false }, '宿主不得在高交互表面放行点击穿透');
+    assert.deepEqual(window.ignoreMouseEvents.at(-1), { ignore: true, forward: true }, '渲染层离开卡片后可恢复点击穿透');
     const previewSurface = await value('window:companion-surface', { action: 'open_preview', taskId: previewTaskId }) as typeof initialCompanion;
     assert.equal(previewSurface.drawerTab, 'tasks');
     assert.equal(previewSurface.surface, 'input');
@@ -1255,12 +1281,13 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.destroyed, false);
     const focusBeforeMain = window.focusCount;
     await value('window:main-open', { view: 'settings', settingsSection: 'browser' });
-    assert.equal(mainWindow.showCount, 2);
+    // 冷启动走 showInactive，所以这里计数从 1 开始（S05-11）。
+    assert.equal(mainWindow.showCount, 1);
     assert.equal(mainWindow.focusCount, 1);
     assert.equal(window.focusCount, focusBeforeMain);
     assert.ok(harness.pushed.some(item => JSON.stringify(item.payload) === JSON.stringify({ kind: 'navigate', view: 'settings', settingsSection: 'browser' })));
     harness.app.emit('activate');
-    assert.equal(mainWindow.showCount, 3);
+    assert.equal(mainWindow.showCount, 2);
     assert.equal(window.focusCount, focusBeforeMain);
     await value('window:companion-surface', { action: 'open_drawer', tab: 'chat' });
     mainWindow.emit('focus');
@@ -1314,15 +1341,87 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
 
     mainWindow.destroyed = true;
     mainWindow.emit('closed');
+    // S05-10：主窗加载失败必须销毁半成品窗口并允许重试，而不是留下死窗口。
+    harness.failMainLoads = 1;
+    await call('window:main-open', { view: 'workbench' });
+    await until(() => harness.windows.at(-1)?.destroyed === true);
+    assert.equal(harness.windows.at(-1)?.destroyed, true, '加载失败的主窗必须销毁并允许重试');
     let releaseMain: (() => void) | undefined;
     harness.loadMainGate = new Promise<void>(resolve => { releaseMain = resolve; });
     await value('window:main-open', { view: 'workbench' });
     await value('window:main-open', { view: 'settings', settingsSection: 'browser' });
     assert.ok(releaseMain);
     releaseMain();
-    await until(() => harness.windows.length === 3 && harness.windows[2]!.focusCount === 1);
-    assert.equal(harness.windows[2]?.webContents.mainFrame.url, 'goallead://app/index.html?window=main');
-    assert.ok(harness.pushed.some(item => item.window === harness.windows[2] && JSON.stringify(item.payload) === JSON.stringify({ kind: 'navigate', view: 'settings', settingsSection: 'browser' })));
+    await until(() => harness.windows.length === 4 && harness.windows[3]!.focusCount === 1);
+    assert.equal(harness.windows[3]?.webContents.mainFrame.url, 'goallead://app/index.html?window=main');
+    // 冷启动导航只有单一来源：新主窗调用 getCompanionState 时取走 pendingNavigation
+    const reopenedMain = harness.windows[3]!;
+    const reopenedEvent = { sender: reopenedMain.webContents, senderFrame: reopenedMain.webContents.mainFrame };
+    const firstRead = await call('window:companion-state', undefined, reopenedEvent);
+    assert.ok(firstRead.ok);
+    assert.deepEqual((firstRead as { value: { pendingNavigation?: unknown } }).value.pendingNavigation, { view: 'settings', settingsSection: 'browser' });
+    const secondRead = await call('window:companion-state', undefined, reopenedEvent);
+    assert.ok(secondRead.ok);
+    assert.equal((secondRead as { value: { pendingNavigation?: unknown } }).value.pendingNavigation, undefined);
+    // Ticket 04 语音链路：IPC 严格校验、状态广播、失败降级与双向快捷键冲突保护。
+    type VoiceSnapshot = {
+      phase: string;
+      settings: { voiceHotkey: string; ttsEnabled: boolean; autoSendAfterTranscription: boolean };
+      models: Record<string, { id: string }>;
+      error: { code: string; message: string } | null;
+    };
+    const voice = await value('voice:get-state') as VoiceSnapshot;
+    assert.equal(voice.phase, 'idle');
+    assert.equal(voice.settings.voiceHotkey, 'RightOption');
+    assert.equal(voice.settings.autoSendAfterTranscription, true);
+    assert.deepEqual(Object.keys(voice.models).sort(), ['stt-sensevoice-int8', 'tts-kokoro-zh-en-int8', 'vad-silero']);
+    const voiceSettings = { ...voice.settings, version: 1 };
+    await rejected('voice:set-settings', { ...voiceSettings, ttsSpeed: 9 }, 'INVALID_INPUT');
+    await rejected('voice:set-settings', { ...voiceSettings, extra: true }, 'INVALID_INPUT');
+    await rejected('voice:start-capture', { target: { kind: 'task', taskId: '  ' } }, 'INVALID_INPUT');
+    await rejected('voice:start-capture', { target: { kind: 'home' }, extra: true }, 'INVALID_INPUT');
+    await rejected('voice:download-model', { modelId: 'nope' }, 'INVALID_INPUT');
+    await rejected('voice:open-permission-settings', { kind: 'camera' }, 'INVALID_INPUT');
+
+    const pushedBeforeVoice = harness.pushed.length;
+    const updatedVoice = await value('voice:set-settings', {
+      ...voiceSettings, voiceHotkey: 'Alt+Shift+V', ttsEnabled: false,
+    }) as VoiceSnapshot;
+    assert.equal(updatedVoice.settings.voiceHotkey, 'Alt+Shift+V');
+    assert.equal(updatedVoice.settings.ttsEnabled, false);
+    assert.equal(harness.shortcuts.has('Alt+Shift+V'), true, '组合键语音快捷键必须注册为全局快捷键');
+    const voiceStateTargets = new Set(
+      harness.pushed.slice(pushedBeforeVoice).filter(item => item.channel === 'voice:state').map(item => item.window),
+    );
+    assert.equal(voiceStateTargets.size, 2, '语音状态必须广播到两个窗口');
+
+    // 双快捷键互不覆盖：伴侣窗换键后语音组合键仍在，反之亦然（两侧组合互斥，冲突守卫只在越界时兜底）。
+    await value('window:companion-hotkey', { hotkey: 'CommandOrControl+Shift+K' });
+    assert.equal(harness.shortcuts.has('CommandOrControl+Shift+K'), true);
+    assert.equal(harness.shortcuts.has('Alt+Shift+V'), true, '伴侣窗快捷键不得覆盖语音快捷键');
+    assert.equal((await value('voice:get-state') as VoiceSnapshot).settings.voiceHotkey, 'Alt+Shift+V');
+    assert.equal((await value('window:companion-state') as { hotkey: string }).hotkey, 'CommandOrControl+Shift+K');
+    await value('window:companion-hotkey', { hotkey: 'Alt+Shift+Space' });
+
+    const failedCapture = await value('voice:start-capture', { target: { kind: 'home' } }) as VoiceSnapshot;
+    assert.equal(failedCapture.phase, 'error', '无麦克风授权时必须降级为可见错误而不是抛出异常');
+    assert.equal(failedCapture.error?.code, 'microphone_denied');
+    assert.equal(harness.shortcuts.has('Escape'), false, '错误横幅期间不得劫持全局 Escape');
+    assert.equal(harness.shortcuts.has('Escape'), false);
+    await value('voice:cancel-capture');
+    await until(() => !harness.shortcuts.has('Escape'));
+    assert.equal((await value('voice:get-state') as VoiceSnapshot).phase, 'idle');
+    const cancelledVoice = await value('voice:cancel-capture') as VoiceSnapshot;
+    assert.equal(cancelledVoice.phase, 'idle');
+    assert.equal(cancelledVoice.error, null);
+    assert.equal((await value('voice:stop-capture') as VoiceSnapshot).phase, 'idle');
+    assert.equal((await value('voice:stop-playback') as VoiceSnapshot).phase, 'idle');
+    const restoredVoice = await value('voice:set-settings', {
+      ...voiceSettings, voiceHotkey: 'RightOption', ttsEnabled: true,
+    }) as VoiceSnapshot;
+    assert.equal(restoredVoice.settings.voiceHotkey, 'RightOption');
+    assert.equal(harness.shortcuts.has('Alt+Shift+V'), false, '切换回系统语音键时必须注销组合键全局快捷键');
+
     window.webContents.emit('destroyed');
     completedMainAssertions = true;
   } catch (error) {
@@ -1548,6 +1647,10 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     await assert.rejects(hostApp.shutdown(), /runtime shutdown failed/);
     assert.equal(harness.quit, false, '公开 shutdown 不得伪造原生退出');
     assert.equal(app.listenerCount('before-quit'), 1, '失败后必须保留原生退出重试入口');
+    // S05-1：可重试收尾失败时，宿主不可逆资源必须全部存活，才能原地重试。
+    assert.equal(harness.trays[0]?.destroyed, false, '可重试收尾失败后不得销毁托盘');
+    assert.equal(harness.shortcuts.size, 1, '可重试收尾失败后必须保留全局热键');
+    assert.equal(handlers.size > 0, true, '可重试收尾失败后必须保留 IPC 处理器');
 
     await Promise.all([hostApp.shutdown(), hostApp.shutdown()]);
     await hostApp.shutdown();
@@ -1725,4 +1828,183 @@ test('启动失败会释放 helper、全局热键、运行时、桥接和 IPC �
     await hostApp.shutdown().catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
+});
+
+// LIVE-2：walla-helper 崩溃/降级时，聆听与播报状态必须干净退出，绝不挂在 listening 上。
+test('helper 降级或退出时把语音从聆听/播报中干净释放', () => {
+  const makeVoice = (phase: string) => {
+    let current = phase;
+    const stt: string[] = [];
+    const playback: string[] = [];
+    return {
+      stt,
+      playback,
+      get phase() { return current; },
+      getState: () => ({ phase: current }) as unknown as VoiceStateSnapshot,
+      handleNativeSttError(error: { code: string }) {
+        if (current === 'idle') return;
+        stt.push(error.code);
+        current = 'error';
+      },
+      handlePlaybackEnded(reason: 'completed' | 'interrupted' | 'error') {
+        if (current !== 'speaking') return;
+        playback.push(reason);
+        current = 'error';
+      },
+    };
+  };
+
+  for (const phase of ['starting', 'listening', 'transcribing']) {
+    const voice = makeVoice(phase);
+    applyHelperStatusToVoice('degraded', voice);
+    assert.equal(voice.phase, 'error', `${phase} 必须离开聆听链路`);
+    assert.deepEqual(voice.stt, ['helper_unavailable']);
+    assert.deepEqual(voice.playback, []);
+  }
+
+  const speaking = makeVoice('speaking');
+  applyHelperStatusToVoice('unsupported', speaking);
+  assert.equal(speaking.phase, 'error');
+  assert.deepEqual(speaking.playback, ['error']);
+  assert.deepEqual(speaking.stt, []);
+
+  const idle = makeVoice('idle');
+  applyHelperStatusToVoice('degraded', idle);
+  assert.equal(idle.phase, 'idle');
+  assert.deepEqual(idle.stt, []);
+
+  const ready = makeVoice('listening');
+  applyHelperStatusToVoice('ready', ready);
+  assert.equal(ready.phase, 'listening');
+
+  applyHelperStatusToVoice('degraded', null);
+});
+
+// Track D: bridge restart and model-config locks are unit-checked against the registry contract.
+test('restartBrowserBridge 注册且模型配置锁只按 configurationLocked 与运行中供应商判定', async () => {
+  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const registerAction = (<T,>(method: string, _schema: unknown, operation: (input: T) => unknown) => {
+    handlers.set(method, operation as (input: unknown) => Promise<unknown>);
+  }) as unknown as RegisterIpcAction;
+  const info = { running: true, port: 8765, error: null, extensionPath: '/tmp/ext', pairedBrowsers: [] };
+  let configurationLocked = false;
+  let restarts = 0;
+  const runningTask = {
+    id: randomUUID(), title: 't', status: 'running', archivedAt: null, participants: [
+      { sessionId: randomUUID(), name: 'a', model: { provider: 'anthropic', model: 'x', thinkingLevel: 'off' }, skillIds: [], toolIds: [], status: 'running', action: null, error: null },
+    ],
+  };
+  const dependencies = {
+    lead: { workspace: () => ({ tasks: [runningTask], skills: [], busy: true }) },
+    companion: { broadcastSync: () => {} },
+    store: {},
+    agentRuntime: { snapshot: () => ({ configurationLocked }) },
+    browserBridge: {},
+    openExternal: async () => {},
+    revealBrowserExtension: async () => {},
+    reportRendererEvent: () => {},
+    restartBrowserBridge: async () => { restarts += 1; return info; },
+  } as unknown as IpcActionDependencies;
+  registerIpcActions(registerAction, dependencies);
+
+  assert.equal(handlers.has('restartBrowserBridge'), true, '重启桥接必须走统一 IPC 注册');
+  assert.deepEqual(await handlers.get('restartBrowserBridge')?.(undefined), info);
+  assert.equal(restarts, 1);
+
+  const rejects = async (method: string, input: unknown) => {
+    await assert.rejects(async () => handlers.get(method)?.(input), /设置或认证进行中/);
+  };
+  configurationLocked = true;
+  await rejects('refreshProviders', undefined);
+  await rejects('selectModel', { agent: {}, model: {} });
+  await rejects('connectProvider', { provider: 'anthropic' });
+  await rejects('disconnectProvider', { provider: 'openai' });
+  await rejects('testProviderConnection', { provider: 'anthropic', model: 'x' });
+  configurationLocked = false;
+
+  await handlers.get('testProviderConnection')?.({ provider: 'anthropic', model: 'x' }).then(
+    () => assert.fail('没有 testConnection 依赖时必须显式失败，而不是静默通过'),
+    error => assert.match(String(error), /testConnection/),
+  );
+  await assert.rejects(async () => handlers.get('disconnectProvider')?.({ provider: 'anthropic' }), /正在被运行中的任务使用/);
+});
+
+test('S05-4：[X-3] 语音采集的发送方来源按每次调用传入，不落在共享字段上', async () => {
+  const operations = new Map<string, (input: unknown, meta: { senderIsMain: boolean }) => Promise<unknown>>();
+  const registerAction = (<T,>(method: string, _schema: unknown, operation: (input: T, meta: IpcInvokeMeta) => unknown) => {
+    operations.set(method, operation as (input: unknown, meta: { senderIsMain: boolean }) => Promise<unknown>);
+  }) as unknown as RegisterIpcAction;
+  const seen: Array<{ target: unknown; senderIsMain: boolean }> = [];
+  const voice = {
+    getState: async () => ({ settings: { voiceHotkey: 'RightOption' } }),
+    startCapture: async (input: { target: unknown }, meta: IpcInvokeMeta) => {
+      seen.push({ target: input.target, senderIsMain: meta.senderIsMain });
+      return { phase: 'listening' };
+    },
+  };
+  registerIpcActions(registerAction, {
+    lead: { workspace: () => ({ tasks: [], skills: [], busy: false }) },
+    companion: { broadcastSync: () => {} },
+    store: {},
+    agentRuntime: { snapshot: () => ({ configurationLocked: false }) },
+    browserBridge: {},
+    openExternal: async () => {},
+    revealBrowserExtension: async () => {},
+    reportRendererEvent: () => {},
+    voice,
+  } as unknown as IpcActionDependencies);
+  const start = operations.get('startVoiceCapture');
+  assert.ok(start);
+  await start({ target: { kind: 'home' } }, { senderIsMain: true });
+  await start({ target: { kind: 'home' } }, { senderIsMain: false });
+  assert.deepEqual(seen.map(item => item.senderIsMain), [true, false], 'senderIsMain 必须按调用传递');
+});
+
+test('selectTaskModel 只切换目标任务模型且不写全局配置，执行中的任务本身返回 409', async () => {
+  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const registerAction = (<T,>(method: string, _schema: unknown, operation: (input: T) => unknown) => {
+    handlers.set(method, operation as (input: unknown) => Promise<unknown>);
+  }) as unknown as RegisterIpcAction;
+  const runningTaskId = randomUUID(), idleTaskId = randomUUID();
+  const settings = {
+    version: 3 as const,
+    agent: { provider: 'anthropic', model: 'x', thinkingLevel: 'off' as const },
+    timeoutMinutes: 5,
+    maxTurns: 16,
+  };
+  let configured = 0, synced = 0;
+  const calls: Array<{ taskId: string; model: unknown }> = [];
+  const dependencies = {
+    lead: {
+      workspace: () => ({ tasks: [], skills: [], busy: true }),
+      selectTaskModel: async (taskId: string, model: unknown) => {
+        calls.push({ taskId, model });
+        if (taskId === runningTaskId) throw Object.assign(new Error('任务正在执行，不能切换模型。'), { statusCode: 409 });
+        return { id: taskId, title: '空闲任务' };
+      },
+    },
+    companion: { broadcastSync: (scope: string) => { synced += 1; assert.equal(scope, 'workspace'); } },
+    store: {},
+    agentRuntime: {
+      snapshot: () => ({ configurationLocked: false }),
+      normalizeModelSelection: (model: unknown) => ({ ...(model as Record<string, unknown>), thinkingLevel: 'off' }),
+      configure: async () => { configured += 1; return { settings, locked: true, configurationLocked: false }; },
+    },
+    browserBridge: {},
+    openExternal: async () => {},
+    revealBrowserExtension: async () => {},
+    reportRendererEvent: () => {},
+  } as unknown as IpcActionDependencies;
+  registerIpcActions(registerAction, dependencies);
+
+  const model = { provider: 'anthropic', model: 'x', thinkingLevel: 'high' as const };
+  const summary = await handlers.get('selectTaskModel')?.({ taskId: idleTaskId, ...model });
+  assert.deepEqual(calls[0], { taskId: idleTaskId, model: { ...model, thinkingLevel: 'off' } }, '任务模型必须先按模型目录归一化');
+  assert.deepEqual(summary, { id: idleTaskId, title: '空闲任务' });
+  assert.equal(configured, 0, '切换任务模型不得写全局 settings.json');
+  assert.equal(synced, 1, '任务模型变更只广播 workspace 同步');
+  await assert.rejects(
+    async () => handlers.get('selectTaskModel')?.({ taskId: runningTaskId, ...model }),
+    /任务正在执行，不能切换模型/,
+  );
 });

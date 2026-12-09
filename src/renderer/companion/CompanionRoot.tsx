@@ -11,6 +11,7 @@ import { IslandHoverPeek } from './IslandHoverPeek.tsx';
 import { IslandLiveWings } from './IslandLiveWings.tsx';
 import { IslandQuickLook } from './IslandQuickLook.tsx';
 import { IslandReservedSlots } from './IslandReservedSlots.tsx';
+import { IslandVoiceListening } from './IslandVoiceListening.tsx';
 import { ISLAND_HIT_SELECTOR, ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './companion.css';
 
@@ -44,11 +45,13 @@ function IslandFrame({
   surface,
   form,
   expanded = false,
+  modifier,
   children,
 }: {
   surface: IslandSurface;
   form: IslandDisplayForm;
   expanded?: boolean;
+  modifier?: string;
   children: JSX.Element | Array<JSX.Element | false | null>;
 }): JSX.Element {
   const notch = form === 'notch';
@@ -58,7 +61,7 @@ function IslandFrame({
       data-island-hit="true"
       data-island-surface={surface}
       data-island-form={form}
-      className={`island-shell island-form-${form} island-surface-${surface}${notch && surface !== 'idle' ? ' has-ears' : ''}`}
+      className={`island-shell island-form-${form} island-surface-${surface}${notch && surface !== 'idle' ? ' has-ears' : ''}${modifier ? ` ${modifier}` : ''}`}
       style={expanded ? { paddingTop: 'max(8px, var(--island-safe-top))' } : undefined}
     >
       {notch && <IslandEars />}
@@ -77,6 +80,7 @@ export function CompanionRoot(): JSX.Element {
   const details = useAppStore(state => state.taskDetails);
   const refreshTask = useAppStore(state => state.refreshTask);
   const lastError = useAppStore(state => state.lastError);
+  const voiceState = useAppStore(state => state.voiceState);
   const bootstrapFailed = useAppStore(state => state.bootstrapFailed);
   const reloadAll = useAppStore(state => state.reloadAll);
   const [draft, setDraft] = useState('');
@@ -95,11 +99,17 @@ export function CompanionRoot(): JSX.Element {
   const geometry = state?.displayGeometry ?? FALLBACK_GEOMETRY;
   const reduceMotion = state?.reduceMotion ?? false;
   const tasks = selectWorkTasks(workspace?.tasks ?? [], state?.homeTaskId ?? null).filter(task => task.archivedAt === null);
-  const renderedSurface: IslandSurface = surface;
+  const renderedSurface = surface;
+  const voiceError = renderedSurface === 'voice_listening' && voiceState?.phase === 'error' && Boolean(voiceState.error);
   const quickLookTaskId = state?.previewTaskId ?? null;
   const showQuickLook = renderedSurface === 'input' && Boolean(quickLookTaskId);
   const renderedSurfaceRef = useRef(renderedSurface);
-  renderedSurfaceRef.current = renderedSurface;
+  // 表面切换会重排命中区域：残留的 hover/over 标记会让新表面误判鼠标仍在岛上。
+  if (renderedSurfaceRef.current !== renderedSurface) {
+    renderedSurfaceRef.current = renderedSurface;
+    hoveringRef.current = false;
+    overIslandRef.current = false;
+  }
 
   const clearTimer = (timer: { current: ReturnType<typeof setTimeout> | null }) => {
     if (timer.current !== null) {
@@ -148,11 +158,31 @@ export function CompanionRoot(): JSX.Element {
     schedulePassthroughRestore();
   };
 
+  // Host-driven changes can flip passthrough out of band; never trust the cached value across them.
   useEffect(() => {
-    for (const task of workspace?.tasks ?? []) {
-      if (task.archivedAt === null && !details[task.id]) void refreshTask(task.id).catch(() => {});
-    }
-  }, [workspace, details, refreshTask]);
+    passthroughRef.current = null;
+    if (renderedSurface === 'drop_zone' || overIslandRef.current || document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
+    clearTimer(leaveTimerRef);
+    setPassthrough(true);
+  }, [renderedSurface, state?.drawerOpen, state?.previewTaskId]);
+
+  useEffect(() => {
+    const unsubscribe = getDesktopApi().onCompanionEvent(event => {
+      if (event.kind !== 'summon') return;
+      passthroughRef.current = null;
+      if (renderedSurfaceRef.current === 'drop_zone' || overIslandRef.current || document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
+      clearTimer(leaveTimerRef);
+      setPassthrough(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  // Only the surface currently on screen needs its detail; approval/delivery cards fetch their own.
+  const activeTaskId = showQuickLook ? quickLookTaskId : renderedSurface === 'input' ? state?.homeTaskId ?? null : null;
+  useEffect(() => {
+    if (!activeTaskId || details[activeTaskId]) return;
+    void refreshTask(activeTaskId).catch(() => {});
+  }, [activeTaskId, details, refreshTask]);
 
   useEffect(() => {
     if (showQuickLook) {
@@ -262,20 +292,34 @@ export function CompanionRoot(): JSX.Element {
           />
         </IslandFrame>
       ) : renderedSurface === 'hover_peek' ? (
-        <IslandFrame surface="hover_peek" form={geometry.form} expanded>
+        <IslandFrame surface="hover_peek" form={geometry.form} expanded={geometry.form === 'notch'}>
           <IslandHoverPeek
             onOpenChat={() => openDrawer('chat')}
             onOpenTasks={() => openDrawer('tasks')}
             onOpenWorkbench={openWorkbench}
+            onError={message => {
+              // 悬停胶囊里没有提示位，失败必须把抽屉叫出来才看得见。
+              setDropNotice(message);
+              openDrawer('chat');
+            }}
           />
         </IslandFrame>
       ) : renderedSurface === 'live_tasks' ? (
         <IslandFrame surface="live_tasks" form={geometry.form}>
           <IslandLiveWings tasks={tasks} form={geometry.form} onOpenTasks={() => openDrawer('tasks')} />
         </IslandFrame>
-      ) : renderedSurface === 'desktop_control' || renderedSurface === 'voice_listening' ? (
-        <IslandFrame surface={renderedSurface} form={geometry.form}>
-          <IslandReservedSlots surface={renderedSurface} form={geometry.form} />
+      ) : renderedSurface === 'voice_listening' ? (
+        <IslandFrame
+          surface="voice_listening"
+          form={geometry.form}
+          expanded={voiceError && geometry.form === 'notch'}
+          modifier={voiceError ? 'is-voice-error' : undefined}
+        >
+          <IslandVoiceListening form={geometry.form} reduceMotion={reduceMotion} />
+        </IslandFrame>
+      ) : renderedSurface === 'desktop_control' ? (
+        <IslandFrame surface="desktop_control" form={geometry.form}>
+          <IslandReservedSlots surface="desktop_control" form={geometry.form} />
         </IslandFrame>
       ) : renderedSurface === 'drop_zone' ? (
         <IslandFrame surface="drop_zone" form={geometry.form} expanded>

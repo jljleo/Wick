@@ -76,10 +76,16 @@ export function resolveIslandSurface(input: IslandSurfaceInputs): { surface: Isl
 
 export function isInteractiveIslandSurface(surface: IslandSurface): boolean {
   return surface === 'desktop_control'
+    || surface === 'voice_listening'
     || surface === 'drop_zone'
     || surface === 'input'
     || surface === 'approval'
     || surface === 'delivery';
+}
+
+/** Only native file drag needs the whole 720×560 canvas; everything else is renderer hit-tested. */
+export function requiresFullCanvasPointerCapture(surface: IslandSurface): boolean {
+  return surface === 'drop_zone';
 }
 
 export function computeFixedCanvasBounds(displayBounds: Rect): Rect {
@@ -115,22 +121,30 @@ export function resolveDisplayGeometry(
   };
 }
 
+/** 拖拽进入唤醒带时，活跃屏的投放区抬到能盖住投放卡片的高度；离区立即收回 48px。 */
+export const ISLAND_DRAG_WAKE_EXPANDED_HEIGHT = 136;
+
 export function computeDragWakeZones(
   displays: Array<{ id: number; bounds: Rect }>,
   helperDisplays: HelperDisplayMetrics[],
+  dragDisplayId?: number | null,
 ): HelperDragZone[] {
   const helperById = new Map(helperDisplays.map(display => [display.displayId, display]));
   return displays.slice(0, 32).flatMap(display => {
     const helper = helperById.get(display.id);
     if (!helper) return [];
     const width = Math.min(display.bounds.width, ISLAND_CANVAS_MAX_SIZE.width);
+    const base = Math.max(ISLAND_DRAG_WAKE_HEIGHT, Math.round(helper.safeAreaTop));
+    const height = display.id === dragDisplayId
+      ? Math.max(base, ISLAND_DRAG_WAKE_EXPANDED_HEIGHT, Math.round(helper.safeAreaTop) + 100)
+      : base;
     return [{
       displayId: display.id,
       rect: {
         x: Math.round(display.bounds.x + (display.bounds.width - width) / 2),
         y: display.bounds.y,
         width,
-        height: Math.max(ISLAND_DRAG_WAKE_HEIGHT, Math.round(helper.safeAreaTop)),
+        height,
       },
     }];
   });

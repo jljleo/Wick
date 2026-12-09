@@ -19,7 +19,9 @@ export function WallaBuddySvg({ mood, reduceMotion }: { mood: BuddyMood; reduceM
       const rect = svg.current?.getBoundingClientRect();
       if (!rect) return;
       const clamp = (value: number) => Math.max(-1.4, Math.min(1.4, value));
-      setOffset({ x: clamp((event.clientX - (rect.left + rect.width / 2)) / 40), y: clamp((event.clientY - (rect.top + rect.height / 2)) / 40) });
+      const next = { x: clamp((event.clientX - (rect.left + rect.width / 2)) / 40), y: clamp((event.clientY - (rect.top + rect.height / 2)) / 40) };
+      // 隐藏时几何不变，值相同时不 setState，避免每帧空跑一次重渲染。
+      setOffset(current => (current.x === next.x && current.y === next.y ? current : next));
     };
     window.addEventListener('mousemove', move);
     return () => window.removeEventListener('mousemove', move);

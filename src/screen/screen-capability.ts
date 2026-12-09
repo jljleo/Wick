@@ -22,7 +22,8 @@ import {
 import type { ScreenPreferences } from './screen-preferences.ts';
 
 type ImageMimeType = StagedImageView['mimeType'];
-type StagedEntry = { view: StagedImageView; bytes: Buffer };
+type ImageThumbnail = { bytes: Buffer; mimeType: ImageMimeType };
+type StagedEntry = { view: StagedImageView; bytes: Buffer; stagedAt: number };
 type PendingConsumption = {
   sessionId: string;
   files: Array<{ path: string; ino: number }>;
@@ -71,14 +72,29 @@ async function readMagic(file: string) {
   }
 }
 
+export interface ScreenCapabilityOptions {
+  port?: ScreenOsPort;
+  preferences: ScreenPreferences;
+  createThumbnail?: (bytes: Buffer, mimeType: ImageMimeType) => Promise<ImageThumbnail | null>;
+  stagedTtlMs?: number;
+}
+
+const defaultStagedTtlMs = 30 * 60 * 1000;
+
 export class ScreenCapability implements CapabilityAdapter {
   readonly id = 'screen';
   readonly preferences: ScreenPreferences;
   readonly #port: ScreenOsPort;
   readonly #staged = new Map<string, StagedEntry>();
   readonly #pending = new Map<string, PendingConsumption>();
+  // One lock per Run: consume/restore must never interleave their disk writes.
+  // 队列锁按 Run 串行化；测试也要能确认队尾会被回收，因此保持 TS private。
+  private readonly locks = new Map<string, Promise<unknown>>();
+  readonly #createThumbnail?: ScreenCapabilityOptions['createThumbnail'];
+  readonly #stagedTtlMs: number;
+  #cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(input: { port?: ScreenOsPort; preferences: ScreenPreferences }) {
+  constructor(input: ScreenCapabilityOptions) {
     this.#port = input.port ?? {
       getPermissionStatus: () => 'unknown',
       openPermissionSettings: async () => {},
@@ -87,6 +103,12 @@ export class ScreenCapability implements CapabilityAdapter {
       captureWindow: async () => { throw new UserError('屏幕捕获服务不可用。', 503); },
     };
     this.preferences = input.preferences;
+    this.#createThumbnail = input.createThumbnail;
+    this.#stagedTtlMs = input.stagedTtlMs ?? defaultStagedTtlMs;
+    if (this.#stagedTtlMs > 0) {
+      this.#cleanupTimer = setInterval(() => this.#evictExpired(), this.#stagedTtlMs);
+      this.#cleanupTimer.unref?.();
+    }
   }
 
   async stageCapture(input: CaptureScreenInput): Promise<StagedImageView> {
@@ -96,7 +118,7 @@ export class ScreenCapability implements CapabilityAdapter {
       : await this.#port.captureWindow(capture.sourceId);
     const mimeType = detectImageMime(result.png);
     if (mimeType !== 'image/png') throw new UserError('看屏服务没有返回有效 PNG。', 502);
-    return this.#stage(capture.mode === 'cursor-display' ? 'screen' : 'window', result.label, mimeType, result.png);
+    return this.#stage(capture.mode === 'cursor-display' ? 'screen' : 'window', result.label, result.png);
   }
 
   getSettings(): Promise<ScreenSettings> {
@@ -122,16 +144,18 @@ export class ScreenCapability implements CapabilityAdapter {
   async stageRawImage(input: {
     source: StagedImageSource;
     label: string;
-    mimeType: string;
+    mimeType?: string;
     bytes: Buffer;
   }): Promise<StagedImageView> {
     const source = stagedImageSourceSchema.parse(input.source);
-    const mimeType = imageTypes.has(input.mimeType as ImageMimeType) ? input.mimeType as ImageMimeType : null;
-    if (!mimeType) throw new UserError('不支持的图片格式。', 415);
-    return this.#stage(source, input.label, mimeType, input.bytes);
+    if (input.mimeType !== undefined && !imageTypes.has(input.mimeType as ImageMimeType)) {
+      throw new UserError('不支持的图片格式。', 415);
+    }
+    return this.#stage(source, input.label, input.bytes);
   }
 
   listStaged(): StagedImageView[] {
+    this.#evictExpired();
     return [...this.#staged.values()].map(entry => ({ ...entry.view }));
   }
 
@@ -144,7 +168,16 @@ export class ScreenCapability implements CapabilityAdapter {
     ids: string[],
     options: { ephemeral: boolean },
   ): Promise<{ images: PromptImage[]; event: AgentEvent }> {
+    return this.#serialize(run.runId, () => this.#consume(run, ids, options));
+  }
+
+  async #consume(
+    run: CapabilityRun,
+    ids: string[],
+    options: { ephemeral: boolean },
+  ): Promise<{ images: PromptImage[]; event: AgentEvent }> {
     if (run.signal.aborted) throw new UserError('本次请求已停止。', 409);
+    this.#evictExpired();
     if (!run.active()) throw new UserError('当前任务已结束。', 409);
     if (!ids.length) throw new UserError('至少需要一张暂存图片。', 400);
     if (new Set(ids).size !== ids.length) throw new UserError('暂存图片编号不能重复。', 400);
@@ -190,16 +223,26 @@ export class ScreenCapability implements CapabilityAdapter {
           files.at(-1)!.path = file;
         }
       } catch (error) {
-        await this.restoreOnAbort(run.runId);
+        await this.#restorePending(run.runId);
         throw error;
       }
+    }
+
+    if (run.signal.aborted || !run.active()) {
+      // Aborted while writing: undo this Run's files here, inside the lock, so nothing is orphaned.
+      await this.#restorePending(run.runId);
+      throw new UserError('本次请求已停止。', 409);
     }
 
     for (const id of ids) this.#staged.delete(id);
     return { images, event };
   }
 
-  async restoreOnAbort(runId: string): Promise<void> {
+  restoreOnAbort(runId: string): Promise<void> {
+    return this.#serialize(runId, () => this.#restorePending(runId));
+  }
+
+  async #restorePending(runId: string): Promise<void> {
     const pending = this.#pending.get(runId);
     if (!pending) return;
     const results = await Promise.allSettled(pending.files.map(async tracked => {
@@ -301,20 +344,70 @@ export class ScreenCapability implements CapabilityAdapter {
     }
   }
 
-  #stage(source: StagedImageSource, rawLabel: string, suppliedMimeType: ImageMimeType, bytes: Buffer): StagedImageView {
+  async #stage(source: StagedImageSource, rawLabel: string, bytes: Buffer): Promise<StagedImageView> {
+    this.#evictExpired();
     if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new UserError('图片内容为空。', 415);
     if (bytes.length > MAX_IMAGE_BYTES) throw new UserError('单张图片超过 32 MiB 大小限制。', 413);
     const detected = detectImageMime(bytes);
-    if (!detected || detected !== suppliedMimeType) throw new UserError('图片内容与声明格式不符。', 415);
+    if (!detected) throw new UserError('图片内容与声明格式不符。', 415);
+    let previewBytes = bytes;
+    let previewMime: ImageMimeType = detected;
+    if (this.#createThumbnail) {
+      const thumbnail = await this.#createThumbnail(bytes, detected).catch(() => null);
+      const thumbnailMime = thumbnail ? detectImageMime(thumbnail.bytes) : null;
+      if (thumbnail && thumbnailMime) {
+        previewBytes = thumbnail.bytes;
+        previewMime = thumbnailMime;
+      }
+    }
     const view = stagedImageViewSchema.parse({
       id: randomUUID(),
       source,
       label: label(rawLabel),
       mimeType: detected,
-      previewDataUrl: `data:${detected};base64,${bytes.toString('base64')}`,
+      previewDataUrl: `data:${previewMime};base64,${previewBytes.toString('base64')}`,
       byteLength: bytes.length,
     });
-    this.#staged.set(view.id, { view, bytes: Buffer.from(bytes) });
+    this.#staged.set(view.id, { view, bytes: Buffer.from(bytes), stagedAt: Date.now() });
     return { ...view };
+  }
+
+  #evictExpired(now = Date.now()): void {
+    if (this.#stagedTtlMs <= 0) return;
+    for (const [id, entry] of this.#staged) {
+      if (now - entry.stagedAt >= this.#stagedTtlMs) this.#staged.delete(id);
+    }
+  }
+
+  #serialize<T>(runId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.locks.get(runId) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    const tail = next.catch(() => {});
+    this.locks.set(runId, tail);
+    // 队尾按身份回收：若期间已有后继任务把同一个 Run 重新入队，就不能删掉它的锁。
+    void tail.then(() => {
+      if (this.locks.get(runId) === tail) this.locks.delete(runId);
+    });
+    return next;
+  }
+
+  dispose(): void {
+    this.#stopCleanupTimer();
+    this.#staged.clear();
+  }
+
+  shutdown(): void {
+    this.dispose();
+    for (const pending of this.#pending.values()) {
+      for (const file of pending.files) void unlink(file.path).catch(() => {});
+    }
+    this.#pending.clear();
+  }
+
+  #stopCleanupTimer(): void {
+    if (this.#cleanupTimer !== null) {
+      clearInterval(this.#cleanupTimer);
+      this.#cleanupTimer = null;
+    }
   }
 }

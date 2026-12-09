@@ -6,6 +6,7 @@ import {
   computeDragWakeZones,
   computeFixedCanvasBounds,
   isInteractiveIslandSurface,
+  requiresFullCanvasPointerCapture,
   resolveDisplayGeometry,
   resolveIslandSurface,
 } from './island-machine.ts';
@@ -40,6 +41,7 @@ export const SETTINGS_SECTIONS = [
   'hotkey-companion',
   'browser',
   'screen',
+  'voice',
   'local-files',
   'commands-skills-mcp',
 ] as const;
@@ -158,6 +160,7 @@ export type SetAppPreferencesInput = z.infer<typeof setAppPreferencesInputSchema
 export const openMainWindowInputSchema = z.object({
   view: mainWindowViewSchema.optional(),
   taskId: z.uuid().optional(),
+  resetTask: z.boolean().optional(),
   settingsSection: settingsSectionSchema.optional(),
   handoff: companionHandoffSchema.optional(),
 }).strict();
@@ -165,11 +168,17 @@ export type OpenMainWindowInput = z.infer<typeof openMainWindowInputSchema>;
 
 export type CompanionEvent =
   | { kind: 'summon' }
-  | { kind: 'escape-hint' }
   | { kind: 'state'; state: CompanionWindowState }
-  | { kind: 'navigate'; view: MainWindowView; taskId?: string; settingsSection?: SettingsSection; handoff?: CompanionHandoff }
+  | { kind: 'navigate'; view: MainWindowView; taskId?: string; resetTask?: boolean; settingsSection?: SettingsSection; handoff?: CompanionHandoff }
   | { kind: 'handoff-ack'; handoffId: string; ok?: boolean }
-  | { kind: 'sync'; scope: 'workspace' | 'agent' | 'browser' | 'preferences' };
+  | { kind: 'sync'; scope: 'workspace' | 'agent' | 'browser' | 'preferences' }
+  | {
+    kind: 'voice-submitted';
+    scope: 'companion' | 'permanent' | 'draft' | `task:${string}`;
+    taskId: string;
+    runId: string;
+    imageIds: string[];
+  };
 
 export const WINDOW_STATE_FILE = 'window-state.json';
 
@@ -216,7 +225,10 @@ export interface DualWindowControllerOptions {
   onEnsureMainWindow?: (pendingNav?: OpenMainWindowInput) => void;
   onVisibilityChanged?: (visible: boolean) => void;
   onHotkeyChanged?: () => void;
+  now?: () => number;
 }
+
+const CURSOR_DWELL_MS = 450;
 
 const legacyPosition = {
   x: z.number().int().min(-32768).max(32768).optional(),
@@ -262,6 +274,7 @@ export class DualWindowController {
   private drawerOpen = false;
   private drawerTab: IslandDrawerTab = 'chat';
   private stealth = false;
+  private voiceListeningActive = false;
   private hovering = false;
   private dragInWakeZone = false;
   private hasActiveTasks = false;
@@ -285,8 +298,10 @@ export class DualWindowController {
   private mainBounds: Rect | null = null;
   private pendingNavigation: OpenMainWindowInput | null = null;
   private mainFocused = false;
+  private appHidden = false;
+  private cursorDwell: { displayId: number; since: number };
+  private readonly now: () => number;
   private draftDirty = false;
-  private lastDirtyEscapeAt = 0;
   private pendingSummon = false;
   private pendingHandoff: { id: string; until: number } | null = null;
   private lastIgnoreMouseEvents: boolean | null = null;
@@ -299,6 +314,8 @@ export class DualWindowController {
     this.displayId = display.id;
     this.displayGeometry = resolveDisplayGeometry(display, null);
     this.bounds = computeFixedCanvasBounds(display.bounds);
+    this.now = options.now ?? Date.now;
+    this.cursorDwell = { displayId: display.id, since: 0 };
   }
 
   async load(): Promise<void> {
@@ -309,7 +326,6 @@ export class DualWindowController {
     this.drawerTab = 'chat';
     this.homeTaskId = null;
     this.draftDirty = false;
-    this.lastDirtyEscapeAt = 0;
     this.hotkey = DEFAULT_COMPANION_HOTKEY;
     this.stealth = false;
     this.hovering = false;
@@ -374,7 +390,7 @@ export class DualWindowController {
     return resolveIslandSurface({
       stealth: this.stealth,
       desktopControlActive: false,
-      voiceListeningActive: false,
+      voiceListeningActive: this.voiceListeningActive,
       dragInWakeZone: this.dragInWakeZone,
       drawerOpen: this.drawerOpen,
       hasPendingIntervention: !this.mainFocused
@@ -483,15 +499,23 @@ export class DualWindowController {
 
   private syncPanelVisibility(): void {
     if (!this.companion || this.companion.isDestroyed()) return;
-    const shouldShow = !this.stealth;
+    const shouldShow = !this.stealth && !this.appHidden;
     if (shouldShow && !this.companion.isVisible()) this.companion.showInactive();
     else if (!shouldShow && this.companion.isVisible()) this.companion.hide();
   }
 
-  /** Host-owned click-through: interactive surfaces always win over renderer passthrough requests. */
+  setAppHidden(hidden: boolean): void {
+    if (this.appHidden === hidden) return;
+    this.appHidden = hidden;
+    this.syncPanelVisibility();
+  }
+
+  isMainFocused(): boolean { return this.mainFocused; }
+
+  /** Host-owned click-through: only native drag needs the full canvas; every other surface is renderer hit-tested. */
   private applyMousePassthrough(): void {
     if (!this.companion || this.companion.isDestroyed() || !this.companion.setIgnoreMouseEvents) return;
-    const ignore = this.stealth || (!isInteractiveIslandSurface(this.currentSurface()) && this.passthroughRequested);
+    const ignore = this.stealth || (!requiresFullCanvasPointerCapture(this.currentSurface()) && this.passthroughRequested);
     if (this.lastIgnoreMouseEvents === ignore) return;
     this.companion.setIgnoreMouseEvents(ignore, ignore ? { forward: true } : undefined);
     this.lastIgnoreMouseEvents = ignore;
@@ -511,11 +535,13 @@ export class DualWindowController {
   handleSurface(input: SetCompanionSurfaceInput): CompanionWindowState {
     const value = setCompanionSurfaceInputSchema.parse(input);
     if (value.clearUnreadTaskIds?.length) this.removeUnread(value.clearUnreadTaskIds);
-    this.lastDirtyEscapeAt = 0;
     const surfaceBefore = this.currentSurface();
     const explicitFocus = (value.action === 'open_drawer' || value.action === 'open_preview') && value.focus === true;
     if (explicitFocus) {
       this.dismissedPendingKey = null;
+      // Explicit focus makes the freshly opened surface immediately clickable; the renderer re-enables
+      // pass-through as soon as the pointer leaves the real cards.
+      this.passthroughRequested = false;
       if (this.stealth) {
         this.stealth = false;
         this.options.onVisibilityChanged?.(true);
@@ -616,10 +642,6 @@ export class DualWindowController {
       this.dragInWakeZone = false;
       this.passthroughRequested = true;
     }
-    if (status !== 'ready' && this.helperDisplays.length) {
-      this.helperDisplays = [];
-      this.displayGeometry = resolveDisplayGeometry(this.currentDisplay(), null);
-    }
     this.applyMousePassthrough();
     return this.notify();
   }
@@ -649,12 +671,38 @@ export class DualWindowController {
   }
 
   getDragWakeZones(): HelperDragZone[] {
-    return computeDragWakeZones(this.displays, this.helperDisplays);
+    return computeDragWakeZones(this.displays, this.helperDisplays, this.dragInWakeZone ? this.displayId : null);
+  }
+
+  /** Voice capture always wins over ambient pass-through: wake the island and keep its controls clickable. */
+  setVoiceListeningActive(active: boolean): CompanionWindowState {
+    if (this.voiceListeningActive === active) return this.getState();
+    this.voiceListeningActive = active;
+    if (active) {
+      const wasStealth = this.stealth;
+      this.stealth = false;
+      this.hovering = false;
+      this.dragInWakeZone = false;
+      if (wasStealth) {
+        this.options.onVisibilityChanged?.(true);
+        void this.persist().catch(() => {});
+      }
+      this.passthroughRequested = false;
+      // 录音开始必须出现在用户注视的屏幕上，而不是上一次停留的屏。
+      this.moveToDisplay(this.options.screen.getDisplayAtCursor());
+      this.syncPanelVisibility();
+    } else if (!this.drawerOpen) {
+      // 语音结束且抽屉未展开时主动回到穿透，避免岛体吞掉桌面点击。
+      this.passthroughRequested = true;
+    }
+    this.applyMousePassthrough();
+    return this.notify();
   }
 
   private moveToDisplay(display: DisplayDescriptor): boolean {
     if (display.id === this.displayId) return false;
     this.displayId = display.id;
+    this.hovering = false;
     this.displayGeometry = resolveDisplayGeometry(display,
       this.helperDisplays.find(item => item.displayId === display.id) ?? null);
     this.bounds = computeFixedCanvasBounds(display.bounds);
@@ -663,16 +711,33 @@ export class DualWindowController {
   }
 
   followCursor(): CompanionWindowState {
-    if (this.stealth || this.drawerOpen || this.draftDirty || this.dragInWakeZone) return this.getState();
+    if (this.reduceMotion || this.stealth || this.drawerOpen || this.draftDirty || this.dragInWakeZone
+      || this.hovering || this.voiceListeningActive || this.appHidden
+      || isInteractiveIslandSurface(this.currentSurface())) return this.getState();
     const display = this.options.screen.getDisplayAtCursor();
-    if (!this.moveToDisplay(display)) return this.getState();
-    this.applyMousePassthrough();
-    return this.notify();
+    const now = this.now();
+    if (display.id === this.cursorDwell.displayId && display.id !== this.displayId) {
+      if (now - this.cursorDwell.since >= CURSOR_DWELL_MS) {
+        this.cursorDwell = { displayId: display.id, since: now };
+        if (this.moveToDisplay(display)) {
+          this.applyMousePassthrough();
+          return this.notify();
+        }
+      }
+      return this.getState();
+    }
+    this.cursorDwell = { displayId: display.id, since: now };
+    return this.getState();
   }
 
   handleDisplayChange(displays?: DisplayDescriptor[]): CompanionWindowState {
     const next = displays ?? this.options.screen.getAllDisplays();
     if (next.length) this.displays = next;
+    const byId = new Map(next.map(display => [display.id, display]));
+    this.helperDisplays = this.helperDisplays.filter(helper => {
+      const display = byId.get(helper.displayId);
+      return Boolean(display) && sameRect(display!.bounds, helper.bounds);
+    });
     const current = this.displays.find(display => display.id === this.displayId)
       ?? this.options.screen.getDisplayMatching(this.bounds);
     const bounds = computeFixedCanvasBounds(current.bounds);
@@ -700,6 +765,7 @@ export class DualWindowController {
     this.previewTaskId = null;
     this.dragInWakeZone = false;
     this.hovering = false;
+    this.passthroughRequested = false;
     if (detached) this.pendingSummon = true;
     this.options.onVisibilityChanged?.(true);
     if (detached) this.options.onEnsureCompanionPanel?.();
@@ -725,35 +791,8 @@ export class DualWindowController {
     if (this.drawerOpen && this.drawerTab === 'chat') return this.handleSurface({ action: 'collapse' });
     return this.getState();
   }
-  handleCompanionEscape(): CompanionWindowState {
-    if (this.drawerOpen) {
-      if (this.drawerTab !== 'chat') {
-        if (this.draftDirty) return this.getState();
-        return this.handleSurface({ action: 'collapse' });
-      }
-      if (!this.draftDirty) {
-        this.lastDirtyEscapeAt = 0;
-        return this.handleSurface({ action: 'collapse' });
-      }
-      const now = Date.now();
-      if (now - this.lastDirtyEscapeAt <= 1800) {
-        this.lastDirtyEscapeAt = 0;
-        return this.handleSurface({ action: 'collapse' });
-      }
-      this.lastDirtyEscapeAt = now;
-      this.emit({ kind: 'escape-hint' });
-      return this.getState();
-    }
-    if (this.unreadTaskIds.length) {
-      this.removeUnread();
-      this.applyMousePassthrough();
-      return this.notify();
-    }
-    return this.getState();
-  }
   setDraftDirty(dirty: boolean): void {
     this.draftDirty = dirty;
-    if (!dirty) this.lastDirtyEscapeAt = 0;
   }
 
   private hasActiveHandoff(): boolean {

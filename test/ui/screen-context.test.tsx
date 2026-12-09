@@ -3,7 +3,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
 import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
-import { imageFilesFromDataTransfer } from '../../src/renderer/components/ImageContextBar.tsx';
+import { ImageContextBar, imageFilesFromDataTransfer } from '../../src/renderer/components/ImageContextBar.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
 import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
 import type { OpenMainWindowInput } from '../../src/electron/contract.ts';
@@ -12,6 +12,7 @@ let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
 
 afterEach(() => {
+  cleanup();
   unsubscribe?.();
   uninstall?.();
   unsubscribe = undefined;
@@ -723,4 +724,32 @@ describe('WALLA new-task draft multimodal input', () => {
       text: '', stagedImageIds: [expect.any(String)],
     });
   });
+});
+
+test('S09-1：图片条卸载与外部删除都会释放浮层状态，避免锁死岛窗 Esc', async () => {
+  const fake = new FakeGoalLeadBridge(); configure(fake);
+  uninstall = fake.installAsWindowGlobal();
+  await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+  const staged = { id: crypto.randomUUID(), source: 'paste' as const, label: '截图.png',
+    mimeType: 'image/png' as const, previewDataUrl: 'data:image/png;base64,iVBORw0KGgo=', byteLength: 68 };
+  const previewChanges: boolean[] = [];
+  const pickerChanges: boolean[] = [];
+  const view = render(
+    <ImageContextBar
+      scope="permanent"
+      supportsImage
+      onPreviewOpenChange={open => previewChanges.push(open)}
+      onWindowPickerOpenChange={open => pickerChanges.push(open)}
+    />,
+  );
+  const context = (images: (typeof staged)[]) => ({ stagedImages: images, windows: [], busy: false, error: null, permissionError: false });
+  act(() => { useAppStore.setState({ screenContexts: { permanent: context([staged]) } }); });
+  await userEvent.click(await screen.findByRole('button', { name: '预览图片 截图.png' }));
+  await waitFor(() => expect(previewChanges.at(-1)).toBe(true));
+  // 图片在别处被删掉：弹层已经不可见，状态必须跟着复位。
+  act(() => { useAppStore.setState({ screenContexts: { permanent: context([]) } }); });
+  await waitFor(() => expect(previewChanges.at(-1)).toBe(false));
+
+  view.unmount();
+  await waitFor(() => expect(pickerChanges.at(-1)).toBe(false));
 });

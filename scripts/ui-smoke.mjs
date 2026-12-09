@@ -15,7 +15,7 @@ import { deflateSync } from 'node:zlib';
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(rootDir, 'package.json'));
 const { _electron: electron } = require('playwright');
-const electronPath = require('electron');
+const electronPath = String(require('electron'));
 const { Store, TASK_DATABASE } = await import(join(rootDir, 'src/storage/store.ts'));
 
 function parseArgs(argv) {
@@ -94,6 +94,29 @@ async function pasteImages(page, label, images) {
     }
     textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
   }, images);
+}
+
+async function assertVisibleInViewport(page, selector, label, { minWidth = 1, minHeight = 1 } = {}) {
+  const metrics = await page.evaluate(sel => {
+    const rect = document.querySelector(sel)?.getBoundingClientRect();
+    return {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      left: rect?.left ?? -1,
+      right: rect?.right ?? Infinity,
+      top: rect?.top ?? -1,
+      bottom: rect?.bottom ?? Infinity,
+      width: rect?.width ?? 0,
+      height: rect?.height ?? 0,
+    };
+  }, selector);
+  assert.ok(
+    metrics.left >= 0 && metrics.right <= metrics.innerWidth
+      && metrics.top >= 0 && metrics.bottom <= metrics.innerHeight
+      && metrics.width >= minWidth && metrics.height >= minHeight,
+    `${label} 必须完整位于视口内且尺寸合理: ${JSON.stringify(metrics)}`,
+  );
+  return metrics;
 }
 
 const opts = parseArgs(process.argv.slice(2));
@@ -191,6 +214,8 @@ const env = Object.fromEntries(
   Object.entries(process.env).filter(([k, v]) => k !== 'ELECTRON_RUN_AS_NODE' && typeof v === 'string'),
 );
 env.GOALLEAD_USER_DATA_DIR = profile;
+// 确定性假采集：避免烟测触发 macOS 麦克风 TCC 弹窗。
+env.GOALLEAD_VOICE_SMOKE_MOCK = '1';
 env.GOALLEAD_BRIDGE_PORT = '0';
 delete env.ELECTRON_RENDERER_URL;
 
@@ -198,6 +223,7 @@ const consoleErrors = [];
 const pageErrors = [];
 const shots = [];
 let app;
+let stubbedSend = false;
 
 try {
   app = await electron.launch({ executablePath: electronPath, args: [appDir], env });
@@ -282,7 +308,12 @@ try {
     if (opts.preset === 'workbench' || opts.preset === 'all') {
       const imageBase64 = makeChartPng().toString('base64');
       const saveIslandShot = async name => {
-        await companion.waitForTimeout(180);
+        // 等展开动画结束再量尺寸，避免 rect 处于 translate/scale 过渡中造成假溢出。
+        await companion.waitForFunction(
+          () => document.getAnimations().every(animation => animation.playState !== 'running'),
+          undefined, { timeout: 2000 },
+        ).catch(() => {});
+        await companion.waitForTimeout(60);
         const metrics = await companion.evaluate(() => {
           const shell = document.querySelector('[data-testid="island-shell"]')?.getBoundingClientRect();
           return {
@@ -345,11 +376,13 @@ try {
       const commandClip = await companion.evaluate(() => {
         const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
         const composer = document.querySelector('.island-composer')?.getBoundingClientRect();
+        const modelBtn = document.querySelector('button[aria-label="选择模型"]')?.getBoundingClientRect();
         const send = document.querySelector('button[aria-label="发送"]')?.getBoundingClientRect();
         return {
           innerHeight: window.innerHeight,
           inputWidth: input?.width ?? 0,
           composerWidth: composer?.width ?? 0,
+          modelWidth: modelBtn?.width ?? 0,
           inputHeight: input?.height ?? 0,
           inputBottom: input?.bottom ?? Infinity,
           sendTop: send?.top ?? -1,
@@ -358,8 +391,11 @@ try {
       });
       assert.ok(commandClip.inputWidth >= 260 && commandClip.inputWidth >= commandClip.composerWidth * 0.8,
         `灵动岛输入框宽度不足，可能被挤成竖条: ${JSON.stringify(commandClip)}`);
+      assert.ok(commandClip.modelWidth > 0 && commandClip.modelWidth <= 160,
+        `灵动岛模型选择触发器宽度须有上限避免挤压工具栏: ${JSON.stringify(commandClip)}`);
       assert.ok(commandClip.inputHeight >= 28 && commandClip.inputBottom <= commandClip.innerHeight, JSON.stringify(commandClip));
       assert.ok(commandClip.sendTop >= 0 && commandClip.sendBottom <= commandClip.innerHeight, JSON.stringify(commandClip));
+      await assertVisibleInViewport(companion, '[data-testid="companion-command-input"]', '灵动岛输入框', { minWidth: 260, minHeight: 28 });
       await saveIslandShot('island-drawer-chat');
 
       const islandTabs = companion.getByRole('group', { name: '灵动岛视图' });
@@ -623,25 +659,7 @@ try {
       await main.getByRole('button', { name: '直接预览' }).click();
       await main.getByRole('dialog', { name: '任务预览' }).waitFor({ state: 'visible' });
       await main.waitForTimeout(160);
-      const quickLookMetrics = await main.evaluate(() => {
-        const dialog = document.querySelector('[role="dialog"]')?.getBoundingClientRect();
-        return {
-          innerWidth: window.innerWidth,
-          innerHeight: window.innerHeight,
-          left: dialog?.left ?? -1,
-          right: dialog?.right ?? Infinity,
-          top: dialog?.top ?? -1,
-          bottom: dialog?.bottom ?? Infinity,
-          width: dialog?.width ?? 0,
-          height: dialog?.height ?? 0,
-        };
-      });
-      assert.ok(
-        quickLookMetrics.left >= 0 && quickLookMetrics.right <= quickLookMetrics.innerWidth
-          && quickLookMetrics.top >= 0 && quickLookMetrics.bottom <= quickLookMetrics.innerHeight
-          && quickLookMetrics.width >= 300 && quickLookMetrics.height >= 240,
-        `主工作台 QuickLook 弹窗必须完整位于视口内: ${JSON.stringify(quickLookMetrics)}`,
-      );
+      await assertVisibleInViewport(main, '[role="dialog"]', '主工作台 QuickLook 弹窗', { minWidth: 300, minHeight: 240 });
       const quickLookShot = join(opts.outDir, `workbench-quicklook-${theme}.png`);
       await main.screenshot({ path: quickLookShot });
       shots.push(quickLookShot);
@@ -728,10 +746,14 @@ try {
       assert.equal(await moreButton.evaluate(element => element === document.activeElement), true);
       await main.getByRole('button', { name: '返回专属对话' }).click();
 
-      await app.evaluate(({ ipcMain }) => {
-        ipcMain.removeHandler('tasks:send');
-        ipcMain.handle('tasks:send', () => ({ ok: true, value: { runId: 'smoke-compact-reference' } }));
-      });
+      // 每个主题都会走到这里：只装一次桩，收尾时统一移除，避免中途反复覆盖真实 handler。
+      if (!stubbedSend) {
+        await app.evaluate(({ ipcMain }) => {
+          ipcMain.removeHandler('tasks:send');
+          ipcMain.handle('tasks:send', () => ({ ok: true, value: { runId: 'smoke-compact-reference' } }));
+        });
+        stubbedSend = true;
+      }
       await main.getByRole('button', { name: '选择任务目的地' }).click();
       await main.getByRole('button', { name: '新建独立任务' }).click();
       await main.locator('.mention-picker').waitFor({ state: 'hidden' });
@@ -752,6 +774,49 @@ try {
           .find(task => task.title === `烟测紧凑引用-${theme}`);
         if (compact) await window.goallead.deleteTask({ taskId: compact.id });
       }, { id: workbenchApproval.task.id, theme });
+
+      // 语音聆听态：依赖 GOALLEAD_VOICE_SMOKE_MOCK=1 的确定性假采集，不触发 TCC。
+      // 关闭自动发送，避免 mock 周期性 final 在长截图期间派生真实 Home 轮次干扰后续步骤。
+      const surfaceBeforeVoice = await companion.evaluate(async () =>
+        (await window.goallead.getCompanionState()).surface);
+      await companion.evaluate(async () => {
+        const state = await window.goallead.getVoiceState();
+        await window.goallead.setVoiceSettings({ ...state.settings, autoSendAfterTranscription: false });
+        await window.goallead.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+      });
+      await waitForSurface('voice_listening');
+      const voiceLayout = await companion.evaluate(() => {
+        const rectOf = selector => {
+          const element = document.querySelector(selector);
+          if (!element || element.hidden || getComputedStyle(element).visibility === 'hidden') return null;
+          const rect = element.getBoundingClientRect();
+          return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+        };
+        return {
+          width: window.innerWidth,
+          height: window.innerHeight,
+          surface: document.querySelector('[data-surface]')?.getAttribute('data-surface') ?? null,
+          meter: rectOf('[data-testid="island-voice-meter"]'),
+          notch: rectOf('[data-testid="island-notch-safe-zone"]'),
+          stop: rectOf('button[aria-label="停止并识别"]'),
+          cancel: rectOf('button[aria-label="取消语音"]'),
+        };
+      });
+      const inside = (rect, minWidth = 1, minHeight = 1) => Boolean(rect)
+        && rect.width >= minWidth && rect.height >= minHeight
+        && rect.x >= 0 && rect.y >= 0
+        && rect.x + rect.width <= voiceLayout.width + 1 && rect.y + rect.height <= voiceLayout.height + 1;
+      assert.equal(voiceLayout.surface, 'voice_listening', `语音聆听态表面错误: ${JSON.stringify(voiceLayout)}`);
+      assert.ok(inside(voiceLayout.meter, 12, 6), `语音音量条必须完整可见: ${JSON.stringify(voiceLayout)}`);
+      if (voiceLayout.notch) {
+        assert.ok(inside(voiceLayout.notch), `刘海安全区必须完整位于视口内: ${JSON.stringify(voiceLayout)}`);
+      }
+      assert.ok(inside(voiceLayout.stop), `「停止并识别」按钮必须完整位于视口内: ${JSON.stringify(voiceLayout)}`);
+      assert.ok(inside(voiceLayout.cancel), `「取消语音」按钮必须完整位于视口内: ${JSON.stringify(voiceLayout)}`);
+      await saveIslandShot('companion-voice-listening');
+      await companion.evaluate(() => window.goallead.cancelVoiceCapture());
+      await waitForSurface(surfaceBeforeVoice);
+      assert.equal(await companion.locator('[data-surface="voice_listening"]').count(), 0, '取消语音后必须退出聆听态');
     }
 
     if (opts.preset === 'settings' || opts.preset === 'all') {
@@ -761,13 +826,27 @@ try {
         ['通用', 'settings-general'],
         ['日常浏览器', 'settings-browser'],
         ['按需看屏', 'settings-screen'],
+        ['语音交互', 'settings-voice'],
         ['灵动岛与快捷键', 'settings-hotkey'],
         ['命令、技能与 MCP', 'settings-commands'],
       ]) {
         await main.locator('.settings-nav button', { hasText: label }).click();
         await main.getByRole('heading', { name: label }).waitFor({ state: 'visible', timeout: 5000 });
         await main.waitForTimeout(200);
-        assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
+        if (slug === 'settings-voice') {
+          for (const section of ['权限状态', '离线语音模型', '识别与播报行为']) {
+            await main.getByRole('heading', { name: section }).waitFor({ state: 'visible', timeout: 5000 });
+          }
+        }
+        // 文档级不溢出还不够：`.settings-content` 自己滚动时面板内部可能已经横向溢出。
+        const overflow = await main.evaluate(() => ({
+          docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          overflowElements: Array.from(document.querySelectorAll('.settings-content'))
+            .filter(element => element.scrollWidth > element.clientWidth + 1)
+            .map(element => `${element.tagName.toLowerCase()} ${element.scrollWidth}/${element.clientWidth}`),
+        }));
+        assert.deepEqual(overflow, { docOverflow: false, overflowElements: [] },
+          `${slug} 横向溢出: ${JSON.stringify(overflow)}`);
         const shot = join(opts.outDir, `${slug}-${theme}.png`);
         await main.screenshot({ path: shot });
         shots.push(shot);
@@ -777,7 +856,6 @@ try {
 
   assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
-  await app.close();
   console.log(JSON.stringify({
     ok: true,
     outDir: opts.outDir,
@@ -788,5 +866,10 @@ try {
     pageErrors,
   }, null, 2));
 } finally {
+  // 断言失败时也必须收掉 Electron / helper / worker：它们持有 workRoot 里的 profile。
+  if (stubbedSend && app) {
+    await app.evaluate(({ ipcMain }) => ipcMain.removeHandler('tasks:send')).catch(() => {});
+  }
+  await app?.close().catch(() => {});
   await rm(workRoot, { recursive: true, force: true });
 }

@@ -7,18 +7,20 @@ import { UserError } from '../storage/domain.ts';
 import { Store, TASK_DATABASE } from '../storage/store.ts';
 import { Workbench } from '../core/workbench.ts';
 import { PiHost } from '../pi/pi-host.ts';
-import type { BridgeResult } from './contract.ts';
+import type { BridgeResult, StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
 import { createStructuredLogger } from '../core/logging.ts';
 import type { StructuredLogger } from '../core/logging.ts';
 import { registerIpcActions } from './ipc-actions.ts';
+import type { IpcInvokeMeta, VoiceIpcPort } from './ipc-actions.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcMethod } from './ipc-manifest.ts';
 import { contentSecurityPolicy } from './csp.mjs';
 import { DEFAULT_BRIDGE_PORT } from '../browser/browser-bridge-contract.ts';
+import type { BrowserBridgeInfo } from '../browser/browser-bridge-contract.ts';
 import { BrowserBridgeServer } from '../browser/browser-bridge.ts';
 import { BrowserPeerSession } from '../browser/browser-peer.ts';
 import { resolveLegacyUserDataDir } from './profile-paths.ts';
-import { MAIN_WINDOW_MIN_SIZE, type CompanionPanelPort, type MainWindowPort, type OpenMainWindowInput, type Rect } from './window-topology.ts';
+import { MAIN_WINDOW_MIN_SIZE, type CompanionPanelPort, type MainWindowPort, type Rect } from './window-topology.ts';
 import { DualWindowController } from './window-topology.ts';
 import { createDeliveryObserver, summarizeIslandEnvironment } from './delivery-observer.ts';
 import type { DeliveryTask } from './delivery-observer.ts';
@@ -29,8 +31,22 @@ import type { IpcAgentRuntime } from './ipc-actions.ts';
 import type { ScreenOsPort } from '../screen/screen-contract.ts';
 import { ScreenCapability } from '../screen/screen-capability.ts';
 import { ScreenPreferences } from '../screen/screen-preferences.ts';
+import { VoicePreferences } from '../voice/voice-preferences.ts';
+import { VoiceModelManager } from '../voice/voice-models.ts';
+import { VoiceWorkerClient } from '../voice/voice-worker-client.ts';
+import { VoiceService } from '../voice/voice-service.ts';
+import type {
+  VoiceAudioPort,
+  VoiceStateSnapshot,
+  VoiceTranscriptDelivery,
+  VoiceTarget,
+} from '../voice/voice-contract.ts';
+import type { BrowserTargetContext } from '../browser/browser-capability.ts';
+import type { HelperVoiceKey, HelperStatus } from './macos-helper-contract.ts';
 
 const scheme = 'goallead';
+/** Delay before coalesced workspace syncs reach the renderer. */
+const WORKSPACE_SYNC_INTERVAL_MS = 90;
 
 /** Narrow port over the OS: window lifecycle, tray/menu, dialogs, shortcuts, IPC routing and process forking. */
 export type HostWindow = {
@@ -51,6 +67,7 @@ export type HostWindow = {
   setVisibleOnAllWorkspaces(value: boolean, options?: Record<string, unknown>): void;
   setIgnoreMouseEvents(ignore: boolean, options?: { forward?: boolean }): void;
   setHiddenInMissionControl?(hidden: boolean): void;
+  destroy?(): void;
   on(event: string, listener: (...args: never[]) => void): void;
   webContents: {
     id: number;
@@ -131,6 +148,11 @@ export type HostOs = {
   shell: { openExternal(url: string): Promise<void>; openPath?(path: string): Promise<string>; showItemInFolder?(path: string): void };
   forkUtilityProcess(input: { entry: string; args: string[]; env: Record<string, string>; serviceName: string }): HostChildProcess;
   spawnNativeHelper?(binaryPath: string): MacosHelperChildProcess;
+  fetchFn?(url: string, init?: { signal?: AbortSignal }): Promise<Response>;
+  voicePermission?: {
+    requestMicrophonePermission(): Promise<'granted' | 'denied' | 'unknown'>;
+    openPermissionSettings(kind: 'microphone' | 'speechRecognition'): Promise<void>;
+  };
   platform: NodeJS.Platform;
 };
 
@@ -193,6 +215,23 @@ function createTrayBitmap(size: number) {
 }
 
 /**
+ * A crashed or missing helper must never leave the island stuck in listening or speaking.
+ * Exported for the electron-ipc regression test.
+ */
+export function applyHelperStatusToVoice(
+  status: HelperStatus,
+  voice: Pick<VoiceService, 'getState' | 'handleNativeSttError' | 'handlePlaybackEnded'> | null,
+): void {
+  if (!voice || status === 'ready') return;
+  const { phase } = voice.getState();
+  if (phase === 'starting' || phase === 'listening' || phase === 'transcribing') {
+    voice.handleNativeSttError({ code: 'helper_unavailable', message: '本地语音助手意外断开，请重试。' });
+  } else if (phase === 'speaking') {
+    voice.handlePlaybackEnded('error');
+  }
+}
+
+/**
  * Host composition seam: every Electron OS primitive arrives through `os`, every piece of
  * mutable state lives in this instance, and nothing runs at module load.
  */
@@ -220,10 +259,26 @@ export class HostApp {
   #logger: StructuredLogger | null = null;
   #devRendererUrl: URL | null = null;
   #cspNonce = '';
-  #pendingMainNavigation: OpenMainWindowInput | null = null;
   #workspaceSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  #workspaceSyncedAt = 0;
   #appDirectories: { data: string; logs: string } | null = null;
   #delivery = createDeliveryObserver();
+  #voice: VoiceService | null = null;
+  #voiceModels: VoiceModelManager | null = null;
+  #voiceUnsubscribers: Array<() => void> = [];
+  #voiceGlobalHotkey: string | null = null;
+  #voiceHotkeyApplied: string | null = null;
+  #voiceRunIds = new Set<string>();
+  #voiceActiveRunId: string | null = null;
+  #pendingVoiceOrigin: {
+    window: 'companion' | 'main';
+    scope: 'companion' | 'permanent' | 'draft' | `task:${string}`;
+  } = { window: 'companion', scope: 'companion' };
+  #voiceEscapeShortcutActive = false;
+  #pendingVoiceContext: {
+    stagedImageIds?: string[];
+    browserTarget?: BrowserTargetContext;
+  } | null = null;
   #scheme = scheme;
 
   constructor(os: HostOs, options: HostAppOptions = {}) {
@@ -257,7 +312,7 @@ export class HostApp {
       }
       this.#devRendererUrl = url;
     }
-    this.#cspNonce = this.#devRendererUrl ? this.#env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : randomUUID();
+    this.#cspNonce = this.#devRendererUrl ? this.#env.GOALLEAD_DEV_CSP_NONCE || randomUUID() : randomUUID();
     if (isolatedProfile) {
       if (!isAbsolute(isolatedProfile)) throw new UserError('GOALLEAD_USER_DATA_DIR 必须是绝对路径。');
       await mkdir(isolatedProfile, { recursive: true, mode: 0o700 });
@@ -291,7 +346,14 @@ export class HostApp {
         unregister: accelerator => { os.globalShortcut.unregister(accelerator); },
       },
       onEnsureCompanionPanel: () => { void this.openCompanionWindow(); },
-      onEnsureMainWindow: nav => { void this.openMainWindowInstance(nav ?? {}); },
+      onEnsureMainWindow: () => {
+        void this.openMainWindowInstance({ focusMain: true }).catch(error => {
+          this.#logger?.warn('main_window.open.failed', {
+            errorName: error instanceof Error ? error.name : typeof error,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        });
+      },
       onVisibilityChanged: () => this.updateTrayMenu(),
       onHotkeyChanged: () => this.updateTrayMenu(),
     });
@@ -320,10 +382,15 @@ export class HostApp {
         this.#companion?.setHelperDisplays(displays);
         void this.#helper?.setDragZones(this.#companion?.getDragWakeZones() ?? []).catch(() => {});
       },
-      onDragState: state => { this.#companion?.setDragState(state); },
+      onDragState: state => { this.#companion?.setDragState(state); this.#syncDragZones(); },
       onStatusChanged: status => {
         this.#companion?.setHelperStatus(status);
-        if (status === 'ready') void refreshHelperGeometry().catch(() => {});
+        if (status === 'ready') {
+          this.#voiceHotkeyApplied = null;
+          this.#syncVoiceHotkey();
+          void refreshHelperGeometry().catch(() => {});
+        }
+        applyHelperStatusToVoice(status, this.#voice);
       },
       logger: event => {
         const details = { message: event.message, ...event.details };
@@ -374,6 +441,7 @@ export class HostApp {
     const screen = new ScreenCapability({
       port: os.screen,
       preferences: new ScreenPreferences(dataDirectory),
+      createThumbnail: async (bytes, mimeType) => os.screen.createThumbnail?.(bytes, mimeType) ?? null,
     });
     this.#lead = new Workbench({
       store: this.#store,
@@ -385,6 +453,13 @@ export class HostApp {
         provider.id === model.provider
         && provider.models.some(item => item.id === model.model && item.supportsImage)),
       onChange: urgent => this.syncWorkspace(urgent),
+      onRunCompleted: event => {
+        if (!this.#voiceRunIds.delete(event.runId)) return;
+        if (event.runId !== this.#voiceActiveRunId) return;
+        this.#voiceActiveRunId = null;
+        void this.#voice?.speakReply(event.text).catch(() => {});
+      },
+      onRunSettled: event => { this.#voiceRunIds.delete(event.runId); },
       browser: directory => {
         if (!this.#browserBridge) throw new UserError('浏览器桥接服务不可用。', 503);
         return new BrowserPeerSession(this.#browserBridge, directory);
@@ -392,6 +467,7 @@ export class HostApp {
     });
     await this.#lead.recover();
     this.#delivery.reset(this.#lead.workspace().tasks);
+    await this.#initVoice(dataDirectory, logDirectory);
     this.observeWorkspace();
     this.#logger.info('workspace.recovered');
     const resourceRoot = app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath
@@ -441,8 +517,8 @@ export class HostApp {
       else this.#companion?.openMainWindow({ view: 'workbench' });
     });
     // macOS 隐藏应用时不要再把伴侣窗 showInactive 回来，否则会让 Cmd+H 失效。
-    this.#listenApp('hide', () => { this.#appHidden = true; });
-    this.#listenApp('show', () => { this.#appHidden = false; });
+    this.#listenApp('hide', () => { this.#appHidden = true; this.#companion?.setAppHidden(true); });
+    this.#listenApp('show', () => { this.#appHidden = false; this.#companion?.setAppHidden(false); });
     this.#listenApp('window-all-closed', () => { if (os.platform !== 'darwin') app.quit(); });
     this.#beforeQuitListener = (event: unknown) => {
       if (this.#closed) return;
@@ -496,9 +572,52 @@ export class HostApp {
         });
       }
     };
+    // Phase 1 — retryable teardown. Everything here may fail transiently, so nothing irreversible
+    // (voice/helper/tray/hotkeys/listeners) is released until all of it has succeeded.
     await attempt('workbench', () => this.#lead?.shutdown());
+    await attempt('agent_runtime', () => this.#agentRuntime?.shutdown());
+    await attempt('browser_bridge', () => this.#browserBridge?.close());
+    await attempt('store', () => this.#store?.close());
+
+    // Phase 2 — irreversible disposal; the host cannot serve IPC afterwards.
+    // The helper must go down before voice teardown: its pending requests would otherwise
+    // wait out the handshake timeout and keep restarting the helper mid-rollback.
     const helper = this.#helper;
     this.#helper = null;
+    await helper?.shutdown().catch(error => {
+      this.#logger?.warn('macos_helper.shutdown.failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    });
+    await attempt('voice', async () => {
+      if (this.#voiceGlobalHotkey) {
+        this.#os.globalShortcut.unregister(this.#voiceGlobalHotkey);
+        this.#voiceGlobalHotkey = null;
+      }
+      this.#voiceHotkeyApplied = null;
+      if (this.#voiceEscapeShortcutActive) {
+        try { this.#os.globalShortcut.unregister('Escape'); } catch { /* best effort */ }
+        this.#voiceEscapeShortcutActive = false;
+      }
+      for (const unsubscribe of this.#voiceUnsubscribers) unsubscribe();
+      this.#voiceUnsubscribers = [];
+      this.#voiceRunIds.clear();
+      const voice = this.#voice;
+      this.#voice = null;
+      await voice?.shutdown().catch(error => {
+        this.#logger?.warn('voice.shutdown.failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      });
+      const models = this.#voiceModels;
+      this.#voiceModels = null;
+      // 下载中的模型包也要随宿主退出收干净，否则下次启动会看到半成品目录。
+      await models?.shutdown().catch(error => {
+        this.#logger?.warn('voice.models.shutdown.failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      });
+    });
     this.#clearCursorTimer();
     if (this.#displayChangeListener) {
       os.display.removeListener('display-metrics-changed', this.#displayChangeListener);
@@ -506,21 +625,13 @@ export class HostApp {
       os.display.removeListener('display-removed', this.#displayChangeListener);
       this.#displayChangeListener = null;
     }
-    await helper?.shutdown().catch(error => {
-      this.#logger?.warn('macos_helper.shutdown.failed', {
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
-    });
     for (const { event, listener } of this.#appListeners) app.removeListener(event, listener);
     this.#appListeners = [];
     await attempt('companion', () => this.#companion?.dispose());
     this.#tray?.destroy();
     this.#tray = null;
-    await attempt('agent_runtime', () => this.#agentRuntime?.shutdown());
-    await attempt('browser_bridge', () => this.#browserBridge?.close());
     for (const channel of this.#handlers) os.ipcMain.removeHandler(channel);
     this.#handlers.clear();
-    await attempt('store', () => this.#store?.close());
     this.#logger?.info('app.shutdown.end');
     await attempt('logger', () => this.#logger?.flush());
     if (this.#beforeQuitListener) {
@@ -551,12 +662,352 @@ export class HostApp {
     void this.#helper.setDragZones(this.#companion.getDragWakeZones()).catch(() => {});
   }
 
+  // ---- Voice -----------------------------------------------
+
+  async #initVoice(dataDirectory: string, logDirectory: string): Promise<void> {
+    const voicePreferences = new VoicePreferences(dataDirectory);
+    const voiceModels = new VoiceModelManager({
+      userDataDir: this.#os.app.getPath('userData'),
+      fetchFn: this.#os.fetchFn ?? ((url, init) => fetch(url, init)),
+    });
+    const voiceWorker = new VoiceWorkerClient({
+      forkWorker: () => this.#os.forkUtilityProcess({
+        entry: 'voice-worker.mjs',
+        args: [],
+        env: { ...this.#env, GOALLEAD_LOG_FILE: join(logDirectory, 'voice-worker.log') } as Record<string, string>,
+        serviceName: 'WALLA Voice Worker',
+      }),
+    });
+    const voice = new VoiceService({
+      audioPort: this.#createVoiceAudioPort(),
+      inferencePort: voiceWorker,
+      preferences: voicePreferences,
+      models: voiceModels,
+      nativeSpeechRequiresPackagedApp: this.#os.platform === 'darwin'
+        && !this.#os.app.isPackaged
+        && this.#env.GOALLEAD_VOICE_SMOKE_MOCK !== '1',
+      onTranscriptReady: delivery => this.#handleVoiceTranscript(delivery),
+      onStateChanged: snapshot => this.#broadcastVoiceState(snapshot),
+    });
+    this.#voice = voice;
+    this.#voiceModels = voiceModels;
+    // Helper permission probing waits for the native handshake; never block app startup on it.
+    void voice.load().catch(error => {
+      this.#logger?.warn('voice.load.failed', { errorName: error instanceof Error ? error.name : typeof error });
+    });
+    const helper = this.#helper;
+    if (helper) {
+      this.#voiceUnsubscribers.push(
+        helper.onVoiceHotkey(action => {
+          const phase = voice.getState().phase;
+          const capturing = phase === 'starting' || phase === 'listening' || phase === 'transcribing';
+          if (action === 'cancel') {
+            this.#pendingVoiceContext = null;
+          } else if (action === 'ptt_start' || action === 'hands_free_toggle') {
+            if (!capturing) {
+              this.#pendingVoiceContext = null;
+              this.#pendingVoiceOrigin = { window: 'companion', scope: 'companion' };
+              this.#voiceActiveRunId = null;
+            }
+            this.#wakeForVoice();
+          }
+          voice.handleVoiceHotkey(action);
+        }),
+        helper.onAudioChunk(chunk => {
+          void voice.handleAudioChunk({
+            pcm16: chunk.pcm16, sampleRate: chunk.sampleRate, rmsLevel: chunk.rmsLevel,
+          }).catch(() => {});
+        }),
+        helper.onAudioLevel(level => { voice.handleAudioLevel(level); }),
+        helper.onNativeSttPartial(text => { voice.handleNativeSttPartial(text); }),
+        helper.onNativeSttFinal(text => { void voice.handleNativeSttFinal(text).catch(() => {}); }),
+        helper.onNativeSttError(error => { voice.handleNativeSttError(error); }),
+        helper.onPlaybackEnded(reason => { voice.handlePlaybackEnded(reason); }),
+      );
+    }
+    this.#syncVoiceHotkey();
+  }
+
+  #createVoiceAudioPort(): VoiceAudioPort {
+    if (this.#env.GOALLEAD_VOICE_SMOKE_MOCK === '1' && this.#env.GOALLEAD_USER_DATA_DIR) {
+      return this.#createSmokeVoiceAudioPort();
+    }
+    const helper = this.#helper;
+    if (!helper) throw new UserError('语音输入组件尚未就绪。', 503);
+    return helper.createVoiceAudioPort({
+      requestMicrophonePermission: () => this.#os.voicePermission?.requestMicrophonePermission() ?? Promise.resolve('unknown'),
+      openPermissionSettings: kind => this.#os.voicePermission?.openPermissionSettings(kind) ?? Promise.resolve(),
+    });
+  }
+
+  /** Deterministic in-memory capture used only by the isolated UI smoke run (no TCC prompts). */
+  #createSmokeVoiceAudioPort(): VoiceAudioPort {
+    const voice = () => this.#voice;
+    let fakeAudio: ReturnType<typeof setInterval> | null = null;
+    const stopFake = () => { if (fakeAudio) clearInterval(fakeAudio); fakeAudio = null; };
+    return {
+      isAvailable: () => true,
+      getPermissions: async () => ({ microphone: 'granted', speechRecognition: 'granted' }),
+      requestMicrophonePermission: async () => 'granted' as const,
+      openPermissionSettings: async () => {},
+      startCapture: async () => {
+        stopFake();
+        let tick = 0;
+        fakeAudio = setInterval(() => {
+          tick += 1;
+          voice()?.handleAudioLevel(0.42);
+          voice()?.handleNativeSttPartial('你好，WALLA，这是语音输入的冒烟测试。');
+          if (tick > 3) voice()?.handleNativeSttFinal('你好，WALLA，这是语音输入的冒烟测试。');
+        }, 400);
+        fakeAudio.unref?.();
+      },
+      stopCapture: async () => {
+        stopFake();
+        voice()?.handleNativeSttFinal('你好，WALLA，这是语音输入的冒烟测试。');
+      },
+      cancelCapture: async () => { stopFake(); },
+      speakNative: async () => {},
+      playPcm: async () => {},
+      stopPlayback: async () => {},
+    };
+  }
+
+  #voicePort(): VoiceIpcPort {
+    const voice = this.#voice;
+    if (!voice) throw new UserError('语音服务尚未就绪。', 503);
+    const snapshot = () => voice.getState();
+    return {
+      getState: async () => {
+        await voice.getPermissions().catch(() => {});
+        return snapshot();
+      },
+      setSettings: async (settings: Parameters<VoiceService['setSettings']>[0]) => {
+        await voice.setSettings(settings);
+        return snapshot();
+      },
+      startCapture: async (input: StartVoiceCaptureRequest, meta: IpcInvokeMeta) => {
+        // 录音进行中拒绝覆写本轮上下文/来源，避免迟到请求把字幕投递到错误的窗口。
+        if (voice.isCapturing()) throw new UserError('语音正在录入，请先结束当前录音。', 409);
+        this.#pendingVoiceContext = {
+          ...(input.stagedImageIds?.length ? { stagedImageIds: input.stagedImageIds } : {}),
+          ...(input.browserTarget ? { browserTarget: this.#resolveVoiceBrowserTarget(input.browserTarget) } : {}),
+        };
+        this.#pendingVoiceOrigin = meta.senderIsMain
+          ? { window: 'main', scope: input.target.kind === 'home' ? 'permanent' : `task:${input.target.taskId}` }
+          : { window: 'companion', scope: 'companion' };
+        this.#voiceActiveRunId = null;
+        this.#wakeForVoice();
+        if (this.#helper && this.#helper.getStatus() !== 'ready') {
+          await this.#helper.recover().catch(() => {});
+        }
+        await voice.startCapture({ target: input.target, triggerMode: input.triggerMode });
+        return snapshot();
+      },
+      stopCapture: async () => { await voice.stopCapture(); return snapshot(); },
+      cancelCapture: async () => {
+        this.#pendingVoiceContext = null;
+        await voice.cancelCapture();
+        return snapshot();
+      },
+      stopPlayback: async () => { await voice.stopPlayback(); return snapshot(); },
+      downloadModel: async (modelId: Parameters<VoiceService['downloadModel']>[0]) => {
+        await voice.downloadModel(modelId);
+        return snapshot();
+      },
+      cancelModelDownload: async (modelId: Parameters<VoiceService['cancelModelDownload']>[0]) => {
+        await voice.cancelModelDownload(modelId);
+        return snapshot();
+      },
+      deleteModel: async (modelId: Parameters<VoiceService['deleteModel']>[0]) => {
+        await voice.deleteModel(modelId);
+        return snapshot();
+      },
+      requestPermission: async () => { await voice.requestPermission(); return snapshot(); },
+      openPermissionSettings: async (kind: Parameters<VoiceService['openPermissionSettings']>[0]) => {
+        await voice.openPermissionSettings(kind);
+        return snapshot();
+      },
+      interruptPlayback: () => voice.stopPlayback(),
+    };
+  }
+
+  #resolveVoiceBrowserTarget(target: { browserId: string; tabId: number }): BrowserTargetContext {
+    const browser = this.#browserBridge?.getTree().browsers.find(item => item.browserId === target.browserId);
+    const tab = browser?.tabs.find(item => item.tabId === target.tabId);
+    if (!browser || !tab) throw new UserError('目标标签页不存在或已关闭。', 404);
+    return { browserId: browser.browserId, browserName: browser.browserName, tabId: tab.tabId, title: tab.title, url: tab.url };
+  }
+
+  #wakeForVoice(): void {
+    this.#companion?.setVoiceListeningActive(true);
+  }
+
+  #handleVoiceHotkey(): void {
+    if (this.#closed || this.#closing) return;
+    const voice = this.#voice;
+    if (!voice) return;
+    const phase = voice.getState().phase;
+    const capturing = phase === 'starting' || phase === 'listening' || phase === 'transcribing';
+    if (!capturing) {
+      this.#pendingVoiceContext = null;
+      this.#pendingVoiceOrigin = { window: 'companion', scope: 'companion' };
+      this.#voiceActiveRunId = null;
+    }
+    this.#wakeForVoice();
+    if (capturing) void voice.stopCapture();
+    else void voice.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+  }
+
+  #syncVoiceHotkey(): void {
+    const voice = this.#voice;
+    if (!voice) return;
+    const key = voice.getState().settings.voiceHotkey;
+    const globalKey = key === 'Alt+Shift+V' || key === 'CommandOrControl+Shift+V' ? key : null;
+    if (this.#voiceGlobalHotkey !== globalKey) {
+      if (this.#voiceGlobalHotkey) this.#os.globalShortcut.unregister(this.#voiceGlobalHotkey);
+      this.#voiceGlobalHotkey = globalKey && this.#os.globalShortcut.register(globalKey, () => this.#handleVoiceHotkey())
+        ? globalKey
+        : null;
+    }
+    const helper = this.#helper;
+    if (!helper || helper.getStatus() !== 'ready') { this.#voiceHotkeyApplied = null; return; }
+    if (this.#voiceHotkeyApplied === key) return;
+    this.#voiceHotkeyApplied = key;
+    const helperKey: HelperVoiceKey = key === 'RightOption' ? 'right_option'
+      : key === 'LeftOption' ? 'left_option'
+        : key === 'Fn' ? 'fn' : 'none';
+    void helper.setVoiceHotkey({ key: helperKey, holdMs: 300 }).catch(() => { this.#voiceHotkeyApplied = null; });
+  }
+
+  #broadcastVoiceState(snapshot: VoiceStateSnapshot): void {
+    // Short voice errors still own the island for a moment, but must never hijack global Escape.
+    const islandActive = snapshot.phase === 'starting'
+      || snapshot.phase === 'listening'
+      || snapshot.phase === 'transcribing'
+      || (snapshot.phase === 'error' && Boolean(snapshot.error));
+    const mainFocused = this.#companion?.isMainFocused() ?? false;
+    const escapeCaptureActive = snapshot.phase === 'starting' || snapshot.phase === 'listening'
+      || snapshot.phase === 'transcribing'
+      || (snapshot.phase === 'error' && Boolean(snapshot.error) && !mainFocused);
+    this.#companion?.setVoiceListeningActive(islandActive);
+    this.#syncVoiceEscapeShortcut(escapeCaptureActive);
+    for (const window of [this.#windows.companion, this.#windows.main]) {
+      if (window && !window.isDestroyed()) window.webContents.send(IPC_EVENTS.voiceState, snapshot);
+    }
+    this.#syncVoiceHotkey();
+  }
+
+  #syncVoiceEscapeShortcut(active: boolean): void {
+    if (active && !this.#voiceEscapeShortcutActive) {
+      try {
+        this.#voiceEscapeShortcutActive = this.#os.globalShortcut.register('Escape', () => {
+          void this.#voice?.cancelCapture();
+        });
+      } catch {
+        this.#voiceEscapeShortcutActive = false;
+      }
+    } else if (!active && this.#voiceEscapeShortcutActive) {
+      try { this.#os.globalShortcut.unregister('Escape'); } catch { /* best effort */ }
+      this.#voiceEscapeShortcutActive = false;
+    }
+  }
+
+  async #handleVoiceTranscript(delivery: VoiceTranscriptDelivery): Promise<void> {
+    const lead = this.#lead;
+    const context = this.#pendingVoiceContext;
+    const origin = this.#pendingVoiceOrigin;
+    this.#pendingVoiceContext = null;
+    if (!delivery.autoSend || !lead) {
+      this.#deliverVoiceDraft({
+        draftId: randomUUID(),
+        text: delivery.text,
+        target: delivery.target,
+        reason: 'review',
+      });
+      return;
+    }
+    try {
+      const taskId = this.#resolveVoiceTask(delivery.target);
+      const result = lead.sendTaskMessage({
+        taskId,
+        text: delivery.text,
+        requestId: randomUUID(),
+        ...(context?.stagedImageIds?.length ? { stagedImageIds: context.stagedImageIds } : {}),
+        ...(context?.browserTarget ? { target: () => context.browserTarget! } : {}),
+      });
+      this.#voiceActiveRunId = result.runId;
+      this.#voiceRunIds.add(result.runId);
+      if (this.#voiceRunIds.size > 200) {
+        const oldest = this.#voiceRunIds.values().next().value;
+        if (oldest) this.#voiceRunIds.delete(oldest);
+      }
+      if (context?.stagedImageIds?.length) {
+        const owner = origin.window === 'main' ? this.#windows.main : this.#windows.companion;
+        if (owner && !owner.isDestroyed()) {
+          owner.webContents.send(IPC_EVENTS.companionEvent, {
+            kind: 'voice-submitted',
+            scope: origin.scope,
+            taskId,
+            runId: result.runId,
+            imageIds: context.stagedImageIds,
+          });
+        }
+      }
+    } catch (error) {
+      this.#deliverVoiceDraft({
+        draftId: randomUUID(),
+        text: delivery.text,
+        target: delivery.target,
+        reason: 'send_failed',
+        error: error instanceof Error ? error.message : '发送失败，请重试。',
+      });
+    }
+  }
+
+  #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent): void {
+    const origin = this.#pendingVoiceOrigin;
+    const main = this.#windows.main;
+    if (origin.window === 'main' && main && !main.isDestroyed()) {
+      this.#companion?.openMainWindow(
+        draft.target.kind === 'task'
+          ? { view: 'workbench', taskId: draft.target.taskId }
+          : { view: 'workbench', resetTask: true },
+      );
+      main.webContents.send(IPC_EVENTS.voiceTranscriptDraft, draft);
+      return;
+    }
+    this.#companion?.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    const companion = this.#windows.companion;
+    if (companion && !companion.isDestroyed()) {
+      companion.webContents.send(IPC_EVENTS.voiceTranscriptDraft, draft);
+    }
+  }
+
+  #resolveVoiceTask(target: VoiceTarget): string {
+    const lead = this.#lead;
+    const companion = this.#companion;
+    if (!lead || !companion) throw new UserError('应用服务尚未就绪。', 503);
+    if (target.kind === 'task') return target.taskId;
+    const homeTaskId = companion.getState().homeTaskId;
+    if (homeTaskId && lead.workspace().tasks.some(task => task.id === homeTaskId && !task.archivedAt)) return homeTaskId;
+    const created = lead.createTask({ title: 'WALLA · 专属对话' });
+    void companion.setPreferences({ homeTaskId: created.id }).catch(() => {});
+    return created.id;
+  }
+
+  async restartBrowserBridge(): Promise<BrowserBridgeInfo> {
+    const bridge = this.#browserBridge;
+    if (!bridge) throw new UserError('浏览器桥接尚未就绪。', 503);
+    await bridge.close().catch(() => {});
+    await bridge.start();
+    return bridge.getBridgeInfo();
+  }
+
   observeWorkspace() {
     if (!this.#lead || !this.#companion) return;
     const tasks = this.#lead.workspace().tasks;
     const state = this.#companion.getState();
-    const mainWindow = this.#windows.main;
-    const mainVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+    const mainVisible = this.#companion.isMainFocused();
     this.#companion.pruneUnreadTasks(new Set(tasks.filter(task => !task.archivedAt).map(task => task.id)));
     const { unreadIds } = this.#delivery.observe(tasks as DeliveryTask[], {
       homeTaskId: state.homeTaskId, mainVisible,
@@ -568,13 +1019,21 @@ export class HostApp {
   syncWorkspace(urgent: boolean) {
     if (!this.#ready || this.#closing || this.#closed) return;
     this.observeWorkspace();
-    if (this.#workspaceSyncTimer) clearTimeout(this.#workspaceSyncTimer);
-    this.#workspaceSyncTimer = null;
-    if (urgent) this.#companion?.broadcastSync('workspace');
-    else this.#workspaceSyncTimer = setTimeout(() => {
+    if (urgent) {
+      if (this.#workspaceSyncTimer) clearTimeout(this.#workspaceSyncTimer);
       this.#workspaceSyncTimer = null;
+      this.#workspaceSyncedAt = Date.now();
+      this.#companion?.broadcastSync('workspace');
+      return;
+    }
+    // Trailing throttle: a busy run cannot postpone the first sync forever.
+    if (this.#workspaceSyncTimer) return;
+    const wait = Math.max(0, WORKSPACE_SYNC_INTERVAL_MS - (Date.now() - this.#workspaceSyncedAt));
+    this.#workspaceSyncTimer = setTimeout(() => {
+      this.#workspaceSyncTimer = null;
+      this.#workspaceSyncedAt = Date.now();
       if (!this.#closing && !this.#closed) this.#companion?.broadcastSync('workspace');
-    }, 90);
+    }, wait);
   }
 
   // ---- IPC -----------------------------------------------------------------
@@ -589,6 +1048,7 @@ export class HostApp {
       (method, schema, operation) => this.register(method, schema, operation as (input: unknown) => unknown),
       {
         lead, companion, store, agentRuntime, browserBridge,
+        voice: this.#voicePort(),
         openExternal: url => os.shell.openExternal(url),
         revealDirectory: async kind => {
           if (!this.#appDirectories) throw new UserError('应用目录尚未初始化。');
@@ -600,6 +1060,7 @@ export class HostApp {
         revealBrowserExtension: async () => {
           os.shell.showItemInFolder?.(browserBridge.getBridgeInfo().extensionPath);
         },
+        restartBrowserBridge: () => this.restartBrowserBridge(),
         reportRendererEvent: (event, errorName) => {
           this.#logger?.warn('renderer.event', { event, errorName });
         },
@@ -607,10 +1068,11 @@ export class HostApp {
     );
   }
 
-  register(method: IpcMethod, schema: z.ZodType, operation: (input: never) => unknown | Promise<unknown>) {
+  register(method: IpcMethod, schema: z.ZodType, operation: (input: never, meta: IpcInvokeMeta) => unknown | Promise<unknown>) {
     const channel = IPC_MANIFEST[method].channel;
     const os = this.#os;
     os.ipcMain.handle(channel, async (event, raw): Promise<BridgeResult<unknown>> => {
+      const senderIsMain = event.sender === this.#windows.main?.webContents;
       const requestId = randomUUID();
       const startedAt = Date.now();
       const log = channel.endsWith(':get') || channel === IPC_MANIFEST.getAgentState.channel || channel === IPC_MANIFEST.getBrowserTree.channel
@@ -619,7 +1081,7 @@ export class HostApp {
       try {
         this.trusted(event);
         if (!this.#ready) throw new UserError(this.#closing || this.#closed ? 'WALLA 正在退出。' : 'WALLA 正在恢复，请稍候。', 503);
-        const value = await operation(schema.parse(raw) as never);
+        const value = await operation(schema.parse(raw) as never, { senderIsMain });
         if (channel === IPC_MANIFEST.getCompanionState.channel && event.sender === this.#windows.main?.webContents as never) {
           this.#companion?.consumePendingNavigation();
         }
@@ -809,7 +1271,7 @@ export class HostApp {
     appWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     const port: CompanionPanelPort = {
       getBounds: () => appWindow.getBounds(), setBounds: bounds => appWindow.setBounds(bounds),
-      showInactive: () => appWindow.showInactive(), show: () => appWindow.show(),
+      showInactive: () => { if (!this.#appHidden) appWindow.showInactive(); }, show: () => appWindow.show(),
       focus: () => {
         appWindow.moveTop();
         appWindow.focus();
@@ -832,12 +1294,22 @@ export class HostApp {
       }
     });
     appWindow.on('closed', () => { this.#companion?.detachCompanion(port); if (this.#windows.companion === appWindow) this.#windows.companion = null; });
-    await appWindow.loadURL(this.windowUrl('companion'));
+    try {
+      await appWindow.loadURL(this.windowUrl('companion'));
+    } catch (error) {
+      if (this.#windows.companion === appWindow) this.#windows.companion = null;
+      companion.detachCompanion(port);
+      if (!appWindow.isDestroyed()) appWindow.destroy?.();
+      throw error;
+    }
+    appWindow.webContents.on?.('render-process-gone', () => {
+      if (this.#windows.companion === appWindow) this.#windows.companion = null;
+      companion.detachCompanion(port);
+    });
     if (!appWindow.isDestroyed()) companion.attachCompanion(port);
   }
 
-  async openMainWindowInstance(pendingNav?: OpenMainWindowInput) {
-    if (pendingNav) this.#pendingMainNavigation = pendingNav;
+  async openMainWindowInstance(options: { focusMain?: boolean } = {}) {
     const companion = this.#companion;
     if (!companion || this.#windows.main || this.#closed) return;
     const appWindow = this.#os.createWindow({
@@ -864,7 +1336,7 @@ export class HostApp {
       sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
     };
     this.configureWindow(appWindow);
-    const handleMainBlur = () => { if (!this.#appHidden) this.#companion?.handleMainBlur(); };
+    const handleMainBlur = () => { this.#companion?.handleMainBlur(); };
     appWindow.on('focus', () => { this.#companion?.handleMainFocus(); });
     appWindow.on('blur', handleMainBlur);
     appWindow.on('hide', handleMainBlur);
@@ -882,14 +1354,28 @@ export class HostApp {
       this.#companion?.detachMain(port);
       if (this.#windows.main === appWindow) this.#windows.main = null;
     });
-    await appWindow.loadURL(this.windowUrl('main'));
+    try {
+      await appWindow.loadURL(this.windowUrl('main'));
+    } catch (error) {
+      if (this.#windows.main === appWindow) this.#windows.main = null;
+      companion.detachMain(port);
+      if (!appWindow.isDestroyed()) appWindow.destroy?.();
+      throw error;
+    }
+    appWindow.webContents.on?.('render-process-gone', () => {
+      if (boundsTimer) clearTimeout(boundsTimer);
+      boundsTimer = null;
+      if (this.#windows.main === appWindow) this.#windows.main = null;
+      companion.detachMain(port);
+      // A crashed workbench must hand the island back to click-through instead of trapping clicks.
+      companion.handleMainBlur();
+    });
     if (!appWindow.isDestroyed()) {
       companion.attachMain(port);
-      if (this.#pendingMainNavigation) {
-        const navigation = this.#pendingMainNavigation;
-        this.#pendingMainNavigation = null;
-        companion.openMainWindow(navigation);
-      } else appWindow.show();
+      if (options.focusMain) appWindow.show();
+      else appWindow.showInactive();
+      // Cold start must not steal focus; only an explicit open request focuses the main window.
+      if (options.focusMain) appWindow.focus();
     }
   }
 }

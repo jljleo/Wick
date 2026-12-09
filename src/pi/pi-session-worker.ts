@@ -19,5 +19,5 @@ async function receive(raw: unknown) {
 if (port) { port.on('message', event => { void receive(event.data); }); }
 else {
   process.on('message', message => { void receive(message); });
-  process.on('disconnect', () => { resident.disconnect(); finish(); });
+  process.on('disconnect', () => { resident.disconnect(); });
 }

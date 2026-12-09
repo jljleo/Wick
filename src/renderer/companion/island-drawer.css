@@ -147,15 +147,6 @@
   color: #F4B44B;
 }
 
-.island-target-identity {
-  min-width: 0;
-  color: #A19B91;
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .island-home-preview {
   display: flex;
   flex-direction: column;
@@ -313,10 +304,6 @@
   min-width: 0;
   color: var(--text-muted);
   font-size: 12px;
-}
-
-.island-drawer-hint {
-  color: var(--text-muted);
 }
 
 .island-error {
@@ -637,4 +624,9 @@
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* 胶囊形态下抽屉要留出安全区，否则底部 8px 会被窗口边缘裁掉。 */
+.island-form-pill .island-drawer {
+  max-height: calc(100vh - var(--island-safe-top, 0px) - 32px);
 }

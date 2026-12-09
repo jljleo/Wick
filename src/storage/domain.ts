@@ -1,15 +1,15 @@
 import { z } from 'zod';
-import { usageEntrySchema } from './workspace-contract.ts';
+import { taskTitleSchema, usageEntrySchema } from './workspace-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
-export const taskTitleSchema = z.string().trim().min(1).max(160);
+export { taskTitleSchema };
 
 export const messageSchema = z.object({
   id: z.uuid(),
   role: z.enum(['user', 'assistant', 'system']),
   text: z.string().max(100000),
   at: z.string(),
-});
+}).strict();
 export type Message = z.infer<typeof messageSchema>;
 
 export const planSchema = z.object({
@@ -63,9 +63,11 @@ export const screenAttachmentEventItemSchema = z.object({
 }).strict();
 export type ScreenAttachmentEventItem = z.infer<typeof screenAttachmentEventItemSchema>;
 
+export const EVENT_TEXT_MAX_CHARS = 16000;
+
 export const eventSchema = z.object({
   kind: z.enum(['status', 'message', 'command', 'change', 'error']),
-  text: z.string(),
+  text: z.string().max(EVENT_TEXT_MAX_CHARS),
   exitCode: z.number().nullable(),
   browserAction: z.object({
     name: z.enum(['list_tabs', 'open_tab', 'focus_tab', 'navigate', 'observe', 'click', 'fill', 'press', 'scroll', 'wait_for']),
@@ -87,9 +89,11 @@ export type AgentEvent = z.infer<typeof eventSchema>;
 export class UserError extends Error {
   status: number;
   failure: ModelFailure | null;
-  constructor(message: string, status = 400, failure: ModelFailure | null = null) {
+  partialText?: string;
+  constructor(message: string, status = 400, failure: ModelFailure | null = null, options: { partialText?: string } = {}) {
     super(message);
     this.status = status;
     this.failure = failure;
+    if (options.partialText !== undefined) this.partialText = options.partialText;
   }
 }

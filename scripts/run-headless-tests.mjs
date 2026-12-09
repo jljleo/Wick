@@ -6,6 +6,7 @@ const REQUIRED_DIST_ENTRIES = [
   'dist/electron/main.mjs',
   'dist/electron/pi-control-worker.mjs',
   'dist/electron/pi-session-worker.mjs',
+  'dist/electron/voice-worker.mjs',
 ];
 
 async function latestSourceMtime(dir) {
@@ -41,6 +42,26 @@ async function ensureFreshElectronBuild() {
   if (oldestDistMtime + 1000 < latestSrc.mtime) {
     console.error(`Built artifact "${oldestDistFile}" is older than "${latestSrc.file}". Run "npm run build" before "npm run test:headless".`);
     process.exit(1);
+  }
+  if (process.platform === 'darwin') {
+    const helperPath = join(process.cwd(), 'dist/native/walla-helper');
+    const helperSourcePath = join(process.cwd(), 'native/macos-helper/main.swift');
+    const helperPlistPath = join(process.cwd(), 'native/macos-helper/Info.plist');
+    try {
+      const [helperStat, sourceStat, plistStat] = await Promise.all([
+        stat(helperPath),
+        stat(helperSourcePath),
+        stat(helperPlistPath),
+      ]);
+      const newestSourceMtime = Math.max(sourceStat.mtimeMs, plistStat.mtimeMs);
+      if (helperStat.mtimeMs + 1000 < newestSourceMtime) {
+        console.error('Built helper "dist/native/walla-helper" is older than "native/macos-helper/main.swift" or "native/macos-helper/Info.plist". Run "npm run build" before "npm run test:headless".');
+        process.exit(1);
+      }
+    } catch {
+      console.error('Missing built helper "dist/native/walla-helper". Run "npm run build" before "npm run test:headless".');
+      process.exit(1);
+    }
   }
 }
 

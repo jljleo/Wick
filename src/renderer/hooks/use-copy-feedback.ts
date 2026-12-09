@@ -6,6 +6,7 @@ export type CopyFeedbackStatus = 'idle' | 'copied' | 'failed';
 export function useCopyFeedback(resetDelayMs = 2000) {
   const [status, setStatus] = useState<CopyFeedbackStatus>('idle');
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current) {
@@ -14,9 +15,14 @@ export function useCopyFeedback(resetDelayMs = 2000) {
     }
   }, []);
 
-  useEffect(() => clearTimer, [clearTimer]);
+  useEffect(() => () => {
+    mountedRef.current = false;
+    clearTimer();
+  }, [clearTimer]);
 
   const scheduleReset = useCallback((next: Exclude<CopyFeedbackStatus, 'idle'>) => {
+    // 复制是异步的：组件卸载后才 resolve 的写入不得再 setState。
+    if (!mountedRef.current) return;
     setStatus(next);
     clearTimer();
     timerRef.current = setTimeout(() => {

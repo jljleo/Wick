@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { CompanionHotkey } from '../../electron/contract.ts';
+import type { VoiceHotkey } from '../../voice/voice-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { Alert } from '../components/ui/alert.tsx';
@@ -17,16 +18,30 @@ const HOTKEYS: { value: CompanionHotkey; label: string }[] = [
   { value: 'disabled', label: '关闭' },
 ];
 
-export function HotkeyCompanionSection() {
+const VOICE_HOTKEYS: { value: VoiceHotkey; label: string }[] = [
+  { value: 'RightOption', label: '右 ⌥（推荐，长按/短按）' },
+  { value: 'LeftOption', label: '左 ⌥' },
+  { value: 'Fn', label: 'Fn' },
+  { value: 'Alt+Shift+V', label: '⌥ ⇧ V' },
+  { value: 'CommandOrControl+Shift+V', label: '⌘ ⇧ V' },
+  { value: 'disabled', label: '关闭' },
+];
+
+export function HotkeyCompanionSection({ onOpenVoiceSettings }: { onOpenVoiceSettings?: () => void }) {
   const state = useAppStore(store => store.companionState);
+  const voiceState = useAppStore(store => store.voiceState);
   const [error, setError] = useState('');
-  const run = async (action: () => Promise<unknown>) => {
-    try {
-      setError('');
-      await action();
-    } catch (caught) {
-      setError(formatUiError(caught).message);
-    }
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  // 快捷键写入会重注册全局热键：串行执行，避免快速连续修改互相覆盖。
+  const run = (action: () => Promise<unknown>) => {
+    queue.current = queue.current.then(async () => {
+      try {
+        setError('');
+        await action();
+      } catch (caught) {
+        setError(formatUiError(caught).message);
+      }
+    });
   };
 
   return (
@@ -55,18 +70,42 @@ export function HotkeyCompanionSection() {
       )}
 
       <SettingSection title="唤出快捷键" className="space-y-3.5">
-        <SettingRow label="快捷键">
+        <SettingRow label="文字指令快捷键" description="用于唤出灵动岛并直接输入文字指令，默认 ⌥ Space。">
           <AppSelect
-            label="快捷键"
+            label="文字指令快捷键"
             value={state?.hotkey ?? 'Alt+Space'}
+            disabled={!state}
             onChange={value => {
               const hotkey = HOTKEYS.find(item => item.value === value)?.value;
               if (hotkey) void run(() => getDesktopApi().setCompanionHotkey({ hotkey }));
             }}
             options={HOTKEYS}
-            className="min-w-[200px]"
+            className="w-[220px] shrink-0"
           />
         </SettingRow>
+
+        <SettingRow label="语音快捷键" description="长按对讲、短按免手按；右 Option 靠近方向键，不与其他快捷键冲突。">
+          <AppSelect
+            label="语音快捷键"
+            value={voiceState?.settings.voiceHotkey ?? 'RightOption'}
+            disabled={!voiceState}
+            onChange={value => {
+              const voiceHotkey = VOICE_HOTKEYS.find(item => item.value === value)?.value;
+              const settings = voiceState?.settings;
+              if (voiceHotkey && settings) {
+                void run(() => getDesktopApi().setVoiceSettings({ ...settings, voiceHotkey }));
+              }
+            }}
+            options={VOICE_HOTKEYS}
+            className="w-[220px] shrink-0"
+          />
+        </SettingRow>
+
+        <div className="settings-actions flex flex-wrap gap-2">
+          <Button type="button" variant="secondary" size="sm" onClick={() => onOpenVoiceSettings?.()}>
+            前往语音交互设置
+          </Button>
+        </div>
       </SettingSection>
 
       <SettingSection title="顶部灵动岛">
@@ -78,6 +117,7 @@ export function HotkeyCompanionSection() {
           <Switch
             ariaLabel="专注/投屏隐身"
             checked={state?.stealth ?? false}
+            disabled={!state}
             onCheckedChange={stealth => void run(() => getDesktopApi().setCompanionStealth({ stealth }))}
           />
         </SettingRow>

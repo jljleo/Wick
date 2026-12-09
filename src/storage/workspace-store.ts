@@ -9,18 +9,15 @@ import {
   BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_NAME, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS,
   taskRecordSchema, taskParticipantSchema, usageEntrySchema, usageFilterSchema, usageTotalsSchema,
 } from './workspace-contract.ts';
+import { nowIso, parseJsonRow, runTransaction } from './db-helpers.ts';
 import type {
   TaskRecord, TaskParticipant, UsageEntry, UsageFilter, UsageSummary, UsageTotals,
 } from './workspace-contract.ts';
 
-const now = () => new Date().toISOString();
 const emptyTotals = (): UsageTotals => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 });
 function addTotals(target: UsageTotals, entry: UsageTotals) {
   target.input += entry.input; target.output += entry.output; target.cacheRead += entry.cacheRead;
   target.cacheWrite += entry.cacheWrite; target.totalTokens += entry.totalTokens;
-}
-function parse<T>(schema: z.ZodType<T>, row: { data?: unknown }): T {
-  return schema.parse(JSON.parse(z.string().parse(row.data)));
 }
 
 export const WORKSPACE_SCHEMA = `
@@ -43,34 +40,21 @@ export class WorkspaceRecords {
   #agents: AgentRecords;
   constructor(db: DatabaseSync, agents: AgentRecords) { this.#db = db; this.#agents = agents; }
 
-  #transaction<T>(action: () => T): T {
-    if (this.#db.isTransaction) return action();
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const value = action();
-      this.#db.exec('COMMIT');
-      return value;
-    } catch (error) {
-      this.#db.exec('ROLLBACK');
-      throw error;
-    }
-  }
-
   tasks(): TaskRecord[] {
     return this.#db.prepare('SELECT data FROM workspace_tasks ORDER BY rowid').all()
-      .map(row => parse(taskRecordSchema, row));
+      .map(row => parseJsonRow(taskRecordSchema, row));
   }
 
   task(id: string): TaskRecord {
     const row = this.#db.prepare('SELECT data FROM workspace_tasks WHERE id=?').get(id);
     if (!row) throw new UserError('找不到该任务。', 404);
-    return parse(taskRecordSchema, row);
+    return parseJsonRow(taskRecordSchema, row);
   }
 
   participants(taskId: string): TaskParticipant[] {
     this.task(taskId);
     return this.#db.prepare('SELECT data FROM task_participants WHERE task_id=? ORDER BY rowid').all(taskId)
-      .map(row => parse(taskParticipantSchema, row));
+      .map(row => parseJsonRow(taskParticipantSchema, row));
   }
 
   participant(taskId: string, sessionId: string): TaskParticipant {
@@ -81,11 +65,11 @@ export class WorkspaceRecords {
 
   forSession(sessionId: string): TaskParticipant | null {
     const row = this.#db.prepare('SELECT data FROM task_participants WHERE session_id=?').get(sessionId);
-    return row ? parse(taskParticipantSchema, row) : null;
+    return row ? parseJsonRow(taskParticipantSchema, row) : null;
   }
 
   createTask(input: { title: string; model: PiModelSelection }): { task: TaskRecord; session: ReturnType<typeof newAgent> } {
-    return this.#transaction(() => {
+    return runTransaction(this.#db, () => {
       const session = this.#agents.create(newAgent({
         title: input.title, model: input.model, instructions: BROWSER_AGENT_INSTRUCTIONS,
       }));
@@ -112,7 +96,7 @@ export class WorkspaceRecords {
     title?: string; paused?: boolean; archivedAt?: string | null; browserOutcomeReviewedRunId?: string | null;
   }): TaskRecord {
     const task = this.task(taskId);
-    const next = taskRecordSchema.parse({ ...task, ...patch, updatedAt: now() });
+    const next = taskRecordSchema.parse({ ...task, ...patch, updatedAt: nowIso() });
     this.#db.prepare('UPDATE workspace_tasks SET data=? WHERE id=?').run(JSON.stringify(next), taskId);
     return next;
   }
@@ -122,7 +106,7 @@ export class WorkspaceRecords {
   }
 
   updateParticipantModel(taskId: string, sessionId: string, model: PiModelSelection): void {
-    this.#transaction(() => {
+    runTransaction(this.#db, () => {
       const participant = this.participant(taskId, sessionId);
       const next = taskParticipantSchema.parse({
         ...participant,
@@ -135,7 +119,7 @@ export class WorkspaceRecords {
   }
 
   deleteTask(taskId: string): void {
-    this.#transaction(() => {
+    runTransaction(this.#db, () => {
       this.task(taskId);
       const participants = this.participants(taskId);
       for (const participant of participants) this.#agents.delete(participant.sessionId);
@@ -143,8 +127,13 @@ export class WorkspaceRecords {
     });
   }
 
+  hasUsage(sessionId: string): boolean {
+    return this.#db.prepare('SELECT 1 FROM usage_records WHERE session_id=? LIMIT 1').get(sessionId) !== undefined;
+  }
+
   recordUsage(sessionId: string, runId: string | null, entry: UsageEntry): void {
-    const value = usageEntrySchema.parse(entry), participant = this.forSession(sessionId);
+    const value = usageEntrySchema.parse(entry);
+    const participant = this.forSession(sessionId);
     if (!participant) throw new UserError('找不到用量对应的任务会话。', 404);
     const task = this.task(participant.taskId);
     if (runId && !this.#db.prepare('SELECT 1 FROM agent_turns WHERE id=? AND agent_id=?').get(runId, sessionId)) {
@@ -172,36 +161,50 @@ export class WorkspaceRecords {
     const localDay = parsed.timeZone ? new Intl.DateTimeFormat('en-US', {
       timeZone: parsed.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
     }) : null;
+    // Rows arrive in timestamp order: Map lookups keep grouping linear instead of a scan per row.
+    const byDay = new Map<string, UsageSummary['byDay'][number]>();
+    const byTask = new Map<string, UsageSummary['byTask'][number]>();
+    const byAgent = new Map<string, UsageSummary['byAgent'][number]>();
+    const byModel = new Map<string, UsageSummary['byModel'][number]>();
+    const group = <T>(map: Map<string, T>, key: string, create: () => T) => {
+      let item = map.get(key);
+      if (!item) { item = create(); map.set(key, item); }
+      return item;
+    };
     for (const row of rows) {
-      const entry = parse(usageEntrySchema, row);
+      const entry = parseJsonRow(usageEntrySchema, row);
       addTotals(summary.totals, entry);
       const date = localDay ? (() => {
         const parts = Object.fromEntries(localDay.formatToParts(new Date(entry.timestamp)).map(part => [part.type, part.value]));
         return `${parts.year}-${parts.month}-${parts.day}`;
       })() : entry.timestamp.slice(0, 10);
-      let day = summary.byDay.find(item => item.date === date);
-      if (!day) { day = { date, totals: emptyTotals() }; summary.byDay.push(day); }
-      addTotals(day.totals, entry);
+      addTotals(group(byDay, date, () => ({ date, totals: emptyTotals() })).totals, entry);
       const taskId = z.string().parse(row.task_id), sessionId = z.string().parse(row.session_id);
-      let task = summary.byTask.find(item => item.taskId === taskId);
-      if (!task) {
-        task = {
-          taskId, title: z.string().parse(row.task_title), available: row.available !== null, totals: emptyTotals(),
-        };
-        summary.byTask.push(task);
-      }
-      addTotals(task.totals, entry);
-      let agent = summary.byAgent.find(item => item.sessionId === sessionId);
-      if (!agent) {
-        agent = { sessionId, name: z.string().parse(row.agent_name), totals: emptyTotals() };
-        summary.byAgent.push(agent);
-      }
-      addTotals(agent.totals, entry);
-      let model = summary.byModel.find(item => item.provider === entry.provider && item.model === entry.model);
-      if (!model) { model = { provider: entry.provider, model: entry.model, totals: emptyTotals() }; summary.byModel.push(model); }
-      addTotals(model.totals, entry);
+      addTotals(group(byTask, taskId, () => ({
+        taskId, title: z.string().parse(row.task_title), available: row.available !== null, totals: emptyTotals(),
+      })).totals, entry);
+      addTotals(group(byAgent, sessionId, () => ({
+        sessionId, name: z.string().parse(row.agent_name), totals: emptyTotals(),
+      })).totals, entry);
+      addTotals(group(byModel, `${entry.provider}\u0000${entry.model}`, () => ({
+        provider: entry.provider, model: entry.model, totals: emptyTotals(),
+      })).totals, entry);
     }
-    return summary;
+    return { ...summary, byDay: [...byDay.values()], byTask: [...byTask.values()],
+      byAgent: [...byAgent.values()], byModel: [...byModel.values()] };
+  }
+
+  /** Task totals for a whole workspace projection in one aggregate query. */
+  taskUsageAll(): Map<string, UsageTotals> {
+    const rows = this.#db.prepare(`SELECT task_id, COUNT(*) AS entries,
+      SUM(json_extract(data,'$.input')) AS input, SUM(json_extract(data,'$.output')) AS output,
+      SUM(json_extract(data,'$.cacheRead')) AS cacheRead, SUM(json_extract(data,'$.cacheWrite')) AS cacheWrite,
+      SUM(json_extract(data,'$.totalTokens')) AS totalTokens
+      FROM usage_records GROUP BY task_id`).all() as Array<Record<string, number>>;
+    return new Map(rows.filter(row => Number(row.entries)).map(row => [String(row.task_id), usageTotalsSchema.parse({
+      input: row.input, output: row.output, cacheRead: row.cacheRead,
+      cacheWrite: row.cacheWrite, totalTokens: row.totalTokens,
+    })]));
   }
 
   taskUsage(taskId: string): UsageTotals | null {

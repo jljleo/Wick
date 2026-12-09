@@ -2,6 +2,9 @@ const DEFAULT_PORT = 37219;
 const ALARM_NAME = 'codelead-bridge-keepalive';
 const MAX_TABS = 500;
 const BACKOFF_MS = [2000, 4000, 8000, 15000];
+const HEARTBEAT_MS = 20000;
+// Kept under the bridge's 16 MiB WebSocket frame ceiling so one huge response cannot kill the socket.
+const MAX_FRAME_BYTES = 15 * 1024 * 1024;
 const BLOCKED_STATUSES = new Set(['rejected', 'expired', 'revoked']);
 
 let ws = null;
@@ -13,6 +16,7 @@ let pairExpiresAt = 0;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
 let manualDisconnect = false;
+let heartbeatTimer = null;
 let connectEpoch = 0;
 let focusEpoch = 0;
 const attachedTabs = new Set();
@@ -45,8 +49,16 @@ function isAllowedHttpUrl(raw) {
   }
 }
 
-async function loadConfig() {
-  const stored = await chrome.storage.local.get(['browserId', 'pairingToken', 'pairingBlocked', 'port']);
+let configLoading = null;
+
+function loadConfig() {
+  // MV3 冷启动会并发调用：共享同一次读取，避免两次都生成 browserId 互相覆盖。
+  configLoading ??= loadConfigOnce().finally(() => { configLoading = null; });
+  return configLoading;
+}
+
+async function loadConfigOnce() {
+  const stored = await chrome.storage.local.get(['browserId', 'pairingToken', 'pairingBlocked', 'port', 'manualDisconnect']);
   const browserName = detectBrowserName();
   let browserId = typeof stored.browserId === 'string' ? stored.browserId.trim() : '';
   if (!browserId) {
@@ -59,6 +71,8 @@ async function loadConfig() {
     pairingToken = '';
     await chrome.storage.local.set({ pairingToken });
   }
+  // A persisted manual disconnect survives MV3 service-worker restarts.
+  if (stored.manualDisconnect === true) manualDisconnect = true;
   return {
     browserId,
     browserName,
@@ -90,8 +104,22 @@ function sanitizeTab(tab) {
 }
 
 function sendJson(payload) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  const serialized = JSON.stringify(payload);
+  if (new TextEncoder().encode(serialized).byteLength > MAX_FRAME_BYTES) return false;
+  ws.send(serialized);
+  return true;
+}
+
+function startHeartbeat() {
+  stopHeartbeat();
+  heartbeatTimer = setInterval(() => sendIfAuthenticated({ type: 'heartbeat' }), HEARTBEAT_MS);
+}
+
+function stopHeartbeat() {
+  if (heartbeatTimer !== null) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
   }
 }
 
@@ -134,6 +162,7 @@ function scheduleReconnect() {
 function closeActiveSocket(code, reason) {
   ++connectEpoch;
   clearReconnectTimer();
+  stopHeartbeat();
   const current = ws;
   ws = null;
   authenticated = false;
@@ -146,6 +175,8 @@ function closeActiveSocket(code, reason) {
 function disconnect(reasonStatus = 'disconnected') {
   manualDisconnect = true;
   closeActiveSocket(1000, 'User disconnected');
+  void chrome.storage.local.set({ manualDisconnect: true });
+  void chrome.alarms.clear?.(ALARM_NAME)?.catch?.(() => {});
   status = reasonStatus;
   lastError = '';
   verificationCode = '';
@@ -183,7 +214,9 @@ async function handleHostCommand(cmd) {
   }
   if (cmd.type === 'pair_approved') {
     if (typeof cmd.pairingToken !== 'string' || !cmd.pairingToken) return;
-    await chrome.storage.local.set({ pairingToken: cmd.pairingToken, pairingBlocked: '' });
+    await chrome.storage.local.set({ pairingToken: cmd.pairingToken, pairingBlocked: '', manualDisconnect: false });
+    manualDisconnect = false;
+    await ensureKeepAliveAlarm();
     authenticated = true;
     status = 'connected';
     lastError = '';
@@ -241,9 +274,19 @@ async function handleHostCommand(cmd) {
       return;
     }
     if (cmd.type === 'debugger_attach') {
+      const socket = ws;
       if (!attachedTabs.has(cmd.tabId)) {
         await chrome.debugger.attach({ tabId: cmd.tabId }, '1.3');
         attachedTabs.add(cmd.tabId);
+        // 附加后自检归属：标签页关闭或发起命令的连接已断开时立刻解除，避免调试器长期挂在幽灵标签上。
+        try {
+          await chrome.tabs.get(cmd.tabId);
+          if (!authenticated || ws !== socket) throw new Error('调试连接已断开，已解除附加。');
+        } catch (error) {
+          attachedTabs.delete(cmd.tabId);
+          await chrome.debugger.detach({ tabId: cmd.tabId }).catch(() => {});
+          throw error;
+        }
       }
       sendJson({ type: 'response', id, ok: true });
       return;
@@ -262,7 +305,9 @@ async function handleHostCommand(cmd) {
     if (cmd.type === 'debugger_send') {
       const target = { tabId: cmd.tabId, ...(cmd.sessionId !== undefined ? { sessionId: cmd.sessionId } : {}) };
       const result = await chrome.debugger.sendCommand(target, cmd.method, cmd.params ?? {});
-      sendJson({ type: 'response', id, ok: true, ...(result !== undefined ? { result } : {}) });
+      if (!sendJson({ type: 'response', id, ok: true, ...(result !== undefined ? { result } : {}) })) {
+        sendJson({ type: 'response', id, ok: false, error: '页面截图或响应体超过传输上限。' });
+      }
       return;
     }
     sendJson({ type: 'response', id, ok: false, error: `Unsupported command: ${cmd.type}` });
@@ -293,6 +338,7 @@ async function connect() {
   socket.addEventListener('open', () => {
     if (ws !== socket) return;
     reconnectAttempt = 0;
+    startHeartbeat();
     if (config.pairingToken) {
       sendJson({
         type: 'hello',
@@ -322,7 +368,15 @@ async function connect() {
     if (ws !== socket) return;
     ws = null;
     authenticated = false;
+    stopHeartbeat();
     void detachAllAttached();
+    if (event.code === 4002) {
+      status = 'disconnected';
+      lastError = '认证超时，正在重试…';
+      if (!manualDisconnect) scheduleReconnect();
+      notifyPopup();
+      return;
+    }
     if (event.code === 4001) {
       void blockPairing('revoked', true);
       return;
@@ -386,7 +440,8 @@ async function reconnectNow(reason) {
   closeActiveSocket(1000, reason);
   manualDisconnect = false;
   reconnectAttempt = 0;
-  await chrome.storage.local.set({ pairingBlocked: '' });
+  await chrome.storage.local.set({ pairingBlocked: '', manualDisconnect: false });
+  await ensureKeepAliveAlarm();
   await connect();
   return getStatus();
 }
@@ -395,7 +450,13 @@ async function handlePopupMessage(message) {
   if (!message || typeof message.type !== 'string') return getStatus();
   if (message.type === 'get_status') return getStatus();
   if (message.type === 'save_port') {
-    await chrome.storage.local.set({ port: normalizePort(message.port) });
+    const nextPort = Number(message.port);
+    if (!Number.isInteger(nextPort) || nextPort < 1 || nextPort > 65535) {
+      lastError = '端口必须是 1 到 65535 之间的整数。';
+      notifyPopup();
+      return getStatus();
+    }
+    await chrome.storage.local.set({ port: nextPort });
     return reconnectNow('Reconfiguring bridge');
   }
   if (message.type === 'reconnect') return reconnectNow('Manual reconnect');
@@ -406,24 +467,31 @@ async function handlePopupMessage(message) {
   return getStatus();
 }
 
-function ensureKeepAliveAlarm() {
-  Promise.resolve(chrome.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 })).catch(() => {});
+async function ensureKeepAliveAlarm() {
+  if (manualDisconnect) return;
+  // 被吊销/拒绝/过期阻断的扩展不得保活重连：闹钟只服务于仍持有授权的会话。
+  const { pairingBlocked } = await chrome.storage.local.get(['pairingBlocked']).catch(() => ({}));
+  if (manualDisconnect || (typeof pairingBlocked === 'string' && pairingBlocked)) return;
+  await Promise.resolve(chrome.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 })).catch(() => {});
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  ensureKeepAliveAlarm();
-  void connect();
-});
+async function startBridge() {
+  const stored = await chrome.storage.local.get(['manualDisconnect']).catch(() => ({}));
+  if (stored.manualDisconnect === true) return;
+  await ensureKeepAliveAlarm();
+  await connect();
+}
 
-chrome.runtime.onStartup.addListener(() => {
-  ensureKeepAliveAlarm();
-  void connect();
-});
+chrome.runtime.onInstalled.addListener(() => { void startBridge(); });
+
+chrome.runtime.onStartup.addListener(() => { void startBridge(); });
 
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm?.name === ALARM_NAME && !manualDisconnect && !BLOCKED_STATUSES.has(status) && status !== 'pending_approval') {
+  if (alarm?.name !== ALARM_NAME) return;
+  void chrome.storage.local.get(['manualDisconnect']).then(stored => {
+    if (stored.manualDisconnect === true) return;
     void connect();
-  }
+  }).catch(() => {});
 });
 
 chrome.tabs.onCreated.addListener(tab => {
@@ -498,5 +566,4 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return true;
 });
 
-ensureKeepAliveAlarm();
-void connect();
+void startBridge();

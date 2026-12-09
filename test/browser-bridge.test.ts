@@ -9,6 +9,7 @@ import { UserError } from '../src/storage/domain.ts';
 import {
   MAX_BRIDGE_PAYLOAD_BYTES,
   extensionMessageSchema,
+  openBrowserTabInputSchema,
   respondBrowserPairingInputSchema,
   revokeBrowserPairingInputSchema,
   validateHttpUrl,
@@ -466,6 +467,13 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 2000) {
   }
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs)),
+  ]);
+}
+
 async function requestPairing(
   client: Awaited<ReturnType<typeof connectTestExtension>>,
   browserId: string,
@@ -848,17 +856,17 @@ test('BrowserBridgeServer 未授权的对象继承键按无效凭证处理', asy
   }
 });
 
-test('BrowserBridgeServer 强制认证超时并拒绝错码、非hello首帧、畸形载荷与重复hello', async () => {
+test('BrowserBridgeServer 认证超时/非hello首帧用可重试 4002，错码仍用 4001，畸形载荷 1008', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-auth-'));
   const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0, authTimeoutMs: 80 });
   const port = await bridge.start();
   try {
     const silent = await connectTestExtension(port);
-    assert.equal((await silent.closePromise).code, 4001);
+    assert.equal((await silent.closePromise).code, 4002, '认证超时是可重试的瞬时错误，不得擦除配对凭证');
 
     const noHello = await connectTestExtension(port);
     noHello.send({ type: 'tabs_snapshot', tabs: [] });
-    assert.equal((await noHello.closePromise).code, 4001);
+    assert.equal((await noHello.closePromise).code, 4002);
 
     const badToken = await connectTestExtension(port);
     badToken.send({ type: 'hello', browserId: 'chrome-1', browserName: 'Chrome', pairingToken: 'wrong-token-000000' });
@@ -1029,6 +1037,7 @@ test('BrowserBridgeServer 支持单标签 CDP 转发、端口冲突状态上报�
     assert.deepEqual(conflictBridge.getBridgeInfo().pairedBrowsers, []);
 
     const detachedTabIds: number[] = [];
+    let hangCdp = false;
     const chrome = await connectTestExtension(port, {
       onCommand(cmd, send) {
         if (cmd.type === 'debugger_attach') send({ type: 'response', id: cmd.id, ok: true });
@@ -1037,12 +1046,14 @@ test('BrowserBridgeServer 支持单标签 CDP 转发、端口冲突状态上报�
           send({ type: 'response', id: cmd.id, ok: true });
         }
         if (cmd.type === 'debugger_send') {
+          if (hangCdp) return;
           send({ type: 'response', id: cmd.id, ok: true, result: { frameId: 'f1', echoedMethod: cmd.method } });
           send({ type: 'cdp_event', tabId: cmd.tabId, method: 'Page.loadEventFired', params: { timestamp: 42 } });
         }
       },
     });
     await approvePairing(bridge, chrome, 'chrome-1');
+    chrome.send({ type: 'heartbeat' });
     chrome.send({
       type: 'tabs_snapshot',
       tabs: [
@@ -1075,6 +1086,12 @@ test('BrowserBridgeServer 支持单标签 CDP 转发、端口冲突状态上报�
 
     const cdpResult = await bridge.sendCdpCommand('chrome-1', 10, 'Page.navigate', { url: 'https://example.com' });
     assert.deepEqual(cdpResult, { frameId: 'f1', echoedMethod: 'Page.navigate' });
+    hangCdp = true;
+    await assert.rejects(
+      bridge.sendCdpCommand('chrome-1', 10, 'Page.navigate', { url: 'https://example.com' }, undefined, 60),
+      (err: unknown) => err instanceof UserError && err.status === 504,
+    );
+    hangCdp = false;
     await waitUntil(() => events.length === 1);
     assert.deepEqual(events[0], {
       browserId: 'chrome-1',
@@ -1402,6 +1419,8 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(bridge.getTree().pendingPairings.length, 0, '超时后不得自动循环申请');
 
+    // C3：4004 过期同样进入按 browserId 的冷却窗口，冷却结束后才允许重新申请配对。
+    await new Promise(resolve => setTimeout(resolve, 150));
     await chromeSend({ type: 'reconnect' });
     await waitUntil(() => bridge.getTree().pendingPairings.length === 1);
     await bridge.respondPairing(bridge.getTree().pendingPairings[0]!.requestId, true);
@@ -1582,4 +1601,282 @@ test('扩展弹窗与引导文案统一使用 WALLA 品牌名且不泄漏 GoalLe
   assert.doesNotMatch(popupJs, /GoalLead|CodeLead/);
   assert.match(popupHtml, /WALLA/);
   assert.match(popupJs, /WALLA/);
+});
+
+test('S04-1：同一连接多次配对请求只保留最新一条，断开后不留幽灵待审批', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-single-pending-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+  const port = await bridge.start();
+  const chrome = await connectTestExtension(port);
+  try {
+    const first = bridge.getTree().pendingPairings.length;
+    assert.equal(first, 0);
+    const firstPending = await requestPairing(chrome, 'chrome-a');
+    const secondPending = await requestPairing(chrome, 'chrome-b');
+    assert.deepEqual(bridge.getTree().pendingPairings.map(item => item.browserId), ['chrome-b']);
+    await assert.rejects(bridge.respondPairing(firstPending.requestId, true), /不存在或已失效/);
+
+    const closed = chrome.closePromise;
+    chrome.ws.close();
+    await withTimeout(closed, 3000, 'socket close');
+    await waitUntil(() => bridge.getTree().pendingPairings.length === 0);
+    await bridge.respondPairing(secondPending.requestId, true).then(
+      () => assert.fail('断开后不得还能批准'),
+      (error: unknown) => assert.match(String(error), /不存在或已失效/),
+    );
+  } finally {
+    await bridge.close();
+  }
+});
+
+test('S04-3：批准写入凭证期间服务关闭必须回滚，不留下永久幽灵凭证', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-close-race-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+  const port = await bridge.start();
+  const chrome = await connectTestExtension(port);
+  const pending = await requestPairing(chrome, 'chrome-race');
+  const approving = bridge.respondPairing(pending.requestId, true);
+  const closing = bridge.close();
+  const outcome = await approving.then(() => 'resolved', () => 'rejected');
+  await closing;
+  const config = JSON.parse(await readFile(join(dir, 'bridge.json'), 'utf8')) as { browsers?: Record<string, unknown> };
+  assert.equal(config.browsers?.['chrome-race'], undefined, '关闭期间批准的凭证必须回滚');
+  assert.equal(outcome, 'rejected', '关闭期间批准必须显式失败而不是静默成功');
+});
+
+test('②：批准落盘期间连接断开不得注册失活会话，且必须回滚本次凭证', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-conn-race-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+  const port = await bridge.start();
+  const chrome = await connectTestExtension(port);
+  try {
+    const pending = await requestPairing(chrome, 'chrome-conn-race');
+    // 故障注入：把待审批连接的存活探针换成“已断开”，模拟写盘期间 socket 掉线。
+    const injected = bridge as unknown as { pendingPairings: Map<string, { conn: Record<string, unknown> }> };
+    const entry = injected.pendingPairings.get(pending.requestId);
+    assert.ok(entry, '待审批记录必须存在');
+    entry.conn = { ...entry.conn, isOpen: () => false };
+
+    const outcome = await bridge.respondPairing(pending.requestId, true).then(() => 'resolved', (error: Error) => error);
+    const config = JSON.parse(await readFile(join(dir, 'bridge.json'), 'utf8')) as { browsers?: Record<string, unknown> };
+
+    assert.notEqual(outcome, 'resolved', '断线后的批准必须显式失败');
+    assert.match((outcome as Error).message, /断开/);
+    assert.equal(config.browsers?.['chrome-conn-race'], undefined, '断线期间写入的凭证必须回滚');
+    assert.deepEqual(bridge.getBridgeInfo().pairedBrowsers, [], '不得登记任何已完成配对的浏览器');
+  } finally {
+    await bridge.close();
+    await chrome.closePromise.catch(() => {});
+  }
+});
+
+test('D1/S04-4：未绑定 Origin 的凭证也拒绝携带 Origin 的连接', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-unbound-origin-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+  const port = await bridge.start();
+  const chrome = await connectTestExtension(port);
+  try {
+    const token = await approvePairing(bridge, chrome, 'chrome-unbound');
+    const stranger = await connectTestExtension(port, { origin: 'chrome-extension://spoofedext' });
+    stranger.send({ type: 'hello', browserId: 'chrome-unbound', browserName: 'Chrome', pairingToken: token });
+    assert.equal((await withTimeout(stranger.closePromise, 3000, 'stranger close')).code, 4001,
+      '未绑定 Origin 的凭证只允许无 Origin 的连接');
+  } finally {
+    chrome.ws.close();
+    await bridge.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('C3/S04-4：配对过期（4004）与替换（4000）后按 browserId 冷却', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-close-cooldown-'));
+  const bridge = new BrowserBridgeServer({
+    directory: dir, extensionPath: '/ext/chromium', port: 0, pairTimeoutMs: 40, rejectionCooldownMs: 5_000,
+  });
+  const port = await bridge.start();
+  const expiring = await connectTestExtension(port);
+  const replaced = await connectTestExtension(port);
+  const replacement = await connectTestExtension(port);
+  try {
+    await requestPairing(expiring, 'expired-browser');
+    assert.equal((await expiring.closePromise).code, 4004);
+    const cooled = await connectTestExtension(port);
+    const cooledReply = cooled.nextCommand();
+    cooled.send({ type: 'pair_request', browserId: 'expired-browser', browserName: 'Chrome' });
+    assert.deepEqual(await cooledReply, { type: 'pair_rejected', reason: 'busy' });
+    assert.equal((await cooled.closePromise).code, 4008, '过期的 browserId 在冷却期内必须限流');
+    cooled.ws.close();
+
+    await requestPairing(replaced, 'replaced-browser');
+    await requestPairing(replacement, 'replaced-browser');
+    assert.equal((await replaced.closePromise).code, 4000);
+    const afterReplace = await connectTestExtension(port);
+    const afterReplaceReply = afterReplace.nextCommand();
+    afterReplace.send({ type: 'pair_request', browserId: 'replaced-browser', browserName: 'Chrome' });
+    assert.deepEqual(await afterReplaceReply, { type: 'pair_rejected', reason: 'busy' });
+    assert.equal((await afterReplace.closePromise).code, 4008, '被替换的 browserId 在冷却期内必须限流');
+  } finally {
+    for (const client of [expiring, replaced, replacement]) client.ws.close();
+    await bridge.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('S04-4 & S04-8：绑定 Origin 的凭证拒绝无 Origin 连接，打开标签页只接受无凭据 HTTP(S)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-bridge-origin-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0 });
+  const port = await bridge.start();
+  const origin = 'chrome-extension://originboundext';
+  const chrome = await connectTestExtension(port, { origin });
+  try {
+    const token = await approvePairing(bridge, chrome, 'chrome-origin');
+    const stranger = await connectTestExtension(port);
+    stranger.send({ type: 'hello', browserId: 'chrome-origin', browserName: 'Chrome', pairingToken: token });
+    assert.equal((await withTimeout(stranger.closePromise, 3000, 'stranger close')).code, 4001,
+      '缺失 Origin 的连接不得使用绑定 Origin 的凭证');
+    assert.equal(bridge.getTree().browsers.length, 1);
+    assert.equal(chrome.ws.readyState, 1, '合法会话不得被误踢');
+  } finally {
+    chrome.ws.close();
+    await bridge.close();
+  }
+  assert.equal(openBrowserTabInputSchema.safeParse({ browserId: 'chrome-1', url: 'file:///etc/passwd' }).success, false);
+  assert.equal(openBrowserTabInputSchema.safeParse({ browserId: 'chrome-1', url: 'javascript:alert(1)' }).success, false);
+  assert.equal(openBrowserTabInputSchema.safeParse({ browserId: 'chrome-1', url: 'https://example.com/a?b=1' }).success, true);
+});
+
+test('S04-5：扩展冷启动配置单飞、手动断开不自动重连、端口校验与附加后自检归属', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codelead-ext-s04-5-'));
+  const bridge = new BrowserBridgeServer({ directory: dir, extensionPath: '/ext/chromium', port: 0, pairTimeoutMs: 5000 });
+  const port = await bridge.start();
+
+  const createEvent = () => {
+    const listeners = new Set<(...args: never[]) => unknown>();
+    return {
+      addListener(fn: (...args: never[]) => unknown) { listeners.add(fn); },
+      async emit(...args: unknown[]) {
+        let result: unknown;
+        for (const fn of listeners) result = await (fn as (...a: unknown[]) => unknown)(...args);
+        return result;
+      },
+    };
+  };
+
+  const storageData: Record<string, unknown> = { port, manualDisconnect: true };
+  const browserIdWrites: string[] = [];
+  const alarmCreates: string[] = [];
+  const detaches: number[] = [];
+  const onMessage = createEvent();
+  const previousChrome = Reflect.get(globalThis, 'chrome');
+  Reflect.set(globalThis, 'chrome', {
+    storage: {
+      local: {
+        async get(keys: string[]) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          const out: Record<string, unknown> = {};
+          for (const k of keys) if (k in storageData) out[k] = storageData[k];
+          return out;
+        },
+        async set(values: Record<string, unknown>) {
+          if ('browserId' in values) browserIdWrites.push(String(values.browserId));
+          Object.assign(storageData, values);
+        },
+      },
+    },
+    alarms: { create(name: string) { alarmCreates.push(name); }, async clear() { return true; }, onAlarm: createEvent() },
+    runtime: {
+      onInstalled: createEvent(),
+      onStartup: createEvent(),
+      onMessage,
+      async sendMessage(message: unknown) {
+        if (message && typeof message === 'object' && (message as { type?: string }).type === 'bridge_status') return undefined;
+        return new Promise(resolve => { void onMessage.emit(message, {}, resolve); });
+      },
+    },
+    tabs: {
+      async query() { return [{ id: 101, windowId: 1, title: 'Tab', url: 'https://example.com/', active: true, pinned: false }]; },
+      async get(tabId: number) {
+        // 模拟附加调试器期间标签页被用户关闭。
+        if (tabId === 101) throw new Error('No tab with id 101');
+        return { id: tabId, windowId: 1, title: 'Tab', url: 'https://example.com/' };
+      },
+      async update(tabId: number) { return { id: tabId, windowId: 1, title: 'Tab', url: 'https://example.com/' }; },
+      async create(props: Record<string, unknown>) { return { id: 103, windowId: 1, title: 'New', url: String(props.url) }; },
+      onCreated: createEvent(), onUpdated: createEvent(), onActivated: createEvent(), onRemoved: createEvent(),
+    },
+    windows: { async getLastFocused() { return { id: 1 }; }, async update() {}, onFocusChanged: createEvent() },
+    debugger: {
+      async attach() {},
+      async detach(target: { tabId: number }) { detaches.push(target.tabId); },
+      async sendCommand() { return {}; },
+      onEvent: createEvent(), onDetach: createEvent(),
+    },
+  });
+  const chromeSend = async (message: unknown) => {
+    const chromeApi = Reflect.get(globalThis, 'chrome') as { runtime: { sendMessage: (m: unknown) => Promise<Record<string, unknown>> } };
+    return chromeApi.runtime.sendMessage(message);
+  };
+
+  try {
+    await import(`../extensions/chromium/background.js?test=s04-5-${Date.now()}`);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.deepEqual(alarmCreates, [], '手动断开状态冷启动不得重建保活闹钟');
+    assert.equal(bridge.getTree().pendingPairings.length, 0, '手动断开状态冷启动不得自动申请连接');
+
+    const [first, second] = await Promise.all([
+      chromeSend({ type: 'get_status' }),
+      chromeSend({ type: 'get_status' }),
+    ]);
+    assert.equal(browserIdWrites.length, 1, '冷启动并发读取配置只允许生成一次 browserId');
+    assert.equal(first?.browserId, second?.browserId);
+
+    const rejected = await chromeSend({ type: 'save_port', port: 70000 });
+    assert.equal(rejected?.port, port, '非法端口不得落盘');
+    assert.match(String(rejected?.lastError), /端口/);
+    assert.equal(storageData.port, port);
+
+    const saved = await chromeSend({ type: 'save_port', port });
+    assert.equal(saved?.port, port);
+    await waitUntil(() => bridge.getTree().pendingPairings.length === 1);
+    assert.deepEqual(alarmCreates, ['codelead-bridge-keepalive']);
+    await bridge.respondPairing(bridge.getTree().pendingPairings[0]!.requestId, true);
+    await waitUntil(() => bridge.getTree().browsers[0]?.tabs.length === 1);
+
+    const browserId = String(saved?.browserId);
+    storageData.pairingBlocked = 'revoked';
+    storageData.manualDisconnect = false;
+    alarmCreates.length = 0;
+    const runtimeEvents = Reflect.get(globalThis, 'chrome') as {
+      runtime: { onStartup: { emit(): Promise<unknown> } };
+    };
+    await runtimeEvents.runtime.onStartup.emit();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.deepEqual(alarmCreates, [], '被吊销的扩展冷启动不得重建保活闹钟');
+
+    const raceTab = await bridge.openTab(browserId, 'https://example.com/race');
+    await waitUntil(() => bridge.getTree().browsers[0]?.tabs.some(tab => tab.tabId === raceTab.tabId) === true);
+    await assert.rejects(bridge.attachDebugger(browserId, 101), /No tab with id 101/);
+    assert.deepEqual(detaches, [101], '附加后自检失败必须立刻解除调试器占用');
+
+    const chromeApi = Reflect.get(globalThis, 'chrome') as {
+      debugger: { attach(target: { tabId: number }, version: string): Promise<void> };
+    };
+    let releaseAttach: (() => void) | undefined;
+    let markAttachStarted: (() => void) | undefined;
+    const attachStarted = new Promise<void>(resolve => { markAttachStarted = resolve; });
+    chromeApi.debugger.attach = () => new Promise<void>(resolve => { releaseAttach = resolve; markAttachStarted?.(); });
+    const attaching = bridge.attachDebugger(browserId, raceTab.tabId).then(() => 'ok', () => 'closed');
+    await attachStarted;
+    await chromeSend({ type: 'disconnect' });
+    releaseAttach?.();
+    assert.equal(await attaching, 'closed');
+    await waitUntil(() => detaches.includes(raceTab.tabId));
+    assert.ok(detaches.includes(raceTab.tabId), '断线后附加完成必须立刻解除调试器占用');
+
+  } finally {
+    await chromeSend({ type: 'disconnect' }).catch(() => {});
+    await bridge.close();
+    if (previousChrome === undefined) Reflect.deleteProperty(globalThis, 'chrome');
+    else Reflect.set(globalThis, 'chrome', previousChrome);
+  }
 });

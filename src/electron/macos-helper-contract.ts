@@ -43,6 +43,38 @@ export const helperDragZoneSchema = z.object({
 }).strict();
 export type HelperDragZone = z.infer<typeof helperDragZoneSchema>;
 
+export const helperVoiceKeySchema = z.enum(['right_option', 'left_option', 'fn', 'none']);
+export type HelperVoiceKey = z.infer<typeof helperVoiceKeySchema>;
+
+export const helperVoiceHotkeyActionSchema = z.enum(['ptt_start', 'ptt_end', 'hands_free_toggle', 'cancel']);
+export type HelperVoiceHotkeyAction = z.infer<typeof helperVoiceHotkeyActionSchema>;
+
+export const helperPermissionStateSchema = z.enum([
+  'not-determined',
+  'granted',
+  'denied',
+  'restricted',
+  'unknown',
+]);
+export type HelperPermissionState = z.infer<typeof helperPermissionStateSchema>;
+
+export const helperSpeechPermissionsSchema = z.object({
+  microphone: helperPermissionStateSchema,
+  speechRecognition: helperPermissionStateSchema,
+}).strict();
+export type HelperSpeechPermissions = z.infer<typeof helperSpeechPermissionsSchema>;
+
+export const helperSttErrorCodeSchema = z.enum([
+  'microphone_denied',
+  'speech_recognition_denied',
+  'native_offline_unavailable',
+  'capture_failed',
+]);
+export type HelperSttErrorCode = z.infer<typeof helperSttErrorCodeSchema>;
+
+export const helperPlaybackEndedReasonSchema = z.enum(['completed', 'interrupted', 'error']);
+export type HelperPlaybackEndedReason = z.infer<typeof helperPlaybackEndedReasonSchema>;
+
 const protocolVersion = z.literal(HELPER_PROTOCOL_VERSION);
 
 export const helperRequestSchema = z.discriminatedUnion('cmd', [
@@ -55,6 +87,39 @@ export const helperRequestSchema = z.discriminatedUnion('cmd', [
     zones: z.array(helperDragZoneSchema).max(32),
   }).strict(),
   z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('shutdown') }).strict(),
+  z.object({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('set_voice_hotkey'),
+    key: helperVoiceKeySchema,
+    holdMs: z.number().int().min(0).max(5_000),
+  }).strict(),
+  z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('get_speech_permissions') }).strict(),
+  z.object({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('start_audio_capture'),
+    mode: z.enum(['pcm_stream', 'native_stt']),
+    locale: z.enum(['auto', 'zh', 'en']),
+  }).strict(),
+  z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('stop_audio_capture') }).strict(),
+  z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('cancel_audio_capture') }).strict(),
+  z.object({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('speak_native'),
+    text: z.string().min(1).max(20_000),
+    rate: z.number().finite().min(0.5).max(2),
+  }).strict(),
+  z.object({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('play_pcm'),
+    sampleRate: z.number().finite().positive().max(192_000),
+    pcmBase64: z.string(),
+    final: z.boolean(),
+  }).strict(),
+  z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('stop_playback') }).strict(),
 ]);
 export type HelperRequest = z.infer<typeof helperRequestSchema>;
 
@@ -105,10 +170,71 @@ export const helperResponseSchema = z.union([
   }).strict(),
 ]);
 
+export const helperVoiceHotkeyEventSchema = z.object({
+  v: protocolVersion,
+  kind: z.literal('event'),
+  event: z.literal('voice_hotkey'),
+  action: helperVoiceHotkeyActionSchema,
+}).strict();
+
+export const helperAudioChunkEventSchema = z.object({
+  v: protocolVersion,
+  kind: z.literal('event'),
+  event: z.literal('audio_chunk'),
+  pcmBase64: z.string(),
+  sampleRate: z.literal(16_000),
+  rmsLevel: z.number().min(0).max(1),
+}).strict();
+
+export const helperAudioLevelEventSchema = z.object({
+  v: protocolVersion,
+  kind: z.literal('event'),
+  event: z.literal('audio_level'),
+  rmsLevel: z.number().min(0).max(1),
+}).strict();
+
+export const helperNativeSttPartialEventSchema = z.object({
+  v: protocolVersion,
+  kind: z.literal('event'),
+  event: z.literal('native_stt_partial'),
+  text: z.string(),
+}).strict();
+
+export const helperNativeSttFinalEventSchema = z.object({
+  v: protocolVersion,
+  kind: z.literal('event'),
+  event: z.literal('native_stt_final'),
+  text: z.string(),
+}).strict();
+
+export const helperNativeSttErrorEventSchema = z.object({
+  v: protocolVersion,
+  kind: z.literal('event'),
+  event: z.literal('native_stt_error'),
+  code: helperSttErrorCodeSchema,
+  message: z.string(),
+}).strict();
+
+export const helperPlaybackEndedEventSchema = z.object({
+  v: protocolVersion,
+  kind: z.literal('event'),
+  event: z.literal('playback_ended'),
+  reason: helperPlaybackEndedReasonSchema,
+}).strict();
+
+export type HelperAudioChunkEvent = z.infer<typeof helperAudioChunkEventSchema>;
+
 export const helperInboundMessageSchema = z.union([
   helperReadyEventSchema,
   helperDisplaysChangedEventSchema,
   helperDragStateEventSchema,
+  helperVoiceHotkeyEventSchema,
+  helperAudioChunkEventSchema,
+  helperAudioLevelEventSchema,
+  helperNativeSttPartialEventSchema,
+  helperNativeSttFinalEventSchema,
+  helperNativeSttErrorEventSchema,
+  helperPlaybackEndedEventSchema,
   helperResponseSchema,
 ]);
 export type HelperInboundMessage = z.infer<typeof helperInboundMessageSchema>;

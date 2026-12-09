@@ -1,4 +1,8 @@
-import type { AppTheme, GoalLeadApi, CompanionEvent, CompanionWindowState } from '../../../src/electron/contract.ts';
+import type { AppTheme, GoalLeadApi, CompanionEvent, CompanionWindowState, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from '../../../src/electron/contract.ts';
+import { DEFAULT_VOICE_SETTINGS } from '../../../src/voice/voice-contract.ts';
+import type { VoiceModelId, VoiceModelRuntimeState } from '../../../src/voice/voice-contract.ts';
+import { summarizeIslandEnvironment } from '../../../src/electron/delivery-observer.ts';
+import { resolveIslandSurface } from '../../../src/electron/island-machine.ts';
 import type { AgentState } from '../../../src/pi/pi-contract.ts';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../../src/browser/browser-bridge-contract.ts';
 import type { TaskDetail, TaskSummary, TaskSubmission, UsageSummary, WorkspaceSnapshot } from '../../../src/storage/workspace-contract.ts';
@@ -11,6 +15,21 @@ import type {
 const clone = <T,>(value: T): T => structuredClone(value);
 const uuid = () => crypto.randomUUID();
 const totals = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 });
+const voiceModel = (id: VoiceModelId): VoiceModelRuntimeState => ({ id, installed: false, status: 'not_installed',
+  progress: 0, bytesDownloaded: 0, bytesTotal: 0, sizeBytes: 0, activeMirror: null, error: null });
+const defaultVoiceState = (): VoiceStateSnapshot => ({
+  phase: 'idle', triggerMode: null, target: null, activeSttTier: null, activeTtsTier: null,
+  audioLevel: 0, elapsedMs: 0, partialTranscript: '', lastTranscript: '', error: null,
+  permissions: { microphone: 'granted', speechRecognition: 'granted' },
+  models: {
+    'vad-silero': voiceModel('vad-silero'),
+    'stt-sensevoice-int8': voiceModel('stt-sensevoice-int8'),
+    'tts-kokoro-zh-en-int8': voiceModel('tts-kokoro-zh-en-int8'),
+  },
+  settings: { ...DEFAULT_VOICE_SETTINGS },
+  helperSpeechAvailable: true,
+  workerStatus: 'ready',
+});
 
 export class FakeGoalLeadBridge implements GoalLeadApi {
   readonly cspNonce = 'test-nonce';
@@ -37,8 +56,17 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   screenshots = new Map<string, string>();
   stagedImages = new Map<string, StagedImageView>();
   completeImagesImmediately = true;
+  draftDirty = false;
+  voiceState: VoiceStateSnapshot = defaultVoiceState();
+  private voiceListeningActive = false;
+  private hovering = false;
+  private dragInWakeZone = false;
+  private dismissedPendingKey: string | null = null;
+  private lastPendingKey: string | null = null;
   private details = new Map<string, TaskDetail>();
   private listeners = new Set<(event: CompanionEvent) => void>();
+  private voiceListeners = new Set<(state: VoiceStateSnapshot) => void>();
+  private draftListeners = new Set<(draft: VoiceTranscriptDraftEvent) => void>();
   private operations = new Map<string, { taskId: string; input: string }>();
   private submissions = new Map<string, { text: string; runId: string }>();
   private calls = new Map<keyof GoalLeadApi, unknown[][]>();
@@ -64,10 +92,50 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   private sync(scope: 'workspace' | 'agent' | 'browser' | 'preferences') { this.emitCompanionEvent({ kind: 'sync', scope }); }
   private state() { this.emitCompanionEvent({ kind: 'state', state: clone(this.companionState) }); return clone(this.companionState); }
   private syncCompanionSurface() {
-    if (this.companionState.stealth) this.companionState.surface = 'stealth';
-    else if (this.companionState.drawerOpen) this.companionState.surface = 'input';
-    else if ((this.companionState.unreadTaskIds?.length ?? 0) > 0) this.companionState.surface = 'delivery';
-    else this.companionState.surface = 'idle';
+    const env = summarizeIslandEnvironment(this.workspace.tasks, this.companionState.homeTaskId);
+    if (env.pendingInterventionKey !== this.lastPendingKey || env.pendingInterventionKey === null) {
+      this.dismissedPendingKey = null;
+      this.lastPendingKey = env.pendingInterventionKey;
+    }
+    this.companionState.surface = resolveIslandSurface({
+      stealth: this.companionState.stealth,
+      desktopControlActive: false,
+      voiceListeningActive: this.voiceListeningActive,
+      dragInWakeZone: this.dragInWakeZone,
+      drawerOpen: this.companionState.drawerOpen,
+      hasPendingIntervention: env.hasPendingIntervention && env.pendingInterventionKey !== this.dismissedPendingKey,
+      hasUnreadDelivery: (this.companionState.unreadTaskIds?.length ?? 0) > 0,
+      hasActiveTasks: env.hasActiveTasks,
+      hovering: this.hovering,
+    }).surface;
+  }
+
+  setDragInWakeZone(active: boolean): void {
+    this.dragInWakeZone = active;
+    this.syncCompanionSurface();
+    this.state();
+  }
+
+  setVoiceListeningActive(active: boolean): void {
+    if (this.voiceListeningActive === active) return;
+    this.voiceListeningActive = active;
+    if (active) this.companionState.stealth = false;
+    this.syncCompanionSurface();
+    this.state();
+  }
+
+  private emitVoiceState(): VoiceStateSnapshot {
+    const snapshot = clone(this.voiceState);
+    for (const listener of [...this.voiceListeners]) listener(clone(snapshot));
+    return snapshot;
+  }
+  private patchVoiceState(patch: Partial<VoiceStateSnapshot>): VoiceStateSnapshot {
+    Object.assign(this.voiceState, clone(patch));
+    this.setVoiceListeningActive(['starting', 'listening', 'transcribing'].includes(this.voiceState.phase));
+    return this.emitVoiceState();
+  }
+  emitVoiceDraft(draft: VoiceTranscriptDraftEvent): void {
+    for (const listener of [...this.draftListeners]) listener(clone(draft));
   }
 
   installAsWindowGlobal(): () => void {
@@ -269,11 +337,14 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   reportRendererEvent(input: Parameters<GoalLeadApi['reportRendererEvent']>[0]) { return this.run('reportRendererEvent', [input], () => {}); }
   getAgentState() { return this.run('getAgentState', [], () => clone(this.agentState)); }
   selectModel(input: Parameters<GoalLeadApi['selectModel']>[0]) { return this.run('selectModel', [input], () => {
-    const { taskId, ...settings } = input;
-    void taskId;
-    this.agentState.settings = clone(settings);
+    this.agentState.settings = clone(input);
     this.sync('agent');
     return clone(this.agentState);
+  }); }
+  selectTaskModel(input: Parameters<GoalLeadApi['selectTaskModel']>[0]) { return this.run('selectTaskModel', [input], () => {
+    const task = this.task(input.taskId);
+    this.sync('workspace');
+    return clone(task);
   }); }
   refreshProviders() { return this.run('refreshProviders', [], () => { this.sync('agent'); return clone(this.agentState); }); }
   connectProvider(provider: string, authType: 'api_key' | 'oauth') { return this.run('connectProvider', [provider, authType], () => {
@@ -303,11 +374,16 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }); }
   revokeBrowserPairing(input: Parameters<GoalLeadApi['revokeBrowserPairing']>[0]) { return this.run('revokeBrowserPairing', [input], () => { this.browserBridgeInfo.pairedBrowsers = this.browserBridgeInfo.pairedBrowsers.filter(item => item.browserId !== input.browserId); this.browserTree.browsers = this.browserTree.browsers.filter(item => item.browserId !== input.browserId); this.sync('browser'); }); }
   revealBrowserExtension() { return this.run('revealBrowserExtension', [], () => {}); }
+  restartBrowserBridge() { return this.run('restartBrowserBridge', [], () => clone(this.browserBridgeInfo)); }
   focusBrowserTab(input: Parameters<GoalLeadApi['focusBrowserTab']>[0]) { return this.run('focusBrowserTab', [input], () => { this.sync('browser'); }); }
   openBrowserTab(input: Parameters<GoalLeadApi['openBrowserTab']>[0]) { return this.run('openBrowserTab', [input], () => { this.sync('browser'); return { tabId: 1 }; }); }
   getCompanionState() { return this.run('getCompanionState', [], () => clone(this.companionState)); }
   setCompanionStealth(input: Parameters<GoalLeadApi['setCompanionStealth']>[0]) { return this.run('setCompanionStealth', [input], () => {
     this.companionState.stealth = input.stealth;
+    if (input.stealth) {
+      this.hovering = false;
+      this.dragInWakeZone = false;
+    }
     this.syncCompanionSurface();
     return this.state();
   }); }
@@ -315,27 +391,51 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     return this.run('setCompanionMousePassthrough', [input], () => clone(this.companionState));
   }
   setCompanionHover(input: Parameters<GoalLeadApi['setCompanionHover']>[0]) { return this.run('setCompanionHover', [input], () => {
-    if (!this.companionState.drawerOpen && !this.companionState.stealth && this.companionState.surface === 'idle' && input.hovering) {
-      this.companionState.surface = 'hover_peek';
-    }
+    this.hovering = input.hovering;
+    this.syncCompanionSurface();
     return this.state();
   }); }
   setCompanionSurface(input: Parameters<GoalLeadApi['setCompanionSurface']>[0]) { return this.run('setCompanionSurface', [input], () => {
+    const surfaceBefore = this.companionState.surface;
+    const env = summarizeIslandEnvironment(this.workspace.tasks, this.companionState.homeTaskId);
     if (input.clearUnreadTaskIds?.length && this.companionState.unreadTaskIds?.length) {
       const clearSet = new Set(input.clearUnreadTaskIds);
       const next = this.companionState.unreadTaskIds.filter(id => !clearSet.has(id));
       if (next.length) this.companionState.unreadTaskIds = next;
       else delete this.companionState.unreadTaskIds;
     }
-    if (input.action === 'collapse' || input.action === 'dismiss_delivery') {
+    const explicitFocus = (input.action === 'open_drawer' || input.action === 'open_preview') && input.focus === true;
+    if (explicitFocus) {
+      this.dismissedPendingKey = null;
+      if (this.companionState.stealth) this.companionState.stealth = false;
+    }
+    if (input.action === 'collapse') {
+      if (surfaceBefore === 'approval' && env.pendingInterventionKey) {
+        this.dismissedPendingKey = env.pendingInterventionKey;
+        this.lastPendingKey = env.pendingInterventionKey;
+      }
       this.companionState.drawerOpen = false;
       this.companionState.previewTaskId = null;
       delete this.companionState.commandTaskId;
-      if (input.action === 'dismiss_delivery' && !input.clearUnreadTaskIds) delete this.companionState.unreadTaskIds;
+      this.draftDirty = false;
+      this.hovering = false;
+      this.dragInWakeZone = false;
+    } else if (input.action === 'dismiss_delivery') {
+      if (surfaceBefore === 'approval' && env.pendingInterventionKey) {
+        this.dismissedPendingKey = env.pendingInterventionKey;
+        this.lastPendingKey = env.pendingInterventionKey;
+      }
+      this.companionState.drawerOpen = false;
+      this.companionState.previewTaskId = null;
+      delete this.companionState.commandTaskId;
+      this.hovering = false;
+      this.dragInWakeZone = false;
+      if (!input.clearUnreadTaskIds) delete this.companionState.unreadTaskIds;
     } else if (input.action === 'open_preview') {
       this.companionState.drawerOpen = true;
       this.companionState.drawerTab = 'tasks';
       this.companionState.previewTaskId = input.taskId;
+      this.dragInWakeZone = false;
       if (this.companionState.unreadTaskIds?.length) {
         const next = this.companionState.unreadTaskIds.filter(id => id !== input.taskId);
         if (next.length) this.companionState.unreadTaskIds = next;
@@ -344,16 +444,29 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     } else {
       this.companionState.drawerOpen = true;
       this.companionState.drawerTab = input.tab ?? 'chat';
+      this.dragInWakeZone = false;
+      this.companionState.previewTaskId = null;
       if (input.taskId !== undefined) {
-        if (this.companionState.drawerTab === 'chat') this.companionState.commandTaskId = input.taskId;
-        else this.companionState.previewTaskId = input.taskId;
+        if (this.companionState.drawerTab === 'chat') {
+          if (input.taskId) this.companionState.commandTaskId = input.taskId;
+          else delete this.companionState.commandTaskId;
+        } else {
+          this.companionState.previewTaskId = input.taskId;
+        }
+      }
+      if (input.taskId && this.companionState.unreadTaskIds?.length) {
+        const next = this.companionState.unreadTaskIds.filter(id => id !== input.taskId);
+        if (next.length) this.companionState.unreadTaskIds = next;
+        else delete this.companionState.unreadTaskIds;
       }
     }
     this.syncCompanionSurface();
     return this.state();
   }); }
   setCompanionHotkey(input: Parameters<GoalLeadApi['setCompanionHotkey']>[0]) { return this.run('setCompanionHotkey', [input], () => { this.companionState.hotkey = input.hotkey; return this.state(); }); }
-  setCompanionDraftDirty(input: Parameters<GoalLeadApi['setCompanionDraftDirty']>[0]) { return this.run('setCompanionDraftDirty', [input], () => {}); }
+  setCompanionDraftDirty(input: Parameters<GoalLeadApi['setCompanionDraftDirty']>[0]) { return this.run('setCompanionDraftDirty', [input], () => {
+    this.draftDirty = input.dirty;
+  }); }
   setAppPreferences(input: Parameters<GoalLeadApi['setAppPreferences']>[0]) { return this.run('setAppPreferences', [input], () => { Object.assign(this.companionState, input); const state = this.state(); this.sync('preferences'); return state; }); }
   openMainWindow(input?: Parameters<GoalLeadApi['openMainWindow']>[0]) { return this.run('openMainWindow', input ? [input] : [], () => {
     if (input?.taskId && this.companionState.unreadTaskIds?.length) {
@@ -381,6 +494,39 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     const failure = this.errors.get('onCompanionEvent');
     if (failure) { this.errors.delete('onCompanionEvent'); throw Object.assign(new Error(failure.message), { code: failure.code }); }
     this.listeners.add(listener); return () => this.listeners.delete(listener);
+  }
+  getVoiceState() { return this.run('getVoiceState', [], () => clone(this.voiceState)); }
+  setVoiceSettings(input: Parameters<GoalLeadApi['setVoiceSettings']>[0]) { return this.run('setVoiceSettings', [input], () => this.patchVoiceState({ settings: clone(input) })); }
+  startVoiceCapture(input: Parameters<GoalLeadApi['startVoiceCapture']>[0]) { return this.run('startVoiceCapture', [input], () => this.patchVoiceState({
+    phase: 'listening', target: clone(input.target), triggerMode: input.triggerMode ?? 'push_to_talk', error: null,
+  })); }
+  stopVoiceCapture() { return this.run('stopVoiceCapture', [], () => this.patchVoiceState({ phase: 'transcribing' })); }
+  cancelVoiceCapture() { return this.run('cancelVoiceCapture', [], () => this.patchVoiceState({ phase: 'idle', target: null, triggerMode: null, partialTranscript: '', audioLevel: 0 })); }
+  stopVoicePlayback() { return this.run('stopVoicePlayback', [], () => this.patchVoiceState({ phase: 'idle', activeTtsTier: null })); }
+  downloadVoiceModel(input: Parameters<GoalLeadApi['downloadVoiceModel']>[0]) { return this.run('downloadVoiceModel', [input], () => {
+    this.voiceState.models[input.modelId] = { ...this.voiceState.models[input.modelId], status: 'downloading', progress: 0.5 };
+    return this.emitVoiceState();
+  }); }
+  cancelVoiceModelDownload(input: Parameters<GoalLeadApi['cancelVoiceModelDownload']>[0]) { return this.run('cancelVoiceModelDownload', [input], () => {
+    this.voiceState.models[input.modelId] = { ...voiceModel(input.modelId) };
+    return this.emitVoiceState();
+  }); }
+  deleteVoiceModel(input: Parameters<GoalLeadApi['deleteVoiceModel']>[0]) { return this.run('deleteVoiceModel', [input], () => {
+    this.voiceState.models[input.modelId] = { ...voiceModel(input.modelId) };
+    return this.emitVoiceState();
+  }); }
+  requestVoicePermission() { return this.run('requestVoicePermission', [], () => {
+    this.voiceState.permissions = { microphone: 'granted', speechRecognition: 'granted' };
+    return this.emitVoiceState();
+  }); }
+  openVoicePermissionSettings(input: Parameters<GoalLeadApi['openVoicePermissionSettings']>[0]) { return this.run('openVoicePermissionSettings', [input], () => this.emitVoiceState()); }
+  onVoiceState(listener: (state: VoiceStateSnapshot) => void) {
+    const calls = this.calls.get('onVoiceState') ?? []; calls.push([listener]); this.calls.set('onVoiceState', calls);
+    this.voiceListeners.add(listener); return () => this.voiceListeners.delete(listener);
+  }
+  onVoiceTranscriptDraft(listener: (draft: VoiceTranscriptDraftEvent) => void) {
+    const calls = this.calls.get('onVoiceTranscriptDraft') ?? []; calls.push([listener]); this.calls.set('onVoiceTranscriptDraft', calls);
+    this.draftListeners.add(listener); return () => this.draftListeners.delete(listener);
   }
   private seedStagedImage(input: Pick<StagedImageView, 'source' | 'label'>): StagedImageView {
     const image: StagedImageView = {

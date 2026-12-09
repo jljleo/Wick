@@ -81,6 +81,7 @@ export class ExecutionScheduler {
     sessionId: string;
     runId: string;
     text: string;
+    contextPrompt?: string;
     handlers: (signal: AbortSignal) => {
       onEvent: (event: AgentEvent) => void;
       onPeerAction: (action: PeerAction) => Promise<PeerResult>;
@@ -109,8 +110,8 @@ export class ExecutionScheduler {
     const result = Promise.resolve().then(async () => {
       await resident.ready;
       signal.throwIfAborted();
-      return resident.run({ id: input.runId, text: input.text, maxTurns: this.#deps.settings().maxTurns,
-        signal, onEvent, onPeerAction });
+      return resident.run({ id: input.runId, text: input.text, contextPrompt: input.contextPrompt,
+        maxTurns: this.#deps.settings().maxTurns, signal, onEvent, onPeerAction });
     });
     let resolveDone!: () => void;
     const done = new Promise<void>(resolve => { resolveDone = resolve; });

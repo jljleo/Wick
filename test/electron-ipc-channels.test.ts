@@ -10,25 +10,32 @@ const API_METHODS = [
   'getWorkspace', 'getTask', 'createTask', 'renameTask', 'archiveTask', 'sendTaskMessage',
   'getTaskSubmission', 'reviewBrowserOutcome', 'pauseTask', 'cancelTask', 'exitTask', 'deleteTask',
   'interveneTask', 'respondToTaskRequest', 'respondToTaskPlan', 'getTaskScreenshot', 'getUsage',
-  'reportRendererEvent', 'getAgentState', 'selectModel', 'refreshProviders', 'connectProvider',
+  'reportRendererEvent', 'getAgentState', 'selectModel', 'selectTaskModel', 'refreshProviders', 'connectProvider',
   'replyProviderAuth', 'cancelProviderAuth', 'dismissProviderAuth', 'disconnectProvider', 'openProviderAuth',
   'testProviderConnection', 'revealAppDirectory', 'getBrowserTree', 'getBrowserBridgeInfo',
-  'respondBrowserPairing', 'revokeBrowserPairing', 'revealBrowserExtension', 'focusBrowserTab',
+  'respondBrowserPairing', 'revokeBrowserPairing', 'revealBrowserExtension', 'restartBrowserBridge', 'focusBrowserTab',
   'openBrowserTab', 'getCompanionState', 'setCompanionStealth',
   'setCompanionMousePassthrough', 'setCompanionHover', 'setCompanionSurface',
   'setCompanionHotkey', 'setCompanionDraftDirty',
   'setAppPreferences', 'openMainWindow', 'acknowledgeCompanionHandoff', 'openExternalUrl',
   'getScreenSettings', 'setScreenSettings', 'getScreenPermission', 'openScreenPermissionSettings',
   'listScreenWindows', 'captureScreen', 'stageImageAttachment', 'getStagedImages', 'adoptStagedImages', 'discardStagedImage',
-] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'getPathForFile'>>;
+  'getVoiceState', 'setVoiceSettings', 'startVoiceCapture', 'stopVoiceCapture', 'cancelVoiceCapture',
+  'stopVoicePlayback', 'downloadVoiceModel', 'cancelVoiceModelDownload', 'deleteVoiceModel',
+  'requestVoicePermission', 'openVoicePermissionSettings',
+] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>>;
 
 test('IPC_MANIFEST 与 GoalLeadApi 精确双射，channel 全局唯一且不含危险动作', () => {
-  assert.equal(API_METHODS.length, 57);
+  assert.equal(API_METHODS.length, 70);
   assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
   const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
-  assert.equal(channels.length, 57);
+  assert.equal(channels.length, 70);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
-  assert.deepEqual(IPC_EVENTS, { companionEvent: 'window:companion-event' });
+  assert.deepEqual(IPC_EVENTS, {
+    companionEvent: 'window:companion-event',
+    voiceState: 'voice:state',
+    voiceTranscriptDraft: 'voice:transcript-draft',
+  });
   for (const eventChannel of Object.values(IPC_EVENTS)) {
     assert.equal((channels as string[]).includes(eventChannel), false, `推送事件不得与 invoke 通道复用: ${eventChannel}`);
   }
@@ -45,7 +52,7 @@ test('registerIpcActions 覆盖 IPC_MANIFEST 全部通道，包含外漏的桌�
   const register: RegisterIpcAction = ((method: string) => { registered.push(method); }) as RegisterIpcAction;
   registerIpcActions(register, {} as IpcActionDependencies);
   assert.deepEqual(registered.sort(), Object.keys(IPC_MANIFEST).sort());
-  for (const method of ['revealBrowserExtension']) {
+  for (const method of ['revealBrowserExtension', 'restartBrowserBridge']) {
     assert.ok(registered.includes(method), `${method} 必须经由统一注册与 Zod 校验`);
   }
 });

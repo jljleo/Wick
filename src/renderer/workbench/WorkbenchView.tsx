@@ -5,10 +5,13 @@ import { formatUiError } from '../lib/errors.ts';
 import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
 import { BrowserContextChip, BrowserContextPicker, ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
-import { ImageContextBar, imageFilesFromDataTransfer } from '../components/ImageContextBar.tsx';
+import { ImageContextBar } from '../components/ImageContextBar.tsx';
+import { VoiceInputButton } from '../components/VoiceInputButton.tsx';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { modelSupportsImage, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
+import { useBrowserChoices } from '../hooks/use-browser-choices.ts';
+import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { TaskSidebar } from './TaskSidebar.tsx';
 import { TaskDetail } from './TaskDetail.tsx';
 import { PermanentChatView, type PermanentDraftState } from './PermanentChatView.tsx';
@@ -72,6 +75,7 @@ export function WorkbenchView({
   const localInputRef = useRef<HTMLTextAreaElement>(null);
 
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
+  const clearStagedImagesForScope = useAppStore(state => state.clearStagedImagesForScope);
 
   useEffect(() => {
     if (!companionHandoff) return;
@@ -79,7 +83,10 @@ export function WorkbenchView({
     if (!handoff) return;
     const explicitTaskId = handoff.taskId !== undefined ? handoff.taskId : selectedTaskId;
     const apply = async (scope: ScreenInputScope, applyDraft: () => void) => {
-      const adopted = await adoptStagedImages(scope, handoff.stagedImageIds ?? []);
+      // A text-only handoff must never wipe staged images already in this composer.
+      const adopted = handoff.stagedImageIds?.length
+        ? await adoptStagedImages(scope, handoff.stagedImageIds)
+        : true;
       if (adopted) applyDraft();
       if (handoff.handoffId) {
         await getDesktopApi().acknowledgeCompanionHandoff({ handoffId: handoff.handoffId, ok: adopted });
@@ -89,6 +96,7 @@ export function WorkbenchView({
       setLocalDraft(null);
       if (explicitTaskId !== selectedTaskId) onSelectTask(explicitTaskId);
       void apply(`task:${explicitTaskId}`, () => {
+        delete submissions.current[explicitTaskId];
         setDrafts(current => ({
           ...current,
           [explicitTaskId]: {
@@ -143,8 +151,16 @@ export function WorkbenchView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [active, onSelectTask]);
 
-  const handleSelectTask = (taskId: string | null) => {
+  const releaseLocalDraft = () => {
+    const staged = useAppStore.getState().screenContexts[localScope]?.stagedImages ?? [];
+    // 离开草稿时把暂存图交还宿主，否则它们会一直占着磁盘与“有草稿”判定。
+    clearStagedImagesForScope(localScope, staged.map(image => image.id));
+    for (const image of staged) void getDesktopApi().discardStagedImage({ id: image.id }).catch(() => {});
     setLocalDraft(null);
+  };
+
+  const handleSelectTask = (taskId: string | null) => {
+    releaseLocalDraft();
     setMainError('');
     onSelectTask(taskId);
   };
@@ -162,11 +178,7 @@ export function WorkbenchView({
       setMainError('内容不能超过 20000 字。');
       return;
     }
-    if (
-      localDraft.target
-      && browserTree
-      && !browserChoices.some(choice => choice.target.browserId === localDraft.target?.browserId && choice.target.tabId === localDraft.target?.tabId)
-    ) {
+    if (localDraft.target && browserTree && !browserChoiceState.exists(localDraft.target)) {
       setMainError('原附加网页已关闭，请重新选择或移除网页。');
       return;
     }
@@ -176,8 +188,9 @@ export function WorkbenchView({
     setLocalDraft(current => (current ? { ...current, requestId, stagedImageIds } : current));
     setCreating(true);
     setMainError('');
+    // 对账必须用这次真正发出的身份：createTask 之后 taskId 才存在，换图会轮换 requestId。
+    let taskId = localDraft.taskId;
     try {
-      let taskId = localDraft.taskId;
       if (!taskId) {
         const task = await getDesktopApi().createTask({ title: text.slice(0, 60) || 'WALLA 新任务', operationId: localDraft.operationId });
         taskId = task.id;
@@ -191,25 +204,47 @@ export function WorkbenchView({
         ...(stagedImageIds.length ? { stagedImageIds } : {}),
       });
       trackImageSubmission(localScope, { taskId, runId: sent.runId, imageIds: stagedImageIds });
-      setLocalDraft(null);
+      // 先刷新再清草稿：刷新失败时用户还能看到正文重试。
       await refresh();
       await refreshTask(taskId).catch(() => {});
+      setLocalDraft(null);
       onSelectTask(taskId);
     } catch (caught) {
-      setMainError(formatUiError(caught).message);
+      const failure = formatUiError(caught);
+      if ((failure.code === 'INTERNAL_ERROR' || failure.code === null) && taskId) {
+        try {
+          // 新建任务的详情本地还没有，只能回宿主确认会话 ID；消息基线天然是 0。
+          const created = await getDesktopApi().getTask({ taskId });
+          const submission = await getDesktopApi().getTaskSubmission({
+            taskId,
+            sessionId: created.task.primarySessionId,
+            requestId,
+            kind: 'message',
+            text,
+            stagedImageIds,
+            messageBaseline: 0,
+          });
+          if (submission === 'applied') {
+            await refresh();
+            await refreshTask(taskId).catch(() => {});
+            setLocalDraft(null);
+            onSelectTask(taskId);
+            return;
+          }
+        } catch { /* 对账不可用时保留原文，让用户自行重试。 */ }
+      }
+      setMainError(failure.message);
     } finally {
       setCreating(false);
     }
   };
 
-  const browserChoices =
-    browserTree?.browsers.flatMap(browser =>
-      browser.tabs.map(tab => ({
-        target: { browserId: browser.browserId, tabId: tab.tabId },
-        label: `${browser.browserName} · ${tab.title || tab.url}`,
-        active: tab.active,
-      })),
-    ) ?? [];
+  const browserChoiceState = useBrowserChoices(browserTree);
+  const browserChoices = browserChoiceState.choices;
+  const localDrop = useImagePasteDrop({
+    disabled: creating,
+    stage: (files, source) => { void stageImageFiles(localScope, files, source); },
+  });
 
   return (
     <div className="workbench flex h-full min-h-0 w-full overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
@@ -277,26 +312,9 @@ export function WorkbenchView({
                   <h2 className="m-0 text-[20px] font-semibold tracking-tight">新任务</h2>
                 </div>
                 <PromptInput
-                  onPaste={event => {
-                    if (creating) return;
-                    const hasFiles = event.clipboardData.files.length > 0
-                      || Array.from(event.clipboardData.items).some(item => item.kind === 'file');
-                    if (!hasFiles) return;
-                    event.preventDefault();
-                    void imageFilesFromDataTransfer(event.clipboardData).then(files => {
-                      if (files.length) void stageImageFiles(localScope, files, 'paste');
-                    });
-                  }}
-                  onDragOver={event => {
-                    if (!creating && Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault();
-                  }}
-                  onDrop={event => {
-                    if (creating) return;
-                    event.preventDefault();
-                    void imageFilesFromDataTransfer(event.dataTransfer).then(files => {
-                      if (files.length) void stageImageFiles(localScope, files, 'drop');
-                    });
-                  }}
+                  onPaste={localDrop.onPaste}
+                  onDragOver={localDrop.onDragOver}
+                  onDrop={localDrop.onDrop}
                   onSubmit={event => {
                     event.preventDefault();
                     void submitLocalDraft();
@@ -311,8 +329,8 @@ export function WorkbenchView({
                     />
                     {localDraft.target && (
                       <BrowserContextChip
-                        label={browserChoices.find(choice => choice.target.browserId === localDraft.target?.browserId && choice.target.tabId === localDraft.target?.tabId)?.label ?? '已选网页'}
-                        stale={Boolean(browserTree && !browserChoices.some(choice => choice.target.browserId === localDraft.target?.browserId && choice.target.tabId === localDraft.target?.tabId))}
+                        label={browserChoiceState.labelFor(localDraft.target)}
+                        stale={browserChoiceState.stale(localDraft.target)}
                         onRemove={() => setLocalDraft(current => (current ? { ...current, target: undefined } : null))}
                       />
                     )}
@@ -343,10 +361,21 @@ export function WorkbenchView({
                       choices={browserChoices}
                       value={localDraft.target}
                       disabled={creating}
-                      onChange={target => setLocalDraft(current => (current ? { ...current, target } : null))}
+                      onChange={target => setLocalDraft(current => (current ? {
+                      ...current,
+                      target,
+                      // 换网页等于换请求内容；已建任务时要换 requestId，未建任务时 operationId 也要换。
+                      ...(current.taskId
+                        ? { requestId: crypto.randomUUID() }
+                        : { operationId: crypto.randomUUID(), requestId: crypto.randomUUID() }),
+                    } : null))}
                     />
                     <div className="flex min-w-0 items-center gap-2">
                       <ComposerCharacterCount length={localDraft.text.length} limit={20000} />
+                      <VoiceInputButton
+                        target={{ kind: 'task', taskId: localDraft.taskId ?? '' }}
+                        disabled={creating || !localDraft.taskId}
+                      />
                       <ComposerModelPicker align="end" />
                       <ComposerSendButton
                         label={creating ? '创建中' : '发送'}

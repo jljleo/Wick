@@ -33,7 +33,13 @@ test('模型范围验证、锁定与保存', async () => {
   fireEvent.change(screen.getByLabelText('最大轮次'), { target: { value: '40' } });
   await userEvent.click(screen.getByRole('button', { name: '保存模型设置' }));
   await waitFor(() => expect(fake.recordCalls('selectModel')[0]?.[0]).toMatchObject({ version: 3, timeoutMinutes: 1, maxTurns: 40 }));
+  // 任务执行不再锁住全局模型配置，只有真正的配置/认证互斥才锁定。
   act(() => { fake.agentState.locked = true; fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' }); });
+  await waitFor(() => expect(screen.getByRole('button', { name: '保存模型设置' })).toBeEnabled());
+  act(() => {
+    fake.agentState.configurationLocked = true;
+    fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' });
+  });
   await waitFor(() => expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled());
   expect(screen.getByText(/无法修改模型设置/)).toBeInTheDocument();
 });
@@ -43,11 +49,38 @@ test('从原任务进入模型设置时仅把当前选择应用到该任务', as
   useAppStore.setState({ activeNavigation: { view: 'settings', settingsSection: 'model-usage', taskId } });
   await mount(fake, 'model-usage', taskId);
   await userEvent.click(screen.getByRole('button', { name: '保存模型设置' }));
-  await waitFor(() => expect(fake.recordCalls('selectModel')[0]?.[0]).toMatchObject({
-    version: 3,
+  await waitFor(() => expect(fake.recordCalls('selectTaskModel')[0]?.[0]).toMatchObject({
     taskId,
-    agent: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' },
+    provider: 'fixture',
+    model: 'model',
+    thinkingLevel: 'medium',
   }));
+  expect(fake.recordCalls('selectModel')).toHaveLength(0);
+});
+
+test('S09-5：任务级模型设置回显目标任务模型并提供切回全局默认入口', async () => {
+  const fake = new FakeGoalLeadBridge(); provider(fake);
+  fake.agentState.catalog[0]!.models.push({ id: 'other', name: '任务专用模型', thinkingLevels: ['high'], supportsImage: false });
+  const sessionId = crypto.randomUUID();
+  const task = fake.seedTask({
+    title: '任务级模型',
+    primarySessionId: sessionId,
+    participants: [{
+      sessionId,
+      name: 'WALLA',
+      model: { provider: 'fixture', model: 'other', thinkingLevel: 'high' },
+      skillIds: [],
+      toolIds: [],
+      status: 'idle',
+      action: '',
+      error: null,
+    }],
+  });
+  await mount(fake, 'model-usage', task.id);
+  expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('任务专用模型');
+  expect(screen.getByText(/仅作用于该任务/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '改用全局默认' }));
+  expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('测试模型');
 });
 
 test('App 在首次设置导航消费后仍保留原任务模型来源', async () => {
@@ -62,7 +95,7 @@ test('App 在首次设置导航消费后仍保留原任务模型来源', async (
     });
   });
   await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
-  await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({ taskId: task.id }));
+  await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toMatchObject({ taskId: task.id }));
 });
 
 test('任务级模型设置目标不会泄漏到后续全局设置入口', async () => {
@@ -75,19 +108,20 @@ test('任务级模型设置目标不会泄漏到后续全局设置入口', async
     fake.emitCompanionEvent({ kind: 'navigate', view: 'settings', settingsSection: 'model-usage', taskId: task.id });
   });
   await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
-  await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({ taskId: task.id }));
+  await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toMatchObject({ taskId: task.id }));
+
+  await userEvent.click(screen.getByTestId('nav-workbench'));
+  await userEvent.click(screen.getByTestId('nav-settings'));
+  await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
+  await waitFor(() => expect(fake.recordCalls('selectModel')).toHaveLength(1));
+  expect(fake.recordCalls('selectModel').at(-1)?.[0]).not.toHaveProperty('taskId');
 
   await userEvent.click(screen.getByTestId('nav-workbench'));
   await userEvent.click(screen.getByTestId('nav-settings'));
   await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
   await waitFor(() => expect(fake.recordCalls('selectModel')).toHaveLength(2));
   expect(fake.recordCalls('selectModel').at(-1)?.[0]).not.toHaveProperty('taskId');
-
-  await userEvent.click(screen.getByTestId('nav-workbench'));
-  await userEvent.click(screen.getByTestId('nav-settings'));
-  await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
-  await waitFor(() => expect(fake.recordCalls('selectModel')).toHaveLength(3));
-  expect(fake.recordCalls('selectModel').at(-1)?.[0]).not.toHaveProperty('taskId');
+  expect(fake.recordCalls('selectTaskModel')).toHaveLength(1);
 });
 
 test('OAuth 链接、提示、回复和断开，以及已删除任务用量', async () => {
@@ -107,6 +141,65 @@ test('OAuth 链接、提示、回复和断开，以及已删除任务用量', as
   await userEvent.click(screen.getByRole('button', { name: '断开连接' }));
   await waitFor(() => expect(fake.recordCalls('disconnectProvider')[0]).toEqual(['fixture']));
 });
+test('S09-2：认证步骤切换会清空明文回复，文本提示允许空提交', async () => {
+  const fake = new FakeGoalLeadBridge(); provider(fake);
+  await mount(fake, 'model-usage');
+  await userEvent.click(screen.getByRole('button', { name: 'OAuth 连接' }));
+  act(() => {
+    fake.agentState.auth = { state: 'running', message: '连接中', url: null, code: null, prompt: { type: 'secret', message: '输入密钥', options: [] } };
+    fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' });
+  });
+  const secret = await screen.findByLabelText('输入密钥');
+  expect(screen.getByRole('button', { name: '提交' })).toBeDisabled();
+  await userEvent.type(secret, 'sk-live-secret');
+  expect(screen.getByRole('button', { name: '提交' })).not.toBeDisabled();
+
+  // 认证推进到下一步时，上一步的明文必须被丢掉；文本提示允许空串提交。
+  act(() => {
+    fake.agentState.auth = { state: 'running', message: '连接中', url: null, code: null, prompt: { type: 'text', message: '输入备注', options: [] } };
+    fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' });
+  });
+  const note = await screen.findByLabelText('输入备注');
+  expect(note).toHaveValue('');
+  expect(screen.getByRole('button', { name: '提交' })).not.toBeDisabled();
+  await userEvent.click(screen.getByRole('button', { name: '提交' }));
+  await waitFor(() => expect(fake.recordCalls('replyProviderAuth').at(-1)).toEqual(['']));
+});
+
+test('S09-8：伴侣或语音快照缺失时禁用对应控件而不是回退默认值', async () => {
+  const fake = new FakeGoalLeadBridge();
+  await mount(fake, 'hotkey-companion');
+  act(() => useAppStore.setState({ companionState: null, voiceState: null }));
+  expect(screen.getByRole('combobox', { name: '文字指令快捷键' })).toBeDisabled();
+  expect(screen.getByRole('combobox', { name: '语音快捷键' })).toBeDisabled();
+  expect(screen.getByLabelText('专注/投屏隐身')).toBeDisabled();
+});
+
+test('S09-8：快捷键保存在前一次完成前串行触发', async () => {
+  const gates: Array<() => void> = [];
+  class SlowBridge extends FakeGoalLeadBridge {
+    override setCompanionHotkey(input: Parameters<FakeGoalLeadBridge['setCompanionHotkey']>[0]) {
+      return new Promise<Awaited<ReturnType<FakeGoalLeadBridge['setCompanionHotkey']>>>(resolve => {
+        gates.push(() => void super.setCompanionHotkey(input).then(resolve));
+      });
+    }
+  }
+  const fake = new SlowBridge();
+  await mount(fake, 'hotkey-companion');
+  await userEvent.click(screen.getByLabelText('文字指令快捷键'));
+  await userEvent.click(await screen.findByRole('option', { name: '关闭' }));
+  await userEvent.click(screen.getByLabelText('文字指令快捷键'));
+  await userEvent.click(await screen.findByRole('option', { name: '⌘ ⇧ K' }));
+  await act(async () => {});
+  expect(gates).toHaveLength(1);
+  await act(async () => { gates.shift()?.(); });
+  await act(async () => {});
+  expect(gates).toHaveLength(1);
+  await act(async () => { gates.shift()?.(); });
+  await act(async () => {});
+  expect(fake.recordCalls('setCompanionHotkey')).toEqual([[{ hotkey: 'disabled' }], [{ hotkey: 'CommandOrControl+Shift+K' }]]);
+});
+
 test('快捷键冲突与伴侣控制', async () => {
   const fake = new FakeGoalLeadBridge(); fake.companionState.hotkeyConflict = true; await mount(fake, 'hotkey-companion');
   const alert = screen.getByRole('alert');
@@ -117,7 +210,7 @@ test('快捷键冲突与伴侣控制', async () => {
   expect(fake.recordCalls('setCompanionHotkey').at(-1)).toEqual([{ hotkey: 'CommandOrControl+Shift+Space' }]);
   act(() => { fake.companionState.hotkeyConflict = false; fake.emitCompanionEvent({ kind: 'sync', scope: 'preferences' }); });
   await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
-  await userEvent.click(screen.getByLabelText('快捷键'));
+  await userEvent.click(screen.getByLabelText('文字指令快捷键'));
   await userEvent.click(await screen.findByRole('option', { name: '关闭' }));
   expect(fake.recordCalls('setCompanionHotkey').at(-1)).toEqual([{ hotkey: 'disabled' }]);
   await userEvent.click(screen.getByLabelText('专注/投屏隐身'));
@@ -145,6 +238,17 @@ test('浏览器配对与撤销、扩展目录及打开网页，不显示令牌',
   await userEvent.type(screen.getByLabelText('新网页链接 浏览器'), 'example.com');
   await userEvent.click(screen.getByRole('button', { name: '打开网页' }));
   await waitFor(() => expect(fake.recordCalls('openBrowserTab').at(-1)).toEqual([{ browserId: 'browser', url: 'https://example.com' }]));
+  // S09-4：带端口的裸域名与 localhost 也必须补全协议，不能原样透传成非法 URL。
+  await userEvent.type(screen.getByLabelText('新网页链接 浏览器'), 'example.com:8080');
+  await userEvent.click(screen.getByRole('button', { name: '打开网页' }));
+  await waitFor(() => expect(fake.recordCalls('openBrowserTab').at(-1)).toEqual([{ browserId: 'browser', url: 'https://example.com:8080' }]));
+  await userEvent.type(screen.getByLabelText('新网页链接 浏览器'), 'localhost:3000');
+  await userEvent.click(screen.getByRole('button', { name: '打开网页' }));
+  await waitFor(() => expect(fake.recordCalls('openBrowserTab').at(-1)).toEqual([{ browserId: 'browser', url: 'https://localhost:3000' }]));
+  // D3：局域网 IP 加端口同样必须补全协议。
+  await userEvent.type(screen.getByLabelText('新网页链接 浏览器'), '192.168.1.1:3000');
+  await userEvent.click(screen.getByRole('button', { name: '打开网页' }));
+  await waitFor(() => expect(fake.recordCalls('openBrowserTab').at(-1)).toEqual([{ browserId: 'browser', url: 'https://192.168.1.1:3000' }]));
   expect(screen.getByRole('button', { name: '撤销配对' }).className).not.toContain('opacity-0');
   expect(screen.getByRole('button', { name: '切换至此标签' }).className).not.toContain('opacity-0');
   expect(screen.getByRole('button', { name: '复制路径' }).className).not.toContain('opacity-0');
@@ -264,4 +368,36 @@ test('浏览器配对被拒绝或无待配对时显示冷却后回扩展重新�
   await waitFor(() => expect(fake.recordCalls('respondBrowserPairing')[0]).toEqual([{ requestId, approved: false }]));
   expect(screen.getByText('暂无配对请求')).toBeInTheDocument();
   expect(screen.getByText(/冷却.*扩展.*重新/)).toBeInTheDocument();
+});
+
+test('桥接未运行时可从浏览器设置重新启动并刷新状态', async () => {
+  const fake = new FakeGoalLeadBridge();
+  fake.browserBridgeInfo.running = false;
+  await mount(fake, 'browser');
+  const restart = await screen.findByRole('button', { name: '重新启动桥接' });
+  await userEvent.click(restart);
+  await waitFor(() => expect(fake.recordCalls('restartBrowserBridge')).toHaveLength(1));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('桥接运行中不显示重新启动按钮', async () => {
+  const fake = new FakeGoalLeadBridge();
+  await mount(fake, 'browser');
+  await screen.findByRole('heading', { name: '扩展安装' });
+  expect(screen.queryByRole('button', { name: '重新启动桥接' })).not.toBeInTheDocument();
+});
+
+test('S09-5：断开供应商后即使草稿已改动也回到已保存快照', async () => {
+  const fake = new FakeGoalLeadBridge(); provider(fake);
+  await mount(fake, 'model-usage');
+  await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
+  const savedMaxTurns = String(fake.agentState.settings.maxTurns);
+  const turns = screen.getByLabelText('最大轮次') as HTMLInputElement;
+  await userEvent.clear(turns);
+  await userEvent.type(turns, '30');
+  expect(turns).toHaveValue('30');
+  await userEvent.click(screen.getByRole('button', { name: '断开连接' }));
+  await waitFor(() => expect(fake.recordCalls('disconnectProvider')[0]).toEqual(['fixture']));
+  // 目录里的默认模型可能随断开一起消失，草稿必须退回已保存值而不是继续悬空。
+  await waitFor(() => expect(screen.getByLabelText('最大轮次')).toHaveValue(savedMaxTurns));
 });

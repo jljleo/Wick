@@ -38,16 +38,18 @@ export function createTaskInteractionTools(emit: (event: AgentEvent) => void,
         const input = planInput.parse(raw);
         if (input.change === 'initial') {
           if (planId) throw new UserError('当前任务已有方案，请提交 minor 或 material 修订。');
-          planId = randomUUID(); revision = 1;
-        } else {
-          if (!planId) throw new UserError('请先提交 initial 方案，再提交修订。');
-          revision += 1;
+        } else if (!planId) {
+          throw new UserError('请先提交 initial 方案，再提交修订。');
         }
-        const plan = { ...input, planId, revision, phase: 'proposed' as const };
-        emit({ kind: input.change === 'material' ? 'status' : 'change',
-          text: input.change === 'initial' ? `初始方案：${input.summary}` : `方案修订 ${revision}：${input.summary}`,
-          exitCode: null, plan });
-        return execute({ kind: 'plan', plan }, signal);
+        const nextRevision = input.change === 'initial' ? 1 : revision + 1;
+        const plan = { ...input, planId: planId ?? randomUUID(), revision: nextRevision, phase: 'proposed' as const };
+        // The coordinator records the pending plan itself; emitting here would leave a duplicate
+        // (and a phantom pending plan for an auto-accepted minor change).
+        const result = await execute({ kind: 'plan', plan }, signal);
+        // Only a delivered plan may advance local identity, so a failed invoke can be retried as initial.
+        planId = plan.planId;
+        revision = nextRevision;
+        return result;
       },
     }),
     defineTool({

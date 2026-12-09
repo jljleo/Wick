@@ -41,7 +41,11 @@ export function createBrowserTools(invoke: (action: PeerAction, signal?: AbortSi
       const action = browserActionSchema.parse({ ...fields, name });
       const result = peerResultSchema.parse(await invoke({ kind: 'capability', capability: 'browser', action }, signal));
       if (result.kind !== 'capability') throw new UserError('浏览器协作返回类型无效。');
-      return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], details: {} };
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+        details: {},
+        ...(!result.ok ? { isError: true } : {}),
+      };
     },
   });
 

@@ -1,0 +1,79 @@
+import { Mic, Stop, VolumeHigh } from 'reicon-react';
+import type { BrowserTarget, VoiceTarget } from '../../electron/contract.ts';
+import { getDesktopApi } from '../lib/bridge.ts';
+import { useAppStore } from '../store/app-store.ts';
+import { Button } from './ui/button.tsx';
+
+/** Voice transcripts never replace what the user already typed. */
+export function appendVoiceTranscript(current: string, transcript: string): string {
+  const incoming = transcript.trim();
+  if (!incoming) return current;
+  return current.trim() ? `${current.trimEnd()} ${incoming}` : incoming;
+}
+
+export interface VoiceInputButtonProps {
+  target: VoiceTarget;
+  stagedImageIds?: string[];
+  browserTarget?: BrowserTarget;
+  disabled?: boolean;
+  className?: string;
+}
+
+export function VoiceInputButton({
+  target,
+  stagedImageIds,
+  browserTarget,
+  disabled = false,
+  className,
+}: VoiceInputButtonProps) {
+  const voiceState = useAppStore(state => state.voiceState);
+  const phase = voiceState?.phase ?? 'idle';
+  const speaking = phase === 'speaking';
+  const transcribing = phase === 'transcribing';
+  const listening = phase === 'starting' || phase === 'listening';
+  const label = speaking ? '停止播报' : transcribing ? '正在转写' : listening ? '停止并识别' : '语音输入';
+
+  const report = (error: unknown) => useAppStore.getState().reportError('voice', error);
+
+  const activate = () => {
+    if (speaking) {
+      void getDesktopApi().stopVoicePlayback().catch(report);
+      return;
+    }
+    if (listening) {
+      void getDesktopApi().stopVoiceCapture().catch(report);
+      return;
+    }
+    if (transcribing) return;
+    void getDesktopApi().startVoiceCapture({
+      target,
+      triggerMode: 'hands_free',
+      ...(stagedImageIds?.length ? { stagedImageIds } : {}),
+      ...(browserTarget ? { browserTarget } : {}),
+    }).catch(report);
+  };
+
+  return (
+    <Button
+      type="button"
+      variant={speaking || listening ? 'secondary' : 'ghost'}
+      size="icon-sm"
+      className={className}
+      aria-label={label}
+      title={label}
+      aria-pressed={speaking || listening}
+      disabled={disabled || transcribing}
+      onClick={activate}
+    >
+      {speaking ? (
+        <VolumeHigh size={14} aria-hidden="true" />
+      ) : transcribing ? (
+        <Stop size={12} aria-hidden="true" />
+      ) : listening ? (
+        <Stop size={12} aria-hidden="true" />
+      ) : (
+        <Mic size={14} aria-hidden="true" />
+      )}
+    </Button>
+  );
+}

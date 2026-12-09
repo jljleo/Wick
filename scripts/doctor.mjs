@@ -1,7 +1,9 @@
-import { execFileSync } from 'node:child_process';
-import { access, readFile } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { access, readFile, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { checkPiSdk } from './check-pi-sdk.mjs';
 
@@ -22,15 +24,34 @@ export function redactSecrets(value) {
     .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED]@');
 }
 
+const PROFILE_DATA_FILES = [
+  join('data', 'tasks.sqlite'),
+  join('data', 'pi', 'settings.json'),
+  join('data', 'pi', 'auth.json'),
+  join('data', 'window-state.json'),
+  join('data', 'bridge.json'),
+];
+
+function hasProfileData(directory) {
+  return PROFILE_DATA_FILES.some(relativePath => existsSync(join(directory, relativePath)));
+}
+
 /**
- * Resolve GoalLead's Electron userData root directory matching src/electron/profile-paths.ts.
+ * Resolve WALLA's Electron userData root matching src/electron/profile-paths.ts.
+ * WALLA wins; the Wave 7 GoalLead directory is used only when it holds data and WALLA does not.
  */
 export function resolveUserDataDir(env = process.env, platform = process.platform, home = homedir()) {
   const override = env.GOALLEAD_USER_DATA_DIR?.trim();
   if (override) return { path: override, source: 'env:GOALLEAD_USER_DATA_DIR' };
-  if (platform === 'darwin') return { path: join(home, 'Library', 'Application Support', 'GoalLead'), source: 'default' };
-  if (platform === 'win32') return { path: join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'GoalLead'), source: 'default' };
-  return { path: join(env.XDG_CONFIG_HOME || join(home, '.config'), 'GoalLead'), source: 'default' };
+  const appData = platform === 'darwin'
+    ? join(home, 'Library', 'Application Support')
+    : platform === 'win32'
+      ? (env.APPDATA || join(home, 'AppData', 'Roaming'))
+      : (env.XDG_CONFIG_HOME || join(home, '.config'));
+  const walla = join(appData, 'WALLA');
+  const legacy = join(appData, 'GoalLead');
+  if (!hasProfileData(walla) && hasProfileData(legacy)) return { path: legacy, source: 'legacy:GoalLead' };
+  return { path: walla, source: 'default' };
 }
 
 function parseTimestampMs(value) {
@@ -76,6 +97,102 @@ function defaultReadGitHooksPath(rootDir) {
   } catch {
     return null;
   }
+}
+
+async function defaultReadNativeHelperHealth(rootDir, platform = process.platform) {
+  const helperPath = join(rootDir, 'dist', 'native', 'walla-helper');
+  const sourcePath = join(rootDir, 'native', 'macos-helper', 'main.swift');
+  const plistPath = join(rootDir, 'native', 'macos-helper', 'Info.plist');
+  if (platform !== 'darwin') {
+    return {
+      supported: false,
+      swiftcVersion: null,
+      swiftcOk: null,
+      swiftcError: null,
+      helperPath,
+      helperExists: false,
+      helperExecutable: false,
+      helperStale: false,
+      helperPrivacyPlistOk: null,
+    };
+  }
+  const swiftcBin = process.env.SWIFTC?.trim() || 'swiftc';
+  let swiftcVersion = null;
+  let swiftcOk = false;
+  let swiftcError = null;
+  try {
+    const versionOut = execFileSync(swiftcBin, ['--version'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    swiftcVersion = versionOut.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? null;
+  } catch (error) {
+    swiftcError = redactSecrets(error instanceof Error ? error.message.split(/\r?\n/)[0] ?? error.message : String(error));
+  }
+  if (swiftcVersion) {
+    try {
+      execFileSync(swiftcBin, ['-typecheck', '-'], {
+        input: 'import AppKit\nimport CoreGraphics\n',
+        encoding: 'utf8',
+        timeout: 5000,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      swiftcOk = true;
+    } catch (error) {
+      const rawOutput = [
+        error && typeof error === 'object' && 'stderr' in error ? String(error.stderr ?? '') : '',
+        error && typeof error === 'object' && 'stdout' in error ? String(error.stdout ?? '') : '',
+        error instanceof Error ? error.message : String(error),
+      ].join('\n');
+      const lines = rawOutput.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const errorLine = lines.find(line => /\berror:/.test(line)) ?? lines[0] ?? 'swiftc typecheck failed';
+      swiftcError = redactSecrets(errorLine);
+    }
+  }
+  const [helperStat, sourceStat, plistStat] = await Promise.all([
+    stat(helperPath).catch(() => null),
+    stat(sourcePath).catch(() => null),
+    stat(plistPath).catch(() => null),
+  ]);
+  const helperExists = Boolean(helperStat?.isFile());
+  const helperExecutable = Boolean(helperStat?.isFile() && (helperStat.mode & 0o111) !== 0);
+  const sourceMtime = Math.max(sourceStat?.mtimeMs ?? 0, plistStat?.mtimeMs ?? 0);
+  const helperStale = Boolean(helperStat && sourceMtime > 0 && helperStat.mtimeMs < sourceMtime);
+  let helperPrivacyPlistOk = null;
+  if (helperExists) {
+    try {
+      const embeddedPlist = execFileSync('otool', ['-P', helperPath], {
+        encoding: 'utf8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      helperPrivacyPlistOk = ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']
+        .every(key => embeddedPlist.includes(key));
+    } catch {
+      helperPrivacyPlistOk = false;
+    }
+  }
+  return {
+    supported: true,
+    swiftcVersion,
+    swiftcOk,
+    swiftcError,
+    helperPath,
+    helperExists,
+    helperExecutable,
+    helperStale,
+    helperPrivacyPlistOk,
+  };
+}
+
+function summarizeWindowState(rawWindowState) {
+  if (!rawWindowState || typeof rawWindowState !== 'object') return null;
+  return {
+    version: typeof rawWindowState.version === 'number' ? rawWindowState.version : null,
+    stealth: typeof rawWindowState.stealth === 'boolean' ? rawWindowState.stealth : null,
+    hotkey: typeof rawWindowState.hotkey === 'string' ? rawWindowState.hotkey : null,
+  };
 }
 
 function summarizeAuth(rawAuth, now) {
@@ -135,9 +252,133 @@ function summarizeOpenAIAccountCache(rawAccountCache, now) {
   };
 }
 
+function summarizeVoiceSettings(rawSettings) {
+  if (!rawSettings || typeof rawSettings !== 'object') return null;
+  const pick = (key, type) => (typeof rawSettings[key] === type ? rawSettings[key] : null);
+  return {
+    version: pick('version', 'number'),
+    voiceHotkey: pick('voiceHotkey', 'string'),
+    sttEngine: pick('sttEngine', 'string'),
+    ttsEnabled: pick('ttsEnabled', 'boolean'),
+    ttsEngine: pick('ttsEngine', 'string'),
+    ttsSpeed: pick('ttsSpeed', 'number'),
+    autoSendAfterTranscription: pick('autoSendAfterTranscription', 'boolean'),
+    downloadMirror: pick('downloadMirror', 'string'),
+    languageHint: pick('languageHint', 'string'),
+  };
+}
+
+async function measureVoiceModelDir(dir) {
+  let files = 0;
+  let bytes = 0;
+  const pending = [dir];
+  while (pending.length) {
+    const current = pending.pop();
+    const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const fullPath = join(current, entry.name);
+      if (entry.isDirectory()) pending.push(fullPath);
+      else if (entry.isFile()) {
+        files += 1;
+        bytes += (await stat(fullPath).catch(() => null))?.size ?? 0;
+      }
+    }
+  }
+  return { files, bytes };
+}
+
+async function summarizeVoiceModels(modelsDir) {
+  const entries = await readdir(modelsDir, { withFileTypes: true }).catch(() => null);
+  if (!entries) return null;
+  const models = {};
+  for (const entry of entries.slice().sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const { files, bytes } = await measureVoiceModelDir(join(modelsDir, entry.name));
+    models[entry.name] = { files, bytes };
+  }
+  return models;
+}
+
+/** Probe the packaged helper's NDJSON handshake for native_speech and live macOS speech permissions without keeping it alive. */
+function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform) {
+  if (platform !== 'darwin') {
+    return Promise.resolve({ supported: false, nativeSpeech: null, permissions: null, exitSignal: null, stderrTail: null });
+  }
+  const helperPath = join(rootDir, 'dist', 'native', 'walla-helper');
+  const permissionValue = value => (typeof value === 'string' && value ? value : 'unknown');
+  return new Promise(resolveProbe => {
+    let settled = false;
+    let permissions = null;
+    let stderrText = '';
+    let timer;
+    let killTimer;
+    const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const rl = createInterface({ input: child.stdout });
+    child.stdin.on('error', () => {});
+    child.stderr.on('data', chunk => {
+      if (stderrText.length >= 2048) return;
+      stderrText += chunk.toString('utf8').slice(0, 2048 - stderrText.length);
+    });
+    const send = frame => { child.stdin.write(`${JSON.stringify(frame)}\n`); };
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      rl.close();
+      child.kill();
+      resolveProbe(result);
+    };
+    const unavailable = (exitSignal = null) => {
+      const cleanedStderr = stderrText.trim();
+      finish({
+        supported: true,
+        nativeSpeech: null,
+        permissions: null,
+        exitSignal,
+        stderrTail: cleanedStderr ? redactSecrets(cleanedStderr) : null,
+      });
+    };
+    timer = setTimeout(() => unavailable(null), 3000);
+    child.once('error', error => {
+      const msg = redactSecrets(error.message);
+      finish({ supported: true, nativeSpeech: null, permissions: null, exitSignal: null, stderrTail: msg });
+    });
+    child.once('close', (code, signal) => {
+      const exitSignal = signal ?? (code !== null && code !== 0 ? `code:${code}` : null);
+      unavailable(exitSignal);
+    });
+    rl.on('line', line => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      if (message?.kind === 'event' && message?.event === 'ready') {
+        if (!Array.isArray(message.capabilities) || !message.capabilities.includes('native_speech')) {
+          finish({ supported: true, nativeSpeech: false, permissions: null, exitSignal: null, stderrTail: null });
+          return;
+        }
+        send({ v: 1, id: 'doctor-perms', cmd: 'get_speech_permissions' });
+        killTimer = setTimeout(
+          () => finish({ supported: true, nativeSpeech: true, permissions: null, exitSignal: null, stderrTail: null }),
+          1500,
+        );
+        return;
+      }
+      if (message?.kind !== 'response' || message?.id !== 'doctor-perms') return;
+      if (message.ok === true) {
+        permissions = {
+          microphone: permissionValue(message.data?.microphone),
+          speechRecognition: permissionValue(message.data?.speechRecognition),
+        };
+      }
+      send({ v: 1, id: 'doctor-shutdown', cmd: 'shutdown' });
+      finish({ supported: true, nativeSpeech: true, permissions, exitSignal: null, stderrTail: null });
+    });
+  });
+}
+
 async function readRecentWarningLogs(logsDir, maxLogEntries) {
   const collected = [];
-  for (const [fileName, fallbackService] of [['main.log', 'main'], ['pi-worker.log', 'pi-worker']]) {
+  for (const [fileName, fallbackService] of [['main.log', 'main'], ['pi-worker.log', 'pi-worker'], ['voice-worker.log', 'voice-worker']]) {
     let raw;
     try {
       raw = await readFile(join(logsDir, fileName), 'utf8');
@@ -173,18 +414,24 @@ async function readRecentWarningLogs(logsDir, maxLogEntries) {
  */
 export async function collectDoctorReport({
   rootDir = DEFAULT_ROOT,
-  userDataDir,
+  userDataDir = undefined,
   env = process.env,
+  platform = process.platform,
   readGlobalPiVersion = defaultReadGlobalPiVersion,
   readGitHooksPath = () => defaultReadGitHooksPath(rootDir),
+  readNativeHelperHealth = () => defaultReadNativeHelperHealth(rootDir, platform),
+  readVoiceHelperCapabilities = () => defaultReadVoiceHelperCapabilities(rootDir, platform),
+  readVoicePermissions = null,
   maxLogEntries = 20,
   now = Date.now(),
 } = {}) {
-  const resolved = userDataDir ? { path: userDataDir, source: 'override' } : resolveUserDataDir(env);
+  const resolved = userDataDir ? { path: userDataDir, source: 'override' } : resolveUserDataDir(env, platform);
   const exists = await access(resolved.path).then(() => true, () => false);
   const sdkCheck = await checkPiSdk({ rootDir });
   const globalPiVersion = await readGlobalPiVersion();
   const hooksPath = await readGitHooksPath();
+  const nativeHelper = await readNativeHelperHealth();
+  const voiceHelper = await readVoiceHelperCapabilities();
 
   const proxy = {};
   for (const key of PROXY_KEYS) {
@@ -193,11 +440,15 @@ export async function collectDoctorReport({
   }
 
   const piDir = join(resolved.path, 'data', 'pi');
-  const [rawAuth, rawSettings, rawModelsCache, rawOpenAICache, recentLogs] = await Promise.all([
+  const voiceModelsDir = join(resolved.path, 'data', 'models', 'voice');
+  const [rawAuth, rawSettings, rawModelsCache, rawOpenAICache, rawWindowState, rawVoiceSettings, voiceModels, recentLogs] = await Promise.all([
     readOptionalJson(join(piDir, 'auth.json')),
     readOptionalJson(join(piDir, 'settings.json')),
     readOptionalJson(join(piDir, 'models-cache.json')),
     readOptionalJson(join(piDir, 'openai-account-models.json')),
+    readOptionalJson(join(resolved.path, 'data', 'window-state.json')),
+    readOptionalJson(join(resolved.path, 'data', 'voice-settings.json')),
+    summarizeVoiceModels(voiceModelsDir),
     readRecentWarningLogs(join(resolved.path, 'logs'), maxLogEntries),
   ]);
 
@@ -214,10 +465,21 @@ export async function collectDoctorReport({
       hooksPath,
       configured: hooksPath === '.githooks',
     },
+    nativeHelper,
+    voice: {
+      helperNativeSpeech: voiceHelper.nativeSpeech,
+      helperSupported: voiceHelper.supported,
+      helperExitSignal: voiceHelper.exitSignal ?? null,
+      helperStderr: voiceHelper.stderrTail ? redactSecrets(voiceHelper.stderrTail) : null,
+      permissions: (readVoicePermissions ? await readVoicePermissions() : null) ?? voiceHelper.permissions ?? null,
+      settings: summarizeVoiceSettings(rawVoiceSettings),
+      models: voiceModels,
+    },
     userData: { ...resolved, exists },
     proxy,
     auth: summarizeAuth(rawAuth, now),
     settings: summarizeSettings(rawSettings),
+    windowState: summarizeWindowState(rawWindowState),
     caches: {
       modelsCache: summarizeModelsCache(rawModelsCache),
       openaiAccountModels: summarizeOpenAIAccountCache(rawOpenAICache, now),
@@ -238,6 +500,58 @@ export function formatDoctorReport(report) {
   ];
   for (const err of report.sdk.sdkCheckErrors) lines.push(`  ! ${err}`);
 
+  if (!report.nativeHelper.supported) {
+    lines.push('Native helper: unsupported (non-macOS; pill fallback)');
+  } else {
+    const nh = report.nativeHelper;
+    const binaryState = !nh.helperExists
+      ? 'missing'
+      : !nh.helperExecutable
+        ? 'not-executable'
+        : nh.helperStale
+          ? 'stale'
+          : 'ready';
+    const swiftState = !nh.swiftcVersion ? 'missing' : nh.swiftcOk ? 'ok' : 'FAILED';
+    lines.push(`Native helper: swiftc=${swiftState}${nh.swiftcVersion ? ` (${nh.swiftcVersion})` : ''}, binary=${binaryState}`);
+    if (nh.swiftcError) lines.push(`  ! ${nh.swiftcError}`);
+    if (nh.swiftcOk === false && /redefinition of module/i.test(nh.swiftcError ?? '')) {
+      lines.push('  ! macOS CommandLineTools modulemap conflict — reinstall CommandLineTools (sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install)');
+    }
+    if (nh.helperStale) {
+      lines.push('  ! dist/native/walla-helper is older than native/macos-helper/main.swift or Info.plist (run: npm run build)');
+    }
+    if (nh.helperPrivacyPlistOk === false) {
+      lines.push('  ! dist/native/walla-helper is missing embedded TCC privacy keys in __TEXT,__info_plist (run: GOALLEAD_FORCE_HELPER_BUILD=1 npm run build)');
+    }
+  }
+
+  if (report.voice) {
+    const voice = report.voice;
+    const speech = voice.helperNativeSpeech === null ? 'unknown' : voice.helperNativeSpeech ? 'yes' : 'no';
+    lines.push(`Voice: helper native_speech=${voice.helperSupported ? speech : 'unsupported'}`);
+    if (voice.helperExitSignal || voice.helperStderr) {
+      const detail = voice.helperStderr ? `: ${redactSecrets(voice.helperStderr)}` : '';
+      lines.push(`  ! Helper exited (${voice.helperExitSignal ?? 'error'})${detail}`);
+    }
+    lines.push(`Voice permissions: microphone=${voice.permissions?.microphone ?? 'unknown'}, speechRecognition=${voice.permissions?.speechRecognition ?? 'unknown'}`);
+    if (voice.settings) {
+      const s = voice.settings;
+      lines.push(`Voice settings: hotkey=${s.voiceHotkey ?? '-'}, stt=${s.sttEngine ?? '-'}, tts=${s.ttsEnabled ?? '-'}/${s.ttsEngine ?? '-'}@${s.ttsSpeed ?? '-'}, autoSend=${s.autoSendAfterTranscription ?? '-'}, mirror=${s.downloadMirror ?? '-'}, language=${s.languageHint ?? '-'}`);
+    } else {
+      lines.push('Voice settings: (not found)');
+    }
+    if (voice.models) {
+      const entries = Object.entries(voice.models);
+      lines.push(entries.length
+        ? `Voice models: ${entries.map(([id, m]) => `${id}(${m.files} files, ${m.bytes} B)`).join(', ')}`
+        : 'Voice models: (none installed)');
+    } else {
+      lines.push('Voice models: (none installed)');
+    }
+  } else {
+    lines.push('Voice: (not collected)');
+  }
+
   const proxyEntries = Object.entries(report.proxy);
   lines.push(`Proxy env: ${proxyEntries.length ? proxyEntries.map(([k, v]) => `${k}=${v}`).join(', ') : '(none)'}`);
 
@@ -245,6 +559,12 @@ export function formatDoctorReport(report) {
     lines.push(`Settings: provider=${report.settings.provider ?? '-'}, model=${report.settings.model ?? '-'}, thinking=${report.settings.thinkingLevel ?? '-'}`);
   } else {
     lines.push('Settings: (not found)');
+  }
+
+  if (report.windowState) {
+    lines.push(`Window state: version=${report.windowState.version ?? '-'}, stealth=${report.windowState.stealth ?? '-'}, hotkey=${report.windowState.hotkey ?? '-'}`);
+  } else {
+    lines.push('Window state: (not found)');
   }
 
   lines.push('Auth providers:');

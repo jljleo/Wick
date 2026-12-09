@@ -47,7 +47,7 @@ const imageMimeTypeSchema = z.enum(['image/png', 'image/jpeg', 'image/gif', 'ima
 const inlineStageInputSchema = z.object({
   source: z.enum(['paste', 'drop']),
   label: z.string().trim().min(1).max(200),
-  mimeType: imageMimeTypeSchema,
+  mimeType: imageMimeTypeSchema.optional(),
   dataBase64: z.string().min(1).max(MAX_IMAGE_BASE64_LENGTH),
 }).strict();
 export const stageImageAttachmentInputSchema = inlineStageInputSchema;
@@ -59,6 +59,7 @@ export interface ScreenOsPort {
   listWindows(): Promise<ScreenWindowSource[]>;
   captureCursorDisplay(): Promise<{ label: string; png: Buffer }>;
   captureWindow(sourceId: string): Promise<{ label: string; png: Buffer }>;
+  createThumbnail?(bytes: Buffer, mimeType: string): { bytes: Buffer; mimeType: 'image/jpeg' } | null;
 }
 
 

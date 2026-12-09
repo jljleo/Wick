@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
@@ -24,7 +24,7 @@ function reviewSummary() {
 
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
-afterEach(() => { unsubscribe?.(); uninstall?.(); unsubscribe = undefined; uninstall = undefined; useAppStore.getState().resetForTest(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); unsubscribe?.(); uninstall?.(); unsubscribe = undefined; uninstall = undefined; useAppStore.getState().resetForTest(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 async function mount(fake: FakeGoalLeadBridge) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
@@ -221,14 +221,17 @@ describe('WALLA companion', () => {
     await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
     const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
     await userEvent.click(within(list).getByRole('option', { name: /视觉模型/ }));
-    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+    await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toMatchObject({
       taskId: task.id,
-      agent: { provider: 'example', model: 'vision' },
+      provider: 'example',
+      model: 'vision',
     }));
     await userEvent.click(await screen.findByRole('button', { name: '高' }));
-    await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+    await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toMatchObject({
       taskId: task.id,
-      agent: { provider: 'example', model: 'vision', thinkingLevel: 'high' },
+      provider: 'example',
+      model: 'vision',
+      thinkingLevel: 'high',
     }));
 
     await userEvent.keyboard('{Escape}');
@@ -339,19 +342,20 @@ describe('WALLA companion', () => {
     fake.seedTask({ title: '补充信息', pending: [{ sessionId, agentName: 'WALLA', plan: null,
       request: { kind: 'input', requestId, prompt: '请补充', options: [] } }] });
     await mount(fake);
-    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
+    // 只有真实填写过的回答才算草稿；待办存在本身不再冒充 draft-dirty。
+    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]));
     await userEvent.type(screen.getByLabelText('快速回复'), '半截回答');
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
     await userEvent.keyboard('{Escape}');
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+    expect(await screen.findByText('再按一次 Esc 放弃草稿并收起')).toBeInTheDocument();
     await userEvent.clear(screen.getByLabelText('快速回复'));
-    // 待办仍在，draft-dirty 保持 true，避免切走时丢失待处理事项。
-    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
+    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]));
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
   });
 
-  test('QuickLook 切换到审批卡时，审批待办保持 draft-dirty', async () => {
+  test('QuickLook 切换到审批卡时，只有填写中的答案才算 draft-dirty', async () => {
     const fake = new FakeGoalLeadBridge();
     const preview = fake.seedTask({ title: '预览任务', status: 'succeeded', action: '预览摘要' });
     const approvalSession = crypto.randomUUID();
@@ -374,6 +378,8 @@ describe('WALLA companion', () => {
 
     await emitCompanionState(fake, { surface: 'approval', drawerOpen: false });
     expect(await screen.findByTestId('island-approval-card')).toBeInTheDocument();
+    await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]));
+    await userEvent.type(screen.getByLabelText('快速回复'), '审批中草稿');
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
   });
 
@@ -799,7 +805,7 @@ describe('WALLA dynamic island shell', () => {
     expect(screen.queryByTestId('island-ear')).not.toBeInTheDocument();
   });
 
-  test('hover peek ignores a quick sweep, opens after a stable hover without focus, and dispatches all three actions', async () => {
+  test('hover peek ignores a quick sweep, opens after a stable hover without focus, and dispatches all four actions', async () => {
     const fake = new FakeGoalLeadBridge();
     await mount(fake);
     const idle = screen.getByRole('button', { name: 'WALLA 灵动岛' });
@@ -824,6 +830,9 @@ describe('WALLA dynamic island shell', () => {
     await emitCompanionState(fake, { surface: 'hover_peek' });
     await userEvent.click(screen.getByRole('button', { name: '打开工作台' }));
     expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench' }]);
+    await emitCompanionState(fake, { surface: 'hover_peek' });
+    await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
+    expect(fake.recordCalls('startVoiceCapture').at(-1)).toEqual([{ target: { kind: 'home' }, triggerMode: 'hands_free' }]);
   });
 
   test('image-only drop stages every image and opens the chat drawer', async () => {
@@ -890,12 +899,31 @@ describe('WALLA dynamic island shell', () => {
     await waitFor(() => expect(fake.recordCalls('setCompanionMousePassthrough').at(-1)).toEqual([{ ignore: true }]));
   });
 
-  test('reserved voice and desktop surfaces stay inert while stealth renders an empty container', async () => {
+  test('hotkey summon while the pointer is outside the island restores passthrough for the transparent canvas', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configured(fake);
+    await mount(fake);
+    await waitFor(() => expect(fake.recordCalls('setCompanionMousePassthrough').at(-1)).toEqual([{ ignore: true }]));
+    const before = fake.recordCalls('setCompanionMousePassthrough').length;
+
+    await act(async () => { fake.emitCompanionEvent({ kind: 'summon' }); });
+    await emitCompanionState(fake, { surface: 'input', drawerOpen: true });
+
+    // The host flipped passthrough off for the summoned card; the renderer must re-send ignore:true, not trust its cache.
+    await waitFor(() => {
+      const calls = fake.recordCalls('setCompanionMousePassthrough');
+      expect(calls.length).toBeGreaterThan(before);
+      expect(calls.at(-1)).toEqual([{ ignore: true }]);
+    });
+  });
+
+  test('voice surface mounts live controls while desktop control and stealth stay inert', async () => {
     const fake = new FakeGoalLeadBridge();
     fake.companionState.surface = 'voice_listening';
     await mount(fake);
-    expect(screen.getByLabelText('语音聆听预留')).toHaveTextContent('Wave 2 接入');
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('语音聆听')).toBeInTheDocument();
+    expect(screen.getByLabelText('取消语音')).toBeInTheDocument();
+    expect(screen.queryByLabelText('语音聆听预留')).not.toBeInTheDocument();
 
     await emitCompanionState(fake, { surface: 'desktop_control' });
     expect(screen.getByLabelText('桌面操控预留')).toHaveTextContent('Wave 4 接入');
@@ -905,5 +933,54 @@ describe('WALLA dynamic island shell', () => {
     await emitCompanionState(fake, { surface: 'stealth' });
     expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'stealth');
     expect(screen.queryByTestId('island-shell')).not.toBeInTheDocument();
+  });
+
+  test('bridge state machine mirrors host arbitration for approval Esc, stealth wake, and preview reset', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const sessionId = crypto.randomUUID();
+    const pendingTask = fake.seedTask({
+      title: '需要方案确认',
+      status: 'waiting',
+      pending: [{
+        sessionId,
+        agentName: 'WALLA',
+        request: null,
+        plan: { planId: crypto.randomUUID(), revision: 1, change: 'minor', summary: '确认步骤', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' },
+      }],
+    });
+    fake.companionState.surface = 'approval';
+    await mount(fake);
+
+    expect(await screen.findByTestId('island-approval-card')).toBeInTheDocument();
+    await waitFor(() => expect(fake.draftDirty).toBe(false));
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'live_tasks'));
+    expect(fake.draftDirty).toBe(false);
+
+    await act(async () => {
+      await fake.setCompanionStealth({ stealth: true });
+    });
+    expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'stealth');
+    expect(screen.queryByTestId('island-shell')).not.toBeInTheDocument();
+
+    await act(async () => {
+      await fake.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    });
+    expect(fake.companionState.stealth).toBe(false);
+    expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'input');
+    expect(screen.getByTestId('companion-command-input')).toBeInTheDocument();
+
+    await act(async () => {
+      await fake.setCompanionSurface({ action: 'open_preview', taskId: pendingTask.id, focus: true });
+    });
+    expect(screen.getByTestId('island-quicklook')).toBeInTheDocument();
+
+    await act(async () => {
+      await fake.setCompanionSurface({ action: 'open_drawer', tab: 'tasks', focus: true });
+    });
+    expect(fake.companionState.previewTaskId).toBeNull();
+    expect(screen.queryByTestId('island-quicklook')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('工作任务')).toBeInTheDocument();
   });
 });

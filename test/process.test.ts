@@ -41,12 +41,37 @@ test('恢复识别旧版与双 Worker 的真实启动参数，但不操作无关
     { name: '新版控制 Worker', command: `node pi-control-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
     { name: '同名参数但无关入口', command: `node unrelated-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok'] as Outcome[], expected: false },
     { name: '旧入口但身份 marker 不符', command: 'node pi-worker.mjs --goallead-agent another-marker', outcomes: ['ok'] as Outcome[], expected: false },
+    { name: 'PID 已被系统回收给无关进程', command: 'node /usr/local/bin/vim notes.md', outcomes: ['ok'] as Outcome[], expected: true },
+    { name: 'Electron Helper 无参数回显时不得误判已死', command: '/Applications/GoalLead.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper --type=utility', outcomes: ['ok'] as Outcome[], expected: false },
+    { name: 'Electron Helper 携带 --goallead-agent 与身份 marker 时可安全回收', command: `Electron Helper --type=utility --goallead-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
   ];
   for (const scenario of cases) {
     const actual = await recover(scenario.outcomes, scenario.command);
     assert.equal(actual.result, scenario.expected, scenario.name);
     assert.equal(actual.calls, scenario.outcomes.length, scenario.name);
   }
+});
+
+test('S02-7：ps 命令失败时复查 ESRCH 以免进程刚退出导致永久锁定', async () => {
+  const mk = (killOutcomes: Outcome[]) => {
+    let call = 0;
+    const context = vm.createContext({
+      process: {
+        kill(_pid: number, signal?: Signal) {
+          assert.equal(signal, 0);
+          const outcome = killOutcomes[call++];
+          if (outcome !== 'ok') throw Object.assign(new Error(outcome), { code: outcome });
+          return true;
+        },
+      },
+      exec: async () => { throw new Error('ps failed'); },
+      setTimeout(callback: () => void) { callback(); return 0; },
+    });
+    vm.runInContext(`${helper}\nglobalThis.recoverAgentProcess = recoverAgentProcess;`, context);
+    return (context as { recoverAgentProcess(pid: number, marker: string): Promise<boolean> }).recoverAgentProcess(987654321, marker);
+  };
+  assert.equal(await mk(['ok', 'ESRCH']), true);
+  assert.equal(await mk(['ok', 'ok']), false);
 });
 
 test('BUG-0058：只有 ESRCH 能确认恢复进程结束', async () => {

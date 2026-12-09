@@ -11,8 +11,14 @@ import { useAppStore } from '../store/app-store.ts';
 function normalizeBrowserUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return trimmed;
-  if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}([/:?#]|$)/.test(trimmed) || /^localhost(:\d+)?([/:?#]|$)/i.test(trimmed)) {
+  // `example.com:8080` 也形如 scheme，只有 `:` 后不是纯端口时才当作协议。
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d)/.test(trimmed)) return trimmed;
+  if (
+    /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}([/:?#]|$)/.test(trimmed)
+    || /^localhost(:\d+)?([/:?#]|$)/i.test(trimmed)
+    // 局域网 IP（含端口）同样需要补全协议。
+    || /^(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?([/:?#]|$)/.test(trimmed)
+  ) {
     return `https://${trimmed}`;
   }
   return trimmed;
@@ -79,15 +85,28 @@ export function BrowserSection() {
       <section className="space-y-3.5">
         <div className="flex items-center justify-between gap-3">
           <h2 className="m-0 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)]">扩展安装</h2>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => void run(() => getDesktopApi().revealBrowserExtension())}
-          >
-            打开扩展目录
-          </Button>
+          <div className="flex items-center gap-2">
+            {!info?.running && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => void run(() => getDesktopApi().restartBrowserBridge())}
+              >
+                重新启动桥接
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run(() => getDesktopApi().revealBrowserExtension())}
+            >
+              打开扩展目录
+            </Button>
+          </div>
         </div>
         {info?.error && (
           <Alert variant="warning" as="p" className="settings-warning rounded-lg px-3">

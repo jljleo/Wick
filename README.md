@@ -1,15 +1,17 @@
 # WALLA
 
-WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双窗桌面体验：常驻桌面伴侣用于快捷发起任务和处理待办，经典工作台用于管理任务、查看执行结果与配置设置。
+WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双窗桌面体验：顶部灵动岛用于快捷发起任务、语音输入与处理待处理事项，经典工作台用于管理任务、查看执行结果与配置设置。
 
-工作台接入模型认证、历史用量、日常浏览器连接与按需看屏；当前能力基线、设置分组状态与安全边界见 [PRODUCT.md](PRODUCT.md) 与 [docs/architecture.md](docs/architecture.md)。
+工作台接入模型认证、历史用量、日常浏览器连接、按需看屏与 Wave 2 开源零付费语音链路；当前能力基线、设置分组状态与安全边界见 [PRODUCT.md](PRODUCT.md) 与 [docs/architecture.md](docs/architecture.md)。
 
 ## 核心目录
 
 - `src/electron/`：Electron 主进程、Preload 桥接、严格 nonce CSP 与 Typed IPC 注册
+- `native/macos-helper/`：macOS 轻量 Swift Helper（`main.swift`，提供刘海几何探测、多屏指标与全局拖拽唤醒；由 `scripts/build-macos-helper.mjs` 编译至 `dist/native/walla-helper`）
 - `src/core/`：Workbench 任务协调、内部契约、日志与进程管理
 - `src/browser/`：本机回环 `BrowserBridgeServer`、CDP 中转、Playwright 驱动与衍生标签追踪
 - `src/screen/`：按需看屏权限与捕获、多格式图片暂存/落盘与阅后即焚留存策略
+- `src/voice/`：宿主语音状态机、`data/voice-settings.json` 偏好与原子模型下载；隔离 `voice-worker` 是唯一加载 `sherpa-onnx-node` 的运行时（原始录音纯内存零落盘，Renderer 不接触麦克风）
 - `extensions/chromium/`：极薄 Chromium MV3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发）
 - `src/pi/`：Pi SDK `1.6.0` 薄适配层、隔离 `utilityProcess` 会话与工具注册
 - `src/storage/`：SQLite v8 存储、领域记录与历史用量账本
@@ -31,17 +33,20 @@ npm start
 | `npm start` | 构建并启动 Electron 应用 |
 | `npm run dev` | 以 `electron-vite` 启动开发模式 |
 | `npm run build` | 安装 OAuth 回调页并构建主进程、preload 与前端到 `dist/` |
-| `npm run check` | TypeScript 类型、`check:pi-sdk` 契约与 `check:ui` 界面护栏检查 |
+| `npm run check` | TypeScript 类型（含 `scripts/*.mjs`）、`check:pi-sdk` 契约与 `check:ui` 界面护栏检查 |
 | `npm run check:pi-sdk` | 校验 Pi SDK 锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
-| `npm run check:ui` | 校验冻结色值、`ui/` 4px 栅格、命名 `group/<name>`、`<ol>` 列表样式、Renderer 跨层信任边界、`@radix-ui/*` 原语边界与路径可移植性 |
-| `npm run doctor` | 只读输出脱敏运行态诊断 |
+| `npm run check:ui` | 校验冻结色值（含 rgb/rgba）、`ui/` 4px 栅格、命名 `group/<name>`、`<ol>` 列表样式、Renderer 跨层信任边界、`@radix-ui/*` 原语边界、Dialog 定位保护、核心文档相对链接、未声明裸包导入、核心护栏测试防回归与 macOS 权限三分/打包可移植性 |
+| `npm run doctor` | 只读输出脱敏运行态诊断（含语音 Helper/权限/模型摘要与 `voice-worker.log` 告警） |
 | `npm run test:ui` | Vitest 前端组件与交互测试（`CI=1`） |
-| `npm run test:headless` | 动态运行全部无头 Node 回归测试（CI 同款） |
+| `npm run test:headless` | 动态运行全部无头 Node 回归测试（CI 同款；不含真机/网络类 4 个套件：`browser-driver`、`browser-peer`、`cdp-relay`、`companion-window`，改相关模块请单跑或执行 `npm test`） |
 | `npm run smoke:ui` | 在隔离临时目录中启动真实 Electron 并按主题与视口截取界面快照 |
+| `npm run smoke:voice` | 在隔离目录跑 14 场景语音端到端验证（默认离线校验 `doctor` 与 `voice-worker`；传 `-- --with-network` 额外验证真实 CN 镜像下载） |
 | `npm test` | 构建后运行 Vitest 与全量 Node/Electron 引擎测试 |
-| `npm run package:dir` | 打包本地免安装目录包（可配合 `npm run package:smoke` 烟测） |
+| `npm run package:dir` | 打包本地免安装目录包（默认 `identity: null` 免签名，配合 `npm run package:smoke` 烟测；正式签名打包传 `-c.mac.identity=<cert>`） |
 
-环境变量：`GOALLEAD_USER_DATA_DIR`（隔离用户数据目录）、`GOALLEAD_BRIDGE_PORT`（覆盖扩展回环端口 `37219`）。启用本地提交前护栏：`git config core.hooksPath .githooks`。切勿将真实用户目录中的 `data/pi/auth.json` 复制到临时测试目录（OAuth 刷新令牌为单次有效）。`npm test` 与 `npm run smoke:ui` 均会启动真实 Electron 窗口，在 macOS 上须串行执行，避免焦点互抢导致假失败。
+环境变量：`GOALLEAD_USER_DATA_DIR`（隔离用户数据目录）、`GOALLEAD_BRIDGE_PORT`（覆盖扩展回环端口 `37219`）、`SWIFTC`（在本机 Xcode CommandLineTools 存在 modulemap 冲突时覆盖默认 `swiftc` 编译器路径）。启用本地提交前护栏：`git config core.hooksPath .githooks`。切勿将真实用户目录中的 `data/pi/auth.json` 复制到临时测试目录（OAuth 刷新令牌为单次有效）。`npm test`、`npm run smoke:ui` 与 `npm run smoke:voice` 均会启动真实 Electron 窗口，在 macOS 上须串行执行，避免焦点互抢导致假失败。
+
+macOS 音频权限：语音采集由 Swift Helper 持有，首次使用须在系统设置授予麦克风（Tier 0 兜底另需语音识别）权限；macOS 打包执行权限三分——`build/entitlements.mac.plist`（主应用）、`build/entitlements.mac.inherit.plist`（Electron 子进程剥离麦克风且不含 `allow-unsigned-executable-memory`）、`build/entitlements.helper.plist`（原生 `walla-helper` 仅保留麦克风，由 `scripts/mac-sign.mjs` 单独注入），`electron-builder.yml` 通过 `extendInfo` 写入 `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription`。本地 `npm run package:dir` 仍为 `identity: null` 免签名，正式分发才需替换证书。
 
 ## 文档索引
 

@@ -104,7 +104,7 @@ describe('IslandApprovalCard', () => {
     expect(screen.getByText('方案甲')).toBeInTheDocument();
     expect(screen.queryByText('Home 方案')).not.toBeInTheDocument();
     expect(screen.queryByText('归档方案')).not.toBeInTheDocument();
-    expect(onDirty).toHaveBeenCalledWith(true);
+    expect(onDirty).toHaveBeenLastCalledWith(false);
     expect(fake.recordCalls('setCompanionDraftDirty')).toHaveLength(0);
     expect(screen.getByRole('button', { name: '下一条待处理' })).toHaveClass('island-queue-button');
 
@@ -138,8 +138,17 @@ describe('IslandApprovalCard', () => {
     const onDirty = vi.fn();
 
     const view = await mount(fake, <IslandApprovalCard onDraftDirtyChange={onDirty} />);
-    expect(onDirty).toHaveBeenLastCalledWith(true);
+    expect(onDirty).toHaveBeenLastCalledWith(false);
     expect(fake.recordCalls('setCompanionDraftDirty')).toHaveLength(0);
+
+    await userEvent.type(screen.getByLabelText('快速回复'), '半截回答');
+    expect(onDirty).toHaveBeenLastCalledWith(true);
+
+    await userEvent.clear(screen.getByLabelText('快速回复'));
+    expect(onDirty).toHaveBeenLastCalledWith(false);
+
+    await userEvent.type(screen.getByLabelText('快速回复'), '半截回答');
+    expect(onDirty).toHaveBeenLastCalledWith(true);
 
     view.unmount();
     expect(onDirty).toHaveBeenLastCalledWith(false);
@@ -237,7 +246,9 @@ describe('IslandApprovalCard', () => {
     await userEvent.type(quickReply, '半截回答');
     await userEvent.keyboard('{Escape}');
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+    expect(screen.getByText('再按一次 Esc 放弃草稿并收起')).toBeInTheDocument();
     await userEvent.clear(quickReply);
+    await waitFor(() => expect(screen.queryByText('再按一次 Esc 放弃草稿并收起')).not.toBeInTheDocument());
     await userEvent.type(quickReply, '完整回答');
     await userEvent.click(screen.getByRole('button', { name: '回复' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([{
@@ -609,9 +620,11 @@ describe('IslandQuickLook', () => {
     expect(onDraftDirtyChange).toHaveBeenLastCalledWith(true);
     await userEvent.keyboard('{Escape}');
     expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText('再按一次 Esc 放弃草稿并收起')).toBeInTheDocument();
 
     await userEvent.clear(input);
     expect(onDraftDirtyChange).toHaveBeenLastCalledWith(false);
+    await waitFor(() => expect(screen.queryByText('再按一次 Esc 放弃草稿并收起')).not.toBeInTheDocument());
     await userEvent.click(await screen.findByRole('button', { name: '预览截图' }));
     expect(screen.getByRole('dialog', { name: '截图预览' })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
@@ -620,6 +633,22 @@ describe('IslandQuickLook', () => {
 
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  test('草稿存在时首次 Esc 只提示放弃草稿，第二次 Esc 才收起', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const task = fake.seedTask({ title: '草稿拦截', status: 'succeeded' });
+    const onClose = vi.fn();
+    await mount(fake, (
+      <IslandQuickLook taskId={task.id} onClose={onClose} onOpenInWorkbench={() => {}} onDraftDirtyChange={() => {}} />
+    ));
+    const input = await screen.findByLabelText('继续微调');
+    await userEvent.type(input, '未发送草稿');
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText('再按一次 Esc 放弃草稿并收起')).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   test('任务不存在或已归档时显示恢复入口并允许收起', async () => {

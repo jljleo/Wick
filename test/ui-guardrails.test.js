@@ -227,3 +227,376 @@ test('UI 护栏脚本拦截遗漏非预览设置页烟测与无用 ui/index 导�
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('UI 护栏脚本拦截全 Renderer 色值漂移、伴侣 CSS 重名类与无依赖数组 Effect', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-wave1-guardrails-'));
+  try {
+    await mkdir(join(root, 'src/renderer/companion'), { recursive: true });
+    await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
+    await writeFile(join(root, 'src/renderer/companion/a.css'), '.island-icon-button { width: 28px; }\n');
+    await writeFile(join(root, 'src/renderer/companion/b.css'), '.island-icon-button { width: 24px; color: #847E75; }\n');
+    await writeFile(
+      join(root, 'src/renderer/workbench/bad-effects.tsx'),
+      [
+        "import { useEffect, useLayoutEffect } from 'react';",
+        'export function Bad({ value }: { value: string }) {',
+        "  useEffect(() => { const re = /['\"`(]/; void re; });",
+        '  useLayoutEffect(() => { const slash = /\\//; void slash; });',
+        '  useEffect(() => { const fence = /```[^\\n]*\\n?/g; void fence; }, []);',
+        '  useEffect(() => { void value; }, [value]);',
+        '  return <div className="bg-[#141416]">{value}</div>;',
+        '}',
+      ].join('\n'),
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.match(joined, /src\/renderer\/companion\/b\.css contains drifted theme color/);
+    assert.match(joined, /src\/renderer\/workbench\/bad-effects\.tsx contains drifted theme color/);
+    assert.match(joined, /Duplicate companion CSS class "\.island-icon-button" defined across multiple stylesheets/);
+    assert.match(joined, /src\/renderer\/workbench\/bad-effects\.tsx:3 calls useEffect\(\.\.\.\) without a dependency array/);
+    assert.match(joined, /src\/renderer\/workbench\/bad-effects\.tsx:4 calls useLayoutEffect\(\.\.\.\) without a dependency array/);
+    assert.doesNotMatch(joined, /bad-effects\.tsx:5/);
+    assert.doesNotMatch(joined, /bad-effects\.tsx:6/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本拦截 Dialog 定位覆盖、硬编码签名证书、设置页重复 space-y 与核心文档死链', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-retro-guardrails-'));
+  try {
+    await mkdir(join(root, 'src/renderer/settings'), { recursive: true });
+    await mkdir(join(root, 'docs'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/App.tsx'),
+      'export function App() { return <DialogContent className="relative h-80" onEscapeKeyDown={e => e.preventDefault()} />; }\n',
+    );
+    await writeFile(
+      join(root, 'src/renderer/settings/BadSection.tsx'),
+      'export function BadSection() { return <section className="settings-section space-y-8"><h1 className="m-0">设置</h1></section>; }\n',
+    );
+    await writeFile(
+      join(root, 'electron-builder.yml'),
+      'mac:\n  identity: B5255F8173CB8F16E46BE173A0F783B6E473E9A6\n',
+    );
+    await writeFile(
+      join(root, 'docs/requirements.md'),
+      '参见 [不存在的文档](./missing-doc.md) 与 [外链](https://example.com)。\n',
+    );
+
+    const bad = await checkUiGuardrails(root);
+    assert.equal(bad.ok, false);
+    const joined = bad.errors.join('\n');
+    assert.match(joined, /src\/renderer\/App\.tsx overrides DialogContent fixed positioning with "relative"/);
+    assert.match(joined, /electron-builder\.yml hardcodes macOS signing identity/);
+    assert.match(joined, /src\/renderer\/settings\/BadSection\.tsx combines "settings-section" with "space-y-\*"/);
+    assert.match(joined, /docs\/requirements\.md has broken local markdown link "\.\/missing-doc\.md"/);
+
+    await writeFile(
+      join(root, 'src/renderer/App.tsx'),
+      'export function App() { return <DialogContent className="h-80 w-96" onEscapeKeyDown={e => e.preventDefault()} />; }\n',
+    );
+    await writeFile(
+      join(root, 'src/renderer/settings/BadSection.tsx'),
+      'export function BadSection() { return <section className="settings-section"><h1 className="m-0">设置</h1></section>; }\n',
+    );
+    await writeFile(join(root, 'electron-builder.yml'), 'mac:\n  identity: null\n');
+    await writeFile(join(root, 'docs/existing.md'), '# ok\n');
+    await writeFile(join(root, 'docs/requirements.md'), '参见 [有效文档](./existing.md#section)。\n');
+
+    const good = await checkUiGuardrails(root);
+    assert.deepEqual(good, { ok: true, errors: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本允许 Renderer 仅以 import type 引用 voice 契约并拦截运行时越界', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-renderer-voice-boundary-'));
+  try {
+    await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/workbench/bad-voice-imports.tsx'),
+      [
+        "import type { VoiceStateSnapshot } from '../../voice/voice-contract.ts';",
+        "import { VoicePreferences } from '../../voice/voice-preferences.ts';",
+        "export async function loadVoice() { return import('../../voice/voice-service.ts'); }",
+        'export type Snapshot = VoiceStateSnapshot;',
+        'void VoicePreferences;',
+      ].join('\n'),
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.equal(
+      result.errors.some(error => error.includes('voice-contract.ts')),
+      false,
+      `type-only voice contract import must be allowed: ${joined}`,
+    );
+    assert.match(joined, /runtime cross-layer import "\.\.\/\.\.\/voice\/voice-preferences\.ts"/);
+    assert.match(joined, /restricted dynamic import\/require "\.\.\/\.\.\/voice\/voice-service\.ts"/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本仅允许 voice-worker 加载 sherpa-onnx-node 原生运行时', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-sherpa-isolation-'));
+  try {
+    await mkdir(join(root, 'src/electron'), { recursive: true });
+    await mkdir(join(root, 'src/core'), { recursive: true });
+    await mkdir(join(root, 'src/voice'), { recursive: true });
+    await mkdir(join(root, 'src/screen'), { recursive: true });
+    await mkdir(join(root, 'dist/electron'), { recursive: true });
+    await writeFile(
+      join(root, 'src/voice/voice-worker.ts'),
+      "const runtime = requireNative('sherpa-onnx-node');\n",
+    );
+    await writeFile(
+      join(root, 'src/core/bad-voice.ts'),
+      "const runtime = require('sherpa-onnx-node');\nvoid runtime;\n",
+    );
+    await writeFile(
+      join(root, 'src/electron/bad-voice.ts'),
+      "export async function loadRuntime() { return import('sherpa-onnx-node'); }\n",
+    );
+    await writeFile(
+      join(root, 'src/voice/voice-service.ts'),
+      "import sherpa from 'sherpa-onnx-node';\nvoid sherpa;\n",
+    );
+    await writeFile(
+      join(root, 'src/screen/bad-screen.ts'),
+      "const mod = require('sherpa-onnx-node');\nvoid mod;\n",
+    );
+    await writeFile(
+      join(root, 'dist/electron/main.mjs'),
+      "import { createRequire } from 'node:module';\ncreateRequire(import.meta.url)('sherpa-onnx-node');\n",
+    );
+    await writeFile(
+      join(root, 'dist/electron/voice-worker.mjs'),
+      "const runtime = requireNative('sherpa-onnx-node');\n",
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.equal(result.errors.some(error => error.startsWith('src/voice/voice-worker.ts')), false, joined);
+    assert.equal(result.errors.some(error => error.startsWith('dist/electron/voice-worker.mjs')), false, joined);
+    assert.match(joined, /src\/core\/bad-voice\.ts imports "sherpa-onnx-node" at runtime/);
+    assert.match(joined, /src\/electron\/bad-voice\.ts imports "sherpa-onnx-node" at runtime/);
+    assert.match(joined, /src\/voice\/voice-service\.ts imports "sherpa-onnx-node" at runtime/);
+    assert.match(joined, /src\/screen\/bad-screen\.ts imports "sherpa-onnx-node" at runtime/);
+    assert.match(joined, /dist\/electron\/main\.mjs imports "sherpa-onnx-node" at runtime/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本拦截语音模型清单占位 sha256 或零字节大小', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-voice-manifest-guard-'));
+  try {
+    await mkdir(join(root, 'src/voice'), { recursive: true });
+    await writeFile(
+      join(root, 'src/voice/voice-models.ts'),
+      [
+        'export const VOICE_MODEL_MANIFEST = {',
+        "  'vad-silero': {",
+        "    id: 'vad-silero',",
+        '    sizeBytes: 0,',
+        "    sha256: 'placeholder-sha256',",
+        '  },',
+        "  'stt-sensevoice-int8': {",
+        "    id: 'stt-sensevoice-int8',",
+        '    sizeBytes: 123_456,',
+        `    sha256: '${'0'.repeat(64)}',`,
+        '  },',
+        '};',
+      ].join('\n'),
+    );
+
+    const bad = await checkUiGuardrails(root);
+    assert.equal(bad.ok, false);
+    const joined = bad.errors.join('\n');
+    assert.match(joined, /placeholder sha256 "placeholder-sha256"/);
+    assert.match(joined, /placeholder sha256 "0{64}"/);
+    assert.match(joined, /invalid sizeBytes "0"/);
+
+    await writeFile(
+      join(root, 'src/voice/voice-models.ts'),
+      [
+        'export const VOICE_MODEL_MANIFEST = {',
+        "  'vad-silero': {",
+        "    id: 'vad-silero',",
+        '    sizeBytes: 643_854,',
+        "    sha256: '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6',",
+        '  },',
+        '};',
+      ].join('\n'),
+    );
+    const good = await checkUiGuardrails(root);
+    assert.deepEqual(good, { ok: true, errors: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('S10-2 & S10-6：macOS 权限三分、helper 单独签名与 asar 去重', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const plistKeys = async file => [...(await readFile(join(process.cwd(), file), 'utf8')).matchAll(/<key>([^<]+)<\/key>/g)].map(match => match[1]);
+  assert.deepEqual(await plistKeys('build/entitlements.mac.plist'), [
+    'com.apple.security.device.audio-input',
+    'com.apple.security.cs.allow-jit',
+    'com.apple.security.cs.disable-library-validation',
+  ]);
+  assert.deepEqual(await plistKeys('build/entitlements.mac.inherit.plist'), [
+    'com.apple.security.cs.allow-jit',
+    'com.apple.security.cs.disable-library-validation',
+  ]);
+  assert.deepEqual(await plistKeys('build/entitlements.helper.plist'), ['com.apple.security.device.audio-input']);
+
+  const builder = await readFile(join(process.cwd(), 'electron-builder.yml'), 'utf8');
+  assert.match(builder, /entitlements: build\/entitlements\.mac\.plist/);
+  assert.match(builder, /entitlementsInherit: build\/entitlements\.mac\.inherit\.plist/);
+  assert.match(builder, /sign: \.\/scripts\/mac-sign\.mjs/);
+  assert.match(builder, /identity: null/);
+  assert.match(builder, /!dist\/native\/\*\*/);
+  assert.match(builder, /!\*\*\/\.DS_Store/);
+});
+
+test('S10-2：wrapOptionsForFile 只为原生 helper 注入麦克风权限', async () => {
+  const { wrapOptionsForFile } = await import('../scripts/mac-sign.mjs');
+  const optionsForFile = wrapOptionsForFile(filePath => ({ entitlements: `base:${filePath}` }), '/tmp/helper.plist');
+  const app = 'release/mac-arm64/GoalLead.app/Contents/MacOS/GoalLead';
+  const framework = 'release/mac-arm64/GoalLead.app/Contents/Frameworks/Electron Framework.framework/Electron Framework';
+  const helper = 'release/mac-arm64/GoalLead.app/Contents/Resources/native/walla-helper';
+  assert.deepEqual(optionsForFile(app), { entitlements: `base:${app}` });
+  assert.deepEqual(optionsForFile(framework), { entitlements: `base:${framework}` });
+  assert.deepEqual(optionsForFile(helper), { entitlements: '/tmp/helper.plist', hardenedRuntime: true });
+  const withHelper = wrapOptionsForFile(undefined, '/tmp/helper.plist')(helper);
+  assert.deepEqual(withHelper, { entitlements: '/tmp/helper.plist', hardenedRuntime: true });
+});
+
+test('D4：mac-sign 从显式声明依赖解析 signAsync 且不依赖隐式顶层 import', async () => {
+  const { resolveSignAsync } = await import('../scripts/mac-sign.mjs');
+  assert.equal(typeof resolveSignAsync, 'function');
+  assert.equal(typeof resolveSignAsync(), 'function');
+});
+
+test('Rule 22：UI 护栏拦截 src/ 与 scripts/ 中未在 package.json 声明的裸包导入', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-undeclared-import-'));
+  try {
+    await mkdir(join(root, 'src/electron'), { recursive: true });
+    await mkdir(join(root, 'scripts'), { recursive: true });
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'fixture',
+        dependencies: { zod: '^4.0.0' },
+        devDependencies: { electron: '^44.0.0', vitest: '^5.0.0' },
+      }),
+    );
+    await writeFile(
+      join(root, 'src/ok.ts'),
+      [
+        "import { z } from 'zod';",
+        "import { readFile } from 'node:fs/promises';",
+        "import { join } from 'path';",
+        "import { local } from './local.ts';",
+        "import { alias } from '@/foo';",
+        'export const ok = [z, readFile, join, local, alias];',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'src/electron/main.ts'),
+      "import { app } from 'electron';\nexport { app };\n",
+    );
+    await writeFile(
+      join(root, 'scripts/ok-dev.mjs'),
+      "import { defineConfig } from 'vitest/config';\nexport { defineConfig };\n",
+    );
+    await writeFile(
+      join(root, 'scripts/bad.mjs'),
+      "import { signAsync } from '@electron/osx-sign';\nexport { signAsync };\n",
+    );
+    await writeFile(
+      join(root, 'src/bad.ts'),
+      "export const loadGhost = () => import('ghost-pkg/subpath');\n",
+    );
+    await writeFile(
+      join(root, 'src/bad-dev.ts'),
+      "import { describe } from 'vitest';\nexport { describe };\n",
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.match(joined, /scripts\/bad\.mjs imports undeclared package "@electron\/osx-sign"/);
+    assert.match(joined, /src\/bad\.ts imports undeclared package "ghost-pkg"/);
+    assert.match(joined, /src\/bad-dev\.ts imports devDependency "vitest" in src\//);
+    assert.doesNotMatch(joined, /src\/ok\.ts/);
+    assert.doesNotMatch(joined, /src\/electron\/main\.ts/);
+    assert.doesNotMatch(joined, /scripts\/ok-dev\.mjs/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('UI 护栏脚本拦截 rgb/rgba 形式漂移色值并放行冻结令牌与 --accent-soft', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-drifted-rgba-'));
+  try {
+    await mkdir(join(root, 'src/renderer/settings'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/settings/BadColor.tsx'),
+      'export const Bad = () => <div className="bg-[rgba(224,138,26,0.16)] text-[rgb(20, 20, 22)]" />;\n',
+    );
+    await writeFile(
+      join(root, 'src/renderer/settings/GoodColor.tsx'),
+      'export const Good = () => <div className="bg-[var(--accent-soft)] border-[rgba(217,132,22,0.16)]" />;\n',
+    );
+
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.match(joined, /BadColor\.tsx contains drifted theme color/);
+    assert.doesNotMatch(joined, /GoodColor\.tsx/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('A1 / Rule 23：UI 护栏防止核心护栏测试套件被删改或通过注释绕过锚点', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-guardrail-test-lock-'));
+  try {
+    await mkdir(join(root, 'test'), { recursive: true });
+    await writeFile(
+      join(root, 'test/pi-sdk-check.test.js'),
+      [
+        "import { test } from 'node:test';",
+        '// settleCredentialWrites CURRENT_SESSION_VERSION',
+        "test('one', () => {});",
+        "test('two', () => {});",
+      ].join('\n'),
+    );
+
+    const truncated = await checkUiGuardrails(root);
+    assert.equal(truncated.ok, false);
+    const joined = truncated.errors.join('\n');
+    assert.match(joined, /test\/pi-sdk-check\.test\.js declares only 2 test cases \(minimum 8\)/);
+    assert.match(joined, /missing required guardrail regression coverage for "settleCredentialWrites"/);
+    assert.match(joined, /missing required guardrail regression coverage for "CURRENT_SESSION_VERSION"/);
+
+    // 完整仓库布局下，整个核心护栏测试文件被删也必须报错。
+    await rm(join(root, 'test/pi-sdk-check.test.js'));
+    await mkdir(join(root, 'scripts'), { recursive: true });
+    await writeFile(join(root, 'scripts/check-ui-guardrails.mjs'), 'export {};\n');
+    await writeFile(join(root, 'scripts/check-pi-sdk.mjs'), 'export {};\n');
+    const missingSuite = await checkUiGuardrails(root);
+    assert.equal(missingSuite.ok, false);
+    assert.match(missingSuite.errors.join('\n'), /test\/pi-sdk-check\.test\.js is missing; core guardrail test suites cannot be deleted/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

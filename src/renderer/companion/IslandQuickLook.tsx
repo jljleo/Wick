@@ -5,6 +5,8 @@ import { useAppStore } from '../store/app-store.ts';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-cards.css';
 
+const ESCAPE_HINT_MS = 1800;
+
 export interface IslandQuickLookProps {
   taskId: string;
   onClose: () => void;
@@ -20,21 +22,42 @@ export function IslandQuickLook({
 }: IslandQuickLookProps): JSX.Element {
   const task = useAppStore(state => state.workspace?.tasks.find(item => item.id === taskId));
   const [draftDirty, setDraftDirty] = useState(false);
+  const [escapeHint, setEscapeHint] = useState(false);
+  const escapeArmedUntil = useRef(0);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   const valid = Boolean(task && task.archivedAt === null);
 
   useEffect(() => {
     setDraftDirty(false);
+    setEscapeHint(false);
   }, [taskId]);
 
   useEffect(() => {
-    if (!valid) return;
+    if (!escapeHint) return;
+    if (!draftDirty) { setEscapeHint(false); return; }
+    const timer = setTimeout(() => setEscapeHint(false), ESCAPE_HINT_MS);
+    return () => clearTimeout(timer);
+  }, [escapeHint, draftDirty]);
+
+  // 任务消失时必须主动放弃草稿态，否则父级的 draftDirty 会把岛体永久钉在“有草稿”状态。
+  useEffect(() => {
+    if (valid) return;
+    setDraftDirty(false);
+    onDraftDirtyChange(false);
+  }, [valid, onDraftDirtyChange]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       if (document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
-      if (draftDirty) return;
       event.preventDefault();
+      if (valid && draftDirty && Date.now() > escapeArmedUntil.current) {
+        // Escape must never be silently dead while a draft exists.
+        escapeArmedUntil.current = Date.now() + ESCAPE_HINT_MS;
+        setEscapeHint(true);
+        return;
+      }
       closeRef.current();
     };
     window.addEventListener('keydown', onKeyDown, true);
@@ -60,6 +83,7 @@ export function IslandQuickLook({
   return (
     <section className="island-quicklook" data-testid="island-quicklook" aria-label="岛内预览">
       <div className="island-quicklook-body">
+        {escapeHint && <p role="status" className="island-quicklook-fallback-note">再按一次 Esc 放弃草稿并收起</p>}
         <QuickLookView
           taskId={taskId}
           onClose={onClose}

@@ -303,7 +303,7 @@ test('命令响应用于交付前外部断开时不得挂起调用方', { timeou
   }
 });
 
-test('主会话普通命令严格按 FIFO 顺序执行，防止 Runtime.enable 抢跑 Page.getFrameTree', async () => {
+test('普通 CDP 命令按 id 并发分发，慢命令不得头阻塞无关命令', async () => {
   const serverOrder: string[] = [];
   const recvOrder: string[] = [];
   let releaseFrameTree!: () => void;
@@ -337,7 +337,7 @@ test('主会话普通命令严格按 FIFO 顺序执行，防止 Runtime.enable �
       const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
       messages.push(msg);
       if (msg.id === 2) recvOrder.push('recv:Page.getFrameTree');
-      if (msg.id === 3) recvOrder.push('recv:Runtime.enable');
+      if (msg.id === 3) recvOrder.push('recv:DOM.getDocument');
     });
     socket.send(JSON.stringify({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } }));
     for (let attempt = 0; attempt < 100 && !messages.some(m => m.id === 1); attempt++) {
@@ -345,25 +345,178 @@ test('主会话普通命令严格按 FIFO 顺序执行，防止 Runtime.enable �
     }
     const rootSession = (messages.find(m => m.method === 'Target.attachedToTarget')?.params as { sessionId: string }).sessionId;
     socket.send(JSON.stringify({ id: 2, method: 'Page.getFrameTree', sessionId: rootSession }));
-    socket.send(JSON.stringify({ id: 3, method: 'Runtime.enable', sessionId: rootSession }));
+    socket.send(JSON.stringify({ id: 3, method: 'DOM.getDocument', sessionId: rootSession }));
     await frameTreeStarted;
-    for (let attempt = 0; attempt < 200 && !messages.some(m => m.id === 3); attempt++) {
+    for (let attempt = 0; attempt < 200 && !messages.some(m => m.id === 2); attempt++) {
       await new Promise(resolve => setTimeout(resolve, 5));
     }
     assert.ok(messages.some(m => m.id === 2));
     assert.ok(messages.some(m => m.id === 3));
+    // Page.getFrameTree is ordered against Runtime.enable, but it must never hold back unrelated commands.
+    assert.deepEqual(serverOrder.filter(entry => entry.startsWith('dispatch:')).sort(), [
+      'dispatch:DOM.getDocument',
+      'dispatch:Page.getFrameTree',
+    ]);
+    assert.ok(serverOrder.indexOf('resolve:DOM.getDocument') < serverOrder.indexOf('resolve:Page.getFrameTree'));
+    assert.deepEqual(recvOrder.sort(), [
+      'recv:DOM.getDocument',
+      'recv:Page.getFrameTree',
+    ]);
+  } finally {
+    socket.close();
+    await relay.close();
+  }
+});
+
+test('Page.getFrameTree 先于 Runtime.enable 完成，避免丢失执行上下文创建事件', async () => {
+  const serverOrder: string[] = [];
+  const relay = new CdpRelay({
+    async attachDebugger() {},
+    async detachDebugger() {},
+    async sendCdpCommand(_browserId, _tabId, method) {
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'tab', type: 'page', title: '', url: '' } };
+      serverOrder.push(`dispatch:${method}`);
+      if (method === 'Page.getFrameTree') {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        serverOrder.push('resolve:Page.getFrameTree');
+        return { frameTree: { frame: { id: 'tab' } } };
+      }
+      serverOrder.push(`resolve:${method}`);
+      return {};
+    },
+    onCdpEvent() { return () => {}; },
+  }, 'fixture', 1);
+  const endpoint = await relay.start();
+  const socket = new WebSocket(endpoint);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener('open', () => resolve(), { once: true });
+      socket.addEventListener('error', reject, { once: true });
+    });
+    const messages: Record<string, unknown>[] = [];
+    socket.addEventListener('message', event => messages.push(JSON.parse(String(event.data)) as Record<string, unknown>));
+    socket.send(JSON.stringify({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } }));
+    for (let attempt = 0; attempt < 100 && !messages.some(m => m.id === 1); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    const rootSession = (messages.find(m => m.method === 'Target.attachedToTarget')?.params as { sessionId: string }).sessionId;
+    socket.send(JSON.stringify({ id: 2, method: 'Page.getFrameTree', sessionId: rootSession }));
+    socket.send(JSON.stringify({ id: 3, method: 'Runtime.enable', sessionId: rootSession }));
+    for (let attempt = 0; attempt < 200 && !(messages.some(m => m.id === 2) && messages.some(m => m.id === 3)); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
     assert.deepEqual(serverOrder, [
       'dispatch:Page.getFrameTree',
       'resolve:Page.getFrameTree',
       'dispatch:Runtime.enable',
       'resolve:Runtime.enable',
     ]);
-    assert.deepEqual(recvOrder, [
-      'recv:Page.getFrameTree',
-      'recv:Runtime.enable',
-    ]);
   } finally {
     socket.close();
+    await relay.close();
+  }
+});
+
+test('生命周期命令仍严格串行，不得与 attach 抢跑', async () => {
+  const serverOrder: string[] = [];
+  const recvOrder: number[] = [];
+  const relay = new CdpRelay({
+    async attachDebugger() {},
+    async detachDebugger() {},
+    async sendCdpCommand(_browserId, _tabId, method) {
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'tab', type: 'page', title: '', url: '' } };
+      if (method === 'Target.attachToTarget') {
+        serverOrder.push('dispatch:attach');
+        await new Promise(resolve => setTimeout(resolve, 25));
+        serverOrder.push('resolve:attach');
+        return { sessionId: 'child' };
+      }
+      serverOrder.push(`resolve:${method}`);
+      return {};
+    },
+    onCdpEvent() { return () => {}; },
+  }, 'fixture', 1);
+  const endpoint = await relay.start();
+  const socket = new WebSocket(endpoint);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener('open', () => resolve(), { once: true });
+      socket.addEventListener('error', reject, { once: true });
+    });
+    socket.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data)) as { id?: number };
+      if (msg.id !== undefined) recvOrder.push(msg.id);
+    });
+    socket.send(JSON.stringify({ id: 1, method: 'Target.attachToTarget', params: { targetId: 'tab', flatten: true } }));
+    socket.send(JSON.stringify({ id: 2, method: 'Target.detachFromTarget', params: { sessionId: 'child' } }));
+    for (let attempt = 0; attempt < 400 && (recvOrder.length < 2 || serverOrder.length < 3); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.deepEqual(serverOrder, [
+      'dispatch:attach',
+      'resolve:attach',
+      'resolve:Target.detachFromTarget',
+    ]);
+    assert.deepEqual(recvOrder, [1, 2]);
+  } finally {
+    socket.close();
+    await relay.close();
+  }
+});
+
+async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('waitFor timed out');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
+test('S04-6：断开连接归还 Runtime.enable 计数，且拒绝 disposeBrowserContext', async () => {
+  const relay = new CdpRelay({
+    async attachDebugger() {},
+    async detachDebugger() {},
+    async sendCdpCommand(_browserId, _tabId, method, params) {
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'tab', type: 'page', title: '', url: '' } };
+      const delay = Number((params as { delay?: number } | undefined)?.delay ?? 0);
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      return {};
+    },
+    onCdpEvent() { return () => {}; },
+  }, 'fixture', 1);
+  const endpoint = await relay.start();
+  const open = (socket: WebSocket) => new Promise<void>((resolve, reject) => {
+    socket.addEventListener('open', () => resolve(), { once: true });
+    socket.addEventListener('error', () => reject(new Error('WS open failed')), { once: true });
+  });
+  const stale = new WebSocket(endpoint);
+  let fresh: WebSocket | undefined;
+  try {
+    await open(stale);
+    // 旧连接：Runtime.enable 长时间挂起，同时排入一条 Runtime.evaluate 后立即断开。
+    stale.send(JSON.stringify({ id: 1, method: 'Runtime.enable', params: { delay: 400 } }));
+    stale.send(JSON.stringify({ id: 2, method: 'Runtime.evaluate', params: { delay: 400 } }));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    stale.close();
+    await new Promise(resolve => setTimeout(resolve, 60));
+
+    fresh = new WebSocket(endpoint);
+    await open(fresh);
+    // 新连接：慢命令与快命令并发时应由快命令先返回；只有残留的 runtimeEnabling 才会把两者串行化。
+    const responses: Array<{ id: number; error?: unknown }> = [];
+    fresh.addEventListener('message', event => responses.push(JSON.parse(String(event.data)) as { id: number }));
+    fresh.send(JSON.stringify({ id: 10, method: 'Runtime.evaluate', params: { delay: 150 } }));
+    fresh.send(JSON.stringify({ id: 11, method: 'Runtime.evaluate', params: {} }));
+    await waitFor(() => responses.some(response => response.id === 10) && responses.some(response => response.id === 11));
+    assert.deepEqual(responses.map(response => response.id), [11, 10], '取消的 Runtime.enable 不得让后续 Runtime 命令永久串行');
+
+    fresh.send(JSON.stringify({ id: 12, method: 'Target.disposeBrowserContext', params: { browserContextId: 'ctx' } }));
+    await waitFor(() => responses.some(response => response.id === 12));
+    const dispose = responses.find(response => response.id === 12);
+    assert.ok(dispose?.error, '中转不得允许外部销毁浏览器上下文');
+  } finally {
+    stale.close();
+    fresh?.close();
     await relay.close();
   }
 });

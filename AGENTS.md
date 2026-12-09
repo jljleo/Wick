@@ -1,8 +1,8 @@
-# CodeLead 协作入口
+# WALLA 协作入口
 
 ## 防跑偏铁律
 
-1. **先跑通最小端到端闭环，再按真实问题加固**。没有用户场景可实际运行前，禁止编写数百行形式化规格、重型数据库账本、系统级探针或同步流水账。
+1. **以最小可验证闭环推进，按真实问题加固**。改动须锚定真实用户场景与可运行的回归闭环，避免无验证依据的过度抽象、重复账本或脱离当前波次边界的提前实现。
 2. **文档固定为本文件与下表 7 个核心文件**。任何进度只更新 [todo](tasks/todo.md)，未关闭缺陷只维护在 [bugs](docs/bugs.md)。新增独立文档前必须先说明为什么不能写进现有 8 个文件。
 3. **不把未实现目标写成已实现**。需求、设计与进度各自独立，变更先对齐用户目标再改代码。
 
@@ -23,7 +23,7 @@
 - **信任边界**：所有 IPC 与外部输入必须在宿主边界用 Zod 严格校验；身份归属与权限由主进程/Workbench 拥有，Renderer 不直接接触文件系统、原始调试协议或未授权执行能力。
 - **用户数据隔离**：始终保留独立的 `data/pi/settings.json`、`data/pi/auth.json`、模型与供应商认证状态；不得因任务库重建或清理而删除用户配置或历史用量快照。
 - **保护用户浏览器**：连接日常浏览器后，停止、取消、归档、删除或退出应用只释放本应用自有资源与连接，绝不关闭用户的浏览器进程或已有标签页。
-- **修改与验证**：修改前先检索全部调用者；审阅判断准则见 [CODING_STANDARDS](CODING_STANDARDS.md)。日常单文件 TDD 优先单跑 `npm run test:ui -- <file>` 或 `node --test <file>`；完成后运行与影响面匹配的真实检查（以 `package.json` 为准，如 `npm run check`、`npm run build`、`npm test`）并如实报告结果与未覆盖项，严禁删减断言或放宽门槛。
+- **修改与验证**：修改前先检索全部调用者；审阅判断准则见 [CODING_STANDARDS](CODING_STANDARDS.md)。日常单文件 TDD 优先单跑 `npm run test:ui -- <file>` 或 `node --test <file>`（涉及灵动岛窗口/穿透或浏览器驱动时补跑 `test/companion-window.test.ts` 或 `test/browser-*.test.ts`）；完成后运行与影响面匹配的真实检查（以 `package.json` 为准，如 `npm run check`、`npm run build`、`npm test`）并如实报告结果与未覆盖项，严禁删减断言或放宽门槛。macOS 上会启动真实 Electron 窗的测试/烟测须串行执行，本机若遇 `swiftc` modulemap 冲突可用 `SWIFTC` 覆盖，详见 [README](README.md)。
 - **Git 纪律**：未获用户明确指示，不执行 `git commit`、`git push` 或破坏性重置；保持用户原有工作区与配置不被意外覆盖。
 
 ## Agent skills

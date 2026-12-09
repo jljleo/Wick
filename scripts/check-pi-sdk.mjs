@@ -16,7 +16,8 @@ const PI_AI_PKG = '@earendil-works/pi-ai';
 const PI_CODING_AGENT_PKG = '@earendil-works/pi-coding-agent';
 const EXACT_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SOURCE_FILE_RE = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
-const PI_IMPORT_RE = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"]@earendil-works\/pi-/;
+// 允许动态 import 里的注释（\`import(/* webpackIgnore */ '@earendil-works/pi-ai')\`）与整段模板字面量。
+const PI_IMPORT_RE = /(?:from\s+|import\s*\(\s*(?:\/[/*][\s\S]*?\*\/\s*)?|require\s*\(\s*)['"`]@earendil-works\/pi-/;
 
 async function readTextSafe(filePath, label, errors) {
   try {
@@ -90,9 +91,9 @@ async function checkOAuthPageGate(rootDir, declaredAiVersion, errors) {
   if (installer === null) return;
 
   const installerVersion = installer.match(/version\s*!==\s*['"]([^'"]+)['"]/)?.[1] ?? null;
-  const reviewedHash = installer.match(/hash\s*!==\s*['"]([a-f0-9]{64})['"]/)?.[1] ?? null;
+  const reviewedHashes = [...installer.matchAll(/hash\s*!==\s*['"]([a-f0-9]{64})['"]/g)].map(match => match[1]);
   if (!installerVersion) errors.push('scripts/install-oauth-page.mjs is missing exact pi-ai version guard.');
-  if (!reviewedHash) errors.push('scripts/install-oauth-page.mjs is missing reviewed upstream sha256 guard.');
+  if (!reviewedHashes.length) errors.push('scripts/install-oauth-page.mjs is missing reviewed upstream sha256 guard.');
   if (installerVersion && declaredAiVersion && installerVersion !== declaredAiVersion) {
     errors.push(
       `scripts/install-oauth-page.mjs guards "${installerVersion}", expected "${declaredAiVersion}". Review oauth-page.js and update installer + test/oauth-page.test.js.`,
@@ -101,7 +102,7 @@ async function checkOAuthPageGate(rootDir, declaredAiVersion, errors) {
   if (adapter === null || installed === null || installed === adapter) return;
 
   const actualHash = createHash('sha256').update(installed).digest('hex');
-  if (reviewedHash && actualHash === reviewedHash) {
+  if (reviewedHashes.includes(actualHash)) {
     errors.push(
       'GoalLead OAuth page adapter is not yet installed in node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js; run "node scripts/install-oauth-page.mjs" or "npm run build".',
     );
@@ -148,6 +149,86 @@ async function checkAdapterBoundary(rootDir, errors) {
   }
 }
 
+// 顶层 `|` 才算联合成员：泛型参数与内联对象里也会出现 `|`。
+function splitUnionMembers(source) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (const char of source) {
+    if (char === '<' || char === '{' || char === '(' || char === '[') depth += 1;
+    else if (char === '>' || char === '}' || char === ')' || char === ']') depth = Math.max(0, depth - 1);
+    if (char === '|' && depth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  // 内联对象变体（如 `{ type: "branch_summary" }`）没有名字，直接用它的 type 字面量参与覆盖检查，避免静默丢弃。
+  return parts.map(raw => {
+    const part = raw.trim();
+    if (!part) return null;
+    const name = part.replace(/<[\s\S]*$/, '').replace(/^\{|[{}]/g, '').trim();
+    if (/^[A-Za-z_$][\w$]*$/.test(name)) return { name };
+    const inlineType = part.match(/\btype\s*:\s*(['"])([^'"]+)\1/);
+    return inlineType ? { name, inlineType: inlineType[2] } : { name };
+  }).filter(Boolean);
+}
+
+async function checkSessionEntrySchemaCoverage(rootDir, errors) {
+  const dtsPath = join(rootDir, 'node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts');
+  const schemaPath = join(rootDir, 'src/storage/saved-session-usage.ts');
+  const [dts, schemaSource] = await Promise.all([
+    readTextSafe(dtsPath, 'node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts', errors),
+    readTextSafe(schemaPath, 'src/storage/saved-session-usage.ts', errors),
+  ]);
+  if (dts === null || schemaSource === null) return;
+
+  const unionMatch = dts.match(/export\s+type\s+SessionEntry\s*=\s*([\s\S]*?);/);
+  const memberNames = unionMatch ? splitUnionMembers(unionMatch[1]) : [];
+  const expectedTypes = [];
+  const unparsed = [];
+  for (const member of memberNames) {
+    if (member.inlineType) {
+      expectedTypes.push(member.inlineType);
+      continue;
+    }
+    const name = member.name;
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // 变体不一定 extends SessionEntryBase，type 字面量也可能出现在对象字面量内部且不带分号。
+    const ifaceRe = new RegExp(
+      `export\\s+interface\\s+${escaped}(?:\\s*<[^>]*>)?(?:\\s+extends\\s+[^{]+)?\\s*\\{([\\s\\S]*?)\\}`,
+    );
+    const ifaceBody = dts.match(ifaceRe)?.[1] ?? '';
+    const typeMatch = ifaceBody.match(/\btype\s*:\s*(['"])([^'"]+)\1/);
+    if (typeMatch?.[2]) expectedTypes.push(typeMatch[2]);
+    else unparsed.push(name);
+  }
+  if (!memberNames.length) {
+    errors.push(
+      'Unable to extract Pi SDK SessionEntry union variants from node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts.',
+    );
+    return;
+  }
+  if (unparsed.length) {
+    errors.push(
+      `Unable to parse Pi SDK SessionEntry variants: ${unparsed.join(', ')}. The .d.ts shape changed; update the session schema extractor before trusting this gate.`,
+    );
+  }
+
+  const supportedTypes = new Set();
+  for (const match of schemaSource.matchAll(/\btype\s*:\s*z\.literal\(\s*(['"])([^'"]+)\1\s*\)/g)) {
+    supportedTypes.add(match[2]);
+  }
+  const missing = expectedTypes.filter(type => !supportedTypes.has(type));
+  if (missing.length) {
+    errors.push(
+      `src/storage/saved-session-usage.ts is missing Pi SDK SessionEntry variants: ${missing.join(', ')}. Update sessionEntrySchema before enabling new SDK features.`,
+    );
+  }
+}
+
 async function checkRuntimeContracts(loadRuntime, errors) {
   let runtime;
   try {
@@ -181,7 +262,7 @@ async function checkRuntimeContracts(loadRuntime, errors) {
   }
   if (piCodingAgent?.CURRENT_SESSION_VERSION !== EXPECTED_SESSION_VERSION) {
     errors.push(
-      `Unexpected CURRENT_SESSION_VERSION=${String(piCodingAgent?.CURRENT_SESSION_VERSION)} (expected ${EXPECTED_SESSION_VERSION}); review and update Zod session schemas in src/pi/pi-session.ts.`,
+      `Unexpected CURRENT_SESSION_VERSION=${String(piCodingAgent?.CURRENT_SESSION_VERSION)} (expected ${EXPECTED_SESSION_VERSION}); review and update Zod session schemas in src/storage/saved-session-usage.ts.`,
     );
   }
 }
@@ -193,12 +274,13 @@ async function checkRuntimeContracts(loadRuntime, errors) {
 export async function checkPiSdk({
   rootDir = fileURLToPath(new URL('../', import.meta.url)),
   checkRuntime = true,
-  loadRuntime,
+  loadRuntime = undefined,
 } = {}) {
   const errors = [];
   const { version, declaredAi } = await checkPackageVersions(rootDir, errors);
   await checkOAuthPageGate(rootDir, version ?? declaredAi, errors);
   await checkAdapterBoundary(rootDir, errors);
+  await checkSessionEntrySchemaCoverage(rootDir, errors);
   if (checkRuntime) await checkRuntimeContracts(loadRuntime, errors);
   return { ok: errors.length === 0, version, errors };
 }

@@ -1,12 +1,13 @@
 import type { Store } from './store.ts';
-import type { PendingAction, TaskDetail, TaskStatus, TaskSummary } from './workspace-contract.ts';
+import type { PendingAction, TaskDetail, TaskRecord, TaskStatus, TaskSummary, UsageTotals } from './workspace-contract.ts';
 import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
 
 /** Capability-owned judgement of an unconfirmed external side effect; storage stays adapter-agnostic. */
 export type SideEffectReview = (run: AgentTurn | null, events: AgentStoredEvent[] | undefined) => boolean;
 
-export function taskSummary(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview): TaskSummary {
-  const task = store.workspace.task(taskId);
+export function taskSummary(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview,
+  preload?: { task?: TaskRecord; usage?: UsageTotals | null }): TaskSummary {
+  const task = preload?.task ?? store.workspace.task(taskId);
   const members = store.workspace.participants(taskId);
   const records = members.map(member => store.agents.get(member.sessionId));
   const identity = new Map(members.map(member => [member.sessionId, member]));
@@ -25,13 +26,22 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
     return run ? [run] : [];
   }).filter(run => run.senderAgentId === null)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
+  // A settled Run can only be outcome-uncertain when it failed or was interrupted; skip the parse.
+  const latestRunEvents = latestRun && ['failed', 'cancelled', 'interrupted'].includes(latestRun.status)
+    ? store.agents.eventsForRun(latestRun.agentId, latestRun.id) : undefined;
   const latestRunOutcomeUncertain = latestRun
-    ? task.browserOutcomeReviewedRunId === latestRun.id
-      || isSideEffectUncertain(latestRun, store.agents.eventsForRun(latestRun.agentId, latestRun.id))
+    ? task.browserOutcomeReviewedRunId === latestRun.id || isSideEffectUncertain(latestRun, latestRunEvents)
     : false;
   const active = records.find(record => ['starting', 'running', 'stopping'].includes(record.status));
   const failed = records.find(record => record.status === 'failed'
     && (!latestRun || record.id === latestRun.agentId));
+  const latestRunRecord = latestRun ? records.find(record => record.id === latestRun.agentId) : undefined;
+  const interruptedRecord = records.find(record => record.status === 'interrupted');
+  const latestRunAction = latestRun
+    ? (latestRun.status === 'succeeded'
+      ? latestRun.result?.slice(0, 200)
+      : (latestRun.error?.slice(0, 200) ?? latestRunRecord?.action ?? latestRun.result?.slice(0, 200)))
+    : undefined;
   let status: TaskStatus = 'idle';
   if (task.paused) status = 'paused';
   else if (pending.length) status = 'waiting';
@@ -40,13 +50,13 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
   else if (latestRun) {
     status = latestRun.status === 'succeeded' ? 'succeeded'
       : latestRun.status === 'running' ? 'running' : latestRun.status;
-  } else if (records.some(record => record.status === 'interrupted')) status = 'interrupted';
+  } else if (interruptedRecord) status = 'interrupted';
   return {
     ...task,
     updatedAt: records.reduce((at, record) => record.updatedAt > at ? record.updatedAt : at, task.updatedAt),
     status,
     action: pending[0]?.request?.prompt ?? pending[0]?.plan?.summary
-      ?? active?.action ?? failed?.action ?? latestRun?.result?.slice(0, 200) ?? '尚未执行',
+      ?? active?.action ?? failed?.action ?? latestRunAction ?? interruptedRecord?.action ?? '尚未执行',
     error: failed?.error ?? latestRun?.error ?? null,
     failure: latestRun?.failure ?? null,
     latestRun,
@@ -65,7 +75,7 @@ export function taskSummary(store: Store, taskId: string, isSideEffectUncertain:
       };
     }),
     pending,
-    usage: store.workspace.taskUsage(task.id),
+    usage: preload?.usage !== undefined ? preload.usage : store.workspace.taskUsage(task.id),
   };
 }
 

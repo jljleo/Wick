@@ -36,13 +36,13 @@ export class Store {
   constructor(path: string, options: StoreOptions = {}) {
     const targetVersion = options.targetVersion ?? SCHEMA_VERSION;
     const migrations = options.migrations ?? {};
-    if (targetVersion < SCHEMA_VERSION) {
-      throw new Error(`目标版本 v${targetVersion} 低于基线 v${SCHEMA_VERSION}。`);
+    if (!Number.isInteger(targetVersion) || targetVersion < 1 || targetVersion < SCHEMA_VERSION) {
+      throw new Error(`目标版本 v${String(targetVersion)} 无效或低于基线 v${SCHEMA_VERSION}。`);
     }
     this.path = path;
     mkdirSync(dirname(path), { recursive: true });
     if (existsSync(path) && statSync(path).size > 0) {
-      const existing = new DatabaseSync(path, { readOnly: true });
+      const existing = new DatabaseSync(path, { readOnly: true, timeout: 5000 });
       try {
         const state = schemaState(existing);
         if (state.version > targetVersion) throw newerData();
@@ -56,11 +56,11 @@ export class Store {
         existing.close();
       }
     }
-    this.#db = new DatabaseSync(path);
+    this.#db = new DatabaseSync(path, { timeout: 5000 });
     this.agents = new AgentRecords(this.#db);
     this.workspace = new WorkspaceRecords(this.#db, this.agents);
     try {
-      this.#db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
+      this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;');
       const state = schemaState(this.#db);
       if (state.version === targetVersion) return;
       let version = state.version;
@@ -80,7 +80,7 @@ export class Store {
         this.#db.exec(`PRAGMA user_version=${targetVersion}`);
         this.#db.exec('COMMIT');
       } catch (error) {
-        this.#db.exec('ROLLBACK');
+        if (this.#db.isTransaction) this.#db.exec('ROLLBACK');
         throw error;
       }
     } catch (error) {

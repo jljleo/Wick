@@ -26,6 +26,28 @@ jobs:
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - run: npm run check
       - run: npm run build
+      - run: npm run check:ui
       - run: npm run test:ui
       - name: Run headless Node regression tests
         run: xvfb-run -a npm run test:headless
+
+  macos:
+    runs-on: macos-latest
+    # 串行：本机的 smoke/package 会抢同一个端口与窗口，绝不并发。
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - name: Build renderer, worker and native helper
+        run: GOALLEAD_FORCE_HELPER_BUILD=1 npm run build
+      - run: npm run check:ui
+      - name: macOS-only regression tests
+        run: node --test --test-concurrency=1 test/macos-helper.test.ts test/voice-worker.test.ts test/companion-window.test.ts
+      - name: Package the app directory
+        run: npm run package:dir
+      - name: Smoke the packaged app
+        run: npm run package:smoke

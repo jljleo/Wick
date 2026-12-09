@@ -27,6 +27,7 @@ export const IPC_MANIFEST = {
   reportRendererEvent: { channel: 'diagnostics:renderer', packArgs: 'single' },
   getAgentState: { channel: 'agent:get', packArgs: 'none' },
   selectModel: { channel: 'agent:model', packArgs: 'single', syncScope: 'agent' },
+  selectTaskModel: { channel: 'tasks:model', packArgs: 'single', syncScope: 'workspace' },
   refreshProviders: { channel: 'providers:refresh', packArgs: 'none', syncScope: 'agent' },
   connectProvider: { channel: 'providers:connect', packArgs: 'providerAuthType', syncScope: 'agent' },
   replyProviderAuth: { channel: 'providers:reply', packArgs: 'authReply', syncScope: 'agent' },
@@ -41,6 +42,7 @@ export const IPC_MANIFEST = {
   respondBrowserPairing: { channel: 'browser:respond-pairing', packArgs: 'single', syncScope: 'browser' },
   revokeBrowserPairing: { channel: 'browser:revoke-pairing', packArgs: 'single', syncScope: 'browser' },
   revealBrowserExtension: { channel: 'browser:reveal-extension', packArgs: 'none' },
+  restartBrowserBridge: { channel: 'browser:restart-bridge', packArgs: 'none', syncScope: 'browser' },
   focusBrowserTab: { channel: 'browser:focus-tab', packArgs: 'single', syncScope: 'browser' },
   openBrowserTab: { channel: 'browser:open-tab', packArgs: 'single', syncScope: 'browser' },
   getCompanionState: { channel: 'window:companion-state', packArgs: 'none' },
@@ -64,10 +66,24 @@ export const IPC_MANIFEST = {
   getStagedImages: { channel: 'screen:staged-images', packArgs: 'single' },
   adoptStagedImages: { channel: 'screen:adopt-images', packArgs: 'single' },
   discardStagedImage: { channel: 'screen:discard-image', packArgs: 'single' },
-} as const satisfies Record<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'getPathForFile'>, IpcManifestEntry>;
+  getVoiceState: { channel: 'voice:get-state', packArgs: 'none' },
+  setVoiceSettings: { channel: 'voice:set-settings', packArgs: 'single' },
+  startVoiceCapture: { channel: 'voice:start-capture', packArgs: 'single' },
+  stopVoiceCapture: { channel: 'voice:stop-capture', packArgs: 'none' },
+  cancelVoiceCapture: { channel: 'voice:cancel-capture', packArgs: 'none' },
+  stopVoicePlayback: { channel: 'voice:stop-playback', packArgs: 'none' },
+  downloadVoiceModel: { channel: 'voice:download-model', packArgs: 'single' },
+  cancelVoiceModelDownload: { channel: 'voice:cancel-model-download', packArgs: 'single' },
+  deleteVoiceModel: { channel: 'voice:delete-model', packArgs: 'single' },
+  requestVoicePermission: { channel: 'voice:request-permission', packArgs: 'none' },
+  openVoicePermissionSettings: { channel: 'voice:open-permission-settings', packArgs: 'single' },
+} as const satisfies Record<Exclude<keyof GoalLeadApi,
+  'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>, IpcManifestEntry>;
 
 export const IPC_EVENTS = {
   companionEvent: 'window:companion-event',
+  voiceState: 'voice:state',
+  voiceTranscriptDraft: 'voice:transcript-draft',
 } as const;
 
 export type IpcMethod = keyof typeof IPC_MANIFEST;

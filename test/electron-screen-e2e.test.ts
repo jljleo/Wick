@@ -15,7 +15,7 @@ import { residentProcess } from '../src/pi/resident-process.ts';
 import { residentWorker } from '../src/pi/resident-worker.ts';
 import { createPiRuntime } from '../src/pi/pi-agent.ts';
 import { openPiSession } from '../src/pi/pi-session.ts';
-import type { AgentState, PiSettings } from '../src/pi/pi-contract.ts';
+import type { AgentState, PiModelSelection, PiSettings } from '../src/pi/pi-contract.ts';
 import type { BridgeResult } from '../src/electron/contract.ts';
 import type { StagedImageView } from '../src/screen/screen-contract.ts';
 import type { TaskDetail, TaskSummary, UsageSummary } from '../src/storage/workspace-contract.ts';
@@ -253,6 +253,7 @@ async function createHarness() {
       return this.snapshot();
     }
 
+    normalizeModelSelection(model: PiModelSelection) { return model; }
     async refresh() { return this.snapshot(); }
     async startLogin() { return this.snapshot(); }
     async replyLogin() { return this.snapshot(); }
@@ -432,7 +433,8 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
     assert.equal(blocked?.code, 'GOALLEAD_400');
     assert.match(blocked?.message ?? '', /不支持图片输入/);
 
-    await harness.value<AgentState>('agent:model', { ...visionSettings, taskId: textTask.id });
+    const { agent: visionSelection } = visionSettings;
+    await harness.value<TaskSummary>('tasks:model', { taskId: textTask.id, ...visionSelection });
     harness.runtime.faux!.setResponses([(context, _options, _state, model) => {
       assert.equal(model.id, 'vision-model', '常驻 Worker 必须使用用户刚选择的视觉模型');
       assert.ok(context.messages.some(message => message.role === 'user' && JSON.stringify(message).includes('先进行纯文本沟通')),
@@ -458,6 +460,8 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
 
     const browserSocket = await harness.pairBrowser();
     const persistedTask = await harness.value<TaskSummary>('tasks:create', { title: '多图与网页共存' });
+    // 任务级模型：多图任务需要自己选择视觉模型，不再继承全局开关。
+    await harness.value<TaskSummary>('tasks:model', { taskId: persistedTask.id, ...visionSelection });
     const screen = await harness.value<StagedImageView>('screen:capture', { mode: 'cursor-display' });
     const pasted = await harness.value<StagedImageView>('screen:stage-image', {
       source: 'paste',
@@ -526,7 +530,8 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
     const usageBeforeDelete = await harness.value<UsageSummary>('usage:get', { taskId: persistedTask.id });
     assert.ok(usageBeforeDelete.entries > 0);
     await harness.value('tasks:delete', { taskId: persistedTask.id });
-    assert.deepEqual((await readdir(taskDirectory)).filter(name => name.startsWith('screen-')), []);
+    // Ticket 02（S02-1）：删除任务会整目录隔离清理 browser-tasks/<sessionId>。
+    assert.deepEqual((await readdir(taskDirectory).catch(() => [])).filter(name => name.startsWith('screen-')), []);
     await assert.rejects(stat(sessionDirectory), { code: 'ENOENT' });
     assert.equal(await readFile(protectedFile, 'utf8'), '{"keep":true}\n');
     const usageAfterDelete = await harness.value<UsageSummary>('usage:get', {});
@@ -539,6 +544,7 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
 
     await harness.value('screen:set-settings', { version: 1, ephemeral: true });
     const ephemeralTask = await harness.value<TaskSummary>('tasks:create', { title: '阅后即焚' });
+    await harness.value<TaskSummary>('tasks:model', { taskId: ephemeralTask.id, ...visionSelection });
     const ephemeralScreen = await harness.value<StagedImageView>('screen:capture', { mode: 'cursor-display' });
     const ephemeralPaste = await harness.value<StagedImageView>('screen:stage-image', {
       source: 'paste',
