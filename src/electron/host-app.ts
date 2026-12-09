@@ -13,6 +13,7 @@ import type { StructuredLogger } from '../core/logging.ts';
 import { registerIpcActions } from './ipc-actions.ts';
 import { HomeCoordinator } from './home-coordinator.ts';
 import { VoiceCoordinator } from './voice-coordinator.ts';
+import type { VoiceOrigin } from './voice-coordinator.ts';
 import type { IpcInvokeMeta, VoiceIpcPort } from './ipc-actions.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcMethod } from './ipc-manifest.ts';
@@ -474,7 +475,7 @@ export class HostApp {
       home: this.#home,
       lead: this.#lead,
       wake: () => this.#wakeForVoice(),
-      draft: draft => this.#deliverVoiceDraft(draft),
+      draft: (draft, origin) => this.#deliverVoiceDraft(draft, origin),
       submitted: event => this.#dispatchVoiceSubmitted(event),
     });
     this.#delivery.reset(this.#lead.workspace().tasks);
@@ -901,12 +902,12 @@ export class HostApp {
     }
   }
 
-  #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent): void {
-    this.#companion?.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
-    const companion = this.#windows.companion;
-    if (companion && !companion.isDestroyed()) {
-      companion.webContents.send(IPC_EVENTS.voiceTranscriptDraft, draft);
+  #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin): void {
+    if (origin.window === 'companion') {
+      this.#companion?.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
     }
+    const owner = origin.window === 'companion' ? this.#windows.companion : this.#windows.main;
+    if (owner && !owner.isDestroyed()) owner.webContents.send(IPC_EVENTS.voiceTranscriptDraft, draft);
   }
 
   #dispatchVoiceSubmitted(event: { scope: string; taskId: string; runId: string; imageIds: string[] }): void {

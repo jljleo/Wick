@@ -1,6 +1,6 @@
 # WALLA 当前架构与数据结构
 
-> 顶部灵动岛、主工作台、Phase 2A 按需看屏与 Wave 2 语音链路已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。v2 后续波次与本地能力沙箱、不限并发调度及 SQLite v9+ 设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md) 与 [v2 规划地图](../.scratch/walla-island-pivot/map.md)。
+> 顶部灵动岛、主工作台、Phase 2A 按需看屏、Wave 2 语音链路与 Wave 3 `Home`/双通道 FIFO/只读 `web_fetch` 已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。v2 后续波次与本地能力沙箱、不限并发调度及 SQLite v9+ 设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md) 与 [v2 规划地图](../.scratch/walla-island-pivot/map.md)。
 
 ## 当前模块分层
 
@@ -8,16 +8,19 @@
 Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp，src/electron/host-app.ts）
   ├─ HostOsAdapter（main.ts）：唯一接触 Electron 原语的薄适配，注入窗口/托盘/菜单/对话框/快捷键/IPC 绑定与 utilityProcess
   ├─ HostApp（src/electron/host-app.ts）：可注入 OS 端口的组装 seam，无模块级可变状态，start()/shutdown() 生命周期与 IPC 校验路由
+  │    ├─ HomeCoordinator（src/electron/home-coordinator.ts）：`ensureHome(legacyHomeTaskId)` 迁移、Home 详情/发送/改派，零窗口原语
+  │    ├─ VoiceCoordinator（src/electron/voice-coordinator.ts）：Home/Task 目标归一、按 `{scope,taskId,runId}` 跟踪语音轮次与确定性回执
   │    └─ DeliveryObserver（src/electron/delivery-observer.ts）：纯函数投递判定（deliveryKeys / collectUnreadDeliveryIds / summarizeIslandEnvironment / createDeliveryObserver）
   ├─ MacosHelperSupervisor（src/electron/macos-helper.ts）：监管 `native/macos-helper/main.swift`（由 `scripts/build-macos-helper.mjs` 编译至 `dist/native/walla-helper`）子进程的 NDJSON 生命周期、刘海/多屏指标、全局拖拽唤醒事件与 macOS 音频采集/播放（`ready` 声明 `display_geometry`、`drag_monitor`、`native_speech` 能力），按指数退避重启并在不支持平台降级
   ├─ VoiceService（src/voice/voice-service.ts）：宿主独占的语音状态机（权限、Tier 路由、VAD 自动停止、60s 硬上限、`×`/`↑` 收口与确定性「以声回声」）；经 VoiceWorkerClient 驱动隔离 `utilityProcess` 入口 `dist/electron/voice-worker.mjs`（日志 `logs/voice-worker.log`），仅该入口加载 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small int8` + `Kokoro TTS`），主进程与 Pi Worker 运行时零原生语音依赖
   ├─ DualWindowController（src/electron/window-topology.ts）：顶部灵动岛 Panel 与主工作台双窗生命周期、表面投影/窗口几何/热键/主题持久化（data/window-state.json v3）
   ├─ Island 表面状态机（src/electron/island-machine.ts）：8 级表面优先级、固定透明画布、刘海/胶囊几何与拖拽唤醒带纯函数
-  ├─ 声明式 IPC（ipc-manifest.ts → preload.ts / ipc-actions.ts）：单一纯数据注册表（70 个 invoke 方法、`companionEvent` 与语音 `voice:state` / `voice:transcript-draft` 事件）同时驱动 Preload 暴露、Zod `.strict()` 入参校验与成功后的同步广播作用域；模型选择按作用域拆成 `selectModel`（`agent:model`，仅写全局 `data/pi/settings.json`）与 `selectTaskModel`（`tasks:model`，只改目标任务参与者模型，经 `PiHost.normalizeModelSelection` 只读归一化）
-  ├─ Workbench（src/core/workbench.ts）：任务生命周期、停止/归档/删除协调与能力/协同/调度委托
+  ├─ 声明式 IPC（ipc-manifest.ts → preload.ts / ipc-actions.ts）：单一纯数据注册表（73 个 invoke 方法、`companionEvent` 与语音 `voice:state` / `voice:transcript-draft` 事件）同时驱动 Preload 暴露、Zod `.strict()` 入参校验与成功后的同步广播作用域；模型选择按作用域拆成 `selectModel`（`agent:model`，仅写全局 `data/pi/settings.json`）与 `selectTaskModel`（`tasks:model`，只改目标任务参与者模型，经 `PiHost.normalizeModelSelection` 只读归一化）
+  ├─ Workbench（src/core/workbench.ts）：Home 与 Task 生命周期、双通道排队/续接/改派、停止/归档/删除协调与能力/协同/调度委托
   │    ├─ InterventionCoordinator（src/core/intervention-coordinator.ts）：Plan/Input 的唯一阻塞等待状态机、一次性应答校验与取消清理；Approval 仅内部类型预留，无 producer/IPC
-  │    ├─ ExecutionScheduler（src/core/execution-scheduler.ts）：Run 串行互斥、常驻进程池回收与唯一权威 timeoutMinutes 计时器（人工等待期间暂停）
+  │    ├─ ExecutionScheduler（src/core/execution-scheduler.ts）：Home 独立通道 + Task 单槽 FIFO、常驻进程池回收与唯一权威 timeoutMinutes 计时器（人工等待期间暂停）
   │    └─ CapabilityHub（src/core/capability-hub.ts）
+  │         ├─ WebFetchCapability（src/web/web-fetch-capability.ts）：无扩展只读抓取，DNS/重定向逐跳 SSRF 阻断、5 MiB/15s/5 跳上限
   │         ├─ BrowserCapability（src/browser/browser-capability.ts）→ BrowserPeerSession → BrowserDriver → CdpRelay
   │         └─ ScreenCapability（src/screen/screen-capability.ts）→ ScreenOsPort / ScreenPreferences
   ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / domain.ts）：SQLite schema v8 + 版本化迁移 runner seam
@@ -43,6 +46,8 @@ React Renderer（不可信呈现边界：src/renderer/）
 - `ExecutionScheduler` 是 `timeoutMinutes` 的唯一 Run 执行计时器。暂停/取消先给正常 abort 1.5 秒交接窗口；Worker 仍不响应时复用常驻进程的有界关闭，无法确认退出返回可重试的 409，保留 PID 与执行门禁，不提前 settle。正常 abort 后仍复用空闲 Worker。
 - Plan/Input 在回答成功落库后同步消费 live waiter；持久化失败保留可重试等待项，同一 Session 仍有其他阻塞等待时不恢复 Run 计时。暂停任务不能通过历史待办隐式启动 Run，须先取消待办再走明确的「调整并继续」。崩溃恢复保留持久化有效待办及其回答能力，不追加伪终态事件。
 - 浏览器 `cleanupSession()` 无论 detach 成败都失效旧 peer 缓存；当前 Run 保留真实释放失败，后续 Run 按需建立新 peer。空闲 Worker 回收与手动退出共享退出记账，自动回收持久化 `exitReason='idle'`。
+- **Wave 3 双通道与 `Home` 边界**：`Home` 是独立领域投影（`workspace_tasks.home=1`，不进入 `workspace().tasks`），`Home ↔ Task` 引用以 `agent_events.taskDispatch`（`spawned|continued|reassigned`）严格写入、宽松读取历史行；`Home` 通道与 Task 单槽彼此独立，Task 槽被占用时新发送标记 `queued` 并在成功/失败/取消/暂停/等待人工时按 FIFO 自动出队。模型每轮看到的 `<runtime_context>` 由 `transformContext` 仅注入最新用户消息、绝不写入 `session.jsonl`；Home 系统提示词静态且不含浏览器工具名。
+- **浏览器临时标签清理**：扩展 `tabGroups` 仅在 `web_fetch` 不足时以后台标签加入 `WALLA` 橙色组；`BrowserPeerSession.createdTabIds` 记录 `open_tab` 与 click 自建标签，只有 Run `succeeded` 且结果确定时才经 `cleanupTempTabs` detach 后关闭，停止/取消/失败/待核对/删除/退出只释放调试连接，绝不关闭用户浏览器或既有标签。
 - `HostApp.shutdown()` 与 `before-quit` 共用唯一幂等资源关闭流程，清理 IPC、快捷键、托盘、监听器、Workbench、PiHost、BrowserBridge 与 Store；公开 shutdown 不调用 `app.quit()`，失败可重试，原生 before-quit 成功后才继续退出。
 
 ## SQLite 存储结构（`tasks.sqlite`，`user_version = 8`）与用户数据隔离
@@ -52,7 +57,8 @@ React Renderer（不可信呈现边界：src/renderer/）
 | 表名 / 文件 | 所有者 / 位置 | 职责与保留策略 |
 | --- | --- | --- |
 | `agents` / `agent_messages` / `agent_turns` / `agent_events` | `AgentRecords` | 会话、消息、执行轮次与结构化动作/截图事件；写入按严格 schema 校验（事件 text 上限 `EVENT_TEXT_MAX_CHARS=16000`），读取对历史行宽松解析并截断超长 text |
-| `workspace_tasks` / `task_participants` | `WorkspaceRecords` | 当前任务记录与参与者快照（待 v9+ 解耦固定 `Browser Agent`） |
+| `workspace_tasks` / `task_participants` | `WorkspaceRecords` | 任务记录（`home` 标记独立 Home）与参与者快照；读取兼容旧 `Browser Agent` 快照，写入使用 `WALLA`/角色工具集 |
+| `agent_events.taskDispatch` | `AgentRecords` | Home↔Task 持久引用（dispatchId/kind/taskIds/targetTaskId/sourceText），严格写入、宽松读取 |
 | `usage_records` | `WorkspaceRecords` | 无外键快照表，按 `session_id + entry_id` 去重；**任务删除或库迁移时严格保留** |
 | `data/pi/settings.json`、`auth.json`、`models*.json` | `PiHost` / `ModelRuntime` | 独立于任务库之外的用户模型与认证状态，严禁清理 |
 | `data/bridge.json`、`data/window-state.json` | 主进程 | `0o600` 每浏览器独立授权凭证与窗口/热键状态 |

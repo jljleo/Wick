@@ -50,3 +50,33 @@ test('S07-11：Home 派活播简短回执，直答播原句，任务语音按 ru
   coordinator.handleCompletedTurn({ scope: 'task', taskId: 'task-1', runId: 'task-run', text: '不应播报' });
   assert.equal(spoken.at(-1), '任务完成');
 });
+
+test('S05-5：语音复核草稿按来源窗口回填，主窗不再打开灵动岛', async () => {
+  const origins: { window: string; scope: string }[] = [];
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      isCapturing: () => false,
+      startCapture: async () => {},
+      getState: () => ({}),
+      speakReply: async () => {},
+    }) as never,
+    home: {
+      ensureMigrated: () => { throw new Error('unused'); },
+      getHomeDetail: () => { throw new Error('unused'); },
+      sendHomeMessage: async () => { throw new Error('unused'); },
+      reassignContinuedTask: async () => { throw new Error('unused'); },
+    },
+    lead: { getHome: () => null, getTask: () => null, sendTaskMessage: () => ({ runId: 'run' }) } as never,
+    wake: () => {},
+    draft: (_draft, origin) => { origins.push(origin); },
+    submitted: () => {},
+  });
+  await coordinator.startCapture({ target: 'home', source: 'workbench' });
+  await coordinator.handleTranscript({ autoSend: false, text: '主窗草稿', target: { kind: 'home' } } as never);
+  await coordinator.startCapture({ target: 'home', source: 'companion' });
+  await coordinator.handleTranscript({ autoSend: false, text: '岛草稿', target: { kind: 'home' } } as never);
+  assert.deepEqual(origins, [
+    { window: 'main', scope: 'permanent' },
+    { window: 'companion', scope: 'companion' },
+  ]);
+});

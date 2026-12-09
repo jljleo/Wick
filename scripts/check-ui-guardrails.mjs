@@ -33,7 +33,7 @@ const ALLOWED_ELECTRON_RUNTIME_FILES = new Set([
 const IMPORT_META_PATHNAME_RE = /new\s+URL\s*\([^)]*\bimport\.meta\.url\b[^)]*\)\.pathname\b/;
 const CODE_EXT_RE = /\.(?:[cm]?ts|tsx|[cm]?js)$/;
 // `./../core/...` 与 `../core/...` 等价：先抹平开头的 `./`，否则换个写法就能绕过分层。
-const CROSS_LAYER_DIR_RE = /^(?:\.\.?\/)*(?:\.\.\/)+(core|electron|storage|browser|screen|pi|voice)\//;
+const CROSS_LAYER_DIR_RE = /^(?:\.\.?\/)*(?:\.\.\/)+(core|electron|storage|browser|screen|pi|voice|web)\//;
 const ALLOWED_SHERPA_RUNTIME_FILES = new Set(['src/voice/voice-worker.ts', 'dist/electron/voice-worker.mjs']);
 // 原生推理包有多个平台分包，直接写 sherpa-onnx-darwin-arm64 也能绕过运行时边界。
 const SHERPA_SPECIFIER_RE = /(['"`])(sherpa-onnx-(?:node|darwin|linux|win)(?:\/[^'"`]*)?)\1/;
@@ -45,8 +45,8 @@ const CORE_GUARDRAIL_TEST_SPECS = [
   },
   {
     file: 'test/ui-guardrails.test.js',
-    minTests: 17,
-    anchors: ['checkUiGuardrails', 'sherpa-onnx-node', 'VOICE_MODEL_MANIFEST', 'entitlements.mac.inherit.plist', '@radix-ui/', 'useEffect', 'DialogContent', 'wrapOptionsForFile'],
+    minTests: 18,
+    anchors: ['checkUiGuardrails', 'sherpa-onnx-node', 'VOICE_MODEL_MANIFEST', 'entitlements.mac.inherit.plist', '@radix-ui/', 'useEffect', 'DialogContent', 'wrapOptionsForFile', 'web', 'Browser Agent'],
   },
   {
     file: 'test/electron-ipc-channels.test.ts',
@@ -923,7 +923,18 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
   }
 
-  // 23. Core guardrail test-suite anti-regression lock: prevent silent deletion of contract tests or anchors
+  // 23. Wave 3: production prompts must not reintroduce the retired Browser Agent identity.
+  for (const dir of ['src/renderer', 'src/pi', 'src/core', 'src/electron']) {
+    for (const file of await listFiles(join(rootDir, dir), CODE_EXT_RE)) {
+      const source = await readFile(file, 'utf8');
+      const cleaned = stripCommentsPreservingStrings(source);
+      if (/Browser Agent/.test(cleaned)) {
+        errors.push(`${toPosixRelative(rootDir, file)} hardcodes the retired "Browser Agent" identity; only the storage layer may read it for legacy snapshots.`);
+      }
+    }
+  }
+
+  // 24. Core guardrail test-suite anti-regression lock: prevent silent deletion of contract tests or anchors
   const isFullRepo = (await pathExists(join(rootDir, 'scripts/check-ui-guardrails.mjs')))
     && (await pathExists(join(rootDir, 'scripts/check-pi-sdk.mjs')));
   for (const spec of CORE_GUARDRAIL_TEST_SPECS) {

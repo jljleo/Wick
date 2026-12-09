@@ -16,7 +16,7 @@ import type { PiChannel } from '../src/pi/pi-host.ts';
 import type { AgentOpen, PeerAction, PeerResult } from '../src/core/agent-contract.ts';
 import type { AgentEvent } from '../src/storage/domain.ts';
 import { browserActionSchema } from '../src/browser/browser-bridge-contract.ts';
-import { BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS } from '../src/storage/workspace-contract.ts';
+import { BROWSER_TOOL_IDS, TASK_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 
 const invokeNoop = async (): Promise<PeerResult> => ({ kind: 'capability', ok: true, data: {} });
 const browserAction = (action: PeerAction) => browserActionSchema.parse(action.kind === 'capability' ? action.action : {});
@@ -97,7 +97,7 @@ test('驻留 Pi 回放依次调用 list_tabs → open_tab → observe → STALE_
     faux.setResponses([
       context => {
         const names = context.messages.flatMap(m => m.role === 'system' ? m.toolsAdded?.map(t => t.name) ?? [] : []);
-        assert.deepEqual(names.sort(), [...BROWSER_AGENT_TOOL_IDS].sort());
+        assert.deepEqual(names.sort(), [...TASK_AGENT_TOOL_IDS].sort());
         return fauxAssistantMessage(fauxToolCall('list_tabs', {}), { stopReason: 'toolUse' });
       },
       fauxAssistantMessage(fauxToolCall('open_tab', { browserId: 'chrome-1', url: 'https://example.com/' }), { stopReason: 'toolUse' }),

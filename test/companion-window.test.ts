@@ -250,7 +250,7 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
       `灵动岛输入框不得被挤压成窄条: ${JSON.stringify(drawerGeometry)}`);
     assert.equal(drawerGeometry.hasBrowserNag, false, '未点击添加网页上下文前不得默认展示浏览器连接横幅');
     await page.locator('button[aria-label="添加上下文"]').click();
-    await page.locator('button:has-text("去连接")').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('button:has-text("去连接")').count(), 0, '上下文入口不得再引导手动连接网页');
     await page.locator('button[aria-label="添加上下文"]').click();
     await page.locator('button[aria-label="在工作台展开"]').focus();
     await page.keyboard.press('Escape');

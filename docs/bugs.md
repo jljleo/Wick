@@ -8,7 +8,7 @@
 
 ### 1. 挂靠 Wave 3–7 的结构拆分与跨波次债务（4 项 `P2-C` + 2 项跨平台余项）
 
-- **`[S05-12]`（Wave 3 / Wave 4）**：`src/electron/host-app.ts`（1,328 行职责拆分：抽离语音编排、`Home` 解析、窗口/权限职责）及剩余死代码（`reclampToDisplay`、`getStagedImages`）；死事件 `'escape-hint'`/`handleCompanionEscape` 随 Pre-Wave 3 Track 3 清理。
+- **`[S05-12]`（Wave 4）**：`src/electron/host-app.ts` 第一阶段已完成——`HomeCoordinator`/`VoiceCoordinator` 已拆出且 `reclampToDisplay` 已删除；仅剩第二阶段窗口/权限职责拆分挂靠 Wave 4。
 - **`[S02-14]`（Wave 4 / Wave 5）**：`src/core/workbench.ts`（1,107 行）绕过 `CapabilityHub` 硬耦合 `#screen` 与 `BrowserTargetContext`。
 - **`[S03-5]`（Wave 6）**：`src/storage/{workspace-view,agent-store,workspace-store}.ts` 的 `workspace()`/`taskSummary()`/`taskDetail()` N+1 SQLite 查询与重复 `eventsForRun` 批量化。
 - **`[S10-8]`（Wave 7）**：`scripts/oauth-page.mjs` 品牌文案 `CodeLead → WALLA` 与 `escapeHtml` 字符串强转（`check-pi-sdk.mjs` 多哈希匹配已修复并加锁）。
@@ -21,7 +21,6 @@
 - **`[S02-10]`**（`src/core/execution-scheduler.ts`）：`resume()` 重置整段 `timeoutMinutes` 而非剩余预算、异常前先设定时器与 abort 后可重装 — **触发时机**：调度器改造或 Wave 6 并发准备时。
 - **`[S03-7]`**（`src/storage/workspace-store.ts`）：`usage().byTask` 对已重命名活跃任务仍展示插入时旧 `task_title` — **触发时机**：用量统计或存储层调整时。
 - **`[S05-8]`**（`src/electron/{host-app,ipc-actions}.ts`）：`#syncVoiceHotkey()` 冲突高频重试注册、保存伴侣快捷键阻塞等待 2s Helper 权限探针 — **触发时机**：热键/设置交互专项打磨时。
-- **`[S08-6]`**（`src/renderer/workbench/TaskSidebar.tsx`）：方向键跨分组越序与抢重命名框、FIFO 未同步、归档搜索缺口与并发风暴、拖拽监听卸载泄漏、重命名缺失 160 字/IME 守卫与删除报错遮挡 — **触发时机**：工作台列表专项打磨或 Wave 3 多任务列表改版前。
 - **`[S09-6]`**（`src/renderer/settings/ModelUsageSection.tsx`）：拆分 782 行单文件为供应商目录/默认模型/用量三块，补齐 `testProviderConnection`/`loadUsage` 并发竞态与快捷日期预设禁用 — **触发时机**：设置页重构或 Wave 6 用量账本改版时。
 - **`[S09-9]`**（`src/renderer/settings/ScreenSettingsSection.tsx`）：`refresh()` 缺序列/卸载守卫且 `saving` 时可刷新覆盖 — **触发时机**：Wave 4 看屏设置改版前。
 - **`[S09-10]`**（`src/renderer/components/{SafeMarkdown,ai-elements/message}.tsx`、`src/renderer/settings/BrowserSection.tsx`）：`navigator.clipboard?.writeText` 守卫与定时器清理、空消息复制按钮禁用 — **触发时机**：Markdown/消息组件打磨时。

@@ -144,7 +144,7 @@ const home = store.workspace.createTask({ title: 'WALLA 常驻对话', model });
 const longTask = store.workspace.createTask({ title: '双代码块长回复卡', model });
 const shotDir = join(dataDir, 'browser-tasks', longTask.session.id);
 await mkdir(shotDir, { recursive: true });
-await writeFile(join(shotDir, 'chart.png'), makeChartPng());
+await writeFile(join(shotDir, 'browser-00000000-0000-4000-8000-000000000001.png'), makeChartPng());
 const longRun = store.agents.startTurn(longTask.session.id, '整理双代码块方案与截图', null, randomUUID());
 store.agents.event(longTask.session.id, longRun.id, {
   kind: 'status',
@@ -152,7 +152,7 @@ store.agents.event(longTask.session.id, longRun.id, {
   text: '完成截图采集',
   browserAction: {
     name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed',
-    summary: '已采集任务页截图', screenshot: 'chart.png',
+    summary: '已采集任务页截图', screenshot: 'browser-00000000-0000-4000-8000-000000000001.png',
   },
 });
 store.agents.finishTurn(
@@ -185,6 +185,23 @@ for (let m = 1; m <= 5; m++) {
   }
   store.agents.finishTurn(traceTask.session.id, r.id, 'succeeded', `第 ${m} 轮核对已完成。`, null);
 }
+const continuedTask = store.workspace.createTask({ title: '可改派的后台任务', model });
+const queuedTask = store.workspace.createTask({ title: '可续接的后台任务', model });
+const continuedDispatch = randomUUID();
+store.agents.event(home.session.id, null, {
+  kind: 'message', exitCode: null, text: '继续处理后台任务',
+  taskDispatch: {
+    dispatchId: continuedDispatch, kind: 'continued', taskIds: [continuedTask.task.id],
+    sourceText: '继续处理后台任务', targetTaskId: continuedTask.task.id,
+  },
+});
+const queuedDispatch = randomUUID();
+store.agents.event(home.session.id, null, {
+  kind: 'message', exitCode: null, text: '启动排队任务',
+  taskDispatch: {
+    dispatchId: queuedDispatch, kind: 'spawned', taskIds: [queuedTask.task.id], sourceText: '启动排队任务',
+  },
+});
 const activeTask = store.workspace.createTask({ title: '实时运行任务', model });
 const secondLiveTask = store.workspace.createTask({ title: '第二条实时任务', model });
 store.close();
@@ -223,7 +240,6 @@ const consoleErrors = [];
 const pageErrors = [];
 const shots = [];
 let app;
-let stubbedSend = false;
 
 try {
   app = await electron.launch({ executablePath: electronPath, args: [appDir], env });
@@ -258,6 +274,32 @@ try {
   for (const theme of themes) {
     await main.evaluate(t => window.goallead.setAppPreferences({ theme: t }), theme);
     await main.waitForTimeout(250);
+    assert.equal(await main.locator('.browser-dot').count(), 0, '顶栏不得再出现旧版浏览器连接数胶囊');
+    for (const name of ['附加网页', '网页标签', '选择任务目的地']) {
+      assert.equal(await main.getByRole('button', { name }).count(), 0, `Composer 不得再出现手动选择器：${name}`);
+      assert.equal(await companion.getByRole('button', { name }).count(), 0, `灵动岛不得再出现手动选择器：${name}`);
+    }
+
+    if (opts.preset !== 'onboarding') {
+      await main.getByTestId('nav-workbench').click();
+      await main.getByRole('button', { name: 'WALLA · 专属对话' }).click();
+      await main.locator(`[data-dispatch-id="${continuedDispatch}"]`).waitFor({ state: 'visible' });
+      await main.getByRole('button', { name: '改为新任务' }).first().waitFor({ state: 'visible' });
+      await main.locator(`[data-dispatch-id="${queuedDispatch}"]`).waitFor({ state: 'visible' });
+      const homeRefClip = await main.evaluate(() => {
+        const cards = [...document.querySelectorAll('[data-dispatch-id]')].map(card => card.getBoundingClientRect());
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+          clipped: cards.some(card => card.left < -1 || card.right > window.innerWidth + 1),
+        };
+      });
+      assert.equal(homeRefClip.scrollWidth <= homeRefClip.clientWidth + 1, true, `Home 任务卡横向溢出: ${JSON.stringify(homeRefClip)}`);
+      assert.equal(homeRefClip.clipped, false, `Home 任务卡被裁切: ${JSON.stringify(homeRefClip)}`);
+      const homeShot = join(opts.outDir, `workbench-home-refs-${theme}.png`);
+      await main.screenshot({ path: homeShot });
+      shots.push(homeShot);
+    }
 
     if (opts.preset === 'onboarding') {
       await main.getByTestId('nav-workbench').click();
@@ -514,6 +556,8 @@ try {
       await companion.evaluate(taskId => window.goallead.setCompanionSurface({ action: 'open_preview', taskId, focus: true }), longTask.task.id);
       await companion.getByLabel('岛内预览').waitFor({ state: 'visible' });
       await saveIslandShot('island-quicklook');
+      await companion.getByLabel('任务截图').waitFor({ state: 'visible', timeout: 20000 });
+      await companion.getByRole('button', { name: '预览截图' }).waitFor({ state: 'visible', timeout: 15000 });
       await companion.getByRole('button', { name: '预览截图' }).click();
       await companion.getByRole('dialog', { name: '截图预览' }).waitFor({ state: 'visible' });
       const artifactMetrics = await companion.evaluate(() => {
@@ -604,20 +648,6 @@ try {
       shots.push(modelPickerShot);
       await main.keyboard.press('Escape');
       await main.getByRole('option').first().waitFor({ state: 'hidden' });
-
-      await main.getByLabel('WALLA 消息').click();
-      await main.getByRole('button', { name: '选择任务目的地' }).click();
-      await main.getByRole('listbox', { name: '选择任务' }).waitFor({ state: 'visible' });
-      await main.waitForTimeout(200);
-      assert.equal(await main.getByRole('listbox', { name: '选择任务' }).count(), 1, '@ picker must stay open after trigger click');
-      const mentionLayout = await main.evaluate(() => {
-        const textarea = document.querySelector('textarea[aria-label="WALLA 消息"]')?.getBoundingClientRect();
-        const picker = document.querySelector('.mention-picker')?.getBoundingClientRect();
-        return { textareaTop: textarea?.top ?? -1, pickerBottom: picker?.bottom ?? -1 };
-      });
-      assert.ok(mentionLayout.pickerBottom > 0 && mentionLayout.pickerBottom <= mentionLayout.textareaTop + 1,
-        `@ picker must sit above the textarea: ${JSON.stringify(mentionLayout)}`);
-      await main.keyboard.press('Escape');
 
       await pasteImages(main, 'WALLA 消息', [
         { name: '普通图片.png', type: 'image/png', base64: imageBase64 },
@@ -745,35 +775,7 @@ try {
       await main.getByRole('alertdialog').waitFor({ state: 'hidden' });
       assert.equal(await moreButton.evaluate(element => element === document.activeElement), true);
       await main.getByRole('button', { name: '返回专属对话' }).click();
-
-      // 每个主题都会走到这里：只装一次桩，收尾时统一移除，避免中途反复覆盖真实 handler。
-      if (!stubbedSend) {
-        await app.evaluate(({ ipcMain }) => {
-          ipcMain.removeHandler('tasks:send');
-          ipcMain.handle('tasks:send', () => ({ ok: true, value: { runId: 'smoke-compact-reference' } }));
-        });
-        stubbedSend = true;
-      }
-      await main.getByRole('button', { name: '选择任务目的地' }).click();
-      await main.getByRole('button', { name: '新建独立任务' }).click();
-      await main.locator('.mention-picker').waitFor({ state: 'hidden' });
-      await main.getByLabel('WALLA 消息').fill(`烟测紧凑引用-${theme}`);
-      await main.getByRole('button', { name: '发送', exact: true }).click();
-      const reference = main.getByRole('button', { name: `打开任务 烟测紧凑引用-${theme}` });
-      await reference.waitFor({ state: 'visible', timeout: 8000 });
-      const referenceShot = join(opts.outDir, `workbench-compact-reference-${theme}.png`);
-      await main.screenshot({ path: referenceShot });
-      shots.push(referenceShot);
-      await reference.click();
-      await main.getByLabel('任务标题').waitFor({ state: 'visible' });
-      assert.equal(await main.getByLabel('任务标题').inputValue(), `烟测紧凑引用-${theme}`);
-      await main.getByRole('button', { name: '返回专属对话' }).click();
-      await main.evaluate(async ({ id, theme }) => {
-        await window.goallead.deleteTask({ taskId: id });
-        const compact = (await window.goallead.getWorkspace()).tasks
-          .find(task => task.title === `烟测紧凑引用-${theme}`);
-        if (compact) await window.goallead.deleteTask({ taskId: compact.id });
-      }, { id: workbenchApproval.task.id, theme });
+      await main.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), workbenchApproval.task.id);
 
       // 语音聆听态：依赖 GOALLEAD_VOICE_SMOKE_MOCK=1 的确定性假采集，不触发 TCC。
       // 关闭自动发送，避免 mock 周期性 final 在长截图期间派生真实 Home 轮次干扰后续步骤。
@@ -867,9 +869,6 @@ try {
   }, null, 2));
 } finally {
   // 断言失败时也必须收掉 Electron / helper / worker：它们持有 workRoot 里的 profile。
-  if (stubbedSend && app) {
-    await app.evaluate(({ ipcMain }) => ipcMain.removeHandler('tasks:send')).catch(() => {});
-  }
   await app?.close().catch(() => {});
   await rm(workRoot, { recursive: true, force: true });
 }

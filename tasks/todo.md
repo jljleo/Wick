@@ -133,9 +133,9 @@
     - 初版收口验证：`npm run check`、`npm run build`、`npm run check:ui`、`node --test test/pi-sdk-check.test.js test/ui-guardrails.test.js test/electron-ipc-channels.test.ts`（**27/27**）、`npm run test:ui`（15 文件 **289/289**）、`npm run test:headless`（35 文件 **439/439**）。
     - 余项收口增量复验：`npm run check`（`tsc --noEmit` + `tsc -p tsconfig.scripts.json --noEmit` + `check:pi-sdk` + `check:ui`）、`node --test test/ui-guardrails.test.js`（**17/17**，0 failed / 0 skipped）、`npm run test:ui -- test/ui/settings.test.tsx`（**23/23**）、`npm run build`、`npm run check:ui`（构建后扫描 `dist/electron/`）、`node --test test/companion-window.test.ts`（**1/1**，0 failed / 0 skipped）与 `git diff --check` 全通过；`src/electron/csp.mjs`、`SCHEMA_VERSION = 8`、`identity: null`、`package.json`/`package-lock.json` 与 `~/.gemini/` 未改动。增量改后未重跑其余全量套件与浏览器/烟测（`test:headless`、`browser-driver`/`browser-peer`/`cdp-relay`、`smoke:ui`、`smoke:voice`、`package:smoke`）。
 
-## v2 分波次实施路线图（共 7 个 Wave；Wave 1–2 已完成）
+## v2 分波次实施路线图（共 7 个 Wave；Wave 1–3 已完成）
 
-> 下一前沿：`0eba8ad` 全仓审计修复包已完成并核销（见上方里程碑），Wave 3 现可开工——按下方第 3 条的前置解耦与消债门禁（`S05-14`/`S07-11`/`S08-12`/`S09-14`/`S01-11`/`S04-9`/`S05-12`）先行，再落 `Home` 专属对话、自动拆分 `Task` 与浏览器重审。
+> 下一前沿：Wave 3 已完成并核销（见下方第 3 条），Wave 4 静默看屏与统一审批待开工。
 
 1. **[已完成] Wave 1 — Shared Swift Helper 与顶部灵动岛窗口闭环**（对标 [ADR-0001](../docs/adr/0001-dual-window-companion-topology.md) / 08 / 09；Ticket 01–06，2026-12-07 验收）：
    - 落地共用签名轻量 Swift Helper（`NSScreen.safeAreaInsets` / `auxiliaryTopLeftArea` / `auxiliaryTopRightArea` 刘海探测、多屏迁移与全局拖拽唤醒）+ 透明 `enableLargerThanScreen` GPU 变形灵动岛窗口；
@@ -144,9 +144,10 @@
 2. **[已完成] Wave 2 — 开源零付费语音链路接入**（对标 [ADR-0004](../docs/adr/0004-zero-cost-voice-pipeline-and-audio-privacy.md) / 03 / 07；Ticket 07，2026-12-07 验收，证据见上方快照）：
    - `utilityProcess` 隔离接入 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small` STT + 可选 `Kokoro-82M` TTS，带镜像切换与 SHA-256 原子校验，保持 `connect-src 'none'` 零改动），由 Swift Helper 统一负责 macOS 音频采集/播放与原生语音零下载兜底；
    - 实现独立语音热键（macOS 默认右 `Option`：长按对讲机 / 短按免手按，保留 `Alt+Space` 唤出文字抽屉）、全局默认发往 `Home` 与界面按钮定向发往 `Task`、实时 `×` 取消与 `↑` 提前提交、确定性「以声回声」短句播报及原始录音纯内存零落盘。
-3. **Wave 3 — `Home`（专属对话）、Agent 自动拆分 `Task` 与浏览器重审**（对标 04 / 05）：
+3. **[已完成] Wave 3 — `Home`（专属对话）、Agent 自动拆分 `Task` 与浏览器重审**（对标 04 / 05；Ticket 01–07，2026-12-09 验收）：
    - 实现 `Home`（中文界面「WALLA · 专属对话」：简单问答直答 / 明确复合目标自动拆出并发 `Task` / 近期主题智能续接与一键覆盖兜底），主工作台单 `Task` 详情输入框保持上下文隔离；
    - 解耦无扩展只读公开网页抓取，将已连接 Chrome 扩展保留为隐身后台 `WALLA` 标签组加速器（仅关闭自建临时标签，永不关用户浏览器与既有标签），自动路由 `只读抓取 > Chrome 扩展 > 桌面操控`。
+   - **验证快照（2026-12-09，macOS 本机串行）**：`npm run check`、`SWIFTC=/private/tmp/walla-tc/bin/swiftc GOALLEAD_FORCE_HELPER_BUILD=1 npm run build`、`npm run check:ui`、`npm test`（UI **272/272**，16 文件；Node/Electron **494/494**，0 skipped）、`npm run smoke:ui -- --preset all --theme both --size 960x640 --out /tmp/walla-wave3-smoke`（64 张截图，零 console/page error）、`npm run smoke:voice`（14/14）、`npm run package:dir && npm run package:smoke`、`git diff --check` 全通过；红线核验 `csp.mjs` 0 改动、SQLite v8、`identity: null`、`data/pi/*` 与 `usage_records` 保留。人工真机项待验：真实 Chrome `tabGroups` 观感、登录墙站点 `web_fetch` 联调、真实供应商 `cacheRead` 命中率。
    - **前置解耦与消债门禁（`0eba8ad` 审计，见 [decisions.md](../.scratch/walla-full-audit/decisions.md)）**：`S05-14`/`S08-12`/`S07-11`/`S09-14`（集中 `Home` 创建至 `Workbench`、解耦独立 `Home` 模型，将 `HostApp` 单标量语音/Run/上下文槽与 Renderer 单槽 `submitted`/全局 `workspace.busy` 改为按会话/Run 关联并持久化 `Home ↔ Task` 引用）、`S01-11`（去除系统提示词 `Browser Agent` 硬编码）、`S04-9`（后台无焦点打开标签、`WALLA` 标签组选项与 `createdTabIds` 仅清自建临时标签）、`S05-12`（从 1,328 行 `HostApp` 拆出语音与 `Home` 编排）。
 4. **Wave 4 — 静默自动看屏、L2.5/L3 混合桌面操控与统一审批**（对标 [ADR-0003](../docs/adr/0003-auto-context-and-desktop-control-boundary.md) / 06）：
    - 实现发送/停麦触发的 `ScreenCaptureKit` 零闪烁单帧隐身抓取 + `NSWorkspace`/`AXUIElement` 感知（绝不在岛常驻挂「看屏中」提示、敏感窗口遮蔽与 `session.jsonl` 过滤，保留非视觉模型阻断与设置关闭开关）；

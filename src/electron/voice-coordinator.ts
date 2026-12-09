@@ -7,7 +7,7 @@ import type { BrowserTargetContext } from '../core/workbench.ts';
 import type { HomeCoordinatorPort } from './home-coordinator.ts';
 import type { StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
 
-type VoiceOrigin = {
+export type VoiceOrigin = {
   window: 'companion' | 'main';
   scope: 'companion' | 'permanent' | 'draft' | `task:${string}`;
 };
@@ -27,7 +27,7 @@ export class VoiceCoordinator {
   readonly #home: HomeCoordinatorPort;
   readonly #lead: Workbench;
   readonly #wake: () => void;
-  readonly #draft: (draft: VoiceTranscriptDraftEvent) => void;
+  readonly #draft: (draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin) => void;
   readonly #submitted: (input: { scope: string; taskId: string; runId: string; imageIds: string[] }) => void;
   readonly #runs = new Map<string, { scope: 'home' | 'task'; taskId: string }>();
   #pendingContext: { stagedImageIds?: string[]; browserTarget?: BrowserTargetContext } | null = null;
@@ -39,7 +39,7 @@ export class VoiceCoordinator {
     home: HomeCoordinatorPort;
     lead: Workbench;
     wake: () => void;
-    draft: (draft: VoiceTranscriptDraftEvent) => void;
+    draft: (draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin) => void;
     submitted: (input: { scope: string; taskId: string; runId: string; imageIds: string[] }) => void;
   }) {
     this.#voice = input.voice;
@@ -96,7 +96,7 @@ export class VoiceCoordinator {
         text: delivery.text,
         target: delivery.target,
         reason: 'review',
-      });
+      }, origin);
       return;
     }
     try {
@@ -136,7 +136,7 @@ export class VoiceCoordinator {
         target: delivery.target,
         reason: 'send_failed',
         error: error instanceof Error ? error.message : '发送失败，请重试。',
-      });
+      }, origin);
     }
   }
 

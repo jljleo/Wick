@@ -567,6 +567,28 @@ test('UI 护栏脚本拦截 rgb/rgba 形式漂移色值并放行冻结令牌与 
   }
 });
 
+test('Wave 3：Renderer 不得运行时导入 web 能力并不得硬编码 Browser Agent', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-wave3-guardrails-'));
+  try {
+    await mkdir(join(root, 'src/renderer/styles'), { recursive: true });
+    await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
+    await mkdir(join(root, 'src/pi'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/styles/app.css'),
+      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #C87810; --muted-d: #948E84; --muted-l: #635B50; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+    );
+    await writeFile(join(root, 'src/renderer/workbench/bad.ts'), "import { WebFetchCapability } from '../../web/web-fetch-capability.ts';\nexport const x = WebFetchCapability;\n");
+    await writeFile(join(root, 'src/renderer/workbench/bad-prompt.ts'), "export const prompt = 'You are Browser Agent.';\n");
+    const result = await checkUiGuardrails(root);
+    assert.equal(result.ok, false);
+    const joined = result.errors.join('\n');
+    assert.match(joined, /runtime cross-layer import "\.\.\/\.\.\/web\/web-fetch-capability\.ts"/);
+    assert.match(joined, /hardcodes the retired "Browser Agent" identity/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('A1 / Rule 23：UI 护栏防止核心护栏测试套件被删改或通过注释绕过锚点', async () => {
   const root = await mkdtemp(join(tmpdir(), 'walla-guardrail-test-lock-'));
   try {
