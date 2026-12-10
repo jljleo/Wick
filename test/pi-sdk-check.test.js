@@ -304,3 +304,36 @@ test('checkPiSdk recognizes all reviewed hashes in multi-hash oauth installer gu
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('ADR-0002：src/pi/pi-session.ts 缺少 noTools: builtin（含仅注释伪装）时必须拦截', async () => {
+  const root = await createSyntheticRepo();
+  try {
+    const sessionPath = join(root, 'src/pi/pi-session.ts');
+    await writeFile(
+      sessionPath,
+      [
+        "import { createAgentSession } from '@earendil-works/pi-coding-agent';",
+        "// noTools: 'builtin'",
+        'export const open = () => createAgentSession({ sessionManager: {} as never });',
+      ].join('\n'),
+    );
+    const missing = await checkPiSdk({ rootDir: root, checkRuntime: false });
+    assert.equal(missing.ok, false);
+    assert.ok(
+      missing.errors.some(e => e.includes("src/pi/pi-session.ts must pass noTools: 'builtin'")),
+      JSON.stringify(missing.errors),
+    );
+
+    await writeFile(
+      sessionPath,
+      [
+        "import { createAgentSession } from '@earendil-works/pi-coding-agent';",
+        "export const open = () => createAgentSession({ noTools: 'builtin', sessionManager: {} as never });",
+      ].join('\n'),
+    );
+    const valid = await checkPiSdk({ rootDir: root, checkRuntime: false });
+    assert.deepEqual(valid, { ok: true, version: '1.6.0', errors: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

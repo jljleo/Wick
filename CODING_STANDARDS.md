@@ -1,6 +1,6 @@
 # 审阅判断准则（Code Review Reference）
 
-本文件仅记录无法由 `npm run check` 或自动化测试直接拦截的审阅判断项；色值、栅格、信任边界、孤立运行时、模型清单校验、核心文档相对链接、打包权限三分与可移植性、未声明裸包导入、`workspace-store` 退役身份写拦截、`.runs.at(-1)` 倒序拦截、`src/web/` 裸 `fetch` 拦截、Swift 源码纯 ASCII 与双端协议键锁步、核心护栏测试防回归及 `scripts/*.mjs` 类型检查由 `scripts/check-ui-guardrails.mjs`、`scripts/check-pi-sdk.mjs`、`test/macos-helper.test.ts` 与 `test/pi-worker-runtime.test.js` 自动执行，不在此重复。
+本文件仅记录无法由 `npm run check` 或自动化测试直接拦截的审阅判断项；UI/架构/打包/安全边界的机械护栏统一由 `npm run check`（[check-ui-guardrails.mjs](scripts/check-ui-guardrails.mjs)、[check-pi-sdk.mjs](scripts/check-pi-sdk.mjs)）与 [macos-helper.test.ts](test/macos-helper.test.ts)、[pi-worker-runtime.test.js](test/pi-worker-runtime.test.js) 自动执行，不在此重复。
 
 ## 一、信任、存储与数据边界
 
@@ -20,7 +20,7 @@
 8. **极端态 UI 矩阵与动态尺寸**：改动卡片、流式列表、折叠面板或自适应控件时，核查渲染与测试是否覆盖「极短/空内容」「高数量/长内容（50+ 条或长 Markdown）」「同容器双内嵌组件」，在 `960×640` 视口下无遮挡、排版跳动或缩放裁切；前置门禁或未配置态须将普通发送降级为 secondary。
 9. **输入、流式 Run 与媒体生命周期**：核查 IME 组合态 `Enter`、交接/重置清理残留 `Context` 与目的地、超长输入落库前拦截、首发失败重试复用同一实体与 `requestId`；核查活跃 Run 首事件前空窗反馈、终态锚点位置、纯附件事件计数；跨挂载媒体缓存仅存成功结果并对大图设字节阈值，Run 提交附件但末尾清理失败时前后端对账不留死芯片。
 10. **多入口 Composer 一致性与任务级模型隔离**：主窗顶栏不与输入区重复；`Home`、任务详情、新建草稿与灵动岛 `IslandDrawer` 共享同一套粘贴/拖放、提交对账与 `Home` 解析逻辑；按任务切模型（带 `taskId`）不得覆盖全局 `data/pi/settings.json`。
-11. **无框灵动岛弹层与全分辨率截图目检**：灵动岛保持固定透明画布（零 `setBounds`），错误兜底与 Dialog 留在 `.companion-root` 体系内，遵守透明遮罩、命中区放行、`--island-safe-top` 与 `Esc` 逐层消费，并在卸载或数据源消失时复位 `draftDirty` 与弹层开关；布局或弹层视觉改动须逐张核查 `npm run smoke:ui` **全分辨率单图**（超过 3 张时委派只读子 Agent），对照 `*-dark.png` 与 `*-light.png` 确认黑曜灵动岛与 Radix Portal 无浅色变量渗透。
+11. **无框灵动岛弹层与全分辨率截图目检**：灵动岛状态变形期禁止 `setBounds` 缩放（仅启动与跨屏迁移允许），错误兜底与 Dialog 留在 `.companion-root` 体系内，遵守透明遮罩、命中区放行、`--island-safe-top` 与 `Esc` 逐层消费，并在卸载或数据源消失时复位 `draftDirty` 与弹层开关；布局或弹层视觉改动须逐张核查 `npm run smoke:ui` **全分辨率单图**（超过 3 张时委派只读子 Agent），对照 `*-dark.png` 与 `*-light.png` 确认黑曜灵动岛与 Radix Portal 无浅色变量渗透。
 
 ## 四、测试真实性、文档与发版真验
 

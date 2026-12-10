@@ -4,7 +4,7 @@ status: accepted
 
 # Auto-Context, Hybrid Desktop Control, Voice Privacy, and Guardrails
 
-> **Implementation status**: This ADR defines the **frozen WALLA v2 target architecture** scheduled across Waves 2–4 of `tasks/todo.md`. Wave 2 voice and Wave 3 `Home` / `web_fetch` / background `WALLA` Chrome Tab Group are already running in `src/`; Wave 4 (silent auto-context, L2.5/L3 hybrid desktop control, unified `Approval`, and 3-layer kill-switch/takeover) is ready for spec and implementation.
+> **Implementation status**: **Wave 2–4 are all implemented in `src/`** (voice pipeline, `Home` / `web_fetch` / background `WALLA` Chrome Tab Group, vision-only catalog, silent trigger-time auto-context, L2.5/L3 hybrid desktop control, unified `Approval`, and 3-layer kill-switch/takeover). Remaining multi-wave milestones (`Folder Grant`/commands/MCP, unlimited concurrency, rename) live in Waves 5–7 of `tasks/todo.md`.
 
 To let WALLA feel effortless as a universal personal assistant without compromising user privacy, browser isolation, or safety, WALLA v2 replaces explicit pre-capture friction and continuous desktop nagging with **vision-only model curation**, **trigger-time ephemeral auto-context**, **capability-tiered routing (L2 -> L2.5 -> L3)**, **lightweight 2-tier `Approval`**, **3-layer kill-switch/takeover**, and **zero-cost offline-first voice**.
 

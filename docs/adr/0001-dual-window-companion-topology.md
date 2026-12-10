@@ -4,7 +4,7 @@ status: accepted
 
 # Dual-Window Topology: Ambient Dynamic Island Companion + On-Demand Main Workbench
 
-> **Implementation status**: **Wave 1 is implemented in `src/`**: the top-edge Dynamic Island, Shared Swift Helper, 8-level surface arbitration, notch-fitted `[对话 | 任务 N]` drawer and dual-window coexistence run alongside the classic workbench. The remaining v2 specification below is frozen for **Wave 2–7** of `tasks/todo.md`.
+> **Implementation status**: **Wave 1–4 are implemented in `src/`**: the top-edge Dynamic Island, Shared Swift Helper, 8-level surface arbitration, notch-fitted `[对话 | 任务 N]` drawer, voice listening surface, `Home` dual-lane routing, silent auto-context, and desktop-control stop strip all run alongside the classic workbench. Remaining items (`Folder Grant`/local sandbox, unlimited concurrency, and physical `CodeLead → WALLA` rename) are scheduled for **Wave 5–7** of `tasks/todo.md`.
 
 WALLA uses a dual-window desktop topology separating lightweight, cross-workspace ambient presence from heavy multi-task workspaces:
 

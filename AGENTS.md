@@ -23,7 +23,7 @@
 - **信任边界**：所有 IPC 与外部输入必须在宿主边界用 Zod 严格校验；身份归属与权限由主进程/Workbench 拥有，Renderer 不直接接触文件系统、原始调试协议或未授权执行能力。
 - **用户数据隔离**：始终保留独立的 `data/pi/settings.json`、`data/pi/auth.json`、模型与供应商认证状态；不得因任务库重建或清理而删除用户配置或历史用量快照。
 - **保护用户浏览器**：连接日常浏览器后，停止、取消、归档、删除或退出应用只释放本应用自有资源与连接，绝不关闭用户的浏览器进程或已有标签页。
-- **修改与验证**：修改前先检索全部调用者；审阅判断准则见 [CODING_STANDARDS](CODING_STANDARDS.md)。日常单文件 TDD 优先单跑 `npm run test:ui -- <file>` 或 `node --test <file>`（涉及灵动岛窗口/穿透或浏览器驱动/Workbench 浏览器上下文时补跑 `test/companion-window.test.ts` 或 `test/browser-*.test.ts`）；完成后运行与影响面匹配的真实检查（以 `package.json` 为准，如 `npm run check`、`npm run build`、`npm test`）并如实报告结果与未覆盖项，严禁删减断言或放宽门槛。macOS 上会启动真实 Electron 窗的测试/烟测须串行执行，沙箱测试清单与 `SWIFTC` 覆盖详见 [README](README.md)。
+- **修改与验证**：修改前先检索全部调用者；审阅准则见 [CODING_STANDARDS](CODING_STANDARDS.md)，常用命令与沙箱测试说明见 [README](README.md)。日常 TDD 优先单跑受影响测试，涉及灵动岛或浏览器上下文时补跑对应 E2E；收口运行与影响面匹配的检查（`check` / `build` / `test`）并如实报告结果与未覆盖项，严禁删减断言或放宽门槛；macOS 上会启动真实 Electron 窗的测试与烟测须串行执行。
 - **Git 纪律**：未获用户明确指示，不执行 `git commit`、`git push` 或破坏性重置；保持用户原有工作区与配置不被意外覆盖。
 
 ## Agent skills

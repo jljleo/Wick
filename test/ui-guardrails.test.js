@@ -615,7 +615,7 @@ test('A1 / Rule 23：UI 护栏防止核心护栏测试套件被删改或通过�
     const truncated = await checkUiGuardrails(root);
     assert.equal(truncated.ok, false);
     const joined = truncated.errors.join('\n');
-    assert.match(joined, /test\/pi-sdk-check\.test\.js declares only 2 test cases \(minimum 8\)/);
+    assert.match(joined, /test\/pi-sdk-check\.test\.js declares only 2 test cases \(minimum 9\)/);
     assert.match(joined, /missing required guardrail regression coverage for "settleCredentialWrites"/);
     assert.match(joined, /missing required guardrail regression coverage for "CURRENT_SESSION_VERSION"/);
 
@@ -748,6 +748,55 @@ test('Wave 4：拦截 Renderer 越界导入 desktop、岛硬编码红橙危险�
       join(root, 'native/macos-helper/Bad.swift'),
       '// Pure ASCII comment\nlet ok = true\n',
     );
+    const good = await checkUiGuardrails(root);
+    assert.deepEqual(good, { ok: true, errors: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Bucket-2 安全边界：拦截 Renderer getUserMedia/原始 HTML 注入与主进程 app.hide()，忽略注释与字面量', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-bucket2-guardrails-'));
+  try {
+    await mkdir(join(root, 'src/renderer/components'), { recursive: true });
+    await mkdir(join(root, 'src/electron'), { recursive: true });
+    await writeFile(
+      join(root, 'src/renderer/components/bad-media-html.tsx'),
+      [
+        'export async function bad(el: HTMLElement) {',
+        '  await navigator.mediaDevices.getUserMedia({ audio: true });',
+        '  await navigator.mediaDevices.getDisplayMedia({ video: true });',
+        '  el.innerHTML = "<b>x</b>";',
+        '  return <div dangerouslySetInnerHTML={{ __html: "x" }} />;',
+        '}',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'src/electron/bad-hide.ts'),
+      'export function hideAll(app: { hide: () => void }) { app.hide(); }\n',
+    );
+    await writeFile(
+      join(root, 'src/renderer/components/safe-comments.tsx'),
+      [
+        '// getUserMedia() dangerouslySetInnerHTML el.innerHTML = "x"',
+        "export const msg = 'do not call getDisplayMedia() or dangerouslySetInnerHTML';",
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'src/electron/safe-comments.ts'),
+      "// Never call app.hide() on macOS\nexport const note = 'app.hide() is forbidden';\n",
+    );
+
+    const bad = await checkUiGuardrails(root);
+    assert.equal(bad.ok, false);
+    const joined = bad.errors.join('\n');
+    assert.match(joined, /bad-media-html\.tsx calls getUserMedia\/getDisplayMedia/);
+    assert.match(joined, /bad-media-html\.tsx uses raw HTML injection \(dangerouslySetInnerHTML \/ innerHTML\)/);
+    assert.match(joined, /bad-hide\.ts calls app\.hide\(\)/);
+    assert.doesNotMatch(joined, /safe-comments/);
+
+    await rm(join(root, 'src/renderer/components/bad-media-html.tsx'));
+    await rm(join(root, 'src/electron/bad-hide.ts'));
     const good = await checkUiGuardrails(root);
     assert.deepEqual(good, { ok: true, errors: [] });
   } finally {

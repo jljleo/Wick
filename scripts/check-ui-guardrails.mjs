@@ -40,16 +40,17 @@ const SHERPA_SPECIFIER_RE = /(['"`])(sherpa-onnx-(?:node|darwin|linux|win)(?:\/[
 const CORE_GUARDRAIL_TEST_SPECS = [
   {
     file: 'test/pi-sdk-check.test.js',
-    minTests: 8,
-    anchors: ['checkPiSdk', 'settleCredentialWrites', 'CURRENT_SESSION_VERSION', 'oauth-page.js', 'SessionEntry', 'Direct @earendil-works/pi-* import'],
+    minTests: 9,
+    anchors: ['checkPiSdk', 'settleCredentialWrites', 'CURRENT_SESSION_VERSION', 'oauth-page.js', 'SessionEntry', 'Direct @earendil-works/pi-* import', 'noTools'],
   },
   {
     file: 'test/ui-guardrails.test.js',
-    minTests: 22,
+    minTests: 23,
     anchors: [
       'checkUiGuardrails', 'sherpa-onnx-node', 'VOICE_MODEL_MANIFEST', 'entitlements.mac.inherit.plist',
       '@radix-ui/', 'useEffect', 'DialogContent', 'wrapOptionsForFile', 'web', 'desktop', 'Browser Agent',
       'workspace-store.ts', 'runs.at(-1)', 'globalThis.fetch', 'native/macos-helper',
+      'getUserMedia', 'dangerouslySetInnerHTML', 'app.hide',
     ],
   },
   {
@@ -60,6 +61,9 @@ const CORE_GUARDRAIL_TEST_SPECS = [
 ];
 const RUNS_AT_LAST_RE = /\.\s*runs\s*\??\.\s*at\s*\(\s*-\s*1\s*\)/;
 const RAW_WEB_FETCH_RE = /\bglobalThis\s*\.\s*fetch\b|(?<![.\w$])fetch\s*\(/;
+const RENDERER_MEDIA_CAPTURE_RE = /\b(?:getUserMedia|getDisplayMedia)\s*\(/;
+const RENDERER_RAW_HTML_RE = /\bdangerouslySetInnerHTML\b|\.\s*innerHTML\s*=/;
+const HOST_APP_HIDE_RE = /\bapp\s*\.\s*hide\s*\(/;
 const COMMENT_OR_STRING_RE = /(['"`])(?:\\.|(?!\1)[\s\S])*\1|(?:^|\s)\/\/[^\n]*|\/\*[\s\S]*?\*\//gm;
 // `export * from '...'` 不带 `as` 也必须在边界扫描里被匹配到。
 const STATIC_FROM_RE = /(?:^|[;\n])\s*(?:import|export)\s+(type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{([^}]*)\})\s+from\s+(['"])([^'"]+)\3/g;
@@ -70,7 +74,7 @@ const REGEX_PRECEDING_CHARS = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '
 const REGEX_PRECEDING_WORDS = new Set(['return', 'typeof', 'case', 'in', 'of', 'delete', 'void', 'instanceof', 'new']);
 
 // 保留字符串、清空注释与正则字面量：`/['"]/` 这类正则会让纯正则版扫描器把后面的代码当成字符串。
-function stripCommentsPreservingStrings(source) {
+export function stripCommentsPreservingStrings(source) {
   const out = source.split('');
   const n = source.length;
   let i = 0;
@@ -998,6 +1002,28 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     const source = await readFile(file, 'utf8');
     if (/[^\x00-\x7f]/.test(source)) {
       errors.push(`${rel} contains non-ASCII characters; keep native/macos-helper/*.swift pure ASCII and localize user messages in TypeScript.`);
+    }
+  }
+
+  // 28. Renderer voice/media privacy (ADR-0004): disallow getUserMedia / getDisplayMedia in src/renderer
+  // 29. Renderer raw HTML ban (DESIGN.md §4.8): disallow dangerouslySetInnerHTML / innerHTML = in src/renderer
+  for (const file of await listFiles(join(rootDir, 'src/renderer'), /\.tsx?$/)) {
+    const rel = toPosixRelative(rootDir, file);
+    const masked = maskJsLikeSource(await readFile(file, 'utf8'));
+    if (RENDERER_MEDIA_CAPTURE_RE.test(masked)) {
+      errors.push(`${rel} calls getUserMedia/getDisplayMedia; audio and screen capture are host-owned (ADR-0004).`);
+    }
+    if (RENDERER_RAW_HTML_RE.test(masked)) {
+      errors.push(`${rel} uses raw HTML injection (dangerouslySetInnerHTML / innerHTML); use SafeMarkdown or structured JSX.`);
+    }
+  }
+
+  // 30. Dual-window macOS focus discipline (ADR-0001): disallow app.hide() in src/electron
+  for (const file of await listFiles(join(rootDir, 'src/electron'), /\.ts$/)) {
+    const rel = toPosixRelative(rootDir, file);
+    const masked = maskJsLikeSource(await readFile(file, 'utf8'));
+    if (HOST_APP_HIDE_RE.test(masked)) {
+      errors.push(`${rel} calls app.hide(); hide individual windows instead to preserve macOS dual-window focus (ADR-0001).`);
     }
   }
 

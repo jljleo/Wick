@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripCommentsPreservingStrings } from './check-ui-guardrails.mjs';
 
 export const EXPECTED_SESSION_VERSION = 3;
 export const ALLOWED_PI_IMPORT_FILES = new Set([
@@ -229,6 +230,23 @@ async function checkSessionEntrySchemaCoverage(rootDir, errors) {
   }
 }
 
+async function checkSessionNoBuiltinTools(rootDir, errors) {
+  const sessionPath = join(rootDir, 'src/pi/pi-session.ts');
+  let source;
+  try {
+    source = await readFile(sessionPath, 'utf8');
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') return;
+    throw err;
+  }
+  const cleaned = stripCommentsPreservingStrings(source);
+  if (!/\bnoTools\s*:\s*(['"])builtin\1/.test(cleaned)) {
+    errors.push(
+      "src/pi/pi-session.ts must pass noTools: 'builtin' to createAgentSession to keep Pi workers permissionless (ADR-0002).",
+    );
+  }
+}
+
 async function checkRuntimeContracts(loadRuntime, errors) {
   let runtime;
   try {
@@ -281,6 +299,7 @@ export async function checkPiSdk({
   await checkOAuthPageGate(rootDir, version ?? declaredAi, errors);
   await checkAdapterBoundary(rootDir, errors);
   await checkSessionEntrySchemaCoverage(rootDir, errors);
+  await checkSessionNoBuiltinTools(rootDir, errors);
   if (checkRuntime) await checkRuntimeContracts(loadRuntime, errors);
   return { ok: errors.length === 0, version, errors };
 }

@@ -16,7 +16,7 @@
    - 所有 IPC 与扩展 WebSocket 消息在宿主边界用 Zod `.strict()` 校验；原始 CDP 严禁进入 Renderer 与 `utilityProcess`；
    - 严格保持 `src/electron/csp.mjs` nonce CSP（生产态 `connect-src 'none'`、仅放行 `img-src 'self' data:`）；截图读取校验归属、路径边界与 PNG 魔数。
 
-## 二、WALLA 目标需求（v2 规格已冻结，待按 7 波次实施）
+## 二、WALLA 目标需求（v2 规格已冻结；Wave 1–4 已落地，Wave 5–7 待实施）
 
 - **唯一助手、`Home`（专属对话）与单层扁平自动 `Task`**（[GLOSSARY.md](../GLOSSARY.md)、[05-领域模型与任务拆解](../.scratch/walla-island-pivot/issues/05-redesign-domain-model-and-agent-task-splitting.md)）：以单一 `WALLA` 形成全局 `Home`（中文界面「WALLA · 专属对话」）+ 单层扁平 `Task` → 串行 `Run` → `Artifact` / `Intervention`（`Approval` / `Plan` / `Input`）+ 统一 `Context` + `Folder Grant`。简单问题在 `Home` 直接作答；明确复合目标由 Agent 自动拆立并运行 1~N 个并发 `Task`；连续追问智能判断并自动续接近期关联 `Task`（支持用户一键覆盖改开新任务）；在主工作台单 `Task` 详情页内发送的消息天然绑定当前 `Task`。
 - **顶部灵动岛与工作台双窗演进**（[ADR-0001](./adr/0001-dual-window-companion-topology.md)、[08-灵动岛交互拓扑](../.scratch/walla-island-pivot/issues/08-design-dynamic-island-topology-and-state-machine.md)、[09-交互原型定稿](../.scratch/walla-island-pivot/issues/09-prototype-dynamic-island-and-auto-task-flow.md)）：Wave 1 起用固定透明 `enableLargerThanScreen` GPU 变形画布 + 共用轻量签名 Swift Helper 替代旧版浮窗小方盒，实现刘海屏无痕融合、无刘海/外接屏细胶囊、光标跟屏、7 种活态、8 级优先级仲裁、刘海贴合 `[对话 | 任务 N]` 顶部统一抽屉与三段式底栏，以及「主窗聚焦时顶部灵动岛保持可见 + 托盘投屏隐身」。
@@ -27,6 +27,4 @@
 
 ## 三、工程边界
 
-- **Always**：宿主边界 Zod `.strict()` 校验；替换旧实现时同步删除死代码并实跑 `npm run check && npm run build && npm test`；保持文档诚实反映当前真实状态（区分已运行底座与待实施波次）。
-- **Ask first**：引入尚未批准的新第三方运行时依赖（已拍板路线包含 `@modelcontextprotocol/sdk` 用于 Wave 5、共用签名 Swift Helper 与隔离在 `utilityProcess` 的 `sherpa-onnx-node` 用于 Wave 1–2，其余新依赖仍需先问）；修改 `src/electron/csp.mjs`；执行 SQLite schema 迁移（v8 → v9+）；新增核心文档外的长期文件。
-- **Never**：向 Renderer 暴露原始 CDP、文件系统或 Shell 能力；关闭用户日常浏览器或标签；覆盖或删除 `data/pi/` 或历史 `usage_records`；未经用户指示执行 `git commit` / `git push`。
+全局防跑偏铁律、信任边界、用户数据隔离、保护用户浏览器与 Git 纪律见 [AGENTS.md](../AGENTS.md)。涉及重大结构或安全面改动时 **Ask first**：引入尚未批准的新第三方运行时依赖（`@modelcontextprotocol/sdk` 已批准用于 Wave 5，其余需先问）、修改 [csp.mjs](../src/electron/csp.mjs)、或执行 SQLite schema 迁移（`v8 → v9+`）。
