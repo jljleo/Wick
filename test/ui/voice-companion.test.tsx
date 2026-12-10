@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, test } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
@@ -165,18 +165,23 @@ describe('island voice listening surface', () => {
     expect(screen.getByRole('button', { name: '取消语音' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '打开麦克风设置' }));
     expect(fake.recordCalls('openVoicePermissionSettings').at(-1)).toEqual([{ kind: 'microphone' }]);
+    expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1);
 
     await setVoice(fake, {
+      phase: 'error',
       error: { code: 'speech_unavailable', message: '语音识别不可用', action: 'open_speech_settings' },
     });
     await userEvent.click(screen.getByRole('button', { name: '打开语音识别设置' }));
     expect(fake.recordCalls('openVoicePermissionSettings').at(-1)).toEqual([{ kind: 'speechRecognition' }]);
+    expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(2);
 
     await setVoice(fake, {
+      phase: 'error',
       error: { code: 'not_configured', message: '请先完成语音设置', action: 'open_voice_settings' },
     });
     await userEvent.click(screen.getByRole('button', { name: '打开语音设置' }));
     expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'settings', settingsSection: 'voice' }]);
+    expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(3);
   });
 });
 
@@ -192,6 +197,60 @@ describe('voice entrypoints outside the island wings', () => {
     await userEvent.click(mic);
     await waitFor(() => expect(useAppStore.getState().lastError).toBe('麦克风被系统禁用。'));
     expect(useAppStore.getState().lastErrorScope).toBe('voice');
+  });
+
+  test('S09-3：语音错误由灵动岛展示引导且恢复正常后清理遗留的 voice 全局错误', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    fake.companionState.surface = 'voice_listening';
+    await boot(fake);
+    render(<CompanionRoot />);
+    const message = '开发模式无法请求系统语音识别，请下载本地模型或运行打包版';
+    await setVoice(fake, {
+      phase: 'error',
+      error: { code: 'native_speech_requires_packaged_app', message, action: 'open_voice_settings' },
+    });
+
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(screen.getByRole('button', { name: '打开语音设置' })).toBeInTheDocument();
+    expect(useAppStore.getState().lastError).toBeNull();
+
+    useAppStore.getState().reportError('voice', new Error('历史语音异常'));
+    expect(useAppStore.getState().lastErrorScope).toBe('voice');
+    await setVoice(fake, { phase: 'idle', error: null });
+    expect(useAppStore.getState().lastError).toBeNull();
+    expect(useAppStore.getState().lastErrorScope).toBeNull();
+  });
+
+  test('pointerdown outside the island shell dismisses voice errors immediately without cancelling active listening', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await boot(fake);
+    render(<CompanionRoot />);
+    await setVoice(fake, {
+      phase: 'error',
+      error: {
+        code: 'native_speech_requires_packaged_app',
+        message: '开发模式无法请求系统语音识别，请下载本地模型或运行打包版',
+        action: 'open_voice_settings',
+      },
+    });
+    expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'voice_listening');
+
+    // 点击岛体内部按钮不得触发外侧关闭，保留「打开语音设置」/「×」自身交互。
+    fireEvent.pointerDown(screen.getByRole('button', { name: '打开语音设置' }));
+    expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(0);
+
+    // 点击透明画布（灵动岛之外）必须立即取消错误态并恢复穿透与静息态。
+    fireEvent.pointerDown(screen.getByTestId('companion-root'));
+    await waitFor(() => expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1));
+    expect(fake.recordCalls('setCompanionMousePassthrough').at(-1)).toEqual([{ ignore: true }]);
+    await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'idle'));
+
+    // 正常聆听期间点击透明画布绝不能取消录音。
+    await setVoice(fake, { phase: 'listening', error: null });
+    fireEvent.pointerDown(screen.getByTestId('companion-root'));
+    expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1);
   });
 
   test('hover peek microphone starts a home capture', async () => {

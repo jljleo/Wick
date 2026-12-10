@@ -149,3 +149,17 @@ export function computeDragWakeZones(
     }];
   });
 }
+
+/** Matches `.island-shell.island-surface-voice_listening.is-voice-error` in Electron coordinates. */
+export function computeVoiceErrorHitRect(bounds: Rect, geometry: IslandDisplayGeometry): Rect {
+  const maxWidth = geometry.form === 'notch' ? 480 : 460;
+  const shellWidth = Math.max(0, Math.min(maxWidth, bounds.width - 24));
+  const padX = geometry.form === 'notch' ? 12 : 4;
+  const width = Math.min(bounds.width, shellWidth + padX * 2);
+  const x = Math.round(bounds.x + (bounds.width - width) / 2);
+  if (geometry.form === 'notch') {
+    const safeTop = Math.max(8, geometry.notchHeight, geometry.safeAreaTop);
+    return { x, y: bounds.y, width, height: safeTop + 50 };
+  }
+  return { x, y: bounds.y, width, height: 58 };
+}

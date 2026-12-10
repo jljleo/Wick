@@ -9,6 +9,7 @@ import {
   ISLAND_CANVAS_MAX_SIZE,
   computeDragWakeZones,
   computeFixedCanvasBounds,
+  computeVoiceErrorHitRect,
   isInteractiveIslandSurface,
   resolveDisplayGeometry,
   resolveIslandSurface,
@@ -1191,6 +1192,8 @@ test('drawer, unread delivery and draft-protected collapse use surface state', a
     assert.equal(tasksDrawer.surface, 'input');
     assert.equal(tasksDrawer.drawerTab, 'tasks');
     assert.equal(tasksDrawer.previewTaskId, null);
+    assert.equal(f.controller.handleCompanionBlur().surface, 'idle', '任务列表失焦后立即收起');
+    assert.equal(f.controller.getState().drawerOpen, false);
     f.calls.length = 0;
     const chatDrawer = f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
     assert.equal(chatDrawer.surface, 'input');
@@ -1320,4 +1323,147 @@ test('island environment counts review and pending work but excludes home and ar
   assert.equal(summarizeIslandEnvironment([queuedHome()], 'home').hasActiveTasks, false);
 
   function queuedHome(): DeliveryTask { return { ...running, id: 'home', status: 'queued' }; }
+});
+
+test('hover_peek clears on blur, main focus, drawer/main transitions, and cursor-outside watchdog', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.attachMain(f.main);
+
+    // 切到其它应用触发 blur 时，hover_peek 必须立刻收回 idle 并恢复穿透。
+    f.controller.setHover(true);
+    assert.equal(f.controller.getState().surface, 'hover_peek');
+    assert.equal(f.controller.handleCompanionBlur().surface, 'idle');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+
+    // 主窗聚焦后再失焦，不得把之前的 hover_peek 复活出来。
+    f.controller.setHover(true);
+    assert.equal(f.controller.handleMainFocus().surface, 'idle');
+    assert.equal(f.controller.handleMainBlur().surface, 'idle');
+
+    // 从 hover_peek 点开抽屉或打开主工作台，随后收起/切走也不得残留 hover_peek。
+    f.controller.setHover(true);
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+
+    f.controller.setHover(true);
+    f.controller.openMainWindow({ view: 'workbench' });
+    assert.equal(f.controller.getState().surface, 'idle');
+  } finally { await f.cleanup(); }
+
+  // 宿主兜底检查：指针离开顶部悬停区后（例如 macOS 漏发 pointerleave），主动收起 hover_peek。
+  const directory = await mkdtemp(join(tmpdir(), 'walla-hover-guard-'));
+  let cursor = { x: 720, y: 20 };
+  const panel: CompanionPanelPort = {
+    getBounds: () => ({ x: 360, y: 0, width: 720, height: 560 }),
+    setBounds() {}, showInactive() {}, show() {}, focus() {}, hide() {},
+    isVisible: () => true, isDestroyed: () => false, sendEvent() {},
+  };
+  const controller = new DualWindowController({
+    directory,
+    screen: {
+      getPrimaryDisplay: () => cloneDisplay(PRIMARY_DISPLAY),
+      getDisplayMatching: () => cloneDisplay(PRIMARY_DISPLAY),
+      getDisplayAtCursor: () => cloneDisplay(PRIMARY_DISPLAY),
+      getAllDisplays: () => [cloneDisplay(PRIMARY_DISPLAY)],
+      getCursorScreenPoint: () => cursor,
+    },
+    shortcuts: { register: () => true, unregister() {} },
+  });
+  try {
+    controller.attachCompanion(panel);
+    controller.setHover(true);
+    assert.equal(controller.getState().surface, 'hover_peek');
+    assert.equal(controller.reconcileHoverCursor().surface, 'hover_peek');
+    cursor = { x: 720, y: 400 };
+    assert.equal(controller.reconcileHoverCursor().surface, 'idle');
+  } finally {
+    await controller.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('computeVoiceErrorHitRect matches notch, pill, and narrow display bounds', () => {
+  const notchRect = computeVoiceErrorHitRect(
+    { x: 396, y: 0, width: 720, height: 560 },
+    { form: 'notch', displayId: 1, notchWidth: 188, notchHeight: 38, safeAreaTop: 38, canvasWidth: 720, canvasHeight: 560 },
+  );
+  assert.deepEqual(notchRect, { x: 504, y: 0, width: 504, height: 88 });
+
+  const pillRect = computeVoiceErrorHitRect(
+    { x: 360, y: 0, width: 720, height: 560 },
+    { form: 'pill', displayId: 2, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560 },
+  );
+  assert.deepEqual(pillRect, { x: 486, y: 0, width: 468, height: 58 });
+
+  const narrowRect = computeVoiceErrorHitRect(
+    { x: 0, y: 0, width: 320, height: 480 },
+    { form: 'pill', displayId: 3, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 320, canvasHeight: 480 },
+  );
+  assert.deepEqual(narrowRect, { x: 8, y: 0, width: 304, height: 58 });
+});
+
+test('blur and main focus invoke onCompanionDismiss for voice listening without dropping dirty drawers', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'walla-dismiss-'));
+  let dismissCalls = 0;
+  let visible = true;
+  const panel: CompanionPanelPort = {
+    getBounds: () => PRIMARY_CANVAS,
+    setBounds() {},
+    showInactive() { visible = true; },
+    show() { visible = true; },
+    focus() {},
+    hide() { visible = false; },
+    isVisible: () => visible,
+    isDestroyed: () => false,
+    sendEvent() {},
+  };
+  const main: MainWindowPort = {
+    show() {}, hide() {}, focus() {}, isMinimized: () => false, restore() {}, isDestroyed: () => false, sendEvent() {},
+  };
+  const controller = new DualWindowController({
+    directory,
+    screen: {
+      getPrimaryDisplay: () => cloneDisplay(PRIMARY_DISPLAY),
+      getDisplayMatching: () => cloneDisplay(PRIMARY_DISPLAY),
+      getDisplayAtCursor: () => cloneDisplay(PRIMARY_DISPLAY),
+      getAllDisplays: () => [cloneDisplay(PRIMARY_DISPLAY)],
+    },
+    shortcuts: { register: () => true, unregister() {} },
+    onCompanionDismiss: () => {
+      dismissCalls += 1;
+      controller.setVoiceListeningActive(false);
+    },
+  });
+  try {
+    controller.attachCompanion(panel);
+    controller.attachMain(main);
+
+    controller.handleCompanionBlur();
+    controller.handleMainFocus();
+    controller.handleMainBlur();
+    assert.equal(dismissCalls, 0);
+
+    // 即使底层抽屉存在未保存草稿，blur 仍触发 onCompanionDismiss 清理语音错误并保留草稿抽屉。
+    controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    controller.setDraftDirty(true);
+    controller.setVoiceListeningActive(true);
+    assert.equal(controller.getState().surface, 'voice_listening');
+    const afterBlur = controller.handleCompanionBlur();
+    assert.equal(dismissCalls, 1);
+    assert.equal(afterBlur.surface, 'input');
+    assert.equal(afterBlur.drawerOpen, true);
+
+    controller.setDraftDirty(false);
+    controller.handleSurface({ action: 'collapse' });
+    controller.setVoiceListeningActive(true);
+    assert.equal(controller.getState().surface, 'voice_listening');
+    const afterMainFocus = controller.handleMainFocus();
+    assert.equal(dismissCalls, 2);
+    assert.equal(afterMainFocus.surface, 'idle');
+  } finally {
+    await controller.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
 });

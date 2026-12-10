@@ -776,6 +776,14 @@ describe('WALLA dynamic island shell', () => {
     await waitFor(() => expect(fake.recordCalls('setCompanionHover').at(-1)).toEqual([{ hovering: true }]), { timeout: 600 });
     await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'hover_peek'));
     expect(document.activeElement).toBe(document.body);
+    // 移出 hover_peek 后必须真正向主进程发 hovering:false 并回到 idle，不得永久卡在顶部。
+    fireEvent.pointerLeave(screen.getByTestId('companion-root'));
+    await waitFor(() => expect(fake.recordCalls('setCompanionHover').at(-1)).toEqual([{ hovering: false }]), { timeout: 600 });
+    await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'idle'));
+
+    // 重新悬停并点击四个快捷入口。
+    fireEvent.pointerMove(screen.getByRole('button', { name: 'WALLA 灵动岛' }));
+    await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'hover_peek'), { timeout: 600 });
 
     await userEvent.click(screen.getByRole('button', { name: '文字输入' }));
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'chat', focus: true }]);

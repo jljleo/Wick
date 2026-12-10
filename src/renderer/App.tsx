@@ -142,6 +142,16 @@ function AppContent() {
   }, [role, voiceState?.phase]);
 
   useEffect(() => {
+    if (role === 'companion' || voiceState?.phase !== 'error') return;
+    const dismissVoiceErrorOnPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('[data-voice-trigger="true"]')) return;
+      void getDesktopApi().cancelVoiceCapture().catch(() => {});
+    };
+    window.addEventListener('pointerdown', dismissVoiceErrorOnPointerDown, true);
+    return () => window.removeEventListener('pointerdown', dismissVoiceErrorOnPointerDown, true);
+  }, [role, voiceState?.phase]);
+
+  useEffect(() => {
     if (role === 'companion') return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || quickLookTaskId !== null) return;

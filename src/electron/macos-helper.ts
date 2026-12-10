@@ -20,6 +20,7 @@ import type {
   HelperPermissionState,
   HelperPlaybackEndedReason,
   HelperUserTakeoverEvent,
+  HelperRect,
   HelperRequest,
   HelperSpeechPermissions,
   HelperStatus,
@@ -102,6 +103,7 @@ export interface MacosHelperSupervisorOptions {
   onNativeSttError?: (error: { code: HelperSttErrorCode; message: string }) => void;
   onPlaybackEnded?: (reason: HelperPlaybackEndedReason) => void;
   onUserTakeover?: (event: HelperUserTakeoverEvent['data']) => void;
+  onOutsideClick?: (cursor: { x: number; y: number }) => void;
   logger?: MacosHelperLogger;
 }
 
@@ -152,6 +154,7 @@ export class MacosHelperSupervisor {
   readonly #onNativeSttError?: (error: { code: HelperSttErrorCode; message: string }) => void;
   readonly #onPlaybackEnded?: (reason: HelperPlaybackEndedReason) => void;
   readonly #onUserTakeover?: (event: HelperUserTakeoverEvent['data']) => void;
+  readonly #onOutsideClick?: (cursor: { x: number; y: number }) => void;
   readonly #voiceHotkeyListeners = new Set<(action: HelperVoiceHotkeyAction) => void>();
   readonly #audioChunkListeners = new Set<(chunk: MacosHelperAudioChunk) => void>();
   readonly #audioLevelListeners = new Set<(rmsLevel: number) => void>();
@@ -160,6 +163,7 @@ export class MacosHelperSupervisor {
   readonly #nativeSttErrorListeners = new Set<(error: { code: HelperSttErrorCode; message: string }) => void>();
   readonly #playbackEndedListeners = new Set<(reason: HelperPlaybackEndedReason) => void>();
   readonly #userTakeoverListeners = new Set<(event: HelperUserTakeoverEvent['data']) => void>();
+  readonly #outsideClickListeners = new Set<(cursor: { x: number; y: number }) => void>();
   #voiceHotkey: { key: HelperVoiceKey; holdMs: number } | null = null;
   readonly #logger: MacosHelperLogger;
 
@@ -204,6 +208,7 @@ export class MacosHelperSupervisor {
     this.#onNativeSttError = options.onNativeSttError;
     this.#onPlaybackEnded = options.onPlaybackEnded;
     this.#onUserTakeover = options.onUserTakeover;
+    this.#onOutsideClick = options.onOutsideClick;
     this.#logger = options.logger ?? defaultLogger;
     this.#status = this.#platform === 'darwin' ? 'degraded' : 'unsupported';
   }
@@ -257,6 +262,17 @@ export class MacosHelperSupervisor {
       zones,
     };
     await this.#request(request);
+  }
+
+  async setOutsideClickGuard(input: { active: boolean; excludeRect?: HelperRect }): Promise<void> {
+    await this.#requireReady();
+    await this.#request({
+      v: HELPER_PROTOCOL_VERSION,
+      id: randomUUID(),
+      cmd: 'set_outside_click_guard',
+      active: input.active,
+      ...(input.excludeRect ? { excludeRect: input.excludeRect } : {}),
+    });
   }
 
   async ping(): Promise<boolean> {
@@ -315,6 +331,11 @@ export class MacosHelperSupervisor {
   onUserTakeover(listener: (event: HelperUserTakeoverEvent['data']) => void): () => void {
     this.#userTakeoverListeners.add(listener);
     return () => { this.#userTakeoverListeners.delete(listener); };
+  }
+
+  onOutsideClick(listener: (cursor: { x: number; y: number }) => void): () => void {
+    this.#outsideClickListeners.add(listener);
+    return () => { this.#outsideClickListeners.delete(listener); };
   }
 
   /** Sends one desktop-control command and enforces the reply shape at the trust boundary. */
@@ -679,6 +700,10 @@ export class MacosHelperSupervisor {
     }
     if (message.event === 'user_takeover') {
       this.#dispatch('onUserTakeover', this.#onUserTakeover, this.#userTakeoverListeners, message.data);
+      return;
+    }
+    if (message.event === 'outside_click') {
+      this.#dispatch('onOutsideClick', this.#onOutsideClick, this.#outsideClickListeners, message.cursor);
       return;
     }
     this.#dispatch('onPlaybackEnded', this.#onPlaybackEnded, this.#playbackEndedListeners, message.reason);

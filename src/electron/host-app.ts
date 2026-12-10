@@ -24,6 +24,7 @@ import { BrowserPeerSession } from '../browser/browser-peer.ts';
 import { resolveLegacyUserDataDir } from './profile-paths.ts';
 import type { Rect } from './window-topology.ts';
 import { DualWindowController } from './window-topology.ts';
+import { computeVoiceErrorHitRect } from './island-machine.ts';
 import { WindowShell } from './window-shell.ts';
 import { HotkeyArbiter } from './hotkey-arbiter.ts';
 import type { DesktopControlBanner } from './companion-state.ts';
@@ -258,6 +259,7 @@ export class HostApp {
   #voiceModels: VoiceModelManager | null = null;
   #voiceUnsubscribers: Array<() => void> = [];
   #voiceHotkeyApplied: string | null = null;
+  #outsideClickGuardKey: string | null = null;
   #arbiter: HotkeyArbiter;
   #home: HomeCoordinator | null = null;
   #voiceCoordinator: VoiceCoordinator | null = null;
@@ -345,6 +347,7 @@ export class HostApp {
         getDisplayMatching: bounds => os.display.getDisplayMatching(bounds),
         getDisplayAtCursor: () => os.display.getDisplayNearestPoint(os.display.getCursorScreenPoint()),
         getAllDisplays: () => os.display.getAllDisplays(),
+        getCursorScreenPoint: () => os.display.getCursorScreenPoint(),
       },
       shortcuts: this.#arbiter.shortcutsPort(),
       onEnsureCompanionPanel: () => { void this.#shell.openCompanionWindow(); },
@@ -362,6 +365,7 @@ export class HostApp {
         if (active) void this.#autoContext?.noteSummonTarget?.();
         else this.#autoContext?.clearSummonTarget?.();
       },
+      onCompanionDismiss: () => { this.#dismissVoiceError(); },
     });
     await this.#companion.load();
     const hotkeyState = this.#companion.registerHotkey();
@@ -392,10 +396,12 @@ export class HostApp {
       onDragState: state => { this.#companion?.setDragState(state); this.#syncDragZones(); },
       onStatusChanged: status => {
         this.#companion?.setHelperStatus(status);
+        this.#outsideClickGuardKey = null;
         if (status === 'ready') {
           this.#voiceHotkeyApplied = null;
           this.#syncVoiceHotkey();
           void refreshHelperGeometry().catch(() => {});
+          this.#syncOutsideClickGuard();
         }
         applyHelperStatusToVoice(status, this.#voice);
       },
@@ -561,6 +567,7 @@ export class HostApp {
       this.#companion?.handleDisplayChange(this.#os.display.getAllDisplays());
       this.#syncCursorTimer();
       this.#syncDragZones();
+      this.#syncOutsideClickGuard();
     };
     os.display.on('display-metrics-changed', this.#displayChangeListener);
     os.display.on('display-added', this.#displayChangeListener);
@@ -656,6 +663,7 @@ export class HostApp {
     });
     await attempt('voice', async () => {
       this.#voiceHotkeyApplied = null;
+      this.#outsideClickGuardKey = null;
       for (const unsubscribe of this.#voiceUnsubscribers) unsubscribe();
       this.#voiceUnsubscribers = [];
       this.#voiceCoordinator?.dispose();
@@ -772,6 +780,10 @@ export class HostApp {
         helper.onNativeSttFinal(text => { void voice.handleNativeSttFinal(text).catch(() => {}); }),
         helper.onNativeSttError(error => { voice.handleNativeSttError(error); }),
         helper.onPlaybackEnded(reason => { voice.handlePlaybackEnded(reason); }),
+        helper.onOutsideClick(() => {
+          this.#outsideClickGuardKey = null;
+          this.#dismissVoiceError();
+        }),
       );
     }
     this.#syncVoiceHotkey();
@@ -910,21 +922,55 @@ export class HostApp {
   }
 
   #broadcastVoiceState(snapshot: VoiceStateSnapshot): void {
-    // Short voice errors still own the island for a moment, but must never hijack global Escape.
-    const islandActive = snapshot.phase === 'starting'
+    // 语音错误短时在灵动岛展示引导（可自动收回或点按钮/×关闭），但绝不劫持全局 Escape。
+    const captureActive = snapshot.phase === 'starting'
       || snapshot.phase === 'listening'
-      || snapshot.phase === 'transcribing'
-      || (snapshot.phase === 'error' && Boolean(snapshot.error));
-    const mainFocused = this.#companion?.isMainFocused() ?? false;
-    const escapeCaptureActive = snapshot.phase === 'starting' || snapshot.phase === 'listening'
-      || snapshot.phase === 'transcribing'
-      || (snapshot.phase === 'error' && Boolean(snapshot.error) && !mainFocused);
+      || snapshot.phase === 'transcribing';
+    const islandActive = captureActive || (snapshot.phase === 'error' && Boolean(snapshot.error));
     this.#companion?.setVoiceListeningActive(islandActive);
-    this.#syncVoiceEscapeShortcut(escapeCaptureActive);
+    this.#syncOutsideClickGuard(snapshot);
+    this.#syncVoiceEscapeShortcut(captureActive);
     for (const window of [this.#windows.companion, this.#windows.main]) {
       if (window && !window.isDestroyed()) window.webContents.send(IPC_EVENTS.voiceState, snapshot);
     }
     this.#syncVoiceHotkey();
+  }
+
+  #dismissVoiceError(): boolean {
+    const voice = this.#voice;
+    if (!voice || !voice.dismissError()) return false;
+    this.#voiceCoordinator?.clearPendingContext();
+    return true;
+  }
+
+  #syncOutsideClickGuard(snapshot = this.#voice?.getState()): void {
+    const helper = this.#helper;
+    if (!helper || helper.getStatus() !== 'ready') {
+      this.#outsideClickGuardKey = null;
+      return;
+    }
+    const state = this.#companion?.getState();
+    const shouldArm = Boolean(
+      !this.#closed
+      && !this.#closing
+      && snapshot?.phase === 'error'
+      && snapshot.error
+      && state?.surface === 'voice_listening',
+    );
+    if (!shouldArm) {
+      if (this.#outsideClickGuardKey !== null) {
+        this.#outsideClickGuardKey = null;
+        void helper.setOutsideClickGuard({ active: false }).catch(() => {});
+      }
+      return;
+    }
+    const excludeRect = computeVoiceErrorHitRect(state!.bounds, state!.displayGeometry);
+    const key = `${excludeRect.x},${excludeRect.y},${excludeRect.width},${excludeRect.height}`;
+    if (this.#outsideClickGuardKey === key) return;
+    this.#outsideClickGuardKey = key;
+    void helper.setOutsideClickGuard({ active: true, excludeRect }).catch(() => {
+      if (this.#outsideClickGuardKey === key) this.#outsideClickGuardKey = null;
+    });
   }
 
   #syncVoiceEscapeShortcut(active: boolean): void {

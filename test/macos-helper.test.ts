@@ -148,6 +148,9 @@ function defaultResponder(displays: HelperDisplayMetrics[] = [notchDisplay]): Fa
       case 'set_drag_zones':
         respondOk(child, request, { zones: request.zones.length });
         return;
+      case 'set_outside_click_guard':
+        respondOk(child, request, { active: request.active });
+        return;
       case 'set_voice_hotkey':
         respondOk(child, request, { key: request.key, holdMs: request.holdMs });
         return;
@@ -649,6 +652,36 @@ test('real macOS helper satisfies the NDJSON contract and exits cleanly', {
       message?.kind === 'response' && message?.id === 'stop-playback-1');
     assert.equal(stoppedPlayback.ok, true);
 
+    harness.send({
+      v: 1,
+      id: 'guard-on-1',
+      cmd: 'set_outside_click_guard',
+      active: true,
+      excludeRect: { x: 400, y: 0, width: 480, height: 88 },
+    });
+    const guardOn = await harness.waitForMessage(message =>
+      message?.kind === 'response' && message?.id === 'guard-on-1');
+    assert.equal(guardOn.ok, true);
+    assert.equal(typeof guardOn.data.active, 'boolean');
+
+    harness.send({
+      v: 1,
+      id: 'guard-bad-1',
+      cmd: 'set_outside_click_guard',
+      active: true,
+      excludeRect: null,
+    });
+    const guardBad = await harness.waitForMessage(message =>
+      message?.kind === 'response' && message?.id === 'guard-bad-1');
+    assert.equal(guardBad.ok, false);
+    assert.equal(guardBad.error.code, 'invalid_guard');
+
+    harness.send({ v: 1, id: 'guard-off-1', cmd: 'set_outside_click_guard', active: false });
+    const guardOff = await harness.waitForMessage(message =>
+      message?.kind === 'response' && message?.id === 'guard-off-1');
+    assert.equal(guardOff.ok, true);
+    assert.equal(guardOff.data.active, false);
+
     harness.sendRaw('{"v":1,"id":"bad",\n');
     const bad = await harness.waitForMessage(message =>
       message?.kind === 'response' && message?.ok === false);
@@ -693,6 +726,21 @@ test('voice request and event contracts are strict', () => {
   assert.equal(request({ ...base, cmd: 'play_pcm', sampleRate: 0, pcmBase64: 'AA==', final: true }), false);
   assert.equal(request({ ...base, cmd: 'play_pcm', sampleRate: 16_000, pcmBase64: 'AA==', final: true, extra: 1 }), false);
   assert.equal(request({ ...base, cmd: 'stop_playback' }), true);
+  assert.equal(request({
+    ...base,
+    cmd: 'set_outside_click_guard',
+    active: true,
+    excludeRect: { x: 100, y: 0, width: 480, height: 88 },
+  }), true);
+  assert.equal(request({ ...base, cmd: 'set_outside_click_guard', active: false }), true);
+  assert.equal(request({ ...base, cmd: 'set_outside_click_guard', active: true, extra: 1 }), false);
+  assert.equal(request({
+    ...base,
+    cmd: 'set_outside_click_guard',
+    active: true,
+    excludeRect: { x: 0, y: 0, width: -1, height: 40 },
+  }), false);
+  assert.equal(request({ ...base, cmd: 'set_outside_click_guard', active: true, excludeRect: null }), false);
 
   assert.equal(event({ v: 1, kind: 'event', event: 'ready', capabilities: ['native_speech'] }), true);
   assert.equal(event({ v: 1, kind: 'event', event: 'voice_hotkey', action: 'ptt_start' }), true);
@@ -732,6 +780,8 @@ test('voice request and event contracts are strict', () => {
   }), false);
   assert.equal(event({ v: 1, kind: 'event', event: 'playback_ended', reason: 'completed' }), true);
   assert.equal(event({ v: 1, kind: 'event', event: 'playback_ended', reason: 'paused' }), false);
+  assert.equal(event({ v: 1, kind: 'event', event: 'outside_click', cursor: { x: 120, y: 340 } }), true);
+  assert.equal(event({ v: 1, kind: 'event', event: 'outside_click', cursor: { x: '120', y: 340 } }), false);
 });
 
 test('supervisor forwards voice events, drops invalid ones, and reports native speech availability', async () => {
@@ -743,6 +793,7 @@ test('supervisor forwards voice events, drops invalid ones, and reports native s
   const finals: string[] = [];
   const errors: Array<{ code: string; message: string }> = [];
   const playback: string[] = [];
+  const outsideClicks: Array<{ x: number; y: number }> = [];
   f.supervisor.onVoiceHotkey(action => hotkeys.push(action));
   f.supervisor.onAudioChunk(chunk => chunks.push({
     sampleRate: chunk.sampleRate,
@@ -754,6 +805,7 @@ test('supervisor forwards voice events, drops invalid ones, and reports native s
   f.supervisor.onNativeSttFinal(text => finals.push(text));
   f.supervisor.onNativeSttError(error => errors.push({ code: error.code, message: error.message }));
   f.supervisor.onPlaybackEnded(reason => playback.push(reason));
+  f.supervisor.onOutsideClick(cursor => outsideClicks.push(cursor));
   try {
     assert.equal(await f.supervisor.start(), 'ready');
     assert.equal(f.supervisor.hasNativeSpeech(), true);
@@ -781,7 +833,8 @@ test('supervisor forwards voice events, drops invalid ones, and reports native s
       message: 'no dictation pack',
     });
     child.send({ v: 1, kind: 'event', event: 'playback_ended', reason: 'completed' });
-    await waitFor(() => playback.length === 1 && finals.length === 1, 'voice events were not forwarded');
+    child.send({ v: 1, kind: 'event', event: 'outside_click', cursor: { x: 240, y: 420 } });
+    await waitFor(() => playback.length === 1 && finals.length === 1 && outsideClicks.length === 1, 'voice events were not forwarded');
 
     assert.deepEqual(hotkeys, ['ptt_start']);
     assert.deepEqual(chunks, [{ sampleRate: 16_000, rmsLevel: 0.42, bytes: 4 }]);
@@ -790,6 +843,22 @@ test('supervisor forwards voice events, drops invalid ones, and reports native s
     assert.deepEqual(finals, ['你好，世界']);
     assert.deepEqual(errors, [{ code: 'native_offline_unavailable', message: 'no dictation pack' }]);
     assert.deepEqual(playback, ['completed']);
+    assert.deepEqual(outsideClicks, [{ x: 240, y: 420 }]);
+
+    await f.supervisor.setOutsideClickGuard({
+      active: true,
+      excludeRect: { x: 360, y: 0, width: 468, height: 58 },
+    });
+    await f.supervisor.setOutsideClickGuard({ active: false });
+    const guardRequests = child.writes
+      .join('')
+      .split('\n')
+      .filter(line => line.includes('"cmd":"set_outside_click_guard"'))
+      .map(line => JSON.parse(line) as { id?: string; active: boolean; excludeRect?: unknown });
+    assert.deepEqual(guardRequests, [
+      { v: 1, id: guardRequests[0]?.id, cmd: 'set_outside_click_guard', active: true, excludeRect: { x: 360, y: 0, width: 468, height: 58 } },
+      { v: 1, id: guardRequests[1]?.id, cmd: 'set_outside_click_guard', active: false },
+    ]);
 
     const warningsBefore = f.logs.filter(log => log.level === 'warn').length;
     child.send({ v: 1, kind: 'event', event: 'audio_chunk', pcmBase64: 'AA==', sampleRate: 16_000, rmsLevel: 9 });
@@ -1014,6 +1083,12 @@ test('Swift helper keeps dataPlayedBack callback, preserves attachment on engine
   assert.ok(unfinalizedBody, 'unconditional `if !finalize` branch missing in stopAudioCapture');
   assert.ok(unfinalizedBody.includes('recognitionTask?.cancel()'), 'if !finalize must cancel recognitionTask');
   assert.ok(unfinalizedBody.includes('sttSession += 1'), 'if !finalize must advance sttSession');
+
+  // 4. Outside-click guard command and teardown in finish().
+  assert.ok(swift.includes('case "set_outside_click_guard":'), 'main.swift must handle set_outside_click_guard');
+  const finishBody = swift.match(/private func finish\(_ code: Int32\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(finishBody, 'finish() not found in main.swift');
+  assert.ok(finishBody.includes('stopOutsideClickGuard()'), 'finish() must tear down outsideClickMonitor');
 });
 
 test('S06-6~S06-9：TTS 归属校验、空闲静默、无条件 reset、左右 Option 掩码与尾音 flush', () => {

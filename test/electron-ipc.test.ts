@@ -1425,10 +1425,11 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const failedCapture = await value('voice:start-capture', { target: { kind: 'home' } }) as VoiceSnapshot;
     assert.equal(failedCapture.phase, 'error', '无麦克风授权时必须降级为可见错误而不是抛出异常');
     assert.equal(failedCapture.error?.code, 'microphone_denied');
+    assert.equal((await value('window:companion-state') as { surface: string }).surface, 'voice_listening', '语音错误须在灵动岛短时展示引导横幅');
     assert.equal(harness.shortcuts.has('Escape'), false, '错误横幅期间不得劫持全局 Escape');
-    assert.equal(harness.shortcuts.has('Escape'), false);
     await value('voice:cancel-capture');
     await until(() => !harness.shortcuts.has('Escape'));
+    assert.equal((await value('window:companion-state') as { surface: string }).surface, 'idle', '取消语音后灵动岛立即回到静息态');
     assert.equal((await value('voice:get-state') as VoiceSnapshot).phase, 'idle');
     const cancelledVoice = await value('voice:cancel-capture') as VoiceSnapshot;
     assert.equal(cancelledVoice.phase, 'idle');
@@ -2133,4 +2134,290 @@ test('S05-12：Home IPC 三通道精确校验并以独立协调器读写', async
   await assert.rejects(async () => handlers.get('sendHomeMessage')?.({ text: 'x', extra: true }), /Unrecognized|unrecognized|Invalid/i);
   await assert.rejects(async () => handlers.get('reassignContinuedTask')?.({ dispatchId: 'not-a-uuid' }), /UUID|uuid|Invalid/i);
   await assert.rejects(async () => handlers.get('sendHomeMessage')?.({ text: 'x'.repeat(20001) }), /20000|too_big|too large/i);
+});
+
+test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦或主窗聚焦时立即收回（不影响正常录音）', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-voice-dismiss-'));
+  await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
+  await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
+  await mkdir(join(root, 'dist', 'native'), { recursive: true });
+  await writeFile(join(root, 'dist', 'native', 'walla-helper'), '#!/bin/sh\n');
+  const profile = join(root, 'profile');
+  const app = new EventEmitter();
+  const handlers = new Map<string, (event: unknown, input: unknown) => Promise<{ ok: boolean; value?: unknown; error?: { code: string; message: string } }>>();
+  const windows: Array<{
+    emitter: EventEmitter;
+    visible: boolean;
+    bounds: { x: number; y: number; width: number; height: number };
+    webContents: EventEmitter & {
+      id: number;
+      mainFrame: { url: string };
+      isDestroyed(): boolean;
+      isDevToolsFocused(): boolean;
+      focus(): void;
+      send(channel: string, payload: unknown): void;
+      setWindowOpenHandler(): void;
+    };
+  }> = [];
+  const guardCalls: Array<{ active: boolean; excludeRect?: unknown }> = [];
+  let speechRecognition: 'not-determined' | 'granted' = 'not-determined';
+  let helperChild: {
+    stdin: PassThrough;
+    stdout: PassThrough;
+    stderr: PassThrough;
+    emit(event: string, ...args: unknown[]): boolean;
+    on(event: string, listener: (...args: unknown[]) => void): unknown;
+    removeAllListeners(event?: string): unknown;
+    kill(): boolean;
+    emitOutsideClick(x: number, y: number): void;
+  } | null = null;
+  let helperHotkeyReceived = false;
+
+  const createMockHelper = () => {
+    const emitter = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const send = (message: unknown) => {
+      stdout.write(`${JSON.stringify(message)}\n`);
+    };
+    let buffer = '';
+    stdin.on('data', chunk => {
+      buffer += chunk.toString();
+      for (;;) {
+        const idx = buffer.indexOf('\n');
+        if (idx < 0) break;
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line) continue;
+        const req = JSON.parse(line) as { id: string; cmd: string; active?: boolean; excludeRect?: unknown };
+        if (req.cmd === 'get_displays') {
+          send({
+            v: 1, kind: 'response', id: req.id, ok: true,
+            data: [{
+              displayId: 1,
+              bounds: testDisplay.bounds,
+              safeAreaTop: 0,
+              hasNotch: false,
+              notchRect: null,
+              auxiliaryTopLeft: null,
+              auxiliaryTopRight: null,
+            }],
+          });
+        } else if (req.cmd === 'set_drag_zones') {
+          send({ v: 1, kind: 'response', id: req.id, ok: true, data: { zones: 1 } });
+        } else if (req.cmd === 'set_voice_hotkey') {
+          helperHotkeyReceived = true;
+          send({ v: 1, kind: 'response', id: req.id, ok: true, data: { key: 'right_option', holdMs: 300 } });
+        } else if (req.cmd === 'get_speech_permissions') {
+          send({ v: 1, kind: 'response', id: req.id, ok: true, data: { microphone: 'granted', speechRecognition } });
+        } else if (req.cmd === 'set_outside_click_guard') {
+          guardCalls.push({ active: Boolean(req.active), ...(req.excludeRect ? { excludeRect: req.excludeRect } : {}) });
+          send({ v: 1, kind: 'response', id: req.id, ok: true, data: { active: Boolean(req.active) } });
+        } else if (req.cmd === 'start_audio_capture') {
+          send({ v: 1, kind: 'response', id: req.id, ok: true, data: { started: true } });
+        } else if (req.cmd === 'stop_audio_capture' || req.cmd === 'cancel_audio_capture' || req.cmd === 'stop_playback') {
+          send({ v: 1, kind: 'response', id: req.id, ok: true, data: {} });
+        } else if (req.cmd === 'shutdown') {
+          send({ v: 1, kind: 'response', id: req.id, ok: true, data: { ok: true } });
+          queueMicrotask(() => emitter.emit('exit', 0, null));
+        }
+      }
+    });
+    queueMicrotask(() => {
+      send({ v: 1, kind: 'event', event: 'ready', capabilities: ['display_geometry', 'drag_monitor', 'native_speech'] });
+    });
+    helperChild = Object.assign(emitter, {
+      stdin,
+      stdout,
+      stderr,
+      kill: () => {
+        emitter.emit('exit', null, 'SIGKILL');
+        return true;
+      },
+      emitOutsideClick: (x: number, y: number) => {
+        send({ v: 1, kind: 'event', event: 'outside_click', cursor: { x, y } });
+      },
+    });
+    return helperChild;
+  };
+
+  let nextWebId = 1;
+  const hostApp = createHostApp({
+    platform: 'darwin',
+    app: Object.assign(app, {
+      isPackaged: false,
+      setName() {},
+      setPath() {},
+      getPath: (name: string) => name === 'appData' ? root : profile,
+      getAppPath: () => root,
+      requestSingleInstanceLock: () => true,
+      whenReady: async () => {},
+      quit() {},
+    }) as unknown as HostOs['app'],
+    protocol: { registerSchemesAsPrivileged() {}, handle() {} } as unknown as HostOs['protocol'],
+    createWindow: options => {
+      const emitter = new EventEmitter();
+      const webContents = Object.assign(new EventEmitter(), {
+        id: nextWebId++,
+        mainFrame: { url: 'goallead://app/index.html' },
+        isDestroyed: () => false,
+        isDevToolsFocused: () => false,
+        focus() {},
+        send() {},
+        setWindowOpenHandler() {},
+      });
+      const win = {
+        emitter,
+        visible: false,
+        bounds: {
+          x: typeof options.x === 'number' ? options.x : 0,
+          y: typeof options.y === 'number' ? options.y : 0,
+          width: typeof options.width === 'number' ? options.width : 260,
+          height: typeof options.height === 'number' ? options.height : 48,
+        },
+        webContents,
+      };
+      windows.push(win);
+      return Object.assign(emitter, {
+        loadURL: async (url: string) => { webContents.mainFrame.url = url; },
+        isDestroyed: () => false,
+        isVisible: () => win.visible,
+        isMinimized: () => false,
+        isMaximized: () => false,
+        getBounds: () => ({ ...win.bounds }),
+        setBounds: (next: { x: number; y: number; width: number; height: number }) => { win.bounds = { ...next }; },
+        show: () => { win.visible = true; },
+        hide: () => { win.visible = false; },
+        focus() {},
+        restore() {},
+        showInactive: () => { win.visible = true; },
+        moveTop() {},
+        setAlwaysOnTop() {},
+        setVisibleOnAllWorkspaces() {},
+        setIgnoreMouseEvents() {},
+        webContents,
+      }) as unknown as HostWindow;
+    },
+    createTray: () => ({ setToolTip() {}, setContextMenu() {}, on() {}, destroy() {} }) as unknown as HostTray,
+    nativeImage: { createFromBitmap: () => ({ setTemplateImage() {} }) } as unknown as HostOs['nativeImage'],
+    menu: { build: () => ({}) as HostMenu, setApplicationMenu() {} },
+    dialog: { showErrorBox() {} },
+    globalShortcut: { register: () => true, unregister() {} },
+    ipcMain: {
+      handle: (channel: string, fn: (event: unknown, input: unknown) => Promise<{ ok: boolean; value?: unknown; error?: { code: string; message: string } }>) => {
+        handlers.set(channel, fn);
+      },
+      removeHandler: (channel: string) => { handlers.delete(channel); },
+    } as unknown as HostOs['ipcMain'],
+    display: Object.assign(new EventEmitter(), {
+      getPrimaryDisplay: () => testDisplay,
+      getDisplayMatching: () => testDisplay,
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+      getDisplayNearestPoint: () => testDisplay,
+      getAllDisplays: () => [testDisplay],
+    }) as unknown as HostOs['display'],
+    screen: {
+      getPermissionStatus: () => 'granted',
+      openPermissionSettings: async () => {},
+      listWindows: async () => [],
+      captureCursorDisplay: async () => ({ label: '屏幕', png: Buffer.from('') }),
+      captureWindow: async () => ({ label: '窗口', png: Buffer.from('') }),
+    } as unknown as HostOs['screen'],
+    shell: { openExternal: async () => {} } as unknown as HostOs['shell'],
+    forkUtilityProcess: () => { throw new Error('测试中不应启动真实 Agent 子进程'); },
+    spawnNativeHelper: () => createMockHelper() as never,
+    voicePermission: {
+      requestMicrophonePermission: async () => 'granted',
+      openPermissionSettings: async () => {},
+    },
+  }, {
+    env: { ...process.env, GOALLEAD_BRIDGE_PORT: '0', GOALLEAD_USER_DATA_DIR: undefined, GOALLEAD_VOICE_SMOKE_MOCK: undefined },
+    createAgentRuntime: () => ({
+      load: async () => {},
+      shutdown: async () => {},
+      refresh: async () => ({
+        settings: { version: 3, agent: { provider: '', model: '', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 },
+        catalog: [], locked: false, configurationLocked: false, available: false, detail: '', auth: { state: 'idle' }, authProvider: null,
+      }),
+      snapshot: () => ({
+        settings: { version: 3, agent: { provider: '', model: '', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 },
+        catalog: [], locked: false, configurationLocked: false, available: false, detail: '', auth: { state: 'idle' }, authProvider: null,
+      }),
+    }) as unknown as HostAgentRuntime,
+  });
+
+  try {
+    await hostApp.start();
+    await until(() => helperHotkeyReceived && windows.length === 2);
+    const companion = windows[0]!;
+    const main = windows[1]!;
+    const trusted = { sender: companion.webContents, senderFrame: companion.webContents.mainFrame };
+    const callValue = async (channel: string, input?: unknown) => {
+      const result = await handlers.get(channel)!(trusted, input);
+      assert.ok(result.ok, JSON.stringify(result));
+      return result.value;
+    };
+
+    // 1. 开发模式未授权系统语音识别报错 -> 布防 outside_click 哨兵，然后被 helper outside_click 立即收回。
+    const err1 = await callValue('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' }) as VoiceStateSnapshot;
+    assert.equal(err1.phase, 'error');
+    assert.equal(err1.error?.code, 'native_speech_requires_packaged_app');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'voice_listening');
+    await until(() => guardCalls.some(item => item.active === true));
+    assert.deepEqual(guardCalls.at(-1), { active: true, excludeRect: { x: 486, y: 0, width: 468, height: 58 } });
+
+    helperChild!.emitOutsideClick(120, 480);
+    await until(async () => (await callValue('voice:get-state') as VoiceStateSnapshot).phase === 'idle');
+    assert.equal((await callValue('voice:get-state') as VoiceStateSnapshot).error, null);
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle');
+
+    // 2. companion blur 立即收回语音错误并卸载哨兵。
+    await callValue('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' });
+    await until(() => guardCalls.filter(item => item.active).length === 2);
+    companion.emitter.emit('blur');
+    assert.equal((await callValue('voice:get-state') as VoiceStateSnapshot).phase, 'idle');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle');
+    await until(() => guardCalls.at(-1)?.active === false);
+
+    // 3. app did-resign-active 立即收回语音错误。
+    await callValue('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' });
+    await until(() => guardCalls.filter(item => item.active).length === 3);
+    app.emit('did-resign-active');
+    assert.equal((await callValue('voice:get-state') as VoiceStateSnapshot).phase, 'idle');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle');
+    await until(() => guardCalls.at(-1)?.active === false);
+
+    // 4. main focus 立即收回语音错误。
+    await callValue('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' });
+    await until(() => guardCalls.filter(item => item.active).length === 4);
+    main.emitter.emit('focus');
+    assert.equal((await callValue('voice:get-state') as VoiceStateSnapshot).phase, 'idle');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle');
+    await until(() => guardCalls.at(-1)?.active === false);
+    main.emitter.emit('blur');
+
+    // 5. 显式 cancelCapture 也会卸载哨兵。
+    await callValue('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' });
+    await until(() => guardCalls.filter(item => item.active).length === 5);
+    await callValue('voice:cancel-capture');
+    await until(() => guardCalls.at(-1)?.active === false);
+
+    // 6. 正常 listening 期间不布防哨兵，且 outside_click / blur / main focus 均不得打断录音。
+    speechRecognition = 'granted';
+    const guardCountBeforeListening = guardCalls.length;
+    const listening = await callValue('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' }) as VoiceStateSnapshot;
+    assert.equal(listening.phase, 'listening');
+    assert.equal(guardCalls.length, guardCountBeforeListening);
+    helperChild!.emitOutsideClick(120, 480);
+    companion.emitter.emit('blur');
+    main.emitter.emit('focus');
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal((await callValue('voice:get-state') as VoiceStateSnapshot).phase, 'listening');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'voice_listening');
+    await callValue('voice:cancel-capture');
+  } finally {
+    await hostApp.shutdown().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
 });

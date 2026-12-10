@@ -125,6 +125,19 @@ test('S09-3：VAD 组件缺失时提示补齐，识别包进度合并 vad 并在
   });
   expect(await screen.findByText(/50%/)).toBeInTheDocument();
 
+  await act(async () => {
+    fake.voiceState.models['stt-sensevoice-int8'] = {
+      ...fake.voiceState.models['stt-sensevoice-int8'],
+      status: 'downloading', progress: 4 / 155, bytesDownloaded: 4 * 1024 * 1024, bytesTotal: 155 * 1024 * 1024, sizeBytes: 155 * 1024 * 1024,
+    } as never;
+    fake.voiceState.models['vad-silero'] = {
+      ...fake.voiceState.models['vad-silero'], installed: true, status: 'installed', progress: 1,
+    } as never;
+    await useAppStore.getState().refreshVoice();
+  });
+  expect(screen.getByRole('progressbar', { name: '本地语音识别包下载进度' })).toHaveAttribute('aria-valuenow', '3');
+  expect(screen.getByText('3% · 4 MB / 155 MB')).toBeInTheDocument();
+
   // 没有语音快照时不能留一个能点的下载按钮。
   act(() => { useAppStore.setState({ voiceState: null }); });
   for (const button of screen.queryAllByRole('button', { name: /下载模型|补齐 VAD 组件/ })) {

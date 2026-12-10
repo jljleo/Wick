@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
 import { App } from '../../src/renderer/App.tsx';
@@ -133,4 +133,42 @@ test('无关的 workbench 导航不会丢弃未保存的任务预览', async () 
 
   act(() => fake.emitCompanionEvent({ kind: 'navigate', view: 'workbench' }));
   await waitFor(() => expect(screen.getByRole('dialog', { name: '任务预览' })).toBeInTheDocument());
+});
+
+test('主窗点击非语音按钮区域时立即收起语音错误，不影响语音按钮触发和正常聆听', async () => {
+  const fake = new FakeGoalLeadBridge();
+  uninstall = fake.installAsWindowGlobal();
+  window.history.replaceState({}, '', '/?window=main');
+  render(<App />);
+  const mic = await screen.findByRole('button', { name: '语音输入' });
+
+  await act(async () => {
+    (fake as unknown as {
+      patchVoiceState(next: Partial<import('../../src/voice/voice-contract.ts').VoiceStateSnapshot>): void;
+    }).patchVoiceState({
+      phase: 'error',
+      error: {
+        code: 'native_speech_requires_packaged_app',
+        message: '开发模式无法请求系统语音识别，请下载本地模型或运行打包版',
+        action: 'open_voice_settings',
+      },
+    });
+  });
+
+  // 点击语音触发按钮本身不得先被全局 pointerdown 拦截成 cancel。
+  fireEvent.pointerDown(mic);
+  expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(0);
+
+  // 点击主窗其它位置立即消退语音错误。
+  fireEvent.pointerDown(screen.getByRole('heading', { name: 'WALLA' }));
+  await waitFor(() => expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1));
+
+  // 正常聆听态点击主窗不得打断采集。
+  await act(async () => {
+    (fake as unknown as {
+      patchVoiceState(next: Partial<import('../../src/voice/voice-contract.ts').VoiceStateSnapshot>): void;
+    }).patchVoiceState({ phase: 'listening', error: null });
+  });
+  fireEvent.pointerDown(screen.getByRole('heading', { name: 'WALLA' }));
+  expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1);
 });

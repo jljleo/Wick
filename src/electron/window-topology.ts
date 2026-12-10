@@ -189,6 +189,7 @@ export interface DualWindowScreenPort {
   getDisplayMatching(bounds: Rect): DisplayDescriptor;
   getDisplayAtCursor(): DisplayDescriptor;
   getAllDisplays(): DisplayDescriptor[];
+  getCursorScreenPoint?(): { x: number; y: number };
 }
 
 export interface DualWindowShortcutPort {
@@ -228,11 +229,13 @@ export interface DualWindowControllerOptions {
   onVisibilityChanged?: (visible: boolean) => void;
   /** A summon remembers the frontmost external window; any dismissal forgets it. */
   onSummonTarget?: (active: boolean) => void;
+  onCompanionDismiss?: () => void;
   onHotkeyChanged?: () => void;
   now?: () => number;
 }
 
 const CURSOR_DWELL_MS = 450;
+const HOVER_GUARD_INTERVAL_MS = 120;
 
 const legacyPosition = {
   x: z.number().int().min(-32768).max(32768).optional(),
@@ -310,6 +313,7 @@ export class DualWindowController {
   private pendingSummon = false;
   private pendingHandoff: { id: string; until: number } | null = null;
   private lastIgnoreMouseEvents: boolean | null = null;
+  private hoverGuardTimer: ReturnType<typeof setInterval> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(options: DualWindowControllerOptions) {
@@ -333,7 +337,7 @@ export class DualWindowController {
     this.draftDirty = false;
     this.hotkey = DEFAULT_COMPANION_HOTKEY;
     this.stealth = false;
-    this.hovering = false;
+    this.setHoveringFlag(false);
     this.dragInWakeZone = false;
     this.hasActiveTasks = false;
     this.hasPendingIntervention = false;
@@ -567,12 +571,13 @@ export class DualWindowController {
       this.commandTaskId = null;
       this.draftDirty = false;
       this.pendingHandoff = null;
-      this.hovering = false;
+      this.setHoveringFlag(false);
       this.dragInWakeZone = false;
       this.options.onSummonTarget?.(false);
     } else if (value.action === 'open_drawer') {
       this.drawerOpen = true;
       this.drawerTab = value.tab ?? 'chat';
+      this.setHoveringFlag(false);
       this.dragInWakeZone = false;
       this.previewTaskId = null;
       if (value.taskId !== undefined) {
@@ -584,6 +589,7 @@ export class DualWindowController {
       this.drawerOpen = true;
       this.drawerTab = 'tasks';
       this.previewTaskId = value.taskId;
+      this.setHoveringFlag(false);
       this.dragInWakeZone = false;
       this.removeUnread([value.taskId]);
     } else {
@@ -594,7 +600,7 @@ export class DualWindowController {
       this.drawerOpen = false;
       this.previewTaskId = null;
       this.commandTaskId = null;
-      this.hovering = false;
+      this.setHoveringFlag(false);
       this.dragInWakeZone = false;
       if (!value.clearUnreadTaskIds) this.removeUnread();
       this.options.onSummonTarget?.(false);
@@ -627,9 +633,49 @@ export class DualWindowController {
     return this.getState();
   }
 
+  private clearHoverGuard(): void {
+    if (!this.hoverGuardTimer) return;
+    clearInterval(this.hoverGuardTimer);
+    this.hoverGuardTimer = null;
+  }
+
+  private setHoveringFlag(next: boolean): void {
+    this.hovering = next;
+    if (!next) {
+      this.clearHoverGuard();
+      return;
+    }
+    if (this.hoverGuardTimer || !this.options.screen.getCursorScreenPoint) return;
+    this.hoverGuardTimer = setInterval(() => { this.reconcileHoverCursor(); }, HOVER_GUARD_INTERVAL_MS);
+    this.hoverGuardTimer.unref?.();
+  }
+
+  /** macOS 透明 panel 失焦或快速划出时可能漏发 pointerleave，宿主兜底检查光标已离岛则收起 hover_peek。 */
+  reconcileHoverCursor(): CompanionWindowState {
+    if (!this.hovering) {
+      this.clearHoverGuard();
+      return this.getState();
+    }
+    const cursor = this.options.screen.getCursorScreenPoint?.();
+    if (!cursor) return this.getState();
+    const centerX = this.bounds.x + this.bounds.width / 2;
+    const halfWidth = 224;
+    const maxBottom = this.bounds.y + Math.max(this.displayGeometry.safeAreaTop, this.displayGeometry.notchHeight) + 120;
+    const inside = cursor.x >= centerX - halfWidth
+      && cursor.x <= centerX + halfWidth
+      && cursor.y >= this.bounds.y - 8
+      && cursor.y <= maxBottom;
+    if (inside) return this.getState();
+    this.setHoveringFlag(false);
+    this.passthroughRequested = true;
+    this.applyMousePassthrough();
+    return this.notify();
+  }
+
   setHover(hovering: boolean): CompanionWindowState {
     if (this.hovering === hovering) return this.getState();
-    this.hovering = hovering;
+    this.setHoveringFlag(hovering);
+    if (!hovering && this.currentSurface() === 'idle') this.passthroughRequested = true;
     this.applyMousePassthrough();
     return this.notify();
   }
@@ -701,7 +747,7 @@ export class DualWindowController {
     if (active) {
       const wasStealth = this.stealth;
       this.stealth = false;
-      this.hovering = false;
+      this.setHoveringFlag(false);
       this.dragInWakeZone = false;
       if (wasStealth) {
         this.options.onVisibilityChanged?.(true);
@@ -722,7 +768,7 @@ export class DualWindowController {
   private moveToDisplay(display: DisplayDescriptor): boolean {
     if (display.id === this.displayId) return false;
     this.displayId = display.id;
-    this.hovering = false;
+    this.setHoveringFlag(false);
     this.displayGeometry = resolveDisplayGeometry(display,
       this.helperDisplays.find(item => item.displayId === display.id) ?? null);
     this.bounds = computeFixedCanvasBounds(display.bounds);
@@ -784,7 +830,7 @@ export class DualWindowController {
     this.drawerTab = 'chat';
     this.previewTaskId = null;
     this.dragInWakeZone = false;
-    this.hovering = false;
+    this.setHoveringFlag(false);
     this.passthroughRequested = false;
     if (detached) this.pendingSummon = true;
     this.options.onVisibilityChanged?.(true);
@@ -808,8 +854,15 @@ export class DualWindowController {
   }
   handleCompanionBlur(): CompanionWindowState {
     if (this.companion && !this.companion.isVisible()) return this.getState();
+    if (this.voiceListeningActive) this.options.onCompanionDismiss?.();
     if (this.draftDirty) return this.getState();
-    if (this.drawerOpen && this.drawerTab === 'chat') return this.handleSurface({ action: 'collapse' });
+    if (this.drawerOpen && (this.drawerTab === 'chat' || !this.previewTaskId)) return this.handleSurface({ action: 'collapse' });
+    if (this.hovering) {
+      this.setHoveringFlag(false);
+      this.passthroughRequested = true;
+      this.applyMousePassthrough();
+      return this.notify();
+    }
     return this.getState();
   }
   setDraftDirty(dirty: boolean): void {
@@ -826,7 +879,13 @@ export class DualWindowController {
   handleMainFocus(): CompanionWindowState {
     const surfaceBefore = this.currentSurface();
     this.mainFocused = true;
+    if (this.voiceListeningActive) this.options.onCompanionDismiss?.();
     let changed = false;
+    if (this.hovering) {
+      this.setHoveringFlag(false);
+      this.passthroughRequested = true;
+      changed = true;
+    }
     if (this.drawerOpen && !this.hasActiveHandoff()) {
       this.passthroughRequested = true;
       this.drawerOpen = false;
@@ -858,7 +917,7 @@ export class DualWindowController {
     this.stealth = stealth;
     this.passthroughRequested = true;
     if (stealth) {
-      this.hovering = false;
+      this.setHoveringFlag(false);
       this.dragInWakeZone = false;
     }
     this.applyMousePassthrough();
@@ -912,6 +971,12 @@ export class DualWindowController {
   openMainWindow(input?: OpenMainWindowInput): void {
     const value = input === undefined ? undefined : openMainWindowInputSchema.parse(input);
     const handoffId = value?.handoff?.handoffId;
+    const hadHover = this.hovering;
+    if (hadHover) {
+      this.setHoveringFlag(false);
+      this.passthroughRequested = true;
+      this.applyMousePassthrough();
+    }
     if (handoffId) {
       this.pendingHandoff = { id: handoffId, until: Date.now() + 10_000 };
     } else {
@@ -923,13 +988,13 @@ export class DualWindowController {
     if (!this.main || this.main.isDestroyed()) {
       this.pendingNavigation = value ? { ...value, view: value.view ?? 'workbench' } : null;
       this.options.onEnsureMainWindow?.(value);
-      if (unreadChanged) this.notify();
+      if (unreadChanged || hadHover) this.notify();
       return;
     }
     this.pendingNavigation = null;
     if (this.main.isMinimized()) this.main.restore();
     this.main.show(); this.main.focus();
-    if (unreadChanged) this.notify();
+    if (unreadChanged || hadHover) this.notify();
     if (value) this.main.sendEvent({ kind: 'navigate', ...value, view: value.view ?? 'workbench' });
   }
   handleMainCloseRequested(input: { quitting: boolean }): { preventDefault: boolean } {
@@ -961,6 +1026,7 @@ export class DualWindowController {
   }
   async flush(): Promise<void> { await this.writeQueue; }
   async dispose(): Promise<void> {
+    this.clearHoverGuard();
     if (this.registeredHotkey) {
       try { this.options.shortcuts.unregister(this.registeredHotkey); } catch { /* Platform shutdown. */ }
       this.registeredHotkey = null;

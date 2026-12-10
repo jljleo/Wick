@@ -56,6 +56,7 @@ export function VoiceInputButton({
       variant={speaking || listening ? 'secondary' : 'ghost'}
       size="icon-sm"
       className={className}
+      data-voice-trigger="true"
       aria-label={label}
       title={label}
       aria-pressed={speaking || listening}

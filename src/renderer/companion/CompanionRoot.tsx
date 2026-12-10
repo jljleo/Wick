@@ -15,7 +15,7 @@ import { ISLAND_HIT_SELECTOR, ISLAND_OVERLAY_SELECTOR } from './island-selectors
 import './companion.css';
 
 const HOVER_OPEN_DELAY_MS = 170;
-const HOVER_LEAVE_DELAY_MS = 140;
+const HOVER_LEAVE_DELAY_MS = 55;
 
 const FALLBACK_GEOMETRY: IslandDisplayGeometry = {
   form: 'pill',
@@ -102,11 +102,14 @@ export function CompanionRoot(): JSX.Element {
   const quickLookTaskId = state?.previewTaskId ?? null;
   const showQuickLook = renderedSurface === 'input' && Boolean(quickLookTaskId);
   const renderedSurfaceRef = useRef(renderedSurface);
-  // 表面切换会重排命中区域：残留的 hover/over 标记会让新表面误判鼠标仍在岛上。
+  // 表面切换会重排命中区域：切离 hover_peek 时清掉 hover 标记；切入 hover_peek 时保留 hoveringRef 与指针命中，否则移出无法收拢。
   if (renderedSurfaceRef.current !== renderedSurface) {
+    const previousSurface = renderedSurfaceRef.current;
     renderedSurfaceRef.current = renderedSurface;
-    hoveringRef.current = false;
-    overIslandRef.current = false;
+    hoveringRef.current = renderedSurface === 'hover_peek';
+    if (!(previousSurface === 'idle' && renderedSurface === 'hover_peek')) {
+      overIslandRef.current = false;
+    }
   }
 
   const clearTimer = (timer: { current: ReturnType<typeof setTimeout> | null }) => {
@@ -129,7 +132,7 @@ export function CompanionRoot(): JSX.Element {
     leaveTimerRef.current = setTimeout(() => {
       leaveTimerRef.current = null;
       setPassthrough(true);
-      if (hoveringRef.current) {
+      if (hoveringRef.current || renderedSurfaceRef.current === 'hover_peek') {
         hoveringRef.current = false;
         void getDesktopApi().setCompanionHover({ hovering: false }).catch(() => {});
       }
@@ -262,6 +265,13 @@ export function CompanionRoot(): JSX.Element {
       data-reduce-motion={String(reduceMotion)}
       className="companion-root island-root"
       style={rootStyle}
+      onPointerDown={event => {
+        if (voiceError && !hitTarget(event.target) && !document.querySelector(ISLAND_OVERLAY_SELECTOR)) {
+          clearTimer(leaveTimerRef);
+          setPassthrough(true);
+          void getDesktopApi().cancelVoiceCapture().catch(() => {});
+        }
+      }}
       onPointerMove={event => onPointerActivity(event)}
       onPointerLeave={event => onPointerActivity(event, true)}
     >

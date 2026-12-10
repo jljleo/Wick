@@ -138,7 +138,10 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }
   private patchVoiceState(patch: Partial<VoiceStateSnapshot>): VoiceStateSnapshot {
     Object.assign(this.voiceState, clone(patch));
-    this.setVoiceListeningActive(['starting', 'listening', 'transcribing'].includes(this.voiceState.phase));
+    this.setVoiceListeningActive(
+      ['starting', 'listening', 'transcribing'].includes(this.voiceState.phase)
+      || (this.voiceState.phase === 'error' && Boolean(this.voiceState.error)),
+    );
     return this.emitVoiceState();
   }
   emitVoiceDraft(draft: VoiceTranscriptDraftEvent): void {
@@ -572,7 +575,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     phase: 'listening', target: clone(input.target), triggerMode: input.triggerMode ?? 'push_to_talk', error: null,
   })); }
   stopVoiceCapture() { return this.run('stopVoiceCapture', [], () => this.patchVoiceState({ phase: 'transcribing' })); }
-  cancelVoiceCapture() { return this.run('cancelVoiceCapture', [], () => this.patchVoiceState({ phase: 'idle', target: null, triggerMode: null, partialTranscript: '', audioLevel: 0 })); }
+  cancelVoiceCapture() { return this.run('cancelVoiceCapture', [], () => this.patchVoiceState({ phase: 'idle', target: null, triggerMode: null, partialTranscript: '', audioLevel: 0, error: null })); }
   stopVoicePlayback() { return this.run('stopVoicePlayback', [], () => this.patchVoiceState({ phase: 'idle', activeTtsTier: null })); }
   downloadVoiceModel(input: Parameters<GoalLeadApi['downloadVoiceModel']>[0]) { return this.run('downloadVoiceModel', [input], () => {
     this.voiceState.models[input.modelId] = { ...this.voiceState.models[input.modelId], status: 'downloading', progress: 0.5 };

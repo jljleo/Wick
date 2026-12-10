@@ -1322,7 +1322,31 @@ test('Tier 0 转写超时且无结果时报 transcription_timeout 并自动消�
   }
 });
 
-test('未安装离线听写包时引导到语音设置且错误常驻', async () => {
+test('开发模式系统语音识别不可用时显示语音设置引导并自动收回', async () => {
+  const fixture = await setup({
+    nativeSpeechRequiresPackagedApp: true,
+    audio: { speechRecognition: 'not-determined' },
+  });
+  try {
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
+    const state = fixture.service.getState();
+    assert.equal(state.phase, 'error');
+    assert.equal(state.error?.code, 'native_speech_requires_packaged_app');
+    assert.equal(state.error?.action, 'open_voice_settings');
+    assert.equal(state.error?.message, '开发模式无法请求系统语音识别，请下载本地模型或运行打包版');
+    fixture.clock.advance(3_999);
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'error');
+    fixture.clock.advance(1);
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'idle');
+    assert.equal(fixture.service.getState().error, null);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('未安装离线听写包时显示语音设置引导并自动收回', async () => {
   const fixture = await setup();
   try {
     await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
@@ -1333,9 +1357,13 @@ test('未安装离线听写包时引导到语音设置且错误常驻', async ()
     assert.equal(state.error?.code, 'native_offline_unavailable');
     assert.equal(state.error?.action, 'open_voice_settings');
     assert.equal(state.error?.message, '系统未安装离线听写包，可在「语音交互」中下载本地离线模型。');
-    fixture.clock.advance(10_000);
+    fixture.clock.advance(2_500);
     await settle();
-    assert.equal(fixture.service.getState().phase, 'error');
+    assert.equal(fixture.service.getState().phase, 'error', '带引导按钮的错误须保留足够阅读和点击时间');
+    fixture.clock.advance(1_500);
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'idle');
+    assert.equal(fixture.service.getState().error, null);
   } finally {
     await fixture.close();
   }
@@ -1394,7 +1422,7 @@ test('auto 模式本地 TTS 失败时回退系统语音，显式 local 仍报错
   }
 });
 
-test('helper 不可用错误自动消失但带引导操作的错误常驻', async () => {
+test('helper 不可用错误自动消失', async () => {
   const fixture = await setup();
   try {
     await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
@@ -1547,6 +1575,69 @@ test('⑩：停麦尾帧必须按本轮顺序送进推理后才结束转写', as
     assert.deepEqual(f.inference.calls.order, ['pcm', 'pcm', 'finish:2'], 'finishStt 必须在尾帧之后');
   } finally {
     await f.service.cancelCapture();
+    await f.close();
+  }
+});
+
+test('dismissError 立即清除错误横幅并取消自动清理定时器，不影响活跃采集与播报', async () => {
+  let releasePermission: () => void = () => {};
+  const permissionGate = new Promise<void>(resolve => { releasePermission = resolve; });
+  const f = await setup({
+    nativeSpeechRequiresPackagedApp: true,
+    audio: { speechRecognition: 'not-determined' },
+  });
+  const phases: string[] = [];
+  const unsubscribe = f.service.subscribe(snapshot => phases.push(snapshot.phase));
+  try {
+    assert.equal(f.service.dismissError(), false);
+    await f.service.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+    assert.equal(f.service.getState().phase, 'error');
+    assert.equal(f.service.getState().error?.code, 'native_speech_requires_packaged_app');
+
+    phases.length = 0;
+    assert.equal(f.service.dismissError(), true);
+    assert.equal(f.service.getState().phase, 'idle');
+    assert.equal(f.service.getState().error, null);
+    assert.deepEqual(phases, ['idle']);
+    assert.equal(f.service.dismissError(), false);
+
+    // 自动清理定时器已被取消，后续时钟推进不得重复触发。
+    f.clock.advance(10_000);
+    await settle();
+    assert.deepEqual(phases, ['idle']);
+
+    // 活跃录音期间（listening / transcribing）及播报期间（speaking），dismissError 必须返回 false 且不打断。
+    const fActive = await setup({ audio: { speechRecognition: 'granted' } });
+    fActive.audio.config.permissionGate = permissionGate;
+    try {
+      const starting = fActive.service.startCapture({ target: { kind: 'home' }, triggerMode: 'push_to_talk' });
+      await settle(2);
+      assert.equal(fActive.service.getState().phase, 'starting');
+      assert.equal(fActive.service.dismissError(), false);
+      releasePermission();
+      await starting;
+      assert.equal(fActive.service.getState().phase, 'listening');
+      assert.equal(fActive.service.dismissError(), false);
+      assert.equal(fActive.service.getState().phase, 'listening');
+
+      await fActive.service.stopCapture();
+      assert.equal(fActive.service.getState().phase, 'transcribing');
+      assert.equal(fActive.service.dismissError(), false);
+      assert.equal(fActive.service.getState().phase, 'transcribing');
+      await fActive.service.cancelCapture();
+
+      const speaking = fActive.service.speakReply('正在播报内容。');
+      await settle();
+      assert.equal(fActive.service.getState().phase, 'speaking');
+      assert.equal(fActive.service.dismissError(), false);
+      assert.equal(fActive.service.getState().phase, 'speaking');
+      await fActive.service.stopPlayback();
+      await speaking;
+    } finally {
+      await fActive.close();
+    }
+  } finally {
+    unsubscribe();
     await f.close();
   }
 });

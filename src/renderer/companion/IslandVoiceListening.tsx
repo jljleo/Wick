@@ -56,11 +56,12 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
     if (!error?.action) return;
     if (error.action === 'open_voice_settings') {
       void getDesktopApi().openMainWindow({ view: 'settings', settingsSection: 'voice' }).catch(() => {});
-      return;
+    } else {
+      void getDesktopApi().openVoicePermissionSettings({
+        kind: error.action === 'open_mic_settings' ? 'microphone' : 'speechRecognition',
+      }).catch(() => {});
     }
-    void getDesktopApi().openVoicePermissionSettings({
-      kind: error.action === 'open_mic_settings' ? 'microphone' : 'speechRecognition',
-    }).catch(() => {});
+    void getDesktopApi().cancelVoiceCapture().catch(() => {});
   };
 
   if (error) {

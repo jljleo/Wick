@@ -99,6 +99,13 @@ export const helperRequestSchema = z.discriminatedUnion('cmd', [
     cmd: z.literal('set_drag_zones'),
     zones: z.array(helperDragZoneSchema).max(32),
   }).strict(),
+  z.object({
+    v: protocolVersion,
+    id: z.string().min(1),
+    cmd: z.literal('set_outside_click_guard'),
+    active: z.boolean(),
+    excludeRect: helperRectSchema.optional(),
+  }).strict(),
   z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('shutdown') }).strict(),
   z.object({
     v: protocolVersion,
@@ -307,6 +314,14 @@ export const helperUserTakeoverEventSchema = z.object({
 }).strict();
 export type HelperUserTakeoverEvent = z.infer<typeof helperUserTakeoverEventSchema>;
 
+export const helperOutsideClickEventSchema = z.object({
+  v: protocolVersion,
+  kind: z.literal('event'),
+  event: z.literal('outside_click'),
+  cursor: z.object({ x: z.number().finite(), y: z.number().finite() }).strict(),
+}).strict();
+export type HelperOutsideClickEvent = z.infer<typeof helperOutsideClickEventSchema>;
+
 export const helperInboundMessageSchema = z.union([
   helperReadyEventSchema,
   helperDisplaysChangedEventSchema,
@@ -319,6 +334,7 @@ export const helperInboundMessageSchema = z.union([
   helperNativeSttErrorEventSchema,
   helperPlaybackEndedEventSchema,
   helperUserTakeoverEventSchema,
+  helperOutsideClickEventSchema,
   helperResponseSchema,
 ]);
 export type HelperInboundMessage = z.infer<typeof helperInboundMessageSchema>;

@@ -4,6 +4,11 @@
 
 ## 已完成里程碑
 
+- [x] **灵动岛语音错误引导、失焦收回与收起速率收口（2026-12-10）**：
+  - **语音错误链路**：恢复 `HostApp.#broadcastVoiceState()` 在 `phase === 'error'` 时于灵动岛展示 `voice_listening` 错误横幅与一键跳转按钮（同时保持**绝不劫持全局 Escape**），`VoiceService` 统一自动收回（无引导错误 2.5s、带操作引导错误 4s），点引导按钮或 `×` 立即取消关闭；清理 `app-store` 将错误写入永不自动消退的全局 `lastError` 补丁，并在语音脱离错误态时同步清理遗留 `lastErrorScope === 'voice'`。
+  - **灵动岛失焦与收起速率**：保留 `WindowTopologyController` 的任务列表失焦收回与 `hover_peek` 防卡死（宿主兜底轮询压至 `120ms`）；还原 `IslandDrawer` 的 `BLUR_COLLAPSE_DELAY_MS = 120` 避免弹层/异步回焦竞态误关抽屉；按参考录屏实测曲线将悬停离岛防抖由 `140ms` 压至 `55ms`，并将 `companion.css` 外壳展开/收回过渡分别收紧至 `240ms/220ms` 与 `190ms/180ms`（`cubic-bezier` 前 150ms 完成主体吸回）。
+  - **清理与验证**：删除未跟踪 `.playwright-mcp/` 临时录屏目录；`npm run check`、`npm run build`、全量 UI **284/284**（16 文件）、`node --test test/voice-service.test.ts test/window-topology.test.ts` **88/88**、`node --test test/electron-ipc.test.ts` **9/9**、真实 Electron `test/companion-window.test.ts` **1/1** 全部通过。未在本增量后重跑全量 `npm test` 或人工真机视觉手感验收。
+
 - [x] **工程技能与领域文档初始化**：配置 `.scratch/` 本地规划载体（`docs/agents/`）、建立根目录标准术语表 [GLOSSARY.md](../GLOSSARY.md) 与架构决策记录 [docs/adr/](../docs/adr/)。
 - [x] **方案 A 清场与底座验证（2026-11-29）**：移除 `release/`、`work/`、`docs/design-v2/`、整套旧 `src/renderer/` 与旧 UI 测试，精简 6 份核心文档；保留已验证 `Pi SDK 1.6.0` / 浏览器 / SQLite v8 引擎底座（`npm run check`、`npm run build`、`npm run test:ui` **1/1**、`node --test` **187/187** 全绿）。
 - [x] **WALLA Wayfinder 全地图决策与原型定稿（01–08 全部关闭）**：完成 Electron macOS/Pi SDK 调研（01–02）、领域模型与术语表（03）、按需看屏边界（04）、本地能力沙箱（05 / [ADR-0002](../docs/adr/0002-local-capability-sandbox-and-approval.md)）、双窗拓扑（06 / [ADR-0001](../docs/adr/0001-dual-window-companion-topology.md)）、不限数量并发与 FIFO 队列修订（07），以及无框桌面小方盒 + 经典工作台/分组设置原型验真（[08](../.scratch/walla-desktop-assistant/issues/08-new-product-form-interactive-prototype.md)），规格已冻结写入 [DESIGN.md](../DESIGN.md)、[PRODUCT.md](../PRODUCT.md) 与 [docs/requirements.md](../docs/requirements.md)。

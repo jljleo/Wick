@@ -41,6 +41,7 @@ export type VoiceServiceOptions = {
   nativeSpeechRequiresPackagedApp?: boolean;
   transcribingTimeoutMs?: number;
   errorAutoClearMs?: number;
+  actionErrorAutoClearMs?: number;
 };
 
 export type VoiceAudioChunkInput = {
@@ -82,6 +83,7 @@ export class VoiceService {
   readonly #nativeSpeechRequiresPackagedApp: boolean;
   readonly #transcribingTimeoutMs: number;
   readonly #errorAutoClearMs: number;
+  readonly #actionErrorAutoClearMs: number;
   readonly #listeners = new Set<(snapshot: VoiceStateSnapshot) => void>();
 
   #settings: VoiceSettings = { ...DEFAULT_VOICE_SETTINGS };
@@ -128,6 +130,7 @@ export class VoiceService {
     this.#nativeSpeechRequiresPackagedApp = options.nativeSpeechRequiresPackagedApp ?? false;
     this.#transcribingTimeoutMs = options.transcribingTimeoutMs ?? 10_000;
     this.#errorAutoClearMs = options.errorAutoClearMs ?? 2_500;
+    this.#actionErrorAutoClearMs = options.actionErrorAutoClearMs ?? Math.max(this.#errorAutoClearMs, 4_000);
   }
 
   subscribe(listener: (snapshot: VoiceStateSnapshot) => void): () => void {
@@ -333,6 +336,16 @@ export class VoiceService {
       await this.#audioPort.cancelCapture().catch(() => {});
       await this.#inferencePort.cancelStt().catch(() => {});
     }
+  }
+
+  /** Immediately dismisses a visible voice error banner without affecting active capture or TTS playback. */
+  dismissError(): boolean {
+    if (this.#phase !== 'error' || !this.#error) return false;
+    this.#clearErrorClearTimer();
+    this.#phase = 'idle';
+    this.#error = null;
+    this.#emit();
+    return true;
   }
 
   async stopPlayback(): Promise<void> {
@@ -718,7 +731,7 @@ export class VoiceService {
     this.#activeTtsTier = null;
     this.#audioLevel = 0;
     this.#error = { code, message, ...(action ? { action } : {}) };
-    if (!action) this.#scheduleErrorClear();
+    this.#scheduleErrorClear();
     this.#emit();
   }
 
@@ -742,14 +755,14 @@ export class VoiceService {
 
   #scheduleErrorClear(): void {
     this.#clearErrorClearTimer();
-    if (this.#error?.action) return;
+    const delayMs = this.#error?.action ? this.#actionErrorAutoClearMs : this.#errorAutoClearMs;
     this.#errorClearTimer = this.#timers.setTimeout(() => {
       this.#errorClearTimer = null;
-      if (this.#phase !== 'error' || !this.#error || this.#error.action) return;
+      if (this.#phase !== 'error' || !this.#error) return;
       this.#phase = 'idle';
       this.#error = null;
       this.#emit();
-    }, this.#errorAutoClearMs);
+    }, delayMs);
   }
 
   #clearTimers(): void {

@@ -434,7 +434,10 @@ class Vad {
   }
   isEmpty() { return this.queue.length === 0; }
   isDetected() { return this.detected; }
-  front() { return this.queue.length > 0 ? { samples: this.queue[0] } : undefined; }
+  front(enableExternalBuffer = true) {
+    if (enableExternalBuffer !== false) throw new Error('External buffers are not allowed');
+    return this.queue.length > 0 ? { samples: this.queue[0] } : undefined;
+  }
   pop() { this.queue.shift(); }
   flush() {}
   clear() { this.queue.length = 0; }
@@ -547,6 +550,7 @@ class OfflineTts {
     record({ event: 'config', config });
   }
   generate(input) {
+    if (input.enableExternalBuffer !== false) throw new Error('External buffers are not allowed');
     record({ event: 'generate', input });
     return { samples: new Float32Array(0), sampleRate: 24000 };
   }
@@ -616,15 +620,102 @@ module.exports = { Vad, OfflineRecognizer, OfflineTts };
     );
     const chineseSid = chinese.find(entry => entry['event'] === 'generate')?.['input'] as Frame;
     assert.equal(chineseSid['sid'], 3, '中文文本在 4 音色模型上应使用 zf_001');
+    assert.equal(chineseSid['enableExternalBuffer'], false);
 
     const english = await run('hello world', 4);
     const englishSid = english.find(entry => entry['event'] === 'generate')?.['input'] as Frame;
     assert.equal(englishSid['sid'], 0);
+    assert.equal(englishSid['enableExternalBuffer'], false);
 
     const small = await run('你好', 3);
     const smallSid = small.find(entry => entry['event'] === 'generate')?.['input'] as Frame;
     assert.equal(smallSid['sid'], 0, '音色数不足时回退到 sid 0');
+    assert.equal(smallSid['enableExternalBuffer'], false);
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('voice-worker 失败时将脱敏诊断写入 GOALLEAD_LOG_FILE 而不泄漏语音正文', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'goallead-voice-log-'));
+  const fakeModule = join(directory, 'sherpa-fake.cjs');
+  const hook = join(directory, 'redirect.cjs');
+  const logFile = join(directory, 'voice-worker.log');
+  await writeFile(hook, `
+const Module = require('node:module');
+const original = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  if (request === 'sherpa-onnx-node') return ${JSON.stringify(fakeModule)};
+  return original.call(this, request, ...rest);
+};
+`);
+  await writeFile(fakeModule, `
+class Vad {
+  acceptWaveform() { throw new Error('secret audio frame failed'); }
+  isEmpty() { return true; }
+  isDetected() { return false; }
+  front() { return undefined; }
+  pop() {}
+  flush() {}
+  clear() {}
+}
+class OfflineRecognizer {}
+class OfflineTts {
+  generate() { throw new Error('secret tts text failed'); }
+}
+module.exports = { Vad, OfflineRecognizer, OfflineTts };
+`);
+  const vad = join(directory, 'vad.onnx');
+  await writeFile(vad, 'vad');
+  const stt = join(directory, 'stt');
+  await mkdir(stt, { recursive: true });
+  await writeFile(join(stt, 'model.int8.onnx'), 'model');
+  await writeFile(join(stt, 'tokens.txt'), 'tokens');
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_OPTIONS: `--require ${hook}`,
+    GOALLEAD_LOG_FILE: logFile,
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = fork(join(dist, 'voice-worker.mjs'), [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  const messages: Frame[] = [];
+  child.on('message', message => { messages.push(message as Frame); });
+  let seq = 0;
+  const request = async (frame: Frame): Promise<Frame> => {
+    const id = `log-${++seq}`;
+    child.send({ ...frame, id });
+    const started = Date.now();
+    while (Date.now() - started < 20000) {
+      const found = messages.find(message => message['id'] === id);
+      if (found) return found;
+      await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 20));
+    }
+    throw new Error(`voice-worker 未响应 ${id}`);
+  };
+  try {
+    assert.equal((await request({ type: 'init_stt', vadModelPath: vad, sttModelDir: stt, languageHint: 'auto' }))['ok'], true);
+    const failed = await request({ type: 'push_pcm', pcm16Base64: Buffer.alloc(320).toString('base64'), sampleRate: 16_000 });
+    assert.equal(failed['ok'], false);
+    assert.equal(failed['code'], 'inference_failed');
+    await request({ type: 'shutdown' });
+
+    const lines = (await readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Frame);
+    const warn = lines.find(entry => entry['event'] === 'worker.request_failed');
+    assert.ok(warn, '失败请求必须写入 voice-worker.log');
+    assert.equal(warn['service'], 'voice-worker');
+    assert.equal(warn['level'], 40);
+    assert.equal(warn['kind'], 'push_pcm');
+    assert.equal(warn['code'], 'inference_failed');
+    assert.equal(warn['errorName'], 'Error');
+    const raw = await readFile(logFile, 'utf8');
+    assert.equal(raw.includes('secret audio frame failed'), false);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise<void>(resolvePromise => { child.once('exit', () => resolvePromise()); });
+      child.kill('SIGKILL');
+      await exited;
+    }
     await rm(directory, { recursive: true, force: true });
   }
 });

@@ -414,7 +414,14 @@ let retrying = false;
           });
         }
       });
-      const unsubscribeVoice = api.onVoiceState(state => { if (active) set({ voiceState: state }); });
+      const unsubscribeVoice = api.onVoiceState(state => {
+        if (!active) return;
+        const shouldClearVoiceBanner = state.phase !== 'error' && get().lastErrorScope === 'voice';
+        set({
+          voiceState: state,
+          ...(shouldClearVoiceBanner ? clearedError : {}),
+        });
+      });
       const unsubscribeDraft = api.onVoiceTranscriptDraft(draft => {
         if (!active) return;
         const voiceDrafts = [...get().voiceDrafts, draft].slice(-20);

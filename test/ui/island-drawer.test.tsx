@@ -573,13 +573,22 @@ describe('WALLA island drawer', () => {
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
   });
 
-  test('空草稿失焦收起抽屉', async () => {
+  test('空草稿失焦收起抽屉，但内部异步回焦不会误关', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     await mountCompanion(fake);
+    vi.useFakeTimers();
     const input = screen.getByTestId('companion-command-input');
+    // 模拟弹层关闭或 rAF 回焦：短时间内焦点回到抽屉内部时，不得提前误收起。
     act(() => { input.focus(); input.blur(); });
-    await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+    act(() => { input.focus(); vi.advanceTimersByTime(120); });
+    expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+
+    // 真正失焦且未回焦时，120ms 缓冲后正常收起。
+    act(() => { input.blur(); vi.advanceTimersByTime(120); });
+    expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
   });
 
   test('脏草稿失焦保留抽屉', async () => {

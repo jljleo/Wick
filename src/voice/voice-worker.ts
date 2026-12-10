@@ -1,6 +1,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { createStructuredLogger } from '../core/logging.ts';
 import {
   failureResponse,
   okResponse,
@@ -23,6 +24,9 @@ type WorkerPort = {
 };
 
 const port = process.parentPort as unknown as WorkerPort | undefined;
+const logger = process.env.GOALLEAD_LOG_FILE
+  ? createStructuredLogger({ service: 'voice-worker', destination: process.env.GOALLEAD_LOG_FILE })
+  : null;
 
 function post(message: VoiceWorkerResponse): void {
   if (port) port.postMessage(message);
@@ -33,7 +37,7 @@ type SherpaVad = {
   acceptWaveform(samples: Float32Array): void;
   isEmpty(): boolean;
   isDetected(): boolean;
-  front(): { samples: Float32Array } | undefined;
+  front(enableExternalBuffer?: boolean): { samples: Float32Array } | undefined;
   pop(): void;
   flush(): void;
   clear(): void;
@@ -51,7 +55,7 @@ type SherpaRecognizer = {
 
 type SherpaTts = {
   numSpeakers?: number;
-  generate(input: { text: string; sid: number; speed: number }): {
+  generate(input: { text: string; sid: number; speed: number; enableExternalBuffer?: boolean }): {
     samples: Float32Array;
     sampleRate: number;
   };
@@ -147,7 +151,8 @@ function appendPending(state: SttState, samples: Float32Array): void {
 function popSegments(state: SttState): number {
   let popped = 0;
   while (!state.vad.isEmpty()) {
-    const front = state.vad.front();
+    // Electron V8 沙箱禁止 N-API 外部 ArrayBuffer，必须禁用 enableExternalBuffer。
+    const front = state.vad.front(false);
     if (front && front.samples.length > 0) {
       state.segments.push(Float32Array.from(front.samples));
       popped += 1;
@@ -324,7 +329,8 @@ async function synthesizeTts(
   const speed = Math.min(1.4, Math.max(0.8, request.speed));
   // Kokoro v1.1-zh ships 4 bilingual voices; sid 3 (zf_001) is the Chinese voice.
   const sid = /[\u4e00-\u9fff]/.test(request.text) && (tts.numSpeakers ?? 0) > 3 ? 3 : 0;
-  const audio = tts.generate({ text: request.text, sid, speed });
+  // Electron V8 沙箱禁止 N-API 外部 ArrayBuffer，必须禁用 enableExternalBuffer。
+  const audio = tts.generate({ text: request.text, sid, speed, enableExternalBuffer: false });
   return { sampleRate: audio.sampleRate, pcm16Base64: toPcm16Base64(audio.samples) };
 }
 
@@ -415,6 +421,11 @@ async function handle(raw: unknown): Promise<void> {
     const failure = error instanceof WorkerFailure
       ? error
       : new WorkerFailure('inference_failed', '本地语音推理失败，请稍后再试。');
+    logger?.warn('worker.request_failed', {
+      kind: request.type,
+      code: failure.code,
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
     post(failureResponse(request.id, failure.code, failure.message));
   }
 }

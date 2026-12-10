@@ -208,8 +208,8 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
           {MODELS.map(model => {
             const runtime = voice?.models[model.id];
             const status = runtime?.status ?? 'not_installed';
-            // vad 在识别包内静默下载：它的进度要算进这一行，否则用户会看到 0% 卡住。
-            const vadProgress = model.id === 'stt-sensevoice-int8' ? vadModel?.progress ?? 0 : 0;
+            // vad 仅在自身下载时参与合并；已安装的 vad=100% 不能覆盖识别包进度。
+            const vadProgress = model.id === 'stt-sensevoice-int8' && vadModel?.status === 'downloading' ? vadModel.progress : 0;
             const percent = Math.round(Math.min(1, Math.max(0, Math.max(runtime?.progress ?? 0, vadProgress))) * 100);
             const total = runtime?.bytesTotal || runtime?.sizeBytes || 0;
             return (

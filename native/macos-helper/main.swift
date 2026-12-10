@@ -30,6 +30,8 @@ private final class WallaHelper: NSObject {
     private var eventMonitor: Any?
     private var hotkeyMonitor: Any?
     private var keyMonitor: Any?
+    private var outsideClickMonitor: Any?
+    private var outsideClickExcludeRect: HelperRect?
     private var screenObserver: NSObjectProtocol?
     private var captureConfigObserver: NSObjectProtocol?
     private var playbackConfigObserver: NSObjectProtocol?
@@ -166,6 +168,8 @@ private final class WallaHelper: NSObject {
             }
             dragZones = zones
             respond(id: id, data: ["zones": zones.count])
+        case "set_outside_click_guard":
+            handleSetOutsideClickGuard(request, id: id)
         case "shutdown":
             respond(id: id, data: ["ok": true])
             finish(0)
@@ -238,11 +242,22 @@ private final class WallaHelper: NSObject {
         return result.isFinite ? result : nil
     }
 
-    private func displaysPayload() -> [[String: Any]] {
+    private func bool(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber else { return nil }
+        guard CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+
+    private func primaryScreenHeight() -> CGFloat {
         let screens = NSScreen.screens
-        let primaryHeight = screens.first(where: {
+        return screens.first(where: {
             abs($0.frame.origin.x) < 0.01 && abs($0.frame.origin.y) < 0.01
         })?.frame.height ?? screens.first?.frame.height ?? 0
+    }
+
+    private func displaysPayload() -> [[String: Any]] {
+        let screens = NSScreen.screens
+        let primaryHeight = primaryScreenHeight()
         return screens.compactMap { displayPayload($0, primaryHeight: primaryHeight) }
     }
 
@@ -340,9 +355,7 @@ private final class WallaHelper: NSObject {
 
     private func emitDragState(active: Bool, hasFiles: Bool) {
         let mouse = NSEvent.mouseLocation
-        let primaryHeight = NSScreen.screens.first(where: {
-            abs($0.frame.origin.x) < 0.01 && abs($0.frame.origin.y) < 0.01
-        })?.frame.height ?? NSScreen.screens.first?.frame.height ?? 0
+        let primaryHeight = primaryScreenHeight()
         let cursor = HelperRect(
             x: Double(mouse.x),
             y: Double(primaryHeight - mouse.y),
@@ -376,6 +389,78 @@ private final class WallaHelper: NSObject {
             "displayId": activeDisplayId.map { $0 as Any } ?? NSNull(),
             "cursor": ["x": cursor.x, "y": cursor.y],
             "inWakeZone": inWakeZone,
+        ])
+    }
+
+    private func handleSetOutsideClickGuard(_ request: [String: Any], id: String) {
+        guard let active = bool(request["active"]) else {
+            respondError(id: id, code: "invalid_guard", message: "active must be a boolean")
+            return
+        }
+        if !active {
+            stopOutsideClickGuard()
+            respond(id: id, data: ["active": false])
+            return
+        }
+        var excludeRect: HelperRect?
+        if let rawExclude = request["excludeRect"] {
+            guard
+                let dict = rawExclude as? [String: Any],
+                let parsed = parseRect(dict)
+            else {
+                respondError(id: id, code: "invalid_guard", message: "excludeRect is invalid")
+                return
+            }
+            excludeRect = parsed
+        }
+        outsideClickExcludeRect = excludeRect
+        startOutsideClickGuard()
+        respond(id: id, data: ["active": outsideClickMonitor != nil])
+    }
+
+    private func startOutsideClickGuard() {
+        guard outsideClickMonitor == nil else { return }
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            let mouse = NSEvent.mouseLocation
+            DispatchQueue.main.async {
+                self?.handleOutsideMouseDown(at: mouse)
+            }
+        }
+    }
+
+    private func stopOutsideClickGuard() {
+        outsideClickExcludeRect = nil
+        if let outsideClickMonitor {
+            NSEvent.removeMonitor(outsideClickMonitor)
+            self.outsideClickMonitor = nil
+        }
+    }
+
+    private func handleOutsideMouseDown(at mouse: NSPoint) {
+        guard outsideClickMonitor != nil else { return }
+        let primaryHeight = primaryScreenHeight()
+        if let exclude = outsideClickExcludeRect {
+            let cocoaRect = NSRect(
+                x: exclude.x,
+                y: Double(primaryHeight) - (exclude.y + exclude.height),
+                width: exclude.width,
+                height: exclude.height
+            )
+            if cocoaRect.contains(mouse) {
+                return
+            }
+        }
+        stopOutsideClickGuard()
+        emit([
+            "v": protocolVersion,
+            "kind": "event",
+            "event": "outside_click",
+            "cursor": [
+                "x": Double(mouse.x),
+                "y": Double(primaryHeight - mouse.y),
+            ],
         ])
     }
 
@@ -427,6 +512,7 @@ private final class WallaHelper: NSObject {
         holdTimer = nil
         stopAudioCapture(finalize: false)
         stopPlayback(emitEvent: false)
+        stopOutsideClickGuard()
         desktopControl.shutdown()
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)
