@@ -324,10 +324,13 @@ test('供应商目录默认折叠并按名称和 id 搜索', async () => {
   expect(screen.queryByText('供应商 0')).not.toBeInTheDocument();
 });
 
-test('本地文件仍展示即将推出，命令技能与 MCP 展示真实技能与 MCP 控件', async () => {
+test('本地文件设置页替换占位，命令技能与 MCP 展示真实控件', async () => {
   const fake = new FakeGoalLeadBridge(); await mount(fake, 'local-files');
   expect(screen.getByRole('heading', { name: '本地文件与授权' })).toBeInTheDocument();
-  expect(screen.getByText('即将推出')).toBeInTheDocument();
+  expect(screen.queryByText('即将推出')).not.toBeInTheDocument();
+  for (const group of ['受管产物目录', '长期文件夹授权', '安全边界']) {
+    expect(screen.getByRole('heading', { name: group })).toBeInTheDocument();
+  }
 
   await userEvent.click(screen.getByRole('button', { name: '命令、技能与 MCP' }));
   expect(screen.getByRole('heading', { name: '命令、技能与 MCP' })).toBeInTheDocument();

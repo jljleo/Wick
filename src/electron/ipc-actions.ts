@@ -34,11 +34,16 @@ import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
 import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
+  addFolderGrantInputSchema,
   discardFileContextInputSchema,
   pickLocalFilesInputSchema,
+  restoreFileBackupInputSchema,
+  revealLocalPathInputSchema,
+  revokeFolderGrantInputSchema,
   stageFileContextInputSchema,
 } from '../local/local-contract.ts';
 import type { LocalFileCapability } from '../local/local-file-capability.ts';
+import type { RevealLocalPathInput } from '../local/local-contract.ts';
 import {
   addSkillDirInputSchema,
   revokeSkillDirInputSchema,
@@ -151,6 +156,8 @@ export interface IpcActionDependencies {
   showOpenDialog?: (options: {
     title?: string; properties: Array<'openFile' | 'openDirectory' | 'multiSelections'>;
   }) => Promise<string[]>;
+  /** Host-owned Finder reveal / default-app preview; validates through `assertRevealable` first. */
+  revealLocalPath?: (input: RevealLocalPathInput) => Promise<void>;
   desktop?: DesktopOsPort;
   /** Host-owned funnel: also retracts the island banner when no Run is active. */
   stopDesktopControl?: (reason: DesktopStopReason) => Promise<boolean>;
@@ -446,6 +453,26 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     const picker = dependencies.showOpenDialog;
     if (!picker) throw new UserError('系统文件选择器暂不可用。', 503);
     return requireLocal().pick(input, picker);
+  });
+  register('getLocalCapabilitiesState', empty, () => requireLocal().getState());
+  register('addFolderGrant', addFolderGrantInputSchema, async input => {
+    let path = input.path;
+    if (!path) {
+      const picker = dependencies.showOpenDialog;
+      if (!picker) throw new UserError('系统文件选择器暂不可用。', 503);
+      const picked = await picker({ title: '选择要长期授权的文件夹', properties: ['openDirectory', 'multiSelections'] });
+      path = picked[0];
+    }
+    if (!path) return requireLocal().getState();
+    return lead.addLocalFolderGrant(path);
+  });
+  register('revokeFolderGrant', revokeFolderGrantInputSchema,
+    input => lead.revokeLocalFolderGrant(input.grantId));
+  register('restoreFileBackup', restoreFileBackupInputSchema, input => lead.restoreLocalFileBackup(input));
+  register('revealLocalPath', revealLocalPathInputSchema, async input => {
+    const reveal = dependencies.revealLocalPath;
+    if (!reveal) throw new UserError('本地路径定位暂不可用。', 503);
+    await reveal(input);
   });
   register('getSkills', empty, () => requireSkills().state());
   register('addSkillDir', addSkillDirInputSchema, async input => {

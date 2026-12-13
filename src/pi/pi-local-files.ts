@@ -69,11 +69,19 @@ const TOOL_SPECS: Record<LocalFileToolId, ToolSpec> = {
   },
   fs_move: {
     name: 'fs_move',
-    label: '移动受管产物',
-    description: '在后台任务自己的受管产物目录内移动或重命名文件；目标已存在时不会覆盖。',
+    label: '移动本地文件',
+    description: '在受管产物目录或已授权文件夹内移动或重命名文件；目标已存在时不会覆盖。',
     parameters: Type.Object({
       from: Type.String({ minLength: 1, maxLength: 2000 }),
       to: Type.String({ minLength: 1, maxLength: 2000 }),
+    }, { additionalProperties: false }),
+  },
+  fs_trash: {
+    name: 'fs_trash',
+    label: '移入废纸篓',
+    description: '把受管产物目录或已授权文件夹内的文件移入系统废纸篓。每次调用都必须经用户逐次审批，不会永久删除；被拒绝时文件保持原样。',
+    parameters: Type.Object({
+      path: Type.String({ minLength: 1, maxLength: 2000 }),
     }, { additionalProperties: false }),
   },
 };

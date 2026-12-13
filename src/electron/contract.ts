@@ -25,6 +25,10 @@ import type {
 import type { DesktopPermissions } from '../desktop/desktop-contract.ts';
 import type { PickLocalFilesInput, StageFileContextInput, StagedFileContextResult } from '../local/local-contract.ts';
 import type {
+  AddFolderGrantInput, LocalCapabilitiesState, RestoreFileBackupInput, RestoreFileBackupResult,
+  RevealLocalPathInput, RevokeFolderGrantInput,
+} from '../local/local-contract.ts';
+import type {
   AddSkillDirInput, RevokeSkillDirInput, SkillsState, ToggleSkillInput,
 } from '../local/skill-contract.ts';
 import type {
@@ -141,6 +145,11 @@ export interface GoalLeadApi {
   stageFileContext(input: StageFileContextInput): Promise<StagedFileContextResult>;
   discardFileContext(input: { id: string }): Promise<void>;
   pickLocalFiles(input: PickLocalFilesInput): Promise<StagedFileContextResult>;
+  getLocalCapabilitiesState(): Promise<LocalCapabilitiesState>;
+  addFolderGrant(input: AddFolderGrantInput): Promise<LocalCapabilitiesState>;
+  revokeFolderGrant(input: RevokeFolderGrantInput): Promise<LocalCapabilitiesState>;
+  restoreFileBackup(input: RestoreFileBackupInput): Promise<RestoreFileBackupResult>;
+  revealLocalPath(input: RevealLocalPathInput): Promise<void>;
   getSkills(): Promise<SkillsState>;
   addSkillDir(input: AddSkillDirInput): Promise<SkillsState>;
   revokeSkillDir(input: RevokeSkillDirInput): Promise<SkillsState>;
