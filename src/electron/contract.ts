@@ -29,9 +29,13 @@ import type {
   RevealLocalPathInput, RevokeFolderGrantInput,
 } from '../local/local-contract.ts';
 import type {
+  AddSkillDirInput, RevokeSkillDirInput, SkillsState, ToggleSkillInput,
+} from '../local/skill-contract.ts';
+import type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
 } from '../core/cognition-contract.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
+import type { McpSnapshot, McpTestResult, McpUpsertInput } from '../mcp/mcp-contract.ts';
 
 export type {
   VoiceErrorAction, VoiceHotkey, VoiceLanguageHint, VoiceModelId, VoiceModelRuntimeState,
@@ -64,7 +68,7 @@ export type BrowserTarget = FocusBrowserTabInput;
 export type OpenExternalUrlInput = { url: string };
 export type TestProviderConnectionInput = { provider: string; model: string };
 export type ConnectionTestResult = { ok: boolean; latencyMs: number; message: string };
-export type RevealAppDirectoryInput = { kind: 'data' | 'logs' };
+export type RevealAppDirectoryInput = { kind: 'data' | 'logs' | 'skills' };
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledrejection';
 
@@ -146,6 +150,11 @@ export interface GoalLeadApi {
   revokeFolderGrant(input: RevokeFolderGrantInput): Promise<LocalCapabilitiesState>;
   restoreFileBackup(input: RestoreFileBackupInput): Promise<RestoreFileBackupResult>;
   revealLocalPath(input: RevealLocalPathInput): Promise<void>;
+  getSkills(): Promise<SkillsState>;
+  addSkillDir(input: AddSkillDirInput): Promise<SkillsState>;
+  revokeSkillDir(input: RevokeSkillDirInput): Promise<SkillsState>;
+  toggleSkill(input: ToggleSkillInput): Promise<SkillsState>;
+  refreshSkills(): Promise<SkillsState>;
   getDesktopPermissions(): Promise<DesktopPermissions>;
   openAccessibilitySettings(): Promise<void>;
   stopDesktopControl(): Promise<boolean>;
@@ -164,6 +173,14 @@ export interface GoalLeadApi {
   cognitionApplyAction(input: CognitionActionCommand): Promise<CognitionActionResult>;
   cognitionUpdateSettings(input: CognitionSettingsPatch): Promise<CognitionSettings>;
   cognitionTriggerDream(): Promise<DreamRunReport>;
+  mcpList(): Promise<McpSnapshot>;
+  mcpUpsert(input: McpUpsertInput): Promise<McpSnapshot>;
+  mcpImportJson(input: { json: string }): Promise<McpSnapshot>;
+  mcpDelete(input: { serverId: string }): Promise<McpSnapshot>;
+  mcpTest(input: { serverId: string }): Promise<McpTestResult>;
+  mcpTrustEnable(input: { serverId: string; expectedFingerprint: string }): Promise<McpSnapshot>;
+  mcpSetEnabled(input: { serverId: string; enabled: boolean }): Promise<McpSnapshot>;
+  mcpSetToolEnabled(input: { serverId: string; toolName: string; enabled: boolean }): Promise<McpSnapshot>;
   getPathForFile(file: File): string;
   onCompanionEvent(listener: (event: CompanionEvent) => void): () => void;
   onVoiceState(listener: (state: VoiceStateSnapshot) => void): () => void;

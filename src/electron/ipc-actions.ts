@@ -45,6 +45,12 @@ import {
 import type { LocalFileCapability } from '../local/local-file-capability.ts';
 import type { RevealLocalPathInput } from '../local/local-contract.ts';
 import {
+  addSkillDirInputSchema,
+  revokeSkillDirInputSchema,
+  toggleSkillInputSchema,
+} from '../local/skill-contract.ts';
+import type { SkillRegistry } from '../local/skill-registry.ts';
+import {
   openVoicePermissionSettingsInputSchema,
   voiceModelIdInputSchema,
   voiceSettingsSchema,
@@ -63,6 +69,15 @@ import type {
 } from '../core/cognition-contract.ts';
 import { cognitionSettingsPatchSchema } from '../core/cognition-settings.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
+import {
+  mcpImportJsonInputSchema,
+  mcpServerInputSchema,
+  mcpSetEnabledInputSchema,
+  mcpSetToolEnabledInputSchema,
+  mcpTrustEnableInputSchema,
+  mcpUpsertInputSchema,
+} from '../mcp/mcp-contract.ts';
+import type { McpIpcPort } from '../mcp/mcp-contract.ts';
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
 type IpcWireInput<K extends IpcMethod> =
@@ -95,7 +110,7 @@ export const testProviderConnectionInputSchema = z.object({
 }).strict();
 
 export const revealAppDirectoryInputSchema = z.object({
-  kind: z.enum(['data', 'logs']),
+  kind: z.enum(['data', 'logs', 'skills']),
 }).strict();
 
 /** Narrow port over the Pi runtime host; the host composition root supplies the real `PiHost`. */
@@ -136,6 +151,7 @@ export interface IpcActionDependencies {
   browserBridge: BrowserBridgeServer;
   screen?: ScreenCapability;
   local?: LocalFileCapability;
+  skills?: SkillRegistry;
   /** Native file/folder picker; returns an already-flattened absolute path list. */
   showOpenDialog?: (options: {
     title?: string; properties: Array<'openFile' | 'openDirectory' | 'multiSelections'>;
@@ -149,8 +165,10 @@ export interface IpcActionDependencies {
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
   cognition?: CognitionIpcPort;
+  /** Host-built MCP management surface; absent only in minimal test compositions. */
+  mcp?: McpIpcPort;
   openExternal(url: string): Promise<void>;
-  revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
+  revealDirectory?: (kind: 'data' | 'logs' | 'skills') => Promise<void>;
   revealBrowserExtension(): Promise<void>;
   restartBrowserBridge(): Promise<BrowserBridgeInfo>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
@@ -176,6 +194,10 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const requireLocal = (): LocalFileCapability => {
     if (!dependencies.local) throw new UserError('本地文件能力暂不可用。', 503);
     return dependencies.local;
+  };
+  const requireSkills = (): SkillRegistry => {
+    if (!dependencies.skills) throw new UserError('技能能力暂不可用。', 503);
+    return dependencies.skills;
   };
   // The bridge must expose the same three desktop channels the island banner and settings page use.
   const requireDesktop = (): DesktopOsPort => {
@@ -452,6 +474,21 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!reveal) throw new UserError('本地路径定位暂不可用。', 503);
     await reveal(input);
   });
+  register('getSkills', empty, () => requireSkills().state());
+  register('addSkillDir', addSkillDirInputSchema, async input => {
+    const registry = requireSkills();
+    if (input.path) return registry.addExternalDirs([input.path]);
+    const picker = dependencies.showOpenDialog;
+    if (!picker) throw new UserError('系统目录选择器暂不可用。', 503);
+    const paths = await picker({
+      title: '选择只读技能目录',
+      properties: ['openDirectory', 'multiSelections'],
+    });
+    return paths.length ? registry.addExternalDirs(paths) : registry.state();
+  });
+  register('revokeSkillDir', revokeSkillDirInputSchema, input => requireSkills().revokeExternalDir(input.dirId));
+  register('toggleSkill', toggleSkillInputSchema, input => requireSkills().setEnabled(input.skillId, input.enabled));
+  register('refreshSkills', empty, () => requireSkills().refresh());
   register('getDesktopPermissions', empty, () => requireDesktop().getPermissions());
   register('openAccessibilitySettings', empty, () => requireDesktop().openAccessibilitySettings());
   register('stopDesktopControl', empty, () => (dependencies.stopDesktopControl ?? (reason => lead.emergencyStopDesktopControl(reason)))('user_request'));
@@ -492,4 +529,19 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('cognitionApplyAction', cognitionActionSchema, input => requireCognition().apply(input));
   register('cognitionUpdateSettings', cognitionSettingsPatchSchema, input => requireCognition().updateSettings(input));
   register('cognitionTriggerDream', empty, () => requireCognition().triggerDream());
+  const requireMcp = (): McpIpcPort => {
+    const mcp = dependencies.mcp;
+    if (!mcp) throw new UserError('MCP Server 管理尚未就绪。', 503);
+    return mcp;
+  };
+  register('mcpList', empty, () => requireMcp().snapshot());
+  register('mcpUpsert', mcpUpsertInputSchema, input => requireMcp().upsert(input));
+  register('mcpImportJson', mcpImportJsonInputSchema, input => requireMcp().importJson(input.json));
+  register('mcpDelete', mcpServerInputSchema, input => requireMcp().delete(input.serverId));
+  register('mcpTest', mcpServerInputSchema, input => requireMcp().test(input.serverId));
+  register('mcpTrustEnable', mcpTrustEnableInputSchema,
+    input => requireMcp().trustEnable(input.serverId, input.expectedFingerprint));
+  register('mcpSetEnabled', mcpSetEnabledInputSchema, input => requireMcp().setEnabled(input.serverId, input.enabled));
+  register('mcpSetToolEnabled', mcpSetToolEnabledInputSchema,
+    input => requireMcp().setToolEnabled(input.serverId, input.toolName, input.enabled));
 }

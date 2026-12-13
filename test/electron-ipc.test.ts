@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, mkdir, readFile, writeFile, rm, symlink, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -2600,6 +2600,87 @@ test('Stage B local IPC：stage/discard/pick 经 strict 校验，硬禁路径进
     await assert.rejects(reveal({ path: artifactFile, extra: true }));
   } finally {
     local.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Stage B skills IPC：strict 校验、原生目录选择、刷新与启停即时持久化', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-skills-ipc-'));
+  const data = join(root, 'data');
+  const external = join(root, 'external-skills');
+  await mkdir(join(data, 'skills', 'notes'), { recursive: true });
+  await mkdir(join(external, 'helper'), { recursive: true });
+  await writeFile(join(data, 'skills', 'notes', 'SKILL.md'),
+    '---\nname: 笔记整理\ndescription: 把零散笔记整理成结构化纪要。\n---\n\n正文说明。\n');
+  await writeFile(join(external, 'helper', 'SKILL.md'),
+    '---\nid: helper-x\nname: 外部助手\ndescription: 来自外部只读目录。\n---\n\n外部正文。\n');
+  const { LocalCapabilitiesPreferences } = await import('../src/local/local-preferences.ts');
+  const { SkillRegistry } = await import('../src/local/skill-registry.ts');
+  const registry = new SkillRegistry({ dataDirectory: data, preferences: new LocalCapabilitiesPreferences(data) });
+  await registry.refresh();
+  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const register = (<T,>(method: string, schema: { parse(value: unknown): T }, operation: (input: T, meta: IpcInvokeMeta) => unknown) => {
+    handlers.set(method, async input => operation(schema.parse(input), { senderIsMain: true }));
+  }) as unknown as RegisterIpcAction;
+  const pickerTitles: string[] = [];
+  try {
+    assert.deepEqual(IPC_MANIFEST.getSkills, { channel: 'skills:list', packArgs: 'none' });
+    assert.deepEqual(IPC_MANIFEST.addSkillDir, { channel: 'skills:add-dir', packArgs: 'single', syncScope: 'workspace' });
+    assert.deepEqual(IPC_MANIFEST.revokeSkillDir, { channel: 'skills:revoke-dir', packArgs: 'single', syncScope: 'workspace' });
+    assert.deepEqual(IPC_MANIFEST.toggleSkill, { channel: 'skills:toggle', packArgs: 'single', syncScope: 'workspace' });
+    assert.deepEqual(IPC_MANIFEST.refreshSkills, { channel: 'skills:refresh', packArgs: 'none', syncScope: 'workspace' });
+
+    registerIpcActions(register, {
+      lead: { workspace: () => ({ tasks: [], home: null, skills: [], busy: false }) },
+      companion: { broadcastSync: () => {} },
+      store: { workspace: { task: (taskId: string) => ({ id: taskId }) } },
+      agentRuntime: {}, browserBridge: {}, skills: registry,
+      showOpenDialog: async (options: { title?: string }) => { pickerTitles.push(options.title ?? ''); return [external]; },
+      openExternal: async () => {}, revealBrowserExtension: async () => {}, reportRendererEvent: () => {},
+    } as unknown as IpcActionDependencies);
+
+    const list = handlers.get('getSkills');
+    assert.ok(list);
+    const initial = await list(undefined) as { skills: Array<{ id: string }>; externalDirs: unknown[] };
+    assert.deepEqual(initial.skills.map(skill => skill.id), ['browser-use', 'research', 'review', 'planning', 'notes']);
+    assert.deepEqual(initial.externalDirs, []);
+
+    const add = handlers.get('addSkillDir');
+    assert.ok(add);
+    await assert.rejects(add({ path: join(root, 'missing') }), /不存在或不是文件夹/);
+    await assert.rejects(add({ path: external, unknown: true }));
+    const added = await add({}) as { externalDirs: Array<{ id: string; path: string }>; skills: Array<{ id: string }> };
+    assert.match(pickerTitles.at(-1) ?? '', /技能目录/);
+    assert.equal(added.externalDirs.length, 1);
+    assert.equal(added.externalDirs[0]?.path, await realpath(external));
+    assert.ok(added.skills.some(skill => skill.id === 'helper-x'));
+
+    const toggle = handlers.get('toggleSkill');
+    assert.ok(toggle);
+    const disabled = await toggle({ skillId: 'notes', enabled: false }) as { skills: Array<{ id: string; enabled: boolean }> };
+    assert.equal(disabled.skills.find(skill => skill.id === 'notes')?.enabled, false);
+    await assert.rejects(toggle({ skillId: 'missing', enabled: false }), /找不到该技能/);
+    await assert.rejects(toggle({ skillId: 'notes', enabled: 'yes' }));
+    await assert.rejects(toggle({ skillId: 'notes', enabled: true, extra: 1 }));
+
+    await mkdir(join(data, 'skills', 'later'), { recursive: true });
+    await writeFile(join(data, 'skills', 'later', 'SKILL.md'),
+      '---\nname: 后来技能\ndescription: 刷新后出现。\n---\n\n正文。\n');
+    const refreshed = await handlers.get('refreshSkills')?.(undefined) as { skills: Array<{ id: string }> };
+    assert.ok(refreshed.skills.some(skill => skill.id === 'later'));
+
+    const revoke = handlers.get('revokeSkillDir');
+    assert.ok(revoke);
+    const removed = await revoke({ dirId: added.externalDirs[0]!.id }) as { externalDirs: unknown[] };
+    assert.deepEqual(removed.externalDirs, []);
+    await assert.rejects(revoke({ dirId: randomUUID() }), /找不到该外部技能目录/);
+    await assert.rejects(revoke({ dirId: 'not-a-uuid' }));
+
+    const reveal = handlers.get('revealAppDirectory');
+    assert.ok(reveal);
+    await reveal({ kind: 'skills' });
+    await assert.rejects(reveal({ kind: 'other' }));
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

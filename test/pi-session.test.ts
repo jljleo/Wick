@@ -15,6 +15,7 @@ import type { AgentEvent } from '../src/storage/domain.ts';
 import { residentOutputSchema } from '../src/core/agent-protocol.ts';
 import { HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import { readSavedSessionUsage } from '../src/storage/saved-session-usage.ts';
+import { BUILTIN_SKILL_CATALOG } from '../src/pi/agent-skills.ts';
 
 const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
 const redPixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
@@ -34,7 +35,18 @@ async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   runtime.registerNativeProvider(faux.provider); await runtime.refresh({ allowNetwork: false });
   const input: AgentOpen = { agentId: randomUUID(), cwd, directory, sessionDirectory: join(root, 'sessions'),
     sessionFile: null, instructions: '分析需求', settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 } };
-  const noPeers = async (): Promise<PeerResult> => { throw new Error('unexpected peer request'); };
+  const noPeers = async (action: PeerAction): Promise<PeerResult> => {
+    // load_skill is a capability proxy now; keep the fixture's read-only builtin answer.
+    if (action.kind === 'capability' && action.capability === 'skill') {
+      const skillId = (action.action as { skillId?: string } | null)?.skillId ?? '';
+      const skill = BUILTIN_SKILL_CATALOG.find(item => item.id === skillId);
+      if (skill) return {
+        kind: 'capability', ok: true,
+        data: { skillId: skill.id, name: skill.name, description: skill.description, content: skill.content, resources: [] },
+      };
+    }
+    throw new Error('unexpected peer request');
+  };
   const runInput = (text: string) => ({ text, signal: new AbortController().signal, onEvent: () => {} });
   return { root, input, runtime, faux, noPeers, runInput, clean: () => rm(root, { recursive: true, force: true }) };
 }
@@ -44,6 +56,12 @@ test('Task 角色只暴露固定工具，系统提示词跨轮静态且可按需
   try {
     const session = await openPiSession(f.input, async action => {
       requested.push(action);
+      if (action.kind === 'capability' && action.capability === 'skill') {
+        return {
+          kind: 'capability', ok: true,
+          data: { skillId: 'browser-use', name: '浏览器操作', content: '先通过 observe 获取带 ref 的页面快照。', resources: [] },
+        };
+      }
       throw new Error('unexpected peer request');
     }, f.runtime);
     f.faux.setResponses([
@@ -70,9 +88,51 @@ test('Task 角色只暴露固定工具，系统提示词跨轮静态且可按需
     assert.equal(systems.length, 2);
     assert.ok(systems[0]?.startsWith(TASK_SYSTEM_PROMPT));
     assert.equal(systems[1], systems[0], '同一会话的系统提示词必须字节级静态');
-    assert.deepEqual(requested, []);
+    assert.deepEqual(requested, [{
+      kind: 'capability', capability: 'skill', action: { skillId: 'browser-use' },
+    }]);
     await session.close();
     await assert.rejects(openPiSession({ ...f.input, unsupportedCapability: ['delegate'] } as unknown as AgentOpen, f.noPeers, f.runtime));
+  } finally { await f.clean(); }
+});
+
+test('Task 会话按宿主下发的可信缓存注册 mcp__ 代理工具，Home 即使收到也不注册', async () => {
+  const f = await fixture();
+  const requested: PeerAction[] = [];
+  const mcpTools = [
+    { name: 'mcp__fixture__read_echo', description: '只读回声', parameters: { type: 'object', properties: { text: { type: 'string' } } } },
+  ];
+  try {
+    const session = await openPiSession({ ...f.input, mcpTools }, async action => {
+      requested.push(action);
+      return { kind: 'capability', ok: true, data: { tool: 'read_echo', content: [{ type: 'text', text: 'read:x' }] } };
+    }, f.runtime);
+    f.faux.setResponses([
+      context => {
+        const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
+        assert.deepEqual(names.sort(), [...TASK_AGENT_TOOL_IDS, 'mcp__fixture__read_echo'].sort());
+        return call('mcp__fixture__read_echo', { text: 'x' });
+      },
+      () => fauxAssistantMessage('已完成 MCP 调用。'),
+    ]);
+    assert.equal((await session.run(f.runInput('调用外部工具'))).text, '已完成 MCP 调用。');
+    assert.deepEqual(requested, [{
+      kind: 'capability', capability: 'mcp',
+      action: { toolName: 'mcp__fixture__read_echo', arguments: { text: 'x' } },
+    }]);
+    await session.close();
+
+    const home = await openPiSession({ ...f.input, role: 'home', mcpTools }, f.noPeers, f.runtime);
+    f.faux.setResponses([
+      context => {
+        const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
+        assert.deepEqual(names.sort(), [...HOME_AGENT_TOOL_IDS].sort());
+        assert.equal(names.some(name => name.startsWith('mcp__')), false);
+        return fauxAssistantMessage('Home 完成。');
+      },
+    ]);
+    assert.equal((await home.run(f.runInput('你好'))).text, 'Home 完成。');
+    await home.close();
   } finally { await f.clean(); }
 });
 

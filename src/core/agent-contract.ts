@@ -104,6 +104,15 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
 ]);
 export type PeerResult = z.infer<typeof peerResultSchema>;
 
+export const agentMcpToolSchema = z.object({
+  name: z.string().min(1).max(200),
+  description: z.string().max(4000).default(''),
+  parameters: z.record(z.string(), z.unknown()),
+}).strict();
+export type AgentMcpTool = z.infer<typeof agentMcpToolSchema>;
+
+export const MAX_AGENT_MCP_TOOLS = 40;
+
 export const agentOpenSchema = z.object({
   agentId: z.uuid(), cwd: z.string().min(1), directory: z.string().min(1),
   sessionDirectory: z.string().min(1), sessionFile: z.string().nullable(), instructions: z.string().max(4000),
@@ -111,6 +120,8 @@ export const agentOpenSchema = z.object({
   /** Reserved for dynamic Skill / MCP tool assembly; persisted snapshots stay the authority today. */
   skillIds: z.array(z.string().trim().min(1).max(100)).max(128).optional(),
   toolIds: z.array(z.string().trim().min(1).max(160)).min(1).max(128).optional(),
+  /** Host-provided trusted MCP proxy tools; the worker never connects to a server itself. */
+  mcpTools: z.array(agentMcpToolSchema).max(MAX_AGENT_MCP_TOOLS).optional(),
 }).strict();
 // role has a default, so callers may omit it; parsed values always carry it.
 export type AgentOpen = Omit<z.infer<typeof agentOpenSchema>, 'role'> & { role?: AgentRole };

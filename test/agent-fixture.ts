@@ -9,8 +9,11 @@ import { ScreenCapability } from '../src/screen/screen-capability.ts';
 import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
 import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
 import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
+import type { McpConfigStore } from '../src/mcp/mcp-store.ts';
+import type { McpPool } from '../src/mcp/mcp-pool.ts';
 import { LocalFileCapability } from '../src/local/local-file-capability.ts';
 import { LocalCapabilitiesPreferences } from '../src/local/local-preferences.ts';
+import type { SkillRegistry } from '../src/local/skill-registry.ts';
 
 export type TurnInput = Parameters<AgentProcess['run']>[0];
 export type RunHandler = (turn: TurnInput, agent: AgentOpen) => Promise<{ text: string }>;
@@ -59,6 +62,8 @@ export async function fixture(
   idleMs = 600000,
   options: {
     screenPort?: ScreenOsPort; supportsImage?: () => boolean; desktopPort?: DesktopOsPort; local?: boolean;
+    skills?: SkillRegistry;
+    mcp?: { store: McpConfigStore; pool: McpPool };
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-browser-task-'));
@@ -88,10 +93,12 @@ export async function fixture(
     idleMs,
     screen,
     local,
+    skills: options.skills,
     supportsImage: options.supportsImage,
     ...(options.desktopPort ? {
       desktop: { port: options.desktopPort, preferences: new ScreenPreferences(join(root, 'data')) },
     } : {}),
+    ...(options.mcp ? { mcp: options.mcp } : {}),
   });
   const task = lead.createTask({ title: '浏览器任务' });
   return {
