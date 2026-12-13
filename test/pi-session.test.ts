@@ -72,7 +72,7 @@ test('Task 角色只暴露固定工具，系统提示词跨轮静态且可按需
     assert.equal(systems[1], systems[0], '同一会话的系统提示词必须字节级静态');
     assert.deepEqual(requested, []);
     await session.close();
-    await assert.rejects(openPiSession({ ...f.input, toolIds: ['delegate'] } as unknown as AgentOpen, f.noPeers, f.runtime));
+    await assert.rejects(openPiSession({ ...f.input, unsupportedCapability: ['delegate'] } as unknown as AgentOpen, f.noPeers, f.runtime));
   } finally { await f.clean(); }
 });
 

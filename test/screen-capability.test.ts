@@ -157,6 +157,25 @@ test('看屏能力连续暂存至少五张图片并可即时丢弃', async () =>
   }
 });
 
+test('非图片附件交给其他能力认领，混合未知编号仍按 404 fail-closed', async () => {
+  const f = await fixture();
+  const capability = new ScreenCapability({
+    port: screenPort(),
+    preferences: new ScreenPreferences(f.dataDirectory),
+  });
+  const run = capabilityRun(join(f.dataDirectory, 'browser-tasks', randomUUID()));
+  try {
+    assert.equal(await capability.prepareRunAttachments(run, [randomUUID()]), null,
+      '没有暂存图片时不得抛错拦住本地文件 Context');
+    const image = await capability.stageRawImage({ source: 'paste', label: '截图', mimeType: 'image/png', bytes: png });
+    await assert.rejects(capability.prepareRunAttachments(run, [image.id, randomUUID()]),
+      error => (error as { status?: number }).status === 404);
+    assert.equal(capability.listStaged().some(item => item.id === image.id), true, '无效批次不得消费已暂存图片');
+  } finally {
+    await f.close();
+  }
+});
+
 test('持久模式在任务目录写 0600 图片并可经事件归属解析', async () => {
   const f = await fixture();
   const capability = new ScreenCapability({

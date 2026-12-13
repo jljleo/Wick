@@ -32,9 +32,14 @@ export interface PendingInterventionItem {
   planId?: string;
   revision?: number;
   approvalId?: string;
+  capability?: string;
   targetApp?: string;
   targetElement?: string;
   riskReason?: string;
+  detailLines?: string[];
+  sandboxWarning?: string;
+  grantScopeOptions?: Array<'task' | 'persistent'>;
+  grantedScope?: 'task' | 'persistent';
 }
 
 export function needsBrowserOutcomeReview(
@@ -63,8 +68,13 @@ export function selectPendingInterventions(tasks: TaskSummary[], homeTaskId: str
           requestId: pending.request.requestId });
         if (pending.approval) items.push({ ...base, sessionId: pending.sessionId, kind: 'approval',
           summary: pending.approval.actionSummary, approvalId: pending.approval.approvalId,
+          capability: pending.approval.capability,
           targetApp: pending.approval.targetApp, targetElement: pending.approval.targetElement,
-          riskReason: pending.approval.riskReason });
+          riskReason: pending.approval.riskReason,
+          ...(pending.approval.detailLines ? { detailLines: [...pending.approval.detailLines] } : {}),
+          ...(pending.approval.sandboxWarning ? { sandboxWarning: pending.approval.sandboxWarning } : {}),
+          ...(pending.approval.grantScopeOptions ? { grantScopeOptions: [...pending.approval.grantScopeOptions] } : {}),
+          ...(pending.approval.grantedScope ? { grantedScope: pending.approval.grantedScope } : {}) });
       }
       if (needsOutcomeReview(task)) items.push({ ...base, sessionId: task.primarySessionId, kind: 'needs_review', summary: '请核对外部执行结果' });
       return items;
@@ -124,7 +134,8 @@ interface AppStore {
   sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[] }): Promise<HomeDetail>;
   reassignContinuedTask(dispatchId: string): Promise<{ task: TaskSummary; home: HomeDetail }>;
   refreshTask(taskId: string): Promise<TaskDetail>;
-  respondToTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean }): Promise<void>;
+  respondToTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean;
+    grantScope?: 'task' | 'persistent' }): Promise<void>;
   refreshAgent(): Promise<AgentState>;
   refreshBrowser(): Promise<void>;
   refreshCompanion(): Promise<CompanionWindowState>;

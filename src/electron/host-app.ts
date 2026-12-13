@@ -162,6 +162,16 @@ export type HostOs = {
   /** Optional native desktop port override; production uses the macOS helper when ready. */
   desktop?: DesktopOsPort;
   shell: { openExternal(url: string): Promise<void>; openPath?(path: string): Promise<string>; showItemInFolder?(path: string): void };
+  /** Moves a file or directory to the OS Trash; never hard-deletes user data. */
+  trashItem(filePath: string): Promise<void>;
+  /** Native selection dialog; always resolves to a flat path list. */
+  showOpenDialog(options: { title?: string; properties: Array<'openFile' | 'openDirectory' | 'multiSelections'> }): Promise<string[]>;
+  /** Host secure storage for credentials at rest. */
+  safeStorage: {
+    isEncryptionAvailable(): boolean;
+    encryptString(plain: string): Buffer;
+    decryptString(encrypted: Buffer): string;
+  };
   forkUtilityProcess(input: { entry: string; args: string[]; env: Record<string, string>; serviceName: string }): HostChildProcess;
   spawnNativeHelper?(binaryPath: string): MacosHelperChildProcess;
   fetchFn?(url: string, init?: { signal?: AbortSignal }): Promise<Response>;

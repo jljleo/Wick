@@ -324,13 +324,20 @@ test('供应商目录默认折叠并按名称和 id 搜索', async () => {
   expect(screen.queryByText('供应商 0')).not.toBeInTheDocument();
 });
 
-test('本地文件与命令技能仍展示即将推出及真实内置技能', async () => {
-  const fake = new FakeGoalLeadBridge(); await mount(fake, 'screen');
-  for (const label of ['本地文件与授权', '命令、技能与 MCP']) {
-    await userEvent.click(screen.getByRole('button', { name: label })); expect(screen.getByText('即将推出')).toBeInTheDocument();
-    expect(screen.queryAllByRole('switch')).toHaveLength(0); expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+test('本地文件仍展示即将推出，命令技能与 MCP 展示扁平分组壳且无实操控件', async () => {
+  const fake = new FakeGoalLeadBridge(); await mount(fake, 'local-files');
+  expect(screen.getByRole('heading', { name: '本地文件与授权' })).toBeInTheDocument();
+  expect(screen.getByText('即将推出')).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: '命令、技能与 MCP' }));
+  expect(screen.getByRole('heading', { name: '命令、技能与 MCP' })).toBeInTheDocument();
+  expect(screen.queryByText('即将推出')).not.toBeInTheDocument();
+  for (const group of ['受控命令', '技能', 'MCP Server']) {
+    expect(screen.getByRole('heading', { name: group })).toBeInTheDocument();
   }
-  for (const skill of fake.workspace.skills) expect(screen.getByText(skill.name, { selector: 'strong' })).toBeInTheDocument();
+  expect(screen.queryAllByRole('switch')).toHaveLength(0);
+  expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+  expect(screen.queryAllByRole('button', { name: /导入|启用|添加|删除/ })).toHaveLength(0);
 });
 
 test('后台目录刷新时不锁定模型设置表单', async () => {

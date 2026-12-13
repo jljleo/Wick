@@ -88,7 +88,8 @@ export interface GoalLeadApi {
   }): Promise<{ runId: string }>;
   respondToTaskRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }): Promise<void>;
   respondToTaskPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }): Promise<void>;
-  respondToTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean }): Promise<void>;
+  respondToTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean;
+    grantScope?: 'task' | 'persistent' }): Promise<void>;
   getTaskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }): Promise<string>;
   getUsage(input?: UsageFilter): Promise<UsageSummary>;
   reportRendererEvent(input: { event: RendererDiagnosticEvent; errorName?: string }): Promise<void>;
