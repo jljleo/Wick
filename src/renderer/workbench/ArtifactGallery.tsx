@@ -4,7 +4,8 @@ import type { TaskDetail } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { Button } from '../components/ui/button.tsx';
 import { getCachedScreenshot, rememberScreenshot } from '../lib/screenshot-cache.ts';
-import { extractEventScreenshots, type EventScreenshot } from '../lib/event-artifacts.ts';
+import { extractEventScreenshots, extractEventFileArtifacts, type EventScreenshot } from '../lib/event-artifacts.ts';
+import { formatUiError } from '../lib/errors.ts';
 import {
   Dialog,
   DialogClose,
@@ -18,6 +19,8 @@ import {
 export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; eventIds?: number[] }) {
   const [images, setImages] = useState<Record<string, string | null>>({});
   const [selected, setSelected] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState('');
+  const [busy, setBusy] = useState(false);
   const fetchedRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const activeTaskIdRef = useRef(detail.task.id);
@@ -39,9 +42,9 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
   }, [detail.task.id]);
 
   const includedEvents = eventIds ? new Set(eventIds) : null;
-  const items: EventScreenshot[] = detail.events
-    .filter(event => !includedEvents || includedEvents.has(event.id))
-    .flatMap(extractEventScreenshots);
+  const scopedEvents = detail.events.filter(event => !includedEvents || includedEvents.has(event.id));
+  const items: EventScreenshot[] = scopedEvents.flatMap(extractEventScreenshots);
+  const files = scopedEvents.flatMap(extractEventFileArtifacts);
   const fingerprint = items.map(item => item.key).join('\n');
 
   useEffect(() => {
@@ -79,11 +82,29 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
     if (next) setSelected(next.key);
   };
 
-  if (!items.length) return null;
+  const labelFor = (path: string) => path.split('/').pop() || path;
+
+  const act = async (action: () => Promise<void>, success: string) => {
+    if (busy) return;
+    setBusy(true);
+    setFeedback('');
+    try {
+      await action();
+      setFeedback(success);
+    } catch (caught) {
+      setFeedback(formatUiError(caught).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!items.length && !files.length) return null;
 
   return (
-    <section className="artifact-gallery mt-1" aria-label="任务截图">
-      {!eventIds && <h2 className="mt-0 mb-2.5 text-[14px] font-semibold text-[var(--text-secondary)]">任务截图</h2>}
+    <section className="artifact-gallery mt-1" aria-label="任务产物">
+      {!eventIds && items.length > 0 && (
+        <h2 className="mt-0 mb-2.5 text-[14px] font-semibold text-[var(--text-secondary)]">任务截图</h2>
+      )}
       <div className="artifact-grid flex flex-wrap gap-2.5">
         {items.map(item =>
           images[item.key] === null ? (
@@ -119,6 +140,76 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
           ),
         )}
       </div>
+
+      {files.length > 0 && (
+        <div className="mt-4">
+          <h3 className="mt-0 mb-2 text-[14px] font-semibold text-[var(--text-secondary)]">本地文件</h3>
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            {files.map(file => {
+              const label = labelFor(file.path);
+              return (
+                <li
+                  key={file.key}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+                >
+                  <span className="min-w-0 space-y-0.5">
+                    <span className="block text-[14px] font-medium text-[var(--text-primary)]">{label}</span>
+                    <span className="block break-all text-[12px] text-[var(--text-muted)]">{file.path}</span>
+                  </span>
+                  <span className="flex shrink-0 flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      aria-label={`在访达中显示 ${label}`}
+                      disabled={busy}
+                      onClick={() => void act(
+                        () => getDesktopApi().revealLocalPath({ taskId: detail.task.id, path: file.path, mode: 'reveal' }),
+                        '',
+                      )}
+                    >
+                      在访达中显示
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      aria-label={`快速预览 ${label}`}
+                      disabled={busy}
+                      onClick={() => void act(
+                        () => getDesktopApi().revealLocalPath({ taskId: detail.task.id, path: file.path, mode: 'open' }),
+                        '',
+                      )}
+                    >
+                      快速预览
+                    </Button>
+                    {file.backupId && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        aria-label={`恢复 ${label} 的改前版本`}
+                        disabled={busy}
+                        onClick={() => void act(async () => {
+                          await getDesktopApi().restoreFileBackup({
+                            taskId: detail.task.id, backupId: file.backupId!,
+                          });
+                        }, `已恢复 ${label} 的改前版本。`)}
+                      >
+                        恢复改前版本
+                      </Button>
+                    )}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {feedback && (
+        <p role="status" className="m-0 mt-3 text-[12px] text-[var(--text-secondary)]">{feedback}</p>
+      )}
 
       <Dialog
         open={selected !== null}

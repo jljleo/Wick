@@ -12,6 +12,21 @@ export const MAX_READ_LINES = 500;
 export const fileContextScopeSchema = z.enum(['companion', 'workbench', 'task']);
 export type FileContextScope = z.infer<typeof fileContextScopeSchema>;
 
+/** One Folder Grant approval: only local file writes and Trash requests carry scopes. */
+export type LocalFileApprovalRequest = {
+  actionSummary: string;
+  targetApp: string;
+  riskReason: string;
+  detailLines?: string[];
+  grantScopeOptions?: Array<'task' | 'persistent'>;
+};
+export type LocalFileApprovalDecision = {
+  approved: boolean;
+  cancelled?: boolean;
+  reason?: string;
+  grantScope?: 'task' | 'persistent';
+};
+
 export const fileContextKindSchema = z.enum(['file', 'directory']);
 export type FileContextKind = z.infer<typeof fileContextKindSchema>;
 
@@ -75,47 +90,106 @@ export type FileContextEvent = z.infer<typeof fileContextEventSchema>;
 
 /** One finished local file tool action; artifact paths stay relative to the task root. */
 export const localFileActionSchema = z.object({
-  action: z.enum(['list', 'read', 'search', 'write', 'edit', 'move']),
+  action: z.enum(['list', 'read', 'search', 'write', 'edit', 'move', 'trash', 'restore']),
   outcome: z.enum(['completed', 'failed']),
+  /** `artifact` paths are task-relative; `grant` paths are canonical and stay user-visible. */
+  scope: z.enum(['artifact', 'grant']).optional(),
   path: z.string().min(1).max(1000).refine(value =>
     !value.startsWith('/') && !value.startsWith('\\') && !/^[A-Za-z]:[\\/]/.test(value)
       && !value.split(/[\\/]/).includes('..'), '本地文件动作路径必须是受管目录内的相对路径。').optional(),
+  absolutePath: z.string().min(1).max(2000).optional(),
+  /** First-overwrite snapshot identity, stable per task and canonical path. */
+  backupId: z.string().min(8).max(64).optional(),
+  sizeBytes: z.number().int().nonnegative().optional(),
   summary: z.string().max(1000),
   code: z.string().max(100).optional(),
 }).strict();
 export type LocalFileAction = z.infer<typeof localFileActionSchema>;
 
-const folderGrantSchema = z.object({
+export const externalSkillDirSchema = z.object({
   id: z.uuid(),
   path: z.string().min(1).max(2000),
   addedAt: z.string().min(1).max(100),
 }).strict();
 
-export const localCapabilitiesSettingsSchema = z.object({
-  version: z.literal(1),
+export const folderGrantSchema = z.object({
+  id: z.uuid(),
+  path: z.string().min(1).max(2000),
+  addedAt: z.string().min(1).max(100),
+}).strict();
+export type FolderGrant = z.infer<typeof folderGrantSchema>;
+
+/** Renderer-facing, secret-free local capability snapshot. */
+export const localCapabilitiesStateSchema = z.object({
+  artifactRoot: z.string().min(1).max(2000),
   folderGrants: z.array(folderGrantSchema).max(200),
   commandsEnabled: z.boolean(),
-  externalSkillDirs: z.array(z.object({
-    id: z.uuid(),
-    path: z.string().min(1).max(2000),
-    addedAt: z.string().min(1).max(100),
-  }).strict()).max(100),
+  externalSkillDirs: z.array(externalSkillDirSchema).max(100),
+}).strict();
+export type LocalCapabilitiesState = z.infer<typeof localCapabilitiesStateSchema>;
+
+export const addFolderGrantInputSchema = z.object({
+  /** Omitted when the settings page asks the host to open the native directory picker. */
+  path: z.string().min(1).max(2000).optional(),
+}).strict();
+export type AddFolderGrantInput = z.infer<typeof addFolderGrantInputSchema>;
+
+export const revokeFolderGrantInputSchema = z.object({ grantId: z.uuid() }).strict();
+export type RevokeFolderGrantInput = z.infer<typeof revokeFolderGrantInputSchema>;
+
+/** Overwrite snapshot metadata written next to the original bytes. */
+export const fileBackupSchema = z.object({
+  backupId: z.string().min(8).max(64),
+  canonicalPath: z.string().min(1).max(2000),
+  sizeBytes: z.number().int().nonnegative(),
+  createdAt: z.string().min(1).max(100),
+  restoredAt: z.string().min(1).max(100).optional(),
+}).strict();
+export type FileBackup = z.infer<typeof fileBackupSchema>;
+
+export const restoreFileBackupInputSchema = z.object({
+  taskId: z.uuid(),
+  backupId: z.string().min(8).max(64),
+}).strict();
+export type RestoreFileBackupInput = z.infer<typeof restoreFileBackupInputSchema>;
+
+export const restoreFileBackupResultSchema = z.object({
+  path: z.string().min(1).max(2000),
+  sizeBytes: z.number().int().nonnegative(),
+  restoredAt: z.string().min(1).max(100),
+}).strict();
+export type RestoreFileBackupResult = z.infer<typeof restoreFileBackupResultSchema>;
+
+export const revealLocalPathInputSchema = z.object({
+  taskId: z.uuid().optional(),
+  path: z.string().min(1).max(2000),
+  /** `reveal` selects in Finder; `open` hands the file to the default app as a Quick Look substitute. */
+  mode: z.enum(['reveal', 'open']).optional(),
+}).strict();
+export type RevealLocalPathInput = z.infer<typeof revealLocalPathInputSchema>;
+
+export const MAX_AUTO_BACKUP_BYTES = 50 * 1024 * 1024;
+
+const folderGrantRefSchema = folderGrantSchema;
+
+export const localCapabilitiesSettingsSchema = z.object({
+  version: z.literal(1),
+  folderGrants: z.array(folderGrantRefSchema).max(200),
+  commandsEnabled: z.boolean(),
+  externalSkillDirs: z.array(externalSkillDirSchema).max(100),
   disabledSkillIds: z.array(z.string().trim().min(1).max(100)).max(500),
 }).strict();
 export type LocalCapabilitiesSettings = z.infer<typeof localCapabilitiesSettingsSchema>;
 
 /** Patch shape without defaults, so one field never silently rewrites the others. */
 export const localCapabilitiesSettingsPatchSchema = z.object({
-  folderGrants: z.array(folderGrantSchema).max(200).optional(),
+  folderGrants: z.array(folderGrantRefSchema).max(200).optional(),
   commandsEnabled: z.boolean().optional(),
-  externalSkillDirs: z.array(z.object({
-    id: z.uuid(),
-    path: z.string().min(1).max(2000),
-    addedAt: z.string().min(1).max(100),
-  }).strict()).max(100).optional(),
+  externalSkillDirs: z.array(externalSkillDirSchema).max(100).optional(),
   disabledSkillIds: z.array(z.string().trim().min(1).max(100)).max(500).optional(),
 }).strict();
 export type LocalCapabilitiesSettingsPatch = z.infer<typeof localCapabilitiesSettingsPatchSchema>;
+
 
 export const DEFAULT_LOCAL_CAPABILITIES_SETTINGS: LocalCapabilitiesSettings = {
   version: 1,
@@ -168,6 +242,12 @@ export const fsMoveActionSchema = z.object({
   to: pathArgument,
 }).strict();
 
+/** Trash is always per-action Approval and goes through the injected OS Trash port. */
+export const fsTrashActionSchema = z.object({
+  name: z.literal('fs_trash'),
+  path: pathArgument,
+}).strict();
+
 export const localFileToolActionSchema = z.discriminatedUnion('name', [
   fsListActionSchema,
   fsReadActionSchema,
@@ -175,11 +255,11 @@ export const localFileToolActionSchema = z.discriminatedUnion('name', [
   fsWriteActionSchema,
   fsEditActionSchema,
   fsMoveActionSchema,
+  fsTrashActionSchema,
 ]);
 export type LocalFileToolAction = z.infer<typeof localFileToolActionSchema>;
 
 export const LOCAL_FILE_READ_TOOL_IDS = ['fs_list', 'fs_read', 'fs_search'] as const;
-/** `fs_trash` is deliberately excluded until ticket 03 wires the per-action Trash approval. */
-export const LOCAL_FILE_WRITE_TOOL_IDS = ['fs_write', 'fs_edit', 'fs_move'] as const;
+export const LOCAL_FILE_WRITE_TOOL_IDS = ['fs_write', 'fs_edit', 'fs_move', 'fs_trash'] as const;
 export const LOCAL_FILE_TOOL_IDS = [...LOCAL_FILE_READ_TOOL_IDS, ...LOCAL_FILE_WRITE_TOOL_IDS] as const;
 export type LocalFileToolId = (typeof LOCAL_FILE_TOOL_IDS)[number];

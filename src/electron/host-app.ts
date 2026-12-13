@@ -44,6 +44,7 @@ import { ScreenPreferences } from '../screen/screen-preferences.ts';
 import { LocalFileCapability } from '../local/local-file-capability.ts';
 import { LocalCapabilitiesPreferences } from '../local/local-preferences.ts';
 import { PathBoundaryGuard } from '../local/path-boundary.ts';
+import { SkillRegistry } from '../local/skill-registry.ts';
 import { VoicePreferences } from '../voice/voice-preferences.ts';
 import { VoiceModelManager } from '../voice/voice-models.ts';
 import { VoiceWorkerClient } from '../voice/voice-worker-client.ts';
@@ -336,6 +337,7 @@ export class HostApp {
   #agentRuntime: HostAgentRuntime | null = null;
   #screen: ScreenCapability | null = null;
   #local: LocalFileCapability | null = null;
+  #skills: SkillRegistry | null = null;
   #desktopPort: DesktopOsPort | null = null;
   #desktopTakeoverOff: (() => void) | null = null;
   #autoContext: AutoContextSubmitter | null = null;
@@ -604,6 +606,7 @@ export class HostApp {
       createThumbnail: async (bytes, mimeType) => os.screen.createThumbnail?.(bytes, mimeType) ?? null,
     });
     this.#screen = screen;
+    const localPreferences = new LocalCapabilitiesPreferences(dataDirectory);
     // Secrets come from host safe storage; a corrupt config is preserved and surfaced, never reset.
     const mcpStore = new McpConfigStore(dataDirectory, os.safeStorage);
     await mcpStore.load().catch(error => {
@@ -622,8 +625,12 @@ export class HostApp {
     this.#local = new LocalFileCapability({
       dataDirectory,
       guard: new PathBoundaryGuard({ dataDirectory }),
-      preferences: new LocalCapabilitiesPreferences(dataDirectory),
+      preferences: localPreferences,
+      trashItem: path => os.trashItem(path),
     });
+    this.#skills = new SkillRegistry({ dataDirectory, preferences: localPreferences });
+    // Best-effort first scan: a corrupt config or unreadable directory must not block startup.
+    await this.#skills.refresh();
     this.#lead = new Workbench({
       store: this.#store,
       agent: runtime,
@@ -632,6 +639,7 @@ export class HostApp {
       screen,
       mcp: { store: mcpStore, pool: mcpPool },
       local: this.#local,
+      skills: this.#skills,
       ...(desktop ? {
         desktop: {
           port: desktop,
@@ -1250,7 +1258,27 @@ export class HostApp {
         lead, companion, store, agentRuntime, browserBridge,
         screen: this.#screen ?? undefined,
         local: this.#local ?? undefined,
+        skills: this.#skills ?? undefined,
         showOpenDialog: options => os.showOpenDialog(options),
+        revealLocalPath: async input => {
+          const local = this.#local;
+          if (!local) throw new UserError('本地文件能力暂不可用。', 503);
+          const canonical = await local.assertRevealable(input);
+          if (input.mode === 'open') {
+            const openPath = os.shell.openPath;
+            if (typeof openPath !== 'function') {
+              throw new UserError('系统快速预览暂不可用。', 503);
+            }
+            const failure = await openPath(canonical);
+            if (failure) throw new UserError('无法预览该文件，请改用访达定位。', 503);
+            return;
+          }
+          const showItemInFolder = os.shell.showItemInFolder;
+          if (typeof showItemInFolder !== 'function') {
+            throw new UserError('系统访达定位暂不可用。', 503);
+          }
+          showItemInFolder(canonical);
+        },
         desktop: this.#desktopPort ?? undefined,
         stopDesktopControl: reason => this.emergencyStopDesktopControl(reason),
         autoContext: this.#autoContext ?? undefined,
@@ -1270,7 +1298,9 @@ export class HostApp {
         openExternal: url => os.shell.openExternal(url),
         revealDirectory: async kind => {
           if (!this.#appDirectories) throw new UserError('应用目录尚未初始化。');
-          const target = kind === 'logs' ? this.#appDirectories.logs : this.#appDirectories.data;
+          const target = kind === 'logs' ? this.#appDirectories.logs
+            : kind === 'skills' ? join(this.#appDirectories.data, 'skills')
+              : this.#appDirectories.data;
           await mkdir(target, { recursive: true, mode: 0o700 });
           if (typeof os.shell.openPath === 'function') await os.shell.openPath(target);
           else os.shell.showItemInFolder?.(target);

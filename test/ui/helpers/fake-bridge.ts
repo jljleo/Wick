@@ -14,7 +14,12 @@ import type {
 import type { DesktopPermissions } from '../../../src/desktop/desktop-contract.ts';
 import type {
   PickLocalFilesInput, StagedFileContextResult, StagedFileContextView,
+  AddFolderGrantInput, LocalCapabilitiesState, RestoreFileBackupInput,
+  RestoreFileBackupResult, RevealLocalPathInput, RevokeFolderGrantInput,
 } from '../../../src/local/local-contract.ts';
+import type {
+  AddSkillDirInput, RevokeSkillDirInput, SkillsState, ToggleSkillInput,
+} from '../../../src/local/skill-contract.ts';
 import type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
 } from '../../../src/core/cognition-contract.ts';
@@ -78,9 +83,23 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   screenshots = new Map<string, string>();
   stagedImages = new Map<string, StagedImageView>();
   stagedFileContexts = new Map<string, StagedFileContextView>();
+  skillsState: SkillsState = {
+    skills: this.workspace.skills.map(skill => ({ ...skill, source: 'builtin' as const, enabled: true })),
+    externalDirs: [],
+    conflicts: [],
+    diagnostics: [],
+    localSkillsDir: '/test/data/skills',
+  };
   /** Paths that the fake host must reject with an explicit reason (hard-blocked simulation). */
   blockedFileContextPaths = new Set<string>();
   pickedFileContextPaths: string[] = [];
+  localCapabilities: LocalCapabilitiesState = {
+    artifactRoot: '/tmp/walla-data/artifacts', folderGrants: [], commandsEnabled: true, externalSkillDirs: [],
+  };
+  revealedPaths: RevealLocalPathInput[] = [];
+  restoredBackups: RestoreFileBackupInput[] = [];
+  /** Path returned by the fake native folder picker; `null` simulates a cancelled dialog. */
+  pickedFolderGrantPath: string | null = '/Users/test/Projects/new-folder';
   completeImagesImmediately = true;
   /** Opt-in legacy 409 busy rejection for tests verifying busy-error UI recovery. */
   rejectWhenBusy = false;
@@ -456,6 +475,90 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
 
   pickLocalFiles(input: PickLocalFilesInput) {
     return this.stageFileContext({ scope: input.scope, ...(input.taskId ? { taskId: input.taskId } : {}), paths: this.pickedFileContextPaths });
+  }
+  private syncSkillWorkspace() {
+    this.workspace.skills = this.skillsState.skills
+      .filter(skill => skill.enabled)
+      .map(({ id, name, description }) => ({ id, name, description }));
+  }
+  getSkills() { return this.run('getSkills', [], () => clone(this.skillsState)); }
+  addSkillDir(input: AddSkillDirInput) {
+    return this.run('addSkillDir', [input], () => {
+      const path = input.path ?? '/test/external-skills';
+      if (!this.skillsState.externalDirs.some(directory => directory.path === path)) {
+        this.skillsState.externalDirs.push({ id: uuid(), path, addedAt: new Date().toISOString() });
+      }
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+  revokeSkillDir(input: RevokeSkillDirInput) {
+    return this.run('revokeSkillDir', [input], () => {
+      const exists = this.skillsState.externalDirs.some(directory => directory.id === input.dirId);
+      if (!exists) throw Object.assign(new Error('找不到该外部技能目录。'), { code: 'GOALLEAD_404' });
+      this.skillsState.externalDirs = this.skillsState.externalDirs.filter(directory => directory.id !== input.dirId);
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+  toggleSkill(input: ToggleSkillInput) {
+    return this.run('toggleSkill', [input], () => {
+      const skill = this.skillsState.skills.find(item => item.id === input.skillId);
+      if (!skill) throw Object.assign(new Error('找不到该技能，可能已被移除。'), { code: 'GOALLEAD_404' });
+      skill.enabled = input.enabled;
+      this.syncSkillWorkspace();
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+  refreshSkills() {
+    return this.run('refreshSkills', [], () => {
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+
+  getLocalCapabilitiesState() {
+    return this.run('getLocalCapabilitiesState', [], () => clone(this.localCapabilities));
+  }
+
+  addFolderGrant(input: AddFolderGrantInput) {
+    return this.run('addFolderGrant', [input], () => {
+      const path = input.path ?? this.pickedFolderGrantPath;
+      if (!path) return clone(this.localCapabilities);
+      if (['/', '/Users', '/System', '/Library', '/Applications'].includes(path)) {
+        throw Object.assign(new Error('该目录范围过大，不能授权为本地文件根目录。'), { code: 'GOALLEAD_400' });
+      }
+      if (this.localCapabilities.folderGrants.some(grant => grant.path === path)) {
+        throw Object.assign(new Error('该文件夹已在授权列表中。'), { code: 'GOALLEAD_409' });
+      }
+      this.localCapabilities.folderGrants.push({
+        id: uuid(), path, addedAt: new Date().toISOString(),
+      });
+      return clone(this.localCapabilities);
+    });
+  }
+
+  revokeFolderGrant(input: RevokeFolderGrantInput) {
+    return this.run('revokeFolderGrant', [input], () => {
+      const before = this.localCapabilities.folderGrants.length;
+      this.localCapabilities.folderGrants = this.localCapabilities.folderGrants.filter(grant => grant.id !== input.grantId);
+      if (this.localCapabilities.folderGrants.length === before) {
+        throw Object.assign(new Error('找不到该文件夹授权，可能已经撤销。'), { code: 'GOALLEAD_404' });
+      }
+      return clone(this.localCapabilities);
+    });
+  }
+
+  restoreFileBackup(input: RestoreFileBackupInput) {
+    return this.run('restoreFileBackup', [input], (): RestoreFileBackupResult => {
+      this.restoredBackups.push(input);
+      return { path: `/Users/test/Projects/demo/notes.md`, sizeBytes: 12, restoredAt: new Date().toISOString() };
+    });
+  }
+
+  revealLocalPath(input: RevealLocalPathInput) {
+    return this.run('revealLocalPath', [input], () => { this.revealedPaths.push(input); });
   }
 
   async cognitionInspect() {

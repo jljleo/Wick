@@ -14,7 +14,6 @@ import { localFilesToolkit } from './pi-local-files.ts';
 import { createTaskInteractionTools, createCognitionTools } from '../core/task-interaction.ts';
 import { createHomeOrchestrationTools } from '../core/home-orchestration-tools.ts';
 import { createSkillTool } from './agent-skills.ts';
-import { TASK_SKILL_IDS } from '../storage/workspace-contract.ts';
 import { validateSavedSessionFile } from '../storage/saved-session-usage.ts';
 import { usageEntrySchema } from '../storage/workspace-contract.ts';
 import type { UsageEntry } from '../storage/workspace-contract.ts';
@@ -165,7 +164,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     ...(input.role === 'home' ? createCognitionTools(invoke) : []),
     ...toolkits.flatMap(toolkit => toolkit.tools),
     ...(mcp ? mcp.tools : []),
-    ...(input.role === 'home' ? createHomeOrchestrationTools(invoke) : [createSkillTool(TASK_SKILL_IDS)]),
+    ...(input.role === 'home' ? createHomeOrchestrationTools(invoke) : [createSkillTool(invoke)]),
   ];
   const capabilityToolNames = new Set<string>([
     ...toolkits.flatMap(toolkit => toolkit.tools.map(tool => tool.name)),

@@ -34,11 +34,22 @@ import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
 import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
+  addFolderGrantInputSchema,
   discardFileContextInputSchema,
   pickLocalFilesInputSchema,
+  restoreFileBackupInputSchema,
+  revealLocalPathInputSchema,
+  revokeFolderGrantInputSchema,
   stageFileContextInputSchema,
 } from '../local/local-contract.ts';
 import type { LocalFileCapability } from '../local/local-file-capability.ts';
+import type { RevealLocalPathInput } from '../local/local-contract.ts';
+import {
+  addSkillDirInputSchema,
+  revokeSkillDirInputSchema,
+  toggleSkillInputSchema,
+} from '../local/skill-contract.ts';
+import type { SkillRegistry } from '../local/skill-registry.ts';
 import {
   openVoicePermissionSettingsInputSchema,
   voiceModelIdInputSchema,
@@ -99,7 +110,7 @@ export const testProviderConnectionInputSchema = z.object({
 }).strict();
 
 export const revealAppDirectoryInputSchema = z.object({
-  kind: z.enum(['data', 'logs']),
+  kind: z.enum(['data', 'logs', 'skills']),
 }).strict();
 
 /** Narrow port over the Pi runtime host; the host composition root supplies the real `PiHost`. */
@@ -140,10 +151,13 @@ export interface IpcActionDependencies {
   browserBridge: BrowserBridgeServer;
   screen?: ScreenCapability;
   local?: LocalFileCapability;
+  skills?: SkillRegistry;
   /** Native file/folder picker; returns an already-flattened absolute path list. */
   showOpenDialog?: (options: {
     title?: string; properties: Array<'openFile' | 'openDirectory' | 'multiSelections'>;
   }) => Promise<string[]>;
+  /** Host-owned Finder reveal / default-app preview; validates through `assertRevealable` first. */
+  revealLocalPath?: (input: RevealLocalPathInput) => Promise<void>;
   desktop?: DesktopOsPort;
   /** Host-owned funnel: also retracts the island banner when no Run is active. */
   stopDesktopControl?: (reason: DesktopStopReason) => Promise<boolean>;
@@ -154,7 +168,7 @@ export interface IpcActionDependencies {
   /** Host-built MCP management surface; absent only in minimal test compositions. */
   mcp?: McpIpcPort;
   openExternal(url: string): Promise<void>;
-  revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
+  revealDirectory?: (kind: 'data' | 'logs' | 'skills') => Promise<void>;
   revealBrowserExtension(): Promise<void>;
   restartBrowserBridge(): Promise<BrowserBridgeInfo>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
@@ -180,6 +194,10 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const requireLocal = (): LocalFileCapability => {
     if (!dependencies.local) throw new UserError('本地文件能力暂不可用。', 503);
     return dependencies.local;
+  };
+  const requireSkills = (): SkillRegistry => {
+    if (!dependencies.skills) throw new UserError('技能能力暂不可用。', 503);
+    return dependencies.skills;
   };
   // The bridge must expose the same three desktop channels the island banner and settings page use.
   const requireDesktop = (): DesktopOsPort => {
@@ -436,6 +454,41 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!picker) throw new UserError('系统文件选择器暂不可用。', 503);
     return requireLocal().pick(input, picker);
   });
+  register('getLocalCapabilitiesState', empty, () => requireLocal().getState());
+  register('addFolderGrant', addFolderGrantInputSchema, async input => {
+    let path = input.path;
+    if (!path) {
+      const picker = dependencies.showOpenDialog;
+      if (!picker) throw new UserError('系统文件选择器暂不可用。', 503);
+      const picked = await picker({ title: '选择要长期授权的文件夹', properties: ['openDirectory', 'multiSelections'] });
+      path = picked[0];
+    }
+    if (!path) return requireLocal().getState();
+    return lead.addLocalFolderGrant(path);
+  });
+  register('revokeFolderGrant', revokeFolderGrantInputSchema,
+    input => lead.revokeLocalFolderGrant(input.grantId));
+  register('restoreFileBackup', restoreFileBackupInputSchema, input => lead.restoreLocalFileBackup(input));
+  register('revealLocalPath', revealLocalPathInputSchema, async input => {
+    const reveal = dependencies.revealLocalPath;
+    if (!reveal) throw new UserError('本地路径定位暂不可用。', 503);
+    await reveal(input);
+  });
+  register('getSkills', empty, () => requireSkills().state());
+  register('addSkillDir', addSkillDirInputSchema, async input => {
+    const registry = requireSkills();
+    if (input.path) return registry.addExternalDirs([input.path]);
+    const picker = dependencies.showOpenDialog;
+    if (!picker) throw new UserError('系统目录选择器暂不可用。', 503);
+    const paths = await picker({
+      title: '选择只读技能目录',
+      properties: ['openDirectory', 'multiSelections'],
+    });
+    return paths.length ? registry.addExternalDirs(paths) : registry.state();
+  });
+  register('revokeSkillDir', revokeSkillDirInputSchema, input => requireSkills().revokeExternalDir(input.dirId));
+  register('toggleSkill', toggleSkillInputSchema, input => requireSkills().setEnabled(input.skillId, input.enabled));
+  register('refreshSkills', empty, () => requireSkills().refresh());
   register('getDesktopPermissions', empty, () => requireDesktop().getPermissions());
   register('openAccessibilitySettings', empty, () => requireDesktop().openAccessibilitySettings());
   register('stopDesktopControl', empty, () => (dependencies.stopDesktopControl ?? (reason => lead.emergencyStopDesktopControl(reason)))('user_request'));

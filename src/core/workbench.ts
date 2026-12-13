@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { cp, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { Store } from '../storage/store.ts';
-import { UserError } from '../storage/domain.ts';
+import { UserError, eventSchema } from '../storage/domain.ts';
 import type { UserAnswer } from '../storage/domain.ts';
 import { agentView, MAX_IMAGE_BYTES, peerActionSchema } from './agent-contract.ts';
 import type { AgentProcess, AgentRecord, AgentRuntime, PeerAction, PeerResult, PromptImage } from './agent-contract.ts';
@@ -37,6 +37,11 @@ import type { McpConfigStore } from '../mcp/mcp-store.ts';
 import type { McpPool } from '../mcp/mcp-pool.ts';
 import type { LocalFileCapability } from '../local/local-file-capability.ts';
 import { LOCAL_FILES_CAPABILITY_ID } from '../local/local-contract.ts';
+import type {
+  LocalCapabilitiesState, RestoreFileBackupResult,
+} from '../local/local-contract.ts';
+import { SkillCapability } from '../local/skill-capability.ts';
+import type { SkillRegistry } from '../local/skill-registry.ts';
 
 export type { BrowserTargetContext } from '../browser/browser-capability.ts';
 export type BrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
@@ -77,12 +82,14 @@ export class Workbench {
   #homeDispatched = new Map<string, { taskIds: string[]; continuedTaskId: string | null }>();
   #interventions: InterventionCoordinator;
   #desktop?: DesktopCapability;
+  #local?: LocalFileCapability;
   #taskMutations = new Set<string>();
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
   #shuttingDown = false;
   #outcomes: SideEffectReview = (run, events) => this.#capabilities.isOutcomeUncertain(run, events);
   #cognition?: CognitionModule;
   #onUserSend?: () => void;
+  #skills?: SkillRegistry;
   #mcpStore?: McpConfigStore;
 
   constructor(input: {
@@ -95,6 +102,7 @@ export class Workbench {
     activeForegroundTab?: () => ActiveForegroundTab | null | Promise<ActiveForegroundTab | null>;
     screen?: ScreenCapability;
     local?: LocalFileCapability;
+    skills?: SkillRegistry;
     desktop?: { port: DesktopOsPort; preferences: ScreenPreferences; onChange?: (holder: DesktopMutexHolder | null) => void };
     /** Host-built shared MCP store + lazy pool; the Workbench owns the approval gate. */
     mcp?: { store: McpConfigStore; pool: McpPool };
@@ -117,7 +125,23 @@ export class Workbench {
       .register(new BrowserCapability(input.browser, input.activeForegroundTab))
       .register(new WebFetchCapability());
     if (input.screen) this.#capabilities.register(input.screen);
-    if (input.local) this.#capabilities.register(input.local);
+    if (input.local) {
+      this.#local = input.local;
+      this.#capabilities.register(input.local);
+    }
+    this.#skills = input.skills;
+    if (input.skills) {
+      const registry = input.skills;
+      this.#capabilities.register(new SkillCapability({
+        registry,
+        // The skill catalog is Task-only; Home must never be told it can load a Skill.
+        isHomeSession: sessionId => {
+          const member = this.#store.workspace.forSession(sessionId);
+          if (!member) return false;
+          try { return this.#store.workspace.task(member.taskId).home; } catch { return false; }
+        },
+      }));
+    }
     if (input.desktop) {
       const mutex = new InMemoryForegroundDesktopMutex();
       this.#desktop = new DesktopCapability({
@@ -178,6 +202,11 @@ export class Workbench {
       resume: ({ sessionId, text }) => this.#prepareMessage({ sessionId, text }).schedule,
       onChange: urgent => this.#onChange(urgent),
     });
+    // Folder Grant / Trash approvals use the same InterventionCoordinator gate as desktop control.
+    this.#local?.setApprovalHandler((run, request) => this.#interventions.awaitApproval(
+      { taskId: run.taskId ?? run.session.sessionId, sessionId: run.session.sessionId, runId: run.runId },
+      { approvalId: randomUUID(), capability: LOCAL_FILES_CAPABILITY_ID, ...request },
+    ));
   }
 
   /** Any hidden host work: a real Run, a cached process, or an unconfirmed old process. */
@@ -264,7 +293,9 @@ export class Workbench {
         { task, usage: usage.get(task.id) ?? null, queued: queued.has(task.id) })),
       home: home ? taskSummary(this.#store, home.id, this.#outcomes,
         { task: home, usage: usage.get(home.id) ?? null }) : null,
-      skills: listAgentSkills(),
+      skills: this.#skills
+        ? this.#skills.enabledSkills().map(({ id, name, description }) => ({ id, name, description }))
+        : listAgentSkills(),
       busy: this.#scheduler.hasTaskRun(),
     };
   }
@@ -386,7 +417,10 @@ export class Workbench {
     if (this.#store.workspace.tasks().length >= 100) {
       throw new UserError('最多保留 100 项任务，请删除不再需要的任务后重试。', 409);
     }
-    const created = this.#store.workspace.createTask({ title: input.title, model, home: input.home });
+    const created = this.#store.workspace.createTask({
+      title: input.title, model, home: input.home,
+      ...(this.#skills && input.home !== true ? { skillIds: this.#skills.enabledIds() } : {}),
+    });
     if (input.operationId) {
       if (this.#createOperations.size >= 500) {
         const oldest = this.#createOperations.keys().next().value;
@@ -442,6 +476,7 @@ export class Workbench {
         || records.some(record => record.pid !== null
           || ['starting', 'running', 'stopping'].includes(record.status));
       if (hasWork) await this.#stopTask(input.taskId, true);
+      this.#local?.clearTaskGrants(input.taskId);
       this.#store.workspace.updateTask(input.taskId, { archivedAt: new Date().toISOString() });
       return taskSummary(this.#store, input.taskId, this.#outcomes);
     } finally {
@@ -514,6 +549,41 @@ export class Workbench {
     if (!ids?.length) return undefined;
     this.#requireLocal().assertContexts(ids);
     return ids;
+  }
+
+  localCapabilitiesState(): Promise<LocalCapabilitiesState> {
+    return this.#requireLocal().getState();
+  }
+
+  addLocalFolderGrant(path: string): Promise<LocalCapabilitiesState> {
+    return this.#requireLocal().addFolderGrant(path);
+  }
+
+  revokeLocalFolderGrant(grantId: string): Promise<LocalCapabilitiesState> {
+    return this.#requireLocal().revokeFolderGrant(grantId);
+  }
+
+  /** One-click restore from the artifact panel; re-validates boundaries and records evidence. */
+  async restoreLocalFileBackup(input: {
+    taskId: string; backupId: string;
+  }): Promise<RestoreFileBackupResult> {
+    this.#store.workspace.task(input.taskId);
+    const result = await this.#requireLocal().restoreBackup(input.taskId, input.backupId);
+    const sessionId = this.#store.workspace.participants(input.taskId)[0]?.sessionId;
+    if (sessionId) {
+      this.#store.agents.event(sessionId, null, eventSchema.parse({
+        kind: 'status',
+        text: `已恢复 ${result.path} 的改前版本。`,
+        exitCode: null,
+        localFileAction: {
+          action: 'restore', outcome: 'completed', scope: 'grant',
+          absolutePath: result.path, sizeBytes: result.sizeBytes,
+          summary: `恢复 ${result.path} 的改前版本`,
+        },
+      }));
+    }
+    this.#onChange(true);
+    return result;
   }
 
   /**
@@ -890,6 +960,10 @@ export class Workbench {
     return join(this.#directory, 'artifacts', taskId);
   }
 
+  #backupDirectory(taskId: string) {
+    return join(this.#directory, 'backups', taskId);
+  }
+
   async #quarantineTaskFiles(taskId: string) {
     const quarantineRoot = join(this.#directory, '.delete-quarantine');
     const quarantineDir = join(quarantineRoot, `${taskId}-${randomUUID()}`);
@@ -948,6 +1022,12 @@ export class Workbench {
         throw error;
       });
       if (artifactsInfo) await moveEntry(artifacts, `artifact-${taskId}`);
+      const backups = this.#backupDirectory(taskId);
+      const backupsInfo = await lstat(backups).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      });
+      if (backupsInfo) await moveEntry(backups, `backup-${taskId}`);
       return { rollback, commit: cleanup };
     } catch (error) {
       await rollback().catch(() => {});
@@ -1402,7 +1482,7 @@ export class Workbench {
     if (action.kind === 'capability') {
       const allowed = home
         ? ['web_fetch', LOCAL_FILES_CAPABILITY_ID]
-        : ['browser', 'web_fetch', 'desktop', LOCAL_FILES_CAPABILITY_ID, 'mcp'];
+        : ['browser', 'web_fetch', 'desktop', LOCAL_FILES_CAPABILITY_ID, 'skill', 'mcp'];
       if (!allowed.includes(action.capability)) {
         throw new UserError('当前角色无权使用该能力。', 403);
       }
@@ -1500,6 +1580,7 @@ export class Workbench {
   }
 
   async #stopTask(taskId: string, closeProcesses = false) {
+    this.#local?.clearTaskGrants(taskId);
     await this.#cancelQueued(taskId, '任务已取消。');
     const members = this.#store.workspace.participants(taskId);
     for (const member of members) {
@@ -1636,6 +1717,14 @@ export class Workbench {
           }
           continue;
         }
+        if (label.startsWith('backup-')) {
+          if (label === `backup-${taskId}`) {
+            const target = this.#backupDirectory(taskId);
+            await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+            if (await this.#restoreQuarantine(join(directory, entry), target)) restored += 1;
+          }
+          continue;
+        }
         const sessionId = label.replace(/^(?:work|session)-/, '');
         if (!sessionIds.includes(sessionId)) continue;
         const target = label.startsWith('work-')
@@ -1650,6 +1739,7 @@ export class Workbench {
   }
 
   async recover() {
+    this.#local?.clearAllTaskGrants();
     await this.#recoverQuarantine();
     for (const agent of this.#store.agents.all()) {
       if (this.#store.workspace.forSession(agent.id)) {
@@ -1716,6 +1806,7 @@ export class Workbench {
       throw failed.reason;
     }
     await this.#scheduler.shutdown();
+    this.#local?.clearAllTaskGrants();
     await this.#capabilities.shutdown();
   }
 }
