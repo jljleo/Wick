@@ -27,3 +27,22 @@
 12. **测试命中真实边界与核销核实**：改动网络传输、调度、权限或 IPC 生产路径时，核查回归测试是否真实驱动生产 seam（禁止只靠注入替身跳过被改代码或空断言放行）；核查工单证据表与 `review-findings.md` 宣称的每条测试在 `git diff <base>..HEAD` 中真实存在；复审多提交修复时按全范围 `git diff <prev-review-head>..HEAD` 核对代码与文档，而非只看最后一个提交。
 13. **原生装包真验门禁**：审阅发版与验证改动时，核查 `package:smoke`、`voice-e2e` 与 macOS CI 是否真实驱动 `walla-helper` 就绪握手与 `sherpa-onnx-node` 原生加载，禁止凭惰性 `'idle'` 快照或加载前早退放行。
 14. **文案核对与文档/数据字典同步**：精简文案前先对照 [需求基线](docs/requirements.md) 与 `.scratch/` 工单，保留故障排查、恢复指引与安全边界提示；改动 `data/*.json`、SQLite schema、默认规则或里程碑状态时，同一次变更同步更新 [架构与数据](docs/architecture.md)、[PRODUCT](PRODUCT.md)、[DESIGN](DESIGN.md) 与 `docs/adr/`。
+
+## Diff-Triggered Checks
+
+- **鉴权与供应商凭据隔离**
+  - Trigger：`src/pi/pi-auth.ts`、`src/pi/pi-agent.ts`、`src/electron/profile-paths.ts`、`scripts/install-oauth-page.mjs`、`scripts/oauth-page.mjs` 变更，或任何 `data/pi/auth.json` / `data/pi/settings.json` 路径与读写变更。
+  - Check：确认 `data/pi/settings.json`、`data/pi/auth.json`、`models*.json` 不被任务库重建、清理或重新初始化覆盖，Renderer 不接触原始凭据，失败时 fail-closed 且不回显密钥；相关回归须真实驱动该路径。
+  - Source：本文件 §一.1–§一.3；[架构与数据](docs/architecture.md)「SQLite 存储结构与用户数据隔离」节。
+- **持久化 Schema 与历史行兼容**
+  - Trigger：`src/storage/store.ts`（含 `schemaState`/迁移）、`src/storage/workspace-store.ts`、`src/storage/agent-store.ts`、`src/storage/domain.ts`、`src/storage/db-helpers.ts` 变更，或 `CREATE TABLE` / `user_version` 变更。
+  - Check：写侧严格、读侧宽容兼容历史行与旧版进程恢复；迁移失败完整回滚、无幽灵态，并附历史行回归测试；同步更新 [架构与数据](docs/architecture.md) 的表结构与版本。
+  - Source：本文件 §一.1、§二.5；[架构与数据](docs/architecture.md) SQLite v8 与迁移 seam 说明。
+- **IPC/MCP 契约与系统提示词**
+  - Trigger：`src/electron/ipc-manifest.ts`、`src/electron/ipc-actions.ts`、`src/electron/preload.ts`、`src/browser/browser-bridge-contract.ts`，或 `src/pi/pi-session.ts`（`HOME_SYSTEM_PROMPT`/`TASK_SYSTEM_PROMPT`）、`src/pi/pi-browser.ts`、`src/pi/pi-desktop.ts`、`src/pi/pi-web-fetch.ts` 变更。
+  - Check：宿主边界用 Zod `.strict()` 校验且身份/发送方归属由主进程拥有，Renderer 不直连文件系统或原始调试协议；提示词变更同步核对分工与安全边界，并跑 `npm run check` 及相关测试。
+  - Source：[架构与数据](docs/architecture.md) 声明式 IPC 与能力边界；`scripts/check-pi-sdk.mjs`、`scripts/check-ui-guardrails.mjs`。
+- **CI、发版脚本与本标准**
+  - Trigger：`.github/workflows/ci.yml`、`.githooks/pre-commit`、`electron-builder.yml`、`package.json` scripts、`scripts/build-macos-helper.mjs`、`scripts/package-smoke.mjs`、`scripts/mac-sign.mjs` 变更，或 `CODING_STANDARDS.md` 本身变更。
+  - Check：CI 须真实驱动 `walla-helper` 握手与 `sherpa-onnx-node` 加载、macOS 步骤保持串行，禁止以跳过/休眠/盲重试掩盖失败；本文件只收录 diff 可检且已重复出现的判断规则。
+  - Source：`.github/workflows/ci.yml` 的 `verify`/`macos` jobs；本文件 §四.12–§四.14。

@@ -1,0 +1,48 @@
+# WALLA verification map
+
+This directory is the maintained source for verifying the user-facing behavior of WALLA (the Electron desktop assistant: workbench main window + companion island window). Read this index before driving the app, then use the matching feature file as the recipe.
+
+## Baseline preconditions
+
+- Build succeeds: `npm run build` completes and `dist/electron/main.mjs` exists (the harness refuses to start otherwise).
+- Launch via `npm run smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out work/verify-walla-evidence/<run-id>` — never `npm start` against the real profile. The harness creates a disposable temp profile (`GOALLEAD_USER_DATA_DIR`), fixture-only auth, ephemeral bridge port (`GOALLEAD_BRIDGE_PORT=0`), and deterministic voice/desktop mocks (`GOALLEAD_VOICE_SMOKE_MOCK=1`, `GOALLEAD_DESKTOP_SMOKE_MOCK=1`).
+- Run `npm run doctor` first when host/helper health is in doubt (read-only, redacted).
+- macOS runs are serial: one smoke run at a time, because real Electron windows steal focus. Never drive an instance not started by this verification run, and never copy the real host `data/pi/auth.json` into a smoke profile.
+- Evidence goes to `work/verify-walla-evidence/<run-id>/` (gitignored via `work/`, outside the harness temp root so it survives cleanup).
+
+## Driving conventions
+
+- Start every recipe from the baseline state unless its preconditions say otherwise.
+- Prefer ARIA roles/accessible names and `data-testid` handles over CSS structure, coordinates, or tab order — the recipes below name the exact handles `scripts/ui-smoke.mjs` uses.
+- Treat every command as literal. Keep quoted Chinese labels and flags unchanged.
+- Run Electron journeys through `npm run smoke:ui` with the preset named in each feature file; run the read-only diagnosis through `npm run doctor`.
+- `window.goallead.*` IPC calls in the harness (surface switches, rename/archive arrangement) and `src/storage/store.ts` seeding are fixture arrangement, not proof. Proof is the rendered UI state and screenshots after the user-path actions.
+- Restore/roll back seeded state after a mutation where the recipe says so. Do not remove proof artifacts during cleanup.
+
+## Proof and skip reporting
+
+- Capture the user action and the resulting state, not only the final screen.
+- UI proof includes full-resolution screenshots (`*-dark.png` / `*-light.png`) with the app windows visible, plus the harness stdout JSON (`ok: true`, `shots[]`, empty `consoleErrors`/`pageErrors`) and exit code 0.
+- Mutation proof includes a second user-facing view of the stored result (e.g. reopen the task/drawer), not just a success toast.
+- Record the feature ID and entry point used with every artifact.
+- Report an unreachable path with the attempted command and the unmet precondition.
+- Do not report a skipped entry point as verified through a different path.
+
+## Feature entry contract
+
+Each feature file starts with an H1 title and one paragraph describing the user-visible behavior. It then uses exactly four H2 sections in this order.
+
+1. `Sub-features` lists short IDs with one line for each behavior.
+2. `How to get to it (user POV)` lists every user entry point.
+3. `Driving it with <harness>` starts with `Preconditions:` and uses labeled bullets that pair each user action with an exact command and observable result.
+4. `Gotchas` lists traps that can waste or invalidate a verification run.
+
+Keep implementation details out of the map. Name only user paths, stable handles, required state, commands, and observable proof.
+
+## Features
+
+- [New task (onboarding)](./new-task.md) covers the empty workbench, opening the composer, draft enablement, and long-draft scrolling.
+- [Workbench Home](./workbench-home.md) covers the permanent Home conversation and its task-dispatch reference cards.
+- [Companion island drawer](./island-drawer.md) covers island idle, the chat/tasks drawer, the model picker, and image handoff to the workbench.
+- [Approval, delivery, and desktop emergency](./approval-delivery.md) covers plan/desktop approvals, the delivery card, and the desktop-control stop banner.
+- [Settings](./settings.md) covers all seven settings groups and the no-horizontal-overflow proof.

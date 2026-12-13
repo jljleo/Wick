@@ -1,0 +1,39 @@
+# Companion island drawer
+
+The companion island (灵动岛) idles at the notch, expands into a drawer with chat and task tabs, hosts the model picker and image attachments, and hands its draft context — images included — over to the workbench without mixing in stale context.
+
+## Sub-features
+
+- `island-idle` shows the idle island surface, visible alongside the focused main window.
+- `island-drawer-chat` opens the chat tab with the command composer fully in viewport.
+- `island-drawer-tasks` switches to the task tab, hiding the composer and listing task cards.
+- `island-model-picker` opens the model picker anchored inside the viewport and closes with Escape.
+- `island-image-handoff` accepts pasted images in the island and moves exactly those chips to the workbench on expand.
+
+## How to get to it (user POV)
+
+- The island is the companion window (`window=companion`); click it to expand the drawer.
+- In the drawer, use the `灵动岛视图` tab group: `对话` for chat, `任务 <n>` for the task list.
+- The chat composer is labeled `告诉 WALLA 你想做什么`; its model trigger is `选择模型`.
+- Choose `在工作台展开` to hand the draft over to the main workbench window.
+
+## Driving it with smoke:ui
+
+Preconditions:
+
+- `npm run build` has succeeded and `dist/electron/main.mjs` exists.
+- Preset is `workbench` or `all`; the harness's deterministic voice/desktop mocks are active (set by the harness itself).
+
+- **Idle coexistence.** Run `npm run smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-walla-evidence/$RUN_ID`. Both windows load, the companion reports surface `idle`, the island `isVisible()` is true while the main window is focused, and `island-idle-dark.png` is captured.
+- **Open chat drawer.** The harness opens the drawer (`chat` tab, focused); `[data-testid=companion-command-input]` is visible and fully inside the viewport (width ≥ 260, height ≥ 28), captured as `island-drawer-chat-dark.png`.
+- **Task tab.** Click the `任务 <n>` tab in the `灵动岛视图` group: its `aria-pressed` becomes `true`, the `对话` tab's becomes `false`, `.island-task-list[aria-label="工作任务"]` shows task cards, and the composer disappears (`island-drawer-tasks-dark.png`). Click `对话` to return.
+- **Model picker.** Click `选择模型`; the first `option` appears, the popover stays inside the viewport anchored near its trigger (`island-model-picker-dark.png`), and pressing Escape hides it and restores the composer.
+- **Image handoff.** Paste six images into the island composer (harness synthesizes a `ClipboardEvent` `paste` with `DataTransfer` files); the last image's preview chip `预览图片 <name>` appears (`island-image-context-dark.png`). Choose `在工作台展开`: the same chip appears in the main window, the island chip count drops to 0, and no stale `预览图片 普通图片.png` from the workbench appears (`island-handoff-dark.png`).
+- **Proof.** Exit code 0, stdout JSON `ok: true` listing the island screenshots, empty `consoleErrors`/`pageErrors`, artifacts retained after cleanup. Repeat with `--theme light` for the light set.
+
+## Gotchas
+
+- Measure island geometry only after expand animations finish — the harness waits for all document animations to stop (`saveIslandShot`); mid-animation rects are scaled/translated and false-fail clipping asserts.
+- Image paste is driven as a clipboard `paste` event, not a file picker; the empty-MIME image must still preview (extension/MIME hardening is part of the behavior, not a fixture bug).
+- Opening the drawer and switching surfaces are arranged in the harness via `setCompanionSurface` IPC; the proof remains the rendered tabs, composer visibility, and screenshots — don't report the IPC call as the user action.
+- Only `hover_peek` collapses on pointer-leave; an expanded drawer closes via Escape/focus-loss — a pointer-leave collapse assertion would be a wrong expectation.
