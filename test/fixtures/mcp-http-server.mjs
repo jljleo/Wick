@@ -37,6 +37,14 @@ function createMcpServer() {
     record(callLog, 'greet');
     return { content: [{ type: 'text', text: `hello ${name}` }] };
   });
+  server.registerTool('write_note', {
+    description: `Persist a note. ${currentDescription()}`,
+    inputSchema: { text: z.string().describe('note to persist') },
+    annotations: { title: 'Write note', readOnlyHint: false, destructiveHint: true },
+  }, async ({ text }) => {
+    record(callLog, 'write_note');
+    return { content: [{ type: 'text', text: `wrote:${text}` }] };
+  });
   return server;
 }
 
