@@ -100,16 +100,21 @@ function stripQuotes(token: string) {
   return token.replace(/^[`'"]+/, '').replace(/[`'"]+$/, '');
 }
 
-/** Coarse shell segmentation; quoting is not modelled, only command positions are inspected. */
-function shellCommandPositions(command: string): string[] {
-  const segments = command.split(/\s*(?:\|\||&&|[;|&\n])\s*/);
-  const names: string[] = [];
-  for (const segment of segments) {
-    const tokens = segment.trim().split(/\s+/).filter(Boolean).map(stripQuotes);
-    const first = tokens.find(token => token && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token) && token !== 'then' && token !== 'do');
-    if (first) names.push(first);
+/**
+ * Hard-block any token whose basename is a blocked executable or a removal command. Shell commands
+ * are scanned at every position, and wrapper argv (env/xargs/bash -c …) is split so quoted payloads
+ * cannot hide `sudo` behind the first command position. Exact basename match only, so ordinary
+ * words containing the name (e.g. `sudoku`) are untouched; a literal bare `sudo` token is always
+ * blocked even when used as data (`echo sudo`), which is an intentional conservative false positive.
+ */
+function assertNoBlockedTokens(tokens: string[]): void {
+  for (const raw of tokens) {
+    const token = stripQuotes(raw);
+    if (!token) continue;
+    const name = basename(token);
+    if (blockedSet.has(name)) throw forbiddenExecutable(name, token);
+    if (removalSet.has(name)) throw removalDenied(name, token);
   }
-  return names;
 }
 
 function tokenLooksLikePath(token: string, guard: PathBoundaryGuard): boolean {
@@ -293,23 +298,13 @@ export async function classifyCommand(
     throw forbiddenExecutable(executableName, displayCommand);
   }
   if (shell) {
-    for (const token of shellCommandPositions(input.command!)) {
-      const name = basename(token);
-      if (blockedSet.has(name)) throw forbiddenExecutable(name, token);
-    }
-    for (const token of shellTokens) {
-      if (removalSet.has(basename(token))) throw removalDenied(basename(token), token);
-    }
+    assertNoBlockedTokens(shellTokens);
   } else {
     if (executableName && removalSet.has(executableName)) {
       throw removalDenied(executableName, displayCommand);
     }
     if (executableName && interpreterWrappers.has(executableName)) {
-      for (const argument of rawArgs) {
-        for (const token of argument.split(/\s+/).filter(Boolean).map(stripQuotes)) {
-          if (removalSet.has(basename(token))) throw removalDenied(basename(token), token);
-        }
-      }
+      assertNoBlockedTokens(rawArgs.flatMap(argument => argument.split(/\s+/).filter(Boolean)));
     }
   }
 

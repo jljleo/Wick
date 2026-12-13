@@ -82,6 +82,9 @@ test('Tier 1 只读白名单：固定可执行名、无 shell/网络/写入，�
     assert.equal(branch.tier, 1);
     const rg = await classifyCommand({ executable: 'rg', args: ['--hidden', 'needle', await f.real(join(f.artifactDir, 'report.md'))] }, f.classification);
     assert.equal(rg.tier, 1);
+    // Exact-basename blocking is limited to shell/wrapper positions: searching for the word is fine.
+    const pattern = await classifyCommand({ executable: 'rg', args: ['sudo', await f.real(join(f.artifactDir, 'report.md'))] }, f.classification);
+    assert.equal(pattern.tier, 1);
     const within = await classifyCommand({
       executable: 'cat',
       args: [join(f.classification.readableContexts[0]!, 'todo.md'), join(f.grant, 'notes.md'), join(f.artifactDir, 'report.md')],
@@ -156,6 +159,24 @@ test('Tier 3 硬禁止：提权/系统安全工具、rm/rmdir 与触及硬禁路
       () => classifyCommand({ command: 'echo hi; sudo ls', shell: true }, f.classification),
       error => { assert403(error, /禁止|提权|系统/); return true; },
     );
+    // Wrapper positions must never smuggle a hard-blocked binary behind a benign first command.
+    for (const input of [
+      { executable: 'env', args: ['sudo', 'ls'] },
+      { executable: '/usr/bin/env', args: ['sudo', 'ls'] },
+      { executable: 'xargs', args: ['sudo', 'ls'] },
+      { executable: 'bash', args: ['-c', 'sudo -n ls'] },
+      { command: "sh -c 'env sudo ls'", shell: true },
+      { command: "sh -c 'xargs sudo ls'", shell: true },
+      { command: 'echo ok; sudo ls', shell: true },
+      // Conservative exact-token policy: a bare `sudo` token is blocked even as data.
+      { command: 'echo sudo', shell: true },
+    ]) {
+      await assert.rejects(
+        () => classifyCommand(input, f.classification),
+        error => { assert403(error, /禁止|提权|系统/); return true; },
+        `${JSON.stringify(input)} 必须硬禁止而不是 Tier 2`,
+      );
+    }
     for (const executable of ['rm', 'rmdir']) {
       await assert.rejects(
         () => classifyCommand({ executable, args: ['-rf', join(f.grant, 'notes.md')] }, f.classification),
@@ -390,6 +411,27 @@ test('Run 取消立即终止整个进程组：父 shell 与后台 sleep 全部�
     controller.abort();
     await assert.rejects(() => pending, /停止|中止|终止/);
     await until(() => !pidAlive(parent) && !pidAlive(child), 'process group exit');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Tier 3 包装器绕过在能力层同样 403：env/xargs/sh -c 均零审批零进程', async () => {
+  const f = await commandFixture();
+  try {
+    for (const action of [
+      { name: 'run_command', executable: 'env', args: ['sudo', 'ls'] },
+      { name: 'run_command', executable: 'xargs', args: ['sudo', 'ls'] },
+      { name: 'run_command', command: 'sh -c "env sudo ls"', shell: true },
+      { name: 'run_command', command: 'echo ok; security find-generic-password', shell: true },
+    ]) {
+      await assert.rejects(
+        () => f.capability.execute(f.run(), action),
+        error => { assert403(error, /禁止|提权|系统/); return true; },
+        `${JSON.stringify(action)} 必须 403`,
+      );
+    }
+    assert.equal(f.approvals.length, 0, 'Tier 3 包装器命令绝不能弹出审批');
   } finally {
     await f.close();
   }
