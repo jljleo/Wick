@@ -105,6 +105,15 @@ export const taskDispatchEventSchema = z.object({
 }).strict();
 export type TaskDispatchEvent = z.infer<typeof taskDispatchEventSchema>;
 
+export const mcpActionSchema = z.object({
+  serverId: z.string().min(1).max(120),
+  serverName: z.string().min(1).max(120),
+  toolName: z.string().min(1).max(200),
+  outcome: z.enum(['completed', 'failed', 'denied']),
+  summary: z.string().max(1000),
+}).strict();
+export type McpActionEvent = z.infer<typeof mcpActionSchema>;
+
 export const eventSchema = z.object({
   kind: z.enum(['status', 'message', 'command', 'change', 'error']),
   text: z.string().max(EVENT_TEXT_MAX_CHARS),
@@ -128,6 +137,7 @@ export const eventSchema = z.object({
   localFileAction: localFileActionSchema.optional(),
   taskDispatch: taskDispatchEventSchema.optional(),
   desktopAction: desktopActionSchema.optional(),
+  mcpAction: mcpActionSchema.optional(),
 }).strict();
 export type AgentEvent = z.infer<typeof eventSchema>;
 

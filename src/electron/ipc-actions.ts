@@ -58,6 +58,15 @@ import type {
 } from '../core/cognition-contract.ts';
 import { cognitionSettingsPatchSchema } from '../core/cognition-settings.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
+import {
+  mcpImportJsonInputSchema,
+  mcpServerInputSchema,
+  mcpSetEnabledInputSchema,
+  mcpSetToolEnabledInputSchema,
+  mcpTrustEnableInputSchema,
+  mcpUpsertInputSchema,
+} from '../mcp/mcp-contract.ts';
+import type { McpIpcPort } from '../mcp/mcp-contract.ts';
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
 type IpcWireInput<K extends IpcMethod> =
@@ -142,6 +151,8 @@ export interface IpcActionDependencies {
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
   cognition?: CognitionIpcPort;
+  /** Host-built MCP management surface; absent only in minimal test compositions. */
+  mcp?: McpIpcPort;
   openExternal(url: string): Promise<void>;
   revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
   revealBrowserExtension(): Promise<void>;
@@ -465,4 +476,19 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('cognitionApplyAction', cognitionActionSchema, input => requireCognition().apply(input));
   register('cognitionUpdateSettings', cognitionSettingsPatchSchema, input => requireCognition().updateSettings(input));
   register('cognitionTriggerDream', empty, () => requireCognition().triggerDream());
+  const requireMcp = (): McpIpcPort => {
+    const mcp = dependencies.mcp;
+    if (!mcp) throw new UserError('MCP Server 管理尚未就绪。', 503);
+    return mcp;
+  };
+  register('mcpList', empty, () => requireMcp().snapshot());
+  register('mcpUpsert', mcpUpsertInputSchema, input => requireMcp().upsert(input));
+  register('mcpImportJson', mcpImportJsonInputSchema, input => requireMcp().importJson(input.json));
+  register('mcpDelete', mcpServerInputSchema, input => requireMcp().delete(input.serverId));
+  register('mcpTest', mcpServerInputSchema, input => requireMcp().test(input.serverId));
+  register('mcpTrustEnable', mcpTrustEnableInputSchema,
+    input => requireMcp().trustEnable(input.serverId, input.expectedFingerprint));
+  register('mcpSetEnabled', mcpSetEnabledInputSchema, input => requireMcp().setEnabled(input.serverId, input.enabled));
+  register('mcpSetToolEnabled', mcpSetToolEnabledInputSchema,
+    input => requireMcp().setToolEnabled(input.serverId, input.toolName, input.enabled));
 }

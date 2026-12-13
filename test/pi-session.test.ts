@@ -76,6 +76,46 @@ test('Task 角色只暴露固定工具，系统提示词跨轮静态且可按需
   } finally { await f.clean(); }
 });
 
+test('Task 会话按宿主下发的可信缓存注册 mcp__ 代理工具，Home 即使收到也不注册', async () => {
+  const f = await fixture();
+  const requested: PeerAction[] = [];
+  const mcpTools = [
+    { name: 'mcp__fixture__read_echo', description: '只读回声', parameters: { type: 'object', properties: { text: { type: 'string' } } } },
+  ];
+  try {
+    const session = await openPiSession({ ...f.input, mcpTools }, async action => {
+      requested.push(action);
+      return { kind: 'capability', ok: true, data: { tool: 'read_echo', content: [{ type: 'text', text: 'read:x' }] } };
+    }, f.runtime);
+    f.faux.setResponses([
+      context => {
+        const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
+        assert.deepEqual(names.sort(), [...TASK_AGENT_TOOL_IDS, 'mcp__fixture__read_echo'].sort());
+        return call('mcp__fixture__read_echo', { text: 'x' });
+      },
+      () => fauxAssistantMessage('已完成 MCP 调用。'),
+    ]);
+    assert.equal((await session.run(f.runInput('调用外部工具'))).text, '已完成 MCP 调用。');
+    assert.deepEqual(requested, [{
+      kind: 'capability', capability: 'mcp',
+      action: { toolName: 'mcp__fixture__read_echo', arguments: { text: 'x' } },
+    }]);
+    await session.close();
+
+    const home = await openPiSession({ ...f.input, role: 'home', mcpTools }, f.noPeers, f.runtime);
+    f.faux.setResponses([
+      context => {
+        const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
+        assert.deepEqual(names.sort(), [...HOME_AGENT_TOOL_IDS].sort());
+        assert.equal(names.some(name => name.startsWith('mcp__')), false);
+        return fauxAssistantMessage('Home 完成。');
+      },
+    ]);
+    assert.equal((await home.run(f.runInput('你好'))).text, 'Home 完成。');
+    await home.close();
+  } finally { await f.clean(); }
+});
+
 test('Home 角色只暴露网页与编排工具，系统提示词静态且不含浏览器或技能工具', async () => {
   const f = await fixture(); const requested: PeerAction[] = []; const systems: string[] = [];
   const taskId = randomUUID();
