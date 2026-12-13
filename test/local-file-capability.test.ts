@@ -271,6 +271,45 @@ test('Home 只能只读读取本轮显式附带 Context，越界读取与任何�
   }
 });
 
+test('附带 Context 目录内的 .env 不会被 fs_search/fs_list 递归泄露，.env.example 仍可读', async () => {
+  const f = await localFixture();
+  try {
+    const contextDir = join(f.workspace, 'ctx');
+    await mkdir(contextDir, { recursive: true });
+    const env = join(contextDir, '.env');
+    await writeFile(env, 'SUPER_SECRET=value\n');
+    const envExample = join(contextDir, '.env.example');
+    await writeFile(envExample, 'EXAMPLE_MARKER=\n');
+    await writeFile(join(contextDir, 'notes.md'), 'needle in notes\n');
+    const staged = await f.capability.stage({ scope: 'companion', paths: [contextDir] });
+    const id = staged.items[0]!.id;
+    const run = f.run({ role: 'task', fileContextIds: [id] });
+
+    const secret = await f.capability.execute(run, { name: 'fs_search', query: 'SUPER_SECRET' });
+    assert.deepEqual((secret.data as { matches: unknown[] }).matches, [], '递归搜索不得读取 .env');
+    const normal = await f.capability.execute(run, { name: 'fs_search', query: 'needle' });
+    assert.ok((normal.data as { matches: Array<{ path: string }> }).matches
+      .some(match => match.path.endsWith('/notes.md')));
+    const example = await f.capability.execute(run, { name: 'fs_search', query: 'EXAMPLE_MARKER' });
+    assert.ok((example.data as { matches: Array<{ path: string }> }).matches
+      .some(match => match.path.endsWith('/.env.example')));
+
+    const listed = await f.capability.execute(run, { name: 'fs_list', path: contextDir });
+    const entries = (listed.data as { entries: Array<{ path: string }> }).entries;
+    assert.equal(entries.some(entry => entry.path.endsWith('/.env')), false, 'fs_list 不得暴露 .env');
+    assert.ok(entries.some(entry => entry.path.endsWith('/.env.example')));
+
+    const exampleRead = await f.capability.execute(run, { name: 'fs_read', path: envExample });
+    assert.match((exampleRead.data as { content: string }).content, /EXAMPLE_MARKER/);
+    await assert.rejects(() => f.capability.execute(run, { name: 'fs_read', path: env }), error => {
+      assertBlocked(error, 403);
+      return true;
+    });
+  } finally {
+    await f.close();
+  }
+});
+
 test('Task 在 data/artifacts/<taskId> 内读写移动，越界与符号链接逃逸返回 403', async () => {
   const f = await localFixture();
   try {

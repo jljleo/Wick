@@ -192,6 +192,11 @@ test('Tier 1 git 加固：危险全局参数降级，强制 argv/env 关闭 text
       ['--exec-path=/tmp/evil', 'status'],
       ['--upload-pack=/tmp/evil', 'rev-parse'],
       ['--receive-pack=/tmp/evil', 'rev-parse'],
+      ['-C', 'status', 'checkout', 'main'],
+      ['--namespace', 'status', 'reset', '--hard'],
+      ['--git-dir', 'repo', 'status'],
+      ['--git-dir=repo', 'status'],
+      ['--work-tree=repo', 'status'],
     ]) {
       const result = await classifyCommand({ executable: 'git', args }, f.classification);
       assert.equal(result.tier, 2, `git ${args.join(' ')} 必须降级为逐次审批`);
@@ -288,6 +293,50 @@ test('git -c 配置注入必须逐次审批：批准前零进程，拒绝后不�
     f.approvals[0]!.decide(false);
     await assert.rejects(() => pending, error => { assert403(error, /拒绝|未执行/); return true; });
     await assert.rejects(() => stat(marker), { code: 'ENOENT' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('Tier 1 git 分隔值全局参数（-C/--namespace/--git-dir/--work-tree）必须审批且批准前不改文件', async () => {
+  const execGit = promisify(execFile);
+  const f = await commandFixture();
+  const runGit = (...args: string[]) => execGit('git', args, {
+    cwd: f.artifactDir,
+    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  try {
+    await runGit('init', '-q', '.');
+    await runGit('config', 'user.email', 'test@example.com');
+    await runGit('config', 'user.name', 'WALLA Test');
+    await writeFile(join(f.artifactDir, 'tracked.txt'), 'committed\n');
+    await runGit('add', '.');
+    await runGit('commit', '-qm', 'init');
+    await writeFile(join(f.artifactDir, 'tracked.txt'), 'dirty\n');
+    const tracked = join(f.artifactDir, 'tracked.txt');
+
+    const namespace = f.capability.execute(f.run(), {
+      name: 'run_command', executable: 'git',
+      args: ['--namespace', 'status', 'reset', '--hard'],
+    });
+    await until(() => f.approvals.length === 1, 'namespace git approval');
+    assert.equal(await readFile(tracked, 'utf8'), 'dirty\n', '批准前不得执行变更子命令');
+    f.approvals[0]!.decide(false);
+    await assert.rejects(() => namespace, error => { assert403(error, /拒绝|未执行/); return true; });
+    assert.equal(await readFile(tracked, 'utf8'), 'dirty\n', '拒绝后文件保持不变');
+
+    // `-C status checkout main` only matters when status/ exists; still never runs without Approval.
+    await mkdir(join(f.artifactDir, 'status'));
+    await writeFile(join(f.artifactDir, 'status', 'placeholder.txt'), 'x');
+    const dashC = f.capability.execute(f.run(), {
+      name: 'run_command', executable: 'git',
+      args: ['-C', 'status', 'checkout', 'main'],
+    });
+    await until(() => f.approvals.length === 2, 'dash-c git approval');
+    assert.equal(await readFile(tracked, 'utf8'), 'dirty\n', '批准前不得执行 checkout');
+    f.approvals[1]!.decide(false);
+    await assert.rejects(() => dashC, error => { assert403(error, /拒绝|未执行/); return true; });
+    assert.equal(await readFile(tracked, 'utf8'), 'dirty\n');
   } finally {
     await f.close();
   }

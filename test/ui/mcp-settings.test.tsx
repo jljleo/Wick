@@ -127,14 +127,24 @@ test('编辑时可显式清空已保存的密钥，未勾选且留空则保持�
   }));
   expect(fake.recordCalls('mcpUpsert')[1]?.[0]).not.toHaveProperty('headers');
 
+  // Clearing then typing a replacement must submit the new secret, not the empty clear marker.
+  await userEvent.click(screen.getAllByRole('button', { name: '编辑' })[0]!);
+  await userEvent.click(screen.getByRole('checkbox', { name: '清空已保存的密钥' }));
+  fireEvent.change(screen.getByLabelText('环境变量'), { target: { value: 'API_TOKEN=replacement' } });
+  expect(screen.getByRole('checkbox', { name: '清空已保存的密钥' })).not.toBeChecked();
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(fake.recordCalls('mcpUpsert')[2]?.[0]).toMatchObject({
+    env: { API_TOKEN: 'replacement' },
+  }));
+
   await userEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]!);
   await userEvent.click(screen.getByRole('checkbox', { name: '清空已保存的密钥' }));
   await userEvent.click(screen.getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(fake.recordCalls('mcpUpsert')[2]?.[0]).toMatchObject({
+  await waitFor(() => expect(fake.recordCalls('mcpUpsert')[3]?.[0]).toMatchObject({
     serverId: '22222222-2222-4222-8222-222222222222',
     headers: {},
   }));
-  expect(fake.recordCalls('mcpUpsert')[2]?.[0]).not.toHaveProperty('env');
+  expect(fake.recordCalls('mcpUpsert')[3]?.[0]).not.toHaveProperty('env');
   expect(screen.queryByText('fixture-token')).not.toBeInTheDocument();
 });
 
