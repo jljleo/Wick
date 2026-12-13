@@ -166,6 +166,61 @@ test('运行期 Folder Grant 审批默认仅本次任务：批准后免批写入
   }
 });
 
+test('生效 Folder Grant 可被 Task 读取/列目录/搜索，硬禁 .env 仍 403，Home 不可读', async () => {
+  const f = await grantFixture();
+  try {
+    const target = join(f.projects, 'readable.md');
+    await writeFile(target, '第一行\n授权内容\n');
+    const pending = f.capability.execute(f.run(), { name: 'fs_write', path: target, content: '第一版\n授权内容\n' });
+    await until(() => f.approvals.length === 1, 'folder grant approval');
+    f.approvals[0]!.decide({ approved: true, grantScope: 'task' });
+    await pending;
+
+    const run = f.run();
+    const read = await f.capability.execute(run, { name: 'fs_read', path: target });
+    assert.equal((read.data as { kind: string }).kind, 'text');
+    assert.match((read.data as { content: string }).content, /授权内容/);
+
+    const realTarget = await f.real(target);
+    const listed = await f.capability.execute(run, { name: 'fs_list', path: join(f.projects) });
+    const entries = (listed.data as { entries: Array<{ path: string }> }).entries;
+    assert.ok(entries.some(entry => entry.path === realTarget));
+
+    const searched = await f.capability.execute(run, { name: 'fs_search', path: join(f.projects), query: '授权内容' });
+    const matches = (searched.data as { matches: Array<{ path: string }> }).matches;
+    assert.ok(matches.some(match => match.path === realTarget));
+
+    const edited = await f.capability.execute(run, {
+      name: 'fs_edit', path: target, oldText: '第一版', newText: '第二版',
+    });
+    assert.equal(edited.error, undefined);
+    assert.equal(await readFile(target, 'utf8'), '第二版\n授权内容\n');
+
+    const env = join(f.projects, '.env');
+    await writeFile(env, 'SECRET=1');
+    for (const action of [
+      { name: 'fs_read', path: env },
+      { name: 'fs_list', path: join(f.projects, '.env') },
+      { name: 'fs_search', path: join(f.projects, '.env'), query: 'SECRET' },
+    ]) {
+      await assert.rejects(() => f.capability.execute(run, action), error => {
+        assertStatus(error, 403);
+        return true;
+      }, `授权目录内的 .env 必须硬禁：${action.name}`);
+    }
+
+    await assert.rejects(() => f.capability.execute(
+      f.run({ role: 'home', fileContextIds: [] }),
+      { name: 'fs_read', path: target },
+    ), error => {
+      assertStatus(error, 403);
+      return true;
+    }, 'Home 读取仍只限显式附带的 Context');
+  } finally {
+    await f.close();
+  }
+});
+
 test('运行期 Folder Grant 批准长期授权后写入配置并跨实例生效', async () => {
   const f = await grantFixture();
   try {
@@ -384,7 +439,7 @@ test('withPathWriteLock 按规范化路径串行执行，抛错时释放锁', as
   }
 });
 
-test('resolveTaskBoundaries 返回规范化 artifact 目录、生效授权与可读 Context', async () => {
+test('resolveTaskBoundaries 返回规范化 artifact 目录、生效授权与仅绑定到本任务的 Context', async () => {
   const f = await grantFixture();
   try {
     await f.capability.addFolderGrant(f.projects);
@@ -398,7 +453,14 @@ test('resolveTaskBoundaries 返回规范化 artifact 目录、生效授权与可
     await granted;
     const notes = join(f.workspace, 'notes.md');
     await writeFile(notes, '资料');
-    const staged = await f.capability.stage({ scope: 'task', taskId: TASK_ID, paths: [notes] });
+    // Companion/workbench draft: staged but not yet sent to any Task.
+    const staged = await f.capability.stage({ scope: 'companion', paths: [notes] });
+    const contextId = staged.items[0]!.id;
+    const prepared = await f.capability.prepareRunAttachments(
+      f.run({ fileContextIds: [contextId] }),
+      [contextId],
+    );
+    assert.ok(prepared?.consumedIds.includes(contextId));
 
     const boundaries = await f.capability.resolveTaskBoundaries(TASK_ID, SESSION_ID);
     assert.equal(boundaries.artifactDir, await f.real(join(f.data, 'artifacts', TASK_ID)));
@@ -407,6 +469,46 @@ test('resolveTaskBoundaries 返回规范化 artifact 目录、生效授权与可
     ]));
     assert.deepEqual(boundaries.readableContexts, [await f.real(notes)]);
     assert.equal(staged.items.length, 1);
+
+    f.capability.clearTaskGrants(TASK_ID);
+    assert.deepEqual(
+      (await f.capability.resolveTaskBoundaries(TASK_ID, SESSION_ID)).readableContexts,
+      [],
+      '任务结束后绑定的 Context 必须一并清除',
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('未发送的暂存 Context 不会泄入任意任务的命令边界，绑定后才可读', async () => {
+  const f = await grantFixture();
+  try {
+    const notes = join(f.workspace, 'draft-notes.md');
+    await writeFile(notes, '未发送');
+    const staged = await f.capability.stage({ scope: 'companion', paths: [notes] });
+    const contextId = staged.items[0]!.id;
+
+    assert.deepEqual(
+      (await f.capability.resolveTaskBoundaries(TASK_ID, SESSION_ID)).readableContexts,
+      [],
+      '仅暂存未发送的文件不得成为任务可读边界',
+    );
+    const otherTask = '99999999-9999-4999-8999-999999999999';
+    await f.capability.prepareRunAttachments(f.run({ taskId: otherTask, fileContextIds: [contextId] }), [contextId]);
+    assert.deepEqual(
+      (await f.capability.resolveTaskBoundaries(TASK_ID, SESSION_ID)).readableContexts,
+      [],
+      '绑定只属于收到该 Context 的任务',
+    );
+    assert.deepEqual(
+      (await f.capability.resolveTaskBoundaries(otherTask, SESSION_ID)).readableContexts,
+      [await f.real(notes)],
+    );
+    await assert.rejects(() => f.capability.execute(f.run(), { name: 'fs_read', path: notes }), error => {
+      assertStatus(error, 403);
+      return true;
+    }, 'Task 文件读取仍要求本轮显式附带该 Context');
   } finally {
     await f.close();
   }

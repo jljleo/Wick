@@ -130,6 +130,8 @@ export class LocalFileCapability implements CapabilityAdapter {
   readonly #runEvents = new Map<string, { sessionId: string; event: AgentEvent }>();
   /** Task-scoped Folder Grants live only in memory and die with the Task or the app. */
   readonly #taskGrants = new Map<string, Set<string>>();
+  /** File Context ids explicitly attached to a Task Run; commands may read only these. */
+  readonly #taskContexts = new Map<string, Set<string>>();
   /** Per-canonical-path write locks; released on throw so one failure cannot wedge a path. */
   readonly #writeLocks = new Map<string, Promise<void>>();
   readonly #stagedTtlMs: number;
@@ -273,10 +275,12 @@ export class LocalFileCapability implements CapabilityAdapter {
   /** Task end / archive / delete / restart: task-scoped grants never linger. */
   clearTaskGrants(taskId: string): void {
     this.#taskGrants.delete(taskId);
+    this.#taskContexts.delete(taskId);
   }
 
   clearAllTaskGrants(): void {
     this.#taskGrants.clear();
+    this.#taskContexts.clear();
   }
 
   /** Read-only boundary query shared with `CommandCapability` (ticket 04). */
@@ -288,10 +292,13 @@ export class LocalFileCapability implements CapabilityAdapter {
     this.#evictExpired();
     const artifactDir = (await this.guard.canonicalizeTarget(this.#artifactRootPath(taskId))).canonicalPath;
     const writableGrants = await this.#effectiveGrantRoots(taskId);
+    // Only Contexts attached to this Task's own Run are readable: a file merely staged in another
+    // window (or never sent) must not widen an arbitrary Task's command boundary.
+    const bound = this.#taskContexts.get(taskId);
     const readableContexts = [...new Set(
-      [...this.#staged.values()]
-        .filter(entry => entry.taskId === null || entry.taskId === taskId)
-        .map(entry => entry.canonicalPath),
+      [...(bound ?? [])]
+        .map(id => this.#staged.get(id)?.canonicalPath)
+        .filter((path): path is string => Boolean(path)),
     )];
     return { artifactDir, writableGrants, readableContexts };
   }
@@ -406,6 +413,10 @@ export class LocalFileCapability implements CapabilityAdapter {
       for (const id of ids) {
         if (!attached.has(id)) throw new UserError('专属对话只能使用本轮显式附带的本地文件。', 403);
       }
+    } else if (run.role === 'task' && run.taskId) {
+      const bound = this.#taskContexts.get(run.taskId) ?? new Set<string>();
+      for (const id of ids) bound.add(id);
+      this.#taskContexts.set(run.taskId, bound);
     }
     const items = ids.map(id => {
       const entry = this.#staged.get(id);
@@ -496,6 +507,7 @@ export class LocalFileCapability implements CapabilityAdapter {
     this.#staged.clear();
     this.#runEvents.clear();
     this.#taskGrants.clear();
+    this.#taskContexts.clear();
     this.#writeLocks.clear();
     this.#approvalHandler = null;
   }
@@ -547,7 +559,13 @@ export class LocalFileCapability implements CapabilityAdapter {
     const canonical = await this.guard.canonicalizeTarget(candidate);
     this.guard.assertNotHardBlocked(canonical.canonicalPath);
     const contexts = this.#contextEntries(run);
+    // Active Folder Grants are readable for Task reads, matching the write boundary; Home stays
+    // Context-only because it has no Task identity.
+    const grantRoots = run.role === 'task' && run.taskId
+      ? await this.#effectiveGrantRoots(run.taskId)
+      : [];
     const allowed = (artifactRoot && this.guard.isWithinRoot(canonical.canonicalPath, artifactRoot))
+      || grantRoots.some(root => this.guard.isWithinRoot(canonical.canonicalPath, root))
       || contexts.some(entry => entry.isDirectory
         ? this.guard.isWithinRoot(canonical.canonicalPath, entry.canonicalPath)
         : canonical.canonicalPath === entry.canonicalPath);

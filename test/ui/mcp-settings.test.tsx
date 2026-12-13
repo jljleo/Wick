@@ -96,6 +96,48 @@ test('测试连接展示真实工具预览，信任并启用使用预览指纹',
   expect(await screen.findByText('已启用')).toBeInTheDocument();
 });
 
+test('编辑时可显式清空已保存的密钥，未勾选且留空则保持原密钥', async () => {
+  const fake = new FakeGoalLeadBridge();
+  fake.mcpState = {
+    servers: [
+      server(),
+      server({
+        id: '22222222-2222-4222-8222-222222222222', name: 'HTTP MCP', slug: 'http', fingerprint: null,
+        transport: { transport: 'http', url: 'https://mcp.example.com/mcp' },
+        headerKeys: [{ key: 'Authorization', hasValue: true }], envKeys: [], tools: [], enabled: false,
+      }),
+    ],
+    activeTools: 0, maxActiveTools: 40, limitReached: false, configError: null,
+  };
+  await mount(fake);
+  await screen.findByText('Fixture MCP');
+
+  await userEvent.click(screen.getAllByRole('button', { name: '编辑' })[0]!);
+  const clear = screen.getByRole('checkbox', { name: '清空已保存的密钥' });
+  expect(clear).not.toBeChecked();
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(fake.recordCalls('mcpUpsert')[0]?.[0]).not.toHaveProperty('env'));
+
+  await userEvent.click(screen.getAllByRole('button', { name: '编辑' })[0]!);
+  await userEvent.click(screen.getByRole('checkbox', { name: '清空已保存的密钥' }));
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(fake.recordCalls('mcpUpsert')[1]?.[0]).toMatchObject({
+    serverId: '11111111-1111-4111-8111-111111111111',
+    env: {},
+  }));
+  expect(fake.recordCalls('mcpUpsert')[1]?.[0]).not.toHaveProperty('headers');
+
+  await userEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]!);
+  await userEvent.click(screen.getByRole('checkbox', { name: '清空已保存的密钥' }));
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(fake.recordCalls('mcpUpsert')[2]?.[0]).toMatchObject({
+    serverId: '22222222-2222-4222-8222-222222222222',
+    headers: {},
+  }));
+  expect(fake.recordCalls('mcpUpsert')[2]?.[0]).not.toHaveProperty('env');
+  expect(screen.queryByText('fixture-token')).not.toBeInTheDocument();
+});
+
 test('单服务与单工具开关分别调用 mcp:set-enabled 与 mcp:set-tool-enabled', async () => {
   const fake = new FakeGoalLeadBridge();
   fake.mcpState = { servers: [server()], activeTools: 2, maxActiveTools: 40, limitReached: false, configError: null };

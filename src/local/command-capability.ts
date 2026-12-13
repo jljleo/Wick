@@ -74,6 +74,18 @@ const interpreterWrappers: ReadonlySet<string> = new Set(['bash', 'sh', 'zsh', '
 const credentialScanExecutables: ReadonlySet<string> = new Set([
   ...interpreterWrappers, 'node', 'python', 'python3', 'perl', 'ruby', 'php', 'osascript',
 ]);
+/** Tier 1 git globals that override repo config capable of launching programs or paging. */
+const TIER1_GIT_GLOBAL_ARGS = ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.pager=cat'];
+/** Diff-producing git subcommands also disable repo-configured external diff and textconv. */
+const TIER1_GIT_DIFF_SUBCOMMANDS: ReadonlySet<string> = new Set(['diff', 'log', 'show']);
+const TIER1_GIT_DIFF_ARGS = ['--no-ext-diff', '--no-textconv'];
+/**
+ * Model-supplied git options that execute programs, load config from the environment or relocate
+ * the repository; any of them forces the whole call to Approval instead of running unsandboxed.
+ */
+const TIER1_GIT_FORBIDDEN_FLAGS = [
+  '-c', '--config', '--config-env', '--exec-path', '--upload-pack', '--receive-pack',
+];
 /** Write-capable or program-launching flags on otherwise read-only Tier 1 programs. */
 function tier1ForbiddenFlag(executable: string, argument: string): boolean {
   if (executable === 'find') {
@@ -82,7 +94,8 @@ function tier1ForbiddenFlag(executable: string, argument: string): boolean {
   }
   if (executable === 'git') {
     return argument === '--output' || argument.startsWith('--output=')
-      || argument === '--ext-diff' || argument === '--textconv';
+      || argument === '--ext-diff' || argument === '--textconv'
+      || TIER1_GIT_FORBIDDEN_FLAGS.some(flag => argument === flag || argument.startsWith(`${flag}=`));
   }
   if (executable === 'rg') {
     return argument === '--pre' || argument.startsWith('--pre=')
@@ -125,6 +138,9 @@ function tokenLooksLikePath(token: string, guard: PathBoundaryGuard): boolean {
   if (!token || token === '-' || token.startsWith('-')) return false;
   if (token.startsWith('~')) return true;
   if (isAbsolute(token)) return true;
+  // `.` and `..` are directory operands, not patterns; otherwise `rg secret ..` slips past the
+  // readable-boundary check and enumerates above a Folder Grant.
+  if (token === '.' || token === '..') return true;
   if (token.startsWith('./') || token.startsWith('../') || token.includes('/')) return true;
   const name = basename(token).toLowerCase();
   if (name === '.env' || name.startsWith('.env.')) return name !== '.env.example' && name !== '.env.sample';
@@ -287,11 +303,14 @@ async function assertTier1FileArguments(
 }
 
 function classifyGit(args: string[]): string | null {
-  const positionals = args.filter(argument => !argument.startsWith('-'));
+  // A `--` before any subcommand means git treats the next token as a path, not a subcommand.
+  const separator = args.indexOf('--');
+  const scan = separator >= 0 ? args.slice(0, separator) : args;
+  const positionals = scan.filter(argument => !argument.startsWith('-'));
   const subcommand = positionals[0];
   if (!subcommand || !gitReadSet.has(subcommand)) return 'git 子命令不在只读免批集合内';
   if (subcommand !== 'branch') return null;
-  const flags = args.filter(argument => argument.startsWith('-'));
+  const flags = scan.filter(argument => argument.startsWith('-'));
   const mutates = flags.some(flag => {
     const base = flag.includes('=') ? flag.slice(0, flag.indexOf('=')) : flag;
     return gitBranchMutation.has(flag) || gitBranchMutation.has(base);
@@ -302,6 +321,21 @@ function classifyGit(args: string[]): string | null {
     return 'git branch 仅允许只读查询参数（如 --list / -a / -v）';
   }
   return null;
+}
+
+/**
+ * Actual Tier 1 git argv. Forced globals land before the subcommand; diff hardening lands right
+ * after the subcommand and before model args, so `git diff -- <path>` keeps `--` as the separator.
+ */
+export function tier1GitArgv(rawArgs: string[]): string[] {
+  const separator = rawArgs.indexOf('--');
+  const scan = separator >= 0 ? rawArgs.slice(0, separator) : rawArgs;
+  const index = scan.findIndex(argument => !argument.startsWith('-'));
+  if (index < 0) return [...TIER1_GIT_GLOBAL_ARGS, ...rawArgs];
+  const subcommand = rawArgs[index]!;
+  const argv = [...TIER1_GIT_GLOBAL_ARGS, ...rawArgs.slice(0, index), subcommand];
+  if (TIER1_GIT_DIFF_SUBCOMMANDS.has(subcommand)) argv.push(...TIER1_GIT_DIFF_ARGS);
+  return [...argv, ...rawArgs.slice(index + 1)];
 }
 
 /**
@@ -374,7 +408,7 @@ export async function classifyCommand(
   return {
     tier: 1,
     executable: input.executable!,
-    args: rawArgs,
+    args: executableName === 'git' ? tier1GitArgv(rawArgs) : rawArgs,
     displayCommand,
     cwd,
     shell: false,
@@ -423,6 +457,19 @@ export function commandEnvironment(base: NodeJS.ProcessEnv, tempDir: string): No
   }
   env.TMPDIR = tempDir;
   env.NO_COLOR = '1';
+  return env;
+}
+
+/**
+ * Git children never read host/repo-independent config that can launch programs, never prompt and
+ * never page. Repo-local config still works, but Tier 1 argv also overrides executable hooks.
+ */
+export function gitCommandEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  env.GIT_CONFIG_GLOBAL = '/dev/null';
+  env.GIT_CONFIG_SYSTEM = '/dev/null';
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_PAGER = 'cat';
+  env.GIT_TERMINAL_PROMPT = '0';
   return env;
 }
 
@@ -665,6 +712,7 @@ export class CommandCapability implements CapabilityAdapter {
 
       run.signal.throwIfAborted();
       const env = commandEnvironment(process.env, tempDir);
+      if (!command.shell && basename(command.executable) === 'git') gitCommandEnvironment(env);
       const tail = new TailBuffer(MAX_COMMAND_OUTPUT_BYTES);
       let child: ReturnType<typeof spawn>;
       try {
