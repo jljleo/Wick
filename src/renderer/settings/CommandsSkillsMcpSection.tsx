@@ -1,5 +1,6 @@
 import type { JSX } from 'react';
 import { SettingSection } from '../components/ui/setting-row.tsx';
+import { SkillsSettingsBlock } from './SkillsSettingsBlock.tsx';
 
 /**
  * Thin grouped shell for the Stage B management surface. Tickets 04 (commands), 05 (skills)
@@ -22,11 +23,7 @@ export function CommandsSkillsMcpSection(): JSX.Element {
         </p>
       </SettingSection>
 
-      <SettingSection title="技能">
-        <p className="settings-note m-0 text-[12px] text-[var(--text-muted)]">
-          后续列出只读内置技能与本地 SKILL.md 目录，并支持启停、刷新与重名冲突诊断。
-        </p>
-      </SettingSection>
+      <SkillsSettingsBlock />
 
       <SettingSection title="MCP Server">
         <p className="settings-note m-0 text-[12px] text-[var(--text-muted)]">

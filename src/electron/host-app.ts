@@ -44,6 +44,7 @@ import { ScreenPreferences } from '../screen/screen-preferences.ts';
 import { LocalFileCapability } from '../local/local-file-capability.ts';
 import { LocalCapabilitiesPreferences } from '../local/local-preferences.ts';
 import { PathBoundaryGuard } from '../local/path-boundary.ts';
+import { SkillRegistry } from '../local/skill-registry.ts';
 import { VoicePreferences } from '../voice/voice-preferences.ts';
 import { VoiceModelManager } from '../voice/voice-models.ts';
 import { VoiceWorkerClient } from '../voice/voice-worker-client.ts';
@@ -266,6 +267,7 @@ export class HostApp {
   #agentRuntime: HostAgentRuntime | null = null;
   #screen: ScreenCapability | null = null;
   #local: LocalFileCapability | null = null;
+  #skills: SkillRegistry | null = null;
   #desktopPort: DesktopOsPort | null = null;
   #desktopTakeoverOff: (() => void) | null = null;
   #autoContext: AutoContextSubmitter | null = null;
@@ -532,11 +534,15 @@ export class HostApp {
       createThumbnail: async (bytes, mimeType) => os.screen.createThumbnail?.(bytes, mimeType) ?? null,
     });
     this.#screen = screen;
+    const localPreferences = new LocalCapabilitiesPreferences(dataDirectory);
     this.#local = new LocalFileCapability({
       dataDirectory,
       guard: new PathBoundaryGuard({ dataDirectory }),
-      preferences: new LocalCapabilitiesPreferences(dataDirectory),
+      preferences: localPreferences,
     });
+    this.#skills = new SkillRegistry({ dataDirectory, preferences: localPreferences });
+    // Best-effort first scan: a corrupt config or unreadable directory must not block startup.
+    await this.#skills.refresh();
     this.#lead = new Workbench({
       store: this.#store,
       agent: runtime,
@@ -544,6 +550,7 @@ export class HostApp {
       settings: () => runtime.snapshot().settings,
       screen,
       local: this.#local,
+      skills: this.#skills,
       ...(desktop ? {
         desktop: {
           port: desktop,
@@ -1150,6 +1157,7 @@ export class HostApp {
         lead, companion, store, agentRuntime, browserBridge,
         screen: this.#screen ?? undefined,
         local: this.#local ?? undefined,
+        skills: this.#skills ?? undefined,
         showOpenDialog: options => os.showOpenDialog(options),
         desktop: this.#desktopPort ?? undefined,
         stopDesktopControl: reason => this.emergencyStopDesktopControl(reason),
@@ -1169,7 +1177,9 @@ export class HostApp {
         openExternal: url => os.shell.openExternal(url),
         revealDirectory: async kind => {
           if (!this.#appDirectories) throw new UserError('应用目录尚未初始化。');
-          const target = kind === 'logs' ? this.#appDirectories.logs : this.#appDirectories.data;
+          const target = kind === 'logs' ? this.#appDirectories.logs
+            : kind === 'skills' ? join(this.#appDirectories.data, 'skills')
+              : this.#appDirectories.data;
           await mkdir(target, { recursive: true, mode: 0o700 });
           if (typeof os.shell.openPath === 'function') await os.shell.openPath(target);
           else os.shell.showItemInFolder?.(target);

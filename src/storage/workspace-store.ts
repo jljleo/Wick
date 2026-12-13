@@ -71,7 +71,7 @@ export class WorkspaceRecords {
     return row ? parseJsonRow(taskParticipantSchema, row) : null;
   }
 
-  createTask(input: { title: string; model: PiModelSelection; home?: boolean }): { task: TaskRecord; session: ReturnType<typeof newAgent> } {
+  createTask(input: { title: string; model: PiModelSelection; home?: boolean; skillIds?: string[] }): { task: TaskRecord; session: ReturnType<typeof newAgent> } {
     if (input.home === true && this.home()) throw new UserError('专属对话已经存在。', 409);
     return runTransaction(this.#db, () => {
       const home = input.home === true;
@@ -91,7 +91,7 @@ export class WorkspaceRecords {
           instructions: home ? HOME_AGENT_INSTRUCTIONS : TASK_AGENT_INSTRUCTIONS,
           model: input.model,
           toolIds: home ? HOME_AGENT_TOOL_IDS : TASK_AGENT_TOOL_IDS,
-          skillIds: home ? [] : TASK_SKILL_IDS,
+          skillIds: home ? [] : (input.skillIds ?? TASK_SKILL_IDS),
         },
       });
       this.#db.prepare('INSERT INTO workspace_tasks VALUES(?,?)').run(task.id, JSON.stringify(task));

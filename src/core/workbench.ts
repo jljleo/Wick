@@ -34,6 +34,8 @@ import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { CognitionModule } from './cognition-contract.ts';
 import type { LocalFileCapability } from '../local/local-file-capability.ts';
 import { LOCAL_FILES_CAPABILITY_ID } from '../local/local-contract.ts';
+import { SkillCapability } from '../local/skill-capability.ts';
+import type { SkillRegistry } from '../local/skill-registry.ts';
 
 export type { BrowserTargetContext } from '../browser/browser-capability.ts';
 export type BrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
@@ -80,6 +82,7 @@ export class Workbench {
   #outcomes: SideEffectReview = (run, events) => this.#capabilities.isOutcomeUncertain(run, events);
   #cognition?: CognitionModule;
   #onUserSend?: () => void;
+  #skills?: SkillRegistry;
 
   constructor(input: {
     store: Store;
@@ -91,6 +94,7 @@ export class Workbench {
     activeForegroundTab?: () => ActiveForegroundTab | null | Promise<ActiveForegroundTab | null>;
     screen?: ScreenCapability;
     local?: LocalFileCapability;
+    skills?: SkillRegistry;
     desktop?: { port: DesktopOsPort; preferences: ScreenPreferences; onChange?: (holder: DesktopMutexHolder | null) => void };
     supportsImage?: (model: PiModelSelection) => boolean;
     cognition?: CognitionModule;
@@ -112,6 +116,19 @@ export class Workbench {
       .register(new WebFetchCapability());
     if (input.screen) this.#capabilities.register(input.screen);
     if (input.local) this.#capabilities.register(input.local);
+    this.#skills = input.skills;
+    if (input.skills) {
+      const registry = input.skills;
+      this.#capabilities.register(new SkillCapability({
+        registry,
+        // The skill catalog is Task-only; Home must never be told it can load a Skill.
+        isHomeSession: sessionId => {
+          const member = this.#store.workspace.forSession(sessionId);
+          if (!member) return false;
+          try { return this.#store.workspace.task(member.taskId).home; } catch { return false; }
+        },
+      }));
+    }
     if (input.desktop) {
       const mutex = new InMemoryForegroundDesktopMutex();
       this.#desktop = new DesktopCapability({
@@ -246,7 +263,9 @@ export class Workbench {
         { task, usage: usage.get(task.id) ?? null, queued: queued.has(task.id) })),
       home: home ? taskSummary(this.#store, home.id, this.#outcomes,
         { task: home, usage: usage.get(home.id) ?? null }) : null,
-      skills: listAgentSkills(),
+      skills: this.#skills
+        ? this.#skills.enabledSkills().map(({ id, name, description }) => ({ id, name, description }))
+        : listAgentSkills(),
       busy: this.#scheduler.hasTaskRun(),
     };
   }
@@ -368,7 +387,10 @@ export class Workbench {
     if (this.#store.workspace.tasks().length >= 100) {
       throw new UserError('最多保留 100 项任务，请删除不再需要的任务后重试。', 409);
     }
-    const created = this.#store.workspace.createTask({ title: input.title, model, home: input.home });
+    const created = this.#store.workspace.createTask({
+      title: input.title, model, home: input.home,
+      ...(this.#skills && input.home !== true ? { skillIds: this.#skills.enabledIds() } : {}),
+    });
     if (input.operationId) {
       if (this.#createOperations.size >= 500) {
         const oldest = this.#createOperations.keys().next().value;
@@ -1379,7 +1401,8 @@ export class Workbench {
       if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);
     }
     if (action.kind === 'capability') {
-      const allowed = home ? ['web_fetch', LOCAL_FILES_CAPABILITY_ID] : ['browser', 'web_fetch', 'desktop', LOCAL_FILES_CAPABILITY_ID];
+      const allowed = home ? ['web_fetch', LOCAL_FILES_CAPABILITY_ID]
+        : ['browser', 'web_fetch', 'desktop', LOCAL_FILES_CAPABILITY_ID, 'skill'];
       if (!allowed.includes(action.capability)) {
         throw new UserError('当前角色无权使用该能力。', 403);
       }

@@ -10,6 +10,7 @@ import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
 import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
 import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
 import { LocalFileCapability } from '../src/local/local-file-capability.ts';
+import type { SkillRegistry } from '../src/local/skill-registry.ts';
 
 export type TurnInput = Parameters<AgentProcess['run']>[0];
 export type RunHandler = (turn: TurnInput, agent: AgentOpen) => Promise<{ text: string }>;
@@ -58,6 +59,7 @@ export async function fixture(
   idleMs = 600000,
   options: {
     screenPort?: ScreenOsPort; supportsImage?: () => boolean; desktopPort?: DesktopOsPort; local?: boolean;
+    skills?: SkillRegistry;
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-browser-task-'));
@@ -82,6 +84,7 @@ export async function fixture(
     idleMs,
     screen,
     local,
+    skills: options.skills,
     supportsImage: options.supportsImage,
     ...(options.desktopPort ? {
       desktop: { port: options.desktopPort, preferences: new ScreenPreferences(join(root, 'data')) },
