@@ -67,6 +67,8 @@ export class DesktopCapability implements CapabilityAdapter {
     const sessionId = run.session.sessionId;
     const targetApp = this.#describeTarget(input, sessionId);
     const mutating = DESKTOP_MUTATING_TOOLS.has(input.tool);
+    const hadHold = this.#mutex.current()?.sessionId === sessionId;
+    let enteredControl = false;
     try {
       this.#runs.set(sessionId, run.runId);
       const settings = await this.#preferences.load();
@@ -78,6 +80,10 @@ export class DesktopCapability implements CapabilityAdapter {
       await this.#requireAccessibility();
       run.signal.throwIfAborted();
       if (!run.active()) throw new UserError('当前任务已结束。', 409);
+      if (input.tool === 'desktop_click' || input.tool === 'desktop_scroll') {
+        // 先校验截图坐标帧，避免未观察就误占前台锁、误弹急停条。
+        this.#mapPoint(sessionId, input.x, input.y);
+      }
       if (mutating && 'requiresApproval' in input && input.requiresApproval) {
         const decision = await this.#requestApproval(run, input, targetApp, sessionId);
         run.signal.throwIfAborted();
@@ -86,11 +92,15 @@ export class DesktopCapability implements CapabilityAdapter {
             decision.reason ?? '用户拒绝了这次桌面操作，请换一种方式或先询问用户。', sessionId);
         }
       }
-      if (mutating) await this.#enterControl(run, targetApp, summarize(input));
+      if (mutating) {
+        await this.#enterControl(run, targetApp, summarize(input));
+        enteredControl = true;
+      }
       const data = await this.#perform(input, sessionId);
       if (mutating) this.#mutex.updateMetadata(sessionId, { targetApp, actionSummary: summarize(input) });
       return { event: this.#event(input, targetApp, 'completed', summarize(input), sessionId), data };
     } catch (error) {
+      if (enteredControl && !hadHold) this.#release(sessionId);
       const failure = classify(error, run.signal.aborted);
       if (failure.code === 'desktop_control_disabled') return this.#failure(input, failure.code, failure.message, sessionId);
       return { event: this.#event(input, targetApp, 'failed', failure.message, sessionId, failure.code), error: failure };
@@ -319,7 +329,8 @@ export class DesktopCapability implements CapabilityAdapter {
   #release(sessionId: string): void {
     this.#mutex.release(sessionId);
     if (!this.#sentinel.delete(sessionId)) return;
-    void this.#writeSentinel(false);
+    // 只有最后一个持有哨兵的会话释放时才关闭全局接管哨兵，防止晚到的清理把新持有者的哨兵关掉。
+    if (this.#sentinel.size === 0) void this.#writeSentinel(false);
   }
 
   #describeTarget(input: DesktopToolInput, sessionId: string): string {

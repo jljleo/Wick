@@ -277,6 +277,8 @@ export class ScreenCapability implements CapabilityAdapter {
       mimeType: view.mimeType,
     }));
     const files: Array<{ path: string; ino: bigint; ctimeNs: bigint }> = [];
+    // Claim staged entries synchronously before any await so concurrent runs cannot double-consume the same image.
+    for (const id of ids) this.#staged.delete(id);
     this.#pending.set(run.runId, { sessionId: run.session.sessionId, files, entries });
 
     if (!ephemeral) {
@@ -308,7 +310,6 @@ export class ScreenCapability implements CapabilityAdapter {
       throw new UserError('本次请求已停止。', 409);
     }
 
-    for (const id of ids) this.#staged.delete(id);
     this.#runEvents.set(run.runId, { sessionId: run.session.sessionId, event });
     return { images, event, ephemeral };
   }
@@ -324,10 +325,11 @@ export class ScreenCapability implements CapabilityAdapter {
   }
 
   commitRunAttachments(runId: string): AgentEvent | null {
-    this.#pending.delete(runId);
     const settled = this.#runEvents.get(runId) ?? null;
+    if (!settled) return null;
     this.#runEvents.delete(runId);
-    return settled?.event ?? null;
+    this.#pending.delete(runId);
+    return settled.event;
   }
 
   async rollbackRunAttachments(runId: string): Promise<void> {
@@ -350,6 +352,7 @@ export class ScreenCapability implements CapabilityAdapter {
   }
 
   async #restorePending(runId: string): Promise<void> {
+    this.#runEvents.delete(runId);
     const pending = this.#pending.get(runId);
     if (!pending) return;
     const results = await Promise.allSettled(pending.files.map(async tracked => {

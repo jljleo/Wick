@@ -483,13 +483,14 @@ export class DualWindowController {
     this.companion = win;
     this.lastIgnoreMouseEvents = null;
     this.applyBounds();
-    if (this.pendingSummon) {
+    if (this.pendingSummon && !this.appHidden) {
       this.pendingSummon = false;
       win.show(); win.focus();
       this.applyMousePassthrough();
       win.sendEvent({ kind: 'state', state: this.getState() });
       win.sendEvent({ kind: 'summon' });
     } else {
+      this.pendingSummon = false;
       this.syncPanelVisibility();
       this.applyMousePassthrough();
     }
@@ -609,7 +610,7 @@ export class DualWindowController {
     }
     this.syncPanelVisibility();
     this.applyMousePassthrough();
-    if (explicitFocus) {
+    if (explicitFocus && !this.appHidden) {
       if (this.companion && !this.companion.isDestroyed()) {
         this.companion.show();
         this.companion.focus();
@@ -834,18 +835,21 @@ export class DualWindowController {
     this.dragInWakeZone = false;
     this.setHoveringFlag(false);
     this.passthroughRequested = false;
-    if (detached) this.pendingSummon = true;
+    if (detached && !this.appHidden) this.pendingSummon = true;
     this.options.onVisibilityChanged?.(true);
     this.options.onSummonTarget?.(true);
-    if (detached) this.options.onEnsureCompanionPanel?.();
-    else {
+    if (detached) {
+      if (!this.appHidden) this.options.onEnsureCompanionPanel?.();
+    } else {
       this.syncPanelVisibility();
-      this.companion!.show();
-      this.companion!.focus();
+      if (!this.appHidden) {
+        this.companion!.show();
+        this.companion!.focus();
+      }
     }
     this.applyMousePassthrough();
     const state = this.notify();
-    if (!detached) this.emit({ kind: 'summon' });
+    if (!detached && !this.appHidden) this.emit({ kind: 'summon' });
     void this.persist().catch(() => {});
     return state;
   }
@@ -917,10 +921,13 @@ export class DualWindowController {
 
   async setStealth(stealth: boolean): Promise<CompanionWindowState> {
     this.stealth = stealth;
-    this.passthroughRequested = true;
     if (stealth) {
+      this.passthroughRequested = true;
       this.setHoveringFlag(false);
       this.dragInWakeZone = false;
+    } else {
+      // 退出隐身时若语音岛或抽屉仍处于激活态，保持可点击，避免按钮被鼠标穿透锁死。
+      this.passthroughRequested = !this.voiceListeningActive && !this.drawerOpen;
     }
     this.applyMousePassthrough();
     if (!stealth) {

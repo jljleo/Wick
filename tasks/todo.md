@@ -4,6 +4,10 @@
 
 ## 最新增量与当前基线
 
+- [x] **Tear 确定性并发仿真、属性测试（PBT）与 14 个核心生产缺陷修复（2026-12-12）**：
+  - **测试覆盖**：引入 `@anomaly/tear` 及 `test:tear` / `test:pbt`，补齐 12 套并发状态机模型（`test/*.tear.ts`）与 3 套属性测试（`test/*.pbt.test.ts`），明细与不变量台账见 [.scratch/tear-verification/ledger.md](../.scratch/tear-verification/ledger.md)。
+  - **14 个生产修复**：`InterventionCoordinator.cancelPending` 清理 `plan`/`user_input` waiter；`DualWindowController` 补齐 `appHidden` 守卫与退出隐身时的穿透态收敛；`VoiceService` 补齐失败态字段清零、TTS 失败走 `#fail()` 自动收回与 `cancelCapture` 清零 `#activeTtsTier`；`ScreenCapability` 同步摘除 `#staged` 防并发双花并修复 `commit`/`rollback` 竞态；`DesktopCapability` 入控前先校验坐标帧、失败自动释放锁并按 `#sentinel.size === 0` 关闭全局哨兵；`DesktopControl.swift` 用 `pendingAborts` 修复抢占中止竞态、`isFinite`/`clampedInt32` 防强转崩溃并保留 `.mouseMoved` 初始物理锚点。
+
 - [x] **输入栏草稿/交接与设置页视觉收口（2026-12-12）**：
   - **草稿与交接**：待发送附件与文字按 scope 同属一份草稿，另起任务发送不再携带旧图（P1-A）；灵动岛“新建任务”以 `newTask` 交接意图与 `VoiceTarget {kind:'new_task'}` 贯穿 schema、语音协调与 Workbench，分别核对常驻对话、已有任务、新任务三条路径的实际投递目标，不再凭空 `taskId` 判定（P1-B）；目标草稿已有文字时岛内交接先显示 `伴侣草稿待确认`（仅附件交接同样确认），可保留（ack `false`）或替换（覆盖文字并更换附件），新交接会终止并拒绝旧待确认项，空框交接保持原行为（P1-C）。
   - **输入栏与设置**：新任务底栏与常驻对话一致右对齐，模型浮层 `align="end"` 不溢出视口并支持方向键/Home/End；设置分组切换后滚动归零；语音设置顺序调整；浅色主题强调色 `#C87810 → #A96007` 对比度收口并同步冻结令牌守卫。

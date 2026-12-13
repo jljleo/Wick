@@ -33,6 +33,7 @@ final class DesktopControl: NSObject {
     private var sentinelActive = false
     private let abortLock = NSLock()
     private var actionAborted = false
+    private var pendingAborts = 0
 
     private static let interactiveRoles: Set<String> = [
         "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXComboBox", "AXMenuButton",
@@ -98,7 +99,7 @@ final class DesktopControl: NSObject {
                 respond(id, ["active": sentinelActive])
             }
         case "abort_desktop_control":
-            markAborted()
+            completeQueuedAbort()
             stopSentinel()
             respond(id, ["flushed": 0])
         default:
@@ -109,7 +110,12 @@ final class DesktopControl: NSObject {
 
     /// Called from the read loop (not the main queue) so a long typing/click sequence can be stopped.
     func preempt(_ line: String) {
-        if line.contains("abort_desktop_control") { markAborted() }
+        if line.contains("abort_desktop_control") {
+            abortLock.lock()
+            pendingAborts += 1
+            actionAborted = true
+            abortLock.unlock()
+        }
     }
 
     private func markAborted() {
@@ -118,15 +124,23 @@ final class DesktopControl: NSObject {
         abortLock.unlock()
     }
 
+    private func completeQueuedAbort() {
+        abortLock.lock()
+        if pendingAborts > 0 { pendingAborts -= 1 }
+        actionAborted = pendingAborts > 0
+        abortLock.unlock()
+    }
+
     private var isAborted: Bool {
         abortLock.lock()
         defer { abortLock.unlock() }
-        return actionAborted
+        return actionAborted || pendingAborts > 0
     }
 
     private func clearAbort() {
         abortLock.lock()
-        actionAborted = false
+        // Never wipe a queued abort_desktop_control that arrived in stdin before this command ran.
+        actionAborted = pendingAborts > 0
         abortLock.unlock()
     }
 
@@ -625,14 +639,15 @@ final class DesktopControl: NSObject {
 
     private func handleClick(_ request: [String: Any], id: String) {
         guard
-            let x = request["x"] as? Double,
-            let y = request["y"] as? Double,
+            let x = request["x"] as? Double, x.isFinite,
+            let y = request["y"] as? Double, y.isFinite,
             let button = request["button"] as? String,
-            let clickCount = (request["clickCount"] as? Double).map(Int.init)
+            let rawCount = request["clickCount"] as? Double, rawCount.isFinite
         else {
             respondError(id, "desktop_click_invalid", "desktop_click needs x, y, button and clickCount")
             return
         }
+        let clickCount = Int(max(1.0, min(2.0, rawCount)))
         let source = makeEventSource()
         clearAbort()
         let mouseButton: CGMouseButton = button == "right" ? .right : .left
@@ -769,14 +784,24 @@ final class DesktopControl: NSObject {
         return flags
     }
 
+    private func clampedInt32(_ value: Double) -> Int32 {
+        let clamped = max(Double(Int32.min), min(Double(Int32.max), value))
+        return Int32(clamped)
+    }
+
     private func handleScroll(_ request: [String: Any], id: String) {
         guard
-            let x = request["x"] as? Double,
-            let y = request["y"] as? Double,
-            let deltaX = request["deltaX"] as? Double,
-            let deltaY = request["deltaY"] as? Double
+            let x = request["x"] as? Double, x.isFinite,
+            let y = request["y"] as? Double, y.isFinite,
+            let deltaX = request["deltaX"] as? Double, deltaX.isFinite,
+            let deltaY = request["deltaY"] as? Double, deltaY.isFinite
         else {
             respondError(id, "desktop_scroll_invalid", "desktop_scroll needs x, y, deltaX and deltaY")
+            return
+        }
+        clearAbort()
+        if isAborted {
+            respond(id, ["performed": false, "aborted": true])
             return
         }
         let source = makeEventSource()
@@ -786,8 +811,8 @@ final class DesktopControl: NSObject {
             scrollWheelEvent2Source: source,
             units: .pixel,
             wheelCount: 2,
-            wheel1: Int32(deltaY),
-            wheel2: Int32(deltaX),
+            wheel1: clampedInt32(deltaY),
+            wheel2: clampedInt32(deltaX),
             wheel3: 0
         ) else {
             respondError(id, "desktop_scroll_invalid", "scroll event could not be created")
@@ -874,11 +899,14 @@ final class DesktopControl: NSObject {
             return Unmanaged.passUnretained(event)
         case .mouseMoved:
             let point = event.location
-            if let previous = lastPointer, hypot(point.x - previous.x, point.y - previous.y) > takeoverThreshold {
-                reportTakeover("mouse_move")
-                return Unmanaged.passUnretained(event)
+            if let anchor = lastPointer {
+                // Keep the initial physical pointer anchor so smooth <16pt/frame movement still trips takeover.
+                if hypot(point.x - anchor.x, point.y - anchor.y) > takeoverThreshold {
+                    reportTakeover("mouse_move")
+                }
+            } else {
+                lastPointer = point
             }
-            lastPointer = point
             return Unmanaged.passUnretained(event)
         default:
             return Unmanaged.passUnretained(event)

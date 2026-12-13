@@ -206,10 +206,11 @@ export class InterventionCoordinator {
       }
     }
     for (const [key, waiter] of this.#waiting) {
-      if (waiter.sessionId !== sessionId || !waiter.approval) continue;
+      if (waiter.sessionId !== sessionId) continue;
       if (options.runId && waiter.runId !== options.runId) continue;
       this.#waiting.delete(key);
-      waiter.resolve({ approved: false, cancelled: true, reason });
+      if (waiter.approval) waiter.resolve({ approved: false, cancelled: true, reason });
+      else waiter.reject(new UserError(reason, 409));
     }
   }
 

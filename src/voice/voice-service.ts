@@ -328,6 +328,7 @@ export class VoiceService {
     this.#clearTimers();
     this.#resetCaptureMetrics();
     this.#activeSttTier = null;
+    this.#activeTtsTier = null;
     this.#phase = 'idle';
     this.#triggerMode = null;
     this.#target = null;
@@ -542,11 +543,10 @@ export class VoiceService {
     if (this.#phase !== 'speaking') return;
     this.#activeTtsTier = null;
     if (reason === 'error') {
-      this.#phase = 'error';
-      this.#error = { code: 'tts_failed', message: '语音播报失败。' };
-    } else {
-      this.#phase = 'idle';
+      this.#fail('tts_failed', '语音播报失败。');
+      return;
     }
+    this.#phase = 'idle';
     this.#emit();
   }
 
@@ -729,6 +729,8 @@ export class VoiceService {
       void this.#inferencePort.cancelStt().catch(() => {});
     }
     this.#phase = 'error';
+    this.#triggerMode = null;
+    this.#target = null;
     this.#activeSttTier = null;
     this.#activeTtsTier = null;
     this.#audioLevel = 0;

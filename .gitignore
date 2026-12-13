@@ -11,3 +11,4 @@ work/
 .env
 .env.*
 !.env.example
+.tear-failures/
