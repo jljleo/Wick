@@ -9,6 +9,7 @@ import { ScreenCapability } from '../src/screen/screen-capability.ts';
 import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
 import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
 import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
+import { LocalFileCapability } from '../src/local/local-file-capability.ts';
 
 export type TurnInput = Parameters<AgentProcess['run']>[0];
 export type RunHandler = (turn: TurnInput, agent: AgentOpen) => Promise<{ text: string }>;
@@ -55,13 +56,18 @@ export class FakeRuntime implements AgentRuntime {
 export async function fixture(
   runtime = new FakeRuntime(),
   idleMs = 600000,
-  options: { screenPort?: ScreenOsPort; supportsImage?: () => boolean; desktopPort?: DesktopOsPort } = {},
+  options: {
+    screenPort?: ScreenOsPort; supportsImage?: () => boolean; desktopPort?: DesktopOsPort; local?: boolean;
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-browser-task-'));
   const repo = join(root, 'repo');
   await mkdir(repo);
   const db = join(root, 'data', 'tasks.sqlite');
   const store = new Store(db);
+  const local = options.local
+    ? new LocalFileCapability({ dataDirectory: join(root, 'data') })
+    : undefined;
   const screen = options.screenPort
     ? new ScreenCapability({
       port: options.screenPort,
@@ -75,6 +81,7 @@ export async function fixture(
     settings,
     idleMs,
     screen,
+    local,
     supportsImage: options.supportsImage,
     ...(options.desktopPort ? {
       desktop: { port: options.desktopPort, preferences: new ScreenPreferences(join(root, 'data')) },
@@ -91,6 +98,7 @@ export async function fixture(
     sessionId: task.primarySessionId,
     runtime,
     screen,
+    local,
     async close() {
       await lead.shutdown();
       store.close();

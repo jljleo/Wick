@@ -9,6 +9,7 @@ import { redact } from './model-failure.ts';
 import { browserToolkit, BROWSER_CAPABILITY_PROMPT } from './pi-browser.ts';
 import { webFetchToolkit, WEB_FETCH_PROMPT } from './pi-web-fetch.ts';
 import { desktopToolkit, DESKTOP_PROMPT } from './pi-desktop.ts';
+import { localFilesToolkit } from './pi-local-files.ts';
 import { createTaskInteractionTools, createCognitionTools } from '../core/task-interaction.ts';
 import { createHomeOrchestrationTools } from '../core/home-orchestration-tools.ts';
 import { createSkillTool } from './agent-skills.ts';
@@ -154,8 +155,8 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     } finally { signal?.removeEventListener('abort', abort); }
   };
   const toolkits = input.role === 'home'
-    ? [webFetchToolkit(invoke)]
-    : [browserToolkit(invoke), webFetchToolkit(invoke), desktopToolkit(invoke)];
+    ? [webFetchToolkit(invoke), localFilesToolkit(invoke, 'home')]
+    : [browserToolkit(invoke), webFetchToolkit(invoke), desktopToolkit(invoke), localFilesToolkit(invoke, 'task')];
   const tools = [
     ...createTaskInteractionTools(event => emitEvent?.(event), invoke, plan),
     ...(input.role === 'home' ? createCognitionTools(invoke) : []),

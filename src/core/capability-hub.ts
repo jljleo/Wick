@@ -2,13 +2,24 @@ import { UserError } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { AgentStoredEvent, AgentTurn, PromptImage } from './agent-contract.ts';
 
-export type CapabilitySession = { sessionId: string; directory: string };
+export type CapabilitySession = {
+  sessionId: string;
+  directory: string;
+  /** Workspace Task that owns this session; host-only staging may omit it. */
+  taskId?: string;
+};
+
+export type CapabilityRunRole = 'home' | 'task';
 
 export type CapabilityRun = {
   session: CapabilitySession;
   runId: string;
   /** Workspace Task that owns the session; optional for host-only attachment staging. */
   taskId?: string;
+  /** Role of the Run; local file tools need it to enforce the Home read-only boundary. */
+  role?: CapabilityRunRole;
+  /** Local file Context ids explicitly attached to this message. */
+  fileContextIds?: string[];
   signal: AbortSignal;
   /** Still the executing Run of this session: a failing action may persist its terminal evidence. */
   active: () => boolean;

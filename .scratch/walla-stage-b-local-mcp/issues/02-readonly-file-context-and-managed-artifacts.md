@@ -51,3 +51,29 @@
   - `npm run build`
   - `npm run test:ui`
   - `node --test test/contracts.test.ts test/local-file-capability.test.ts test/workspace.test.ts test/electron-ipc.test.ts`
+
+## Implementation Notes
+
+| AC | Evidence (file / test) | Result |
+| --- | --- | --- |
+| 硬禁路径（`~/.ssh`、`.env`、`data/pi/auth.json`、`data/mcp-servers.json`、`data/backups/`）与符号链接逃逸均 403，`.env.example`/`.env.sample` 放行 | `src/local/path-boundary.ts`；`test/local-file-capability.test.ts` → `PathBoundaryGuard 拒绝凭据与 .env 的直接路径…` / `…符号链接逃逸…` | pass |
+| `data/local-capabilities.json` `0o600` 原子替换；损坏文件保留原文件并抛 500 | `src/local/local-preferences.ts`；`test/local-file-capability.test.ts` → `LocalCapabilitiesPreferences 原子写入 0o600…` | pass |
+| 混合拖入图片/非图片：图片继续走 ScreenCapability，普通文件成为可移除只读芯片；>20 项 400；硬禁文件进入 `rejected` | `FileContextBar.tsx`、`IslandDropZone.tsx`、`app-store.ts`；`test/ui/file-context.test.tsx`、`test/ui/companion.test.tsx`、`test/ui/island-drawer.test.tsx`；adapter 上限见 `test/local-file-capability.test.ts` | pass |
+| Home 携带 `stagedFileContextIds` 只读读取已附带 Context；`dispatch_tasks`/`continue_task` 原样透传；越界读取/任何写入 403 且零 Approval | `LocalFileCapability` 路由守卫、`Workbench` 角色/工具边界；`test/workspace.test.ts` → 三条 Stage B Home/Task 测试；`test/contracts.test.ts` → 本地文件工具角色边界 | pass |
+| Task 在 `data/artifacts/<taskId>/` 内 `fs_write/fs_edit/fs_move/fs_list/fs_read/fs_search`；256 KiB/500 行分页；二进制元信息；`deleteTask` 隔离清理并回滚 | `src/local/local-file-capability.ts`；`test/local-file-capability.test.ts` → `Task 在 data/artifacts…` / `fs_read 以 256 KiB…`；`test/workspace.test.ts` → `后台 Task 在 data/artifacts…` / `recover 按 artifact-<taskId>…` | pass |
+| `CapabilityHub.resolveArtifactPath` 安全解析受管产物（归属、普通文件、`realpath`、拒绝 `..`/逃逸） | `LocalFileCapability.resolveArtifactPath`；`test/local-file-capability.test.ts` → `resolveArtifactPath 仅解析…` | pass |
+| IPC 契约：`local:stage-file-context` / `discard` / `pick-files`，三个发送入口的 `stagedFileContextIds`，`.strict()` 与 FakeGoalLeadBridge | `src/electron/{contract,ipc-manifest,ipc-actions,host-app}.ts`、`HomeCoordinator`；`test/electron-ipc-channels.test.ts`（80 → 83）；`test/electron-ipc.test.ts` → `Stage B local IPC…`；`test/ui/helpers/fake-bridge.ts` | pass |
+
+Verification run:
+
+- `npm run check` → pass（tsc、contracts、pi-sdk、UI guardrails）。
+- `node --test --test-concurrency=1 test/contracts.test.ts test/local-file-capability.test.ts test/workspace.test.ts test/electron-ipc.test.ts` → 146+ tests pass（含新增 Stage B 用例）。
+- `node --test --test-concurrency=1 test/workspace-store.test.ts test/agent-skills.test.ts test/pi-browser-runtime.test.ts test/agent-store.test.ts` → 25 pass。
+- `CI=1 VITEST_SKIP_INSTALL_CHECKS=1 npx vitest run test/ui/file-context.test.tsx test/ui/workbench.test.tsx test/ui/screen-context.test.tsx test/ui/companion.test.tsx test/ui/island-drawer.test.tsx` → 已跑其中受影响文件（`file-context`、`workbench`、`screen-context`、`companion`、`island-drawer`）全绿。
+- `git diff --check` → clean。
+
+Deviations / explicit gaps:
+
+- 按要求未运行 `npm run build` 与全量 `npm run test:ui`（ticket 06 并行使用共享 `node_modules`），由合并方执行。
+- `fs_trash`、`Folder Grant` 审批/持久化 UI、覆写前备份均按工单边界留给 ticket 03；本票不产生任何 Approval。
+- `WorkbenchView` 的“新建任务草稿”输入区不在本票 Owned files 清单内，未接入文件 Context；`TaskComposer`、`PermanentChatView`、`IslandDrawer` 已接入。

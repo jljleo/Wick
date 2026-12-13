@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { ApprovalEvent, PlanEvent, UserRequest } from './domain.ts';
 import { piModelSelectionSchema } from '../pi/pi-contract.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
+import { LOCAL_FILE_READ_TOOL_IDS, LOCAL_FILE_WRITE_TOOL_IDS } from '../local/local-contract.ts';
 import type { AgentMessage, AgentRecord, AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
@@ -32,13 +33,16 @@ export const BROWSER_AGENT_TOOL_IDS = [
   ...BROWSER_TOOL_IDS, 'submit_plan', 'request_user_input', 'load_skill',
 ] as const;
 export const HOME_AGENT_TOOL_IDS = [
-  WEB_FETCH_TOOL_ID, COGNITION_TOOL_ID, 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input',
+  WEB_FETCH_TOOL_ID, COGNITION_TOOL_ID, ...LOCAL_FILE_READ_TOOL_IDS,
+  'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input',
 ] as const;
 export const DESKTOP_TOOL_IDS = [
   'desktop_observe', 'desktop_open', 'desktop_ax_action', 'desktop_click', 'desktop_type', 'desktop_scroll',
 ] as const;
 export const TASK_AGENT_TOOL_IDS = [
-  WEB_FETCH_TOOL_ID, ...BROWSER_TOOL_IDS, ...DESKTOP_TOOL_IDS, 'submit_plan', 'request_user_input', 'load_skill',
+  WEB_FETCH_TOOL_ID, ...BROWSER_TOOL_IDS, ...DESKTOP_TOOL_IDS,
+  ...LOCAL_FILE_READ_TOOL_IDS, ...LOCAL_FILE_WRITE_TOOL_IDS,
+  'submit_plan', 'request_user_input', 'load_skill',
 ] as const;
 export const AGENT_TOOL_IDS = [...new Set([...BROWSER_AGENT_TOOL_IDS, ...HOME_AGENT_TOOL_IDS, ...DESKTOP_TOOL_IDS])] as const;
 /** Static defaults stay enumerated above; persisted snapshots may also carry dynamic `mcp__<server>__<tool>` ids. */
@@ -126,7 +130,7 @@ export type HomeDetail = {
 export type TaskSubmission = 'applied' | 'not-applied' | 'ambiguous';
 export type TaskSubmissionCheck = {
   taskId: string; sessionId: string; requestId: string; kind: 'message' | 'intervention';
-  text: string; stagedImageIds?: string[]; messageBaseline: number;
+  text: string; stagedImageIds?: string[]; stagedFileContextIds?: string[]; messageBaseline: number;
 };
 export type SkillSummary = { id: SkillId; name: string; description: string };
 export type WorkspaceSnapshot = {

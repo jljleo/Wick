@@ -23,6 +23,7 @@ import type {
   VoiceTriggerMode,
 } from '../voice/voice-contract.ts';
 import type { DesktopPermissions } from '../desktop/desktop-contract.ts';
+import type { PickLocalFilesInput, StageFileContextInput, StagedFileContextResult } from '../local/local-contract.ts';
 import type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
 } from '../core/cognition-contract.ts';
@@ -66,7 +67,7 @@ export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledreje
 export interface GoalLeadApi {
   getWorkspace(): Promise<WorkspaceSnapshot>;
   getHome(): Promise<HomeDetail>;
-  sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[] }): Promise<HomeDetail>;
+  sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[]; stagedFileContextIds?: string[] }): Promise<HomeDetail>;
   reassignContinuedTask(input: { dispatchId: string }): Promise<{ task: TaskSummary; home: HomeDetail }>;
   getTask(input: { taskId: string }): Promise<TaskDetail>;
   createTask(input: { title: string; model?: PiModelSelection; operationId?: string }): Promise<TaskSummary>;
@@ -74,7 +75,7 @@ export interface GoalLeadApi {
   archiveTask(input: { taskId: string; archived: boolean }): Promise<TaskSummary>;
   sendTaskMessage(input: {
     taskId: string; sessionId?: string; text: string; requestId: string; target?: BrowserTarget;
-    stagedImageIds?: string[];
+    stagedImageIds?: string[]; stagedFileContextIds?: string[];
   }): Promise<{ runId: string }>;
   getTaskSubmission(input: TaskSubmissionCheck): Promise<TaskSubmission>;
   reviewBrowserOutcome(input: { taskId: string }): Promise<TaskSummary>;
@@ -84,7 +85,7 @@ export interface GoalLeadApi {
   deleteTask(input: { taskId: string }): Promise<void>;
   interveneTask(input: {
     taskId: string; sessionId?: string; text: string; requestId: string; target?: BrowserTarget;
-    stagedImageIds?: string[];
+    stagedImageIds?: string[]; stagedFileContextIds?: string[];
   }): Promise<{ runId: string }>;
   respondToTaskRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }): Promise<void>;
   respondToTaskPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }): Promise<void>;
@@ -133,6 +134,9 @@ export interface GoalLeadApi {
   stageImageAttachment(input: StageImageAttachmentInput): Promise<StagedImageView>;
   adoptStagedImages(input: { ids: string[]; discardIds: string[] }): Promise<StagedImageView[]>;
   discardStagedImage(input: { id: string }): Promise<void>;
+  stageFileContext(input: StageFileContextInput): Promise<StagedFileContextResult>;
+  discardFileContext(input: { id: string }): Promise<void>;
+  pickLocalFiles(input: PickLocalFilesInput): Promise<StagedFileContextResult>;
   getDesktopPermissions(): Promise<DesktopPermissions>;
   openAccessibilitySettings(): Promise<void>;
   stopDesktopControl(): Promise<boolean>;
