@@ -4,7 +4,7 @@
 
 **Blocked by:** `03: Folder Grant 写授权、覆写前快照恢复、废纸篓审批与「本地文件与授权」设置页`
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership (when parallel or multi-agent):**
 - **Owned files**:

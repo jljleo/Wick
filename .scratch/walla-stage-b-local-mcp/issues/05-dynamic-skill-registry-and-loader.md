@@ -4,7 +4,7 @@
 
 **Blocked by:** `02: 只读本地文件 Context 拖拽透传与受管 Artifact 目录`
 
-**Status:** implemented
+**Status:** done
 
 **Scope & file ownership (when parallel or multi-agent):**
 - **Owned files**:

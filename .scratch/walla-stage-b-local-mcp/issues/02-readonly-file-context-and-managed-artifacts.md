@@ -4,7 +4,7 @@
 
 **Blocked by:** `01: 阶段 B 前置解耦与通用 Approval 扩展（B0）`
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership (when parallel or multi-agent):**
 - **Owned files**:
