@@ -622,6 +622,48 @@ describe('WALLA island drawer', () => {
     await waitFor(() => expect(input).toHaveValue(''));
   });
 
+  test('交接超时后草稿已改动，迟到成功 ACK 仍清理已交接图片但保留新草稿', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+    const input = screen.getByTestId('companion-command-input');
+    await userEvent.type(input, '迟到的图片');
+    fireEvent.paste(input, { clipboardData: fileTransfer([imageFile('交接图片.png')]) });
+    await screen.findByRole('button', { name: '预览图片 交接图片.png' });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    fireEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    const id = handoffId(fake);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    await userEvent.type(input, '，又补了一句');
+
+    await act(async () => { await fake.acknowledgeCompanionHandoff({ handoffId: id, ok: true }); });
+    expect(input).toHaveValue('迟到的图片，又补了一句');
+    expect(screen.queryByRole('button', { name: '预览图片 交接图片.png' })).not.toBeInTheDocument();
+  });
+
+  test('交接超时后只补图片未改文字，迟到成功 ACK 保留文字和新图', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+    const input = screen.getByTestId('companion-command-input');
+    await userEvent.type(input, '迟到的图片');
+    fireEvent.paste(input, { clipboardData: fileTransfer([imageFile('交接图片.png')]) });
+    await screen.findByRole('button', { name: '预览图片 交接图片.png' });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    fireEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    const id = handoffId(fake);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    fireEvent.paste(input, { clipboardData: fileTransfer([imageFile('后补图片.png')]) });
+    await screen.findByRole('button', { name: '预览图片 后补图片.png' });
+
+    await act(async () => { await fake.acknowledgeCompanionHandoff({ handoffId: id, ok: true }); });
+    expect(input).toHaveValue('迟到的图片');
+    expect(screen.queryByRole('button', { name: '预览图片 交接图片.png' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '预览图片 后补图片.png' })).toBeInTheDocument();
+  });
+
   test('交接超时未重试时，内容一致的迟到成功 ACK 清理草稿', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);

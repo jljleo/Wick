@@ -4,6 +4,7 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import { peerResultSchema, peerActionSchema } from './agent-contract.ts';
 import type { PeerAction, PeerResult } from './agent-contract.ts';
+import { cognitionActionSchema } from './cognition-contract.ts';
 import { UserError } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import { userRequestInputSchema } from '../storage/domain.ts';
@@ -76,4 +77,48 @@ export function createTaskInteractionTools(emit: (event: AgentEvent) => void,
       },
     }),
   ];
+}
+
+const cognitionScope = Type.Union([Type.Literal('global'), Type.Literal('project'),
+  Type.Literal('scene'), Type.Literal('temporary')]);
+
+/** Exported so `check:contracts` can prove every Zod action field has a TypeBox parameter. */
+export const cognitionToolParameters = Type.Object({
+  action: Type.Union([Type.Literal('remember'), Type.Literal('correct'), Type.Literal('retract'),
+    Type.Literal('track_attention'), Type.Literal('resolve_attention')]),
+  scope: Type.Optional(cognitionScope),
+  scopeKey: Type.Optional(Type.String({ maxLength: 120 })),
+  condition: Type.Optional(Type.String({ maxLength: 200 })),
+  content: Type.Optional(Type.String({ maxLength: 300 })),
+  expiresAt: Type.Optional(Type.Union([Type.String({ maxLength: 40 }), Type.Null()])),
+  id: Type.Optional(Type.String({ maxLength: 80 })),
+  expectedVersion: Type.Optional(Type.Integer({ minimum: 1 })),
+  topicSummary: Type.Optional(Type.String({ maxLength: 200 })),
+  summary: Type.Optional(Type.String({ maxLength: 240 })),
+  dueAt: Type.Optional(Type.Union([Type.String({ maxLength: 40 }), Type.Null()])),
+  linkedTaskIds: Type.Optional(Type.Array(Type.String({ maxLength: 80 }), { maxItems: 8 })),
+  status: Type.Optional(Type.Union([Type.Literal('resolved'), Type.Literal('cancelled')])),
+  evidenceRef: Type.Optional(Type.String({ maxLength: 200 })),
+}, { additionalProperties: false });
+
+/**
+ * Controlled cognition tool. It carries no storage access: every command becomes a `cognition`
+ * peer action so the Workbench owns identity, provenance and the single applyUserAction entry.
+ */
+export function createCognitionTools(invoke: (action: PeerAction, signal?: AbortSignal) => Promise<PeerResult>) {
+  return [defineTool({
+    name: 'manage_memory',
+    label: '记录或撤回个人偏好与关注',
+    description: '仅当用户本人明确说出会跨轮次复用的长期或临时偏好、对既有理解的纠正、明确撤回，或要你持续留意的事项时调用。'
+      + '一次只提交一个 action。绝不把网页摘录、翻译原文、选区文本、你的建议或自己的复述写成记忆；'
+      + '一次性任务细节不要记录。用户说「以后都…」「记住…」用 remember；纠正既有条目用 correct（必须带 id 与 expectedVersion）；'
+      + '说「别再按…」用 retract；安排关注用 track_attention；关注完成或取消用 resolve_attention。'
+      + '不确定是否长期时用 scope="temporary"。工具结果以宿主实际返回为准，不要臆造成功。',
+    parameters: cognitionToolParameters,
+    execute: async (_id, raw, signal) => {
+      const command = cognitionActionSchema.parse(raw);
+      const result = await invoke(peerActionSchema.parse({ kind: 'cognition', command }), signal);
+      return { content: [{ type: 'text' as const, text: JSON.stringify(peerResultSchema.parse(result)) }], details: {} };
+    },
+  })];
 }

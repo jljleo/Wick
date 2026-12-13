@@ -83,7 +83,7 @@ if (!testFiles.length) {
 }
 
 console.log(`Running ${testFiles.length} headless Node test files...`);
-const child = spawn(process.execPath, ['--test', '--test-concurrency=1', ...testFiles], {
+const child = spawn(process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=180000', ...testFiles], {
   stdio: 'inherit',
 });
 child.on('exit', (code, signal) => {

@@ -7,6 +7,7 @@ import { UserError } from '../storage/domain.ts';
 import { Store, TASK_DATABASE } from '../storage/store.ts';
 import { Workbench } from '../core/workbench.ts';
 import { PiHost } from '../pi/pi-host.ts';
+import type { PiModelSelection } from '../pi/pi-contract.ts';
 import type { BridgeResult, StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
 import { createStructuredLogger } from '../core/logging.ts';
 import type { StructuredLogger } from '../core/logging.ts';
@@ -50,6 +51,12 @@ import type {
 } from '../voice/voice-contract.ts';
 import type { BrowserTargetContext } from '../browser/browser-capability.ts';
 import type { HelperStatus } from './macos-helper-contract.ts';
+import { CognitionPreferences, DEFAULT_COGNITION_SETTINGS, type CognitionSettings } from '../core/cognition-settings.ts';
+import { createCognitionModule } from '../core/cognition-module.ts';
+import type { CognitionModule, CognitionUsage, ModelInferencePort } from '../core/cognition-contract.ts';
+import { ElectronPowerAdapter } from './power-adapter.ts';
+import type { PowerMonitorPort } from './power-adapter.ts';
+import { CognitionIdleScheduler } from './cognition-scheduler.ts';
 
 const scheme = 'goallead';
 /** Delay before coalesced workspace syncs reach the renderer. */
@@ -163,11 +170,15 @@ export type HostOs = {
     openPermissionSettings(kind: 'microphone' | 'speechRecognition'): Promise<void>;
   };
   platform: NodeJS.Platform;
+  /** Electron `powerMonitor`; omitted by tests and non-macOS shells to degrade idle dreaming quietly. */
+  powerMonitor?: PowerMonitorPort;
 };
 
 export type HostAgentRuntime = AgentRuntime & IpcAgentRuntime & {
   load(): Promise<void>;
   shutdown(): Promise<void>;
+  /** One-shot Dreamer inference; absent in minimal test runtimes. */
+  modelInferencePort?(onUsage: (usage: CognitionUsage, selection: PiModelSelection) => void): ModelInferencePort;
 };
 
 export type HostAppOptions = {
@@ -263,6 +274,12 @@ export class HostApp {
   #arbiter: HotkeyArbiter;
   #home: HomeCoordinator | null = null;
   #voiceCoordinator: VoiceCoordinator | null = null;
+  #cognition: CognitionModule | null = null;
+  #cognitionPreferences: CognitionPreferences | null = null;
+  #cognitionSettings: CognitionSettings = { ...DEFAULT_COGNITION_SETTINGS };
+  #powerAdapter: ElectronPowerAdapter | null = null;
+  #cognitionScheduler: CognitionIdleScheduler | null = null;
+  #cognitionInterruptOff: (() => void) | null = null;
   #scheme = scheme;
 
   constructor(os: HostOs, options: HostAppOptions = {}) {
@@ -459,6 +476,38 @@ export class HostApp {
     this.#logger.info('agent.loaded');
     this.#store = new Store(join(dataDirectory, TASK_DATABASE));
     const runtime = this.#agentRuntime;
+    this.#cognitionPreferences = new CognitionPreferences(dataDirectory);
+    this.#cognitionSettings = await this.#cognitionPreferences.load().catch(error => {
+      this.#logger?.warn('cognition.settings.invalid', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+      // Keep the corrupt file untouched; the settings IPC will surface the same error until fixed.
+      return { ...DEFAULT_COGNITION_SETTINGS };
+    });
+    this.#powerAdapter = new ElectronPowerAdapter({ monitor: os.powerMonitor ?? null });
+    const cognitionInference: ModelInferencePort = runtime.modelInferencePort?.((usage, selection) => {
+      try {
+        this.#store?.workspace.recordCognitiveUsage({
+          entryId: randomUUID(), timestamp: new Date().toISOString(),
+          provider: selection.provider, model: selection.model,
+          input: usage.inputTokens, output: usage.outputTokens,
+          cacheRead: 0, cacheWrite: 0, totalTokens: usage.totalTokens,
+        });
+      } catch (error) {
+        this.#logger?.warn('cognition.usage.failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }
+    }) ?? {
+      completeJson: async () => { throw new UserError('后台整理模型不可用。', 503); },
+    };
+    this.#cognition = createCognitionModule({
+      store: this.#store,
+      clock: { now: () => new Date() },
+      power: this.#powerAdapter,
+      model: cognitionInference,
+      settings: () => this.#cognitionSettings,
+    });
     const desktop = this.#os.desktop ?? (this.#helper ? new MacosHelperDesktopOsPort(this.#helper) : null);
     this.#desktopPort = desktop;
     const screenPreferences = new ScreenPreferences(dataDirectory);
@@ -487,6 +536,8 @@ export class HostApp {
       supportsImage: model => runtime.snapshot().catalog.some(provider =>
         provider.id === model.provider
         && provider.models.some(item => item.id === model.model && item.supportsImage)),
+      cognition: this.#cognition ?? undefined,
+      onUserSend: () => this.#cognitionScheduler?.notifyUserActive(),
       onChange: urgent => this.syncWorkspace(urgent),
       onRunCompleted: event => {
         this.#voiceCoordinator?.handleCompletedTurn({
@@ -501,6 +552,22 @@ export class HostApp {
       activeForegroundTab: () => this.#browserBridge?.getActiveForegroundTab() ?? null,
     });
     await this.#lead.recover();
+    if (this.#cognition && this.#powerAdapter) {
+      this.#cognitionScheduler = new CognitionIdleScheduler({
+        cognition: this.#cognition,
+        settings: () => this.#cognitionSettings,
+        power: this.#powerAdapter,
+        hasActiveRun: () => this.#lead?.hasRunningRun() ?? false,
+        onError: error => this.#logger?.warn('cognition.dream.failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        }),
+      });
+      this.#cognitionScheduler.start();
+      this.#cognitionInterruptOff = this.#powerAdapter.onInterrupt(reason => {
+        if (reason === 'suspend') this.#cognitionScheduler?.notifySuspend();
+        else this.#cognitionScheduler?.notifyUserActive();
+      });
+    }
     // Partial desktop ports in tests/older helpers may omit the takeover feed.
     this.#desktopTakeoverOff = desktop?.onUserTakeover?.(() => {
       void this.emergencyStopDesktopControl('user_takeover');
@@ -645,6 +712,14 @@ export class HostApp {
     // Phase 1 — retryable teardown. Everything here may fail transiently, so nothing irreversible
     // (voice/helper/tray/hotkeys/listeners) is released until all of it has succeeded.
     await attempt('workbench', () => this.#lead?.shutdown());
+    await attempt('cognition_scheduler', async () => {
+      this.#cognitionInterruptOff?.();
+      this.#cognitionInterruptOff = null;
+      await this.#cognitionScheduler?.stop();
+      this.#cognitionScheduler = null;
+      this.#powerAdapter?.dispose();
+      this.#powerAdapter = null;
+    });
     await attempt('agent_runtime', () => this.#agentRuntime?.shutdown());
     await attempt('browser_bridge', () => this.#browserBridge?.close());
     await attempt('store', () => this.#store?.close());
@@ -1059,6 +1134,16 @@ export class HostApp {
         autoContext: this.#autoContext ?? undefined,
         voice: this.#voicePort(),
         home: this.#home ?? undefined,
+        cognition: this.#cognition && this.#cognitionPreferences && this.#cognitionScheduler ? {
+          inspect: () => ({ snapshot: this.#cognition!.inspect(), settings: this.#cognitionSettings }),
+          apply: command => this.#cognition!.applyUserAction(command),
+          updateSettings: async patch => {
+            const settings = await this.#cognitionPreferences!.set(patch);
+            this.#cognitionSettings = settings;
+            return settings;
+          },
+          triggerDream: () => this.#cognitionScheduler!.triggerManual(),
+        } : undefined,
         openExternal: url => os.shell.openExternal(url),
         revealDirectory: async kind => {
           if (!this.#appDirectories) throw new UserError('应用目录尚未初始化。');

@@ -20,6 +20,7 @@ export type UsageEntry = z.infer<typeof usageEntrySchema>;
 export const skillIdSchema = z.enum(['browser-use', 'research', 'review', 'planning']);
 export type SkillId = z.infer<typeof skillIdSchema>;
 export const WEB_FETCH_TOOL_ID = 'web_fetch';
+export const COGNITION_TOOL_ID = 'manage_memory';
 export const BROWSER_TOOL_IDS = [
   'list_tabs', 'open_tab', 'focus_tab', 'navigate', 'observe',
   'click', 'fill', 'press', 'scroll', 'wait_for',
@@ -28,7 +29,7 @@ export const BROWSER_AGENT_TOOL_IDS = [
   ...BROWSER_TOOL_IDS, 'submit_plan', 'request_user_input', 'load_skill',
 ] as const;
 export const HOME_AGENT_TOOL_IDS = [
-  WEB_FETCH_TOOL_ID, 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input',
+  WEB_FETCH_TOOL_ID, COGNITION_TOOL_ID, 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input',
 ] as const;
 export const DESKTOP_TOOL_IDS = [
   'desktop_observe', 'desktop_open', 'desktop_ax_action', 'desktop_click', 'desktop_type', 'desktop_scroll',

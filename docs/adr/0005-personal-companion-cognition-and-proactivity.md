@@ -4,7 +4,7 @@ status: accepted
 
 # Local-First Personal Companion Architecture: Cognition, Idle Consolidation, and Three-Way Proactivity
 
-> **Implementation status (2026-12-13)**: **Not yet implemented** — accepted architectural baseline (see [2026-12-13-walla-companion-architecture.md](../design/2026-12-13-walla-companion-architecture.md) and [tasks/todo.md](../../tasks/todo.md)). `src/` currently remains on Wave 1–4 (`SCHEMA_VERSION = 8`, single-slot background `Task`, reactive execution only). SQLite `v8 → v9+` migration and module implementation will enter via stage-scoped specs starting with Stage A (`CognitionModule`).
+> **Implementation status (2026-12-13)**: **Stage A implemented** — `SCHEMA_VERSION = 9` with additive cognition tables, `CognitionModule` (4 interfaces), `Dreamer` control-plane inference, Electron power/idle scheduling, and the workbench 「WALLA 眼中的我」 panel are live; `data/pi/*` and `usage_records` remain preserved. Stages B–D (`ProactivityModule`, `IslandSurfaceProjector`, sandbox/MCP, unbounded concurrency, rename) remain pending (see [tasks/todo.md](../../tasks/todo.md)).
 
 To evolve WALLA from a purely reactive desktop executor into a local-first personal companion that learns from collaboration without sacrificing privacy, predictability, or host trust boundaries, WALLA introduces three deep modules (`CognitionModule`, `ProactivityModule`, and `IslandSurfaceProjector`) alongside `Workbench`, governed by strict tri-separation of **Facts**, **Cognition**, and **Authorization**.
 

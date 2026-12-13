@@ -5,15 +5,18 @@ This directory is the maintained source for verifying the user-facing behavior o
 ## Baseline preconditions
 
 - Build succeeds: `npm run build` completes and `dist/electron/main.mjs` exists (the harness refuses to start otherwise).
-- Launch via `npm run smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out work/verify-walla-evidence/<run-id>` — never `npm start` against the real profile. The harness creates a disposable temp profile (`GOALLEAD_USER_DATA_DIR`), fixture-only auth, ephemeral bridge port (`GOALLEAD_BRIDGE_PORT=0`), and deterministic voice/desktop mocks (`GOALLEAD_VOICE_SMOKE_MOCK=1`, `GOALLEAD_DESKTOP_SMOKE_MOCK=1`).
+- Launch via `npm run smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out work/verify-evidence/<run-id>` — never `npm start` against the real profile. The harness creates a disposable temp profile (`GOALLEAD_USER_DATA_DIR`), fixture-only auth, ephemeral bridge port (`GOALLEAD_BRIDGE_PORT=0`), and deterministic voice/desktop mocks (`GOALLEAD_VOICE_SMOKE_MOCK=1`, `GOALLEAD_DESKTOP_SMOKE_MOCK=1`).
 - Run `npm run doctor` first when host/helper health is in doubt (read-only, redacted).
 - macOS runs are serial: one smoke run at a time, because real Electron windows steal focus. Never drive an instance not started by this verification run, and never copy the real host `data/pi/auth.json` into a smoke profile.
-- Evidence goes to `work/verify-walla-evidence/<run-id>/` (gitignored via `work/`, outside the harness temp root so it survives cleanup).
+- Stateful presets (`workbench`) should still prefer `--theme dark` and `--theme light` as separate invocations. `--theme both` reuses one app instance; the harness now clears the permanent-chat handoff draft between passes, but the shared window can lose OS key focus, so `:focus`/`:focus-within` styling may be missing in the second pass. Treat per-theme runs as the baseline for focus-dependent visuals.
+- Evidence goes to `work/verify-evidence/<run-id>/` (gitignored via `work/`, outside the harness temp root so it survives cleanup).
 
 ## Driving conventions
 
 - Start every recipe from the baseline state unless its preconditions say otherwise.
 - Prefer ARIA roles/accessible names and `data-testid` handles over CSS structure, coordinates, or tab order — the recipes below name the exact handles `scripts/ui-smoke.mjs` uses.
+- Playwright string locators are substring matches and strict-mode (one match) by default: repeated card/badge text needs `{ exact: true }` plus `.first()`, or a stable `data-testid`. A high-count seed turns an ambiguous locator into a late failure after Electron has already started.
+- Before a screenshot or measurement, wait for `document.getAnimations()` to settle (or the recipe's explicit delay). A screenshot taken mid-transition shows the previous active tab/pill and invents a visual bug that is not in the app.
 - Treat every command as literal. Keep quoted Chinese labels and flags unchanged.
 - Run Electron journeys through `npm run smoke:ui` with the preset named in each feature file; run the read-only diagnosis through `npm run doctor`.
 - `window.goallead.*` IPC calls in the harness (surface switches, rename/archive arrangement) and `src/storage/store.ts` seeding are fixture arrangement, not proof. Proof is the rendered UI state and screenshots after the user-path actions.
@@ -45,4 +48,5 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Workbench Home](./workbench-home.md) covers the permanent Home conversation and its task-dispatch reference cards.
 - [Companion island drawer](./island-drawer.md) covers island idle, the chat/tasks drawer, the model picker, and image handoff to the workbench.
 - [Approval, delivery, and desktop emergency](./approval-delivery.md) covers plan/desktop approvals, the delivery card, and the desktop-control stop banner.
-- [Settings](./settings.md) covers all seven settings groups and the no-horizontal-overflow proof.
+- [Settings](./settings.md) covers all eight settings groups (including the `本地文件与授权` placeholder) and the no-horizontal-overflow proof.
+- [WALLA in my eyes](./cognition.md) covers the cognition panel, preference sources, attentions, and idle-consolidation controls.

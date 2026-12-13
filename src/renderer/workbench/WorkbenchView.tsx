@@ -13,6 +13,7 @@ import { sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { TaskSidebar } from './TaskSidebar.tsx';
 import { TaskDetail } from './TaskDetail.tsx';
+import { CognitionPanel } from './CognitionPanel.tsx';
 import { PermanentChatView, type PermanentDraftState } from './PermanentChatView.tsx';
 import type { ComposerDraft, PendingSubmission } from './TaskComposer.tsx';
 
@@ -66,6 +67,9 @@ export function WorkbenchView({
   const localScreenContext = useAppStore(state => state.screenContexts[localScope]);
   const localImages = localScreenContext?.stagedImages ?? [];
   const selected = workspace?.tasks.find(task => task.id === selectedTaskId);
+  const cognitionOpen = useAppStore(state => state.cognitionOpen);
+  const openCognition = useAppStore(state => state.openCognition);
+  const closeCognition = useAppStore(state => state.closeCognition);
   const refresh = useAppStore(state => state.refreshWorkspace);
   const refreshTask = useAppStore(state => state.refreshTask);
 
@@ -141,6 +145,8 @@ export function WorkbenchView({
       await acknowledgeHandoff(handoff.handoffId, false);
       return false;
     }
+    // 交接必须落到用户看得见的输入框：认知面板打开时先退回对话/任务视图。
+    closeCognition();
     if (target.kind === 'permanent') {
       if (selectedTaskId !== null) onSelectTask(null);
       localDraftRef.current = null;
@@ -240,6 +246,7 @@ export function WorkbenchView({
   const openDraftComposer = () => {
     setMainError('');
     discardDraftImages();
+    closeCognition();
     onSelectTask(null);
     setLocalDraft({
       operationId: crypto.randomUUID(),
@@ -271,8 +278,14 @@ export function WorkbenchView({
   };
 
   const handleSelectTask = (taskId: string | null) => {
-    releaseLocalDraft();
     setMainError('');
+    // 从认知面板返回 Home 时保留尚未发送的新任务草稿。
+    if (cognitionOpen && taskId === null && localDraft) {
+      closeCognition();
+      return;
+    }
+    releaseLocalDraft();
+    closeCognition();
     onSelectTask(taskId);
   };
 
@@ -361,9 +374,11 @@ export function WorkbenchView({
       {todoPanelOpen && (
         <TaskSidebar
           selectedTaskId={selectedTaskId}
-          permanentActive={!selected && !localDraft}
+          permanentActive={!selected && !localDraft && !cognitionOpen}
+          cognitionActive={cognitionOpen}
           draftActive={Boolean(localDraft)}
           onSelectTask={handleSelectTask}
+          onSelectCognition={() => { void openCognition(); }}
           onCreate={() => openDraftComposer()}
           creating={creating}
         />
@@ -424,7 +439,9 @@ export function WorkbenchView({
             </div>
           </div>
         )}
-        {selected ? (
+        {cognitionOpen ? (
+          <CognitionPanel onSelectTask={handleSelectTask} />
+        ) : selected ? (
           <TaskDetail
             key={selected.id}
             task={selected}

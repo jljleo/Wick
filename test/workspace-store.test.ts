@@ -303,7 +303,7 @@ test('S05-2：Home 以持久化标记隔离于工作区任务，重启后恢复�
     assert.throws(() => first.workspace.createTask({ title: '第二个 Home', model, home: true }), /专属对话/);
     assert.equal(first.workspace.participants(home.task.id)[0]?.agent.name, 'WALLA');
     assert.deepEqual(first.workspace.participants(home.task.id)[0]?.agent.toolIds,
-      ['web_fetch', 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input']);
+      ['web_fetch', 'manage_memory', 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input']);
     homeId = home.task.id;
   } finally {
     first.close();

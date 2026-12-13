@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, rename, mkdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { piSettingsSchema, defaultPiSettings, parseStoredPiSettings, piWorkerOutputSchema } from './pi-contract.ts';
-import type { PiSettings, PiSnapshot, PiWorkerInput, PiWorkerOutput, PiAuthState, PiCatalog, PiModelSelection } from './pi-contract.ts';
+import { piSettingsSchema, defaultPiSettings, parseStoredPiSettings, piWorkerInputSchema, piWorkerOutputSchema } from './pi-contract.ts';
+import type { PiSettings, PiSnapshot, PiWorkerInput, PiWorkerOutput, PiAuthState, PiCatalog, PiModelSelection, ThinkingLevel } from './pi-contract.ts';
 import { redact } from './model-failure.ts';
 import { residentProcess } from './resident-process.ts';
 import type { ResidentInput } from '../core/agent-protocol.ts';
 import type { AgentOpen, AgentRuntime } from '../core/agent-contract.ts';
+import type { CognitionUsage, ModelInferencePort } from '../core/cognition-contract.ts';
 import { UserError } from '../storage/domain.ts';
 
 export interface PiChannel {
@@ -331,6 +332,50 @@ export class PiHost implements AgentRuntime {
     const channel = this.#trackChannel(join(input.sessionDirectory, `process-${input.agentId}`), 'session');
     this.#children.add(channel);
     return residentProcess(channel, input, error => { this.#children.delete(channel); onExit(error); }, onSpawn);
+  }
+
+  /** One-shot structured JSON inference on the control plane; no conversation session is opened. */
+  async completeJson(input: {
+    provider: string;
+    model: string;
+    thinkingLevel: ThinkingLevel;
+    systemPrompt: string;
+    userPrompt: string;
+    signal: AbortSignal;
+  }): Promise<{ rawText: string; usage?: CognitionUsage }> {
+    const message = piWorkerInputSchema.parse({
+      kind: 'complete_json', directory: this.#directory,
+      provider: input.provider, model: input.model, thinkingLevel: input.thinkingLevel,
+      systemPrompt: input.systemPrompt, userPrompt: input.userPrompt,
+    });
+    let result: { rawText: string; usage?: CognitionUsage } | null = null;
+    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(120000)]);
+    await this.#perform(message, this.#directory, received => {
+      if (received.kind !== 'complete_result') return;
+      result = { rawText: received.rawText, ...(received.usage ? { usage: received.usage } : {}) };
+    }, signal);
+    if (!result) throw new UserError('模型没有返回认知整理结果。');
+    return result;
+  }
+
+  /**
+   * The Dreamer's `ModelInferencePort`. `dreamerModel === null` reuses the current global main
+   * model; accounting stays in the caller so usage can land in `usage_records` under its own tag.
+   */
+  modelInferencePort(onUsage: (usage: CognitionUsage, selection: PiModelSelection) => void): ModelInferencePort {
+    return {
+      completeJson: async input => {
+        if (input.usageTag !== 'cognition:dreamer') throw new UserError('未知的模型用量归属。', 400);
+        const selection = input.modelOverride ?? this.#settings.agent;
+        if (!selection.provider || !selection.model) throw new UserError('请先连接并选择默认模型。', 409);
+        const result = await this.completeJson({
+          provider: selection.provider, model: selection.model, thinkingLevel: selection.thinkingLevel,
+          systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, signal: input.signal,
+        });
+        if (result.usage) onUsage(result.usage, selection);
+        return result;
+      },
+    };
   }
   #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput, channel: PiChannel) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
     if (signal.aborted) return Promise.reject(new UserError('模型操作已停止。'));

@@ -166,8 +166,8 @@ Electron 宿主壳（src/electron/）
 
 ## 9. 开放设计细节（进入各阶段 Spec 时定案）
 
-1. **SQLite 迁移版本编排**：当前 `user_version = 8`。进入阶段 A Spec 前明确平滑递增节奏（建议 `v8→v9` 新增认知三表与水位线表，`v9→v10` 服务后续守约/并发层），避免反复重建旧表。
-2. **Dreamer 模型调用记账归属**：在 `PiHost` 上为 `ModelInferencePort` 分配独立用途标签，使 `usage_records` 可清楚区分“前台对话”与“后台空闲反思”的真实 Token 消耗。
+1. **SQLite 迁移版本编排**：**已在阶段 A 落地 `v8→v9`**（2026-12-13，仅新增 `memory_items` / `attention_items` / `retraction_tombstones` / `cognition_meta`，事务内 `PRAGMA foreign_key_check`）；`v9→v10` 仍留给后续守约/并发层，避免反复重建旧表。
+2. **Dreamer 模型调用记账归属**：**已落地**：`PiHost.modelInferencePort` 以 `usageTag: 'cognition:dreamer'` 调用控制面 `complete_json`，宿主以 `session_id = 'cognition:dreamer'` 记入 `usage_records`，与前台对话清晰区分。
 3. **L1 遗忘的真实模型实测**：阶段 A 跑通后用真实主力模型验证“同会话撤销声明”抑制历史复述的稳定性；若偶发泄露，在撤回提示旁提供一键“开启新上下文”。
 
 ---

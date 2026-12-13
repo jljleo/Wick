@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import type {
-  CompanionEvent, CompanionHandoff, CompanionWindowState, MainWindowView, SettingsSection,
-  VoiceStateSnapshot, VoiceTranscriptDraftEvent,
+  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, CognitionSettings,
+  CognitionSettingsPatch, CompanionEvent, CompanionHandoff, CompanionWindowState, DreamRunReport,
+  MainWindowView, SettingsSection, VoiceStateSnapshot, VoiceTranscriptDraftEvent,
 } from '../../electron/contract.ts';
 import type { AgentState } from '../../pi/pi-contract.ts';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../browser/browser-bridge-contract.ts';
@@ -102,6 +103,12 @@ interface AppStore {
   screenContexts: Record<string, ScreenContextState>;
   taskDetails: Record<string, TaskDetail>;
   activeNavigation: Navigation | null;
+  cognitionOpen: boolean;
+  cognitionSnapshot: CognitionInspectionSnapshot | null;
+  cognitionSettings: CognitionSettings | null;
+  cognitionBusy: boolean;
+  cognitionError: string | null;
+  cognitionNotice: string | null;
   companionHandoff: CompanionHandoff | null;
   voiceState: VoiceStateSnapshot | null;
   voiceDrafts: VoiceTranscriptDraftEvent[];
@@ -130,6 +137,15 @@ interface AppStore {
   clearStagedImagesForScope(scope: ScreenInputScope, imageIds?: string[]): void;
   clearScreenError(scope: ScreenInputScope): void;
   clearNavigation(): void;
+  openCognition(): Promise<void>;
+  closeCognition(): void;
+  refreshCognition(): Promise<void>;
+  applyCognitionAction(command: CognitionActionCommand): Promise<CognitionActionResult>;
+  updateCognitionSettings(patch: CognitionSettingsPatch): Promise<CognitionSettings>;
+  triggerCognitionDream(): Promise<DreamRunReport>;
+  setCognitionNotice(notice: string | null): void;
+  setCognitionError(error: string | null): void;
+  clearCognitionFeedback(): void;
   consumeCompanionHandoff(): CompanionHandoff | null;
   refreshVoice(): Promise<VoiceStateSnapshot>;
   consumeVoiceDraft(match?: (draft: VoiceTranscriptDraftEvent) => boolean): VoiceTranscriptDraftEvent | null;
@@ -141,6 +157,8 @@ interface AppStore {
 const initial = () => ({
   hydrated: false, bootstrapFailed: false, companionState: null, workspace: null, homeDetail: null, submittedByRun: {}, agentState: null,
   browserTree: null, browserBridgeInfo: null, screenContexts: {}, taskDetails: {}, activeNavigation: null,
+  cognitionOpen: false, cognitionSnapshot: null, cognitionSettings: null, cognitionBusy: false,
+  cognitionError: null, cognitionNotice: null,
   companionHandoff: null, voiceState: null, voiceDrafts: [], voiceDraft: null, ...clearedError,
 });
 
@@ -218,6 +236,28 @@ function hasTaskChanged(previous: TaskSummary, current: TaskSummary): boolean {
 }
 
 const TASK_DETAIL_LIMIT = 12;
+
+function cognitionActionNotice(command: CognitionActionCommand): string {
+  if (command.action === 'remember') return '已记住这条偏好。';
+  if (command.action === 'correct') return '偏好已更新。';
+  if (command.action === 'retract') return '已停止使用该偏好，原对话记录仍保留。';
+  if (command.action === 'track_attention') return '已加入关注。';
+  return '关注状态已更新。';
+}
+
+function cognitionDreamNotice(report: DreamRunReport): string {
+  switch (report.status) {
+    case 'committed':
+      return `整理完成：新增 ${report.addedInferred} 条，收窄 ${report.narrowedCount} 条，过期 ${report.expiredCount} 条。`;
+    case 'skipped_no_delta': return '暂时没有新的对话需要整理。';
+    case 'skipped_disabled': return '个人认知或空闲整理已关闭。';
+    case 'skipped_daily_cap': return '今天的整理次数已达上限。';
+    case 'skipped_power': return '当前不满足空闲或电源条件。';
+    case 'aborted': return '整理已中断，未提交任何草稿。';
+    case 'discarded_conflict': return '整理草稿与最新修改冲突，已丢弃。';
+    case 'failed': return report.error ?? '整理失败，请稍后再试。';
+  }
+}
 
 export const useAppStore = create<AppStore>((set, get) => {
   const inFlightSync = new Set<SyncScope>();
@@ -299,6 +339,8 @@ let retrying = false;
             }));
           }
         }
+        // 对话里的 manage_memory 写入会触发 workspace 同步；面板打开时顺手刷新投影。
+        if (isActive() && get().cognitionOpen) await get().refreshCognition();
       } else if (scope === 'agent') {
         const agentState = await api.getAgentState();
         if (isActive()) set({ agentState, ...clearedError });
@@ -404,6 +446,7 @@ let retrying = false;
         } else if (event.kind === 'navigate') {
           set({
             activeNavigation: { view: event.view, taskId: event.taskId, settingsSection: event.settingsSection, resetTask: event.resetTask },
+            cognitionOpen: false,
             ...(event.handoff ? { companionHandoff: event.handoff } : {}),
           });
         } else if (event.kind === 'sync') {
@@ -453,6 +496,7 @@ let retrying = false;
                   settingsSection: pendingNav.settingsSection,
                   resetTask: pendingNav.resetTask,
                 },
+                cognitionOpen: false,
                 ...(pendingNav.handoff ? { companionHandoff: pendingNav.handoff } : {}),
               }
               : {}),
@@ -532,6 +576,7 @@ let retrying = false;
       const workspace = await getDesktopApi().getWorkspace();
       set({ workspace, ...clearedError });
       await reconcileImageSubmissions(workspace);
+      if (get().cognitionOpen) await get().refreshCognition();
       return workspace;
     },
     async refreshHome() {
@@ -739,7 +784,69 @@ let retrying = false;
     clearScreenError(scope) {
       patchScreenContext(scope, { error: null, permissionError: false });
     },
-    clearNavigation() { set({ activeNavigation: null }); },
+    clearNavigation() { set({ activeNavigation: null, cognitionOpen: false }); },
+    async openCognition() {
+      set({ cognitionOpen: true, cognitionError: null, cognitionNotice: null });
+      await get().refreshCognition();
+    },
+    closeCognition() {
+      set({ cognitionOpen: false, cognitionError: null, cognitionNotice: null });
+    },
+    async refreshCognition() {
+      try {
+        const { snapshot, settings } = await getDesktopApi().cognitionInspect();
+        set({ cognitionSnapshot: snapshot, cognitionSettings: settings, cognitionError: null });
+      } catch (error) {
+        set({ cognitionError: formatUiError(error).message });
+      }
+    },
+    async applyCognitionAction(command) {
+      try {
+        const result = await getDesktopApi().cognitionApplyAction(command);
+        if (result.ok) {
+          set({ cognitionSnapshot: result.snapshot, cognitionNotice: cognitionActionNotice(command),
+            cognitionError: null });
+        } else if (result.code === 'version_conflict') {
+          set({ cognitionSnapshot: result.snapshot,
+            cognitionNotice: '偏好已在对话中更新，已为你刷新最新内容。', cognitionError: null });
+        } else {
+          set({ cognitionSnapshot: result.snapshot, cognitionError: result.message });
+        }
+        return result;
+      } catch (error) {
+        // 撤回/保存失败时刷新一次，避免界面继续显示已被别处替换的旧版本。
+        await get().refreshCognition().catch(() => {});
+        set({ cognitionError: formatUiError(error).message });
+        throw error;
+      }
+    },
+    async updateCognitionSettings(patch) {
+      try {
+        const settings = await getDesktopApi().cognitionUpdateSettings(patch);
+        set({ cognitionSettings: settings, cognitionNotice: '设置已保存。', cognitionError: null });
+        return settings;
+      } catch (error) {
+        set({ cognitionError: formatUiError(error).message });
+        throw error;
+      }
+    },
+    async triggerCognitionDream() {
+      set({ cognitionBusy: true, cognitionError: null, cognitionNotice: null });
+      try {
+        const report = await getDesktopApi().cognitionTriggerDream();
+        set({ cognitionNotice: cognitionDreamNotice(report) });
+        await get().refreshCognition();
+        return report;
+      } catch (error) {
+        set({ cognitionError: formatUiError(error).message });
+        throw error;
+      } finally {
+        set({ cognitionBusy: false });
+      }
+    },
+    clearCognitionFeedback() { set({ cognitionError: null, cognitionNotice: null }); },
+    setCognitionNotice(notice) { set({ cognitionNotice: notice, cognitionError: null }); },
+    setCognitionError(error) { set({ cognitionError: error, cognitionNotice: null }); },
     consumeCompanionHandoff() {
       const next = get().companionHandoff;
       if (next) set({ companionHandoff: null });

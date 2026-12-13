@@ -1,5 +1,5 @@
 import { net } from 'electron';
-import { createPiRuntime, piCatalog, probePiModel, refreshPiCatalog, piInstallationId, clearOpenAIAccountCache } from './pi-agent.ts';
+import { createPiRuntime, piCatalog, probePiModel, refreshPiCatalog, piInstallationId, clearOpenAIAccountCache, completePiJson } from './pi-agent.ts';
 import type { ProviderRefreshFailure } from './pi-agent.ts';
 import { piWorkerInputSchema } from './pi-contract.ts';
 import type { PiWorkerOutput, PiPrompt } from './pi-contract.ts';
@@ -59,6 +59,20 @@ async function receive(raw: unknown) {
     if (message.kind === 'logout') {
       await runtime.logout(message.provider);
       if (message.provider === 'openai') await clearOpenAIAccountCache(message.directory);
+    }
+    if (message.kind === 'complete_json') {
+      const result = await completePiJson(runtime, {
+        provider: message.provider,
+        model: message.model,
+        thinkingLevel: message.thinkingLevel,
+        systemPrompt: message.systemPrompt,
+        userPrompt: message.userPrompt,
+        signal: controller.signal,
+      });
+      post({ kind: 'complete_result', rawText: result.rawText, ...(result.usage ? { usage: result.usage } : {}) });
+      await runtime.settleCredentialWrites().catch(() => {});
+      post({ kind: 'done' });
+      return;
     }
     const onProviderError = (detail: ProviderRefreshFailure) => logger.warn('catalog.provider_failed', detail);
     const cachedCatalog = () => piCatalog(runtime, controller.signal, fetch, {

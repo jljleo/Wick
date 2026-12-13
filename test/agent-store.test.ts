@@ -169,11 +169,11 @@ test('看屏附件事件向后兼容持久化，并严格拒绝非法路径与�
   }
 });
 
-test('审批事件严格校验，仅 requested 相位进入待办且 SCHEMA_VERSION 保持 8', async () => {
+test('审批事件严格校验，仅 requested 相位进入待办且 SCHEMA_VERSION 为 9', async () => {
   const f = await fixture();
   const agent = newAgent({ title: '审批待办', model });
   try {
-    assert.equal(SCHEMA_VERSION, 8);
+    assert.equal(SCHEMA_VERSION, 9);
     f.store.agents.create(agent);
     const run = f.store.agents.startTurn(agent.id, '等待批准', null);
     const approval = { approvalId: randomUUID(), phase: 'requested' as const, capability: 'desktop_click',

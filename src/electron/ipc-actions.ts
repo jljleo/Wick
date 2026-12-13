@@ -46,6 +46,12 @@ import type {
   VoiceStateSnapshot,
 } from '../voice/voice-contract.ts';
 import type { StartVoiceCaptureRequest } from './contract.ts';
+import { cognitionActionSchema } from '../core/cognition-contract.ts';
+import type {
+  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
+} from '../core/cognition-contract.ts';
+import { cognitionSettingsPatchSchema } from '../core/cognition-settings.ts';
+import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
 type IpcWireInput<K extends IpcMethod> =
@@ -124,12 +130,22 @@ export interface IpcActionDependencies {
   autoContext?: AutoContextSubmitter;
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
+  cognition?: CognitionIpcPort;
   openExternal(url: string): Promise<void>;
   revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
   revealBrowserExtension(): Promise<void>;
   restartBrowserBridge(): Promise<BrowserBridgeInfo>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
 }
+
+/** Host-owned cognition surface; the conversation tool and this IPC share `applyUserAction`. */
+export type CognitionIpcPort = {
+  inspect(): { snapshot: CognitionInspectionSnapshot; settings: CognitionSettings }
+  | Promise<{ snapshot: CognitionInspectionSnapshot; settings: CognitionSettings }>;
+  apply(command: CognitionActionCommand): CognitionActionResult | Promise<CognitionActionResult>;
+  updateSettings(patch: CognitionSettingsPatch): CognitionSettings | Promise<CognitionSettings>;
+  triggerDream(): DreamRunReport | Promise<DreamRunReport>;
+};
 
 export function registerIpcActions(registerAction: RegisterIpcAction, dependencies: IpcActionDependencies) {
   const { lead, companion, store, agentRuntime, browserBridge } = dependencies;
@@ -406,4 +422,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('requestVoicePermission', empty, () => requireVoice().requestPermission());
   register('openVoicePermissionSettings', openVoicePermissionSettingsInputSchema,
     input => requireVoice().openPermissionSettings(input.kind));
+  const requireCognition = (): CognitionIpcPort => {
+    const cognition = dependencies.cognition;
+    if (!cognition) throw new UserError('个人认知尚未就绪。', 503);
+    return cognition;
+  };
+  register('cognitionInspect', empty, () => requireCognition().inspect());
+  register('cognitionApplyAction', cognitionActionSchema, input => requireCognition().apply(input));
+  register('cognitionUpdateSettings', cognitionSettingsPatchSchema, input => requireCognition().updateSettings(input));
+  register('cognitionTriggerDream', empty, () => requireCognition().triggerDream());
 }

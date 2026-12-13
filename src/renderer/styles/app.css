@@ -23,6 +23,8 @@ html[data-theme="light"]:has(.companion-root) {
   --status-green: #3CC587;
   --status-amber: #F4B44B;
   --status-red: #F06E7B;
+  --icon-slate: #8A9BB0;
+  --icon-blue: #5B93D6;
   --danger-solid: #B82E3F;
   --danger-hover: #A02333;
   --danger-foreground: #FFFFFF;
@@ -67,6 +69,8 @@ html[data-theme="light"]:has(.companion-root) {
   --status-green: #166844;
   --status-amber: #945106;
   --status-red: #A32938;
+  --icon-slate: #46566B;
+  --icon-blue: #2C6299;
   --danger-solid: #A32938;
   --danger-hover: #821C2A;
   --danger-foreground: #FFFFFF;

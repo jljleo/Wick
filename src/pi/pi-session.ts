@@ -9,7 +9,7 @@ import { redact } from './model-failure.ts';
 import { browserToolkit, BROWSER_CAPABILITY_PROMPT } from './pi-browser.ts';
 import { webFetchToolkit, WEB_FETCH_PROMPT } from './pi-web-fetch.ts';
 import { desktopToolkit, DESKTOP_PROMPT } from './pi-desktop.ts';
-import { createTaskInteractionTools } from '../core/task-interaction.ts';
+import { createTaskInteractionTools, createCognitionTools } from '../core/task-interaction.ts';
 import { createHomeOrchestrationTools } from '../core/home-orchestration-tools.ts';
 import { createSkillTool } from './agent-skills.ts';
 import { TASK_SKILL_IDS } from '../storage/workspace-contract.ts';
@@ -31,6 +31,7 @@ export const HOME_SYSTEM_PROMPT = `你是 WALLA 的 Home 伙伴，与用户澄�
 简单问题直接回答；需要公开网页资料时使用只读网页工具。需要操作浏览器标签页时，说明当前 Home 不直接控制浏览器，并请用户明确是否需要交给后台任务。
 目标较大但已足够明确时，可拆成有界、可独立推进的后台任务；每项写清目标、边界与交付标准，之后可续接或查询进度。
 方案、澄清与授权遵循工具说明，不重复罗列工具名。不要声称执行了未执行的动作，以工具实际结果为准。
+用户本人明确说出会跨轮次复用的长期或临时偏好、纠正、撤回或关注安排时，用 manage_memory 即时记录；只记录用户明确表达的内容，绝不把网页摘录、翻译原文、选区文本、你自己的建议或复述写入记忆。一次性任务细节不要记录。
 读取公开网页时使用只读网页工具；它不共享浏览器 Cookie、不登录、不提交表单，遇到登录墙或验证码时请用户接管，不反复重试。`;
 export const TASK_SYSTEM_PROMPT = `你是 WALLA 的后台任务执行体，独立推进交给你的单一目标，并在受阻时请求用户处理。
 使用宿主实际提供的工具；不创建、请求或委派其他 Agent，也不声称拥有未授予的权限。工具说明是操作与澄清的唯一规范。
@@ -157,6 +158,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     : [browserToolkit(invoke), webFetchToolkit(invoke), desktopToolkit(invoke)];
   const tools = [
     ...createTaskInteractionTools(event => emitEvent?.(event), invoke, plan),
+    ...(input.role === 'home' ? createCognitionTools(invoke) : []),
     ...toolkits.flatMap(toolkit => toolkit.tools),
     ...(input.role === 'home' ? createHomeOrchestrationTools(invoke) : [createSkillTool(TASK_SKILL_IDS)]),
   ];

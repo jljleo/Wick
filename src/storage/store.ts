@@ -4,16 +4,29 @@ import { DatabaseSync } from 'node:sqlite';
 import { UserError } from './domain.ts';
 import { AGENT_SCHEMA, AgentRecords } from './agent-store.ts';
 import { WORKSPACE_SCHEMA, WorkspaceRecords } from './workspace-store.ts';
+import { COGNITION_SCHEMA, CognitionRecords } from './cognition-store.ts';
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 export const TASK_DATABASE = 'tasks.sqlite';
-const SCHEMA = `${AGENT_SCHEMA}\n${WORKSPACE_SCHEMA}`;
+const SCHEMA = `${AGENT_SCHEMA}\n${WORKSPACE_SCHEMA}\n${COGNITION_SCHEMA}`;
 
 export type Migration = (db: DatabaseSync) => void;
 export type StoreOptions = {
   targetVersion?: number;
   migrations?: Readonly<Record<number, Migration>>;
 };
+
+/**
+ * Pure additive v8 → v9 migration: four cognition tables only. Existing task/session rows,
+ * `data/pi/*` and `usage_records` are never rebuilt or rewritten.
+ */
+export function migrateV8ToV9(db: DatabaseSync) {
+  db.exec(COGNITION_SCHEMA);
+  const violations = db.prepare('PRAGMA foreign_key_check').all();
+  if (violations.length > 0) throw new UserError('认知数据迁移后外键校验失败，已回滚。', 409);
+}
+
+const BUILT_IN_MIGRATIONS: Readonly<Record<number, Migration>> = { 8: migrateV8ToV9 };
 
 function schemaState(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -32,10 +45,11 @@ export class Store {
   readonly path: string;
   readonly agents: AgentRecords;
   readonly workspace: WorkspaceRecords;
+  readonly cognition: CognitionRecords;
 
   constructor(path: string, options: StoreOptions = {}) {
     const targetVersion = options.targetVersion ?? SCHEMA_VERSION;
-    const migrations = options.migrations ?? {};
+    const migrations = { ...BUILT_IN_MIGRATIONS, ...options.migrations };
     if (!Number.isInteger(targetVersion) || targetVersion < 1 || targetVersion < SCHEMA_VERSION) {
       throw new Error(`目标版本 v${String(targetVersion)} 无效或低于基线 v${SCHEMA_VERSION}。`);
     }
@@ -59,6 +73,7 @@ export class Store {
     this.#db = new DatabaseSync(path, { timeout: 5000 });
     this.agents = new AgentRecords(this.#db);
     this.workspace = new WorkspaceRecords(this.#db, this.agents);
+    this.cognition = new CognitionRecords(this.#db);
     try {
       this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;');
       const state = schemaState(this.#db);

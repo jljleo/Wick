@@ -1,5 +1,5 @@
 ---
-name: verify-walla
+name: verify
 description: "Verify WALLA, the local-first Electron desktop assistant (dual window: companion island + workbench), by driving the real app through the repo's isolated Playwright/Electron smoke harness and capturing dark/light screenshots. Use when proving WALLA UI behavior, checking a feature before code-review or PR, or capturing review evidence."
 ---
 
@@ -25,7 +25,7 @@ Launch for verification **only** through the smoke harness, never `npm start` ag
 
 ```sh
 RUN_ID=$(date +%Y%m%d-%H%M%S)
-npm run smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-walla-evidence/$RUN_ID
+npm run smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID
 ```
 
 What that command does internally (all in `scripts/ui-smoke.mjs`):
@@ -50,16 +50,16 @@ Run `npm run doctor` first whenever anything looks off (helper missing, permissi
 
 ## Drive
 
-- Harness: `npm run smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out <evidence-dir>`, where `--preset` is one of `onboarding | workbench | settings | all` (default `all`) and `--theme` is `dark | light | both` (default `both`). Presets map to feature files: `onboarding` → [new-task](features/new-task.md); `workbench`/`all` → [workbench-home](features/workbench-home.md), [island-drawer](features/island-drawer.md), [approval-delivery](features/approval-delivery.md); `settings`/`all` → [settings](features/settings.md).
+- Harness: `npm run smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out <evidence-dir>`, where `--preset` is one of `onboarding | workbench | settings | cognition | all` (default `all`) and `--theme` is `dark | light | both` (default `both`). Presets map to feature files: `onboarding` → [new-task](features/new-task.md); `workbench`/`all` → [workbench-home](features/workbench-home.md), [island-drawer](features/island-drawer.md), [approval-delivery](features/approval-delivery.md); `settings`/`all` → [settings](features/settings.md); `cognition`/`all` → [cognition](features/cognition.md).
 - Drive through stable handles only, exactly as `scripts/ui-smoke.mjs` does: Playwright `getByRole('button', { name: '…' })`, `getByTestId('…')` (e.g. `create-task`, `nav-workbench`, `nav-settings`, `companion-command-input`, `island-approval-card`, `island-delivery-card`), and `getByLabel('…')`. Never coordinates or tab order.
 - Some steps use `window.goallead.*` IPC via `page.evaluate` (e.g. `setCompanionSurface`, `renameTask`, `archiveTask`, `stopDesktopControl`). In this harness those are **arrangement** (arranging state) or lifecycle actions; the proof is always the rendered UI state and screenshots afterwards — never the evaluate call itself. Seeding via `src/storage/store.ts` is likewise fixture arrangement, clearly separated from the user-path driving that follows it.
 - The voice and desktop-control emergency journeys rely on the harness's env mocks (`GOALLEAD_VOICE_SMOKE_MOCK=1`, `GOALLEAD_DESKTOP_SMOKE_MOCK=1`): fakes exist only where the production boundary already isolates the external system (microphone capture, accessibility input). Everything else is the real built app.
 
 ## Evidence
 
-- Screenshots land in the `--out` directory you pass, named `<surface>-<theme>.png` (e.g. `workbench-empty-dark.png`, `island-idle-light.png`, `settings-voice-dark.png`). Use `work/verify-walla-evidence/<run-id>/` inside the repo (gitignored via `work/`) so artifacts are easy to find and survive harness teardown.
+- Screenshots land in the `--out` directory you pass, named `<surface>-<theme>.png` (e.g. `workbench-empty-dark.png`, `island-idle-light.png`, `settings-voice-dark.png`). Use `work/verify-evidence/<run-id>/` inside the repo (gitignored via `work/`) so artifacts are easy to find and survive harness teardown.
 - The harness prints one JSON object to stdout on success (`ok`, `outDir`, `size`, `themes`, `shots[]`, `consoleErrors`, `pageErrors`) and asserts `consoleErrors` and `pageErrors` are both empty. Capture stdout/stderr and the exit code alongside the screenshots:
-  `npm run smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-walla-evidence/$RUN_ID > work/verify-walla-evidence/$RUN_ID-smoke-stdout.json 2> work/verify-walla-evidence/$RUN_ID-smoke-stderr.log`
+  `npm run smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID > work/verify-evidence/$RUN_ID-smoke-stdout.json 2> work/verify-evidence/$RUN_ID-smoke-stderr.log`
   A run is proof only when the exit code is 0, stdout JSON has `ok: true` with non-empty `shots`, and the named screenshots exist.
 - Proof standards: exercise the real user path (role/testid clicks and fills), capture the action **and the resulting state** (before/after surfaces, not just a final screen), and verify side effects in a second user-facing view where the feature mutates state. Do not weaken a journey to make it pass; if a precondition is unmet, report the failure and the reason (see the feature map's proof/skip reporting).
 - Visual review: inspect full-resolution `*-dark.png` and `*-light.png` images (both themes for `all`); when a run produces many screenshots, delegate the image-by-image check to a read-only sub-agent and summarize (per `CODING_STANDARDS.md` §三.11).
@@ -67,7 +67,7 @@ Run `npm run doctor` first whenever anything looks off (helper missing, permissi
 
 ## Cleanup
 
-- The harness `finally` closes the Electron app (closing its helper/worker children) and deletes the temp work root and disposable profile — including on assertion failure. Evidence under `work/verify-walla-evidence/` is outside that temp root and must survive; confirm the screenshots still exist after every run, failed or not.
+- The harness `finally` closes the Electron app (closing its helper/worker children) and deletes the temp work root and disposable profile — including on assertion failure. Evidence under `work/verify-evidence/` is outside that temp root and must survive; confirm the screenshots still exist after every run, failed or not.
 - Never kill by process name (`pkill -f electron`, `killall WALLA` are forbidden — they can kill the user's own app). If a shell-killed run strands a process, identify the PID whose command line contains your run's `walla-smoke-work-*` temp path and terminate only that PID.
 - After cleanup, verify no `walla-smoke-work-*` temp dir from your run remains before re-running; never stack a second smoke run on top of a stranded first one (serial macOS rule).
 - Delete evidence only when the user asks, or after its contents have been copied into the PR/commit evidence. Cleanup never removes proof artifacts.

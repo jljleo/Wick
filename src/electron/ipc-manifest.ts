@@ -83,6 +83,10 @@ export const IPC_MANIFEST = {
   deleteVoiceModel: { channel: 'voice:delete-model', packArgs: 'single' },
   requestVoicePermission: { channel: 'voice:request-permission', packArgs: 'none' },
   openVoicePermissionSettings: { channel: 'voice:open-permission-settings', packArgs: 'single' },
+  cognitionInspect: { channel: 'cognition:inspect', packArgs: 'none' },
+  cognitionApplyAction: { channel: 'cognition:apply-action', packArgs: 'single', syncScope: 'workspace' },
+  cognitionUpdateSettings: { channel: 'cognition:update-settings', packArgs: 'single' },
+  cognitionTriggerDream: { channel: 'cognition:trigger-dream', packArgs: 'none', syncScope: 'workspace' },
 } as const satisfies Record<Exclude<keyof GoalLeadApi,
   'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>, IpcManifestEntry>;
 

@@ -363,13 +363,28 @@ export function IslandDrawer({
         const late = lateHandoffs.current.get(event.handoffId);
         if (!late) return;
         lateHandoffs.current.delete(event.handoffId);
-        // 已有新交接在途时，旧 ACK 不得动新草稿（即使文字恰好相同）。
-        if (event.ok !== true || pendingHandoff.current) return;
+        if (event.ok !== true) return;
+        // A late ACK means the workbench adopted these exact images. Clear only what it actually
+        // adopted, and only if it is still staged here: bumping the staging epoch for absent ids
+        // would discard a paste that is still in flight.
         const current = stateRef.current;
-        if (current.draft !== late.text
-          || !sameStagedImageIds(current.imageIds, late.imageIds)
-          || current.destination !== late.destination) return;
-        clearHandedOffContent(late);
+        const inFlight = pendingHandoff.current;
+        const hasNewImages = current.imageIds.some(id => !late.imageIds.includes(id));
+        const sameContent = current.draft === late.text && current.destination === late.destination;
+        if (!inFlight && !hasNewImages && sameContent) {
+          // Nothing was added after the timeout: the whole stale draft is now duplicated in the
+          // workbench, so clear text, destination and images together.
+          clearHandedOffContent(late);
+          return;
+        }
+        const adoptedIds = late.imageIds.filter(id =>
+          current.imageIds.includes(id) && !inFlight?.imageIds.includes(id));
+        if (!adoptedIds.length) return;
+        clearStagedImagesForScope(scope, adoptedIds);
+        const remaining = current.imageIds.filter(id => !adoptedIds.includes(id));
+        void getDesktopApi().setCompanionDraftDirty({
+          dirty: Boolean(current.draft || remaining.length),
+        }).catch(() => {});
       }
     });
     return () => {

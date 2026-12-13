@@ -31,6 +31,7 @@ import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
 import { InMemoryForegroundDesktopMutex } from '../desktop/desktop-mutex.ts';
 import type { DesktopMutexHolder } from '../desktop/desktop-mutex.ts';
 import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
+import type { CognitionModule } from './cognition-contract.ts';
 
 export type { BrowserTargetContext } from '../browser/browser-capability.ts';
 export type BrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
@@ -74,6 +75,8 @@ export class Workbench {
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
   #shuttingDown = false;
   #outcomes: SideEffectReview = (run, events) => this.#capabilities.isOutcomeUncertain(run, events);
+  #cognition?: CognitionModule;
+  #onUserSend?: () => void;
 
   constructor(input: {
     store: Store;
@@ -86,6 +89,8 @@ export class Workbench {
     screen?: ScreenCapability;
     desktop?: { port: DesktopOsPort; preferences: ScreenPreferences; onChange?: (holder: DesktopMutexHolder | null) => void };
     supportsImage?: (model: PiModelSelection) => boolean;
+    cognition?: CognitionModule;
+    onUserSend?: () => void;
     onChange?: (urgent: boolean) => void;
     onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
     onRunSettled?: (event: { runId: string; status: 'succeeded' | 'failed' | 'cancelled' }) => void;
@@ -96,6 +101,8 @@ export class Workbench {
     this.#settings = input.settings;
     this.#idleMs = input.idleMs ?? 10 * 60_000;
     this.#supportsImage = input.supportsImage ?? (() => false);
+    this.#cognition = input.cognition;
+    this.#onUserSend = input.onUserSend;
     this.#capabilities = new CapabilityHub()
       .register(new BrowserCapability(input.browser, input.activeForegroundTab))
       .register(new WebFetchCapability());
@@ -271,6 +278,26 @@ export class Workbench {
 
   async #taskRuntimeContext(sessionId: string): Promise<string> {
     return (await this.#capabilities.collectRuntimeContext(sessionId)).join('\n');
+  }
+
+  /**
+   * Existing task/desktop context keeps priority; cognition only takes the remaining code points
+   * and is dropped wholesale when fewer than 80 are left (never a 4,001-code-point protocol error).
+   */
+  #composeRuntimeContext(sessionId: string, base: string, autoRuntimeContext?: string): string {
+    const auto = autoRuntimeContext?.trim() ?? '';
+    const raw = [base.trim(), auto].filter(Boolean).join('\n\n');
+    // Last-resort protection for pathological desktop/auto contexts: the protocol hard cap wins.
+    const combined = [...raw].length > 4000 ? [...raw].slice(0, 4000).join('') : raw;
+    if (!this.#cognition) return combined;
+    const remaining = 4000 - [...combined].length - 2;
+    if (remaining < 80) return combined;
+    const cognition = this.#cognition.buildTurnContext({
+      sessionId, maxCodePoints: Math.min(700, remaining),
+    });
+    if (!cognition.runtimeContextText) return combined;
+    const next = `${combined}\n\n${cognition.runtimeContextText}`;
+    return [...next].length <= 4000 ? next : combined;
   }
 
   ensureHome(legacyHomeTaskId?: string | null): TaskSummary {
@@ -987,6 +1014,8 @@ export class Workbench {
     sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
     stagedImageIds?: string[]; autoRuntimeContext?: string;
   }) {
+    // Any new user send aborts an in-flight idle consolidation before it can commit a draft.
+    this.#onUserSend?.();
     const member = this.#store.workspace.forSession(input.sessionId);
     if (!member) throw new UserError('找不到该任务会话。', 404);
     const requestId = input.requestId ?? randomUUID();
@@ -1014,9 +1043,6 @@ export class Workbench {
     let abortWaiting: () => void = () => {};
     let captureMilestoneScreenshot: (reason: 'delivery' | 'user_input') => Promise<void> = async () => {};
     const turn = this.#store.agents.startTurn(input.sessionId, input.text, null, requestId, input.stagedImageIds);
-    const autoRuntimeContext = input.autoRuntimeContext?.trim() || null;
-    const withAutoContext = (base: string) => !autoRuntimeContext ? base
-      : base ? `${base}\n\n${autoRuntimeContext}` : autoRuntimeContext;
     // 启动失败必须同时回滚暂存图片并把 Run 收敛到终态：否则会留下永久 running 的幽灵执行。
     const failStart = (error: unknown) => {
       const message = failure(error);
@@ -1031,8 +1057,11 @@ export class Workbench {
         lane: home ? 'home' : 'task',
         runId: turn.id,
         text: turn.text,
-        runtimeContext: home ? async () => withAutoContext(await this.#homeRuntimeContext())
-          : async () => withAutoContext(await this.#taskRuntimeContext(input.sessionId)),
+        runtimeContext: home
+          ? async () => this.#composeRuntimeContext(input.sessionId, await this.#homeRuntimeContext(),
+            input.autoRuntimeContext)
+          : async () => this.#composeRuntimeContext(input.sessionId, await this.#taskRuntimeContext(input.sessionId),
+            input.autoRuntimeContext),
         contextPrompt: contextPrompt ?? undefined,
         handlers: signal => {
         const capabilityRun = () => ({
@@ -1271,6 +1300,32 @@ export class Workbench {
     }
     if (action.kind === 'plan') {
       return this.#interventions.awaitPlan({ taskId: member.taskId, sessionId, runId }, action.plan);
+    }
+    if (action.kind === 'cognition') {
+      if (!this.#cognition) {
+        return { kind: 'cognition', ok: false, message: '当前未启用个人认知，无法记录偏好。' };
+      }
+      // 后台 Task 的派发/编排指令不是用户本人表达；Stage A 只允许专属对话写入偏好。
+      if (!home) {
+        return { kind: 'cognition', ok: false, message: '个人偏好只能在专属对话中记录。' };
+      }
+      signal.throwIfAborted();
+      const provenance = `session:${sessionId}#turn:${runId}`;
+      const command = action.command.action === 'retract'
+        ? { ...action.command, sessionId: action.command.sessionId ?? sessionId,
+          evidenceCutoffId: action.command.evidenceCutoffId ?? provenance }
+        : action.command.action === 'resolve_attention'
+          ? action.command
+          : { ...action.command, evidenceRef: action.command.evidenceRef ?? provenance };
+      const result = this.#cognition.applyUserAction(command);
+      if (result.ok) this.#onChange(true);
+      return {
+        kind: 'cognition',
+        ok: result.ok,
+        message: result.ok ? '已记录。' : result.message,
+        ...(result.ok && result.itemId ? { itemId: result.itemId } : {}),
+        ...(result.ok && result.version ? { version: result.version } : {}),
+      };
     }
     if (action.kind !== 'user_input') throw new UserError('当前 Agent 不支持该协作请求。');
     await hooks?.beforeUserInput?.();

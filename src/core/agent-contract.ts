@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { eventSchema, messageSchema, planSchema, userAnswerSchema, userRequestSchema } from '../storage/domain.ts';
 import { piModelSelectionSchema, piExecutionSettingsSchema } from '../pi/pi-contract.ts';
 import { modelFailureSchema } from '../pi/model-failure.ts';
+import { cognitionActionSchema } from './cognition-contract.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 
@@ -74,6 +75,7 @@ export const peerActionSchema = z.discriminatedUnion('kind', [
     prompt: z.string().trim().min(1).max(20000), summary: z.string().max(4000).optional() }).strict(),
   z.object({ kind: z.literal('list_tasks'), limit: z.number().int().min(1).max(20).optional(),
     includeArchived: z.boolean().optional() }).strict(),
+  z.object({ kind: z.literal('cognition'), command: cognitionActionSchema }).strict(),
 ]);
 export type PeerAction = z.infer<typeof peerActionSchema>;
 export const peerResultSchema = z.discriminatedUnion('kind', [
@@ -91,6 +93,13 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
     taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),
     updatedAt: z.string(),
   }).strict()).max(20) }).strict(),
+  z.object({
+    kind: z.literal('cognition'),
+    ok: z.boolean(),
+    message: z.string().max(400),
+    itemId: z.uuid().optional(),
+    version: z.number().int().min(1).optional(),
+  }).strict(),
 ]);
 export type PeerResult = z.infer<typeof peerResultSchema>;
 

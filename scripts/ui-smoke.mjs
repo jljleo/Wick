@@ -23,7 +23,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
-    if (arg === '--preset' && next && ['workbench', 'settings', 'onboarding', 'all'].includes(next)) {
+    if (arg === '--preset' && next && ['workbench', 'settings', 'onboarding', 'cognition', 'all'].includes(next)) {
       opts.preset = next;
       i++;
     } else if (arg === '--size' && next && /^\d+x\d+$/.test(next)) {
@@ -204,6 +204,50 @@ store.agents.event(home.session.id, null, {
 });
 const activeTask = store.workspace.createTask({ title: '实时运行任务', model });
 const secondLiveTask = store.workspace.createTask({ title: '第二条实时任务', model });
+if (opts.preset === 'cognition' || opts.preset === 'all') {
+  const nowIso = new Date().toISOString();
+  store.cognition.upsertMemory({
+    id: '11111111-1111-4111-8111-111111111111', scope: 'project', scopeKey: 'CodeLead',
+    condition: '汇报进展', content: '先给结论，再给三条细节', origin: 'explicit',
+    evidenceRefs: ['session:seed#turn:1'], nowIso,
+  });
+  store.cognition.upsertMemory({
+    id: '22222222-2222-4222-8222-222222222222', scope: 'global',
+    condition: '讲技术原理', content: '解释原理时给一个具体例子', origin: 'inferred',
+    evidenceRefs: ['message:12'], nowIso,
+  });
+  store.cognition.upsertAttention({
+    id: '33333333-3333-4333-8333-333333333333', summary: '周五前给出阶段 A 验收',
+    dueAt: '2026-12-18T00:00:00.000Z', linkedTaskIds: [continuedTask.task.id], nowIso,
+  });
+  store.cognition.setMeta('dreamer', {
+    watermarkRowId: 0, day: '', dreamsToday: 0,
+    lastReport: {
+      status: 'committed', ranAt: nowIso, processedTurns: 4, addedInferred: 1,
+      narrowedCount: 1, expiredCount: 0, discardedByTombstone: 1,
+    },
+  }, nowIso);
+  // 高数量与长内容边界：960×640 下卡片与设置区不得横向溢出。
+  const bulkIso = new Date(Date.now() - 1000).toISOString();
+  for (let index = 0; index < 52; index += 1) {
+    store.cognition.upsertMemory({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      scope: index % 7 === 0 ? 'temporary' : 'global',
+      condition: `场景 ${index}`,
+      content: `第 ${index} 条长期偏好：${'很长的偏好细节'.repeat(30)}`.slice(0, 300),
+      origin: index % 3 === 0 ? 'inferred' : 'explicit',
+      evidenceRefs: [`message:${index}`], nowIso: bulkIso,
+    });
+  }
+  for (let index = 0; index < 8; index += 1) {
+    store.cognition.upsertAttention({
+      id: `00000000-0000-4000-9000-${String(index).padStart(12, '0')}`,
+      summary: `持续关注 ${index}：等待阶段 A 的后续确认`,
+      dueAt: `2026-12-${String(20 + index).padStart(2, '0')}T00:00:00.000Z`,
+      linkedTaskIds: [], nowIso: bulkIso,
+    });
+  }
+}
 store.close();
 if (opts.preset === 'onboarding') {
   const database = join(dataDir, TASK_DATABASE);
@@ -276,6 +320,16 @@ try {
   for (const theme of themes) {
     await main.evaluate(t => window.goallead.setAppPreferences({ theme: t }), theme);
     await main.waitForTimeout(250);
+    // Isolate theme passes: a previous pass may leave the island drawer/surface open while the
+    // next pass hides the main window, which turns a shared-window smoke into a focus race.
+    await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'collapse' })).catch(() => {});
+    await app.evaluate(({ BrowserWindow }) => {
+      const mainWindow = BrowserWindow.getAllWindows()
+        .find(win => win.webContents.getURL().includes('window=main'));
+      mainWindow?.show();
+      mainWindow?.focus();
+    });
+    await main.bringToFront();
     assert.equal(await main.locator('.browser-dot').count(), 0, '顶栏不得再出现旧版浏览器连接数胶囊');
     for (const name of ['附加网页', '网页标签', '选择任务目的地']) {
       assert.equal(await main.getByRole('button', { name }).count(), 0, `Composer 不得再出现手动选择器：${name}`);
@@ -301,6 +355,72 @@ try {
       const homeShot = join(opts.outDir, `workbench-home-refs-${theme}.png`);
       await main.screenshot({ path: homeShot });
       shots.push(homeShot);
+    }
+
+    if (opts.preset === 'cognition' || opts.preset === 'all') {
+      await main.getByTestId('nav-workbench').click();
+      await main.getByRole('button', { name: 'WALLA 眼中的我' }).click();
+      await main.getByRole('heading', { name: 'WALLA 眼中的我' }).waitFor({ state: 'visible' });
+      await main.getByText('你告诉我的', { exact: true }).first().waitFor({ state: 'visible' });
+      await main.getByText('我推测的', { exact: true }).first().waitFor({ state: 'visible' });
+      await main.getByRole('button', { name: '现在整理' }).waitFor({ state: 'visible' });
+      const cognitionMetrics = await main.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      assert.equal(cognitionMetrics.scrollWidth <= cognitionMetrics.clientWidth + 1, true,
+        `认知面板横向溢出: ${JSON.stringify(cognitionMetrics)}`);
+      const cognitionShot = join(opts.outDir, `cognition-${theme}.png`);
+      await main.screenshot({ path: cognitionShot });
+      shots.push(cognitionShot);
+      // 52 条明确偏好会把推测组压到首屏之外；筛到推测来源再证明清空入口真实可见。
+      await main.getByRole('tab', { name: /我推测的/ }).click();
+      assert.equal(await main.getByRole('tab', { name: /我推测的/ }).getAttribute('data-state'), 'active',
+        '推测筛选标签必须处于选中态');
+      assert.equal(await main.getByRole('tab', { name: /我推测的/ }).getAttribute('aria-selected'), 'true',
+        '推测筛选标签必须向读屏器报告选中');
+      const tabStates = await main.evaluate(() => [...document.querySelectorAll('.cognition-panel [role="tab"]')]
+        .map(tab => ({ text: tab.textContent?.trim() ?? '', state: tab.getAttribute('data-state') })));
+
+      const activeTabs = tabStates.filter(tab => tab.state === 'active');
+      assert.equal(activeTabs.length, 1, `同时只能有一个来源标签选中: ${JSON.stringify(tabStates)}`);
+      assert.match(activeTabs[0]?.text ?? '', /我推测的/, `选中的来源标签必须是我推测的: ${JSON.stringify(tabStates)}`);
+      await main.waitForFunction(
+        () => document.getAnimations().every(animation => animation.playState !== 'running'),
+        undefined, { timeout: 2000 },
+      ).catch(() => {});
+      await main.waitForTimeout(60);
+      await main.getByRole('button', { name: '清空推测' }).waitFor({ state: 'visible' });
+      const inferredShot = join(opts.outDir, `cognition-inferred-${theme}.png`);
+      await main.screenshot({ path: inferredShot });
+      shots.push(inferredShot);
+      // 证明来源筛选里的编辑/移除/清空入口真的可操作，但只打开再取消，不改动种子数据。
+      await main.getByRole('button', { name: /编辑 解释原理时给一个具体例子/ }).click();
+      await main.getByLabel('偏好内容').waitFor({ state: 'visible' });
+      await main.locator('article').filter({ has: main.getByLabel('偏好内容') })
+        .getByRole('button', { name: '取消' }).click();
+      await main.getByRole('button', { name: /移除 解释原理时给一个具体例子/ }).click();
+      const retractDialog = main.getByRole('alertdialog');
+      await retractDialog.waitFor({ state: 'visible' });
+      assert.match(await retractDialog.textContent() ?? '', /原始对话记录仍会保留/);
+      await retractDialog.getByRole('button', { name: '取消' }).click();
+      await retractDialog.waitFor({ state: 'hidden' });
+      await main.getByRole('button', { name: '清空推测' }).click();
+      await main.getByRole('alertdialog').waitFor({ state: 'visible' });
+      await main.getByRole('alertdialog').getByRole('button', { name: '取消' }).click();
+      await main.getByRole('alertdialog').waitFor({ state: 'hidden' });
+      await main.locator('.cognition-panel').evaluate(element => { element.scrollTop = element.scrollHeight; });
+      await main.getByRole('checkbox', { name: '开启空闲整理' }).waitFor({ state: 'visible' });
+      await main.getByRole('button', { name: '现在整理' }).waitFor({ state: 'visible' });
+      const dreamerMetrics = await main.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      assert.equal(dreamerMetrics.scrollWidth <= dreamerMetrics.clientWidth + 1, true,
+        `认知整理设置横向溢出: ${JSON.stringify(dreamerMetrics)}`);
+      const dreamerShot = join(opts.outDir, `cognition-dreamer-${theme}.png`);
+      await main.screenshot({ path: dreamerShot });
+      shots.push(dreamerShot);
     }
 
     if (opts.preset === 'onboarding') {
@@ -460,6 +580,9 @@ try {
       await saveIslandShot('island-live-tasks');
 
       await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
+      // macOS can keep the hidden main window as the active window; bring the island forward
+      // explicitly so the drawer is not collapsed by a blur race.
+      await companion.bringToFront();
       await companion.getByTestId('companion-command-input').waitFor({ state: 'visible' });
       const commandClip = await companion.evaluate(() => {
         const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
@@ -488,6 +611,7 @@ try {
 
       const islandTabs = companion.getByRole('group', { name: '灵动岛视图' });
       const tasksTab = islandTabs.getByRole('button', { name: /^任务 \d+$/ });
+      await companion.bringToFront();
       await tasksTab.click();
       assert.equal(await tasksTab.getAttribute('aria-pressed'), 'true');
       assert.equal(await islandTabs.getByRole('button', { name: '对话' }).getAttribute('aria-pressed'), 'false');
@@ -554,10 +678,46 @@ try {
         JSON.stringify(companionImagesClip));
       await saveIslandShot('island-image-context');
 
+      // --theme both 复用同一 Electron 实例：清掉上一轮交接留在永久对话里的草稿和图片，
+      // 否则工作台会判定“目标已有未发送内容”而停在替换确认框，交接永远不会 ACK。
+      await main.getByTestId('nav-workbench').click();
+      await main.getByRole('button', { name: 'WALLA · 专属对话' }).click();
+      const permanentInput = main.getByLabel('WALLA 消息');
+      await permanentInput.waitFor({ state: 'visible' });
+      const stagedChip = main.getByRole('button', { name: /^移除图片 / });
+      for (let remaining = await stagedChip.count(); remaining > 0; remaining -= 1) {
+        const label = await stagedChip.first().getAttribute('aria-label');
+        await stagedChip.first().click();
+        // 芯片在宿主确认后才消失；等这一枚真正移除再点下一枚，避免重复命中同一张图。
+        await main.waitForFunction(
+          current => ![...document.querySelectorAll('button[aria-label^="移除图片 "]')]
+            .some(node => node.getAttribute('aria-label') === current),
+          label,
+          { timeout: 3000 },
+        ).catch(() => {});
+      }
+      await permanentInput.fill('');
+
+      await companion.evaluate(() => {
+        const target = /** @type {any} */ (window);
+        target.__handoffAck = null;
+        if (target.__handoffAckBound) return;
+        target.__handoffAckBound = true;
+        window.goallead.onCompanionEvent(event => { if (event.kind === 'handoff-ack') target.__handoffAck = event; });
+      });
       await companion.getByRole('button', { name: '在工作台展开' }).click();
       await main.getByRole('button', { name: `预览图片 ${companionImages[5].name}` }).waitFor({ state: 'visible' });
-      assert.equal(await companion.getByRole('button', { name: `预览图片 ${companionImages[5].name}` }).count(), 0, '交接成功后原窗图片芯片应清空');
-      assert.equal(await main.getByRole('button', { name: '预览图片 普通图片.png' }).count(), 0, '交接不得混入旧 Context');
+      await companion.waitForFunction(() => /** @type {any} */ (window).__handoffAck !== null, undefined, { timeout: 10000 }).catch(() => {});
+      const handoffAck = await companion.evaluate(() => /** @type {any} */ (window).__handoffAck);
+      assert.equal(handoffAck?.ok, true, `工作台未确认交接: ${JSON.stringify(handoffAck)}`);
+      const handoffChip = companion.getByRole('button', { name: `预览图片 ${companionImages[5].name}` });
+      await handoffChip.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+      assert.equal(await handoffChip.count(), 0, '交接成功后原窗图片芯片应清空');
+      // 预清理后不能再靠“旧芯片不存在”证明没有混入旧 Context；直接断言主窗只剩这六张交接图。
+      const handedOffLabels = await main.getByRole('button', { name: /^预览图片 / }).evaluateAll(nodes =>
+        nodes.map(node => node.getAttribute('aria-label')).sort());
+      assert.deepEqual(handedOffLabels, companionImages.map(image => `预览图片 ${image.name}`).sort(),
+        '交接后主窗只能包含本次交接的图片');
       const handoffShot = join(opts.outDir, `island-handoff-${theme}.png`);
       await main.waitForTimeout(160);
       await main.screenshot({ path: handoffShot });
@@ -689,6 +849,10 @@ try {
         return island?.isVisible() ?? false;
       }), true, '主窗聚焦时灵动岛必须保持可见');
       await saveIslandShot('island-main-coexistence');
+      // 岛窗口截图只含胶囊本身；再存一张同一时刻的主窗截图，成对证明两窗共存。
+      const coexistenceMainShot = join(opts.outDir, `island-main-coexistence-main-${theme}.png`);
+      await main.screenshot({ path: coexistenceMainShot });
+      shots.push(coexistenceMainShot);
 
       await main.getByTestId('nav-workbench').click();
       await main.locator('.permanent-chat').waitFor({ state: 'visible', timeout: 8000 });
@@ -897,6 +1061,7 @@ try {
         ['日常浏览器', 'settings-browser'],
         ['看屏与桌面操控', 'settings-screen'],
         ['语音交互', 'settings-voice'],
+        ['本地文件与授权', 'settings-local-files'],
         ['灵动岛与快捷键', 'settings-hotkey'],
         ['命令、技能与 MCP', 'settings-commands'],
       ]) {
@@ -907,6 +1072,14 @@ try {
           for (const section of ['权限状态', '离线语音模型', '识别与播报行为']) {
             await main.getByRole('heading', { name: section }).waitFor({ state: 'visible', timeout: 5000 });
           }
+          // 语音页高于窗口：单独存一张滚到底的权限状态证据。
+          await main.locator('.settings-content').evaluate(element => { element.scrollTop = element.scrollHeight; });
+          await main.getByRole('heading', { name: '权限状态' }).scrollIntoViewIfNeeded();
+          await main.waitForTimeout(120);
+          const permissionsShot = join(opts.outDir, `${slug}-permissions-${theme}.png`);
+          await main.screenshot({ path: permissionsShot });
+          shots.push(permissionsShot);
+          await main.locator('.settings-content').evaluate(element => { element.scrollTop = 0; });
         }
         // 文档级不溢出还不够：`.settings-content` 自己滚动时面板内部可能已经横向溢出。
         const overflow = await main.evaluate(() => ({
@@ -922,6 +1095,39 @@ try {
         shots.push(shot);
       }
     }
+  }
+
+  if (opts.preset === 'cognition' || opts.preset === 'all') {
+    // After both themes are captured, mutate the disposable profile once to prove the actual
+    // edit/remove/clear write path (the per-theme passes only open and cancel dialogs).
+    await main.getByTestId('nav-workbench').click();
+    await main.getByRole('button', { name: 'WALLA 眼中的我' }).click();
+    await main.getByRole('heading', { name: 'WALLA 眼中的我' }).waitFor({ state: 'visible' });
+    await main.getByRole('tab', { name: /我推测的/ }).click();
+    const edited = '烟测编辑后的推测';
+    await main.getByRole('button', { name: /编辑 解释原理时给一个具体例子/ }).click();
+    const editInput = main.getByLabel('偏好内容');
+    await editInput.fill(edited);
+    await main.locator('article').filter({ has: editInput }).getByRole('button', { name: '保存' }).click();
+    // User edits are explicit by contract: the corrected item leaves the inferred filter.
+    await main.getByRole('tab', { name: /你告诉我的/ }).click();
+    await main.getByText(edited, { exact: true }).waitFor({ state: 'visible' });
+    await main.getByRole('button', { name: new RegExp(`移除 ${edited}`) }).click();
+    const retractDialog = main.getByRole('alertdialog');
+    await retractDialog.getByRole('button', { name: '停止使用' }).click();
+    await retractDialog.waitFor({ state: 'hidden' });
+    await main.getByText(edited, { exact: true }).waitFor({ state: 'hidden' });
+    await main.getByRole('tab', { name: /我推测的/ }).click();
+    await main.getByRole('button', { name: '清空推测' }).click();
+    const clearDialog = main.getByRole('alertdialog');
+    await clearDialog.getByRole('button', { name: '清空推测' }).click();
+    await clearDialog.waitFor({ state: 'hidden' });
+    await main.getByText(/还没有推测偏好/).waitFor({ state: 'visible' });
+    assert.equal(await main.getByText(/^已清空 \d+ 条推测偏好，原对话记录仍保留。$/).count(), 1,
+      '清空推测后必须给出批量结果提示，而不是单条撤回文案');
+    const clearedShot = join(opts.outDir, `cognition-cleared-${themes[themes.length - 1] ?? 'dark'}.png`);
+    await main.screenshot({ path: clearedShot });
+    shots.push(clearedShot);
   }
 
   assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);

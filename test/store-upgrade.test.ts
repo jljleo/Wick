@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Store, type Migration } from '../src/storage/store.ts';
 import { UserError } from '../src/storage/domain.ts';
+import { seedV8Database } from './storage-v8-fixture.ts';
 
 const model = { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' as const };
 
@@ -25,22 +26,7 @@ function errorStatus(error: unknown) {
 }
 
 // Seeds a v8 database holding a task, a run and two usage records for the upgrade fixtures.
-function seedV8(path: string) {
-  const store = new Store(path);
-  try {
-    const task = store.workspace.createTask({ title: '升级前任务', model });
-    const run = store.agents.startTurn(task.session.id, '升级前运行', null);
-    for (const entryId of ['usage-a', 'usage-b']) {
-      store.workspace.recordUsage(task.session.id, run.id, {
-        entryId, timestamp: '2026-11-02T00:00:00.000Z', provider: 'fixture', model: 'browser',
-        input: 3, output: 2, cacheRead: 1, cacheWrite: 4, totalTokens: 10,
-      });
-    }
-    return { taskId: task.task.id, sessionId: task.session.id };
-  } finally {
-    store.close();
-  }
-}
+const seedV8 = (path: string) => seedV8Database(path);
 
 function usageRows(path: string) {
   const db = new DatabaseSync(path, { readOnly: true });
@@ -81,7 +67,7 @@ test('更新版本数据库拒绝打开，开发配置与认证文件不受影�
   await writeFile(join(data, 'pi', 'auth.json'), '{"token":"keep"}');
   try {
     const db = new DatabaseSync(path);
-    db.exec('PRAGMA user_version=9; CREATE TABLE future_projection(id TEXT PRIMARY KEY);');
+    db.exec('PRAGMA user_version=10; CREATE TABLE future_projection(id TEXT PRIMARY KEY);');
     db.close();
     assert.throws(() => new Store(path), /更新版本/);
     assert.equal(await readFile(join(data, 'pi', 'settings.json'), 'utf8'), '{"model":"keep"}');
@@ -91,7 +77,7 @@ test('更新版本数据库拒绝打开，开发配置与认证文件不受影�
   }
 });
 
-test('全新任务库创建 v8 agent/workspace schema', async () => {
+test('全新任务库创建 v9 agent/workspace/cognition schema', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-fresh-task-db-'));
   const path = join(root, 'tasks.sqlite');
   try {
@@ -99,11 +85,12 @@ test('全新任务库创建 v8 agent/workspace schema', async () => {
     store.close();
     const db = new DatabaseSync(path, { readOnly: true });
     try {
-      assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 8);
+      assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 9);
       const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()
         .map(row => String(row.name)));
       for (const table of ['agents', 'agent_messages', 'agent_turns', 'agent_events', 'workspace_tasks',
-        'task_participants', 'usage_records']) assert.equal(tables.has(table), true, table);
+        'task_participants', 'usage_records', 'memory_items', 'attention_items', 'retraction_tombstones',
+        'cognition_meta']) assert.equal(tables.has(table), true, table);
     } finally {
       db.close();
     }
@@ -112,17 +99,17 @@ test('全新任务库创建 v8 agent/workspace schema', async () => {
   }
 });
 
-test('全新库直接升级 v9 时迁移内部看到事务内 v8 基线', async () => {
+test('全新库直接升级 v10 时迁移内部看到事务内 v9 基线', async () => {
   const f = await scratch();
   try {
     const seen: number[] = [];
-    const store = new Store(f.path, { targetVersion: 9, migrations: { 8: db => {
+    const store = new Store(f.path, { targetVersion: 10, migrations: { 9: db => {
       seen.push((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
       db.exec('CREATE TABLE fresh_upgrade(id TEXT PRIMARY KEY);');
     } } });
     store.close();
-    assert.deepEqual(seen, [8]);
-    assert.equal(version(f.path), 9);
+    assert.deepEqual(seen, [9]);
+    assert.equal(version(f.path), 10);
     const db = new DatabaseSync(f.path, { readOnly: true });
     try {
       assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='fresh_upgrade'").get()?.name, 'fresh_upgrade');
@@ -134,8 +121,8 @@ test('全新库直接升级 v9 时迁移内部看到事务内 v8 基线', async 
 test('全新库增量迁移失败时基线、版本和增量结构完整回滚', async () => {
   const f = await scratch();
   try {
-    assert.throws(() => new Store(f.path, { targetVersion: 9, migrations: { 8: db => {
-      assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 8);
+    assert.throws(() => new Store(f.path, { targetVersion: 10, migrations: { 9: db => {
+      assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 9);
       db.exec('CREATE TABLE fresh_rollback(id TEXT PRIMARY KEY);');
       throw new Error('fresh migration failed');
     } } }), /fresh migration failed/);
@@ -147,18 +134,24 @@ test('全新库增量迁移失败时基线、版本和增量结构完整回滚',
   } finally { await f.close(); }
 });
 
-test('现有 v8 库默认打开不执行迁移且数据与版本保持原样', async () => {
+test('现有 v9 库默认打开不执行迁移且数据与版本保持原样', async () => {
   const f = await scratch();
   try {
-    const seeded = seedV8(f.path);
+    const store = new Store(f.path);
+    const task = store.workspace.createTask({ title: '当前版本任务', model });
+    const run = store.agents.startTurn(task.session.id, '当前版本运行', null);
+    store.workspace.recordUsage(task.session.id, run.id, {
+      entryId: 'usage-current', timestamp: '2026-12-01T00:00:00.000Z', provider: 'fixture', model: 'browser',
+      input: 1, output: 2, cacheRead: 3, cacheWrite: 4, totalTokens: 10,
+    });
+    store.close();
     const rows = usageRows(f.path);
-    assert.equal(rows.length, 2);
     const reopened = new Store(f.path);
     try {
-      assert.equal(reopened.workspace.taskUsage(seeded.taskId)?.totalTokens, 20);
-      assert.equal(reopened.workspace.task(seeded.taskId).title, '升级前任务');
+      assert.equal(reopened.workspace.taskUsage(task.task.id)?.totalTokens, 10);
+      assert.equal(reopened.workspace.task(task.task.id).title, '当前版本任务');
     } finally { reopened.close(); }
-    assert.equal(version(f.path), 8);
+    assert.equal(version(f.path), 9);
     assert.deepEqual(usageRows(f.path), rows);
   } finally {
     await f.close();

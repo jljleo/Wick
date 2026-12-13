@@ -2,7 +2,7 @@
 
 WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双窗桌面体验：顶部灵动岛用于快捷发起任务、语音输入与处理待处理事项，经典工作台用于管理任务、查看执行结果与配置设置。
 
-工作台接入模型认证、历史用量、日常浏览器连接、按需/自动看屏、桌面操控、Wave 2 开源零付费语音链路与 `Home` 双通道自动拆任务；当前能力基线、设置分组状态与安全边界见 [PRODUCT.md](PRODUCT.md) 与 [docs/architecture.md](docs/architecture.md)。
+工作台接入模型认证、历史用量、日常浏览器连接、按需/自动看屏、桌面操控、Wave 2 开源零付费语音链路、`Home` 双通道自动拆任务，以及阶段 A 个人认知与「WALLA 眼中的我」；当前能力基线、设置分组状态与安全边界见 [PRODUCT.md](PRODUCT.md) 与 [docs/architecture.md](docs/architecture.md)。
 
 ## 核心目录
 
@@ -16,7 +16,7 @@ WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双�
 - `src/voice/`：宿主语音状态机、`data/voice-settings.json` 偏好与原子模型下载；隔离 `voice-worker` 是唯一加载 `sherpa-onnx-node` 的运行时（原始录音纯内存零落盘，Renderer 不接触麦克风）
 - `extensions/chromium/`：极薄 Chromium MV3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发）
 - `src/pi/`：Pi SDK `1.6.0` 薄适配层、隔离 `utilityProcess` 会话与工具注册
-- `src/storage/`：SQLite v8 存储、领域记录与历史用量账本
+- `src/storage/`：SQLite v9 存储（含认知表）、领域记录与历史用量账本
 - `src/renderer/`：WALLA 桌面伴侣、工作台、分组设置与双窗状态同步
 - `scripts/`：OAuth 回调页安装、Pi SDK 契约检查、运行态诊断与打包烟测
 - `test/`：宿主、存储、IPC、回环桥接、CDP 中转与驱动、Pi 运行时及 UI 冒烟测试
@@ -35,12 +35,13 @@ npm start
 | `npm start` | 构建并启动 Electron 应用 |
 | `npm run dev` | 以 `electron-vite` 启动开发模式 |
 | `npm run build` | 安装 OAuth 回调页并构建主进程、preload 与前端到 `dist/` |
-| `npm run check` | TypeScript 类型（含 `scripts/*.mjs`）、`check:pi-sdk` 契约与 `check:ui` 界面护栏检查 |
+| `npm run check` | TypeScript 类型（含 `scripts/*.mjs`）、`check:contracts` 契约奇偶、`check:pi-sdk` 契约与 `check:ui` 界面护栏检查 |
 | `npm run check:pi-sdk` | 校验 Pi SDK 锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
 | `npm run check:ui` | 运行 [check-ui-guardrails.mjs](scripts/check-ui-guardrails.mjs) 机械护栏（UI 令牌、分层隔离、媒体/HTML/`app.hide()` 边界、核心文档链接与打包门禁） |
 | `npm run doctor` | 只读输出脱敏运行态诊断（含语音 Helper/权限/模型摘要与 `voice-worker.log` 告警） |
 | `npm run test:ui` | Vitest 前端组件与交互测试（`CI=1 VITEST_SKIP_INSTALL_CHECKS=1`，避免沙箱内向上探查父目录 `package.json` 误报退出码） |
 | `npm run test:headless` | 动态运行全部无头 Node 回归测试（CI 同款；不含真机/网络类 4 个套件：`browser-driver`、`browser-peer`、`cdp-relay`、`companion-window`，改相关模块请单跑或执行 `npm test`） |
+| `npm run test:tear` | 运行 TEAR 模型测试（300 trials）与 PBT；通过 Bun preload 适配 `node:sqlite` |
 | `npm run smoke:ui` | 在隔离临时目录中启动真实 Electron 并按主题与视口截取界面快照 |
 | `npm run smoke:voice` | 在隔离目录跑 14 场景语音端到端验证（默认离线校验 `doctor` 与 `voice-worker`；传 `-- --with-network` 额外验证真实 CN 镜像下载） |
 | `npm run smoke:desktop` | macOS 桌面操控/看屏烟测：复用 `smoke:ui` 的隔离环境，校验急停条、统一 `Approval` 卡与「看屏与桌面操控」设置页快照（非 macOS 输出 `skipped`） |

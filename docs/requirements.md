@@ -16,7 +16,7 @@
    - 所有 IPC 与扩展 WebSocket 消息在宿主边界用 Zod `.strict()` 校验；原始 CDP 严禁进入 Renderer 与 `utilityProcess`；
    - 严格保持 `src/electron/csp.mjs` nonce CSP（生产态 `connect-src 'none'`、仅放行 `img-src 'self' data:`）；截图读取校验归属、路径边界与 PNG 魔数。
 
-## 二、WALLA 目标需求（Wave 1–4 已落地；后续按 [ADR-0005](./adr/0005-personal-companion-cognition-and-proactivity.md) 分为阶段 A–D 待实施）
+## 二、WALLA 目标需求（Wave 1–4 已合入，阶段 A 工作区已实现、待合入；后续按 [ADR-0005](./adr/0005-personal-companion-cognition-and-proactivity.md) 分为阶段 B–D 待实施）
 
 - **唯一助手、`Home`（专属对话）与单层扁平自动 `Task`**（[GLOSSARY.md](../GLOSSARY.md)、[05-领域模型与任务拆解](../.scratch/walla-island-pivot/issues/05-redesign-domain-model-and-agent-task-splitting.md)）：以单一 `WALLA` 形成全局 `Home`（中文界面「WALLA · 专属对话」）+ 单层扁平 `Task` → 串行 `Run` → `Artifact` / `Intervention`（`Approval` / `Plan` / `Input`）+ 统一 `Context` + `Folder Grant`。简单问题在 `Home` 直接作答；明确复合目标由 Agent 自动拆立并运行 1~N 个并发 `Task`；连续追问智能判断并自动续接近期关联 `Task`（支持用户一键覆盖改开新任务）；在主工作台单 `Task` 详情页内发送的消息天然绑定当前 `Task`。
 - **顶部灵动岛与工作台双窗演进**（[ADR-0001](./adr/0001-dual-window-companion-topology.md)、[08-灵动岛交互拓扑](../.scratch/walla-island-pivot/issues/08-design-dynamic-island-topology-and-state-machine.md)、[09-交互原型定稿](../.scratch/walla-island-pivot/issues/09-prototype-dynamic-island-and-auto-task-flow.md)）：Wave 1 起用固定透明 `enableLargerThanScreen` GPU 变形画布 + 共用轻量签名 Swift Helper 替代旧版浮窗小方盒，实现刘海屏无痕融合、无刘海/外接屏细胶囊、光标跟屏、7 种活态、8 级优先级仲裁、刘海贴合 `[对话 | 任务 N]` 顶部统一抽屉与三段式底栏，以及「主窗聚焦时顶部灵动岛保持可见 + 托盘投屏隐身」。

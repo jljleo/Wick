@@ -134,18 +134,39 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     shell: { openExternal: async () => {} },
     systemPreferences: { getMediaAccessStatus: () => 'granted' },
+    powerMonitor: {
+      getSystemIdleTime: () => 0,
+      getSystemIdleState: () => 'active',
+      isOnBatteryPower: () => false,
+      on() {},
+      removeListener() {},
+    },
     net: { fetch: async () => new Response(null, { status: 503 }) },
     utilityProcess: { fork: () => { throw new Error('测试中不应启动真实 Agent 子进程'); } },
     dialog: { showErrorBox: (title: string, message: string) => harness.errors.push(`${title}: ${message}`) },
   };
   const harnessKey = '__goalleadProfileHarness';
   Reflect.set(globalThis, harnessKey, { electron, harness });
+  // Keep the fake in lockstep with main.ts: a new Electron import must be added to the fake here,
+  // not discovered by a late build failure in the full suite.
+  const mainSource = await readFile(resolve('src/electron/main.ts'), 'utf8');
+  const electronImports = [...new Set([...mainSource.matchAll(
+    /import\s+(?!type\b)\{([^}]+)\}\s+from\s+['"]electron['"]/g,
+  )].flatMap(match => (match[1] ?? '').split(',')
+    .map(item => item.trim())
+    .filter(item => item && !item.startsWith('type '))
+    .map(item => item.split(/\s+as\s+/)[0]?.trim() ?? '')
+    .filter(Boolean)))];
+  for (const name of electronImports) {
+    assert.ok(name in electron, `electron-profile fake is missing "${name}" imported by src/electron/main.ts`);
+  }
+  const electronExports = electronImports.join(',');
   const bundle = join(root, 'main.mjs');
   await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true, external: ['pino', 'playwright-core'],
     platform: 'node', format: 'esm', plugins: [{ name: 'os-boundaries', setup(plugin) {
       plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
       plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents:
-        `const e=globalThis.${harnessKey}.electron; export const {app,BrowserWindow,desktopCapturer,dialog,globalShortcut,ipcMain,Menu,nativeImage,net,protocol,screen,shell,systemPreferences,Tray,utilityProcess}=e;` }));
+        `const e=globalThis.${harnessKey}.electron; export const {${electronExports}}=e;` }));
       plugin.onResolve({ filter: /\/pi-host\.ts$/ }, () => ({ path: 'pi-host', namespace: 'agent' }));
       plugin.onLoad({ filter: /.*/, namespace: 'agent' }, () => ({ contents: `
         export class PiHost {

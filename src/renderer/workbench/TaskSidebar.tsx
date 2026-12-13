@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Archive, ChatRound, More, Plus, Search, Trash } from 'reicon-react';
+import { Archive, ChatRound, EyeScan, More, Plus, Search, Trash } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
 import { formatUiError } from '../lib/errors.ts';
@@ -24,15 +24,19 @@ import { HOME_TITLE } from '../store/app-store.ts';
 export function TaskSidebar({
   selectedTaskId,
   permanentActive,
+  cognitionActive = false,
   draftActive = false,
   onSelectTask,
+  onSelectCognition,
   onCreate,
   creating,
 }: {
   selectedTaskId: string | null;
   permanentActive: boolean;
+  cognitionActive?: boolean;
   draftActive?: boolean;
   onSelectTask: (id: string | null) => void;
+  onSelectCognition: () => void;
   onCreate: () => void;
   creating: boolean;
 }) {
@@ -170,6 +174,18 @@ export function TaskSidebar({
         >
           <ChatRound size={14} aria-hidden="true" />
           <span>{HOME_TITLE}</span>
+        </Button>
+
+        <Button
+          type="button"
+          variant={cognitionActive ? 'secondary' : 'ghost'}
+          size="md"
+          className="cognition-entry w-full justify-start"
+          aria-current={cognitionActive ? 'page' : undefined}
+          onClick={onSelectCognition}
+        >
+          <EyeScan size={14} aria-hidden="true" />
+          <span>WALLA 眼中的我</span>
         </Button>
 
         <Button
@@ -369,7 +385,7 @@ export function TaskSidebar({
         })}
         {visible.length === 0 && (
           <p className="workbench-muted py-6 text-center text-[12px] text-[var(--text-muted)]">
-            {archived ? '没有已归档任务' : '没有匹配的任务'}
+            {archived ? '没有已归档任务' : query ? '没有匹配的任务' : '还没有任务'}
           </p>
         )}
       </div>

@@ -173,6 +173,18 @@ export class WorkspaceRecords {
     );
   }
 
+  /**
+   * Background cognition has no task session row; it still bills the shared usage ledger under a
+   * dedicated, visibly synthetic owner so data/pi/* and task accounting stay untouched.
+   */
+  recordCognitiveUsage(entry: UsageEntry): void {
+    const value = usageEntrySchema.parse(entry);
+    this.#db.prepare('INSERT OR IGNORE INTO usage_records VALUES(?,?,?,?,?,?,?,?,?,?)').run(
+      'cognition:dreamer', value.entryId, 'cognition:dreamer', 'WALLA 认知整理', 'Dreamer', null,
+      new Date(value.timestamp).toISOString(), value.provider, value.model, JSON.stringify(value),
+    );
+  }
+
   usage(filter: UsageFilter = {}): UsageSummary {
     const parsed = usageFilterSchema.parse(filter), where: string[] = [], args: string[] = [];
     for (const [key, column] of [['taskId', 'task_id'], ['provider', 'provider'], ['model', 'model']] as const) {

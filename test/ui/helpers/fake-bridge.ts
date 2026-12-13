@@ -12,6 +12,15 @@ import type {
   CaptureScreenInput,
 } from '../../../src/screen/screen-contract.ts';
 import type { DesktopPermissions } from '../../../src/desktop/desktop-contract.ts';
+import type {
+  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
+} from '../../../src/core/cognition-contract.ts';
+import type { CognitionSettings, CognitionSettingsPatch } from '../../../src/core/cognition-settings.ts';
+
+const defaultCognitionSettings: CognitionSettings = {
+  version: 1, enabled: true, dreamerEnabled: true, idleThresholdMinutes: 10,
+  maxDreamsPerDay: 2, allowOnBattery: false, dreamerModel: null,
+};
 
 const clone = <T,>(value: T): T => structuredClone(value);
 const uuid = () => crypto.randomUUID();
@@ -50,8 +59,11 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     displayGeometry: { form: 'notch', displayId: 1, notchWidth: 188, notchHeight: 38, safeAreaTop: 38, canvasWidth: 720, canvasHeight: 560 },
     helperStatus: 'ready', theme: 'dark', reduceMotion: false, desktopControl: null };
   usage: UsageSummary = { totals: totals(), entries: 0, byDay: [], byTask: [], byAgent: [], byModel: [] };
+  cognitionSettings: CognitionSettings = { ...defaultCognitionSettings };
+  cognitionSnapshot: CognitionInspectionSnapshot = { preferences: [], attentions: [], lastDreamReport: null };
   screenSettings: ScreenSettings = { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: false };
-  screenPermission: ScreenPermissionStatus = 'granted';  screenWindows: ScreenWindowSource[] = [];
+  screenPermission: ScreenPermissionStatus = 'granted';
+  screenWindows: ScreenWindowSource[] = [];
   desktopPermissions: DesktopPermissions = { screenRecording: 'granted', accessibility: 'granted' };
   stopDesktopControlCalls = 0;
   submission: TaskSubmission = 'not-applied';
@@ -407,6 +419,90 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     return true;
   }); }
   getPathForFile(file: File) { return (file as File & { path?: string }).path ?? file.name; }
+
+  async cognitionInspect() {
+    return this.run('cognitionInspect', [], () => ({
+      snapshot: clone(this.cognitionSnapshot), settings: clone(this.cognitionSettings),
+    }));
+  }
+
+  async cognitionApplyAction(input: CognitionActionCommand): Promise<CognitionActionResult> {
+    return this.run('cognitionApplyAction', [input], (): CognitionActionResult => {
+      const snapshot = clone(this.cognitionSnapshot);
+      const at = new Date().toISOString();
+      if (input.action === 'remember') {
+        const item = {
+          id: uuid(), scope: input.scope, scopeKey: input.scopeKey ?? '', condition: input.condition ?? '',
+          content: input.content, origin: 'explicit' as const,
+          evidenceRefs: input.evidenceRef ? [input.evidenceRef] : [], expiresAt: input.expiresAt ?? null,
+          version: 1, status: 'active' as const, createdAt: at, updatedAt: at,
+        };
+        snapshot.preferences.push(item);
+        this.cognitionSnapshot = snapshot;
+        return { ok: true, itemId: item.id, version: 1, snapshot: clone(snapshot) };
+      }
+      if (input.action === 'correct') {
+        const index = snapshot.preferences.findIndex(item => item.id === input.id);
+        const current = snapshot.preferences[index];
+        if (!current) {
+          return { ok: false, code: 'not_found', message: '找不到这条偏好。', snapshot };
+        }
+        if (current.version !== input.expectedVersion) {
+          return { ok: false, code: 'version_conflict',
+            message: '偏好已在对话中更新，已为你刷新最新内容。', snapshot };
+        }
+        const next = { ...current, scope: input.scope ?? current.scope,
+          condition: input.condition ?? current.condition, content: input.content,
+          origin: 'explicit' as const, version: current.version + 1, updatedAt: at };
+        snapshot.preferences[index] = next;
+        this.cognitionSnapshot = snapshot;
+        return { ok: true, itemId: next.id, version: next.version, snapshot: clone(snapshot) };
+      }
+      if (input.action === 'retract') {
+        snapshot.preferences = snapshot.preferences.filter(item =>
+          input.id ? item.id !== input.id : !item.content.includes(input.topicSummary));
+        this.cognitionSnapshot = snapshot;
+        return { ok: true, snapshot: clone(snapshot) };
+      }
+      if (input.action === 'track_attention') {
+        const item = {
+          id: uuid(), summary: input.summary, dueAt: input.dueAt ?? null,
+          linkedTaskIds: input.linkedTaskIds ?? [], evidenceRef: input.evidenceRef ?? null,
+          version: 1, status: 'active' as const, createdAt: at, updatedAt: at,
+        };
+        snapshot.attentions.push(item);
+        this.cognitionSnapshot = snapshot;
+        return { ok: true, itemId: item.id, version: 1, snapshot: clone(snapshot) };
+      }
+      const index = snapshot.attentions.findIndex(item => item.id === input.id);
+      const current = snapshot.attentions[index];
+      if (!current) return { ok: false, code: 'not_found', message: '找不到这条关注。', snapshot };
+      if (current.version !== input.expectedVersion) {
+        return { ok: false, code: 'version_conflict',
+          message: '关注已在别处更新，已为你刷新最新内容。', snapshot };
+      }
+      snapshot.attentions.splice(index, 1);
+      this.cognitionSnapshot = snapshot;
+      return { ok: true, itemId: current.id, version: current.version + 1, snapshot: clone(snapshot) };
+    });
+  }
+
+  async cognitionUpdateSettings(input: CognitionSettingsPatch): Promise<CognitionSettings> {
+    return this.run('cognitionUpdateSettings', [input], () => {
+      this.cognitionSettings = { ...this.cognitionSettings, ...input };
+      return clone(this.cognitionSettings);
+    });
+  }
+
+  async cognitionTriggerDream(): Promise<DreamRunReport> {
+    return this.run('cognitionTriggerDream', [], (): DreamRunReport => {
+      const ranAt = new Date().toISOString();
+      return {
+        status: 'committed', ranAt, processedTurns: 2, addedInferred: 1,
+        narrowedCount: 0, expiredCount: 0, discardedByTombstone: 0,
+      };
+    });
+  }
   getUsage(input?: Parameters<GoalLeadApi['getUsage']>[0]) { return this.run('getUsage', input === undefined ? [] : [input], () => clone(this.usage)); }
   reportRendererEvent(input: Parameters<GoalLeadApi['reportRendererEvent']>[0]) { return this.run('reportRendererEvent', [input], () => {}); }
   getAgentState() { return this.run('getAgentState', [], () => clone(this.agentState)); }

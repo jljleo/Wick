@@ -23,6 +23,10 @@ import type {
   VoiceTriggerMode,
 } from '../voice/voice-contract.ts';
 import type { DesktopPermissions } from '../desktop/desktop-contract.ts';
+import type {
+  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
+} from '../core/cognition-contract.ts';
+import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
 
 export type {
   VoiceErrorAction, VoiceHotkey, VoiceLanguageHint, VoiceModelId, VoiceModelRuntimeState,
@@ -47,6 +51,10 @@ export type { AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, Compa
   OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
   SetCompanionHoverInput, SetCompanionHotkeyInput, SetCompanionMousePassthroughInput,
   SetCompanionStealthInput, SetCompanionSurfaceInput, SettingsSection, WindowRole };
+export type {
+  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
+} from '../core/cognition-contract.ts';
+export type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
 export type BrowserTarget = FocusBrowserTabInput;
 export type OpenExternalUrlInput = { url: string };
 export type TestProviderConnectionInput = { provider: string; model: string };
@@ -138,6 +146,10 @@ export interface GoalLeadApi {
   deleteVoiceModel(input: { modelId: VoiceModelId }): Promise<VoiceStateSnapshot>;
   requestVoicePermission(): Promise<VoiceStateSnapshot>;
   openVoicePermissionSettings(input: { kind: 'microphone' | 'speechRecognition' }): Promise<VoiceStateSnapshot>;
+  cognitionInspect(): Promise<{ snapshot: CognitionInspectionSnapshot; settings: CognitionSettings }>;
+  cognitionApplyAction(input: CognitionActionCommand): Promise<CognitionActionResult>;
+  cognitionUpdateSettings(input: CognitionSettingsPatch): Promise<CognitionSettings>;
+  cognitionTriggerDream(): Promise<DreamRunReport>;
   getPathForFile(file: File): string;
   onCompanionEvent(listener: (event: CompanionEvent) => void): () => void;
   onVoiceState(listener: (state: VoiceStateSnapshot) => void): () => void;

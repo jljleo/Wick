@@ -27,6 +27,9 @@
 12. **测试命中真实边界与核销核实**：改动网络传输、调度、权限或 IPC 生产路径时，核查回归测试是否真实驱动生产 seam（禁止只靠注入替身跳过被改代码或空断言放行）；核查工单证据表与 `review-findings.md` 宣称的每条测试在 `git diff <base>..HEAD` 中真实存在；复审多提交修复时按全范围 `git diff <prev-review-head>..HEAD` 核对代码与文档，而非只看最后一个提交。
 13. **原生装包真验门禁**：审阅发版与验证改动时，核查 `package:smoke`、`voice-e2e` 与 macOS CI 是否真实驱动 `walla-helper` 就绪握手与 `sherpa-onnx-node` 原生加载，禁止凭惰性 `'idle'` 快照或加载前早退放行。
 14. **文案核对与文档/数据字典同步**：精简文案前先对照 [需求基线](docs/requirements.md) 与 `.scratch/` 工单，保留故障排查、恢复指引与安全边界提示；改动 `data/*.json`、SQLite schema、默认规则或里程碑状态时，同一次变更同步更新 [架构与数据](docs/architecture.md)、[PRODUCT](PRODUCT.md)、[DESIGN](DESIGN.md) 与 `docs/adr/`。
+15. **门禁与重试矩阵**：由设置开关、角色或权限门控的写路径，必须覆盖关闭/无权限分支；角色工具集用负向断言固定（如后台 Task 不得挂载仅限 Home 的写入 Tool）。任何轮询或重试循环必须覆盖失败预算或退避，禁止失败后按固定间隔无限重调模型。
+16. **游标、派生标识与限额边界**：水位/游标只能推进到实际消费的行；删除、rowid 复用或尾部截断必须有回归测试。派生标识（如 topic fingerprint）按其持久化 schema 的上限做边界测试；展示用 `LIMIT` 不得充当正确性或安全门禁，须用索引存在性查询并覆盖第 N+1 条。
+17. **工具契约奇偶**：新增或修改对话 Tool 时，`cognitionActionSchema` 一类 Zod 动作契约与 TypeBox 参数表必须由 `check:contracts` 机械校验；宿主代填的来源字段（如 `sessionId`、`evidenceCutoffId`）不得暴露给模型，并在测试中显式断言。
 
 ## Diff-Triggered Checks
 
@@ -37,7 +40,7 @@
 - **持久化 Schema 与历史行兼容**
   - Trigger：`src/storage/store.ts`（含 `schemaState`/迁移）、`src/storage/workspace-store.ts`、`src/storage/agent-store.ts`、`src/storage/domain.ts`、`src/storage/db-helpers.ts` 变更，或 `CREATE TABLE` / `user_version` 变更。
   - Check：写侧严格、读侧宽容兼容历史行与旧版进程恢复；迁移失败完整回滚、无幽灵态，并附历史行回归测试；同步更新 [架构与数据](docs/architecture.md) 的表结构与版本。
-  - Source：本文件 §一.1、§二.5；[架构与数据](docs/architecture.md) SQLite v8 与迁移 seam 说明。
+  - Source：本文件 §一.1、§二.5；[架构与数据](docs/architecture.md) SQLite v9 与迁移 seam 说明。
 - **IPC/MCP 契约与系统提示词**
   - Trigger：`src/electron/ipc-manifest.ts`、`src/electron/ipc-actions.ts`、`src/electron/preload.ts`、`src/browser/browser-bridge-contract.ts`，或 `src/pi/pi-session.ts`（`HOME_SYSTEM_PROMPT`/`TASK_SYSTEM_PROMPT`）、`src/pi/pi-browser.ts`、`src/pi/pi-desktop.ts`、`src/pi/pi-web-fetch.ts` 变更。
   - Check：宿主边界用 Zod `.strict()` 校验且身份/发送方归属由主进程拥有，Renderer 不直连文件系统或原始调试协议；提示词变更同步核对分工与安全边界，并跑 `npm run check` 及相关测试。

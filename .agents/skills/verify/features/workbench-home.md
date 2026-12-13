@@ -20,7 +20,7 @@ Preconditions:
 - `npm run build` has succeeded and `dist/electron/main.mjs` exists.
 - Preset is `workbench` or `all` (the seeded dispatch fixtures exist only outside `onboarding`).
 
-- **Open Home.** Run `npm run smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-walla-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-workbench]` then the `WALLA · 专属对话` button.
+- **Open Home.** Run `npm run smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-workbench]` then the `WALLA · 专属对话` button.
 - **Dispatch cards render.** Both seeded dispatch cards (`[data-dispatch-id]` for the continued and spawned dispatches) become visible, and the `改为新任务` button appears on the continued card.
 - **No clipping.** Every `[data-dispatch-id]` card's bounding rect lies within the viewport and `scrollWidth <= clientWidth + 1`; `workbench-home-refs-dark.png` captures the state. Run the same preset with `--theme light` (or `--theme both`) for the light proof.
 - **Proof.** Exit code 0, stdout JSON `ok: true` with `workbench-home-refs-<theme>.png` in `shots`, empty `consoleErrors`/`pageErrors`, screenshots retained after cleanup.

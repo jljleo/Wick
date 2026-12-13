@@ -7,7 +7,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { UserError } from '../storage/domain.ts';
 import { classifyModelFailure, modelFailureMessage } from './model-failure.ts';
 import { thinkingLevelSchema } from './pi-contract.ts';
-import type { PiCatalog } from './pi-contract.ts';
+import type { PiCatalog, ThinkingLevel } from './pi-contract.ts';
 
 export type ProviderRefreshFailure = {
   provider: string;
@@ -304,4 +304,48 @@ export async function probePiModel(
       message: failure.detail ? `${summary}（${failure.detail.slice(0, 120)}）` : summary,
     };
   }
+}
+
+/**
+ * One-shot structured inference for the background Dreamer. It never touches a conversation
+ * session file: the control worker calls it directly and reports usage back to the host.
+ */
+export async function completePiJson(
+  runtime: Pick<ModelRuntime, 'getModel' | 'completeSimple'>,
+  input: {
+    provider: string;
+    model: string;
+    thinkingLevel: ThinkingLevel;
+    systemPrompt: string;
+    userPrompt: string;
+    signal: AbortSignal;
+  },
+): Promise<{ rawText: string; usage?: { inputTokens: number; outputTokens: number; totalTokens: number } }> {
+  const modelObj = runtime.getModel(input.provider, input.model);
+  if (!modelObj) throw new UserError('模型目录中暂未找到所选模型。', 404);
+  const response = await runtime.completeSimple(modelObj, {
+    systemPrompt: input.systemPrompt,
+    messages: [{ role: 'user', content: input.userPrompt, timestamp: Date.now() }],
+  }, { maxTokens: 4096, signal: input.signal,
+    ...(input.thinkingLevel === 'off' ? {} : { reasoning: input.thinkingLevel }) });
+  if (response.stopReason === 'error' || response.stopReason === 'aborted') {
+    if (response.stopReason === 'aborted' || input.signal.aborted) throw new UserError('模型操作已取消。', 409);
+    throw new UserError(modelFailureMessage(classifyModelFailure(response.stopReason, response.errorMessage, {
+      rawStopReason: response.rawStopReason, diagnostics: response.diagnostics,
+    })), 400);
+  }
+  const rawText = response.content
+    .filter(block => block.type === 'text')
+    .map(block => block.text)
+    .join('')
+    .trim();
+  if (!rawText) throw new UserError('模型没有返回认知整理结果。', 400);
+  return {
+    rawText: rawText.slice(0, 64000),
+    usage: {
+      inputTokens: response.usage.input,
+      outputTokens: response.usage.output,
+      totalTokens: response.usage.totalTokens,
+    },
+  };
 }

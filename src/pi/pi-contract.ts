@@ -59,6 +59,15 @@ export const piWorkerInputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('logout'), directory: z.string(), provider: z.string().min(1).max(160) }).strict(),
   z.object({ kind: z.literal('auth_reply'), value: z.string().max(16000) }).strict(),
   z.object({ kind: z.literal('stop') }).strict(),
+  z.object({
+    kind: z.literal('complete_json'),
+    directory: z.string(),
+    provider: z.string().min(1).max(160),
+    model: z.string().min(1).max(200),
+    thinkingLevel: thinkingLevelSchema.default('low'),
+    systemPrompt: z.string().min(1).max(8000),
+    userPrompt: z.string().min(1).max(32000),
+  }).strict(),
 ]);
 export type PiWorkerInput = z.infer<typeof piWorkerInputSchema>;
 export const piWorkerOutputSchema = z.discriminatedUnion('kind', [
@@ -69,5 +78,14 @@ export const piWorkerOutputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('done') }).strict(),
   z.object({ kind: z.literal('auth_state'), provider: z.string(), configured: z.boolean() }).strict(),
   z.object({ kind: z.literal('error'), message: z.string() }).strict(),
+  z.object({
+    kind: z.literal('complete_result'),
+    rawText: z.string().max(64000),
+    usage: z.object({
+      inputTokens: z.number().int().nonnegative(),
+      outputTokens: z.number().int().nonnegative(),
+      totalTokens: z.number().int().nonnegative(),
+    }).strict().optional(),
+  }).strict(),
 ]);
 export type PiWorkerOutput = z.infer<typeof piWorkerOutputSchema>;
