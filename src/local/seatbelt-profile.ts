@@ -79,8 +79,8 @@ function credentialEntries(input: Pick<CommandSandboxRequest, 'dataDirectory' | 
     // Whole data/pi covers provider auth, settings and MCP fallback credentials.
     { path: join(data, 'pi'), kind: 'subpath' },
     { path: join(data, 'backups'), kind: 'subpath' },
-    // Same hard-block list as `PathBoundaryGuard`: now that a subprocess can be approved, the
-    // kernel fence must cover the bridge token and the delete quarantine too.
+    // Credential/backup parity with `PathBoundaryGuard` (system dirs stay readable so binaries can
+    // run): the kernel fence must also cover the bridge token and the delete quarantine.
     { path: join(data, '.delete-quarantine'), kind: 'subpath' },
     { path: join(data, 'bridge.json'), kind: 'literal' },
     { path: join(data, 'mcp-servers.json'), kind: 'literal' },

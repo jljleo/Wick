@@ -775,6 +775,12 @@ export class LocalFileCapability implements CapabilityAdapter {
     for (const child of children) {
       if (child.name === '.DS_Store') continue;
       const path = join(directory, child.name);
+      // Keep listing parity with reads: hard-blocked `.env`/credential entries never surface.
+      try {
+        this.guard.assertNotHardBlocked(path);
+      } catch {
+        continue;
+      }
       const info = await lstat(path).catch(() => null);
       if (!info) continue;
       if (info.isDirectory()) {
@@ -845,6 +851,13 @@ export class LocalFileCapability implements CapabilityAdapter {
     let truncated = false;
     const scan = async (path: string, depth: number): Promise<void> => {
       if (matches.length >= maxResults) { truncated = true; return; }
+      // Every recursive child is re-checked: granting or attaching a parent directory must never
+      // expose a hard-blocked `.env` or credential entry nested inside it.
+      try {
+        this.guard.assertNotHardBlocked(path);
+      } catch {
+        return;
+      }
       const info = await lstat(path).catch(() => null);
       if (!info) return;
       if (info.isDirectory()) {

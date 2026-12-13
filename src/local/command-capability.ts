@@ -55,6 +55,10 @@ export type ClassifiedCommand = {
   /** Actual program launched; `/bin/sh` for shell commands. */
   executable: string;
   args: string[];
+  /**
+   * Model-facing command recorded on the timeline. Tier 1 git actually launches the hardened
+   * `args` built by `tier1GitArgv`, which adds deterministic safety flags but no model input.
+   */
   displayCommand: string;
   cwd: string;
   shell: boolean;
@@ -85,6 +89,9 @@ const TIER1_GIT_DIFF_ARGS = ['--no-ext-diff', '--no-textconv'];
  */
 const TIER1_GIT_FORBIDDEN_FLAGS = [
   '-c', '--config', '--config-env', '--exec-path', '--upload-pack', '--receive-pack',
+  // Globals that take a separated value make the classifier and git disagree about which token
+  // is the subcommand (`--namespace status reset --hard`), so they always need Approval.
+  '-C', '--git-dir', '--work-tree', '--namespace',
 ];
 /** Write-capable or program-launching flags on otherwise read-only Tier 1 programs. */
 function tier1ForbiddenFlag(executable: string, argument: string): boolean {

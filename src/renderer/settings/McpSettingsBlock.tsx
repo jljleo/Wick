@@ -396,9 +396,9 @@ export function McpSettingsBlock(): JSX.Element {
             <Textarea
               aria-label="环境变量"
               rows={2}
-              placeholder="KEY=VALUE，每行一个；编辑时留空则保持已保存的密钥"
+              placeholder="KEY=VALUE，每行一个；编辑时留空保持已保存的密钥，输入新值将替换，勾选下方可清空"
               value={form.env}
-              onChange={event => setForm(current => ({ ...current, env: event.target.value }))}
+              onChange={event => setForm(current => ({ ...current, env: event.target.value, clearSecrets: false }))}
             />
           </>
         ) : (
@@ -412,9 +412,9 @@ export function McpSettingsBlock(): JSX.Element {
             <Textarea
               aria-label="HTTP Headers"
               rows={2}
-              placeholder="Authorization=Bearer …，每行一个；编辑时留空则保持已保存的密钥"
+              placeholder="Authorization=Bearer …，每行一个；编辑时留空保持已保存的密钥，输入新值将替换，勾选下方可清空"
               value={form.headers}
-              onChange={event => setForm(current => ({ ...current, headers: event.target.value }))}
+              onChange={event => setForm(current => ({ ...current, headers: event.target.value, clearSecrets: false }))}
             />
           </>
         )}
@@ -424,7 +424,9 @@ export function McpSettingsBlock(): JSX.Element {
               type="checkbox"
               aria-label="清空已保存的密钥"
               checked={form.clearSecrets}
-              onChange={event => setForm(current => ({ ...current, clearSecrets: event.target.checked }))}
+              onChange={event => setForm(current => event.target.checked
+                ? { ...current, clearSecrets: true, env: '', headers: '' }
+                : { ...current, clearSecrets: false })}
             />
             清空已保存的密钥
           </label>

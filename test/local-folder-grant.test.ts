@@ -171,6 +171,10 @@ test('生效 Folder Grant 可被 Task 读取/列目录/搜索，硬禁 .env 仍 
   try {
     const target = join(f.projects, 'readable.md');
     await writeFile(target, '第一行\n授权内容\n');
+    const env = join(f.projects, '.env');
+    await writeFile(env, 'SUPER_SECRET=value\n');
+    const envExample = join(f.projects, '.env.example');
+    await writeFile(envExample, 'EXAMPLE_MARKER=\n');
     const pending = f.capability.execute(f.run(), { name: 'fs_write', path: target, content: '第一版\n授权内容\n' });
     await until(() => f.approvals.length === 1, 'folder grant approval');
     f.approvals[0]!.decide({ approved: true, grantScope: 'task' });
@@ -185,10 +189,25 @@ test('生效 Folder Grant 可被 Task 读取/列目录/搜索，硬禁 .env 仍 
     const listed = await f.capability.execute(run, { name: 'fs_list', path: join(f.projects) });
     const entries = (listed.data as { entries: Array<{ path: string }> }).entries;
     assert.ok(entries.some(entry => entry.path === realTarget));
+    assert.equal(entries.some(entry => entry.path.endsWith('/.env')), false, 'fs_list 不得暴露 .env');
+    assert.ok(entries.some(entry => entry.path.endsWith('/.env.example')), '.env.example 仍应可见');
 
     const searched = await f.capability.execute(run, { name: 'fs_search', path: join(f.projects), query: '授权内容' });
     const matches = (searched.data as { matches: Array<{ path: string }> }).matches;
     assert.ok(matches.some(match => match.path === realTarget));
+
+    const secret = await f.capability.execute(run, {
+      name: 'fs_search', path: join(f.projects), query: 'SUPER_SECRET',
+    });
+    assert.deepEqual((secret.data as { matches: unknown[] }).matches, [], '递归搜索不得读取 .env');
+    const example = await f.capability.execute(run, {
+      name: 'fs_search', path: join(f.projects), query: 'EXAMPLE_MARKER',
+    });
+    const realExample = await f.real(envExample);
+    assert.ok((example.data as { matches: Array<{ path: string }> }).matches
+      .some(match => match.path === realExample));
+    const exampleRead = await f.capability.execute(run, { name: 'fs_read', path: envExample });
+    assert.match((exampleRead.data as { content: string }).content, /EXAMPLE_MARKER/);
 
     const edited = await f.capability.execute(run, {
       name: 'fs_edit', path: target, oldText: '第一版', newText: '第二版',
@@ -196,7 +215,6 @@ test('生效 Folder Grant 可被 Task 读取/列目录/搜索，硬禁 .env 仍 
     assert.equal(edited.error, undefined);
     assert.equal(await readFile(target, 'utf8'), '第二版\n授权内容\n');
 
-    const env = join(f.projects, '.env');
     await writeFile(env, 'SECRET=1');
     for (const action of [
       { name: 'fs_read', path: env },
