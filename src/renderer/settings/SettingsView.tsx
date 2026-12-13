@@ -12,7 +12,6 @@ import { CommandsSkillsMcpSection } from './CommandsSkillsMcpSection.tsx';
 import { ScreenSettingsSection } from './ScreenSettingsSection.tsx';
 import { VoiceSettingsSection } from './VoiceSettingsSection.tsx';
 import { LocalFilesSettingsSection } from './LocalFilesSettingsSection.tsx';
-import { UpcomingCapabilitySection } from './UpcomingCapabilitySection.tsx';
 
 export interface SettingsViewProps {
   section: SettingsSection;
@@ -136,9 +135,7 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
             <LocalFilesSettingsSection />
           ) : section === 'commands-skills-mcp' ? (
             <CommandsSkillsMcpSection />
-          ) : (
-            <UpcomingCapabilitySection section={section} />
-          )}
+          ) : null}
         </div>
       </main>
     </div>

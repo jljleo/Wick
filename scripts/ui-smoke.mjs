@@ -17,6 +17,8 @@ const require = createRequire(join(rootDir, 'package.json'));
 const { _electron: electron } = require('playwright');
 const electronPath = String(require('electron'));
 const { Store, TASK_DATABASE } = await import(join(rootDir, 'src/storage/store.ts'));
+const { LocalCapabilitiesPreferences } = await import(join(rootDir, 'src/local/local-preferences.ts'));
+const { McpConfigStore } = await import(join(rootDir, 'src/mcp/mcp-store.ts'));
 
 function parseArgs(argv) {
   const opts = { preset: 'all', width: 960, height: 640, theme: 'both', outDir: '' };
@@ -248,6 +250,65 @@ if (opts.preset === 'cognition' || opts.preset === 'all') {
     });
   }
 }
+
+// Stage B closeout evidence: real config files, a local skill, a managed artifact and a
+// Folder-Grant approval history. No real credentials are ever written into the smoke profile.
+const grantedFolder = join(workRoot, 'granted-folder');
+const externalSkills = join(workRoot, 'external-skills');
+const smokeSkillDir = join(dataDir, 'skills', 'weekly-review');
+const externalSkillDir = join(externalSkills, 'handbook');
+await mkdir(grantedFolder, { recursive: true });
+await mkdir(smokeSkillDir, { recursive: true });
+await mkdir(externalSkillDir, { recursive: true });
+await writeFile(join(grantedFolder, 'plan.md'), '# 项目计划\n已整理完成。\n');
+await writeFile(join(smokeSkillDir, 'SKILL.md'), '---\nid: weekly-review\nname: 周报整理\ndescription: 把本周记录整理成结构化周报。\n---\n\n先列事实，再写结论。\n');
+await writeFile(join(externalSkillDir, 'SKILL.md'), '---\nid: handbook\nname: 团队手册\ndescription: 团队约定与协作流程。\n---\n\n遵守团队约定。\n');
+const localPreferences = new LocalCapabilitiesPreferences(dataDir);
+await localPreferences.load();
+await localPreferences.set({
+  folderGrants: [{ id: randomUUID(), path: grantedFolder, addedAt: new Date().toISOString() }],
+  commandsEnabled: true,
+  externalSkillDirs: [{ id: randomUUID(), path: externalSkills, addedAt: new Date().toISOString() }],
+  disabledSkillIds: [],
+});
+const mcpStore = new McpConfigStore(dataDir, {
+  isEncryptionAvailable: () => false,
+  encryptString: () => { throw new Error('unused'); },
+  decryptString: () => { throw new Error('unused'); },
+});
+await mcpStore.load();
+await mcpStore.upsert({ name: '本地工具示例', transport: { transport: 'http', url: 'https://example.invalid/mcp' } });
+const stageBArtifacts = join(dataDir, 'artifacts', longTask.task.id);
+await mkdir(stageBArtifacts, { recursive: true });
+await writeFile(join(stageBArtifacts, 'weekly-report.md'), '# 周报\n本周完成阶段 B 收口。\n');
+await writeFile(join(stageBArtifacts, 'command-demo.log'), 'command output for UI evidence\n');
+const stageBRun = store.agents.startTurn(longTask.session.id, '生成本地文件与授权证据', null, randomUUID());
+store.agents.event(longTask.session.id, stageBRun.id, {
+  kind: 'status', exitCode: null, text: '读取附带的项目计划',
+  fileContext: { items: [{ id: randomUUID(), label: 'plan.md', kind: 'file' }] },
+  localFileAction: {
+    action: 'write', outcome: 'completed', scope: 'artifact', path: 'weekly-report.md',
+    sizeBytes: 42, summary: '已生成受管周报产物',
+  },
+});
+store.agents.event(longTask.session.id, stageBRun.id, {
+  kind: 'status', exitCode: null, text: '等待文件夹授权',
+  approval: {
+    approvalId: randomUUID(), phase: 'approved', capability: 'local_files',
+    actionSummary: '写入「granted-folder」中的 plan.md', targetApp: 'Finder',
+    riskReason: '会修改你授权文件夹中的既有文件', detailLines: ['文件夹：granted-folder', '文件：plan.md'],
+    grantScopeOptions: ['task', 'persistent'], grantedScope: 'task',
+  },
+});
+store.agents.event(longTask.session.id, stageBRun.id, {
+  kind: 'status', exitCode: null, text: '已生成命令日志',
+  commandAction: {
+    command: 'printf weekly-report', cwd: stageBArtifacts, tier: 2, network: false, writable: true,
+    exitCode: 0, truncated: false, logPath: 'command-demo.log',
+  },
+});
+store.agents.finishTurn(longTask.session.id, stageBRun.id, 'succeeded', '本地文件与授权证据已生成。', null);
+
 store.close();
 if (opts.preset === 'onboarding') {
   const database = join(dataDir, TASK_DATABASE);
@@ -1068,6 +1129,30 @@ try {
         await main.locator('.settings-nav button', { hasText: label }).click();
         await main.getByRole('heading', { name: label }).waitFor({ state: 'visible', timeout: 5000 });
         await main.waitForTimeout(200);
+        if (slug === 'settings-local-files') {
+          for (const group of ['受管产物目录', '长期文件夹授权', '安全边界']) {
+            await main.getByRole('heading', { name: group, exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+          }
+          await main.getByText(/granted-folder/).first().waitFor({ state: 'visible', timeout: 5000 });
+        }
+        if (slug === 'settings-commands') {
+          for (const group of ['受控命令', '技能', 'MCP Server']) {
+            await main.getByRole('heading', { name: group, exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+          }
+          await main.getByText(/周报整理/).first().waitFor({ state: 'visible', timeout: 5000 });
+          await main.getByText(/本地工具示例/).first().waitFor({ state: 'visible', timeout: 5000 });
+          await main.getByRole('heading', { name: '技能', exact: true }).scrollIntoViewIfNeeded();
+          await main.waitForTimeout(120);
+          const skillsShot = join(opts.outDir, `${slug}-skills-${theme}.png`);
+          await main.screenshot({ path: skillsShot });
+          shots.push(skillsShot);
+          await main.getByRole('heading', { name: 'MCP Server', exact: true }).scrollIntoViewIfNeeded();
+          await main.waitForTimeout(120);
+          const mcpShot = join(opts.outDir, `${slug}-mcp-${theme}.png`);
+          await main.screenshot({ path: mcpShot });
+          shots.push(mcpShot);
+          await main.locator('.settings-content').evaluate(element => { element.scrollTop = 0; });
+        }
         if (slug === 'settings-voice') {
           for (const section of ['权限状态', '离线语音模型', '识别与播报行为']) {
             await main.getByRole('heading', { name: section }).waitFor({ state: 'visible', timeout: 5000 });
