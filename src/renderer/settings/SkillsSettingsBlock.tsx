@@ -96,7 +96,6 @@ export function SkillsSettingsBlock(): JSX.Element {
             {state.skills.map(skill => (
               <SettingRow
                 key={skill.id}
-                as="label"
                 label={(
                   <span className="flex flex-wrap items-center gap-2">
                     {skill.name}
