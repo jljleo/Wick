@@ -1,10 +1,11 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FROZEN_THEME_TOKENS = [
   '#171719', '#FAF8F4', '#D98416', '#A96007', '#948E84', '#635B50',
+  '--icon-slate', '--icon-blue',
   '--danger-solid', '--danger-soft', '--danger-border',
   '--shadow-control', '--shadow-card', '--shadow-composer', '--shadow-popover',
 ];
@@ -13,6 +14,7 @@ const FONT_CLASS_RE = /text-\[(\d+(?:\.\d+)?)px\]/g;
 const CSS_FONT_RE = /font-size:\s*(\d+(?:\.\d+)?)px/g;
 const ALLOWED_FONT_SIZES = new Set([12, 14, 16, 20, 24]);
 const HARDCODED_DANGER_RE = /rgba?\(\s*(?:240\s*,\s*110\s*,\s*123|255\s*,\s*(?:[01]?\d\d|2[0-3]\d)\s*,)|#(?:B82E3F|A02333)\b/i;
+const HARDCODED_ICON_COLOR_RE = /#(?:8A9BB0|5B93D6)\b/i;
 const LEGACY_RADIUS_RE = /rounded-(?:md|2xl)\b|border-radius:\s*[567]px\b/;
 const LEGACY_WIDTH_RE = /max-w-\[(?:740|760)px\]/;
 const DIALOG_POSITION_OVERRIDE_RE = /\b(relative|static|absolute|sticky)\b/;
@@ -45,13 +47,19 @@ const CORE_GUARDRAIL_TEST_SPECS = [
   },
   {
     file: 'test/ui-guardrails.test.js',
-    minTests: 23,
+    minTests: 25,
     anchors: [
       'checkUiGuardrails', 'sherpa-onnx-node', 'VOICE_MODEL_MANIFEST', 'entitlements.mac.inherit.plist',
       '@radix-ui/', 'useEffect', 'DialogContent', 'wrapOptionsForFile', 'web', 'desktop', 'Browser Agent',
       'workspace-store.ts', 'runs.at(-1)', 'globalThis.fetch', 'native/macos-helper',
       'getUserMedia', 'dangerouslySetInnerHTML', 'app.hide',
+      'powerSaveBlocker', 'src/core/', '--icon-slate', '.cursor/skills',
     ],
+  },
+  {
+    file: 'test/contracts.test.ts',
+    minTests: 5,
+    anchors: ['cognitionActionSchema', 'cognitionToolParameters', 'findNonStrictObjectSchemas', 'extensionMessageSchema'],
   },
   {
     file: 'test/electron-ipc-channels.test.ts',
@@ -64,6 +72,8 @@ const RAW_WEB_FETCH_RE = /\bglobalThis\s*\.\s*fetch\b|(?<![.\w$])fetch\s*\(/;
 const RENDERER_MEDIA_CAPTURE_RE = /\b(?:getUserMedia|getDisplayMedia)\s*\(/;
 const RENDERER_RAW_HTML_RE = /\bdangerouslySetInnerHTML\b|\.\s*innerHTML\s*=/;
 const HOST_APP_HIDE_RE = /\bapp\s*\.\s*hide\s*\(/;
+const POWER_SAVE_BLOCKER_RE = /\bpowerSaveBlocker\b/;
+const CORE_FORBIDDEN_LAYER_RE = /^(?:\.\.?\/)*(?:\.\.\/)+(electron|renderer)\//;
 const COMMENT_OR_STRING_RE = /(['"`])(?:\\.|(?!\1)[\s\S])*\1|(?:^|\s)\/\/[^\n]*|\/\*[\s\S]*?\*\//gm;
 // `export * from '...'` 不带 `as` 也必须在边界扫描里被匹配到。
 const STATIC_FROM_RE = /(?:^|[;\n])\s*(?:import|export)\s+(type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{([^}]*)\})\s+from\s+(['"])([^'"]+)\3/g;
@@ -190,6 +200,18 @@ function hasElectronRuntimeImport(source) {
     if (ELECTRON_MODULE_RE.test(match[2])) return true;
   }
   return false;
+}
+
+function checkCoreTrustBoundary(relPath, source, errors) {
+  const cleaned = stripCommentsPreservingStrings(source);
+  const checkSpec = spec => {
+    if (ELECTRON_MODULE_RE.test(spec) || CORE_FORBIDDEN_LAYER_RE.test(spec)) {
+      errors.push(`${relPath} imports "${spec}"; src/core/ must remain Electron- and Renderer-free (ADR-0005).`);
+    }
+  };
+  for (const match of cleaned.matchAll(STATIC_FROM_RE)) checkSpec(match[4]);
+  for (const match of cleaned.matchAll(SIDE_EFFECT_IMPORT_RE)) checkSpec(match[2]);
+  for (const match of cleaned.matchAll(DYNAMIC_IMPORT_RE)) checkSpec(match[2]);
 }
 
 const UI_BARREL_SPEC_RE = /(?:^|\/)(?:components\/ui|ui)(?:\/index(?:\.tsx?)?)?$/;
@@ -615,6 +637,9 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     if (file !== cssPath && HARDCODED_DANGER_RE.test(source)) {
       errors.push(`${relative(rootDir, file)} contains hardcoded danger color; use semantic danger tokens.`);
     }
+    if (file !== cssPath && HARDCODED_ICON_COLOR_RE.test(source)) {
+      errors.push(`${relative(rootDir, file)} contains hardcoded dark-only icon hex (#8A9BB0 / #5B93D6); use var(--icon-slate) or var(--icon-blue).`);
+    }
     if (LEGACY_RADIUS_RE.test(source)) {
       errors.push(`${relative(rootDir, file)} uses legacy radius; use rounded-lg/rounded-xl/rounded-full or radius tokens.`);
     }
@@ -786,7 +811,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
   }
 
-  // 18. Core markdown docs must not contain broken relative local links
+  // 18. Core markdown docs, ADRs, agent docs & skills must not contain broken relative local links or broken skill symlinks
   const coreDocPaths = [
     'AGENTS.md',
     'README.md',
@@ -800,7 +825,10 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     'docs/architecture.md',
   ].map(rel => join(rootDir, rel));
   const adrDocPaths = await listFiles(join(rootDir, 'docs/adr'), /\.md$/);
-  for (const file of [...coreDocPaths, ...adrDocPaths]) {
+  const designDocPaths = await listFiles(join(rootDir, 'docs/design'), /\.md$/);
+  const agentDocPaths = await listFiles(join(rootDir, 'docs/agents'), /\.md$/);
+  const skillDocPaths = await listFiles(join(rootDir, '.agents/skills'), /\.md$/);
+  for (const file of [...coreDocPaths, ...adrDocPaths, ...designDocPaths, ...agentDocPaths, ...skillDocPaths]) {
     if (!(await pathExists(file))) continue;
     const rel = toPosixRelative(rootDir, file);
     const source = await readFile(file, 'utf8');
@@ -810,6 +838,18 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
       const resolved = resolve(dirname(file), cleanTarget);
       if (!(await pathExists(resolved))) {
         errors.push(`${rel} has broken local markdown link "${rawTarget}".`);
+      }
+    }
+  }
+  for (const relSkillDir of ['.claude/skills', '.cursor/skills']) {
+    const absSkillDir = join(rootDir, relSkillDir);
+    if (!(await pathExists(absSkillDir))) continue;
+    const entries = await readdir(absSkillDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = join(absSkillDir, entry.name);
+      const linkStat = await lstat(full);
+      if (linkStat.isSymbolicLink() && !(await pathExists(full))) {
+        errors.push(`${toPosixRelative(rootDir, full)} is a broken skill symlink; update or remove it.`);
       }
     }
   }
@@ -1024,6 +1064,22 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     const masked = maskJsLikeSource(await readFile(file, 'utf8'));
     if (HOST_APP_HIDE_RE.test(masked)) {
       errors.push(`${rel} calls app.hide(); hide individual windows instead to preserve macOS dual-window focus (ADR-0001).`);
+    }
+  }
+
+  // 31. Core module isolation (ADR-0005): src/core/ must never import electron, src/electron/, or src/renderer/ (runtime or type-only)
+  for (const file of await listFiles(join(rootDir, 'src/core'), /\.tsx?$/)) {
+    const rel = toPosixRelative(rootDir, file);
+    const source = await readFile(file, 'utf8');
+    checkCoreTrustBoundary(rel, source, errors);
+  }
+
+  // 32. Local-first sleep discipline (ADR-0005): disallow powerSaveBlocker anywhere in src/
+  for (const file of await listFiles(join(rootDir, 'src'), CODE_EXT_RE)) {
+    const rel = toPosixRelative(rootDir, file);
+    const masked = maskJsLikeSource(await readFile(file, 'utf8'));
+    if (POWER_SAVE_BLOCKER_RE.test(masked)) {
+      errors.push(`${rel} references powerSaveBlocker; WALLA must never block macOS lid-close sleep (ADR-0005).`);
     }
   }
 

@@ -1,6 +1,6 @@
 # WALLA 当前架构与数据结构
 
-> 顶部灵动岛、主工作台、Phase 2A 按需看屏、Wave 2 语音链路、Wave 3 `Home`/双通道 FIFO/只读 `web_fetch` 与 Wave 4 静默自动看屏/混合桌面操控/统一 `Approval` 已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。后续待实施的个人认知/主动请缨、本地能力沙箱、不限并发调度及 SQLite v9+ 设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md)、[ADR-0005](./adr/0005-personal-companion-cognition-and-proactivity.md) 与 [2026-12-13 目标架构设计](./design/2026-12-13-walla-companion-architecture.md)。
+> 顶部灵动岛、主工作台、Phase 2A 按需看屏、Wave 2 语音链路、Wave 3 `Home`/双通道 FIFO/只读 `web_fetch`、Wave 4 静默自动看屏/混合桌面操控/统一 `Approval` 与阶段 A 个人认知/空闲 Dreamer 均已落地，下文反映当前已验证的宿主、引擎与渲染层结构。后续待实施的本地能力沙箱、主动请缨/灵动岛容量投影与不限并发调度设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md)、[ADR-0005](./adr/0005-personal-companion-cognition-and-proactivity.md) 与 [2026-12-13 目标架构设计](./design/2026-12-13-walla-companion-architecture.md)。
 
 ## 当前模块分层
 
@@ -11,7 +11,8 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   │    ├─ HomeCoordinator（src/electron/home-coordinator.ts）：`ensureHome(legacyHomeTaskId)` 迁移、Home 详情/发送/改派，零窗口原语
   │    ├─ VoiceCoordinator（src/electron/voice-coordinator.ts）：Home/Task 目标归一、按 `{scope,taskId,runId}` 跟踪语音轮次与确定性回执
   │    ├─ HotkeyArbiter（src/electron/hotkey-arbiter.ts）：统一仲裁全局 Escape、灵动岛/语音热键与桌面操控 `Option+Esc` 急停
-  │    └─ DeliveryObserver（src/electron/delivery-observer.ts）：纯函数投递判定（deliveryKeys / collectUnreadDeliveryIds / summarizeIslandEnvironment / createDeliveryObserver）
+  │    ├─ DeliveryObserver（src/electron/delivery-observer.ts）：纯函数投递判定（deliveryKeys / collectUnreadDeliveryIds / summarizeIslandEnvironment / createDeliveryObserver）
+  │    └─ CognitionIdleScheduler（src/electron/cognition-scheduler.ts）+ ElectronPowerAdapter（src/electron/power-adapter.ts）：只观察 `powerMonitor`（禁用 `powerSaveBlocker`），空闲触发 Dreamer 并在新发送/休眠/退出时即时中止
   ├─ MacosHelperSupervisor（src/electron/macos-helper.ts）：监管 `native/macos-helper/{main,DesktopControl}.swift`（由 `scripts/build-macos-helper.mjs` 编译至 `dist/native/walla-helper`）子进程的 NDJSON 生命周期、刘海/多屏指标、全局拖拽唤醒事件、macOS 音频采集/播放（`ready` 声明 `display_geometry`、`drag_monitor`、`native_speech` 能力）与 Wave 4 桌面操控请求（`desktop_control`/`screen_capture` 能力、隐藏 helper 截图进程与人类鼠键接管事件），按指数退避重启并在不支持平台降级
   ├─ VoiceService（src/voice/voice-service.ts）：宿主独占的语音状态机（权限、Tier 路由、VAD 自动停止、60s 硬上限、`×`/`↑` 收口与确定性「以声回声」）；经 VoiceWorkerClient 驱动隔离 `utilityProcess` 入口 `dist/electron/voice-worker.mjs`（日志 `logs/voice-worker.log`），仅该入口加载 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small int8` + `Kokoro TTS`），主进程与 Pi Worker 运行时零原生语音依赖
   ├─ DualWindowController（src/electron/window-topology.ts）+ WindowShell（src/electron/window-shell.ts）：顶部灵动岛 Panel 与主工作台双窗壳生命周期、表面投影/窗口几何/热键/主题持久化（data/window-state.json v3）
@@ -25,7 +26,8 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   │         ├─ BrowserCapability（src/browser/browser-capability.ts）→ BrowserPeerSession → BrowserDriver → CdpRelay
   │         ├─ ScreenCapability（src/screen/screen-capability.ts）→ ScreenOsPort / ScreenPreferences / AutoContext（src/screen/auto-context.ts）
   │         └─ DesktopCapability（src/desktop/desktop-capability.ts）→ DesktopMutex（src/desktop/desktop-mutex.ts）/ DesktopOsPort（src/desktop/desktop-os-port.ts）
-  ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / domain.ts）：SQLite schema v8 + 版本化迁移 runner seam
+  ├─ CognitionModule（src/core/cognition-module.ts）：零 Electron/Renderer 依赖，仅暴露 `buildTurnContext` / `applyUserAction` / `inspect` / `consolidate`
+  ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / cognition-store.ts / domain.ts）：SQLite schema v9 + 版本化迁移 runner seam
   ├─ BrowserBridgeServer（127.0.0.1 回环 WS）：src/browser/{browser-bridge-contract,loopback-ws,browser-bridge}.ts ↔ extensions/chromium/
   └─ PiHost（src/pi/pi-host.ts）分别驱动两个独立 utilityProcess 入口
        ├─ 控制面 src/pi/pi-control-worker.ts：登录、目录刷新、模型探测，只接受 piWorkerInputSchema
@@ -84,37 +86,11 @@ React Renderer（不可信呈现边界：src/renderer/）
 
 Wave 2 语音链路全部归宿主所有：`src/electron/csp.mjs` 保持 `connect-src 'none'`，Renderer 从不调用 `getUserMedia`；原始 PCM 仅在活动轮次内存中流转，转写完成后立即丢弃，绝不写入磁盘。`VoiceStateSnapshot` 里的 `partialTranscript` / `lastTranscript` 只是宿主内存中的瞬时展示字段（供灵动岛实时字幕与最近一次结果使用），同样不落盘、不进入诊断报告；`scripts/doctor.mjs` 仅输出脱敏的模型文件数/字节数、权限摘要与 `voice-worker.log` 告警，绝不打印转写文本或原始音频。Tier 0 由 Swift Helper `native_speech` 提供零下载兜底（`SpeechTranscriber` / `SFSpeechRecognizer` + `AVSpeechSynthesizer`），Tier 1 由隔离 `utilityProcess` 执行本地模型推理；模型按 `data/models/voice/<modelId>/` 原子下载、SHA-256 校验与镜像回退，SQLite 认知表保持在 v9。macOS 打包按最小权限三分签名：主应用 `build/entitlements.mac.plist`（麦克风 + JIT + 关闭库校验，已去掉 `allow-unsigned-executable-memory`）、Electron 子进程 `build/entitlements.mac.inherit.plist`（仅 JIT + 关闭库校验）、原生 Helper `build/entitlements.helper.plist`（仅麦克风），由 `scripts/mac-sign.mjs` 的 `wrapOptionsForFile` 只对 `Contents/Resources/native/walla-helper` 应用 helper plist；`npm run package:smoke` 会在打包产物里实测 helper 握手、`sherpa-onnx-node` 加载与双窗控制台零错误。
 
-`VoicePreferences`（`src/voice/voice-preferences.ts`）以 `0o600` 同目录临时文件 + `rename` 原子替换写入，校验失败时保留原文件并回退默认值：
+`VoicePreferences`（`src/voice/voice-preferences.ts`）按 `src/voice/voice-contract.ts` 的 `voiceSettingsSchema`（v1）以 `0o600` 同目录临时文件 + `rename` 原子替换写入，校验失败保留原文件并回退默认值；字段与默认值以 `voiceSettingsSchema` 为单一真源。未在 schema 显式体现的宿主约束：`voiceHotkey`（默认 `RightOption`，长按 ≥300ms 对讲、短按免手按）由 Swift Helper 经 `NSEvent.flagsChanged` 监听，无需辅助功能权限。
 
-| 字段 | 类型 | 默认值 | 语义 |
-| --- | --- | --- | --- |
-| `version` | `1`（字面量） | `1` | 契约版本号 |
-| `voiceHotkey` | `'RightOption' \| 'LeftOption' \| 'Fn' \| 'Alt+Shift+V' \| 'CommandOrControl+Shift+V' \| 'disabled'` | `'RightOption'` | 独立语音热键；长按 ≥300ms 对讲、短按免手按，由 Swift Helper `NSEvent.flagsChanged` 监听，无需辅助功能权限 |
-| `sttEngine` | `'auto' \| 'local' \| 'native'` | `'auto'` | 识别引擎偏好；`auto` 优先本地模型，未安装时回落 Tier 0 原生 |
-| `ttsEnabled` | `boolean` | `true` | 是否允许「以声回声」播报 |
-| `ttsEngine` | `'auto' \| 'local' \| 'native'` | `'auto'` | 播报引擎偏好（`Kokoro` 本地 PCM 或 `AVSpeechSynthesizer`） |
-| `ttsSpeed` | `number`（`0.8`–`1.4`） | `1` | 播报语速 |
-| `autoSendAfterTranscription` | `boolean` | `true` | 转写完成后自动发送，关闭则仅回填草稿 |
-| `downloadMirror` | `'auto' \| 'global' \| 'cn'` | `'auto'` | 模型下载源（官方 `k2-fsa/sherpa-onnx` GitHub Releases 与 `gh-proxy.com` 国内镜像） |
-| `languageHint` | `'auto' \| 'zh' \| 'en'` | `'auto'` | 识别语言提示 |
+### `data/window-state.json`（v3）持久化与迁移约束
 
-### `data/window-state.json`（v3）字段字典
-
-`DualWindowController`（`src/electron/window-topology.ts`）维护的持久化 JSON，通过 `persistedStateSchema` 严格校验。读取 v1/v2 时向后兼容迁移，任何写入统一落为 `version: 3`；写入先创建同目录临时文件（`0o600`）再 `rename` 原子替换，目录以 `0o700` 创建：
-
-| 字段 | 类型 | 默认值 | 生命周期与语义 |
-| --- | --- | --- | --- |
-| `version` | `3`（字面量） | `3` | 契约版本号；v1/v2 读取后迁移，写入时强制写为 `3` |
-| `hotkey` | `'Alt+Space' \| 'CommandOrControl+Shift+Space' \| 'CommandOrControl+Shift+K' \| 'Alt+Shift+Space' \| 'disabled'` | `'Alt+Space'` | 全局唤出灵动岛热键；用户在「灵动岛与快捷键」修改时重注册并持久化 |
-| `stealth` | `boolean` | `false` | 专注/投屏隐身；为 `true` 时岛不显示且不拦截点击。v2 的 `visible` 按 `stealth = !visible` 迁移 |
-| `theme` | `'dark' \| 'light'` | `'dark'` | 全局主题（深色石墨 / 温润浅色）；主窗与灵动岛共享并实时同步 |
-| `reduceMotion` | `boolean` | `false` | 减弱动态效果；开启后关闭岛内非必要动画与过渡 |
-| `homeTaskId` | `string (uuid) \| null`（可选） | `null` | 绑定 `WALLA · 专属对话`（`Home`）任务 ID（该任务不计入普通工作列表与待办队列） |
-| `mainBounds` | `{ x, y, width, height }`（可选，`width >= 960`、`height >= 640`） | 未设置（初始居中 `1220x780`） | 主工作台窗口正常态尺寸与位置；`resize`/`move` 防抖 `300ms` 后保存，启动时钳位到可见工作区 |
-| `todoPanelOpen` | `boolean`（可选） | 未设置（渲染层默认 `true`） | 工作台右侧任务与待办栏展开/收起偏好；用户点击开关或按 `Cmd+\` 时持久化 |
-| `suggestionDismissed` | `boolean`（可选） | 未设置（等价 `false`） | 工作台空态示例建议胶囊是否已被用户关闭；关闭后跨重启保持隐藏 |
-
-v3 明确移除 `x` / `y` 与 `visible`：灵动岛位置由当前屏幕的物理顶边与固定画布派生，不再持久化自由坐标；v1/v2 的 `x`/`y` 仅在读取时接受且必须成对出现，迁移后不再写回。
+`DualWindowController`（`src/electron/window-topology.ts`）维护该文件，字段、类型与默认值以同文件中的 `persistedStateSchema` 为单一真源。写入以目录 `0o700`、同目录临时文件 `0o600` + `rename` 原子落为 `version: 3`。迁移与运行态约束：读取 v1/v2 时向后兼容（`visible` 按 `stealth = !visible` 迁移；`x`/`y` 仅读取时成对接受且不再写回，灵动岛位置由屏幕物理顶边派生）；`mainBounds` `resize`/`move` 防抖 `300ms` 后保存并在启动时钳位到可见工作区。
 
 ## 已知安全边界
 
@@ -124,5 +100,4 @@ v3 明确移除 `x` / `y` 与 `visible`：灵动岛位置由当前屏幕的物�
 
 ## Pi SDK 依赖与升级维护
 
-- **锁版与薄适配边界**：`package.json` 中的 `@earendil-works/pi-ai` 与 `@earendil-works/pi-coding-agent` 严格锁定同一精确版本（`1.6.0`），仅允许 5 个适配文件直接导入 Pi SDK：`src/pi/pi-agent.ts`、`src/pi/pi-session.ts`、`src/pi/pi-browser.ts`、`src/core/task-interaction.ts`、`src/pi/agent-skills.ts`。
-- **核心运行时契约（由 `npm run check:pi-sdk` 自动校验）**：包括 `ModelRuntime.prototype.settleCredentialWrites`、`CURRENT_SESSION_VERSION = 3` 与 `scripts/install-oauth-page.mjs` 的 SHA-256 回调页安装校验。
+`@earendil-works/pi-ai` 与 `@earendil-works/pi-coding-agent` 锁版对齐、薄适配导入白名单（`ALLOWED_PI_IMPORT_FILES`）、`noTools: 'builtin'`、SessionEntry 覆盖与 OAuth 回调页 SHA-256 校验均以 [scripts/check-pi-sdk.mjs](../scripts/check-pi-sdk.mjs)（`npm run check:pi-sdk`）为单一真源自动校验。

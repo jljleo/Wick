@@ -9,7 +9,7 @@ Checks every interleaving of WALLA's **Memory** write path (`applyUserAction`), 
 
 ## Covered code & sync commit
 
-- **Sync commit:** `27a8124` (+ uncommitted Stage A cognition working tree as of 2026-12-13; once Stage A is committed, re-verify the model matches the committed code and update this SHA)
+- **Sync commit:** `e96848a` (Stage A cognition commit; re-verify if any covered file changed since this SHA)
 - **Covered files & functions:**
   - `src/core/cognition-module.ts`: `applyUserAction` (`remember`, `correct`, `retract`), `consolidate`, `#commit`, `#recordFailure`
   - `src/storage/cognition-store.ts`: `upsertMemory`, `markMemoryRetractedWithTombstone`, `findTombstone`, `deleteTombstones`

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,6 +37,21 @@ test('浅色主题主按钮与强调文字满足 WCAG AA 4.5:1', () => {
   assert.ok(contrastRatio(solid, foreground) >= 4.5, `accent-solid ${solid} on accent-foreground ${foreground} is ${contrastRatio(solid, foreground).toFixed(2)}:1`);
   assert.ok(contrastRatio(hover, foreground) >= 4.5, `accent-hover ${hover} on accent-foreground ${foreground} is ${contrastRatio(hover, foreground).toFixed(2)}:1`);
   assert.ok(contrastRatio(text, background) >= 4.5, `accent-text ${text} on bg-app ${background} is ${contrastRatio(text, background).toFixed(2)}:1`);
+});
+
+test('设置导航图标令牌 --icon-slate / --icon-blue 在深浅双主题侧栏上满足 WCAG AA 4.5:1', () => {
+  const css = readFileSync('src/renderer/styles/app.css', 'utf8');
+  const darkBlock = css.match(/:root,[\s\S]*?\{([\s\S]*?)\}/)?.[1] ?? '';
+  const lightBlock = css.match(/\[data-theme="light"\]\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+  const readToken = (block, name) => block.match(new RegExp(`--${name}:\\s*(#[0-9A-Fa-f]{6})`))?.[1];
+  for (const [label, block] of [['dark', darkBlock], ['light', lightBlock]]) {
+    const sidebar = readToken(block, 'bg-sidebar');
+    const slate = readToken(block, 'icon-slate');
+    const blue = readToken(block, 'icon-blue');
+    assert.ok(sidebar && slate && blue, `${label} theme must define --bg-sidebar, --icon-slate, and --icon-blue`);
+    assert.ok(contrastRatio(slate, sidebar) >= 4.5, `${label} --icon-slate ${slate} on ${sidebar} is ${contrastRatio(slate, sidebar).toFixed(2)}:1`);
+    assert.ok(contrastRatio(blue, sidebar) >= 4.5, `${label} --icon-blue ${blue} on ${sidebar} is ${contrastRatio(blue, sidebar).toFixed(2)}:1`);
+  }
 });
 
 test('当前仓库通过 UI 护栏与可移植性检查', async () => {
@@ -96,7 +111,7 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
     await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #A96007; --muted-d: #948E84; --muted-l: #635B50; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #A96007; --muted-d: #948E84; --muted-l: #635B50; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
     );
     await writeFile(
       join(root, 'src/renderer/lib-ok.ts'),
@@ -611,7 +626,7 @@ test('Wave 3：Renderer 不得运行时导入 web 能力并不得硬编码 Brows
     await mkdir(join(root, 'src/pi'), { recursive: true });
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #A96007; --muted-d: #948E84; --muted-l: #635B50; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #A96007; --muted-d: #948E84; --muted-l: #635B50; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
     );
     await writeFile(join(root, 'src/renderer/workbench/bad.ts'), "import { WebFetchCapability } from '../../web/web-fetch-capability.ts';\nexport const x = WebFetchCapability;\n");
     await writeFile(join(root, 'src/renderer/workbench/bad-prompt.ts'), "export const prompt = 'You are Browser Agent.';\n");
@@ -824,6 +839,77 @@ test('Bucket-2 安全边界：拦截 Renderer getUserMedia/原始 HTML 注入与
 
     await rm(join(root, 'src/renderer/components/bad-media-html.tsx'));
     await rm(join(root, 'src/electron/bad-hide.ts'));
+    const good = await checkUiGuardrails(root);
+    assert.deepEqual(good, { ok: true, errors: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Renderer、powerSaveBlocker、硬编码图标色与断链/断符号链接', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-prune-guardrails-'));
+  try {
+    await mkdir(join(root, 'src/core'), { recursive: true });
+    await mkdir(join(root, 'src/electron'), { recursive: true });
+    await mkdir(join(root, 'src/renderer/settings'), { recursive: true });
+    await mkdir(join(root, 'src/renderer/styles'), { recursive: true });
+    await mkdir(join(root, 'docs/agents'), { recursive: true });
+    await mkdir(join(root, '.agents/skills/demo'), { recursive: true });
+    await mkdir(join(root, '.cursor/skills'), { recursive: true });
+
+    await writeFile(
+      join(root, 'src/renderer/styles/app.css'),
+      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #A96007; --muted-d: #948E84; --muted-l: #635B50; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+    );
+    await writeFile(
+      join(root, 'src/core/bad-core.ts'),
+      [
+        "import type { BrowserWindow } from 'electron';",
+        "import type { HostApp } from '../electron/host-app.ts';",
+        "import type { View } from '../renderer/App.tsx';",
+        'export type Bad = [BrowserWindow, HostApp, View];',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'src/electron/bad-power.ts'),
+      'export function keepAwake(api: { powerSaveBlocker: { start: () => number } }) { return api.powerSaveBlocker.start(); }\n',
+    );
+    await writeFile(
+      join(root, 'src/electron/safe-power-comment.ts'),
+      "// Never fight macOS lid-close sleep with powerSaveBlocker.\nexport const doc = 'powerSaveBlocker is banned';\n",
+    );
+    await writeFile(
+      join(root, 'src/renderer/settings/bad-icon.tsx'),
+      'export const Icon = () => <span className="text-[#8A9BB0] border-[#5B93D6]" />;\n',
+    );
+    await writeFile(join(root, 'docs/agents/domain.md'), 'See [missing](./missing.md).\n');
+    await writeFile(join(root, '.agents/skills/demo/SKILL.md'), 'See [missing-feature](./features/none.md).\n');
+    await symlink('../../.agents/skills/nonexistent', join(root, '.cursor/skills/broken-link'));
+
+    const bad = await checkUiGuardrails(root);
+    assert.equal(bad.ok, false);
+    const joined = bad.errors.join('\n');
+    assert.match(joined, /src\/core\/bad-core\.ts imports "electron"; src\/core\/ must remain Electron- and Renderer-free/);
+    assert.match(joined, /src\/core\/bad-core\.ts imports "\.\.\/electron\/host-app\.ts"/);
+    assert.match(joined, /src\/core\/bad-core\.ts imports "\.\.\/renderer\/App\.tsx"/);
+    assert.match(joined, /src\/electron\/bad-power\.ts references powerSaveBlocker/);
+    assert.doesNotMatch(joined, /safe-power-comment\.ts/);
+    assert.match(joined, /bad-icon\.tsx contains hardcoded dark-only icon hex/);
+    assert.match(joined, /docs\/agents\/domain\.md has broken local markdown link "\.\/missing\.md"/);
+    assert.match(joined, /\.agents\/skills\/demo\/SKILL\.md has broken local markdown link "\.\/features\/none\.md"/);
+    assert.match(joined, /\.cursor\/skills\/broken-link is a broken skill symlink/);
+
+    await rm(join(root, 'src/core/bad-core.ts'));
+    await rm(join(root, 'src/electron/bad-power.ts'));
+    await writeFile(
+      join(root, 'src/renderer/settings/bad-icon.tsx'),
+      'export const Icon = () => <span className="text-[var(--icon-slate)]" />;\n',
+    );
+    await writeFile(join(root, 'docs/agents/domain.md'), '# Domain\n');
+    await writeFile(join(root, '.agents/skills/demo/SKILL.md'), '# Demo\n');
+    await rm(join(root, '.cursor/skills/broken-link'));
+    await symlink('../../.agents/skills/demo', join(root, '.cursor/skills/demo'));
+
     const good = await checkUiGuardrails(root);
     assert.deepEqual(good, { ok: true, errors: [] });
   } finally {

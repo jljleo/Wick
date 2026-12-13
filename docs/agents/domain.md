@@ -1,36 +1,18 @@
 # Domain Docs
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase.
+Single-context domain layout: [GLOSSARY.md](../../GLOSSARY.md) at repo root and [docs/adr/](../adr/) for architectural decisions.
 
 ## Before exploring, read these
 
-- **`GLOSSARY.md`** at the repo root, or
-- **`GLOSSARY-MAP.md`** at the repo root if it exists: it points at one `GLOSSARY.md` per context. Read each one relevant to the topic.
-- **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
-
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
-
-## File structure
-
-This repo uses a single-context domain layout:
-
-```text
-/
-├── GLOSSARY.md
-├── docs/adr/
-│   ├── 0001-dual-window-companion-topology.md
-│   └── 0002-local-capability-sandbox-and-approval.md
-└── src/
-```
+- **`GLOSSARY.md`** at the repo root.
+- **`docs/adr/`**: read ADRs touching the area you are about to work in.
 
 ## Use the glossary's vocabulary
 
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
-
-If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+When naming a domain concept (issue title, refactor proposal, hypothesis, test name), use the term defined in `GLOSSARY.md` and avoid its `_Avoid_` synonyms. If a needed concept is missing, reconsider inventing new language or flag the gap for `/domain-modeling`.
 
 ## Flag ADR conflicts
 
-If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
+If your proposal contradicts an existing ADR, surface it explicitly rather than silently overriding:
 
-> _Contradicts ADR-0007 (event-sourced orders), but worth reopening because…_
+> _Contradicts ADR-000N (...), worth reopening because…_

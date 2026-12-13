@@ -1,6 +1,6 @@
 # 审阅判断准则（Code Review Reference）
 
-本文件仅记录无法由 `npm run check` 或自动化测试直接拦截的审阅判断项；UI/架构/打包/安全边界的机械护栏统一由 `npm run check`（[check-ui-guardrails.mjs](scripts/check-ui-guardrails.mjs)、[check-pi-sdk.mjs](scripts/check-pi-sdk.mjs)）与 [macos-helper.test.ts](test/macos-helper.test.ts)、[pi-worker-runtime.test.js](test/pi-worker-runtime.test.js) 自动执行，不在此重复。
+本文件仅记录无法由 `npm run check` 或自动化测试直接拦截的审阅判断项；UI/架构/打包/安全边界与契约 `.strict()` / 奇偶护栏统一由 `npm run check`（[check-ui-guardrails.mjs](scripts/check-ui-guardrails.mjs)、[check-pi-sdk.mjs](scripts/check-pi-sdk.mjs)、[contracts.test.ts](test/contracts.test.ts)）与 [macos-helper.test.ts](test/macos-helper.test.ts)、[pi-worker-runtime.test.js](test/pi-worker-runtime.test.js) 自动执行，不在此重复。
 
 ## 一、信任、存储与数据边界
 
@@ -29,7 +29,7 @@
 14. **文案核对与文档/数据字典同步**：精简文案前先对照 [需求基线](docs/requirements.md) 与 `.scratch/` 工单，保留故障排查、恢复指引与安全边界提示；改动 `data/*.json`、SQLite schema、默认规则或里程碑状态时，同一次变更同步更新 [架构与数据](docs/architecture.md)、[PRODUCT](PRODUCT.md)、[DESIGN](DESIGN.md) 与 `docs/adr/`。
 15. **门禁与重试矩阵**：由设置开关、角色或权限门控的写路径，必须覆盖关闭/无权限分支；角色工具集用负向断言固定（如后台 Task 不得挂载仅限 Home 的写入 Tool）。任何轮询或重试循环必须覆盖失败预算或退避，禁止失败后按固定间隔无限重调模型。
 16. **游标、派生标识与限额边界**：水位/游标只能推进到实际消费的行；删除、rowid 复用或尾部截断必须有回归测试。派生标识（如 topic fingerprint）按其持久化 schema 的上限做边界测试；展示用 `LIMIT` 不得充当正确性或安全门禁，须用索引存在性查询并覆盖第 N+1 条。
-17. **工具契约奇偶**：新增或修改对话 Tool 时，`cognitionActionSchema` 一类 Zod 动作契约与 TypeBox 参数表必须由 `check:contracts` 机械校验；宿主代填的来源字段（如 `sessionId`、`evidenceCutoffId`）不得暴露给模型，并在测试中显式断言。
+17. **新工具契约与来源字段隔离**：新增或修改对话 Tool 时，宿主代填的来源字段（如 `sessionId`、`evidenceCutoffId`）不得暴露给模型，并同步纳入 `test/contracts.test.ts` 的 Zod/TypeBox 奇偶断言。
 
 ## Diff-Triggered Checks
 
@@ -43,7 +43,7 @@
   - Source：本文件 §一.1、§二.5；[架构与数据](docs/architecture.md) SQLite v9 与迁移 seam 说明。
 - **IPC/MCP 契约与系统提示词**
   - Trigger：`src/electron/ipc-manifest.ts`、`src/electron/ipc-actions.ts`、`src/electron/preload.ts`、`src/browser/browser-bridge-contract.ts`，或 `src/pi/pi-session.ts`（`HOME_SYSTEM_PROMPT`/`TASK_SYSTEM_PROMPT`）、`src/pi/pi-browser.ts`、`src/pi/pi-desktop.ts`、`src/pi/pi-web-fetch.ts` 变更。
-  - Check：宿主边界用 Zod `.strict()` 校验且身份/发送方归属由主进程拥有，Renderer 不直连文件系统或原始调试协议；提示词变更同步核对分工与安全边界，并跑 `npm run check` 及相关测试。
+  - Check：确认发送方归属与执行权限由主进程独占（`.strict()` 与越界导入由 `npm run check` 校验）；提示词变更同步核对 Home/Task 分工与安全边界，并跑 `npm run check` 及相关测试。
   - Source：[架构与数据](docs/architecture.md) 声明式 IPC 与能力边界；`scripts/check-pi-sdk.mjs`、`scripts/check-ui-guardrails.mjs`。
 - **CI、发版脚本与本标准**
   - Trigger：`.github/workflows/ci.yml`、`.githooks/pre-commit`、`electron-builder.yml`、`package.json` scripts、`scripts/build-macos-helper.mjs`、`scripts/package-smoke.mjs`、`scripts/mac-sign.mjs` 变更，或 `CODING_STANDARDS.md` 本身变更。
