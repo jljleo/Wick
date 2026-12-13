@@ -133,6 +133,11 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     ipcMain: { handle: (channel: string, handler: (event: unknown, input?: unknown) => Promise<BridgeResult<unknown>>) => harness.handlers.set(channel, handler), removeHandler: (channel: string) => harness.handlers.delete(channel) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     shell: { openExternal: async () => {} },
+    safeStorage: {
+      isEncryptionAvailable: () => false,
+      encryptString: (plain: string) => Buffer.from(plain, 'utf8'),
+      decryptString: (encrypted: Buffer) => encrypted.toString('utf8'),
+    },
     systemPreferences: { getMediaAccessStatus: () => 'granted' },
     powerMonitor: {
       getSystemIdleTime: () => 0,
