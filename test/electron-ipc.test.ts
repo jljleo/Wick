@@ -2684,3 +2684,61 @@ test('Stage B skills IPC：strict 校验、原生目录选择、刷新与启停�
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('Stage B command IPC：local:get-state 返回沙箱状态，set-commands-enabled 即时持久化', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-command-ipc-'));
+  const data = join(root, 'data');
+  await mkdir(data, { recursive: true });
+  const { LocalFileCapability } = await import('../src/local/local-file-capability.ts');
+  const { LocalCapabilitiesPreferences } = await import('../src/local/local-preferences.ts');
+  const { CommandCapability } = await import('../src/local/command-capability.ts');
+  const preferences = new LocalCapabilitiesPreferences(data);
+  const local = new LocalFileCapability({ dataDirectory: data, preferences });
+  const command = new CommandCapability({
+    dataDirectory: data,
+    guard: local.guard,
+    preferences,
+    boundaries: local,
+    sandbox: {
+      status: async () => ({ available: false, platform: 'darwin', reason: '测试注入：无 sandbox-exec' }),
+      prepare: async () => { throw new Error('unavailable'); },
+    },
+  });
+  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const register = (<T,>(method: string, schema: { parse(value: unknown): T }, operation: (input: T, meta: IpcInvokeMeta) => unknown) => {
+    handlers.set(method, async input => operation(schema.parse(input), { senderIsMain: true }));
+  }) as unknown as RegisterIpcAction;
+  try {
+    registerIpcActions(register, {
+      lead: { workspace: () => ({ tasks: [], home: null, skills: [], busy: false }) },
+      companion: { broadcastSync: () => {} },
+      store: { workspace: {} },
+      agentRuntime: {}, browserBridge: {}, local, command,
+    } as unknown as IpcActionDependencies);
+
+    const getState = handlers.get('getLocalCapabilitiesState');
+    assert.ok(getState);
+    const initial = await getState(undefined) as {
+      commandsEnabled: boolean; commandSandbox: { available: boolean; platform: string; reason?: string };
+    };
+    assert.equal(initial.commandsEnabled, true, '受控命令默认开启');
+    assert.equal(initial.commandSandbox.available, false);
+    assert.equal(initial.commandSandbox.platform, 'darwin');
+    assert.match(initial.commandSandbox.reason ?? '', /sandbox-exec/);
+
+    const setEnabled = handlers.get('setCommandsEnabled');
+    assert.ok(setEnabled);
+    const disabled = await setEnabled({ enabled: false }) as { commandsEnabled: boolean };
+    assert.equal(disabled.commandsEnabled, false);
+    const persisted = JSON.parse(await readFile(join(data, 'local-capabilities.json'), 'utf8')) as { commandsEnabled: boolean };
+    assert.equal(persisted.commandsEnabled, false, '总开关必须即时落盘');
+    const enabled = await setEnabled({ enabled: true }) as { commandsEnabled: boolean };
+    assert.equal(enabled.commandsEnabled, true);
+    await assert.rejects(setEnabled({ enabled: 'yes' }), /Invalid|boolean/i);
+    await assert.rejects(setEnabled({ enabled: true, extra: 1 }), /Unrecognized key|Invalid input/);
+  } finally {
+    command.shutdown();
+    local.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});

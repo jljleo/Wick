@@ -11,6 +11,7 @@ import { webFetchToolkit, WEB_FETCH_PROMPT } from './pi-web-fetch.ts';
 import { desktopToolkit, DESKTOP_PROMPT } from './pi-desktop.ts';
 import { mcpToolkit } from './pi-mcp.ts';
 import { localFilesToolkit } from './pi-local-files.ts';
+import { commandToolkit } from './pi-command.ts';
 import { createTaskInteractionTools, createCognitionTools } from '../core/task-interaction.ts';
 import { createHomeOrchestrationTools } from '../core/home-orchestration-tools.ts';
 import { createSkillTool } from './agent-skills.ts';
@@ -156,7 +157,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
   };
   const toolkits = input.role === 'home'
     ? [webFetchToolkit(invoke), localFilesToolkit(invoke, 'home')]
-    : [browserToolkit(invoke), webFetchToolkit(invoke), desktopToolkit(invoke), localFilesToolkit(invoke, 'task')];
+    : [browserToolkit(invoke), webFetchToolkit(invoke), desktopToolkit(invoke), localFilesToolkit(invoke, 'task'), commandToolkit(invoke)];
   // Home never receives MCP proxies: the host cache is only shipped to Task sessions.
   const mcp = input.role === 'task' && input.mcpTools?.length ? mcpToolkit(input.mcpTools, invoke) : null;
   const tools = [

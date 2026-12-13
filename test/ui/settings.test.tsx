@@ -338,8 +338,11 @@ test('本地文件设置页替换占位，命令技能与 MCP 展示真实控件
   for (const group of ['受控命令', '技能', 'MCP Server']) {
     expect(screen.getByRole('heading', { name: group })).toBeInTheDocument();
   }
-  // 技能区块已落地：内置 4 项各有启停开关，并提供刷新、打开目录与添加外部目录。
-  expect(screen.getAllByRole('checkbox')).toHaveLength(4);
+  // 命令总开关 + 内置 4 项技能启停开关。
+  expect(screen.getAllByRole('checkbox')).toHaveLength(5);
+  expect(screen.getByRole('checkbox', { name: '受控命令总开关' })).toBeChecked();
+  expect(screen.getByText('Seatbelt 已启用')).toBeInTheDocument();
+  expect(screen.getByText(/Tier 1 · 只读免批/)).toBeInTheDocument();
   for (const name of ['刷新技能', '打开技能目录', '添加外部目录']) {
     expect(screen.getByRole('button', { name })).toBeInTheDocument();
   }
@@ -347,8 +350,6 @@ test('本地文件设置页替换占位，命令技能与 MCP 展示真实控件
   expect(screen.getByText(/尚未配置 MCP Server/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '导入' })).toBeInTheDocument();
   expect(screen.queryAllByRole('switch')).toHaveLength(0);
-  // 命令仍是分组壳，票 04 再挂载实操控件。
-  expect(screen.getByText(/总开关、OS 沙箱状态/)).toBeInTheDocument();
 });
 
 test('后台目录刷新时不锁定模型设置表单', async () => {

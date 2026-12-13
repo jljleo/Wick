@@ -10,6 +10,13 @@ import { approvalEventSchema } from '../src/storage/domain.ts';
 import { eventSchema } from '../src/storage/domain.ts';
 import { LOCAL_FILE_READ_TOOL_IDS, LOCAL_FILE_WRITE_TOOL_IDS } from '../src/local/local-contract.ts';
 import {
+  commandActionSchema,
+  runCommandActionSchema,
+  runCommandInputSchema,
+  setCommandsEnabledInputSchema,
+} from '../src/local/command-contract.ts';
+import { runCommandTool } from '../src/pi/pi-command.ts';
+import {
   BROWSER_AGENT_NAME, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS,
   browserAgentSnapshotSchema,
 } from '../src/storage/workspace-contract.ts';
@@ -281,4 +288,66 @@ test('fileContext 与 localFileAction 事件字段严格校验且路径不得逃
       action: 'trash', outcome: 'completed', scope: 'dropbox', summary: '移入废纸篓',
     },
   }).success, false);
+});
+
+test('run_command 入参严格：executable/command 二选一、shell 模式显式，拒绝宿主字段', () => {
+  assert.equal(runCommandInputSchema.safeParse({ executable: 'ls', args: ['-la'] }).success, true);
+  assert.equal(runCommandInputSchema.safeParse({ command: 'ls | wc -l', shell: true }).success, true);
+  assert.equal(runCommandInputSchema.safeParse({ executable: 'ls', allowNetwork: true, writable: true }).success, true);
+  assert.equal(runCommandInputSchema.safeParse({}).success, false);
+  assert.equal(runCommandInputSchema.safeParse({ executable: 'ls', command: 'ls', shell: true }).success, false);
+  assert.equal(runCommandInputSchema.safeParse({ executable: 'ls', shell: true }).success, false);
+  assert.equal(runCommandInputSchema.safeParse({ command: 'ls' }).success, false);
+  assert.equal(runCommandInputSchema.safeParse({ command: 'ls', shell: true, args: ['-la'] }).success, false);
+  for (const hostOwned of [
+    { env: { SECRET: 'x' } }, { approved: true }, { approvalId: 'a' }, { sandboxProfile: '/tmp/x.sb' },
+    { taskId: crypto.randomUUID() }, { sessionId: crypto.randomUUID() },
+  ]) {
+    assert.equal(runCommandInputSchema.safeParse({ executable: 'ls', ...hostOwned }).success, false,
+      `host-owned field must be rejected: ${JSON.stringify(hostOwned)}`);
+  }
+  assert.equal(runCommandActionSchema.safeParse({ name: 'run_command', executable: 'ls' }).success, true);
+  assert.equal(runCommandActionSchema.safeParse({ name: 'other', executable: 'ls' }).success, false);
+  assert.equal(setCommandsEnabledInputSchema.safeParse({ enabled: false }).success, true);
+  assert.equal(setCommandsEnabledInputSchema.safeParse({ enabled: 'no' }).success, false);
+  assert.equal(setCommandsEnabledInputSchema.safeParse({ enabled: true, extra: 1 }).success, false);
+});
+
+test('commandAction 事件无密钥字段：严格校验命令行/工作目录/退出码/截断与相对日志路径', () => {
+  const base = {
+    command: 'npm run build', cwd: '/tmp/artifacts/task', tier: 2, network: false, writable: true,
+    exitCode: 0, truncated: true, logPath: 'command-abc.log',
+  };
+  assert.equal(commandActionSchema.safeParse(base).success, true);
+  assert.equal(commandActionSchema.safeParse({ ...base, tier: 3 }).success, false);
+  assert.equal(commandActionSchema.safeParse({ ...base, logPath: '/tmp/leak.log' }).success, false);
+  assert.equal(commandActionSchema.safeParse({ ...base, logPath: '../escape.log' }).success, false);
+  assert.equal(commandActionSchema.safeParse({ ...base, exitCode: null }).success, true);
+  assert.equal(commandActionSchema.safeParse({ ...base, secret: 'x' }).success, false);
+  const event = eventSchema.safeParse({ kind: 'command', text: '命令已结束', exitCode: 0, commandAction: base });
+  assert.equal(event.success, true);
+  assert.equal(eventSchema.safeParse({
+    kind: 'command', text: '命令已结束', exitCode: 0, commandAction: { ...base, env: { TOKEN: 'x' } },
+  }).success, false);
+});
+
+test('run_command 是 Task-only 工具：HOME 工具集不含它，TypeBox 参数与 Zod 入参奇偶一致', () => {
+  assert.ok((TASK_AGENT_TOOL_IDS as readonly string[]).includes('run_command'));
+  assert.equal((HOME_AGENT_TOOL_IDS as readonly string[]).includes('run_command'), false);
+  const tool = runCommandTool(async () => { throw new Error('not executed'); });
+  const parameterKeys = new Set(Object.keys((tool.parameters as { properties: Record<string, unknown> }).properties));
+  const inputKeys = new Set(Object.keys(runCommandInputSchema.shape));
+  assert.deepEqual([...parameterKeys].sort(), [...inputKeys].sort());
+  for (const key of ['name', 'env', 'approved', 'sandboxProfile', 'taskId']) {
+    assert.equal(parameterKeys.has(key), false, `${key} 不得暴露给模型`);
+  }
+});
+
+test('command schema 全部 .strict()，并通过递归审计', () => {
+  const violations: string[] = [];
+  findNonStrictObjectSchemas(runCommandInputSchema, 'command.input', violations);
+  findNonStrictObjectSchemas(runCommandActionSchema, 'command.action', violations);
+  findNonStrictObjectSchemas(commandActionSchema, 'command.event', violations);
+  findNonStrictObjectSchemas(setCommandsEnabledInputSchema, 'command.setEnabled', violations);
+  assert.deepEqual(violations, []);
 });

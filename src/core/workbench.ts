@@ -36,7 +36,9 @@ import { McpCapability } from '../mcp/mcp-capability.ts';
 import type { McpConfigStore } from '../mcp/mcp-store.ts';
 import type { McpPool } from '../mcp/mcp-pool.ts';
 import type { LocalFileCapability } from '../local/local-file-capability.ts';
+import type { CommandCapability } from '../local/command-capability.ts';
 import { LOCAL_FILES_CAPABILITY_ID } from '../local/local-contract.ts';
+import { COMMAND_CAPABILITY_ID } from '../local/command-contract.ts';
 import type {
   LocalCapabilitiesState, RestoreFileBackupResult,
 } from '../local/local-contract.ts';
@@ -83,6 +85,7 @@ export class Workbench {
   #interventions: InterventionCoordinator;
   #desktop?: DesktopCapability;
   #local?: LocalFileCapability;
+  #command?: CommandCapability;
   #taskMutations = new Set<string>();
   #createOperations = new Map<string, { taskId: string; title: string; modelKey: string }>();
   #shuttingDown = false;
@@ -102,6 +105,8 @@ export class Workbench {
     activeForegroundTab?: () => ActiveForegroundTab | null | Promise<ActiveForegroundTab | null>;
     screen?: ScreenCapability;
     local?: LocalFileCapability;
+    /** Host-built controlled command capability; Task-only, approval-gated by this Workbench. */
+    command?: CommandCapability;
     skills?: SkillRegistry;
     desktop?: { port: DesktopOsPort; preferences: ScreenPreferences; onChange?: (holder: DesktopMutexHolder | null) => void };
     /** Host-built shared MCP store + lazy pool; the Workbench owns the approval gate. */
@@ -128,6 +133,10 @@ export class Workbench {
     if (input.local) {
       this.#local = input.local;
       this.#capabilities.register(input.local);
+    }
+    if (input.command) {
+      this.#command = input.command;
+      this.#capabilities.register(input.command);
     }
     this.#skills = input.skills;
     if (input.skills) {
@@ -206,6 +215,11 @@ export class Workbench {
     this.#local?.setApprovalHandler((run, request) => this.#interventions.awaitApproval(
       { taskId: run.taskId ?? run.session.sessionId, sessionId: run.session.sessionId, runId: run.runId },
       { approvalId: randomUUID(), capability: LOCAL_FILES_CAPABILITY_ID, ...request },
+    ));
+    // Controlled commands use the same one-shot live approval gate; Tier 1 never reaches it.
+    this.#command?.setApprovalHandler((run, request) => this.#interventions.awaitApproval(
+      { taskId: run.taskId ?? run.session.sessionId, sessionId: run.session.sessionId, runId: run.runId },
+      { approvalId: randomUUID(), capability: COMMAND_CAPABILITY_ID, ...request },
     ));
   }
 
@@ -1482,7 +1496,7 @@ export class Workbench {
     if (action.kind === 'capability') {
       const allowed = home
         ? ['web_fetch', LOCAL_FILES_CAPABILITY_ID]
-        : ['browser', 'web_fetch', 'desktop', LOCAL_FILES_CAPABILITY_ID, 'skill', 'mcp'];
+        : ['browser', 'web_fetch', 'desktop', LOCAL_FILES_CAPABILITY_ID, COMMAND_CAPABILITY_ID, 'skill', 'mcp'];
       if (!allowed.includes(action.capability)) {
         throw new UserError('当前角色无权使用该能力。', 403);
       }

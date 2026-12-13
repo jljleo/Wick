@@ -42,6 +42,8 @@ import type { ScreenOsPort } from '../screen/screen-contract.ts';
 import { ScreenCapability } from '../screen/screen-capability.ts';
 import { ScreenPreferences } from '../screen/screen-preferences.ts';
 import { LocalFileCapability } from '../local/local-file-capability.ts';
+import { CommandCapability } from '../local/command-capability.ts';
+import { SeatbeltSandbox } from '../local/seatbelt-profile.ts';
 import { LocalCapabilitiesPreferences } from '../local/local-preferences.ts';
 import { PathBoundaryGuard } from '../local/path-boundary.ts';
 import { SkillRegistry } from '../local/skill-registry.ts';
@@ -337,6 +339,7 @@ export class HostApp {
   #agentRuntime: HostAgentRuntime | null = null;
   #screen: ScreenCapability | null = null;
   #local: LocalFileCapability | null = null;
+  #command: CommandCapability | null = null;
   #skills: SkillRegistry | null = null;
   #desktopPort: DesktopOsPort | null = null;
   #desktopTakeoverOff: (() => void) | null = null;
@@ -628,6 +631,14 @@ export class HostApp {
       preferences: localPreferences,
       trashItem: path => os.trashItem(path),
     });
+    this.#command = new CommandCapability({
+      dataDirectory,
+      guard: this.#local.guard,
+      preferences: localPreferences,
+      boundaries: this.#local,
+      // The real macOS port: unavailable on other platforms, never silently unsandboxed.
+      sandbox: new SeatbeltSandbox(),
+    });
     this.#skills = new SkillRegistry({ dataDirectory, preferences: localPreferences });
     // Best-effort first scan: a corrupt config or unreadable directory must not block startup.
     await this.#skills.refresh();
@@ -639,6 +650,7 @@ export class HostApp {
       screen,
       mcp: { store: mcpStore, pool: mcpPool },
       local: this.#local,
+      command: this.#command ?? undefined,
       skills: this.#skills,
       ...(desktop ? {
         desktop: {
@@ -1258,6 +1270,7 @@ export class HostApp {
         lead, companion, store, agentRuntime, browserBridge,
         screen: this.#screen ?? undefined,
         local: this.#local ?? undefined,
+        command: this.#command ?? undefined,
         skills: this.#skills ?? undefined,
         showOpenDialog: options => os.showOpenDialog(options),
         revealLocalPath: async input => {

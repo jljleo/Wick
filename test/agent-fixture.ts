@@ -12,6 +12,8 @@ import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
 import type { McpConfigStore } from '../src/mcp/mcp-store.ts';
 import type { McpPool } from '../src/mcp/mcp-pool.ts';
 import { LocalFileCapability } from '../src/local/local-file-capability.ts';
+import { CommandCapability } from '../src/local/command-capability.ts';
+import type { CommandSandboxPort } from '../src/local/seatbelt-profile.ts';
 import { LocalCapabilitiesPreferences } from '../src/local/local-preferences.ts';
 import type { SkillRegistry } from '../src/local/skill-registry.ts';
 
@@ -62,6 +64,8 @@ export async function fixture(
   idleMs = 600000,
   options: {
     screenPort?: ScreenOsPort; supportsImage?: () => boolean; desktopPort?: DesktopOsPort; local?: boolean;
+    /** Adds the controlled command capability; defaults to an injected unavailable OS sandbox. */
+    command?: boolean; commandSandbox?: CommandSandboxPort;
     skills?: SkillRegistry;
     mcp?: { store: McpConfigStore; pool: McpPool };
   } = {},
@@ -79,6 +83,18 @@ export async function fixture(
       trashItem: async path => { trashed.push(path); },
     })
     : undefined;
+  const command = options.command && local
+    ? new CommandCapability({
+      dataDirectory: join(root, 'data'),
+      guard: local.guard,
+      preferences: new LocalCapabilitiesPreferences(join(root, 'data')),
+      boundaries: local,
+      sandbox: options.commandSandbox ?? {
+        status: async () => ({ available: false, platform: process.platform, reason: 'fixture: 无 OS 沙箱' }),
+        prepare: async () => { throw new Error('fixture: no sandbox'); },
+      },
+    })
+    : undefined;
   const screen = options.screenPort
     ? new ScreenCapability({
       port: options.screenPort,
@@ -94,6 +110,7 @@ export async function fixture(
     screen,
     local,
     skills: options.skills,
+    command,
     supportsImage: options.supportsImage,
     ...(options.desktopPort ? {
       desktop: { port: options.desktopPort, preferences: new ScreenPreferences(join(root, 'data')) },
@@ -112,6 +129,7 @@ export async function fixture(
     runtime,
     screen,
     local,
+    command,
     trashed,
     async close() {
       await lead.shutdown();
