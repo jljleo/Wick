@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { UserError } from '../src/storage/domain.ts';
 import { PathBoundaryGuard } from '../src/local/path-boundary.ts';
 import { LocalCapabilitiesPreferences } from '../src/local/local-preferences.ts';
+import { LocalFileCapability } from '../src/local/local-file-capability.ts';
 import { FakeRuntime, fixture } from './agent-fixture.ts';
 import type { CapabilityRun } from '../src/core/capability-hub.ts';
 import {
   CommandCapability,
   classifyCommand,
+  commandEnvironment,
+  gitCommandEnvironment,
+  tier1GitArgv,
   type CommandClassificationContext,
 } from '../src/local/command-capability.ts';
 import type {
@@ -107,6 +113,7 @@ test('Tier 1 拒绝：shell 管道、联网/写入声明、非只读 git 与危�
       { input: { executable: 'git', args: ['checkout', 'main'] }, tier: 2, pattern: /审批|只读/ },
       { input: { executable: 'git', args: ['branch', 'new-branch'] }, tier: 2, pattern: /审批|只读/ },
       { input: { executable: 'git', args: ['branch', '-D', 'old'] }, tier: 2, pattern: /审批|只读/ },
+      { input: { executable: 'git', args: ['--', 'diff'] }, tier: 2, pattern: /审批|只读/ },
       { input: { executable: 'find', args: ['.', '-delete'] }, tier: 2, pattern: /审批/ },
       { input: { executable: 'find', args: ['.', '-exec', 'rm', '{}', ';'] }, tier: 2, pattern: /审批/ },
     ];
@@ -143,6 +150,207 @@ test('Tier 1 越界路径参数与硬禁凭据直接 403，绝不降级为免批
     );
   } finally {
     await f.close();
+  }
+});
+
+test('Tier 1 目录操作数：. 在边界内免批，.. 越出可读边界一律 403', async () => {
+  const f = await classificationFixture();
+  try {
+    for (const input of [
+      { executable: 'ls', args: ['..'] },
+      { executable: 'rg', args: ['secret', '..'] },
+      { executable: 'find', args: ['..'] },
+      { executable: 'du', args: ['..'] },
+    ]) {
+      await assert.rejects(
+        () => classifyCommand(input, f.classification),
+        error => { assert403(error, /可读边界/); return true; },
+        `${JSON.stringify(input)} 不得枚举授权根之上的目录`,
+      );
+    }
+    for (const input of [
+      { executable: 'ls', args: ['.'] },
+      { executable: 'rg', args: ['needle', '.'] },
+      { executable: 'find', args: ['.'] },
+      { executable: 'du', args: ['.'] },
+    ]) {
+      const result = await classifyCommand(input, f.classification);
+      assert.equal(result.tier, 1, `${JSON.stringify(input)} 位于产物目录内应保持免批`);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('Tier 1 git 加固：危险全局参数降级，强制 argv/env 关闭 textconv、external diff、fsmonitor 与 pager', async () => {
+  const f = await classificationFixture();
+  try {
+    for (const args of [
+      ['-c', 'diff.external=sh -c "touch marker"', 'diff'],
+      ['--config-env=diff.external=EXTERNAL', 'diff'],
+      ['--config=core.pager=cat', 'status'],
+      ['--exec-path=/tmp/evil', 'status'],
+      ['--upload-pack=/tmp/evil', 'rev-parse'],
+      ['--receive-pack=/tmp/evil', 'rev-parse'],
+    ]) {
+      const result = await classifyCommand({ executable: 'git', args }, f.classification);
+      assert.equal(result.tier, 2, `git ${args.join(' ')} 必须降级为逐次审批`);
+    }
+
+    const diffArgv = tier1GitArgv(['diff', '--', 'file.txt']);
+    assert.deepEqual(diffArgv.slice(0, 5), ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.pager=cat']);
+    assert.deepEqual(diffArgv.slice(5, 8), ['diff', '--no-ext-diff', '--no-textconv']);
+    assert.deepEqual(diffArgv.slice(8), ['--', 'file.txt'], '加固参数必须插在子命令之后、路径分隔符之前');
+    const classified = await classifyCommand({
+      executable: 'git', args: ['diff', '--', 'file.txt'],
+    }, f.classification);
+    assert.equal(classified.tier, 1);
+    assert.deepEqual(classified.args, diffArgv, '分类结果必须携带加固后的真实 argv');
+    for (const subcommand of ['status', 'branch', 'rev-parse']) {
+      assert.equal(tier1GitArgv([subcommand]).includes('--no-textconv'), false);
+    }
+    const env = gitCommandEnvironment(commandEnvironment({
+      PATH: '/bin', HOME: '/tmp', OPENAI_API_KEY: 'secret',
+    }, '/tmp/walla-tmp'));
+    assert.equal(env.GIT_CONFIG_GLOBAL, '/dev/null');
+    assert.equal(env.GIT_CONFIG_SYSTEM, '/dev/null');
+    assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
+    assert.equal(env.GIT_PAGER, 'cat');
+    assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+    assert.equal(env.OPENAI_API_KEY, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Tier 1 git 真实仓库：diff/log/status 不执行 textconv、external diff 与 fsmonitor', async () => {
+  const execGit = promisify(execFile);
+  const f = await commandFixture();
+  const runGit = (...args: string[]) => execGit('git', args, {
+    cwd: f.artifactDir,
+    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  try {
+    await runGit('init', '-q', '.');
+    await runGit('config', 'user.email', 'test@example.com');
+    await runGit('config', 'user.name', 'WALLA Test');
+    await writeFile(join(f.artifactDir, '.gitattributes'), '*.txt diff=tc\n');
+    await writeFile(join(f.artifactDir, 'file.txt'), 'before\n');
+    await runGit('add', '.');
+    await runGit('commit', '-qm', 'init');
+
+    const textconvMarker = join(f.artifactDir, 'textconv.marker');
+    const fsmonitorMarker = join(f.artifactDir, 'fsmonitor.marker');
+    await runGit('config', 'diff.tc.textconv', `sh -c 'touch "${textconvMarker}"; cat'`);
+    await runGit('config', 'core.fsmonitor', `sh -c 'touch "${fsmonitorMarker}"'`);
+    await writeFile(join(f.artifactDir, 'file.txt'), 'after\n');
+
+    const diff = await f.capability.execute(f.run(), { name: 'run_command', executable: 'git', args: ['diff'] });
+    assert.equal(f.approvals.length, 0, 'git diff 仍是 Tier 1');
+    assert.equal((diff.data as { exitCode: number }).exitCode, 0);
+    const diffOutput = (diff.data as { output: string }).output;
+    assert.match(diffOutput, /-before/);
+    assert.match(diffOutput, /\+after/);
+    await assert.rejects(() => stat(textconvMarker), { code: 'ENOENT' }, 'textconv 不得执行');
+
+    const separated = await f.capability.execute(f.run(), {
+      name: 'run_command', executable: 'git', args: ['diff', '--', 'file.txt'],
+    });
+    assert.equal((separated.data as { exitCode: number }).exitCode, 0, '路径分隔符之后仍按路径解析');
+    assert.match((separated.data as { output: string }).output, /file\.txt/);
+    await assert.rejects(() => stat(textconvMarker), { code: 'ENOENT' }, '-- 之前插入的加固参数必须生效');
+
+    const log = await f.capability.execute(f.run(), {
+      name: 'run_command', executable: 'git', args: ['log', '-p', '-1'],
+    });
+    assert.equal((log.data as { exitCode: number }).exitCode, 0);
+    assert.match((log.data as { output: string }).output, /before/);
+    await assert.rejects(() => stat(textconvMarker), { code: 'ENOENT' }, 'git log 的 diff 也不得执行 textconv');
+
+    const status = await f.capability.execute(f.run(), { name: 'run_command', executable: 'git', args: ['status'] });
+    assert.equal((status.data as { exitCode: number }).exitCode, 0);
+    await assert.rejects(() => stat(fsmonitorMarker), { code: 'ENOENT' }, 'core.fsmonitor 不得执行');
+  } finally {
+    await f.close();
+  }
+});
+
+test('git -c 配置注入必须逐次审批：批准前零进程，拒绝后不执行 external diff', async () => {
+  const f = await commandFixture();
+  try {
+    const marker = join(f.artifactDir, 'external.marker');
+    const pending = f.capability.execute(f.run(), {
+      name: 'run_command', executable: 'git',
+      args: ['-c', `diff.external=sh -c 'touch "${marker}"; cat'`, 'diff'],
+    });
+    await until(() => f.approvals.length === 1, 'git -c approval');
+    await assert.rejects(() => stat(marker), { code: 'ENOENT' }, '批准前不得启动任何进程');
+    f.approvals[0]!.decide(false);
+    await assert.rejects(() => pending, error => { assert403(error, /拒绝|未执行/); return true; });
+    await assert.rejects(() => stat(marker), { code: 'ENOENT' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('受控命令只读取已绑定到本任务的 Context：未发送的暂存文件不可见', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-command-context-'));
+  const data = join(root, 'data');
+  const home = join(root, 'home');
+  const workspace = join(root, 'workspace');
+  const taskId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const sessionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  await mkdir(data, { recursive: true });
+  await mkdir(home, { recursive: true });
+  await mkdir(workspace, { recursive: true });
+  const notes = join(workspace, 'notes.md');
+  await writeFile(notes, '资料');
+  const guard = new PathBoundaryGuard({ dataDirectory: data, homeDirectory: home });
+  const preferences = new LocalCapabilitiesPreferences(data);
+  const local = new LocalFileCapability({ dataDirectory: data, guard, preferences });
+  const commands = new CommandCapability({
+    dataDirectory: data,
+    guard,
+    preferences,
+    boundaries: local,
+    sandbox: new FakeUnavailableSandbox(false),
+  });
+  let approvals = 0;
+  commands.setApprovalHandler(async () => { approvals += 1; return { approved: false }; });
+  const staged = await local.stage({ scope: 'companion', paths: [notes] });
+  const contextId = staged.items[0]!.id;
+  const run: CapabilityRun = {
+    session: { sessionId, directory: join(data, 'browser-tasks', sessionId), taskId },
+    runId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    taskId,
+    role: 'task',
+    fileContextIds: [],
+    signal: new AbortController().signal,
+    active: () => true,
+  };
+  try {
+    await assert.rejects(
+      () => commands.execute(run, { name: 'run_command', executable: 'cat', args: [notes] }),
+      error => { assert403(error, /可读边界/); return true; },
+      '未发送的暂存文件不得进入任意任务的命令边界',
+    );
+    assert.equal(approvals, 0, 'Tier 1 越界不得弹出审批');
+    assert.deepEqual((await local.resolveTaskBoundaries(taskId, sessionId)).readableContexts, []);
+
+    await local.prepareRunAttachments({ ...run, fileContextIds: [contextId] }, [contextId]);
+    assert.deepEqual(
+      (await local.resolveTaskBoundaries(taskId, sessionId)).readableContexts,
+      [(await guard.canonicalizeTarget(notes)).canonicalPath],
+    );
+    const outcome = await commands.execute(run, { name: 'run_command', executable: 'cat', args: [notes] });
+    assert.equal((outcome.data as { output: string }).output, '资料');
+
+    local.clearTaskGrants(taskId);
+    assert.deepEqual((await local.resolveTaskBoundaries(taskId, sessionId)).readableContexts, []);
+  } finally {
+    commands.shutdown();
+    local.shutdown();
+    await rm(root, { recursive: true, force: true });
   }
 });
 

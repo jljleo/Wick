@@ -52,6 +52,10 @@ async function sandboxFixture(): Promise<SandboxFixture> {
   await writeFile(join(home, '.ssh', 'id_rsa'), 'SIMULATED-PRIVATE-KEY');
   await mkdir(join(data, 'backups'), { recursive: true });
   await writeFile(join(data, 'backups', 'secret.txt'), 'SIMULATED-BACKUP');
+  await writeFile(join(data, 'bridge.json'), '{"token":"SIMULATED-BRIDGE-TOKEN"}');
+  await mkdir(join(data, '.delete-quarantine'), { recursive: true });
+  await writeFile(join(data, '.delete-quarantine', 'victim.txt'), 'SIMULATED-QUARANTINE');
+  await writeFile(join(artifactDir, 'visible.txt'), 'VISIBLE-ARTIFACT');
   await mkdir(join(grant, '.aws'), { recursive: true });
   await writeFile(join(grant, '.aws', 'credentials'), 'SIMULATED-CLOUD-CREDS');
   const guard = new PathBoundaryGuard({ dataDirectory: data, homeDirectory: home });
@@ -113,6 +117,8 @@ test('Seatbelt 策略文本按最后命中规则排序：写入拒绝→授权/�
   assert.ok(profile.includes('(allow file-write* (literal "/dev/null")'));
   assert.ok(profile.includes('(subpath "/private/tmp/walla-profile/data/pi")'));
   assert.ok(profile.includes('(subpath "/private/tmp/walla-profile/data/backups")'));
+  assert.ok(profile.includes('(literal "/private/tmp/walla-profile/data/bridge.json")'), '桥接令牌必须与 PathBoundaryGuard 同步硬禁');
+  assert.ok(profile.includes('(subpath "/private/tmp/walla-profile/data/.delete-quarantine")'), '删除隔离区必须与 PathBoundaryGuard 同步硬禁');
   assert.equal(buildSeatbeltProfile({
     artifactDir: '/tmp/walla-profile/artifact', writableGrants: [], tempDir: '/tmp/walla-profile/temp',
     allowNetwork: true, dataDirectory: '/tmp/walla-profile/data', homeDirectory: '/tmp/walla-profile/home',
@@ -199,6 +205,36 @@ test('Seatbelt 真实沙箱：凭据/.env 读取被内核拒绝，.env.example �
     });
     assert.equal(example.exitCode, 0, example.output);
     assert.match(example.output, /SECRET=/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Seatbelt 真实沙箱：data/bridge.json 与删除隔离区对获批 sh 脚本不可读，普通产物仍可读', { skip }, async () => {
+  const f = await sandboxFixture();
+  try {
+    const bridge = await runCommand(f, {
+      executable: 'sh',
+      args: ['-c', `cat ${JSON.stringify(join(f.data, 'bridge.json'))}`],
+    });
+    assert.notEqual(bridge.exitCode, 0, 'bridge.json 读取必须被内核拒绝');
+    assert.match(bridge.output, /Operation not permitted|Permission denied/);
+    assert.equal(bridge.output.includes('SIMULATED-BRIDGE-TOKEN'), false);
+
+    const quarantine = await runCommand(f, {
+      executable: 'sh',
+      args: ['-c', `cat ${JSON.stringify(join(f.data, '.delete-quarantine', 'victim.txt'))}`],
+    });
+    assert.notEqual(quarantine.exitCode, 0, '删除隔离区读取必须被内核拒绝');
+    assert.match(quarantine.output, /Operation not permitted|Permission denied/);
+    assert.equal(quarantine.output.includes('SIMULATED-QUARANTINE'), false);
+
+    const visible = await runCommand(f, {
+      executable: 'sh',
+      args: ['-c', `cat ${JSON.stringify(join(f.artifactDir, 'visible.txt'))}`],
+    });
+    assert.equal(visible.exitCode, 0, visible.output);
+    assert.match(visible.output, /VISIBLE-ARTIFACT/);
   } finally {
     await f.close();
   }

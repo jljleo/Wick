@@ -1,6 +1,6 @@
 # WALLA 当前架构与数据结构
 
- > 顶部灵动岛、主工作台、Phase 2A 按需看屏、Wave 2 语音链路、Wave 3 `Home`/双通道 FIFO/只读 `web_fetch`、Wave 4 静默自动看屏/混合桌面操控/统一 `Approval`、阶段 A 个人认知/空闲 Dreamer 与阶段 B 本地文件/受控命令/动态 `Skill`/共享懒加载 `MCP` 均已落地，下文反映当前已验证的宿主、引擎与渲染层结构。后续待实施的主动请缨/灵动岛容量投影与不限并发调度设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md)、[ADR-0005](./adr/0005-personal-companion-cognition-and-proactivity.md) 与 [2026-12-13 目标架构设计](./design/2026-12-13-walla-companion-architecture.md)。
+> 顶部灵动岛、主工作台、Phase 2A 按需看屏、Wave 2 语音链路、Wave 3 `Home`/双通道 FIFO/只读 `web_fetch`、Wave 4 静默自动看屏/混合桌面操控/统一 `Approval`、阶段 A 个人认知/空闲 Dreamer 与阶段 B 本地文件/受控命令/动态 `Skill`/共享懒加载 `MCP` 均已落地，下文反映当前已验证的宿主、引擎与渲染层结构。后续待实施的主动请缨/灵动岛容量投影与不限并发调度设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md)、[ADR-0005](./adr/0005-personal-companion-cognition-and-proactivity.md) 与 [2026-12-13 目标架构设计](./design/2026-12-13-walla-companion-architecture.md)。
 
 ## 当前模块分层
 

@@ -39,10 +39,13 @@ type FormState = {
   url: string;
   env: string;
   headers: string;
+  /** Edit-mode only: explicitly drop stored secrets even though the field is never echoed. */
+  clearSecrets: boolean;
 };
 
 const emptyForm = (): FormState => ({
   name: '', transport: 'stdio', command: '', args: '', cwd: '', url: '', env: '', headers: '',
+  clearSecrets: false,
 });
 
 function parseSecrets(text: string): Record<string, string> {
@@ -69,6 +72,7 @@ function formFor(server: McpServerView): FormState {
     // Secrets are never echoed back; an empty field keeps the stored block.
     env: '',
     headers: '',
+    clearSecrets: false,
   };
 }
 
@@ -146,14 +150,19 @@ export function McpSettingsBlock(): JSX.Element {
           args: form.args.split(/\s+/).filter(Boolean),
           ...(form.cwd.trim() ? { cwd: form.cwd.trim() } : {}),
         },
-        // Editing without touching the secret field keeps the stored block untouched.
-        ...(form.serverId && !form.env.trim() ? {} : { env: parseSecrets(form.env) }),
+        // Editing without touching the secret field keeps the stored block untouched; the explicit
+        // clear switch is the only way to remove stored secrets without echoing them.
+        ...(form.clearSecrets
+          ? { env: {} }
+          : form.serverId && !form.env.trim() ? {} : { env: parseSecrets(form.env) }),
       }
       : {
         ...(form.serverId ? { serverId: form.serverId } : {}),
         name,
         transport: { transport: 'http', url: form.url.trim() },
-        ...(form.serverId && !form.headers.trim() ? {} : { headers: parseSecrets(form.headers) }),
+        ...(form.clearSecrets
+          ? { headers: {} }
+          : form.serverId && !form.headers.trim() ? {} : { headers: parseSecrets(form.headers) }),
       };
     void run('save', async () => {
       const next = await getDesktopApi().mcpUpsert(input);
@@ -409,6 +418,17 @@ export function McpSettingsBlock(): JSX.Element {
             />
           </>
         )}
+        {form.serverId ? (
+          <label className="inline-flex items-center gap-1 text-[12px] text-[var(--text-secondary)]">
+            <input
+              type="checkbox"
+              aria-label="清空已保存的密钥"
+              checked={form.clearSecrets}
+              onChange={event => setForm(current => ({ ...current, clearSecrets: event.target.checked }))}
+            />
+            清空已保存的密钥
+          </label>
+        ) : null}
         <div className="flex items-center gap-2">
           <Button size="sm" variant="primary" onClick={submit} disabled={busy !== ''}>
             保存
