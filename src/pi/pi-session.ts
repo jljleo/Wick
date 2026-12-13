@@ -9,6 +9,7 @@ import { redact } from './model-failure.ts';
 import { browserToolkit, BROWSER_CAPABILITY_PROMPT } from './pi-browser.ts';
 import { webFetchToolkit, WEB_FETCH_PROMPT } from './pi-web-fetch.ts';
 import { desktopToolkit, DESKTOP_PROMPT } from './pi-desktop.ts';
+import { mcpToolkit } from './pi-mcp.ts';
 import { localFilesToolkit } from './pi-local-files.ts';
 import { createTaskInteractionTools, createCognitionTools } from '../core/task-interaction.ts';
 import { createHomeOrchestrationTools } from '../core/home-orchestration-tools.ts';
@@ -156,13 +157,19 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
   const toolkits = input.role === 'home'
     ? [webFetchToolkit(invoke), localFilesToolkit(invoke, 'home')]
     : [browserToolkit(invoke), webFetchToolkit(invoke), desktopToolkit(invoke), localFilesToolkit(invoke, 'task')];
+  // Home never receives MCP proxies: the host cache is only shipped to Task sessions.
+  const mcp = input.role === 'task' && input.mcpTools?.length ? mcpToolkit(input.mcpTools, invoke) : null;
   const tools = [
     ...createTaskInteractionTools(event => emitEvent?.(event), invoke, plan),
     ...(input.role === 'home' ? createCognitionTools(invoke) : []),
     ...toolkits.flatMap(toolkit => toolkit.tools),
+    ...(mcp ? mcp.tools : []),
     ...(input.role === 'home' ? createHomeOrchestrationTools(invoke) : [createSkillTool(invoke)]),
   ];
-  const capabilityToolNames = new Set<string>(toolkits.flatMap(toolkit => toolkit.tools.map(tool => tool.name)));
+  const capabilityToolNames = new Set<string>([
+    ...toolkits.flatMap(toolkit => toolkit.tools.map(tool => tool.name)),
+    ...(mcp ? mcp.tools.map(tool => tool.name) : []),
+  ]);
   // Full-control ResourceLoader and explicit noTools prevent automatic repository,
   // extension, skill or builtin-tool discovery from expanding host permissions.
   // Source: https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md

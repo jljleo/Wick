@@ -95,6 +95,14 @@ export const IPC_MANIFEST = {
   cognitionApplyAction: { channel: 'cognition:apply-action', packArgs: 'single', syncScope: 'workspace' },
   cognitionUpdateSettings: { channel: 'cognition:update-settings', packArgs: 'single' },
   cognitionTriggerDream: { channel: 'cognition:trigger-dream', packArgs: 'none', syncScope: 'workspace' },
+  mcpList: { channel: 'mcp:list', packArgs: 'none' },
+  mcpUpsert: { channel: 'mcp:upsert', packArgs: 'single', syncScope: 'workspace' },
+  mcpImportJson: { channel: 'mcp:import-json', packArgs: 'single', syncScope: 'workspace' },
+  mcpDelete: { channel: 'mcp:delete', packArgs: 'single', syncScope: 'workspace' },
+  mcpTest: { channel: 'mcp:test', packArgs: 'single' },
+  mcpTrustEnable: { channel: 'mcp:trust-enable', packArgs: 'single', syncScope: 'workspace' },
+  mcpSetEnabled: { channel: 'mcp:set-enabled', packArgs: 'single', syncScope: 'workspace' },
+  mcpSetToolEnabled: { channel: 'mcp:set-tool-enabled', packArgs: 'single', syncScope: 'workspace' },
 } as const satisfies Record<Exclude<keyof GoalLeadApi,
   'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>, IpcManifestEntry>;
 

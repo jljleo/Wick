@@ -31,6 +31,7 @@ import type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
 } from '../core/cognition-contract.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
+import type { McpSnapshot, McpTestResult, McpUpsertInput } from '../mcp/mcp-contract.ts';
 
 export type {
   VoiceErrorAction, VoiceHotkey, VoiceLanguageHint, VoiceModelId, VoiceModelRuntimeState,
@@ -163,6 +164,14 @@ export interface GoalLeadApi {
   cognitionApplyAction(input: CognitionActionCommand): Promise<CognitionActionResult>;
   cognitionUpdateSettings(input: CognitionSettingsPatch): Promise<CognitionSettings>;
   cognitionTriggerDream(): Promise<DreamRunReport>;
+  mcpList(): Promise<McpSnapshot>;
+  mcpUpsert(input: McpUpsertInput): Promise<McpSnapshot>;
+  mcpImportJson(input: { json: string }): Promise<McpSnapshot>;
+  mcpDelete(input: { serverId: string }): Promise<McpSnapshot>;
+  mcpTest(input: { serverId: string }): Promise<McpTestResult>;
+  mcpTrustEnable(input: { serverId: string; expectedFingerprint: string }): Promise<McpSnapshot>;
+  mcpSetEnabled(input: { serverId: string; enabled: boolean }): Promise<McpSnapshot>;
+  mcpSetToolEnabled(input: { serverId: string; toolName: string; enabled: boolean }): Promise<McpSnapshot>;
   getPathForFile(file: File): string;
   onCompanionEvent(listener: (event: CompanionEvent) => void): () => void;
   onVoiceState(listener: (state: VoiceStateSnapshot) => void): () => void;
