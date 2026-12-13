@@ -82,6 +82,17 @@ async function until(predicate: () => boolean, label = 'condition') {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+/** Hand-writes `data/local-capabilities.json`, simulating a user-edited config. */
+async function writeStoredGrants(f: Awaited<ReturnType<typeof grantFixture>>, paths: string[]) {
+  await writeFile(join(f.data, 'local-capabilities.json'), `${JSON.stringify({
+    version: 1,
+    folderGrants: paths.map(path => ({ id: crypto.randomUUID(), path, addedAt: new Date().toISOString() })),
+    commandsEnabled: true,
+    externalSkillDirs: [],
+    disabledSkillIds: [],
+  }, null, 2)}\n`);
+}
+
 test('长期 Folder Grant 拒绝过宽根目录，接受子目录并在撤销后消失', async () => {
   const f = await grantFixture();
   try {
@@ -450,6 +461,146 @@ test('受管产物内的 fs_trash 同样逐次审批并记录 artifact 作用域
     assert.equal(outcome.event?.localFileAction?.scope, 'artifact');
     assert.equal(outcome.event?.localFileAction?.path, 'draft.md');
     assert.equal(await readFile(doomed, 'utf8'), '草稿', 'trashItem 注入前能力绝不 unlink');
+  } finally {
+    await f.close();
+  }
+});
+
+test('手工改写的持久授权不能把 home / / / data / .ssh 变成可写边界，合法子目录仍生效', async () => {
+  const f = await grantFixture();
+  try {
+    const granted = join(f.workspace, 'granted');
+    await mkdir(granted, { recursive: true });
+    await f.capability.addFolderGrant(granted);
+    await mkdir(join(f.home, '.ssh'), { recursive: true });
+    await writeFile(join(f.home, '.ssh', 'id_rsa'), 'secret');
+    await mkdir(join(f.home, 'notes'), { recursive: true });
+    await writeFile(join(f.home, 'notes', 'kept.txt'), 'kept');
+    const sneaky = join(f.workspace, 'sneaky');
+    await symlink(join(f.home, '.ssh'), sneaky);
+    await writeStoredGrants(f, [f.home, '/', f.data, join(f.home, '.ssh'), sneaky, granted]);
+
+    // Over-broad roots must never short-circuit into an unapproved write.
+    for (const target of [join(f.home, 'injected.txt'), join(f.data, 'injected.txt'), '/walla-ticket-03-injected.txt']) {
+      await assert.rejects(() => f.capability.execute(f.run(), {
+        name: 'fs_write', path: target, content: 'x',
+      }), error => {
+        assertStatus(error, 400);
+        return true;
+      }, `expected ${target} to stay outside the writable boundary`);
+    }
+    // Credential roots stay hard-blocked, whether read directly or via a grant-shaped symlink.
+    for (const target of [join(f.home, '.ssh', 'injected.txt'), join(sneaky, 'injected.txt')]) {
+      await assert.rejects(() => f.capability.execute(f.run(), {
+        name: 'fs_write', path: target, content: 'x',
+      }), error => {
+        assertStatus(error, 403);
+        return true;
+      }, `expected ${target} to stay hard-blocked`);
+    }
+    assert.equal(await readFile(join(f.home, '.ssh', 'id_rsa'), 'utf8'), 'secret');
+
+    await writeFile(join(f.home, 'trash-me.txt'), 'keep me');
+    await assert.rejects(() => f.capability.execute(f.run(), {
+      name: 'fs_trash', path: join(f.home, 'trash-me.txt'),
+    }), error => {
+      assertStatus(error, 403);
+      return true;
+    });
+    assert.equal(await readFile(join(f.home, 'trash-me.txt'), 'utf8'), 'keep me');
+
+    await assert.rejects(() => f.capability.assertRevealable({ path: join(f.home, 'notes', 'kept.txt') }), error => {
+      assertStatus(error, 403);
+      return true;
+    });
+    await assert.rejects(() => f.capability.assertRevealable({
+      taskId: TASK_ID, path: join(f.home, 'notes', 'kept.txt'),
+    }), error => {
+      assertStatus(error, 403);
+      return true;
+    });
+
+    const backupId = '0123456789abcdef0123456789abcdef';
+    const backupRoot = join(f.data, 'backups', TASK_ID);
+    await mkdir(backupRoot, { recursive: true });
+    await writeFile(join(backupRoot, `${backupId}.orig`), 'original');
+    await writeFile(join(backupRoot, `${backupId}.json`), JSON.stringify({
+      backupId, canonicalPath: await f.real(join(f.home, 'notes', 'kept.txt')),
+      sizeBytes: Buffer.byteLength('kept', 'utf8'), createdAt: new Date().toISOString(),
+    }));
+    await assert.rejects(() => f.capability.restoreBackup(TASK_ID, backupId), error => {
+      assertStatus(error, 403);
+      return true;
+    });
+    assert.equal(await readFile(join(f.home, 'notes', 'kept.txt'), 'utf8'), 'kept');
+    assert.equal(await readFile(join(backupRoot, `${backupId}.json`), 'utf8').then(raw => JSON.parse(raw).restoredAt ?? null), null);
+
+    const boundaries = await f.capability.resolveTaskBoundaries(TASK_ID, SESSION_ID);
+    assert.deepEqual(boundaries.writableGrants, [await f.real(granted)]);
+    assert.equal(f.approvals.length, 0, '失效的持久授权绝不触发审批或放宽边界');
+
+    const allowed = await f.capability.execute(f.run(), {
+      name: 'fs_write', path: join(granted, 'ok.txt'), content: 'ok',
+    });
+    assert.equal(allowed.error, undefined);
+    assert.equal(await readFile(join(granted, 'ok.txt'), 'utf8'), 'ok');
+    assert.equal(
+      await f.capability.assertRevealable({ path: join(granted, 'ok.txt') }),
+      await f.real(join(granted, 'ok.txt')),
+    );
+    assert.equal(f.approvals.length, 0, '合法子目录写入/定位仍免批');
+  } finally {
+    await f.close();
+  }
+});
+
+test('授权目录后来被替换为指向 ~/.ssh 的符号链接后立即从写入与恢复边界中失效', async () => {
+  const f = await grantFixture();
+  try {
+    const swapped = join(f.workspace, 'swapped');
+    await mkdir(swapped, { recursive: true });
+    await f.capability.addFolderGrant(swapped);
+    await mkdir(join(f.home, '.ssh'), { recursive: true });
+    await writeFile(join(f.home, '.ssh', 'id_rsa'), 'secret');
+
+    await rm(swapped, { recursive: true, force: true });
+    await symlink(join(f.home, '.ssh'), swapped);
+
+    const boundaries = await f.capability.resolveTaskBoundaries(TASK_ID, SESSION_ID);
+    assert.deepEqual(boundaries.writableGrants, [], '符号链接替换后的授权不得进入可写边界');
+    for (const target of [join(swapped, 'id_rsa'), join(swapped, 'injected.txt')]) {
+      await assert.rejects(() => f.capability.execute(f.run(), {
+        name: 'fs_write', path: target, content: 'x',
+      }), error => {
+        assertStatus(error, 403);
+        return true;
+      });
+      await assert.rejects(() => f.capability.assertRevealable({ path: target }), error => {
+        assertStatus(error, 403);
+        return true;
+      });
+    }
+    await assert.rejects(() => f.capability.execute(f.run(), {
+      name: 'fs_trash', path: join(swapped, 'id_rsa'),
+    }), error => {
+      assertStatus(error, 403);
+      return true;
+    });
+
+    const backupId = 'fedcba9876543210fedcba9876543210';
+    const backupRoot = join(f.data, 'backups', TASK_ID);
+    await mkdir(backupRoot, { recursive: true });
+    await writeFile(join(backupRoot, `${backupId}.orig`), 'restored');
+    await writeFile(join(backupRoot, `${backupId}.json`), JSON.stringify({
+      backupId, canonicalPath: await f.real(join(f.home, '.ssh', 'id_rsa')),
+      sizeBytes: Buffer.byteLength('secret', 'utf8'), createdAt: new Date().toISOString(),
+    }));
+    await assert.rejects(() => f.capability.restoreBackup(TASK_ID, backupId), error => {
+      assertStatus(error, 403);
+      return true;
+    });
+    assert.equal(await readFile(join(f.home, '.ssh', 'id_rsa'), 'utf8'), 'secret');
+    assert.equal(f.approvals.length, 0, '失效授权不得静默放行或弹审批');
   } finally {
     await f.close();
   }

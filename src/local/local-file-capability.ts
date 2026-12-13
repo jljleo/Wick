@@ -362,15 +362,12 @@ export class LocalFileCapability implements CapabilityAdapter {
       throw new UserError('该路径不在当前任务的产物或有效授权目录内。', 403);
     }
     if (insideArtifacts) return canonical.canonicalPath;
-    // Settings page reveal: any path inside a long-lived Folder Grant is managed by WALLA.
+    // Settings page reveal: any path inside a long-lived Folder Grant is managed by WALLA, but the
+    // stored list is re-validated exactly like the write boundary so hand-edited entries are inert.
     const persistent = this.preferences ? (await this.preferences.load()).folderGrants.map(grant => grant.path) : [];
-    for (const raw of persistent) {
-      try {
-        const root = (await this.guard.canonicalizeTarget(raw)).canonicalPath;
-        if (this.guard.isWithinRoot(canonical.canonicalPath, root)) return canonical.canonicalPath;
-      } catch {
-        // A grant whose folder vanished is simply not revealable.
-      }
+    const roots = await this.#sanitizeGrantRoots(persistent);
+    if (roots.some(root => this.guard.isWithinRoot(canonical.canonicalPath, root))) {
+      return canonical.canonicalPath;
     }
     throw new UserError('只能打开受管产物目录或有效授权文件夹内的路径。', 403);
   }
@@ -665,13 +662,28 @@ export class LocalFileCapability implements CapabilityAdapter {
     const stored = this.preferences
       ? (await this.preferences.load()).folderGrants.map(grant => grant.path)
       : [];
+    // `data/local-capabilities.json` is user-editable and granted folders can be replaced later.
+    // Re-validate every load so a hand-edited or symlink-swapped grant can never widen the
+    // writable boundary; invalid roots are silently inert (no logger is available here).
+    return this.#sanitizeGrantRoots([...stored, ...(this.#taskGrants.get(taskId) ?? [])]);
+  }
+
+  async #sanitizeGrantRoots(candidates: Iterable<string>): Promise<string[]> {
     const roots: string[] = [];
-    for (const raw of [...stored, ...(this.#taskGrants.get(taskId) ?? [])]) {
+    for (const raw of candidates) {
+      let root: string;
       try {
-        roots.push((await this.guard.canonicalizeTarget(raw)).canonicalPath);
+        root = (await this.guard.canonicalizeTarget(raw)).canonicalPath;
       } catch {
-        // A grant whose folder disappeared (or now resolves through a blocked symlink) is inert.
+        continue;
       }
+      try {
+        this.guard.assertGrantableRoot(root);
+        this.guard.assertNotHardBlocked(root);
+      } catch {
+        continue;
+      }
+      roots.push(root);
     }
     return [...new Set(roots)];
   }
