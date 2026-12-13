@@ -470,4 +470,3 @@ test('mcp:* 通道走统一 manifest、Zod strict 校验并返回脱敏快照', 
     await rm(harness.root, { recursive: true, force: true });
   }
 });
-
