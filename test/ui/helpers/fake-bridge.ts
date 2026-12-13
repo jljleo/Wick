@@ -16,6 +16,9 @@ import type {
   PickLocalFilesInput, StagedFileContextResult, StagedFileContextView,
 } from '../../../src/local/local-contract.ts';
 import type {
+  AddSkillDirInput, RevokeSkillDirInput, SkillsState, ToggleSkillInput,
+} from '../../../src/local/skill-contract.ts';
+import type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
 } from '../../../src/core/cognition-contract.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../../../src/core/cognition-settings.ts';
@@ -78,6 +81,13 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   screenshots = new Map<string, string>();
   stagedImages = new Map<string, StagedImageView>();
   stagedFileContexts = new Map<string, StagedFileContextView>();
+  skillsState: SkillsState = {
+    skills: this.workspace.skills.map(skill => ({ ...skill, source: 'builtin' as const, enabled: true })),
+    externalDirs: [],
+    conflicts: [],
+    diagnostics: [],
+    localSkillsDir: '/test/data/skills',
+  };
   /** Paths that the fake host must reject with an explicit reason (hard-blocked simulation). */
   blockedFileContextPaths = new Set<string>();
   pickedFileContextPaths: string[] = [];
@@ -456,6 +466,47 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
 
   pickLocalFiles(input: PickLocalFilesInput) {
     return this.stageFileContext({ scope: input.scope, ...(input.taskId ? { taskId: input.taskId } : {}), paths: this.pickedFileContextPaths });
+  }
+  private syncSkillWorkspace() {
+    this.workspace.skills = this.skillsState.skills
+      .filter(skill => skill.enabled)
+      .map(({ id, name, description }) => ({ id, name, description }));
+  }
+  getSkills() { return this.run('getSkills', [], () => clone(this.skillsState)); }
+  addSkillDir(input: AddSkillDirInput) {
+    return this.run('addSkillDir', [input], () => {
+      const path = input.path ?? '/test/external-skills';
+      if (!this.skillsState.externalDirs.some(directory => directory.path === path)) {
+        this.skillsState.externalDirs.push({ id: uuid(), path, addedAt: new Date().toISOString() });
+      }
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+  revokeSkillDir(input: RevokeSkillDirInput) {
+    return this.run('revokeSkillDir', [input], () => {
+      const exists = this.skillsState.externalDirs.some(directory => directory.id === input.dirId);
+      if (!exists) throw Object.assign(new Error('找不到该外部技能目录。'), { code: 'GOALLEAD_404' });
+      this.skillsState.externalDirs = this.skillsState.externalDirs.filter(directory => directory.id !== input.dirId);
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+  toggleSkill(input: ToggleSkillInput) {
+    return this.run('toggleSkill', [input], () => {
+      const skill = this.skillsState.skills.find(item => item.id === input.skillId);
+      if (!skill) throw Object.assign(new Error('找不到该技能，可能已被移除。'), { code: 'GOALLEAD_404' });
+      skill.enabled = input.enabled;
+      this.syncSkillWorkspace();
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+  refreshSkills() {
+    return this.run('refreshSkills', [], () => {
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
   }
 
   async cognitionInspect() {

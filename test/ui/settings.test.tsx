@@ -324,7 +324,7 @@ test('供应商目录默认折叠并按名称和 id 搜索', async () => {
   expect(screen.queryByText('供应商 0')).not.toBeInTheDocument();
 });
 
-test('本地文件仍展示即将推出，命令技能与 MCP 展示扁平分组壳与真实 MCP 控件', async () => {
+test('本地文件仍展示即将推出，命令技能与 MCP 展示真实技能与 MCP 控件', async () => {
   const fake = new FakeGoalLeadBridge(); await mount(fake, 'local-files');
   expect(screen.getByRole('heading', { name: '本地文件与授权' })).toBeInTheDocument();
   expect(screen.getByText('即将推出')).toBeInTheDocument();
@@ -335,12 +335,17 @@ test('本地文件仍展示即将推出，命令技能与 MCP 展示扁平分组
   for (const group of ['受控命令', '技能', 'MCP Server']) {
     expect(screen.getByRole('heading', { name: group })).toBeInTheDocument();
   }
-  // Ticket 06 起 MCP 区块拥有真实控件；默认无配置时不渲染任何启停开关。
+  // 技能区块已落地：内置 4 项各有启停开关，并提供刷新、打开目录与添加外部目录。
+  expect(screen.getAllByRole('checkbox')).toHaveLength(4);
+  for (const name of ['刷新技能', '打开技能目录', '添加外部目录']) {
+    expect(screen.getByRole('button', { name })).toBeInTheDocument();
+  }
+  // Ticket 06 起 MCP 区块拥有真实控件；默认无配置时不渲染任何服务启停开关。
   expect(screen.getByText(/尚未配置 MCP Server/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '导入' })).toBeInTheDocument();
   expect(screen.queryAllByRole('switch')).toHaveLength(0);
-  expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
-  expect(screen.queryAllByRole('button', { name: /添加|删除|信任并启用/ })).toHaveLength(0);
+  // 命令仍是分组壳，票 04 再挂载实操控件。
+  expect(screen.getByText(/总开关、OS 沙箱状态/)).toBeInTheDocument();
 });
 
 test('后台目录刷新时不锁定模型设置表单', async () => {

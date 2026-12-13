@@ -25,6 +25,9 @@ import type {
 import type { DesktopPermissions } from '../desktop/desktop-contract.ts';
 import type { PickLocalFilesInput, StageFileContextInput, StagedFileContextResult } from '../local/local-contract.ts';
 import type {
+  AddSkillDirInput, RevokeSkillDirInput, SkillsState, ToggleSkillInput,
+} from '../local/skill-contract.ts';
+import type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
 } from '../core/cognition-contract.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
@@ -61,7 +64,7 @@ export type BrowserTarget = FocusBrowserTabInput;
 export type OpenExternalUrlInput = { url: string };
 export type TestProviderConnectionInput = { provider: string; model: string };
 export type ConnectionTestResult = { ok: boolean; latencyMs: number; message: string };
-export type RevealAppDirectoryInput = { kind: 'data' | 'logs' };
+export type RevealAppDirectoryInput = { kind: 'data' | 'logs' | 'skills' };
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledrejection';
 
@@ -138,6 +141,11 @@ export interface GoalLeadApi {
   stageFileContext(input: StageFileContextInput): Promise<StagedFileContextResult>;
   discardFileContext(input: { id: string }): Promise<void>;
   pickLocalFiles(input: PickLocalFilesInput): Promise<StagedFileContextResult>;
+  getSkills(): Promise<SkillsState>;
+  addSkillDir(input: AddSkillDirInput): Promise<SkillsState>;
+  revokeSkillDir(input: RevokeSkillDirInput): Promise<SkillsState>;
+  toggleSkill(input: ToggleSkillInput): Promise<SkillsState>;
+  refreshSkills(): Promise<SkillsState>;
   getDesktopPermissions(): Promise<DesktopPermissions>;
   openAccessibilitySettings(): Promise<void>;
   stopDesktopControl(): Promise<boolean>;
