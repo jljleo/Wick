@@ -362,6 +362,27 @@ test('fs_read 以 256 KiB / 500 行分页，二进制返回元信息', async () 
   }
 });
 
+test('受管产物写入无需审批也不生成覆写备份，事件标记 artifact 作用域', async () => {
+  const f = await localFixture();
+  try {
+    const taskId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const run = f.run({ role: 'task', taskId });
+    const first = await f.capability.execute(run, { name: 'fs_write', path: 'notes.md', content: 'v1' });
+    const second = await f.capability.execute(run, { name: 'fs_write', path: 'notes.md', content: 'v2' });
+    assert.equal(first.event?.localFileAction?.scope, 'artifact');
+    assert.equal(second.event?.localFileAction?.path, 'notes.md');
+    assert.equal(second.event?.localFileAction?.backupId, undefined);
+    assert.equal(await readFile(join(f.data, 'artifacts', taskId, 'notes.md'), 'utf8'), 'v2');
+    await assert.rejects(() => stat(join(f.data, 'backups', taskId)), { code: 'ENOENT' });
+
+    const boundaries = await f.capability.resolveTaskBoundaries(taskId, run.session.sessionId);
+    assert.equal(boundaries.artifactDir, await realpathOrSelf(join(f.data, 'artifacts', taskId)));
+    assert.deepEqual(boundaries.writableGrants, []);
+  } finally {
+    await f.close();
+  }
+});
+
 test('resolveArtifactPath 仅解析本任务事件登记的受管产物', async () => {
   const f = await localFixture();
   try {

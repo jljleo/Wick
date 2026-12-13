@@ -536,6 +536,7 @@ export class HostApp {
       dataDirectory,
       guard: new PathBoundaryGuard({ dataDirectory }),
       preferences: new LocalCapabilitiesPreferences(dataDirectory),
+      trashItem: path => os.trashItem(path),
     });
     this.#lead = new Workbench({
       store: this.#store,
@@ -1151,6 +1152,25 @@ export class HostApp {
         screen: this.#screen ?? undefined,
         local: this.#local ?? undefined,
         showOpenDialog: options => os.showOpenDialog(options),
+        revealLocalPath: async input => {
+          const local = this.#local;
+          if (!local) throw new UserError('本地文件能力暂不可用。', 503);
+          const canonical = await local.assertRevealable(input);
+          if (input.mode === 'open') {
+            const openPath = os.shell.openPath;
+            if (typeof openPath !== 'function') {
+              throw new UserError('系统快速预览暂不可用。', 503);
+            }
+            const failure = await openPath(canonical);
+            if (failure) throw new UserError('无法预览该文件，请改用访达定位。', 503);
+            return;
+          }
+          const showItemInFolder = os.shell.showItemInFolder;
+          if (typeof showItemInFolder !== 'function') {
+            throw new UserError('系统访达定位暂不可用。', 503);
+          }
+          showItemInFolder(canonical);
+        },
         desktop: this.#desktopPort ?? undefined,
         stopDesktopControl: reason => this.emergencyStopDesktopControl(reason),
         autoContext: this.#autoContext ?? undefined,

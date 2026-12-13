@@ -3428,11 +3428,160 @@ test('Stage B：recover 按 artifact-<taskId> 标签还原受管产物隔离目�
     const moved = join(quarantine, `0-artifact-${f.task.id}`);
     await mkdir(moved, { recursive: true });
     await writeFile(join(moved, 'report.md'), '隔离中的产物');
+    const backups = join(quarantine, `1-backup-${f.task.id}`);
+    await mkdir(backups, { recursive: true });
+    await writeFile(join(backups, 'snapshot.json'), '{"backupId":"abc"}');
 
     await f.lead.recover();
 
     assert.equal(await readFile(join(f.root, 'data', 'artifacts', f.task.id, 'report.md'), 'utf8'), '隔离中的产物');
+    assert.equal(await readFile(join(f.root, 'data', 'backups', f.task.id, 'snapshot.json'), 'utf8'), '{"backupId":"abc"}');
     await assert.rejects(stat(quarantine), { code: 'ENOENT' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：Task 写未授权目录触发 Folder Grant 审批，拒绝不杀死任务，任务结束后临时授权失效', async () => {
+  const outputs: Array<Record<string, unknown>> = [];
+  let outside = '';
+  const runtime = new FakeRuntime(async turn => {
+    const write = async (content: string) => {
+      try {
+        outputs.push(await turn.onPeerAction({
+          kind: 'capability', capability: 'local_files',
+          action: { name: 'fs_write', path: outside, content },
+        }) as Record<string, unknown>);
+      } catch (error) {
+        outputs.push({ error: (error as Error).message });
+      }
+    };
+    await write(turn.text.includes('拒绝') ? 'rejected' : 'first');
+    return { text: '本次请求已完成。' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const projects = join(f.root, 'Projects', 'demo');
+    await mkdir(projects, { recursive: true });
+    outside = join(projects, 'notes.md');
+
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '写入外部目录' });
+    await until(() => f.store.agents.pending([f.sessionId]).some(event => event.approval?.capability === 'local_files'));
+    const requested = f.store.agents.pending([f.sessionId]).find(event => event.approval?.capability === 'local_files')!.approval!;
+    assert.deepEqual(requested.grantScopeOptions, ['task', 'persistent']);
+    assert.ok(requested.detailLines?.some(line => line.includes(outside)));
+    await f.lead.answerTaskApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: requested.approvalId, approved: true, grantScope: 'task',
+    });
+    await f.lead.wait(f.sessionId);
+    assert.equal(await readFile(outside, 'utf8'), 'first');
+    assert.deepEqual(outputs[0]?.error, undefined);
+    assert.equal((await f.local!.getState()).folderGrants.length, 0, '仅本次任务授权不落盘');
+
+    await f.lead.exitTask(f.task.id);
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '拒绝后继续' });
+    await until(() => f.store.agents.pending([f.sessionId]).some(event => event.approval?.capability === 'local_files'));
+    const second = f.store.agents.pending([f.sessionId]).find(event => event.approval?.capability === 'local_files')!.approval!;
+    assert.notEqual(second.approvalId, requested.approvalId, '任务结束后临时授权已失效，必须重新申请');
+    await f.lead.answerTaskApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: second.approvalId, approved: false,
+    });
+    await f.lead.wait(f.sessionId);
+    assert.match(outputs[1]?.error as string, /拒绝|授权/);
+    assert.equal(await readFile(outside, 'utf8'), 'first', '拒绝后文件保持原样');
+    assert.equal(f.lead.getTask(f.task.id).task.status, 'succeeded', '拒绝审批不杀死任务');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：Folder Grant 覆写只保留首份备份，恢复改前版本并记录事件，删除任务只清受管备份', async () => {
+  let target = '';
+  const runtime = new FakeRuntime(async turn => {
+    for (const content of ['第一版', '第二版', '第三版']) {
+      await turn.onPeerAction({
+        kind: 'capability', capability: 'local_files',
+        action: { name: 'fs_write', path: target, content },
+      });
+    }
+    await turn.onPeerAction({
+      kind: 'capability', capability: 'local_files',
+      action: { name: 'fs_write', path: 'artifact.md', content: '受管产物' },
+    });
+    return { text: '完成' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const projects = join(f.root, 'Projects', 'demo');
+    await mkdir(projects, { recursive: true });
+    target = join(projects, 'report.md');
+    await writeFile(target, '原始版本');
+    await f.lead.addLocalFolderGrant(projects);
+
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '整理授权文件夹' });
+    await f.lead.wait(f.sessionId);
+    assert.equal(await readFile(target, 'utf8'), '第三版');
+    assert.equal(await readFile(join(f.root, 'data', 'artifacts', f.task.id, 'artifact.md'), 'utf8'), '受管产物');
+
+    const backupRoot = join(f.root, 'data', 'backups', f.task.id);
+    const names = await readdir(backupRoot);
+    assert.equal(names.filter(name => name.endsWith('.orig')).length, 1);
+    const metadataName = names.find(name => name.endsWith('.json'));
+    assert.ok(metadataName);
+    const metadata = JSON.parse(await readFile(join(backupRoot, metadataName), 'utf8')) as {
+      backupId: string; canonicalPath: string;
+    };
+    assert.equal(metadata.canonicalPath, await realpathOr(target));
+    const restored = await f.lead.restoreLocalFileBackup({ taskId: f.task.id, backupId: metadata.backupId });
+    assert.equal(restored.path, await realpathOr(target));
+    assert.equal(await readFile(target, 'utf8'), '原始版本');
+    const events = f.store.agents.events([f.sessionId]);
+    const canonicalTarget = await realpathOr(target);
+    assert.ok(events.some(event => event.localFileAction?.action === 'restore'
+      && event.localFileAction.absolutePath === canonicalTarget));
+
+    await f.lead.deleteTask(f.task.id);
+    await assert.rejects(stat(join(f.root, 'data', 'artifacts', f.task.id)), { code: 'ENOENT' });
+    await assert.rejects(stat(backupRoot), { code: 'ENOENT' });
+    assert.equal(await readFile(target, 'utf8'), '原始版本', '删除任务绝不删除或回滚授权目录内的真实文件');
+    assert.equal((await f.local!.getState()).folderGrants.length, 1, '删除任务不撤销长期授权');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：recover 清空任务级 Folder Grant，重启后的写入重新要求审批', async () => {
+  let target = '';
+  const runtime = new FakeRuntime(async turn => {
+    await turn.onPeerAction({
+      kind: 'capability', capability: 'local_files',
+      action: { name: 'fs_write', path: target, content: '写入' },
+    });
+    return { text: '完成' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const directory = join(f.root, 'Projects', 'demo');
+    await mkdir(directory, { recursive: true });
+    target = join(directory, 'note.md');
+
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '第一次写入' });
+    await until(() => f.store.agents.pending([f.sessionId]).some(event => event.approval?.capability === 'local_files'));
+    const approval = f.store.agents.pending([f.sessionId]).find(event => event.approval?.capability === 'local_files')!.approval!;
+    await f.lead.answerTaskApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: approval.approvalId, approved: true, grantScope: 'task',
+    });
+    await f.lead.wait(f.sessionId);
+
+    await f.lead.recover();
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '第二次写入' });
+    await until(() => f.store.agents.pending([f.sessionId]).some(event => event.approval?.capability === 'local_files'));
+    const again = f.store.agents.pending([f.sessionId]).find(event => event.approval?.capability === 'local_files')!.approval!;
+    await f.lead.answerTaskApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: again.approvalId, approved: false,
+    });
+    await f.lead.wait(f.sessionId);
+    assert.equal(await readFile(target, 'utf8'), '写入');
   } finally {
     await f.close();
   }

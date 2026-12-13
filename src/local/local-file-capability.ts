@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import type { Stats } from 'node:fs';
+import { lstat, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { UserError, eventSchema } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
@@ -12,15 +13,25 @@ import type {
   CapabilitySession,
 } from '../core/capability-hub.ts';
 import {
+  DEFAULT_LOCAL_CAPABILITIES_SETTINGS,
   LOCAL_FILE_READ_TOOL_IDS,
   LOCAL_FILES_CAPABILITY_ID,
+  MAX_AUTO_BACKUP_BYTES,
   MAX_READ_BYTES,
   MAX_READ_LINES,
+  fileBackupSchema,
+  localCapabilitiesStateSchema,
   localFileToolActionSchema,
   pickLocalFilesInputSchema,
+  restoreFileBackupResultSchema,
   stageFileContextInputSchema,
   stagedFileContextResultSchema,
+  type FileBackup,
+  type LocalCapabilitiesState,
+  type LocalFileApprovalDecision,
+  type LocalFileApprovalRequest,
   type PickLocalFilesInput,
+  type RestoreFileBackupResult,
   type StageFileContextInput,
   type StagedFileContextResult,
   type StagedFileContextView,
@@ -33,7 +44,23 @@ type StagedEntry = {
   canonicalPath: string;
   isDirectory: boolean;
   stagedAt: number;
+  scope: 'companion' | 'workbench' | 'task';
+  taskId: string | null;
 };
+
+type WriteTarget = {
+  path: string;
+  scope: 'artifact' | 'grant';
+  /** Artifact root for relative event paths, or the effective Folder Grant root. */
+  root: string;
+  artifactRoot: string;
+};
+
+type ApprovalHandler = (
+  run: CapabilityRun,
+  request: LocalFileApprovalRequest,
+) => Promise<LocalFileApprovalDecision>;
+
 
 const BINARY_EXTENSIONS: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
@@ -84,7 +111,11 @@ export interface LocalFileCapabilityOptions {
   guard?: PathBoundaryGuard;
   preferences?: LocalCapabilitiesPreferences;
   stagedTtlMs?: number;
+  /** OS Trash port; `fs_trash` fails closed when it is absent. Never replaced with rm/unlink. */
+  trashItem?: (path: string) => Promise<void>;
 }
+
+const BACKUP_ID_PATTERN = /^[0-9a-f]{8,64}$/i;
 
 /**
  * Main-process owner of read-only local file Context and per-Task managed artifacts.
@@ -97,7 +128,14 @@ export class LocalFileCapability implements CapabilityAdapter {
   readonly #dataDirectory: string;
   readonly #staged = new Map<string, StagedEntry>();
   readonly #runEvents = new Map<string, { sessionId: string; event: AgentEvent }>();
+  /** Task-scoped Folder Grants live only in memory and die with the Task or the app. */
+  readonly #taskGrants = new Map<string, Set<string>>();
+  /** Per-canonical-path write locks; released on throw so one failure cannot wedge a path. */
+  readonly #writeLocks = new Map<string, Promise<void>>();
   readonly #stagedTtlMs: number;
+  readonly #trashItem: ((path: string) => Promise<void>) | null;
+  #approvalHandler: ApprovalHandler | null = null;
+  #grantMutations: Promise<unknown> = Promise.resolve();
   #cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(input: LocalFileCapabilityOptions) {
@@ -105,11 +143,18 @@ export class LocalFileCapability implements CapabilityAdapter {
     this.guard = input.guard ?? new PathBoundaryGuard({ dataDirectory: input.dataDirectory });
     this.preferences = input.preferences ?? null;
     this.#stagedTtlMs = input.stagedTtlMs ?? defaultStagedTtlMs;
+    this.#trashItem = input.trashItem ?? null;
     if (this.#stagedTtlMs > 0) {
       this.#cleanupTimer = setInterval(() => this.#evictExpired(), this.#stagedTtlMs);
       this.#cleanupTimer.unref?.();
     }
   }
+
+  /** Workbench bridges this to `InterventionCoordinator.awaitApproval`; no Electron import here. */
+  setApprovalHandler(handler: ApprovalHandler | null): void {
+    this.#approvalHandler = handler;
+  }
+
 
   async stage(input: StageFileContextInput): Promise<StagedFileContextResult> {
     const parsed = parseOrThrow(() => stageFileContextInputSchema.parse(input), '附带的本地文件数量或格式无效。');
@@ -141,6 +186,7 @@ export class LocalFileCapability implements CapabilityAdapter {
       };
       this.#staged.set(view.id, {
         view, canonicalPath: canonical.canonicalPath, isDirectory: canonical.isDirectory, stagedAt: Date.now(),
+        scope: parsed.scope, taskId: parsed.scope === 'task' ? parsed.taskId ?? null : null,
       });
       items.push(view);
     }
@@ -175,6 +221,158 @@ export class LocalFileCapability implements CapabilityAdapter {
     const paths = await dialog({ title: parsed.mode === 'directory' ? '选择要附加的本地文件夹' : '选择要附加的本地文件', properties });
     if (!paths.length) return { items: [], rejected: [] };
     return this.stage({ scope: parsed.scope, ...(parsed.taskId ? { taskId: parsed.taskId } : {}), paths });
+  }
+
+  /** Renderer-facing local settings snapshot; canonical paths only, never credentials. */
+  async getState(): Promise<LocalCapabilitiesState> {
+    const settings = this.preferences
+      ? await this.preferences.load()
+      : structuredClone(DEFAULT_LOCAL_CAPABILITIES_SETTINGS);
+    return localCapabilitiesStateSchema.parse({
+      artifactRoot: join(this.#dataDirectory, 'artifacts'),
+      folderGrants: settings.folderGrants,
+      commandsEnabled: settings.commandsEnabled,
+      externalSkillDirs: settings.externalSkillDirs,
+    });
+  }
+
+  /** Settings page: validates a picker path and persists it as a long-lived Folder Grant. */
+  async addFolderGrant(rawPath: string): Promise<LocalCapabilitiesState> {
+    await this.#grantMutation(async () => {
+      const preferences = this.#requirePreferences();
+      const canonical = await this.guard.canonicalizeTarget(rawPath);
+      if (!canonical.exists) throw new UserError('请选择一个已存在的文件夹。', 400);
+      if (!canonical.isDirectory) throw new UserError('只能授权文件夹，不能授权单个文件。', 400);
+      this.guard.assertGrantableRoot(canonical.canonicalPath);
+      this.guard.assertNotHardBlocked(canonical.canonicalPath);
+      const settings = await preferences.load();
+      if (settings.folderGrants.some(grant => grant.path === canonical.canonicalPath)) {
+        throw new UserError('该文件夹已在授权列表中。', 409);
+      }
+      await preferences.set({
+        folderGrants: [...settings.folderGrants, {
+          id: randomUUID(), path: canonical.canonicalPath, addedAt: new Date().toISOString(),
+        }],
+      });
+    });
+    return this.getState();
+  }
+
+  async revokeFolderGrant(grantId: string): Promise<LocalCapabilitiesState> {
+    await this.#grantMutation(async () => {
+      const preferences = this.#requirePreferences();
+      const settings = await preferences.load();
+      if (!settings.folderGrants.some(grant => grant.id === grantId)) {
+        throw new UserError('找不到该文件夹授权，可能已经撤销。', 404);
+      }
+      await preferences.set({ folderGrants: settings.folderGrants.filter(grant => grant.id !== grantId) });
+    });
+    return this.getState();
+  }
+
+  /** Task end / archive / delete / restart: task-scoped grants never linger. */
+  clearTaskGrants(taskId: string): void {
+    this.#taskGrants.delete(taskId);
+  }
+
+  clearAllTaskGrants(): void {
+    this.#taskGrants.clear();
+  }
+
+  /** Read-only boundary query shared with `CommandCapability` (ticket 04). */
+  async resolveTaskBoundaries(taskId: string, _sessionId: string): Promise<{
+    artifactDir: string;
+    writableGrants: string[];
+    readableContexts: string[];
+  }> {
+    this.#evictExpired();
+    const artifactDir = (await this.guard.canonicalizeTarget(this.#artifactRootPath(taskId))).canonicalPath;
+    const writableGrants = await this.#effectiveGrantRoots(taskId);
+    const readableContexts = [...new Set(
+      [...this.#staged.values()]
+        .filter(entry => entry.taskId === null || entry.taskId === taskId)
+        .map(entry => entry.canonicalPath),
+    )];
+    return { artifactDir, writableGrants, readableContexts };
+  }
+
+  /** Serialises mutations of one canonical path; separate paths stay concurrent. */
+  withPathWriteLock<T>(canonicalPath: string, fn: () => Promise<T>): Promise<T> {
+    const key = this.guard.canonicalizeTarget(canonicalPath).then(target => target.canonicalPath);
+    return key.then(path => {
+      const previous = this.#writeLocks.get(path) ?? Promise.resolve();
+      const run = previous.catch(() => {}).then(fn);
+      const tail = run.then(() => {}, () => {});
+      this.#writeLocks.set(path, tail);
+      return run.finally(() => {
+        if (this.#writeLocks.get(path) === tail) this.#writeLocks.delete(path);
+      });
+    });
+  }
+
+  /** One-click restore of the first-overwrite snapshot, re-validating ownership and boundaries. */
+  async restoreBackup(taskId: string, backupId: string): Promise<RestoreFileBackupResult> {
+    const record = await this.#readBackup(taskId, backupId);
+    const canonical = await this.guard.canonicalizeTarget(record.canonicalPath);
+    if (canonical.canonicalPath !== record.canonicalPath) {
+      throw new UserError('备份目标已被符号链接替换，拒绝恢复。', 403);
+    }
+    this.guard.assertNotHardBlocked(canonical.canonicalPath);
+    const grants = await this.#effectiveGrantRoots(taskId);
+    if (!grants.some(root => this.guard.isWithinRoot(canonical.canonicalPath, root))) {
+      throw new UserError('备份目标已不在有效文件夹授权范围内。', 403);
+    }
+    const existing = await lstat(canonical.canonicalPath).catch(() => null);
+    if (existing?.isDirectory()) throw new UserError('备份目标现在是文件夹，无法恢复。', 409);
+    const bytes = await readFile(this.#backupOriginalPath(taskId, backupId)).catch(() => null);
+    if (!bytes) throw new UserError('备份原始副本不存在，无法恢复。', 404);
+    if (bytes.length !== record.sizeBytes) throw new UserError('备份原始副本已损坏，拒绝恢复。', 500);
+    const restoredAt = new Date().toISOString();
+    const result = await this.withPathWriteLock(canonical.canonicalPath, async () => {
+      await mkdir(dirname(canonical.canonicalPath), { recursive: true, mode: 0o700 });
+      const temporary = `${canonical.canonicalPath}.${randomUUID()}.restore`;
+      await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
+      try {
+        await rename(temporary, canonical.canonicalPath);
+      } catch (error) {
+        // Only our own temp file is ever unlinked; the capability never unlinks user files.
+        await unlink(temporary).catch(() => {});
+        throw error;
+      }
+      await writeFile(this.#backupMetadataPath(taskId, backupId),
+        `${JSON.stringify({ ...record, restoredAt }, null, 2)}\n`, { mode: 0o600 });
+      return restoreFileBackupResultSchema.parse({
+        path: canonical.canonicalPath, sizeBytes: bytes.length, restoredAt,
+      });
+    });
+    return result;
+  }
+
+  /** Reveal/Quick Look guard: managed artifact paths, registered artifacts or effective grants only. */
+  async assertRevealable(input: { taskId?: string; path: string }): Promise<string> {
+    const canonical = await this.guard.canonicalizeTarget(input.path);
+    this.guard.assertNotHardBlocked(canonical.canonicalPath);
+    const artifactsRoot = (await this.guard.canonicalizeTarget(join(this.#dataDirectory, 'artifacts'))).canonicalPath;
+    const insideArtifacts = this.guard.isWithinRoot(canonical.canonicalPath, artifactsRoot);
+    if (input.taskId) {
+      const taskRoot = (await this.guard.canonicalizeTarget(this.#artifactRootPath(input.taskId))).canonicalPath;
+      if (insideArtifacts && this.guard.isWithinRoot(canonical.canonicalPath, taskRoot)) return canonical.canonicalPath;
+      const grants = await this.#effectiveGrantRoots(input.taskId);
+      if (grants.some(root => this.guard.isWithinRoot(canonical.canonicalPath, root))) return canonical.canonicalPath;
+      throw new UserError('该路径不在当前任务的产物或有效授权目录内。', 403);
+    }
+    if (insideArtifacts) return canonical.canonicalPath;
+    // Settings page reveal: any path inside a long-lived Folder Grant is managed by WALLA.
+    const persistent = this.preferences ? (await this.preferences.load()).folderGrants.map(grant => grant.path) : [];
+    for (const raw of persistent) {
+      try {
+        const root = (await this.guard.canonicalizeTarget(raw)).canonicalPath;
+        if (this.guard.isWithinRoot(canonical.canonicalPath, root)) return canonical.canonicalPath;
+      } catch {
+        // A grant whose folder vanished is simply not revealable.
+      }
+    }
+    throw new UserError('只能打开受管产物目录或有效授权文件夹内的路径。', 403);
   }
 
   formatContextPrompt(context: unknown): string | null {
@@ -253,6 +451,7 @@ export class LocalFileCapability implements CapabilityAdapter {
       case 'fs_write': return this.#write(run, request);
       case 'fs_edit': return this.#edit(run, request);
       case 'fs_move': return this.#move(run, request);
+      case 'fs_trash': return this.#trash(run, request.path);
     }
   }
 
@@ -264,6 +463,7 @@ export class LocalFileCapability implements CapabilityAdapter {
     const action = input.event.localFileAction;
     if (!action?.path) return null;
     if (action.outcome !== 'completed') return null;
+    if (action.scope === 'grant') return null;
     if (input.event.agentId !== input.session.sessionId) throw new UserError('该本地产物不属于当前任务。', 403);
     if (input.path !== action.path) {
       throw new UserError('该本地产物未登记在当前任务事件中。', 403);
@@ -298,6 +498,9 @@ export class LocalFileCapability implements CapabilityAdapter {
     this.#cleanupTimer = null;
     this.#staged.clear();
     this.#runEvents.clear();
+    this.#taskGrants.clear();
+    this.#writeLocks.clear();
+    this.#approvalHandler = null;
   }
 
   #evictExpired(now = Date.now()): void {
@@ -355,14 +558,149 @@ export class LocalFileCapability implements CapabilityAdapter {
     return canonical.canonicalPath;
   }
 
-  async #resolveWritePath(run: CapabilityRun, raw: string, root: string): Promise<string> {
-    const candidate = isAbsolute(raw) ? raw : join(root, raw);
+  /**
+   * Resolves a write target to the Artifact dir or an effective Folder Grant. A target outside both
+   * opens a Folder Grant Approval; an over-broad root or hard-blocked path fails before any prompt.
+   */
+  async #resolveWriteTarget(run: CapabilityRun, raw: string): Promise<WriteTarget> {
+    const artifactRoot = await this.#artifactRoot(run, true);
+    const relative = !isAbsolute(raw);
+    const candidate = relative ? join(artifactRoot, raw) : raw;
     const canonical = await this.guard.canonicalizeTarget(candidate);
     this.guard.assertNotHardBlocked(canonical.canonicalPath);
-    if (!this.guard.isWithinRoot(canonical.canonicalPath, root) || canonical.canonicalPath === root) {
-      throw new UserError('只能写入当前任务的受管产物目录。', 403);
+    if (this.guard.isWithinRoot(canonical.canonicalPath, artifactRoot)
+      && canonical.canonicalPath !== artifactRoot) {
+      return { path: canonical.canonicalPath, scope: 'artifact', root: artifactRoot, artifactRoot };
     }
-    return canonical.canonicalPath;
+    // A relative path is always Artifact-relative; only an explicit absolute path may leave it.
+    if (relative) throw new UserError('相对路径只能写入当前任务的受管产物目录。', 403);
+    // Grant roots are rejected before the hard-block list, so an over-broad root is always a 400.
+    const targetInfo = await lstat(canonical.canonicalPath).catch(() => null);
+    const directory = await this.guard.canonicalizeTarget(
+      targetInfo?.isDirectory() ? canonical.canonicalPath : dirname(canonical.canonicalPath),
+    );
+    if (!directory.exists || !directory.isDirectory) {
+      throw new UserError('目标目录不存在，无法申请文件夹授权。', 404);
+    }
+    this.guard.assertGrantableRoot(directory.canonicalPath);
+    this.guard.assertNotHardBlocked(canonical.canonicalPath);
+    const grantRoot = await this.#ensureFolderGrant(run, canonical.canonicalPath);
+    return { path: canonical.canonicalPath, scope: 'grant', root: grantRoot, artifactRoot };
+  }
+
+  async #resolveTrashable(run: CapabilityRun, raw: string): Promise<WriteTarget> {
+    const artifactRoot = await this.#artifactRoot(run, false);
+    const candidate = isAbsolute(raw) ? raw : join(artifactRoot, raw);
+    const canonical = await this.guard.canonicalizeTarget(candidate);
+    this.guard.assertNotHardBlocked(canonical.canonicalPath);
+    const info = await lstat(canonical.canonicalPath).catch(() => null);
+    if (!info) throw new UserError('要删除的本地文件不存在。', 404);
+    if (this.guard.isWithinRoot(canonical.canonicalPath, artifactRoot)
+      && canonical.canonicalPath !== artifactRoot) {
+      return { path: canonical.canonicalPath, scope: 'artifact', root: artifactRoot, artifactRoot };
+    }
+    const taskId = this.#requireTaskId(run);
+    const grants = await this.#effectiveGrantRoots(taskId);
+    const grantRoot = grants.find(root => canonical.canonicalPath !== root
+      && this.guard.isWithinRoot(canonical.canonicalPath, root));
+    if (!grantRoot) {
+      throw new UserError('只能删除受管产物目录或已授权文件夹内的文件。', 403);
+    }
+    return { path: canonical.canonicalPath, scope: 'grant', root: grantRoot, artifactRoot };
+  }
+
+  async #ensureFolderGrant(run: CapabilityRun, target: string): Promise<string> {
+    const taskId = this.#requireTaskId(run);
+    const roots = await this.#effectiveGrantRoots(taskId);
+    const existing = roots.find(root => target !== root && this.guard.isWithinRoot(target, root));
+    if (existing) return existing;
+    const targetInfo = await lstat(target).catch(() => null);
+    const directory = await this.guard.canonicalizeTarget(targetInfo?.isDirectory() ? target : dirname(target));
+    if (!directory.exists || !directory.isDirectory) {
+      throw new UserError('目标目录不存在，无法申请文件夹授权。', 404);
+    }
+    this.guard.assertGrantableRoot(directory.canonicalPath);
+    this.guard.assertNotHardBlocked(directory.canonicalPath);
+    const handler = this.#approvalHandler;
+    if (!handler) throw new UserError('本地文件审批暂不可用。', 503);
+    const decision = await handler(run, {
+      actionSummary: `允许后台任务写入 ${labelFor(directory.canonicalPath)}`,
+      targetApp: '访达',
+      riskReason: '后台任务需要在你显式授权后才能写入受管产物目录之外的本地文件。',
+      detailLines: [
+        `目标文件：${target.slice(0, 300)}`,
+        `授权目录：${directory.canonicalPath.slice(0, 300)}`,
+        '仅本次任务：任务结束或 WALLA 重启后自动失效。',
+        '长期授权：写入设置页的授权列表，可随时撤销。',
+      ],
+      grantScopeOptions: ['task', 'persistent'],
+    });
+    run.signal.throwIfAborted();
+    if (!decision.approved) throw new UserError('已拒绝本次文件夹授权，未修改任何文件。', 403);
+    if (decision.grantScope === 'persistent') await this.#persistFolderGrant(directory.canonicalPath);
+    else this.#addTaskGrant(taskId, directory.canonicalPath);
+    return directory.canonicalPath;
+  }
+
+  async #persistFolderGrant(canonicalPath: string): Promise<void> {
+    await this.#grantMutation(async () => {
+      const preferences = this.#requirePreferences();
+      const settings = await preferences.load();
+      if (settings.folderGrants.some(grant => grant.path === canonicalPath)) return;
+      await preferences.set({
+        folderGrants: [...settings.folderGrants, {
+          id: randomUUID(), path: canonicalPath, addedAt: new Date().toISOString(),
+        }],
+      });
+    });
+  }
+
+  #addTaskGrant(taskId: string, canonicalPath: string): void {
+    const grants = this.#taskGrants.get(taskId) ?? new Set<string>();
+    grants.add(canonicalPath);
+    this.#taskGrants.set(taskId, grants);
+  }
+
+  async #effectiveGrantRoots(taskId: string): Promise<string[]> {
+    const stored = this.preferences
+      ? (await this.preferences.load()).folderGrants.map(grant => grant.path)
+      : [];
+    const roots: string[] = [];
+    for (const raw of [...stored, ...(this.#taskGrants.get(taskId) ?? [])]) {
+      try {
+        roots.push((await this.guard.canonicalizeTarget(raw)).canonicalPath);
+      } catch {
+        // A grant whose folder disappeared (or now resolves through a blocked symlink) is inert.
+      }
+    }
+    return [...new Set(roots)];
+  }
+
+  #requirePreferences(): LocalCapabilitiesPreferences {
+    if (!this.preferences) throw new UserError('本地能力设置暂不可用。', 503);
+    return this.preferences;
+  }
+
+  #requireTaskId(run: CapabilityRun): string {
+    if (run.role !== 'task' || !run.taskId) throw new UserError('当前角色没有可写的受管目录。', 403);
+    return run.taskId;
+  }
+
+  #grantMutation<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.#grantMutations.catch(() => {}).then(fn);
+    this.#grantMutations = next.then(() => {}, () => {});
+    return next;
+  }
+
+  async #approval(
+    run: CapabilityRun,
+    request: LocalFileApprovalRequest,
+  ): Promise<LocalFileApprovalDecision> {
+    const handler = this.#approvalHandler;
+    if (!handler) throw new UserError('本地文件审批暂不可用。', 503);
+    const decision = await handler(run, request);
+    run.signal.throwIfAborted();
+    return decision;
   }
 
   async #list(run: CapabilityRun, rawPath: string | undefined, depth: number): Promise<CapabilityOutcome> {
@@ -508,65 +846,238 @@ export class LocalFileCapability implements CapabilityAdapter {
   }
 
   async #write(run: CapabilityRun, request: { path: string; content: string; overwrite?: boolean }): Promise<CapabilityOutcome> {
-    const root = await this.#artifactRoot(run, true);
-    const path = await this.#resolveWritePath(run, request.path, root);
-    const existing = await lstat(path).catch(() => null);
+    const target = await this.#resolveWriteTarget(run, request.path);
+    const existing = await lstat(target.path).catch(() => null);
     if (existing?.isDirectory()) throw new UserError('目标路径是目录，不能写入文件。', 400);
     if (existing && request.overwrite === false) throw new UserError('目标文件已存在。', 409);
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    await writeFile(path, request.content, { mode: 0o600 });
-    const relativePath = relativeEventPath(this.guard.relativeWithinRoot(path, root) ?? '');
     const bytes = Buffer.byteLength(request.content, 'utf8');
-    return {
-      event: eventSchema.parse({
-        kind: 'status', text: `已写入受管产物 ${relativePath}（${bytes} 字节）。`, exitCode: null,
-        localFileAction: { action: 'write', outcome: 'completed', path: relativePath, summary: `写入 ${relativePath}（${bytes} 字节）` },
-      }),
-      data: { path: relativePath, bytes },
-    };
+    return this.withPathWriteLock(target.path, async () => {
+      const backup = await this.#prepareOverwrite(run, target);
+      await mkdir(dirname(target.path), { recursive: true, mode: 0o700 });
+      await this.#revalidate(target);
+      await writeFile(target.path, request.content, { mode: 0o600 });
+      const display = this.#displayPath(target);
+      return {
+        event: this.#actionEvent(target, 'write', `已写入本地文件 ${display}（${bytes} 字节）。`, {
+          sizeBytes: bytes, ...backup,
+        }),
+        data: { path: display, bytes, scope: target.scope, ...backup },
+      };
+    });
   }
 
   async #edit(run: CapabilityRun, request: { path: string; oldText: string; newText: string; replaceAll?: boolean }): Promise<CapabilityOutcome> {
-    const root = await this.#artifactRoot(run, true);
-    const path = await this.#resolveWritePath(run, request.path, root);
-    const info = await stat(path).catch(() => null);
-    if (!info?.isFile()) throw new UserError('要编辑的受管文件不存在。', 404);
-    if (info.size > MAX_READ_BYTES * 4) throw new UserError('要编辑的文件过大，请拆分后再试。', 413);
-    const bytes = await readFile(path);
-    if (looksBinary(bytes)) throw new UserError('二进制文件不支持文本编辑。', 415);
-    const text = bytes.toString('utf8');
-    if (!text.includes(request.oldText)) throw new UserError('未找到要替换的原文。', 404);
-    const next = request.replaceAll
-      ? text.split(request.oldText).join(request.newText)
-      : text.replace(request.oldText, request.newText);
-    await writeFile(path, next, { mode: 0o600 });
-    const relativePath = relativeEventPath(this.guard.relativeWithinRoot(path, root) ?? '');
-    const replacements = request.replaceAll ? text.split(request.oldText).length - 1 : 1;
-    return {
-      event: eventSchema.parse({
-        kind: 'status', text: `已编辑受管产物 ${relativePath}（${replacements} 处替换）。`, exitCode: null,
-        localFileAction: { action: 'edit', outcome: 'completed', path: relativePath, summary: `编辑 ${relativePath}（${replacements} 处替换）` },
-      }),
-      data: { path: relativePath, replacements, bytes: Buffer.byteLength(next, 'utf8') },
-    };
+    const target = await this.#resolveWriteTarget(run, request.path);
+    const initial = await stat(target.path).catch(() => null);
+    if (!initial?.isFile()) throw new UserError('要编辑的本地文件不存在。', 404);
+    if (initial.size > MAX_READ_BYTES * 4) throw new UserError('要编辑的文件过大，请拆分后再试。', 413);
+    return this.withPathWriteLock(target.path, async () => {
+      const info = await stat(target.path).catch(() => null);
+      if (!info?.isFile()) throw new UserError('要编辑的本地文件不存在。', 404);
+      const bytes = await readFile(target.path);
+      if (looksBinary(bytes)) throw new UserError('二进制文件不支持文本编辑。', 415);
+      const text = bytes.toString('utf8');
+      if (!text.includes(request.oldText)) throw new UserError('未找到要替换的原文。', 404);
+      const next = request.replaceAll
+        ? text.split(request.oldText).join(request.newText)
+        : text.replace(request.oldText, request.newText);
+      const backup = await this.#prepareOverwrite(run, target, info);
+      await this.#revalidate(target);
+      await writeFile(target.path, next, { mode: 0o600 });
+      const replacements = request.replaceAll ? text.split(request.oldText).length - 1 : 1;
+      const display = this.#displayPath(target);
+      return {
+        event: this.#actionEvent(target, 'edit', `已编辑本地文件 ${display}（${replacements} 处替换）。`, {
+          sizeBytes: Buffer.byteLength(next, 'utf8'), ...backup,
+        }),
+        data: { path: display, replacements, bytes: Buffer.byteLength(next, 'utf8'), scope: target.scope, ...backup },
+      };
+    });
   }
 
   async #move(run: CapabilityRun, request: { from: string; to: string }): Promise<CapabilityOutcome> {
-    const root = await this.#artifactRoot(run, true);
-    const from = await this.#resolveWritePath(run, request.from, root);
-    const to = await this.#resolveWritePath(run, request.to, root);
-    const info = await lstat(from).catch(() => null);
-    if (!info) throw new UserError('要移动的受管文件不存在。', 404);
-    if (await lstat(to).then(() => true).catch(() => false)) throw new UserError('目标路径已存在。', 409);
-    await mkdir(dirname(to), { recursive: true, mode: 0o700 });
-    await rename(from, to);
-    const relativePath = relativeEventPath(this.guard.relativeWithinRoot(to, root) ?? '');
+    const from = await this.#resolveWriteTarget(run, request.from);
+    const to = await this.#resolveWriteTarget(run, request.to);
+    const info = await lstat(from.path).catch(() => null);
+    if (!info) throw new UserError('要移动的本地文件不存在。', 404);
+    if (await lstat(to.path).then(() => true).catch(() => false)) {
+      throw new UserError('目标路径已存在。', 409);
+    }
+    // Lock both canonical paths in a stable order so opposite moves cannot deadlock.
+    const [first, second] = from.path <= to.path ? [from.path, to.path] : [to.path, from.path];
+    return this.withPathWriteLock(first, () => this.withPathWriteLock(second, async () => {
+      if (await lstat(to.path).then(() => true).catch(() => false)) {
+        throw new UserError('目标路径已存在。', 409);
+      }
+      if (from.scope === 'grant' && info.isFile()) await this.#prepareOverwrite(run, from, info);
+      await mkdir(dirname(to.path), { recursive: true, mode: 0o700 });
+      await this.#revalidate(to);
+      await rename(from.path, to.path);
+      const display = this.#displayPath(to);
+      return {
+        event: this.#actionEvent(to, 'move', `已移动本地文件到 ${display}。`, {
+          sizeBytes: info.size,
+        }),
+        data: { path: display, scope: to.scope },
+      };
+    }));
+  }
+
+  async #trash(run: CapabilityRun, raw: string): Promise<CapabilityOutcome> {
+    const target = await this.#resolveTrashable(run, raw);
+    const trashItem = this.#trashItem;
+    if (!trashItem) throw new UserError('系统废纸篓暂不可用。', 503);
+    const info = await lstat(target.path).catch(() => null);
+    if (!info) throw new UserError('要删除的本地文件不存在。', 404);
+    const decision = await this.#approval(run, {
+      actionSummary: `将 ${labelFor(target.path)} 移入废纸篓`,
+      targetApp: '访达',
+      riskReason: '删除文件不可直接撤销；本操作会把文件移入系统废纸篓。',
+      detailLines: [
+        `目标：${target.path.slice(0, 300)}`,
+        '文件将从原位置移除；可在访达「废纸篓」中还原。',
+      ],
+    });
+    if (!decision.approved) throw new UserError('已拒绝本次删除，文件未改动。', 403);
+    await trashItem(target.path);
+    const display = this.#displayPath(target);
     return {
-      event: eventSchema.parse({
-        kind: 'status', text: `已移动受管产物到 ${relativePath}。`, exitCode: null,
-        localFileAction: { action: 'move', outcome: 'completed', path: relativePath, summary: `移动到 ${relativePath}` },
+      event: this.#actionEvent(target, 'trash', `已将本地文件 ${display} 移入系统废纸篓。`, {
+        sizeBytes: info.size,
       }),
-      data: { path: relativePath },
+      data: { path: display, trashed: true, scope: target.scope },
     };
+  }
+
+  /** First-overwrite snapshot; files above the limit degrade to a per-action Approval instead. */
+  async #prepareOverwrite(
+    run: CapabilityRun,
+    target: WriteTarget,
+    info: Stats | null = null,
+  ): Promise<{ backupId?: string }> {
+    const taskId = this.#requireTaskId(run);
+    const current = info ?? await lstat(target.path).catch(() => null);
+    if (target.scope !== 'grant') return {};
+    if (!current?.isFile()) {
+      const existing = await this.#findBackup(taskId, target.path);
+      return existing ? { backupId: existing.backupId } : {};
+    }
+    if (current.size > MAX_AUTO_BACKUP_BYTES) {
+      const decision = await this.#approval(run, {
+        actionSummary: `覆写超过 50 MiB 的文件 ${labelFor(target.path)}`,
+        targetApp: '访达',
+        riskReason: '该文件超过自动备份阈值，覆写后无法一键恢复。',
+        detailLines: [
+          `目标文件：${target.path.slice(0, 300)}`,
+          `文件大小：${current.size} 字节`,
+          '文件超过 50 MiB，无法自动备份，覆写不可一键恢复。',
+        ],
+      });
+      if (!decision.approved) throw new UserError('已拒绝本次覆写，原文件未改动。', 403);
+      return {};
+    }
+    const backup = await this.#ensureBackup(taskId, target.path, current.size);
+    return { backupId: backup.backupId };
+  }
+
+  #displayPath(target: WriteTarget): string {
+    if (target.scope === 'grant') return target.path;
+    return relativeEventPath(this.guard.relativeWithinRoot(target.path, target.artifactRoot) ?? '');
+  }
+
+  #actionEvent(
+    target: WriteTarget,
+    action: 'write' | 'edit' | 'move' | 'trash' | 'restore',
+    text: string,
+    extra: { backupId?: string; sizeBytes?: number },
+  ): AgentEvent {
+    const display = this.#displayPath(target);
+    const localFileAction = target.scope === 'grant'
+      ? { action, outcome: 'completed' as const, scope: 'grant' as const, absolutePath: target.path, ...extra }
+      : { action, outcome: 'completed' as const, scope: 'artifact' as const, path: display, ...extra };
+    return eventSchema.parse({
+      kind: 'status', text, exitCode: null,
+      localFileAction: { ...localFileAction, summary: text.slice(0, 1000) },
+    });
+  }
+
+  /** Re-checks the nearest existing ancestor after mkdir so a symlink swap cannot redirect a write. */
+  async #revalidate(target: WriteTarget): Promise<void> {
+    const canonical = await this.guard.canonicalizeTarget(target.path);
+    if (canonical.canonicalPath !== target.path) {
+      throw new UserError('目标路径在写入前发生变化，已阻止本次写入。', 403);
+    }
+    this.guard.assertNotHardBlocked(canonical.canonicalPath);
+  }
+
+  #backupRootPath(taskId: string): string {
+    if (!/^[0-9a-f-]{36}$/i.test(taskId)) throw new UserError('任务归属无效。', 403);
+    return join(this.#dataDirectory, 'backups', taskId);
+  }
+
+  #backupMetadataPath(taskId: string, backupId: string): string {
+    if (!BACKUP_ID_PATTERN.test(backupId)) throw new UserError('备份标识无效。', 400);
+    return join(this.#backupRootPath(taskId), `${backupId}.json`);
+  }
+
+  #backupOriginalPath(taskId: string, backupId: string): string {
+    if (!BACKUP_ID_PATTERN.test(backupId)) throw new UserError('备份标识无效。', 400);
+    return join(this.#backupRootPath(taskId), `${backupId}.orig`);
+  }
+
+  async #readBackup(taskId: string, backupId: string): Promise<FileBackup> {
+    const raw = await readFile(this.#backupMetadataPath(taskId, backupId), 'utf8').catch(() => null);
+    if (!raw) throw new UserError('备份不存在或已随任务清理。', 404);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new UserError('备份元数据损坏，拒绝恢复。', 500);
+    }
+    const record = fileBackupSchema.safeParse(parsed);
+    if (!record.success || record.data.backupId !== backupId) {
+      throw new UserError('备份元数据损坏，拒绝恢复。', 500);
+    }
+    return record.data;
+  }
+
+  async #findBackup(taskId: string, canonicalPath: string): Promise<FileBackup | null> {
+    const root = this.#backupRootPath(taskId);
+    const names = await readdir(root).catch(() => [] as string[]);
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      const raw = await readFile(join(root, name), 'utf8').catch(() => null);
+      if (!raw) continue;
+      try {
+        const record = fileBackupSchema.safeParse(JSON.parse(raw));
+        if (record.success && record.data.canonicalPath === canonicalPath) return record.data;
+      } catch {
+        // A damaged sibling record must not block a fresh snapshot of this path.
+      }
+    }
+    return null;
+  }
+
+  async #ensureBackup(taskId: string, canonicalPath: string, sizeBytes: number): Promise<FileBackup> {
+    const existing = await this.#findBackup(taskId, canonicalPath);
+    if (existing) return existing;
+    const root = this.#backupRootPath(taskId);
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    const backupId = createHash('sha256').update(canonicalPath).digest('hex').slice(0, 32);
+    const bytes = await readFile(canonicalPath);
+    const record = fileBackupSchema.parse({
+      backupId, canonicalPath, sizeBytes: bytes.length, createdAt: new Date().toISOString(),
+    });
+    await writeFile(this.#backupOriginalPath(taskId, backupId), bytes, { flag: 'wx', mode: 0o600 })
+      .catch(error => {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      });
+    await writeFile(this.#backupMetadataPath(taskId, backupId), `${JSON.stringify(record, null, 2)}\n`,
+      { flag: 'wx', mode: 0o600 }).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    });
+    // Re-read so two racing snapshots converge on the record that actually won the `wx` write.
+    const settled = await this.#findBackup(taskId, canonicalPath);
+    return settled ?? { ...record, sizeBytes };
   }
 }

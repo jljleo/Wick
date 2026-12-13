@@ -264,4 +264,21 @@ test('fileContext 与 localFileAction 事件字段严格校验且路径不得逃
   assert.equal(eventSchema.safeParse({
     ...base, localFileAction: { action: 'delete', outcome: 'completed', summary: '删除' },
   }).success, false);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: {
+      action: 'trash', outcome: 'completed', scope: 'grant',
+      absolutePath: '/Users/example/Projects/demo/old.txt', sizeBytes: 12, summary: '移入废纸篓',
+    },
+  }).success, true);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: {
+      action: 'restore', outcome: 'completed', scope: 'grant',
+      absolutePath: '/Users/example/Projects/demo/old.txt', backupId: 'abcdef0123456789', summary: '恢复',
+    },
+  }).success, true);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: {
+      action: 'trash', outcome: 'completed', scope: 'dropbox', summary: '移入废纸篓',
+    },
+  }).success, false);
 });

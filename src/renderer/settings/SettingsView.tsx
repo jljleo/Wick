@@ -11,6 +11,7 @@ import { BrowserSection } from './BrowserSection.tsx';
 import { CommandsSkillsMcpSection } from './CommandsSkillsMcpSection.tsx';
 import { ScreenSettingsSection } from './ScreenSettingsSection.tsx';
 import { VoiceSettingsSection } from './VoiceSettingsSection.tsx';
+import { LocalFilesSettingsSection } from './LocalFilesSettingsSection.tsx';
 import { UpcomingCapabilitySection } from './UpcomingCapabilitySection.tsx';
 
 export interface SettingsViewProps {
@@ -131,6 +132,8 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
             <ScreenSettingsSection />
           ) : section === 'voice' ? (
             <VoiceSettingsSection onOpenHotkeys={() => onSelectSection('hotkey-companion')} />
+          ) : section === 'local-files' ? (
+            <LocalFilesSettingsSection />
           ) : section === 'commands-skills-mcp' ? (
             <CommandsSkillsMcpSection />
           ) : (

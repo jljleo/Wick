@@ -32,6 +32,20 @@
   - `local:restore-backup`（`{ taskId, backupId }`）→ 校验 `taskId` 归属与目标路径仍在有效边界内后原子覆盖还原并记录恢复事件
   - `local:reveal-path`（`{ taskId?, path }`）→ 仅允许打开受管目录、已登记 `Artifact` 或有效 `Folder Grant`
 
+## Implementation Notes
+
+| Acceptance criterion | Evidence |
+| --- | --- |
+| 过宽根目录 400；授权子目录内 `.env` / `~/.ssh` 符号链接 403 | `test/local-folder-grant.test.ts`「长期 Folder Grant 拒绝过宽根目录…」「运行期申请过宽目录…」「授权子目录后 .env 与指向 ~/.ssh 的符号链接仍被 403 硬阻断」；`test/electron-ipc.test.ts` Stage B local IPC 路由断言 |
+| 未授权写入弹 Folder Grant 审批，默认任务范围；任务结束/重启失效；拒绝不杀任务 | `test/local-folder-grant.test.ts`「运行期 Folder Grant 审批默认仅本次任务…」「批准长期授权后…跨实例生效」；`test/workspace.test.ts`「Task 写未授权目录触发 Folder Grant 审批…」「recover 清空任务级 Folder Grant…」 |
+| ≤50 MiB 连续修改 3 次只留 1 份首版备份；一键恢复精确还原；`data/backups/` 对模型 403 | `test/local-folder-grant.test.ts`「首次覆写只备份一份原始副本…」；`test/workspace.test.ts`「Folder Grant 覆写只保留首份备份…」 |
+| >50 MiB 覆写降级为逐次审批，拒绝保持字节不变 | `test/local-folder-grant.test.ts`「超过 50 MiB 的覆写降级为逐次审批…」 |
+| `fs_trash` 始终逐次审批且只经注入的 `trashItem`；删除任务只清受管目录 | `test/local-folder-grant.test.ts`「fs_trash 始终逐次审批…」「受管产物内的 fs_trash…」；`test/workspace.test.ts`「删除任务只清受管备份」断言 + `recover 按 artifact-/backup- 标签还原」 |
+| 设置页替换占位；产物面板统一截图/新文件/授权修改并可恢复 | `test/ui/local-files-settings.test.tsx`；`test/ui/artifact-gallery.test.tsx`；`test/ui/settings.test.tsx` 更新占位断言 |
+| 契约与 IPC 校验 | `test/contracts.test.ts`（`localFileAction` trash/restore/scope 严格校验）；`test/electron-ipc-channels.test.ts`（88 方法/通道）；`test/electron-ipc.test.ts`（`.strict()` 拒绝与 400/404/403 透传） |
+
+Verification: `npm run check`; `node --test --test-concurrency=1 test/contracts.test.ts test/local-folder-grant.test.ts test/local-file-capability.test.ts test/electron-ipc.test.ts`; targeted `npx vitest run` for the settings/gallery/task-detail suites; `git diff --check`.
+
 ## Acceptance Criteria
 
 - [ ] 通过 `local:add-folder-grant` 或运行期 `Approval` 尝试授权 `/`、`/Users`、`~`、`/System`、`/Library`、`/Applications` 或 WALLA `data/` 均被 `400 UserError` 拒绝；授权具体子目录（如临时目录 `~/Projects/demo`）成功后，其内部的 `.env` 或指向 `~/.ssh` 的符号链接仍被 `403 UserError` 二次拦截。
