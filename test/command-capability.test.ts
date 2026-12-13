@@ -177,6 +177,31 @@ test('Tier 3 硬禁止：提权/系统安全工具、rm/rmdir 与触及硬禁路
         `${JSON.stringify(input)} 必须硬禁止而不是 Tier 2`,
       );
     }
+    // Credential segments hidden inside shell/interpreter payloads are Tier 3, never Approval.
+    for (const input of [
+      { command: "bash -c 'cat ~/.ssh/id_rsa'", shell: true },
+      { executable: 'bash', args: ['-c', 'cat ~/.ssh/id_rsa'] },
+      { executable: 'python3', args: ['-c', "print(open('$HOME/.aws/credentials').read())"] },
+      { executable: 'node', args: ['-e', "require('fs').readFileSync(process.env.HOME + '/data/backups/x')"] },
+      { executable: 'python3', args: ['-c', "open('.env').read()"] },
+      { executable: 'python3', args: ['-c', "open('/Users/me/Library/Keychains/login.keychain-db').read()"] },
+    ]) {
+      await assert.rejects(
+        () => classifyCommand(input, f.classification),
+        error => { assert403(error, /凭据|安全边界/); return true; },
+        `${JSON.stringify(input)} 必须硬禁止而不是 Tier 2`,
+      );
+    }
+    // `.env` exemptions and ordinary words stay untouched.
+    for (const input of [
+      { executable: 'python3', args: ['-c', "print(open('.env.example').read())"] },
+      { executable: 'python3', args: ['-c', "print(open('.env.sample').read())"] },
+      { executable: 'python3', args: ['-c', "print('process.env sudoku')"] },
+      { executable: 'node', args: ['-e', "console.log(process.env.NO_COLOR)"] },
+    ]) {
+      const result = await classifyCommand(input, f.classification);
+      assert.equal(result.tier, 2, `${JSON.stringify(input)} 应保持逐次审批而非硬禁止`);
+    }
     for (const executable of ['rm', 'rmdir']) {
       await assert.rejects(
         () => classifyCommand({ executable, args: ['-rf', join(f.grant, 'notes.md')] }, f.classification),
@@ -424,10 +449,11 @@ test('Tier 3 包装器绕过在能力层同样 403：env/xargs/sh -c 均零审�
       { name: 'run_command', executable: 'xargs', args: ['sudo', 'ls'] },
       { name: 'run_command', command: 'sh -c "env sudo ls"', shell: true },
       { name: 'run_command', command: 'echo ok; security find-generic-password', shell: true },
+      { name: 'run_command', executable: 'python3', args: ['-c', "open('$HOME/.aws/credentials').read()"] },
     ]) {
       await assert.rejects(
         () => f.capability.execute(f.run(), action),
-        error => { assert403(error, /禁止|提权|系统/); return true; },
+        error => { assert403(error, /禁止|提权|系统|凭据|安全边界/); return true; },
         `${JSON.stringify(action)} 必须 403`,
       );
     }

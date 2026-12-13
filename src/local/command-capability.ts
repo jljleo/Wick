@@ -70,6 +70,10 @@ const gitReadSet: ReadonlySet<string> = new Set(TIER1_GIT_SUBCOMMANDS);
 const gitBranchQuery: ReadonlySet<string> = new Set(GIT_BRANCH_QUERY_FLAGS);
 const gitBranchMutation: ReadonlySet<string> = new Set(GIT_BRANCH_MUTATION_FLAGS);
 const interpreterWrappers: ReadonlySet<string> = new Set(['bash', 'sh', 'zsh', 'dash', 'env', 'xargs']);
+/** Programs whose argv can carry a script payload; credential markers inside them are scanned. */
+const credentialScanExecutables: ReadonlySet<string> = new Set([
+  ...interpreterWrappers, 'node', 'python', 'python3', 'perl', 'ruby', 'php', 'osascript',
+]);
 /** Write-capable or program-launching flags on otherwise read-only Tier 1 programs. */
 function tier1ForbiddenFlag(executable: string, argument: string): boolean {
   if (executable === 'find') {
@@ -147,6 +151,30 @@ function pathCandidates(tokens: string[]): string[] {
     candidates.push(token);
   }
   return candidates;
+}
+
+const SSH_LIKE_MARKERS = /(?:~\/|\/)\.(?:ssh|aws|gnupg|kube)(?=$|[\/\\\s"')])/i;
+const DATA_MARKERS = /(?:^|[\s"'=:(/\\])data[\/\\](?:pi|backups|mcp-servers\.json|local-capabilities\.json)(?=$|[\/\\\s"')])/i;
+const KEYCHAIN_MARKER = /(?:^|[\s"'=:(/\\])Library[\/\\]Keychains(?=$|[\/\\\s"')])/i;
+const ENV_MARKER = /(?:^|[\s"'=:(/\\])(\.env(?:\.[A-Za-z0-9_-]+)?)(?=$|[\/\\\s"')])/gi;
+
+/**
+ * Conservative lexical scan of a shell command or interpreter `-c`/`-e` payload. A hard-blocked
+ * credential path hidden inside quotes is still a Tier 3 refusal, never an Approval. Markers are
+ * path-segment based (`~/.ssh`, any `/.aws/`, `data/pi`, `Library/Keychains`, `.env` basenames) so
+ * ordinary words such as `process.env` or `sudoku` are untouched; `.env.example`/`.env.sample` stay
+ * readable. This deliberately over-blocks a literal credential segment used only as data.
+ */
+function assertNoCredentialMarkers(text: string, token: string): void {
+  const envMatches = [...text.matchAll(ENV_MARKER)]
+    .map(match => match[1]!.toLowerCase())
+    .filter(name => name !== '.env.example' && name !== '.env.sample');
+  if (envMatches.length || SSH_LIKE_MARKERS.test(text) || DATA_MARKERS.test(text) || KEYCHAIN_MARKER.test(text)) {
+    throw new UserError(
+      `命令或脚本引用了硬禁凭据路径（${token.slice(0, 200)}），已被安全边界阻止；不会弹出审批。`,
+      403,
+    );
+  }
 }
 
 function forbiddenExecutable(name: string, token: string): UserError {
@@ -299,12 +327,16 @@ export async function classifyCommand(
   }
   if (shell) {
     assertNoBlockedTokens(shellTokens);
+    assertNoCredentialMarkers(input.command!, input.command!);
   } else {
     if (executableName && removalSet.has(executableName)) {
       throw removalDenied(executableName, displayCommand);
     }
     if (executableName && interpreterWrappers.has(executableName)) {
       assertNoBlockedTokens(rawArgs.flatMap(argument => argument.split(/\s+/).filter(Boolean)));
+    }
+    if (executableName && credentialScanExecutables.has(executableName)) {
+      for (const argument of rawArgs) assertNoCredentialMarkers(argument, argument);
     }
   }
 

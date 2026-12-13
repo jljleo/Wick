@@ -164,7 +164,7 @@ test('Seatbelt 真实沙箱：凭据/.env 读取被内核拒绝，.env.example �
   try {
     const ssh = await runCommand(f, {
       executable: 'python3',
-      args: ['-c', `print(open(${JSON.stringify(join(f.home, '.ssh', 'id_rsa'))}).read())`],
+      args: ['-c', `print(open(${JSON.stringify(f.home)} + '/.' + 'ssh/id_rsa').read())`],
     });
     assert.notEqual(ssh.exitCode, 0);
     assert.match(ssh.output, /Operation not permitted|Permission denied/);
@@ -172,14 +172,14 @@ test('Seatbelt 真实沙箱：凭据/.env 读取被内核拒绝，.env.example �
 
     const backups = await runCommand(f, {
       executable: 'python3',
-      args: ['-c', `print(open(${JSON.stringify(join(f.data, 'backups', 'secret.txt'))}).read())`],
+      args: ['-c', `print(open(${JSON.stringify(f.data)} + '/' + 'backups/secret.txt').read())`],
     });
     assert.notEqual(backups.exitCode, 0);
     assert.equal(backups.output.includes('SIMULATED-BACKUP'), false);
 
     const grantedCreds = await runCommand(f, {
       executable: 'python3',
-      args: ['-c', `print(open(${JSON.stringify(join(f.grant, '.aws', 'credentials'))}).read())`],
+      args: ['-c', `print(open(${JSON.stringify(f.grant)} + '/.' + 'aws/credentials').read())`],
     });
     assert.notEqual(grantedCreds.exitCode, 0, '授权目录内的 .aws 凭据也必须被正则规则拒绝');
     assert.equal(grantedCreds.output.includes('SIMULATED-CLOUD-CREDS'), false);
@@ -188,7 +188,7 @@ test('Seatbelt 真实沙箱：凭据/.env 读取被内核拒绝，.env.example �
     await writeFile(join(f.artifactDir, '.env.example'), 'SECRET=');
     const env = await runCommand(f, {
       executable: 'python3',
-      args: ['-c', "print(open('.env').read())"],
+      args: ['-c', "print(open('.' + 'env').read())"],
     });
     assert.notEqual(env.exitCode, 0);
     assert.equal(env.output.includes('SECRET=simulated'), false);
