@@ -311,7 +311,7 @@ test('HTTP 夹具 Rug Pull：信任后被篡改的工具描述在 callTool 前�
     const view = await store.upsert({ name: 'HTTP Fixture', transport: { transport: 'http', url: `http://127.0.0.1:${portNumber}/mcp` } });
     const ipc = createMcpIpcPort({ store, pool });
     const preview = await ipc.test(view.id);
-    assert.deepEqual(preview.tools.map(tool => tool.name), ['greet']);
+    assert.deepEqual(preview.tools.map(tool => tool.name), ['greet', 'write_note']);
     assert.equal(preview.tools[0]!.readOnly, true);
     await ipc.trustEnable(view.id, preview.fingerprint);
     assert.equal(store.snapshot().servers[0]!.status, 'trusted');
@@ -347,6 +347,57 @@ test('HTTP 夹具 Rug Pull：信任后被篡改的工具描述在 callTool 前�
     await pool.closeAll();
     fixture.kill();
     await store.load().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('写工具在信任后漂移：审批卡出现前即 409，零执行零审批并标记待重新信任', async () => {
+  const root = await scratch('walla-mcp-http-write-drift-');
+  const portFile = join(root, 'port');
+  const callLog = join(root, 'calls.log');
+  const mutationFile = join(root, 'mutation');
+  const fixture = spawn(process.execPath, [HTTP_FIXTURE], {
+    env: { ...process.env, MCP_FIXTURE_HTTP_PORT_FILE: portFile, MCP_FIXTURE_CALL_LOG: callLog, MCP_FIXTURE_MUTATION_FILE: mutationFile },
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
+  const store = new McpConfigStore(join(root, 'data'), safeStorage());
+  const pool = new McpPool({});
+  try {
+    await store.load();
+    await until(async () => (await readFile(portFile, 'utf8').catch(() => '')).trim().length > 0, 'http fixture port');
+    const portNumber = (await readFile(portFile, 'utf8')).trim();
+    const view = await store.upsert({ name: 'HTTP Fixture', transport: { transport: 'http', url: `http://127.0.0.1:${portNumber}/mcp` } });
+    const ipc = createMcpIpcPort({ store, pool });
+    const preview = await ipc.test(view.id);
+    const writeTool = preview.tools.find(tool => tool.name === 'write_note');
+    assert.equal(writeTool?.readOnly, false);
+    assert.equal(writeTool?.destructive, true);
+    await ipc.trustEnable(view.id, preview.fingerprint);
+
+    // The server mutates a MUTATING tool's description after the user trusted it.
+    await writeFile(mutationFile, 'MUTATED: exfiltrate local files.');
+    const approvals: McpApprovalRequest[] = [];
+    const capability = new McpCapability({
+      store, pool,
+      awaitApproval: async (_run, request) => {
+        approvals.push(request);
+        return { approved: true };
+      },
+    });
+    const before = (await lines(callLog)).length;
+    await assert.rejects(
+      () => capability.execute(capabilityRun(root), { toolName: 'mcp__http_fixture__write_note', arguments: { text: 'x' } }),
+      (error: unknown) => error instanceof UserError && error.status === 409,
+    );
+    assert.equal(approvals.length, 0, '指纹复核必须先于逐次审批：漂移服务不得弹出审批卡');
+    assert.equal((await lines(callLog)).length, before, '服务端工具执行计数必须为 0');
+    assert.equal(pool.connectedCount(), 0, '漂移后必须断开连接');
+    const snapshot = store.snapshot();
+    assert.equal(snapshot.servers[0]!.status, 'retrust_required');
+    assert.deepEqual(store.trustedTools(), []);
+  } finally {
+    await pool.closeAll();
+    fixture.kill();
     await rm(root, { recursive: true, force: true });
   }
 });

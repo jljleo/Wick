@@ -3,7 +3,7 @@ import { UserError } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { CapabilityAdapter, CapabilityOutcome, CapabilityPreparedAttachments, CapabilityRun } from '../core/capability-hub.ts';
 import { McpDriftError } from './mcp-pool.ts';
-import type { McpPool } from './mcp-pool.ts';
+import type { McpPool, McpVerifiedConnection } from './mcp-pool.ts';
 import type {
   McpApprovalDecision, McpApprovalRequest, McpRuntimeServer,
 } from './mcp-contract.ts';
@@ -89,6 +89,31 @@ export class McpCapability implements CapabilityAdapter {
     const { server, tool } = resolved;
     run.signal.throwIfAborted();
 
+    const expectedFingerprint = server.fingerprint;
+    if (!expectedFingerprint) {
+      throw new UserError('该 MCP Server 尚未信任，请先在设置中测试并信任。', 409);
+    }
+    // Canonical order: verify the live tool surface BEFORE any approval card can appear, so a
+    // drifted server can never ask the user to approve an unverified tool.
+    let connection: McpVerifiedConnection;
+    try {
+      connection = await this.#pool.ensure(server, expectedFingerprint);
+    } catch (error) {
+      if (error instanceof McpDriftError) {
+        await this.#store.markRetrust(server.id).catch(() => {});
+        throw new UserError('MCP Server 的工具清单与已信任指纹不一致，已阻断本次调用并标记待重新信任。', 409);
+      }
+      if (error instanceof UserError) {
+        if (error.status === 409) throw error;
+        await this.#store.markError(server.id, error.message).catch(() => {});
+        return {
+          event: this.#event(server, tool.name, 'failed', `MCP 调用失败：${error.message}`.slice(0, 1000)),
+          error: { code: 'mcp_call_failed', message: error.message },
+        };
+      }
+      throw error;
+    }
+
     const readOnly = tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint !== true;
     if (!readOnly) {
       const decision = await this.#awaitApproval(run, {
@@ -113,16 +138,16 @@ export class McpCapability implements CapabilityAdapter {
       }
     }
     run.signal.throwIfAborted();
-    const expectedFingerprint = server.fingerprint;
-    if (!expectedFingerprint) {
-      throw new UserError('该 MCP Server 尚未信任，请先在设置中测试并信任。', 409);
+    // The human wait can outlive trust: a disable/config change must block execution, not run on
+    // the identity the user reviewed earlier.
+    const stillTrusted = this.#store.resolveProxyTool(action.toolName);
+    if (!stillTrusted || stillTrusted.server.id !== server.id || stillTrusted.server.fingerprint !== expectedFingerprint) {
+      throw new UserError('MCP Server 的信任状态在审批期间已变化，请重新测试并信任。', 409);
     }
     try {
-      const result = await this.#pool.call({
-        server,
+      const result = await connection.callTool({
         toolName: tool.name,
         arguments: action.arguments,
-        expectedFingerprint,
         signal: run.signal,
       });
       if (result.isError) {

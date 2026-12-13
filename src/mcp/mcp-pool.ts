@@ -41,6 +41,15 @@ export type McpCallInput = {
   signal?: AbortSignal;
 };
 
+export type McpToolCallResult = { content: unknown; structuredContent?: unknown; isError: boolean };
+
+/** A connection whose live tool surface already matched the trusted fingerprint. */
+export type McpVerifiedConnection = {
+  readonly serverId: string;
+  readonly fingerprint: string;
+  callTool(input: { toolName: string; arguments: Record<string, unknown>; signal?: AbortSignal }): Promise<McpToolCallResult>;
+};
+
 const CONNECT_TIMEOUT_MS = 20_000;
 const HOST_ENV_KEYS = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR'] as const;
 
@@ -123,10 +132,44 @@ export class McpPool {
     }
   }
 
-  /** Shared call entry point: connect (once), verify trust, then execute exactly one tool. */
-  async call(input: McpCallInput): Promise<{ content: unknown; structuredContent?: unknown; isError: boolean }> {
-    const connection = await this.#connect(input.server, input.expectedFingerprint);
-    connection.lastUsedAt = this.#clock.now();
+  /**
+   * Establishes (or reuses) the single-flight connection and verifies the live `listTools()`
+   * fingerprint before anything else happens. Callers may wait for human approval afterwards and
+   * still execute on this verified identity; a drifted server is closed and throws `McpDriftError`.
+   */
+  async ensure(server: McpRuntimeServer, expectedFingerprint: string): Promise<McpVerifiedConnection> {
+    const connection = await this.#connect(server, expectedFingerprint);
+    return {
+      serverId: connection.serverId,
+      fingerprint: connection.fingerprint,
+      callTool: async input => {
+        // Approval or queueing can outlive the entry (disable, config change, idle reap): never
+        // execute on a stale identity. Reconnecting re-runs the live fingerprint check.
+        const current = this.#entries.get(server.id);
+        const live = current && current.fingerprint === expectedFingerprint
+          ? current
+          : await this.#connect(server, expectedFingerprint);
+        if (live.fingerprint !== expectedFingerprint) throw new McpDriftError(live.fingerprint);
+        live.lastUsedAt = this.#clock.now();
+        return this.#callTool(live, input);
+      },
+    };
+  }
+
+  /** Shared call entry point: verify trust first, then execute exactly one tool. */
+  async call(input: McpCallInput): Promise<McpToolCallResult> {
+    const connection = await this.ensure(input.server, input.expectedFingerprint);
+    return connection.callTool({
+      toolName: input.toolName,
+      arguments: input.arguments,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+  }
+
+  async #callTool(
+    connection: Connection,
+    input: { toolName: string; arguments: Record<string, unknown>; signal?: AbortSignal },
+  ): Promise<McpToolCallResult> {
     const result = await connection.client.callTool(
       { name: input.toolName, arguments: input.arguments },
       undefined,
