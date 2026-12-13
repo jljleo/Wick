@@ -34,6 +34,12 @@ import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
 import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
+  discardFileContextInputSchema,
+  pickLocalFilesInputSchema,
+  stageFileContextInputSchema,
+} from '../local/local-contract.ts';
+import type { LocalFileCapability } from '../local/local-file-capability.ts';
+import {
   openVoicePermissionSettingsInputSchema,
   voiceModelIdInputSchema,
   voiceSettingsSchema,
@@ -133,6 +139,11 @@ export interface IpcActionDependencies {
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
   screen?: ScreenCapability;
+  local?: LocalFileCapability;
+  /** Native file/folder picker; returns an already-flattened absolute path list. */
+  showOpenDialog?: (options: {
+    title?: string; properties: Array<'openFile' | 'openDirectory' | 'multiSelections'>;
+  }) => Promise<string[]>;
   desktop?: DesktopOsPort;
   /** Host-owned funnel: also retracts the island banner when no Run is active. */
   stopDesktopControl?: (reason: DesktopStopReason) => Promise<boolean>;
@@ -166,6 +177,10 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!screen) throw new UserError('屏幕与图片能力暂不可用。', 503);
     return screen;
   };
+  const requireLocal = (): LocalFileCapability => {
+    if (!dependencies.local) throw new UserError('本地文件能力暂不可用。', 503);
+    return dependencies.local;
+  };
   // The bridge must expose the same three desktop channels the island banner and settings page use.
   const requireDesktop = (): DesktopOsPort => {
     if (!desktop) throw new UserError('桌面操控能力暂不可用。', 503);
@@ -186,6 +201,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const taskInput = z.object({ taskId: z.uuid() }).strict();
   const participantInput = taskInput.extend({ sessionId: z.uuid() });
   const stagedImageIds = z.array(z.uuid()).optional();
+  const stagedFileContextIds = z.array(z.uuid()).max(20).optional();
   const configIdle = () => {
     if (agentRuntime.snapshot().configurationLocked) throw new UserError('设置或认证进行中，请完成后重试。', 409);
   };
@@ -251,8 +267,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     text: z.string().max(20000),
     requestId: z.uuid().optional(),
     stagedImageIds,
+    stagedFileContextIds,
   }).strict().superRefine((input, context) => {
-    if (!input.text.trim() && !input.stagedImageIds?.length) {
+    if (!input.text.trim() && !input.stagedImageIds?.length && !input.stagedFileContextIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
   }), async (input, meta) => {
@@ -287,8 +304,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     requestId: z.uuid(),
     target: focusBrowserTabInputSchema.optional(),
     stagedImageIds,
+    stagedFileContextIds,
   }).strict().superRefine((input, context) => {
-    if (!input.text.trim() && !input.stagedImageIds?.length) {
+    if (!input.text.trim() && !input.stagedImageIds?.length && !input.stagedFileContextIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
   }), async (input, meta) => {
@@ -308,12 +326,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     kind: z.enum(['message', 'intervention']),
     text: z.string().trim().max(20000),
     stagedImageIds,
+    stagedFileContextIds,
     messageBaseline: z.number().int().nonnegative(),
   }).strict().superRefine((input, context) => {
     if (input.kind === 'intervention' && input.text.length > 4000) {
       context.addIssue({ code: 'custom', message: '介入内容不能超过 4000 字。' });
     }
-    if (!input.text && !input.stagedImageIds?.length) {
+    if (!input.text && !input.stagedImageIds?.length && !input.stagedFileContextIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
   }), input => lead.taskSubmission(input));
@@ -327,8 +346,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     requestId: z.uuid(),
     target: focusBrowserTabInputSchema.optional(),
     stagedImageIds,
+    stagedFileContextIds,
   }).strict().superRefine((input, context) => {
-    if (!input.text.trim() && !input.stagedImageIds?.length) {
+    if (!input.text.trim() && !input.stagedImageIds?.length && !input.stagedFileContextIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '介入内容不能为空。' });
     }
   }), input => {
@@ -405,6 +425,17 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('adoptStagedImages', z.object({ ids: z.array(z.uuid()), discardIds: z.array(z.uuid()) }).strict(),
     input => requireScreen().adopt(input.ids, input.discardIds));
   register('discardStagedImage', z.object({ id: z.uuid() }).strict(), input => requireScreen().discard(input.id));
+  register('stageFileContext', stageFileContextInputSchema, async input => {
+    if (input.taskId) store.workspace.task(input.taskId);
+    return requireLocal().stage(input);
+  });
+  register('discardFileContext', discardFileContextInputSchema, input => requireLocal().discard(input.id));
+  register('pickLocalFiles', pickLocalFilesInputSchema, async input => {
+    if (input.taskId) store.workspace.task(input.taskId);
+    const picker = dependencies.showOpenDialog;
+    if (!picker) throw new UserError('系统文件选择器暂不可用。', 503);
+    return requireLocal().pick(input, picker);
+  });
   register('getDesktopPermissions', empty, () => requireDesktop().getPermissions());
   register('openAccessibilitySettings', empty, () => requireDesktop().openAccessibilitySettings());
   register('stopDesktopControl', empty, () => (dependencies.stopDesktopControl ?? (reason => lead.emergencyStopDesktopControl(reason)))('user_request'));

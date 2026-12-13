@@ -37,7 +37,8 @@ import {
 } from '../components/ui/select.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
-import { ImageContextBar } from '../components/ImageContextBar.tsx';
+import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
+import { FileContextBar } from '../components/FileContextBar.tsx';
 import { HomeTaskRefCard } from '../workbench/HomeTaskRefCard.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
@@ -127,6 +128,10 @@ export function IslandDrawer({
   // 已随某次提交发出的图片不再算“可编辑草稿”，否则芯片会一直挂着占位。
   const stagedImages = (screenContext?.stagedImages ?? []).filter(image => !submittedImageIds.includes(image.id));
   const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const fileContext = useAppStore(state => state.fileContexts[scope]);
+  const stagedFileContextIds = (fileContext?.items ?? []).map(item => item.id);
+  const stageFileContextFiles = useAppStore(state => state.stageFileContextFiles);
+  const clearFileContextsForScope = useAppStore(state => state.clearFileContextsForScope);
   const clearStagedImagesForScope = useAppStore(state => state.clearStagedImagesForScope);
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
 
@@ -150,7 +155,14 @@ export function IslandDrawer({
   const [submitting, setSubmitting] = useState(false);
   const imageDrop = useImagePasteDrop({
     disabled: submitting,
-    stage: (files, source) => { void stageImageFiles(scope, files, source); },
+    stage: (files, source) => {
+      void (async () => {
+        const images = files.filter(isImageFile);
+        const others = files.filter(file => !isImageFile(file));
+        if (images.length) await stageImageFiles(scope, images, source);
+        if (others.length) await stageFileContextFiles(scope, others);
+      })();
+    },
   });
   const [escapeHint, setEscapeHint] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
@@ -170,7 +182,7 @@ export function IslandDrawer({
   )?.model;
   const activeModel = attachedModel?.provider && attachedModel.model ? attachedModel : agent?.settings.agent;
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
-  const dirty = Boolean(draft.length || stagedImages.length);
+  const dirty = Boolean(draft.length || stagedImages.length || stagedFileContextIds.length);
   dirtyRef.current = dirty;
   const draftLimit = selectedTask?.status === 'paused' ? PAUSED_INTERVENTION_LIMIT : MESSAGE_LIMIT;
 
@@ -466,6 +478,7 @@ export function IslandDrawer({
   const finishSubmission = async (taskId: string, imageIds: string[], runId?: string) => {
     const api = getDesktopApi();
     if (imageIds.length > 0 && runId) trackImageSubmission(scope, { taskId, runId, imageIds });
+    clearFileContextsForScope(scope);
     await api.setCompanionDraftDirty({ dirty: false }).catch(() => {});
     setDraft('');
     setDestination(HOME_VALUE);
@@ -478,7 +491,8 @@ export function IslandDrawer({
   const submit = async () => {
     const text = draft.trim();
     const imageIds = stagedImages.map(image => image.id);
-    if ((!text && !imageIds.length) || submitting) return;
+    const fileContextIds = stagedFileContextIds;
+    if ((!text && !imageIds.length && !fileContextIds.length) || submitting) return;
     if (text.length > draftLimit) {
       setError({ message: `内容不能超过 ${draftLimit} 字。`, settings: false });
       return;
@@ -507,6 +521,7 @@ export function IslandDrawer({
           text,
           requestId: current.requestId,
           ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
+          ...(fileContextIds.length ? { stagedFileContextIds: fileContextIds } : {}),
         });
         await finishSubmission(detail.home.id, imageIds, detail.runs[0]?.id);
         return;
@@ -529,6 +544,7 @@ export function IslandDrawer({
         text,
         requestId: current.requestId,
         ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
+        ...(fileContextIds.length ? { stagedFileContextIds: fileContextIds } : {}),
       };
       const sent = kind === 'intervention'
         ? await api.interveneTask(payload)
@@ -548,6 +564,7 @@ export function IslandDrawer({
             kind,
             text: current.text,
             stagedImageIds: current.stagedImageIds,
+            ...(fileContextIds.length ? { stagedFileContextIds: fileContextIds } : {}),
             messageBaseline: 0,
           });
           if (submission === 'applied') {
@@ -595,7 +612,7 @@ export function IslandDrawer({
   const openHandoff = () => {
     if (pendingHandoff.current) return;
     const isNewTask = destination === NEW_TASK_VALUE;
-    const hasHandoff = Boolean(draft.trim() || stagedImages.length);
+    const hasHandoff = Boolean(draft.trim() || stagedImages.length || stagedFileContextIds.length);
     // 新任务意图即使没有文字也必须交给工作台，否则会退回当前任务或 Home。
     if (!isNewTask && !hasHandoff) {
       void getDesktopApi().openMainWindow({
@@ -891,6 +908,11 @@ export function IslandDrawer({
                 onWindowPickerOpenChange={setWindowPickerOpen}
                 onPreviewOpenChange={setPreviewOpen}
               />
+              <FileContextBar
+                scope={scope}
+                compact
+                disabled={submitting}
+              />
             </div>
 
             <textarea
@@ -952,7 +974,8 @@ export function IslandDrawer({
                     : 'island-send-button'}
                   aria-label="发送"
                   title={submitting ? '发送中' : homeRunning ? '专属对话正在回复' : '发送（Enter）'}
-                  disabled={submitting || homeRunning || (!draft.trim() && !stagedImages.length)}
+                  disabled={submitting || homeRunning
+                    || (!draft.trim() && !stagedImages.length && !stagedFileContextIds.length)}
                   onClick={() => void submit()}
                 >
                   <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />

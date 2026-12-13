@@ -2462,3 +2462,67 @@ test('respondToTaskApproval 透传可选 grantScope，并拒绝未知范围与�
   await assert.rejects(respond!({ ...input, grantScope: 'forever' }), /Invalid option|Invalid input/);
   await assert.rejects(respond!({ ...input, unexpected: true }), /Unrecognized key|Invalid input/);
 });
+
+test('Stage B local IPC：stage/discard/pick 经 strict 校验，硬禁路径进入 rejected 且转发 Context ids', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'goallead-local-ipc-'));
+  const data = join(root, 'data');
+  await mkdir(data, { recursive: true });
+  const notes = join(root, 'notes.md');
+  await writeFile(notes, '# 资料');
+  const envFile = join(root, '.env');
+  await writeFile(envFile, 'SECRET=1');
+  const { LocalFileCapability } = await import('../src/local/local-file-capability.ts');
+  const local = new LocalFileCapability({ dataDirectory: data });
+  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const register = (<T,>(method: string, schema: { parse(value: unknown): T }, operation: (input: T, meta: IpcInvokeMeta) => unknown) => {
+    handlers.set(method, async input => operation(schema.parse(input), { senderIsMain: true }));
+  }) as unknown as RegisterIpcAction;
+  const forwarded: Array<Record<string, unknown>> = [];
+  try {
+    registerIpcActions(register, {
+      lead: { workspace: () => ({ tasks: [], home: null, skills: [], busy: false }) },
+      companion: { broadcastSync: () => {} },
+      home: {
+        sendHomeMessage: async (input: Record<string, unknown>) => {
+          forwarded.push(input);
+          return { detail: {}, dispatchedTaskIds: [], continuedTaskId: null };
+        },
+      },
+      store: { workspace: { task: (taskId: string) => ({ id: taskId }) } },
+      agentRuntime: {}, browserBridge: {}, local,
+      showOpenDialog: async () => [notes],
+    } as unknown as IpcActionDependencies);
+
+    const stage = handlers.get('stageFileContext');
+    assert.ok(stage);
+    const staged = await stage({ scope: 'companion', paths: [notes, envFile] }) as {
+      items: Array<{ id: string; label: string }>; rejected: Array<{ path: string; reason: string }>;
+    };
+    assert.equal(staged.items.length, 1);
+    assert.equal(staged.rejected.length, 1);
+    assert.match(staged.rejected[0]!.reason, /凭据|安全边界/);
+    const contextId = staged.items[0]!.id;
+
+    const send = handlers.get('sendHomeMessage');
+    assert.ok(send);
+    await send({ text: '', stagedFileContextIds: [contextId] });
+    assert.deepEqual(forwarded.at(-1)?.stagedFileContextIds, [contextId]);
+    await assert.rejects(send({ text: '' }), /消息内容不能为空/);
+    await assert.rejects(send({ text: 'hi', unknown: true }));
+    await assert.rejects(stage({ scope: 'companion', paths: Array.from({ length: 21 }, (_, i) => join(root, `f-${i}`)) }));
+    await assert.rejects(stage({ scope: 'task', paths: [notes] }), /任务范围/);
+
+    const pick = handlers.get('pickLocalFiles');
+    assert.ok(pick);
+    const picked = await pick({ scope: 'workbench', mode: 'file' }) as { items: Array<{ id: string }> };
+    assert.equal(picked.items.length, 1);
+
+    const discard = handlers.get('discardFileContext');
+    assert.ok(discard);
+    await discard({ id: contextId });
+    await assert.rejects(discard({ id: contextId }), /不存在|已被发送/);
+  } finally {
+    local.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});

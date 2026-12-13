@@ -41,6 +41,9 @@ import type { IpcAgentRuntime } from './ipc-actions.ts';
 import type { ScreenOsPort } from '../screen/screen-contract.ts';
 import { ScreenCapability } from '../screen/screen-capability.ts';
 import { ScreenPreferences } from '../screen/screen-preferences.ts';
+import { LocalFileCapability } from '../local/local-file-capability.ts';
+import { LocalCapabilitiesPreferences } from '../local/local-preferences.ts';
+import { PathBoundaryGuard } from '../local/path-boundary.ts';
 import { VoicePreferences } from '../voice/voice-preferences.ts';
 import { VoiceModelManager } from '../voice/voice-models.ts';
 import { VoiceWorkerClient } from '../voice/voice-worker-client.ts';
@@ -332,6 +335,7 @@ export class HostApp {
   #store: Store | null = null;
   #agentRuntime: HostAgentRuntime | null = null;
   #screen: ScreenCapability | null = null;
+  #local: LocalFileCapability | null = null;
   #desktopPort: DesktopOsPort | null = null;
   #desktopTakeoverOff: (() => void) | null = null;
   #autoContext: AutoContextSubmitter | null = null;
@@ -615,6 +619,11 @@ export class HostApp {
     mcpPool.startIdleReaper();
     this.#mcpStore = mcpStore;
     this.#mcpPool = mcpPool;
+    this.#local = new LocalFileCapability({
+      dataDirectory,
+      guard: new PathBoundaryGuard({ dataDirectory }),
+      preferences: new LocalCapabilitiesPreferences(dataDirectory),
+    });
     this.#lead = new Workbench({
       store: this.#store,
       agent: runtime,
@@ -622,6 +631,7 @@ export class HostApp {
       settings: () => runtime.snapshot().settings,
       screen,
       mcp: { store: mcpStore, pool: mcpPool },
+      local: this.#local,
       ...(desktop ? {
         desktop: {
           port: desktop,
@@ -1239,6 +1249,8 @@ export class HostApp {
       {
         lead, companion, store, agentRuntime, browserBridge,
         screen: this.#screen ?? undefined,
+        local: this.#local ?? undefined,
+        showOpenDialog: options => os.showOpenDialog(options),
         desktop: this.#desktopPort ?? undefined,
         stopDesktopControl: reason => this.emergencyStopDesktopControl(reason),
         autoContext: this.#autoContext ?? undefined,

@@ -818,7 +818,7 @@ describe('WALLA dynamic island shell', () => {
     await waitFor(() => expect(useAppStore.getState().screenContexts.companion?.stagedImages).toHaveLength(2));
   });
 
-  test('non-image and mixed drops preserve images while clearly reporting skipped local files', async () => {
+  test('non-image and mixed drops keep images and attach local files as read-only Context', async () => {
     const fake = new FakeGoalLeadBridge();
     fake.companionState.surface = 'drop_zone';
     await mount(fake);
@@ -826,9 +826,10 @@ describe('WALLA dynamic island shell', () => {
       dataTransfer: fileTransfer([localFile('notes.txt', 'text/plain', '/tmp/notes.txt')]),
     });
 
-    expect(await screen.findByText(/notes\.txt/)).toHaveTextContent('Wave 1 仅支持图片直接投喂');
-    expect(screen.getByText(/notes\.txt/)).toHaveTextContent('Wave 5 接入');
+    const notices = await screen.findAllByText(/已附带只读本地文件/);
+    expect(notices[0]).toHaveTextContent('notes.txt');
     expect(fake.recordCalls('stageImageAttachment')).toHaveLength(0);
+    expect(fake.recordCalls('stageFileContext')).toHaveLength(1);
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'chat', focus: true }]);
 
     await emitCompanionState(fake, { surface: 'drop_zone' });
@@ -839,8 +840,9 @@ describe('WALLA dynamic island shell', () => {
       ]),
     });
     await waitFor(() => expect(fake.recordCalls('stageImageAttachment')).toHaveLength(1));
-    expect(await screen.findByText(/已暂存 1 张图片/)).toHaveTextContent('report.pdf');
-    expect(screen.getByText(/已暂存 1 张图片/)).toHaveTextContent('Wave 5 接入');
+    const mixedNotices = await screen.findAllByText(/已暂存 1 张图片/);
+    expect(mixedNotices[0]).toHaveTextContent('report.pdf');
+    expect(fake.recordCalls('stageFileContext')).toHaveLength(2);
   });
 
   test('pointer hit testing toggles passthrough for the visible shell and mounted Radix layers', async () => {

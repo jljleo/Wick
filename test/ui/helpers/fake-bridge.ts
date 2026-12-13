@@ -13,6 +13,9 @@ import type {
 } from '../../../src/screen/screen-contract.ts';
 import type { DesktopPermissions } from '../../../src/desktop/desktop-contract.ts';
 import type {
+  PickLocalFilesInput, StagedFileContextResult, StagedFileContextView,
+} from '../../../src/local/local-contract.ts';
+import type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
 } from '../../../src/core/cognition-contract.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../../../src/core/cognition-settings.ts';
@@ -74,6 +77,10 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   submission: TaskSubmission = 'not-applied';
   screenshots = new Map<string, string>();
   stagedImages = new Map<string, StagedImageView>();
+  stagedFileContexts = new Map<string, StagedFileContextView>();
+  /** Paths that the fake host must reject with an explicit reason (hard-blocked simulation). */
+  blockedFileContextPaths = new Set<string>();
+  pickedFileContextPaths: string[] = [];
   completeImagesImmediately = true;
   /** Opt-in legacy 409 busy rejection for tests verifying busy-error UI recovery. */
   rejectWhenBusy = false;
@@ -424,6 +431,32 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     return true;
   }); }
   getPathForFile(file: File) { return (file as File & { path?: string }).path ?? file.name; }
+
+  stageFileContext(input: { scope: string; taskId?: string; paths: string[] }): Promise<StagedFileContextResult> {
+    return this.run('stageFileContext', [input], () => {
+      if (input.paths.length > 20) throw Object.assign(new Error('单条消息最多附带 20 项本地文件。'), { code: 'GOALLEAD_400' });
+      const result: StagedFileContextResult = { items: [], rejected: [] };
+      for (const path of input.paths) {
+        if (this.blockedFileContextPaths.has(path) || path.split('/').some(part => part === '.env' || part === 'id_rsa')) {
+          result.rejected.push({ path, reason: '该路径属于凭据或敏感配置，已被安全边界阻止。' });
+          continue;
+        }
+        const label = path.split('/').pop() || path;
+        const item: StagedFileContextView = { id: uuid(), label, kind: 'file' };
+        this.stagedFileContexts.set(item.id, item);
+        result.items.push(item);
+      }
+      return clone(result);
+    });
+  }
+
+  discardFileContext(input: { id: string }) {
+    return this.run('discardFileContext', [input], () => { this.stagedFileContexts.delete(input.id); });
+  }
+
+  pickLocalFiles(input: PickLocalFilesInput) {
+    return this.stageFileContext({ scope: input.scope, ...(input.taskId ? { taskId: input.taskId } : {}), paths: this.pickedFileContextPaths });
+  }
 
   async cognitionInspect() {
     return this.run('cognitionInspect', [], () => ({

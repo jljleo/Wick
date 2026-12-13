@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { McpConfigStore } from '../src/mcp/mcp-store.ts';
 import { mcpFingerprint } from '../src/mcp/mcp-fingerprint.ts';
 import { MAX_ACTIVE_MCP_TOOLS, mcpToolDefinitionSchema } from '../src/mcp/mcp-contract.ts';
 import { UserError } from '../src/storage/domain.ts';
+import { PathBoundaryGuard } from '../src/local/path-boundary.ts';
 import type { McpSafeStorage, McpToolDefinition } from '../src/mcp/mcp-contract.ts';
 
 function fakeSafeStorage(available = true): McpSafeStorage {
@@ -184,6 +185,25 @@ test('信任与单工具启用受 40 个活跃工具上限约束', async () => {
     async () => store.setToolEnabled(first.id, 'tool_0', true),
     (error: unknown) => error instanceof UserError && error.status === 409,
   );
+});
+
+test('MCP 配置与回退凭据文件处于本地文件硬禁边界内', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-mcp-boundary-'));
+  const guard = new PathBoundaryGuard({ dataDirectory: root });
+  await writeFile(join(root, 'mcp-servers.json'), '{}\n');
+  await mkdir(join(root, 'pi'), { recursive: true });
+  await writeFile(join(root, 'pi', 'mcp-credentials.json'), '{}\n');
+  await writeFile(join(root, 'notes.txt'), 'ok\n');
+
+  for (const path of [join(root, 'mcp-servers.json'), join(root, 'pi', 'mcp-credentials.json')]) {
+    assert.throws(() => guard.assertNotHardBlocked(path),
+      (error: unknown) => error instanceof UserError && error.status === 403, `${path} 必须被硬禁`);
+  }
+  // Canonicalized target (what LocalFileCapability resolves before reading) is blocked too.
+  const target = await guard.canonicalizeTarget(join(root, 'pi', 'mcp-credentials.json'));
+  assert.throws(() => guard.assertNotHardBlocked(target.canonicalPath), /安全边界/);
+  // A plain file in the same data directory is not blocked by this guard (grants decide access).
+  assert.doesNotThrow(() => guard.assertNotHardBlocked(join(root, 'notes.txt')));
 });
 
 test('禁用服务后快照状态为 disabled 且不再暴露任何工具', async () => {

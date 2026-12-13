@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS, TASK_SKILL_IDS, WALLA_AGENT_NAME } from '../src/storage/workspace-contract.ts';
+import { BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS, TASK_SKILL_IDS, WALLA_AGENT_NAME } from '../src/storage/workspace-contract.ts';
 import { Store } from '../src/storage/store.ts';
 import { taskSummary } from '../src/storage/workspace-view.ts';
 
@@ -337,8 +337,7 @@ test('S05-2：Home 以持久化标记隔离于工作区任务，重启后恢复�
     assert.deepEqual(first.workspace.workTasks(), []);
     assert.throws(() => first.workspace.createTask({ title: '第二个 Home', model, home: true }), /专属对话/);
     assert.equal(first.workspace.participants(home.task.id)[0]?.agent.name, 'WALLA');
-    assert.deepEqual(first.workspace.participants(home.task.id)[0]?.agent.toolIds,
-      ['web_fetch', 'manage_memory', 'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input']);
+    assert.deepEqual(first.workspace.participants(home.task.id)[0]?.agent.toolIds, [...HOME_AGENT_TOOL_IDS]);
     homeId = home.task.id;
   } finally {
     first.close();

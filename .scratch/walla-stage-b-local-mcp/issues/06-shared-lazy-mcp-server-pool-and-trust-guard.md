@@ -92,4 +92,4 @@
 - 状态语义：`disabled` 仅在“已信任服务被关闭”时呈现；新导入/新建服务保持 `unverified`（满足导入验收），避免把“尚未测试”误标为“已停用”。
 - `agentOpenSchema` 的 `mcpTools` 上限常量与 `src/mcp/mcp-contract.ts` 的 `MAX_ACTIVE_MCP_TOOLS` 同为 40；两处独立声明以避免 worker 契约反向依赖 MCP 模块。
 - `McpSettingsBlock` 的密钥输入不回填明文值（宿主从不回传），编辑时留空表示保持原凭据；填写则整体替换该服务的对应密钥块。
-- **凭据文件硬禁**：无 `safeStorage` 时的回退明文块写在 `data/pi/mcp-credentials.json`，`data/pi` 本就是 `PathBoundaryGuard` 与 Seatbelt 的硬禁根，本地文件工具与受控命令都无法读取；主配置 `data/mcp-servers.json` 只含密文/键名，且已被工单 02 的硬禁清单显式覆盖。`test/mcp-store.test.ts`「无系统密钥链时回退为隔离的 0o600 凭据块…」断言凭据块只出现在 `data/pi/` 下、`data/mcp-credentials.json` 永不生成，因此不新增 `PathBoundaryGuard` 路径，也不与工单 02 的文件冲突。
+- **凭据文件硬禁**：无 `safeStorage` 时的回退明文块写在 `data/pi/mcp-credentials.json`，`data/pi` 本就是 `PathBoundaryGuard` 与 Seatbelt 的硬禁根，本地文件工具与受控命令都无法读取；主配置 `data/mcp-servers.json` 只含密文/键名，且已被工单 02 的硬禁清单显式覆盖。`test/mcp-store.test.ts` 的「MCP 配置与回退凭据文件处于本地文件硬禁边界内」直接实例化真实 `PathBoundaryGuard`，断言两份文件（含 `canonicalizeTarget` 解析后的路径）均抛 403，普通 `data/` 文件不被误伤；「无系统密钥链时回退为隔离的 0o600 凭据块…」断言凭据块只出现在 `data/pi/` 下、`data/mcp-credentials.json` 永不生成。因此不修改 `src/local/path-boundary.ts`，也不与工单 02 冲突。

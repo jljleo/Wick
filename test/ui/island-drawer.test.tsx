@@ -501,23 +501,24 @@ describe('WALLA island drawer', () => {
     await waitFor(() => expect(screen.getByTestId('companion-command-input')).toHaveValue('保留草稿'));
   });
 
-  test('非图片投喂提示显示在抽屉中且可关闭', async () => {
+  test('非图片投喂成为只读本地文件 Context 并在抽屉中提示', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     fake.companionState.surface = 'drop_zone';
     await mountCompanion(fake);
 
     fireEvent.drop(screen.getByTestId('island-drop-zone'), {
-      dataTransfer: fileTransfer([new File(['说明'], '说明.txt', { type: 'text/plain' })]),
+      dataTransfer: fileTransfer([Object.assign(new File(['说明'], '说明.txt', { type: 'text/plain' }), { path: '/tmp/说明.txt' })]),
     });
-    expect(await screen.findByText(/未投喂非图片文件：说明\.txt/)).toBeInTheDocument();
+    expect(await screen.findByText(/已附带只读本地文件：说明\.txt/)).toBeInTheDocument();
     expect(fake.recordCalls('stageImageAttachment')).toHaveLength(0);
+    expect(fake.recordCalls('stageFileContext')).toHaveLength(1);
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([
       { action: 'open_drawer', tab: 'chat', focus: true },
     ]);
 
     await userEvent.click(screen.getByRole('button', { name: '关闭投喂提示' }));
-    expect(screen.queryByText(/未投喂非图片文件/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/已附带只读本地文件/)).not.toBeInTheDocument();
   });
 
   test('换行、六张图、窗口列表、模型选择器与图片预览全程不改变 OS 窗口', async () => {
