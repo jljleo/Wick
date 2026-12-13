@@ -21,7 +21,7 @@ const API_METHODS = [
   'getScreenSettings', 'setScreenSettings', 'getScreenPermission', 'openScreenPermissionSettings',
   'listScreenWindows', 'captureScreen', 'stageImageAttachment', 'adoptStagedImages', 'discardStagedImage',
   'stageFileContext', 'discardFileContext', 'pickLocalFiles',
-  'getLocalCapabilitiesState', 'addFolderGrant', 'revokeFolderGrant', 'restoreFileBackup', 'revealLocalPath',
+  'getLocalCapabilitiesState', 'addFolderGrant', 'revokeFolderGrant', 'restoreFileBackup', 'revealLocalPath', 'setCommandsEnabled',
   'getSkills', 'addSkillDir', 'revokeSkillDir', 'toggleSkill', 'refreshSkills',
   'getDesktopPermissions', 'openAccessibilitySettings', 'stopDesktopControl',
   'getVoiceState', 'setVoiceSettings', 'startVoiceCapture', 'stopVoiceCapture', 'cancelVoiceCapture',
@@ -32,10 +32,10 @@ const API_METHODS = [
 ] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>>;
 
 test('IPC_MANIFEST 与 GoalLeadApi 精确双射，channel 全局唯一且不含危险动作', () => {
-  assert.equal(API_METHODS.length, 101);
+  assert.equal(API_METHODS.length, 102);
   assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
   const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
-  assert.equal(channels.length, 101);
+  assert.equal(channels.length, 102);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.deepEqual(IPC_EVENTS, {
     companionEvent: 'window:companion-event',

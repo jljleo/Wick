@@ -43,6 +43,12 @@ import {
   stageFileContextInputSchema,
 } from '../local/local-contract.ts';
 import type { LocalFileCapability } from '../local/local-file-capability.ts';
+import type { CommandCapability } from '../local/command-capability.ts';
+import {
+  localCapabilitiesStateViewSchema,
+  setCommandsEnabledInputSchema,
+  type LocalCapabilitiesStateView,
+} from '../local/command-contract.ts';
 import type { RevealLocalPathInput } from '../local/local-contract.ts';
 import {
   addSkillDirInputSchema,
@@ -151,6 +157,7 @@ export interface IpcActionDependencies {
   browserBridge: BrowserBridgeServer;
   screen?: ScreenCapability;
   local?: LocalFileCapability;
+  command?: CommandCapability;
   skills?: SkillRegistry;
   /** Native file/folder picker; returns an already-flattened absolute path list. */
   showOpenDialog?: (options: {
@@ -194,6 +201,17 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const requireLocal = (): LocalFileCapability => {
     if (!dependencies.local) throw new UserError('本地文件能力暂不可用。', 503);
     return dependencies.local;
+  };
+  const requireCommand = (): CommandCapability => {
+    if (!dependencies.command) throw new UserError('受控命令能力暂不可用。', 503);
+    return dependencies.command;
+  };
+  const localStateView = async (): Promise<LocalCapabilitiesStateView> => {
+    const state = await requireLocal().getState();
+    const commandSandbox = dependencies.command
+      ? await dependencies.command.sandboxStatus()
+      : { available: false, platform: process.platform, reason: '受控命令未启用' };
+    return localCapabilitiesStateViewSchema.parse({ ...state, commandSandbox });
   };
   const requireSkills = (): SkillRegistry => {
     if (!dependencies.skills) throw new UserError('技能能力暂不可用。', 503);
@@ -454,7 +472,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!picker) throw new UserError('系统文件选择器暂不可用。', 503);
     return requireLocal().pick(input, picker);
   });
-  register('getLocalCapabilitiesState', empty, () => requireLocal().getState());
+  register('getLocalCapabilitiesState', empty, () => localStateView());
   register('addFolderGrant', addFolderGrantInputSchema, async input => {
     let path = input.path;
     if (!path) {
@@ -473,6 +491,10 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     const reveal = dependencies.revealLocalPath;
     if (!reveal) throw new UserError('本地路径定位暂不可用。', 503);
     await reveal(input);
+  });
+  register('setCommandsEnabled', setCommandsEnabledInputSchema, async input => {
+    await requireCommand().setCommandsEnabled(input.enabled);
+    return localStateView();
   });
   register('getSkills', empty, () => requireSkills().state());
   register('addSkillDir', addSkillDirInputSchema, async input => {

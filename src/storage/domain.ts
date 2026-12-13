@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { taskTitleSchema, usageEntrySchema } from './workspace-contract.ts';
 import { desktopActionSchema } from '../desktop/desktop-contract.ts';
 import { fileContextEventSchema, localFileActionSchema } from '../local/local-contract.ts';
+import { commandActionSchema } from '../local/command-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
 export { taskTitleSchema };
@@ -135,6 +136,7 @@ export const eventSchema = z.object({
   screenAttachments: z.array(screenAttachmentEventItemSchema).min(1).optional(),
   fileContext: fileContextEventSchema.optional(),
   localFileAction: localFileActionSchema.optional(),
+  commandAction: commandActionSchema.optional(),
   taskDispatch: taskDispatchEventSchema.optional(),
   desktopAction: desktopActionSchema.optional(),
   mcpAction: mcpActionSchema.optional(),

@@ -29,6 +29,7 @@ test('本地文件与授权设置页展示受管产物目录、长期授权与�
     ],
     commandsEnabled: true,
     externalSkillDirs: [],
+    commandSandbox: { available: true, platform: 'darwin' },
   };
   await mount(fake);
 

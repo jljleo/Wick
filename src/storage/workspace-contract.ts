@@ -3,6 +3,7 @@ import type { ApprovalEvent, PlanEvent, UserRequest } from './domain.ts';
 import { piModelSelectionSchema } from '../pi/pi-contract.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 import { LOCAL_FILE_READ_TOOL_IDS, LOCAL_FILE_WRITE_TOOL_IDS } from '../local/local-contract.ts';
+import { RUN_COMMAND_TOOL_ID } from '../local/command-contract.ts';
 import type { AgentMessage, AgentRecord, AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
@@ -42,7 +43,7 @@ export const DESKTOP_TOOL_IDS = [
 export const TASK_AGENT_TOOL_IDS = [
   WEB_FETCH_TOOL_ID, ...BROWSER_TOOL_IDS, ...DESKTOP_TOOL_IDS,
   ...LOCAL_FILE_READ_TOOL_IDS, ...LOCAL_FILE_WRITE_TOOL_IDS,
-  'submit_plan', 'request_user_input', 'load_skill',
+  'submit_plan', 'request_user_input', 'load_skill', RUN_COMMAND_TOOL_ID,
 ] as const;
 export const AGENT_TOOL_IDS = [...new Set([...BROWSER_AGENT_TOOL_IDS, ...HOME_AGENT_TOOL_IDS, ...DESKTOP_TOOL_IDS])] as const;
 /** Static defaults stay enumerated above; persisted snapshots may also carry dynamic `mcp__<server>__<tool>` ids. */

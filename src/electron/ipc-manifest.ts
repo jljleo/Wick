@@ -77,6 +77,7 @@ export const IPC_MANIFEST = {
   revokeFolderGrant: { channel: 'local:revoke-folder-grant', packArgs: 'single' },
   restoreFileBackup: { channel: 'local:restore-backup', packArgs: 'single' },
   revealLocalPath: { channel: 'local:reveal-path', packArgs: 'single' },
+  setCommandsEnabled: { channel: 'local:set-commands-enabled', packArgs: 'single' },
   getSkills: { channel: 'skills:list', packArgs: 'none' },
   addSkillDir: { channel: 'skills:add-dir', packArgs: 'single', syncScope: 'workspace' },
   revokeSkillDir: { channel: 'skills:revoke-dir', packArgs: 'single', syncScope: 'workspace' },

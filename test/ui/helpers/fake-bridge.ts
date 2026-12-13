@@ -14,9 +14,12 @@ import type {
 import type { DesktopPermissions } from '../../../src/desktop/desktop-contract.ts';
 import type {
   PickLocalFilesInput, StagedFileContextResult, StagedFileContextView,
-  AddFolderGrantInput, LocalCapabilitiesState, RestoreFileBackupInput,
+  AddFolderGrantInput, RestoreFileBackupInput,
   RestoreFileBackupResult, RevealLocalPathInput, RevokeFolderGrantInput,
 } from '../../../src/local/local-contract.ts';
+import type {
+  LocalCapabilitiesStateView, SetCommandsEnabledInput,
+} from '../../../src/local/command-contract.ts';
 import type {
   AddSkillDirInput, RevokeSkillDirInput, SkillsState, ToggleSkillInput,
 } from '../../../src/local/skill-contract.ts';
@@ -93,8 +96,9 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   /** Paths that the fake host must reject with an explicit reason (hard-blocked simulation). */
   blockedFileContextPaths = new Set<string>();
   pickedFileContextPaths: string[] = [];
-  localCapabilities: LocalCapabilitiesState = {
+  localCapabilities: LocalCapabilitiesStateView = {
     artifactRoot: '/tmp/walla-data/artifacts', folderGrants: [], commandsEnabled: true, externalSkillDirs: [],
+    commandSandbox: { available: true, platform: 'darwin' },
   };
   revealedPaths: RevealLocalPathInput[] = [];
   restoredBackups: RestoreFileBackupInput[] = [];
@@ -535,6 +539,13 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
       this.localCapabilities.folderGrants.push({
         id: uuid(), path, addedAt: new Date().toISOString(),
       });
+      return clone(this.localCapabilities);
+    });
+  }
+
+  setCommandsEnabled(input: SetCommandsEnabledInput) {
+    return this.run('setCommandsEnabled', [input], () => {
+      this.localCapabilities.commandsEnabled = input.enabled;
       return clone(this.localCapabilities);
     });
   }
