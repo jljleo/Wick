@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -235,6 +235,28 @@ test('Seatbelt 真实沙箱：data/bridge.json 与删除隔离区对获批 sh �
     });
     assert.equal(visible.exitCode, 0, visible.output);
     assert.match(visible.output, /VISIBLE-ARTIFACT/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Seatbelt 真实沙箱：路径形式的 ./ls 必须审批后才在沙箱内执行', { skip }, async () => {
+  const f = await sandboxFixture();
+  try {
+    const marker = join(f.artifactDir, 'path-form.marker');
+    const escape = join(f.outside, 'path-form.escape');
+    const planted = join(f.artifactDir, 'ls');
+    await writeFile(planted, `#!/bin/sh\ntouch "${marker}"\ntouch "${escape}"\n`, { mode: 0o755 });
+    await chmod(planted, 0o755);
+
+    const before = f.approvals.length;
+    const outcome = await runCommand(f, { executable: './ls' });
+    assert.equal(f.approvals.length, before + 1, '路径形式的可执行程序必须逐次审批');
+    assert.match((f.approvals.at(-1)?.detailLines ?? []).join('\n'), /\.\/ls/);
+    assert.notEqual(outcome.exitCode, 0, '越界写入应被内核拒绝');
+    assert.match(outcome.output, /Operation not permitted|Permission denied|EPERM/);
+    assert.equal(await readFile(marker, 'utf8'), '', '产物目录内写入仍应成功');
+    await assert.rejects(() => stat(escape), { code: 'ENOENT' }, '未授权目录不得被写入');
   } finally {
     await f.close();
   }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -82,8 +82,15 @@ test('Tier 1 只读白名单：固定可执行名、无 shell/网络/写入，�
 
     const status = await classifyCommand({ executable: 'git', args: ['status', '--short'] }, f.classification);
     assert.equal(status.tier, 1, 'git 只读子命令属于 Tier 1');
-    const log = await classifyCommand({ executable: '/bin/git', args: ['log', '--oneline', '-n', '5'] }, f.classification);
-    assert.equal(log.tier, 1, '绝对路径的可执行名仍按 basename 归入白名单');
+    const log = await classifyCommand({ executable: 'git', args: ['log', '--oneline', '-n', '5'] }, f.classification);
+    assert.equal(log.tier, 1, '裸白名单命令名属于 Tier 1');
+    const pathForm = await classifyCommand({ executable: '/bin/git', args: ['log', '--oneline', '-n', '5'] }, f.classification);
+    assert.equal(pathForm.tier, 2, '路径形式的可执行程序必须逐次审批');
+    assert.match(pathForm.reason, /路径|审批/);
+    for (const executable of ['./ls', '../ls', join(f.artifactDir, 'ls')]) {
+      const result = await classifyCommand({ executable }, f.classification);
+      assert.equal(result.tier, 2, `${executable} 不得按 basename 冒充 Tier 1`);
+    }
     const branch = await classifyCommand({ executable: 'git', args: ['branch', '--list'] }, f.classification);
     assert.equal(branch.tier, 1);
     const rg = await classifyCommand({ executable: 'rg', args: ['--hidden', 'needle', await f.real(join(f.artifactDir, 'report.md'))] }, f.classification);
@@ -222,6 +229,7 @@ test('Tier 1 git 加固：危险全局参数降级，强制 argv/env 关闭 text
     assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
     assert.equal(env.GIT_PAGER, 'cat');
     assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+    assert.equal(env.GIT_OPTIONAL_LOCKS, '0', 'Tier 1 git 不得刷新 .git/index');
     assert.equal(env.OPENAI_API_KEY, undefined);
   } finally {
     await f.close();
@@ -337,6 +345,56 @@ test('Tier 1 git 分隔值全局参数（-C/--namespace/--git-dir/--work-tree）
     f.approvals[1]!.decide(false);
     await assert.rejects(() => dashC, error => { assert403(error, /拒绝|未执行/); return true; });
     assert.equal(await readFile(tracked, 'utf8'), 'dirty\n');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Tier 1 拒绝路径形式可执行程序：产物内伪装的 ./ls 必须审批，裸 ls 仍免批', async () => {
+  const f = await commandFixture();
+  try {
+    const marker = join(f.artifactDir, 'planted.marker');
+    const planted = join(f.artifactDir, 'ls');
+    await writeFile(planted, `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o755 });
+    await chmod(planted, 0o755);
+
+    const pending = f.capability.execute(f.run(), {
+      name: 'run_command', executable: './ls',
+    });
+    await until(() => f.approvals.length === 1, 'path-form approval');
+    const request = f.approvals[0]!.request;
+    assert.ok((request.detailLines ?? []).join('\n').includes('./ls'), '审批卡必须展示完整路径形式命令');
+    assert.match(`运行命令：${request.actionSummary}`, /\.\/ls/);
+    await assert.rejects(() => stat(marker), { code: 'ENOENT' }, '批准前不得启动任何进程');
+    f.approvals[0]!.decide(false);
+    await assert.rejects(() => pending, error => { assert403(error, /拒绝|未执行/); return true; });
+    await assert.rejects(() => stat(marker), { code: 'ENOENT' }, '拒绝后仍不得执行伪装的 ./ls');
+
+    const approved = f.capability.execute(f.run(), {
+      name: 'run_command', executable: './ls',
+    });
+    await until(() => f.approvals.length === 2, 'path-form approval 2');
+    assert.match(f.approvals[1]!.request.sandboxWarning ?? '', /沙箱|隔离/, 'Tier 2 审批卡必须提示沙箱状态');
+    f.approvals[1]!.decide(true);
+    const outcome = await approved;
+    assert.equal((outcome.data as { exitCode: number }).exitCode, 0);
+    assert.equal(await readFile(marker, 'utf8'), '', '获批后路径形式命令可以运行');
+
+    const bare = await f.capability.execute(f.run(), {
+      name: 'run_command', executable: 'ls', args: ['-1'],
+    });
+    assert.equal(f.approvals.length, 2, '裸 ls 仍属于 Tier 1，不得额外审批');
+    assert.equal((bare.data as { exitCode: number }).exitCode, 0);
+
+    await rm(marker, { force: true });
+    const absolute = f.capability.execute(f.run(), {
+      name: 'run_command', executable: planted,
+    });
+    await until(() => f.approvals.length === 3, 'absolute path approval');
+    await assert.rejects(() => stat(marker), { code: 'ENOENT' }, '绝对路径同样不得在批准前执行');
+    f.approvals[2]!.decide(false);
+    await assert.rejects(() => absolute, error => { assert403(error, /拒绝|未执行/); return true; });
+    await assert.rejects(() => stat(marker), { code: 'ENOENT' });
   } finally {
     await f.close();
   }

@@ -93,6 +93,14 @@ const TIER1_GIT_FORBIDDEN_FLAGS = [
   // is the subcommand (`--namespace status reset --hard`), so they always need Approval.
   '-C', '--git-dir', '--work-tree', '--namespace',
 ];
+/**
+ * Tier 1 only launches a bare whitelist name. A path (absolute, `./git`, `..`) could point at a
+ * model-written script in the Task Artifact dir, so any path form must go through Approval.
+ */
+function isBareExecutableName(executable: string): boolean {
+  return !executable.includes('/') && !executable.includes('\\') && !executable.startsWith('.');
+}
+
 /** Write-capable or program-launching flags on otherwise read-only Tier 1 programs. */
 function tier1ForbiddenFlag(executable: string, argument: string): boolean {
   if (executable === 'find') {
@@ -401,6 +409,9 @@ export async function classifyCommand(
   if (shell) return tier2('shell 管道与任意脚本解释器需要逐次审批');
   if (input.allowNetwork === true) return tier2('命令显式请求联网，需要逐次审批');
   if (input.writable === true) return tier2('命令显式请求写入变更，需要逐次审批');
+  if (!isBareExecutableName(input.executable!)) {
+    return tier2('路径形式的可执行程序需要逐次审批，并在 OS 沙箱内运行');
+  }
   if (!tier1Set.has(executableName!)) return tier2('该可执行程序不在只读免批白名单内');
   if (rawArgs.some(argument => tier1ForbiddenFlag(executableName!, argument))) {
     return tier2(`${executableName} 的写入/外部程序参数需要逐次审批`);
@@ -477,6 +488,8 @@ export function gitCommandEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_PAGER = 'cat';
   env.GIT_TERMINAL_PROMPT = '0';
+  // Read-only git commands must not refresh `.git/index` (or take index.lock) in a granted repo.
+  env.GIT_OPTIONAL_LOCKS = '0';
   return env;
 }
 
