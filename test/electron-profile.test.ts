@@ -167,7 +167,10 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
   }
   const electronExports = electronImports.join(',');
   const bundle = join(root, 'main.mjs');
-  await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true, external: ['pino', 'playwright-core'],
+  // Mirror production electron-vite externalization for packages that must stay real Node modules:
+  // the MCP SDK's stdio client pulls CJS-only `cross-spawn`, which esbuild cannot wrap in ESM.
+  await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true,
+    external: ['pino', 'playwright-core', '@modelcontextprotocol/sdk'],
     platform: 'node', format: 'esm', plugins: [{ name: 'os-boundaries', setup(plugin) {
       plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
       plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents:
