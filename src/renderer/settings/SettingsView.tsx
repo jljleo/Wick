@@ -1,4 +1,4 @@
-import { useEffect, useState, type JSX } from 'react';
+import { useEffect, useRef, useState, type JSX } from 'react';
 import { Box, Command, Folder, Globe, Keyboard, Microphone, Monitor, Settings } from 'reicon-react';
 import type { SettingsSection } from '../../electron/contract.ts';
 import type { PiSettings } from '../../pi/pi-contract.ts';
@@ -65,6 +65,11 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
     setModelDraft(current => (!current || !current.dirty ? toDraftState(agent.settings, taskModel) : current));
   }, [agentSettingsKey, taskModelKey]);
 
+  const contentRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [section]);
+
   return (
     <div className="settings-layout grid h-full min-h-0 grid-cols-[196px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] md:grid-cols-[236px_minmax(0,1fr)]">
       <nav
@@ -104,7 +109,7 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
         </div>
       </nav>
 
-      <main className="settings-content walla-dot-canvas h-full min-h-0 overflow-y-auto px-6 py-7 md:px-10 md:py-8">
+      <main ref={contentRef} className="settings-content walla-dot-canvas h-full min-h-0 overflow-y-auto px-6 py-7 md:px-10 md:py-8">
         <div className="mx-auto w-full max-w-[780px]">
           {section === 'model-usage' ? (
             <ModelUsageSection

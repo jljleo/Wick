@@ -473,7 +473,7 @@ describe('WALLA multimodal context', () => {
     });
     useAppStore.setState({
       screenContexts: { [`task:${task.id}`]: {
-        stagedImages: [old], windows: [], busy: false, error: null, permissionError: false,
+        stagedImages: [old], windows: [], busy: false, error: null, permissionError: false, stagingEpoch: 0,
       } },
     });
     fake.companionState.commandTaskId = task.id;
@@ -495,6 +495,9 @@ describe('WALLA multimodal context', () => {
     expect(useAppStore.getState().screenContexts.companion?.stagedImages).toHaveLength(2);
 
     await mount(fake, task.id, false);
+    const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
+    expect(within(banner).getByText('带网页和两张图片 · 含 2 个附件')).toBeInTheDocument();
+    await userEvent.click(within(banner).getByRole('button', { name: '替换当前草稿' }));
     await waitFor(() => expect(fake.recordCalls('adoptStagedImages').at(-1)).toEqual([{ ids: handoffIds, discardIds: [old.id] }]));
     const workbench = document.querySelector<HTMLElement>('.workbench');
     if (!workbench) throw new Error('workbench missing');
@@ -519,7 +522,7 @@ describe('WALLA multimodal context', () => {
       source: 'paste', label: '目标原图片.png', mimeType: 'image/png', dataBase64: 'AA==',
     });
     useAppStore.setState({ screenContexts: { permanent: {
-      stagedImages: [old], windows: [], busy: false, error: null, permissionError: false,
+      stagedImages: [old], windows: [], busy: false, error: null, permissionError: false, stagingEpoch: 0,
     } } });
     fake.setNextCallError('openMainWindow', { message: '主窗打开失败' });
     await mountCompanion(fake);
@@ -536,6 +539,8 @@ describe('WALLA multimodal context', () => {
     fake.setNextCallError('adoptStagedImages', { message: '读取交接图片失败' });
 
     await mount(fake, null, false);
+    const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
+    await userEvent.click(within(banner).getByRole('button', { name: '替换当前草稿' }));
     await waitFor(() => expect(within(screen.getByTestId('companion-root')).getByRole('alert'))
       .toHaveTextContent('交接未完成，草稿已保留，请重试。'));
     expect(useAppStore.getState().screenContexts.companion?.stagedImages).toHaveLength(1);
@@ -546,10 +551,13 @@ describe('WALLA multimodal context', () => {
     expect(handoff).toMatchObject({ text: '', taskId: null });
     expect(handoff?.stagedImageIds).toHaveLength(1);
 
-    await mount(fake, null, false);
+    const retryBanner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
+    await userEvent.click(within(retryBanner).getByRole('button', { name: '替换当前草稿' }));
     await waitFor(() => expect(useAppStore.getState().screenContexts.permanent?.stagedImages).toHaveLength(1));
     expect(useAppStore.getState().screenContexts.permanent?.stagedImages.some(image => image.id === old.id)).toBe(false);
     await waitFor(() => expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]));
+
+    await mount(fake, null, false);
     const workbench = document.querySelector<HTMLElement>('.workbench');
     if (!workbench) throw new Error('workbench missing');
     await userEvent.click(within(workbench).getByRole('button', { name: '发送' }));
@@ -558,6 +566,150 @@ describe('WALLA multimodal context', () => {
       stagedImageIds: handoff?.stagedImageIds,
     }));
     expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]);
+  });
+
+  test('草稿清空后才落地的暂存图不会进入新草稿', async () => {
+    class SlowStageBridge extends FakeGoalLeadBridge {
+      release!: () => void;
+      readonly gate = new Promise<void>(resolve => { this.release = resolve; });
+      override async stageImageAttachment(input: Parameters<FakeGoalLeadBridge['stageImageAttachment']>[0]) {
+        await this.gate;
+        return super.stageImageAttachment(input);
+      }
+    }
+    const fake = new SlowStageBridge();
+    uninstall = fake.installAsWindowGlobal();
+    act(() => { void useAppStore.getState().stageImageFiles('permanent', [imageFile('迟到的图.png')], 'paste'); });
+    expect(useAppStore.getState().screenContexts.permanent?.busy).toBe(true);
+
+    useAppStore.getState().clearStagedImagesForScope('permanent');
+    await act(async () => { fake.release(); });
+    await waitFor(() => expect(fake.recordCalls('discardStagedImage')).toHaveLength(1));
+    expect(useAppStore.getState().screenContexts.permanent?.stagedImages).toEqual([]);
+    expect(useAppStore.getState().screenContexts.permanent?.busy).toBe(false);
+  });
+
+  test('切换输入框后待确认交接作废并拒绝岛内核销', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mount(fake, null);
+    await userEvent.type(screen.getByLabelText('WALLA 消息'), '已有草稿');
+
+    act(() => {
+      useAppStore.setState({ companionHandoff: { text: '岛上的草稿', taskId: null, handoffId: 'handoff-expire' } });
+    });
+    await screen.findByRole('region', { name: '伴侣草稿待确认' });
+    await userEvent.click(screen.getByTestId('create-task'));
+
+    await waitFor(() => expect(screen.queryByRole('region', { name: '伴侣草稿待确认' })).not.toBeInTheDocument());
+    expect(fake.recordCalls('acknowledgeCompanionHandoff')).toEqual([[{ handoffId: 'handoff-expire', ok: false }]]);
+  });
+
+  test('附件装载期间的新交接不被旧交接覆盖，旧交接回报失败', async () => {
+    class SlowAdoptBridge extends FakeGoalLeadBridge {
+      started = 0;
+      releaseAdopt!: () => void;
+      private gate = new Promise<void>(resolve => { this.releaseAdopt = resolve; });
+      override async adoptStagedImages(input: Parameters<FakeGoalLeadBridge['adoptStagedImages']>[0]) {
+        this.started += 1;
+        await this.gate;
+        return super.adoptStagedImages(input);
+      }
+    }
+    const fake = new SlowAdoptBridge();
+    configure(fake);
+    const image = await fake.stageImageAttachment({
+      source: 'paste', label: '旧交接图.png', mimeType: 'image/png', dataBase64: 'AA==',
+    });
+    await mount(fake, null);
+
+    act(() => {
+      useAppStore.setState({ companionHandoff: {
+        text: '旧交接', taskId: null, handoffId: 'h-old', stagedImageIds: [image.id],
+      } });
+    });
+    await waitFor(() => expect(fake.started).toBe(1));
+
+    act(() => {
+      useAppStore.setState({ companionHandoff: { text: '新交接', taskId: null, handoffId: 'h-new' } });
+    });
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff'))
+      .toContainEqual([{ handoffId: 'h-new', ok: true }]));
+    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('新交接');
+
+    await act(async () => { fake.releaseAdopt(); });
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff'))
+      .toContainEqual([{ handoffId: 'h-old', ok: false }]));
+    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('新交接');
+  });
+
+  test('新建任务发送失败后收到新任务交接，重试创建独立新任务', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mount(fake, null);
+    await userEvent.click(screen.getByTestId('create-task'));
+    const textarea = await screen.findByLabelText('任务消息');
+    await userEvent.type(textarea, '第一次发送');
+    fake.setNextCallError('sendTaskMessage', { code: 'GOALLEAD_409', message: '当前有任务正在执行。' });
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('当前有任务正在执行。'));
+    const firstTask = fake.workspace.tasks.find(task => task.title === '第一次发送');
+    expect(firstTask).toBeDefined();
+
+    act(() => {
+      useAppStore.setState({ companionHandoff: {
+        text: '岛上的新任务', taskId: null, newTask: true, handoffId: 'h-new-task',
+      } });
+    });
+    const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
+    await userEvent.click(within(banner).getByRole('button', { name: '替换当前草稿' }));
+    await waitFor(() => expect(textarea).toHaveValue('岛上的新任务'));
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(2));
+    const secondTask = fake.workspace.tasks.find(task => task.title === '岛上的新任务');
+    expect(secondTask).toBeDefined();
+    expect(secondTask?.id).not.toBe(firstTask?.id);
+    expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
+      taskId: secondTask?.id,
+      text: '岛上的新任务',
+    });
+  });
+
+  test('发送成功返回时不会清掉期间接手的交接草稿', async () => {
+    class SlowSendBridge extends FakeGoalLeadBridge {
+      sendStarted = 0;
+      releaseSend!: () => void;
+      private gate = new Promise<void>(resolve => { this.releaseSend = resolve; });
+      override async sendTaskMessage(input: Parameters<FakeGoalLeadBridge['sendTaskMessage']>[0]) {
+        this.sendStarted += 1;
+        await this.gate;
+        return super.sendTaskMessage(input);
+      }
+    }
+    const fake = new SlowSendBridge();
+    configure(fake);
+    await mount(fake, null);
+    await userEvent.click(screen.getByTestId('create-task'));
+    const textarea = await screen.findByLabelText('任务消息');
+    await userEvent.type(textarea, '发送中的旧草稿');
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.sendStarted).toBe(1));
+    act(() => {
+      useAppStore.setState({ companionHandoff: {
+        text: '新交接草稿', taskId: null, newTask: true, handoffId: 'h-during-send',
+      } });
+    });
+    const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
+    await userEvent.click(within(banner).getByRole('button', { name: '替换当前草稿' }));
+    await waitFor(() => expect(textarea).toHaveValue('新交接草稿'));
+
+    await act(async () => { fake.releaseSend(); });
+    await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument());
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1);
+    expect(screen.getByLabelText('任务消息')).toHaveValue('新交接草稿');
   });
 
   test('伴侣图片参与草稿脏标记，仅图片发送失败保图且重试成功清空', async () => {
@@ -717,7 +869,7 @@ test('S09-1：图片条卸载与外部删除都会释放浮层状态，避免锁
       onWindowPickerOpenChange={open => pickerChanges.push(open)}
     />,
   );
-  const context = (images: (typeof staged)[]) => ({ stagedImages: images, windows: [], busy: false, error: null, permissionError: false });
+  const context = (images: (typeof staged)[]) => ({ stagedImages: images, windows: [], busy: false, error: null, permissionError: false, stagingEpoch: 0 });
   act(() => { useAppStore.setState({ screenContexts: { permanent: context([staged]) } }); });
   await userEvent.click(await screen.findByRole('button', { name: '预览图片 截图.png' }));
   await waitFor(() => expect(previewChanges.at(-1)).toBe(true));

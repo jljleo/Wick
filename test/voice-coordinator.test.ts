@@ -245,3 +245,100 @@ test('R3 主工作台发起的语音按 workbench 表面提交', async () => {
   assert.deepEqual(surfaces, ['workbench']);
   coordinator.dispose();
 });
+
+test('P1-B：岛内新任务语音直接发送时先建任务再投递，不进入 Home', async () => {
+  const created: Array<{ title: string; operationId?: string }> = [];
+  const sent: Array<{ taskId: string; text: string }> = [];
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      isCapturing: () => false,
+      startCapture: async () => {},
+      getState: () => ({}),
+      speakReply: async () => {},
+    }) as never,
+    home: {
+      ensureMigrated: () => { throw new Error('unused'); },
+      getHomeDetail: () => { throw new Error('unused'); },
+      sendHomeMessage: async () => { throw new Error('new_task 不得进入 Home'); },
+      reassignContinuedTask: async () => { throw new Error('unused'); },
+    },
+    lead: {
+      getHome: () => null,
+      getTask: (id: string) => ({ task: { id, title: '语音新任务' } }),
+      createTask: (input: { title: string; operationId?: string }) => {
+        created.push(input);
+        return { id: 'new-task', title: input.title };
+      },
+      sendTaskMessage: (input: { taskId: string; text: string }) => {
+        sent.push(input);
+        return { runId: 'run-new' };
+      },
+    } as never,
+    wake: () => {},
+    draft: () => {},
+    submitted: () => {},
+  });
+  await coordinator.startCapture({ target: { kind: 'new_task' }, source: 'companion' });
+  await coordinator.handleTranscript({ autoSend: true, text: '整理今天的会议', target: { kind: 'new_task' } } as never);
+  assert.equal(created.length, 1, 'autoSend 的新任务语音必须创建任务');
+  assert.equal(created[0]?.title, '整理今天的会议');
+  assert.ok(created[0]?.operationId, 'createTask 必须带幂等 operationId');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.taskId, 'new-task');
+  assert.equal(sent[0]?.text, '整理今天的会议');
+  coordinator.dispose();
+});
+
+test('P1-B：新任务语音发送失败后重试投递到已创建任务，不重复建任务', async () => {
+  const created: Array<{ title: string; operationId?: string }> = [];
+  const attempts: Array<{ taskId: string; text: string; requestId: string; stagedImageIds?: string[] }> = [];
+  const drafts: Array<{ target: unknown; reason: string; requestId?: string; stagedImageIds?: string[] }> = [];
+  let failNext = true;
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      isCapturing: () => false,
+      startCapture: async () => {},
+      getState: () => ({}),
+      speakReply: async () => {},
+    }) as never,
+    home: {
+      ensureMigrated: () => { throw new Error('unused'); },
+      getHomeDetail: () => { throw new Error('unused'); },
+      sendHomeMessage: async () => { throw new Error('unused'); },
+      reassignContinuedTask: async () => { throw new Error('unused'); },
+    },
+    lead: {
+      getHome: () => null,
+      getTask: (id: string) => ({ task: { id, title: '语音新任务' } }),
+      createTask: (input: { title: string; operationId?: string }) => {
+        created.push(input);
+        return { id: 'new-task', title: input.title };
+      },
+      sendTaskMessage: (input: { taskId: string; text: string; requestId: string; stagedImageIds?: string[] }) => {
+        attempts.push(input);
+        if (failNext) { failNext = false; throw new Error('发送失败，请重试。'); }
+        return { runId: 'run-new' };
+      },
+    } as never,
+    wake: () => {},
+    draft: draft => { drafts.push(draft as never); },
+    submitted: () => {},
+  });
+  await coordinator.startCapture({ target: { kind: 'new_task' }, source: 'companion', stagedImageIds: ['img-voice'] });
+  await coordinator.handleTranscript({ autoSend: true, text: '整理今天的会议', target: { kind: 'new_task' } } as never);
+  assert.equal(created.length, 1);
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0]?.reason, 'send_failed');
+  assert.deepEqual(drafts[0]?.target, { kind: 'task', taskId: 'new-task' });
+  assert.equal(attempts.length, 1);
+  // 失败草稿必须带上这次投递的身份，输入框原样重试才能命中同一 requestId。
+  assert.equal(drafts[0]?.requestId, attempts[0]?.requestId);
+  assert.deepEqual(drafts[0]?.stagedImageIds, ['img-voice']);
+
+  await coordinator.handleTranscript({ autoSend: true, text: '整理今天的会议', target: drafts[0]?.target } as never);
+  assert.equal(created.length, 1, '重试不得再创建任务');
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[1]?.taskId, 'new-task');
+  assert.equal(attempts[1]?.text, '整理今天的会议');
+  coordinator.dispose();
+});

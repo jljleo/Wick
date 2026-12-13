@@ -4,6 +4,11 @@
 
 ## 最新增量与当前基线
 
+- [x] **输入栏草稿/交接与设置页视觉收口（2026-12-12）**：
+  - **草稿与交接**：待发送附件与文字按 scope 同属一份草稿，另起任务发送不再携带旧图（P1-A）；灵动岛“新建任务”以 `newTask` 交接意图与 `VoiceTarget {kind:'new_task'}` 贯穿 schema、语音协调与 Workbench，分别核对常驻对话、已有任务、新任务三条路径的实际投递目标，不再凭空 `taskId` 判定（P1-B）；目标草稿已有文字时岛内交接先显示 `伴侣草稿待确认`（仅附件交接同样确认），可保留（ack `false`）或替换（覆盖文字并更换附件），新交接会终止并拒绝旧待确认项，空框交接保持原行为（P1-C）。
+  - **输入栏与设置**：新任务底栏与常驻对话一致右对齐，模型浮层 `align="end"` 不溢出视口并支持方向键/Home/End；设置分组切换后滚动归零；语音设置顺序调整；浅色主题强调色 `#C87810 → #A96007` 对比度收口并同步冻结令牌守卫。
+  - **验证快照**：见下方“最新验证快照”；双轴独立审阅已完成，Important 项已修复或记录争议，人工真机验收尚未进行。
+
 - [x] **灵动岛语音错误引导、失焦收回与收起速率收口（2026-12-10，`bc1adde`）**：
   - **语音错误链路**：恢复 `HostApp.#broadcastVoiceState()` 在 `phase === 'error'` 时于灵动岛展示 `voice_listening` 错误横幅与一键跳转按钮（仍绝不劫持全局 `Escape`）；`VoiceService` 统一自动收回（无引导错误 2.5s、带引导错误 4s），点引导按钮或 `×` 立即取消；清理 `app-store` 遗留 `lastErrorScope === 'voice'`。
   - **灵动岛失焦与收起速率**：保留 `WindowTopologyController` 任务列表失焦收回与 `hover_peek` 防卡死（宿主轮询 `120ms`）；还原 `IslandDrawer` `BLUR_COLLAPSE_DELAY_MS = 120` 防异步回焦误关抽屉；悬停离岛防抖收紧至 `55ms`，`companion.css` 展开/收回过渡收紧至 `240ms/220ms` 与 `190ms/180ms`。
@@ -20,6 +25,7 @@
 
 ## 最新验证快照与未覆盖人工真机项
 
+- **输入栏/交接增量（2026-12-12）**：`npm run check` 通过；`npx electron-vite build` 通过；`npx vitest run test/ui` **309/309**（16 文件）；`npm test` Node/Electron **594/594**（0 skipped）；隔离渲染器 harness 复跑通过（P1-A 发送载荷无旧附件、P1-B `newTask` 交接目标落到实际新建任务、P1-C 保留/替换/旧确认清理、P2 底栏右对齐、模型浮层 `withinMain: true` 且不溢出视口、方向键/Home/End；证据 `/tmp/walla-p1-verify-20261212-071507/{run.log,calls.json,shots/}`）。双轴独立审阅覆盖 Standards 与 Spec；已修复规则 4 的建任务后草稿污染（新增回归测试，去掉 identity 守卫即失败）、规则 9 的语音失败重试 `requestId` 复用、语音设置顺序与 DESIGN.md 不一致、模型浮层越界；复审追加发现“宿主命令切换目标后失败重试身份（`taskId`/`requestId`/暂停态）跟随到新任务”，已修复并加回归测试（去掉目标切换清理即把追问派给错误任务）。P1-C“纯文字交接进仅有附件的草稿是否确认”作为争议项保留（现有行为不清空附件，既有测试已固化），`app-store` 截屏后未复查 `stagingEpoch` 记为 Pre-existing 未改动。未执行 `verify-walla` 真机 Electron 复跑（启动全程隔离未证实，按交接约束暂停）与人工真机验收。
 - **Wave 4 完整主线快照（`0ce0e17` / `008854d`）**：`npm run check`、`GOALLEAD_FORCE_HELPER_BUILD=1 npm run build`、`npm test`（Vitest **283/283** + Node/Electron **571/571**，0 skipped）、`npm run smoke:ui`（双主题含 `companion-desktop-control-{dark,light}.png`）、`npm run smoke:voice`（**14/14**）、`npm run smoke:desktop`、`npm run package:dir && npm run package:smoke`、`git diff --check` 全通过；`bc1adde` 增量验证见上方「最新增量与当前基线」。
 - **红线核验**：SQLite 保持 `SCHEMA_VERSION = 8`、`src/electron/csp.mjs` 0 改动、`electron-builder.yml` 保留 `identity: null`、`data/pi/*` 与 `usage_records` 完整保留、`pi-session-worker` 维持 `noTools: 'builtin'`。
 - **仍待人工真机抽查清单**：

@@ -333,6 +333,123 @@ describe('WALLA island drawer', () => {
     expect(fake.recordCalls('setAppPreferences')).toHaveLength(0);
   });
 
+  test('新建独立任务展开到工作台时交接意图仍是新任务，不落入 Home', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+
+    await userEvent.click(screen.getByRole('combobox', { name: '发送目标' }));
+    await userEvent.click(await screen.findByRole('option', { name: '新建独立任务' }));
+    await userEvent.type(screen.getByTestId('companion-command-input'), '岛上的新任务');
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+
+    await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(1));
+    const input = fake.recordCalls('openMainWindow')[0]?.[0] as OpenMainWindowInput;
+    expect(input.taskId).toBeUndefined();
+    expect(input.handoff).toMatchObject({ text: '岛上的新任务', taskId: null, newTask: true });
+    expect(input.handoff?.handoffId).toEqual(expect.any(String));
+
+    await act(async () => { await fake.acknowledgeCompanionHandoff({ handoffId: handoffId(fake), ok: true }); });
+    await waitFor(() => expect(screen.getByTestId('companion-command-input')).toHaveValue(''));
+  });
+
+  test('新建独立任务空草稿展开到工作台时明确要求新任务输入框', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+
+    await userEvent.click(screen.getByRole('combobox', { name: '发送目标' }));
+    await userEvent.click(await screen.findByRole('option', { name: '新建独立任务' }));
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+
+    await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(1));
+    const input = fake.recordCalls('openMainWindow')[0]?.[0] as OpenMainWindowInput;
+    expect(input.handoff).toEqual({ text: '', taskId: null, newTask: true });
+  });
+
+  test('新建独立任务下语音输入以 new_task 为目标回填草稿', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+
+    await userEvent.click(screen.getByRole('combobox', { name: '发送目标' }));
+    await userEvent.click(await screen.findByRole('option', { name: '新建独立任务' }));
+    await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
+    expect(fake.recordCalls('startVoiceCapture').at(-1)).toEqual([
+      { target: { kind: 'new_task' }, triggerMode: 'hands_free' },
+    ]);
+
+    // 采集结束后岛窗回到抽屉，转写草稿才会填入输入框。
+    await act(async () => { await fake.cancelVoiceCapture(); });
+    await act(async () => {
+      fake.emitVoiceDraft({ draftId: crypto.randomUUID(), text: '语音新任务', target: { kind: 'new_task' }, reason: 'review' });
+    });
+    await waitFor(() => expect(screen.getByTestId('companion-command-input')).toHaveValue('语音新任务'));
+    expect(screen.getByRole('combobox', { name: '发送目标' })).toHaveTextContent('新建独立任务');
+  });
+
+  test('语音自动发送失败后原样重试复用 requestId，且不重复创建任务', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const task = fake.seedTask({ id: 'voice-created', title: '语音新任务', status: 'idle' });
+    await mountCompanion(fake);
+
+    await act(async () => {
+      fake.emitVoiceDraft({
+        draftId: crypto.randomUUID(),
+        text: '整理今天的会议',
+        target: { kind: 'task', taskId: task.id },
+        reason: 'send_failed',
+        error: '发送失败，请重试。',
+        requestId: 'voice-request-1',
+      });
+    });
+    await waitFor(() => expect(screen.getByTestId('companion-command-input')).toHaveValue('整理今天的会议'));
+    expect(screen.getByRole('combobox', { name: '发送目标' })).toHaveTextContent('语音新任务');
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({
+      taskId: task.id,
+      text: '整理今天的会议',
+      requestId: 'voice-request-1',
+    });
+  });
+
+  test('宿主命令切换目标后，失败重试的身份不跟随到新任务', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const paused = fake.seedTask({ id: 'voice-paused', title: '暂停任务', status: 'paused', paused: true });
+    const idle = fake.seedTask({ id: 'voice-idle', title: '空闲任务', status: 'idle' });
+    await mountCompanion(fake);
+
+    await act(async () => {
+      fake.emitVoiceDraft({
+        draftId: crypto.randomUUID(),
+        text: '原样重试',
+        target: { kind: 'task', taskId: paused.id },
+        reason: 'send_failed',
+        error: '发送失败，请重试。',
+        requestId: 'voice-request-paused',
+      });
+    });
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '发送目标' })).toHaveTextContent('暂停任务'));
+
+    // 宿主命令改派到另一个任务：原任务的 requestId 与暂停状态都不该跟过去。
+    await act(async () => {
+      await fake.setCompanionSurface({ action: 'open_drawer', tab: 'chat', taskId: idle.id });
+    });
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '发送目标' })).toHaveTextContent('空闲任务'));
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('interveneTask')).toHaveLength(0);
+    const sent = fake.recordCalls('sendTaskMessage')[0]?.[0] as { taskId: string; requestId: string };
+    expect(sent.taskId).toBe(idle.id);
+    expect(sent.requestId).not.toBe('voice-request-paused');
+  });
+
   test('仅图片发送会通过 Home 携带暂存图片', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
@@ -503,6 +620,40 @@ describe('WALLA island drawer', () => {
     expect(input).toHaveValue('不会丢的草稿');
     await act(async () => { await fake.acknowledgeCompanionHandoff({ handoffId: second, ok: true }); });
     await waitFor(() => expect(input).toHaveValue(''));
+  });
+
+  test('交接超时未重试时，内容一致的迟到成功 ACK 清理草稿', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+    const input = screen.getByTestId('companion-command-input');
+    await userEvent.type(input, '迟到的成功');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    fireEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    const id = handoffId(fake);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(input).toHaveValue('迟到的成功');
+
+    await act(async () => { await fake.acknowledgeCompanionHandoff({ handoffId: id, ok: true }); });
+    await waitFor(() => expect(input).toHaveValue(''));
+  });
+
+  test('交接超时后草稿已改动，迟到成功 ACK 不清除新内容', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+    const input = screen.getByTestId('companion-command-input');
+    await userEvent.type(input, '迟到的成功');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    fireEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    const id = handoffId(fake);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    await userEvent.type(input, '，又补了一句');
+
+    await act(async () => { await fake.acknowledgeCompanionHandoff({ handoffId: id, ok: true }); });
+    expect(input).toHaveValue('迟到的成功，又补了一句');
   });
 
   test('切换发送目标后，旧交接的成功 ACK 不重置新目标或新草稿', async () => {

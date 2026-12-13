@@ -102,6 +102,8 @@ export const companionHandoffSchema = z.object({
   taskId: z.uuid().nullable().optional(),
   handoffId: z.uuid().optional(),
   stagedImageIds: z.array(z.uuid()).optional(),
+  // 岛上明确选择“新建独立任务”时必须保留意图，不能因为空草稿被当成普通展开。
+  newTask: z.boolean().optional(),
 }).strict();
 export type CompanionHandoff = z.infer<typeof companionHandoffSchema>;
 

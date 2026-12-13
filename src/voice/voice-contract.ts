@@ -18,7 +18,10 @@ export const VOICE_MODEL_IDS = [
 ] as const;
 export type VoiceModelId = (typeof VOICE_MODEL_IDS)[number];
 
-export type VoiceTarget = { kind: 'home' } | { kind: 'task'; taskId: string };
+export type VoiceTarget =
+  | { kind: 'home' }
+  | { kind: 'task'; taskId: string }
+  | { kind: 'new_task' };
 export type VoiceTriggerMode = 'push_to_talk' | 'hands_free';
 export type VoicePhase = 'idle' | 'starting' | 'listening' | 'transcribing' | 'speaking' | 'error';
 export type VoiceEnginePreference = 'auto' | 'local' | 'native';
@@ -107,6 +110,7 @@ export const voiceModelIdSchema = z.enum(VOICE_MODEL_IDS);
 export const voiceTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('home') }).strict(),
   z.object({ kind: z.literal('task'), taskId: z.string().trim().min(1).max(200) }).strict(),
+  z.object({ kind: z.literal('new_task') }).strict(),
 ]);
 export const voiceTriggerModeSchema = z.enum(['push_to_talk', 'hands_free']);
 export const voicePhaseSchema = z.enum(['idle', 'starting', 'listening', 'transcribing', 'speaking', 'error']);

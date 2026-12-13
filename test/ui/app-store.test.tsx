@@ -176,7 +176,7 @@ describe('WALLA shared renderer store', () => {
     await fake.sendTaskMessage({ taskId: task.id, text: 'B', requestId: crypto.randomUUID() });
     uninstall = fake.installAsWindowGlobal();
     useAppStore.setState({ screenContexts: { [`task:${task.id}`]: {
-      stagedImages: [staged], windows: [], busy: false, error: null, permissionError: false,
+      stagedImages: [staged], windows: [], busy: false, error: null, permissionError: false, stagingEpoch: 0,
     } } });
     useAppStore.getState().trackImageSubmission(`task:${task.id}`, {
       taskId: task.id, runId: runA, imageIds: [staged.id],

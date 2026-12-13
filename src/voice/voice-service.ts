@@ -65,7 +65,9 @@ function clamp01(value: number): number {
 }
 
 function cloneTarget(target: VoiceTarget): VoiceTarget {
-  return target.kind === 'home' ? { kind: 'home' } : { kind: 'task', taskId: target.taskId };
+  if (target.kind === 'home') return { kind: 'home' };
+  if (target.kind === 'new_task') return { kind: 'new_task' };
+  return { kind: 'task', taskId: target.taskId };
 }
 
 export class VoiceService {

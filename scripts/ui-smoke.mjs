@@ -306,7 +306,7 @@ try {
     if (opts.preset === 'onboarding') {
       await main.getByTestId('nav-workbench').click();
       await main.getByRole('button', { name: 'WALLA · 专属对话' }).click();
-      await main.getByRole('heading', { name: '新对话' }).waitFor({ state: 'visible' });
+      await main.getByRole('heading', { name: 'WALLA · 专属对话' }).waitFor({ state: 'visible' });
       await main.getByTestId('walla-buddy-svg').waitFor({ state: 'visible' });
       assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
       const emptyShot = join(opts.outDir, `workbench-empty-${theme}.png`);

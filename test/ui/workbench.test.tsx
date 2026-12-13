@@ -35,6 +35,24 @@ async function mount(fake: FakeGoalLeadBridge, initial: string | null = null, on
   render(<Wrapper />);
   return { onOpenSettings };
 }
+function seedScopeImage(scope: 'draft' | 'permanent' | 'companion' | `task:${string}`, id: string, label: string) {
+  act(() => {
+    const current = useAppStore.getState().screenContexts[scope]
+      ?? { stagedImages: [], windows: [], busy: false, error: null, permissionError: false, stagingEpoch: 0 };
+    useAppStore.setState({
+      screenContexts: {
+        ...useAppStore.getState().screenContexts,
+        [scope]: {
+          ...current,
+          stagedImages: [...current.stagedImages, {
+            id, source: 'paste' as const, label, mimeType: 'image/png' as const,
+            previewDataUrl: 'data:image/png;base64,AA==', byteLength: 1,
+          }],
+        },
+      },
+    });
+  });
+}
 
 describe('WALLA workbench', () => {
   test('左侧栏固定常驻入口、共用状态词典且移除行内模型名', async () => {
@@ -87,6 +105,45 @@ describe('WALLA workbench', () => {
 
     fireEvent.keyDown(window, { key: 'n', metaKey: true });
     expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
+  });
+
+  test('P1-A：另起新任务会丢弃上一份草稿的暂存图', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    await userEvent.click(screen.getByTestId('create-task'));
+    seedScopeImage('draft', 'img-old', '旧图.png');
+    expect(await screen.findByLabelText('预览图片 旧图.png')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('create-task'));
+    expect(screen.queryByLabelText('预览图片 旧图.png')).not.toBeInTheDocument();
+    await waitFor(() => expect(fake.recordCalls('discardStagedImage').at(-1)).toEqual([{ id: 'img-old' }]));
+
+    fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '全新任务' } });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).not.toHaveProperty('stagedImageIds');
+  });
+
+  test('P1-A：提交后立刻新建任务不会重复携带已提交的暂存图', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    fake.completeImagesImmediately = false;
+    await mount(fake);
+    await userEvent.click(screen.getByTestId('create-task'));
+    seedScopeImage('draft', 'img-sent', '已发图.png');
+    fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '第一条' } });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '第一条', stagedImageIds: ['img-sent'] });
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('第一条');
+
+    fireEvent.keyDown(window, { key: 'n', metaKey: true });
+    expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('预览图片 已发图.png')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '第二条' } });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
+    expect(fake.recordCalls('sendTaskMessage')[1]?.[0]).not.toHaveProperty('stagedImageIds');
   });
 
   test('输入区区分 Task 实际模型与常驻默认模型', async () => {
@@ -550,6 +607,29 @@ describe('WALLA workbench', () => {
     }));
   });
 
+  test('P2：模型选择器支持方向键在选项间移动', async () => {
+    const fake = new FakeGoalLeadBridge(); configureCatalog(fake);
+    const task = fake.seedTask({ title: '键盘模型' });
+    await mount(fake, task.id);
+    await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
+    const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
+    const options = within(list).getAllByRole('option');
+    expect(options).toHaveLength(2);
+    options[0]!.focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(options[1]).toHaveFocus();
+    await userEvent.keyboard('{ArrowUp}');
+    expect(options[0]).toHaveFocus();
+    await userEvent.keyboard('{ArrowUp}');
+    expect(options.at(-1)).toHaveFocus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(options[0]).toHaveFocus();
+    await userEvent.keyboard('{End}');
+    expect(options.at(-1)).toHaveFocus();
+    await userEvent.keyboard('{Home}');
+    expect(options[0]).toHaveFocus();
+  });
+
   test('pending input blocks normal sending until the user answers', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake); const sessionId = crypto.randomUUID(); const requestId = crypto.randomUUID();
     const task = fake.seedTask({ pending: [{ sessionId, agentName: 'WALLA', plan: null, request: { kind: 'input', requestId, prompt: '补充内容', options: [] } }] });
@@ -655,6 +735,149 @@ describe('WALLA workbench', () => {
     await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
     expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({ text: '只交接这一条文字' });
     expect(home.id).toBeTruthy();
+  });
+
+  test('P1-B：伴侣“新建独立任务”交接打开新任务输入框，不覆盖当前任务草稿', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const task = fake.seedTask({ title: '原任务', status: 'succeeded' });
+    await mount(fake, task.id);
+    await userEvent.type(await screen.findByLabelText('任务消息'), '原任务草稿');
+
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench',
+      handoff: { text: '岛上的新任务', taskId: null, newTask: true, handoffId: crypto.randomUUID() },
+    }));
+
+    expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
+    expect(screen.getByLabelText('任务消息')).toHaveValue('岛上的新任务');
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
+      { handoffId: expect.any(String), ok: true },
+    ]));
+
+    await userEvent.click(screen.getByRole('button', { name: /原任务/ }));
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('原任务');
+    expect(screen.getByLabelText('任务消息')).toHaveValue('原任务草稿');
+  });
+
+  test('P1-B：伴侣空草稿选择新建任务时打开空白新任务输入框', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench',
+      handoff: { text: '', taskId: null, newTask: true },
+    }));
+
+    expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
+    expect(screen.getByLabelText('任务消息')).toHaveValue('');
+    expect(fake.recordCalls('acknowledgeCompanionHandoff')).toHaveLength(0);
+  });
+
+  test('P1-C：常驻已有草稿时伴侣交接先确认，保留与替换都不丢文字和附件', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    fireEvent.change(screen.getByLabelText('WALLA 消息'), { target: { value: '我自己的草稿' } });
+    seedScopeImage('permanent', 'img-mine', '我的图.png');
+    expect(await screen.findByLabelText('预览图片 我的图.png')).toBeInTheDocument();
+
+    const incoming = await fake.stageImageAttachment({ source: 'paste', label: '交接图.png', mimeType: 'image/png', dataBase64: 'AA==' });
+    const firstHandoffId = crypto.randomUUID();
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench',
+      handoff: { text: '岛上的草稿', taskId: null, handoffId: firstHandoffId, stagedImageIds: [incoming.id] },
+    }));
+
+    const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
+    expect(within(banner).getByText(/岛上的草稿/)).toBeInTheDocument();
+    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('我自己的草稿');
+    expect(screen.getByLabelText('预览图片 我的图.png')).toBeInTheDocument();
+    expect(fake.recordCalls('adoptStagedImages')).toHaveLength(0);
+    expect(fake.recordCalls('acknowledgeCompanionHandoff')).toHaveLength(0);
+
+    await userEvent.click(within(banner).getByRole('button', { name: '保留当前草稿' }));
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
+      { handoffId: firstHandoffId, ok: false },
+    ]));
+    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('我自己的草稿');
+    expect(screen.getByLabelText('预览图片 我的图.png')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '伴侣草稿待确认' })).not.toBeInTheDocument();
+
+    const second = await fake.stageImageAttachment({ source: 'paste', label: '第二张交接图.png', mimeType: 'image/png', dataBase64: 'AA==' });
+    const secondHandoffId = crypto.randomUUID();
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench',
+      handoff: { text: '第二次交接', taskId: null, handoffId: secondHandoffId, stagedImageIds: [second.id] },
+    }));
+    await userEvent.click(await screen.findByRole('button', { name: '替换当前草稿' }));
+    await waitFor(() => expect(fake.recordCalls('adoptStagedImages').at(-1)).toEqual([
+      { ids: [second.id], discardIds: ['img-mine'] },
+    ]));
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
+      { handoffId: secondHandoffId, ok: true },
+    ]));
+    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('第二次交接');
+    expect(screen.getByLabelText('预览图片 第二张交接图.png')).toBeInTheDocument();
+    expect(screen.queryByLabelText('预览图片 我的图.png')).not.toBeInTheDocument();
+  });
+
+  test('P1-C：已有文字时仅附件交接也要先确认，替换才清空文字并换图', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    fireEvent.change(screen.getByLabelText('WALLA 消息'), { target: { value: '不能丢的文字' } });
+    seedScopeImage('permanent', 'img-mine', '我的图.png');
+    expect(await screen.findByLabelText('预览图片 我的图.png')).toBeInTheDocument();
+
+    const incoming = await fake.stageImageAttachment({ source: 'paste', label: '只有图.png', mimeType: 'image/png', dataBase64: 'AA==' });
+    const handoffId = crypto.randomUUID();
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench',
+      handoff: { text: '', taskId: null, handoffId, stagedImageIds: [incoming.id] },
+    }));
+
+    const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
+    expect(within(banner).getByText('含 1 个附件')).toBeInTheDocument();
+    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('不能丢的文字');
+    expect(fake.recordCalls('adoptStagedImages')).toHaveLength(0);
+
+    await userEvent.click(within(banner).getByRole('button', { name: '替换当前草稿' }));
+    await waitFor(() => expect(fake.recordCalls('adoptStagedImages').at(-1)).toEqual([
+      { ids: [incoming.id], discardIds: ['img-mine'] },
+    ]));
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
+      { handoffId, ok: true },
+    ]));
+    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('');
+    expect(screen.getByLabelText('预览图片 只有图.png')).toBeInTheDocument();
+  });
+
+  test('P1-C：新的交接到来时旧确认项自动放弃且不残留', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const taskA = fake.seedTask({ title: '任务 A', status: 'succeeded' });
+    const taskB = fake.seedTask({ title: '任务 B', status: 'succeeded' });
+    await mount(fake, taskA.id);
+    await userEvent.type(await screen.findByLabelText('任务消息'), 'A 原草稿');
+
+    const firstHandoffId = crypto.randomUUID();
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench', taskId: taskA.id,
+      handoff: { text: '第一份岛内草稿', taskId: taskA.id, handoffId: firstHandoffId },
+    }));
+    expect(await screen.findByRole('region', { name: '伴侣草稿待确认' })).toBeInTheDocument();
+
+    const secondHandoffId = crypto.randomUUID();
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench', taskId: taskB.id,
+      handoff: { text: '任务 B 的草稿', taskId: taskB.id, handoffId: secondHandoffId },
+    }));
+
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('任务 B');
+    expect(await screen.findByLabelText('任务消息')).toHaveValue('任务 B 的草稿');
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff')).toContainEqual([
+      { handoffId: firstHandoffId, ok: false },
+    ]));
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
+      { handoffId: secondHandoffId, ok: true },
+    ]));
+    expect(screen.queryByRole('region', { name: '伴侣草稿待确认' })).not.toBeInTheDocument();
   });
 
   test('ArtifactGallery preserves in-flight screenshot load when newer screenshots arrive', async () => {
@@ -846,7 +1069,7 @@ test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId �
 
   // 首发前先暂存一张图，让 requestId 在发送瞬间才被轮换（草稿快照里的还是旧值）。
   act(() => {
-    const scope = useAppStore.getState().screenContexts['draft'] ?? { stagedImages: [], windows: [], busy: false, error: null, permissionError: false };
+    const scope = useAppStore.getState().screenContexts['draft'] ?? { stagedImages: [], windows: [], busy: false, error: null, permissionError: false, stagingEpoch: 0 };
     useAppStore.setState({
       screenContexts: {
         ...useAppStore.getState().screenContexts,
@@ -877,6 +1100,44 @@ test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId �
   expect(reconcile.taskId).not.toBeUndefined();
 
   fake.sendTaskMessage = original;
+});
+
+test('建任务期间草稿被同文交接替换时，旧 taskId 不得并进新草稿', async () => {
+  const fake = new FakeGoalLeadBridge(); configure(fake);
+  await mount(fake);
+  await userEvent.click(screen.getByTestId('create-task'));
+
+  // 卡住建任务回包，让交接在 await 期间落地并替换草稿。
+  let releaseCreate!: () => void;
+  const createGate = new Promise<void>(resolve => { releaseCreate = resolve; });
+  const originalCreate = fake.createTask.bind(fake);
+  fake.createTask = async (input) => {
+    await createGate;
+    return originalCreate(input);
+  };
+
+  fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '同一句草稿' } });
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await screen.findByRole('button', { name: '创建中' });
+
+  act(() => {
+    useAppStore.setState({ companionHandoff: { text: '同一句草稿', newTask: true, handoffId: crypto.randomUUID() } });
+  });
+  await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
+    expect.objectContaining({ ok: true }),
+  ]));
+
+  releaseCreate();
+  await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+  await screen.findByRole('button', { name: '发送' });
+  expect(screen.getByLabelText('任务消息')).toHaveValue('同一句草稿');
+
+  // 新草稿是新的一份：再次发送必须新建任务，而不是落进上一份草稿建出的任务。
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
+  expect(fake.recordCalls('createTask')).toHaveLength(2);
+  const sends = fake.recordCalls('sendTaskMessage') as [{ taskId: string }][];
+  expect(sends[1]?.[0].taskId).not.toBe(sends[0]?.[0].taskId);
 });
 
 test('后台有任务运行时，工作台新建草稿仍可提交并进入队列', async () => {

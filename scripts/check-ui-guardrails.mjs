@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FROZEN_THEME_TOKENS = [
-  '#171719', '#FAF8F4', '#D98416', '#C87810', '#948E84', '#635B50',
+  '#171719', '#FAF8F4', '#D98416', '#A96007', '#948E84', '#635B50',
   '--danger-solid', '--danger-soft', '--danger-border',
   '--shadow-control', '--shadow-card', '--shadow-composer', '--shadow-popover',
 ];

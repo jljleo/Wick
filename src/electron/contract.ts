@@ -38,6 +38,9 @@ export type VoiceTranscriptDraftEvent = {
   target: VoiceTarget;
   reason: 'review' | 'send_failed';
   error?: string;
+  // 自动发送失败后把这次投递的身份交给输入框：原样重试必须复用同一 requestId。
+  requestId?: string;
+  stagedImageIds?: string[];
 };
 
 export type { AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionWindowState, MainWindowView,

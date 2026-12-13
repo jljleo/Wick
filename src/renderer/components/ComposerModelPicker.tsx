@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AlertTriangle, ArrowDown2, Check, Search, Setting2 } from 'reicon-react';
 import type { PiModelSelection, ThinkingLevel } from '../../pi/pi-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
@@ -43,6 +43,9 @@ export function ComposerModelPicker({
   const [applied, setApplied] = useState<PiModelSelection | null>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  // 工作台里的浮层不能越过主区边界伸进侧栏；岛窗没有该祖先，退回视口边界。
+  const [collisionBoundary, setCollisionBoundary] = useState<HTMLElement | undefined>();
 
   const fallback: PiModelSelection = (model?.provider && model.model ? model : agent?.settings.agent)
     ?? { provider: '', model: '', thinkingLevel: 'medium' };
@@ -68,6 +71,7 @@ export function ComposerModelPicker({
   useEffect(() => () => { openChangeRef.current?.(false); }, []);
 
   const handleOpenChange = (next: boolean) => {
+    if (next) setCollisionBoundary(triggerRef.current?.closest<HTMLElement>('.workbench-main') ?? undefined);
     setOpen(next);
     if (!next) {
       setQuery('');
@@ -121,6 +125,24 @@ export function ComposerModelPicker({
     }).catch(() => {});
   };
 
+  const moveOptionFocus = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const container = event.currentTarget;
+    const options = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)'));
+    if (!options.length) return;
+    const index = options.indexOf(document.activeElement as HTMLButtonElement);
+    if (index < 0) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      options[(index + delta + options.length) % options.length]!.focus();
+      return;
+    }
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      options[event.key === 'Home' ? 0 : options.length - 1]!.focus();
+    }
+  };
+
   const triggerClass = cn(
     'inline-flex h-7 max-w-[180px] items-center gap-1 rounded-lg border border-transparent px-2 text-[12px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
     unconfigured ? 'text-[var(--status-amber)]' : 'text-[var(--text-secondary)]',
@@ -132,6 +154,7 @@ export function ComposerModelPicker({
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           aria-label="选择模型"
           aria-haspopup="dialog"
@@ -148,9 +171,10 @@ export function ComposerModelPicker({
         side={side}
         align={align}
         sideOffset={8}
+        collisionBoundary={collisionBoundary}
         collisionPadding={side === 'top' ? { top: 56, right: 12, bottom: 12, left: 12 } : 12}
         aria-label="模型选择"
-        className="flex max-h-[min(344px,var(--radix-popover-content-available-height))] w-[min(332px,calc(100vw-32px))] flex-col"
+        className="flex max-h-[min(344px,var(--radix-popover-content-available-height))] w-[min(332px,var(--radix-popover-content-available-width),calc(100vw-32px))] flex-col"
       >
           {totalModels > SEARCH_THRESHOLD && (
             <div className="mb-1 flex items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-2 transition-shadow focus-within:ring-2 focus-within:ring-[var(--accent-solid)]/20">
@@ -165,7 +189,7 @@ export function ComposerModelPicker({
             </div>
           )}
 
-          <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto pr-1.5">
+          <div ref={listRef} onKeyDown={moveOptionFocus} className="min-h-0 flex-1 overflow-y-auto pr-1.5">
             {groups.length ? (
               groups.map(({ provider, models }) => (
                 <div key={provider.id} role="group" aria-label={provider.name} className="mb-1 last:mb-0">

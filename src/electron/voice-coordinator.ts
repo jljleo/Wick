@@ -76,7 +76,7 @@ export class VoiceCoordinator {
     };
     const senderIsMain = meta?.senderIsMain ?? input.source === 'workbench';
     this.#pendingOrigin = senderIsMain
-      ? { window: 'main', scope: target.kind === 'home' ? 'permanent' : `task:${target.taskId}` }
+      ? { window: 'main', scope: target.kind === 'home' ? 'permanent' : target.kind === 'new_task' ? 'draft' : `task:${target.taskId}` }
       : { window: 'companion', scope: 'companion' };
     this.#wake();
     try {
@@ -120,28 +120,37 @@ export class VoiceCoordinator {
       return;
     }
     const surface: AutoContextEntrySurface = origin.window === 'main' ? 'workbench' : 'global_voice';
+    let createdTaskId: string | undefined;
+    // 自动发送失败后输入框会接手这条文本；原样重试必须复用这次投递的 requestId 与附件。
+    const requestId = crypto.randomUUID();
+    let stagedImageIds = context?.stagedImageIds;
     try {
       if (delivery.target.kind === 'home') {
         const result = await this.#home.sendHomeMessage({
           text: delivery.text,
-          requestId: crypto.randomUUID(),
+          requestId,
           surface,
-          ...(context?.stagedImageIds?.length ? { stagedImageIds: context.stagedImageIds } : {}),
+          ...(stagedImageIds?.length ? { stagedImageIds } : {}),
         });
         const homeId = result.detail.home.id;
         this.#speakReceipt(result, homeId);
-        if (context?.stagedImageIds?.length) {
-          this.#submitted({ scope: origin.scope, taskId: homeId, runId: result.detail.runs[0]?.id ?? '', imageIds: context.stagedImageIds });
+        if (stagedImageIds?.length) {
+          this.#submitted({ scope: origin.scope, taskId: homeId, runId: result.detail.runs[0]?.id ?? '', imageIds: stagedImageIds });
         }
         return;
       }
-      const taskId = delivery.target.taskId;
+      const taskId = delivery.target.kind === 'new_task'
+        ? (createdTaskId = this.#lead.createTask({
+          title: delivery.text.trim().slice(0, 60) || 'WALLA 新任务',
+          operationId: crypto.randomUUID(),
+        }).id)
+        : delivery.target.taskId;
       const auto = await this.#autoContext?.apply({ surface, stagedImageIds: context?.stagedImageIds });
-      const stagedImageIds = auto?.stagedImageIds ?? context?.stagedImageIds;
+      stagedImageIds = auto?.stagedImageIds ?? context?.stagedImageIds;
       const result = this.#lead.sendTaskMessage({
         taskId,
         text: delivery.text,
-        requestId: crypto.randomUUID(),
+        requestId,
         ...(stagedImageIds?.length ? { stagedImageIds } : {}),
         ...(auto?.runtimeContextBlock ? { autoRuntimeContext: auto.runtimeContextBlock } : {}),
         ...(context?.browserTarget ? { target: () => context.browserTarget! } : {}),
@@ -158,9 +167,12 @@ export class VoiceCoordinator {
       this.#draft({
         draftId: crypto.randomUUID(),
         text: delivery.text,
-        target: delivery.target,
+        // 任务已经建好但消息没发出去：重试必须投递到同一任务，不能再建一个。
+        target: createdTaskId ? { kind: 'task', taskId: createdTaskId } : delivery.target,
         reason: 'send_failed',
         error: error instanceof Error ? error.message : '发送失败，请重试。',
+        requestId,
+        ...(stagedImageIds?.length ? { stagedImageIds } : {}),
       }, origin);
     }
   }

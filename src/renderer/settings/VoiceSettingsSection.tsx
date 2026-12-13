@@ -115,95 +115,7 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
       <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">语音交互</h1>
       {error && <Alert as="p">{error}</Alert>}
 
-      <SettingSection
-        title="权限状态"
-        aside={
-          <Button type="button" variant="secondary" size="xs" onClick={() => void run(() => refreshVoice())}>
-            刷新状态
-          </Button>
-        }
-      >
-        <SettingRow label="麦克风" description="按住语音快捷键说话时需要此权限。">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={permissionBadge(microphone).variant}>{permissionBadge(microphone).label}</Badge>
-            {microphone !== 'granted' && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                onClick={() => void run(() => getDesktopApi().requestVoicePermission())}
-              >
-                请求麦克风授权
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => void run(() => getDesktopApi().openVoicePermissionSettings({ kind: 'microphone' }))}
-            >
-              前往麦克风设置
-            </Button>
-          </div>
-        </SettingRow>
-        <SettingRow
-          label="语音识别（Apple）"
-          description="仅系统原生 Tier 0 兜底需要；安装本地离线模型后完全不需要此授权。"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={permissionBadge(speech).variant}>{permissionBadge(speech).label}</Badge>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => void run(() => getDesktopApi().openVoicePermissionSettings({ kind: 'speechRecognition' }))}
-            >
-              前往语音识别设置
-            </Button>
-          </div>
-        </SettingRow>
-        {needsLocalBypass && (
-          <Alert variant="warning" className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <p className="m-0 font-medium">Apple 语音识别未授权，但本地离线模型可完全绕过它。</p>
-              <p className="m-0 text-[12px] text-[var(--text-secondary)]">
-                下载 SenseVoice-small int8 本地模型后，识别全部在本机完成，不再需要系统语音识别权限。
-              </p>
-            </div>
-            {localModel?.installed && !localMissingVad ? (
-              <Badge variant="done">本地模型已安装</Badge>
-            ) : localMissingVad ? (
-              <Button type="button" variant="secondary" size="xs" disabled={!settings} onClick={() => downloadModel('stt-sensevoice-int8')}>
-                补齐 VAD 组件
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                onClick={() => downloadModel('stt-sensevoice-int8')}
-                disabled={!settings || localModel?.status === 'downloading' || localModel?.status === 'verifying'}
-              >
-                下载本地模型
-              </Button>
-            )}
-          </Alert>
-        )}
-      </SettingSection>
-
       <SettingSection title="离线语音模型">
-        <SettingRow label="下载源" description="国内镜像可显著提升下载速度；自动模式会按网络情况选择。">
-          <AppSelect
-            label="下载源"
-            value={settings?.downloadMirror ?? 'auto'}
-            options={MIRRORS}
-            onChange={value => {
-              const downloadMirror = MIRRORS.find(item => item.value === value)?.value;
-              if (downloadMirror) saveSettings({ downloadMirror });
-            }}
-            className="min-w-[160px]"
-          />
-        </SettingRow>
         <div className="divide-y divide-[var(--border-subtle)]">
           {MODELS.map(model => {
             const runtime = voice?.models[model.id];
@@ -287,6 +199,18 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
             );
           })}
         </div>
+        <SettingRow label="下载源" description="国内镜像可显著提升下载速度；自动模式会按网络情况选择。">
+          <AppSelect
+            label="下载源"
+            value={settings?.downloadMirror ?? 'auto'}
+            options={MIRRORS}
+            onChange={value => {
+              const downloadMirror = MIRRORS.find(item => item.value === value)?.value;
+              if (downloadMirror) saveSettings({ downloadMirror });
+            }}
+            className="min-w-[160px]"
+          />
+        </SettingRow>
       </SettingSection>
 
       <SettingSection title="识别与播报行为">
@@ -362,6 +286,82 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
             配置语音快捷键
           </Button>
         </div>
+      </SettingSection>
+
+      <SettingSection
+        title="权限状态"
+        aside={
+          <Button type="button" variant="secondary" size="xs" onClick={() => void run(() => refreshVoice())}>
+            刷新状态
+          </Button>
+        }
+      >
+        <SettingRow label="麦克风" description="按住语音快捷键说话时需要此权限。">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={permissionBadge(microphone).variant}>{permissionBadge(microphone).label}</Badge>
+            {microphone !== 'granted' && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => void run(() => getDesktopApi().requestVoicePermission())}
+              >
+                请求麦克风授权
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => void run(() => getDesktopApi().openVoicePermissionSettings({ kind: 'microphone' }))}
+            >
+              前往麦克风设置
+            </Button>
+          </div>
+        </SettingRow>
+        <SettingRow
+          label="语音识别（Apple）"
+          description="仅系统原生 Tier 0 兜底需要；安装本地离线模型后完全不需要此授权。"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={permissionBadge(speech).variant}>{permissionBadge(speech).label}</Badge>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => void run(() => getDesktopApi().openVoicePermissionSettings({ kind: 'speechRecognition' }))}
+            >
+              前往语音识别设置
+            </Button>
+          </div>
+        </SettingRow>
+        {needsLocalBypass && (
+          <Alert variant="warning" className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <p className="m-0 font-medium">Apple 语音识别未授权，但本地离线模型可完全绕过它。</p>
+              <p className="m-0 text-[12px] text-[var(--text-secondary)]">
+                下载 SenseVoice-small int8 本地模型后，识别全部在本机完成，不再需要系统语音识别权限。
+              </p>
+            </div>
+            {localModel?.installed && !localMissingVad ? (
+              <Badge variant="done">本地模型已安装</Badge>
+            ) : localMissingVad ? (
+              <Button type="button" variant="secondary" size="xs" disabled={!settings} onClick={() => downloadModel('stt-sensevoice-int8')}>
+                补齐 VAD 组件
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => downloadModel('stt-sensevoice-int8')}
+                disabled={!settings || localModel?.status === 'downloading' || localModel?.status === 'verifying'}
+              >
+                下载本地模型
+              </Button>
+            )}
+          </Alert>
+        )}
       </SettingSection>
     </section>
   );

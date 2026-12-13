@@ -262,6 +262,19 @@ test('通用设置同步主题与减弱动态效果', async () => {
   await userEvent.click(screen.getByLabelText('减弱动态效果'));
   expect(fake.recordCalls('setAppPreferences')).toEqual([[{ theme: 'light' }], [{ reduceMotion: true }]]);
 });
+test('切换设置分组时内容区回到顶部，不继承上一组滚动位置', async () => {
+  const fake = new FakeGoalLeadBridge(); provider(fake); await mount(fake, 'model-usage');
+  const content = document.querySelector<HTMLElement>('.settings-content');
+  expect(content).not.toBeNull();
+  content!.scrollTop = 197;
+  await userEvent.click(screen.getByRole('button', { name: '通用' }));
+  expect(screen.getByRole('button', { name: '通用' })).toHaveAttribute('aria-current', 'page');
+  expect(content!.scrollTop).toBe(0);
+  content!.scrollTop = 88;
+  await userEvent.click(screen.getByRole('button', { name: '模型与用量' }));
+  expect(content!.scrollTop).toBe(0);
+});
+
 test('配置锁、用量过滤和认证取消可见', async () => {
   const fake = new FakeGoalLeadBridge(); provider(fake); const task = fake.seedTask({ title: '筛选任务' });
   fake.agentState.configurationLocked = true; await mount(fake, 'model-usage');

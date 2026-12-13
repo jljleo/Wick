@@ -59,11 +59,11 @@ html[data-theme="light"]:has(.companion-root) {
   --text-primary: #1B1814;
   --text-secondary: #544D43;
   --text-muted: #635B50;
-  --accent-solid: #C87810;
-  --accent-hover: #AD650A;
+  --accent-solid: #A96007;
+  --accent-hover: #8F4F05;
   --accent-foreground: #FFFFFF;
   --accent-text: #854C04;
-  --accent-soft: rgba(200, 120, 16, 0.13);
+  --accent-soft: rgba(169, 96, 7, 0.13);
   --status-green: #166844;
   --status-amber: #945106;
   --status-red: #A32938;

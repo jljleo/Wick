@@ -290,6 +290,7 @@ export function TaskComposer({
           )}
 
           <PromptInputToolbar className="composer-actions">
+            <div className="flex flex-wrap items-center gap-1" />
             <div className="flex min-w-0 items-center gap-2">
               <ComposerCharacterCount length={draft.text.length} limit={limit} />
               <VoiceInputButton

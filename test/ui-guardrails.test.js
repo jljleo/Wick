@@ -12,6 +12,33 @@ test('灵动岛详情与急停片使用可读性主题令牌', () => {
   assert.match(css, /\.island-stop-chip\s*\{[^}]*border-color: var\(--danger-border\)[^}]*background: var\(--danger-soft\)/);
 });
 
+function relativeLuminance(hex) {
+  const channels = [hex.slice(1, 3), hex.slice(3, 5), hex.slice(5, 7)]
+    .map(value => Number.parseInt(value, 16) / 255)
+    .map(value => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function contrastRatio(foreground, background) {
+  const [lighter, darker] = [relativeLuminance(foreground), relativeLuminance(background)].sort((a, b) => b - a);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+test('浅色主题主按钮与强调文字满足 WCAG AA 4.5:1', () => {
+  const css = readFileSync('src/renderer/styles/app.css', 'utf8');
+  const lightBlock = css.match(/\[data-theme="light"\]\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+  const token = name => lightBlock.match(new RegExp(`--${name}:\\s*(#[0-9A-Fa-f]{6})`))?.[1];
+  const foreground = token('accent-foreground');
+  const background = token('bg-app');
+  const solid = token('accent-solid');
+  const hover = token('accent-hover');
+  const text = token('accent-text');
+  assert.ok(foreground && background && solid && hover && text, 'light theme accent tokens must be present');
+  assert.ok(contrastRatio(solid, foreground) >= 4.5, `accent-solid ${solid} on accent-foreground ${foreground} is ${contrastRatio(solid, foreground).toFixed(2)}:1`);
+  assert.ok(contrastRatio(hover, foreground) >= 4.5, `accent-hover ${hover} on accent-foreground ${foreground} is ${contrastRatio(hover, foreground).toFixed(2)}:1`);
+  assert.ok(contrastRatio(text, background) >= 4.5, `accent-text ${text} on bg-app ${background} is ${contrastRatio(text, background).toFixed(2)}:1`);
+});
+
 test('当前仓库通过 UI 护栏与可移植性检查', async () => {
   const result = await checkUiGuardrails(process.cwd());
   assert.deepEqual(result, { ok: true, errors: [] });
@@ -27,7 +54,7 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
 
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #141416; --light: #FAF8F4; --accent: #E08A1A; --accent-l: #C87810; font-size: 13px; }\n',
+      ':root { --bg: #141416; --light: #FAF8F4; --accent: #E08A1A; --accent-l: #A96007; font-size: 13px; }\n',
     );
     await writeFile(join(root, 'src/electron/main.ts'), 'const bg = "#141416";\n');
     await writeFile(join(root, 'src/electron/host-app.ts'), 'const accent = "#E08A1A";\n');
@@ -69,7 +96,7 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
     await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #C87810; --muted-d: #948E84; --muted-l: #635B50; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #A96007; --muted-d: #948E84; --muted-l: #635B50; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
     );
     await writeFile(
       join(root, 'src/renderer/lib-ok.ts'),
@@ -584,7 +611,7 @@ test('Wave 3：Renderer 不得运行时导入 web 能力并不得硬编码 Brows
     await mkdir(join(root, 'src/pi'), { recursive: true });
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #C87810; --muted-d: #948E84; --muted-l: #635B50; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #A96007; --muted-d: #948E84; --muted-l: #635B50; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
     );
     await writeFile(join(root, 'src/renderer/workbench/bad.ts'), "import { WebFetchCapability } from '../../web/web-fetch-capability.ts';\nexport const x = WebFetchCapability;\n");
     await writeFile(join(root, 'src/renderer/workbench/bad-prompt.ts'), "export const prompt = 'You are Browser Agent.';\n");

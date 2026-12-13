@@ -84,6 +84,8 @@ export interface ScreenContextState {
   busy: boolean;
   error: string | null;
   permissionError: boolean;
+  /** 每次清空/整体换图都前进；异步暂存完成时据此判断自己是否已过期。 */
+  stagingEpoch: number;
   submitted?: { taskId: string; runId: string; imageIds: string[] };
 }
 
@@ -148,6 +150,7 @@ const emptyScreenContext = (): ScreenContextState => ({
   busy: false,
   error: null,
   permissionError: false,
+  stagingEpoch: 0,
 });
 
 const stagedMimeTypes = new Set<StagedImageView['mimeType']>([
@@ -646,6 +649,7 @@ let retrying = false;
     },
     async stageImageFiles(scope, files, source) {
       if (!files.length) return;
+      const epoch = get().screenContexts[scope]?.stagingEpoch ?? 0;
       patchScreenContext(scope, { busy: true, error: null, permissionError: false });
       const settled = await Promise.allSettled(files.map(async file => {
         const mimeType = stagedMimeType(file);
@@ -658,6 +662,11 @@ let retrying = false;
         });
       }));
       const images = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      if ((get().screenContexts[scope]?.stagingEpoch ?? 0) !== epoch) {
+        // 草稿已经被清空或被整体换图：这批迟到的暂存图不能落进新草稿，交还宿主。
+        for (const image of images) void getDesktopApi().discardStagedImage({ id: image.id }).catch(() => {});
+        return;
+      }
       const failure = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
       patchScreenContext(scope, current => ({
         stagedImages: [...current.stagedImages, ...images],
@@ -689,26 +698,43 @@ let retrying = false;
       }
     },
     async adoptStagedImages(scope, imageIds) {
-      const previousIds = (get().screenContexts[scope]?.stagedImages ?? []).map(image => image.id);
-      patchScreenContext(scope, { busy: true, error: null, permissionError: false });
+      const previous = get().screenContexts[scope];
+      const previousIds = (previous?.stagedImages ?? []).map(image => image.id);
+      const epoch = (previous?.stagingEpoch ?? 0) + 1;
+      // 先推进代际再等宿主：此刻仍在路上的暂存图属于旧草稿，完成后会自行交还。
+      patchScreenContext(scope, { stagingEpoch: epoch, busy: true, error: null, permissionError: false });
       try {
         const stagedImages = await getDesktopApi().adoptStagedImages({ ids: imageIds, discardIds: previousIds });
-        patchScreenContext(scope, { stagedImages, busy: false, error: null, permissionError: false });
+        if ((get().screenContexts[scope]?.stagingEpoch ?? 0) !== epoch) return false;
+        patchScreenContext(scope, current => ({
+          // 换图期间新暂存的图不在旧图清单里，保留它们，避免被整体覆盖。
+          stagedImages: [
+            ...stagedImages,
+            ...current.stagedImages.filter(image => !previousIds.includes(image.id) && !imageIds.includes(image.id)),
+          ],
+          busy: false,
+          error: null,
+          permissionError: false,
+        }));
         return true;
       } catch (error) {
-        patchScreenContext(scope, { busy: false, error: formatUiError(error).message, permissionError: false });
+        if ((get().screenContexts[scope]?.stagingEpoch ?? 0) === epoch) {
+          patchScreenContext(scope, { busy: false, error: formatUiError(error).message, permissionError: false });
+        }
         return false;
       }
     },
     clearStagedImagesForScope(scope, imageIds) {
-      patchScreenContext(scope, {
+      patchScreenContext(scope, current => ({
         stagedImages: imageIds
-          ? (get().screenContexts[scope]?.stagedImages ?? []).filter(image => !imageIds.includes(image.id))
+          ? current.stagedImages.filter(image => !imageIds.includes(image.id))
           : [],
+        // 同步推进代际，让还在宿主路上的暂存图完成时自行作废。
+        stagingEpoch: current.stagingEpoch + 1,
         busy: false,
         error: null,
         permissionError: false,
-      });
+      }));
     },
     clearScreenError(scope) {
       patchScreenContext(scope, { error: null, permissionError: false });

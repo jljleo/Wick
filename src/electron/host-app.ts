@@ -987,7 +987,7 @@ export class HostApp {
 
   #dispatchVoiceSubmitted(event: { scope: string; taskId: string; runId: string; imageIds: string[] }): void {
     if (!event.imageIds.length) return;
-    const main = event.scope === 'permanent' || event.scope.startsWith('task:');
+    const main = event.scope === 'permanent' || event.scope === 'draft' || event.scope.startsWith('task:');
     const owner = main ? this.#windows.main : this.#windows.companion;
     if (!owner || owner.isDestroyed()) return;
     owner.webContents.send(IPC_EVENTS.companionEvent, {

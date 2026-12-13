@@ -56,6 +56,7 @@ const HOME_VALUE = '__home__';
 const NEW_TASK_VALUE = '__new_task__';
 const ESCAPE_HINT_MS = 1800;
 const HANDOFF_TIMEOUT_MS = 10_000;
+const LATE_HANDOFF_LIMIT = 5;
 const BLUR_COLLAPSE_DELAY_MS = 120;
 const PAUSED_INTERVENTION_LIMIT = 4000;
 const MESSAGE_LIMIT = 20000;
@@ -106,6 +107,8 @@ export function IslandDrawer({
   const escapeArmedUntil = useRef(0);
   const escapeFromLayer = useRef(false);
   const pendingHandoff = useRef<PendingHandoff | null>(null);
+  // 超时后才到达的 ACK 仍然有效：留着内容，成功时只在草稿原样未变的情况下精确清理。
+  const lateHandoffs = useRef(new Map<string, PendingHandoff>());
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyRef = useRef(false);
   const pointerInside = useRef(false);
@@ -175,7 +178,9 @@ export function IslandDrawer({
   const voiceListening = voicePhase === 'starting' || voicePhase === 'listening';
   const voiceTranscribing = voicePhase === 'transcribing';
   const voiceSpeaking = voicePhase === 'speaking';
-  const voiceTarget: VoiceTarget = selectedTask ? { kind: 'task', taskId: selectedTask.id } : { kind: 'home' };
+  const voiceTarget: VoiceTarget = selectedTask
+    ? { kind: 'task', taskId: selectedTask.id }
+    : destination === NEW_TASK_VALUE ? { kind: 'new_task' } : { kind: 'home' };
   const homeMessages = (homeDetail?.messages ?? []).filter(message => message.text.trim()).slice(-3);
 
   const stateRef = useRef({ draft, destination, imageIds: stagedImages.map(image => image.id) });
@@ -189,7 +194,10 @@ export function IslandDrawer({
     const next = companionState?.commandTaskId ?? null;
     if (next === lastCommandTaskId.current) return;
     lastCommandTaskId.current = next;
-    if (next && tasks.some(task => task.id === next)) setDestination(next);
+    if (!next || !tasks.some(task => task.id === next)) return;
+    // 宿主命令真正切换目标时，失败重试的身份只属于原任务，不能带进新目标。
+    if (stateRef.current.destination !== next) request.current = null;
+    setDestination(next);
   }, [companionState?.commandTaskId, tasks]);
 
   useEffect(() => {
@@ -201,22 +209,43 @@ export function IslandDrawer({
     if (!voiceDrafts.length) return;
     // 队头草稿若指向已删除任务就永远消费不掉，必须跳过它，否则后面的转写全被堵在队列里。
     const index = voiceDrafts.findIndex(({ target: draftTarget }) => draftTarget.kind === 'home'
+      || draftTarget.kind === 'new_task'
       || (draftTarget.kind === 'task' && tasks.some(task => task.id === draftTarget.taskId)));
     if (index < 0) return;
     const nextDraft = voiceDrafts[index]!;
     const draftTarget = nextDraft.target;
     if (draftTarget.kind === 'home') {
       setDestination(HOME_VALUE);
+    } else if (draftTarget.kind === 'new_task') {
+      setDestination(NEW_TASK_VALUE);
     } else {
       if (!tasks.some(task => task.id === draftTarget.taskId)) return;
       setDestination(draftTarget.taskId);
     }
     setTab('chat');
     const consumed = consumeVoiceDraft(draft =>
-      draftTarget.kind === 'home' ? draft.target.kind === 'home' : draft.target.kind === 'task' && draft.target.taskId === draftTarget.taskId);
+      draftTarget.kind === 'home' ? draft.target.kind === 'home'
+        : draftTarget.kind === 'new_task' ? draft.target.kind === 'new_task'
+          : draft.target.kind === 'task' && draft.target.taskId === draftTarget.taskId);
     if (!consumed) return;
-    setDraft(current => appendVoiceTranscript(current, consumed.text));
-    request.current = null;
+    const merged = appendVoiceTranscript(stateRef.current.draft, consumed.text);
+    setDraft(merged);
+    // 自动发送失败后原样重试：沿用失败投递的 requestId，避免同一句话被当成新消息。
+    const failedRequestId = consumed.reason === 'send_failed' ? consumed.requestId : undefined;
+    const reusableRequestId = failedRequestId
+      && merged === consumed.text
+      && sameStagedImageIds(stateRef.current.imageIds, consumed.stagedImageIds ?? [])
+      ? failedRequestId
+      : null;
+    request.current = reusableRequestId
+      ? {
+        operationId: crypto.randomUUID(),
+        requestId: reusableRequestId,
+        ...(consumed.target.kind === 'task' ? { taskId: consumed.target.taskId } : {}),
+        text: consumed.text,
+        stagedImageIds: stateRef.current.imageIds,
+      }
+      : null;
     setError(null);
     void getDesktopApi().setCompanionDraftDirty({ dirty: true }).catch(() => {});
     setVoiceNoticeFailed(consumed.reason === 'send_failed');
@@ -297,6 +326,24 @@ export function IslandDrawer({
     pendingHandoff.current = null;
   }, []);
 
+  const clearHandedOffContent = useCallback((pending: PendingHandoff) => {
+    const current = stateRef.current;
+    const exactContent = current.draft === pending.text
+      && sameStagedImageIds(current.imageIds, pending.imageIds)
+      && current.destination === pending.destination;
+    setDraft(value => value === pending.text ? '' : value);
+    setDestination(value => value === pending.destination ? HOME_VALUE : value);
+    clearStagedImagesForScope(scope, pending.imageIds);
+    if (exactContent) request.current = null;
+    const remaining = stateRef.current.imageIds.filter(id => !pending.imageIds.includes(id));
+    void getDesktopApi().setCompanionDraftDirty({
+      dirty: Boolean(
+        (current.draft === pending.text ? '' : current.draft)
+        || remaining.length,
+      ),
+    }).catch(() => {});
+  }, [clearStagedImagesForScope, request, scope, setDraft]);
+
   useEffect(() => {
     inputRef.current?.focus();
     const api = getDesktopApi();
@@ -304,38 +351,38 @@ export function IslandDrawer({
       if (event.kind === 'summon') inputRef.current?.focus();
       else if (event.kind === 'handoff-ack') {
         const pending = pendingHandoff.current;
-        if (!pending || event.handoffId !== pending.id) return;
-        resetPendingHandoff();
-        if (event.ok === false) {
-          setError({ message: '交接未完成，草稿已保留，请重试。', settings: false });
+        if (pending && event.handoffId === pending.id) {
+          resetPendingHandoff();
+          if (event.ok === false) {
+            setError({ message: '交接未完成，草稿已保留，请重试。', settings: false });
+            return;
+          }
+          clearHandedOffContent(pending);
           return;
         }
+        const late = lateHandoffs.current.get(event.handoffId);
+        if (!late) return;
+        lateHandoffs.current.delete(event.handoffId);
+        // 已有新交接在途时，旧 ACK 不得动新草稿（即使文字恰好相同）。
+        if (event.ok !== true || pendingHandoff.current) return;
         const current = stateRef.current;
-        const exactContent = current.draft === pending.text
-          && sameStagedImageIds(current.imageIds, pending.imageIds)
-          && current.destination === pending.destination;
-        setDraft(value => value === pending.text ? '' : value);
-        setDestination(value => value === pending.destination ? HOME_VALUE : value);
-        clearStagedImagesForScope(scope, pending.imageIds);
-        if (exactContent) request.current = null;
-        const remaining = stateRef.current.imageIds.filter(id => !pending.imageIds.includes(id));
-        void api.setCompanionDraftDirty({
-          dirty: Boolean(
-            (current.draft === pending.text ? '' : current.draft)
-            || remaining.length,
-          ),
-        }).catch(() => {});
+        if (current.draft !== late.text
+          || !sameStagedImageIds(current.imageIds, late.imageIds)
+          || current.destination !== late.destination) return;
+        clearHandedOffContent(late);
       }
     });
     return () => {
       unsubscribe();
       resetPendingHandoff();
+      lateHandoffs.current.clear();
       clearEscapeTimer();
       if (blurTimer.current) clearTimeout(blurTimer.current);
     };
   }, [
     armEscapeHint,
     clearEscapeTimer,
+    clearHandedOffContent,
     clearStagedImagesForScope,
     request,
     resetPendingHandoff,
@@ -532,19 +579,29 @@ export function IslandDrawer({
 
   const openHandoff = () => {
     if (pendingHandoff.current) return;
+    const isNewTask = destination === NEW_TASK_VALUE;
     const hasHandoff = Boolean(draft.trim() || stagedImages.length);
-    const handoffId = hasHandoff ? crypto.randomUUID() : null;
-    if (!hasHandoff) {
+    // 新任务意图即使没有文字也必须交给工作台，否则会退回当前任务或 Home。
+    if (!isNewTask && !hasHandoff) {
       void getDesktopApi().openMainWindow({
         view: 'workbench',
         ...(selectedTask ? { taskId: selectedTask.id } : {}),
       }).catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
       return;
     }
+    const handoffId = hasHandoff ? crypto.randomUUID() : null;
     if (handoffId) {
       const timeout = setTimeout(() => {
-        if (pendingHandoff.current?.id !== handoffId) return;
+        const expired = pendingHandoff.current;
+        if (!expired || expired.id !== handoffId) return;
         resetPendingHandoff();
+        // 超时只代表等待结束，工作台可能稍后才真正应用；记住内容以便迟到 ACK 精确清理。
+        lateHandoffs.current.set(handoffId, expired);
+        while (lateHandoffs.current.size > LATE_HANDOFF_LIMIT) {
+          const oldest = lateHandoffs.current.keys().next().value;
+          if (oldest === undefined) break;
+          lateHandoffs.current.delete(oldest);
+        }
         setError({ message: '交接未完成，草稿已保留，请重试。', settings: false });
       }, HANDOFF_TIMEOUT_MS);
       pendingHandoff.current = {
@@ -557,10 +614,11 @@ export function IslandDrawer({
     }
     void getDesktopApi().openMainWindow({
       view: 'workbench',
-      ...(selectedTask ? { taskId: selectedTask.id } : {}),
+      ...(!isNewTask && selectedTask ? { taskId: selectedTask.id } : {}),
       handoff: {
         text: draft,
         taskId: selectedTask?.id ?? null,
+        ...(isNewTask ? { newTask: true } : {}),
         ...(handoffId ? { handoffId } : {}),
         ...(stagedImages.length ? { stagedImageIds: stagedImages.map(image => image.id) } : {}),
       },

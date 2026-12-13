@@ -145,6 +145,20 @@ test('S09-3：VAD 组件缺失时提示补齐，识别包进度合并 vad 并在
   }
 });
 
+test('语音设置先给离线模型与识别行为，权限状态置后，下载源跟随模型列表', async () => {
+  const fake = new FakeGoalLeadBridge();
+  await mount(fake, 'voice');
+
+  const content = document.querySelector('.settings-content');
+  expect(content).not.toBeNull();
+  const headings = [...content!.querySelectorAll('h2')].map(item => item.textContent);
+  expect(headings).toEqual(['离线语音模型', '识别与播报行为', '权限状态']);
+
+  const pack = screen.getByText('本地语音识别包', { selector: 'span' });
+  const mirror = screen.getByLabelText('下载源');
+  expect(pack.compareDocumentPosition(mirror) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 test('识别与播报设置可保存，API 失败时展示错误并可恢复', async () => {
   const fake = new FakeGoalLeadBridge();
   await mount(fake, 'voice');

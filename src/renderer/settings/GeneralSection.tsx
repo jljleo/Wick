@@ -58,7 +58,7 @@ export function GeneralSection() {
             )}
           >
             <span aria-hidden="true" className="inline-flex h-8 w-10 shrink-0 items-end justify-end rounded-lg border border-black/15 bg-[#FAF8F4] p-1">
-              <span className="h-2 w-2 rounded-full bg-[#C87810]" />
+              <span className="h-2 w-2 rounded-full bg-[#A96007]" />
             </span>
             <span className="text-[14px]">温润浅色</span>
           </button>
