@@ -351,6 +351,29 @@ test('HTTP 夹具 Rug Pull：信任后被篡改的工具描述在 callTool 前�
   }
 });
 
+test('Workbench.shutdown 经 McpCapability.shutdown 释放共享连接与子进程', async () => {
+  const harness = await stdioHarness();
+  let bench: Awaited<ReturnType<typeof withWorkbench>> | null = null;
+  try {
+    bench = await withWorkbench(harness, async () => ({ text: 'ok' }));
+    const capability = new McpCapability({
+      store: harness.store, pool: harness.pool, awaitApproval: async () => ({ approved: true }),
+    });
+    await capability.execute(capabilityRun(harness.root), {
+      toolName: 'mcp__stdio_fixture__read_echo', arguments: { text: 'shutdown' },
+    });
+    assert.equal(harness.pool.activePids().length, 1);
+    await bench.lead.shutdown();
+    // HostApp.shutdown() calls the same pool.closeAll() before the Workbench teardown.
+    assert.equal(harness.pool.activePids().length, 0);
+    assert.equal(harness.pool.connectedCount(), 0);
+  } finally {
+    await bench?.close();
+    await harness.pool.closeAll();
+    await rm(harness.root, { recursive: true, force: true });
+  }
+});
+
 test('Streamable HTTP 不可用时回退旧 SSE 传输并完成真实调用', async () => {
   const root = await scratch('walla-mcp-sse-');
   const portFile = join(root, 'port');
