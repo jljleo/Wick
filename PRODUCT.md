@@ -14,18 +14,21 @@
 - **Wave 4 — 多模态、静默自动看屏与混合桌面操控（[ADR-0003](docs/adr/0003-auto-context-and-desktop-control-boundary.md)、[架构与数据](docs/architecture.md)）**：全应用只开放视觉模型；支持手工传图/看屏，以及灵动岛/语音发送瞬间纯内存单帧自动看屏 + `AXUIElement` 摘要（不做常驻录屏或岛内提示）；后台 `Task` 按 `web_fetch > Chrome 扩展 > L2.5 AXUIElement/URL > L3 CGEvent` 自动路由并持前台互斥锁；高危副作用统一单卡 FIFO `Approval`，配三层急停（急停条 + `Option+Esc` + `.defaultTap` 物理接管挂起 `needs_review`）。
 - **Pi 运行时、账户账本与宿主机安全边界**：Pi SDK `1.6.0` 隔离 `utilityProcess` 会话、独立 `data/pi/` 认证配置与无外键去重用量账本（`usage_records`）；全部 IPC 经 Zod `.strict()` 校验，Renderer 零文件系统/Shell/原始 CDP/麦克风接触，严格 nonce CSP（`connect-src 'none'`）。
 
-## 待实施路线（Wave 5–7，按 [tasks/todo.md](tasks/todo.md) 推进）
+## 待实施路线（已按 [ADR-0005](docs/adr/0005-personal-companion-cognition-and-proactivity.md) 重排，按 [tasks/todo.md](tasks/todo.md) 推进）
 
-- **Wave 5–7 — 本地能力沙箱（[ADR-0002](docs/adr/0002-local-capability-sandbox-and-approval.md)）、不限并发与品牌重命名**：主进程 `CapabilityHub` 代理（`Artifact` 默认目录 + 拖入只读 `Local Path` + `Folder Grant` + 废纸篓唯一删除 + 三档受控 `Command` + `data/skills/` + `@modelcontextprotocol/sdk` 共享懒加载池）；解除全局单锁并接入 `(browserId, tabId)` 排他租约与保留 `usage_records` 的 SQLite `v8→v9` 迁移；末期统一迁移 `CodeLead` / `goallead` → `WALLA` / `walla` 与多系统权限渐进引导。
+- **阶段 A — 个人认知与空闲反思（[ADR-0005](docs/adr/0005-personal-companion-cognition-and-proactivity.md)）**：`src/core/` 新增无 UI 依赖的 `CognitionModule`（三表分离 `MemoryItem`/`AttentionItem`/`RetractionTombstone`、主对话受控认知 Tool、精简条件注入、空闲窗口 `Dreamer` 增量整理与两级遗忘）及工作台透明入口「WALLA 眼中的我」（涉及 SQLite `v8→v9` 迁移，完整保留 `data/pi/` 与 `usage_records`）。
+- **阶段 B — 本地能力沙箱、受控命令、`Skill` 与懒加载共享 `MCP`（原 Wave 5，[ADR-0002](docs/adr/0002-local-capability-sandbox-and-approval.md)）**：主进程 `CapabilityHub` 代理（`Artifact` 默认目录 + 拖入只读 `Local Path` + `Folder Grant` + 废纸篓唯一删除 + 三档受控 `Command` + `data/skills/` + `@modelcontextprotocol/sdk` 共享懒加载池）。
+- **阶段 C — 守约、主动请缨与灵动岛三层容量投影（[ADR-0005](docs/adr/0005-personal-companion-cognition-and-proactivity.md)）**：`ProactivityModule`（宿主确定性门禁、`Commitment` 一次性跨重启守约、`Offer` 主动请缨、默认克制档位 A 及可插拔 MCP 外部信号源）与纯函数 `IslandSurfaceProjector`（焦点单卡 + `+N` 角标 + 展开分组全览 + 同源交付合并单卡）。
+- **阶段 D — 不限并发、排他租约与品牌重命名（原 Wave 6–7）**：解除全局单锁并接入 `(browserId, tabId)` 排他租约；统一迁移 `CodeLead` / `goallead` → `WALLA` / `walla`、多系统权限渐进引导与正式打包验收。
 
 ## 明确不做（Out of scope）
 
 - 永久后台连续录屏或全时语音监听（仅用户主动触发单次捕获；原始音频纯内存处理不落盘）
 - 逆向未授权在线语音接口或强制付费商业语音 API 订阅
-- 静默自动外发邮件/消息、付款下单、系统安全变更或绕过废纸篓的不可逆硬删除
-- 长期个人记忆系统（Memory）
+- 静默自动外发邮件/消息、付款下单、系统安全变更、绕过废纸篓的不可逆硬删除，或以个人记忆/偏好代替宿主授权
+- 将用户隐私托管至第三方 24 小时云端常驻后台，或强制唤醒休眠中的 Mac / 建设无边界全量历史向量库
 - 关闭或接管用户日常浏览器进程与既有工作标签页
 
-## 暂缓至未来版本（v2 暂不做，后续演进保留）
+## 暂缓至未来版本（当前阶段暂不做，后续演进保留）
 
-- **定时/触发式后台自动化（Schedules / Cron）**：当前 v2（Wave 1–7）聚焦响应用户即时交互与多任务并发，未来版本保留定时调度演进空间。
+- **通用周期性后台自动化（Recurring Schedules / Cron）**：一次性条件守约（`Commitment`）已纳入阶段 C，通用周期性定时任务与开放域离线预计算仍留待后续版本演进。

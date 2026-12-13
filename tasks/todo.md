@@ -1,6 +1,6 @@
 # WALLA 当前任务与状态
 
-> 唯一状态源；当前处于 **Wave 4 → Wave 5** 阶段边界（Wave 1–4 已全部合入 `main`，Wave 5 待开工）。早期逐批日志、Pre-Wave 3 修复包与早期验证流水均已归档至 Git 历史（基线参见 [v1 地图](../.scratch/walla-desktop-assistant/map.md) 与 [v2 地图](../.scratch/walla-island-pivot/map.md)）。
+> 唯一状态源；当前处于 **Wave 4 收口 → 阶段 A（认知与空闲反思）** 阶段边界（Wave 1–4 已合入 `main`，已按 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md) 确立个人助理 6 层目标架构并重排后续波次，阶段 A 待立 Spec 后开工）。早期逐批日志、Pre-Wave 3 修复包与早期验证流水均已归档至 Git 历史（基线参见 [v1 地图](../.scratch/walla-desktop-assistant/map.md) 与 [v2 地图](../.scratch/walla-island-pivot/map.md)）。
 
 ## 最新增量与当前基线
 
@@ -39,14 +39,17 @@
   4. 日常 Chrome 扩展配对/冷却联调、`tabGroups` 观感与登录墙站点 `web_fetch` 联调；
   5. 正式签名与 macOS 公证分发（当前仅验证 `identity: null` 免签名 `package:dir`），以及 `bc1adde` 增量后的全量 `npm test` 复跑。
 
-## v2 后续实施路线图（Wave 5–7 待实施）
+## 后续实施路线图（按 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md) 重排，阶段 A–D 待实施）
 
-1. **Wave 5 — 本地文件沙箱、受控命令、`Skill` 与懒加载共享 `MCP`（对标 [ADR-0002](../docs/adr/0002-local-capability-sandbox-and-approval.md)，保持 SQLite v8）**：
+0. **前置基线收口**：完成上方 2026-12-12 输入栏草稿/交接增量的真机抽查与工作区收口，保持干净基线。
+1. **阶段 A — 个人认知与空闲反思（`CognitionModule` +「WALLA 眼中的我」，对标 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md)）**：
+   - 在 `src/core/` 落地零 Electron 依赖的深度模块 `CognitionModule`（对外 4 接口：`buildTurnContext` / `applyUserAction` / `inspect` / `consolidate`），内部维护独立三表（`memory_items`、`attention_items`、`retraction_tombstones`）与水位线；支持主对话受控认知 Tool 即时写入、精简条件 `runtimeContext` 注入、空闲窗口 `Dreamer` 增量整理（`SystemPowerPort` / `ModelInferencePort` / `ClockPort`）、L1/L2 两级遗忘与工作台「WALLA 眼中的我」。
+   - **前置迁移红线**：SQLite `v8→v9` 严格遵守 `S03-10` 约束（重建/迁移严守事务外外键控制与 `PRAGMA foreign_key_check`），完整保留 `data/pi/*` 与 `usage_records`，开工前另立阶段 A Spec 过审数据字典与迁移脚本。
+2. **阶段 B — 本地文件沙箱、受控命令、`Skill` 与懒加载共享 `MCP`（原 Wave 5，对标 [ADR-0002](../docs/adr/0002-local-capability-sandbox-and-approval.md)）**：
    - 主进程 `CapabilityHub` 独占代理（`Artifact` 默认目录 + 拖入只读 `Local Path` + `Folder Grant` 流畅读写 + 废纸篓逐次审批 + 无默认短超时三档受控 `Command`）+ `data/skills/`/外部技能目录 + `@modelcontextprotocol/sdk` 共享懒加载连接池（配置指纹重审）。
    - **前置解耦与消债门禁（见 [decisions.md](../.scratch/walla-full-audit/decisions.md) 与 [docs/bugs.md](../docs/bugs.md)）**：`S01-11`/`S03-11`（动态 `Skill` 与工具装配，解除 `browserAgentSnapshotSchema` 对 `'Browser Agent'`、20 工具上限与 4 技能元组的写死）、`S02-15`（`CapabilityHub.formatContextPrompt` 多源 `Context` 拼接、`peerResultSchema` 放行无返回值 `ok: true`、`resolveArtifactPath` 多适配器轮询）、`S05-12`（宿主机权限探针与系统设置跳转从 `host-app.ts` 收口至权限门禁）与 `S02-14`（`BrowserTargetContext` 租约改造）。
-2. **Wave 6 — 不限并发调度、排他租约与 SQLite `v8→v9` 平滑迁移**：
-   - 解除 `Workbench` 全局单锁与设置锁（不限并发 + 空闲 worker LRU 休眠）、`(browserId, tabId)` 排他租约与独立 Chrome 工作窗、`Folder Grant` 读共享/写互斥、FIFO `Intervention` 队列及完整保留 `data/pi/` 与 `usage_records` 的 `v8→v9` 事务迁移。
-   - **前置解耦与消债门禁（见 [decisions.md](../.scratch/walla-full-audit/decisions.md) 与 [docs/bugs.md](../docs/bugs.md)）**：`S03-10`（`v8→v9` 重建表必须在 `BEGIN IMMEDIATE` 事务外关闭 `PRAGMA foreign_keys`、迁完跑 `PRAGMA foreign_key_check` 后重开，严防 `ON DELETE CASCADE` 静默删历史）、`S03-11`（解除 `recordUsage()` 对 `workspace_tasks` 强绑定并消除 `storage↔core` 循环类型导入）、`S02-15`/`S07-11`/`S08-12`/`S09-14`（解除 `#maxResidents=4` 等待占槽、全局 `workspace.busy` 与单槽 `submitted` 假设）、`S04-9`（`(browserId, tabId)` 排他租约）、`S03-5`（`workspace()`/`taskSummary()`/`taskDetail()` N+1 批量 SQL 查询）。
-3. **Wave 7 — 物理品牌重命名、权限引导与打包验收**：
-   - 统一迁移 `CodeLead` / `goallead` → `WALLA` / `walla`（兼容既有用户配置与历史用量目录）、多系统权限（屏幕录制 + 麦克风 + 辅助功能）渐进式引导、清理 `.scratch/` 历史规划目录并跑通全量检查与 macOS 打包签名烟测（`Schedules / Cron` 留待 v2 之后演进）。
-   - **前置解耦与消债门禁（见 [decisions.md](../.scratch/walla-full-audit/decisions.md) 与 [docs/bugs.md](../docs/bugs.md)）**：`S10-12`（构建 `universal` `walla-helper` 与多架构 `sherpa-onnx-*` 打包，按清单迁移 `electron-builder.yml`、`Info.plist` 与烟测/诊断脚本标识）、`S04-9`（扩展 `onInstalled` 清理旧 `codelead-bridge-keepalive` 闹钟）、`S10-8`（`scripts/oauth-page.mjs` 品牌文案迁至 `WALLA`）、`S06-15`（POSIX 路径泛化）与 `S02-7`（Windows/非 POSIX 进程回收余项）。
+3. **阶段 C — 守约、主动请缨与灵动岛三层容量投影（`ProactivityModule` + `IslandSurfaceProjector`，对标 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md)）**：
+   - 在 `src/core/` 落地深度模块 `ProactivityModule`（宿主确定性四关门禁、跨重启一次性 `Commitment`、可忽略 `Offer`、默认克制档位 A 及可插拔 `ProactiveSourceAdapter` 接 MCP 外部信号源）；在 `src/electron/` 深化纯函数 `IslandSurfaceProjector`（合并现有 `DeliveryObserver` 与 `island-machine.ts`，提供焦点单卡 + `+N` 角标 + 展开分组全览 + 同源交付合并单卡）。
+4. **阶段 D — 不限并发调度、排他租约与物理品牌重命名（原 Wave 6–7）**：
+   - 解除 `Workbench` 全局单锁与设置锁（不限并发 + 空闲 worker LRU 休眠）、`(browserId, tabId)` 排他租约与独立 Chrome 工作窗、`Folder Grant` 读共享/写互斥、FIFO `Intervention` 队列及保留 `data/pi/` 与 `usage_records` 的平滑 SQLite 迁移；统一迁移 `CodeLead` / `goallead` → `WALLA` / `walla`、多系统权限渐进式引导、清理 `.scratch/` 历史规划目录并跑通全量检查与 macOS 打包签名烟测（通用周期性 `Schedules / Cron` 仍留待后续演进）。
+   - **前置解耦与消债门禁（见 [decisions.md](../.scratch/walla-full-audit/decisions.md) 与 [docs/bugs.md](../docs/bugs.md)）**：`S03-10`（事务外外键控制与 `PRAGMA foreign_key_check`）、`S03-11`（解除 `recordUsage()` 对 `workspace_tasks` 强绑定并消除 `storage↔core` 循环类型导入）、`S02-15`/`S07-11`/`S08-12`/`S09-14`（解除 `#maxResidents=4` 等待占槽、全局 `workspace.busy` 与单槽 `submitted` 假设）、`S04-9`（`(browserId, tabId)` 排他租约与扩展 `onInstalled` 清理旧 `codelead-bridge-keepalive` 闹钟）、`S03-5`（`workspace()`/`taskSummary()`/`taskDetail()` N+1 批量 SQL 查询）、`S10-12`（`universal` `walla-helper` 与多架构 `sherpa-onnx-*` 打包）、`S10-8`（`scripts/oauth-page.mjs` 品牌文案迁至 `WALLA`）、`S06-15`（POSIX 路径泛化）与 `S02-7`（Windows/非 POSIX 进程回收余项）。

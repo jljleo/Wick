@@ -1,6 +1,6 @@
 # WALLA 当前架构与数据结构
 
-> 顶部灵动岛、主工作台、Phase 2A 按需看屏、Wave 2 语音链路、Wave 3 `Home`/双通道 FIFO/只读 `web_fetch` 与 Wave 4 静默自动看屏/混合桌面操控/统一 `Approval` 已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。v2 后续波次与本地能力沙箱、不限并发调度及 SQLite v9+ 设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md) 与 [v2 规划地图](../.scratch/walla-island-pivot/map.md)。
+> 顶部灵动岛、主工作台、Phase 2A 按需看屏、Wave 2 语音链路、Wave 3 `Home`/双通道 FIFO/只读 `web_fetch` 与 Wave 4 静默自动看屏/混合桌面操控/统一 `Approval` 已落地，下文真实反映当前已验证的宿主、引擎与渲染层结构。后续待实施的个人认知/主动请缨、本地能力沙箱、不限并发调度及 SQLite v9+ 设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md)、[ADR-0005](./adr/0005-personal-companion-cognition-and-proactivity.md) 与 [2026-12-13 目标架构设计](./design/2026-12-13-walla-companion-architecture.md)。
 
 ## 当前模块分层
 

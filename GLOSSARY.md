@@ -53,3 +53,21 @@ _Avoid_: Output, Message, Log, Evidence
 **Intervention**:
 Run 执行过程中必须等待用户点头或手动操作后才能继续的阻塞节点（中文界面称「待处理事项」，不与任务列表混称「待办」），统一归口三类子型：`Approval`（目录授权、废纸篓删除、受控命令或外部写调用等高风险操作审批）、`Plan`（执行方案确认）与 `Input`（补充问答或手动处理登录与验证码）。
 _Avoid_: Prompt, Alert, Blocker, Popup, 待办
+
+### Cognition & Proactivity
+
+**Memory**:
+WALLA 在本地持久维护的精炼个人理解层（含适用范围明确的行为偏好、有期限的活跃关注与防复生撤回界线），用于实现“第二次少解释”；与原始 `Context`、任务事实（`Task` / `Artifact`）及宿主执行授权严格分离，用户在对话与「WALLA 眼中的我」中均可查看、修改或撤销。
+_Avoid_: Knowledge Base, RAG, Profile, Prompt Memory
+
+**Dreamer**:
+WALLA 在设备清醒且用户空闲窗口内运行的增量离线反思机制，仅消费自上次水位线以来的新增对话，用于归纳隐性纠正、结合反例收窄偏好适用范围与清理过期关注；绝不覆写明确偏好、不复活已撤回项，也不直接触发外部执行。
+_Avoid_: Cron, Background Agent, Pre-compute, Auto-trainer
+
+**Commitment**:
+用户亲口交办且 WALLA 确认可履行的一次性条件跟进（如「九点半再查一次，仍冲突再告诉我」），跨重启持久化但不阻塞当前对话；条件已满足则静默归档，因设备休眠超过有效期则静默失效且不补发。
+_Avoid_: Schedule, Cron Job, Reminder, Intervention
+
+**Offer**:
+WALLA 基于新事实提出的可忽略主动请缨（含依据、1–2 个具体动作、交付预览与失效条件），不阻塞原 `Task`、未选择绝不自动执行；接受后仅转交 `Home`/`Task` 执行并完整保留原有 `Approval` 授权红线。
+_Avoid_: Notification, Toast, Push, Alert, Intervention
