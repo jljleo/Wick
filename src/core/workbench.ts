@@ -32,6 +32,9 @@ import { InMemoryForegroundDesktopMutex } from '../desktop/desktop-mutex.ts';
 import type { DesktopMutexHolder } from '../desktop/desktop-mutex.ts';
 import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { CognitionModule } from './cognition-contract.ts';
+import { McpCapability } from '../mcp/mcp-capability.ts';
+import type { McpConfigStore } from '../mcp/mcp-store.ts';
+import type { McpPool } from '../mcp/mcp-pool.ts';
 
 export type { BrowserTargetContext } from '../browser/browser-capability.ts';
 export type BrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
@@ -77,6 +80,7 @@ export class Workbench {
   #outcomes: SideEffectReview = (run, events) => this.#capabilities.isOutcomeUncertain(run, events);
   #cognition?: CognitionModule;
   #onUserSend?: () => void;
+  #mcpStore?: McpConfigStore;
 
   constructor(input: {
     store: Store;
@@ -88,6 +92,8 @@ export class Workbench {
     activeForegroundTab?: () => ActiveForegroundTab | null | Promise<ActiveForegroundTab | null>;
     screen?: ScreenCapability;
     desktop?: { port: DesktopOsPort; preferences: ScreenPreferences; onChange?: (holder: DesktopMutexHolder | null) => void };
+    /** Host-built shared MCP store + lazy pool; the Workbench owns the approval gate. */
+    mcp?: { store: McpConfigStore; pool: McpPool };
     supportsImage?: (model: PiModelSelection) => boolean;
     cognition?: CognitionModule;
     onUserSend?: () => void;
@@ -118,6 +124,18 @@ export class Workbench {
         ...(input.desktop.onChange ? { onChange: input.desktop.onChange } : {}),
       });
       this.#capabilities.register(this.#desktop);
+    }
+    if (input.mcp) {
+      this.#mcpStore = input.mcp.store;
+      this.#capabilities.register(new McpCapability({
+        store: input.mcp.store,
+        pool: input.mcp.pool,
+        // Same gate as desktop control: a live waiter, never a resumed approval.
+        awaitApproval: (run, request) => this.#interventions.awaitApproval(
+          { taskId: run.taskId ?? run.session.sessionId, sessionId: run.session.sessionId, runId: run.runId },
+          { approvalId: randomUUID(), capability: 'mcp', ...request },
+        ),
+      }));
     }
     this.#scheduler = new ExecutionScheduler({
       settings: this.#settings,
@@ -920,6 +938,8 @@ export class Workbench {
     const settings = this.#settings();
     const member = this.#store.workspace.forSession(sessionId);
     const role = member && this.#store.workspace.task(member.taskId).home ? 'home' : 'task';
+    // Zero cold start: the trusted cache is shipped with `agent_open`; nothing connects here.
+    const mcpTools = role === 'task' ? (this.#mcpStore?.trustedTools() ?? []) : [];
     const cwd = this.#workingDirectory(sessionId);
     const generation = record.generation + 1;
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -942,6 +962,7 @@ export class Workbench {
           timeoutMinutes: settings.timeoutMinutes,
           maxTurns: settings.maxTurns,
         },
+        ...(mcpTools.length ? { mcpTools } : {}),
       }, error => {
         const entry = this.#residents.get(sessionId);
         if (entry?.generation !== generation) return;
@@ -1271,7 +1292,7 @@ export class Workbench {
       if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);
     }
     if (action.kind === 'capability') {
-      const allowed = home ? ['web_fetch'] : ['browser', 'web_fetch', 'desktop'];
+      const allowed = home ? ['web_fetch'] : ['browser', 'web_fetch', 'desktop', 'mcp'];
       if (!allowed.includes(action.capability)) {
         throw new UserError('当前角色无权使用该能力。', 403);
       }
