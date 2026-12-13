@@ -10,6 +10,7 @@ import {
   net,
   powerMonitor,
   protocol,
+  safeStorage,
   screen as electronScreen,
   shell,
   systemPreferences,
@@ -23,7 +24,11 @@ import { createHostApp } from './host-app.ts';
 import type { HostChildProcess, HostOs } from './host-app.ts';
 import type { MacosHelperChildProcess } from './macos-helper.ts';
 import type { ScreenPermissionStatus, ScreenOsPort } from '../screen/screen-contract.ts';
-import { UserError } from '../storage/domain.ts';
+import {
+  createScreenPermissionProbe,
+  createVoicePermissionProbe,
+  showNativeOpenDialog,
+} from './host-permissions.ts';
 
 async function triggerMacScreenRegistration(): Promise<void> {
   if (process.platform !== 'darwin') return;
@@ -34,23 +39,15 @@ async function triggerMacScreenRegistration(): Promise<void> {
   }).catch(() => []);
 }
 
-async function assertMacScreenPermission(): Promise<void> {
-  if (process.platform !== 'darwin') return;
-  const status = systemPreferences.getMediaAccessStatus('screen');
-  if (status === 'granted') return;
-  if (status === 'restricted') {
-    throw new UserError('系统策略限制了屏幕录制权限，请检查设备管理设置后重试。', 403);
-  }
-  // On macOS, CGPreflightScreenCaptureAccess maps both unprompted and denied to 'denied';
-  // trigger a lightweight capture query once so macOS can prompt or register the app in TCC.
-  await triggerMacScreenRegistration();
-  if (systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
-    throw new UserError(
-      '需要屏幕录制权限。请在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许本应用（开发模式请允许启动终端或 Electron），然后重启 WALLA 重试。',
-      403,
-    );
-  }
-}
+const permissionPort = {
+  platform: process.platform,
+  getScreenAccessStatus: () => systemPreferences.getMediaAccessStatus('screen') as ScreenPermissionStatus,
+  requestMicrophoneAccess: () => systemPreferences.askForMediaAccess('microphone'),
+  triggerScreenRegistration: triggerMacScreenRegistration,
+  openExternal: (url: string) => shell.openExternal(url),
+};
+const screenPermissions = createScreenPermissionProbe(permissionPort);
+const voicePermissions = createVoicePermissionProbe(permissionPort);
 
 function concealOwnWindows(): () => void {
   const visible = [...ownWindows].filter(window => !window.isDestroyed() && window.isVisible());
@@ -84,19 +81,10 @@ const refreshOwnWindowIds = () => {
 };
 
 const screenPort: ScreenOsPort = {
-  getPermissionStatus: () => process.platform === 'darwin'
-    ? systemPreferences.getMediaAccessStatus('screen') as ScreenPermissionStatus
-    : 'unknown',
-  openPermissionSettings: async () => {
-    if (process.platform === 'darwin') {
-      if (systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
-        await triggerMacScreenRegistration();
-      }
-      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
-    }
-  },
+  getPermissionStatus: () => screenPermissions.getPermissionStatus(),
+  openPermissionSettings: () => screenPermissions.openPermissionSettings(),
   listWindows: async () => {
-    await assertMacScreenPermission();
+    await screenPermissions.assertPermission();
     const sources = await desktopCapturer.getSources({
       types: ['window'],
       thumbnailSize: { width: 320, height: 180 },
@@ -111,7 +99,7 @@ const screenPort: ScreenOsPort = {
       }));
   },
   captureCursorDisplay: async () => {
-    await assertMacScreenPermission();
+    await screenPermissions.assertPermission();
     const restoreWindows = concealOwnWindows();
     try {
       await new Promise(resolve => setTimeout(resolve, 150));
@@ -132,7 +120,7 @@ const screenPort: ScreenOsPort = {
     }
   },
   captureWindow: async sourceId => {
-    await assertMacScreenPermission();
+    await screenPermissions.assertPermission();
     const sources = await desktopCapturer.getSources({
       types: ['window'],
       thumbnailSize: { width: 3840, height: 2160 },
@@ -224,20 +212,23 @@ const os: HostOs = {
   },
   fetchFn: (url, init) => net.fetch(url, init),
   voicePermission: {
-    requestMicrophonePermission: async () => {
-      if (process.platform !== 'darwin') return 'granted';
-      return (await systemPreferences.askForMediaAccess('microphone')) ? 'granted' : 'denied';
-    },
-    openPermissionSettings: async kind => {
-      if (process.platform !== 'darwin') return;
-      const anchor = kind === 'microphone' ? 'Privacy_Microphone' : 'Privacy_SpeechRecognition';
-      await shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${anchor}`);
-    },
+    requestMicrophonePermission: () => voicePermissions.requestMicrophonePermission(),
+    openPermissionSettings: kind => voicePermissions.openPermissionSettings(kind),
   },
   shell: {
     openExternal: url => shell.openExternal(url),
     openPath: path => shell.openPath(path),
     showItemInFolder: path => { shell.showItemInFolder(path); },
+  },
+  trashItem: path => shell.trashItem(path),
+  showOpenDialog: options => showNativeOpenDialog(
+    { showOpenDialog: dialogOptions => dialog.showOpenDialog(dialogOptions) },
+    options,
+  ),
+  safeStorage: {
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+    encryptString: plain => safeStorage.encryptString(plain),
+    decryptString: encrypted => safeStorage.decryptString(encrypted),
   },
   forkUtilityProcess: ({ entry, args, env, serviceName }) => {
     const child = utilityProcess.fork(fileURLToPath(new URL(`./${entry}`, import.meta.url)), args, { stdio: 'pipe', serviceName, env });

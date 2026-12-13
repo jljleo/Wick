@@ -12,10 +12,11 @@ import { residentProcess } from '../src/pi/resident-process.ts';
 import { residentInputSchema } from '../src/core/agent-protocol.ts';
 import { PiHost, type PiChannel } from '../src/pi/pi-host.ts';
 import { UserError, planSchema, userRequestSchema } from '../src/storage/domain.ts';
+import type { ApprovalEvent } from '../src/storage/domain.ts';
 import { InterventionCoordinator } from '../src/core/intervention-coordinator.ts';
 import { createTaskInteractionTools } from '../src/core/task-interaction.ts';
 import { CapabilityHub } from '../src/core/capability-hub.ts';
-import type { CapabilityAdapter } from '../src/core/capability-hub.ts';
+import type { CapabilityAdapter, CapabilityPreparedAttachments } from '../src/core/capability-hub.ts';
 import { TASK_AGENT_TOOL_IDS, interventionPrompt } from '../src/storage/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
@@ -2057,6 +2058,71 @@ test('InterventionCoordinator：高危审批统一等待，批准与拒绝都向
   }
 });
 
+test('Folder Grant 审批作用域：批准落库 grantedScope，拒绝忽略，未提供的范围被拒', async () => {
+  const f = await fixture();
+  try {
+    const run = f.store.agents.startTurn(f.sessionId, '等待文件夹授权', null);
+    const coordinator = new InterventionCoordinator({
+      agents: f.store.agents,
+      active: () => ({ pause: () => {}, resume: () => {} }),
+      taskTarget: (taskId, sessionId) => { f.store.workspace.participant(taskId, sessionId); },
+      assertWritable: () => {},
+      hasExecuting: () => false,
+      markAction: () => {},
+      resume: () => () => {},
+      onChange: () => {},
+    });
+    const ctx = { taskId: f.task.id, sessionId: f.sessionId, runId: run.id };
+    const grant: Omit<ApprovalEvent, 'phase'> = {
+      approvalId: randomUUID(), capability: 'folder_grant', actionSummary: '授予写入 ~/Documents/Project',
+      targetApp: 'Finder', riskReason: '需要写入用户目录',
+      grantScopeOptions: ['task', 'persistent'],
+    };
+    const persistent = coordinator.awaitApproval(ctx, { ...grant });
+    coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: grant.approvalId, approved: true, grantScope: 'persistent',
+    });
+    assert.deepEqual(await persistent, { approved: true, grantScope: 'persistent' });
+    const approved = f.store.agents.events([f.sessionId])
+      .findLast(event => event.approval?.approvalId === grant.approvalId)?.approval;
+    assert.equal(approved?.phase, 'approved');
+    assert.equal(approved?.grantedScope, 'persistent');
+
+    const taskScopedId = randomUUID();
+    const taskScoped = coordinator.awaitApproval(ctx, { ...grant, approvalId: taskScopedId });
+    coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: taskScopedId, approved: true, grantScope: 'task',
+    });
+    assert.deepEqual(await taskScoped, { approved: true, grantScope: 'task' });
+    assert.equal(f.store.agents.events([f.sessionId])
+      .findLast(event => event.approval?.approvalId === taskScopedId)?.approval?.grantedScope, 'task');
+
+    const rejectedId = randomUUID();
+    const rejected = coordinator.awaitApproval(ctx, { ...grant, approvalId: rejectedId });
+    coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: rejectedId, approved: false, grantScope: 'persistent',
+    });
+    assert.deepEqual(await rejected, { approved: false });
+    const rejectedEvent = f.store.agents.events([f.sessionId])
+      .findLast(event => event.approval?.approvalId === rejectedId)?.approval;
+    assert.equal(rejectedEvent?.phase, 'rejected');
+    assert.equal(rejectedEvent?.grantedScope, undefined, '拒绝时不得记录授权范围');
+
+    const unofferedId = randomUUID();
+    const unoffered = coordinator.awaitApproval(ctx, { ...grant, approvalId: unofferedId, grantScopeOptions: ['task'] });
+    assert.throws(() => coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: unofferedId, approved: true, grantScope: 'persistent',
+    }), (error: unknown) => error instanceof UserError && error.status === 400);
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), true, '非法范围不得消耗审批');
+    coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: unofferedId, approved: true, grantScope: 'task',
+    });
+    assert.deepEqual(await unoffered, { approved: true, grantScope: 'task' });
+  } finally {
+    await f.close();
+  }
+});
+
 test('重启后未决审批一律取消且不能再批准', async () => {
   const f = await fixture();
   const approvalId = randomUUID();
@@ -2166,13 +2232,13 @@ test('CapabilityHub：与浏览器无关的内存 adapter 即可完成分发、�
     });
     const hooked = new CapabilityHub().register(withHooks('screen', true)).register(withHooks('folder', false));
     assert.deepEqual(await hooked.prepareRunAttachments(run, ['a']), {
-      images: [], event: null, ephemeral: false, consumedIds: ['a'],
+      images: [], event: null, events: [], ephemeral: false, consumedIds: ['a'],
     });
     await hooked.commitRunAttachments(run.runId);
     await hooked.rollbackRunAttachments(run.runId);
     await assert.rejects(hooked.shutdown(), /screen 停机失败/);
     assert.deepEqual(order, [
-      'prepare:screen:a',
+      'prepare:screen:a', 'prepare:folder:a',
       `commit:screen:${run.runId}`, `commit:folder:${run.runId}`,
       `rollback:screen:${run.runId}`, `rollback:folder:${run.runId}`,
       'shutdown:screen', 'shutdown:folder',
@@ -2180,6 +2246,66 @@ test('CapabilityHub：与浏览器无关的内存 adapter 即可完成分发、�
   } finally {
     await root.close();
   }
+});
+
+test('CapabilityHub：多源上下文按注册顺序拼接、附件合并、产物路径逐适配器解析', async () => {
+  const statusEvent = (text: string) => ({ kind: 'status' as const, text, exitCode: null });
+  const image = { data: 'iVBORw0KGgo=', mimeType: 'image/png' as const };
+  const adapter = (id: string, options: {
+    context?: (context: unknown) => string | null;
+    prepared?: { images: typeof image[]; event: ReturnType<typeof statusEvent> | null; ephemeral: boolean; consumedIds: string[] };
+    artifact?: string | null;
+  }): CapabilityAdapter => ({
+    id,
+    async execute() { return { event: null }; },
+    formatContextPrompt: options.context ?? (() => null),
+    async resolveArtifactPath() { return options.artifact ?? null; },
+    async captureMilestone() { return null; },
+    isOutcomeUncertain: () => false,
+    async cleanupSession() {},
+    ...(options.prepared ? {
+      async prepareRunAttachments(_run, ids): Promise<CapabilityPreparedAttachments> {
+        return { ...options.prepared!, consumedIds: ids.filter(id => options.prepared!.consumedIds.includes(id)) };
+      },
+    } : {}),
+  });
+  const browser = adapter('browser', {
+    context: context => (context as { browser?: string }).browser ? '[browser 上下文]' : null,
+    artifact: null,
+  });
+  const files = adapter('files', {
+    context: context => (context as { files?: string }).files ? '[files 上下文]\n' : null,
+    artifact: '/tmp/artifact.txt',
+    prepared: { images: [], event: statusEvent('已附带 1 个文件。'), ephemeral: true, consumedIds: ['file'] },
+  });
+  const images = adapter('images', {
+    prepared: { images: [image], event: statusEvent('已附带 1 张图片。'), ephemeral: false, consumedIds: ['img'] },
+  });
+  const hub = new CapabilityHub().register(browser).register(files).register(images);
+  assert.equal(hub.formatContextPrompt({ files: true }), '[files 上下文]\n', '单源输出必须保持字节级不变');
+  assert.equal(hub.formatContextPrompt({ browser: 'Safari', files: true }), '[browser 上下文]\n[files 上下文]\n');
+  assert.equal(hub.formatContextPrompt({}), null);
+
+  const run = {
+    session: { sessionId: randomUUID(), directory: '/tmp' },
+    runId: randomUUID(), signal: new AbortController().signal, active: () => true,
+  };
+  const prepared = await hub.prepareRunAttachments(run, ['img', 'file']);
+  assert.deepEqual(prepared?.images, [image]);
+  assert.deepEqual(prepared?.events?.map(event => event.text), ['已附带 1 个文件。', '已附带 1 张图片。']);
+  assert.equal(prepared?.event?.text, '已附带 1 个文件。');
+  assert.equal(prepared?.ephemeral, true, '任一贡献者要求整轮内存时不得落盘');
+  assert.deepEqual(prepared?.consumedIds, ['file', 'img']);
+
+  const event = {
+    id: 1, agentId: run.session.sessionId, runId: null, at: new Date().toISOString(),
+    kind: 'status' as const, text: '产物', exitCode: null,
+  };
+  assert.equal(await hub.resolveArtifactPath({ session: run.session, event, path: 'report.txt' }), '/tmp/artifact.txt');
+  await assert.rejects(
+    new CapabilityHub().register(adapter('none', {})).resolveArtifactPath({ session: run.session, event, path: 'x' }),
+    (error: unknown) => error instanceof UserError && error.status === 403,
+  );
 });
 
 test('ExecutionScheduler：唯一超时在人工等待期间暂停，应答后继续并在超时后中止 Run', async t => {

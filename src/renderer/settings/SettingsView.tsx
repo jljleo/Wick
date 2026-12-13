@@ -8,6 +8,7 @@ import { ModelUsageSection, type ModelDraftState } from './ModelUsageSection.tsx
 import { GeneralSection } from './GeneralSection.tsx';
 import { HotkeyCompanionSection } from './HotkeyCompanionSection.tsx';
 import { BrowserSection } from './BrowserSection.tsx';
+import { CommandsSkillsMcpSection } from './CommandsSkillsMcpSection.tsx';
 import { ScreenSettingsSection } from './ScreenSettingsSection.tsx';
 import { VoiceSettingsSection } from './VoiceSettingsSection.tsx';
 import { UpcomingCapabilitySection } from './UpcomingCapabilitySection.tsx';
@@ -130,6 +131,8 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
             <ScreenSettingsSection />
           ) : section === 'voice' ? (
             <VoiceSettingsSection onOpenHotkeys={() => onSelectSection('hotkey-companion')} />
+          ) : section === 'commands-skills-mcp' ? (
+            <CommandsSkillsMcpSection />
           ) : (
             <UpcomingCapabilitySection section={section} />
           )}

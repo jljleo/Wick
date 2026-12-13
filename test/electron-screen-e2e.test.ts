@@ -217,6 +217,13 @@ async function createHarness() {
       openExternal: async () => {},
       showItemInFolder() {},
     },
+    trashItem: async () => {},
+    showOpenDialog: async () => [],
+    safeStorage: {
+      isEncryptionAvailable: () => false,
+      encryptString: plain => Buffer.from(plain, 'utf8'),
+      decryptString: encrypted => encrypted.toString('utf8'),
+    },
     forkUtilityProcess: () => { throw new Error('E2E must not spawn a real utility process'); },
   };
 

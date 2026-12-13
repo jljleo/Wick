@@ -387,6 +387,54 @@ describe('IslandApprovalCard', () => {
     ]));
   });
 
+  test('Folder Grant 审批默认仅本次任务，切长期授权后带 grantScope 提交', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const sessionId = crypto.randomUUID();
+    const approvalId = crypto.randomUUID();
+    const task = fake.seedTask({ title: '文件夹授权', pending: [{
+      sessionId, agentName: 'WALLA', request: null, plan: null,
+      approval: {
+        approvalId, phase: 'requested', capability: 'folder_grant', actionSummary: '授予写入 Documents/项目',
+        targetApp: 'Finder', riskReason: '需要写入用户目录',
+        detailLines: ['路径：~/Documents/项目', '可写范围：项目目录及其子目录'],
+        sandboxWarning: '当前环境无法启用 OS 沙箱，请确认命令来源。',
+        grantScopeOptions: ['task', 'persistent'],
+      },
+    }] });
+    await mount(fake, <IslandApprovalCard />);
+    expect(screen.getByText('路径：~/Documents/项目')).toBeInTheDocument();
+    expect(screen.getByText('可写范围：项目目录及其子目录')).toBeInTheDocument();
+    expect(screen.getByText('当前环境无法启用 OS 沙箱，请确认命令来源。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '仅本次任务' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '长期授权' })).toHaveAttribute('aria-pressed', 'false');
+
+    await userEvent.click(screen.getByRole('button', { name: '长期授权' }));
+    expect(screen.getByRole('button', { name: '长期授权' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: '批准本次' }));
+    await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
+      { taskId: task.id, sessionId, approvalId, approved: true, grantScope: 'persistent' },
+    ]));
+    expect(fake.recordCalls('respondToTaskApproval')).toHaveLength(1);
+  });
+
+  test('Folder Grant 审批不切换时按默认仅本次任务提交', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const sessionId = crypto.randomUUID();
+    const approvalId = crypto.randomUUID();
+    const task = fake.seedTask({ title: '默认作用域', pending: [{
+      sessionId, agentName: 'WALLA', request: null, plan: null,
+      approval: {
+        approvalId, phase: 'requested', capability: 'folder_grant', actionSummary: '授予写入 Documents/草稿',
+        targetApp: 'Finder', riskReason: '需要写入用户目录', grantScopeOptions: ['task', 'persistent'],
+      },
+    }] });
+    await mount(fake, <IslandApprovalCard />);
+    await userEvent.click(screen.getByRole('button', { name: '批准本次' }));
+    await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
+      { taskId: task.id, sessionId, approvalId, approved: true, grantScope: 'task' },
+    ]));
+  });
+
   test('needs_review 调用浏览器结果确认并保持单卡 FIFO', async () => {
     const fake = new FakeGoalLeadBridge();
     const task = fake.seedTask({ title: '待核对', ...reviewSummary() });

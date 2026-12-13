@@ -52,6 +52,9 @@ export const interactionEventSchema = z.object({ requestId: z.uuid(), phase: z.e
   request: userRequestSchema, answer: userAnswerSchema.nullable(), reason: z.string().max(1000).nullable() }).strict();
 export type InteractionEvent = z.infer<typeof interactionEventSchema>;
 
+export const grantScopeSchema = z.enum(['task', 'persistent']);
+export type GrantScope = z.infer<typeof grantScopeSchema>;
+
 /** One approval gate shared by every risky capability; the latest phase for an id wins. */
 export const approvalEventSchema = z.object({
   approvalId: z.string().min(1).max(120),
@@ -62,6 +65,15 @@ export const approvalEventSchema = z.object({
   targetElement: z.string().min(1).max(200).optional(),
   riskReason: z.string().min(1).max(300),
   reason: z.string().min(1).max(300).optional(),
+  /** Structured rows (command, working directory, MCP arguments…) rendered by both approval cards. */
+  detailLines: z.array(z.string().max(300)).max(12).optional(),
+  /** Explicit degradation notice, e.g. no OS sandbox available; highlighted by both approval cards. */
+  sandboxWarning: z.string().max(300).optional(),
+  /** Folder Grant approvals only: which scopes the user may choose from. */
+  grantScopeOptions: z.array(grantScopeSchema).min(1).max(2)
+    .refine(value => new Set(value).size === value.length, '授权范围不能重复。').optional(),
+  /** Terminal record of the scope an approved Folder Grant was granted with. */
+  grantedScope: grantScopeSchema.optional(),
 }).strict();
 export type ApprovalEvent = z.infer<typeof approvalEventSchema>;
 

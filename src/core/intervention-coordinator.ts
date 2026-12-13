@@ -1,5 +1,5 @@
 import { UserError, userAnswerSchema } from '../storage/domain.ts';
-import type { ApprovalEvent, PlanEvent, UserAnswer, UserRequest } from '../storage/domain.ts';
+import type { ApprovalEvent, GrantScope, PlanEvent, UserAnswer, UserRequest } from '../storage/domain.ts';
 import type { AgentRecords } from '../storage/agent-store.ts';
 import type { PeerResult } from './agent-contract.ts';
 
@@ -7,7 +7,7 @@ import type { PeerResult } from './agent-contract.ts';
 export type InterventionKind = 'plan' | 'user_input' | 'approval';
 export type InterventionContext = { taskId: string; sessionId: string; runId: string };
 
-export type ApprovalDecision = { approved: boolean; cancelled?: boolean; reason?: string };
+export type ApprovalDecision = { approved: boolean; grantScope?: GrantScope; cancelled?: boolean; reason?: string };
 
 type WaiterResult = PeerResult | ApprovalDecision;
 
@@ -110,7 +110,7 @@ export class InterventionCoordinator {
   }
 
   // Approvals only resolve the live gate: a persisted request from a crashed Turn is never resumable.
-  answerApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean }) {
+  answerApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean; grantScope?: GrantScope }) {
     this.#deps.taskTarget(input.taskId, input.sessionId);
     this.#deps.assertWritable(input.taskId);
     const key = `${input.sessionId}:approval:${input.approvalId}`;
@@ -120,15 +120,20 @@ export class InterventionCoordinator {
         .some(event => event.agentId === input.sessionId && event.approval?.approvalId === input.approvalId);
       throw new UserError(persisted ? '该审批已随应用重启失效，请重新发起。' : '找不到等待处理的审批或审批已失效。', persisted ? 409 : 404);
     }
+    // A rejection never grants anything; only an approval may carry a scope, and it must be offered.
+    const grantScope = input.approved ? input.grantScope : undefined;
+    if (grantScope && !live.approval.grantScopeOptions?.includes(grantScope)) {
+      throw new UserError('该审批不支持所选授权范围。', 400);
+    }
     const phase = input.approved ? 'approved' as const : 'rejected' as const;
     this.#deps.agents.event(input.sessionId, live.runId, {
       kind: 'status',
       text: input.approved ? '高危操作已批准' : '高危操作已拒绝',
       exitCode: null,
-      approval: { ...live.approval, phase },
+      approval: { ...live.approval, phase, ...(grantScope ? { grantedScope: grantScope } : {}) },
     });
     this.#waiting.delete(key);
-    live.resolve({ approved: input.approved });
+    live.resolve({ approved: input.approved, ...(grantScope ? { grantScope } : {}) });
   }
 
   answerRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }) {

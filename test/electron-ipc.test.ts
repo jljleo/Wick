@@ -25,6 +25,17 @@ const testDisplay = {
   workArea: { x: 0, y: 25, width: 1440, height: 875 },
 };
 
+/** The three thin host primitives every fake HostOs must provide explicitly. */
+const hostOsPrimitives: Pick<HostOs, 'trashItem' | 'showOpenDialog' | 'safeStorage'> = {
+  trashItem: async () => {},
+  showOpenDialog: async () => [],
+  safeStorage: {
+    isEncryptionAvailable: () => false,
+    encryptString: plain => Buffer.from(plain, 'utf8'),
+    decryptString: encrypted => encrypted.toString('utf8'),
+  },
+};
+
 async function until(predicate: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 200; i++) {
     if (await predicate()) return;
@@ -359,6 +370,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
 
   const hostOs: HostOs = {
     platform: process.platform,
+    ...hostOsPrimitives,
     app: electron.app as unknown as HostOs['app'],
     protocol: electron.protocol as unknown as HostOs['protocol'],
     createWindow: options => new MockWindow(options) as unknown as HostWindow,
@@ -1585,6 +1597,7 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
   }
   const hostApp = createHostApp({
     platform: process.platform,
+    ...hostOsPrimitives,
     app: electron.app as unknown as HostOs['app'],
     protocol: electron.protocol as unknown as HostOs['protocol'],
     createWindow: () => new MockWindow() as unknown as HostWindow,
@@ -1796,6 +1809,7 @@ test('启动失败会释放 helper、全局热键、运行时、桥接和 IPC �
   }
   const hostApp = createHostApp({
     platform: 'darwin',
+    ...hostOsPrimitives,
     app: electron.app as unknown as HostOs['app'],
     protocol: electron.protocol as unknown as HostOs['protocol'],
     createWindow: electron.createWindow as unknown as HostOs['createWindow'],
@@ -2041,6 +2055,7 @@ test('HostApp 将注入的 os.platform 透传给 MacosHelperSupervisor（非 dar
 
   const hostApp = createHostApp({
     platform: 'linux',
+    ...hostOsPrimitives,
     app: Object.assign(app, {
       setName() {},
       setPath() {},
@@ -2245,6 +2260,7 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
   let nextWebId = 1;
   const hostApp = createHostApp({
     platform: 'darwin',
+    ...hostOsPrimitives,
     app: Object.assign(app, {
       isPackaged: false,
       setName() {},
@@ -2420,4 +2436,29 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
     await hostApp.shutdown().catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('respondToTaskApproval 透传可选 grantScope，并拒绝未知范围与多余字段', async () => {
+  const calls: unknown[] = [];
+  const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  const register = ((method: string, schema: { parse(input: unknown): unknown }, operation: (input: unknown) => unknown) => {
+    handlers.set(method, async input => operation(schema.parse(input)));
+  }) as unknown as RegisterIpcAction;
+  registerIpcActions(register, {
+    lead: {
+      answerTaskApproval: (input: unknown) => { calls.push(input); },
+    },
+    companion: { broadcastSync: () => {} },
+    store: {}, agentRuntime: {}, browserBridge: {},
+    openExternal: async () => {},
+    revealBrowserExtension: async () => {},
+    reportRendererEvent: () => {},
+  } as unknown as IpcActionDependencies);
+  const respond = handlers.get('respondToTaskApproval');
+  assert.ok(respond, 'respondToTaskApproval 必须注册');
+  const input = { taskId: randomUUID(), sessionId: randomUUID(), approvalId: 'grant-1', approved: true, grantScope: 'persistent' };
+  assert.equal(await respond!(input), undefined);
+  assert.deepEqual(calls.at(-1), input);
+  await assert.rejects(respond!({ ...input, grantScope: 'forever' }), /Invalid option|Invalid input/);
+  await assert.rejects(respond!({ ...input, unexpected: true }), /Unrecognized key|Invalid input/);
 });

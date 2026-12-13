@@ -762,7 +762,8 @@ export class Workbench {
     this.#interventions.answerPlan(input);
   }
 
-  answerTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean }) {
+  answerTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean;
+    grantScope?: 'task' | 'persistent' }) {
     this.#assertTaskMutationIdle(input.taskId);
     this.#interventions.answerApproval(input);
   }
@@ -874,6 +875,7 @@ export class Workbench {
       ? await this.#capabilities.prepareRunAttachments({
         session: { sessionId, directory: this.#workingDirectory(sessionId) },
         runId: input.id,
+        taskId: this.#store.workspace.forSession(sessionId)?.taskId,
         signal: input.signal,
         active: () => this.#scheduler.runId(sessionId) === input.id
           && Boolean(this.#store.workspace.forSession(sessionId)),
@@ -1067,6 +1069,7 @@ export class Workbench {
         const capabilityRun = () => ({
           session: { sessionId: input.sessionId, directory: this.#workingDirectory(input.sessionId) },
           runId: turn.id,
+          taskId: this.#store.workspace.forSession(input.sessionId)?.taskId,
           signal,
           active: () => this.#scheduler.runId(input.sessionId) === turn.id
             && !!this.#store.workspace.forSession(input.sessionId),
@@ -1279,7 +1282,7 @@ export class Workbench {
       if (outcome.error && signal.aborted) throw new UserError(outcome.error.message);
       return outcome.error
         ? { kind: 'capability', ok: false, error: outcome.error }
-        : { kind: 'capability', ok: true, data: outcome.data };
+        : { kind: 'capability', ok: true, ...(outcome.data !== undefined ? { data: outcome.data } : {}) };
     }
     if (action.kind === 'dispatch_tasks') {
       signal.throwIfAborted();

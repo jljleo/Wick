@@ -224,6 +224,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [approvalScopes, setApprovalScopes] = useState<Record<string, 'task' | 'persistent'>>({});
   const reviewNeeded = needsBrowserOutcomeReview(task);
   const paused = task.paused === true || task.status === 'paused';
   const pendingBlocked = reviewNeeded || Boolean(task.archivedAt) || paused;
@@ -291,7 +292,12 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
         </div>
       )}
 
-      {task.pending.map((item, index) => (
+      {task.pending.map((item, index) => {
+        const approvalScopesOffered = item.approval?.grantScopeOptions ?? [];
+        const showGrantScope = approvalScopesOffered.includes('task') && approvalScopesOffered.includes('persistent');
+        const chosenScope = item.approval ? approvalScopes[item.approval.approvalId] ?? 'task' : 'task';
+        const selectedGrantScope = approvalScopesOffered.includes(chosenScope) ? chosenScope : approvalScopesOffered[0];
+        return (
         <div key={`${item.sessionId}-${item.plan?.planId ?? item.request?.requestId ?? item.approval?.approvalId ?? index}`}>
           {item.plan && (
             <div className="intervention-card space-y-2.5 rounded-xl border border-[var(--accent-solid)]/30 bg-[var(--bg-card)] p-4">
@@ -356,11 +362,53 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
                 <strong className="text-[14px] font-semibold text-[var(--text-primary)]">{item.approval.actionSummary}</strong>
                 <Badge variant="accent">需要批准</Badge>
               </div>
+              {item.approval.detailLines?.length ? (
+                <ul className="m-0 flex list-none flex-col gap-0.5 p-0" aria-label="审批详情">
+                  {item.approval.detailLines.map((line, lineIndex) => (
+                    <li key={`${lineIndex}-${line}`} className="font-mono text-[12px] leading-relaxed break-words text-[var(--text-primary)]">
+                      {line}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
               <div className="space-y-1 text-[12px] text-[var(--text-secondary)]">
                 <p className="m-0">目标应用：{item.approval.targetApp}</p>
                 {item.approval.targetElement && <p className="m-0">目标元素：{item.approval.targetElement}</p>}
                 <p className="m-0">风险：{item.approval.riskReason}</p>
               </div>
+              {item.approval.sandboxWarning && (
+                <p role="note" className="m-0 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-amber)]">
+                  {item.approval.sandboxWarning}
+                </p>
+              )}
+              {showGrantScope && (
+                <div className="flex flex-wrap items-center gap-2" role="group" aria-label="授权范围">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    disabled={busy || pendingBlocked}
+                    aria-pressed={chosenScope === 'task'}
+                    className={cn(chosenScope === 'task' &&
+                      'border-[var(--accent-solid)] bg-[var(--accent-soft)] text-[var(--accent-text)]')}
+                    onClick={() => setApprovalScopes(current => ({ ...current, [item.approval!.approvalId]: 'task' }))}
+                  >
+                    仅本次任务
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    disabled={busy || pendingBlocked}
+                    aria-pressed={chosenScope === 'persistent'}
+                    className={cn(chosenScope === 'persistent' &&
+                      'border-[var(--accent-solid)] bg-[var(--accent-soft)] text-[var(--accent-text)]')}
+                    onClick={() => setApprovalScopes(current => ({ ...current, [item.approval!.approvalId]: 'persistent' }))}
+                  >
+                    长期授权
+                  </Button>
+                </div>
+              )}
               <div className="flex flex-wrap gap-2 pt-1">
                 <Button
                   type="button"
@@ -374,6 +422,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
                         sessionId: item.sessionId,
                         approvalId: item.approval!.approvalId,
                         approved: true,
+                        ...(selectedGrantScope ? { grantScope: selectedGrantScope } : {}),
                       }),
                     )
                   }
@@ -422,7 +471,8 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
             />
           )}
         </div>
-      ))}
+        );
+      })}
         </section>
       </div>
     </div>

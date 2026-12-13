@@ -255,6 +255,41 @@ test('旧版 SQLite task_participants 快照向下兼容并规范化为固定原
   }
 });
 
+test('动态 Skill 与 mcp__server__tool 工具快照原样落库并投影，不再裁回 4 技能/24 工具', async () => {
+  const f = await fixture();
+  try {
+    const created = f.store.workspace.createTask({ title: '动态能力任务', model });
+    const dynamicTools = Array.from({ length: 30 }, (_, index) => `mcp__local__tool-${index}`);
+    const dynamicSkills = ['browser-use', 'team-review', 'customer-brief'];
+    const db = new DatabaseSync(f.path);
+    try {
+      const snapshot = JSON.stringify({
+        taskId: created.task.id,
+        sessionId: created.session.id,
+        agent: {
+          name: WALLA_AGENT_NAME,
+          instructions: TASK_AGENT_INSTRUCTIONS,
+          model,
+          toolIds: dynamicTools,
+          skillIds: dynamicSkills,
+        },
+      });
+      db.prepare('UPDATE task_participants SET data=? WHERE task_id=? AND session_id=?')
+        .run(snapshot, created.task.id, created.session.id);
+    } finally {
+      db.close();
+    }
+    const [participant] = f.store.workspace.participants(created.task.id);
+    assert.deepEqual(participant?.agent.toolIds, dynamicTools);
+    assert.deepEqual(participant?.agent.skillIds, dynamicSkills);
+    const summary = taskSummary(f.store, created.task.id, () => false);
+    assert.deepEqual(summary.participants[0]?.toolIds, dynamicTools);
+    assert.deepEqual(summary.participants[0]?.skillIds, dynamicSkills);
+  } finally {
+    await f.close();
+  }
+});
+
 test('S03-3：失败、取消与恢复中断任务的 taskSummary.action 展示真实状态而非「尚未执行」', async () => {
   const f = await fixture();
   const review = () => false;

@@ -6,7 +6,12 @@ import {
 } from '../src/core/cognition-contract.ts';
 import { retractionTombstoneSchema } from '../src/storage/cognition-store.ts';
 import { cognitionToolParameters } from '../src/core/task-interaction.ts';
-import { HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
+import { approvalEventSchema } from '../src/storage/domain.ts';
+import {
+  BROWSER_AGENT_NAME, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS,
+  browserAgentSnapshotSchema,
+} from '../src/storage/workspace-contract.ts';
+import { agentOpenSchema, peerResultSchema } from '../src/core/agent-contract.ts';
 import { extensionMessageSchema } from '../src/browser/browser-bridge-contract.ts';
 import { IPC_MANIFEST } from '../src/electron/ipc-manifest.ts';
 import { registerIpcActions } from '../src/electron/ipc-actions.ts';
@@ -131,4 +136,97 @@ test('every IPC action schema and browser bridge message schema enforces Zod .st
   }
   findNonStrictObjectSchemas(extensionMessageSchema, 'bridge:extensionMessageSchema', violations);
   assert.deepEqual(violations, [], `Host boundary schemas must use .strict(): ${violations.join(', ')}`);
+});
+
+test('peerResultSchema 允许无载荷成功，但仍拒绝成功带 error 或失败缺 error', () => {
+  assert.equal(peerResultSchema.safeParse({ kind: 'capability', ok: true }).success, true);
+  assert.equal(peerResultSchema.safeParse({ kind: 'capability', ok: true, data: { path: 'x' } }).success, true);
+  assert.equal(peerResultSchema.safeParse({ kind: 'capability', ok: true, data: null }).success, true);
+  assert.equal(peerResultSchema.safeParse({
+    kind: 'capability', ok: true, error: { code: 'E', message: '失败' },
+  }).success, false);
+  assert.equal(peerResultSchema.safeParse({ kind: 'capability', ok: false }).success, false);
+  assert.equal(peerResultSchema.safeParse({
+    kind: 'capability', ok: false, error: { code: 'E', message: '失败' },
+  }).success, true);
+  assert.equal(peerResultSchema.safeParse({
+    kind: 'capability', ok: false, data: { path: 'x' }, error: { code: 'E', message: '失败' },
+  }).success, false);
+});
+
+test('agentOpenSchema 接受有界动态 skillIds/toolIds，并拒绝空白、越界与未知字段', () => {
+  const base = {
+    agentId: crypto.randomUUID(), cwd: '/tmp/cwd', directory: '/tmp/pi', sessionDirectory: '/tmp/sessions',
+    sessionFile: null, instructions: '指令',
+    settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 },
+  };
+  const dynamicTools = Array.from({ length: 30 }, (_, index) => `mcp__server__tool-${index}`);
+  assert.equal(agentOpenSchema.safeParse({ ...base, skillIds: ['browser-use', 'custom-skill'], toolIds: dynamicTools }).success, true);
+  assert.equal(agentOpenSchema.safeParse({ ...base, toolIds: ['mcp__server__tool'] }).success, true);
+  assert.equal(agentOpenSchema.safeParse({ ...base, toolIds: [] }).success, false);
+  assert.equal(agentOpenSchema.safeParse({ ...base, toolIds: [''] }).success, false);
+  assert.equal(agentOpenSchema.safeParse({ ...base, toolIds: ['x'.repeat(161)] }).success, false);
+  assert.equal(agentOpenSchema.safeParse({ ...base, toolIds: Array.from({ length: 129 }, (_, index) => `tool-${index}`) }).success, false);
+  assert.equal(agentOpenSchema.safeParse({ ...base, skillIds: Array.from({ length: 129 }, (_, index) => `skill-${index}`) }).success, false);
+  assert.equal(agentOpenSchema.safeParse({ ...base, unknownCapability: true }).success, false);
+});
+
+test('approvalEventSchema 兼容历史事件并校验可选详情与 Folder Grant 作用域', () => {
+  const legacy = {
+    approvalId: 'approval-1', phase: 'requested', capability: 'desktop_click', actionSummary: '点击「发送」',
+    targetApp: 'Safari', riskReason: '会提交表单',
+  };
+  assert.equal(approvalEventSchema.safeParse(legacy).success, true);
+  const extended = {
+    ...legacy, detailLines: ['命令：ls -la', '工作目录：/tmp'], sandboxWarning: '当前环境无 OS 沙箱',
+    grantScopeOptions: ['task', 'persistent'], grantedScope: 'persistent',
+  };
+  assert.equal(approvalEventSchema.safeParse(extended).success, true);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, detailLines: Array.from({ length: 13 }, () => '行') }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, detailLines: ['x'.repeat(301)] }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, sandboxWarning: 'x'.repeat(301) }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, grantScopeOptions: [] }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, grantScopeOptions: ['task', 'task'] }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, grantScopeOptions: ['task', 'persistent', 'task'] }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, grantScopeOptions: ['forever'] }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, grantedScope: 'forever' }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, unexpected: true }).success, false);
+});
+
+test('browserAgentSnapshotSchema 接受动态 skillIds/toolIds，历史 Browser Agent 快照仍归一化', () => {
+  const model = { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium' };
+  const instructions = '执行当前任务。';
+  const dynamicTools = Array.from({ length: 30 }, (_, index) => `mcp__server__tool-${index}`);
+  const dynamic = browserAgentSnapshotSchema.parse({
+    name: 'WALLA', instructions, model, toolIds: dynamicTools, skillIds: ['browser-use', 'team-skill'],
+  });
+  assert.deepEqual(dynamic.toolIds, dynamicTools, 'WALLA 快照不得把动态工具过滤回静态列表');
+  assert.deepEqual(dynamic.skillIds, ['browser-use', 'team-skill']);
+
+  const legacyBrowser = browserAgentSnapshotSchema.parse({
+    name: BROWSER_AGENT_NAME, instructions, model,
+    toolIds: ['legacy_tool', 'submit_plan'], skillIds: ['planning'],
+  });
+  assert.deepEqual(legacyBrowser.toolIds, [...BROWSER_AGENT_TOOL_IDS]);
+
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model, toolIds: [], skillIds: [],
+  }).success, false);
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model, toolIds: [''],
+  }).success, false);
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model, toolIds: ['x'.repeat(161)],
+  }).success, false);
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model,
+    toolIds: Array.from({ length: 129 }, (_, index) => `tool-${index}`),
+  }).success, false);
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model, toolIds: ['web_fetch'],
+    skillIds: Array.from({ length: 129 }, (_, index) => `skill-${index}`),
+  }).success, false);
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model, toolIds: ['web_fetch'], skillIds: [''],
+  }).success, false);
 });
