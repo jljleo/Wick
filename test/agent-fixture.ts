@@ -66,28 +66,33 @@ export async function fixture(
     screenPort?: ScreenOsPort; supportsImage?: () => boolean; desktopPort?: DesktopOsPort; local?: boolean;
     /** Adds the controlled command capability; defaults to an injected unavailable OS sandbox. */
     command?: boolean; commandSandbox?: CommandSandboxPort;
-    skills?: SkillRegistry;
-    mcp?: { store: McpConfigStore; pool: McpPool };
+    /** Registry instance or a factory that receives the isolated data dir before Workbench wiring. */
+    skills?: SkillRegistry | ((ctx: { root: string; data: string }) => SkillRegistry);
+    mcp?: { store: McpConfigStore; pool: McpPool }
+      | ((ctx: { root: string; data: string }) => { store: McpConfigStore; pool: McpPool });
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-browser-task-'));
   const repo = join(root, 'repo');
   await mkdir(repo);
-  const db = join(root, 'data', 'tasks.sqlite');
+  const data = join(root, 'data');
+  const db = join(data, 'tasks.sqlite');
   const store = new Store(db);
+  const skills = typeof options.skills === 'function' ? options.skills({ root, data }) : options.skills;
+  const mcp = typeof options.mcp === 'function' ? options.mcp({ root, data }) : options.mcp;
   const trashed: string[] = [];
   const local = options.local
     ? new LocalFileCapability({
-      dataDirectory: join(root, 'data'),
-      preferences: new LocalCapabilitiesPreferences(join(root, 'data')),
+      dataDirectory: data,
+      preferences: new LocalCapabilitiesPreferences(data),
       trashItem: async path => { trashed.push(path); },
     })
     : undefined;
   const command = options.command && local
     ? new CommandCapability({
-      dataDirectory: join(root, 'data'),
+      dataDirectory: data,
       guard: local.guard,
-      preferences: new LocalCapabilitiesPreferences(join(root, 'data')),
+      preferences: new LocalCapabilitiesPreferences(data),
       boundaries: local,
       sandbox: options.commandSandbox ?? {
         status: async () => ({ available: false, platform: process.platform, reason: 'fixture: 无 OS 沙箱' }),
@@ -98,24 +103,24 @@ export async function fixture(
   const screen = options.screenPort
     ? new ScreenCapability({
       port: options.screenPort,
-      preferences: new ScreenPreferences(join(root, 'data')),
+      preferences: new ScreenPreferences(data),
     })
     : undefined;
   const lead = new Workbench({
     store,
     agent: runtime,
-    directory: join(root, 'data'),
+    directory: data,
     settings,
     idleMs,
     screen,
     local,
-    skills: options.skills,
+    skills,
     command,
     supportsImage: options.supportsImage,
     ...(options.desktopPort ? {
-      desktop: { port: options.desktopPort, preferences: new ScreenPreferences(join(root, 'data')) },
+      desktop: { port: options.desktopPort, preferences: new ScreenPreferences(data) },
     } : {}),
-    ...(options.mcp ? { mcp: options.mcp } : {}),
+    ...(mcp ? { mcp } : {}),
   });
   const task = lead.createTask({ title: '浏览器任务' });
   return {

@@ -45,3 +45,16 @@
   - `node --test --test-concurrency=1 --test-timeout=180000 test/*.test.ts test/*.test.js`
   - `npm run smoke:ui`
   - `git diff --check`
+
+## Implementation Notes
+
+| 项目 | 结果 / 证据 |
+| --- | --- |
+| 机械护栏 | `scripts/check-ui-guardrails.mjs` 新增 Rule 33：`@modelcontextprotocol/sdk` 仅允许 `src/mcp/`，静态/副作用/动态导入全部拦截 Renderer/Pi/Core；`test/ui-guardrails.test.js` 新增 3 负例 + 1 正例，`CORE_GUARDRAIL_TEST_SPECS` 增 `@modelcontextprotocol/sdk` / `src/mcp/` 锚点，minTests 25→27。`node --test test/ui-guardrails.test.js` 27/27，`npm run check:ui` 真实树通过。 |
+| 设置收口 | 删除 `UpcomingCapabilitySection.tsx`，`SettingsView` 八个 section 全部显式渲染、无占位 fallback；`test/ui/settings.test.tsx` 增加「八项导航均为真实页面、无即将推出」用例。`npm run check:ui` 通过；设置相关 UI 39/39。 |
+| 跨能力集成 | 新增 `test/stage-b-integration.test.ts`：真实 `Store`/`Workbench`/`LocalFileCapability`/`CommandCapability`/`SkillRegistry`/`McpConfigStore`+`McpPool`，仅模型运行时为 Fake；Cover Home 文档 Context 读取 + `dispatch_tasks` 透传、外部 `SKILL.md` + `reference`、任务级 Folder Grant 改既有文件自动备份、真实 macOS Seatbelt Tier 2 命令产出 Artifact、真实 stdio MCP 只读 + 审批写、`restoreLocalFileBackup` 恢复首版、`lead.shutdown()` 释放长命令进程组与 MCP 子进程。`node --test test/stage-b-integration.test.ts` 1/1。 |
+| TEAR | 新增 `test/stage-b-concurrency.tear.ts`：真实 `withPathWriteLock` 同路径串行/抛错不泄漏、Folder Grant/命令/MCP 审批与取消/关闭交错不悬挂不越权、并发首连仅 1 条 MCP 连接、空闲回收/close/closeAll 竞态不误用已关闭客户端。`npm run test:tear` 该模型 300/300，全量 TEAR 14/14。 |
+| UI 烟测 | `scripts/ui-smoke.mjs` 种入 `data/local-capabilities.json`、`data/mcp-servers.json`（未信任、无密钥）、`data/skills/weekly-review/SKILL.md`、外部只读技能目录、`data/artifacts/<taskId>/…`、Folder Grant 审批历史与 file-context 事件；`local-files` / `commands-skills-mcp` 断言三段子标题与真实数据，并补 `skills` / `mcp` 滚动截图。`npm run smoke:ui -- --preset settings --theme both --size 960x640` 深/浅双主题通过，23 张截图、零 console/page error，证据 `work/verify-evidence/ticket07-20261214-045115/`。 |
+| 文档 | `docs/architecture.md` 增加 `LocalFileCapability` / `CommandCapability` / `SkillRegistry` / `McpCapability` 分层、`data/local-capabilities.json` / `data/mcp-servers.json` / `data/pi/mcp-credentials.json` 回退、Artifact/备份/技能目录与阶段 B 安全边界；`DESIGN.md` 补两页三段布局与 Folder Grant 审批作用域；`PRODUCT.md` 将阶段 B 移入已运行基线并移除 “尚未实施”；`tasks/todo.md` 记录阶段 B 验收快照、当前验证基线与已知剩余项。 |
+| 验证 | `npm run check` 通过；`npm run build` 通过；`npm run test:ui` **349/349**（23 文件）；`npm run test:tear` **14/14** + PBT **9/9**；全量 Node/Electron **758/758**（0 skipped）；`npm run smoke:ui` 深/浅双主题通过；`git diff --check` 无输出。 |
+| 未完成 / 偏差 | 无未完成 AC。已知非阻塞剩余项：Tier 1 只读 git 的 external helpers/fsmonitor 与所有 Tier 1 命令仍为应用层路径校验（Seatbelt 仅 Tier 2）；MCP OAuth 2.1/DCR 按 spec 明确不在阶段 B；legacy SSE 仅作单次回退；未引入新生产依赖（`@modelcontextprotocol/sdk` 已由 Ticket 06 声明）。 |

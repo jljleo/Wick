@@ -39,6 +39,9 @@ const CROSS_LAYER_DIR_RE = /^(?:\.\.?\/)*(?:\.\.\/)+(core|electron|storage|brows
 const ALLOWED_SHERPA_RUNTIME_FILES = new Set(['src/voice/voice-worker.ts', 'dist/electron/voice-worker.mjs']);
 // 原生推理包有多个平台分包，直接写 sherpa-onnx-darwin-arm64 也能绕过运行时边界。
 const SHERPA_SPECIFIER_RE = /(['"`])(sherpa-onnx-(?:node|darwin|linux|win)(?:\/[^'"`]*)?)\1/;
+// MCP SDK 只允许主进程 src/mcp/ 使用：Renderer/Pi/Core 既不能解析也不能打包它。
+const MCP_SDK_MODULE_RE = /^@modelcontextprotocol\/sdk(?:\/|$)/;
+const MCP_SDK_ALLOWED_PREFIX = 'src/mcp/';
 const CORE_GUARDRAIL_TEST_SPECS = [
   {
     file: 'test/pi-sdk-check.test.js',
@@ -47,13 +50,14 @@ const CORE_GUARDRAIL_TEST_SPECS = [
   },
   {
     file: 'test/ui-guardrails.test.js',
-    minTests: 25,
+    minTests: 27,
     anchors: [
       'checkUiGuardrails', 'sherpa-onnx-node', 'VOICE_MODEL_MANIFEST', 'entitlements.mac.inherit.plist',
       '@radix-ui/', 'useEffect', 'DialogContent', 'wrapOptionsForFile', 'web', 'desktop', 'Browser Agent',
       'workspace-store.ts', 'runs.at(-1)', 'globalThis.fetch', 'native/macos-helper',
       'getUserMedia', 'dangerouslySetInnerHTML', 'app.hide',
       'powerSaveBlocker', 'src/core/', '--icon-slate', '.cursor/skills',
+      '@modelcontextprotocol/sdk', 'src/mcp/',
     ],
   },
   {
@@ -441,6 +445,20 @@ function findBareEffectCalls(source) {
 
 function hasSherpaRuntimeImport(source) {
   return SHERPA_SPECIFIER_RE.test(stripCommentsPreservingStrings(source));
+}
+
+function hasMcpSdkImport(source) {
+  const cleaned = stripCommentsPreservingStrings(source);
+  for (const match of cleaned.matchAll(STATIC_FROM_RE)) {
+    if (MCP_SDK_MODULE_RE.test(match[4])) return true;
+  }
+  for (const match of cleaned.matchAll(SIDE_EFFECT_IMPORT_RE)) {
+    if (MCP_SDK_MODULE_RE.test(match[2])) return true;
+  }
+  for (const match of cleaned.matchAll(DYNAMIC_IMPORT_RE)) {
+    if (MCP_SDK_MODULE_RE.test(match[2])) return true;
+  }
+  return false;
 }
 
 function collectDeclaredPackages(pkg) {
@@ -1080,6 +1098,17 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     const masked = maskJsLikeSource(await readFile(file, 'utf8'));
     if (POWER_SAVE_BLOCKER_RE.test(masked)) {
       errors.push(`${rel} references powerSaveBlocker; WALLA must never block macOS lid-close sleep (ADR-0005).`);
+    }
+  }
+
+  // 33. MCP SDK isolation: @modelcontextprotocol/sdk may only be imported from src/mcp/ (main process)
+  for (const file of await listFiles(join(rootDir, 'src'), CODE_EXT_RE)) {
+    const rel = toPosixRelative(rootDir, file);
+    if (rel.startsWith(MCP_SDK_ALLOWED_PREFIX)) continue;
+    if (hasMcpSdkImport(await readFile(file, 'utf8'))) {
+      errors.push(
+        `${rel} imports "@modelcontextprotocol/sdk"; only src/mcp/ may load the MCP SDK. Renderer, Pi and Core must stay SDK-free.`,
+      );
     }
   }
 

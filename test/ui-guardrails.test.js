@@ -916,3 +916,49 @@ test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Rende
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('Rule 33：@modelcontextprotocol/sdk 仅允许 src/mcp/，拦截 Renderer/Pi/Core 的静态、副作用与动态导入', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'walla-mcp-sdk-guardrails-'));
+  try {
+    for (const dir of ['src/renderer', 'src/pi', 'src/core', 'src/mcp']) {
+      await mkdir(join(root, dir), { recursive: true });
+    }
+    await writeFile(
+      join(root, 'src/renderer/bad-mcp.tsx'),
+      "import { Client } from '@modelcontextprotocol/sdk/client/index.js';\nexport const client = Client;\n",
+    );
+    await writeFile(
+      join(root, 'src/pi/bad-mcp.ts'),
+      "export const load = () => import('@modelcontextprotocol/sdk/client/index.js');\n",
+    );
+    await writeFile(
+      join(root, 'src/core/bad-mcp.ts'),
+      "import '@modelcontextprotocol/sdk/types.js';\n",
+    );
+    await writeFile(
+      join(root, 'src/renderer/safe-mcp-comment.tsx'),
+      "// Never import @modelcontextprotocol/sdk in the Renderer.\nexport const note = '@modelcontextprotocol/sdk stays in src/mcp/';\n",
+    );
+    await writeFile(
+      join(root, 'src/mcp/pool.ts'),
+      "import { Client } from '@modelcontextprotocol/sdk/client/index.js';\nexport const client = Client;\n",
+    );
+
+    const bad = await checkUiGuardrails(root);
+    assert.equal(bad.ok, false);
+    const joined = bad.errors.join('\n');
+    assert.match(joined, /src\/renderer\/bad-mcp\.tsx imports "@modelcontextprotocol\/sdk"; only src\/mcp\/ may load the MCP SDK/);
+    assert.match(joined, /src\/pi\/bad-mcp\.ts imports "@modelcontextprotocol\/sdk"/);
+    assert.match(joined, /src\/core\/bad-mcp\.ts imports "@modelcontextprotocol\/sdk"/);
+    assert.doesNotMatch(joined, /safe-mcp-comment/);
+    assert.doesNotMatch(joined, /src\/mcp\/pool\.ts/);
+
+    await rm(join(root, 'src/renderer/bad-mcp.tsx'));
+    await rm(join(root, 'src/pi/bad-mcp.ts'));
+    await rm(join(root, 'src/core/bad-mcp.ts'));
+    const good = await checkUiGuardrails(root);
+    assert.deepEqual(good, { ok: true, errors: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
