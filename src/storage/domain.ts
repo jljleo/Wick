@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { taskTitleSchema, usageEntrySchema } from './workspace-contract.ts';
 import { desktopActionSchema } from '../desktop/desktop-contract.ts';
+import { fileContextEventSchema, localFileActionSchema } from '../local/local-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
 export { taskTitleSchema };
@@ -97,6 +98,7 @@ export const taskDispatchEventSchema = z.object({
   taskIds: z.array(z.uuid()).min(1).max(8),
   sourceText: z.string().min(1).max(20000).optional(),
   sourceImageIds: z.array(z.uuid()).optional(),
+  sourceFileContextIds: z.array(z.uuid()).max(20).optional(),
   targetTaskId: z.uuid().optional(),
   targetRunId: z.uuid().optional(),
   supersededByTaskId: z.uuid().optional(),
@@ -122,6 +124,8 @@ export const eventSchema = z.object({
   usage: usageEntrySchema.optional(),
   usageHistorical: z.literal(true).optional(),
   screenAttachments: z.array(screenAttachmentEventItemSchema).min(1).optional(),
+  fileContext: fileContextEventSchema.optional(),
+  localFileAction: localFileActionSchema.optional(),
   taskDispatch: taskDispatchEventSchema.optional(),
   desktopAction: desktopActionSchema.optional(),
 }).strict();

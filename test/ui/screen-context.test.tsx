@@ -399,8 +399,10 @@ describe('WALLA multimodal context', () => {
       ]),
     });
     expect(await screen.findByRole('button', { name: '预览图片 正常图片' })).toBeInTheDocument();
-    expect(await screen.findByRole('alert')).toHaveTextContent('仅支持 PNG、JPEG、GIF 或 WebP 图片');
+    // 非图片扩展名现在是只读本地文件 Context，而不是看屏错误。
+    expect(screen.queryByText('仅支持 PNG、JPEG、GIF 或 WebP 图片。')).not.toBeInTheDocument();
     expect(fake.recordCalls('stageImageAttachment')).toHaveLength(1);
+    expect(fake.recordCalls('stageFileContext')).toHaveLength(1);
   });
 
   test('响应丢失后修改正文会发送新正文并复用已创建任务', async () => {

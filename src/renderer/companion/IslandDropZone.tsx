@@ -1,13 +1,6 @@
 import { useState, type JSX } from 'react';
-import { imageFilesFromDataTransfer } from '../components/ImageContextBar.tsx';
-import { getDesktopApi } from '../lib/bridge.ts';
+import { imageFilesFromDataTransfer, isImageFile } from '../components/ImageContextBar.tsx';
 import { useAppStore } from '../store/app-store.ts';
-
-const IMAGE_EXTENSION_RE = /\.(?:png|jpe?g|gif|webp)$/i;
-// 只有宿主真正能解码的位图算图片；svg 之类带 image/ 前缀的文件会在下游失败。
-const IMAGE_MIME_RE = /^image\/(?:png|jpeg|jpg|webp|gif)$/i;
-
-const isImageFile = (file: File): boolean => IMAGE_MIME_RE.test(file.type) || IMAGE_EXTENSION_RE.test(file.name);
 
 export interface IslandDropZoneProps {
   onDropNotice: (notice: string | null) => void;
@@ -16,6 +9,7 @@ export interface IslandDropZoneProps {
 
 export function IslandDropZone({ onDropNotice, onOpenDrawer }: IslandDropZoneProps): JSX.Element {
   const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const stageFileContextFiles = useAppStore(state => state.stageFileContextFiles);
   const [busy, setBusy] = useState(false);
 
   const drop = async (dataTransfer: DataTransfer) => {
@@ -26,12 +20,15 @@ export function IslandDropZone({ onDropNotice, onOpenDrawer }: IslandDropZonePro
       const images = files.filter(isImageFile);
       const others = files.filter(file => !isImageFile(file));
       if (images.length) await stageImageFiles('companion', images, 'drop');
+      const stagedFiles = others.length ? await stageFileContextFiles('companion', others) : false;
       if (others.length) {
-        const paths = others.map(file => getDesktopApi().getPathForFile(file) || file.name);
-        // 只列前 3 个，但被省略时总数必须报全部未投喂文件。
-        const overview = paths.slice(0, 3).join('、') + (paths.length > 3 ? ` 等 ${paths.length} 个` : '');
+        // 只列前 3 个，但被省略时总数必须报全部文件。
+        const names = others.slice(0, 3).map(file => file.name).join('、')
+          + (others.length > 3 ? ` 等 ${others.length} 个` : '');
         const prefix = images.length ? `已暂存 ${images.length} 张图片；` : '';
-        onDropNotice(`${prefix}未投喂非图片文件：${overview}。Wave 1 仅支持图片直接投喂，普通本地文件将于 Wave 5 接入。`);
+        onDropNotice(stagedFiles
+          ? `${prefix}已附带只读本地文件：${names}。`
+          : `${prefix}未能附带本地文件：${names}，请查看抽屉里的原因。`);
       } else {
         onDropNotice(null);
       }
@@ -54,7 +51,7 @@ export function IslandDropZone({ onDropNotice, onOpenDrawer }: IslandDropZonePro
       }}
     >
       <span className="island-drop-title">{busy ? '正在整理投喂内容…' : '松手投喂给 WALLA'}</span>
-      <span className="island-drop-hint">图片立即可用 · 普通本地文件 Wave 5 接入</span>
+      <span className="island-drop-hint">图片立即可用 · 本地文件只读附带</span>
     </div>
   );
 }

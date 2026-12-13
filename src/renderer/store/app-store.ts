@@ -14,6 +14,7 @@ import type {
   StagedImageSource,
   StagedImageView,
 } from '../../screen/screen-contract.ts';
+import type { RejectedFileContext, StagedFileContextView } from '../../local/local-contract.ts';
 import { applyDocumentTheme, getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { evictTaskScreenshots } from '../lib/screenshot-cache.ts';
@@ -100,6 +101,13 @@ export interface ScreenContextState {
   submitted?: { taskId: string; runId: string; imageIds: string[] };
 }
 
+export interface FileContextState {
+  items: StagedFileContextView[];
+  rejected: RejectedFileContext[];
+  busy: boolean;
+  error: string | null;
+}
+
 interface AppStore {
   hydrated: boolean;
   bootstrapFailed: boolean;
@@ -111,6 +119,7 @@ interface AppStore {
   browserTree: BrowserTreeSnapshot | null;
   browserBridgeInfo: BrowserBridgeInfo | null;
   screenContexts: Record<string, ScreenContextState>;
+  fileContexts: Record<string, FileContextState>;
   taskDetails: Record<string, TaskDetail>;
   activeNavigation: Navigation | null;
   cognitionOpen: boolean;
@@ -131,7 +140,7 @@ interface AppStore {
   reportError(scope: SyncScope, error: unknown): void;
   refreshWorkspace(): Promise<WorkspaceSnapshot>;
   refreshHome(): Promise<HomeDetail>;
-  sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[] }): Promise<HomeDetail>;
+  sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[]; stagedFileContextIds?: string[] }): Promise<HomeDetail>;
   reassignContinuedTask(dispatchId: string): Promise<{ task: TaskSummary; home: HomeDetail }>;
   refreshTask(taskId: string): Promise<TaskDetail>;
   respondToTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean;
@@ -142,6 +151,12 @@ interface AppStore {
   captureScreen(scope: ScreenInputScope, input: CaptureScreenInput): Promise<void>;
   listScreenWindows(scope: ScreenInputScope): Promise<boolean>;
   stageImageFiles(scope: ScreenInputScope, files: File[], source: Extract<StagedImageSource, 'paste' | 'drop'>): Promise<void>;
+  stageFileContextPaths(scope: ScreenInputScope, paths: string[], taskId?: string): Promise<boolean>;
+  stageFileContextFiles(scope: ScreenInputScope, files: File[], taskId?: string): Promise<boolean>;
+  pickLocalFiles(scope: ScreenInputScope, mode: 'file' | 'directory', taskId?: string): Promise<void>;
+  discardFileContext(scope: ScreenInputScope, id: string): Promise<void>;
+  clearFileContextsForScope(scope: ScreenInputScope): void;
+  clearFileContextError(scope: ScreenInputScope): void;
   trackImageSubmission(scope: ScreenInputScope, submission: { taskId: string; runId: string; imageIds: string[] }): void;
   discardStagedImage(scope: ScreenInputScope, id: string): Promise<void>;
   adoptStagedImages(scope: ScreenInputScope, imageIds: string[]): Promise<boolean>;
@@ -167,7 +182,7 @@ interface AppStore {
 
 const initial = () => ({
   hydrated: false, bootstrapFailed: false, companionState: null, workspace: null, homeDetail: null, submittedByRun: {}, agentState: null,
-  browserTree: null, browserBridgeInfo: null, screenContexts: {}, taskDetails: {}, activeNavigation: null,
+  browserTree: null, browserBridgeInfo: null, screenContexts: {}, fileContexts: {}, taskDetails: {}, activeNavigation: null,
   cognitionOpen: false, cognitionSnapshot: null, cognitionSettings: null, cognitionBusy: false,
   cognitionError: null, cognitionNotice: null,
   companionHandoff: null, voiceState: null, voiceDrafts: [], voiceDraft: null, ...clearedError,
@@ -181,6 +196,8 @@ const emptyScreenContext = (): ScreenContextState => ({
   permissionError: false,
   stagingEpoch: 0,
 });
+
+const emptyFileContext = (): FileContextState => ({ items: [], rejected: [], busy: false, error: null });
 
 const stagedMimeTypes = new Set<StagedImageView['mimeType']>([
   'image/png',
@@ -305,8 +322,30 @@ let retrying = false;
     });
   };
 
-  const runScopeSync = async (scope: SyncScope, isActive: () => boolean) => {
-    if (inFlightSync.has(scope)) {
+  const patchFileContext = (
+    scope: ScreenInputScope,
+    patch: Partial<FileContextState> | ((current: FileContextState) => Partial<FileContextState>),
+  ) => {
+    set(state => {
+      const current = state.fileContexts[scope] ?? emptyFileContext();
+      return {
+        fileContexts: {
+          ...state.fileContexts,
+          [scope]: { ...current, ...(typeof patch === 'function' ? patch(current) : patch) },
+        },
+      };
+    });
+  };
+
+  const fileHostScope = (scope: ScreenInputScope, taskId?: string) => {
+    if (scope === 'companion') return { scope: 'companion' as const };
+    if (scope.startsWith('task:')) {
+      return { scope: 'task' as const, taskId: taskId ?? scope.slice('task:'.length) };
+    }
+    return { scope: 'workbench' as const };
+  };
+
+  const runScopeSync = async (scope: SyncScope, isActive: () => boolean) => {    if (inFlightSync.has(scope)) {
       queuedSync.add(scope);
       return;
     }
@@ -753,8 +792,72 @@ let retrying = false;
         patchScreenContext(scope, { error: failure.message, permissionError: false });
       }
     },
-    async adoptStagedImages(scope, imageIds) {
-      const previous = get().screenContexts[scope];
+    async stageFileContextPaths(scope, paths, taskId) {
+      if (!paths.length) return false;
+      patchFileContext(scope, { busy: true, error: null });
+      try {
+        const result = await getDesktopApi().stageFileContext({ ...fileHostScope(scope, taskId), paths });
+        patchFileContext(scope, current => ({
+          items: [...current.items, ...result.items],
+          rejected: result.rejected,
+          busy: false,
+          error: null,
+        }));
+        return result.items.length > 0;
+      } catch (error) {
+        patchFileContext(scope, { busy: false, error: formatUiError(error).message, rejected: [] });
+        return false;
+      }
+    },
+    async stageFileContextFiles(scope, files, taskId) {
+      if (!files.length) return false;
+      const api = getDesktopApi();
+      const paths = files.flatMap(file => {
+        const path = api.getPathForFile(file);
+        return path ? [path] : [];
+      });
+      if (!paths.length) {
+        patchFileContext(scope, { error: '无法获取这些文件的本地路径，请改用「选择文件」。' });
+        return false;
+      }
+      return get().stageFileContextPaths(scope, paths, taskId);
+    },
+    async pickLocalFiles(scope, mode, taskId) {
+      patchFileContext(scope, { busy: true, error: null });
+      try {
+        const result = await getDesktopApi().pickLocalFiles({ ...fileHostScope(scope, taskId), mode });
+        patchFileContext(scope, current => ({
+          items: [...current.items, ...result.items],
+          rejected: result.rejected,
+          busy: false,
+          error: null,
+        }));
+      } catch (error) {
+        patchFileContext(scope, { busy: false, error: formatUiError(error).message, rejected: [] });
+      }
+    },
+    async discardFileContext(scope, id) {
+      try {
+        await getDesktopApi().discardFileContext({ id });
+        patchFileContext(scope, current => ({
+          items: current.items.filter(item => item.id !== id), error: null,
+        }));
+      } catch (error) {
+        const failure = formatUiError(error);
+        if (failure.code === 'GOALLEAD_404') {
+          patchFileContext(scope, current => ({ items: current.items.filter(item => item.id !== id), error: null }));
+          return;
+        }
+        patchFileContext(scope, { error: failure.message });
+      }
+    },
+    clearFileContextsForScope(scope) {
+      patchFileContext(scope, emptyFileContext());
+    },
+    clearFileContextError(scope) {
+      patchFileContext(scope, { error: null, rejected: [] });
+    },
+    async adoptStagedImages(scope, imageIds) {      const previous = get().screenContexts[scope];
       const previousIds = (previous?.stagedImages ?? []).map(image => image.id);
       const epoch = (previous?.stagingEpoch ?? 0) + 1;
       // 先推进代际再等宿主：此刻仍在路上的暂存图属于旧草稿，完成后会自行交还。

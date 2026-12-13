@@ -7,6 +7,15 @@ import { Button } from './ui/button.tsx';
 import { Dialog, DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogTitle } from './ui/dialog.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.tsx';
 
+const IMAGE_EXTENSION_RE = /\.(?:png|jpe?g|gif|webp)$/i;
+// 只有宿主真正能解码的位图算图片；svg 之类带 image/ 前缀的文件会在下游失败。
+const IMAGE_MIME_RE = /^image\/(?:png|jpeg|jpg|webp|gif)$/i;
+
+/** Shared mixed-drop classifier: everything that is not a decodable bitmap is a local file Context. */
+export function isImageFile(file: File): boolean {
+  return IMAGE_MIME_RE.test(file.type) || IMAGE_EXTENSION_RE.test(file.name);
+}
+
 export async function imageFilesFromDataTransfer(dataTransfer: DataTransfer | null): Promise<File[]> {
   if (!dataTransfer) return [];
   const items = Array.from(dataTransfer.items ?? [])

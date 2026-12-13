@@ -6,7 +6,8 @@ import { formatUiError } from '../lib/errors.ts';
 import { ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript, VoiceInputButton } from '../components/VoiceInputButton.tsx';
-import { ImageContextBar } from '../components/ImageContextBar.tsx';
+import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
+import { FileContextBar } from '../components/FileContextBar.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { Button } from '../components/ui/button.tsx';
 import { needsBrowserOutcomeReview, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
@@ -18,6 +19,7 @@ export type PendingSubmission = {
   kind: 'message' | 'intervention';
   messageBaseline: number;
   stagedImageIds: string[];
+  stagedFileContextIds: string[];
 };
 
 export function TaskComposer({
@@ -45,9 +47,20 @@ export function TaskComposer({
   const scope: ScreenInputScope = `task:${task.id}`;
   const screenContext = useAppStore(state => state.screenContexts[scope]);
   const stagedImages = screenContext?.stagedImages ?? [];
+  const fileContext = useAppStore(state => state.fileContexts[scope]);
+  const stagedFileContextIds = (fileContext?.items ?? []).map(item => item.id);
+  const clearFileContextsForScope = useAppStore(state => state.clearFileContextsForScope);
   const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const stageFileContextFiles = useAppStore(state => state.stageFileContextFiles);
   const imageDrop = useImagePasteDrop({
-    stage: (files, source) => { void stageImageFiles(scope, files, source); },
+    stage: (files, source) => {
+      void (async () => {
+        const images = files.filter(isImageFile);
+        const others = files.filter(file => !isImageFile(file));
+        if (images.length) await stageImageFiles(scope, images, source);
+        if (others.length) await stageFileContextFiles(scope, others, task.id);
+      })();
+    },
   });
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const [busy, setBusy] = useState(false);
@@ -109,13 +122,16 @@ export function TaskComposer({
   const send = async () => {
     const text = draft.text.trim();
     const stagedImageIds = stagedImages.map(image => image.id);
-    if (busy || blocked || task.status === 'running' || (!text && !stagedImageIds.length)) return;
+    if (busy || blocked || task.status === 'running'
+      || (!text && !stagedImageIds.length && !stagedFileContextIds.length)) return;
     if (text.length > limit) {
       setNotice(`内容不能超过 ${limit} 字。`);
       return;
     }
     const kind: PendingSubmission['kind'] = paused ? 'intervention' : 'message';
-    const pending = submissions.current[task.id] && sameStagedImageIds(submissions.current[task.id]!.stagedImageIds, stagedImageIds)
+    const pending = submissions.current[task.id]
+      && sameStagedImageIds(submissions.current[task.id]!.stagedImageIds, stagedImageIds)
+      && sameStagedImageIds(submissions.current[task.id]!.stagedFileContextIds, stagedFileContextIds)
       ? submissions.current[task.id]!
       : {
         requestId: crypto.randomUUID(),
@@ -123,6 +139,7 @@ export function TaskComposer({
         kind,
         messageBaseline: detail.messageCursor,
         stagedImageIds,
+        stagedFileContextIds,
       };
     if (pending.kind !== kind) {
       setNotice('任务状态已变化，请核对上次提交后再继续。');
@@ -139,6 +156,7 @@ export function TaskComposer({
         text: pending.text,
         requestId: pending.requestId,
         ...(pending.stagedImageIds.length ? { stagedImageIds: pending.stagedImageIds } : {}),
+        ...(pending.stagedFileContextIds.length ? { stagedFileContextIds: pending.stagedFileContextIds } : {}),
       };
       const sent = kind === 'intervention'
         ? await getDesktopApi().interveneTask(input)
@@ -148,6 +166,7 @@ export function TaskComposer({
         runId: sent.runId,
         imageIds: pending.stagedImageIds,
       });
+      clearFileContextsForScope(scope);
       committed = true;
       onDraftChange({ text: '' });
       delete submissions.current[task.id];
@@ -165,6 +184,7 @@ export function TaskComposer({
             kind: pending.kind,
             text: pending.text,
             stagedImageIds: pending.stagedImageIds,
+            ...(pending.stagedFileContextIds.length ? { stagedFileContextIds: pending.stagedFileContextIds } : {}),
             messageBaseline: pending.messageBaseline,
           });
           if (result === 'applied') {
@@ -219,6 +239,11 @@ export function TaskComposer({
           <div className="composer-context mb-2 flex flex-wrap items-center gap-2">
             <ImageContextBar
               scope={scope}
+              disabled={busy || blocked}
+            />
+            <FileContextBar
+              scope={scope}
+              taskId={task.id}
               disabled={busy || blocked}
             />
           </div>
@@ -326,7 +351,7 @@ export function TaskComposer({
                 <ComposerSendButton
                   label={paused ? '发送介入指令' : '发送'}
                   variant={blocked || unconfigured ? 'secondary' : 'primary'}
-                disabled={busy || blocked || (!draft.text.trim() && !stagedImages.length)}
+                disabled={busy || blocked || (!draft.text.trim() && !stagedImages.length && !stagedFileContextIds.length)}
                 />
               )}
             </div>

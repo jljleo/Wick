@@ -3303,3 +3303,172 @@ test('W06：急停中止当前 Run，保留 desktopAction 事件并把结果标�
     await f.close();
   }
 });
+
+test('Stage B：Home 只读附带本地文件并原样透传给后台 Task，越界读写 403 且零审批', async () => {
+  const turns: Parameters<FakeRuntime['onRun']>[0][] = [];
+  const homeToolResults: string[] = [];
+  const runtime = new FakeRuntime(async turn => {
+    turns.push(turn);
+    if (turns.length === 1) {
+      const repo = join(f.root, 'repo');
+      const notes = join(await realpathOr(repo), 'notes.md');
+      const secret = join(await realpathOr(repo), 'secret.txt');
+      const read = await turn.onPeerAction({
+        kind: 'capability', capability: 'local_files', action: { name: 'fs_read', path: notes },
+      });
+      homeToolResults.push(JSON.stringify(read));
+      await assert.rejects(turn.onPeerAction({
+        kind: 'capability', capability: 'local_files', action: { name: 'fs_read', path: secret },
+      }), /不在本轮可读取|只读/);
+      await assert.rejects(turn.onPeerAction({
+        kind: 'capability', capability: 'local_files', action: { name: 'fs_write', path: join(repo, 'new.txt'), content: 'x' },
+      }), /只读|无权/);
+      await turn.onPeerAction({
+        kind: 'dispatch_tasks', tasks: [{ title: '整理笔记', prompt: '整理附带的笔记并给出摘要。' }],
+      });
+      return { text: '已派发后台任务。' };
+    }
+    const read = await turn.onPeerAction({
+      kind: 'capability', capability: 'local_files', action: { name: 'fs_read', path: join(await realpathOr(join(f.root, 'repo')), 'notes.md') },
+    });
+    homeToolResults.push(JSON.stringify(read));
+    return { text: '任务完成。' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const repo = join(f.root, 'repo');
+    await writeFile(join(repo, 'notes.md'), '第一行：本地资料\n第二行：结论\n');
+    await writeFile(join(repo, 'secret.txt'), '未附带的秘密');
+    const staged = await f.local!.stage({ scope: 'companion', paths: [join(repo, 'notes.md')] });
+    assert.equal(staged.items.length, 1);
+    const contextId = staged.items[0]!.id;
+    const canonicalNotes = join(await realpathOr(repo), 'notes.md');
+
+    const sent = await f.lead.sendHomeMessage({ text: '', stagedFileContextIds: [contextId] });
+    assert.equal(turns.length >= 1, true);
+    assert.match(turns[0]?.contextPrompt ?? '', new RegExp(canonicalNotes.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(turns[0]?.text ?? '', /请结合附带的本地文件/);
+    assert.match(homeToolResults[0] ?? '', /第一行：本地资料/);
+
+    const taskId = sent.dispatchedTaskIds[0];
+    assert.ok(taskId);
+    const taskSessionId = f.store.workspace.task(taskId).primarySessionId;
+    await f.lead.wait(taskSessionId);
+    assert.match(turns.at(-1)?.contextPrompt ?? '', new RegExp(canonicalNotes.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(homeToolResults.at(-1) ?? '', /第二行：结论/);
+
+    const homeEvents = f.store.agents.events([f.store.workspace.home()!.primarySessionId]);
+    const dispatch = homeEvents.find(event => event.taskDispatch?.kind === 'spawned')?.taskDispatch;
+    assert.deepEqual(dispatch?.sourceFileContextIds, [contextId]);
+    assert.ok(homeEvents.some(event => event.fileContext?.items.some(item => item.id === contextId)));
+    assert.ok(f.store.agents.events([taskSessionId]).some(event =>
+      event.fileContext?.items.some(item => item.id === contextId)));
+    assert.equal(f.store.agents.pending([f.store.workspace.home()!.primarySessionId, taskSessionId]).length, 0,
+      'Home 的只读文件动作绝不能产生 Approval');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：后台 Task 在 data/artifacts/<taskId> 内使用文件工具并留下 localFileAction 事件', async () => {
+  const results: Array<Record<string, unknown>> = [];
+  const runtime = new FakeRuntime(async turn => {
+    const action = async (payload: Record<string, unknown>) => {
+      const result = await turn.onPeerAction({ kind: 'capability', capability: 'local_files', action: payload });
+      results.push(result as Record<string, unknown>);
+      return result;
+    };
+    await action({ name: 'fs_write', path: 'artifacts/report.md', content: '# 报告\n正文' });
+    await action({ name: 'fs_edit', path: 'artifacts/report.md', oldText: '正文', newText: '新正文' });
+    await action({ name: 'fs_move', from: 'artifacts/report.md', to: 'delivered/report.md' });
+    await action({ name: 'fs_list', path: 'delivered' });
+    await action({ name: 'fs_search', query: '新正文' });
+    await action({ name: 'fs_read', path: 'delivered/report.md' });
+    return { text: '产物已生成。' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const sent = f.lead.sendTaskMessage({ taskId: f.task.id, text: '生成本地产物' });
+    await f.lead.wait(f.sessionId);
+    assert.equal(results.every(result => result.ok === true), true, JSON.stringify(results));
+    const artifactRoot = join(f.root, 'data', 'artifacts', f.task.id);
+    assert.equal(await readFile(join(artifactRoot, 'delivered', 'report.md'), 'utf8'), '# 报告\n新正文');
+    assert.equal((await stat(join(artifactRoot, 'delivered', 'report.md'))).mode & 0o777, 0o600);
+    const events = f.store.agents.events([f.sessionId]);
+    assert.ok(events.some(event => event.localFileAction?.action === 'write' && event.localFileAction.path === 'artifacts/report.md'));
+    assert.ok(events.some(event => event.localFileAction?.action === 'move' && event.localFileAction.path === 'delivered/report.md'));
+    assert.equal(sent.runId, f.store.agents.turn(f.sessionId, sent.runId)?.id);
+
+    const originalDeleteTask = f.store.workspace.deleteTask.bind(f.store.workspace);
+    let failNext = true;
+    f.store.workspace.deleteTask = (taskId: string) => {
+      if (failNext) { failNext = false; throw new Error('sqlite busy'); }
+      return originalDeleteTask(taskId);
+    };
+    await assert.rejects(f.lead.deleteTask(f.task.id), /sqlite busy/);
+    assert.equal(await readFile(join(artifactRoot, 'delivered', 'report.md'), 'utf8'), '# 报告\n新正文',
+      'SQLite 删除失败时受管产物必须回滚');
+    await f.lead.deleteTask(f.task.id);
+    await assert.rejects(stat(artifactRoot), { code: 'ENOENT' });
+    await assert.rejects(stat(join(f.root, 'data', '.delete-quarantine')), { code: 'ENOENT' });
+  } finally {
+    await f.close();
+  }
+});
+
+async function realpathOr(path: string) {
+  const { realpath } = await import('node:fs/promises');
+  return realpath(path);
+}
+
+test('Stage B：recover 按 artifact-<taskId> 标签还原受管产物隔离目录', async () => {
+  const f = await fixture(undefined, 600000, { local: true });
+  try {
+    const quarantine = join(f.root, 'data', '.delete-quarantine', `${f.task.id}-${randomUUID()}`);
+    const moved = join(quarantine, `0-artifact-${f.task.id}`);
+    await mkdir(moved, { recursive: true });
+    await writeFile(join(moved, 'report.md'), '隔离中的产物');
+
+    await f.lead.recover();
+
+    assert.equal(await readFile(join(f.root, 'data', 'artifacts', f.task.id, 'report.md'), 'utf8'), '隔离中的产物');
+    await assert.rejects(stat(quarantine), { code: 'ENOENT' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：Home continue_task 也把附带本地文件 Context 透传给目标后台 Task', async () => {
+  const turns: Parameters<FakeRuntime['onRun']>[0][] = [];
+  const runtime = new FakeRuntime(async turn => {
+    turns.push(turn);
+    if (turn.text === '继续整理') return { text: '已继续整理。' };
+    const notes = join(await realpathOr(join(f.root, 'repo')), 'notes.md');
+    await turn.onPeerAction({ kind: 'capability', capability: 'local_files', action: { name: 'fs_read', path: notes } });
+    await turn.onPeerAction({
+      kind: 'continue_task', taskId: f.task.id, prompt: '继续整理', summary: '续接整理',
+    });
+    return { text: '已续接后台任务。' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const repo = join(f.root, 'repo');
+    await writeFile(join(repo, 'notes.md'), '续接资料');
+    const staged = await f.local!.stage({ scope: 'companion', paths: [join(repo, 'notes.md')] });
+    const contextId = staged.items[0]!.id;
+
+    await f.lead.sendHomeMessage({ text: '继续', stagedFileContextIds: [contextId] });
+    await f.lead.wait(f.sessionId);
+
+    const canonicalNotes = join(await realpathOr(repo), 'notes.md');
+    const taskTurn = turns.find(turn => turn.text === '继续整理');
+    assert.ok(taskTurn);
+    assert.match(taskTurn.contextPrompt ?? '', new RegExp(canonicalNotes.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    const continued = f.store.agents.events([f.store.workspace.home()!.primarySessionId])
+      .find(event => event.taskDispatch?.kind === 'continued')?.taskDispatch;
+    assert.deepEqual(continued?.sourceFileContextIds, [contextId]);
+    assert.deepEqual(continued?.targetTaskId, f.task.id);
+  } finally {
+    await f.close();
+  }
+});

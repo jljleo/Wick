@@ -7,6 +7,8 @@ import {
 import { retractionTombstoneSchema } from '../src/storage/cognition-store.ts';
 import { cognitionToolParameters } from '../src/core/task-interaction.ts';
 import { approvalEventSchema } from '../src/storage/domain.ts';
+import { eventSchema } from '../src/storage/domain.ts';
+import { LOCAL_FILE_READ_TOOL_IDS, LOCAL_FILE_WRITE_TOOL_IDS } from '../src/local/local-contract.ts';
 import {
   BROWSER_AGENT_NAME, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS,
   browserAgentSnapshotSchema,
@@ -228,5 +230,38 @@ test('browserAgentSnapshotSchema 接受动态 skillIds/toolIds，历史 Browser 
   }).success, false);
   assert.equal(browserAgentSnapshotSchema.safeParse({
     name: 'WALLA', instructions, model, toolIds: ['web_fetch'], skillIds: [''],
+  }).success, false);
+});
+
+test('本地文件工具角色边界：Home 只有只读三件套，Task 拥有完整受管集合', () => {
+  for (const id of LOCAL_FILE_READ_TOOL_IDS) {
+    assert.ok((HOME_AGENT_TOOL_IDS as readonly string[]).includes(id), `Home 缺少只读工具 ${id}`);
+    assert.ok((TASK_AGENT_TOOL_IDS as readonly string[]).includes(id), `Task 缺少只读工具 ${id}`);
+  }
+  for (const id of LOCAL_FILE_WRITE_TOOL_IDS) {
+    assert.equal((HOME_AGENT_TOOL_IDS as readonly string[]).includes(id), false, `Home 绝不能装配写入工具 ${id}`);
+    assert.ok((TASK_AGENT_TOOL_IDS as readonly string[]).includes(id), `Task 缺少写入工具 ${id}`);
+  }
+});
+
+test('fileContext 与 localFileAction 事件字段严格校验且路径不得逃出受管目录', () => {
+  const base = { kind: 'status' as const, text: '本地文件动作', exitCode: null };
+  assert.equal(eventSchema.safeParse({
+    ...base, fileContext: { items: [{ id: crypto.randomUUID(), label: 'notes.md', kind: 'file' }] },
+  }).success, true);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: { action: 'write', outcome: 'completed', path: 'out/report.md', summary: '写入' },
+  }).success, true);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: { action: 'write', outcome: 'completed', path: '../escape.md', summary: '写入' },
+  }).success, false);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: { action: 'write', outcome: 'completed', path: '/abs/report.md', summary: '写入' },
+  }).success, false);
+  assert.equal(eventSchema.safeParse({
+    ...base, fileContext: { items: [{ id: crypto.randomUUID(), label: 'notes.md', kind: 'file', path: '/tmp/x' }] },
+  }).success, false);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: { action: 'delete', outcome: 'completed', summary: '删除' },
   }).success, false);
 });
