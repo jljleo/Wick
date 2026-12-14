@@ -110,10 +110,12 @@ export function validateProactiveSourceBinding(input: {
   return { server: check.server, tool: check.tool };
 }
 
-function bindingTargetChanged(previous: McpProactiveSourceConfig, next: McpProactiveSourceConfig): boolean {
+function bindingNeedsValidation(previous: McpProactiveSourceConfig, next: McpProactiveSourceConfig): boolean {
   return previous.serverId !== next.serverId
     || previous.toolName !== next.toolName
-    || canonicalJson(previous.arguments) !== canonicalJson(next.arguments);
+    || canonicalJson(previous.arguments) !== canonicalJson(next.arguments)
+    // Re-enabling a paused source is a new polling intent and must re-pass the trust gate.
+    || (!previous.enabled && next.enabled);
 }
 
 /**
@@ -135,7 +137,7 @@ export function validateProactiveSourceBindings(input: {
   const servers = input.store.runtimeServers();
   for (const binding of input.next) {
     const previous = currentById.get(binding.id);
-    if (previous && !bindingTargetChanged(previous, binding)) continue;
+    if (previous && !bindingNeedsValidation(previous, binding)) continue;
     const check = checkBinding(servers, binding);
     if (!check.ok) throw new UserError(check.reason, check.status);
   }

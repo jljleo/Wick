@@ -289,6 +289,13 @@ test('C04-4 设置更新只重校验新增/变更的绑定；重复 id 与超限
   ];
   assert.doesNotThrow(() => validateProactiveSourceBindings({ store, current, next: current }));
 
+  // Re-enabling a paused source re-passes the trust gate even when its target is unchanged.
+  const pausedCurrent = [binding({ enabled: false })];
+  assert.throws(
+    () => validateProactiveSourceBindings({ store, current: pausedCurrent, next: [binding()] }),
+    (error: unknown) => error instanceof UserError && error.status === 403,
+  );
+
   assert.throws(
     () => validateProactiveSourceBindings({
       store, current,
