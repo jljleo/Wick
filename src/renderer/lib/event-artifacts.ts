@@ -83,6 +83,11 @@ export function countEventScreenshots(events: StoredTaskEvent[]): number {
   return events.reduce((count, event) => count + extractEventScreenshots(event).length, 0);
 }
 
+/** File-only Runs still need the artifact gallery even when they produced no screenshots. */
+export function countEventFileArtifacts(events: StoredTaskEvent[]): number {
+  return events.reduce((count, event) => count + extractEventFileArtifacts(event).length, 0);
+}
+
 /** 空文本事件也可能携带动作证据或临时图片，过滤轨迹时不能只看 text。 */
 export function hasRenderableEventTrace(event: StoredTaskEvent): boolean {
   return Boolean(event.text.trim() || event.browserAction || event.screenAttachments?.length

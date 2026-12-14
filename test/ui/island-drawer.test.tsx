@@ -600,6 +600,26 @@ describe('WALLA island drawer', () => {
     expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]);
   });
 
+  test('文件 Context 随在工作台展开交接并只在 ACK 后清空岛内芯片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+    await act(async () => {
+      await useAppStore.getState().stageFileContextPaths('companion', ['/tmp/handoff-notes.md']);
+    });
+    expect(await screen.findByText('handoff-notes.md')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+
+    await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(1));
+    const input = fake.recordCalls('openMainWindow')[0]?.[0] as OpenMainWindowInput;
+    expect(input.handoff?.stagedFileContextIds).toEqual([expect.any(String)]);
+    expect(screen.getByText('handoff-notes.md')).toBeInTheDocument();
+
+    await act(async () => { await fake.acknowledgeCompanionHandoff({ handoffId: handoffId(fake), ok: true }); });
+    await waitFor(() => expect(screen.queryByText('handoff-notes.md')).not.toBeInTheDocument());
+    expect(useAppStore.getState().fileContexts.companion?.items).toEqual([]);
+  });
+
   test('交接 10 秒超时保留草稿，迟到 ACK 不得清理新交接', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);

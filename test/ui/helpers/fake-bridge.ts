@@ -13,7 +13,7 @@ import type {
 } from '../../../src/screen/screen-contract.ts';
 import type { DesktopPermissions } from '../../../src/desktop/desktop-contract.ts';
 import type {
-  PickLocalFilesInput, StagedFileContextResult, StagedFileContextView,
+  AdoptFileContextInput, PickLocalFilesInput, StagedFileContextResult, StagedFileContextView,
   AddFolderGrantInput, RestoreFileBackupInput,
   RestoreFileBackupResult, RevealLocalPathInput, RevokeFolderGrantInput,
 } from '../../../src/local/local-contract.ts';
@@ -470,6 +470,18 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
         result.items.push(item);
       }
       return clone(result);
+    });
+  }
+
+  adoptFileContext(input: AdoptFileContextInput): Promise<StagedFileContextView[]> {
+    return this.run('adoptFileContext', [input], () => {
+      const items = input.ids.map(id => {
+        const item = this.stagedFileContexts.get(id);
+        if (!item) throw Object.assign(new Error('附带的本地文件已失效，请重新添加。'), { code: 'GOALLEAD_404' });
+        return item;
+      });
+      for (const id of input.discardIds ?? []) if (!input.ids.includes(id)) this.stagedFileContexts.delete(id);
+      return clone(items);
     });
   }
 

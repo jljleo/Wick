@@ -69,6 +69,7 @@ type PendingHandoff = {
   id: string;
   text: string;
   imageIds: string[];
+  fileContextIds: string[];
   destination: ChatDestination;
   timeout: ReturnType<typeof setTimeout>;
 };
@@ -195,8 +196,12 @@ export function IslandDrawer({
     : destination === NEW_TASK_VALUE ? { kind: 'new_task' } : { kind: 'home' };
   const homeMessages = (homeDetail?.messages ?? []).filter(message => message.text.trim()).slice(-3);
 
-  const stateRef = useRef({ draft, destination, imageIds: stagedImages.map(image => image.id) });
-  stateRef.current = { draft, destination, imageIds: stagedImages.map(image => image.id) };
+  const stateRef = useRef({
+    draft, destination, imageIds: stagedImages.map(image => image.id), fileContextIds: stagedFileContextIds,
+  });
+  stateRef.current = {
+    draft, destination, imageIds: stagedImages.map(image => image.id), fileContextIds: stagedFileContextIds,
+  };
 
   useEffect(() => {
     if (companionState?.drawerTab) setTab(companionState.drawerTab);
@@ -342,19 +347,22 @@ export function IslandDrawer({
     const current = stateRef.current;
     const exactContent = current.draft === pending.text
       && sameStagedImageIds(current.imageIds, pending.imageIds)
+      && sameStagedImageIds(current.fileContextIds, pending.fileContextIds)
       && current.destination === pending.destination;
     setDraft(value => value === pending.text ? '' : value);
     setDestination(value => value === pending.destination ? HOME_VALUE : value);
     clearStagedImagesForScope(scope, pending.imageIds);
+    clearFileContextsForScope(scope, pending.fileContextIds);
     if (exactContent) request.current = null;
-    const remaining = stateRef.current.imageIds.filter(id => !pending.imageIds.includes(id));
+    const remainingImages = stateRef.current.imageIds.filter(id => !pending.imageIds.includes(id));
+    const remainingFiles = stateRef.current.fileContextIds.filter(id => !pending.fileContextIds.includes(id));
     void getDesktopApi().setCompanionDraftDirty({
       dirty: Boolean(
         (current.draft === pending.text ? '' : current.draft)
-        || remaining.length,
+        || remainingImages.length || remainingFiles.length,
       ),
     }).catch(() => {});
-  }, [clearStagedImagesForScope, request, scope, setDraft]);
+  }, [clearFileContextsForScope, clearStagedImagesForScope, request, scope, setDraft]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -382,20 +390,25 @@ export function IslandDrawer({
         const current = stateRef.current;
         const inFlight = pendingHandoff.current;
         const hasNewImages = current.imageIds.some(id => !late.imageIds.includes(id));
+        const hasNewFiles = current.fileContextIds.some(id => !late.fileContextIds.includes(id));
         const sameContent = current.draft === late.text && current.destination === late.destination;
-        if (!inFlight && !hasNewImages && sameContent) {
+        if (!inFlight && !hasNewImages && !hasNewFiles && sameContent) {
           // Nothing was added after the timeout: the whole stale draft is now duplicated in the
-          // workbench, so clear text, destination and images together.
+          // workbench, so clear text, destination, images and file Context together.
           clearHandedOffContent(late);
           return;
         }
         const adoptedIds = late.imageIds.filter(id =>
           current.imageIds.includes(id) && !inFlight?.imageIds.includes(id));
-        if (!adoptedIds.length) return;
+        const adoptedFileIds = late.fileContextIds.filter(id =>
+          current.fileContextIds.includes(id) && !inFlight?.fileContextIds.includes(id));
+        if (!adoptedIds.length && !adoptedFileIds.length) return;
         clearStagedImagesForScope(scope, adoptedIds);
-        const remaining = current.imageIds.filter(id => !adoptedIds.includes(id));
+        clearFileContextsForScope(scope, adoptedFileIds);
+        const remainingImages = current.imageIds.filter(id => !adoptedIds.includes(id));
+        const remainingFiles = current.fileContextIds.filter(id => !adoptedFileIds.includes(id));
         void getDesktopApi().setCompanionDraftDirty({
-          dirty: Boolean(current.draft || remaining.length),
+          dirty: Boolean(current.draft || remainingImages.length || remainingFiles.length),
         }).catch(() => {});
       }
     });
@@ -409,6 +422,7 @@ export function IslandDrawer({
   }, [
     armEscapeHint,
     clearEscapeTimer,
+    clearFileContextsForScope,
     clearHandedOffContent,
     clearStagedImagesForScope,
     request,
@@ -640,6 +654,7 @@ export function IslandDrawer({
         id: handoffId,
         text: draft,
         imageIds: stagedImages.map(image => image.id),
+        fileContextIds: stagedFileContextIds,
         destination,
         timeout,
       };
@@ -653,6 +668,7 @@ export function IslandDrawer({
         ...(isNewTask ? { newTask: true } : {}),
         ...(handoffId ? { handoffId } : {}),
         ...(stagedImages.length ? { stagedImageIds: stagedImages.map(image => image.id) } : {}),
+        ...(stagedFileContextIds.length ? { stagedFileContextIds } : {}),
       },
     }).catch(caught => {
       if (pendingHandoff.current?.id === handoffId) resetPendingHandoff();

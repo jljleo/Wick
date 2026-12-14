@@ -204,6 +204,26 @@ export class LocalFileCapability implements CapabilityAdapter {
     if (!this.#staged.delete(id)) throw new UserError('暂存本地文件不存在或已被发送。', 404);
   }
 
+  /**
+   * Re-scope already validated staged ids for a Workbench handoff; never accepts raw paths.
+   * Validate the whole batch before deleting/reassigning so a partial batch is a no-op.
+   */
+  adopt(ids: string[], discardIds: string[], scope: StagedEntry['scope'], taskId?: string): StagedFileContextView[] {
+    this.#evictExpired();
+    const unique = [...new Set(ids)];
+    const entries = unique.map(id => {
+      const entry = this.#staged.get(id);
+      if (!entry) throw new UserError('附带的本地文件已失效，请重新添加。', 404);
+      return entry;
+    });
+    for (const id of discardIds) if (!unique.includes(id)) this.#staged.delete(id);
+    for (const entry of entries) {
+      entry.scope = scope;
+      entry.taskId = scope === 'task' ? taskId ?? null : null;
+    }
+    return entries.map(entry => ({ ...entry.view }));
+  }
+
   /** Host pre-flight: every id a message carries must still resolve before a Run starts. */
   assertContexts(ids: string[]): void {
     this.#evictExpired();

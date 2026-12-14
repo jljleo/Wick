@@ -154,8 +154,9 @@ interface AppStore {
   stageFileContextPaths(scope: ScreenInputScope, paths: string[], taskId?: string): Promise<boolean>;
   stageFileContextFiles(scope: ScreenInputScope, files: File[], taskId?: string): Promise<boolean>;
   pickLocalFiles(scope: ScreenInputScope, mode: 'file' | 'directory', taskId?: string): Promise<void>;
+  adoptFileContext(scope: ScreenInputScope, ids: string[], taskId?: string, replace?: boolean): Promise<boolean>;
   discardFileContext(scope: ScreenInputScope, id: string): Promise<void>;
-  clearFileContextsForScope(scope: ScreenInputScope): void;
+  clearFileContextsForScope(scope: ScreenInputScope, ids?: string[]): void;
   clearFileContextError(scope: ScreenInputScope): void;
   trackImageSubmission(scope: ScreenInputScope, submission: { taskId: string; runId: string; imageIds: string[] }): void;
   discardStagedImage(scope: ScreenInputScope, id: string): Promise<void>;
@@ -794,6 +795,11 @@ let retrying = false;
     },
     async stageFileContextPaths(scope, paths, taskId) {
       if (!paths.length) return false;
+      const current = get().fileContexts[scope]?.items ?? [];
+      if (current.length + paths.length > 20) {
+        patchFileContext(scope, { error: '单条消息最多附带 20 项本地文件，请先移除多余项。', rejected: [] });
+        return false;
+      }
       patchFileContext(scope, { busy: true, error: null });
       try {
         const result = await getDesktopApi().stageFileContext({ ...fileHostScope(scope, taskId), paths });
@@ -826,6 +832,15 @@ let retrying = false;
       patchFileContext(scope, { busy: true, error: null });
       try {
         const result = await getDesktopApi().pickLocalFiles({ ...fileHostScope(scope, taskId), mode });
+        const current = get().fileContexts[scope]?.items ?? [];
+        if (current.length + result.items.length > 20) {
+          await Promise.all(result.items.map(item =>
+            getDesktopApi().discardFileContext({ id: item.id }).catch(() => {})));
+          patchFileContext(scope, {
+            busy: false, rejected: result.rejected, error: '单条消息最多附带 20 项本地文件，请先移除多余项。',
+          });
+          return;
+        }
         patchFileContext(scope, current => ({
           items: [...current.items, ...result.items],
           rejected: result.rejected,
@@ -834,6 +849,34 @@ let retrying = false;
         }));
       } catch (error) {
         patchFileContext(scope, { busy: false, error: formatUiError(error).message, rejected: [] });
+      }
+    },
+    async adoptFileContext(scope, ids, taskId, replace = false) {
+      if (!ids.length) return true;
+      const current = get().fileContexts[scope]?.items ?? [];
+      if (!replace && current.length + ids.length > 20) {
+        patchFileContext(scope, { error: '单条消息最多附带 20 项本地文件，请先移除多余项。' });
+        return false;
+      }
+      patchFileContext(scope, { busy: true, error: null });
+      try {
+        const adopted = await getDesktopApi().adoptFileContext({
+          ids,
+          ...(replace && current.length ? { discardIds: current.map(item => item.id) } : {}),
+          ...fileHostScope(scope, taskId),
+        });
+        patchFileContext(scope, current => ({
+          items: replace
+            ? adopted
+            : [...current.items.filter(item => !ids.includes(item.id)), ...adopted],
+          rejected: [],
+          busy: false,
+          error: null,
+        }));
+        return true;
+      } catch (error) {
+        patchFileContext(scope, { busy: false, error: formatUiError(error).message });
+        return false;
       }
     },
     async discardFileContext(scope, id) {
@@ -851,8 +894,15 @@ let retrying = false;
         patchFileContext(scope, { error: failure.message });
       }
     },
-    clearFileContextsForScope(scope) {
-      patchFileContext(scope, emptyFileContext());
+    clearFileContextsForScope(scope, ids) {
+      if (!ids) {
+        patchFileContext(scope, emptyFileContext());
+        return;
+      }
+      patchFileContext(scope, current => ({
+        items: current.items.filter(item => !ids.includes(item.id)),
+        rejected: [], busy: false, error: null,
+      }));
     },
     clearFileContextError(scope) {
       patchFileContext(scope, { error: null, rejected: [] });

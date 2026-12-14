@@ -2544,6 +2544,14 @@ test('Stage B local IPC：stage/discard/pick 经 strict 校验，硬禁路径进
     const picked = await pick({ scope: 'workbench', mode: 'file' }) as { items: Array<{ id: string }> };
     assert.equal(picked.items.length, 1);
 
+    const adopt = handlers.get('adoptFileContext');
+    assert.ok(adopt);
+    const adopted = await adopt({ ids: [contextId], scope: 'workbench' }) as Array<{ id: string; label: string }>;
+    assert.equal(adopted[0]?.id, contextId);
+    assert.equal(adopted[0]?.label, 'notes.md');
+    await assert.rejects(adopt({ ids: [randomUUID()], scope: 'workbench' }), /失效/);
+    await assert.rejects(adopt({ ids: [contextId], scope: 'workbench', unknown: true }));
+
     const discard = handlers.get('discardFileContext');
     assert.ok(discard);
     await discard({ id: contextId });

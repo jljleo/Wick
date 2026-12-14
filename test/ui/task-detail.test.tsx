@@ -97,6 +97,30 @@ test('空文本截图事件仍计入 Run 并可展开查看', async () => {
   }]]);
 });
 
+test('纯文件 Run 即使没有截图也渲染任务产物本地文件', async () => {
+  const fake = new FakeGoalLeadBridge();
+  const task = fake.seedTask({ title: '纯文件产物', status: 'succeeded' });
+  const detail = await fake.getTask({ taskId: task.id });
+  const runId = crypto.randomUUID();
+  detail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
+  detail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  detail.events = [{
+    id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '写入报告', exitCode: 0,
+    localFileAction: {
+      action: 'write', outcome: 'completed', scope: 'artifact', path: 'report.md',
+      sizeBytes: 42, summary: '已写入 report.md',
+    },
+  }];
+  vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
+  await mount(fake, task.id);
+
+  const summary = await screen.findByText('已执行 1 步 · 含 1 个文件');
+  expect(screen.queryByRole('img', { name: '任务截图' })).not.toBeInTheDocument();
+  await userEvent.click(summary);
+  expect(await screen.findByText('本地文件')).toBeInTheDocument();
+  expect(screen.getAllByText('report.md').length).toBeGreaterThan(0);
+});
+
 test('失败 Run 的时间轴位于对应 system 结果上方', async () => {
   const fake = new FakeGoalLeadBridge();
   const task = fake.seedTask({ title: '失败轮次', status: 'failed' });

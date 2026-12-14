@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, ChevronRight, Minus } from 'reicon-react';
 import type { TaskDetail } from '../../storage/workspace-contract.ts';
 import { Progress } from '../components/ui/progress.tsx';
-import { countEventScreenshots, formatEventActionBadge, hasRenderableEventTrace } from '../lib/event-artifacts.ts';
+import { countEventFileArtifacts, countEventScreenshots, formatEventActionBadge, hasRenderableEventTrace } from '../lib/event-artifacts.ts';
 import { ArtifactGallery } from './ArtifactGallery.tsx';
 
 const TRACE_KIND_LABELS: Record<string, string> = {
@@ -32,6 +32,7 @@ export function ExecutionTimeline({
   const traces = events.filter(hasRenderableEventTrace);
   const latest = steps.at(-1);
   const screenshotCount = countEventScreenshots(events);
+  const fileArtifactCount = countEventFileArtifacts(events);
   const [open, setOpen] = useState(active);
   const [expandedOnce, setExpandedOnce] = useState(active);
   const wasActive = useRef(active);
@@ -46,7 +47,7 @@ export function ExecutionTimeline({
     ? `正在执行 · ${latest?.text ?? '等待执行进展'}`
     : waiting
       ? `等待处理 · ${latest?.text ?? '待办事项处理中'}`
-      : `已执行 ${steps.length} 步${screenshotCount ? ` · 含 ${screenshotCount} 张截图` : ''}`;
+      : `已执行 ${steps.length} 步${screenshotCount ? ` · 含 ${screenshotCount} 张截图` : ''}${fileArtifactCount ? ` · 含 ${fileArtifactCount} 个文件` : ''}`;
   const RunIcon = RUN_ICONS[run?.status as keyof typeof RUN_ICONS] ?? Minus;
 
   return (
@@ -105,7 +106,7 @@ export function ExecutionTimeline({
               );
             })}
           </ol>
-          {screenshotCount > 0 && (
+          {(screenshotCount > 0 || fileArtifactCount > 0) && (
             <div className="px-3 pb-3">
               <ArtifactGallery detail={detail} eventIds={events.map(event => event.id)} />
             </div>

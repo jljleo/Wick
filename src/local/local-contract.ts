@@ -77,6 +77,15 @@ export type PickLocalFilesInput = z.infer<typeof pickLocalFilesInputSchema>;
 export const discardFileContextInputSchema = z.object({ id: z.uuid() }).strict();
 export type DiscardFileContextInput = z.infer<typeof discardFileContextInputSchema>;
 
+/** Re-scope already-validated staged Context ids (island handoff → workbench/task). */
+export const adoptFileContextInputSchema = z.object({
+  ids: z.array(z.uuid()).min(1).max(MAX_FILE_CONTEXTS),
+  discardIds: z.array(z.uuid()).max(MAX_FILE_CONTEXTS).optional(),
+  scope: fileContextScopeSchema,
+  taskId: z.uuid().optional(),
+}).strict().superRefine(scopeRefine);
+export type AdoptFileContextInput = z.infer<typeof adoptFileContextInputSchema>;
+
 /** Redacted attachment evidence persisted on the Run that consumed the Context. */
 export const fileContextEventItemSchema = z.object({
   id: z.uuid(),

@@ -17,6 +17,7 @@ import type {
   CaptureScreenInput, ScreenPermissionStatus, ScreenSettings, ScreenSettingsPatch, ScreenWindowSource,
   StageImageAttachmentInput, StagedImageView,
 } from '../screen/screen-contract.ts';
+import type { AdoptFileContextInput, StagedFileContextView } from '../local/local-contract.ts';
 import type {
   StartVoiceCaptureInput, VoiceErrorAction, VoiceHotkey, VoiceLanguageHint, VoiceModelId,
   VoiceModelRuntimeState, VoicePermissionState, VoiceSettings, VoiceStateSnapshot, VoiceTarget,
@@ -144,6 +145,7 @@ export interface GoalLeadApi {
   adoptStagedImages(input: { ids: string[]; discardIds: string[] }): Promise<StagedImageView[]>;
   discardStagedImage(input: { id: string }): Promise<void>;
   stageFileContext(input: StageFileContextInput): Promise<StagedFileContextResult>;
+  adoptFileContext(input: AdoptFileContextInput): Promise<StagedFileContextView[]>;
   discardFileContext(input: { id: string }): Promise<void>;
   pickLocalFiles(input: PickLocalFilesInput): Promise<StagedFileContextResult>;
   getLocalCapabilitiesState(): Promise<LocalCapabilitiesStateView>;
