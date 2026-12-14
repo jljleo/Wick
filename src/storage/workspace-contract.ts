@@ -35,7 +35,8 @@ export const BROWSER_AGENT_TOOL_IDS = [
 ] as const;
 export const HOME_AGENT_TOOL_IDS = [
   WEB_FETCH_TOOL_ID, COGNITION_TOOL_ID, ...LOCAL_FILE_READ_TOOL_IDS,
-  'dispatch_tasks', 'continue_task', 'list_tasks', 'submit_plan', 'request_user_input',
+  'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task', 'manage_commitment',
+  'submit_plan', 'request_user_input',
 ] as const;
 export const DESKTOP_TOOL_IDS = [
   'desktop_observe', 'desktop_open', 'desktop_ax_action', 'desktop_click', 'desktop_type', 'desktop_scroll',
@@ -97,12 +98,42 @@ export type ParticipantView = {
 export type PendingAction = { sessionId: string; agentName: string; request: UserRequest | null; plan: PlanEvent | null;
   approval?: ApprovalEvent | null };
 export type TaskMessage = AgentMessage & { sessionId: string; agentName: string; senderName: string | null };
-export type TaskStatus = 'idle' | 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+export const taskStatusSchema = z.enum([
+  'idle', 'queued', 'running', 'waiting', 'paused', 'succeeded', 'failed', 'cancelled', 'interrupted',
+]);
+export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export type TaskSummary = TaskRecord & {
   status: TaskStatus; action: string; error: string | null; failure: ModelFailure | null;
   latestRun: AgentTurn | null; browserOutcomeUncertain: boolean;
   participants: ParticipantView[]; pending: PendingAction[]; usage: UsageTotals | null;
 };
+/** One delivered file, screenshot or report reference; `relativePath` stays task-relative when managed. */
+export const taskArtifactRefSchema = z.object({
+  kind: z.enum(['file', 'screenshot', 'report']),
+  name: z.string().min(1).max(200),
+  relativePath: z.string().min(1).max(1000).nullable(),
+  at: z.string().min(1).max(100),
+}).strict();
+export type TaskArtifactRef = z.infer<typeof taskArtifactRefSchema>;
+export const TASK_OUTCOME_SUMMARY_MAX_CHARS = 400;
+export const TASK_OUTCOME_MAX_ARTIFACTS = 12;
+/** Read-only answer to "what happened in this Task?"; shared by Home and ProactivityModule. */
+export const taskOutcomeSnapshotSchema = z.object({
+  taskId: z.uuid(),
+  title: z.string().min(1).max(160),
+  status: taskStatusSchema,
+  archived: z.boolean(),
+  updatedAt: z.string().min(1).max(100),
+  latestRunId: z.uuid().nullable(),
+  latestRunStatus: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'interrupted']).nullable(),
+  outcomeSummary: z.string().max(TASK_OUTCOME_SUMMARY_MAX_CHARS),
+  pendingReason: z.string().max(TASK_OUTCOME_SUMMARY_MAX_CHARS).nullable(),
+  browserOutcomeUncertain: z.boolean(),
+  /** Distinct delivered Artifacts; `artifacts` below only carries the latest 12 references. */
+  artifactCount: z.number().int().nonnegative(),
+  artifacts: z.array(taskArtifactRefSchema).max(TASK_OUTCOME_MAX_ARTIFACTS),
+}).strict();
+export type TaskOutcomeSnapshot = z.infer<typeof taskOutcomeSnapshotSchema>;
 export type TaskDetail = {
   task: TaskSummary;
   /** Oldest-first (chronological). */

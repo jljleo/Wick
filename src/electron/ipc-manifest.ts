@@ -56,6 +56,9 @@ export const IPC_MANIFEST = {
   setCompanionSurface: { channel: 'window:companion-surface', packArgs: 'single' },
   setCompanionHotkey: { channel: 'window:companion-hotkey', packArgs: 'single' },
   setCompanionDraftDirty: { channel: 'window:companion-draft-dirty', packArgs: 'single' },
+  ackCompanionDelivery: { channel: 'companion:delivery:ack', packArgs: 'single' },
+  setCompanionFocusTask: { channel: 'companion:focus-task:set', packArgs: 'single' },
+  collapseCompanionOffer: { channel: 'companion:offer:collapse', packArgs: 'single' },
   setAppPreferences: { channel: 'window:app-preferences', packArgs: 'single' },
   openMainWindow: { channel: 'window:main-open', packArgs: 'single' },
   acknowledgeCompanionHandoff: { channel: 'window:handoff-ack', packArgs: 'single' },
@@ -102,6 +105,13 @@ export const IPC_MANIFEST = {
   cognitionApplyAction: { channel: 'cognition:apply-action', packArgs: 'single', syncScope: 'workspace' },
   cognitionUpdateSettings: { channel: 'cognition:update-settings', packArgs: 'single' },
   cognitionTriggerDream: { channel: 'cognition:trigger-dream', packArgs: 'none', syncScope: 'workspace' },
+  proactivityState: { channel: 'proactivity:state', packArgs: 'none' },
+  proactivityUpdateSettings: { channel: 'proactivity:settings:update', packArgs: 'single' },
+  proactivityCancelCommitment: { channel: 'proactivity:commitment:cancel', packArgs: 'single', syncScope: 'workspace' },
+  proactivityRespondOffer: { channel: 'proactivity:offer:respond', packArgs: 'single', syncScope: 'workspace' },
+  proactivityConsumeOffer: { channel: 'proactivity:offer:consume', packArgs: 'single', syncScope: 'workspace' },
+  proactivityCreateMute: { channel: 'proactivity:mute:create', packArgs: 'single', syncScope: 'workspace' },
+  proactivityRevokeMute: { channel: 'proactivity:mute:revoke', packArgs: 'single', syncScope: 'workspace' },
   mcpList: { channel: 'mcp:list', packArgs: 'none' },
   mcpUpsert: { channel: 'mcp:upsert', packArgs: 'single', syncScope: 'workspace' },
   mcpImportJson: { channel: 'mcp:import-json', packArgs: 'single', syncScope: 'workspace' },
@@ -111,12 +121,13 @@ export const IPC_MANIFEST = {
   mcpSetEnabled: { channel: 'mcp:set-enabled', packArgs: 'single', syncScope: 'workspace' },
   mcpSetToolEnabled: { channel: 'mcp:set-tool-enabled', packArgs: 'single', syncScope: 'workspace' },
 } as const satisfies Record<Exclude<keyof GoalLeadApi,
-  'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>, IpcManifestEntry>;
+  'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'onProactivityChanged' | 'getPathForFile'>, IpcManifestEntry>;
 
 export const IPC_EVENTS = {
   companionEvent: 'window:companion-event',
   voiceState: 'voice:state',
   voiceTranscriptDraft: 'voice:transcript-draft',
+  proactivityChanged: 'proactivity:changed',
 } as const;
 
 export type IpcMethod = keyof typeof IPC_MANIFEST;

@@ -6,8 +6,9 @@ import {
 } from '../src/core/cognition-contract.ts';
 import { retractionTombstoneSchema } from '../src/storage/cognition-store.ts';
 import { cognitionToolParameters } from '../src/core/task-interaction.ts';
-import { approvalEventSchema } from '../src/storage/domain.ts';
+import { approvalEventSchema, UserError } from '../src/storage/domain.ts';
 import { eventSchema } from '../src/storage/domain.ts';
+import { commitmentRecordSchema } from '../src/core/proactivity-contract.ts';
 import { LOCAL_FILE_READ_TOOL_IDS, LOCAL_FILE_TOOL_IDS, LOCAL_FILE_WRITE_TOOL_IDS, localFileToolActionSchema } from '../src/local/local-contract.ts';
 import {
   commandActionSchema,
@@ -21,9 +22,10 @@ import { createSkillTool } from '../src/pi/agent-skills.ts';
 import { loadSkillActionSchema } from '../src/local/skill-contract.ts';
 import {
   BROWSER_AGENT_NAME, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS,
-  browserAgentSnapshotSchema,
+  browserAgentSnapshotSchema, type TaskOutcomeSnapshot,
 } from '../src/storage/workspace-contract.ts';
-import { agentOpenSchema, peerResultSchema } from '../src/core/agent-contract.ts';
+import { agentOpenSchema, HOME_ORCHESTRATION_TOOL_IDS, peerActionSchema, peerResultSchema } from '../src/core/agent-contract.ts';
+import { createHomeOrchestrationTools } from '../src/core/home-orchestration-tools.ts';
 import { extensionMessageSchema } from '../src/browser/browser-bridge-contract.ts';
 import { IPC_MANIFEST } from '../src/electron/ipc-manifest.ts';
 import { registerIpcActions } from '../src/electron/ipc-actions.ts';
@@ -394,4 +396,125 @@ test('command schema 全部 .strict()，并通过递归审计', () => {
   findNonStrictObjectSchemas(commandActionSchema, 'command.event', violations);
   findNonStrictObjectSchemas(setCommandsEnabledInputSchema, 'command.setEnabled', violations);
   assert.deepEqual(violations, []);
+});
+
+test('inspect_task 是 Home-only 只读工具：TypeBox 参数与 Zod 动作/结果奇偶一致', async () => {
+  assert.ok((HOME_AGENT_TOOL_IDS as readonly string[]).includes('inspect_task'));
+  assert.equal((TASK_AGENT_TOOL_IDS as readonly string[]).includes('inspect_task'), false,
+    '后台 Task 绝不能装配 inspect_task');
+  assert.ok((HOME_ORCHESTRATION_TOOL_IDS as readonly string[]).includes('inspect_task'));
+
+  const taskId = crypto.randomUUID();
+  const task: TaskOutcomeSnapshot = {
+    taskId, title: '资料核对', status: 'succeeded', archived: false,
+    updatedAt: '2026-12-14T08:00:00.000Z', latestRunId: crypto.randomUUID(),
+    latestRunStatus: 'succeeded', outcomeSummary: '已完成核对。', pendingReason: null,
+    browserOutcomeUncertain: false, artifactCount: 0, artifacts: [],
+  };
+  const requested: Array<{ taskId: string }> = [];
+  const tools = createHomeOrchestrationTools(async action => {
+    if (action.kind !== 'inspect_task') throw new Error('unexpected peer action');
+    requested.push({ taskId: action.taskId });
+    return { kind: 'inspect_task', task, commitments: [], offers: [] };
+  });
+  const tool = tools.find(item => item.name === 'inspect_task');
+  assert.ok(tool, 'Home 工具集必须暴露 inspect_task');
+  const parameters = tool.parameters as { properties: Record<string, unknown>; additionalProperties?: boolean };
+  assert.deepEqual(Object.keys(parameters.properties), ['taskId']);
+  assert.equal(parameters.additionalProperties, false);
+
+  const run = (params: Record<string, unknown>) =>
+    tool.execute('call', params as never, undefined, undefined, undefined as never);
+  await run({ taskId });
+  assert.deepEqual(requested, [{ taskId }]);
+  await assert.rejects(run({ taskId: 'not-a-uuid' }), '非法 UUID 必须被拒绝');
+  await assert.rejects(run({ taskId, extra: true }), '多余字段必须被拒绝');
+
+  assert.equal(peerActionSchema.safeParse({ kind: 'inspect_task', taskId }).success, true);
+  assert.equal(peerActionSchema.safeParse({ kind: 'inspect_task', taskId: 'not-a-uuid' }).success, false);
+  assert.equal(peerActionSchema.safeParse({ kind: 'inspect_task', taskId, extra: true }).success, false);
+  assert.equal(peerResultSchema.safeParse({ kind: 'inspect_task', task, commitments: [], offers: [] }).success, true);
+  assert.equal(peerResultSchema.safeParse({ kind: 'inspect_task', task }).success, false,
+    '守约与提醒槽位必须显式给出（可为空数组）');
+  assert.equal(peerResultSchema.safeParse({ kind: 'inspect_task', task: { ...task, extra: true }, commitments: [], offers: [] }).success,
+    false, '任务结论不得夹带未知字段');
+  assert.deepEqual(findNonStrictObjectSchemas(peerActionSchema, 'peerAction'), []);
+  assert.deepEqual(findNonStrictObjectSchemas(peerResultSchema, 'peerResult'), []);
+});
+
+test('manage_commitment 是 Home-only 工具：TypeBox 参数与 Zod 动作奇偶一致且拒绝周期字段', async () => {
+  assert.ok((HOME_AGENT_TOOL_IDS as readonly string[]).includes('manage_commitment'));
+  assert.equal((TASK_AGENT_TOOL_IDS as readonly string[]).includes('manage_commitment'), false,
+    '后台 Task 绝不能装配 manage_commitment');
+  assert.ok((HOME_ORCHESTRATION_TOOL_IDS as readonly string[]).includes('manage_commitment'));
+
+  const invoked: unknown[] = [];
+  const commitmentId = crypto.randomUUID();
+  const commitment = commitmentRecordSchema.parse({
+    id: commitmentId, summary: '复查登录材料', condition: '两份材料仍不一致', entityRefs: [],
+    taskId: null, checkAt: '2026-12-14T09:30:00.000Z', expiresAt: '2026-12-14T11:30:00.000Z',
+    status: 'pending', resultSummary: null, createdAt: '2026-12-14T08:00:00.000Z',
+    updatedAt: '2026-12-14T08:00:00.000Z',
+  });
+  const tools = createHomeOrchestrationTools(async action => {
+    if (action.kind !== 'manage_commitment') throw new Error('unexpected peer action');
+    invoked.push(action);
+    return action.action === 'cancel'
+      ? { kind: 'manage_commitment', action: 'cancel', commitment: { ...commitment, status: 'cancelled' } }
+      : { kind: 'manage_commitment', action: 'create', commitment };
+  });
+  const tool = tools.find(item => item.name === 'manage_commitment');
+  assert.ok(tool, 'Home 工具集必须暴露 manage_commitment');
+  const parameters = tool.parameters as { properties: Record<string, unknown>; additionalProperties?: boolean };
+  const branch = peerActionSchema.options.find(option => option.shape.kind.value === 'manage_commitment');
+  assert.ok(branch, 'peerActionSchema 缺少 manage_commitment 分支');
+  const zodKeys = Object.keys(branch.shape).filter(key => key !== 'kind').sort();
+  assert.deepEqual(Object.keys(parameters.properties).sort(), zodKeys,
+    'manage_commitment TypeBox 参数必须与 Zod 动作字段一致');
+  assert.equal(parameters.additionalProperties, false);
+
+  const checkAt = '2026-12-14T09:30:00.000Z';
+  const expiresAt = '2026-12-14T11:30:00.000Z';
+  const run = (params: Record<string, unknown>) =>
+    tool.execute('call', params as never, undefined, undefined, undefined as never);
+  await run({
+    action: 'create', summary: '复查登录材料', condition: '两份材料仍不一致',
+    entityRefs: ['notes.md'], taskId: null, checkAt, expiresAt,
+  });
+  assert.deepEqual(invoked[0], {
+    kind: 'manage_commitment', action: 'create', summary: '复查登录材料',
+    condition: '两份材料仍不一致', entityRefs: ['notes.md'], taskId: null, checkAt, expiresAt,
+  });
+  await run({ action: 'cancel', commitmentId });
+  assert.deepEqual(invoked[1], { kind: 'manage_commitment', action: 'cancel', commitmentId });
+
+  for (const recurring of [{ recurrence: 'daily' }, { cron: '0 9 * * *' }, { every: 'day' }]) {
+    await assert.rejects(run({
+      action: 'create', summary: '每日复查', condition: '仍不一致', checkAt, expiresAt, ...recurring,
+    }), error => error instanceof UserError && error.status === 400 && /一次性守约/.test(error.message),
+    JSON.stringify(recurring));
+  }
+  assert.equal(invoked.length, 2, '周期请求必须在调用 peer 之前被拒绝');
+  await assert.rejects(run({ action: 'cancel', commitmentId: 'not-a-uuid' }));
+  await assert.rejects(run({ action: 'create', summary: '多字段', condition: 'x', checkAt, expiresAt, extra: true }));
+
+  const base = { kind: 'manage_commitment', action: 'create', summary: '复查', condition: '仍不一致', checkAt, expiresAt } as const;
+  assert.equal(peerActionSchema.safeParse(base).success, true);
+  assert.equal(peerActionSchema.safeParse({ kind: 'manage_commitment', action: 'cancel', commitmentId }).success, true);
+  assert.equal(peerActionSchema.safeParse({ ...base, recurrence: 'daily' }).success, false,
+    'strict Zod 动作必须拒绝未声明的周期字段');
+  assert.equal(peerActionSchema.safeParse({ ...base, extra: true }).success, false);
+  assert.equal(peerActionSchema.safeParse({ kind: 'manage_commitment', action: 'cancel', commitmentId: 'bad' }).success, false);
+  assert.equal(peerResultSchema.safeParse({ kind: 'manage_commitment', action: 'cancel', commitment: null }).success, true);
+  assert.equal(peerResultSchema.safeParse({ kind: 'manage_commitment', action: 'cancel' }).success, false);
+});
+
+test('list_tasks 结果必须携带有界 outcomeSummary 与非负 artifactCount', () => {
+  const taskId = crypto.randomUUID();
+  const base = { taskId, title: '资料核对', status: 'succeeded', updatedAt: '2026-12-14T08:00:00.000Z' };
+  const parse = (task: Record<string, unknown>) => peerResultSchema.safeParse({ kind: 'list_tasks', tasks: [task] }).success;
+  assert.equal(parse({ ...base, outcomeSummary: '已完成核对。', artifactCount: 2 }), true);
+  assert.equal(parse(base), false, '缺少结论摘要与产物数量时必须拒绝');
+  assert.equal(parse({ ...base, outcomeSummary: 'x'.repeat(401), artifactCount: 0 }), false);
+  assert.equal(parse({ ...base, outcomeSummary: '已完成核对。', artifactCount: -1 }), false);
 });

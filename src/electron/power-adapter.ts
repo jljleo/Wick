@@ -1,4 +1,4 @@
-import type { SystemPowerPort, SystemPowerSnapshot } from '../core/cognition-contract.ts';
+import type { PowerInterruptReason, SystemPowerPort, SystemPowerSnapshot } from '../core/cognition-contract.ts';
 
 /** The narrow slice of Electron `powerMonitor` this adapter needs; tests inject a deterministic fake. */
 export type PowerMonitorPort = {
@@ -16,7 +16,7 @@ const DEFAULT_IDLE_THRESHOLD_SECONDS = 60;
  * lid-close sleep with `powerSaveBlocker`; missed windows simply defer to the next idle period.
  */
 export class ElectronPowerAdapter implements SystemPowerPort {
-  readonly #listeners = new Set<(reason: 'suspend' | 'user_active') => void>();
+  readonly #listeners = new Set<(reason: PowerInterruptReason) => void>();
   readonly #subscriptions: Array<{ event: string; listener: () => void }> = [];
   #monitor: PowerMonitorPort | null;
   #suspended = false;
@@ -32,7 +32,7 @@ export class ElectronPowerAdapter implements SystemPowerPort {
     });
     this.#subscribe('resume', () => {
       this.#suspended = false;
-      this.#emit('user_active');
+      this.#emit('unlock');
     });
     this.#subscribe('shutdown', () => {
       this.#suspended = true;
@@ -41,7 +41,7 @@ export class ElectronPowerAdapter implements SystemPowerPort {
     this.#subscribe('lock-screen', () => { this.#locked = true; });
     this.#subscribe('unlock-screen', () => {
       this.#locked = false;
-      this.#emit('user_active');
+      this.#emit('unlock');
     });
     this.#subscribe('user-did-become-active', () => this.#emit('user_active'));
   }
@@ -55,7 +55,7 @@ export class ElectronPowerAdapter implements SystemPowerPort {
     }
   }
 
-  #emit(reason: 'suspend' | 'user_active') {
+  #emit(reason: PowerInterruptReason) {
     if (this.#disposed) return;
     for (const listener of [...this.#listeners]) listener(reason);
   }
@@ -76,7 +76,7 @@ export class ElectronPowerAdapter implements SystemPowerPort {
     return { idleSeconds, idleState, onBattery, suspended: this.#suspended };
   }
 
-  onInterrupt(listener: (reason: 'suspend' | 'user_active') => void): () => void {
+  onInterrupt(listener: (reason: PowerInterruptReason) => void): () => void {
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
   }

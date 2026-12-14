@@ -288,13 +288,15 @@ test('A03-5 PiHost 控制面记账：session_id = cognition:dreamer，AbortSigna
     await host.load();
     await host.configure({ ...defaultPiSettings(),
       agent: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' } });
-    const port = host.modelInferencePort((usage, selection) => {
-      store.workspace.recordCognitiveUsage({
+    const port = host.modelInferencePort((usage, selection, usageTag) => {
+      const entry = {
         entryId: randomUUID(), timestamp: new Date().toISOString(),
         provider: selection.provider, model: selection.model,
         input: usage.inputTokens, output: usage.outputTokens,
         cacheRead: 0, cacheWrite: 0, totalTokens: usage.totalTokens,
-      });
+      };
+      if (usageTag === 'proactivity:gate') store.workspace.recordProactiveUsage(entry);
+      else store.workspace.recordCognitiveUsage(entry);
     });
     const result = await port.completeJson({
       systemPrompt: 'system', userPrompt: 'user', signal: new AbortController().signal,
@@ -307,6 +309,15 @@ test('A03-5 PiHost 控制面记账：session_id = cognition:dreamer，AbortSigna
     assert.equal(usage.byTask[0]?.taskId, 'cognition:dreamer');
     assert.equal(usage.byTask[0]?.available, false);
 
+    // The same port also attributes the proactivity gate tag under its own synthetic owner.
+    await port.completeJson({
+      systemPrompt: 'system', userPrompt: 'gate', signal: new AbortController().signal,
+      usageTag: 'proactivity:gate',
+    });
+    const gate = store.workspace.usage().byTask.find(item => item.taskId === 'proactivity:gate');
+    assert.equal(gate?.available, false);
+    assert.equal(gate?.totals.totalTokens, 10);
+
     completeReplies = false;
     abortOnStop = true;
     const controller = new AbortController();
@@ -317,7 +328,8 @@ test('A03-5 PiHost 控制面记账：session_id = cognition:dreamer，AbortSigna
     await new Promise(resolve => setTimeout(resolve, 10));
     controller.abort();
     await assert.rejects(running, /停止|取消/);
-    assert.equal(store.workspace.usage().totals.totalTokens, 10);
+    // The aborted call wrote no usage; the two previous calls (dreamer + gate) still total 20.
+    assert.equal(store.workspace.usage().totals.totalTokens, 20);
   } finally {
     await host.shutdown();
     store.close();

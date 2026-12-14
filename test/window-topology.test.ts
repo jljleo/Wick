@@ -3,8 +3,12 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { collectUnreadDeliveryIds, createDeliveryObserver, summarizeIslandEnvironment } from '../src/electron/delivery-observer.ts';
-import type { DeliveryTask } from '../src/electron/delivery-observer.ts';
+import {
+  collectUnreadDeliveryIds, createDeliveryObserver, projectIslandSurface, summarizeIslandEnvironment,
+} from '../src/electron/island-projector.ts';
+import type {
+  IslandProjectorInput, IslandSurfaceInputs, IslandTaskSnapshot,
+} from '../src/electron/island-projector.ts';
 import {
   ISLAND_CANVAS_MAX_SIZE,
   computeDragWakeZones,
@@ -12,9 +16,7 @@ import {
   computeVoiceErrorHitRect,
   isInteractiveIslandSurface,
   resolveDisplayGeometry,
-  resolveIslandSurface,
 } from '../src/electron/island-machine.ts';
-import type { IslandSurfaceInputs } from '../src/electron/island-machine.ts';
 import {
   DualWindowController, setAppPreferencesInputSchema, setCompanionDraftDirtyInputSchema,
   setCompanionHotkeyInputSchema,
@@ -44,53 +46,85 @@ const idleInputs: IslandSurfaceInputs = {
   voiceListeningActive: false,
   dragInWakeZone: false,
   drawerOpen: false,
-  hasPendingIntervention: false,
-  hasUnreadDelivery: false,
-  hasActiveTasks: false,
   hovering: false,
 };
 
-test('island surface arbitration keeps all eight levels and stealth semantics', () => {
-  assert.deepEqual(resolveIslandSurface({ ...idleInputs, stealth: true, desktopControlActive: true }), {
-    surface: 'desktop_control',
-    priority: 1,
-  });
-  assert.deepEqual(resolveIslandSurface({
-    ...idleInputs,
-    stealth: true,
-    voiceListeningActive: true,
-    dragInWakeZone: true,
-    drawerOpen: true,
-    hasPendingIntervention: true,
-  }), { surface: 'stealth', priority: 9 });
-  assert.deepEqual(resolveIslandSurface({ ...idleInputs, voiceListeningActive: true, dragInWakeZone: true, drawerOpen: true }), {
-    surface: 'voice_listening',
-    priority: 2,
-  });
-  assert.deepEqual(resolveIslandSurface({ ...idleInputs, dragInWakeZone: true, drawerOpen: true }), {
-    surface: 'drop_zone',
-    priority: 2,
-  });
-  assert.deepEqual(resolveIslandSurface({ ...idleInputs, drawerOpen: true, hasPendingIntervention: true }), {
-    surface: 'input',
-    priority: 3,
-  });
-  assert.deepEqual(resolveIslandSurface({ ...idleInputs, hasPendingIntervention: true, hasUnreadDelivery: true }), {
-    surface: 'approval',
-    priority: 4,
-  });
-  assert.deepEqual(resolveIslandSurface({ ...idleInputs, hasUnreadDelivery: true, hasActiveTasks: true }), {
-    surface: 'delivery',
-    priority: 5,
-  });
-  assert.deepEqual(resolveIslandSurface({ ...idleInputs, hasActiveTasks: true, hovering: true }), {
-    surface: 'live_tasks',
-    priority: 6,
-  });
-  assert.deepEqual(resolveIslandSurface({ ...idleInputs, hovering: true }), { surface: 'hover_peek', priority: 7 });
-  assert.deepEqual(resolveIslandSurface(idleInputs), { surface: 'idle', priority: 8 });
+const projectionInput = (overrides: Partial<IslandProjectorInput> = {}): IslandProjectorInput => ({
+  tasks: undefined, unreadTaskIds: [], pendingInterventions: [], activeOffers: [], dueCommitments: [],
+  focusedTaskId: null, workbenchFocused: false, collapsedOfferIds: [], dismissedInterventionKey: null,
+  homeTaskId: null, island: idleInputs, ...overrides,
+});
 
-  for (const surface of ['desktop_control', 'voice_listening', 'drop_zone', 'input', 'approval', 'delivery'] as const) {
+test('island surface arbitration keeps all ten levels of the projector priority', () => {
+  const surfaceOf = (flags: Partial<IslandSurfaceInputs>, extra: Partial<IslandProjectorInput> = {}) =>
+    projectIslandSurface(projectionInput({ ...extra, island: { ...idleInputs, ...flags } }));
+  assert.deepEqual(
+    { surface: surfaceOf({ stealth: true, desktopControlActive: true }).surface, priority: surfaceOf({ stealth: true, desktopControlActive: true }).priority },
+    { surface: 'desktop_control', priority: 1 },
+  );
+  assert.deepEqual(
+    { surface: surfaceOf({ stealth: true, voiceListeningActive: true, dragInWakeZone: true, drawerOpen: true }).surface, priority: surfaceOf({ stealth: true, voiceListeningActive: true, dragInWakeZone: true, drawerOpen: true }).priority },
+    { surface: 'stealth', priority: 2 },
+  );
+  assert.deepEqual(
+    { surface: surfaceOf({ voiceListeningActive: true, dragInWakeZone: true, drawerOpen: true }).surface, priority: surfaceOf({ voiceListeningActive: true }).priority },
+    { surface: 'voice_listening', priority: 3 },
+  );
+  assert.deepEqual(
+    { surface: surfaceOf({ dragInWakeZone: true, drawerOpen: true }).surface, priority: surfaceOf({ dragInWakeZone: true }).priority },
+    { surface: 'drop_zone', priority: 3 },
+  );
+  assert.deepEqual(
+    { surface: surfaceOf({ drawerOpen: true }).surface, priority: surfaceOf({ drawerOpen: true }).priority },
+    { surface: 'input', priority: 4 },
+  );
+  const approvalInputs = projectionInput({
+    tasks: [{ id: 'approval-task', title: '审批任务', updatedAt: '', action: '', error: null, archivedAt: null, status: 'waiting',
+      pending: [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+        approvalId: 'a-1', phase: 'requested', capability: 'desktop_click', actionSummary: '点击确认',
+        targetApp: 'Notes', riskReason: 'r',
+      } }], browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null }],
+    unreadTaskIds: ['delivery-task'],
+  });
+  assert.deepEqual(
+    { surface: projectIslandSurface(approvalInputs).surface, priority: projectIslandSurface(approvalInputs).priority },
+    { surface: 'approval', priority: 5 },
+  );
+  const deliveryInputs = projectionInput({ unreadTaskIds: ['delivery-task'], island: { ...idleInputs, hovering: true } });
+  assert.deepEqual(
+    { surface: projectIslandSurface(deliveryInputs).surface, priority: projectIslandSurface(deliveryInputs).priority },
+    { surface: 'delivery', priority: 6 },
+  );
+  const offerInputs = projectionInput({
+    activeOffers: [{ id: 'offer-1', sourceKind: 'task_settled', dedupKey: 'd', evidenceFingerprint: 'f', category: 'c',
+      taskId: null, title: '请缨', reason: '理由', actions: [{ id: 'a', label: '好', kind: 'open_workbench', taskId: null }],
+      preview: '', invalidation: { expiresAt: '2999-01-01T00:00:00.000Z' }, status: 'active',
+      expiresAt: '2999-01-01T00:00:00.000Z', surfacedAt: null, respondedAt: null, createdAt: '2026-01-01T00:00:00.000Z' }],
+    island: { ...idleInputs, hovering: true },
+  });
+  assert.deepEqual(
+    { surface: projectIslandSurface(offerInputs).surface, priority: projectIslandSurface(offerInputs).priority },
+    { surface: 'offer', priority: 7 },
+  );
+  const liveInputs = projectionInput({
+    tasks: [{ id: 'live', title: '运行', updatedAt: '', action: '', error: null, archivedAt: null, status: 'running',
+      pending: [], browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null }],
+    island: { ...idleInputs, hovering: true },
+  });
+  assert.deepEqual(
+    { surface: projectIslandSurface(liveInputs).surface, priority: projectIslandSurface(liveInputs).priority },
+    { surface: 'live_tasks', priority: 8 },
+  );
+  assert.deepEqual(
+    { surface: surfaceOf({ hovering: true }).surface, priority: surfaceOf({ hovering: true }).priority },
+    { surface: 'hover_peek', priority: 9 },
+  );
+  assert.deepEqual(
+    { surface: surfaceOf({}).surface, priority: surfaceOf({}).priority },
+    { surface: 'idle', priority: 10 },
+  );
+
+  for (const surface of ['desktop_control', 'voice_listening', 'drop_zone', 'input', 'approval', 'delivery', 'offer'] as const) {
     assert.equal(isInteractiveIslandSurface(surface), true, surface);
   }
   for (const surface of ['live_tasks', 'hover_peek', 'idle', 'stealth'] as const) {
@@ -730,6 +764,10 @@ test('stealth persists, hotkey or tray summon exits it and opens the chat drawer
         form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560,
       },
       helperStatus: 'unsupported', theme: 'dark', reduceMotion: false, desktopControl: null,
+      projection: {
+        surface: 'stealth', priority: 2, focusCard: null, pendingCount: 0, overflowCount: 0,
+        groupedQueue: { approvals: [], deliveries: [], offers: [] },
+      },
     });
     assert.equal(f.panel.isVisible(), false);
     assert.ok(f.calls.includes('panel-hide'));
@@ -941,21 +979,28 @@ test('main focus keeps the island visible, collapses unhanded drawers and respec
   } finally { await f.cleanup(); }
 });
 
-test('main focus derives and broadcasts a stable idle or live-tasks surface', async () => {
+test('main focus keeps unrelated unread deliveries and approval still outranks them', async () => {
   const f = await fixture();
   try {
     f.controller.attachCompanion(f.panel);
     const taskId = '55555555-5555-4555-8555-555555555555';
-    f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: true, pendingInterventionKey: 'task:request' });
+    f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: false, pendingInterventionKey: null });
     f.controller.markTasksUnread([taskId]);
     f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
     f.companionEvents.length = 0;
-    const idle = f.controller.handleMainFocus();
-    assert.equal(idle.surface, 'idle');
+    const focused = f.controller.handleMainFocus();
+    assert.equal(focused.surface, 'delivery', 'workbench focus on another task must not swallow this delivery');
     assert.deepEqual(f.companionEvents.map(event => event.kind), ['state']);
-    assert.equal(f.companionEvents[0]?.kind === 'state' ? f.companionEvents[0].state.surface : null, 'idle');
+    assert.equal(f.companionEvents[0]?.kind === 'state' ? f.companionEvents[0].state.surface : null, 'delivery');
 
-    f.controller.setEnvironment({ hasActiveTasks: true, hasPendingIntervention: true, pendingInterventionKey: 'task:request' });
+    // Approval is canonical priority over delivery even while the workbench is focused.
+    f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: true, pendingInterventionKey: 'task:request' });
+    const withApproval = f.controller.getState();
+    assert.equal(withApproval.surface, 'approval');
+    assert.equal(withApproval.projection.groupedQueue.deliveries.length, 1, 'unread delivery survives behind approval');
+
+    assert.equal(f.controller.ackDelivery(taskId).projection.groupedQueue.deliveries.length, 0);
+    f.controller.setEnvironment({ hasActiveTasks: true, hasPendingIntervention: false, pendingInterventionKey: null });
     f.controller.handleMainBlur();
     f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
     const live = f.controller.handleMainFocus();
@@ -1134,6 +1179,25 @@ test('shortcut conflicts, exceptions, disabled hotkeys and dispose cleanup', asy
   } finally { await f.cleanup(); }
 });
 
+test('legacy no-content projection keeps unread delivery until pruneUnreadTasks clears deleted ids', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const taskA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const taskB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    f.controller.markTasksUnread([taskA, taskB]);
+    assert.equal(f.controller.getState().surface, 'delivery');
+
+    const kept = f.controller.pruneUnreadTasks(new Set([taskA]));
+    assert.deepEqual(kept.unreadTaskIds, [taskA], 'only the deleted task id is pruned');
+
+    const cleared = f.controller.pruneUnreadTasks(new Set());
+    assert.equal(cleared.surface, 'idle');
+    assert.equal(cleared.unreadTaskIds, undefined);
+    assert.equal(cleared.projection.pendingCount, 0);
+  } finally { await f.cleanup(); }
+});
+
 test('main routing, close, cross-window events and detached windows', async () => {
   const f = await fixture();
   try {
@@ -1253,47 +1317,51 @@ test('new state directory is private and the controller never hides the applicat
   } finally { await controller.dispose(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test('delivery observation tracks unread ids without a legacy bubble output', async () => {
-  const running = { id: 'work', archivedAt: null, status: 'running' as const, pending: [], browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null };
-  const failed = { ...running, status: 'failed' as const };
-  const base = { homeTaskId: null, mainVisible: false };
+test('delivery observation tracks unread ids per item and never clears everything for a visible workbench', async () => {
+  const running: IslandTaskSnapshot = { id: 'work', title: '工作', updatedAt: '2026-01-01T00:00:00.000Z', action: '进行中', error: null, archivedAt: null, status: 'running' as const, pending: [], browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null };
+  const failed: IslandTaskSnapshot = { ...running, status: 'failed' as const };
   assert.deepEqual(collectUnreadDeliveryIds([running], [failed], null), ['work']);
   assert.deepEqual(collectUnreadDeliveryIds([running], [failed], 'work'), []);
   assert.deepEqual(collectUnreadDeliveryIds([running], [{ ...running, status: 'waiting' }], null), ['work']);
-  const pending = { ...running, pending: [{ sessionId: 'session', agentName: 'WALLA', plan: null, request: { kind: 'input' as const, requestId: 'request', prompt: '需要确认', options: [] } }] };
+  const pending: IslandTaskSnapshot = { ...running, pending: [{ sessionId: 'session', agentName: 'WALLA', plan: null, request: { kind: 'input' as const, requestId: 'request', prompt: '需要确认', options: [] } }] };
   assert.deepEqual(collectUnreadDeliveryIds([running], [pending], null), ['work']);
   assert.deepEqual(collectUnreadDeliveryIds([], [pending], null), ['work']);
   assert.deepEqual(collectUnreadDeliveryIds([pending], [pending], null), []);
-  const approvalPending = { ...running, id: 'approval', status: 'waiting' as const,
+  const approvalPending: IslandTaskSnapshot = { ...running, id: 'approval', status: 'waiting' as const,
     pending: [{ sessionId: 'session', agentName: 'WALLA', request: null, plan: null,
       approval: { approvalId: 'approval-1', phase: 'requested' as const, capability: 'desktop_click',
         actionSummary: '点击「发送」', targetApp: 'Safari', riskReason: '会提交表单' } }] };
   assert.deepEqual(collectUnreadDeliveryIds([running], [approvalPending], null), ['approval'], '高危审批同样触发预警');
-  const review = { ...running, browserOutcomeUncertain: true, latestRun: { id: 'run', agentId: 'session', senderAgentId: null, requestId: 'request', status: 'failed' as const, text: '任务', result: null, error: '中断', failure: null, startedAt: '2026-01-01', finishedAt: '2026-01-01' } };
+  const review: IslandTaskSnapshot = { ...running, browserOutcomeUncertain: true, latestRun: { id: 'run', agentId: 'session', senderAgentId: null, requestId: 'request', status: 'failed' as const, text: '任务', result: null, error: '中断', failure: null, startedAt: '2026-01-01', finishedAt: '2026-01-01' } };
   assert.deepEqual(collectUnreadDeliveryIds([running], [review], null), ['work']);
   assert.deepEqual(collectUnreadDeliveryIds([review], [review], null), []);
 
   const observer = createDeliveryObserver();
   observer.reset([running]);
-  assert.deepEqual(observer.observe([failed], base), { unreadIds: ['work'] });
-  assert.deepEqual(observer.observe([failed], base), { unreadIds: [] });
-  assert.deepEqual(observer.observe([{ ...failed, status: 'succeeded' }], { ...base, mainVisible: true }),
-    { unreadIds: [] });
+  assert.deepEqual(observer.observe([failed], { homeTaskId: null, workbenchFocused: false, focusedTaskId: null }), { unreadIds: ['work'] });
+  assert.deepEqual(observer.observe([failed], { homeTaskId: null, workbenchFocused: false, focusedTaskId: null }), { unreadIds: [] });
+  observer.reset([running]);
+  assert.deepEqual(observer.observe([failed], { homeTaskId: null, workbenchFocused: true, focusedTaskId: 'other' }),
+    { unreadIds: ['work'] }, 'workbench on another task never swallows this delivery');
+  observer.reset([running]);
+  assert.deepEqual(observer.observe([failed], { homeTaskId: null, workbenchFocused: true, focusedTaskId: 'work' }),
+    { unreadIds: [] }, 'the task already on screen counts as read');
 });
 
 test('island environment counts review and pending work but excludes home and archived tasks', () => {
-  const running: DeliveryTask = {
-    id: 'running', archivedAt: null, status: 'running', pending: [], browserOutcomeUncertain: false,
+  const running: IslandTaskSnapshot = {
+    id: 'running', title: '运行', updatedAt: '2026-01-01T00:00:00.000Z', action: '进行中', error: null,
+    archivedAt: null, status: 'running', pending: [], browserOutcomeUncertain: false,
     latestRun: null, browserOutcomeReviewedRunId: null,
   };
-  const pending: DeliveryTask = {
+  const pending: IslandTaskSnapshot = {
     ...running,
     id: 'pending',
     status: 'waiting',
     pending: [{ sessionId: 'session', agentName: 'WALLA', plan: null,
       request: { kind: 'input', requestId: 'request', prompt: '需要确认', options: [] } }],
   };
-  const review: DeliveryTask = {
+  const review: IslandTaskSnapshot = {
     ...running,
     id: 'review',
     status: 'failed',
@@ -1301,8 +1369,8 @@ test('island environment counts review and pending work but excludes home and ar
     latestRun: { id: 'run', agentId: 'session', senderAgentId: null, requestId: 'request', status: 'failed',
       text: '任务', result: null, error: '中断', failure: null, startedAt: '2026-01-01', finishedAt: '2026-01-01' },
   };
-  const home: DeliveryTask = { ...pending, id: 'home' };
-  const archived: DeliveryTask = { ...pending, id: 'archived', archivedAt: '2026-01-01' };
+  const home: IslandTaskSnapshot = { ...pending, id: 'home' };
+  const archived: IslandTaskSnapshot = { ...pending, id: 'archived', archivedAt: '2026-01-01' };
   const environment = summarizeIslandEnvironment([running, pending, review, home, archived], 'home');
   assert.equal(environment.hasActiveTasks, true);
   assert.equal(environment.hasPendingIntervention, true);
@@ -1322,7 +1390,107 @@ test('island environment counts review and pending work but excludes home and ar
   assert.equal(summarizeIslandEnvironment([{ ...running, id: 'queued', status: 'queued' }], null).hasActiveTasks, true);
   assert.equal(summarizeIslandEnvironment([queuedHome()], 'home').hasActiveTasks, false);
 
-  function queuedHome(): DeliveryTask { return { ...running, id: 'home', status: 'queued' }; }
+  function queuedHome(): IslandTaskSnapshot { return { ...running, id: 'home', status: 'queued' }; }
+});
+
+test('controller per-item read, same-task merge and Tier-1 offer collapse converge from host content', async () => {
+  const f = await fixture();
+  try {
+    const taskA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const taskB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const task = (id: string, overrides: Partial<IslandTaskSnapshot> = {}): IslandTaskSnapshot => ({
+      id, title: id === taskA ? '任务 A' : '任务 B', updatedAt: '2026-12-13T08:00:00.000Z',
+      action: '已完成', error: null, archivedAt: null, status: 'succeeded', pending: [],
+      browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null, ...overrides,
+    });
+    const offer = (id: string, taskId: string | null) => ({
+      id, sourceKind: 'task_settled' as const, dedupKey: `d-${id}`, evidenceFingerprint: 'f', category: 'follow_up',
+      taskId, title: '要不要继续？', reason: '任务刚结束。', actions: [{ id: 'ask', label: '继续', kind: 'dispatch_home' as const, prompt: '继续' }],
+      preview: '', invalidation: { expiresAt: '2999-01-01T00:00:00.000Z', boundTaskId: taskId },
+      status: 'active' as const, expiresAt: '2999-01-01T00:00:00.000Z', surfacedAt: null, respondedAt: null,
+      createdAt: '2026-12-13T08:01:00.000Z',
+    });
+    const offerId = '99999999-9999-4999-8999-999999999999';
+
+    f.controller.attachCompanion(f.panel);
+    f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [] });
+    f.controller.markTasksUnread([taskB]);
+    f.controller.setFocusedTask(taskA);
+    f.controller.handleMainFocus();
+    assert.equal(f.controller.getState().surface, 'delivery', 'workbench on A keeps B unread');
+    assert.equal(f.controller.getState().projection.groupedQueue.deliveries[0]?.taskId, taskB);
+
+    const readB = f.controller.setFocusedTask(taskB);
+    assert.equal(readB.surface, 'idle');
+    assert.equal(readB.unreadTaskIds, undefined);
+    assert.equal(readB.projection.pendingCount, 0);
+
+    f.controller.handleMainBlur();
+    f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [offer(offerId, taskB)] });
+    f.controller.markTasksUnread([taskB]);
+    const merged = f.controller.getState();
+    assert.equal(merged.surface, 'delivery');
+    assert.equal(merged.projection.focusCard?.kind, 'delivery');
+    assert.equal(merged.projection.focusCard?.kind === 'delivery' ? merged.projection.focusCard.mergedOffer?.offerId : null, offerId);
+    assert.equal(merged.projection.pendingCount, 1);
+    assert.deepEqual(merged.projection.groupedQueue.offers, []);
+
+    const acked = f.controller.ackDelivery(taskB);
+    assert.equal(acked.surface, 'offer');
+    assert.equal(acked.projection.pendingCount, 1);
+    const collapsed = f.controller.collapseOffer(offerId);
+    assert.equal(collapsed.surface, 'idle');
+    assert.equal(collapsed.projection.pendingCount, 1, 'collapse keeps the badge count');
+    assert.equal(collapsed.projection.groupedQueue.offers[0]?.offerId, offerId);
+    assert.equal(collapsed.projection.groupedQueue.offers[0]?.collapsed, true);
+
+    f.controller.setFocusedTask(taskB);
+    f.controller.setIslandContent({ tasks: [task(taskA)], activeOffers: [] });
+    assert.equal(f.controller.getState().projection.pendingCount, 0, 'withdrawn offer and archived task leave no residue');
+    assert.equal(f.controller.getFocusedTaskId(), null, 'archiving/deleting the focused task clears focus state');
+  } finally { await f.cleanup(); }
+});
+
+test('collapsing an offer surface reconciles mouse passthrough for idle and live_tasks', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const offer = (id: string) => ({
+      id, sourceKind: 'task_settled' as const, dedupKey: `d-${id}`, evidenceFingerprint: 'f', category: 'follow_up',
+      taskId: null, title: '要不要继续？', reason: '任务刚结束。',
+      actions: [{ id: 'ask', label: '继续', kind: 'dispatch_home' as const, prompt: '继续' }],
+      preview: '', invalidation: { expiresAt: '2999-01-01T00:00:00.000Z' },
+      status: 'active' as const, expiresAt: '2999-01-01T00:00:00.000Z', surfacedAt: null, respondedAt: null,
+      createdAt: '2026-12-13T08:01:00.000Z',
+    });
+    const firstOffer = offer('99999999-9999-4999-8999-999999999999');
+    f.controller.setIslandContent({ tasks: [], activeOffers: [firstOffer] });
+    assert.equal(f.controller.getState().surface, 'offer');
+    f.controller.setMousePassthrough({ ignore: false });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+
+    const collapsedIdle = f.controller.collapseOffer(firstOffer.id);
+    assert.equal(collapsedIdle.surface, 'idle');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } },
+      'offer → idle collapse must restore click-through');
+
+    const taskId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const running: IslandTaskSnapshot = {
+      id: taskId, title: '运行中的任务', updatedAt: '2026-12-13T08:00:00.000Z', action: '进行中', error: null,
+      archivedAt: null, status: 'running', pending: [], browserOutcomeUncertain: false, latestRun: null,
+      browserOutcomeReviewedRunId: null,
+    };
+    const secondOffer = offer('88888888-8888-4888-8888-888888888888');
+    f.controller.setIslandContent({ tasks: [running], activeOffers: [secondOffer] });
+    assert.equal(f.controller.getState().surface, 'offer');
+    f.controller.setMousePassthrough({ ignore: false });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+
+    const collapsedLive = f.controller.collapseOffer(secondOffer.id);
+    assert.equal(collapsedLive.surface, 'live_tasks');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } },
+      'offer → live_tasks collapse must restore click-through');
+  } finally { await f.cleanup(); }
 });
 
 test('hover_peek clears on blur, main focus, drawer/main transitions, and cursor-outside watchdog', async () => {

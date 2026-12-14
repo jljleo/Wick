@@ -11,12 +11,13 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   │    ├─ HomeCoordinator（src/electron/home-coordinator.ts）：`ensureHome(legacyHomeTaskId)` 迁移、Home 详情/发送/改派，零窗口原语
   │    ├─ VoiceCoordinator（src/electron/voice-coordinator.ts）：Home/Task 目标归一、按 `{scope,taskId,runId}` 跟踪语音轮次与确定性回执
   │    ├─ HotkeyArbiter（src/electron/hotkey-arbiter.ts）：统一仲裁全局 Escape、灵动岛/语音热键与桌面操控 `Option+Esc` 急停
-  │    ├─ DeliveryObserver（src/electron/delivery-observer.ts）：纯函数投递判定（deliveryKeys / collectUnreadDeliveryIds / summarizeIslandEnvironment / createDeliveryObserver）
+  │    ├─ IslandSurfaceProjector（src/electron/island-projector.ts）：纯函数表面仲裁与三层容量投影（焦点单卡 / `+N` 角标 / 审批·交付·请缨分组队列）、同任务交付+请缨合并，以及逐条已读判定（deliveryKeys / collectUnreadDeliveryIds / createDeliveryObserver）；显式空任务列表也会撤回绑定已归档/删除任务的 Offer
+  │    ├─ ProactivityScheduler（src/electron/proactivity-scheduler.ts）：30 秒到期守约扫描、`TaskSettled`/`DreamerCandidates`/`SystemUnlocked` 类型化触发与外部源轮询；单队列串行、suspend/shutdown 立即 abort 且不把在途守约写成失败
   │    └─ CognitionIdleScheduler（src/electron/cognition-scheduler.ts）+ ElectronPowerAdapter（src/electron/power-adapter.ts）：只观察 `powerMonitor`（禁用 `powerSaveBlocker`），空闲触发 Dreamer 并在新发送/休眠/退出时即时中止
   ├─ MacosHelperSupervisor（src/electron/macos-helper.ts）：监管 `native/macos-helper/{main,DesktopControl}.swift`（由 `scripts/build-macos-helper.mjs` 编译至 `dist/native/walla-helper`）子进程的 NDJSON 生命周期、刘海/多屏指标、全局拖拽唤醒事件、macOS 音频采集/播放（`ready` 声明 `display_geometry`、`drag_monitor`、`native_speech` 能力）与 Wave 4 桌面操控请求（`desktop_control`/`screen_capture` 能力、隐藏 helper 截图进程与人类鼠键接管事件），按指数退避重启并在不支持平台降级
   ├─ VoiceService（src/voice/voice-service.ts）：宿主独占的语音状态机（权限、Tier 路由、VAD 自动停止、60s 硬上限、`×`/`↑` 收口与确定性「以声回声」）；经 VoiceWorkerClient 驱动隔离 `utilityProcess` 入口 `dist/electron/voice-worker.mjs`（日志 `logs/voice-worker.log`），仅该入口加载 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small int8` + `Kokoro TTS`），主进程与 Pi Worker 运行时零原生语音依赖
   ├─ DualWindowController（src/electron/window-topology.ts）+ WindowShell（src/electron/window-shell.ts）：顶部灵动岛 Panel 与主工作台双窗壳生命周期、表面投影/窗口几何/热键/主题持久化（data/window-state.json v3）
-  ├─ Island 表面状态机（src/electron/island-machine.ts）：8 级表面优先级、固定透明画布、刘海/胶囊几何与拖拽唤醒带纯函数
+  ├─ Island 表面状态机（src/electron/island-machine.ts）：交互/几何原语由 `island-projector.ts` 的 10 级表面优先级（desktop_control > stealth > voice/drop > input > approval > delivery > offer > live_tasks > hover_peek > idle）驱动，固定透明画布、刘海/胶囊几何与拖拽唤醒带保持纯函数
   ├─ 声明式 IPC（src/electron/ipc-manifest.ts → preload.ts / ipc-actions.ts）：单一纯数据注册表（具体方法与事件清单一律以 `ipc-manifest.ts` 与 `test/electron-ipc-channels.test.ts` 为准）同时驱动 Preload 暴露、Zod `.strict()` 入参校验与成功后的同步广播作用域；模型选择按作用域拆成 `selectModel`（`agent:model`，仅写全局 `data/pi/settings.json`）与 `selectTaskModel`（`tasks:model`，只改目标任务参与者模型，经 `PiHost.normalizeModelSelection` 只读归一化）
   ├─ Workbench（src/core/workbench.ts）：Home 与 Task 生命周期、双通道排队/续接/改派、停止/归档/删除协调与能力/协同/调度委托
   │    ├─ InterventionCoordinator（src/core/intervention-coordinator.ts）：Plan/Input/Approval（`approval.phase` + 单卡 FIFO，崩溃/重启自动取消）的唯一阻塞等待状态机、一次性应答校验与取消清理
@@ -31,7 +32,8 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   │         ├─ SkillCapability（src/local/skill-capability.ts）→ SkillRegistry（src/local/skill-registry.ts）
   │         └─ McpCapability（src/mcp/mcp-capability.ts）→ McpConfigStore（src/mcp/mcp-store.ts）/ McpPool（src/mcp/mcp-pool.ts，sdk 仅限 src/mcp/）
   ├─ CognitionModule（src/core/cognition-module.ts）：零 Electron/Renderer 依赖，仅暴露 `buildTurnContext` / `applyUserAction` / `inspect` / `consolidate`
-  ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / cognition-store.ts / domain.ts）：SQLite schema v9 + 版本化迁移 runner seam
+  ├─ ProactivityModule（src/core/proactivity-module.ts）：零 Electron/Renderer 依赖，仅暴露 `registerCommitment` / `evaluateTrigger` / `respondToOffer` / `listActiveState`
+  ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / cognition-store.ts / proactivity-store.ts / domain.ts）：SQLite schema v10 + 版本化迁移 runner seam
   ├─ BrowserBridgeServer（127.0.0.1 回环 WS）：src/browser/{browser-bridge-contract,loopback-ws,browser-bridge}.ts ↔ extensions/chromium/
   └─ PiHost（src/pi/pi-host.ts）分别驱动两个独立 utilityProcess 入口
        ├─ 控制面 src/pi/pi-control-worker.ts：登录、目录刷新、模型探测，只接受 piWorkerInputSchema
@@ -43,7 +45,7 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
 
 React Renderer（不可信呈现边界：src/renderer/）
   ├─ companion/：顶部灵动岛（静息/两翼实况/语音聆听 `voice_listening`/[对话 | 任务 N] 抽屉/待办/交付/QuickLook）、投掷区、跨窗交接与设置同步
-  ├─ workbench/：左栏导航、`WALLA · 专属对话`（`Home`）、Run 执行时间轴、Artifact 画廊与 Intervention 面板
+  ├─ workbench/：左栏导航、`WALLA · 专属对话`（`Home`）、Run 执行时间轴、Artifact 画廊、Intervention 面板与「WALLA 眼中的我」中的守约/静音/档位/外部只读 MCP 控制面（不新增顶层导航）
   ├─ settings/：八分组设置页（「本地文件与授权」管理受管产物与长期 Folder Grant；「命令、技能与 MCP」管理三档命令、动态技能与共享 MCP Server）
   ├─ store/app-store.ts：双窗同步 Zustand 状态管理
   └─ components/：SafeMarkdown、QuickLookView 与共享 UI 原语
@@ -58,22 +60,28 @@ React Renderer（不可信呈现边界：src/renderer/）
 - **浏览器临时标签清理**：扩展 `tabGroups` 仅在 `web_fetch` 不足时以后台标签加入 `WALLA` 橙色组；`BrowserPeerSession.createdTabIds` 只记录 `open_tab` 明确创建的后台标签（`click` 打开的标签可能由用户或页面创建，不纳入自动关闭），只有 Run `succeeded` 且结果确定时才经 `cleanupTempTabs` detach 后关闭，停止/取消/失败/待核对/删除/退出只释放调试连接，绝不关闭用户浏览器或既有标签。
 - `HostApp.shutdown()` 与 `before-quit` 共用唯一幂等资源关闭流程，清理 IPC、快捷键、托盘、监听器、Workbench、PiHost、BrowserBridge 与 Store；公开 shutdown 不调用 `app.quit()`，失败可重试，原生 before-quit 成功后才继续退出。
 - **阶段 A 个人认知（`CognitionModule`）**：`src/core/cognition-module.ts` 零 Electron 依赖，对 `Workbench` / IPC 只暴露 `buildTurnContext`、`applyUserAction`、`inspect`、`consolidate` 四个接口。主对话 `manage_memory` 工具与 4 条 `cognition:*` IPC 共用 `applyUserAction()` 的唯一写入入口；`runtimeContext` 先保留既有任务/桌面上下文，认知段最多 700 码点，剩余不足 80 码点时整块省略，总预算始终 ≤ 4,000。`ElectronPowerAdapter` 只观察 `powerMonitor` 的空闲、锁屏、电池与休眠（绝不使用 `powerSaveBlocker`）；`CognitionIdleScheduler` 仅在无活跃 Run、达到空闲阈值或锁屏、电源规则允许时运行，新 Home/Task 发送、`suspend` 或 `shutdown()` 立即中止在途整理。Dreamer 经控制面 `complete_json` 单次推理并独立记账为 `session_id = 'cognition:dreamer'`，零新增时 0 次模型调用。
+- **阶段 C 主动信号源（`ProactiveSourceAdapter`）**：`src/core/proactivity-source.ts` 定义零 Electron / 零 MCP SDK 的双适配器端口。内部源适配器只声明 `TaskSettled` / `CommitmentDue` / `SystemUnlocked` 的开关资格，`poll()` 永不重复产出（三类类型化触发仍由 `Workbench`、`ProactivityScheduler` tick 与 unlock sweep 独占）；只读外部源 `src/mcp/mcp-proactive-source.ts` 复用 `McpConfigStore` + `McpPool`，默认关闭，仅轮询已启用且已信任、`readOnlyHint === true && destructiveHint !== true` 的工具，按 `pollIntervalMinutes`（≥15）节流，对规范化响应算 SHA-256 并以 `cognition_meta` 严格键 `proactivity:mcp-source:<sourceId>` 持久化哈希/上次轮询时间；哈希未变 0 次门禁评估，`McpDriftError` 立即停用该源并 `markRetrust`，绝不静默重试。守约 `entityRefs` 中 `mcp:<sourceId>` 经同一只读校验通道取证，服务禁用/漂移/网络失败一律 `evidence.readable = false`。本地 `entityRefs` 必须经 `LocalFileCapability.assertRevealable` 的只读边界（关联任务 `artifacts/` 或生效 `Folder Grant`）；撤销授权、越界、缺失或凭据文件直接转 `unverifiable`，绝不读取任意可读路径。
+- **阶段 C 工作台控制面与逐条已读**：`CognitionPanel` 内的「守约与主动提醒」只消费 `proactivity:state` 投影：进行中/最近完成的 `Commitment`（时间窗、三态结果、pending/offered 取消）、活跃 `Mute Rule`（24h 剩余或「永久」、撤销、手动静音）、总开关 / A/B 档位 / 四项信号源 / 每日 `proactivity:gate` 预算，以及可选的只读 MCP 信号源绑定（只列出 `mcpList()` 中 `enabled && status === 'trusted'` 的 Server 与 `readOnly && !destructive && enabled` 工具；整组 `mcpSources` 经 `proactivity:settings:update` 保存并由宿主再次校验，400/403 原样上屏；Rug Pull 暂停绑定显示「待重新信任」）。`WorkbenchView` 只把当前查看的 `taskId` 上报 `companion:focus-task:set`，未选中任务或卸载时上报 `null`；主窗获得焦点本身不再清空任何未读交付。查看/确认/预览任务、或在同任务复合卡上接受/`dismissOnce`/静音时，宿主确定性撤回该任务绑定的活跃 `Offer` 并同时清除未读交付，保证同任务不会二次弹卡。
 
-## SQLite 存储结构（`tasks.sqlite`，`user_version = 9`）与用户数据隔离
+## SQLite 存储结构（`tasks.sqlite`，`user_version = 10`）与用户数据隔离
 
-全新空库在同一事务中建立 v9 基线（agent/workspace 旧表 + 4 张认知表）与 `PRAGMA user_version=9`。既有 v8 库打开时在同一事务内执行内置 `migrateV8ToV9`：仅 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` 新增认知表，不重建任何旧表；提交前执行 `PRAGMA foreign_key_check`，任一步失败完整回滚且原 v8 文件保持可读。`user_version > 9` 时以 `409 UserError` 拒绝打开且不修改原文件。`data/pi/*` 与 `usage_records` 在迁移中零重建、零清空。
+全新空库在同一事务中建立 v10 基线（agent/workspace 旧表 + 4 张认知表 + 3 张主动提醒表）与 `PRAGMA user_version=10`。既有 v8/v9 库打开时在同一事务内依次执行内置 `migrateV8ToV9` / `migrateV9ToV10`：仅 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` 增量新增表与索引，不重建任何旧表；提交前执行 `PRAGMA foreign_key_check`，任一步失败完整回滚且原文件保持可读。`user_version > 10` 时以 `409 UserError` 拒绝打开且不修改原文件。`data/pi/*` 与 `usage_records` 在迁移中零重建、零清空。
 
 | 表名 / 文件 | 所有者 / 位置 | 职责与保留策略 |
 | --- | --- | --- |
 | `agents` / `agent_messages` / `agent_turns` / `agent_events` | `AgentRecords` | 会话、消息、执行轮次与结构化动作/截图事件；写入按严格 schema 校验（事件 text 上限 `EVENT_TEXT_MAX_CHARS=16000`），读取对历史行宽松解析并截断超长 text |
 | `workspace_tasks` / `task_participants` | `WorkspaceRecords` | 任务记录（`home` 标记独立 Home）与参与者快照；读取兼容旧 `Browser Agent` 快照，写入使用 `WALLA`/角色工具集 |
 | `agent_events.taskDispatch` | `AgentRecords` | Home↔Task 持久引用（dispatchId/kind/taskIds/targetTaskId/sourceText），严格写入、宽松读取 |
-| `usage_records` | `WorkspaceRecords` | 无外键快照表，按 `session_id + entry_id` 去重；**任务删除或库迁移时严格保留**；Dreamer 用量以合成 `session_id = 'cognition:dreamer'` 写入，`byTask.available = false` |
+| `usage_records` | `WorkspaceRecords` | 无外键快照表，按 `session_id + entry_id` 去重；**任务删除或库迁移时严格保留**；Dreamer 用量以合成 `session_id = 'cognition:dreamer'` 写入、主动门禁用量以 `session_id = 'proactivity:gate'` 写入，二者 `byTask.available = false` |
 | `memory_items` / `attention_items` / `retraction_tombstones` / `cognition_meta` | `CognitionRecords` | 认知偏好（`scope`/`condition`/`origin`/`evidence_refs`/`expires_at`/`version`/`status`）、活跃关注、L1 撤回墓碑与 Dreamer 水位线/最近报告；CAS 更新与撤回+墓碑同事务，过期只标记不删行 |
+| `commitments` | `ProactivityRecords` | 一次性守约（`summary`/`condition`/`entity_refs_json`/`task_id`/`check_at`/`expires_at`/`status`/`result_summary`）；`entity_refs_json` 中 `mcp:<sourceId>` 指向已配置只读 MCP 信号源，其余引用继续走 `PathBoundaryGuard`；`pending`→`offered`/`resolved_silently`/`unverifiable`/`expired_missed`/`cancelled` 只改状态不删行 |
+| `proactive_offers` | `ProactivityRecords` | 可忽略请缨（`source_kind`/`dedup_key`/`evidence_fingerprint`/`actions_json`/`preview`/`invalidation_json`/`status`/`expires_at`）；`dismissOnce` 仅按 `dedup_key + evidence_fingerprint` 抑制，失效/归档只改状态 |
+| `proactive_mutes` | `ProactivityRecords` | 类别/实体 `Mute Rule`（`scope_kind`/`scope_key`/`label`/`expires_at`/`revoked_at`）；到期由查询过滤、撤销写 `revoked_at`，永不作用于阻塞型 `Intervention` |
 | `data/pi/settings.json`、`auth.json`、`models*.json` | `PiHost` / `ModelRuntime` | 独立于任务库之外的用户模型与认证状态，严禁清理 |
 | `data/bridge.json`、`data/window-state.json` | 主进程 | `0o600` 每浏览器独立授权凭证与窗口/热键状态 |
 | `data/screen-settings.json` | `ScreenPreferences` | 独立看屏偏好，`version: 2`（`autoContextEnabled` / `desktopControlEnabled` / `ephemeral`，读取 v1 时补默认值）；首次写入以 `0o600` 原子替换，损坏时保留原文件并报错 |
 | `data/cognition-settings.json` | `CognitionPreferences` | 独立认知与空闲整理偏好，`version: 1`（`enabled` / `dreamerEnabled` / `idleThresholdMinutes` / `maxDreamsPerDay` / `allowOnBattery` / `dreamerModel`）；同目录临时文件 + `rename` 原子替换、`0o600`，损坏时保留原文件并报错 |
+| `data/proactivity-settings.json` | `ProactivityPreferences` | 独立主动提醒偏好，`version: 1`（`enabled` / `tier` / 内部任务/守约/Dreamer/外部 MCP 源开关 / `maxGateCallsPerDay` / ≤10 条只读 `mcpSources`，轮询 ≥15 分钟）；同目录临时文件 + `rename` 原子替换、`0o600`，损坏时保留原文件并报错 |
 | `data/local-capabilities.json` | `LocalCapabilitiesPreferences` | `version: 1`：`folderGrants[{id,path,addedAt}]`（长期授权）、`commandsEnabled`（默认 `true`）、`externalSkillDirs[{id,path,addedAt}]`、`disabledSkillIds`；串行读改写、同目录临时文件 + `rename`、`0o600`，损坏保留原文件并 `500` |
 | `data/mcp-servers.json` | `McpConfigStore` | `version: 1`：每个 Server 的传输定义（`stdio` / `Streamable HTTP`）、启停、单工具禁用集、已信任工具清单缓存与「配置 + 工具清单」SHA-256 指纹；原子 `0o600` 写入 |
 | `data/pi/mcp-credentials.json` | `McpConfigStore` | 系统 `safeStorage` 不可用时的隔离凭据块（`version: 1`，`0o600`），只保存 MCP `env` / HTTP Headers 密文或受限于隔离文件的明文块；Renderer、模型与日志永不回传明文 |
@@ -102,7 +110,7 @@ React Renderer（不可信呈现边界：src/renderer/）
 
 ### `data/voice-settings.json`（v1）字段字典与语音边界
 
-Wave 2 语音链路全部归宿主所有：`src/electron/csp.mjs` 保持 `connect-src 'none'`，Renderer 从不调用 `getUserMedia`；原始 PCM 仅在活动轮次内存中流转，转写完成后立即丢弃，绝不写入磁盘。`VoiceStateSnapshot` 里的 `partialTranscript` / `lastTranscript` 只是宿主内存中的瞬时展示字段（供灵动岛实时字幕与最近一次结果使用），同样不落盘、不进入诊断报告；`scripts/doctor.mjs` 仅输出脱敏的模型文件数/字节数、权限摘要与 `voice-worker.log` 告警，绝不打印转写文本或原始音频。Tier 0 由 Swift Helper `native_speech` 提供零下载兜底（`SpeechTranscriber` / `SFSpeechRecognizer` + `AVSpeechSynthesizer`），Tier 1 由隔离 `utilityProcess` 执行本地模型推理；模型按 `data/models/voice/<modelId>/` 原子下载、SHA-256 校验与镜像回退，SQLite 认知表保持在 v9。macOS 打包按最小权限三分签名：主应用 `build/entitlements.mac.plist`（麦克风 + JIT + 关闭库校验，已去掉 `allow-unsigned-executable-memory`）、Electron 子进程 `build/entitlements.mac.inherit.plist`（仅 JIT + 关闭库校验）、原生 Helper `build/entitlements.helper.plist`（仅麦克风），由 `scripts/mac-sign.mjs` 的 `wrapOptionsForFile` 只对 `Contents/Resources/native/walla-helper` 应用 helper plist；`npm run package:smoke` 会在打包产物里实测 helper 握手、`sherpa-onnx-node` 加载与双窗控制台零错误。
+Wave 2 语音链路全部归宿主所有：`src/electron/csp.mjs` 保持 `connect-src 'none'`，Renderer 从不调用 `getUserMedia`；原始 PCM 仅在活动轮次内存中流转，转写完成后立即丢弃，绝不写入磁盘。`VoiceStateSnapshot` 里的 `partialTranscript` / `lastTranscript` 只是宿主内存中的瞬时展示字段（供灵动岛实时字幕与最近一次结果使用），同样不落盘、不进入诊断报告；`scripts/doctor.mjs` 仅输出脱敏的模型文件数/字节数、权限摘要与 `voice-worker.log` 告警，绝不打印转写文本或原始音频。Tier 0 由 Swift Helper `native_speech` 提供零下载兜底（`SpeechTranscriber` / `SFSpeechRecognizer` + `AVSpeechSynthesizer`），Tier 1 由隔离 `utilityProcess` 执行本地模型推理；模型按 `data/models/voice/<modelId>/` 原子下载、SHA-256 校验与镜像回退，SQLite 认知与主动提醒表保持在 v10。macOS 打包按最小权限三分签名：主应用 `build/entitlements.mac.plist`（麦克风 + JIT + 关闭库校验，已去掉 `allow-unsigned-executable-memory`）、Electron 子进程 `build/entitlements.mac.inherit.plist`（仅 JIT + 关闭库校验）、原生 Helper `build/entitlements.helper.plist`（仅麦克风），由 `scripts/mac-sign.mjs` 的 `wrapOptionsForFile` 只对 `Contents/Resources/native/walla-helper` 应用 helper plist；`npm run package:smoke` 会在打包产物里实测 helper 握手、`sherpa-onnx-node` 加载与双窗控制台零错误。
 
 `VoicePreferences`（`src/voice/voice-preferences.ts`）按 `src/voice/voice-contract.ts` 的 `voiceSettingsSchema`（v1）以 `0o600` 同目录临时文件 + `rename` 原子替换写入，校验失败保留原文件并回退默认值；字段与默认值以 `voiceSettingsSchema` 为单一真源。未在 schema 显式体现的宿主约束：`voiceHotkey`（默认 `RightOption`，长按 ≥300ms 对讲、短按免手按）由 Swift Helper 经 `NSEvent.flagsChanged` 监听，无需辅助功能权限。
 

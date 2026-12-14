@@ -4,11 +4,14 @@ import { Check, ChevronLeft, ChevronRight, Expand, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { selectPendingInterventions, useAppStore } from '../store/app-store.ts';
+import { IslandOverflowBadge } from './IslandOfferCard.tsx';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-cards.css';
 
 export interface IslandApprovalCardProps {
   onDraftDirtyChange?: (dirty: boolean) => void;
+  overflowCount?: number;
+  onOpenQueue?: () => void;
 }
 
 type AnswerState = Record<string, { optionId?: string; text?: string }>;
@@ -20,7 +23,7 @@ const blockComposingEnter = (event: ReactKeyboardEvent<HTMLFormElement>) => {
   if (event.key === 'Enter' && (event.nativeEvent as { isComposing?: boolean }).isComposing) event.preventDefault();
 };
 
-export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardProps): JSX.Element {
+export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOpenQueue }: IslandApprovalCardProps): JSX.Element {
   const workspace = useAppStore(state => state.workspace);
   const companionState = useAppStore(state => state.companionState);
   const refreshTask = useAppStore(state => state.refreshTask);
@@ -172,6 +175,7 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
           {pending && <span className="island-card-status">等你处理</span>}
         </div>
         <div className="island-queue-nav">
+          {overflowCount > 0 && onOpenQueue && <IslandOverflowBadge count={overflowCount} onOpen={onOpenQueue} />}
           {allPending.length > 1 && (
             <div className="island-queue-nav" aria-label="待处理队列切换">
               <button

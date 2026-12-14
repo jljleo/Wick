@@ -1196,6 +1196,35 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const unreadNow = (await value('window:companion-state') as { unreadTaskIds?: string[] }).unreadTaskIds ?? [];
     assert.ok(unreadNow.length > 0);
     await value('window:companion-surface', { action: 'dismiss_delivery', clearUnreadTaskIds: unreadNow });
+    // 复合收敛：清除未读交付会同步撤回绑定该任务的 Offer，不再单弹第二张卡。
+    const offersAfterDismiss = ((await value('proactivity:state')) as { activeOffers: Array<{ id: string }> }).activeOffers;
+    assert.deepEqual(offersAfterDismiss, [], 'dismiss_delivery(clearUnreadTaskIds) 必须同步撤回绑定 Offer');
+    // ticket 03 复合：独立（无绑定任务）的请缨经 live module 进入同一投影，验证 offer 表面叠加与结束语义。
+    const offerStore = new Store(join(profile, 'data', TASK_DATABASE));
+    const standaloneOfferId = randomUUID();
+    const standaloneNow = new Date();
+    const standaloneExpires = new Date(standaloneNow.getTime() + 3_600_000).toISOString();
+    offerStore.proactivity.insertOffer({
+      id: standaloneOfferId, sourceKind: 'commitment_due', dedupKey: 'ipc-standalone-offer',
+      evidenceFingerprint: 'fp-ipc-standalone', category: 'commitment_due', taskId: null,
+      title: '守约复查仍有冲突', reason: '两份材料仍然不一致',
+      actions: [{ id: 'ask', label: '继续核对', kind: 'dispatch_home', prompt: '请继续核对两份材料' }],
+      preview: '需求写密码，设计稿写验证码', invalidation: { expiresAt: standaloneExpires },
+      status: 'active', expiresAt: standaloneExpires, surfacedAt: standaloneNow.toISOString(),
+      respondedAt: null, createdAt: standaloneNow.toISOString(),
+    });
+    offerStore.close();
+    await value('tasks:rename', { taskId: task.id, title: '独立请缨投影刷新' });
+    let pendingOffers: Array<{ id: string }> = [];
+    await until(async () => {
+      pendingOffers = ((await value('proactivity:state')) as { activeOffers: Array<{ id: string }> }).activeOffers;
+      return pendingOffers.some(offer => offer.id === standaloneOfferId);
+    });
+    const offered = await value('window:companion-hover', { hovering: true }) as typeof initialCompanion;
+    assert.equal(offered.surface, 'offer', 'ticket 03 的 offer 必须叠加进 ticket 05 投影');
+    for (const pending of pendingOffers) {
+      await value('proactivity:offer:respond', { offerId: pending.id, action: { kind: 'dismissOnce' } });
+    }
     const hovered = await value('window:companion-hover', { hovering: true }) as typeof initialCompanion;
     assert.equal(hovered.surface, 'hover_peek');
     await value('window:companion-hover', { hovering: false });

@@ -1,0 +1,462 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { OfferRecord } from '../src/core/proactivity-contract.ts';
+import type { IslandTaskSnapshot } from '../src/electron/island-projector.ts';
+import {
+  collectUnreadDeliveryIds,
+  createDeliveryObserver,
+  ISLAND_SURFACE_PRIORITY,
+  projectIslandSurface,
+} from '../src/electron/island-projector.ts';
+import type {
+  IslandProjectorInput,
+  IslandSurfaceInputs,
+} from '../src/electron/island-projector.ts';
+
+const IDLE: IslandSurfaceInputs = {
+  stealth: false,
+  desktopControlActive: false,
+  voiceListeningActive: false,
+  dragInWakeZone: false,
+  drawerOpen: false,
+  hovering: false,
+};
+
+const TASK_A = '11111111-1111-4111-8111-111111111111';
+const TASK_B = '22222222-2222-4222-8222-222222222222';
+const TASK_C = '33333333-3333-4333-8333-333333333333';
+
+function task(id: string, overrides: Partial<IslandTaskSnapshot> = {}): IslandTaskSnapshot {
+  return {
+    id,
+    title: `任务 ${id.slice(0, 4)}`,
+    status: 'succeeded',
+    archivedAt: null,
+    updatedAt: '2026-12-13T08:00:00.000Z',
+    action: '已完成',
+    error: null,
+    pending: [],
+    browserOutcomeUncertain: false,
+    latestRun: null,
+    browserOutcomeReviewedRunId: null,
+    ...overrides,
+  };
+}
+
+function offer(overrides: Partial<OfferRecord> = {}): OfferRecord {
+  return {
+    id: '99999999-9999-4999-8999-999999999999',
+    sourceKind: 'task_settled',
+    dedupKey: 'task-settled:demo',
+    evidenceFingerprint: 'fingerprint-1',
+    category: 'follow_up',
+    taskId: TASK_B,
+    title: '要不要继续跟进？',
+    reason: '任务刚刚结束，直接相关。',
+    actions: [{ id: 'ask', label: '让 WALLA 继续', kind: 'dispatch_home', prompt: '继续' }],
+    preview: '可以继续追问细节。',
+    invalidation: { expiresAt: '2026-12-14T08:00:00.000Z', boundTaskId: TASK_B },
+    status: 'active',
+    expiresAt: '2026-12-14T08:00:00.000Z',
+    surfacedAt: null,
+    respondedAt: null,
+    createdAt: '2026-12-13T08:01:00.000Z',
+    ...overrides,
+  };
+}
+
+function input(overrides: Partial<IslandProjectorInput> = {}): IslandProjectorInput {
+  return {
+    // Omitted means "tasks not provided"; an explicit [] is an authoritative empty task list.
+    tasks: undefined,
+    unreadTaskIds: [],
+    pendingInterventions: [],
+    activeOffers: [],
+    dueCommitments: [],
+    focusedTaskId: null,
+    workbenchFocused: false,
+    collapsedOfferIds: [],
+    dismissedInterventionKey: null,
+    homeTaskId: null,
+    island: IDLE,
+    ...overrides,
+  };
+}
+
+// Deterministic LCG so property loops are reproducible without an external module.
+function lcg(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+
+test('strict 10-level priority: desktop_control > stealth > voice/drop_zone > input > approval > delivery > offer > live_tasks > hover_peek > idle', () => {
+  const cases: Array<[Partial<IslandSurfaceInputs>, string, number]> = [
+    [{ desktopControlActive: true, stealth: true, voiceListeningActive: true, dragInWakeZone: true, drawerOpen: true }, 'desktop_control', 1],
+    [{ stealth: true, voiceListeningActive: true, dragInWakeZone: true, drawerOpen: true }, 'stealth', 2],
+    [{ voiceListeningActive: true, dragInWakeZone: true, drawerOpen: true }, 'voice_listening', 3],
+    [{ dragInWakeZone: true, drawerOpen: true }, 'drop_zone', 3],
+    [{ drawerOpen: true }, 'input', 4],
+    [{}, 'idle', 10],
+  ];
+  for (const [flags, surface, priority] of cases) {
+    const projection = projectIslandSurface(input({ island: { ...IDLE, ...flags } }));
+    assert.equal(projection.surface, surface, JSON.stringify(flags));
+    assert.equal(projection.priority, priority, JSON.stringify(flags));
+    assert.equal(ISLAND_SURFACE_PRIORITY[projection.surface as keyof typeof ISLAND_SURFACE_PRIORITY], priority);
+  }
+
+  const approval = projectIslandSurface(input({
+    tasks: [task(TASK_A, {
+      status: 'waiting',
+      pending: [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+        approvalId: 'a-1', phase: 'requested', capability: 'desktop_click', actionSummary: '点击确认',
+        targetApp: 'Notes', riskReason: '不可逆写入',
+      } }],
+    })],
+    unreadTaskIds: [TASK_B],
+  }));
+  assert.equal(approval.surface, 'approval');
+  assert.equal(approval.priority, 5);
+  assert.equal(approval.focusCard?.kind, 'approval');
+
+  const delivery = projectIslandSurface(input({
+    tasks: [task(TASK_B, { status: 'waiting' })],
+    unreadTaskIds: [TASK_B],
+    island: { ...IDLE, hovering: true },
+  }));
+  assert.equal(delivery.surface, 'delivery');
+  assert.equal(delivery.priority, 6);
+
+  const offerOnly = projectIslandSurface(input({
+    tasks: [task(TASK_B, { status: 'waiting' })],
+    activeOffers: [offer()],
+    island: { ...IDLE, hovering: true },
+  }));
+  assert.equal(offerOnly.surface, 'offer');
+  assert.equal(offerOnly.priority, 7);
+
+  const live = projectIslandSurface(input({
+    tasks: [task(TASK_C, { status: 'running' })],
+    island: { ...IDLE, hovering: true },
+  }));
+  assert.equal(live.surface, 'live_tasks');
+  assert.equal(live.priority, 8);
+
+  const hover = projectIslandSurface(input({ island: { ...IDLE, hovering: true } }));
+  assert.equal(hover.surface, 'hover_peek');
+  assert.equal(hover.priority, 9);
+});
+
+test('priority suppression holds for random flag combinations', () => {
+  const random = lcg(0x5151);
+  const keys: Array<keyof IslandSurfaceInputs> = [
+    'stealth', 'desktopControlActive', 'voiceListeningActive', 'dragInWakeZone', 'drawerOpen', 'hovering',
+  ];
+  for (let index = 0; index < 500; index += 1) {
+    const flags = { ...IDLE };
+    for (const key of keys) flags[key] = random() < 0.35;
+    const hasOffer = random() < 0.5;
+    const hasDelivery = random() < 0.5;
+    const projection = projectIslandSurface(input({
+      tasks: [task(TASK_B), task(TASK_C, { status: 'running' })],
+      unreadTaskIds: hasDelivery ? [TASK_B] : [],
+      activeOffers: hasOffer ? [offer()] : [],
+      island: flags,
+    }));
+    if (flags.desktopControlActive) assert.equal(projection.surface, 'desktop_control');
+    else if (flags.stealth) assert.equal(projection.surface, 'stealth');
+    else if (flags.voiceListeningActive) assert.equal(projection.surface, 'voice_listening');
+    else if (flags.dragInWakeZone) assert.equal(projection.surface, 'drop_zone');
+    else if (flags.drawerOpen) assert.equal(projection.surface, 'input');
+
+    if (projection.surface === 'desktop_control' || projection.surface === 'stealth'
+      || projection.surface === 'voice_listening' || projection.surface === 'drop_zone'
+      || projection.surface === 'input') {
+      assert.notEqual(projection.focusCard?.kind, 'offer', JSON.stringify({ flags, projection }));
+      assert.notEqual(projection.focusCard?.kind, 'delivery', JSON.stringify({ flags, projection }));
+    }
+  }
+});
+
+test('per-item read: workbench focus on task A never clears unread delivery for task B', () => {
+  const tasks = [task(TASK_A), task(TASK_B, { updatedAt: '2026-12-13T08:05:00.000Z' })];
+  const visibleOnA = projectIslandSurface(input({
+    tasks,
+    unreadTaskIds: [TASK_B],
+    workbenchFocused: true,
+    focusedTaskId: TASK_A,
+  }));
+  assert.equal(visibleOnA.surface, 'delivery');
+  assert.equal(visibleOnA.focusCard?.kind, 'delivery');
+  assert.equal(visibleOnA.groupedQueue.deliveries[0]?.taskId, TASK_B);
+  assert.equal(visibleOnA.pendingCount, 1);
+
+  const focusedOnB = projectIslandSurface(input({
+    tasks,
+    unreadTaskIds: [TASK_B],
+    workbenchFocused: true,
+    focusedTaskId: TASK_B,
+  }));
+  assert.equal(focusedOnB.groupedQueue.deliveries.length, 0);
+  assert.equal(focusedOnB.pendingCount, 0);
+  assert.equal(focusedOnB.surface, 'idle');
+
+  const unfocusedWorkbench = projectIslandSurface(input({
+    tasks,
+    unreadTaskIds: [TASK_B],
+    workbenchFocused: false,
+    focusedTaskId: TASK_B,
+  }));
+  assert.equal(unfocusedWorkbench.surface, 'delivery', '折叠状态的工作台不消费逐条已读');
+});
+
+test('same-task delivery + offer merges into one delivery composite and converges with no residue', () => {
+  const tasks = [task(TASK_B)];
+  const merged = projectIslandSurface(input({
+    tasks,
+    unreadTaskIds: [TASK_B],
+    activeOffers: [offer()],
+  }));
+  assert.equal(merged.surface, 'delivery');
+  assert.equal(merged.focusCard?.kind, 'delivery');
+  const card = merged.focusCard;
+  assert.ok(card && card.kind === 'delivery');
+  assert.equal(card.mergedOffer?.offerId, offer().id);
+  assert.equal(merged.pendingCount, 1);
+  assert.equal(merged.groupedQueue.deliveries.length, 1);
+  assert.equal(merged.groupedQueue.deliveries[0]?.mergedOffer?.offerId, offer().id);
+  assert.deepEqual(merged.groupedQueue.offers, [], 'merged offer must not appear twice');
+
+  const readDelivery = projectIslandSurface(input({
+    tasks,
+    unreadTaskIds: [],
+    activeOffers: [offer()],
+  }));
+  assert.equal(readDelivery.surface, 'offer');
+  assert.equal(readDelivery.focusCard?.kind, 'offer');
+  assert.equal(readDelivery.pendingCount, 1);
+  assert.equal(readDelivery.groupedQueue.offers.length, 1);
+
+  const nothing = projectIslandSurface(input({
+    tasks,
+    unreadTaskIds: [],
+    activeOffers: [],
+  }));
+  assert.equal(nothing.surface, 'idle');
+  assert.equal(nothing.focusCard, null);
+  assert.equal(nothing.pendingCount, 0);
+  assert.equal(nothing.overflowCount, 0);
+  assert.deepEqual(nothing.groupedQueue, { approvals: [], deliveries: [], offers: [] });
+});
+
+test('invalidated or expired offers withdraw automatically', () => {
+  const now = '2026-12-13T09:00:00.000Z';
+  const expired = projectIslandSurface(input({
+    tasks: [task(TASK_B)],
+    activeOffers: [offer({ expiresAt: '2026-12-13T08:30:00.000Z', invalidation: { expiresAt: '2026-12-13T08:30:00.000Z', boundTaskId: TASK_B } })],
+    now,
+  }));
+  assert.equal(expired.surface, 'idle');
+  assert.deepEqual(expired.groupedQueue.offers, []);
+
+  const stale = offer({ id: '88888888-8888-4888-8888-888888888888', invalidation: { expiresAt: '2026-12-14T08:00:00.000Z', boundTaskId: TASK_C }, taskId: TASK_C });
+  const archivedBound = projectIslandSurface(input({
+    tasks: [task(TASK_C, { archivedAt: '2026-12-13T08:30:00.000Z' })],
+    activeOffers: [stale],
+    now,
+  }));
+  assert.equal(archivedBound.surface, 'idle');
+  assert.equal(archivedBound.pendingCount, 0);
+});
+
+test('explicit empty task list withdraws bound offers and prunes unread ids while omitted tasks stays legacy', () => {
+  const staleOffer = offer();
+  const withArchived = projectIslandSurface(input({
+    tasks: [task(TASK_B, { archivedAt: '2026-12-13T08:30:00.000Z' })],
+    unreadTaskIds: [TASK_B],
+    activeOffers: [staleOffer],
+    now: '2026-12-13T09:00:00.000Z',
+  }));
+  assert.equal(withArchived.surface, 'idle');
+  assert.equal(withArchived.pendingCount, 0);
+
+  const withEmpty = projectIslandSurface(input({
+    tasks: [],
+    unreadTaskIds: [TASK_B],
+    activeOffers: [staleOffer],
+    now: '2026-12-13T09:00:00.000Z',
+  }));
+  assert.equal(withEmpty.surface, 'idle', 'last archived/deleted task with [] must withdraw its bound offer');
+  assert.equal(withEmpty.pendingCount, 0);
+  assert.deepEqual(withEmpty.groupedQueue, { approvals: [], deliveries: [], offers: [] });
+
+  const omitted = projectIslandSurface(input({
+    tasks: undefined,
+    unreadTaskIds: [TASK_B],
+    activeOffers: [staleOffer],
+    now: '2026-12-13T09:00:00.000Z',
+  }));
+  assert.equal(omitted.surface, 'delivery');
+  assert.equal(omitted.pendingCount, 1, 'omitted task list keeps legacy unread delivery support');
+});
+
+test('Tier-1 collapse only hides the offer popup: queue, count and mutes are untouched', () => {
+  const collapsed = projectIslandSurface(input({
+    tasks: [task(TASK_C, { status: 'running' }), task(TASK_B)],
+    activeOffers: [offer()],
+    collapsedOfferIds: [offer().id],
+  }));
+  assert.equal(collapsed.surface, 'live_tasks');
+  assert.equal(collapsed.focusCard, null);
+  assert.equal(collapsed.pendingCount, 1, 'collapsed offer still counts for the badge');
+  assert.equal(collapsed.overflowCount, 1);
+  assert.equal(collapsed.groupedQueue.offers.length, 1, 'collapse never removes the offer from the queue');
+
+  const withoutActive = projectIslandSurface(input({
+    tasks: [task(TASK_B)],
+    activeOffers: [offer()],
+    collapsedOfferIds: [offer().id],
+  }));
+  assert.equal(withoutActive.surface, 'idle');
+  assert.equal(withoutActive.pendingCount, 1);
+  assert.equal(withoutActive.overflowCount, 1);
+});
+
+test('dismissed approvals keep the drawer queue but stop re-popping the auto card', () => {
+  const tasks = [task(TASK_A, {
+    status: 'paused',
+    pending: [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+      approvalId: 'a-1', phase: 'requested', capability: 'desktop_click', actionSummary: '点击确认',
+      targetApp: 'Notes', riskReason: '不可逆写入',
+    } }],
+  })];
+  const first = projectIslandSurface(input({ tasks }));
+  const key = first.groupedQueue.approvals[0]?.interventionKey;
+  assert.ok(key);
+  assert.equal(first.surface, 'approval');
+  const dismissed = projectIslandSurface(input({ tasks, dismissedInterventionKey: key }));
+  assert.equal(dismissed.surface, 'idle');
+  assert.equal(dismissed.focusCard, null);
+  assert.equal(dismissed.pendingCount, 1);
+  assert.equal(dismissed.groupedQueue.approvals.length, 1);
+});
+
+test('grouped queue orders approvals, deliveries and offers newest-first and counts once per item', () => {
+  const tasks = [
+    task(TASK_A, {
+      updatedAt: '2026-12-13T08:01:00.000Z',
+      status: 'waiting',
+      pending: [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+        approvalId: 'old', phase: 'requested', capability: 'desktop_click', actionSummary: '旧审批',
+        targetApp: 'Notes', riskReason: 'r',
+      } }],
+    }),
+    task(TASK_B, {
+      updatedAt: '2026-12-13T08:02:00.000Z',
+      status: 'waiting',
+      pending: [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+        approvalId: 'new', phase: 'requested', capability: 'desktop_click', actionSummary: '新审批',
+        targetApp: 'Notes', riskReason: 'r',
+      } }],
+    }),
+    task(TASK_C, { updatedAt: '2026-12-13T08:03:00.000Z' }),
+  ];
+  const projection = projectIslandSurface(input({
+    tasks,
+    unreadTaskIds: [TASK_C],
+    activeOffers: [offer({ taskId: TASK_A, id: 'aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1' })],
+  }));
+  assert.deepEqual(projection.groupedQueue.approvals.map(card => card.interventionKey), [
+    `${TASK_B}:approval:new`,
+    `${TASK_A}:approval:old`,
+  ]);
+  assert.deepEqual(projection.groupedQueue.deliveries.map(card => card.taskId), [TASK_C]);
+  assert.deepEqual(projection.groupedQueue.offers.map(card => card.offerId), ['aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1']);
+  assert.equal(projection.pendingCount, 4);
+  assert.equal(projection.overflowCount, 3);
+  assert.equal(projection.focusCard?.kind, 'approval');
+});
+
+test('projection invariants hold for randomized inputs', () => {
+  const random = lcg(0xc0ffee);
+  const statuses: Array<IslandTaskSnapshot['status']> = ['idle', 'queued', 'running', 'waiting', 'paused', 'succeeded', 'failed', 'cancelled', 'interrupted'];
+  for (let index = 0; index < 400; index += 1) {
+    const tasks = [TASK_A, TASK_B, TASK_C].map((id, position) => task(id, {
+      status: statuses[Math.floor(random() * statuses.length)]!,
+      archivedAt: random() < 0.15 ? '2026-12-13T08:30:00.000Z' : null,
+      updatedAt: `2026-12-13T08:0${position}:00.000Z`,
+      pending: random() < 0.3 ? [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+        approvalId: `a-${position}`, phase: 'requested', capability: 'desktop_click',
+        actionSummary: '审批', targetApp: 'Notes', riskReason: 'r',
+      } }] : [],
+    }));
+    const unreadTaskIds = tasks.filter(() => random() < 0.4).map(item => item.id);
+    const activeOffers = [offer({ id: 'aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1', taskId: TASK_B })].filter(() => random() < 0.5);
+    const collapsedOfferIds = activeOffers.length && random() < 0.2 ? [activeOffers[0]!.id] : [];
+    const island: IslandSurfaceInputs = {
+      stealth: random() < 0.1,
+      desktopControlActive: random() < 0.05,
+      voiceListeningActive: random() < 0.1,
+      dragInWakeZone: random() < 0.1,
+      drawerOpen: random() < 0.1,
+      hovering: random() < 0.2,
+    };
+    const projection = projectIslandSurface(input({
+      tasks,
+      unreadTaskIds,
+      activeOffers,
+      island,
+      focusedTaskId: random() < 0.3 ? TASK_B : null,
+      workbenchFocused: random() < 0.5,
+      collapsedOfferIds,
+      now: '2026-12-13T09:00:00.000Z',
+      homeTaskId: null,
+    }));
+
+    const { approvals, deliveries, offers } = projection.groupedQueue;
+    assert.equal(projection.pendingCount, approvals.length + deliveries.length + offers.length);
+    assert.equal(projection.overflowCount, Math.max(0, projection.pendingCount - (projection.focusCard ? 1 : 0)));
+    assert.ok(projection.priority >= 1 && projection.priority <= 10);
+    if (projection.surface === 'approval') assert.equal(projection.focusCard?.kind, 'approval');
+    else if (projection.surface === 'delivery') assert.equal(projection.focusCard?.kind, 'delivery');
+    else if (projection.surface === 'offer') assert.equal(projection.focusCard?.kind, 'offer');
+    else assert.equal(projection.focusCard, null);
+    const blockedByHigher = island.desktopControlActive || island.stealth || island.voiceListeningActive
+      || island.dragInWakeZone || island.drawerOpen;
+    if (!blockedByHigher && approvals.length > 0) {
+      assert.equal(projection.surface, 'approval', 'an undismissed approval always suppresses delivery/offer');
+    }
+    for (const delivery of deliveries) {
+      assert.notEqual(delivery.taskId, projection.groupedQueue.offers.find(item => item.taskId === delivery.taskId)?.taskId);
+      assert.ok(tasks.some(item => item.id === delivery.taskId && !item.archivedAt));
+    }
+    assert.equal(new Set(offers.map(item => item.offerId)).size, offers.length);
+  }
+});
+
+test('delivery observation keeps the legacy diff rules but no mainVisible blanket suppression', () => {
+  const running = task('work', { status: 'running' });
+  const failed = task('work', { status: 'failed' });
+  assert.deepEqual(collectUnreadDeliveryIds([running], [failed], null), ['work']);
+  assert.deepEqual(collectUnreadDeliveryIds([running], [failed], 'work'), []);
+
+  const observer = createDeliveryObserver();
+  observer.reset([running]);
+  assert.deepEqual(observer.observe([failed], {
+    homeTaskId: null, workbenchFocused: false, focusedTaskId: null,
+  }).unreadIds, ['work']);
+
+  const second = createDeliveryObserver();
+  second.reset([running]);
+  assert.deepEqual(second.observe([failed], {
+    homeTaskId: null, workbenchFocused: true, focusedTaskId: TASK_A,
+  }).unreadIds, ['work'], 'workbench on task A does not swallow task B delivery');
+  const third = createDeliveryObserver();
+  third.reset([running]);
+  assert.deepEqual(third.observe([failed], {
+    homeTaskId: null, workbenchFocused: true, focusedTaskId: 'work',
+  }).unreadIds, [], 'the delivery of the task already on screen is read immediately');
+});

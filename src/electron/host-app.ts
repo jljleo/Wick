@@ -29,8 +29,8 @@ import { computeVoiceErrorHitRect } from './island-machine.ts';
 import { WindowShell } from './window-shell.ts';
 import { HotkeyArbiter } from './hotkey-arbiter.ts';
 import type { DesktopControlBanner } from './companion-state.ts';
-import { createDeliveryObserver, summarizeIslandEnvironment } from './delivery-observer.ts';
-import type { DeliveryTask } from './delivery-observer.ts';
+import { createDeliveryObserver } from './island-projector.ts';
+import type { IslandTaskSnapshot } from './island-projector.ts';
 import { MacosHelperSupervisor, resolveMacosHelperBinaryPath } from './macos-helper.ts';
 import { MacosHelperDesktopOsPort, type DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
@@ -59,16 +59,59 @@ import type { BrowserTargetContext } from '../browser/browser-capability.ts';
 import type { HelperStatus } from './macos-helper-contract.ts';
 import { CognitionPreferences, DEFAULT_COGNITION_SETTINGS, type CognitionSettings } from '../core/cognition-settings.ts';
 import { createCognitionModule } from '../core/cognition-module.ts';
-import type { CognitionModule, CognitionUsage, ModelInferencePort } from '../core/cognition-contract.ts';
+import type {
+  CognitionModule, CognitionUsage, ModelInferencePort, ModelUsageTag,
+} from '../core/cognition-contract.ts';
 import { ElectronPowerAdapter } from './power-adapter.ts';
 import type { PowerMonitorPort } from './power-adapter.ts';
 import { CognitionIdleScheduler } from './cognition-scheduler.ts';
+import { ProactivityScheduler } from './proactivity-scheduler.ts';
+import { createProactivityModule, cancelProactivityCommitment } from '../core/proactivity-module.ts';
+import { DEFAULT_PROACTIVITY_SETTINGS, ProactivityPreferences, type ProactivitySettings } from '../core/proactivity-settings.ts';
+import type {
+  OfferRecord, OfferResponseAction, ProactivityActiveState, ProactivityModule,
+} from '../core/proactivity-contract.ts';
+import { collectCommitmentEvidence } from '../core/proactivity-evidence.ts';
+import { readTaskOutcome } from '../storage/workspace-view.ts';
 import { McpConfigStore } from '../mcp/mcp-store.ts';
 import { McpPool } from '../mcp/mcp-pool.ts';
+import {
+  McpProactiveSourceAdapter, validateProactiveSourceBindings,
+} from '../mcp/mcp-proactive-source.ts';
 import type { McpIpcPort, McpSnapshot } from '../mcp/mcp-contract.ts';
 const scheme = 'goallead';
 /** Delay before coalesced workspace syncs reach the renderer. */
 const WORKSPACE_SYNC_INTERVAL_MS = 90;
+
+/**
+ * Island offer feed for `observeWorkspace`. The live module owns the deterministic sweep, so a bound
+ * task starting a new Run withdraws its offer immediately instead of waiting for the 30s tick. The
+ * store read remains only for minimal runtimes that observe before the module is constructed.
+ */
+export function islandActiveOffers(input: {
+  proactivity: ProactivityModule | null;
+  store: Pick<Store, 'proactivity'> | null;
+  now: string;
+}): OfferRecord[] {
+  if (input.proactivity) return input.proactivity.listActiveState().activeOffers;
+  return input.store?.proactivity.listActiveOffers(input.now) ?? [];
+}
+
+/** Composite convergence: withdraw active offers bound to the viewed/acked tasks (no cooldown). */
+export function withdrawTaskOffers(input: {
+  store: Pick<Store, 'proactivity'>;
+  taskIds: Iterable<string>;
+  now: string;
+}): boolean {
+  const ids = new Set(input.taskIds);
+  if (!ids.size) return false;
+  let changed = false;
+  for (const offer of input.store.proactivity.listActiveOffers(input.now)) {
+    if (!offer.taskId || !ids.has(offer.taskId)) continue;
+    if (input.store.proactivity.updateOfferStatus(offer.id, 'withdrawn', null)) changed = true;
+  }
+  return changed;
+}
 
 /** Narrow port over the OS: window lifecycle, tray/menu, dialogs, shortcuts, IPC routing and process forking. */
 export type HostWindow = {
@@ -195,8 +238,8 @@ export type HostOs = {
 export type HostAgentRuntime = AgentRuntime & IpcAgentRuntime & {
   load(): Promise<void>;
   shutdown(): Promise<void>;
-  /** One-shot Dreamer inference; absent in minimal test runtimes. */
-  modelInferencePort?(onUsage: (usage: CognitionUsage, selection: PiModelSelection) => void): ModelInferencePort;
+  /** One-shot Dreamer/proactivity inference; absent in minimal test runtimes. */
+  modelInferencePort?(onUsage: (usage: CognitionUsage, selection: PiModelSelection, usageTag: ModelUsageTag) => void): ModelInferencePort;
 };
 
 export type HostAppOptions = {
@@ -209,6 +252,8 @@ export type HostAppOptions = {
     logFile: string;
   }) => HostAgentRuntime;
   env?: Record<string, string | undefined>;
+  /** Test/embedding override for the proactivity tick interval; production keeps 30s. */
+  proactivityIntervalMs?: number;
 };
 
 function parseBridgePort(raw: string | undefined): number {
@@ -369,6 +414,11 @@ export class HostApp {
   #powerAdapter: ElectronPowerAdapter | null = null;
   #cognitionScheduler: CognitionIdleScheduler | null = null;
   #cognitionInterruptOff: (() => void) | null = null;
+  #proactivity: ProactivityModule | null = null;
+  #proactivityPreferences: ProactivityPreferences | null = null;
+  #proactivitySettings: ProactivitySettings = { ...DEFAULT_PROACTIVITY_SETTINGS };
+  #proactivityScheduler: ProactivityScheduler | null = null;
+  #proactivityInterruptOff: (() => void) | null = null;
   #mcpStore: McpConfigStore | null = null;
   #mcpPool: McpPool | null = null;
   #scheme = scheme;
@@ -575,15 +625,26 @@ export class HostApp {
       // Keep the corrupt file untouched; the settings IPC will surface the same error until fixed.
       return { ...DEFAULT_COGNITION_SETTINGS };
     });
+    this.#proactivityPreferences = new ProactivityPreferences(dataDirectory);
+    this.#proactivitySettings = await this.#proactivityPreferences.load().catch(error => {
+      this.#logger?.warn('proactivity.settings.invalid', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+      // Keep the corrupt file untouched and stay on calm defaults until the user fixes it.
+      return { ...DEFAULT_PROACTIVITY_SETTINGS };
+    });
     this.#powerAdapter = new ElectronPowerAdapter({ monitor: os.powerMonitor ?? null });
-    const cognitionInference: ModelInferencePort = runtime.modelInferencePort?.((usage, selection) => {
+    // One control-plane port for both background consumers; accounting chooses the synthetic owner by tag.
+    const backgroundInference: ModelInferencePort = runtime.modelInferencePort?.((usage, selection, usageTag) => {
       try {
-        this.#store?.workspace.recordCognitiveUsage({
+        const entry = {
           entryId: randomUUID(), timestamp: new Date().toISOString(),
           provider: selection.provider, model: selection.model,
           input: usage.inputTokens, output: usage.outputTokens,
           cacheRead: 0, cacheWrite: 0, totalTokens: usage.totalTokens,
-        });
+        };
+        if (usageTag === 'proactivity:gate') this.#store?.workspace.recordProactiveUsage(entry);
+        else this.#store?.workspace.recordCognitiveUsage(entry);
       } catch (error) {
         this.#logger?.warn('cognition.usage.failed', {
           errorName: error instanceof Error ? error.name : typeof error,
@@ -596,8 +657,15 @@ export class HostApp {
       store: this.#store,
       clock: { now: () => new Date() },
       power: this.#powerAdapter,
-      model: cognitionInference,
+      model: backgroundInference,
       settings: () => this.#cognitionSettings,
+    });
+    this.#proactivity = createProactivityModule({
+      store: this.#store,
+      clock: { now: () => new Date() },
+      power: this.#powerAdapter,
+      model: backgroundInference,
+      settings: () => this.#proactivitySettings,
     });
     const desktop = this.#os.desktop ?? (this.#helper ? new MacosHelperDesktopOsPort(this.#helper) : null);
     this.#desktopPort = desktop;
@@ -665,6 +733,7 @@ export class HostApp {
         provider.id === model.provider
         && provider.models.some(item => item.id === model.model && item.supportsImage)),
       cognition: this.#cognition ?? undefined,
+      proactivity: this.#proactivity ?? undefined,
       onUserSend: () => this.#cognitionScheduler?.notifyUserActive(),
       onChange: urgent => this.syncWorkspace(urgent),
       onRunCompleted: event => {
@@ -672,7 +741,11 @@ export class HostApp {
           scope: 'task', taskId: event.taskId, runId: event.runId, text: event.text,
         });
       },
-      onRunSettled: event => { this.#voiceCoordinator?.forgetRun(event.runId); },
+      onRunSettled: event => {
+        this.#voiceCoordinator?.forgetRun(event.runId);
+        this.#proactivityScheduler?.notifyTaskSettled(event.taskId, event.runId);
+      },
+      onProactivityChanged: () => this.#broadcastProactivityChanged(),
       browser: directory => {
         if (!this.#browserBridge) throw new UserError('浏览器桥接服务不可用。', 503);
         return new BrowserPeerSession(this.#browserBridge, directory);
@@ -689,11 +762,83 @@ export class HostApp {
         onError: error => this.#logger?.warn('cognition.dream.failed', {
           errorName: error instanceof Error ? error.name : typeof error,
         }),
+        // Piggybacked candidates only reach the gates after a successful commit; no extra model call.
+        onCommitted: (_report, candidates) => this.#proactivityScheduler?.notifyDreamerCandidates(candidates),
       });
       this.#cognitionScheduler.start();
       this.#cognitionInterruptOff = this.#powerAdapter.onInterrupt(reason => {
+        // Stage A semantics stay intact: `unlock` and `user_active` both interrupt an idle dream.
         if (reason === 'suspend') this.#cognitionScheduler?.notifySuspend();
         else this.#cognitionScheduler?.notifyUserActive();
+      });
+    }
+    if (this.#proactivity && this.#powerAdapter && this.#store) {
+      const proactivityStore = this.#store;
+      const proactivityPreferences = this.#proactivityPreferences;
+      const guard = this.#local?.guard ?? new PathBoundaryGuard({ dataDirectory });
+      const mcpSource = new McpProactiveSourceAdapter({
+        store: {
+          runtimeServers: () => mcpStore.runtimeServers(),
+          markRetrust: serverId => mcpStore.markRetrust(serverId),
+        },
+        pool: mcpPool,
+        meta: proactivityStore.cognition,
+        settings: () => this.#proactivitySettings,
+        // Rug Pull: durable pause first, then the settings broadcast reaches the workbench panel.
+        pauseSource: async sourceId => {
+          if (!proactivityPreferences) return;
+          const current = this.#proactivitySettings;
+          const next = await proactivityPreferences.set({
+            mcpSources: current.mcpSources.map(item => item.id === sourceId
+              ? { ...item, enabled: false } : item),
+          });
+          this.#proactivitySettings = next;
+          this.#broadcastProactivityChanged();
+        },
+        logger: { warn: (event, detail) => this.#logger?.warn(event, detail) },
+      });
+      this.#proactivityScheduler = new ProactivityScheduler({
+        proactivity: this.#proactivity,
+        store: proactivityStore,
+        power: this.#powerAdapter,
+        settings: () => this.#proactivitySettings,
+        clock: { now: () => new Date() },
+        ...(this.#options.proactivityIntervalMs !== undefined
+          ? { intervalMs: this.#options.proactivityIntervalMs } : {}),
+        sources: [mcpSource],
+        readEvidence: (commitment, signal) => collectCommitmentEvidence(commitment, signal, {
+          store: proactivityStore, guard,
+          assertReadablePath: ({ taskId, path }) => {
+            const local = this.#local;
+            if (!local) throw new UserError('本地文件能力暂不可用。', 503);
+            return local.assertRevealable({ ...(taskId ? { taskId } : {}), path });
+          },
+          readMcpSource: (sourceId, evidenceSignal) => mcpSource.readSnapshot(sourceId, evidenceSignal),
+        }),
+        readTaskOutcome: taskId => readTaskOutcome(proactivityStore, taskId, () => false),
+        isTaskEligible: taskId => {
+          try { return !proactivityStore.workspace.task(taskId).home; } catch { return false; }
+        },
+        onEvaluated: () => {
+          // Gate-produced offers (CommitmentDue/ExternalFacts) complete after the workspace sync
+          // that triggered them; refresh the island projection alongside the control snapshot.
+          this.#broadcastProactivityChanged();
+          this.observeWorkspace();
+        },
+        onError: error => this.#logger?.warn('proactivity.scheduler.failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        }),
+      });
+      this.#proactivityScheduler.start();
+      this.#proactivityInterruptOff = this.#powerAdapter.onInterrupt(reason => {
+        if (reason === 'suspend') this.#proactivityScheduler?.notifySuspend();
+        else if (reason === 'unlock') {
+          void this.#proactivityScheduler?.notifyUnlock().catch(error => {
+            this.#logger?.warn('proactivity.sweep.failed', {
+              errorName: error instanceof Error ? error.name : typeof error,
+            });
+          });
+        }
       });
     }
     // Partial desktop ports in tests/older helpers may omit the takeover feed.
@@ -839,6 +984,14 @@ export class HostApp {
     };
     // Phase 1 — retryable teardown. Everything here may fail transiently, so nothing irreversible
     // (voice/helper/tray/hotkeys/listeners) is released until all of it has succeeded.
+    // Stop proactivity first: in-flight gate inference aborts immediately and workbench shutdown
+    // cancellations cannot enqueue TaskSettled offers while resources are being released.
+    await attempt('proactivity_scheduler', async () => {
+      this.#proactivityInterruptOff?.();
+      this.#proactivityInterruptOff = null;
+      await this.#proactivityScheduler?.stop();
+      this.#proactivityScheduler = null;
+    });
     // The shared pool owns real child processes and sockets: release them before the workbench.
     await attempt('mcp_pool', async () => {
       this.#mcpPool?.stopIdleReaper();
@@ -1129,6 +1282,25 @@ export class HostApp {
     void this.#arbiter.setVoiceHotkey(key, () => this.#handleVoiceHotkey()).catch(() => { this.#voiceHotkeyApplied = null; });
   }
 
+  #broadcastProactivityChanged(state?: ProactivityActiveState): void {
+    const snapshot = state ?? this.#proactivity?.listActiveState();
+    if (!snapshot) return;
+    for (const window of [this.#windows.companion, this.#windows.main]) {
+      if (window && !window.isDestroyed()) window.webContents.send(IPC_EVENTS.proactivityChanged, snapshot);
+    }
+  }
+
+  /** Composite delivery+offer convergence for a viewed/acked task set. */
+  #convergeOffersForTasks(taskIds: Iterable<string>): void {
+    const ids = [...taskIds].filter(Boolean);
+    if (!ids.length || !this.#store) return;
+    withdrawTaskOffers({ store: this.#store, taskIds: ids, now: new Date().toISOString() });
+    const state = this.#proactivity?.listActiveState();
+    if (state) this.#broadcastProactivityChanged(state);
+    else this.#broadcastProactivityChanged();
+    this.observeWorkspace();
+  }
+
   #broadcastVoiceState(snapshot: VoiceStateSnapshot): void {
     // 语音错误短时在灵动岛展示引导（可自动收回或点按钮/×关闭），但绝不劫持全局 Escape。
     const captureActive = snapshot.phase === 'starting'
@@ -1218,15 +1390,28 @@ export class HostApp {
   observeWorkspace() {
     if (!this.#lead || !this.#companion) return;
     const tasks = this.#lead.workspace().tasks;
-    const state = this.#companion.getState();
-    const mainVisible = this.#companion.isMainFocused();
+    const homeTaskId = this.#lead.getHome()?.home.id ?? this.#companion.getState().homeTaskId;
     this.#companion.pruneUnreadTasks(new Set(tasks.filter(task => !task.archivedAt).map(task => task.id)));
-    const homeTaskId = this.#lead.getHome()?.home.id ?? state.homeTaskId;
-    const { unreadIds } = this.#delivery.observe(tasks as DeliveryTask[], {
-      homeTaskId, mainVisible,
+    // Per-item read: a visible workbench only consumes the task it is actually focused on.
+    const { unreadIds } = this.#delivery.observe(tasks as IslandTaskSnapshot[], {
+      homeTaskId,
+      workbenchFocused: this.#companion.isMainFocused(),
+      focusedTaskId: this.#companion.getFocusedTaskId(),
     });
-    this.#companion.setEnvironment(summarizeIslandEnvironment(tasks as DeliveryTask[], homeTaskId));
     if (unreadIds.length) this.#companion.markTasksUnread(unreadIds);
+    // Single proactivity provider call site: live module state runs the deterministic sweep so a
+    // settled run/commitment invalidates its offer before the next 30s scheduler tick. The store
+    // read remains the fallback only for minimal runtimes that never construct the module.
+    const activeOffers = islandActiveOffers({
+      proactivity: this.#proactivity,
+      store: this.#store,
+      now: new Date().toISOString(),
+    });
+    this.#companion.setIslandContent({
+      tasks: tasks as IslandTaskSnapshot[],
+      activeOffers,
+      dueCommitments: [],
+    });
   }
 
   syncWorkspace(urgent: boolean) {
@@ -1268,6 +1453,7 @@ export class HostApp {
       (method, schema, operation) => this.register(method, schema, operation as (input: unknown) => unknown),
       {
         lead, companion, store, agentRuntime, browserBridge,
+        onTaskViewed: taskId => this.#convergeOffersForTasks([taskId]),
         screen: this.#screen ?? undefined,
         local: this.#local ?? undefined,
         command: this.#command ?? undefined,
@@ -1306,6 +1492,88 @@ export class HostApp {
             return settings;
           },
           triggerDream: () => this.#cognitionScheduler!.triggerManual(),
+        } : undefined,
+        proactivity: this.#proactivity && this.#proactivityPreferences ? {
+          state: () => this.#proactivity!.listActiveState(),
+          updateSettings: async patch => {
+            // Save-time trust gate: added/changed MCP bindings must be enabled + trusted + read-only.
+            if (patch.mcpSources && this.#mcpStore) {
+              validateProactiveSourceBindings({
+                store: this.#mcpStore,
+                current: this.#proactivitySettings.mcpSources,
+                next: patch.mcpSources,
+              });
+            }
+            const settings = await this.#proactivityPreferences!.set(patch);
+            const wasEnabled = this.#proactivitySettings.enabled;
+            this.#proactivitySettings = settings;
+            if (wasEnabled && !settings.enabled) {
+              // Global disable aborts in-flight gate work and drops queued evaluations without
+              // touching pending Commitment rows; re-enabling resumes the normal sweep/tick loop.
+              this.#proactivityScheduler?.notifySuspend();
+            } else if (!wasEnabled && settings.enabled) {
+              void this.#proactivityScheduler?.notifyUnlock().catch(error => {
+                this.#logger?.warn('proactivity.sweep.failed', {
+                  errorName: error instanceof Error ? error.name : typeof error,
+                });
+              });
+            }
+            this.#broadcastProactivityChanged();
+            return settings;
+          },
+          cancelCommitment: commitmentId => {
+            cancelProactivityCommitment({
+              store: this.#store!, proactivity: this.#proactivity!, commitmentId,
+            });
+            const state = this.#proactivity!.listActiveState();
+            this.#broadcastProactivityChanged(state);
+            return state;
+          },
+          respondOffer: (offerId: string, action: OfferResponseAction) => {
+            // Accept/refine/dismiss all persist through the module; the host routes the intent afterwards.
+            const result = this.#proactivity!.respondToOffer(offerId, action);
+            if (result.ok) {
+              if (result.action === 'ignore') {
+                // Ignore only quiets the Tier-1 popup; the offer stays active in the queue.
+                this.#companion?.collapseOffer(result.offer.id);
+              } else if ((result.action === 'accept' || result.action === 'dismissOnce'
+                || result.action === 'muteCategory') && result.offer.taskId) {
+                // Composite convergence: a decision on a task-bound offer also clears its delivery.
+                this.#companion?.ackDelivery(result.offer.taskId);
+              }
+            }
+            this.#broadcastProactivityChanged(result.state);
+            if (result.ok) this.observeWorkspace();
+            return result;
+          },
+          consumeOffer: offerId => {
+            const current = this.#store!.proactivity.offer(offerId);
+            if (!current) throw new UserError('找不到这条主动提醒。', 404);
+            if (current.status === 'active') {
+              this.#store!.proactivity.updateOfferStatus(offerId, 'accepted', new Date().toISOString());
+            }
+            const state = this.#proactivity!.listActiveState();
+            this.#broadcastProactivityChanged(state);
+            this.observeWorkspace();
+            return state;
+          },
+          createMute: input => {
+            this.#store!.proactivity.createMute({
+              scopeKind: input.scopeKind,
+              scopeKey: input.scopeKey,
+              label: input.label,
+              durationHours: input.durationHours ?? null,
+            }, new Date());
+            const state = this.#proactivity!.listActiveState();
+            this.#broadcastProactivityChanged(state);
+            return state;
+          },
+          revokeMute: muteId => {
+            this.#store!.proactivity.revokeMute(muteId, new Date().toISOString());
+            const state = this.#proactivity!.listActiveState();
+            this.#broadcastProactivityChanged(state);
+            return state;
+          },
         } : undefined,
         mcp: this.#mcpPort(),
         openExternal: url => os.shell.openExternal(url),

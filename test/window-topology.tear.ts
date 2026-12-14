@@ -31,6 +31,8 @@ interface Snap {
   voiceActive: boolean;
   mainFocused: boolean;
   appHidden: boolean;
+  hasPending: boolean;
+  pendingDismissed: boolean;
   panelVisible: boolean;
   ignoreMouseEvents: boolean | null;
 }
@@ -49,6 +51,8 @@ class TopologyHarness {
   cursor = { x: 756, y: 20 };
   voiceActive = false;
   appHidden = false;
+  hasPending = false;
+  pendingDismissed = false;
 
   constructor() {
     this.controller = new DualWindowController({
@@ -118,6 +122,9 @@ class TopologyHarness {
     } else if (action.op === 'open_drawer') {
       this.controller.handleSurface({ action: 'open_drawer', tab: action.tab, focus: action.focus });
     } else if (action.op === 'collapse') {
+      if (this.controller.getState().surface === 'approval' && !this.controller.isMainFocused()) {
+        this.pendingDismissed = true;
+      }
       this.controller.handleSurface({ action: 'collapse' });
     } else if (action.op === 'summon') {
       this.controller.summonCommand();
@@ -128,6 +135,8 @@ class TopologyHarness {
     } else if (action.op === 'main_blur') {
       this.controller.handleMainBlur();
     } else if (action.op === 'env') {
+      if (!action.hasPending || !this.hasPending) this.pendingDismissed = false;
+      this.hasPending = action.hasPending;
       this.controller.setEnvironment({
         hasActiveTasks: action.hasActiveTasks,
         hasPendingIntervention: action.hasPending,
@@ -150,6 +159,8 @@ class TopologyHarness {
       voiceActive: this.voiceActive,
       mainFocused: this.controller.isMainFocused(),
       appHidden: this.appHidden,
+      hasPending: this.hasPending,
+      pendingDismissed: this.pendingDismissed,
       panelVisible: this.panelVisible,
       ignoreMouseEvents: this.ignoreMouseEvents,
     };
@@ -223,13 +234,18 @@ export default test<Act, Record<string, never>, { topology: typeof topologyHost 
     if (s.appHidden) {
       expect(s.panelVisible, 'app-hidden-panel-hidden').toEqual(false);
     }
-    // 5. 主窗聚焦时不得展示 hover_peek、approval 或 delivery
+    // 5. 主窗聚焦只抑制悬停预览；审批/交付/请缨是逐条待办，聚焦主窗也不得静默吞掉。
     if (s.mainFocused && !s.desktopControlActive) {
       assert(
-        s.surface !== 'hover_peek' && s.surface !== 'approval' && s.surface !== 'delivery',
-        'main-focus-suppresses-ambient-cards',
+        s.surface !== 'hover_peek',
+        'main-focus-suppresses-hover-peek',
         `mainFocused=true but surface=${s.surface}`,
       );
+    }
+    // 6. 逐条待办不可被主窗聚焦吞掉：无更高优先级遮挡且存在待处理审批时，surface 必须保持 approval。
+    if (s.mainFocused && s.hasPending && !s.pendingDismissed && !s.desktopControlActive && !s.stealth
+      && !s.voiceActive && !s.appHidden && !s.drawerOpen) {
+      expect(s.surface, 'main-focus-never-swallows-approval').toEqual('approval');
     }
   },
 });

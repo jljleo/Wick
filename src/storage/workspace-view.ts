@@ -1,6 +1,14 @@
 import type { Store } from './store.ts';
-import type { HomeDetail, HomeTaskRef, PendingAction, TaskDetail, TaskRecord, TaskStatus, TaskSummary, UsageTotals } from './workspace-contract.ts';
+import type {
+  HomeDetail, HomeTaskRef, PendingAction, TaskArtifactRef, TaskDetail, TaskOutcomeSnapshot, TaskRecord, TaskStatus,
+  TaskSummary, UsageTotals,
+} from './workspace-contract.ts';
+import { TASK_OUTCOME_MAX_ARTIFACTS, TASK_OUTCOME_SUMMARY_MAX_CHARS } from './workspace-contract.ts';
 import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
+
+export type {
+  TaskArtifactRef, TaskOutcomeSnapshot,
+} from './workspace-contract.ts';
 
 /** Capability-owned judgement of an unconfirmed external side effect; storage stays adapter-agnostic. */
 export type SideEffectReview = (run: AgentTurn | null, events: AgentStoredEvent[] | undefined) => boolean;
@@ -138,4 +146,117 @@ export function homeDetail(store: Store, homeTaskId: string, isSideEffectUncerta
     }];
   });
   return { ...detail, home: detail.task, taskRefs: refs };
+}
+
+/** Collapse whitespace and clamp to a summary budget without ever exceeding it in UTF-16 length. */
+function boundedText(value: string, maxChars: number): string {
+  const collapsed = value.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= maxChars) return collapsed;
+  // Budget by UTF-16 length so astral characters (emoji) cannot exceed the Zod `.max()` bound.
+  let bounded = '';
+  for (const char of collapsed) {
+    if (bounded.length + char.length > maxChars) break;
+    bounded += char;
+  }
+  return bounded;
+}
+
+function basename(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+/** Artifact-like evidence persisted on the Run timeline, oldest-first in event order. */
+function artifactRefs(events: AgentStoredEvent[]): TaskArtifactRef[] {
+  const refs: TaskArtifactRef[] = [];
+  for (const event of events) {
+    for (const attachment of event.screenAttachments ?? []) {
+      if (attachment.path) {
+        refs.push({ kind: 'screenshot', name: boundedText(attachment.label, 200) || basename(attachment.path),
+          relativePath: attachment.path, at: event.at });
+      }
+    }
+    const browserScreenshot = event.browserAction?.screenshot;
+    if (browserScreenshot) {
+      refs.push({ kind: 'screenshot', name: '网页截图', relativePath: browserScreenshot, at: event.at });
+    }
+    const fileAction = event.localFileAction;
+    if (fileAction?.outcome === 'completed' && ['write', 'edit'].includes(fileAction.action)) {
+      const path = fileAction.path ?? fileAction.absolutePath;
+      if (path) {
+        refs.push({ kind: 'file', name: boundedText(basename(path), 200) || '本地文件',
+          relativePath: fileAction.path ?? null, at: event.at });
+      }
+    }
+    const logPath = event.commandAction?.logPath;
+    if (logPath) {
+      refs.push({ kind: 'report', name: boundedText(basename(logPath), 200) || '命令日志',
+        relativePath: logPath, at: event.at });
+    }
+  }
+  return refs;
+}
+
+/**
+ * Read-only "what happened in this Task?" projection: latest Run conclusion, blocking Intervention reason and
+ * delivered Artifacts. It never writes, starts a Run, calls a model or opens an Approval; ProactivityModule
+ * reuses it for `TaskSettled` / `CommitmentDue` evidence.
+ */
+export function readTaskOutcome(
+  store: Store,
+  taskId: string,
+  isSideEffectUncertain: SideEffectReview,
+  options: { queued?: boolean; maxSummaryChars?: number; maxArtifacts?: number } = {},
+): TaskOutcomeSnapshot {
+  const summary = taskSummary(store, taskId, isSideEffectUncertain, options.queued === undefined
+    ? undefined : { queued: options.queued });
+  const maxSummaryChars = Math.max(1, Math.min(options.maxSummaryChars ?? TASK_OUTCOME_SUMMARY_MAX_CHARS,
+    TASK_OUTCOME_SUMMARY_MAX_CHARS));
+  const maxArtifacts = Math.max(0, Math.min(options.maxArtifacts ?? TASK_OUTCOME_MAX_ARTIFACTS,
+    TASK_OUTCOME_MAX_ARTIFACTS));
+  const latest = summary.latestRun;
+  const pending = summary.pending[0];
+  const pendingReason = pending
+    ? boundedText(pending.approval?.actionSummary ?? pending.plan?.summary ?? pending.request?.prompt ?? '',
+      maxSummaryChars) || null
+    : null;
+  let outcomeSummary: string;
+  if (!latest) outcomeSummary = '尚未执行';
+  else if (pendingReason) outcomeSummary = `等待处理：${pendingReason}`;
+  else if (latest.status === 'succeeded') outcomeSummary = latest.result?.trim() || '已完成';
+  else if (latest.status === 'failed') outcomeSummary = latest.error?.trim() || '执行失败';
+  else if (latest.status === 'cancelled') outcomeSummary = latest.error?.trim() || '已取消';
+  else if (latest.status === 'interrupted') outcomeSummary = latest.error?.trim() || '已中断';
+  else outcomeSummary = '正在执行';
+  if (summary.browserOutcomeUncertain) outcomeSummary = `${outcomeSummary}（浏览器结果未经确认）`;
+
+  const sessionIds = summary.participants.map(member => member.sessionId);
+  // participantHistory is the existing batched read (newest 500 events per Task), so the 12 references really
+  // are the most recent ones without a per-Task message scan.
+  const events = sessionIds.length ? store.agents.participantHistory(sessionIds).events : [];
+  const all = artifactRefs(events);
+  const seen = new Set<string>();
+  const artifacts: TaskArtifactRef[] = [];
+  for (let index = all.length - 1; index >= 0 && artifacts.length < maxArtifacts; index -= 1) {
+    const ref = all[index]!;
+    const key = `${ref.kind}\u0000${ref.relativePath ?? ref.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    artifacts.push(ref);
+  }
+  const artifactCount = new Set(all.map(ref => `${ref.kind}\u0000${ref.relativePath ?? ref.name}`)).size;
+
+  return {
+    taskId: summary.id,
+    title: summary.title,
+    status: summary.status,
+    archived: summary.archivedAt !== null,
+    updatedAt: summary.updatedAt,
+    latestRunId: latest?.id ?? null,
+    latestRunStatus: latest?.status ?? null,
+    outcomeSummary: boundedText(outcomeSummary, maxSummaryChars),
+    pendingReason,
+    browserOutcomeUncertain: summary.browserOutcomeUncertain,
+    artifactCount,
+    artifacts,
+  };
 }

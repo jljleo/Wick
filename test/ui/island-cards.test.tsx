@@ -4,8 +4,10 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { PlanEvent } from '../../src/storage/domain.ts';
 import type { TaskSummary } from '../../src/storage/workspace-contract.ts';
+import type { ProjectedOfferCard } from '../../src/electron/island-projector.ts';
 import { IslandApprovalCard } from '../../src/renderer/companion/IslandApprovalCard.tsx';
 import { IslandDeliveryCard } from '../../src/renderer/companion/IslandDeliveryCard.tsx';
+import { IslandOfferCard } from '../../src/renderer/companion/IslandOfferCard.tsx';
 import { IslandQuickLook } from '../../src/renderer/companion/IslandQuickLook.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
 import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
@@ -68,6 +70,12 @@ function markUnread(fake: FakeGoalLeadBridge, taskId: string) {
     fake.companionState.unreadTaskIds = [taskId];
     fake.emitCompanionEvent({ kind: 'state', state: structuredClone(fake.companionState) });
   });
+}
+
+function projectedOffer(fake: FakeGoalLeadBridge): ProjectedOfferCard {
+  const card = fake.companionState.projection.focusCard;
+  if (card?.kind !== 'offer') throw new Error('测试预设未投影出请缨卡');
+  return card.offer;
 }
 
 describe('IslandApprovalCard', () => {
@@ -679,6 +687,147 @@ describe('IslandDeliveryCard', () => {
     render(<IslandDeliveryCard />);
     expect(await screen.findByRole('img', { name: '交付截图' })).toBeInTheDocument();
     await waitFor(() => expect(fake.recordCalls('getTaskScreenshot')).toHaveLength(3));
+  });
+});
+
+describe('IslandOfferCard', () => {
+  test('展示理由与预览、最多两个动作加先不用，接受后只按 outcome 路由', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const task = fake.seedTask({ title: '材料对比', status: 'succeeded' });
+    const offerRecord = fake.seedOffer({
+      taskId: task.id,
+      title: '起草澄清',
+      reason: '两份材料仍有分歧',
+      preview: '生成一段一句话澄清',
+      category: 'contract-review',
+      actions: [
+        { id: 'draft', label: '起草', kind: 'dispatch_task', taskId: task.id, prompt: '起草一句澄清' },
+        { id: 'open', label: '查看原任务', kind: 'open_workbench', taskId: task.id },
+      ],
+    });
+    const onOpenQueue = vi.fn();
+
+    await mount(fake, (
+      <IslandOfferCard offer={projectedOffer(fake)} overflowCount={2} onOpenQueue={onOpenQueue} />
+    ));
+
+    expect(screen.getByTestId('island-offer-card')).toHaveAccessibleName('主动提醒');
+    expect(screen.getByText('起草澄清')).toBeInTheDocument();
+    expect(screen.getByText('两份材料仍有分歧')).toBeInTheDocument();
+    expect(screen.getByTestId('island-offer-preview')).toHaveTextContent('生成一段一句话澄清');
+    expect(screen.getByRole('button', { name: '先不用' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '起草' })).toHaveClass('is-primary');
+    expect(screen.getByRole('button', { name: '查看原任务' })).toBeInTheDocument();
+
+    const badge = screen.getByTestId('island-overflow-badge');
+    expect(badge).toHaveTextContent('+2 项');
+    await userEvent.click(badge);
+    expect(onOpenQueue).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByRole('button', { name: '在工作台打开任务' }));
+    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench', taskId: task.id }]);
+
+    await userEvent.click(screen.getByRole('button', { name: '起草' }));
+    await waitFor(() => expect(fake.recordCalls('proactivityRespondOffer').at(-1)).toEqual([
+      { offerId: offerRecord.id, action: { kind: 'accept', actionId: 'draft' } },
+    ]));
+    await waitFor(() => expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([
+      { view: 'workbench', taskId: task.id },
+    ]));
+    expect(useAppStore.getState().proactivity?.activeOffers).toHaveLength(0);
+  });
+
+  test('先不用只撤回本条请缨，不写静音', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const task = fake.seedTask({ title: '撤回对象', status: 'succeeded' });
+    const offer = fake.seedOffer({ taskId: task.id, title: '撤销请缨', reason: '证据已过期', category: 'review' });
+
+    await mount(fake, <IslandOfferCard offer={projectedOffer(fake)} />);
+    await userEvent.click(screen.getByRole('button', { name: '先不用' }));
+    await waitFor(() => expect(fake.recordCalls('proactivityRespondOffer').at(-1)).toEqual([
+      { offerId: offer.id, action: { kind: 'dismissOnce' } },
+    ]));
+    expect(fake.recordCalls('proactivityCreateMute')).toHaveLength(0);
+    expect(useAppStore.getState().proactivity?.activeMutes).toHaveLength(0);
+  });
+
+  test('··· 菜单提供微调与 24 小时静音，ESC 只关闭菜单不收起卡片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const task = fake.seedTask({ title: '菜单对象', status: 'succeeded' });
+    const offer = fake.seedOffer({
+      taskId: task.id,
+      title: '菜单请缨',
+      reason: '需要你决定',
+      category: 'contract-review',
+    });
+
+    await mount(fake, <IslandOfferCard offer={projectedOffer(fake)} />);
+    await userEvent.click(screen.getByTestId('island-offer-more-trigger'));
+    expect(await screen.findByRole('menu', { name: '提醒操作' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '微调后再做' })).toBeInTheDocument();
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '提醒操作' })).not.toBeInTheDocument());
+    expect(fake.recordCalls('collapseCompanionOffer')).toHaveLength(0);
+    expect(screen.getByTestId('island-offer-card')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('island-offer-more-trigger'));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '今天别提醒此类' }));
+    await waitFor(() => expect(fake.recordCalls('proactivityRespondOffer').at(-1)).toEqual([
+      {
+        offerId: offer.id,
+        action: {
+          kind: 'muteCategory',
+          scopeKind: 'category',
+          scopeKey: 'contract-review',
+          label: 'contract-review',
+          durationHours: 24,
+        },
+      },
+    ]));
+    const mute = useAppStore.getState().proactivity?.activeMutes[0];
+    expect(mute).toMatchObject({ scopeKind: 'category', scopeKey: 'contract-review' });
+    expect(mute?.expiresAt).toEqual(expect.any(String));
+  });
+
+  test('以后别提醒此类写入永久静音，菜单项保持单层可键盘到达', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const task = fake.seedTask({ title: '永久静音对象', status: 'succeeded' });
+    const offer = fake.seedOffer({ taskId: task.id, title: '永久静音', reason: '不想再看到', category: 'review' });
+
+    await mount(fake, <IslandOfferCard offer={projectedOffer(fake)} />);
+    await userEvent.click(screen.getByTestId('island-offer-more-trigger'));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '以后别提醒此类' }));
+    await waitFor(() => expect(fake.recordCalls('proactivityRespondOffer').at(-1)).toEqual([
+      {
+        offerId: offer.id,
+        action: {
+          kind: 'muteCategory',
+          scopeKind: 'category',
+          scopeKey: 'review',
+          label: 'review',
+          durationHours: null,
+        },
+      },
+    ]));
+    expect(useAppStore.getState().proactivity?.activeMutes[0]?.expiresAt).toBeNull();
+  });
+
+  test('应答失败保留卡片并显示可读错误', async () => {
+    const fake = new FakeGoalLeadBridge();
+    const task = fake.seedTask({ title: '失败对象', status: 'succeeded' });
+    fake.seedOffer({
+      taskId: task.id,
+      title: '失败请缨',
+      reason: '会失败',
+      actions: [{ id: 'draft', label: '起草澄清', kind: 'dispatch_task', taskId: task.id, prompt: '起草' }],
+    });
+    fake.setNextCallError('proactivityRespondOffer', { code: 'GOALLEAD_409', message: '这条主动提醒已经结束。' });
+
+    await mount(fake, <IslandOfferCard offer={projectedOffer(fake)} />);
+    await userEvent.click(screen.getByRole('button', { name: '起草澄清' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('这条主动提醒已经结束。');
+    expect(screen.getByTestId('island-offer-card')).toBeInTheDocument();
   });
 });
 

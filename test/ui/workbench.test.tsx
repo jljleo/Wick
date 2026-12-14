@@ -1198,3 +1198,39 @@ test('后台有任务运行时，工作台新建草稿仍可提交并进入队�
   expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '排队执行的新草稿任务' });
   await waitFor(() => expect(useAppStore.getState().workspace?.tasks.find(item => item.title === '排队执行的新草稿任务')?.status).toBe('queued'));
 });
+
+test('C07-2 工作台只上报当前查看的任务，窗口聚焦与卸载都按逐条已读处理', async () => {
+  const fake = new FakeGoalLeadBridge(); configure(fake);
+  const taskA = fake.seedTask({ title: '任务 A', status: 'succeeded' });
+  const taskB = fake.seedTask({ title: '任务 B', status: 'succeeded' });
+  uninstall = fake.installAsWindowGlobal();
+  await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+  fake.companionState.unreadTaskIds = [taskA.id, taskB.id];
+
+  const view = render(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} />);
+  await waitFor(() => expect(fake.recordCalls('setCompanionFocusTask').at(-1)).toEqual([{ taskId: null }]));
+  // 仅工作台窗口聚焦、未选中任务时不得清空任何未读交付。
+  expect(fake.companionState.unreadTaskIds).toEqual([taskA.id, taskB.id]);
+
+  view.rerender(<WorkbenchView selectedTaskId={taskA.id} onSelectTask={() => {}} onOpenSettings={() => {}} />);
+  await waitFor(() => expect(fake.recordCalls('setCompanionFocusTask').at(-1)).toEqual([{ taskId: taskA.id }]));
+  expect(fake.companionState.unreadTaskIds).toEqual([taskB.id]);
+
+  view.rerender(<WorkbenchView selectedTaskId={taskB.id} onSelectTask={() => {}} onOpenSettings={() => {}} />);
+  await waitFor(() => expect(fake.recordCalls('setCompanionFocusTask').at(-1)).toEqual([{ taskId: taskB.id }]));
+  expect(fake.companionState.unreadTaskIds).toBeUndefined();
+
+  view.rerender(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} />);
+  await waitFor(() => expect(fake.recordCalls('setCompanionFocusTask').at(-1)).toEqual([{ taskId: null }]));
+
+  const callsBeforeUnmount = fake.recordCalls('setCompanionFocusTask').length;
+  view.unmount();
+  await waitFor(() => expect(fake.recordCalls('setCompanionFocusTask').length).toBeGreaterThan(callsBeforeUnmount));
+  expect(fake.recordCalls('setCompanionFocusTask').at(-1)).toEqual([{ taskId: null }]);
+  // 只上报被查看的那一个任务，绝不把整组未读一起清除。
+  for (const [input] of fake.recordCalls('setCompanionFocusTask') as [{ taskId: string | null }][]) {
+    expect(Array.isArray(input)).toBe(false);
+    expect(Object.keys(input)).toEqual(['taskId']);
+    expect([null, taskA.id, taskB.id]).toContain(input.taskId);
+  }
+});

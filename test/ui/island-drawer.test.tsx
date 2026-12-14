@@ -816,4 +816,201 @@ describe('WALLA island drawer', () => {
     expect(input).toHaveValue('失焦也保留');
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
   });
+
+  test('+N 角标打开任务 Tab 的置顶三分组队列，任意条目可直达工作台', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const sessionId = crypto.randomUUID();
+    const approvalTask = fake.seedTask({
+      title: '审批事项',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      pending: [{
+        sessionId,
+        agentName: 'WALLA',
+        request: null,
+        plan: {
+          planId: crypto.randomUUID(), revision: 1, change: 'minor', summary: '审批说明',
+          details: '详情', reason: '原因', basis: '依据', phase: 'proposed',
+        },
+      }],
+    });
+    const deliveryTask = fake.seedTask({
+      title: '交付事项',
+      status: 'succeeded',
+      action: '已完成',
+      updatedAt: '2026-01-01T00:01:00.000Z',
+    });
+    fake.companionState.unreadTaskIds = [deliveryTask.id];
+    fake.seedOffer({
+      taskId: deliveryTask.id,
+      title: '合并请缨',
+      reason: '同一任务的余波',
+      actions: [{ id: 'inspect', label: '查看', kind: 'open_workbench', taskId: deliveryTask.id }],
+    });
+    const standalone = fake.seedOffer({
+      taskId: null,
+      title: '独立请缨',
+      reason: '别处的潜在收益',
+    });
+    fake.refreshIslandSurface();
+    await mountCompanion(fake);
+
+    const badge = screen.getByTestId('island-overflow-badge');
+    expect(badge).toHaveTextContent('+2 项');
+    await userEvent.click(badge);
+    await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([
+      { action: 'open_drawer', tab: 'tasks', focus: true },
+    ]));
+
+    const tasksTab = await screen.findByRole('button', { name: '任务 2' });
+    expect(tasksTab).toHaveAttribute('aria-pressed', 'true');
+    const queue = screen.getByTestId('island-grouped-queue');
+    expect(within(queue).getByRole('group', { name: '审批' })).toHaveTextContent('审批事项');
+    expect(within(queue).getByRole('group', { name: '交付' })).toHaveTextContent('交付事项');
+    const offersGroup = within(queue).getByRole('group', { name: '请缨' });
+    expect(offersGroup).toHaveTextContent('独立请缨');
+    expect(offersGroup).not.toHaveTextContent('合并请缨');
+    const taskList = screen.getByLabelText('工作任务');
+    expect(queue.compareDocumentPosition(taskList) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await userEvent.click(within(queue).getByRole('button', { name: '交付事项：在工作台打开' }));
+    await waitFor(() => expect(fake.recordCalls('ackCompanionDelivery').at(-1)).toEqual([{ taskId: deliveryTask.id }]));
+    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench', taskId: deliveryTask.id }]);
+
+    await userEvent.click(within(queue).getByRole('button', { name: '审批事项：在工作台打开' }));
+    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench', taskId: approvalTask.id }]);
+
+    await userEvent.click(within(queue).getByRole('button', { name: '独立请缨：在工作台打开' }));
+    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench' }]);
+    expect(standalone.taskId).toBeNull();
+
+    const toggle = within(queue).getByRole('button', { name: /待看队列/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('group', { name: '审批' })).not.toBeInTheDocument();
+  });
+
+  test('微调后再做切到对话 Tab、预填可取消的引用条且绝不自动发送', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const task = fake.seedTask({ title: '材料对比', status: 'succeeded', action: '发现分歧' });
+    const offer = fake.seedOffer({
+      taskId: task.id,
+      title: '起草澄清',
+      reason: '两份材料仍有分歧',
+      preview: '给出一句话澄清',
+      actions: [{
+        id: 'draft', label: '起草澄清', kind: 'dispatch_task', taskId: task.id, prompt: '给出一句话澄清',
+      }],
+    });
+    await mountCompanion(fake);
+    expect(screen.getByTestId('island-offer-card')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('island-offer-more-trigger'));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '微调后再做' }));
+
+    await waitFor(() => expect(fake.recordCalls('proactivityRespondOffer').at(-1)).toEqual([
+      { offerId: offer.id, action: { kind: 'refine' } },
+    ]));
+    await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([
+      { action: 'open_drawer', tab: 'chat', focus: true },
+    ]));
+
+    const bar = await screen.findByTestId('island-offer-refine-bar');
+    expect(bar).toHaveTextContent('引用提醒');
+    expect(bar).toHaveTextContent('起草澄清');
+    expect(fake.proactivitySnapshot.activeOffers.some(item => item.id === offer.id)).toBe(true);
+    expect(screen.getByRole('button', { name: '对话' })).toHaveAttribute('aria-pressed', 'true');
+    const input = screen.getByTestId('companion-command-input');
+    expect(input).toHaveValue('给出一句话澄清');
+    expect(screen.getByLabelText('继续追问：材料对比')).toBe(input);
+
+    // 预填不是执行：直到用户发送前没有任何消息、任务或静音被写入。
+    expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(fake.recordCalls('proactivityCreateMute')).toHaveLength(0);
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({
+      taskId: task.id,
+      text: '给出一句话澄清',
+    });
+    await waitFor(() => expect(fake.recordCalls('proactivityConsumeOffer').at(-1)).toEqual([
+      { offerId: offer.id },
+    ]));
+    await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
+    expect(screen.queryByTestId('island-offer-refine-bar')).not.toBeInTheDocument();
+  });
+
+  test('独立 Offer 的微调发送后服务端收敛，不会立即重弹同一张卡', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const offer = fake.seedOffer({
+      taskId: null,
+      title: '独立提醒',
+      reason: '外部信号仍未处理',
+      preview: '给我一句话澄清',
+      actions: [{ id: 'ask', label: '问一句', kind: 'dispatch_home', prompt: '给我一句话澄清' }],
+    });
+    await mountCompanion(fake);
+    await userEvent.click(screen.getByTestId('island-offer-more-trigger'));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '微调后再做' }));
+    await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([
+      { action: 'open_drawer', tab: 'chat', focus: true },
+    ]));
+    expect(await screen.findByTestId('island-offer-refine-bar')).toHaveTextContent('独立提醒');
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    await waitFor(() => expect(fake.recordCalls('proactivityConsumeOffer').at(-1)).toEqual([
+      { offerId: offer.id },
+    ]));
+    expect(screen.queryByTestId('island-offer-refine-bar')).not.toBeInTheDocument();
+    expect(fake.proactivitySnapshot.activeOffers).toHaveLength(0);
+  });
+
+  test('Offer 被撤回时微调引用自动清空', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const offer = fake.seedOffer({
+      taskId: null,
+      title: '失效提醒',
+      reason: '证据已变化',
+      preview: '拟一句话',
+      actions: [{ id: 'ask', label: '问一句', kind: 'dispatch_home', prompt: '拟一句话' }],
+    });
+    await mountCompanion(fake);
+    await userEvent.click(screen.getByTestId('island-offer-more-trigger'));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '微调后再做' }));
+    expect(await screen.findByTestId('island-offer-refine-bar')).toBeInTheDocument();
+
+    fake.invalidateOffer(offer.id);
+    await waitFor(() => expect(screen.queryByTestId('island-offer-refine-bar')).not.toBeInTheDocument());
+    expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
+  });
+
+  test('收起抽屉会清空微调引用，且不会发送任何消息', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    const offer = fake.seedOffer({
+      taskId: null,
+      title: '收起提醒',
+      reason: '仍需决定',
+      preview: '拟一句话',
+      actions: [{ id: 'ask', label: '问一句', kind: 'dispatch_home', prompt: '拟一句话' }],
+    });
+    await mountCompanion(fake);
+    await userEvent.click(screen.getByTestId('island-offer-more-trigger'));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '微调后再做' }));
+    expect(await screen.findByTestId('island-offer-refine-bar')).toBeInTheDocument();
+
+    await fake.setCompanionSurface({ action: 'collapse' });
+    await waitFor(() => expect(screen.queryByTestId('island-offer-refine-bar')).not.toBeInTheDocument());
+    expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+    expect(fake.proactivitySnapshot.activeOffers.some(item => item.id === offer.id)).toBe(true);
+  });
 });

@@ -13,6 +13,7 @@ import { SettingRow, SettingSection } from '../components/ui/setting-row.tsx';
 import { SegmentedTabsList, SegmentedTabsTrigger, Tabs } from '../components/ui/tabs.tsx';
 import { Switch } from '../components/ui/switch.tsx';
 import { useAppStore } from '../store/app-store.ts';
+import { ProactivitySection } from './ProactivitySection.tsx';
 
 type Preference = CognitionInspectionSnapshot['preferences'][number];
 type Scope = Preference['scope'];
@@ -427,6 +428,8 @@ export function CognitionPanel({ onSelectTask }: { onSelectTask: (taskId: string
             </div>
           )}
         </SettingSection>
+
+        <ProactivitySection />
       </div>
 
       <AlertDialog open={retractTarget !== null} onOpenChange={open => { if (!open) setRetractTarget(null); }}>
