@@ -19,8 +19,8 @@ _Avoid_: Tool, Feature, Plugin, Module
 _Avoid_: Terminal, Shell Access, Script Runner, 脚本执行
 
 **MCP Server**:
-通过标准 Model Context Protocol 向 WALLA 提供外部工具生态的本地 `stdio` 或远程 `Streamable HTTP` 服务连接；仅在 `Task` 首次调用时经主进程共享连接池按需懒加载，凭据由主进程安全存储且永不回显。
-_Avoid_: Plugin, Integration, Remote Tool, Extension
+归属外部扩展 **Capability**、通过标准 Model Context Protocol 接入 **WALLA** 的本地 `stdio` 或远程 `Streamable HTTP` 扩展服务连接；配置或可用能力清单变更时需经用户重新确认，凭据永不回显。
+_Avoid_: Plugin, Integration, Remote Tool, Extension, Connector
 
 **Skill**:
 可复用的做事方法包（由流程说明及可选参考资料或脚本组成），用于指导 WALLA 组合多项 Capability 完成某类常见工作。
@@ -29,10 +29,6 @@ _Avoid_: Tool, Prompt, Macro, Command
 **Tool**:
 仅供底层模型调用的原子操作单位，属于工程实现层概念，不作为面向普通用户管理的对象暴露。
 _Avoid_: Capability, Skill
-
-**MCP Server**:
-面向用户的外部扩展能力服务配置与受控连接实例，归属外部扩展 **Capability**，在配置或可用能力清单变更时需经用户重新确认。
-_Avoid_: Plugin, Integration, Connector
 
 ### Work & Lifecycle
 
@@ -83,3 +79,7 @@ _Avoid_: Schedule, Cron Job, Reminder, Intervention
 **Offer**:
 WALLA 基于新事实提出的可忽略主动请缨（含依据、1–2 个具体动作、交付预览与失效条件），不阻塞原 `Task`、未选择绝不自动执行；接受后仅转交 `Home`/`Task` 执行并完整保留原有 `Approval` 授权红线。
 _Avoid_: Notification, Toast, Push, Alert, Intervention
+
+**Mute Rule**:
+用户为特定类别或限时范围的主动 **Offer** 设定的确定性静音边界（如「今天别提醒评审」或「以后别提醒此类」），到期自动恢复且随时可撤销，永不屏蔽阻塞型 **Intervention**。
+_Avoid_: Blacklist, DND, Snooze, Retraction, Blocklist
