@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership (when parallel or multi-agent):**
 - **Owned**: `src/storage/workspace-view.ts`（新增共享只读结论摘要函数）、`src/core/agent-contract.ts`（扩展 `PeerAction` 的 `inspect_task` 与返回结构）、`src/core/home-orchestration-tools.ts`（升级 `list_tasks` 说明并新增只读 `inspect_task` 工具）、`src/core/workbench.ts`（路由 `list_tasks` 与 `inspect_task` 的只读投影）、相关测试文件（如 `test/home-handoff.test.ts` 与既有 `test/workspace.test.ts` / `test/contracts.test.ts`）。

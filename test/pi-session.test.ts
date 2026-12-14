@@ -144,7 +144,7 @@ test('Home 角色只暴露网页与编排工具，系统提示词静态且不含
       requested.push(action);
       if (action.kind === 'dispatch_tasks') return { kind: 'dispatch_tasks', tasks: [{ taskId, title: '资料核对', status: 'running' }] };
       if (action.kind === 'continue_task') return { kind: 'continue_task', taskId, title: '资料核对', runId: randomUUID(), status: 'running' };
-      if (action.kind === 'list_tasks') return { kind: 'list_tasks', tasks: [{ taskId, title: '资料核对', status: 'running', updatedAt: new Date().toISOString() }] };
+      if (action.kind === 'list_tasks') return { kind: 'list_tasks', tasks: [{ taskId, title: '资料核对', status: 'running', updatedAt: new Date().toISOString(), outcomeSummary: '正在核对三个来源。', artifactCount: 0 }] };
       throw new Error('unexpected peer request');
     }, f.runtime);
     f.faux.setResponses([

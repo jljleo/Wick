@@ -4,12 +4,13 @@ import { eventSchema, messageSchema, planSchema, userAnswerSchema, userRequestSc
 import { piModelSelectionSchema, piExecutionSettingsSchema } from '../pi/pi-contract.ts';
 import { modelFailureSchema } from '../pi/model-failure.ts';
 import { cognitionActionSchema } from './cognition-contract.ts';
+import { taskOutcomeSnapshotSchema } from '../storage/workspace-contract.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 
 export const agentRoleSchema = z.enum(['home', 'task']);
 export type AgentRole = z.infer<typeof agentRoleSchema>;
-export const HOME_ORCHESTRATION_TOOL_IDS = ['dispatch_tasks', 'continue_task', 'list_tasks'] as const;
+export const HOME_ORCHESTRATION_TOOL_IDS = ['dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task'] as const;
 
 export const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 export const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
@@ -76,9 +77,20 @@ export const peerActionSchema = z.discriminatedUnion('kind', [
     prompt: z.string().trim().min(1).max(20000), summary: z.string().max(4000).optional() }).strict(),
   z.object({ kind: z.literal('list_tasks'), limit: z.number().int().min(1).max(20).optional(),
     includeArchived: z.boolean().optional() }).strict(),
+  z.object({ kind: z.literal('inspect_task'), taskId: z.uuid() }).strict(),
   z.object({ kind: z.literal('cognition'), command: cognitionActionSchema }).strict(),
 ]);
 export type PeerAction = z.infer<typeof peerActionSchema>;
+/** Linked one-off Commitment reference; Ticket 03 fills this from `commitments`. */
+export const taskCommitmentRefSchema = z.object({
+  commitmentId: z.uuid(), summary: z.string().max(400), status: z.string().min(1).max(40),
+}).strict();
+export type TaskCommitmentRef = z.infer<typeof taskCommitmentRefSchema>;
+/** Linked active Offer reference; Ticket 03 fills this from `proactive_offers`. */
+export const taskOfferRefSchema = z.object({
+  offerId: z.uuid(), title: z.string().max(200), status: z.string().min(1).max(40),
+}).strict();
+export type TaskOfferRef = z.infer<typeof taskOfferRefSchema>;
 export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('plan'), planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }).strict(),
   z.object({ kind: z.literal('user_input'), requestId: z.uuid(), answer: userAnswerSchema }).strict(),
@@ -92,8 +104,14 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
     runId: z.uuid(), status: z.string().min(1).max(40) }).strict(),
   z.object({ kind: z.literal('list_tasks'), tasks: z.array(z.object({
     taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),
-    updatedAt: z.string(),
+    updatedAt: z.string(), outcomeSummary: z.string().max(400), artifactCount: z.number().int().nonnegative(),
   }).strict()).max(20) }).strict(),
+  z.object({
+    kind: z.literal('inspect_task'),
+    task: taskOutcomeSnapshotSchema,
+    commitments: z.array(taskCommitmentRefSchema).max(20),
+    offers: z.array(taskOfferRefSchema).max(20),
+  }).strict(),
   z.object({
     kind: z.literal('cognition'),
     ok: z.boolean(),

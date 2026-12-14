@@ -20,7 +20,7 @@ import { ExecutionScheduler } from './execution-scheduler.ts';
 import { interventionPrompt } from '../storage/workspace-contract.ts';
 import { HOME_TASK_TITLE } from '../storage/workspace-contract.ts';
 import type { HomeDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, WorkspaceSnapshot } from '../storage/workspace-contract.ts';
-import { homeDetail, taskDetail, taskSummary } from '../storage/workspace-view.ts';
+import { homeDetail, readTaskOutcome, taskDetail, taskSummary } from '../storage/workspace-view.ts';
 import type { SideEffectReview } from '../storage/workspace-view.ts';
 import { listAgentSkills } from '../pi/agent-skills.ts';
 import { readSavedSessionUsage } from '../storage/saved-session-usage.ts';
@@ -1488,8 +1488,8 @@ export class Workbench {
     const member = this.#store.workspace.forSession(sessionId);
     if (!member) throw new UserError('当前任务已经删除。', 404);
     const home = this.#store.workspace.task(member.taskId).home;
-    if (['dispatch_tasks', 'continue_task', 'list_tasks'].includes(action.kind) && !home) {
-      throw new UserError('只有专属对话可以调度后台任务。', 403);
+    if (['dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task'].includes(action.kind) && !home) {
+      throw new UserError('只有专属对话可以调度或查看后台任务。', 403);
     }
     if (action.kind !== 'plan' && action.kind !== 'user_input') {
       signal.throwIfAborted();
@@ -1521,12 +1521,29 @@ export class Workbench {
     }
     if (action.kind === 'list_tasks') {
       const tasks = this.#store.workspace.workTasks()
+        .filter(task => !task.home)
         .filter(task => action.includeArchived || task.archivedAt === null)
         .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
         .slice(0, action.limit ?? 10)
-        .map(task => ({ taskId: task.id, title: task.title, status: this.getTask(task.id).task.status,
-          updatedAt: task.updatedAt }));
+        .map(task => {
+          const outcome = readTaskOutcome(this.#store, task.id, this.#outcomes,
+            { queued: this.#queued.some(entry => entry.taskId === task.id) });
+          return { taskId: task.id, title: task.title, status: outcome.status, updatedAt: task.updatedAt,
+            outcomeSummary: outcome.outcomeSummary, artifactCount: outcome.artifactCount };
+        });
       return { kind: 'list_tasks', tasks };
+    }
+    if (action.kind === 'inspect_task') {
+      const target = this.#store.workspace.task(action.taskId);
+      if (target.home) throw new UserError('不能查看专属对话自身的任务结论。', 400);
+      return {
+        kind: 'inspect_task',
+        task: readTaskOutcome(this.#store, target.id, this.#outcomes,
+          { queued: this.#queued.some(entry => entry.taskId === target.id) }),
+        // Ticket 03 fills these read-only slots from `commitments` / `proactive_offers`.
+        commitments: [],
+        offers: [],
+      };
     }
     if (action.kind === 'plan') {
       return this.#interventions.awaitPlan({ taskId: member.taskId, sessionId, runId }, action.plan);
