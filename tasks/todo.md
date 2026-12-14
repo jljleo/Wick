@@ -1,10 +1,10 @@
 # WALLA 当前任务、路线与延后债务
 
-> 唯一进度与债务真源；当前处于 **阶段 C（守约、一次性 `Commitment`、可忽略 `Offer`、限时/持久 `Mute Rule`、只读 MCP 外部信号源、灵动岛三层容量投影与工作台「WALLA 眼中的我」控制面）已完成收口** 边界（`stage-c/proactivity` 集成分支；6 层目标架构见 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md)，早期里程碑与审计过程留存在 Git 历史）。
+> 唯一进度与债务真源；当前处于 **阶段 C（守约、一次性 `Commitment`、可忽略 `Offer`、限时/持久 `Mute Rule`、只读 MCP 外部信号源、灵动岛三层容量投影与工作台「WALLA 眼中的我」控制面）已合并入 `main`** 边界（6 层目标架构见 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md)，早期里程碑与审计过程留存在 Git 历史）。
 
 ## 当前基线与待人工真机项
 
-- **当前验证基线（2026-12-15，阶段 C 收口 + 两轮复审修复，`stage-c/proactivity`）**：SQLite 为 `SCHEMA_VERSION = 10`（新增 `commitments` / `proactive_offers` / `proactive_mutes` 三表与 `data/proactivity-settings.json`，`data/pi/*` 与 `usage_records` 零损）、`src/electron/csp.mjs` 未放宽（生产态 `connect-src 'none'`）、`pi-session-worker` 保持 `noTools: 'builtin'`、无新增运行时依赖（`@modelcontextprotocol/sdk` 仍由 `npm run check:ui` 机械限定为仅 `src/mcp/` 可导入）。阶段 C 验收快照（含两轮双轴复审修复，第二轮覆盖取证边界、MCP 恢复、refine 收敛、坏行宽读与 UI 契约）：`npm run check`、`npm run build`、UI 单测 `376/376`（23 文件）、Node/Electron 全量 `887/887`（0 skipped）、`test:tear`（TEAR `14/14` 各 300 runs + PBT `9/9`）、`scripts/ui-smoke.mjs` 串行四跑（`workbench` × `cognition` × 暗/亮双主题，`ok:true`、零 console/page error，证据在 `work/verify-evidence/stage-c-02/`、`stage-c-review-fixes-{cognition,workbench}/` 与 `review-fixes-r2/`）：新增 `island-offer`、`island-delivery-merged-offer`、`island-queue`、`proactivity` 截图；`test/stage-c-integration.test.ts` 7/7 覆盖晨间交接、跨重启守约四态、`ignore`/`dismissOnce`/`muteCategory` 不屏蔽 `Approval`、`accept` 经 Workbench 审批红线与同任务合卡在确认/查看/动作后的双向收敛。
+- **当前验证基线（2026-12-15，阶段 C 合并入 `main` + 两轮复审修复）**：SQLite 为 `SCHEMA_VERSION = 10`（新增 `commitments` / `proactive_offers` / `proactive_mutes` 三表与 `data/proactivity-settings.json`，`data/pi/*` 与 `usage_records` 零损）、`src/electron/csp.mjs` 未放宽（生产态 `connect-src 'none'`）、`pi-session-worker` 保持 `noTools: 'builtin'`、无新增运行时依赖（`@modelcontextprotocol/sdk` 仍由 `npm run check:ui` 机械限定为仅 `src/mcp/` 可导入）。阶段 C 验收快照（含两轮双轴复审修复，第二轮覆盖取证边界、MCP 恢复、refine 收敛、坏行宽读与 UI 契约）：`npm run check`、`npm run build`、UI 单测 `376/376`（23 文件）、Node/Electron 全量 `887/887`（0 skipped）、`test:tear`（TEAR `14/14` 各 300 runs + PBT `9/9`）、`scripts/ui-smoke.mjs` 串行四跑（`workbench` × `cognition` × 暗/亮双主题，`ok:true`、零 console/page error，证据在 `work/verify-evidence/stage-c-02/`、`stage-c-review-fixes-{cognition,workbench}/` 与 `review-fixes-r2/`）：新增 `island-offer`、`island-delivery-merged-offer`、`island-queue`、`proactivity` 截图；`test/stage-c-integration.test.ts` 7/7 覆盖晨间交接、跨重启守约四态、`ignore`/`dismissOnce`/`muteCategory` 不屏蔽 `Approval`、`accept` 经 Workbench 审批红线与同任务合卡在确认/查看/动作后的双向收敛。
 - **仍待人工真机抽查清单**：
   1. 真实供应商多模态视觉、桌面操控 `AXUIElement` 容错、长对话 `Compaction` / 503 重试与 OAuth 重连「测试连接」；
   2. 真实供应商下的 Dreamer 质量与 Token 占比、真实合盖/锁屏/电池空闲窗口、3–5 天日常“二次少解释”体感校准；
@@ -15,7 +15,7 @@
 
 ## 后续实施路线图（阶段 D）
 
-1. **阶段 C — 已完成**（`ProactivityModule`、可插拔 `ProactiveSourceAdapter` 与只读 MCP 外部信号源、跨重启 `Commitment`、`Offer`/`Mute Rule`、`IslandSurfaceProjector` 三层容量投影、工作台控制面与逐条已读；契约与验收样例见 [.scratch/walla-stage-c-proactivity/spec.md](../.scratch/walla-stage-c-proactivity/spec.md) 与 `test/stage-c-integration.test.ts`）。
+1. **阶段 C — 已完成**（`ProactivityModule`、可插拔 `ProactiveSourceAdapter` 与只读 MCP 外部信号源、跨重启 `Commitment`、`Offer`/`Mute Rule`、`IslandSurfaceProjector` 三层容量投影、工作台控制面与逐条已读；契约与验收样例见 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md) 与 `test/stage-c-integration.test.ts`，原 `.scratch/walla-stage-c-proactivity/` 留存于 Git 历史）。
 2. **阶段 D — 不限并发调度、排他租约与物理品牌重命名**
    - 解除 `Workbench` 全局单锁与设置锁（不限并发 + 空闲 worker LRU 休眠）、`(browserId, tabId)` 排他租约与独立 Chrome 工作窗、`Folder Grant` 读共享/写互斥、FIFO `Intervention` 队列及平滑 SQLite 迁移；统一迁移 `CodeLead` / `goallead` → `WALLA` / `walla`、多系统权限渐进式引导并跑通正式签名打包烟测（通用周期性 `Schedules / Cron` 留待后续版本）。
    - **前置解耦与消债门禁**：
