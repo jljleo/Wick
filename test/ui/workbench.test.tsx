@@ -781,6 +781,25 @@ describe('WALLA workbench', () => {
     expect(screen.getByLabelText('任务消息')).toHaveValue('原任务草稿');
   });
 
+  test('伴侣 handoff 把已暂存文件 Context 也 adopt 到目标草稿', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    const staged = await fake.stageFileContext({ scope: 'companion', paths: ['/tmp/handoff-notes.md'] });
+    const fileId = staged.items[0]!.id;
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench',
+      handoff: { text: '', taskId: null, handoffId: crypto.randomUUID(), stagedFileContextIds: [fileId] },
+    }));
+
+    expect(await screen.findByText('handoff-notes.md')).toBeInTheDocument();
+    await waitFor(() => expect(fake.recordCalls('adoptFileContext').at(-1)).toEqual([{
+      ids: [fileId], scope: 'workbench',
+    }]));
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
+      { handoffId: expect.any(String), ok: true },
+    ]));
+  });
+
   test('P1-B：伴侣空草稿选择新建任务时打开空白新任务输入框', async () => {
     const fake = new FakeGoalLeadBridge(); configure(fake);
     await mount(fake);

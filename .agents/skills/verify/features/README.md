@@ -50,5 +50,5 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Approval, delivery, and desktop emergency](./approval-delivery.md) covers plan/desktop/Folder-Grant/command/MCP approvals, the delivery card, and the desktop-control stop banner.
 - [Settings](./settings.md) covers all eight settings groups, including the real `本地文件与授权` and `命令、技能与 MCP` pages, and the no-horizontal-overflow proof.
 - [Task artifacts](./task-artifacts.md) covers screenshots, managed files, modified grant files, preview/reveal, and restore.
-- [File Context](./file-context.md) covers read-only local file/folder chips in composers and the known handoff limitation.
+- [File Context](./file-context.md) covers read-only local file/folder chips in composers, the cumulative 20-item limit, and island handoff.
 - [WALLA in my eyes](./cognition.md) covers the cognition panel, preference sources, attentions, and idle-consolidation controls.

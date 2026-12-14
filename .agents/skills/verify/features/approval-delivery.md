@@ -28,7 +28,8 @@ Preconditions:
 - **Island plan approval.** A seeded plan event (`整理并输出报告`) puts exactly one `[data-testid=island-approval-card]` on screen with that summary; there is no `待处理队列切换` control (`island-approval-<theme>.png`). The harness then archives that task to clear the single-card surface.
 - **Island desktop approval.** A seeded desktop approval shows `目标应用：备忘录`, `风险：会修改你的文档内容`, and exactly one `批准本次` button (`companion-approval-<theme>.png`); the fixture task is archived afterwards.
 - **Stage B Folder-Grant approval (island).** A seeded pending `local_files` approval (`phase: 'requested'`) shows `文件夹：granted-folder`, `文件：plan.md`, the amber `role=note` sandbox warning, and `授权范围` with `仅本次任务` pressed by default. Clicking `长期授权` flips `aria-pressed`; `拒绝` and `批准本次` are both present (`island-stage-b-approval-<theme>.png`); the fixture task is archived afterwards.
-- **Stage B Folder-Grant approval (workbench).** A second pending task renders the same detail rows/warning/scope in `InterventionPanel`; the harness scrolls `批准本次` into view and asserts it plus `拒绝` (`workbench-stage-b-approval-<theme>.png`). Command/MCP variants use the same card contract but are not separately seeded; `test/ui/island-cards.test.tsx`/`workbench.test.tsx` cover their labels.
+- **Stage B Folder-Grant approval (workbench).** A second pending task renders the same detail rows/warning/scope in `InterventionPanel`; the harness scrolls `批准本次` into view and asserts it plus `拒绝` (`workbench-stage-b-approval-<theme>.png`).
+- **Command + MCP approvals.** Two more pending tasks show the same two-button card with command/MCP detail rows/warning but no `授权范围` group; screenshots `island-command-approval-<theme>.png` and `island-mcp-approval-<theme>.png`.
 - **Delivery.** After the seeded live runs finish, the `delivery` surface shows exactly one `[data-testid=island-delivery-card]` (`island-delivery-<theme>.png`), unread task ids are non-empty, and dismissing delivery clears them.
 - **Workbench approval.** Create/seed `工作台方案确认`, open it from the sidebar: `批准执行` is visible with the accent-solid class while `发送` carries the demoted elevated-background class (`workbench-approval-<theme>.png`).
 - **Proof.** Exit code 0, stdout JSON `ok: true` with the approval/delivery screenshots in `shots`, empty `consoleErrors`/`pageErrors`, artifacts retained after cleanup.
@@ -42,4 +43,4 @@ Preconditions:
 - The task-detail Folder-Grant event is `phase: 'approved'` history; the pending card is a separate seeded task. Don't confuse the two.
 - `detailLines` has an `审批详情` aria-label but no visible heading; assert the row text, not a heading.
 - The island scope buttons are distinguishable by `aria-pressed` + styling; the harness clicks `长期授权` before the screenshot, so a screenshot alone proves the persistent selection, not the initial task default. Assert the default first.
-- Command/MCP approval cards are not separately seeded; their capability labels are RTL-covered, not live-smoke-proven.
+- Command/MCP cards have distinct detail rows but share the same two-button/no-scope contract; the smoke seeds one of each capability, not every possible tool/server name.

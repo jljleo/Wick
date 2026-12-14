@@ -30,7 +30,7 @@ Preconditions:
 
 ## Gotchas
 
-- The inline gallery in `ExecutionTimeline` mounts only when the run has screenshots (`screenshotCount > 0`); a file-only run's artifacts appear in Quick Look, not inline. A missing inline gallery for a file-only run is current behavior, not a failure.
+- The inline gallery now mounts when the run has screenshots **or** file artifacts (`countEventFileArtifacts`), so a file-only run shows `本地文件` inline. The smoke journey still uses a run with screenshots; `test/ui/task-detail.test.tsx` covers the file-only inline path.
 - Restore is only meaningful while the task-scoped Folder Grant is still effective; after task end/restart the restore action returns 403. The smoke fixture uses a persistent grant so restore is valid.
 - The restore success feedback sits near the bottom of Quick Look; scroll it into view before screenshotting or it can be clipped by the composer.
 - `快速预览` opens the file with the system default application, not a `qlmanage` process.

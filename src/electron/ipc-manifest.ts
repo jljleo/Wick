@@ -70,6 +70,7 @@ export const IPC_MANIFEST = {
   adoptStagedImages: { channel: 'screen:adopt-images', packArgs: 'single' },
   discardStagedImage: { channel: 'screen:discard-image', packArgs: 'single' },
   stageFileContext: { channel: 'local:stage-file-context', packArgs: 'single' },
+  adoptFileContext: { channel: 'local:adopt-file-context', packArgs: 'single' },
   discardFileContext: { channel: 'local:discard-file-context', packArgs: 'single' },
   pickLocalFiles: { channel: 'local:pick-files', packArgs: 'single' },
   getLocalCapabilitiesState: { channel: 'local:get-state', packArgs: 'none' },

@@ -35,6 +35,7 @@ import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
 import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
   addFolderGrantInputSchema,
+  adoptFileContextInputSchema,
   discardFileContextInputSchema,
   pickLocalFilesInputSchema,
   restoreFileBackupInputSchema,
@@ -464,6 +465,10 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('stageFileContext', stageFileContextInputSchema, async input => {
     if (input.taskId) store.workspace.task(input.taskId);
     return requireLocal().stage(input);
+  });
+  register('adoptFileContext', adoptFileContextInputSchema, input => {
+    if (input.taskId) store.workspace.task(input.taskId);
+    return requireLocal().adopt(input.ids, input.discardIds ?? [], input.scope, input.taskId);
   });
   register('discardFileContext', discardFileContextInputSchema, input => requireLocal().discard(input.id));
   register('pickLocalFiles', pickLocalFilesInputSchema, async input => {

@@ -135,6 +135,44 @@ describe('WALLA read-only local file Context', () => {
     expect(fake.stagedFileContexts.has(sent.stagedFileContextIds![0]!)).toBe(true);
   });
 
+  test('单条消息累计上限 20 项：第二次追加 6 项被拒绝且不产生超限芯片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountWorkbench(fake, null);
+    const first = Array.from({ length: 15 }, (_, index) => `/tmp/batch-${index}.md`);
+    await act(async () => {
+      await useAppStore.getState().stageFileContextPaths('permanent', first);
+    });
+    expect(await screen.findByText('batch-0.md')).toBeInTheDocument();
+    expect(useAppStore.getState().fileContexts.permanent?.items).toHaveLength(15);
+
+    await act(async () => {
+      await useAppStore.getState().stageFileContextPaths('permanent',
+        Array.from({ length: 6 }, (_, index) => `/tmp/overflow-${index}.md`));
+    });
+    expect(await screen.findByText(/最多附带 20 项/)).toBeInTheDocument();
+    expect(useAppStore.getState().fileContexts.permanent?.items).toHaveLength(15);
+    expect(fake.recordCalls('stageFileContext')).toHaveLength(1);
+  });
+
+  test('新建任务草稿可暂存文件 Context 并随首次发送透传', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountWorkbench(fake, null);
+    await userEvent.click(screen.getByTestId('create-task'));
+    await act(async () => {
+      await useAppStore.getState().stageFileContextPaths('draft', ['/tmp/draft-notes.md']);
+    });
+    expect(await screen.findByText('draft-notes.md')).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('任务消息'), '按草稿整理');
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    const sent = fake.recordCalls('sendTaskMessage')[0]![0] as { stagedFileContextIds?: string[] };
+    expect(sent.stagedFileContextIds).toHaveLength(1);
+    expect(fake.stagedFileContexts.has(sent.stagedFileContextIds![0]!)).toBe(true);
+  });
+
   test('灵动岛抽屉可拖入本地文件并随发送透传', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
