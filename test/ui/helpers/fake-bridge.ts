@@ -28,7 +28,8 @@ import type {
 } from '../../../src/core/cognition-contract.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../../../src/core/cognition-settings.ts';
 import type {
-  MuteScopeKind, OfferResponseAction, ProactivityActiveState,
+  MuteScopeKind, OfferAction, OfferHostOutcome, OfferRecord, OfferResponseAction, OfferSourceKind,
+  ProactivityActiveState,
 } from '../../../src/core/proactivity-contract.ts';
 import type { ProactivitySettings, ProactivitySettingsPatch } from '../../../src/core/proactivity-settings.ts';
 import type {
@@ -177,7 +178,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     const projection = projectIslandSurface({
       tasks: this.workspace.tasks as IslandTaskSnapshot[],
       unreadTaskIds: this.companionState.unreadTaskIds ?? [],
-      activeOffers: [],
+      activeOffers: this.proactivitySnapshot.activeOffers,
       focusedTaskId: this.focusedTaskId,
       workbenchFocused: false,
       collapsedOfferIds: this.collapsedOfferIds,
@@ -208,6 +209,67 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     if (active) this.companionState.stealth = false;
     this.syncCompanionSurface();
     this.state();
+  }
+
+  /** Re-derive the island projection after seeding offers/unread tasks directly on the fake. */
+  refreshIslandSurface(): void {
+    this.syncCompanionSurface();
+    this.state();
+  }
+
+  private emitProactivity(): void {
+    const snapshot = clone(this.proactivitySnapshot);
+    for (const listener of [...this.proactivityListeners]) listener(clone(snapshot));
+  }
+
+  seedOffer(input: {
+    taskId?: string | null;
+    title: string;
+    reason: string;
+    preview?: string;
+    category?: string;
+    sourceKind?: OfferSourceKind;
+    actions?: OfferAction[];
+  }): OfferRecord {
+    const taskId = input.taskId ?? null;
+    const at = new Date().toISOString();
+    const actions = input.actions?.length
+      ? input.actions
+      : [{
+        id: 'open',
+        label: '在任务里查看',
+        kind: 'open_workbench' as const,
+        taskId,
+      }];
+    const offer: OfferRecord = {
+      id: uuid(),
+      sourceKind: input.sourceKind ?? 'task_settled',
+      dedupKey: `seed:${input.title}`,
+      evidenceFingerprint: `fingerprint:${input.title}`,
+      category: input.category ?? 'review',
+      taskId,
+      title: input.title,
+      reason: input.reason,
+      actions: clone(actions),
+      preview: input.preview ?? '',
+      invalidation: {
+        expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
+        boundTaskId: taskId,
+      },
+      status: 'active',
+      expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
+      surfacedAt: at,
+      respondedAt: null,
+      createdAt: at,
+    };
+    this.proactivitySnapshot = {
+      ...this.proactivitySnapshot,
+      activeOffers: [...this.proactivitySnapshot.activeOffers, offer],
+    };
+    this.syncCompanionSurface();
+    this.emitProactivity();
+    this.state();
+    return clone(offer);
   }
 
   private emitVoiceState(): VoiceStateSnapshot {
@@ -720,23 +782,115 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
         ...this.proactivitySnapshot,
         activeCommitments: this.proactivitySnapshot.activeCommitments.filter(item => item.id !== input.commitmentId),
       };
+      this.emitProactivity();
       return clone(this.proactivitySnapshot);
     });
   }
 
   async proactivityRespondOffer(input: { offerId: string; action: OfferResponseAction }): Promise<{
     snapshot: ProactivityActiveState;
-    outcome: { kind: 'none' };
+    outcome: OfferHostOutcome;
   }> {
-    return this.run('proactivityRespondOffer', [input], () => ({
-      snapshot: clone(this.proactivitySnapshot), outcome: { kind: 'none' as const },
-    }));
+    return this.run('proactivityRespondOffer', [input], () => {
+      const offer = this.proactivitySnapshot.activeOffers.find(item => item.id === input.offerId);
+      if (!offer) throw Object.assign(new Error('找不到这条主动提醒。'), { code: 'GOALLEAD_404' });
+      const action = input.action;
+      let outcome: OfferHostOutcome = { kind: 'none' };
+      const removeOffer = () => {
+        this.proactivitySnapshot = {
+          ...this.proactivitySnapshot,
+          activeOffers: this.proactivitySnapshot.activeOffers.filter(item => item.id !== offer.id),
+        };
+      };
+      if (action.kind === 'accept') {
+        const selected = offer.actions.find(item => item.id === action.actionId) ?? offer.actions[0];
+        if (!selected) throw Object.assign(new Error('这条提醒没有该动作。'), { code: 'INVALID_INPUT' });
+        removeOffer();
+        if (selected.kind === 'open_workbench') {
+          outcome = {
+            kind: 'navigation',
+            taskId: selected.taskId ?? offer.taskId ?? '',
+            offerId: offer.id,
+            actionLabel: selected.label,
+          };
+        } else if (selected.kind === 'dispatch_home') {
+          outcome = {
+            kind: 'home_run',
+            taskId: this.workspace.home?.id ?? '',
+            runId: uuid(),
+            offerId: offer.id,
+            actionLabel: selected.label,
+          };
+        } else {
+          outcome = {
+            kind: 'task_run',
+            taskId: selected.taskId ?? offer.taskId ?? '',
+            runId: uuid(),
+            offerId: offer.id,
+            actionLabel: selected.label,
+          };
+        }
+      } else if (action.kind === 'refine') {
+        const selected = (action.actionId
+          ? offer.actions.find(item => item.id === action.actionId)
+          : undefined)
+          ?? offer.actions.find(item => item.kind !== 'open_workbench')
+          ?? offer.actions[0];
+        outcome = {
+          kind: 'refine',
+          offerId: offer.id,
+          actionId: selected?.id ?? null,
+          actionLabel: selected?.label ?? null,
+          text: selected?.prompt?.trim() || offer.preview.trim() || offer.reason,
+          taskId: offer.taskId,
+        };
+        this.companionState.refineOfferContext = {
+          offerId: offer.id,
+          title: offer.title,
+          reason: offer.reason,
+          ...(selected?.label ? { actionLabel: selected.label } : {}),
+        };
+      } else if (action.kind === 'dismissOnce' || action.kind === 'muteCategory') {
+        removeOffer();
+        if (action.kind === 'muteCategory') {
+          this.proactivitySnapshot.activeMutes.push({
+            id: uuid(),
+            scopeKind: action.scopeKind,
+            scopeKey: action.scopeKey,
+            label: action.label,
+            expiresAt: action.durationHours == null
+              ? null
+              : new Date(Date.now() + action.durationHours * 60 * 60_000).toISOString(),
+            createdAt: new Date().toISOString(),
+            revokedAt: null,
+          });
+        }
+      }
+      this.syncCompanionSurface();
+      this.emitProactivity();
+      this.state();
+      return { snapshot: clone(this.proactivitySnapshot), outcome };
+    });
   }
 
   async proactivityCreateMute(input: {
     scopeKind: MuteScopeKind; scopeKey: string; label: string; durationHours?: number | null;
   }): Promise<ProactivityActiveState> {
-    return this.run('proactivityCreateMute', [input], () => clone(this.proactivitySnapshot));
+    return this.run('proactivityCreateMute', [input], () => {
+      this.proactivitySnapshot.activeMutes.push({
+        id: uuid(),
+        scopeKind: input.scopeKind,
+        scopeKey: input.scopeKey,
+        label: input.label,
+        expiresAt: input.durationHours == null
+          ? null
+          : new Date(Date.now() + input.durationHours * 60 * 60_000).toISOString(),
+        createdAt: new Date().toISOString(),
+        revokedAt: null,
+      });
+      this.emitProactivity();
+      return clone(this.proactivitySnapshot);
+    });
   }
 
   async proactivityRevokeMute(input: { muteId: string }): Promise<ProactivityActiveState> {
@@ -745,6 +899,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
         ...this.proactivitySnapshot,
         activeMutes: this.proactivitySnapshot.activeMutes.filter(item => item.id !== input.muteId),
       };
+      this.emitProactivity();
       return clone(this.proactivitySnapshot);
     });
   }
