@@ -14,6 +14,7 @@ const continueInput = z.object({
 const listInput = z.object({
   limit: z.number().int().min(1).max(20).optional(), includeArchived: z.boolean().optional(),
 }).strict();
+const inspectInput = z.object({ taskId: z.uuid() }).strict();
 
 function reply(result: PeerResult) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(peerResultSchema.parse(result)) }], details: {} };
@@ -55,7 +56,7 @@ export function createHomeOrchestrationTools(
     },
     {
       name: 'list_tasks', label: '查看后台任务',
-      description: '按最近更新查看后台任务及其当前状态。',
+      description: '按最近更新查看后台任务，以及每个任务的最新结论摘要与产物数量。',
       parameters: Type.Object({
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
         includeArchived: Type.Optional(Type.Boolean()),
@@ -63,6 +64,17 @@ export function createHomeOrchestrationTools(
       execute: async (_id, raw, signal) => {
         signal?.throwIfAborted();
         return reply(await invoke({ kind: 'list_tasks', ...listInput.parse(raw) }, signal));
+      },
+    },
+    {
+      name: 'inspect_task', label: '查看任务详情',
+      description: '只读取某个后台任务的最新执行结论、阻塞待处理原因与最近交付产物；不会启动新的执行或写入任何内容。',
+      parameters: Type.Object({
+        taskId: Type.String({ format: 'uuid' }),
+      }, { additionalProperties: false }),
+      execute: async (_id, raw, signal) => {
+        signal?.throwIfAborted();
+        return reply(await invoke({ kind: 'inspect_task', ...inspectInput.parse(raw) }, signal));
       },
     },
   ];
