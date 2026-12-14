@@ -1,6 +1,6 @@
 # WALLA 阶段 C：守约、主动请缨与灵动岛三层容量投影
 
-- **Status / Label**: `ready-for-agent`
+- **Status / Label**: `done`
 - **Architecture Baseline**: [ADR-0005](../../docs/adr/0005-personal-companion-cognition-and-proactivity.md) · [GLOSSARY](../../GLOSSARY.md)
 - **Research & Scenarios**: [research.md](./research.md)
 
