@@ -461,6 +461,9 @@ export class DualWindowController {
       },
     };
     if (this.content) return projectIslandSurface({ ...base, ...this.content });
+    // Legacy scalar mode has no task snapshots. Do not pass `tasks: []` here: an explicit empty
+    // list is authoritative ("every task is gone") and would prune legacy unread deliveries;
+    // host-backed compositions always supply content and prune through setIslandContent().
     return projectIslandSurface({
       ...base,
       pendingInterventions: this.hasPendingIntervention && this.pendingInterventionKey

@@ -1179,6 +1179,25 @@ test('shortcut conflicts, exceptions, disabled hotkeys and dispose cleanup', asy
   } finally { await f.cleanup(); }
 });
 
+test('legacy no-content projection keeps unread delivery until pruneUnreadTasks clears deleted ids', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const taskA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const taskB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    f.controller.markTasksUnread([taskA, taskB]);
+    assert.equal(f.controller.getState().surface, 'delivery');
+
+    const kept = f.controller.pruneUnreadTasks(new Set([taskA]));
+    assert.deepEqual(kept.unreadTaskIds, [taskA], 'only the deleted task id is pruned');
+
+    const cleared = f.controller.pruneUnreadTasks(new Set());
+    assert.equal(cleared.surface, 'idle');
+    assert.equal(cleared.unreadTaskIds, undefined);
+    assert.equal(cleared.projection.pendingCount, 0);
+  } finally { await f.cleanup(); }
+});
+
 test('main routing, close, cross-window events and detached windows', async () => {
   const f = await fixture();
   try {
