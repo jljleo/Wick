@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { z } from 'zod';
-import { Store } from '../src/storage/store.ts';
+import { Store, TASK_DATABASE } from '../src/storage/store.ts';
 import { UserError } from '../src/storage/domain.ts';
 import { PathBoundaryGuard } from '../src/local/path-boundary.ts';
 import type { ClockPort, ModelInferencePort, SystemPowerPort } from '../src/core/cognition-contract.ts';
@@ -23,6 +23,7 @@ import type { IslandSurfaceInputs } from '../src/electron/island-projector.ts';
 import { registerIpcActions } from '../src/electron/ipc-actions.ts';
 import type { IpcActionDependencies, ProactivityIpcPort, RegisterIpcAction } from '../src/electron/ipc-actions.ts';
 import { FakeRuntime, fixture } from './agent-fixture.ts';
+import { createProactivityHostHarness, waitUntil, type ProactivityHostHarness } from './proactivity-host-harness.ts';
 
 const nowIso = new Date().toISOString();
 const futureIso = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
@@ -90,7 +91,12 @@ test('C03-1 proactivity:* 走单一 manifest 真源，成功变更后广播 proa
   assert.equal(IPC_EVENTS.proactivityChanged, 'proactivity:changed');
 });
 
-function ipcHarness(port: ProactivityIpcPort, lead: unknown = {}, companion: unknown = {}) {
+function ipcHarness(
+  port: ProactivityIpcPort,
+  lead: unknown = {},
+  companion: unknown = {},
+  extra: Partial<IpcActionDependencies> = {},
+) {
   const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
   const registerAction = (<T,>(method: string, schema: { parse(value: unknown): T },
     operation: (input: T, meta: { senderIsMain: boolean }) => unknown) => {
@@ -100,8 +106,53 @@ function ipcHarness(port: ProactivityIpcPort, lead: unknown = {}, companion: unk
     lead, companion: { broadcastSync: () => {}, ...(companion as object) },
     store: {}, agentRuntime: {}, browserBridge: {}, proactivity: port,
     openExternal: async () => {}, revealBrowserExtension: async () => {}, reportRendererEvent: () => {},
+    ...extra,
   } as unknown as IpcActionDependencies);
   return handlers;
+}
+
+async function hostCreateDueCommitment(h: ProactivityHostHarness) {
+  const lead = h.hostApp.app.lead!;
+  lead.ensureHome();
+  h.setRunHandler(async request => {
+    if (request.text.includes('创建守约')) {
+      const result = await request.onPeerAction({
+        kind: 'manage_commitment', action: 'create', summary: '九点半复查登录材料',
+        condition: '两份材料仍然不一致', entityRefs: [h.evidencePath],
+        checkAt: new Date(Date.now() - 1_000).toISOString(),
+        expiresAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
+      });
+      assert.equal(result.kind, 'manage_commitment');
+    }
+    return { text: '好的' };
+  });
+  await lead.sendHomeMessage({ text: '创建守约' });
+  await waitUntil(async () => {
+    const state = await h.value('proactivityState') as ProactivityActiveState;
+    return state.activeCommitments.length === 1;
+  }, 'commitment created');
+  return (await h.value('proactivityState') as ProactivityActiveState).activeCommitments[0]!;
+}
+
+function hostOfferStatus(h: ProactivityHostHarness, offerId: string): string | null {
+  const store = new Store(join(h.profile, 'data', TASK_DATABASE));
+  try { return store.proactivity.offer(offerId)?.status ?? null; } finally { store.close(); }
+}
+
+async function hostSettledTaskWithOffer(h: ProactivityHostHarness, title: string) {
+  const task = await h.value('createTask', { title }) as { id: string };
+  await h.value('sendTaskMessage', { taskId: task.id, text: `核对 ${title}`, requestId: randomUUID() });
+  await waitUntil(() => h.hostApp.app.lead!.getTask(task.id).task.status === 'succeeded', `task ${title} succeeded`);
+  await waitUntil(async () => {
+    const state = await h.value('proactivityState') as ProactivityActiveState;
+    return state.activeOffers.some(offer => offer.taskId === task.id);
+  }, `offer for ${title}`);
+  await waitUntil(async () => {
+    const state = await h.value('getCompanionState') as { unreadTaskIds?: string[] };
+    return (state.unreadTaskIds ?? []).includes(task.id);
+  }, `unread delivery for ${title}`);
+  const state = await h.value('proactivityState') as ProactivityActiveState;
+  return { taskId: task.id, offer: state.activeOffers.find(offer => offer.taskId === task.id)! };
 }
 
 test('C03-1 proactivity:* IPC 全部 .strict()，未声明字段拒绝且 409 原样上抛', async () => {
@@ -522,5 +573,301 @@ test('C03-3 宿主 island 供给走 live module sweep：绑定任务新 Run 立�
     assert.equal(f.store.proactivity.offer(offerId)?.status, 'withdrawn');
   } finally {
     await f.close();
+  }
+});
+
+test('C07 host 设置更新广播 proactivity:changed；全局关闭中止在途门禁并保持 pending，重新开启恢复', async () => {
+  const h = await createProactivityHostHarness();
+  try {
+    let callIndex = 0;
+    let abortCount = 0;
+    let started!: () => void;
+    const gateStarted = new Promise<void>(resolve => { started = resolve; });
+    h.setModelHandler(input => {
+      callIndex += 1;
+      if (callIndex === 1) {
+        started();
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => { abortCount += 1; reject(new Error('aborted')); };
+          if (input.signal.aborted) onAbort();
+          else input.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      return Promise.resolve({ rawText: JSON.stringify({ outcome: 'resolved', summary: '两份材料已经一致' }) });
+    });
+    const commitment = await hostCreateDueCommitment(h);
+    await gateStarted;
+
+    const broadcastsBefore = h.pushed.filter(item => item.channel === IPC_EVENTS.proactivityChanged).length;
+    const disabled = await h.value('proactivityUpdateSettings', { enabled: false }) as { enabled: boolean };
+    assert.equal(disabled.enabled, false);
+    await waitUntil(() => abortCount === 1, 'in-flight gate aborted on disable');
+    await waitUntil(async () => {
+      const state = await h.value('proactivityState') as ProactivityActiveState;
+      return state.settings.enabled === false;
+    }, 'settings disabled');
+    const broadcasts = h.pushed.filter(item => item.channel === IPC_EVENTS.proactivityChanged);
+    assert.ok(broadcasts.length > broadcastsBefore, '设置更新后必须广播 proactivity:changed');
+    for (const window of h.windows.slice(0, 2)) {
+      assert.ok(broadcasts.some(item => item.window === window
+        && (item.payload as ProactivityActiveState).settings.enabled === false),
+      '双窗都必须收到 proactivity:changed 快照');
+    }
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(callIndex, 1, '关闭期间不得再发起新的门禁调用');
+    const disabledState = await h.value('proactivityState') as ProactivityActiveState;
+    assert.equal(disabledState.activeCommitments.find(item => item.id === commitment.id)?.status, 'pending');
+    assert.equal(disabledState.activeOffers.length, 0);
+
+    const enabled = await h.value('proactivityUpdateSettings', { enabled: true }) as { enabled: boolean };
+    assert.equal(enabled.enabled, true);
+    await waitUntil(() => callIndex >= 2, 'gate work resumes after re-enable');
+    await waitUntil(async () => {
+      const state = await h.value('proactivityState') as ProactivityActiveState;
+      return state.activeCommitments.length === 0
+        && state.settledCommitments.some(item => item.id === commitment.id && item.status === 'resolved_silently');
+    }, 'commitment settled after re-enable');
+
+    const beforeTier = h.pushed.filter(item => item.channel === IPC_EVENTS.proactivityChanged).length;
+    await h.value('proactivityUpdateSettings', { tier: 'B' });
+    assert.ok(h.pushed.filter(item => item.channel === IPC_EVENTS.proactivityChanged).length > beforeTier,
+      '任意设置更新都要广播 proactivity:changed');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('C07 host shutdown 先中止主动调度：在途门禁 aborted、守约保持 pending、取消的 Run 不产生 Offer', async () => {
+  const h = await createProactivityHostHarness();
+  try {
+    let started!: () => void;
+    const gateStarted = new Promise<void>(resolve => { started = resolve; });
+    let aborted = false;
+    h.setModelHandler(input => {
+      started();
+      return new Promise((_resolve, reject) => {
+        const onAbort = () => { aborted = true; reject(new Error('aborted')); };
+        if (input.signal.aborted) onAbort();
+        else input.signal.addEventListener('abort', onAbort, { once: true });
+      });
+    });
+    const commitment = await hostCreateDueCommitment(h);
+    await gateStarted;
+
+    const lead = h.hostApp.app.lead!;
+    const task = lead.createTask({ title: '退出时被取消的任务' });
+    h.setRunHandler(request => new Promise((_resolve, reject) => {
+      const onAbort = () => reject(new Error('cancelled'));
+      if (request.signal.aborted) onAbort();
+      else request.signal.addEventListener('abort', onAbort, { once: true });
+    }));
+    lead.sendTaskMessage({ taskId: task.id, text: '长任务', requestId: randomUUID() });
+    await waitUntil(() => lead.getTask(task.id).task.status === 'running', 'task running');
+
+    await h.hostApp.shutdown();
+    assert.equal(aborted, true, 'shutdown 必须先中止在途门禁推理');
+    const store = new Store(join(h.profile, 'data', TASK_DATABASE));
+    try {
+      assert.equal(store.proactivity.commitment(commitment.id)?.status, 'pending');
+      assert.deepEqual(store.proactivity.listActiveOffers(new Date().toISOString()), [],
+        '退出期间取消的 Run 不得以 TaskSettled 产出 Offer');
+    } finally {
+      store.close();
+    }
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('C07 host 取消守约：offered 可取消并撤回绑定 Offer，缺失 404、终态 409；Workbench 同语义', async () => {
+  const h = await createProactivityHostHarness();
+  try {
+    h.setModelHandler(async () => ({
+      rawText: JSON.stringify({ outcome: 'needs_offer', summary: '两份材料仍然冲突' }),
+    }));
+    const commitment = await hostCreateDueCommitment(h);
+    await waitUntil(async () => {
+      const state = await h.value('proactivityState') as ProactivityActiveState;
+      return state.activeOffers.length === 1
+        && state.activeCommitments.some(item => item.id === commitment.id && item.status === 'offered');
+    }, 'offered commitment');
+    const offerId = ((await h.value('proactivityState')) as ProactivityActiveState).activeOffers[0]!.id;
+
+    const cancelled = await h.value('proactivityCancelCommitment', { commitmentId: commitment.id }) as ProactivityActiveState;
+    assert.deepEqual(cancelled.activeOffers, []);
+    assert.deepEqual(cancelled.activeCommitments, []);
+    assert.equal(cancelled.settledCommitments.find(item => item.id === commitment.id)?.status, 'cancelled');
+    assert.equal(hostOfferStatus(h, offerId), 'withdrawn');
+
+    const missing = await h.call('proactivityCancelCommitment', { commitmentId: randomUUID() });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.error?.code, 'GOALLEAD_404');
+    const terminal = await h.call('proactivityCancelCommitment', { commitmentId: commitment.id });
+    assert.equal(terminal.ok, false);
+    assert.equal(terminal.error?.code, 'GOALLEAD_409');
+  } finally {
+    await h.cleanup();
+  }
+
+  const errors: Array<{ status: number | null; message: string }> = [];
+  const results: Array<{ commitment?: { id: string; status: string } }> = [];
+  const runtime = new FakeRuntime(async turn => {
+    if (turn.text.includes('创建')) {
+      results.push(await turn.onPeerAction({
+        kind: 'manage_commitment', action: 'create', summary: 'Workbench 守约',
+        condition: '仍不一致', checkAt: futureIso,
+        expiresAt: new Date(Date.now() + 3 * 60 * 60_000).toISOString(),
+      }) as { commitment?: { id: string; status: string } });
+    } else if (turn.text.includes('取消')) {
+      try {
+        results.push(await turn.onPeerAction({
+          kind: 'manage_commitment', action: 'cancel',
+          commitmentId: (results.at(-1)?.commitment as { id: string }).id,
+        }) as { commitment?: { id: string; status: string } });
+      } catch (error) {
+        errors.push({
+          status: error instanceof UserError ? error.status : null,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    } else if (turn.text.includes('缺失')) {
+      try {
+        await turn.onPeerAction({
+          kind: 'manage_commitment', action: 'cancel', commitmentId: randomUUID(),
+        });
+      } catch (error) {
+        errors.push({
+          status: error instanceof UserError ? error.status : null,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return { text: '好的' };
+  });
+  let module: ProactivityModule | null = null;
+  const f = await fixture(runtime, 600_000, {
+    proactivity: ctx => (module = proactivityFor(ctx.store)),
+  });
+  try {
+    f.lead.ensureHome();
+    await f.lead.sendHomeMessage({ text: '创建守约' });
+    const first = results[0]!.commitment!;
+    // Offered commitment with a bound offer: cancel succeeds and the sweep withdraws it.
+    const offerId = randomUUID();
+    f.store.proactivity.updateCommitmentStatus(first.id, 'offered', '仍冲突', nowIso);
+    f.store.proactivity.insertOffer({
+      id: offerId, sourceKind: 'commitment_due', dedupKey: `commitment_due:${first.id}`,
+      evidenceFingerprint: 'fp-bound', category: 'commitment_due', taskId: null,
+      title: '守约仍冲突', reason: '仍冲突',
+      actions: [{ id: 'ask', label: '继续核对', kind: 'dispatch_home', prompt: '继续核对' }],
+      preview: '条件', invalidation: { expiresAt: futureIso, boundCommitmentId: first.id },
+      status: 'active', expiresAt: futureIso, surfacedAt: nowIso, respondedAt: null, createdAt: nowIso,
+    });
+    await f.lead.sendHomeMessage({ text: '取消守约' });
+    assert.equal(results[1]?.commitment?.status, 'cancelled');
+    assert.equal(f.store.proactivity.offer(offerId)?.status, 'withdrawn');
+    assert.equal(module!.listActiveState().activeOffers.length, 0);
+
+    // Terminal cancel → 409, missing id → 404.
+    await f.lead.sendHomeMessage({ text: '再次取消' });
+    assert.equal(errors.at(-1)?.status, 409);
+    await f.lead.sendHomeMessage({ text: '缺失编号' });
+    assert.equal(errors.at(-1)?.status, 404);
+  } finally {
+    await f.close();
+  }
+});
+
+test('C07 host ignore 保留活跃 Offer 并轻收 Tier-1 弹层，不写静音/冷却', async () => {
+  const h = await createProactivityHostHarness();
+  try {
+    h.setModelHandler(async () => ({
+      rawText: JSON.stringify({ outcome: 'needs_offer', summary: '两份材料仍然冲突' }),
+    }));
+    await hostCreateDueCommitment(h);
+    await waitUntil(async () => {
+      const state = await h.value('proactivityState') as ProactivityActiveState;
+      const companion = await h.value('getCompanionState') as { surface: string };
+      return state.activeOffers.length === 1 && companion.surface === 'offer';
+    }, 'offer surface');
+    const offerId = ((await h.value('proactivityState')) as ProactivityActiveState).activeOffers[0]!.id;
+
+    const result = await h.value('proactivityRespondOffer', {
+      offerId, action: { kind: 'ignore' },
+    }) as { snapshot: ProactivityActiveState; outcome: { kind: string } };
+    assert.equal(result.outcome.kind, 'none');
+    const stored = result.snapshot.activeOffers.find(item => item.id === offerId);
+    assert.equal(stored?.status, 'active');
+    assert.equal(stored?.respondedAt, null);
+    assert.equal(result.snapshot.activeMutes.length, 0);
+
+    const companion = await h.value('getCompanionState') as {
+      surface: string;
+      projection: { focusCard: unknown; pendingCount: number; groupedQueue: { offers: Array<{ offerId: string; collapsed: boolean }> } };
+    };
+    assert.notEqual(companion.surface, 'offer', 'ignore 必须收起 Tier-1 自动弹层');
+    assert.equal(companion.projection.focusCard, null);
+    assert.equal(companion.projection.pendingCount, 1, 'offer 仍留在队列与徽标中');
+    assert.equal(companion.projection.groupedQueue.offers[0]?.offerId, offerId);
+    assert.equal(companion.projection.groupedQueue.offers[0]?.collapsed, true);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('C07 host 复合收敛：ack/聚焦/预览撤回绑定 Offer，Offer 动作同时清除未读交付', async () => {
+  const h = await createProactivityHostHarness();
+  try {
+    // 1) Ack delivery converges unread + bound offer in the returned state.
+    const ackCase = await hostSettledTaskWithOffer(h, '确认收敛任务');
+    const acked = await h.value('ackCompanionDelivery', { taskId: ackCase.taskId }) as {
+      unreadTaskIds?: string[];
+      projection: { pendingCount: number; surface: string; groupedQueue: { offers: unknown[]; deliveries: unknown[] } };
+    };
+    assert.equal(acked.unreadTaskIds?.includes(ackCase.taskId) ?? false, false);
+    assert.equal(acked.projection.pendingCount, 0);
+    assert.equal(acked.projection.surface, 'idle');
+    assert.equal(acked.projection.groupedQueue.offers.length, 0);
+    assert.equal(hostOfferStatus(h, ackCase.offer.id), 'withdrawn');
+
+    // 2) Focus/view path converges unread + bound offer.
+    const focusCase = await hostSettledTaskWithOffer(h, '视图收敛任务');
+    await h.value('setCompanionFocusTask', { taskId: focusCase.taskId });
+    const focusedState = await h.value('getCompanionState') as {
+      unreadTaskIds?: string[];
+      focusedTaskId?: string;
+      projection: { pendingCount: number; surface: string };
+    };
+    assert.equal(focusedState.unreadTaskIds?.includes(focusCase.taskId) ?? false, false);
+    assert.equal(focusedState.projection.pendingCount, 0);
+    assert.equal(hostOfferStatus(h, focusCase.offer.id), 'withdrawn');
+    await h.value('setCompanionFocusTask', { taskId: null });
+
+    // 3) Surface preview path converges as well.
+    const previewCase = await hostSettledTaskWithOffer(h, '预览收敛任务');
+    const previewed = await h.value('setCompanionSurface', {
+      action: 'open_preview', taskId: previewCase.taskId,
+    }) as { unreadTaskIds?: string[]; projection: { pendingCount: number; groupedQueue: { offers: unknown[] } } };
+    assert.equal(previewed.unreadTaskIds?.includes(previewCase.taskId) ?? false, false);
+    assert.equal(previewed.projection.pendingCount, 0);
+    assert.equal(previewed.projection.groupedQueue.offers.length, 0);
+    assert.equal(hostOfferStatus(h, previewCase.offer.id), 'withdrawn');
+    await h.value('setCompanionSurface', { action: 'collapse' });
+
+    // 4) Acting on a merged offer clears both the offer and its unread delivery.
+    const actionCase = await hostSettledTaskWithOffer(h, '动作收敛任务');
+    const responded = await h.value('proactivityRespondOffer', {
+      offerId: actionCase.offer.id, action: { kind: 'dismissOnce' },
+    }) as { snapshot: ProactivityActiveState; outcome: { kind: string } };
+    assert.equal(responded.snapshot.activeOffers.some(item => item.id === actionCase.offer.id), false);
+    assert.equal(hostOfferStatus(h, actionCase.offer.id), 'dismissed');
+    const afterAction = await h.value('getCompanionState') as {
+      unreadTaskIds?: string[];
+      projection: { pendingCount: number; surface: string };
+    };
+    assert.equal(afterAction.unreadTaskIds?.includes(actionCase.taskId) ?? false, false);
+    assert.equal(afterAction.projection.pendingCount, 0);
+  } finally {
+    await h.cleanup();
   }
 });

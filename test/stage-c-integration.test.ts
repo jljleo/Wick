@@ -16,6 +16,7 @@ import { registerIpcActions } from '../src/electron/ipc-actions.ts';
 import type {
   IpcActionDependencies, ProactivityIpcPort, RegisterIpcAction,
 } from '../src/electron/ipc-actions.ts';
+import { withdrawTaskOffers } from '../src/electron/host-app.ts';
 import { taskSummary } from '../src/storage/workspace-view.ts';
 import { FakeRuntime, fixture } from './agent-fixture.ts';
 
@@ -111,7 +112,12 @@ function offerInCategory(over: Partial<OfferRecord> & Pick<OfferRecord, 'id' | '
   };
 }
 
-function ipcHarness(port: ProactivityIpcPort, lead: unknown, companion: unknown = {}) {
+function ipcHarness(
+  port: ProactivityIpcPort,
+  lead: unknown,
+  companion: unknown = {},
+  extra: Partial<IpcActionDependencies> = {},
+) {
   const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
   const registerAction = (<T,>(method: string, schema: { parse(value: unknown): T },
     operation: (input: T, meta: { senderIsMain: boolean }) => unknown) => {
@@ -122,6 +128,7 @@ function ipcHarness(port: ProactivityIpcPort, lead: unknown, companion: unknown 
     companion: { broadcastSync: () => {}, openMainWindow: () => {}, ...(companion as object) },
     store: {}, agentRuntime: {}, browserBridge: {}, proactivity: port,
     openExternal: async () => {}, revealBrowserExtension: async () => {}, reportRendererEvent: () => {},
+    ...extra,
   } as unknown as IpcActionDependencies);
   return handlers;
 }
@@ -498,19 +505,57 @@ test('C07-e 同任务未读交付与 Offer 合并为单卡，确认/动作后无
     assert.equal(merged.overflowCount, 0);
     assert.deepEqual(merged.groupedQueue.offers, []);
 
-    // Workbench acknowledges the delivery: the offer remains as its own follow-up.
+    const createOffer = async (fingerprint: string) => {
+      const created = await module.evaluateTrigger({
+        kind: 'TaskSettled', taskId, runId: run.id,
+        title: '登录材料核对', status: 'succeeded',
+        outcomeSummary: '需求写密码，设计稿写验证码，两份材料不一致',
+        pendingReason: null, evidenceFingerprint: fingerprint,
+      });
+      assert.equal(created.outcome, 'offer_created');
+      return created.offers[0]!;
+    };
+
+    // Ack/view convergence: producing view withdraws the bound offer as well as the unread delivery.
+    withdrawTaskOffers({ store, taskIds: [taskId], now: clock.now().toISOString() });
+    assert.equal(store.proactivity.offer(offer.id)?.status, 'withdrawn');
     const afterAck = projectIslandSurface({
       tasks: [task],
       unreadTaskIds: [],
-      activeOffers: [offer],
+      activeOffers: module.listActiveState().activeOffers,
       island: ISLAND_IDLE,
       now: clock.now().toISOString(),
     });
-    assert.equal(afterAck.surface, 'offer');
-    assert.equal(afterAck.pendingCount, 1);
-    assert.equal(afterAck.groupedQueue.deliveries.length, 0);
+    assert.equal(afterAck.surface, 'idle');
+    assert.equal(afterAck.pendingCount, 0);
+    assert.deepEqual(afterAck.groupedQueue, { approvals: [], deliveries: [], offers: [] });
 
-    const dismissed = module.respondToOffer(offer.id, { kind: 'dismissOnce' });
+    // View/focus path: focusing the task consumes its unread delivery and bound offer.
+    const viewOffer = await createOffer('fp-composite-view');
+    const viewMerged = projectIslandSurface({
+      tasks: [task], unreadTaskIds: [taskId], activeOffers: [viewOffer],
+      island: ISLAND_IDLE, now: clock.now().toISOString(),
+    });
+    assert.equal(viewMerged.surface, 'delivery');
+    withdrawTaskOffers({ store, taskIds: [taskId], now: clock.now().toISOString() });
+    assert.equal(store.proactivity.offer(viewOffer.id)?.status, 'withdrawn');
+    const afterView = projectIslandSurface({
+      tasks: [task], unreadTaskIds: [taskId], focusedTaskId: taskId, workbenchFocused: true,
+      activeOffers: module.listActiveState().activeOffers,
+      island: ISLAND_IDLE, now: clock.now().toISOString(),
+    });
+    assert.equal(afterView.surface, 'idle');
+    assert.equal(afterView.pendingCount, 0);
+    assert.deepEqual(afterView.groupedQueue, { approvals: [], deliveries: [], offers: [] });
+
+    // Offer action path: dismissOnce on a merged offer clears the offer; host ackDelivery clears unread.
+    const actionOffer = await createOffer('fp-composite-dismiss');
+    const actionMerged = projectIslandSurface({
+      tasks: [task], unreadTaskIds: [taskId], activeOffers: [actionOffer],
+      island: ISLAND_IDLE, now: clock.now().toISOString(),
+    });
+    assert.equal(actionMerged.surface, 'delivery');
+    const dismissed = module.respondToOffer(actionOffer.id, { kind: 'dismissOnce' });
     assert.equal(dismissed.ok, true);
     const afterAction = projectIslandSurface({
       tasks: [task],
@@ -522,8 +567,64 @@ test('C07-e 同任务未读交付与 Offer 合并为单卡，确认/动作后无
     assert.equal(afterAction.surface, 'idle');
     assert.equal(afterAction.pendingCount, 0);
     assert.deepEqual(afterAction.groupedQueue, { approvals: [], deliveries: [], offers: [] });
+    assert.equal(store.proactivity.offer(actionOffer.id)?.status, 'dismissed');
+
+    // Accept action path: accepted offer + acked delivery converge to zero residue too.
+    const acceptOffer = await createOffer('fp-composite-accept');
+    const acceptAction = acceptOffer.actions.find(item => item.kind === 'open_workbench') ?? acceptOffer.actions[0]!;
+    const accepted = module.respondToOffer(acceptOffer.id, { kind: 'accept', actionId: acceptAction.id });
+    assert.equal(accepted.ok, true);
+    assert.equal(store.proactivity.offer(acceptOffer.id)?.status, 'accepted');
+    const afterAccept = projectIslandSurface({
+      tasks: [task],
+      unreadTaskIds: [],
+      activeOffers: module.listActiveState().activeOffers,
+      island: ISLAND_IDLE,
+      now: clock.now().toISOString(),
+    });
+    assert.equal(afterAccept.surface, 'idle');
+    assert.equal(afterAccept.pendingCount, 0);
+    assert.deepEqual(afterAccept.groupedQueue, { approvals: [], deliveries: [], offers: [] });
   } finally {
     store.close();
     await scratchDir.cleanup();
   }
+});
+
+test('C07-e IPC 查看/确认/聚焦/表面切换先触发 onTaskViewed，再驱动 companion', async () => {
+  const taskId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const order: string[] = [];
+  const port = {} as ProactivityIpcPort;
+  const companion = {
+    broadcastSync: () => {},
+    ackDelivery: (id: string) => { order.push(`ack:${id}`); return { surface: 'idle' }; },
+    setFocusedTask: (id: string | null) => { order.push(`focus:${id ?? 'null'}`); },
+    handleSurface: (input: { action: string; taskId?: string | null }) => {
+      order.push(`surface:${input.action}${input.taskId ? `:${input.taskId}` : ''}`);
+      return { surface: 'idle' };
+    },
+  };
+  const handlers = ipcHarness(port, {}, companion, {
+    onTaskViewed: id => { order.push(`view:${id}`); },
+  });
+  await handlers.get('ackCompanionDelivery')!({ taskId });
+  await handlers.get('setCompanionFocusTask')!({ taskId });
+  await handlers.get('setCompanionFocusTask')!({ taskId: null });
+  await handlers.get('setCompanionSurface')!({ action: 'open_preview', taskId });
+  await handlers.get('setCompanionSurface')!({
+    action: 'open_drawer', tab: 'tasks', taskId, clearUnreadTaskIds: [taskId],
+  });
+  await handlers.get('setCompanionSurface')!({
+    action: 'dismiss_delivery', clearUnreadTaskIds: [taskId],
+  });
+  await handlers.get('setCompanionSurface')!({ action: 'collapse' });
+  assert.deepEqual(order, [
+    `view:${taskId}`, `ack:${taskId}`,
+    `view:${taskId}`, `focus:${taskId}`,
+    'focus:null',
+    `view:${taskId}`, `surface:open_preview:${taskId}`,
+    `view:${taskId}`, `surface:open_drawer:${taskId}`,
+    `view:${taskId}`, 'surface:dismiss_delivery',
+    'surface:collapse',
+  ]);
 });

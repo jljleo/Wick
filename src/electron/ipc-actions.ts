@@ -81,7 +81,8 @@ import {
   muteScopeKindSchema, offerResponseActionSchema,
 } from '../core/proactivity-contract.ts';
 import type {
-  MuteScopeKind, OfferHostOutcome, OfferResponseAction, ProactivityActiveState, RespondToOfferResult,
+  MuteScopeKind, OfferAction, OfferHostOutcome, OfferRecord, OfferResponseAction, ProactivityActiveState,
+  RespondToOfferResult,
 } from '../core/proactivity-contract.ts';
 import { proactivitySettingsPatchSchema } from '../core/proactivity-settings.ts';
 import type { ProactivitySettings, ProactivitySettingsPatch } from '../core/proactivity-settings.ts';
@@ -184,6 +185,8 @@ export interface IpcActionDependencies {
   cognition?: CognitionIpcPort;
   /** Host-built proactivity surface; absent only in minimal test compositions. */
   proactivity?: ProactivityIpcPort;
+  /** Composite convergence hook: viewing/acking a task also withdraws offers bound to it. */
+  onTaskViewed?: (taskId: string) => void;
   /** Host-built MCP management surface; absent only in minimal test compositions. */
   mcp?: McpIpcPort;
   openExternal(url: string): Promise<void>;
@@ -201,6 +204,17 @@ export type CognitionIpcPort = {
   updateSettings(patch: CognitionSettingsPatch): CognitionSettings | Promise<CognitionSettings>;
   triggerDream(): DreamRunReport | Promise<DreamRunReport>;
 };
+
+/** Shared refine selection so the host's prefilled label matches the IPC routing outcome. */
+export function selectOfferRefineAction(
+  offer: Pick<OfferRecord, 'actions'>,
+  action: OfferResponseAction,
+): OfferAction | undefined {
+  const actionId = action.kind === 'refine' ? action.actionId ?? null : null;
+  return (actionId ? offer.actions.find(item => item.id === actionId) : undefined)
+    ?? offer.actions.find(item => item.kind !== 'open_workbench')
+    ?? offer.actions[0];
+}
 
 /** Host-owned proactivity surface; Offer accept routing stays inside `ipc-actions` via `Workbench`. */
 export type ProactivityIpcPort = {
@@ -243,6 +257,14 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const requireSkills = (): SkillRegistry => {
     if (!dependencies.skills) throw new UserError('技能能力暂不可用。', 503);
     return dependencies.skills;
+  };
+  const notifyTasksViewed = (taskIds: Iterable<string | null | undefined>) => {
+    const seen = new Set<string>();
+    for (const id of taskIds) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      dependencies.onTaskViewed?.(id);
+    }
   };
   // The bridge must expose the same three desktop channels the island banner and settings page use.
   const requireDesktop = (): DesktopOsPort => {
@@ -453,6 +475,12 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
       dependencies.autoContext?.clearSummonTarget?.();
       void dependencies.autoContext?.noteSummonTarget?.();
     }
+    // Composite convergence: viewing/consuming a task also withdraws its bound active offer.
+    if (input.action === 'open_preview' || input.action === 'open_drawer') {
+      notifyTasksViewed([input.taskId, ...(input.clearUnreadTaskIds ?? [])]);
+    } else if (input.clearUnreadTaskIds?.length) {
+      notifyTasksViewed(input.clearUnreadTaskIds);
+    }
     return companion.handleSurface(input);
   });
   register('setCompanionHotkey', setCompanionHotkeyInputSchema, async input => {
@@ -463,8 +491,15 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     return companion.setHotkey(input.hotkey);
   });
   register('setCompanionDraftDirty', setCompanionDraftDirtyInputSchema, input => companion.setDraftDirty(input.dirty));
-  register('ackCompanionDelivery', companionDeliveryAckInputSchema, input => companion.ackDelivery(input.taskId));
-  register('setCompanionFocusTask', setCompanionFocusTaskInputSchema, input => { companion.setFocusedTask(input.taskId); });
+  register('ackCompanionDelivery', companionDeliveryAckInputSchema, input => {
+    // Converge before ack so the returned CompanionWindowState already reflects both states.
+    notifyTasksViewed([input.taskId]);
+    return companion.ackDelivery(input.taskId);
+  });
+  register('setCompanionFocusTask', setCompanionFocusTaskInputSchema, input => {
+    if (input.taskId) notifyTasksViewed([input.taskId]);
+    companion.setFocusedTask(input.taskId);
+  });
   register('collapseCompanionOffer', companionOfferCollapseInputSchema, input => companion.collapseOffer(input.offerId));
   register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
   register('openMainWindow', openMainWindowInputSchema.optional(), async input => {
@@ -619,10 +654,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
       };
     }
     if (result.action === 'refine') {
-      const actionId = action.kind === 'refine' ? action.actionId ?? null : null;
-      const selected = (actionId ? result.offer.actions.find(item => item.id === actionId) : undefined)
-        ?? result.offer.actions.find(item => item.kind !== 'open_workbench')
-        ?? result.offer.actions[0];
+      const selected = selectOfferRefineAction(result.offer, action);
       const text = selected?.prompt?.trim() || result.offer.preview.trim() || result.offer.reason;
       return {
         kind: 'refine', offerId: result.offer.id, taskId: result.offer.taskId,

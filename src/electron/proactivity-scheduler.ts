@@ -30,7 +30,7 @@ export type ProactivitySchedulerDeps = {
   onError?: (error: unknown) => void;
 };
 
-type Job = { label: string; run: (signal: AbortSignal) => Promise<void> };
+type Job = { run: (signal: AbortSignal) => Promise<void> };
 
 const DEFAULT_INTERVAL_MS = 30_000;
 
@@ -182,9 +182,9 @@ export class ProactivityScheduler {
     }
   }
 
-  #enqueue(label: string, run: (signal: AbortSignal) => Promise<void>): void {
+  #enqueue(_label: string, run: (signal: AbortSignal) => Promise<void>): void {
     if (this.#stopped) return;
-    this.#jobs.push({ label, run });
+    this.#jobs.push({ run });
     this.#ensureDrain();
   }
 
