@@ -13,9 +13,16 @@ export interface SystemPowerSnapshot {
   suspended: boolean;
 }
 
+/**
+ * Refined host power reasons: `suspend` aborts in-flight inference, `unlock` asks the proactivity
+ * scheduler for a zero-model sweep, `user_active` interrupts an idle Dreamer. Both `unlock` and
+ * `user_active` keep the Stage A "user is back" meaning for the cognition scheduler.
+ */
+export type PowerInterruptReason = 'suspend' | 'unlock' | 'user_active';
+
 export interface SystemPowerPort {
   snapshot(): SystemPowerSnapshot;
-  onInterrupt(listener: (reason: 'suspend' | 'user_active') => void): () => void;
+  onInterrupt(listener: (reason: PowerInterruptReason) => void): () => void;
 }
 
 export type CognitionUsage = { inputTokens: number; outputTokens: number; totalTokens: number };
@@ -110,6 +117,21 @@ export const dreamRunReportSchema = z.object({
   error: z.string().max(1000).optional(),
 }).strict();
 
+/**
+ * Optional zero-extra-call Dreamer candidates. They ride inside the existing single consolidation
+ * JSON pass and are handed to the proactivity gates after a successful commit; they are never
+ * persisted in `lastDreamReport`.
+ */
+export const dreamerProactiveCandidateSchema = z.object({
+  category: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1).max(160),
+  reason: z.string().trim().min(1).max(1000),
+  evidenceRef: z.string().trim().min(1).max(200).optional(),
+}).strict();
+export type DreamerCandidateOutput = z.infer<typeof dreamerProactiveCandidateSchema>;
+/** Scheduler-facing candidate: a deterministic fingerprint is derived locally, never by the model. */
+export type DreamerProactiveCandidate = DreamerCandidateOutput & { fingerprint: string };
+
 export type CognitionInspectionSnapshot = {
   preferences: MemoryItem[];
   attentions: AttentionItem[];
@@ -141,8 +163,11 @@ export interface CognitionModule {
 
   inspect(): CognitionInspectionSnapshot;
 
-  consolidate(signal: AbortSignal, options?: { manual?: boolean }): Promise<DreamRunReport>;
+  consolidate(signal: AbortSignal, options?: { manual?: boolean }): Promise<DreamRunResult>;
 }
+
+/** The persisted report plus an optional non-persisted hand-off for the proactivity gates. */
+export type DreamRunResult = DreamRunReport & { proactiveCandidates?: DreamerProactiveCandidate[] };
 
 const dreamAddSchema = z.object({
   action: z.literal('add'),
@@ -170,6 +195,8 @@ const dreamNarrowSchema = z.object({
 export const dreamerOutputSchema = z.object({
   memories: z.array(z.discriminatedUnion('action', [dreamAddSchema, dreamNarrowSchema])).max(8).default([]),
   summary: z.string().trim().max(300).default(''),
+  /** Piggybacked suggestions; optional so existing Dreamer output keeps parsing. */
+  proactiveCandidates: z.array(dreamerProactiveCandidateSchema).max(3).optional(),
 }).strict();
 export type DreamerOutput = z.infer<typeof dreamerOutputSchema>;
 

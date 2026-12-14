@@ -4,13 +4,16 @@ import { eventSchema, messageSchema, planSchema, userAnswerSchema, userRequestSc
 import { piModelSelectionSchema, piExecutionSettingsSchema } from '../pi/pi-contract.ts';
 import { modelFailureSchema } from '../pi/model-failure.ts';
 import { cognitionActionSchema } from './cognition-contract.ts';
+import { commitmentRecordSchema } from './proactivity-contract.ts';
 import { taskOutcomeSnapshotSchema } from '../storage/workspace-contract.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 
 export const agentRoleSchema = z.enum(['home', 'task']);
 export type AgentRole = z.infer<typeof agentRoleSchema>;
-export const HOME_ORCHESTRATION_TOOL_IDS = ['dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task'] as const;
+export const HOME_ORCHESTRATION_TOOL_IDS = [
+  'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task', 'manage_commitment',
+] as const;
 
 export const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 export const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
@@ -78,6 +81,19 @@ export const peerActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('list_tasks'), limit: z.number().int().min(1).max(20).optional(),
     includeArchived: z.boolean().optional() }).strict(),
   z.object({ kind: z.literal('inspect_task'), taskId: z.uuid() }).strict(),
+  z.object({
+    kind: z.literal('manage_commitment'),
+    action: z.enum(['create', 'cancel']),
+    /** `cancel`: one existing one-off Commitment. */
+    commitmentId: z.uuid().optional(),
+    /** `create`: one-off window; recurring requests are rejected before this parse. */
+    summary: z.string().trim().min(1).max(240).optional(),
+    condition: z.string().trim().min(1).max(2000).optional(),
+    entityRefs: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
+    taskId: z.string().min(1).max(80).nullable().optional(),
+    checkAt: z.iso.datetime().optional(),
+    expiresAt: z.iso.datetime().optional(),
+  }).strict(),
   z.object({ kind: z.literal('cognition'), command: cognitionActionSchema }).strict(),
 ]);
 export type PeerAction = z.infer<typeof peerActionSchema>;
@@ -111,6 +127,11 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
     task: taskOutcomeSnapshotSchema,
     commitments: z.array(taskCommitmentRefSchema).max(20),
     offers: z.array(taskOfferRefSchema).max(20),
+  }).strict(),
+  z.object({
+    kind: z.literal('manage_commitment'),
+    action: z.enum(['create', 'cancel']),
+    commitment: commitmentRecordSchema.nullable(),
   }).strict(),
   z.object({
     kind: z.literal('cognition'),
