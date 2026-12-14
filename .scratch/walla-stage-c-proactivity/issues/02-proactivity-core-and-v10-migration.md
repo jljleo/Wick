@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership (when parallel or multi-agent):**
 - **Owned**: `src/storage/proactivity-store.ts`（新建）、`src/storage/store.ts`（`SCHEMA_VERSION = 10` 与 `migrateV9ToV10`）、`src/storage/workspace-store.ts`（支持 `'proactivity:gate'` 合成 `session_id` 记账）、`src/core/cognition-contract.ts`（拓宽 `ModelInferencePort.completeJson.usageTag`）、`src/pi/pi-host.ts`（放行 `'proactivity:gate'` 用量归属）、`src/core/proactivity-contract.ts`（新建）、`src/core/proactivity-settings.ts`（新建）、`src/core/proactivity-module.ts`（新建）、`test/storage-v9-fixture.ts`（新建或扩展升级测试）、`test/store-upgrade.test.ts`、`test/proactivity-storage.test.ts`、`test/proactivity-module.test.ts`。
