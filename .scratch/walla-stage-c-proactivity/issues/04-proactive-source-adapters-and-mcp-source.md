@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 (`ProactivityModule` 核心域、`v9 → v10` 增量迁移与门禁记账底座), 03 (一次性 `Commitment` 全链路、`ProactivityScheduler` 与宿主闭环)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership (when parallel or multi-agent):**
 - **Owned**: `src/core/proactivity-source.ts`（新建 `ProactiveSourceAdapter` 端口与内部源适配器）、`src/mcp/mcp-proactive-source.ts`（新建只读 MCP 外部信号源适配器，复用 `McpPool` 与 `McpConfigStore`）、`src/electron/proactivity-scheduler.ts`（接入已启用的 `ProactiveSourceAdapter` 节流轮询与只读 MCP 守约取证）、`src/electron/host-app.ts` / `src/electron/ipc-actions.ts`（校验 `mcpSources` 绑定工具必须已信任且只读）、`test/proactivity-mcp-source.test.ts`。
