@@ -7,10 +7,17 @@ import { Badge } from '../components/ui/badge.tsx';
 import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
 import { getCachedScreenshot, rememberScreenshot } from '../lib/screenshot-cache.ts';
 import { findLatestEventScreenshot } from '../lib/event-artifacts.ts';
+import type { IslandDeliveryCard as IslandDeliveryProjection } from '../../electron/island-projector.ts';
+import { IslandOfferActions, IslandOverflowBadge } from './IslandOfferCard.tsx';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-cards.css';
 
-export interface IslandDeliveryCardProps {}
+export interface IslandDeliveryCardProps {
+  /** Projection focus card; when present it is the single source for the rendered task and merge. */
+  card?: IslandDeliveryProjection | null;
+  overflowCount?: number;
+  onOpenQueue?: () => void;
+}
 
 function plainSummary(text: string): string {
   return text.replace(/```[^\n]*\n?/g, ' ').replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1')
@@ -18,11 +25,12 @@ function plainSummary(text: string): string {
     .replace(/[|*_~`]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-export function IslandDeliveryCard(_props: IslandDeliveryCardProps): JSX.Element {
+export function IslandDeliveryCard({ card, overflowCount = 0, onOpenQueue }: IslandDeliveryCardProps): JSX.Element {
   const workspace = useAppStore(state => state.workspace);
   const details = useAppStore(state => state.taskDetails);
   const companionState = useAppStore(state => state.companionState);
   const refreshTask = useAppStore(state => state.refreshTask);
+  const ackDelivery = useAppStore(state => state.ackDelivery);
   const [thumbnail, setThumbnail] = useState<string | null>(null);
 
   const tasks = selectWorkTasks(workspace?.tasks ?? [], companionState?.homeTaskId ?? null)
@@ -33,11 +41,17 @@ export function IslandDeliveryCard(_props: IslandDeliveryCardProps): JSX.Element
   const recentTask = tasks.find(task => task.status === 'succeeded'
     || details[task.id]?.messages.some(message => message.role === 'assistant')
     || Boolean(findLatestEventScreenshot(details[task.id]?.events ?? [])));
-  const task = unreadTask ?? recentTask ?? null;
+  const projectedTask = card ? tasks.find(task => task.id === card.taskId) : undefined;
+  // A projected card wins over the local newest-unread heuristic; if its task vanished, its snapshot
+  // still carries a title/summary, so never silently swap in a different delivery.
+  const task = card ? (projectedTask ?? null) : (unreadTask ?? recentTask ?? null);
   const unread = Boolean(task && unreadIds.includes(task.id));
   const detail = task ? details[task.id] : undefined;
   const reply = detail?.messages.filter(message => message.role === 'assistant').at(-1)?.text;
-  const summary = plainSummary(reply ?? task?.error ?? task?.action ?? (task ? '任务已完成。' : '还没有可预览的交付。'));
+  const summary = plainSummary(
+    reply ?? card?.summary ?? task?.error ?? task?.action ?? (task ? '任务已完成。' : '还没有可预览的交付。'),
+  );
+  const title = task?.title ?? card?.title ?? 'WALLA';
   const statusMeta = task ? getTaskStatusMeta(task) : null;
 
   useEffect(() => {
@@ -83,6 +97,8 @@ export function IslandDeliveryCard(_props: IslandDeliveryCardProps): JSX.Element
     }).catch(() => {});
   };
   const openWorkbench = () => {
+    // Per-item read: opening this delivery in the workbench consumes only this task's unread mark.
+    if (task && unread) void ackDelivery(task.id).catch(() => {});
     void getDesktopApi().openMainWindow({ view: 'workbench', ...(task ? { taskId: task.id } : {}) }).catch(() => {});
   };
   const dismiss = useCallback(() => {
@@ -107,12 +123,15 @@ export function IslandDeliveryCard(_props: IslandDeliveryCardProps): JSX.Element
     <section className="island-card island-delivery-card" data-testid="island-delivery-card" aria-label="任务交付">
       <header className="island-card-header">
         <div className="island-card-heading">
-          <strong className="island-card-title">{task?.title ?? 'WALLA'}</strong>
+          <strong className="island-card-title">{title}</strong>
           {statusMeta && <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>}
         </div>
-        <button type="button" className="island-queue-button" aria-label="收起" title="收起" onClick={dismiss}>
-          <X size={13} strokeWidth={1.7} aria-hidden="true" />
-        </button>
+        <div className="island-queue-nav">
+          {overflowCount > 0 && onOpenQueue && <IslandOverflowBadge count={overflowCount} onOpen={onOpenQueue} />}
+          <button type="button" className="island-queue-button" aria-label="收起" title="收起" onClick={dismiss}>
+            <X size={13} strokeWidth={1.7} aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       <div className="island-card-body">
@@ -121,6 +140,19 @@ export function IslandDeliveryCard(_props: IslandDeliveryCardProps): JSX.Element
           <button type="button" className="island-delivery-thumbnail" aria-label="预览交付物" onClick={preview}>
             <img src={thumbnail} alt="交付截图" />
           </button>
+        )}
+        {card?.mergedOffer && (
+          <div className="island-delivery-merged-offer" data-testid="island-delivery-merged-offer">
+            <div className="island-delivery-merged-head">
+              <span className="island-card-status">请缨</span>
+              <strong className="island-delivery-merged-title">{card.mergedOffer.title}</strong>
+            </div>
+            <p className="island-offer-reason">{card.mergedOffer.reason}</p>
+            {card.mergedOffer.preview.trim() && (
+              <p className="island-offer-preview">{card.mergedOffer.preview}</p>
+            )}
+            <IslandOfferActions offer={card.mergedOffer} compact />
+          </div>
         )}
       </div>
 

@@ -8,6 +8,7 @@ import { IslandDrawer } from './IslandDrawer.tsx';
 import { IslandDropZone } from './IslandDropZone.tsx';
 import { IslandHoverPeek } from './IslandHoverPeek.tsx';
 import { IslandLiveWings } from './IslandLiveWings.tsx';
+import { IslandOfferCard } from './IslandOfferCard.tsx';
 import { IslandQuickLook } from './IslandQuickLook.tsx';
 import { IslandDesktopControlBanner } from './IslandDesktopControlBanner.tsx';
 import { IslandVoiceListening } from './IslandVoiceListening.tsx';
@@ -16,6 +17,8 @@ import './companion.css';
 
 const HOVER_OPEN_DELAY_MS = 170;
 const HOVER_LEAVE_DELAY_MS = 55;
+/** Unattended Tier-1 offer auto-popups quiet down after this long; hovering or the `···` menu pauses it. */
+export const OFFER_AUTO_COLLAPSE_MS = 12_000;
 
 const FALLBACK_GEOMETRY: IslandDisplayGeometry = {
   form: 'pill',
@@ -51,7 +54,7 @@ function IslandFrame({
   form: IslandDisplayForm;
   expanded?: boolean;
   modifier?: string;
-  children: JSX.Element | Array<JSX.Element | false | null>;
+  children: JSX.Element | null | Array<JSX.Element | false | null>;
 }): JSX.Element {
   const notch = form === 'notch';
   return (
@@ -73,6 +76,22 @@ function hitTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(ISLAND_HIT_SELECTOR));
 }
 
+/** Top-edge quiet count after an offer auto-popup collapses; it never hides the queued item. */
+function IslandQuietCount({ count, onOpen }: { count: number; onOpen: () => void }): JSX.Element {
+  return (
+    <button
+      type="button"
+      data-testid="island-overflow-badge"
+      className="island-quiet-count"
+      aria-label={`还有 ${count} 项待看`}
+      title={`还有 ${count} 项待看`}
+      onClick={onOpen}
+    >
+      +{count}
+    </button>
+  );
+}
+
 export function CompanionRoot(): JSX.Element {
   const state = useAppStore(state => state.companionState);
   const workspace = useAppStore(state => state.workspace);
@@ -85,6 +104,8 @@ export function CompanionRoot(): JSX.Element {
   const [draft, setDraft] = useState('');
   const [dropNotice, setDropNotice] = useState<string | null>(null);
   const [previewDraftDirty, setPreviewDraftDirty] = useState(false);
+  const [offerHovered, setOfferHovered] = useState(false);
+  const [offerMenuOpen, setOfferMenuOpen] = useState(false);
   const request = useRef<{ operationId: string; requestId: string; taskId?: string; text: string; stagedImageIds: string[] } | null>(null);
   const passthroughRef = useRef<boolean | null>(null);
   const overIslandRef = useRef(false);
@@ -96,6 +117,12 @@ export function CompanionRoot(): JSX.Element {
   const surface = state?.surface ?? 'idle';
   const geometry = state?.displayGeometry ?? FALLBACK_GEOMETRY;
   const reduceMotion = state?.reduceMotion ?? false;
+  const projection = state?.projection ?? null;
+  const focusCard = projection?.focusCard ?? null;
+  const offerCard = focusCard?.kind === 'offer' ? focusCard.offer : null;
+  const offerId = offerCard?.offerId ?? null;
+  const overflowCount = projection?.overflowCount ?? 0;
+  const pendingCount = projection?.pendingCount ?? 0;
   const tasks = selectWorkTasks(workspace?.tasks ?? [], state?.homeTaskId ?? null).filter(task => task.archivedAt === null);
   const renderedSurface = surface;
   const voiceError = renderedSurface === 'voice_listening' && voiceState?.phase === 'error' && Boolean(voiceState.error);
@@ -118,6 +145,21 @@ export function CompanionRoot(): JSX.Element {
       timer.current = null;
     }
   };
+
+  // 自动轻收只属于 `offer` 自动弹出层：悬停卡片或打开 `···` 菜单时暂停，离开后重新计时。
+  // 轻收只调用 `companion:offer:collapse`，绝不写静音、也不把条目从 groupedQueue.offers 里移除。
+  useEffect(() => {
+    setOfferHovered(false);
+    setOfferMenuOpen(false);
+  }, [renderedSurface, offerId]);
+
+  useEffect(() => {
+    if (renderedSurface !== 'offer' || !offerId || offerHovered || offerMenuOpen) return;
+    const timer = setTimeout(() => {
+      void getDesktopApi().collapseCompanionOffer({ offerId }).catch(() => {});
+    }, OFFER_AUTO_COLLAPSE_MS);
+    return () => clearTimeout(timer);
+  }, [renderedSurface, offerId, offerHovered, offerMenuOpen]);
 
   const setPassthrough = (ignore: boolean) => {
     if (passthroughRef.current === ignore) return;
@@ -250,6 +292,8 @@ export function CompanionRoot(): JSX.Element {
   const openWorkbench = () => {
     void getDesktopApi().openMainWindow({ view: 'workbench' }).catch(() => {});
   };
+  const showQuietCount = pendingCount > 0
+    && (renderedSurface === 'idle' || renderedSurface === 'live_tasks' || renderedSurface === 'hover_peek');
   const rootStyle = {
     background: 'transparent',
     '--island-notch-width': `${geometry.notchWidth}px`,
@@ -298,6 +342,7 @@ export function CompanionRoot(): JSX.Element {
             aria-label="WALLA 灵动岛"
             onClick={() => openDrawer('chat')}
           />
+          {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks')} />}
         </IslandFrame>
       ) : renderedSurface === 'hover_peek' ? (
         <IslandFrame surface="hover_peek" form={geometry.form} expanded={geometry.form === 'notch'}>
@@ -311,10 +356,12 @@ export function CompanionRoot(): JSX.Element {
               openDrawer('chat');
             }}
           />
+          {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks')} />}
         </IslandFrame>
       ) : renderedSurface === 'live_tasks' ? (
         <IslandFrame surface="live_tasks" form={geometry.form}>
           <IslandLiveWings tasks={tasks} form={geometry.form} onOpenTasks={() => openDrawer('tasks')} />
+          {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks')} />}
         </IslandFrame>
       ) : renderedSurface === 'voice_listening' ? (
         <IslandFrame
@@ -335,15 +382,35 @@ export function CompanionRoot(): JSX.Element {
         </IslandFrame>
       ) : renderedSurface === 'approval' ? (
         <IslandFrame surface="approval" form={geometry.form} expanded>
-          <IslandApprovalCard onDraftDirtyChange={dirty => {
-            try {
-              void getDesktopApi().setCompanionDraftDirty({ dirty }).catch(() => {});
-            } catch { /* bridge torn down */ }
-          }} />
+          <IslandApprovalCard
+            overflowCount={overflowCount}
+            onOpenQueue={() => openDrawer('tasks')}
+            onDraftDirtyChange={dirty => {
+              try {
+                void getDesktopApi().setCompanionDraftDirty({ dirty }).catch(() => {});
+              } catch { /* bridge torn down */ }
+            }}
+          />
         </IslandFrame>
       ) : renderedSurface === 'delivery' ? (
         <IslandFrame surface="delivery" form={geometry.form} expanded>
-          <IslandDeliveryCard />
+          <IslandDeliveryCard
+            card={focusCard?.kind === 'delivery' ? focusCard : undefined}
+            overflowCount={overflowCount}
+            onOpenQueue={() => openDrawer('tasks')}
+          />
+        </IslandFrame>
+      ) : renderedSurface === 'offer' ? (
+        <IslandFrame surface="offer" form={geometry.form} expanded>
+          {offerCard ? (
+            <IslandOfferCard
+              offer={offerCard}
+              overflowCount={overflowCount}
+              onOpenQueue={() => openDrawer('tasks')}
+              onHoverChange={setOfferHovered}
+              onMenuOpenChange={setOfferMenuOpen}
+            />
+          ) : null}
         </IslandFrame>
       ) : showQuickLook && quickLookTaskId ? (
         <IslandFrame surface="input" form={geometry.form} expanded>
