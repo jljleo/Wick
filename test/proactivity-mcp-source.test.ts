@@ -12,6 +12,7 @@ import {
   proactivitySettingsSchema, type McpProactiveSourceConfig, type ProactivitySettings,
 } from '../src/core/proactivity-settings.ts';
 import { collectCommitmentEvidence } from '../src/core/proactivity-evidence.ts';
+import { createProactivityModule } from '../src/core/proactivity-module.ts';
 import { mcpSourceRef } from '../src/core/proactivity-source.ts';
 import type {
   EvaluateTriggerResult, ProactivityActiveState, ProactivityTrigger,
@@ -77,7 +78,15 @@ class FakeSourceStore {
   servers: McpRuntimeServer[] = [server()];
   retrusted: string[] = [];
   runtimeServers() { return this.servers; }
-  async markRetrust(serverId: string) { this.retrusted.push(serverId); }
+  /** Mirrors `McpConfigStore.markRetrust`: trust dies first, the binding pause lands separately. */
+  async markRetrust(serverId: string) {
+    this.retrusted.push(serverId);
+    const target = this.servers.find(item => item.id === serverId);
+    if (!target) return;
+    target.status = 'retrust_required';
+    target.fingerprint = null;
+    target.trustedTools = [];
+  }
 }
 
 class FakePool {
@@ -225,6 +234,39 @@ test('C04-4 Rug Pull：McpDriftError 立即停源 + markRetrust，之后零重�
   const restarted = harness(f.settings());
   assert.deepEqual(await restarted.source.poll({ now: new Date('2026-12-14T12:00:00.000Z'), signal }), []);
   assert.equal(restarted.pool.calls.length, 0);
+});
+
+test('C04-4 Rug Pull 后 listActiveState 展示暂停绑定，服务器保留待重信任态', async () => {
+  const f = harness();
+  const store = new Store(':memory:');
+  const module = createProactivityModule({
+    store,
+    clock: { now: () => new Date(nowIso) },
+    power: {
+      snapshot: () => ({ idleSeconds: 900, idleState: 'idle', onBattery: false, suspended: false }),
+      onInterrupt: () => () => {},
+    },
+    model: { completeJson: async () => { throw new Error('not used'); } },
+    settings: () => f.settings(),
+  });
+  try {
+    assert.equal(module.listActiveState().settings.mcpSources[0]?.enabled, true, '保存后默认启用');
+
+    f.pool.handler = async () => { throw new McpDriftError('b'.repeat(64)); };
+    const results = await f.source.poll({ now: new Date(nowIso), signal });
+    assert.equal(results[0]?.kind, 'paused_drift');
+
+    // Same settings source the host passes the module, so the workbench snapshot sees the pause.
+    const state = module.listActiveState();
+    assert.deepEqual(state.settings.mcpSources.map(item => item.enabled), [false]);
+    assert.equal(state.settings.mcpSources[0]?.label, '外部评审队列');
+    assert.deepEqual(state.settings.mcpSources[0]?.arguments, { queue: 'review' });
+    assert.equal(f.store.servers[0]?.status, 'retrust_required');
+    assert.equal(f.store.servers[0]?.fingerprint, null);
+    assert.deepEqual(f.store.servers[0]?.trustedTools, []);
+  } finally {
+    store.close();
+  }
 });
 
 test('C04-4 轮询期重新校验：工具变为写能力或从信任清单消失即停源且不建连接', async () => {
@@ -387,7 +429,7 @@ const EMPTY_STATE: ProactivityActiveState = {
   settings: {
     enabled: true, tier: 'A',
     sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
-    maxGateCallsPerDay: 12, gateCallsToday: 0,
+    maxGateCallsPerDay: 12, gateCallsToday: 0, mcpSources: [],
   },
   activeOffers: [], activeCommitments: [], activeMutes: [], settledCommitments: [],
 };
