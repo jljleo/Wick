@@ -1,13 +1,13 @@
 # WALLA 个人助理目标架构设计（阶段 C 契约留存）
 
-> **状态**：架构基调与路线重排已沉淀为 [ADR-0005](../adr/0005-personal-companion-cognition-and-proactivity.md) 与 [tasks/todo.md](../../tasks/todo.md)。**阶段 A（`CognitionModule` + Dreamer + 「WALLA 眼中的我」）已合入 `main`（`e96848a`）**，现行实现见 [docs/architecture.md](../architecture.md)；本稿精简后**仅保留尚未实施的阶段 C 接口契约、接缝纪律与测试靶点**。
-> **研究与情景依据**：Stage C 晨间交接/请缨/守约场景、竞品源码实证、论文摘录与本地 SQLite/Pi 实验数据见 [2026-12-12-personal-companion.md](./2026-12-12-personal-companion.md)。
+> **状态**：架构基调与路线重排已沉淀为 [ADR-0005](../../docs/adr/0005-personal-companion-cognition-and-proactivity.md) 与 [tasks/todo.md](../../tasks/todo.md)。**阶段 A（`CognitionModule` + Dreamer + 「WALLA 眼中的我」）已合入 `main`（`e96848a`）**，现行实现见 [docs/architecture.md](../../docs/architecture.md)；本稿**仅保留尚未实施的阶段 C 接口契约、接缝纪律与测试靶点**。
+> **研究与情景依据**：Stage C 晨间交接/请缨/守约场景、竞品源码实证、论文摘录与本地 SQLite/Pi 实验数据见 [research.md](./research.md)。
 
 ---
 
 ## 1. 阶段 C 深度模块与接缝纪律
 
-核心架构决策（Local-First、事实/认知/授权三权分立、默认档位 A、Non-Goals 与红线）以 [ADR-0005](../adr/0005-personal-companion-cognition-and-proactivity.md) 与 [PRODUCT.md](../../PRODUCT.md) 为单一真源。阶段 A 已在 `src/core/cognition-module.ts`、`src/storage/cognition-store.ts` 与 `src/electron/{cognition-scheduler,power-adapter}.ts` 落地；阶段 C 在同一单向依赖骨架下新增两个深度模块：
+核心架构决策（Local-First、事实/认知/授权三权分立、默认档位 A、Non-Goals 与红线）以 [ADR-0005](../../docs/adr/0005-personal-companion-cognition-and-proactivity.md) 与 [PRODUCT.md](../../PRODUCT.md) 为单一真源。阶段 A 已在 `src/core/cognition-module.ts`、`src/storage/cognition-store.ts` 与 `src/electron/{cognition-scheduler,power-adapter}.ts` 落地；阶段 C 在同一单向依赖骨架下新增两个深度模块：
 
 ```text
 Electron 宿主壳（src/electron/）
@@ -30,7 +30,7 @@ Electron 宿主壳（src/electron/）
 
 **切分与接缝原则**：
 - **拒绝浅层转发**：不建泛化 `SignalBus` 总线层或单适配器 `MemoryRepository`；规则过滤、守约与请缨收口在 `ProactivityModule`，`DeliveryObserver` 与 `Offer` 卡片统一收口在纯函数 `IslandSurfaceProjector`。
-- **历史考古按需检索（待后续按需启用）**：日常问答靠精简条件注入；仅当用户显式追问历史原因（如「当时为什么选密码」）时再引入只读检索工具，先按范围与状态过滤，再对中文短词使用字面子串/元数据匹配（避开 SQLite FTS5 `unicode61`/`trigram` 中文二字词漏查，实测见 [2026-12-12 研究档案](./2026-12-12-personal-companion.md)）。
+- **历史考古按需检索（待后续按需启用）**：日常问答靠精简条件注入；仅当用户显式追问历史原因（如「当时为什么选密码」）时再引入只读检索工具，先按范围与状态过滤，再对中文短词使用字面子串/元数据匹配（避开 SQLite FTS5 `unicode61`/`trigram` 中文二字词漏查，实测见 [research.md](./research.md)）。
 
 ---
 

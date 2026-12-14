@@ -1,6 +1,6 @@
 # WALLA 设计与交互规格
 
-> 状态：UI 规格已于 2026-11-29 经原型验真并冻结，已在 `src/renderer/` 落地并持续受下述纪律约束。
+> 现行双主题令牌、布局与交互基线；各页面的具体组件细节以当前代码与 `verify` 截图为准，产品迭代时同步精简或更新本基线，而非当作不可变更的页面快照。
 
 ## 1. 视觉体系与双主题令牌
 
@@ -16,7 +16,7 @@
 - **语音聆听活态（Wave 2 已落地）**：`voice_listening` 作为独立岛表面占用两翼——左侧琥珀呼吸点 + 5 根 2px 圆角实时音量条（`aria-hidden`）与阶段文案（`正在聆听` / `正在转写…` / `正在播报`），右侧常驻 `↑`（停止并识别）与 `×`（取消语音）两枚 24px 圆形按钮；刘海屏中央以 `--island-notch-width` 保留物理黑区，无刘海屏隐藏安全区，`Esc` 与 `×` 等价取消。全部动效遵守 `prefers-reduced-motion`，转写/报错时音量条静止。
 
 - **固定透明画布与物理顶边**：macOS 透明无框 `BrowserWindow`（`type: 'panel'`、`status` 层级、`setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })`）锚定当前屏幕物理顶边；刘海屏静息融入硬件刘海，无刘海/外接屏显示顶部细胶囊，**禁止包裹任何外围矩形框或卡片底**。
-- **活态交互**：静息/两翼实况/统一抽屉/轻交付/待办审批/错误与急停按 8 级优先级仲裁；拖入桌面文件时打开投喂区，光标跟随换屏（遵循 `prefers-reduced-motion` 自动关闭）。
+- **活态交互**：静息/两翼实况/统一抽屉/轻交付/待办审批/错误与急停按表面优先级仲裁（多卡容量与主动请缨演进见 [ADR-0005](docs/adr/0005-personal-companion-cognition-and-proactivity.md)）；拖入桌面文件时打开投喂区，光标跟随换屏（遵循 `prefers-reduced-motion` 自动关闭）。
 - **防打扰焦点纪律**：启动与后台状态变化一律 `showInactive()` 不抢前景焦点；热键（默认 `Alt+Space`）在光标所在屏唤出投喂口；空框失焦（`blur`）或 `Esc` 收拢，有草稿、待办或未读交付时失焦不闪退、不丢输入；主窗聚焦时灵动岛常驻但绝不遮挡工作台顶栏，托盘提供投屏/演讲隐身。
 
 ## 3. 经典工作台与分组设置规范
@@ -42,7 +42,7 @@
 
 ## 5. 灵动岛、统一抽屉与双窗工作台协同细则（Wave 1–4 已落地）
 
-> 本节细则定稿于 [WALLA 灵动岛状态机原型](.scratch/walla-island-pivot/prototype/walla-island-prototype.html) 与 Figma 设计稿 [`WALLA v2 — Dynamic Island & Workbench`](https://www.figma.com/design/lTDzP4Fb3lo3jV80oWIBOB)，Wave 1–4 均已落地 `src/`。
+> 参考设计稿：Figma [`WALLA v2 — Dynamic Island & Workbench`](https://www.figma.com/design/lTDzP4Fb3lo3jV80oWIBOB)。
 
 1. **纯黑视觉与双形态融合**：灵动岛本体采用接近硬件刘海的黑曜石墨底色（`#070709` / 内部面板 `#171719`），保留太阳能琥珀与语义状态色，并屏蔽浅色主工作台变量向黑曜岛与 Radix Portal 的渗透；刘海屏静息融入物理刘海，展开两翼时中间黑区严格留空，无刘海/外接屏呈现顶部超细可点击状态胶囊。
 2. **`Approval` 单卡与 `desktop_control` 急停条**：`Approval` 单卡只保留「批准本次 / 拒绝」，固定展示 `目标应用`、`风险` 与动作摘要，拒绝即结束该分支且不连环弹窗；桌面操控进行中由 Priority-1 的 `desktop_control` 表面（投屏隐身时仍可见、不抢焦点）常驻「目标应用 + 动作摘要 + 急停 ⌥Esc」，急停后立即回落且不做成功包装。

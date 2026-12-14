@@ -1,6 +1,6 @@
 # WALLA 个人助理 · 阶段 C 交互情景与研究证据档案
 
-> **归档范围**：2026-12-12/13 早期方案中已被 [ADR-0005](../adr/0005-personal-companion-cognition-and-proactivity.md) 与阶段 A 实现取代的记忆方案草案、7 天双盲流程及旧路线差异说明已精简移除；本档案保留**尚未实施的阶段 C 交互情景/验收样例**、**竞品与源码调研证据**以及**论文与本地 SQLite/Pi 隔离实验数据**（阶段 C 接口契约见 [2026-12-13-walla-companion-architecture.md](./2026-12-13-walla-companion-architecture.md)）。
+> **归档范围**：2026-12-12/13 早期方案中已被 [ADR-0005](../../docs/adr/0005-personal-companion-cognition-and-proactivity.md) 与阶段 A 实现取代的记忆方案草案、7 天双盲流程及旧路线差异说明已精简移除；本档案保留**尚未实施的阶段 C 交互情景/验收样例**、**竞品与源码调研证据**以及**论文与本地 SQLite/Pi 隔离实验数据**（阶段 C 接口契约见 [spec.md](./spec.md)）。
 
 ---
 

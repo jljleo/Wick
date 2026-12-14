@@ -811,7 +811,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
   }
 
-  // 18. Core markdown docs, ADRs, agent docs & skills must not contain broken relative local links or broken skill symlinks
+  // 18. Core markdown docs, docs/**/*.md & skills must not contain broken relative local links or broken skill symlinks
   const coreDocPaths = [
     'AGENTS.md',
     'README.md',
@@ -820,15 +820,10 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     'GLOSSARY.md',
     'CODING_STANDARDS.md',
     'tasks/todo.md',
-    'docs/bugs.md',
-    'docs/requirements.md',
-    'docs/architecture.md',
   ].map(rel => join(rootDir, rel));
-  const adrDocPaths = await listFiles(join(rootDir, 'docs/adr'), /\.md$/);
-  const designDocPaths = await listFiles(join(rootDir, 'docs/design'), /\.md$/);
-  const agentDocPaths = await listFiles(join(rootDir, 'docs/agents'), /\.md$/);
+  const docsTreePaths = await listFiles(join(rootDir, 'docs'), /\.md$/);
   const skillDocPaths = await listFiles(join(rootDir, '.agents/skills'), /\.md$/);
-  for (const file of [...coreDocPaths, ...adrDocPaths, ...designDocPaths, ...agentDocPaths, ...skillDocPaths]) {
+  for (const file of [...coreDocPaths, ...docsTreePaths, ...skillDocPaths]) {
     if (!(await pathExists(file))) continue;
     const rel = toPosixRelative(rootDir, file);
     const source = await readFile(file, 'utf8');

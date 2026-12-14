@@ -22,6 +22,10 @@ _Avoid_: Tool, Prompt, Macro, Command
 仅供底层模型调用的原子操作单位，属于工程实现层概念，不作为面向普通用户管理的对象暴露。
 _Avoid_: Capability, Skill
 
+**MCP Server**:
+面向用户的外部扩展能力服务配置与受控连接实例，归属外部扩展 **Capability**，在配置或可用能力清单变更时需经用户重新确认。
+_Avoid_: Plugin, Integration, Connector
+
 ### Work & Lifecycle
 
 **Home**:

@@ -1,6 +1,6 @@
 # WALLA 当前架构与数据结构
 
-> 顶部灵动岛、主工作台、Phase 2A 按需看屏、Wave 2 语音链路、Wave 3 `Home`/双通道 FIFO/只读 `web_fetch`、Wave 4 静默自动看屏/混合桌面操控/统一 `Approval` 与阶段 A 个人认知/空闲 Dreamer 均已落地，下文反映当前已验证的宿主、引擎与渲染层结构。后续待实施的本地能力沙箱、主动请缨/灵动岛容量投影与不限并发调度设计见 [ADR-0001](./adr/0001-dual-window-companion-topology.md)、[ADR-0002](./adr/0002-local-capability-sandbox-and-approval.md)、[ADR-0003](./adr/0003-auto-context-and-desktop-control-boundary.md)、[ADR-0005](./adr/0005-personal-companion-cognition-and-proactivity.md) 与 [2026-12-13 目标架构设计](./design/2026-12-13-walla-companion-architecture.md)。
+> 本文件反映当前 `src/` 已验证的宿主、引擎、渲染层与存储结构（唯一实现与数据字典真源）。关键架构取舍的 *why* 见 [docs/adr/](./adr/)，后续阶段待实施进度见 [tasks/todo.md](../tasks/todo.md)。
 
 ## 当前模块分层
 

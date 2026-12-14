@@ -2,7 +2,7 @@
 
 WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双窗桌面体验：顶部灵动岛用于快捷发起任务、语音输入与处理待处理事项，经典工作台用于管理任务、查看执行结果与配置设置。
 
-工作台接入模型认证、历史用量、日常浏览器连接、按需/自动看屏、桌面操控、Wave 2 开源零付费语音链路、`Home` 双通道自动拆任务，以及阶段 A 个人认知与「WALLA 眼中的我」；当前能力基线、设置分组状态与安全边界见 [PRODUCT.md](PRODUCT.md) 与 [docs/architecture.md](docs/architecture.md)。
+工作台接入模型认证、历史用量、日常浏览器连接、按需/自动看屏、桌面操控、开源离线优先语音、`Home` 双通道自动拆任务，以及本地个人认知与「WALLA 眼中的我」；当前能力边界、架构与配置字典见 [PRODUCT.md](PRODUCT.md) 与 [docs/architecture.md](docs/architecture.md)。
 
 ## 核心目录
 
@@ -58,8 +58,7 @@ macOS 音频与打包权限：语音采集由原生 `walla-helper` 持有，首�
 - 标准领域术语表：[GLOSSARY.md](GLOSSARY.md)
 - 产品目标与边界：[PRODUCT.md](PRODUCT.md)
 - 视觉与交互原则：[DESIGN.md](DESIGN.md)
-- 需求基线：[docs/requirements.md](docs/requirements.md)
+- 审阅判断准则：[CODING_STANDARDS.md](CODING_STANDARDS.md)
 - 架构与存储边界：[docs/architecture.md](docs/architecture.md)
 - 架构决策记录：[docs/adr/](docs/adr/)
-- 当前任务与验证快照：[tasks/todo.md](tasks/todo.md)
-- 未关闭缺陷：[docs/bugs.md](docs/bugs.md)
+- 任务路线与延后债务：[tasks/todo.md](tasks/todo.md)

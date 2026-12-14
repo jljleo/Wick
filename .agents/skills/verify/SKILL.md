@@ -46,7 +46,7 @@ Run `npm run doctor` first whenever anything looks off (helper missing, permissi
 - Save artifacts under `work/verify-evidence/<run-id>/` (gitignored, outside the harness temp root) and capture stdout JSON + stderr:
   `npm run smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID > work/verify-evidence/$RUN_ID-smoke-stdout.json 2> work/verify-evidence/$RUN_ID-smoke-stderr.log`
 - Valid proof requires exit code 0, stdout JSON `ok: true` with non-empty `shots` and empty `consoleErrors`/`pageErrors`, and surviving `<surface>-<theme>.png` files.
-- Visually inspect full-resolution `*-dark.png` and `*-light.png` screenshots (delegate to a read-only sub-agent when >3 images, per `CODING_STANDARDS.md` §三.11) and cite the preset + feature file in the `Verified:` report.
+- Visually inspect full-resolution `*-dark.png` and `*-light.png` screenshots (delegate to a read-only sub-agent when >3 images, per `CODING_STANDARDS.md`) and cite the preset + feature file in your verification report.
 
 ## Cleanup
 
