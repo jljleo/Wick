@@ -165,8 +165,6 @@ export class McpProactiveSourceAdapter implements ProactiveSourceAdapter {
   readonly id = 'external_mcp';
   readonly sourceKind = 'external_mcp';
   readonly #deps: McpProactiveSourceDeps;
-  /** In-process pause guard; the durable pause lands in `data/proactivity-settings.json`. */
-  readonly #paused = new Set<string>();
   readonly #lastAttempt = new Map<string, number>();
 
   constructor(deps: McpProactiveSourceDeps) {
@@ -179,7 +177,7 @@ export class McpProactiveSourceAdapter implements ProactiveSourceAdapter {
     const results: ProactiveSourcePollResult[] = [];
     for (const binding of settings.mcpSources) {
       input.signal.throwIfAborted();
-      if (!binding.enabled || this.#paused.has(binding.id)) continue;
+      if (!binding.enabled) continue;
       const intervalMs = Math.max(MIN_POLL_MINUTES, binding.pollIntervalMinutes) * 60_000;
       const state = this.#readState(binding.id);
       const lastAttempt = Math.max(
@@ -306,7 +304,6 @@ export class McpProactiveSourceAdapter implements ProactiveSourceAdapter {
     serverId: string,
     reason: string,
   ): Promise<ProactiveSourcePollResult> {
-    this.#paused.add(binding.id);
     try {
       await this.#deps.store.markRetrust(serverId);
     } catch (error) {

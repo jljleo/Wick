@@ -131,6 +131,10 @@ function harness(initial: ProactivitySettings = settingsWith([binding()]), meta 
 }
 
 const signal = new AbortController().signal;
+/** These MCP-source cases never read local files; any local ref would be a test bug. */
+const denyLocalReads = async (): Promise<string> => {
+  throw new UserError('测试未配置本地读取边界。', 403);
+};
 
 test('C04-1 档位 A 或外部源关闭时：0 次连接、0 次工具调用、0 条信号', async () => {
   const tierA = harness(settingsWith([binding()], {}, 'A'));
@@ -234,6 +238,23 @@ test('C04-4 Rug Pull：McpDriftError 立即停源 + markRetrust，之后零重�
   const restarted = harness(f.settings());
   assert.deepEqual(await restarted.source.poll({ now: new Date('2026-12-14T12:00:00.000Z'), signal }), []);
   assert.equal(restarted.pool.calls.length, 0);
+});
+
+test('C04-4b Rug Pull 后重新信任并重启用会恢复轮询', async () => {
+  const f = harness();
+  f.pool.handler = async () => { throw new McpDriftError('b'.repeat(64)); };
+  const drifted = await f.source.poll({ now: new Date(nowIso), signal });
+  assert.equal(drifted[0]?.kind, 'paused_drift');
+  assert.equal(f.settings().mcpSources[0]?.enabled, false);
+
+  // The user re-trusts the server in MCP settings and re-enables the binding; the tool now works.
+  f.store.servers = [server()];
+  f.pool.handler = async () => ({ content: [{ type: 'text', text: '队列中有 2 条待评审' }], isError: false });
+  f.setSettings(settingsWith([binding({ enabled: true })]));
+
+  const resumed = await f.source.poll({ now: new Date('2026-12-14T10:00:00.000Z'), signal });
+  assert.deepEqual(resumed.map(item => item.kind), ['facts']);
+  assert.equal(f.pool.calls.length, 2, 're-enabled source must poll again without a restart');
 });
 
 test('C04-4 Rug Pull 后 listActiveState 展示暂停绑定，服务器保留待重信任态', async () => {
@@ -372,7 +393,7 @@ test('C04-5 守约绑定 mcp:<sourceId>：只读快照可读，缺失/暂停/漂
     const readable = harness();
     const evidence = await collectCommitmentEvidence(
       { taskId: null, entityRefs: [mcpSourceRef('source-one')], condition: '外部队列仍有待评审' },
-      signal, { store, guard, readMcpSource: (sourceId, sig) => readable.source.readSnapshot(sourceId, sig) },
+      signal, { store, guard, assertReadablePath: denyLocalReads, readMcpSource: (sourceId, sig) => readable.source.readSnapshot(sourceId, sig) },
     );
     assert.equal(evidence.readable, true);
     assert.match(evidence.summary ?? '', /队列中有 2 条待评审/);
@@ -381,7 +402,7 @@ test('C04-5 守约绑定 mcp:<sourceId>：只读快照可读，缺失/暂停/漂
     const paused = harness(settingsWith([binding({ enabled: false })]));
     const pausedEvidence = await collectCommitmentEvidence(
       { taskId: null, entityRefs: [mcpSourceRef('source-one')], condition: '条件' }, signal,
-      { store, guard, readMcpSource: (sourceId, sig) => paused.source.readSnapshot(sourceId, sig) },
+      { store, guard, assertReadablePath: denyLocalReads, readMcpSource: (sourceId, sig) => paused.source.readSnapshot(sourceId, sig) },
     );
     assert.equal(pausedEvidence.readable, false);
     assert.match(pausedEvidence.reason ?? '', /暂停/);
@@ -389,7 +410,7 @@ test('C04-5 守约绑定 mcp:<sourceId>：只读快照可读，缺失/暂停/漂
     const unknown = harness();
     const unknownEvidence = await collectCommitmentEvidence(
       { taskId: null, entityRefs: [mcpSourceRef('not-configured')], condition: '条件' }, signal,
-      { store, guard, readMcpSource: (sourceId, sig) => unknown.source.readSnapshot(sourceId, sig) },
+      { store, guard, assertReadablePath: denyLocalReads, readMcpSource: (sourceId, sig) => unknown.source.readSnapshot(sourceId, sig) },
     );
     assert.equal(unknownEvidence.readable, false);
     assert.match(unknownEvidence.reason ?? '', /不存在/);
@@ -398,7 +419,7 @@ test('C04-5 守约绑定 mcp:<sourceId>：只读快照可读，缺失/暂停/漂
     drift.pool.handler = async () => { throw new McpDriftError('c'.repeat(64)); };
     const driftEvidence = await collectCommitmentEvidence(
       { taskId: null, entityRefs: [mcpSourceRef('source-one')], condition: '条件' }, signal,
-      { store, guard, readMcpSource: (sourceId, sig) => drift.source.readSnapshot(sourceId, sig) },
+      { store, guard, assertReadablePath: denyLocalReads, readMcpSource: (sourceId, sig) => drift.source.readSnapshot(sourceId, sig) },
     );
     assert.equal(driftEvidence.readable, false);
     assert.deepEqual(drift.store.retrusted, [SERVER_ID]);
@@ -408,14 +429,14 @@ test('C04-5 守约绑定 mcp:<sourceId>：只读快照可读，缺失/暂停/漂
     offline.pool.handler = async () => { throw new UserError('MCP Server「Issue Tracker」连接失败：离线', 502); };
     const offlineEvidence = await collectCommitmentEvidence(
       { taskId: null, entityRefs: [mcpSourceRef('source-one')], condition: '条件' }, signal,
-      { store, guard, readMcpSource: (sourceId, sig) => offline.source.readSnapshot(sourceId, sig) },
+      { store, guard, assertReadablePath: denyLocalReads, readMcpSource: (sourceId, sig) => offline.source.readSnapshot(sourceId, sig) },
     );
     assert.equal(offlineEvidence.readable, false);
     assert.match(offlineEvidence.reason ?? '', /读取失败|连接失败/);
 
     const noReader = await collectCommitmentEvidence(
       { taskId: null, entityRefs: [mcpSourceRef('source-one')], condition: '条件' }, signal,
-      { store, guard },
+      { store, guard, assertReadablePath: denyLocalReads },
     );
     assert.equal(noReader.readable, false);
   } finally {

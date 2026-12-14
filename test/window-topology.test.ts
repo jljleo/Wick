@@ -1444,14 +1444,10 @@ test('controller per-item read, same-task merge and Tier-1 offer collapse conver
     assert.equal(collapsed.projection.groupedQueue.offers[0]?.offerId, offerId);
     assert.equal(collapsed.projection.groupedQueue.offers[0]?.collapsed, true);
 
-    const refined = f.controller.setRefineOfferContext({ offerId, title: '要不要继续？', reason: '任务刚结束。', actionLabel: '继续' });
-    assert.deepEqual(refined.refineOfferContext, { offerId, title: '要不要继续？', reason: '任务刚结束。', actionLabel: '继续' });
-
     f.controller.setFocusedTask(taskB);
     f.controller.setIslandContent({ tasks: [task(taskA)], activeOffers: [] });
     assert.equal(f.controller.getState().projection.pendingCount, 0, 'withdrawn offer and archived task leave no residue');
     assert.equal(f.controller.getFocusedTaskId(), null, 'archiving/deleting the focused task clears focus state');
-    assert.equal(f.controller.getState().refineOfferContext, undefined, 'withdrawn offer clears its refine context');
   } finally { await f.cleanup(); }
 });
 

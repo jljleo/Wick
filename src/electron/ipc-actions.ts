@@ -222,6 +222,8 @@ export type ProactivityIpcPort = {
   updateSettings(patch: ProactivitySettingsPatch): Promise<ProactivitySettings>;
   cancelCommitment(commitmentId: string): ProactivityActiveState;
   respondOffer(offerId: string, action: OfferResponseAction): RespondToOfferResult;
+  /** Marks a refined Offer consumed after its edited instruction was sent; never dispatches again. */
+  consumeOffer(offerId: string): ProactivityActiveState;
   createMute(input: {
     scopeKind: MuteScopeKind;
     scopeKey: string;
@@ -679,6 +681,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
       const outcome = await routeOfferOutcome(result, input.action);
       return { snapshot: result.state, outcome };
     });
+  register('proactivityConsumeOffer', z.object({ offerId: z.uuid() }).strict(),
+    input => requireProactivity().consumeOffer(input.offerId));
   register('proactivityCreateMute', z.object({
     scopeKind: muteScopeKindSchema,
     scopeKey: z.string().trim().min(1).max(200),

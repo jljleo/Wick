@@ -86,12 +86,12 @@ export function IslandOfferActions({ offer, compact = false, onMenuOpenChange }:
         return;
       }
       if (outcome.kind === 'refine') {
-        // Nothing runs here: the drawer only prefills the reference and the editable text.
+        // Refine only prefills the drawer: do not pass `taskId` here, because opening a task-bound
+        // drawer is a "task viewed" signal that would withdraw the offer before the user sends.
         void getDesktopApi().setCompanionSurface({
           action: 'open_drawer',
           tab: 'chat',
           focus: true,
-          ...(outcome.taskId ? { taskId: outcome.taskId } : {}),
         }).catch(() => {});
         return;
       }

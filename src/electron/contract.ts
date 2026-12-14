@@ -195,6 +195,7 @@ export interface GoalLeadApi {
     offerId: string;
     action: OfferResponseAction;
   }): Promise<{ snapshot: ProactivityActiveState; outcome: OfferHostOutcome }>;
+  proactivityConsumeOffer(input: { offerId: string }): Promise<ProactivityActiveState>;
   proactivityCreateMute(input: {
     scopeKind: MuteScopeKind;
     scopeKey: string;

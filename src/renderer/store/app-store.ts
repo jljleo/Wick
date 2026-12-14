@@ -115,6 +115,7 @@ export interface FileContextState {
 /** Locally held `refine` context: the host owns the reference, the renderer owns the prefilled text. */
 export interface OfferRefineDraft {
   offerId: string;
+  taskId: string | null;
   title: string;
   reason: string;
   actionLabel: string | null;
@@ -193,6 +194,7 @@ interface AppStore {
   setProactivityError(error: string | null): void;
   clearProactivityFeedback(): void;
   respondToOffer(offerId: string, action: OfferResponseAction): Promise<OfferHostOutcome>;
+  consumeProactivityOffer(offerId: string): Promise<void>;
   ackDelivery(taskId: string): Promise<void>;
   setFocusedTask(taskId: string | null): Promise<void>;
   clearOfferRefine(): void;
@@ -563,7 +565,12 @@ let retrying = false;
       });
       const unsubscribeProactivity = api.onProactivityChanged(state => {
         if (!active) return;
-        set({ proactivity: state });
+        const refine = get().offerRefine;
+        const stillActive = refine ? state.activeOffers.some(offer => offer.id === refine.offerId) : false;
+        set({
+          proactivity: state,
+          ...(refine && !stillActive ? { offerRefine: null } : {}),
+        });
       });
       try {
         const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState, homeDetail, proactivity] = await Promise.all([
@@ -1105,6 +1112,7 @@ let retrying = false;
           ? {
             offerRefine: {
               offerId,
+              taskId: outcome.taskId ?? offer?.taskId ?? null,
               title: offer?.title ?? '主动提醒',
               reason: offer?.reason ?? '',
               actionLabel: outcome.actionLabel,
@@ -1122,6 +1130,10 @@ let retrying = false;
       const companionState = await getDesktopApi().ackCompanionDelivery({ taskId });
       applyDocumentTheme(companionState.theme, companionState.reduceMotion);
       set({ companionState, ...clearedError });
+    },
+    async consumeProactivityOffer(offerId) {
+      const proactivity = await getDesktopApi().proactivityConsumeOffer({ offerId });
+      set({ proactivity });
     },
     async setFocusedTask(taskId) {
       await getDesktopApi().setCompanionFocusTask({ taskId });

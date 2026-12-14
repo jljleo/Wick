@@ -109,6 +109,7 @@ export const IPC_MANIFEST = {
   proactivityUpdateSettings: { channel: 'proactivity:settings:update', packArgs: 'single' },
   proactivityCancelCommitment: { channel: 'proactivity:commitment:cancel', packArgs: 'single', syncScope: 'workspace' },
   proactivityRespondOffer: { channel: 'proactivity:offer:respond', packArgs: 'single', syncScope: 'workspace' },
+  proactivityConsumeOffer: { channel: 'proactivity:offer:consume', packArgs: 'single', syncScope: 'workspace' },
   proactivityCreateMute: { channel: 'proactivity:mute:create', packArgs: 'single', syncScope: 'workspace' },
   proactivityRevokeMute: { channel: 'proactivity:mute:revoke', packArgs: 'single', syncScope: 'workspace' },
   mcpList: { channel: 'mcp:list', packArgs: 'none' },

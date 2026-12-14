@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -88,8 +89,21 @@ export async function createProactivityHostHarness() {
   const root = await mkdtemp(join(tmpdir(), 'walla-proactivity-host-'));
   const profile = join(root, 'profile');
   await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
-  await writeFile(join(root, 'evidence.md'), '需求写密码，设计稿写验证码：登录方式仍然不一致。\n');
-  const evidencePath = join(root, 'evidence.md');
+  // Commitment evidence is local-file evidence: it only reads inside an effective Folder Grant.
+  const evidenceDirectory = join(root, 'evidence');
+  await mkdir(evidenceDirectory, { recursive: true });
+  await writeFile(join(evidenceDirectory, 'evidence.md'), '需求写密码，设计稿写验证码：登录方式仍然不一致。\n');
+  const evidencePath = join(evidenceDirectory, 'evidence.md');
+  await mkdir(join(profile, 'data'), { recursive: true });
+  await writeFile(join(profile, 'data', 'local-capabilities.json'), `${JSON.stringify({
+    version: 1,
+    folderGrants: [{
+      id: randomUUID(), path: evidenceDirectory, addedAt: new Date().toISOString(),
+    }],
+    commandsEnabled: true,
+    externalSkillDirs: [],
+    disabledSkillIds: [],
+  }, null, 2)}\n`);
 
   const state = {
     root,

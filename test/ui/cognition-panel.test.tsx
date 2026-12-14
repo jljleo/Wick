@@ -556,3 +556,13 @@ test('C07-1 只读 MCP 信号源只列已信任只读工具，静态 JSON 校验
   await waitFor(() => expect(screen.getByRole('alert'))
     .toHaveTextContent('该 MCP 工具未被声明为只读，已拒绝。'));
 });
+
+test('C07-1 无静音规则时文案区分「先不用」与按类别静音', async () => {
+  const fake = new FakeGoalLeadBridge();
+  seedProactivity(fake);
+  fake.proactivitySnapshot = { ...fake.proactivitySnapshot, activeMutes: [] };
+  await mount(fake);
+  await waitFor(() => expect(screen.getByTestId('mute-rule-list')).toBeInTheDocument());
+  expect(screen.getByTestId('mute-rule-list'))
+    .toHaveTextContent('请缨卡片「···」菜单里可按类别限时或永久静音；「先不用」只收起本次提醒。');
+});

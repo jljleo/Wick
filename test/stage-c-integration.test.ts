@@ -448,6 +448,7 @@ test('C07-d accept 经 Workbench 路由，受控命令仍停在普通 Approval',
       updateSettings: async patch => proactivitySettingsSchema.parse({ version: 1, ...patch }),
       cancelCommitment: () => module.listActiveState(),
       respondOffer: (offerId, action) => module.respondToOffer(offerId, action),
+      consumeOffer: () => module.listActiveState(),
       createMute: () => module.listActiveState(),
       revokeMute: () => module.listActiveState(),
     };

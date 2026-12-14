@@ -272,6 +272,18 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     return clone(offer);
   }
 
+  invalidateOffer(offerId: string): void {
+    this.proactivitySnapshot = {
+      ...this.proactivitySnapshot,
+      activeOffers: this.proactivitySnapshot.activeOffers
+        .filter(item => item.id !== offerId)
+        .map(item => ({ ...item })),
+    };
+    this.syncCompanionSurface();
+    this.emitProactivity();
+    this.state();
+  }
+
   private emitVoiceState(): VoiceStateSnapshot {
     const snapshot = clone(this.voiceState);
     for (const listener of [...this.voiceListeners]) listener(clone(snapshot));
@@ -844,12 +856,6 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
           text: selected?.prompt?.trim() || offer.preview.trim() || offer.reason,
           taskId: offer.taskId,
         };
-        this.companionState.refineOfferContext = {
-          offerId: offer.id,
-          title: offer.title,
-          reason: offer.reason,
-          ...(selected?.label ? { actionLabel: selected.label } : {}),
-        };
       } else if (action.kind === 'dismissOnce' || action.kind === 'muteCategory') {
         removeOffer();
         if (action.kind === 'muteCategory') {
@@ -870,6 +876,19 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
       this.emitProactivity();
       this.state();
       return { snapshot: clone(this.proactivitySnapshot), outcome };
+    });
+  }
+
+  async proactivityConsumeOffer(input: { offerId: string }): Promise<ProactivityActiveState> {
+    return this.run('proactivityConsumeOffer', [input], () => {
+      this.proactivitySnapshot = {
+        ...this.proactivitySnapshot,
+        activeOffers: this.proactivitySnapshot.activeOffers.filter(item => item.id !== input.offerId),
+      };
+      this.syncCompanionSurface();
+      this.emitProactivity();
+      this.state();
+      return clone(this.proactivitySnapshot);
     });
   }
 

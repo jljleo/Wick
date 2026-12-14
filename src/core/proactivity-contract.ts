@@ -255,7 +255,7 @@ export type RespondToOfferResult =
   }
   | {
     ok: false;
-    code: 'not_found' | 'not_active' | 'invalid_action' | 'disabled';
+    code: 'not_found' | 'not_active' | 'invalid_action';
     message: string;
     state: ProactivityActiveState;
   };

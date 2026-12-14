@@ -243,6 +243,7 @@ export function IslandDrawer({
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const offerRefine = useAppStore(state => state.offerRefine);
   const clearOfferRefine = useAppStore(state => state.clearOfferRefine);
+  const consumeProactivityOffer = useAppStore(state => state.consumeProactivityOffer);
   const ackDelivery = useAppStore(state => state.ackDelivery);
 
   const homeTaskId = companionState?.homeTaskId ?? null;
@@ -321,10 +322,23 @@ export function IslandDrawer({
     if (!offerRefine) return;
     setTab('chat');
     setDraft(offerRefine.text);
+    // A task-bound refine targets that task locally; the host is not told "task viewed", so the
+    // still-active Offer is not withdrawn before the user sends.
+    if (offerRefine.taskId) setDestination(offerRefine.taskId);
     request.current = null;
     setError(null);
     requestAnimationFrame(() => inputRef.current?.focus());
-  }, [offerRefine?.offerId, offerRefine?.text, request, setDraft]);
+  }, [offerRefine?.offerId, offerRefine?.taskId, offerRefine?.text, request, setDraft]);
+
+  const refineDrawerOpened = useRef(false);
+  useEffect(() => {
+    if (offerRefine && companionState?.drawerOpen) refineDrawerOpened.current = true;
+  }, [offerRefine?.offerId, companionState?.drawerOpen]);
+  useEffect(() => {
+    if (companionState?.drawerOpen || !refineDrawerOpened.current) return;
+    refineDrawerOpened.current = false;
+    clearOfferRefine();
+  }, [companionState?.drawerOpen, clearOfferRefine]);
 
   useEffect(() => {
     const next = companionState?.commandTaskId ?? null;
@@ -472,6 +486,7 @@ export function IslandDrawer({
     setDestination(value => value === pending.destination ? HOME_VALUE : value);
     clearStagedImagesForScope(scope, pending.imageIds);
     clearFileContextsForScope(scope, pending.fileContextIds);
+    clearOfferRefine();
     if (exactContent) request.current = null;
     const remainingImages = stateRef.current.imageIds.filter(id => !pending.imageIds.includes(id));
     const remainingFiles = stateRef.current.fileContextIds.filter(id => !pending.fileContextIds.includes(id));
@@ -481,7 +496,7 @@ export function IslandDrawer({
         || remainingImages.length || remainingFiles.length,
       ),
     }).catch(() => {});
-  }, [clearFileContextsForScope, clearStagedImagesForScope, request, scope, setDraft]);
+  }, [clearFileContextsForScope, clearOfferRefine, clearStagedImagesForScope, request, scope, setDraft]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -610,12 +625,18 @@ export function IslandDrawer({
 
   const finishSubmission = async (taskId: string, imageIds: string[], runId?: string) => {
     const api = getDesktopApi();
+    const refine = offerRefine;
     if (imageIds.length > 0 && runId) trackImageSubmission(scope, { taskId, runId, imageIds });
     clearFileContextsForScope(scope);
     await api.setCompanionDraftDirty({ dirty: false }).catch(() => {});
     setDraft('');
     setDestination(HOME_VALUE);
     request.current = null;
+    // A refined Offer was consumed by the send: converge it server-side so its card cannot re-pop.
+    if (refine) {
+      await consumeProactivityOffer(refine.offerId).catch(() => {});
+      if (taskId) await ackDelivery(taskId).catch(() => {});
+    }
     clearOfferRefine();
     setError(null);
     await Promise.allSettled([refreshWorkspace(), refreshTask(taskId), refreshHome()]);

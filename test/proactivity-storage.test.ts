@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Store } from '../src/storage/store.ts';
 import { UserError } from '../src/storage/domain.ts';
@@ -200,6 +201,44 @@ test('ProactivityRecords.createMute 统一计算限时与永久静音的到期�
     assert.notEqual(permanent.id, timed.id);
     assert.equal(store.proactivity.findActiveMute('entity', 'task-42', '2030-01-01T00:00:00.000Z')?.id, permanent.id);
   } finally { store.close(); }
+});
+
+test('proactive_offers 的坏 actions_json 单行被跳过，合法行与新 Offer 仍可读', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codelead-proactivity-corrupt-offers-'));
+  const path = join(root, 'tasks.sqlite');
+  const expiresAt = '2999-01-01T00:00:00.000Z';
+  const offer = (id: string, dedupKey: string) => ({
+    id, sourceKind: 'task_settled' as const, dedupKey, evidenceFingerprint: `fp-${id}`,
+    category: 'task_settled', taskId: null, title: '坏行隔离', reason: '测试',
+    actions: [{ id: 'open', label: '查看', kind: 'open_workbench' as const, taskId: null }],
+    preview: '', invalidation: { expiresAt }, status: 'active' as const,
+    expiresAt, surfacedAt: null, respondedAt: null, createdAt: '2026-12-14T08:00:00.000Z',
+  });
+  try {
+    let store = new Store(path);
+    store.proactivity.insertOffer(offer('corrupt-offer', 'dedup-corrupt'));
+    store.proactivity.insertOffer(offer('valid-offer', 'dedup-valid'));
+    store.close();
+
+    const db = new DatabaseSync(path);
+    try {
+      db.prepare("UPDATE proactive_offers SET actions_json='{not json' WHERE id='corrupt-offer'").run();
+    } finally { db.close(); }
+
+    store = new Store(path);
+    try {
+      const listed = store.proactivity.listActiveOffers('2026-12-14T09:00:00.000Z');
+      assert.deepEqual(listed.map(item => item.id), ['valid-offer']);
+      assert.equal(store.proactivity.offer('corrupt-offer'), null);
+      assert.equal(store.proactivity.offer('valid-offer')?.id, 'valid-offer');
+      assert.equal(store.proactivity.latestOffer('dedup-corrupt'), null);
+      assert.equal(store.proactivity.latestOffer('dedup-valid')?.id, 'valid-offer');
+    } finally {
+      store.close();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('守约与静音跨重启持久化，静音到期/撤销后不再生效', async () => {

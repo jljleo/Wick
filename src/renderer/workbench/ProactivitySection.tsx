@@ -314,7 +314,7 @@ export function ProactivitySection() {
           </p>
         ) : (
           <>
-            <div className="flex flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2">
+            <div className="flex flex-col">
               <SettingRow as="label" label="开启主动提醒" description="关闭后不再生成新的守约提醒、请缨或外部信号轮询；已有记录仍可查看。">
                 <Switch checked={settings.enabled} ariaLabel="开启主动提醒"
                   onCheckedChange={value => saveSettings({ enabled: value })} />
@@ -331,7 +331,7 @@ export function ProactivitySection() {
               </p>
             </div>
 
-            <div className="flex flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2">
+            <div className="flex flex-col">
               {SOURCE_ROWS.map(source => {
                 const lockedByTier = settings.tier === 'A'
                   && (source.key === 'dreamerCandidates' || source.key === 'externalMcp');
@@ -422,7 +422,7 @@ export function ProactivitySection() {
               )}
               {mutes.length === 0 ? (
                 <p className="m-0 rounded-lg border border-dashed border-[var(--border-subtle)] px-4 py-4 text-center text-[12px] text-[var(--text-muted)]">
-                  没有静音规则。主动提醒里的「先不用」可以按类别限时或永久静音。
+                  没有静音规则。请缨卡片「···」菜单里可按类别限时或永久静音；「先不用」只收起本次提醒。
                 </p>
               ) : mutes.map((mute: MuteRecord) => (
                 <article key={mute.id}

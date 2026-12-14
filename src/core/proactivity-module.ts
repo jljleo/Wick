@@ -750,3 +750,27 @@ class ProactivityModuleCore implements ProactivityModule {
 export function createProactivityModule(deps: ProactivityModuleDeps): ProactivityModule {
   return new ProactivityModuleCore(deps);
 }
+
+/**
+ * The one cancellation path shared by the Home tool and the workbench IPC. The store transition
+ * only accepts pending/offered rows; the module sweep then withdraws any Offer bound to it.
+ */
+export function cancelProactivityCommitment(input: {
+  store: Pick<Store, 'proactivity'>;
+  proactivity: Pick<ProactivityModule, 'listActiveState'>;
+  commitmentId: string;
+  nowIso?: string;
+}): CommitmentRecord {
+  if (!input.store.proactivity.commitment(input.commitmentId)) {
+    throw new UserError('找不到这条守约。', 404);
+  }
+  const updated = input.store.proactivity.cancelCommitment(
+    input.commitmentId,
+    '用户取消了这次守约。',
+    input.nowIso ?? new Date().toISOString(),
+  );
+  if (!updated) throw new UserError('这条守约已经结束，无法取消。', 409);
+  // Deterministic sweep withdraws any offer that was bound to this commitment.
+  input.proactivity.listActiveState();
+  return updated;
+}

@@ -11,7 +11,7 @@ import type { PiModelSelection } from '../pi/pi-contract.ts';
 import type { BridgeResult, StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
 import { createStructuredLogger } from '../core/logging.ts';
 import type { StructuredLogger } from '../core/logging.ts';
-import { registerIpcActions, selectOfferRefineAction } from './ipc-actions.ts';
+import { registerIpcActions } from './ipc-actions.ts';
 import { HomeCoordinator } from './home-coordinator.ts';
 import { VoiceCoordinator } from './voice-coordinator.ts';
 import type { VoiceOrigin } from './voice-coordinator.ts';
@@ -66,7 +66,7 @@ import { ElectronPowerAdapter } from './power-adapter.ts';
 import type { PowerMonitorPort } from './power-adapter.ts';
 import { CognitionIdleScheduler } from './cognition-scheduler.ts';
 import { ProactivityScheduler } from './proactivity-scheduler.ts';
-import { createProactivityModule } from '../core/proactivity-module.ts';
+import { createProactivityModule, cancelProactivityCommitment } from '../core/proactivity-module.ts';
 import { DEFAULT_PROACTIVITY_SETTINGS, ProactivityPreferences, type ProactivitySettings } from '../core/proactivity-settings.ts';
 import type {
   OfferRecord, OfferResponseAction, ProactivityActiveState, ProactivityModule,
@@ -808,6 +808,11 @@ export class HostApp {
         sources: [mcpSource],
         readEvidence: (commitment, signal) => collectCommitmentEvidence(commitment, signal, {
           store: proactivityStore, guard,
+          assertReadablePath: ({ taskId, path }) => {
+            const local = this.#local;
+            if (!local) throw new UserError('本地文件能力暂不可用。', 503);
+            return local.assertRevealable({ ...(taskId ? { taskId } : {}), path });
+          },
           readMcpSource: (sourceId, evidenceSignal) => mcpSource.readSnapshot(sourceId, evidenceSignal),
         }),
         readTaskOutcome: taskId => readTaskOutcome(proactivityStore, taskId, () => false),
@@ -1517,12 +1522,9 @@ export class HostApp {
             return settings;
           },
           cancelCommitment: commitmentId => {
-            const current = this.#store!.proactivity.commitment(commitmentId);
-            if (!current) throw new UserError('找不到这条守约。', 404);
-            const updated = this.#store!.proactivity.cancelCommitment(
-              commitmentId, '用户取消了这次守约。', new Date().toISOString(),
-            );
-            if (!updated) throw new UserError('这条守约已经结束，无法取消。', 409);
+            cancelProactivityCommitment({
+              store: this.#store!, proactivity: this.#proactivity!, commitmentId,
+            });
             const state = this.#proactivity!.listActiveState();
             this.#broadcastProactivityChanged(state);
             return state;
@@ -1539,20 +1541,21 @@ export class HostApp {
                 // Composite convergence: a decision on a task-bound offer also clears its delivery.
                 this.#companion?.ackDelivery(result.offer.taskId);
               }
-              // Refine opens the island composer prefilled with the offer's context (ticket 06 consumes it).
-              if (result.action === 'refine') {
-                const actionLabel = selectOfferRefineAction(result.offer, action)?.label;
-                this.#companion?.setRefineOfferContext({
-                  offerId: result.offer.id,
-                  title: result.offer.title,
-                  reason: result.offer.reason,
-                  ...(actionLabel ? { actionLabel } : {}),
-                });
-              }
             }
             this.#broadcastProactivityChanged(result.state);
             if (result.ok) this.observeWorkspace();
             return result;
+          },
+          consumeOffer: offerId => {
+            const current = this.#store!.proactivity.offer(offerId);
+            if (!current) throw new UserError('找不到这条主动提醒。', 404);
+            if (current.status === 'active') {
+              this.#store!.proactivity.updateOfferStatus(offerId, 'accepted', new Date().toISOString());
+            }
+            const state = this.#proactivity!.listActiveState();
+            this.#broadcastProactivityChanged(state);
+            this.observeWorkspace();
+            return state;
           },
           createMute: input => {
             this.#store!.proactivity.createMute({

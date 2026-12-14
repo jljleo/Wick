@@ -25,9 +25,21 @@ export type CommitmentMcpSourceReader = (
   signal: AbortSignal,
 ) => Promise<CommitmentEvidence>;
 
+/**
+ * Read-only boundary for local `entityRefs`: the host resolves the canonical path through the same
+ * Folder Grant / artifacts authority as `LocalFileCapability` reads. A rejected path must throw
+ * (`UserError`), which makes the whole Commitment `unverifiable` instead of reading outside the grant.
+ */
+export type CommitmentReadBoundary = (input: {
+  taskId: string | null;
+  path: string;
+}) => Promise<string>;
+
 export type CommitmentEvidenceDeps = {
   store: Store;
   guard: PathBoundaryGuard;
+  /** Required: local evidence may only read inside an effective Folder Grant or managed artifacts. */
+  assertReadablePath: CommitmentReadBoundary;
   /** Injectable for tests; defaults to the Stage B read-only task-outcome projection. */
   readOutcome?: typeof readTaskOutcome;
   /** Absent when no MCP signal source is configured: `mcp:` refs then stay unreadable. */
@@ -118,28 +130,36 @@ export async function collectCommitmentEvidence(
       continue;
     }
     const label = basename(ref) || ref;
-    let canonical;
+    let readablePath: string;
     try {
-      canonical = await deps.guard.canonicalizeTarget(ref);
+      readablePath = await deps.assertReadablePath({ taskId: commitment.taskId ?? null, path: ref });
     } catch (error) {
-      return { readable: false, reason: slice(`无法读取 ${label}：${errorMessage(error)}`, 1000) };
+      return {
+        readable: false,
+        reason: slice(`文件不在可读边界内（${label}）：${errorMessage(error)}`, 1000),
+      };
     }
-    if (!canonical.exists) return { readable: false, reason: slice(`文件不存在：${label}`, 1000) };
     try {
-      deps.guard.assertNotHardBlocked(canonical.canonicalPath);
+      // Defense in depth: the host boundary already canonicalized and hard-blocked; keep the
+      // second check local so a mis-wired boundary can never bypass WALLA's secret roots.
+      deps.guard.assertNotHardBlocked(readablePath);
     } catch (error) {
       return { readable: false, reason: slice(`文件被安全边界拒绝（${label}）：${errorMessage(error)}`, 1000) };
     }
-    if (SECRET_FILE_RE.test(basename(canonical.canonicalPath))) {
+    if (SECRET_FILE_RE.test(basename(readablePath))) {
       return { readable: false, reason: slice(`凭据类文件不可读取：${label}`, 1000) };
     }
     try {
-      const info = await lstat(canonical.canonicalPath);
+      const info = await lstat(readablePath).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!info) return { readable: false, reason: slice(`文件不存在：${label}`, 1000) };
       if (!info.isFile()) return { readable: false, reason: slice(`不是常规文件：${label}`, 1000) };
       if (info.size > maxFileBytes) {
         return { readable: false, reason: slice(`文件过大，无法安全读取：${label}`, 1000) };
       }
-      const text = await readBoundedText(canonical.canonicalPath, maxFileBytes);
+      const text = await readBoundedText(readablePath, maxFileBytes);
       if (text === null) return { readable: false, reason: slice(`二进制文件不可读取：${label}`, 1000) };
       parts.push(`文件 ${label}：\n${slice(text, maxFileChars)}`);
     } catch (error) {

@@ -11,7 +11,7 @@ import {
 } from './island-machine.ts';
 import { projectIslandSurface } from './island-projector.ts';
 import type {
-  IslandPendingIntervention, IslandProjection, IslandProjectorInput, IslandRefineOfferContext, IslandTaskSnapshot,
+  IslandPendingIntervention, IslandProjection, IslandProjectorInput, IslandTaskSnapshot,
 } from './island-projector.ts';
 import type { CommitmentRecord, OfferRecord } from '../core/proactivity-contract.ts';
 import { desktopControlBannerSchema, type DesktopControlBanner } from './companion-state.ts';
@@ -100,8 +100,6 @@ export interface CompanionWindowState {
   desktopControl: DesktopControlBanner | null;
   /** Single pure surface decision shared by host IPC, the island renderer and tests. */
   projection: IslandProjection;
-  /** Set when an offer's `refine` action opens the island composer with its context prefilled. */
-  refineOfferContext?: IslandRefineOfferContext | null;
 }
 
 export const companionHandoffSchema = z.object({
@@ -327,7 +325,6 @@ export class DualWindowController {
   private focusedTaskId: string | null = null;
   private collapsedOfferIds: string[] = [];
   private content: IslandProjectionContent | null = null;
-  private refineOfferContext: IslandRefineOfferContext | null = null;
   private helperStatus: HelperStatus = 'unsupported';
   private helperDisplays: HelperDisplayMetrics[] = [];
   private displays: DisplayDescriptor[] = [];
@@ -385,7 +382,6 @@ export class DualWindowController {
     this.focusedTaskId = null;
     this.collapsedOfferIds = [];
     this.content = null;
-    this.refineOfferContext = null;
     this.theme = 'dark';
     this.reduceMotion = false;
     this.todoPanelOpen = undefined;
@@ -493,7 +489,6 @@ export class DualWindowController {
       projection: this.buildProjection(),
       ...(this.commandTaskId ? { commandTaskId: this.commandTaskId } : {}),
       ...(this.unreadTaskIds.length ? { unreadTaskIds: [...this.unreadTaskIds] } : {}),
-      ...(this.refineOfferContext ? { refineOfferContext: { ...this.refineOfferContext } } : {}),
       ...(this.mainBounds ? { mainBounds: { ...this.mainBounds } } : {}),
       ...(this.todoPanelOpen !== undefined ? { todoPanelOpen: this.todoPanelOpen } : {}),
       ...(this.suggestionDismissed !== undefined ? { suggestionDismissed: this.suggestionDismissed } : {}),
@@ -569,16 +564,9 @@ export class DualWindowController {
     if (this.focusedTaskId && !activeIds.has(this.focusedTaskId)) this.focusedTaskId = null;
     const offerIds = new Set((input.activeOffers ?? []).map(offer => offer.id));
     this.collapsedOfferIds = this.collapsedOfferIds.filter(id => offerIds.has(id));
-    if (this.refineOfferContext && !offerIds.has(this.refineOfferContext.offerId)) this.refineOfferContext = null;
     const after = this.buildProjection();
     if (JSON.stringify(before) === JSON.stringify(after)) return this.getState();
     this.applyMousePassthrough();
-    return this.notify();
-  }
-
-  setRefineOfferContext(context: IslandRefineOfferContext | null): CompanionWindowState {
-    if (JSON.stringify(this.refineOfferContext) === JSON.stringify(context)) return this.getState();
-    this.refineOfferContext = context ? { ...context } : null;
     return this.notify();
   }
 

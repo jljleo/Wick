@@ -33,6 +33,7 @@ import type { DesktopMutexHolder } from '../desktop/desktop-mutex.ts';
 import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { CognitionModule } from './cognition-contract.ts';
 import { hasRecurringField } from './proactivity-contract.ts';
+import { cancelProactivityCommitment } from './proactivity-module.ts';
 import type { ProactivityModule } from './proactivity-contract.ts';
 import { McpCapability } from '../mcp/mcp-capability.ts';
 import type { McpConfigStore } from '../mcp/mcp-store.ts';
@@ -1490,14 +1491,9 @@ export class Workbench {
     if (!proactivity) throw new UserError('主动提醒尚未就绪。', 503);
     if (action.action === 'cancel') {
       if (!action.commitmentId) throw new UserError('取消守约需要提供 commitmentId。', 400);
-      const current = this.#store.proactivity.commitment(action.commitmentId);
-      if (!current) throw new UserError('找不到这条守约。', 404);
-      const updated = this.#store.proactivity.cancelCommitment(
-        current.id, '用户取消了这次守约。', new Date().toISOString(),
-      );
-      if (!updated) throw new UserError('这条守约已经结束，无法取消。', 409);
-      // Deterministic sweep withdraws any offer that was bound to this commitment.
-      proactivity.listActiveState();
+      const updated = cancelProactivityCommitment({
+        store: this.#store, proactivity, commitmentId: action.commitmentId,
+      });
       return { kind: 'manage_commitment', action: 'cancel', commitment: updated };
     }
     const result = proactivity.registerCommitment({

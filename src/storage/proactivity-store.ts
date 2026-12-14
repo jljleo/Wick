@@ -111,25 +111,38 @@ function parseCommitmentRow(row: Record<string, unknown>): CommitmentRecord {
   });
 }
 
-function parseOfferRow(row: Record<string, unknown>): OfferRecord {
+function parseOfferRow(row: Record<string, unknown>): OfferRecord | null {
   const expiresAt = String(row.expires_at);
-  return offerRecordSchema.parse({
-    id: String(row.id),
-    sourceKind: row.source_kind,
-    dedupKey: String(row.dedup_key).slice(0, 200),
-    evidenceFingerprint: String(row.evidence_fingerprint).slice(0, 200),
-    category: String(row.category).slice(0, 80),
-    taskId: row.task_id === null || row.task_id === undefined ? null : String(row.task_id),
-    title: String(row.title ?? '').slice(0, 160),
-    reason: String(row.reason ?? '').slice(0, 2000),
-    actions: parseActions(row.actions_json),
-    preview: String(row.preview ?? '').slice(0, 2000),
-    invalidation: parseInvalidation(row.invalidation_json, expiresAt),
-    status: row.status,
-    expiresAt,
-    surfacedAt: row.surfaced_at === null || row.surfaced_at === undefined ? null : String(row.surfaced_at),
-    respondedAt: row.responded_at === null || row.responded_at === undefined ? null : String(row.responded_at),
-    createdAt: String(row.created_at),
+  try {
+    return offerRecordSchema.parse({
+      id: String(row.id),
+      sourceKind: row.source_kind,
+      dedupKey: String(row.dedup_key).slice(0, 200),
+      evidenceFingerprint: String(row.evidence_fingerprint).slice(0, 200),
+      category: String(row.category).slice(0, 80),
+      taskId: row.task_id === null || row.task_id === undefined ? null : String(row.task_id),
+      title: String(row.title ?? '').slice(0, 160),
+      reason: String(row.reason ?? '').slice(0, 2000),
+      actions: parseActions(row.actions_json),
+      preview: String(row.preview ?? '').slice(0, 2000),
+      invalidation: parseInvalidation(row.invalidation_json, expiresAt),
+      status: row.status,
+      expiresAt,
+      surfacedAt: row.surfaced_at === null || row.surfaced_at === undefined ? null : String(row.surfaced_at),
+      respondedAt: row.responded_at === null || row.responded_at === undefined ? null : String(row.responded_at),
+      createdAt: String(row.created_at),
+    });
+  } catch {
+    // 严写宽读：a hand-edited/corrupt row must not take down the whole list. Skip it as if absent;
+    // the next write repairs the queue. `parseActions` already degrades malformed JSON to [].
+    return null;
+  }
+}
+
+function parseOfferRows(rows: Array<Record<string, unknown>>): OfferRecord[] {
+  return rows.flatMap(row => {
+    const offer = parseOfferRow(row);
+    return offer ? [offer] : [];
   });
 }
 
@@ -244,31 +257,38 @@ export class ProactivityRecords {
 
   listActiveOffers(nowIso: string): OfferRecord[] {
     const now = z.iso.datetime().parse(nowIso);
-    return this.#db.prepare(`SELECT * FROM proactive_offers
+    return parseOfferRows(this.#db.prepare(`SELECT * FROM proactive_offers
       WHERE status='active' AND expires_at>? ORDER BY created_at DESC, rowid DESC`).all(now)
-      .map(row => parseOfferRow(row as Record<string, unknown>));
+      .map(row => row as Record<string, unknown>));
   }
 
   /** Sweep input includes already-expired active rows so the gate can mark them `expired`. */
   listLiveOffers(): OfferRecord[] {
-    return this.#db.prepare(`SELECT * FROM proactive_offers WHERE status='active'
-      ORDER BY created_at, rowid`).all()
-      .map(row => parseOfferRow(row as Record<string, unknown>));
+    return parseOfferRows(this.#db.prepare(`SELECT * FROM proactive_offers WHERE status='active'
+      ORDER BY created_at, rowid`).all().map(row => row as Record<string, unknown>));
   }
 
   latestOffer(dedupKey: string): OfferRecord | null {
-    const row = this.#db.prepare(`SELECT * FROM proactive_offers WHERE dedup_key=?
-      ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(dedupKey);
-    return row ? parseOfferRow(row as Record<string, unknown>) : null;
+    const rows = this.#db.prepare(`SELECT * FROM proactive_offers WHERE dedup_key=?
+      ORDER BY created_at DESC, rowid DESC`).all(dedupKey);
+    for (const row of rows) {
+      const offer = parseOfferRow(row as Record<string, unknown>);
+      if (offer) return offer;
+    }
+    return null;
   }
 
   /** Cooldown probe: a recently answered offer for the same source key (dismissal is exempt). */
   latestRespondedOffer(dedupKey: string, sinceIso: string): OfferRecord | null {
-    const row = this.#db.prepare(`SELECT * FROM proactive_offers
+    const rows = this.#db.prepare(`SELECT * FROM proactive_offers
       WHERE dedup_key=? AND responded_at IS NOT NULL AND responded_at>=?
         AND status IN ('accepted','withdrawn','expired')
-      ORDER BY responded_at DESC, rowid DESC LIMIT 1`).get(dedupKey, sinceIso);
-    return row ? parseOfferRow(row as Record<string, unknown>) : null;
+      ORDER BY responded_at DESC, rowid DESC`).all(dedupKey, sinceIso);
+    for (const row of rows) {
+      const offer = parseOfferRow(row as Record<string, unknown>);
+      if (offer) return offer;
+    }
+    return null;
   }
 
   updateOfferStatus(id: string, status: OfferStatus, respondedAt: string | null): OfferRecord | null {

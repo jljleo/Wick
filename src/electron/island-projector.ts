@@ -112,13 +112,6 @@ export type IslandProjection = {
   groupedQueue: IslandGroupedQueue;
 };
 
-export type IslandRefineOfferContext = {
-  offerId: string;
-  title: string;
-  reason: string;
-  actionLabel?: string;
-};
-
 export type IslandProjectorInput = {
   tasks?: readonly IslandTaskSnapshot[];
   unreadTaskIds?: readonly string[];

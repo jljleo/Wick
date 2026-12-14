@@ -8,6 +8,8 @@ import { z } from 'zod';
 import { Store, TASK_DATABASE } from '../src/storage/store.ts';
 import { UserError } from '../src/storage/domain.ts';
 import { PathBoundaryGuard } from '../src/local/path-boundary.ts';
+import { LocalCapabilitiesPreferences } from '../src/local/local-preferences.ts';
+import { LocalFileCapability } from '../src/local/local-file-capability.ts';
 import type { ClockPort, ModelInferencePort, SystemPowerPort } from '../src/core/cognition-contract.ts';
 import { createProactivityModule } from '../src/core/proactivity-module.ts';
 import { proactivitySettingsSchema } from '../src/core/proactivity-settings.ts';
@@ -167,6 +169,7 @@ test('C03-1 proactivity:* IPC 全部 .strict()，未声明字段拒绝且 409 �
     respondOffer: () => ({
       ok: false, code: 'not_active', message: '这条主动提醒已经结束。', state: EMPTY_STATE,
     }),
+    consumeOffer: () => EMPTY_STATE,
     createMute: () => EMPTY_STATE,
     revokeMute: () => EMPTY_STATE,
   };
@@ -217,6 +220,7 @@ test('C03-1 Offer.accept 只读动作返回工作台导航，执行动作经 Wor
     updateSettings: async patch => proactivitySettingsSchema.parse({ version: 1, ...patch }),
     cancelCommitment: () => EMPTY_STATE,
     respondOffer: () => next,
+    consumeOffer: () => EMPTY_STATE,
     createMute: () => EMPTY_STATE,
     revokeMute: () => EMPTY_STATE,
   };
@@ -266,6 +270,7 @@ test('C03-1 Offer.refine 返回可直接预填输入抽屉的载荷', async () =
     updateSettings: async patch => proactivitySettingsSchema.parse({ version: 1, ...patch }),
     cancelCommitment: () => EMPTY_STATE,
     respondOffer: () => ({ ok: true, action: 'refine', offer: sampleOffer, state: EMPTY_STATE }),
+    consumeOffer: () => EMPTY_STATE,
     createMute: () => EMPTY_STATE,
     revokeMute: () => EMPTY_STATE,
   };
@@ -389,61 +394,104 @@ test('C03-2 inspect_task 用 ticket 01 的只读槽位填出关联守约与生�
   }
 });
 
-test('C03-2 到期守约只读取材：合规文件可读，缺失/.env/凭据/符号链接逃逸一律不可读', async () => {
+test('C03-2 到期守约只读取材：仅 Folder Grant / 任务产物可读，撤销/越界/凭据一律不可读', async () => {
   const root = await mkdtemp(join(tmpdir(), 'goallead-evidence-'));
   const data = join(root, 'data');
+  const shared = join(root, 'shared');
   await mkdir(data, { recursive: true });
+  await mkdir(shared, { recursive: true });
   const store = new Store(join(data, 'tasks.sqlite'));
+  const guard = new PathBoundaryGuard({ dataDirectory: data, homeDirectory: root });
+  const capability = new LocalFileCapability({
+    dataDirectory: data,
+    guard,
+    preferences: new LocalCapabilitiesPreferences(data),
+    trashItem: async () => {},
+  });
+  const boundary = ({ taskId, path }: { taskId: string | null; path: string }) =>
+    capability.assertRevealable({ ...(taskId ? { taskId } : {}), path });
   try {
-    const readme = join(root, 'notes.md');
+    const readme = join(shared, 'notes.md');
     await writeFile(readme, '需求仍写密码，设计稿仍写验证码\n', 'utf8');
-    const env = join(root, '.env');
+    const env = join(shared, '.env');
     await writeFile(env, 'SECRET=1\n', 'utf8');
-    const credentials = join(root, 'credentials.json');
+    const credentials = join(shared, 'credentials.json');
     await writeFile(credentials, '{"token":"x"}', 'utf8');
-    const escape = join(root, 'escape.txt');
+    const escape = join(shared, 'escape.txt');
     await symlink('/etc/hosts', escape);
-    const guard = new PathBoundaryGuard({ dataDirectory: data, homeDirectory: root });
+    const outside = join(root, 'outside.md');
+    await writeFile(outside, '授权之外\n', 'utf8');
     const signal = new AbortController().signal;
 
+    // Without a Folder Grant, even a readable temp file is outside the Commitment boundary.
+    const ungranted = await collectCommitmentEvidence(
+      { taskId: null, entityRefs: [readme], condition: '两份材料不一致' }, signal,
+      { store, guard, assertReadablePath: boundary },
+    );
+    assert.equal(ungranted.readable, false);
+    assert.match(ungranted.reason ?? '', /可读边界/);
+
+    const grant = await capability.addFolderGrant(shared);
     const readable = await collectCommitmentEvidence(
       { taskId: null, entityRefs: [readme], condition: '两份材料不一致' }, signal,
-      { store, guard },
+      { store, guard, assertReadablePath: boundary },
     );
     assert.equal(readable.readable, true);
     assert.match(readable.summary ?? '', /需求仍写密码/);
     assert.ok(readable.fingerprint?.startsWith('evidence:'));
 
     for (const [path, pattern] of [
-      [join(root, 'missing.md'), /不存在/],
+      [join(shared, 'missing.md'), /不存在/],
       [env, /安全边界|凭据|\.env/],
       [credentials, /凭据/],
       [escape, /安全边界|符号链接/],
     ] as const) {
       const denied = await collectCommitmentEvidence(
-        { taskId: null, entityRefs: [path], condition: '条件' }, signal, { store, guard },
+        { taskId: null, entityRefs: [path], condition: '条件' }, signal,
+        { store, guard, assertReadablePath: boundary },
       );
       assert.equal(denied.readable, false, path);
       assert.match(denied.reason ?? '', pattern);
     }
 
+    // Revoking the grant must turn the same bound file into unverifiable evidence, not read it.
+    await capability.revokeFolderGrant(grant.folderGrants[0]!.id);
+    const revoked = await collectCommitmentEvidence(
+      { taskId: null, entityRefs: [readme], condition: '两份材料不一致' }, signal,
+      { store, guard, assertReadablePath: boundary },
+    );
+    assert.equal(revoked.readable, false);
+    assert.match(revoked.reason ?? '', /可读边界/);
+    const outsideEvidence = await collectCommitmentEvidence(
+      { taskId: null, entityRefs: [outside], condition: '条件' }, signal,
+      { store, guard, assertReadablePath: boundary },
+    );
+    assert.equal(outsideEvidence.readable, false);
+
     const empty = await collectCommitmentEvidence(
-      { taskId: null, entityRefs: [], condition: '条件' }, signal, { store, guard },
+      { taskId: null, entityRefs: [], condition: '条件' }, signal,
+      { store, guard, assertReadablePath: boundary },
     );
     assert.equal(empty.readable, false);
 
-    // A linked Task's Stage B outcome is valid evidence without any file.
+    // A linked Task's Stage B outcome and its managed artifact are valid evidence.
     const created = store.workspace.createTask({
       title: '夜间核对', model: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' },
     });
+    const artifactDir = join(data, 'artifacts', created.task.id);
+    await mkdir(artifactDir, { recursive: true });
+    await writeFile(join(artifactDir, 'report.md'), '两份材料仍然不一致\n', 'utf8');
     const run = store.agents.startTurn(created.session.id, '核对', null);
     store.agents.finishTurn(created.session.id, run.id, 'succeeded', '两份材料仍然不一致', null);
     const taskEvidence = await collectCommitmentEvidence(
-      { taskId: created.task.id, entityRefs: [], condition: '不一致' }, signal, { store, guard },
+      { taskId: created.task.id, entityRefs: ['report.md'], condition: '不一致' }, signal,
+      { store, guard, assertReadablePath: boundary },
     );
     assert.equal(taskEvidence.readable, true);
     assert.match(taskEvidence.summary ?? '', /两份材料仍然不一致/);
+    assert.match(taskEvidence.summary ?? '', /report\.md/);
   } finally {
+    capability.shutdown();
     store.close();
     await rm(root, { recursive: true, force: true });
   }
@@ -479,6 +527,7 @@ test('C03-3 Offer.accept 经 Workbench 发起正常 Run，受控命令仍停在 
       updateSettings: async patch => proactivitySettingsSchema.parse({ version: 1, ...patch }),
       cancelCommitment: () => module.listActiveState(),
       respondOffer: (offerId, action) => module.respondToOffer(offerId, action),
+      consumeOffer: () => module.listActiveState(),
       createMute: () => module.listActiveState(),
       revokeMute: () => module.listActiveState(),
     };
@@ -867,6 +916,14 @@ test('C07 host 复合收敛：ack/聚焦/预览撤回绑定 Offer，Offer 动作
     };
     assert.equal(afterAction.unreadTaskIds?.includes(actionCase.taskId) ?? false, false);
     assert.equal(afterAction.projection.pendingCount, 0);
+
+    // 5) A refined send consumes the Offer server-side without dispatching again.
+    const consumeCase = await hostSettledTaskWithOffer(h, '微调收敛任务');
+    const consumed = await h.value('proactivityConsumeOffer', {
+      offerId: consumeCase.offer.id,
+    }) as ProactivityActiveState;
+    assert.equal(consumed.activeOffers.some(item => item.id === consumeCase.offer.id), false);
+    assert.equal(hostOfferStatus(h, consumeCase.offer.id), 'accepted');
   } finally {
     await h.cleanup();
   }
