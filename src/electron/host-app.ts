@@ -710,6 +710,7 @@ export class HostApp {
         this.#voiceCoordinator?.forgetRun(event.runId);
         this.#proactivityScheduler?.notifyTaskSettled(event.taskId, event.runId);
       },
+      onProactivityChanged: () => this.#broadcastProactivityChanged(),
       browser: directory => {
         if (!this.#browserBridge) throw new UserError('浏览器桥接服务不可用。', 503);
         return new BrowserPeerSession(this.#browserBridge, directory);

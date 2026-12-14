@@ -76,6 +76,7 @@ export class Workbench {
   #onChange: (urgent: boolean) => void;
   #onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
   #onRunSettled?: (event: { taskId: string; runId: string; status: 'succeeded' | 'failed' | 'cancelled' }) => void;
+  #onProactivityChanged?: () => void;
   #residents = new Map<string, Resident>();
   #maxResidents = 4;
   #probePromise: Promise<void> | null = null;
@@ -121,6 +122,8 @@ export class Workbench {
     onChange?: (urgent: boolean) => void;
     onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
     onRunSettled?: (event: { taskId: string; runId: string; status: 'succeeded' | 'failed' | 'cancelled' }) => void;
+    /** Fired after the Home conversation mutates a Commitment so the host can push `proactivity:changed`. */
+    onProactivityChanged?: () => void;
   }) {
     this.#store = input.store;
     this.#runtime = input.agent;
@@ -198,6 +201,7 @@ export class Workbench {
     this.#onChange = input.onChange ?? (() => {});
     this.#onRunCompleted = input.onRunCompleted;
     this.#onRunSettled = input.onRunSettled;
+    this.#onProactivityChanged = input.onProactivityChanged;
     this.#interventions = new InterventionCoordinator({
       agents: this.#store.agents,
       active: sessionId => this.#scheduler.runHandle(sessionId),
@@ -1600,6 +1604,7 @@ export class Workbench {
     if (action.kind === 'manage_commitment') {
       signal.throwIfAborted();
       const result = this.#manageCommitment(action);
+      this.#onProactivityChanged?.();
       this.#onChange(true);
       return result;
     }
