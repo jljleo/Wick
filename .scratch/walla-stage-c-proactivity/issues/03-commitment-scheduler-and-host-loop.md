@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (`Home` 晨间交接只读底座), 02 (`ProactivityModule` 核心域、`v9 → v10` 增量迁移与门禁记账底座)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership (when parallel or multi-agent):**
 - **Owned**: `src/core/cognition-contract.ts`（`SystemPowerPort` 事件细化与 `dreamerOutputSchema` 可选 `proactiveCandidates`）、`src/core/cognition-module.ts`（返回可选 `proactiveCandidates`）、`src/core/home-orchestration-tools.ts`（新增 `manage_commitment`）、`src/core/agent-contract.ts`（`manage_commitment` `PeerAction`）、`src/core/workbench.ts`（`Home` 路由 `manage_commitment` + 发出 `TaskSettled` 回调）、`src/electron/power-adapter.ts`（区分 `suspend`/`unlock`/`user_active`）、`src/electron/proactivity-scheduler.ts`（新建）、`src/electron/cognition-scheduler.ts`（转发 `proactiveCandidates`）、`src/electron/ipc-manifest.ts` / `src/electron/ipc-actions.ts` / `src/electron/host-app.ts`（仅 `proactivity:*` 命名空间与 `ProactivityScheduler` 生命周期装配）、`test/proactivity-host-ipc.test.ts`、`test/proactivity-scheduler.test.ts`。
