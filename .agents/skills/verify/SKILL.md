@@ -38,13 +38,13 @@ Run `npm run doctor` first whenever anything looks off (helper missing, permissi
 ## Drive
 
 - Command: `npm run smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out <evidence-dir>` (`--preset`: `onboarding | workbench | settings | cognition | all`; `--theme`: `dark | light | both`).
-- Preset → feature map: `onboarding` → [new-task](features/new-task.md); `workbench`/`all` → [workbench-home](features/workbench-home.md), [island-drawer](features/island-drawer.md), [approval-delivery](features/approval-delivery.md); `settings`/`all` → [settings](features/settings.md); `cognition`/`all` → [cognition](features/cognition.md).
+- Preset → feature map: `onboarding` → [new-task](features/new-task.md); `workbench`/`all` → [workbench-home](features/workbench-home.md), [island-drawer](features/island-drawer.md), [approval-delivery](features/approval-delivery.md), [task-artifacts](features/task-artifacts.md), [file-context](features/file-context.md); `settings`/`all` → [settings](features/settings.md) (also runs the Home reference-card block); `cognition`/`all` → [cognition](features/cognition.md).
 - Driving handles, arrangement vs proof, and skip rules live in [features/README.md](features/README.md).
 
 ## Evidence
 
-- Save artifacts under `work/verify-evidence/<run-id>/` (gitignored, outside the harness temp root) and capture stdout JSON + stderr:
-  `npm run smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID > work/verify-evidence/$RUN_ID-smoke-stdout.json 2> work/verify-evidence/$RUN_ID-smoke-stderr.log`
+- Save artifacts under `work/verify-evidence/<run-id>/` (gitignored, outside the harness temp root) and capture stdout JSON + stderr. Use `--silent` so the capture is pure JSON (plain `npm run` prepends its script banner and breaks `JSON.parse`):
+  `npm run --silent smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID > work/verify-evidence/$RUN_ID-smoke-stdout.json 2> work/verify-evidence/$RUN_ID-smoke-stderr.log`
 - Valid proof requires exit code 0, stdout JSON `ok: true` with non-empty `shots` and empty `consoleErrors`/`pageErrors`, and surviving `<surface>-<theme>.png` files.
 - Visually inspect full-resolution `*-dark.png` and `*-light.png` screenshots (delegate to a read-only sub-agent when >3 images, per `CODING_STANDARDS.md` §三.11) and cite the preset + feature file in the `Verified:` report.
 

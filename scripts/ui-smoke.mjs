@@ -644,7 +644,11 @@ try {
       // macOS can keep the hidden main window as the active window; bring the island forward
       // explicitly so the drawer is not collapsed by a blur race.
       await companion.bringToFront();
-      await companion.getByTestId('companion-command-input').waitFor({ state: 'visible' });
+      // Same Playwright visibility-predicate quirk as the post-popover wait below: attach + a
+      // direct isVisible assertion is stable for this textarea.
+      await companion.getByTestId('companion-command-input').waitFor({ state: 'attached' });
+      assert.equal(await companion.getByTestId('companion-command-input').isVisible(), true,
+        '灵动岛对话输入框必须可见');
       const commandClip = await companion.evaluate(() => {
         const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
         const composer = document.querySelector('.island-composer')?.getBoundingClientRect();
@@ -708,7 +712,12 @@ try {
       await saveIslandShot('island-model-picker');
       await companion.keyboard.press('Escape');
       await companion.getByRole('option').first().waitFor({ state: 'hidden' });
-      await companion.getByTestId('companion-command-input').waitFor({ state: 'visible' });
+      // Playwright's `waitFor(visible)` can stay false for this textarea even when
+      // `isVisible()`/checkVisibility() are true after the island popover closes; assert both
+      // attachment and the visibility predicate directly instead.
+      await companion.getByTestId('companion-command-input').waitFor({ state: 'attached' });
+      assert.equal(await companion.getByTestId('companion-command-input').isVisible(), true,
+        '关闭模型选择后岛内输入框必须可见');
 
       const companionImages = Array.from({ length: 6 }, (_, index) => ({
         name: index === 0 ? `长文件名-${'截图-'.repeat(24)}${index + 1}.png` : `伴侣图片-${index + 1}.png`,
@@ -845,9 +854,10 @@ try {
       await companion.evaluate(taskId => window.goallead.setCompanionSurface({ action: 'open_preview', taskId, focus: true }), longTask.task.id);
       await companion.getByLabel('岛内预览').waitFor({ state: 'visible' });
       await saveIslandShot('island-quicklook');
-      await companion.getByLabel('任务截图').waitFor({ state: 'visible', timeout: 20000 });
-      await companion.getByRole('button', { name: '预览截图' }).waitFor({ state: 'visible', timeout: 15000 });
-      await companion.getByRole('button', { name: '预览截图' }).click();
+      // `任务截图` is an image alt/h2, not a form label: getByLabel can never match it.
+      await companion.getByRole('img', { name: '任务截图' }).first().waitFor({ state: 'visible', timeout: 20000 });
+      await companion.getByRole('button', { name: '预览截图' }).first().waitFor({ state: 'visible', timeout: 15000 });
+      await companion.getByRole('button', { name: '预览截图' }).first().click();
       await companion.getByRole('dialog', { name: '截图预览' }).waitFor({ state: 'visible' });
       const artifactMetrics = await companion.evaluate(() => {
         const dialog = document.querySelector('.artifact-dialog');
@@ -955,8 +965,11 @@ try {
       await main.getByRole('button', { name: '关闭图片预览' }).click();
       await main.getByRole('dialog', { name: '空-MIME-图片.PNG' }).waitFor({ state: 'hidden' });
 
+      // Stage B routes non-image drops to file Context; a synthetic File has no filesystem path,
+      // so the composer must explain that the native picker is required instead of the old
+      // image-only rejection.
       await pasteImages(main, 'WALLA 消息', [{ name: '不支持的文件.txt', type: '', base64: imageBase64 }]);
-      await main.getByRole('alert').filter({ hasText: '仅支持 PNG、JPEG、GIF 或 WebP 图片' }).waitFor({ state: 'visible' });
+      await main.getByRole('alert').filter({ hasText: '无法获取这些文件的本地路径' }).waitFor({ state: 'visible' });
       assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
       const imageHandoffShot = join(opts.outDir, `workbench-image-handoff-${theme}.png`);
       await main.screenshot({ path: imageHandoffShot });
@@ -1141,7 +1154,9 @@ try {
           }
           await main.getByText(/周报整理/).first().waitFor({ state: 'visible', timeout: 5000 });
           await main.getByText(/本地工具示例/).first().waitFor({ state: 'visible', timeout: 5000 });
-          await main.getByRole('heading', { name: '技能', exact: true }).scrollIntoViewIfNeeded();
+          // Scroll to the seeded skill row, not the heading: at 960x640 the heading can already be
+          // at the fold, making scrollIntoViewIfNeeded a no-op and the shot a duplicate of the top.
+          await main.getByText(/周报整理/).first().scrollIntoViewIfNeeded();
           await main.waitForTimeout(120);
           const skillsShot = join(opts.outDir, `${slug}-skills-${theme}.png`);
           await main.screenshot({ path: skillsShot });

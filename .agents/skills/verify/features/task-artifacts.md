@@ -1,0 +1,35 @@
+# Task artifacts
+
+After a Run, the task page and Quick Look render a `任务产物` section: screenshot thumbnails, managed artifact files, and modified Folder-Grant files, each with the actions the host allows (preview/reveal/restore). The gallery is the user's place to inspect and recover tangible output.
+
+## Sub-features
+
+- `artifact-screenshots` renders the `任务截图` grid and opens the nested `截图预览` dialog with previous/next/close controls.
+- `artifact-files` lists `本地文件` rows (managed artifacts, modified grant files) with `在访达中显示` and `快速预览` actions.
+- `artifact-restore` shows `恢复 <name> 的改前版本` only for rows carrying a `backupId`, and reports success/error feedback after restore.
+- `artifact-layering` keeps the screenshot dialog above Quick Look and the workbench overlay.
+
+## How to get to it (user POV)
+
+- Workbench: open a task, then expand its execution trace (`执行记录`) and use the artifact gallery, or choose `直接预览` / the island Quick Look and scroll its `任务产物` section.
+- Island: `预览` opens Quick Look with the same gallery; file-only runs may show their files there rather than inline in a task with no screenshots.
+
+## Driving it with smoke:ui
+
+Preconditions:
+
+- `npm run build` has succeeded and `dist/electron/main.mjs` exists.
+- Preset is `workbench` or `all`; the harness seeds a browser screenshot and Stage B managed artifacts (`weekly-report.md`, `command-demo.log`) for `长执行记录任务`.
+- Run serially on macOS.
+
+- **Screenshot preview.** Run `npm run --silent smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. After the island Quick Look opens, the harness asserts `任务截图` is rendered, clicks `预览截图`, and captures `workbench-artifact-<theme>.png` plus the layering assertion (artifact dialog above Quick Look/overlay).
+- **Quick Look.** `workbench-quicklook-<theme>.png` captures the same task in the workbench preview; `island-quicklook-<theme>.png` captures the island path.
+- **Proof.** Exit code 0, stdout JSON `ok: true` with the artifact/Quick Look screenshots in `shots`, empty `consoleErrors`/`pageErrors`, artifacts retained after teardown. Repeat with `--theme light` for the light proof.
+- **Not covered live.** The smoke harness does not scroll to the `本地文件` rows or click `在访达中显示`/`快速预览`/`恢复改前版本`; it has no restore backup fixture. Those actions are covered by `test/ui/artifact-gallery.test.tsx` and `test/local-folder-grant.test.ts`. The missing harness fixture is an artifact event carrying `backupId` plus a click on the restore action.
+
+## Gotchas
+
+- The inline gallery in `ExecutionTimeline` mounts only when the run has screenshots (`screenshotCount > 0`); a file-only run's artifacts appear in Quick Look, not inline. A missing inline gallery for a file-only run is current behavior, not a failure.
+- Restore is only meaningful while the task-scoped Folder Grant is still effective; after task end/restart the restore action returns 403. Use a persistent grant for a restart-surviving restore.
+- `快速预览` opens the file with the system default application, not a `qlmanage` process.
+- Keep screenshot keys/cache stable: artifact screenshots share the same eviction/caching path as browser screenshots; don't assert a new cache key without checking `lib/screenshot-cache.ts`.

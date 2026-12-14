@@ -33,3 +33,4 @@ Preconditions:
 - Only the `onboarding` preset deletes the seeded database; other presets start with seeded tasks, so an empty state must never be asserted there.
 - Wait for the send button's enabled state (`waitForFunction` on `.workbench-primary`), never a fixed sleep.
 - The composer label is `任务消息`; there is deliberately no `任务标题` input — asserting its presence invalidates the proof.
+- The new-task draft composer still wires only `ImageContextBar`; the Stage B read-only file/folder picker is on the existing-task, Home, and island composers, not this draft. Do not assert `文件`/`文件夹` chips here.
