@@ -21,6 +21,7 @@ import {
   X,
 } from 'reicon-react';
 import type { VoiceTarget } from '../../electron/contract.ts';
+import type { IslandProjection } from '../../electron/island-projector.ts';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { SegmentedControl } from '../components/ui/segmented-control.tsx';
 import {
@@ -96,6 +97,111 @@ export interface IslandDrawerProps {
   onClearDropNotice: () => void;
 }
 
+/**
+ * Tier-2 pinned queue: approvals, deliveries and offers are three independent groups, so the user
+ * can pick any item in any order instead of walking a FIFO single card. It only renders the host
+ * projection; no grouping logic is duplicated in the renderer.
+ */
+function IslandGroupedQueue({
+  projection,
+  onOpenTask,
+  onOpenDelivery,
+}: {
+  projection: IslandProjection | null;
+  onOpenTask: (taskId: string | null) => void;
+  onOpenDelivery: (taskId: string) => void;
+}): JSX.Element | null {
+  const [collapsed, setCollapsed] = useState(false);
+  if (!projection) return null;
+  const { approvals, deliveries, offers } = projection.groupedQueue;
+  const total = approvals.length + deliveries.length + offers.length;
+  if (total === 0) return null;
+
+  return (
+    <section className="island-grouped-queue" data-testid="island-grouped-queue" aria-label="待看队列">
+      <button
+        type="button"
+        className="island-grouped-queue-toggle"
+        aria-expanded={!collapsed}
+        aria-label={`待看队列，${total} 项`}
+        onClick={() => setCollapsed(current => !current)}
+      >
+        <span>待看队列</span>
+        <span className="island-grouped-queue-count">{total}</span>
+        <ChevronDown size={12} strokeWidth={1.8} className={`island-grouped-queue-chevron${collapsed ? ' is-collapsed' : ''}`} aria-hidden="true" />
+      </button>
+      {!collapsed && (
+        <div className="island-grouped-queue-body">
+          {approvals.length > 0 && (
+            <div className="island-grouped-group" role="group" aria-label="审批">
+              <div className="island-grouped-group-head">
+                <span>审批</span>
+                <span className="island-grouped-group-count">{approvals.length}</span>
+              </div>
+              {approvals.map(item => (
+                <button
+                  key={item.interventionKey}
+                  type="button"
+                  className="island-grouped-item"
+                  aria-label={`${item.title}：在工作台打开`}
+                  onClick={() => onOpenTask(item.taskId)}
+                >
+                  <span className="island-grouped-item-title">{item.title}</span>
+                  <span className="island-grouped-item-summary">{item.summary}</span>
+                  <Expand size={12} strokeWidth={1.7} className="island-grouped-item-open" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          )}
+          {deliveries.length > 0 && (
+            <div className="island-grouped-group" role="group" aria-label="交付">
+              <div className="island-grouped-group-head">
+                <span>交付</span>
+                <span className="island-grouped-group-count">{deliveries.length}</span>
+              </div>
+              {deliveries.map(item => (
+                <button
+                  key={item.taskId}
+                  type="button"
+                  className="island-grouped-item"
+                  aria-label={`${item.title}：在工作台打开`}
+                  onClick={() => onOpenDelivery(item.taskId)}
+                >
+                  <span className="island-grouped-item-title">{item.title}</span>
+                  <span className="island-grouped-item-summary">{item.summary}</span>
+                  {item.mergedOffer && <span className="island-grouped-item-flag">含请缨</span>}
+                  <Expand size={12} strokeWidth={1.7} className="island-grouped-item-open" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          )}
+          {offers.length > 0 && (
+            <div className="island-grouped-group" role="group" aria-label="请缨">
+              <div className="island-grouped-group-head">
+                <span>请缨</span>
+                <span className="island-grouped-group-count">{offers.length}</span>
+              </div>
+              {offers.map(offer => (
+                <button
+                  key={offer.offerId}
+                  type="button"
+                  className="island-grouped-item"
+                  aria-label={`${offer.title}：在工作台打开`}
+                  onClick={() => onOpenTask(offer.taskId)}
+                >
+                  <span className="island-grouped-item-title">{offer.title}</span>
+                  <span className="island-grouped-item-summary">{offer.reason}</span>
+                  <Expand size={12} strokeWidth={1.7} className="island-grouped-item-open" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function IslandDrawer({
   draft,
   setDraft,
@@ -135,6 +241,9 @@ export function IslandDrawer({
   const clearFileContextsForScope = useAppStore(state => state.clearFileContextsForScope);
   const clearStagedImagesForScope = useAppStore(state => state.clearStagedImagesForScope);
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
+  const offerRefine = useAppStore(state => state.offerRefine);
+  const clearOfferRefine = useAppStore(state => state.clearOfferRefine);
+  const ackDelivery = useAppStore(state => state.ackDelivery);
 
   const homeTaskId = companionState?.homeTaskId ?? null;
   const homeDetail = useAppStore(state => state.homeDetail);
@@ -206,6 +315,16 @@ export function IslandDrawer({
   useEffect(() => {
     if (companionState?.drawerTab) setTab(companionState.drawerTab);
   }, [companionState?.drawerTab]);
+
+  // `refine` only prefills context + editable text: nothing is sent until the user presses 发送.
+  useEffect(() => {
+    if (!offerRefine) return;
+    setTab('chat');
+    setDraft(offerRefine.text);
+    request.current = null;
+    setError(null);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [offerRefine?.offerId, offerRefine?.text, request, setDraft]);
 
   useEffect(() => {
     const next = companionState?.commandTaskId ?? null;
@@ -497,6 +616,7 @@ export function IslandDrawer({
     setDraft('');
     setDestination(HOME_VALUE);
     request.current = null;
+    clearOfferRefine();
     setError(null);
     await Promise.allSettled([refreshWorkspace(), refreshTask(taskId), refreshHome()]);
     void api.setCompanionSurface({ action: 'collapse' }).catch(() => {});
@@ -761,6 +881,27 @@ export function IslandDrawer({
       <div className="island-drawer-content">
         {tab === 'chat' ? (
           <>
+            {offerRefine && (
+              <div className="island-offer-refine-bar" data-testid="island-offer-refine-bar" role="group" aria-label="主动提醒引用">
+                <div className="island-offer-refine-copy">
+                  <span className="island-offer-refine-label">引用提醒</span>
+                  <span className="island-offer-refine-title">{offerRefine.title}</span>
+                  {offerRefine.actionLabel && (
+                    <span className="island-offer-refine-action">{offerRefine.actionLabel}</span>
+                  )}
+                  <span className="island-offer-refine-reason">{offerRefine.reason}</span>
+                </div>
+                <button
+                  type="button"
+                  className="island-notice-close"
+                  aria-label="取消引用"
+                  title="取消引用"
+                  onClick={() => clearOfferRefine()}
+                >
+                  <X size={11} strokeWidth={1.7} aria-hidden="true" />
+                </button>
+              </div>
+            )}
             <div className="island-chat-target">
               <span className="island-context-label">目标</span>
               <Select
@@ -839,13 +980,23 @@ export function IslandDrawer({
             </div>
           </>
         ) : (
-          <IslandTaskList
-            tasks={tasks}
-            onIntervene={pauseOrCancel}
-            onAsk={askTask}
-            onPreview={openPreview}
-            onOpenWorkbench={openInWorkbench}
-          />
+          <>
+            <IslandGroupedQueue
+              projection={companionState?.projection ?? null}
+              onOpenTask={taskId => openInWorkbench(taskId ?? undefined)}
+              onOpenDelivery={taskId => {
+                void ackDelivery(taskId).catch(() => {});
+                openInWorkbench(taskId);
+              }}
+            />
+            <IslandTaskList
+              tasks={tasks}
+              onIntervene={pauseOrCancel}
+              onAsk={askTask}
+              onPreview={openPreview}
+              onOpenWorkbench={openInWorkbench}
+            />
+          </>
         )}
       </div>
 

@@ -630,3 +630,189 @@
 .island-form-pill .island-drawer {
   max-height: calc(100vh - var(--island-safe-top, 0px) - 32px);
 }
+
+/* Tier-2 pinned grouped queue (审批 / 交付 / 请缨) at the top of the 任务 tab. */
+.island-grouped-queue {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+  padding-bottom: 8px;
+  background: #070709;
+}
+
+.island-grouped-queue-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: #A19B91;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.island-grouped-queue-toggle:hover {
+  color: #F5F2EC;
+}
+
+.island-grouped-queue-count,
+.island-grouped-group-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(217, 132, 22, 0.16);
+  color: #F4B44B;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.island-grouped-queue-chevron {
+  margin-left: auto;
+  transition: transform 150ms ease;
+}
+
+.island-grouped-queue-chevron.is-collapsed {
+  transform: rotate(-90deg);
+}
+
+.island-grouped-queue-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.island-grouped-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.island-grouped-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #948E84;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.island-grouped-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  color: #F5F2EC;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.island-grouped-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.island-grouped-item:focus-visible {
+  outline: 2px solid #F4B44B;
+  outline-offset: 1px;
+}
+
+.island-grouped-item-title {
+  flex-shrink: 0;
+  max-width: 40%;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.island-grouped-item-summary {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: #A19B91;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.island-grouped-item-flag {
+  flex-shrink: 0;
+  color: #F4B44B;
+  font-size: 12px;
+}
+
+.island-grouped-item-open {
+  flex-shrink: 0;
+  color: #948E84;
+}
+
+/* `refine` reference bar inside the drawer chat tab; cancelling it never clears user edits. */
+.island-offer-refine-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: rgba(217, 132, 22, 0.12);
+}
+
+.island-offer-refine-copy {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.island-offer-refine-label {
+  color: #F4B44B;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.island-offer-refine-title {
+  min-width: 0;
+  overflow: hidden;
+  color: #F5F2EC;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.island-offer-refine-action {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #C9C3B9;
+  font-size: 12px;
+}
+
+.island-offer-refine-reason {
+  min-width: 0;
+  overflow: hidden;
+  color: #A19B91;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
