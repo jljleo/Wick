@@ -376,7 +376,7 @@ export function ProactivitySection() {
                         <p className="m-0 break-words text-[12px] leading-5 text-[var(--text-secondary)]">结果：{commitment.resultSummary}</p>
                       )}
                     </div>
-                    {commitment.status === 'pending' && (
+                    {(commitment.status === 'pending' || commitment.status === 'offered') && (
                       <Button type="button" variant="ghost" size="xs"
                         aria-label={`取消守约 ${commitment.summary}`}
                         onClick={() => void cancelCommitment(commitment.id).catch(() => {})}>
@@ -467,13 +467,17 @@ export function ProactivitySection() {
               ) : bindings.map(binding => {
                 const server = mcpSnapshot?.servers.find(item => item.id === binding.serverId);
                 const paused = !binding.enabled || !server || server.status !== 'trusted' || !server.enabled;
+                // Rug Pull pauses the binding (`enabled: false`) but the server snapshot stays untrusted:
+                // surface the required re-trust instead of a generic paused label.
+                const needsRetrust = Boolean(server && server.status !== 'trusted')
+                  || (binding.enabled && (!server || !server.enabled));
                 return (
                   <article key={binding.id}
                     className="flex min-w-0 flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <p className="m-0 min-w-0 break-words text-[14px] leading-6 text-[var(--text-primary)]">{binding.label}</p>
-                        <Badge variant={paused ? 'wait' : 'done'}>{paused ? (binding.enabled ? '待重新信任' : '已暂停') : '轮询中'}</Badge>
+                        <Badge variant={paused ? 'wait' : 'done'}>{!paused ? '轮询中' : needsRetrust ? '待重新信任' : '已暂停'}</Badge>
                       </div>
                       <p className="m-0 break-words text-[12px] leading-5 text-[var(--text-muted)]">
                         {server?.name ?? binding.serverId} · {binding.toolName} · 每 {binding.pollIntervalMinutes} 分钟 · {binding.category}

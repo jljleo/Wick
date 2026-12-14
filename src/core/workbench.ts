@@ -1492,9 +1492,10 @@ export class Workbench {
       if (!action.commitmentId) throw new UserError('取消守约需要提供 commitmentId。', 400);
       const current = this.#store.proactivity.commitment(action.commitmentId);
       if (!current) throw new UserError('找不到这条守约。', 404);
-      const updated = this.#store.proactivity.updateCommitmentStatus(
-        current.id, 'cancelled', '用户取消了这次守约。', new Date().toISOString(),
+      const updated = this.#store.proactivity.cancelCommitment(
+        current.id, '用户取消了这次守约。', new Date().toISOString(),
       );
+      if (!updated) throw new UserError('这条守约已经结束，无法取消。', 409);
       // Deterministic sweep withdraws any offer that was bound to this commitment.
       proactivity.listActiveState();
       return { kind: 'manage_commitment', action: 'cancel', commitment: updated };

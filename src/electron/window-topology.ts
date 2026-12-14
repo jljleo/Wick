@@ -463,7 +463,6 @@ export class DualWindowController {
     if (this.content) return projectIslandSurface({ ...base, ...this.content });
     return projectIslandSurface({
       ...base,
-      tasks: [],
       pendingInterventions: this.hasPendingIntervention && this.pendingInterventionKey
         ? [{
           taskId: this.pendingInterventionKey.split(':')[0] ?? this.pendingInterventionKey,
@@ -547,6 +546,9 @@ export class DualWindowController {
   collapseOffer(offerId: string): CompanionWindowState {
     if (this.collapsedOfferIds.includes(offerId)) return this.getState();
     this.collapsedOfferIds = [...this.collapsedOfferIds, offerId];
+    // Collapsing leaves the interactive offer surface for idle/live_tasks: restore click-through.
+    this.passthroughRequested = true;
+    this.applyMousePassthrough();
     return this.notify();
   }
 

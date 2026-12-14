@@ -319,13 +319,13 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
   const workTasks = tasks.filter(task => !task.archivedAt && task.id !== homeTaskId);
   const taskById = new Map(workTasks.map(task => [task.id, task]));
   const existingTaskIds = new Set(tasks.filter(task => !task.archivedAt).map(task => task.id));
-  const tasksProvided = tasks.length > 0;
+  const tasksProvided = input.tasks !== undefined;
   const workbenchFocused = input.workbenchFocused === true;
   const focusedTaskId = workbenchFocused ? input.focusedTaskId ?? null : null;
   const unreadSet = new Set((input.unreadTaskIds ?? []).filter(id => id !== homeTaskId));
   if (tasksProvided) {
-    const archivedIds = new Set(tasks.filter(task => task.archivedAt).map(task => task.id));
-    for (const id of [...unreadSet]) if (archivedIds.has(id)) unreadSet.delete(id);
+    // Archived or deleted tasks are absent from the active set; their unread marks cannot linger.
+    for (const id of [...unreadSet]) if (!existingTaskIds.has(id)) unreadSet.delete(id);
   }
   if (focusedTaskId) unreadSet.delete(focusedTaskId);
 

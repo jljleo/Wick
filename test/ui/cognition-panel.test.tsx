@@ -449,6 +449,47 @@ test('C07-1 守约与主动提醒分区展示承诺、静音、档位与预算�
   await waitFor(() => expect(screen.getByTestId('mute-rule-list')).not.toHaveTextContent('审阅提醒'));
 });
 
+test('C07-1 已提醒守约仍可取消，Rug Pull 暂停信号源显示待重新信任', async () => {
+  const fake = new FakeGoalLeadBridge();
+  seedProactivity(fake);
+  fake.proactivitySnapshot.activeCommitments = [{
+    ...fake.proactivitySnapshot.activeCommitments[0]!,
+    id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+    summary: '已提醒的守约',
+    status: 'offered',
+    resultSummary: '两份材料仍然不一致',
+  }];
+  const retrustServerId = '33333333-3333-4333-8333-333333333333';
+  fake.mcpState = {
+    ...fake.mcpState,
+    servers: [
+      ...fake.mcpState.servers,
+      mcpServer({
+        id: retrustServerId, name: '漂移 MCP', slug: 'drift', status: 'retrust_required',
+      }),
+    ],
+  };
+  fake.proactivitySnapshot.settings.mcpSources = [{
+    id: '88888888-8888-4888-8888-888888888888',
+    serverId: retrustServerId,
+    toolName: 'read_today',
+    arguments: {},
+    category: 'external_signal',
+    label: '漂移信号源',
+    enabled: false,
+    pollIntervalMinutes: 30,
+  }];
+  await mount(fake);
+  await waitFor(() => expect(screen.getByTestId('proactivity-section')).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('待重新信任'));
+
+  const cancel = screen.getByRole('button', { name: /取消守约 已提醒的守约/ });
+  await userEvent.click(cancel);
+  await waitFor(() => expect(fake.recordCalls('proactivityCancelCommitment').at(-1)?.[0])
+    .toMatchObject({ commitmentId: 'ffffffff-ffff-4fff-8fff-ffffffffffff' }));
+  await waitFor(() => expect(screen.getByTestId('commitment-list')).not.toHaveTextContent('已提醒的守约'));
+});
+
 test('C07-1 只读 MCP 信号源只列已信任只读工具，静态 JSON 校验并透传 400/403', async () => {
   const fake = new FakeGoalLeadBridge();
   seedProactivity(fake);

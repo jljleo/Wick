@@ -67,7 +67,8 @@ function offer(overrides: Partial<OfferRecord> = {}): OfferRecord {
 
 function input(overrides: Partial<IslandProjectorInput> = {}): IslandProjectorInput {
   return {
-    tasks: [],
+    // Omitted means "tasks not provided"; an explicit [] is an authoritative empty task list.
+    tasks: undefined,
     unreadTaskIds: [],
     pendingInterventions: [],
     activeOffers: [],
@@ -269,6 +270,37 @@ test('invalidated or expired offers withdraw automatically', () => {
   }));
   assert.equal(archivedBound.surface, 'idle');
   assert.equal(archivedBound.pendingCount, 0);
+});
+
+test('explicit empty task list withdraws bound offers and prunes unread ids while omitted tasks stays legacy', () => {
+  const staleOffer = offer();
+  const withArchived = projectIslandSurface(input({
+    tasks: [task(TASK_B, { archivedAt: '2026-12-13T08:30:00.000Z' })],
+    unreadTaskIds: [TASK_B],
+    activeOffers: [staleOffer],
+    now: '2026-12-13T09:00:00.000Z',
+  }));
+  assert.equal(withArchived.surface, 'idle');
+  assert.equal(withArchived.pendingCount, 0);
+
+  const withEmpty = projectIslandSurface(input({
+    tasks: [],
+    unreadTaskIds: [TASK_B],
+    activeOffers: [staleOffer],
+    now: '2026-12-13T09:00:00.000Z',
+  }));
+  assert.equal(withEmpty.surface, 'idle', 'last archived/deleted task with [] must withdraw its bound offer');
+  assert.equal(withEmpty.pendingCount, 0);
+  assert.deepEqual(withEmpty.groupedQueue, { approvals: [], deliveries: [], offers: [] });
+
+  const omitted = projectIslandSurface(input({
+    tasks: undefined,
+    unreadTaskIds: [TASK_B],
+    activeOffers: [staleOffer],
+    now: '2026-12-13T09:00:00.000Z',
+  }));
+  assert.equal(omitted.surface, 'delivery');
+  assert.equal(omitted.pendingCount, 1, 'omitted task list keeps legacy unread delivery support');
 });
 
 test('Tier-1 collapse only hides the offer popup: queue, count and mutes are untouched', () => {
