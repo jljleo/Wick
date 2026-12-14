@@ -4,7 +4,7 @@
 
 **Blocked by:** 05 (`IslandSurfaceProjector` 纯函数三层投影与逐条已读引擎)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership (when parallel or multi-agent):**
 - **Owned**: `src/renderer/companion/IslandOfferCard.tsx`（新建）、`src/renderer/companion/IslandDeliveryCard.tsx`（支持 `mergedOffer` 复合卡与 `+N 项` 角标）、`src/renderer/companion/IslandApprovalCard.tsx`（支持 `+N 项` 角标）、`src/renderer/companion/IslandDrawer.tsx`（`任务` Tab 置顶「审批 / 交付 / 请缨」三分组队列 + `refine` 预填引用条）、`src/renderer/companion/CompanionRoot.tsx`（接入 `projection`、`offer` 表面、顶边轻数量徽标与 12 秒悬停暂停自动轻收）、`src/renderer/companion/companion.css` / `island-cards.css` / `island-drawer.css`（严格遵循 `DESIGN.md` 双主题令牌）、`src/renderer/store/app-store.ts`（接入 `proactivity` 快照、`respondToOffer`、`ackDelivery`、`setFocusedTask`）、`test/ui/island-cards.test.tsx`、`test/ui/island-drawer.test.tsx`、`test/ui/companion.test.tsx`。
