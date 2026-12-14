@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 (一次性 `Commitment` 全链路、`ProactivityScheduler` 与宿主闭环), 04 (双适配器 `ProactiveSourceAdapter` 与只读 `MCP Server` 外部信号源), 06 (灵动岛三层交互 UI)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership (when parallel or multi-agent):**
 - **Owned**: `src/renderer/workbench/CognitionPanel.tsx`（新增「守约与主动提醒」分区及子组件）、`src/renderer/workbench/WorkbenchView.tsx`（聚焦任务切换时上报 `companion:focus-task:set` 落实逐条已读）、`test/ui/cognition-panel.test.tsx`、`test/stage-c-integration.test.ts`（新建端到端场景集成测试，覆盖晨间交接、9:30 守约、同源合卡、静音不遮 `Approval`）、`scripts/ui-smoke.mjs`（增补阶段 C 暗/亮双主题灵动岛请缨/三分组队列与「WALLA 眼中的我」守约提醒断言）、`docs/architecture.md`、`tasks/todo.md`。
