@@ -34,6 +34,18 @@
 - `CommandCapability` 审计展示模型原始命令，Tier 1 实际执行的是加固 argv；已在类型注释说明。
 - 复审提到的 `#walk` 每项同步 `realpathSync` 性能与 `.env` 被拒绝时的 `rg --hidden` 噪声属于可观测成本，未改变安全语义。
 
-## 最终验证（`stage-b/local-mcp` @ `d561d83`）
+## 后续验证缺口修复（`6ed52cc`）
 
-`npm run check`、`npm run build`、`npm run test:ui` **350/350**（23 文件）、`npm run test:tear` TEAR **14/14**（各 300 runs）+ PBT **9/9**、全量 Node/Electron **770/770**（0 skipped）、`npm run smoke:ui -- --preset settings --theme both --size 960x640` 深/浅双主题 24 张截图（`consoleErrors`/`pageErrors` 为空，证据 `work/verify-evidence/final3-20261214-054524/`）、`git diff --check` 通过。
+验证维护发现的用户可见缺口不是“不修”，而是超出验证技能 edit scope；随后单独修复：
+
+| 缺口 | 修复 | 证据 |
+| --- | --- | --- |
+| 灵动岛 handoff 丢文件 Context | `CompanionHandoff.stagedFileContextIds` + `adoptFileContext` IPC/宿主 re-scope；ACK 后岛内清空 | `test/ui/island-drawer.test.tsx`、`test/ui/workbench.test.tsx`、`test/electron-ipc.test.ts`；smoke `island-handoff-*` |
+| 20 项按单次而非 composer | `app-store` 累计校验；picker 溢出即丢弃并提示 | `test/ui/file-context.test.tsx` |
+| 纯文件 Run 内联 Artifact 不显示 | `countEventFileArtifacts` 纳入 `ExecutionTimeline` 挂载条件 | `test/ui/task-detail.test.tsx` |
+| 新建任务草稿无文件 Context | `FileContextBar` + 首发送 `stagedFileContextIds` + 混合 drop 分流 | `test/ui/file-context.test.tsx`；onboarding 真机 DOM 断言 |
+| 命令/MCP 审批无独立 smoke 种子 | 灵动岛两种待审批卡 + 截图 | smoke `island-command-approval-*`、`island-mcp-approval-*` |
+
+## 最终验证（`stage-b/local-mcp` @ `507de01`）
+
+`npm run check`、`npm run build`、`npm run test:ui` **355/355**（23 文件）、`npm run test:tear` TEAR **14/14**（各 300 runs）+ PBT **9/9**、全量 Node/Electron **770/770**（0 skipped）、`npm run smoke:ui` workbench 深/浅各 **35**、onboarding 深/浅各 **3**、settings 双主题 **24**、cognition 双主题 **9**（`consoleErrors`/`pageErrors` 为空，证据 `work/verify-evidence/finalgap-20261214-112008-workbench-dark/` 等同批目录）、`git diff --check` 通过。

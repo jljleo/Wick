@@ -33,4 +33,4 @@ Preconditions:
 - This section is skipped inside the `onboarding` preset by design; a missing home screenshot under `onboarding` is expected, not a failure.
 - Card measurements are taken after the theme switch settles (250ms in the harness); measuring mid-transition can false-fail the clipping assert.
 - Do not claim Home file-Context send from the smoke run: the chip/removal is live, but synthetic `File` objects have no filesystem path and the journey does not submit; use the RTL/integration tests for send forwarding.
-- Home also renders `InterventionPanel` and `ArtifactGallery`; File-only artifacts may appear only in Quick Look because the inline gallery is screenshot-gated. See [task-artifacts](task-artifacts.md).
+- Home also renders `InterventionPanel` and `ArtifactGallery`; file-only Runs now mount the inline gallery too (no screenshots required). See [task-artifacts](task-artifacts.md).
