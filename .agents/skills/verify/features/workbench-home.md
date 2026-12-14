@@ -19,7 +19,7 @@ The workbench opens on the permanent Home conversation (`WALLA · 专属对话`)
 Preconditions:
 
 - `npm run build` has succeeded and `dist/electron/main.mjs` exists.
-- Preset is `workbench`, `settings`, or `all` (the seeded dispatch fixtures exist outside `onboarding`; the `settings` preset also runs this Home block before walking settings).
+- Preset is any preset except `onboarding` (`workbench`, `settings`, `cognition`, or `all`); the seeded dispatch fixtures exist outside `onboarding`, and `settings`/`cognition` also run this Home block before their own journey.
 
 - **Open Home.** Run `npm run --silent smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-workbench]` then the `WALLA · 专属对话` button.
 - **Dispatch cards render.** Both seeded dispatch cards (`[data-dispatch-id]` for the continued and spawned dispatches) become visible, and the `改为新任务` button appears on the continued card.

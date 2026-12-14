@@ -19,7 +19,7 @@ After a Run, the task page and Quick Look render a `任务产物` section: scree
 Preconditions:
 
 - `npm run build` has succeeded and `dist/electron/main.mjs` exists.
-- Preset is `workbench` or `all`; the harness seeds a browser screenshot and Stage B managed artifacts (`weekly-report.md`, `command-demo.log`) for `长执行记录任务`.
+- Preset is `workbench` or `all`; the harness seeds a browser screenshot and Stage B managed artifacts (`weekly-report.md`, `command-demo.log`) for `双代码块长回复卡`.
 - Run serially on macOS.
 
 - **Screenshot preview.** Run `npm run --silent smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. After the island Quick Look opens, the harness asserts `任务截图` is rendered, clicks `预览截图`, and captures `workbench-artifact-<theme>.png` plus the layering assertion (artifact dialog above Quick Look/overlay).

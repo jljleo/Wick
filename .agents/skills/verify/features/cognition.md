@@ -26,7 +26,7 @@ Preconditions:
 
 - **Open the panel.** Run `npm run --silent smoke:ui -- --preset cognition --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-workbench]` then the `WALLA 眼中的我` button.
 - **Sources and controls render.** `你告诉我的`, `我推测的`, and `现在整理` become visible; `cognition-<theme>.png` captures the panel.
-- **Inferred view is reachable.** The harness selects the `我推测的` source tab, waits for the active tab state and the `清空推测` button, and captures `cognition-inferred-<theme>.png`; 52 explicit cards must not hide that entry point.
+- **Inferred view is reachable.** The harness selects the `我推测的` source tab, waits for the active tab state and the `清空推测` button, and captures `cognition-inferred-<theme>.png`; 52 seeded preference cards (mixed explicit/inferred) must not hide that entry point.
 - **Controls are operable.** From the inferred view it opens the edit form, opens the remove confirmation (asserting the L1 wording), and opens `清空推测`, cancelling each without mutating the seeded rows.
 - **Dreamer settings render.** The harness scrolls `.cognition-panel` to the bottom and captures `cognition-dreamer-<theme>.png` with the switches, threshold/daily-cap/model selects, and `现在整理`.
 - **Proactivity section renders.** Below idle consolidation, `[data-testid=proactivity-section]`, `commitment-list`, `mute-rule-list`, `proactivity-tier-toggle` and `mcp-source-list` are present. The seeded pending commitment `九点半复查登录材料`, the 24h mute `审阅提醒（24 小时）`, the permanent mute `登录材料（永久）`, the `A 稳妥` pressed state, and the paused binding `今日待办（待重新信任）` with `已暂停` are visible. `proactivity-<theme>.png` captures the section.
