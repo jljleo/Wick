@@ -185,6 +185,18 @@ export class WorkspaceRecords {
     );
   }
 
+  /**
+   * Proactivity gate calls bill the same ledger under their own synthetic owner. `byTask.available`
+   * is false because the synthetic task id has no `workspace_tasks` row (LEFT JOIN semantics).
+   */
+  recordProactiveUsage(entry: UsageEntry): void {
+    const value = usageEntrySchema.parse(entry);
+    this.#db.prepare('INSERT OR IGNORE INTO usage_records VALUES(?,?,?,?,?,?,?,?,?,?)').run(
+      'proactivity:gate', value.entryId, 'proactivity:gate', 'WALLA 主动提醒', 'Proactivity', null,
+      new Date(value.timestamp).toISOString(), value.provider, value.model, JSON.stringify(value),
+    );
+  }
+
   usage(filter: UsageFilter = {}): UsageSummary {
     const parsed = usageFilterSchema.parse(filter), where: string[] = [], args: string[] = [];
     for (const [key, column] of [['taskId', 'task_id'], ['provider', 'provider'], ['model', 'model']] as const) {
