@@ -193,6 +193,61 @@ test('并发首次调用按服务单飞去重，只拉起一个共享子进程',
   }
 });
 
+test('并发首连失败共享同一次连接错误，不按等待者数量串行重试', async () => {
+  const root = await scratch('walla-mcp-pool-singleflight-fail-');
+  const startLog = join(root, 'starts.log');
+  const store = new McpConfigStore(join(root, 'data'), safeStorage());
+  await store.load();
+  const pool = new McpPool({});
+  try {
+    const view = await store.upsert({
+      name: 'Broken Fixture',
+      transport: {
+        transport: 'stdio', command: process.execPath,
+        args: ['-e', `require('node:fs').appendFileSync(${JSON.stringify(startLog)}, 'start\\n'); process.exit(1);`],
+      },
+    });
+    const server = store.runtimeServer(view.id);
+    const results = await Promise.allSettled(
+      Array.from({ length: 5 }, () => pool.ensure(server, 'f'.repeat(64))),
+    );
+    assert.equal(results.every(result => result.status === 'rejected'), true);
+    assert.equal((await lines(startLog)).length, 1, '单飞失败只能启动一次子进程');
+    assert.equal(pool.connectedCount(), 0);
+  } finally {
+    await pool.closeAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('closeAll/close 作废在途连接，等待者不得在关闭后拉起子进程', async () => {
+  for (const mode of ['all', 'one'] as const) {
+    const root = await scratch(`walla-mcp-pool-close-${mode}-`);
+    const startLog = join(root, 'starts.log');
+    const store = new McpConfigStore(join(root, 'data'), safeStorage());
+    await store.load();
+    const pool = new McpPool({});
+    try {
+      const view = await store.upsert({
+        name: 'Slow Fixture',
+        transport: { transport: 'stdio', command: process.execPath, args: [STDIO_FIXTURE] },
+        env: { MCP_FIXTURE_START_LOG: startLog, MCP_FIXTURE_CONNECT_DELAY_MS: '300' },
+      });
+      const server = store.runtimeServer(view.id);
+      const pending = pool.ensure(server, 'f'.repeat(64));
+      await until(async () => (await lines(startLog)).length === 1, 'slow child start');
+      const closing = mode === 'all' ? pool.closeAll() : pool.close(view.id);
+      await assert.rejects(() => pending, /连接已关闭/);
+      await closing;
+      assert.equal(pool.connectedCount(), 0, `${mode}: 关闭后不得登记连接`);
+      assert.equal(pool.activePids().length, 0, `${mode}: 关闭后不得留下子进程`);
+    } finally {
+      await pool.closeAll();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
 test('非只读与未声明注解的 MCP 工具必须逐次审批：拒绝零执行，批准后执行一次', async () => {
   const harness = await stdioHarness();
   try {

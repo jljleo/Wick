@@ -563,6 +563,7 @@ type CommandFixture = {
 async function commandFixture(input: {
   sandboxAvailable?: boolean;
   sandboxWarning?: string;
+  writableGrants?: () => string[];
 } = {}): Promise<CommandFixture> {
   const root = await mkdtemp(join(tmpdir(), 'goallead-command-run-'));
   const data = join(root, 'data');
@@ -580,7 +581,11 @@ async function commandFixture(input: {
     guard,
     preferences,
     boundaries: {
-      resolveTaskBoundaries: async () => ({ artifactDir, writableGrants: [grant], readableContexts: [] }),
+      resolveTaskBoundaries: async () => ({
+        artifactDir,
+        writableGrants: input.writableGrants ? input.writableGrants() : [grant],
+        readableContexts: [],
+      }),
     },
     sandbox,
   });
@@ -668,6 +673,40 @@ test('Tier 2 审批卡展示完整命令/工作目录/可写目录/网络与无�
     f.approvals[0]!.decide(false);
     await assert.rejects(() => pending, error => { assert403(error, /拒绝|未执行/); return true; });
     await assert.rejects(() => stat(marker), { code: 'ENOENT' }, '拒绝审批后不得启动任何进程');
+  } finally {
+    await f.close();
+  }
+});
+
+test('审批期间关闭 commandsEnabled 后不再启动进程', async () => {
+  const f = await commandFixture();
+  try {
+    const marker = join(f.artifactDir, 'disabled-during-approval.txt');
+    const pending = f.capability.execute(f.run(), {
+      name: 'run_command', command: `touch ${marker}`, shell: true,
+    });
+    await until(() => f.approvals.length === 1, 'command approval');
+    await f.capability.setCommandsEnabled(false);
+    f.approvals[0]!.decide(true);
+    await assert.rejects(() => pending, error => { assert403(error, /审批期间关闭/); return true; });
+    await assert.rejects(() => stat(marker), { code: 'ENOENT' }, '审批期间关闭总开关后不得启动进程');
+  } finally {
+    await f.close();
+  }
+});
+
+test('审批期间撤销 Folder Grant 后使用最新边界复核，旧授权不再进入执行', async () => {
+  let grants = [] as string[];
+  const f = await commandFixture({ writableGrants: () => grants });
+  try {
+    grants = [f.grant];
+    const pending = f.capability.execute(f.run(), {
+      name: 'run_command', executable: 'python3', args: ['-c', 'print(1)'], cwd: f.grant,
+    });
+    await until(() => f.approvals.length === 1, 'command approval');
+    grants = [];
+    f.approvals[0]!.decide(true);
+    await assert.rejects(() => pending, error => { assert403(error, /可读边界/); return true; });
   } finally {
     await f.close();
   }

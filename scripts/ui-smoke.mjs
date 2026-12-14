@@ -325,7 +325,7 @@ store.agents.event(longTask.session.id, stageBRun.id, {
   kind: 'status', exitCode: null, text: '已生成命令日志',
   commandAction: {
     command: 'printf weekly-report', cwd: stageBArtifacts, tier: 2, network: false, writable: true,
-    exitCode: 0, truncated: false, logPath: 'command-demo.log',
+    exitCode: 0, truncated: true, logPath: 'command-demo.log',
   },
 });
 store.agents.finishTurn(longTask.session.id, stageBRun.id, 'succeeded', '本地文件与授权证据已生成。', null);
@@ -1142,6 +1142,7 @@ try {
       shots.push(quickLookShot);
       await main.locator('.quick-look-body').evaluate(element => { element.scrollTop = element.scrollHeight; });
       await main.getByText('本地文件', { exact: true }).waitFor({ state: 'visible' });
+      await main.getByText('command-demo.log', { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 });
       const restoreButton = main.getByRole('button', { name: '恢复 plan.md 的改前版本' });
       await restoreButton.waitFor({ state: 'visible', timeout: 8000 });
       const filesShot = join(opts.outDir, `workbench-artifact-files-${theme}.png`);

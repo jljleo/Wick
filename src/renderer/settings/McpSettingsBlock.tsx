@@ -297,7 +297,9 @@ export function McpSettingsBlock(): JSX.Element {
                     label={(
                       <span className="inline-flex items-center gap-2">
                         <span className="font-mono text-[12px]">{tool.name}</span>
-                        <Badge variant={tool.readOnly ? 'done' : 'wait'}>{tool.readOnly ? '只读免批' : '逐次审批'}</Badge>
+                        <Badge variant={tool.readOnly && !tool.destructive ? 'done' : 'wait'}>
+                          {tool.readOnly && !tool.destructive ? '只读免批' : '逐次审批'}
+                        </Badge>
                         {tool.destructive ? <Badge variant="error">破坏性</Badge> : null}
                       </span>
                     )}

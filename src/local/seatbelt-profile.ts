@@ -98,8 +98,10 @@ export function credentialPaths(input: Pick<CommandSandboxRequest, 'dataDirector
 
 /**
  * Dynamic Seatbelt profile. Rule order is load-bearing: Seatbelt is last-matching-rule-wins, so
- * the global write deny comes first, grants/temp/devices are re-allowed, and the credential and
- * `.env` denies come after every allow (`.env.example` is re-allowed after the `.env` deny).
+ * the global write deny comes first and grants/temp/devices are re-allowed afterwards. Credential
+ * and `.env` denies then come last. `.env.example` / `.env.sample` are carved out inside the deny
+ * itself (`require-all` + `require-not`) instead of a trailing global allow, which would otherwise
+ * re-open unwritable directories and credential roots for those filenames.
  */
 export function buildSeatbeltProfile(input: SeatbeltProfileInput): string {
   const artifact = canonicalSandboxPath(input.artifactDir);
@@ -120,11 +122,9 @@ export function buildSeatbeltProfile(input: SeatbeltProfileInput): string {
     `(deny file-read* ${credentialFilter})`,
     String.raw`(deny file-read* (regex #".*/\.(ssh|aws|gnupg|kube)(/.*)?$"))`,
     String.raw`(deny file-read* (regex #".*/\.env$"))`,
-    String.raw`(deny file-read* (regex #".*/\.env\.[^/]+$"))`,
-    String.raw`(allow file-read* (regex #".*/\.env\.(example|sample)$"))`,
+    String.raw`(deny file-read* (require-all (regex #".*/\.env\.[^/]+$") (require-not (regex #".*/\.env\.(example|sample)$"))))`,
     String.raw`(deny file-write* (regex #".*/\.env$"))`,
-    String.raw`(deny file-write* (regex #".*/\.env\.[^/]+$"))`,
-    String.raw`(allow file-write* (regex #".*/\.env\.(example|sample)$"))`,
+    String.raw`(deny file-write* (require-all (regex #".*/\.env\.[^/]+$") (require-not (regex #".*/\.env\.(example|sample)$"))))`,
     input.allowNetwork ? '(allow network*)' : '(deny network*)',
     '',
   ];

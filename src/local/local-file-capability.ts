@@ -377,7 +377,10 @@ export class LocalFileCapability implements CapabilityAdapter {
 
   /** Reveal/Quick Look guard: managed artifact paths, registered artifacts or effective grants only. */
   async assertRevealable(input: { taskId?: string; path: string }): Promise<string> {
-    const canonical = await this.guard.canonicalizeTarget(input.path);
+    // Artifact events store task-relative paths (e.g. `report.md`); resolve them against the task
+    // root before the boundary check instead of letting them fall through to the home directory.
+    const candidate = input.taskId && !isAbsolute(input.path) ? join(this.#artifactRootPath(input.taskId), input.path) : input.path;
+    const canonical = await this.guard.canonicalizeTarget(candidate);
     this.guard.assertNotHardBlocked(canonical.canonicalPath);
     const artifactsRoot = (await this.guard.canonicalizeTarget(join(this.#dataDirectory, 'artifacts'))).canonicalPath;
     const insideArtifacts = this.guard.isWithinRoot(canonical.canonicalPath, artifactsRoot);
@@ -972,16 +975,18 @@ export class LocalFileCapability implements CapabilityAdapter {
       if (await lstat(to.path).then(() => true).catch(() => false)) {
         throw new UserError('目标路径已存在。', 409);
       }
-      if (from.scope === 'grant' && info.isFile()) await this.#prepareOverwrite(run, from, info);
+      const backup = from.scope === 'grant' && info.isFile()
+        ? await this.#prepareOverwrite(run, from, info)
+        : {};
       await mkdir(dirname(to.path), { recursive: true, mode: 0o700 });
       await this.#revalidate(to);
       await rename(from.path, to.path);
       const display = this.#displayPath(to);
       return {
         event: this.#actionEvent(to, 'move', `已移动本地文件到 ${display}。`, {
-          sizeBytes: info.size,
+          sizeBytes: info.size, ...backup,
         }),
-        data: { path: display, scope: to.scope },
+        data: { path: display, scope: to.scope, ...backup },
       };
     }));
   }
@@ -1002,14 +1007,27 @@ export class LocalFileCapability implements CapabilityAdapter {
       ],
     });
     if (!decision.approved) throw new UserError('已拒绝本次删除，文件未改动。', 403);
-    await trashItem(target.path);
-    const display = this.#displayPath(target);
-    return {
-      event: this.#actionEvent(target, 'trash', `已将本地文件 ${display} 移入系统废纸篓。`, {
-        sizeBytes: info.size,
-      }),
-      data: { path: display, trashed: true, scope: target.scope },
-    };
+    const displayPath = target.path;
+    return this.withPathWriteLock(displayPath, async () => {
+      if (!run.active()) throw new UserError('当前任务已结束，删除未执行。', 409);
+      // The human gate may have outlived the grant or been raced by a symlink swap. Re-resolve the
+      // target and re-check the boundary under the same per-path lock used by every other write.
+      const current = await this.#resolveTrashable(run, raw);
+      if (current.path !== target.path) {
+        throw new UserError('删除目标在审批期间发生变化，已阻止本次删除。', 403);
+      }
+      await this.#revalidate(current);
+      const latest = await lstat(current.path).catch(() => null);
+      if (!latest) throw new UserError('要删除的本地文件不存在。', 404);
+      await trashItem(current.path);
+      const display = this.#displayPath(current);
+      return {
+        event: this.#actionEvent(current, 'trash', `已将本地文件 ${display} 移入系统废纸篓。`, {
+          sizeBytes: latest.size,
+        }),
+        data: { path: display, trashed: true, scope: current.scope },
+      };
+    });
   }
 
   /** First-overwrite snapshot; files above the limit degrade to a per-action Approval instead. */

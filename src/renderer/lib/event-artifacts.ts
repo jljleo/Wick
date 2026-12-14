@@ -15,7 +15,7 @@ export type EventFileArtifact = {
   sessionId: string;
   eventId: number;
   path: string;
-  action: 'write' | 'edit' | 'move';
+  action: 'write' | 'edit' | 'move' | 'command';
   scope: 'artifact' | 'grant';
   backupId?: string;
 };
@@ -51,23 +51,39 @@ export function extractEventScreenshots(event: StoredTaskEvent): EventScreenshot
   return items;
 }
 
-/** 汇总单条事件产生的本地文件产物：受管新建文件和已修改的授权文件夹文件。 */
+/** 汇总单条事件产生的本地文件产物：受管新建文件、已修改的授权文件夹文件和截断命令日志。 */
 export function extractEventFileArtifacts(event: StoredTaskEvent): EventFileArtifact[] {
+  const items: EventFileArtifact[] = [];
   const action = event.localFileAction;
-  if (!action || action.outcome !== 'completed') return [];
-  if (!FILE_ARTIFACT_ACTIONS.has(action.action)) return [];
-  const scope = action.scope ?? 'artifact';
-  const path = scope === 'grant' ? action.absolutePath : action.path;
-  if (!path) return [];
-  return [{
-    key: `${event.agentId}:${event.id}:file:${action.action}:${path}:${action.backupId ?? ''}`,
-    sessionId: event.agentId,
-    eventId: event.id,
-    path,
-    action: action.action as EventFileArtifact['action'],
-    scope,
-    ...(action.backupId ? { backupId: action.backupId } : {}),
-  }];
+  if (action && action.outcome === 'completed' && FILE_ARTIFACT_ACTIONS.has(action.action)) {
+    const scope = action.scope ?? 'artifact';
+    const path = scope === 'grant' ? action.absolutePath : action.path;
+    if (path) {
+      items.push({
+        key: `${event.agentId}:${event.id}:file:${action.action}:${path}:${action.backupId ?? ''}`,
+        sessionId: event.agentId,
+        eventId: event.id,
+        path,
+        action: action.action as EventFileArtifact['action'],
+        scope,
+        ...(action.backupId ? { backupId: action.backupId } : {}),
+      });
+    }
+  }
+  // A truncated command keeps its full output as a task-relative managed artifact. It belongs in
+  // the same gallery as fs_* products so the user can reveal/preview it without opening Finder.
+  const command = event.commandAction;
+  if (command?.truncated && command.logPath) {
+    items.push({
+      key: `${event.agentId}:${event.id}:command:${command.logPath}`,
+      sessionId: event.agentId,
+      eventId: event.id,
+      path: command.logPath,
+      action: 'command',
+      scope: 'artifact',
+    });
+  }
+  return items;
 }
 
 /** 从按时间正序排列的事件流中取最新一张可读取截图。 */
@@ -91,7 +107,7 @@ export function countEventFileArtifacts(events: StoredTaskEvent[]): number {
 /** 空文本事件也可能携带动作证据或临时图片，过滤轨迹时不能只看 text。 */
 export function hasRenderableEventTrace(event: StoredTaskEvent): boolean {
   return Boolean(event.text.trim() || event.browserAction || event.screenAttachments?.length
-    || event.localFileAction);
+    || event.localFileAction || event.commandAction);
 }
 
 /** 返回渲染在时间轴行尾的能力动作状态徽标。 */
@@ -99,6 +115,9 @@ export function formatEventActionBadge(event: StoredTaskEvent): string | null {
   if (event.browserAction) {
     const label = ACTION_OUTCOME_LABELS[event.browserAction.outcome] ?? event.browserAction.outcome;
     return `浏览器 · ${label}`;
+  }
+  if (event.commandAction) {
+    return `命令 · 退出码 ${event.commandAction.exitCode ?? '无'}`;
   }
   if (event.localFileAction) {
     const label = ACTION_OUTCOME_LABELS[event.localFileAction.outcome] ?? event.localFileAction.outcome;

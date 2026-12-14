@@ -3416,6 +3416,69 @@ test('Stage B：后台 Task 在 data/artifacts/<taskId> 内使用文件工具并
   }
 });
 
+test('Stage B：纯文件 Run 启动失败也会回滚暂存附件事件', async () => {
+  const runtime = new FakeRuntime(async () => { throw new Error('model down'); });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const notes = join(f.repo, 'rollback-notes.md');
+    await writeFile(notes, '# 回滚\n');
+    const staged = await f.local!.stage({ scope: 'companion', paths: [notes] });
+    const rollbacks: string[] = [];
+    const original = f.local!.rollbackRunAttachments.bind(f.local!);
+    f.local!.rollbackRunAttachments = async runId => {
+      rollbacks.push(runId);
+      await original(runId);
+    };
+
+    const sent = f.lead.sendTaskMessage({
+      taskId: f.task.id, text: '读附带的文件', stagedFileContextIds: [staged.items[0]!.id],
+    });
+    await f.lead.wait(f.sessionId).catch(() => {});
+    assert.ok(rollbacks.includes(sent.runId), '纯文件 Run 失败必须调用附件回滚');
+    assert.equal(f.store.agents.events([f.sessionId]).some(event => event.fileContext), false,
+      '失败 Run 不得留下已提交的文件 Context 事件');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：图片准备成功后文件 Context 失效也会回滚图片', async () => {
+  const runtime = new FakeRuntime(async () => ({ text: '不会运行' }));
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => true, local: true });
+  try {
+    const image = await f.screen!.stageRawImage({
+      source: 'paste', label: '回滚图片.png', mimeType: 'image/png', bytes: onePixelPng,
+    });
+    const notes = join(f.repo, 'late-file.md');
+    await writeFile(notes, '# late\n');
+    const file = await f.local!.stage({ scope: 'companion', paths: [notes] });
+    const rolledBack: string[] = [];
+    const originalScreen = f.screen!.rollbackRunAttachments.bind(f.screen!);
+    f.screen!.rollbackRunAttachments = async runId => {
+      rolledBack.push(runId);
+      await originalScreen(runId);
+    };
+    const originalLocal = f.local!.rollbackRunAttachments.bind(f.local!);
+    f.local!.rollbackRunAttachments = async runId => {
+      rolledBack.push(runId);
+      await originalLocal(runId);
+    };
+
+    const sent = f.lead.sendTaskMessage({
+      taskId: f.task.id, text: '图片与失效文件', stagedImageIds: [image.id],
+      stagedFileContextIds: [file.items[0]!.id],
+    });
+    // Expire the file after the synchronous send validation but before the resident run prepares.
+    f.local!.discard(file.items[0]!.id);
+    await f.lead.wait(f.sessionId).catch(() => {});
+    assert.ok(rolledBack.includes(sent.runId), '图片与文件适配器都必须回滚同一 Run');
+    assert.equal(f.screen!.listStaged().some(item => item.id === image.id), true,
+      '图片准备成功后文件失败，暂存图片必须归还');
+  } finally {
+    await f.close();
+  }
+});
+
 async function realpathOr(path: string) {
   const { realpath } = await import('node:fs/promises');
   return realpath(path);

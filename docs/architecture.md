@@ -114,7 +114,7 @@ Wave 2 语音链路全部归宿主所有：`src/electron/csp.mjs` 保持 `connec
 
 - **能力与调试隔离**：跨进程能力动作仅携带通用 `peerActionSchema`（`kind:'capability'` + 能力 ID），浏览器动作 schema 在 `BrowserCapability` adapter 边界按 `.strict()` 校验，仅放行无凭据 `http:` / `https:` URL；`BrowserBridgeServer`（校验 `Origin: chrome-extension://`、4 位核对码与独立凭证）与 `CdpRelay`（随机端口与路径口令）把原始 CDP 严锁在主进程内；断连或退出绝不关闭用户浏览器或标签。
 - **CSP 与文件校验**：`src/electron/csp.mjs` 维持严格 nonce CSP（生产态 `connect-src 'none'`、`img-src 'self' data:`）；浏览器动作截图读取校验事件归属、相对路径、`realpath` 边界、`<= 10 MiB` 与 PNG 魔数；多模态图片附件的 `32 MiB` 多格式校验边界见上文「按需看屏与多模态持久化边界」。
-- **阶段 B 本地能力边界**：`data/artifacts/<taskId>/`、`data/backups/<taskId>/`、`data/local-capabilities.json`、`data/mcp-servers.json`、`data/pi/` 均在路径校验与 Seatbelt 策略中硬禁读写；MCP `env`/Headers 只经 `safeStorage` 加密或隔离 `0o600` 凭据块落盘，IPC 快照仅返回键名与掩码状态；`@modelcontextprotocol/sdk` 由 `npm run check:ui` 机械限制为仅 `src/mcp/` 可导入。
+- **阶段 B 本地能力边界**：`data/artifacts/<taskId>/` 是每个 Task 的受管可写目录（经受管产物工具与 Seatbelt 写入白名单）；同名根下的 `data/backups/<taskId>/`、`data/local-capabilities.json`、`data/mcp-servers.json`、`data/pi/` 仍在路径校验与 Seatbelt 策略中硬禁读写。MCP `env`/Headers 只经 `safeStorage` 加密或隔离 `0o600` 凭据块落盘，IPC 快照仅返回键名与掩码状态；`@modelcontextprotocol/sdk` 由 `npm run check:ui` 机械限制为仅 `src/mcp/` 可导入。
 - **语音信任边界**：麦克风与播报只经宿主 `VoiceService` 与 Swift Helper/隔离语音 Worker；`sherpa-onnx-node` 仅允许 `src/voice/voice-worker.ts`（构建为 `dist/electron/voice-worker.mjs`）加载，机械护栏会拒绝 `src/electron/`、`src/core/` 与主进程 bundle 的运行时导入；语音设置不含原始音频、转写全文或凭据；状态快照仅携带内存态瞬时的 `partialTranscript` / `lastTranscript`，不含原始音频或凭据，诊断报告同样脱敏且不打印转写文本或音频。
 
 ## Pi SDK 依赖与升级维护

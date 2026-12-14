@@ -8,7 +8,7 @@ import { retractionTombstoneSchema } from '../src/storage/cognition-store.ts';
 import { cognitionToolParameters } from '../src/core/task-interaction.ts';
 import { approvalEventSchema } from '../src/storage/domain.ts';
 import { eventSchema } from '../src/storage/domain.ts';
-import { LOCAL_FILE_READ_TOOL_IDS, LOCAL_FILE_WRITE_TOOL_IDS } from '../src/local/local-contract.ts';
+import { LOCAL_FILE_READ_TOOL_IDS, LOCAL_FILE_TOOL_IDS, LOCAL_FILE_WRITE_TOOL_IDS, localFileToolActionSchema } from '../src/local/local-contract.ts';
 import {
   commandActionSchema,
   runCommandActionSchema,
@@ -16,6 +16,9 @@ import {
   setCommandsEnabledInputSchema,
 } from '../src/local/command-contract.ts';
 import { runCommandTool } from '../src/pi/pi-command.ts';
+import { createLocalFileTool } from '../src/pi/pi-local-files.ts';
+import { createSkillTool } from '../src/pi/agent-skills.ts';
+import { loadSkillActionSchema } from '../src/local/skill-contract.ts';
 import {
   BROWSER_AGENT_NAME, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS,
   browserAgentSnapshotSchema,
@@ -340,6 +343,47 @@ test('run_command 是 Task-only 工具：HOME 工具集不含它，TypeBox 参�
   assert.deepEqual([...parameterKeys].sort(), [...inputKeys].sort());
   for (const key of ['name', 'env', 'approved', 'sandboxProfile', 'taskId']) {
     assert.equal(parameterKeys.has(key), false, `${key} 不得暴露给模型`);
+  }
+});
+
+test('fs_* TypeBox 参数与 Zod 动作奇偶一致，宿主字段不允许进入本地文件动作', () => {
+  const valid: Record<string, Record<string, unknown>> = {
+    fs_list: {},
+    fs_read: { path: '/tmp/read.md' },
+    fs_search: { query: 'needle' },
+    fs_write: { path: 'out.md', content: '' },
+    fs_edit: { path: 'out.md', oldText: 'a', newText: 'b' },
+    fs_move: { from: 'a.md', to: 'b.md' },
+    fs_trash: { path: 'old.md' },
+  };
+  const hostFields = ['taskId', 'sessionId', 'runId', 'approved', 'signal', 'scope', 'run'];
+  for (const name of LOCAL_FILE_TOOL_IDS) {
+    const tool = createLocalFileTool(name, async () => { throw new Error('not executed'); });
+    const parameters = tool.parameters as { properties: Record<string, unknown>; additionalProperties?: boolean };
+    const branch = localFileToolActionSchema.options.find(option => option.shape.name.value === name);
+    assert.ok(branch, `${name} 缺少 Zod 动作分支`);
+    const typeKeys = Object.keys(parameters.properties).sort();
+    const zodKeys = Object.keys(branch.shape).filter(key => key !== 'name').sort();
+    assert.deepEqual(typeKeys, zodKeys, `${name} TypeBox/Zod 参数不一致`);
+    assert.equal(parameters.additionalProperties, false, `${name} 必须拒绝额外参数`);
+    assert.equal(branch.safeParse({ name, ...valid[name] }).success, true);
+    for (const field of hostFields) {
+      assert.equal(branch.safeParse({ name, ...valid[name], [field]: 'host-owned' }).success, false,
+        `${name} 不得接受宿主字段 ${field}`);
+    }
+    assert.equal(branch.safeParse({ ...valid[name], name: 'other' }).success, false);
+  }
+});
+
+test('load_skill TypeBox 参数与 Zod 动作奇偶一致并隔离宿主字段', () => {
+  const tool = createSkillTool(async () => { throw new Error('not executed'); });
+  const parameters = tool.parameters as { properties: Record<string, unknown>; additionalProperties?: boolean };
+  assert.deepEqual(Object.keys(parameters.properties).sort(), Object.keys(loadSkillActionSchema.shape).sort());
+  assert.equal(parameters.additionalProperties, false);
+  assert.equal(loadSkillActionSchema.safeParse({ skillId: 'review' }).success, true);
+  assert.equal(loadSkillActionSchema.safeParse({ skillId: 'review', resourcePath: 'references/guide.md' }).success, true);
+  for (const field of ['sessionId', 'taskId', 'runId', 'approved', 'signal']) {
+    assert.equal(loadSkillActionSchema.safeParse({ skillId: 'review', [field]: 'host-owned' }).success, false);
   }
 });
 

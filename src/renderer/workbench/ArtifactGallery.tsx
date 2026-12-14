@@ -39,6 +39,8 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
     fetchedRef.current.clear();
     setSelected(null);
     setImages({});
+    setFeedback('');
+    setBusy(false);
   }, [detail.task.id]);
 
   const includedEvents = eventIds ? new Set(eventIds) : null;
@@ -86,15 +88,16 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
 
   const act = async (action: () => Promise<void>, success: string) => {
     if (busy) return;
+    const taskId = detail.task.id;
     setBusy(true);
     setFeedback('');
     try {
       await action();
-      setFeedback(success);
+      if (mountedRef.current && activeTaskIdRef.current === taskId) setFeedback(success);
     } catch (caught) {
-      setFeedback(formatUiError(caught).message);
+      if (mountedRef.current && activeTaskIdRef.current === taskId) setFeedback(formatUiError(caught).message);
     } finally {
-      setBusy(false);
+      if (mountedRef.current && activeTaskIdRef.current === taskId) setBusy(false);
     }
   };
 

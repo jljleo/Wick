@@ -1069,28 +1069,30 @@ export class Workbench {
     });
     let preparedImages: PromptImage[] | undefined;
     let preparedEphemeral = false;
+    let preparedAttachments = false;
     const imageIds = turn?.imageIds;
-    if (imageIds?.length) {
-      // Fail closed: an id that no adapter claims must never run as an attachment-less message.
-      const prepared = await this.#capabilities.prepareRunAttachments(runForAttachments(), imageIds);
-      if (!prepared) throw new UserError('附件不存在或已失效，请重新添加。', 404);
-      preparedImages = prepared.images;
-      preparedEphemeral = prepared.ephemeral;
-    }
-    const fileContextIds = turn?.fileContextIds;
-    if (fileContextIds?.length) {
-      const prepared = await this.#capabilities.prepareRunAttachments(runForAttachments(), fileContextIds);
-      if (!prepared) throw new UserError('附带的本地文件已失效，请重新添加。', 404);
-    }
-    if (!imageIds?.length) return entry.process.run(input);
     try {
-      return await entry.process.run({
-        ...input,
-        images: preparedImages,
-        ephemeralImages: preparedEphemeral,
-      });
+      if (imageIds?.length) {
+        // Fail closed: an id that no adapter claims must never run as an attachment-less message.
+        const prepared = await this.#capabilities.prepareRunAttachments(runForAttachments(), imageIds);
+        if (!prepared) throw new UserError('附件不存在或已失效，请重新添加。', 404);
+        preparedImages = prepared.images;
+        preparedEphemeral = prepared.ephemeral;
+        preparedAttachments = true;
+      }
+      const fileContextIds = turn?.fileContextIds;
+      if (fileContextIds?.length) {
+        const prepared = await this.#capabilities.prepareRunAttachments(runForAttachments(), fileContextIds);
+        if (!prepared) throw new UserError('附带的本地文件已失效，请重新添加。', 404);
+        preparedAttachments = true;
+      }
+      // File-only Runs need the same rollback path as image Runs; a prepared file event must not
+      // survive a failed process start.
+      return await entry.process.run(imageIds?.length
+        ? { ...input, images: preparedImages, ephemeralImages: preparedEphemeral }
+        : input);
     } catch (error) {
-      await this.#capabilities.rollbackRunAttachments(input.id).catch(() => {});
+      if (preparedAttachments) await this.#capabilities.rollbackRunAttachments(input.id).catch(() => {});
       throw error;
     }
   }

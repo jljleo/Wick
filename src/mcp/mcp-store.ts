@@ -384,6 +384,18 @@ export class McpConfigStore {
     return this.#serialize(async () => {
       this.#assertReady();
       const server = this.#require(serverId);
+      if (enabled) {
+        if (server.status !== 'trusted') {
+          throw new UserError('请先测试连接并信任该 MCP Server，再启用。', 409);
+        }
+        const others = this.#servers
+          .filter(item => item.id !== serverId)
+          .reduce((count, item) => count + this.#activeToolCountFor(item), 0);
+        const incoming = server.trustedTools.filter(tool => !server.disabledTools.includes(tool.name)).length;
+        if (others + incoming > MAX_ACTIVE_MCP_TOOLS) {
+          throw new UserError(`活跃 MCP 工具最多 ${MAX_ACTIVE_MCP_TOOLS} 个，请先关闭多余的服务或工具。`, 409);
+        }
+      }
       server.enabled = enabled;
       server.updatedAt = new Date().toISOString();
       await this.#persist();
@@ -486,7 +498,21 @@ export class McpConfigStore {
 
   /** Serializes read-modify-write so concurrent IPC mutations cannot clobber each other. */
   #serialize<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.#writes.catch(() => {}).then(operation);
+    const next = this.#writes.catch(() => {}).then(async () => {
+      // Persist can fail after the in-memory store has been mutated (and after secrets/blocks are
+      // rewritten). Roll the whole mutation back so a failed write never leaves a phantom server.
+      const servers = structuredClone(this.#servers);
+      const secrets = new Map([...this.#secrets].map(([id, value]) => [id, {
+        env: { ...value.env }, headers: { ...value.headers },
+      }]));
+      try {
+        return await operation();
+      } catch (error) {
+        this.#servers = servers;
+        this.#secrets = secrets;
+        throw error;
+      }
+    });
     this.#writes = next;
     return next;
   }

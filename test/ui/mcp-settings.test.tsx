@@ -68,6 +68,23 @@ test('MCP 区块展示状态徽标、活跃工具上限与单工具读写标注'
   expect(fake.recordCalls('mcpList')).toHaveLength(1);
 });
 
+test('同时标记只读与破坏性的工具按逐次审批展示，不误标免批', async () => {
+  const fake = new FakeGoalLeadBridge();
+  fake.mcpState = {
+    servers: [server({
+      tools: [
+        { name: 'both_hints', description: '只读声明但可能破坏状态', readOnly: true, destructive: true, enabled: true },
+      ],
+    })],
+    activeTools: 1, maxActiveTools: 40, limitReached: false, configError: null,
+  };
+  await mount(fake);
+  expect(await screen.findByText('both_hints')).toBeInTheDocument();
+  expect(screen.getByText('逐次审批')).toBeInTheDocument();
+  expect(screen.getByText('破坏性')).toBeInTheDocument();
+  expect(screen.queryByText('只读免批')).not.toBeInTheDocument();
+});
+
 test('测试连接展示真实工具预览，信任并启用使用预览指纹', async () => {
   const fake = new FakeGoalLeadBridge();
   const pending = server({

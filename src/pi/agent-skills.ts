@@ -1,11 +1,10 @@
 import { Type } from 'typebox';
-import { z } from 'zod';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { peerResultSchema } from '../core/agent-contract.ts';
 import type { PeerAction, PeerResult } from '../core/agent-contract.ts';
 import { UserError } from '../storage/domain.ts';
 import type { SkillId, SkillSummary } from '../storage/workspace-contract.ts';
-import { SKILL_CAPABILITY_ID } from '../local/skill-contract.ts';
+import { SKILL_CAPABILITY_ID, loadSkillActionSchema } from '../local/skill-contract.ts';
 
 // Built-in read-only baseline shared by the SkillRegistry and the host snapshot. Only the tool
 // type is imported from the Pi SDK (erased at build), so Electron main can list skills without
@@ -41,17 +40,13 @@ const skillParameters = Type.Object({
 export function createSkillTool(
   invoke: (action: PeerAction, signal?: AbortSignal) => Promise<PeerResult>,
 ): ToolDefinition {
-  const inputSchema = z.object({
-    skillId: z.string().trim().min(1).max(100),
-    resourcePath: z.string().trim().min(1).max(500).optional(),
-  }).strict();
   return {
     name: 'load_skill', label: '按需读取技能',
     description: '按 ID 读取已启用技能的只读说明；可选 resourcePath 读取同目录只读资料。技能只提供指导，不授予工具、目录写权限或审批豁免。',
     parameters: skillParameters,
     execute: async (_id, raw, signal) => {
       signal?.throwIfAborted();
-      const action = inputSchema.parse(raw);
+      const action = loadSkillActionSchema.parse(raw);
       const result = peerResultSchema.parse(await invoke({
         kind: 'capability',
         capability: SKILL_CAPABILITY_ID,

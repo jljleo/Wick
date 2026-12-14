@@ -97,6 +97,10 @@ export class McpPool {
   #entries = new Map<string, Connection>();
   #connecting = new Map<string, Promise<Connection>>();
   #reaper: ReturnType<typeof setInterval> | null = null;
+  /** Bumped on `closeAll`; in-flight connects from an older generation must not register. */
+  #generation = 0;
+  /** Per-server close tokens; `close(id)` invalidates a connect that was already in flight. */
+  #epochs = new Map<string, number>();
 
   constructor(input: { clock?: McpClock; idleMs?: number; logger?: McpPoolLogger } = {}) {
     this.#clock = input.clock ?? { now: () => Date.now() };
@@ -183,6 +187,7 @@ export class McpPool {
   }
 
   async close(serverId: string): Promise<void> {
+    this.#bumpEpoch(serverId);
     const pending = this.#connecting.get(serverId);
     if (pending) await pending.catch(() => {});
     const entry = this.#entries.get(serverId);
@@ -191,6 +196,8 @@ export class McpPool {
   }
 
   async closeAll(): Promise<void> {
+    this.#generation += 1;
+    for (const serverId of [...this.#entries.keys(), ...this.#connecting.keys()]) this.#bumpEpoch(serverId);
     await Promise.allSettled([...this.#connecting.values()]);
     const entries = [...this.#entries.values()];
     this.#entries.clear();
@@ -234,14 +241,25 @@ export class McpPool {
   }
 
   async #reconnect(server: McpRuntimeServer, expectedFingerprint: string): Promise<Connection> {
-    const pending = this.#connecting.get(server.id);
-    if (pending) {
-      const entry = await pending.catch(() => null);
-      if (entry && entry.configKey === mcpConfigKey(server) && entry.fingerprint === expectedFingerprint) return entry;
-      return this.#reconnect(server, expectedFingerprint);
+    const generation = this.#generation;
+    const epoch = this.#epoch(server.id);
+    // Followers join the single-flight promise and share its outcome. A failed leader must reject
+    // every waiter with the same error instead of each waiter starting a serial retry of its own.
+    for (;;) {
+      const pending = this.#connecting.get(server.id);
+      if (!pending) break;
+      const entry = await pending;
+      this.#assertCurrent(server.id, generation, epoch);
+      if (entry.configKey === mcpConfigKey(server) && entry.fingerprint === expectedFingerprint) return entry;
     }
+    this.#assertCurrent(server.id, generation, epoch);
     const promise = (async () => {
       const opened = await this.#open(server);
+      // A close/closeAll may have landed while the child was starting; never resurrect it.
+      if (this.#generation !== generation || this.#epoch(server.id) !== epoch) {
+        await opened.client.close().catch(() => {});
+        throw new UserError('MCP 连接已关闭，请重试。', 503);
+      }
       const connection: Connection = { ...opened, lastUsedAt: this.#clock.now() };
       if (connection.fingerprint !== expectedFingerprint) {
         // Rug Pull guard: close before the caller can ever reach `callTool`.
@@ -256,6 +274,20 @@ export class McpPool {
     })().finally(() => { this.#connecting.delete(server.id); });
     this.#connecting.set(server.id, promise);
     return promise;
+  }
+
+  #epoch(serverId: string): number {
+    return this.#epochs.get(serverId) ?? 0;
+  }
+
+  #bumpEpoch(serverId: string): void {
+    this.#epochs.set(serverId, this.#epoch(serverId) + 1);
+  }
+
+  #assertCurrent(serverId: string, generation: number, epoch: number): void {
+    if (this.#generation !== generation || this.#epoch(serverId) !== epoch) {
+      throw new UserError('MCP 连接已关闭，请重试。', 503);
+    }
   }
 
   async #open(server: McpRuntimeServer): Promise<Omit<Connection, 'lastUsedAt'>> {

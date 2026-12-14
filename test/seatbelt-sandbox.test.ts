@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile, chmod } from 'node:fs/promises';
@@ -96,6 +97,30 @@ async function runCommand(f: SandboxFixture, input: Record<string, unknown>): Pr
   return outcome.data as Outcome;
 }
 
+/** Runs one node script under the generated SBPL directly, bypassing the app-layer classifier. */
+async function runUnderProfile(f: SandboxFixture, script: string): Promise<{ code: number | null; stderr: string }> {
+  const tempDir = await mkdtemp(join(f.root, 'sandbox-temp-'));
+  const sandbox = new SeatbeltSandbox();
+  const prepared = await sandbox.prepare({
+    artifactDir: f.artifactDir,
+    writableGrants: [f.grant],
+    tempDir,
+    allowNetwork: false,
+    dataDirectory: f.data,
+    homeDirectory: f.home,
+  });
+  try {
+    return await new Promise(resolve => {
+      execFile(prepared.executable, [...prepared.args, process.execPath, '-e', script], (error, _stdout, stderr) => {
+        resolve({ code: error ? Number((error as { code?: number }).code ?? 1) : 0, stderr: String(stderr) });
+      });
+    });
+  } finally {
+    await prepared.cleanup();
+    await rm(tempDir, { recursive: true, force: true });
+  }
+}
+
 test('Seatbelt 策略文本按最后命中规则排序：写入拒绝→授权/临时/设备→凭据与 .env 拒绝', async () => {
   const profile = buildSeatbeltProfile({
     artifactDir: '/tmp/walla-profile/artifact',
@@ -108,11 +133,18 @@ test('Seatbelt 策略文本按最后命中规则排序：写入拒绝→授权/�
   const allow = profile.indexOf('(allow file-write* (subpath "/private/tmp/walla-profile/artifact")');
   const creds = profile.indexOf('(deny file-read* (subpath "/private/tmp/walla-profile/home/.ssh")');
   const envRead = profile.indexOf(String.raw`(deny file-read* (regex #".*/\.env$"))`);
-  const envExample = profile.indexOf(String.raw`(allow file-read* (regex #".*/\.env\.(example|sample)$"))`);
+  const envVariant = profile.indexOf('(deny file-read* (require-all');
+  const envWrite = profile.indexOf('(deny file-write* (require-all');
   assert.ok(allow >= 0, '受管产物写入放行缺失');
   assert.ok(creds > allow, '凭据拒绝必须晚于写入放行（最后命中规则生效）');
   assert.ok(envRead > creds);
-  assert.ok(envExample > envRead, '.env.example 必须在 .env 拒绝之后重新放行');
+  assert.ok(envVariant > envRead, '.env 变体拒绝必须晚于基础 .env 拒绝');
+  assert.ok(envWrite > envVariant);
+  assert.equal(profile.includes(String.raw`(allow file-read* (regex #".*/\.env\.(example|sample)$"))`), false,
+    '.env.example 不得用尾部全局 allow 覆盖凭据与未授权目录');
+  assert.equal(profile.includes(String.raw`(allow file-write* (regex #".*/\.env\.(example|sample)$"))`), false,
+    '.env.example 不得用尾部全局 allow 恢复未授权写入');
+  assert.match(profile, /require-not \(regex #"\.\*\/\\\.env\\\.\(example\|sample\)\$"\)/);
   assert.ok(profile.includes('(deny network*)'));
   assert.ok(profile.includes('(allow file-write* (literal "/dev/null")'));
   assert.ok(profile.includes('(subpath "/private/tmp/walla-profile/data/pi")'));
@@ -160,6 +192,41 @@ test('Seatbelt 真实沙箱：获批命令只可写产物与授权目录，越�
     assert.match(escaped.output, /Operation not permitted|Permission denied|EPERM/);
     await assert.rejects(() => stat(join(f.outside, 'escape.txt')), { code: 'ENOENT' });
     assert.ok(f.approvals.length >= 4, '每个 Tier 2 命令各一次审批');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Seatbelt 真实沙箱：.env.example 不能绕过未授权目录与凭据写入拒绝，受管目录内仍可写', { skip }, async () => {
+  const f = await sandboxFixture();
+  const writeScript = (path: string, content: string) =>
+    `require('node:fs').writeFileSync(${JSON.stringify(path)}, ${JSON.stringify(content)})`;
+  const readScript = (path: string) =>
+    `process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(path)}, 'utf8'))`;
+  try {
+    const outsideExample = join(f.outside, '.env.example');
+    const outsideWrite = await runUnderProfile(f, writeScript(outsideExample, 'nope'));
+    assert.notEqual(outsideWrite.code, 0, '未授权目录内的 .env.example 不得写入');
+    await assert.rejects(() => stat(outsideExample), { code: 'ENOENT' });
+
+    const credentialExample = join(f.home, '.aws', '.env.example');
+    await mkdir(join(f.home, '.aws'), { recursive: true });
+    const credentialWrite = await runUnderProfile(f, writeScript(credentialExample, 'nope'));
+    assert.notEqual(credentialWrite.code, 0, '凭据目录内的 .env.example 不得写入');
+    await assert.rejects(() => stat(credentialExample), { code: 'ENOENT' });
+    await writeFile(credentialExample, 'CREDENTIAL_EXAMPLE');
+    const credentialRead = await runUnderProfile(f, readScript(credentialExample));
+    assert.notEqual(credentialRead.code, 0, '凭据目录内的 .env.example 也不得读取');
+
+    const artifactExample = join(f.artifactDir, '.env.example');
+    const artifactWrite = await runUnderProfile(f, writeScript(artifactExample, 'ARTIFACT_EXAMPLE'));
+    assert.equal(artifactWrite.code, 0, artifactWrite.stderr);
+    assert.equal(await readFile(artifactExample, 'utf8'), 'ARTIFACT_EXAMPLE');
+
+    const grantExample = join(f.grant, '.env.example');
+    const grantWrite = await runUnderProfile(f, writeScript(grantExample, 'GRANT_EXAMPLE'));
+    assert.equal(grantWrite.code, 0, grantWrite.stderr);
+    assert.equal(await readFile(grantExample, 'utf8'), 'GRANT_EXAMPLE');
   } finally {
     await f.close();
   }

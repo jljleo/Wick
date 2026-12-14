@@ -422,6 +422,28 @@ test('受管产物写入无需审批也不生成覆写备份，事件标记 arti
   }
 });
 
+test('assertRevealable 把任务相对产物路径解析到任务目录并拒绝 ../ 越界', async () => {
+  const f = await localFixture();
+  try {
+    const taskId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const run = f.run({ role: 'task', taskId });
+    await f.capability.execute(run, { name: 'fs_write', path: 'out/report.md', content: 'ok' });
+    const artifactRoot = await realpathOrSelf(join(f.data, 'artifacts', taskId));
+    assert.equal(await f.capability.assertRevealable({ taskId, path: 'out/report.md' }),
+      join(artifactRoot, 'out', 'report.md'));
+    await assert.rejects(() => f.capability.assertRevealable({ taskId, path: '../escape.md' }), error => {
+      assertBlocked(error, 403);
+      return true;
+    });
+    await assert.rejects(() => f.capability.assertRevealable({ taskId, path: 'out/../../escape.md' }), error => {
+      assertBlocked(error, 403);
+      return true;
+    });
+  } finally {
+    await f.close();
+  }
+});
+
 test('resolveArtifactPath 仅解析本任务事件登记的受管产物', async () => {
   const f = await localFixture();
   try {

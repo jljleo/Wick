@@ -5,14 +5,14 @@ After a Run, the task page and Quick Look render a `任务产物` section: scree
 ## Sub-features
 
 - `artifact-screenshots` renders the `任务截图` grid and opens the nested `截图预览` dialog with previous/next/close controls.
-- `artifact-files` lists `本地文件` rows (managed artifacts, modified grant files) with `在访达中显示` and `快速预览` actions.
+- `artifact-files` lists `本地文件` rows (managed artifacts, modified grant files, and truncated command logs) with `在访达中显示` and `快速预览` actions.
 - `artifact-restore` shows `恢复 <name> 的改前版本` only for rows carrying a `backupId`, and reports success/error feedback after restore.
 - `artifact-layering` keeps the screenshot dialog above Quick Look and the workbench overlay.
 
 ## How to get to it (user POV)
 
 - Workbench: open a task, then expand its execution trace (`执行记录`) and use the artifact gallery, or choose `直接预览` / the island Quick Look and scroll its `任务产物` section.
-- Island: `预览` opens Quick Look with the same gallery; file-only runs may show their files there rather than inline in a task with no screenshots.
+- Island: `预览` opens Quick Look with the same gallery; file-only runs show `本地文件` inline as well as in Quick Look.
 
 ## Driving it with smoke:ui
 
@@ -30,7 +30,8 @@ Preconditions:
 
 ## Gotchas
 
-- The inline gallery now mounts when the run has screenshots **or** file artifacts (`countEventFileArtifacts`), so a file-only run shows `本地文件` inline. The smoke journey still uses a run with screenshots; `test/ui/task-detail.test.tsx` covers the file-only inline path.
+- The inline gallery now mounts when the run has screenshots **or** file artifacts (`countEventFileArtifacts`), so a file-only run shows `本地文件` inline. `test/event-artifacts.test.ts` covers truncated `commandAction.logPath` extraction and the badge/trace helpers.
+- A truncated command's `command-*.log` appears as a `本地文件` row; reveal/Quick Look resolve the task-relative path through `assertRevealable`. The smoke journey shows the seeded `command-demo.log` but does not open it.
 - Restore is only meaningful while the task-scoped Folder Grant is still effective; after task end/restart the restore action returns 403. The smoke fixture uses a persistent grant so restore is valid.
 - The restore success feedback sits near the bottom of Quick Look; scroll it into view before screenshotting or it can be clipped by the composer.
 - `快速预览` opens the file with the system default application, not a `qlmanage` process.

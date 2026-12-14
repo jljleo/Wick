@@ -13,6 +13,10 @@ const record = (file, line) => {
 const startLog = process.env.MCP_FIXTURE_START_LOG;
 const callLog = process.env.MCP_FIXTURE_CALL_LOG;
 record(startLog, `start ${process.pid}`);
+const connectDelayMs = Number(process.env.MCP_FIXTURE_CONNECT_DELAY_MS ?? 0);
+if (Number.isFinite(connectDelayMs) && connectDelayMs > 0) {
+  await new Promise(resolve => setTimeout(resolve, connectDelayMs));
+}
 const envFile = process.env.MCP_FIXTURE_ENV_FILE;
 if (envFile) {
   writeFileSync(envFile, `${JSON.stringify({

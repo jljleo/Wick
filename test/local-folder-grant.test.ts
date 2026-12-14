@@ -350,6 +350,31 @@ test('Folder Grant 内首次覆写只备份一份原始副本，一键恢复回�
   }
 });
 
+test('fs_move 透传改前快照 backupId，并可从移动事件一键恢复原文件', async () => {
+  const f = await grantFixture();
+  try {
+    await f.capability.addFolderGrant(f.projects);
+    const from = join(f.projects, 'report.md');
+    const to = join(f.projects, 'report-moved.md');
+    await f.write(from, '原始版本');
+
+    const moved = await f.capability.execute(f.run(), { name: 'fs_move', from, to });
+    assert.equal(moved.error, undefined);
+    const backupId = moved.event?.localFileAction?.backupId;
+    assert.ok(backupId, '移动授权文件必须保留改前快照标识');
+    assert.equal((moved.data as { backupId?: string }).backupId, backupId);
+    assert.equal(moved.event?.localFileAction?.action, 'move');
+    assert.equal(await readFile(to, 'utf8'), '原始版本');
+
+    const restored = await f.capability.restoreBackup(TASK_ID, backupId);
+    assert.equal(restored.path, await f.real(from));
+    assert.equal(await readFile(from, 'utf8'), '原始版本');
+    assert.equal(await readFile(to, 'utf8'), '原始版本', '恢复原位置不得破坏已移动文件');
+  } finally {
+    await f.close();
+  }
+});
+
 test('超过 50 MiB 的覆写降级为逐次审批，拒绝后原文件字节不变', async () => {
   const f = await grantFixture();
   try {
@@ -421,6 +446,31 @@ test('fs_trash 始终逐次审批并经注入的 trashItem 移入废纸篓，从
       return true;
     });
     assert.equal(f.approvals.length, 2, '边界外删除直接 403，不弹审批');
+  } finally {
+    await f.close();
+  }
+});
+
+test('fs_trash 在审批期间撤销 Folder Grant 后重新校验并拒绝删除', async () => {
+  const f = await grantFixture();
+  try {
+    const state = await f.capability.addFolderGrant(f.projects);
+    const grantedRoot = await f.real(f.projects);
+    const grantId = state.folderGrants.find(grant => grant.path === grantedRoot)?.id;
+    assert.ok(grantId);
+    const doomed = join(f.projects, 'revoked.txt');
+    await f.write(doomed, '保留');
+
+    const pending = f.capability.execute(f.run(), { name: 'fs_trash', path: doomed });
+    await until(() => f.approvals.length === 1, 'trash approval');
+    await f.capability.revokeFolderGrant(grantId!);
+    f.approvals[0]!.decide({ approved: true });
+    await assert.rejects(() => pending, error => {
+      assertStatus(error, 403);
+      return true;
+    });
+    assert.deepEqual(f.trashed, []);
+    assert.equal(await readFile(doomed, 'utf8'), '保留');
   } finally {
     await f.close();
   }

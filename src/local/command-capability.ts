@@ -619,6 +619,32 @@ export class CommandCapability implements CapabilityAdapter {
       if (!decision.approved) {
         throw new UserError('已拒绝本次命令执行，未启动任何进程。', 403);
       }
+      // The approval is a human gate, not a snapshot: re-read the global switch and the latest
+      // grants before spawning. A revoked grant must not stay in the Seatbelt profile, and a
+      // settings change during the wait must not start a process.
+      const latestSettings = this.#preferences ? await this.#preferences.load() : null;
+      if (latestSettings && !latestSettings.commandsEnabled) {
+        throw new UserError('受控命令已在审批期间关闭，未启动任何进程。', 403);
+      }
+      if (!run.active()) throw new UserError('当前任务已结束，命令未执行。', 409);
+      const latestBoundaries = await this.#boundaries.resolveTaskBoundaries(run.taskId, run.session.sessionId);
+      await mkdir(latestBoundaries.artifactDir, { recursive: true, mode: 0o700 });
+      const latestClassification = await classifyCommand({
+        executable: action.executable,
+        command: action.command,
+        args: action.args,
+        cwd: action.cwd,
+        shell: action.shell,
+        allowNetwork: action.allowNetwork,
+        writable: action.writable,
+      }, {
+        guard: this.#guard,
+        artifactDir: latestBoundaries.artifactDir,
+        writableGrants: latestBoundaries.writableGrants,
+        readableContexts: latestBoundaries.readableContexts,
+      });
+      return this.#spawnCommand(run, latestClassification, latestBoundaries.artifactDir,
+        latestBoundaries.writableGrants, sandboxState);
     }
 
     return this.#spawnCommand(run, classification, boundaries.artifactDir, boundaries.writableGrants, sandboxState);

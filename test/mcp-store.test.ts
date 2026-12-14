@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { McpConfigStore } from '../src/mcp/mcp-store.ts';
@@ -167,13 +167,13 @@ test('信任与单工具启用受 40 个活跃工具上限约束', async () => {
     name: `tool_${index}`, description: '', inputSchema: { type: 'object' },
   }));
   const first = await store.upsert(stdioServer('First'));
+  const firstFingerprint = mcpFingerprint({ transport: store.runtimeServer(first.id).transport, tools: many });
+  await store.trust(first.id, firstFingerprint, many);
   await store.setEnabled(first.id, true);
-  await store.trust(first.id, mcpFingerprint({ transport: store.runtimeServer(first.id).transport, tools: many }), many);
   assert.equal(store.snapshot().activeTools, MAX_ACTIVE_MCP_TOOLS);
   assert.equal(store.snapshot().limitReached, true);
 
   const second = await store.upsert(stdioServer('Second'));
-  await store.setEnabled(second.id, true);
   await assert.rejects(
     async () => store.trust(second.id, mcpFingerprint({ transport: store.runtimeServer(second.id).transport, tools }), tools),
     (error: unknown) => error instanceof UserError && error.status === 409,
@@ -181,10 +181,57 @@ test('信任与单工具启用受 40 个活跃工具上限约束', async () => {
   // Disabling a tool frees a slot, and enabling past the cap is refused again.
   await store.setToolEnabled(first.id, 'tool_0', false);
   await store.trust(second.id, mcpFingerprint({ transport: store.runtimeServer(second.id).transport, tools }), tools);
+  await store.setEnabled(second.id, true);
   await assert.rejects(
     async () => store.setToolEnabled(first.id, 'tool_0', true),
     (error: unknown) => error instanceof UserError && error.status === 409,
   );
+});
+
+test('启用服务必须已信任且启用后的活跃工具总数不得超过上限', async () => {
+  const { store } = await scratch();
+  const many = Array.from({ length: MAX_ACTIVE_MCP_TOOLS }, (_, index) => mcpToolDefinitionSchema.parse({
+    name: `tool_${index}`, description: '', inputSchema: { type: 'object' },
+  }));
+  const pending = await store.upsert(stdioServer('Pending'));
+  await assert.rejects(
+    async () => store.setEnabled(pending.id, true),
+    (error: unknown) => error instanceof UserError && error.status === 409,
+  );
+
+  // Trust while disabled, then fill the global cap with another server before enabling.
+  const first = await store.upsert(stdioServer('First'));
+  const second = await store.upsert(stdioServer('Second'));
+  await store.trust(first.id, mcpFingerprint({ transport: store.runtimeServer(first.id).transport, tools: many }), many);
+  await store.trust(second.id, mcpFingerprint({ transport: store.runtimeServer(second.id).transport, tools }), tools);
+  await store.setEnabled(first.id, true);
+  await assert.rejects(
+    async () => store.setEnabled(second.id, true),
+    (error: unknown) => error instanceof UserError && error.status === 409,
+  );
+  assert.equal(store.snapshot().activeTools, MAX_ACTIVE_MCP_TOOLS);
+  await store.setEnabled(first.id, false);
+  await store.setEnabled(second.id, true);
+  assert.equal(store.snapshot().activeTools, 1);
+});
+
+test('落盘失败回滚内存配置与凭据，不留下幽灵服务', async () => {
+  const { root, store } = await scratch();
+  const first = await store.upsert(stdioServer('First'));
+  const file = join(root, 'mcp-servers.json');
+  const original = await readFile(file, 'utf8');
+  await rm(file);
+  await mkdir(file); // `rename(tmp, file)` now fails after the in-memory mutation.
+
+  await assert.rejects(async () => store.upsert(stdioServer('Second')), /EISDIR|ENOTEMPTY|EEXIST|ENOTDIR/);
+  assert.deepEqual(store.snapshot().servers.map(server => server.id), [first.id], '失败写入必须回滚内存服务列表');
+  await assert.rejects(async () => store.delete(first.id), /EISDIR|ENOTEMPTY|EEXIST|ENOTDIR/);
+  assert.equal(store.snapshot().servers[0]?.id, first.id, '失败删除必须恢复原服务');
+
+  await rm(file, { recursive: true, force: true });
+  await writeFile(file, original);
+  const second = await store.upsert(stdioServer('Second'));
+  assert.equal(store.snapshot().servers.some(server => server.id === second.id), true);
 });
 
 test('MCP 配置与回退凭据文件处于本地文件硬禁边界内', async () => {
@@ -209,8 +256,8 @@ test('MCP 配置与回退凭据文件处于本地文件硬禁边界内', async (
 test('禁用服务后快照状态为 disabled 且不再暴露任何工具', async () => {
   const { store } = await scratch();
   const view = await store.upsert(stdioServer('Fixture'));
-  await store.setEnabled(view.id, true);
   await store.trust(view.id, mcpFingerprint({ transport: store.runtimeServer(view.id).transport, tools }), tools);
+  await store.setEnabled(view.id, true);
   await store.setEnabled(view.id, false);
   assert.equal(store.snapshot().servers[0]!.status, 'disabled');
   assert.equal(store.snapshot().activeTools, 0);

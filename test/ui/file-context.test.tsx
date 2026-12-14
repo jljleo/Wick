@@ -155,6 +155,53 @@ describe('WALLA read-only local file Context', () => {
     expect(fake.recordCalls('stageFileContext')).toHaveLength(1);
   });
 
+  test('清空草稿后迟到的暂存/选择/采纳响应不写回并交还宿主', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountWorkbench(fake, null);
+    const store = useAppStore.getState();
+
+    let resolveStage!: (value: { items: Array<{ id: string; label: string; kind: 'file' }>; rejected: never[] }) => void;
+    const stageSpy = vi.spyOn(fake, 'stageFileContext').mockImplementation(() =>
+      new Promise(resolve => { resolveStage = resolve; }));
+    const staged = store.stageFileContextPaths('draft', ['/tmp/late.md']);
+    act(() => useAppStore.getState().clearFileContextsForScope('draft'));
+    await act(async () => {
+      resolveStage({ items: [{ id: 'late-stage', label: 'late.md', kind: 'file' }], rejected: [] });
+      await staged;
+    });
+    expect(useAppStore.getState().fileContexts.draft?.items).toEqual([]);
+    expect(fake.recordCalls('discardFileContext')).toContainEqual([{ id: 'late-stage' }]);
+    stageSpy.mockRestore();
+
+    let resolvePick!: (value: { items: Array<{ id: string; label: string; kind: 'file' }>; rejected: never[] }) => void;
+    const pickSpy = vi.spyOn(fake, 'pickLocalFiles').mockImplementation(() =>
+      new Promise(resolve => { resolvePick = resolve; }));
+    const picked = store.pickLocalFiles('draft', 'file');
+    act(() => useAppStore.getState().clearFileContextsForScope('draft'));
+    await act(async () => {
+      resolvePick({ items: [{ id: 'late-pick', label: 'picked.md', kind: 'file' }], rejected: [] });
+      await picked;
+    });
+    expect(useAppStore.getState().fileContexts.draft?.items).toEqual([]);
+    expect(fake.recordCalls('discardFileContext')).toContainEqual([{ id: 'late-pick' }]);
+    pickSpy.mockRestore();
+
+    let resolveAdopt!: (value: Array<{ id: string; label: string; kind: 'file' }>) => void;
+    const adoptSpy = vi.spyOn(fake, 'adoptFileContext').mockImplementation(() =>
+      new Promise(resolve => { resolveAdopt = resolve; }));
+    const adopted = store.adoptFileContext('draft', ['handoff-id']);
+    act(() => useAppStore.getState().clearFileContextsForScope('draft'));
+    await act(async () => {
+      resolveAdopt([{ id: 'late-adopt', label: 'handoff.md', kind: 'file' }]);
+      await adopted;
+    });
+    expect(await adopted).toBe(false);
+    expect(useAppStore.getState().fileContexts.draft?.items).toEqual([]);
+    expect(fake.recordCalls('discardFileContext')).toContainEqual([{ id: 'late-adopt' }]);
+    adoptSpy.mockRestore();
+  });
+
   test('新建任务草稿可暂存文件 Context 并随首次发送透传', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);

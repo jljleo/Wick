@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import type { TaskDetail } from '../../src/storage/workspace-contract.ts';
 import { ArtifactGallery } from '../../src/renderer/workbench/ArtifactGallery.tsx';
 import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
@@ -90,6 +90,40 @@ test('一键恢复改前版本调用备份 IPC 并给出清晰反馈', async () 
   await userEvent.click(await screen.findByRole('button', { name: '恢复 notes.md 的改前版本' }));
   expect(fake.restoredBackups).toEqual([{ taskId: detail.task.id, backupId: 'abcdef0123456789' }]);
   expect(await screen.findByText('已恢复 notes.md 的改前版本。')).toBeInTheDocument();
+});
+
+test('切换任务后迟到的恢复反馈不落到新任务，忙碌态也随任务重置', async () => {
+  const fake = new FakeGoalLeadBridge();
+  const detail = await seedGallery(fake);
+  let resolveRestore!: (value: { path: string; sizeBytes: number; restoredAt: string }) => void;
+  const restore = vi.spyOn(fake, 'restoreFileBackup').mockImplementation(() =>
+    new Promise(resolve => { resolveRestore = resolve; }));
+  uninstall = fake.installAsWindowGlobal();
+  const view = render(<ArtifactGallery detail={detail} />);
+
+  await userEvent.click(await screen.findByRole('button', { name: '恢复 notes.md 的改前版本' }));
+  expect(screen.getByRole('button', { name: '恢复 notes.md 的改前版本' })).toBeDisabled();
+
+  const second = fake.seedTask({ title: '第二个任务' }, {
+    events: [{
+      id: 9, agentId: detail.task.primarySessionId, runId: 'run-2', at, kind: 'status', text: '修改 second.md', exitCode: 0,
+      localFileAction: {
+        action: 'edit', outcome: 'completed', scope: 'grant',
+        absolutePath: '/Users/test/Projects/demo/second.md', backupId: '1234567890abcdef',
+        sizeBytes: 8, summary: '编辑 second.md',
+      },
+    }],
+  });
+  const secondDetail = await fake.getTask({ taskId: second.id });
+  view.rerender(<ArtifactGallery detail={secondDetail} />);
+  expect(screen.getByRole('button', { name: '恢复 second.md 的改前版本' })).toBeEnabled();
+
+  await act(async () => {
+    resolveRestore({ path: '/Users/test/Projects/demo/notes.md', sizeBytes: 12, restoredAt: new Date().toISOString() });
+  });
+  expect(screen.queryByText('已恢复 notes.md 的改前版本。')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '恢复 second.md 的改前版本' })).toBeEnabled();
+  restore.mockRestore();
 });
 
 test('恢复失败时显示可操作的错误而不是静默失败', async () => {

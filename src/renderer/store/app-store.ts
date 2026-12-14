@@ -106,6 +106,8 @@ export interface FileContextState {
   rejected: RejectedFileContext[];
   busy: boolean;
   error: string | null;
+  /** Advanced on a full clear/scope switch so late host responses cannot land in a new draft. */
+  stagingEpoch: number;
 }
 
 interface AppStore {
@@ -198,7 +200,7 @@ const emptyScreenContext = (): ScreenContextState => ({
   stagingEpoch: 0,
 });
 
-const emptyFileContext = (): FileContextState => ({ items: [], rejected: [], busy: false, error: null });
+const emptyFileContext = (): FileContextState => ({ items: [], rejected: [], busy: false, error: null, stagingEpoch: 0 });
 
 const stagedMimeTypes = new Set<StagedImageView['mimeType']>([
   'image/png',
@@ -800,9 +802,17 @@ let retrying = false;
         patchFileContext(scope, { error: '单条消息最多附带 20 项本地文件，请先移除多余项。', rejected: [] });
         return false;
       }
+      const epoch = get().fileContexts[scope]?.stagingEpoch ?? 0;
       patchFileContext(scope, { busy: true, error: null });
       try {
         const result = await getDesktopApi().stageFileContext({ ...fileHostScope(scope, taskId), paths });
+        if ((get().fileContexts[scope]?.stagingEpoch ?? 0) !== epoch) {
+          // The draft was cleared/switched while the host was validating: hand the items back.
+          for (const item of result.items) {
+            void getDesktopApi().discardFileContext({ id: item.id }).catch(() => {});
+          }
+          return false;
+        }
         patchFileContext(scope, current => ({
           items: [...current.items, ...result.items],
           rejected: result.rejected,
@@ -811,7 +821,9 @@ let retrying = false;
         }));
         return result.items.length > 0;
       } catch (error) {
-        patchFileContext(scope, { busy: false, error: formatUiError(error).message, rejected: [] });
+        if ((get().fileContexts[scope]?.stagingEpoch ?? 0) === epoch) {
+          patchFileContext(scope, { busy: false, error: formatUiError(error).message, rejected: [] });
+        }
         return false;
       }
     },
@@ -829,9 +841,16 @@ let retrying = false;
       return get().stageFileContextPaths(scope, paths, taskId);
     },
     async pickLocalFiles(scope, mode, taskId) {
+      const epoch = get().fileContexts[scope]?.stagingEpoch ?? 0;
       patchFileContext(scope, { busy: true, error: null });
       try {
         const result = await getDesktopApi().pickLocalFiles({ ...fileHostScope(scope, taskId), mode });
+        if ((get().fileContexts[scope]?.stagingEpoch ?? 0) !== epoch) {
+          for (const item of result.items) {
+            void getDesktopApi().discardFileContext({ id: item.id }).catch(() => {});
+          }
+          return;
+        }
         const current = get().fileContexts[scope]?.items ?? [];
         if (current.length + result.items.length > 20) {
           await Promise.all(result.items.map(item =>
@@ -848,7 +867,9 @@ let retrying = false;
           error: null,
         }));
       } catch (error) {
-        patchFileContext(scope, { busy: false, error: formatUiError(error).message, rejected: [] });
+        if ((get().fileContexts[scope]?.stagingEpoch ?? 0) === epoch) {
+          patchFileContext(scope, { busy: false, error: formatUiError(error).message, rejected: [] });
+        }
       }
     },
     async adoptFileContext(scope, ids, taskId, replace = false) {
@@ -858,6 +879,7 @@ let retrying = false;
         patchFileContext(scope, { error: '单条消息最多附带 20 项本地文件，请先移除多余项。' });
         return false;
       }
+      const epoch = get().fileContexts[scope]?.stagingEpoch ?? 0;
       patchFileContext(scope, { busy: true, error: null });
       try {
         const adopted = await getDesktopApi().adoptFileContext({
@@ -865,6 +887,13 @@ let retrying = false;
           ...(replace && current.length ? { discardIds: current.map(item => item.id) } : {}),
           ...fileHostScope(scope, taskId),
         });
+        if ((get().fileContexts[scope]?.stagingEpoch ?? 0) !== epoch) {
+          // The target draft disappeared while adoption was in flight; do not leak the re-scoped ids.
+          for (const item of adopted) {
+            void getDesktopApi().discardFileContext({ id: item.id }).catch(() => {});
+          }
+          return false;
+        }
         patchFileContext(scope, current => ({
           items: replace
             ? adopted
@@ -875,7 +904,9 @@ let retrying = false;
         }));
         return true;
       } catch (error) {
-        patchFileContext(scope, { busy: false, error: formatUiError(error).message });
+        if ((get().fileContexts[scope]?.stagingEpoch ?? 0) === epoch) {
+          patchFileContext(scope, { busy: false, error: formatUiError(error).message });
+        }
         return false;
       }
     },
@@ -896,7 +927,7 @@ let retrying = false;
     },
     clearFileContextsForScope(scope, ids) {
       if (!ids) {
-        patchFileContext(scope, emptyFileContext());
+        patchFileContext(scope, current => ({ ...emptyFileContext(), stagingEpoch: current.stagingEpoch + 1 }));
         return;
       }
       patchFileContext(scope, current => ({
