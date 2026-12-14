@@ -547,6 +547,9 @@ test('结构化 invalidation：任务归档/新 Run/删除、关注解决、守�
     });
     const fifth = await s.module.evaluateTrigger(dueTrigger(commitment.id));
     assert.equal(fifth.outcome, 'offer_created');
+    assert.equal(fifth.offers[0]?.invalidation.boundRunId, commitmentFixture.run.id);
+    s.store.agents.startTurn(commitmentFixture.session.id, '守约后新执行', null);
+    assert.deepEqual(s.module.listActiveState().activeOffers.map(item => item.id), []);
     s.store.proactivity.updateCommitmentStatus(commitment.id, 'cancelled', '用户取消',
       s.clock.now().toISOString());
     assert.deepEqual(s.module.listActiveState().activeOffers.map(item => item.id), []);

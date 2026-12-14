@@ -174,6 +174,17 @@ class ProactivityModuleCore implements ProactivityModule {
       .find(item => item.linkedTaskIds.includes(taskId))?.id ?? null;
   }
 
+  /** Baseline run for a task-bound offer: any later run means the evidence is stale. */
+  #latestRunId(taskId: string): string | null {
+    try {
+      const task = this.#store.workspace.task(taskId);
+      return this.#store.agents.latestRun(task.primarySessionId)?.id ?? null;
+    } catch (error) {
+      if (error instanceof UserError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
   /** Deterministic invalidation + missed-window sweep; never calls the model and never deletes rows. */
   #sweep(): { withdrawn: string[] } {
     const nowIso = this.#nowIso();
@@ -604,7 +615,7 @@ class ProactivityModuleCore implements ProactivityModule {
         invalidation: {
           expiresAt,
           boundTaskId: commitment.taskId,
-          boundRunId: null,
+          boundRunId: commitment.taskId ? this.#latestRunId(commitment.taskId) : null,
           boundAttentionId: commitment.taskId ? this.#linkedAttentionId(commitment.taskId) : null,
           boundCommitmentId: commitment.id,
         },
