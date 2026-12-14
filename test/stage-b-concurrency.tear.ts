@@ -255,7 +255,10 @@ class Harness {
   }
 
   private async waitApproval(sessionId: string): Promise<boolean> {
-    for (let attempt = 0; attempt < 500; attempt += 1) {
+    // The MCP stdio fixture can need more than 500ms to connect under the full TEAR/PBT load.
+    // The assertion is unchanged; only the observation budget is widened so a slow connect is
+    // not reported as "approval never requested" (stays below tear's 10s call timeout).
+    for (let attempt = 0; attempt < 4_000; attempt += 1) {
       const pending = this.events.filter(event => event.agentId === sessionId && event.approval?.phase === 'requested');
       if (pending.length) return true;
       await sleep(1);

@@ -8,12 +8,14 @@ The workbench exposes a transparent cognition panel where the user reviews, edit
 - `cognition-sources` separates 「你告诉我的」 from 「我推测的」 and exposes provenance under 「出处」.
 - `cognition-attentions` lists active attentions with their linked task entry point and resolve/cancel actions.
 - `cognition-dreamer` shows the last consolidation report and the enable/battery/threshold/daily-cap/model settings.
-- `cognition-no-overflow` keeps the panel inside 960x640 with no horizontal document overflow in both themes.
+- `cognition-proactivity` shows commitments (window, status/result, cancel), active mute rules (remaining/永久, revoke, manual create), the enabled switch, A/B tier, four source switches, the daily gate budget, and the saved read-only MCP signal sources with their paused/「待重新信任」state.
+- `cognition-no-overflow` keeps the panel inside 960x640 with no horizontal document overflow in both themes, including the proactivity section.
 
 ## How to get to it (user POV)
 
 - In the main workbench window, select the `WALLA 眼中的我` sidebar button.
 - Use `已解决` / `取消关注` on an attention, `编辑` / `移除` on a preference, or the 「现在整理」 button in the idle-consolidation section.
+- In the「守约与主动提醒」section: use `取消` on a pending commitment, `撤销` on a mute rule, `新增静音`, the `A 稳妥` / `B 扩展` tier toggle, the source switches, the daily budget select, and `新增信号源` / `编辑` / `移除` for read-only MCP bindings.
 
 ## Driving it with smoke:ui
 
@@ -27,7 +29,8 @@ Preconditions:
 - **Inferred view is reachable.** The harness selects the `我推测的` source tab, waits for the active tab state and the `清空推测` button, and captures `cognition-inferred-<theme>.png`; 52 explicit cards must not hide that entry point.
 - **Controls are operable.** From the inferred view it opens the edit form, opens the remove confirmation (asserting the L1 wording), and opens `清空推测`, cancelling each without mutating the seeded rows.
 - **Dreamer settings render.** The harness scrolls `.cognition-panel` to the bottom and captures `cognition-dreamer-<theme>.png` with the switches, threshold/daily-cap/model selects, and `现在整理`.
-- **No clipping.** `document.documentElement.scrollWidth <= clientWidth + 1` at 960x640 for both the top and bottom of the panel.
+- **Proactivity section renders.** Below idle consolidation, `[data-testid=proactivity-section]`, `commitment-list`, `mute-rule-list`, `proactivity-tier-toggle` and `mcp-source-list` are present. The seeded pending commitment `九点半复查登录材料`, the 24h mute `审阅提醒（24 小时）`, the permanent mute `登录材料（永久）`, the `A 稳妥` pressed state, and the paused binding `今日待办（待重新信任）` with `已暂停` are visible. `proactivity-<theme>.png` captures the section.
+- **No clipping.** `document.documentElement.scrollWidth <= clientWidth + 1` at 960x640 for the top, bottom, and proactivity section; `.cognition-panel` itself must not overflow horizontally.
 - **Both themes.** Run with `--theme light` (or `--theme both`) so `cognition-light.png` exists alongside `cognition-dark.png`.
 - **Proof.** Exit code 0, stdout JSON `ok: true` with `cognition-<theme>.png` in `shots`, empty `consoleErrors`/`pageErrors`, screenshots retained after cleanup.
 
@@ -36,3 +39,6 @@ Preconditions:
 - This journey proves rendering and section separation from seeded cognition rows. It does **not** prove the live conversation tool writing a preference, the Dreamer's model call, or version-conflict recovery — those live in `test/cognition-integration.test.ts`, `test/cognition-module.test.ts`, and `test/ui/cognition-panel.test.tsx`.
 - Do not click 「现在整理」 in the smoke run: the disposable profile has no usable provider credentials and the seeded delta would attempt a real control-plane model call.
 - Panel settings persist to `data/cognition-settings.json` in the disposable profile; never point this at the real profile.
+- The proactivity section is seeded by `scripts/ui-smoke.mjs` after the initial idle check (commitments/mutes) and from `data/proactivity-settings.json` (Tier A defaults + one paused binding). It proves rendering and list handles, not a live model gate call or a real MCP poll — those live in `test/stage-c-integration.test.ts` and `test/proactivity-*.test.ts`.
+- `新增信号源` is disabled when no MCP Server is both enabled and trusted; the smoke profile only has an unverified fixture server, so the saved paused binding is the expected proof.
+- The tier toggle is a `role=group` named `主动提醒档位` inside `[data-testid=proactivity-tier-toggle]`; its buttons use `aria-pressed`, not tab semantics.

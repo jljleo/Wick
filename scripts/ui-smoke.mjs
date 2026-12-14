@@ -290,7 +290,21 @@ const mcpStore = new McpConfigStore(dataDir, {
   decryptString: () => { throw new Error('unused'); },
 });
 await mcpStore.load();
-await mcpStore.upsert({ name: '本地工具示例', transport: { transport: 'http', url: 'https://example.invalid/mcp' } });
+const mcpFixtureServer = await mcpStore.upsert({ name: '本地工具示例', transport: { transport: 'http', url: 'https://example.invalid/mcp' } });
+// Stage C: Tier A defaults plus one paused/not-yet-trusted read-only binding so the workbench panel
+// can prove the「待重新信任」state without inventing trust in the smoke profile.
+await writeFile(join(dataDir, 'proactivity-settings.json'), `${JSON.stringify({
+  version: 1,
+  enabled: true,
+  tier: 'A',
+  sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+  maxGateCallsPerDay: 12,
+  mcpSources: [{
+    id: randomUUID(), serverId: mcpFixtureServer.id, toolName: 'read_today',
+    arguments: { query: 'today' }, category: 'external_signal',
+    label: '今日待办（待重新信任）', enabled: false, pollIntervalMinutes: 30,
+  }],
+}, null, 2)}\n`);
 const stageBArtifacts = join(dataDir, 'artifacts', longTask.task.id);
 await mkdir(stageBArtifacts, { recursive: true });
 await writeFile(join(stageBArtifacts, 'weekly-report.md'), '# 周报\n本周完成阶段 B 收口。\n');
@@ -405,6 +419,74 @@ try {
   });
   assert.equal(companionVisible, true, 'Main window focus must keep the island visible without blocking it');
 
+  // Stage C quiet rows: commitments/mutes never change the island surface, so they can be seeded
+  // after the idle assertion and before the cognition panel opens.
+  const seedStageCQuiet = async () => {
+    if (opts.preset === 'onboarding') return;
+    const now = Date.now();
+    const stageCStore = new Store(join(dataDir, TASK_DATABASE));
+    const at = new Date(now).toISOString();
+    stageCStore.proactivity.insertCommitment({
+      id: randomUUID(), summary: '九点半复查登录材料', condition: '两份材料的登录方式仍然不一致',
+      entityRefs: [], taskId: null, checkAt: new Date(now + 3_600_000).toISOString(),
+      expiresAt: new Date(now + 7_200_000).toISOString(), status: 'pending', resultSummary: null,
+      createdAt: at, updatedAt: at,
+    });
+    stageCStore.proactivity.insertCommitment({
+      id: randomUUID(), summary: '昨晚核对构建', condition: '构建仍然失败',
+      entityRefs: [], taskId: null, checkAt: new Date(now - 7_200_000).toISOString(),
+      expiresAt: new Date(now - 3_600_000).toISOString(), status: 'resolved_silently',
+      resultSummary: '构建已恢复，无需打扰。', createdAt: at, updatedAt: at,
+    });
+    stageCStore.proactivity.insertMute({
+      id: randomUUID(), scopeKind: 'category', scopeKey: 'review', label: '审阅提醒（24 小时）',
+      expiresAt: new Date(now + 24 * 3_600_000).toISOString(), createdAt: at,
+    });
+    stageCStore.proactivity.insertMute({
+      id: randomUUID(), scopeKind: 'entity', scopeKey: 'task:login', label: '登录材料（永久）',
+      expiresAt: null, createdAt: at,
+    });
+    stageCStore.close();
+  };
+  await seedStageCQuiet();
+
+  const seedStageCOffers = async () => {
+    const now = Date.now();
+    const at = new Date(now).toISOString();
+    const expiresAt = new Date(now + 24 * 3_600_000).toISOString();
+    const stageCStore = new Store(join(dataDir, TASK_DATABASE));
+    const deliveryTask = stageCStore.workspace.createTask({ title: '登录材料待查看', model });
+    const run = stageCStore.agents.startTurn(deliveryTask.session.id, '核对登录材料', null, randomUUID());
+    const standaloneId = randomUUID();
+    stageCStore.proactivity.insertOffer({
+      id: standaloneId, sourceKind: 'dreamer_candidates', dedupKey: 'smoke:standalone-offer',
+      evidenceFingerprint: 'smoke:standalone-fp', category: 'review', taskId: null,
+      title: '晨间候选：先整理今日会议要点', reason: '昨晚提到今天要交周报，可以先列出会议重点。',
+      actions: [{ id: 'ask', label: '让 WALLA 看看', kind: 'dispatch_home', prompt: '请先整理今日会议要点' }],
+      preview: '今日 10:00 产品评审 / 14:00 设计对齐',
+      invalidation: { expiresAt }, status: 'active', expiresAt,
+      surfacedAt: at, respondedAt: null, createdAt: new Date(now + 1000).toISOString(),
+    });
+    const mergedOfferId = randomUUID();
+    stageCStore.proactivity.insertOffer({
+      id: mergedOfferId, sourceKind: 'task_settled', dedupKey: 'smoke:task-delivery-offer',
+      evidenceFingerprint: 'smoke:delivery-fp', category: 'task_settled', taskId: deliveryTask.task.id,
+      title: '登录材料仍不一致', reason: '需求写密码，设计稿写验证码。',
+      actions: [
+        { id: 'open', label: '查看任务', kind: 'open_workbench', taskId: deliveryTask.task.id },
+        { id: 'ask', label: '继续核对', kind: 'dispatch_task', taskId: deliveryTask.task.id, prompt: '继续核对登录材料' },
+      ],
+      preview: '需求写密码，设计稿写验证码',
+      invalidation: { expiresAt, boundTaskId: deliveryTask.task.id, boundRunId: run.id },
+      status: 'active', expiresAt, surfacedAt: at, respondedAt: null, createdAt: at,
+    });
+    stageCStore.close();
+    return {
+      taskId: deliveryTask.task.id, sessionId: deliveryTask.session.id, runId: run.id,
+      offerIds: [standaloneId, mergedOfferId],
+    };
+  };
+
   for (const theme of themes) {
     await main.evaluate(t => window.goallead.setAppPreferences({ theme: t }), theme);
     await main.waitForTimeout(250);
@@ -509,6 +591,36 @@ try {
       const dreamerShot = join(opts.outDir, `cognition-dreamer-${theme}.png`);
       await main.screenshot({ path: dreamerShot });
       shots.push(dreamerShot);
+
+      // Stage C: the「守约与主动提醒」control surface lives inside the same cognition panel.
+      await main.getByTestId('proactivity-section').scrollIntoViewIfNeeded();
+      await main.getByTestId('proactivity-tier-toggle').waitFor({ state: 'visible' });
+      await main.getByTestId('commitment-list').waitFor({ state: 'visible' });
+      assert.equal(await main.getByTestId('commitment-list').getByText('九点半复查登录材料').count(), 1);
+      assert.equal(await main.getByTestId('mute-rule-list').getByText('审阅提醒（24 小时）').count(), 1);
+      assert.equal(await main.getByTestId('mute-rule-list').getByText('登录材料（永久）').count(), 1);
+      assert.equal(await main.getByTestId('proactivity-tier-toggle')
+        .getByRole('button', { name: 'A 稳妥' }).getAttribute('aria-pressed'), 'true');
+      await main.getByTestId('mcp-source-list').scrollIntoViewIfNeeded();
+      await main.getByTestId('mcp-source-list').getByText('今日待办（待重新信任）').waitFor({ state: 'visible' });
+      assert.equal(await main.getByTestId('mcp-source-list').getByText('已暂停').count(), 1);
+      const proactivityMetrics = await main.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+        panelOverflow: (() => {
+          const panel = document.querySelector('.cognition-panel');
+          return panel ? panel.scrollWidth > panel.clientWidth + 1 : false;
+        })(),
+      }));
+      assert.equal(proactivityMetrics.scrollWidth <= proactivityMetrics.clientWidth + 1, true,
+        `守约与主动提醒分区横向溢出: ${JSON.stringify(proactivityMetrics)}`);
+      assert.equal(proactivityMetrics.panelOverflow, false,
+        `认知面板内部横向溢出: ${JSON.stringify(proactivityMetrics)}`);
+      await main.getByTestId('proactivity-section').scrollIntoViewIfNeeded();
+      await main.waitForTimeout(120);
+      const proactivityShot = join(opts.outDir, `proactivity-${theme}.png`);
+      await main.screenshot({ path: proactivityShot });
+      shots.push(proactivityShot);
     }
 
     if (opts.preset === 'onboarding') {
@@ -1067,6 +1179,51 @@ try {
       const coexistenceMainShot = join(opts.outDir, `island-main-coexistence-main-${theme}.png`);
       await main.screenshot({ path: coexistenceMainShot });
       shots.push(coexistenceMainShot);
+
+      // Stage C: standalone offer, then the same-task unread delivery + offer composite and the
+      // pinned three-group queue. Offers are seeded after the idle proof so they cannot mask it.
+      const stageC = await seedStageCOffers();
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
+      await waitForSurface('offer');
+      await companion.getByTestId('island-offer-card').waitFor({ state: 'visible' });
+      assert.equal(await companion.getByTestId('island-offer-card').count(), 1);
+      await companion.getByText('晨间候选：先整理今日会议要点').first().waitFor({ state: 'visible' });
+      await saveIslandShot('island-offer');
+
+      const stageCFinish = new Store(join(dataDir, TASK_DATABASE));
+      stageCFinish.agents.finishTurn(stageC.sessionId, stageC.runId, 'succeeded', '需求写密码，设计稿写验证码，两份材料仍不一致。', null);
+      stageCFinish.close();
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
+      await waitForSurface('delivery');
+      await companion.getByTestId('island-delivery-card').waitFor({ state: 'visible' });
+      await companion.getByTestId('island-delivery-merged-offer').waitFor({ state: 'visible' });
+      assert.equal(await companion.getByTestId('island-delivery-merged-offer').count(), 1,
+        '同一任务的未读交付与请缨必须合并为一张复合卡');
+      const stageCOverflow = companion.getByTestId('island-overflow-badge');
+      await stageCOverflow.waitFor({ state: 'visible' });
+      assert.match((await stageCOverflow.textContent()) ?? '', /\+1/);
+      await saveIslandShot('island-delivery-merged-offer');
+      await companion.bringToFront();
+      await stageCOverflow.click();
+      await companion.getByTestId('island-grouped-queue').waitFor({ state: 'visible' });
+      assert.equal(await companion.getByRole('group', { name: '交付' }).count(), 1);
+      assert.equal(await companion.getByRole('group', { name: '请缨' }).count(), 1);
+      assert.equal(await companion.getByText('含请缨', { exact: true }).count(), 1);
+      await saveIslandShot('island-queue');
+
+      // Clear the seeded Stage C items so later recipes keep their single-card expectations.
+      await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'collapse' }));
+      const stageCUnread = await companion.evaluate(async () =>
+        (await window.goallead.getCompanionState()).unreadTaskIds ?? []);
+      await companion.evaluate(ids => window.goallead.setCompanionSurface({
+        action: 'dismiss_delivery', clearUnreadTaskIds: ids,
+      }), stageCUnread.length ? stageCUnread : [stageC.taskId]);
+      await companion.evaluate(async ids => {
+        for (const offerId of ids) {
+          await window.goallead.proactivityRespondOffer({ offerId, action: { kind: 'dismissOnce' } });
+        }
+      }, stageC.offerIds);
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
 
       await main.getByTestId('nav-workbench').click();
       await main.locator('.permanent-chat').waitFor({ state: 'visible', timeout: 8000 });

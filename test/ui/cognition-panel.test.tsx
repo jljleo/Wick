@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import { CognitionPanel } from '../../src/renderer/workbench/CognitionPanel.tsx';
@@ -325,4 +325,193 @@ test('A05-2 来源筛选可单独查看推测偏好，清空入口随组可见',
   await userEvent.click(screen.getByRole('tab', { name: /全部/ }));
   expect(screen.getByText('汇报先给结论')).toBeInTheDocument();
   expect(screen.getByText('解释原理时给一个具体例子')).toBeInTheDocument();
+});
+
+function mcpServer(over: Partial<import('../../src/mcp/mcp-contract.ts').McpServerView> = {}): import('../../src/mcp/mcp-contract.ts').McpServerView {
+  return {
+    id: '11111111-1111-4111-8111-111111111111',
+    name: 'Fixture MCP',
+    slug: 'fixture',
+    transport: { transport: 'stdio', command: 'node', args: ['server.mjs'], cwd: null },
+    envKeys: [], headerKeys: [], enabled: true, status: 'trusted', connected: false,
+    error: null, fingerprint: 'f'.repeat(64), trustedAt: '2026-12-01T00:00:00.000Z',
+    tools: [
+      { name: 'read_today', description: '读取今天的事项', readOnly: true, destructive: false, enabled: true },
+      { name: 'write_note', description: '写入笔记', readOnly: false, destructive: true, enabled: true },
+      { name: 'disabled_read', description: '被停用的只读工具', readOnly: true, destructive: false, enabled: false },
+    ],
+    ...over,
+  };
+}
+
+function seedProactivity(fake: FakeGoalLeadBridge) {
+  const now = Date.now();
+  fake.proactivitySnapshot = {
+    generatedAt: new Date(now).toISOString(),
+    settings: {
+      enabled: true, tier: 'A',
+      sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+      maxGateCallsPerDay: 12, gateCallsToday: 3,
+      mcpSources: [{
+        id: '99999999-9999-4999-8999-999999999999',
+        serverId: '11111111-1111-4111-8111-111111111111',
+        toolName: 'read_today', arguments: { query: 'today' }, category: 'external_signal',
+        label: '今日待办源', enabled: false, pollIntervalMinutes: 30,
+      }],
+    },
+    activeOffers: [],
+    activeCommitments: [{
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', summary: '九点半复查登录材料',
+      condition: '两份材料的登录方式仍然不一致', entityRefs: [], taskId: null,
+      checkAt: new Date(now + 3_600_000).toISOString(), expiresAt: new Date(now + 7_200_000).toISOString(),
+      status: 'pending', resultSummary: null, createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    }],
+    activeMutes: [
+      { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', scopeKind: 'category', scopeKey: 'review',
+        label: '审阅提醒', expiresAt: new Date(now + 24 * 3_600_000).toISOString(),
+        createdAt: new Date(now).toISOString(), revokedAt: null },
+      { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', scopeKind: 'entity', scopeKey: 'task:login',
+        label: '登录材料', expiresAt: null, createdAt: new Date(now).toISOString(), revokedAt: null },
+    ],
+    settledCommitments: [
+      { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', summary: '昨晚核对构建', condition: '构建仍然失败',
+        entityRefs: [], taskId: null, checkAt: new Date(now - 7_200_000).toISOString(),
+        expiresAt: new Date(now - 3_600_000).toISOString(), status: 'resolved_silently',
+        resultSummary: '构建已恢复', createdAt: new Date(now - 86_400_000).toISOString(),
+        updatedAt: new Date(now - 7_200_000).toISOString() },
+      { id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', summary: '查询发布会结果', condition: '出现最终名单',
+        entityRefs: [], taskId: null, checkAt: new Date(now - 7_200_000).toISOString(),
+        expiresAt: new Date(now - 3_600_000).toISOString(), status: 'expired_missed',
+        resultSummary: '已超过守约有效期，静默失效。', createdAt: new Date(now - 86_400_000).toISOString(),
+        updatedAt: new Date(now - 3_600_000).toISOString() },
+    ],
+  };
+  fake.proactivitySettings = {
+    version: 1, enabled: true, tier: 'A',
+    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+    maxGateCallsPerDay: 12, mcpSources: fake.proactivitySnapshot.settings.mcpSources,
+  };
+  fake.mcpState = {
+    servers: [mcpServer(), mcpServer({
+      id: '22222222-2222-4222-8222-222222222222', name: '未验证 MCP', slug: 'pending',
+      enabled: false, status: 'unverified', fingerprint: null, tools: [],
+    })],
+    activeTools: 3, maxActiveTools: 40, limitReached: false, configError: null,
+  };
+}
+
+test('C07-1 守约与主动提醒分区展示承诺、静音、档位与预算，并连通取消/撤销/设置', async () => {
+  const fake = new FakeGoalLeadBridge();
+  seedProactivity(fake);
+  await mount(fake);
+  await waitFor(() => expect(screen.getByTestId('proactivity-section')).toBeInTheDocument());
+
+  expect(screen.getByTestId('commitment-list')).toHaveTextContent('九点半复查登录材料');
+  expect(screen.getByTestId('commitment-list')).toHaveTextContent('条件：两份材料的登录方式仍然不一致');
+  expect(screen.getByTestId('commitment-list')).toHaveTextContent(/检查 .+ · 截止 .+/);
+  expect(screen.getByTestId('commitment-list')).toHaveTextContent('等待检查');
+  expect(screen.getByTestId('commitment-list')).toHaveTextContent('已静默归档');
+  expect(screen.getByTestId('commitment-list')).toHaveTextContent('结果：构建已恢复');
+  expect(screen.getByTestId('commitment-list')).toHaveTextContent('已错过');
+
+  expect(screen.getByTestId('mute-rule-list')).toHaveTextContent('审阅提醒');
+  expect(screen.getByTestId('mute-rule-list')).toHaveTextContent('剩余约 24 小时');
+  expect(screen.getByTestId('mute-rule-list')).toHaveTextContent('登录材料');
+  expect(screen.getByTestId('mute-rule-list')).toHaveTextContent('永久');
+
+  const tier = screen.getByTestId('proactivity-tier-toggle');
+  expect(tier).toHaveTextContent('A 稳妥');
+  expect(within(tier).getByRole('button', { name: 'A 稳妥' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByText('今日已用 3 / 12 次', { exact: false })).toBeInTheDocument();
+  expect(screen.getByRole('checkbox', { name: 'Dreamer 候选' })).toBeDisabled();
+  expect(screen.getByRole('checkbox', { name: '外部只读 MCP 信号源' })).toBeDisabled();
+
+  expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('今日待办源');
+  expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('已暂停');
+  expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('每 30 分钟');
+
+  await userEvent.click(within(tier).getByRole('button', { name: 'B 扩展' }));
+  await waitFor(() => expect(fake.recordCalls('proactivityUpdateSettings').at(-1)?.[0]).toMatchObject({ tier: 'B' }));
+  await waitFor(() => expect(within(tier).getByRole('button', { name: 'B 扩展' })).toHaveAttribute('aria-pressed', 'true'));
+
+  await userEvent.click(screen.getByRole('checkbox', { name: '开启主动提醒' }));
+  await waitFor(() => expect(fake.recordCalls('proactivityUpdateSettings').at(-1)?.[0]).toMatchObject({ enabled: false }));
+
+  await userEvent.click(screen.getByRole('button', { name: /取消守约 九点半复查登录材料/ }));
+  await waitFor(() => expect(fake.recordCalls('proactivityCancelCommitment').at(-1)?.[0])
+    .toMatchObject({ commitmentId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }));
+  await waitFor(() => expect(screen.getByTestId('commitment-list')).not.toHaveTextContent('九点半复查登录材料'));
+
+  await userEvent.click(screen.getByRole('button', { name: /撤销静音 审阅提醒/ }));
+  await waitFor(() => expect(fake.recordCalls('proactivityRevokeMute').at(-1)?.[0])
+    .toMatchObject({ muteId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }));
+  await waitFor(() => expect(screen.getByTestId('mute-rule-list')).not.toHaveTextContent('审阅提醒'));
+});
+
+test('C07-1 只读 MCP 信号源只列已信任只读工具，静态 JSON 校验并透传 400/403', async () => {
+  const fake = new FakeGoalLeadBridge();
+  seedProactivity(fake);
+  fake.proactivitySnapshot.settings.mcpSources = [];
+  fake.proactivitySettings.mcpSources = [];
+  await mount(fake);
+  await waitFor(() => expect(screen.getByTestId('mcp-source-list')).toBeInTheDocument());
+
+  await userEvent.click(screen.getByRole('button', { name: '新增信号源' }));
+  await userEvent.click(screen.getByRole('combobox', { name: '信号源 Server' }));
+  expect(await screen.findByRole('option', { name: 'Fixture MCP' })).toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: '未验证 MCP' })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('option', { name: 'Fixture MCP' }));
+
+  await userEvent.click(screen.getByRole('combobox', { name: '只读工具' }));
+  expect(await screen.findByRole('option', { name: 'read_today' })).toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'write_note' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'disabled_read' })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('option', { name: 'read_today' }));
+
+  await userEvent.type(screen.getByLabelText('信号源名称'), '今日待办源');
+  const category = screen.getByLabelText('信号源类别');
+  await userEvent.clear(category);
+  await userEvent.type(category, 'external_signal');
+  const interval = screen.getByLabelText('轮询间隔（分钟）');
+  await userEvent.clear(interval);
+  await userEvent.type(interval, '30');
+  const args = screen.getByLabelText('只读参数 JSON');
+  fireEvent.change(args, { target: { value: '{"query":"today"}' } });
+  await userEvent.click(screen.getByRole('button', { name: '保存信号源' }));
+
+  await waitFor(() => expect(fake.recordCalls('proactivityUpdateSettings').at(-1)?.[0])
+    .toMatchObject({
+      mcpSources: [{
+        serverId: '11111111-1111-4111-8111-111111111111',
+        toolName: 'read_today',
+        arguments: { query: 'today' },
+        category: 'external_signal',
+        label: '今日待办源',
+        enabled: true,
+        pollIntervalMinutes: 30,
+      }],
+    }));
+  await waitFor(() => expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('今日待办源'));
+  expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('轮询中');
+
+  // 静态 JSON 必须是对象：格式错误在本地拦截，不发 IPC。
+  const callsBeforeBadJson = fake.recordCalls('proactivityUpdateSettings').length;
+  await userEvent.click(screen.getByRole('button', { name: '新增信号源' }));
+  await userEvent.type(screen.getByLabelText('信号源名称'), '坏参数源');
+  await userEvent.type(screen.getByLabelText('信号源类别'), 'external_signal');
+  const badArgs = screen.getByLabelText('只读参数 JSON');
+  fireEvent.change(badArgs, { target: { value: '{bad' } });
+  await userEvent.click(screen.getByRole('button', { name: '保存信号源' }));
+  expect(await screen.findByText(/参数必须是 JSON 对象/)).toBeInTheDocument();
+  expect(fake.recordCalls('proactivityUpdateSettings')).toHaveLength(callsBeforeBadJson);
+
+  // 宿主 403 必须原样上屏，而不是静默吞掉。
+  fireEvent.change(badArgs, { target: { value: '{}' } });
+  fake.setNextCallError('proactivityUpdateSettings', {
+    code: 'GOALLEAD_403', message: '该 MCP 工具未被声明为只读，已拒绝。',
+  });
+  await userEvent.click(screen.getByRole('button', { name: '保存信号源' }));
+  await waitFor(() => expect(screen.getByRole('alert'))
+    .toHaveTextContent('该 MCP 工具未被声明为只读，已拒绝。'));
 });

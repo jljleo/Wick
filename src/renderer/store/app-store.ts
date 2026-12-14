@@ -2,7 +2,8 @@ import { create } from 'zustand';
 import type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, CognitionSettings,
   CognitionSettingsPatch, CompanionEvent, CompanionHandoff, CompanionWindowState, DreamRunReport,
-  MainWindowView, OfferHostOutcome, OfferResponseAction, ProactivityActiveState, SettingsSection,
+  MainWindowView, MuteScopeKind, OfferHostOutcome, OfferResponseAction, ProactivityActiveState,
+  ProactivitySettings, ProactivitySettingsPatch, SettingsSection,
   VoiceStateSnapshot, VoiceTranscriptDraftEvent,
 } from '../../electron/contract.ts';
 import type { AgentState } from '../../pi/pi-contract.ts';
@@ -135,6 +136,9 @@ interface AppStore {
   taskDetails: Record<string, TaskDetail>;
   activeNavigation: Navigation | null;
   proactivity: ProactivityActiveState | null;
+  proactivityBusy: boolean;
+  proactivityError: string | null;
+  proactivityNotice: string | null;
   offerRefine: OfferRefineDraft | null;
   cognitionOpen: boolean;
   cognitionSnapshot: CognitionInspectionSnapshot | null;
@@ -179,6 +183,15 @@ interface AppStore {
   clearScreenError(scope: ScreenInputScope): void;
   clearNavigation(): void;
   refreshProactivity(): Promise<ProactivityActiveState | null>;
+  updateProactivitySettings(patch: ProactivitySettingsPatch): Promise<ProactivitySettings>;
+  cancelProactivityCommitment(commitmentId: string): Promise<void>;
+  createProactivityMute(input: {
+    scopeKind: MuteScopeKind; scopeKey: string; label: string; durationHours?: number | null;
+  }): Promise<void>;
+  revokeProactivityMute(muteId: string): Promise<void>;
+  setProactivityNotice(notice: string | null): void;
+  setProactivityError(error: string | null): void;
+  clearProactivityFeedback(): void;
   respondToOffer(offerId: string, action: OfferResponseAction): Promise<OfferHostOutcome>;
   ackDelivery(taskId: string): Promise<void>;
   setFocusedTask(taskId: string | null): Promise<void>;
@@ -203,7 +216,8 @@ interface AppStore {
 const initial = () => ({
   hydrated: false, bootstrapFailed: false, companionState: null, workspace: null, homeDetail: null, submittedByRun: {}, agentState: null,
   browserTree: null, browserBridgeInfo: null, screenContexts: {}, fileContexts: {}, taskDetails: {}, activeNavigation: null,
-  proactivity: null, offerRefine: null,
+  proactivity: null, proactivityBusy: false, proactivityError: null, proactivityNotice: null,
+  offerRefine: null,
   cognitionOpen: false, cognitionSnapshot: null, cognitionSettings: null, cognitionBusy: false,
   cognitionError: null, cognitionNotice: null,
   companionHandoff: null, voiceState: null, voiceDrafts: [], voiceDraft: null, ...clearedError,
@@ -1019,6 +1033,68 @@ let retrying = false;
         return get().proactivity;
       }
     },
+    async updateProactivitySettings(patch) {
+      set({ proactivityBusy: true, proactivityError: null });
+      try {
+        const settings = await getDesktopApi().proactivityUpdateSettings(patch);
+        const effectiveSources = settings.tier === 'B'
+          ? settings.sources
+          : { ...settings.sources, dreamerCandidates: false, externalMcp: false };
+        const current = get().proactivity;
+        set({
+          proactivityBusy: false,
+          proactivityNotice: '主动提醒设置已保存。',
+          proactivityError: null,
+          ...(current ? {
+            proactivity: {
+              ...current,
+              settings: {
+                ...current.settings,
+                enabled: settings.enabled,
+                tier: settings.tier,
+                sources: effectiveSources,
+                maxGateCallsPerDay: settings.maxGateCallsPerDay,
+                mcpSources: settings.mcpSources,
+              },
+            },
+          } : {}),
+        });
+        return settings;
+      } catch (error) {
+        set({ proactivityBusy: false, proactivityError: formatUiError(error).message });
+        throw error;
+      }
+    },
+    async cancelProactivityCommitment(commitmentId) {
+      try {
+        const proactivity = await getDesktopApi().proactivityCancelCommitment({ commitmentId });
+        set({ proactivity, proactivityNotice: '已取消这次守约。', proactivityError: null });
+      } catch (error) {
+        set({ proactivityError: formatUiError(error).message });
+        throw error;
+      }
+    },
+    async createProactivityMute(input) {
+      try {
+        const proactivity = await getDesktopApi().proactivityCreateMute(input);
+        set({ proactivity, proactivityNotice: '已创建静音规则。', proactivityError: null });
+      } catch (error) {
+        set({ proactivityError: formatUiError(error).message });
+        throw error;
+      }
+    },
+    async revokeProactivityMute(muteId) {
+      try {
+        const proactivity = await getDesktopApi().proactivityRevokeMute({ muteId });
+        set({ proactivity, proactivityNotice: '已撤销静音规则。', proactivityError: null });
+      } catch (error) {
+        set({ proactivityError: formatUiError(error).message });
+        throw error;
+      }
+    },
+    setProactivityNotice(notice) { set({ proactivityNotice: notice }); },
+    setProactivityError(error) { set({ proactivityError: error }); },
+    clearProactivityFeedback() { set({ proactivityNotice: null, proactivityError: null }); },
     async respondToOffer(offerId, action) {
       const api = getDesktopApi();
       const { snapshot, outcome } = await api.proactivityRespondOffer({ offerId, action });

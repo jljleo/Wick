@@ -10,6 +10,7 @@ The companion island (灵动岛) idles at the notch, expands into a drawer with 
 - `island-model-picker` opens the model picker anchored inside the viewport and closes with Escape.
 - `island-image-handoff` accepts pasted images in the island and moves exactly those chips to the workbench on expand.
 - `island-file-context` shows `文件`/`文件夹` picker buttons in the chat composer, renders staged read-only file/folder chips (`只读`, `移除文件 <name>`), and hands them to the workbench with the images.
+- `island-grouped-queue` pins the Stage C 待看队列 above the task list in the `任务` tab, with independent 审批 / 交付 / 请缨 groups and no third tab.
 
 ## How to get to it (user POV)
 
@@ -39,7 +40,8 @@ Preconditions:
 - Measure island geometry only after expand animations finish — the harness waits for all document animations to stop (`saveIslandShot`); mid-animation rects are scaled/translated and false-fail clipping asserts.
 - Image paste is driven as a clipboard `paste` event, not a file picker; the empty-MIME image must still preview (extension/MIME hardening is part of the behavior, not a fixture bug).
 - Opening the drawer and switching surfaces are arranged in the harness via `setCompanionSurface` IPC; the proof remains the rendered tabs, composer visibility, and screenshots — don't report the IPC call as the user action.
-- Only `hover_peek` collapses on pointer-leave; an expanded drawer closes via Escape/focus-loss — a pointer-leave collapse assertion would be a wrong expectation.
+- Only `hover_peek` collapses on pointer-leave; an expanded drawer closes via Escape/focus-loss — a pointer-leave collapse assertion would be a wrong expectation. Tier-1 offer auto-collapse is a 12s hover-paused timer calling `collapseCompanionOffer`, never a pointer-leave handler.
+- The Stage C grouped queue appears only when the host projection has pending items; its `+N` badge on the island opens the `任务` tab directly. Seeded offers must be cleaned up after the queue screenshot or later task-list counts change.
 - `在工作台展开` now sends `stagedFileContextIds` too; the main window adopts them via `adoptFileContext` and the island clears the chips only after the ACK. If the target draft already has file chips, the existing replace/keep confirmation applies to both images and files.
 - The picker proof stubs only the OS dialog; synthetic `DataTransfer` files still resolve to `''` through `getPathForFile`, so do not claim a live drag/drop from the chip journey.
 - Playwright `waitFor({state:'visible'})` can time out for `[data-testid=companion-command-input]` while `isVisible()` and `checkVisibility()` are true; the harness waits for attachment and asserts visibility directly.

@@ -79,6 +79,7 @@ export function WorkbenchView({
   const closeCognition = useAppStore(state => state.closeCognition);
   const refresh = useAppStore(state => state.refreshWorkspace);
   const refreshTask = useAppStore(state => state.refreshTask);
+  const setFocusedTask = useAppStore(state => state.setFocusedTask);
 
   const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
   const submissions = useRef<Record<string, PendingSubmission | undefined>>({});
@@ -103,6 +104,14 @@ export function WorkbenchView({
   useEffect(() => {
     localDraftRef.current = localDraft;
   }, [localDraft]);
+
+  // Per-item read: the workbench only consumes the task it is actually viewing. Merely focusing the
+  // window never clears another task's unread delivery, and unmounting releases the claim.
+  useEffect(() => {
+    const focusedTaskId = active && !cognitionOpen ? selectedTaskId : null;
+    void setFocusedTask(focusedTaskId).catch(() => {});
+  }, [active, cognitionOpen, selectedTaskId, setFocusedTask]);
+  useEffect(() => () => { void setFocusedTask(null).catch(() => {}); }, [setFocusedTask]);
 
   const discardScopeImages = (scope: ScreenInputScope) => {
     const staged = useAppStore.getState().screenContexts[scope]?.stagedImages ?? [];
