@@ -98,6 +98,27 @@ async function pasteImages(page, label, images) {
   }, images);
 }
 
+async function ensureCompanionDrawer(page, context) {
+  await page.bringToFront();
+  let state = await page.evaluate(() => window.goallead.getCompanionState());
+  if (!state.drawerOpen) {
+    await page.evaluate(() => window.goallead.setCompanionSurface({
+      action: 'open_drawer', tab: 'chat', focus: true,
+    }));
+    state = await page.evaluate(() => window.goallead.getCompanionState());
+  }
+  if (!state.drawerOpen || state.surface !== 'input') {
+    throw new Error(`${context}：灵动岛抽屉未保持打开（surface=${state.surface}, drawerOpen=${state.drawerOpen}）`);
+  }
+  await page.bringToFront();
+  await page.locator('.island-drawer').focus().catch(() => {});
+  await page.getByRole('group', { name: '灵动岛视图' }).waitFor({ state: 'visible', timeout: 3000 });
+  state = await page.evaluate(() => window.goallead.getCompanionState());
+  if (!state.drawerOpen || state.surface !== 'input') {
+    throw new Error(`${context}：聚焦后灵动岛抽屉被收起（surface=${state.surface}, drawerOpen=${state.drawerOpen}）`);
+  }
+}
+
 async function assertVisibleInViewport(page, selector, label, { minWidth = 1, minHeight = 1 } = {}) {
   const metrics = await page.evaluate(sel => {
     const rect = document.querySelector(sel)?.getBoundingClientRect();
@@ -791,8 +812,7 @@ try {
       // macOS can keep the hidden main window as the active window; bring the island forward
       // explicitly so the drawer is not collapsed by a blur race, then pin focus inside the
       // focusable drawer section so screenshot/theme transitions cannot start the blur timer.
-      await companion.bringToFront();
-      await companion.locator('.island-drawer').focus();
+      await ensureCompanionDrawer(companion, '对话抽屉');
       // Same Playwright visibility-predicate quirk as the post-popover wait below: attach + a
       // direct isVisible assertion is stable for this textarea.
       await companion.getByTestId('companion-command-input').waitFor({ state: 'attached' });
@@ -825,7 +845,7 @@ try {
 
       const islandTabs = companion.getByRole('group', { name: '灵动岛视图' });
       const tasksTab = islandTabs.getByRole('button', { name: /^任务 \d+$/ });
-      await companion.bringToFront();
+      await ensureCompanionDrawer(companion, '任务标签');
       await tasksTab.click();
       assert.equal(await tasksTab.getAttribute('aria-pressed'), 'true');
       assert.equal(await islandTabs.getByRole('button', { name: '对话' }).getAttribute('aria-pressed'), 'false');
@@ -833,6 +853,7 @@ try {
       assert.ok(await companion.locator('.island-task-card').count() > 0);
       assert.equal(await companion.getByTestId('companion-command-input').count(), 0, '任务标签页应隐藏聊天输入框');
       await saveIslandShot('island-drawer-tasks');
+      await ensureCompanionDrawer(companion, '对话标签');
       await islandTabs.getByRole('button', { name: '对话' }).click();
       assert.equal(await islandTabs.getByRole('button', { name: '对话' }).getAttribute('aria-pressed'), 'true');
 

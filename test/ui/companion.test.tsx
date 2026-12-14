@@ -497,7 +497,10 @@ describe('WALLA companion', () => {
     expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'offer');
     expect(screen.getByTestId('island-offer-card')).toBeInTheDocument();
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(11_999); });
+    // `shouldAdvanceTime` adds real elapsed time on top of the fake clock; keep a margin below
+    // the 12s boundary so a slow render cannot make the timer fire early. The exact 12s collapse
+    // is asserted below after the menu closes.
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
     expect(fake.recordCalls('collapseCompanionOffer')).toHaveLength(0);
 
     const card = screen.getByTestId('island-offer-card');
