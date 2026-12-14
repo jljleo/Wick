@@ -1,21 +1,12 @@
 import type { HelperDisplayMetrics, HelperDragZone } from './macos-helper-contract.ts';
+import type { IslandSurface } from './island-projector.ts';
 
 export const ISLAND_CANVAS_MAX_SIZE = { width: 720, height: 560 } as const;
 export const ISLAND_DRAG_WAKE_HEIGHT = 48;
 
 export type IslandDisplayForm = 'notch' | 'pill';
 export type IslandDrawerTab = 'chat' | 'tasks';
-export type IslandSurface =
-  | 'desktop_control'
-  | 'voice_listening'
-  | 'drop_zone'
-  | 'input'
-  | 'approval'
-  | 'delivery'
-  | 'live_tasks'
-  | 'hover_peek'
-  | 'idle'
-  | 'stealth';
+export type { IslandSurface, IslandSurfaceInputs } from './island-projector.ts';
 
 export interface IslandDisplayGeometry {
   form: IslandDisplayForm;
@@ -27,51 +18,11 @@ export interface IslandDisplayGeometry {
   canvasHeight: number;
 }
 
-export interface IslandSurfaceInputs {
-  stealth: boolean;
-  desktopControlActive: boolean;
-  voiceListeningActive: boolean;
-  dragInWakeZone: boolean;
-  drawerOpen: boolean;
-  hasPendingIntervention: boolean;
-  hasUnreadDelivery: boolean;
-  hasActiveTasks: boolean;
-  hovering: boolean;
-}
-
 export interface Rect {
   x: number;
   y: number;
   width: number;
   height: number;
-}
-
-const SURFACE_PRIORITY: Record<IslandSurface, number> = {
-  desktop_control: 1,
-  voice_listening: 2,
-  drop_zone: 2,
-  input: 3,
-  approval: 4,
-  delivery: 5,
-  live_tasks: 6,
-  hover_peek: 7,
-  idle: 8,
-  stealth: 9,
-};
-
-export function resolveIslandSurface(input: IslandSurfaceInputs): { surface: IslandSurface; priority: number } {
-  let surface: IslandSurface;
-  if (input.desktopControlActive) surface = 'desktop_control';
-  else if (input.stealth) surface = 'stealth';
-  else if (input.voiceListeningActive) surface = 'voice_listening';
-  else if (input.dragInWakeZone) surface = 'drop_zone';
-  else if (input.drawerOpen) surface = 'input';
-  else if (input.hasPendingIntervention) surface = 'approval';
-  else if (input.hasUnreadDelivery) surface = 'delivery';
-  else if (input.hasActiveTasks) surface = 'live_tasks';
-  else if (input.hovering) surface = 'hover_peek';
-  else surface = 'idle';
-  return { surface, priority: SURFACE_PRIORITY[surface] };
 }
 
 export function isInteractiveIslandSurface(surface: IslandSurface): boolean {
@@ -80,7 +31,8 @@ export function isInteractiveIslandSurface(surface: IslandSurface): boolean {
     || surface === 'drop_zone'
     || surface === 'input'
     || surface === 'approval'
-    || surface === 'delivery';
+    || surface === 'delivery'
+    || surface === 'offer';
 }
 
 /** Only native file drag needs the whole 720×560 canvas; everything else is renderer hit-tested. */

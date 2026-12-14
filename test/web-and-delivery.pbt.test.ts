@@ -5,9 +5,10 @@ import { extractReadableHtml, isBlockedIpAddress } from '../src/web/web-fetch-ca
 import {
   collectUnreadDeliveryIds,
   createDeliveryObserver,
+  projectIslandSurface,
   summarizeIslandEnvironment,
-  type DeliveryTask,
-} from '../src/electron/delivery-observer.ts';
+  type IslandTaskSnapshot,
+} from '../src/electron/island-projector.ts';
 
 const octet = gen.int({ min: 0, max: 255 });
 
@@ -72,55 +73,83 @@ propTest(
     .cover('full', 20),
 );
 
-const statusGen = gen.constantFrom('idle', 'running', 'waiting', 'queued', 'succeeded', 'failed') as Gen<DeliveryTask['status']>;
-const pendingGen: Gen<DeliveryTask['pending']> = gen.oneOf(
-  gen.constant([] as DeliveryTask['pending']),
-  gen.constant([{ approval: { approvalId: 'a-1', capability: 'desktop_click', actionSummary: 'x', targetApp: 'Notes', riskReason: 'r', phase: 'requested' as const } }] as DeliveryTask['pending']),
+const statusGen = gen.constantFrom('idle', 'running', 'waiting', 'queued', 'succeeded', 'failed') as Gen<IslandTaskSnapshot['status']>;
+const pendingGen: Gen<IslandTaskSnapshot['pending']> = gen.oneOf(
+  gen.constant([] as IslandTaskSnapshot['pending']),
+  gen.constant([{ approval: { approvalId: 'a-1', capability: 'desktop_click', actionSummary: 'x', targetApp: 'Notes', riskReason: 'r', phase: 'requested' as const } }] as IslandTaskSnapshot['pending']),
 );
-const taskGen: Gen<DeliveryTask> = gen.record({
+const taskGen: Gen<IslandTaskSnapshot> = gen.record({
   id: gen.constantFrom('t-home', 't-1', 't-2', 't-3'),
+  title: gen.constantFrom('任务一', '任务二'),
   archivedAt: gen.oneOf(gen.constant(null), gen.constant('2026-12-11T00:00:00.000Z')),
   status: statusGen,
   pending: pendingGen,
   browserOutcomeUncertain: gen.bool(),
-  latestRun: gen.constant({ id: 'run-1' } as DeliveryTask['latestRun']),
+  latestRun: gen.constant({ id: 'run-1' } as IslandTaskSnapshot['latestRun']),
   browserOutcomeReviewedRunId: gen.oneOf(gen.constant(null), gen.constant('run-1')),
+  updatedAt: gen.constantFrom('2026-12-13T08:00:00.000Z', '2026-12-13T08:01:00.000Z', '2026-12-13T08:02:00.000Z'),
+  action: gen.constant('已完成'),
+  error: gen.oneOf(gen.constant(null), gen.constant('执行失败')),
 });
 
 propTest(
-  'delivery-observer never reports archived or home tasks as unread and suppresses all unread when mainVisible=true',
+  'projective delivery observation never reports archived or home tasks and only read-items the focused task',
   property(
     gen.array(taskGen, { minLength: 0, maxLength: 6 }),
     gen.array(taskGen, { minLength: 0, maxLength: 6 }),
     gen.bool(),
-    (prevRaw, currRaw, mainVisible) => {
-      const dedup = (list: DeliveryTask[]) => [...new Map(list.map(t => [t.id, t])).values()];
+    gen.bool(),
+    (prevRaw, currRaw, workbenchFocused, focusHome) => {
+      const dedup = (list: IslandTaskSnapshot[]) => [...new Map(list.map(t => [t.id, t])).values()];
       const prev = dedup(prevRaw);
       const curr = dedup(currRaw);
       const homeTaskId = 't-home';
+      const focusedTaskId = focusHome ? 't-home' : 't-2';
 
       const observer = createDeliveryObserver();
       observer.reset(prev);
-      const obs = observer.observe(curr, { homeTaskId, mainVisible });
-      if (mainVisible) {
-        assert.deepEqual(obs.unreadIds, []);
-      } else {
-        const direct = collectUnreadDeliveryIds(prev, curr, homeTaskId);
-        assert.deepEqual(obs.unreadIds, direct);
-        for (const id of obs.unreadIds) {
-          assert.notEqual(id, homeTaskId);
-          const task = curr.find(t => t.id === id);
-          assert.ok(task && !task.archivedAt);
-        }
+      const obs = observer.observe(curr, { homeTaskId, workbenchFocused, focusedTaskId });
+      const direct = collectUnreadDeliveryIds(prev, curr, homeTaskId);
+      const expected = workbenchFocused ? direct.filter(id => id !== focusedTaskId) : direct;
+      assert.deepEqual(obs.unreadIds, expected);
+      for (const id of obs.unreadIds) {
+        assert.notEqual(id, homeTaskId);
+        const task = curr.find(t => t.id === id);
+        assert.ok(task && !task.archivedAt);
       }
 
-      collect(mainVisible ? 'main-visible' : 'main-hidden');
+      collect(workbenchFocused ? 'workbench-focused' : 'workbench-blurred');
+      collect(obs.unreadIds.length ? 'has-unread' : 'no-unread');
       const env = summarizeIslandEnvironment(curr, homeTaskId);
       const activeWork = curr.filter(t => !t.archivedAt && t.id !== homeTaskId);
       assert.equal(env.hasActiveTasks, activeWork.some(t => t.status === 'running' || t.status === 'waiting' || t.status === 'queued'));
       assert.equal(env.hasPendingIntervention, env.pendingInterventionKey !== null);
+
+      const projection = projectIslandSurface({
+        tasks: curr,
+        unreadTaskIds: direct,
+        focusedTaskId,
+        workbenchFocused,
+        homeTaskId,
+        island: {
+          stealth: false, desktopControlActive: false, voiceListeningActive: false,
+          dragInWakeZone: false, drawerOpen: false, hovering: false,
+        },
+      });
+      assert.equal(projection.pendingCount,
+        projection.groupedQueue.approvals.length + projection.groupedQueue.deliveries.length + projection.groupedQueue.offers.length);
+      assert.equal(projection.overflowCount, Math.max(0, projection.pendingCount - (projection.focusCard ? 1 : 0)));
+      for (const delivery of projection.groupedQueue.deliveries) {
+        assert.notEqual(delivery.taskId, homeTaskId);
+        assert.ok(curr.some(task => task.id === delivery.taskId && !task.archivedAt));
+        if (workbenchFocused && delivery.taskId === focusedTaskId) {
+          assert.fail(`focused task ${focusedTaskId} must not stay an unread delivery`);
+        }
+      }
     },
   )
-    .cover('main-visible', 30)
-    .cover('main-hidden', 30),
+    .cover('workbench-focused', 30)
+    .cover('workbench-blurred', 30)
+    .cover('has-unread', 20)
+    .cover('no-unread', 20),
 );

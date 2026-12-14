@@ -29,8 +29,8 @@ import { computeVoiceErrorHitRect } from './island-machine.ts';
 import { WindowShell } from './window-shell.ts';
 import { HotkeyArbiter } from './hotkey-arbiter.ts';
 import type { DesktopControlBanner } from './companion-state.ts';
-import { createDeliveryObserver, summarizeIslandEnvironment } from './delivery-observer.ts';
-import type { DeliveryTask } from './delivery-observer.ts';
+import { createDeliveryObserver } from './island-projector.ts';
+import type { IslandTaskSnapshot } from './island-projector.ts';
 import { MacosHelperSupervisor, resolveMacosHelperBinaryPath } from './macos-helper.ts';
 import { MacosHelperDesktopOsPort, type DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
@@ -1218,15 +1218,22 @@ export class HostApp {
   observeWorkspace() {
     if (!this.#lead || !this.#companion) return;
     const tasks = this.#lead.workspace().tasks;
-    const state = this.#companion.getState();
-    const mainVisible = this.#companion.isMainFocused();
+    const homeTaskId = this.#lead.getHome()?.home.id ?? this.#companion.getState().homeTaskId;
     this.#companion.pruneUnreadTasks(new Set(tasks.filter(task => !task.archivedAt).map(task => task.id)));
-    const homeTaskId = this.#lead.getHome()?.home.id ?? state.homeTaskId;
-    const { unreadIds } = this.#delivery.observe(tasks as DeliveryTask[], {
-      homeTaskId, mainVisible,
+    // Per-item read: a visible workbench only consumes the task it is actually focused on.
+    const { unreadIds } = this.#delivery.observe(tasks as IslandTaskSnapshot[], {
+      homeTaskId,
+      workbenchFocused: this.#companion.isMainFocused(),
+      focusedTaskId: this.#companion.getFocusedTaskId(),
     });
-    this.#companion.setEnvironment(summarizeIslandEnvironment(tasks as DeliveryTask[], homeTaskId));
     if (unreadIds.length) this.#companion.markTasksUnread(unreadIds);
+    // Single proactivity provider call site: ticket 03 replaces the store read with live module state.
+    const activeOffers = this.#store?.proactivity.listActiveOffers(new Date().toISOString()) ?? [];
+    this.#companion.setIslandContent({
+      tasks: tasks as IslandTaskSnapshot[],
+      activeOffers,
+      dueCommitments: [],
+    });
   }
 
   syncWorkspace(urgent: boolean) {
