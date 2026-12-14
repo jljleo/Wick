@@ -16,7 +16,7 @@ WALLA 是一个本地优先的受控桌面个人助手。当前版本提供双�
 - `src/voice/`：宿主语音状态机、`data/voice-settings.json` 偏好与原子模型下载；隔离 `voice-worker` 是唯一加载 `sherpa-onnx-node` 的运行时（原始录音纯内存零落盘，Renderer 不接触麦克风）
 - `extensions/chromium/`：极薄 Chromium MV3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发）
 - `src/pi/`：Pi SDK `1.6.0` 薄适配层、隔离 `utilityProcess` 会话与工具注册
-- `src/storage/`：SQLite v9 存储（含认知表）、领域记录与历史用量账本
+- `src/storage/`：SQLite v10 存储（含认知与主动提醒表）、领域记录与历史用量账本
 - `src/renderer/`：WALLA 桌面伴侣、工作台、分组设置与双窗状态同步
 - `scripts/`：OAuth 回调页安装、Pi SDK 契约检查、运行态诊断与打包烟测
 - `test/`：宿主、存储、IPC、回环桥接、CDP 中转与驱动、Pi 运行时及 UI 冒烟测试

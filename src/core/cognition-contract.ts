@@ -20,13 +20,17 @@ export interface SystemPowerPort {
 
 export type CognitionUsage = { inputTokens: number; outputTokens: number; totalTokens: number };
 
+/** Widened usage attribution: background cognition and proactivity gates bill separately. */
+export const MODEL_USAGE_TAGS = ['cognition:dreamer', 'proactivity:gate'] as const;
+export type ModelUsageTag = (typeof MODEL_USAGE_TAGS)[number];
+
 export interface ModelInferencePort {
   completeJson(input: {
     systemPrompt: string;
     userPrompt: string;
     modelOverride?: PiModelSelection | null;
     signal: AbortSignal;
-    usageTag: 'cognition:dreamer';
+    usageTag: ModelUsageTag;
   }): Promise<{ rawText: string; usage?: CognitionUsage }>;
 }
 

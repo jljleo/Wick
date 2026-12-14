@@ -7,7 +7,8 @@ import { redact } from './model-failure.ts';
 import { residentProcess } from './resident-process.ts';
 import type { ResidentInput } from '../core/agent-protocol.ts';
 import type { AgentOpen, AgentRuntime } from '../core/agent-contract.ts';
-import type { CognitionUsage, ModelInferencePort } from '../core/cognition-contract.ts';
+import type { CognitionUsage, ModelInferencePort, ModelUsageTag } from '../core/cognition-contract.ts';
+import { MODEL_USAGE_TAGS } from '../core/cognition-contract.ts';
 import { UserError } from '../storage/domain.ts';
 
 export interface PiChannel {
@@ -359,20 +360,24 @@ export class PiHost implements AgentRuntime {
   }
 
   /**
-   * The Dreamer's `ModelInferencePort`. `dreamerModel === null` reuses the current global main
+   * The control-plane `ModelInferencePort`. `dreamerModel === null` reuses the current global main
    * model; accounting stays in the caller so usage can land in `usage_records` under its own tag.
    */
-  modelInferencePort(onUsage: (usage: CognitionUsage, selection: PiModelSelection) => void): ModelInferencePort {
+  modelInferencePort(
+    onUsage: (usage: CognitionUsage, selection: PiModelSelection, usageTag: ModelUsageTag) => void,
+  ): ModelInferencePort {
     return {
       completeJson: async input => {
-        if (input.usageTag !== 'cognition:dreamer') throw new UserError('未知的模型用量归属。', 400);
+        if (!(MODEL_USAGE_TAGS as readonly string[]).includes(input.usageTag)) {
+          throw new UserError('未知的模型用量归属。', 400);
+        }
         const selection = input.modelOverride ?? this.#settings.agent;
         if (!selection.provider || !selection.model) throw new UserError('请先连接并选择默认模型。', 409);
         const result = await this.completeJson({
           provider: selection.provider, model: selection.model, thinkingLevel: selection.thinkingLevel,
           systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, signal: input.signal,
         });
-        if (result.usage) onUsage(result.usage, selection);
+        if (result.usage) onUsage(result.usage, selection, input.usageTag);
         return result;
       },
     };
