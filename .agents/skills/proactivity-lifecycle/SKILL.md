@@ -9,7 +9,7 @@ Checks every interleaving of WALLA's **one-off Commitment gate** (`ProactivityMo
 
 ## Covered code & sync commit
 
-- **Sync commit:** `debec33` (Stage C docs closeout; code last changed at `21f3d78`). If any covered file changes after this SHA, move the sync commit forward only after confirming the model still describes the code's exact atomic steps.
+- **Sync commit:** `0382b6f` (second review fixes; gate semantics re-confirmed green). If any covered file changes after this SHA, move the sync commit forward only after confirming the model still describes the code's exact atomic steps.
 - **Covered files & functions:**
   - `src/core/proactivity-module.ts`: `evaluateTrigger` (enabled/suspended/sweep gates, `CommitmentDue` dispatch), `#commitmentDue` (mute, expiry, unreadable evidence, daily cap, `#recordAttempt`, `completeJson`, post-await re-read guard, verdict writes, offer insert, `offered` transition)
   - `src/storage/proactivity-store.ts`: `cancelCommitment`, `updateCommitmentStatus`, `insertOffer`, `listDueCommitments`, `listActiveOffers`
@@ -21,7 +21,7 @@ Checks every interleaving of WALLA's **one-off Commitment gate** (`ProactivityMo
 Before trusting a pass, check whether any covered file changed since the sync commit:
 
 ```sh
-git diff debec33 -- src/core/proactivity-module.ts src/storage/proactivity-store.ts \
+git diff 0382b6f -- src/core/proactivity-module.ts src/storage/proactivity-store.ts \
   src/electron/proactivity-scheduler.ts src/electron/host-app.ts \
   src/electron/power-adapter.ts src/core/proactivity-evidence.ts
 ```

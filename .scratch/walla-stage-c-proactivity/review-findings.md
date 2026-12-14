@@ -30,3 +30,15 @@ Spec 轴另记录三项 Nit（`ignore` 未轻收弹层、宿主取消未知/终�
 - 全部 Important + Spec gap 与可选 Nits 已修复；对应回归测试见 `test/proactivity-module.test.ts`、`proactivity-storage.test.ts`、`proactivity-host-ipc.test.ts`、`stage-c-integration.test.ts`、`contracts.test.ts`、`island-projector.test.ts`、`window-topology.test.ts`、`cognition-panel.test.tsx` 与两个 TEAR 文件。
 - 复审后门禁：`npm run check`、`npm run build`、UI `372/372`（23 文件）、Node/Electron `884/884`（0 skipped）、`test:tear`（TEAR 14/14 × 300 + PBT 9/9）、`cognition` 与 `workbench` 暗/亮双主题 smoke（`ok:true`、零 console/page error，证据在 `work/verify-evidence/stage-c-review-fixes-{cognition,workbench}/`）。
 - 聚焦复审（仅修复提交）确认 13 项全部 `fixed`，未发现新的 Important；未新增 `skip`/`.only`，`data/pi/*`、`usage_records` 历史、CSP 与依赖均未改动。
+
+## 第二轮复审（2026-12-15，`beb20d7`，修复提交 `0382b6f`）
+
+1. **Commitment 本地取证越界**：`entityRefs` 不再只过 `PathBoundaryGuard`，必须经 `LocalFileCapability.assertRevealable`（关联任务 `artifacts/` 或生效 `Folder Grant`）；撤销授权/越界/凭据/缺失直接 `unverifiable`。
+2. **MCP Rug Pull 后无法恢复**：删除内存 `#paused`，以持久化 `binding.enabled` 为单一真源；重新信任并重启用后同一进程即可恢复轮询。
+3. **Refine 双端断链**：refine 打开抽屉不再带 `taskId`（避免 `onTaskViewed` 提前撤回）；新增 `proactivity:offer:consume`，微调发送成功后服务端标 `accepted` 并清对应未读交付。
+4. **坏 `actions_json` 拖垮列表**：`parseOfferRow` 失败返回 `null`，列表/最新查询跳过坏行，合法行走严写宽读。
+5. **Refine 状态残留**：refine 状态只在 renderer 持有，交接/抽屉收起/Offer 失效时清空；移除未读取的宿主 `refineOfferContext`。
+6. **ProactivitySection 视觉/文案**：去掉平铺 SettingRow 外层卡片框；空态明确「先不用」只收起，类别静音在「···」。
+7. **清理**：守约取消逻辑收口到 `cancelProactivityCommitment`；移除未使用的 `RespondToOfferResult.disabled`。
+
+验证：`npm run check`；`npm test`（UI 376/376，Node 887/887）；`npm run test:tear`（TEAR 14/14 ×300 + PBT 9/9）；`workbench`/`cognition` 暗/亮 smoke（`ok:true`、0 console/page errors，证据 `work/verify-evidence/review-fixes-r2/`）；`proactivity-lifecycle` TLC 302 states / 1,136 steps 全不变量成立。
