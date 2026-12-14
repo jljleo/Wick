@@ -75,6 +75,9 @@ import { collectCommitmentEvidence } from '../core/proactivity-evidence.ts';
 import { readTaskOutcome } from '../storage/workspace-view.ts';
 import { McpConfigStore } from '../mcp/mcp-store.ts';
 import { McpPool } from '../mcp/mcp-pool.ts';
+import {
+  McpProactiveSourceAdapter, validateProactiveSourceBindings,
+} from '../mcp/mcp-proactive-source.ts';
 import type { McpIpcPort, McpSnapshot } from '../mcp/mcp-contract.ts';
 const scheme = 'goallead';
 /** Delay before coalesced workspace syncs reach the renderer. */
@@ -753,15 +756,39 @@ export class HostApp {
     }
     if (this.#proactivity && this.#powerAdapter && this.#store) {
       const proactivityStore = this.#store;
+      const proactivityPreferences = this.#proactivityPreferences;
       const guard = this.#local?.guard ?? new PathBoundaryGuard({ dataDirectory });
+      const mcpSource = new McpProactiveSourceAdapter({
+        store: {
+          runtimeServers: () => mcpStore.runtimeServers(),
+          markRetrust: serverId => mcpStore.markRetrust(serverId),
+        },
+        pool: mcpPool,
+        meta: proactivityStore.cognition,
+        settings: () => this.#proactivitySettings,
+        // Rug Pull: durable pause first, then the settings broadcast reaches the workbench panel.
+        pauseSource: async sourceId => {
+          if (!proactivityPreferences) return;
+          const current = this.#proactivitySettings;
+          const next = await proactivityPreferences.set({
+            mcpSources: current.mcpSources.map(item => item.id === sourceId
+              ? { ...item, enabled: false } : item),
+          });
+          this.#proactivitySettings = next;
+          this.#broadcastProactivityChanged();
+        },
+        logger: { warn: (event, detail) => this.#logger?.warn(event, detail) },
+      });
       this.#proactivityScheduler = new ProactivityScheduler({
         proactivity: this.#proactivity,
         store: proactivityStore,
         power: this.#powerAdapter,
         settings: () => this.#proactivitySettings,
         clock: { now: () => new Date() },
+        sources: [mcpSource],
         readEvidence: (commitment, signal) => collectCommitmentEvidence(commitment, signal, {
           store: proactivityStore, guard,
+          readMcpSource: (sourceId, evidenceSignal) => mcpSource.readSnapshot(sourceId, evidenceSignal),
         }),
         readTaskOutcome: taskId => readTaskOutcome(proactivityStore, taskId, () => false),
         isTaskEligible: taskId => {
@@ -1425,6 +1452,14 @@ export class HostApp {
         proactivity: this.#proactivity && this.#proactivityPreferences ? {
           state: () => this.#proactivity!.listActiveState(),
           updateSettings: async patch => {
+            // Save-time trust gate: added/changed MCP bindings must be enabled + trusted + read-only.
+            if (patch.mcpSources && this.#mcpStore) {
+              validateProactiveSourceBindings({
+                store: this.#mcpStore,
+                current: this.#proactivitySettings.mcpSources,
+                next: patch.mcpSources,
+              });
+            }
             const settings = await this.#proactivityPreferences!.set(patch);
             this.#proactivitySettings = settings;
             return settings;

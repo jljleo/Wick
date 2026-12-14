@@ -556,6 +556,35 @@ test('结构化 invalidation：任务归档/新 Run/删除、关注解决、守�
   } finally { s.close(); }
 });
 
+test('设置快照携带已保存的 mcpSources 绑定且为深拷贝，暂停态可被面板读到', () => {
+  const s = setup({
+    tier: 'B',
+    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: true },
+    mcpSources: [{
+      id: 'source-one', serverId: 'server-one', toolName: 'read_issue',
+      arguments: { queue: 'review', window: { days: 7 } }, category: 'external_review',
+      label: '外部评审队列', enabled: false, pollIntervalMinutes: 30,
+    }],
+  });
+  try {
+    const state = s.module.listActiveState();
+    assert.deepEqual(state.settings.mcpSources.map(item => item.id), ['source-one']);
+    assert.equal(state.settings.mcpSources[0]?.enabled, false);
+    assert.deepEqual(state.settings.mcpSources[0]?.arguments, { queue: 'review', window: { days: 7 } });
+
+    // The panel projects this snapshot; editing it must never reach live settings.
+    state.settings.mcpSources[0]!.enabled = true;
+    (state.settings.mcpSources[0]!.arguments.window as { days: number }).days = 1;
+    const again = s.module.listActiveState();
+    assert.equal(again.settings.mcpSources[0]?.enabled, false);
+    assert.deepEqual(again.settings.mcpSources[0]?.arguments, { queue: 'review', window: { days: 7 } });
+
+    s.update({ mcpSources: [{ ...again.settings.mcpSources[0]!, enabled: true }] });
+    assert.equal(s.module.listActiveState().settings.mcpSources[0]?.enabled, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(again)), again);
+  } finally { s.close(); }
+});
+
 test('Offer TTL 到期后下一次 listActiveState 撤回，且状态可序列化稳定', async () => {
   const s = setup();
   try {

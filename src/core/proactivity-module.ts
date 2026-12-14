@@ -134,6 +134,8 @@ class ProactivityModuleCore implements ProactivityModule {
         sources: effectiveSourceToggles(settings),
         maxGateCallsPerDay: settings.maxGateCallsPerDay,
         gateCallsToday: this.#gateCallsToday(),
+        // Deep-cloned so a renderer-side edit of the snapshot can never reach live settings.
+        mcpSources: settings.mcpSources.map(binding => structuredClone(binding)),
       },
       activeOffers: this.#store.proactivity.listActiveOffers(nowIso),
       activeCommitments: this.#store.proactivity.listOpenCommitments(),
