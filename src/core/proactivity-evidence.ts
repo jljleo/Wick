@@ -6,6 +6,7 @@ import { UserError } from '../storage/domain.ts';
 import { readTaskOutcome } from '../storage/workspace-view.ts';
 import type { PathBoundaryGuard } from '../local/path-boundary.ts';
 import type { CommitmentRecord } from './proactivity-contract.ts';
+import { parseMcpSourceRef } from './proactivity-source.ts';
 
 /** Same shape as the `CommitmentDue` trigger's evidence payload; never carries write intent. */
 export type CommitmentEvidence = {
@@ -15,11 +16,22 @@ export type CommitmentEvidence = {
   fingerprint?: string;
 };
 
+/**
+ * `entityRefs` entry `mcp:<sourceId>` names an enabled, read-only `mcpSources` binding; the host
+ * resolves it through the same read-only validation path as polling.
+ */
+export type CommitmentMcpSourceReader = (
+  sourceId: string,
+  signal: AbortSignal,
+) => Promise<CommitmentEvidence>;
+
 export type CommitmentEvidenceDeps = {
   store: Store;
   guard: PathBoundaryGuard;
   /** Injectable for tests; defaults to the Stage B read-only task-outcome projection. */
   readOutcome?: typeof readTaskOutcome;
+  /** Absent when no MCP signal source is configured: `mcp:` refs then stay unreadable. */
+  readMcpSource?: CommitmentMcpSourceReader;
   maxTotalChars?: number;
   maxFileChars?: number;
   maxFileBytes?: number;
@@ -93,6 +105,18 @@ export async function collectCommitmentEvidence(
 
   for (const ref of commitment.entityRefs) {
     signal.throwIfAborted();
+    const sourceId = parseMcpSourceRef(ref);
+    if (sourceId !== null) {
+      if (!deps.readMcpSource) {
+        return { readable: false, reason: slice(`外部只读信号源「${sourceId}」当前不可用。`, 1000) };
+      }
+      const evidence = await deps.readMcpSource(sourceId, signal);
+      if (!evidence.readable) {
+        return { readable: false, reason: slice(evidence.reason ?? `外部只读信号源「${sourceId}」不可读。`, 1000) };
+      }
+      parts.push(`外部只读信号（${sourceId}）：\n${evidence.summary ?? ''}`);
+      continue;
+    }
     const label = basename(ref) || ref;
     let canonical;
     try {

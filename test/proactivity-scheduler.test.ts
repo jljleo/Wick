@@ -9,6 +9,8 @@ import type {
   EvaluateTriggerResult, ProactivityActiveState, ProactivityModule,
 } from '../src/core/proactivity-contract.ts';
 import type { CommitmentEvidence } from '../src/core/proactivity-evidence.ts';
+import { InternalProactiveSourceAdapter, type ProactiveSourceAdapter } from '../src/core/proactivity-source.ts';
+import type { ProactivitySettings } from '../src/core/proactivity-settings.ts';
 import type { TaskOutcomeSnapshot } from '../src/storage/workspace-contract.ts';
 import { ProactivityScheduler } from '../src/electron/proactivity-scheduler.ts';
 import { CognitionIdleScheduler } from '../src/electron/cognition-scheduler.ts';
@@ -80,6 +82,8 @@ function spyScheduler(store: Store, overrides: {
   readEvidence?: (signal: AbortSignal) => Promise<CommitmentEvidence>;
   readTaskOutcome?: (taskId: string) => TaskOutcomeSnapshot;
   settingsEnabled?: boolean;
+  settings?: ProactivitySettings;
+  sources?: ProactiveSourceAdapter[];
   intervalMs?: number;
   onEvaluated?: (value: EvaluateTriggerResult) => void;
 } = {}) {
@@ -98,8 +102,10 @@ function spyScheduler(store: Store, overrides: {
     proactivity,
     store,
     power: new FakePower(),
-    settings: () => proactivitySettingsSchema.parse({ version: 1, enabled: overrides.settingsEnabled ?? true }),
+    settings: () => overrides.settings
+      ?? proactivitySettingsSchema.parse({ version: 1, enabled: overrides.settingsEnabled ?? true }),
     clock: new FakeClock(),
+    ...(overrides.sources ? { sources: overrides.sources } : {}),
     readEvidence: (_commitment, signal) => overrides.readEvidence
       ? overrides.readEvidence(signal)
       : Promise.resolve({ readable: true, summary: '仍不一致', fingerprint: 'evidence-1' }),
@@ -306,6 +312,100 @@ test('DreamerCandidates 转发最多 3 条；默认档位 A 在首关丢弃且 0
     await flush();
     assert.equal(evaluated.at(-1)?.outcome, 'source_disabled', '档位 A 必须在门禁 1 丢弃');
     assert.equal(model.calls.length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test('C04 内部源适配器只声明资格：poll 不重复产出，手动触发仍只评估一次', async () => {
+  const enabled = proactivitySettingsSchema.parse({ version: 1 });
+  const internal = new InternalProactiveSourceAdapter(() => enabled);
+  assert.equal(internal.sourceKind, 'internal');
+  assert.deepEqual(await internal.poll({ now: new Date(nowIso), signal: new AbortController().signal }), []);
+  assert.equal(internal.accepts('SystemUnlocked'), true);
+  assert.equal(internal.accepts('TaskSettled'), true);
+  assert.equal(internal.accepts('CommitmentDue'), true);
+
+  const noInternal = new InternalProactiveSourceAdapter(() => proactivitySettingsSchema.parse({
+    version: 1, sources: { internalTasks: false, commitments: false, dreamerCandidates: false, externalMcp: true },
+  }));
+  assert.equal(noInternal.accepts('TaskSettled'), false);
+  assert.equal(noInternal.accepts('CommitmentDue'), false);
+  assert.equal(noInternal.accepts('SystemUnlocked'), true, 'unlock sweep 是确定性清理，不受源开关影响');
+
+  const store = new Store(':memory:');
+  try {
+    const f = spyScheduler(store, { sources: [internal] });
+    f.scheduler.notifyTaskSettled('33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444');
+    await flush();
+    assert.equal(f.triggers.length, 1, '内部适配器在 sources 中也不得重复产出 TaskSettled');
+    assert.equal((f.triggers[0] as { kind: string }).kind, 'TaskSettled');
+  } finally {
+    store.close();
+  }
+
+  const offStore = new Store(':memory:');
+  try {
+    const off = spyScheduler(offStore, {
+      sources: [noInternal],
+      settings: proactivitySettingsSchema.parse({
+        version: 1, sources: { internalTasks: false, commitments: false, dreamerCandidates: false, externalMcp: true },
+      }),
+    });
+    dueCommitment(offStore);
+    await off.scheduler.tick();
+    off.scheduler.notifyTaskSettled('55555555-5555-4555-8555-555555555555', '66666666-6666-4666-8666-666666666666');
+    await flush();
+    assert.equal(off.triggers.length, 0, '关闭的内部源由唯一适配器声明，调度器不再评估');
+  } finally {
+    offStore.close();
+  }
+});
+
+test('C04 外部源轮询与到期守约共用单一串行队列，挂起后零轮询', async () => {
+  const store = new Store(':memory:');
+  try {
+    dueCommitment(store);
+    let active = 0;
+    let maxActive = 0;
+    let polls = 0;
+    const track = async <T>(work: () => T | Promise<T>): Promise<T> => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        await new Promise(resolve => setImmediate(resolve));
+        return await work();
+      } finally {
+        active -= 1;
+      }
+    };
+    const external: ProactiveSourceAdapter = {
+      id: 'external_mcp',
+      sourceKind: 'external_mcp',
+      poll: ({ signal }) => track(async () => {
+        polls += 1;
+        signal.throwIfAborted();
+        return [{
+          kind: 'facts' as const, sourceId: 'source-one', category: 'external_review',
+          label: '外部评审队列', summary: '出现新评审', contentHash: 'f'.repeat(64),
+        }];
+      }),
+    };
+    const f = spyScheduler(store, {
+      sources: [external],
+      onEvaluate: () => track(async () => result('offer_created')),
+    });
+    await f.scheduler.tick();
+    assert.equal(maxActive, 1, '轮询与评估必须串行');
+    assert.deepEqual(f.triggers.map(trigger => (trigger as { kind: string }).kind),
+      ['CommitmentDue', 'ExternalFacts']);
+    assert.deepEqual((f.triggers[1] as { fingerprint: string }).fingerprint, 'f'.repeat(64));
+    assert.equal(polls, 1);
+
+    f.scheduler.notifySuspend();
+    await f.scheduler.tick();
+    assert.equal(polls, 1, 'suspend 后 30s tick 不得再触碰外部源');
+    await f.scheduler.stop();
   } finally {
     store.close();
   }

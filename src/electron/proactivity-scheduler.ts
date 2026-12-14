@@ -4,6 +4,9 @@ import type {
   CommitmentRecord, EvaluateTriggerResult, ProactivityModule, ProactivityTrigger, TaskSettledTrigger,
 } from '../core/proactivity-contract.ts';
 import type { CommitmentEvidence } from '../core/proactivity-evidence.ts';
+import {
+  InternalProactiveSourceAdapter, type ProactiveSourceAdapter,
+} from '../core/proactivity-source.ts';
 import type { ProactivitySettings } from '../core/proactivity-settings.ts';
 import type { Store } from '../storage/store.ts';
 import type { TaskOutcomeSnapshot } from '../storage/workspace-contract.ts';
@@ -14,6 +17,8 @@ export type ProactivitySchedulerDeps = {
   power: Pick<SystemPowerPort, 'snapshot'>;
   settings: () => ProactivitySettings;
   clock: ClockPort;
+  /** External signal sources polled from the 30s tick; the internal source is host-authoritative. */
+  sources?: ProactiveSourceAdapter[];
   /** Deterministic read-only collection bound to the shared PathBoundaryGuard. */
   readEvidence: (commitment: CommitmentRecord, signal: AbortSignal) => Promise<CommitmentEvidence>;
   /** The Stage B read-only task projection, reused for `TaskSettled` triggers. */
@@ -39,6 +44,8 @@ const DEFAULT_INTERVAL_MS = 30_000;
 export class ProactivityScheduler {
   readonly #deps: ProactivitySchedulerDeps;
   readonly #intervalMs: number;
+  /** Sole declarer of internal-source eligibility; its `poll()` never re-emits typed triggers. */
+  readonly #internal: InternalProactiveSourceAdapter;
   #timer: ReturnType<typeof setInterval> | null = null;
   #jobs: Job[] = [];
   #drainPromise: Promise<void> | null = null;
@@ -49,6 +56,7 @@ export class ProactivityScheduler {
   constructor(deps: ProactivitySchedulerDeps) {
     this.#deps = deps;
     this.#intervalMs = deps.intervalMs ?? DEFAULT_INTERVAL_MS;
+    this.#internal = new InternalProactiveSourceAdapter(deps.settings);
   }
 
   start(): void {
@@ -60,19 +68,26 @@ export class ProactivityScheduler {
     void this.notifyUnlock().catch(error => this.#deps.onError?.(error));
   }
 
-  /** One lightweight polling tick; no SQLite work when nothing is due. Exposed for tests. */
+  /** One lightweight polling tick; zero external connections when nothing is due/enabled. */
   async tick(): Promise<void> {
     if (this.#stopped || this.#suspended) return;
     if (!this.#deps.settings().enabled) return;
-    const nowIso = this.#deps.clock.now().toISOString();
-    const due = this.#deps.store.proactivity.listDueCommitments(nowIso);
-    if (!due.length) return;
-    for (const commitment of due) {
-      this.#enqueue(`commitment:${commitment.id}`, async signal => {
-        const evidence = await this.#deps.readEvidence(commitment, signal);
-        signal.throwIfAborted();
-        await this.#evaluate({ kind: 'CommitmentDue', commitmentId: commitment.id, evidence }, signal);
-      });
+    const now = this.#deps.clock.now();
+    const nowIso = now.toISOString();
+    if (this.#internal.accepts('CommitmentDue')) {
+      const due = this.#deps.store.proactivity.listDueCommitments(nowIso);
+      for (const commitment of due) {
+        this.#enqueue(`commitment:${commitment.id}`, async signal => {
+          const evidence = await this.#deps.readEvidence(commitment, signal);
+          signal.throwIfAborted();
+          await this.#evaluate({ kind: 'CommitmentDue', commitmentId: commitment.id, evidence }, signal);
+        });
+      }
+    }
+    // Typed internal triggers stay authoritative: never poll the internal source a second time.
+    for (const source of this.#deps.sources ?? []) {
+      if (source.sourceKind === 'internal') continue;
+      this.#enqueue(`source:${source.id}`, signal => this.#pollSource(source, now, signal));
     }
     await this.#drainPromise;
   }
@@ -90,7 +105,7 @@ export class ProactivityScheduler {
 
   notifyTaskSettled(taskId: string, runId: string): void {
     if (this.#stopped || this.#suspended) return;
-    if (!this.#deps.settings().enabled) return;
+    if (!this.#internal.accepts('TaskSettled')) return;
     if (this.#deps.isTaskEligible && !this.#deps.isTaskEligible(taskId)) return;
     let outcome: TaskOutcomeSnapshot;
     try {
@@ -147,6 +162,24 @@ export class ProactivityScheduler {
     this.#jobs = [];
     this.#abort?.abort();
     await this.#drainPromise?.catch(() => {});
+  }
+
+  /** Serialises one external poll and its `ExternalFacts` evaluations on the shared queue. */
+  async #pollSource(source: ProactiveSourceAdapter, now: Date, signal: AbortSignal): Promise<void> {
+    const results = await source.poll({ now, signal });
+    signal.throwIfAborted();
+    for (const result of results) {
+      signal.throwIfAborted();
+      if (result.kind !== 'facts') continue;
+      await this.#evaluate({
+        kind: 'ExternalFacts',
+        sourceId: result.sourceId,
+        category: result.category,
+        label: result.label,
+        summary: result.summary,
+        fingerprint: result.contentHash,
+      }, signal);
+    }
   }
 
   #enqueue(label: string, run: (signal: AbortSignal) => Promise<void>): void {
