@@ -147,6 +147,61 @@ test('主动门禁用量以 proactivity:gate 合成归属记账且 byTask.availa
   }
 });
 
+test('ProactivityRecords.cancelCommitment 只转换进行中的守约，缺失或终态返回 null', () => {
+  const store = new Store(':memory:');
+  try {
+    const base = {
+      summary: '复查材料', condition: '仍不一致', entityRefs: [], taskId: null,
+      checkAt: '2026-12-14T09:30:00.000Z', expiresAt: '2026-12-14T10:30:00.000Z',
+      resultSummary: null, createdAt: '2026-12-14T08:00:00.000Z', updatedAt: '2026-12-14T08:00:00.000Z',
+    };
+    store.proactivity.insertCommitment({ ...base, id: 'pending-one', status: 'pending' });
+    store.proactivity.insertCommitment({ ...base, id: 'offered-one', status: 'offered' });
+    store.proactivity.insertCommitment({ ...base, id: 'resolved-one', status: 'resolved_silently' });
+    store.proactivity.insertCommitment({ ...base, id: 'cancelled-one', status: 'cancelled' });
+
+    const pendingCancelled = store.proactivity.cancelCommitment(
+      'pending-one', '用户取消了这次守约。', '2026-12-14T09:00:00.000Z',
+    );
+    assert.equal(pendingCancelled?.status, 'cancelled');
+    assert.equal(pendingCancelled?.resultSummary, '用户取消了这次守约。');
+    assert.equal(pendingCancelled?.updatedAt, '2026-12-14T09:00:00.000Z');
+    const offeredCancelled = store.proactivity.cancelCommitment(
+      'offered-one', '用户取消了这次守约。', '2026-12-14T09:01:00.000Z',
+    );
+    assert.equal(offeredCancelled?.status, 'cancelled');
+
+    for (const terminal of ['resolved-one', 'cancelled-one']) {
+      assert.equal(store.proactivity.cancelCommitment(terminal, '不应覆盖', '2026-12-14T09:02:00.000Z'), null);
+    }
+    assert.equal(store.proactivity.commitment('resolved-one')?.status, 'resolved_silently');
+    assert.equal(store.proactivity.commitment('cancelled-one')?.resultSummary, null);
+    assert.equal(store.proactivity.cancelCommitment('missing', '不应创建', '2026-12-14T09:03:00.000Z'), null);
+    assert.equal(store.proactivity.commitment('missing'), null);
+  } finally { store.close(); }
+});
+
+test('ProactivityRecords.createMute 统一计算限时与永久静音的到期时间', () => {
+  const store = new Store(':memory:');
+  try {
+    const now = new Date('2026-12-14T08:00:00.000Z');
+    const timed = store.proactivity.createMute({
+      scopeKind: 'category', scopeKey: 'review', label: '今天别提醒', durationHours: 24,
+    }, now);
+    assert.equal(timed.expiresAt, '2026-12-15T08:00:00.000Z');
+    assert.equal(timed.createdAt, '2026-12-14T08:00:00.000Z');
+    assert.equal(timed.revokedAt, null);
+    assert.equal(store.proactivity.findActiveMute('category', 'review', '2026-12-14T09:00:00.000Z')?.id, timed.id);
+
+    const permanent = store.proactivity.createMute({
+      scopeKind: 'entity', scopeKey: 'task-42', label: '以后别提醒', durationHours: null,
+    }, now);
+    assert.equal(permanent.expiresAt, null);
+    assert.notEqual(permanent.id, timed.id);
+    assert.equal(store.proactivity.findActiveMute('entity', 'task-42', '2030-01-01T00:00:00.000Z')?.id, permanent.id);
+  } finally { store.close(); }
+});
+
 test('守约与静音跨重启持久化，静音到期/撤销后不再生效', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-proactivity-records-'));
   const path = join(root, 'tasks.sqlite');

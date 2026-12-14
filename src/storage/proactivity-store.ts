@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { runTransaction } from './db-helpers.ts';
@@ -209,6 +210,14 @@ export class ProactivityRecords {
     return changes === 0 ? null : this.commitment(id);
   }
 
+  /** Guarded user cancel: only active (`pending`/`offered`) rows transition; terminal rows stay untouched. */
+  cancelCommitment(id: string, resultSummary: string | null, updatedAt: string): CommitmentRecord | null {
+    const changes = this.#db.prepare(`UPDATE commitments SET status='cancelled', result_summary=?, updated_at=?
+      WHERE id=? AND status IN ('pending','offered')`)
+      .run(resultSummary?.slice(0, 2000) ?? null, updatedAt, id).changes;
+    return changes === 0 ? null : this.commitment(id);
+  }
+
   insertOffer(input: OfferWriteInput): OfferRecord {
     const value = offerRecordSchema.parse({
       ...input,
@@ -275,6 +284,26 @@ export class ProactivityRecords {
       value.id, value.scopeKind, value.scopeKey, value.label, value.expiresAt, value.createdAt, value.revokedAt,
     );
     return value;
+  }
+
+  /** Single source of mute id/expiry math for both Offer.muteCategory and the host IPC. */
+  createMute(input: {
+    scopeKind: MuteScopeKind;
+    scopeKey: string;
+    label: string;
+    durationHours?: number | null;
+  }, now: Date | string): MuteRecord {
+    const at = typeof now === 'string' ? new Date(now) : now;
+    const duration = input.durationHours ?? null;
+    return this.insertMute({
+      id: randomUUID(),
+      scopeKind: input.scopeKind,
+      scopeKey: input.scopeKey,
+      label: input.label,
+      expiresAt: duration === null
+        ? null : new Date(at.getTime() + duration * 60 * 60_000).toISOString(),
+      createdAt: at.toISOString(),
+    });
   }
 
   listActiveMutes(nowIso: string): MuteRecord[] {

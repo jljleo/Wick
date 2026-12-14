@@ -11,7 +11,7 @@ import type { PiModelSelection } from '../pi/pi-contract.ts';
 import type { BridgeResult, StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
 import { createStructuredLogger } from '../core/logging.ts';
 import type { StructuredLogger } from '../core/logging.ts';
-import { registerIpcActions } from './ipc-actions.ts';
+import { registerIpcActions, selectOfferRefineAction } from './ipc-actions.ts';
 import { HomeCoordinator } from './home-coordinator.ts';
 import { VoiceCoordinator } from './voice-coordinator.ts';
 import type { VoiceOrigin } from './voice-coordinator.ts';
@@ -69,7 +69,7 @@ import { ProactivityScheduler } from './proactivity-scheduler.ts';
 import { createProactivityModule } from '../core/proactivity-module.ts';
 import { DEFAULT_PROACTIVITY_SETTINGS, ProactivityPreferences, type ProactivitySettings } from '../core/proactivity-settings.ts';
 import type {
-  MuteScopeKind, OfferRecord, OfferResponseAction, ProactivityActiveState, ProactivityModule,
+  OfferRecord, OfferResponseAction, ProactivityActiveState, ProactivityModule,
 } from '../core/proactivity-contract.ts';
 import { collectCommitmentEvidence } from '../core/proactivity-evidence.ts';
 import { readTaskOutcome } from '../storage/workspace-view.ts';
@@ -95,6 +95,22 @@ export function islandActiveOffers(input: {
 }): OfferRecord[] {
   if (input.proactivity) return input.proactivity.listActiveState().activeOffers;
   return input.store?.proactivity.listActiveOffers(input.now) ?? [];
+}
+
+/** Composite convergence: withdraw active offers bound to the viewed/acked tasks (no cooldown). */
+export function withdrawTaskOffers(input: {
+  store: Pick<Store, 'proactivity'>;
+  taskIds: Iterable<string>;
+  now: string;
+}): boolean {
+  const ids = new Set(input.taskIds);
+  if (!ids.size) return false;
+  let changed = false;
+  for (const offer of input.store.proactivity.listActiveOffers(input.now)) {
+    if (!offer.taskId || !ids.has(offer.taskId)) continue;
+    if (input.store.proactivity.updateOfferStatus(offer.id, 'withdrawn', null)) changed = true;
+  }
+  return changed;
 }
 
 /** Narrow port over the OS: window lifecycle, tray/menu, dialogs, shortcuts, IPC routing and process forking. */
@@ -236,6 +252,8 @@ export type HostAppOptions = {
     logFile: string;
   }) => HostAgentRuntime;
   env?: Record<string, string | undefined>;
+  /** Test/embedding override for the proactivity tick interval; production keeps 30s. */
+  proactivityIntervalMs?: number;
 };
 
 function parseBridgePort(raw: string | undefined): number {
@@ -785,6 +803,8 @@ export class HostApp {
         power: this.#powerAdapter,
         settings: () => this.#proactivitySettings,
         clock: { now: () => new Date() },
+        ...(this.#options.proactivityIntervalMs !== undefined
+          ? { intervalMs: this.#options.proactivityIntervalMs } : {}),
         sources: [mcpSource],
         readEvidence: (commitment, signal) => collectCommitmentEvidence(commitment, signal, {
           store: proactivityStore, guard,
@@ -794,7 +814,12 @@ export class HostApp {
         isTaskEligible: taskId => {
           try { return !proactivityStore.workspace.task(taskId).home; } catch { return false; }
         },
-        onEvaluated: () => this.#broadcastProactivityChanged(),
+        onEvaluated: () => {
+          // Gate-produced offers (CommitmentDue/ExternalFacts) complete after the workspace sync
+          // that triggered them; refresh the island projection alongside the control snapshot.
+          this.#broadcastProactivityChanged();
+          this.observeWorkspace();
+        },
         onError: error => this.#logger?.warn('proactivity.scheduler.failed', {
           errorName: error instanceof Error ? error.name : typeof error,
         }),
@@ -954,6 +979,14 @@ export class HostApp {
     };
     // Phase 1 — retryable teardown. Everything here may fail transiently, so nothing irreversible
     // (voice/helper/tray/hotkeys/listeners) is released until all of it has succeeded.
+    // Stop proactivity first: in-flight gate inference aborts immediately and workbench shutdown
+    // cancellations cannot enqueue TaskSettled offers while resources are being released.
+    await attempt('proactivity_scheduler', async () => {
+      this.#proactivityInterruptOff?.();
+      this.#proactivityInterruptOff = null;
+      await this.#proactivityScheduler?.stop();
+      this.#proactivityScheduler = null;
+    });
     // The shared pool owns real child processes and sockets: release them before the workbench.
     await attempt('mcp_pool', async () => {
       this.#mcpPool?.stopIdleReaper();
@@ -967,12 +1000,6 @@ export class HostApp {
       this.#cognitionScheduler = null;
       this.#powerAdapter?.dispose();
       this.#powerAdapter = null;
-    });
-    await attempt('proactivity_scheduler', async () => {
-      this.#proactivityInterruptOff?.();
-      this.#proactivityInterruptOff = null;
-      await this.#proactivityScheduler?.stop();
-      this.#proactivityScheduler = null;
     });
     await attempt('agent_runtime', () => this.#agentRuntime?.shutdown());
     await attempt('browser_bridge', () => this.#browserBridge?.close());
@@ -1258,6 +1285,17 @@ export class HostApp {
     }
   }
 
+  /** Composite delivery+offer convergence for a viewed/acked task set. */
+  #convergeOffersForTasks(taskIds: Iterable<string>): void {
+    const ids = [...taskIds].filter(Boolean);
+    if (!ids.length || !this.#store) return;
+    withdrawTaskOffers({ store: this.#store, taskIds: ids, now: new Date().toISOString() });
+    const state = this.#proactivity?.listActiveState();
+    if (state) this.#broadcastProactivityChanged(state);
+    else this.#broadcastProactivityChanged();
+    this.observeWorkspace();
+  }
+
   #broadcastVoiceState(snapshot: VoiceStateSnapshot): void {
     // 语音错误短时在灵动岛展示引导（可自动收回或点按钮/×关闭），但绝不劫持全局 Escape。
     const captureActive = snapshot.phase === 'starting'
@@ -1410,6 +1448,7 @@ export class HostApp {
       (method, schema, operation) => this.register(method, schema, operation as (input: unknown) => unknown),
       {
         lead, companion, store, agentRuntime, browserBridge,
+        onTaskViewed: taskId => this.#convergeOffersForTasks([taskId]),
         screen: this.#screen ?? undefined,
         local: this.#local ?? undefined,
         command: this.#command ?? undefined,
@@ -1461,13 +1500,29 @@ export class HostApp {
               });
             }
             const settings = await this.#proactivityPreferences!.set(patch);
+            const wasEnabled = this.#proactivitySettings.enabled;
             this.#proactivitySettings = settings;
+            if (wasEnabled && !settings.enabled) {
+              // Global disable aborts in-flight gate work and drops queued evaluations without
+              // touching pending Commitment rows; re-enabling resumes the normal sweep/tick loop.
+              this.#proactivityScheduler?.notifySuspend();
+            } else if (!wasEnabled && settings.enabled) {
+              void this.#proactivityScheduler?.notifyUnlock().catch(error => {
+                this.#logger?.warn('proactivity.sweep.failed', {
+                  errorName: error instanceof Error ? error.name : typeof error,
+                });
+              });
+            }
+            this.#broadcastProactivityChanged();
             return settings;
           },
           cancelCommitment: commitmentId => {
-            this.#store!.proactivity.updateCommitmentStatus(
-              commitmentId, 'cancelled', '用户取消了这次守约。', new Date().toISOString(),
+            const current = this.#store!.proactivity.commitment(commitmentId);
+            if (!current) throw new UserError('找不到这条守约。', 404);
+            const updated = this.#store!.proactivity.cancelCommitment(
+              commitmentId, '用户取消了这次守约。', new Date().toISOString(),
             );
+            if (!updated) throw new UserError('这条守约已经结束，无法取消。', 409);
             const state = this.#proactivity!.listActiveState();
             this.#broadcastProactivityChanged(state);
             return state;
@@ -1475,31 +1530,37 @@ export class HostApp {
           respondOffer: (offerId: string, action: OfferResponseAction) => {
             // Accept/refine/dismiss all persist through the module; the host routes the intent afterwards.
             const result = this.#proactivity!.respondToOffer(offerId, action);
-            // Refine opens the island composer prefilled with the offer's context (ticket 06 consumes it).
-            if (result.ok && result.action === 'refine') {
-              const actionLabel = result.offer.actions[0]?.label;
-              this.#companion?.setRefineOfferContext({
-                offerId: result.offer.id,
-                title: result.offer.title,
-                reason: result.offer.reason,
-                ...(actionLabel ? { actionLabel } : {}),
-              });
+            if (result.ok) {
+              if (result.action === 'ignore') {
+                // Ignore only quiets the Tier-1 popup; the offer stays active in the queue.
+                this.#companion?.collapseOffer(result.offer.id);
+              } else if ((result.action === 'accept' || result.action === 'dismissOnce'
+                || result.action === 'muteCategory') && result.offer.taskId) {
+                // Composite convergence: a decision on a task-bound offer also clears its delivery.
+                this.#companion?.ackDelivery(result.offer.taskId);
+              }
+              // Refine opens the island composer prefilled with the offer's context (ticket 06 consumes it).
+              if (result.action === 'refine') {
+                const actionLabel = selectOfferRefineAction(result.offer, action)?.label;
+                this.#companion?.setRefineOfferContext({
+                  offerId: result.offer.id,
+                  title: result.offer.title,
+                  reason: result.offer.reason,
+                  ...(actionLabel ? { actionLabel } : {}),
+                });
+              }
             }
             this.#broadcastProactivityChanged(result.state);
+            if (result.ok) this.observeWorkspace();
             return result;
           },
           createMute: input => {
-            const now = new Date();
-            this.#store!.proactivity.insertMute({
-              id: randomUUID(),
-              scopeKind: input.scopeKind as MuteScopeKind,
+            this.#store!.proactivity.createMute({
+              scopeKind: input.scopeKind,
               scopeKey: input.scopeKey,
               label: input.label,
-              expiresAt: input.durationHours == null
-                ? null
-                : new Date(now.getTime() + input.durationHours * 60 * 60_000).toISOString(),
-              createdAt: now.toISOString(),
-            });
+              durationHours: input.durationHours ?? null,
+            }, new Date());
             const state = this.#proactivity!.listActiveState();
             this.#broadcastProactivityChanged(state);
             return state;

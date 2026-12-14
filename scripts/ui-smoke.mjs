@@ -603,7 +603,7 @@ try {
         .getByRole('button', { name: 'A 稳妥' }).getAttribute('aria-pressed'), 'true');
       await main.getByTestId('mcp-source-list').scrollIntoViewIfNeeded();
       await main.getByTestId('mcp-source-list').getByText('今日待办（待重新信任）').waitFor({ state: 'visible' });
-      assert.equal(await main.getByTestId('mcp-source-list').getByText('已暂停').count(), 1);
+      assert.equal(await main.getByTestId('mcp-source-list').getByText('待重新信任', { exact: true }).count(), 1);
       const proactivityMetrics = await main.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         clientWidth: document.documentElement.clientWidth,
@@ -925,6 +925,19 @@ try {
         ).catch(() => {});
       }
       await permanentInput.fill('');
+      // A previous theme pass hands a file Context off into Home; clear it before re-staging so
+      // the chip locator stays unambiguous across themes.
+      const stagedFiles = main.locator('button[aria-label^="移除文件 "]');
+      for (let remaining = await stagedFiles.count(); remaining > 0; remaining -= 1) {
+        const label = await stagedFiles.first().getAttribute('aria-label');
+        await stagedFiles.first().click();
+        await main.waitForFunction(
+          current => ![...document.querySelectorAll('button[aria-label^="移除文件 "]')]
+            .some(node => node.getAttribute('aria-label') === current),
+          label,
+          { timeout: 3000 },
+        ).catch(() => {});
+      }
 
       await main.getByRole('button', { name: '文件', exact: true }).click();
       const homeFileChip = main.getByRole('button', { name: '移除文件 file-context-demo.md' });
@@ -1219,8 +1232,13 @@ try {
         action: 'dismiss_delivery', clearUnreadTaskIds: ids,
       }), stageCUnread.length ? stageCUnread : [stageC.taskId]);
       await companion.evaluate(async ids => {
+        // Composite convergence already withdrew the task-bound offer when its delivery was dismissed.
+        const state = await window.goallead.proactivityState();
+        const active = new Set(state.activeOffers.map(offer => offer.id));
         for (const offerId of ids) {
-          await window.goallead.proactivityRespondOffer({ offerId, action: { kind: 'dismissOnce' } });
+          if (active.has(offerId)) {
+            await window.goallead.proactivityRespondOffer({ offerId, action: { kind: 'dismissOnce' } });
+          }
         }
       }, stageC.offerIds);
       await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);

@@ -50,7 +50,7 @@ const idleInputs: IslandSurfaceInputs = {
 };
 
 const projectionInput = (overrides: Partial<IslandProjectorInput> = {}): IslandProjectorInput => ({
-  tasks: [], unreadTaskIds: [], pendingInterventions: [], activeOffers: [], dueCommitments: [],
+  tasks: undefined, unreadTaskIds: [], pendingInterventions: [], activeOffers: [], dueCommitments: [],
   focusedTaskId: null, workbenchFocused: false, collapsedOfferIds: [], dismissedInterventionKey: null,
   homeTaskId: null, island: idleInputs, ...overrides,
 });
@@ -1433,6 +1433,48 @@ test('controller per-item read, same-task merge and Tier-1 offer collapse conver
     assert.equal(f.controller.getState().projection.pendingCount, 0, 'withdrawn offer and archived task leave no residue');
     assert.equal(f.controller.getFocusedTaskId(), null, 'archiving/deleting the focused task clears focus state');
     assert.equal(f.controller.getState().refineOfferContext, undefined, 'withdrawn offer clears its refine context');
+  } finally { await f.cleanup(); }
+});
+
+test('collapsing an offer surface reconciles mouse passthrough for idle and live_tasks', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const offer = (id: string) => ({
+      id, sourceKind: 'task_settled' as const, dedupKey: `d-${id}`, evidenceFingerprint: 'f', category: 'follow_up',
+      taskId: null, title: '要不要继续？', reason: '任务刚结束。',
+      actions: [{ id: 'ask', label: '继续', kind: 'dispatch_home' as const, prompt: '继续' }],
+      preview: '', invalidation: { expiresAt: '2999-01-01T00:00:00.000Z' },
+      status: 'active' as const, expiresAt: '2999-01-01T00:00:00.000Z', surfacedAt: null, respondedAt: null,
+      createdAt: '2026-12-13T08:01:00.000Z',
+    });
+    const firstOffer = offer('99999999-9999-4999-8999-999999999999');
+    f.controller.setIslandContent({ tasks: [], activeOffers: [firstOffer] });
+    assert.equal(f.controller.getState().surface, 'offer');
+    f.controller.setMousePassthrough({ ignore: false });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+
+    const collapsedIdle = f.controller.collapseOffer(firstOffer.id);
+    assert.equal(collapsedIdle.surface, 'idle');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } },
+      'offer → idle collapse must restore click-through');
+
+    const taskId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const running: IslandTaskSnapshot = {
+      id: taskId, title: '运行中的任务', updatedAt: '2026-12-13T08:00:00.000Z', action: '进行中', error: null,
+      archivedAt: null, status: 'running', pending: [], browserOutcomeUncertain: false, latestRun: null,
+      browserOutcomeReviewedRunId: null,
+    };
+    const secondOffer = offer('88888888-8888-4888-8888-888888888888');
+    f.controller.setIslandContent({ tasks: [running], activeOffers: [secondOffer] });
+    assert.equal(f.controller.getState().surface, 'offer');
+    f.controller.setMousePassthrough({ ignore: false });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+
+    const collapsedLive = f.controller.collapseOffer(secondOffer.id);
+    assert.equal(collapsedLive.surface, 'live_tasks');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } },
+      'offer → live_tasks collapse must restore click-through');
   } finally { await f.cleanup(); }
 });
 

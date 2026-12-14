@@ -465,12 +465,32 @@ test('respondToOffer：ignore 不写静音且保留活跃；refine 保留待编�
     const offer = result.offers[0]!;
     const ignored = s.module.respondToOffer(offer.id, { kind: 'ignore' });
     assert.equal(ignored.ok && ignored.action, 'ignore');
+    if (!ignored.ok) throw new Error('ignore failed');
+    assert.equal(ignored.offer.status, 'active');
+    assert.equal(ignored.offer.respondedAt, null);
+    assert.equal(s.store.proactivity.offer(offer.id)?.respondedAt, null);
     assert.deepEqual(s.store.proactivity.listActiveMutes(s.clock.now().toISOString()), []);
     assert.deepEqual(s.module.listActiveState().activeOffers.map(item => item.id), [offer.id]);
 
     const refined = s.module.respondToOffer(offer.id, { kind: 'refine', actionId: offer.actions[0]!.id });
     assert.equal(refined.ok && refined.action, 'refine');
+    if (!refined.ok) throw new Error('refine failed');
+    assert.equal(refined.offer.respondedAt, null);
+    assert.equal(s.store.proactivity.offer(offer.id)?.respondedAt, null);
     assert.deepEqual(s.module.listActiveState().activeOffers.map(item => item.id), [offer.id]);
+  } finally { s.close(); }
+});
+
+test('respondToOffer：ignore 不记录冷却，后续证据不被冷却抑制', async () => {
+  const s = setup();
+  try {
+    const f = taskFixture(s.store);
+    const first = await s.module.evaluateTrigger(settled(f));
+    const offer = first.offers[0]!;
+    assert.equal(s.module.respondToOffer(offer.id, { kind: 'ignore' }).ok, true);
+    const fresh = await s.module.evaluateTrigger(settled(f, { evidenceFingerprint: 'fp-after-ignore' }));
+    assert.equal(fresh.outcome, 'offer_created', 'ignore 不是决定，不能触发 30 分钟冷却');
+    assert.equal(fresh.offers.length, 1);
   } finally { s.close(); }
 });
 
@@ -500,6 +520,70 @@ test('respondToOffer：muteCategory 24h 到期或持久，且永不触碰阻塞�
     assert.equal(persistent.mute.expiresAt, null);
     assert.equal(s.module.listActiveState().activeMutes.length, 2);
     assert.equal(s.model.calls.length, 0);
+  } finally { s.close(); }
+});
+
+test('muteCategory：静音期间拦截，24h 到期或撤销后同一指纹可重新产出 Offer', async () => {
+  const s = setup();
+  try {
+    const f = taskFixture(s.store);
+    const first = await s.module.evaluateTrigger(settled(f, { category: 'review' }));
+    const offer = first.offers[0]!;
+    const muted = s.module.respondToOffer(offer.id, {
+      kind: 'muteCategory', scopeKind: 'category', scopeKey: 'review', label: '今天别提醒此类',
+      durationHours: 24,
+    });
+    assert.equal(muted.ok && muted.action, 'muteCategory');
+    if (!muted.ok || muted.action !== 'muteCategory') throw new Error('mute failed');
+    assert.equal(muted.offer.status, 'withdrawn', '静音撤回 offer 而非写成 dismissOnce 抑制');
+    assert.equal(muted.offer.respondedAt, null, '静音不得记录冷却判定时间');
+    assert.equal((await s.module.evaluateTrigger(settled(f, { category: 'review' }))).outcome, 'muted');
+
+    s.clock.advance(24 * 60 * 60_000 + 1);
+    const afterExpiry = await s.module.evaluateTrigger(settled(f, { category: 'review' }));
+    assert.equal(afterExpiry.outcome, 'offer_created');
+    assert.notEqual(afterExpiry.offers[0]!.id, offer.id);
+    const freshOffer = afterExpiry.offers[0]!;
+
+    const mutedAgain = s.module.respondToOffer(freshOffer.id, {
+      kind: 'muteCategory', scopeKind: 'category', scopeKey: 'review', label: '今天别提醒此类',
+      durationHours: 24,
+    });
+    assert.equal(mutedAgain.ok && mutedAgain.action, 'muteCategory');
+    if (!mutedAgain.ok || mutedAgain.action !== 'muteCategory') throw new Error('mute failed');
+    s.store.proactivity.revokeMute(mutedAgain.mute.id, s.clock.now().toISOString());
+    const afterRevoke = await s.module.evaluateTrigger(settled(f, { category: 'review' }));
+    assert.equal(afterRevoke.outcome, 'offer_created', '撤销静音后同一指纹必须可以重新提醒');
+  } finally { s.close(); }
+});
+
+test('CommitmentDue：模型调用期间守约被取消则中止，不写状态也不落 Offer', async () => {
+  const s = setup();
+  try {
+    const f = taskFixture(s.store);
+    const commitment = registerDue(s.module, s.clock, f);
+    let release!: (value: { rawText: string }) => void;
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => { signalStarted = resolve; });
+    s.model.handler = () => {
+      signalStarted();
+      return new Promise(resolve => { release = resolve; });
+    };
+    const evaluation = s.module.evaluateTrigger(dueTrigger(commitment.id));
+    await started;
+    const cancelled = s.store.proactivity.updateCommitmentStatus(
+      commitment.id, 'cancelled', '用户取消了这次守约。', s.clock.now().toISOString(),
+    );
+    assert.ok(cancelled);
+    release({ rawText: JSON.stringify({ outcome: 'needs_offer', summary: '两份材料仍然冲突' }) });
+    const result = await evaluation;
+    assert.equal(result.outcome, 'aborted');
+    assert.equal(result.modelCalls, 1);
+    assert.deepEqual(result.offers, []);
+    const stored = s.store.proactivity.commitment(commitment.id);
+    assert.equal(stored?.status, 'cancelled');
+    assert.equal(stored?.updatedAt, cancelled.updatedAt, '取消后的状态不得被在途判定覆盖');
+    assert.deepEqual(s.module.listActiveState().activeOffers, []);
   } finally { s.close(); }
 });
 

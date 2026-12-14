@@ -562,6 +562,14 @@ class ProactivityModuleCore implements ProactivityModule {
         commitment, withdrawnOfferIds, modelCalls: 1, reason: '主动提醒已关闭。',
       });
     }
+    // The gate call is the only await: never write a verdict over a commitment the user cancelled
+    // (or changed) while inference was in flight.
+    const current = this.#store.proactivity.commitment(commitment.id);
+    if (!current || current.status !== 'pending' || current.updatedAt !== commitment.updatedAt) {
+      return this.#result('aborted', {
+        commitment: current, withdrawnOfferIds, modelCalls: 1, reason: '守约在判定期间已发生变化。',
+      });
+    }
 
     let verdict;
     try {
@@ -686,11 +694,13 @@ class ProactivityModuleCore implements ProactivityModule {
         if (command.actionId && !offer.actions.some(item => item.id === command.actionId)) {
           return this.#failure('invalid_action', '这条提醒没有该动作。');
         }
-        const updated = this.#store.proactivity.updateOfferStatus(offer.id, 'active', nowIso);
+        // Refine is not a decision: leave respondedAt null so cooldown stays clean.
+        const updated = this.#store.proactivity.updateOfferStatus(offer.id, 'active', null);
         return updated ? this.#respond(updated, 'refine') : this.#failure('not_active', '这条主动提醒已经结束。');
       }
       case 'ignore': {
-        const updated = this.#store.proactivity.updateOfferStatus(offer.id, 'active', nowIso);
+        // Ignore only quiets the popup: active offer, no mute, no cooldown penalty.
+        const updated = this.#store.proactivity.updateOfferStatus(offer.id, 'active', null);
         return updated ? this.#respond(updated, 'ignore') : this.#failure('not_active', '这条主动提醒已经结束。');
       }
       case 'dismissOnce': {
@@ -700,19 +710,21 @@ class ProactivityModuleCore implements ProactivityModule {
           : this.#failure('not_active', '这条主动提醒已经结束。');
       }
       case 'muteCategory': {
-        const duration = command.durationHours ?? null;
-        const mute = this.#store.proactivity.insertMute({
-          id: randomUUID(),
-          scopeKind: command.scopeKind,
-          scopeKey: command.scopeKey,
-          label: command.label,
-          expiresAt: duration === null
-            ? null : new Date(this.#clock.now().getTime() + duration * 60 * 60_000).toISOString(),
-          createdAt: nowIso,
+        // Withdraw without dismissOnce fingerprint suppression or cooldown: while the rule is
+        // active gate 1 blocks matching triggers; after expiry/revoke the same evidence may resurface.
+        const result = this.#store.proactivity.transaction(() => {
+          const updated = this.#store.proactivity.updateOfferStatus(offer.id, 'withdrawn', null);
+          if (!updated) return null;
+          const mute = this.#store.proactivity.createMute({
+            scopeKind: command.scopeKind,
+            scopeKey: command.scopeKey,
+            label: command.label,
+            durationHours: command.durationHours ?? null,
+          }, new Date(nowIso));
+          return { updated, mute };
         });
-        const updated = this.#store.proactivity.updateOfferStatus(offer.id, 'dismissed', nowIso);
-        if (!updated) return this.#failure('not_active', '这条主动提醒已经结束。');
-        return this.#respond(updated, 'muteCategory', { mute });
+        if (!result) return this.#failure('not_active', '这条主动提醒已经结束。');
+        return this.#respond(result.updated, 'muteCategory', { mute: result.mute });
       }
     }
   }
