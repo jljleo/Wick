@@ -103,7 +103,9 @@ test('A04-1 ElectronPowerAdapter 只观测 idle/锁屏/电池/休眠，绝不使
   monitor.emit('resume');
   assert.equal(adapter.snapshot().suspended, false);
   assert.equal(adapter.snapshot().onBattery, true);
-  assert.equal(interrupts.at(-1), 'user_active');
+  assert.equal(interrupts.at(-1), 'unlock', 'resume 必须细化为 unlock 供主动提醒零调用复核');
+  monitor.emit('unlock-screen');
+  assert.equal(interrupts.at(-1), 'unlock', 'unlock-screen 必须细化为 unlock');
 
   off();
   monitor.emit('suspend');
