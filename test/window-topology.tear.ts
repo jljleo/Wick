@@ -223,11 +223,11 @@ export default test<Act, Record<string, never>, { topology: typeof topologyHost 
     if (s.appHidden) {
       expect(s.panelVisible, 'app-hidden-panel-hidden').toEqual(false);
     }
-    // 5. 主窗聚焦时不得展示 hover_peek、approval 或 delivery
+    // 5. 主窗聚焦只抑制悬停预览；审批/交付/请缨是逐条待办，聚焦主窗也不得静默吞掉。
     if (s.mainFocused && !s.desktopControlActive) {
       assert(
-        s.surface !== 'hover_peek' && s.surface !== 'approval' && s.surface !== 'delivery',
-        'main-focus-suppresses-ambient-cards',
+        s.surface !== 'hover_peek',
+        'main-focus-suppresses-hover-peek',
         `mainFocused=true but surface=${s.surface}`,
       );
     }
