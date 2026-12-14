@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 (`ProactivityModule` 核心域、`v9 → v10` 增量迁移与门禁记账底座)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Scope & file ownership (when parallel or multi-agent):**
 - **Owned**: `src/electron/island-projector.ts`（新建纯函数 `projectIslandSurface` 与逐条已读辅助）、`src/electron/island-machine.ts`（保留几何/拖拽/点击穿透纯函数，表面优先级统一委托或并入 `IslandSurfaceProjector` 并新增 `'offer'` 表面）、`src/electron/delivery-observer.ts`（迁移/收口到 `IslandSurfaceProjector`，清理旧 `mainVisible` 一刀切清空）、`src/electron/window-topology.ts`（`CompanionWindowState` 接入 `projection` 与 `offer` 交互表面）、`src/electron/ipc-manifest.ts` / `src/electron/ipc-actions.ts` / `src/electron/host-app.ts`（仅 `companion:*` 逐条已读、聚焦任务追踪、`refine` 预填与投影同步）、`test/island-projector.test.ts`、`test/web-and-delivery.pbt.test.ts`、`test/companion-window.test.ts`、`test/window-topology.test.ts`。
