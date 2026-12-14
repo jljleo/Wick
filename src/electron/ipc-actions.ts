@@ -21,7 +21,8 @@ import type { DualWindowController } from './window-topology.ts';
 import { setCompanionHotkeyInputSchema,
   setCompanionDraftDirtyInputSchema, setAppPreferencesInputSchema,
   openMainWindowInputSchema, setCompanionStealthInputSchema, setCompanionMousePassthroughInputSchema,
-  setCompanionHoverInputSchema, setCompanionSurfaceInputSchema } from './window-topology.ts';
+  setCompanionHoverInputSchema, setCompanionSurfaceInputSchema,
+  companionDeliveryAckInputSchema, setCompanionFocusTaskInputSchema, companionOfferCollapseInputSchema } from './window-topology.ts';
 import { IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcManifestEntry, IpcMethod } from './ipc-manifest.ts';
 import {
@@ -152,7 +153,7 @@ export type VoiceIpcPort = {
 
 export interface IpcActionDependencies {
   lead: Workbench;
-  companion: Pick<DualWindowController, 'getState' | 'setHotkey' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'acknowledgeHandoff' | 'broadcastSync' | 'setStealth' | 'setMousePassthrough' | 'setHover' | 'handleSurface'>;
+  companion: Pick<DualWindowController, 'getState' | 'setHotkey' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'acknowledgeHandoff' | 'broadcastSync' | 'setStealth' | 'setMousePassthrough' | 'setHover' | 'handleSurface' | 'ackDelivery' | 'setFocusedTask' | 'collapseOffer'>;
   store: Store;
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
@@ -437,6 +438,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     return companion.setHotkey(input.hotkey);
   });
   register('setCompanionDraftDirty', setCompanionDraftDirtyInputSchema, input => companion.setDraftDirty(input.dirty));
+  register('ackCompanionDelivery', companionDeliveryAckInputSchema, input => companion.ackDelivery(input.taskId));
+  register('setCompanionFocusTask', setCompanionFocusTaskInputSchema, input => { companion.setFocusedTask(input.taskId); });
+  register('collapseCompanionOffer', companionOfferCollapseInputSchema, input => companion.collapseOffer(input.offerId));
   register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
   register('openMainWindow', openMainWindowInputSchema.optional(), async input => {
     const stagedImageIds = input?.handoff?.stagedImageIds;

@@ -5,9 +5,9 @@ import type {
   RespondBrowserPairingInput, RevokeBrowserPairingInput,
 } from '../browser/browser-bridge-contract.ts';
 import type {
-  AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionWindowState, MainWindowView,
-  OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
-  SetCompanionHoverInput, SetCompanionHotkeyInput, SetCompanionMousePassthroughInput,
+  AppTheme, CompanionDeliveryAckInput, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionOfferCollapseInput,
+  CompanionWindowState, MainWindowView, OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
+  SetCompanionFocusTaskInput, SetCompanionHoverInput, SetCompanionHotkeyInput, SetCompanionMousePassthroughInput,
   SetCompanionStealthInput, SetCompanionSurfaceInput, SettingsSection, WindowRole,
 } from './window-topology.ts';
 import type {
@@ -131,6 +131,9 @@ export interface GoalLeadApi {
   setCompanionSurface(input: SetCompanionSurfaceInput): Promise<CompanionWindowState>;
   setCompanionHotkey(input: SetCompanionHotkeyInput): Promise<CompanionWindowState>;
   setCompanionDraftDirty(input: SetCompanionDraftDirtyInput): Promise<void>;
+  ackCompanionDelivery(input: CompanionDeliveryAckInput): Promise<CompanionWindowState>;
+  setCompanionFocusTask(input: SetCompanionFocusTaskInput): Promise<void>;
+  collapseCompanionOffer(input: CompanionOfferCollapseInput): Promise<CompanionWindowState>;
   setAppPreferences(input: SetAppPreferencesInput): Promise<CompanionWindowState>;
   openMainWindow(input?: OpenMainWindowInput): Promise<void>;
   acknowledgeCompanionHandoff(input: { handoffId: string; ok?: boolean }): Promise<void>;

@@ -8,8 +8,12 @@ import {
   isInteractiveIslandSurface,
   requiresFullCanvasPointerCapture,
   resolveDisplayGeometry,
-  resolveIslandSurface,
 } from './island-machine.ts';
+import { projectIslandSurface } from './island-projector.ts';
+import type {
+  IslandPendingIntervention, IslandProjection, IslandProjectorInput, IslandRefineOfferContext, IslandTaskSnapshot,
+} from './island-projector.ts';
+import type { CommitmentRecord, OfferRecord } from '../core/proactivity-contract.ts';
 import { desktopControlBannerSchema, type DesktopControlBanner } from './companion-state.ts';
 import type { IslandDisplayGeometry, IslandDrawerTab, IslandSurface } from './island-machine.ts';
 import type { HelperDisplayMetrics, HelperDragState, HelperDragZone, HelperStatus } from './macos-helper-contract.ts';
@@ -94,6 +98,10 @@ export interface CompanionWindowState {
   theme: AppTheme;
   reduceMotion: boolean;
   desktopControl: DesktopControlBanner | null;
+  /** Single pure surface decision shared by host IPC, the island renderer and tests. */
+  projection: IslandProjection;
+  /** Set when an offer's `refine` action opens the island composer with its context prefilled. */
+  refineOfferContext?: IslandRefineOfferContext | null;
 }
 
 export const companionHandoffSchema = z.object({
@@ -153,6 +161,21 @@ export const setCompanionDraftDirtyInputSchema = z.object({
 }).strict();
 export type SetCompanionDraftDirtyInput = z.infer<typeof setCompanionDraftDirtyInputSchema>;
 
+export const companionDeliveryAckInputSchema = z.object({
+  taskId: z.uuid(),
+}).strict();
+export type CompanionDeliveryAckInput = z.infer<typeof companionDeliveryAckInputSchema>;
+
+export const setCompanionFocusTaskInputSchema = z.object({
+  taskId: z.uuid().nullable(),
+}).strict();
+export type SetCompanionFocusTaskInput = z.infer<typeof setCompanionFocusTaskInputSchema>;
+
+export const companionOfferCollapseInputSchema = z.object({
+  offerId: z.uuid(),
+}).strict();
+export type CompanionOfferCollapseInput = z.infer<typeof companionOfferCollapseInputSchema>;
+
 export const setAppPreferencesInputSchema = z.object({
   theme: appThemeSchema.optional(),
   reduceMotion: z.boolean().optional(),
@@ -186,6 +209,15 @@ export type CompanionEvent =
   };
 
 export const WINDOW_STATE_FILE = 'window-state.json';
+
+/** Content the host feeds from the workspace + proactivity store; island flags stay controller-owned. */
+export type IslandProjectionContent = {
+  tasks: readonly IslandTaskSnapshot[];
+  pendingInterventions?: readonly IslandPendingIntervention[];
+  activeOffers?: readonly OfferRecord[];
+  dueCommitments?: readonly CommitmentRecord[];
+  hasActiveTasks?: boolean;
+};
 
 export interface DualWindowScreenPort {
   getPrimaryDisplay(): DisplayDescriptor;
@@ -292,6 +324,10 @@ export class DualWindowController {
   private hasPendingIntervention = false;
   private pendingInterventionKey: string | null = null;
   private dismissedPendingKey: string | null = null;
+  private focusedTaskId: string | null = null;
+  private collapsedOfferIds: string[] = [];
+  private content: IslandProjectionContent | null = null;
+  private refineOfferContext: IslandRefineOfferContext | null = null;
   private helperStatus: HelperStatus = 'unsupported';
   private helperDisplays: HelperDisplayMetrics[] = [];
   private displays: DisplayDescriptor[] = [];
@@ -346,6 +382,10 @@ export class DualWindowController {
     this.hasPendingIntervention = false;
     this.pendingInterventionKey = null;
     this.dismissedPendingKey = null;
+    this.focusedTaskId = null;
+    this.collapsedOfferIds = [];
+    this.content = null;
+    this.refineOfferContext = null;
     this.theme = 'dark';
     this.reduceMotion = false;
     this.todoPanelOpen = undefined;
@@ -398,20 +438,47 @@ export class DualWindowController {
       ?? this.options.screen.getDisplayMatching(this.bounds);
   }
 
-  private currentSurface(): IslandSurface {
-    return resolveIslandSurface({
-      stealth: this.stealth,
-      desktopControlActive: this.desktopControl !== null,
-      voiceListeningActive: this.voiceListeningActive,
-      dragInWakeZone: this.dragInWakeZone,
-      drawerOpen: this.drawerOpen,
-      hasPendingIntervention: !this.mainFocused
-        && this.hasPendingIntervention
-        && this.pendingInterventionKey !== this.dismissedPendingKey,
-      hasUnreadDelivery: !this.mainFocused && this.unreadTaskIds.length > 0,
+  /**
+   * The projection is derived on demand from the host-fed content plus controller-owned island flags,
+   * so no stale surface can survive a state transition. Legacy `setEnvironment` scalars still work for
+   * callers that only track booleans (window-topology unit tests, minimal compositions).
+   */
+  private buildProjection(): IslandProjection {
+    const base: Omit<IslandProjectorInput, 'tasks' | 'pendingInterventions' | 'activeOffers' | 'dueCommitments' | 'hasActiveTasks'> = {
+      unreadTaskIds: this.unreadTaskIds,
+      focusedTaskId: this.focusedTaskId,
+      workbenchFocused: this.mainFocused,
+      collapsedOfferIds: this.collapsedOfferIds,
+      dismissedInterventionKey: this.dismissedPendingKey,
+      homeTaskId: this.homeTaskId,
+      island: {
+        stealth: this.stealth,
+        desktopControlActive: this.desktopControl !== null,
+        voiceListeningActive: this.voiceListeningActive,
+        dragInWakeZone: this.dragInWakeZone,
+        drawerOpen: this.drawerOpen,
+        hovering: this.hovering,
+      },
+    };
+    if (this.content) return projectIslandSurface({ ...base, ...this.content });
+    return projectIslandSurface({
+      ...base,
+      tasks: [],
+      pendingInterventions: this.hasPendingIntervention && this.pendingInterventionKey
+        ? [{
+          taskId: this.pendingInterventionKey.split(':')[0] ?? this.pendingInterventionKey,
+          title: '待处理',
+          summary: this.pendingInterventionKey,
+          interventionKey: this.pendingInterventionKey,
+        }]
+        : [],
+      activeOffers: [],
       hasActiveTasks: this.hasActiveTasks,
-      hovering: !this.mainFocused && this.hovering,
-    }).surface;
+    });
+  }
+
+  private currentSurface(): IslandSurface {
+    return this.buildProjection().surface;
   }
 
   getState(): CompanionWindowState {
@@ -421,8 +488,10 @@ export class DualWindowController {
       drawerOpen: this.drawerOpen, drawerTab: this.drawerTab, stealth: this.stealth,
       displayGeometry: { ...this.displayGeometry }, helperStatus: this.helperStatus,
       theme: this.theme, reduceMotion: this.reduceMotion, desktopControl: this.desktopControl && { ...this.desktopControl },
+      projection: this.buildProjection(),
       ...(this.commandTaskId ? { commandTaskId: this.commandTaskId } : {}),
       ...(this.unreadTaskIds.length ? { unreadTaskIds: [...this.unreadTaskIds] } : {}),
+      ...(this.refineOfferContext ? { refineOfferContext: { ...this.refineOfferContext } } : {}),
       ...(this.mainBounds ? { mainBounds: { ...this.mainBounds } } : {}),
       ...(this.todoPanelOpen !== undefined ? { todoPanelOpen: this.todoPanelOpen } : {}),
       ...(this.suggestionDismissed !== undefined ? { suggestionDismissed: this.suggestionDismissed } : {}),
@@ -434,6 +503,8 @@ export class DualWindowController {
     let changed = false;
     for (const id of taskIds) {
       if (!id || id === this.homeTaskId || this.unreadTaskIds.includes(id)) continue;
+      // The workbench is already looking at this task: per-item read consumes it immediately.
+      if (this.mainFocused && id === this.focusedTaskId) continue;
       this.unreadTaskIds.push(id);
       changed = true;
     }
@@ -444,9 +515,65 @@ export class DualWindowController {
 
   pruneUnreadTasks(activeTaskIds: Set<string>): CompanionWindowState {
     const next = this.unreadTaskIds.filter(id => id !== this.homeTaskId && activeTaskIds.has(id));
-    if (next.length === this.unreadTaskIds.length) return this.getState();
+    const focusedStillActive = this.focusedTaskId === null || activeTaskIds.has(this.focusedTaskId);
+    if (next.length === this.unreadTaskIds.length && focusedStillActive) return this.getState();
     this.unreadTaskIds = next;
+    if (!focusedStillActive) this.focusedTaskId = null;
     this.applyMousePassthrough();
+    return this.notify();
+  }
+
+  getFocusedTaskId(): string | null { return this.focusedTaskId; }
+
+  /** Per-item read acknowledgement: only the named task's unread delivery disappears. */
+  ackDelivery(taskId: string): CompanionWindowState {
+    if (!this.removeUnread([taskId])) return this.getState();
+    this.applyMousePassthrough();
+    return this.notify();
+  }
+
+  /** Workbench focus marks that task read; other tasks' unread deliveries survive untouched. */
+  setFocusedTask(taskId: string | null): CompanionWindowState {
+    const next = taskId && taskId !== this.homeTaskId ? taskId : null;
+    const focusChanged = this.focusedTaskId !== next;
+    this.focusedTaskId = next;
+    const unreadChanged = next ? this.removeUnread([next]) : false;
+    if (!focusChanged && !unreadChanged) return this.getState();
+    this.applyMousePassthrough();
+    return this.notify();
+  }
+
+  /** Tier-1 auto-popup collapse; never mutates mutes and never drops the queued offer. */
+  collapseOffer(offerId: string): CompanionWindowState {
+    if (this.collapsedOfferIds.includes(offerId)) return this.getState();
+    this.collapsedOfferIds = [...this.collapsedOfferIds, offerId];
+    return this.notify();
+  }
+
+  /** Host data feed: task summaries, pending interventions, active offers and due commitments. */
+  setIslandContent(input: IslandProjectionContent): CompanionWindowState {
+    const before = this.buildProjection();
+    const activeIds = new Set(input.tasks.filter(task => !task.archivedAt).map(task => task.id));
+    this.content = {
+      tasks: [...input.tasks],
+      pendingInterventions: input.pendingInterventions ? [...input.pendingInterventions] : undefined,
+      activeOffers: input.activeOffers ? [...input.activeOffers] : [],
+      dueCommitments: input.dueCommitments ? [...input.dueCommitments] : [],
+      hasActiveTasks: input.hasActiveTasks,
+    };
+    if (this.focusedTaskId && !activeIds.has(this.focusedTaskId)) this.focusedTaskId = null;
+    const offerIds = new Set((input.activeOffers ?? []).map(offer => offer.id));
+    this.collapsedOfferIds = this.collapsedOfferIds.filter(id => offerIds.has(id));
+    if (this.refineOfferContext && !offerIds.has(this.refineOfferContext.offerId)) this.refineOfferContext = null;
+    const after = this.buildProjection();
+    if (JSON.stringify(before) === JSON.stringify(after)) return this.getState();
+    this.applyMousePassthrough();
+    return this.notify();
+  }
+
+  setRefineOfferContext(context: IslandRefineOfferContext | null): CompanionWindowState {
+    if (JSON.stringify(this.refineOfferContext) === JSON.stringify(context)) return this.getState();
+    this.refineOfferContext = context ? { ...context } : null;
     return this.notify();
   }
 
@@ -552,7 +679,7 @@ export class DualWindowController {
   handleSurface(input: SetCompanionSurfaceInput): CompanionWindowState {
     const value = setCompanionSurfaceInputSchema.parse(input);
     if (value.clearUnreadTaskIds?.length) this.removeUnread(value.clearUnreadTaskIds);
-    const surfaceBefore = this.currentSurface();
+    const focusBefore = this.buildProjection().focusCard;
     const explicitFocus = (value.action === 'open_drawer' || value.action === 'open_preview') && value.focus === true;
     if (explicitFocus) {
       this.dismissedPendingKey = null;
@@ -566,8 +693,8 @@ export class DualWindowController {
       }
     }
     if (value.action === 'collapse') {
-      if (!this.mainFocused && surfaceBefore === 'approval' && this.pendingInterventionKey) {
-        this.dismissedPendingKey = this.pendingInterventionKey;
+      if (!this.mainFocused && focusBefore?.kind === 'approval') {
+        this.dismissedPendingKey = focusBefore.interventionKey;
       }
       this.passthroughRequested = true;
       this.drawerOpen = false;
@@ -597,8 +724,8 @@ export class DualWindowController {
       this.dragInWakeZone = false;
       this.removeUnread([value.taskId]);
     } else {
-      if (!this.mainFocused && surfaceBefore === 'approval' && this.pendingInterventionKey) {
-        this.dismissedPendingKey = this.pendingInterventionKey;
+      if (!this.mainFocused && focusBefore?.kind === 'approval') {
+        this.dismissedPendingKey = focusBefore.interventionKey;
       }
       this.passthroughRequested = true;
       this.drawerOpen = false;
@@ -606,7 +733,8 @@ export class DualWindowController {
       this.commandTaskId = null;
       this.setHoveringFlag(false);
       this.dragInWakeZone = false;
-      if (!value.clearUnreadTaskIds) this.removeUnread();
+      // Dismissing a delivery consumes only that item; other unread tasks stay in the queue.
+      if (!value.clearUnreadTaskIds && focusBefore?.kind === 'delivery') this.removeUnread([focusBefore.taskId]);
       this.options.onSummonTarget?.(false);
     }
     this.syncPanelVisibility();
