@@ -60,6 +60,20 @@ function serverFor(logRoot: string): McpRuntimeServer {
   };
 }
 
+/** Same tool surface, but the child sleeps before completing `initialize`. */
+function slowServerFor(logRoot: string): McpRuntimeServer {
+  const base = transportFor(logRoot);
+  const transport = {
+    ...base,
+    env: { ...base.env, MCP_FIXTURE_CONNECT_DELAY_MS: '300' },
+  };
+  return {
+    id: 'tear-slow', name: 'TEAR Slow Fixture', slug: 'tear_slow', enabled: true, status: 'trusted',
+    transport, trustedTools: [], disabledTools: [],
+    fingerprint: mcpFingerprint({ transport, tools: globalTools }),
+  };
+}
+
 type Decision = 'approve' | 'approve_persistent' | 'reject' | 'cancel' | 'shutdown';
 
 type Act =
@@ -68,7 +82,7 @@ type Act =
   | { op: 'command'; decision: Exclude<Decision, 'approve_persistent'> }
   | { op: 'mcp_read' }
   | { op: 'mcp_write'; decision: 'approve' | 'reject' | 'cancel' | 'shutdown' }
-  | { op: 'mcp_race'; mode: 'reap_close' | 'disable_call' | 'shutdown_call' };
+  | { op: 'mcp_race'; mode: 'reap_close' | 'disable_call' | 'shutdown_call' | 'close_during_connect' };
 
 type Reply = { ok: boolean; op: Act['op']; outcome: string };
 
@@ -404,8 +418,22 @@ class Harness {
     return { ok: true, op: 'mcp_write', outcome: after > before ? 'executed' : 'blocked' };
   }
 
-  private async mcpRace(mode: 'reap_close' | 'disable_call' | 'shutdown_call'): Promise<Reply> {
+  private async mcpRace(mode: 'reap_close' | 'disable_call' | 'shutdown_call' | 'close_during_connect'): Promise<Reply> {
     await this.pool.closeAll();
+    if (mode === 'close_during_connect') {
+      const slow = slowServerFor(this.logRoot);
+      const startCount = async () => (await readFile(join(this.logRoot, 'starts.log'), 'utf8').catch(() => ''))
+        .split('\n').filter(Boolean).length;
+      const before = await startCount();
+      const connecting = this.pool.ensure(slow, slow.fingerprint!);
+      for (let attempt = 0; attempt < 100 && await startCount() === before; attempt += 1) await sleep(5);
+      const closing = this.pool.closeAll();
+      await assertStrict.rejects(() => connecting, /连接已关闭/);
+      await closing;
+      assertStrict.equal(this.pool.connectedCount(), 0, 'closeAll during connect must not register the child');
+      this.mcpConnections = 0;
+      return { ok: true, op: 'mcp_race', outcome: mode };
+    }
     const controller = new AbortController();
     const run = this.taskRun(controller.signal);
     const first = await this.mcp.execute(run, { toolName: READ_PROXY, arguments: { text: 'warm' } });
@@ -491,6 +519,7 @@ export default test<Act, Record<string, never>, { harness: typeof harnessHost }>
       choice<Act>({ op: 'mcp_race', mode: 'reap_close' }, 1),
       choice<Act>({ op: 'mcp_race', mode: 'disable_call' }, 1),
       choice<Act>({ op: 'mcp_race', mode: 'shutdown_call' }, 1),
+      choice<Act>({ op: 'mcp_race', mode: 'close_during_connect' }, 1),
     ];
   },
   act(w, action) {

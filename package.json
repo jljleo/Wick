@@ -30,7 +30,8 @@
     "test:pbt": "node --test test/*.pbt.test.ts",
     "test:tear": "BUN_OPTIONS=\"${BUN_OPTIONS:-} --preload $PWD/test/bun-node-sqlite-preload.mjs\" tear test test/*.tear.ts --runs 300 && npm run test:pbt",
     "pretest": "npm run build",
-    "test": "npm run test:ui && node --test --test-concurrency=1 --test-timeout=180000 test/*.test.ts test/*.test.js"
+    "test": "npm run test:ui && node --test --test-concurrency=1 --test-timeout=180000 test/*.test.ts test/*.test.js",
+    "test:all": "npm test && npm run test:tear"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.6.0",

@@ -368,6 +368,8 @@ const consoleErrors = [];
 const pageErrors = [];
 const shots = [];
 let app;
+let main;
+let companion;
 
 try {
   app = await electron.launch({ executablePath: electronPath, args: [appDir], env });
@@ -380,8 +382,8 @@ try {
   await app.evaluate(({ dialog }, filePath) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
   }, fileContextFixture);
-  const main = pages.find(p => p.url().includes('window=main'));
-  const companion = pages.find(p => p.url().includes('window=companion'));
+  main = pages.find(p => p.url().includes('window=main'));
+  companion = pages.find(p => p.url().includes('window=companion'));
   assert.ok(main, 'Main Electron window not found');
   assert.ok(companion, 'Companion Electron window not found');
   main.on('pageerror', err => pageErrors.push(err.message));
@@ -1142,7 +1144,8 @@ try {
       shots.push(quickLookShot);
       await main.locator('.quick-look-body').evaluate(element => { element.scrollTop = element.scrollHeight; });
       await main.getByText('本地文件', { exact: true }).waitFor({ state: 'visible' });
-      await main.getByText('command-demo.log', { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 });
+      const commandLogRow = main.locator('.artifact-gallery li').filter({ hasText: 'command-demo.log' }).first();
+      await commandLogRow.waitFor({ state: 'visible', timeout: 8000 });
       const restoreButton = main.getByRole('button', { name: '恢复 plan.md 的改前版本' });
       await restoreButton.waitFor({ state: 'visible', timeout: 8000 });
       const filesShot = join(opts.outDir, `workbench-artifact-files-${theme}.png`);
@@ -1433,6 +1436,32 @@ try {
     consoleErrors,
     pageErrors,
   }, null, 2));
+} catch (error) {
+  // Keep the failure diagnosable: a timeout otherwise leaves only Playwright's locator log.
+  const prefix = `failure-${themes[0] ?? 'unknown'}`;
+  const failure = {
+    ok: false,
+    outDir: opts.outDir,
+    size: `${opts.width}x${opts.height}`,
+    themes,
+    shots,
+    consoleErrors,
+    pageErrors,
+    error: error instanceof Error
+      ? { name: error.name, message: error.message, stack: error.stack }
+      : { name: typeof error, message: String(error) },
+  };
+  await writeFile(join(opts.outDir, `${prefix}.json`), `${JSON.stringify(failure, null, 2)}\n`).catch(() => {});
+  for (const [name, page] of [['main', main], ['companion', companion]]) {
+    if (!page) continue;
+    await page.screenshot({ path: join(opts.outDir, `${prefix}-${name}.png`) }).catch(() => {});
+    const html = await page.content().catch(() => '');
+    if (html) await writeFile(join(opts.outDir, `${prefix}-${name}.html`), html).catch(() => {});
+    const text = await page.locator('body').innerText().catch(() => '');
+    if (text) await writeFile(join(opts.outDir, `${prefix}-${name}.txt`), text).catch(() => {});
+  }
+  console.error(`smoke failed; diagnostics written to ${join(opts.outDir, `${prefix}.json`)}`);
+  throw error;
 } finally {
   // 断言失败时也必须收掉 Electron / helper / worker：它们持有 workRoot 里的 profile。
   await app?.close().catch(() => {});

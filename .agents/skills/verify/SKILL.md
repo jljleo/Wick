@@ -43,8 +43,10 @@ Run `npm run doctor` first whenever anything looks off (helper missing, permissi
 
 ## Evidence
 
-- Save artifacts under `work/verify-evidence/<run-id>/` (gitignored, outside the harness temp root) and capture stdout JSON + stderr. Use `--silent` so the capture is pure JSON (plain `npm run` prepends its script banner and breaks `JSON.parse`):
+- Save artifacts under `work/verify-evidence/<run-id>/` (gitignored, outside the harness temp root) and capture stdout JSON + stderr. Create the evidence root first; the shell opens the redirect before the harness can create it. Use `--silent` so the capture is pure JSON (plain `npm run` prepends its script banner and breaks `JSON.parse`):
+  `mkdir -p work/verify-evidence`
   `npm run --silent smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID > work/verify-evidence/$RUN_ID-smoke-stdout.json 2> work/verify-evidence/$RUN_ID-smoke-stderr.log`
+- On failure the harness writes `failure-<theme>.json`, `failure-<theme>-main.png/.html/.txt` and the same for the island before closing Electron; read those first instead of re-running blindly.
 - Valid proof requires exit code 0, stdout JSON `ok: true` with non-empty `shots` and empty `consoleErrors`/`pageErrors`, and surviving `<surface>-<theme>.png` files.
 - Visually inspect full-resolution `*-dark.png` and `*-light.png` screenshots (delegate to a read-only sub-agent when >3 images, per `CODING_STANDARDS.md` §三.11) and cite the preset + feature file in the `Verified:` report.
 

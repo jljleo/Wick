@@ -22,7 +22,7 @@ Preconditions:
 - `npm run build` has succeeded and `dist/electron/main.mjs` exists.
 - Preset is `cognition` or `all` (the seeded preference, inference, attention, and last-report fixtures exist only for these presets).
 
-- **Open the panel.** Run `npm run smoke:ui -- --preset cognition --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-workbench]` then the `WALLA 眼中的我` button.
+- **Open the panel.** Run `npm run --silent smoke:ui -- --preset cognition --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-workbench]` then the `WALLA 眼中的我` button.
 - **Sources and controls render.** `你告诉我的`, `我推测的`, and `现在整理` become visible; `cognition-<theme>.png` captures the panel.
 - **Inferred view is reachable.** The harness selects the `我推测的` source tab, waits for the active tab state and the `清空推测` button, and captures `cognition-inferred-<theme>.png`; 52 explicit cards must not hide that entry point.
 - **Controls are operable.** From the inferred view it opens the edit form, opens the remove confirmation (asserting the L1 wording), and opens `清空推测`, cancelling each without mutating the seeded rows.

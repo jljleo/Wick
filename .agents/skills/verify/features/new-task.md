@@ -23,7 +23,7 @@ Preconditions:
 - The `onboarding` preset's empty database is in effect (the harness deletes its seeded DB for this preset only).
 - No other smoke run is active (serial macOS rule).
 
-- **Empty state.** Run `npm run smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The `WALLA · 专属对话` heading and the `walla-buddy-svg` illustration are visible, the document has no horizontal overflow, and `workbench-empty-dark.png` is captured.
+- **Empty state.** Run `npm run --silent smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The `WALLA · 专属对话` heading and the `walla-buddy-svg` illustration are visible, the document has no horizontal overflow, and `workbench-empty-dark.png` is captured.
 - **Open composer.** The harness clicks `[data-testid=create-task]`; the `任务消息` textarea appears and is the focused element, and no `任务标题` field exists (`workbench-new-task-dark.png`).
 - **Draft enables send.** Fill the composer with `整理当前页面的重点与行动项`; the `.workbench-primary` button becomes enabled (`workbench-new-task-active-dark.png`). Sending is not driven in this preset — enablement is the observable end state.
 - **File Context entry.** The composer shows `文件`/`文件夹`; the harness stubs only `dialog.showOpenDialog` to return a real temp `file-context-demo.md`, clicks `文件`, asserts the chip label/`只读` and the remove button inside the viewport, then removes it. No new-task screenshot is taken after the mocked picker (Playwright main-window screenshot can hang); the DOM/viewport assertion is the live proof and RTL covers file-only send.
