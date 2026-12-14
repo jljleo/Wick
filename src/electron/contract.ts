@@ -37,6 +37,10 @@ import type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
 } from '../core/cognition-contract.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
+import type {
+  MuteScopeKind, OfferHostOutcome, OfferResponseAction, ProactivityActiveState,
+} from '../core/proactivity-contract.ts';
+import type { ProactivitySettings, ProactivitySettingsPatch } from '../core/proactivity-settings.ts';
 import type { McpSnapshot, McpTestResult, McpUpsertInput } from '../mcp/mcp-contract.ts';
 
 export type {
@@ -66,6 +70,10 @@ export type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
 } from '../core/cognition-contract.ts';
 export type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
+export type {
+  MuteScopeKind, OfferHostOutcome, OfferResponseAction, ProactivityActiveState,
+} from '../core/proactivity-contract.ts';
+export type { ProactivitySettings, ProactivitySettingsPatch } from '../core/proactivity-settings.ts';
 export type BrowserTarget = FocusBrowserTabInput;
 export type OpenExternalUrlInput = { url: string };
 export type TestProviderConnectionInput = { provider: string; model: string };
@@ -177,6 +185,20 @@ export interface GoalLeadApi {
   cognitionApplyAction(input: CognitionActionCommand): Promise<CognitionActionResult>;
   cognitionUpdateSettings(input: CognitionSettingsPatch): Promise<CognitionSettings>;
   cognitionTriggerDream(): Promise<DreamRunReport>;
+  proactivityState(): Promise<ProactivityActiveState>;
+  proactivityUpdateSettings(input: ProactivitySettingsPatch): Promise<ProactivitySettings>;
+  proactivityCancelCommitment(input: { commitmentId: string }): Promise<ProactivityActiveState>;
+  proactivityRespondOffer(input: {
+    offerId: string;
+    action: OfferResponseAction;
+  }): Promise<{ snapshot: ProactivityActiveState; outcome: OfferHostOutcome }>;
+  proactivityCreateMute(input: {
+    scopeKind: MuteScopeKind;
+    scopeKey: string;
+    label: string;
+    durationHours?: number | null;
+  }): Promise<ProactivityActiveState>;
+  proactivityRevokeMute(input: { muteId: string }): Promise<ProactivityActiveState>;
   mcpList(): Promise<McpSnapshot>;
   mcpUpsert(input: McpUpsertInput): Promise<McpSnapshot>;
   mcpImportJson(input: { json: string }): Promise<McpSnapshot>;
@@ -189,4 +211,5 @@ export interface GoalLeadApi {
   onCompanionEvent(listener: (event: CompanionEvent) => void): () => void;
   onVoiceState(listener: (state: VoiceStateSnapshot) => void): () => void;
   onVoiceTranscriptDraft(listener: (draft: VoiceTranscriptDraftEvent) => void): () => void;
+  onProactivityChanged(listener: (state: ProactivityActiveState) => void): () => void;
 }
