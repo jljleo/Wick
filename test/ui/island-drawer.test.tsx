@@ -501,23 +501,24 @@ describe('WALLA island drawer', () => {
     await waitFor(() => expect(screen.getByTestId('companion-command-input')).toHaveValue('保留草稿'));
   });
 
-  test('非图片投喂提示显示在抽屉中且可关闭', async () => {
+  test('非图片投喂成为只读本地文件 Context 并在抽屉中提示', async () => {
     const fake = new FakeGoalLeadBridge();
     configure(fake);
     fake.companionState.surface = 'drop_zone';
     await mountCompanion(fake);
 
     fireEvent.drop(screen.getByTestId('island-drop-zone'), {
-      dataTransfer: fileTransfer([new File(['说明'], '说明.txt', { type: 'text/plain' })]),
+      dataTransfer: fileTransfer([Object.assign(new File(['说明'], '说明.txt', { type: 'text/plain' }), { path: '/tmp/说明.txt' })]),
     });
-    expect(await screen.findByText(/未投喂非图片文件：说明\.txt/)).toBeInTheDocument();
+    expect(await screen.findByText(/已附带只读本地文件：说明\.txt/)).toBeInTheDocument();
     expect(fake.recordCalls('stageImageAttachment')).toHaveLength(0);
+    expect(fake.recordCalls('stageFileContext')).toHaveLength(1);
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([
       { action: 'open_drawer', tab: 'chat', focus: true },
     ]);
 
     await userEvent.click(screen.getByRole('button', { name: '关闭投喂提示' }));
-    expect(screen.queryByText(/未投喂非图片文件/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/已附带只读本地文件/)).not.toBeInTheDocument();
   });
 
   test('换行、六张图、窗口列表、模型选择器与图片预览全程不改变 OS 窗口', async () => {
@@ -597,6 +598,26 @@ describe('WALLA island drawer', () => {
     expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]);
     expect(screen.getByRole('combobox', { name: '发送目标' })).toHaveTextContent('Home 专属对话');
     expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]);
+  });
+
+  test('文件 Context 随在工作台展开交接并只在 ACK 后清空岛内芯片', async () => {
+    const fake = new FakeGoalLeadBridge();
+    configure(fake);
+    await mountCompanion(fake);
+    await act(async () => {
+      await useAppStore.getState().stageFileContextPaths('companion', ['/tmp/handoff-notes.md']);
+    });
+    expect(await screen.findByText('handoff-notes.md')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+
+    await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(1));
+    const input = fake.recordCalls('openMainWindow')[0]?.[0] as OpenMainWindowInput;
+    expect(input.handoff?.stagedFileContextIds).toEqual([expect.any(String)]);
+    expect(screen.getByText('handoff-notes.md')).toBeInTheDocument();
+
+    await act(async () => { await fake.acknowledgeCompanionHandoff({ handoffId: handoffId(fake), ok: true }); });
+    await waitFor(() => expect(screen.queryByText('handoff-notes.md')).not.toBeInTheDocument());
+    expect(useAppStore.getState().fileContexts.companion?.items).toEqual([]);
   });
 
   test('交接 10 秒超时保留草稿，迟到 ACK 不得清理新交接', async () => {

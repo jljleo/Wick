@@ -31,6 +31,7 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
   const [answersMap, setAnswersMap] = useState<Record<string, AnswerState>>({});
   const [error, setError] = useState('');
   const [escapeHint, setEscapeHint] = useState(false);
+  const [grantScope, setGrantScope] = useState<'task' | 'persistent'>('task');
   const escapeArmedUntil = useRef(0);
   const [busy, setBusy] = useState(false);
   const dirtyCallback = useRef(onDraftDirtyChange);
@@ -52,6 +53,9 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
   const pendingKey = pending
     ? `${pending.taskId}:${pending.sessionId}:${pending.requestId ?? pending.planId ?? pending.kind}`
     : '';
+  const grantScopes = pending?.kind === 'approval' ? pending.grantScopeOptions ?? [] : [];
+  const showGrantScope = grantScopes.includes('task') && grantScopes.includes('persistent');
+  const selectedGrantScope = grantScopes.includes(grantScope) ? grantScope : grantScopes[0];
 
   useEffect(() => {
     dirtyCallback.current?.(draftsDirty);
@@ -60,6 +64,11 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
 
   useEffect(() => {
     setError('');
+  }, [pendingKey]);
+
+  // Every Folder Grant card starts from the task-only scope; never inherit a previous card's choice.
+  useEffect(() => {
+    setGrantScope('task');
   }, [pendingKey]);
 
   useEffect(() => {
@@ -235,9 +244,39 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
 
         {pending?.kind === 'approval' && pending.approvalId && (
           <div className="island-approval-details">
+            {pending.detailLines?.length ? (
+              <ul className="island-approval-lines" aria-label="审批详情">
+                {pending.detailLines.map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}
+              </ul>
+            ) : null}
             <p className="island-card-detail">目标应用：{pending.targetApp}</p>
             {pending.targetElement && <p className="island-card-detail">目标元素：{pending.targetElement}</p>}
             <p className="island-card-detail">风险：{pending.riskReason}</p>
+            {pending.sandboxWarning && (
+              <p className="island-approval-warning" role="note">{pending.sandboxWarning}</p>
+            )}
+            {showGrantScope && (
+              <div className="island-scope-choice" role="group" aria-label="授权范围">
+                <button
+                  type="button"
+                  className="island-button is-compact"
+                  aria-pressed={grantScope === 'task'}
+                  disabled={busy}
+                  onClick={() => setGrantScope('task')}
+                >
+                  仅本次任务
+                </button>
+                <button
+                  type="button"
+                  className="island-button is-compact"
+                  aria-pressed={grantScope === 'persistent'}
+                  disabled={busy}
+                  onClick={() => setGrantScope('persistent')}
+                >
+                  长期授权
+                </button>
+              </div>
+            )}
             <div className="island-card-actions">
               <button
                 type="button"
@@ -261,6 +300,7 @@ export function IslandApprovalCard({ onDraftDirtyChange }: IslandApprovalCardPro
                   sessionId: pending.sessionId,
                   approvalId: pending.approvalId!,
                   approved: true,
+                  ...(selectedGrantScope ? { grantScope: selectedGrantScope } : {}),
                 }))}
               >
                 <Check size={12} strokeWidth={1.8} aria-hidden="true" />

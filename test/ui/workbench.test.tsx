@@ -543,9 +543,31 @@ describe('WALLA workbench', () => {
     expect(screen.getByText('目标元素：发送按钮')).toBeInTheDocument();
     expect(screen.getByText('风险：会提交表单')).toBeInTheDocument();
     expect(screen.queryByText(/永久/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '仅本次任务' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '长期授权' })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '批准本次' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
       { taskId: task.id, sessionId, approvalId, approved: true },
+    ]));
+  });
+
+  test('Folder Grant 审批在工作台展示详情与告警，并透传长期授权范围', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const sessionId = crypto.randomUUID(); const approvalId = crypto.randomUUID();
+    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'WALLA', request: null, plan: null,
+      approval: { approvalId, phase: 'requested', capability: 'folder_grant', actionSummary: '授予写入 Documents/项目',
+        targetApp: 'Finder', riskReason: '需要写入用户目录',
+        detailLines: ['路径：~/Documents/项目', '可写范围：项目目录及其子目录'],
+        sandboxWarning: '当前环境无法启用 OS 沙箱，请确认命令来源。',
+        grantScopeOptions: ['task', 'persistent'] } }] });
+    await mount(fake, task.id);
+    expect(await screen.findByText('路径：~/Documents/项目')).toBeInTheDocument();
+    expect(screen.getByText('当前环境无法启用 OS 沙箱，请确认命令来源。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '仅本次任务' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: '长期授权' }));
+    await userEvent.click(screen.getByRole('button', { name: '批准本次' }));
+    await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
+      { taskId: task.id, sessionId, approvalId, approved: true, grantScope: 'persistent' },
     ]));
   });
 
@@ -757,6 +779,25 @@ describe('WALLA workbench', () => {
     await userEvent.click(screen.getByRole('button', { name: /原任务/ }));
     expect(await screen.findByLabelText('任务标题')).toHaveValue('原任务');
     expect(screen.getByLabelText('任务消息')).toHaveValue('原任务草稿');
+  });
+
+  test('伴侣 handoff 把已暂存文件 Context 也 adopt 到目标草稿', async () => {
+    const fake = new FakeGoalLeadBridge(); configure(fake);
+    await mount(fake);
+    const staged = await fake.stageFileContext({ scope: 'companion', paths: ['/tmp/handoff-notes.md'] });
+    const fileId = staged.items[0]!.id;
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench',
+      handoff: { text: '', taskId: null, handoffId: crypto.randomUUID(), stagedFileContextIds: [fileId] },
+    }));
+
+    expect(await screen.findByText('handoff-notes.md')).toBeInTheDocument();
+    await waitFor(() => expect(fake.recordCalls('adoptFileContext').at(-1)).toEqual([{
+      ids: [fileId], scope: 'workbench',
+    }]));
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
+      { handoffId: expect.any(String), ok: true },
+    ]));
   });
 
   test('P1-B：伴侣空草稿选择新建任务时打开空白新任务输入框', async () => {

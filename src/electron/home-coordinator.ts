@@ -36,7 +36,8 @@ export class HomeCoordinator {
   }
 
   async sendHomeMessage(input: {
-    text: string; requestId?: string; stagedImageIds?: string[]; surface?: AutoContextEntrySurface;
+    text: string; requestId?: string; stagedImageIds?: string[]; stagedFileContextIds?: string[];
+    surface?: AutoContextEntrySurface;
   }): Promise<{
     detail: HomeDetail;
     dispatchedTaskIds: string[];
@@ -51,6 +52,7 @@ export class HomeCoordinator {
       text: input.text,
       requestId: input.requestId,
       stagedImageIds: auto?.stagedImageIds ?? input.stagedImageIds,
+      stagedFileContextIds: input.stagedFileContextIds,
       autoRuntimeContext: auto?.runtimeContextBlock ?? undefined,
     });
     return {
@@ -71,7 +73,8 @@ export interface HomeCoordinatorPort {
   ensureMigrated(): TaskSummary;
   getHomeDetail(): HomeDetail;
   sendHomeMessage(input: {
-    text: string; requestId?: string; stagedImageIds?: string[]; surface?: AutoContextEntrySurface;
+    text: string; requestId?: string; stagedImageIds?: string[]; stagedFileContextIds?: string[];
+    surface?: AutoContextEntrySurface;
   }): Promise<{
     detail: HomeDetail;
     dispatchedTaskIds: string[];

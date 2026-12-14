@@ -5,7 +5,8 @@ import { formatUiError } from '../lib/errors.ts';
 import type { CompanionHandoff, SettingsSection } from '../../electron/contract.ts';
 import { ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
-import { ImageContextBar } from '../components/ImageContextBar.tsx';
+import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
+import { FileContextBar } from '../components/FileContextBar.tsx';
 import { VoiceInputButton } from '../components/VoiceInputButton.tsx';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Button } from '../components/ui/button.tsx';
@@ -23,6 +24,7 @@ type LocalDraftTask = {
   text: string;
   taskId?: string;
   stagedImageIds?: string[];
+  stagedFileContextIds?: string[];
 };
 
 type HandoffTarget =
@@ -34,8 +36,8 @@ type PendingHandoff = { handoff: CompanionHandoff; target: HandoffTarget; origin
 
 // 待确认条要让用户核对交接的文字与附件，两类都要显示。
 function describeHandoff(handoff: CompanionHandoff): string {
-  const imageCount = handoff.stagedImageIds?.length ?? 0;
-  return [handoff.text.trim(), imageCount > 0 ? `含 ${imageCount} 个附件` : ''].filter(Boolean).join(' · ');
+  const count = (handoff.stagedImageIds?.length ?? 0) + (handoff.stagedFileContextIds?.length ?? 0);
+  return [handoff.text.trim(), count > 0 ? `含 ${count} 个附件` : ''].filter(Boolean).join(' · ');
 }
 
 export interface WorkbenchViewProps {
@@ -60,12 +62,17 @@ export function WorkbenchView({
   const companionHandoff = useAppStore(state => state.companionHandoff);
   const consumeCompanionHandoff = useAppStore(state => state.consumeCompanionHandoff);
   const adoptStagedImages = useAppStore(state => state.adoptStagedImages);
+  const adoptFileContext = useAppStore(state => state.adoptFileContext);
+  const clearFileContextsForScope = useAppStore(state => state.clearFileContextsForScope);
   const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const stageFileContextFiles = useAppStore(state => state.stageFileContextFiles);
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const reduceMotion = useAppStore(state => state.companionState?.reduceMotion ?? false);
   const localScope: ScreenInputScope = 'draft';
   const localScreenContext = useAppStore(state => state.screenContexts[localScope]);
   const localImages = localScreenContext?.stagedImages ?? [];
+  const localFileContext = useAppStore(state => state.fileContexts[localScope]);
+  const localFileIds = (localFileContext?.items ?? []).map(item => item.id);
   const selected = workspace?.tasks.find(task => task.id === selectedTaskId);
   const cognitionOpen = useAppStore(state => state.cognitionOpen);
   const openCognition = useAppStore(state => state.openCognition);
@@ -105,6 +112,12 @@ export function WorkbenchView({
     for (const image of staged) void getDesktopApi().discardStagedImage({ id: image.id }).catch(() => {});
   };
 
+  const discardScopeFiles = (scope: ScreenInputScope) => {
+    const staged = useAppStore.getState().fileContexts[scope]?.items ?? [];
+    clearFileContextsForScope(scope);
+    for (const item of staged) void getDesktopApi().discardFileContext({ id: item.id }).catch(() => {});
+  };
+
   const resolveHandoffTarget = (handoff: CompanionHandoff): HandoffTarget => {
     if (handoff.newTask) return { kind: 'new_task' };
     const taskId = handoff.taskId !== undefined ? handoff.taskId : selectedTaskId;
@@ -132,16 +145,25 @@ export function WorkbenchView({
   const applyHandoff = async (handoff: CompanionHandoff, target: HandoffTarget, replace: boolean): Promise<boolean | 'stale'> => {
     const generation = ++handoffGeneration.current;
     const incomingIds = handoff.stagedImageIds ?? [];
+    const incomingFileIds = handoff.stagedFileContextIds ?? [];
     const scope = handoffScope(target);
-    // 用纯文字替换已有草稿时附件也跟着换；有新增附件时由 adoptStagedImages 把旧图一并交还。
+    // 用纯文字替换已有草稿时附件也跟着换；有新增附件时由 adopt* 把旧附件一并交还。
     if (replace && !incomingIds.length) discardScopeImages(scope);
+    if (replace && !incomingFileIds.length) {
+      const existing = useAppStore.getState().fileContexts[scope]?.items ?? [];
+      clearFileContextsForScope(scope);
+      for (const item of existing) void getDesktopApi().discardFileContext({ id: item.id }).catch(() => {});
+    }
     const adopted = incomingIds.length ? await adoptStagedImages(scope, incomingIds) : true;
+    const adoptedFiles = incomingFileIds.length
+      ? await adoptFileContext(scope, incomingFileIds, undefined, replace)
+      : true;
     // 附件装载期间可能又来了更新的交接：旧交接不得再写草稿，也不得回报成功。
     if (generation !== handoffGeneration.current) {
       await acknowledgeHandoff(handoff.handoffId, false);
       return 'stale';
     }
-    if (!adopted) {
+    if (!adopted || !adoptedFiles) {
       await acknowledgeHandoff(handoff.handoffId, false);
       return false;
     }
@@ -155,7 +177,7 @@ export function WorkbenchView({
       setPermanentDraft({
         text: handoff.text,
         targetId: null,
-        todo: incomingIds.length > 0,
+        todo: incomingIds.length > 0 || incomingFileIds.length > 0,
       });
     } else if (target.kind === 'task') {
       localDraftRef.current = null;
@@ -166,7 +188,7 @@ export function WorkbenchView({
     } else {
       if (selectedTaskId !== null) onSelectTask(null);
       // 替换草稿等于换了一份新草稿：不复用上一份已创建的 taskId，避免再次发送落进旧任务。
-      const replacing = Boolean(handoff.text || incomingIds.length);
+      const replacing = Boolean(handoff.text || incomingIds.length || incomingFileIds.length);
       const nextDraft = localDraft && !replacing
         ? localDraft
         : { operationId: crypto.randomUUID(), requestId: crypto.randomUUID(), text: handoff.text };
@@ -212,15 +234,18 @@ export function WorkbenchView({
     const target = resolveHandoffTarget(handoff);
     const targetText = targetDraftText(target);
     const incomingImages = handoff.stagedImageIds?.length ?? 0;
+    const incomingFiles = handoff.stagedFileContextIds?.length ?? 0;
     const targetImages = useAppStore.getState().screenContexts[handoffScope(target)]?.stagedImages.length ?? 0;
-    // 交接带来的附件会顶掉现有附件；文字相同或目标为空时也要先确认，不能静默换图。
+    const targetFiles = useAppStore.getState().fileContexts[handoffScope(target)]?.items.length ?? 0;
+    // 交接带来的附件会顶掉现有附件；文字相同或目标为空时也要先确认，不能静默换附件。
     const textConflict = Boolean(
       targetText.trim()
       && handoff.text !== targetText
-      && (handoff.text !== '' || incomingImages > 0),
+      && (handoff.text !== '' || incomingImages > 0 || incomingFiles > 0),
     );
     const imageConflict = Boolean(incomingImages && targetImages);
-    if (textConflict || imageConflict) {
+    const fileConflict = Boolean(incomingFiles && targetFiles);
+    if (textConflict || imageConflict || fileConflict) {
       const pending = { handoff, target, originScope: visibleScope };
       pendingHandoffRef.current = pending;
       setPendingHandoff(pending);
@@ -230,7 +255,8 @@ export function WorkbenchView({
     void applyHandoff(handoff, target, false).catch(caught => {
       setMainError(formatUiError(caught).message);
     });
-  }, [companionHandoff, consumeCompanionHandoff, onSelectTask, selectedTaskId, adoptStagedImages, drafts, permanentDraft, localDraft, clearStagedImagesForScope]);
+  }, [companionHandoff, consumeCompanionHandoff, onSelectTask, selectedTaskId, adoptStagedImages, adoptFileContext,
+    drafts, permanentDraft, localDraft, clearFileContextsForScope, clearStagedImagesForScope]);
 
   // 待确认项只对到达时可见的输入框有效：一旦切走，替换会落到用户看不到的草稿上，直接作废。
   useEffect(() => {
@@ -246,6 +272,7 @@ export function WorkbenchView({
   const openDraftComposer = () => {
     setMainError('');
     discardDraftImages();
+    discardScopeFiles(localScope);
     closeCognition();
     onSelectTask(null);
     setLocalDraft({
@@ -274,6 +301,7 @@ export function WorkbenchView({
 
   const releaseLocalDraft = () => {
     discardDraftImages();
+    discardScopeFiles(localScope);
     setLocalDraft(null);
   };
 
@@ -293,16 +321,18 @@ export function WorkbenchView({
     if (!localDraft || creating) return;
     const text = localDraft.text.trim();
     const stagedImageIds = localImages.map(image => image.id);
-    if (!text && !stagedImageIds.length) return;
+    const stagedFileContextIds = localFileIds;
+    if (!text && !stagedImageIds.length && !stagedFileContextIds.length) return;
     if (text.length > 20000) {
       setMainError('内容不能超过 20000 字。');
       return;
     }
-    const requestId = !localDraft.stagedImageIds || !sameStagedImageIds(localDraft.stagedImageIds, stagedImageIds)
-      ? crypto.randomUUID()
-      : localDraft.requestId;
-    localDraftRef.current = { ...localDraft, requestId, stagedImageIds };
-    setLocalDraft(current => (current ? { ...current, requestId, stagedImageIds } : current));
+    const sameIdentity = localDraft.stagedImageIds
+      && sameStagedImageIds(localDraft.stagedImageIds, stagedImageIds)
+      && sameStagedImageIds(localDraft.stagedFileContextIds ?? [], stagedFileContextIds);
+    const requestId = sameIdentity ? localDraft.requestId : crypto.randomUUID();
+    localDraftRef.current = { ...localDraft, requestId, stagedImageIds, stagedFileContextIds };
+    setLocalDraft(current => (current ? { ...current, requestId, stagedImageIds, stagedFileContextIds } : current));
     setCreating(true);
     setMainError('');
     // 对账必须用这次真正发出的身份：createTask 之后 taskId 才存在，换图会轮换 requestId。
@@ -320,8 +350,10 @@ export function WorkbenchView({
         text,
         requestId,
         ...(stagedImageIds.length ? { stagedImageIds } : {}),
+        ...(stagedFileContextIds.length ? { stagedFileContextIds } : {}),
       });
       trackImageSubmission(localScope, { taskId, runId: sent.runId, imageIds: stagedImageIds });
+      clearFileContextsForScope(localScope);
       // 先刷新再清草稿：刷新失败时用户还能看到正文重试。
       await refresh();
       await refreshTask(taskId).catch(() => {});
@@ -366,7 +398,12 @@ export function WorkbenchView({
 
   const localDrop = useImagePasteDrop({
     disabled: creating,
-    stage: (files, source) => { void stageImageFiles(localScope, files, source); },
+    stage: (files, source) => {
+      const images = files.filter(isImageFile);
+      const others = files.filter(file => !isImageFile(file));
+      if (images.length) void stageImageFiles(localScope, images, source);
+      if (others.length) void stageFileContextFiles(localScope, others);
+    },
   });
 
   return (
@@ -470,8 +507,12 @@ export function WorkbenchView({
                     void submitLocalDraft();
                   }}
                 >
-                  <div className="composer-context mb-2 flex flex-wrap items-center gap-2">
+                  <div className="composer-context mb-2 flex flex-col gap-2">
                     <ImageContextBar
+                      scope={localScope}
+                      disabled={creating}
+                    />
+                    <FileContextBar
                       scope={localScope}
                       disabled={creating}
                     />
@@ -509,7 +550,7 @@ export function WorkbenchView({
                       <ComposerSendButton
                         label={creating ? '创建中' : '发送'}
                         variant={unconfigured ? 'secondary' : 'primary'}
-                        disabled={creating || (!localDraft.text.trim() && !localImages.length)}
+                        disabled={creating || (!localDraft.text.trim() && !localImages.length && !localFileIds.length)}
                       />
                     </div>
                   </PromptInputToolbar>

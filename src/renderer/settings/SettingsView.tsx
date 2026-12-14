@@ -8,9 +8,10 @@ import { ModelUsageSection, type ModelDraftState } from './ModelUsageSection.tsx
 import { GeneralSection } from './GeneralSection.tsx';
 import { HotkeyCompanionSection } from './HotkeyCompanionSection.tsx';
 import { BrowserSection } from './BrowserSection.tsx';
+import { CommandsSkillsMcpSection } from './CommandsSkillsMcpSection.tsx';
 import { ScreenSettingsSection } from './ScreenSettingsSection.tsx';
 import { VoiceSettingsSection } from './VoiceSettingsSection.tsx';
-import { UpcomingCapabilitySection } from './UpcomingCapabilitySection.tsx';
+import { LocalFilesSettingsSection } from './LocalFilesSettingsSection.tsx';
 
 export interface SettingsViewProps {
   section: SettingsSection;
@@ -130,9 +131,11 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
             <ScreenSettingsSection />
           ) : section === 'voice' ? (
             <VoiceSettingsSection onOpenHotkeys={() => onSelectSection('hotkey-companion')} />
-          ) : (
-            <UpcomingCapabilitySection section={section} />
-          )}
+          ) : section === 'local-files' ? (
+            <LocalFilesSettingsSection />
+          ) : section === 'commands-skills-mcp' ? (
+            <CommandsSkillsMcpSection />
+          ) : null}
         </div>
       </main>
     </div>

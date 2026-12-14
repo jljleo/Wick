@@ -41,6 +41,12 @@ import type { IpcAgentRuntime } from './ipc-actions.ts';
 import type { ScreenOsPort } from '../screen/screen-contract.ts';
 import { ScreenCapability } from '../screen/screen-capability.ts';
 import { ScreenPreferences } from '../screen/screen-preferences.ts';
+import { LocalFileCapability } from '../local/local-file-capability.ts';
+import { CommandCapability } from '../local/command-capability.ts';
+import { SeatbeltSandbox } from '../local/seatbelt-profile.ts';
+import { LocalCapabilitiesPreferences } from '../local/local-preferences.ts';
+import { PathBoundaryGuard } from '../local/path-boundary.ts';
+import { SkillRegistry } from '../local/skill-registry.ts';
 import { VoicePreferences } from '../voice/voice-preferences.ts';
 import { VoiceModelManager } from '../voice/voice-models.ts';
 import { VoiceWorkerClient } from '../voice/voice-worker-client.ts';
@@ -57,7 +63,9 @@ import type { CognitionModule, CognitionUsage, ModelInferencePort } from '../cor
 import { ElectronPowerAdapter } from './power-adapter.ts';
 import type { PowerMonitorPort } from './power-adapter.ts';
 import { CognitionIdleScheduler } from './cognition-scheduler.ts';
-
+import { McpConfigStore } from '../mcp/mcp-store.ts';
+import { McpPool } from '../mcp/mcp-pool.ts';
+import type { McpIpcPort, McpSnapshot } from '../mcp/mcp-contract.ts';
 const scheme = 'goallead';
 /** Delay before coalesced workspace syncs reach the renderer. */
 const WORKSPACE_SYNC_INTERVAL_MS = 90;
@@ -162,6 +170,16 @@ export type HostOs = {
   /** Optional native desktop port override; production uses the macOS helper when ready. */
   desktop?: DesktopOsPort;
   shell: { openExternal(url: string): Promise<void>; openPath?(path: string): Promise<string>; showItemInFolder?(path: string): void };
+  /** Moves a file or directory to the OS Trash; never hard-deletes user data. */
+  trashItem(filePath: string): Promise<void>;
+  /** Native selection dialog; always resolves to a flat path list. */
+  showOpenDialog(options: { title?: string; properties: Array<'openFile' | 'openDirectory' | 'multiSelections'> }): Promise<string[]>;
+  /** Host secure storage for credentials at rest. */
+  safeStorage: {
+    isEncryptionAvailable(): boolean;
+    encryptString(plain: string): Buffer;
+    decryptString(encrypted: Buffer): string;
+  };
   forkUtilityProcess(input: { entry: string; args: string[]; env: Record<string, string>; serviceName: string }): HostChildProcess;
   spawnNativeHelper?(binaryPath: string): MacosHelperChildProcess;
   fetchFn?(url: string, init?: { signal?: AbortSignal }): Promise<Response>;
@@ -231,6 +249,74 @@ export function applyHelperStatusToVoice(
 }
 
 /**
+ * Host-side MCP management surface. Shared by `HostApp` and the headless capability tests so the
+ * "disconnect before disable/delete/change" rules are proven once, not re-implemented.
+ */
+export function createMcpIpcPort(input: { store: McpConfigStore; pool: McpPool }): McpIpcPort {
+  const { store, pool } = input;
+  const snapshot = (): McpSnapshot => {
+    const current = store.snapshot();
+    return {
+      ...current,
+      servers: current.servers.map(server => ({ ...server, connected: pool.isConnected(server.id) })),
+    };
+  };
+  return {
+    snapshot,
+    upsert: async upsert => {
+      const view = await store.upsert(upsert);
+      // Any configuration change invalidates trust; the live connection must not survive it.
+      await pool.close(view.id);
+      return snapshot();
+    },
+    importJson: async json => {
+      await store.importJson(json);
+      return snapshot();
+    },
+    delete: async serverId => {
+      await pool.close(serverId);
+      await store.delete(serverId);
+      return snapshot();
+    },
+    test: async serverId => {
+      const server = store.runtimeServer(serverId);
+      const preview = await pool.preview(server);
+      return {
+        tools: preview.tools.map(tool => ({
+          name: tool.name,
+          description: tool.description ?? '',
+          readOnly: tool.annotations?.readOnlyHint === true,
+          destructive: tool.annotations?.destructiveHint === true,
+          enabled: !server.disabledTools.includes(tool.name),
+        })),
+        fingerprint: preview.fingerprint,
+        latencyMs: preview.latencyMs,
+      };
+    },
+    trustEnable: async (serverId, expectedFingerprint) => {
+      const server = store.runtimeServer(serverId);
+      // Re-verify live: the list the user reviewed must still be the list they trust.
+      const preview = await pool.preview(server);
+      if (preview.fingerprint !== expectedFingerprint) {
+        throw new UserError('MCP Server 的工具清单已变化，请重新测试后再信任。', 409);
+      }
+      await store.trust(serverId, preview.fingerprint, preview.tools);
+      await store.setEnabled(serverId, true);
+      return snapshot();
+    },
+    setEnabled: async (serverId, enabled) => {
+      if (!enabled) await pool.close(serverId);
+      await store.setEnabled(serverId, enabled);
+      return snapshot();
+    },
+    setToolEnabled: async (serverId, toolName, enabled) => {
+      await store.setToolEnabled(serverId, toolName, enabled);
+      return snapshot();
+    },
+  };
+}
+
+/**
  * Host composition seam: every Electron OS primitive arrives through `os`, every piece of
  * mutable state lives in this instance, and nothing runs at module load.
  */
@@ -252,6 +338,9 @@ export class HostApp {
   #store: Store | null = null;
   #agentRuntime: HostAgentRuntime | null = null;
   #screen: ScreenCapability | null = null;
+  #local: LocalFileCapability | null = null;
+  #command: CommandCapability | null = null;
+  #skills: SkillRegistry | null = null;
   #desktopPort: DesktopOsPort | null = null;
   #desktopTakeoverOff: (() => void) | null = null;
   #autoContext: AutoContextSubmitter | null = null;
@@ -280,6 +369,8 @@ export class HostApp {
   #powerAdapter: ElectronPowerAdapter | null = null;
   #cognitionScheduler: CognitionIdleScheduler | null = null;
   #cognitionInterruptOff: (() => void) | null = null;
+  #mcpStore: McpConfigStore | null = null;
+  #mcpPool: McpPool | null = null;
   #scheme = scheme;
 
   constructor(os: HostOs, options: HostAppOptions = {}) {
@@ -518,12 +609,49 @@ export class HostApp {
       createThumbnail: async (bytes, mimeType) => os.screen.createThumbnail?.(bytes, mimeType) ?? null,
     });
     this.#screen = screen;
+    const localPreferences = new LocalCapabilitiesPreferences(dataDirectory);
+    // Secrets come from host safe storage; a corrupt config is preserved and surfaced, never reset.
+    const mcpStore = new McpConfigStore(dataDirectory, os.safeStorage);
+    await mcpStore.load().catch(error => {
+      this.#logger?.warn('mcp.store.load.failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    });
+    const mcpPool = new McpPool({
+      clock: { now: () => Date.now() },
+      logger: { warn: (event, detail) => this.#logger?.warn(event, detail) },
+    });
+    mcpPool.startIdleReaper();
+    this.#mcpStore = mcpStore;
+    this.#mcpPool = mcpPool;
+    this.#local = new LocalFileCapability({
+      dataDirectory,
+      guard: new PathBoundaryGuard({ dataDirectory }),
+      preferences: localPreferences,
+      trashItem: path => os.trashItem(path),
+    });
+    this.#command = new CommandCapability({
+      dataDirectory,
+      guard: this.#local.guard,
+      preferences: localPreferences,
+      boundaries: this.#local,
+      // The real macOS port: unavailable on other platforms, never silently unsandboxed.
+      sandbox: new SeatbeltSandbox(),
+    });
+    this.#skills = new SkillRegistry({ dataDirectory, preferences: localPreferences });
+    // Best-effort first scan: a corrupt config or unreadable directory must not block startup.
+    await this.#skills.refresh();
     this.#lead = new Workbench({
       store: this.#store,
       agent: runtime,
       directory: dataDirectory,
       settings: () => runtime.snapshot().settings,
       screen,
+      mcp: { store: mcpStore, pool: mcpPool },
+      local: this.#local,
+      command: this.#command ?? undefined,
+      skills: this.#skills,
       ...(desktop ? {
         desktop: {
           port: desktop,
@@ -711,6 +839,11 @@ export class HostApp {
     };
     // Phase 1 — retryable teardown. Everything here may fail transiently, so nothing irreversible
     // (voice/helper/tray/hotkeys/listeners) is released until all of it has succeeded.
+    // The shared pool owns real child processes and sockets: release them before the workbench.
+    await attempt('mcp_pool', async () => {
+      this.#mcpPool?.stopIdleReaper();
+      await this.#mcpPool?.closeAll();
+    });
     await attempt('workbench', () => this.#lead?.shutdown());
     await attempt('cognition_scheduler', async () => {
       this.#cognitionInterruptOff?.();
@@ -1118,6 +1251,13 @@ export class HostApp {
 
   // ---- IPC -----------------------------------------------------------------
 
+  #mcpPort(): McpIpcPort | undefined {
+    const store = this.#mcpStore;
+    const pool = this.#mcpPool;
+    if (!store || !pool) return undefined;
+    return createMcpIpcPort({ store, pool });
+  }
+
   async registerHandlers() {
     const { lead, companion, store, agentRuntime, browserBridge } = {
       lead: this.#lead!, companion: this.#companion!, store: this.#store!, agentRuntime: this.#agentRuntime!, browserBridge: this.#browserBridge!,
@@ -1129,6 +1269,29 @@ export class HostApp {
       {
         lead, companion, store, agentRuntime, browserBridge,
         screen: this.#screen ?? undefined,
+        local: this.#local ?? undefined,
+        command: this.#command ?? undefined,
+        skills: this.#skills ?? undefined,
+        showOpenDialog: options => os.showOpenDialog(options),
+        revealLocalPath: async input => {
+          const local = this.#local;
+          if (!local) throw new UserError('本地文件能力暂不可用。', 503);
+          const canonical = await local.assertRevealable(input);
+          if (input.mode === 'open') {
+            const openPath = os.shell.openPath;
+            if (typeof openPath !== 'function') {
+              throw new UserError('系统快速预览暂不可用。', 503);
+            }
+            const failure = await openPath(canonical);
+            if (failure) throw new UserError('无法预览该文件，请改用访达定位。', 503);
+            return;
+          }
+          const showItemInFolder = os.shell.showItemInFolder;
+          if (typeof showItemInFolder !== 'function') {
+            throw new UserError('系统访达定位暂不可用。', 503);
+          }
+          showItemInFolder(canonical);
+        },
         desktop: this.#desktopPort ?? undefined,
         stopDesktopControl: reason => this.emergencyStopDesktopControl(reason),
         autoContext: this.#autoContext ?? undefined,
@@ -1144,10 +1307,13 @@ export class HostApp {
           },
           triggerDream: () => this.#cognitionScheduler!.triggerManual(),
         } : undefined,
+        mcp: this.#mcpPort(),
         openExternal: url => os.shell.openExternal(url),
         revealDirectory: async kind => {
           if (!this.#appDirectories) throw new UserError('应用目录尚未初始化。');
-          const target = kind === 'logs' ? this.#appDirectories.logs : this.#appDirectories.data;
+          const target = kind === 'logs' ? this.#appDirectories.logs
+            : kind === 'skills' ? join(this.#appDirectories.data, 'skills')
+              : this.#appDirectories.data;
           await mkdir(target, { recursive: true, mode: 0o700 });
           if (typeof os.shell.openPath === 'function') await os.shell.openPath(target);
           else os.shell.showItemInFolder?.(target);

@@ -9,6 +9,19 @@ export type EventScreenshot = {
   path: string;
 };
 
+/** One managed Artifact or modified Folder Grant file produced by a Run. */
+export type EventFileArtifact = {
+  key: string;
+  sessionId: string;
+  eventId: number;
+  path: string;
+  action: 'write' | 'edit' | 'move' | 'command';
+  scope: 'artifact' | 'grant';
+  backupId?: string;
+};
+
+const FILE_ARTIFACT_ACTIONS = new Set(['write', 'edit', 'move']);
+
 const ACTION_OUTCOME_LABELS: Record<string, string> = {
   completed: '已完成',
   failed: '失败',
@@ -38,6 +51,41 @@ export function extractEventScreenshots(event: StoredTaskEvent): EventScreenshot
   return items;
 }
 
+/** 汇总单条事件产生的本地文件产物：受管新建文件、已修改的授权文件夹文件和截断命令日志。 */
+export function extractEventFileArtifacts(event: StoredTaskEvent): EventFileArtifact[] {
+  const items: EventFileArtifact[] = [];
+  const action = event.localFileAction;
+  if (action && action.outcome === 'completed' && FILE_ARTIFACT_ACTIONS.has(action.action)) {
+    const scope = action.scope ?? 'artifact';
+    const path = scope === 'grant' ? action.absolutePath : action.path;
+    if (path) {
+      items.push({
+        key: `${event.agentId}:${event.id}:file:${action.action}:${path}:${action.backupId ?? ''}`,
+        sessionId: event.agentId,
+        eventId: event.id,
+        path,
+        action: action.action as EventFileArtifact['action'],
+        scope,
+        ...(action.backupId ? { backupId: action.backupId } : {}),
+      });
+    }
+  }
+  // A truncated command keeps its full output as a task-relative managed artifact. It belongs in
+  // the same gallery as fs_* products so the user can reveal/preview it without opening Finder.
+  const command = event.commandAction;
+  if (command?.truncated && command.logPath) {
+    items.push({
+      key: `${event.agentId}:${event.id}:command:${command.logPath}`,
+      sessionId: event.agentId,
+      eventId: event.id,
+      path: command.logPath,
+      action: 'command',
+      scope: 'artifact',
+    });
+  }
+  return items;
+}
+
 /** 从按时间正序排列的事件流中取最新一张可读取截图。 */
 export function findLatestEventScreenshot(events: StoredTaskEvent[]): EventScreenshot | null {
   for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -51,16 +99,29 @@ export function countEventScreenshots(events: StoredTaskEvent[]): number {
   return events.reduce((count, event) => count + extractEventScreenshots(event).length, 0);
 }
 
-/** 空文本事件也可能携带动作证据或临时图片，过滤轨迹时不能只看 text。 */
-export function hasRenderableEventTrace(event: StoredTaskEvent): boolean {
-  return Boolean(event.text.trim() || event.browserAction || event.screenAttachments?.length);
+/** File-only Runs still need the artifact gallery even when they produced no screenshots. */
+export function countEventFileArtifacts(events: StoredTaskEvent[]): number {
+  return events.reduce((count, event) => count + extractEventFileArtifacts(event).length, 0);
 }
 
-/** 返回渲染在时间轴行尾的能力动作状态徽标（后续 Wave 4/5 桌面与本地能力在此扩展）。 */
+/** 空文本事件也可能携带动作证据或临时图片，过滤轨迹时不能只看 text。 */
+export function hasRenderableEventTrace(event: StoredTaskEvent): boolean {
+  return Boolean(event.text.trim() || event.browserAction || event.screenAttachments?.length
+    || event.localFileAction || event.commandAction);
+}
+
+/** 返回渲染在时间轴行尾的能力动作状态徽标。 */
 export function formatEventActionBadge(event: StoredTaskEvent): string | null {
   if (event.browserAction) {
     const label = ACTION_OUTCOME_LABELS[event.browserAction.outcome] ?? event.browserAction.outcome;
     return `浏览器 · ${label}`;
+  }
+  if (event.commandAction) {
+    return `命令 · 退出码 ${event.commandAction.exitCode ?? '无'}`;
+  }
+  if (event.localFileAction) {
+    const label = ACTION_OUTCOME_LABELS[event.localFileAction.outcome] ?? event.localFileAction.outcome;
+    return `本地文件 · ${label}`;
   }
   return null;
 }

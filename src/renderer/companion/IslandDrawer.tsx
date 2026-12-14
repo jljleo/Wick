@@ -37,7 +37,8 @@ import {
 } from '../components/ui/select.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
-import { ImageContextBar } from '../components/ImageContextBar.tsx';
+import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
+import { FileContextBar } from '../components/FileContextBar.tsx';
 import { HomeTaskRefCard } from '../workbench/HomeTaskRefCard.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
@@ -68,6 +69,7 @@ type PendingHandoff = {
   id: string;
   text: string;
   imageIds: string[];
+  fileContextIds: string[];
   destination: ChatDestination;
   timeout: ReturnType<typeof setTimeout>;
 };
@@ -127,6 +129,10 @@ export function IslandDrawer({
   // 已随某次提交发出的图片不再算“可编辑草稿”，否则芯片会一直挂着占位。
   const stagedImages = (screenContext?.stagedImages ?? []).filter(image => !submittedImageIds.includes(image.id));
   const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const fileContext = useAppStore(state => state.fileContexts[scope]);
+  const stagedFileContextIds = (fileContext?.items ?? []).map(item => item.id);
+  const stageFileContextFiles = useAppStore(state => state.stageFileContextFiles);
+  const clearFileContextsForScope = useAppStore(state => state.clearFileContextsForScope);
   const clearStagedImagesForScope = useAppStore(state => state.clearStagedImagesForScope);
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
 
@@ -150,7 +156,14 @@ export function IslandDrawer({
   const [submitting, setSubmitting] = useState(false);
   const imageDrop = useImagePasteDrop({
     disabled: submitting,
-    stage: (files, source) => { void stageImageFiles(scope, files, source); },
+    stage: (files, source) => {
+      void (async () => {
+        const images = files.filter(isImageFile);
+        const others = files.filter(file => !isImageFile(file));
+        if (images.length) await stageImageFiles(scope, images, source);
+        if (others.length) await stageFileContextFiles(scope, others);
+      })();
+    },
   });
   const [escapeHint, setEscapeHint] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
@@ -170,7 +183,7 @@ export function IslandDrawer({
   )?.model;
   const activeModel = attachedModel?.provider && attachedModel.model ? attachedModel : agent?.settings.agent;
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
-  const dirty = Boolean(draft.length || stagedImages.length);
+  const dirty = Boolean(draft.length || stagedImages.length || stagedFileContextIds.length);
   dirtyRef.current = dirty;
   const draftLimit = selectedTask?.status === 'paused' ? PAUSED_INTERVENTION_LIMIT : MESSAGE_LIMIT;
 
@@ -183,8 +196,12 @@ export function IslandDrawer({
     : destination === NEW_TASK_VALUE ? { kind: 'new_task' } : { kind: 'home' };
   const homeMessages = (homeDetail?.messages ?? []).filter(message => message.text.trim()).slice(-3);
 
-  const stateRef = useRef({ draft, destination, imageIds: stagedImages.map(image => image.id) });
-  stateRef.current = { draft, destination, imageIds: stagedImages.map(image => image.id) };
+  const stateRef = useRef({
+    draft, destination, imageIds: stagedImages.map(image => image.id), fileContextIds: stagedFileContextIds,
+  });
+  stateRef.current = {
+    draft, destination, imageIds: stagedImages.map(image => image.id), fileContextIds: stagedFileContextIds,
+  };
 
   useEffect(() => {
     if (companionState?.drawerTab) setTab(companionState.drawerTab);
@@ -330,19 +347,22 @@ export function IslandDrawer({
     const current = stateRef.current;
     const exactContent = current.draft === pending.text
       && sameStagedImageIds(current.imageIds, pending.imageIds)
+      && sameStagedImageIds(current.fileContextIds, pending.fileContextIds)
       && current.destination === pending.destination;
     setDraft(value => value === pending.text ? '' : value);
     setDestination(value => value === pending.destination ? HOME_VALUE : value);
     clearStagedImagesForScope(scope, pending.imageIds);
+    clearFileContextsForScope(scope, pending.fileContextIds);
     if (exactContent) request.current = null;
-    const remaining = stateRef.current.imageIds.filter(id => !pending.imageIds.includes(id));
+    const remainingImages = stateRef.current.imageIds.filter(id => !pending.imageIds.includes(id));
+    const remainingFiles = stateRef.current.fileContextIds.filter(id => !pending.fileContextIds.includes(id));
     void getDesktopApi().setCompanionDraftDirty({
       dirty: Boolean(
         (current.draft === pending.text ? '' : current.draft)
-        || remaining.length,
+        || remainingImages.length || remainingFiles.length,
       ),
     }).catch(() => {});
-  }, [clearStagedImagesForScope, request, scope, setDraft]);
+  }, [clearFileContextsForScope, clearStagedImagesForScope, request, scope, setDraft]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -370,20 +390,25 @@ export function IslandDrawer({
         const current = stateRef.current;
         const inFlight = pendingHandoff.current;
         const hasNewImages = current.imageIds.some(id => !late.imageIds.includes(id));
+        const hasNewFiles = current.fileContextIds.some(id => !late.fileContextIds.includes(id));
         const sameContent = current.draft === late.text && current.destination === late.destination;
-        if (!inFlight && !hasNewImages && sameContent) {
+        if (!inFlight && !hasNewImages && !hasNewFiles && sameContent) {
           // Nothing was added after the timeout: the whole stale draft is now duplicated in the
-          // workbench, so clear text, destination and images together.
+          // workbench, so clear text, destination, images and file Context together.
           clearHandedOffContent(late);
           return;
         }
         const adoptedIds = late.imageIds.filter(id =>
           current.imageIds.includes(id) && !inFlight?.imageIds.includes(id));
-        if (!adoptedIds.length) return;
+        const adoptedFileIds = late.fileContextIds.filter(id =>
+          current.fileContextIds.includes(id) && !inFlight?.fileContextIds.includes(id));
+        if (!adoptedIds.length && !adoptedFileIds.length) return;
         clearStagedImagesForScope(scope, adoptedIds);
-        const remaining = current.imageIds.filter(id => !adoptedIds.includes(id));
+        clearFileContextsForScope(scope, adoptedFileIds);
+        const remainingImages = current.imageIds.filter(id => !adoptedIds.includes(id));
+        const remainingFiles = current.fileContextIds.filter(id => !adoptedFileIds.includes(id));
         void getDesktopApi().setCompanionDraftDirty({
-          dirty: Boolean(current.draft || remaining.length),
+          dirty: Boolean(current.draft || remainingImages.length || remainingFiles.length),
         }).catch(() => {});
       }
     });
@@ -397,6 +422,7 @@ export function IslandDrawer({
   }, [
     armEscapeHint,
     clearEscapeTimer,
+    clearFileContextsForScope,
     clearHandedOffContent,
     clearStagedImagesForScope,
     request,
@@ -466,6 +492,7 @@ export function IslandDrawer({
   const finishSubmission = async (taskId: string, imageIds: string[], runId?: string) => {
     const api = getDesktopApi();
     if (imageIds.length > 0 && runId) trackImageSubmission(scope, { taskId, runId, imageIds });
+    clearFileContextsForScope(scope);
     await api.setCompanionDraftDirty({ dirty: false }).catch(() => {});
     setDraft('');
     setDestination(HOME_VALUE);
@@ -478,7 +505,8 @@ export function IslandDrawer({
   const submit = async () => {
     const text = draft.trim();
     const imageIds = stagedImages.map(image => image.id);
-    if ((!text && !imageIds.length) || submitting) return;
+    const fileContextIds = stagedFileContextIds;
+    if ((!text && !imageIds.length && !fileContextIds.length) || submitting) return;
     if (text.length > draftLimit) {
       setError({ message: `内容不能超过 ${draftLimit} 字。`, settings: false });
       return;
@@ -507,6 +535,7 @@ export function IslandDrawer({
           text,
           requestId: current.requestId,
           ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
+          ...(fileContextIds.length ? { stagedFileContextIds: fileContextIds } : {}),
         });
         await finishSubmission(detail.home.id, imageIds, detail.runs[0]?.id);
         return;
@@ -529,6 +558,7 @@ export function IslandDrawer({
         text,
         requestId: current.requestId,
         ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
+        ...(fileContextIds.length ? { stagedFileContextIds: fileContextIds } : {}),
       };
       const sent = kind === 'intervention'
         ? await api.interveneTask(payload)
@@ -548,6 +578,7 @@ export function IslandDrawer({
             kind,
             text: current.text,
             stagedImageIds: current.stagedImageIds,
+            ...(fileContextIds.length ? { stagedFileContextIds: fileContextIds } : {}),
             messageBaseline: 0,
           });
           if (submission === 'applied') {
@@ -595,7 +626,7 @@ export function IslandDrawer({
   const openHandoff = () => {
     if (pendingHandoff.current) return;
     const isNewTask = destination === NEW_TASK_VALUE;
-    const hasHandoff = Boolean(draft.trim() || stagedImages.length);
+    const hasHandoff = Boolean(draft.trim() || stagedImages.length || stagedFileContextIds.length);
     // 新任务意图即使没有文字也必须交给工作台，否则会退回当前任务或 Home。
     if (!isNewTask && !hasHandoff) {
       void getDesktopApi().openMainWindow({
@@ -623,6 +654,7 @@ export function IslandDrawer({
         id: handoffId,
         text: draft,
         imageIds: stagedImages.map(image => image.id),
+        fileContextIds: stagedFileContextIds,
         destination,
         timeout,
       };
@@ -636,6 +668,7 @@ export function IslandDrawer({
         ...(isNewTask ? { newTask: true } : {}),
         ...(handoffId ? { handoffId } : {}),
         ...(stagedImages.length ? { stagedImageIds: stagedImages.map(image => image.id) } : {}),
+        ...(stagedFileContextIds.length ? { stagedFileContextIds } : {}),
       },
     }).catch(caught => {
       if (pendingHandoff.current?.id === handoffId) resetPendingHandoff();
@@ -891,6 +924,11 @@ export function IslandDrawer({
                 onWindowPickerOpenChange={setWindowPickerOpen}
                 onPreviewOpenChange={setPreviewOpen}
               />
+              <FileContextBar
+                scope={scope}
+                compact
+                disabled={submitting}
+              />
             </div>
 
             <textarea
@@ -952,7 +990,8 @@ export function IslandDrawer({
                     : 'island-send-button'}
                   aria-label="发送"
                   title={submitting ? '发送中' : homeRunning ? '专属对话正在回复' : '发送（Enter）'}
-                  disabled={submitting || homeRunning || (!draft.trim() && !stagedImages.length)}
+                  disabled={submitting || homeRunning
+                    || (!draft.trim() && !stagedImages.length && !stagedFileContextIds.length)}
                   onClick={() => void submit()}
                 >
                   <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />

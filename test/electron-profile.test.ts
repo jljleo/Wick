@@ -133,6 +133,11 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     ipcMain: { handle: (channel: string, handler: (event: unknown, input?: unknown) => Promise<BridgeResult<unknown>>) => harness.handlers.set(channel, handler), removeHandler: (channel: string) => harness.handlers.delete(channel) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     shell: { openExternal: async () => {} },
+    safeStorage: {
+      isEncryptionAvailable: () => false,
+      encryptString: (plain: string) => Buffer.from(plain, 'utf8'),
+      decryptString: (encrypted: Buffer) => encrypted.toString('utf8'),
+    },
     systemPreferences: { getMediaAccessStatus: () => 'granted' },
     powerMonitor: {
       getSystemIdleTime: () => 0,
@@ -162,7 +167,10 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
   }
   const electronExports = electronImports.join(',');
   const bundle = join(root, 'main.mjs');
-  await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true, external: ['pino', 'playwright-core'],
+  // Mirror production electron-vite externalization for packages that must stay real Node modules:
+  // the MCP SDK's stdio client pulls CJS-only `cross-spawn`, which esbuild cannot wrap in ESM.
+  await build({ entryPoints: [resolve('src/electron/main.ts')], outfile: bundle, bundle: true,
+    external: ['pino', 'playwright-core', '@modelcontextprotocol/sdk'],
     platform: 'node', format: 'esm', plugins: [{ name: 'os-boundaries', setup(plugin) {
       plugin.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }));
       plugin.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents:

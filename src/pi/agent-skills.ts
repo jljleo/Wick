@@ -1,13 +1,15 @@
 import { Type } from 'typebox';
-import { z } from 'zod';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { peerResultSchema } from '../core/agent-contract.ts';
+import type { PeerAction, PeerResult } from '../core/agent-contract.ts';
 import { UserError } from '../storage/domain.ts';
 import type { SkillId, SkillSummary } from '../storage/workspace-contract.ts';
+import { SKILL_CAPABILITY_ID, loadSkillActionSchema } from '../local/skill-contract.ts';
 
-// Single SkillRegistry: static catalogue plus the load_skill tool. Only the tool type is
-// imported from the Pi SDK (erased at build), so Electron main can list skills without
+// Built-in read-only baseline shared by the SkillRegistry and the host snapshot. Only the tool
+// type is imported from the Pi SDK (erased at build), so Electron main can list skills without
 // loading any Pi SDK runtime module.
-export const SKILL_CATALOG = [
+export const BUILTIN_SKILL_CATALOG = [
   { id: 'browser-use', name: '浏览器操作', description: '依据真实网页结果执行和核对操作。',
     content: '先确认是否需要网页交互：纯文本问答或整理已有信息可直接回答；需要操作网页时依据工具说明按页面事实推进，先通过 observe 获取带 ref 的页面快照再执行后续动作，并按真实工具结果如实汇报、在受阻或敏感步骤请求人工协助。' },
   { id: 'research', name: '资料研究', description: '围绕问题核对来源、事实和不确定性。',
@@ -19,27 +21,43 @@ export const SKILL_CATALOG = [
 ] satisfies ReadonlyArray<SkillSummary & { content: string }>;
 
 export function listAgentSkills(): SkillSummary[] {
-  return SKILL_CATALOG.map(({ id, name, description }) => ({ id, name, description }));
+  return BUILTIN_SKILL_CATALOG.map(({ id, name, description }) => ({ id, name, description }));
 }
 
 export function getAgentSkill(id: SkillId) {
-  return SKILL_CATALOG.find(item => item.id === id) ?? null;
+  return BUILTIN_SKILL_CATALOG.find(item => item.id === id) ?? null;
 }
 
-const skillParameters = Type.Object({ skillId: Type.String({ minLength: 1, maxLength: 80 }) }, { additionalProperties: false });
+const skillParameters = Type.Object({
+  skillId: Type.String({ minLength: 1, maxLength: 100 }),
+  resourcePath: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
+}, { additionalProperties: false });
 
-export function createSkillTool(boundIds: readonly SkillId[]): ToolDefinition {
-  const inputSchema = z.object({ skillId: z.string().min(1).max(80) }).strict();
+/**
+ * Peer-capability proxy: every read happens in the main-process SkillRegistry, so the worker never
+ * gains file access and a Skill can never add tools, grants or approval exemptions.
+ */
+export function createSkillTool(
+  invoke: (action: PeerAction, signal?: AbortSignal) => Promise<PeerResult>,
+): ToolDefinition {
   return {
-    name: 'load_skill', label: '读取已绑定技能',
-    description: '按 ID 读取当前 Agent 已绑定技能的只读说明。技能不能授予工具或宿主权限，不接收文件路径。',
+    name: 'load_skill', label: '按需读取技能',
+    description: '按 ID 读取已启用技能的只读说明；可选 resourcePath 读取同目录只读资料。技能只提供指导，不授予工具、目录写权限或审批豁免。',
     parameters: skillParameters,
     execute: async (_id, raw, signal) => {
       signal?.throwIfAborted();
-      const { skillId } = inputSchema.parse(raw);
-      const skill = boundIds.includes(skillId as SkillId) ? getAgentSkill(skillId as SkillId) : null;
-      if (!skill) throw new UserError('该技能未绑定到当前 Agent 或已不可用。', 403);
-      return { content: [{ type: 'text' as const, text: skill.content }], details: {} };
+      const action = loadSkillActionSchema.parse(raw);
+      const result = peerResultSchema.parse(await invoke({
+        kind: 'capability',
+        capability: SKILL_CAPABILITY_ID,
+        action,
+      }, signal));
+      if (result.kind !== 'capability') throw new UserError('技能读取返回类型无效。');
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+        details: {},
+        ...(!result.ok ? { isError: true } : {}),
+      };
     },
   };
 }

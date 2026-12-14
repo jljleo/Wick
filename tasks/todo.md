@@ -1,29 +1,24 @@
 # WALLA 当前任务、路线与延后债务
 
-> 唯一进度与债务真源；当前处于 **阶段 A（认知与空闲反思）已合入 `main`（`e96848a`）→ 阶段 B（本地沙箱与 MCP）待开工** 边界（6 层目标架构见 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md)，早期里程碑与审计过程留存在 Git 历史）。
+> 唯一进度与债务真源；当前处于 **阶段 B（本地文件沙箱、受控命令、动态 `Skill` 与共享懒加载 `MCP`）已合入 `main` → 阶段 C（守约、主动请缨与灵动岛三层容量投影）待开工** 边界（6 层目标架构见 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md)，早期里程碑与审计过程留存在 Git 历史）。
 
 ## 当前基线与待人工真机项
 
-- **当前验证基线（2026-12-13，`e96848a`）**：SQLite `SCHEMA_VERSION = 9`（`data/pi/*` 与 `usage_records` 零损）、`src/electron/csp.mjs` 未放宽、`package.json` 运行时依赖零新增；`npm run check`、`npm run build`、UI 单测 `324/324`、Node/Electron 全量 `646/646`、`test:tear`（TEAR `13/13` + PBT `9/9`）、`smoke:ui`（`all`/`workbench`/`settings`/`onboarding`/`cognition` 双主题）、`smoke:voice` `14/14`、`smoke:desktop` 全绿。
+- **当前验证基线（2026-12-14，阶段 B 合入 `main`）**：SQLite 维持 `SCHEMA_VERSION = 9`（`data/pi/*` 与 `usage_records` 零损）、`src/electron/csp.mjs` 未放宽（生产态 `connect-src 'none'`）、`pi-session-worker` 保持 `noTools: 'builtin'`、仅新增已批准运行时依赖 `@modelcontextprotocol/sdk`（由 `npm run check:ui` 机械限定为仅 `src/mcp/` 可导入）；阶段 B 验收快照（`stage-b/local-mcp` @ `e21187c`）：`npm run check`、`npm run build`、UI 单测 `358/358`（23 文件）、Node/Electron 全量 `786/786`（0 skipped）、`test:tear`（TEAR `14/14` 各 300 runs + PBT `9/9`）、`smoke:ui`（`workbench` 深/浅各 35、`onboarding` 深/浅各 3、`settings` 双主题 24、`cognition` 双主题 9，零 console/page error）。
 - **仍待人工真机抽查清单**：
   1. 真实供应商多模态视觉、桌面操控 `AXUIElement` 容错、长对话 `Compaction` / 503 重试与 OAuth 重连「测试连接」；
   2. 真实供应商下的 Dreamer 质量与 Token 占比、真实合盖/锁屏/电池空闲窗口、3–5 天日常“二次少解释”体感校准；
-  3. 物理麦克风与音频设备切换、macOS 麦克风/语音识别/屏幕录制/辅助功能 TCC 弹窗与拒绝回退、真实下载 `SenseVoice`/`Kokoro` 听感与 SHA-256 核对；
-  4. MacBook 物理刘海贴合、外接屏插拔迁移、点击穿透、`Finder` 拖近唤醒、原生全屏 Space 顶边、真实 `Alt+Space`/右 `Option` 快捷键冲突态；
-  5. 日常 Chrome 扩展配对/冷却联调、`tabGroups` 观感与登录墙站点 `web_fetch` 联调；正式签名与 macOS 公证分发（当前仅验证 `identity: null` 免签名 `package:dir`）。
+  3. 阶段 B 真机本地工作流：拖入非图片文件/目录到灵动岛与工作台并透传后台 `Task`、`Folder Grant` 授权/首改备份/一键恢复/`fs_trash` 废纸篓与访达定位、真实 macOS Seatbelt 受控命令与真实本地/远端 `MCP Server` 联调；
+  4. 物理麦克风与音频设备切换、macOS 麦克风/语音识别/屏幕录制/辅助功能 TCC 弹窗与拒绝回退、真实下载 `SenseVoice`/`Kokoro` 听感与 SHA-256 核对；
+  5. MacBook 物理刘海贴合、外接屏插拔迁移、点击穿透、`Finder` 拖近唤醒、原生全屏 Space 顶边、真实 `Alt+Space`/右 `Option` 快捷键冲突态；
+  6. 日常 Chrome 扩展配对/冷却联调、`tabGroups` 观感与登录墙站点 `web_fetch` 联调；正式签名与 macOS 公证分发（当前仅验证 `identity: null` 免签名 `package:dir`）。
 
-## 后续实施路线图（阶段 B–D）
+## 后续实施路线图（阶段 C–D）
 
-1. **阶段 B — 本地文件沙箱、受控命令、`Skill` 与懒加载共享 `MCP Server`（对标 [ADR-0002](../docs/adr/0002-local-capability-sandbox-and-approval.md)，契约见 `.scratch/walla-stage-b-local-mcp/spec.md`）**
-   - 主进程 `CapabilityHub` 独占代理（`Artifact` 默认目录 + 拖入只读 `Context` + 全局/仅本次任务 `Folder Grant` 读写与 ≤ 50 MiB 首次覆写前自动备份 + 废纸篓逐次审批 + macOS Seatbelt 内核围栏与无默认短超时三档受控命令）+ 标准 `SKILL.md`（内置 4 项保留基线 + `data/skills/` + 外部只读目录）+ `@modelcontextprotocol/sdk` 共享懒加载连接池（缓存信任清单零冷启动、配置+工具 SHA-256 指纹防 Rug Pull、`safeStorage` 凭据加密与 10 分钟空闲回收）；保持 SQLite `v9` 零迁移。
-   - **前置解耦与消债门禁（B0）**：
-     - `S01-11`/`S03-11`：动态 `Skill` 与工具装配，解除 `browserAgentSnapshotSchema` 对 `'Browser Agent'`、24 工具上限与 4 技能元组的写死；
-     - `S02-15`：`CapabilityHub.formatContextPrompt` 多源 `Context` 拼接、`peerResultSchema` 放行无返回值 `ok: true`、`resolveArtifactPath` 多适配器轮询；
-     - `S05-12`：宿主机权限探针、原生选取与系统设置跳转从 `host-app.ts` 收口至权限门禁（原 `S02-14` `BrowserTargetContext` 排他租约归并入阶段 D 的 `S04-9`）。
-2. **阶段 C — 守约、主动请缨与灵动岛三层容量投影（对标 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md)，契约见 `.scratch/walla-stage-c-proactivity/spec.md`）**
+1. **阶段 C — 守约、主动请缨与灵动岛三层容量投影（对标 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md)，契约见 [.scratch/walla-stage-c-proactivity/spec.md](../.scratch/walla-stage-c-proactivity/spec.md)）**
    - 在 `src/core/` 落地深度模块 `ProactivityModule`（宿主确定性四关门禁、跨重启一次性 `Commitment`、可忽略 `Offer`、默认克制档位 A 及可插拔 `ProactiveSourceAdapter` 接 MCP 外部信号源）；
    - 在 `src/electron/` 深化纯函数 `IslandSurfaceProjector`（合并现有 `DeliveryObserver` 与 `island-machine.ts`，提供焦点单卡 + `+N` 角标 + 展开分组全览 + 同源交付合并单卡）。
-3. **阶段 D — 不限并发调度、排他租约与物理品牌重命名**
+2. **阶段 D — 不限并发调度、排他租约与物理品牌重命名**
    - 解除 `Workbench` 全局单锁与设置锁（不限并发 + 空闲 worker LRU 休眠）、`(browserId, tabId)` 排他租约与独立 Chrome 工作窗、`Folder Grant` 读共享/写互斥、FIFO `Intervention` 队列及平滑 SQLite 迁移；统一迁移 `CodeLead` / `goallead` → `WALLA` / `walla`、多系统权限渐进式引导并跑通正式签名打包烟测（通用周期性 `Schedules / Cron` 留待后续版本）。
    - **前置解耦与消债门禁**：
      - `S03-10`/`S03-11`：事务外外键控制与 `PRAGMA foreign_key_check`；解除 `recordUsage()` 对 `workspace_tasks` 强绑定并消除 `storage↔core` 循环类型导入；

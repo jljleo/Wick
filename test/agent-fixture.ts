@@ -9,6 +9,13 @@ import { ScreenCapability } from '../src/screen/screen-capability.ts';
 import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
 import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
 import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
+import type { McpConfigStore } from '../src/mcp/mcp-store.ts';
+import type { McpPool } from '../src/mcp/mcp-pool.ts';
+import { LocalFileCapability } from '../src/local/local-file-capability.ts';
+import { CommandCapability } from '../src/local/command-capability.ts';
+import type { CommandSandboxPort } from '../src/local/seatbelt-profile.ts';
+import { LocalCapabilitiesPreferences } from '../src/local/local-preferences.ts';
+import type { SkillRegistry } from '../src/local/skill-registry.ts';
 
 export type TurnInput = Parameters<AgentProcess['run']>[0];
 export type RunHandler = (turn: TurnInput, agent: AgentOpen) => Promise<{ text: string }>;
@@ -55,30 +62,65 @@ export class FakeRuntime implements AgentRuntime {
 export async function fixture(
   runtime = new FakeRuntime(),
   idleMs = 600000,
-  options: { screenPort?: ScreenOsPort; supportsImage?: () => boolean; desktopPort?: DesktopOsPort } = {},
+  options: {
+    screenPort?: ScreenOsPort; supportsImage?: () => boolean; desktopPort?: DesktopOsPort; local?: boolean;
+    /** Adds the controlled command capability; defaults to an injected unavailable OS sandbox. */
+    command?: boolean; commandSandbox?: CommandSandboxPort;
+    /** Registry instance or a factory that receives the isolated data dir before Workbench wiring. */
+    skills?: SkillRegistry | ((ctx: { root: string; data: string }) => SkillRegistry);
+    mcp?: { store: McpConfigStore; pool: McpPool }
+      | ((ctx: { root: string; data: string }) => { store: McpConfigStore; pool: McpPool });
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-browser-task-'));
   const repo = join(root, 'repo');
   await mkdir(repo);
-  const db = join(root, 'data', 'tasks.sqlite');
+  const data = join(root, 'data');
+  const db = join(data, 'tasks.sqlite');
   const store = new Store(db);
+  const skills = typeof options.skills === 'function' ? options.skills({ root, data }) : options.skills;
+  const mcp = typeof options.mcp === 'function' ? options.mcp({ root, data }) : options.mcp;
+  const trashed: string[] = [];
+  const local = options.local
+    ? new LocalFileCapability({
+      dataDirectory: data,
+      preferences: new LocalCapabilitiesPreferences(data),
+      trashItem: async path => { trashed.push(path); },
+    })
+    : undefined;
+  const command = options.command && local
+    ? new CommandCapability({
+      dataDirectory: data,
+      guard: local.guard,
+      preferences: new LocalCapabilitiesPreferences(data),
+      boundaries: local,
+      sandbox: options.commandSandbox ?? {
+        status: async () => ({ available: false, platform: process.platform, reason: 'fixture: 无 OS 沙箱' }),
+        prepare: async () => { throw new Error('fixture: no sandbox'); },
+      },
+    })
+    : undefined;
   const screen = options.screenPort
     ? new ScreenCapability({
       port: options.screenPort,
-      preferences: new ScreenPreferences(join(root, 'data')),
+      preferences: new ScreenPreferences(data),
     })
     : undefined;
   const lead = new Workbench({
     store,
     agent: runtime,
-    directory: join(root, 'data'),
+    directory: data,
     settings,
     idleMs,
     screen,
+    local,
+    skills,
+    command,
     supportsImage: options.supportsImage,
     ...(options.desktopPort ? {
-      desktop: { port: options.desktopPort, preferences: new ScreenPreferences(join(root, 'data')) },
+      desktop: { port: options.desktopPort, preferences: new ScreenPreferences(data) },
     } : {}),
+    ...(mcp ? { mcp } : {}),
   });
   const task = lead.createTask({ title: '浏览器任务' });
   return {
@@ -91,6 +133,9 @@ export async function fixture(
     sessionId: task.primarySessionId,
     runtime,
     screen,
+    local,
+    command,
+    trashed,
     async close() {
       await lead.shutdown();
       store.close();

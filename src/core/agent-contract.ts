@@ -48,6 +48,7 @@ export const agentTurnSchema = z.object({
   id: z.uuid(), agentId: z.uuid(), senderAgentId: z.uuid().nullable(), requestId: z.uuid().optional(),
   status: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'interrupted']),
   imageIds: z.array(z.uuid()).optional(),
+  fileContextIds: z.array(z.uuid()).max(20).optional(),
   text: z.string().min(1).max(20000), result: z.string().max(100000).nullable(),
   error: z.string().max(1000).nullable(), failure: modelFailureSchema.nullable().optional(),
   startedAt: z.string(), finishedAt: z.string().nullable(),
@@ -83,7 +84,7 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('user_input'), requestId: z.uuid(), answer: userAnswerSchema }).strict(),
   z.object({ kind: z.literal('capability'), ok: z.boolean(), data: z.unknown().optional(),
     error: z.object({ code: z.string().max(100), message: z.string().max(1000) }).strict().optional() }).strict()
-    .refine(value => value.ok ? value.data !== undefined && !value.error : !!value.error && value.data === undefined),
+    .refine(value => value.ok ? !value.error : !!value.error && value.data === undefined),
   z.object({ kind: z.literal('dispatch_tasks'), tasks: z.array(z.object({
     taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),
   }).strict()).min(1).max(8) }).strict(),
@@ -103,10 +104,24 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
 ]);
 export type PeerResult = z.infer<typeof peerResultSchema>;
 
+export const agentMcpToolSchema = z.object({
+  name: z.string().min(1).max(200),
+  description: z.string().max(4000).default(''),
+  parameters: z.record(z.string(), z.unknown()),
+}).strict();
+export type AgentMcpTool = z.infer<typeof agentMcpToolSchema>;
+
+export const MAX_AGENT_MCP_TOOLS = 40;
+
 export const agentOpenSchema = z.object({
   agentId: z.uuid(), cwd: z.string().min(1), directory: z.string().min(1),
   sessionDirectory: z.string().min(1), sessionFile: z.string().nullable(), instructions: z.string().max(4000),
   settings: piExecutionSettingsSchema, role: agentRoleSchema.default('task'),
+  /** Reserved for dynamic Skill / MCP tool assembly; persisted snapshots stay the authority today. */
+  skillIds: z.array(z.string().trim().min(1).max(100)).max(128).optional(),
+  toolIds: z.array(z.string().trim().min(1).max(160)).min(1).max(128).optional(),
+  /** Host-provided trusted MCP proxy tools; the worker never connects to a server itself. */
+  mcpTools: z.array(agentMcpToolSchema).max(MAX_AGENT_MCP_TOOLS).optional(),
 }).strict();
 // role has a default, so callers may omit it; parsed values always carry it.
 export type AgentOpen = Omit<z.infer<typeof agentOpenSchema>, 'role'> & { role?: AgentRole };

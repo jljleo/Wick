@@ -324,13 +324,47 @@ test('供应商目录默认折叠并按名称和 id 搜索', async () => {
   expect(screen.queryByText('供应商 0')).not.toBeInTheDocument();
 });
 
-test('本地文件与命令技能仍展示即将推出及真实内置技能', async () => {
-  const fake = new FakeGoalLeadBridge(); await mount(fake, 'screen');
-  for (const label of ['本地文件与授权', '命令、技能与 MCP']) {
-    await userEvent.click(screen.getByRole('button', { name: label })); expect(screen.getByText('即将推出')).toBeInTheDocument();
-    expect(screen.queryAllByRole('switch')).toHaveLength(0); expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+test('本地文件设置页替换占位，命令技能与 MCP 展示真实控件', async () => {
+  const fake = new FakeGoalLeadBridge(); await mount(fake, 'local-files');
+  expect(screen.getByRole('heading', { name: '本地文件与授权' })).toBeInTheDocument();
+  expect(screen.queryByText('即将推出')).not.toBeInTheDocument();
+  for (const group of ['受管产物目录', '长期文件夹授权', '安全边界']) {
+    expect(screen.getByRole('heading', { name: group })).toBeInTheDocument();
   }
-  for (const skill of fake.workspace.skills) expect(screen.getByText(skill.name, { selector: 'strong' })).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: '命令、技能与 MCP' }));
+  expect(screen.getByRole('heading', { name: '命令、技能与 MCP' })).toBeInTheDocument();
+  expect(screen.queryByText('即将推出')).not.toBeInTheDocument();
+  for (const group of ['受控命令', '技能', 'MCP Server']) {
+    expect(screen.getByRole('heading', { name: group })).toBeInTheDocument();
+  }
+  // 命令总开关 + 内置 4 项技能启停开关。
+  expect(screen.getAllByRole('checkbox')).toHaveLength(5);
+  expect(screen.getByRole('checkbox', { name: '受控命令总开关' })).toBeChecked();
+  expect(screen.getByText('Seatbelt 已启用')).toBeInTheDocument();
+  expect(screen.getByText(/Tier 1 · 只读免批/)).toBeInTheDocument();
+  for (const name of ['刷新技能', '打开技能目录', '添加外部目录']) {
+    expect(screen.getByRole('button', { name })).toBeInTheDocument();
+  }
+  // Ticket 06 起 MCP 区块拥有真实控件；默认无配置时不渲染任何服务启停开关。
+  expect(screen.getByText(/尚未配置 MCP Server/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '导入' })).toBeInTheDocument();
+  expect(screen.queryAllByRole('switch')).toHaveLength(0);
+});
+
+test('设置导航八项全部为真实页面且不再渲染「即将推出」占位', async () => {
+  const fake = new FakeGoalLeadBridge();
+  await mount(fake, 'model-usage');
+  const labels = [
+    '模型与用量', '通用', '灵动岛与快捷键', '日常浏览器',
+    '看屏与桌面操控', '语音交互', '本地文件与授权', '命令、技能与 MCP',
+  ];
+  expect(document.querySelectorAll('.settings-nav button')).toHaveLength(8);
+  for (const label of labels) {
+    await userEvent.click(screen.getByRole('button', { name: label }));
+    expect(screen.getByRole('heading', { level: 1, name: label })).toBeInTheDocument();
+    expect(screen.queryByText('即将推出')).not.toBeInTheDocument();
+  }
 });
 
 test('后台目录刷新时不锁定模型设置表单', async () => {

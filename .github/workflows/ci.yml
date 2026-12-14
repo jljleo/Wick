@@ -18,6 +18,9 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.11'
       - run: npm ci
       - name: Configure Electron sandbox for headless worker tests
         run: |
@@ -30,6 +33,8 @@ jobs:
       - run: npm run test:ui
       - name: Run headless Node regression tests
         run: xvfb-run -a npm run test:headless
+      - name: Run TEAR model tests and PBT
+        run: npm run test:tear
 
   macos:
     runs-on: macos-latest
@@ -46,7 +51,7 @@ jobs:
         run: GOALLEAD_FORCE_HELPER_BUILD=1 npm run build
       - run: npm run check:ui
       - name: macOS-only regression tests
-        run: node --test --test-concurrency=1 test/macos-helper.test.ts test/voice-worker.test.ts test/companion-window.test.ts
+        run: node --test --test-concurrency=1 test/macos-helper.test.ts test/voice-worker.test.ts test/companion-window.test.ts test/seatbelt-sandbox.test.ts
       - name: Native desktop helper capability smoke
         run: npm run smoke:desktop
       - name: Package the app directory

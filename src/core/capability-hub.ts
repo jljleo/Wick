@@ -2,13 +2,24 @@ import { UserError } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { AgentStoredEvent, AgentTurn, PromptImage } from './agent-contract.ts';
 
-export type CapabilitySession = { sessionId: string; directory: string };
+export type CapabilitySession = {
+  sessionId: string;
+  directory: string;
+  /** Workspace Task that owns this session; host-only staging may omit it. */
+  taskId?: string;
+};
+
+export type CapabilityRunRole = 'home' | 'task';
 
 export type CapabilityRun = {
   session: CapabilitySession;
   runId: string;
   /** Workspace Task that owns the session; optional for host-only attachment staging. */
   taskId?: string;
+  /** Role of the Run; local file tools need it to enforce the Home read-only boundary. */
+  role?: CapabilityRunRole;
+  /** Local file Context ids explicitly attached to this message. */
+  fileContextIds?: string[];
   signal: AbortSignal;
   /** Still the executing Run of this session: a failing action may persist its terminal evidence. */
   active: () => boolean;
@@ -19,6 +30,8 @@ export type CapabilityPreparedAttachments = {
   images: PromptImage[];
   /** Persisted by the host once the Run's delivery is settled, never before. */
   event: AgentEvent | null;
+  /** Every contributing adapter's event, in registration order. */
+  events?: AgentEvent[];
   ephemeral: boolean;
   consumedIds: string[];
 };
@@ -82,12 +95,31 @@ export class CapabilityHub {
     attachmentIds: string[],
     options?: { ephemeral?: boolean },
   ): Promise<CapabilityPreparedAttachments | null> {
+    // Every adapter may contribute (screen images + future local-file Context in the same Run);
+    // an adapter returns null when the ids belong to another capability.
+    const images: PromptImage[] = [];
+    const events: AgentEvent[] = [];
+    const consumedIds: string[] = [];
+    const contributed: CapabilityPreparedAttachments[] = [];
     for (const adapter of this.#adapters.values()) {
       if (!adapter.prepareRunAttachments) continue;
       const prepared = await adapter.prepareRunAttachments(run, attachmentIds, options);
-      if (prepared) return prepared;
+      if (!prepared) continue;
+      contributed.push(prepared);
+      images.push(...prepared.images);
+      if (prepared.event) events.push(prepared.event);
+      events.push(...(prepared.events ?? []).filter(event => event !== prepared.event));
+      consumedIds.push(...prepared.consumedIds);
     }
-    return null;
+    if (!contributed.length) return null;
+    return {
+      images,
+      event: events[0] ?? null,
+      events,
+      // If any contributor forces an in-memory-only Run, no attachment may be persisted.
+      ephemeral: contributed.some(prepared => prepared.ephemeral),
+      consumedIds: [...new Set(consumedIds)],
+    };
   }
 
   async commitRunAttachments(runId: string): Promise<AgentEvent[]> {
@@ -120,11 +152,19 @@ export class CapabilityHub {
   }
 
   formatContextPrompt(context: unknown): string | null {
+    // Aggregate every matching adapter instead of the first hit: browser target and explicit
+    // local-file Context must coexist in one Run.
+    const segments: string[] = [];
     for (const adapter of this.#adapters.values()) {
       const prompt = adapter.formatContextPrompt(context);
-      if (prompt) return prompt;
+      if (prompt) segments.push(prompt);
     }
-    return null;
+    if (!segments.length) return null;
+    // Single-segment output stays byte-identical; composite output gets one separating newline
+    // when an adapter did not already terminate its segment.
+    return segments.reduce((combined, segment) => !combined
+      ? segment
+      : combined.endsWith('\n') ? combined + segment : `${combined}\n${segment}`, '');
   }
 
   async resolveArtifactPath(input: { session: CapabilitySession; event: AgentStoredEvent; path: string }) {

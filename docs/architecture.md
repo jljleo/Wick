@@ -25,7 +25,11 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   │         ├─ WebFetchCapability（src/web/web-fetch-capability.ts）：无扩展只读抓取，DNS/重定向逐跳 SSRF 阻断、5 MiB/15s/5 跳上限
   │         ├─ BrowserCapability（src/browser/browser-capability.ts）→ BrowserPeerSession → BrowserDriver → CdpRelay
   │         ├─ ScreenCapability（src/screen/screen-capability.ts）→ ScreenOsPort / ScreenPreferences / AutoContext（src/screen/auto-context.ts）
-  │         └─ DesktopCapability（src/desktop/desktop-capability.ts）→ DesktopMutex（src/desktop/desktop-mutex.ts）/ DesktopOsPort（src/desktop/desktop-os-port.ts）
+  │         ├─ DesktopCapability（src/desktop/desktop-capability.ts）→ DesktopMutex（src/desktop/desktop-mutex.ts）/ DesktopOsPort（src/desktop/desktop-os-port.ts）
+  │         ├─ LocalFileCapability（src/local/local-file-capability.ts）→ PathBoundaryGuard / LocalCapabilitiesPreferences / 归并 Artifact 与 Folder Grant 写锁
+  │         ├─ CommandCapability（src/local/command-capability.ts）→ 三档分级 / SeatbeltSandbox（src/local/seatbelt-profile.ts）/ 注入的 HostOs.trashItem 与 approval
+  │         ├─ SkillCapability（src/local/skill-capability.ts）→ SkillRegistry（src/local/skill-registry.ts）
+  │         └─ McpCapability（src/mcp/mcp-capability.ts）→ McpConfigStore（src/mcp/mcp-store.ts）/ McpPool（src/mcp/mcp-pool.ts，sdk 仅限 src/mcp/）
   ├─ CognitionModule（src/core/cognition-module.ts）：零 Electron/Renderer 依赖，仅暴露 `buildTurnContext` / `applyUserAction` / `inspect` / `consolidate`
   ├─ Store（src/storage/store.ts / agent-store.ts / workspace-store.ts / workspace-view.ts / cognition-store.ts / domain.ts）：SQLite schema v9 + 版本化迁移 runner seam
   ├─ BrowserBridgeServer（127.0.0.1 回环 WS）：src/browser/{browser-bridge-contract,loopback-ws,browser-bridge}.ts ↔ extensions/chromium/
@@ -40,7 +44,7 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
 React Renderer（不可信呈现边界：src/renderer/）
   ├─ companion/：顶部灵动岛（静息/两翼实况/语音聆听 `voice_listening`/[对话 | 任务 N] 抽屉/待办/交付/QuickLook）、投掷区、跨窗交接与设置同步
   ├─ workbench/：左栏导航、`WALLA · 专属对话`（`Home`）、Run 执行时间轴、Artifact 画廊与 Intervention 面板
-  ├─ settings/：八分组设置页（含「语音交互」权限/离线模型/识别与播报行为）
+  ├─ settings/：八分组设置页（「本地文件与授权」管理受管产物与长期 Folder Grant；「命令、技能与 MCP」管理三档命令、动态技能与共享 MCP Server）
   ├─ store/app-store.ts：双窗同步 Zustand 状态管理
   └─ components/：SafeMarkdown、QuickLookView 与共享 UI 原语
 ```
@@ -70,6 +74,12 @@ React Renderer（不可信呈现边界：src/renderer/）
 | `data/bridge.json`、`data/window-state.json` | 主进程 | `0o600` 每浏览器独立授权凭证与窗口/热键状态 |
 | `data/screen-settings.json` | `ScreenPreferences` | 独立看屏偏好，`version: 2`（`autoContextEnabled` / `desktopControlEnabled` / `ephemeral`，读取 v1 时补默认值）；首次写入以 `0o600` 原子替换，损坏时保留原文件并报错 |
 | `data/cognition-settings.json` | `CognitionPreferences` | 独立认知与空闲整理偏好，`version: 1`（`enabled` / `dreamerEnabled` / `idleThresholdMinutes` / `maxDreamsPerDay` / `allowOnBattery` / `dreamerModel`）；同目录临时文件 + `rename` 原子替换、`0o600`，损坏时保留原文件并报错 |
+| `data/local-capabilities.json` | `LocalCapabilitiesPreferences` | `version: 1`：`folderGrants[{id,path,addedAt}]`（长期授权）、`commandsEnabled`（默认 `true`）、`externalSkillDirs[{id,path,addedAt}]`、`disabledSkillIds`；串行读改写、同目录临时文件 + `rename`、`0o600`，损坏保留原文件并 `500` |
+| `data/mcp-servers.json` | `McpConfigStore` | `version: 1`：每个 Server 的传输定义（`stdio` / `Streamable HTTP`）、启停、单工具禁用集、已信任工具清单缓存与「配置 + 工具清单」SHA-256 指纹；原子 `0o600` 写入 |
+| `data/pi/mcp-credentials.json` | `McpConfigStore` | 系统 `safeStorage` 不可用时的隔离凭据块（`version: 1`，`0o600`），只保存 MCP `env` / HTTP Headers 密文或受限于隔离文件的明文块；Renderer、模型与日志永不回传明文 |
+| `data/artifacts/<taskId>/` | `LocalFileCapability` / `CommandCapability` | 每个 Task 独立可写受管产物目录（目录 `0o700`、文件 `0o600`）；命令完整日志 `command-<id>.log` 也落在此处；任务删除只清本目录与备份区 |
+| `data/backups/<taskId>/` | `LocalFileCapability` | Folder Grant 既有文件首次覆写前的唯一原始副本（`.orig` + `.json`，上限 50 MiB）；对模型与 Seatbelt 子进程完全禁止读写，任务删除时随受管目录隔离清理 |
+| `data/skills/<slug>/SKILL.md` | `SkillRegistry` | 应用管理的本机动态技能目录；内置 4 项只读基线优先，其次本机，最后按设置顺序扫描外部只读目录，冲突写结构化诊断 |
 
 ### 按需看屏与多模态持久化边界
 
@@ -81,6 +91,14 @@ React Renderer（不可信呈现边界：src/renderer/）
 - 自动看屏（Wave 4）：发送或语音停麦时 `AutoContextCoordinator` 经注入的 `ScreenCaptureKit` 单帧抓取生成暂存图，并附 `AXUIElement` 前台窗口摘要；失败/无权限/敏感窗口直接跳过且不打断发送，非视觉模型在 `pi-host.ts#normalizeSelection` 与 `Workbench` 两处被拒；开关为 `screenSettings.autoContextEnabled`，岛面不新增常驻提示。
 - 桌面操控（Wave 4）：`DesktopCapability` 只在 `desktopControlEnabled` 且辅助功能授权时接受任务，按 `AXUIElement`/URL 优先、`CGEvent`（中文剪贴板保存还原）兜底，`DesktopMutex` 保证同一时刻只有一个前台操控段；`approval.phase` 事件是唯一审批源，`Approval` 只有「批准本次/拒绝」两个动作；`desktop_control` 岛面急停条、`Option+Esc` 与鼠键接管共用 `HostApp.emergencyStopDesktopControl` 这一漏斗，只中止本应用的 Run，绝不关闭用户浏览器或标签页。
 - macOS 屏幕录制权限：`systemPreferences.getMediaAccessStatus('screen')` 对「从未询问」与「已拒绝」均返回 `'denied'`（不会返回 `'not-determined'`），因此首次触发系统 TCC 注册须先调用一次轻量 `desktopCapturer.getSources(...)` 再按需引导至系统设置；开发模式权限绑定宿主终端且关闭主窗仅隐藏至托盘单实例，修改系统权限后需彻底退出并重启宿主终端与旧托盘进程。
+
+### 阶段 B 本地文件、受控命令、动态 `Skill` 与共享 `MCP` 边界
+
+- **`LocalFileCapability`（`src/local/`）**：`fs_list` / `fs_read` / `fs_search` / `fs_write` / `fs_edit` / `fs_move` / `fs_trash` 全部经 `CapabilityHub` 代理；`Home` 只装配只读三件套且限当前消息显式附带的 `Context`，`Task` 才拥有完整集合。所有路径经同一 `PathBoundaryGuard`（`realpath` 最近存在祖先、符号链接逃逸与 `..` 穿越、硬禁凭据与 `.env` 黑名单）校验；写入严格限于 `data/artifacts/<taskId>/` 与生效 `Folder Grant`，未授权路径触发 `Folder Grant` 单卡审批（默认「仅本次任务」，可选长期授权，任务结束/`recover()`/`shutdown()` 清空运行期授权）。首次覆写既有文件按 `(taskId, canonicalPath)` 留一份改前快照（≤50 MiB），超过阈值转逐次审批；`fs_trash` 始终逐次审批并经 `HostOs.trashItem` 进废纸篓；文件 `Context` 单条消息在 composer 内累计上限 20 项（宿主任一批次同样校验），读取单次上限 256 KiB / 500 行，二进制返回类型与字节元信息；island `CompanionHandoff` 通过 `stagedFileContextIds` 把已校验暂存项转交工作台/任务/新任务草稿，ACK 后岛内芯片才清空。纯文件 Run 也在执行时间轴内联展示 `Artifact` 画廊（不再只依赖截图触发）。内部 `withPathWriteLock` 为阶段 D 跨任务并发写入提供现成原语。
+- **`CommandCapability`（`src/local/command-capability.ts`）**：仅 `Task` 暴露，受 `commandsEnabled` 总开关控制。Tier 1 固定只读命令与只读 `git` 子命令免批、数组参数直接执行且路径参数必须落在可读边界；Tier 2（任意其他命令、解释器、shell 管道、联网/写入声明）逐次 `Approval` 展示完整命令、工作目录、可写目录、网络态与沙箱状态；Tier 3 提权/系统安全工具、`rm`/`rmdir` 与引用硬禁凭据路径的命令直接 `403`，绝不弹审批。macOS 上 Tier 2 经动态 `sandbox-exec` Seatbelt 运行：写权限仅限当前 Task `Artifact`、生效 `Folder Grant` 与临时目录，凭据/备份区/`.env` 硬拒绝，默认断网；非 macOS 或沙箱不可用时 fail-closed 并在审批卡显式告警。命令不设默认短超时，绑定 Run 生命周期并按进程组 `SIGTERM → SIGKILL`；子进程环境仅透传 `PATH/HOME/LANG/LC_*/TMPDIR`；输出尾部截断 64 KiB，完整日志落 Task `Artifact`。
+- **`SkillRegistry` / `SkillCapability`（`src/local/skill-*.ts`）**：扫描内置 4 项只读基线、`data/skills/` 与设置中的外部只读目录，解析 `SKILL.md` frontmatter（内置 ID 绝对优先，其次本机、再外部，冲突与损坏只产生诊断）；每轮仅向 Task 注入精简 `<runtime_context>` 目录，`load_skill` 按需返回正文或同目录只读 `resourcePath`（≤256 KiB，拒绝绝对路径、`..`、符号链接逃逸、硬禁凭据与二进制）。Skill 永不修改工具列表、目录写权限或审批豁免，附带脚本只能经受控命令全流程运行。
+- **`McpConfigStore` / `McpPool` / `McpCapability`（`src/mcp/`）**：`@modelcontextprotocol/sdk` 仅允许主进程 `src/mcp/` 导入。设置页支持表单与 `mcpServers` JSON 导入、测试连接拉取工具清单、信任并启用；用户信任时缓存「规范化配置 + 工具定义与注解」SHA-256 指纹。打开 Task 时只按已信任缓存注册 `mcp__<serverSlug>__<toolName>` 代理工具（全局活跃上限 40），零连接、零子进程；首次真实调用由主进程全局共享池按服务单飞去重建连，并实时重算 `listTools()` 指纹，漂移立即断开、阻断并标记待重新信任（Rug Pull 拦截先于审批）。仅 `readOnlyHint === true && destructiveHint !== true` 的工具免批，其余逐次审批；连接空闲 10 分钟回收，禁用/配置变更/宿主 `shutdown()` 立即释放全部连接与 stdio 子进程。远程仅支持 `https://` 或回环 `http://` 的静态 Headers/Bearer，非回环明文 HTTP 拒绝；旧 SSE 仅作单次回退；OAuth 2.1/DCR 明确延后。
+- **角色与审批门禁**：Pi 工具装配、`Workbench` 对 `Home` 的能力白名单与各 adapter 入参三层同时限制；`Home` 永不触发本地写入、命令或 MCP 审批。所有本地能力审批复用 `InterventionCoordinator` 的 live waiter 语义（崩溃/重启自动取消，绝不跨重启恢复执行）。
 
 ### `data/voice-settings.json`（v1）字段字典与语音边界
 
@@ -96,6 +114,7 @@ Wave 2 语音链路全部归宿主所有：`src/electron/csp.mjs` 保持 `connec
 
 - **能力与调试隔离**：跨进程能力动作仅携带通用 `peerActionSchema`（`kind:'capability'` + 能力 ID），浏览器动作 schema 在 `BrowserCapability` adapter 边界按 `.strict()` 校验，仅放行无凭据 `http:` / `https:` URL；`BrowserBridgeServer`（校验 `Origin: chrome-extension://`、4 位核对码与独立凭证）与 `CdpRelay`（随机端口与路径口令）把原始 CDP 严锁在主进程内；断连或退出绝不关闭用户浏览器或标签。
 - **CSP 与文件校验**：`src/electron/csp.mjs` 维持严格 nonce CSP（生产态 `connect-src 'none'`、`img-src 'self' data:`）；浏览器动作截图读取校验事件归属、相对路径、`realpath` 边界、`<= 10 MiB` 与 PNG 魔数；多模态图片附件的 `32 MiB` 多格式校验边界见上文「按需看屏与多模态持久化边界」。
+- **阶段 B 本地能力边界**：`data/artifacts/<taskId>/` 是每个 Task 的受管可写目录（经受管产物工具与 Seatbelt 写入白名单）；同名根下的 `data/backups/<taskId>/`、`data/local-capabilities.json`、`data/mcp-servers.json`、`data/pi/` 仍在路径校验与 Seatbelt 策略中硬禁读写。MCP `env`/Headers 只经 `safeStorage` 加密或隔离 `0o600` 凭据块落盘，IPC 快照仅返回键名与掩码状态；`@modelcontextprotocol/sdk` 由 `npm run check:ui` 机械限制为仅 `src/mcp/` 可导入。
 - **语音信任边界**：麦克风与播报只经宿主 `VoiceService` 与 Swift Helper/隔离语音 Worker；`sherpa-onnx-node` 仅允许 `src/voice/voice-worker.ts`（构建为 `dist/electron/voice-worker.mjs`）加载，机械护栏会拒绝 `src/electron/`、`src/core/` 与主进程 bundle 的运行时导入；语音设置不含原始音频、转写全文或凭据；状态快照仅携带内存态瞬时的 `partialTranscript` / `lastTranscript`，不含原始音频或凭据，诊断报告同样脱敏且不打印转写文本或音频。
 
 ## Pi SDK 依赖与升级维护

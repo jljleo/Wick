@@ -14,6 +14,14 @@ _Avoid_: CodeLead, GoalLead, Browser Agent, File Agent, Bot, 代理角色
 WALLA 面向用户可见、可按需授权或开关的粗粒度能力域，例如语音交互、自动感知与桌面操控、公开网页只读获取、可选日常浏览器后台加速、本地文件、受控命令与外部扩展连接。
 _Avoid_: Tool, Feature, Plugin, Module
 
+**Controlled Command**:
+归后台 `Task` 独享、受全局总开关与三档分级约束的本地命令执行能力（中文界面称「受控命令」）：固定只读白名单免批，其余逐次 `Approval`，在 macOS 上另经 Seatbelt 内核沙箱限定写入、凭据与网络边界。
+_Avoid_: Terminal, Shell Access, Script Runner, 脚本执行
+
+**MCP Server**:
+通过标准 Model Context Protocol 向 WALLA 提供外部工具生态的本地 `stdio` 或远程 `Streamable HTTP` 服务连接；仅在 `Task` 首次调用时经主进程共享连接池按需懒加载，凭据由主进程安全存储且永不回显。
+_Avoid_: Plugin, Integration, Remote Tool, Extension
+
 **Skill**:
 可复用的做事方法包（由流程说明及可选参考资料或脚本组成），用于指导 WALLA 组合多项 Capability 完成某类常见工作。
 _Avoid_: Tool, Prompt, Macro, Command

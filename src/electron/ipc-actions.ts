@@ -34,6 +34,30 @@ import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
 import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
+  addFolderGrantInputSchema,
+  adoptFileContextInputSchema,
+  discardFileContextInputSchema,
+  pickLocalFilesInputSchema,
+  restoreFileBackupInputSchema,
+  revealLocalPathInputSchema,
+  revokeFolderGrantInputSchema,
+  stageFileContextInputSchema,
+} from '../local/local-contract.ts';
+import type { LocalFileCapability } from '../local/local-file-capability.ts';
+import type { CommandCapability } from '../local/command-capability.ts';
+import {
+  localCapabilitiesStateViewSchema,
+  setCommandsEnabledInputSchema,
+  type LocalCapabilitiesStateView,
+} from '../local/command-contract.ts';
+import type { RevealLocalPathInput } from '../local/local-contract.ts';
+import {
+  addSkillDirInputSchema,
+  revokeSkillDirInputSchema,
+  toggleSkillInputSchema,
+} from '../local/skill-contract.ts';
+import type { SkillRegistry } from '../local/skill-registry.ts';
+import {
   openVoicePermissionSettingsInputSchema,
   voiceModelIdInputSchema,
   voiceSettingsSchema,
@@ -52,6 +76,15 @@ import type {
 } from '../core/cognition-contract.ts';
 import { cognitionSettingsPatchSchema } from '../core/cognition-settings.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
+import {
+  mcpImportJsonInputSchema,
+  mcpServerInputSchema,
+  mcpSetEnabledInputSchema,
+  mcpSetToolEnabledInputSchema,
+  mcpTrustEnableInputSchema,
+  mcpUpsertInputSchema,
+} from '../mcp/mcp-contract.ts';
+import type { McpIpcPort } from '../mcp/mcp-contract.ts';
 
 type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
 type IpcWireInput<K extends IpcMethod> =
@@ -84,7 +117,7 @@ export const testProviderConnectionInputSchema = z.object({
 }).strict();
 
 export const revealAppDirectoryInputSchema = z.object({
-  kind: z.enum(['data', 'logs']),
+  kind: z.enum(['data', 'logs', 'skills']),
 }).strict();
 
 /** Narrow port over the Pi runtime host; the host composition root supplies the real `PiHost`. */
@@ -124,6 +157,15 @@ export interface IpcActionDependencies {
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
   screen?: ScreenCapability;
+  local?: LocalFileCapability;
+  command?: CommandCapability;
+  skills?: SkillRegistry;
+  /** Native file/folder picker; returns an already-flattened absolute path list. */
+  showOpenDialog?: (options: {
+    title?: string; properties: Array<'openFile' | 'openDirectory' | 'multiSelections'>;
+  }) => Promise<string[]>;
+  /** Host-owned Finder reveal / default-app preview; validates through `assertRevealable` first. */
+  revealLocalPath?: (input: RevealLocalPathInput) => Promise<void>;
   desktop?: DesktopOsPort;
   /** Host-owned funnel: also retracts the island banner when no Run is active. */
   stopDesktopControl?: (reason: DesktopStopReason) => Promise<boolean>;
@@ -131,8 +173,10 @@ export interface IpcActionDependencies {
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
   cognition?: CognitionIpcPort;
+  /** Host-built MCP management surface; absent only in minimal test compositions. */
+  mcp?: McpIpcPort;
   openExternal(url: string): Promise<void>;
-  revealDirectory?: (kind: 'data' | 'logs') => Promise<void>;
+  revealDirectory?: (kind: 'data' | 'logs' | 'skills') => Promise<void>;
   revealBrowserExtension(): Promise<void>;
   restartBrowserBridge(): Promise<BrowserBridgeInfo>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
@@ -155,6 +199,25 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (!screen) throw new UserError('屏幕与图片能力暂不可用。', 503);
     return screen;
   };
+  const requireLocal = (): LocalFileCapability => {
+    if (!dependencies.local) throw new UserError('本地文件能力暂不可用。', 503);
+    return dependencies.local;
+  };
+  const requireCommand = (): CommandCapability => {
+    if (!dependencies.command) throw new UserError('受控命令能力暂不可用。', 503);
+    return dependencies.command;
+  };
+  const localStateView = async (): Promise<LocalCapabilitiesStateView> => {
+    const state = await requireLocal().getState();
+    const commandSandbox = dependencies.command
+      ? await dependencies.command.sandboxStatus()
+      : { available: false, platform: process.platform, reason: '受控命令未启用' };
+    return localCapabilitiesStateViewSchema.parse({ ...state, commandSandbox });
+  };
+  const requireSkills = (): SkillRegistry => {
+    if (!dependencies.skills) throw new UserError('技能能力暂不可用。', 503);
+    return dependencies.skills;
+  };
   // The bridge must expose the same three desktop channels the island banner and settings page use.
   const requireDesktop = (): DesktopOsPort => {
     if (!desktop) throw new UserError('桌面操控能力暂不可用。', 503);
@@ -175,6 +238,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const taskInput = z.object({ taskId: z.uuid() }).strict();
   const participantInput = taskInput.extend({ sessionId: z.uuid() });
   const stagedImageIds = z.array(z.uuid()).optional();
+  const stagedFileContextIds = z.array(z.uuid()).max(20).optional();
   const configIdle = () => {
     if (agentRuntime.snapshot().configurationLocked) throw new UserError('设置或认证进行中，请完成后重试。', 409);
   };
@@ -240,8 +304,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     text: z.string().max(20000),
     requestId: z.uuid().optional(),
     stagedImageIds,
+    stagedFileContextIds,
   }).strict().superRefine((input, context) => {
-    if (!input.text.trim() && !input.stagedImageIds?.length) {
+    if (!input.text.trim() && !input.stagedImageIds?.length && !input.stagedFileContextIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
   }), async (input, meta) => {
@@ -276,8 +341,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     requestId: z.uuid(),
     target: focusBrowserTabInputSchema.optional(),
     stagedImageIds,
+    stagedFileContextIds,
   }).strict().superRefine((input, context) => {
-    if (!input.text.trim() && !input.stagedImageIds?.length) {
+    if (!input.text.trim() && !input.stagedImageIds?.length && !input.stagedFileContextIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
   }), async (input, meta) => {
@@ -297,12 +363,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     kind: z.enum(['message', 'intervention']),
     text: z.string().trim().max(20000),
     stagedImageIds,
+    stagedFileContextIds,
     messageBaseline: z.number().int().nonnegative(),
   }).strict().superRefine((input, context) => {
     if (input.kind === 'intervention' && input.text.length > 4000) {
       context.addIssue({ code: 'custom', message: '介入内容不能超过 4000 字。' });
     }
-    if (!input.text && !input.stagedImageIds?.length) {
+    if (!input.text && !input.stagedImageIds?.length && !input.stagedFileContextIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
   }), input => lead.taskSubmission(input));
@@ -316,8 +383,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     requestId: z.uuid(),
     target: focusBrowserTabInputSchema.optional(),
     stagedImageIds,
+    stagedFileContextIds,
   }).strict().superRefine((input, context) => {
-    if (!input.text.trim() && !input.stagedImageIds?.length) {
+    if (!input.text.trim() && !input.stagedImageIds?.length && !input.stagedFileContextIds?.length) {
       context.addIssue({ code: 'custom', path: ['text'], message: '介入内容不能为空。' });
     }
   }), input => {
@@ -328,7 +396,10 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     });
   });
   register('respondToTaskPlan', participantInput.extend({ planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }), input => lead.answerTaskPlan(input));
-  register('respondToTaskApproval', participantInput.extend({ approvalId: z.string().min(1).max(120), approved: z.boolean() }), input => lead.answerTaskApproval(input));
+  register('respondToTaskApproval', participantInput.extend({
+    approvalId: z.string().min(1).max(120), approved: z.boolean(),
+    grantScope: z.enum(['task', 'persistent']).optional(),
+  }), input => lead.answerTaskApproval(input));
   register('respondToTaskRequest', participantInput.extend({ requestId: z.uuid(), answer: userAnswerSchema }), input => lead.answerTaskRequest(input));
   register('getTaskScreenshot', participantInput.extend({ eventId: z.number().int().positive(), path: z.string().min(1).max(1000) }), input => lead.taskScreenshot(input));
   register('getUsage', usageFilterSchema, input => store.workspace.usage(input));
@@ -391,6 +462,60 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('adoptStagedImages', z.object({ ids: z.array(z.uuid()), discardIds: z.array(z.uuid()) }).strict(),
     input => requireScreen().adopt(input.ids, input.discardIds));
   register('discardStagedImage', z.object({ id: z.uuid() }).strict(), input => requireScreen().discard(input.id));
+  register('stageFileContext', stageFileContextInputSchema, async input => {
+    if (input.taskId) store.workspace.task(input.taskId);
+    return requireLocal().stage(input);
+  });
+  register('adoptFileContext', adoptFileContextInputSchema, input => {
+    if (input.taskId) store.workspace.task(input.taskId);
+    return requireLocal().adopt(input.ids, input.discardIds ?? [], input.scope, input.taskId);
+  });
+  register('discardFileContext', discardFileContextInputSchema, input => requireLocal().discard(input.id));
+  register('pickLocalFiles', pickLocalFilesInputSchema, async input => {
+    if (input.taskId) store.workspace.task(input.taskId);
+    const picker = dependencies.showOpenDialog;
+    if (!picker) throw new UserError('系统文件选择器暂不可用。', 503);
+    return requireLocal().pick(input, picker);
+  });
+  register('getLocalCapabilitiesState', empty, () => localStateView());
+  register('addFolderGrant', addFolderGrantInputSchema, async input => {
+    let path = input.path;
+    if (!path) {
+      const picker = dependencies.showOpenDialog;
+      if (!picker) throw new UserError('系统文件选择器暂不可用。', 503);
+      const picked = await picker({ title: '选择要长期授权的文件夹', properties: ['openDirectory', 'multiSelections'] });
+      path = picked[0];
+    }
+    if (!path) return requireLocal().getState();
+    return lead.addLocalFolderGrant(path);
+  });
+  register('revokeFolderGrant', revokeFolderGrantInputSchema,
+    input => lead.revokeLocalFolderGrant(input.grantId));
+  register('restoreFileBackup', restoreFileBackupInputSchema, input => lead.restoreLocalFileBackup(input));
+  register('revealLocalPath', revealLocalPathInputSchema, async input => {
+    const reveal = dependencies.revealLocalPath;
+    if (!reveal) throw new UserError('本地路径定位暂不可用。', 503);
+    await reveal(input);
+  });
+  register('setCommandsEnabled', setCommandsEnabledInputSchema, async input => {
+    await requireCommand().setCommandsEnabled(input.enabled);
+    return localStateView();
+  });
+  register('getSkills', empty, () => requireSkills().state());
+  register('addSkillDir', addSkillDirInputSchema, async input => {
+    const registry = requireSkills();
+    if (input.path) return registry.addExternalDirs([input.path]);
+    const picker = dependencies.showOpenDialog;
+    if (!picker) throw new UserError('系统目录选择器暂不可用。', 503);
+    const paths = await picker({
+      title: '选择只读技能目录',
+      properties: ['openDirectory', 'multiSelections'],
+    });
+    return paths.length ? registry.addExternalDirs(paths) : registry.state();
+  });
+  register('revokeSkillDir', revokeSkillDirInputSchema, input => requireSkills().revokeExternalDir(input.dirId));
+  register('toggleSkill', toggleSkillInputSchema, input => requireSkills().setEnabled(input.skillId, input.enabled));
+  register('refreshSkills', empty, () => requireSkills().refresh());
   register('getDesktopPermissions', empty, () => requireDesktop().getPermissions());
   register('openAccessibilitySettings', empty, () => requireDesktop().openAccessibilitySettings());
   register('stopDesktopControl', empty, () => (dependencies.stopDesktopControl ?? (reason => lead.emergencyStopDesktopControl(reason)))('user_request'));
@@ -431,4 +556,19 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('cognitionApplyAction', cognitionActionSchema, input => requireCognition().apply(input));
   register('cognitionUpdateSettings', cognitionSettingsPatchSchema, input => requireCognition().updateSettings(input));
   register('cognitionTriggerDream', empty, () => requireCognition().triggerDream());
+  const requireMcp = (): McpIpcPort => {
+    const mcp = dependencies.mcp;
+    if (!mcp) throw new UserError('MCP Server 管理尚未就绪。', 503);
+    return mcp;
+  };
+  register('mcpList', empty, () => requireMcp().snapshot());
+  register('mcpUpsert', mcpUpsertInputSchema, input => requireMcp().upsert(input));
+  register('mcpImportJson', mcpImportJsonInputSchema, input => requireMcp().importJson(input.json));
+  register('mcpDelete', mcpServerInputSchema, input => requireMcp().delete(input.serverId));
+  register('mcpTest', mcpServerInputSchema, input => requireMcp().test(input.serverId));
+  register('mcpTrustEnable', mcpTrustEnableInputSchema,
+    input => requireMcp().trustEnable(input.serverId, input.expectedFingerprint));
+  register('mcpSetEnabled', mcpSetEnabledInputSchema, input => requireMcp().setEnabled(input.serverId, input.enabled));
+  register('mcpSetToolEnabled', mcpSetToolEnabledInputSchema,
+    input => requireMcp().setToolEnabled(input.serverId, input.toolName, input.enabled));
 }

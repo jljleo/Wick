@@ -9,7 +9,8 @@ import {
 } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript, VoiceInputButton } from '../components/VoiceInputButton.tsx';
-import { ImageContextBar } from '../components/ImageContextBar.tsx';
+import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
+import { FileContextBar } from '../components/FileContextBar.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { HOME_TITLE } from '../store/app-store.ts';
 import { ExecutionTimeline } from './ExecutionTimeline.tsx';
@@ -29,6 +30,7 @@ export type PermanentOperationState = {
   requestId: string;
   text: string;
   stagedImageIds: string[];
+  stagedFileContextIds?: string[];
   taskId?: string;
 } | null;
 
@@ -57,7 +59,11 @@ export function PermanentChatView({
   const scope: ScreenInputScope = 'permanent';
   const screenContext = useAppStore(state => state.screenContexts[scope]);
   const stagedImages = screenContext?.stagedImages ?? [];
+  const fileContext = useAppStore(state => state.fileContexts[scope]);
+  const stagedFileContextIds = (fileContext?.items ?? []).map(item => item.id);
   const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const stageFileContextFiles = useAppStore(state => state.stageFileContextFiles);
+  const clearFileContextsForScope = useAppStore(state => state.clearFileContextsForScope);
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const { text } = draft;
   const setText = (next: string | ((current: string) => string)) => {
@@ -80,7 +86,14 @@ export function PermanentChatView({
   const homeRunId = homeDetail?.runs[0]?.id ?? null;
   const imageDrop = useImagePasteDrop({
     disabled: sending,
-    stage: (files, source) => { void stageImageFiles(scope, files, source); },
+    stage: (files, source) => {
+      void (async () => {
+        const images = files.filter(isImageFile);
+        const others = files.filter(file => !isImageFile(file));
+        if (images.length) await stageImageFiles(scope, images, source);
+        if (others.length) await stageFileContextFiles(scope, others);
+      })();
+    },
   });
   const destinationModel = home?.participants.find(
     participant => participant.sessionId === home.primarySessionId,
@@ -135,7 +148,7 @@ export function PermanentChatView({
   const send = async () => {
     const content = text.trim();
     const stagedImageIds = stagedImages.map(image => image.id);
-    if ((!content && !stagedImageIds.length) || sending) return;
+    if ((!content && !stagedImageIds.length && !stagedFileContextIds.length) || sending) return;
     if (!home) {
       setError('专属对话尚未就绪，请稍后再试。');
       return;
@@ -146,7 +159,8 @@ export function PermanentChatView({
     }
     const generation = draftGeneration.current;
     const pending = operation.current ?? {
-      operationId: crypto.randomUUID(), requestId: crypto.randomUUID(), text: content, stagedImageIds,
+      operationId: crypto.randomUUID(), requestId: crypto.randomUUID(), text: content,
+      stagedImageIds, stagedFileContextIds,
     };
     operation.current = pending;
     setSending(true);
@@ -156,11 +170,13 @@ export function PermanentChatView({
         text: pending.text,
         requestId: pending.requestId,
         ...(pending.stagedImageIds.length ? { stagedImageIds: pending.stagedImageIds } : {}),
+        ...(pending.stagedFileContextIds?.length ? { stagedFileContextIds: pending.stagedFileContextIds } : {}),
       });
       if (pending.stagedImageIds.length) {
         const runId = detail.runs[0]?.id;
         if (runId) trackImageSubmission(scope, { taskId: detail.home.id, runId, imageIds: pending.stagedImageIds });
       }
+      clearFileContextsForScope(scope);
       if (draftGeneration.current === generation) setText('');
       if (operation.current === pending) operation.current = null;
       await Promise.all([refreshHome(), refreshWorkspace()]);
@@ -248,6 +264,10 @@ export function PermanentChatView({
                 scope={scope}
                 disabled={sending}
               />
+              <FileContextBar
+                scope={scope}
+                disabled={sending}
+              />
             </div>
 
             <PromptInputTextarea
@@ -279,7 +299,8 @@ export function PermanentChatView({
                 <ComposerModelPicker taskId={home?.id} model={destinationModel} align="end" />
                 <ComposerSendButton
                   variant={unconfigured ? 'secondary' : 'primary'}
-                  disabled={sending || home?.status === 'running' || (!text.trim() && !stagedImages.length)}
+                  disabled={sending || home?.status === 'running'
+                    || (!text.trim() && !stagedImages.length && !stagedFileContextIds.length)}
                 />
               </div>
             </PromptInputToolbar>

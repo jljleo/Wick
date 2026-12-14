@@ -6,7 +6,24 @@ import {
 } from '../src/core/cognition-contract.ts';
 import { retractionTombstoneSchema } from '../src/storage/cognition-store.ts';
 import { cognitionToolParameters } from '../src/core/task-interaction.ts';
-import { HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
+import { approvalEventSchema } from '../src/storage/domain.ts';
+import { eventSchema } from '../src/storage/domain.ts';
+import { LOCAL_FILE_READ_TOOL_IDS, LOCAL_FILE_TOOL_IDS, LOCAL_FILE_WRITE_TOOL_IDS, localFileToolActionSchema } from '../src/local/local-contract.ts';
+import {
+  commandActionSchema,
+  runCommandActionSchema,
+  runCommandInputSchema,
+  setCommandsEnabledInputSchema,
+} from '../src/local/command-contract.ts';
+import { runCommandTool } from '../src/pi/pi-command.ts';
+import { createLocalFileTool } from '../src/pi/pi-local-files.ts';
+import { createSkillTool } from '../src/pi/agent-skills.ts';
+import { loadSkillActionSchema } from '../src/local/skill-contract.ts';
+import {
+  BROWSER_AGENT_NAME, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS,
+  browserAgentSnapshotSchema,
+} from '../src/storage/workspace-contract.ts';
+import { agentOpenSchema, peerResultSchema } from '../src/core/agent-contract.ts';
 import { extensionMessageSchema } from '../src/browser/browser-bridge-contract.ts';
 import { IPC_MANIFEST } from '../src/electron/ipc-manifest.ts';
 import { registerIpcActions } from '../src/electron/ipc-actions.ts';
@@ -131,4 +148,250 @@ test('every IPC action schema and browser bridge message schema enforces Zod .st
   }
   findNonStrictObjectSchemas(extensionMessageSchema, 'bridge:extensionMessageSchema', violations);
   assert.deepEqual(violations, [], `Host boundary schemas must use .strict(): ${violations.join(', ')}`);
+});
+
+test('peerResultSchema 允许无载荷成功，但仍拒绝成功带 error 或失败缺 error', () => {
+  assert.equal(peerResultSchema.safeParse({ kind: 'capability', ok: true }).success, true);
+  assert.equal(peerResultSchema.safeParse({ kind: 'capability', ok: true, data: { path: 'x' } }).success, true);
+  assert.equal(peerResultSchema.safeParse({ kind: 'capability', ok: true, data: null }).success, true);
+  assert.equal(peerResultSchema.safeParse({
+    kind: 'capability', ok: true, error: { code: 'E', message: '失败' },
+  }).success, false);
+  assert.equal(peerResultSchema.safeParse({ kind: 'capability', ok: false }).success, false);
+  assert.equal(peerResultSchema.safeParse({
+    kind: 'capability', ok: false, error: { code: 'E', message: '失败' },
+  }).success, true);
+  assert.equal(peerResultSchema.safeParse({
+    kind: 'capability', ok: false, data: { path: 'x' }, error: { code: 'E', message: '失败' },
+  }).success, false);
+});
+
+test('agentOpenSchema 接受有界动态 skillIds/toolIds，并拒绝空白、越界与未知字段', () => {
+  const base = {
+    agentId: crypto.randomUUID(), cwd: '/tmp/cwd', directory: '/tmp/pi', sessionDirectory: '/tmp/sessions',
+    sessionFile: null, instructions: '指令',
+    settings: { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium', timeoutMinutes: 5, maxTurns: 16 },
+  };
+  const dynamicTools = Array.from({ length: 30 }, (_, index) => `mcp__server__tool-${index}`);
+  assert.equal(agentOpenSchema.safeParse({ ...base, skillIds: ['browser-use', 'custom-skill'], toolIds: dynamicTools }).success, true);
+  assert.equal(agentOpenSchema.safeParse({ ...base, toolIds: ['mcp__server__tool'] }).success, true);
+  assert.equal(agentOpenSchema.safeParse({ ...base, toolIds: [] }).success, false);
+  assert.equal(agentOpenSchema.safeParse({ ...base, toolIds: [''] }).success, false);
+  assert.equal(agentOpenSchema.safeParse({ ...base, toolIds: ['x'.repeat(161)] }).success, false);
+  assert.equal(agentOpenSchema.safeParse({ ...base, toolIds: Array.from({ length: 129 }, (_, index) => `tool-${index}`) }).success, false);
+  assert.equal(agentOpenSchema.safeParse({ ...base, skillIds: Array.from({ length: 129 }, (_, index) => `skill-${index}`) }).success, false);
+  assert.equal(agentOpenSchema.safeParse({ ...base, unknownCapability: true }).success, false);
+});
+
+test('approvalEventSchema 兼容历史事件并校验可选详情与 Folder Grant 作用域', () => {
+  const legacy = {
+    approvalId: 'approval-1', phase: 'requested', capability: 'desktop_click', actionSummary: '点击「发送」',
+    targetApp: 'Safari', riskReason: '会提交表单',
+  };
+  assert.equal(approvalEventSchema.safeParse(legacy).success, true);
+  const extended = {
+    ...legacy, detailLines: ['命令：ls -la', '工作目录：/tmp'], sandboxWarning: '当前环境无 OS 沙箱',
+    grantScopeOptions: ['task', 'persistent'], grantedScope: 'persistent',
+  };
+  assert.equal(approvalEventSchema.safeParse(extended).success, true);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, detailLines: Array.from({ length: 13 }, () => '行') }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, detailLines: ['x'.repeat(301)] }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, sandboxWarning: 'x'.repeat(301) }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, grantScopeOptions: [] }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, grantScopeOptions: ['task', 'task'] }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, grantScopeOptions: ['task', 'persistent', 'task'] }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, grantScopeOptions: ['forever'] }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, grantedScope: 'forever' }).success, false);
+  assert.equal(approvalEventSchema.safeParse({ ...legacy, unexpected: true }).success, false);
+});
+
+test('browserAgentSnapshotSchema 接受动态 skillIds/toolIds，历史 Browser Agent 快照仍归一化', () => {
+  const model = { provider: 'faux', model: 'faux-1', thinkingLevel: 'medium' };
+  const instructions = '执行当前任务。';
+  const dynamicTools = Array.from({ length: 30 }, (_, index) => `mcp__server__tool-${index}`);
+  const dynamic = browserAgentSnapshotSchema.parse({
+    name: 'WALLA', instructions, model, toolIds: dynamicTools, skillIds: ['browser-use', 'team-skill'],
+  });
+  assert.deepEqual(dynamic.toolIds, dynamicTools, 'WALLA 快照不得把动态工具过滤回静态列表');
+  assert.deepEqual(dynamic.skillIds, ['browser-use', 'team-skill']);
+
+  const legacyBrowser = browserAgentSnapshotSchema.parse({
+    name: BROWSER_AGENT_NAME, instructions, model,
+    toolIds: ['legacy_tool', 'submit_plan'], skillIds: ['planning'],
+  });
+  assert.deepEqual(legacyBrowser.toolIds, [...BROWSER_AGENT_TOOL_IDS]);
+
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model, toolIds: [], skillIds: [],
+  }).success, false);
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model, toolIds: [''],
+  }).success, false);
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model, toolIds: ['x'.repeat(161)],
+  }).success, false);
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model,
+    toolIds: Array.from({ length: 129 }, (_, index) => `tool-${index}`),
+  }).success, false);
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model, toolIds: ['web_fetch'],
+    skillIds: Array.from({ length: 129 }, (_, index) => `skill-${index}`),
+  }).success, false);
+  assert.equal(browserAgentSnapshotSchema.safeParse({
+    name: 'WALLA', instructions, model, toolIds: ['web_fetch'], skillIds: [''],
+  }).success, false);
+});
+
+test('本地文件工具角色边界：Home 只有只读三件套，Task 拥有完整受管集合', () => {
+  for (const id of LOCAL_FILE_READ_TOOL_IDS) {
+    assert.ok((HOME_AGENT_TOOL_IDS as readonly string[]).includes(id), `Home 缺少只读工具 ${id}`);
+    assert.ok((TASK_AGENT_TOOL_IDS as readonly string[]).includes(id), `Task 缺少只读工具 ${id}`);
+  }
+  for (const id of LOCAL_FILE_WRITE_TOOL_IDS) {
+    assert.equal((HOME_AGENT_TOOL_IDS as readonly string[]).includes(id), false, `Home 绝不能装配写入工具 ${id}`);
+    assert.ok((TASK_AGENT_TOOL_IDS as readonly string[]).includes(id), `Task 缺少写入工具 ${id}`);
+  }
+});
+
+test('fileContext 与 localFileAction 事件字段严格校验且路径不得逃出受管目录', () => {
+  const base = { kind: 'status' as const, text: '本地文件动作', exitCode: null };
+  assert.equal(eventSchema.safeParse({
+    ...base, fileContext: { items: [{ id: crypto.randomUUID(), label: 'notes.md', kind: 'file' }] },
+  }).success, true);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: { action: 'write', outcome: 'completed', path: 'out/report.md', summary: '写入' },
+  }).success, true);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: { action: 'write', outcome: 'completed', path: '../escape.md', summary: '写入' },
+  }).success, false);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: { action: 'write', outcome: 'completed', path: '/abs/report.md', summary: '写入' },
+  }).success, false);
+  assert.equal(eventSchema.safeParse({
+    ...base, fileContext: { items: [{ id: crypto.randomUUID(), label: 'notes.md', kind: 'file', path: '/tmp/x' }] },
+  }).success, false);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: { action: 'delete', outcome: 'completed', summary: '删除' },
+  }).success, false);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: {
+      action: 'trash', outcome: 'completed', scope: 'grant',
+      absolutePath: '/Users/example/Projects/demo/old.txt', sizeBytes: 12, summary: '移入废纸篓',
+    },
+  }).success, true);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: {
+      action: 'restore', outcome: 'completed', scope: 'grant',
+      absolutePath: '/Users/example/Projects/demo/old.txt', backupId: 'abcdef0123456789', summary: '恢复',
+    },
+  }).success, true);
+  assert.equal(eventSchema.safeParse({
+    ...base, localFileAction: {
+      action: 'trash', outcome: 'completed', scope: 'dropbox', summary: '移入废纸篓',
+    },
+  }).success, false);
+});
+
+test('run_command 入参严格：executable/command 二选一、shell 模式显式，拒绝宿主字段', () => {
+  assert.equal(runCommandInputSchema.safeParse({ executable: 'ls', args: ['-la'] }).success, true);
+  assert.equal(runCommandInputSchema.safeParse({ command: 'ls | wc -l', shell: true }).success, true);
+  assert.equal(runCommandInputSchema.safeParse({ executable: 'ls', allowNetwork: true, writable: true }).success, true);
+  assert.equal(runCommandInputSchema.safeParse({}).success, false);
+  assert.equal(runCommandInputSchema.safeParse({ executable: 'ls', command: 'ls', shell: true }).success, false);
+  assert.equal(runCommandInputSchema.safeParse({ executable: 'ls', shell: true }).success, false);
+  assert.equal(runCommandInputSchema.safeParse({ command: 'ls' }).success, false);
+  assert.equal(runCommandInputSchema.safeParse({ command: 'ls', shell: true, args: ['-la'] }).success, false);
+  for (const hostOwned of [
+    { env: { SECRET: 'x' } }, { approved: true }, { approvalId: 'a' }, { sandboxProfile: '/tmp/x.sb' },
+    { taskId: crypto.randomUUID() }, { sessionId: crypto.randomUUID() },
+  ]) {
+    assert.equal(runCommandInputSchema.safeParse({ executable: 'ls', ...hostOwned }).success, false,
+      `host-owned field must be rejected: ${JSON.stringify(hostOwned)}`);
+  }
+  assert.equal(runCommandActionSchema.safeParse({ name: 'run_command', executable: 'ls' }).success, true);
+  assert.equal(runCommandActionSchema.safeParse({ name: 'other', executable: 'ls' }).success, false);
+  assert.equal(setCommandsEnabledInputSchema.safeParse({ enabled: false }).success, true);
+  assert.equal(setCommandsEnabledInputSchema.safeParse({ enabled: 'no' }).success, false);
+  assert.equal(setCommandsEnabledInputSchema.safeParse({ enabled: true, extra: 1 }).success, false);
+});
+
+test('commandAction 事件无密钥字段：严格校验命令行/工作目录/退出码/截断与相对日志路径', () => {
+  const base = {
+    command: 'npm run build', cwd: '/tmp/artifacts/task', tier: 2, network: false, writable: true,
+    exitCode: 0, truncated: true, logPath: 'command-abc.log',
+  };
+  assert.equal(commandActionSchema.safeParse(base).success, true);
+  assert.equal(commandActionSchema.safeParse({ ...base, tier: 3 }).success, false);
+  assert.equal(commandActionSchema.safeParse({ ...base, logPath: '/tmp/leak.log' }).success, false);
+  assert.equal(commandActionSchema.safeParse({ ...base, logPath: '../escape.log' }).success, false);
+  assert.equal(commandActionSchema.safeParse({ ...base, exitCode: null }).success, true);
+  assert.equal(commandActionSchema.safeParse({ ...base, secret: 'x' }).success, false);
+  const event = eventSchema.safeParse({ kind: 'command', text: '命令已结束', exitCode: 0, commandAction: base });
+  assert.equal(event.success, true);
+  assert.equal(eventSchema.safeParse({
+    kind: 'command', text: '命令已结束', exitCode: 0, commandAction: { ...base, env: { TOKEN: 'x' } },
+  }).success, false);
+});
+
+test('run_command 是 Task-only 工具：HOME 工具集不含它，TypeBox 参数与 Zod 入参奇偶一致', () => {
+  assert.ok((TASK_AGENT_TOOL_IDS as readonly string[]).includes('run_command'));
+  assert.equal((HOME_AGENT_TOOL_IDS as readonly string[]).includes('run_command'), false);
+  const tool = runCommandTool(async () => { throw new Error('not executed'); });
+  const parameterKeys = new Set(Object.keys((tool.parameters as { properties: Record<string, unknown> }).properties));
+  const inputKeys = new Set(Object.keys(runCommandInputSchema.shape));
+  assert.deepEqual([...parameterKeys].sort(), [...inputKeys].sort());
+  for (const key of ['name', 'env', 'approved', 'sandboxProfile', 'taskId']) {
+    assert.equal(parameterKeys.has(key), false, `${key} 不得暴露给模型`);
+  }
+});
+
+test('fs_* TypeBox 参数与 Zod 动作奇偶一致，宿主字段不允许进入本地文件动作', () => {
+  const valid: Record<string, Record<string, unknown>> = {
+    fs_list: {},
+    fs_read: { path: '/tmp/read.md' },
+    fs_search: { query: 'needle' },
+    fs_write: { path: 'out.md', content: '' },
+    fs_edit: { path: 'out.md', oldText: 'a', newText: 'b' },
+    fs_move: { from: 'a.md', to: 'b.md' },
+    fs_trash: { path: 'old.md' },
+  };
+  const hostFields = ['taskId', 'sessionId', 'runId', 'approved', 'signal', 'scope', 'run'];
+  for (const name of LOCAL_FILE_TOOL_IDS) {
+    const tool = createLocalFileTool(name, async () => { throw new Error('not executed'); });
+    const parameters = tool.parameters as { properties: Record<string, unknown>; additionalProperties?: boolean };
+    const branch = localFileToolActionSchema.options.find(option => option.shape.name.value === name);
+    assert.ok(branch, `${name} 缺少 Zod 动作分支`);
+    const typeKeys = Object.keys(parameters.properties).sort();
+    const zodKeys = Object.keys(branch.shape).filter(key => key !== 'name').sort();
+    assert.deepEqual(typeKeys, zodKeys, `${name} TypeBox/Zod 参数不一致`);
+    assert.equal(parameters.additionalProperties, false, `${name} 必须拒绝额外参数`);
+    assert.equal(branch.safeParse({ name, ...valid[name] }).success, true);
+    for (const field of hostFields) {
+      assert.equal(branch.safeParse({ name, ...valid[name], [field]: 'host-owned' }).success, false,
+        `${name} 不得接受宿主字段 ${field}`);
+    }
+    assert.equal(branch.safeParse({ ...valid[name], name: 'other' }).success, false);
+  }
+});
+
+test('load_skill TypeBox 参数与 Zod 动作奇偶一致并隔离宿主字段', () => {
+  const tool = createSkillTool(async () => { throw new Error('not executed'); });
+  const parameters = tool.parameters as { properties: Record<string, unknown>; additionalProperties?: boolean };
+  assert.deepEqual(Object.keys(parameters.properties).sort(), Object.keys(loadSkillActionSchema.shape).sort());
+  assert.equal(parameters.additionalProperties, false);
+  assert.equal(loadSkillActionSchema.safeParse({ skillId: 'review' }).success, true);
+  assert.equal(loadSkillActionSchema.safeParse({ skillId: 'review', resourcePath: 'references/guide.md' }).success, true);
+  for (const field of ['sessionId', 'taskId', 'runId', 'approved', 'signal']) {
+    assert.equal(loadSkillActionSchema.safeParse({ skillId: 'review', [field]: 'host-owned' }).success, false);
+  }
+});
+
+test('command schema 全部 .strict()，并通过递归审计', () => {
+  const violations: string[] = [];
+  findNonStrictObjectSchemas(runCommandInputSchema, 'command.input', violations);
+  findNonStrictObjectSchemas(runCommandActionSchema, 'command.action', violations);
+  findNonStrictObjectSchemas(commandActionSchema, 'command.event', violations);
+  findNonStrictObjectSchemas(setCommandsEnabledInputSchema, 'command.setEnabled', violations);
+  assert.deepEqual(violations, []);
 });

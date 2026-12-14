@@ -10,7 +10,7 @@
 - **开源离线优先语音（[ADR-0004](docs/adr/0004-zero-cost-voice-pipeline-and-audio-privacy.md)）**：macOS 原生兜底与隔离本地语音模型结合，独立语音热键支持长按对讲与短按免手，确定性短句播报，原始录音纯内存零落盘。
 - **分级上下文与混合桌面操控（[ADR-0003](docs/adr/0003-auto-context-and-desktop-control-boundary.md)）**：触发瞬间按需单帧感知，后台 `Task` 按公开网页只读抓取 > 已连接 Chrome 扩展隔离 `WALLA` 标签组 > 桌面可访问性 > 像素操控由轻到重自动路由，配高风险 `Approval` 与三层急停/接管暂停。
 - **本地优先个人认知与克制主动性（[ADR-0005](docs/adr/0005-personal-companion-cognition-and-proactivity.md)）**：坚持事实、认知与授权三权分立，明确指令即时生效、空闲 `Dreamer` 增量整理且永不阻止系统休眠，支持「WALLA 眼中的我」透明查看与撤回；后续补齐一次性 `Commitment`、可忽略 `Offer` 与灵动岛三层容量投影。
-- **本地能力边界（规划中，[ADR-0002](docs/adr/0002-local-capability-sandbox-and-approval.md)）**：主进程独占代理默认 `Artifact` 目录、`Folder Grant`、废纸篓删除、受控命令、`Skill` 与共享懒加载 MCP。
+- **本地能力沙箱与外部扩展（[ADR-0002](docs/adr/0002-local-capability-sandbox-and-approval.md)）**：主进程独占代理只读本地文件 `Context`、受管 `Artifact` 目录、显式 `Folder Grant`（≤ 50 MiB 首改备份与一键恢复）、废纸篓逐次审批、macOS Seatbelt 三档受控命令、零提权动态 `Skill` 与零冷启动共享懒加载 `MCP Server`（防 Rug Pull 指纹与 `safeStorage` 凭据隔离）。
 
 ## 明确不做（Out of scope）
 

@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { taskTitleSchema, usageEntrySchema } from './workspace-contract.ts';
 import { desktopActionSchema } from '../desktop/desktop-contract.ts';
+import { fileContextEventSchema, localFileActionSchema } from '../local/local-contract.ts';
+import { commandActionSchema } from '../local/command-contract.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
 export { taskTitleSchema };
@@ -52,6 +54,9 @@ export const interactionEventSchema = z.object({ requestId: z.uuid(), phase: z.e
   request: userRequestSchema, answer: userAnswerSchema.nullable(), reason: z.string().max(1000).nullable() }).strict();
 export type InteractionEvent = z.infer<typeof interactionEventSchema>;
 
+export const grantScopeSchema = z.enum(['task', 'persistent']);
+export type GrantScope = z.infer<typeof grantScopeSchema>;
+
 /** One approval gate shared by every risky capability; the latest phase for an id wins. */
 export const approvalEventSchema = z.object({
   approvalId: z.string().min(1).max(120),
@@ -62,6 +67,15 @@ export const approvalEventSchema = z.object({
   targetElement: z.string().min(1).max(200).optional(),
   riskReason: z.string().min(1).max(300),
   reason: z.string().min(1).max(300).optional(),
+  /** Structured rows (command, working directory, MCP arguments…) rendered by both approval cards. */
+  detailLines: z.array(z.string().max(300)).max(12).optional(),
+  /** Explicit degradation notice, e.g. no OS sandbox available; highlighted by both approval cards. */
+  sandboxWarning: z.string().max(300).optional(),
+  /** Folder Grant approvals only: which scopes the user may choose from. */
+  grantScopeOptions: z.array(grantScopeSchema).min(1).max(2)
+    .refine(value => new Set(value).size === value.length, '授权范围不能重复。').optional(),
+  /** Terminal record of the scope an approved Folder Grant was granted with. */
+  grantedScope: grantScopeSchema.optional(),
 }).strict();
 export type ApprovalEvent = z.infer<typeof approvalEventSchema>;
 
@@ -85,11 +99,21 @@ export const taskDispatchEventSchema = z.object({
   taskIds: z.array(z.uuid()).min(1).max(8),
   sourceText: z.string().min(1).max(20000).optional(),
   sourceImageIds: z.array(z.uuid()).optional(),
+  sourceFileContextIds: z.array(z.uuid()).max(20).optional(),
   targetTaskId: z.uuid().optional(),
   targetRunId: z.uuid().optional(),
   supersededByTaskId: z.uuid().optional(),
 }).strict();
 export type TaskDispatchEvent = z.infer<typeof taskDispatchEventSchema>;
+
+export const mcpActionSchema = z.object({
+  serverId: z.string().min(1).max(120),
+  serverName: z.string().min(1).max(120),
+  toolName: z.string().min(1).max(200),
+  outcome: z.enum(['completed', 'failed', 'denied']),
+  summary: z.string().max(1000),
+}).strict();
+export type McpActionEvent = z.infer<typeof mcpActionSchema>;
 
 export const eventSchema = z.object({
   kind: z.enum(['status', 'message', 'command', 'change', 'error']),
@@ -110,8 +134,12 @@ export const eventSchema = z.object({
   usage: usageEntrySchema.optional(),
   usageHistorical: z.literal(true).optional(),
   screenAttachments: z.array(screenAttachmentEventItemSchema).min(1).optional(),
+  fileContext: fileContextEventSchema.optional(),
+  localFileAction: localFileActionSchema.optional(),
+  commandAction: commandActionSchema.optional(),
   taskDispatch: taskDispatchEventSchema.optional(),
   desktopAction: desktopActionSchema.optional(),
+  mcpAction: mcpActionSchema.optional(),
 }).strict();
 export type AgentEvent = z.infer<typeof eventSchema>;
 

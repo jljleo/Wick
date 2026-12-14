@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { access, cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -17,6 +17,8 @@ const require = createRequire(join(rootDir, 'package.json'));
 const { _electron: electron } = require('playwright');
 const electronPath = String(require('electron'));
 const { Store, TASK_DATABASE } = await import(join(rootDir, 'src/storage/store.ts'));
+const { LocalCapabilitiesPreferences } = await import(join(rootDir, 'src/local/local-preferences.ts'));
+const { McpConfigStore } = await import(join(rootDir, 'src/mcp/mcp-store.ts'));
 
 function parseArgs(argv) {
   const opts = { preset: 'all', width: 960, height: 640, theme: 'both', outDir: '' };
@@ -248,6 +250,86 @@ if (opts.preset === 'cognition' || opts.preset === 'all') {
     });
   }
 }
+
+// Stage B closeout evidence: real config files, a local skill, a managed artifact and a
+// Folder-Grant approval history. No real credentials are ever written into the smoke profile.
+const grantedFolder = join(workRoot, 'granted-folder');
+const externalSkills = join(workRoot, 'external-skills');
+const smokeSkillDir = join(dataDir, 'skills', 'weekly-review');
+const externalSkillDir = join(externalSkills, 'handbook');
+await mkdir(grantedFolder, { recursive: true });
+await mkdir(smokeSkillDir, { recursive: true });
+await mkdir(externalSkillDir, { recursive: true });
+const stageBGrantFile = join(grantedFolder, 'plan.md');
+const stageBGrantOriginal = '# 项目计划\n改前版本。\n';
+await writeFile(stageBGrantFile, '# 项目计划\n已修改，等待恢复。\n');
+const stageBGrantCanonical = await realpath(stageBGrantFile);
+const stageBBackupId = randomUUID().replace(/-/g, '').slice(0, 32);
+const stageBBackupRoot = join(dataDir, 'backups', longTask.task.id);
+await mkdir(stageBBackupRoot, { recursive: true });
+await writeFile(join(stageBBackupRoot, `${stageBBackupId}.orig`), stageBGrantOriginal);
+await writeFile(join(stageBBackupRoot, `${stageBBackupId}.json`), `${JSON.stringify({
+  backupId: stageBBackupId, canonicalPath: stageBGrantCanonical,
+  sizeBytes: Buffer.byteLength(stageBGrantOriginal), createdAt: new Date().toISOString(),
+}, null, 2)}\n`);
+const fileContextFixture = join(workRoot, 'file-context-demo.md');
+await writeFile(fileContextFixture, '# 本地资料\n只读文件上下文。\n');
+await writeFile(join(smokeSkillDir, 'SKILL.md'), '---\nid: weekly-review\nname: 周报整理\ndescription: 把本周记录整理成结构化周报。\n---\n\n先列事实，再写结论。\n');
+await writeFile(join(externalSkillDir, 'SKILL.md'), '---\nid: handbook\nname: 团队手册\ndescription: 团队约定与协作流程。\n---\n\n遵守团队约定。\n');
+const localPreferences = new LocalCapabilitiesPreferences(dataDir);
+await localPreferences.load();
+await localPreferences.set({
+  folderGrants: [{ id: randomUUID(), path: grantedFolder, addedAt: new Date().toISOString() }],
+  commandsEnabled: true,
+  externalSkillDirs: [{ id: randomUUID(), path: externalSkills, addedAt: new Date().toISOString() }],
+  disabledSkillIds: [],
+});
+const mcpStore = new McpConfigStore(dataDir, {
+  isEncryptionAvailable: () => false,
+  encryptString: () => { throw new Error('unused'); },
+  decryptString: () => { throw new Error('unused'); },
+});
+await mcpStore.load();
+await mcpStore.upsert({ name: '本地工具示例', transport: { transport: 'http', url: 'https://example.invalid/mcp' } });
+const stageBArtifacts = join(dataDir, 'artifacts', longTask.task.id);
+await mkdir(stageBArtifacts, { recursive: true });
+await writeFile(join(stageBArtifacts, 'weekly-report.md'), '# 周报\n本周完成阶段 B 收口。\n');
+await writeFile(join(stageBArtifacts, 'command-demo.log'), 'command output for UI evidence\n');
+const stageBRun = store.agents.startTurn(longTask.session.id, '生成本地文件与授权证据', null, randomUUID());
+store.agents.event(longTask.session.id, stageBRun.id, {
+  kind: 'status', exitCode: null, text: '读取附带的项目计划',
+  fileContext: { items: [{ id: randomUUID(), label: 'plan.md', kind: 'file' }] },
+  localFileAction: {
+    action: 'write', outcome: 'completed', scope: 'artifact', path: 'weekly-report.md',
+    sizeBytes: 42, summary: '已生成受管周报产物',
+  },
+});
+store.agents.event(longTask.session.id, stageBRun.id, {
+  kind: 'status', exitCode: null, text: '等待文件夹授权',
+  approval: {
+    approvalId: randomUUID(), phase: 'approved', capability: 'local_files',
+    actionSummary: '写入「granted-folder」中的 plan.md', targetApp: 'Finder',
+    riskReason: '会修改你授权文件夹中的既有文件', detailLines: ['文件夹：granted-folder', '文件：plan.md'],
+    grantScopeOptions: ['task', 'persistent'], grantedScope: 'task',
+  },
+});
+store.agents.event(longTask.session.id, stageBRun.id, {
+  kind: 'status', exitCode: null, text: '已修改授权文件 plan.md',
+  localFileAction: {
+    action: 'edit', outcome: 'completed', scope: 'grant', absolutePath: stageBGrantCanonical,
+    backupId: stageBBackupId, sizeBytes: Buffer.byteLength(stageBGrantOriginal),
+    summary: '已修改授权文件 plan.md',
+  },
+});
+store.agents.event(longTask.session.id, stageBRun.id, {
+  kind: 'status', exitCode: null, text: '已生成命令日志',
+  commandAction: {
+    command: 'printf weekly-report', cwd: stageBArtifacts, tier: 2, network: false, writable: true,
+    exitCode: 0, truncated: true, logPath: 'command-demo.log',
+  },
+});
+store.agents.finishTurn(longTask.session.id, stageBRun.id, 'succeeded', '本地文件与授权证据已生成。', null);
+
 store.close();
 if (opts.preset === 'onboarding') {
   const database = join(dataDir, TASK_DATABASE);
@@ -286,6 +368,8 @@ const consoleErrors = [];
 const pageErrors = [];
 const shots = [];
 let app;
+let main;
+let companion;
 
 try {
   app = await electron.launch({ executablePath: electronPath, args: [appDir], env });
@@ -294,8 +378,12 @@ try {
   while (app.windows().length < 2 && Date.now() < deadline) await new Promise(r => setTimeout(r, 50));
   const pages = app.windows();
   await Promise.all(pages.map(p => p.waitForLoadState('domcontentloaded')));
-  const main = pages.find(p => p.url().includes('window=main'));
-  const companion = pages.find(p => p.url().includes('window=companion'));
+  // Stub only the native picker boundary; the host still validates/stages the returned path.
+  await app.evaluate(({ dialog }, filePath) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+  }, fileContextFixture);
+  main = pages.find(p => p.url().includes('window=main'));
+  companion = pages.find(p => p.url().includes('window=companion'));
   assert.ok(main, 'Main Electron window not found');
   assert.ok(companion, 'Companion Electron window not found');
   main.on('pageerror', err => pageErrors.push(err.message));
@@ -442,6 +530,14 @@ try {
       const composerShot = join(opts.outDir, `workbench-new-task-${theme}.png`);
       await main.screenshot({ path: composerShot });
       shots.push(composerShot);
+      await main.getByRole('button', { name: '文件', exact: true }).click();
+      const newTaskFileChip = main.getByRole('button', { name: '移除文件 file-context-demo.md' });
+      await newTaskFileChip.waitFor({ state: 'visible', timeout: 10000 });
+      await main.getByText('file-context-demo.md', { exact: true }).waitFor({ state: 'visible' });
+      await assertVisibleInViewport(main, '[aria-label="移除文件 file-context-demo.md"]',
+        '新任务文件 Context 移除按钮', { minWidth: 20, minHeight: 20 });
+      await newTaskFileChip.click();
+      await newTaskFileChip.waitFor({ state: 'detached', timeout: 5000 });
       await composer.fill('整理当前页面的重点与行动项');
       await main.waitForFunction(() => {
         const button = document.querySelector('.workbench-primary');
@@ -581,9 +677,15 @@ try {
 
       await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
       // macOS can keep the hidden main window as the active window; bring the island forward
-      // explicitly so the drawer is not collapsed by a blur race.
+      // explicitly so the drawer is not collapsed by a blur race, then pin focus inside the
+      // focusable drawer section so screenshot/theme transitions cannot start the blur timer.
       await companion.bringToFront();
-      await companion.getByTestId('companion-command-input').waitFor({ state: 'visible' });
+      await companion.locator('.island-drawer').focus();
+      // Same Playwright visibility-predicate quirk as the post-popover wait below: attach + a
+      // direct isVisible assertion is stable for this textarea.
+      await companion.getByTestId('companion-command-input').waitFor({ state: 'attached' });
+      assert.equal(await companion.getByTestId('companion-command-input').isVisible(), true,
+        '灵动岛对话输入框必须可见');
       const commandClip = await companion.evaluate(() => {
         const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
         const composer = document.querySelector('.island-composer')?.getBoundingClientRect();
@@ -647,7 +749,21 @@ try {
       await saveIslandShot('island-model-picker');
       await companion.keyboard.press('Escape');
       await companion.getByRole('option').first().waitFor({ state: 'hidden' });
-      await companion.getByTestId('companion-command-input').waitFor({ state: 'visible' });
+      // Playwright's `waitFor(visible)` can stay false for this textarea even when
+      // `isVisible()`/checkVisibility() are true after the island popover closes; assert both
+      // attachment and the visibility predicate directly instead.
+      await companion.getByTestId('companion-command-input').waitFor({ state: 'attached' });
+      assert.equal(await companion.getByTestId('companion-command-input').isVisible(), true,
+        '关闭模型选择后岛内输入框必须可见');
+
+      // Drive the real file-context picker path; the native dialog was stubbed at launch.
+      await companion.getByRole('button', { name: '文件', exact: true }).click();
+      const islandFileChip = companion.getByRole('button', { name: '移除文件 file-context-demo.md' });
+      await islandFileChip.waitFor({ state: 'visible', timeout: 10000 });
+      assert.equal(await companion.getByText('只读', { exact: true }).count() > 0, true);
+      await saveIslandShot('island-file-context');
+      await islandFileChip.click();
+      await islandFileChip.waitFor({ state: 'detached', timeout: 5000 });
 
       const companionImages = Array.from({ length: 6 }, (_, index) => ({
         name: index === 0 ? `长文件名-${'截图-'.repeat(24)}${index + 1}.png` : `伴侣图片-${index + 1}.png`,
@@ -698,6 +814,18 @@ try {
       }
       await permanentInput.fill('');
 
+      await main.getByRole('button', { name: '文件', exact: true }).click();
+      const homeFileChip = main.getByRole('button', { name: '移除文件 file-context-demo.md' });
+      await homeFileChip.waitFor({ state: 'visible', timeout: 10000 });
+      // Playwright main-window screenshot can hang after the mocked native picker; prove the
+      // chip through the rendered viewport instead (the island file-context shot covers pixels).
+      await main.getByText('file-context-demo.md', { exact: true }).waitFor({ state: 'visible' });
+      await main.getByText('只读', { exact: true }).waitFor({ state: 'visible' });
+      await assertVisibleInViewport(main, '[aria-label="移除文件 file-context-demo.md"]',
+        'Home 文件 Context 移除按钮', { minWidth: 20, minHeight: 20 });
+      await homeFileChip.click();
+      await homeFileChip.waitFor({ state: 'detached', timeout: 5000 });
+
       await companion.evaluate(() => {
         const target = /** @type {any} */ (window);
         target.__handoffAck = null;
@@ -705,6 +833,11 @@ try {
         target.__handoffAckBound = true;
         window.goallead.onCompanionEvent(event => { if (event.kind === 'handoff-ack') target.__handoffAck = event; });
       });
+      // Keep one real file Context chip on the island through the handoff to prove the new
+      // stagedFileContextIds transport and the island-side ACK cleanup.
+      await companion.getByRole('button', { name: '文件', exact: true }).click();
+      await companion.getByRole('button', { name: '移除文件 file-context-demo.md' })
+        .waitFor({ state: 'visible', timeout: 10000 });
       await companion.getByRole('button', { name: '在工作台展开' }).click();
       await main.getByRole('button', { name: `预览图片 ${companionImages[5].name}` }).waitFor({ state: 'visible' });
       await companion.waitForFunction(() => /** @type {any} */ (window).__handoffAck !== null, undefined, { timeout: 10000 }).catch(() => {});
@@ -718,6 +851,10 @@ try {
         nodes.map(node => node.getAttribute('aria-label')).sort());
       assert.deepEqual(handedOffLabels, companionImages.map(image => `预览图片 ${image.name}`).sort(),
         '交接后主窗只能包含本次交接的图片');
+      await main.getByRole('button', { name: '移除文件 file-context-demo.md' })
+        .waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await companion.getByRole('button', { name: '移除文件 file-context-demo.md' }).count(), 0,
+        '交接 ACK 后岛内文件 Context 芯片应清空');
       const handoffShot = join(opts.outDir, `island-handoff-${theme}.png`);
       await main.waitForTimeout(160);
       await main.screenshot({ path: handoffShot });
@@ -765,6 +902,82 @@ try {
       await saveIslandShot('companion-approval');
       await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), desktopApprovalTask.task.id);
 
+      // Stage B Folder-Grant approval: detail rows, sandbox warning, and the task/persistent
+      // scope switch (default task-only) must render before the two terminal buttons.
+      const stageBApprovalStore = new Store(join(dataDir, TASK_DATABASE));
+      const stageBApprovalTask = stageBApprovalStore.workspace.createTask({ title: '文件夹授权待批准', model });
+      stageBApprovalStore.agents.event(stageBApprovalTask.session.id, null, {
+        kind: 'status', exitCode: null, text: '文件夹授权待批准',
+        approval: {
+          approvalId: randomUUID(), phase: 'requested', capability: 'local_files',
+          actionSummary: '写入「granted-folder」中的 plan.md', targetApp: 'Finder',
+          riskReason: '会修改你授权文件夹中的既有文件',
+          detailLines: ['文件夹：granted-folder', '文件：plan.md'],
+          sandboxWarning: '烟测：该卡仅验证无 OS 沙箱告警展示，不会执行真实写入。',
+          grantScopeOptions: ['task', 'persistent'],
+        },
+      });
+      stageBApprovalStore.close();
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '文件夹授权待批准' }), stageBApprovalTask.task.id);
+      await waitForSurface('approval');
+      await companion.getByTestId('island-approval-card').waitFor({ state: 'visible' });
+      await companion.getByText('文件夹：granted-folder').waitFor({ state: 'visible' });
+      await companion.getByText('文件：plan.md').waitFor({ state: 'visible' });
+      await companion.getByRole('note').waitFor({ state: 'visible' });
+      await companion.getByRole('group', { name: '授权范围' }).waitFor({ state: 'visible' });
+      assert.equal(await companion.getByRole('button', { name: '仅本次任务' }).getAttribute('aria-pressed'), 'true');
+      await companion.getByRole('button', { name: '长期授权' }).click();
+      assert.equal(await companion.getByRole('button', { name: '长期授权' }).getAttribute('aria-pressed'), 'true');
+      assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
+      assert.equal(await companion.getByRole('button', { name: '拒绝' }).count(), 1);
+      await saveIslandShot('island-stage-b-approval');
+      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), stageBApprovalTask.task.id);
+
+      // Command and MCP approvals share the same card contract but have their own labels and no
+      // Folder-Grant scope switch; seed each once to prove the two-button/no-scope variant.
+      const commandApprovalStore = new Store(join(dataDir, TASK_DATABASE));
+      const commandApprovalTask = commandApprovalStore.workspace.createTask({ title: '命令待批准', model });
+      commandApprovalStore.agents.event(commandApprovalTask.session.id, null, {
+        kind: 'status', exitCode: null, text: '命令待批准',
+        approval: {
+          approvalId: randomUUID(), phase: 'requested', capability: 'command',
+          actionSummary: '运行命令：python3 -c "print(1)"', targetApp: '终端',
+          riskReason: '解释器命令需要逐次审批',
+          detailLines: ['命令：python3 -c "print(1)"', '工作目录：/tmp/task', '网络：默认断网'],
+          sandboxWarning: '烟测：无 OS 沙箱告警展示。',
+        },
+      });
+      commandApprovalStore.close();
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '命令待批准' }), commandApprovalTask.task.id);
+      await waitForSurface('approval');
+      await companion.getByText('命令：python3 -c "print(1)"').first().waitFor({ state: 'visible' });
+      assert.equal(await companion.getByRole('group', { name: '授权范围' }).count(), 0);
+      assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
+      assert.equal(await companion.getByRole('button', { name: '拒绝' }).count(), 1);
+      await saveIslandShot('island-command-approval');
+      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), commandApprovalTask.task.id);
+
+      const mcpApprovalStore = new Store(join(dataDir, TASK_DATABASE));
+      const mcpApprovalTask = mcpApprovalStore.workspace.createTask({ title: 'MCP 待批准', model });
+      mcpApprovalStore.agents.event(mcpApprovalTask.session.id, null, {
+        kind: 'status', exitCode: null, text: 'MCP 待批准',
+        approval: {
+          approvalId: randomUUID(), phase: 'requested', capability: 'mcp',
+          actionSummary: '调用 MCP 工具「本地工具示例 · write_note」', targetApp: '本地工具示例',
+          riskReason: '该 MCP 工具未被声明为只读，可能修改外部系统或数据。',
+          detailLines: ['MCP Server：本地工具示例', '工具：write_note', '参数：{"text":"summary"}'],
+        },
+      });
+      mcpApprovalStore.close();
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: 'MCP 待批准' }), mcpApprovalTask.task.id);
+      await waitForSurface('approval');
+      await companion.getByText('MCP Server：本地工具示例').first().waitFor({ state: 'visible' });
+      assert.equal(await companion.getByRole('group', { name: '授权范围' }).count(), 0);
+      assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
+      assert.equal(await companion.getByRole('button', { name: '拒绝' }).count(), 1);
+      await saveIslandShot('island-mcp-approval');
+      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), mcpApprovalTask.task.id);
+
       const finishStore = new Store(join(dataDir, TASK_DATABASE));
       finishStore.agents.finishTurn(activeTask.session.id, liveRun.id, 'succeeded', '已整理 3 条要点。', null);
       finishStore.agents.finishTurn(secondLiveTask.session.id, secondRun.id, 'succeeded', '网页结果已核对。', null);
@@ -784,9 +997,10 @@ try {
       await companion.evaluate(taskId => window.goallead.setCompanionSurface({ action: 'open_preview', taskId, focus: true }), longTask.task.id);
       await companion.getByLabel('岛内预览').waitFor({ state: 'visible' });
       await saveIslandShot('island-quicklook');
-      await companion.getByLabel('任务截图').waitFor({ state: 'visible', timeout: 20000 });
-      await companion.getByRole('button', { name: '预览截图' }).waitFor({ state: 'visible', timeout: 15000 });
-      await companion.getByRole('button', { name: '预览截图' }).click();
+      // `任务截图` is an image alt/h2, not a form label: getByLabel can never match it.
+      await companion.getByRole('img', { name: '任务截图' }).first().waitFor({ state: 'visible', timeout: 20000 });
+      await companion.getByRole('button', { name: '预览截图' }).first().waitFor({ state: 'visible', timeout: 15000 });
+      await companion.getByRole('button', { name: '预览截图' }).first().click();
       await companion.getByRole('dialog', { name: '截图预览' }).waitFor({ state: 'visible' });
       const artifactMetrics = await companion.evaluate(() => {
         const dialog = document.querySelector('.artifact-dialog');
@@ -894,8 +1108,11 @@ try {
       await main.getByRole('button', { name: '关闭图片预览' }).click();
       await main.getByRole('dialog', { name: '空-MIME-图片.PNG' }).waitFor({ state: 'hidden' });
 
+      // Stage B routes non-image drops to file Context; a synthetic File has no filesystem path,
+      // so the composer must explain that the native picker is required instead of the old
+      // image-only rejection.
       await pasteImages(main, 'WALLA 消息', [{ name: '不支持的文件.txt', type: '', base64: imageBase64 }]);
-      await main.getByRole('alert').filter({ hasText: '仅支持 PNG、JPEG、GIF 或 WebP 图片' }).waitFor({ state: 'visible' });
+      await main.getByRole('alert').filter({ hasText: '无法获取这些文件的本地路径' }).waitFor({ state: 'visible' });
       assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
       const imageHandoffShot = join(opts.outDir, `workbench-image-handoff-${theme}.png`);
       await main.screenshot({ path: imageHandoffShot });
@@ -925,6 +1142,24 @@ try {
       const quickLookShot = join(opts.outDir, `workbench-quicklook-${theme}.png`);
       await main.screenshot({ path: quickLookShot });
       shots.push(quickLookShot);
+      await main.locator('.quick-look-body').evaluate(element => { element.scrollTop = element.scrollHeight; });
+      await main.getByText('本地文件', { exact: true }).waitFor({ state: 'visible' });
+      const commandLogRow = main.locator('.artifact-gallery li').filter({ hasText: 'command-demo.log' }).first();
+      await commandLogRow.waitFor({ state: 'visible', timeout: 8000 });
+      const restoreButton = main.getByRole('button', { name: '恢复 plan.md 的改前版本' });
+      await restoreButton.waitFor({ state: 'visible', timeout: 8000 });
+      const filesShot = join(opts.outDir, `workbench-artifact-files-${theme}.png`);
+      await main.screenshot({ path: filesShot });
+      shots.push(filesShot);
+      await restoreButton.click();
+      const restoreFeedback = main.getByText('已恢复 plan.md 的改前版本。');
+      await restoreFeedback.waitFor({ state: 'visible', timeout: 8000 });
+      assert.equal(await readFile(stageBGrantFile, 'utf8'), stageBGrantOriginal);
+      await restoreFeedback.scrollIntoViewIfNeeded();
+      await main.waitForTimeout(120);
+      const restoredShot = join(opts.outDir, `workbench-artifact-restored-${theme}.png`);
+      await main.screenshot({ path: restoredShot });
+      shots.push(restoredShot);
       await main.getByRole('button', { name: '预览截图' }).click();
       await main.getByRole('dialog', { name: '截图预览' }).waitFor({ state: 'visible' });
       await main.waitForTimeout(160);
@@ -1009,6 +1244,40 @@ try {
       await main.getByRole('button', { name: '返回专属对话' }).click();
       await main.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), workbenchApproval.task.id);
 
+      // 工作台侧的 Stage B 审批卡与灵动岛共用字段：详情行、沙箱告警、默认仅本次任务。
+      const stageBWorkbenchStore = new Store(join(dataDir, TASK_DATABASE));
+      const stageBWorkbench = stageBWorkbenchStore.workspace.createTask({ title: '工作台文件夹授权', model });
+      stageBWorkbenchStore.agents.event(stageBWorkbench.session.id, null, {
+        kind: 'status', exitCode: null, text: '文件夹授权待批准',
+        approval: {
+          approvalId: randomUUID(), phase: 'requested', capability: 'local_files',
+          actionSummary: '写入「granted-folder」中的 plan.md', targetApp: 'Finder',
+          riskReason: '会修改你授权文件夹中的既有文件',
+          detailLines: ['文件夹：granted-folder', '文件：plan.md'],
+          sandboxWarning: '烟测：该卡仅验证无 OS 沙箱告警展示，不会执行真实写入。',
+          grantScopeOptions: ['task', 'persistent'],
+        },
+      });
+      stageBWorkbenchStore.close();
+      await main.evaluate(id => window.goallead.renameTask({ taskId: id, title: '工作台文件夹授权' }), stageBWorkbench.task.id);
+      await main.locator('.task-sidebar button', { hasText: '工作台文件夹授权' }).first().click();
+      await main.getByText('文件夹：granted-folder').waitFor({ state: 'visible', timeout: 8000 });
+      await main.getByText('文件：plan.md').waitFor({ state: 'visible' });
+      await main.getByRole('note').waitFor({ state: 'visible' });
+      await main.getByRole('group', { name: '授权范围' }).waitFor({ state: 'visible' });
+      assert.equal(await main.getByRole('button', { name: '仅本次任务' }).getAttribute('aria-pressed'), 'true');
+      await main.getByRole('button', { name: '长期授权' }).click();
+      assert.equal(await main.getByRole('button', { name: '长期授权' }).getAttribute('aria-pressed'), 'true');
+      const stageBApprove = main.getByRole('button', { name: '批准本次' });
+      await stageBApprove.scrollIntoViewIfNeeded();
+      await stageBApprove.waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await main.getByRole('button', { name: '拒绝' }).count(), 1);
+      const stageBWorkbenchShot = join(opts.outDir, `workbench-stage-b-approval-${theme}.png`);
+      await main.screenshot({ path: stageBWorkbenchShot });
+      shots.push(stageBWorkbenchShot);
+      await main.getByRole('button', { name: '返回专属对话' }).click();
+      await main.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), stageBWorkbench.task.id);
+
       // 语音聆听态：依赖 GOALLEAD_VOICE_SMOKE_MOCK=1 的确定性假采集，不触发 TCC。
       // 关闭自动发送，避免 mock 周期性 final 在长截图期间派生真实 Home 轮次干扰后续步骤。
       const surfaceBeforeVoice = await companion.evaluate(async () =>
@@ -1068,6 +1337,32 @@ try {
         await main.locator('.settings-nav button', { hasText: label }).click();
         await main.getByRole('heading', { name: label }).waitFor({ state: 'visible', timeout: 5000 });
         await main.waitForTimeout(200);
+        if (slug === 'settings-local-files') {
+          for (const group of ['受管产物目录', '长期文件夹授权', '安全边界']) {
+            await main.getByRole('heading', { name: group, exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+          }
+          await main.getByText(/granted-folder/).first().waitFor({ state: 'visible', timeout: 5000 });
+        }
+        if (slug === 'settings-commands') {
+          for (const group of ['受控命令', '技能', 'MCP Server']) {
+            await main.getByRole('heading', { name: group, exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+          }
+          await main.getByText(/周报整理/).first().waitFor({ state: 'visible', timeout: 5000 });
+          await main.getByText(/本地工具示例/).first().waitFor({ state: 'visible', timeout: 5000 });
+          // Scroll to the seeded skill row, not the heading: at 960x640 the heading can already be
+          // at the fold, making scrollIntoViewIfNeeded a no-op and the shot a duplicate of the top.
+          await main.getByText(/周报整理/).first().scrollIntoViewIfNeeded();
+          await main.waitForTimeout(120);
+          const skillsShot = join(opts.outDir, `${slug}-skills-${theme}.png`);
+          await main.screenshot({ path: skillsShot });
+          shots.push(skillsShot);
+          await main.getByRole('heading', { name: 'MCP Server', exact: true }).scrollIntoViewIfNeeded();
+          await main.waitForTimeout(120);
+          const mcpShot = join(opts.outDir, `${slug}-mcp-${theme}.png`);
+          await main.screenshot({ path: mcpShot });
+          shots.push(mcpShot);
+          await main.locator('.settings-content').evaluate(element => { element.scrollTop = 0; });
+        }
         if (slug === 'settings-voice') {
           for (const section of ['权限状态', '离线语音模型', '识别与播报行为']) {
             await main.getByRole('heading', { name: section }).waitFor({ state: 'visible', timeout: 5000 });
@@ -1141,6 +1436,32 @@ try {
     consoleErrors,
     pageErrors,
   }, null, 2));
+} catch (error) {
+  // Keep the failure diagnosable: a timeout otherwise leaves only Playwright's locator log.
+  const prefix = `failure-${themes[0] ?? 'unknown'}`;
+  const failure = {
+    ok: false,
+    outDir: opts.outDir,
+    size: `${opts.width}x${opts.height}`,
+    themes,
+    shots,
+    consoleErrors,
+    pageErrors,
+    error: error instanceof Error
+      ? { name: error.name, message: error.message, stack: error.stack }
+      : { name: typeof error, message: String(error) },
+  };
+  await writeFile(join(opts.outDir, `${prefix}.json`), `${JSON.stringify(failure, null, 2)}\n`).catch(() => {});
+  for (const [name, page] of [['main', main], ['companion', companion]]) {
+    if (!page) continue;
+    await page.screenshot({ path: join(opts.outDir, `${prefix}-${name}.png`) }).catch(() => {});
+    const html = await page.content().catch(() => '');
+    if (html) await writeFile(join(opts.outDir, `${prefix}-${name}.html`), html).catch(() => {});
+    const text = await page.locator('body').innerText().catch(() => '');
+    if (text) await writeFile(join(opts.outDir, `${prefix}-${name}.txt`), text).catch(() => {});
+  }
+  console.error(`smoke failed; diagnostics written to ${join(opts.outDir, `${prefix}.json`)}`);
+  throw error;
 } finally {
   // 断言失败时也必须收掉 Electron / helper / worker：它们持有 workRoot 里的 profile。
   await app?.close().catch(() => {});

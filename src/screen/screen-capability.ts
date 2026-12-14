@@ -319,6 +319,9 @@ export class ScreenCapability implements CapabilityAdapter {
     attachmentIds: string[],
     options: { ephemeral?: boolean } = {},
   ): Promise<CapabilityPreparedAttachments | null> {
+    this.#evictExpired();
+    // Return null when none of the ids are staged images so other capabilities can claim them.
+    if (!attachmentIds.some(id => this.#staged.has(id))) return null;
     const ephemeral = options.ephemeral ?? (await this.preferences.load()).ephemeral;
     const consumed = await this.consumeForRun(run, attachmentIds, { ephemeral });
     return { images: consumed.images, event: consumed.event, ephemeral: consumed.ephemeral, consumedIds: [...attachmentIds] };

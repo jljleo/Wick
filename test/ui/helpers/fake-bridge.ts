@@ -13,9 +13,23 @@ import type {
 } from '../../../src/screen/screen-contract.ts';
 import type { DesktopPermissions } from '../../../src/desktop/desktop-contract.ts';
 import type {
+  AdoptFileContextInput, PickLocalFilesInput, StagedFileContextResult, StagedFileContextView,
+  AddFolderGrantInput, RestoreFileBackupInput,
+  RestoreFileBackupResult, RevealLocalPathInput, RevokeFolderGrantInput,
+} from '../../../src/local/local-contract.ts';
+import type {
+  LocalCapabilitiesStateView, SetCommandsEnabledInput,
+} from '../../../src/local/command-contract.ts';
+import type {
+  AddSkillDirInput, RevokeSkillDirInput, SkillsState, ToggleSkillInput,
+} from '../../../src/local/skill-contract.ts';
+import type {
   CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
 } from '../../../src/core/cognition-contract.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../../../src/core/cognition-settings.ts';
+import type {
+  McpServerView, McpSnapshot, McpTestResult, McpUpsertInput,
+} from '../../../src/mcp/mcp-contract.ts';
 
 const defaultCognitionSettings: CognitionSettings = {
   version: 1, enabled: true, dreamerEnabled: true, idleThresholdMinutes: 10,
@@ -60,6 +74,8 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     helperStatus: 'ready', theme: 'dark', reduceMotion: false, desktopControl: null };
   usage: UsageSummary = { totals: totals(), entries: 0, byDay: [], byTask: [], byAgent: [], byModel: [] };
   cognitionSettings: CognitionSettings = { ...defaultCognitionSettings };
+  mcpState: McpSnapshot = { servers: [], activeTools: 0, maxActiveTools: 40, limitReached: false, configError: null };
+  mcpPreview: McpTestResult = { tools: [], fingerprint: 'a'.repeat(64), latencyMs: 12 };
   cognitionSnapshot: CognitionInspectionSnapshot = { preferences: [], attentions: [], lastDreamReport: null };
   screenSettings: ScreenSettings = { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: false };
   screenPermission: ScreenPermissionStatus = 'granted';
@@ -69,6 +85,25 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   submission: TaskSubmission = 'not-applied';
   screenshots = new Map<string, string>();
   stagedImages = new Map<string, StagedImageView>();
+  stagedFileContexts = new Map<string, StagedFileContextView>();
+  skillsState: SkillsState = {
+    skills: this.workspace.skills.map(skill => ({ ...skill, source: 'builtin' as const, enabled: true })),
+    externalDirs: [],
+    conflicts: [],
+    diagnostics: [],
+    localSkillsDir: '/test/data/skills',
+  };
+  /** Paths that the fake host must reject with an explicit reason (hard-blocked simulation). */
+  blockedFileContextPaths = new Set<string>();
+  pickedFileContextPaths: string[] = [];
+  localCapabilities: LocalCapabilitiesStateView = {
+    artifactRoot: '/tmp/walla-data/artifacts', folderGrants: [], commandsEnabled: true, externalSkillDirs: [],
+    commandSandbox: { available: true, platform: 'darwin' },
+  };
+  revealedPaths: RevealLocalPathInput[] = [];
+  restoredBackups: RestoreFileBackupInput[] = [];
+  /** Path returned by the fake native folder picker; `null` simulates a cancelled dialog. */
+  pickedFolderGrantPath: string | null = '/Users/test/Projects/new-folder';
   completeImagesImmediately = true;
   /** Opt-in legacy 409 busy rejection for tests verifying busy-error UI recovery. */
   rejectWhenBusy = false;
@@ -420,6 +455,135 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }); }
   getPathForFile(file: File) { return (file as File & { path?: string }).path ?? file.name; }
 
+  stageFileContext(input: { scope: string; taskId?: string; paths: string[] }): Promise<StagedFileContextResult> {
+    return this.run('stageFileContext', [input], () => {
+      if (input.paths.length > 20) throw Object.assign(new Error('单条消息最多附带 20 项本地文件。'), { code: 'GOALLEAD_400' });
+      const result: StagedFileContextResult = { items: [], rejected: [] };
+      for (const path of input.paths) {
+        if (this.blockedFileContextPaths.has(path) || path.split('/').some(part => part === '.env' || part === 'id_rsa')) {
+          result.rejected.push({ path, reason: '该路径属于凭据或敏感配置，已被安全边界阻止。' });
+          continue;
+        }
+        const label = path.split('/').pop() || path;
+        const item: StagedFileContextView = { id: uuid(), label, kind: 'file' };
+        this.stagedFileContexts.set(item.id, item);
+        result.items.push(item);
+      }
+      return clone(result);
+    });
+  }
+
+  adoptFileContext(input: AdoptFileContextInput): Promise<StagedFileContextView[]> {
+    return this.run('adoptFileContext', [input], () => {
+      const items = input.ids.map(id => {
+        const item = this.stagedFileContexts.get(id);
+        if (!item) throw Object.assign(new Error('附带的本地文件已失效，请重新添加。'), { code: 'GOALLEAD_404' });
+        return item;
+      });
+      for (const id of input.discardIds ?? []) if (!input.ids.includes(id)) this.stagedFileContexts.delete(id);
+      return clone(items);
+    });
+  }
+
+  discardFileContext(input: { id: string }) {
+    return this.run('discardFileContext', [input], () => { this.stagedFileContexts.delete(input.id); });
+  }
+
+  pickLocalFiles(input: PickLocalFilesInput) {
+    return this.stageFileContext({ scope: input.scope, ...(input.taskId ? { taskId: input.taskId } : {}), paths: this.pickedFileContextPaths });
+  }
+  private syncSkillWorkspace() {
+    this.workspace.skills = this.skillsState.skills
+      .filter(skill => skill.enabled)
+      .map(({ id, name, description }) => ({ id, name, description }));
+  }
+  getSkills() { return this.run('getSkills', [], () => clone(this.skillsState)); }
+  addSkillDir(input: AddSkillDirInput) {
+    return this.run('addSkillDir', [input], () => {
+      const path = input.path ?? '/test/external-skills';
+      if (!this.skillsState.externalDirs.some(directory => directory.path === path)) {
+        this.skillsState.externalDirs.push({ id: uuid(), path, addedAt: new Date().toISOString() });
+      }
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+  revokeSkillDir(input: RevokeSkillDirInput) {
+    return this.run('revokeSkillDir', [input], () => {
+      const exists = this.skillsState.externalDirs.some(directory => directory.id === input.dirId);
+      if (!exists) throw Object.assign(new Error('找不到该外部技能目录。'), { code: 'GOALLEAD_404' });
+      this.skillsState.externalDirs = this.skillsState.externalDirs.filter(directory => directory.id !== input.dirId);
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+  toggleSkill(input: ToggleSkillInput) {
+    return this.run('toggleSkill', [input], () => {
+      const skill = this.skillsState.skills.find(item => item.id === input.skillId);
+      if (!skill) throw Object.assign(new Error('找不到该技能，可能已被移除。'), { code: 'GOALLEAD_404' });
+      skill.enabled = input.enabled;
+      this.syncSkillWorkspace();
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+  refreshSkills() {
+    return this.run('refreshSkills', [], () => {
+      this.sync('workspace');
+      return clone(this.skillsState);
+    });
+  }
+
+  getLocalCapabilitiesState() {
+    return this.run('getLocalCapabilitiesState', [], () => clone(this.localCapabilities));
+  }
+
+  addFolderGrant(input: AddFolderGrantInput) {
+    return this.run('addFolderGrant', [input], () => {
+      const path = input.path ?? this.pickedFolderGrantPath;
+      if (!path) return clone(this.localCapabilities);
+      if (['/', '/Users', '/System', '/Library', '/Applications'].includes(path)) {
+        throw Object.assign(new Error('该目录范围过大，不能授权为本地文件根目录。'), { code: 'GOALLEAD_400' });
+      }
+      if (this.localCapabilities.folderGrants.some(grant => grant.path === path)) {
+        throw Object.assign(new Error('该文件夹已在授权列表中。'), { code: 'GOALLEAD_409' });
+      }
+      this.localCapabilities.folderGrants.push({
+        id: uuid(), path, addedAt: new Date().toISOString(),
+      });
+      return clone(this.localCapabilities);
+    });
+  }
+
+  setCommandsEnabled(input: SetCommandsEnabledInput) {
+    return this.run('setCommandsEnabled', [input], () => {
+      this.localCapabilities.commandsEnabled = input.enabled;
+      return clone(this.localCapabilities);
+    });
+  }
+
+  revokeFolderGrant(input: RevokeFolderGrantInput) {
+    return this.run('revokeFolderGrant', [input], () => {
+      const before = this.localCapabilities.folderGrants.length;
+      this.localCapabilities.folderGrants = this.localCapabilities.folderGrants.filter(grant => grant.id !== input.grantId);
+      if (this.localCapabilities.folderGrants.length === before) {
+        throw Object.assign(new Error('找不到该文件夹授权，可能已经撤销。'), { code: 'GOALLEAD_404' });
+      }
+      return clone(this.localCapabilities);
+    });
+  }
+
+  restoreFileBackup(input: RestoreFileBackupInput) {
+    return this.run('restoreFileBackup', [input], (): RestoreFileBackupResult => {
+      this.restoredBackups.push(input);
+      return { path: `/Users/test/Projects/demo/notes.md`, sizeBytes: 12, restoredAt: new Date().toISOString() };
+    });
+  }
+
+  revealLocalPath(input: RevealLocalPathInput) {
+    return this.run('revealLocalPath', [input], () => { this.revealedPaths.push(input); });
+  }
+
   async cognitionInspect() {
     return this.run('cognitionInspect', [], () => ({
       snapshot: clone(this.cognitionSnapshot), settings: clone(this.cognitionSettings),
@@ -698,6 +862,105 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     const calls = this.calls.get('onVoiceTranscriptDraft') ?? []; calls.push([listener]); this.calls.set('onVoiceTranscriptDraft', calls);
     this.draftListeners.add(listener); return () => this.draftListeners.delete(listener);
   }
+  async mcpList(): Promise<McpSnapshot> {
+    return this.run('mcpList', [], () => clone(this.mcpState));
+  }
+
+  async mcpUpsert(input: McpUpsertInput): Promise<McpSnapshot> {
+    return this.run('mcpUpsert', [input], () => {
+      const existing = input.serverId ? this.mcpState.servers.find(server => server.id === input.serverId) : undefined;
+      const transport = input.transport;
+      const next: McpServerView = {
+        id: existing?.id ?? uuid(),
+        name: input.name,
+        slug: existing?.slug ?? (input.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'server'),
+        transport: transport.transport === 'stdio'
+          ? { transport: 'stdio', command: transport.command, args: [...transport.args], cwd: transport.cwd ?? null }
+          : { transport: 'http', url: transport.url },
+        envKeys: Object.keys(input.env ?? {}).map(key => ({ key, hasValue: true })),
+        headerKeys: Object.keys(input.headers ?? {}).map(key => ({ key, hasValue: true })),
+        enabled: false,
+        status: 'unverified',
+        connected: false,
+        error: null,
+        fingerprint: null,
+        trustedAt: null,
+        tools: [],
+      };
+      this.mcpState.servers = existing
+        ? this.mcpState.servers.map(server => server.id === existing.id ? next : server)
+        : [...this.mcpState.servers, next];
+      this.mcpState.activeTools = this.mcpState.servers.reduce((count, server) => count + server.tools.filter(tool => tool.enabled).length, 0);
+      this.sync('workspace');
+      return clone(this.mcpState);
+    });
+  }
+
+  async mcpImportJson(input: { json: string }): Promise<McpSnapshot> {
+    return this.run('mcpImportJson', [input], () => {
+      const parsed = JSON.parse(input.json) as { mcpServers?: Record<string, { command?: string; args?: string[]; url?: string }> };
+      for (const [name, value] of Object.entries(parsed.mcpServers ?? {})) {
+        this.mcpState.servers.push({
+          id: uuid(), name, slug: `import_${this.mcpState.servers.length + 1}`,
+          transport: value.url ? { transport: 'http', url: value.url }
+            : { transport: 'stdio', command: value.command ?? 'node', args: value.args ?? [], cwd: null },
+          envKeys: [], headerKeys: [], enabled: false, status: 'unverified', connected: false,
+          error: null, fingerprint: null, trustedAt: null, tools: [],
+        });
+      }
+      this.sync('workspace');
+      return clone(this.mcpState);
+    });
+  }
+
+  async mcpDelete(input: { serverId: string }): Promise<McpSnapshot> {
+    return this.run('mcpDelete', [input], () => {
+      this.mcpState.servers = this.mcpState.servers.filter(server => server.id !== input.serverId);
+      this.mcpState.activeTools = this.mcpState.servers.reduce((count, server) => count + server.tools.filter(tool => tool.enabled).length, 0);
+      this.sync('workspace');
+      return clone(this.mcpState);
+    });
+  }
+
+  async mcpTest(input: { serverId: string }): Promise<McpTestResult> {
+    return this.run('mcpTest', [input], () => clone(this.mcpPreview));
+  }
+
+  async mcpTrustEnable(input: { serverId: string; expectedFingerprint: string }): Promise<McpSnapshot> {
+    return this.run('mcpTrustEnable', [input], () => {
+      this.mcpState.servers = this.mcpState.servers.map(server => server.id === input.serverId ? {
+        ...server, enabled: true, status: 'trusted', fingerprint: input.expectedFingerprint,
+        trustedAt: new Date().toISOString(), tools: clone(this.mcpPreview.tools),
+      } : server);
+      this.mcpState.activeTools = this.mcpState.servers.reduce((count, server) => count + server.tools.filter(tool => tool.enabled).length, 0);
+      this.sync('workspace');
+      return clone(this.mcpState);
+    });
+  }
+
+  async mcpSetEnabled(input: { serverId: string; enabled: boolean }): Promise<McpSnapshot> {
+    return this.run('mcpSetEnabled', [input], () => {
+      this.mcpState.servers = this.mcpState.servers.map(server => server.id === input.serverId
+        ? { ...server, enabled: input.enabled, connected: input.enabled ? server.connected : false,
+          status: input.enabled && server.status === 'disabled' ? 'trusted' : server.status }
+        : server);
+      this.sync('workspace');
+      return clone(this.mcpState);
+    });
+  }
+
+  async mcpSetToolEnabled(input: { serverId: string; toolName: string; enabled: boolean }): Promise<McpSnapshot> {
+    return this.run('mcpSetToolEnabled', [input], () => {
+      this.mcpState.servers = this.mcpState.servers.map(server => server.id === input.serverId ? {
+        ...server,
+        tools: server.tools.map(tool => tool.name === input.toolName ? { ...tool, enabled: input.enabled } : tool),
+      } : server);
+      this.mcpState.activeTools = this.mcpState.servers.reduce((count, server) => count + server.tools.filter(tool => tool.enabled).length, 0);
+      this.sync('workspace');
+      return clone(this.mcpState);
+    });
+  }
+
   private seedStagedImage(input: Pick<StagedImageView, 'source' | 'label'>): StagedImageView {
     const image: StagedImageView = {
       id: uuid(),

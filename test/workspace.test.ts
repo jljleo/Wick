@@ -12,10 +12,11 @@ import { residentProcess } from '../src/pi/resident-process.ts';
 import { residentInputSchema } from '../src/core/agent-protocol.ts';
 import { PiHost, type PiChannel } from '../src/pi/pi-host.ts';
 import { UserError, planSchema, userRequestSchema } from '../src/storage/domain.ts';
+import type { ApprovalEvent } from '../src/storage/domain.ts';
 import { InterventionCoordinator } from '../src/core/intervention-coordinator.ts';
 import { createTaskInteractionTools } from '../src/core/task-interaction.ts';
 import { CapabilityHub } from '../src/core/capability-hub.ts';
-import type { CapabilityAdapter } from '../src/core/capability-hub.ts';
+import type { CapabilityAdapter, CapabilityPreparedAttachments } from '../src/core/capability-hub.ts';
 import { TASK_AGENT_TOOL_IDS, interventionPrompt } from '../src/storage/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
@@ -2057,6 +2058,71 @@ test('InterventionCoordinator：高危审批统一等待，批准与拒绝都向
   }
 });
 
+test('Folder Grant 审批作用域：批准落库 grantedScope，拒绝忽略，未提供的范围被拒', async () => {
+  const f = await fixture();
+  try {
+    const run = f.store.agents.startTurn(f.sessionId, '等待文件夹授权', null);
+    const coordinator = new InterventionCoordinator({
+      agents: f.store.agents,
+      active: () => ({ pause: () => {}, resume: () => {} }),
+      taskTarget: (taskId, sessionId) => { f.store.workspace.participant(taskId, sessionId); },
+      assertWritable: () => {},
+      hasExecuting: () => false,
+      markAction: () => {},
+      resume: () => () => {},
+      onChange: () => {},
+    });
+    const ctx = { taskId: f.task.id, sessionId: f.sessionId, runId: run.id };
+    const grant: Omit<ApprovalEvent, 'phase'> = {
+      approvalId: randomUUID(), capability: 'folder_grant', actionSummary: '授予写入 ~/Documents/Project',
+      targetApp: 'Finder', riskReason: '需要写入用户目录',
+      grantScopeOptions: ['task', 'persistent'],
+    };
+    const persistent = coordinator.awaitApproval(ctx, { ...grant });
+    coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: grant.approvalId, approved: true, grantScope: 'persistent',
+    });
+    assert.deepEqual(await persistent, { approved: true, grantScope: 'persistent' });
+    const approved = f.store.agents.events([f.sessionId])
+      .findLast(event => event.approval?.approvalId === grant.approvalId)?.approval;
+    assert.equal(approved?.phase, 'approved');
+    assert.equal(approved?.grantedScope, 'persistent');
+
+    const taskScopedId = randomUUID();
+    const taskScoped = coordinator.awaitApproval(ctx, { ...grant, approvalId: taskScopedId });
+    coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: taskScopedId, approved: true, grantScope: 'task',
+    });
+    assert.deepEqual(await taskScoped, { approved: true, grantScope: 'task' });
+    assert.equal(f.store.agents.events([f.sessionId])
+      .findLast(event => event.approval?.approvalId === taskScopedId)?.approval?.grantedScope, 'task');
+
+    const rejectedId = randomUUID();
+    const rejected = coordinator.awaitApproval(ctx, { ...grant, approvalId: rejectedId });
+    coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: rejectedId, approved: false, grantScope: 'persistent',
+    });
+    assert.deepEqual(await rejected, { approved: false });
+    const rejectedEvent = f.store.agents.events([f.sessionId])
+      .findLast(event => event.approval?.approvalId === rejectedId)?.approval;
+    assert.equal(rejectedEvent?.phase, 'rejected');
+    assert.equal(rejectedEvent?.grantedScope, undefined, '拒绝时不得记录授权范围');
+
+    const unofferedId = randomUUID();
+    const unoffered = coordinator.awaitApproval(ctx, { ...grant, approvalId: unofferedId, grantScopeOptions: ['task'] });
+    assert.throws(() => coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: unofferedId, approved: true, grantScope: 'persistent',
+    }), (error: unknown) => error instanceof UserError && error.status === 400);
+    assert.equal(coordinator.isSessionWaiting(f.sessionId), true, '非法范围不得消耗审批');
+    coordinator.answerApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: unofferedId, approved: true, grantScope: 'task',
+    });
+    assert.deepEqual(await unoffered, { approved: true, grantScope: 'task' });
+  } finally {
+    await f.close();
+  }
+});
+
 test('重启后未决审批一律取消且不能再批准', async () => {
   const f = await fixture();
   const approvalId = randomUUID();
@@ -2166,13 +2232,13 @@ test('CapabilityHub：与浏览器无关的内存 adapter 即可完成分发、�
     });
     const hooked = new CapabilityHub().register(withHooks('screen', true)).register(withHooks('folder', false));
     assert.deepEqual(await hooked.prepareRunAttachments(run, ['a']), {
-      images: [], event: null, ephemeral: false, consumedIds: ['a'],
+      images: [], event: null, events: [], ephemeral: false, consumedIds: ['a'],
     });
     await hooked.commitRunAttachments(run.runId);
     await hooked.rollbackRunAttachments(run.runId);
     await assert.rejects(hooked.shutdown(), /screen 停机失败/);
     assert.deepEqual(order, [
-      'prepare:screen:a',
+      'prepare:screen:a', 'prepare:folder:a',
       `commit:screen:${run.runId}`, `commit:folder:${run.runId}`,
       `rollback:screen:${run.runId}`, `rollback:folder:${run.runId}`,
       'shutdown:screen', 'shutdown:folder',
@@ -2180,6 +2246,66 @@ test('CapabilityHub：与浏览器无关的内存 adapter 即可完成分发、�
   } finally {
     await root.close();
   }
+});
+
+test('CapabilityHub：多源上下文按注册顺序拼接、附件合并、产物路径逐适配器解析', async () => {
+  const statusEvent = (text: string) => ({ kind: 'status' as const, text, exitCode: null });
+  const image = { data: 'iVBORw0KGgo=', mimeType: 'image/png' as const };
+  const adapter = (id: string, options: {
+    context?: (context: unknown) => string | null;
+    prepared?: { images: typeof image[]; event: ReturnType<typeof statusEvent> | null; ephemeral: boolean; consumedIds: string[] };
+    artifact?: string | null;
+  }): CapabilityAdapter => ({
+    id,
+    async execute() { return { event: null }; },
+    formatContextPrompt: options.context ?? (() => null),
+    async resolveArtifactPath() { return options.artifact ?? null; },
+    async captureMilestone() { return null; },
+    isOutcomeUncertain: () => false,
+    async cleanupSession() {},
+    ...(options.prepared ? {
+      async prepareRunAttachments(_run, ids): Promise<CapabilityPreparedAttachments> {
+        return { ...options.prepared!, consumedIds: ids.filter(id => options.prepared!.consumedIds.includes(id)) };
+      },
+    } : {}),
+  });
+  const browser = adapter('browser', {
+    context: context => (context as { browser?: string }).browser ? '[browser 上下文]' : null,
+    artifact: null,
+  });
+  const files = adapter('files', {
+    context: context => (context as { files?: string }).files ? '[files 上下文]\n' : null,
+    artifact: '/tmp/artifact.txt',
+    prepared: { images: [], event: statusEvent('已附带 1 个文件。'), ephemeral: true, consumedIds: ['file'] },
+  });
+  const images = adapter('images', {
+    prepared: { images: [image], event: statusEvent('已附带 1 张图片。'), ephemeral: false, consumedIds: ['img'] },
+  });
+  const hub = new CapabilityHub().register(browser).register(files).register(images);
+  assert.equal(hub.formatContextPrompt({ files: true }), '[files 上下文]\n', '单源输出必须保持字节级不变');
+  assert.equal(hub.formatContextPrompt({ browser: 'Safari', files: true }), '[browser 上下文]\n[files 上下文]\n');
+  assert.equal(hub.formatContextPrompt({}), null);
+
+  const run = {
+    session: { sessionId: randomUUID(), directory: '/tmp' },
+    runId: randomUUID(), signal: new AbortController().signal, active: () => true,
+  };
+  const prepared = await hub.prepareRunAttachments(run, ['img', 'file']);
+  assert.deepEqual(prepared?.images, [image]);
+  assert.deepEqual(prepared?.events?.map(event => event.text), ['已附带 1 个文件。', '已附带 1 张图片。']);
+  assert.equal(prepared?.event?.text, '已附带 1 个文件。');
+  assert.equal(prepared?.ephemeral, true, '任一贡献者要求整轮内存时不得落盘');
+  assert.deepEqual(prepared?.consumedIds, ['file', 'img']);
+
+  const event = {
+    id: 1, agentId: run.session.sessionId, runId: null, at: new Date().toISOString(),
+    kind: 'status' as const, text: '产物', exitCode: null,
+  };
+  assert.equal(await hub.resolveArtifactPath({ session: run.session, event, path: 'report.txt' }), '/tmp/artifact.txt');
+  await assert.rejects(
+    new CapabilityHub().register(adapter('none', {})).resolveArtifactPath({ session: run.session, event, path: 'x' }),
+    (error: unknown) => error instanceof UserError && error.status === 403,
+  );
 });
 
 test('ExecutionScheduler：唯一超时在人工等待期间暂停，应答后继续并在超时后中止 Run', async t => {
@@ -3173,6 +3299,387 @@ test('W06：急停中止当前 Run，保留 desktopAction 事件并把结果标�
     assert.ok(detail.events.some(event =>
       event.desktopAction?.tool === 'desktop_click' && event.desktopAction.outcome === 'completed'));
     assert.equal(detail.task.browserOutcomeUncertain, true, '中止的变更多 Run 应交人工复核而不是静默重试');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：Home 只读附带本地文件并原样透传给后台 Task，越界读写 403 且零审批', async () => {
+  const turns: Parameters<FakeRuntime['onRun']>[0][] = [];
+  const homeToolResults: string[] = [];
+  const runtime = new FakeRuntime(async turn => {
+    turns.push(turn);
+    if (turns.length === 1) {
+      const repo = join(f.root, 'repo');
+      const notes = join(await realpathOr(repo), 'notes.md');
+      const secret = join(await realpathOr(repo), 'secret.txt');
+      const read = await turn.onPeerAction({
+        kind: 'capability', capability: 'local_files', action: { name: 'fs_read', path: notes },
+      });
+      homeToolResults.push(JSON.stringify(read));
+      await assert.rejects(turn.onPeerAction({
+        kind: 'capability', capability: 'local_files', action: { name: 'fs_read', path: secret },
+      }), /不在本轮可读取|只读/);
+      await assert.rejects(turn.onPeerAction({
+        kind: 'capability', capability: 'local_files', action: { name: 'fs_write', path: join(repo, 'new.txt'), content: 'x' },
+      }), /只读|无权/);
+      await turn.onPeerAction({
+        kind: 'dispatch_tasks', tasks: [{ title: '整理笔记', prompt: '整理附带的笔记并给出摘要。' }],
+      });
+      return { text: '已派发后台任务。' };
+    }
+    const read = await turn.onPeerAction({
+      kind: 'capability', capability: 'local_files', action: { name: 'fs_read', path: join(await realpathOr(join(f.root, 'repo')), 'notes.md') },
+    });
+    homeToolResults.push(JSON.stringify(read));
+    return { text: '任务完成。' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const repo = join(f.root, 'repo');
+    await writeFile(join(repo, 'notes.md'), '第一行：本地资料\n第二行：结论\n');
+    await writeFile(join(repo, 'secret.txt'), '未附带的秘密');
+    const staged = await f.local!.stage({ scope: 'companion', paths: [join(repo, 'notes.md')] });
+    assert.equal(staged.items.length, 1);
+    const contextId = staged.items[0]!.id;
+    const canonicalNotes = join(await realpathOr(repo), 'notes.md');
+
+    const sent = await f.lead.sendHomeMessage({ text: '', stagedFileContextIds: [contextId] });
+    assert.equal(turns.length >= 1, true);
+    assert.match(turns[0]?.contextPrompt ?? '', new RegExp(canonicalNotes.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(turns[0]?.text ?? '', /请结合附带的本地文件/);
+    assert.match(homeToolResults[0] ?? '', /第一行：本地资料/);
+
+    const taskId = sent.dispatchedTaskIds[0];
+    assert.ok(taskId);
+    const taskSessionId = f.store.workspace.task(taskId).primarySessionId;
+    await f.lead.wait(taskSessionId);
+    assert.match(turns.at(-1)?.contextPrompt ?? '', new RegExp(canonicalNotes.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(homeToolResults.at(-1) ?? '', /第二行：结论/);
+
+    const homeEvents = f.store.agents.events([f.store.workspace.home()!.primarySessionId]);
+    const dispatch = homeEvents.find(event => event.taskDispatch?.kind === 'spawned')?.taskDispatch;
+    assert.deepEqual(dispatch?.sourceFileContextIds, [contextId]);
+    assert.ok(homeEvents.some(event => event.fileContext?.items.some(item => item.id === contextId)));
+    assert.ok(f.store.agents.events([taskSessionId]).some(event =>
+      event.fileContext?.items.some(item => item.id === contextId)));
+    assert.equal(f.store.agents.pending([f.store.workspace.home()!.primarySessionId, taskSessionId]).length, 0,
+      'Home 的只读文件动作绝不能产生 Approval');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：后台 Task 在 data/artifacts/<taskId> 内使用文件工具并留下 localFileAction 事件', async () => {
+  const results: Array<Record<string, unknown>> = [];
+  const runtime = new FakeRuntime(async turn => {
+    const action = async (payload: Record<string, unknown>) => {
+      const result = await turn.onPeerAction({ kind: 'capability', capability: 'local_files', action: payload });
+      results.push(result as Record<string, unknown>);
+      return result;
+    };
+    await action({ name: 'fs_write', path: 'artifacts/report.md', content: '# 报告\n正文' });
+    await action({ name: 'fs_edit', path: 'artifacts/report.md', oldText: '正文', newText: '新正文' });
+    await action({ name: 'fs_move', from: 'artifacts/report.md', to: 'delivered/report.md' });
+    await action({ name: 'fs_list', path: 'delivered' });
+    await action({ name: 'fs_search', query: '新正文' });
+    await action({ name: 'fs_read', path: 'delivered/report.md' });
+    return { text: '产物已生成。' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const sent = f.lead.sendTaskMessage({ taskId: f.task.id, text: '生成本地产物' });
+    await f.lead.wait(f.sessionId);
+    assert.equal(results.every(result => result.ok === true), true, JSON.stringify(results));
+    const artifactRoot = join(f.root, 'data', 'artifacts', f.task.id);
+    assert.equal(await readFile(join(artifactRoot, 'delivered', 'report.md'), 'utf8'), '# 报告\n新正文');
+    assert.equal((await stat(join(artifactRoot, 'delivered', 'report.md'))).mode & 0o777, 0o600);
+    const events = f.store.agents.events([f.sessionId]);
+    assert.ok(events.some(event => event.localFileAction?.action === 'write' && event.localFileAction.path === 'artifacts/report.md'));
+    assert.ok(events.some(event => event.localFileAction?.action === 'move' && event.localFileAction.path === 'delivered/report.md'));
+    assert.equal(sent.runId, f.store.agents.turn(f.sessionId, sent.runId)?.id);
+
+    const originalDeleteTask = f.store.workspace.deleteTask.bind(f.store.workspace);
+    let failNext = true;
+    f.store.workspace.deleteTask = (taskId: string) => {
+      if (failNext) { failNext = false; throw new Error('sqlite busy'); }
+      return originalDeleteTask(taskId);
+    };
+    await assert.rejects(f.lead.deleteTask(f.task.id), /sqlite busy/);
+    assert.equal(await readFile(join(artifactRoot, 'delivered', 'report.md'), 'utf8'), '# 报告\n新正文',
+      'SQLite 删除失败时受管产物必须回滚');
+    await f.lead.deleteTask(f.task.id);
+    await assert.rejects(stat(artifactRoot), { code: 'ENOENT' });
+    await assert.rejects(stat(join(f.root, 'data', '.delete-quarantine')), { code: 'ENOENT' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：纯文件 Run 启动失败也会回滚暂存附件事件', async () => {
+  const runtime = new FakeRuntime(async () => { throw new Error('model down'); });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const notes = join(f.repo, 'rollback-notes.md');
+    await writeFile(notes, '# 回滚\n');
+    const staged = await f.local!.stage({ scope: 'companion', paths: [notes] });
+    const rollbacks: string[] = [];
+    const original = f.local!.rollbackRunAttachments.bind(f.local!);
+    f.local!.rollbackRunAttachments = async runId => {
+      rollbacks.push(runId);
+      await original(runId);
+    };
+
+    const sent = f.lead.sendTaskMessage({
+      taskId: f.task.id, text: '读附带的文件', stagedFileContextIds: [staged.items[0]!.id],
+    });
+    await f.lead.wait(f.sessionId).catch(() => {});
+    assert.ok(rollbacks.includes(sent.runId), '纯文件 Run 失败必须调用附件回滚');
+    assert.equal(f.store.agents.events([f.sessionId]).some(event => event.fileContext), false,
+      '失败 Run 不得留下已提交的文件 Context 事件');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：图片准备成功后文件 Context 失效也会回滚图片', async () => {
+  const runtime = new FakeRuntime(async () => ({ text: '不会运行' }));
+  const f = await fixture(runtime, 600000, { screenPort: screenPort(), supportsImage: () => true, local: true });
+  try {
+    const image = await f.screen!.stageRawImage({
+      source: 'paste', label: '回滚图片.png', mimeType: 'image/png', bytes: onePixelPng,
+    });
+    const notes = join(f.repo, 'late-file.md');
+    await writeFile(notes, '# late\n');
+    const file = await f.local!.stage({ scope: 'companion', paths: [notes] });
+    const rolledBack: string[] = [];
+    const originalScreen = f.screen!.rollbackRunAttachments.bind(f.screen!);
+    f.screen!.rollbackRunAttachments = async runId => {
+      rolledBack.push(runId);
+      await originalScreen(runId);
+    };
+    const originalLocal = f.local!.rollbackRunAttachments.bind(f.local!);
+    f.local!.rollbackRunAttachments = async runId => {
+      rolledBack.push(runId);
+      await originalLocal(runId);
+    };
+
+    const sent = f.lead.sendTaskMessage({
+      taskId: f.task.id, text: '图片与失效文件', stagedImageIds: [image.id],
+      stagedFileContextIds: [file.items[0]!.id],
+    });
+    // Expire the file after the synchronous send validation but before the resident run prepares.
+    f.local!.discard(file.items[0]!.id);
+    await f.lead.wait(f.sessionId).catch(() => {});
+    assert.ok(rolledBack.includes(sent.runId), '图片与文件适配器都必须回滚同一 Run');
+    assert.equal(f.screen!.listStaged().some(item => item.id === image.id), true,
+      '图片准备成功后文件失败，暂存图片必须归还');
+  } finally {
+    await f.close();
+  }
+});
+
+async function realpathOr(path: string) {
+  const { realpath } = await import('node:fs/promises');
+  return realpath(path);
+}
+
+test('Stage B：recover 按 artifact-<taskId> 标签还原受管产物隔离目录', async () => {
+  const f = await fixture(undefined, 600000, { local: true });
+  try {
+    const quarantine = join(f.root, 'data', '.delete-quarantine', `${f.task.id}-${randomUUID()}`);
+    const moved = join(quarantine, `0-artifact-${f.task.id}`);
+    await mkdir(moved, { recursive: true });
+    await writeFile(join(moved, 'report.md'), '隔离中的产物');
+    const backups = join(quarantine, `1-backup-${f.task.id}`);
+    await mkdir(backups, { recursive: true });
+    await writeFile(join(backups, 'snapshot.json'), '{"backupId":"abc"}');
+
+    await f.lead.recover();
+
+    assert.equal(await readFile(join(f.root, 'data', 'artifacts', f.task.id, 'report.md'), 'utf8'), '隔离中的产物');
+    assert.equal(await readFile(join(f.root, 'data', 'backups', f.task.id, 'snapshot.json'), 'utf8'), '{"backupId":"abc"}');
+    await assert.rejects(stat(quarantine), { code: 'ENOENT' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：Task 写未授权目录触发 Folder Grant 审批，拒绝不杀死任务，任务结束后临时授权失效', async () => {
+  const outputs: Array<Record<string, unknown>> = [];
+  let outside = '';
+  const runtime = new FakeRuntime(async turn => {
+    const write = async (content: string) => {
+      try {
+        outputs.push(await turn.onPeerAction({
+          kind: 'capability', capability: 'local_files',
+          action: { name: 'fs_write', path: outside, content },
+        }) as Record<string, unknown>);
+      } catch (error) {
+        outputs.push({ error: (error as Error).message });
+      }
+    };
+    await write(turn.text.includes('拒绝') ? 'rejected' : 'first');
+    return { text: '本次请求已完成。' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const projects = join(f.root, 'Projects', 'demo');
+    await mkdir(projects, { recursive: true });
+    outside = join(projects, 'notes.md');
+
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '写入外部目录' });
+    await until(() => f.store.agents.pending([f.sessionId]).some(event => event.approval?.capability === 'local_files'));
+    const requested = f.store.agents.pending([f.sessionId]).find(event => event.approval?.capability === 'local_files')!.approval!;
+    assert.deepEqual(requested.grantScopeOptions, ['task', 'persistent']);
+    assert.ok(requested.detailLines?.some(line => line.includes(outside)));
+    await f.lead.answerTaskApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: requested.approvalId, approved: true, grantScope: 'task',
+    });
+    await f.lead.wait(f.sessionId);
+    assert.equal(await readFile(outside, 'utf8'), 'first');
+    assert.deepEqual(outputs[0]?.error, undefined);
+    assert.equal((await f.local!.getState()).folderGrants.length, 0, '仅本次任务授权不落盘');
+
+    await f.lead.exitTask(f.task.id);
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '拒绝后继续' });
+    await until(() => f.store.agents.pending([f.sessionId]).some(event => event.approval?.capability === 'local_files'));
+    const second = f.store.agents.pending([f.sessionId]).find(event => event.approval?.capability === 'local_files')!.approval!;
+    assert.notEqual(second.approvalId, requested.approvalId, '任务结束后临时授权已失效，必须重新申请');
+    await f.lead.answerTaskApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: second.approvalId, approved: false,
+    });
+    await f.lead.wait(f.sessionId);
+    assert.match(outputs[1]?.error as string, /拒绝|授权/);
+    assert.equal(await readFile(outside, 'utf8'), 'first', '拒绝后文件保持原样');
+    assert.equal(f.lead.getTask(f.task.id).task.status, 'succeeded', '拒绝审批不杀死任务');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：Folder Grant 覆写只保留首份备份，恢复改前版本并记录事件，删除任务只清受管备份', async () => {
+  let target = '';
+  const runtime = new FakeRuntime(async turn => {
+    for (const content of ['第一版', '第二版', '第三版']) {
+      await turn.onPeerAction({
+        kind: 'capability', capability: 'local_files',
+        action: { name: 'fs_write', path: target, content },
+      });
+    }
+    await turn.onPeerAction({
+      kind: 'capability', capability: 'local_files',
+      action: { name: 'fs_write', path: 'artifact.md', content: '受管产物' },
+    });
+    return { text: '完成' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const projects = join(f.root, 'Projects', 'demo');
+    await mkdir(projects, { recursive: true });
+    target = join(projects, 'report.md');
+    await writeFile(target, '原始版本');
+    await f.lead.addLocalFolderGrant(projects);
+
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '整理授权文件夹' });
+    await f.lead.wait(f.sessionId);
+    assert.equal(await readFile(target, 'utf8'), '第三版');
+    assert.equal(await readFile(join(f.root, 'data', 'artifacts', f.task.id, 'artifact.md'), 'utf8'), '受管产物');
+
+    const backupRoot = join(f.root, 'data', 'backups', f.task.id);
+    const names = await readdir(backupRoot);
+    assert.equal(names.filter(name => name.endsWith('.orig')).length, 1);
+    const metadataName = names.find(name => name.endsWith('.json'));
+    assert.ok(metadataName);
+    const metadata = JSON.parse(await readFile(join(backupRoot, metadataName), 'utf8')) as {
+      backupId: string; canonicalPath: string;
+    };
+    assert.equal(metadata.canonicalPath, await realpathOr(target));
+    const restored = await f.lead.restoreLocalFileBackup({ taskId: f.task.id, backupId: metadata.backupId });
+    assert.equal(restored.path, await realpathOr(target));
+    assert.equal(await readFile(target, 'utf8'), '原始版本');
+    const events = f.store.agents.events([f.sessionId]);
+    const canonicalTarget = await realpathOr(target);
+    assert.ok(events.some(event => event.localFileAction?.action === 'restore'
+      && event.localFileAction.absolutePath === canonicalTarget));
+
+    await f.lead.deleteTask(f.task.id);
+    await assert.rejects(stat(join(f.root, 'data', 'artifacts', f.task.id)), { code: 'ENOENT' });
+    await assert.rejects(stat(backupRoot), { code: 'ENOENT' });
+    assert.equal(await readFile(target, 'utf8'), '原始版本', '删除任务绝不删除或回滚授权目录内的真实文件');
+    assert.equal((await f.local!.getState()).folderGrants.length, 1, '删除任务不撤销长期授权');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：recover 清空任务级 Folder Grant，重启后的写入重新要求审批', async () => {
+  let target = '';
+  const runtime = new FakeRuntime(async turn => {
+    await turn.onPeerAction({
+      kind: 'capability', capability: 'local_files',
+      action: { name: 'fs_write', path: target, content: '写入' },
+    });
+    return { text: '完成' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const directory = join(f.root, 'Projects', 'demo');
+    await mkdir(directory, { recursive: true });
+    target = join(directory, 'note.md');
+
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '第一次写入' });
+    await until(() => f.store.agents.pending([f.sessionId]).some(event => event.approval?.capability === 'local_files'));
+    const approval = f.store.agents.pending([f.sessionId]).find(event => event.approval?.capability === 'local_files')!.approval!;
+    await f.lead.answerTaskApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: approval.approvalId, approved: true, grantScope: 'task',
+    });
+    await f.lead.wait(f.sessionId);
+
+    await f.lead.recover();
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '第二次写入' });
+    await until(() => f.store.agents.pending([f.sessionId]).some(event => event.approval?.capability === 'local_files'));
+    const again = f.store.agents.pending([f.sessionId]).find(event => event.approval?.capability === 'local_files')!.approval!;
+    await f.lead.answerTaskApproval({
+      taskId: f.task.id, sessionId: f.sessionId, approvalId: again.approvalId, approved: false,
+    });
+    await f.lead.wait(f.sessionId);
+    assert.equal(await readFile(target, 'utf8'), '写入');
+  } finally {
+    await f.close();
+  }
+});
+
+test('Stage B：Home continue_task 也把附带本地文件 Context 透传给目标后台 Task', async () => {
+  const turns: Parameters<FakeRuntime['onRun']>[0][] = [];
+  const runtime = new FakeRuntime(async turn => {
+    turns.push(turn);
+    if (turn.text === '继续整理') return { text: '已继续整理。' };
+    const notes = join(await realpathOr(join(f.root, 'repo')), 'notes.md');
+    await turn.onPeerAction({ kind: 'capability', capability: 'local_files', action: { name: 'fs_read', path: notes } });
+    await turn.onPeerAction({
+      kind: 'continue_task', taskId: f.task.id, prompt: '继续整理', summary: '续接整理',
+    });
+    return { text: '已续接后台任务。' };
+  });
+  const f = await fixture(runtime, 600000, { local: true });
+  try {
+    const repo = join(f.root, 'repo');
+    await writeFile(join(repo, 'notes.md'), '续接资料');
+    const staged = await f.local!.stage({ scope: 'companion', paths: [join(repo, 'notes.md')] });
+    const contextId = staged.items[0]!.id;
+
+    await f.lead.sendHomeMessage({ text: '继续', stagedFileContextIds: [contextId] });
+    await f.lead.wait(f.sessionId);
+
+    const canonicalNotes = join(await realpathOr(repo), 'notes.md');
+    const taskTurn = turns.find(turn => turn.text === '继续整理');
+    assert.ok(taskTurn);
+    assert.match(taskTurn.contextPrompt ?? '', new RegExp(canonicalNotes.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    const continued = f.store.agents.events([f.store.workspace.home()!.primarySessionId])
+      .find(event => event.taskDispatch?.kind === 'continued')?.taskDispatch;
+    assert.deepEqual(continued?.sourceFileContextIds, [contextId]);
+    assert.deepEqual(continued?.targetTaskId, f.task.id);
   } finally {
     await f.close();
   }
