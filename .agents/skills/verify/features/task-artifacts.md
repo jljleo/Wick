@@ -25,11 +25,13 @@ Preconditions:
 - **Screenshot preview.** Run `npm run --silent smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. After the island Quick Look opens, the harness asserts `任务截图` is rendered, clicks `预览截图`, and captures `workbench-artifact-<theme>.png` plus the layering assertion (artifact dialog above Quick Look/overlay).
 - **Quick Look.** `workbench-quicklook-<theme>.png` captures the same task in the workbench preview; `island-quicklook-<theme>.png` captures the island path.
 - **Proof.** Exit code 0, stdout JSON `ok: true` with the artifact/Quick Look screenshots in `shots`, empty `consoleErrors`/`pageErrors`, artifacts retained after teardown. Repeat with `--theme light` for the light proof.
-- **Not covered live.** The smoke harness does not scroll to the `本地文件` rows or click `在访达中显示`/`快速预览`/`恢复改前版本`; it has no restore backup fixture. Those actions are covered by `test/ui/artifact-gallery.test.tsx` and `test/local-folder-grant.test.ts`. The missing harness fixture is an artifact event carrying `backupId` plus a click on the restore action.
+- **Local files + restore (live).** The harness seeds a real backup (`data/backups/<taskId>/<id>.orig` + metadata) and a `localFileAction` grant event. In the Quick Look it scrolls `.quick-look-body` to `本地文件`, asserts `plan.md` plus `在访达中显示`/`快速预览`/`恢复改前版本`, clicks restore, waits for `已恢复 plan.md 的改前版本。`, asserts the file bytes returned to the original, and captures `workbench-artifact-files-<theme>.png` + `workbench-artifact-restored-<theme>.png`.
+- **Not clicked live.** `在访达中显示` and `快速预览` are asserted present but not clicked (Finder/default app side effects); their host paths are covered by `test/ui/artifact-gallery.test.tsx`. The restore click is live and byte-verified.
 
 ## Gotchas
 
 - The inline gallery in `ExecutionTimeline` mounts only when the run has screenshots (`screenshotCount > 0`); a file-only run's artifacts appear in Quick Look, not inline. A missing inline gallery for a file-only run is current behavior, not a failure.
-- Restore is only meaningful while the task-scoped Folder Grant is still effective; after task end/restart the restore action returns 403. Use a persistent grant for a restart-surviving restore.
+- Restore is only meaningful while the task-scoped Folder Grant is still effective; after task end/restart the restore action returns 403. The smoke fixture uses a persistent grant so restore is valid.
+- The restore success feedback sits near the bottom of Quick Look; scroll it into view before screenshotting or it can be clipped by the composer.
 - `快速预览` opens the file with the system default application, not a `qlmanage` process.
 - Keep screenshot keys/cache stable: artifact screenshots share the same eviction/caching path as browser screenshots; don't assert a new cache key without checking `lib/screenshot-cache.ts`.

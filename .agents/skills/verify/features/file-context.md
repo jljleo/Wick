@@ -24,13 +24,16 @@ Preconditions:
 - Preset is `workbench`, `settings`, or `all`; the harness opens the island drawer and Home composer.
 - Run serially on macOS.
 
-- **Entry points.** Run `npm run --silent smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. In `island-image-context-<theme>.png`, the composer shows `文件` and `文件夹` buttons next to the image tooling. The Home block runs in the `settings` preset too; its screenshot shows the same buttons above `WALLA 消息`.
+- **Island picker + chip.** Run `npm run --silent smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness stubs only the native `dialog.showOpenDialog` to return a real temp `file-context-demo.md`, clicks `文件`, and asserts the chip text, `只读`, and `移除文件 file-context-demo.md`; it removes the chip and captures `island-file-context-<theme>.png`.
+- **Home picker + chip.** The same boundary stub drives the Home composer; the harness asserts the chip label/`只读` and the remove button fully inside the viewport, then removes it. It does not take a main-window screenshot after the mocked picker because Playwright's screenshot can hang after a native-dialog mock; the island shot covers the chip pixels.
 - **Proof.** Exit code 0, stdout JSON `ok:true`, empty `consoleErrors`/`pageErrors`, screenshots retained after teardown.
-- **Not live-proven.** The harness cannot synthesize a path-backed `File` (`getPathForFile` resolves to `''`) and has no native-dialog mock, so it does not stage a chip, remove it, or send it. Chips/removal/rejection/20-item cap and `stagedFileContextIds` forwarding are covered by `test/ui/file-context.test.tsx`, `test/local-file-capability.test.ts`, and `test/stage-b-integration.test.ts`. Do not claim a live chip/drop from this smoke run.
+- **Not live-proven.** Send/`stagedFileContextIds` forwarding, rejected-path alerts, the 20-item boundary, and drag/drop with a path-backed `File` are covered by `test/ui/file-context.test.tsx`, `test/local-file-capability.test.ts`, and `test/stage-b-integration.test.ts`. Do not claim a live send or drag from this smoke run.
 
 ## Gotchas
 
 - A synthetic `DataTransfer`/clipboard `File` has no filesystem path; the composer shows `无法获取这些文件的本地路径，请改用「选择文件」。` This is the correct Stage B routing (`useImagePasteDrop` → `stageFileContextFiles`), not an image-only rejection.
+- The harness stubs the OS dialog boundary (`dialog.showOpenDialog`) and passes a real temp path; the host still validates/stages it through `LocalFileCapability.pick`. Do not mistake the stub for a fake staging path.
+- Playwright's `main.screenshot` can hang after a mocked native picker; use viewport/DOM assertions for the Home chip and keep the island chip screenshot as the visual proof.
 - The 20-item limit is enforced per `stageFileContext` call and again on send; the renderer currently concatenates multiple staging calls, so a composer can accumulate >20 chips and only fail at send. Treat that as a product gap, not a verification failure.
 - Island handoff drops file ids (see `file-context-handoff`); only image handoff is proven by `island-drawer.md`.
 - The new-task draft composer has `ImageContextBar` only; file Context is on the existing-task, Home, and island composers.

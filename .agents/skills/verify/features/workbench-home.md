@@ -24,7 +24,7 @@ Preconditions:
 - **Open Home.** Run `npm run smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-workbench]` then the `WALLA · 专属对话` button.
 - **Dispatch cards render.** Both seeded dispatch cards (`[data-dispatch-id]` for the continued and spawned dispatches) become visible, and the `改为新任务` button appears on the continued card.
 - **No clipping.** Every `[data-dispatch-id]` card's bounding rect lies within the viewport and `scrollWidth <= clientWidth + 1`; `workbench-home-refs-dark.png` captures the state. Run the same preset with `--theme light` (or `--theme both`) for the light proof.
-- **File Context entry.** The Home composer renders `文件`/`文件夹` in the same row as the image tooling; the harness does not synthesize a path-backed file or open the native picker, so chip/remove/send is not live-proven here. `test/ui/file-context.test.tsx` covers the chip and send path, and the File Context feature file records the handoff limitation.
+- **File Context picker + chip.** The Home composer renders `文件`/`文件夹`; the harness stubs only `dialog.showOpenDialog` to return a real temp `file-context-demo.md`, clicks `文件`, asserts the chip label/`只读` and the remove button fully inside the viewport, then removes it. Send/20-limit/handoff remain RTL/product-covered (see the File Context feature file). No Home screenshot is taken after the mocked picker because Playwright's main-window screenshot can hang there.
 - **Proof.** Exit code 0, stdout JSON `ok: true` with `workbench-home-refs-<theme>.png` in `shots`, empty `consoleErrors`/`pageErrors`, screenshots retained after cleanup.
 
 ## Gotchas
@@ -32,5 +32,5 @@ Preconditions:
 - The dispatch cards are seeded by the harness store fixtures; this journey proves Home rendering of those cards, **not** creating a dispatch through chat — never report dispatch creation as verified by this file.
 - This section is skipped inside the `onboarding` preset by design; a missing home screenshot under `onboarding` is expected, not a failure.
 - Card measurements are taken after the theme switch settles (250ms in the harness); measuring mid-transition can false-fail the clipping assert.
-- Do not claim Home file-Context send from the smoke run: synthetic `File` objects have no filesystem path, so only the picker entry is visible; use the RTL test for chips/send.
+- Do not claim Home file-Context send from the smoke run: the chip/removal is live, but synthetic `File` objects have no filesystem path and the journey does not submit; use the RTL/integration tests for send forwarding.
 - Home also renders `InterventionPanel` and `ArtifactGallery`; File-only artifacts may appear only in Quick Look because the inline gallery is screenshot-gated. See [task-artifacts](task-artifacts.md).

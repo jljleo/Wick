@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { access, cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -260,7 +260,20 @@ const externalSkillDir = join(externalSkills, 'handbook');
 await mkdir(grantedFolder, { recursive: true });
 await mkdir(smokeSkillDir, { recursive: true });
 await mkdir(externalSkillDir, { recursive: true });
-await writeFile(join(grantedFolder, 'plan.md'), '# 项目计划\n已整理完成。\n');
+const stageBGrantFile = join(grantedFolder, 'plan.md');
+const stageBGrantOriginal = '# 项目计划\n改前版本。\n';
+await writeFile(stageBGrantFile, '# 项目计划\n已修改，等待恢复。\n');
+const stageBGrantCanonical = await realpath(stageBGrantFile);
+const stageBBackupId = randomUUID().replace(/-/g, '').slice(0, 32);
+const stageBBackupRoot = join(dataDir, 'backups', longTask.task.id);
+await mkdir(stageBBackupRoot, { recursive: true });
+await writeFile(join(stageBBackupRoot, `${stageBBackupId}.orig`), stageBGrantOriginal);
+await writeFile(join(stageBBackupRoot, `${stageBBackupId}.json`), `${JSON.stringify({
+  backupId: stageBBackupId, canonicalPath: stageBGrantCanonical,
+  sizeBytes: Buffer.byteLength(stageBGrantOriginal), createdAt: new Date().toISOString(),
+}, null, 2)}\n`);
+const fileContextFixture = join(workRoot, 'file-context-demo.md');
+await writeFile(fileContextFixture, '# 本地资料\n只读文件上下文。\n');
 await writeFile(join(smokeSkillDir, 'SKILL.md'), '---\nid: weekly-review\nname: 周报整理\ndescription: 把本周记录整理成结构化周报。\n---\n\n先列事实，再写结论。\n');
 await writeFile(join(externalSkillDir, 'SKILL.md'), '---\nid: handbook\nname: 团队手册\ndescription: 团队约定与协作流程。\n---\n\n遵守团队约定。\n');
 const localPreferences = new LocalCapabilitiesPreferences(dataDir);
@@ -298,6 +311,14 @@ store.agents.event(longTask.session.id, stageBRun.id, {
     actionSummary: '写入「granted-folder」中的 plan.md', targetApp: 'Finder',
     riskReason: '会修改你授权文件夹中的既有文件', detailLines: ['文件夹：granted-folder', '文件：plan.md'],
     grantScopeOptions: ['task', 'persistent'], grantedScope: 'task',
+  },
+});
+store.agents.event(longTask.session.id, stageBRun.id, {
+  kind: 'status', exitCode: null, text: '已修改授权文件 plan.md',
+  localFileAction: {
+    action: 'edit', outcome: 'completed', scope: 'grant', absolutePath: stageBGrantCanonical,
+    backupId: stageBBackupId, sizeBytes: Buffer.byteLength(stageBGrantOriginal),
+    summary: '已修改授权文件 plan.md',
   },
 });
 store.agents.event(longTask.session.id, stageBRun.id, {
@@ -642,8 +663,10 @@ try {
 
       await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
       // macOS can keep the hidden main window as the active window; bring the island forward
-      // explicitly so the drawer is not collapsed by a blur race.
+      // explicitly so the drawer is not collapsed by a blur race, then pin focus inside the
+      // focusable drawer section so screenshot/theme transitions cannot start the blur timer.
       await companion.bringToFront();
+      await companion.locator('.island-drawer').focus();
       // Same Playwright visibility-predicate quirk as the post-popover wait below: attach + a
       // direct isVisible assertion is stable for this textarea.
       await companion.getByTestId('companion-command-input').waitFor({ state: 'attached' });
@@ -719,6 +742,19 @@ try {
       assert.equal(await companion.getByTestId('companion-command-input').isVisible(), true,
         '关闭模型选择后岛内输入框必须可见');
 
+      // Drive the real file-context picker path: stub only the OS dialog at the boundary so the
+      // host still validates/stages the returned path and the renderer renders a real chip.
+      await app.evaluate(({ dialog }, filePath) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+      }, fileContextFixture);
+      await companion.getByRole('button', { name: '文件', exact: true }).click();
+      const islandFileChip = companion.getByRole('button', { name: '移除文件 file-context-demo.md' });
+      await islandFileChip.waitFor({ state: 'visible', timeout: 10000 });
+      assert.equal(await companion.getByText('只读', { exact: true }).count() > 0, true);
+      await saveIslandShot('island-file-context');
+      await islandFileChip.click();
+      await islandFileChip.waitFor({ state: 'detached', timeout: 5000 });
+
       const companionImages = Array.from({ length: 6 }, (_, index) => ({
         name: index === 0 ? `长文件名-${'截图-'.repeat(24)}${index + 1}.png` : `伴侣图片-${index + 1}.png`,
         type: index % 2 ? '' : 'image/png',
@@ -767,6 +803,18 @@ try {
         ).catch(() => {});
       }
       await permanentInput.fill('');
+
+      await main.getByRole('button', { name: '文件', exact: true }).click();
+      const homeFileChip = main.getByRole('button', { name: '移除文件 file-context-demo.md' });
+      await homeFileChip.waitFor({ state: 'visible', timeout: 10000 });
+      // Playwright main-window screenshot can hang after the mocked native picker; prove the
+      // chip through the rendered viewport instead (the island file-context shot covers pixels).
+      await main.getByText('file-context-demo.md', { exact: true }).waitFor({ state: 'visible' });
+      await main.getByText('只读', { exact: true }).waitFor({ state: 'visible' });
+      await assertVisibleInViewport(main, '[aria-label="移除文件 file-context-demo.md"]',
+        'Home 文件 Context 移除按钮', { minWidth: 20, minHeight: 20 });
+      await homeFileChip.click();
+      await homeFileChip.waitFor({ state: 'detached', timeout: 5000 });
 
       await companion.evaluate(() => {
         const target = /** @type {any} */ (window);
@@ -834,6 +882,37 @@ try {
       assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
       await saveIslandShot('companion-approval');
       await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), desktopApprovalTask.task.id);
+
+      // Stage B Folder-Grant approval: detail rows, sandbox warning, and the task/persistent
+      // scope switch (default task-only) must render before the two terminal buttons.
+      const stageBApprovalStore = new Store(join(dataDir, TASK_DATABASE));
+      const stageBApprovalTask = stageBApprovalStore.workspace.createTask({ title: '文件夹授权待批准', model });
+      stageBApprovalStore.agents.event(stageBApprovalTask.session.id, null, {
+        kind: 'status', exitCode: null, text: '文件夹授权待批准',
+        approval: {
+          approvalId: randomUUID(), phase: 'requested', capability: 'local_files',
+          actionSummary: '写入「granted-folder」中的 plan.md', targetApp: 'Finder',
+          riskReason: '会修改你授权文件夹中的既有文件',
+          detailLines: ['文件夹：granted-folder', '文件：plan.md'],
+          sandboxWarning: '烟测：该卡仅验证无 OS 沙箱告警展示，不会执行真实写入。',
+          grantScopeOptions: ['task', 'persistent'],
+        },
+      });
+      stageBApprovalStore.close();
+      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '文件夹授权待批准' }), stageBApprovalTask.task.id);
+      await waitForSurface('approval');
+      await companion.getByTestId('island-approval-card').waitFor({ state: 'visible' });
+      await companion.getByText('文件夹：granted-folder').waitFor({ state: 'visible' });
+      await companion.getByText('文件：plan.md').waitFor({ state: 'visible' });
+      await companion.getByRole('note').waitFor({ state: 'visible' });
+      await companion.getByRole('group', { name: '授权范围' }).waitFor({ state: 'visible' });
+      assert.equal(await companion.getByRole('button', { name: '仅本次任务' }).getAttribute('aria-pressed'), 'true');
+      await companion.getByRole('button', { name: '长期授权' }).click();
+      assert.equal(await companion.getByRole('button', { name: '长期授权' }).getAttribute('aria-pressed'), 'true');
+      assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
+      assert.equal(await companion.getByRole('button', { name: '拒绝' }).count(), 1);
+      await saveIslandShot('island-stage-b-approval');
+      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), stageBApprovalTask.task.id);
 
       const finishStore = new Store(join(dataDir, TASK_DATABASE));
       finishStore.agents.finishTurn(activeTask.session.id, liveRun.id, 'succeeded', '已整理 3 条要点。', null);
@@ -999,6 +1078,22 @@ try {
       const quickLookShot = join(opts.outDir, `workbench-quicklook-${theme}.png`);
       await main.screenshot({ path: quickLookShot });
       shots.push(quickLookShot);
+      await main.locator('.quick-look-body').evaluate(element => { element.scrollTop = element.scrollHeight; });
+      await main.getByText('本地文件', { exact: true }).waitFor({ state: 'visible' });
+      const restoreButton = main.getByRole('button', { name: '恢复 plan.md 的改前版本' });
+      await restoreButton.waitFor({ state: 'visible', timeout: 8000 });
+      const filesShot = join(opts.outDir, `workbench-artifact-files-${theme}.png`);
+      await main.screenshot({ path: filesShot });
+      shots.push(filesShot);
+      await restoreButton.click();
+      const restoreFeedback = main.getByText('已恢复 plan.md 的改前版本。');
+      await restoreFeedback.waitFor({ state: 'visible', timeout: 8000 });
+      assert.equal(await readFile(stageBGrantFile, 'utf8'), stageBGrantOriginal);
+      await restoreFeedback.scrollIntoViewIfNeeded();
+      await main.waitForTimeout(120);
+      const restoredShot = join(opts.outDir, `workbench-artifact-restored-${theme}.png`);
+      await main.screenshot({ path: restoredShot });
+      shots.push(restoredShot);
       await main.getByRole('button', { name: '预览截图' }).click();
       await main.getByRole('dialog', { name: '截图预览' }).waitFor({ state: 'visible' });
       await main.waitForTimeout(160);
@@ -1082,6 +1177,40 @@ try {
       assert.equal(await moreButton.evaluate(element => element === document.activeElement), true);
       await main.getByRole('button', { name: '返回专属对话' }).click();
       await main.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), workbenchApproval.task.id);
+
+      // 工作台侧的 Stage B 审批卡与灵动岛共用字段：详情行、沙箱告警、默认仅本次任务。
+      const stageBWorkbenchStore = new Store(join(dataDir, TASK_DATABASE));
+      const stageBWorkbench = stageBWorkbenchStore.workspace.createTask({ title: '工作台文件夹授权', model });
+      stageBWorkbenchStore.agents.event(stageBWorkbench.session.id, null, {
+        kind: 'status', exitCode: null, text: '文件夹授权待批准',
+        approval: {
+          approvalId: randomUUID(), phase: 'requested', capability: 'local_files',
+          actionSummary: '写入「granted-folder」中的 plan.md', targetApp: 'Finder',
+          riskReason: '会修改你授权文件夹中的既有文件',
+          detailLines: ['文件夹：granted-folder', '文件：plan.md'],
+          sandboxWarning: '烟测：该卡仅验证无 OS 沙箱告警展示，不会执行真实写入。',
+          grantScopeOptions: ['task', 'persistent'],
+        },
+      });
+      stageBWorkbenchStore.close();
+      await main.evaluate(id => window.goallead.renameTask({ taskId: id, title: '工作台文件夹授权' }), stageBWorkbench.task.id);
+      await main.locator('.task-sidebar button', { hasText: '工作台文件夹授权' }).first().click();
+      await main.getByText('文件夹：granted-folder').waitFor({ state: 'visible', timeout: 8000 });
+      await main.getByText('文件：plan.md').waitFor({ state: 'visible' });
+      await main.getByRole('note').waitFor({ state: 'visible' });
+      await main.getByRole('group', { name: '授权范围' }).waitFor({ state: 'visible' });
+      assert.equal(await main.getByRole('button', { name: '仅本次任务' }).getAttribute('aria-pressed'), 'true');
+      await main.getByRole('button', { name: '长期授权' }).click();
+      assert.equal(await main.getByRole('button', { name: '长期授权' }).getAttribute('aria-pressed'), 'true');
+      const stageBApprove = main.getByRole('button', { name: '批准本次' });
+      await stageBApprove.scrollIntoViewIfNeeded();
+      await stageBApprove.waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await main.getByRole('button', { name: '拒绝' }).count(), 1);
+      const stageBWorkbenchShot = join(opts.outDir, `workbench-stage-b-approval-${theme}.png`);
+      await main.screenshot({ path: stageBWorkbenchShot });
+      shots.push(stageBWorkbenchShot);
+      await main.getByRole('button', { name: '返回专属对话' }).click();
+      await main.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), stageBWorkbench.task.id);
 
       // 语音聆听态：依赖 GOALLEAD_VOICE_SMOKE_MOCK=1 的确定性假采集，不触发 TCC。
       // 关闭自动发送，避免 mock 周期性 final 在长截图期间派生真实 Home 轮次干扰后续步骤。
