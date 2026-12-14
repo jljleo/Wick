@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import type { ProactivitySettings, ProactivityTier } from './proactivity-settings.ts';
+import type {
+  McpProactiveSourceConfig, ProactivitySettings, ProactivityTier,
+} from './proactivity-settings.ts';
 
 export const commitmentStatusSchema = z.enum([
   'pending', 'resolved_silently', 'offered', 'unverifiable', 'expired_missed', 'cancelled',
@@ -207,6 +209,11 @@ export type ProactivitySettingsSnapshot = {
   sources: ProactivitySettings['sources'];
   maxGateCallsPerDay: number;
   gateCallsToday: number;
+  /**
+   * Saved read-only MCP bindings (cloned) so the workbench panel can list/edit them and show a
+   * binding paused by a Rug Pull (`enabled: false`) next to the server's `retrust_required` state.
+   */
+  mcpSources: McpProactiveSourceConfig[];
 };
 
 /** Serializable projection consumed by host IPC, the island projector and the workbench panel. */

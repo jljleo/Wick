@@ -94,7 +94,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     settings: {
       enabled: true, tier: 'A',
       sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
-      maxGateCallsPerDay: 12, gateCallsToday: 0,
+      maxGateCallsPerDay: 12, gateCallsToday: 0, mcpSources: [],
     },
     activeOffers: [], activeCommitments: [], activeMutes: [], settledCommitments: [],
   };
