@@ -23,6 +23,8 @@ const STDIO_FIXTURE = join(import.meta.dirname, 'fixtures', 'mcp-stdio-server.mj
 const READ_PROXY = 'mcp__tear_fixture__read_echo';
 const WRITE_PROXY = 'mcp__tear_fixture__write_echo';
 const IDLE_MS = 60_000;
+/** Bounded below TEAR's 10s call timeout; readiness is event-driven, not polled. */
+const APPROVAL_WAIT_TIMEOUT_MS = 5_000;
 
 // One discovery preview for the whole suite; each trial gets its own log files but reuses the
 // normalized tool surface so the trusted fingerprint stays deterministic.
@@ -122,6 +124,7 @@ class Harness {
   overreach = 0;
   mcpConnections = 0;
   #seq = 0;
+  #approvalWaiters = new Set<{ sessionId: string; resolve: () => void }>();
   #mcpQueue: Promise<unknown> = Promise.resolve();
   #commandQueue: Promise<unknown> = Promise.resolve();
   #lockActive = new Map<string, number>();
@@ -156,6 +159,12 @@ class Harness {
     return {
       event: (agentId: string, runId: string | null, event: AgentEvent) => {
         events.push({ ...event, id: events.length + 1, agentId, runId, at: '2026-12-14T00:00:00.000Z' });
+        if (event.approval?.phase !== 'requested') return;
+        for (const waiter of [...this.#approvalWaiters]) {
+          if (waiter.sessionId !== agentId) continue;
+          this.#approvalWaiters.delete(waiter);
+          waiter.resolve();
+        }
       },
       pending: (sessionIds?: string[]) => {
         const allow = sessionIds ? new Set(sessionIds) : null;
@@ -254,16 +263,35 @@ class Harness {
     return this.coordinator.isSessionWaiting(sessionId);
   }
 
-  private async waitApproval(sessionId: string): Promise<boolean> {
-    // The MCP stdio fixture can need more than 500ms to connect under the full TEAR/PBT load.
-    // The assertion is unchanged; only the observation budget is widened so a slow connect is
-    // not reported as "approval never requested" (stays below tear's 10s call timeout).
-    for (let attempt = 0; attempt < 4_000; attempt += 1) {
-      const pending = this.events.filter(event => event.agentId === sessionId && event.approval?.phase === 'requested');
-      if (pending.length) return true;
-      await sleep(1);
-    }
-    throw new Error('approval never requested');
+  private waitApproval(sessionId: string): Promise<boolean> {
+    const requested = () => this.events.some(event =>
+      event.agentId === sessionId && event.approval?.phase === 'requested');
+    if (requested()) return Promise.resolve(true);
+    return new Promise<boolean>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout>;
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.#approvalWaiters.delete(waiter);
+      };
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(true);
+      };
+      const waiter = { sessionId, resolve: finish };
+      this.#approvalWaiters.add(waiter);
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(`approval never requested within ${APPROVAL_WAIT_TIMEOUT_MS}ms`));
+      }, APPROVAL_WAIT_TIMEOUT_MS);
+      timer.unref?.();
+      // Close the gap if the requested event landed while registering the waiter.
+      if (requested()) finish();
+    });
   }
 
   private settle(run: CapabilityRun, decision: Decision, controller: AbortController, execute: Promise<unknown>): Promise<Outcome> {
