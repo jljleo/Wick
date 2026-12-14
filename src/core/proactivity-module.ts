@@ -19,6 +19,10 @@ import {
 const OFFER_TTL_MS = 24 * 60 * 60 * 1000;
 /** Per-source/per-task cooldown after a non-dismissal answer; dismissals never arm it. */
 const COOLDOWN_MS = 30 * 60 * 1000;
+/**
+ * `cognition_meta` is the existing JSON watermark store; gate attempts live there because a failed
+ * call leaves no `usage_records` row and v10 must stay additive (three new tables only).
+ */
 const GATE_BUDGET_KEY = 'proactivity:gate-budget';
 const MAX_PROMPT_CHARS = 6000;
 
