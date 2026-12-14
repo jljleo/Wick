@@ -1196,6 +1196,17 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const unreadNow = (await value('window:companion-state') as { unreadTaskIds?: string[] }).unreadTaskIds ?? [];
     assert.ok(unreadNow.length > 0);
     await value('window:companion-surface', { action: 'dismiss_delivery', clearUnreadTaskIds: unreadNow });
+    // ticket 03 复合：已结束任务经调度器进入同一投影；先验证叠加，再结束 offer 回到 hover 语义。
+    let pendingOffers: Array<{ id: string }> = [];
+    await until(async () => {
+      pendingOffers = ((await value('proactivity:state')) as { activeOffers: Array<{ id: string }> }).activeOffers;
+      return pendingOffers.length > 0;
+    });
+    const offered = await value('window:companion-hover', { hovering: true }) as typeof initialCompanion;
+    assert.equal(offered.surface, 'offer', 'ticket 03 的 offer 必须叠加进 ticket 05 投影');
+    for (const pending of pendingOffers) {
+      await value('proactivity:offer:respond', { offerId: pending.id, action: { kind: 'dismissOnce' } });
+    }
     const hovered = await value('window:companion-hover', { hovering: true }) as typeof initialCompanion;
     assert.equal(hovered.surface, 'hover_peek');
     await value('window:companion-hover', { hovering: false });

@@ -1,6 +1,8 @@
 import { UserError } from '../storage/domain.ts';
 import type { CognitionSettings } from '../core/cognition-settings.ts';
-import type { CognitionModule, DreamRunReport, SystemPowerPort } from '../core/cognition-contract.ts';
+import type {
+  CognitionModule, DreamerProactiveCandidate, DreamRunReport, SystemPowerPort,
+} from '../core/cognition-contract.ts';
 
 export type CognitionIdleSchedulerDeps = {
   cognition: Pick<CognitionModule, 'consolidate'>;
@@ -9,6 +11,8 @@ export type CognitionIdleSchedulerDeps = {
   hasActiveRun: () => boolean;
   intervalMs?: number;
   onError?: (error: unknown) => void;
+  /** Forwarded only after a committed Dreamer pass so candidates never cost a second model call. */
+  onCommitted?: (report: DreamRunReport, candidates: DreamerProactiveCandidate[]) => void;
 };
 
 /**
@@ -96,7 +100,14 @@ export class CognitionIdleScheduler {
       this.#inFlight = null;
     };
     const tracked = operation.then(
-      report => { settle(); return report; },
+      report => {
+        settle();
+        // Candidates ride the settled report; forwarding is local and never issues another prompt.
+        if (report.status === 'committed' && report.proactiveCandidates?.length) {
+          this.#deps.onCommitted?.(report, report.proactiveCandidates);
+        }
+        return report;
+      },
       error => { settle(); throw error; },
     );
     this.#inFlight = tracked;

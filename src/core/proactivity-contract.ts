@@ -43,6 +43,21 @@ export type OfferDispatchIntent =
     actionLabel: string;
   };
 
+/** What the host actually did with an accepted/refined Offer; never an executed side effect by itself. */
+export type OfferHostOutcome =
+  | { kind: 'navigation'; taskId: string; offerId: string; actionLabel: string }
+  | { kind: 'home_run'; taskId: string; runId: string; offerId: string; actionLabel: string }
+  | { kind: 'task_run'; taskId: string; runId: string; offerId: string; actionLabel: string }
+  | {
+    kind: 'refine';
+    offerId: string;
+    actionId: string | null;
+    actionLabel: string | null;
+    text: string;
+    taskId: string | null;
+  }
+  | { kind: 'none' };
+
 export const commitmentRecordSchema = z.object({
   id: z.string().min(1).max(80),
   summary: z.string().trim().min(1).max(240),

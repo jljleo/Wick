@@ -28,6 +28,10 @@ import type {
 } from '../../../src/core/cognition-contract.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../../../src/core/cognition-settings.ts';
 import type {
+  MuteScopeKind, OfferResponseAction, ProactivityActiveState,
+} from '../../../src/core/proactivity-contract.ts';
+import type { ProactivitySettings, ProactivitySettingsPatch } from '../../../src/core/proactivity-settings.ts';
+import type {
   McpServerView, McpSnapshot, McpTestResult, McpUpsertInput,
 } from '../../../src/mcp/mcp-contract.ts';
 
@@ -79,6 +83,20 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   mcpState: McpSnapshot = { servers: [], activeTools: 0, maxActiveTools: 40, limitReached: false, configError: null };
   mcpPreview: McpTestResult = { tools: [], fingerprint: 'a'.repeat(64), latencyMs: 12 };
   cognitionSnapshot: CognitionInspectionSnapshot = { preferences: [], attentions: [], lastDreamReport: null };
+  proactivitySettings: ProactivitySettings = {
+    version: 1, enabled: true, tier: 'A',
+    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+    maxGateCallsPerDay: 12, mcpSources: [],
+  };
+  proactivitySnapshot: ProactivityActiveState = {
+    generatedAt: new Date().toISOString(),
+    settings: {
+      enabled: true, tier: 'A',
+      sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+      maxGateCallsPerDay: 12, gateCallsToday: 0,
+    },
+    activeOffers: [], activeCommitments: [], activeMutes: [], settledCommitments: [],
+  };
   screenSettings: ScreenSettings = { version: 2, autoContextEnabled: true, desktopControlEnabled: true, ephemeral: false };
   screenPermission: ScreenPermissionStatus = 'granted';
   screenWindows: ScreenWindowSource[] = [];
@@ -123,6 +141,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   private listeners = new Set<(event: CompanionEvent) => void>();
   private voiceListeners = new Set<(state: VoiceStateSnapshot) => void>();
   private draftListeners = new Set<(draft: VoiceTranscriptDraftEvent) => void>();
+  private proactivityListeners = new Set<(state: ProactivityActiveState) => void>();
   private operations = new Map<string, { taskId: string; input: string }>();
   private submissions = new Map<string, { text: string; runId: string }>();
   private calls = new Map<keyof GoalLeadApi, unknown[][]>();
@@ -680,6 +699,55 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
       };
     });
   }
+
+  async proactivityState(): Promise<ProactivityActiveState> {
+    return this.run('proactivityState', [], () => clone(this.proactivitySnapshot));
+  }
+
+  async proactivityUpdateSettings(input: ProactivitySettingsPatch): Promise<ProactivitySettings> {
+    return this.run('proactivityUpdateSettings', [input], () => {
+      this.proactivitySettings = {
+        ...this.proactivitySettings, ...input,
+        sources: { ...this.proactivitySettings.sources, ...(input.sources ?? {}) },
+      };
+      return clone(this.proactivitySettings);
+    });
+  }
+
+  async proactivityCancelCommitment(input: { commitmentId: string }): Promise<ProactivityActiveState> {
+    return this.run('proactivityCancelCommitment', [input], () => {
+      this.proactivitySnapshot = {
+        ...this.proactivitySnapshot,
+        activeCommitments: this.proactivitySnapshot.activeCommitments.filter(item => item.id !== input.commitmentId),
+      };
+      return clone(this.proactivitySnapshot);
+    });
+  }
+
+  async proactivityRespondOffer(input: { offerId: string; action: OfferResponseAction }): Promise<{
+    snapshot: ProactivityActiveState;
+    outcome: { kind: 'none' };
+  }> {
+    return this.run('proactivityRespondOffer', [input], () => ({
+      snapshot: clone(this.proactivitySnapshot), outcome: { kind: 'none' as const },
+    }));
+  }
+
+  async proactivityCreateMute(input: {
+    scopeKind: MuteScopeKind; scopeKey: string; label: string; durationHours?: number | null;
+  }): Promise<ProactivityActiveState> {
+    return this.run('proactivityCreateMute', [input], () => clone(this.proactivitySnapshot));
+  }
+
+  async proactivityRevokeMute(input: { muteId: string }): Promise<ProactivityActiveState> {
+    return this.run('proactivityRevokeMute', [input], () => {
+      this.proactivitySnapshot = {
+        ...this.proactivitySnapshot,
+        activeMutes: this.proactivitySnapshot.activeMutes.filter(item => item.id !== input.muteId),
+      };
+      return clone(this.proactivitySnapshot);
+    });
+  }
   getUsage(input?: Parameters<GoalLeadApi['getUsage']>[0]) { return this.run('getUsage', input === undefined ? [] : [input], () => clone(this.usage)); }
   reportRendererEvent(input: Parameters<GoalLeadApi['reportRendererEvent']>[0]) { return this.run('reportRendererEvent', [input], () => {}); }
   getAgentState() { return this.run('getAgentState', [], () => clone(this.agentState)); }
@@ -904,6 +972,10 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   onVoiceTranscriptDraft(listener: (draft: VoiceTranscriptDraftEvent) => void) {
     const calls = this.calls.get('onVoiceTranscriptDraft') ?? []; calls.push([listener]); this.calls.set('onVoiceTranscriptDraft', calls);
     this.draftListeners.add(listener); return () => this.draftListeners.delete(listener);
+  }
+  onProactivityChanged(listener: (state: ProactivityActiveState) => void) {
+    const calls = this.calls.get('onProactivityChanged') ?? []; calls.push([listener]); this.calls.set('onProactivityChanged', calls);
+    this.proactivityListeners.add(listener); return () => this.proactivityListeners.delete(listener);
   }
   async mcpList(): Promise<McpSnapshot> {
     return this.run('mcpList', [], () => clone(this.mcpState));

@@ -1,0 +1,136 @@
+import { createHash } from 'node:crypto';
+import { lstat, open } from 'node:fs/promises';
+import { basename } from 'node:path';
+import type { Store } from '../storage/store.ts';
+import { UserError } from '../storage/domain.ts';
+import { readTaskOutcome } from '../storage/workspace-view.ts';
+import type { PathBoundaryGuard } from '../local/path-boundary.ts';
+import type { CommitmentRecord } from './proactivity-contract.ts';
+
+/** Same shape as the `CommitmentDue` trigger's evidence payload; never carries write intent. */
+export type CommitmentEvidence = {
+  readable: boolean;
+  summary?: string;
+  reason?: string;
+  fingerprint?: string;
+};
+
+export type CommitmentEvidenceDeps = {
+  store: Store;
+  guard: PathBoundaryGuard;
+  /** Injectable for tests; defaults to the Stage B read-only task-outcome projection. */
+  readOutcome?: typeof readTaskOutcome;
+  maxTotalChars?: number;
+  maxFileChars?: number;
+  maxFileBytes?: number;
+};
+
+const DEFAULT_MAX_TOTAL_CHARS = 6000;
+const DEFAULT_MAX_FILE_CHARS = 2000;
+const DEFAULT_MAX_FILE_BYTES = 256 * 1024;
+/**
+ * Second-pass credential filter for entity references. `.env`, `~/.ssh`, keychains and WALLA's own
+ * secrets are already hard-blocked by `PathBoundaryGuard`; this catches the obvious per-project files.
+ */
+const SECRET_FILE_RE = /(?:^|[._-])(?:credentials?|secrets?|tokens?|passwords?|id_rsa|id_ed25519|private[-_]?key)(?:$|[._-])|\.(?:pem|key|p12|pfx|keystore)$/i;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function slice(text: string, max: number): string {
+  return text.length <= max ? text : text.slice(0, Math.max(0, max - 1)) + '…';
+}
+
+async function readBoundedText(path: string, maxBytes: number): Promise<string | null> {
+  const handle = await open(path, 'r');
+  try {
+    const info = await handle.stat();
+    const length = Math.min(info.size, maxBytes);
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, 0);
+    const sliceBuffer = buffer.subarray(0, bytesRead);
+    if (sliceBuffer.includes(0)) return null;
+    return sliceBuffer.toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Deterministic read-only evidence collection for a due `Commitment`: the linked Task's Stage B
+ * outcome plus bound local files that pass the shared `PathBoundaryGuard` and the banned-secret
+ * checks. Any unreadable/denied input returns `readable: false` with a reason so the caller marks the
+ * Commitment `unverifiable` without a model call. No Task/Run, write tool or Approval is ever started.
+ */
+export async function collectCommitmentEvidence(
+  commitment: Pick<CommitmentRecord, 'taskId' | 'entityRefs' | 'condition'>,
+  signal: AbortSignal,
+  deps: CommitmentEvidenceDeps,
+): Promise<CommitmentEvidence> {
+  const maxTotalChars = deps.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS;
+  const maxFileChars = deps.maxFileChars ?? DEFAULT_MAX_FILE_CHARS;
+  const maxFileBytes = deps.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+  const readOutcome = deps.readOutcome ?? readTaskOutcome;
+  const parts: string[] = [];
+
+  signal.throwIfAborted();
+  if (commitment.taskId) {
+    try {
+      const outcome = readOutcome(deps.store, commitment.taskId, () => false);
+      parts.push(`任务「${outcome.title}」（${outcome.status}）：${outcome.outcomeSummary}`);
+      if (outcome.pendingReason) parts.push(`待处理：${outcome.pendingReason}`);
+      if (outcome.artifactCount > 0) {
+        parts.push(`交付产物：${outcome.artifacts.map(item => item.name).join('、') || `${outcome.artifactCount} 项`}`);
+      }
+    } catch (error) {
+      if (error instanceof UserError && error.status === 404) {
+        return { readable: false, reason: '关联任务已不存在，无法核对。' };
+      }
+      return { readable: false, reason: slice(`关联任务读取失败：${errorMessage(error)}`, 1000) };
+    }
+  }
+
+  for (const ref of commitment.entityRefs) {
+    signal.throwIfAborted();
+    const label = basename(ref) || ref;
+    let canonical;
+    try {
+      canonical = await deps.guard.canonicalizeTarget(ref);
+    } catch (error) {
+      return { readable: false, reason: slice(`无法读取 ${label}：${errorMessage(error)}`, 1000) };
+    }
+    if (!canonical.exists) return { readable: false, reason: slice(`文件不存在：${label}`, 1000) };
+    try {
+      deps.guard.assertNotHardBlocked(canonical.canonicalPath);
+    } catch (error) {
+      return { readable: false, reason: slice(`文件被安全边界拒绝（${label}）：${errorMessage(error)}`, 1000) };
+    }
+    if (SECRET_FILE_RE.test(basename(canonical.canonicalPath))) {
+      return { readable: false, reason: slice(`凭据类文件不可读取：${label}`, 1000) };
+    }
+    try {
+      const info = await lstat(canonical.canonicalPath);
+      if (!info.isFile()) return { readable: false, reason: slice(`不是常规文件：${label}`, 1000) };
+      if (info.size > maxFileBytes) {
+        return { readable: false, reason: slice(`文件过大，无法安全读取：${label}`, 1000) };
+      }
+      const text = await readBoundedText(canonical.canonicalPath, maxFileBytes);
+      if (text === null) return { readable: false, reason: slice(`二进制文件不可读取：${label}`, 1000) };
+      parts.push(`文件 ${label}：\n${slice(text, maxFileChars)}`);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return { readable: false, reason: slice(`读取 ${label} 失败：${errorMessage(error)}`, 1000) };
+    }
+  }
+
+  if (!parts.length) {
+    return { readable: false, reason: '这次守约没有可读取的本地证据或关联任务。' };
+  }
+  const summary = slice(parts.join('\n\n'), maxTotalChars);
+  return {
+    readable: true,
+    summary,
+    fingerprint: `evidence:${createHash('sha256').update(summary).digest('hex').slice(0, 48)}`,
+  };
+}

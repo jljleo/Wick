@@ -32,19 +32,22 @@ const API_METHODS = [
   'stopVoicePlayback', 'downloadVoiceModel', 'cancelVoiceModelDownload', 'deleteVoiceModel',
   'requestVoicePermission', 'openVoicePermissionSettings',
   'cognitionInspect', 'cognitionApplyAction', 'cognitionUpdateSettings', 'cognitionTriggerDream',
+  'proactivityState', 'proactivityUpdateSettings', 'proactivityCancelCommitment', 'proactivityRespondOffer',
+  'proactivityCreateMute', 'proactivityRevokeMute',
   'mcpList', 'mcpUpsert', 'mcpImportJson', 'mcpDelete', 'mcpTest', 'mcpTrustEnable', 'mcpSetEnabled', 'mcpSetToolEnabled',
-] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>>;
+] as const satisfies ReadonlyArray<Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'onProactivityChanged' | 'getPathForFile'>>;
 
 test('IPC_MANIFEST 与 GoalLeadApi 精确双射，channel 全局唯一且不含危险动作', () => {
-  assert.equal(API_METHODS.length, 106);
+  assert.equal(API_METHODS.length, 112);
   assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
   const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
-  assert.equal(channels.length, 106);
+  assert.equal(channels.length, 112);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.deepEqual(IPC_EVENTS, {
     companionEvent: 'window:companion-event',
     voiceState: 'voice:state',
     voiceTranscriptDraft: 'voice:transcript-draft',
+    proactivityChanged: 'proactivity:changed',
   });
   for (const eventChannel of Object.values(IPC_EVENTS)) {
     assert.equal((channels as string[]).includes(eventChannel), false, `推送事件不得与 invoke 通道复用: ${eventChannel}`);

@@ -35,7 +35,8 @@ export const BROWSER_AGENT_TOOL_IDS = [
 ] as const;
 export const HOME_AGENT_TOOL_IDS = [
   WEB_FETCH_TOOL_ID, COGNITION_TOOL_ID, ...LOCAL_FILE_READ_TOOL_IDS,
-  'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task', 'submit_plan', 'request_user_input',
+  'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task', 'manage_commitment',
+  'submit_plan', 'request_user_input',
 ] as const;
 export const DESKTOP_TOOL_IDS = [
   'desktop_observe', 'desktop_open', 'desktop_ax_action', 'desktop_click', 'desktop_type', 'desktop_scroll',
